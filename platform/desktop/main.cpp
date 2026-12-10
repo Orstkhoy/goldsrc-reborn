@@ -119,7 +119,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config) {
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = win32_wnd_proc;
     wc.hInstance = hinst;
-    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     wc.lpszClassName = kClassName;
 
     if (!RegisterClassExW(&wc)) {
