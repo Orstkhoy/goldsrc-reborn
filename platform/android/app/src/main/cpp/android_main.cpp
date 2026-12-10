@@ -32,15 +32,21 @@ struct AndroidRuntime {
     gsr::u32 pending_h = 0;
 
     bool pending_bsp = false;
+    bool pending_testchamber = false;
     std::vector<gsr::u8> pending_bsp_bytes;
+    std::string pending_bsp_name;
 
-    gsr::Vec3 cam_pos{0.0f, 64.0f, 0.0f};
-    gsr::f32 camera_yaw = 0.65f;
-    gsr::f32 camera_pitch = 0.36f;
-    gsr::f32 camera_distance = 4.4f;
+    gsr::f32 camera_yaw = 0.0f;
+    gsr::f32 camera_pitch = 0.0f;
     gsr::f32 move_forward = 0.0f;
     gsr::f32 move_strafe = 0.0f;
+    bool jump_pressed = false;
+    bool crouch_enabled = false;
+    bool noclip_enabled = false;
     bool fullbright = false;
+
+    std::atomic<int> current_fps{0};
+    std::atomic<int> current_speed_ups{0};
 };
 
 AndroidRuntime g_app;
@@ -100,6 +106,7 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
     config.app_name = "GoldSrc Reborn (Android)";
     config.base_path = g_app.base_path;
     config.game_dir = jstring_to_std(env, game_dir);
+    config.load_default_testchamber = true;
     config.graphics_backend = gsr::rhi::BackendType::Vulkan;
     config.enable_gpu_validation = false;
     config.surface.window_handle = g_app.native_window;
@@ -114,27 +121,43 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
         return JNI_FALSE;
     }
 
+    {
+        std::scoped_lock lock(g_app.state_mutex);
+        if (g_app.engine->has_loaded_world()) {
+            g_app.camera_yaw = g_app.engine->loaded_world_info().spawn_yaw_radians;
+            g_app.camera_pitch = 0.0f;
+        }
+    }
+
     g_app.running.store(true, std::memory_order_release);
     g_app.render_thread = std::thread([]() {
         const auto start_time = std::chrono::steady_clock::now();
         auto last_time = start_time;
+        auto fps_window = start_time;
+        int frames_in_window = 0;
 
         while (g_app.running.load(std::memory_order_acquire)) {
             const auto now = std::chrono::steady_clock::now();
             const float dt = std::min(0.05f, std::chrono::duration<float>(now - last_time).count());
             last_time = now;
 
-            gsr::rhi::FrameInput frame{};
             bool do_resize = false;
+            bool do_testchamber = false;
             gsr::u32 rw = 0;
             gsr::u32 rh = 0;
             std::vector<gsr::u8> bsp_to_load;
+            std::string bsp_label;
 
             {
                 std::scoped_lock lock(g_app.state_mutex);
                 if (g_app.pending_bsp) {
                     bsp_to_load = std::move(g_app.pending_bsp_bytes);
+                    bsp_label = std::move(g_app.pending_bsp_name);
                     g_app.pending_bsp = false;
+                }
+                if (g_app.pending_testchamber) {
+                    do_testchamber = true;
+                    g_app.pending_testchamber = false;
                 }
                 if (g_app.resize_pending) {
                     do_resize = true;
@@ -144,16 +167,22 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                 }
             }
 
-            if (!bsp_to_load.empty() && g_app.engine) {
+            if (do_testchamber && g_app.engine) {
+                auto tc_res = g_app.engine->load_bundled_testchamber();
+                if (tc_res) {
+                    std::scoped_lock lock(g_app.state_mutex);
+                    g_app.camera_yaw = tc_res.value().spawn_yaw_radians;
+                    g_app.camera_pitch = 0.0f;
+                }
+            } else if (!bsp_to_load.empty() && g_app.engine) {
                 const std::vector<std::filesystem::path> wad_dirs = {
                     g_app.base_path / "valve",
                     g_app.base_path / "cstrike",
                     g_app.base_path
                 };
-                auto load_res = g_app.engine->load_bsp_memory(bsp_to_load, wad_dirs);
+                auto load_res = g_app.engine->load_bsp_memory(bsp_to_load, wad_dirs, bsp_label);
                 if (load_res) {
                     std::scoped_lock lock(g_app.state_mutex);
-                    g_app.cam_pos = load_res.value().spawn_position;
                     g_app.camera_yaw = load_res.value().spawn_yaw_radians;
                     g_app.camera_pitch = 0.0f;
                 } else {
@@ -165,29 +194,35 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                 g_app.engine->resize(rw, rh);
             }
 
-            const bool has_world = g_app.engine && g_app.engine->has_loaded_world();
+            gsr::physics::MoveCommand cmd{};
+            gsr::rhi::FrameInput frame{};
             {
                 std::scoped_lock lock(g_app.state_mutex);
-                if (has_world) {
-                    constexpr float kSpeed = 300.0f;
-                    const float cp = std::cos(g_app.camera_pitch);
-                    const gsr::Vec3 fwd{
-                        cp * std::sin(g_app.camera_yaw),
-                        std::sin(g_app.camera_pitch),
-                        -cp * std::cos(g_app.camera_yaw)
-                    };
-                    const gsr::Vec3 right{std::cos(g_app.camera_yaw), 0.0f, std::sin(g_app.camera_yaw)};
-                    g_app.cam_pos.x += (fwd.x * g_app.move_forward + right.x * g_app.move_strafe) * kSpeed * dt;
-                    g_app.cam_pos.y += (fwd.y * g_app.move_forward) * kSpeed * dt;
-                    g_app.cam_pos.z += (fwd.z * g_app.move_forward + right.z * g_app.move_strafe) * kSpeed * dt;
+                cmd.forward = g_app.move_forward;
+                cmd.right = g_app.move_strafe;
+                cmd.up = g_app.jump_pressed ? 1.0f : (g_app.crouch_enabled ? -1.0f : 0.0f);
+                cmd.yaw = g_app.camera_yaw;
+                cmd.pitch = g_app.camera_pitch;
+                cmd.jump = g_app.jump_pressed;
+                cmd.crouch = g_app.crouch_enabled;
+
+                if (g_app.engine) {
+                    g_app.engine->set_noclip(g_app.noclip_enabled);
                 }
 
                 frame.camera_yaw = g_app.camera_yaw;
                 frame.camera_pitch = g_app.camera_pitch;
-                frame.camera_distance = g_app.camera_distance;
-                frame.use_free_camera = has_world;
-                frame.camera_position = g_app.cam_pos;
                 frame.fullbright_mode = g_app.fullbright;
+            }
+
+            if (g_app.engine) {
+                g_app.engine->step_player(cmd, dt);
+                frame.use_free_camera = g_app.engine->has_loaded_world();
+                frame.camera_position = g_app.engine->player().eye_position_yup();
+                g_app.current_speed_ups.store(
+                    static_cast<int>(std::round(g_app.engine->player().horizontal_speed_ups())),
+                    std::memory_order_relaxed
+                );
             }
 
             frame.time_seconds = std::chrono::duration<float>(now - start_time).count();
@@ -196,6 +231,17 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                 gsr::core::log_error("Android", "Vulkan render_frame returned false; stopping loop.");
                 g_app.running.store(false, std::memory_order_release);
                 break;
+            }
+
+            ++frames_in_window;
+            const float win_s = std::chrono::duration<float>(now - fps_window).count();
+            if (win_s >= 0.4f) {
+                g_app.current_fps.store(
+                    static_cast<int>(std::round(static_cast<float>(frames_in_window) / win_s)),
+                    std::memory_order_relaxed
+                );
+                frames_in_window = 0;
+                fps_window = now;
             }
         }
     });
@@ -224,14 +270,8 @@ Java_com_goldsrcreborn_app_MainActivity_nativeOnTouchDrag(
     jfloat dy
 ) {
     std::scoped_lock lock(g_app.state_mutex);
-    const bool has_world = g_app.engine && g_app.engine->has_loaded_world();
-    if (has_world) {
-        g_app.camera_yaw += dx * 0.005f;
-        g_app.camera_pitch = std::clamp(g_app.camera_pitch - dy * 0.005f, -1.50f, 1.50f);
-    } else {
-        g_app.camera_yaw -= dx * 0.006f;
-        g_app.camera_pitch = std::clamp(g_app.camera_pitch + dy * 0.006f, -0.35f, 1.20f);
-    }
+    g_app.camera_yaw += dx * 0.005f;
+    g_app.camera_pitch = std::clamp(g_app.camera_pitch - dy * 0.005f, -1.50f, 1.50f);
 }
 
 JNIEXPORT void JNICALL
@@ -247,6 +287,36 @@ Java_com_goldsrcreborn_app_MainActivity_nativeSetMoveInput(
 }
 
 JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeSetJump(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jboolean pressed
+) {
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.jump_pressed = (pressed == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeSetCrouch(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jboolean enabled
+) {
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.crouch_enabled = (enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeSetNoclip(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jboolean enabled
+) {
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.noclip_enabled = (enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeSetFullbright(
     JNIEnv* /*env*/,
     jobject /*thiz*/,
@@ -256,24 +326,48 @@ Java_com_goldsrcreborn_app_MainActivity_nativeSetFullbright(
     g_app.fullbright = (enabled == JNI_TRUE);
 }
 
-JNIEXPORT jboolean JNICALL
-Java_com_goldsrcreborn_app_MainActivity_nativeLoadBspBytes(
+JNIEXPORT jint JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeRegisterWadBytes(
     JNIEnv* env,
     jobject /*thiz*/,
     jbyteArray bytes
 ) {
-    if (bytes == nullptr) {
-        return JNI_FALSE;
-    }
+    if (bytes == nullptr || !g_app.engine) return 0;
     const jsize len = env->GetArrayLength(bytes);
-    if (len < 124) {
-        return JNI_FALSE;
-    }
+    if (len <= 12) return 0;
+    std::vector<gsr::u8> copy(static_cast<std::size_t>(len));
+    env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(copy.data()));
+    std::scoped_lock lock(g_app.state_mutex);
+    return static_cast<jint>(g_app.engine->register_wad_bytes(copy));
+}
+
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeClearRegisteredWads(JNIEnv* /*env*/, jobject /*thiz*/) {
+    if (!g_app.engine) return;
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.engine->clear_registered_wads();
+}
+
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeLoadTestchamber(JNIEnv* /*env*/, jobject /*thiz*/) {
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.pending_testchamber = true;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeLoadBspBytes(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jbyteArray bytes,
+    jstring name
+) {
+    if (bytes == nullptr) return JNI_FALSE;
+    const jsize len = env->GetArrayLength(bytes);
+    if (len < 124) return JNI_FALSE;
 
     std::vector<gsr::u8> copy(static_cast<std::size_t>(len));
     env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(copy.data()));
 
-    // Validate BSP v30 version word before queuing on render thread
     gsr::i32 version = 0;
     std::memcpy(&version, copy.data(), sizeof(gsr::i32));
     if (version != 30) {
@@ -283,9 +377,20 @@ Java_com_goldsrcreborn_app_MainActivity_nativeLoadBspBytes(
     {
         std::scoped_lock lock(g_app.state_mutex);
         g_app.pending_bsp_bytes = std::move(copy);
+        g_app.pending_bsp_name = jstring_to_std(env, name);
         g_app.pending_bsp = true;
     }
     return JNI_TRUE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeGetFps(JNIEnv* /*env*/, jobject /*thiz*/) {
+    return g_app.current_fps.load(std::memory_order_relaxed);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeGetSpeedUps(JNIEnv* /*env*/, jobject /*thiz*/) {
+    return g_app.current_speed_ups.load(std::memory_order_relaxed);
 }
 
 JNIEXPORT void JNICALL

@@ -1,10 +1,14 @@
 package com.goldsrcreborn.app
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.Surface
@@ -20,9 +24,13 @@ import android.widget.Toast
 
 class MainActivity : Activity(), SurfaceHolder.Callback {
 
+    private data class MapEntry(val name: String, val uri: Uri?)
+
     private lateinit var surfaceView: SurfaceView
     private lateinit var statusLabel: TextView
     private lateinit var fullbrightBtn: Button
+    private lateinit var noclipBtn: Button
+    private lateinit var crouchBtn: Button
 
     private var movePointerId = MotionEvent.INVALID_POINTER_ID
     private var lookPointerId = MotionEvent.INVALID_POINTER_ID
@@ -35,6 +43,26 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var pendingBspName: String? = null
     private var surfaceReady = false
     private var fullbright = false
+    private var noclip = false
+    private var crouching = false
+    private var activeMapName = "gsr_testchamber.bsp"
+
+    private val discoveredMaps = mutableListOf<MapEntry>(
+        MapEntry("gsr_testchamber.bsp (Built-in)", null)
+    )
+
+    private val hudHandler = Handler(Looper.getMainLooper())
+    private val hudUpdater = object : Runnable {
+        override fun run() {
+            if (surfaceReady) {
+                val fps = nativeGetFps()
+                val speed = nativeGetSpeedUps()
+                val mode = if (noclip) "NOCLIP" else "WALK"
+                statusLabel.text = "$activeMapName • $mode • ${fps} FPS • ${speed} ups"
+            }
+            hudHandler.postDelayed(this, 350L)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,48 +81,50 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         )
 
-        val hudBar = LinearLayout(this).apply {
+        // Top HUD Bar
+        val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(24, 16, 24, 16)
+            setPadding(20, 14, 20, 14)
         }
 
         statusLabel = TextView(this).apply {
-            text = "GoldSrc Reborn v0.2.0 [Vulkan] • Tap Open .bsp"
+            text = "GoldSrc Reborn v0.3.0 [Vulkan]"
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(135, 12, 14, 18))
-            setPadding(18, 10, 18, 10)
-            textSize = 13f
+            setBackgroundColor(Color.argb(145, 12, 14, 18))
+            setPadding(16, 10, 16, 10)
+            textSize = 12.5f
         }
-        hudBar.addView(statusLabel)
+        topBar.addView(statusLabel)
 
-        val openBtn = Button(this).apply {
-            text = "Open .bsp"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(195, 224, 120, 16))
-            setPadding(22, 10, 22, 10)
-            setOnClickListener { openBspPicker() }
-        }
-        val btnParams = LinearLayout.LayoutParams(
+        val btnMargin = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { leftMargin = 16 }
-        hudBar.addView(openBtn, btnParams)
+        ).apply { leftMargin = 12 }
 
-        fullbrightBtn = Button(this).apply {
-            text = "Lightmaps"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(165, 40, 48, 60))
-            setPadding(20, 10, 20, 10)
-            setOnClickListener {
-                fullbright = !fullbright
-                text = if (fullbright) "Fullbright" else "Lightmaps"
-                nativeSetFullbright(fullbright)
-            }
+        val folderBtn = makeHudButton("Game Folder", Color.argb(200, 224, 120, 16)) {
+            openGameFolderPicker()
         }
-        hudBar.addView(fullbrightBtn, btnParams)
+        topBar.addView(folderBtn, btnMargin)
+
+        val mapsBtn = makeHudButton("Maps", Color.argb(180, 44, 62, 86)) {
+            showMapPickerDialog()
+        }
+        topBar.addView(mapsBtn, btnMargin)
+
+        val openBspBtn = makeHudButton("Open .bsp", Color.argb(180, 44, 62, 86)) {
+            openBspPicker()
+        }
+        topBar.addView(openBspBtn, btnMargin)
+
+        fullbrightBtn = makeHudButton("Lights", Color.argb(175, 42, 48, 58)) {
+            fullbright = !fullbright
+            fullbrightBtn.text = if (fullbright) "Bright" else "Lights"
+            nativeSetFullbright(fullbright)
+        }
+        topBar.addView(fullbrightBtn, btnMargin)
 
         root.addView(
-            hudBar,
+            topBar,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -102,8 +132,79 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         )
 
+        // Bottom-Right Mobile Action Buttons (Walk/Noclip, Crouch, Jump)
+        val actionBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(20, 14, 24, 24)
+        }
+
+        noclipBtn = makeHudButton("Walk", Color.argb(180, 42, 92, 62)) {
+            noclip = !noclip
+            noclipBtn.text = if (noclip) "Noclip" else "Walk"
+            nativeSetNoclip(noclip)
+        }
+        actionBar.addView(noclipBtn, btnMargin)
+
+        crouchBtn = makeHudButton("Crouch", Color.argb(180, 56, 60, 72)) {
+            crouching = !crouching
+            crouchBtn.setBackgroundColor(
+                if (crouching) Color.argb(215, 224, 120, 16) else Color.argb(180, 56, 60, 72)
+            )
+            nativeSetCrouch(crouching)
+        }
+        actionBar.addView(crouchBtn, btnMargin)
+
+        val jumpBtn = Button(this).apply {
+            text = "JUMP"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(210, 224, 120, 16))
+            setPadding(34, 22, 34, 22)
+            setOnTouchListener { _, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        nativeSetJump(true)
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        nativeSetJump(false)
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        actionBar.addView(jumpBtn, btnMargin)
+
+        root.addView(
+            actionBar,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.END
+            )
+        )
+
         setContentView(root)
         enableImmersiveMode()
+    }
+
+    private fun makeHudButton(label: String, bgColor: Int, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            setBackgroundColor(bgColor)
+            setPadding(20, 10, 20, 10)
+            textSize = 12.5f
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun openGameFolderPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, REQ_OPEN_FOLDER)
     }
 
     private fun openBspPicker() {
@@ -115,35 +216,125 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         startActivityForResult(intent, REQ_OPEN_BSP)
     }
 
+    private fun showMapPickerDialog() {
+        val labels = discoveredMaps.map { it.name }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Select GoldSrc Map")
+            .setItems(labels) { _, which ->
+                val entry = discoveredMaps[which]
+                if (entry.uri == null) {
+                    activeMapName = "gsr_testchamber.bsp"
+                    nativeLoadTestchamber()
+                } else {
+                    loadBspFromUri(entry.uri, entry.name)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun scanGameFolderTree(treeUri: Uri) {
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootChildrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId)
+
+        var wadCount = 0
+        var texCount = 0
+        val foundMaps = mutableListOf<MapEntry>()
+        foundMaps.add(MapEntry("gsr_testchamber.bsp (Built-in)", null))
+
+        fun scanDir(childrenUri: Uri, allowSubMapsDir: Boolean) {
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            )
+            contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val docId = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: continue
+                    val mime = cursor.getString(2) ?: ""
+                    val lower = name.lowercase()
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (allowSubMapsDir && (lower == "maps" || lower == "valve" || lower == "cstrike")) {
+                            val subUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+                            scanDir(subUri, lower != "maps")
+                        }
+                    } else if (lower.endsWith(".wad")) {
+                        try {
+                            val bytes = contentResolver.openInputStream(docUri)?.use { it.readBytes() }
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                texCount += nativeRegisterWadBytes(bytes)
+                                wadCount++
+                            }
+                        } catch (_: Exception) {
+                        }
+                    } else if (lower.endsWith(".bsp")) {
+                        foundMaps.add(MapEntry(name, docUri))
+                    }
+                }
+            }
+        }
+
+        nativeClearRegisteredWads()
+        scanDir(rootChildrenUri, true)
+
+        discoveredMaps.clear()
+        discoveredMaps.addAll(foundMaps)
+
+        Toast.makeText(
+            this,
+            "Loaded $wadCount WAD(s) ($texCount textures) and ${foundMaps.size - 1} map(s)",
+            Toast.LENGTH_LONG
+        ).show()
+
+        if (foundMaps.size > 1) {
+            showMapPickerDialog()
+        }
+    }
+
+    private fun loadBspFromUri(uri: Uri, name: String) {
+        try {
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            if (bytes == null || bytes.isEmpty()) {
+                Toast.makeText(this, "Selected file is empty", Toast.LENGTH_SHORT).show()
+                return
+            }
+            if (surfaceReady) {
+                applyBspBytes(bytes, name)
+            } else {
+                pendingBspBytes = bytes
+                pendingBspName = name
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "Failed reading file: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_OPEN_BSP && resultCode == RESULT_OK) {
-            val uri: Uri = data?.data ?: return
+        if (resultCode != RESULT_OK) return
+        val uri: Uri = data?.data ?: return
+
+        if (requestCode == REQ_OPEN_BSP) {
+            val name = uri.lastPathSegment?.substringAfterLast('/') ?: "map.bsp"
+            loadBspFromUri(uri, name)
+        } else if (requestCode == REQ_OPEN_FOLDER) {
             try {
-                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes == null || bytes.isEmpty()) {
-                    Toast.makeText(this, "Selected file is empty", Toast.LENGTH_SHORT).show()
-                    return
-                }
-                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "map.bsp"
-                if (surfaceReady) {
-                    applyBspBytes(bytes, name)
-                } else {
-                    pendingBspBytes = bytes
-                    pendingBspName = name
-                }
-            } catch (e: Exception) {
-                Toast.makeText(this, "Failed reading file: ${e.message}", Toast.LENGTH_LONG).show()
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {
             }
+            scanGameFolderTree(uri)
         }
     }
 
     private fun applyBspBytes(bytes: ByteArray, name: String) {
-        val ok = nativeLoadBspBytes(bytes)
+        val ok = nativeLoadBspBytes(bytes, name)
         if (ok) {
-            statusLabel.text = "$name • Left: Move | Right: Look"
+            activeMapName = name
         } else {
             Toast.makeText(this, "Not a valid GoldSrc BSP v30 file", Toast.LENGTH_LONG).show()
         }
@@ -174,8 +365,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     val x = event.getX(i)
                     val y = event.getY(i)
                     if (id == movePointerId) {
-                        val strafe = ((x - moveOriginX) / 140f).coerceIn(-1f, 1f)
-                        val forward = ((moveOriginY - y) / 140f).coerceIn(-1f, 1f)
+                        val strafe = ((x - moveOriginX) / 130f).coerceIn(-1f, 1f)
+                        val forward = ((moveOriginY - y) / 130f).coerceIn(-1f, 1f)
                         nativeSetMoveInput(forward, strafe)
                     } else if (id == lookPointerId) {
                         val dx = x - lookLastX
@@ -236,6 +427,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             pendingBspName = null
             applyBspBytes(bytes, name)
         }
+        hudHandler.post(hudUpdater)
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -243,6 +435,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        hudHandler.removeCallbacks(hudUpdater)
         surfaceReady = false
         nativeStop()
     }
@@ -251,12 +444,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeResize(width: Int, height: Int)
     private external fun nativeOnTouchDrag(dx: Float, dy: Float)
     private external fun nativeSetMoveInput(forward: Float, strafe: Float)
+    private external fun nativeSetJump(pressed: Boolean)
+    private external fun nativeSetCrouch(enabled: Boolean)
+    private external fun nativeSetNoclip(enabled: Boolean)
     private external fun nativeSetFullbright(enabled: Boolean)
-    private external fun nativeLoadBspBytes(bytes: ByteArray): Boolean
+    private external fun nativeRegisterWadBytes(bytes: ByteArray): Int
+    private external fun nativeClearRegisteredWads()
+    private external fun nativeLoadTestchamber()
+    private external fun nativeLoadBspBytes(bytes: ByteArray, name: String): Boolean
+    private external fun nativeGetFps(): Int
+    private external fun nativeGetSpeedUps(): Int
     private external fun nativeStop()
 
     companion object {
         private const val REQ_OPEN_BSP = 1001
+        private const val REQ_OPEN_FOLDER = 1002
 
         init {
             System.loadLibrary("goldsrc_reborn_android")

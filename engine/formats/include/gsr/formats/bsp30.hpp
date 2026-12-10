@@ -73,6 +73,12 @@ struct BspDrawBatch {
     bool alpha_masked = false;
 };
 
+struct BspStudioProp {
+    std::string model_path; // e.g. "models/scientist.mdl"
+    Vec3 origin_yup{};
+    f32 yaw_radians = 0.0f;
+};
+
 struct BspWorldMesh {
     std::vector<BspRenderVertex> vertices;
     std::vector<u32> indices;
@@ -85,7 +91,9 @@ struct BspWorldMesh {
 
     Vec3 spawn_position{0.0f, 64.0f, 0.0f};
     f32 spawn_yaw_radians = 0.0f;
+    std::string skyname;
     std::vector<std::string> referenced_wads;
+    std::vector<BspStudioProp> studio_props;
 };
 
 [[nodiscard]] Result<BspHeader> parse_bsp30_header(std::span<const u8> bytes);

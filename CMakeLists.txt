@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.2.0
+    VERSION 0.3.0
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -174,17 +174,33 @@ if(ANDROID)
 endif()
 
 # ------------------------------------------------------------------------------
-# GoldSrc Asset Format Parsers
+# GoldSrc Asset Format Parsers (BSP30, WAD3, MDL10, TGA, Open-Source Test Map)
 # ------------------------------------------------------------------------------
 add_library(gsr_formats STATIC
     engine/formats/src/bsp30.cpp
     engine/formats/src/wad3.cpp
+    engine/formats/src/mdl10.cpp
+    engine/formats/src/tga.cpp
+    engine/formats/src/test_map_gen.cpp
 )
 target_include_directories(gsr_formats PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/formats/include
 )
 target_link_libraries(gsr_formats PUBLIC gsr_core)
 gsr_apply_warnings(gsr_formats)
+
+# ------------------------------------------------------------------------------
+# GoldSrc Physics & BSP Hull Collision (pm_shared)
+# ------------------------------------------------------------------------------
+add_library(gsr_physics STATIC
+    engine/physics/src/bsp_collision.cpp
+    engine/physics/src/player_move.cpp
+)
+target_include_directories(gsr_physics PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/physics/include
+)
+target_link_libraries(gsr_physics PUBLIC gsr_core gsr_formats)
+gsr_apply_warnings(gsr_physics)
 
 # ------------------------------------------------------------------------------
 # GoldSrc C-ABI Compatibility Layer (Header-Only Boundary)
@@ -244,13 +260,19 @@ add_library(gsr_runtime STATIC
 target_include_directories(gsr_runtime PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime/include
 )
-target_link_libraries(gsr_runtime PUBLIC gsr_core gsr_rhi gsr_formats gsr_compat)
+target_link_libraries(gsr_runtime PUBLIC gsr_core gsr_rhi gsr_formats gsr_physics gsr_compat)
 gsr_apply_warnings(gsr_runtime)
 
 # ------------------------------------------------------------------------------
-# Desktop Launcher (Win32 / Linux X11 + Headless CLI)
+# Desktop Launcher (Win32 / Linux X11 + Headless CLI) & Test Map Exporter
 # ------------------------------------------------------------------------------
 if(GSR_BUILD_DESKTOP)
+    add_executable(gsr_export_testmap
+        tools/export_testmap.cpp
+    )
+    target_link_libraries(gsr_export_testmap PRIVATE gsr_formats)
+    gsr_apply_warnings(gsr_export_testmap)
+
     add_executable(goldsrc_reborn
         platform/desktop/main.cpp
     )

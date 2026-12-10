@@ -152,6 +152,10 @@ bool is_sky_texture(const std::string& lower_name) {
     return lower_name == "sky" || lower_name.rfind("sky", 0) == 0;
 }
 
+bool is_liquid_texture(const std::string& lower_name) {
+    return !lower_name.empty() && (lower_name[0] == '!' || lower_name[0] == '*');
+}
+
 DecodedTexture make_fallback_texture(const std::string& name, u32 width, u32 height) {
     DecodedTexture tex{};
     tex.name = name.empty() ? "missing" : name;
@@ -342,6 +346,9 @@ Result<BspWorldMesh> build_bsp30_world(
         const std::string cls = to_lower_ascii(cls_it->second);
 
         if (cls == "worldspawn") {
+            if (const auto sky_it = ent.kv.find("skyname"); sky_it != ent.kv.end()) {
+                world.skyname = sky_it->second;
+            }
             if (const auto wad_it = ent.kv.find("wad"); wad_it != ent.kv.end()) {
                 std::string cur;
                 for (char c : wad_it->second) {
@@ -380,20 +387,40 @@ Result<BspWorldMesh> build_bsp30_world(
             }
         }
 
-        if (const auto mod_it = ent.kv.find("model"); mod_it != ent.kv.end() &&
-            !mod_it->second.empty() && mod_it->second[0] == '*') {
-            try {
-                const u32 mod_idx = static_cast<u32>(std::stoul(mod_it->second.substr(1)));
-                if (cls.rfind("trigger_", 0) == 0 || cls == "func_clip" || cls == "func_monsterclip") {
-                    submodel_hidden[mod_idx] = true;
+        if (const auto mod_it = ent.kv.find("model"); mod_it != ent.kv.end() && !mod_it->second.empty()) {
+            if (mod_it->second[0] == '*') {
+                try {
+                    const u32 mod_idx = static_cast<u32>(std::stoul(mod_it->second.substr(1)));
+                    if (cls.rfind("trigger_", 0) == 0 || cls == "func_clip" || cls == "func_monsterclip") {
+                        submodel_hidden[mod_idx] = true;
+                    }
+                    if (const auto org_it = ent.kv.find("origin"); org_it != ent.kv.end()) {
+                        Vec3 g_org{};
+                        if (parse_vec3_string(org_it->second, g_org)) {
+                            submodel_origins[mod_idx] = g_org;
+                        }
+                    }
+                } catch (...) {
                 }
-                if (const auto org_it = ent.kv.find("origin"); org_it != ent.kv.end()) {
-                    Vec3 g_org{};
-                    if (parse_vec3_string(org_it->second, g_org)) {
-                        submodel_origins[mod_idx] = g_org;
+            } else {
+                const std::string lower_mod = to_lower_ascii(mod_it->second);
+                if (lower_mod.size() > 4 && lower_mod.substr(lower_mod.size() - 4) == ".mdl") {
+                    if (const auto org_it = ent.kv.find("origin"); org_it != ent.kv.end()) {
+                        Vec3 g_org{};
+                        if (parse_vec3_string(org_it->second, g_org)) {
+                            BspStudioProp prop{};
+                            prop.model_path = mod_it->second;
+                            prop.origin_yup = goldsrc_to_yup(g_org);
+                            if (const auto ang_it = ent.kv.find("angle"); ang_it != ent.kv.end()) {
+                                try {
+                                    prop.yaw_radians = std::stof(ang_it->second) * math::kPi / 180.0f;
+                                } catch (...) {
+                                }
+                            }
+                            world.studio_props.push_back(std::move(prop));
+                        }
                     }
                 }
-            } catch (...) {
             }
         }
     }
@@ -475,6 +502,7 @@ Result<BspWorldMesh> build_bsp30_world(
     const auto tex_lump = lump_span(BspLumpType::Textures);
     std::vector<bool> texture_skip;
     std::vector<bool> texture_sky;
+    std::vector<bool> texture_liquid;
 
     if (tex_lump.size() >= sizeof(i32)) {
         const i32 num_miptex = read_le<i32>(tex_lump.data());
@@ -483,6 +511,7 @@ Result<BspWorldMesh> build_bsp30_world(
             world.textures.reserve(count);
             texture_skip.assign(count, false);
             texture_sky.assign(count, false);
+            texture_liquid.assign(count, false);
 
             for (std::size_t i = 0; i < count; ++i) {
                 const i32 ofs = read_le<i32>(tex_lump.data() + 4 + i * 4);
@@ -502,6 +531,7 @@ Result<BspWorldMesh> build_bsp30_world(
 
                 texture_skip[i] = is_invisible_tool_texture(lower);
                 texture_sky[i] = is_sky_texture(lower);
+                texture_liquid[i] = is_liquid_texture(lower);
 
                 auto embedded = decode_goldsrc_miptex(sub);
                 if (embedded) {
@@ -519,6 +549,7 @@ Result<BspWorldMesh> build_bsp30_world(
         world.textures.push_back(make_fallback_texture("default", 64, 64));
         texture_skip.push_back(false);
         texture_sky.push_back(false);
+        texture_liquid.push_back(false);
     }
 
     // 4. Pack Lightmaps & Triangulate Visible Surfaces Grouped by Texture
@@ -627,7 +658,8 @@ Result<BspWorldMesh> build_bsp30_world(
             const f32 inv_atlas_w = 1.0f / static_cast<f32>(lm_packer.width());
             const f32 inv_atlas_h = 1.0f / static_cast<f32>(lm_packer.height());
             const f32 surface_flag = texture_sky[tex_idx] ? 3.0f
-                                   : (tex.alpha_masked ? 2.0f : (is_special ? 1.0f : 0.0f));
+                                   : (texture_liquid[tex_idx] ? 4.0f
+                                   : (tex.alpha_masked ? 2.0f : (is_special ? 1.0f : 0.0f)));
 
             const u32 base_vert = static_cast<u32>(world.vertices.size());
             for (std::size_t k = 0; k < poly.size(); ++k) {

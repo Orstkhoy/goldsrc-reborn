@@ -1,8 +1,12 @@
 #pragma once
 
 #include "gsr/core/types.hpp"
+#include "gsr/formats/wad3.hpp"
 
 #include <array>
+#include <span>
+#include <string>
+#include <vector>
 
 namespace gsr::formats {
 
@@ -29,6 +33,39 @@ struct Mdl10Header {
     i32 hitbox_index = 0;
     i32 num_sequences = 0;
     i32 sequence_index = 0;
+    i32 num_seq_groups = 0;
+    i32 seq_group_index = 0;
+    i32 num_textures = 0;
+    i32 texture_index = 0;
+    i32 texture_data_index = 0;
+    i32 num_skin_ref = 0;
+    i32 num_skin_families = 0;
+    i32 skin_index = 0;
+    i32 num_bodyparts = 0;
+    i32 bodypart_index = 0;
 };
+
+struct MdlVertex {
+    f32 pos[3];
+    f32 normal[3];
+    f32 uv[2];
+};
+
+struct MdlMeshBatch {
+    u32 texture_index = 0;
+    u32 first_index = 0;
+    u32 index_count = 0;
+};
+
+struct Mdl10Model {
+    std::string name;
+    std::vector<MdlVertex> vertices;
+    std::vector<u32> indices;
+    std::vector<MdlMeshBatch> batches;
+    std::vector<DecodedTexture> textures;
+};
+
+// Parses a GoldSrc MDL v10 model into posed rest-skeleton triangles + RGBA8 skins.
+[[nodiscard]] Result<Mdl10Model> parse_mdl10(std::span<const u8> mdl_bytes);
 
 } // namespace gsr::formats

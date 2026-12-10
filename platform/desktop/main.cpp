@@ -24,9 +24,9 @@ namespace {
 
 void print_usage() {
     std::cout
-        << "GoldSrc Reborn v0.2.0 — Vulkan GoldSrc Engine\n"
+        << "GoldSrc Reborn v0.3.0 — Vulkan GoldSrc Engine\n"
         << "Usage: goldsrc_reborn [map.bsp] [options]\n"
-        << "  --map=<path/to/map.bsp>        Load a GoldSrc BSP v30 map (or drag & drop a .bsp onto the window)\n"
+        << "  --map=<path/to/map.bsp>        Load a GoldSrc BSP v30 map (default: bundled gsr_testchamber.bsp)\n"
         << "  --backend=<auto|vulkan|null>   Select RHI backend (default: auto)\n"
         << "  --game=<mod_dir>               Game/mod directory (default: valve)\n"
         << "  --base=<path>                  Base game installation path (default: .)\n"
@@ -35,23 +35,10 @@ void print_usage() {
         << "  --help                         Show this message\n";
 }
 
-struct FlyCamera {
-    gsr::Vec3 pos{0.0f, 64.0f, 0.0f};
-    gsr::f32 yaw = 0.65f;
+struct CameraInputState {
+    gsr::f32 yaw = 0.0f;
     gsr::f32 pitch = 0.0f;
-    gsr::f32 orbit_distance = 4.2f;
     bool fullbright = false;
-
-    void apply_movement(gsr::f32 forward_in, gsr::f32 right_in, gsr::f32 up_in, gsr::f32 dt, bool sprint) noexcept {
-        const gsr::f32 speed = sprint ? 680.0f : 320.0f;
-        const gsr::f32 cp = std::cos(pitch);
-        const gsr::Vec3 fwd{cp * std::sin(yaw), std::sin(pitch), -cp * std::cos(yaw)};
-        const gsr::Vec3 right{std::cos(yaw), 0.0f, std::sin(yaw)};
-
-        pos.x += (fwd.x * forward_in + right.x * right_in) * speed * dt;
-        pos.y += (fwd.y * forward_in + up_in) * speed * dt;
-        pos.z += (fwd.z * forward_in + right.z * right_in) * speed * dt;
-    }
 };
 
 #if defined(_WIN32)
@@ -63,20 +50,18 @@ struct Win32AppState {
     bool dragging = false;
     int last_mouse_x = 0;
     int last_mouse_y = 0;
-    FlyCamera cam{};
+    CameraInputState cam{};
 };
 
-void update_win32_title(Win32AppState& state, const std::string& map_name = {}) {
-    if (!state.hwnd) return;
-    std::string title;
-    if (state.engine && state.engine->has_loaded_world()) {
-        const auto& wi = state.engine->loaded_world_info();
-        title = "GoldSrc Reborn v0.2.0 [Vulkan] - " + (map_name.empty() ? "BSP World" : map_name) +
-                " (" + std::to_string(wi.triangle_count) + " tris, " + std::to_string(wi.batch_count) +
-                " batches) | WASD Move | Drag Look | F Fullbright | Drop .bsp";
-    } else {
-        title = "GoldSrc Reborn v0.2.0 [Vulkan] | Drag .bsp onto window to load a GoldSrc map! | Drag Orbit | Scroll Zoom";
-    }
+void update_win32_title(Win32AppState& state, int fps) {
+    if (!state.hwnd || !state.engine) return;
+    const auto& wi = state.engine->loaded_world_info();
+    const int spd = static_cast<int>(std::round(state.engine->player().horizontal_speed_ups()));
+    const char* mode = state.engine->is_noclip() ? "NOCLIP" : "WALK";
+    const std::string title =
+        "GoldSrc Reborn v0.3.0 [Vulkan] | " + wi.map_name +
+        " | " + mode + " | " + std::to_string(fps) + " FPS | " + std::to_string(spd) +
+        " ups | WASD+Space+Ctrl | V Walk/Noclip | F Lights | Drop .bsp";
     SetWindowTextA(state.hwnd, title.c_str());
 }
 
@@ -103,15 +88,14 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     const std::filesystem::path dropped(file_buf);
                     auto res = state->engine->load_bsp_file(dropped);
                     if (res) {
-                        state->cam.pos = res.value().spawn_position;
                         state->cam.yaw = res.value().spawn_yaw_radians;
                         state->cam.pitch = 0.0f;
-                        update_win32_title(*state, dropped.filename().string());
+                        update_win32_title(*state, 60);
                     } else {
                         MessageBoxA(
                             hwnd,
                             ("Could not load BSP map:\n" + res.error().message).c_str(),
-                            "GoldSrc Reborn v0.2.0",
+                            "GoldSrc Reborn v0.3.0",
                             MB_ICONWARNING | MB_OK
                         );
                     }
@@ -126,6 +110,8 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     PostQuitMessage(0);
                 } else if (wparam == 'F') {
                     state->cam.fullbright = !state->cam.fullbright;
+                } else if (wparam == 'V' && state->engine) {
+                    state->engine->set_noclip(!state->engine->is_noclip());
                 }
             }
             return 0;
@@ -151,30 +137,11 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 const int dy = my - state->last_mouse_y;
                 state->last_mouse_x = mx;
                 state->last_mouse_y = my;
-                if (state->engine && state->engine->has_loaded_world()) {
-                    state->cam.yaw += static_cast<gsr::f32>(dx) * 0.0055f;
-                    state->cam.pitch = std::clamp(
-                        state->cam.pitch - static_cast<gsr::f32>(dy) * 0.0055f,
-                        -1.50f,
-                        1.50f
-                    );
-                } else {
-                    state->cam.yaw -= static_cast<gsr::f32>(dx) * 0.008f;
-                    state->cam.pitch = std::clamp(
-                        state->cam.pitch + static_cast<gsr::f32>(dy) * 0.008f,
-                        -0.35f,
-                        1.20f
-                    );
-                }
-            }
-            return 0;
-        case WM_MOUSEWHEEL:
-            if (state) {
-                const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
-                state->cam.orbit_distance = std::clamp(
-                    state->cam.orbit_distance - static_cast<gsr::f32>(delta) * 0.0025f,
-                    2.4f,
-                    9.0f
+                state->cam.yaw += static_cast<gsr::f32>(dx) * 0.0055f;
+                state->cam.pitch = std::clamp(
+                    state->cam.pitch - static_cast<gsr::f32>(dy) * 0.0055f,
+                    -1.50f,
+                    1.50f
                 );
             }
             return 0;
@@ -208,7 +175,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config) {
     HWND hwnd = CreateWindowExW(
         0,
         kClassName,
-        L"GoldSrc Reborn v0.2.0 — Vulkan",
+        L"GoldSrc Reborn v0.3.0 — Vulkan",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -229,7 +196,6 @@ int run_win32_windowed(gsr::runtime::EngineConfig config) {
 
     Win32AppState state{};
     state.hwnd = hwnd;
-    state.cam.pitch = 0.36f;
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&state));
 
     config.surface.window_handle = hwnd;
@@ -244,7 +210,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config) {
         MessageBoxA(
             hwnd,
             ("Failed to initialize Vulkan graphics:\n" + init_res.error().message).c_str(),
-            "GoldSrc Reborn v0.2.0",
+            "GoldSrc Reborn v0.3.0",
             MB_ICONERROR | MB_OK
         );
         DestroyWindow(hwnd);
@@ -253,14 +219,15 @@ int run_win32_windowed(gsr::runtime::EngineConfig config) {
     state.engine = &engine;
 
     if (engine.has_loaded_world()) {
-        state.cam.pos = engine.loaded_world_info().spawn_position;
         state.cam.yaw = engine.loaded_world_info().spawn_yaw_radians;
         state.cam.pitch = 0.0f;
     }
-    update_win32_title(state, config.initial_map_path.filename().string());
 
     const auto start_time = std::chrono::steady_clock::now();
     auto last_time = start_time;
+    auto last_hud_time = start_time;
+    int hud_frames = 0;
+
     MSG msg{};
     while (state.running) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -281,29 +248,45 @@ int run_win32_windowed(gsr::runtime::EngineConfig config) {
         const float dt = std::min(0.05f, std::chrono::duration<float>(now - last_time).count());
         last_time = now;
 
-        if (engine.has_loaded_world() && GetForegroundWindow() == hwnd) {
+        gsr::physics::MoveCommand cmd{};
+        cmd.yaw = state.cam.yaw;
+        cmd.pitch = state.cam.pitch;
+
+        if (GetForegroundWindow() == hwnd) {
             auto key_down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
-            const float fwd = (key_down('W') || key_down(VK_UP) ? 1.0f : 0.0f) -
-                              (key_down('S') || key_down(VK_DOWN) ? 1.0f : 0.0f);
-            const float right = (key_down('D') || key_down(VK_RIGHT) ? 1.0f : 0.0f) -
-                                (key_down('A') || key_down(VK_LEFT) ? 1.0f : 0.0f);
-            const float up = (key_down(VK_SPACE) || key_down('E') ? 1.0f : 0.0f) -
-                             (key_down(VK_CONTROL) || key_down('Q') ? 1.0f : 0.0f);
-            state.cam.apply_movement(fwd, right, up, dt, key_down(VK_SHIFT));
+            cmd.forward = (key_down('W') || key_down(VK_UP) ? 1.0f : 0.0f) -
+                          (key_down('S') || key_down(VK_DOWN) ? 1.0f : 0.0f);
+            cmd.right   = (key_down('D') || key_down(VK_RIGHT) ? 1.0f : 0.0f) -
+                          (key_down('A') || key_down(VK_LEFT) ? 1.0f : 0.0f);
+            cmd.up      = (key_down(VK_SPACE) || key_down('E') ? 1.0f : 0.0f) -
+                          (key_down(VK_CONTROL) || key_down('Q') ? 1.0f : 0.0f);
+            cmd.jump    = key_down(VK_SPACE);
+            cmd.crouch  = key_down(VK_CONTROL) || key_down('C');
+            cmd.sprint  = key_down(VK_SHIFT);
         }
+
+        engine.step_player(cmd, dt);
 
         gsr::rhi::FrameInput frame{};
         frame.time_seconds = elapsed;
         frame.camera_yaw = state.cam.yaw;
         frame.camera_pitch = state.cam.pitch;
-        frame.camera_distance = state.cam.orbit_distance;
         frame.use_free_camera = engine.has_loaded_world();
-        frame.camera_position = state.cam.pos;
+        frame.camera_position = engine.player().eye_position_yup();
         frame.fullbright_mode = state.cam.fullbright;
 
         if (!engine.render_frame(frame)) {
             gsr::core::log_error("Desktop", "Frame rendering failed; exiting.");
             break;
+        }
+
+        ++hud_frames;
+        const float hud_elapsed = std::chrono::duration<float>(now - last_hud_time).count();
+        if (hud_elapsed >= 0.35f) {
+            const int fps = static_cast<int>(std::round(static_cast<float>(hud_frames) / hud_elapsed));
+            update_win32_title(state, fps);
+            hud_frames = 0;
+            last_hud_time = now;
         }
     }
 
@@ -343,7 +326,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config) {
         BlackPixel(dpy, screen)
     );
 
-    XStoreName(dpy, win, "GoldSrc Reborn v0.2.0 — Vulkan (WASD Move | Drag Look | F Fullbright | ESC Quit)");
+    XStoreName(dpy, win, "GoldSrc Reborn v0.3.0 — Vulkan (WASD+Space+Ctrl | V Walk/Noclip | F Lights | ESC Quit)");
     Atom wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(dpy, win, &wm_delete, 1);
     XSelectInput(
@@ -369,13 +352,10 @@ int run_x11_windowed(gsr::runtime::EngineConfig config) {
         return 1;
     }
 
-    FlyCamera cam{};
+    CameraInputState cam{};
     if (engine.has_loaded_world()) {
-        cam.pos = engine.loaded_world_info().spawn_position;
         cam.yaw = engine.loaded_world_info().spawn_yaw_radians;
         cam.pitch = 0.0f;
-    } else {
-        cam.pitch = 0.36f;
     }
 
     bool running = true;
@@ -398,28 +378,23 @@ int run_x11_windowed(gsr::runtime::EngineConfig config) {
                 const KeySym sym = XLookupKeysym(&ev.xkey, 0);
                 if (down && sym == XK_Escape) running = false;
                 if (down && (sym == XK_f || sym == XK_F)) cam.fullbright = !cam.fullbright;
+                if (down && (sym == XK_v || sym == XK_V)) engine.set_noclip(!engine.is_noclip());
                 if (sym == XK_w || sym == XK_W || sym == XK_Up) k_w = down;
                 if (sym == XK_s || sym == XK_S || sym == XK_Down) k_s = down;
                 if (sym == XK_a || sym == XK_A || sym == XK_Left) k_a = down;
                 if (sym == XK_d || sym == XK_D || sym == XK_Right) k_d = down;
                 if (sym == XK_space || sym == XK_e || sym == XK_E) k_sp = down;
-                if (sym == XK_Control_L || sym == XK_q || sym == XK_Q) k_ctrl = down;
+                if (sym == XK_Control_L || sym == XK_c || sym == XK_C || sym == XK_q || sym == XK_Q) k_ctrl = down;
                 if (sym == XK_Shift_L || sym == XK_Shift_R) k_sh = down;
             } else if (ev.type == ConfigureNotify) {
                 engine.resize(
                     static_cast<gsr::u32>(std::max(0, ev.xconfigure.width)),
                     static_cast<gsr::u32>(std::max(0, ev.xconfigure.height))
                 );
-            } else if (ev.type == ButtonPress) {
-                if (ev.xbutton.button == Button1) {
-                    dragging = true;
-                    last_x = ev.xbutton.x;
-                    last_y = ev.xbutton.y;
-                } else if (ev.xbutton.button == Button4) {
-                    cam.orbit_distance = std::clamp(cam.orbit_distance - 0.35f, 2.4f, 9.0f);
-                } else if (ev.xbutton.button == Button5) {
-                    cam.orbit_distance = std::clamp(cam.orbit_distance + 0.35f, 2.4f, 9.0f);
-                }
+            } else if (ev.type == ButtonPress && ev.xbutton.button == Button1) {
+                dragging = true;
+                last_x = ev.xbutton.x;
+                last_y = ev.xbutton.y;
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button1) {
                 dragging = false;
             } else if (ev.type == MotionNotify && dragging) {
@@ -427,13 +402,8 @@ int run_x11_windowed(gsr::runtime::EngineConfig config) {
                 const int dy = ev.xmotion.y - last_y;
                 last_x = ev.xmotion.x;
                 last_y = ev.xmotion.y;
-                if (engine.has_loaded_world()) {
-                    cam.yaw += static_cast<gsr::f32>(dx) * 0.0055f;
-                    cam.pitch = std::clamp(cam.pitch - static_cast<gsr::f32>(dy) * 0.0055f, -1.50f, 1.50f);
-                } else {
-                    cam.yaw -= static_cast<gsr::f32>(dx) * 0.008f;
-                    cam.pitch = std::clamp(cam.pitch + static_cast<gsr::f32>(dy) * 0.008f, -0.35f, 1.20f);
-                }
+                cam.yaw += static_cast<gsr::f32>(dx) * 0.0055f;
+                cam.pitch = std::clamp(cam.pitch - static_cast<gsr::f32>(dy) * 0.0055f, -1.50f, 1.50f);
             }
         }
 
@@ -445,20 +415,23 @@ int run_x11_windowed(gsr::runtime::EngineConfig config) {
         const float dt = std::min(0.05f, std::chrono::duration<float>(now - last_time).count());
         last_time = now;
 
-        if (engine.has_loaded_world()) {
-            const float fwd = (k_w ? 1.0f : 0.0f) - (k_s ? 1.0f : 0.0f);
-            const float right = (k_d ? 1.0f : 0.0f) - (k_a ? 1.0f : 0.0f);
-            const float up = (k_sp ? 1.0f : 0.0f) - (k_ctrl ? 1.0f : 0.0f);
-            cam.apply_movement(fwd, right, up, dt, k_sh);
-        }
+        gsr::physics::MoveCommand cmd{};
+        cmd.yaw = cam.yaw;
+        cmd.pitch = cam.pitch;
+        cmd.forward = (k_w ? 1.0f : 0.0f) - (k_s ? 1.0f : 0.0f);
+        cmd.right = (k_d ? 1.0f : 0.0f) - (k_a ? 1.0f : 0.0f);
+        cmd.up = (k_sp ? 1.0f : 0.0f) - (k_ctrl ? 1.0f : 0.0f);
+        cmd.jump = k_sp;
+        cmd.crouch = k_ctrl;
+        cmd.sprint = k_sh;
+        engine.step_player(cmd, dt);
 
         gsr::rhi::FrameInput frame{};
         frame.time_seconds = std::chrono::duration<float>(now - start_time).count();
         frame.camera_yaw = cam.yaw;
         frame.camera_pitch = cam.pitch;
-        frame.camera_distance = cam.orbit_distance;
         frame.use_free_camera = engine.has_loaded_world();
-        frame.camera_position = cam.pos;
+        frame.camera_position = engine.player().eye_position_yup();
         frame.fullbright_mode = cam.fullbright;
 
         if (!engine.render_frame(frame)) {
@@ -503,7 +476,6 @@ int main(int argc, char** argv) {
         } else if (arg == "--no-validation") {
             config.enable_gpu_validation = false;
         } else if (!arg.starts_with("-") && config.initial_map_path.empty()) {
-            // Allows dragging & dropping a .bsp file directly onto goldsrc_reborn.exe!
             config.initial_map_path = std::string(arg);
         } else {
             gsr::core::log_warn("Desktop", "Ignoring unknown argument: " + std::string(arg));

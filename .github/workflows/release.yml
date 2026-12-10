@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.0)'
+        description: 'Release tag (e.g. v0.3.0)'
         required: true
-        default: 'v0.1.0'
+        default: 'v0.3.0'
 
 permissions:
   contents: write
@@ -37,6 +37,7 @@ jobs:
         run: |
           $tag = if ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
           New-Item -ItemType Directory -Force -Path dist/win | Out-Null
+          .\build\Release\gsr_export_testmap.exe dist/win/gsr_testchamber.bsp
           Copy-Item build/Release/goldsrc_reborn.exe dist/win/
           Copy-Item README.md dist/win/
           Copy-Item LICENSE dist/win/
@@ -60,16 +61,20 @@ jobs:
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON
           cmake --build build --parallel
           ctest --test-dir build --output-on-failure
-      - name: Package Linux Release Tarball
+      - name: Package Linux Release Tarball & Standalone Test Map
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           mkdir -p dist/linux
+          ./build/gsr_export_testmap dist/linux/gsr_testchamber.bsp
+          cp dist/linux/gsr_testchamber.bsp gsr_testchamber.bsp
           cp build/goldsrc_reborn README.md LICENSE dist/linux/
           tar -czf "goldsrc-reborn-${TAG}-linux-x64.tar.gz" -C dist/linux .
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux
-          path: goldsrc-reborn-*-linux-x64.tar.gz
+          path: |
+            goldsrc-reborn-*-linux-x64.tar.gz
+            gsr_testchamber.bsp
 
   build-android:
     name: Package Android APK (arm64-v8a + Vulkan)
@@ -122,20 +127,21 @@ jobs:
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           cat <<'EOF' > release_notes.md
-          ## GoldSrc Reborn — Vulkan GoldSrc World Renderer
+          ## GoldSrc Reborn — Playable Physics, Models & Android Game Folder Support
 
           A modern C++20 successor to **Xash3D-FWGS** built natively on **Vulkan** for **Android** and **Desktop**.
 
-          ### Highlights
-          - **Real GoldSrc `.bsp` v30 Map Renderer:** Loads Half-Life 1, Counter-Strike 1.6, and community `.bsp` maps with embedded textures, auto-discovered external `.wad` archives, packed **2048x2048 RGB lightmap atlas** with classic overbright shading, `{` alpha-cutout grates/fences, and automatic spawn at `info_player_start`.
-          - **Batched Vulkan Texture Pipeline:** Groups world surfaces by texture into minimal GPU draw calls with mobile-safe 80-byte push constants and tile-friendly `StoreOp::DontCare` depth passes.
-          - **Windows & Linux Desktop:** Drag-and-drop any `.bsp` onto `goldsrc_reborn.exe` (or directly into the live window!), fly with **WASD + Space/Ctrl + Shift**, drag mouse to look, press **F** to toggle Lightmaps vs Fullbright.
-          - **Android (`arm64-v8a`):** Tap **Open .bsp** to load any GoldSrc map via Android's document picker (no storage permissions needed), fly with **dual-thumb touch controls** (left half = move, right half = look), and toggle **Lightmaps / Fullbright** live.
+          ### Highlights in This Release
+          - **Real GoldSrc BSP Hull Collision & Player Physics (`pm_shared`):** Authentic Hull 1 (standing) & Hull 3 (crouching) ClipNode tracing, gravity, ground friction, **18-unit stair climbing**, wall sliding, crouching with headroom checks, and classic **30 ups air-strafing / bunnyhopping** — with an instant **Walk / Noclip** toggle!
+          - **Bundled Original GoldSrc `BSP v30` Test Chamber (`gsr_testchamber.bsp`):** Boots straight into a playable Black Mesa-inspired test chamber with walkable stairs, jumpable hazard pedestal, `{` alpha-cutout grate railing, animated `!water` cooling pool, and baked RGB lightmaps (also attached as a standalone `.bsp` download!).
+          - **Real `MDL v10` Studio Models & `TGA` Skybox Decoder:** Parses GoldSrc `.mdl` (`IDST`) bones, paletted skins, and triangle strip/fan commands (`tricmds`) to render map studio props automatically, plus animated `!water` UV ripples in Vulkan.
+          - **Android `Game Folder` Picker (`ACTION_OPEN_DOCUMENT_TREE`) + Mobile HUD:** Pick your `valve/` or `cstrike/` folder once on Android to auto-load all `.wad` textures and browse all `.bsp` maps from an in-app **Maps** dialog — with **JUMP**, **Crouch**, **Walk/Noclip**, **Lights/Bright**, dual-thumb controls, and live **FPS + Speed (ups)** HUD.
 
           ### Downloads
-          - **Windows x64:** Unzip `goldsrc-reborn-*-windows-x64.zip` and run `goldsrc_reborn.exe` (or drag a `.bsp` onto it!).
+          - **Windows x64:** Unzip `goldsrc-reborn-*-windows-x64.zip` and run `goldsrc_reborn.exe` (WASD + Space + Ctrl, `V` Walk/Noclip, `F` Lights, drag & drop any `.bsp` onto the window!).
           - **Android (`arm64-v8a`):** Install `goldsrc-reborn-*-android-arm64-v8a.apk` on Android 8.0+ (Vulkan 1.1+).
-          - **Linux x64:** Extract `goldsrc-reborn-*-linux-x64.tar.gz` and run `./goldsrc_reborn [path/to/map.bsp]`.
+          - **Linux x64:** Extract `goldsrc-reborn-*-linux-x64.tar.gz` and run `./goldsrc_reborn`.
+          - **Standalone Open-Source BSP v30 Map:** `gsr_testchamber.bsp` (100% original open-source map; compatible with GoldSrc Reborn and classic GoldSrc tools).
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -143,7 +149,7 @@ jobs:
             gh release edit "$TAG" --notes-file release_notes.md
           else
             gh release create "$TAG" artifacts/* \
-              --title "GoldSrc Reborn $TAG — Vulkan BSP World Renderer" \
+              --title "GoldSrc Reborn $TAG — Playable GoldSrc Physics, MDL10 & Android Folder Picker" \
               --notes-file release_notes.md \
               --prerelease
           fi
