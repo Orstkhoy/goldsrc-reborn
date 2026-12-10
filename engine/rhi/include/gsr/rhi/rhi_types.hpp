@@ -2,6 +2,7 @@
 
 #include "gsr/core/types.hpp"
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -63,10 +64,26 @@ struct RenderPassDesc {
     Extent2D render_area{};
     LoadOp color_load = LoadOp::Clear;
     StoreOp color_store = StoreOp::Store;
-    ClearColor clear_color{0.08f, 0.09f, 0.11f, 1.0f};
+    ClearColor clear_color{0.05f, 0.06f, 0.08f, 1.0f};
     LoadOp depth_load = LoadOp::Clear;
     StoreOp depth_store = StoreOp::DontCare; // Tile-GPU friendly default
     f32 clear_depth = 1.0f;
+};
+
+struct NativeSurfaceDesc {
+    void* window_handle = nullptr;  // HWND (Win32), ANativeWindow* (Android), nullptr (headless)
+    void* display_handle = nullptr; // HINSTANCE (Win32), Display* (X11), nullptr (Android)
+    std::uintptr_t x11_window = 0;  // X11 Window ID on Linux
+    u32 width = 1280;
+    u32 height = 720;
+};
+
+struct FrameInput {
+    f32 time_seconds = 0.0f;
+    f32 camera_yaw = 0.65f;
+    f32 camera_pitch = 0.38f;
+    f32 camera_distance = 4.2f;
+    f32 overbright_scale = 1.15f;
 };
 
 struct DeviceCreateDesc {
@@ -79,7 +96,7 @@ struct DeviceCreateDesc {
 #else
         false;
 #endif
-    void* native_window_handle = nullptr; // ANativeWindow* on Android, HWND/wl_surface on Desktop
+    NativeSurfaceDesc surface{};
 };
 
 struct DeviceInfo {
@@ -89,6 +106,7 @@ struct DeviceInfo {
     u32 api_minor = 0;
     bool tile_based_gpu = false;
     bool dynamic_rendering_supported = false;
+    bool has_swapchain = false;
 };
 
 } // namespace gsr::rhi

@@ -17,7 +17,7 @@ struct EngineConfig {
     std::filesystem::path base_path = ".";
     rhi::BackendType graphics_backend = rhi::BackendType::Auto;
     bool enable_gpu_validation = true;
-    void* native_window_handle = nullptr;
+    rhi::NativeSurfaceDesc surface{};
 };
 
 class Engine {
@@ -29,6 +29,8 @@ public:
     Engine& operator=(const Engine&) = delete;
 
     [[nodiscard]] Result<bool> initialize(const EngineConfig& config);
+    void resize(u32 width, u32 height);
+    bool render_frame(const rhi::FrameInput& input);
     void tick_once();
     void shutdown();
 

@@ -1,9 +1,9 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
     VERSION 0.1.0
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
-    LANGUAGES CXX
+    LANGUAGES CXX C
 )
 
 set(CMAKE_CXX_STANDARD 20)
@@ -11,10 +11,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+include(FetchContent)
+
 # ------------------------------------------------------------------------------
 # Build Options
 # ------------------------------------------------------------------------------
-option(GSR_ENABLE_VULKAN "Enable Vulkan 1.3 RHI backend (Android/Windows/Linux)" ON)
+option(GSR_ENABLE_VULKAN "Enable Vulkan RHI backend (Android/Windows/Linux)" ON)
 option(GSR_BUILD_DESKTOP "Build desktop launcher executable" ON)
 option(GSR_BUILD_TESTS "Build automated unit tests" ON)
 
@@ -35,25 +37,117 @@ function(gsr_apply_warnings target_name)
 endfunction()
 
 # ------------------------------------------------------------------------------
-# Vulkan SDK Detection
+# Platform Windowing Detection (Linux X11 optional)
 # ------------------------------------------------------------------------------
-set(GSR_HAS_VULKAN_SDK OFF)
-if(GSR_ENABLE_VULKAN)
-    if(ANDROID)
-        find_library(GSR_ANDROID_VULKAN_LIB vulkan)
-        if(GSR_ANDROID_VULKAN_LIB)
-            set(GSR_HAS_VULKAN_SDK ON)
-        endif()
-    else()
-        find_package(Vulkan QUIET)
-        if(Vulkan_FOUND)
-            set(GSR_HAS_VULKAN_SDK ON)
-        endif()
+set(GSR_HAS_X11 OFF)
+if(UNIX AND NOT APPLE AND NOT ANDROID)
+    find_package(X11 QUIET)
+    if(X11_FOUND)
+        set(GSR_HAS_X11 ON)
     endif()
 endif()
 
+# ------------------------------------------------------------------------------
+# Vulkan Headers + volk Dynamic Loader (Zero LunarG SDK Required!)
+# ------------------------------------------------------------------------------
+set(GSR_HAS_VULKAN_SDK OFF)
+if(GSR_ENABLE_VULKAN)
+    FetchContent_Declare(
+        vulkan_headers
+        GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
+        GIT_TAG        v1.3.296
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(vulkan_headers)
+
+    set(VOLK_PULL_IN_VULKAN OFF CACHE BOOL "" FORCE)
+    if(WIN32)
+        set(VOLK_STATIC_DEFINES VK_USE_PLATFORM_WIN32_KHR CACHE STRING "" FORCE)
+    elseif(ANDROID)
+        set(VOLK_STATIC_DEFINES VK_USE_PLATFORM_ANDROID_KHR CACHE STRING "" FORCE)
+    elseif(GSR_HAS_X11)
+        set(VOLK_STATIC_DEFINES VK_USE_PLATFORM_XLIB_KHR CACHE STRING "" FORCE)
+    endif()
+
+    FetchContent_Declare(
+        volk
+        GIT_REPOSITORY https://github.com/zeux/volk.git
+        GIT_TAG        1.3.296
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(volk)
+    target_link_libraries(volk PUBLIC Vulkan::Headers)
+    set(GSR_HAS_VULKAN_SDK ON)
+endif()
+
+# ------------------------------------------------------------------------------
+# Shader Compilation Pipeline (GLSL -> SPIR-V -> Embedded C++20 Headers)
+# ------------------------------------------------------------------------------
+find_program(GSR_GLSLANG_VALIDATOR
+    NAMES glslangValidator glslang
+    NO_CMAKE_FIND_ROOT_PATH
+)
+find_program(GSR_GLSLC
+    NAMES glslc
+    NO_CMAKE_FIND_ROOT_PATH
+)
+
+set(GSR_SHADER_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated_shaders")
+file(MAKE_DIRECTORY "${GSR_SHADER_GEN_DIR}")
+
+set(GSR_HAS_COMPILED_SHADERS OFF)
+set(GSR_SHADER_HEADERS "")
+
+function(gsr_compile_shader SHADER_SRC VAR_NAME OUT_HEADER_NAME)
+    set(SPV_OUT "${GSR_SHADER_GEN_DIR}/${OUT_HEADER_NAME}.spv")
+    set(HPP_OUT "${GSR_SHADER_GEN_DIR}/${OUT_HEADER_NAME}.hpp")
+
+    if(GSR_GLSLANG_VALIDATOR)
+        add_custom_command(
+            OUTPUT "${SPV_OUT}"
+            COMMAND "${GSR_GLSLANG_VALIDATOR}" -V --target-env vulkan1.1 "${SHADER_SRC}" -o "${SPV_OUT}"
+            DEPENDS "${SHADER_SRC}"
+            COMMENT "Compiling GLSL shader -> SPIR-V (${OUT_HEADER_NAME})"
+            VERBATIM
+        )
+    elseif(GSR_GLSLC)
+        add_custom_command(
+            OUTPUT "${SPV_OUT}"
+            COMMAND "${GSR_GLSLC}" --target-env=vulkan1.1 "${SHADER_SRC}" -o "${SPV_OUT}"
+            DEPENDS "${SHADER_SRC}"
+            COMMENT "Compiling GLSL shader -> SPIR-V (${OUT_HEADER_NAME})"
+            VERBATIM
+        )
+    endif()
+
+    add_custom_command(
+        OUTPUT "${HPP_OUT}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DINPUT_SPV=${SPV_OUT}"
+            "-DOUTPUT_HPP=${HPP_OUT}"
+            "-DVAR_NAME=${VAR_NAME}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpv.cmake"
+        DEPENDS "${SPV_OUT}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpv.cmake"
+        COMMENT "Embedding SPIR-V into C++ header (${OUT_HEADER_NAME}.hpp)"
+        VERBATIM
+    )
+
+    set(GSR_SHADER_HEADERS ${GSR_SHADER_HEADERS} "${HPP_OUT}" PARENT_SCOPE)
+endfunction()
+
+if(GSR_GLSLANG_VALIDATOR OR GSR_GLSLC)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/demo_scene.vert" kDemoSceneVertSpv demo_scene_vert_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/demo_scene.frag" kDemoSceneFragSpv demo_scene_frag_spv)
+    add_custom_target(gsr_shaders DEPENDS ${GSR_SHADER_HEADERS})
+    set(GSR_HAS_COMPILED_SHADERS ON)
+else()
+    message(WARNING "No GLSL->SPIR-V compiler (glslangValidator or glslc) found. Graphics pipeline shaders will be disabled.")
+endif()
+
 message(STATUS "GoldSrc Reborn Configuration:")
-message(STATUS "  Vulkan backend requested : ${GSR_ENABLE_VULKAN} (SDK found: ${GSR_HAS_VULKAN_SDK})")
+message(STATUS "  Vulkan backend           : ${GSR_HAS_VULKAN_SDK} (via Vulkan-Headers + volk)")
+message(STATUS "  Compiled SPIR-V shaders  : ${GSR_HAS_COMPILED_SHADERS}")
+message(STATUS "  Linux X11 windowing      : ${GSR_HAS_X11}")
 message(STATUS "  Target platform          : ${CMAKE_SYSTEM_NAME}")
 
 # ------------------------------------------------------------------------------
@@ -99,7 +193,7 @@ target_include_directories(gsr_compat INTERFACE
 )
 
 # ------------------------------------------------------------------------------
-# Thin Modern RHI (Vulkan 1.3 + Headless Null Backend)
+# Thin Modern RHI (Vulkan 1.1+ via volk + Headless Null Backend)
 # ------------------------------------------------------------------------------
 add_library(gsr_rhi STATIC
     engine/rhi/src/rhi_factory.cpp
@@ -111,17 +205,29 @@ target_include_directories(gsr_rhi PUBLIC
 )
 target_include_directories(gsr_rhi PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/rhi/src
+    ${GSR_SHADER_GEN_DIR}
 )
 target_link_libraries(gsr_rhi PUBLIC gsr_core)
 gsr_apply_warnings(gsr_rhi)
 
+if(GSR_HAS_COMPILED_SHADERS)
+    add_dependencies(gsr_rhi gsr_shaders)
+    target_compile_definitions(gsr_rhi PRIVATE GSR_HAS_SHADERS=1)
+else()
+    target_compile_definitions(gsr_rhi PRIVATE GSR_HAS_SHADERS=0)
+endif()
+
 if(GSR_HAS_VULKAN_SDK)
     target_compile_definitions(gsr_rhi PUBLIC GSR_HAS_VULKAN=1)
-    if(ANDROID)
+    target_link_libraries(gsr_rhi PRIVATE volk Vulkan::Headers)
+    if(WIN32)
+        target_compile_definitions(gsr_rhi PRIVATE VK_USE_PLATFORM_WIN32_KHR=1 NOMINMAX WIN32_LEAN_AND_MEAN)
+    elseif(ANDROID)
         target_compile_definitions(gsr_rhi PRIVATE VK_USE_PLATFORM_ANDROID_KHR=1)
-        target_link_libraries(gsr_rhi PUBLIC ${GSR_ANDROID_VULKAN_LIB})
-    else()
-        target_link_libraries(gsr_rhi PUBLIC Vulkan::Vulkan)
+    elseif(GSR_HAS_X11)
+        target_compile_definitions(gsr_rhi PRIVATE VK_USE_PLATFORM_XLIB_KHR=1 GSR_HAS_X11=1)
+        target_link_libraries(gsr_rhi PRIVATE ${X11_LIBRARIES})
+        target_include_directories(gsr_rhi PRIVATE ${X11_INCLUDE_DIR})
     endif()
 else()
     target_compile_definitions(gsr_rhi PUBLIC GSR_HAS_VULKAN=0)
@@ -140,7 +246,7 @@ target_link_libraries(gsr_runtime PUBLIC gsr_core gsr_rhi gsr_formats gsr_compat
 gsr_apply_warnings(gsr_runtime)
 
 # ------------------------------------------------------------------------------
-# Desktop Launcher
+# Desktop Launcher (Win32 / Linux X11 + Headless CLI)
 # ------------------------------------------------------------------------------
 if(GSR_BUILD_DESKTOP)
     add_executable(goldsrc_reborn
@@ -148,6 +254,14 @@ if(GSR_BUILD_DESKTOP)
     )
     target_link_libraries(goldsrc_reborn PRIVATE gsr_runtime)
     gsr_apply_warnings(goldsrc_reborn)
+    if(WIN32)
+        target_compile_definitions(goldsrc_reborn PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_link_libraries(goldsrc_reborn PRIVATE user32 gdi32)
+    elseif(GSR_HAS_X11)
+        target_compile_definitions(goldsrc_reborn PRIVATE GSR_HAS_X11=1)
+        target_link_libraries(goldsrc_reborn PRIVATE ${X11_LIBRARIES})
+        target_include_directories(goldsrc_reborn PRIVATE ${X11_INCLUDE_DIR})
+    endif()
 endif()
 
 # ------------------------------------------------------------------------------

@@ -28,7 +28,7 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     rhi_desc.backend = config.graphics_backend;
     rhi_desc.app_name = config.app_name;
     rhi_desc.enable_validation = config.enable_gpu_validation;
-    rhi_desc.native_window_handle = config.native_window_handle;
+    rhi_desc.surface = config.surface;
 
     auto dev_res = rhi::create_device(rhi_desc);
     if (!dev_res) {
@@ -48,21 +48,27 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     return true;
 }
 
-void Engine::tick_once() {
-    if (!initialized_ || !device_) {
-        return;
+void Engine::resize(u32 width, u32 height) {
+    if (initialized_ && device_) {
+        device_->resize(width, height);
     }
+}
 
-    if (auto* cmd = device_->begin_frame(); cmd != nullptr) {
-        rhi::RenderPassDesc pass{};
-        pass.render_area = {1280, 720};
-        cmd->begin();
-        cmd->begin_rendering(pass);
-        cmd->end_rendering();
-        cmd->end();
+bool Engine::render_frame(const rhi::FrameInput& input) {
+    if (!initialized_ || !device_) {
+        return false;
     }
-    device_->end_frame_and_present();
-    ++frame_index_;
+    const bool ok = device_->render_demo_frame(input);
+    if (ok) {
+        ++frame_index_;
+    }
+    return ok;
+}
+
+void Engine::tick_once() {
+    rhi::FrameInput input{};
+    input.time_seconds = static_cast<f32>(frame_index_) * (1.0f / 60.0f);
+    (void)render_frame(input);
 }
 
 void Engine::shutdown() {

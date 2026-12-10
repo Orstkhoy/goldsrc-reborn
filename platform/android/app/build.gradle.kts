@@ -22,6 +22,7 @@ android {
             cmake {
                 cppFlags += listOf("-std=c++20")
                 arguments += listOf("-DGSR_ENABLE_VULKAN=ON")
+                targets += listOf("goldsrc_reborn_android")
             }
         }
     }
@@ -44,7 +45,6 @@ android {
     externalNativeBuild {
         cmake {
             path = file("../../../CMakeLists.txt")
-            version = "3.25.0+"
         }
     }
 }

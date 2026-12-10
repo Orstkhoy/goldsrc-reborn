@@ -15,6 +15,8 @@ public:
     [[nodiscard]] virtual const DeviceInfo& info() const noexcept = 0;
     [[nodiscard]] virtual CommandList* begin_frame() = 0;
     virtual void end_frame_and_present() = 0;
+    virtual void resize(u32 width, u32 height) = 0;
+    virtual bool render_demo_frame(const FrameInput& input) = 0;
     virtual void wait_idle() = 0;
 };
 

@@ -12,6 +12,7 @@
 
     <application
         android:label="GoldSrc Reborn"
+        android:theme="@style/Theme.GoldSrcReborn"
         android:allowBackup="true"
         android:hardwareAccelerated="true">
 

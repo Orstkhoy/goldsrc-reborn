@@ -25,12 +25,15 @@ public:
         info_.api_minor = 0;
         info_.tile_based_gpu = desc.prefer_mobile_tile_optimizations;
         info_.dynamic_rendering_supported = true;
+        info_.has_swapchain = false;
         core::log_info("RHI/Null", "Initialized Null RHI device (headless / CI mode).");
     }
 
     const DeviceInfo& info() const noexcept override { return info_; }
     CommandList* begin_frame() override { return &cmd_list_; }
     void end_frame_and_present() override {}
+    void resize(u32, u32) override {}
+    bool render_demo_frame(const FrameInput&) override { return true; }
     void wait_idle() override {}
 
 private:

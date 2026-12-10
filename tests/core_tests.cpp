@@ -1,11 +1,13 @@
 #include "gsr/core/job_system.hpp"
 #include "gsr/core/log.hpp"
+#include "gsr/core/math.hpp"
 #include "gsr/core/vfs.hpp"
 #include "gsr/formats/bsp30.hpp"
 #include "gsr/formats/wad3.hpp"
 #include "gsr/runtime/engine.hpp"
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -118,6 +120,15 @@ void test_wad3_parser() {
     }
 }
 
+void test_math() {
+    const auto proj = gsr::math::perspective_vk(60.0f * gsr::math::kPi / 180.0f, 16.0f / 9.0f, 0.1f, 64.0f);
+    expect(proj.at(1, 1) < 0.0f, "Vulkan perspective flips Y axis");
+    expect(proj.at(2, 3) < 0.0f, "Right-handed perspective sets w = -z");
+
+    const auto view = gsr::math::look_at({0.0f, 0.0f, 4.0f}, {0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+    expect(std::fabs(view.at(3, 2) + 4.0f) < 1e-4f, "look_at translates camera along -Z");
+}
+
 void test_engine_null_rhi() {
     gsr::runtime::Engine engine;
     gsr::runtime::EngineConfig cfg{};
@@ -137,6 +148,7 @@ int main() {
     test_vfs_priority();
     test_bsp30_parser();
     test_wad3_parser();
+    test_math();
     test_engine_null_rhi();
 
     if (g_failures == 0) {
