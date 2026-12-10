@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  linux-vulkan:
+    name: Linux (GCC + Vulkan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Vulkan dev headers & Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libvulkan-dev
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Run Unit Tests
+        run: ctest --test-dir build --output-on-failure
+      - name: Smoke Test Launcher (Null RHI)
+        run: ./build/goldsrc_reborn --backend=null
+
+  windows-msvc:
+    name: Windows (MSVC)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Run Unit Tests
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Smoke Test Launcher (Null RHI)
+        run: .\build\Release\goldsrc_reborn.exe --backend=null
+
+  android-arm64-vulkan:
+    name: Android NDK (arm64-v8a + Vulkan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Configure & Build Android Native Shared Library
+        run: |
+          NDK_ROOT="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          echo "Using Android NDK at: $NDK_ROOT"
+          cmake -B build-android -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-26 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGSR_ENABLE_VULKAN=ON
+          cmake --build build-android --parallel

@@ -1,0 +1,45 @@
+# Build outputs
+build/
+out/
+cmake-build-*/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+
+# IDE / Editors
+.vs/
+.vscode/
+.idea/
+*.iml
+.clangd/
+compile_commands.json
+
+# Android / Gradle
+platform/android/.gradle/
+platform/android/local.properties
+platform/android/app/build/
+platform/android/app/.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Compiled shaders & caches
+*.spv
+*.dxil
+*.cso
+*.pdb
+*.ilk
+
+# Game data (never commit proprietary Valve/mod assets)
+valve/
+cstrike/
+*.bsp
+*.wad
+*.mdl
+*.pak
+
+# OS files
+.DS_Store
+Thumbs.db

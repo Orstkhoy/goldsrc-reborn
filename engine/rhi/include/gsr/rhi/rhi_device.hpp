@@ -1,0 +1,24 @@
+#pragma once
+
+#include "gsr/core/types.hpp"
+#include "gsr/rhi/rhi_command_list.hpp"
+#include "gsr/rhi/rhi_types.hpp"
+
+#include <memory>
+
+namespace gsr::rhi {
+
+class Device {
+public:
+    virtual ~Device() = default;
+
+    [[nodiscard]] virtual const DeviceInfo& info() const noexcept = 0;
+    [[nodiscard]] virtual CommandList* begin_frame() = 0;
+    virtual void end_frame_and_present() = 0;
+    virtual void wait_idle() = 0;
+};
+
+[[nodiscard]] bool is_vulkan_compiled_in() noexcept;
+[[nodiscard]] Result<std::unique_ptr<Device>> create_device(const DeviceCreateDesc& desc);
+
+} // namespace gsr::rhi
