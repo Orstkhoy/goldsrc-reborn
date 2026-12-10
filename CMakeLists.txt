@@ -72,7 +72,7 @@ if(GSR_ENABLE_VULKAN)
     FetchContent_Declare(
         volk
         GIT_REPOSITORY https://github.com/zeux/volk.git
-        GIT_TAG        1.3.296
+        GIT_TAG        vulkan-sdk-1.3.296.0
         GIT_SHALLOW    TRUE
     )
     FetchContent_MakeAvailable(volk)
