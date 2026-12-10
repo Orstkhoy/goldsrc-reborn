@@ -122,21 +122,20 @@ jobs:
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           cat <<'EOF' > release_notes.md
-          ## GoldSrc Reborn — First Launchable Vulkan Release
+          ## GoldSrc Reborn — Vulkan GoldSrc World Renderer
 
-          The first playable/launchable graphics preview of **GoldSrc Reborn** — a modern C++20 successor to Xash3D-FWGS built natively on **Vulkan** for **Android** and **Desktop**.
+          A modern C++20 successor to **Xash3D-FWGS** built natively on **Vulkan** for **Android** and **Desktop**.
 
-          ### What's New in This Release
-          - **Native Vulkan 1.1+ Graphics Pipeline** (`volk` dynamic loader — zero external SDK/DLL dependencies!)
-          - **Live 3D Interactive Scene:** Depth-buffered Black Mesa hazard-amber test chamber rendered in real time with compiled SPIR-V shaders and mobile-safe 96-byte push constants.
-          - **Android-First Tile-GPU Setup:** Explicit `StoreOp::DontCare` depth pass, `arm64-v8a` native render thread, immersive landscape mode, and touch-drag camera orbit.
-          - **Windows & Linux Desktop Launchers:** Resizable Win32 / X11 Vulkan windows with mouse-drag orbit, scroll zoom, automatic swapchain recreation on resize, and `ESC` to exit.
-          - **Core Engine Foundation:** Multithreaded `JobSystem`, priority-layered `Vfs`, and `BSP v30` / `WAD3` binary parsers verified by CTest.
+          ### Highlights
+          - **Real GoldSrc `.bsp` v30 Map Renderer:** Loads Half-Life 1, Counter-Strike 1.6, and community `.bsp` maps with embedded textures, auto-discovered external `.wad` archives, packed **2048x2048 RGB lightmap atlas** with classic overbright shading, `{` alpha-cutout grates/fences, and automatic spawn at `info_player_start`.
+          - **Batched Vulkan Texture Pipeline:** Groups world surfaces by texture into minimal GPU draw calls with mobile-safe 80-byte push constants and tile-friendly `StoreOp::DontCare` depth passes.
+          - **Windows & Linux Desktop:** Drag-and-drop any `.bsp` onto `goldsrc_reborn.exe` (or directly into the live window!), fly with **WASD + Space/Ctrl + Shift**, drag mouse to look, press **F** to toggle Lightmaps vs Fullbright.
+          - **Android (`arm64-v8a`):** Tap **Open .bsp** to load any GoldSrc map via Android's document picker (no storage permissions needed), fly with **dual-thumb touch controls** (left half = move, right half = look), and toggle **Lightmaps / Fullbright** live.
 
           ### Downloads
-          - **Windows x64:** Unzip `goldsrc-reborn-*-windows-x64.zip` and double-click `goldsrc_reborn.exe` (requires any Vulkan-capable GPU driver).
-          - **Android (`arm64-v8a`):** Install `goldsrc-reborn-*-android-arm64-v8a.apk` on Android 8.0+ (Vulkan 1.1+) and drag on screen to orbit the 3D scene.
-          - **Linux x64:** Extract `goldsrc-reborn-*-linux-x64.tar.gz` and run `./goldsrc_reborn`.
+          - **Windows x64:** Unzip `goldsrc-reborn-*-windows-x64.zip` and run `goldsrc_reborn.exe` (or drag a `.bsp` onto it!).
+          - **Android (`arm64-v8a`):** Install `goldsrc-reborn-*-android-arm64-v8a.apk` on Android 8.0+ (Vulkan 1.1+).
+          - **Linux x64:** Extract `goldsrc-reborn-*-linux-x64.tar.gz` and run `./goldsrc_reborn [path/to/map.bsp]`.
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -144,7 +143,7 @@ jobs:
             gh release edit "$TAG" --notes-file release_notes.md
           else
             gh release create "$TAG" artifacts/* \
-              --title "GoldSrc Reborn $TAG — First Launchable Vulkan Preview" \
+              --title "GoldSrc Reborn $TAG — Vulkan BSP World Renderer" \
               --notes-file release_notes.md \
               --prerelease
           fi

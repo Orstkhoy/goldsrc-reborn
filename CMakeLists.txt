@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.1.0
+    VERSION 0.2.0
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -138,6 +138,8 @@ endfunction()
 if(GSR_GLSLANG_VALIDATOR OR GSR_GLSLC)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/demo_scene.vert" kDemoSceneVertSpv demo_scene_vert_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/demo_scene.frag" kDemoSceneFragSpv demo_scene_frag_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/bsp_world.vert"  kBspWorldVertSpv  bsp_world_vert_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/bsp_world.frag"  kBspWorldFragSpv  bsp_world_frag_spv)
     add_custom_target(gsr_shaders DEPENDS ${GSR_SHADER_HEADERS})
     set(GSR_HAS_COMPILED_SHADERS ON)
 else()
@@ -256,7 +258,7 @@ if(GSR_BUILD_DESKTOP)
     gsr_apply_warnings(goldsrc_reborn)
     if(WIN32)
         target_compile_definitions(goldsrc_reborn PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-        target_link_libraries(goldsrc_reborn PRIVATE user32 gdi32)
+        target_link_libraries(goldsrc_reborn PRIVATE user32 gdi32 shell32)
     elseif(GSR_HAS_X11)
         target_compile_definitions(goldsrc_reborn PRIVATE GSR_HAS_X11=1)
         target_link_libraries(goldsrc_reborn PRIVATE ${X11_LIBRARIES})

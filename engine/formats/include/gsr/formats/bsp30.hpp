@@ -1,10 +1,12 @@
 #pragma once
 
 #include "gsr/core/types.hpp"
+#include "gsr/formats/wad3.hpp"
 
 #include <array>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace gsr::formats {
@@ -55,7 +57,44 @@ struct BspSummary {
     std::string entity_text_preview;
 };
 
+// Ready-to-upload Vulkan vertex for GoldSrc world surfaces (converted to right-handed Y-up).
+struct BspRenderVertex {
+    f32 pos[3];
+    f32 normal[3];
+    f32 uv[2];
+    f32 lm_uv[2];
+    f32 flags; // 0 = lit world, 1 = fullbright/special, 2 = alpha-masked '{'
+};
+
+struct BspDrawBatch {
+    u32 texture_index = 0;
+    u32 first_index = 0;
+    u32 index_count = 0;
+    bool alpha_masked = false;
+};
+
+struct BspWorldMesh {
+    std::vector<BspRenderVertex> vertices;
+    std::vector<u32> indices;
+    std::vector<BspDrawBatch> batches;
+    std::vector<DecodedTexture> textures;
+
+    u32 lightmap_width = 0;
+    u32 lightmap_height = 0;
+    std::vector<u8> lightmap_rgba8;
+
+    Vec3 spawn_position{0.0f, 64.0f, 0.0f};
+    f32 spawn_yaw_radians = 0.0f;
+    std::vector<std::string> referenced_wads;
+};
+
 [[nodiscard]] Result<BspHeader> parse_bsp30_header(std::span<const u8> bytes);
 [[nodiscard]] Result<BspSummary> inspect_bsp30(std::span<const u8> bytes);
+
+// Builds a complete renderable GoldSrc world mesh (batched by texture + packed lightmap atlas).
+[[nodiscard]] Result<BspWorldMesh> build_bsp30_world(
+    std::span<const u8> bsp_bytes,
+    const std::unordered_map<std::string, DecodedTexture>& external_textures = {}
+);
 
 } // namespace gsr::formats

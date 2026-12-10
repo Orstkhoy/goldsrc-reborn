@@ -1,5 +1,6 @@
 #include "gsr/formats/wad3.hpp"
 
+#include <cctype>
 #include <cstring>
 
 namespace gsr::formats {
@@ -8,6 +9,7 @@ namespace {
 
 constexpr std::size_t kWad3HeaderSize = 12;
 constexpr std::size_t kWad3DirEntrySize = 32;
+constexpr std::size_t kMiptexHeaderSize = 40; // char[16] + 6 * u32
 
 template <typename T>
 T read_le(const u8* ptr) noexcept {
@@ -16,7 +18,25 @@ T read_le(const u8* ptr) noexcept {
     return val;
 }
 
+std::string read_fixed_name(const u8* ptr, std::size_t max_len) {
+    const char* raw = reinterpret_cast<const char*>(ptr);
+    std::size_t len = 0;
+    while (len < max_len && raw[len] != '\0') {
+        ++len;
+    }
+    return std::string(raw, len);
+}
+
 } // namespace
+
+std::string to_lower_ascii(std::string_view input) {
+    std::string out;
+    out.reserve(input.size());
+    for (char c : input) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
 
 Result<Wad3Archive> parse_wad3_directory(std::span<const u8> bytes) {
     if (bytes.size() < kWad3HeaderSize) {
@@ -50,17 +70,97 @@ Result<Wad3Archive> parse_wad3_directory(std::span<const u8> bytes) {
         entry.uncompressed_size = read_le<u32>(ptr + 8);
         entry.type = ptr[12];
         entry.compression = ptr[13];
-
-        const char* raw_name = reinterpret_cast<const char*>(ptr + 16);
-        std::size_t name_len = 0;
-        while (name_len < 16 && raw_name[name_len] != '\0') {
-            ++name_len;
-        }
-        entry.name.assign(raw_name, name_len);
+        entry.name = read_fixed_name(ptr + 16, 16);
         archive.entries.push_back(std::move(entry));
     }
 
     return archive;
+}
+
+Result<DecodedTexture> decode_goldsrc_miptex(std::span<const u8> miptex_bytes) {
+    if (miptex_bytes.size() < kMiptexHeaderSize) {
+        return Error{"Miptex buffer too small for header"};
+    }
+
+    DecodedTexture tex{};
+    tex.name = read_fixed_name(miptex_bytes.data(), 16);
+    tex.width = read_le<u32>(miptex_bytes.data() + 16);
+    tex.height = read_le<u32>(miptex_bytes.data() + 20);
+    const u32 mip0_ofs = read_le<u32>(miptex_bytes.data() + 24);
+    const u32 mip3_ofs = read_le<u32>(miptex_bytes.data() + 36);
+
+    if (tex.width == 0 || tex.height == 0 || tex.width > 4096 || tex.height > 4096) {
+        return Error{"Invalid miptex dimensions"};
+    }
+    if (mip0_ofs == 0) {
+        return Error{"Miptex has external pixel data (mip0 offset is 0)"};
+    }
+
+    const std::size_t pixel_count = static_cast<std::size_t>(tex.width) * static_cast<std::size_t>(tex.height);
+    if (mip0_ofs > miptex_bytes.size() || pixel_count > (miptex_bytes.size() - mip0_ofs)) {
+        return Error{"Miptex mip0 pixel data exceeds buffer bounds"};
+    }
+
+    // Palette immediately follows mip3: u16 color_count (256) + 256 * RGB.
+    const std::size_t mip3_w = (tex.width >= 8) ? (tex.width / 8) : 1;
+    const std::size_t mip3_h = (tex.height >= 8) ? (tex.height / 8) : 1;
+    const std::size_t pal_header_ofs = static_cast<std::size_t>(mip3_ofs) + mip3_w * mip3_h;
+    const std::size_t pal_rgb_ofs = pal_header_ofs + 2;
+
+    if (mip3_ofs == 0 || pal_rgb_ofs > miptex_bytes.size() || (miptex_bytes.size() - pal_rgb_ofs) < 256 * 3) {
+        return Error{"Miptex palette exceeds buffer bounds"};
+    }
+
+    const u8* indices = miptex_bytes.data() + mip0_ofs;
+    const u8* palette = miptex_bytes.data() + pal_rgb_ofs;
+
+    tex.alpha_masked = (!tex.name.empty() && tex.name[0] == '{');
+    tex.rgba8.resize(pixel_count * 4);
+
+    for (std::size_t i = 0; i < pixel_count; ++i) {
+        const u8 idx = indices[i];
+        const u8 r = palette[idx * 3 + 0];
+        const u8 g = palette[idx * 3 + 1];
+        const u8 b = palette[idx * 3 + 2];
+        const u8 a = (tex.alpha_masked && idx == 255) ? 0u : 255u;
+
+        tex.rgba8[i * 4 + 0] = r;
+        tex.rgba8[i * 4 + 1] = g;
+        tex.rgba8[i * 4 + 2] = b;
+        tex.rgba8[i * 4 + 3] = a;
+    }
+
+    return tex;
+}
+
+Result<std::vector<DecodedTexture>> decode_wad3_textures(std::span<const u8> wad_bytes) {
+    auto dir_res = parse_wad3_directory(wad_bytes);
+    if (!dir_res) {
+        return dir_res.error();
+    }
+
+    std::vector<DecodedTexture> textures;
+    textures.reserve(dir_res.value().entries.size());
+
+    for (const auto& entry : dir_res.value().entries) {
+        if (entry.type != kWad3TypeMiptex || entry.compression != 0) {
+            continue;
+        }
+        const std::size_t ofs = entry.file_offset;
+        const std::size_t sz = entry.disk_size;
+        if (ofs > wad_bytes.size() || sz > (wad_bytes.size() - ofs)) {
+            continue;
+        }
+        auto tex_res = decode_goldsrc_miptex(wad_bytes.subspan(ofs, sz));
+        if (tex_res) {
+            if (tex_res.value().name.empty()) {
+                tex_res.value().name = entry.name;
+            }
+            textures.push_back(std::move(tex_res).value());
+        }
+    }
+
+    return textures;
 }
 
 } // namespace gsr::formats

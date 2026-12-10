@@ -33,6 +33,7 @@ public:
     CommandList* begin_frame() override { return &cmd_list_; }
     void end_frame_and_present() override {}
     void resize(u32, u32) override {}
+    Result<bool> upload_world(const WorldUploadData&) override { return true; }
     bool render_demo_frame(const FrameInput&) override { return true; }
     void wait_idle() override {}
 

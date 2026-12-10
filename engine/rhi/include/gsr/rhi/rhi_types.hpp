@@ -3,8 +3,10 @@
 #include "gsr/core/types.hpp"
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace gsr::rhi {
 
@@ -83,7 +85,38 @@ struct FrameInput {
     f32 camera_yaw = 0.65f;
     f32 camera_pitch = 0.38f;
     f32 camera_distance = 4.2f;
-    f32 overbright_scale = 1.15f;
+    f32 overbright_scale = 1.85f;
+    bool use_free_camera = false;
+    Vec3 camera_position{0.0f, 64.0f, 0.0f};
+    bool fullbright_mode = false;
+};
+
+struct WorldVertexData {
+    f32 pos[3];
+    f32 normal[3];
+    f32 uv[2];
+    f32 lm_uv[2];
+    f32 flags;
+};
+
+struct WorldTextureData {
+    u32 width = 0;
+    u32 height = 0;
+    std::span<const u8> rgba8;
+};
+
+struct WorldBatchData {
+    u32 texture_index = 0;
+    u32 first_index = 0;
+    u32 index_count = 0;
+};
+
+struct WorldUploadData {
+    std::span<const WorldVertexData> vertices;
+    std::span<const u32> indices;
+    std::span<const WorldBatchData> batches;
+    std::vector<WorldTextureData> textures;
+    WorldTextureData lightmap_atlas;
 };
 
 struct DeviceCreateDesc {

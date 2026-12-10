@@ -1,0 +1,27 @@
+#version 450
+
+layout(push_constant) uniform BspPushConstants {
+    mat4 view_proj;  // 64 bytes
+    vec4 params;     // 16 bytes: x = overbright_scale, y = fullbright (0/1), z = time, w = 0
+} pc;                // Total: 80 bytes (<= 128 bytes mobile Vulkan guarantee)
+
+layout(location = 0) in vec3 in_pos;
+layout(location = 1) in vec3 in_normal;
+layout(location = 2) in vec2 in_uv;
+layout(location = 3) in vec2 in_lm_uv;
+layout(location = 4) in float in_flags;
+
+layout(location = 0) out vec3 out_normal;
+layout(location = 1) out vec2 out_uv;
+layout(location = 2) out vec2 out_lm_uv;
+layout(location = 3) out float out_flags;
+layout(location = 4) out vec3 out_world_pos;
+
+void main() {
+    gl_Position = pc.view_proj * vec4(in_pos, 1.0);
+    out_normal = in_normal;
+    out_uv = in_uv;
+    out_lm_uv = in_lm_uv;
+    out_flags = in_flags;
+    out_world_pos = in_pos;
+}
