@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.3.0
+    VERSION 0.4.0
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -140,6 +140,10 @@ if(GSR_GLSLANG_VALIDATOR OR GSR_GLSLC)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/demo_scene.frag" kDemoSceneFragSpv demo_scene_frag_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/bsp_world.vert"  kBspWorldVertSpv  bsp_world_vert_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/bsp_world.frag"  kBspWorldFragSpv  bsp_world_frag_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/skybox.vert"     kSkyboxVertSpv    skybox_vert_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/skybox.frag"     kSkyboxFragSpv    skybox_frag_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/sprite.vert"     kSpriteVertSpv    sprite_vert_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/sprite.frag"     kSpriteFragSpv    sprite_frag_spv)
     add_custom_target(gsr_shaders DEPENDS ${GSR_SHADER_HEADERS})
     set(GSR_HAS_COMPILED_SHADERS ON)
 else()
@@ -159,6 +163,7 @@ add_library(gsr_core STATIC
     engine/core/src/log.cpp
     engine/core/src/vfs.cpp
     engine/core/src/job_system.cpp
+    engine/core/src/cvar.cpp
 )
 target_include_directories(gsr_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/core/include
@@ -180,6 +185,7 @@ add_library(gsr_formats STATIC
     engine/formats/src/bsp30.cpp
     engine/formats/src/wad3.cpp
     engine/formats/src/mdl10.cpp
+    engine/formats/src/spr.cpp
     engine/formats/src/tga.cpp
     engine/formats/src/test_map_gen.cpp
 )

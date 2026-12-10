@@ -10,13 +10,8 @@ namespace gsr::physics {
 
 namespace {
 
-constexpr f32 kGravity        = 800.0f;
-constexpr f32 kMaxSpeed       = 320.0f;
 constexpr f32 kCrouchSpeed    = 130.0f;
-constexpr f32 kFriction       = 4.0f;
 constexpr f32 kStopSpeed      = 100.0f;
-constexpr f32 kAccelerate     = 10.0f;
-constexpr f32 kAirAccelerate  = 10.0f;
 constexpr f32 kAirWishCap     = 30.0f;  // Classic Quake/GoldSrc 30 ups air-strafe cap!
 constexpr f32 kJumpVelocity   = 268.328f;
 constexpr f32 kStepSize       = 18.0f;
@@ -85,7 +80,7 @@ void PlayerMove::apply_friction(f32 dt) noexcept {
     }
 
     const f32 control = (speed < kStopSpeed) ? kStopSpeed : speed;
-    const f32 drop = control * kFriction * dt;
+    const f32 drop = control * params_.friction * dt;
     const f32 new_speed = std::max(0.0f, speed - drop);
     const f32 scale = new_speed / speed;
     velocity_.x *= scale;
@@ -289,7 +284,7 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
     };
 
     const f32 wish_len = std::sqrt(wish_vel.x * wish_vel.x + wish_vel.y * wish_vel.y);
-    const f32 max_spd = crouching_ ? kCrouchSpeed : (cmd.sprint ? kMaxSpeed * 1.25f : kMaxSpeed);
+    const f32 max_spd = crouching_ ? kCrouchSpeed : (cmd.sprint ? params_.max_speed * 1.25f : params_.max_speed);
     Vec3 wish_dir{0.0f, 0.0f, 0.0f};
     f32 wish_speed = 0.0f;
     if (wish_len > 1e-4f) {
@@ -300,14 +295,14 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
 
     if (on_ground_) {
         apply_friction(dt);
-        accelerate(wish_dir, wish_speed, kAccelerate, dt);
+        accelerate(wish_dir, wish_speed, params_.accelerate, dt);
         velocity_.z = 0.0f;
         step_slide_move(world, dt);
     } else {
-        velocity_.z -= kGravity * dt * 0.5f;
-        air_accelerate(wish_dir, wish_speed, kAirAccelerate, dt);
+        velocity_.z -= params_.gravity * dt * 0.5f;
+        air_accelerate(wish_dir, wish_speed, params_.air_accelerate, dt);
         fly_move(world, dt);
-        velocity_.z -= kGravity * dt * 0.5f;
+        velocity_.z -= params_.gravity * dt * 0.5f;
     }
 
     categorize_position(world);

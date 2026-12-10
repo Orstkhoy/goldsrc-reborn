@@ -16,12 +16,22 @@ struct MoveCommand {
     bool sprint = false;
 };
 
+struct MoveParams {
+    f32 gravity = 800.0f;
+    f32 max_speed = 320.0f;
+    f32 friction = 4.0f;
+    f32 accelerate = 10.0f;
+    f32 air_accelerate = 10.0f;
+};
+
 // Classic GoldSrc / Half-Life 1 player movement (pm_shared-inspired).
 // Supports ground friction, 18-unit step-up stairs, wall sliding, crouching,
 // air-strafing / bunnyhopping, and instant Walk <-> Noclip toggling.
 class PlayerMove {
 public:
     void spawn_at_yup(Vec3 eye_pos_yup, f32 yaw_rad) noexcept;
+    void set_params(const MoveParams& params) noexcept { params_ = params; }
+    [[nodiscard]] const MoveParams& params() const noexcept { return params_; }
     void step(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept;
 
     void set_noclip(bool enabled) noexcept { noclip_ = enabled; }
@@ -42,6 +52,7 @@ private:
     void step_slide_move(const BspCollisionWorld& world, f32 dt) noexcept;
     void categorize_position(const BspCollisionWorld& world) noexcept;
 
+    MoveParams params_{};
     Vec3 origin_{0.0f, 0.0f, 36.0f}; // GoldSrc Z-up hull center
     Vec3 velocity_{0.0f, 0.0f, 0.0f};
     f32 eye_height_ = 28.0f;

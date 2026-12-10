@@ -2,6 +2,7 @@
 
 #include "gsr/core/types.hpp"
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -37,8 +38,6 @@ enum class TextureFormat {
     D24_UNorm_S8_UInt
 };
 
-// Explicit load/store ops are essential for Android tile-based GPUs (Adreno/Mali)
-// to keep transient depth/MSAA buffers in on-chip tile memory.
 enum class LoadOp {
     Load,
     Clear,
@@ -68,14 +67,14 @@ struct RenderPassDesc {
     StoreOp color_store = StoreOp::Store;
     ClearColor clear_color{0.05f, 0.06f, 0.08f, 1.0f};
     LoadOp depth_load = LoadOp::Clear;
-    StoreOp depth_store = StoreOp::DontCare; // Tile-GPU friendly default
+    StoreOp depth_store = StoreOp::DontCare;
     f32 clear_depth = 1.0f;
 };
 
 struct NativeSurfaceDesc {
-    void* window_handle = nullptr;  // HWND (Win32), ANativeWindow* (Android), nullptr (headless)
-    void* display_handle = nullptr; // HINSTANCE (Win32), Display* (X11), nullptr (Android)
-    std::uintptr_t x11_window = 0;  // X11 Window ID on Linux
+    void* window_handle = nullptr;
+    void* display_handle = nullptr;
+    std::uintptr_t x11_window = 0;
     u32 width = 1280;
     u32 height = 720;
 };
@@ -89,6 +88,7 @@ struct FrameInput {
     bool use_free_camera = false;
     Vec3 camera_position{0.0f, 64.0f, 0.0f};
     bool fullbright_mode = false;
+    bool enable_skybox = true;
 };
 
 struct WorldVertexData {
@@ -109,6 +109,7 @@ struct WorldBatchData {
     u32 texture_index = 0;
     u32 first_index = 0;
     u32 index_count = 0;
+    bool is_sky = false;
 };
 
 struct WorldUploadData {
@@ -117,6 +118,26 @@ struct WorldUploadData {
     std::span<const WorldBatchData> batches;
     std::vector<WorldTextureData> textures;
     WorldTextureData lightmap_atlas;
+};
+
+struct SpriteVertexData {
+    f32 center[3];
+    f32 corner[2];
+    f32 uv[2];
+    f32 color[4];
+};
+
+struct SpriteBatchData {
+    u32 texture_index = 0;
+    u32 first_vertex = 0;
+    u32 vertex_count = 0;
+    bool additive = true;
+};
+
+struct SpriteUploadData {
+    std::span<const SpriteVertexData> vertices;
+    std::span<const SpriteBatchData> batches;
+    std::vector<WorldTextureData> textures;
 };
 
 struct DeviceCreateDesc {

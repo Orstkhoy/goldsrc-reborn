@@ -1,8 +1,11 @@
 #pragma once
 
+#include "gsr/core/cvar.hpp"
 #include "gsr/core/job_system.hpp"
 #include "gsr/core/types.hpp"
 #include "gsr/core/vfs.hpp"
+#include "gsr/formats/bsp30.hpp"
+#include "gsr/formats/mdl10.hpp"
 #include "gsr/formats/wad3.hpp"
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
@@ -38,7 +41,10 @@ struct LoadedWorldInfo {
     u32 texture_count = 0;
     u32 batch_count = 0;
     u32 studio_prop_count = 0;
+    u32 sprite_count = 0;
     bool has_collision = false;
+    bool has_pvs = false;
+    bool has_custom_skybox = false;
 };
 
 class Engine {
@@ -58,9 +64,15 @@ public:
         std::string map_label = "BSP World"
     );
 
-    // Registers external WAD3 bytes (e.g. from Android SAF Game Folder picker) for subsequent BSP loads.
+    // Registers external WAD3 or relative game assets (gfx/env/*.tga, models/*.mdl, sprites/*.spr)
+    // e.g. from Android SAF Game Folder picker.
     u32 register_wad_bytes(std::span<const u8> wad_bytes);
-    void clear_registered_wads();
+    void register_external_asset(std::string relative_path, std::vector<u8> bytes);
+    void clear_registered_assets();
+
+    bool execute_command(std::string_view line);
+    [[nodiscard]] core::Console& console() noexcept { return console_; }
+    [[nodiscard]] const core::Console& console() const noexcept { return console_; }
 
     void step_player(const physics::MoveCommand& cmd, f32 dt);
     void set_noclip(bool enabled) noexcept { player_.set_noclip(enabled); }
@@ -81,18 +93,51 @@ public:
     [[nodiscard]] const rhi::Device* gpu_device() const noexcept { return device_.get(); }
 
 private:
+    struct AnimatedStudioInstance {
+        formats::Mdl10Model model;
+        Vec3 origin_yup{};
+        f32 yaw_radians = 0.0f;
+        u32 vertex_offset = 0;
+        std::vector<u32> indices;
+        std::vector<rhi::WorldBatchData> batches;
+    };
+
+    void register_default_cvars_and_commands();
+    bool load_and_upload_skybox(const std::string& skyname, const std::vector<std::filesystem::path>& dirs);
+    u32 load_and_upload_sprites(
+        const std::vector<formats::BspSpritePlacement>& placements,
+        const std::vector<std::filesystem::path>& dirs,
+        bool is_testchamber
+    );
+    void update_pvs_if_needed(Vec3 camera_yup);
+    void update_animated_studios(f32 time_seconds);
+
     bool initialized_ = false;
     bool has_world_ = false;
     u64 frame_index_ = 0;
     std::filesystem::path base_path_ = ".";
     std::string game_dir_ = "valve";
     LoadedWorldInfo world_info_{};
+
+    core::Console console_;
     core::Vfs vfs_;
     core::JobSystem jobs_;
     physics::BspCollisionWorld collision_;
     physics::PlayerMove player_;
-    std::mutex wad_mutex_;
+
+    // PVS & Dynamic Studio State
+    formats::BspPvsData world_pvs_;
+    std::vector<u32> full_world_indices_;
+    std::vector<rhi::WorldBatchData> full_world_batches_;
+    i32 last_pvs_leaf_ = -1;
+    bool last_pvs_enabled_ = true;
+    std::vector<AnimatedStudioInstance> animated_studios_;
+    std::vector<formats::MdlVertex> scratch_pose_verts_;
+    std::vector<rhi::WorldVertexData> scratch_gpu_verts_;
+
+    std::mutex asset_mutex_;
     std::unordered_map<std::string, formats::DecodedTexture> registered_wad_textures_;
+    std::unordered_map<std::string, std::vector<u8>> registered_assets_;
     std::unique_ptr<rhi::Device> device_;
 };
 

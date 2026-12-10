@@ -9,6 +9,7 @@
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -24,9 +25,11 @@ namespace {
 
 void print_usage() {
     std::cout
-        << "GoldSrc Reborn v0.3.0 — Vulkan GoldSrc Engine\n"
+        << "GoldSrc Reborn v0.4.0 — Vulkan GoldSrc Engine\n"
         << "Usage: goldsrc_reborn [map.bsp] [options]\n"
         << "  --map=<path/to/map.bsp>        Load a GoldSrc BSP v30 map (default: bundled gsr_testchamber.bsp)\n"
+        << "  --cmd=\"<console commands>\"     Execute GoldSrc console commands on startup (e.g. \"sv_gravity 200\")\n"
+        << "  --exec=<file.cfg>              Execute a GoldSrc .cfg file on startup\n"
         << "  --backend=<auto|vulkan|null>   Select RHI backend (default: auto)\n"
         << "  --game=<mod_dir>               Game/mod directory (default: valve)\n"
         << "  --base=<path>                  Base game installation path (default: .)\n"
@@ -38,7 +41,6 @@ void print_usage() {
 struct CameraInputState {
     gsr::f32 yaw = 0.0f;
     gsr::f32 pitch = 0.0f;
-    bool fullbright = false;
 };
 
 #if defined(_WIN32)
@@ -58,10 +60,11 @@ void update_win32_title(Win32AppState& state, int fps) {
     const auto& wi = state.engine->loaded_world_info();
     const int spd = static_cast<int>(std::round(state.engine->player().horizontal_speed_ups()));
     const char* mode = state.engine->is_noclip() ? "NOCLIP" : "WALK";
+    const char* pvs = state.engine->console().get_bool("r_pvs", true) ? "PVS" : "ALL";
     const std::string title =
-        "GoldSrc Reborn v0.3.0 [Vulkan] | " + wi.map_name +
-        " | " + mode + " | " + std::to_string(fps) + " FPS | " + std::to_string(spd) +
-        " ups | WASD+Space+Ctrl | V Walk/Noclip | F Lights | Drop .bsp";
+        "GoldSrc Reborn v0.4.0 [Vulkan] | " + wi.map_name +
+        " | " + mode + " | " + pvs + " | " + std::to_string(fps) + " FPS | " + std::to_string(spd) +
+        " ups | V Noclip | F Lights | P PVS | K Sky | Drop .bsp";
     SetWindowTextA(state.hwnd, title.c_str());
 }
 
@@ -75,9 +78,10 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             return 0;
         case WM_SIZE:
             if (state && state->engine) {
-                const gsr::u32 w = static_cast<gsr::u32>(LOWORD(lparam));
-                const gsr::u32 h = static_cast<gsr::u32>(HIWORD(lparam));
-                state->engine->resize(w, h);
+                state->engine->resize(
+                    static_cast<gsr::u32>(LOWORD(lparam)),
+                    static_cast<gsr::u32>(HIWORD(lparam))
+                );
             }
             return 0;
         case WM_DROPFILES:
@@ -95,7 +99,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                         MessageBoxA(
                             hwnd,
                             ("Could not load BSP map:\n" + res.error().message).c_str(),
-                            "GoldSrc Reborn v0.3.0",
+                            "GoldSrc Reborn v0.4.0",
                             MB_ICONWARNING | MB_OK
                         );
                     }
@@ -104,14 +108,21 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             }
             return 0;
         case WM_KEYDOWN:
-            if (state) {
+            if (state && state->engine) {
                 if (wparam == VK_ESCAPE) {
                     state->running = false;
                     PostQuitMessage(0);
                 } else if (wparam == 'F') {
-                    state->cam.fullbright = !state->cam.fullbright;
-                } else if (wparam == 'V' && state->engine) {
-                    state->engine->set_noclip(!state->engine->is_noclip());
+                    const bool fb = !state->engine->console().get_bool("r_fullbright", false);
+                    state->engine->console().set_cvar("r_fullbright", fb ? "1" : "0");
+                } else if (wparam == 'V') {
+                    state->engine->execute_command("noclip");
+                } else if (wparam == 'P') {
+                    const bool pvs = !state->engine->console().get_bool("r_pvs", true);
+                    state->engine->console().set_cvar("r_pvs", pvs ? "1" : "0");
+                } else if (wparam == 'K') {
+                    const bool sky = !state->engine->console().get_bool("r_skybox", true);
+                    state->engine->console().set_cvar("r_skybox", sky ? "1" : "0");
                 }
             }
             return 0;
@@ -150,7 +161,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
     }
 }
 
-int run_win32_windowed(gsr::runtime::EngineConfig config) {
+int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std::string>& startup_cmds) {
     HINSTANCE hinst = GetModuleHandleW(nullptr);
     const wchar_t* kClassName = L"GoldSrcRebornWindowClass";
 
@@ -175,7 +186,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config) {
     HWND hwnd = CreateWindowExW(
         0,
         kClassName,
-        L"GoldSrc Reborn v0.3.0 — Vulkan",
+        L"GoldSrc Reborn v0.4.0 — Vulkan",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -210,13 +221,17 @@ int run_win32_windowed(gsr::runtime::EngineConfig config) {
         MessageBoxA(
             hwnd,
             ("Failed to initialize Vulkan graphics:\n" + init_res.error().message).c_str(),
-            "GoldSrc Reborn v0.3.0",
+            "GoldSrc Reborn v0.4.0",
             MB_ICONERROR | MB_OK
         );
         DestroyWindow(hwnd);
         return 1;
     }
     state.engine = &engine;
+
+    for (const auto& cmd : startup_cmds) {
+        engine.execute_command(cmd);
+    }
 
     if (engine.has_loaded_world()) {
         state.cam.yaw = engine.loaded_world_info().spawn_yaw_radians;
@@ -239,9 +254,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config) {
             DispatchMessageW(&msg);
         }
 
-        if (!state.running) {
-            break;
-        }
+        if (!state.running) break;
 
         const auto now = std::chrono::steady_clock::now();
         const float elapsed = std::chrono::duration<float>(now - start_time).count();
@@ -273,7 +286,6 @@ int run_win32_windowed(gsr::runtime::EngineConfig config) {
         frame.camera_pitch = state.cam.pitch;
         frame.use_free_camera = engine.has_loaded_world();
         frame.camera_position = engine.player().eye_position_yup();
-        frame.fullbright_mode = state.cam.fullbright;
 
         if (!engine.render_frame(frame)) {
             gsr::core::log_error("Desktop", "Frame rendering failed; exiting.");
@@ -298,7 +310,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config) {
 
 #elif defined(GSR_HAS_X11) && GSR_HAS_X11
 
-int run_x11_windowed(gsr::runtime::EngineConfig config) {
+int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::string>& startup_cmds) {
     Display* dpy = XOpenDisplay(nullptr);
     if (!dpy) {
         gsr::core::log_warn("Desktop", "No X11 DISPLAY available; running single-frame headless fallback.");
@@ -308,6 +320,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config) {
             gsr::core::log_error("Desktop", "Engine init failed: " + res.error().message);
             return 1;
         }
+        for (const auto& cmd : startup_cmds) engine.execute_command(cmd);
         engine.tick_once();
         engine.shutdown();
         return 0;
@@ -317,21 +330,15 @@ int run_x11_windowed(gsr::runtime::EngineConfig config) {
     constexpr gsr::u32 kInitHeight = 720;
     const int screen = DefaultScreen(dpy);
     Window win = XCreateSimpleWindow(
-        dpy,
-        RootWindow(dpy, screen),
-        50, 50,
-        kInitWidth, kInitHeight,
-        1,
-        BlackPixel(dpy, screen),
-        BlackPixel(dpy, screen)
+        dpy, RootWindow(dpy, screen), 50, 50, kInitWidth, kInitHeight, 1,
+        BlackPixel(dpy, screen), BlackPixel(dpy, screen)
     );
 
-    XStoreName(dpy, win, "GoldSrc Reborn v0.3.0 — Vulkan (WASD+Space+Ctrl | V Walk/Noclip | F Lights | ESC Quit)");
+    XStoreName(dpy, win, "GoldSrc Reborn v0.4.0 — Vulkan (WASD+Space+Ctrl | V Noclip | F Lights | P PVS | K Sky | ESC Quit)");
     Atom wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(dpy, win, &wm_delete, 1);
     XSelectInput(
-        dpy,
-        win,
+        dpy, win,
         ExposureMask | KeyPressMask | KeyReleaseMask | StructureNotifyMask |
             ButtonPressMask | ButtonReleaseMask | PointerMotionMask
     );
@@ -351,6 +358,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config) {
         XCloseDisplay(dpy);
         return 1;
     }
+    for (const auto& cmd : startup_cmds) engine.execute_command(cmd);
 
     CameraInputState cam{};
     if (engine.has_loaded_world()) {
@@ -361,8 +369,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config) {
     bool running = true;
     bool dragging = false;
     bool k_w = false, k_s = false, k_a = false, k_d = false, k_sp = false, k_ctrl = false, k_sh = false;
-    int last_x = 0;
-    int last_y = 0;
+    int last_x = 0, last_y = 0;
 
     const auto start_time = std::chrono::steady_clock::now();
     auto last_time = start_time;
@@ -377,8 +384,19 @@ int run_x11_windowed(gsr::runtime::EngineConfig config) {
                 const bool down = (ev.type == KeyPress);
                 const KeySym sym = XLookupKeysym(&ev.xkey, 0);
                 if (down && sym == XK_Escape) running = false;
-                if (down && (sym == XK_f || sym == XK_F)) cam.fullbright = !cam.fullbright;
-                if (down && (sym == XK_v || sym == XK_V)) engine.set_noclip(!engine.is_noclip());
+                if (down && (sym == XK_f || sym == XK_F)) {
+                    const bool fb = !engine.console().get_bool("r_fullbright", false);
+                    engine.console().set_cvar("r_fullbright", fb ? "1" : "0");
+                }
+                if (down && (sym == XK_v || sym == XK_V)) engine.execute_command("noclip");
+                if (down && (sym == XK_p || sym == XK_P)) {
+                    const bool pvs = !engine.console().get_bool("r_pvs", true);
+                    engine.console().set_cvar("r_pvs", pvs ? "1" : "0");
+                }
+                if (down && (sym == XK_k || sym == XK_K)) {
+                    const bool sky = !engine.console().get_bool("r_skybox", true);
+                    engine.console().set_cvar("r_skybox", sky ? "1" : "0");
+                }
                 if (sym == XK_w || sym == XK_W || sym == XK_Up) k_w = down;
                 if (sym == XK_s || sym == XK_S || sym == XK_Down) k_s = down;
                 if (sym == XK_a || sym == XK_A || sym == XK_Left) k_a = down;
@@ -392,38 +410,30 @@ int run_x11_windowed(gsr::runtime::EngineConfig config) {
                     static_cast<gsr::u32>(std::max(0, ev.xconfigure.height))
                 );
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button1) {
-                dragging = true;
-                last_x = ev.xbutton.x;
-                last_y = ev.xbutton.y;
+                dragging = true; last_x = ev.xbutton.x; last_y = ev.xbutton.y;
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button1) {
                 dragging = false;
             } else if (ev.type == MotionNotify && dragging) {
                 const int dx = ev.xmotion.x - last_x;
                 const int dy = ev.xmotion.y - last_y;
-                last_x = ev.xmotion.x;
-                last_y = ev.xmotion.y;
+                last_x = ev.xmotion.x; last_y = ev.xmotion.y;
                 cam.yaw += static_cast<gsr::f32>(dx) * 0.0055f;
                 cam.pitch = std::clamp(cam.pitch - static_cast<gsr::f32>(dy) * 0.0055f, -1.50f, 1.50f);
             }
         }
 
-        if (!running) {
-            break;
-        }
+        if (!running) break;
 
         const auto now = std::chrono::steady_clock::now();
         const float dt = std::min(0.05f, std::chrono::duration<float>(now - last_time).count());
         last_time = now;
 
         gsr::physics::MoveCommand cmd{};
-        cmd.yaw = cam.yaw;
-        cmd.pitch = cam.pitch;
+        cmd.yaw = cam.yaw; cmd.pitch = cam.pitch;
         cmd.forward = (k_w ? 1.0f : 0.0f) - (k_s ? 1.0f : 0.0f);
         cmd.right = (k_d ? 1.0f : 0.0f) - (k_a ? 1.0f : 0.0f);
         cmd.up = (k_sp ? 1.0f : 0.0f) - (k_ctrl ? 1.0f : 0.0f);
-        cmd.jump = k_sp;
-        cmd.crouch = k_ctrl;
-        cmd.sprint = k_sh;
+        cmd.jump = k_sp; cmd.crouch = k_ctrl; cmd.sprint = k_sh;
         engine.step_player(cmd, dt);
 
         gsr::rhi::FrameInput frame{};
@@ -432,11 +442,8 @@ int run_x11_windowed(gsr::runtime::EngineConfig config) {
         frame.camera_pitch = cam.pitch;
         frame.use_free_camera = engine.has_loaded_world();
         frame.camera_position = engine.player().eye_position_yup();
-        frame.fullbright_mode = cam.fullbright;
 
-        if (!engine.render_frame(frame)) {
-            break;
-        }
+        if (!engine.render_frame(frame)) break;
     }
 
     engine.shutdown();
@@ -451,6 +458,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config) {
 
 int main(int argc, char** argv) {
     gsr::runtime::EngineConfig config{};
+    std::vector<std::string> startup_cmds;
     bool headless = false;
 
     for (int i = 1; i < argc; ++i) {
@@ -469,6 +477,10 @@ int main(int argc, char** argv) {
             headless = true;
         } else if (arg.starts_with("--map=")) {
             config.initial_map_path = std::string(arg.substr(6));
+        } else if (arg.starts_with("--cmd=")) {
+            startup_cmds.emplace_back(arg.substr(6));
+        } else if (arg.starts_with("--exec=")) {
+            startup_cmds.push_back("exec \"" + std::string(arg.substr(7)) + "\"");
         } else if (arg.starts_with("--game=")) {
             config.game_dir = std::string(arg.substr(7));
         } else if (arg.starts_with("--base=")) {
@@ -484,9 +496,9 @@ int main(int argc, char** argv) {
 
     if (!headless) {
 #if defined(_WIN32)
-        return run_win32_windowed(std::move(config));
+        return run_win32_windowed(std::move(config), startup_cmds);
 #elif defined(GSR_HAS_X11) && GSR_HAS_X11
-        return run_x11_windowed(std::move(config));
+        return run_x11_windowed(std::move(config), startup_cmds);
 #endif
     }
 
@@ -496,7 +508,7 @@ int main(int argc, char** argv) {
         gsr::core::log_error("Desktop", "Failed to initialize engine: " + init_res.error().message);
         return 1;
     }
-
+    for (const auto& cmd : startup_cmds) engine.execute_command(cmd);
     engine.tick_once();
     engine.shutdown();
     return 0;

@@ -4,7 +4,9 @@
 #include "gsr/rhi/rhi_command_list.hpp"
 #include "gsr/rhi/rhi_types.hpp"
 
+#include <array>
 #include <memory>
+#include <span>
 
 namespace gsr::rhi {
 
@@ -17,6 +19,10 @@ public:
     virtual void end_frame_and_present() = 0;
     virtual void resize(u32 width, u32 height) = 0;
     [[nodiscard]] virtual Result<bool> upload_world(const WorldUploadData& world) = 0;
+    virtual void update_world_indices(std::span<const u32> indices, std::span<const WorldBatchData> batches) = 0;
+    virtual void update_world_vertex_slice(u32 first_vertex, std::span<const WorldVertexData> vertices) = 0;
+    [[nodiscard]] virtual Result<bool> upload_skybox(const std::array<WorldTextureData, 6>& faces) = 0;
+    [[nodiscard]] virtual Result<bool> upload_sprites(const SpriteUploadData& sprites) = 0;
     virtual bool render_demo_frame(const FrameInput& input) = 0;
     virtual void wait_idle() = 0;
 };

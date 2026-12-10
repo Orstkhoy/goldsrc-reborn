@@ -34,6 +34,10 @@ public:
     void end_frame_and_present() override {}
     void resize(u32, u32) override {}
     Result<bool> upload_world(const WorldUploadData&) override { return true; }
+    void update_world_indices(std::span<const u32>, std::span<const WorldBatchData>) override {}
+    void update_world_vertex_slice(u32, std::span<const WorldVertexData>) override {}
+    Result<bool> upload_skybox(const std::array<WorldTextureData, 6>&) override { return true; }
+    Result<bool> upload_sprites(const SpriteUploadData&) override { return true; }
     bool render_demo_frame(const FrameInput&) override { return true; }
     void wait_idle() override {}
 

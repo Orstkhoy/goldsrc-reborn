@@ -48,7 +48,7 @@ A modern, clean-room **C++20** successor to **Xash3D-FWGS**, built around a nati
 +---------------------------------+---------------------------------+
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/ROADMAP.md](docs/ROADMAP.md) for the full technical design and milestone plan.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/ROADMAP.md](docs/ROADMAP.md), and [AGENTS.md](AGENTS.md) for the technical design, release-by-release roadmap, and contributor / AI agent handoff guide.
 
 ---
 

@@ -3,9 +3,13 @@
 #include "gsr/core/log.hpp"
 #include "gsr/formats/bsp30.hpp"
 #include "gsr/formats/mdl10.hpp"
+#include "gsr/formats/spr.hpp"
 #include "gsr/formats/test_map_gen.hpp"
+#include "gsr/formats/tga.hpp"
 #include "gsr/formats/wad3.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <optional>
@@ -30,6 +34,13 @@ Result<std::vector<u8>> read_host_file(const std::filesystem::path& path) {
         return Error{"Failed reading file: " + path.string()};
     }
     return data;
+}
+
+std::string normalize_rel_key(std::string_view path) {
+    std::string out = formats::to_lower_ascii(path);
+    std::replace(out.begin(), out.end(), '\\', '/');
+    while (!out.empty() && out.front() == '/') out.erase(out.begin());
+    return out;
 }
 
 void scan_wads_in_directory(
@@ -65,18 +76,136 @@ void scan_wads_in_directory(
     }
 }
 
-std::optional<std::filesystem::path> find_asset_in_dirs(
+std::optional<std::vector<u8>> load_asset_bytes(
     const std::string& relative_path,
-    const std::vector<std::filesystem::path>& dirs
+    const std::vector<std::filesystem::path>& dirs,
+    const std::unordered_map<std::string, std::vector<u8>>& mem_assets
 ) {
+    const std::string key = normalize_rel_key(relative_path);
+    if (const auto it = mem_assets.find(key); it != mem_assets.end()) {
+        return it->second;
+    }
+
     std::error_code ec;
     for (const auto& dir : dirs) {
-        const auto candidate = dir / relative_path;
+        const auto candidate = dir / key;
         if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
-            return candidate;
+            auto r = read_host_file(candidate);
+            if (r) return r.value();
         }
     }
     return std::nullopt;
+}
+
+// Generates a crisp procedural 6-sided Black Mesa canyon/desert skybox when no external TGA exists.
+std::array<formats::TgaImage, 6> generate_procedural_desert_skybox() {
+    constexpr u32 kSize = 128;
+    std::array<formats::TgaImage, 6> faces{};
+
+    auto sample_sky = [](Vec3 dir) -> Vec3 {
+        const f32 len = std::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+        const Vec3 d{dir.x / len, dir.y / len, dir.z / len};
+
+        const f32 up = std::clamp(d.y, -1.0f, 1.0f);
+        const Vec3 zenith{0.16f, 0.30f, 0.56f};
+        const Vec3 horizon{0.84f, 0.62f, 0.42f};
+        const Vec3 ground{0.34f, 0.25f, 0.19f};
+
+        Vec3 col{};
+        if (up >= 0.0f) {
+            const f32 t = std::pow(up, 0.58f);
+            col = {
+                horizon.x + (zenith.x - horizon.x) * t,
+                horizon.y + (zenith.y - horizon.y) * t,
+                horizon.z + (zenith.z - horizon.z) * t
+            };
+            // Subtle high-altitude clouds
+            const f32 cloud = std::sin(d.x * 7.5f + d.z * 4.2f) * std::cos(d.z * 6.0f - d.x * 3.1f);
+            const f32 cloud_mask = std::clamp((cloud - 0.18f) * 1.4f, 0.0f, 1.0f) * std::clamp(up * 2.5f, 0.0f, 1.0f);
+            col.x += (0.95f - col.x) * cloud_mask * 0.28f;
+            col.y += (0.88f - col.y) * cloud_mask * 0.28f;
+            col.z += (0.80f - col.z) * cloud_mask * 0.28f;
+
+            // Desert sun glow
+            const Vec3 sun{0.58f, 0.34f, -0.74f};
+            const f32 sdot = std::max(0.0f, d.x * sun.x + d.y * sun.y + d.z * sun.z);
+            const f32 glow = std::pow(sdot, 18.0f) * 0.65f + std::pow(sdot, 180.0f) * 1.1f;
+            col.x = std::min(1.0f, col.x + glow * 1.0f);
+            col.y = std::min(1.0f, col.y + glow * 0.82f);
+            col.z = std::min(1.0f, col.z + glow * 0.52f);
+        } else {
+            const f32 t = std::clamp(-up * 4.0f, 0.0f, 1.0f);
+            col = {
+                horizon.x + (ground.x - horizon.x) * t,
+                horizon.y + (ground.y - horizon.y) * t,
+                horizon.z + (ground.z - horizon.z) * t
+            };
+        }
+
+        // Distant mesa canyon silhouette along horizon
+        const f32 angle = std::atan2(d.z, d.x);
+        const f32 mesa_h = 0.055f + 0.032f * std::sin(angle * 3.0f) + 0.018f * std::cos(angle * 7.0f + 1.2f);
+        if (up < mesa_h && up > -0.15f) {
+            col = {0.26f, 0.18f, 0.14f};
+        }
+        return col;
+    };
+
+    // Match build_skybox_vertices face order: 0:+X, 1:-X, 2:+Y, 3:-Y, 4:-Z, 5:+Z
+    for (u32 f = 0; f < 6u; ++f) {
+        faces[f].width = kSize;
+        faces[f].height = kSize;
+        faces[f].rgba8.resize(static_cast<std::size_t>(kSize) * kSize * 4u);
+
+        for (u32 y = 0; y < kSize; ++y) {
+            const f32 v = (static_cast<f32>(y) + 0.5f) / static_cast<f32>(kSize);
+            const f32 ny = 1.0f - 2.0f * v; // top=+1, bottom=-1
+            for (u32 x = 0; x < kSize; ++x) {
+                const f32 u = (static_cast<f32>(x) + 0.5f) / static_cast<f32>(kSize);
+                const f32 nx = 2.0f * u - 1.0f; // left=-1, right=+1
+                Vec3 dir{};
+                switch (f) {
+                    case 0: dir = { 1.0f, ny, nx};  break; // +X (rt)
+                    case 1: dir = {-1.0f, ny, -nx}; break; // -X (lf)
+                    case 2: dir = { nx,  1.0f, ny}; break; // +Y (up)
+                    case 3: dir = { nx, -1.0f, -ny}; break; // -Y (dn)
+                    case 4: dir = { nx,  ny, -1.0f}; break; // -Z (ft)
+                    default: dir = {-nx, ny,  1.0f}; break; // +Z (bk)
+                }
+                const Vec3 rgb = sample_sky(dir);
+                const std::size_t idx = (static_cast<std::size_t>(y) * kSize + x) * 4u;
+                faces[f].rgba8[idx + 0] = static_cast<u8>(std::clamp(rgb.x * 255.0f, 0.0f, 255.0f));
+                faces[f].rgba8[idx + 1] = static_cast<u8>(std::clamp(rgb.y * 255.0f, 0.0f, 255.0f));
+                faces[f].rgba8[idx + 2] = static_cast<u8>(std::clamp(rgb.z * 255.0f, 0.0f, 255.0f));
+                faces[f].rgba8[idx + 3] = 255u;
+            }
+        }
+    }
+    return faces;
+}
+
+formats::DecodedTexture generate_glow_sprite_texture() {
+    constexpr u32 kS = 64;
+    formats::DecodedTexture tex{};
+    tex.name = "gsr_glow";
+    tex.width = kS;
+    tex.height = kS;
+    tex.rgba8.resize(static_cast<std::size_t>(kS) * kS * 4u);
+
+    for (u32 y = 0; y < kS; ++y) {
+        for (u32 x = 0; x < kS; ++x) {
+            const f32 dx = (static_cast<f32>(x) + 0.5f) / static_cast<f32>(kS) * 2.0f - 1.0f;
+            const f32 dy = (static_cast<f32>(y) + 0.5f) / static_cast<f32>(kS) * 2.0f - 1.0f;
+            const f32 r = std::sqrt(dx * dx + dy * dy);
+            const f32 glow = std::pow(std::clamp(1.0f - r, 0.0f, 1.0f), 2.4f);
+            const std::size_t idx = (static_cast<std::size_t>(y) * kS + x) * 4u;
+            tex.rgba8[idx + 0] = static_cast<u8>(std::clamp(glow * 255.0f, 0.0f, 255.0f));
+            tex.rgba8[idx + 1] = static_cast<u8>(std::clamp(glow * 210.0f, 0.0f, 255.0f));
+            tex.rgba8[idx + 2] = static_cast<u8>(std::clamp(glow * 140.0f, 0.0f, 255.0f));
+            tex.rgba8[idx + 3] = static_cast<u8>(std::clamp(glow * 235.0f, 0.0f, 255.0f));
+        }
+    }
+    return tex;
 }
 
 } // namespace
@@ -87,6 +216,73 @@ Engine::~Engine() {
     shutdown();
 }
 
+void Engine::register_default_cvars_and_commands() {
+    console_.register_cvar("sv_gravity", "800", "World gravity (units/s^2)");
+    console_.register_cvar("sv_maxspeed", "320", "Maximum player ground speed");
+    console_.register_cvar("sv_friction", "4", "Ground friction factor");
+    console_.register_cvar("sv_accelerate", "10", "Ground acceleration");
+    console_.register_cvar("sv_airaccelerate", "10", "Air-strafing acceleration");
+    console_.register_cvar("r_fullbright", "0", "Disable lightmaps and render fullbright (0/1)");
+    console_.register_cvar("r_overbright", "1.85", "GoldSrc lightmap overbright multiplier");
+    console_.register_cvar("r_pvs", "1", "Enable BSP PVS leaf visibility culling (0/1)");
+    console_.register_cvar("r_skybox", "1", "Render 6-sided TGA/procedural skybox (0/1)");
+    console_.register_cvar("cl_showpos", "1", "Show live speed/FPS telemetry");
+
+    console_.register_command("noclip", [this](const std::vector<std::string>& args) {
+        if (args.size() >= 2) {
+            set_noclip(args[1] != "0" && args[1] != "false");
+        } else {
+            set_noclip(!is_noclip());
+        }
+        console_.print(std::string("noclip ") + (is_noclip() ? "ON" : "OFF"));
+    }, "Toggle noclip flight mode");
+
+    console_.register_command("map", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: map <path/to/map.bsp | testchamber>");
+            return;
+        }
+        if (formats::to_lower_ascii(args[1]) == "testchamber" ||
+            formats::to_lower_ascii(args[1]) == "gsr_testchamber") {
+            auto r = load_bundled_testchamber();
+            if (!r) console_.print("Error: " + r.error().message);
+            return;
+        }
+        auto r = load_bsp_file(args[1]);
+        if (!r) {
+            console_.print("Error loading map: " + r.error().message);
+        }
+    }, "Load a GoldSrc BSP v30 map");
+
+    console_.register_command("exec", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: exec <config.cfg>");
+            return;
+        }
+        auto bytes = vfs_.read_file(args[1]);
+        if (!bytes) {
+            bytes = read_host_file(args[1]);
+        }
+        if (!bytes) {
+            console_.print("Could not exec: " + args[1]);
+            return;
+        }
+        const std::string_view text(reinterpret_cast<const char*>(bytes.value().data()), bytes.value().size());
+        const u32 count = console_.execute_config(text);
+        console_.print("Executed " + std::to_string(count) + " lines from " + args[1]);
+    }, "Execute a GoldSrc .cfg file");
+
+    console_.register_command("status", [this](const std::vector<std::string>&) {
+        console_.print(
+            "Map: " + world_info_.map_name +
+            " | Tris: " + std::to_string(world_info_.triangle_count) +
+            " | PVS: " + (world_info_.has_pvs ? "available" : "none") +
+            " | Props: " + std::to_string(world_info_.studio_prop_count) +
+            " | Sprites: " + std::to_string(world_info_.sprite_count)
+        );
+    }, "Print current engine and map telemetry");
+}
+
 Result<bool> Engine::initialize(const EngineConfig& config) {
     if (initialized_) {
         return true;
@@ -94,14 +290,21 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
 
     base_path_ = config.base_path;
     game_dir_ = config.game_dir;
+    register_default_cvars_and_commands();
 
-    core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first v0.3.0)");
+    core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first v0.4.0)");
     core::log_info("Engine", "JobSystem ready with " + std::to_string(jobs_.worker_count()) + " worker threads.");
 
     vfs_.clear_mounts();
     vfs_.mount_directory(config.base_path / "valve", 0);
     if (!config.game_dir.empty() && config.game_dir != "valve") {
         vfs_.mount_directory(config.base_path / config.game_dir, 10);
+    }
+
+    // Automatically run autoexec.cfg if present in VFS
+    if (auto cfg_res = vfs_.read_file("autoexec.cfg"); cfg_res) {
+        const std::string_view text(reinterpret_cast<const char*>(cfg_res.value().data()), cfg_res.value().size());
+        console_.execute_config(text);
     }
 
     rhi::DeviceCreateDesc rhi_desc{};
@@ -141,6 +344,10 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     return true;
 }
 
+bool Engine::execute_command(std::string_view line) {
+    return console_.execute_line(line);
+}
+
 u32 Engine::register_wad_bytes(std::span<const u8> wad_bytes) {
     auto tex_res = formats::decode_wad3_textures(wad_bytes);
     if (!tex_res) {
@@ -148,7 +355,7 @@ u32 Engine::register_wad_bytes(std::span<const u8> wad_bytes) {
     }
     u32 added = 0;
     {
-        std::scoped_lock lock(wad_mutex_);
+        std::scoped_lock lock(asset_mutex_);
         for (auto& tex : tex_res.value()) {
             const std::string key = formats::to_lower_ascii(tex.name);
             if (!key.empty()) {
@@ -161,9 +368,17 @@ u32 Engine::register_wad_bytes(std::span<const u8> wad_bytes) {
     return added;
 }
 
-void Engine::clear_registered_wads() {
-    std::scoped_lock lock(wad_mutex_);
+void Engine::register_external_asset(std::string relative_path, std::vector<u8> bytes) {
+    const std::string key = normalize_rel_key(relative_path);
+    if (key.empty() || bytes.empty()) return;
+    std::scoped_lock lock(asset_mutex_);
+    registered_assets_[key] = std::move(bytes);
+}
+
+void Engine::clear_registered_assets() {
+    std::scoped_lock lock(asset_mutex_);
     registered_wad_textures_.clear();
+    registered_assets_.clear();
 }
 
 Result<LoadedWorldInfo> Engine::load_bundled_testchamber() {
@@ -182,7 +397,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_file(const std::filesystem::path& bsp_p
     if (!parent.empty()) {
         wad_dirs.push_back(parent);
         if (parent.has_parent_path()) {
-            wad_dirs.push_back(parent.parent_path()); // e.g. valve/maps/c1a0.bsp -> valve/
+            wad_dirs.push_back(parent.parent_path());
         }
     }
     wad_dirs.push_back(base_path_ / game_dir_);
@@ -191,6 +406,133 @@ Result<LoadedWorldInfo> Engine::load_bsp_file(const std::filesystem::path& bsp_p
 
     core::log_info("Engine", "Loading GoldSrc BSP map: " + bsp_path.string());
     return load_bsp_memory(bytes_res.value(), wad_dirs, bsp_path.filename().string());
+}
+
+bool Engine::load_and_upload_skybox(
+    const std::string& skyname,
+    const std::vector<std::filesystem::path>& dirs
+) {
+    // Face order expected by VulkanDevice::upload_skybox: 0:+X(rt), 1:-X(lf), 2:+Y(up), 3:-Y(dn), 4:-Z(ft), 5:+Z(bk)
+    static constexpr std::array<const char*, 6> kSuffixes = {"rt", "lf", "up", "dn", "ft", "bk"};
+    const std::string base = skyname.empty() ? "desert" : formats::to_lower_ascii(skyname);
+
+    std::unordered_map<std::string, std::vector<u8>> mem_assets;
+    {
+        std::scoped_lock lock(asset_mutex_);
+        mem_assets = registered_assets_;
+    }
+
+    std::array<formats::TgaImage, 6> faces{};
+    bool loaded_all = true;
+    for (std::size_t i = 0; i < 6; ++i) {
+        const std::string rel = "gfx/env/" + base + kSuffixes[i] + ".tga";
+        auto raw = load_asset_bytes(rel, dirs, mem_assets);
+        if (!raw) {
+            loaded_all = false;
+            break;
+        }
+        auto img = formats::decode_tga(raw.value());
+        if (!img) {
+            loaded_all = false;
+            break;
+        }
+        faces[i] = std::move(img).value();
+    }
+
+    if (!loaded_all) {
+        faces = generate_procedural_desert_skybox();
+    } else {
+        core::log_info("Skybox", "Loaded 6-sided GoldSrc TGA skybox: gfx/env/" + base + "*.tga");
+    }
+
+    std::array<rhi::WorldTextureData, 6> upload_faces{};
+    for (std::size_t i = 0; i < 6; ++i) {
+        upload_faces[i] = rhi::WorldTextureData{faces[i].width, faces[i].height, faces[i].rgba8};
+    }
+    (void)device_->upload_skybox(upload_faces);
+    return loaded_all;
+}
+
+u32 Engine::load_and_upload_sprites(
+    const std::vector<formats::BspSpritePlacement>& placements,
+    const std::vector<std::filesystem::path>& dirs,
+    bool is_testchamber
+) {
+    std::unordered_map<std::string, std::vector<u8>> mem_assets;
+    {
+        std::scoped_lock lock(asset_mutex_);
+        mem_assets = registered_assets_;
+    }
+
+    std::vector<formats::DecodedTexture> sprite_textures;
+    std::vector<rhi::SpriteVertexData> sprite_verts;
+    std::vector<rhi::SpriteBatchData> sprite_batches;
+    std::unordered_map<std::string, u32> tex_map;
+
+    auto emit_quad = [&](Vec3 center, f32 half_w, f32 half_h, Vec3 col, f32 alpha) {
+        const f32 c[4] = {col.x, col.y, col.z, alpha};
+        const rhi::SpriteVertexData v0{{center.x, center.y, center.z}, {-half_w, -half_h}, {0, 1}, {c[0], c[1], c[2], c[3]}};
+        const rhi::SpriteVertexData v1{{center.x, center.y, center.z}, { half_w, -half_h}, {1, 1}, {c[0], c[1], c[2], c[3]}};
+        const rhi::SpriteVertexData v2{{center.x, center.y, center.z}, { half_w,  half_h}, {1, 0}, {c[0], c[1], c[2], c[3]}};
+        const rhi::SpriteVertexData v3{{center.x, center.y, center.z}, {-half_w,  half_h}, {0, 0}, {c[0], c[1], c[2], c[3]}};
+        sprite_verts.push_back(v0);
+        sprite_verts.push_back(v1);
+        sprite_verts.push_back(v2);
+        sprite_verts.push_back(v0);
+        sprite_verts.push_back(v2);
+        sprite_verts.push_back(v3);
+    };
+
+    u32 count = 0;
+    for (const auto& sp : placements) {
+        const std::string key = normalize_rel_key(sp.sprite_path);
+        u32 tex_idx = 0;
+        if (const auto it = tex_map.find(key); it != tex_map.end()) {
+            tex_idx = it->second;
+        } else {
+            auto raw = load_asset_bytes(key, dirs, mem_assets);
+            if (!raw) continue;
+            auto parsed = formats::parse_spr2(raw.value());
+            if (!parsed || parsed.value().frames.empty()) continue;
+            const auto& f0 = parsed.value().frames[0];
+            formats::DecodedTexture dt{};
+            dt.name = key;
+            dt.width = f0.width;
+            dt.height = f0.height;
+            dt.rgba8 = f0.rgba8;
+            tex_idx = static_cast<u32>(sprite_textures.size());
+            sprite_textures.push_back(std::move(dt));
+            tex_map.emplace(key, tex_idx);
+        }
+
+        const auto& dt = sprite_textures[tex_idx];
+        const f32 hw = static_cast<f32>(dt.width) * 0.5f * sp.scale;
+        const f32 hh = static_cast<f32>(dt.height) * 0.5f * sp.scale;
+        const u32 first_v = static_cast<u32>(sprite_verts.size());
+        emit_quad(sp.origin_yup, hw, hh, sp.color_rgb, 0.9f);
+        sprite_batches.push_back(rhi::SpriteBatchData{tex_idx, first_v, 6u, sp.additive});
+        ++count;
+    }
+
+    // Add warm overhead Black Mesa ceiling beacon halo sprites inside our bundled testchamber
+    if (is_testchamber && count == 0) {
+        sprite_textures.push_back(generate_glow_sprite_texture());
+        const u32 first_v = static_cast<u32>(sprite_verts.size());
+        emit_quad({0.0f, 128.0f, 0.0f}, 42.0f, 42.0f, {1.0f, 0.72f, 0.28f}, 0.85f);
+        emit_quad({350.0f, 165.0f, -150.0f}, 36.0f, 36.0f, {0.45f, 0.85f, 1.0f}, 0.80f);
+        sprite_batches.push_back(rhi::SpriteBatchData{0u, first_v, 12u, true});
+        count = 2;
+    }
+
+    rhi::SpriteUploadData up{};
+    up.vertices = sprite_verts;
+    up.batches = sprite_batches;
+    up.textures.reserve(sprite_textures.size());
+    for (const auto& t : sprite_textures) {
+        up.textures.push_back(rhi::WorldTextureData{t.width, t.height, t.rgba8});
+    }
+    (void)device_->upload_sprites(up);
+    return count;
 }
 
 Result<LoadedWorldInfo> Engine::load_bsp_memory(
@@ -202,39 +544,46 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         return Error{"Engine must be initialized before loading a BSP map"};
     }
 
-    // 1. Load BSP ClipNode collision world
     auto col_res = collision_.load_from_bsp30(bsp_bytes);
     const bool has_collision = col_res && col_res.value();
 
-    // 2. Collect WAD textures (registered Android WADs + host disk WADs)
     std::unordered_map<std::string, formats::DecodedTexture> external_textures;
+    std::unordered_map<std::string, std::vector<u8>> mem_assets;
     {
-        std::scoped_lock lock(wad_mutex_);
+        std::scoped_lock lock(asset_mutex_);
         external_textures = registered_wad_textures_;
+        mem_assets = registered_assets_;
     }
     for (const auto& dir : wad_search_dirs) {
         scan_wads_in_directory(dir, external_textures);
     }
 
-    // 3. Build BSP v30 visual mesh & lightmap atlas
     auto world_res = formats::build_bsp30_world(bsp_bytes, external_textures);
     if (!world_res) {
         return world_res.error();
     }
     formats::BspWorldMesh mesh = std::move(world_res).value();
 
-    // 4. Load & merge any MDL v10 studio props found in the game directory
-    u32 loaded_props = 0;
+    // Load animated MDL v10 studio props (with sibling *T.mdl skin fallback!)
+    animated_studios_.clear();
     std::unordered_map<std::string, formats::Mdl10Model> mdl_cache;
     for (const auto& prop : mesh.studio_props) {
-        const std::string key = formats::to_lower_ascii(prop.model_path);
+        const std::string key = normalize_rel_key(prop.model_path);
         auto it = mdl_cache.find(key);
         if (it == mdl_cache.end()) {
-            auto found = find_asset_in_dirs(prop.model_path, wad_search_dirs);
-            if (!found) continue;
-            auto mdl_bytes = read_host_file(*found);
+            auto mdl_bytes = load_asset_bytes(key, wad_search_dirs, mem_assets);
             if (!mdl_bytes) continue;
-            auto parsed = formats::parse_mdl10(mdl_bytes.value());
+
+            // Check for sibling *T.mdl external texture model (e.g. scientist.mdl -> scientistt.mdl)
+            std::vector<u8> tex_mdl_bytes;
+            if (key.size() > 4) {
+                const std::string t_key = key.substr(0, key.size() - 4) + "t.mdl";
+                if (auto tb = load_asset_bytes(t_key, wad_search_dirs, mem_assets); tb) {
+                    tex_mdl_bytes = std::move(*tb);
+                }
+            }
+
+            auto parsed = formats::parse_mdl10(mdl_bytes.value(), tex_mdl_bytes);
             if (!parsed || parsed.value().indices.empty()) continue;
             it = mdl_cache.emplace(key, std::move(parsed).value()).first;
         }
@@ -245,10 +594,14 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             mesh.textures.push_back(t);
         }
 
+        AnimatedStudioInstance inst{};
+        inst.model = mdl;
+        inst.origin_yup = prop.origin_yup;
+        inst.yaw_radians = prop.yaw_radians;
+        inst.vertex_offset = static_cast<u32>(mesh.vertices.size());
+
         const f32 cy = std::cos(prop.yaw_radians);
         const f32 sy = std::sin(prop.yaw_radians);
-        const u32 vert_base = static_cast<u32>(mesh.vertices.size());
-
         for (const auto& v : mdl.vertices) {
             const f32 rx = v.pos[0] * cy + v.pos[2] * sy + prop.origin_yup.x;
             const f32 ry = v.pos[1] + prop.origin_yup.y;
@@ -258,28 +611,25 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             const f32 nz = -v.normal[0] * sy + v.normal[2] * cy;
 
             mesh.vertices.push_back(formats::BspRenderVertex{
-                {rx, ry, rz},
-                {nx, ny, nz},
-                {v.uv[0], v.uv[1]},
-                {0.0f, 0.0f},
-                5.0f // Flag 5 = MDL v10 studio model shading
+                {rx, ry, rz}, {nx, ny, nz}, {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, 5.0f
             });
         }
 
         for (const auto& batch : mdl.batches) {
-            formats::BspDrawBatch db{};
-            db.texture_index = tex_base + batch.texture_index;
-            db.first_index = static_cast<u32>(mesh.indices.size());
-            db.index_count = batch.index_count;
+            const u32 world_first = static_cast<u32>(mesh.indices.size());
+            const u32 inst_first = static_cast<u32>(inst.indices.size());
             for (u32 k = 0; k < batch.index_count; ++k) {
-                mesh.indices.push_back(vert_base + mdl.indices[batch.first_index + k]);
+                const u32 idx_val = inst.vertex_offset + mdl.indices[batch.first_index + k];
+                mesh.indices.push_back(idx_val);
+                inst.indices.push_back(idx_val);
             }
-            mesh.batches.push_back(db);
+            mesh.batches.push_back(formats::BspDrawBatch{tex_base + batch.texture_index, world_first, batch.index_count, false, false});
+            inst.batches.push_back(rhi::WorldBatchData{tex_base + batch.texture_index, inst_first, batch.index_count, false});
         }
-        ++loaded_props;
+
+        animated_studios_.push_back(std::move(inst));
     }
 
-    // 5. Upload combined world + studio prop geometry to Vulkan RHI
     std::vector<rhi::WorldVertexData> gpu_verts;
     gpu_verts.reserve(mesh.vertices.size());
     for (const auto& v : mesh.vertices) {
@@ -292,16 +642,17 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         });
     }
 
-    std::vector<rhi::WorldBatchData> gpu_batches;
-    gpu_batches.reserve(mesh.batches.size());
+    full_world_indices_ = mesh.indices;
+    full_world_batches_.clear();
+    full_world_batches_.reserve(mesh.batches.size());
     for (const auto& b : mesh.batches) {
-        gpu_batches.push_back(rhi::WorldBatchData{b.texture_index, b.first_index, b.index_count});
+        full_world_batches_.push_back(rhi::WorldBatchData{b.texture_index, b.first_index, b.index_count, b.is_sky});
     }
 
     rhi::WorldUploadData upload{};
     upload.vertices = gpu_verts;
-    upload.indices = mesh.indices;
-    upload.batches = gpu_batches;
+    upload.indices = full_world_indices_;
+    upload.batches = full_world_batches_;
     upload.textures.reserve(mesh.textures.size());
     for (const auto& t : mesh.textures) {
         upload.textures.push_back(rhi::WorldTextureData{t.width, t.height, t.rgba8});
@@ -317,7 +668,14 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         return up_res.error();
     }
 
-    // 6. Spawn player with GoldSrc Walk physics enabled when ClipNodes are present
+    world_pvs_ = std::move(mesh.pvs);
+    last_pvs_leaf_ = -1;
+    last_pvs_enabled_ = console_.get_bool("r_pvs", true);
+
+    const bool custom_sky = load_and_upload_skybox(mesh.skyname, wad_search_dirs);
+    const bool is_tc = (map_label == "gsr_testchamber.bsp");
+    const u32 sprite_cnt = load_and_upload_sprites(mesh.sprites, wad_search_dirs, is_tc);
+
     player_.spawn_at_yup(mesh.spawn_position, mesh.spawn_yaw_radians);
     player_.set_noclip(!has_collision);
 
@@ -325,27 +683,120 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     world_info_.spawn_position = mesh.spawn_position;
     world_info_.spawn_yaw_radians = mesh.spawn_yaw_radians;
     world_info_.vertex_count = static_cast<u32>(mesh.vertices.size());
-    world_info_.triangle_count = static_cast<u32>(mesh.indices.size() / 3u);
+    world_info_.triangle_count = static_cast<u32>(full_world_indices_.size() / 3u);
     world_info_.texture_count = static_cast<u32>(mesh.textures.size());
-    world_info_.batch_count = static_cast<u32>(mesh.batches.size());
-    world_info_.studio_prop_count = loaded_props;
+    world_info_.batch_count = static_cast<u32>(full_world_batches_.size());
+    world_info_.studio_prop_count = static_cast<u32>(animated_studios_.size());
+    world_info_.sprite_count = sprite_cnt;
     world_info_.has_collision = has_collision;
+    world_info_.has_pvs = world_pvs_.valid();
+    world_info_.has_custom_skybox = custom_sky;
     has_world_ = true;
 
     core::log_info(
         "Engine",
         "World ready: " + world_info_.map_name +
             " (collision=" + std::string(has_collision ? "Walk/Hull" : "Noclip") +
-            ", props=" + std::to_string(loaded_props) + ")"
+            ", pvs=" + std::string(world_info_.has_pvs ? "ON" : "N/A") +
+            ", skybox=" + std::string(custom_sky ? "TGA" : "Procedural") +
+            ", props=" + std::to_string(world_info_.studio_prop_count) +
+            ", sprites=" + std::to_string(sprite_cnt) + ")"
     );
 
     return world_info_;
+}
+
+void Engine::update_pvs_if_needed(Vec3 camera_yup) {
+    if (!has_world_ || !device_ || !world_pvs_.valid()) {
+        return;
+    }
+
+    const bool pvs_on = console_.get_bool("r_pvs", true);
+    const i32 leaf = pvs_on ? world_pvs_.find_leaf_yup(camera_yup) : 0;
+
+    if (pvs_on == last_pvs_enabled_ && leaf == last_pvs_leaf_) {
+        return;
+    }
+    last_pvs_enabled_ = pvs_on;
+    last_pvs_leaf_ = leaf;
+
+    if (!pvs_on || leaf <= 0) {
+        device_->update_world_indices(full_world_indices_, full_world_batches_);
+        return;
+    }
+
+    std::vector<u32> vis_indices;
+    std::vector<formats::BspDrawBatch> vis_bsp_batches;
+    if (!world_pvs_.build_visible_geometry(leaf, vis_indices, vis_bsp_batches)) {
+        device_->update_world_indices(full_world_indices_, full_world_batches_);
+        return;
+    }
+
+    std::vector<rhi::WorldBatchData> gpu_batches;
+    gpu_batches.reserve(vis_bsp_batches.size() + animated_studios_.size() * 2u);
+    for (const auto& b : vis_bsp_batches) {
+        gpu_batches.push_back(rhi::WorldBatchData{b.texture_index, b.first_index, b.index_count, b.is_sky});
+    }
+
+    // Append animated studio props so they remain visible alongside PVS-culled world
+    for (const auto& inst : animated_studios_) {
+        for (const auto& sb : inst.batches) {
+            const u32 first = static_cast<u32>(vis_indices.size());
+            vis_indices.insert(
+                vis_indices.end(),
+                inst.indices.begin() + sb.first_index,
+                inst.indices.begin() + sb.first_index + sb.index_count
+            );
+            gpu_batches.push_back(rhi::WorldBatchData{sb.texture_index, first, sb.index_count, false});
+        }
+    }
+
+    device_->update_world_indices(vis_indices, gpu_batches);
+}
+
+void Engine::update_animated_studios(f32 time_seconds) {
+    if (!has_world_ || !device_ || animated_studios_.empty()) {
+        return;
+    }
+
+    for (const auto& inst : animated_studios_) {
+        if (inst.model.sequences.empty()) continue;
+        formats::evaluate_mdl10_pose(inst.model, 0u, time_seconds, scratch_pose_verts_);
+
+        scratch_gpu_verts_.resize(scratch_pose_verts_.size());
+        const f32 cy = std::cos(inst.yaw_radians);
+        const f32 sy = std::sin(inst.yaw_radians);
+        for (std::size_t i = 0; i < scratch_pose_verts_.size(); ++i) {
+            const auto& v = scratch_pose_verts_[i];
+            scratch_gpu_verts_[i] = rhi::WorldVertexData{
+                {v.pos[0] * cy + v.pos[2] * sy + inst.origin_yup.x,
+                 v.pos[1] + inst.origin_yup.y,
+                 -v.pos[0] * sy + v.pos[2] * cy + inst.origin_yup.z},
+                {v.normal[0] * cy + v.normal[2] * sy,
+                 v.normal[1],
+                 -v.normal[0] * sy + v.normal[2] * cy},
+                {v.uv[0], v.uv[1]},
+                {0.0f, 0.0f},
+                5.0f
+            };
+        }
+        device_->update_world_vertex_slice(inst.vertex_offset, scratch_gpu_verts_);
+    }
 }
 
 void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     if (!initialized_ || !has_world_) {
         return;
     }
+
+    physics::MoveParams mp{};
+    mp.gravity        = console_.get_float("sv_gravity", 800.0f);
+    mp.max_speed      = console_.get_float("sv_maxspeed", 320.0f);
+    mp.friction       = console_.get_float("sv_friction", 4.0f);
+    mp.accelerate     = console_.get_float("sv_accelerate", 10.0f);
+    mp.air_accelerate = console_.get_float("sv_airaccelerate", 10.0f);
+    player_.set_params(mp);
+
     player_.step(collision_, cmd, dt);
 }
 
@@ -359,7 +810,18 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     if (!initialized_ || !device_) {
         return false;
     }
-    const bool ok = device_->render_demo_frame(input);
+
+    rhi::FrameInput effective = input;
+    effective.overbright_scale = console_.get_float("r_overbright", 1.85f);
+    effective.enable_skybox = console_.get_bool("r_skybox", true);
+    if (console_.get_bool("r_fullbright", false)) {
+        effective.fullbright_mode = true;
+    }
+
+    update_pvs_if_needed(effective.camera_position);
+    update_animated_studios(effective.time_seconds);
+
+    const bool ok = device_->render_demo_frame(effective);
     if (ok) {
         ++frame_index_;
     }
@@ -385,6 +847,7 @@ void Engine::shutdown() {
         device_.reset();
     }
     collision_.clear();
+    animated_studios_.clear();
     initialized_ = false;
     has_world_ = false;
     core::log_info("Engine", "Engine shutdown complete after " + std::to_string(frame_index_) + " frames.");

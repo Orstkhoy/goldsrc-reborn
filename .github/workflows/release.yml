@@ -127,21 +127,22 @@ jobs:
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           cat <<'EOF' > release_notes.md
-          ## GoldSrc Reborn — Playable Physics, Models & Android Game Folder Support
+          ## GoldSrc Reborn — Skyboxes, Animated MDL v10, Sprites, PVS Culling & Console
 
           A modern C++20 successor to **Xash3D-FWGS** built natively on **Vulkan** for **Android** and **Desktop**.
 
           ### Highlights in This Release
-          - **Real GoldSrc BSP Hull Collision & Player Physics (`pm_shared`):** Authentic Hull 1 (standing) & Hull 3 (crouching) ClipNode tracing, gravity, ground friction, **18-unit stair climbing**, wall sliding, crouching with headroom checks, and classic **30 ups air-strafing / bunnyhopping** — with an instant **Walk / Noclip** toggle!
-          - **Bundled Original GoldSrc `BSP v30` Test Chamber (`gsr_testchamber.bsp`):** Boots straight into a playable Black Mesa-inspired test chamber with walkable stairs, jumpable hazard pedestal, `{` alpha-cutout grate railing, animated `!water` cooling pool, and baked RGB lightmaps (also attached as a standalone `.bsp` download!).
-          - **Real `MDL v10` Studio Models & `TGA` Skybox Decoder:** Parses GoldSrc `.mdl` (`IDST`) bones, paletted skins, and triangle strip/fan commands (`tricmds`) to render map studio props automatically, plus animated `!water` UV ripples in Vulkan.
-          - **Android `Game Folder` Picker (`ACTION_OPEN_DOCUMENT_TREE`) + Mobile HUD:** Pick your `valve/` or `cstrike/` folder once on Android to auto-load all `.wad` textures and browse all `.bsp` maps from an in-app **Maps** dialog — with **JUMP**, **Crouch**, **Walk/Noclip**, **Lights/Bright**, dual-thumb controls, and live **FPS + Speed (ups)** HUD.
+          - **6-Sided GoldSrc TGA Skybox Renderer:** Loads real `gfx/env/<skyname>{rt,lf,up,dn,ft,bk}.tga` skyboxes (from Desktop folders or Android SAF `Game Folder`) with clamp-to-edge zero-seam rendering at infinite depth, plus a procedural Black Mesa desert canyon skybox for `gsr_testchamber.bsp`.
+          - **Animated `MDL v10` Studio Models (`RLE` + Quaternion Slerp + `*T.mdl`):** Decodes authentic GoldSrc `mstudioanimvalue_t` RLE bone channels, smoothly interpolates bone rotations with quaternion slerp at 60/90/120Hz, and supports external `*T.mdl` texture packs.
+          - **Blended `SPR` v2 (`IDSP`) Sprites:** Parses GoldSrc v2 sprites (Normal, Additive, IndexAlpha, AlphaTest) and renders camera-facing billboards (`env_sprite`, `env_glow`) with dedicated Vulkan additive and alpha pipelines.
+          - **BSP PVS Visibility Culling (`Lump 4`):** Decompresses GoldSrc RLE leaf visibility bitsets per camera leaf to skip unseen rooms on large Half-Life 1 & CS 1.6 maps (`r_pvs 1` / `P` hotkey).
+          - **GoldSrc Console & CVar System:** Full `.cfg` parser (`autoexec.cfg`, `--exec`, `--cmd`) with live CVars (`sv_gravity`, `sv_maxspeed`, `sv_friction`, `r_fullbright`, `r_overbright`, `r_pvs`, `r_skybox`) and commands (`noclip`, `map`, `exec`, `status`) — plus an in-app **Console** button on Android!
 
           ### Downloads
-          - **Windows x64:** Unzip `goldsrc-reborn-*-windows-x64.zip` and run `goldsrc_reborn.exe` (WASD + Space + Ctrl, `V` Walk/Noclip, `F` Lights, drag & drop any `.bsp` onto the window!).
-          - **Android (`arm64-v8a`):** Install `goldsrc-reborn-*-android-arm64-v8a.apk` on Android 8.0+ (Vulkan 1.1+).
+          - **Windows x64:** Unzip `goldsrc-reborn-*-windows-x64.zip` and run `goldsrc_reborn.exe` (`WASD+Space+Ctrl`, `V` Noclip, `F` Lights, `P` PVS, `K` Skybox, drag & drop any `.bsp`!).
+          - **Android (`arm64-v8a`):** Install `goldsrc-reborn-*-android-arm64-v8a.apk` on Android 8.0+ (Vulkan 1.1+). Tap **Game Folder** to auto-load WADs, skyboxes, sprites, models, and maps from your `valve/` folder!
           - **Linux x64:** Extract `goldsrc-reborn-*-linux-x64.tar.gz` and run `./goldsrc_reborn`.
-          - **Standalone Open-Source BSP v30 Map:** `gsr_testchamber.bsp` (100% original open-source map; compatible with GoldSrc Reborn and classic GoldSrc tools).
+          - **Standalone Open-Source BSP v30 Map:** `gsr_testchamber.bsp`.
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -149,7 +150,7 @@ jobs:
             gh release edit "$TAG" --notes-file release_notes.md
           else
             gh release create "$TAG" artifacts/* \
-              --title "GoldSrc Reborn $TAG — Playable GoldSrc Physics, MDL10 & Android Folder Picker" \
+              --title "GoldSrc Reborn $TAG — Skyboxes, Animated MDL10, Sprites, PVS & Console" \
               --notes-file release_notes.md \
               --prerelease
           fi

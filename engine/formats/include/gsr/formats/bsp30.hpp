@@ -71,12 +71,79 @@ struct BspDrawBatch {
     u32 first_index = 0;
     u32 index_count = 0;
     bool alpha_masked = false;
+    bool is_sky = false;
 };
 
 struct BspStudioProp {
     std::string model_path; // e.g. "models/scientist.mdl"
     Vec3 origin_yup{};
     f32 yaw_radians = 0.0f;
+};
+
+struct BspSpritePlacement {
+    std::string sprite_path; // e.g. "sprites/glow01.spr"
+    Vec3 origin_yup{};
+    f32 scale = 1.0f;
+    bool additive = true;
+    Vec3 color_rgb{1.0f, 1.0f, 1.0f};
+};
+
+struct BspPvsPlane {
+    Vec3 normal{};
+    f32 dist = 0.0f;
+};
+
+struct BspPvsNode {
+    i32 plane_num = 0;
+    i16 children[2]{};
+};
+
+struct BspPvsLeaf {
+    i32 contents = -1;
+    i32 vis_ofs = -1;
+    u16 first_marksurface = 0;
+    u16 num_marksurfaces = 0;
+};
+
+struct BspFaceDrawSpan {
+    u32 texture_index = 0;
+    u32 first_index = 0;
+    u32 index_count = 0;
+    bool is_sky = false;
+    bool always_visible = false; // True for brush submodels (doors/crates)
+};
+
+// Complete GoldSrc BSP v30 Visibility (PVS) dataset for leaf-based room culling.
+struct BspPvsData {
+    std::vector<BspPvsPlane> planes;
+    std::vector<BspPvsNode> nodes;
+    std::vector<BspPvsLeaf> leaves;
+    std::vector<u16> marksurfaces;
+    std::vector<u8> visibility;
+    i32 head_node = 0;
+
+    // Indexed by original BSP face index; holds indices into `face_indices`.
+    std::vector<BspFaceDrawSpan> face_spans;
+    std::vector<u32> face_indices;
+    u32 texture_count = 0;
+
+    [[nodiscard]] bool valid() const noexcept {
+        return !nodes.empty() && leaves.size() > 1 && !visibility.empty() && !face_spans.empty();
+    }
+
+    // Finds the BSP leaf index containing `pos_yup` (0 = outside solid void).
+    [[nodiscard]] i32 find_leaf_yup(Vec3 pos_yup) const noexcept;
+
+    // Decompresses GoldSrc RLE PVS bitset for `leaf_index` (bit i corresponds to leaf i+1).
+    [[nodiscard]] std::vector<u8> decompress_pvs(i32 leaf_index) const;
+
+    // Rebuilds culled index buffer and per-texture batches for `leaf_index`.
+    // Returns false if PVS is inapplicable (leaf 0 / no vis) so caller uses full world.
+    bool build_visible_geometry(
+        i32 leaf_index,
+        std::vector<u32>& out_indices,
+        std::vector<BspDrawBatch>& out_batches
+    ) const;
 };
 
 struct BspWorldMesh {
@@ -94,6 +161,8 @@ struct BspWorldMesh {
     std::string skyname;
     std::vector<std::string> referenced_wads;
     std::vector<BspStudioProp> studio_props;
+    std::vector<BspSpritePlacement> sprites;
+    BspPvsData pvs;
 };
 
 [[nodiscard]] Result<BspHeader> parse_bsp30_header(std::span<const u8> bytes);

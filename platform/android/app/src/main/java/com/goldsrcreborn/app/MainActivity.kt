@@ -17,6 +17,7 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -84,37 +85,38 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         // Top HUD Bar
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(20, 14, 20, 14)
+            setPadding(18, 12, 18, 12)
         }
 
         statusLabel = TextView(this).apply {
-            text = "GoldSrc Reborn v0.3.0 [Vulkan]"
+            text = "GoldSrc Reborn v0.4.0 [Vulkan]"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.argb(145, 12, 14, 18))
-            setPadding(16, 10, 16, 10)
-            textSize = 12.5f
+            setPadding(14, 10, 14, 10)
+            textSize = 12f
         }
         topBar.addView(statusLabel)
 
         val btnMargin = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { leftMargin = 12 }
+        ).apply { leftMargin = 10 }
 
-        val folderBtn = makeHudButton("Game Folder", Color.argb(200, 224, 120, 16)) {
+        topBar.addView(makeHudButton("Game Folder", Color.argb(200, 224, 120, 16)) {
             openGameFolderPicker()
-        }
-        topBar.addView(folderBtn, btnMargin)
+        }, btnMargin)
 
-        val mapsBtn = makeHudButton("Maps", Color.argb(180, 44, 62, 86)) {
+        topBar.addView(makeHudButton("Maps", Color.argb(180, 44, 62, 86)) {
             showMapPickerDialog()
-        }
-        topBar.addView(mapsBtn, btnMargin)
+        }, btnMargin)
 
-        val openBspBtn = makeHudButton("Open .bsp", Color.argb(180, 44, 62, 86)) {
+        topBar.addView(makeHudButton("Open .bsp", Color.argb(180, 44, 62, 86)) {
             openBspPicker()
-        }
-        topBar.addView(openBspBtn, btnMargin)
+        }, btnMargin)
+
+        topBar.addView(makeHudButton("Console", Color.argb(180, 74, 52, 92)) {
+            showConsoleDialog()
+        }, btnMargin)
 
         fullbrightBtn = makeHudButton("Lights", Color.argb(175, 42, 48, 58)) {
             fullbright = !fullbright
@@ -161,14 +163,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             setPadding(34, 22, 34, 22)
             setOnTouchListener { _, ev ->
                 when (ev.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        nativeSetJump(true)
-                        true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        nativeSetJump(false)
-                        true
-                    }
+                    MotionEvent.ACTION_DOWN -> { nativeSetJump(true); true }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { nativeSetJump(false); true }
                     else -> false
                 }
             }
@@ -193,10 +189,29 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             text = label
             setTextColor(Color.WHITE)
             setBackgroundColor(bgColor)
-            setPadding(20, 10, 20, 10)
-            textSize = 12.5f
+            setPadding(16, 10, 16, 10)
+            textSize = 12f
             setOnClickListener { onClick() }
         }
+    }
+
+    private fun showConsoleDialog() {
+        val input = EditText(this).apply {
+            hint = "e.g. sv_gravity 200; r_pvs 1; r_skybox 1"
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("GoldSrc Console")
+            .setView(input)
+            .setPositiveButton("Run") { _, _ ->
+                val cmd = input.text.toString().trim()
+                if (cmd.isNotEmpty()) {
+                    nativeExecuteCommand(cmd)
+                    Toast.makeText(this, "Ran: $cmd", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun openGameFolderPicker() {
@@ -239,10 +254,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         var wadCount = 0
         var texCount = 0
+        var assetCount = 0
         val foundMaps = mutableListOf<MapEntry>()
         foundMaps.add(MapEntry("gsr_testchamber.bsp (Built-in)", null))
 
-        fun scanDir(childrenUri: Uri, allowSubMapsDir: Boolean) {
+        fun scanDir(childrenUri: Uri, relPrefix: String, depth: Int) {
+            if (depth > 3) return
             val projection = arrayOf(
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -255,11 +272,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     val mime = cursor.getString(2) ?: ""
                     val lower = name.lowercase()
                     val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    val relPath = if (relPrefix.isEmpty()) lower else "$relPrefix/$lower"
 
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        if (allowSubMapsDir && (lower == "maps" || lower == "valve" || lower == "cstrike")) {
-                            val subUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
-                            scanDir(subUri, lower != "maps")
+                        val subUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+                        if (lower == "valve" || lower == "cstrike") {
+                            scanDir(subUri, "", depth + 1)
+                        } else if (lower == "maps" || lower == "gfx" || lower == "env" ||
+                            lower == "sprites" || lower == "models"
+                        ) {
+                            scanDir(subUri, relPath, depth + 1)
                         }
                     } else if (lower.endsWith(".wad")) {
                         try {
@@ -272,20 +294,29 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                         }
                     } else if (lower.endsWith(".bsp")) {
                         foundMaps.add(MapEntry(name, docUri))
+                    } else if (lower.endsWith(".tga") || lower.endsWith(".spr") || lower.endsWith(".mdl")) {
+                        try {
+                            val bytes = contentResolver.openInputStream(docUri)?.use { it.readBytes() }
+                            if (bytes != null && bytes.isNotEmpty() && bytes.size <= 4 * 1024 * 1024) {
+                                nativeRegisterExternalAsset(relPath, bytes)
+                                assetCount++
+                            }
+                        } catch (_: Exception) {
+                        }
                     }
                 }
             }
         }
 
-        nativeClearRegisteredWads()
-        scanDir(rootChildrenUri, true)
+        nativeClearRegisteredAssets()
+        scanDir(rootChildrenUri, "", 0)
 
         discoveredMaps.clear()
         discoveredMaps.addAll(foundMaps)
 
         Toast.makeText(
             this,
-            "Loaded $wadCount WAD(s) ($texCount textures) and ${foundMaps.size - 1} map(s)",
+            "Loaded $wadCount WADs ($texCount tex), $assetCount sky/mdl/spr assets, ${foundMaps.size - 1} maps",
             Toast.LENGTH_LONG
         ).show()
 
@@ -393,9 +424,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) {
-            enableImmersiveMode()
-        }
+        if (hasFocus) enableImmersiveMode()
     }
 
     @Suppress("DEPRECATION")
@@ -448,8 +477,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeSetCrouch(enabled: Boolean)
     private external fun nativeSetNoclip(enabled: Boolean)
     private external fun nativeSetFullbright(enabled: Boolean)
+    private external fun nativeExecuteCommand(command: String)
     private external fun nativeRegisterWadBytes(bytes: ByteArray): Int
-    private external fun nativeClearRegisteredWads()
+    private external fun nativeRegisterExternalAsset(relPath: String, bytes: ByteArray)
+    private external fun nativeClearRegisteredAssets()
     private external fun nativeLoadTestchamber()
     private external fun nativeLoadBspBytes(bytes: ByteArray, name: String): Boolean
     private external fun nativeGetFps(): Int

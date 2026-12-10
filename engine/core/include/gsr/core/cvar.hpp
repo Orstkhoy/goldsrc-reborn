@@ -1,0 +1,64 @@
+#pragma once
+
+#include "gsr/core/types.hpp"
+
+#include <functional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace gsr::core {
+
+struct CVar {
+    std::string name;
+    std::string value;
+    std::string default_value;
+    std::string description;
+    f32 float_value = 0.0f;
+    i32 int_value = 0;
+
+    [[nodiscard]] bool as_bool() const noexcept { return int_value != 0; }
+};
+
+using CommandCallback = std::function<void(const std::vector<std::string>& args)>;
+
+// Classic Quake/GoldSrc CVar registry & command console (.cfg parser + command dispatch).
+class Console {
+public:
+    CVar& register_cvar(std::string name, std::string default_val, std::string description = {});
+    void register_command(std::string name, CommandCallback callback, std::string description = {});
+
+    [[nodiscard]] CVar* find_cvar(std::string_view name) noexcept;
+    [[nodiscard]] const CVar* find_cvar(std::string_view name) const noexcept;
+
+    bool set_cvar(std::string_view name, std::string_view value);
+    [[nodiscard]] f32 get_float(std::string_view name, f32 fallback = 0.0f) const noexcept;
+    [[nodiscard]] i32 get_int(std::string_view name, i32 fallback = 0) const noexcept;
+    [[nodiscard]] bool get_bool(std::string_view name, bool fallback = false) const noexcept;
+    [[nodiscard]] std::string get_string(std::string_view name, std::string_view fallback = {}) const;
+
+    // Executes a single command line (may contain ';' separators, quotes, and '//' comments).
+    bool execute_line(std::string_view line);
+    // Executes a multi-line GoldSrc .cfg script (autoexec.cfg / config.cfg).
+    u32 execute_config(std::string_view cfg_text);
+
+    [[nodiscard]] const std::vector<std::string>& history() const noexcept { return output_log_; }
+    void print(std::string line);
+
+private:
+    static std::string to_lower(std::string_view s);
+    static std::vector<std::string> tokenize_command(std::string_view cmd);
+    static void update_parsed_values(CVar& cv) noexcept;
+
+    struct CommandEntry {
+        CommandCallback callback;
+        std::string description;
+    };
+
+    std::unordered_map<std::string, CVar> cvars_;
+    std::unordered_map<std::string, CommandEntry> commands_;
+    std::vector<std::string> output_log_;
+};
+
+} // namespace gsr::core
