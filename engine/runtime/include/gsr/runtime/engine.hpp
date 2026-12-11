@@ -10,6 +10,8 @@
 #include "gsr/formats/bsp30.hpp"
 #include "gsr/formats/mdl10.hpp"
 #include "gsr/formats/wad3.hpp"
+#include "gsr/net/client.hpp"
+#include "gsr/net/server.hpp"
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
 #include "gsr/rhi/rhi_device.hpp"
@@ -120,6 +122,22 @@ public:
     [[nodiscard]] int player_armor() const noexcept { return hud_suit_; }
     [[nodiscard]] bool is_player_dead() const noexcept { return player_dead_; }
 
+    // Multiplayer (LAN, Self-Hosted Listen/Dedicated Server & Non-VAC Community Servers)
+    [[nodiscard]] Result<bool> host_lan_server(u16 port = net::kDefaultPort, u32 max_players = 8, std::string hostname = "");
+    [[nodiscard]] Result<bool> connect_to_server(std::string_view address_text);
+    void disconnect_multiplayer();
+    void send_chat_message(std::string_view text);
+    void start_lan_scan(u16 port = net::kDefaultPort);
+    void set_scoreboard_visible(bool visible) noexcept { scoreboard_open_ = visible; }
+    void toggle_scoreboard() noexcept { scoreboard_open_ = !scoreboard_open_; }
+    [[nodiscard]] bool is_scoreboard_visible() const noexcept { return scoreboard_open_; }
+    [[nodiscard]] bool is_multiplayer_connected() const noexcept { return net_client_.is_connected(); }
+    [[nodiscard]] bool is_hosting_server() const noexcept { return net_server_.is_running(); }
+    [[nodiscard]] std::string multiplayer_status_summary() const;
+    [[nodiscard]] std::vector<net::ServerBrowserEntry> lan_servers() const { return lan_scanner_.results(); }
+    [[nodiscard]] net::NetServer& net_server() noexcept { return net_server_; }
+    [[nodiscard]] net::NetClient& net_client() noexcept { return net_client_; }
+
     void resize(u32 width, u32 height);
     bool render_frame(const rhi::FrameInput& input);
     void tick_once();
@@ -153,6 +171,7 @@ private:
     void update_animated_studios(f32 time_seconds);
     void upload_active_viewmodel();
     void update_viewmodel_animation();
+    void update_remote_player_meshes();
     void trigger_screen_flash(f32 r, f32 g, f32 b, f32 a) noexcept;
 
     bool initialized_ = false;
@@ -197,6 +216,16 @@ private:
     formats::Mdl10Model active_vm_mdl_;
     std::vector<formats::MdlVertex> scratch_vm_pose_;
     std::vector<rhi::WorldVertexData> scratch_vm_gpu_;
+
+    // Networking & Multiplayer State
+    net::NetServer net_server_;
+    net::NetClient net_client_;
+    net::LanScanner lan_scanner_;
+    f64 net_clock_s_ = 0.0;
+    bool scoreboard_open_ = false;
+    std::vector<std::string> chat_lines_;
+    std::vector<std::string> kill_feed_;
+    std::vector<rhi::WorldVertexData> scratch_remote_verts_;
 
     // PVS & Dynamic Studio State
     formats::BspPvsData world_pvs_;

@@ -409,6 +409,7 @@ public:
 
     ~VulkanDevice() override {
         wait_idle();
+        destroy_dynamic_entity_resources();
         destroy_viewmodel_resources();
         destroy_hud_resources();
         destroy_sprite_resources();
@@ -631,6 +632,78 @@ public:
         }
         std::memcpy(vm_cpu_vertices_.data(), vertices.data(), n * sizeof(WorldVertexData));
         vm_vb_dirty_mask_ = kAllFrameSlotsMask;
+    }
+
+    void update_dynamic_entities(std::span<const WorldVertexData> vertices) override {
+        if (surface_ == VK_NULL_HANDLE || command_pool_ == VK_NULL_HANDLE || world_desc_layout_ == VK_NULL_HANDLE) {
+            return;
+        }
+        if (vertices.empty()) {
+            dyn_ent_vertex_count_ = 0;
+            return;
+        }
+
+        // Lazily initialize dynamic entity VB + procedural HEV multiplayer suit texture (single draw call!)
+        if (dyn_ent_vb_ == VK_NULL_HANDLE) {
+            constexpr std::size_t kMaxDynVerts = 8192u;
+            const VkDeviceSize vb_size = static_cast<VkDeviceSize>(kMaxDynVerts * sizeof(WorldVertexData));
+            const VkMemoryPropertyFlags host_flags =
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, dyn_ent_vb_, dyn_ent_vb_mem_) ||
+                vkMapMemory(device_, dyn_ent_vb_mem_, 0, vb_size, 0, &dyn_ent_vb_mapped_) != VK_SUCCESS) {
+                destroy_dynamic_entity_resources();
+                return;
+            }
+            dyn_ent_vb_capacity_ = kMaxDynVerts;
+
+            // 64x16 4-band HEV multiplayer character texture:
+            // [0..16]: HEV orange armor, [16..32]: dark slate undersuit,
+            // [32..48]: bright cyan visor/chest lambda, [48..64]: steel weapon/boots
+            std::vector<u8> skin(64u * 16u * 4u, 255u);
+            for (u32 y = 0; y < 16u; ++y) {
+                for (u32 x = 0; x < 64u; ++x) {
+                    u8 r = 224, g = 122, b = 20;
+                    if (x >= 16 && x < 32) { r = 42; g = 46; b = 54; }
+                    else if (x >= 32 && x < 48) { r = 64; g = 210; b = 235; }
+                    else if (x >= 48) { r = 136; g = 144; b = 156; }
+                    const std::size_t idx = (static_cast<std::size_t>(y) * 64u + x) * 4u;
+                    skin[idx + 0] = r; skin[idx + 1] = g; skin[idx + 2] = b; skin[idx + 3] = 255u;
+                }
+            }
+            static constexpr std::array<u8, 64> kWhite4x4 = {
+                255,255,255,255, 255,255,255,255, 255,255,255,255, 255,255,255,255,
+                255,255,255,255, 255,255,255,255, 255,255,255,255, 255,255,255,255,
+                255,255,255,255, 255,255,255,255, 255,255,255,255, 255,255,255,255,
+                255,255,255,255, 255,255,255,255, 255,255,255,255, 255,255,255,255
+            };
+            if (!upload_rgba8_texture(WorldTextureData{64, 16, skin}, dyn_ent_tex_) ||
+                !upload_rgba8_texture(WorldTextureData{4, 4, kWhite4x4}, dyn_ent_white_tex_)) {
+                destroy_dynamic_entity_resources();
+                return;
+            }
+
+            VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2u};
+            VkDescriptorPoolCreateInfo pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 1u, 1u, &pool_size};
+            if (vkCreateDescriptorPool(device_, &pool_ci, nullptr, &dyn_ent_desc_pool_) != VK_SUCCESS) {
+                destroy_dynamic_entity_resources();
+                return;
+            }
+            VkDescriptorSetAllocateInfo alloc_i{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, dyn_ent_desc_pool_, 1u, &world_desc_layout_};
+            if (vkAllocateDescriptorSets(device_, &alloc_i, &dyn_ent_desc_set_) != VK_SUCCESS) {
+                destroy_dynamic_entity_resources();
+                return;
+            }
+            VkDescriptorImageInfo diff_i{diffuse_sampler_, dyn_ent_tex_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkDescriptorImageInfo lm_i{lightmap_sampler_, dyn_ent_white_tex_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            std::array<VkWriteDescriptorSet, 2> w{};
+            w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dyn_ent_desc_set_, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &diff_i, nullptr, nullptr};
+            w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dyn_ent_desc_set_, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &lm_i, nullptr, nullptr};
+            vkUpdateDescriptorSets(device_, 2, w.data(), 0, nullptr);
+        }
+
+        const std::size_t n = std::min(vertices.size(), dyn_ent_vb_capacity_);
+        std::memcpy(dyn_ent_vb_mapped_, vertices.data(), n * sizeof(WorldVertexData));
+        dyn_ent_vertex_count_ = static_cast<u32>(n);
     }
 
     void resize(u32 width, u32 height) override {
@@ -2025,6 +2098,16 @@ private:
                 vkCmdDrawIndexed(cmd, batch.index_count, 1, batch.first_index, 0, 0);
             }
 
+            // Pass 1.5: Multiplayer Remote Players & Dynamic Entities (Single Draw Call, Zero Pass Breaks!)
+            if (dyn_ent_vertex_count_ > 0 && dyn_ent_vb_ != VK_NULL_HANDLE && dyn_ent_desc_set_ != VK_NULL_HANDLE) {
+                vkCmdBindVertexBuffers(cmd, 0, 1, &dyn_ent_vb_, &offset);
+                vkCmdBindDescriptorSets(
+                    cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
+                    0, 1, &dyn_ent_desc_set_, 0, nullptr
+                );
+                vkCmdDraw(cmd, dyn_ent_vertex_count_, 1, 0, 0);
+            }
+
             // Pass 2: Infinite-Distance 6-Sided Skybox (Early-Z skips all occluded world pixels!)
             if (draw_skybox) {
                 math::Mat4 view_rot = view;
@@ -2235,6 +2318,24 @@ private:
             skybox_desc_pool_ = VK_NULL_HANDLE;
         }
         for (auto& t : skybox_textures_) destroy_gpu_texture(t);
+    }
+
+    void destroy_dynamic_entity_resources() {
+        dyn_ent_vertex_count_ = 0;
+        dyn_ent_vb_capacity_ = 0;
+        dyn_ent_desc_set_ = VK_NULL_HANDLE;
+        if (dyn_ent_desc_pool_ != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(device_, dyn_ent_desc_pool_, nullptr);
+            dyn_ent_desc_pool_ = VK_NULL_HANDLE;
+        }
+        destroy_gpu_texture(dyn_ent_tex_);
+        destroy_gpu_texture(dyn_ent_white_tex_);
+        if (dyn_ent_vb_mapped_ != nullptr && dyn_ent_vb_mem_ != VK_NULL_HANDLE) {
+            vkUnmapMemory(device_, dyn_ent_vb_mem_);
+            dyn_ent_vb_mapped_ = nullptr;
+        }
+        if (dyn_ent_vb_ != VK_NULL_HANDLE) { vkDestroyBuffer(device_, dyn_ent_vb_, nullptr); dyn_ent_vb_ = VK_NULL_HANDLE; }
+        if (dyn_ent_vb_mem_ != VK_NULL_HANDLE) { vkFreeMemory(device_, dyn_ent_vb_mem_, nullptr); dyn_ent_vb_mem_ = VK_NULL_HANDLE; }
     }
 
     void destroy_viewmodel_resources() {
@@ -2457,6 +2558,17 @@ private:
     GpuTexture vm_white_tex_{};
     std::vector<WorldBatchData> vm_batches_;
     bool has_viewmodel_ = false;
+
+    // Multiplayer Remote Players & Dynamic Entity Batch Resources
+    VkBuffer dyn_ent_vb_ = VK_NULL_HANDLE;
+    VkDeviceMemory dyn_ent_vb_mem_ = VK_NULL_HANDLE;
+    void* dyn_ent_vb_mapped_ = nullptr;
+    std::size_t dyn_ent_vb_capacity_ = 0;
+    u32 dyn_ent_vertex_count_ = 0;
+    VkDescriptorPool dyn_ent_desc_pool_ = VK_NULL_HANDLE;
+    VkDescriptorSet dyn_ent_desc_set_ = VK_NULL_HANDLE;
+    GpuTexture dyn_ent_tex_{};
+    GpuTexture dyn_ent_white_tex_{};
 
     VkCommandPool command_pool_ = VK_NULL_HANDLE;
     std::array<FrameSync, kMaxFramesInFlight> frames_{};

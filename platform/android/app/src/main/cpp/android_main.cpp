@@ -85,6 +85,8 @@ struct AndroidRuntime {
     std::atomic<int> current_fps{0};
     std::atomic<int> current_speed_ups{0};
     std::atomic<bool> has_nearby_usable{false};
+    std::string mp_status_cache = "Offline";
+    std::string lan_servers_cache;
 
     // Survives surfaceDestroyed/surfaceCreated (e.g. while Android SAF Game Folder picker is open).
     // All Engine mutations are queued into pending_asset_ops and drained exclusively on render_thread.
@@ -436,6 +438,21 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                     g_app.engine->world_sim().has_nearby_usable(),
                     std::memory_order_relaxed
                 );
+
+                // Refresh thread-safe MP status & LAN server browser snapshot for UI dialogs
+                std::string mp_st = g_app.engine->multiplayer_status_summary();
+                std::string lan_rows;
+                for (const auto& s : g_app.engine->lan_servers()) {
+                    if (!lan_rows.empty()) lan_rows += '\n';
+                    lan_rows += s.address.to_string() + "|" + s.hostname + "|" + s.map_name + "|" +
+                                std::to_string(s.players) + "/" + std::to_string(s.max_players) + "|" +
+                                std::to_string(s.ping_ms) + "ms";
+                }
+                {
+                    std::scoped_lock lock(g_app.state_mutex);
+                    g_app.mp_status_cache = std::move(mp_st);
+                    g_app.lan_servers_cache = std::move(lan_rows);
+                }
             }
 
             frame.time_seconds = std::chrono::duration<float>(now - start_time).count();
@@ -734,6 +751,18 @@ Java_com_goldsrcreborn_app_MainActivity_nativeGetSpeedUps(JNIEnv*, jobject) {
 JNIEXPORT jboolean JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeHasNearbyUsable(JNIEnv*, jobject) {
     return g_app.has_nearby_usable.load(std::memory_order_relaxed) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeGetMpStatus(JNIEnv* env, jobject) {
+    std::scoped_lock lock(g_app.state_mutex);
+    return env->NewStringUTF(g_app.mp_status_cache.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeGetLanServers(JNIEnv* env, jobject) {
+    std::scoped_lock lock(g_app.state_mutex);
+    return env->NewStringUTF(g_app.lan_servers_cache.c_str());
 }
 
 JNIEXPORT void JNICALL

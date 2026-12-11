@@ -78,6 +78,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var optHudDraw = true
     private var optCrosshair = true
     private var optDrawViewmodel = true
+    private var optPlayerName = "Freeman"
 
     private val discoveredMaps = mutableListOf<MapEntry>(
         MapEntry("gsr_testchamber.bsp (Built-in)", null)
@@ -135,7 +136,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
 
         statusLabel = TextView(this).apply {
-            text = "GoldSrc Reborn v0.7.0 [Vulkan]"
+            text = "GoldSrc Reborn v0.8.0 [Vulkan]"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.argb(145, 12, 14, 18))
             setPadding(14, 10, 14, 10)
@@ -158,6 +159,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         topBar.addView(makeHudButton("Open .bsp", Color.argb(180, 44, 62, 86)) {
             openBspPicker()
+        }, btnMargin)
+
+        topBar.addView(makeHudButton("MP", Color.argb(200, 34, 118, 168)) {
+            showMultiplayerDialog()
         }, btnMargin)
 
         topBar.addView(makeHudButton("Console", Color.argb(180, 74, 52, 92)) {
@@ -321,6 +326,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         optHudDraw = prefs.getBoolean("hud_draw", true)
         optCrosshair = prefs.getBoolean("crosshair", true)
         optDrawViewmodel = prefs.getBoolean("r_drawviewmodel", true)
+        optPlayerName = prefs.getString("player_name", "Freeman") ?: "Freeman"
     }
 
     private fun saveAndApplyAllOptions() {
@@ -341,12 +347,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             .putBoolean("hud_draw", optHudDraw)
             .putBoolean("crosshair", optCrosshair)
             .putBoolean("r_drawviewmodel", optDrawViewmodel)
+            .putString("player_name", optPlayerName)
             .apply()
 
         if (surfaceReady) {
+            val safeName = optPlayerName.replace("\"", "").trim().ifEmpty { "Freeman" }
             val cmd = String.format(
                 Locale.US,
-                "default_fov %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d; volume %.2f; snd_mute %d; snd_footsteps %d; hud_draw %d; crosshair %d; r_drawviewmodel %d",
+                "default_fov %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d; volume %.2f; snd_mute %d; snd_footsteps %d; hud_draw %d; crosshair %d; r_drawviewmodel %d; name \"%s\"",
                 optFov,
                 optSensitivity,
                 if (optInvertY) 1 else 0,
@@ -362,7 +370,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 if (optFootsteps) 1 else 0,
                 if (optHudDraw) 1 else 0,
                 if (optCrosshair) 1 else 0,
-                if (optDrawViewmodel) 1 else 0
+                if (optDrawViewmodel) 1 else 0,
+                safeName
             )
             nativeExecuteCommand(cmd)
         }
@@ -501,6 +510,120 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             textSize = 12f
             setOnClickListener { onClick() }
         }
+    }
+
+    private fun showMultiplayerDialog() {
+        val status = if (surfaceReady) nativeGetMpStatus() else "Offline"
+        val items = arrayOf(
+            "Host LAN Game (UDP 27015)",
+            "Scan LAN Servers",
+            "Direct Connect (IP:Port)",
+            "Send Chat Message",
+            "Toggle Scoreboard",
+            "Player Name: $optPlayerName",
+            "Disconnect"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Multiplayer • $status")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> {
+                        nativeExecuteCommand("host 27015")
+                        Toast.makeText(this, "Hosting LAN server on UDP 27015!", Toast.LENGTH_LONG).show()
+                    }
+                    1 -> {
+                        nativeExecuteCommand("lan_scan")
+                        Toast.makeText(this, "Scanning LAN for servers...", Toast.LENGTH_SHORT).show()
+                        hudHandler.postDelayed({ showLanBrowserDialog() }, 850L)
+                    }
+                    2 -> {
+                        val ipInput = EditText(this).apply {
+                            hint = "e.g. 192.168.1.42:27015"
+                            setSingleLine(true)
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle("Direct Connect (LAN / Non-VAC)")
+                            .setView(ipInput)
+                            .setPositiveButton("Connect") { _, _ ->
+                                val addr = ipInput.text.toString().trim()
+                                if (addr.isNotEmpty()) {
+                                    nativeExecuteCommand("connect $addr")
+                                    Toast.makeText(this, "Connecting to $addr...", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
+                    3 -> {
+                        val chatInput = EditText(this).apply {
+                            hint = "Type message..."
+                            setSingleLine(true)
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle("Multiplayer Chat")
+                            .setView(chatInput)
+                            .setPositiveButton("Send") { _, _ ->
+                                val txt = chatInput.text.toString().trim()
+                                if (txt.isNotEmpty()) {
+                                    nativeExecuteCommand("say $txt")
+                                }
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
+                    4 -> nativeExecuteCommand("scores")
+                    5 -> {
+                        val nameInput = EditText(this).apply {
+                            setText(optPlayerName)
+                            setSingleLine(true)
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle("Set Player Name")
+                            .setView(nameInput)
+                            .setPositiveButton("Save") { _, _ ->
+                                val n = nameInput.text.toString().trim()
+                                if (n.isNotEmpty()) {
+                                    optPlayerName = n
+                                    saveAndApplyAllOptions()
+                                }
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
+                    6 -> {
+                        nativeExecuteCommand("disconnect")
+                        Toast.makeText(this, "Disconnected", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showLanBrowserDialog() {
+        val raw = if (surfaceReady) nativeGetLanServers() else ""
+        val rows = raw.split('\n').filter { it.isNotBlank() }
+        if (rows.isEmpty()) {
+            Toast.makeText(this, "No LAN servers found on UDP 27015", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = rows.map { row ->
+            val p = row.split('|')
+            if (p.size >= 5) "${p[1]} • ${p[2]} (${p[3]}) • ${p[4]} [${p[0]}]" else row
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("LAN Server Browser")
+            .setItems(labels) { _, which ->
+                val addr = rows[which].substringBefore('|')
+                nativeExecuteCommand("connect $addr")
+                Toast.makeText(this, "Joining $addr...", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("Rescan") { _, _ ->
+                nativeExecuteCommand("lan_scan")
+                hudHandler.postDelayed({ showLanBrowserDialog() }, 850L)
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun showConsoleDialog() {
@@ -1023,6 +1146,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeGetFps(): Int
     private external fun nativeGetSpeedUps(): Int
     private external fun nativeHasNearbyUsable(): Boolean
+    private external fun nativeGetMpStatus(): String
+    private external fun nativeGetLanServers(): String
     private external fun nativeStop()
 
     companion object {

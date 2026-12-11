@@ -10,6 +10,7 @@
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #if defined(_WIN32)
@@ -26,10 +27,15 @@ namespace {
 
 void print_usage() {
     std::cout
-        << "GoldSrc Reborn v0.7.0 — Vulkan GoldSrc Engine\n"
+        << "GoldSrc Reborn v0.8.0 — Vulkan GoldSrc Engine + LAN/Community Multiplayer\n"
         << "Usage: goldsrc_reborn [map.bsp] [options]\n"
         << "  --map=<path/to/map.bsp>        Load a GoldSrc BSP v30 map (default: bundled gsr_testchamber.bsp)\n"
-        << "  --cmd=\"<console commands>\"     Execute GoldSrc console commands on startup (e.g. \"sv_gravity 200\")\n"
+        << "  --host                         Host a LAN listen server on startup (UDP 27015)\n"
+        << "  --dedicated                    Run a headless 60 Hz dedicated UDP server\n"
+        << "  --port=<port>                  UDP port for --host / --dedicated (default: 27015)\n"
+        << "  --connect=<ip[:port]>          Connect to a multiplayer server on startup\n"
+        << "  --name=<player>                Set multiplayer player name\n"
+        << "  --cmd=\"<console commands>\"     Execute GoldSrc console commands on startup\n"
         << "  --exec=<file.cfg>              Execute a GoldSrc .cfg file on startup\n"
         << "  --backend=<auto|vulkan|null>   Select RHI backend (default: auto)\n"
         << "  --game=<mod_dir>               Game/mod directory (default: valve)\n"
@@ -64,10 +70,13 @@ void update_win32_title(Win32AppState& state, int fps) {
     const char* mode = state.engine->is_noclip() ? "NOCLIP" : "WALK";
     const char* wep = state.engine->weapons().active_spec().display_name;
     const std::string use_hint = state.engine->world_sim().has_nearby_usable() ? " | [E] USE" : "";
+    const std::string mp_tag = state.engine->is_multiplayer_connected()
+        ? (" | MP " + std::to_string(state.engine->net_client().ping_ms()) + "ms")
+        : "";
     const std::string title =
-        "GoldSrc Reborn v0.7.0 [Vulkan] | " + wi.map_name + " | " + wep +
+        "GoldSrc Reborn v0.8.0 [Vulkan] | " + wi.map_name + " | " + wep + mp_tag +
         " | " + mode + " | FOV " + std::to_string(fov) + " | " + std::to_string(fps) + " FPS | " + std::to_string(spd) +
-        " ups" + use_hint + " | RMB Fire | R Reload | 1-5/Q Wep | E Use | ~ Console";
+        " ups" + use_hint + " | RMB Fire | TAB Scores | R Reload | 1-5/Q Wep | ~ Console";
     SetWindowTextA(state.hwnd, title.c_str());
 }
 
@@ -275,7 +284,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
     HWND hwnd = CreateWindowExW(
         0,
         kClassName,
-        L"GoldSrc Reborn v0.7.0 — Vulkan",
+        L"GoldSrc Reborn v0.8.0 — Vulkan",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -368,6 +377,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
             cmd.use     = key_down('E');
             cmd.fire    = key_down(VK_RBUTTON) || key_down(VK_RETURN);
             cmd.reload  = key_down('R');
+            engine.set_scoreboard_visible(key_down(VK_TAB));
         }
 
         engine.step_player(cmd, dt);
@@ -426,7 +436,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         BlackPixel(dpy, screen), BlackPixel(dpy, screen)
     );
 
-    XStoreName(dpy, win, "GoldSrc Reborn v0.7.0 — Vulkan (WASD+Space+Ctrl | RMB Fire | R Reload | 1-5/Q Wep | E Use | ~ Console | ESC Quit)");
+    XStoreName(dpy, win, "GoldSrc Reborn v0.8.0 — Vulkan (WASD | RMB Fire | TAB Scores | R Reload | 1-5/Q Wep | E Use | ~ Console)");
     Atom wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(dpy, win, &wm_delete, 1);
     XSelectInput(
@@ -524,6 +534,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                 if (sym == XK_e || sym == XK_E) k_use = false;
                 if (sym == XK_r || sym == XK_R) k_reload = false;
                 if (sym == XK_Return) k_fire = false;
+                if (sym == XK_Tab) engine.set_scoreboard_visible(false);
                 if (sym == XK_Control_L || sym == XK_Control_R || sym == XK_c || sym == XK_C) k_ctrl = false;
                 if (sym == XK_Shift_L || sym == XK_Shift_R) k_sh = false;
             } else if (ev.type == KeyPress) {
@@ -608,6 +619,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                     if (sym == XK_e || sym == XK_E) k_use = true;
                     if (sym == XK_r || sym == XK_R) k_reload = true;
                     if (sym == XK_Return) k_fire = true;
+                    if (sym == XK_Tab) engine.set_scoreboard_visible(true);
                     if (sym == XK_Control_L || sym == XK_Control_R || sym == XK_c || sym == XK_C) k_ctrl = true;
                     if (sym == XK_Shift_L || sym == XK_Shift_R) k_sh = true;
                 }
@@ -693,6 +705,8 @@ int main(int argc, char** argv) {
     gsr::runtime::EngineConfig config{};
     std::vector<std::string> startup_cmds;
     bool headless = false;
+    bool dedicated = false;
+    gsr::u16 listen_port = gsr::net::kDefaultPort;
 
     for (int i = 1; i < argc; ++i) {
         std::string_view arg(argv[i]);
@@ -708,6 +722,20 @@ int main(int argc, char** argv) {
             config.graphics_backend = gsr::rhi::BackendType::Auto;
         } else if (arg == "--headless") {
             headless = true;
+        } else if (arg == "--dedicated") {
+            dedicated = true;
+            headless = true;
+            config.graphics_backend = gsr::rhi::BackendType::Null;
+            config.enable_audio = false;
+        } else if (arg == "--host") {
+            startup_cmds.emplace_back("host");
+        } else if (arg.starts_with("--port=")) {
+            try { listen_port = static_cast<gsr::u16>(std::stoi(std::string(arg.substr(7)))); } catch (...) {}
+            startup_cmds.push_back("port " + std::to_string(listen_port));
+        } else if (arg.starts_with("--connect=")) {
+            startup_cmds.push_back("connect " + std::string(arg.substr(10)));
+        } else if (arg.starts_with("--name=")) {
+            startup_cmds.push_back("name \"" + std::string(arg.substr(7)) + "\"");
         } else if (arg.starts_with("--map=")) {
             config.initial_map_path = std::string(arg.substr(6));
         } else if (arg.starts_with("--server-dll=")) {
@@ -746,6 +774,32 @@ int main(int argc, char** argv) {
         return 1;
     }
     for (const auto& cmd : startup_cmds) engine.execute_command(cmd);
+    if (dedicated) {
+        gsr::net::ServerConfig scfg{};
+        scfg.port = listen_port;
+        scfg.dedicated = true;
+        scfg.hostname = engine.console().get_string("hostname", "GoldSrc Reborn Dedicated");
+        scfg.map_name = engine.loaded_world_info().map_name;
+        scfg.spawn_eye_yup = engine.loaded_world_info().spawn_position;
+        scfg.spawn_yaw = engine.loaded_world_info().spawn_yaw_radians;
+        auto sres = engine.net_server().start(scfg);
+        if (!sres) {
+            gsr::core::log_error("Dedicated", sres.error().message);
+            engine.shutdown();
+            return 1;
+        }
+        gsr::core::log_info("Dedicated", "Running headless dedicated server on UDP " +
+                                             std::to_string(engine.net_server().bound_port()) + " (Ctrl+C to stop)...");
+        const auto t0 = std::chrono::steady_clock::now();
+        while (engine.net_server().is_running()) {
+            const double now_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            engine.net_server().tick(engine.collision(), now_s, 1.0f / 60.0f);
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        }
+        engine.shutdown();
+        return 0;
+    }
+
     engine.tick_once();
     engine.shutdown();
     return 0;

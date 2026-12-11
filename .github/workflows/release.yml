@@ -130,21 +130,20 @@ jobs:
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           cat <<'EOF' > release_notes.md
-          ## GoldSrc Reborn v0.7.0 — Playable Weapons, 3D Viewmodels, Health/HEV, Pickups & Breakables
+          ## GoldSrc Reborn v0.8.0 — LAN, Self-Hosted & Non-VAC Community Multiplayer
 
-          ### What's New in `v0.7.0`
-          - **5-Weapon Playable Arsenal & Hitscan Combat:** Equip, fire, reload, and switch between the **Crowbar**, **9mm Handgun**, **.357 Magnum**, **SPAS-12 Shotgun** (6-pellet spread), and **MP5 9mm AR** with realistic recoil kick, walk bobbing, muzzle flash glow, and weapon/reload audio.
-          - **Vulkan Cleared-Depth 3D Viewmodels (Pass 3.5):** Loads real animated Half-Life `/valve/models/v_*.mdl` viewmodels automatically when you select your `valve` folder — and includes clean-room procedural 3D weapon viewmodels out of the box when playing standalone!
-          - **Working Health, HEV Armor, Damage, Death & Respawn:** Authentic 80% HEV suit damage absorption, fall damage (`>580 ups`), underwater drowning, `trigger_hurt` hazards, translucent damage/heal/pickup screen flashes, death banner, and instant respawn.
-          - **Pickups, Wall Chargers & Shootable Breakables:** Walk over `item_healthkit`, `item_battery`, `weapon_*`, and `ammo_*` pickups; hold `USE` at `func_healthcharger` / `func_recharge` wall stations; shoot or crowbar `func_breakable` crates & glass to shatter them!
-          - **Upgraded HUD & Controls:** Live weapon name + `CLIP | RESERVE` ammo readout beside `+ HEALTH | HEV`, new Android **`FIRE`**, **`RLD`**, **`WEP`** thumb buttons, Desktop **RMB / Enter** Fire, **R** Reload, **1–5 / Q / Scroll** Weapons, plus console cheats (`impulse 101`, `god`, `hurt 25`).
-          - **Seamless GoldSrc Skybox Fix:** Fixed the skybox face mapping (`bk/ft/up/dn/rt/lf`) so Half-Life desert/canyon skyboxes wrap cleanly with zero cloud seams!
+          ### What's New in `v0.8.0`
+          - **Cross-Play LAN & Self-Hosted Multiplayer (Android ↔ Windows ↔ Linux):** Host a live 60 Hz listen server directly from your phone (**`MP` → `Host LAN Game`**) or PC (`--host` / `--dedicated` / console `host 27015`), and join over Wi-Fi via the **LAN Server Browser** or `connect <ip:port>`.
+          - **Custom GoldSrc-Inspired UDP `NetChannel` (`engine/net/`):** Cross-platform non-blocking Winsock2/POSIX UDP sockets, reliable + unreliable channels, 32-bit ACK history, RTT ping estimation, automatic multi-fragment reassembly, and bit-packed delta-compressed player snapshots.
+          - **Lag-Compensated Hitscan Combat & 3D Remote Players:** Server-authoritative 5-weapon combat with 500ms position-history rewind, 80% HEV armor absorption, frag/death tracking, automatic respawn, and smooth interpolated 3D HEV-suit remote players rendered in a single mobile-friendly Vulkan draw call!
+          - **Multiplayer HUD, Chat, Killfeed & Scoreboard:** Live `MP | PING XXms | F:N` readout, bottom-left chat log (`say <msg>`), top-right killfeed banners, and centered **`TAB` / Android Scoreboard**.
+          - **Standard `A2S_INFO` Server Queries:** Responds to and parses standard GoldSrc/ReHLDS `A2S_INFO` server info queries for non-VAC community server browsing.
 
           ### Downloads
-          - **Android (`arm64-v8a`):** Install `goldsrc-reborn-v0.7.0-android-arm64-v8a.apk` on Android 8.0+ (Vulkan 1.1+).
-          - **Windows x64:** Unzip `goldsrc-reborn-v0.7.0-windows-x64.zip` and run `goldsrc_reborn.exe`.
-          - **Linux x64:** Extract `goldsrc-reborn-v0.7.0-linux-x64.tar.gz` and run `./goldsrc_reborn`.
-          - **Standalone Open-Source BSP v30 Map:** `gsr_testchamber.bsp` (now includes a shootable crate, wall health charger, and pickups!).
+          - **Android (`arm64-v8a`):** Install `goldsrc-reborn-v0.8.0-android-arm64-v8a.apk` on Android 8.0+ (Vulkan 1.1+).
+          - **Windows x64:** Unzip `goldsrc-reborn-v0.8.0-windows-x64.zip` and run `goldsrc_reborn.exe` (supports `--host`, `--dedicated`, `--connect=<ip:port>`).
+          - **Linux x64:** Extract `goldsrc-reborn-v0.8.0-linux-x64.tar.gz` and run `./goldsrc_reborn`.
+          - **Standalone Open-Source BSP v30 Map:** `gsr_testchamber.bsp`.
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -152,7 +151,7 @@ jobs:
             gh release edit "$TAG" --notes-file release_notes.md
           else
             gh release create "$TAG" artifacts/* \
-              --title "GoldSrc Reborn $TAG — Playable Weapons, 3D Viewmodels & Health/HEV" \
+              --title "GoldSrc Reborn $TAG — LAN & Self-Hosted Multiplayer" \
               --notes-file release_notes.md \
               --prerelease
           fi

@@ -27,6 +27,7 @@ public:
     virtual void update_hud_vertices(std::span<const HudVertexData> vertices) = 0;
     [[nodiscard]] virtual Result<bool> upload_viewmodel(const ViewmodelUploadData& vm) = 0;
     virtual void update_viewmodel_vertices(std::span<const WorldVertexData> vertices) = 0;
+    virtual void update_dynamic_entities(std::span<const WorldVertexData> vertices) = 0;
     [[nodiscard]] virtual Extent2D display_extent() const noexcept = 0;
     virtual bool render_demo_frame(const FrameInput& input) = 0;
     virtual void wait_idle() = 0;

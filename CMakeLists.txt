@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.7.0
+    VERSION 0.8.0
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -245,6 +245,24 @@ target_link_libraries(gsr_world PUBLIC gsr_core gsr_formats gsr_physics)
 gsr_apply_warnings(gsr_world)
 
 # ------------------------------------------------------------------------------
+# Networking & Multiplayer (UDP Sockets, NetChannel, Listen/Dedicated Server, Client)
+# ------------------------------------------------------------------------------
+add_library(gsr_net STATIC
+    engine/net/src/udp_socket.cpp
+    engine/net/src/netchan.cpp
+    engine/net/src/server.cpp
+    engine/net/src/client.cpp
+)
+target_include_directories(gsr_net PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/net/include
+)
+target_link_libraries(gsr_net PUBLIC gsr_core gsr_formats gsr_physics gsr_world)
+if(WIN32)
+    target_link_libraries(gsr_net PRIVATE ws2_32)
+endif()
+gsr_apply_warnings(gsr_net)
+
+# ------------------------------------------------------------------------------
 # GoldSrc C-ABI Compatibility Bridge (hl.dll / client.dll / libhl.so / libclient.so)
 # ------------------------------------------------------------------------------
 add_library(gsr_compat STATIC
@@ -322,7 +340,7 @@ add_library(gsr_runtime STATIC
 target_include_directories(gsr_runtime PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime/include
 )
-target_link_libraries(gsr_runtime PUBLIC gsr_core gsr_rhi gsr_formats gsr_physics gsr_audio gsr_world gsr_ui gsr_compat)
+target_link_libraries(gsr_runtime PUBLIC gsr_core gsr_rhi gsr_formats gsr_physics gsr_audio gsr_world gsr_net gsr_ui gsr_compat)
 gsr_apply_warnings(gsr_runtime)
 
 # ------------------------------------------------------------------------------

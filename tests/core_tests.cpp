@@ -11,6 +11,10 @@
 #include "gsr/formats/test_map_gen.hpp"
 #include "gsr/formats/tga.hpp"
 #include "gsr/formats/wad3.hpp"
+#include "gsr/net/bitbuf.hpp"
+#include "gsr/net/client.hpp"
+#include "gsr/net/netchan.hpp"
+#include "gsr/net/server.hpp"
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
 #include "gsr/runtime/engine.hpp"
@@ -19,11 +23,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -898,6 +904,210 @@ void test_v070_hardening_regressions() {
     }
 }
 
+void test_multiplayer_udp_loopback() {
+    // 1. BitWriter / BitReader quantization round-trip
+    gsr::net::BitWriter bw;
+    bw.write_vec3_coord({123.5f, -456.25f, 78.875f});
+    bw.write_angle16(1.2345f);
+    bw.write_string("GoldSrc Reborn");
+    gsr::net::BitReader br(bw.span());
+    const gsr::Vec3 v = br.read_vec3_coord();
+    const gsr::f32 ang = br.read_angle16();
+    const std::string str = br.read_string();
+    expect(br.ok(), "BitReader parses quantized multiplayer packet cleanly");
+    expect(std::fabs(v.x - 123.5f) < 0.15f && std::fabs(v.y + 456.25f) < 0.15f && std::fabs(v.z - 78.875f) < 0.15f,
+           "Coord quantization preserves 1/8 unit precision");
+    expect(std::fabs(ang - 1.2345f) < 0.002f && str == "GoldSrc Reborn", "Angle16 and string round-trip accurately");
+
+    // 2. NetChannel multi-fragment reassembly (> 2400 bytes across 3 UDP fragments)
+    {
+        gsr::net::UdpSocket s_a, s_b;
+        expect(s_a.open_ephemeral() && s_b.open_ephemeral(), "Loopback UDP sockets open cleanly");
+        gsr::net::NetChannel ch_a, ch_b;
+        ch_a.reset(gsr::net::NetAddress::loopback(s_b.local_port()), 0.0);
+        ch_b.reset(gsr::net::NetAddress::loopback(s_a.local_port()), 0.0);
+
+        std::vector<gsr::u8> big(2600u);
+        for (std::size_t i = 0; i < big.size(); ++i) big[i] = static_cast<gsr::u8>((i * 37u) & 0xFFu);
+        ch_a.queue_reliable(big);
+        ch_a.transmit(s_a, 0.01);
+
+        std::array<gsr::u8, 2048> pkt{};
+        std::vector<gsr::u8> assembled;
+        bool got = false;
+        for (int tries = 0; tries < 20 && !got; ++tries) {
+            gsr::net::NetAddress src{};
+            const std::size_t n = s_b.recv_from(src, pkt);
+            if (n > 0 && ch_b.process_packet(std::span<const gsr::u8>(pkt.data(), n), 0.02, assembled)) {
+                got = true;
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        expect(got && assembled == big, "NetChannel transparently fragments & reassembles 2600-byte reliable payload");
+    }
+
+    // 3. Full 2-client authoritative NetServer + A2S_INFO + 30+ delta snapshots + hitscan frag + chat + disconnect
+    const auto bsp = gsr::formats::generate_testchamber_bsp30();
+    gsr::physics::BspCollisionWorld collision;
+    auto col_res = collision.load_from_bsp30(bsp);
+    expect(col_res && col_res.value(), "Collision world loads for multiplayer server test");
+
+    gsr::net::NetServer server;
+    gsr::net::ServerConfig scfg{};
+    scfg.port = 0; // Ephemeral port for zero CI conflicts
+    scfg.max_players = 8;
+    scfg.tickrate = 60.0f;
+    scfg.hostname = "CI Loopback Arena";
+    scfg.map_name = "gsr_testchamber.bsp";
+    scfg.spawn_eye_yup = {0.0f, 68.0f, 280.0f};
+    auto sres = server.start(scfg);
+    expect(sres && sres.value() && server.bound_port() != 0, "NetServer binds ephemeral UDP port");
+
+    const gsr::net::NetAddress srv_addr = gsr::net::NetAddress::loopback(server.bound_port());
+
+    // Query A2S_INFO
+    gsr::net::LanScanner scanner;
+    expect(scanner.query_a2s_info(srv_addr, 0.0), "LanScanner sends standard A2S_INFO query");
+    for (int i = 0; i < 15 && scanner.results().empty(); ++i) {
+        server.tick(collision, static_cast<gsr::f64>(i) * 0.016, 0.016f);
+        scanner.poll(static_cast<gsr::f64>(i) * 0.016 + 0.002);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    expect(!scanner.results().empty() &&
+               scanner.results()[0].hostname == "CI Loopback Arena" &&
+               scanner.results()[0].is_goldsrc_a2s,
+           "NetServer responds to standard GoldSrc/Source A2S_INFO server browser query");
+
+    gsr::net::NetClient c1, c2;
+    expect(c1.connect(srv_addr, "Freeman", 0.0) && c2.connect(srv_addr, "Shephard", 0.0),
+           "Two UDP clients initiate connection handshake");
+
+    gsr::f64 sim_t = 0.0;
+    for (int tick = 0; tick < 20 && !(c1.is_connected() && c2.is_connected()); ++tick) {
+        sim_t += 0.02;
+        server.tick(collision, sim_t, 0.02f);
+        c1.poll(sim_t);
+        c2.poll(sim_t);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    expect(c1.is_connected() && c2.is_connected(), "Both clients complete UDP handshake with server");
+    expect(server.connected_player_count() == 2u, "Server tracks 2 connected players");
+
+    // Exchange 35 delta snapshots while Client 1 runs forward and sends reliable chat
+    c1.send_chat("Hello Black Mesa");
+    bool got_chat = false;
+    gsr::Vec3 c1_initial_pos{};
+    bool captured_initial = false;
+
+    for (int tick = 0; tick < 40; ++tick) {
+        sim_t += 0.02;
+        gsr::physics::MoveCommand mc1{};
+        mc1.forward = (tick >= 5 && tick < 25) ? 1.0f : 0.0f;
+        mc1.yaw = 0.0f;
+        gsr::physics::MoveCommand mc2{};
+        mc2.yaw = 0.0f;
+
+        c1.send_user_cmd(mc1, static_cast<gsr::u8>(gsr::world::WeaponId::Magnum357), 0.02f, sim_t);
+        c2.send_user_cmd(mc2, static_cast<gsr::u8>(gsr::world::WeaponId::Handgun9mm), 0.02f, sim_t);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        server.tick(collision, sim_t, 0.02f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        c1.poll(sim_t);
+        c2.poll(sim_t);
+
+        if (!captured_initial && c1.local_player_state() != nullptr) {
+            c1_initial_pos = c1.local_player_state()->origin_goldsrc;
+            captured_initial = true;
+        }
+        for (const auto& ch : c2.take_chat_events()) {
+            if (ch.sender_name == "Freeman" && ch.text == "Hello Black Mesa") {
+                got_chat = true;
+            }
+        }
+    }
+
+    expect(c1.snapshots_received() >= 30u && c2.snapshots_received() >= 30u,
+           "Clients exchange 30+ delta-compressed snapshots cleanly");
+    expect(got_chat, "Reliable chat message replicates from Client 1 to Client 2");
+
+    const auto c2_sees = c2.sample_remote_players(sim_t);
+    expect(c2_sees.size() == 1u && c2_sees[0].name == "Freeman", "Client 2 interpolates Client 1 as remote player");
+    const gsr::f32 moved_dist = std::hypot(
+        c2_sees[0].origin_goldsrc.x - c1_initial_pos.x,
+        c2_sees[0].origin_goldsrc.y - c1_initial_pos.y
+    );
+    expect(moved_dist > 20.0f, "Client 1 movement replicates to Client 2 over delta snapshots");
+
+    // Aim Client 1 directly at Client 2 and fire lethal .357 Magnum shots to verify lag-comp hitscan & killfeed!
+    bool got_kill = false;
+    for (int shot = 0; shot < 8 && !got_kill; ++shot) {
+        const auto c1_remotes = c1.sample_remote_players(sim_t);
+        const auto* c1_self = c1.local_player_state();
+        if (c1_remotes.empty() || !c1_self) break;
+        const gsr::Vec3 eye1_y = gsr::physics::BspCollisionWorld::goldsrc_to_yup(
+            {c1_self->origin_goldsrc.x, c1_self->origin_goldsrc.y, c1_self->origin_goldsrc.z + 28.0f}
+        );
+        const gsr::Vec3 target_y = c1_remotes[0].origin_yup;
+        const gsr::f32 dx = target_y.x - eye1_y.x;
+        const gsr::f32 dy = target_y.y - eye1_y.y;
+        const gsr::f32 dz = target_y.z - eye1_y.z;
+        const gsr::f32 yaw = std::atan2(dx, -dz);
+        const gsr::f32 pitch = std::atan2(dy, std::hypot(dx, dz));
+
+        // Alternate fire pulse + cooldown frames (Magnum fire_interval = 0.68s)
+        for (int step = 0; step < 40; ++step) {
+            sim_t += 0.02;
+            gsr::physics::MoveCommand mc1{};
+            mc1.yaw = yaw;
+            mc1.pitch = pitch;
+            mc1.fire = (step == 0);
+            gsr::physics::MoveCommand mc2{};
+            c1.send_user_cmd(mc1, static_cast<gsr::u8>(gsr::world::WeaponId::Magnum357), 0.02f, sim_t);
+            c2.send_user_cmd(mc2, static_cast<gsr::u8>(gsr::world::WeaponId::Handgun9mm), 0.02f, sim_t);
+            server.tick(collision, sim_t, 0.02f);
+            c1.poll(sim_t);
+            c2.poll(sim_t);
+            for (const auto& kf : c2.take_kill_events()) {
+                if (kf.killer_name == "Freeman" && kf.victim_name == "Shephard") {
+                    got_kill = true;
+                }
+            }
+            if (got_kill) break;
+        }
+    }
+    expect(got_kill, "Server-authoritative hitscan gunfire frags remote player and broadcasts KillFeedEvent");
+
+    // Clean disconnect
+    c2.disconnect();
+    for (int i = 0; i < 10; ++i) {
+        sim_t += 0.02;
+        server.tick(collision, sim_t, 0.02f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    expect(server.connected_player_count() == 1u, "Server cleanly removes disconnected client");
+    c1.disconnect();
+    server.stop();
+
+    // 4. Listen-server Engine integration smoke test
+    gsr::runtime::Engine engine;
+    gsr::runtime::EngineConfig cfg{};
+    cfg.graphics_backend = gsr::rhi::BackendType::Null;
+    cfg.enable_audio = false;
+    cfg.load_default_testchamber = true;
+    expect(engine.initialize(cfg) && engine.host_lan_server(0, 8, "Engine Listen Test"),
+           "Engine boots listen server via host_lan_server");
+    gsr::physics::MoveCommand idle{};
+    for (int i = 0; i < 12; ++i) {
+        engine.step_player(idle, 0.02f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    expect(engine.is_multiplayer_connected(), "Listen server auto-connects local Engine client");
+    engine.set_scoreboard_visible(true);
+    engine.tick_once();
+    engine.shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -916,10 +1126,11 @@ int main() {
     test_bsp_tjunction_newell_winding();
     test_weapons_damage_pickups_and_breakables();
     test_v070_hardening_regressions();
+    test_multiplayer_udp_loopback();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.7.0 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.0 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

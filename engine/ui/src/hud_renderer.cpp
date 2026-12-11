@@ -334,6 +334,82 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
     } else if (state.water_level >= 2) {
         draw_text(screen_w_ * 0.5f - 54.0f * ui_s, screen_h_ * 0.64f, 0.95f * ui_s, "SWIMMING", 0.35f, 0.82f, 1.0f, 0.88f);
     }
+
+    // Multiplayer HUD: Ping/Frags badge, Chat log (bottom-left), Killfeed (top-right), TAB Scoreboard
+    if (state.is_multiplayer) {
+        const f32 bw = 240.0f * ui_s;
+        const f32 bh = 28.0f * ui_s;
+        draw_rect(pad, pad + 38.0f * ui_s, bw, bh, 0.04f, 0.06f, 0.10f, 0.62f);
+        draw_rect(pad, pad + 38.0f * ui_s, bw, 2.0f * ui_s, 0.25f, 0.78f, 1.0f, 0.78f);
+        draw_text(pad + 10.0f * ui_s, pad + 44.0f * ui_s, 0.85f * ui_s,
+                  "MP  PING " + std::to_string(state.ping_ms) + "MS  F:" + std::to_string(state.frags),
+                  0.65f, 0.92f, 1.0f, 0.96f);
+    }
+
+    if (!state.chat_lines.empty()) {
+        const f32 line_h = 18.0f * ui_s;
+        const std::size_t n = std::min<std::size_t>(state.chat_lines.size(), 5u);
+        const f32 ch_h = static_cast<f32>(n) * line_h + 12.0f * ui_s;
+        const f32 ch_y = by - ch_h - 10.0f * ui_s;
+        const f32 ch_w = std::min(520.0f * ui_s, screen_w_ * 0.48f);
+        draw_rect(pad, ch_y, ch_w, ch_h, 0.03f, 0.04f, 0.06f, 0.52f);
+        const std::size_t start = state.chat_lines.size() - n;
+        for (std::size_t i = 0; i < n; ++i) {
+            draw_text(pad + 8.0f * ui_s, ch_y + 6.0f * ui_s + static_cast<f32>(i) * line_h,
+                      0.82f * ui_s, state.chat_lines[start + i], 0.92f, 0.94f, 0.98f, 0.94f);
+        }
+    }
+
+    if (!state.kill_feed.empty()) {
+        const f32 line_h = 20.0f * ui_s;
+        const std::size_t n = std::min<std::size_t>(state.kill_feed.size(), 4u);
+        const f32 kf_w = 340.0f * ui_s;
+        const f32 kf_x = screen_w_ - pad - kf_w;
+        const f32 kf_y = 76.0f * ui_s;
+        const std::size_t start = state.kill_feed.size() - n;
+        for (std::size_t i = 0; i < n; ++i) {
+            const f32 y = kf_y + static_cast<f32>(i) * (line_h + 4.0f * ui_s);
+            draw_rect(kf_x, y, kf_w, line_h, 0.14f, 0.03f, 0.03f, 0.65f);
+            draw_text(kf_x + 8.0f * ui_s, y + 3.0f * ui_s, 0.80f * ui_s,
+                      state.kill_feed[start + i], 1.0f, 0.78f, 0.38f, 0.96f);
+        }
+    }
+
+    if (state.show_scoreboard && !state.scoreboard.empty()) {
+        const f32 sb_w = std::min(560.0f * ui_s, screen_w_ * 0.76f);
+        const f32 row_h = 24.0f * ui_s;
+        const f32 sb_h = (static_cast<f32>(state.scoreboard.size()) + 2.4f) * row_h;
+        const f32 sx = (screen_w_ - sb_w) * 0.5f;
+        const f32 sy = (screen_h_ - sb_h) * 0.5f;
+
+        draw_rect(sx, sy, sb_w, sb_h, 0.03f, 0.05f, 0.08f, 0.84f);
+        draw_rect(sx, sy, sb_w, 3.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.90f);
+        draw_text(sx + 16.0f * ui_s, sy + 10.0f * ui_s, 0.95f * ui_s,
+                  "GOLDSRC REBORN SCOREBOARD", kAmbR, kAmbG, kAmbB, 0.98f);
+        draw_text(sx + 16.0f * ui_s, sy + row_h + 6.0f * ui_s, 0.80f * ui_s,
+                  "PLAYER", 0.72f, 0.78f, 0.86f, 0.90f);
+        draw_text(sx + sb_w - 220.0f * ui_s, sy + row_h + 6.0f * ui_s, 0.80f * ui_s,
+                  "FRAGS", 0.72f, 0.78f, 0.86f, 0.90f);
+        draw_text(sx + sb_w - 140.0f * ui_s, sy + row_h + 6.0f * ui_s, 0.80f * ui_s,
+                  "DEATHS", 0.72f, 0.78f, 0.86f, 0.90f);
+        draw_text(sx + sb_w - 64.0f * ui_s, sy + row_h + 6.0f * ui_s, 0.80f * ui_s,
+                  "PING", 0.72f, 0.78f, 0.86f, 0.90f);
+
+        for (std::size_t i = 0; i < state.scoreboard.size(); ++i) {
+            const auto& e = state.scoreboard[i];
+            const f32 ry = sy + (static_cast<f32>(i) + 2.0f) * row_h + 4.0f * ui_s;
+            if (e.is_local) {
+                draw_rect(sx + 8.0f * ui_s, ry - 2.0f * ui_s, sb_w - 16.0f * ui_s, row_h, 0.95f, 0.62f, 0.12f, 0.20f);
+            }
+            const f32 tr = e.is_local ? 1.0f : 0.90f;
+            const f32 tg = e.is_local ? 0.82f : 0.92f;
+            const f32 tb = e.is_local ? 0.35f : 0.95f;
+            draw_text(sx + 16.0f * ui_s, ry + 3.0f * ui_s, 0.84f * ui_s, e.name, tr, tg, tb, 0.96f);
+            draw_text(sx + sb_w - 210.0f * ui_s, ry + 3.0f * ui_s, 0.84f * ui_s, std::to_string(e.frags), tr, tg, tb, 0.96f);
+            draw_text(sx + sb_w - 130.0f * ui_s, ry + 3.0f * ui_s, 0.84f * ui_s, std::to_string(e.deaths), tr, tg, tb, 0.96f);
+            draw_text(sx + sb_w - 60.0f * ui_s, ry + 3.0f * ui_s, 0.84f * ui_s, std::to_string(e.ping_ms), tr, tg, tb, 0.96f);
+        }
+    }
 }
 
 void HudRenderer::draw_console_overlay(std::span<const std::string> history, std::string_view input_line) {
@@ -343,7 +419,7 @@ void HudRenderer::draw_console_overlay(std::span<const std::string> history, std
     draw_rect(0.0f, h - 2.0f * ui_s, screen_w_, 2.0f * ui_s, 1.0f, 0.68f, 0.14f, 0.9f);
 
     draw_text(14.0f * ui_s, 10.0f * ui_s, 0.95f * ui_s,
-              "GOLDSRC REBORN CONSOLE (v0.7.0)", 1.0f, 0.72f, 0.20f, 0.95f);
+              "GOLDSRC REBORN CONSOLE (v0.8.0)", 1.0f, 0.72f, 0.20f, 0.95f);
 
     const f32 line_h = 18.0f * ui_s;
     const int max_lines = std::max(1, static_cast<int>((h - 62.0f * ui_s) / line_h));

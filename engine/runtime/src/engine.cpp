@@ -393,6 +393,11 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("hud_draw", "1", "Render 2D GoldSrc HUD overlay (0/1)");
     console_.register_cvar("crosshair", "1", "Render center crosshair (0/1)");
     console_.register_cvar("r_drawviewmodel", "1", "Render first-person 3D weapon viewmodel (0/1)");
+    console_.register_cvar("name", "Freeman", "Multiplayer player name");
+    console_.register_cvar("hostname", "GoldSrc Reborn LAN", "Hosted multiplayer server name");
+    console_.register_cvar("maxplayers", "8", "Maximum players on hosted server (1-16)");
+    console_.register_cvar("sv_tickrate", "60", "Authoritative server tickrate (Hz)");
+    console_.register_cvar("port", "27015", "Multiplayer UDP listen port");
 
     console_.register_command("noclip", [this](const std::vector<std::string>& args) {
         if (args.size() >= 2) {
@@ -538,6 +543,51 @@ void Engine::register_default_cvars_and_commands() {
             select_weapon(static_cast<world::WeaponId>(slot - 1));
         }
     }, "Switch active weapon slot (1=Crowbar, 2=9mm, 3=.357, 4=Shotgun, 5=MP5)");
+
+    console_.register_command("host", [this](const std::vector<std::string>& args) {
+        u16 port = static_cast<u16>(std::clamp(static_cast<int>(console_.get_float("port", 27015.0f)), 1024, 65535));
+        if (args.size() >= 2) {
+            try { port = static_cast<u16>(std::clamp(std::stoi(args[1]), 1, 65535)); } catch (...) {}
+        }
+        const u32 maxp = static_cast<u32>(std::clamp(static_cast<int>(console_.get_float("maxplayers", 8.0f)), 1, 16));
+        auto r = host_lan_server(port, maxp, console_.get_string("hostname", "GoldSrc Reborn LAN"));
+        console_.print(r ? ("Hosting LAN server on " + net::detect_local_ipv4() + ":" + std::to_string(net_server_.bound_port()))
+                         : ("Host failed: " + r.error().message));
+    }, "Host a local LAN listen server (host [port])");
+
+    console_.register_command("connect", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: connect <ip[:port]>");
+            return;
+        }
+        auto r = connect_to_server(args[1]);
+        console_.print(r ? ("Connecting to " + args[1] + "...")
+                         : ("Connect failed: " + r.error().message));
+    }, "Connect to a GoldSrc Reborn LAN or non-VAC server");
+
+    console_.register_command("disconnect", [this](const std::vector<std::string>&) {
+        disconnect_multiplayer();
+        console_.print("Disconnected from multiplayer.");
+    }, "Disconnect from multiplayer and stop any local server");
+
+    console_.register_command("say", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) return;
+        std::string msg;
+        for (std::size_t i = 1; i < args.size(); ++i) {
+            if (i > 1) msg += ' ';
+            msg += args[i];
+        }
+        send_chat_message(msg);
+    }, "Send a multiplayer chat message");
+
+    console_.register_command("lan_scan", [this](const std::vector<std::string>&) {
+        start_lan_scan(net::kDefaultPort);
+        console_.print("Scanning LAN (UDP 27015) for GoldSrc Reborn servers...");
+    }, "Broadcast a LAN discovery ping");
+
+    console_.register_command("scores", [this](const std::vector<std::string>&) {
+        toggle_scoreboard();
+    }, "Toggle multiplayer scoreboard overlay");
 }
 
 Result<bool> Engine::initialize(const EngineConfig& config) {
@@ -549,7 +599,7 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     game_dir_ = config.game_dir;
     register_default_cvars_and_commands();
 
-    core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first v0.7.0)");
+    core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first v0.8.0)");
     core::log_info("Engine", "JobSystem ready with " + std::to_string(jobs_.worker_count()) + " worker threads.");
 
     const auto audio_mode = (!config.enable_audio || config.graphics_backend == rhi::BackendType::Null)
@@ -1118,6 +1168,10 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     world_info_.has_custom_skybox = custom_sky;
     has_world_ = true;
 
+    if (net_server_.is_running()) {
+        net_server_.set_map_info(world_info_.map_name, world_info_.spawn_position, world_info_.spawn_yaw_radians);
+    }
+
     core::log_info(
         "Engine",
         "World ready: " + world_info_.map_name +
@@ -1273,6 +1327,169 @@ void Engine::respawn_player() {
     audio_.play({"items/suitchargeok1.wav", {}, false, 0.7f, 1.0f});
 }
 
+Result<bool> Engine::host_lan_server(u16 port, u32 max_players, std::string hostname) {
+    disconnect_multiplayer();
+
+    net::ServerConfig scfg{};
+    scfg.port = port;
+    scfg.max_players = max_players;
+    scfg.tickrate = console_.get_float("sv_tickrate", 60.0f);
+    scfg.hostname = hostname.empty() ? console_.get_string("hostname", "GoldSrc Reborn LAN") : std::move(hostname);
+    scfg.map_name = world_info_.map_name.empty() ? "gsr_testchamber.bsp" : world_info_.map_name;
+    scfg.spawn_eye_yup = world_info_.spawn_position;
+    scfg.spawn_yaw = world_info_.spawn_yaw_radians;
+
+    auto sres = net_server_.start(scfg);
+    if (!sres) {
+        return sres.error();
+    }
+
+    const u16 actual_port = net_server_.bound_port();
+    auto cres = net_client_.connect(
+        net::NetAddress::loopback(actual_port),
+        console_.get_string("name", "Freeman"),
+        net_clock_s_
+    );
+    if (!cres) {
+        net_server_.stop();
+        return cres.error();
+    }
+
+    chat_lines_.push_back("HOSTING LAN ON " + net::detect_local_ipv4() + ":" + std::to_string(actual_port));
+    return true;
+}
+
+Result<bool> Engine::connect_to_server(std::string_view address_text) {
+    disconnect_multiplayer();
+    auto parsed = net::NetAddress::parse(address_text, net::kDefaultPort);
+    if (!parsed) {
+        return Error{"Could not parse server address: " + std::string(address_text)};
+    }
+    auto res = net_client_.connect(*parsed, console_.get_string("name", "Freeman"), net_clock_s_);
+    if (!res) return res.error();
+    chat_lines_.push_back("CONNECTING TO " + parsed->to_string() + "...");
+    return true;
+}
+
+void Engine::disconnect_multiplayer() {
+    net_client_.disconnect();
+    net_server_.stop();
+    scoreboard_open_ = false;
+    if (device_) {
+        device_->update_dynamic_entities({});
+    }
+}
+
+void Engine::send_chat_message(std::string_view text) {
+    if (text.empty()) return;
+    if (net_client_.is_connected()) {
+        net_client_.send_chat(text);
+    } else {
+        chat_lines_.push_back(console_.get_string("name", "Freeman") + ": " + std::string(text));
+        if (chat_lines_.size() > 16u) chat_lines_.erase(chat_lines_.begin());
+    }
+}
+
+void Engine::start_lan_scan(u16 port) {
+    (void)lan_scanner_.start_scan(net_clock_s_, port);
+}
+
+std::string Engine::multiplayer_status_summary() const {
+    if (net_server_.is_running()) {
+        return "Hosting " + net::detect_local_ipv4() + ":" + std::to_string(net_server_.bound_port()) +
+               " (" + std::to_string(net_server_.connected_player_count()) + "/" +
+               std::to_string(net_server_.config().max_players) + " players)";
+    }
+    if (net_client_.is_connected()) {
+        return "Connected to " + net_client_.server_hostname() + " (" +
+               std::to_string(net_client_.ping_ms()) + " ms)";
+    }
+    if (net_client_.state() == net::ClientConnState::Connecting) {
+        return "Connecting to " + net_client_.server_address().to_string() + "...";
+    }
+    return "Offline (LAN IP: " + net::detect_local_ipv4() + ")";
+}
+
+void Engine::update_remote_player_meshes() {
+    if (!device_) return;
+    if (!net_client_.is_connected()) {
+        if (!scratch_remote_verts_.empty()) {
+            scratch_remote_verts_.clear();
+            device_->update_dynamic_entities({});
+        }
+        return;
+    }
+
+    const auto remotes = net_client_.sample_remote_players(net_clock_s_);
+    scratch_remote_verts_.clear();
+    if (remotes.empty()) {
+        device_->update_dynamic_entities({});
+        return;
+    }
+
+    auto emit_box = [&](Vec3 base_yup, f32 yaw, Vec3 mn, Vec3 mx, f32 u0, f32 u1) {
+        const f32 cy = std::cos(yaw);
+        const f32 sy = std::sin(yaw);
+        auto xf = [&](Vec3 p) -> Vec3 {
+            return {
+                p.x * cy + p.z * sy + base_yup.x,
+                p.y + base_yup.y,
+                -p.x * sy + p.z * cy + base_yup.z
+            };
+        };
+        auto xfn = [&](Vec3 n) -> Vec3 {
+            return {n.x * cy + n.z * sy, n.y, -n.x * sy + n.z * cy};
+        };
+        auto quad = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 n) {
+            const Vec3 pa = xf(a), pb = xf(b), pc = xf(c), pd = xf(d);
+            const Vec3 wn = xfn(n);
+            const rhi::WorldVertexData va{{pa.x, pa.y, pa.z}, {wn.x, wn.y, wn.z}, {u0, 0}, {0, 0}, 5.0f};
+            const rhi::WorldVertexData vb{{pb.x, pb.y, pb.z}, {wn.x, wn.y, wn.z}, {u1, 0}, {0, 0}, 5.0f};
+            const rhi::WorldVertexData vc{{pc.x, pc.y, pc.z}, {wn.x, wn.y, wn.z}, {u1, 1}, {0, 0}, 5.0f};
+            const rhi::WorldVertexData vd{{pd.x, pd.y, pd.z}, {wn.x, wn.y, wn.z}, {u0, 1}, {0, 0}, 5.0f};
+            scratch_remote_verts_.push_back(va);
+            scratch_remote_verts_.push_back(vb);
+            scratch_remote_verts_.push_back(vc);
+            scratch_remote_verts_.push_back(va);
+            scratch_remote_verts_.push_back(vc);
+            scratch_remote_verts_.push_back(vd);
+        };
+        quad({mn.x, mx.y, mx.z}, {mx.x, mx.y, mx.z}, {mx.x, mx.y, mn.z}, {mn.x, mx.y, mn.z}, {0, 1, 0});
+        quad({mn.x, mn.y, mn.z}, {mx.x, mn.y, mn.z}, {mx.x, mn.y, mx.z}, {mn.x, mn.y, mx.z}, {0, -1, 0});
+        quad({mx.x, mn.y, mx.z}, {mx.x, mn.y, mn.z}, {mx.x, mx.y, mn.z}, {mx.x, mx.y, mx.z}, {1, 0, 0});
+        quad({mn.x, mn.y, mn.z}, {mn.x, mn.y, mx.z}, {mn.x, mx.y, mx.z}, {mn.x, mx.y, mn.z}, {-1, 0, 0});
+        quad({mn.x, mn.y, mx.z}, {mx.x, mn.y, mx.z}, {mx.x, mx.y, mx.z}, {mn.x, mx.y, mx.z}, {0, 0, 1});
+        quad({mx.x, mn.y, mn.z}, {mn.x, mn.y, mn.z}, {mn.x, mx.y, mn.z}, {mx.x, mx.y, mn.z}, {0, 0, -1});
+    };
+
+    for (const auto& rp : remotes) {
+        if (!rp.alive) continue;
+        // GoldSrc hull origin sits 36u above feet standing (18u crouching)
+        const f32 half_h = rp.crouching ? 18.0f : 36.0f;
+        const Vec3 feet_yup{rp.origin_yup.x, rp.origin_yup.y - half_h, rp.origin_yup.z};
+        const f32 sy = rp.crouching ? 0.62f : 1.0f;
+
+        // Articulated clean-room HEV Suit Character facing -Z (yaw=0 -> north):
+        // Boots & Legs (dark undersuit)
+        emit_box(feet_yup, rp.yaw, {-9.0f, 0.0f, -5.0f}, {-2.0f, 30.0f * sy, 5.0f}, 0.28f, 0.46f);
+        emit_box(feet_yup, rp.yaw, { 2.0f, 0.0f, -5.0f}, { 9.0f, 30.0f * sy, 5.0f}, 0.28f, 0.46f);
+        // HEV Orange Armored Torso
+        emit_box(feet_yup, rp.yaw, {-11.0f, 30.0f * sy, -7.0f}, {11.0f, 56.0f * sy, 7.0f}, 0.04f, 0.22f);
+        // Cyan Chest Lambda Badge (front -Z)
+        emit_box(feet_yup, rp.yaw, {-4.0f, 40.0f * sy, -8.0f}, {4.0f, 49.0f * sy, -6.5f}, 0.54f, 0.72f);
+        // Helmet + Cyan Visor
+        emit_box(feet_yup, rp.yaw, {-6.5f, 56.0f * sy, -6.5f}, {6.5f, 70.0f * sy, 6.5f}, 0.04f, 0.22f);
+        emit_box(feet_yup, rp.yaw, {-5.5f, 61.0f * sy, -7.5f}, {5.5f, 66.5f * sy, -5.8f}, 0.54f, 0.72f);
+        // Right Arm + Weapon Barrel pointing forward (-Z)
+        emit_box(feet_yup, rp.yaw, {11.0f, 38.0f * sy, -10.0f}, {15.5f, 52.0f * sy, 4.0f}, 0.04f, 0.22f);
+        emit_box(feet_yup, rp.yaw, {11.5f, 43.0f * sy, -24.0f}, {14.5f, 47.0f * sy, -6.0f}, 0.78f, 0.96f);
+        // Left Arm
+        emit_box(feet_yup, rp.yaw, {-15.5f, 34.0f * sy, -6.0f}, {-11.0f, 52.0f * sy, 4.0f}, 0.04f, 0.22f);
+    }
+
+    device_->update_dynamic_entities(scratch_remote_verts_);
+}
+
 void Engine::upload_active_viewmodel() {
     if (!initialized_ || !device_) {
         return;
@@ -1415,12 +1632,33 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     if (flash_rgba_[3] > 0.0f) {
         flash_rgba_[3] = std::max(0.0f, flash_rgba_[3] - dt * 1.45f);
     }
+    net_clock_s_ += static_cast<f64>(std::clamp(dt, 0.001f, 0.05f));
+    lan_scanner_.poll(net_clock_s_);
+    if (net_server_.is_running()) {
+        net_server_.tick(collision_, net_clock_s_, dt);
+    }
 
     audio_.set_master_volume(console_.get_float("volume", 0.8f));
     audio_.set_muted(console_.get_bool("snd_mute", false));
 
     if (player_dead_) {
-        if (cmd.jump || cmd.fire) {
+        if (net_client_.state() != net::ClientConnState::Disconnected) {
+            net_client_.send_user_cmd(cmd, static_cast<u8>(weapons_.active_weapon()), dt, net_clock_s_);
+            if (net_server_.is_running()) {
+                net_server_.tick(collision_, net_clock_s_, 0.0f);
+            }
+            net_client_.poll(net_clock_s_);
+            if (const auto* ls = net_client_.local_player_state(); ls != nullptr) {
+                hud_health_ = static_cast<int>(ls->health);
+                hud_suit_ = static_cast<int>(ls->armor);
+                health_f_ = static_cast<f32>(hud_health_);
+                suit_f_ = static_cast<f32>(hud_suit_);
+                if ((ls->flags & net::kStateAlive) != 0u) {
+                    player_dead_ = false;
+                    net_client_.reconcile_local_player(player_, collision_);
+                }
+            }
+        } else if (cmd.jump || cmd.fire) {
             respawn_player();
         }
         audio_.update_listener(player_.eye_position_yup(), cmd.yaw, cmd.pitch);
@@ -1707,6 +1945,47 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         );
     }
 
+    // Multiplayer Client Sync (Send UserCmd, Receive Snapshots, Reconcile, Chat & Killfeed)
+    if (net_client_.state() != net::ClientConnState::Disconnected) {
+        net_client_.send_user_cmd(cmd, static_cast<u8>(weapons_.active_weapon()), dt, net_clock_s_);
+        if (net_server_.is_running()) {
+            net_server_.tick(collision_, net_clock_s_, 0.0f);
+        }
+        net_client_.poll(net_clock_s_);
+        net_client_.reconcile_local_player(player_, collision_);
+
+        if (const auto* ls = net_client_.local_player_state(); ls != nullptr) {
+            const int prev_hp = hud_health_;
+            hud_health_ = static_cast<int>(ls->health);
+            hud_suit_ = static_cast<int>(ls->armor);
+            health_f_ = static_cast<f32>(hud_health_);
+            suit_f_ = static_cast<f32>(hud_suit_);
+            player_dead_ = (ls->flags & net::kStateAlive) == 0u;
+            if (hud_health_ < prev_hp) {
+                trigger_screen_flash(0.92f, 0.08f, 0.06f, 0.35f);
+                audio_.play({"player/pl_pain2.wav", {}, false, 0.78f, 1.0f});
+            }
+        }
+
+        for (const auto& ch : net_client_.take_chat_events()) {
+            const std::string line = ch.sender_name + ": " + ch.text;
+            chat_lines_.push_back(line);
+            if (chat_lines_.size() > 16u) chat_lines_.erase(chat_lines_.begin());
+            console_.print("[CHAT] " + line);
+        }
+        for (const auto& kf : net_client_.take_kill_events()) {
+            const auto& sp = world::weapon_spec(static_cast<world::WeaponId>(kf.weapon_id));
+            const std::string line = kf.killer_name + " [" + sp.display_name + "] " + kf.victim_name;
+            kill_feed_.push_back(line);
+            if (kill_feed_.size() > 8u) kill_feed_.erase(kill_feed_.begin());
+            console_.print("[KILL] " + line);
+        }
+        for (const auto& wf : net_client_.take_weapon_fire_events()) {
+            const auto& sp = world::weapon_spec(static_cast<world::WeaponId>(wf.weapon_id));
+            audio_.play({sp.fire_sound, wf.origin_yup, true, 0.80f, 1.0f});
+        }
+    }
+
     audio_.update_listener(player_.eye_position_yup(), cmd.yaw, cmd.pitch);
 }
 
@@ -1732,6 +2011,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
 
     update_pvs_if_needed(effective.camera_position);
     update_animated_studios(effective.time_seconds);
+    update_remote_player_meshes();
     upload_active_viewmodel();
     update_viewmodel_animation();
     last_frame_time_ = effective.time_seconds;
@@ -1772,6 +2052,25 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         st.water_level = player_.water_level();
         st.noclip = player_.is_noclip();
         st.map_label = world_info_.map_name;
+        st.is_multiplayer = net_client_.is_connected();
+        st.chat_lines = chat_lines_;
+        st.kill_feed = kill_feed_;
+        st.show_scoreboard = scoreboard_open_ && net_client_.is_connected();
+        if (st.is_multiplayer) {
+            st.ping_ms = static_cast<int>(net_client_.ping_ms());
+            if (const auto* ls = net_client_.local_player_state(); ls != nullptr) {
+                st.frags = static_cast<int>(ls->frags);
+                st.deaths = static_cast<int>(ls->deaths);
+            }
+            if (st.show_scoreboard) {
+                for (const auto& p : net_client_.active_players()) {
+                    st.scoreboard.push_back(ui::HudScoreEntry{
+                        p.name, p.frags, p.deaths, static_cast<int>(p.ping_ms),
+                        p.slot == net_client_.local_slot()
+                    });
+                }
+            }
+        }
         hud_.draw_goldsrc_hud(st);
 
         if (client_bridge_.is_loaded()) {
@@ -1814,6 +2113,8 @@ void Engine::shutdown() {
         return;
     }
 
+    lan_scanner_.stop();
+    disconnect_multiplayer();
     jobs_.wait_idle();
     client_bridge_.unload();
     server_bridge_.unload();

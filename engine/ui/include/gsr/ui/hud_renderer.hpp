@@ -31,6 +31,14 @@ struct HudFontAtlas {
     std::vector<u8> rgba8;
 };
 
+struct HudScoreEntry {
+    std::string name;
+    int frags = 0;
+    int deaths = 0;
+    int ping_ms = 0;
+    bool is_local = false;
+};
+
 struct HudStatusState {
     int health = 100;
     int suit = 25;
@@ -51,6 +59,14 @@ struct HudStatusState {
     int water_level = 0;
     bool noclip = false;
     bool console_open = false;
+    bool is_multiplayer = false;
+    int ping_ms = 0;
+    int frags = 0;
+    int deaths = 0;
+    bool show_scoreboard = false;
+    std::vector<HudScoreEntry> scoreboard;
+    std::vector<std::string> chat_lines;
+    std::vector<std::string> kill_feed;
     std::string map_label;
 };
 
