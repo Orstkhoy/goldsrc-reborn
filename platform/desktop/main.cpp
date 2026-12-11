@@ -348,6 +348,14 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                         const bool sky = !state->engine->console().get_bool("r_skybox", true);
                         state->engine->console().set_cvar("r_skybox", sky ? "1" : "0");
                     }
+                } else if (wparam == VK_F6) {
+                    if (!is_repeat) {
+                        (void)state->engine->save_game("quicksave");
+                    }
+                } else if (wparam == VK_F9) {
+                    if (!is_repeat) {
+                        (void)state->engine->load_game("quicksave");
+                    }
                 } else if (wparam == VK_OEM_4) { // '[' decrease FOV
                     const float f = std::clamp(state->engine->console().get_float("default_fov", 90.0f) - 5.0f, 60.0f, 120.0f);
                     state->engine->console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
@@ -595,6 +603,11 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
 
         if (!state.menu.open && engine.has_loaded_world()) {
             engine.step_player(cmd, dt);
+            gsr::f32 ry = 0.0f, rp = 0.0f;
+            if (engine.take_restored_view_angles(ry, rp)) {
+                state.cam.yaw = ry;
+                state.cam.pitch = rp;
+            }
         }
 
         gsr::rhi::FrameInput frame{};
@@ -841,6 +854,10 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                             engine.select_weapon(static_cast<gsr::world::WeaponId>(sym - XK_1));
                         } else if (sym == XK_q || sym == XK_Q) {
                             engine.cycle_weapon(1);
+                        } else if (sym == XK_F6) {
+                            (void)engine.save_game("quicksave");
+                        } else if (sym == XK_F9) {
+                            (void)engine.load_game("quicksave");
                         }
                     }
                     if (sym == XK_bracketleft) {
@@ -946,6 +963,11 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         }
         if (!menu.open && engine.has_loaded_world()) {
             engine.step_player(cmd, dt);
+            gsr::f32 ry = 0.0f, rp = 0.0f;
+            if (engine.take_restored_view_angles(ry, rp)) {
+                cam.yaw = ry;
+                cam.pitch = rp;
+            }
         }
 
         gsr::rhi::FrameInput frame{};

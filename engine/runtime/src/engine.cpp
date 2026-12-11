@@ -475,6 +475,26 @@ void Engine::register_default_cvars_and_commands() {
         console_.print("Fired target: " + args[1]);
     }, "Trigger interactive map entities by targetname");
 
+    console_.register_command("save", [this](const std::vector<std::string>& args) {
+        const std::string slot = (args.size() >= 2 && !args[1].empty()) ? args[1] : "quicksave";
+        auto res = save_game(slot);
+        if (res) {
+            console_.print("Saved game to slot '" + slot + "'.");
+        } else {
+            console_.print("save failed: " + res.error().message);
+        }
+    });
+
+    console_.register_command("load", [this](const std::vector<std::string>& args) {
+        const std::string slot = (args.size() >= 2 && !args[1].empty()) ? args[1] : "quicksave";
+        auto res = load_game(slot);
+        if (res) {
+            console_.print("Loaded game from slot '" + slot + "'.");
+        } else {
+            console_.print("load failed: " + res.error().message);
+        }
+    });
+
     console_.register_command("ent_dump", [this](const std::vector<std::string>& args) {
         if (loaded_entities_.empty()) {
             console_.print("ent_dump: no entities loaded.");
@@ -806,6 +826,7 @@ void Engine::register_external_asset(std::string relative_path, std::vector<u8> 
     registered_assets_[key] = std::move(bytes);
     if (key.find("models/v_") != std::string::npos) {
         uploaded_vm_weapon_ = world::WeaponId::Count;
+        remote_player_mdl_dirty_ = true;
     }
 }
 
@@ -816,6 +837,7 @@ void Engine::unregister_external_asset(std::string_view relative_path) {
     if (registered_assets_.erase(key) > 0u) {
         if (key.find("models/v_") != std::string::npos) {
             uploaded_vm_weapon_ = world::WeaponId::Count;
+        remote_player_mdl_dirty_ = true;
         }
     }
 }
@@ -826,6 +848,7 @@ void Engine::clear_registered_assets() {
         registered_wad_textures_.clear();
         registered_assets_.clear();
         uploaded_vm_weapon_ = world::WeaponId::Count;
+        remote_player_mdl_dirty_ = true;
     }
     audio_.clear_external_clips();
 }
@@ -1329,6 +1352,140 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         }
     }
 
+    // Load world simulation early so NPCs (monster_*) can be bound directly to studio meshes
+    audio_.stop_all();
+    world_sim_.load_from_world(mesh);
+
+    // Append visible 3D NPC / Monster models (authentic /valve/models/*.mdl or procedural fallback)
+    std::array<u32, 3> fallback_npc_tex_idx = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
+    auto get_fallback_npc_tex = [&](int cat) -> u32 {
+        if (fallback_npc_tex_idx[cat] != UINT32_MAX) return fallback_npc_tex_idx[cat];
+        formats::DecodedTexture dt{};
+        dt.name = "gsr_npc_fallback_" + std::to_string(cat);
+        dt.width = 4; dt.height = 4;
+        dt.rgba8.resize(4u * 4u * 4u, 255u);
+        u8 r = 196, g = 60, b = 52; // 0 = Hostile (crimson)
+        if (cat == 1) { r = 225; g = 230; b = 235; }      // 1 = Scientist (white lab coat)
+        else if (cat == 2) { r = 60; g = 104; b = 178; }  // 2 = Barney / GMan (blue suit)
+        for (std::size_t px = 0; px < 16u; ++px) {
+            dt.rgba8[px * 4u + 0] = r; dt.rgba8[px * 4u + 1] = g;
+            dt.rgba8[px * 4u + 2] = b; dt.rgba8[px * 4u + 3] = 255u;
+        }
+        const u32 idx = static_cast<u32>(mesh.textures.size());
+        mesh.textures.push_back(std::move(dt));
+        fallback_npc_tex_idx[cat] = idx;
+        return idx;
+    };
+
+    for (const auto& npc : world_sim_.npcs()) {
+        if (npc.model_path.empty()) continue;
+        const std::string mdl_key = normalize_rel_key(npc.model_path);
+        const Vec3 org_yup = physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc);
+
+        AnimatedStudioInstance inst{};
+        inst.origin_yup = org_yup;
+        inst.yaw_radians = npc.yaw_radians;
+        inst.npc_id = npc.id;
+        inst.vertex_offset = static_cast<u32>(mesh.vertices.size());
+
+        bool loaded_mdl = false;
+        if (auto mdl_bytes = load_asset_bytes(mdl_key, wad_search_dirs, mem_assets); mdl_bytes) {
+            std::vector<u8> tex_mdl_bytes;
+            if (mdl_key.size() > 4) {
+                const std::string t_key = mdl_key.substr(0, mdl_key.size() - 4) + "t.mdl";
+                if (auto tb = load_asset_bytes(t_key, wad_search_dirs, mem_assets); tb) {
+                    tex_mdl_bytes = std::move(*tb);
+                }
+            }
+            if (auto parsed = formats::parse_mdl10(mdl_bytes.value(), tex_mdl_bytes);
+                parsed && !parsed.value().vertices.empty() && !parsed.value().indices.empty()) {
+                inst.model = std::move(parsed).value();
+                const u32 tex_base = static_cast<u32>(mesh.textures.size());
+                for (const auto& t : inst.model.textures) {
+                    mesh.textures.push_back(t);
+                }
+                const f32 cy = std::cos(inst.yaw_radians);
+                const f32 sy = std::sin(inst.yaw_radians);
+                for (const auto& v : inst.model.vertices) {
+                    formats::BspRenderVertex rv{};
+                    rv.pos[0] = v.pos[0] * cy + v.pos[2] * sy + org_yup.x;
+                    rv.pos[1] = v.pos[1] + org_yup.y;
+                    rv.pos[2] = -v.pos[0] * sy + v.pos[2] * cy + org_yup.z;
+                    rv.normal[0] = v.normal[0] * cy + v.normal[2] * sy;
+                    rv.normal[1] = v.normal[1];
+                    rv.normal[2] = -v.normal[0] * sy + v.normal[2] * cy;
+                    rv.uv[0] = v.uv[0]; rv.uv[1] = v.uv[1];
+                    rv.flags = 5.0f;
+                    mesh.vertices.push_back(rv);
+                }
+                for (const auto& mb : inst.model.batches) {
+                    const u32 batch_first_world = static_cast<u32>(mesh.indices.size());
+                    const u32 batch_first_local = static_cast<u32>(inst.indices.size());
+                    for (u32 k = 0; k < mb.index_count; ++k) {
+                        const u32 idx = inst.vertex_offset + inst.model.indices[mb.first_index + k];
+                        mesh.indices.push_back(idx);
+                        inst.indices.push_back(idx);
+                    }
+                    const u32 t_idx = tex_base + mb.texture_index;
+                    mesh.batches.push_back(formats::BspDrawBatch{t_idx, batch_first_world, mb.index_count, false});
+                    inst.batches.push_back(rhi::WorldBatchData{t_idx, batch_first_local, mb.index_count, false});
+                }
+                loaded_mdl = true;
+            }
+        }
+
+        if (!loaded_mdl) {
+            // Procedural colored silhouette box in local space (width=2*radius, height=npc.height)
+            const int cat = (npc.faction == world::NpcFaction::Hostile)
+                ? 0
+                : ((npc.classname.find("scientist") != std::string::npos) ? 1 : 2);
+            const u32 t_idx = get_fallback_npc_tex(cat);
+            const f32 hr = std::max(8.0f, npc.radius * 0.75f);
+            const f32 hh = std::max(16.0f, npc.height);
+            auto emit_q = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 n) {
+                const u32 v0 = static_cast<u32>(inst.fallback_local_verts.size());
+                auto mk = [&](Vec3 p, f32 u, f32 v) {
+                    formats::BspRenderVertex rv{};
+                    rv.pos[0] = p.x; rv.pos[1] = p.y; rv.pos[2] = p.z;
+                    rv.normal[0] = n.x; rv.normal[1] = n.y; rv.normal[2] = n.z;
+                    rv.uv[0] = u; rv.uv[1] = v;
+                    rv.flags = 5.0f;
+                    return rv;
+                };
+                inst.fallback_local_verts.push_back(mk(a, 0, 0));
+                inst.fallback_local_verts.push_back(mk(b, 1, 0));
+                inst.fallback_local_verts.push_back(mk(c, 1, 1));
+                inst.fallback_local_verts.push_back(mk(d, 0, 1));
+                const u32 wv0 = inst.vertex_offset + v0;
+                const u32 qidx[6] = {wv0, wv0 + 1, wv0 + 2, wv0, wv0 + 2, wv0 + 3};
+                for (u32 qi : qidx) {
+                    mesh.indices.push_back(qi);
+                    inst.indices.push_back(qi);
+                }
+            };
+            const u32 batch_first_world = static_cast<u32>(mesh.indices.size());
+            const u32 batch_first_local = static_cast<u32>(inst.indices.size());
+            emit_q({-hr, hh,  hr}, { hr, hh,  hr}, { hr, hh, -hr}, {-hr, hh, -hr}, { 0,  1,  0});
+            emit_q({-hr, 0.0f,-hr},{ hr, 0.0f,-hr},{ hr, 0.0f, hr},{-hr, 0.0f, hr},{ 0, -1,  0});
+            emit_q({ hr, 0.0f, hr},{ hr, 0.0f,-hr},{ hr, hh,  -hr},{ hr, hh,  hr}, { 1,  0,  0});
+            emit_q({-hr, 0.0f,-hr},{-hr, 0.0f, hr},{-hr, hh,   hr},{-hr, hh, -hr}, {-1,  0,  0});
+            emit_q({-hr, 0.0f, hr},{ hr, 0.0f, hr},{ hr, hh,   hr},{-hr, hh,  hr}, { 0,  0,  1});
+            emit_q({ hr, 0.0f,-hr},{-hr, 0.0f,-hr},{-hr, hh,  -hr},{ hr, hh, -hr}, { 0,  0, -1});
+            const u32 icnt = static_cast<u32>(inst.indices.size()) - batch_first_local;
+            for (const auto& lv : inst.fallback_local_verts) {
+                formats::BspRenderVertex rv = lv;
+                rv.pos[0] += org_yup.x; rv.pos[1] += org_yup.y; rv.pos[2] += org_yup.z;
+                mesh.vertices.push_back(rv);
+            }
+            mesh.batches.push_back(formats::BspDrawBatch{t_idx, batch_first_world, icnt, false});
+            inst.batches.push_back(rhi::WorldBatchData{t_idx, batch_first_local, icnt, false});
+        }
+
+        if (!inst.indices.empty()) {
+            next_studios.push_back(std::move(inst));
+        }
+    }
+
     std::vector<rhi::WorldVertexData> gpu_verts;
     gpu_verts.reserve(mesh.vertices.size());
     for (const auto& v : mesh.vertices) {
@@ -1399,6 +1556,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     {
         std::scoped_lock lock(asset_mutex_);
         uploaded_vm_weapon_ = world::WeaponId::Count;
+        remote_player_mdl_dirty_ = true;
     }
     upload_active_viewmodel();
 
@@ -1415,9 +1573,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     // Cache parsed entities for ent_dump inspection
     loaded_entities_ = mesh.entities;
 
-    // Load interactive brush entities, water/ladder volumes, and 3D ambient sound emitters
-    audio_.stop_all();
-    world_sim_.load_from_world(mesh);
+    // World simulation was loaded pre-upload for NPC mesh binding; now bind pickup meshes & apply any pending save
     for (const auto& pb : pickup_bindings) {
         if (static_cast<std::size_t>(pb.first_vertex) + pb.vertex_count <= mesh.vertices.size()) {
             std::vector<formats::BspRenderVertex> base_v(
@@ -1430,6 +1586,15 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     collision_.set_water_volumes(world_sim_.water_volumes());
     collision_.set_ladder_volumes(world_sim_.ladder_volumes());
     collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
+
+    // Apply deferred Save/Load state when loading a save that required switching maps
+    if (!pending_save_state_.empty() &&
+        (pending_save_map_.empty() || formats::to_lower_ascii(pending_save_map_) == formats::to_lower_ascii(world_info_.map_name))) {
+        std::string saved = std::move(pending_save_state_);
+        pending_save_state_.clear();
+        pending_save_map_.clear();
+        (void)deserialize_save_state(saved);
+    }
 
     // Preload any ambient_generic WAV files from disk/SAF and start 3D loops
     for (const auto& amb : world_sim_.ambient_emitters()) {
@@ -1579,28 +1744,89 @@ void Engine::update_animated_studios(f32 time_seconds) {
         return;
     }
 
-    for (const auto& inst : animated_studios_) {
-        if (inst.model.sequences.empty()) continue;
-        formats::evaluate_mdl10_pose(inst.model, 0u, time_seconds, scratch_pose_verts_);
+    const auto& npcs = world_sim_.npcs();
+    auto find_seq = [](const formats::Mdl10Model& mdl, std::initializer_list<const char*> kws) -> std::optional<u32> {
+        for (u32 i = 0; i < static_cast<u32>(mdl.sequences.size()); ++i) {
+            const std::string lower = formats::to_lower_ascii(mdl.sequences[i].name);
+            for (const char* kw : kws) {
+                if (lower.find(kw) != std::string::npos) return i;
+            }
+        }
+        return std::nullopt;
+    };
 
-        scratch_gpu_verts_.resize(scratch_pose_verts_.size());
+    for (auto& inst : animated_studios_) {
+        u32 seq_idx = 0u;
+        f32 pose_time = time_seconds;
+        bool npc_dead = false;
+
+        if (inst.npc_id >= 0) {
+            for (const auto& npc : npcs) {
+                if (npc.id != inst.npc_id) continue;
+                inst.origin_yup = physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc);
+                inst.yaw_radians = npc.yaw_radians;
+                npc_dead = !npc.alive;
+                pose_time = npc.anim_time;
+                if (!inst.model.sequences.empty()) {
+                    if (npc.state == world::NpcState::Dead || !npc.alive) {
+                        seq_idx = find_seq(inst.model, {"die", "death", "dead"}).value_or(0u);
+                        const auto& sq = inst.model.sequences[seq_idx];
+                        const f32 dur = (sq.fps > 1e-3f && sq.num_frames > 1)
+                            ? static_cast<f32>(sq.num_frames - 1) / sq.fps
+                            : 0.0f;
+                        pose_time = std::min(npc.anim_time, dur);
+                    } else if (npc.state == world::NpcState::Attack) {
+                        seq_idx = find_seq(inst.model, {"attack", "shoot", "bite", "jump", "claw", "zap"}).value_or(0u);
+                    } else if (npc.state == world::NpcState::Chase) {
+                        seq_idx = find_seq(inst.model, {"run", "walk", "scurry"}).value_or(0u);
+                    } else {
+                        seq_idx = find_seq(inst.model, {"idle", "stand"}).value_or(0u);
+                    }
+                }
+                break;
+            }
+        }
+
         const f32 cy = std::cos(inst.yaw_radians);
         const f32 sy = std::sin(inst.yaw_radians);
-        for (std::size_t i = 0; i < scratch_pose_verts_.size(); ++i) {
-            const auto& v = scratch_pose_verts_[i];
-            scratch_gpu_verts_[i] = rhi::WorldVertexData{
-                {v.pos[0] * cy + v.pos[2] * sy + inst.origin_yup.x,
-                 v.pos[1] + inst.origin_yup.y,
-                 -v.pos[0] * sy + v.pos[2] * cy + inst.origin_yup.z},
-                {v.normal[0] * cy + v.normal[2] * sy,
-                 v.normal[1],
-                 -v.normal[0] * sy + v.normal[2] * cy},
-                {v.uv[0], v.uv[1]},
-                {0.0f, 0.0f},
-                5.0f
-            };
+
+        if (!inst.model.sequences.empty()) {
+            formats::evaluate_mdl10_pose(inst.model, seq_idx, pose_time, scratch_pose_verts_);
+            scratch_gpu_verts_.resize(scratch_pose_verts_.size());
+            for (std::size_t i = 0; i < scratch_pose_verts_.size(); ++i) {
+                const auto& v = scratch_pose_verts_[i];
+                scratch_gpu_verts_[i] = rhi::WorldVertexData{
+                    {v.pos[0] * cy + v.pos[2] * sy + inst.origin_yup.x,
+                     v.pos[1] + inst.origin_yup.y,
+                     -v.pos[0] * sy + v.pos[2] * cy + inst.origin_yup.z},
+                    {v.normal[0] * cy + v.normal[2] * sy,
+                     v.normal[1],
+                     -v.normal[0] * sy + v.normal[2] * cy},
+                    {v.uv[0], v.uv[1]},
+                    {0.0f, 0.0f},
+                    5.0f
+                };
+            }
+            device_->update_world_vertex_slice(inst.vertex_offset, scratch_gpu_verts_);
+        } else if (!inst.fallback_local_verts.empty()) {
+            scratch_gpu_verts_.resize(inst.fallback_local_verts.size());
+            const f32 scale_y = npc_dead ? 0.18f : 1.0f;
+            for (std::size_t i = 0; i < inst.fallback_local_verts.size(); ++i) {
+                const auto& v = inst.fallback_local_verts[i];
+                scratch_gpu_verts_[i] = rhi::WorldVertexData{
+                    {v.pos[0] * cy + v.pos[2] * sy + inst.origin_yup.x,
+                     v.pos[1] * scale_y + inst.origin_yup.y,
+                     -v.pos[0] * sy + v.pos[2] * cy + inst.origin_yup.z},
+                    {v.normal[0] * cy + v.normal[2] * sy,
+                     v.normal[1],
+                     -v.normal[0] * sy + v.normal[2] * cy},
+                    {v.uv[0], v.uv[1]},
+                    {0.0f, 0.0f},
+                    5.0f
+                };
+            }
+            device_->update_world_vertex_slice(inst.vertex_offset, scratch_gpu_verts_);
         }
-        device_->update_world_vertex_slice(inst.vertex_offset, scratch_gpu_verts_);
     }
 }
 
@@ -1800,6 +2026,7 @@ void Engine::respawn_player() {
     {
         std::scoped_lock lock(asset_mutex_);
         uploaded_vm_weapon_ = world::WeaponId::Count;
+        remote_player_mdl_dirty_ = true;
     }
     upload_active_viewmodel();
     audio_.play({"items/suitchargeok1.wav", {}, false, 0.7f, 1.0f});
@@ -1888,6 +2115,52 @@ std::string Engine::multiplayer_status_summary() const {
     return "Offline (LAN IP: " + net::detect_local_ipv4() + ")";
 }
 
+void Engine::ensure_remote_player_model_loaded() {
+    if (!device_ || !remote_player_mdl_dirty_) return;
+    remote_player_mdl_dirty_ = false;
+
+    std::unordered_map<std::string, std::vector<u8>> mem_assets;
+    {
+        std::scoped_lock lock(asset_mutex_);
+        mem_assets = registered_assets_;
+    }
+
+    static constexpr std::array<const char*, 4> kPlayerModelPaths = {
+        "models/player/gordon/gordon.mdl",
+        "models/player/helmet/helmet.mdl",
+        "models/player/barney/barney.mdl",
+        "models/player.mdl"
+    };
+    for (const char* path : kPlayerModelPaths) {
+        const std::string key = normalize_rel_key(path);
+        if (auto bytes = load_asset_bytes(key, active_asset_dirs_, mem_assets); bytes) {
+            std::vector<u8> tex_bytes;
+            if (key.size() > 4) {
+                const std::string tkey = key.substr(0, key.size() - 4) + "t.mdl";
+                if (auto tb = load_asset_bytes(tkey, active_asset_dirs_, mem_assets); tb) {
+                    tex_bytes = std::move(*tb);
+                }
+            }
+            if (auto parsed = formats::parse_mdl10(bytes.value(), tex_bytes);
+                parsed && !parsed.value().vertices.empty() && !parsed.value().indices.empty() &&
+                !parsed.value().textures.empty()) {
+                remote_player_mdl_ = std::move(parsed).value();
+                std::vector<rhi::WorldTextureData> texs;
+                texs.reserve(remote_player_mdl_.textures.size());
+                for (const auto& t : remote_player_mdl_.textures) {
+                    texs.push_back(rhi::WorldTextureData{t.width, t.height, t.rgba8});
+                }
+                if (device_->upload_dynamic_entity_textures(texs)) {
+                    remote_player_mdl_loaded_ = true;
+                    core::log_info("PlayerModel", "Loaded authentic Half-Life player MDL: " + key);
+                    return;
+                }
+            }
+        }
+    }
+    remote_player_mdl_loaded_ = false;
+}
+
 void Engine::update_remote_player_meshes() {
     if (!device_) return;
     if (!net_client_.is_connected()) {
@@ -1939,6 +2212,60 @@ void Engine::update_remote_player_meshes() {
         quad({mn.x, mn.y, mx.z}, {mx.x, mn.y, mx.z}, {mx.x, mx.y, mx.z}, {mn.x, mx.y, mx.z}, {0, 0, 1});
         quad({mx.x, mn.y, mn.z}, {mn.x, mn.y, mn.z}, {mn.x, mx.y, mn.z}, {mx.x, mx.y, mn.z}, {0, 0, -1});
     };
+
+    ensure_remote_player_model_loaded();
+    scratch_remote_batches_.clear();
+
+    if (remote_player_mdl_loaded_ && !remote_player_mdl_.batches.empty()) {
+        auto find_pseq = [&](std::initializer_list<const char*> kws) -> u32 {
+            for (u32 i = 0; i < static_cast<u32>(remote_player_mdl_.sequences.size()); ++i) {
+                const std::string lower = formats::to_lower_ascii(remote_player_mdl_.sequences[i].name);
+                for (const char* kw : kws) {
+                    if (lower.find(kw) != std::string::npos) return i;
+                }
+            }
+            return 0u;
+        };
+        const u32 seq_idle = find_pseq({"idle", "look_idle", "stand"});
+        const u32 seq_crouch = find_pseq({"crouch_idle", "crouch"});
+        const u32 seq_run = find_pseq({"run", "walk"});
+
+        for (const auto& rp : remotes) {
+            if (!rp.alive) continue;
+            const u32 seq = rp.crouching ? seq_crouch : seq_run;
+            formats::evaluate_mdl10_pose(remote_player_mdl_, seq != 0u ? seq : seq_idle, static_cast<f32>(net_clock_s_), scratch_remote_pose_);
+            if (scratch_remote_pose_.empty()) continue;
+
+            // GoldSrc player.mdl origin is at pelvis/center; match player hull origin
+            const f32 cy = std::cos(rp.yaw);
+            const f32 sy = std::sin(rp.yaw);
+            for (const auto& mb : remote_player_mdl_.batches) {
+                const u32 first_v = static_cast<u32>(scratch_remote_verts_.size());
+                for (u32 k = 0; k < mb.index_count; ++k) {
+                    const u32 idx = remote_player_mdl_.indices[mb.first_index + k];
+                    if (idx >= scratch_remote_pose_.size()) continue;
+                    const auto& v = scratch_remote_pose_[idx];
+                    scratch_remote_verts_.push_back(rhi::WorldVertexData{
+                        {v.pos[0] * cy + v.pos[2] * sy + rp.origin_yup.x,
+                         v.pos[1] + rp.origin_yup.y,
+                         -v.pos[0] * sy + v.pos[2] * cy + rp.origin_yup.z},
+                        {v.normal[0] * cy + v.normal[2] * sy,
+                         v.normal[1],
+                         -v.normal[0] * sy + v.normal[2] * cy},
+                        {v.uv[0], v.uv[1]},
+                        {0.0f, 0.0f},
+                        5.0f
+                    });
+                }
+                const u32 vcnt = static_cast<u32>(scratch_remote_verts_.size()) - first_v;
+                if (vcnt > 0u) {
+                    scratch_remote_batches_.push_back(rhi::WorldBatchData{mb.texture_index, first_v, vcnt, false});
+                }
+            }
+        }
+        device_->update_dynamic_entities(scratch_remote_verts_, scratch_remote_batches_);
+        return;
+    }
 
     for (const auto& rp : remotes) {
         if (!rp.alive) continue;
@@ -2002,17 +2329,43 @@ void Engine::upload_active_viewmodel() {
             active_vm_mdl_ = std::move(parsed).value();
             active_vm_is_mdl_ = true;
 
-            // Rotate MDL Y-up (+X barrel) by +90 deg around Y -> camera-space -Z barrel
+            // Auto-orient GoldSrc v_*.mdl so the barrel always points down Vulkan -Z in front of camera
+            f32 sum_x = 0.0f, sum_z = 0.0f;
+            for (const auto& v : active_vm_mdl_.vertices) {
+                sum_x += v.pos[0];
+                sum_z += v.pos[2];
+            }
+            const f32 inv_n = active_vm_mdl_.vertices.empty()
+                ? 1.0f
+                : (1.0f / static_cast<f32>(active_vm_mdl_.vertices.size()));
+            const f32 cx = sum_x * inv_n;
+            const f32 cz = sum_z * inv_n;
+            if (std::abs(cz) >= std::abs(cx)) {
+                active_vm_rot_mode_ = (cz <= 0.0f) ? 0 : 3; // 0: -Z (identity), 3: +Z (180 deg)
+            } else {
+                active_vm_rot_mode_ = (cx >= 0.0f) ? 1 : 2; // 1: +X (+90 deg), 2: -X (-90 deg)
+            }
+
+            auto xf_vm = [&](const formats::MdlVertex& v) -> rhi::WorldVertexData {
+                f32 px = v.pos[0], py = v.pos[1], pz = v.pos[2];
+                f32 nx = v.normal[0], ny = v.normal[1], nz = v.normal[2];
+                if (active_vm_rot_mode_ == 1) {
+                    px = v.pos[2]; pz = -v.pos[0];
+                    nx = v.normal[2]; nz = -v.normal[0];
+                } else if (active_vm_rot_mode_ == 2) {
+                    px = -v.pos[2]; pz = v.pos[0];
+                    nx = -v.normal[2]; nz = v.normal[0];
+                } else if (active_vm_rot_mode_ == 3) {
+                    px = -v.pos[0]; pz = -v.pos[2];
+                    nx = -v.normal[0]; nz = -v.normal[2];
+                }
+                return rhi::WorldVertexData{{px, py, pz}, {nx, ny, nz}, {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, 5.0f};
+            };
+
             scratch_vm_gpu_.clear();
             scratch_vm_gpu_.reserve(active_vm_mdl_.vertices.size());
             for (const auto& v : active_vm_mdl_.vertices) {
-                scratch_vm_gpu_.push_back(rhi::WorldVertexData{
-                    {v.pos[2], v.pos[1], -v.pos[0]},
-                    {v.normal[2], v.normal[1], -v.normal[0]},
-                    {v.uv[0], v.uv[1]},
-                    {0.0f, 0.0f},
-                    5.0f
-                });
+                scratch_vm_gpu_.push_back(xf_vm(v));
             }
 
             std::vector<rhi::WorldBatchData> batches;
@@ -2090,13 +2443,19 @@ void Engine::update_viewmodel_animation() {
     scratch_vm_gpu_.resize(scratch_vm_pose_.size());
     for (std::size_t i = 0; i < scratch_vm_pose_.size(); ++i) {
         const auto& v = scratch_vm_pose_[i];
-        scratch_vm_gpu_[i] = rhi::WorldVertexData{
-            {v.pos[2], v.pos[1], -v.pos[0]},
-            {v.normal[2], v.normal[1], -v.normal[0]},
-            {v.uv[0], v.uv[1]},
-            {0.0f, 0.0f},
-            5.0f
-        };
+        f32 px = v.pos[0], py = v.pos[1], pz = v.pos[2];
+        f32 nx = v.normal[0], ny = v.normal[1], nz = v.normal[2];
+        if (active_vm_rot_mode_ == 1) {
+            px = v.pos[2]; pz = -v.pos[0];
+            nx = v.normal[2]; nz = -v.normal[0];
+        } else if (active_vm_rot_mode_ == 2) {
+            px = -v.pos[2]; pz = v.pos[0];
+            nx = -v.normal[2]; nz = v.normal[0];
+        } else if (active_vm_rot_mode_ == 3) {
+            px = -v.pos[0]; pz = -v.pos[2];
+            nx = -v.normal[0]; nz = -v.normal[2];
+        }
+        scratch_vm_gpu_[i] = rhi::WorldVertexData{{px, py, pz}, {nx, ny, nz}, {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, 5.0f};
     }
     device_->update_viewmodel_vertices(scratch_vm_gpu_);
 }
@@ -2105,6 +2464,8 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     if (!initialized_ || !has_world_) {
         return;
     }
+    last_view_yaw_ = cmd.yaw;
+    last_view_pitch_ = cmd.pitch;
 
     // Decay screen tint flash (damage red / heal green / pickup amber)
     if (flash_rgba_[3] > 0.0f) {
@@ -2276,7 +2637,14 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             };
 
             const auto tr = collision_.trace_hull(eye_g, end_g, 0u);
-            if (tr.fraction < 1.0f) {
+            f32 npc_frac = 1.0f;
+            Vec3 npc_hit_pos{};
+            const i32 hit_npc_id = world_sim_.raycast_npc(eye_g, end_g, npc_frac, npc_hit_pos);
+            if (hit_npc_id >= 0 && npc_frac <= tr.fraction) {
+                hit_anything = true;
+                (void)world_sim_.damage_npc(hit_npc_id, fire_ev.damage_per_pellet);
+                spawn_impact_sparks(npc_hit_pos, {0.0f, 0.0f, 1.0f}, 5);
+            } else if (tr.fraction < 1.0f) {
                 hit_anything = true;
                 spawn_impact_sparks(tr.end_pos, tr.plane_normal, fire_ev.pellets > 1 ? 4 : 6);
                 if (!fire_ev.melee && !world_sim_.is_entity_moving(tr.hit_entity_id)) {
@@ -2662,12 +3030,234 @@ void Engine::shutdown() {
     {
         std::scoped_lock lock(asset_mutex_);
         uploaded_vm_weapon_ = world::WeaponId::Count;
+        remote_player_mdl_dirty_ = true;
     }
     active_vm_is_mdl_ = false;
     active_vm_mdl_ = {};
     initialized_ = false;
     has_world_ = false;
     core::log_info("Engine", "Engine shutdown complete after " + std::to_string(frame_index_) + " frames.");
+}
+
+
+std::string Engine::serialize_save_state() const {
+    std::ostringstream oss;
+    oss << "GSR_SAVE_V1\n";
+    oss << "map " << (world_info_.map_name.empty() ? "gsr_testchamber.bsp" : world_info_.map_name) << '\n';
+    const Vec3 pos = player_.origin_goldsrc();
+    const Vec3 vel = player_.velocity_goldsrc();
+    oss << "player_pos " << pos.x << ' ' << pos.y << ' ' << pos.z << '\n';
+    oss << "player_vel " << vel.x << ' ' << vel.y << ' ' << vel.z << '\n';
+    oss << "player_view " << last_view_yaw_ << ' ' << last_view_pitch_ << '\n';
+    oss << "player_flags " << (player_.is_noclip() ? 1 : 0) << ' '
+        << (player_.is_crouching() ? 1 : 0) << ' '
+        << (player_dead_ ? 1 : 0) << '\n';
+    oss << "vitals " << health_f_ << ' ' << suit_f_ << '\n';
+    oss << "active_weapon " << static_cast<int>(weapons_.active_weapon()) << '\n';
+    for (int i = 0; i < static_cast<int>(world::WeaponId::Count); ++i) {
+        const auto& sl = weapons_.slot(static_cast<world::WeaponId>(i));
+        oss << "weapon " << i << ' ' << (sl.owned ? 1 : 0) << ' ' << sl.clip << ' ' << sl.reserve << '\n';
+    }
+    std::string world_str;
+    world_sim_.serialize_state(world_str);
+    oss << world_str;
+    return oss.str();
+}
+
+Result<bool> Engine::deserialize_save_state(std::string_view data) {
+    std::istringstream iss{std::string(data)};
+    std::string header;
+    if (!std::getline(iss, header) || header.rfind("GSR_SAVE_V1", 0) != 0) {
+        return Error{"Invalid or unsupported save file format"};
+    }
+
+    std::string saved_map;
+    Vec3 pos = player_.origin_goldsrc();
+    Vec3 vel = player_.velocity_goldsrc();
+    f32 yaw = last_view_yaw_, pitch = last_view_pitch_;
+    int noclip = player_.is_noclip() ? 1 : 0;
+    int crouch = player_.is_crouching() ? 1 : 0;
+    int dead = player_dead_ ? 1 : 0;
+    f32 hp = health_f_, suit = suit_f_;
+    int active_w = static_cast<int>(weapons_.active_weapon());
+
+    std::string line;
+    std::string world_lines;
+    while (std::getline(iss, line)) {
+        if (line.empty()) continue;
+        std::istringstream ls(line);
+        std::string tag;
+        ls >> tag;
+        if (tag == "map") {
+            ls >> saved_map;
+        } else if (tag == "player_pos") {
+            ls >> pos.x >> pos.y >> pos.z;
+        } else if (tag == "player_vel") {
+            ls >> vel.x >> vel.y >> vel.z;
+        } else if (tag == "player_view") {
+            ls >> yaw >> pitch;
+        } else if (tag == "player_flags") {
+            ls >> noclip >> crouch >> dead;
+        } else if (tag == "vitals") {
+            ls >> hp >> suit;
+        } else if (tag == "active_weapon") {
+            ls >> active_w;
+        } else if (tag == "weapon") {
+            int idx = 0, owned = 0, clip = 0, res = 0;
+            if (ls >> idx >> owned >> clip >> res && idx >= 0 && idx < static_cast<int>(world::WeaponId::Count)) {
+                weapons_.set_slot_state(static_cast<world::WeaponId>(idx), owned != 0, clip, res);
+            }
+        } else if (tag == "ent" || tag == "pickup" || tag == "npc") {
+            world_lines += line;
+            world_lines += '\n';
+        }
+    }
+
+    player_.restore_state_goldsrc(pos, vel, noclip != 0, crouch != 0);
+    last_view_yaw_ = yaw;
+    last_view_pitch_ = pitch;
+    restored_view_yaw_ = yaw;
+    restored_view_pitch_ = pitch;
+    has_restored_view_angles_ = true;
+
+    health_f_ = std::clamp(hp, 0.0f, 100.0f);
+    suit_f_ = std::clamp(suit, 0.0f, 100.0f);
+    hud_health_ = static_cast<int>(std::round(health_f_));
+    hud_suit_ = static_cast<int>(std::round(suit_f_));
+    player_dead_ = (dead != 0) || (health_f_ <= 0.0f);
+    drown_timer_ = 0.0f;
+
+    if (active_w >= 0 && active_w < static_cast<int>(world::WeaponId::Count)) {
+        weapons_.select_weapon(static_cast<world::WeaponId>(active_w));
+        upload_active_viewmodel();
+    }
+
+    world_sim_.deserialize_state(world_lines);
+    collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
+    if (device_) {
+        for (const auto& slice : world_sim_.take_dirty_vertex_slices()) {
+            std::vector<rhi::WorldVertexData> gv;
+            gv.reserve(slice.vertices.size());
+            for (const auto& v : slice.vertices) {
+                gv.push_back(rhi::WorldVertexData{
+                    {v.pos[0], v.pos[1], v.pos[2]},
+                    {v.normal[0], v.normal[1], v.normal[2]},
+                    {v.uv[0], v.uv[1]},
+                    {v.lm_uv[0], v.lm_uv[1]},
+                    v.flags
+                });
+            }
+            device_->update_world_vertex_slice(slice.first_vertex, gv);
+        }
+    }
+    trigger_screen_flash(0.25f, 0.72f, 0.95f, 0.25f);
+    return true;
+}
+
+bool Engine::take_restored_view_angles(f32& out_yaw_rad, f32& out_pitch_rad) noexcept {
+    if (!has_restored_view_angles_) return false;
+    out_yaw_rad = restored_view_yaw_;
+    out_pitch_rad = restored_view_pitch_;
+    has_restored_view_angles_ = false;
+    return true;
+}
+
+Result<bool> Engine::save_game(std::string_view slot) {
+    if (!has_world_) {
+        return Error{"No map loaded to save"};
+    }
+    std::string clean_slot;
+    for (char c : slot) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            clean_slot.push_back(c);
+        }
+    }
+    if (clean_slot.empty()) clean_slot = "quicksave";
+
+    std::error_code ec;
+    std::filesystem::create_directories(save_dir_, ec);
+    const std::filesystem::path file_path = save_dir_ / (clean_slot + ".gsrsave");
+    std::ofstream ofs(file_path, std::ios::binary | std::ios::trunc);
+    if (!ofs) {
+        return Error{"Could not write save file: " + file_path.string()};
+    }
+    const std::string payload = serialize_save_state();
+    ofs.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+    if (!ofs.good()) {
+        return Error{"I/O error writing save file"};
+    }
+    trigger_screen_flash(0.95f, 0.72f, 0.20f, 0.22f);
+    core::log_info("SaveLoad", "Saved game to " + file_path.string());
+    return true;
+}
+
+bool Engine::has_save_slot(std::string_view slot) const {
+    std::string clean_slot;
+    for (char c : slot) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            clean_slot.push_back(c);
+        }
+    }
+    if (clean_slot.empty()) clean_slot = "quicksave";
+    std::error_code ec;
+    return std::filesystem::is_regular_file(save_dir_ / (clean_slot + ".gsrsave"), ec);
+}
+
+Result<bool> Engine::load_game(std::string_view slot) {
+    std::string clean_slot;
+    for (char c : slot) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            clean_slot.push_back(c);
+        }
+    }
+    if (clean_slot.empty()) clean_slot = "quicksave";
+
+    const std::filesystem::path file_path = save_dir_ / (clean_slot + ".gsrsave");
+    std::ifstream ifs(file_path, std::ios::binary);
+    if (!ifs) {
+        return Error{"Save slot not found: " + clean_slot};
+    }
+    std::ostringstream ss;
+    ss << ifs.rdbuf();
+    const std::string payload = ss.str();
+
+    // Check if save targets a different map than currently loaded
+    std::string saved_map;
+    {
+        std::istringstream iss(payload);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (line.rfind("map ", 0) == 0) {
+                saved_map = line.substr(4);
+                break;
+            }
+        }
+    }
+
+    if (!saved_map.empty() &&
+        (!has_world_ || formats::to_lower_ascii(saved_map) != formats::to_lower_ascii(world_info_.map_name))) {
+        pending_save_state_ = payload;
+        pending_save_map_ = saved_map;
+        // Try loading directly from discovered maps on Desktop, else request external changelevel (Android SAF)
+        const std::string target_l = formats::to_lower_ascii(saved_map);
+        for (const auto& mp : discovered_maps_) {
+            if (formats::to_lower_ascii(mp.filename().string()) == target_l) {
+                auto lr = load_bsp_file(mp);
+                if (lr) return true;
+            }
+        }
+        if (target_l == "gsr_testchamber.bsp") {
+            auto lr = load_bundled_testchamber();
+            if (lr) return true;
+        }
+        external_changelevel_request_ = saved_map;
+        return true;
+    }
+
+    return deserialize_save_state(payload);
 }
 
 } // namespace gsr::runtime

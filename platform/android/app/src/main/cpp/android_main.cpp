@@ -230,6 +230,7 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
         stop_render_loop();
         return JNI_FALSE;
     }
+    g_app.engine->set_save_directory(std::filesystem::path(g_app.base_path) / "saves");
 
     const std::filesystem::path render_base_path = g_app.base_path;
     g_app.running.store(true, std::memory_order_release);
@@ -398,6 +399,14 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
 
                 if (g_app.engine->has_loaded_world()) {
                     g_app.engine->step_player(cmd, dt);
+                    gsr::f32 ry = 0.0f, rp = 0.0f;
+                    if (g_app.engine->take_restored_view_angles(ry, rp)) {
+                        std::scoped_lock lk(g_app.input_mutex);
+                        g_app.camera_yaw = ry;
+                        g_app.camera_pitch = rp;
+                        frame.camera_yaw = ry;
+                        frame.camera_pitch = rp;
+                    }
                 }
                 frame.use_free_camera = g_app.engine->has_loaded_world();
                 frame.camera_position = g_app.engine->player().eye_position_yup();

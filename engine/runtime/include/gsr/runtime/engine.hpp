@@ -134,6 +134,15 @@ public:
     [[nodiscard]] u32 active_spark_count() const noexcept { return static_cast<u32>(sparks_.size()); }
     [[nodiscard]] u32 active_decal_count() const noexcept { return static_cast<u32>(bullet_decals_.size()); }
 
+    // Save / Load Game System (Desktop F6/F9 + Console save/load + Android Menu)
+    void set_save_directory(std::filesystem::path dir) { save_dir_ = std::move(dir); }
+    [[nodiscard]] Result<bool> save_game(std::string_view slot = "quicksave");
+    [[nodiscard]] Result<bool> load_game(std::string_view slot = "quicksave");
+    [[nodiscard]] bool has_save_slot(std::string_view slot = "quicksave") const;
+    [[nodiscard]] std::string serialize_save_state() const;
+    [[nodiscard]] Result<bool> deserialize_save_state(std::string_view data);
+    bool take_restored_view_angles(f32& out_yaw_rad, f32& out_pitch_rad) noexcept;
+
     // Multiplayer (LAN, Self-Hosted Listen/Dedicated Server & Non-VAC Community Servers)
     [[nodiscard]] Result<bool> host_lan_server(u16 port = net::kDefaultPort, u32 max_players = 8, std::string hostname = "");
     [[nodiscard]] Result<bool> connect_to_server(std::string_view address_text);
@@ -168,6 +177,8 @@ private:
         Vec3 origin_yup{};
         f32 yaw_radians = 0.0f;
         u32 vertex_offset = 0;
+        i32 npc_id = -1;
+        std::vector<formats::BspRenderVertex> fallback_local_verts;
         std::vector<u32> indices;
         std::vector<rhi::WorldBatchData> batches;
     };
@@ -188,6 +199,7 @@ private:
     void update_animated_studios(f32 time_seconds);
     void upload_active_viewmodel();
     void update_viewmodel_animation();
+    void ensure_remote_player_model_loaded();
     void update_remote_player_meshes();
     void spawn_impact_sparks(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, int count);
     void spawn_bullet_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc);
@@ -237,6 +249,7 @@ private:
     // 3D First-Person Viewmodel State (MDL v10 or clean-room procedural fallback)
     world::WeaponId uploaded_vm_weapon_ = world::WeaponId::Count;
     bool active_vm_is_mdl_ = false;
+    int active_vm_rot_mode_ = 0;
     formats::Mdl10Model active_vm_mdl_;
     std::vector<formats::MdlVertex> scratch_vm_pose_;
     std::vector<rhi::WorldVertexData> scratch_vm_gpu_;
@@ -250,6 +263,21 @@ private:
     std::vector<std::string> chat_lines_;
     std::vector<std::string> kill_feed_;
     std::vector<rhi::WorldVertexData> scratch_remote_verts_;
+    std::vector<rhi::WorldBatchData> scratch_remote_batches_;
+    formats::Mdl10Model remote_player_mdl_;
+    bool remote_player_mdl_loaded_ = false;
+    bool remote_player_mdl_dirty_ = true;
+    std::vector<formats::MdlVertex> scratch_remote_pose_;
+
+    // Save / Load Game State
+    std::filesystem::path save_dir_{"saves"};
+    std::string pending_save_state_;
+    std::string pending_save_map_;
+    f32 last_view_yaw_ = 0.0f;
+    f32 last_view_pitch_ = 0.0f;
+    bool has_restored_view_angles_ = false;
+    f32 restored_view_yaw_ = 0.0f;
+    f32 restored_view_pitch_ = 0.0f;
 
     // Entity dump cache (populated on map load for ent_dump)
     std::vector<formats::BspEntityData> loaded_entities_;

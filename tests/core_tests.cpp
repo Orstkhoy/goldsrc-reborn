@@ -1369,6 +1369,109 @@ void test_ent_dump_and_trigger_logic() {
     engine.shutdown();
 }
 
+
+void test_v083_tram_yaw_npcs_and_saveload() {
+    // 1. Tram yaw-follow along a 90-degree track corner (+Y then -X)
+    {
+        gsr::formats::BspWorldMesh mesh{};
+        gsr::formats::BspSubmodelSpan sm{};
+        sm.model_index = 1;
+        sm.first_vertex = 0;
+        sm.vertex_count = 2;
+        sm.base_origin_goldsrc = {0.0f, 0.0f, 0.0f};
+        sm.mins_goldsrc = {-32.0f, -16.0f, 0.0f};
+        sm.maxs_goldsrc = { 32.0f,  16.0f, 32.0f};
+        mesh.submodels.push_back(sm);
+        mesh.vertices.push_back(gsr::formats::BspRenderVertex{{32.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0, 0}, {0, 0}, 0.0f});
+        mesh.vertices.push_back(gsr::formats::BspRenderVertex{{-32.0f, 0.0f, 0.0f}, {-1.0f, 0.0f, 0.0f}, {0, 0}, {0, 0}, 0.0f});
+
+        mesh.entities.push_back({"path_track", {{"targetname", "p1"}, {"target", "p2"}, {"origin", "0 0 0"}}});
+        mesh.entities.push_back({"path_track", {{"targetname", "p2"}, {"target", "p3"}, {"origin", "0 200 0"}}});
+        mesh.entities.push_back({"path_track", {{"targetname", "p3"}, {"origin", "-200 200 0"}}});
+        mesh.entities.push_back({"func_tracktrain", {
+            {"targetname", "tram1"}, {"model", "*1"}, {"target", "p1"},
+            {"speed", "200"}, {"startspeed", "200"}
+        }});
+
+        gsr::world::WorldSimulation sim;
+        sim.load_from_world(mesh);
+        const gsr::f32 init_yaw = sim.entity_yaw_by_targetname("tram1");
+        expect(std::abs(init_yaw - gsr::math::kPi * 0.5f) < 0.05f, "func_tracktrain initializes yaw to +90 deg along +Y track");
+
+        for (int i = 0; i < 120; ++i) {
+            sim.step({0, 0, 0}, {0, 0, 0}, {0, 0, -1}, false, 0.025f);
+        }
+        const gsr::f32 final_yaw = sim.entity_yaw_by_targetname("tram1");
+        expect(std::abs(std::abs(final_yaw) - gsr::math::kPi) < 0.15f, "func_tracktrain turns to face -X (~180 deg) after corner");
+    }
+
+    // 2. NPCs / Monsters: spawn, aggro chase, attack damage, raycast hit & death
+    {
+        gsr::formats::BspWorldMesh mesh{};
+        mesh.entities.push_back({"monster_headcrab", {{"targetname", "crab1"}, {"origin", "160 0 0"}}});
+        mesh.entities.push_back({"monster_scientist", {{"targetname", "sci1"}, {"origin", "-120 0 0"}}});
+
+        gsr::world::WorldSimulation sim;
+        sim.load_from_world(mesh);
+        expect(sim.npc_count() == 2u, "WorldSimulation spawns 2 NPCs from monster_* entities");
+        expect(sim.alive_npc_count() == 2u, "Both spawned NPCs start alive");
+
+        const gsr::f32 start_x = sim.npcs()[0].origin_goldsrc.x;
+        bool player_hurt = false;
+        for (int i = 0; i < 80; ++i) {
+            sim.step({0.0f, 0.0f, 36.0f}, {0.0f, 64.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+            for (const auto& d : sim.take_damage_events()) {
+                if (d.amount > 0.0f) player_hurt = true;
+            }
+        }
+        expect(sim.npcs()[0].origin_goldsrc.x < start_x - 50.0f, "Hostile headcrab chases player");
+        expect(player_hurt, "Hostile headcrab deals damage when in attack range");
+
+        gsr::f32 frac = 1.0f;
+        gsr::Vec3 hit_pos{};
+        const gsr::i32 hit_id = sim.raycast_npc({0.0f, 0.0f, 12.0f}, {200.0f, 0.0f, 12.0f}, frac, hit_pos);
+        expect(hit_id == sim.npcs()[0].id && frac < 1.0f, "raycast_npc hits hostile headcrab");
+        expect(sim.damage_npc(hit_id, 50.0f), "damage_npc applies lethal damage");
+        expect(sim.alive_npc_count() == 1u && sim.npcs()[0].state == gsr::world::NpcState::Dead, "Headcrab transitions to Dead");
+    }
+
+    // 3. Save / Load Game System round-trip (player state, vitals, weapons, world state)
+    {
+        gsr::runtime::Engine engine;
+        gsr::runtime::EngineConfig cfg{};
+        cfg.graphics_backend = gsr::rhi::BackendType::Null;
+        cfg.load_default_testchamber = true;
+        expect(static_cast<bool>(engine.initialize(cfg)), "Engine initializes for Save/Load test");
+
+        engine.apply_damage(35.0f, false);
+        engine.select_weapon(gsr::world::WeaponId::Shotgun);
+        engine.weapons().set_slot_state(gsr::world::WeaponId::Shotgun, true, 3, 19);
+        gsr::physics::MoveCommand mv{}; mv.forward = 1.0f; for (int i = 0; i < 20; ++i) engine.step_player(mv, 0.05f);
+        const gsr::Vec3 saved_pos = engine.player().origin_goldsrc();
+        const int saved_hp = engine.player_health();
+        const int saved_suit = engine.player_armor();
+
+        const std::string payload = engine.serialize_save_state();
+        expect(payload.rfind("GSR_SAVE_V1", 0) == 0, "serialize_save_state emits GSR_SAVE_V1 header");
+
+        // Mutate state heavily before restoring
+        engine.respawn_player();
+        engine.select_weapon(gsr::world::WeaponId::Crowbar);
+        engine.weapons().set_slot_state(gsr::world::WeaponId::Shotgun, true, 8, 32);
+
+        expect(static_cast<bool>(engine.deserialize_save_state(payload)), "deserialize_save_state succeeds");
+        const gsr::Vec3 restored_pos = engine.player().origin_goldsrc();
+        expect(std::abs(restored_pos.x - saved_pos.x) < 0.05f &&
+               std::abs(restored_pos.y - saved_pos.y) < 0.05f, "Save/Load restores player origin");
+        expect(engine.player_health() == saved_hp && engine.player_armor() == saved_suit, "Save/Load restores health & HEV suit");
+        expect(engine.weapons().active_weapon() == gsr::world::WeaponId::Shotgun, "Save/Load restores active weapon");
+        expect(engine.weapons().slot(gsr::world::WeaponId::Shotgun).clip == 3 &&
+               engine.weapons().slot(gsr::world::WeaponId::Shotgun).reserve == 19, "Save/Load restores weapon clip & reserve");
+
+        engine.shutdown();
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1394,10 +1497,11 @@ int main() {
     test_translucent_batch_sorting();
     test_visible_pickup_collapse_and_respawn();
     test_impact_sparks_and_bullet_decals();
+    test_v083_tram_yaw_npcs_and_saveload();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.2 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.3 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

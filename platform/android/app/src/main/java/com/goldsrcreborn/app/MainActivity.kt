@@ -389,6 +389,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         col.addView(menuNewGameBtn, itemParams)
 
+        col.addView(makeMenuItem("Save Game  (Quicksave)", Color.argb(210, 42, 92, 66)) {
+            nativeExecuteCommand("save quicksave")
+            Toast.makeText(this, "Game saved (quicksave)", Toast.LENGTH_SHORT).show()
+            setMenuVisible(false)
+        }, itemParams)
+
+        col.addView(makeMenuItem("Load Game  (Quickload)", Color.argb(210, 42, 74, 108)) {
+            nativeExecuteCommand("load quicksave")
+            Toast.makeText(this, "Loading quicksave...", Toast.LENGTH_SHORT).show()
+            setMenuVisible(false)
+        }, itemParams)
+
         menuHazardBtn = makeMenuItem("Hazard Course  (Training)", Color.argb(210, 42, 52, 66)) {
             loadMapByName("t0a0")
         }
@@ -1106,6 +1118,22 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             "models/v_357.mdl", "models/v_357t.mdl",
             "models/v_shotgun.mdl", "models/v_shotgunt.mdl",
             "models/v_9mmar.mdl", "models/v_9mmart.mdl",
+            "models/w_medkit.mdl", "models/w_medkitt.mdl",
+            "models/w_battery.mdl", "models/w_batteryt.mdl",
+            "models/w_9mmhandgun.mdl", "models/w_9mmhandgunt.mdl",
+            "models/w_357.mdl", "models/w_357t.mdl",
+            "models/w_shotgun.mdl", "models/w_shotgunt.mdl",
+            "models/w_9mmar.mdl", "models/w_9mmart.mdl",
+            "models/w_crowbar.mdl", "models/w_crowbart.mdl",
+            "models/w_9mmclip.mdl", "models/w_9mmclipt.mdl",
+            "models/w_9mmarclip.mdl", "models/w_9mmarclipt.mdl",
+            "models/w_357ammobox.mdl", "models/w_357ammoboxt.mdl",
+            "models/w_shotbox.mdl", "models/w_shotboxt.mdl",
+            "models/w_chainammo.mdl", "models/w_chainammot.mdl",
+            "models/player/gordon/gordon.mdl", "models/player/gordon/gordont.mdl",
+            "models/player/helmet/helmet.mdl", "models/player/helmet/helmett.mdl",
+            "models/player/barney/barney.mdl", "models/player/barney/barneyt.mdl",
+            "models/player.mdl", "models/playert.mdl",
             "sound/weapons/cbar_miss1.wav", "sound/weapons/cbar_hit1.wav",
             "sound/weapons/pl_gun3.wav", "sound/weapons/357_shot1.wav",
             "sound/weapons/sbarrel1.wav", "sound/weapons/hks1.wav",
@@ -1165,6 +1193,37 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             }
             if (raw.endsWith(".mdl") && raw.length > 4) {
                 toLoad.add(raw.substring(0, raw.length - 4) + "t.mdl")
+            }
+        }
+
+        // Preload NPC / Monster MDLs referenced by monster_* classnames in this map
+        val monsterModelMap = mapOf(
+            "monster_scientist" to "models/scientist.mdl",
+            "monster_sitting_scientist" to "models/scientist.mdl",
+            "monster_scientist_dead" to "models/scientist.mdl",
+            "monster_barney" to "models/barney.mdl",
+            "monster_barney_dead" to "models/barney.mdl",
+            "monster_gman" to "models/gman.mdl",
+            "monster_headcrab" to "models/headcrab.mdl",
+            "monster_babycrab" to "models/headcrab.mdl",
+            "monster_zombie" to "models/zombie.mdl",
+            "monster_human_grunt" to "models/hgrunt.mdl",
+            "monster_grunt_repel" to "models/hgrunt.mdl",
+            "monster_hgrunt_dead" to "models/hgrunt.mdl",
+            "monster_houndeye" to "models/houndeye.mdl",
+            "monster_bullchicken" to "models/bullsquid.mdl",
+            "monster_alien_slave" to "models/islave.mdl",
+            "monster_alien_grunt" to "models/agrunt.mdl",
+            "monster_human_assassin" to "models/hassassin.mdl",
+            "monster_turret" to "models/turret.mdl",
+            "monster_miniturret" to "models/turret.mdl",
+            "monster_sentry" to "models/sentry.mdl",
+            "monster_gargantua" to "models/garg.mdl"
+        )
+        for ((cls, mdlPath) in monsterModelMap) {
+            if (entText.contains(""$cls"")) {
+                toLoad.add(mdlPath)
+                toLoad.add(mdlPath.substring(0, mdlPath.length - 4) + "t.mdl")
             }
         }
 
