@@ -393,6 +393,16 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("hud_draw", "1", "Render 2D GoldSrc HUD overlay (0/1)");
     console_.register_cvar("crosshair", "1", "Render center crosshair (0/1)");
     console_.register_cvar("r_drawviewmodel", "1", "Render first-person 3D weapon viewmodel (0/1)");
+    console_.register_cvar("vm_debug", "0", "Show live Viewmodel Debugger HUD overlay (0/1)");
+    console_.register_cvar("vm_rot_mode", "0", "Viewmodel axis preset (0..5: 0=id, 1=+90Y, 2=-90Y, 3=180Y, 4=+90X, 5=-90X)");
+    console_.register_cvar("vm_offset_x", "0.0", "Viewmodel camera-space X offset");
+    console_.register_cvar("vm_offset_y", "-1.0", "Viewmodel camera-space Y offset");
+    console_.register_cvar("vm_offset_z", "0.0", "Viewmodel camera-space Z offset");
+    console_.register_cvar("vm_pitch", "0.0", "Viewmodel extra pitch in degrees");
+    console_.register_cvar("vm_yaw", "0.0", "Viewmodel extra yaw in degrees");
+    console_.register_cvar("vm_roll", "0.0", "Viewmodel extra roll in degrees");
+    console_.register_cvar("vm_scale", "1.0", "Viewmodel uniform scale");
+    console_.register_cvar("vm_fov", "74.0", "Viewmodel vertical FOV in degrees");
     console_.register_cvar("name", "Freeman", "Multiplayer player name");
     console_.register_cvar("hostname", "GoldSrc Reborn LAN", "Hosted multiplayer server name");
     console_.register_cvar("maxplayers", "8", "Maximum players on hosted server (1-16)");
@@ -493,6 +503,68 @@ void Engine::register_default_cvars_and_commands() {
         } else {
             console_.print("load failed: " + res.error().message);
         }
+    });
+
+    console_.register_command("vm_reset", [this](const std::vector<std::string>&) {
+        console_.set_cvar("vm_rot_mode", "0");
+        console_.set_cvar("vm_offset_x", "0.0");
+        console_.set_cvar("vm_offset_y", "-1.0");
+        console_.set_cvar("vm_offset_z", "0.0");
+        console_.set_cvar("vm_pitch", "0.0");
+        console_.set_cvar("vm_yaw", "0.0");
+        console_.set_cvar("vm_roll", "0.0");
+        console_.set_cvar("vm_scale", "1.0");
+        console_.set_cvar("vm_fov", "74.0");
+        console_.print("vm_reset: restored default viewmodel transform CVars.");
+    });
+
+    console_.register_command("vm_dump", [this](const std::vector<std::string>&) {
+        const auto& spec = weapons_.active_spec();
+        const int rm = static_cast<int>(console_.get_float("vm_rot_mode", 0.0f));
+        auto fmt = [](f32 v) {
+            char b[32];
+            std::snprintf(b, sizeof(b), "%.2f", v);
+            return std::string(b);
+        };
+        std::string hdr = std::string("vm_dump: ") + spec.display_name + " (" + spec.viewmodel_path +
+                          ") mdl=" + (active_vm_is_mdl_ ? "YES" : "PROCEDURAL") +
+                          " bones=" + std::to_string(active_vm_mdl_.bones.size()) +
+                          " seqs=" + std::to_string(active_vm_mdl_.sequences.size()) +
+                          " verts=" + std::to_string(scratch_vm_gpu_.size());
+        console_.print(hdr);
+        core::log_info("VMDebug", hdr);
+        if (!scratch_vm_gpu_.empty()) {
+            f32 mnx = 1e9f, mny = 1e9f, mnz = 1e9f, mxx = -1e9f, mxy = -1e9f, mxz = -1e9f;
+            for (const auto& v : scratch_vm_gpu_) {
+                mnx = std::min(mnx, v.pos[0]); mxx = std::max(mxx, v.pos[0]);
+                mny = std::min(mny, v.pos[1]); mxy = std::max(mxy, v.pos[1]);
+                mnz = std::min(mnz, v.pos[2]); mxz = std::max(mxz, v.pos[2]);
+            }
+            std::string bb = "  GPU BBox: X[" + fmt(mnx) + ".." + fmt(mxx) +
+                             "] Y[" + fmt(mny) + ".." + fmt(mxy) +
+                             "] Z[" + fmt(mnz) + ".." + fmt(mxz) + "]";
+            console_.print(bb);
+            core::log_info("VMDebug", bb);
+        }
+        if (!active_vm_mdl_.bones.empty()) {
+            const auto& b0 = active_vm_mdl_.bones[0];
+            std::string b0s = "  Bone0 '" + b0.name + "' rest pos=(" + fmt(b0.value[0]) + "," +
+                              fmt(b0.value[1]) + "," + fmt(b0.value[2]) + ") rot=(" +
+                              fmt(b0.value[3]) + "," + fmt(b0.value[4]) + "," + fmt(b0.value[5]) + ")";
+            console_.print(b0s);
+            core::log_info("VMDebug", b0s);
+        }
+        std::string cv = "  CVars: vm_rot_mode=" + std::to_string(rm) +
+                         " ofs=(" + fmt(console_.get_float("vm_offset_x", 0.0f)) + "," +
+                         fmt(console_.get_float("vm_offset_y", -1.0f)) + "," +
+                         fmt(console_.get_float("vm_offset_z", 0.0f)) + ") euler=(" +
+                         fmt(console_.get_float("vm_pitch", 0.0f)) + "," +
+                         fmt(console_.get_float("vm_yaw", 0.0f)) + "," +
+                         fmt(console_.get_float("vm_roll", 0.0f)) + ") fov=" +
+                         fmt(console_.get_float("vm_fov", 74.0f)) + " scale=" +
+                         fmt(console_.get_float("vm_scale", 1.0f));
+        console_.print(cv);
+        core::log_info("VMDebug", cv);
     });
 
     console_.register_command("ent_dump", [this](const std::vector<std::string>& args) {
@@ -2362,20 +2434,22 @@ void Engine::upload_active_viewmodel() {
             active_vm_mdl_ = std::move(parsed).value();
             active_vm_is_mdl_ = true;
 
-            // Exact GoldSrc viewmodel -> Vulkan camera space mapping:
-            // GoldSrc v_*.mdl is authored with +X right, +Y forward, +Z up.
-            // goldsrc_to_yup(x, y, z) = (x, z, -y) already places it directly in Vulkan camera space
-            // (+X right, +Y up, -Z forward), so the viewmodel transform is identity.
-            active_vm_rot_mode_ = 0;
-
+            active_vm_rot_mode_ = std::clamp(static_cast<int>(console_.get_float("vm_rot_mode", 0.0f)), 0, 5);
             auto xf_vm = [&](const formats::MdlVertex& v) -> rhi::WorldVertexData {
-                return rhi::WorldVertexData{
-                    {v.pos[0], v.pos[1], v.pos[2]},
-                    {v.normal[0], v.normal[1], v.normal[2]},
-                    {v.uv[0], v.uv[1]},
-                    {0.0f, 0.0f},
-                    5.0f
-                };
+                f32 px = v.pos[0], py = v.pos[1], pz = v.pos[2];
+                f32 nx = v.normal[0], ny = v.normal[1], nz = v.normal[2];
+                if (active_vm_rot_mode_ == 1) {
+                    px = v.pos[2]; pz = -v.pos[0]; nx = v.normal[2]; nz = -v.normal[0];
+                } else if (active_vm_rot_mode_ == 2) {
+                    px = -v.pos[2]; pz = v.pos[0]; nx = -v.normal[2]; nz = v.normal[0];
+                } else if (active_vm_rot_mode_ == 3) {
+                    px = -v.pos[0]; pz = -v.pos[2]; nx = -v.normal[0]; nz = -v.normal[2];
+                } else if (active_vm_rot_mode_ == 4) {
+                    py = -v.pos[2]; pz = v.pos[1]; ny = -v.normal[2]; nz = v.normal[1];
+                } else if (active_vm_rot_mode_ == 5) {
+                    py = v.pos[2]; pz = -v.pos[1]; ny = v.normal[2]; nz = -v.normal[1];
+                }
+                return rhi::WorldVertexData{{px, py, pz}, {nx, ny, nz}, {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, 5.0f};
             };
 
             scratch_vm_gpu_.clear();
@@ -2457,15 +2531,23 @@ void Engine::update_viewmodel_animation() {
 
     formats::evaluate_mdl10_pose(active_vm_mdl_, seq_idx, weapons_.anim_time(), scratch_vm_pose_);
     scratch_vm_gpu_.resize(scratch_vm_pose_.size());
+    active_vm_rot_mode_ = std::clamp(static_cast<int>(console_.get_float("vm_rot_mode", 0.0f)), 0, 5);
     for (std::size_t i = 0; i < scratch_vm_pose_.size(); ++i) {
         const auto& v = scratch_vm_pose_[i];
-        scratch_vm_gpu_[i] = rhi::WorldVertexData{
-            {v.pos[0], v.pos[1], v.pos[2]},
-            {v.normal[0], v.normal[1], v.normal[2]},
-            {v.uv[0], v.uv[1]},
-            {0.0f, 0.0f},
-            5.0f
-        };
+        f32 px = v.pos[0], py = v.pos[1], pz = v.pos[2];
+        f32 nx = v.normal[0], ny = v.normal[1], nz = v.normal[2];
+        if (active_vm_rot_mode_ == 1) {
+            px = v.pos[2]; pz = -v.pos[0]; nx = v.normal[2]; nz = -v.normal[0];
+        } else if (active_vm_rot_mode_ == 2) {
+            px = -v.pos[2]; pz = v.pos[0]; nx = -v.normal[2]; nz = v.normal[0];
+        } else if (active_vm_rot_mode_ == 3) {
+            px = -v.pos[0]; pz = -v.pos[2]; nx = -v.normal[0]; nz = -v.normal[2];
+        } else if (active_vm_rot_mode_ == 4) {
+            py = -v.pos[2]; pz = v.pos[1]; ny = -v.normal[2]; nz = v.normal[1];
+        } else if (active_vm_rot_mode_ == 5) {
+            py = v.pos[2]; pz = -v.pos[1]; ny = v.normal[2]; nz = -v.normal[1];
+        }
+        scratch_vm_gpu_[i] = rhi::WorldVertexData{{px, py, pz}, {nx, ny, nz}, {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, 5.0f};
     }
     device_->update_viewmodel_vertices(scratch_vm_gpu_);
 }
@@ -2930,9 +3012,19 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     const f32 recoil_z = weapons_.recoil_offset() * 30.0f;
     effective.draw_viewmodel = console_.get_bool("r_drawviewmodel", true) && !player_dead_;
     effective.muzzle_flash = weapons_.muzzle_flash_active();
-    const f32 mdl_y_shift = active_vm_is_mdl_ ? -1.0f : 0.0f;
-    effective.viewmodel_offset = {bob_x, bob_y + reload_dip + mdl_y_shift, recoil_z};
+    const f32 vm_ox = console_.get_float("vm_offset_x", 0.0f);
+    const f32 vm_oy = console_.get_float("vm_offset_y", -1.0f);
+    const f32 vm_oz = console_.get_float("vm_offset_z", 0.0f);
+    effective.viewmodel_offset = {bob_x + vm_ox, bob_y + reload_dip + (active_vm_is_mdl_ ? vm_oy : 0.0f), recoil_z + vm_oz};
     effective.viewmodel_pitch_kick = weapons_.recoil_offset() * 2.2f;
+    effective.viewmodel_fov_degrees = console_.get_float("vm_fov", 74.0f);
+    constexpr f32 kDeg2Rad = math::kPi / 180.0f;
+    effective.viewmodel_euler_radians = {
+        console_.get_float("vm_pitch", 0.0f) * kDeg2Rad,
+        console_.get_float("vm_yaw", 0.0f) * kDeg2Rad,
+        console_.get_float("vm_roll", 0.0f) * kDeg2Rad
+    };
+    effective.viewmodel_scale = console_.get_float("vm_scale", 1.0f);
 
     // Build 2D Orthographic GoldSrc HUD, PC Main Menu & optional Console Overlay
     const auto disp = device_->display_extent();
@@ -2978,6 +3070,42 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                     });
                 }
             }
+        }
+        if (console_.get_bool("vm_debug", false)) {
+            auto fmt1 = [](f32 v) {
+                char b[24];
+                std::snprintf(b, sizeof(b), "%.1f", v);
+                return std::string(b);
+            };
+            st.debug_lines.push_back(
+                "VM DEBUG: " + std::string(spec.display_name) +
+                " (" + std::string(active_vm_is_mdl_ ? "MDL" : "PROC") + ") | F7 ROT | F8 DUMP"
+            );
+            if (!scratch_vm_gpu_.empty()) {
+                f32 mnx = 1e9f, mny = 1e9f, mnz = 1e9f, mxx = -1e9f, mxy = -1e9f, mxz = -1e9f;
+                for (const auto& v : scratch_vm_gpu_) {
+                    mnx = std::min(mnx, v.pos[0]); mxx = std::max(mxx, v.pos[0]);
+                    mny = std::min(mny, v.pos[1]); mxy = std::max(mxy, v.pos[1]);
+                    mnz = std::min(mnz, v.pos[2]); mxz = std::max(mxz, v.pos[2]);
+                }
+                st.debug_lines.push_back(
+                    "BBOX X[" + fmt1(mnx) + ".." + fmt1(mxx) +
+                    "] Y[" + fmt1(mny) + ".." + fmt1(mxy) +
+                    "] Z[" + fmt1(mnz) + ".." + fmt1(mxz) + "]"
+                );
+            }
+            st.debug_lines.push_back(
+                "ROT_MODE=" + std::to_string(active_vm_rot_mode_) +
+                "  FOV=" + fmt1(effective.viewmodel_fov_degrees) +
+                "  SCALE=" + fmt1(effective.viewmodel_scale) +
+                "  OFS=(" + fmt1(vm_ox) + "," + fmt1(vm_oy) + "," + fmt1(vm_oz) + ")"
+            );
+            st.debug_lines.push_back(
+                "EULER P=" + fmt1(console_.get_float("vm_pitch", 0.0f)) +
+                " Y=" + fmt1(console_.get_float("vm_yaw", 0.0f)) +
+                " R=" + fmt1(console_.get_float("vm_roll", 0.0f)) +
+                " | ~ CONSOLE: vm_offset_y / vm_pitch / vm_yaw / vm_reset"
+            );
         }
         hud_.draw_goldsrc_hud(st);
 

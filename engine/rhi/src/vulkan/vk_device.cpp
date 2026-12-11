@@ -2570,12 +2570,25 @@ private:
             clear_rect.layerCount = 1;
             vkCmdClearAttachments(cmd, 1, &depth_clear, 1, &clear_rect);
 
-            const f32 vm_fov_y = 74.0f * math::kPi / 180.0f;
+            const f32 clamped_fov = std::clamp(input.viewmodel_fov_degrees, 30.0f, 120.0f);
+            const f32 vm_fov_y = clamped_fov * math::kPi / 180.0f;
             const math::Mat4 vm_proj = math::multiply(pre_rot, math::perspective_vk(vm_fov_y, aspect, 0.5f, 512.0f));
-            math::Mat4 vm_model = math::rotate_x(input.viewmodel_pitch_kick);
-            vm_model.at(3, 0) += input.viewmodel_offset.x;
-            vm_model.at(3, 1) += input.viewmodel_offset.y;
-            vm_model.at(3, 2) += input.viewmodel_offset.z;
+            const f32 sc = std::clamp(input.viewmodel_scale, 0.05f, 5.0f);
+            math::Mat4 vm_scale_m{};
+            vm_scale_m.at(0, 0) = sc;
+            vm_scale_m.at(1, 1) = sc;
+            vm_scale_m.at(2, 2) = sc;
+            math::Mat4 vm_rot = math::multiply(
+                math::rotate_z(input.viewmodel_euler_radians.z),
+                math::multiply(
+                    math::rotate_y(input.viewmodel_euler_radians.y),
+                    math::rotate_x(input.viewmodel_euler_radians.x + input.viewmodel_pitch_kick)
+                )
+            );
+            math::Mat4 vm_model = math::multiply(
+                math::translate(input.viewmodel_offset),
+                math::multiply(vm_rot, vm_scale_m)
+            );
             const math::Mat4 vm_mvp = math::multiply(vm_proj, vm_model);
 
             BspPushConstants vmpc{};

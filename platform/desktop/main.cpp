@@ -54,8 +54,12 @@ struct CameraInputState {
 };
 
 struct DesktopMenuController {
+    enum class Page { Main, Maps, SaveLoad, Settings };
+
     bool open = true;
     int selected = 0;
+    Page page = Page::Main;
+    int map_page = 0;
     std::string status_notice;
 
     void load_saved_valve_folder(gsr::runtime::Engine& engine) {
@@ -72,12 +76,43 @@ struct DesktopMenuController {
         if (f) f << path.string();
     }
 
+    static std::string fmt_num(gsr::f32 v) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%.1f", v);
+        return std::string(buf);
+    }
+
+    // Returns true if menu was closed; false if it stepped back to Main page
+    bool handle_escape(gsr::runtime::Engine& engine) {
+        if (page != Page::Main) {
+            page = Page::Main;
+            selected = 0;
+            sync_to_engine(engine);
+            return false;
+        }
+        if (engine.has_loaded_world()) {
+            open = false;
+            sync_to_engine(engine);
+            return true;
+        }
+        return false;
+    }
+
     void sync_to_engine(gsr::runtime::Engine& engine) {
         gsr::ui::MainMenuState m{};
         m.visible = open;
         m.in_game = engine.has_loaded_world();
         m.title = "HALF-LIFE";
-        m.subtitle = "GOLDSRC REBORN v0.8.5  [VULKAN]";
+        if (page == Page::Maps) {
+            m.subtitle = "GOLDSRC REBORN v0.8.5  -  MAP BROWSER";
+        } else if (page == Page::SaveLoad) {
+            m.subtitle = "GOLDSRC REBORN v0.8.5  -  SAVE / LOAD";
+        } else if (page == Page::Settings) {
+            m.subtitle = "GOLDSRC REBORN v0.8.5  -  SETTINGS & VIEWMODEL DEBUGGER";
+        } else {
+            m.subtitle = "GOLDSRC REBORN v0.8.5  [VULKAN]";
+        }
+
         if (!status_notice.empty()) {
             m.folder_status = status_notice;
         } else if (!engine.game_folder_path().empty()) {
@@ -86,14 +121,58 @@ struct DesktopMenuController {
         } else {
             m.folder_status = "NO /VALVE/ FOLDER SELECTED - CLICK SELECT /VALVE/ FOLDER BELOW";
         }
-        m.hint_line = "UP/DOWN OR MOUSE TO SELECT  |  ENTER/CLICK TO LAUNCH  |  ESC MENU  |  ~ CONSOLE";
+        m.hint_line = "UP/DOWN OR MOUSE  |  ENTER/CLICK SELECT  |  ESC BACK/RESUME  |  F6/F9 SAVE/LOAD  |  F7/F8 VM DEBUG  |  ~ CONSOLE";
 
-        if (m.in_game) m.items.push_back("RESUME GAME");
-        m.items.push_back("NEW GAME");
-        m.items.push_back("HAZARD COURSE");
-        m.items.push_back("SELECT /VALVE/ FOLDER");
-        m.items.push_back("HOST LAN SERVER");
-        m.items.push_back("QUIT");
+        if (page == Page::Main) {
+            if (m.in_game) m.items.push_back("RESUME GAME");
+            m.items.push_back("NEW GAME");
+            m.items.push_back("HAZARD COURSE");
+            m.items.push_back("LOAD MAP...");
+            if (m.in_game) m.items.push_back("SAVE / LOAD...");
+            m.items.push_back("SETTINGS & TOOLS...");
+            m.items.push_back("SELECT /VALVE/ FOLDER");
+            m.items.push_back("HOST LAN SERVER");
+            m.items.push_back("QUIT");
+        } else if (page == Page::Maps) {
+            const auto& maps = engine.discovered_maps();
+            constexpr int kPerPage = 8;
+            const int total_pages = std::max(1, (static_cast<int>(maps.size()) + kPerPage - 1) / kPerPage);
+            map_page = std::clamp(map_page, 0, total_pages - 1);
+            const int start = map_page * kPerPage;
+            const int end = std::min(static_cast<int>(maps.size()), start + kPerPage);
+            for (int i = start; i < end; ++i) {
+                m.items.push_back("MAP: " + maps[static_cast<std::size_t>(i)].filename().string());
+            }
+            if (maps.empty()) {
+                m.items.push_back("(NO MAPS - SELECT /VALVE/ FOLDER FIRST)");
+            }
+            if (map_page > 0) m.items.push_back("< PREV PAGE");
+            if (map_page + 1 < total_pages) m.items.push_back("NEXT PAGE >");
+            m.items.push_back("BACK");
+        } else if (page == Page::SaveLoad) {
+            m.items.push_back("QUICK SAVE (F6)");
+            m.items.push_back("QUICK LOAD (F9)");
+            m.items.push_back("BACK");
+        } else if (page == Page::Settings) {
+            const bool vm_dbg = engine.console().get_bool("vm_debug", false);
+            const int vm_rm = std::clamp(static_cast<int>(engine.console().get_float("vm_rot_mode", 0.0f)), 0, 5);
+            const gsr::f32 vm_oy = engine.console().get_float("vm_offset_y", -1.0f);
+            const gsr::f32 vm_oz = engine.console().get_float("vm_offset_z", 0.0f);
+            const gsr::f32 vm_fov = engine.console().get_float("vm_fov", 74.0f);
+            const bool noclip = engine.player().is_noclip();
+            const bool fb = engine.console().get_bool("r_fullbright", false);
+
+            m.items.push_back(std::string("VIEWMODEL DEBUGGER: ") + (vm_dbg ? "ON" : "OFF"));
+            m.items.push_back("VM ROT MODE: " + std::to_string(vm_rm) + "  (CYCLE 0..5)");
+            m.items.push_back("VM OFFSET Y: " + fmt_num(vm_oy) + "  (CYCLE)");
+            m.items.push_back("VM OFFSET Z: " + fmt_num(vm_oz) + "  (CYCLE)");
+            m.items.push_back("VM FOV: " + fmt_num(vm_fov) + " DEG  (CYCLE)");
+            m.items.push_back(std::string("NOCLIP: ") + (noclip ? "ON" : "OFF"));
+            m.items.push_back(std::string("FULLBRIGHT: ") + (fb ? "ON" : "OFF"));
+            m.items.push_back("DUMP VIEWMODEL INFO (LOG)");
+            m.items.push_back("RESET VIEWMODEL DEFAULTS");
+            m.items.push_back("BACK");
+        }
 
         if (selected < 0) selected = static_cast<int>(m.items.size()) - 1;
         if (selected >= static_cast<int>(m.items.size())) selected = 0;
@@ -110,67 +189,172 @@ struct DesktopMenuController {
         sync_to_engine(engine);
         const auto& items = engine.main_menu_state().items;
         if (selected < 0 || static_cast<std::size_t>(selected) >= items.size()) return false;
-        const std::string& choice = items[static_cast<std::size_t>(selected)];
+        const std::string choice = items[static_cast<std::size_t>(selected)];
 
-        if (choice == "RESUME GAME") {
-            open = false;
-            status_notice.clear();
-        } else if (choice == "NEW GAME") {
-            auto r = engine.start_new_game();
-            if (r) {
-                cam.yaw = r.value().spawn_yaw_radians;
-                cam.pitch = 0.0f;
+        if (page == Page::Main) {
+            if (choice == "RESUME GAME") {
                 open = false;
                 status_notice.clear();
-            } else {
-                status_notice = r.error().message;
-            }
-        } else if (choice == "HAZARD COURSE") {
-            auto r = engine.start_hazard_course();
-            if (r) {
-                cam.yaw = r.value().spawn_yaw_radians;
-                cam.pitch = 0.0f;
-                open = false;
-                status_notice.clear();
-            } else {
-                status_notice = r.error().message;
-            }
-        } else if (choice == "SELECT /VALVE/ FOLDER") {
-            if (pick_folder_cb) {
-                const auto picked = pick_folder_cb();
-                if (!picked.empty()) {
-                    const gsr::u32 count = engine.set_game_folder(picked);
-                    if (count > 0) {
-                        save_valve_folder(engine.game_folder_path());
-                        status_notice = "LOADED /VALVE/ FOLDER (" + std::to_string(count) + " MAPS FOUND)";
-                    } else {
-                        status_notice = "NO .BSP MAPS FOUND IN SELECTED FOLDER";
-                    }
-                }
-            } else {
-                status_notice = "RUN WITH --base=/PATH/TO/HALF-LIFE OR DRAG-DROP A .BSP";
-            }
-        } else if (choice == "HOST LAN SERVER") {
-            if (!engine.has_loaded_world()) {
+            } else if (choice == "NEW GAME") {
                 auto r = engine.start_new_game();
                 if (r) {
                     cam.yaw = r.value().spawn_yaw_radians;
                     cam.pitch = 0.0f;
-                }
-            }
-            if (engine.has_loaded_world()) {
-                auto hr = engine.host_lan_server(27015);
-                if (hr) {
                     open = false;
                     status_notice.clear();
                 } else {
-                    status_notice = hr.error().message;
+                    status_notice = r.error().message;
                 }
-            } else {
-                status_notice = "SELECT /VALVE/ FOLDER FIRST BEFORE HOSTING";
+            } else if (choice == "HAZARD COURSE") {
+                auto r = engine.start_hazard_course();
+                if (r) {
+                    cam.yaw = r.value().spawn_yaw_radians;
+                    cam.pitch = 0.0f;
+                    open = false;
+                    status_notice.clear();
+                } else {
+                    status_notice = r.error().message;
+                }
+            } else if (choice == "LOAD MAP...") {
+                page = Page::Maps;
+                selected = 0;
+                status_notice.clear();
+            } else if (choice == "SAVE / LOAD...") {
+                page = Page::SaveLoad;
+                selected = 0;
+                status_notice.clear();
+            } else if (choice == "SETTINGS & TOOLS...") {
+                page = Page::Settings;
+                selected = 0;
+                status_notice.clear();
+            } else if (choice == "SELECT /VALVE/ FOLDER") {
+                if (pick_folder_cb) {
+                    const auto picked = pick_folder_cb();
+                    if (!picked.empty()) {
+                        const gsr::u32 count = engine.set_game_folder(picked);
+                        if (count > 0) {
+                            save_valve_folder(engine.game_folder_path());
+                            status_notice = "LOADED /VALVE/ FOLDER (" + std::to_string(count) + " MAPS FOUND)";
+                        } else {
+                            status_notice = "NO .BSP MAPS FOUND IN SELECTED FOLDER";
+                        }
+                    }
+                } else {
+                    status_notice = "RUN WITH --base=/PATH/TO/HALF-LIFE OR DRAG-DROP A .BSP";
+                }
+            } else if (choice == "HOST LAN SERVER") {
+                if (!engine.has_loaded_world()) {
+                    auto r = engine.start_new_game();
+                    if (r) {
+                        cam.yaw = r.value().spawn_yaw_radians;
+                        cam.pitch = 0.0f;
+                    }
+                }
+                if (engine.has_loaded_world()) {
+                    auto hr = engine.host_lan_server(27015);
+                    if (hr) {
+                        open = false;
+                        status_notice.clear();
+                    } else {
+                        status_notice = hr.error().message;
+                    }
+                } else {
+                    status_notice = "SELECT /VALVE/ FOLDER FIRST BEFORE HOSTING";
+                }
+            } else if (choice == "QUIT") {
+                return true;
             }
-        } else if (choice == "QUIT") {
-            return true;
+        } else if (page == Page::Maps) {
+            if (choice == "BACK") {
+                page = Page::Main;
+                selected = 0;
+            } else if (choice == "< PREV PAGE") {
+                if (map_page > 0) --map_page;
+                selected = 0;
+            } else if (choice == "NEXT PAGE >") {
+                ++map_page;
+                selected = 0;
+            } else if (choice.rfind("MAP: ", 0) == 0) {
+                const std::string target_fn = choice.substr(5);
+                for (const auto& mp : engine.discovered_maps()) {
+                    if (mp.filename().string() == target_fn) {
+                        auto r = engine.load_bsp_file(mp);
+                        if (r) {
+                            cam.yaw = r.value().spawn_yaw_radians;
+                            cam.pitch = 0.0f;
+                            page = Page::Main;
+                            open = false;
+                            status_notice.clear();
+                        } else {
+                            status_notice = r.error().message;
+                        }
+                        break;
+                    }
+                }
+            }
+        } else if (page == Page::SaveLoad) {
+            if (choice == "QUICK SAVE (F6)") {
+                auto r = engine.save_game("quicksave");
+                status_notice = r ? "SAVED QUICKSAVE!" : r.error().message;
+            } else if (choice == "QUICK LOAD (F9)") {
+                auto r = engine.load_game("quicksave");
+                if (r) {
+                    page = Page::Main;
+                    open = false;
+                    status_notice.clear();
+                } else {
+                    status_notice = r.error().message;
+                }
+            } else if (choice == "BACK") {
+                page = Page::Main;
+                selected = 0;
+            }
+        } else if (page == Page::Settings) {
+            if (choice.rfind("VIEWMODEL DEBUGGER:", 0) == 0) {
+                const bool v = !engine.console().get_bool("vm_debug", false);
+                engine.console().set_cvar("vm_debug", v ? "1" : "0");
+            } else if (choice.rfind("VM ROT MODE:", 0) == 0) {
+                const int rm = (static_cast<int>(engine.console().get_float("vm_rot_mode", 0.0f)) + 1) % 6;
+                engine.console().set_cvar("vm_rot_mode", std::to_string(rm));
+            } else if (choice.rfind("VM OFFSET Y:", 0) == 0) {
+                static constexpr gsr::f32 kVals[] = {-12.0f, -8.0f, -4.0f, -1.0f, 0.0f, 4.0f};
+                const gsr::f32 cur = engine.console().get_float("vm_offset_y", -1.0f);
+                gsr::f32 next = kVals[0];
+                for (std::size_t i = 0; i < 6; ++i) {
+                    if (std::abs(cur - kVals[i]) < 0.2f) { next = kVals[(i + 1) % 6]; break; }
+                }
+                engine.console().set_cvar("vm_offset_y", fmt_num(next));
+            } else if (choice.rfind("VM OFFSET Z:", 0) == 0) {
+                static constexpr gsr::f32 kVals[] = {-16.0f, -10.0f, -6.0f, 0.0f, 6.0f};
+                const gsr::f32 cur = engine.console().get_float("vm_offset_z", 0.0f);
+                gsr::f32 next = kVals[0];
+                for (std::size_t i = 0; i < 5; ++i) {
+                    if (std::abs(cur - kVals[i]) < 0.2f) { next = kVals[(i + 1) % 5]; break; }
+                }
+                engine.console().set_cvar("vm_offset_z", fmt_num(next));
+            } else if (choice.rfind("VM FOV:", 0) == 0) {
+                static constexpr gsr::f32 kVals[] = {60.0f, 68.0f, 74.0f, 82.0f, 90.0f};
+                const gsr::f32 cur = engine.console().get_float("vm_fov", 74.0f);
+                gsr::f32 next = kVals[0];
+                for (std::size_t i = 0; i < 5; ++i) {
+                    if (std::abs(cur - kVals[i]) < 0.5f) { next = kVals[(i + 1) % 5]; break; }
+                }
+                engine.console().set_cvar("vm_fov", fmt_num(next));
+            } else if (choice.rfind("NOCLIP:", 0) == 0) {
+                engine.execute_command("noclip");
+            } else if (choice.rfind("FULLBRIGHT:", 0) == 0) {
+                const bool fb = !engine.console().get_bool("r_fullbright", false);
+                engine.console().set_cvar("r_fullbright", fb ? "1" : "0");
+            } else if (choice == "DUMP VIEWMODEL INFO (LOG)") {
+                engine.execute_command("vm_dump");
+                status_notice = "VIEWMODEL BBOX & BONES DUMPED TO CONSOLE (~)";
+            } else if (choice == "RESET VIEWMODEL DEFAULTS") {
+                engine.execute_command("vm_reset");
+                status_notice = "VIEWMODEL TRANSFORM RESET TO DEFAULTS";
+            } else if (choice == "BACK") {
+                page = Page::Main;
+                selected = 0;
+            }
         }
         sync_to_engine(engine);
         return false;
@@ -300,9 +484,8 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 }
                 if (state->menu.open) {
                     if (wparam == VK_ESCAPE) {
-                        if (!is_repeat && state->engine->has_loaded_world()) {
-                            state->menu.open = false;
-                            state->menu.sync_to_engine(*state->engine);
+                        if (!is_repeat) {
+                            (void)state->menu.handle_escape(*state->engine);
                         }
                     } else if (wparam == VK_UP) {
                         --state->menu.selected;
@@ -351,6 +534,17 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 } else if (wparam == VK_F6) {
                     if (!is_repeat) {
                         (void)state->engine->save_game("quicksave");
+                    }
+                } else if (wparam == VK_F7) {
+                    if (!is_repeat) {
+                        const int rm = (static_cast<int>(state->engine->console().get_float("vm_rot_mode", 0.0f)) + 1) % 6;
+                        state->engine->console().set_cvar("vm_rot_mode", std::to_string(rm));
+                        state->engine->console().set_cvar("vm_debug", "1");
+                    }
+                } else if (wparam == VK_F8) {
+                    if (!is_repeat) {
+                        state->engine->console().set_cvar("vm_debug", "1");
+                        state->engine->execute_command("vm_dump");
                     }
                 } else if (wparam == VK_F9) {
                     if (!is_repeat) {
@@ -818,9 +1012,8 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                         }
                     }
                 } else if (menu.open) {
-                    if (sym == XK_Escape && !is_repeat && engine.has_loaded_world()) {
-                        menu.open = false;
-                        menu.sync_to_engine(engine);
+                    if (sym == XK_Escape && !is_repeat) {
+                        (void)menu.handle_escape(engine);
                     } else if (sym == XK_Up) {
                         --menu.selected;
                         menu.sync_to_engine(engine);
@@ -856,6 +1049,13 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                             engine.cycle_weapon(1);
                         } else if (sym == XK_F6) {
                             (void)engine.save_game("quicksave");
+                        } else if (sym == XK_F7) {
+                            const int rm = (static_cast<int>(engine.console().get_float("vm_rot_mode", 0.0f)) + 1) % 6;
+                            engine.console().set_cvar("vm_rot_mode", std::to_string(rm));
+                            engine.console().set_cvar("vm_debug", "1");
+                        } else if (sym == XK_F8) {
+                            engine.console().set_cvar("vm_debug", "1");
+                            engine.execute_command("vm_dump");
                         } else if (sym == XK_F9) {
                             (void)engine.load_game("quicksave");
                         }

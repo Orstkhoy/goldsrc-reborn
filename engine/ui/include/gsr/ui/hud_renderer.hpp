@@ -68,6 +68,7 @@ struct HudStatusState {
     std::vector<std::string> chat_lines;
     std::vector<std::string> kill_feed;
     std::string map_label;
+    std::vector<std::string> debug_lines;
 };
 
 struct MainMenuState {

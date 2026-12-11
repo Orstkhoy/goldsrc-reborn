@@ -94,6 +94,9 @@ struct FrameInput {
     bool muzzle_flash = false;
     Vec3 viewmodel_offset{0.0f, 0.0f, 0.0f};
     f32 viewmodel_pitch_kick = 0.0f;
+    f32 viewmodel_fov_degrees = 74.0f;
+    Vec3 viewmodel_euler_radians{0.0f, 0.0f, 0.0f}; // pitch (X), yaw (Y), roll (Z)
+    f32 viewmodel_scale = 1.0f;
     std::array<f32, 12> lightstyles{1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
 };
 

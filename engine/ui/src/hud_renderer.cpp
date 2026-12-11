@@ -375,6 +375,30 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         }
     }
 
+    // Live Viewmodel / Engine Diagnostic Overlay (enabled via `vm_debug 1` or Settings & Tools menu)
+    if (!state.debug_lines.empty()) {
+        const f32 line_h = 18.0f * ui_s;
+        const f32 dw = std::min(680.0f * ui_s, screen_w_ - pad * 2.0f);
+        const f32 dh = static_cast<f32>(state.debug_lines.size()) * line_h + 16.0f * ui_s;
+        const f32 dx = pad;
+        const f32 dy = pad + (state.is_multiplayer ? 72.0f * ui_s : 8.0f * ui_s);
+        draw_rect(dx, dy, dw, dh, 0.03f, 0.05f, 0.08f, 0.80f);
+        draw_rect(dx, dy, dw, 2.0f * ui_s, 0.28f, 0.90f, 0.62f, 0.92f);
+        for (std::size_t i = 0; i < state.debug_lines.size(); ++i) {
+            const bool hdr = (i == 0);
+            draw_text(
+                dx + 10.0f * ui_s,
+                dy + 8.0f * ui_s + static_cast<f32>(i) * line_h,
+                (hdr ? 0.86f : 0.78f) * ui_s,
+                state.debug_lines[i],
+                hdr ? 0.35f : 0.88f,
+                hdr ? 1.00f : 0.92f,
+                hdr ? 0.68f : 0.96f,
+                0.96f
+            );
+        }
+    }
+
     if (state.show_scoreboard && !state.scoreboard.empty()) {
         const f32 sb_w = std::min(560.0f * ui_s, screen_w_ * 0.76f);
         const f32 row_h = 24.0f * ui_s;
@@ -434,10 +458,12 @@ void HudRenderer::draw_main_menu(const MainMenuState& menu) {
         draw_text(left_x, 168.0f * ui_s, 0.85f * ui_s, menu.folder_status, 0.72f, 0.82f, 0.90f, 0.90f);
     }
 
-    // Left-aligned classic Half-Life interactive menu items
-    const f32 start_y = 228.0f * ui_s;
-    const f32 row_h = 44.0f * ui_s;
-    const f32 item_w = std::min(460.0f * ui_s, screen_w_ * 0.58f);
+    // Left-aligned classic Half-Life interactive menu items (adaptive row height for submenus)
+    const bool compact = (menu.items.size() > 7u);
+    const f32 start_y = (compact ? 204.0f : 224.0f) * ui_s;
+    const f32 row_h = (compact ? 36.0f : 44.0f) * ui_s;
+    const f32 text_s = (compact ? 1.12f : 1.32f) * ui_s;
+    const f32 item_w = std::min(540.0f * ui_s, screen_w_ * 0.68f);
 
     for (std::size_t i = 0; i < menu.items.size(); ++i) {
         const bool sel = (static_cast<int>(i) == menu.selected_index);
@@ -448,8 +474,8 @@ void HudRenderer::draw_main_menu(const MainMenuState& menu) {
         }
         draw_text(
             left_x + (sel ? 8.0f * ui_s : 0.0f),
-            y + 6.0f * ui_s,
-            1.35f * ui_s,
+            y + (compact ? 4.0f : 6.0f) * ui_s,
+            text_s,
             menu.items[i],
             sel ? 1.0f : 0.84f,
             sel ? 0.80f : 0.86f,
@@ -468,11 +494,12 @@ int HudRenderer::hit_test_main_menu(const MainMenuState& menu, f32 mouse_x, f32 
     if (!menu.visible || menu.items.empty()) return -1;
     const f32 ui_s = std::clamp(screen_h_ / 720.0f, 0.85f, 1.85f);
     const f32 left_x = 66.0f * ui_s;
-    const f32 item_w = std::min(460.0f * ui_s, screen_w_ * 0.58f);
+    const bool compact = (menu.items.size() > 7u);
+    const f32 item_w = std::min(540.0f * ui_s, screen_w_ * 0.68f);
     if (mouse_x < left_x || mouse_x > left_x + item_w) return -1;
 
-    const f32 start_y = 224.0f * ui_s;
-    const f32 row_h = 44.0f * ui_s;
+    const f32 start_y = (compact ? 200.0f : 220.0f) * ui_s;
+    const f32 row_h = (compact ? 36.0f : 44.0f) * ui_s;
     if (mouse_y < start_y) return -1;
     const int idx = static_cast<int>((mouse_y - start_y) / row_h);
     if (idx < 0 || static_cast<std::size_t>(idx) >= menu.items.size()) return -1;
@@ -486,7 +513,7 @@ void HudRenderer::draw_console_overlay(std::span<const std::string> history, std
     draw_rect(0.0f, h - 2.0f * ui_s, screen_w_, 2.0f * ui_s, 1.0f, 0.68f, 0.14f, 0.9f);
 
     draw_text(14.0f * ui_s, 10.0f * ui_s, 0.95f * ui_s,
-              "GOLDSRC REBORN CONSOLE (v0.8.1)", 1.0f, 0.72f, 0.20f, 0.95f);
+              "GOLDSRC REBORN CONSOLE (v0.8.5)", 1.0f, 0.72f, 0.20f, 0.95f);
 
     const f32 line_h = 18.0f * ui_s;
     const int max_lines = std::max(1, static_cast<int>((h - 62.0f * ui_s) / line_h));
