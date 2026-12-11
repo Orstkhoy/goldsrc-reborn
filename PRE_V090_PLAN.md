@@ -18,10 +18,10 @@ Focus: Make the singleplayer campaign (`c0a0.bsp` through core combat chapters) 
   - Add a dedicated alpha-blended BSP pass (`depthTest = true`, `depthWrite = false`) executed after opaque World Pass 1 (building on existing `{` alpha-cutout grates and `!` water).
 - [x] **Visible 3D World Pickups (`world_simulation.cpp`, `engine.cpp`):**
   - Render `/valve/models/w_*.mdl` (with clean-room fallback boxes when `/valve/` is absent) via the dynamic entity batch for `item_healthkit`, `item_battery`, `weapon_*`, and `ammo_*`.
-- [ ] **NPCs / Monsters (`monster_*`) OR Full `hl.dll` / `libhl.so` C-ABI Parity (`server_bridge.cpp`, `world_simulation.cpp`):**
+- [x] **NPCs / Monsters (`monster_*`) OR Full `hl.dll` / `libhl.so` C-ABI Parity (`server_bridge.cpp`, `world_simulation.cpp`):**
   - *Standalone path (Android-friendly):* Add lightweight `monster_*` entities (animated MDL + hitbox + health + basic patrol/chase/attack) so singleplayer works without an `arm64` `libhl.so`.
   - *C-ABI path:* Expand `ServerBridge` (`pfnCreateNamedEntity`, `pfnFindEntityByString`, `pfnSetModel`, `pfnSetOrigin`, `pfnMessageBegin`/`Write*`/`MessageEnd`) so compiled Half-Life SDK game libraries can drive full campaign AI.
-- [ ] **Save / Load Game System (`engine.cpp`):**
+- [x] **Save / Load Game System (`engine.cpp`):**
   - Implement `save` / `load` commands and Quicksave (`F6`) / Quickload (`F9`).
   - Persist current map name, player origin/yaw/pitch/velocity, health/HEV, weapon inventory/ammo, and broken/opened entity states to disk.
   - Wire a **Load Game** button into the Starter Menu.
@@ -37,7 +37,7 @@ Focus: Make the singleplayer campaign (`c0a0.bsp` through core combat chapters) 
 
 Focus: Eliminate frame-in-flight hazards, strip legacy scaffolding, and lock down the backend-agnostic RHI boundary.
 
-- [ ] **Double-Buffer `dyn_ent_vb_` (`vk_device.cpp`):**
+- [x] **Double-Buffer `dyn_ent_vb_` (`vk_device.cpp`):**
   - Match `world_vb_`, `world_ib_`, `hud_vb_`, and `vm_vb_` by double-buffering `dyn_ent_vb_` per `kMaxFramesInFlight` (`2`) to prevent CPU-write / GPU-read races at 120 FPS in multiplayer.
 - [ ] **Remove Legacy `v0.1.0` Demo Cube Pipeline (`vk_device.cpp`, `CMakeLists.txt`):**
   - Delete `demo_scene.vert`, `demo_scene.frag`, `vertex_buffer_`, `index_buffer_`, `pipeline_`, and `pipeline_layout_`.
@@ -71,7 +71,7 @@ Focus: Seamless join flow and consistent interactive world state across clients.
   - On `S2C_Accept` with `server_map_`, automatically load the target map (`load_bsp_file` on Desktop / `external_changelevel_request_` on Android) if the client is not already on it.
 - [ ] **Replicate Interactive World Entities (`server.cpp`):**
   - Sync `func_door`, `func_button`, and `func_breakable` states (open/closed/shattered) in network snapshots.
-- [ ] **Authentic Remote Player Models (`engine.cpp`):**
+- [x] **Authentic Remote Player Models (`engine.cpp`):**
   - Render `/valve/models/player/*.mdl` (`gordon.mdl`, `helmet.mdl`, `barney.mdl`) when `/valve/` is mounted, keeping the procedural HEV character as fallback.
 
 ---
