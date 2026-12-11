@@ -42,7 +42,8 @@ public:
     void update_hud_vertices(std::span<const HudVertexData>) override {}
     Result<bool> upload_viewmodel(const ViewmodelUploadData&) override { return true; }
     void update_viewmodel_vertices(std::span<const WorldVertexData>) override {}
-    void update_dynamic_entities(std::span<const WorldVertexData>) override {}
+    Result<bool> upload_dynamic_entity_textures(std::span<const WorldTextureData>) override { return true; }
+    void update_dynamic_entities(std::span<const WorldVertexData>, std::span<const WorldBatchData>) override {}
     void update_dynamic_sprites(std::span<const SpriteVertexData>) override {}
     void update_decals(std::span<const WorldVertexData>) override {}
     Extent2D display_extent() const noexcept override { return {1280u, 720u}; }

@@ -27,7 +27,11 @@ public:
     virtual void update_hud_vertices(std::span<const HudVertexData> vertices) = 0;
     [[nodiscard]] virtual Result<bool> upload_viewmodel(const ViewmodelUploadData& vm) = 0;
     virtual void update_viewmodel_vertices(std::span<const WorldVertexData> vertices) = 0;
-    virtual void update_dynamic_entities(std::span<const WorldVertexData> vertices) = 0;
+    [[nodiscard]] virtual Result<bool> upload_dynamic_entity_textures(std::span<const WorldTextureData> textures) = 0;
+    virtual void update_dynamic_entities(
+        std::span<const WorldVertexData> vertices,
+        std::span<const WorldBatchData> batches = {}
+    ) = 0;
     virtual void update_dynamic_sprites(std::span<const SpriteVertexData> vertices) = 0;
     virtual void update_decals(std::span<const WorldVertexData> vertices) = 0;
     [[nodiscard]] virtual Extent2D display_extent() const noexcept = 0;
