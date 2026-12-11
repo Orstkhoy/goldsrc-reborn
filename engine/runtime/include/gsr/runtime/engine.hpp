@@ -170,6 +170,11 @@ private:
         std::vector<rhi::WorldBatchData> batches;
     };
 
+    struct StaticPropRenderEntry {
+        std::vector<u32> indices;
+        std::vector<rhi::WorldBatchData> batches;
+    };
+
     void register_default_cvars_and_commands();
     bool load_and_upload_skybox(const std::string& skyname, const std::vector<std::filesystem::path>& dirs);
     u32 load_and_upload_sprites(
@@ -251,6 +256,7 @@ private:
     i32 last_pvs_leaf_ = -1;
     bool last_pvs_enabled_ = true;
     std::vector<AnimatedStudioInstance> animated_studios_;
+    std::vector<StaticPropRenderEntry> static_pickup_props_;
     std::vector<formats::MdlVertex> scratch_pose_verts_;
     std::vector<rhi::WorldVertexData> scratch_gpu_verts_;
 

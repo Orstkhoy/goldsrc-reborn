@@ -460,6 +460,39 @@ void test_translucent_batch_sorting() {
            "Additive batches are separated from alpha batches");
 }
 
+void test_visible_pickup_collapse_and_respawn() {
+    gsr::formats::BspWorldMesh mesh{};
+    mesh.entities.push_back({"item_healthkit", {{"origin", "100 0 16"}}});
+    gsr::world::WorldSimulation sim;
+    sim.load_from_world(mesh);
+
+    std::vector<gsr::formats::BspRenderVertex> box_verts(3);
+    box_verts[0].pos[0] = 100.0f; box_verts[0].pos[1] = 20.0f; box_verts[0].pos[2] = 0.0f;
+    box_verts[1].pos[0] = 108.0f; box_verts[1].pos[1] = 20.0f; box_verts[1].pos[2] = 0.0f;
+    box_verts[2].pos[0] = 104.0f; box_verts[2].pos[1] = 28.0f; box_verts[2].pos[2] = 0.0f;
+    sim.bind_pickup_mesh({100.0f, 0.0f, 16.0f}, 42u, box_verts);
+
+    // Walk onto the pickup -> emits collapsed dirty vertex slice
+    sim.step({100.0f, 0.0f, 16.0f}, {100.0f, 44.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+    const auto collected_slices = sim.take_dirty_vertex_slices();
+    expect(collected_slices.size() == 1u && collected_slices[0].first_vertex == 42u &&
+           collected_slices[0].vertices[0].pos[1] < -90000.0f,
+           "Collecting 3D pickup emits collapsed vertex slice");
+
+    // Step away and advance 20.5 seconds -> emits restoring dirty vertex slice with original vertices
+    bool restored = false;
+    for (int i = 0; i < 420; ++i) {
+        sim.step({500.0f, 500.0f, 16.0f}, {500.0f, 44.0f, -500.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        for (const auto& sl : sim.take_dirty_vertex_slices()) {
+            if (sl.first_vertex == 42u && std::abs(sl.vertices[0].pos[0] - 100.0f) < 1e-3f &&
+                std::abs(sl.vertices[0].pos[1] - 20.0f) < 1e-3f) {
+                restored = true;
+            }
+        }
+    }
+    expect(restored, "Respawning 3D pickup restores original vertex slice");
+}
+
 void test_wav_decoder_and_3d_audio_mixer() {
     // Construct a synthetic 16-bit mono PCM WAV with a GoldSrc 'cue ' loop marker at sample 64
     constexpr gsr::u32 kFrames = 256;
@@ -1328,6 +1361,7 @@ int main() {
     test_ent_dump_and_trigger_logic();
     test_trains_and_player_carry();
     test_translucent_batch_sorting();
+    test_visible_pickup_collapse_and_respawn();
     test_math();
 
     if (g_failures == 0) {

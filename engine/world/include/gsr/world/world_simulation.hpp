@@ -90,6 +90,11 @@ class WorldSimulation {
 public:
     void clear();
     void load_from_world(const formats::BspWorldMesh& mesh);
+    void bind_pickup_mesh(
+        Vec3 origin_goldsrc,
+        u32 first_vertex,
+        std::vector<formats::BspRenderVertex> base_vertices
+    );
 
     // Advances moving brush entities, checks Use/Touch triggers, and emits sound/teleport events.
     void step(
@@ -135,6 +140,9 @@ private:
         int amount = 25;
         Vec3 origin_goldsrc{};
         f32 respawn_timer = 0.0f;
+        u32 first_vertex = 0;
+        u32 vertex_count = 0;
+        std::vector<formats::BspRenderVertex> base_vertices;
     };
     struct TeleportDest {
         std::string targetname;

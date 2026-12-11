@@ -643,6 +643,26 @@ void WorldSimulation::emit_dirty_slice(const BrushEntity& ent) {
     dirty_slices_.push_back(std::move(slice));
 }
 
+void WorldSimulation::bind_pickup_mesh(
+    Vec3 origin_goldsrc,
+    u32 first_vertex,
+    std::vector<formats::BspRenderVertex> base_vertices
+) {
+    if (base_vertices.empty()) return;
+    for (auto& pk : pickups_) {
+        if (!pk.base_vertices.empty()) continue;
+        const f32 dx = pk.origin_goldsrc.x - origin_goldsrc.x;
+        const f32 dy = pk.origin_goldsrc.y - origin_goldsrc.y;
+        const f32 dz = pk.origin_goldsrc.z - origin_goldsrc.z;
+        if (dx * dx + dy * dy + dz * dz < 1.0f) {
+            pk.first_vertex = first_vertex;
+            pk.vertex_count = static_cast<u32>(base_vertices.size());
+            pk.base_vertices = std::move(base_vertices);
+            return;
+        }
+    }
+}
+
 void WorldSimulation::emit_collapsed_slice(const BrushEntity& ent) {
     if (ent.base_vertices.empty()) return;
     DirtyVertexSlice slice{};
@@ -844,6 +864,9 @@ void WorldSimulation::step(
     for (auto& pk : pickups_) {
         if (pk.respawn_timer > 0.0f) {
             pk.respawn_timer = std::max(0.0f, pk.respawn_timer - dt);
+            if (pk.respawn_timer <= 0.0f && !pk.base_vertices.empty()) {
+                dirty_slices_.push_back(DirtyVertexSlice{pk.first_vertex, pk.base_vertices});
+            }
             continue;
         }
         const f32 dx = player_origin_goldsrc.x - pk.origin_goldsrc.x;
@@ -851,6 +874,17 @@ void WorldSimulation::step(
         const f32 dz = player_origin_goldsrc.z - pk.origin_goldsrc.z;
         if (dx * dx + dy * dy + dz * dz <= 48.0f * 48.0f) {
             pk.respawn_timer = 20.0f;
+            if (!pk.base_vertices.empty()) {
+                DirtyVertexSlice collapsed{};
+                collapsed.first_vertex = pk.first_vertex;
+                collapsed.vertices = pk.base_vertices;
+                for (auto& v : collapsed.vertices) {
+                    v.pos[0] = 0.0f;
+                    v.pos[1] = -99999.0f;
+                    v.pos[2] = 0.0f;
+                }
+                dirty_slices_.push_back(std::move(collapsed));
+            }
             pickup_events_.push_back({pk.kind, pk.weapon, pk.amount});
             sound_events_.push_back({
                 (pk.kind == PickupKind::Health || pk.kind == PickupKind::Battery)

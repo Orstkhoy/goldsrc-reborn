@@ -1161,6 +1161,174 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         next_studios.push_back(std::move(inst));
     }
 
+    // 3D World Pickups (w_*.mdl via static-prop path, or 4x4 colored box fallback when /valve/ is absent)
+    struct PendingPickupBinding {
+        Vec3 origin_goldsrc{};
+        u32 first_vertex = 0;
+        u32 vertex_count = 0;
+    };
+    std::vector<PendingPickupBinding> pickup_bindings;
+    std::vector<StaticPropRenderEntry> next_pickup_props;
+    std::array<u32, 4> fallback_box_tex = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX}; // 0=health,1=battery,2=weapon,3=ammo
+
+    auto get_fallback_pickup_tex = [&](int cat) -> u32 {
+        if (fallback_box_tex[static_cast<std::size_t>(cat)] != UINT32_MAX) {
+            return fallback_box_tex[static_cast<std::size_t>(cat)];
+        }
+        static constexpr std::array<std::array<u8, 4>, 4> kColors = {{
+            {{52, 204, 78, 255}},   // 0: health (green)
+            {{235, 178, 42, 255}},  // 1: battery (amber)
+            {{152, 160, 172, 255}}, // 2: weapons (gray)
+            {{156, 106, 60, 255}}   // 3: ammo (brown)
+        }};
+        formats::DecodedTexture tex{};
+        tex.name = "pickup_fallback_" + std::to_string(cat);
+        tex.width = 4;
+        tex.height = 4;
+        tex.rgba8.resize(4u * 4u * 4u);
+        const auto& c = kColors[static_cast<std::size_t>(cat)];
+        for (std::size_t px = 0; px < 16u; ++px) {
+            tex.rgba8[px * 4 + 0] = c[0];
+            tex.rgba8[px * 4 + 1] = c[1];
+            tex.rgba8[px * 4 + 2] = c[2];
+            tex.rgba8[px * 4 + 3] = c[3];
+        }
+        const u32 idx = static_cast<u32>(mesh.textures.size());
+        mesh.textures.push_back(std::move(tex));
+        fallback_box_tex[static_cast<std::size_t>(cat)] = idx;
+        return idx;
+    };
+
+    auto append_fallback_pickup_box = [&](Vec3 org_yup, u32 tex_idx, StaticPropRenderEntry& entry) {
+        const f32 hx = 8.0f, hy = 6.0f, hz = 8.0f;
+        const f32 cx = org_yup.x, cy = org_yup.y + hy + 2.0f, cz = org_yup.z;
+        const u32 base_v = static_cast<u32>(mesh.vertices.size());
+        struct FaceDef { f32 n[3]; f32 v[4][3]; };
+        static constexpr FaceDef kFaces[6] = {
+            {{ 0, 1, 0}, {{-1, 1,-1}, { 1, 1,-1}, { 1, 1, 1}, {-1, 1, 1}}},
+            {{ 0,-1, 0}, {{-1,-1, 1}, { 1,-1, 1}, { 1,-1,-1}, {-1,-1,-1}}},
+            {{ 1, 0, 0}, {{ 1,-1,-1}, { 1,-1, 1}, { 1, 1, 1}, { 1, 1,-1}}},
+            {{-1, 0, 0}, {{-1,-1, 1}, {-1,-1,-1}, {-1, 1,-1}, {-1, 1, 1}}},
+            {{ 0, 0, 1}, {{-1,-1, 1}, { 1,-1, 1}, { 1, 1, 1}, {-1, 1, 1}}},
+            {{ 0, 0,-1}, {{ 1,-1,-1}, {-1,-1,-1}, {-1, 1,-1}, { 1, 1,-1}}}
+        };
+        static constexpr f32 kUvs[4][2] = {{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};
+        const u32 world_first = static_cast<u32>(mesh.indices.size());
+        const u32 entry_first = static_cast<u32>(entry.indices.size());
+        for (int f = 0; f < 6; ++f) {
+            const u32 fv = base_v + static_cast<u32>(f * 4);
+            for (int k = 0; k < 4; ++k) {
+                mesh.vertices.push_back(formats::BspRenderVertex{
+                    {cx + kFaces[f].v[k][0] * hx, cy + kFaces[f].v[k][1] * hy, cz + kFaces[f].v[k][2] * hz},
+                    {kFaces[f].n[0], kFaces[f].n[1], kFaces[f].n[2]},
+                    {kUvs[k][0], kUvs[k][1]},
+                    {0.0f, 0.0f},
+                    5.0f
+                });
+            }
+            const u32 tris[6] = {fv, fv + 1, fv + 2, fv, fv + 2, fv + 3};
+            for (u32 idx : tris) {
+                mesh.indices.push_back(idx);
+                entry.indices.push_back(idx);
+            }
+        }
+        mesh.batches.push_back(formats::BspDrawBatch{tex_idx, world_first, 36u, false, false, 0u, 1.0f, org_yup});
+        entry.batches.push_back(rhi::WorldBatchData{tex_idx, entry_first, 36u, false, 0u, 1.0f, org_yup});
+    };
+
+    for (const auto& ent : mesh.entities) {
+        const std::string& cls = ent.classname;
+        const char* mdl_rel = nullptr;
+        int fallback_cat = -1;
+        if (cls == "item_healthkit") { mdl_rel = "models/w_medkit.mdl"; fallback_cat = 0; }
+        else if (cls == "item_battery") { mdl_rel = "models/w_battery.mdl"; fallback_cat = 1; }
+        else if (cls == "weapon_9mmhandgun" || cls == "weapon_glock") { mdl_rel = "models/w_9mmhandgun.mdl"; fallback_cat = 2; }
+        else if (cls == "weapon_357" || cls == "weapon_python") { mdl_rel = "models/w_357.mdl"; fallback_cat = 2; }
+        else if (cls == "weapon_shotgun") { mdl_rel = "models/w_shotgun.mdl"; fallback_cat = 2; }
+        else if (cls == "weapon_9mmar" || cls == "weapon_mp5") { mdl_rel = "models/w_9mmar.mdl"; fallback_cat = 2; }
+        else if (cls == "weapon_crowbar") { mdl_rel = "models/w_crowbar.mdl"; fallback_cat = 2; }
+        else if (cls == "ammo_9mmclip" || cls == "ammo_glockclip") { mdl_rel = "models/w_9mmclip.mdl"; fallback_cat = 3; }
+        else if (cls == "ammo_9mmar" || cls == "ammo_mp5clip") { mdl_rel = "models/w_9mmarclip.mdl"; fallback_cat = 3; }
+        else if (cls == "ammo_357") { mdl_rel = "models/w_357ammobox.mdl"; fallback_cat = 3; }
+        else if (cls == "ammo_buckshot") { mdl_rel = "models/w_shotbox.mdl"; fallback_cat = 3; }
+        else if (cls == "ammo_9mmbox") { mdl_rel = "models/w_chainammo.mdl"; fallback_cat = 3; }
+        if (mdl_rel == nullptr) continue;
+
+        const auto org_it = ent.kv.find("origin");
+        if (org_it == ent.kv.end()) continue;
+        Vec3 org_g{};
+        {
+            std::istringstream iss(org_it->second);
+            if (!(iss >> org_g.x >> org_g.y >> org_g.z)) continue;
+        }
+        const Vec3 org_yup = physics::BspCollisionWorld::goldsrc_to_yup(org_g);
+        f32 yaw_rad = 0.0f;
+        if (const auto ang_it = ent.kv.find("angle"); ang_it != ent.kv.end()) {
+            try { yaw_rad = std::stof(ang_it->second) * math::kPi / 180.0f; } catch (...) {}
+        }
+
+        const u32 first_v = static_cast<u32>(mesh.vertices.size());
+        StaticPropRenderEntry prop_entry{};
+
+        const std::string key = normalize_rel_key(mdl_rel);
+        auto mit = mdl_cache.find(key);
+        if (mit == mdl_cache.end()) {
+            if (auto mdl_bytes = load_asset_bytes(key, wad_search_dirs, mem_assets); mdl_bytes) {
+                std::vector<u8> tex_mdl_bytes;
+                if (key.size() > 4) {
+                    const std::string t_key = key.substr(0, key.size() - 4) + "t.mdl";
+                    if (auto tb = load_asset_bytes(t_key, wad_search_dirs, mem_assets); tb) {
+                        tex_mdl_bytes = std::move(*tb);
+                    }
+                }
+                if (auto parsed = formats::parse_mdl10(mdl_bytes.value(), tex_mdl_bytes);
+                    parsed && !parsed.value().indices.empty()) {
+                    mit = mdl_cache.emplace(key, std::move(parsed).value()).first;
+                }
+            }
+        }
+
+        if (mit != mdl_cache.end()) {
+            const auto& mdl = mit->second;
+            const u32 tex_base = static_cast<u32>(mesh.textures.size());
+            for (const auto& t : mdl.textures) {
+                mesh.textures.push_back(t);
+            }
+            const f32 cy = std::cos(yaw_rad);
+            const f32 sy = std::sin(yaw_rad);
+            for (const auto& v : mdl.vertices) {
+                const f32 rx = v.pos[0] * cy + v.pos[2] * sy + org_yup.x;
+                const f32 ry = v.pos[1] + org_yup.y;
+                const f32 rz = -v.pos[0] * sy + v.pos[2] * cy + org_yup.z;
+                const f32 nx = v.normal[0] * cy + v.normal[2] * sy;
+                const f32 ny = v.normal[1];
+                const f32 nz = -v.normal[0] * sy + v.normal[2] * cy;
+                mesh.vertices.push_back(formats::BspRenderVertex{
+                    {rx, ry, rz}, {nx, ny, nz}, {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, 5.0f
+                });
+            }
+            for (const auto& batch : mdl.batches) {
+                const u32 world_first = static_cast<u32>(mesh.indices.size());
+                const u32 entry_first = static_cast<u32>(prop_entry.indices.size());
+                for (u32 k = 0; k < batch.index_count; ++k) {
+                    const u32 idx_val = first_v + mdl.indices[batch.first_index + k];
+                    mesh.indices.push_back(idx_val);
+                    prop_entry.indices.push_back(idx_val);
+                }
+                mesh.batches.push_back(formats::BspDrawBatch{tex_base + batch.texture_index, world_first, batch.index_count, false, false, 0u, 1.0f, org_yup});
+                prop_entry.batches.push_back(rhi::WorldBatchData{tex_base + batch.texture_index, entry_first, batch.index_count, false, 0u, 1.0f, org_yup});
+            }
+        } else {
+            append_fallback_pickup_box(org_yup, get_fallback_pickup_tex(fallback_cat), prop_entry);
+        }
+
+        const u32 v_count = static_cast<u32>(mesh.vertices.size()) - first_v;
+        if (v_count > 0u) {
+            pickup_bindings.push_back({org_g, first_v, v_count});
+            next_pickup_props.push_back(std::move(prop_entry));
+        }
+    }
+
     std::vector<rhi::WorldVertexData> gpu_verts;
     gpu_verts.reserve(mesh.vertices.size());
     for (const auto& v : mesh.vertices) {
@@ -1204,6 +1372,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     // Commit staged world data only after GPU upload succeeds
     collision_ = std::move(next_collision);
     animated_studios_ = std::move(next_studios);
+    static_pickup_props_ = std::move(next_pickup_props);
     full_world_indices_ = std::move(next_world_indices);
     full_world_batches_ = std::move(next_world_batches);
     pending_changelevel_.clear();
@@ -1239,6 +1408,15 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     // Load interactive brush entities, water/ladder volumes, and 3D ambient sound emitters
     audio_.stop_all();
     world_sim_.load_from_world(mesh);
+    for (const auto& pb : pickup_bindings) {
+        if (static_cast<std::size_t>(pb.first_vertex) + pb.vertex_count <= mesh.vertices.size()) {
+            std::vector<formats::BspRenderVertex> base_v(
+                mesh.vertices.begin() + pb.first_vertex,
+                mesh.vertices.begin() + pb.first_vertex + pb.vertex_count
+            );
+            world_sim_.bind_pickup_mesh(pb.origin_goldsrc, pb.first_vertex, std::move(base_v));
+        }
+    }
     collision_.set_water_volumes(world_sim_.water_volumes());
     collision_.set_ladder_volumes(world_sim_.ladder_volumes());
     collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
@@ -1365,6 +1543,19 @@ void Engine::update_pvs_if_needed(Vec3 camera_yup) {
                 vis_indices.end(),
                 inst.indices.begin() + sb.first_index,
                 inst.indices.begin() + sb.first_index + sb.index_count
+            );
+            gpu_batches.push_back(rhi::WorldBatchData{sb.texture_index, first, sb.index_count, false});
+        }
+    }
+
+    // Append static 3D world pickups so PVS never drops them
+    for (const auto& pp : static_pickup_props_) {
+        for (const auto& sb : pp.batches) {
+            const u32 first = static_cast<u32>(vis_indices.size());
+            vis_indices.insert(
+                vis_indices.end(),
+                pp.indices.begin() + sb.first_index,
+                pp.indices.begin() + sb.first_index + sb.index_count
             );
             gpu_batches.push_back(rhi::WorldBatchData{sb.texture_index, first, sb.index_count, false});
         }
@@ -2296,6 +2487,7 @@ void Engine::shutdown() {
     }
     collision_.clear();
     animated_studios_.clear();
+    static_pickup_props_.clear();
     full_world_indices_.clear();
     full_world_batches_.clear();
     world_pvs_ = {};
