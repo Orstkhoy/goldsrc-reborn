@@ -2363,14 +2363,15 @@ void Engine::upload_active_viewmodel() {
             active_vm_is_mdl_ = true;
 
             // Exact GoldSrc viewmodel -> Vulkan camera space mapping:
-            // GoldSrc v_*.mdl has +X forward, -Y right, +Z up; goldsrc_to_yup mapped that to (X, Z, -Y),
-            // so Vulkan camera space (+X right, +Y up, -Z forward) is always (v.pos[2], v.pos[1], -v.pos[0]).
-            active_vm_rot_mode_ = 1;
+            // GoldSrc v_*.mdl is authored with +X right, +Y forward, +Z up.
+            // goldsrc_to_yup(x, y, z) = (x, z, -y) already places it directly in Vulkan camera space
+            // (+X right, +Y up, -Z forward), so the viewmodel transform is identity.
+            active_vm_rot_mode_ = 0;
 
             auto xf_vm = [&](const formats::MdlVertex& v) -> rhi::WorldVertexData {
                 return rhi::WorldVertexData{
-                    {v.pos[2], v.pos[1], -v.pos[0]},
-                    {v.normal[2], v.normal[1], -v.normal[0]},
+                    {v.pos[0], v.pos[1], v.pos[2]},
+                    {v.normal[0], v.normal[1], v.normal[2]},
                     {v.uv[0], v.uv[1]},
                     {0.0f, 0.0f},
                     5.0f
@@ -2459,8 +2460,8 @@ void Engine::update_viewmodel_animation() {
     for (std::size_t i = 0; i < scratch_vm_pose_.size(); ++i) {
         const auto& v = scratch_vm_pose_[i];
         scratch_vm_gpu_[i] = rhi::WorldVertexData{
-            {v.pos[2], v.pos[1], -v.pos[0]},
-            {v.normal[2], v.normal[1], -v.normal[0]},
+            {v.pos[0], v.pos[1], v.pos[2]},
+            {v.normal[0], v.normal[1], v.normal[2]},
             {v.uv[0], v.uv[1]},
             {0.0f, 0.0f},
             5.0f

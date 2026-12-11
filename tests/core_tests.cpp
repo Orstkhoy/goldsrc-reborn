@@ -1633,7 +1633,7 @@ int main() {
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.4 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.5 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";
