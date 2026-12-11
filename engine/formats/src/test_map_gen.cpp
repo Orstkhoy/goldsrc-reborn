@@ -106,7 +106,6 @@ std::vector<u8> make_floor_miptex() {
         pal[i * 3 + 1] = static_cast<u8>(std::min(255, 52 + i / 2));
         pal[i * 3 + 2] = static_cast<u8>(std::min(255, 58 + i / 2));
     }
-    // Warm amber accent at index 250
     pal[250 * 3 + 0] = 225;
     pal[250 * 3 + 1] = 135;
     pal[250 * 3 + 2] = 24;
@@ -126,7 +125,6 @@ std::vector<u8> make_floor_miptex() {
 std::vector<u8> make_hazard_miptex() {
     constexpr u32 kS = 64;
     std::vector<u8> pal(256 * 3, 0);
-    // Index 10: charcoal black, Index 20: Black Mesa amber, Index 30: steel trim
     pal[10 * 3 + 0] = 28;  pal[10 * 3 + 1] = 28;  pal[10 * 3 + 2] = 32;
     pal[20 * 3 + 0] = 238; pal[20 * 3 + 1] = 148; pal[20 * 3 + 2] = 18;
     pal[30 * 3 + 0] = 96;  pal[30 * 3 + 1] = 102; pal[30 * 3 + 2] = 112;
@@ -168,7 +166,6 @@ std::vector<u8> make_grate_miptex() {
     std::vector<u8> pal(256 * 3, 0);
     pal[10 * 3 + 0] = 88;  pal[10 * 3 + 1] = 94;  pal[10 * 3 + 2] = 104;
     pal[20 * 3 + 0] = 140; pal[20 * 3 + 1] = 146; pal[20 * 3 + 2] = 156;
-    // Index 255: transparent blue marker in GoldSrc '{' textures
     pal[255 * 3 + 0] = 0;  pal[255 * 3 + 1] = 0;  pal[255 * 3 + 2] = 255;
 
     std::vector<u8> idx(kS * kS, 255u);
@@ -176,11 +173,8 @@ std::vector<u8> make_grate_miptex() {
         for (u32 x = 0; x < kS; ++x) {
             const bool frame = (x < 4 || x >= kS - 4 || y < 4 || y >= kS - 4);
             const bool bar = ((x % 16u) < 3u || (y % 16u) < 3u);
-            if (frame) {
-                idx[y * kS + x] = 20u;
-            } else if (bar) {
-                idx[y * kS + x] = 10u;
-            }
+            if (frame) idx[y * kS + x] = 20u;
+            else if (bar) idx[y * kS + x] = 10u;
         }
     }
     return encode_miptex("{BM_GRATE", kS, kS, idx, pal);
@@ -191,6 +185,64 @@ std::vector<u8> make_sky_miptex() {
     std::vector<u8> pal(256 * 3, 128);
     std::vector<u8> idx(kS * kS, 0);
     return encode_miptex("SKY", kS, kS, idx, pal);
+}
+
+std::vector<u8> make_door_miptex() {
+    constexpr u32 kS = 64;
+    std::vector<u8> pal(256 * 3, 0);
+    pal[10 * 3 + 0] = 46;  pal[10 * 3 + 1] = 52;  pal[10 * 3 + 2] = 60;
+    pal[20 * 3 + 0] = 82;  pal[20 * 3 + 1] = 90;  pal[20 * 3 + 2] = 102;
+    pal[30 * 3 + 0] = 228; pal[30 * 3 + 1] = 142; pal[30 * 3 + 2] = 22;
+    pal[40 * 3 + 0] = 30;  pal[40 * 3 + 1] = 32;  pal[40 * 3 + 2] = 36;
+
+    std::vector<u8> idx(kS * kS, 20);
+    for (u32 y = 0; y < kS; ++y) {
+        for (u32 x = 0; x < kS; ++x) {
+            const bool border = (x < 4 || x >= kS - 4 || y < 4 || y >= kS - 4);
+            const bool mid_seam = (x >= 30 && x <= 33);
+            const bool band = (y >= 26 && y <= 37);
+            if (border || mid_seam) idx[y * kS + x] = 10u;
+            else if (band) idx[y * kS + x] = ((((x + y) / 8u) & 1u) != 0) ? 30u : 40u;
+        }
+    }
+    return encode_miptex("BM_DOOR", kS, kS, idx, pal);
+}
+
+std::vector<u8> make_button_miptex() {
+    constexpr u32 kS = 32;
+    std::vector<u8> pal(256 * 3, 0);
+    pal[10 * 3 + 0] = 42;  pal[10 * 3 + 1] = 46;  pal[10 * 3 + 2] = 54;
+    pal[20 * 3 + 0] = 38;  pal[20 * 3 + 1] = 220; pal[20 * 3 + 2] = 112; // Glowing green switch
+    pal[30 * 3 + 0] = 170; pal[30 * 3 + 1] = 255; pal[30 * 3 + 2] = 195;
+
+    std::vector<u8> idx(kS * kS, 10);
+    for (u32 y = 0; y < kS; ++y) {
+        for (u32 x = 0; x < kS; ++x) {
+            if (x >= 6 && x < kS - 6 && y >= 6 && y < kS - 6) {
+                idx[y * kS + x] = (x >= 10 && x < kS - 10 && y >= 10 && y < kS - 10) ? 30u : 20u;
+            }
+        }
+    }
+    return encode_miptex("BM_BUTTON", kS, kS, idx, pal);
+}
+
+std::vector<u8> make_ladder_miptex() {
+    constexpr u32 kS = 64;
+    std::vector<u8> pal(256 * 3, 0);
+    pal[10 * 3 + 0] = 158; pal[10 * 3 + 1] = 166; pal[10 * 3 + 2] = 178;
+    pal[20 * 3 + 0] = 224; pal[20 * 3 + 1] = 148; pal[20 * 3 + 2] = 32;
+    pal[255 * 3 + 0] = 0;  pal[255 * 3 + 1] = 0;  pal[255 * 3 + 2] = 255;
+
+    std::vector<u8> idx(kS * kS, 255u);
+    for (u32 y = 0; y < kS; ++y) {
+        for (u32 x = 0; x < kS; ++x) {
+            const bool rail = (x >= 6 && x <= 11) || (x >= kS - 12 && x <= kS - 7);
+            const bool rung = (x > 11 && x < kS - 12) && ((y % 16u) >= 6u && (y % 16u) <= 9u);
+            if (rail) idx[y * kS + x] = 20u;
+            else if (rung) idx[y * kS + x] = 10u;
+        }
+    }
+    return encode_miptex("{BM_LADDER", kS, kS, idx, pal);
 }
 
 class BspBuilder {
@@ -223,8 +275,16 @@ public:
         i16 children[2];
     };
 
+    struct ModelRec {
+        Aabb bounds;
+        Vec3 origin{0.0f, 0.0f, 0.0f};
+        i32 head_nodes[4] = {0, 0, 0, 0};
+        i32 visleafs = 1;
+        i32 first_face = 0;
+        i32 num_faces = 0;
+    };
+
     BspBuilder() {
-        // Edge 0 is reserved dummy edge in Quake/GoldSrc BSP
         edges_.push_back({0, 0});
     }
 
@@ -259,14 +319,16 @@ public:
         return idx;
     }
 
-    // Adds a convex quad face with baked smooth point-light RGB lightmap!
+    i32 current_face_count() const noexcept { return static_cast<i32>(faces_.size()); }
+
+    // Adds a convex quad face with baked smooth RGB lightmap and optional GoldSrc dynamic lightstyle (0..11)!
     void add_quad(
         Vec3 p0, Vec3 p1, Vec3 p2, Vec3 p3,
         Vec3 normal,
         i16 texinfo_idx,
-        bool unlit = false
+        bool unlit = false,
+        u8 lightstyle = 0
     ) {
-        // Canonical plane (positive leading axis when axis-aligned)
         i16 side = 0;
         Vec3 pn = normal;
         f32 pdist = pn.x * p0.x + pn.y * p0.y + pn.z * p0.z;
@@ -314,9 +376,8 @@ public:
             const i32 lm_h = std::max<i32>(1, (bmax_t - bmin_t) + 1);
 
             light_ofs = static_cast<i32>(lighting_.size());
-            styles[0] = 0;
+            styles[0] = lightstyle;
 
-            // Bake warm overhead Black Mesa lamp + cool corner falloff into luxels
             for (i32 ty = 0; ty < lm_h; ++ty) {
                 for (i32 tx = 0; tx < lm_w; ++tx) {
                     const f32 u = (lm_w > 1) ? (static_cast<f32>(tx) / static_cast<f32>(lm_w - 1)) : 0.5f;
@@ -345,26 +406,19 @@ public:
         });
     }
 
-    // Adds a textured solid 3D box (6 outward-facing quads).
-    void add_box(const Aabb& b, i16 ti_xy, i16 ti_xz, i16 ti_yz, bool unlit = false) {
-        // +Z top
+    void add_box(const Aabb& b, i16 ti_xy, i16 ti_xz, i16 ti_yz, bool unlit = false, u8 lightstyle = 0) {
         add_quad({b.min_x, b.min_y, b.max_z}, {b.max_x, b.min_y, b.max_z},
-                 {b.max_x, b.max_y, b.max_z}, {b.min_x, b.max_y, b.max_z}, {0, 0, 1}, ti_xy, unlit);
-        // -Z bottom
+                 {b.max_x, b.max_y, b.max_z}, {b.min_x, b.max_y, b.max_z}, {0, 0, 1}, ti_xy, unlit, lightstyle);
         add_quad({b.min_x, b.max_y, b.min_z}, {b.max_x, b.max_y, b.min_z},
-                 {b.max_x, b.min_y, b.min_z}, {b.min_x, b.min_y, b.min_z}, {0, 0, -1}, ti_xy, unlit);
-        // +Y north
+                 {b.max_x, b.min_y, b.min_z}, {b.min_x, b.min_y, b.min_z}, {0, 0, -1}, ti_xy, unlit, lightstyle);
         add_quad({b.max_x, b.max_y, b.min_z}, {b.min_x, b.max_y, b.min_z},
-                 {b.min_x, b.max_y, b.max_z}, {b.max_x, b.max_y, b.max_z}, {0, 1, 0}, ti_xz, unlit);
-        // -Y south
+                 {b.min_x, b.max_y, b.max_z}, {b.max_x, b.max_y, b.max_z}, {0, 1, 0}, ti_xz, unlit, lightstyle);
         add_quad({b.min_x, b.min_y, b.min_z}, {b.max_x, b.min_y, b.min_z},
-                 {b.max_x, b.min_y, b.max_z}, {b.min_x, b.min_y, b.max_z}, {0, -1, 0}, ti_xz, unlit);
-        // +X east
+                 {b.max_x, b.min_y, b.max_z}, {b.min_x, b.min_y, b.max_z}, {0, -1, 0}, ti_xz, unlit, lightstyle);
         add_quad({b.max_x, b.min_y, b.min_z}, {b.max_x, b.max_y, b.min_z},
-                 {b.max_x, b.max_y, b.max_z}, {b.max_x, b.min_y, b.max_z}, {1, 0, 0}, ti_yz, unlit);
-        // -X west
+                 {b.max_x, b.max_y, b.max_z}, {b.max_x, b.min_y, b.max_z}, {1, 0, 0}, ti_yz, unlit, lightstyle);
         add_quad({b.min_x, b.max_y, b.min_z}, {b.min_x, b.min_y, b.min_z},
-                 {b.min_x, b.min_y, b.max_z}, {b.min_x, b.max_y, b.max_z}, {-1, 0, 0}, ti_yz, unlit);
+                 {b.min_x, b.min_y, b.max_z}, {b.min_x, b.max_y, b.max_z}, {-1, 0, 0}, ti_yz, unlit, lightstyle);
     }
 
     i16 add_clipnode(Vec3 normal, f32 dist, i16 front_child, i16 back_child) {
@@ -374,10 +428,8 @@ public:
         return idx;
     }
 
-    // Builds an exact 6-plane BSP subtree returning CONTENTS_SOLID inside expanded AABB and empty_child outside.
     i16 build_solid_box_subtree(const Aabb& b, f32 hx, f32 hy, f32 hz, i16 outside_child) {
         const i16 s = kBspContentsSolid;
-        // Inside iff x >= min_x-hx && x <= max_x+hx && y >= min_y-hy && y <= max_y+hy && z >= min_z-hz && z <= max_z+hz
         const i16 n5 = add_clipnode({0, 0, 1}, b.max_z + hz, outside_child, s);
         const i16 n4 = add_clipnode({0, 0, 1}, b.min_z - hz, n5, outside_child);
         const i16 n3 = add_clipnode({0, 1, 0}, b.max_y + hy, outside_child, n4);
@@ -386,7 +438,6 @@ public:
         return         add_clipnode({1, 0, 0}, b.min_x - hx, n1, outside_child);
     }
 
-    // Wraps an interior subtree inside a hollow room (solid outside the room bounds shrunk by hull extents).
     i16 wrap_room_bounds(const Aabb& room, f32 hx, f32 hy, f32 hz, i16 interior_node) {
         const i16 s = kBspContentsSolid;
         const i16 n5 = add_clipnode({0, 0, 1}, room.max_z - hz, s, interior_node);
@@ -400,15 +451,13 @@ public:
     std::vector<u8> serialize(
         const std::string& entities_text,
         const std::vector<std::vector<u8>>& miptex_blocks,
-        i32 head_hull1,
-        i32 head_hull3
+        const std::vector<ModelRec>& models
     ) const {
         constexpr std::size_t kHeaderSize = 4 + kBspLumpCount * 8;
         std::vector<u8> bsp(kHeaderSize, 0);
         write_le<i32>(bsp, 0, kBspVersionGoldSrc);
 
         auto write_lump = [&](BspLumpType type, const std::vector<u8>& data) {
-            // 4-byte align each lump
             while ((bsp.size() & 3u) != 0) bsp.push_back(0);
             const i32 ofs = static_cast<i32>(bsp.size());
             const i32 len = static_cast<i32>(data.size());
@@ -418,12 +467,10 @@ public:
             bsp.insert(bsp.end(), data.begin(), data.end());
         };
 
-        // 0: Entities
         std::vector<u8> ents(entities_text.begin(), entities_text.end());
         ents.push_back('\0');
         write_lump(BspLumpType::Entities, ents);
 
-        // 1: Planes
         std::vector<u8> planes_buf;
         for (const auto& p : planes_) {
             append_le<f32>(planes_buf, p.normal.x);
@@ -434,7 +481,6 @@ public:
         }
         write_lump(BspLumpType::Planes, planes_buf);
 
-        // 2: Textures
         std::vector<u8> tex_buf;
         const i32 ntex = static_cast<i32>(miptex_blocks.size());
         append_le<i32>(tex_buf, ntex);
@@ -447,7 +493,6 @@ public:
         }
         write_lump(BspLumpType::Textures, tex_buf);
 
-        // 3: Vertices
         std::vector<u8> verts_buf;
         for (const auto& v : verts_) {
             append_le<f32>(verts_buf, v.x);
@@ -456,7 +501,6 @@ public:
         }
         write_lump(BspLumpType::Vertices, verts_buf);
 
-        // 6: TexInfo
         std::vector<u8> ti_buf;
         for (const auto& ti : texinfos_) {
             for (int k = 0; k < 4; ++k) append_le<f32>(ti_buf, ti.s[k]);
@@ -466,7 +510,6 @@ public:
         }
         write_lump(BspLumpType::TexInfo, ti_buf);
 
-        // 7: Faces
         std::vector<u8> face_buf;
         for (const auto& f : faces_) {
             append_le<u16>(face_buf, f.planenum);
@@ -479,10 +522,8 @@ public:
         }
         write_lump(BspLumpType::Faces, face_buf);
 
-        // 8: Lighting
         write_lump(BspLumpType::Lighting, lighting_);
 
-        // 9: ClipNodes
         std::vector<u8> clip_buf;
         for (const auto& cn : clipnodes_) {
             append_le<i32>(clip_buf, cn.planenum);
@@ -491,7 +532,6 @@ public:
         }
         write_lump(BspLumpType::ClipNodes, clip_buf);
 
-        // 12: Edges
         std::vector<u8> edge_buf;
         for (const auto& e : edges_) {
             append_le<u16>(edge_buf, e.first);
@@ -499,23 +539,26 @@ public:
         }
         write_lump(BspLumpType::Edges, edge_buf);
 
-        // 13: SurfEdges
         std::vector<u8> se_buf;
         for (i32 se : surfedges_) append_le<i32>(se_buf, se);
         write_lump(BspLumpType::SurfEdges, se_buf);
 
-        // 14: Models (Model 0 = worldspawn)
         std::vector<u8> mod_buf;
-        append_le<f32>(mod_buf, -512.0f); append_le<f32>(mod_buf, -512.0f); append_le<f32>(mod_buf, 0.0f);
-        append_le<f32>(mod_buf,  512.0f); append_le<f32>(mod_buf,  512.0f); append_le<f32>(mod_buf, 320.0f);
-        append_le<f32>(mod_buf, 0.0f);    append_le<f32>(mod_buf, 0.0f);    append_le<f32>(mod_buf, 0.0f);
-        append_le<i32>(mod_buf, 0);          // headnode[0]
-        append_le<i32>(mod_buf, head_hull1); // headnode[1] (standing 32x32x72)
-        append_le<i32>(mod_buf, head_hull1); // headnode[2]
-        append_le<i32>(mod_buf, head_hull3); // headnode[3] (crouching 32x32x36)
-        append_le<i32>(mod_buf, 1);          // visleafs
-        append_le<i32>(mod_buf, 0);          // firstface
-        append_le<i32>(mod_buf, static_cast<i32>(faces_.size()));
+        for (const auto& m : models) {
+            append_le<f32>(mod_buf, m.bounds.min_x);
+            append_le<f32>(mod_buf, m.bounds.min_y);
+            append_le<f32>(mod_buf, m.bounds.min_z);
+            append_le<f32>(mod_buf, m.bounds.max_x);
+            append_le<f32>(mod_buf, m.bounds.max_y);
+            append_le<f32>(mod_buf, m.bounds.max_z);
+            append_le<f32>(mod_buf, m.origin.x);
+            append_le<f32>(mod_buf, m.origin.y);
+            append_le<f32>(mod_buf, m.origin.z);
+            for (int k = 0; k < 4; ++k) append_le<i32>(mod_buf, m.head_nodes[k]);
+            append_le<i32>(mod_buf, m.visleafs);
+            append_le<i32>(mod_buf, m.first_face);
+            append_le<i32>(mod_buf, m.num_faces);
+        }
         write_lump(BspLumpType::Models, mod_buf);
 
         return bsp;
@@ -537,17 +580,19 @@ private:
 std::vector<u8> generate_testchamber_bsp30() {
     BspBuilder b;
 
-    // Embedded textures (indices 0..5)
+    // Embedded textures (indices 0..8)
     std::vector<std::vector<u8>> textures = {
         make_concrete_miptex(), // 0: BM_WALL01
         make_floor_miptex(),    // 1: BM_FLOOR01
         make_hazard_miptex(),   // 2: BM_HAZARD
         make_water_miptex(),    // 3: !WATER_POOL
         make_grate_miptex(),    // 4: {BM_GRATE
-        make_sky_miptex()       // 5: SKY
+        make_sky_miptex(),      // 5: SKY
+        make_door_miptex(),     // 6: BM_DOOR
+        make_button_miptex(),   // 7: BM_BUTTON
+        make_ladder_miptex()    // 8: {BM_LADDER
     };
 
-    // TexInfos for planar projections
     const i16 ti_wall_xz   = b.add_texinfo({1, 0, 0}, 0, {0, 0, -1}, 0, 0, 0);
     const i16 ti_wall_yz   = b.add_texinfo({0, 1, 0}, 0, {0, 0, -1}, 0, 0, 0);
     const i16 ti_floor_xy  = b.add_texinfo({1, 0, 0}, 0, {0, 1, 0},  0, 1, 0);
@@ -557,56 +602,101 @@ std::vector<u8> generate_testchamber_bsp30() {
     const i16 ti_water_xy  = b.add_texinfo({0.5f, 0, 0}, 0, {0, 0.5f, 0}, 0, 3, 1);
     const i16 ti_grate_yz  = b.add_texinfo({0, 1, 0}, 0, {0, 0, -1}, 0, 4, 0);
     const i16 ti_sky_xy    = b.add_texinfo({1, 0, 0}, 0, {0, 1, 0},  0, 5, 1);
+    const i16 ti_door_xy   = b.add_texinfo({1, 0, 0}, 0, {0, 1, 0},  0, 6, 0);
+    const i16 ti_door_xz   = b.add_texinfo({0.5f, 0, 0}, 0, {0, 0, -0.5f}, 0, 6, 0);
+    const i16 ti_door_yz   = b.add_texinfo({0, 1, 0}, 0, {0, 0, -1}, 0, 6, 0);
+    const i16 ti_btn_xy    = b.add_texinfo({1, 0, 0}, 0, {0, 1, 0},  0, 7, 1);
+    const i16 ti_btn_xz    = b.add_texinfo({1, 0, 0}, 0, {0, 0, -1}, 0, 7, 1);
+    const i16 ti_btn_yz    = b.add_texinfo({0, 1, 0}, 0, {0, 0, -1}, 0, 7, 1);
+    const i16 ti_ladder_yz = b.add_texinfo({0, 1, 0}, 0, {0, 0, -1}, 0, 8, 0);
 
-    // Outer room interior: X in [-512, 512], Y in [-512, 512], Z in [0, 320]
+    // =========================================================================
+    // Model 0: Static Worldspawn Geometry
+    // =========================================================================
     const Aabb room{-512.0f, -512.0f, 0.0f, 512.0f, 512.0f, 320.0f};
 
-    // Floor (+Z facing inward)
+    // Floor & Sky ceiling
     b.add_quad({-512, -512, 0}, {512, -512, 0}, {512, 512, 0}, {-512, 512, 0}, {0, 0, 1}, ti_floor_xy);
-    // Sky ceiling (-Z facing inward)
     b.add_quad({-512, 512, 320}, {512, 512, 320}, {512, -512, 320}, {-512, -512, 320}, {0, 0, -1}, ti_sky_xy, true);
-    // North wall (+Y = 512, normal -Y)
-    b.add_quad({-512, 512, 0}, {512, 512, 0}, {512, 512, 320}, {-512, 512, 320}, {0, -1, 0}, ti_wall_xz);
-    // South wall (-Y = -512, normal +Y)
+    // North wall (+Y = 512) rendered with GoldSrc lightstyle 10 (fluorescent flicker!) inside the north chamber
+    b.add_quad({-512, 512, 0}, {512, 512, 0}, {512, 512, 320}, {-512, 512, 320}, {0, -1, 0}, ti_wall_xz, false, 10u);
     b.add_quad({512, -512, 0}, {-512, -512, 0}, {-512, -512, 320}, {512, -512, 320}, {0, 1, 0}, ti_wall_xz);
-    // East wall (+X = 512, normal -X)
     b.add_quad({512, 512, 0}, {512, -512, 0}, {512, -512, 320}, {512, 512, 320}, {-1, 0, 0}, ti_wall_yz);
-    // West wall (-X = -512, normal +X)
     b.add_quad({-512, -512, 0}, {-512, 512, 0}, {-512, 512, 320}, {-512, -512, 320}, {1, 0, 0}, ti_wall_yz);
 
-    // 1. Central Jumpable Hazard Pedestal (X: [-72, 72], Y: [-72, 72], Z: [0, 36])
+    // 1. Central Jumpable Hazard Pedestal
     const Aabb pedestal{-72.0f, -72.0f, 0.0f, 72.0f, 72.0f, 36.0f};
     b.add_box(pedestal, ti_haz_xy, ti_haz_xz, ti_haz_yz);
 
-    // 2. Walkable 4-Step Staircase (16 units per step -> climbs smoothly with 18u STEPSIZE!)
-    //    Located at X in [220, 480], ascending along +Y toward the raised balcony
+    // 2. Walkable 4-Step Staircase + Raised Balcony
     const Aabb step1{220.0f, -240.0f, 0.0f, 480.0f, -180.0f, 16.0f};
     const Aabb step2{220.0f, -180.0f, 0.0f, 480.0f, -120.0f, 32.0f};
     const Aabb step3{220.0f, -120.0f, 0.0f, 480.0f,  -60.0f, 48.0f};
     const Aabb balcony{220.0f, -60.0f, 0.0f, 480.0f,  360.0f, 64.0f};
-
     b.add_box(step1,   ti_floor_xy, ti_haz_xz,  ti_haz_yz);
     b.add_box(step2,   ti_floor_xy, ti_haz_xz,  ti_haz_yz);
     b.add_box(step3,   ti_floor_xy, ti_haz_xz,  ti_haz_yz);
     b.add_box(balcony, ti_floor_xy, ti_wall_xz, ti_wall_yz);
 
-    // 3. Alpha-Cutout {BM_GRATE Railing along the balcony edge (both sides visible)
-    b.add_quad({222, -40, 64}, {222, 340, 64}, {222, 340, 112}, {222, -40, 112}, {-1, 0, 0}, ti_grate_yz);
-    b.add_quad({222, 340, 64}, {222, -40, 64}, {222, -40, 112}, {222, 340, 112}, {1, 0, 0}, ti_grate_yz);
+    // 3. Alpha-Cutout {BM_GRATE Railing along balcony (leaving an opening at Y:[160..224] for the ladder!)
+    b.add_quad({222, -40, 64}, {222, 152, 64}, {222, 152, 112}, {222, -40, 112}, {-1, 0, 0}, ti_grate_yz);
+    b.add_quad({222, 152, 64}, {222, -40, 64}, {222, -40, 112}, {222, 152, 112}, {1, 0, 0}, ti_grate_yz);
+    b.add_quad({222, 232, 64}, {222, 340, 64}, {222, 340, 112}, {222, 232, 112}, {-1, 0, 0}, ti_grate_yz);
+    b.add_quad({222, 340, 64}, {222, 232, 64}, {222, 232, 112}, {222, 340, 112}, {1, 0, 0}, ti_grate_yz);
 
-    // 4. Animated !WATER_POOL cooling basin on the west side (X: [-460, -220], Y: [-180, 180], Z: 6)
-    b.add_quad({-460, -180, 6}, {-220, -180, 6}, {-220, 180, 6}, {-460, 180, 6}, {0, 0, 1}, ti_water_xy, true);
-    // Low hazard curb around water basin (visual accent)
-    b.add_box({-472, -192, 0, -208, -180, 12}, ti_haz_xy, ti_haz_xz, ti_haz_yz);
-    b.add_box({-472,  180, 0, -208,  192, 12}, ti_haz_xy, ti_haz_xz, ti_haz_yz);
+    // 4. North Blast-Door Frame Pillars (framing doorway X:[-64..64], Y:[336..360], Z:[0..112])
+    b.add_box({-128.0f, 336.0f, 0.0f, -64.0f, 360.0f, 144.0f}, ti_haz_xy, ti_wall_xz, ti_wall_yz);
+    b.add_box({  64.0f, 336.0f, 0.0f, 128.0f, 360.0f, 144.0f}, ti_haz_xy, ti_wall_xz, ti_wall_yz);
+    b.add_box({-128.0f, 336.0f, 112.0f, 128.0f, 360.0f, 144.0f}, ti_haz_xy, ti_haz_xz, ti_haz_yz);
+    // Illuminated teleport pad marker inside the north alcove (with flickering fluorescent lightstyle 10!)
+    b.add_box({-44.0f, 424.0f, 0.0f, 44.0f, 492.0f, 6.0f}, ti_haz_xy, ti_haz_xz, ti_haz_yz, false, 10u);
 
-    // Build exact ClipNode trees for Hull 1 (standing: ±16, ±16, ±36) and Hull 3 (crouching: ±16, ±16, ±18)
+    // 5. Swimmable Cooling Tank on West Side (curbs + animated !WATER_POOL surface at Z = 44)
+    b.add_box({-472, -192, 0, -208, -180, 48}, ti_haz_xy, ti_haz_xz, ti_haz_yz);
+    b.add_box({-472,  180, 0, -208,  192, 48}, ti_haz_xy, ti_haz_xz, ti_haz_yz);
+    b.add_quad({-460, -180, 44}, {-220, -180, 44}, {-220, 180, 44}, {-460, 180, 44}, {0, 0, 1}, ti_water_xy, true);
+    b.add_quad({-460, 180, 44}, {-220, 180, 44}, {-220, -180, 44}, {-460, -180, 44}, {0, 0, -1}, ti_water_xy, true);
+
+    const i32 world_num_faces = b.current_face_count();
+
+    // =========================================================================
+    // Brush Submodels (*1..*5) for Interactive WorldSimulation!
+    // =========================================================================
+    std::vector<BspBuilder::ModelRec> models;
+    models.push_back({room, {0, 0, 0}, {0, 0, 0, 0}, 1, 0, world_num_faces}); // *0 worldspawn
+
+    // *1: func_button mounted beside the north blast door
+    const Aabb btn_box{-116.0f, 316.0f, 38.0f, -84.0f, 336.0f, 70.0f};
+    const i32 btn_first = b.current_face_count();
+    b.add_box(btn_box, ti_btn_xy, ti_btn_xz, ti_btn_yz, true);
+    models.push_back({btn_box, {0, 0, 0}, {0, 0, 0, 0}, 0, btn_first, b.current_face_count() - btn_first});
+
+    // *2: func_door heavy Black Mesa sliding blast door (opens upward!)
+    const Aabb door_box{-64.0f, 340.0f, 0.0f, 64.0f, 356.0f, 112.0f};
+    const i32 door_first = b.current_face_count();
+    b.add_box(door_box, ti_door_xy, ti_door_xz, ti_door_yz);
+    models.push_back({door_box, {0, 0, 0}, {0, 0, 0, 0}, 0, door_first, b.current_face_count() - door_first});
+
+    // *3: func_ladder climbable steel ladder on west side of balcony
+    const Aabb ladder_box{212.0f, 160.0f, 0.0f, 220.0f, 224.0f, 72.0f};
+    const i32 ladder_first = b.current_face_count();
+    b.add_quad({214, 160, 0}, {214, 224, 0}, {214, 224, 72}, {214, 160, 72}, {-1, 0, 0}, ti_ladder_yz);
+    b.add_quad({214, 224, 0}, {214, 160, 0}, {214, 160, 72}, {214, 224, 72}, {1, 0, 0}, ti_ladder_yz);
+    models.push_back({ladder_box, {0, 0, 0}, {0, 0, 0, 0}, 0, ladder_first, b.current_face_count() - ladder_first});
+
+    // *4: func_water volume matching the cooling basin (Z: 0..44)
+    const Aabb water_box{-460.0f, -180.0f, 0.0f, -220.0f, 180.0f, 44.0f};
+    models.push_back({water_box, {0, 0, 0}, {0, 0, 0, 0}, 0, b.current_face_count(), 0});
+
+    // *5: trigger_teleport volume inside the north alcove behind the blast door
+    const Aabb tele_box{-48.0f, 420.0f, 0.0f, 48.0f, 496.0f, 96.0f};
+    models.push_back({tele_box, {0, 0, 0}, {0, 0, 0, 0}, 0, b.current_face_count(), 0});
+
+    // =========================================================================
+    // Static ClipNode Trees (Hull 1 standing & Hull 3 crouching)
+    // =========================================================================
     auto build_hull_tree = [&](f32 hx, f32 hy, f32 hz) -> i32 {
         const i16 empty = kBspContentsEmpty;
-
-        // East zone (X >= 220 - hx): staircase + balcony split cleanly along Y
-        // Notice: stairs & balcony are contiguous along Y, so splitting at their step boundaries
-        // gives exact stair step-up collision!
         const i16 balc_node = b.build_solid_box_subtree(balcony, hx, hy, hz, empty);
         const i16 st3_node  = b.build_solid_box_subtree(step3,   hx, hy, hz, empty);
         const i16 st2_node  = b.build_solid_box_subtree(step2,   hx, hy, hz, empty);
@@ -616,30 +706,72 @@ std::vector<u8> generate_testchamber_bsp30() {
         const i16 y_split_2 = b.add_clipnode({0, 1, 0}, -120.0f - hy, y_split_3, st2_node);
         const i16 east_zone = b.add_clipnode({0, 1, 0}, -180.0f - hy, y_split_2, st1_node);
 
-        // West/Center zone (X < 220 - hx): central jumpable pedestal
         const i16 ped_zone  = b.build_solid_box_subtree(pedestal, hx, hy, hz, empty);
-
-        // Combine East vs Center zones at X = 180 (strictly between pedestal max_x+16=88 and stairs min_x-16=204)
-        const i16 interior = b.add_clipnode({1, 0, 0}, 180.0f, east_zone, ped_zone);
+        const i16 interior  = b.add_clipnode({1, 0, 0}, 180.0f, east_zone, ped_zone);
         return b.wrap_room_bounds(room, hx, hy, hz, interior);
     };
 
     const i32 head_hull1 = build_hull_tree(16.0f, 16.0f, 36.0f);
     const i32 head_hull3 = build_hull_tree(16.0f, 16.0f, 18.0f);
+    models[0].head_nodes[1] = head_hull1;
+    models[0].head_nodes[2] = head_hull1;
+    models[0].head_nodes[3] = head_hull3;
 
     const std::string entities =
         "{\n"
         "\"classname\" \"worldspawn\"\n"
-        "\"message\" \"GoldSrc Reborn Test Chamber\"\n"
+        "\"message\" \"GoldSrc Reborn Test Chamber v0.5.0\"\n"
         "\"skyname\" \"desert\"\n"
         "}\n"
         "{\n"
         "\"classname\" \"info_player_start\"\n"
         "\"origin\" \"0 -280 40\"\n"
         "\"angle\" \"90\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"func_button\"\n"
+        "\"model\" \"*1\"\n"
+        "\"angle\" \"90\"\n"
+        "\"target\" \"chamber_door\"\n"
+        "\"wait\" \"2\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"func_door\"\n"
+        "\"model\" \"*2\"\n"
+        "\"targetname\" \"chamber_door\"\n"
+        "\"angle\" \"-1\"\n"
+        "\"speed\" \"95\"\n"
+        "\"lip\" \"8\"\n"
+        "\"wait\" \"4\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"func_ladder\"\n"
+        "\"model\" \"*3\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"func_water\"\n"
+        "\"model\" \"*4\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"trigger_teleport\"\n"
+        "\"model\" \"*5\"\n"
+        "\"target\" \"balcony_dest\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"info_teleport_destination\"\n"
+        "\"targetname\" \"balcony_dest\"\n"
+        "\"origin\" \"350 200 72\"\n"
+        "\"angle\" \"180\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"ambient_generic\"\n"
+        "\"message\" \"ambience/labdrone1.wav\"\n"
+        "\"origin\" \"-340 0 48\"\n"
+        "\"health\" \"6\"\n"
+        "\"spawnflags\" \"4\"\n"
         "}\n";
 
-    return b.serialize(entities, textures, head_hull1, head_hull3);
+    return b.serialize(entities, textures, models);
 }
 
 } // namespace gsr::formats

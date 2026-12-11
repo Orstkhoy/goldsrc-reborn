@@ -351,6 +351,7 @@ Result<BspWorldMesh> build_bsp30_world(
         const auto cls_it = ent.kv.find("classname");
         if (cls_it == ent.kv.end()) continue;
         const std::string cls = to_lower_ascii(cls_it->second);
+        world.entities.push_back(BspEntityData{cls, ent.kv});
 
         if (cls == "worldspawn") {
             if (const auto sky_it = ent.kv.find("skyname"); sky_it != ent.kv.end()) {
@@ -723,9 +724,13 @@ Result<BspWorldMesh> build_bsp30_world(
 
             const f32 inv_atlas_w = 1.0f / static_cast<f32>(lm_packer.width());
             const f32 inv_atlas_h = 1.0f / static_cast<f32>(lm_packer.height());
-            const f32 surface_flag = texture_sky[tex_idx] ? 3.0f
-                                   : (texture_liquid[tex_idx] ? 4.0f
-                                   : (tex.alpha_masked ? 2.0f : (is_special ? 1.0f : 0.0f)));
+            f32 surface_flag = texture_sky[tex_idx] ? 3.0f
+                             : (texture_liquid[tex_idx] ? 4.0f
+                             : (tex.alpha_masked ? 2.0f : (is_special ? 1.0f : 0.0f)));
+            // Encode GoldSrc dynamic lightstyles (1..11) on lit world surfaces as flags 11.0..21.0
+            if (surface_flag == 0.0f && has_lightmap && face.styles[0] >= 1 && face.styles[0] <= 11) {
+                surface_flag = 10.0f + static_cast<f32>(face.styles[0]);
+            }
 
             const u32 base_vert = static_cast<u32>(world.vertices.size());
             for (std::size_t k = 0; k < poly.size(); ++k) {
@@ -793,17 +798,28 @@ Result<BspWorldMesh> build_bsp30_world(
         // Model 0 is the main static worldspawn geometry
         process_face_range(models[0].firstface, models[0].numfaces, {0.0f, 0.0f, 0.0f}, false);
 
-        // Visible brush submodels (doors, crates, bridges, func_wall)
+        // Brush submodels (*1..*N): record vertex spans & bounds for WorldSimulation (doors/buttons/plats/ladders/triggers)
         for (std::size_t m = 1; m < models.size(); ++m) {
             const u32 mid = static_cast<u32>(m);
-            if (submodel_hidden[mid]) continue;
             Vec3 org = models[m].origin;
             if (const auto it = submodel_origins.find(mid); it != submodel_origins.end()) {
                 org.x += it->second.x;
                 org.y += it->second.y;
                 org.z += it->second.z;
             }
-            process_face_range(models[m].firstface, models[m].numfaces, org, true);
+            const u32 first_v = static_cast<u32>(world.vertices.size());
+            if (!submodel_hidden[mid]) {
+                process_face_range(models[m].firstface, models[m].numfaces, org, true);
+            }
+            const u32 v_count = static_cast<u32>(world.vertices.size()) - first_v;
+            world.submodels.push_back(BspSubmodelSpan{
+                mid,
+                first_v,
+                v_count,
+                org,
+                models[m].mins,
+                models[m].maxs
+            });
         }
 
         if (!found_spawn) {

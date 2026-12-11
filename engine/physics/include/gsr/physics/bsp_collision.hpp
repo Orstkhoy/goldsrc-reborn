@@ -7,12 +7,25 @@
 
 namespace gsr::physics {
 
-inline constexpr i32 kContentsEmpty = -1;
-inline constexpr i32 kContentsSolid = -2;
-inline constexpr i32 kContentsWater = -3;
-inline constexpr i32 kContentsSlime = -4;
-inline constexpr i32 kContentsLava  = -5;
-inline constexpr i32 kContentsSky   = -6;
+inline constexpr i32 kContentsEmpty  = -1;
+inline constexpr i32 kContentsSolid  = -2;
+inline constexpr i32 kContentsWater  = -3;
+inline constexpr i32 kContentsSlime  = -4;
+inline constexpr i32 kContentsLava   = -5;
+inline constexpr i32 kContentsSky    = -6;
+inline constexpr i32 kContentsLadder = -16;
+
+struct DynamicSolidBox {
+    Vec3 mins_goldsrc{};
+    Vec3 maxs_goldsrc{};
+    i32 entity_id = -1;
+};
+
+struct VolumeBox {
+    Vec3 mins_goldsrc{};
+    Vec3 maxs_goldsrc{};
+    i32 contents = kContentsWater; // kContentsWater / kContentsSlime / kContentsLava / kContentsLadder
+};
 
 struct TraceResult {
     bool all_solid = false;
@@ -23,17 +36,24 @@ struct TraceResult {
     Vec3 end_pos{};      // In GoldSrc Z-up coordinates
     Vec3 plane_normal{}; // In GoldSrc Z-up coordinates
     f32 plane_dist = 0.0f;
+    i32 hit_entity_id = -1;
 };
 
-// Authentic GoldSrc BSP v30 ClipNode hull collision world.
+// Authentic GoldSrc BSP v30 ClipNode hull collision world + dynamic brush entity boxes.
 // Uses Hull 1 (standing player: 32x32x72) and Hull 3 (crouching player: 32x32x36).
 class BspCollisionWorld {
 public:
     [[nodiscard]] Result<bool> load_from_bsp30(std::span<const u8> bsp_bytes);
     void clear() noexcept;
 
+    void set_dynamic_solids(std::vector<DynamicSolidBox> solids);
+    void set_water_volumes(std::vector<VolumeBox> volumes);
+    void set_ladder_volumes(std::vector<VolumeBox> volumes);
+
     [[nodiscard]] bool valid() const noexcept { return valid_; }
     [[nodiscard]] i32 point_contents(Vec3 point_goldsrc, u32 hull_index = 1) const noexcept;
+    [[nodiscard]] bool is_in_water(Vec3 point_goldsrc) const noexcept;
+    [[nodiscard]] bool is_touching_ladder(Vec3 origin_goldsrc, u32 hull_index = 1) const noexcept;
     [[nodiscard]] TraceResult trace_hull(Vec3 start_goldsrc, Vec3 end_goldsrc, u32 hull_index = 1) const noexcept;
 
     // Coordinate conversion helpers between GoldSrc Z-up and Vulkan Y-up
@@ -61,11 +81,15 @@ private:
         Vec3 p2,
         TraceResult& trace
     ) const noexcept;
+    void trace_dynamic_solids(Vec3 start_g, Vec3 end_g, u32 hull_index, TraceResult& trace) const noexcept;
 
     bool valid_ = false;
     i32 head_nodes_[4] = {0, 0, 0, 0};
     std::vector<Plane> planes_;
     std::vector<ClipNode> clipnodes_;
+    std::vector<DynamicSolidBox> dynamic_solids_;
+    std::vector<VolumeBox> water_volumes_;
+    std::vector<VolumeBox> ladder_volumes_;
 };
 
 } // namespace gsr::physics

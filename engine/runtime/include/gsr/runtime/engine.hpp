@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gsr/audio/audio_engine.hpp"
 #include "gsr/core/cvar.hpp"
 #include "gsr/core/job_system.hpp"
 #include "gsr/core/types.hpp"
@@ -10,6 +11,7 @@
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
 #include "gsr/rhi/rhi_device.hpp"
+#include "gsr/world/world_simulation.hpp"
 
 #include <filesystem>
 #include <memory>
@@ -29,6 +31,7 @@ struct EngineConfig {
     bool load_default_testchamber = true;
     rhi::BackendType graphics_backend = rhi::BackendType::Auto;
     bool enable_gpu_validation = true;
+    bool enable_audio = true;
     rhi::NativeSurfaceDesc surface{};
 };
 
@@ -42,6 +45,7 @@ struct LoadedWorldInfo {
     u32 batch_count = 0;
     u32 studio_prop_count = 0;
     u32 sprite_count = 0;
+    u32 interactive_entity_count = 0;
     bool has_collision = false;
     bool has_pvs = false;
     bool has_custom_skybox = false;
@@ -79,6 +83,10 @@ public:
     [[nodiscard]] bool is_noclip() const noexcept { return player_.is_noclip(); }
     [[nodiscard]] const physics::PlayerMove& player() const noexcept { return player_; }
     [[nodiscard]] const physics::BspCollisionWorld& collision() const noexcept { return collision_; }
+    [[nodiscard]] audio::AudioEngine& audio() noexcept { return audio_; }
+    [[nodiscard]] const audio::AudioEngine& audio() const noexcept { return audio_; }
+    [[nodiscard]] world::WorldSimulation& world_sim() noexcept { return world_sim_; }
+    [[nodiscard]] const world::WorldSimulation& world_sim() const noexcept { return world_sim_; }
 
     void resize(u32 width, u32 height);
     bool render_frame(const rhi::FrameInput& input);
@@ -122,8 +130,11 @@ private:
     core::Console console_;
     core::Vfs vfs_;
     core::JobSystem jobs_;
+    audio::AudioEngine audio_;
     physics::BspCollisionWorld collision_;
     physics::PlayerMove player_;
+    world::WorldSimulation world_sim_;
+    u32 footstep_toggle_ = 0;
 
     // PVS & Dynamic Studio State
     formats::BspPvsData world_pvs_;

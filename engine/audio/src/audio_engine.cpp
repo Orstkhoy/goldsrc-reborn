@@ -1,0 +1,583 @@
+#include "gsr/audio/audio_engine.hpp"
+
+#include "gsr/core/log.hpp"
+#include "gsr/core/math.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <cstring>
+#include <thread>
+
+#if defined(__ANDROID__)
+#include <aaudio/AAudio.h>
+#elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <mmsystem.h>
+#elif defined(__linux__)
+#include <dlfcn.h>
+#endif
+
+namespace gsr::audio {
+
+// =============================================================================
+// Platform-Native Low-Latency Audio Backends
+// =============================================================================
+
+#if defined(__ANDROID__)
+
+struct AudioEngine::NativeBackend {
+    AAudioStream* stream = nullptr;
+    AudioEngine* owner = nullptr;
+
+    static aaudio_data_callback_result_t data_callback(
+        AAudioStream* /*stream*/,
+        void* user_data,
+        void* audio_data,
+        int32_t num_frames
+    ) {
+        auto* self = static_cast<NativeBackend*>(user_data);
+        if (self && self->owner && audio_data && num_frames > 0) {
+            self->owner->mix_stereo_f32(static_cast<f32*>(audio_data), static_cast<std::size_t>(num_frames));
+        }
+        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    }
+
+    bool start(AudioEngine* engine) {
+        owner = engine;
+        AAudioStreamBuilder* builder = nullptr;
+        if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK || !builder) {
+            return false;
+        }
+        AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
+        AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
+        AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+        AAudioStreamBuilder_setSampleRate(builder, static_cast<int32_t>(kOutputSampleRate));
+        AAudioStreamBuilder_setChannelCount(builder, 2);
+        AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
+        AAudioStreamBuilder_setDataCallback(builder, &data_callback, this);
+
+        const aaudio_result_t open_res = AAudioStreamBuilder_openStream(builder, &stream);
+        AAudioStreamBuilder_delete(builder);
+        if (open_res != AAUDIO_OK || !stream) {
+            stream = nullptr;
+            return false;
+        }
+        if (AAudioStream_requestStart(stream) != AAUDIO_OK) {
+            AAudioStream_close(stream);
+            stream = nullptr;
+            return false;
+        }
+        return true;
+    }
+
+    void stop() {
+        if (stream) {
+            AAudioStream_requestStop(stream);
+            AAudioStream_close(stream);
+            stream = nullptr;
+        }
+    }
+
+    static const char* name() noexcept { return "Android AAudio"; }
+};
+
+#elif defined(_WIN32)
+
+struct AudioEngine::NativeBackend {
+    static constexpr int kBufCount = 3;
+    static constexpr std::size_t kFramesPerBuf = 1024;
+
+    HWAVEOUT hwo = nullptr;
+    HANDLE event = nullptr;
+    std::atomic<bool> running{false};
+    std::thread thread;
+    AudioEngine* owner = nullptr;
+
+    std::array<WAVEHDR, kBufCount> headers{};
+    std::array<std::vector<i16>, kBufCount> pcm_bufs;
+
+    bool start(AudioEngine* engine) {
+        owner = engine;
+        event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!event) return false;
+
+        WAVEFORMATEX wfx{};
+        wfx.wFormatTag = WAVE_FORMAT_PCM;
+        wfx.nChannels = 2;
+        wfx.nSamplesPerSec = kOutputSampleRate;
+        wfx.wBitsPerSample = 16;
+        wfx.nBlockAlign = static_cast<WORD>(wfx.nChannels * (wfx.wBitsPerSample / 8));
+        wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
+
+        if (waveOutOpen(&hwo, WAVE_MAPPER, &wfx, reinterpret_cast<DWORD_PTR>(event), 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
+            CloseHandle(event);
+            event = nullptr;
+            hwo = nullptr;
+            return false;
+        }
+
+        for (int i = 0; i < kBufCount; ++i) {
+            pcm_bufs[static_cast<std::size_t>(i)].assign(kFramesPerBuf * 2u, 0);
+            auto& hdr = headers[static_cast<std::size_t>(i)];
+            std::memset(&hdr, 0, sizeof(hdr));
+            hdr.lpData = reinterpret_cast<LPSTR>(pcm_bufs[static_cast<std::size_t>(i)].data());
+            hdr.dwBufferLength = static_cast<DWORD>(kFramesPerBuf * 2u * sizeof(i16));
+            waveOutPrepareHeader(hwo, &hdr, sizeof(hdr));
+            hdr.dwFlags |= WHDR_DONE;
+        }
+
+        running.store(true, std::memory_order_release);
+        thread = std::thread([this]() { run_loop(); });
+        return true;
+    }
+
+    void run_loop() {
+        std::vector<f32> mix_buf(kFramesPerBuf * 2u, 0.0f);
+        while (running.load(std::memory_order_acquire)) {
+            bool queued = false;
+            for (int i = 0; i < kBufCount; ++i) {
+                auto& hdr = headers[static_cast<std::size_t>(i)];
+                if ((hdr.dwFlags & WHDR_DONE) != 0) {
+                    owner->mix_stereo_f32(mix_buf.data(), kFramesPerBuf);
+                    auto& dst = pcm_bufs[static_cast<std::size_t>(i)];
+                    for (std::size_t s = 0; s < dst.size(); ++s) {
+                        dst[s] = static_cast<i16>(std::clamp(mix_buf[s], -1.0f, 1.0f) * 32767.0f);
+                    }
+                    hdr.dwFlags &= ~WHDR_DONE;
+                    waveOutWrite(hwo, &hdr, sizeof(hdr));
+                    queued = true;
+                }
+            }
+            if (!queued) {
+                WaitForSingleObject(event, 20);
+            }
+        }
+    }
+
+    void stop() {
+        running.store(false, std::memory_order_release);
+        if (event) SetEvent(event);
+        if (thread.joinable()) thread.join();
+        if (hwo) {
+            waveOutReset(hwo);
+            for (int i = 0; i < kBufCount; ++i) {
+                waveOutUnprepareHeader(hwo, &headers[static_cast<std::size_t>(i)], sizeof(WAVEHDR));
+            }
+            waveOutClose(hwo);
+            hwo = nullptr;
+        }
+        if (event) {
+            CloseHandle(event);
+            event = nullptr;
+        }
+    }
+
+    static const char* name() noexcept { return "Windows WaveOut"; }
+};
+
+#elif defined(__linux__)
+
+struct AudioEngine::NativeBackend {
+    static constexpr std::size_t kFramesPerBuf = 1024;
+    using SndPcm = void;
+    using FnOpen = int (*)(SndPcm**, const char*, int, int);
+    using FnClose = int (*)(SndPcm*);
+    using FnSetParams = int (*)(SndPcm*, int, int, unsigned int, unsigned int, int, unsigned int);
+    using FnWriteI = long (*)(SndPcm*, const void*, unsigned long);
+    using FnPrepare = int (*)(SndPcm*);
+
+    void* lib = nullptr;
+    SndPcm* pcm = nullptr;
+    FnClose fn_close = nullptr;
+    FnWriteI fn_writei = nullptr;
+    FnPrepare fn_prepare = nullptr;
+
+    std::atomic<bool> running{false};
+    std::thread thread;
+    AudioEngine* owner = nullptr;
+
+    bool start(AudioEngine* engine) {
+        owner = engine;
+        lib = dlopen("libasound.so.2", RTLD_LAZY);
+        if (!lib) return false;
+
+        auto fn_open = reinterpret_cast<FnOpen>(dlsym(lib, "snd_pcm_open"));
+        auto fn_set_params = reinterpret_cast<FnSetParams>(dlsym(lib, "snd_pcm_set_params"));
+        fn_close = reinterpret_cast<FnClose>(dlsym(lib, "snd_pcm_close"));
+        fn_writei = reinterpret_cast<FnWriteI>(dlsym(lib, "snd_pcm_writei"));
+        fn_prepare = reinterpret_cast<FnPrepare>(dlsym(lib, "snd_pcm_prepare"));
+        if (!fn_open || !fn_set_params || !fn_close || !fn_writei || !fn_prepare) {
+            dlclose(lib);
+            lib = nullptr;
+            return false;
+        }
+
+        // SND_PCM_STREAM_PLAYBACK=0, SND_PCM_FORMAT_S16_LE=2, SND_PCM_ACCESS_RW_INTERLEAVED=3
+        if (fn_open(&pcm, "default", 0, 0) < 0 || !pcm) {
+            dlclose(lib);
+            lib = nullptr;
+            return false;
+        }
+        if (fn_set_params(pcm, 2, 3, 2, kOutputSampleRate, 1, 40000) < 0) {
+            fn_close(pcm);
+            pcm = nullptr;
+            dlclose(lib);
+            lib = nullptr;
+            return false;
+        }
+
+        running.store(true, std::memory_order_release);
+        thread = std::thread([this]() {
+            std::vector<f32> mix_buf(kFramesPerBuf * 2u, 0.0f);
+            std::vector<i16> pcm_buf(kFramesPerBuf * 2u, 0);
+            while (running.load(std::memory_order_acquire)) {
+                owner->mix_stereo_f32(mix_buf.data(), kFramesPerBuf);
+                for (std::size_t i = 0; i < pcm_buf.size(); ++i) {
+                    pcm_buf[i] = static_cast<i16>(std::clamp(mix_buf[i], -1.0f, 1.0f) * 32767.0f);
+                }
+                const long written = fn_writei(pcm, pcm_buf.data(), kFramesPerBuf);
+                if (written < 0) {
+                    fn_prepare(pcm);
+                }
+            }
+        });
+        return true;
+    }
+
+    void stop() {
+        running.store(false, std::memory_order_release);
+        if (thread.joinable()) thread.join();
+        if (pcm && fn_close) {
+            fn_close(pcm);
+            pcm = nullptr;
+        }
+        if (lib) {
+            dlclose(lib);
+            lib = nullptr;
+        }
+    }
+
+    static const char* name() noexcept { return "Linux ALSA"; }
+};
+
+#else
+
+struct AudioEngine::NativeBackend {
+    bool start(AudioEngine*) { return false; }
+    void stop() {}
+    static const char* name() noexcept { return "Null"; }
+};
+
+#endif
+
+// =============================================================================
+// AudioEngine Core & 3D Spatial Mixer
+// =============================================================================
+
+AudioEngine::AudioEngine() {
+    voices_.resize(kMaxVoices);
+}
+
+AudioEngine::~AudioEngine() {
+    shutdown();
+}
+
+std::string AudioEngine::normalize_key(std::string_view key) {
+    std::string out;
+    out.reserve(key.size());
+    for (char c : key) {
+        if (c == '\\') c = '/';
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (out.starts_with("sound/")) {
+        out.erase(0, 6);
+    }
+    return out;
+}
+
+bool AudioEngine::initialize(AudioBackendType backend) {
+    shutdown();
+    register_builtin_clips();
+
+    if (backend != AudioBackendType::Null) {
+        auto nat = std::make_unique<NativeBackend>();
+        if (nat->start(this)) {
+            native_ = std::move(nat);
+            backend_name_ = NativeBackend::name();
+        } else {
+            backend_name_ = "Null (Audio device unavailable)";
+        }
+    } else {
+        backend_name_ = "Null";
+    }
+
+    initialized_ = true;
+    core::log_info("Audio", "AudioEngine initialized (" + backend_name_ + ", 44.1 kHz stereo 3D mixer)");
+    return true;
+}
+
+void AudioEngine::shutdown() {
+    if (native_) {
+        native_->stop();
+        native_.reset();
+    }
+    stop_all();
+    initialized_ = false;
+}
+
+void AudioEngine::register_builtin_clips() {
+    register_clip("player/pl_step1.wav", synth_footstep(SurfaceMaterial::Concrete, 0), true);
+    register_clip("player/pl_step2.wav", synth_footstep(SurfaceMaterial::Concrete, 1), true);
+    register_clip("player/pl_metal1.wav", synth_footstep(SurfaceMaterial::Metal, 0), true);
+    register_clip("player/pl_metal2.wav", synth_footstep(SurfaceMaterial::Metal, 1), true);
+    register_clip("player/pl_grate1.wav", synth_footstep(SurfaceMaterial::Grate, 0), true);
+    register_clip("player/pl_wade1.wav", synth_footstep(SurfaceMaterial::Water, 0), true);
+    register_clip("player/pl_ladder1.wav", synth_footstep(SurfaceMaterial::Ladder, 0), true);
+    register_clip("player/pl_jump1.wav", synth_jump(), true);
+    register_clip("player/pl_land1.wav", synth_land(SurfaceMaterial::Concrete), true);
+    register_clip("player/pl_splash1.wav", synth_water_splash(), true);
+    register_clip("buttons/blip1.wav", synth_button_beep(), true);
+    register_clip("doors/doormove1.wav", synth_door_slide(), true);
+    register_clip("debris/beamstart7.wav", synth_teleport(), true);
+    register_clip("ambience/labdrone1.wav", synth_ambient_hum(), true);
+}
+
+void AudioEngine::register_clip(std::string key, SoundClip clip, bool is_builtin) {
+    if (!clip.valid()) return;
+    std::scoped_lock lock(mutex_);
+    clips_[normalize_key(key)] = ClipEntry{
+        std::make_shared<const SoundClip>(std::move(clip)),
+        is_builtin
+    };
+}
+
+bool AudioEngine::load_wav_bytes(std::string key, std::span<const u8> wav_bytes) {
+    auto res = decode_wav(wav_bytes);
+    if (!res) {
+        return false;
+    }
+    register_clip(std::move(key), std::move(res).value(), false);
+    return true;
+}
+
+void AudioEngine::clear_external_clips() {
+    std::scoped_lock lock(mutex_);
+    for (auto it = clips_.begin(); it != clips_.end();) {
+        if (!it->second.is_builtin) {
+            it = clips_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool AudioEngine::has_clip(std::string_view key) const {
+    std::scoped_lock lock(mutex_);
+    return clips_.find(normalize_key(key)) != clips_.end();
+}
+
+void AudioEngine::set_master_volume(f32 volume) noexcept {
+    master_volume_.store(std::clamp(volume, 0.0f, 1.5f), std::memory_order_relaxed);
+}
+
+void AudioEngine::update_listener(Vec3 pos_yup, f32 yaw_rad, f32 /*pitch_rad*/) noexcept {
+    std::scoped_lock lock(mutex_);
+    listener_pos_ = pos_yup;
+    listener_right_ = {std::cos(yaw_rad), 0.0f, std::sin(yaw_rad)};
+}
+
+u32 AudioEngine::play(const SoundPlayDesc& desc) {
+    std::scoped_lock lock(mutex_);
+    const std::string key = normalize_key(desc.clip_name);
+    auto it = clips_.find(key);
+    if (it == clips_.end() || !it->second.clip) {
+        return 0;
+    }
+
+    // Pick first inactive voice, or steal the quietest non-looping voice
+    Voice* slot = nullptr;
+    for (auto& v : voices_) {
+        if (!v.active) {
+            slot = &v;
+            break;
+        }
+    }
+    if (!slot) {
+        for (auto& v : voices_) {
+            if (!v.loop) {
+                slot = &v;
+                break;
+            }
+        }
+    }
+    if (!slot) {
+        slot = &voices_[0];
+    }
+
+    const u32 handle = next_handle_++;
+    if (next_handle_ == 0) next_handle_ = 1;
+
+    slot->active = true;
+    slot->handle = handle;
+    slot->clip = it->second.clip;
+    slot->cursor = 0.0;
+    slot->volume = std::clamp(desc.volume, 0.0f, 2.0f);
+    slot->pitch = std::clamp(desc.pitch, 0.25f, 4.0f);
+    slot->spatial = desc.spatial;
+    slot->loop = desc.loop || slot->clip->looping;
+    slot->position_yup = desc.position_yup;
+    slot->min_distance = std::max(1.0f, desc.min_distance);
+    slot->max_distance = std::max(slot->min_distance + 1.0f, desc.max_distance);
+
+    return handle;
+}
+
+void AudioEngine::stop_voice(u32 handle) {
+    if (handle == 0) return;
+    std::scoped_lock lock(mutex_);
+    for (auto& v : voices_) {
+        if (v.active && v.handle == handle) {
+            v.active = false;
+            v.clip.reset();
+        }
+    }
+}
+
+void AudioEngine::stop_all() {
+    std::scoped_lock lock(mutex_);
+    for (auto& v : voices_) {
+        v.active = false;
+        v.clip.reset();
+    }
+}
+
+u32 AudioEngine::active_voice_count() const {
+    std::scoped_lock lock(mutex_);
+    u32 count = 0;
+    for (const auto& v : voices_) {
+        if (v.active) ++count;
+    }
+    return count;
+}
+
+void AudioEngine::mix_stereo_f32(f32* out_interleaved, std::size_t frame_count) {
+    if (!out_interleaved || frame_count == 0) return;
+    std::memset(out_interleaved, 0, frame_count * 2u * sizeof(f32));
+
+    const f32 master = muted_.load(std::memory_order_relaxed) ? 0.0f : master_volume_.load(std::memory_order_relaxed);
+    if (master <= 1e-4f) return;
+
+    std::scoped_lock lock(mutex_);
+    for (auto& v : voices_) {
+        if (!v.active || !v.clip || !v.clip->valid()) {
+            continue;
+        }
+
+        f32 gain_l = v.volume * master;
+        f32 gain_r = v.volume * master;
+
+        if (v.spatial) {
+            const Vec3 delta{
+                v.position_yup.x - listener_pos_.x,
+                v.position_yup.y - listener_pos_.y,
+                v.position_yup.z - listener_pos_.z
+            };
+            const f32 dist = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+            if (dist >= v.max_distance) {
+                // Still advance playback cursor even while out of audible range
+                const f64 step = (static_cast<f64>(v.clip->sample_rate) * static_cast<f64>(v.pitch)) /
+                                 static_cast<f64>(kOutputSampleRate);
+                const u32 total = v.clip->frame_count();
+                v.cursor += step * static_cast<f64>(frame_count);
+                if (v.cursor >= static_cast<f64>(total)) {
+                    if (v.loop) {
+                        const f64 loop_start = static_cast<f64>(v.clip->loop_start_sample);
+                        const f64 loop_len = std::max(1.0, static_cast<f64>(total) - loop_start);
+                        v.cursor = loop_start + std::fmod(v.cursor - loop_start, loop_len);
+                    } else {
+                        v.active = false;
+                        v.clip.reset();
+                    }
+                }
+                continue;
+            }
+
+            f32 atten = 1.0f;
+            if (dist > v.min_distance) {
+                const f32 t = (dist - v.min_distance) / (v.max_distance - v.min_distance);
+                atten = std::clamp(1.0f - t, 0.0f, 1.0f);
+                atten *= atten; // Smooth GoldSrc-style rolloff
+            }
+
+            f32 pan = 0.0f; // [-1 left .. +1 right]
+            if (dist > 1.0f) {
+                const Vec3 dir{delta.x / dist, delta.y / dist, delta.z / dist};
+                pan = std::clamp(math::dot(dir, listener_right_), -1.0f, 1.0f);
+            }
+
+            // Equal-power stereo pan law
+            const f32 angle = (pan * 0.5f + 0.5f) * (math::kPi * 0.5f);
+            gain_l = v.volume * master * atten * std::cos(angle) * 1.4142135f;
+            gain_r = v.volume * master * atten * std::sin(angle) * 1.4142135f;
+        }
+
+        const SoundClip& clip = *v.clip;
+        const u32 total_frames = clip.frame_count();
+        const u32 ch = clip.channels;
+        const f64 step = (static_cast<f64>(clip.sample_rate) * static_cast<f64>(v.pitch)) /
+                         static_cast<f64>(kOutputSampleRate);
+        const f64 loop_start = static_cast<f64>(clip.loop_start_sample);
+        const f64 loop_len = std::max(1.0, static_cast<f64>(total_frames) - loop_start);
+
+        for (std::size_t f = 0; f < frame_count; ++f) {
+            if (v.cursor >= static_cast<f64>(total_frames)) {
+                if (v.loop) {
+                    v.cursor = loop_start + std::fmod(v.cursor - loop_start, loop_len);
+                } else {
+                    v.active = false;
+                    v.clip.reset();
+                    break;
+                }
+            }
+
+            const u32 idx0 = static_cast<u32>(v.cursor);
+            const u32 idx1 = (idx0 + 1u < total_frames) ? (idx0 + 1u) : (v.loop ? clip.loop_start_sample : idx0);
+            const f32 frac = static_cast<f32>(v.cursor - static_cast<f64>(idx0));
+
+            constexpr f32 kInvI16 = 1.0f / 32768.0f;
+            f32 sl = 0.0f;
+            f32 sr = 0.0f;
+            if (ch == 1u) {
+                const f32 s0 = static_cast<f32>(clip.samples[idx0]) * kInvI16;
+                const f32 s1 = static_cast<f32>(clip.samples[idx1]) * kInvI16;
+                sl = sr = s0 + (s1 - s0) * frac;
+            } else {
+                const f32 l0 = static_cast<f32>(clip.samples[idx0 * 2u + 0u]) * kInvI16;
+                const f32 r0 = static_cast<f32>(clip.samples[idx0 * 2u + 1u]) * kInvI16;
+                const f32 l1 = static_cast<f32>(clip.samples[idx1 * 2u + 0u]) * kInvI16;
+                const f32 r1 = static_cast<f32>(clip.samples[idx1 * 2u + 1u]) * kInvI16;
+                sl = l0 + (l1 - l0) * frac;
+                sr = r0 + (r1 - r0) * frac;
+            }
+
+            out_interleaved[f * 2u + 0u] += sl * gain_l;
+            out_interleaved[f * 2u + 1u] += sr * gain_r;
+            v.cursor += step;
+        }
+    }
+
+    // Soft-clip output to prevent harsh digital distortion when multiple loud voices overlap
+    for (std::size_t i = 0; i < frame_count * 2u; ++i) {
+        out_interleaved[i] = std::tanh(out_interleaved[i]);
+    }
+}
+
+} // namespace gsr::audio

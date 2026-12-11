@@ -3,6 +3,7 @@
 layout(push_constant) uniform BspPushConstants {
     mat4 view_proj;
     vec4 params; // x = overbright_scale, y = fullbright, z = time, w = 0
+    vec4 lightstyles[3]; // GoldSrc dynamic lightstyles 0..11
 } pc;
 
 layout(set = 0, binding = 0) uniform sampler2D g_diffuse;
@@ -41,7 +42,7 @@ void main() {
     }
 
     // Flag 5: GoldSrc MDL v10 Studio Model (directional + warm ambient studio lighting)
-    if (in_flags > 4.5) {
+    if (in_flags > 4.5 && in_flags < 6.0) {
         vec4 skin = texture(g_diffuse, in_uv);
         if (skin.a < 0.5) {
             discard;
@@ -60,9 +61,15 @@ void main() {
     }
 
     vec3 light = vec3(1.0);
-    if (pc.params.y < 0.5 && in_flags < 0.5) {
+    bool is_lit_world = (in_flags < 0.5) || (in_flags >= 10.5);
+    if (pc.params.y < 0.5 && is_lit_world) {
         vec3 lm = texture(g_lightmap, in_lm_uv).rgb;
-        light = lm * pc.params.x;
+        float ls = 1.0;
+        if (in_flags >= 10.5) {
+            int style_idx = clamp(int(floor(in_flags - 9.5)), 0, 11);
+            ls = pc.lightstyles[style_idx / 4][style_idx % 4];
+        }
+        light = lm * pc.params.x * ls;
     } else if (pc.params.y >= 0.5) {
         float ndl = 0.75 + 0.25 * max(dot(normalize(in_normal), normalize(vec3(0.4, 0.85, 0.35))), 0.0);
         light = vec3(ndl);

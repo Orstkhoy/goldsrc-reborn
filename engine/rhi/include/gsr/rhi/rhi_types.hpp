@@ -90,6 +90,7 @@ struct FrameInput {
     Vec3 camera_position{0.0f, 64.0f, 0.0f};
     bool fullbright_mode = false;
     bool enable_skybox = true;
+    std::array<f32, 12> lightstyles{1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
 };
 
 struct WorldVertexData {

@@ -1,3 +1,5 @@
+#include "gsr/audio/audio_engine.hpp"
+#include "gsr/audio/wav.hpp"
 #include "gsr/core/cvar.hpp"
 #include "gsr/core/job_system.hpp"
 #include "gsr/core/log.hpp"
@@ -12,6 +14,7 @@
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
 #include "gsr/runtime/engine.hpp"
+#include "gsr/world/world_simulation.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -348,6 +351,130 @@ void test_bundled_testchamber_and_physics() {
     engine.shutdown();
 }
 
+void test_wav_decoder_and_3d_audio_mixer() {
+    // Construct a synthetic 16-bit mono PCM WAV with a GoldSrc 'cue ' loop marker at sample 64
+    constexpr gsr::u32 kFrames = 256;
+    std::vector<gsr::u8> wav;
+    auto push_tag = [&](const char tag[4]) {
+        for (int i = 0; i < 4; ++i) wav.push_back(static_cast<gsr::u8>(tag[i]));
+    };
+    push_tag("RIFF");
+    append_le<gsr::u32>(wav, 0u); // patched below
+    push_tag("WAVE");
+
+    // fmt chunk (16 bytes)
+    push_tag("fmt ");
+    append_le<gsr::u32>(wav, 16u);
+    append_le<gsr::u16>(wav, 1u);     // PCM
+    append_le<gsr::u16>(wav, 1u);     // Mono
+    append_le<gsr::u32>(wav, 22050u); // Sample rate
+    append_le<gsr::u32>(wav, 44100u); // Byte rate
+    append_le<gsr::u16>(wav, 2u);     // Block align
+    append_le<gsr::u16>(wav, 16u);    // Bits per sample
+
+    // data chunk (kFrames * 2 bytes of full-scale positive tone)
+    push_tag("data");
+    append_le<gsr::u32>(wav, kFrames * 2u);
+    for (gsr::u32 i = 0; i < kFrames; ++i) {
+        const gsr::i16 s = static_cast<gsr::i16>(20000.0f * std::sin(static_cast<gsr::f32>(i) * 0.25f));
+        append_le<gsr::i16>(wav, s);
+    }
+
+    // GoldSrc cue chunk (4 + 24 = 28 bytes, dwSampleOffset = 64)
+    push_tag("cue ");
+    append_le<gsr::u32>(wav, 28u);
+    append_le<gsr::u32>(wav, 1u); // 1 cue point
+    append_le<gsr::u32>(wav, 0u); // dwName
+    append_le<gsr::u32>(wav, 64u); // dwPosition
+    push_tag("data");              // fccChunk
+    append_le<gsr::u32>(wav, 0u);  // dwChunkStart
+    append_le<gsr::u32>(wav, 0u);  // dwBlockStart
+    append_le<gsr::u32>(wav, 64u); // dwSampleOffset
+
+    write_le<gsr::u32>(wav, 4, static_cast<gsr::u32>(wav.size() - 8u));
+
+    auto clip_res = gsr::audio::decode_wav(wav);
+    expect(clip_res.ok(), "WAV decoder parses PCM16 + GoldSrc cue chunk");
+    if (clip_res) {
+        const auto& c = clip_res.value();
+        expect(c.sample_rate == 22050u && c.channels == 1u && c.frame_count() == kFrames, "WAV metadata matches");
+        expect(c.looping && c.loop_start_sample == 64u, "GoldSrc cue loop point detected at sample 64");
+    }
+
+    // Verify 3D stereo panning & distance attenuation on headless Null mixer
+    gsr::audio::AudioEngine audio;
+    expect(audio.initialize(gsr::audio::AudioBackendType::Null), "AudioEngine initializes on Null backend");
+    expect(audio.load_wav_bytes("sound/test/tone.wav", wav), "AudioEngine registers WAV bytes");
+    audio.set_master_volume(1.0f);
+    audio.update_listener({0.0f, 64.0f, 0.0f}, 0.0f, 0.0f); // Facing -Z, right is +X
+
+    gsr::audio::SoundPlayDesc desc{};
+    desc.clip_name = "test/tone.wav";
+    desc.position_yup = {200.0f, 64.0f, 0.0f}; // Directly to listener's RIGHT (+X)
+    desc.spatial = true;
+    desc.volume = 1.0f;
+    desc.max_distance = 1000.0f;
+    expect(audio.play(desc) != 0, "AudioEngine plays spatial voice");
+
+    std::vector<gsr::f32> mix(512 * 2, 0.0f);
+    audio.mix_stereo_f32(mix.data(), 512);
+    gsr::f32 energy_l = 0.0f, energy_r = 0.0f;
+    for (std::size_t i = 0; i < 512; ++i) {
+        energy_l += mix[i * 2 + 0] * mix[i * 2 + 0];
+        energy_r += mix[i * 2 + 1] * mix[i * 2 + 1];
+    }
+    expect(energy_r > 0.01f && energy_r > energy_l * 4.0f, "3D spatial mixer pans sound strongly to right ear");
+    audio.shutdown();
+}
+
+void test_interactive_world_water_and_ladders() {
+    // 1. GoldSrc dynamic lightstyles
+    const auto ls0 = gsr::world::evaluate_goldsrc_lightstyles(0.0f);
+    const auto ls1 = gsr::world::evaluate_goldsrc_lightstyles(0.2f);
+    expect(std::fabs(ls0[0] - 1.0f) < 1e-4f, "Lightstyle 0 stays steady 1.0");
+    expect(std::fabs(ls0[10] - ls1[10]) > 0.1f, "Lightstyle 10 (fluorescent flicker) animates over time");
+
+    // 2. Boot upgraded v0.5.0 testchamber with door, button, ladder, water, teleporter, and ambient hum
+    gsr::runtime::Engine engine;
+    gsr::runtime::EngineConfig cfg{};
+    cfg.graphics_backend = gsr::rhi::BackendType::Null;
+    cfg.load_default_testchamber = true;
+    expect(engine.initialize(cfg).ok(), "Engine v0.5.0 boots testchamber cleanly");
+    expect(engine.loaded_world_info().interactive_entity_count >= 3, "Testchamber spawns button, door, and teleporter");
+    expect(!engine.world_sim().water_volumes().empty(), "Testchamber registers swimmable func_water volume");
+    expect(!engine.world_sim().ladder_volumes().empty(), "Testchamber registers climbable func_ladder volume");
+    expect(!engine.world_sim().ambient_emitters().empty(), "Testchamber registers ambient_generic emitter");
+
+    // 3. Trigger door via console command `ent_fire chamber_door`
+    expect(engine.world_sim().entity_state_by_targetname("chamber_door") == gsr::world::MoverState::Closed, "Blast door starts closed");
+    expect(engine.execute_command("ent_fire chamber_door"), "ent_fire command succeeds");
+    gsr::physics::MoveCommand idle{};
+    for (int i = 0; i < 40; ++i) engine.step_player(idle, 1.0f / 60.0f);
+    const auto door_state = engine.world_sim().entity_state_by_targetname("chamber_door");
+    expect(door_state == gsr::world::MoverState::Opening || door_state == gsr::world::MoverState::Open,
+           "Blast door opens smoothly when triggered");
+
+    // 4. Water swimming physics test (place player inside cooling basin X=-340, Y=0, Z=24 -> Y-up (-340, 52, 0))
+    gsr::physics::PlayerMove pm = engine.player();
+    pm.spawn_at_yup({-340.0f, 52.0f, 0.0f}, 0.0f);
+    pm.set_noclip(false);
+    gsr::physics::MoveCommand swim_up{};
+    swim_up.jump = true;
+    for (int i = 0; i < 20; ++i) pm.step(engine.collision(), swim_up, 1.0f / 60.0f);
+    expect(pm.water_level() >= 1, "Player detects cooling tank water volume");
+
+    // 5. Ladder climbing physics test (place player against ladder at X=200, Y=192, Z=36 -> Y-up (200, 64, -192))
+    pm.spawn_at_yup({200.0f, 64.0f, -192.0f}, 0.0f);
+    const gsr::f32 z_before = pm.origin_goldsrc().z;
+    gsr::physics::MoveCommand climb{};
+    climb.forward = 1.0f;
+    climb.pitch = 0.6f; // Look up while climbing
+    for (int i = 0; i < 20; ++i) pm.step(engine.collision(), climb, 1.0f / 60.0f);
+    expect(pm.origin_goldsrc().z > z_before + 15.0f, "Player climbs func_ladder upward cleanly");
+
+    engine.shutdown();
+}
+
 void test_math() {
     const auto proj = gsr::math::perspective_vk(60.0f * gsr::math::kPi / 180.0f, 16.0f / 9.0f, 0.1f, 64.0f);
     expect(proj.at(1, 1) < 0.0f, "Vulkan perspective flips Y axis");
@@ -372,10 +499,12 @@ int main() {
     test_animated_mdl10_rle_and_slerp();
     test_bsp_pvs_decompression();
     test_bundled_testchamber_and_physics();
+    test_wav_decoder_and_3d_audio_mixer();
+    test_interactive_world_water_and_ladders();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.4.2 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.5.0 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

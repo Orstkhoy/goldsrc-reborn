@@ -63,7 +63,21 @@ struct BspRenderVertex {
     f32 normal[3];
     f32 uv[2];
     f32 lm_uv[2];
-    f32 flags; // 0 = lit world, 1 = fullbright/special, 2 = alpha-masked '{'
+    f32 flags; // 0 = lit world, 1 = fullbright/special, 2 = alpha-masked '{', 3 = sky, 4 = water, 5 = studio, 11..21 = dynamic lightstyles 1..11
+};
+
+struct BspEntityData {
+    std::string classname;
+    std::unordered_map<std::string, std::string> kv;
+};
+
+struct BspSubmodelSpan {
+    u32 model_index = 0;        // 1..N (matching "*1", "*2", ...)
+    u32 first_vertex = 0;       // Start index in BspWorldMesh::vertices
+    u32 vertex_count = 0;       // Number of vertices belonging to this submodel
+    Vec3 base_origin_goldsrc{}; // Initial BSP model origin + entity origin
+    Vec3 mins_goldsrc{};        // Local model bounds (GoldSrc Z-up)
+    Vec3 maxs_goldsrc{};
 };
 
 struct BspDrawBatch {
@@ -162,6 +176,8 @@ struct BspWorldMesh {
     std::vector<std::string> referenced_wads;
     std::vector<BspStudioProp> studio_props;
     std::vector<BspSpritePlacement> sprites;
+    std::vector<BspEntityData> entities;
+    std::vector<BspSubmodelSpan> submodels;
     BspPvsData pvs;
 };
 

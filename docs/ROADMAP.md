@@ -38,26 +38,18 @@ This document defines the exact scope, target modules, and acceptance criteria f
 - BSP PVS leaf visibility decompression & runtime room culling (`engine/formats/src/bsp30.cpp`).
 - Quake/GoldSrc `Console` + `CVar` subsystem (`engine/core/src/cvar.cpp`) with `.cfg` parser, live physics/render CVars, and Android Console dialog + SAF `gfx/env`, `sprites`, `models` scanning.
 
+### `v0.4.1`–`v0.4.2` — Android Pre-Rotation Aspect Ratio Fix & Classic Options *(Shipped)*
+- Proper Vulkan surface `preTransform` rotation + swapped swapchain `imageExtent` for true 1:1 square pixels on landscape Android phones.
+- GoldSrc Hor+ `default_fov` (`60°–120°`), `sensitivity`, `m_invert_y`, and persisted Android Options menu.
+
+### `v0.5.0` — Low-Latency Spatial Audio & Interactive World Entities *(Shipped)*
+- **`gsr_audio` (`engine/audio/`):** RIFF/WAVE PCM (8/16-bit) + GoldSrc `cue` loop decoder, 44.1 kHz 32-voice 3D stereo mixer, native Android AAudio / Windows WaveOut / Linux ALSA / Null backends, plus procedural retro fallbacks.
+- **`gsr_world` (`engine/world/`):** Standalone simulation for `func_door`, `func_door_rotating`, `func_button`, `func_plat`, `func_ladder`, `func_water`, `trigger_once`, `trigger_multiple`, `trigger_teleport` + `info_teleport_destination`, `ambient_generic`, live GPU brush animation, and 12-channel GoldSrc dynamic lightstyles (`0..11`).
+- **Water, Ladders & Footsteps (`engine/physics/`):** Dynamic solid AABB collision, 3D swimming/buoyancy, ladder climbing, cadence-matched footsteps/jumps/splashes, `E` / Android `USE` button, and Audio Options.
+
 ---
 
 ## Upcoming Releases
-
----
-
-### `v0.5.0` — Low-Latency Spatial Audio & Interactive World Entities
-**Goal:** Bring maps alive with real GoldSrc `.wav` sound effects, ambient loops, footsteps, and interactive brush entities (doors, buttons, elevators, triggers, ladders).
-
-- **Deliverables:**
-  - **Audio Engine (`engine/audio/`)**:
-    - Clean `gsr::audio` mixer supporting 8-bit/16-bit PCM `.wav` decoding (including GoldSrc `cue` loop points), 3D distance attenuation, stereo panning, and multi-channel mixing.
-    - Backends: **Oboe / AAudio** on Android, **WASAPI** (or `miniaudio`) on Windows/Linux, and **Null** audio backend for CI tests.
-  - **Built-In Entity World Simulation (`engine/world/`)**:
-    - Parse and simulate core GoldSrc map entities without requiring a game DLL yet: `func_door`, `func_door_rotating`, `func_button`, `func_plat`, `func_ladder`, `trigger_teleport`, `ambient_generic`, `light` styles (flickering lights!).
-    - Dynamic lightstyle table (`a`–`z` GoldSrc light animations) updating lightmap intensity cleanly.
-  - **Water Physics & Footstep Audio** (`engine/physics/src/player_move.cpp`): Swimming, water buoyancy, ladder climbing, and surface-material footstep sounds.
-- **Acceptance Criteria:**
-  - CTest tests for WAV decoder (including loop cue chunks), audio mixer buffer output, door/trigger entity state transitions, and ladder/water movement physics.
-  - Opening `gsr_testchamber.bsp` plays ambient/footstep audio and supports interactive buttons/doors on Windows & Android.
 
 ---
 

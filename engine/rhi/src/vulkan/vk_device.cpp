@@ -72,8 +72,9 @@ static_assert(sizeof(DemoPushConstants) == 96, "Push constants must stay <= 128 
 struct BspPushConstants {
     f32 view_proj[16];
     f32 params[4];
+    f32 lightstyles[12];
 };
-static_assert(sizeof(BspPushConstants) == 80, "BSP push constants must stay <= 128 bytes for mobile Vulkan");
+static_assert(sizeof(BspPushConstants) == 128, "BSP push constants must stay <= 128 bytes for mobile Vulkan");
 
 struct SkyboxPushConstants {
     f32 view_proj_rot[16];
@@ -1621,6 +1622,7 @@ private:
             pc.params[1] = input.fullbright_mode ? 1.0f : 0.0f;
             pc.params[2] = input.time_seconds;
             pc.params[3] = 0.0f;
+            std::memcpy(pc.lightstyles, input.lightstyles.data(), sizeof(pc.lightstyles));
 
             vkCmdPushConstants(
                 cmd, world_pipeline_layout_,
@@ -1929,9 +1931,9 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = desc.app_name.c_str();
-    app_info.applicationVersion = VK_MAKE_VERSION(0, 4, 2);
+    app_info.applicationVersion = VK_MAKE_VERSION(0, 5, 0);
     app_info.pEngineName = "GoldSrc Reborn";
-    app_info.engineVersion = VK_MAKE_VERSION(0, 4, 2);
+    app_info.engineVersion = VK_MAKE_VERSION(0, 5, 0);
     app_info.apiVersion = VK_API_VERSION_1_1;
 
     std::vector<const char*> enabled_layers;

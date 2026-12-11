@@ -42,6 +42,7 @@ struct AndroidRuntime {
     gsr::f32 move_forward = 0.0f;
     gsr::f32 move_strafe = 0.0f;
     bool jump_pressed = false;
+    bool use_pressed = false;
     bool crouch_enabled = false;
     bool noclip_enabled = false;
     bool noclip_dirty = false;
@@ -50,6 +51,7 @@ struct AndroidRuntime {
 
     std::atomic<int> current_fps{0};
     std::atomic<int> current_speed_ups{0};
+    std::atomic<bool> has_nearby_usable{false};
 };
 
 AndroidRuntime g_app;
@@ -214,6 +216,7 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                 cmd.pitch = g_app.camera_pitch;
                 cmd.jump = g_app.jump_pressed;
                 cmd.crouch = g_app.crouch_enabled;
+                cmd.use = g_app.use_pressed;
 
                 if (g_app.engine && g_app.noclip_dirty) {
                     g_app.engine->set_noclip(g_app.noclip_enabled);
@@ -234,6 +237,10 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                 frame.camera_position = g_app.engine->player().eye_position_yup();
                 g_app.current_speed_ups.store(
                     static_cast<int>(std::round(g_app.engine->player().horizontal_speed_ups())),
+                    std::memory_order_relaxed
+                );
+                g_app.has_nearby_usable.store(
+                    g_app.engine->world_sim().has_nearby_usable(),
                     std::memory_order_relaxed
                 );
             }
@@ -290,6 +297,12 @@ JNIEXPORT void JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeSetJump(JNIEnv*, jobject, jboolean pressed) {
     std::scoped_lock lock(g_app.state_mutex);
     g_app.jump_pressed = (pressed == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeSetUse(JNIEnv*, jobject, jboolean pressed) {
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.use_pressed = (pressed == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
@@ -382,6 +395,11 @@ Java_com_goldsrcreborn_app_MainActivity_nativeGetFps(JNIEnv*, jobject) {
 JNIEXPORT jint JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeGetSpeedUps(JNIEnv*, jobject) {
     return g_app.current_speed_ups.load(std::memory_order_relaxed);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeHasNearbyUsable(JNIEnv*, jobject) {
+    return g_app.has_nearby_usable.load(std::memory_order_relaxed) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL

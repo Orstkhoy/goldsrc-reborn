@@ -1,0 +1,118 @@
+#pragma once
+
+#include "gsr/audio/wav.hpp"
+#include "gsr/core/types.hpp"
+
+#include <atomic>
+#include <cstddef>
+#include <memory>
+#include <mutex>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace gsr::audio {
+
+enum class AudioBackendType {
+    Auto,
+    Native,
+    Null
+};
+
+struct SoundPlayDesc {
+    std::string clip_name;
+    Vec3 position_yup{};
+    bool spatial = false;
+    f32 volume = 1.0f;
+    f32 pitch = 1.0f;
+    f32 min_distance = 72.0f;
+    f32 max_distance = 1100.0f;
+    bool loop = false;
+};
+
+// Cross-platform low-latency 3D spatial audio mixer & output engine.
+// Uses native AAudio on Android, WinMM waveOut on Windows, dynamic ALSA on Linux,
+// and an always-available headless Null mixer for deterministic CI verification.
+class AudioEngine {
+public:
+    static constexpr u32 kOutputSampleRate = 44100;
+    static constexpr u32 kMaxVoices = 32;
+
+    AudioEngine();
+    ~AudioEngine();
+
+    AudioEngine(const AudioEngine&) = delete;
+    AudioEngine& operator=(const AudioEngine&) = delete;
+
+    bool initialize(AudioBackendType backend = AudioBackendType::Auto);
+    void shutdown();
+
+    void register_builtin_clips();
+    void register_clip(std::string key, SoundClip clip, bool is_builtin = false);
+    bool load_wav_bytes(std::string key, std::span<const u8> wav_bytes);
+    void clear_external_clips();
+    [[nodiscard]] bool has_clip(std::string_view key) const;
+
+    void set_master_volume(f32 volume) noexcept;
+    [[nodiscard]] f32 master_volume() const noexcept { return master_volume_.load(std::memory_order_relaxed); }
+    void set_muted(bool muted) noexcept { muted_.store(muted, std::memory_order_relaxed); }
+    [[nodiscard]] bool is_muted() const noexcept { return muted_.load(std::memory_order_relaxed); }
+
+    void update_listener(Vec3 pos_yup, f32 yaw_rad, f32 pitch_rad) noexcept;
+
+    // Plays a registered clip (or returns 0 if clip not found).
+    u32 play(const SoundPlayDesc& desc);
+    void stop_voice(u32 handle);
+    void stop_all();
+    [[nodiscard]] u32 active_voice_count() const;
+
+    // Thread-safe real-time stereo float32 mixer (interleaved L, R in [-1, 1]).
+    // Called by native audio callbacks and directly testable in unit tests.
+    void mix_stereo_f32(f32* out_interleaved, std::size_t frame_count);
+
+    [[nodiscard]] std::string_view backend_name() const noexcept { return backend_name_; }
+    [[nodiscard]] bool is_initialized() const noexcept { return initialized_; }
+
+private:
+    struct ClipEntry {
+        std::shared_ptr<const SoundClip> clip;
+        bool is_builtin = false;
+    };
+
+    struct Voice {
+        bool active = false;
+        u32 handle = 0;
+        std::shared_ptr<const SoundClip> clip;
+        f64 cursor = 0.0;
+        f32 volume = 1.0f;
+        f32 pitch = 1.0f;
+        bool spatial = false;
+        bool loop = false;
+        Vec3 position_yup{};
+        f32 min_distance = 72.0f;
+        f32 max_distance = 1100.0f;
+    };
+
+    struct NativeBackend;
+
+    static std::string normalize_key(std::string_view key);
+
+    bool initialized_ = false;
+    std::string backend_name_ = "Null";
+    std::atomic<f32> master_volume_{0.8f};
+    std::atomic<bool> muted_{false};
+
+    mutable std::mutex mutex_;
+    std::unordered_map<std::string, ClipEntry> clips_;
+    std::vector<Voice> voices_;
+    u32 next_handle_ = 1;
+
+    Vec3 listener_pos_{0.0f, 64.0f, 0.0f};
+    Vec3 listener_right_{1.0f, 0.0f, 0.0f};
+
+    std::unique_ptr<NativeBackend> native_;
+};
+
+} // namespace gsr::audio

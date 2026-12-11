@@ -61,10 +61,11 @@ void update_win32_title(Win32AppState& state, int fps) {
     const int spd = static_cast<int>(std::round(state.engine->player().horizontal_speed_ups()));
     const int fov = static_cast<int>(std::round(state.engine->console().get_float("default_fov", 90.0f)));
     const char* mode = state.engine->is_noclip() ? "NOCLIP" : "WALK";
+    const std::string use_hint = state.engine->world_sim().has_nearby_usable() ? " | [E] USE" : "";
     const std::string title =
-        "GoldSrc Reborn v0.4.2 [Vulkan] | " + wi.map_name +
+        "GoldSrc Reborn v0.5.0 [Vulkan] | " + wi.map_name +
         " | " + mode + " | FOV " + std::to_string(fov) + " | " + std::to_string(fps) + " FPS | " + std::to_string(spd) +
-        " ups | [/] FOV | V Noclip | F Lights | P PVS | K Sky";
+        " ups" + use_hint + " | E Use | [/] FOV | V Noclip | F Lights";
     SetWindowTextA(state.hwnd, title.c_str());
 }
 
@@ -279,11 +280,12 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
                           (key_down('S') || key_down(VK_DOWN) ? 1.0f : 0.0f);
             cmd.right   = (key_down('D') || key_down(VK_RIGHT) ? 1.0f : 0.0f) -
                           (key_down('A') || key_down(VK_LEFT) ? 1.0f : 0.0f);
-            cmd.up      = (key_down(VK_SPACE) || key_down('E') ? 1.0f : 0.0f) -
+            cmd.up      = (key_down(VK_SPACE) ? 1.0f : 0.0f) -
                           (key_down(VK_CONTROL) || key_down('Q') ? 1.0f : 0.0f);
             cmd.jump    = key_down(VK_SPACE);
             cmd.crouch  = key_down(VK_CONTROL) || key_down('C');
             cmd.sprint  = key_down(VK_SHIFT);
+            cmd.use     = key_down('E');
         }
 
         engine.step_player(cmd, dt);
@@ -342,7 +344,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         BlackPixel(dpy, screen), BlackPixel(dpy, screen)
     );
 
-    XStoreName(dpy, win, "GoldSrc Reborn v0.4.0 — Vulkan (WASD+Space+Ctrl | V Noclip | F Lights | P PVS | K Sky | ESC Quit)");
+    XStoreName(dpy, win, "GoldSrc Reborn v0.5.0 — Vulkan (WASD+Space+Ctrl | E Use | [/] FOV | V Noclip | F Lights | ESC Quit)");
     Atom wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(dpy, win, &wm_delete, 1);
     XSelectInput(
@@ -376,7 +378,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
 
     bool running = true;
     bool dragging = false;
-    bool k_w = false, k_s = false, k_a = false, k_d = false, k_sp = false, k_ctrl = false, k_sh = false;
+    bool k_w = false, k_s = false, k_a = false, k_d = false, k_sp = false, k_ctrl = false, k_sh = false, k_use = false;
     int last_x = 0, last_y = 0;
 
     const auto start_time = std::chrono::steady_clock::now();
@@ -417,7 +419,8 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                 if (sym == XK_s || sym == XK_S || sym == XK_Down) k_s = down;
                 if (sym == XK_a || sym == XK_A || sym == XK_Left) k_a = down;
                 if (sym == XK_d || sym == XK_D || sym == XK_Right) k_d = down;
-                if (sym == XK_space || sym == XK_e || sym == XK_E) k_sp = down;
+                if (sym == XK_space) k_sp = down;
+                if (sym == XK_e || sym == XK_E) k_use = down;
                 if (sym == XK_Control_L || sym == XK_c || sym == XK_C || sym == XK_q || sym == XK_Q) k_ctrl = down;
                 if (sym == XK_Shift_L || sym == XK_Shift_R) k_sh = down;
             } else if (ev.type == ConfigureNotify) {
@@ -451,7 +454,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         cmd.forward = (k_w ? 1.0f : 0.0f) - (k_s ? 1.0f : 0.0f);
         cmd.right = (k_d ? 1.0f : 0.0f) - (k_a ? 1.0f : 0.0f);
         cmd.up = (k_sp ? 1.0f : 0.0f) - (k_ctrl ? 1.0f : 0.0f);
-        cmd.jump = k_sp; cmd.crouch = k_ctrl; cmd.sprint = k_sh;
+        cmd.jump = k_sp; cmd.crouch = k_ctrl; cmd.sprint = k_sh; cmd.use = k_use;
         engine.step_player(cmd, dt);
 
         gsr::rhi::FrameInput frame{};

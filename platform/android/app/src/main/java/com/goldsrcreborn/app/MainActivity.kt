@@ -37,6 +37,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var statusLabel: TextView
     private lateinit var noclipBtn: Button
     private lateinit var crouchBtn: Button
+    private lateinit var useBtn: Button
 
     private var movePointerId = MotionEvent.INVALID_POINTER_ID
     private var lookPointerId = MotionEvent.INVALID_POINTER_ID
@@ -63,6 +64,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var optPvs = true
     private var optSkybox = true
     private var optShowPos = true
+    private var optVolume = 0.80f
+    private var optMute = false
+    private var optFootsteps = true
 
     private val discoveredMaps = mutableListOf<MapEntry>(
         MapEntry("gsr_testchamber.bsp (Built-in)", null)
@@ -79,6 +83,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     val mode = if (noclip) "NOCLIP" else "WALK"
                     statusLabel.text = "$activeMapName • $mode • ${fps} FPS • ${speed} ups"
                 }
+                val nearUsable = nativeHasNearbyUsable()
+                useBtn.setBackgroundColor(
+                    if (nearUsable) Color.argb(230, 48, 170, 96) else Color.argb(180, 56, 66, 82)
+                )
             }
             hudHandler.postDelayed(this, 350L)
         }
@@ -109,7 +117,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
 
         statusLabel = TextView(this).apply {
-            text = "GoldSrc Reborn v0.4.2 [Vulkan]"
+            text = "GoldSrc Reborn v0.5.0 [Vulkan]"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.argb(145, 12, 14, 18))
             setPadding(14, 10, 14, 10)
@@ -173,6 +181,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         actionBar.addView(crouchBtn, btnMargin)
 
+        useBtn = Button(this).apply {
+            text = "USE"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(180, 56, 66, 82))
+            setPadding(28, 22, 28, 22)
+            setOnTouchListener { _, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { nativeSetUse(true); true }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { nativeSetUse(false); true }
+                    else -> false
+                }
+            }
+        }
+        actionBar.addView(useBtn, btnMargin)
+
         val jumpBtn = Button(this).apply {
             text = "JUMP"
             setTextColor(Color.WHITE)
@@ -213,6 +236,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         optPvs = prefs.getBoolean("r_pvs", true)
         optSkybox = prefs.getBoolean("r_skybox", true)
         optShowPos = prefs.getBoolean("cl_showpos", true)
+        optVolume = prefs.getFloat("volume", 0.80f).coerceIn(0.0f, 1.0f)
+        optMute = prefs.getBoolean("snd_mute", false)
+        optFootsteps = prefs.getBoolean("snd_footsteps", true)
     }
 
     private fun saveAndApplyAllOptions() {
@@ -227,12 +253,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             .putBoolean("r_pvs", optPvs)
             .putBoolean("r_skybox", optSkybox)
             .putBoolean("cl_showpos", optShowPos)
+            .putFloat("volume", optVolume)
+            .putBoolean("snd_mute", optMute)
+            .putBoolean("snd_footsteps", optFootsteps)
             .apply()
 
         if (surfaceReady) {
             val cmd = String.format(
                 Locale.US,
-                "default_fov %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d",
+                "default_fov %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d; volume %.2f; snd_mute %d; snd_footsteps %d",
                 optFov,
                 optSensitivity,
                 if (optInvertY) 1 else 0,
@@ -242,7 +271,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 if (optFullbright) 1 else 0,
                 if (optPvs) 1 else 0,
                 if (optSkybox) 1 else 0,
-                if (optShowPos) 1 else 0
+                if (optShowPos) 1 else 0,
+                optVolume,
+                if (optMute) 1 else 0,
+                if (optFootsteps) 1 else 0
             )
             nativeExecuteCommand(cmd)
         }
@@ -332,6 +364,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         addSlider("Gravity (sv_gravity)", 100, 1200, optGravity, { "$it" }) { optGravity = it }
         addSlider("Max Walk Speed (sv_maxspeed)", 150, 600, optMaxSpeed, { "$it ups" }) { optMaxSpeed = it }
 
+        addSection("AUDIO (3D SPATIAL MIXER)")
+        addSlider(
+            "Master Volume (volume)",
+            0, 100, (optVolume * 100f).toInt(),
+            { "$it%" }
+        ) { optVolume = it / 100f }
+        addSwitch("Mute Audio (snd_mute)", optMute) { optMute = it }
+        addSwitch("Footstep & Movement Audio (snd_footsteps)", optFootsteps) { optFootsteps = it }
+
         AlertDialog.Builder(this)
             .setTitle("GoldSrc Options")
             .setView(scroll)
@@ -346,6 +387,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 optPvs = true
                 optSkybox = true
                 optShowPos = true
+                optVolume = 0.80f
+                optMute = false
+                optFootsteps = true
                 saveAndApplyAllOptions()
                 Toast.makeText(this, "Options reset to GoldSrc defaults", Toast.LENGTH_SHORT).show()
             }
@@ -448,7 +492,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                         if (lower == "valve" || lower == "cstrike") {
                             scanDir(subUri, "", depth + 1)
                         } else if (lower == "maps" || lower == "gfx" || lower == "env" ||
-                            lower == "sprites" || lower == "models"
+                            lower == "sprites" || lower == "models" || lower == "sound" ||
+                            relPrefix.startsWith("sound")
                         ) {
                             scanDir(subUri, relPath, depth + 1)
                         }
@@ -463,7 +508,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                         }
                     } else if (lower.endsWith(".bsp")) {
                         foundMaps.add(MapEntry(name, docUri))
-                    } else if (lower.endsWith(".tga") || lower.endsWith(".spr") || lower.endsWith(".mdl")) {
+                    } else if (lower.endsWith(".tga") || lower.endsWith(".spr") || lower.endsWith(".mdl") || lower.endsWith(".wav")) {
                         try {
                             val bytes = contentResolver.openInputStream(docUri)?.use { it.readBytes() }
                             if (bytes != null && bytes.isNotEmpty() && bytes.size <= 4 * 1024 * 1024) {
@@ -662,6 +707,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeOnTouchDrag(dx: Float, dy: Float)
     private external fun nativeSetMoveInput(forward: Float, strafe: Float)
     private external fun nativeSetJump(pressed: Boolean)
+    private external fun nativeSetUse(pressed: Boolean)
     private external fun nativeSetCrouch(enabled: Boolean)
     private external fun nativeSetNoclip(enabled: Boolean)
     private external fun nativeSetFullbright(enabled: Boolean)
@@ -673,6 +719,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeLoadBspBytes(bytes: ByteArray, name: String): Boolean
     private external fun nativeGetFps(): Int
     private external fun nativeGetSpeedUps(): Int
+    private external fun nativeHasNearbyUsable(): Boolean
     private external fun nativeStop()
 
     companion object {

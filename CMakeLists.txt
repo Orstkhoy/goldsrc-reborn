@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.4.2
+    VERSION 0.5.0
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -209,6 +209,39 @@ target_link_libraries(gsr_physics PUBLIC gsr_core gsr_formats)
 gsr_apply_warnings(gsr_physics)
 
 # ------------------------------------------------------------------------------
+# Low-Latency 3D Spatial Audio Engine (WAV + cue loops, AAudio / WaveOut / ALSA)
+# ------------------------------------------------------------------------------
+add_library(gsr_audio STATIC
+    engine/audio/src/wav.cpp
+    engine/audio/src/audio_engine.cpp
+)
+target_include_directories(gsr_audio PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/audio/include
+)
+target_link_libraries(gsr_audio PUBLIC gsr_core)
+if(ANDROID)
+    find_library(ANDROID_AAUDIO_LIB aaudio)
+    target_link_libraries(gsr_audio PRIVATE ${ANDROID_AAUDIO_LIB})
+elseif(WIN32)
+    target_link_libraries(gsr_audio PRIVATE winmm)
+elseif(UNIX AND NOT APPLE)
+    target_link_libraries(gsr_audio PRIVATE ${CMAKE_DL_LIBS})
+endif()
+gsr_apply_warnings(gsr_audio)
+
+# ------------------------------------------------------------------------------
+# Interactive GoldSrc World Entity Simulation (Doors, Buttons, Triggers, Lightstyles)
+# ------------------------------------------------------------------------------
+add_library(gsr_world STATIC
+    engine/world/src/world_simulation.cpp
+)
+target_include_directories(gsr_world PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/world/include
+)
+target_link_libraries(gsr_world PUBLIC gsr_core gsr_formats gsr_physics)
+gsr_apply_warnings(gsr_world)
+
+# ------------------------------------------------------------------------------
 # GoldSrc C-ABI Compatibility Layer (Header-Only Boundary)
 # ------------------------------------------------------------------------------
 add_library(gsr_compat INTERFACE)
@@ -266,7 +299,7 @@ add_library(gsr_runtime STATIC
 target_include_directories(gsr_runtime PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime/include
 )
-target_link_libraries(gsr_runtime PUBLIC gsr_core gsr_rhi gsr_formats gsr_physics gsr_compat)
+target_link_libraries(gsr_runtime PUBLIC gsr_core gsr_rhi gsr_formats gsr_physics gsr_audio gsr_world gsr_compat)
 gsr_apply_warnings(gsr_runtime)
 
 # ------------------------------------------------------------------------------

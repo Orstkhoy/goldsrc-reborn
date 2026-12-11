@@ -1,9 +1,10 @@
 #version 450
 
 layout(push_constant) uniform BspPushConstants {
-    mat4 view_proj;  // 64 bytes
-    vec4 params;     // 16 bytes: x = overbright_scale, y = fullbright (0/1), z = time, w = 0
-} pc;                // Total: 80 bytes (<= 128 bytes mobile Vulkan guarantee)
+    mat4 view_proj;      // 64 bytes
+    vec4 params;         // 16 bytes: x = overbright_scale, y = fullbright (0/1), z = time, w = 0
+    vec4 lightstyles[3]; // 48 bytes: GoldSrc dynamic lightstyles 0..11
+} pc;                    // Total: 128 bytes (exact mobile Vulkan guarantee)
 
 layout(location = 0) in vec3 in_pos;
 layout(location = 1) in vec3 in_normal;

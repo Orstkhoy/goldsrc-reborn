@@ -230,6 +230,9 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("r_pvs", "1", "Enable BSP PVS leaf visibility culling (0/1)");
     console_.register_cvar("r_skybox", "1", "Render 6-sided TGA/procedural skybox (0/1)");
     console_.register_cvar("cl_showpos", "1", "Show live speed/FPS telemetry");
+    console_.register_cvar("volume", "0.80", "Master audio volume (0.0-1.0)");
+    console_.register_cvar("snd_mute", "0", "Mute all audio output (0/1)");
+    console_.register_cvar("snd_footsteps", "1", "Enable footstep, jump, and splash audio (0/1)");
 
     console_.register_command("noclip", [this](const std::vector<std::string>& args) {
         if (args.size() >= 2) {
@@ -280,10 +283,34 @@ void Engine::register_default_cvars_and_commands() {
             "Map: " + world_info_.map_name +
             " | Tris: " + std::to_string(world_info_.triangle_count) +
             " | PVS: " + (world_info_.has_pvs ? "available" : "none") +
+            " | Entities: " + std::to_string(world_info_.interactive_entity_count) +
             " | Props: " + std::to_string(world_info_.studio_prop_count) +
-            " | Sprites: " + std::to_string(world_info_.sprite_count)
+            " | Sprites: " + std::to_string(world_info_.sprite_count) +
+            " | Audio: " + std::string(audio_.backend_name())
         );
     }, "Print current engine and map telemetry");
+
+    console_.register_command("ent_fire", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: ent_fire <targetname>");
+            return;
+        }
+        world_sim_.fire_target(args[1]);
+        console_.print("Fired target: " + args[1]);
+    }, "Trigger interactive map entities by targetname");
+
+    console_.register_command("play", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: play <sound/path.wav>");
+            return;
+        }
+        audio::SoundPlayDesc desc{};
+        desc.clip_name = args[1];
+        desc.volume = 0.9f;
+        if (audio_.play(desc) == 0) {
+            console_.print("Sound clip not found: " + args[1]);
+        }
+    }, "Play a registered sound clip");
 }
 
 Result<bool> Engine::initialize(const EngineConfig& config) {
@@ -295,8 +322,15 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     game_dir_ = config.game_dir;
     register_default_cvars_and_commands();
 
-    core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first v0.4.2)");
+    core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first v0.5.0)");
     core::log_info("Engine", "JobSystem ready with " + std::to_string(jobs_.worker_count()) + " worker threads.");
+
+    const auto audio_mode = (!config.enable_audio || config.graphics_backend == rhi::BackendType::Null)
+                                ? audio::AudioBackendType::Null
+                                : audio::AudioBackendType::Auto;
+    audio_.initialize(audio_mode);
+    audio_.set_master_volume(console_.get_float("volume", 0.8f));
+    audio_.set_muted(console_.get_bool("snd_mute", false));
 
     vfs_.clear_mounts();
     vfs_.mount_directory(config.base_path / "valve", 0);
@@ -374,14 +408,20 @@ u32 Engine::register_wad_bytes(std::span<const u8> wad_bytes) {
 void Engine::register_external_asset(std::string relative_path, std::vector<u8> bytes) {
     const std::string key = normalize_rel_key(relative_path);
     if (key.empty() || bytes.empty()) return;
+    if (key.size() > 4 && key.substr(key.size() - 4) == ".wav") {
+        (void)audio_.load_wav_bytes(key, bytes);
+    }
     std::scoped_lock lock(asset_mutex_);
     registered_assets_[key] = std::move(bytes);
 }
 
 void Engine::clear_registered_assets() {
-    std::scoped_lock lock(asset_mutex_);
-    registered_wad_textures_.clear();
-    registered_assets_.clear();
+    {
+        std::scoped_lock lock(asset_mutex_);
+        registered_wad_textures_.clear();
+        registered_assets_.clear();
+    }
+    audio_.clear_external_clips();
 }
 
 Result<LoadedWorldInfo> Engine::load_bundled_testchamber() {
@@ -682,6 +722,33 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     player_.spawn_at_yup(mesh.spawn_position, mesh.spawn_yaw_radians);
     player_.set_noclip(!has_collision);
 
+    // Load interactive brush entities, water/ladder volumes, and 3D ambient sound emitters
+    audio_.stop_all();
+    world_sim_.load_from_world(mesh);
+    collision_.set_water_volumes(world_sim_.water_volumes());
+    collision_.set_ladder_volumes(world_sim_.ladder_volumes());
+    collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
+
+    // Preload any ambient_generic WAV files from disk/SAF and start 3D loops
+    for (const auto& amb : world_sim_.ambient_emitters()) {
+        if (!audio_.has_clip(amb.sound_path)) {
+            const std::string rel = amb.sound_path.starts_with("sound/")
+                                        ? amb.sound_path
+                                        : ("sound/" + amb.sound_path);
+            if (auto raw = load_asset_bytes(rel, wad_search_dirs, mem_assets); raw) {
+                (void)audio_.load_wav_bytes(amb.sound_path, raw.value());
+            }
+        }
+        audio::SoundPlayDesc desc{};
+        desc.clip_name = audio_.has_clip(amb.sound_path) ? amb.sound_path : "ambience/labdrone1.wav";
+        desc.position_yup = amb.position_yup;
+        desc.spatial = true;
+        desc.volume = amb.volume;
+        desc.max_distance = amb.max_distance;
+        desc.loop = true;
+        (void)audio_.play(desc);
+    }
+
     world_info_.map_name = std::move(map_label);
     world_info_.spawn_position = mesh.spawn_position;
     world_info_.spawn_yaw_radians = mesh.spawn_yaw_radians;
@@ -691,6 +758,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     world_info_.batch_count = static_cast<u32>(full_world_batches_.size());
     world_info_.studio_prop_count = static_cast<u32>(animated_studios_.size());
     world_info_.sprite_count = sprite_cnt;
+    world_info_.interactive_entity_count = world_sim_.interactive_entity_count();
     world_info_.has_collision = has_collision;
     world_info_.has_pvs = world_pvs_.valid();
     world_info_.has_custom_skybox = custom_sky;
@@ -702,6 +770,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             " (collision=" + std::string(has_collision ? "Walk/Hull" : "Noclip") +
             ", pvs=" + std::string(world_info_.has_pvs ? "ON" : "N/A") +
             ", skybox=" + std::string(custom_sky ? "TGA" : "Procedural") +
+            ", entities=" + std::to_string(world_info_.interactive_entity_count) +
             ", props=" + std::to_string(world_info_.studio_prop_count) +
             ", sprites=" + std::to_string(sprite_cnt) + ")"
     );
@@ -792,6 +861,9 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         return;
     }
 
+    audio_.set_master_volume(console_.get_float("volume", 0.8f));
+    audio_.set_muted(console_.get_bool("snd_mute", false));
+
     physics::MoveParams mp{};
     mp.gravity        = console_.get_float("sv_gravity", 800.0f);
     mp.max_speed      = console_.get_float("sv_maxspeed", 320.0f);
@@ -800,7 +872,73 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     mp.air_accelerate = console_.get_float("sv_airaccelerate", 10.0f);
     player_.set_params(mp);
 
+    collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
     player_.step(collision_, cmd, dt);
+
+    const bool footsteps_on = console_.get_bool("snd_footsteps", true);
+    if (footsteps_on) {
+        const auto& ev = player_.last_events();
+        if (ev.jumped) {
+            audio_.play({"player/pl_jump1.wav", {}, false, 0.55f, 1.0f});
+        }
+        if (ev.landed) {
+            const f32 vol = std::clamp(ev.land_speed / 500.0f, 0.30f, 0.95f);
+            audio_.play({"player/pl_land1.wav", {}, false, vol, 1.0f});
+        }
+        if (ev.entered_water || ev.exited_water) {
+            audio_.play({"player/pl_splash1.wav", {}, false, 0.72f, ev.entered_water ? 1.0f : 1.15f});
+        }
+        if (ev.footstep) {
+            const bool alt = ((++footstep_toggle_) & 1u) != 0;
+            audio_.play({alt ? "player/pl_step1.wav" : "player/pl_step2.wav", {}, false, 0.45f, alt ? 0.97f : 1.04f});
+        }
+        if (ev.ladder_step) {
+            const bool alt = ((++footstep_toggle_) & 1u) != 0;
+            audio_.play({"player/pl_ladder1.wav", {}, false, 0.52f, alt ? 0.95f : 1.06f});
+        }
+        if (ev.water_step) {
+            audio_.play({"player/pl_wade1.wav", {}, false, 0.50f, 1.0f});
+        }
+    }
+
+    const Vec3 eye_yup = player_.eye_position_yup();
+    const f32 cp = std::cos(cmd.pitch);
+    const Vec3 look_dir_yup{cp * std::sin(cmd.yaw), std::sin(cmd.pitch), -cp * std::cos(cmd.yaw)};
+    world_sim_.step(player_.origin_goldsrc(), eye_yup, look_dir_yup, cmd.use, dt);
+
+    for (const auto& tp : world_sim_.take_teleport_events()) {
+        player_.teleport_to_yup(tp.dest_eye_yup);
+    }
+
+    for (const auto& sev : world_sim_.take_sound_events()) {
+        audio::SoundPlayDesc desc{};
+        desc.clip_name = sev.sound_path;
+        desc.position_yup = sev.position_yup;
+        desc.spatial = sev.spatial;
+        desc.volume = sev.volume;
+        desc.pitch = sev.pitch;
+        (void)audio_.play(desc);
+    }
+
+    // Push any moved brush entity vertices (doors, buttons, plats) to GPU
+    if (device_) {
+        for (const auto& slice : world_sim_.take_dirty_vertex_slices()) {
+            scratch_gpu_verts_.resize(slice.vertices.size());
+            for (std::size_t i = 0; i < slice.vertices.size(); ++i) {
+                const auto& v = slice.vertices[i];
+                scratch_gpu_verts_[i] = rhi::WorldVertexData{
+                    {v.pos[0], v.pos[1], v.pos[2]},
+                    {v.normal[0], v.normal[1], v.normal[2]},
+                    {v.uv[0], v.uv[1]},
+                    {v.lm_uv[0], v.lm_uv[1]},
+                    v.flags
+                };
+            }
+            device_->update_world_vertex_slice(slice.first_vertex, scratch_gpu_verts_);
+        }
+    }
+
+    audio_.update_listener(player_.eye_position_yup(), cmd.yaw, cmd.pitch);
 }
 
 void Engine::resize(u32 width, u32 height) {
@@ -818,6 +956,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     effective.fov_degrees = console_.get_float("default_fov", 90.0f);
     effective.overbright_scale = console_.get_float("r_overbright", 1.85f);
     effective.enable_skybox = console_.get_bool("r_skybox", true);
+    effective.lightstyles = world::evaluate_goldsrc_lightstyles(effective.time_seconds);
     if (console_.get_bool("r_fullbright", false)) {
         effective.fullbright_mode = true;
     }
@@ -846,6 +985,8 @@ void Engine::shutdown() {
     }
 
     jobs_.wait_idle();
+    audio_.shutdown();
+    world_sim_.clear();
     if (device_) {
         device_->wait_idle();
         device_.reset();
