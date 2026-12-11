@@ -127,19 +127,18 @@ jobs:
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           cat <<'EOF' > release_notes.md
-          ## GoldSrc Reborn v0.4.1 — Android Landscape Pre-Rotation Hotfix
+          ## GoldSrc Reborn v0.4.2 — True 1:1 Aspect Ratio Fix & Classic GoldSrc Options Menu
 
-          ### Fixes in `v0.4.1`
-          - **Fixed 90° Rotated & Stretched Screen on Android:** Implemented native Vulkan surface **pre-rotation** (`VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR` / `180` / `270`) in the projection matrix with corrected widescreen display aspect ratio and automatic swapchain refresh on `VK_SUBOPTIMAL_KHR` orientation flips — keeping full **120+ FPS** with zero Android compositor rotation overhead!
-          - **Fixed Android Map Filename Display:** Resolved real `.bsp` filenames via `OpenableColumns.DISPLAY_NAME` so the HUD shows `de_dust2.bsp` instead of raw SAF document IDs (`msf:...`).
-
-          ### Included from `v0.4.0`
-          - 6-sided GoldSrc TGA skyboxes, animated `MDL v10` RLE + quaternion slerp, blended `SPR` v2 sprites, BSP PVS visibility culling, GoldSrc Console/CVars, and Android `Game Folder` picker.
+          ### Fixes & Additions in `v0.4.2`
+          - **Fixed Android Landscape Aspect Ratio & Zoom Stretch:** Properly swaps the Vulkan swapchain `imageExtent` into pre-transformed portrait dimensions when `preTransform` is `ROTATE_90`/`ROTATE_270` while projecting with the true landscape display aspect ratio (`display_extent_`), giving exact 1:1 square pixels at full 120+ FPS!
+          - **Classic GoldSrc Hor+ FOV (`default_fov`):** Defaults to `90°` (classic Half-Life 1 / CS 1.6 4:3 horizontal FOV scaled Hor+ for modern 16:9 / 21:9 screens), adjustable live from `60°` to `120°`.
+          - **In-App Options Menu (Android) + Saved Settings:** Tap **Options** in the top-right bar to adjust **FOV (`default_fov`)**, **Look Sensitivity (`sensitivity`)**, **Invert Look Y (`m_invert_y`)**, **Brightness/Overbright (`r_overbright`)**, **Gravity (`sv_gravity`)**, **Max Walk Speed (`sv_maxspeed`)**, **Fullbright**, **PVS Culling**, **Skybox**, and **Show FPS/Speed** — automatically saved across restarts!
+          - **Desktop Hotkeys:** `[` and `]` adjust `default_fov` live; mouse look obeys `sensitivity` and `m_invert_y`.
 
           ### Downloads
-          - **Android (`arm64-v8a`):** Install `goldsrc-reborn-v0.4.1-android-arm64-v8a.apk` on Android 8.0+ (Vulkan 1.1+).
-          - **Windows x64:** Unzip `goldsrc-reborn-v0.4.1-windows-x64.zip` and run `goldsrc_reborn.exe`.
-          - **Linux x64:** Extract `goldsrc-reborn-v0.4.1-linux-x64.tar.gz` and run `./goldsrc_reborn`.
+          - **Android (`arm64-v8a`):** Install `goldsrc-reborn-v0.4.2-android-arm64-v8a.apk` on Android 8.0+ (Vulkan 1.1+).
+          - **Windows x64:** Unzip `goldsrc-reborn-v0.4.2-windows-x64.zip` and run `goldsrc_reborn.exe`.
+          - **Linux x64:** Extract `goldsrc-reborn-v0.4.2-linux-x64.tar.gz` and run `./goldsrc_reborn`.
           - **Standalone Open-Source BSP v30 Map:** `gsr_testchamber.bsp`.
           EOF
 
@@ -148,7 +147,7 @@ jobs:
             gh release edit "$TAG" --notes-file release_notes.md
           else
             gh release create "$TAG" artifacts/* \
-              --title "GoldSrc Reborn $TAG — Android Pre-Rotation Fix" \
+              --title "GoldSrc Reborn $TAG — Aspect Ratio Fix & Classic GoldSrc Options" \
               --notes-file release_notes.md \
               --prerelease
           fi

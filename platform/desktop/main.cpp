@@ -59,12 +59,12 @@ void update_win32_title(Win32AppState& state, int fps) {
     if (!state.hwnd || !state.engine) return;
     const auto& wi = state.engine->loaded_world_info();
     const int spd = static_cast<int>(std::round(state.engine->player().horizontal_speed_ups()));
+    const int fov = static_cast<int>(std::round(state.engine->console().get_float("default_fov", 90.0f)));
     const char* mode = state.engine->is_noclip() ? "NOCLIP" : "WALK";
-    const char* pvs = state.engine->console().get_bool("r_pvs", true) ? "PVS" : "ALL";
     const std::string title =
-        "GoldSrc Reborn v0.4.0 [Vulkan] | " + wi.map_name +
-        " | " + mode + " | " + pvs + " | " + std::to_string(fps) + " FPS | " + std::to_string(spd) +
-        " ups | V Noclip | F Lights | P PVS | K Sky | Drop .bsp";
+        "GoldSrc Reborn v0.4.2 [Vulkan] | " + wi.map_name +
+        " | " + mode + " | FOV " + std::to_string(fov) + " | " + std::to_string(fps) + " FPS | " + std::to_string(spd) +
+        " ups | [/] FOV | V Noclip | F Lights | P PVS | K Sky";
     SetWindowTextA(state.hwnd, title.c_str());
 }
 
@@ -123,6 +123,12 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 } else if (wparam == 'K') {
                     const bool sky = !state->engine->console().get_bool("r_skybox", true);
                     state->engine->console().set_cvar("r_skybox", sky ? "1" : "0");
+                } else if (wparam == VK_OEM_4) { // '[' decrease FOV
+                    const float f = std::clamp(state->engine->console().get_float("default_fov", 90.0f) - 5.0f, 60.0f, 120.0f);
+                    state->engine->console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
+                } else if (wparam == VK_OEM_6) { // ']' increase FOV
+                    const float f = std::clamp(state->engine->console().get_float("default_fov", 90.0f) + 5.0f, 60.0f, 120.0f);
+                    state->engine->console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
                 }
             }
             return 0;
@@ -148,9 +154,11 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 const int dy = my - state->last_mouse_y;
                 state->last_mouse_x = mx;
                 state->last_mouse_y = my;
-                state->cam.yaw += static_cast<gsr::f32>(dx) * 0.0055f;
+                const gsr::f32 sens = state->engine ? state->engine->console().get_float("sensitivity", 1.0f) : 1.0f;
+                const gsr::f32 inv_y = (state->engine && state->engine->console().get_bool("m_invert_y", false)) ? -1.0f : 1.0f;
+                state->cam.yaw += static_cast<gsr::f32>(dx) * 0.0055f * sens;
                 state->cam.pitch = std::clamp(
-                    state->cam.pitch - static_cast<gsr::f32>(dy) * 0.0055f,
+                    state->cam.pitch - static_cast<gsr::f32>(dy) * 0.0055f * sens * inv_y,
                     -1.50f,
                     1.50f
                 );
@@ -397,6 +405,14 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                     const bool sky = !engine.console().get_bool("r_skybox", true);
                     engine.console().set_cvar("r_skybox", sky ? "1" : "0");
                 }
+                if (down && sym == XK_bracketleft) {
+                    const float f = std::clamp(engine.console().get_float("default_fov", 90.0f) - 5.0f, 60.0f, 120.0f);
+                    engine.console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
+                }
+                if (down && sym == XK_bracketright) {
+                    const float f = std::clamp(engine.console().get_float("default_fov", 90.0f) + 5.0f, 60.0f, 120.0f);
+                    engine.console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
+                }
                 if (sym == XK_w || sym == XK_W || sym == XK_Up) k_w = down;
                 if (sym == XK_s || sym == XK_S || sym == XK_Down) k_s = down;
                 if (sym == XK_a || sym == XK_A || sym == XK_Left) k_a = down;
@@ -417,8 +433,10 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                 const int dx = ev.xmotion.x - last_x;
                 const int dy = ev.xmotion.y - last_y;
                 last_x = ev.xmotion.x; last_y = ev.xmotion.y;
-                cam.yaw += static_cast<gsr::f32>(dx) * 0.0055f;
-                cam.pitch = std::clamp(cam.pitch - static_cast<gsr::f32>(dy) * 0.0055f, -1.50f, 1.50f);
+                const gsr::f32 sens = engine.console().get_float("sensitivity", 1.0f);
+                const gsr::f32 inv_y = engine.console().get_bool("m_invert_y", false) ? -1.0f : 1.0f;
+                cam.yaw += static_cast<gsr::f32>(dx) * 0.0055f * sens;
+                cam.pitch = std::clamp(cam.pitch - static_cast<gsr::f32>(dy) * 0.0055f * sens * inv_y, -1.50f, 1.50f);
             }
         }
 

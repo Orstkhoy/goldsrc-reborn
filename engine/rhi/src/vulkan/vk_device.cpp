@@ -1132,12 +1132,34 @@ private:
         const VkSurfaceFormatKHR surface_fmt = choose_surface_format(formats);
         swapchain_format_ = surface_fmt.format;
 
-        if (caps.currentExtent.width != std::numeric_limits<u32>::max()) {
-            swapchain_extent_ = caps.currentExtent;
+        pre_transform_ = caps.currentTransform;
+        const bool swapped_axes = is_rotated_90_or_270(pre_transform_);
+
+        // Always determine display_extent_ in true display orientation (e.g. 2400x1080 landscape),
+        // then swap to pre-transformed portrait dimensions (1080x2400) for the Vulkan swapchain
+        // image when preTransform is ROTATE_90 or ROTATE_270.
+        if (swapped_axes && requested_width_ > 16 && requested_height_ > 16) {
+            display_extent_ = {requested_width_, requested_height_};
+        } else if (caps.currentExtent.width != std::numeric_limits<u32>::max()) {
+            display_extent_ = caps.currentExtent;
         } else {
-            swapchain_extent_.width = std::clamp(requested_width_, caps.minImageExtent.width, caps.maxImageExtent.width);
-            swapchain_extent_.height = std::clamp(requested_height_, caps.minImageExtent.height, caps.maxImageExtent.height);
+            display_extent_.width = std::clamp(requested_width_, caps.minImageExtent.width, caps.maxImageExtent.width);
+            display_extent_.height = std::clamp(requested_height_, caps.minImageExtent.height, caps.maxImageExtent.height);
         }
+
+        if (swapped_axes) {
+            swapchain_extent_.width = std::clamp(display_extent_.height, caps.minImageExtent.width, caps.maxImageExtent.width);
+            swapchain_extent_.height = std::clamp(display_extent_.width, caps.minImageExtent.height, caps.maxImageExtent.height);
+        } else {
+            swapchain_extent_ = display_extent_;
+        }
+
+        core::log_info(
+            "RHI/Vulkan",
+            "Swapchain extent: " + std::to_string(swapchain_extent_.width) + "x" + std::to_string(swapchain_extent_.height) +
+                " (display: " + std::to_string(display_extent_.width) + "x" + std::to_string(display_extent_.height) +
+                ", preTransform=" + std::to_string(static_cast<u32>(pre_transform_)) + ")"
+        );
 
         if (swapchain_extent_.width == 0 || swapchain_extent_.height == 0) {
             return true;
@@ -1167,8 +1189,7 @@ private:
             sc_ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         }
 
-        sc_ci.preTransform = caps.currentTransform;
-        pre_transform_ = caps.currentTransform;
+        sc_ci.preTransform = pre_transform_;
         sc_ci.compositeAlpha = choose_composite_alpha(caps.supportedCompositeAlpha);
         sc_ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
         sc_ci.clipped = VK_TRUE;
@@ -1558,18 +1579,22 @@ private:
         VkRect2D scissor{{0, 0}, swapchain_extent_};
         vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-        // On Android landscape, swapchain_extent_ is in portrait pre-rotated buffer dimensions
-        // when pre_transform_ is ROTATE_90 or ROTATE_270, so compute display aspect accordingly!
-        const bool swapped_axes = is_rotated_90_or_270(pre_transform_);
-        const f32 disp_w = static_cast<f32>(swapped_axes ? swapchain_extent_.height : swapchain_extent_.width);
-        const f32 disp_h = static_cast<f32>(std::max<u32>(swapped_axes ? swapchain_extent_.width : swapchain_extent_.height, 1u));
+        // Use true display orientation aspect ratio (e.g. 2400/1080 on landscape phones)
+        // combined with clip-space pre-rotation so pixels remain exactly 1:1 square!
+        const f32 disp_w = static_cast<f32>(std::max<u32>(display_extent_.width, 1u));
+        const f32 disp_h = static_cast<f32>(std::max<u32>(display_extent_.height, 1u));
         const f32 aspect = disp_w / disp_h;
         const math::Mat4 pre_rot = make_pre_transform_matrix(pre_transform_);
+
+        // GoldSrc Hor+ FOV: default_fov is 4:3 horizontal FOV (90 deg -> ~73.7 deg vertical FOV),
+        // giving natural widescreen vision on 16:9 / 21:9 displays without zooming in.
+        const f32 hfov_43_rad = std::clamp(input.fov_degrees, 50.0f, 130.0f) * math::kPi / 180.0f;
+        const f32 fov_y_rad = 2.0f * std::atan(std::tan(hfov_43_rad * 0.5f) * 0.75f);
 
         if (has_world_ && world_pipeline_ != VK_NULL_HANDLE) {
             const math::Mat4 proj = math::multiply(
                 pre_rot,
-                math::perspective_vk(75.0f * math::kPi / 180.0f, aspect, 4.0f, 16384.0f)
+                math::perspective_vk(fov_y_rad, aspect, 4.0f, 16384.0f)
             );
             const f32 pitch = std::clamp(input.camera_pitch, -1.52f, 1.52f);
             const Vec3 forward{
@@ -1815,6 +1840,7 @@ private:
     VkFormat swapchain_format_ = VK_FORMAT_B8G8R8A8_UNORM;
     VkFormat depth_format_ = VK_FORMAT_D32_SFLOAT;
     VkExtent2D swapchain_extent_{};
+    VkExtent2D display_extent_{1280, 720};
     VkSurfaceTransformFlagBitsKHR pre_transform_ = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     std::vector<VkImageView> swapchain_image_views_;
     std::vector<VkFramebuffer> framebuffers_;
@@ -1903,9 +1929,9 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = desc.app_name.c_str();
-    app_info.applicationVersion = VK_MAKE_VERSION(0, 4, 1);
+    app_info.applicationVersion = VK_MAKE_VERSION(0, 4, 2);
     app_info.pEngineName = "GoldSrc Reborn";
-    app_info.engineVersion = VK_MAKE_VERSION(0, 4, 1);
+    app_info.engineVersion = VK_MAKE_VERSION(0, 4, 2);
     app_info.apiVersion = VK_API_VERSION_1_1;
 
     std::vector<const char*> enabled_layers;

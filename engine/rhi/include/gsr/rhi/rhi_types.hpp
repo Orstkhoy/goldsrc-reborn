@@ -84,6 +84,7 @@ struct FrameInput {
     f32 camera_yaw = 0.65f;
     f32 camera_pitch = 0.38f;
     f32 camera_distance = 4.2f;
+    f32 fov_degrees = 90.0f; // GoldSrc default_fov (4:3 horizontal Hor+ scaling)
     f32 overbright_scale = 1.85f;
     bool use_free_camera = false;
     Vec3 camera_position{0.0f, 64.0f, 0.0f};

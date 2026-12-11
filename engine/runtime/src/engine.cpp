@@ -222,6 +222,9 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("sv_friction", "4", "Ground friction factor");
     console_.register_cvar("sv_accelerate", "10", "Ground acceleration");
     console_.register_cvar("sv_airaccelerate", "10", "Air-strafing acceleration");
+    console_.register_cvar("default_fov", "90", "GoldSrc field of view (degrees, 60-120)");
+    console_.register_cvar("sensitivity", "1.0", "Look sensitivity multiplier");
+    console_.register_cvar("m_invert_y", "0", "Invert vertical look axis (0/1)");
     console_.register_cvar("r_fullbright", "0", "Disable lightmaps and render fullbright (0/1)");
     console_.register_cvar("r_overbright", "1.85", "GoldSrc lightmap overbright multiplier");
     console_.register_cvar("r_pvs", "1", "Enable BSP PVS leaf visibility culling (0/1)");
@@ -292,7 +295,7 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     game_dir_ = config.game_dir;
     register_default_cvars_and_commands();
 
-    core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first v0.4.1)");
+    core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first v0.4.2)");
     core::log_info("Engine", "JobSystem ready with " + std::to_string(jobs_.worker_count()) + " worker threads.");
 
     vfs_.clear_mounts();
@@ -812,6 +815,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     }
 
     rhi::FrameInput effective = input;
+    effective.fov_degrees = console_.get_float("default_fov", 90.0f);
     effective.overbright_scale = console_.get_float("r_overbright", 1.85f);
     effective.enable_skybox = console_.get_bool("r_skybox", true);
     if (console_.get_bool("r_fullbright", false)) {

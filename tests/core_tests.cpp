@@ -334,10 +334,16 @@ void test_bundled_testchamber_and_physics() {
     gsr::runtime::EngineConfig cfg{};
     cfg.graphics_backend = gsr::rhi::BackendType::Null;
     cfg.load_default_testchamber = true;
-    expect(engine.initialize(cfg).ok(), "Engine v0.4.0 initializes on Null RHI");
+    expect(engine.initialize(cfg).ok(), "Engine v0.4.2 initializes on Null RHI");
     expect(engine.loaded_world_info().sprite_count >= 2, "Testchamber emits glowing sprites");
-    expect(engine.execute_command("sv_gravity 250; r_pvs 1; status"), "Engine console executes chained commands");
+    expect(std::fabs(engine.console().get_float("default_fov") - 90.0f) < 1e-3f, "default_fov initializes to 90");
+    expect(std::fabs(engine.console().get_float("sensitivity") - 1.0f) < 1e-3f, "sensitivity initializes to 1.0");
+    expect(!engine.console().get_bool("m_invert_y", true), "m_invert_y initializes to false");
+    expect(engine.execute_command("sv_gravity 250; r_pvs 1; default_fov 105; sensitivity 1.5; m_invert_y 1; status"), "Engine console executes chained commands");
     expect(std::fabs(engine.console().get_float("sv_gravity") - 250.0f) < 1e-3f, "Engine sv_gravity CVar updated");
+    expect(std::fabs(engine.console().get_float("default_fov") - 105.0f) < 1e-3f, "Engine default_fov CVar updated");
+    expect(std::fabs(engine.console().get_float("sensitivity") - 1.5f) < 1e-3f, "Engine sensitivity CVar updated");
+    expect(engine.console().get_bool("m_invert_y", false), "Engine m_invert_y CVar updated");
     engine.tick_once();
     engine.shutdown();
 }
@@ -369,7 +375,7 @@ int main() {
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.4.0 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.4.2 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

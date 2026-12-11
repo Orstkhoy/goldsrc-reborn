@@ -273,8 +273,10 @@ Java_com_goldsrcreborn_app_MainActivity_nativeResize(JNIEnv*, jobject, jint widt
 JNIEXPORT void JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeOnTouchDrag(JNIEnv*, jobject, jfloat dx, jfloat dy) {
     std::scoped_lock lock(g_app.state_mutex);
-    g_app.camera_yaw += dx * 0.005f;
-    g_app.camera_pitch = std::clamp(g_app.camera_pitch - dy * 0.005f, -1.50f, 1.50f);
+    const gsr::f32 sens = g_app.engine ? g_app.engine->console().get_float("sensitivity", 1.0f) : 1.0f;
+    const gsr::f32 inv_y = (g_app.engine && g_app.engine->console().get_bool("m_invert_y", false)) ? -1.0f : 1.0f;
+    g_app.camera_yaw += dx * 0.005f * sens;
+    g_app.camera_pitch = std::clamp(g_app.camera_pitch - dy * 0.005f * sens * inv_y, -1.50f, 1.50f);
 }
 
 JNIEXPORT void JNICALL

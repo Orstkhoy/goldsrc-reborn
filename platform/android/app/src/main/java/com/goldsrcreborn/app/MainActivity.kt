@@ -2,6 +2,7 @@ package com.goldsrcreborn.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -21,8 +22,12 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Locale
 
 class MainActivity : Activity(), SurfaceHolder.Callback {
 
@@ -30,7 +35,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private lateinit var surfaceView: SurfaceView
     private lateinit var statusLabel: TextView
-    private lateinit var fullbrightBtn: Button
     private lateinit var noclipBtn: Button
     private lateinit var crouchBtn: Button
 
@@ -44,10 +48,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var pendingBspBytes: ByteArray? = null
     private var pendingBspName: String? = null
     private var surfaceReady = false
-    private var fullbright = false
     private var noclip = false
     private var crouching = false
     private var activeMapName = "gsr_testchamber.bsp"
+
+    // Persisted GoldSrc Options (classic Half-Life / Xash3D CVars)
+    private var optFov = 90
+    private var optSensitivity = 1.0f
+    private var optInvertY = false
+    private var optOverbright = 1.85f
+    private var optGravity = 800
+    private var optMaxSpeed = 320
+    private var optFullbright = false
+    private var optPvs = true
+    private var optSkybox = true
+    private var optShowPos = true
 
     private val discoveredMaps = mutableListOf<MapEntry>(
         MapEntry("gsr_testchamber.bsp (Built-in)", null)
@@ -57,10 +72,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private val hudUpdater = object : Runnable {
         override fun run() {
             if (surfaceReady) {
-                val fps = nativeGetFps()
-                val speed = nativeGetSpeedUps()
-                val mode = if (noclip) "NOCLIP" else "WALK"
-                statusLabel.text = "$activeMapName • $mode • ${fps} FPS • ${speed} ups"
+                statusLabel.visibility = if (optShowPos) View.VISIBLE else View.GONE
+                if (optShowPos) {
+                    val fps = nativeGetFps()
+                    val speed = nativeGetSpeedUps()
+                    val mode = if (noclip) "NOCLIP" else "WALK"
+                    statusLabel.text = "$activeMapName • $mode • ${fps} FPS • ${speed} ups"
+                }
             }
             hudHandler.postDelayed(this, 350L)
         }
@@ -69,6 +87,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        loadSavedOptions()
 
         val root = FrameLayout(this)
 
@@ -90,7 +109,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
 
         statusLabel = TextView(this).apply {
-            text = "GoldSrc Reborn v0.4.1 [Vulkan]"
+            text = "GoldSrc Reborn v0.4.2 [Vulkan]"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.argb(145, 12, 14, 18))
             setPadding(14, 10, 14, 10)
@@ -119,12 +138,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             showConsoleDialog()
         }, btnMargin)
 
-        fullbrightBtn = makeHudButton("Lights", Color.argb(175, 42, 48, 58)) {
-            fullbright = !fullbright
-            fullbrightBtn.text = if (fullbright) "Bright" else "Lights"
-            nativeSetFullbright(fullbright)
-        }
-        topBar.addView(fullbrightBtn, btnMargin)
+        topBar.addView(makeHudButton("Options", Color.argb(190, 46, 56, 68)) {
+            showOptionsDialog()
+        }, btnMargin)
 
         root.addView(
             topBar,
@@ -185,6 +201,158 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         enableImmersiveMode()
     }
 
+    private fun loadSavedOptions() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        optFov = prefs.getInt("default_fov", 90).coerceIn(60, 120)
+        optSensitivity = prefs.getFloat("sensitivity", 1.0f).coerceIn(0.2f, 4.0f)
+        optInvertY = prefs.getBoolean("m_invert_y", false)
+        optOverbright = prefs.getFloat("r_overbright", 1.85f).coerceIn(1.0f, 2.5f)
+        optGravity = prefs.getInt("sv_gravity", 800).coerceIn(100, 1200)
+        optMaxSpeed = prefs.getInt("sv_maxspeed", 320).coerceIn(150, 600)
+        optFullbright = prefs.getBoolean("r_fullbright", false)
+        optPvs = prefs.getBoolean("r_pvs", true)
+        optSkybox = prefs.getBoolean("r_skybox", true)
+        optShowPos = prefs.getBoolean("cl_showpos", true)
+    }
+
+    private fun saveAndApplyAllOptions() {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putInt("default_fov", optFov)
+            .putFloat("sensitivity", optSensitivity)
+            .putBoolean("m_invert_y", optInvertY)
+            .putFloat("r_overbright", optOverbright)
+            .putInt("sv_gravity", optGravity)
+            .putInt("sv_maxspeed", optMaxSpeed)
+            .putBoolean("r_fullbright", optFullbright)
+            .putBoolean("r_pvs", optPvs)
+            .putBoolean("r_skybox", optSkybox)
+            .putBoolean("cl_showpos", optShowPos)
+            .apply()
+
+        if (surfaceReady) {
+            val cmd = String.format(
+                Locale.US,
+                "default_fov %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d",
+                optFov,
+                optSensitivity,
+                if (optInvertY) 1 else 0,
+                optOverbright,
+                optGravity,
+                optMaxSpeed,
+                if (optFullbright) 1 else 0,
+                if (optPvs) 1 else 0,
+                if (optSkybox) 1 else 0,
+                if (optShowPos) 1 else 0
+            )
+            nativeExecuteCommand(cmd)
+        }
+    }
+
+    private fun showOptionsDialog() {
+        val scroll = ScrollView(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(42, 24, 42, 24)
+        }
+        scroll.addView(container)
+
+        fun addSection(title: String) {
+            container.addView(TextView(this).apply {
+                text = title
+                setTextColor(Color.rgb(240, 150, 32))
+                textSize = 14f
+                setPadding(0, 18, 0, 6)
+            })
+        }
+
+        fun addSlider(
+            label: String,
+            minVal: Int,
+            maxVal: Int,
+            initial: Int,
+            format: (Int) -> String,
+            onChange: (Int) -> Unit
+        ) {
+            val tv = TextView(this).apply {
+                text = "$label: ${format(initial)}"
+                textSize = 13f
+                setPadding(0, 8, 0, 2)
+            }
+            val bar = SeekBar(this).apply {
+                max = maxVal - minVal
+                progress = (initial - minVal).coerceIn(0, maxVal - minVal)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                        val v = minVal + progress
+                        tv.text = "$label: ${format(v)}"
+                        onChange(v)
+                    }
+                    override fun onStartTrackingTouch(sb: SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: SeekBar?) {
+                        saveAndApplyAllOptions()
+                    }
+                })
+            }
+            container.addView(tv)
+            container.addView(bar)
+        }
+
+        fun addSwitch(label: String, initial: Boolean, onChange: (Boolean) -> Unit) {
+            val sw = Switch(this).apply {
+                text = label
+                isChecked = initial
+                setPadding(0, 10, 0, 10)
+                setOnCheckedChangeListener { _, checked ->
+                    onChange(checked)
+                    saveAndApplyAllOptions()
+                }
+            }
+            container.addView(sw)
+        }
+
+        addSection("VIDEO & RENDERING")
+        addSlider("Field of View (default_fov)", 60, 120, optFov, { "${it}°" }) { optFov = it }
+        addSlider(
+            "Brightness / Overbright (r_overbright)",
+            100, 250, (optOverbright * 100f).toInt(),
+            { String.format(Locale.US, "%.2fx", it / 100f) }
+        ) { optOverbright = it / 100f }
+        addSwitch("Fullbright Mode (r_fullbright)", optFullbright) { optFullbright = it }
+        addSwitch("BSP PVS Room Culling (r_pvs)", optPvs) { optPvs = it }
+        addSwitch("6-Sided Skybox (r_skybox)", optSkybox) { optSkybox = it }
+        addSwitch("Show FPS & Speed HUD (cl_showpos)", optShowPos) { optShowPos = it }
+
+        addSection("CONTROLS & PHYSICS")
+        addSlider(
+            "Look Sensitivity (sensitivity)",
+            20, 400, (optSensitivity * 100f).toInt(),
+            { String.format(Locale.US, "%.2fx", it / 100f) }
+        ) { optSensitivity = it / 100f }
+        addSwitch("Invert Look Y (m_invert_y)", optInvertY) { optInvertY = it }
+        addSlider("Gravity (sv_gravity)", 100, 1200, optGravity, { "$it" }) { optGravity = it }
+        addSlider("Max Walk Speed (sv_maxspeed)", 150, 600, optMaxSpeed, { "$it ups" }) { optMaxSpeed = it }
+
+        AlertDialog.Builder(this)
+            .setTitle("GoldSrc Options")
+            .setView(scroll)
+            .setNeutralButton("Reset Defaults") { _, _ ->
+                optFov = 90
+                optSensitivity = 1.0f
+                optInvertY = false
+                optOverbright = 1.85f
+                optGravity = 800
+                optMaxSpeed = 320
+                optFullbright = false
+                optPvs = true
+                optSkybox = true
+                optShowPos = true
+                saveAndApplyAllOptions()
+                Toast.makeText(this, "Options reset to GoldSrc defaults", Toast.LENGTH_SHORT).show()
+            }
+            .setPositiveButton("Close") { _, _ -> saveAndApplyAllOptions() }
+            .show()
+    }
+
     private fun makeHudButton(label: String, bgColor: Int, onClick: () -> Unit): Button {
         return Button(this).apply {
             text = label
@@ -198,7 +366,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun showConsoleDialog() {
         val input = EditText(this).apply {
-            hint = "e.g. sv_gravity 200; r_pvs 1; r_skybox 1"
+            hint = "e.g. default_fov 105; sv_gravity 200; noclip"
             setSingleLine(true)
         }
         AlertDialog.Builder(this)
@@ -466,6 +634,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             rect.width().coerceAtLeast(1),
             rect.height().coerceAtLeast(1)
         )
+        if (surfaceReady) {
+            saveAndApplyAllOptions()
+        }
         val bytes = pendingBspBytes
         val name = pendingBspName
         if (surfaceReady && bytes != null && name != null) {
@@ -505,6 +676,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeStop()
 
     companion object {
+        private const val PREFS_NAME = "goldsrc_reborn_options"
         private const val REQ_OPEN_BSP = 1001
         private const val REQ_OPEN_FOLDER = 1002
 
