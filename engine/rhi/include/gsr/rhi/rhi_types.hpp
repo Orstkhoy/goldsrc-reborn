@@ -116,7 +116,20 @@ struct WorldBatchData {
     u32 first_index = 0;
     u32 index_count = 0;
     bool is_sky = false;
+    u8 blend_mode = 0;  // 0 = opaque, 1 = alpha, 2 = additive
+    f32 alpha = 1.0f;
+    Vec3 center_yup{};
 };
+
+struct TranslucentDrawOrder {
+    std::vector<std::size_t> alpha_indices;    // Sorted farthest-first from camera
+    std::vector<std::size_t> additive_indices; // Unsorted additive batches
+};
+
+[[nodiscard]] TranslucentDrawOrder sort_translucent_back_to_front(
+    Vec3 camera_yup,
+    std::span<const WorldBatchData> batches
+);
 
 struct WorldUploadData {
     std::span<const WorldVertexData> vertices;

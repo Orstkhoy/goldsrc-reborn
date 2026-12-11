@@ -17,6 +17,7 @@
 
 #if defined(GSR_HAS_SHADERS) && GSR_HAS_SHADERS
 #include "bsp_world_frag_spv.hpp"
+#include "bsp_trans_frag_spv.hpp"
 #include "bsp_world_vert_spv.hpp"
 #include "demo_scene_frag_spv.hpp"
 #include "demo_scene_vert_spv.hpp"
@@ -1798,6 +1799,59 @@ private:
                 gp.layout = world_pipeline_layout_; gp.renderPass = render_pass_;
                 ok = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp, nullptr, &world_pipeline_) == VK_SUCCESS;
             }
+            // Translucent Alpha & Additive BSP Brush Pipelines (share world vertex shader & layout)
+            if (ok) {
+                VkShaderModuleCreateInfo tfs_ci{
+                    VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0,
+                    shaders::kBspTransFragSpv.size() * sizeof(u32), shaders::kBspTransFragSpv.data()
+                };
+                VkShaderModule tfs_mod = VK_NULL_HANDLE;
+                ok = vkCreateShaderModule(device_, &tfs_ci, nullptr, &tfs_mod) == VK_SUCCESS;
+                if (ok) {
+                    std::array<VkPipelineShaderStageCreateInfo, 2> tstages = stages;
+                    tstages[1].module = tfs_mod;
+
+                    VkPipelineRasterizationStateCreateInfo trs = rs;
+                    trs.cullMode = VK_CULL_MODE_NONE;
+
+                    VkPipelineDepthStencilStateCreateInfo tds = ds;
+                    tds.depthTestEnable = VK_TRUE;
+                    tds.depthWriteEnable = VK_FALSE;
+
+                    VkPipelineColorBlendAttachmentState alpha_att{};
+                    alpha_att.blendEnable = VK_TRUE;
+                    alpha_att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+                    alpha_att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                    alpha_att.colorBlendOp = VK_BLEND_OP_ADD;
+                    alpha_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                    alpha_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                    alpha_att.alphaBlendOp = VK_BLEND_OP_ADD;
+                    alpha_att.colorWriteMask = 0xFu;
+
+                    VkPipelineColorBlendStateCreateInfo tcb = cb;
+                    tcb.pAttachments = &alpha_att;
+
+                    VkGraphicsPipelineCreateInfo tgp{};
+                    tgp.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+                    tgp.stageCount = 2; tgp.pStages = tstages.data();
+                    tgp.pVertexInputState = &vi; tgp.pInputAssemblyState = &ia; tgp.pViewportState = &vp;
+                    tgp.pRasterizationState = &trs; tgp.pMultisampleState = &ms; tgp.pDepthStencilState = &tds;
+                    tgp.pColorBlendState = &tcb; tgp.pDynamicState = &dyn;
+                    tgp.layout = world_pipeline_layout_; tgp.renderPass = render_pass_;
+                    ok = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &tgp, nullptr, &world_pipeline_alpha_) == VK_SUCCESS;
+
+                    if (ok) {
+                        VkPipelineColorBlendAttachmentState add_att = alpha_att;
+                        add_att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+                        add_att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+                        add_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                        add_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                        tcb.pAttachments = &add_att;
+                        ok = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &tgp, nullptr, &world_pipeline_additive_) == VK_SUCCESS;
+                    }
+                    vkDestroyShaderModule(device_, tfs_mod, nullptr);
+                }
+            }
             vkDestroyShaderModule(device_, vs_mod, nullptr);
             vkDestroyShaderModule(device_, fs_mod, nullptr);
             if (!ok) return false;
@@ -2087,6 +2141,9 @@ private:
             );
 
             for (const auto& batch : world_batches_) {
+                if (batch.blend_mode != 0u) {
+                    continue; // Rendered in Pass 2.5 after the skybox!
+                }
                 if (draw_skybox && batch.is_sky) {
                     continue; // Leave sky portals at cleared depth 1.0 for the 6-sided skybox pass!
                 }
@@ -2129,6 +2186,54 @@ private:
                         0, 1, &skybox_desc_sets_[face], 0, nullptr
                     );
                     vkCmdDraw(cmd, 6u, 1u, face * 6u, 0u);
+                }
+            }
+
+            // Pass 2.5: Translucent Alpha (back-to-front) & Additive BSP Brushes (after skybox, before sprites)
+            if (world_pipeline_alpha_ != VK_NULL_HANDLE && world_pipeline_additive_ != VK_NULL_HANDLE) {
+                const auto trans_order = sort_translucent_back_to_front(eye, world_batches_);
+                if (!trans_order.alpha_indices.empty() || !trans_order.additive_indices.empty()) {
+                    vkCmdBindVertexBuffers(cmd, 0, 1, &world_vb_[frame_slot], &offset);
+                    vkCmdBindIndexBuffer(cmd, world_ib_[frame_slot], 0, VK_INDEX_TYPE_UINT32);
+
+                    if (!trans_order.alpha_indices.empty()) {
+                        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_alpha_);
+                        for (const std::size_t bi : trans_order.alpha_indices) {
+                            const auto& batch = world_batches_[bi];
+                            if (batch.texture_index >= world_desc_sets_.size()) continue;
+                            pc.params[3] = batch.alpha;
+                            vkCmdPushConstants(
+                                cmd, world_pipeline_layout_,
+                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                0, sizeof(BspPushConstants), &pc
+                            );
+                            vkCmdBindDescriptorSets(
+                                cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
+                                0, 1, &world_desc_sets_[batch.texture_index], 0, nullptr
+                            );
+                            vkCmdDrawIndexed(cmd, batch.index_count, 1, batch.first_index, 0, 0);
+                        }
+                    }
+
+                    if (!trans_order.additive_indices.empty()) {
+                        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_additive_);
+                        for (const std::size_t bi : trans_order.additive_indices) {
+                            const auto& batch = world_batches_[bi];
+                            if (batch.texture_index >= world_desc_sets_.size()) continue;
+                            pc.params[3] = batch.alpha;
+                            vkCmdPushConstants(
+                                cmd, world_pipeline_layout_,
+                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                0, sizeof(BspPushConstants), &pc
+                            );
+                            vkCmdBindDescriptorSets(
+                                cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
+                                0, 1, &world_desc_sets_[batch.texture_index], 0, nullptr
+                            );
+                            vkCmdDrawIndexed(cmd, batch.index_count, 1, batch.first_index, 0, 0);
+                        }
+                    }
+                    pc.params[3] = 0.0f;
                 }
             }
 
@@ -2398,6 +2503,8 @@ private:
         if (skybox_vb_ != VK_NULL_HANDLE) { vkDestroyBuffer(device_, skybox_vb_, nullptr); skybox_vb_ = VK_NULL_HANDLE; }
         if (skybox_vb_mem_ != VK_NULL_HANDLE) { vkFreeMemory(device_, skybox_vb_mem_, nullptr); skybox_vb_mem_ = VK_NULL_HANDLE; }
         if (single_tex_desc_layout_ != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(device_, single_tex_desc_layout_, nullptr); single_tex_desc_layout_ = VK_NULL_HANDLE; }
+        if (world_pipeline_alpha_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, world_pipeline_alpha_, nullptr); world_pipeline_alpha_ = VK_NULL_HANDLE; }
+        if (world_pipeline_additive_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, world_pipeline_additive_, nullptr); world_pipeline_additive_ = VK_NULL_HANDLE; }
         if (world_pipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, world_pipeline_, nullptr); world_pipeline_ = VK_NULL_HANDLE; }
         if (world_pipeline_layout_ != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device_, world_pipeline_layout_, nullptr); world_pipeline_layout_ = VK_NULL_HANDLE; }
         if (world_desc_layout_ != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(device_, world_desc_layout_, nullptr); world_desc_layout_ = VK_NULL_HANDLE; }
@@ -2463,6 +2570,8 @@ private:
     // BSP World Resources (double-buffered persistently mapped for race-free PVS + animated MDL updates)
     VkPipelineLayout world_pipeline_layout_ = VK_NULL_HANDLE;
     VkPipeline world_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline world_pipeline_alpha_ = VK_NULL_HANDLE;
+    VkPipeline world_pipeline_additive_ = VK_NULL_HANDLE;
     VkDescriptorPool world_desc_pool_ = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> world_desc_sets_;
     std::vector<GpuTexture> world_textures_;

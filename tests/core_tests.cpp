@@ -441,6 +441,25 @@ void test_trains_and_player_carry() {
            "PlayerMove::translate_goldsrc shifts player origin cleanly");
 }
 
+void test_translucent_batch_sorting() {
+    std::vector<gsr::rhi::WorldBatchData> batches = {
+        {0u, 0u, 6u, false, 0u, 1.0f, {0.0f, 0.0f, -10.0f}},   // 0: opaque (excluded)
+        {1u, 6u, 6u, false, 1u, 0.5f, {0.0f, 0.0f, -50.0f}},   // 1: near alpha (d=50)
+        {2u, 12u, 6u, false, 2u, 0.8f, {0.0f, 0.0f, -200.0f}}, // 2: additive
+        {3u, 18u, 6u, false, 1u, 0.4f, {0.0f, 0.0f, -300.0f}}, // 3: far alpha (d=300)
+        {4u, 24u, 6u, false, 1u, 0.6f, {0.0f, 0.0f, -120.0f}}, // 4: mid alpha (d=120)
+        {5u, 30u, 6u, false, 2u, 0.9f, {0.0f, 0.0f, -20.0f}}   // 5: additive
+    };
+
+    const auto order = gsr::rhi::sort_translucent_back_to_front({0.0f, 0.0f, 0.0f}, batches);
+    expect(order.alpha_indices.size() == 3u, "sort_translucent_back_to_front extracts 3 alpha batches");
+    expect(order.alpha_indices[0] == 3u && order.alpha_indices[1] == 4u && order.alpha_indices[2] == 1u,
+           "Alpha batches are sorted back-to-front (farthest first)");
+    expect(order.additive_indices.size() == 2u &&
+           order.additive_indices[0] == 2u && order.additive_indices[1] == 5u,
+           "Additive batches are separated from alpha batches");
+}
+
 void test_wav_decoder_and_3d_audio_mixer() {
     // Construct a synthetic 16-bit mono PCM WAV with a GoldSrc 'cue ' loop marker at sample 64
     constexpr gsr::u32 kFrames = 256;
@@ -1308,6 +1327,7 @@ int main() {
     test_starter_menu_and_valve_folder_launcher();
     test_ent_dump_and_trigger_logic();
     test_trains_and_player_carry();
+    test_translucent_batch_sorting();
     test_math();
 
     if (g_failures == 0) {

@@ -78,6 +78,8 @@ struct BspSubmodelSpan {
     Vec3 base_origin_goldsrc{}; // Initial BSP model origin + entity origin
     Vec3 mins_goldsrc{};        // Local model bounds (GoldSrc Z-up)
     Vec3 maxs_goldsrc{};
+    u8 blend_mode = 0;          // 0 = opaque, 1 = alpha, 2 = additive
+    f32 alpha = 1.0f;
 };
 
 struct BspDrawBatch {
@@ -86,6 +88,9 @@ struct BspDrawBatch {
     u32 index_count = 0;
     bool alpha_masked = false;
     bool is_sky = false;
+    u8 blend_mode = 0;          // 0 = opaque, 1 = alpha, 2 = additive
+    f32 alpha = 1.0f;
+    Vec3 center_yup{};          // Used for back-to-front alpha sorting
 };
 
 struct BspStudioProp {
@@ -125,8 +130,11 @@ struct BspFaceDrawSpan {
     u32 first_index = 0;
     u32 index_count = 0;
     bool is_sky = false;
-    bool always_visible = false; // True for brush submodels (doors/crates)
+    bool always_visible = false; // True for brush submodels (doors/crates/translucent)
     bool alpha_masked = false;
+    u8 blend_mode = 0;           // 0 = opaque, 1 = alpha, 2 = additive
+    f32 alpha = 1.0f;
+    Vec3 center_yup{};
 };
 
 // Complete GoldSrc BSP v30 Visibility (PVS) dataset for leaf-based room culling.

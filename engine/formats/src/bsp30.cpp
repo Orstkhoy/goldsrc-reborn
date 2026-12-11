@@ -348,8 +348,14 @@ Result<BspWorldMesh> build_bsp30_world(
 
     BspWorldMesh world{};
     bool found_spawn = false;
+    struct SubmodelRenderInfo {
+        u8 blend_mode = 0; // 0 = opaque, 1 = alpha, 2 = additive
+        f32 alpha = 1.0f;
+        bool alpha_cutout = false; // rendermode 4 (Solid)
+    };
     std::unordered_map<u32, Vec3> submodel_origins;
     std::unordered_map<u32, bool> submodel_hidden;
+    std::unordered_map<u32, SubmodelRenderInfo> submodel_render;
 
     for (const auto& ent : entities) {
         const auto cls_it = ent.kv.find("classname");
@@ -411,6 +417,34 @@ Result<BspWorldMesh> build_bsp30_world(
                         Vec3 g_org{};
                         if (parse_vec3_string(org_it->second, g_org)) {
                             submodel_origins[mod_idx] = g_org;
+                        }
+                    }
+                    if (cls == "func_wall" || cls == "func_illusionary" ||
+                        cls == "func_door" || cls == "func_breakable" ||
+                        ent.kv.find("rendermode") != ent.kv.end()) {
+                        int rm = 0;
+                        if (const auto rm_it = ent.kv.find("rendermode"); rm_it != ent.kv.end()) {
+                            try { rm = std::stoi(rm_it->second); } catch (...) { rm = 0; }
+                        }
+                        f32 ramt = 255.0f;
+                        const bool has_ramt = (ent.kv.find("renderamt") != ent.kv.end());
+                        if (has_ramt) {
+                            try { ramt = std::stof(ent.kv.at("renderamt")); } catch (...) { ramt = 255.0f; }
+                        }
+                        SubmodelRenderInfo sri{};
+                        if (rm == 1 || rm == 2) {
+                            sri.blend_mode = 1u;
+                            sri.alpha = std::clamp((has_ramt ? ramt : 128.0f) / 255.0f, 0.0f, 1.0f);
+                        } else if (rm == 3 || rm == 5) {
+                            sri.blend_mode = 2u;
+                            sri.alpha = std::clamp((has_ramt ? ramt : 255.0f) / 255.0f, 0.0f, 1.0f);
+                        } else if (rm == 4) {
+                            sri.blend_mode = 0u;
+                            sri.alpha = 1.0f;
+                            sri.alpha_cutout = true;
+                        }
+                        if (sri.blend_mode != 0u || sri.alpha_cutout) {
+                            submodel_render[mod_idx] = sri;
                         }
                     }
                 } catch (...) {
@@ -683,9 +717,19 @@ Result<BspWorldMesh> build_bsp30_world(
     const auto light_lump = lump_span(BspLumpType::Lighting);
     LightmapAtlasPacker lm_packer(2048, 2048);
 
+    struct TranslucentBucket {
+        u32 texture_index = 0;
+        u8 blend_mode = 1;
+        f32 alpha = 1.0f;
+        Vec3 center_yup{};
+        std::vector<u32> indices;
+    };
     std::vector<std::vector<u32>> indices_by_texture(world.textures.size());
+    std::vector<TranslucentBucket> translucent_buckets;
 
-    auto process_face_range = [&](i32 first_face, i32 num_faces, Vec3 offset_goldsrc, bool is_submodel) {
+    auto process_face_range = [&](i32 first_face, i32 num_faces, Vec3 offset_goldsrc, bool is_submodel,
+                                  u8 blend_mode = 0u, f32 blend_alpha = 1.0f, bool force_alpha_cutout = false,
+                                  Vec3 entity_center_yup = {}) {
         if (first_face < 0 || num_faces <= 0) return;
         const std::size_t start_face = static_cast<std::size_t>(first_face);
         if (start_face >= faces.size()) return;
@@ -812,7 +856,7 @@ Result<BspWorldMesh> build_bsp30_world(
             const f32 inv_atlas_h = 1.0f / static_cast<f32>(lm_packer.height());
             f32 surface_flag = texture_sky[tex_idx] ? 3.0f
                              : (texture_liquid[tex_idx] ? 4.0f
-                             : (tex.alpha_masked ? 2.0f : (is_special ? 1.0f : 0.0f)));
+                             : ((tex.alpha_masked || force_alpha_cutout) ? 2.0f : (is_special ? 1.0f : 0.0f)));
             // Encode GoldSrc dynamic lightstyles (1..11) on lit world surfaces as flags 11.0..21.0
             if (surface_flag == 0.0f && has_lightmap && face.styles[0] >= 1 && face.styles[0] <= 11) {
                 surface_flag = 10.0f + static_cast<f32>(face.styles[0]);
@@ -855,7 +899,27 @@ Result<BspWorldMesh> build_bsp30_world(
             }
             const bool flip_winding = math::dot(poly_n, yn) < 0.0f;
 
-            auto& bucket = indices_by_texture[tex_idx];
+            std::vector<u32>* bucket_ptr = &indices_by_texture[tex_idx];
+            if (blend_mode != 0u) {
+                TranslucentBucket* found = nullptr;
+                for (auto& tb : translucent_buckets) {
+                    if (tb.texture_index == tex_idx &&
+                        tb.blend_mode == blend_mode &&
+                        std::abs(tb.alpha - blend_alpha) < 1e-3f &&
+                        std::abs(tb.center_yup.x - entity_center_yup.x) < 1e-2f &&
+                        std::abs(tb.center_yup.y - entity_center_yup.y) < 1e-2f &&
+                        std::abs(tb.center_yup.z - entity_center_yup.z) < 1e-2f) {
+                        found = &tb;
+                        break;
+                    }
+                }
+                if (!found) {
+                    translucent_buckets.push_back(TranslucentBucket{tex_idx, blend_mode, blend_alpha, entity_center_yup, {}});
+                    found = &translucent_buckets.back();
+                }
+                bucket_ptr = &found->indices;
+            }
+            auto& bucket = *bucket_ptr;
             const u32 pvs_first = static_cast<u32>(world.pvs.face_indices.size());
             for (std::size_t k = 1; k + 1 < poly.size(); ++k) {
                 const u32 i0 = base_vert;
@@ -883,8 +947,11 @@ Result<BspWorldMesh> build_bsp30_world(
                     pvs_first,
                     static_cast<u32>(world.pvs.face_indices.size()) - pvs_first,
                     texture_sky[tex_idx],
-                    is_submodel,
-                    tex.alpha_masked
+                    is_submodel || (blend_mode != 0u),
+                    tex.alpha_masked || force_alpha_cutout,
+                    blend_mode,
+                    blend_alpha,
+                    entity_center_yup
                 };
             }
         }
@@ -903,9 +970,28 @@ Result<BspWorldMesh> build_bsp30_world(
                 org.y += it->second.y;
                 org.z += it->second.z;
             }
+            SubmodelRenderInfo sri{};
+            if (const auto rit = submodel_render.find(mid); rit != submodel_render.end()) {
+                sri = rit->second;
+            }
+            const Vec3 center_g{
+                (models[m].mins.x + models[m].maxs.x) * 0.5f + org.x,
+                (models[m].mins.y + models[m].maxs.y) * 0.5f + org.y,
+                (models[m].mins.z + models[m].maxs.z) * 0.5f + org.z
+            };
+            const Vec3 center_y = goldsrc_to_yup(center_g);
             const u32 first_v = static_cast<u32>(world.vertices.size());
-            if (!submodel_hidden[mid]) {
-                process_face_range(models[m].firstface, models[m].numfaces, org, true);
+            if (!submodel_hidden[mid] && !(sri.blend_mode != 0u && sri.alpha <= 0.001f)) {
+                process_face_range(
+                    models[m].firstface,
+                    models[m].numfaces,
+                    org,
+                    true,
+                    sri.blend_mode,
+                    sri.alpha,
+                    sri.alpha_cutout,
+                    center_y
+                );
             }
             const u32 v_count = static_cast<u32>(world.vertices.size()) - first_v;
             world.submodels.push_back(BspSubmodelSpan{
@@ -914,7 +1000,9 @@ Result<BspWorldMesh> build_bsp30_world(
                 v_count,
                 org,
                 models[m].mins,
-                models[m].maxs
+                models[m].maxs,
+                sri.blend_mode,
+                sri.alpha
             });
         }
 
@@ -931,7 +1019,7 @@ Result<BspWorldMesh> build_bsp30_world(
         process_face_range(0, static_cast<i32>(faces.size()), {0.0f, 0.0f, 0.0f}, false);
     }
 
-    // 5. Flatten per-texture index buckets into contiguous draw batches
+    // 5. Flatten per-texture opaque buckets + translucent buckets into contiguous draw batches
     for (u32 ti = 0; ti < static_cast<u32>(indices_by_texture.size()); ++ti) {
         const auto& bucket = indices_by_texture[ti];
         if (bucket.empty()) continue;
@@ -941,7 +1029,23 @@ Result<BspWorldMesh> build_bsp30_world(
         batch.index_count = static_cast<u32>(bucket.size());
         batch.alpha_masked = world.textures[ti].alpha_masked;
         batch.is_sky = texture_sky[ti];
+        batch.blend_mode = 0u;
+        batch.alpha = 1.0f;
         world.indices.insert(world.indices.end(), bucket.begin(), bucket.end());
+        world.batches.push_back(batch);
+    }
+    for (const auto& tb : translucent_buckets) {
+        if (tb.indices.empty()) continue;
+        BspDrawBatch batch{};
+        batch.texture_index = tb.texture_index;
+        batch.first_index = static_cast<u32>(world.indices.size());
+        batch.index_count = static_cast<u32>(tb.indices.size());
+        batch.alpha_masked = false;
+        batch.is_sky = false;
+        batch.blend_mode = tb.blend_mode;
+        batch.alpha = tb.alpha;
+        batch.center_yup = tb.center_yup;
+        world.indices.insert(world.indices.end(), tb.indices.begin(), tb.indices.end());
         world.batches.push_back(batch);
     }
 
@@ -1070,9 +1174,17 @@ bool BspPvsData::build_visible_geometry(
         }
     }
 
+    struct PvsTransBucket {
+        u32 texture_index = 0;
+        u8 blend_mode = 1;
+        f32 alpha = 1.0f;
+        Vec3 center_yup{};
+        std::vector<u32> indices;
+    };
     std::vector<std::vector<u32>> buckets(texture_count);
     std::vector<bool> bucket_sky(texture_count, false);
     std::vector<bool> bucket_alpha_masked(texture_count, false);
+    std::vector<PvsTransBucket> trans_buckets;
 
     for (std::size_t fi = 0; fi < face_spans.size(); ++fi) {
         if (!face_visible[fi]) continue;
@@ -1081,6 +1193,32 @@ bool BspPvsData::build_visible_geometry(
         const std::size_t first_idx = static_cast<std::size_t>(span.first_index);
         const std::size_t idx_count = static_cast<std::size_t>(span.index_count);
         if (first_idx > face_indices.size() || idx_count > face_indices.size() - first_idx) {
+            continue;
+        }
+        if (span.blend_mode != 0u) {
+            PvsTransBucket* found = nullptr;
+            for (auto& tb : trans_buckets) {
+                if (tb.texture_index == span.texture_index &&
+                    tb.blend_mode == span.blend_mode &&
+                    std::abs(tb.alpha - span.alpha) < 1e-3f &&
+                    std::abs(tb.center_yup.x - span.center_yup.x) < 1e-2f &&
+                    std::abs(tb.center_yup.y - span.center_yup.y) < 1e-2f &&
+                    std::abs(tb.center_yup.z - span.center_yup.z) < 1e-2f) {
+                    found = &tb;
+                    break;
+                }
+            }
+            if (!found) {
+                trans_buckets.push_back(PvsTransBucket{
+                    span.texture_index, span.blend_mode, span.alpha, span.center_yup, {}
+                });
+                found = &trans_buckets.back();
+            }
+            found->indices.insert(
+                found->indices.end(),
+                face_indices.begin() + static_cast<std::ptrdiff_t>(first_idx),
+                face_indices.begin() + static_cast<std::ptrdiff_t>(first_idx + idx_count)
+            );
             continue;
         }
         auto& b = buckets[span.texture_index];
@@ -1103,7 +1241,23 @@ bool BspPvsData::build_visible_geometry(
         batch.index_count = static_cast<u32>(buckets[ti].size());
         batch.alpha_masked = bucket_alpha_masked[ti];
         batch.is_sky = bucket_sky[ti];
+        batch.blend_mode = 0u;
+        batch.alpha = 1.0f;
         out_indices.insert(out_indices.end(), buckets[ti].begin(), buckets[ti].end());
+        out_batches.push_back(batch);
+    }
+    for (const auto& tb : trans_buckets) {
+        if (tb.indices.empty()) continue;
+        BspDrawBatch batch{};
+        batch.texture_index = tb.texture_index;
+        batch.first_index = static_cast<u32>(out_indices.size());
+        batch.index_count = static_cast<u32>(tb.indices.size());
+        batch.alpha_masked = false;
+        batch.is_sky = false;
+        batch.blend_mode = tb.blend_mode;
+        batch.alpha = tb.alpha;
+        batch.center_yup = tb.center_yup;
+        out_indices.insert(out_indices.end(), tb.indices.begin(), tb.indices.end());
         out_batches.push_back(batch);
     }
 

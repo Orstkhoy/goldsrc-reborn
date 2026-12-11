@@ -1177,7 +1177,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     std::vector<rhi::WorldBatchData> next_world_batches;
     next_world_batches.reserve(mesh.batches.size());
     for (const auto& b : mesh.batches) {
-        next_world_batches.push_back(rhi::WorldBatchData{b.texture_index, b.first_index, b.index_count, b.is_sky});
+        next_world_batches.push_back(rhi::WorldBatchData{
+            b.texture_index, b.first_index, b.index_count, b.is_sky, b.blend_mode, b.alpha, b.center_yup
+        });
     }
 
     rhi::WorldUploadData upload{};
@@ -1350,7 +1352,9 @@ void Engine::update_pvs_if_needed(Vec3 camera_yup) {
     std::vector<rhi::WorldBatchData> gpu_batches;
     gpu_batches.reserve(vis_bsp_batches.size() + animated_studios_.size() * 2u);
     for (const auto& b : vis_bsp_batches) {
-        gpu_batches.push_back(rhi::WorldBatchData{b.texture_index, b.first_index, b.index_count, b.is_sky});
+        gpu_batches.push_back(rhi::WorldBatchData{
+            b.texture_index, b.first_index, b.index_count, b.is_sky, b.blend_mode, b.alpha, b.center_yup
+        });
     }
 
     // Append animated studio props so they remain visible alongside PVS-culled world
