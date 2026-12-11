@@ -69,11 +69,12 @@ private:
 
     struct ClipNode {
         i32 plane_num = 0;
-        i16 children[2]{};
+        i32 children[2]{};
     };
 
     [[nodiscard]] i32 hull_point_contents(i32 node_num, Vec3 p) const noexcept;
     bool recursive_hull_check(
+        i32 hull_head,
         i32 node_num,
         f32 p1f,
         f32 p2f,

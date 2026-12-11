@@ -689,6 +689,10 @@ void test_weapons_damage_pickups_and_breakables() {
 
     // Aim directly at the func_breakable crate center GoldSrc (-128, -136, 24) from spawn and shatter it with .357 Magnum!
     engine.select_weapon(gsr::world::WeaponId::Magnum357);
+    gsr::physics::MoveCommand idle_cmd{};
+    for (int i = 0; i < 8; ++i) {
+        engine.step_player(idle_cmd, 0.05f); // Finish 0.22s draw animation
+    }
     const auto eye_y = engine.player().eye_position_yup();
     const gsr::Vec3 crate_y{-128.0f, 24.0f, 136.0f}; // GoldSrc (-128, -136, 24) -> Vulkan Y-up
     const gsr::f32 dx = crate_y.x - eye_y.x;

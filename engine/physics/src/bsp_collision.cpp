@@ -13,6 +13,8 @@ namespace {
 
 constexpr f32 kDistEpsilon = 0.03125f; // Classic Quake/GoldSrc 1/32 unit epsilon
 constexpr std::size_t kPlaneSize    = 20;
+constexpr std::size_t kNodeSize     = 24;
+constexpr std::size_t kLeafSize     = 28;
 constexpr std::size_t kClipNodeSize = 8;
 constexpr std::size_t kModelSize    = 64;
 
@@ -123,6 +125,41 @@ Result<bool> BspCollisionWorld::load_from_bsp30(std::span<const u8> bsp_bytes) {
         head_nodes_[i] = read_le<i32>(models_raw.data() + 36 + i * 4);
     }
 
+    // Build exact Hull 0 (point-ray) tree from BSP Lump 5 (Nodes) + Lump 10 (Leafs) when present,
+    // so hitscan bullets and melee traces use exact zero-padding world geometry!
+    const auto nodes_raw = lump(formats::BspLumpType::Nodes);
+    const auto leafs_raw = lump(formats::BspLumpType::Leaves);
+    if (nodes_raw.size() >= kNodeSize && leafs_raw.size() >= kLeafSize) {
+        const std::size_t node_count = nodes_raw.size() / kNodeSize;
+        const std::size_t leaf_count = leafs_raw.size() / kLeafSize;
+        const i32 base = static_cast<i32>(clipnodes_.size());
+        const i32 orig_h0 = head_nodes_[0];
+        if (orig_h0 >= 0 && static_cast<std::size_t>(orig_h0) < node_count) {
+            clipnodes_.resize(static_cast<std::size_t>(base) + node_count);
+            for (std::size_t i = 0; i < node_count; ++i) {
+                const u8* n = nodes_raw.data() + i * kNodeSize;
+                ClipNode& cn = clipnodes_[static_cast<std::size_t>(base) + i];
+                cn.plane_num = static_cast<i32>(read_le<u32>(n + 0));
+                for (int k = 0; k < 2; ++k) {
+                    const i16 ch = read_le<i16>(n + 4 + k * 2);
+                    if (ch >= 0 && static_cast<std::size_t>(ch) < node_count) {
+                        cn.children[k] = base + static_cast<i32>(ch);
+                    } else if (ch < 0) {
+                        const std::size_t leaf_idx = static_cast<std::size_t>(~ch);
+                        if (leaf_idx < leaf_count) {
+                            cn.children[k] = read_le<i32>(leafs_raw.data() + leaf_idx * kLeafSize);
+                        } else {
+                            cn.children[k] = kContentsSolid;
+                        }
+                    } else {
+                        cn.children[k] = kContentsSolid;
+                    }
+                }
+            }
+            head_nodes_[0] = base + orig_h0;
+        }
+    }
+
     valid_ = !clipnodes_.empty() &&
              head_nodes_[1] >= 0 &&
              static_cast<std::size_t>(head_nodes_[1]) < clipnodes_.size();
@@ -195,6 +232,7 @@ bool BspCollisionWorld::is_touching_ladder(Vec3 origin_goldsrc, u32 hull_index) 
 }
 
 bool BspCollisionWorld::recursive_hull_check(
+    i32 hull_head,
     i32 node_num,
     f32 p1f,
     f32 p2f,
@@ -230,10 +268,10 @@ bool BspCollisionWorld::recursive_hull_check(
     const f32 t2 = plane_distance(plane.normal, plane.dist, plane.type, p2);
 
     if (t1 >= 0.0f && t2 >= 0.0f) {
-        return recursive_hull_check(node.children[0], p1f, p2f, p1, p2, trace);
+        return recursive_hull_check(hull_head, node.children[0], p1f, p2f, p1, p2, trace);
     }
     if (t1 < 0.0f && t2 < 0.0f) {
-        return recursive_hull_check(node.children[1], p1f, p2f, p1, p2, trace);
+        return recursive_hull_check(hull_head, node.children[1], p1f, p2f, p1, p2, trace);
     }
 
     f32 frac = 0.0f;
@@ -252,12 +290,12 @@ bool BspCollisionWorld::recursive_hull_check(
 
     const int side = (t1 < 0.0f) ? 1 : 0;
 
-    if (!recursive_hull_check(node.children[side], p1f, midf, p1, mid, trace)) {
+    if (!recursive_hull_check(hull_head, node.children[side], p1f, midf, p1, mid, trace)) {
         return false;
     }
 
     if (hull_point_contents(node.children[side ^ 1], mid) != kContentsSolid) {
-        return recursive_hull_check(node.children[side ^ 1], midf, p2f, mid, p2, trace);
+        return recursive_hull_check(hull_head, node.children[side ^ 1], midf, p2f, mid, p2, trace);
     }
 
     if (trace.all_solid) {
@@ -275,7 +313,7 @@ bool BspCollisionWorld::recursive_hull_check(
     f32 adjusted_frac = frac;
     Vec3 adjusted_mid = mid;
     f32 adjusted_midf = midf;
-    while (hull_point_contents(head_nodes_[1], adjusted_mid) == kContentsSolid) {
+    while (hull_point_contents(hull_head, adjusted_mid) == kContentsSolid) {
         adjusted_frac -= 0.05f;
         if (adjusted_frac < 0.0f) {
             trace.fraction = midf;
@@ -398,12 +436,16 @@ TraceResult BspCollisionWorld::trace_hull(Vec3 start_goldsrc, Vec3 end_goldsrc, 
         return trace;
     }
 
-    const u32 h = (hull_index == 3 && head_nodes_[3] >= 0 &&
-                   static_cast<std::size_t>(head_nodes_[3]) < clipnodes_.size())
-                      ? 3u
-                      : 1u;
+    u32 h = 1u;
+    if (hull_index == 0u && head_nodes_[0] >= 0 &&
+        static_cast<std::size_t>(head_nodes_[0]) < clipnodes_.size()) {
+        h = 0u;
+    } else if (hull_index == 3u && head_nodes_[3] >= 0 &&
+               static_cast<std::size_t>(head_nodes_[3]) < clipnodes_.size()) {
+        h = 3u;
+    }
 
-    recursive_hull_check(head_nodes_[h], 0.0f, 1.0f, start_goldsrc, end_goldsrc, trace);
+    recursive_hull_check(head_nodes_[h], head_nodes_[h], 0.0f, 1.0f, start_goldsrc, end_goldsrc, trace);
 
     if (trace.fraction == 1.0f) {
         trace.end_pos = end_goldsrc;

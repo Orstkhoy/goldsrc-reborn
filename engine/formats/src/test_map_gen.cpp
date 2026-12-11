@@ -723,8 +723,10 @@ std::vector<u8> generate_testchamber_bsp30() {
         return b.wrap_room_bounds(room, hx, hy, hz, interior);
     };
 
+    const i32 head_hull0 = build_hull_tree(0.0f, 0.0f, 0.0f);
     const i32 head_hull1 = build_hull_tree(16.0f, 16.0f, 36.0f);
     const i32 head_hull3 = build_hull_tree(16.0f, 16.0f, 18.0f);
+    models[0].head_nodes[0] = head_hull0;
     models[0].head_nodes[1] = head_hull1;
     models[0].head_nodes[2] = head_hull1;
     models[0].head_nodes[3] = head_hull3;
