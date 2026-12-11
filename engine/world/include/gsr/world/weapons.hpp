@@ -82,6 +82,14 @@ public:
     void cycle_weapon(int direction = 1);
     bool give_weapon(WeaponId id, int bonus_ammo = 0);
     bool give_ammo(WeaponId id, int amount);
+    void set_slot_state(WeaponId id, bool owned, int clip, int reserve) noexcept {
+        const std::size_t idx = static_cast<std::size_t>(id);
+        if (idx < slots_.size()) {
+            slots_[idx].owned = owned;
+            slots_[idx].clip = clip;
+            slots_[idx].reserve = reserve;
+        }
+    }
 
     // Advances timers & handles fire/reload inputs. Emits a WeaponFireEvent if a shot/swing fired!
     bool step(

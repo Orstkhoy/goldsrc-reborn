@@ -55,6 +55,41 @@ enum class MoverState {
     Closing
 };
 
+enum class NpcFaction {
+    Friendly,
+    Hostile
+};
+
+enum class NpcState {
+    Idle,
+    Chase,
+    Attack,
+    Dead
+};
+
+struct NpcEntity {
+    i32 id = 0;
+    std::string classname;
+    std::string targetname;
+    std::string model_path;
+    Vec3 origin_goldsrc{};
+    Vec3 spawn_origin_goldsrc{};
+    f32 yaw_radians = 0.0f;
+    f32 radius = 16.0f;
+    f32 height = 72.0f;
+    f32 health = 40.0f;
+    f32 max_health = 40.0f;
+    f32 move_speed = 90.0f;
+    f32 attack_range = 64.0f;
+    f32 attack_damage = 10.0f;
+    f32 aggro_range = 640.0f;
+    NpcFaction faction = NpcFaction::Friendly;
+    NpcState state = NpcState::Idle;
+    f32 attack_cooldown = 0.0f;
+    f32 anim_time = 0.0f;
+    bool alive = true;
+};
+
 struct AmbientEmitter {
     std::string sound_path;
     Vec3 position_yup{};
@@ -132,6 +167,18 @@ public:
     [[nodiscard]] Vec3 entity_offset_by_targetname(std::string_view targetname) const noexcept;
     [[nodiscard]] Vec3 entity_frame_delta(i32 entity_id) const noexcept;
     [[nodiscard]] bool is_entity_moving(i32 entity_id) const noexcept;
+    [[nodiscard]] f32 entity_yaw_by_targetname(std::string_view targetname) const noexcept;
+
+    // NPC / Monster simulation & combat queries
+    [[nodiscard]] const std::vector<NpcEntity>& npcs() const noexcept { return npcs_; }
+    [[nodiscard]] u32 npc_count() const noexcept { return static_cast<u32>(npcs_.size()); }
+    [[nodiscard]] u32 alive_npc_count() const noexcept;
+    [[nodiscard]] i32 raycast_npc(Vec3 start_goldsrc, Vec3 end_goldsrc, f32& out_fraction, Vec3& out_hit_pos) const noexcept;
+    bool damage_npc(i32 npc_id, f32 damage);
+
+    // Save / Load state serialization (key=value lines)
+    void serialize_state(std::string& out) const;
+    void deserialize_state(std::string_view data);
 
 private:
     struct PickupItem {
@@ -232,6 +279,8 @@ private:
         f32 start_speed = 0.0f;
         f32 height_offset = 0.0f;
         bool moving = false;
+        bool yaw_follow = false;
+        f32 cur_yaw_radians = 0.0f;
         Vec3 frame_delta{};
     };
 
@@ -245,6 +294,7 @@ private:
 
     std::vector<BrushEntity> entities_;
     std::vector<PickupItem> pickups_;
+    std::vector<NpcEntity> npcs_;
     std::vector<TeleportDest> teleport_dests_;
     std::vector<TriggerRelay> trigger_relays_;
     std::vector<MultiManager> multi_managers_;

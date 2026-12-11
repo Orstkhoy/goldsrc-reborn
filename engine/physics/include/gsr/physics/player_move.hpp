@@ -46,6 +46,13 @@ public:
     void spawn_at_yup(Vec3 eye_pos_yup, f32 yaw_rad) noexcept;
     void teleport_to_yup(Vec3 eye_pos_yup) noexcept;
     void translate_goldsrc(Vec3 delta_goldsrc) noexcept;
+    void restore_state_goldsrc(Vec3 origin_g, Vec3 vel_g, bool noclip, bool crouching) noexcept {
+        origin_ = origin_g;
+        velocity_ = vel_g;
+        noclip_ = noclip;
+        crouching_ = crouching;
+        eye_height_ = crouching ? 12.0f : 28.0f;
+    }
     void set_params(const MoveParams& params) noexcept { params_ = params; }
     [[nodiscard]] const MoveParams& params() const noexcept { return params_; }
     void step(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept;

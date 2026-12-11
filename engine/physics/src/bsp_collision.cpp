@@ -438,16 +438,41 @@ void BspCollisionWorld::trace_dynamic_solids(
             }
             const i32 head = mh[h];
             if (head > 0 && head != head_nodes_[h] && static_cast<std::size_t>(head) < clipnodes_.size()) {
-                const Vec3 start_local{
-                    start_g.x - box.hull_offset_goldsrc.x,
-                    start_g.y - box.hull_offset_goldsrc.y,
-                    start_g.z - box.hull_offset_goldsrc.z
+                const bool has_yaw = std::abs(box.hull_yaw_radians) > 1e-4f;
+                const f32 cy = has_yaw ? std::cos(box.hull_yaw_radians) : 1.0f;
+                const f32 sy = has_yaw ? std::sin(box.hull_yaw_radians) : 0.0f;
+                auto world_to_local = [&](Vec3 w) -> Vec3 {
+                    const f32 dx = w.x - box.hull_offset_goldsrc.x - box.hull_pivot_goldsrc.x;
+                    const f32 dy = w.y - box.hull_offset_goldsrc.y - box.hull_pivot_goldsrc.y;
+                    const f32 dz = w.z - box.hull_offset_goldsrc.z;
+                    if (!has_yaw) {
+                        return {dx + box.hull_pivot_goldsrc.x, dy + box.hull_pivot_goldsrc.y, dz};
+                    }
+                    // Inverse rotation by -yaw around +Z
+                    return {
+                        box.hull_pivot_goldsrc.x + dx * cy + dy * sy,
+                        box.hull_pivot_goldsrc.y - dx * sy + dy * cy,
+                        dz
+                    };
                 };
-                const Vec3 end_local{
-                    end_g.x - box.hull_offset_goldsrc.x,
-                    end_g.y - box.hull_offset_goldsrc.y,
-                    end_g.z - box.hull_offset_goldsrc.z
+                auto local_to_world = [&](Vec3 l) -> Vec3 {
+                    if (!has_yaw) {
+                        return {
+                            l.x + box.hull_offset_goldsrc.x,
+                            l.y + box.hull_offset_goldsrc.y,
+                            l.z + box.hull_offset_goldsrc.z
+                        };
+                    }
+                    const f32 rx = l.x - box.hull_pivot_goldsrc.x;
+                    const f32 ry = l.y - box.hull_pivot_goldsrc.y;
+                    return {
+                        box.hull_pivot_goldsrc.x + rx * cy - ry * sy + box.hull_offset_goldsrc.x,
+                        box.hull_pivot_goldsrc.y + rx * sy + ry * cy + box.hull_offset_goldsrc.y,
+                        l.z + box.hull_offset_goldsrc.z
+                    };
                 };
+                const Vec3 start_local = world_to_local(start_g);
+                const Vec3 end_local = world_to_local(end_g);
                 TraceResult sub{};
                 sub.fraction = 1.0f;
                 sub.all_solid = true;
@@ -463,12 +488,14 @@ void BspCollisionWorld::trace_dynamic_solids(
                 }
                 if (sub.fraction < trace.fraction) {
                     trace.fraction = sub.fraction;
-                    trace.end_pos = {
-                        sub.end_pos.x + box.hull_offset_goldsrc.x,
-                        sub.end_pos.y + box.hull_offset_goldsrc.y,
-                        sub.end_pos.z + box.hull_offset_goldsrc.z
-                    };
-                    trace.plane_normal = sub.plane_normal;
+                    trace.end_pos = local_to_world(sub.end_pos);
+                    trace.plane_normal = has_yaw
+                        ? Vec3{
+                              sub.plane_normal.x * cy - sub.plane_normal.y * sy,
+                              sub.plane_normal.x * sy + sub.plane_normal.y * cy,
+                              sub.plane_normal.z
+                          }
+                        : sub.plane_normal;
                     trace.plane_dist = sub.plane_dist;
                     trace.start_solid = trace.start_solid || sub.start_solid;
                     trace.all_solid = false;

@@ -22,6 +22,8 @@ struct DynamicSolidBox {
     i32 entity_id = -1;
     u32 model_index = 0;         // 0 = AABB fallback; >= 1 = BSP submodel clip hull
     Vec3 hull_offset_goldsrc{};  // World-space offset of submodel's local clip hull
+    Vec3 hull_pivot_goldsrc{};   // Pivot in local submodel space for yaw rotation
+    f32 hull_yaw_radians = 0.0f; // CCW yaw around GoldSrc +Z (used by func_tracktrain)
 };
 
 struct VolumeBox {
