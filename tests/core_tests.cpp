@@ -533,6 +533,86 @@ void test_goldsrc_compat_bridges_and_2d_hud() {
 #endif
 }
 
+void test_bsp_tjunction_newell_winding() {
+    // Construct a minimal BSP v30 containing a 5-vertex GoldSrc CW floor quad whose first 3
+    // vertices poly[0]=(0,0,0), poly[1]=(64,0,0), poly[2]=(128,0,0) are strictly COLINEAR (T-junction!).
+    // Before v0.6.1, cross(p1-p0, p2-p0) == 0 caused flip_winding=false and back-face culled the wall!
+    constexpr std::size_t kHdr = 4 + gsr::formats::kBspLumpCount * 8;
+    std::vector<gsr::u8> bsp(kHdr, 0);
+    write_le<gsr::i32>(bsp, 0, gsr::formats::kBspVersionGoldSrc);
+    auto write_lump = [&](gsr::formats::BspLumpType t, const std::vector<gsr::u8>& d) {
+        while ((bsp.size() & 3u) != 0) bsp.push_back(0);
+        const std::size_t idx = static_cast<std::size_t>(t);
+        write_le<gsr::i32>(bsp, 4 + idx * 8, static_cast<gsr::i32>(bsp.size()));
+        write_le<gsr::i32>(bsp, 4 + idx * 8 + 4, static_cast<gsr::i32>(d.size()));
+        bsp.insert(bsp.end(), d.begin(), d.end());
+    };
+
+    // Plane 0: normal=(0,0,1), dist=0, type=2 (+Z floor)
+    std::vector<gsr::u8> planes;
+    append_le<gsr::f32>(planes, 0.0f); append_le<gsr::f32>(planes, 0.0f); append_le<gsr::f32>(planes, 1.0f);
+    append_le<gsr::f32>(planes, 0.0f); append_le<gsr::i32>(planes, 2);
+    write_lump(gsr::formats::BspLumpType::Planes, planes);
+
+    // 5 vertices in GoldSrc CLOCKWISE order looking down from +Z, with T-junction at v1=(64,0,0):
+    // v0=(0,0,0) -> v1=(64,0,0) -> v2=(128,0,0) -> v3=(128,-128,0) -> v4=(0,-128,0)
+    // Wait: (0,0)->(64,0)->(128,0)->(128,-128)->(0,-128) is CW from +Z (area normal = -Z)!
+    const gsr::f32 verts_arr[5][3] = {
+        {0.0f, 0.0f, 0.0f}, {64.0f, 0.0f, 0.0f}, {128.0f, 0.0f, 0.0f},
+        {128.0f, -128.0f, 0.0f}, {0.0f, -128.0f, 0.0f}
+    };
+    std::vector<gsr::u8> verts;
+    for (const auto& v : verts_arr) {
+        append_le<gsr::f32>(verts, v[0]); append_le<gsr::f32>(verts, v[1]); append_le<gsr::f32>(verts, v[2]);
+    }
+    write_lump(gsr::formats::BspLumpType::Vertices, verts);
+
+    // Edges (edge 0 dummy, edges 1..5 connect v0->v1->v2->v3->v4->v0)
+    std::vector<gsr::u8> edges;
+    append_le<gsr::u16>(edges, 0u); append_le<gsr::u16>(edges, 0u);
+    for (gsr::u16 i = 0; i < 5; ++i) {
+        append_le<gsr::u16>(edges, i);
+        append_le<gsr::u16>(edges, static_cast<gsr::u16>((i + 1) % 5));
+    }
+    write_lump(gsr::formats::BspLumpType::Edges, edges);
+
+    std::vector<gsr::u8> se;
+    for (gsr::i32 i = 1; i <= 5; ++i) append_le<gsr::i32>(se, i);
+    write_lump(gsr::formats::BspLumpType::SurfEdges, se);
+
+    // TexInfo 0
+    std::vector<gsr::u8> ti;
+    append_le<gsr::f32>(ti, 1.0f); append_le<gsr::f32>(ti, 0.0f); append_le<gsr::f32>(ti, 0.0f); append_le<gsr::f32>(ti, 0.0f);
+    append_le<gsr::f32>(ti, 0.0f); append_le<gsr::f32>(ti, 1.0f); append_le<gsr::f32>(ti, 0.0f); append_le<gsr::f32>(ti, 0.0f);
+    append_le<gsr::i32>(ti, 0); append_le<gsr::i32>(ti, 1);
+    write_lump(gsr::formats::BspLumpType::TexInfo, ti);
+
+    // Face 0: planenum=0, side=0 (+Z), firstedge=0, numedges=5, texinfo=0
+    std::vector<gsr::u8> faces;
+    append_le<gsr::u16>(faces, 0u); append_le<gsr::i16>(faces, 0);
+    append_le<gsr::i32>(faces, 0); append_le<gsr::i16>(faces, 5);
+    append_le<gsr::i16>(faces, 0);
+    faces.insert(faces.end(), {255u, 255u, 255u, 255u});
+    append_le<gsr::i32>(faces, -1);
+    write_lump(gsr::formats::BspLumpType::Faces, faces);
+
+    auto world_res = gsr::formats::build_bsp30_world(bsp);
+    expect(world_res.ok() && world_res.value().indices.size() >= 6, "T-junction BSP face builds cleanly");
+    if (world_res) {
+        const auto& w = world_res.value();
+        gsr::f32 sum_ny = 0.0f;
+        for (std::size_t i = 0; i + 2 < w.indices.size(); i += 3) {
+            const auto& a = w.vertices[w.indices[i + 0]];
+            const auto& b = w.vertices[w.indices[i + 1]];
+            const auto& c = w.vertices[w.indices[i + 2]];
+            const gsr::Vec3 e1{b.pos[0] - a.pos[0], b.pos[1] - a.pos[1], b.pos[2] - a.pos[2]};
+            const gsr::Vec3 e2{c.pos[0] - a.pos[0], c.pos[1] - a.pos[1], c.pos[2] - a.pos[2]};
+            sum_ny += gsr::math::cross(e1, e2).y; // GoldSrc +Z maps to Vulkan +Y!
+        }
+        expect(sum_ny > 100.0f, "T-junction CW face flipped via Newell normal to outward Vulkan CCW (+Y)");
+    }
+}
+
 void test_math() {
     const auto proj = gsr::math::perspective_vk(60.0f * gsr::math::kPi / 180.0f, 16.0f / 9.0f, 0.1f, 64.0f);
     expect(proj.at(1, 1) < 0.0f, "Vulkan perspective flips Y axis");
@@ -560,10 +640,11 @@ int main() {
     test_wav_decoder_and_3d_audio_mixer();
     test_interactive_world_water_and_ladders();
     test_goldsrc_compat_bridges_and_2d_hud();
+    test_bsp_tjunction_newell_winding();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.6.0 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.6.1 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

@@ -491,7 +491,7 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     game_dir_ = config.game_dir;
     register_default_cvars_and_commands();
 
-    core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first v0.6.0)");
+    core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first v0.6.1)");
     core::log_info("Engine", "JobSystem ready with " + std::to_string(jobs_.worker_count()) + " worker threads.");
 
     const auto audio_mode = (!config.enable_audio || config.graphics_backend == rhi::BackendType::Null)

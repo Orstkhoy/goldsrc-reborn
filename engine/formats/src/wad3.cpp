@@ -101,13 +101,18 @@ Result<DecodedTexture> decode_goldsrc_miptex(std::span<const u8> miptex_bytes) {
         return Error{"Miptex mip0 pixel data exceeds buffer bounds"};
     }
 
-    // Palette immediately follows mip3: u16 color_count (256) + 256 * RGB.
+    // Palette immediately follows mip3: u16 color_count (typically 256) + color_count * RGB.
     const std::size_t mip3_w = (tex.width >= 8) ? (tex.width / 8) : 1;
     const std::size_t mip3_h = (tex.height >= 8) ? (tex.height / 8) : 1;
     const std::size_t pal_header_ofs = static_cast<std::size_t>(mip3_ofs) + mip3_w * mip3_h;
     const std::size_t pal_rgb_ofs = pal_header_ofs + 2;
 
-    if (mip3_ofs == 0 || pal_rgb_ofs > miptex_bytes.size() || (miptex_bytes.size() - pal_rgb_ofs) < 256 * 3) {
+    if (mip3_ofs == 0 || pal_rgb_ofs > miptex_bytes.size()) {
+        return Error{"Miptex palette header exceeds buffer bounds"};
+    }
+    const u16 raw_colors = read_le<u16>(miptex_bytes.data() + pal_header_ofs);
+    const std::size_t pal_colors = (raw_colors > 0 && raw_colors <= 256u) ? static_cast<std::size_t>(raw_colors) : 256u;
+    if ((miptex_bytes.size() - pal_rgb_ofs) < pal_colors * 3u) {
         return Error{"Miptex palette exceeds buffer bounds"};
     }
 
@@ -119,9 +124,10 @@ Result<DecodedTexture> decode_goldsrc_miptex(std::span<const u8> miptex_bytes) {
 
     for (std::size_t i = 0; i < pixel_count; ++i) {
         const u8 idx = indices[i];
-        const u8 r = palette[idx * 3 + 0];
-        const u8 g = palette[idx * 3 + 1];
-        const u8 b = palette[idx * 3 + 2];
+        const std::size_t safe_idx = (static_cast<std::size_t>(idx) < pal_colors) ? static_cast<std::size_t>(idx) : 0u;
+        const u8 r = palette[safe_idx * 3 + 0];
+        const u8 g = palette[safe_idx * 3 + 1];
+        const u8 b = palette[safe_idx * 3 + 2];
         const u8 a = (tex.alpha_masked && idx == 255) ? 0u : 255u;
 
         tex.rgba8[i * 4 + 0] = r;
@@ -153,7 +159,7 @@ Result<std::vector<DecodedTexture>> decode_wad3_textures(std::span<const u8> wad
         }
         auto tex_res = decode_goldsrc_miptex(wad_bytes.subspan(ofs, sz));
         if (tex_res) {
-            if (tex_res.value().name.empty()) {
+            if (!entry.name.empty()) {
                 tex_res.value().name = entry.name;
             }
             textures.push_back(std::move(tex_res).value());

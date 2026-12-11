@@ -127,26 +127,17 @@ jobs:
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           cat <<'EOF' > release_notes.md
-          ## GoldSrc Reborn v0.6.0 — GoldSrc C-ABI Game Bridge (`hl.dll` / `client.dll`), 2D Vulkan HUD & Lazy `/valve/` Loader
+          ## GoldSrc Reborn v0.6.1 — Real Half-Life BSP Geometry & WAD3 Texture Fixes
 
-          ### What's New in `v0.6.0`
-          - **GoldSrc Server Game Bridge (`gsr_compat/server_bridge.cpp`):**
-            - Cross-platform `LoadLibrary` / `dlopen` loader for `hl.dll` / `libhl.so` / `libserver.so` exporting `GiveFnptrsToDll` and `GetEntityAPI` / `GetEntityAPI2`.
-            - 1024-slot `edict_t` entity pool + 256 KB 64-bit-safe `pStringBase` string arena.
-            - Wires `pfnTraceLine`, `pfnTraceHull`, `pfnPointContents`, `pfnFindEntityInSphere`, `pfnPrecacheModel`, `pfnPrecacheSound`, `pfnEmitSound`, CVar callbacks, and server→client **User Messages** straight into our modern C++20 subsystems.
-          - **GoldSrc Client Game Bridge (`gsr_compat/client_bridge.cpp`):**
-            - Loads `client.dll` / `libclient.so` via `Initialize`, `HUD_Init`, `HUD_VidInit`, `HUD_Redraw`, `HUD_UpdateClientData`, `HUD_Frame`, and `HUD_Shutdown`.
-            - Implements `cl_enginefunc_t`, `studio_api_t`, `efx_api_t`, `event_api_t`, and User Message hooks (`Health`, `Battery`, etc.).
-          - **Vulkan 2D Orthographic HUD & Bitmap Font Renderer (`gsr_ui` + `shaders/ui/hud_2d.*`):**
-            - Single-draw-call 2D HUD pass (Pass 4 inside the existing render pass, pre-rotation aware for Android landscape!).
-            - Crisp center crosshair, classic Half-Life amber **`+ HEALTH | HEV`** bar, `[E] USE` / `LADDER` / `SWIMMING` status indicators, `sprites/hud.txt` parser, and toggleable **`~` in-game Vulkan Console overlay** on Desktop.
-          - **Android Lazy On-Demand `/valve/` Loader:**
-            - `Game Folder` now indexes `/valve/` on a background thread without preloading hundreds of megabytes of `.wav`/`.mdl` files into RAM—only the skybox, models, sprites, and sounds referenced by the selected `.bsp` map are loaded on demand!
+          ### Hotfixes in `v0.6.1`
+          - **Fixed Missing Walls & Floors in Real Half-Life BSP Maps (`boot_camp.bsp`, `c1a0.bsp`, `crossfire.bsp`):** Replaced the 3-vertex cross-product winding check with a full-polygon **Newell normal**, fixing colinear T-junction polygons that previously failed to flip from GoldSrc CW to Vulkan CCW and got back-face culled!
+          - **Fixed Android `halflife.wad` Checkerboard Textures:** Persistently caches registered `.wad` archives and external assets across Android `SurfaceView` destruction/recreation (`surfaceDestroyed` -> `surfaceCreated` when opening the **Game Folder** picker), so `halflife.wad`, `liquids.wad`, and `xeno.wad` are never dropped!
+          - **Exact PVS `visleafs` & Spawn Eye Height:** Uses `models[0].visleafs` for exact PVS row sizing, safe variable-size WAD3 palette decoding, and authentic `+28u` player spawn eye height.
 
           ### Downloads
-          - **Android (`arm64-v8a`):** Install `goldsrc-reborn-v0.6.0-android-arm64-v8a.apk` on Android 8.0+ (Vulkan 1.1+).
-          - **Windows x64:** Unzip `goldsrc-reborn-v0.6.0-windows-x64.zip` and run `goldsrc_reborn.exe`.
-          - **Linux x64:** Extract `goldsrc-reborn-v0.6.0-linux-x64.tar.gz` and run `./goldsrc_reborn`.
+          - **Android (`arm64-v8a`):** Install `goldsrc-reborn-v0.6.1-android-arm64-v8a.apk` on Android 8.0+ (Vulkan 1.1+).
+          - **Windows x64:** Unzip `goldsrc-reborn-v0.6.1-windows-x64.zip` and run `goldsrc_reborn.exe`.
+          - **Linux x64:** Extract `goldsrc-reborn-v0.6.1-linux-x64.tar.gz` and run `./goldsrc_reborn`.
           - **Standalone Open-Source BSP v30 Map:** `gsr_testchamber.bsp`.
           EOF
 
@@ -155,7 +146,7 @@ jobs:
             gh release edit "$TAG" --notes-file release_notes.md
           else
             gh release create "$TAG" artifacts/* \
-              --title "GoldSrc Reborn $TAG — GoldSrc C-ABI Game Bridge & 2D Vulkan HUD" \
+              --title "GoldSrc Reborn $TAG — Half-Life BSP Geometry & WAD3 Texture Fixes" \
               --notes-file release_notes.md \
               --prerelease
           fi

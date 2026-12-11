@@ -2127,9 +2127,9 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = desc.app_name.c_str();
-    app_info.applicationVersion = VK_MAKE_VERSION(0, 6, 0);
+    app_info.applicationVersion = VK_MAKE_VERSION(0, 6, 1);
     app_info.pEngineName = "GoldSrc Reborn";
-    app_info.engineVersion = VK_MAKE_VERSION(0, 6, 0);
+    app_info.engineVersion = VK_MAKE_VERSION(0, 6, 1);
     app_info.apiVersion = VK_API_VERSION_1_1;
 
     std::vector<const char*> enabled_layers;

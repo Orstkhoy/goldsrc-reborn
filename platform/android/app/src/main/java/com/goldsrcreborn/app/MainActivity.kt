@@ -120,7 +120,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
 
         statusLabel = TextView(this).apply {
-            text = "GoldSrc Reborn v0.6.0 [Vulkan]"
+            text = "GoldSrc Reborn v0.6.1 [Vulkan]"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.argb(145, 12, 14, 18))
             setPadding(14, 10, 14, 10)
@@ -487,7 +487,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             val indexedAssets = HashMap<String, Uri>()
 
             fun scanDir(childrenUri: Uri, relPrefix: String, depth: Int) {
-                if (depth > 3) return
+                if (depth > 5) return
                 val projection = arrayOf(
                     DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                     DocumentsContract.Document.COLUMN_DISPLAY_NAME,

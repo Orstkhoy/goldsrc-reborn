@@ -1,4 +1,5 @@
 #include "gsr/core/log.hpp"
+#include "gsr/formats/wad3.hpp"
 #include "gsr/runtime/engine.hpp"
 
 #include <android/native_window_jni.h>
@@ -14,6 +15,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -52,6 +54,11 @@ struct AndroidRuntime {
     std::atomic<int> current_fps{0};
     std::atomic<int> current_speed_ups{0};
     std::atomic<bool> has_nearby_usable{false};
+
+    // Survives surfaceDestroyed/surfaceCreated (e.g. while Android SAF Game Folder picker is open!)
+    std::mutex asset_cache_mutex;
+    std::vector<std::vector<gsr::u8>> cached_wads;
+    std::unordered_map<std::string, std::vector<gsr::u8>> cached_assets;
 };
 
 AndroidRuntime g_app;
@@ -120,6 +127,17 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
         gsr::core::log_error("Android", "Engine initialization failed: " + res.error().message);
         stop_render_loop();
         return JNI_FALSE;
+    }
+
+    // Replay any WADs / assets registered before surfaceCreated (e.g. from Game Folder SAF picker)
+    {
+        std::scoped_lock lock(g_app.asset_cache_mutex);
+        for (const auto& wad : g_app.cached_wads) {
+            (void)g_app.engine->register_wad_bytes(wad);
+        }
+        for (const auto& [rel, data] : g_app.cached_assets) {
+            g_app.engine->register_external_asset(rel, data);
+        }
     }
 
     {
@@ -335,28 +353,56 @@ Java_com_goldsrcreborn_app_MainActivity_nativeExecuteCommand(JNIEnv* env, jobjec
 
 JNIEXPORT jint JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeRegisterWadBytes(JNIEnv* env, jobject, jbyteArray bytes) {
-    if (bytes == nullptr || !g_app.engine) return 0;
+    if (bytes == nullptr) return 0;
     const jsize len = env->GetArrayLength(bytes);
     if (len <= 12) return 0;
     std::vector<gsr::u8> copy(static_cast<std::size_t>(len));
     env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(copy.data()));
-    return static_cast<jint>(g_app.engine->register_wad_bytes(copy));
+
+    gsr::u32 added = 0;
+    if (auto dir_res = gsr::formats::parse_wad3_directory(copy); dir_res) {
+        for (const auto& e : dir_res.value().entries) {
+            if (e.type == gsr::formats::kWad3TypeMiptex && e.compression == 0) {
+                ++added;
+            }
+        }
+    }
+    if (added == 0) return 0;
+
+    {
+        std::scoped_lock lock(g_app.asset_cache_mutex);
+        g_app.cached_wads.push_back(copy);
+        if (g_app.engine) {
+            added = g_app.engine->register_wad_bytes(copy);
+        }
+    }
+    return static_cast<jint>(added);
 }
 
 JNIEXPORT void JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeRegisterExternalAsset(JNIEnv* env, jobject, jstring rel_path, jbyteArray bytes) {
-    if (bytes == nullptr || !g_app.engine) return;
+    if (bytes == nullptr) return;
     const jsize len = env->GetArrayLength(bytes);
     if (len <= 0) return;
     std::vector<gsr::u8> copy(static_cast<std::size_t>(len));
     env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(copy.data()));
-    g_app.engine->register_external_asset(jstring_to_std(env, rel_path), std::move(copy));
+    std::string rel = jstring_to_std(env, rel_path);
+
+    std::scoped_lock lock(g_app.asset_cache_mutex);
+    g_app.cached_assets[rel] = copy;
+    if (g_app.engine) {
+        g_app.engine->register_external_asset(std::move(rel), std::move(copy));
+    }
 }
 
 JNIEXPORT void JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeClearRegisteredAssets(JNIEnv*, jobject) {
-    if (!g_app.engine) return;
-    g_app.engine->clear_registered_assets();
+    std::scoped_lock lock(g_app.asset_cache_mutex);
+    g_app.cached_wads.clear();
+    g_app.cached_assets.clear();
+    if (g_app.engine) {
+        g_app.engine->clear_registered_assets();
+    }
 }
 
 JNIEXPORT void JNICALL

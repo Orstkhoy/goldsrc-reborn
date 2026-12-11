@@ -71,6 +71,7 @@ struct BspModel {
     Vec3 maxs{};
     Vec3 origin{};
     i32 headnode0 = 0;
+    i32 visleafs = 0;
     i32 firstface = 0;
     i32 numfaces = 0;
 };
@@ -382,7 +383,8 @@ Result<BspWorldMesh> build_bsp30_world(
             if (const auto org_it = ent.kv.find("origin"); org_it != ent.kv.end()) {
                 Vec3 g_org{};
                 if (parse_vec3_string(org_it->second, g_org)) {
-                    world.spawn_position = goldsrc_to_yup({g_org.x, g_org.y, g_org.z + 36.0f});
+                    // GoldSrc info_player_* origin is already hull center (36u above floor); eye is +28u
+                    world.spawn_position = goldsrc_to_yup({g_org.x, g_org.y, g_org.z + 28.0f});
                     found_spawn = true;
                     if (const auto ang_it = ent.kv.find("angle"); ang_it != ent.kv.end()) {
                         try {
@@ -525,6 +527,7 @@ Result<BspWorldMesh> build_bsp30_world(
         models[i].maxs = {read_le<f32>(p + 12), read_le<f32>(p + 16), read_le<f32>(p + 20)};
         models[i].origin = {read_le<f32>(p + 24), read_le<f32>(p + 28), read_le<f32>(p + 32)};
         models[i].headnode0 = read_le<i32>(p + 36);
+        models[i].visleafs = read_le<i32>(p + 52);
         models[i].firstface = read_le<i32>(p + 56);
         models[i].numfaces = read_le<i32>(p + 60);
     }
@@ -563,6 +566,9 @@ Result<BspWorldMesh> build_bsp30_world(
     }
     world.pvs.visibility.assign(vis_raw.begin(), vis_raw.end());
     world.pvs.head_node = models.empty() ? 0 : models[0].headnode0;
+    world.pvs.visleaf_count = (!models.empty() && models[0].visleafs > 0)
+                                  ? static_cast<u32>(models[0].visleafs)
+                                  : (world.pvs.leaves.size() > 1 ? static_cast<u32>(world.pvs.leaves.size() - 1u) : 0u);
     world.pvs.face_spans.resize(face_count);
 
     // 3. Parse Textures Lump (embedded miptex -> external WAD -> procedural fallback)
@@ -753,12 +759,17 @@ Result<BspWorldMesh> build_bsp30_world(
                 });
             }
 
-            // Determine triangle fan winding against outward face normal so every wall faces outward CCW
-            const Vec3 p0 = goldsrc_to_yup(poly[0]);
-            const Vec3 p1 = goldsrc_to_yup(poly[1]);
-            const Vec3 p2 = goldsrc_to_yup(poly[2]);
-            const Vec3 tri_n = math::cross(math::sub(p1, p0), math::sub(p2, p0));
-            const bool flip_winding = math::dot(tri_n, yn) < 0.0f;
+            // Determine triangle fan winding via full-polygon Newell normal so faces with colinear
+            // T-junction vertices along poly[0..2] never get mis-classified and back-face culled!
+            Vec3 poly_n{0.0f, 0.0f, 0.0f};
+            for (std::size_t k = 0; k < poly.size(); ++k) {
+                const Vec3 curr = goldsrc_to_yup(poly[k]);
+                const Vec3 next = goldsrc_to_yup(poly[(k + 1) % poly.size()]);
+                poly_n.x += (curr.y - next.y) * (curr.z + next.z);
+                poly_n.y += (curr.z - next.z) * (curr.x + next.x);
+                poly_n.z += (curr.x - next.x) * (curr.y + next.y);
+            }
+            const bool flip_winding = math::dot(poly_n, yn) < 0.0f;
 
             auto& bucket = indices_by_texture[tex_idx];
             const u32 pvs_first = static_cast<u32>(world.pvs.face_indices.size());
@@ -884,7 +895,10 @@ i32 BspPvsData::find_leaf_yup(Vec3 pos_yup) const noexcept {
 }
 
 std::vector<u8> BspPvsData::decompress_pvs(i32 leaf_index) const {
-    const std::size_t num_vis_leaves = (leaves.size() > 1) ? (leaves.size() - 1u) : 0u;
+    const std::size_t max_leaves = (leaves.size() > 1) ? (leaves.size() - 1u) : 0u;
+    const std::size_t num_vis_leaves = (visleaf_count > 0 && visleaf_count <= max_leaves)
+                                           ? static_cast<std::size_t>(visleaf_count)
+                                           : max_leaves;
     const std::size_t row_bytes = (num_vis_leaves + 7u) / 8u;
     if (row_bytes == 0) return {};
 

@@ -63,7 +63,7 @@ void update_win32_title(Win32AppState& state, int fps) {
     const char* mode = state.engine->is_noclip() ? "NOCLIP" : "WALK";
     const std::string use_hint = state.engine->world_sim().has_nearby_usable() ? " | [E] USE" : "";
     const std::string title =
-        "GoldSrc Reborn v0.6.0 [Vulkan] | " + wi.map_name +
+        "GoldSrc Reborn v0.6.1 [Vulkan] | " + wi.map_name +
         " | " + mode + " | FOV " + std::to_string(fov) + " | " + std::to_string(fps) + " FPS | " + std::to_string(spd) +
         " ups" + use_hint + " | E Use | ~ Console | [/] FOV | V Noclip";
     SetWindowTextA(state.hwnd, title.c_str());
@@ -346,7 +346,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         BlackPixel(dpy, screen), BlackPixel(dpy, screen)
     );
 
-    XStoreName(dpy, win, "GoldSrc Reborn v0.6.0 — Vulkan (WASD+Space+Ctrl | E Use | ~ Console | [/] FOV | V Noclip | ESC Quit)");
+    XStoreName(dpy, win, "GoldSrc Reborn v0.6.1 — Vulkan (WASD+Space+Ctrl | E Use | ~ Console | [/] FOV | V Noclip | ESC Quit)");
     Atom wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(dpy, win, &wm_delete, 1);
     XSelectInput(

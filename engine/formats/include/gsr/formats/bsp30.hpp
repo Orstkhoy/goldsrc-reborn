@@ -135,6 +135,7 @@ struct BspPvsData {
     std::vector<u16> marksurfaces;
     std::vector<u8> visibility;
     i32 head_node = 0;
+    u32 visleaf_count = 0;
 
     // Indexed by original BSP face index; holds indices into `face_indices`.
     std::vector<BspFaceDrawSpan> face_spans;
