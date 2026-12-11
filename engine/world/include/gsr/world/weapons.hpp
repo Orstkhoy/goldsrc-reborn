@@ -1,0 +1,124 @@
+#pragma once
+
+#include "gsr/core/types.hpp"
+#include "gsr/formats/bsp30.hpp"
+#include "gsr/formats/wad3.hpp"
+
+#include <array>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace gsr::world {
+
+enum class WeaponId : u32 {
+    Crowbar = 0,
+    Handgun9mm = 1,
+    Magnum357 = 2,
+    Shotgun = 3,
+    Mp5 = 4,
+    Count = 5
+};
+
+struct WeaponSpec {
+    WeaponId id = WeaponId::Crowbar;
+    const char* classname = "weapon_crowbar";
+    const char* display_name = "CROWBAR";
+    const char* viewmodel_path = "models/v_crowbar.mdl";
+    const char* fire_sound = "weapons/cbar_miss1.wav";
+    const char* hit_sound = "weapons/cbar_hit1.wav";
+    const char* reload_sound = "weapons/reload1.wav";
+    bool melee = false;
+    bool automatic = false;
+    int clip_size = 0;
+    int max_reserve = 0;
+    int pellets = 1;
+    f32 damage = 25.0f;
+    f32 fire_interval = 0.35f;
+    f32 reload_time = 1.4f;
+    f32 spread = 0.015f;
+    f32 range = 64.0f;
+    f32 recoil_kick = 0.03f;
+};
+
+struct WeaponSlotState {
+    bool owned = false;
+    int clip = 0;
+    int reserve = 0;
+};
+
+struct WeaponFireEvent {
+    WeaponId weapon = WeaponId::Crowbar;
+    bool melee = false;
+    int pellets = 1;
+    f32 damage_per_pellet = 25.0f;
+    f32 spread = 0.01f;
+    f32 range = 64.0f;
+    f32 recoil_kick = 0.02f;
+    std::string fire_sound;
+    std::string hit_sound;
+};
+
+struct ProceduralViewmodelMesh {
+    std::vector<formats::BspRenderVertex> vertices;
+    std::vector<u32> indices;
+    formats::DecodedTexture texture;
+};
+
+[[nodiscard]] const WeaponSpec& weapon_spec(WeaponId id) noexcept;
+
+// Builds a clean-room procedural 3D weapon mesh oriented down Vulkan -Z for standalone maps
+// when external /valve/models/v_*.mdl files are not mounted.
+[[nodiscard]] ProceduralViewmodelMesh build_procedural_viewmodel(WeaponId id);
+
+// Manages the player's 5-weapon GoldSrc arsenal, ammo clips/reserves, firing, reloading,
+// recoil kick, walk bobbing, and viewmodel animation state.
+class WeaponArsenal {
+public:
+    WeaponArsenal();
+
+    void reset_default_loadout();
+    void select_weapon(WeaponId id);
+    void cycle_weapon(int direction = 1);
+    bool give_weapon(WeaponId id, int bonus_ammo = 0);
+    bool give_ammo(WeaponId id, int amount);
+
+    // Advances timers & handles fire/reload inputs. Emits a WeaponFireEvent if a shot/swing fired!
+    bool step(
+        bool fire_pressed,
+        bool reload_pressed,
+        f32 move_speed_ups,
+        bool on_ground,
+        f32 dt,
+        WeaponFireEvent& out_fire,
+        std::string& out_aux_sound
+    );
+
+    [[nodiscard]] WeaponId active_weapon() const noexcept { return active_; }
+    [[nodiscard]] const WeaponSpec& active_spec() const noexcept { return weapon_spec(active_); }
+    [[nodiscard]] const WeaponSlotState& slot(WeaponId id) const noexcept {
+        return slots_[static_cast<std::size_t>(id)];
+    }
+    [[nodiscard]] bool is_reloading() const noexcept { return reload_timer_ > 0.0f; }
+    [[nodiscard]] bool muzzle_flash_active() const noexcept { return muzzle_flash_timer_ > 0.0f; }
+    [[nodiscard]] f32 recoil_offset() const noexcept { return recoil_kick_; }
+    [[nodiscard]] f32 bob_phase() const noexcept { return bob_phase_; }
+    [[nodiscard]] f32 bob_amplitude() const noexcept { return bob_amp_; }
+    [[nodiscard]] f32 anim_time() const noexcept { return anim_time_; }
+    [[nodiscard]] int anim_state() const noexcept { return anim_state_; } // 0=idle, 1=attack, 2=reload, 3=draw
+
+private:
+    std::array<WeaponSlotState, static_cast<std::size_t>(WeaponId::Count)> slots_{};
+    WeaponId active_ = WeaponId::Handgun9mm;
+    f32 fire_cooldown_ = 0.0f;
+    f32 reload_timer_ = 0.0f;
+    f32 muzzle_flash_timer_ = 0.0f;
+    f32 recoil_kick_ = 0.0f;
+    f32 bob_phase_ = 0.0f;
+    f32 bob_amp_ = 0.0f;
+    f32 anim_time_ = 0.0f;
+    int anim_state_ = 0;
+    bool prev_fire_ = false;
+};
+
+} // namespace gsr::world

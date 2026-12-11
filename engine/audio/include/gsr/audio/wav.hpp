@@ -45,5 +45,12 @@ enum class SurfaceMaterial {
 [[nodiscard]] SoundClip synth_door_slide();
 [[nodiscard]] SoundClip synth_teleport();
 [[nodiscard]] SoundClip synth_ambient_hum();
+[[nodiscard]] SoundClip synth_crowbar_swing();
+[[nodiscard]] SoundClip synth_crowbar_hit();
+[[nodiscard]] SoundClip synth_gunshot(f32 punch = 1.0f, f32 tail_seconds = 0.28f, u32 seed = 100);
+[[nodiscard]] SoundClip synth_reload_click();
+[[nodiscard]] SoundClip synth_pickup_chime(bool medkit = false);
+[[nodiscard]] SoundClip synth_breakable_shatter(bool glass = false);
+[[nodiscard]] SoundClip synth_player_pain();
 
 } // namespace gsr::audio

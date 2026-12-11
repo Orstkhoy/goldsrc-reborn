@@ -14,6 +14,7 @@
 #include "gsr/physics/player_move.hpp"
 #include "gsr/rhi/rhi_device.hpp"
 #include "gsr/ui/hud_renderer.hpp"
+#include "gsr/world/weapons.hpp"
 #include "gsr/world/world_simulation.hpp"
 
 #include <filesystem>
@@ -101,6 +102,16 @@ public:
     [[nodiscard]] const audio::AudioEngine& audio() const noexcept { return audio_; }
     [[nodiscard]] world::WorldSimulation& world_sim() noexcept { return world_sim_; }
     [[nodiscard]] const world::WorldSimulation& world_sim() const noexcept { return world_sim_; }
+    [[nodiscard]] world::WeaponArsenal& weapons() noexcept { return weapons_; }
+    [[nodiscard]] const world::WeaponArsenal& weapons() const noexcept { return weapons_; }
+
+    void select_weapon(world::WeaponId id);
+    void cycle_weapon(int direction = 1);
+    void apply_damage(f32 amount, bool bypass_armor = false);
+    void respawn_player();
+    [[nodiscard]] int player_health() const noexcept { return hud_health_; }
+    [[nodiscard]] int player_armor() const noexcept { return hud_suit_; }
+    [[nodiscard]] bool is_player_dead() const noexcept { return player_dead_; }
 
     void resize(u32 width, u32 height);
     bool render_frame(const rhi::FrameInput& input);
@@ -133,12 +144,16 @@ private:
     );
     void update_pvs_if_needed(Vec3 camera_yup);
     void update_animated_studios(f32 time_seconds);
+    void upload_active_viewmodel();
+    void update_viewmodel_animation();
+    void trigger_screen_flash(f32 r, f32 g, f32 b, f32 a) noexcept;
 
     bool initialized_ = false;
     bool has_world_ = false;
     u64 frame_index_ = 0;
     std::filesystem::path base_path_ = ".";
     std::string game_dir_ = "valve";
+    std::vector<std::filesystem::path> active_asset_dirs_;
     LoadedWorldInfo world_info_{};
 
     core::Console console_;
@@ -148,6 +163,7 @@ private:
     physics::BspCollisionWorld collision_;
     physics::PlayerMove player_;
     world::WorldSimulation world_sim_;
+    world::WeaponArsenal weapons_;
     ui::HudRenderer hud_;
     compat::ServerBridge server_bridge_;
     compat::ClientBridge client_bridge_;
@@ -158,7 +174,21 @@ private:
     bool console_overlay_open_ = false;
     int hud_health_ = 100;
     int hud_suit_ = 25;
+    f32 health_f_ = 100.0f;
+    f32 suit_f_ = 25.0f;
+    f32 drown_timer_ = 0.0f;
+    f32 flash_rgba_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    bool player_dead_ = false;
+    bool god_mode_ = false;
+    u32 spread_rng_ = 0x5A17C319u;
     std::string pending_changelevel_;
+
+    // 3D First-Person Viewmodel State (MDL v10 or clean-room procedural fallback)
+    world::WeaponId uploaded_vm_weapon_ = world::WeaponId::Count;
+    bool active_vm_is_mdl_ = false;
+    formats::Mdl10Model active_vm_mdl_;
+    std::vector<formats::MdlVertex> scratch_vm_pose_;
+    std::vector<rhi::WorldVertexData> scratch_vm_gpu_;
 
     // PVS & Dynamic Studio State
     formats::BspPvsData world_pvs_;

@@ -248,7 +248,18 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
 
     const f32 ui_s = std::clamp(screen_h_ / 720.0f, 0.85f, 2.0f);
 
-    if (state.show_crosshair) {
+    // Full-screen translucent damage / heal / pickup flash tint
+    if (state.flash_a > 0.01f) {
+        draw_rect(0.0f, 0.0f, screen_w_, screen_h_, state.flash_r, state.flash_g, state.flash_b, state.flash_a);
+    }
+
+    // Muzzle flash warm center pulse
+    if (state.muzzle_flash && !state.is_dead) {
+        const f32 mf = 44.0f * ui_s;
+        draw_rect(screen_w_ * 0.56f - mf * 0.5f, screen_h_ * 0.60f - mf * 0.5f, mf, mf, 1.0f, 0.86f, 0.42f, 0.36f);
+    }
+
+    if (state.show_crosshair && !state.is_dead) {
         draw_crosshair(kAmbR, kAmbG, kAmbB, 0.85f);
     }
 
@@ -275,6 +286,40 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
     draw_text(pad + 158.0f * ui_s, by + 13.0f * ui_s, 1.35f * ui_s,
               "HEV " + std::to_string(state.suit), kAmbR, kAmbG, kAmbB, 0.92f);
 
+    // Weapon & Ammo panel (placed cleanly beside HEALTH/HEV so Android bottom-right touch controls never overlap!)
+    const f32 ax = pad + box_w + 14.0f * ui_s;
+    const f32 aw = 220.0f * ui_s;
+    draw_rect(ax, by, aw, box_h, 0.04f, 0.05f, 0.07f, 0.58f);
+    draw_rect(ax, by, aw, 2.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.65f);
+
+    draw_text(ax + 10.0f * ui_s, by + 6.0f * ui_s, 0.72f * ui_s,
+              state.weapon_name, kAmbR, kAmbG, kAmbB, 0.85f);
+
+    if (state.is_melee) {
+        draw_text(ax + 10.0f * ui_s, by + 22.0f * ui_s, 1.05f * ui_s,
+                  "MELEE", kAmbR, kAmbG, kAmbB, 0.92f);
+    } else if (state.is_reloading) {
+        draw_text(ax + 10.0f * ui_s, by + 22.0f * ui_s, 1.00f * ui_s,
+                  "RELOADING...", 1.0f, 0.85f, 0.35f, 0.95f);
+    } else {
+        const bool low_ammo = state.ammo_clip == 0;
+        draw_text(ax + 10.0f * ui_s, by + 22.0f * ui_s, 1.15f * ui_s,
+                  std::to_string(state.ammo_clip) + " | " + std::to_string(state.ammo_reserve),
+                  low_ammo ? kRedR : kAmbR, low_ammo ? kRedG : kAmbG, low_ammo ? kRedB : kAmbB, 0.95f);
+    }
+
+    if (state.is_dead) {
+        const f32 dw = 360.0f * ui_s;
+        const f32 dh = 54.0f * ui_s;
+        const f32 dx = (screen_w_ - dw) * 0.5f;
+        const f32 dy = screen_h_ * 0.44f;
+        draw_rect(dx, dy, dw, dh, 0.20f, 0.02f, 0.02f, 0.82f);
+        draw_rect(dx, dy, dw, 2.0f * ui_s, kRedR, kRedG, kRedB, 0.95f);
+        draw_text(dx + 22.0f * ui_s, dy + 16.0f * ui_s, 1.05f * ui_s,
+                  "DEAD - TAP JUMP TO RESPAWN", 1.0f, 0.85f, 0.85f, 0.98f);
+        return;
+    }
+
     // Interactive / movement state prompt near lower-center
     if (state.show_use_prompt) {
         const std::string prompt = "[E] USE";
@@ -298,7 +343,7 @@ void HudRenderer::draw_console_overlay(std::span<const std::string> history, std
     draw_rect(0.0f, h - 2.0f * ui_s, screen_w_, 2.0f * ui_s, 1.0f, 0.68f, 0.14f, 0.9f);
 
     draw_text(14.0f * ui_s, 10.0f * ui_s, 0.95f * ui_s,
-              "GOLDSRC REBORN CONSOLE (v0.6.0)", 1.0f, 0.72f, 0.20f, 0.95f);
+              "GOLDSRC REBORN CONSOLE (v0.7.0)", 1.0f, 0.72f, 0.20f, 0.95f);
 
     const f32 line_h = 18.0f * ui_s;
     const int max_lines = std::max(1, static_cast<int>((h - 62.0f * ui_s) / line_h));

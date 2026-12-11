@@ -625,6 +625,87 @@ void test_math() {
     expect(std::fabs(bx - 1.0f) < 1e-4f && std::fabs(by) < 1e-4f, "Vulkan ROTATE_90 pre-rotation maps top->+X");
 }
 
+void test_weapons_damage_pickups_and_breakables() {
+    // 1. Verify procedural 3D weapon viewmodel meshes for all 5 weapons
+    for (gsr::u32 i = 0; i < static_cast<gsr::u32>(gsr::world::WeaponId::Count); ++i) {
+        const auto id = static_cast<gsr::world::WeaponId>(i);
+        const auto vm = gsr::world::build_procedural_viewmodel(id);
+        expect(!vm.vertices.empty() && !vm.indices.empty(), "Procedural 3D viewmodel has valid geometry");
+        expect(vm.texture.width == 64 && vm.texture.height == 16, "Procedural 3D viewmodel has valid RGBA texture");
+    }
+
+    // 2. Verify WeaponArsenal firing, clip decrement, reloading, and weapon switching
+    gsr::world::WeaponArsenal arsenal;
+    expect(arsenal.active_weapon() == gsr::world::WeaponId::Handgun9mm, "Default active weapon is 9mm Handgun");
+    const int initial_clip = arsenal.slot(gsr::world::WeaponId::Handgun9mm).clip;
+    expect(initial_clip == 17, "9mm Handgun starts with 17-round magazine");
+
+    gsr::world::WeaponFireEvent fev{};
+    std::string aux;
+    const bool fired = arsenal.step(true, false, 0.0f, true, 0.016f, fev, aux);
+    expect(fired && !fev.melee && fev.pellets == 1, "9mm Handgun fires a live hitscan round");
+    expect(arsenal.slot(gsr::world::WeaponId::Handgun9mm).clip == initial_clip - 1, "Firing decrements clip");
+
+    // Manual reload
+    arsenal.step(false, true, 0.0f, true, 0.016f, fev, aux);
+    expect(arsenal.is_reloading(), "Reload button triggers active reload timer");
+    expect(aux == "weapons/reload1.wav", "Reload emits reload sound");
+    for (int i = 0; i < 40; ++i) {
+        arsenal.step(false, false, 0.0f, true, 0.05f, fev, aux);
+    }
+    expect(!arsenal.is_reloading(), "Reload finishes cleanly");
+    expect(arsenal.slot(gsr::world::WeaponId::Handgun9mm).clip == 17, "Magazine refills to 17 after reload");
+
+    // 3. Full Engine combat integration: breakables, damage/HEV, healthkit, death/respawn, impulse 101
+    gsr::runtime::Engine engine;
+    gsr::runtime::EngineConfig cfg{};
+    cfg.graphics_backend = gsr::rhi::BackendType::Null;
+    cfg.enable_audio = false;
+    cfg.load_default_testchamber = true;
+    auto init_res = engine.initialize(cfg);
+    expect(init_res && init_res.value(), "Engine initializes for v0.7.0 combat test");
+
+    expect(engine.world_sim().intact_breakable_count() >= 1u, "Testchamber contains an intact func_breakable crate");
+    expect(engine.world_sim().pickup_count() >= 3u, "Testchamber contains healthkit, battery & shotgun pickups");
+
+    // Test HEV armor absorption (50 dmg -> 40 absorbed by 20 suit, 10 HP lost -> 90 HP, 5 HEV)
+    engine.apply_damage(50.0f, false);
+    expect(engine.player_health() == 90, "HEV suit absorbs 80% of 50 damage leaving 90 HP");
+    expect(engine.player_armor() == 5, "HEV suit drops from 25 to 5 after absorbing 40 damage");
+
+    // Test death & respawn
+    engine.apply_damage(200.0f, true);
+    expect(engine.is_player_dead() && engine.player_health() == 0, "Fatal damage puts player in dead state");
+    gsr::physics::MoveCommand respawn_cmd{};
+    respawn_cmd.jump = true;
+    engine.step_player(respawn_cmd, 0.016f);
+    expect(!engine.is_player_dead() && engine.player_health() == 100, "Jump respawns player at 100 HP");
+
+    // Test impulse 101 grants full arsenal & 100 HEV
+    engine.execute_command("impulse 101");
+    expect(engine.player_armor() == 100, "impulse 101 refills HEV suit to 100");
+    expect(engine.weapons().slot(gsr::world::WeaponId::Shotgun).owned, "impulse 101 grants Shotgun");
+    expect(engine.weapons().slot(gsr::world::WeaponId::Mp5).owned, "impulse 101 grants MP5");
+
+    // Aim directly at the func_breakable crate center GoldSrc (-128, -136, 24) from spawn and shatter it with .357 Magnum!
+    engine.select_weapon(gsr::world::WeaponId::Magnum357);
+    const auto eye_y = engine.player().eye_position_yup();
+    const gsr::Vec3 crate_y{-128.0f, 24.0f, 136.0f}; // GoldSrc (-128, -136, 24) -> Vulkan Y-up
+    const gsr::f32 dx = crate_y.x - eye_y.x;
+    const gsr::f32 dy = crate_y.y - eye_y.y;
+    const gsr::f32 dz = crate_y.z - eye_y.z;
+    const gsr::f32 horiz = std::sqrt(dx * dx + dz * dz);
+    gsr::physics::MoveCommand shoot_cmd{};
+    shoot_cmd.yaw = std::atan2(dx, -dz);
+    shoot_cmd.pitch = std::atan2(dy, horiz);
+    shoot_cmd.fire = true;
+    engine.step_player(shoot_cmd, 0.016f);
+    expect(engine.world_sim().intact_breakable_count() == 0u, ".357 Magnum shot shatters func_breakable crate");
+
+    engine.tick_once();
+    engine.shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -641,10 +722,11 @@ int main() {
     test_interactive_world_water_and_ladders();
     test_goldsrc_compat_bridges_and_2d_hud();
     test_bsp_tjunction_newell_winding();
+    test_weapons_damage_pickups_and_breakables();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.6.1 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.7.0 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

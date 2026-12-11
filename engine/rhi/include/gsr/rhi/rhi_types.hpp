@@ -90,6 +90,10 @@ struct FrameInput {
     Vec3 camera_position{0.0f, 64.0f, 0.0f};
     bool fullbright_mode = false;
     bool enable_skybox = true;
+    bool draw_viewmodel = true;
+    bool muzzle_flash = false;
+    Vec3 viewmodel_offset{0.0f, 0.0f, 0.0f};
+    f32 viewmodel_pitch_kick = 0.0f;
     std::array<f32, 12> lightstyles{1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
 };
 
@@ -146,6 +150,13 @@ struct HudVertexData {
     f32 pos[2];
     f32 uv[2];
     f32 color[4];
+};
+
+struct ViewmodelUploadData {
+    std::span<const WorldVertexData> vertices;
+    std::span<const u32> indices;
+    std::span<const WorldBatchData> batches;
+    std::vector<WorldTextureData> textures;
 };
 
 struct DeviceCreateDesc {

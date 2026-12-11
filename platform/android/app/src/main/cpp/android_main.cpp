@@ -45,6 +45,9 @@ struct AndroidRuntime {
     gsr::f32 move_strafe = 0.0f;
     bool jump_pressed = false;
     bool use_pressed = false;
+    bool fire_pressed = false;
+    bool reload_pending = false;
+    int weapon_cycle_delta = 0;
     bool crouch_enabled = false;
     bool noclip_enabled = false;
     bool noclip_dirty = false;
@@ -235,7 +238,14 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                 cmd.jump = g_app.jump_pressed;
                 cmd.crouch = g_app.crouch_enabled;
                 cmd.use = g_app.use_pressed;
+                cmd.fire = g_app.fire_pressed;
+                cmd.reload = g_app.reload_pending;
+                g_app.reload_pending = false;
 
+                if (g_app.engine && g_app.weapon_cycle_delta != 0) {
+                    g_app.engine->cycle_weapon(g_app.weapon_cycle_delta);
+                    g_app.weapon_cycle_delta = 0;
+                }
                 if (g_app.engine && g_app.noclip_dirty) {
                     g_app.engine->set_noclip(g_app.noclip_enabled);
                     g_app.noclip_dirty = false;
@@ -321,6 +331,24 @@ JNIEXPORT void JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeSetUse(JNIEnv*, jobject, jboolean pressed) {
     std::scoped_lock lock(g_app.state_mutex);
     g_app.use_pressed = (pressed == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeSetFire(JNIEnv*, jobject, jboolean pressed) {
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.fire_pressed = (pressed == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeTriggerReload(JNIEnv*, jobject) {
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.reload_pending = true;
+}
+
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeCycleWeapon(JNIEnv*, jobject) {
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.weapon_cycle_delta += 1;
 }
 
 JNIEXPORT void JNICALL

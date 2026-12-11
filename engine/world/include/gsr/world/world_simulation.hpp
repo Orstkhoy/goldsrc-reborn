@@ -3,6 +3,7 @@
 #include "gsr/core/types.hpp"
 #include "gsr/formats/bsp30.hpp"
 #include "gsr/physics/bsp_collision.hpp"
+#include "gsr/world/weapons.hpp"
 
 #include <array>
 #include <string>
@@ -16,9 +17,32 @@ enum class BrushEntityKind {
     DoorRotating,
     Button,
     Platform,
+    Breakable,
+    HealthCharger,
+    SuitCharger,
     TriggerOnce,
     TriggerMultiple,
-    TriggerTeleport
+    TriggerTeleport,
+    TriggerHurt,
+    TriggerChangeLevel
+};
+
+enum class PickupKind {
+    Health,
+    Battery,
+    Weapon,
+    Ammo
+};
+
+struct PickupEvent {
+    PickupKind kind = PickupKind::Health;
+    WeaponId weapon = WeaponId::Handgun9mm;
+    int amount = 0;
+};
+
+struct DamageEvent {
+    f32 amount = 0.0f;
+    bool bypass_armor = false;
 };
 
 enum class MoverState {
@@ -76,6 +100,10 @@ public:
     // Triggers all entities whose targetname matches `target`.
     void fire_target(std::string_view target);
 
+    // Deals weapon/melee damage to a brush entity (shatters func_breakable, presses shootable func_button).
+    // Returns true if an interactive entity was hit.
+    bool damage_entity(i32 entity_id, f32 damage);
+
     [[nodiscard]] std::vector<physics::DynamicSolidBox> collect_solid_boxes() const;
     [[nodiscard]] const std::vector<physics::VolumeBox>& water_volumes() const noexcept { return water_volumes_; }
     [[nodiscard]] const std::vector<physics::VolumeBox>& ladder_volumes() const noexcept { return ladder_volumes_; }
@@ -84,12 +112,24 @@ public:
     [[nodiscard]] std::vector<DirtyVertexSlice> take_dirty_vertex_slices();
     [[nodiscard]] std::vector<WorldSoundEvent> take_sound_events();
     [[nodiscard]] std::vector<TeleportEvent> take_teleport_events();
+    [[nodiscard]] std::vector<PickupEvent> take_pickup_events();
+    [[nodiscard]] std::vector<DamageEvent> take_damage_events();
+    [[nodiscard]] std::string take_changelevel_request();
 
     [[nodiscard]] u32 interactive_entity_count() const noexcept { return static_cast<u32>(entities_.size()); }
+    [[nodiscard]] u32 pickup_count() const noexcept { return static_cast<u32>(pickups_.size()); }
+    [[nodiscard]] u32 intact_breakable_count() const noexcept;
     [[nodiscard]] bool has_nearby_usable() const noexcept { return has_nearby_usable_; }
     [[nodiscard]] MoverState entity_state_by_targetname(std::string_view targetname) const noexcept;
 
 private:
+    struct PickupItem {
+        PickupKind kind = PickupKind::Health;
+        WeaponId weapon = WeaponId::Handgun9mm;
+        int amount = 25;
+        Vec3 origin_goldsrc{};
+        f32 respawn_timer = 0.0f;
+    };
     struct TeleportDest {
         std::string targetname;
         Vec3 origin_goldsrc{};
@@ -126,16 +166,24 @@ private:
         f32 progress = 0.0f; // 0 = closed, 1 = open
         f32 wait_timer = 0.0f;
         f32 cooldown = 0.0f;
+        f32 health = 25.0f;
+        f32 charger_pool = 50.0f;
+        f32 charger_accum = 0.0f;
+        f32 hurt_damage = 15.0f;
+        bool is_glass = false;
+        bool broken = false;
         bool fired_once = false;
         bool dirty = false;
     };
 
     void activate_entity(BrushEntity& ent);
     void emit_dirty_slice(const BrushEntity& ent);
+    void emit_collapsed_slice(const BrushEntity& ent);
     [[nodiscard]] Vec3 current_offset_goldsrc(const BrushEntity& ent) const noexcept;
     [[nodiscard]] Vec3 entity_center_yup(const BrushEntity& ent) const noexcept;
 
     std::vector<BrushEntity> entities_;
+    std::vector<PickupItem> pickups_;
     std::vector<TeleportDest> teleport_dests_;
     std::vector<physics::VolumeBox> water_volumes_;
     std::vector<physics::VolumeBox> ladder_volumes_;
@@ -144,6 +192,9 @@ private:
     std::vector<DirtyVertexSlice> dirty_slices_;
     std::vector<WorldSoundEvent> sound_events_;
     std::vector<TeleportEvent> teleport_events_;
+    std::vector<PickupEvent> pickup_events_;
+    std::vector<DamageEvent> damage_events_;
+    std::string pending_changelevel_;
     bool prev_use_pressed_ = false;
     bool has_nearby_usable_ = false;
 };

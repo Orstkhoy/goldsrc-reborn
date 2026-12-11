@@ -15,6 +15,8 @@ struct MoveCommand {
     bool crouch = false;
     bool sprint = false;
     bool use = false;   // E / Use button for buttons & doors
+    bool fire = false;  // Primary attack (fire weapon / swing crowbar)
+    bool reload = false; // Manual reload
 };
 
 struct MoveParams {

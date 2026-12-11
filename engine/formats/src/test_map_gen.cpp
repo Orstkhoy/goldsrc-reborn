@@ -692,6 +692,18 @@ std::vector<u8> generate_testchamber_bsp30() {
     const Aabb tele_box{-48.0f, 420.0f, 0.0f, 48.0f, 496.0f, 96.0f};
     models.push_back({tele_box, {0, 0, 0}, {0, 0, 0, 0}, 0, b.current_face_count(), 0});
 
+    // *6: func_breakable supply crate in front-left of spawn (shoot or crowbar to shatter!)
+    const Aabb crate_box{-152.0f, -160.0f, 0.0f, -104.0f, -112.0f, 48.0f};
+    const i32 crate_first = b.current_face_count();
+    b.add_box(crate_box, ti_haz_xy, ti_haz_xz, ti_haz_yz);
+    models.push_back({crate_box, {0, 0, 0}, {0, 0, 0, 0}, 0, crate_first, b.current_face_count() - crate_first});
+
+    // *7: func_healthcharger wall station near the north blast door
+    const Aabb charger_box{84.0f, 316.0f, 36.0f, 116.0f, 336.0f, 76.0f};
+    const i32 charger_first = b.current_face_count();
+    b.add_box(charger_box, ti_btn_xy, ti_btn_xz, ti_btn_yz, true);
+    models.push_back({charger_box, {0, 0, 0}, {0, 0, 0, 0}, 0, charger_first, b.current_face_count() - charger_first});
+
     // =========================================================================
     // Static ClipNode Trees (Hull 1 standing & Hull 3 crouching)
     // =========================================================================
@@ -720,7 +732,7 @@ std::vector<u8> generate_testchamber_bsp30() {
     const std::string entities =
         "{\n"
         "\"classname\" \"worldspawn\"\n"
-        "\"message\" \"GoldSrc Reborn Test Chamber v0.5.0\"\n"
+        "\"message\" \"GoldSrc Reborn Test Chamber v0.7.0\"\n"
         "\"skyname\" \"desert\"\n"
         "}\n"
         "{\n"
@@ -769,6 +781,28 @@ std::vector<u8> generate_testchamber_bsp30() {
         "\"origin\" \"-340 0 48\"\n"
         "\"health\" \"6\"\n"
         "\"spawnflags\" \"4\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"func_breakable\"\n"
+        "\"model\" \"*6\"\n"
+        "\"health\" \"25\"\n"
+        "\"material\" \"1\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"func_healthcharger\"\n"
+        "\"model\" \"*7\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"item_healthkit\"\n"
+        "\"origin\" \"-140 -220 16\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"item_battery\"\n"
+        "\"origin\" \"140 -220 16\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"weapon_shotgun\"\n"
+        "\"origin\" \"140 -140 16\"\n"
         "}\n";
 
     return b.serialize(entities, textures, models);

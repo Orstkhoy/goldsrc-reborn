@@ -36,6 +36,15 @@ struct HudStatusState {
     int suit = 25;
     int ammo_clip = 17;
     int ammo_reserve = 68;
+    bool is_melee = false;
+    bool is_reloading = false;
+    bool muzzle_flash = false;
+    bool is_dead = false;
+    std::string weapon_name = "9MM HANDGUN";
+    f32 flash_r = 0.0f;
+    f32 flash_g = 0.0f;
+    f32 flash_b = 0.0f;
+    f32 flash_a = 0.0f;
     bool show_crosshair = true;
     bool show_use_prompt = false;
     bool on_ladder = false;

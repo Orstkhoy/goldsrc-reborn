@@ -69,6 +69,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var optFootsteps = true
     private var optHudDraw = true
     private var optCrosshair = true
+    private var optDrawViewmodel = true
 
     private val discoveredMaps = mutableListOf<MapEntry>(
         MapEntry("gsr_testchamber.bsp (Built-in)", null)
@@ -120,7 +121,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
 
         statusLabel = TextView(this).apply {
-            text = "GoldSrc Reborn v0.6.1 [Vulkan]"
+            text = "GoldSrc Reborn v0.7.0 [Vulkan]"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.argb(145, 12, 14, 18))
             setPadding(14, 10, 14, 10)
@@ -162,10 +163,49 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         )
 
-        // Bottom-Right Mobile Action Buttons (Walk/Noclip, Crouch, Jump)
+        // Bottom-Right Mobile Action Cluster:
+        // Top combat row (WEP, RLD, FIRE) + bottom movement row (Walk, Crouch, USE, JUMP)
+        val actionCluster = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            setPadding(20, 10, 24, 22)
+        }
+
+        val combatRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, 0, 0, 12)
+        }
+
+        val wepBtn = makeHudButton("WEP", Color.argb(190, 62, 74, 96)) {
+            nativeCycleWeapon()
+        }
+        combatRow.addView(wepBtn, btnMargin)
+
+        val rldBtn = makeHudButton("RLD", Color.argb(190, 74, 86, 62)) {
+            nativeTriggerReload()
+        }
+        combatRow.addView(rldBtn, btnMargin)
+
+        val fireBtn = Button(this).apply {
+            text = "FIRE"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(225, 206, 46, 36))
+            setPadding(36, 22, 36, 22)
+            setOnTouchListener { _, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { nativeSetFire(true); true }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { nativeSetFire(false); true }
+                    else -> false
+                }
+            }
+        }
+        combatRow.addView(fireBtn, btnMargin)
+        actionCluster.addView(combatRow)
+
         val actionBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(20, 14, 24, 24)
+            gravity = Gravity.END
         }
 
         noclipBtn = makeHudButton("Walk", Color.argb(180, 42, 92, 62)) {
@@ -213,9 +253,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             }
         }
         actionBar.addView(jumpBtn, btnMargin)
+        actionCluster.addView(actionBar)
 
         root.addView(
-            actionBar,
+            actionCluster,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -244,6 +285,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         optFootsteps = prefs.getBoolean("snd_footsteps", true)
         optHudDraw = prefs.getBoolean("hud_draw", true)
         optCrosshair = prefs.getBoolean("crosshair", true)
+        optDrawViewmodel = prefs.getBoolean("r_drawviewmodel", true)
     }
 
     private fun saveAndApplyAllOptions() {
@@ -263,12 +305,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             .putBoolean("snd_footsteps", optFootsteps)
             .putBoolean("hud_draw", optHudDraw)
             .putBoolean("crosshair", optCrosshair)
+            .putBoolean("r_drawviewmodel", optDrawViewmodel)
             .apply()
 
         if (surfaceReady) {
             val cmd = String.format(
                 Locale.US,
-                "default_fov %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d; volume %.2f; snd_mute %d; snd_footsteps %d; hud_draw %d; crosshair %d",
+                "default_fov %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d; volume %.2f; snd_mute %d; snd_footsteps %d; hud_draw %d; crosshair %d; r_drawviewmodel %d",
                 optFov,
                 optSensitivity,
                 if (optInvertY) 1 else 0,
@@ -283,7 +326,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 if (optMute) 1 else 0,
                 if (optFootsteps) 1 else 0,
                 if (optHudDraw) 1 else 0,
-                if (optCrosshair) 1 else 0
+                if (optCrosshair) 1 else 0,
+                if (optDrawViewmodel) 1 else 0
             )
             nativeExecuteCommand(cmd)
         }
@@ -363,6 +407,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         addSwitch("6-Sided Skybox (r_skybox)", optSkybox) { optSkybox = it }
         addSwitch("2D GoldSrc HUD (hud_draw)", optHudDraw) { optHudDraw = it }
         addSwitch("Center Crosshair (crosshair)", optCrosshair) { optCrosshair = it }
+        addSwitch("3D Weapon Viewmodel (r_drawviewmodel)", optDrawViewmodel) { optDrawViewmodel = it }
         addSwitch("Show FPS & Speed HUD (cl_showpos)", optShowPos) { optShowPos = it }
 
         addSection("CONTROLS & PHYSICS")
@@ -403,6 +448,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 optFootsteps = true
                 optHudDraw = true
                 optCrosshair = true
+                optDrawViewmodel = true
                 saveAndApplyAllOptions()
                 Toast.makeText(this, "Options reset to GoldSrc defaults", Toast.LENGTH_SHORT).show()
             }
@@ -423,7 +469,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun showConsoleDialog() {
         val input = EditText(this).apply {
-            hint = "e.g. default_fov 105; sv_gravity 200; noclip"
+            hint = "e.g. impulse 101; god; default_fov 105; noclip"
             setSingleLine(true)
         }
         AlertDialog.Builder(this)
@@ -536,6 +582,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             nativeClearRegisteredAssets()
             scanDir(rootChildrenUri, "", 0)
 
+            // Eagerly preload core Half-Life viewmodels & weapon/item sounds (small ~4 MB total)
+            preloadCoreWeaponAssets(indexedAssets)
+
             runOnUiThread {
                 assetUriIndex.clear()
                 assetUriIndex.putAll(indexedAssets)
@@ -553,6 +602,33 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 }
             }
         }.start()
+    }
+
+    private fun preloadCoreWeaponAssets(index: Map<String, Uri>) {
+        val coreAssets = arrayOf(
+            "models/v_crowbar.mdl", "models/v_crowbart.mdl",
+            "models/v_9mmhandgun.mdl", "models/v_9mmhandgunt.mdl",
+            "models/v_357.mdl", "models/v_357t.mdl",
+            "models/v_shotgun.mdl", "models/v_shotgunt.mdl",
+            "models/v_9mmar.mdl", "models/v_9mmart.mdl",
+            "sound/weapons/cbar_miss1.wav", "sound/weapons/cbar_hit1.wav",
+            "sound/weapons/pl_gun3.wav", "sound/weapons/357_shot1.wav",
+            "sound/weapons/sbarrel1.wav", "sound/weapons/hks1.wav",
+            "sound/weapons/reload1.wav", "sound/items/smallmedkit1.wav",
+            "sound/items/gunpickup2.wav", "sound/items/suitchargeok1.wav",
+            "sound/debris/bustcrate1.wav", "sound/debris/bustglass1.wav",
+            "sound/player/pl_pain2.wav"
+        )
+        for (rel in coreAssets) {
+            val uri = index[rel] ?: continue
+            try {
+                val data = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (data != null && data.isNotEmpty() && data.size <= 4 * 1024 * 1024) {
+                    nativeRegisterExternalAsset(rel, data)
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun preloadMapAssetsFromIndex(bspBytes: ByteArray) {
@@ -785,6 +861,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeSetMoveInput(forward: Float, strafe: Float)
     private external fun nativeSetJump(pressed: Boolean)
     private external fun nativeSetUse(pressed: Boolean)
+    private external fun nativeSetFire(pressed: Boolean)
+    private external fun nativeTriggerReload()
+    private external fun nativeCycleWeapon()
     private external fun nativeSetCrouch(enabled: Boolean)
     private external fun nativeSetNoclip(enabled: Boolean)
     private external fun nativeSetFullbright(enabled: Boolean)

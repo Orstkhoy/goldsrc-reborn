@@ -47,10 +47,16 @@ This document defines the exact scope, target modules, and acceptance criteria f
 - **`gsr_world` (`engine/world/`):** Standalone simulation for `func_door`, `func_door_rotating`, `func_button`, `func_plat`, `func_ladder`, `func_water`, `trigger_once`, `trigger_multiple`, `trigger_teleport` + `info_teleport_destination`, `ambient_generic`, live GPU brush animation, and 12-channel GoldSrc dynamic lightstyles (`0..11`).
 - **Water, Ladders & Footsteps (`engine/physics/`):** Dynamic solid AABB collision, 3D swimming/buoyancy, ladder climbing, cadence-matched footsteps/jumps/splashes, `E` / Android `USE` button, and Audio Options.
 
-### `v0.6.0` — GoldSrc C-ABI Compatibility Bridge (`hl.dll` / `client.dll`) & 2D HUD *(Shipped)*
-- **Server Game Bridge (`engine/compat/src/server_bridge.cpp`):** Cross-platform `LoadLibrary`/`dlopen` loader, `GiveFnptrsToDll`/`GetEntityAPI(2)`, 1024-slot `edict_t` pool, 256 KB 64-bit-safe string arena, BSP trace/audio/CVar/UserMessage callbacks.
-- **Client Game Bridge (`engine/compat/src/client_bridge.cpp`):** `cl_enginefunc_t`, `studio_api_t`, `efx_api_t`, `event_api_t`, UserMessage dispatch, and `HUD_Redraw` forwarding.
-- **Vulkan 2D HUD & Bitmap Font (`engine/ui/`, `shaders/ui/hud_2d.*`):** Single-draw-call pre-rotation-aware 2D HUD (crosshair, classic Half-Life amber `HEALTH`/`HEV` bar, `[E] USE` prompt, `~` console overlay, `sprites/hud.txt` parser) + Android lazy background `/valve/` indexing.
+### `v0.6.0`–`v0.6.1` — GoldSrc C-ABI Bridge, 2D HUD & Real Half-Life BSP/WAD3 Fixes *(Shipped)*
+- **Server & Client Game Bridges (`engine/compat/`):** Cross-platform `LoadLibrary`/`dlopen` loader, 1024-slot `edict_t` pool, 256 KB string arena, UserMessage dispatch, and `HUD_Redraw` forwarding.
+- **Vulkan 2D HUD & Bitmap Font (`engine/ui/`, `shaders/ui/hud_2d.*`):** Single-draw-call pre-rotation-aware 2D HUD + Android lazy background `/valve/` indexing.
+- **BSP T-Junction Newell Winding & WAD3 Cache (`v0.6.1`):** Full-polygon Newell normal winding eliminates missing walls on real Half-Life maps (`boot_camp.bsp`, `crossfire.bsp`), and Android WAD caching persists across SAF folder picker lifecycle restarts.
+
+### `v0.7.0` — Playable Weapons, 3D Viewmodels, Health/HEV/Damage, Pickups & Breakables *(Shipped)*
+- **5-Weapon Arsenal (`engine/world/src/weapons.cpp`):** Crowbar, 9mm Handgun, .357 Magnum, SPAS-12 Shotgun (6-pellet spread), and MP5 9mm AR with clips, reserve ammo, reloading, recoil kick, walk bobbing, and procedural audio synths.
+- **Vulkan Cleared-Depth 3D Viewmodel Pass (Pass 3.5):** Renders authentic `/valve/models/v_*.mdl` animated viewmodels (plus clean-room procedural 3D fallback weapons) without wall clipping inside a single tile-friendly render pass.
+- **Working Health, HEV Armor, Damage, Pickups & Breakables:** Fall damage, underwater drowning, `trigger_hurt`, 80% HEV armor absorption, death & respawn, `item_healthkit`, `item_battery`, `weapon_*`/`ammo_*` pickups, `func_healthcharger`/`func_recharge` wall chargers, shootable `func_breakable` crates/glass, and `impulse 101` / `god` commands.
+- **Mobile & Desktop Combat Controls + Seamless Skybox:** Android `FIRE`, `RLD`, `WEP` buttons + automatic `/valve/models/v_*.mdl` & weapon WAV preloading; Desktop RMB/Enter Fire, `R` Reload, `1`–`5`/`Q`/Scroll Wheel; fixed GoldSrc skybox face orientation seam (`bk/ft/up/dn/rt/lf`).
 
 ---
 
@@ -58,8 +64,8 @@ This document defines the exact scope, target modules, and acceptance criteria f
 
 ---
 
-### `v0.7.0` — Networking & Multiplayer (Client / Server)
-**Goal:** Playable local & LAN multiplayer with backwards-compatible GoldSrc protocol support and modern client-side prediction.
+### `v0.8.0` — Networking & Multiplayer (LAN, Self-Hosted & Non-VAC Community Servers)
+**Goal:** Playable local, LAN, and non-VAC community multiplayer with backwards-compatible GoldSrc protocol support and modern client-side prediction.
 
 - **Deliverables:**
   - **Transport Layer (`engine/net/`)**: Cross-platform non-blocking UDP sockets (Winsock2 / POSIX), reliable/unreliable fragmented `netchan`, and clean listen-server + dedicated-server loop.
@@ -70,7 +76,7 @@ This document defines the exact scope, target modules, and acceptance criteria f
 
 ---
 
-### `v0.8.0` — Android Polish, Performance & In-Engine UI
+### `v0.9.0` — Android Performance Polish, Controller/Gyro & Modern RHI Backends (DX12 / Metal)
 **Goal:** Make the Android experience rival or surpass Xash3D-FWGS on phones, tablets, and handhelds (Retroid, Odin, Steam Deck).
 
 - **Deliverables:**

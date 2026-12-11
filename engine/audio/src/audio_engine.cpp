@@ -348,6 +348,19 @@ void AudioEngine::register_builtin_clips() {
     register_clip("doors/doormove1.wav", synth_door_slide(), true);
     register_clip("debris/beamstart7.wav", synth_teleport(), true);
     register_clip("ambience/labdrone1.wav", synth_ambient_hum(), true);
+    register_clip("weapons/cbar_miss1.wav", synth_crowbar_swing(), true);
+    register_clip("weapons/cbar_hit1.wav", synth_crowbar_hit(), true);
+    register_clip("weapons/pl_gun3.wav", synth_gunshot(0.85f, 0.24f, 11), true);
+    register_clip("weapons/357_shot1.wav", synth_gunshot(1.35f, 0.42f, 23), true);
+    register_clip("weapons/sbarrel1.wav", synth_gunshot(1.55f, 0.48f, 37), true);
+    register_clip("weapons/hks1.wav", synth_gunshot(0.75f, 0.20f, 51), true);
+    register_clip("weapons/reload1.wav", synth_reload_click(), true);
+    register_clip("items/smallmedkit1.wav", synth_pickup_chime(true), true);
+    register_clip("items/gunpickup2.wav", synth_pickup_chime(false), true);
+    register_clip("items/suitchargeok1.wav", synth_pickup_chime(true), true);
+    register_clip("debris/bustcrate1.wav", synth_breakable_shatter(false), true);
+    register_clip("debris/bustglass1.wav", synth_breakable_shatter(true), true);
+    register_clip("player/pl_pain2.wav", synth_player_pain(), true);
 }
 
 void AudioEngine::register_clip(std::string key, SoundClip clip, bool is_builtin) {

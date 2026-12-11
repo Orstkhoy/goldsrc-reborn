@@ -91,6 +91,7 @@ std::array<f32, 12> evaluate_goldsrc_lightstyles(f32 time_seconds) noexcept {
 
 void WorldSimulation::clear() {
     entities_.clear();
+    pickups_.clear();
     teleport_dests_.clear();
     water_volumes_.clear();
     ladder_volumes_.clear();
@@ -98,6 +99,9 @@ void WorldSimulation::clear() {
     dirty_slices_.clear();
     sound_events_.clear();
     teleport_events_.clear();
+    pickup_events_.clear();
+    damage_events_.clear();
+    pending_changelevel_.clear();
     prev_use_pressed_ = false;
     has_nearby_usable_ = false;
 }
@@ -151,6 +155,47 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
                 ambients_.push_back(std::move(amb));
             }
             continue;
+        }
+
+        // 2b. Point pickups (healthkits, HEV batteries, weapons, ammo)
+        {
+            Vec3 org_g{};
+            if (parse_vec3(get_kv_str(ent.kv, "origin"), org_g)) {
+                if (cls == "item_healthkit") {
+                    pickups_.push_back({PickupKind::Health, WeaponId::Handgun9mm, 25, org_g, 0.0f});
+                    continue;
+                } else if (cls == "item_battery") {
+                    pickups_.push_back({PickupKind::Battery, WeaponId::Handgun9mm, 15, org_g, 0.0f});
+                    continue;
+                } else if (cls == "weapon_crowbar") {
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Crowbar, 0, org_g, 0.0f});
+                    continue;
+                } else if (cls == "weapon_9mmhandgun" || cls == "weapon_glock") {
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Handgun9mm, 17, org_g, 0.0f});
+                    continue;
+                } else if (cls == "weapon_357" || cls == "weapon_python") {
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Magnum357, 6, org_g, 0.0f});
+                    continue;
+                } else if (cls == "weapon_shotgun") {
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Shotgun, 8, org_g, 0.0f});
+                    continue;
+                } else if (cls == "weapon_9mmar" || cls == "weapon_mp5") {
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Mp5, 25, org_g, 0.0f});
+                    continue;
+                } else if (cls == "ammo_9mmclip" || cls == "ammo_glockclip") {
+                    pickups_.push_back({PickupKind::Ammo, WeaponId::Handgun9mm, 17, org_g, 0.0f});
+                    continue;
+                } else if (cls == "ammo_9mmbox" || cls == "ammo_9mmar" || cls == "ammo_mp5clip") {
+                    pickups_.push_back({PickupKind::Ammo, WeaponId::Mp5, 50, org_g, 0.0f});
+                    continue;
+                } else if (cls == "ammo_357") {
+                    pickups_.push_back({PickupKind::Ammo, WeaponId::Magnum357, 6, org_g, 0.0f});
+                    continue;
+                } else if (cls == "ammo_buckshot") {
+                    pickups_.push_back({PickupKind::Ammo, WeaponId::Shotgun, 12, org_g, 0.0f});
+                    continue;
+                }
+            }
         }
 
         // 3. Brush-based interactive entities & volumes (model = "*N")
@@ -271,6 +316,36 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
             be.solid = false;
             be.wait_seconds = 0.6f;
             entities_.push_back(std::move(be));
+        } else if (cls == "func_breakable") {
+            be.kind = BrushEntityKind::Breakable;
+            be.solid = true;
+            be.touch_activatable = false;
+            be.health = std::max(1.0f, get_kv_float(ent.kv, "health", 25.0f));
+            const int mat = static_cast<int>(get_kv_float(ent.kv, "material", 1.0f));
+            be.is_glass = (mat == 0 || mat == 7);
+            entities_.push_back(std::move(be));
+        } else if (cls == "func_healthcharger") {
+            be.kind = BrushEntityKind::HealthCharger;
+            be.solid = true;
+            be.touch_activatable = false;
+            be.charger_pool = 50.0f;
+            entities_.push_back(std::move(be));
+        } else if (cls == "func_recharge") {
+            be.kind = BrushEntityKind::SuitCharger;
+            be.solid = true;
+            be.touch_activatable = false;
+            be.charger_pool = 50.0f;
+            entities_.push_back(std::move(be));
+        } else if (cls == "trigger_hurt") {
+            be.kind = BrushEntityKind::TriggerHurt;
+            be.solid = false;
+            be.hurt_damage = std::max(1.0f, get_kv_float(ent.kv, "dmg", 15.0f));
+            entities_.push_back(std::move(be));
+        } else if (cls == "trigger_changelevel") {
+            be.kind = BrushEntityKind::TriggerChangeLevel;
+            be.solid = false;
+            be.target = get_kv_str(ent.kv, "map");
+            entities_.push_back(std::move(be));
         }
     }
 
@@ -385,6 +460,50 @@ void WorldSimulation::emit_dirty_slice(const BrushEntity& ent) {
     dirty_slices_.push_back(std::move(slice));
 }
 
+void WorldSimulation::emit_collapsed_slice(const BrushEntity& ent) {
+    if (ent.base_vertices.empty()) return;
+    DirtyVertexSlice slice{};
+    slice.first_vertex = ent.first_vertex;
+    slice.vertices = ent.base_vertices;
+    for (auto& v : slice.vertices) {
+        v.pos[0] = 0.0f;
+        v.pos[1] = -99999.0f;
+        v.pos[2] = 0.0f;
+    }
+    dirty_slices_.push_back(std::move(slice));
+}
+
+bool WorldSimulation::damage_entity(i32 entity_id, f32 damage) {
+    if (entity_id <= 0 || damage <= 0.0f) return false;
+    for (auto& ent : entities_) {
+        if (ent.id != entity_id) continue;
+        if (ent.kind == BrushEntityKind::Breakable && !ent.broken) {
+            ent.health -= damage;
+            if (ent.health <= 0.0f) {
+                ent.broken = true;
+                ent.solid = false;
+                emit_collapsed_slice(ent);
+                sound_events_.push_back({
+                    ent.is_glass ? "debris/bustglass1.wav" : "debris/bustcrate1.wav",
+                    entity_center_yup(ent),
+                    0.95f,
+                    1.0f,
+                    true
+                });
+                if (!ent.target.empty()) {
+                    fire_target(ent.target);
+                }
+            }
+            return true;
+        }
+        if (ent.kind == BrushEntityKind::Button) {
+            activate_entity(ent);
+            return true;
+        }
+    }
+    return false;
+}
+
 void WorldSimulation::step(
     Vec3 player_origin_goldsrc,
     Vec3 player_eye_yup,
@@ -413,10 +532,12 @@ void WorldSimulation::step(
         const Vec3 emin{ent.base_mins_goldsrc.x + ofs.x, ent.base_mins_goldsrc.y + ofs.y, ent.base_mins_goldsrc.z + ofs.z};
         const Vec3 emax{ent.base_maxs_goldsrc.x + ofs.x, ent.base_maxs_goldsrc.y + ofs.y, ent.base_maxs_goldsrc.z + ofs.z};
 
-        // Check if within Use reach (<= 112 units and loosely in front of player)
+        // Check if within Use reach (<= 118 units and loosely in front of player)
         if (ent.kind == BrushEntityKind::Button ||
             ent.kind == BrushEntityKind::Door ||
-            ent.kind == BrushEntityKind::DoorRotating) {
+            ent.kind == BrushEntityKind::DoorRotating ||
+            ent.kind == BrushEntityKind::HealthCharger ||
+            ent.kind == BrushEntityKind::SuitCharger) {
             const Vec3 center_y = entity_center_yup(ent);
             const Vec3 to_ent{
                 center_y.x - player_eye_yup.x,
@@ -428,7 +549,31 @@ void WorldSimulation::step(
                 const f32 inv = (dist > 1e-4f) ? (1.0f / dist) : 1.0f;
                 const f32 facing = math::dot({to_ent.x * inv, to_ent.y * inv, to_ent.z * inv}, look_dir_yup);
                 if (facing > 0.25f || dist < 56.0f) {
-                    if (ent.kind == BrushEntityKind::Button || ent.touch_activatable) {
+                    if (ent.kind == BrushEntityKind::HealthCharger || ent.kind == BrushEntityKind::SuitCharger) {
+                        if (ent.charger_pool > 0.5f) {
+                            has_nearby_usable_ = true;
+                            if (use_pressed) {
+                                const f32 rate = 22.0f * dt;
+                                ent.charger_accum += rate;
+                                if (ent.charger_accum >= 1.0f) {
+                                    const int units = std::min(static_cast<int>(ent.charger_accum), static_cast<int>(ent.charger_pool));
+                                    if (units > 0) {
+                                        ent.charger_accum -= static_cast<f32>(units);
+                                        ent.charger_pool -= static_cast<f32>(units);
+                                        pickup_events_.push_back({
+                                            ent.kind == BrushEntityKind::HealthCharger ? PickupKind::Health : PickupKind::Battery,
+                                            WeaponId::Handgun9mm,
+                                            units
+                                        });
+                                        if (ent.cooldown <= 0.0f) {
+                                            ent.cooldown = 0.45f;
+                                            sound_events_.push_back({"items/suitchargeok1.wav", center_y, 0.7f, 1.0f, true});
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (ent.kind == BrushEntityKind::Button || ent.touch_activatable) {
                         has_nearby_usable_ = true;
                         const f32 score = dist - facing * 40.0f;
                         if (score < best_use_score) {
@@ -469,6 +614,16 @@ void WorldSimulation::step(
                         }
                     }
                 }
+            } else if (ent.kind == BrushEntityKind::TriggerHurt) {
+                if (ent.cooldown <= 0.0f) {
+                    ent.cooldown = 0.50f;
+                    damage_events_.push_back({ent.hurt_damage, false});
+                }
+            } else if (ent.kind == BrushEntityKind::TriggerChangeLevel) {
+                if (!ent.fired_once && !ent.target.empty()) {
+                    ent.fired_once = true;
+                    pending_changelevel_ = ent.target;
+                }
             } else if (ent.touch_activatable &&
                        (ent.kind == BrushEntityKind::Door ||
                         ent.kind == BrushEntityKind::DoorRotating ||
@@ -483,9 +638,36 @@ void WorldSimulation::step(
         activate_entity(*best_usable);
     }
 
+    // 1b. Point Pickups (healthkits, HEV batteries, weapons, ammo)
+    for (auto& pk : pickups_) {
+        if (pk.respawn_timer > 0.0f) {
+            pk.respawn_timer = std::max(0.0f, pk.respawn_timer - dt);
+            continue;
+        }
+        const f32 dx = player_origin_goldsrc.x - pk.origin_goldsrc.x;
+        const f32 dy = player_origin_goldsrc.y - pk.origin_goldsrc.y;
+        const f32 dz = player_origin_goldsrc.z - pk.origin_goldsrc.z;
+        if (dx * dx + dy * dy + dz * dz <= 48.0f * 48.0f) {
+            pk.respawn_timer = 20.0f;
+            pickup_events_.push_back({pk.kind, pk.weapon, pk.amount});
+            sound_events_.push_back({
+                (pk.kind == PickupKind::Health || pk.kind == PickupKind::Battery)
+                    ? "items/smallmedkit1.wav"
+                    : "items/gunpickup2.wav",
+                physics::BspCollisionWorld::goldsrc_to_yup(pk.origin_goldsrc),
+                0.85f,
+                1.0f,
+                false
+            });
+        }
+    }
+
     // 2. Advance mover state machines & emit updated vertex slices
     for (auto& ent : entities_) {
-        if (!ent.solid) continue;
+        if (!ent.solid || ent.kind == BrushEntityKind::Breakable ||
+            ent.kind == BrushEntityKind::HealthCharger || ent.kind == BrushEntityKind::SuitCharger) {
+            continue;
+        }
 
         const f32 prev_progress = ent.progress;
         const f32 rate = ent.speed / std::max(1.0f, std::abs(ent.travel_distance));
@@ -560,6 +742,32 @@ std::vector<TeleportEvent> WorldSimulation::take_teleport_events() {
     std::vector<TeleportEvent> out;
     out.swap(teleport_events_);
     return out;
+}
+
+std::vector<PickupEvent> WorldSimulation::take_pickup_events() {
+    std::vector<PickupEvent> out;
+    out.swap(pickup_events_);
+    return out;
+}
+
+std::vector<DamageEvent> WorldSimulation::take_damage_events() {
+    std::vector<DamageEvent> out;
+    out.swap(damage_events_);
+    return out;
+}
+
+std::string WorldSimulation::take_changelevel_request() {
+    std::string out;
+    out.swap(pending_changelevel_);
+    return out;
+}
+
+u32 WorldSimulation::intact_breakable_count() const noexcept {
+    u32 count = 0;
+    for (const auto& e : entities_) {
+        if (e.kind == BrushEntityKind::Breakable && !e.broken) ++count;
+    }
+    return count;
 }
 
 MoverState WorldSimulation::entity_state_by_targetname(std::string_view targetname) const noexcept {

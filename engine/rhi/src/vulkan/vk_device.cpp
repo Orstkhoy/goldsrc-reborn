@@ -114,7 +114,7 @@ std::array<SkyboxVertex, 36> build_skybox_vertices() {
         // 4: -Z (front)
         {{-1,-1,-1},{0,1}}, {{ 1,-1,-1},{1,1}}, {{ 1, 1,-1},{1,0}},
         {{-1,-1,-1},{0,1}}, {{ 1, 1,-1},{1,0}}, {{-1, 1,-1},{0,0}},
-        // 5: +Z (back)
+        // 5: +Z (back) — left is +X (meets rt's right edge), right is -X (meets lf's left edge)
         {{ 1,-1, 1},{0,1}}, {{-1,-1, 1},{1,1}}, {{-1, 1, 1},{1,0}},
         {{ 1,-1, 1},{0,1}}, {{-1, 1, 1},{1,0}}, {{ 1, 1, 1},{0,0}}
     }};
@@ -408,6 +408,7 @@ public:
 
     ~VulkanDevice() override {
         wait_idle();
+        destroy_viewmodel_resources();
         destroy_hud_resources();
         destroy_sprite_resources();
         destroy_skybox_resources();
@@ -522,6 +523,100 @@ public:
             std::memcpy(hud_vb_mapped_, vertices.data(), count * sizeof(HudVertexData));
         }
         hud_vertex_count_ = static_cast<u32>(count);
+    }
+
+    Result<bool> upload_viewmodel(const ViewmodelUploadData& vm) override {
+        if (surface_ == VK_NULL_HANDLE || command_pool_ == VK_NULL_HANDLE || world_desc_layout_ == VK_NULL_HANDLE) {
+            return true;
+        }
+        wait_idle();
+        destroy_viewmodel_resources();
+
+        if (vm.vertices.empty() || vm.indices.empty() || vm.textures.empty()) {
+            return true;
+        }
+
+        const VkMemoryPropertyFlags host_flags =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        const VkDeviceSize vb_size = static_cast<VkDeviceSize>(vm.vertices.size() * sizeof(WorldVertexData));
+        const VkDeviceSize ib_size = static_cast<VkDeviceSize>(vm.indices.size() * sizeof(u32));
+
+        if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, vm_vb_, vm_vb_mem_) ||
+            vkMapMemory(device_, vm_vb_mem_, 0, vb_size, 0, &vm_vb_mapped_) != VK_SUCCESS) {
+            destroy_viewmodel_resources();
+            return Error{"Failed to allocate viewmodel vertex buffer"};
+        }
+        std::memcpy(vm_vb_mapped_, vm.vertices.data(), static_cast<std::size_t>(vb_size));
+        vm_vb_capacity_ = vm.vertices.size();
+
+        if (!create_buffer(ib_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, host_flags, vm_ib_, vm_ib_mem_)) {
+            destroy_viewmodel_resources();
+            return Error{"Failed to allocate viewmodel index buffer"};
+        }
+        void* ib_map = nullptr;
+        if (vkMapMemory(device_, vm_ib_mem_, 0, ib_size, 0, &ib_map) != VK_SUCCESS) {
+            destroy_viewmodel_resources();
+            return Error{"Failed to map viewmodel index buffer"};
+        }
+        std::memcpy(ib_map, vm.indices.data(), static_cast<std::size_t>(ib_size));
+        vkUnmapMemory(device_, vm_ib_mem_);
+
+        // 4x4 white fallback lightmap for binding 1
+        static constexpr std::array<u8, 64> kWhite4x4 = {
+            255,255,255,255, 255,255,255,255, 255,255,255,255, 255,255,255,255,
+            255,255,255,255, 255,255,255,255, 255,255,255,255, 255,255,255,255,
+            255,255,255,255, 255,255,255,255, 255,255,255,255, 255,255,255,255,
+            255,255,255,255, 255,255,255,255, 255,255,255,255, 255,255,255,255
+        };
+        if (!upload_rgba8_texture(WorldTextureData{4, 4, kWhite4x4}, vm_white_tex_)) {
+            destroy_viewmodel_resources();
+            return Error{"Failed to upload viewmodel white texture"};
+        }
+
+        vm_textures_.reserve(vm.textures.size());
+        for (const auto& t : vm.textures) {
+            GpuTexture gpu_t{};
+            if (!upload_rgba8_texture(t, gpu_t)) {
+                destroy_viewmodel_resources();
+                return Error{"Failed to upload viewmodel skin texture"};
+            }
+            vm_textures_.push_back(gpu_t);
+        }
+
+        const u32 tex_count = static_cast<u32>(vm_textures_.size());
+        VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, tex_count * 2u};
+        VkDescriptorPoolCreateInfo pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, tex_count, 1, &pool_size};
+        if (vkCreateDescriptorPool(device_, &pool_ci, nullptr, &vm_desc_pool_) != VK_SUCCESS) {
+            destroy_viewmodel_resources();
+            return Error{"Failed to create viewmodel descriptor pool"};
+        }
+
+        std::vector<VkDescriptorSetLayout> layouts(tex_count, world_desc_layout_);
+        VkDescriptorSetAllocateInfo alloc_i{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, vm_desc_pool_, tex_count, layouts.data()};
+        vm_desc_sets_.resize(tex_count, VK_NULL_HANDLE);
+        if (vkAllocateDescriptorSets(device_, &alloc_i, vm_desc_sets_.data()) != VK_SUCCESS) {
+            destroy_viewmodel_resources();
+            return Error{"Failed to allocate viewmodel descriptor sets"};
+        }
+
+        for (u32 i = 0; i < tex_count; ++i) {
+            VkDescriptorImageInfo diff_i{diffuse_sampler_, vm_textures_[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkDescriptorImageInfo lm_i{lightmap_sampler_, vm_white_tex_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            std::array<VkWriteDescriptorSet, 2> w{};
+            w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, vm_desc_sets_[i], 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &diff_i, nullptr, nullptr};
+            w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, vm_desc_sets_[i], 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &lm_i, nullptr, nullptr};
+            vkUpdateDescriptorSets(device_, 2, w.data(), 0, nullptr);
+        }
+
+        vm_batches_.assign(vm.batches.begin(), vm.batches.end());
+        has_viewmodel_ = true;
+        return true;
+    }
+
+    void update_viewmodel_vertices(std::span<const WorldVertexData> vertices) override {
+        if (!has_viewmodel_ || !vm_vb_mapped_ || vertices.empty()) return;
+        const std::size_t n = std::min(vertices.size(), vm_vb_capacity_);
+        std::memcpy(vm_vb_mapped_, vertices.data(), n * sizeof(WorldVertexData));
     }
 
     void resize(u32 width, u32 height) override {
@@ -1861,6 +1956,53 @@ private:
             vkCmdDrawIndexed(cmd, cube_index_count_, 1, cube_index_offset_, 0, 0);
         }
 
+        // Pass 3.5: First-Person 3D Weapon Viewmodel (Cleared Tile Depth so gun never clips walls!)
+        if (has_world_ && input.draw_viewmodel && has_viewmodel_ && world_pipeline_ != VK_NULL_HANDLE && !vm_batches_.empty()) {
+            VkClearAttachment depth_clear{};
+            depth_clear.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+            depth_clear.clearValue.depthStencil = {1.0f, 0};
+            VkClearRect clear_rect{};
+            clear_rect.rect = {{0, 0}, swapchain_extent_};
+            clear_rect.baseArrayLayer = 0;
+            clear_rect.layerCount = 1;
+            vkCmdClearAttachments(cmd, 1, &depth_clear, 1, &clear_rect);
+
+            const f32 vm_fov_y = 66.0f * math::kPi / 180.0f;
+            const math::Mat4 vm_proj = math::multiply(pre_rot, math::perspective_vk(vm_fov_y, aspect, 1.0f, 512.0f));
+            math::Mat4 vm_model = math::rotate_x(input.viewmodel_pitch_kick);
+            vm_model.at(3, 0) += input.viewmodel_offset.x;
+            vm_model.at(3, 1) += input.viewmodel_offset.y;
+            vm_model.at(3, 2) += input.viewmodel_offset.z;
+            const math::Mat4 vm_mvp = math::multiply(vm_proj, vm_model);
+
+            BspPushConstants vmpc{};
+            std::memcpy(vmpc.view_proj, vm_mvp.m.data(), sizeof(vmpc.view_proj));
+            vmpc.params[0] = input.muzzle_flash ? 2.4f : 1.0f;
+            vmpc.params[1] = 0.0f;
+            vmpc.params[2] = input.time_seconds;
+            vmpc.params[3] = 0.0f;
+            std::memcpy(vmpc.lightstyles, input.lightstyles.data(), sizeof(vmpc.lightstyles));
+
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_);
+            const VkDeviceSize offset = 0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &vm_vb_, &offset);
+            vkCmdBindIndexBuffer(cmd, vm_ib_, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdPushConstants(
+                cmd, world_pipeline_layout_,
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0, sizeof(BspPushConstants), &vmpc
+            );
+
+            for (const auto& vb : vm_batches_) {
+                if (vb.texture_index >= vm_desc_sets_.size()) continue;
+                vkCmdBindDescriptorSets(
+                    cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
+                    0, 1, &vm_desc_sets_[vb.texture_index], 0, nullptr
+                );
+                vkCmdDrawIndexed(cmd, vb.index_count, 1, vb.first_index, 0, 0);
+            }
+        }
+
         // Pass 4: 2D Orthographic HUD & Bitmap Font Overlay (Single Draw Call, Pre-Rotation Aware!)
         if (hud_vertex_count_ > 0 && hud_pipeline_ != VK_NULL_HANDLE &&
             hud_vb_ != VK_NULL_HANDLE && hud_desc_set_ != VK_NULL_HANDLE) {
@@ -1939,6 +2081,28 @@ private:
             skybox_desc_pool_ = VK_NULL_HANDLE;
         }
         for (auto& t : skybox_textures_) destroy_gpu_texture(t);
+    }
+
+    void destroy_viewmodel_resources() {
+        has_viewmodel_ = false;
+        vm_vb_capacity_ = 0;
+        vm_batches_.clear();
+        vm_desc_sets_.clear();
+        if (vm_desc_pool_ != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(device_, vm_desc_pool_, nullptr);
+            vm_desc_pool_ = VK_NULL_HANDLE;
+        }
+        for (auto& t : vm_textures_) destroy_gpu_texture(t);
+        vm_textures_.clear();
+        destroy_gpu_texture(vm_white_tex_);
+        if (vm_vb_mapped_ != nullptr && vm_vb_mem_ != VK_NULL_HANDLE) {
+            vkUnmapMemory(device_, vm_vb_mem_);
+            vm_vb_mapped_ = nullptr;
+        }
+        if (vm_vb_ != VK_NULL_HANDLE) { vkDestroyBuffer(device_, vm_vb_, nullptr); vm_vb_ = VK_NULL_HANDLE; }
+        if (vm_vb_mem_ != VK_NULL_HANDLE) { vkFreeMemory(device_, vm_vb_mem_, nullptr); vm_vb_mem_ = VK_NULL_HANDLE; }
+        if (vm_ib_ != VK_NULL_HANDLE) { vkDestroyBuffer(device_, vm_ib_, nullptr); vm_ib_ = VK_NULL_HANDLE; }
+        if (vm_ib_mem_ != VK_NULL_HANDLE) { vkFreeMemory(device_, vm_ib_mem_, nullptr); vm_ib_mem_ = VK_NULL_HANDLE; }
     }
 
     void destroy_hud_resources() {
@@ -2105,6 +2269,20 @@ private:
     VkDescriptorSet hud_desc_set_ = VK_NULL_HANDLE;
     GpuTexture hud_font_tex_{};
 
+    // First-Person 3D Viewmodel Resources
+    VkBuffer vm_vb_ = VK_NULL_HANDLE;
+    VkDeviceMemory vm_vb_mem_ = VK_NULL_HANDLE;
+    void* vm_vb_mapped_ = nullptr;
+    std::size_t vm_vb_capacity_ = 0;
+    VkBuffer vm_ib_ = VK_NULL_HANDLE;
+    VkDeviceMemory vm_ib_mem_ = VK_NULL_HANDLE;
+    VkDescriptorPool vm_desc_pool_ = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> vm_desc_sets_;
+    std::vector<GpuTexture> vm_textures_;
+    GpuTexture vm_white_tex_{};
+    std::vector<WorldBatchData> vm_batches_;
+    bool has_viewmodel_ = false;
+
     VkCommandPool command_pool_ = VK_NULL_HANDLE;
     std::array<FrameSync, kMaxFramesInFlight> frames_{};
     u32 current_frame_ = 0;
@@ -2127,9 +2305,9 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = desc.app_name.c_str();
-    app_info.applicationVersion = VK_MAKE_VERSION(0, 6, 1);
+    app_info.applicationVersion = VK_MAKE_VERSION(0, 7, 0);
     app_info.pEngineName = "GoldSrc Reborn";
-    app_info.engineVersion = VK_MAKE_VERSION(0, 6, 1);
+    app_info.engineVersion = VK_MAKE_VERSION(0, 7, 0);
     app_info.apiVersion = VK_API_VERSION_1_1;
 
     std::vector<const char*> enabled_layers;
