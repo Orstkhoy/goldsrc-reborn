@@ -1402,6 +1402,16 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     }
     upload_active_viewmodel();
 
+    // Clear transient impact FX (sparks & decals) for new map
+    sparks_.clear();
+    bullet_decals_.clear();
+    decal_write_idx_ = 0;
+    decals_dirty_ = false;
+    if (device_) {
+        device_->update_dynamic_sprites({});
+        device_->update_decals({});
+    }
+
     // Cache parsed entities for ent_dump inspection
     loaded_entities_ = mesh.entities;
 
@@ -1442,14 +1452,14 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     }
 
     // Preload weapon/item/debris/player WAV files from disk/SAF if mounted
-    static constexpr std::array<const char*, 13> kCombatSounds = {
+    static constexpr std::array<const char*, 14> kCombatSounds = {
         "weapons/cbar_miss1.wav", "weapons/cbar_hit1.wav",
         "weapons/pl_gun3.wav", "weapons/357_shot1.wav",
         "weapons/sbarrel1.wav", "weapons/hks1.wav",
-        "weapons/reload1.wav", "items/smallmedkit1.wav",
-        "items/gunpickup2.wav", "items/suitchargeok1.wav",
-        "debris/bustcrate1.wav", "debris/bustglass1.wav",
-        "player/pl_pain2.wav"
+        "weapons/reload1.wav", "weapons/ric1.wav",
+        "items/smallmedkit1.wav", "items/gunpickup2.wav",
+        "items/suitchargeok1.wav", "debris/bustcrate1.wav",
+        "debris/bustglass1.wav", "player/pl_pain2.wav"
     };
     for (const char* clip : kCombatSounds) {
         const std::string rel = std::string("sound/") + clip;
@@ -1602,6 +1612,144 @@ void Engine::select_weapon(world::WeaponId id) {
 void Engine::cycle_weapon(int direction) {
     weapons_.cycle_weapon(direction);
     upload_active_viewmodel();
+}
+
+void Engine::spawn_impact_sparks(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, int count) {
+    const Vec3 pos_y = physics::BspCollisionWorld::goldsrc_to_yup(hit_pos_goldsrc);
+    Vec3 n_y = physics::BspCollisionWorld::goldsrc_to_yup(normal_goldsrc);
+    const f32 nlen = std::sqrt(n_y.x * n_y.x + n_y.y * n_y.y + n_y.z * n_y.z);
+    if (nlen > 1e-4f) {
+        n_y = {n_y.x / nlen, n_y.y / nlen, n_y.z / nlen};
+    } else {
+        n_y = {0.0f, 1.0f, 0.0f};
+    }
+
+    auto next_rand = [&]() -> f32 {
+        spread_rng_ = spread_rng_ * 1664525u + 1013904223u;
+        return (static_cast<f32>((spread_rng_ >> 8) & 0xFFFFu) / 32767.5f) - 1.0f;
+    };
+
+    const int n_spawn = std::clamp(count, 4, 8);
+    for (int i = 0; i < n_spawn; ++i) {
+        if (sparks_.size() >= 256u) {
+            sparks_.erase(sparks_.begin());
+        }
+        const f32 speed = 90.0f + (next_rand() * 0.5f + 0.5f) * 140.0f;
+        const f32 life = 0.22f + (next_rand() * 0.5f + 0.5f) * 0.22f;
+        SparkParticle sp{};
+        sp.pos_yup = {pos_y.x + n_y.x * 0.5f, pos_y.y + n_y.y * 0.5f, pos_y.z + n_y.z * 0.5f};
+        sp.vel_yup = {
+            (n_y.x + next_rand() * 0.75f) * speed,
+            (n_y.y + 0.35f + next_rand() * 0.65f) * speed,
+            (n_y.z + next_rand() * 0.75f) * speed
+        };
+        sp.life = life;
+        sp.max_life = life;
+        sparks_.push_back(sp);
+    }
+}
+
+void Engine::spawn_bullet_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc) {
+    Vec3 n_g = normal_goldsrc;
+    const f32 nlen = std::sqrt(n_g.x * n_g.x + n_g.y * n_g.y + n_g.z * n_g.z);
+    if (nlen < 1e-4f) return;
+    n_g = {n_g.x / nlen, n_g.y / nlen, n_g.z / nlen};
+
+    // Place oriented quad 0.1 units off the surface along plane_normal
+    const Vec3 center_g{
+        hit_pos_goldsrc.x + n_g.x * 0.1f,
+        hit_pos_goldsrc.y + n_g.y * 0.1f,
+        hit_pos_goldsrc.z + n_g.z * 0.1f
+    };
+    const Vec3 c_y = physics::BspCollisionWorld::goldsrc_to_yup(center_g);
+    const Vec3 n_y = math::normalize(physics::BspCollisionWorld::goldsrc_to_yup(n_g));
+
+    // Build orthonormal tangent basis (u, v) on the hit plane
+    const Vec3 ref_up = (std::abs(n_y.y) < 0.9f) ? Vec3{0.0f, 1.0f, 0.0f} : Vec3{1.0f, 0.0f, 0.0f};
+    const Vec3 u = math::normalize(math::cross(ref_up, n_y));
+    const Vec3 v = math::cross(n_y, u);
+
+    constexpr f32 kHalf = 3.5f;
+    auto make_vert = [&](f32 sx, f32 sy, f32 tu, f32 tv) -> rhi::WorldVertexData {
+        return rhi::WorldVertexData{
+            {
+                c_y.x + (u.x * sx + v.x * sy) * kHalf,
+                c_y.y + (u.y * sx + v.y * sy) * kHalf,
+                c_y.z + (u.z * sx + v.z * sy) * kHalf
+            },
+            {n_y.x, n_y.y, n_y.z},
+            {tu, tv},
+            {0.0f, 0.0f},
+            1.0f // Fullbright so the dark bullet-hole texture renders cleanly with alpha blend
+        };
+    };
+
+    const rhi::WorldVertexData v0 = make_vert(-1.0f, -1.0f, 0.0f, 1.0f);
+    const rhi::WorldVertexData v1 = make_vert( 1.0f, -1.0f, 1.0f, 1.0f);
+    const rhi::WorldVertexData v2 = make_vert( 1.0f,  1.0f, 1.0f, 0.0f);
+    const rhi::WorldVertexData v3 = make_vert(-1.0f,  1.0f, 0.0f, 0.0f);
+    const std::array<rhi::WorldVertexData, 6> quad = {v0, v1, v2, v0, v2, v3};
+
+    if (bullet_decals_.size() < kMaxBulletDecals) {
+        bullet_decals_.push_back(quad);
+    } else {
+        bullet_decals_[decal_write_idx_ % kMaxBulletDecals] = quad;
+    }
+    decal_write_idx_ = (decal_write_idx_ + 1u) % kMaxBulletDecals;
+    decals_dirty_ = true;
+}
+
+void Engine::step_sparks_and_decals(f32 dt) {
+    if (!sparks_.empty()) {
+        std::size_t write = 0;
+        for (std::size_t i = 0; i < sparks_.size(); ++i) {
+            SparkParticle& sp = sparks_[i];
+            sp.life -= dt;
+            if (sp.life <= 0.0f) continue;
+            sp.vel_yup.y -= 420.0f * dt;
+            sp.pos_yup.x += sp.vel_yup.x * dt;
+            sp.pos_yup.y += sp.vel_yup.y * dt;
+            sp.pos_yup.z += sp.vel_yup.z * dt;
+            sparks_[write++] = sp;
+        }
+        sparks_.resize(write);
+    }
+
+    if (device_) {
+        scratch_spark_verts_.clear();
+        if (!sparks_.empty()) {
+            scratch_spark_verts_.reserve(sparks_.size() * 6u);
+            for (const auto& sp : sparks_) {
+                const f32 frac = std::clamp(sp.life / std::max(sp.max_life, 1e-3f), 0.0f, 1.0f);
+                const f32 sz = 2.2f + 2.0f * frac;
+                const f32 r = 1.0f;
+                const f32 g = 0.55f + 0.40f * frac;
+                const f32 b = 0.15f + 0.35f * frac;
+                const f32 a = frac;
+                const rhi::SpriteVertexData c0{{sp.pos_yup.x, sp.pos_yup.y, sp.pos_yup.z}, {-sz, -sz}, {0.0f, 1.0f}, {r, g, b, a}};
+                const rhi::SpriteVertexData c1{{sp.pos_yup.x, sp.pos_yup.y, sp.pos_yup.z}, { sz, -sz}, {1.0f, 1.0f}, {r, g, b, a}};
+                const rhi::SpriteVertexData c2{{sp.pos_yup.x, sp.pos_yup.y, sp.pos_yup.z}, { sz,  sz}, {1.0f, 0.0f}, {r, g, b, a}};
+                const rhi::SpriteVertexData c3{{sp.pos_yup.x, sp.pos_yup.y, sp.pos_yup.z}, {-sz,  sz}, {0.0f, 0.0f}, {r, g, b, a}};
+                scratch_spark_verts_.push_back(c0);
+                scratch_spark_verts_.push_back(c1);
+                scratch_spark_verts_.push_back(c2);
+                scratch_spark_verts_.push_back(c0);
+                scratch_spark_verts_.push_back(c2);
+                scratch_spark_verts_.push_back(c3);
+            }
+        }
+        device_->update_dynamic_sprites(scratch_spark_verts_);
+
+        if (decals_dirty_) {
+            scratch_decal_verts_.clear();
+            scratch_decal_verts_.reserve(bullet_decals_.size() * 6u);
+            for (const auto& q : bullet_decals_) {
+                scratch_decal_verts_.insert(scratch_decal_verts_.end(), q.begin(), q.end());
+            }
+            device_->update_decals(scratch_decal_verts_);
+            decals_dirty_ = false;
+        }
+    }
 }
 
 void Engine::trigger_screen_flash(f32 r, f32 g, f32 b, f32 a) noexcept {
@@ -2130,6 +2278,17 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             const auto tr = collision_.trace_hull(eye_g, end_g, 0u);
             if (tr.fraction < 1.0f) {
                 hit_anything = true;
+                spawn_impact_sparks(tr.end_pos, tr.plane_normal, fire_ev.pellets > 1 ? 4 : 6);
+                if (!fire_ev.melee && !world_sim_.is_entity_moving(tr.hit_entity_id)) {
+                    spawn_bullet_decal(tr.end_pos, tr.plane_normal);
+                }
+                if (!fire_ev.melee && p == 0) {
+                    const Vec3 hit_y = physics::BspCollisionWorld::goldsrc_to_yup(tr.end_pos);
+                    const std::string impact_sfx = audio_.has_clip("weapons/ric1.wav")
+                                                       ? "weapons/ric1.wav"
+                                                       : "weapons/cbar_hit1.wav";
+                    audio_.play({impact_sfx, hit_y, true, 0.35f, 1.35f});
+                }
                 if (tr.hit_entity_id >= 0) {
                     (void)world_sim_.damage_entity(tr.hit_entity_id, fire_ev.damage_per_pellet);
                 }
@@ -2141,6 +2300,9 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                                      : fire_ev.fire_sound;
         audio_.play({sfx, {}, false, 0.85f, 1.0f});
     }
+
+    // Step dynamic impact sparks (gravity + billboard emission) and upload oriented bullet decals
+    step_sparks_and_decals(dt);
 
     // Apply hazard damage events (trigger_hurt)
     for (const auto& dmg : world_sim_.take_damage_events()) {
@@ -2480,6 +2642,10 @@ void Engine::shutdown() {
     server_host_.reset();
     audio_.shutdown();
     loaded_entities_.clear();
+    sparks_.clear();
+    bullet_decals_.clear();
+    decal_write_idx_ = 0;
+    decals_dirty_ = false;
     world_sim_.clear();
     if (device_) {
         device_->wait_idle();

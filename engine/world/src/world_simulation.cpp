@@ -243,37 +243,37 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
             Vec3 org_g{};
             if (parse_vec3(get_kv_str(ent.kv, "origin"), org_g)) {
                 if (cls == "item_healthkit") {
-                    pickups_.push_back({PickupKind::Health, WeaponId::Handgun9mm, 25, org_g, 0.0f});
+                    pickups_.push_back({PickupKind::Health, WeaponId::Handgun9mm, 25, org_g, 0.0f, 0u, 0u, {}});
                     continue;
                 } else if (cls == "item_battery") {
-                    pickups_.push_back({PickupKind::Battery, WeaponId::Handgun9mm, 15, org_g, 0.0f});
+                    pickups_.push_back({PickupKind::Battery, WeaponId::Handgun9mm, 15, org_g, 0.0f, 0u, 0u, {}});
                     continue;
                 } else if (cls == "weapon_crowbar") {
-                    pickups_.push_back({PickupKind::Weapon, WeaponId::Crowbar, 0, org_g, 0.0f});
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Crowbar, 0, org_g, 0.0f, 0u, 0u, {}});
                     continue;
                 } else if (cls == "weapon_9mmhandgun" || cls == "weapon_glock") {
-                    pickups_.push_back({PickupKind::Weapon, WeaponId::Handgun9mm, 17, org_g, 0.0f});
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Handgun9mm, 17, org_g, 0.0f, 0u, 0u, {}});
                     continue;
                 } else if (cls == "weapon_357" || cls == "weapon_python") {
-                    pickups_.push_back({PickupKind::Weapon, WeaponId::Magnum357, 6, org_g, 0.0f});
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Magnum357, 6, org_g, 0.0f, 0u, 0u, {}});
                     continue;
                 } else if (cls == "weapon_shotgun") {
-                    pickups_.push_back({PickupKind::Weapon, WeaponId::Shotgun, 8, org_g, 0.0f});
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Shotgun, 8, org_g, 0.0f, 0u, 0u, {}});
                     continue;
                 } else if (cls == "weapon_9mmar" || cls == "weapon_mp5") {
-                    pickups_.push_back({PickupKind::Weapon, WeaponId::Mp5, 25, org_g, 0.0f});
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Mp5, 25, org_g, 0.0f, 0u, 0u, {}});
                     continue;
                 } else if (cls == "ammo_9mmclip" || cls == "ammo_glockclip") {
-                    pickups_.push_back({PickupKind::Ammo, WeaponId::Handgun9mm, 17, org_g, 0.0f});
+                    pickups_.push_back({PickupKind::Ammo, WeaponId::Handgun9mm, 17, org_g, 0.0f, 0u, 0u, {}});
                     continue;
                 } else if (cls == "ammo_9mmbox" || cls == "ammo_9mmar" || cls == "ammo_mp5clip") {
-                    pickups_.push_back({PickupKind::Ammo, WeaponId::Mp5, 50, org_g, 0.0f});
+                    pickups_.push_back({PickupKind::Ammo, WeaponId::Mp5, 50, org_g, 0.0f, 0u, 0u, {}});
                     continue;
                 } else if (cls == "ammo_357") {
-                    pickups_.push_back({PickupKind::Ammo, WeaponId::Magnum357, 6, org_g, 0.0f});
+                    pickups_.push_back({PickupKind::Ammo, WeaponId::Magnum357, 6, org_g, 0.0f, 0u, 0u, {}});
                     continue;
                 } else if (cls == "ammo_buckshot") {
-                    pickups_.push_back({PickupKind::Ammo, WeaponId::Shotgun, 12, org_g, 0.0f});
+                    pickups_.push_back({PickupKind::Ammo, WeaponId::Shotgun, 12, org_g, 0.0f, 0u, 0u, {}});
                     continue;
                 }
             }

@@ -410,6 +410,7 @@ public:
 
     ~VulkanDevice() override {
         wait_idle();
+        destroy_dynamic_fx_resources();
         destroy_dynamic_entity_resources();
         destroy_viewmodel_resources();
         destroy_hud_resources();
@@ -705,6 +706,155 @@ public:
         const std::size_t n = std::min(vertices.size(), dyn_ent_vb_capacity_);
         std::memcpy(dyn_ent_vb_mapped_, vertices.data(), n * sizeof(WorldVertexData));
         dyn_ent_vertex_count_ = static_cast<u32>(n);
+    }
+
+    void update_dynamic_sprites(std::span<const SpriteVertexData> vertices) override {
+        if (vertices.empty()) {
+            dyn_sprite_cpu_vertices_.clear();
+            dyn_sprite_vertex_count_ = 0;
+            dyn_sprite_vb_dirty_mask_ = 0u;
+            return;
+        }
+        if (surface_ == VK_NULL_HANDLE || command_pool_ == VK_NULL_HANDLE || single_tex_desc_layout_ == VK_NULL_HANDLE) {
+            return;
+        }
+        if (dyn_sprite_vb_[0] == VK_NULL_HANDLE) {
+            constexpr std::size_t kMaxDynSprites = 4096u;
+            const VkDeviceSize vb_size = static_cast<VkDeviceSize>(kMaxDynSprites * sizeof(SpriteVertexData));
+            const VkMemoryPropertyFlags host_flags =
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+                if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags,
+                                   dyn_sprite_vb_[i], dyn_sprite_vb_mem_[i]) ||
+                    vkMapMemory(device_, dyn_sprite_vb_mem_[i], 0, vb_size, 0, &dyn_sprite_vb_mapped_[i]) != VK_SUCCESS) {
+                    destroy_dynamic_fx_resources();
+                    return;
+                }
+            }
+            dyn_sprite_vb_capacity_ = kMaxDynSprites;
+
+            // 32x32 procedural radial glow texture for impact sparks
+            constexpr u32 kSz = 32u;
+            std::vector<u8> rgba(kSz * kSz * 4u, 0u);
+            for (u32 y = 0; y < kSz; ++y) {
+                for (u32 x = 0; x < kSz; ++x) {
+                    const f32 nx = (static_cast<f32>(x) + 0.5f) / static_cast<f32>(kSz) * 2.0f - 1.0f;
+                    const f32 ny = (static_cast<f32>(y) + 0.5f) / static_cast<f32>(kSz) * 2.0f - 1.0f;
+                    const f32 r = std::sqrt(nx * nx + ny * ny);
+                    const f32 falloff = std::pow(std::clamp(1.0f - r, 0.0f, 1.0f), 1.8f);
+                    const u8 v = static_cast<u8>(std::clamp(falloff * 255.0f, 0.0f, 255.0f));
+                    const std::size_t o = (static_cast<std::size_t>(y) * kSz + x) * 4u;
+                    rgba[o + 0] = 255u;
+                    rgba[o + 1] = 255u;
+                    rgba[o + 2] = 255u;
+                    rgba[o + 3] = v;
+                }
+            }
+            if (!upload_rgba8_texture(WorldTextureData{kSz, kSz, rgba}, dyn_sprite_glow_tex_)) {
+                destroy_dynamic_fx_resources();
+                return;
+            }
+            VkDescriptorPoolSize pool_sz{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u};
+            VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 1u, 1u, &pool_sz};
+            if (vkCreateDescriptorPool(device_, &pci, nullptr, &dyn_sprite_desc_pool_) != VK_SUCCESS) {
+                destroy_dynamic_fx_resources();
+                return;
+            }
+            VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, dyn_sprite_desc_pool_, 1u, &single_tex_desc_layout_};
+            if (vkAllocateDescriptorSets(device_, &ai, &dyn_sprite_desc_set_) != VK_SUCCESS) {
+                destroy_dynamic_fx_resources();
+                return;
+            }
+            VkDescriptorImageInfo img_i{lightmap_sampler_, dyn_sprite_glow_tex_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dyn_sprite_desc_set_, 0, 0, 1,
+                                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &img_i, nullptr, nullptr};
+            vkUpdateDescriptorSets(device_, 1u, &w, 0u, nullptr);
+        }
+
+        const std::size_t count = std::min(vertices.size(), dyn_sprite_vb_capacity_);
+        dyn_sprite_cpu_vertices_.assign(vertices.begin(), vertices.begin() + static_cast<std::ptrdiff_t>(count));
+        dyn_sprite_vertex_count_ = static_cast<u32>(count);
+        dyn_sprite_vb_dirty_mask_ = (count > 0u) ? kAllFrameSlotsMask : 0u;
+    }
+
+    void update_decals(std::span<const WorldVertexData> vertices) override {
+        if (vertices.empty()) {
+            decal_cpu_vertices_.clear();
+            decal_vertex_count_ = 0;
+            decal_vb_dirty_mask_ = 0u;
+            return;
+        }
+        if (surface_ == VK_NULL_HANDLE || command_pool_ == VK_NULL_HANDLE || world_desc_layout_ == VK_NULL_HANDLE) {
+            return;
+        }
+        if (decal_vb_[0] == VK_NULL_HANDLE) {
+            constexpr std::size_t kMaxDecalVerts = 64u * 6u;
+            const VkDeviceSize vb_size = static_cast<VkDeviceSize>(kMaxDecalVerts * sizeof(WorldVertexData));
+            const VkMemoryPropertyFlags host_flags =
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+                if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags,
+                                   decal_vb_[i], decal_vb_mem_[i]) ||
+                    vkMapMemory(device_, decal_vb_mem_[i], 0, vb_size, 0, &decal_vb_mapped_[i]) != VK_SUCCESS) {
+                    destroy_dynamic_fx_resources();
+                    return;
+                }
+            }
+            decal_vb_capacity_ = kMaxDecalVerts;
+
+            // 32x32 procedural charred bullet-hole texture (dark center, soft radial alpha falloff)
+            constexpr u32 kSz = 32u;
+            std::vector<u8> rgba(kSz * kSz * 4u, 0u);
+            for (u32 y = 0; y < kSz; ++y) {
+                for (u32 x = 0; x < kSz; ++x) {
+                    const f32 nx = (static_cast<f32>(x) + 0.5f) / static_cast<f32>(kSz) * 2.0f - 1.0f;
+                    const f32 ny = (static_cast<f32>(y) + 0.5f) / static_cast<f32>(kSz) * 2.0f - 1.0f;
+                    const f32 r = std::sqrt(nx * nx + ny * ny);
+                    const std::size_t o = (static_cast<std::size_t>(y) * kSz + x) * 4u;
+                    if (r < 0.35f) {
+                        rgba[o + 0] = 14u; rgba[o + 1] = 12u; rgba[o + 2] = 10u; rgba[o + 3] = 240u;
+                    } else if (r < 0.85f) {
+                        const f32 t = (r - 0.35f) / 0.50f;
+                        const f32 shade = 24.0f + 40.0f * t;
+                        const f32 alpha = (1.0f - t) * (1.0f - t) * 210.0f;
+                        rgba[o + 0] = static_cast<u8>(shade);
+                        rgba[o + 1] = static_cast<u8>(shade * 0.92f);
+                        rgba[o + 2] = static_cast<u8>(shade * 0.85f);
+                        rgba[o + 3] = static_cast<u8>(std::clamp(alpha, 0.0f, 255.0f));
+                    } else {
+                        rgba[o + 0] = 0u; rgba[o + 1] = 0u; rgba[o + 2] = 0u; rgba[o + 3] = 0u;
+                    }
+                }
+            }
+            const std::array<u8, 4> white = {255u, 255u, 255u, 255u};
+            if (!upload_rgba8_texture(WorldTextureData{kSz, kSz, rgba}, decal_tex_) ||
+                !upload_rgba8_texture(WorldTextureData{1u, 1u, white}, decal_white_tex_)) {
+                destroy_dynamic_fx_resources();
+                return;
+            }
+            VkDescriptorPoolSize pool_sz{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2u};
+            VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 1u, 1u, &pool_sz};
+            if (vkCreateDescriptorPool(device_, &pci, nullptr, &decal_desc_pool_) != VK_SUCCESS) {
+                destroy_dynamic_fx_resources();
+                return;
+            }
+            VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, decal_desc_pool_, 1u, &world_desc_layout_};
+            if (vkAllocateDescriptorSets(device_, &ai, &decal_desc_set_) != VK_SUCCESS) {
+                destroy_dynamic_fx_resources();
+                return;
+            }
+            VkDescriptorImageInfo diff_i{lightmap_sampler_, decal_tex_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkDescriptorImageInfo lm_i{lightmap_sampler_, decal_white_tex_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            std::array<VkWriteDescriptorSet, 2> w{};
+            w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, decal_desc_set_, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &diff_i, nullptr, nullptr};
+            w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, decal_desc_set_, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &lm_i, nullptr, nullptr};
+            vkUpdateDescriptorSets(device_, static_cast<u32>(w.size()), w.data(), 0u, nullptr);
+        }
+
+        const std::size_t count = std::min(vertices.size(), decal_vb_capacity_);
+        decal_cpu_vertices_.assign(vertices.begin(), vertices.begin() + static_cast<std::ptrdiff_t>(count));
+        decal_vertex_count_ = static_cast<u32>(count);
+        decal_vb_dirty_mask_ = (count > 0u) ? kAllFrameSlotsMask : 0u;
     }
 
     void resize(u32 width, u32 height) override {
@@ -1120,6 +1270,22 @@ private:
                 std::memcpy(hud_vb_mapped_[frame_slot], hud_cpu_vertices_.data(), count * sizeof(HudVertexData));
             }
             hud_vb_dirty_mask_ &= ~slot_bit;
+        }
+
+        if ((dyn_sprite_vb_dirty_mask_ & slot_bit) != 0 && dyn_sprite_vb_mapped_[frame_slot] != nullptr) {
+            const std::size_t count = std::min(dyn_sprite_cpu_vertices_.size(), dyn_sprite_vb_capacity_);
+            if (count > 0) {
+                std::memcpy(dyn_sprite_vb_mapped_[frame_slot], dyn_sprite_cpu_vertices_.data(), count * sizeof(SpriteVertexData));
+            }
+            dyn_sprite_vb_dirty_mask_ &= ~slot_bit;
+        }
+
+        if ((decal_vb_dirty_mask_ & slot_bit) != 0 && decal_vb_mapped_[frame_slot] != nullptr) {
+            const std::size_t count = std::min(decal_cpu_vertices_.size(), decal_vb_capacity_);
+            if (count > 0) {
+                std::memcpy(decal_vb_mapped_[frame_slot], decal_cpu_vertices_.data(), count * sizeof(WorldVertexData));
+            }
+            decal_vb_dirty_mask_ &= ~slot_bit;
         }
 
         if (has_viewmodel_ && (vm_vb_dirty_mask_ & slot_bit) != 0 && vm_vb_mapped_[frame_slot] != nullptr) {
@@ -2237,8 +2403,31 @@ private:
                 }
             }
 
-            // Pass 3: Camera-Facing Blended SPR v2 Sprites (Additive / Alpha Glow)
-            if (!sprite_batches_.empty() && sprite_vb_ != VK_NULL_HANDLE && sprite_pipeline_additive_ != VK_NULL_HANDLE) {
+            // Pass 2.75: Oriented Bullet Impact Decals (Alpha-Blended World Pipeline)
+            if (decal_vertex_count_ > 0u && decal_vb_[frame_slot] != VK_NULL_HANDLE &&
+                decal_desc_set_ != VK_NULL_HANDLE && world_pipeline_alpha_ != VK_NULL_HANDLE) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_alpha_);
+                vkCmdBindVertexBuffers(cmd, 0, 1, &decal_vb_[frame_slot], &offset);
+                pc.params[3] = 1.0f;
+                vkCmdPushConstants(
+                    cmd, world_pipeline_layout_,
+                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                    0, sizeof(BspPushConstants), &pc
+                );
+                vkCmdBindDescriptorSets(
+                    cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
+                    0, 1, &decal_desc_set_, 0, nullptr
+                );
+                vkCmdDraw(cmd, decal_vertex_count_, 1u, 0u, 0u);
+                pc.params[3] = 0.0f;
+            }
+
+            // Pass 3: Camera-Facing Blended SPR v2 Sprites + Dynamic Impact Sparks
+            const bool has_static_sprites = !sprite_batches_.empty() && sprite_vb_ != VK_NULL_HANDLE;
+            const bool has_dyn_sprites = dyn_sprite_vertex_count_ > 0u &&
+                                         dyn_sprite_vb_[frame_slot] != VK_NULL_HANDLE &&
+                                         dyn_sprite_desc_set_ != VK_NULL_HANDLE;
+            if ((has_static_sprites || has_dyn_sprites) && sprite_pipeline_additive_ != VK_NULL_HANDLE) {
                 const Vec3 cam_right = math::normalize(math::cross(forward, {0.0f, 1.0f, 0.0f}));
                 const Vec3 cam_up = math::normalize(math::cross(cam_right, forward));
 
@@ -2247,19 +2436,32 @@ private:
                 spc.cam_right[0] = cam_right.x; spc.cam_right[1] = cam_right.y; spc.cam_right[2] = cam_right.z;
                 spc.cam_up[0] = cam_up.x;       spc.cam_up[1] = cam_up.y;       spc.cam_up[2] = cam_up.z;
 
-                vkCmdBindVertexBuffers(cmd, 0, 1, &sprite_vb_, &offset);
-                for (const auto& sb : sprite_batches_) {
-                    if (sb.texture_index >= sprite_desc_sets_.size()) continue;
-                    vkCmdBindPipeline(
-                        cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                        sb.additive ? sprite_pipeline_additive_ : sprite_pipeline_alpha_
-                    );
+                if (has_static_sprites) {
+                    vkCmdBindVertexBuffers(cmd, 0, 1, &sprite_vb_, &offset);
+                    for (const auto& sb : sprite_batches_) {
+                        if (sb.texture_index >= sprite_desc_sets_.size()) continue;
+                        vkCmdBindPipeline(
+                            cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            sb.additive ? sprite_pipeline_additive_ : sprite_pipeline_alpha_
+                        );
+                        vkCmdPushConstants(cmd, sprite_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(spc), &spc);
+                        vkCmdBindDescriptorSets(
+                            cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sprite_pipeline_layout_,
+                            0, 1, &sprite_desc_sets_[sb.texture_index], 0, nullptr
+                        );
+                        vkCmdDraw(cmd, sb.vertex_count, 1, sb.first_vertex, 0);
+                    }
+                }
+
+                if (has_dyn_sprites) {
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sprite_pipeline_additive_);
+                    vkCmdBindVertexBuffers(cmd, 0, 1, &dyn_sprite_vb_[frame_slot], &offset);
                     vkCmdPushConstants(cmd, sprite_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(spc), &spc);
                     vkCmdBindDescriptorSets(
                         cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sprite_pipeline_layout_,
-                        0, 1, &sprite_desc_sets_[sb.texture_index], 0, nullptr
+                        0, 1, &dyn_sprite_desc_set_, 0, nullptr
                     );
-                    vkCmdDraw(cmd, sb.vertex_count, 1, sb.first_vertex, 0);
+                    vkCmdDraw(cmd, dyn_sprite_vertex_count_, 1u, 0u, 0u);
                 }
             }
         }
@@ -2396,6 +2598,47 @@ private:
             skybox_desc_pool_ = VK_NULL_HANDLE;
         }
         for (auto& t : skybox_textures_) destroy_gpu_texture(t);
+    }
+
+    void destroy_dynamic_fx_resources() {
+        dyn_sprite_vertex_count_ = 0;
+        dyn_sprite_vb_capacity_ = 0;
+        dyn_sprite_cpu_vertices_.clear();
+        dyn_sprite_vb_dirty_mask_ = 0u;
+        dyn_sprite_desc_set_ = VK_NULL_HANDLE;
+        if (dyn_sprite_desc_pool_ != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(device_, dyn_sprite_desc_pool_, nullptr);
+            dyn_sprite_desc_pool_ = VK_NULL_HANDLE;
+        }
+        destroy_gpu_texture(dyn_sprite_glow_tex_);
+        for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+            if (dyn_sprite_vb_mapped_[i] != nullptr && dyn_sprite_vb_mem_[i] != VK_NULL_HANDLE) {
+                vkUnmapMemory(device_, dyn_sprite_vb_mem_[i]);
+                dyn_sprite_vb_mapped_[i] = nullptr;
+            }
+            if (dyn_sprite_vb_[i] != VK_NULL_HANDLE) { vkDestroyBuffer(device_, dyn_sprite_vb_[i], nullptr); dyn_sprite_vb_[i] = VK_NULL_HANDLE; }
+            if (dyn_sprite_vb_mem_[i] != VK_NULL_HANDLE) { vkFreeMemory(device_, dyn_sprite_vb_mem_[i], nullptr); dyn_sprite_vb_mem_[i] = VK_NULL_HANDLE; }
+        }
+
+        decal_vertex_count_ = 0;
+        decal_vb_capacity_ = 0;
+        decal_cpu_vertices_.clear();
+        decal_vb_dirty_mask_ = 0u;
+        decal_desc_set_ = VK_NULL_HANDLE;
+        if (decal_desc_pool_ != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(device_, decal_desc_pool_, nullptr);
+            decal_desc_pool_ = VK_NULL_HANDLE;
+        }
+        destroy_gpu_texture(decal_tex_);
+        destroy_gpu_texture(decal_white_tex_);
+        for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+            if (decal_vb_mapped_[i] != nullptr && decal_vb_mem_[i] != VK_NULL_HANDLE) {
+                vkUnmapMemory(device_, decal_vb_mem_[i]);
+                decal_vb_mapped_[i] = nullptr;
+            }
+            if (decal_vb_[i] != VK_NULL_HANDLE) { vkDestroyBuffer(device_, decal_vb_[i], nullptr); decal_vb_[i] = VK_NULL_HANDLE; }
+            if (decal_vb_mem_[i] != VK_NULL_HANDLE) { vkFreeMemory(device_, decal_vb_mem_[i], nullptr); decal_vb_mem_[i] = VK_NULL_HANDLE; }
+        }
     }
 
     void destroy_dynamic_entity_resources() {
@@ -2649,6 +2892,31 @@ private:
     u32 dyn_ent_vertex_count_ = 0;
     VkDescriptorPool dyn_ent_desc_pool_ = VK_NULL_HANDLE;
     VkDescriptorSet dyn_ent_desc_set_ = VK_NULL_HANDLE;
+
+    // Double-buffered dynamic sparks (additive billboard sprites)
+    std::array<VkBuffer, kMaxFramesInFlight> dyn_sprite_vb_{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    std::array<VkDeviceMemory, kMaxFramesInFlight> dyn_sprite_vb_mem_{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    std::array<void*, kMaxFramesInFlight> dyn_sprite_vb_mapped_{nullptr, nullptr};
+    std::size_t dyn_sprite_vb_capacity_ = 0;
+    u32 dyn_sprite_vertex_count_ = 0;
+    u32 dyn_sprite_vb_dirty_mask_ = 0u;
+    std::vector<SpriteVertexData> dyn_sprite_cpu_vertices_;
+    GpuTexture dyn_sprite_glow_tex_{};
+    VkDescriptorPool dyn_sprite_desc_pool_ = VK_NULL_HANDLE;
+    VkDescriptorSet dyn_sprite_desc_set_ = VK_NULL_HANDLE;
+
+    // Double-buffered oriented bullet decals (alpha-blended world quads)
+    std::array<VkBuffer, kMaxFramesInFlight> decal_vb_{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    std::array<VkDeviceMemory, kMaxFramesInFlight> decal_vb_mem_{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    std::array<void*, kMaxFramesInFlight> decal_vb_mapped_{nullptr, nullptr};
+    std::size_t decal_vb_capacity_ = 0;
+    u32 decal_vertex_count_ = 0;
+    u32 decal_vb_dirty_mask_ = 0u;
+    std::vector<WorldVertexData> decal_cpu_vertices_;
+    GpuTexture decal_tex_{};
+    GpuTexture decal_white_tex_{};
+    VkDescriptorPool decal_desc_pool_ = VK_NULL_HANDLE;
+    VkDescriptorSet decal_desc_set_ = VK_NULL_HANDLE;
     GpuTexture dyn_ent_tex_{};
     GpuTexture dyn_ent_white_tex_{};
 

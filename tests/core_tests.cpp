@@ -493,6 +493,37 @@ void test_visible_pickup_collapse_and_respawn() {
     expect(restored, "Respawning 3D pickup restores original vertex slice");
 }
 
+void test_impact_sparks_and_bullet_decals() {
+    gsr::runtime::Engine engine;
+    gsr::runtime::EngineConfig cfg{};
+    cfg.graphics_backend = gsr::rhi::BackendType::Null;
+    cfg.enable_audio = false;
+    cfg.load_default_testchamber = true;
+    expect(static_cast<bool>(engine.initialize(cfg)), "Engine initializes for sparks/decals test");
+
+    engine.select_weapon(gsr::world::WeaponId::Handgun9mm);
+    gsr::physics::MoveCommand idle{};
+    for (int i = 0; i < 8; ++i) {
+        engine.step_player(idle, 0.05f); // Finish draw animation
+    }
+
+    gsr::physics::MoveCommand shoot{};
+    shoot.pitch = -0.8f; // Aim down at the static concrete floor
+    shoot.fire = true;
+    engine.step_player(shoot, 0.016f);
+    expect(engine.active_spark_count() >= 4u, "Hitscan shot spawns 4-8 impact sparks");
+    expect(engine.active_decal_count() >= 1u, "Hitscan shot on static wall spawns oriented bullet decal");
+
+    // Step 1.0s so sparks expire under gravity
+    for (int i = 0; i < 25; ++i) {
+        engine.step_player(idle, 0.04f);
+    }
+    expect(engine.active_spark_count() == 0u, "Impact sparks expire cleanly after lifetime");
+    expect(engine.active_decal_count() >= 1u, "Bullet decal persists in ring buffer");
+
+    engine.shutdown();
+}
+
 void test_wav_decoder_and_3d_audio_mixer() {
     // Construct a synthetic 16-bit mono PCM WAV with a GoldSrc 'cue ' loop marker at sample 64
     constexpr gsr::u32 kFrames = 256;
@@ -1362,6 +1393,7 @@ int main() {
     test_trains_and_player_carry();
     test_translucent_batch_sorting();
     test_visible_pickup_collapse_and_respawn();
+    test_impact_sparks_and_bullet_decals();
     test_math();
 
     if (g_failures == 0) {

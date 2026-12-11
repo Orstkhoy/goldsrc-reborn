@@ -131,6 +131,8 @@ public:
     [[nodiscard]] int player_health() const noexcept { return hud_health_; }
     [[nodiscard]] int player_armor() const noexcept { return hud_suit_; }
     [[nodiscard]] bool is_player_dead() const noexcept { return player_dead_; }
+    [[nodiscard]] u32 active_spark_count() const noexcept { return static_cast<u32>(sparks_.size()); }
+    [[nodiscard]] u32 active_decal_count() const noexcept { return static_cast<u32>(bullet_decals_.size()); }
 
     // Multiplayer (LAN, Self-Hosted Listen/Dedicated Server & Non-VAC Community Servers)
     [[nodiscard]] Result<bool> host_lan_server(u16 port = net::kDefaultPort, u32 max_players = 8, std::string hostname = "");
@@ -187,6 +189,9 @@ private:
     void upload_active_viewmodel();
     void update_viewmodel_animation();
     void update_remote_player_meshes();
+    void spawn_impact_sparks(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, int count);
+    void spawn_bullet_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc);
+    void step_sparks_and_decals(f32 dt);
     void trigger_screen_flash(f32 r, f32 g, f32 b, f32 a) noexcept;
 
     bool initialized_ = false;
@@ -248,6 +253,21 @@ private:
 
     // Entity dump cache (populated on map load for ent_dump)
     std::vector<formats::BspEntityData> loaded_entities_;
+
+    // Impact sparks & oriented bullet decal ring buffer
+    struct SparkParticle {
+        Vec3 pos_yup{};
+        Vec3 vel_yup{};
+        f32 life = 0.0f;
+        f32 max_life = 0.35f;
+    };
+    static constexpr std::size_t kMaxBulletDecals = 64u;
+    std::vector<SparkParticle> sparks_;
+    std::vector<rhi::SpriteVertexData> scratch_spark_verts_;
+    std::vector<std::array<rhi::WorldVertexData, 6>> bullet_decals_;
+    std::size_t decal_write_idx_ = 0;
+    std::vector<rhi::WorldVertexData> scratch_decal_verts_;
+    bool decals_dirty_ = false;
 
     // PVS & Dynamic Studio State
     formats::BspPvsData world_pvs_;
