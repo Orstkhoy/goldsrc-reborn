@@ -114,7 +114,6 @@ void ClientBridge::populate_cl_enginefuncs() {
 
 Result<bool> ClientBridge::load_library(const std::filesystem::path& library_path, IClientHost* host) {
     unload();
-    host_ = host;
 
     std::string err;
     void* mod = open_cl_lib(library_path, err);
@@ -122,25 +121,28 @@ Result<bool> ClientBridge::load_library(const std::filesystem::path& library_pat
         return Error{err};
     }
 
-    std::memset(&exports_, 0, sizeof(exports_));
-    exports_.Initialize           = reinterpret_cast<decltype(exports_.Initialize)>(sym_cl(mod, "Initialize"));
-    exports_.HUD_Init             = reinterpret_cast<decltype(exports_.HUD_Init)>(sym_cl(mod, "HUD_Init"));
-    exports_.HUD_VidInit          = reinterpret_cast<decltype(exports_.HUD_VidInit)>(sym_cl(mod, "HUD_VidInit"));
-    exports_.HUD_Redraw           = reinterpret_cast<decltype(exports_.HUD_Redraw)>(sym_cl(mod, "HUD_Redraw"));
-    exports_.HUD_UpdateClientData = reinterpret_cast<decltype(exports_.HUD_UpdateClientData)>(sym_cl(mod, "HUD_UpdateClientData"));
-    exports_.HUD_Frame            = reinterpret_cast<decltype(exports_.HUD_Frame)>(sym_cl(mod, "HUD_Frame"));
-    exports_.HUD_Shutdown         = reinterpret_cast<decltype(exports_.HUD_Shutdown)>(sym_cl(mod, "HUD_Shutdown"));
+    gsr_cl_export_funcs_t resolved{};
+    resolved.Initialize           = reinterpret_cast<decltype(resolved.Initialize)>(sym_cl(mod, "Initialize"));
+    resolved.HUD_Init             = reinterpret_cast<decltype(resolved.HUD_Init)>(sym_cl(mod, "HUD_Init"));
+    resolved.HUD_VidInit          = reinterpret_cast<decltype(resolved.HUD_VidInit)>(sym_cl(mod, "HUD_VidInit"));
+    resolved.HUD_Redraw           = reinterpret_cast<decltype(resolved.HUD_Redraw)>(sym_cl(mod, "HUD_Redraw"));
+    resolved.HUD_UpdateClientData = reinterpret_cast<decltype(resolved.HUD_UpdateClientData)>(sym_cl(mod, "HUD_UpdateClientData"));
+    resolved.HUD_Frame            = reinterpret_cast<decltype(resolved.HUD_Frame)>(sym_cl(mod, "HUD_Frame"));
+    resolved.HUD_Shutdown         = reinterpret_cast<decltype(resolved.HUD_Shutdown)>(sym_cl(mod, "HUD_Shutdown"));
 
-    if (!exports_.Initialize) {
+    if (!resolved.Initialize) {
         close_cl_lib(mod);
         return Error{"Client library missing Initialize symbol: " + library_path.string()};
     }
 
+    exports_ = resolved;
+    host_ = host;
     lib_handle_ = mod;
     loaded_path_ = library_path;
     active_instance_ = this;
 
     if (!exports_.Initialize(&cl_funcs_, GSR_GOLDSRC_CLDLL_INTERFACE_VERSION)) {
+        exports_.HUD_Shutdown = nullptr;
         unload();
         return Error{"Client Initialize() returned 0 for: " + library_path.string()};
     }
@@ -163,6 +165,14 @@ void ClientBridge::unload() {
     loaded_path_.clear();
     msg_hooks_.clear();
     sprites_.clear();
+    active_sprite_ = 0;
+    sprite_rgb_[0] = 1.0f;
+    sprite_rgb_[1] = 1.0f;
+    sprite_rgb_[2] = 1.0f;
+    text_rgb_[0] = 1.0f;
+    text_rgb_[1] = 0.72f;
+    text_rgb_[2] = 0.20f;
+    cvar_scratch_.clear();
     std::memset(&exports_, 0, sizeof(exports_));
     if (active_instance_ == this) {
         active_instance_ = nullptr;

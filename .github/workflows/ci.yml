@@ -33,10 +33,13 @@ jobs:
       - name: Install Khronos glslang shader compiler
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-windows-x86_64-release.zip" -OutFile glslang.zip
-          Expand-Archive -Path glslang.zip -DestinationPath "$env:RUNNER_TEMP\glslang" -Force
-          $binDir = (Get-ChildItem -Path "$env:RUNNER_TEMP\glslang" -Recurse -Filter "glslangValidator.exe" | Select-Object -First 1).DirectoryName
-          echo "$binDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Invoke-WebRequest -Uri "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-windows-x86_64-release.zip" -OutFile "$env:RUNNER_TEMP\glslang.zip"
+          Expand-Archive -Path "$env:RUNNER_TEMP\glslang.zip" -DestinationPath "$env:RUNNER_TEMP\glslang" -Force
+          $compiler = Get-ChildItem -Path "$env:RUNNER_TEMP\glslang" -Recurse -File | Where-Object { $_.Name -in @("glslang.exe", "glslangValidator.exe") } | Select-Object -First 1
+          if (-not $compiler) {
+            throw "Failed to locate glslang.exe or glslangValidator.exe in $env:RUNNER_TEMP\glslang"
+          }
+          $compiler.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON
       - name: Build

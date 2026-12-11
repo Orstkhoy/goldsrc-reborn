@@ -9,16 +9,42 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace {
+
+using ByteBufferPtr = std::shared_ptr<const std::vector<gsr::u8>>;
+
+constexpr std::size_t kMaxSingleWadBytes = 64u * 1024u * 1024u;
+constexpr std::size_t kMaxCachedWadBytes = 128u * 1024u * 1024u;
+constexpr std::size_t kMaxSingleAssetBytes = 4u * 1024u * 1024u;
+constexpr std::size_t kMaxCoreAssetBytes = 24u * 1024u * 1024u;
+constexpr std::size_t kMaxMapAssetBytes = 48u * 1024u * 1024u;
+constexpr std::size_t kMaxBspBytes = 64u * 1024u * 1024u;
+
+enum class AssetOpKind {
+    ClearAll,
+    ClearMapAssets,
+    RegisterWad,
+    RegisterAsset,
+};
+
+struct PendingAssetOp {
+    AssetOpKind kind = AssetOpKind::ClearAll;
+    std::string key;
+    ByteBufferPtr data;
+    std::vector<std::string> keys_to_remove;
+};
 
 struct AndroidRuntime {
     std::mutex state_mutex;
@@ -41,6 +67,8 @@ struct AndroidRuntime {
 
     gsr::f32 camera_yaw = 0.0f;
     gsr::f32 camera_pitch = 0.0f;
+    gsr::f32 cached_sensitivity = 1.0f;
+    bool cached_invert_y = false;
     gsr::f32 move_forward = 0.0f;
     gsr::f32 move_strafe = 0.0f;
     bool jump_pressed = false;
@@ -58,10 +86,16 @@ struct AndroidRuntime {
     std::atomic<int> current_speed_ups{0};
     std::atomic<bool> has_nearby_usable{false};
 
-    // Survives surfaceDestroyed/surfaceCreated (e.g. while Android SAF Game Folder picker is open!)
+    // Survives surfaceDestroyed/surfaceCreated (e.g. while Android SAF Game Folder picker is open).
+    // All Engine mutations are queued into pending_asset_ops and drained exclusively on render_thread.
     std::mutex asset_cache_mutex;
-    std::vector<std::vector<gsr::u8>> cached_wads;
-    std::unordered_map<std::string, std::vector<gsr::u8>> cached_assets;
+    std::vector<ByteBufferPtr> cached_wads;
+    std::size_t cached_wad_bytes = 0;
+    std::unordered_map<std::string, ByteBufferPtr> cached_core_assets;
+    std::size_t cached_core_bytes = 0;
+    std::unordered_map<std::string, ByteBufferPtr> cached_map_assets;
+    std::size_t cached_map_bytes = 0;
+    std::vector<PendingAssetOp> pending_asset_ops;
 };
 
 AndroidRuntime g_app;
@@ -74,10 +108,73 @@ std::string jstring_to_std(JNIEnv* env, jstring jstr) {
     return out;
 }
 
+std::string normalize_rel_key(std::string_view path) {
+    std::string out = gsr::formats::to_lower_ascii(path);
+    std::replace(out.begin(), out.end(), '\\', '/');
+    while (!out.empty() && out.front() == '/') {
+        out.erase(out.begin());
+    }
+    return out;
+}
+
+void sync_cached_input_cvars_on_render_thread() {
+    if (!g_app.engine) return;
+    const gsr::f32 sens = g_app.engine->console().get_float("sensitivity", 1.0f);
+    const bool inv_y = g_app.engine->console().get_bool("m_invert_y", false);
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.cached_sensitivity = sens;
+    g_app.cached_invert_y = inv_y;
+}
+
+void drain_pending_asset_ops_on_render_thread() {
+    if (!g_app.engine) return;
+    std::vector<PendingAssetOp> ops;
+    {
+        std::scoped_lock lock(g_app.asset_cache_mutex);
+        if (g_app.pending_asset_ops.empty()) return;
+        ops.swap(g_app.pending_asset_ops);
+    }
+
+    for (const auto& op : ops) {
+        if (!g_app.running.load(std::memory_order_acquire)) break;
+        switch (op.kind) {
+            case AssetOpKind::ClearAll:
+                g_app.engine->clear_registered_assets();
+                break;
+            case AssetOpKind::ClearMapAssets:
+                for (const auto& key : op.keys_to_remove) {
+                    g_app.engine->unregister_external_asset(key);
+                }
+                break;
+            case AssetOpKind::RegisterWad:
+                if (op.data && !op.data->empty()) {
+                    (void)g_app.engine->register_wad_bytes(*op.data);
+                }
+                break;
+            case AssetOpKind::RegisterAsset:
+                if (op.data && !op.data->empty()) {
+                    g_app.engine->register_external_asset(op.key, *op.data);
+                }
+                break;
+        }
+    }
+}
+
 void stop_render_loop() {
     g_app.running.store(false, std::memory_order_release);
     if (g_app.render_thread.joinable()) {
         g_app.render_thread.join();
+    }
+    {
+        std::scoped_lock lock(g_app.state_mutex);
+        g_app.move_forward = 0.0f;
+        g_app.move_strafe = 0.0f;
+        g_app.jump_pressed = false;
+        g_app.use_pressed = false;
+        g_app.fire_pressed = false;
+        g_app.reload_pending = false;
+        g_app.weapon_cycle_delta = 0;
+        g_app.resize_pending = false;
     }
     if (g_app.engine) {
         g_app.engine->shutdown();
@@ -117,7 +214,7 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
     config.app_name = "GoldSrc Reborn (Android)";
     config.base_path = g_app.base_path;
     config.game_dir = jstring_to_std(env, game_dir);
-    config.load_default_testchamber = true;
+    config.load_default_testchamber = false;
     config.graphics_backend = gsr::rhi::BackendType::Vulkan;
     config.enable_gpu_validation = false;
     config.surface.window_handle = g_app.native_window;
@@ -132,31 +229,55 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
         return JNI_FALSE;
     }
 
-    // Replay any WADs / assets registered before surfaceCreated (e.g. from Game Folder SAF picker)
-    {
-        std::scoped_lock lock(g_app.asset_cache_mutex);
-        for (const auto& wad : g_app.cached_wads) {
-            (void)g_app.engine->register_wad_bytes(wad);
-        }
-        for (const auto& [rel, data] : g_app.cached_assets) {
-            g_app.engine->register_external_asset(rel, data);
-        }
-    }
-
-    {
-        std::scoped_lock lock(g_app.state_mutex);
-        if (g_app.engine->has_loaded_world()) {
-            g_app.camera_yaw = g_app.engine->loaded_world_info().spawn_yaw_radians;
-            g_app.camera_pitch = 0.0f;
-        }
-    }
-
+    const std::filesystem::path render_base_path = g_app.base_path;
     g_app.running.store(true, std::memory_order_release);
-    g_app.render_thread = std::thread([]() {
+    g_app.render_thread = std::thread([render_base_path]() {
+        // Replay cached WADs & external assets on render_thread (off Android UI thread).
+        std::vector<ByteBufferPtr> startup_wads;
+        std::vector<std::pair<std::string, ByteBufferPtr>> startup_core_assets;
+        std::vector<std::pair<std::string, ByteBufferPtr>> startup_map_assets;
+        {
+            std::scoped_lock lock(g_app.asset_cache_mutex);
+            startup_wads = g_app.cached_wads;
+            startup_core_assets.reserve(g_app.cached_core_assets.size());
+            for (const auto& [rel, data] : g_app.cached_core_assets) {
+                startup_core_assets.emplace_back(rel, data);
+            }
+            startup_map_assets.reserve(g_app.cached_map_assets.size());
+            for (const auto& [rel, data] : g_app.cached_map_assets) {
+                startup_map_assets.emplace_back(rel, data);
+            }
+            // Snapshot above reflects all asset mutations up to this point; discard prior ops.
+            g_app.pending_asset_ops.clear();
+        }
+
+        if (g_app.engine) {
+            for (const auto& wad : startup_wads) {
+                if (!g_app.running.load(std::memory_order_acquire)) break;
+                if (wad && !wad->empty()) {
+                    (void)g_app.engine->register_wad_bytes(*wad);
+                }
+            }
+            for (const auto& [rel, data] : startup_core_assets) {
+                if (!g_app.running.load(std::memory_order_acquire)) break;
+                if (data && !data->empty()) {
+                    g_app.engine->register_external_asset(rel, *data);
+                }
+            }
+            for (const auto& [rel, data] : startup_map_assets) {
+                if (!g_app.running.load(std::memory_order_acquire)) break;
+                if (data && !data->empty()) {
+                    g_app.engine->register_external_asset(rel, *data);
+                }
+            }
+            sync_cached_input_cvars_on_render_thread();
+        }
+
         const auto start_time = std::chrono::steady_clock::now();
         auto last_time = start_time;
         auto fps_window = start_time;
         int frames_in_window = 0;
+        bool initial_world_attempted = false;
 
         while (g_app.running.load(std::memory_order_acquire)) {
             const auto now = std::chrono::steady_clock::now();
@@ -193,32 +314,59 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                 }
             }
 
-            if (g_app.engine) {
+            // Drain asset ops AFTER observing pending_bsp so any map assets registered
+            // before nativeLoadBspBytes are guaranteed to be applied before load_bsp_memory.
+            drain_pending_asset_ops_on_render_thread();
+            if (!g_app.running.load(std::memory_order_acquire)) break;
+
+            if (g_app.engine && !cmds_to_run.empty()) {
                 for (const auto& c : cmds_to_run) {
                     g_app.engine->execute_command(c);
                 }
+                sync_cached_input_cvars_on_render_thread();
             }
 
             if (do_testchamber && g_app.engine) {
+                initial_world_attempted = true;
                 auto tc_res = g_app.engine->load_bundled_testchamber();
                 if (tc_res) {
                     std::scoped_lock lock(g_app.state_mutex);
                     g_app.camera_yaw = tc_res.value().spawn_yaw_radians;
                     g_app.camera_pitch = 0.0f;
+                    if (g_app.noclip_enabled) {
+                        g_app.noclip_dirty = true;
+                    }
                 }
             } else if (!bsp_to_load.empty() && g_app.engine) {
+                initial_world_attempted = true;
                 const std::vector<std::filesystem::path> wad_dirs = {
-                    g_app.base_path / "valve",
-                    g_app.base_path / "cstrike",
-                    g_app.base_path
+                    render_base_path / "valve",
+                    render_base_path / "cstrike",
+                    render_base_path
                 };
                 auto load_res = g_app.engine->load_bsp_memory(bsp_to_load, wad_dirs, bsp_label);
                 if (load_res) {
                     std::scoped_lock lock(g_app.state_mutex);
                     g_app.camera_yaw = load_res.value().spawn_yaw_radians;
                     g_app.camera_pitch = 0.0f;
+                    if (g_app.noclip_enabled) {
+                        g_app.noclip_dirty = true;
+                    }
                 } else {
                     gsr::core::log_error("Android", "Failed to load BSP: " + load_res.error().message);
+                }
+            } else if (!initial_world_attempted && g_app.engine && !g_app.engine->has_loaded_world()) {
+                initial_world_attempted = true;
+                auto tc_res = g_app.engine->load_bundled_testchamber();
+                if (tc_res) {
+                    std::scoped_lock lock(g_app.state_mutex);
+                    g_app.camera_yaw = tc_res.value().spawn_yaw_radians;
+                    g_app.camera_pitch = 0.0f;
+                    if (g_app.noclip_enabled) {
+                        g_app.noclip_dirty = true;
+                    }
+                } else {
+                    gsr::core::log_warn("Android", "Could not boot bundled testchamber: " + tc_res.error().message);
                 }
             }
 
@@ -228,6 +376,11 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
 
             gsr::physics::MoveCommand cmd{};
             gsr::rhi::FrameInput frame{};
+            int weapon_cycle_delta = 0;
+            bool apply_noclip = false;
+            bool noclip_val = false;
+            bool apply_fullbright = false;
+            bool fullbright_val = false;
             {
                 std::scoped_lock lock(g_app.state_mutex);
                 cmd.forward = g_app.move_forward;
@@ -242,16 +395,18 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                 cmd.reload = g_app.reload_pending;
                 g_app.reload_pending = false;
 
-                if (g_app.engine && g_app.weapon_cycle_delta != 0) {
-                    g_app.engine->cycle_weapon(g_app.weapon_cycle_delta);
+                if (g_app.weapon_cycle_delta != 0) {
+                    weapon_cycle_delta = g_app.weapon_cycle_delta;
                     g_app.weapon_cycle_delta = 0;
                 }
-                if (g_app.engine && g_app.noclip_dirty) {
-                    g_app.engine->set_noclip(g_app.noclip_enabled);
+                if (g_app.noclip_dirty) {
+                    apply_noclip = true;
+                    noclip_val = g_app.noclip_enabled;
                     g_app.noclip_dirty = false;
                 }
-                if (g_app.engine && g_app.fullbright_dirty) {
-                    g_app.engine->console().set_cvar("r_fullbright", g_app.fullbright ? "1" : "0");
+                if (g_app.fullbright_dirty) {
+                    apply_fullbright = true;
+                    fullbright_val = g_app.fullbright;
                     g_app.fullbright_dirty = false;
                 }
 
@@ -260,6 +415,16 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
             }
 
             if (g_app.engine) {
+                if (weapon_cycle_delta != 0) {
+                    g_app.engine->cycle_weapon(weapon_cycle_delta);
+                }
+                if (apply_noclip) {
+                    g_app.engine->set_noclip(noclip_val);
+                }
+                if (apply_fullbright) {
+                    g_app.engine->console().set_cvar("r_fullbright", fullbright_val ? "1" : "0");
+                }
+
                 g_app.engine->step_player(cmd, dt);
                 frame.use_free_camera = g_app.engine->has_loaded_world();
                 frame.camera_position = g_app.engine->player().eye_position_yup();
@@ -308,8 +473,8 @@ Java_com_goldsrcreborn_app_MainActivity_nativeResize(JNIEnv*, jobject, jint widt
 JNIEXPORT void JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeOnTouchDrag(JNIEnv*, jobject, jfloat dx, jfloat dy) {
     std::scoped_lock lock(g_app.state_mutex);
-    const gsr::f32 sens = g_app.engine ? g_app.engine->console().get_float("sensitivity", 1.0f) : 1.0f;
-    const gsr::f32 inv_y = (g_app.engine && g_app.engine->console().get_bool("m_invert_y", false)) ? -1.0f : 1.0f;
+    const gsr::f32 sens = g_app.cached_sensitivity;
+    const gsr::f32 inv_y = g_app.cached_invert_y ? -1.0f : 1.0f;
     g_app.camera_yaw += dx * 0.005f * sens;
     g_app.camera_pitch = std::clamp(g_app.camera_pitch - dy * 0.005f * sens * inv_y, -1.50f, 1.50f);
 }
@@ -384,7 +549,13 @@ Java_com_goldsrcreborn_app_MainActivity_nativeRegisterWadBytes(JNIEnv* env, jobj
     if (bytes == nullptr) return 0;
     const jsize len = env->GetArrayLength(bytes);
     if (len <= 12) return 0;
-    std::vector<gsr::u8> copy(static_cast<std::size_t>(len));
+    const std::size_t byte_size = static_cast<std::size_t>(len);
+    if (byte_size > kMaxSingleWadBytes) {
+        gsr::core::log_warn("Android", "WAD exceeds single-file byte limit; skipping.");
+        return 0;
+    }
+
+    std::vector<gsr::u8> copy(byte_size);
     env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(copy.data()));
 
     gsr::u32 added = 0;
@@ -397,45 +568,132 @@ Java_com_goldsrcreborn_app_MainActivity_nativeRegisterWadBytes(JNIEnv* env, jobj
     }
     if (added == 0) return 0;
 
+    auto shared_wad = std::make_shared<std::vector<gsr::u8>>(std::move(copy));
     {
         std::scoped_lock lock(g_app.asset_cache_mutex);
-        g_app.cached_wads.push_back(copy);
-        if (g_app.engine) {
-            added = g_app.engine->register_wad_bytes(copy);
+        if (g_app.cached_wad_bytes > kMaxCachedWadBytes ||
+            byte_size > kMaxCachedWadBytes - g_app.cached_wad_bytes) {
+            gsr::core::log_warn("Android", "WAD cache byte budget exceeded; skipping WAD.");
+            return 0;
         }
+        g_app.cached_wad_bytes += byte_size;
+        g_app.cached_wads.push_back(shared_wad);
+
+        PendingAssetOp op{};
+        op.kind = AssetOpKind::RegisterWad;
+        op.data = std::move(shared_wad);
+        g_app.pending_asset_ops.push_back(std::move(op));
     }
     return static_cast<jint>(added);
 }
 
 JNIEXPORT void JNICALL
-Java_com_goldsrcreborn_app_MainActivity_nativeRegisterExternalAsset(JNIEnv* env, jobject, jstring rel_path, jbyteArray bytes) {
+Java_com_goldsrcreborn_app_MainActivity_nativeRegisterExternalAsset(
+    JNIEnv* env,
+    jobject,
+    jstring rel_path,
+    jbyteArray bytes,
+    jboolean is_core
+) {
     if (bytes == nullptr) return;
     const jsize len = env->GetArrayLength(bytes);
     if (len <= 0) return;
-    std::vector<gsr::u8> copy(static_cast<std::size_t>(len));
+    const std::size_t byte_size = static_cast<std::size_t>(len);
+    if (byte_size > kMaxSingleAssetBytes) return;
+
+    std::string key = normalize_rel_key(jstring_to_std(env, rel_path));
+    if (key.empty()) return;
+
+    std::vector<gsr::u8> copy(byte_size);
     env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(copy.data()));
-    std::string rel = jstring_to_std(env, rel_path);
+    auto shared_data = std::make_shared<std::vector<gsr::u8>>(std::move(copy));
 
     std::scoped_lock lock(g_app.asset_cache_mutex);
-    g_app.cached_assets[rel] = copy;
-    if (g_app.engine) {
-        g_app.engine->register_external_asset(std::move(rel), std::move(copy));
+    if (is_core == JNI_TRUE) {
+        if (auto map_it = g_app.cached_map_assets.find(key); map_it != g_app.cached_map_assets.end()) {
+            if (map_it->second) {
+                g_app.cached_map_bytes -= std::min(g_app.cached_map_bytes, map_it->second->size());
+            }
+            g_app.cached_map_assets.erase(map_it);
+        }
+        std::size_t existing_size = 0;
+        if (auto it = g_app.cached_core_assets.find(key); it != g_app.cached_core_assets.end() && it->second) {
+            existing_size = it->second->size();
+        }
+        const std::size_t base_bytes = g_app.cached_core_bytes - std::min(g_app.cached_core_bytes, existing_size);
+        if (base_bytes > kMaxCoreAssetBytes || byte_size > kMaxCoreAssetBytes - base_bytes) {
+            gsr::core::log_warn("Android", "Core asset cache budget exceeded; skipping: " + key);
+            return;
+        }
+        g_app.cached_core_bytes = base_bytes + byte_size;
+        g_app.cached_core_assets[key] = shared_data;
+    } else {
+        if (g_app.cached_core_assets.find(key) != g_app.cached_core_assets.end()) {
+            return;
+        }
+        std::size_t existing_size = 0;
+        if (auto it = g_app.cached_map_assets.find(key); it != g_app.cached_map_assets.end() && it->second) {
+            existing_size = it->second->size();
+        }
+        const std::size_t base_bytes = g_app.cached_map_bytes - std::min(g_app.cached_map_bytes, existing_size);
+        if (base_bytes > kMaxMapAssetBytes || byte_size > kMaxMapAssetBytes - base_bytes) {
+            gsr::core::log_warn("Android", "Per-map asset cache budget exceeded; skipping: " + key);
+            return;
+        }
+        g_app.cached_map_bytes = base_bytes + byte_size;
+        g_app.cached_map_assets[key] = shared_data;
     }
+
+    PendingAssetOp op{};
+    op.kind = AssetOpKind::RegisterAsset;
+    op.key = std::move(key);
+    op.data = std::move(shared_data);
+    g_app.pending_asset_ops.push_back(std::move(op));
 }
 
 JNIEXPORT void JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeClearRegisteredAssets(JNIEnv*, jobject) {
     std::scoped_lock lock(g_app.asset_cache_mutex);
     g_app.cached_wads.clear();
-    g_app.cached_assets.clear();
-    if (g_app.engine) {
-        g_app.engine->clear_registered_assets();
+    g_app.cached_wad_bytes = 0;
+    g_app.cached_core_assets.clear();
+    g_app.cached_core_bytes = 0;
+    g_app.cached_map_assets.clear();
+    g_app.cached_map_bytes = 0;
+    g_app.pending_asset_ops.clear();
+
+    PendingAssetOp op{};
+    op.kind = AssetOpKind::ClearAll;
+    g_app.pending_asset_ops.push_back(std::move(op));
+}
+
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeClearMapAssets(JNIEnv*, jobject) {
+    std::scoped_lock lock(g_app.asset_cache_mutex);
+    if (g_app.cached_map_assets.empty()) {
+        return;
     }
+
+    std::vector<std::string> evicted_keys;
+    evicted_keys.reserve(g_app.cached_map_assets.size());
+    for (const auto& entry : g_app.cached_map_assets) {
+        evicted_keys.push_back(entry.first);
+    }
+    g_app.cached_map_assets.clear();
+    g_app.cached_map_bytes = 0;
+
+    PendingAssetOp op{};
+    op.kind = AssetOpKind::ClearMapAssets;
+    op.keys_to_remove = std::move(evicted_keys);
+    g_app.pending_asset_ops.push_back(std::move(op));
 }
 
 JNIEXPORT void JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeLoadTestchamber(JNIEnv*, jobject) {
     std::scoped_lock lock(g_app.state_mutex);
+    g_app.pending_bsp = false;
+    g_app.pending_bsp_bytes.clear();
+    g_app.pending_bsp_name.clear();
     g_app.pending_testchamber = true;
 }
 
@@ -443,7 +701,7 @@ JNIEXPORT jboolean JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeLoadBspBytes(JNIEnv* env, jobject, jbyteArray bytes, jstring name) {
     if (bytes == nullptr) return JNI_FALSE;
     const jsize len = env->GetArrayLength(bytes);
-    if (len < 124) return JNI_FALSE;
+    if (len < 124 || static_cast<std::size_t>(len) > kMaxBspBytes) return JNI_FALSE;
 
     std::vector<gsr::u8> copy(static_cast<std::size_t>(len));
     env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(copy.data()));
@@ -452,10 +710,12 @@ Java_com_goldsrcreborn_app_MainActivity_nativeLoadBspBytes(JNIEnv* env, jobject,
     std::memcpy(&version, copy.data(), sizeof(gsr::i32));
     if (version != 30) return JNI_FALSE;
 
+    std::string bsp_name = jstring_to_std(env, name);
     {
         std::scoped_lock lock(g_app.state_mutex);
+        g_app.pending_testchamber = false;
         g_app.pending_bsp_bytes = std::move(copy);
-        g_app.pending_bsp_name = jstring_to_std(env, name);
+        g_app.pending_bsp_name = std::move(bsp_name);
         g_app.pending_bsp = true;
     }
     return JNI_TRUE;

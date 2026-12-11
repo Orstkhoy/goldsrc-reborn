@@ -54,9 +54,16 @@ void scan_wads_in_directory(
         return;
     }
 
-    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-        if (ec) break;
-        if (!entry.is_regular_file(ec) || ec) continue;
+    std::filesystem::directory_iterator it(
+        dir,
+        std::filesystem::directory_options::skip_permission_denied,
+        ec
+    );
+    const std::filesystem::directory_iterator end;
+    for (; !ec && it != end; it.increment(ec)) {
+        const auto& entry = *it;
+        std::error_code entry_ec;
+        if (!entry.is_regular_file(entry_ec) || entry_ec) continue;
         const std::string ext = formats::to_lower_ascii(entry.path().extension().string());
         if (ext != ".wad") continue;
 
@@ -572,6 +579,7 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
 
     auto dev_res = rhi::create_device(rhi_desc);
     if (!dev_res) {
+        audio_.shutdown();
         return dev_res.error();
     }
 
@@ -634,6 +642,33 @@ bool Engine::execute_command(std::string_view line) {
     return console_.execute_line(line);
 }
 
+void Engine::console_append_char(char c) {
+    const unsigned char uc = static_cast<unsigned char>(c);
+    if (uc >= 32u && uc < 127u && console_input_.size() < 256u) {
+        console_input_.push_back(c);
+    }
+}
+
+void Engine::console_backspace() {
+    if (!console_input_.empty()) {
+        console_input_.pop_back();
+    }
+}
+
+void Engine::console_submit_input() {
+    if (console_input_.empty()) {
+        return;
+    }
+    const std::string cmd = std::move(console_input_);
+    console_input_.clear();
+    console_.print("] " + cmd);
+    (void)execute_command(cmd);
+}
+
+void Engine::console_clear_input() {
+    console_input_.clear();
+}
+
 u32 Engine::register_wad_bytes(std::span<const u8> wad_bytes) {
     auto tex_res = formats::decode_wad3_textures(wad_bytes);
     if (!tex_res) {
@@ -667,11 +702,23 @@ void Engine::register_external_asset(std::string relative_path, std::vector<u8> 
     }
 }
 
+void Engine::unregister_external_asset(std::string_view relative_path) {
+    const std::string key = normalize_rel_key(relative_path);
+    if (key.empty()) return;
+    std::scoped_lock lock(asset_mutex_);
+    if (registered_assets_.erase(key) > 0u) {
+        if (key.find("models/v_") != std::string::npos) {
+            uploaded_vm_weapon_ = world::WeaponId::Count;
+        }
+    }
+}
+
 void Engine::clear_registered_assets() {
     {
         std::scoped_lock lock(asset_mutex_);
         registered_wad_textures_.clear();
         registered_assets_.clear();
+        uploaded_vm_weapon_ = world::WeaponId::Count;
     }
     audio_.clear_external_clips();
 }
@@ -806,7 +853,11 @@ u32 Engine::load_and_upload_sprites(
         const f32 hw = static_cast<f32>(dt.width) * 0.5f * sp.scale;
         const f32 hh = static_cast<f32>(dt.height) * 0.5f * sp.scale;
         const u32 first_v = static_cast<u32>(sprite_verts.size());
-        emit_quad(sp.origin_yup, hw, hh, sp.color_rgb, 0.9f);
+        const Vec3 tint = (sp.color_rgb.x <= 0.0f && sp.color_rgb.y <= 0.0f && sp.color_rgb.z <= 0.0f)
+                              ? Vec3{1.0f, 1.0f, 1.0f}
+                              : sp.color_rgb;
+        const f32 alpha = std::isfinite(sp.alpha) ? std::clamp(sp.alpha, 0.0f, 1.0f) : 1.0f;
+        emit_quad(sp.origin_yup, hw, hh, tint, alpha);
         sprite_batches.push_back(rhi::SpriteBatchData{tex_idx, first_v, 6u, sp.additive});
         ++count;
     }
@@ -841,9 +892,6 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         return Error{"Engine must be initialized before loading a BSP map"};
     }
 
-    auto col_res = collision_.load_from_bsp30(bsp_bytes);
-    const bool has_collision = col_res && col_res.value();
-
     std::unordered_map<std::string, formats::DecodedTexture> external_textures;
     std::unordered_map<std::string, std::vector<u8>> mem_assets;
     {
@@ -861,8 +909,12 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     }
     formats::BspWorldMesh mesh = std::move(world_res).value();
 
+    physics::BspCollisionWorld next_collision;
+    auto col_res = next_collision.load_from_bsp30(bsp_bytes);
+    const bool has_collision = col_res && col_res.value();
+
     // Load animated MDL v10 studio props (with sibling *T.mdl skin fallback!)
-    animated_studios_.clear();
+    std::vector<AnimatedStudioInstance> next_studios;
     std::unordered_map<std::string, formats::Mdl10Model> mdl_cache;
     for (const auto& prop : mesh.studio_props) {
         const std::string key = normalize_rel_key(prop.model_path);
@@ -924,7 +976,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             inst.batches.push_back(rhi::WorldBatchData{tex_base + batch.texture_index, inst_first, batch.index_count, false});
         }
 
-        animated_studios_.push_back(std::move(inst));
+        next_studios.push_back(std::move(inst));
     }
 
     std::vector<rhi::WorldVertexData> gpu_verts;
@@ -939,17 +991,17 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         });
     }
 
-    full_world_indices_ = mesh.indices;
-    full_world_batches_.clear();
-    full_world_batches_.reserve(mesh.batches.size());
+    std::vector<u32> next_world_indices = mesh.indices;
+    std::vector<rhi::WorldBatchData> next_world_batches;
+    next_world_batches.reserve(mesh.batches.size());
     for (const auto& b : mesh.batches) {
-        full_world_batches_.push_back(rhi::WorldBatchData{b.texture_index, b.first_index, b.index_count, b.is_sky});
+        next_world_batches.push_back(rhi::WorldBatchData{b.texture_index, b.first_index, b.index_count, b.is_sky});
     }
 
     rhi::WorldUploadData upload{};
     upload.vertices = gpu_verts;
-    upload.indices = full_world_indices_;
-    upload.batches = full_world_batches_;
+    upload.indices = next_world_indices;
+    upload.batches = next_world_batches;
     upload.textures.reserve(mesh.textures.size());
     for (const auto& t : mesh.textures) {
         upload.textures.push_back(rhi::WorldTextureData{t.width, t.height, t.rgba8});
@@ -964,6 +1016,13 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     if (!up_res) {
         return up_res.error();
     }
+
+    // Commit staged world data only after GPU upload succeeds
+    collision_ = std::move(next_collision);
+    animated_studios_ = std::move(next_studios);
+    full_world_indices_ = std::move(next_world_indices);
+    full_world_batches_ = std::move(next_world_batches);
+    pending_changelevel_.clear();
 
     world_pvs_ = std::move(mesh.pvs);
     last_pvs_leaf_ = -1;
@@ -984,7 +1043,10 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     player_dead_ = false;
     flash_rgba_[3] = 0.0f;
     weapons_.reset_default_loadout();
-    uploaded_vm_weapon_ = world::WeaponId::Count;
+    {
+        std::scoped_lock lock(asset_mutex_);
+        uploaded_vm_weapon_ = world::WeaponId::Count;
+    }
     upload_active_viewmodel();
 
     // Load interactive brush entities, water/ladder volumes, and 3D ambient sound emitters
@@ -1203,7 +1265,10 @@ void Engine::respawn_player() {
     flash_rgba_[3] = 0.0f;
     player_.spawn_at_yup(world_info_.spawn_position, world_info_.spawn_yaw_radians);
     weapons_.reset_default_loadout();
-    uploaded_vm_weapon_ = world::WeaponId::Count;
+    {
+        std::scoped_lock lock(asset_mutex_);
+        uploaded_vm_weapon_ = world::WeaponId::Count;
+    }
     upload_active_viewmodel();
     audio_.play({"items/suitchargeok1.wav", {}, false, 0.7f, 1.0f});
 }
@@ -1213,19 +1278,19 @@ void Engine::upload_active_viewmodel() {
         return;
     }
     const world::WeaponId active = weapons_.active_weapon();
-    if (active == uploaded_vm_weapon_) {
-        return;
+    std::unordered_map<std::string, std::vector<u8>> mem_assets;
+    {
+        std::scoped_lock lock(asset_mutex_);
+        if (active == uploaded_vm_weapon_) {
+            return;
+        }
+        uploaded_vm_weapon_ = active;
+        mem_assets = registered_assets_;
     }
-    uploaded_vm_weapon_ = active;
     active_vm_is_mdl_ = false;
     active_vm_mdl_ = {};
 
     const auto& spec = world::weapon_spec(active);
-    std::unordered_map<std::string, std::vector<u8>> mem_assets;
-    {
-        std::scoped_lock lock(asset_mutex_);
-        mem_assets = registered_assets_;
-    }
 
     // Try authentic Half-Life /valve/models/v_*.mdl (+ optional *t.mdl) first
     const std::string key = normalize_rel_key(spec.viewmodel_path);
@@ -1559,7 +1624,8 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         }
         if (auto bytes = load_asset_bytes(bsp_rel, active_asset_dirs_, mem_assets); bytes) {
             core::log_info("Engine", "trigger_changelevel -> " + bsp_rel);
-            (void)load_bsp_memory(bytes.value(), active_asset_dirs_, next_map + ".bsp");
+            const auto dirs = active_asset_dirs_;
+            (void)load_bsp_memory(bytes.value(), dirs, next_map + ".bsp");
             return;
         }
     }
@@ -1583,6 +1649,46 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             }
             if (client_bridge_.is_loaded()) {
                 client_bridge_.dispatch_user_message(msg.name, msg.payload);
+            }
+        }
+
+        if (!pending_changelevel_.empty()) {
+            const std::string srv_map = std::move(pending_changelevel_);
+            pending_changelevel_.clear();
+            std::string clean_map = normalize_rel_key(srv_map);
+            if (clean_map.starts_with("maps/")) {
+                clean_map.erase(0, 5);
+            }
+            if (clean_map.ends_with(".bsp")) {
+                clean_map.erase(clean_map.size() - 4);
+            }
+            if (!clean_map.empty()) {
+                const std::string bsp_rel = "maps/" + clean_map + ".bsp";
+                const std::string label = clean_map + ".bsp";
+
+                std::unordered_map<std::string, std::vector<u8>> mem_assets;
+                {
+                    std::scoped_lock lock(asset_mutex_);
+                    mem_assets = registered_assets_;
+                }
+                std::optional<std::vector<u8>> bytes = load_asset_bytes(bsp_rel, active_asset_dirs_, mem_assets);
+                if (!bytes) {
+                    if (auto vfs_res = vfs_.read_file(bsp_rel); vfs_res) {
+                        bytes = std::move(vfs_res).value();
+                    }
+                }
+                if (bytes) {
+                    core::log_info("Engine", "ServerBridge changelevel -> " + bsp_rel);
+                    const auto dirs = active_asset_dirs_;
+                    auto res = load_bsp_memory(bytes.value(), dirs, label);
+                    if (!res) {
+                        core::log_warn("Engine", "ServerBridge changelevel failed for " + bsp_rel + ": " + res.error().message);
+                    } else {
+                        return;
+                    }
+                } else {
+                    core::log_warn("Engine", "ServerBridge changelevel target not found: " + bsp_rel);
+                }
             }
         }
     }
@@ -1673,7 +1779,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         }
     }
     if (console_overlay_open_) {
-        hud_.draw_console_overlay(console_.history(), "");
+        hud_.draw_console_overlay(console_.history(), console_input_);
     }
 
     const auto& hud_v = hud_.vertices();
@@ -1721,6 +1827,17 @@ void Engine::shutdown() {
     }
     collision_.clear();
     animated_studios_.clear();
+    full_world_indices_.clear();
+    full_world_batches_.clear();
+    world_pvs_ = {};
+    pending_changelevel_.clear();
+    console_input_.clear();
+    {
+        std::scoped_lock lock(asset_mutex_);
+        uploaded_vm_weapon_ = world::WeaponId::Count;
+    }
+    active_vm_is_mdl_ = false;
+    active_vm_mdl_ = {};
     initialized_ = false;
     has_world_ = false;
     core::log_info("Engine", "Engine shutdown complete after " + std::to_string(frame_index_) + " frames.");

@@ -3,6 +3,7 @@
 #include "gsr/core/types.hpp"
 
 #include <filesystem>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -21,9 +22,10 @@ public:
 
     [[nodiscard]] bool exists(std::string_view virtual_path) const;
     [[nodiscard]] Result<std::vector<u8>> read_file(std::string_view virtual_path) const;
-    [[nodiscard]] std::size_t mount_count() const noexcept { return mounts_.size(); }
+    [[nodiscard]] std::size_t mount_count() const;
 
 private:
+    mutable std::shared_mutex mutex_;
     std::vector<MountPoint> mounts_;
 };
 

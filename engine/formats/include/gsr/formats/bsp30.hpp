@@ -98,8 +98,9 @@ struct BspSpritePlacement {
     std::string sprite_path; // e.g. "sprites/glow01.spr"
     Vec3 origin_yup{};
     f32 scale = 1.0f;
-    bool additive = true;
+    bool additive = false;
     Vec3 color_rgb{1.0f, 1.0f, 1.0f};
+    f32 alpha = 1.0f;
 };
 
 struct BspPvsPlane {
@@ -125,6 +126,7 @@ struct BspFaceDrawSpan {
     u32 index_count = 0;
     bool is_sky = false;
     bool always_visible = false; // True for brush submodels (doors/crates)
+    bool alpha_masked = false;
 };
 
 // Complete GoldSrc BSP v30 Visibility (PVS) dataset for leaf-based room culling.

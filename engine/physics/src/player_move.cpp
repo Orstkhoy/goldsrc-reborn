@@ -248,9 +248,12 @@ void PlayerMove::step_slide_move(const BspCollisionWorld& world, f32 dt) noexcep
 
     const Vec3 drop_dest{origin_.x, origin_.y, origin_.z - kStepSize};
     const TraceResult down_tr = world.trace_hull(origin_, drop_dest, hull);
-    if (!down_tr.all_solid && down_tr.fraction < 1.0f && down_tr.plane_normal.z >= 0.7f) {
-        origin_ = down_tr.end_pos;
+    if (down_tr.all_solid || down_tr.start_solid || down_tr.fraction >= 1.0f || down_tr.plane_normal.z < 0.7f) {
+        origin_ = down_org;
+        velocity_ = down_vel;
+        return;
     }
+    origin_ = down_tr.end_pos;
 
     const f32 down_dist = (down_org.x - start_org.x) * (down_org.x - start_org.x) +
                           (down_org.y - start_org.y) * (down_org.y - start_org.y);
@@ -357,8 +360,8 @@ void PlayerMove::step_water_move(const BspCollisionWorld& world, const MoveComma
 
 void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept {
     last_events_ = {};
-    dt = std::clamp(dt, 0.0f, 0.05f);
-    if (dt <= 0.0f) return;
+    if (!std::isfinite(dt) || dt <= 0.0f) return;
+    dt = std::min(dt, 0.05f);
 
     if (noclip_ || !world.valid()) {
         step_noclip(cmd, dt);
@@ -376,7 +379,9 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
             origin_.z -= 18.0f;
         }
     } else if (!cmd.crouch && crouching_) {
-        const Vec3 stand_pos{origin_.x, origin_.y, origin_.z + 18.0f};
+        const Vec3 stand_pos = on_ground_
+                                   ? Vec3{origin_.x, origin_.y, origin_.z + 18.0f}
+                                   : origin_;
         const TraceResult tr = world.trace_hull(stand_pos, stand_pos, 1u);
         if (!tr.start_solid && !tr.all_solid) {
             crouching_ = false;

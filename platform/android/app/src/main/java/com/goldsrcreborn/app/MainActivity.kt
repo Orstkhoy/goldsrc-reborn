@@ -27,7 +27,12 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.io.ByteArrayOutputStream
+import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : Activity(), SurfaceHolder.Callback {
 
@@ -39,6 +44,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var crouchBtn: Button
     private lateinit var useBtn: Button
 
+    private var activeDialog: AlertDialog? = null
+
     private var movePointerId = MotionEvent.INVALID_POINTER_ID
     private var lookPointerId = MotionEvent.INVALID_POINTER_ID
     private var moveOriginX = 0f
@@ -46,12 +53,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var lookLastX = 0f
     private var lookLastY = 0f
 
-    private var pendingBspBytes: ByteArray? = null
-    private var pendingBspName: String? = null
     private var surfaceReady = false
     private var noclip = false
     private var crouching = false
+    private var activeMapUri: Uri? = null
     private var activeMapName = "gsr_testchamber.bsp"
+    private var mapReloadNeededOnSurface = false
+    private var pendingMapLoadGen = 0L
 
     // Persisted GoldSrc Options (classic Half-Life / Xash3D CVars)
     private var optFov = 90
@@ -74,11 +82,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private val discoveredMaps = mutableListOf<MapEntry>(
         MapEntry("gsr_testchamber.bsp (Built-in)", null)
     )
-    private val assetUriIndex = HashMap<String, Uri>()
+    @Volatile
+    private var assetUriIndex: Map<String, Uri> = emptyMap()
+
+    private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val scanGen = AtomicLong(0L)
+    private val mapLoadGen = AtomicLong(0L)
 
     private val hudHandler = Handler(Looper.getMainLooper())
     private val hudUpdater = object : Runnable {
         override fun run() {
+            if (isFinishing || isDestroyed) return
             if (surfaceReady) {
                 statusLabel.visibility = if (optShowPos) View.VISIBLE else View.GONE
                 if (optShowPos) {
@@ -268,6 +282,27 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         enableImmersiveMode()
     }
 
+    override fun onDestroy() {
+        activeDialog?.dismiss()
+        activeDialog = null
+        hudHandler.removeCallbacksAndMessages(null)
+        ioExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun showManagedDialog(builder: AlertDialog.Builder) {
+        if (isFinishing || isDestroyed) return
+        activeDialog?.dismiss()
+        val dialog = builder.create()
+        dialog.setOnDismissListener {
+            if (activeDialog === dialog) {
+                activeDialog = null
+            }
+        }
+        activeDialog = dialog
+        dialog.show()
+    }
+
     private fun loadSavedOptions() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         optFov = prefs.getInt("default_fov", 90).coerceIn(60, 120)
@@ -429,31 +464,32 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         addSwitch("Mute Audio (snd_mute)", optMute) { optMute = it }
         addSwitch("Footstep & Movement Audio (snd_footsteps)", optFootsteps) { optFootsteps = it }
 
-        AlertDialog.Builder(this)
-            .setTitle("GoldSrc Options")
-            .setView(scroll)
-            .setNeutralButton("Reset Defaults") { _, _ ->
-                optFov = 90
-                optSensitivity = 1.0f
-                optInvertY = false
-                optOverbright = 1.85f
-                optGravity = 800
-                optMaxSpeed = 320
-                optFullbright = false
-                optPvs = true
-                optSkybox = true
-                optShowPos = true
-                optVolume = 0.80f
-                optMute = false
-                optFootsteps = true
-                optHudDraw = true
-                optCrosshair = true
-                optDrawViewmodel = true
-                saveAndApplyAllOptions()
-                Toast.makeText(this, "Options reset to GoldSrc defaults", Toast.LENGTH_SHORT).show()
-            }
-            .setPositiveButton("Close") { _, _ -> saveAndApplyAllOptions() }
-            .show()
+        showManagedDialog(
+            AlertDialog.Builder(this)
+                .setTitle("GoldSrc Options")
+                .setView(scroll)
+                .setNeutralButton("Reset Defaults") { _, _ ->
+                    optFov = 90
+                    optSensitivity = 1.0f
+                    optInvertY = false
+                    optOverbright = 1.85f
+                    optGravity = 800
+                    optMaxSpeed = 320
+                    optFullbright = false
+                    optPvs = true
+                    optSkybox = true
+                    optShowPos = true
+                    optVolume = 0.80f
+                    optMute = false
+                    optFootsteps = true
+                    optHudDraw = true
+                    optCrosshair = true
+                    optDrawViewmodel = true
+                    saveAndApplyAllOptions()
+                    Toast.makeText(this, "Options reset to GoldSrc defaults", Toast.LENGTH_SHORT).show()
+                }
+                .setPositiveButton("Close") { _, _ -> saveAndApplyAllOptions() }
+        )
     }
 
     private fun makeHudButton(label: String, bgColor: Int, onClick: () -> Unit): Button {
@@ -472,18 +508,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             hint = "e.g. impulse 101; god; default_fov 105; noclip"
             setSingleLine(true)
         }
-        AlertDialog.Builder(this)
-            .setTitle("GoldSrc Console")
-            .setView(input)
-            .setPositiveButton("Run") { _, _ ->
-                val cmd = input.text.toString().trim()
-                if (cmd.isNotEmpty()) {
-                    nativeExecuteCommand(cmd)
-                    Toast.makeText(this, "Ran: $cmd", Toast.LENGTH_SHORT).show()
+        showManagedDialog(
+            AlertDialog.Builder(this)
+                .setTitle("GoldSrc Console")
+                .setView(input)
+                .setPositiveButton("Run") { _, _ ->
+                    val cmd = input.text.toString().trim()
+                    if (cmd.isNotEmpty()) {
+                        nativeExecuteCommand(cmd)
+                        Toast.makeText(this, "Ran: $cmd", Toast.LENGTH_SHORT).show()
+                    }
                 }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+                .setNegativeButton("Cancel", null)
+        )
     }
 
     private fun openGameFolderPicker() {
@@ -504,107 +541,161 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun showMapPickerDialog() {
-        val labels = discoveredMaps.map { it.name }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Select GoldSrc Map")
-            .setItems(labels) { _, which ->
-                val entry = discoveredMaps[which]
-                if (entry.uri == null) {
-                    activeMapName = "gsr_testchamber.bsp"
-                    nativeLoadTestchamber()
-                } else {
-                    loadBspFromUri(entry.uri, entry.name)
+        val entries = discoveredMaps.toList()
+        val labels = entries.map { it.name }.toTypedArray()
+        showManagedDialog(
+            AlertDialog.Builder(this)
+                .setTitle("Select GoldSrc Map")
+                .setItems(labels) { _, which ->
+                    val entry = entries.getOrNull(which) ?: return@setItems
+                    if (entry.uri == null) {
+                        val gen = mapLoadGen.incrementAndGet()
+                        pendingMapLoadGen = 0L
+                        activeMapUri = null
+                        activeMapName = "gsr_testchamber.bsp"
+                        mapReloadNeededOnSurface = false
+                        if (!ioExecutor.isShutdown) {
+                            ioExecutor.execute {
+                                if (gen != mapLoadGen.get() || Thread.currentThread().isInterrupted) return@execute
+                                nativeClearMapAssets()
+                                nativeLoadTestchamber()
+                            }
+                        }
+                    } else {
+                        loadBspFromUri(entry.uri, entry.name)
+                    }
                 }
+                .setNegativeButton("Cancel", null)
+        )
+    }
+
+    private fun readUriBytesBounded(uri: Uri, maxBytes: Int): ByteArray? {
+        if (maxBytes <= 0) return null
+        return try {
+            contentResolver.openInputStream(uri)?.use { stream ->
+                val buffer = ByteArray(16 * 1024)
+                val out = ByteArrayOutputStream()
+                var total = 0
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read <= 0) break
+                    if (read > maxBytes - total) {
+                        return null
+                    }
+                    out.write(buffer, 0, read)
+                    total += read
+                }
+                out.toByteArray()
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        } catch (_: OutOfMemoryError) {
+            null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun scanGameFolderTree(treeUri: Uri) {
+        if (ioExecutor.isShutdown) return
+        val gen = scanGen.incrementAndGet()
         Toast.makeText(this, "Indexing GoldSrc folder in background...", Toast.LENGTH_SHORT).show()
-        Thread {
-            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-            val rootChildrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId)
+        ioExecutor.execute {
+            if (gen != scanGen.get() || Thread.currentThread().isInterrupted) return@execute
+            try {
+                val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                val rootChildrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId)
 
-            var wadCount = 0
-            var texCount = 0
-            val foundMaps = mutableListOf<MapEntry>()
-            foundMaps.add(MapEntry("gsr_testchamber.bsp (Built-in)", null))
-            val indexedAssets = HashMap<String, Uri>()
+                var wadCount = 0
+                var texCount = 0
+                val foundMaps = mutableListOf<MapEntry>()
+                foundMaps.add(MapEntry("gsr_testchamber.bsp (Built-in)", null))
+                val indexedAssets = HashMap<String, Uri>()
 
-            fun scanDir(childrenUri: Uri, relPrefix: String, depth: Int) {
-                if (depth > 5) return
-                val projection = arrayOf(
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    DocumentsContract.Document.COLUMN_MIME_TYPE
-                )
-                contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                    while (cursor.moveToNext()) {
-                        val docId = cursor.getString(0) ?: continue
-                        val name = cursor.getString(1) ?: continue
-                        val mime = cursor.getString(2) ?: ""
-                        val lower = name.lowercase()
-                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                        val relPath = if (relPrefix.isEmpty()) lower else "$relPrefix/$lower"
+                fun scanDir(childrenUri: Uri, relPrefix: String, depth: Int) {
+                    if (depth > 5 || gen != scanGen.get() || Thread.currentThread().isInterrupted) return
+                    val projection = arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE
+                    )
+                    contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                        while (cursor.moveToNext()) {
+                            if (gen != scanGen.get() || Thread.currentThread().isInterrupted) return
+                            val docId = cursor.getString(0) ?: continue
+                            val name = cursor.getString(1) ?: continue
+                            val mime = cursor.getString(2) ?: ""
+                            val lower = name.lowercase(Locale.US)
+                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                            val relPath = if (relPrefix.isEmpty()) lower else "$relPrefix/$lower"
 
-                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                            val subUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
-                            if (lower == "valve" || lower == "cstrike") {
-                                scanDir(subUri, "", depth + 1)
-                            } else if (lower == "maps" || lower == "gfx" || lower == "env" ||
-                                lower == "sprites" || lower == "models" || lower == "sound" ||
-                                relPrefix.startsWith("sound")
-                            ) {
-                                scanDir(subUri, relPath, depth + 1)
-                            }
-                        } else if (lower.endsWith(".wad")) {
-                            try {
-                                val bytes = contentResolver.openInputStream(docUri)?.use { it.readBytes() }
-                                if (bytes != null && bytes.isNotEmpty()) {
-                                    texCount += nativeRegisterWadBytes(bytes)
-                                    wadCount++
+                            if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                                val subUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+                                if (lower == "valve" || lower == "cstrike") {
+                                    scanDir(subUri, "", depth + 1)
+                                } else if (lower == "maps" || lower == "gfx" || lower == "env" ||
+                                    lower == "sprites" || lower == "models" || lower == "sound" ||
+                                    relPrefix.startsWith("sound")
+                                ) {
+                                    scanDir(subUri, relPath, depth + 1)
                                 }
-                            } catch (_: Exception) {
+                            } else if (lower.endsWith(".wad")) {
+                                val bytes = readUriBytesBounded(docUri, MAX_WAD_OR_BSP_BYTES)
+                                if (bytes != null && bytes.isNotEmpty()) {
+                                    val added = nativeRegisterWadBytes(bytes)
+                                    if (added > 0) {
+                                        texCount += added
+                                        wadCount++
+                                    }
+                                }
+                            } else if (lower.endsWith(".bsp")) {
+                                foundMaps.add(MapEntry(name, docUri))
+                            } else if (lower.endsWith(".tga") || lower.endsWith(".spr") ||
+                                lower.endsWith(".mdl") || lower.endsWith(".wav")
+                            ) {
+                                // Lazy index: store URI only (zero RAM spike on full 400 MB /valve/ folders!)
+                                indexedAssets[relPath] = docUri
                             }
-                        } else if (lower.endsWith(".bsp")) {
-                            foundMaps.add(MapEntry(name, docUri))
-                        } else if (lower.endsWith(".tga") || lower.endsWith(".spr") ||
-                            lower.endsWith(".mdl") || lower.endsWith(".wav")
-                        ) {
-                            // Lazy index: store URI only (zero RAM spike on full 400 MB /valve/ folders!)
-                            indexedAssets[relPath] = docUri
                         }
                     }
                 }
-            }
 
-            nativeClearRegisteredAssets()
-            scanDir(rootChildrenUri, "", 0)
+                nativeClearRegisteredAssets()
+                scanDir(rootChildrenUri, "", 0)
+                if (gen != scanGen.get() || Thread.currentThread().isInterrupted) return@execute
 
-            // Eagerly preload core Half-Life viewmodels & weapon/item sounds (small ~4 MB total)
-            preloadCoreWeaponAssets(indexedAssets)
+                // Atomically publish immutable URI index before core preload / map loads
+                val publishedIndex = Collections.unmodifiableMap(HashMap(indexedAssets))
+                assetUriIndex = publishedIndex
 
-            runOnUiThread {
-                assetUriIndex.clear()
-                assetUriIndex.putAll(indexedAssets)
-                discoveredMaps.clear()
-                discoveredMaps.addAll(foundMaps)
+                // Eagerly preload core Half-Life viewmodels & weapon/item sounds (small ~4 MB total)
+                preloadCoreWeaponAssets(publishedIndex, gen)
+                if (gen != scanGen.get() || Thread.currentThread().isInterrupted) return@execute
 
-                Toast.makeText(
-                    this,
-                    "Indexed $wadCount WADs ($texCount tex), ${indexedAssets.size} lazy assets, ${foundMaps.size - 1} maps",
-                    Toast.LENGTH_LONG
-                ).show()
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (gen != scanGen.get()) return@runOnUiThread
+                    discoveredMaps.clear()
+                    discoveredMaps.addAll(foundMaps)
 
-                if (foundMaps.size > 1) {
-                    showMapPickerDialog()
+                    Toast.makeText(
+                        this,
+                        "Indexed $wadCount WADs ($texCount tex), ${publishedIndex.size} lazy assets, ${foundMaps.size - 1} maps",
+                        Toast.LENGTH_LONG
+                    ).show()
+
+                    if (foundMaps.size > 1) {
+                        showMapPickerDialog()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    Toast.makeText(this, "Failed indexing folder: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
-        }.start()
+        }
     }
 
-    private fun preloadCoreWeaponAssets(index: Map<String, Uri>) {
+    private fun preloadCoreWeaponAssets(index: Map<String, Uri>, gen: Long) {
         val coreAssets = arrayOf(
             "models/v_crowbar.mdl", "models/v_crowbart.mdl",
             "models/v_9mmhandgun.mdl", "models/v_9mmhandgunt.mdl",
@@ -620,31 +711,37 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             "sound/player/pl_pain2.wav"
         )
         for (rel in coreAssets) {
+            if (gen != scanGen.get() || Thread.currentThread().isInterrupted) return
             val uri = index[rel] ?: continue
-            try {
-                val data = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (data != null && data.isNotEmpty() && data.size <= 4 * 1024 * 1024) {
-                    nativeRegisterExternalAsset(rel, data)
-                }
-            } catch (_: Exception) {
+            val data = readUriBytesBounded(uri, MAX_ASSET_BYTES)
+            if (data != null && data.isNotEmpty()) {
+                nativeRegisterExternalAsset(rel, data, true)
             }
         }
     }
 
-    private fun preloadMapAssetsFromIndex(bspBytes: ByteArray) {
-        if (assetUriIndex.isEmpty() || bspBytes.size < 12) return
-        // Read BSP Lump 0 (Entities) offset/length to find skyname + referenced models/sprites/sounds
+    private fun preloadMapAssetsFromIndex(bspBytes: ByteArray, gen: Long) {
+        // Read BSP v30 header and Lump 0 (Entities) offset/length to find skyname + referenced assets
         fun le32(ofs: Int): Int =
             (bspBytes[ofs].toInt() and 0xFF) or
                 ((bspBytes[ofs + 1].toInt() and 0xFF) shl 8) or
                 ((bspBytes[ofs + 2].toInt() and 0xFF) shl 16) or
                 ((bspBytes[ofs + 3].toInt() and 0xFF) shl 24)
 
+        if (bspBytes.size < 124 || le32(0) != 30) return
+        if (gen != mapLoadGen.get() || Thread.currentThread().isInterrupted) return
+
+        // Evict prior per-map assets before registering the new map's assets
+        nativeClearMapAssets()
+
+        val index = assetUriIndex
+        if (index.isEmpty()) return
+
         val entOfs = le32(4)
         val entLen = le32(8)
-        if (entOfs < 0 || entLen <= 0 || entOfs + entLen > bspBytes.size) return
+        if (entOfs < 0 || entLen <= 0 || entOfs > bspBytes.size - entLen) return
 
-        val entText = String(bspBytes, entOfs, entLen, Charsets.ISO_8859_1).lowercase()
+        val entText = String(bspBytes, entOfs, entLen, Charsets.ISO_8859_1).lowercase(Locale.US)
         val toLoad = LinkedHashSet<String>()
 
         // Skybox faces (gfx/env/<sky>rt/lf/up/dn/ft/bk.tga)
@@ -671,43 +768,76 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val maxBudgetBytes = 48 * 1024 * 1024 // Cap per-map lazy preload safely at 48 MB
         for (rel in toLoad) {
             if (loadedBytes >= maxBudgetBytes) break
-            val uri = assetUriIndex[rel] ?: continue
-            try {
-                val data = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (data != null && data.isNotEmpty() && data.size <= 4 * 1024 * 1024) {
-                    nativeRegisterExternalAsset(rel, data)
-                    loadedBytes += data.size
-                }
-            } catch (_: Exception) {
+            if (gen != mapLoadGen.get() || Thread.currentThread().isInterrupted) return
+            val uri = index[rel] ?: continue
+            val data = readUriBytesBounded(uri, MAX_ASSET_BYTES)
+            if (data != null && data.isNotEmpty() && data.size <= maxBudgetBytes - loadedBytes) {
+                nativeRegisterExternalAsset(rel, data, false)
+                loadedBytes += data.size
             }
         }
     }
 
-    private fun loadBspFromUri(uri: Uri, name: String) {
-        Thread {
+    private fun loadBspFromUri(uri: Uri, displayName: String? = null) {
+        if (ioExecutor.isShutdown) return
+        val gen = mapLoadGen.incrementAndGet()
+        pendingMapLoadGen = gen
+        mapReloadNeededOnSurface = false
+        ioExecutor.execute {
+            if (gen != mapLoadGen.get() || Thread.currentThread().isInterrupted) return@execute
             try {
-                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes == null || bytes.isEmpty()) {
+                val resolvedName = displayName ?: queryDisplayName(uri)
+                if (gen != mapLoadGen.get() || Thread.currentThread().isInterrupted) return@execute
+
+                val bytes = readUriBytesBounded(uri, MAX_WAD_OR_BSP_BYTES)
+                if (gen != mapLoadGen.get() || Thread.currentThread().isInterrupted) return@execute
+
+                if (bytes == null) {
+                    val fileSize = queryFileSize(uri)
+                    val msg = if (fileSize > MAX_WAD_OR_BSP_BYTES) {
+                        "BSP file exceeds ${MAX_WAD_OR_BSP_BYTES / (1024 * 1024)} MB limit"
+                    } else {
+                        "BSP file is too large (max ${MAX_WAD_OR_BSP_BYTES / (1024 * 1024)} MB) or unreadable"
+                    }
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (gen == pendingMapLoadGen) pendingMapLoadGen = 0L
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    }
+                    return@execute
+                }
+                if (bytes.isEmpty()) {
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (gen == pendingMapLoadGen) pendingMapLoadGen = 0L
                         Toast.makeText(this, "Selected file is empty", Toast.LENGTH_SHORT).show()
                     }
-                    return@Thread
+                    return@execute
                 }
-                preloadMapAssetsFromIndex(bytes)
+
+                preloadMapAssetsFromIndex(bytes, gen)
+                if (gen != mapLoadGen.get() || Thread.currentThread().isInterrupted) return@execute
+
+                val ok = nativeLoadBspBytes(bytes, resolvedName)
                 runOnUiThread {
-                    if (surfaceReady) {
-                        applyBspBytes(bytes, name)
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (gen == pendingMapLoadGen) pendingMapLoadGen = 0L
+                    if (gen != mapLoadGen.get()) return@runOnUiThread
+                    if (ok) {
+                        activeMapUri = uri
+                        activeMapName = resolvedName
                     } else {
-                        pendingBspBytes = bytes
-                        pendingBspName = name
+                        Toast.makeText(this, "Not a valid GoldSrc BSP v30 file", Toast.LENGTH_LONG).show()
                     }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (gen == pendingMapLoadGen) pendingMapLoadGen = 0L
                     Toast.makeText(this, "Failed reading file: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
-        }.start()
+        }
     }
 
     private fun queryDisplayName(uri: Uri): String {
@@ -726,6 +856,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         return uri.lastPathSegment?.substringAfterLast('/') ?: "map.bsp"
     }
 
+    private fun queryFileSize(uri: Uri): Long {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val col = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (col >= 0 && !cursor.isNull(col)) {
+                        return cursor.getLong(col)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return -1L
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
@@ -734,23 +879,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val uri: Uri = data?.data ?: return
 
         if (requestCode == REQ_OPEN_BSP) {
-            val name = queryDisplayName(uri)
-            loadBspFromUri(uri, name)
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {
+            }
+            loadBspFromUri(uri, null)
         } else if (requestCode == REQ_OPEN_FOLDER) {
             try {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } catch (_: Exception) {
             }
             scanGameFolderTree(uri)
-        }
-    }
-
-    private fun applyBspBytes(bytes: ByteArray, name: String) {
-        val ok = nativeLoadBspBytes(bytes, name)
-        if (ok) {
-            activeMapName = name
-        } else {
-            Toast.makeText(this, "Not a valid GoldSrc BSP v30 file", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -834,15 +973,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         )
         if (surfaceReady) {
             saveAndApplyAllOptions()
+            nativeSetNoclip(noclip)
+            nativeSetCrouch(crouching)
+            val savedUri = activeMapUri
+            if (mapReloadNeededOnSurface && pendingMapLoadGen == 0L && savedUri != null) {
+                mapReloadNeededOnSurface = false
+                loadBspFromUri(savedUri, activeMapName)
+            }
+            hudHandler.post(hudUpdater)
         }
-        val bytes = pendingBspBytes
-        val name = pendingBspName
-        if (surfaceReady && bytes != null && name != null) {
-            pendingBspBytes = null
-            pendingBspName = null
-            applyBspBytes(bytes, name)
-        }
-        hudHandler.post(hudUpdater)
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -852,6 +991,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         hudHandler.removeCallbacks(hudUpdater)
         surfaceReady = false
+        movePointerId = MotionEvent.INVALID_POINTER_ID
+        lookPointerId = MotionEvent.INVALID_POINTER_ID
+        nativeSetMoveInput(0f, 0f)
+        nativeSetJump(false)
+        nativeSetUse(false)
+        nativeSetFire(false)
+        mapReloadNeededOnSurface = (activeMapUri != null)
         nativeStop()
     }
 
@@ -869,8 +1015,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeSetFullbright(enabled: Boolean)
     private external fun nativeExecuteCommand(command: String)
     private external fun nativeRegisterWadBytes(bytes: ByteArray): Int
-    private external fun nativeRegisterExternalAsset(relPath: String, bytes: ByteArray)
+    private external fun nativeRegisterExternalAsset(relPath: String, bytes: ByteArray, isCore: Boolean)
     private external fun nativeClearRegisteredAssets()
+    private external fun nativeClearMapAssets()
     private external fun nativeLoadTestchamber()
     private external fun nativeLoadBspBytes(bytes: ByteArray, name: String): Boolean
     private external fun nativeGetFps(): Int
@@ -882,6 +1029,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         private const val PREFS_NAME = "goldsrc_reborn_options"
         private const val REQ_OPEN_BSP = 1001
         private const val REQ_OPEN_FOLDER = 1002
+        private const val MAX_ASSET_BYTES = 4 * 1024 * 1024
+        private const val MAX_WAD_OR_BSP_BYTES = 64 * 1024 * 1024
 
         init {
             System.loadLibrary("goldsrc_reborn_android")

@@ -2,10 +2,37 @@
 
 #include "gsr/core/log.hpp"
 
+#include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <cmath>
 #include <cstdlib>
+#include <limits>
 
 namespace gsr::core {
+
+namespace {
+
+bool iequals_ascii(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+struct ExecDepthGuard {
+    u32& depth;
+    explicit ExecDepthGuard(u32& d) noexcept : depth(d) { ++depth; }
+    ~ExecDepthGuard() noexcept { --depth; }
+};
+
+} // namespace
 
 std::string Console::to_lower(std::string_view s) {
     std::string out;
@@ -23,18 +50,33 @@ void Console::update_parsed_values(CVar& cv) noexcept {
         return;
     }
     char* end_f = nullptr;
-    cv.float_value = std::strtof(cv.value.c_str(), &end_f);
-    cv.int_value = static_cast<i32>(std::strtol(cv.value.c_str(), nullptr, 10));
+    errno = 0;
+    const f32 parsed_f = std::strtof(cv.value.c_str(), &end_f);
     if (end_f == cv.value.c_str()) {
-        const std::string low = to_lower(cv.value);
-        if (low == "true" || low == "on" || low == "yes") {
+        if (iequals_ascii(cv.value, "true") ||
+            iequals_ascii(cv.value, "on") ||
+            iequals_ascii(cv.value, "yes")) {
             cv.float_value = 1.0f;
             cv.int_value = 1;
         } else {
             cv.float_value = 0.0f;
             cv.int_value = 0;
         }
+        return;
     }
+
+    if (!std::isfinite(parsed_f)) {
+        cv.float_value = 0.0f;
+        cv.int_value = 0;
+        return;
+    }
+
+    cv.float_value = parsed_f;
+    errno = 0;
+    const long long parsed_i = std::strtoll(cv.value.c_str(), nullptr, 10);
+    const long long min_i32 = static_cast<long long>(std::numeric_limits<i32>::min());
+    const long long max_i32 = static_cast<long long>(std::numeric_limits<i32>::max());
+    cv.int_value = static_cast<i32>(std::clamp(parsed_i, min_i32, max_i32));
 }
 
 CVar& Console::register_cvar(std::string name, std::string default_val, std::string description) {
@@ -120,7 +162,7 @@ std::vector<std::string> Console::tokenize_command(std::string_view cmd) {
             if (i < n && cmd[i] == '"') ++i;
         } else {
             const std::size_t start = i;
-            while (i < n && !std::isspace(static_cast<unsigned char>(cmd[i]))) ++i;
+            while (i < n && !std::isspace(static_cast<unsigned char>(cmd[i])) && cmd[i] != '"') ++i;
             tokens.emplace_back(cmd.substr(start, i - start));
         }
     }
@@ -128,7 +170,14 @@ std::vector<std::string> Console::tokenize_command(std::string_view cmd) {
 }
 
 bool Console::execute_line(std::string_view line) {
-    // Strip '//' comment outside quotes and split on ';' outside quotes
+    if (exec_depth_ >= kMaxExecDepth) {
+        print("Console execution depth limit exceeded");
+        return false;
+    }
+    const ExecDepthGuard depth_guard(exec_depth_);
+
+    // Strip '//' comment outside quotes and split on ';' outside quotes.
+    // Intentionally keep backslash-quote unescaped so HL1 `bind "\" "+use"` stays balanced.
     std::vector<std::string> sub_cmds;
     std::string cur;
     bool in_quotes = false;
@@ -148,6 +197,10 @@ bool Console::execute_line(std::string_view line) {
             cur.push_back(c);
         }
     }
+    if (in_quotes) {
+        print("Unterminated quote in console command");
+        return false;
+    }
     if (!cur.empty()) {
         sub_cmds.push_back(std::move(cur));
     }
@@ -159,8 +212,8 @@ bool Console::execute_line(std::string_view line) {
 
         const std::string key = to_lower(tokens[0]);
         if (const auto cmd_it = commands_.find(key); cmd_it != commands_.end()) {
-            if (cmd_it->second.callback) {
-                cmd_it->second.callback(tokens);
+            if (auto cb = cmd_it->second.callback) {
+                cb(tokens);
             }
             any_ok = true;
             continue;
@@ -183,6 +236,12 @@ bool Console::execute_line(std::string_view line) {
 }
 
 u32 Console::execute_config(std::string_view cfg_text) {
+    if (exec_depth_ >= kMaxExecDepth) {
+        print("Console execution depth limit exceeded");
+        return 0;
+    }
+    const ExecDepthGuard depth_guard(exec_depth_);
+
     u32 executed = 0;
     std::size_t start = 0;
     while (start < cfg_text.size()) {

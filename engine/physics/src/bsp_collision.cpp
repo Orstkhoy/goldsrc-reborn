@@ -6,12 +6,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace gsr::physics {
 
 namespace {
 
 constexpr f32 kDistEpsilon = 0.03125f; // Classic Quake/GoldSrc 1/32 unit epsilon
+constexpr int kMaxHullTraceDepth = 512;
 constexpr std::size_t kPlaneSize    = 20;
 constexpr std::size_t kNodeSize     = 24;
 constexpr std::size_t kLeafSize     = 28;
@@ -25,8 +27,12 @@ T read_le(const u8* p) noexcept {
     return v;
 }
 
+bool is_finite_vec3(Vec3 v) noexcept {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
 f32 plane_distance(Vec3 normal, f32 dist, i32 type, Vec3 p) noexcept {
-    if (type < 3) {
+    if (type >= 0 && type < 3) {
         if (type == 0) return p.x - dist;
         if (type == 1) return p.y - dist;
         return p.z - dist;
@@ -127,19 +133,28 @@ Result<bool> BspCollisionWorld::load_from_bsp30(std::span<const u8> bsp_bytes) {
 
     // Build exact Hull 0 (point-ray) tree from BSP Lump 5 (Nodes) + Lump 10 (Leafs) when present,
     // so hitscan bullets and melee traces use exact zero-padding world geometry!
+    bool hull0_built = false;
     const auto nodes_raw = lump(formats::BspLumpType::Nodes);
     const auto leafs_raw = lump(formats::BspLumpType::Leaves);
     if (nodes_raw.size() >= kNodeSize && leafs_raw.size() >= kLeafSize) {
         const std::size_t node_count = nodes_raw.size() / kNodeSize;
         const std::size_t leaf_count = leafs_raw.size() / kLeafSize;
-        const i32 base = static_cast<i32>(clipnodes_.size());
+        const std::size_t base_sz = clipnodes_.size();
         const i32 orig_h0 = head_nodes_[0];
-        if (orig_h0 >= 0 && static_cast<std::size_t>(orig_h0) < node_count) {
-            clipnodes_.resize(static_cast<std::size_t>(base) + node_count);
+        const std::size_t max_i32 = static_cast<std::size_t>(std::numeric_limits<i32>::max());
+        if (orig_h0 >= 0 &&
+            static_cast<std::size_t>(orig_h0) < node_count &&
+            base_sz <= max_i32 &&
+            node_count <= (max_i32 - base_sz)) {
+            const i32 base = static_cast<i32>(base_sz);
+            clipnodes_.resize(base_sz + node_count);
             for (std::size_t i = 0; i < node_count; ++i) {
                 const u8* n = nodes_raw.data() + i * kNodeSize;
-                ClipNode& cn = clipnodes_[static_cast<std::size_t>(base) + i];
-                cn.plane_num = static_cast<i32>(read_le<u32>(n + 0));
+                ClipNode& cn = clipnodes_[base_sz + i];
+                const u32 raw_plane = read_le<u32>(n + 0);
+                cn.plane_num = (static_cast<std::size_t>(raw_plane) < planes_.size())
+                                   ? static_cast<i32>(raw_plane)
+                                   : -1;
                 for (int k = 0; k < 2; ++k) {
                     const i16 ch = read_le<i16>(n + 4 + k * 2);
                     if (ch >= 0 && static_cast<std::size_t>(ch) < node_count) {
@@ -147,7 +162,8 @@ Result<bool> BspCollisionWorld::load_from_bsp30(std::span<const u8> bsp_bytes) {
                     } else if (ch < 0) {
                         const std::size_t leaf_idx = static_cast<std::size_t>(~ch);
                         if (leaf_idx < leaf_count) {
-                            cn.children[k] = read_le<i32>(leafs_raw.data() + leaf_idx * kLeafSize);
+                            const i32 leaf_contents = read_le<i32>(leafs_raw.data() + leaf_idx * kLeafSize);
+                            cn.children[k] = (leaf_contents < 0) ? leaf_contents : kContentsSolid;
                         } else {
                             cn.children[k] = kContentsSolid;
                         }
@@ -157,7 +173,11 @@ Result<bool> BspCollisionWorld::load_from_bsp30(std::span<const u8> bsp_bytes) {
                 }
             }
             head_nodes_[0] = base + orig_h0;
+            hull0_built = true;
         }
+    }
+    if (!nodes_raw.empty() && !hull0_built) {
+        head_nodes_[0] = -1;
     }
 
     valid_ = !clipnodes_.empty() &&
@@ -167,6 +187,9 @@ Result<bool> BspCollisionWorld::load_from_bsp30(std::span<const u8> bsp_bytes) {
 }
 
 i32 BspCollisionWorld::hull_point_contents(i32 node_num, Vec3 p) const noexcept {
+    if (!is_finite_vec3(p)) {
+        return kContentsSolid;
+    }
     int guard = 0;
     while (node_num >= 0) {
         if (++guard > 2048 || static_cast<std::size_t>(node_num) >= clipnodes_.size()) {
@@ -178,17 +201,27 @@ i32 BspCollisionWorld::hull_point_contents(i32 node_num, Vec3 p) const noexcept 
         }
         const Plane& plane = planes_[static_cast<std::size_t>(node.plane_num)];
         const f32 d = plane_distance(plane.normal, plane.dist, plane.type, p);
+        if (!std::isfinite(d)) {
+            return kContentsSolid;
+        }
         node_num = (d < 0.0f) ? node.children[1] : node.children[0];
     }
     return node_num;
 }
 
 i32 BspCollisionWorld::point_contents(Vec3 point_goldsrc, u32 hull_index) const noexcept {
+    if (!is_finite_vec3(point_goldsrc)) {
+        return kContentsSolid;
+    }
     if (valid_) {
-        const u32 h = (hull_index == 3 && head_nodes_[3] >= 0 &&
-                       static_cast<std::size_t>(head_nodes_[3]) < clipnodes_.size())
-                          ? 3u
-                          : 1u;
+        u32 h = 1u;
+        if (hull_index == 0u && head_nodes_[0] >= 0 &&
+            static_cast<std::size_t>(head_nodes_[0]) < clipnodes_.size()) {
+            h = 0u;
+        } else if (hull_index == 3u && head_nodes_[3] >= 0 &&
+                   static_cast<std::size_t>(head_nodes_[3]) < clipnodes_.size()) {
+            h = 3u;
+        }
         const i32 c = hull_point_contents(head_nodes_[h], point_goldsrc);
         if (c != kContentsEmpty) {
             return c;
@@ -203,6 +236,9 @@ i32 BspCollisionWorld::point_contents(Vec3 point_goldsrc, u32 hull_index) const 
 }
 
 bool BspCollisionWorld::is_in_water(Vec3 point_goldsrc) const noexcept {
+    if (!is_finite_vec3(point_goldsrc)) {
+        return false;
+    }
     for (const auto& wv : water_volumes_) {
         if (point_in_aabb(point_goldsrc, wv.mins_goldsrc, wv.maxs_goldsrc)) {
             return wv.contents == kContentsWater ||
@@ -211,7 +247,11 @@ bool BspCollisionWorld::is_in_water(Vec3 point_goldsrc) const noexcept {
         }
     }
     if (valid_) {
-        const i32 c = hull_point_contents(head_nodes_[1], point_goldsrc);
+        const i32 water_head = (head_nodes_[0] >= 0 &&
+                                static_cast<std::size_t>(head_nodes_[0]) < clipnodes_.size())
+                                   ? head_nodes_[0]
+                                   : head_nodes_[1];
+        const i32 c = hull_point_contents(water_head, point_goldsrc);
         return c == kContentsWater || c == kContentsSlime || c == kContentsLava;
     }
     return false;
@@ -238,8 +278,22 @@ bool BspCollisionWorld::recursive_hull_check(
     f32 p2f,
     Vec3 p1,
     Vec3 p2,
-    TraceResult& trace
+    TraceResult& trace,
+    int depth
 ) const noexcept {
+    if (!std::isfinite(p1f) || !std::isfinite(p2f) ||
+        !is_finite_vec3(p1) || !is_finite_vec3(p2)) {
+        return false;
+    }
+
+    if (depth >= kMaxHullTraceDepth) {
+        if (!trace.all_solid && p1f < trace.fraction) {
+            trace.fraction = p1f;
+            trace.end_pos = p1;
+        }
+        return false;
+    }
+
     if (node_num < 0) {
         if (node_num != kContentsSolid) {
             trace.all_solid = false;
@@ -266,18 +320,24 @@ bool BspCollisionWorld::recursive_hull_check(
 
     const f32 t1 = plane_distance(plane.normal, plane.dist, plane.type, p1);
     const f32 t2 = plane_distance(plane.normal, plane.dist, plane.type, p2);
+    if (!std::isfinite(t1) || !std::isfinite(t2)) {
+        return false;
+    }
 
     if (t1 >= 0.0f && t2 >= 0.0f) {
-        return recursive_hull_check(hull_head, node.children[0], p1f, p2f, p1, p2, trace);
+        return recursive_hull_check(hull_head, node.children[0], p1f, p2f, p1, p2, trace, depth + 1);
     }
     if (t1 < 0.0f && t2 < 0.0f) {
-        return recursive_hull_check(hull_head, node.children[1], p1f, p2f, p1, p2, trace);
+        return recursive_hull_check(hull_head, node.children[1], p1f, p2f, p1, p2, trace, depth + 1);
     }
 
     f32 frac = 0.0f;
     const f32 denom = t1 - t2;
     if (std::abs(denom) > 1e-7f) {
         frac = (t1 < 0.0f) ? ((t1 + kDistEpsilon) / denom) : ((t1 - kDistEpsilon) / denom);
+    }
+    if (!std::isfinite(frac)) {
+        return false;
     }
     frac = std::clamp(frac, 0.0f, 1.0f);
 
@@ -287,15 +347,18 @@ bool BspCollisionWorld::recursive_hull_check(
         p1.y + frac * (p2.y - p1.y),
         p1.z + frac * (p2.z - p1.z)
     };
+    if (!std::isfinite(midf) || !is_finite_vec3(mid)) {
+        return false;
+    }
 
     const int side = (t1 < 0.0f) ? 1 : 0;
 
-    if (!recursive_hull_check(hull_head, node.children[side], p1f, midf, p1, mid, trace)) {
+    if (!recursive_hull_check(hull_head, node.children[side], p1f, midf, p1, mid, trace, depth + 1)) {
         return false;
     }
 
     if (hull_point_contents(node.children[side ^ 1], mid) != kContentsSolid) {
-        return recursive_hull_check(hull_head, node.children[side ^ 1], midf, p2f, mid, p2, trace);
+        return recursive_hull_check(hull_head, node.children[side ^ 1], midf, p2f, mid, p2, trace, depth + 1);
     }
 
     if (trace.all_solid) {
@@ -339,7 +402,7 @@ void BspCollisionWorld::trace_dynamic_solids(
     u32 hull_index,
     TraceResult& trace
 ) const noexcept {
-    if (dynamic_solids_.empty()) return;
+    if (trace.all_solid || dynamic_solids_.empty()) return;
 
     const Vec3 ext = hull_half_extents(hull_index);
     const Vec3 delta{end_g.x - start_g.x, end_g.y - start_g.y, end_g.z - start_g.z};
@@ -425,6 +488,14 @@ void BspCollisionWorld::trace_dynamic_solids(
 
 TraceResult BspCollisionWorld::trace_hull(Vec3 start_goldsrc, Vec3 end_goldsrc, u32 hull_index) const noexcept {
     TraceResult trace{};
+    if (!is_finite_vec3(start_goldsrc) || !is_finite_vec3(end_goldsrc)) {
+        trace.all_solid = true;
+        trace.start_solid = true;
+        trace.fraction = 0.0f;
+        trace.end_pos = is_finite_vec3(start_goldsrc) ? start_goldsrc : Vec3{0.0f, 0.0f, 0.0f};
+        return trace;
+    }
+
     trace.fraction = 1.0f;
     trace.all_solid = true;
     trace.end_pos = end_goldsrc;
@@ -445,9 +516,13 @@ TraceResult BspCollisionWorld::trace_hull(Vec3 start_goldsrc, Vec3 end_goldsrc, 
         h = 3u;
     }
 
-    recursive_hull_check(head_nodes_[h], head_nodes_[h], 0.0f, 1.0f, start_goldsrc, end_goldsrc, trace);
+    recursive_hull_check(head_nodes_[h], head_nodes_[h], 0.0f, 1.0f, start_goldsrc, end_goldsrc, trace, 0);
 
-    if (trace.fraction == 1.0f) {
+    if (trace.all_solid) {
+        trace.start_solid = true;
+        trace.fraction = 0.0f;
+        trace.end_pos = start_goldsrc;
+    } else if (trace.fraction == 1.0f) {
         trace.end_pos = end_goldsrc;
     }
 

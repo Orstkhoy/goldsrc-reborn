@@ -58,11 +58,10 @@ Result<SoundClip> decode_wav(std::span<const u8> bytes) {
     u32 cue_sample_offset = 0;
 
     std::size_t ofs = 12;
-    while (ofs + 8 <= bytes.size()) {
+    while (ofs <= bytes.size() && bytes.size() - ofs >= 8) {
         const u8* chunk = bytes.data() + ofs;
         const u32 chunk_size = read_le<u32>(chunk + 4);
         ofs += 8;
-        if (ofs > bytes.size()) break;
         const std::size_t avail = std::min<std::size_t>(chunk_size, bytes.size() - ofs);
         const u8* payload = bytes.data() + ofs;
 
@@ -86,7 +85,13 @@ Result<SoundClip> decode_wav(std::span<const u8> bytes) {
         }
 
         // RIFF chunks are word-aligned (padded to even byte boundary)
-        ofs += chunk_size + (chunk_size & 1u);
+        const std::size_t remaining = bytes.size() - ofs;
+        const std::size_t chunk_len = static_cast<std::size_t>(chunk_size);
+        const std::size_t pad = static_cast<std::size_t>(chunk_size & 1u);
+        if (chunk_len >= remaining || remaining - chunk_len <= pad) {
+            break;
+        }
+        ofs += chunk_len + pad;
     }
 
     if (!has_fmt || !has_data) {

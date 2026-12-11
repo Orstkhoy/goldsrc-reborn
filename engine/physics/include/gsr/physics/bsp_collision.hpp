@@ -80,7 +80,8 @@ private:
         f32 p2f,
         Vec3 p1,
         Vec3 p2,
-        TraceResult& trace
+        TraceResult& trace,
+        int depth = 0
     ) const noexcept;
     void trace_dynamic_solids(Vec3 start_g, Vec3 end_g, u32 hull_index, TraceResult& trace) const noexcept;
 

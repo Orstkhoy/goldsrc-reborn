@@ -97,7 +97,8 @@ public:
     [[nodiscard]] WeaponId active_weapon() const noexcept { return active_; }
     [[nodiscard]] const WeaponSpec& active_spec() const noexcept { return weapon_spec(active_); }
     [[nodiscard]] const WeaponSlotState& slot(WeaponId id) const noexcept {
-        return slots_[static_cast<std::size_t>(id)];
+        const std::size_t idx = static_cast<std::size_t>(id);
+        return slots_[idx < slots_.size() ? idx : 0u];
     }
     [[nodiscard]] bool is_reloading() const noexcept { return reload_timer_ > 0.0f; }
     [[nodiscard]] bool muzzle_flash_active() const noexcept { return muzzle_flash_timer_ > 0.0f; }

@@ -2,7 +2,7 @@
 
 layout(push_constant) uniform BspPushConstants {
     mat4 view_proj;
-    vec4 params; // x = overbright_scale, y = fullbright, z = time, w = 0
+    vec4 params; // x = overbright_scale, y = fullbright, z = time, w = muzzle_flash
     vec4 lightstyles[3]; // GoldSrc dynamic lightstyles 0..11
 } pc;
 
@@ -48,7 +48,7 @@ void main() {
             discard;
         }
         float ndl = max(dot(normalize(in_normal), normalize(vec3(0.45, 0.85, 0.35))), 0.0);
-        vec3 studio_light = vec3(0.38, 0.40, 0.44) + vec3(0.85, 0.80, 0.72) * ndl;
+        vec3 studio_light = vec3(0.38, 0.40, 0.44) + vec3(0.85, 0.80, 0.72) * ndl + vec3(1.10, 0.78, 0.35) * pc.params.w;
         out_frag_color = vec4(clamp(skin.rgb * studio_light, 0.0, 1.0), 1.0);
         return;
     }

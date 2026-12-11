@@ -104,12 +104,17 @@ Result<DecodedTexture> decode_goldsrc_miptex(std::span<const u8> miptex_bytes) {
     // Palette immediately follows mip3: u16 color_count (typically 256) + color_count * RGB.
     const std::size_t mip3_w = (tex.width >= 8) ? (tex.width / 8) : 1;
     const std::size_t mip3_h = (tex.height >= 8) ? (tex.height / 8) : 1;
-    const std::size_t pal_header_ofs = static_cast<std::size_t>(mip3_ofs) + mip3_w * mip3_h;
-    const std::size_t pal_rgb_ofs = pal_header_ofs + 2;
+    const std::size_t mip3_sz = mip3_w * mip3_h;
+    const std::size_t mip3_ofs_sz = static_cast<std::size_t>(mip3_ofs);
 
-    if (mip3_ofs == 0 || pal_rgb_ofs > miptex_bytes.size()) {
+    if (mip3_ofs == 0 ||
+        mip3_ofs_sz > miptex_bytes.size() ||
+        mip3_sz > (miptex_bytes.size() - mip3_ofs_sz) ||
+        (miptex_bytes.size() - mip3_ofs_sz - mip3_sz) < 2u) {
         return Error{"Miptex palette header exceeds buffer bounds"};
     }
+    const std::size_t pal_header_ofs = mip3_ofs_sz + mip3_sz;
+    const std::size_t pal_rgb_ofs = pal_header_ofs + 2u;
     const u16 raw_colors = read_le<u16>(miptex_bytes.data() + pal_header_ofs);
     const std::size_t pal_colors = (raw_colors > 0 && raw_colors <= 256u) ? static_cast<std::size_t>(raw_colors) : 256u;
     if ((miptex_bytes.size() - pal_rgb_ofs) < pal_colors * 3u) {

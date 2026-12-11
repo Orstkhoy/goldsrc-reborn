@@ -98,19 +98,33 @@ Result<TgaImage> decode_tga(std::span<const u8> bytes) {
         }
     }
 
-    // Flip vertically if origin is bottom-left (bit 5 of descriptor == 0)
+    // Handle TGA descriptor origin bits:
+    // bit 5 (0x20): 0 = bottom-to-top, 1 = top-to-bottom
+    // bit 4 (0x10): 0 = left-to-right, 1 = right-to-left
     const bool top_origin = (desc & 0x20u) != 0;
+    const bool right_origin = (desc & 0x10u) != 0;
     TgaImage out{};
     out.width = width;
     out.height = height;
-    if (top_origin) {
+    if (top_origin && !right_origin) {
         out.rgba8 = std::move(raw_rgba);
     } else {
         out.rgba8.resize(raw_rgba.size());
         const std::size_t row_bytes = static_cast<std::size_t>(width) * 4u;
         for (u32 y = 0; y < height; ++y) {
-            const u32 src_y = height - 1u - y;
-            std::memcpy(out.rgba8.data() + y * row_bytes, raw_rgba.data() + src_y * row_bytes, row_bytes);
+            const u32 src_y = top_origin ? y : (height - 1u - y);
+            const u8* src_row = raw_rgba.data() + static_cast<std::size_t>(src_y) * row_bytes;
+            u8* dst_row = out.rgba8.data() + static_cast<std::size_t>(y) * row_bytes;
+            if (!right_origin) {
+                std::memcpy(dst_row, src_row, row_bytes);
+            } else {
+                for (u32 x = 0; x < width; ++x) {
+                    const u32 src_x = width - 1u - x;
+                    std::memcpy(dst_row + static_cast<std::size_t>(x) * 4u,
+                                src_row + static_cast<std::size_t>(src_x) * 4u,
+                                4u);
+                }
+            }
         }
     }
 

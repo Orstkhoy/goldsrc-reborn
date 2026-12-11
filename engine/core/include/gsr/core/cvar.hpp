@@ -56,9 +56,12 @@ private:
         std::string description;
     };
 
+    static constexpr u32 kMaxExecDepth = 16;
+
     std::unordered_map<std::string, CVar> cvars_;
     std::unordered_map<std::string, CommandEntry> commands_;
     std::vector<std::string> output_log_;
+    u32 exec_depth_ = 0;
 };
 
 } // namespace gsr::core

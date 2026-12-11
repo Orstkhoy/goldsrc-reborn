@@ -30,9 +30,15 @@ Result<SprModel> parse_spr2(std::span<const u8> bytes) {
 
     SprModel out{};
     out.sprite_type = read_le<i32>(bytes.data() + 8);
-    out.tex_format  = static_cast<SprTexFormat>(read_le<i32>(bytes.data() + 12));
-    out.max_width   = static_cast<u32>(read_le<i32>(bytes.data() + 20));
-    out.max_height  = static_cast<u32>(read_le<i32>(bytes.data() + 24));
+    const i32 raw_fmt = read_le<i32>(bytes.data() + 12);
+    if (raw_fmt < 0 || raw_fmt > 3) {
+        return Error{"SPR texture format out of valid range"};
+    }
+    out.tex_format  = static_cast<SprTexFormat>(raw_fmt);
+    const i32 raw_max_w = read_le<i32>(bytes.data() + 20);
+    const i32 raw_max_h = read_le<i32>(bytes.data() + 24);
+    out.max_width   = static_cast<u32>(raw_max_w > 0 ? raw_max_w : 0);
+    out.max_height  = static_cast<u32>(raw_max_h > 0 ? raw_max_h : 0);
     const i32 num_frames = read_le<i32>(bytes.data() + 28);
     if (num_frames <= 0 || num_frames > 1024) {
         return Error{"SPR frame count out of valid range"};
@@ -41,8 +47,11 @@ Result<SprModel> parse_spr2(std::span<const u8> bytes) {
     std::size_t cursor = kSprHeaderSize;
     const u16 pal_count = read_le<u16>(bytes.data() + cursor);
     cursor += 2;
+    if (pal_count == 0 || pal_count > 256u) {
+        return Error{"SPR palette size out of valid range"};
+    }
     const std::size_t pal_bytes = static_cast<std::size_t>(pal_count) * 3u;
-    if (pal_count == 0 || pal_bytes > bytes.size() - cursor) {
+    if (pal_bytes > bytes.size() - cursor) {
         return Error{"SPR palette truncated"};
     }
     const u8* palette = bytes.data() + cursor;
@@ -105,7 +114,11 @@ Result<SprModel> parse_spr2(std::span<const u8> bytes) {
         return f;
     };
 
+    constexpr std::size_t kMaxTotalFrames = 1024u;
     for (i32 fi = 0; fi < num_frames; ++fi) {
+        if (out.frames.size() >= kMaxTotalFrames) {
+            return Error{"SPR total frame count exceeds limit"};
+        }
         if (4u > bytes.size() - cursor) break;
         const i32 group = read_le<i32>(bytes.data() + cursor);
         cursor += 4;
@@ -117,9 +130,17 @@ Result<SprModel> parse_spr2(std::span<const u8> bytes) {
             if (4u > bytes.size() - cursor) break;
             const i32 sub_count = read_le<i32>(bytes.data() + cursor);
             cursor += 4;
-            const std::size_t intervals_bytes = static_cast<std::size_t>(sub_count > 0 ? sub_count : 0) * 4u;
-            if (intervals_bytes > bytes.size() - cursor) break;
-            cursor += intervals_bytes;
+            if (sub_count < 1 || sub_count > 1024) {
+                return Error{"SPR group sub-frame count out of valid range"};
+            }
+            const std::size_t usub = static_cast<std::size_t>(sub_count);
+            if (usub > (bytes.size() - cursor) / 4u) {
+                return Error{"SPR group frame intervals truncated"};
+            }
+            if (usub > kMaxTotalFrames - out.frames.size()) {
+                return Error{"SPR total frame count exceeds limit"};
+            }
+            cursor += usub * 4u;
             for (i32 si = 0; si < sub_count; ++si) {
                 auto fr = decode_single_frame();
                 if (!fr) return fr.error();

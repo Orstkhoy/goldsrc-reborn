@@ -2,6 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -111,37 +112,99 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             return 0;
         case WM_KEYDOWN:
             if (state && state->engine) {
+                const bool is_repeat = (lparam & 0x40000000L) != 0;
+                if (wparam == VK_OEM_3) { // '`' / '~' toggle 2D Vulkan Console overlay
+                    if (!is_repeat) {
+                        state->engine->toggle_console_overlay();
+                        if (state->engine->is_console_overlay_open() && state->dragging) {
+                            if (GetCapture() == hwnd) {
+                                ReleaseCapture();
+                            }
+                            state->dragging = false;
+                        }
+                    }
+                    return 0;
+                }
+                if (state->engine->is_console_overlay_open()) {
+                    if (wparam == VK_ESCAPE) {
+                        if (!is_repeat) {
+                            state->engine->toggle_console_overlay();
+                        }
+                    } else if (wparam == VK_RETURN) {
+                        if (!is_repeat) {
+                            state->engine->console_submit_input();
+                        }
+                    } else if (wparam == VK_BACK) {
+                        state->engine->console_backspace();
+                    }
+                    return 0;
+                }
                 if (wparam == VK_ESCAPE) {
-                    state->running = false;
-                    PostQuitMessage(0);
+                    if (!is_repeat) {
+                        state->running = false;
+                        PostQuitMessage(0);
+                    }
                 } else if (wparam == 'F') {
-                    const bool fb = !state->engine->console().get_bool("r_fullbright", false);
-                    state->engine->console().set_cvar("r_fullbright", fb ? "1" : "0");
+                    if (!is_repeat) {
+                        const bool fb = !state->engine->console().get_bool("r_fullbright", false);
+                        state->engine->console().set_cvar("r_fullbright", fb ? "1" : "0");
+                    }
                 } else if (wparam == 'V') {
-                    state->engine->execute_command("noclip");
+                    if (!is_repeat) {
+                        state->engine->execute_command("noclip");
+                    }
                 } else if (wparam == 'P') {
-                    const bool pvs = !state->engine->console().get_bool("r_pvs", true);
-                    state->engine->console().set_cvar("r_pvs", pvs ? "1" : "0");
+                    if (!is_repeat) {
+                        const bool pvs = !state->engine->console().get_bool("r_pvs", true);
+                        state->engine->console().set_cvar("r_pvs", pvs ? "1" : "0");
+                    }
                 } else if (wparam == 'K') {
-                    const bool sky = !state->engine->console().get_bool("r_skybox", true);
-                    state->engine->console().set_cvar("r_skybox", sky ? "1" : "0");
+                    if (!is_repeat) {
+                        const bool sky = !state->engine->console().get_bool("r_skybox", true);
+                        state->engine->console().set_cvar("r_skybox", sky ? "1" : "0");
+                    }
                 } else if (wparam == VK_OEM_4) { // '[' decrease FOV
                     const float f = std::clamp(state->engine->console().get_float("default_fov", 90.0f) - 5.0f, 60.0f, 120.0f);
                     state->engine->console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
                 } else if (wparam == VK_OEM_6) { // ']' increase FOV
                     const float f = std::clamp(state->engine->console().get_float("default_fov", 90.0f) + 5.0f, 60.0f, 120.0f);
                     state->engine->console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
-                } else if (wparam == VK_OEM_3) { // '`' / '~' toggle 2D Vulkan Console overlay
-                    state->engine->toggle_console_overlay();
-                } else if (wparam >= '1' && wparam <= '5') {
-                    state->engine->select_weapon(static_cast<gsr::world::WeaponId>(wparam - '1'));
+                } else if (wparam >= static_cast<WPARAM>('1') && wparam <= static_cast<WPARAM>('5')) {
+                    if (!is_repeat) {
+                        state->engine->select_weapon(static_cast<gsr::world::WeaponId>(wparam - static_cast<WPARAM>('1')));
+                    }
                 } else if (wparam == 'Q') {
-                    state->engine->cycle_weapon(1);
+                    if (!is_repeat) {
+                        state->engine->cycle_weapon(1);
+                    }
                 }
             }
             return 0;
+        case WM_CHAR:
+            if (state && state->engine && state->engine->is_console_overlay_open()) {
+                if (wparam >= 32u && wparam <= 126u) {
+                    const char ch = static_cast<char>(wparam);
+                    if (ch != '`' && ch != '~') {
+                        state->engine->console_append_char(ch);
+                    }
+                }
+            }
+            return 0;
+        case WM_CAPTURECHANGED:
+            if (state) {
+                state->dragging = false;
+            }
+            return 0;
+        case WM_KILLFOCUS:
+            if (state) {
+                if (state->dragging && GetCapture() == hwnd) {
+                    ReleaseCapture();
+                }
+                state->dragging = false;
+            }
+            return 0;
         case WM_MOUSEWHEEL:
-            if (state && state->engine) {
+            if (state && state->engine && !state->engine->is_console_overlay_open()) {
                 const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
                 if (delta != 0) {
                     state->engine->cycle_weapon(delta > 0 ? 1 : -1);
@@ -149,7 +212,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             }
             return 0;
         case WM_LBUTTONDOWN:
-            if (state) {
+            if (state && (!state->engine || !state->engine->is_console_overlay_open())) {
                 state->dragging = true;
                 state->last_mouse_x = GET_X_LPARAM(lparam);
                 state->last_mouse_y = GET_Y_LPARAM(lparam);
@@ -158,12 +221,14 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             return 0;
         case WM_LBUTTONUP:
             if (state) {
+                if (state->dragging && GetCapture() == hwnd) {
+                    ReleaseCapture();
+                }
                 state->dragging = false;
-                ReleaseCapture();
             }
             return 0;
         case WM_MOUSEMOVE:
-            if (state && state->dragging) {
+            if (state && state->dragging && (!state->engine || !state->engine->is_console_overlay_open())) {
                 const int mx = GET_X_LPARAM(lparam);
                 const int my = GET_Y_LPARAM(lparam);
                 const int dx = mx - state->last_mouse_x;
@@ -289,7 +354,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         cmd.yaw = state.cam.yaw;
         cmd.pitch = state.cam.pitch;
 
-        if (GetForegroundWindow() == hwnd) {
+        if (GetForegroundWindow() == hwnd && !engine.is_console_overlay_open()) {
             auto key_down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
             cmd.forward = (key_down('W') || key_down(VK_UP) ? 1.0f : 0.0f) -
                           (key_down('S') || key_down(VK_DOWN) ? 1.0f : 0.0f);
@@ -367,7 +432,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
     XSelectInput(
         dpy, win,
         ExposureMask | KeyPressMask | KeyReleaseMask | StructureNotifyMask |
-            ButtonPressMask | ButtonReleaseMask | PointerMotionMask
+            FocusChangeMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask
     );
     XMapWindow(dpy, win);
     XFlush(dpy);
@@ -397,7 +462,24 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
     bool dragging = false;
     bool k_w = false, k_s = false, k_a = false, k_d = false, k_sp = false, k_ctrl = false, k_sh = false, k_use = false;
     bool k_fire = false, k_reload = false;
+    std::array<bool, 256> key_down{};
+    gsr::u32 cur_w = kInitWidth;
+    gsr::u32 cur_h = kInitHeight;
     int last_x = 0, last_y = 0;
+
+    auto clear_held_inputs = [&]() {
+        dragging = false;
+        k_w = false;
+        k_s = false;
+        k_a = false;
+        k_d = false;
+        k_sp = false;
+        k_ctrl = false;
+        k_sh = false;
+        k_use = false;
+        k_fire = false;
+        k_reload = false;
+    };
 
     const auto start_time = std::chrono::steady_clock::now();
     auto last_time = start_time;
@@ -408,68 +490,158 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
             XNextEvent(dpy, &ev);
             if (ev.type == ClientMessage && static_cast<Atom>(ev.xclient.data.l[0]) == wm_delete) {
                 running = false;
-            } else if (ev.type == KeyPress || ev.type == KeyRelease) {
-                const bool down = (ev.type == KeyPress);
+            } else if (ev.type == FocusOut) {
+                clear_held_inputs();
+                key_down.fill(false);
+            } else if (ev.type == KeyRelease) {
+                // Filter synthetic KeyRelease+KeyPress auto-repeat pairs so held movement doesn't stutter
+                // and discrete toggles / Escape can detect repeats via key_down[keycode].
+                bool is_auto_repeat_release = false;
+                if (XEventsQueued(dpy, QueuedAfterReading) > 0) {
+                    XEvent next{};
+                    XPeekEvent(dpy, &next);
+                    if (next.type == KeyPress &&
+                        next.xkey.time == ev.xkey.time &&
+                        next.xkey.keycode == ev.xkey.keycode) {
+                        is_auto_repeat_release = true;
+                    }
+                }
+                if (is_auto_repeat_release) {
+                    continue;
+                }
+
+                const unsigned int kc = ev.xkey.keycode;
+                if (kc < key_down.size()) {
+                    key_down[kc] = false;
+                }
+
                 const KeySym sym = XLookupKeysym(&ev.xkey, 0);
-                if (down && sym == XK_Escape) running = false;
-                if (down && (sym == XK_f || sym == XK_F)) {
-                    const bool fb = !engine.console().get_bool("r_fullbright", false);
-                    engine.console().set_cvar("r_fullbright", fb ? "1" : "0");
+                if (sym == XK_w || sym == XK_W || sym == XK_Up) k_w = false;
+                if (sym == XK_s || sym == XK_S || sym == XK_Down) k_s = false;
+                if (sym == XK_a || sym == XK_A || sym == XK_Left) k_a = false;
+                if (sym == XK_d || sym == XK_D || sym == XK_Right) k_d = false;
+                if (sym == XK_space) k_sp = false;
+                if (sym == XK_e || sym == XK_E) k_use = false;
+                if (sym == XK_r || sym == XK_R) k_reload = false;
+                if (sym == XK_Return) k_fire = false;
+                if (sym == XK_Control_L || sym == XK_Control_R || sym == XK_c || sym == XK_C) k_ctrl = false;
+                if (sym == XK_Shift_L || sym == XK_Shift_R) k_sh = false;
+            } else if (ev.type == KeyPress) {
+                const unsigned int kc = ev.xkey.keycode;
+                const bool is_repeat = (kc < key_down.size()) ? key_down[kc] : false;
+                if (kc < key_down.size()) {
+                    key_down[kc] = true;
                 }
-                if (down && (sym == XK_v || sym == XK_V)) engine.execute_command("noclip");
-                if (down && (sym == XK_p || sym == XK_P)) {
-                    const bool pvs = !engine.console().get_bool("r_pvs", true);
-                    engine.console().set_cvar("r_pvs", pvs ? "1" : "0");
-                }
-                if (down && (sym == XK_k || sym == XK_K)) {
-                    const bool sky = !engine.console().get_bool("r_skybox", true);
-                    engine.console().set_cvar("r_skybox", sky ? "1" : "0");
-                }
-                if (down && sym == XK_bracketleft) {
-                    const float f = std::clamp(engine.console().get_float("default_fov", 90.0f) - 5.0f, 60.0f, 120.0f);
-                    engine.console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
-                }
-                if (down && sym == XK_bracketright) {
-                    const float f = std::clamp(engine.console().get_float("default_fov", 90.0f) + 5.0f, 60.0f, 120.0f);
-                    engine.console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
-                }
-                if (down && sym == XK_grave) {
-                    engine.toggle_console_overlay();
-                }
-                if (down && sym >= XK_1 && sym <= XK_5) {
-                    engine.select_weapon(static_cast<gsr::world::WeaponId>(sym - XK_1));
-                }
-                if (down && (sym == XK_q || sym == XK_Q)) {
-                    engine.cycle_weapon(1);
-                }
-                if (sym == XK_w || sym == XK_W || sym == XK_Up) k_w = down;
-                if (sym == XK_s || sym == XK_S || sym == XK_Down) k_s = down;
-                if (sym == XK_a || sym == XK_A || sym == XK_Left) k_a = down;
-                if (sym == XK_d || sym == XK_D || sym == XK_Right) k_d = down;
-                if (sym == XK_space) k_sp = down;
-                if (sym == XK_e || sym == XK_E) k_use = down;
-                if (sym == XK_r || sym == XK_R) k_reload = down;
-                if (sym == XK_Return) k_fire = down;
-                if (sym == XK_Control_L || sym == XK_c || sym == XK_C) k_ctrl = down;
-                if (sym == XK_Shift_L || sym == XK_Shift_R) k_sh = down;
-            } else if (ev.type == ConfigureNotify) {
-                engine.resize(
-                    static_cast<gsr::u32>(std::max(0, ev.xconfigure.width)),
-                    static_cast<gsr::u32>(std::max(0, ev.xconfigure.height))
+
+                char text_buf[16]{};
+                KeySym typed_sym = NoSymbol;
+                const int text_len = XLookupString(
+                    &ev.xkey,
+                    text_buf,
+                    static_cast<int>(sizeof(text_buf) - 1),
+                    &typed_sym,
+                    nullptr
                 );
+                const KeySym sym = XLookupKeysym(&ev.xkey, 0);
+                const bool is_console_toggle = (sym == XK_grave || sym == XK_asciitilde ||
+                                                typed_sym == XK_grave || typed_sym == XK_asciitilde);
+
+                if (is_console_toggle) {
+                    if (!is_repeat) {
+                        engine.toggle_console_overlay();
+                        if (engine.is_console_overlay_open()) {
+                            clear_held_inputs();
+                        }
+                    }
+                } else if (engine.is_console_overlay_open()) {
+                    if (sym == XK_Escape) {
+                        if (!is_repeat) {
+                            engine.toggle_console_overlay();
+                        }
+                    } else if (sym == XK_Return || sym == XK_KP_Enter) {
+                        if (!is_repeat) {
+                            engine.console_submit_input();
+                        }
+                    } else if (sym == XK_BackSpace) {
+                        engine.console_backspace();
+                    } else {
+                        for (int i = 0; i < text_len; ++i) {
+                            const unsigned char uch = static_cast<unsigned char>(text_buf[i]);
+                            if (uch >= 32u && uch <= 126u && uch != '`' && uch != '~') {
+                                engine.console_append_char(static_cast<char>(uch));
+                            }
+                        }
+                    }
+                } else {
+                    if (!is_repeat) {
+                        if (sym == XK_Escape) {
+                            running = false;
+                        } else if (sym == XK_f || sym == XK_F) {
+                            const bool fb = !engine.console().get_bool("r_fullbright", false);
+                            engine.console().set_cvar("r_fullbright", fb ? "1" : "0");
+                        } else if (sym == XK_v || sym == XK_V) {
+                            engine.execute_command("noclip");
+                        } else if (sym == XK_p || sym == XK_P) {
+                            const bool pvs = !engine.console().get_bool("r_pvs", true);
+                            engine.console().set_cvar("r_pvs", pvs ? "1" : "0");
+                        } else if (sym == XK_k || sym == XK_K) {
+                            const bool sky = !engine.console().get_bool("r_skybox", true);
+                            engine.console().set_cvar("r_skybox", sky ? "1" : "0");
+                        } else if (sym >= XK_1 && sym <= XK_5) {
+                            engine.select_weapon(static_cast<gsr::world::WeaponId>(sym - XK_1));
+                        } else if (sym == XK_q || sym == XK_Q) {
+                            engine.cycle_weapon(1);
+                        }
+                    }
+                    if (sym == XK_bracketleft) {
+                        const float f = std::clamp(engine.console().get_float("default_fov", 90.0f) - 5.0f, 60.0f, 120.0f);
+                        engine.console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
+                    } else if (sym == XK_bracketright) {
+                        const float f = std::clamp(engine.console().get_float("default_fov", 90.0f) + 5.0f, 60.0f, 120.0f);
+                        engine.console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
+                    }
+                    if (sym == XK_w || sym == XK_W || sym == XK_Up) k_w = true;
+                    if (sym == XK_s || sym == XK_S || sym == XK_Down) k_s = true;
+                    if (sym == XK_a || sym == XK_A || sym == XK_Left) k_a = true;
+                    if (sym == XK_d || sym == XK_D || sym == XK_Right) k_d = true;
+                    if (sym == XK_space) k_sp = true;
+                    if (sym == XK_e || sym == XK_E) k_use = true;
+                    if (sym == XK_r || sym == XK_R) k_reload = true;
+                    if (sym == XK_Return) k_fire = true;
+                    if (sym == XK_Control_L || sym == XK_Control_R || sym == XK_c || sym == XK_C) k_ctrl = true;
+                    if (sym == XK_Shift_L || sym == XK_Shift_R) k_sh = true;
+                }
+            } else if (ev.type == ConfigureNotify) {
+                const gsr::u32 new_w = static_cast<gsr::u32>(std::max(0, ev.xconfigure.width));
+                const gsr::u32 new_h = static_cast<gsr::u32>(std::max(0, ev.xconfigure.height));
+                if (new_w != cur_w || new_h != cur_h) {
+                    cur_w = new_w;
+                    cur_h = new_h;
+                    engine.resize(cur_w, cur_h);
+                }
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button1) {
-                dragging = true; last_x = ev.xbutton.x; last_y = ev.xbutton.y;
+                if (!engine.is_console_overlay_open()) {
+                    dragging = true;
+                    last_x = ev.xbutton.x;
+                    last_y = ev.xbutton.y;
+                }
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button1) {
                 dragging = false;
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button3) {
-                k_fire = true;
+                if (!engine.is_console_overlay_open()) {
+                    k_fire = true;
+                }
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button3) {
                 k_fire = false;
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button4) {
-                engine.cycle_weapon(1);
+                if (!engine.is_console_overlay_open()) {
+                    engine.cycle_weapon(1);
+                }
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button5) {
-                engine.cycle_weapon(-1);
-            } else if (ev.type == MotionNotify && dragging) {
+                if (!engine.is_console_overlay_open()) {
+                    engine.cycle_weapon(-1);
+                }
+            } else if (ev.type == MotionNotify && dragging && !engine.is_console_overlay_open()) {
                 const int dx = ev.xmotion.x - last_x;
                 const int dy = ev.xmotion.y - last_y;
                 last_x = ev.xmotion.x; last_y = ev.xmotion.y;
@@ -488,11 +660,13 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
 
         gsr::physics::MoveCommand cmd{};
         cmd.yaw = cam.yaw; cmd.pitch = cam.pitch;
-        cmd.forward = (k_w ? 1.0f : 0.0f) - (k_s ? 1.0f : 0.0f);
-        cmd.right = (k_d ? 1.0f : 0.0f) - (k_a ? 1.0f : 0.0f);
-        cmd.up = (k_sp ? 1.0f : 0.0f) - (k_ctrl ? 1.0f : 0.0f);
-        cmd.jump = k_sp; cmd.crouch = k_ctrl; cmd.sprint = k_sh; cmd.use = k_use;
-        cmd.fire = k_fire; cmd.reload = k_reload;
+        if (!engine.is_console_overlay_open()) {
+            cmd.forward = (k_w ? 1.0f : 0.0f) - (k_s ? 1.0f : 0.0f);
+            cmd.right = (k_d ? 1.0f : 0.0f) - (k_a ? 1.0f : 0.0f);
+            cmd.up = (k_sp ? 1.0f : 0.0f) - (k_ctrl ? 1.0f : 0.0f);
+            cmd.jump = k_sp; cmd.crouch = k_ctrl; cmd.sprint = k_sh; cmd.use = k_use;
+            cmd.fire = k_fire; cmd.reload = k_reload;
+        }
         engine.step_player(cmd, dt);
 
         gsr::rhi::FrameInput frame{};

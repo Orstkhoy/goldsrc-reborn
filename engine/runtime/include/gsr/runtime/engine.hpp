@@ -22,6 +22,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -78,6 +79,7 @@ public:
     // e.g. from Android SAF Game Folder picker.
     u32 register_wad_bytes(std::span<const u8> wad_bytes);
     void register_external_asset(std::string relative_path, std::vector<u8> bytes);
+    void unregister_external_asset(std::string_view relative_path);
     void clear_registered_assets();
 
     [[nodiscard]] Result<bool> load_server_library(const std::filesystem::path& library_path);
@@ -88,6 +90,11 @@ public:
 
     void toggle_console_overlay() noexcept { console_overlay_open_ = !console_overlay_open_; }
     [[nodiscard]] bool is_console_overlay_open() const noexcept { return console_overlay_open_; }
+    void console_append_char(char c);
+    void console_backspace();
+    void console_submit_input();
+    void console_clear_input();
+    [[nodiscard]] const std::string& console_input() const noexcept { return console_input_; }
 
     bool execute_command(std::string_view line);
     [[nodiscard]] core::Console& console() noexcept { return console_; }
@@ -172,6 +179,7 @@ private:
     u32 footstep_toggle_ = 0;
     f32 last_frame_time_ = 0.0f;
     bool console_overlay_open_ = false;
+    std::string console_input_;
     int hud_health_ = 100;
     int hud_suit_ = 25;
     f32 health_f_ = 100.0f;

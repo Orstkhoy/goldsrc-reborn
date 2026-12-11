@@ -176,7 +176,6 @@ void ServerBridge::populate_enginefuncs() {
 
 Result<bool> ServerBridge::load_library(const std::filesystem::path& library_path, IServerHost* host) {
     unload();
-    host_ = host;
 
     std::string err;
     void* mod = open_shared_lib(library_path, err);
@@ -198,6 +197,7 @@ Result<bool> ServerBridge::load_library(const std::filesystem::path& library_pat
     globals_.maxEntities = static_cast<int>(kMaxEdicts);
     globals_.pStringBase = string_arena_.data();
 
+    host_ = host;
     lib_handle_ = mod;
     loaded_path_ = library_path;
     active_instance_ = this;
@@ -214,6 +214,7 @@ Result<bool> ServerBridge::load_library(const std::filesystem::path& library_pat
     }
 
     if (!ok) {
+        dll_funcs_.pfnGameShutdown = nullptr;
         unload();
         return Error{"GetEntityAPI failed for: " + library_path.string()};
     }
@@ -233,14 +234,20 @@ void ServerBridge::deactivate_map() {
         dll_funcs_.pfnServerDeactivate();
     }
     for (auto& e : edicts_) {
-        if (!e.free && e.pvPrivateData && dll_funcs_.pfnOnFreeEntPrivateData) {
-            dll_funcs_.pfnOnFreeEntPrivateData(&e);
-            e.pvPrivateData = nullptr;
+        if (!e.free) {
+            e.free = 1;
+            if (e.pvPrivateData && dll_funcs_.pfnOnFreeEntPrivateData) {
+                dll_funcs_.pfnOnFreeEntPrivateData(&e);
+                e.pvPrivateData = nullptr;
+            }
         }
     }
     reset_edicts();
     precached_models_.clear();
     precached_sounds_.clear();
+    msg_active_ = false;
+    pending_msg_ = {};
+    queued_msgs_.clear();
     map_active_ = false;
 }
 
@@ -255,6 +262,16 @@ void ServerBridge::unload() {
     lib_handle_ = nullptr;
     loaded_path_.clear();
     std::memset(&dll_funcs_, 0, sizeof(dll_funcs_));
+    precached_models_.clear();
+    precached_sounds_.clear();
+    user_msg_names_.clear();
+    msg_active_ = false;
+    pending_msg_ = {};
+    queued_msgs_.clear();
+    string_cursor_ = 1;
+    string_cache_.clear();
+    std::fill(string_arena_.begin(), string_arena_.end(), '\0');
+    cvar_scratch_.clear();
     if (active_instance_ == this) {
         active_instance_ = nullptr;
     }
@@ -349,12 +366,16 @@ gsr_edict_t* ServerBridge::create_edict_internal() {
 }
 
 void ServerBridge::free_edict_internal(gsr_edict_t* e) {
-    if (!e || e->edict_index <= 1 || e->edict_index >= static_cast<int>(kMaxEdicts)) return;
+    if (!e) return;
+    const int idx = e->edict_index;
+    if (idx <= 1 || idx >= static_cast<int>(kMaxEdicts)) return;
+    if (e != &edicts_[static_cast<std::size_t>(idx)]) return;
+    if (e->free) return;
+    e->free = 1;
     if (e->pvPrivateData && dll_funcs_.pfnOnFreeEntPrivateData) {
         dll_funcs_.pfnOnFreeEntPrivateData(e);
         e->pvPrivateData = nullptr;
     }
-    e->free = 1;
 }
 
 // =============================================================================

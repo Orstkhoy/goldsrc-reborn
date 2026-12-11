@@ -70,6 +70,12 @@ struct AudioEngine::NativeBackend {
             stream = nullptr;
             return false;
         }
+        if (AAudioStream_getFormat(stream) != AAUDIO_FORMAT_PCM_FLOAT ||
+            AAudioStream_getChannelCount(stream) != 2) {
+            AAudioStream_close(stream);
+            stream = nullptr;
+            return false;
+        }
         if (AAudioStream_requestStart(stream) != AAUDIO_OK) {
             AAudioStream_close(stream);
             stream = nullptr;
@@ -130,7 +136,16 @@ struct AudioEngine::NativeBackend {
             std::memset(&hdr, 0, sizeof(hdr));
             hdr.lpData = reinterpret_cast<LPSTR>(pcm_bufs[static_cast<std::size_t>(i)].data());
             hdr.dwBufferLength = static_cast<DWORD>(kFramesPerBuf * 2u * sizeof(i16));
-            waveOutPrepareHeader(hwo, &hdr, sizeof(hdr));
+            if (waveOutPrepareHeader(hwo, &hdr, sizeof(hdr)) != MMSYSERR_NOERROR) {
+                for (int j = 0; j < i; ++j) {
+                    waveOutUnprepareHeader(hwo, &headers[static_cast<std::size_t>(j)], sizeof(WAVEHDR));
+                }
+                waveOutClose(hwo);
+                hwo = nullptr;
+                CloseHandle(event);
+                event = nullptr;
+                return false;
+            }
             hdr.dwFlags |= WHDR_DONE;
         }
 
@@ -152,8 +167,11 @@ struct AudioEngine::NativeBackend {
                         dst[s] = static_cast<i16>(std::clamp(mix_buf[s], -1.0f, 1.0f) * 32767.0f);
                     }
                     hdr.dwFlags &= ~WHDR_DONE;
-                    waveOutWrite(hwo, &hdr, sizeof(hdr));
-                    queued = true;
+                    if (waveOutWrite(hwo, &hdr, sizeof(hdr)) != MMSYSERR_NOERROR) {
+                        hdr.dwFlags |= WHDR_DONE;
+                    } else {
+                        queued = true;
+                    }
                 }
             }
             if (!queued) {
@@ -398,13 +416,18 @@ bool AudioEngine::has_clip(std::string_view key) const {
 }
 
 void AudioEngine::set_master_volume(f32 volume) noexcept {
-    master_volume_.store(std::clamp(volume, 0.0f, 1.5f), std::memory_order_relaxed);
+    const f32 safe = std::isfinite(volume) ? std::clamp(volume, 0.0f, 1.5f) : 0.0f;
+    master_volume_.store(safe, std::memory_order_relaxed);
 }
 
 void AudioEngine::update_listener(Vec3 pos_yup, f32 yaw_rad, f32 /*pitch_rad*/) noexcept {
     std::scoped_lock lock(mutex_);
-    listener_pos_ = pos_yup;
-    listener_right_ = {std::cos(yaw_rad), 0.0f, std::sin(yaw_rad)};
+    if (std::isfinite(pos_yup.x) && std::isfinite(pos_yup.y) && std::isfinite(pos_yup.z)) {
+        listener_pos_ = pos_yup;
+    }
+    if (std::isfinite(yaw_rad)) {
+        listener_right_ = {std::cos(yaw_rad), 0.0f, std::sin(yaw_rad)};
+    }
 }
 
 u32 AudioEngine::play(const SoundPlayDesc& desc) {
@@ -442,13 +465,19 @@ u32 AudioEngine::play(const SoundPlayDesc& desc) {
     slot->handle = handle;
     slot->clip = it->second.clip;
     slot->cursor = 0.0;
-    slot->volume = std::clamp(desc.volume, 0.0f, 2.0f);
-    slot->pitch = std::clamp(desc.pitch, 0.25f, 4.0f);
+    slot->volume = std::isfinite(desc.volume) ? std::clamp(desc.volume, 0.0f, 2.0f) : 0.0f;
+    slot->pitch = std::isfinite(desc.pitch) ? std::clamp(desc.pitch, 0.25f, 4.0f) : 1.0f;
     slot->spatial = desc.spatial;
     slot->loop = desc.loop || slot->clip->looping;
-    slot->position_yup = desc.position_yup;
-    slot->min_distance = std::max(1.0f, desc.min_distance);
-    slot->max_distance = std::max(slot->min_distance + 1.0f, desc.max_distance);
+    slot->position_yup = {
+        std::isfinite(desc.position_yup.x) ? desc.position_yup.x : 0.0f,
+        std::isfinite(desc.position_yup.y) ? desc.position_yup.y : 0.0f,
+        std::isfinite(desc.position_yup.z) ? desc.position_yup.z : 0.0f
+    };
+    slot->min_distance = std::isfinite(desc.min_distance) ? std::max(1.0f, desc.min_distance) : 72.0f;
+    slot->max_distance = std::isfinite(desc.max_distance)
+                             ? std::max(slot->min_distance + 1.0f, desc.max_distance)
+                             : std::max(slot->min_distance + 1.0f, 1100.0f);
 
     return handle;
 }
@@ -486,7 +515,7 @@ void AudioEngine::mix_stereo_f32(f32* out_interleaved, std::size_t frame_count) 
     std::memset(out_interleaved, 0, frame_count * 2u * sizeof(f32));
 
     const f32 master = muted_.load(std::memory_order_relaxed) ? 0.0f : master_volume_.load(std::memory_order_relaxed);
-    if (master <= 1e-4f) return;
+    if (!std::isfinite(master) || master <= 1e-4f) return;
 
     std::scoped_lock lock(mutex_);
     for (auto& v : voices_) {
@@ -504,17 +533,25 @@ void AudioEngine::mix_stereo_f32(f32* out_interleaved, std::size_t frame_count) 
                 v.position_yup.z - listener_pos_.z
             };
             const f32 dist = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
-            if (dist >= v.max_distance) {
+            if (!std::isfinite(dist) || dist >= v.max_distance) {
                 // Still advance playback cursor even while out of audible range
                 const f64 step = (static_cast<f64>(v.clip->sample_rate) * static_cast<f64>(v.pitch)) /
                                  static_cast<f64>(kOutputSampleRate);
-                const u32 total = v.clip->frame_count();
+                const u32 total_frames = v.clip->frame_count();
+                const u32 safe_loop_start = (v.clip->loop_start_sample < total_frames) ? v.clip->loop_start_sample : 0u;
                 v.cursor += step * static_cast<f64>(frame_count);
-                if (v.cursor >= static_cast<f64>(total)) {
+                if (!(v.cursor >= 0.0) || v.cursor >= static_cast<f64>(total_frames)) {
                     if (v.loop) {
-                        const f64 loop_start = static_cast<f64>(v.clip->loop_start_sample);
-                        const f64 loop_len = std::max(1.0, static_cast<f64>(total) - loop_start);
-                        v.cursor = loop_start + std::fmod(v.cursor - loop_start, loop_len);
+                        const f64 loop_start = static_cast<f64>(safe_loop_start);
+                        const f64 loop_len = std::max(1.0, static_cast<f64>(total_frames) - loop_start);
+                        if (!(v.cursor >= loop_start) || !std::isfinite(v.cursor)) {
+                            v.cursor = loop_start;
+                        } else {
+                            v.cursor = loop_start + std::fmod(v.cursor - loop_start, loop_len);
+                        }
+                        if (!(v.cursor >= 0.0) || v.cursor >= static_cast<f64>(total_frames)) {
+                            v.cursor = loop_start;
+                        }
                     } else {
                         v.active = false;
                         v.clip.reset();
@@ -547,13 +584,21 @@ void AudioEngine::mix_stereo_f32(f32* out_interleaved, std::size_t frame_count) 
         const u32 ch = clip.channels;
         const f64 step = (static_cast<f64>(clip.sample_rate) * static_cast<f64>(v.pitch)) /
                          static_cast<f64>(kOutputSampleRate);
-        const f64 loop_start = static_cast<f64>(clip.loop_start_sample);
+        const u32 safe_loop_start = (clip.loop_start_sample < total_frames) ? clip.loop_start_sample : 0u;
+        const f64 loop_start = static_cast<f64>(safe_loop_start);
         const f64 loop_len = std::max(1.0, static_cast<f64>(total_frames) - loop_start);
 
         for (std::size_t f = 0; f < frame_count; ++f) {
-            if (v.cursor >= static_cast<f64>(total_frames)) {
+            if (!(v.cursor >= 0.0) || v.cursor >= static_cast<f64>(total_frames)) {
                 if (v.loop) {
-                    v.cursor = loop_start + std::fmod(v.cursor - loop_start, loop_len);
+                    if (!(v.cursor >= loop_start) || !std::isfinite(v.cursor)) {
+                        v.cursor = loop_start;
+                    } else {
+                        v.cursor = loop_start + std::fmod(v.cursor - loop_start, loop_len);
+                    }
+                    if (!(v.cursor >= 0.0) || v.cursor >= static_cast<f64>(total_frames)) {
+                        v.cursor = loop_start;
+                    }
                 } else {
                     v.active = false;
                     v.clip.reset();
@@ -561,9 +606,12 @@ void AudioEngine::mix_stereo_f32(f32* out_interleaved, std::size_t frame_count) 
                 }
             }
 
-            const u32 idx0 = static_cast<u32>(v.cursor);
-            const u32 idx1 = (idx0 + 1u < total_frames) ? (idx0 + 1u) : (v.loop ? clip.loop_start_sample : idx0);
-            const f32 frac = static_cast<f32>(v.cursor - static_cast<f64>(idx0));
+            u32 idx0 = static_cast<u32>(v.cursor);
+            if (idx0 >= total_frames) {
+                idx0 = safe_loop_start;
+            }
+            const u32 idx1 = (idx0 + 1u < total_frames) ? (idx0 + 1u) : (v.loop ? safe_loop_start : idx0);
+            const f32 frac = std::clamp(static_cast<f32>(v.cursor - static_cast<f64>(idx0)), 0.0f, 1.0f);
 
             constexpr f32 kInvI16 = 1.0f / 32768.0f;
             f32 sl = 0.0f;

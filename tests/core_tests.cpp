@@ -710,6 +710,194 @@ void test_weapons_damage_pickups_and_breakables() {
     engine.shutdown();
 }
 
+void test_v070_hardening_regressions() {
+    // 1. VFS path traversal, colon/drive-letter rejection, and case-insensitive lookup
+    {
+        const auto root = std::filesystem::temp_directory_path() / "gsr_v070_vfs_hardening_test";
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root / "Maps");
+        {
+            std::ofstream f(root / "Maps" / "MixedCase.cfg", std::ios::binary);
+            f << "sv_gravity 600\n";
+        }
+        gsr::core::Vfs vfs;
+        vfs.mount_directory(root, 0);
+        expect(!vfs.exists("../secret.cfg"), "VFS rejects leading '..' traversal");
+        expect(!vfs.exists("Maps/../../secret.cfg"), "VFS rejects nested '..' traversal above root");
+        expect(!vfs.exists("C:secret.cfg"), "VFS rejects Windows drive-relative path");
+        expect(!vfs.exists("Maps/C:secret.cfg"), "VFS rejects colon/drive segment inside path");
+        expect(vfs.exists("maps/mixedcase.cfg"), "VFS resolves mixed-case path case-insensitively");
+        auto read_ci = vfs.read_file("MAPS/MIXEDCASE.CFG");
+        expect(read_ci.ok() && !read_ci.value().empty(), "VFS reads mixed-case file case-insensitively");
+        std::filesystem::remove_all(root);
+    }
+
+    // 2. CVar NaN/Inf rejection, unclosed quote rejection, HL1 bind "\" "+use", recursion guard, callback re-registration
+    {
+        gsr::core::Console con;
+        con.register_cvar("test_f", "10", "test float");
+        con.set_cvar("test_f", "nan");
+        expect(std::isfinite(con.get_float("test_f", 1.0f)) && con.get_float("test_f", 1.0f) == 0.0f,
+               "CVar rejects NaN float string");
+        con.set_cvar("test_f", "inf");
+        expect(std::isfinite(con.get_float("test_f", 1.0f)) && con.get_float("test_f", 1.0f) == 0.0f,
+               "CVar rejects Inf float string");
+
+        expect(!con.execute_line("test_f \"unterminated"), "Console rejects line with unclosed quote");
+
+        std::vector<std::string> captured_bind;
+        con.register_command("bind", [&](const std::vector<std::string>& args) {
+            captured_bind = args;
+        }, "test bind");
+        expect(con.execute_line("bind \"\\\" \"+use\""), "Console executes HL1 bind \"\\\" \"+use\"");
+        expect(captured_bind.size() == 3u && captured_bind[1] == "\\" && captured_bind[2] == "+use",
+               "Console parses HL1 backslash bind cleanly");
+
+        int cycle_calls = 0;
+        con.register_command("self_exec", [&](const std::vector<std::string>&) {
+            ++cycle_calls;
+            (void)con.execute_config("self_exec\n");
+        }, "cycle test");
+        (void)con.execute_config("self_exec\n");
+        expect(cycle_calls > 0 && cycle_calls <= 16, "Console recursion guard stops infinite exec cycles");
+
+        bool rereg_ok = false;
+        con.register_command("mut_cmd", [&](const std::vector<std::string>&) {
+            con.register_command("mut_cmd", [&](const std::vector<std::string>&) {}, "replaced");
+            rereg_ok = true;
+        }, "re-register self");
+        expect(con.execute_line("mut_cmd") && rereg_ok, "Console command callback survives self-re-registration");
+    }
+
+    // 3. TGA descriptor bit 4 (0x10) horizontal flip
+    {
+        std::vector<gsr::u8> tga(18u + 2u * 3u, 0u);
+        tga[2] = 2u;   // Uncompressed TrueColor
+        tga[12] = 2u;  // width = 2
+        tga[14] = 1u;  // height = 1
+        tga[16] = 24u; // 24 bpp
+        tga[17] = 0x30u; // top-origin (0x20) + right-to-left horizontal flip (0x10)
+        // Pixel 0 in file (rightmost): BGR = (0, 0, 255) -> Red
+        tga[18] = 0u; tga[19] = 0u; tga[20] = 255u;
+        // Pixel 1 in file (leftmost): BGR = (255, 0, 0) -> Blue
+        tga[21] = 255u; tga[22] = 0u; tga[23] = 0u;
+        auto img = gsr::formats::decode_tga(tga);
+        expect(img.ok() && img.value().width == 2u && img.value().height == 1u, "TGA with 0x10 horizontal flip decodes");
+        if (img) {
+            // Leftmost output pixel x=0 should be Blue (0,0,255), rightmost x=1 should be Red (255,0,0)
+            expect(img.value().rgba8[0] == 0u && img.value().rgba8[2] == 255u &&
+                   img.value().rgba8[4] == 255u && img.value().rgba8[6] == 0u,
+                   "TGA horizontal flip reverses scanline pixels accurately");
+        }
+    }
+
+    // 4. SPR v2 rejects pal_count > 256 & WAV handles 0xFFFFFFFF RIFF chunk without overflow/hang
+    {
+        std::vector<gsr::u8> bad_spr(42u + 300u * 3u, 0u);
+        write_le<gsr::u32>(bad_spr, 0u, gsr::formats::kSprMagicIdsp);
+        write_le<gsr::i32>(bad_spr, 4u, gsr::formats::kSprVersionGoldSrc);
+        write_le<gsr::i32>(bad_spr, 28u, 1);
+        write_le<gsr::u16>(bad_spr, 40u, 300u); // > 256
+        expect(!gsr::formats::parse_spr2(bad_spr).ok(), "SPR v2 rejects pal_count > 256");
+
+        std::vector<gsr::u8> bad_wav(20u, 0u);
+        std::memcpy(bad_wav.data() + 0, "RIFF", 4);
+        write_le<gsr::u32>(bad_wav, 4u, 12u);
+        std::memcpy(bad_wav.data() + 8, "WAVE", 4);
+        std::memcpy(bad_wav.data() + 12, "JUNK", 4);
+        write_le<gsr::u32>(bad_wav, 16u, 0xFFFFFFFFu);
+        expect(!gsr::audio::decode_wav(bad_wav).ok(), "WAV decoder rejects 0xFFFFFFFF chunk without overflow");
+    }
+
+    // 5. AudioEngine mix_stereo_f32 safe against OOB loop_start_sample and NaN pitch
+    {
+        gsr::audio::AudioEngine audio;
+        expect(audio.initialize(gsr::audio::AudioBackendType::Null), "Null audio initializes for hardening test");
+        gsr::audio::SoundClip clip{};
+        clip.sample_rate = 22050u;
+        clip.channels = 1u;
+        clip.samples = {8192, -8192, 16384, -16384};
+        clip.looping = true;
+        clip.loop_start_sample = 9999u; // Out-of-bounds loop start!
+        audio.register_clip("bad_loop.wav", clip);
+
+        gsr::audio::SoundPlayDesc desc{};
+        desc.clip_name = "bad_loop.wav";
+        desc.volume = 1.0f;
+        desc.pitch = std::numeric_limits<gsr::f32>::quiet_NaN();
+        desc.loop = true;
+        (void)audio.play(desc);
+
+        std::vector<gsr::f32> mix(128u, 0.0f);
+        audio.mix_stereo_f32(mix.data(), 64u);
+        bool all_finite = true;
+        for (gsr::f32 s : mix) {
+            if (!std::isfinite(s)) {
+                all_finite = false;
+                break;
+            }
+        }
+        expect(all_finite, "AudioEngine::mix_stereo_f32 handles OOB loop_start_sample and NaN pitch safely");
+        audio.shutdown();
+    }
+
+    // 6. BSP PVS NaN guard, Physics NaN dt + mid-air uncrouch no-climb, WeaponArsenal::slot bounds, Engine staged BSP load
+    {
+        const gsr::f32 nan_v = std::numeric_limits<gsr::f32>::quiet_NaN();
+        gsr::formats::BspPvsData pvs{};
+        pvs.planes.push_back({{1.0f, 0.0f, 0.0f}, 0.0f});
+        pvs.nodes.push_back({0, {-2, -3}});
+        pvs.leaves.resize(3u);
+        pvs.leaves[1].vis_ofs = 0;
+        pvs.visibility = {0x01u};
+        pvs.visleaf_count = std::numeric_limits<gsr::u32>::max();
+        expect(pvs.find_leaf_yup({nan_v, 0.0f, 0.0f}) == 0, "BspPvsData::find_leaf_yup returns 0 on NaN");
+        expect(pvs.decompress_pvs(1).size() == 1u, "BspPvsData::decompress_pvs clamps untrusted visleaf_count");
+
+        const auto tc_bytes = gsr::formats::generate_testchamber_bsp30();
+        gsr::physics::BspCollisionWorld col;
+        expect(col.load_from_bsp30(tc_bytes).ok(), "Testchamber collision loads for physics hardening");
+        gsr::physics::PlayerMove pm;
+        pm.spawn_at_yup({0.0f, 160.0f, 0.0f}, 0.0f);
+        pm.set_noclip(false);
+        gsr::physics::MoveCommand cmd{};
+        pm.step(col, cmd, nan_v);
+        expect(std::isfinite(pm.eye_position_yup().y), "PlayerMove::step ignores NaN dt");
+
+        cmd.crouch = true;
+        pm.step(col, cmd, 1.0f / 60.0f);
+        const gsr::f32 y_air_crouch = pm.eye_position_yup().y;
+        cmd.crouch = false;
+        pm.step(col, cmd, 1.0f / 60.0f);
+        expect(pm.eye_position_yup().y <= y_air_crouch + 4.0f, "Mid-air uncrouch does not teleport upward by +18u");
+
+        gsr::world::WeaponArsenal arsenal;
+        expect(arsenal.slot(gsr::world::WeaponId::Count).owned == arsenal.slot(gsr::world::WeaponId::Crowbar).owned,
+               "WeaponArsenal::slot clamps out-of-range WeaponId safely");
+
+        gsr::runtime::Engine engine;
+        gsr::runtime::EngineConfig cfg{};
+        cfg.graphics_backend = gsr::rhi::BackendType::Null;
+        cfg.load_default_testchamber = true;
+        expect(engine.initialize(cfg).ok() && engine.collision().valid(), "Engine boots with valid collision");
+        const std::vector<gsr::u8> corrupt_bsp(32u, 0xFFu);
+        expect(!engine.load_bsp_memory(corrupt_bsp, {}, "corrupt.bsp").ok(), "Corrupt BSP returns error");
+        expect(engine.collision().valid(), "Failed load_bsp_memory preserves active collision world");
+
+        engine.toggle_console_overlay();
+        expect(engine.is_console_overlay_open(), "Console overlay opens cleanly");
+        for (char c : std::string("sv_gravity 450")) {
+            engine.console_append_char(c);
+        }
+        engine.console_append_char('9');
+        engine.console_backspace();
+        engine.console_submit_input();
+        expect(std::fabs(engine.console().get_float("sv_gravity", 800.0f) - 450.0f) < 0.01f,
+               "Engine console input helpers append, backspace, and execute command cleanly");
+        engine.shutdown();
+    }
+}
+
 } // namespace
 
 int main() {
@@ -727,6 +915,7 @@ int main() {
     test_goldsrc_compat_bridges_and_2d_hud();
     test_bsp_tjunction_newell_winding();
     test_weapons_damage_pickups_and_breakables();
+    test_v070_hardening_regressions();
     test_math();
 
     if (g_failures == 0) {

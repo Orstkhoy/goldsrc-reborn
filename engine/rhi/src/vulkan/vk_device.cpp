@@ -45,6 +45,7 @@ constexpr u32 kVendorQualcomm    = 0x5143u; // Adreno (tile-based)
 constexpr u32 kVendorARM         = 0x13B5u; // Mali (tile-based)
 constexpr u32 kVendorImagination = 0x1010u; // PowerVR (tile-based)
 constexpr u32 kMaxFramesInFlight = 2u;
+constexpr u32 kAllFrameSlotsMask = (1u << kMaxFramesInFlight) - 1u;
 
 bool is_tile_based_vendor(u32 vendor_id) noexcept {
     return vendor_id == kVendorQualcomm ||
@@ -481,10 +482,12 @@ public:
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         constexpr std::size_t kMaxHudVerts = 8192u;
         const VkDeviceSize vb_size = static_cast<VkDeviceSize>(kMaxHudVerts * sizeof(HudVertexData));
-        if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, hud_vb_, hud_vb_mem_) ||
-            vkMapMemory(device_, hud_vb_mem_, 0, vb_size, 0, &hud_vb_mapped_) != VK_SUCCESS) {
-            destroy_hud_resources();
-            return Error{"Failed to allocate dynamic 2D HUD vertex buffer"};
+        for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+            if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, hud_vb_[i], hud_vb_mem_[i]) ||
+                vkMapMemory(device_, hud_vb_mem_[i], 0, vb_size, 0, &hud_vb_mapped_[i]) != VK_SUCCESS) {
+                destroy_hud_resources();
+                return Error{"Failed to allocate dynamic 2D HUD vertex buffer"};
+            }
         }
         hud_vb_capacity_ = kMaxHudVerts;
 
@@ -514,15 +517,16 @@ public:
     }
 
     void update_hud_vertices(std::span<const HudVertexData> vertices) override {
-        if (!hud_vb_mapped_ || hud_vb_capacity_ == 0) {
+        if (hud_vb_capacity_ == 0) {
+            hud_cpu_vertices_.clear();
             hud_vertex_count_ = 0;
+            hud_vb_dirty_mask_ = 0u;
             return;
         }
         const std::size_t count = std::min(vertices.size(), hud_vb_capacity_);
-        if (count > 0) {
-            std::memcpy(hud_vb_mapped_, vertices.data(), count * sizeof(HudVertexData));
-        }
+        hud_cpu_vertices_.assign(vertices.begin(), vertices.begin() + static_cast<std::ptrdiff_t>(count));
         hud_vertex_count_ = static_cast<u32>(count);
+        hud_vb_dirty_mask_ = (count > 0) ? kAllFrameSlotsMask : 0u;
     }
 
     Result<bool> upload_viewmodel(const ViewmodelUploadData& vm) override {
@@ -541,13 +545,17 @@ public:
         const VkDeviceSize vb_size = static_cast<VkDeviceSize>(vm.vertices.size() * sizeof(WorldVertexData));
         const VkDeviceSize ib_size = static_cast<VkDeviceSize>(vm.indices.size() * sizeof(u32));
 
-        if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, vm_vb_, vm_vb_mem_) ||
-            vkMapMemory(device_, vm_vb_mem_, 0, vb_size, 0, &vm_vb_mapped_) != VK_SUCCESS) {
-            destroy_viewmodel_resources();
-            return Error{"Failed to allocate viewmodel vertex buffer"};
+        for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+            if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, vm_vb_[i], vm_vb_mem_[i]) ||
+                vkMapMemory(device_, vm_vb_mem_[i], 0, vb_size, 0, &vm_vb_mapped_[i]) != VK_SUCCESS) {
+                destroy_viewmodel_resources();
+                return Error{"Failed to allocate viewmodel vertex buffer"};
+            }
+            std::memcpy(vm_vb_mapped_[i], vm.vertices.data(), static_cast<std::size_t>(vb_size));
         }
-        std::memcpy(vm_vb_mapped_, vm.vertices.data(), static_cast<std::size_t>(vb_size));
         vm_vb_capacity_ = vm.vertices.size();
+        vm_cpu_vertices_.assign(vm.vertices.begin(), vm.vertices.end());
+        vm_vb_dirty_mask_ = 0u;
 
         if (!create_buffer(ib_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, host_flags, vm_ib_, vm_ib_mem_)) {
             destroy_viewmodel_resources();
@@ -614,9 +622,15 @@ public:
     }
 
     void update_viewmodel_vertices(std::span<const WorldVertexData> vertices) override {
-        if (!has_viewmodel_ || !vm_vb_mapped_ || vertices.empty()) return;
+        if (!has_viewmodel_ || vm_vb_capacity_ == 0 || vertices.empty()) {
+            return;
+        }
         const std::size_t n = std::min(vertices.size(), vm_vb_capacity_);
-        std::memcpy(vm_vb_mapped_, vertices.data(), n * sizeof(WorldVertexData));
+        if (vm_cpu_vertices_.size() < n) {
+            vm_cpu_vertices_.resize(n);
+        }
+        std::memcpy(vm_cpu_vertices_.data(), vertices.data(), n * sizeof(WorldVertexData));
+        vm_vb_dirty_mask_ = kAllFrameSlotsMask;
     }
 
     void resize(u32 width, u32 height) override {
@@ -642,27 +656,32 @@ public:
         const VkDeviceSize vb_size = static_cast<VkDeviceSize>(world.vertices.size() * sizeof(WorldVertexData));
         const VkDeviceSize ib_size = static_cast<VkDeviceSize>(world.indices.size() * sizeof(u32));
 
-        if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, world_vb_, world_vb_mem_)) {
-            destroy_world_resources();
-            return Error{"Failed to allocate BSP world vertex buffer"};
+        for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+            if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, world_vb_[i], world_vb_mem_[i])) {
+                destroy_world_resources();
+                return Error{"Failed to allocate BSP world vertex buffer"};
+            }
+            if (vkMapMemory(device_, world_vb_mem_[i], 0, vb_size, 0, &world_vb_mapped_[i]) != VK_SUCCESS) {
+                destroy_world_resources();
+                return Error{"Failed to map BSP world vertex buffer"};
+            }
+            std::memcpy(world_vb_mapped_[i], world.vertices.data(), static_cast<std::size_t>(vb_size));
         }
-        if (vkMapMemory(device_, world_vb_mem_, 0, vb_size, 0, &world_vb_mapped_) != VK_SUCCESS) {
-            destroy_world_resources();
-            return Error{"Failed to map BSP world vertex buffer"};
-        }
-        std::memcpy(world_vb_mapped_, world.vertices.data(), static_cast<std::size_t>(vb_size));
         world_vb_capacity_ = world.vertices.size();
 
-        if (!create_buffer(ib_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, host_flags, world_ib_, world_ib_mem_)) {
-            destroy_world_resources();
-            return Error{"Failed to allocate BSP world index buffer"};
+        for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+            if (!create_buffer(ib_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, host_flags, world_ib_[i], world_ib_mem_[i])) {
+                destroy_world_resources();
+                return Error{"Failed to allocate BSP world index buffer"};
+            }
+            if (vkMapMemory(device_, world_ib_mem_[i], 0, ib_size, 0, &world_ib_mapped_[i]) != VK_SUCCESS) {
+                destroy_world_resources();
+                return Error{"Failed to map BSP world index buffer"};
+            }
+            std::memcpy(world_ib_mapped_[i], world.indices.data(), static_cast<std::size_t>(ib_size));
         }
-        if (vkMapMemory(device_, world_ib_mem_, 0, ib_size, 0, &world_ib_mapped_) != VK_SUCCESS) {
-            destroy_world_resources();
-            return Error{"Failed to map BSP world index buffer"};
-        }
-        std::memcpy(world_ib_mapped_, world.indices.data(), static_cast<std::size_t>(ib_size));
         world_ib_capacity_ = world.indices.size();
+        world_ib_dirty_mask_ = 0u;
 
         if (!upload_rgba8_texture(world.lightmap_atlas, world_lightmap_)) {
             destroy_world_resources();
@@ -728,25 +747,55 @@ public:
     }
 
     void update_world_indices(std::span<const u32> indices, std::span<const WorldBatchData> batches) override {
-        if (!has_world_ || world_ib_mapped_ == nullptr || indices.empty()) {
+        if (!has_world_ || world_ib_capacity_ == 0 || indices.empty()) {
             return;
         }
         if (indices.size() > world_ib_capacity_) {
             return;
         }
-        std::memcpy(world_ib_mapped_, indices.data(), indices.size() * sizeof(u32));
+        world_ib_cpu_.assign(indices.begin(), indices.end());
+        world_ib_dirty_mask_ = kAllFrameSlotsMask;
         world_batches_.assign(batches.begin(), batches.end());
     }
 
     void update_world_vertex_slice(u32 first_vertex, std::span<const WorldVertexData> vertices) override {
-        if (!has_world_ || world_vb_mapped_ == nullptr || vertices.empty()) {
+        if (!has_world_ || world_vb_capacity_ == 0 || vertices.empty()) {
             return;
         }
-        if (static_cast<std::size_t>(first_vertex) + vertices.size() > world_vb_capacity_) {
+        const std::size_t new_start = static_cast<std::size_t>(first_vertex);
+        if (new_start > world_vb_capacity_ || vertices.size() > world_vb_capacity_ - new_start) {
             return;
         }
-        auto* dst = static_cast<WorldVertexData*>(world_vb_mapped_) + first_vertex;
-        std::memcpy(dst, vertices.data(), vertices.size() * sizeof(WorldVertexData));
+        const std::size_t new_end = new_start + vertices.size();
+
+        for (u32 slot = 0; slot < kMaxFramesInFlight; ++slot) {
+            auto& queue = world_vb_pending_slices_[slot];
+            bool updated_in_place = false;
+            for (std::size_t i = queue.size(); i > 0; --i) {
+                auto& entry = queue[i - 1];
+                const std::size_t e_start = static_cast<std::size_t>(entry.first_vertex);
+                const std::size_t e_end = e_start + entry.vertices.size();
+                if (e_start == new_start && e_end == new_end) {
+                    std::memcpy(entry.vertices.data(), vertices.data(), vertices.size() * sizeof(WorldVertexData));
+                    updated_in_place = true;
+                    break;
+                }
+                if (e_start < new_end && new_start < e_end) {
+                    break;
+                }
+            }
+            if (!updated_in_place) {
+                std::erase_if(queue, [new_start, new_end](const PendingWorldVertexSlice& entry) {
+                    const std::size_t e_start = static_cast<std::size_t>(entry.first_vertex);
+                    const std::size_t e_end = e_start + entry.vertices.size();
+                    return e_start >= new_start && e_end <= new_end;
+                });
+                PendingWorldVertexSlice slice{};
+                slice.first_vertex = first_vertex;
+                slice.vertices.assign(vertices.begin(), vertices.end());
+                queue.push_back(std::move(slice));
+            }
+        }
     }
 
     Result<bool> upload_skybox(const std::array<WorldTextureData, 6>& faces) override {
@@ -897,7 +946,8 @@ public:
             return true;
         }
 
-        FrameSync& frame = frames_[current_frame_];
+        const u32 frame_slot = current_frame_;
+        FrameSync& frame = frames_[frame_slot];
         vkWaitForFences(device_, 1, &frame.in_flight, VK_TRUE, std::numeric_limits<u64>::max());
 
         u32 image_index = 0;
@@ -920,9 +970,20 @@ public:
             return false;
         }
 
+        if (image_index >= render_finished_semaphores_.size() || image_index >= images_in_flight_.size()) {
+            return false;
+        }
+
+        if (images_in_flight_[image_index] != VK_NULL_HANDLE) {
+            vkWaitForFences(device_, 1, &images_in_flight_[image_index], VK_TRUE, std::numeric_limits<u64>::max());
+        }
+        images_in_flight_[image_index] = frame.in_flight;
+
+        flush_dynamic_buffers(frame_slot);
+
         vkResetFences(device_, 1, &frame.in_flight);
         vkResetCommandBuffer(frame.cmd_buffer, 0);
-        record_frame_commands(frame.cmd_buffer, image_index, input);
+        record_frame_commands(frame.cmd_buffer, image_index, frame_slot, input);
 
         const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         VkSubmitInfo submit{};
@@ -933,7 +994,7 @@ public:
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &frame.cmd_buffer;
         submit.signalSemaphoreCount = 1;
-        submit.pSignalSemaphores = &frame.render_finished;
+        submit.pSignalSemaphores = &render_finished_semaphores_[image_index];
 
         if (vkQueueSubmit(graphics_queue_, 1, &submit, frame.in_flight) != VK_SUCCESS) {
             return false;
@@ -942,7 +1003,7 @@ public:
         VkPresentInfoKHR present{};
         present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         present.waitSemaphoreCount = 1;
-        present.pWaitSemaphores = &frame.render_finished;
+        present.pWaitSemaphores = &render_finished_semaphores_[image_index];
         present.swapchainCount = 1;
         present.pSwapchains = &swapchain_;
         present.pImageIndices = &image_index;
@@ -968,9 +1029,59 @@ private:
     struct FrameSync {
         VkCommandBuffer cmd_buffer = VK_NULL_HANDLE;
         VkSemaphore image_available = VK_NULL_HANDLE;
-        VkSemaphore render_finished = VK_NULL_HANDLE;
         VkFence in_flight = VK_NULL_HANDLE;
     };
+
+    struct PendingWorldVertexSlice {
+        u32 first_vertex = 0;
+        std::vector<WorldVertexData> vertices;
+    };
+
+    void flush_dynamic_buffers(u32 frame_slot) {
+        const u32 slot_bit = 1u << frame_slot;
+
+        if ((hud_vb_dirty_mask_ & slot_bit) != 0 && hud_vb_mapped_[frame_slot] != nullptr) {
+            const std::size_t count = std::min(hud_cpu_vertices_.size(), hud_vb_capacity_);
+            if (count > 0) {
+                std::memcpy(hud_vb_mapped_[frame_slot], hud_cpu_vertices_.data(), count * sizeof(HudVertexData));
+            }
+            hud_vb_dirty_mask_ &= ~slot_bit;
+        }
+
+        if (has_viewmodel_ && (vm_vb_dirty_mask_ & slot_bit) != 0 && vm_vb_mapped_[frame_slot] != nullptr) {
+            const std::size_t count = std::min(vm_cpu_vertices_.size(), vm_vb_capacity_);
+            if (count > 0) {
+                std::memcpy(vm_vb_mapped_[frame_slot], vm_cpu_vertices_.data(), count * sizeof(WorldVertexData));
+            }
+            vm_vb_dirty_mask_ &= ~slot_bit;
+        }
+
+        if (has_world_ && (world_ib_dirty_mask_ & slot_bit) != 0 && world_ib_mapped_[frame_slot] != nullptr) {
+            const std::size_t count = std::min(world_ib_cpu_.size(), world_ib_capacity_);
+            if (count > 0) {
+                std::memcpy(world_ib_mapped_[frame_slot], world_ib_cpu_.data(), count * sizeof(u32));
+            }
+            world_ib_dirty_mask_ &= ~slot_bit;
+        }
+
+        if (has_world_ && world_vb_mapped_[frame_slot] != nullptr) {
+            auto& queue = world_vb_pending_slices_[frame_slot];
+            auto* dst_base = static_cast<WorldVertexData*>(world_vb_mapped_[frame_slot]);
+            for (const auto& slice : queue) {
+                const std::size_t first = static_cast<std::size_t>(slice.first_vertex);
+                if (!slice.vertices.empty() &&
+                    first <= world_vb_capacity_ &&
+                    slice.vertices.size() <= world_vb_capacity_ - first) {
+                    std::memcpy(
+                        dst_base + first,
+                        slice.vertices.data(),
+                        slice.vertices.size() * sizeof(WorldVertexData)
+                    );
+                }
+            }
+            queue.clear();
+        }
+    }
 
     bool create_command_pool_and_sync() {
         VkCommandPoolCreateInfo pool_ci{};
@@ -998,7 +1109,6 @@ private:
         for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
             frames_[i].cmd_buffer = cmds[i];
             if (vkCreateSemaphore(device_, &sem_ci, nullptr, &frames_[i].image_available) != VK_SUCCESS ||
-                vkCreateSemaphore(device_, &sem_ci, nullptr, &frames_[i].render_finished) != VK_SUCCESS ||
                 vkCreateFence(device_, &fence_ci, nullptr, &frames_[i].in_flight) != VK_SUCCESS) {
                 return false;
             }
@@ -1013,12 +1123,16 @@ private:
         VkBuffer& out_buf,
         VkDeviceMemory& out_mem
     ) {
+        out_buf = VK_NULL_HANDLE;
+        out_mem = VK_NULL_HANDLE;
+
         VkBufferCreateInfo ci{};
         ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         ci.size = size;
         ci.usage = usage;
         ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         if (vkCreateBuffer(device_, &ci, nullptr, &out_buf) != VK_SUCCESS) {
+            out_buf = VK_NULL_HANDLE;
             return false;
         }
 
@@ -1027,18 +1141,31 @@ private:
 
         const u32 mem_type = find_memory_type(physical_device_, req.memoryTypeBits, props);
         if (mem_type == std::numeric_limits<u32>::max()) {
+            vkDestroyBuffer(device_, out_buf, nullptr);
+            out_buf = VK_NULL_HANDLE;
             return false;
         }
 
         VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, req.size, mem_type};
         if (vkAllocateMemory(device_, &alloc, nullptr, &out_mem) != VK_SUCCESS) {
+            vkDestroyBuffer(device_, out_buf, nullptr);
+            out_buf = VK_NULL_HANDLE;
+            out_mem = VK_NULL_HANDLE;
             return false;
         }
 
-        return vkBindBufferMemory(device_, out_buf, out_mem, 0) == VK_SUCCESS;
+        if (vkBindBufferMemory(device_, out_buf, out_mem, 0) != VK_SUCCESS) {
+            vkDestroyBuffer(device_, out_buf, nullptr);
+            vkFreeMemory(device_, out_mem, nullptr);
+            out_buf = VK_NULL_HANDLE;
+            out_mem = VK_NULL_HANDLE;
+            return false;
+        }
+        return true;
     }
 
     bool upload_rgba8_texture(const WorldTextureData& src, GpuTexture& out_tex) {
+        out_tex = {};
         if (src.width == 0 || src.height == 0 ||
             src.rgba8.size() < static_cast<std::size_t>(src.width) * src.height * 4u) {
             return false;
@@ -1160,6 +1287,10 @@ private:
             ok = vkCreateImageView(device_, &view_ci, nullptr, &out_tex.view) == VK_SUCCESS;
         }
 
+        if (!ok) {
+            destroy_gpu_texture(out_tex);
+        }
+
         return ok;
     }
 
@@ -1236,9 +1367,16 @@ private:
         VkSubpassDependency dep{};
         dep.srcSubpass = VK_SUBPASS_EXTERNAL;
         dep.dstSubpass = 0;
-        dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-        dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-        dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        dep.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 
         const std::array<VkAttachmentDescription, 2> attachments = {color_att, depth_att};
         VkRenderPassCreateInfo rp_ci{};
@@ -1299,6 +1437,7 @@ private:
 
         const VkSurfaceFormatKHR surface_fmt = choose_surface_format(formats);
         swapchain_format_ = surface_fmt.format;
+        if (render_pass_ == VK_NULL_HANDLE && !create_render_pass()) return false;
 
         pre_transform_ = caps.currentTransform;
         const bool swapped_axes = is_rotated_90_or_270(pre_transform_);
@@ -1380,7 +1519,6 @@ private:
             if (vkCreateImageView(device_, &view_ci, nullptr, &swapchain_image_views_[i]) != VK_SUCCESS) return false;
         }
 
-        if (render_pass_ == VK_NULL_HANDLE && !create_render_pass()) return false;
         if (!create_depth_resources()) return false;
 
         framebuffers_.resize(actual_count, VK_NULL_HANDLE);
@@ -1396,6 +1534,15 @@ private:
             fb_ci.layers = 1;
             if (vkCreateFramebuffer(device_, &fb_ci, nullptr, &framebuffers_[i]) != VK_SUCCESS) return false;
         }
+
+        render_finished_semaphores_.assign(actual_count, VK_NULL_HANDLE);
+        VkSemaphoreCreateInfo sem_ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
+        for (u32 i = 0; i < actual_count; ++i) {
+            if (vkCreateSemaphore(device_, &sem_ci, nullptr, &render_finished_semaphores_[i]) != VK_SUCCESS) {
+                return false;
+            }
+        }
+        images_in_flight_.assign(actual_count, VK_NULL_HANDLE);
 
         needs_recreate_ = false;
         return true;
@@ -1792,7 +1939,7 @@ private:
         return true;
     }
 
-    void record_frame_commands(VkCommandBuffer cmd, u32 image_index, const FrameInput& input) {
+    void record_frame_commands(VkCommandBuffer cmd, u32 image_index, u32 frame_slot, const FrameInput& input) {
         VkCommandBufferBeginInfo begin_info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, 0, nullptr};
         vkBeginCommandBuffer(cmd, &begin_info);
 
@@ -1849,8 +1996,8 @@ private:
             // Pass 1: Opaque BSP World + Animated MDL Studio Props
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_);
             const VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &world_vb_, &offset);
-            vkCmdBindIndexBuffer(cmd, world_ib_, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &world_vb_[frame_slot], &offset);
+            vkCmdBindIndexBuffer(cmd, world_ib_[frame_slot], 0, VK_INDEX_TYPE_UINT32);
 
             BspPushConstants pc{};
             std::memcpy(pc.view_proj, vp.m.data(), sizeof(pc.view_proj));
@@ -1977,15 +2124,15 @@ private:
 
             BspPushConstants vmpc{};
             std::memcpy(vmpc.view_proj, vm_mvp.m.data(), sizeof(vmpc.view_proj));
-            vmpc.params[0] = input.muzzle_flash ? 2.4f : 1.0f;
+            vmpc.params[0] = 1.0f;
             vmpc.params[1] = 0.0f;
             vmpc.params[2] = input.time_seconds;
-            vmpc.params[3] = 0.0f;
+            vmpc.params[3] = input.muzzle_flash ? 1.0f : 0.0f;
             std::memcpy(vmpc.lightstyles, input.lightstyles.data(), sizeof(vmpc.lightstyles));
 
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_);
             const VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &vm_vb_, &offset);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &vm_vb_[frame_slot], &offset);
             vkCmdBindIndexBuffer(cmd, vm_ib_, 0, VK_INDEX_TYPE_UINT32);
             vkCmdPushConstants(
                 cmd, world_pipeline_layout_,
@@ -2005,7 +2152,7 @@ private:
 
         // Pass 4: 2D Orthographic HUD & Bitmap Font Overlay (Single Draw Call, Pre-Rotation Aware!)
         if (hud_vertex_count_ > 0 && hud_pipeline_ != VK_NULL_HANDLE &&
-            hud_vb_ != VK_NULL_HANDLE && hud_desc_set_ != VK_NULL_HANDLE) {
+            hud_vb_[frame_slot] != VK_NULL_HANDLE && hud_desc_set_ != VK_NULL_HANDLE) {
             math::Mat4 ortho{};
             ortho.m.fill(0.0f);
             ortho.at(0, 0) = 2.0f / disp_w;
@@ -2021,7 +2168,7 @@ private:
 
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hud_pipeline_);
             const VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &hud_vb_, &offset);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &hud_vb_[frame_slot], &offset);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hud_pipeline_layout_, 0, 1, &hud_desc_set_, 0, nullptr);
             vkCmdPushConstants(cmd, hud_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(hpc), &hpc);
             vkCmdDraw(cmd, hud_vertex_count_, 1, 0, 0);
@@ -2050,6 +2197,11 @@ private:
         world_desc_sets_.clear();
         world_vb_capacity_ = 0;
         world_ib_capacity_ = 0;
+        world_ib_cpu_.clear();
+        world_ib_dirty_mask_ = 0u;
+        for (auto& queue : world_vb_pending_slices_) {
+            queue.clear();
+        }
 
         if (world_desc_pool_ != VK_NULL_HANDLE) {
             vkDestroyDescriptorPool(device_, world_desc_pool_, nullptr);
@@ -2059,18 +2211,20 @@ private:
         world_textures_.clear();
         destroy_gpu_texture(world_lightmap_);
 
-        if (world_vb_mapped_ != nullptr && world_vb_mem_ != VK_NULL_HANDLE) {
-            vkUnmapMemory(device_, world_vb_mem_);
-            world_vb_mapped_ = nullptr;
+        for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+            if (world_vb_mapped_[i] != nullptr && world_vb_mem_[i] != VK_NULL_HANDLE) {
+                vkUnmapMemory(device_, world_vb_mem_[i]);
+                world_vb_mapped_[i] = nullptr;
+            }
+            if (world_ib_mapped_[i] != nullptr && world_ib_mem_[i] != VK_NULL_HANDLE) {
+                vkUnmapMemory(device_, world_ib_mem_[i]);
+                world_ib_mapped_[i] = nullptr;
+            }
+            if (world_vb_[i] != VK_NULL_HANDLE) { vkDestroyBuffer(device_, world_vb_[i], nullptr); world_vb_[i] = VK_NULL_HANDLE; }
+            if (world_vb_mem_[i] != VK_NULL_HANDLE) { vkFreeMemory(device_, world_vb_mem_[i], nullptr); world_vb_mem_[i] = VK_NULL_HANDLE; }
+            if (world_ib_[i] != VK_NULL_HANDLE) { vkDestroyBuffer(device_, world_ib_[i], nullptr); world_ib_[i] = VK_NULL_HANDLE; }
+            if (world_ib_mem_[i] != VK_NULL_HANDLE) { vkFreeMemory(device_, world_ib_mem_[i], nullptr); world_ib_mem_[i] = VK_NULL_HANDLE; }
         }
-        if (world_ib_mapped_ != nullptr && world_ib_mem_ != VK_NULL_HANDLE) {
-            vkUnmapMemory(device_, world_ib_mem_);
-            world_ib_mapped_ = nullptr;
-        }
-        if (world_vb_ != VK_NULL_HANDLE) { vkDestroyBuffer(device_, world_vb_, nullptr); world_vb_ = VK_NULL_HANDLE; }
-        if (world_vb_mem_ != VK_NULL_HANDLE) { vkFreeMemory(device_, world_vb_mem_, nullptr); world_vb_mem_ = VK_NULL_HANDLE; }
-        if (world_ib_ != VK_NULL_HANDLE) { vkDestroyBuffer(device_, world_ib_, nullptr); world_ib_ = VK_NULL_HANDLE; }
-        if (world_ib_mem_ != VK_NULL_HANDLE) { vkFreeMemory(device_, world_ib_mem_, nullptr); world_ib_mem_ = VK_NULL_HANDLE; }
     }
 
     void destroy_skybox_resources() {
@@ -2086,6 +2240,8 @@ private:
     void destroy_viewmodel_resources() {
         has_viewmodel_ = false;
         vm_vb_capacity_ = 0;
+        vm_cpu_vertices_.clear();
+        vm_vb_dirty_mask_ = 0u;
         vm_batches_.clear();
         vm_desc_sets_.clear();
         if (vm_desc_pool_ != VK_NULL_HANDLE) {
@@ -2095,12 +2251,14 @@ private:
         for (auto& t : vm_textures_) destroy_gpu_texture(t);
         vm_textures_.clear();
         destroy_gpu_texture(vm_white_tex_);
-        if (vm_vb_mapped_ != nullptr && vm_vb_mem_ != VK_NULL_HANDLE) {
-            vkUnmapMemory(device_, vm_vb_mem_);
-            vm_vb_mapped_ = nullptr;
+        for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+            if (vm_vb_mapped_[i] != nullptr && vm_vb_mem_[i] != VK_NULL_HANDLE) {
+                vkUnmapMemory(device_, vm_vb_mem_[i]);
+                vm_vb_mapped_[i] = nullptr;
+            }
+            if (vm_vb_[i] != VK_NULL_HANDLE) { vkDestroyBuffer(device_, vm_vb_[i], nullptr); vm_vb_[i] = VK_NULL_HANDLE; }
+            if (vm_vb_mem_[i] != VK_NULL_HANDLE) { vkFreeMemory(device_, vm_vb_mem_[i], nullptr); vm_vb_mem_[i] = VK_NULL_HANDLE; }
         }
-        if (vm_vb_ != VK_NULL_HANDLE) { vkDestroyBuffer(device_, vm_vb_, nullptr); vm_vb_ = VK_NULL_HANDLE; }
-        if (vm_vb_mem_ != VK_NULL_HANDLE) { vkFreeMemory(device_, vm_vb_mem_, nullptr); vm_vb_mem_ = VK_NULL_HANDLE; }
         if (vm_ib_ != VK_NULL_HANDLE) { vkDestroyBuffer(device_, vm_ib_, nullptr); vm_ib_ = VK_NULL_HANDLE; }
         if (vm_ib_mem_ != VK_NULL_HANDLE) { vkFreeMemory(device_, vm_ib_mem_, nullptr); vm_ib_mem_ = VK_NULL_HANDLE; }
     }
@@ -2108,18 +2266,22 @@ private:
     void destroy_hud_resources() {
         hud_vertex_count_ = 0;
         hud_vb_capacity_ = 0;
+        hud_cpu_vertices_.clear();
+        hud_vb_dirty_mask_ = 0u;
         hud_desc_set_ = VK_NULL_HANDLE;
         if (hud_desc_pool_ != VK_NULL_HANDLE) {
             vkDestroyDescriptorPool(device_, hud_desc_pool_, nullptr);
             hud_desc_pool_ = VK_NULL_HANDLE;
         }
         destroy_gpu_texture(hud_font_tex_);
-        if (hud_vb_mapped_ != nullptr && hud_vb_mem_ != VK_NULL_HANDLE) {
-            vkUnmapMemory(device_, hud_vb_mem_);
-            hud_vb_mapped_ = nullptr;
+        for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+            if (hud_vb_mapped_[i] != nullptr && hud_vb_mem_[i] != VK_NULL_HANDLE) {
+                vkUnmapMemory(device_, hud_vb_mem_[i]);
+                hud_vb_mapped_[i] = nullptr;
+            }
+            if (hud_vb_[i] != VK_NULL_HANDLE) { vkDestroyBuffer(device_, hud_vb_[i], nullptr); hud_vb_[i] = VK_NULL_HANDLE; }
+            if (hud_vb_mem_[i] != VK_NULL_HANDLE) { vkFreeMemory(device_, hud_vb_mem_[i], nullptr); hud_vb_mem_[i] = VK_NULL_HANDLE; }
         }
-        if (hud_vb_ != VK_NULL_HANDLE) { vkDestroyBuffer(device_, hud_vb_, nullptr); hud_vb_ = VK_NULL_HANDLE; }
-        if (hud_vb_mem_ != VK_NULL_HANDLE) { vkFreeMemory(device_, hud_vb_mem_, nullptr); hud_vb_mem_ = VK_NULL_HANDLE; }
     }
 
     void destroy_sprite_resources() {
@@ -2136,6 +2298,11 @@ private:
     }
 
     void destroy_swapchain_resources() {
+        for (VkSemaphore sem : render_finished_semaphores_) {
+            if (sem != VK_NULL_HANDLE) vkDestroySemaphore(device_, sem, nullptr);
+        }
+        render_finished_semaphores_.clear();
+        images_in_flight_.clear();
         for (VkFramebuffer fb : framebuffers_) if (fb != VK_NULL_HANDLE) vkDestroyFramebuffer(device_, fb, nullptr);
         framebuffers_.clear();
         if (depth_image_view_ != VK_NULL_HANDLE) { vkDestroyImageView(device_, depth_image_view_, nullptr); depth_image_view_ = VK_NULL_HANDLE; }
@@ -2171,7 +2338,6 @@ private:
         if (index_memory_ != VK_NULL_HANDLE) { vkFreeMemory(device_, index_memory_, nullptr); index_memory_ = VK_NULL_HANDLE; }
         for (auto& f : frames_) {
             if (f.image_available != VK_NULL_HANDLE) vkDestroySemaphore(device_, f.image_available, nullptr);
-            if (f.render_finished != VK_NULL_HANDLE) vkDestroySemaphore(device_, f.render_finished, nullptr);
             if (f.in_flight != VK_NULL_HANDLE) vkDestroyFence(device_, f.in_flight, nullptr);
             f = {};
         }
@@ -2194,6 +2360,8 @@ private:
     VkSurfaceTransformFlagBitsKHR pre_transform_ = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     std::vector<VkImageView> swapchain_image_views_;
     std::vector<VkFramebuffer> framebuffers_;
+    std::vector<VkSemaphore> render_finished_semaphores_;
+    std::vector<VkFence> images_in_flight_;
 
     VkImage depth_image_ = VK_NULL_HANDLE;
     VkDeviceMemory depth_memory_ = VK_NULL_HANDLE;
@@ -2218,21 +2386,24 @@ private:
     VkDescriptorSetLayout world_desc_layout_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout single_tex_desc_layout_ = VK_NULL_HANDLE;
 
-    // BSP World Resources (persistently mapped for fast PVS + animated MDL updates)
+    // BSP World Resources (double-buffered persistently mapped for race-free PVS + animated MDL updates)
     VkPipelineLayout world_pipeline_layout_ = VK_NULL_HANDLE;
     VkPipeline world_pipeline_ = VK_NULL_HANDLE;
     VkDescriptorPool world_desc_pool_ = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> world_desc_sets_;
     std::vector<GpuTexture> world_textures_;
     GpuTexture world_lightmap_{};
-    VkBuffer world_vb_ = VK_NULL_HANDLE;
-    VkDeviceMemory world_vb_mem_ = VK_NULL_HANDLE;
-    void* world_vb_mapped_ = nullptr;
+    std::array<VkBuffer, kMaxFramesInFlight> world_vb_{};
+    std::array<VkDeviceMemory, kMaxFramesInFlight> world_vb_mem_{};
+    std::array<void*, kMaxFramesInFlight> world_vb_mapped_{};
     std::size_t world_vb_capacity_ = 0;
-    VkBuffer world_ib_ = VK_NULL_HANDLE;
-    VkDeviceMemory world_ib_mem_ = VK_NULL_HANDLE;
-    void* world_ib_mapped_ = nullptr;
+    std::array<std::vector<PendingWorldVertexSlice>, kMaxFramesInFlight> world_vb_pending_slices_{};
+    std::array<VkBuffer, kMaxFramesInFlight> world_ib_{};
+    std::array<VkDeviceMemory, kMaxFramesInFlight> world_ib_mem_{};
+    std::array<void*, kMaxFramesInFlight> world_ib_mapped_{};
     std::size_t world_ib_capacity_ = 0;
+    std::vector<u32> world_ib_cpu_;
+    u32 world_ib_dirty_mask_ = 0u;
     std::vector<WorldBatchData> world_batches_;
     bool has_world_ = false;
 
@@ -2260,20 +2431,24 @@ private:
     // 2D Orthographic HUD & Bitmap Font Resources
     VkPipelineLayout hud_pipeline_layout_ = VK_NULL_HANDLE;
     VkPipeline hud_pipeline_ = VK_NULL_HANDLE;
-    VkBuffer hud_vb_ = VK_NULL_HANDLE;
-    VkDeviceMemory hud_vb_mem_ = VK_NULL_HANDLE;
-    void* hud_vb_mapped_ = nullptr;
+    std::array<VkBuffer, kMaxFramesInFlight> hud_vb_{};
+    std::array<VkDeviceMemory, kMaxFramesInFlight> hud_vb_mem_{};
+    std::array<void*, kMaxFramesInFlight> hud_vb_mapped_{};
     std::size_t hud_vb_capacity_ = 0;
+    std::vector<HudVertexData> hud_cpu_vertices_;
+    u32 hud_vb_dirty_mask_ = 0u;
     u32 hud_vertex_count_ = 0;
     VkDescriptorPool hud_desc_pool_ = VK_NULL_HANDLE;
     VkDescriptorSet hud_desc_set_ = VK_NULL_HANDLE;
     GpuTexture hud_font_tex_{};
 
     // First-Person 3D Viewmodel Resources
-    VkBuffer vm_vb_ = VK_NULL_HANDLE;
-    VkDeviceMemory vm_vb_mem_ = VK_NULL_HANDLE;
-    void* vm_vb_mapped_ = nullptr;
+    std::array<VkBuffer, kMaxFramesInFlight> vm_vb_{};
+    std::array<VkDeviceMemory, kMaxFramesInFlight> vm_vb_mem_{};
+    std::array<void*, kMaxFramesInFlight> vm_vb_mapped_{};
     std::size_t vm_vb_capacity_ = 0;
+    std::vector<WorldVertexData> vm_cpu_vertices_;
+    u32 vm_vb_dirty_mask_ = 0u;
     VkBuffer vm_ib_ = VK_NULL_HANDLE;
     VkDeviceMemory vm_ib_mem_ = VK_NULL_HANDLE;
     VkDescriptorPool vm_desc_pool_ = VK_NULL_HANDLE;
