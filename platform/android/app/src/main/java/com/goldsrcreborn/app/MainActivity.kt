@@ -1221,7 +1221,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             "monster_gargantua" to "models/garg.mdl"
         )
         for ((cls, mdlPath) in monsterModelMap) {
-            if (entText.contains(""$cls"")) {
+            if (entText.contains("\"$cls\"")) {
                 toLoad.add(mdlPath)
                 toLoad.add(mdlPath.substring(0, mdlPath.length - 4) + "t.mdl")
             }

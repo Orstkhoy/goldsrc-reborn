@@ -401,7 +401,7 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                     g_app.engine->step_player(cmd, dt);
                     gsr::f32 ry = 0.0f, rp = 0.0f;
                     if (g_app.engine->take_restored_view_angles(ry, rp)) {
-                        std::scoped_lock lk(g_app.input_mutex);
+                        std::scoped_lock lk(g_app.state_mutex);
                         g_app.camera_yaw = ry;
                         g_app.camera_pitch = rp;
                         frame.camera_yaw = ry;
