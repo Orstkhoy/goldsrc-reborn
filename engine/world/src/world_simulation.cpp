@@ -261,75 +261,117 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
                 if (cls == "monster_scientist" || cls == "monster_sitting_scientist") {
                     npc.model_path = "models/scientist.mdl";
                     npc.faction = NpcFaction::Friendly;
-                    npc.max_health = 40.0f; npc.move_speed = 80.0f; npc.height = 72.0f;
+                    npc.max_health = 40.0f; npc.move_speed = 85.0f; npc.height = 72.0f;
+                    npc.sound_use = "scientist/hello.wav";
+                    npc.sound_follow = "scientist/letsgo.wav";
+                    npc.sound_pain = "scientist/sci_pain1.wav";
+                    npc.sound_die = "scientist/sci_die1.wav";
                 } else if (cls == "monster_barney") {
                     npc.model_path = "models/barney.mdl";
                     npc.faction = NpcFaction::Friendly;
                     npc.max_health = 65.0f; npc.move_speed = 95.0f; npc.height = 72.0f;
+                    npc.sound_use = "barney/ba_bring.wav";
+                    npc.sound_follow = "barney/ba_followme.wav";
+                    npc.sound_pain = "barney/ba_pain1.wav";
+                    npc.sound_die = "barney/ba_die1.wav";
                 } else if (cls == "monster_gman") {
                     npc.model_path = "models/gman.mdl";
                     npc.faction = NpcFaction::Friendly;
                     npc.max_health = 100.0f; npc.move_speed = 80.0f; npc.height = 72.0f;
+                    npc.sound_use = "gman/gman_choose1.wav";
+                    npc.sound_follow = "gman/gman_choose2.wav";
+                    npc.sound_pain = "scientist/sci_pain1.wav";
+                    npc.sound_die = "scientist/sci_die1.wav";
                 } else if (cls == "monster_headcrab" || cls == "monster_babycrab") {
                     npc.model_path = "models/headcrab.mdl";
                     npc.faction = NpcFaction::Hostile;
                     npc.max_health = 20.0f; npc.move_speed = 120.0f;
                     npc.attack_range = 56.0f; npc.attack_damage = 10.0f;
                     npc.radius = 14.0f; npc.height = 24.0f;
+                    npc.sound_attack = "headcrab/hc_attack1.wav";
+                    npc.sound_pain = "headcrab/hc_pain1.wav";
+                    npc.sound_die = "headcrab/hc_die1.wav";
                 } else if (cls == "monster_zombie") {
                     npc.model_path = "models/zombie.mdl";
                     npc.faction = NpcFaction::Hostile;
                     npc.max_health = 50.0f; npc.move_speed = 82.0f;
                     npc.attack_range = 68.0f; npc.attack_damage = 18.0f;
                     npc.height = 72.0f;
+                    npc.sound_attack = "zombie/zo_attack1.wav";
+                    npc.sound_pain = "zombie/zo_pain1.wav";
+                    npc.sound_die = "zombie/zo_pain2.wav";
                 } else if (cls == "monster_human_grunt" || cls == "monster_grunt_repel") {
                     npc.model_path = "models/hgrunt.mdl";
                     npc.faction = NpcFaction::Hostile;
                     npc.max_health = 60.0f; npc.move_speed = 130.0f;
                     npc.attack_range = 480.0f; npc.attack_damage = 8.0f;
                     npc.height = 72.0f;
+                    npc.sound_attack = "hgrunt/gr_mgun1.wav";
+                    npc.sound_pain = "hgrunt/gr_pain1.wav";
+                    npc.sound_die = "hgrunt/gr_die1.wav";
                 } else if (cls == "monster_houndeye") {
                     npc.model_path = "models/houndeye.mdl";
                     npc.faction = NpcFaction::Hostile;
                     npc.max_health = 30.0f; npc.move_speed = 140.0f;
                     npc.attack_range = 128.0f; npc.attack_damage = 14.0f;
                     npc.height = 36.0f;
+                    npc.sound_attack = "houndeye/he_blast1.wav";
+                    npc.sound_pain = "houndeye/he_pain1.wav";
+                    npc.sound_die = "houndeye/he_die1.wav";
                 } else if (cls == "monster_bullchicken") {
                     npc.model_path = "models/bullsquid.mdl";
                     npc.faction = NpcFaction::Hostile;
                     npc.max_health = 65.0f; npc.move_speed = 125.0f;
                     npc.attack_range = 96.0f; npc.attack_damage = 16.0f;
                     npc.height = 44.0f;
+                    npc.sound_attack = "bullchicken/bc_attack1.wav";
+                    npc.sound_pain = "bullchicken/bc_pain1.wav";
+                    npc.sound_die = "bullchicken/bc_die1.wav";
                 } else if (cls == "monster_alien_slave") {
                     npc.model_path = "models/islave.mdl";
                     npc.faction = NpcFaction::Hostile;
                     npc.max_health = 45.0f; npc.move_speed = 115.0f;
                     npc.attack_range = 320.0f; npc.attack_damage = 12.0f;
                     npc.height = 68.0f;
+                    npc.sound_attack = "aslave/slv_zap1.wav";
+                    npc.sound_pain = "aslave/slv_pain1.wav";
+                    npc.sound_die = "aslave/slv_die1.wav";
                 } else if (cls == "monster_alien_grunt") {
                     npc.model_path = "models/agrunt.mdl";
                     npc.faction = NpcFaction::Hostile;
                     npc.max_health = 90.0f; npc.move_speed = 100.0f;
                     npc.attack_range = 360.0f; npc.attack_damage = 14.0f;
                     npc.height = 76.0f;
+                    npc.sound_attack = "agrunt/ag_attack1.wav";
+                    npc.sound_pain = "agrunt/ag_pain1.wav";
+                    npc.sound_die = "agrunt/ag_die1.wav";
                 } else if (cls == "monster_human_assassin") {
                     npc.model_path = "models/hassassin.mdl";
                     npc.faction = NpcFaction::Hostile;
                     npc.max_health = 50.0f; npc.move_speed = 175.0f;
                     npc.attack_range = 420.0f; npc.attack_damage = 10.0f;
                     npc.height = 68.0f;
+                    npc.sound_attack = "weapons/pl_gun3.wav";
+                    npc.sound_pain = "player/pl_pain2.wav";
+                    npc.sound_die = "player/pl_pain2.wav";
                 } else if (cls == "monster_turret" || cls == "monster_miniturret" || cls == "monster_sentry") {
                     npc.model_path = (cls == "monster_sentry") ? "models/sentry.mdl" : "models/turret.mdl";
                     npc.faction = NpcFaction::Hostile;
                     npc.max_health = 50.0f; npc.move_speed = 0.0f;
                     npc.attack_range = 512.0f; npc.attack_damage = 6.0f;
                     npc.height = 48.0f;
+                    npc.sound_attack = "turret/tu_fire1.wav";
+                    npc.sound_pain = "turret/tu_ping.wav";
+                    npc.sound_die = "turret/tu_die.wav";
                 } else if (cls == "monster_gargantua") {
                     npc.model_path = "models/garg.mdl";
                     npc.faction = NpcFaction::Hostile;
                     npc.max_health = 400.0f; npc.move_speed = 110.0f;
                     npc.attack_range = 120.0f; npc.attack_damage = 28.0f;
                     npc.radius = 32.0f; npc.height = 128.0f;
+                    npc.sound_attack = "garg/gar_attack1.wav";
+                    npc.sound_pain = "garg/gar_pain1.wav";
+                    npc.sound_die = "garg/gar_die1.wav";
                 } else if (cls == "monster_scientist_dead" || cls == "monster_barney_dead" ||
                            cls == "monster_hgrunt_dead" || cls == "monster_hevsuit_dead") {
                     if (cls == "monster_scientist_dead") npc.model_path = "models/scientist.mdl";
@@ -500,17 +542,25 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
             be.touch_activatable = true;
             be.sound_open = "buttons/blip1.wav";
             entities_.push_back(std::move(be));
-        } else if (cls == "func_plat") {
+        } else if (cls == "func_plat" || cls == "func_platrot") {
             be.kind = BrushEntityKind::Platform;
             be.move_dir_goldsrc = {0.0f, 0.0f, 1.0f};
             const f32 height = get_kv_float(ent.kv, "height", 0.0f);
             be.travel_distance = (height > 1.0f) ? height : std::max(16.0f, size.z - 8.0f);
-            be.speed = std::max(20.0f, get_kv_float(ent.kv, "speed", 120.0f));
+            be.speed = std::max(20.0f, get_kv_float(ent.kv, "speed", 150.0f));
             be.wait_seconds = get_kv_float(ent.kv, "wait", 3.0f);
             be.solid = true;
-            be.touch_activatable = true;
-            be.sound_open = "doors/doormove1.wav";
-            be.sound_close = "doors/doormove1.wav";
+            be.plat_starts_bottom = true;
+            be.touch_activatable = be.targetname.empty();
+            be.sound_open = "plats/platmove1.wav";
+            be.sound_close = "plats/platmove1.wav";
+            emit_dirty_slice(be);
+            entities_.push_back(std::move(be));
+        } else if (cls == "func_wall" || cls == "func_wall_toggle" || cls == "func_conveyor" || cls == "func_pushable") {
+            be.kind = BrushEntityKind::StaticSolid;
+            const int flags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
+            be.solid = !(cls == "func_wall_toggle" && (flags & 1) != 0);
+            be.touch_activatable = false;
             entities_.push_back(std::move(be));
         } else if (cls == "func_train" || cls == "func_tracktrain") {
             const bool is_track = (cls == "func_tracktrain");
@@ -518,6 +568,7 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
             be.speed = std::max(1.0f, get_kv_float(ent.kv, "speed", is_track ? 64.0f : 100.0f));
             be.start_speed = std::max(0.0f, get_kv_float(ent.kv, "startspeed", 0.0f));
             be.height_offset = is_track ? get_kv_float(ent.kv, "height", 0.0f) : 0.0f;
+            be.wheels = is_track ? std::max(8.0f, get_kv_float(ent.kv, "wheels", 50.0f)) : 50.0f;
             const int flags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
             be.solid = !(is_track && (flags & 8) != 0); // SF_TRACKTRAIN_PASSABLE
             be.touch_activatable = false;
@@ -644,13 +695,16 @@ i32 WorldSimulation::lookup_path_node(std::string_view name) const noexcept {
 }
 
 Vec3 WorldSimulation::current_offset_goldsrc(const BrushEntity& ent) const noexcept {
-    if (ent.kind == BrushEntityKind::DoorRotating) {
+    if (ent.kind == BrushEntityKind::DoorRotating || ent.kind == BrushEntityKind::StaticSolid) {
         return {0.0f, 0.0f, 0.0f};
     }
     if (ent.kind == BrushEntityKind::Train || ent.kind == BrushEntityKind::TrackTrain) {
         return ent.offset_g;
     }
-    const f32 d = ent.travel_distance * ent.progress;
+    const f32 factor = (ent.kind == BrushEntityKind::Platform && ent.plat_starts_bottom)
+        ? (ent.progress - 1.0f)
+        : ent.progress;
+    const f32 d = ent.travel_distance * factor;
     return {
         ent.move_dir_goldsrc.x * d,
         ent.move_dir_goldsrc.y * d,
@@ -1002,18 +1056,64 @@ void WorldSimulation::step(
                     ent.fired_once = true;
                     pending_changelevel_ = ent.target;
                 }
+            } else if (ent.kind == BrushEntityKind::Platform && ent.state == MoverState::Open) {
+                ent.wait_timer = ent.wait_seconds;
             } else if (ent.touch_activatable &&
                        (ent.kind == BrushEntityKind::Door ||
                         ent.kind == BrushEntityKind::DoorRotating ||
                         ent.kind == BrushEntityKind::Platform ||
                         ent.kind == BrushEntityKind::Button)) {
-                activate_entity(ent);
+                if (ent.kind != BrushEntityKind::Platform || ent.state == MoverState::Closed) {
+                    activate_entity(ent);
+                }
             }
         }
     }
 
-    if (use_just_pressed && best_usable != nullptr) {
-        activate_entity(*best_usable);
+    // 1a. Check Friendly NPCs within [E] USE reach (<= 118 units)
+    NpcEntity* best_usable_npc = nullptr;
+    f32 best_npc_score = 1e9f;
+    for (auto& npc : npcs_) {
+        if (!npc.alive || npc.faction != NpcFaction::Friendly) continue;
+        const Vec3 npc_center_y = physics::BspCollisionWorld::goldsrc_to_yup(
+            {npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + npc.height * 0.6f}
+        );
+        const Vec3 to_npc{
+            npc_center_y.x - player_eye_yup.x,
+            npc_center_y.y - player_eye_yup.y,
+            npc_center_y.z - player_eye_yup.z
+        };
+        const f32 dist = std::sqrt(to_npc.x * to_npc.x + to_npc.y * to_npc.y + to_npc.z * to_npc.z);
+        if (dist <= 118.0f) {
+            const f32 inv = (dist > 1e-4f) ? (1.0f / dist) : 1.0f;
+            const f32 facing = math::dot({to_npc.x * inv, to_npc.y * inv, to_npc.z * inv}, look_dir_yup);
+            if (facing > 0.25f || dist < 56.0f) {
+                has_nearby_usable_ = true;
+                const f32 score = dist - facing * 40.0f;
+                if (score < best_npc_score) {
+                    best_npc_score = score;
+                    best_usable_npc = &npc;
+                }
+            }
+        }
+    }
+
+    if (use_just_pressed) {
+        if (best_usable_npc != nullptr && (best_usable == nullptr || best_npc_score < best_use_score)) {
+            best_usable_npc->following = !best_usable_npc->following;
+            const std::string& snd = best_usable_npc->following
+                ? (!best_usable_npc->sound_follow.empty() ? best_usable_npc->sound_follow : best_usable_npc->sound_use)
+                : (!best_usable_npc->sound_use.empty() ? best_usable_npc->sound_use : best_usable_npc->sound_follow);
+            if (!snd.empty()) {
+                sound_events_.push_back({
+                    snd,
+                    physics::BspCollisionWorld::goldsrc_to_yup(best_usable_npc->origin_goldsrc),
+                    0.9f, 1.0f, true
+                });
+            }
+        } else if (best_usable != nullptr) {
+            activate_entity(*best_usable);
+        }
     }
 
     // 1b. Point Pickups (healthkits, HEV batteries, weapons, ammo)
@@ -1057,7 +1157,9 @@ void WorldSimulation::step(
     // 2. Advance mover state machines & emit updated vertex slices
     for (auto& ent : entities_) {
         ent.frame_delta = {0.0f, 0.0f, 0.0f};
-        if (!ent.solid || ent.kind == BrushEntityKind::Breakable ||
+        ent.frame_yaw_delta = 0.0f;
+        if (!ent.solid || ent.kind == BrushEntityKind::StaticSolid ||
+            ent.kind == BrushEntityKind::Breakable ||
             ent.kind == BrushEntityKind::HealthCharger || ent.kind == BrushEntityKind::SuitCharger) {
             continue;
         }
@@ -1124,25 +1226,51 @@ void WorldSimulation::step(
                 ent.offset_g.z - old_offset.z
             };
             if (ent.yaw_follow) {
-                f32 dir_x = ent.frame_delta.x;
-                f32 dir_y = ent.frame_delta.y;
-                if (dir_x * dir_x + dir_y * dir_y < 1e-4f && ent.next_node >= 0) {
-                    const PathNode& n = path_nodes_[static_cast<std::size_t>(ent.next_node)];
-                    dir_x = n.origin.x - (ent.ref_point.x + ent.offset_g.x);
-                    dir_y = n.origin.y - (ent.ref_point.y + ent.offset_g.y);
+                // HLSDK two-wheel lookahead along path_track chain for smooth corner anticipation
+                const Vec3 cur_pos{
+                    ent.ref_point.x + ent.offset_g.x,
+                    ent.ref_point.y + ent.offset_g.y,
+                    ent.ref_point.z + ent.offset_g.z
+                };
+                Vec3 probe = cur_pos;
+                f32 rem = std::max(8.0f, ent.wheels);
+                i32 node_i = ent.next_node;
+                int steps = 0;
+                while (rem > 1e-3f && node_i >= 0 && ++steps <= 16) {
+                    const PathNode& n = path_nodes_[static_cast<std::size_t>(node_i)];
+                    const Vec3 np{n.origin.x, n.origin.y, n.origin.z + ent.height_offset};
+                    const Vec3 seg{np.x - probe.x, np.y - probe.y, np.z - probe.z};
+                    const f32 sd = std::sqrt(seg.x * seg.x + seg.y * seg.y + seg.z * seg.z);
+                    if (sd > 1e-4f && rem < sd) {
+                        const f32 s = rem / sd;
+                        probe = {probe.x + seg.x * s, probe.y + seg.y * s, probe.z + seg.z * s};
+                        rem = 0.0f;
+                        break;
+                    }
+                    probe = np;
+                    rem -= sd;
+                    node_i = lookup_path_node(n.target);
+                }
+                f32 dir_x = probe.x - cur_pos.x;
+                f32 dir_y = probe.y - cur_pos.y;
+                if (dir_x * dir_x + dir_y * dir_y < 1e-4f) {
+                    dir_x = ent.frame_delta.x;
+                    dir_y = ent.frame_delta.y;
                 }
                 if (dir_x * dir_x + dir_y * dir_y > 1e-4f) {
                     const f32 target_yaw = std::atan2(dir_y, dir_x);
                     f32 diff = target_yaw - ent.cur_yaw_radians;
                     while (diff > math::kPi) diff -= 2.0f * math::kPi;
                     while (diff < -math::kPi) diff += 2.0f * math::kPi;
-                    const f32 max_turn = 4.5f * dt;
-                    if (std::abs(diff) <= max_turn) {
-                        ent.cur_yaw_radians = target_yaw;
-                    } else {
-                        ent.cur_yaw_radians += (diff > 0.0f ? max_turn : -max_turn);
-                    }
+                    const f32 alpha = 1.0f - std::exp(-6.0f * dt);
+                    ent.cur_yaw_radians += diff * alpha;
                 }
+            }
+            {
+                f32 dyaw = ent.cur_yaw_radians - old_yaw;
+                while (dyaw > math::kPi) dyaw -= 2.0f * math::kPi;
+                while (dyaw < -math::kPi) dyaw += 2.0f * math::kPi;
+                ent.frame_yaw_delta = dyaw;
             }
             if (std::abs(ent.frame_delta.x) > 1e-5f ||
                 std::abs(ent.frame_delta.y) > 1e-5f ||
@@ -1223,9 +1351,9 @@ void WorldSimulation::step(
                     npc.attack_cooldown = 1.15f;
                     damage_events_.push_back({npc.attack_damage, false});
                     sound_events_.push_back({
-                        "player/pl_pain2.wav",
+                        npc.sound_attack.empty() ? "player/pl_pain2.wav" : npc.sound_attack,
                         physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc),
-                        0.8f, 1.0f, true
+                        0.85f, 1.0f, true
                     });
                 }
             } else if (npc.move_speed > 0.0f && dist_xy > npc.radius + 22.0f) {
@@ -1238,11 +1366,27 @@ void WorldSimulation::step(
             } else {
                 npc.state = NpcState::Idle;
             }
+        } else if (npc.faction == NpcFaction::Friendly) {
+            if (npc.following && dist_xy > 4.0f) {
+                npc.yaw_radians = std::atan2(dy, dx);
+                if (npc.move_speed > 0.0f && dist_xy > 72.0f && dist_xy < 640.0f) {
+                    npc.state = NpcState::Chase;
+                    const f32 step_dist = std::min(npc.move_speed * dt, dist_xy - 64.0f);
+                    if (step_dist > 0.0f) {
+                        npc.origin_goldsrc.x += (dx / dist_xy) * step_dist;
+                        npc.origin_goldsrc.y += (dy / dist_xy) * step_dist;
+                    }
+                } else {
+                    npc.state = NpcState::Idle;
+                }
+            } else {
+                npc.state = NpcState::Idle;
+                if (dist3d <= 256.0f && dist_xy > 4.0f) {
+                    npc.yaw_radians = std::atan2(dy, dx);
+                }
+            }
         } else {
             npc.state = NpcState::Idle;
-            if (npc.faction == NpcFaction::Friendly && dist3d <= 256.0f && dist_xy > 4.0f) {
-                npc.yaw_radians = std::atan2(dy, dx);
-            }
         }
     }
 }
@@ -1402,6 +1546,30 @@ f32 WorldSimulation::entity_yaw_by_targetname(std::string_view targetname) const
     return 0.0f;
 }
 
+f32 WorldSimulation::entity_yaw_delta(i32 entity_id) const noexcept {
+    if (entity_id <= 0) return 0.0f;
+    for (const auto& ent : entities_) {
+        if (ent.id == entity_id) {
+            return ent.frame_yaw_delta;
+        }
+    }
+    return 0.0f;
+}
+
+Vec3 WorldSimulation::entity_world_pivot(i32 entity_id) const noexcept {
+    if (entity_id <= 0) return {0.0f, 0.0f, 0.0f};
+    for (const auto& ent : entities_) {
+        if (ent.id == entity_id) {
+            const Vec3 ofs = current_offset_goldsrc(ent);
+            if (ent.kind == BrushEntityKind::Train || ent.kind == BrushEntityKind::TrackTrain) {
+                return {ent.ref_point.x + ofs.x, ent.ref_point.y + ofs.y, ent.ref_point.z + ofs.z};
+            }
+            return {ent.pivot_goldsrc.x + ofs.x, ent.pivot_goldsrc.y + ofs.y, ent.pivot_goldsrc.z + ofs.z};
+        }
+    }
+    return {0.0f, 0.0f, 0.0f};
+}
+
 u32 WorldSimulation::alive_npc_count() const noexcept {
     u32 count = 0;
     for (const auto& npc : npcs_) {
@@ -1489,15 +1657,15 @@ bool WorldSimulation::damage_npc(i32 npc_id, f32 damage) {
             npc.state = NpcState::Dead;
             npc.anim_time = 0.0f;
             sound_events_.push_back({
-                "player/pl_pain2.wav",
+                npc.sound_die.empty() ? "player/pl_pain2.wav" : npc.sound_die,
                 physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc),
-                0.9f, 0.78f, true
+                0.9f, 1.0f, true
             });
         } else {
             sound_events_.push_back({
-                "player/pl_pain2.wav",
+                npc.sound_pain.empty() ? "player/pl_pain2.wav" : npc.sound_pain,
                 physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc),
-                0.75f, 1.05f, true
+                0.8f, 1.0f, true
             });
         }
         return true;

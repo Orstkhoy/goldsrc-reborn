@@ -27,7 +27,8 @@ enum class BrushEntityKind {
     TriggerMultiple,
     TriggerTeleport,
     TriggerHurt,
-    TriggerChangeLevel
+    TriggerChangeLevel,
+    StaticSolid
 };
 
 enum class PickupKind {
@@ -88,6 +89,12 @@ struct NpcEntity {
     f32 attack_cooldown = 0.0f;
     f32 anim_time = 0.0f;
     bool alive = true;
+    bool following = false;
+    std::string sound_use;
+    std::string sound_follow;
+    std::string sound_attack;
+    std::string sound_pain;
+    std::string sound_die;
 };
 
 struct AmbientEmitter {
@@ -168,6 +175,8 @@ public:
     [[nodiscard]] Vec3 entity_frame_delta(i32 entity_id) const noexcept;
     [[nodiscard]] bool is_entity_moving(i32 entity_id) const noexcept;
     [[nodiscard]] f32 entity_yaw_by_targetname(std::string_view targetname) const noexcept;
+    [[nodiscard]] f32 entity_yaw_delta(i32 entity_id) const noexcept;
+    [[nodiscard]] Vec3 entity_world_pivot(i32 entity_id) const noexcept;
 
     // NPC / Monster simulation & combat queries
     [[nodiscard]] const std::vector<NpcEntity>& npcs() const noexcept { return npcs_; }
@@ -280,7 +289,10 @@ private:
         f32 height_offset = 0.0f;
         bool moving = false;
         bool yaw_follow = false;
+        bool plat_starts_bottom = false;
+        f32 wheels = 50.0f;
         f32 cur_yaw_radians = 0.0f;
+        f32 frame_yaw_delta = 0.0f;
         Vec3 frame_delta{};
     };
 

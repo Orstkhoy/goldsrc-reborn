@@ -2570,7 +2570,7 @@ private:
             clear_rect.layerCount = 1;
             vkCmdClearAttachments(cmd, 1, &depth_clear, 1, &clear_rect);
 
-            const f32 vm_fov_y = 66.0f * math::kPi / 180.0f;
+            const f32 vm_fov_y = 74.0f * math::kPi / 180.0f;
             const math::Mat4 vm_proj = math::multiply(pre_rot, math::perspective_vk(vm_fov_y, aspect, 0.5f, 512.0f));
             math::Mat4 vm_model = math::rotate_x(input.viewmodel_pitch_kick);
             vm_model.at(3, 0) += input.viewmodel_offset.x;

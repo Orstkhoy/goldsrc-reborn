@@ -1472,6 +1472,137 @@ void test_v083_tram_yaw_npcs_and_saveload() {
     }
 }
 
+
+void test_v084_fences_plats_tram_wheels_and_npc_use() {
+    // 1. Solid func_wall (fences/railings/ladder backs) registers as a DynamicSolidBox
+    {
+        gsr::formats::BspWorldMesh mesh{};
+        mesh.vertices.resize(4);
+        gsr::formats::BspSubmodelSpan sm{};
+        sm.model_index = 1;
+        sm.first_vertex = 0;
+        sm.vertex_count = 4;
+        sm.mins_goldsrc = {0.0f, 0.0f, 0.0f};
+        sm.maxs_goldsrc = {64.0f, 4.0f, 48.0f};
+        mesh.submodels.push_back(sm);
+        mesh.entities.push_back({"func_wall", {{"classname", "func_wall"}, {"model", "*1"}}});
+
+        gsr::world::WorldSimulation sim;
+        sim.load_from_world(mesh);
+        const auto solids = sim.collect_solid_boxes();
+        expect(solids.size() == 1u && solids[0].model_index == 1u,
+               "func_wall registers a solid DynamicSolidBox with its BSP submodel clip hull");
+    }
+
+    // 2. func_plat starts at bottom (-height), rises when touched, and holds at top while player stands on it
+    {
+        gsr::formats::BspWorldMesh mesh{};
+        mesh.vertices.resize(4);
+        gsr::formats::BspSubmodelSpan sm{};
+        sm.model_index = 1;
+        sm.first_vertex = 0;
+        sm.vertex_count = 4;
+        sm.mins_goldsrc = {-32.0f, -32.0f, 100.0f};
+        sm.maxs_goldsrc = {32.0f, 32.0f, 116.0f};
+        mesh.submodels.push_back(sm);
+        mesh.entities.push_back({
+            "func_plat",
+            {{"classname", "func_plat"}, {"model", "*1"}, {"targetname", ""}, {"height", "100"}, {"speed", "200"}, {"wait", "0.5"}}
+        });
+
+        gsr::world::WorldSimulation sim;
+        sim.load_from_world(mesh);
+        // Should start at bottom (z offset == -100) and emit initial dirty slice
+        const auto init_slices = sim.take_dirty_vertex_slices();
+        expect(!init_slices.empty(), "func_plat emits initial dirty slice at bottom position on load");
+        const auto solids0 = sim.collect_solid_boxes();
+        expect(solids0.size() == 1u && std::abs(solids0[0].mins_goldsrc.z - 0.0f) < 1.0f,
+               "func_plat starts at bottom (-height below compiled top)");
+
+        // Step player onto platform at bottom (z = 16..52 -> origin.z = 52)
+        for (int i = 0; i < 40; ++i) {
+            sim.step({0.0f, 0.0f, 52.0f}, {0.0f, 80.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        }
+        const auto solids_top = sim.collect_solid_boxes();
+        expect(solids_top.size() == 1u && std::abs(solids_top[0].mins_goldsrc.z - 100.0f) < 1.0f,
+               "func_plat rises smoothly to compiled top position");
+
+        // Keep player standing on top for longer than wait=0.5s: elevator MUST hold at top and never loop!
+        for (int i = 0; i < 40; ++i) {
+            sim.step({0.0f, 0.0f, 152.0f}, {0.0f, 180.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        }
+        const auto solids_hold = sim.collect_solid_boxes();
+        expect(solids_hold.size() == 1u && std::abs(solids_hold[0].mins_goldsrc.z - 100.0f) < 1.0f,
+               "func_plat holds at top while player remains standing on it");
+    }
+
+    // 3. Smooth wheels lookahead tram rotation + entity_yaw_delta / entity_world_pivot
+    {
+        gsr::formats::BspWorldMesh mesh{};
+        mesh.vertices.resize(4);
+        gsr::formats::BspSubmodelSpan sm{};
+        sm.model_index = 1;
+        sm.first_vertex = 0;
+        sm.vertex_count = 4;
+        sm.mins_goldsrc = {-16.0f, -16.0f, 0.0f};
+        sm.maxs_goldsrc = {16.0f, 16.0f, 32.0f};
+        mesh.submodels.push_back(sm);
+
+        mesh.entities.push_back({"path_track", {{"classname", "path_track"}, {"targetname", "p0"}, {"target", "p1"}, {"origin", "0 0 0"}}});
+        mesh.entities.push_back({"path_track", {{"classname", "path_track"}, {"targetname", "p1"}, {"target", "p2"}, {"origin", "60 0 0"}}});
+        mesh.entities.push_back({"path_track", {{"classname", "path_track"}, {"targetname", "p2"}, {"origin", "60 200 0"}}});
+        mesh.entities.push_back({
+            "func_tracktrain",
+            {{"classname", "func_tracktrain"}, {"targetname", "tram"}, {"model", "*1"},
+             {"target", "p0"}, {"speed", "100"}, {"startspeed", "100"}, {"wheels", "50"}}
+        });
+
+        gsr::world::WorldSimulation sim;
+        sim.load_from_world(mesh);
+        const gsr::i32 tram_id = sim.collect_solid_boxes()[0].entity_id;
+        bool saw_smooth_turn = false;
+        for (int i = 0; i < 40; ++i) {
+            sim.step({0.0f, 0.0f, 36.0f}, {0.0f, 64.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+            const gsr::f32 dyaw = sim.entity_yaw_delta(tram_id);
+            if (dyaw > 0.005f && dyaw < 0.5f) {
+                saw_smooth_turn = true;
+            }
+        }
+        expect(saw_smooth_turn, "func_tracktrain with wheels lookahead turns smoothly without snapping");
+        expect(sim.entity_yaw_by_targetname("tram") > 1.0f, "func_tracktrain completes smooth 90-deg corner turn");
+    }
+
+    // 4. Friendly NPC [E] USE interaction (Follow / Wait + authentic scientist WAV)
+    {
+        gsr::formats::BspWorldMesh mesh{};
+        mesh.entities.push_back({
+            "monster_scientist",
+            {{"classname", "monster_scientist"}, {"origin", "80 0 0"}}
+        });
+
+        gsr::world::WorldSimulation sim;
+        sim.load_from_world(mesh);
+        expect(sim.npcs().size() == 1u && !sim.npcs()[0].following, "Scientist starts not following");
+
+        // Press [E] while looking toward scientist (+X GoldSrc -> +X Yup)
+        sim.step({0.0f, 0.0f, 36.0f}, {0.0f, 64.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, true, 0.05f);
+        expect(sim.has_nearby_usable(), "Friendly scientist triggers [E] USE prompt");
+        expect(sim.npcs()[0].following, "Pressing [E] toggles scientist Follow mode ON");
+        bool played_sci_wav = false;
+        for (const auto& s : sim.take_sound_events()) {
+            if (s.sound_path.find("scientist/") == 0) played_sci_wav = true;
+        }
+        expect(played_sci_wav, "Friendly scientist emits authentic scientist/* WAV on [E] USE");
+
+        // Walk away and verify scientist follows player
+        const gsr::f32 x0 = sim.npcs()[0].origin_goldsrc.x;
+        for (int i = 0; i < 30; ++i) {
+            sim.step({-150.0f, 0.0f, 36.0f}, {-150.0f, 64.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        }
+        expect(sim.npcs()[0].origin_goldsrc.x < x0 - 40.0f, "Following scientist walks toward player");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1498,10 +1629,11 @@ int main() {
     test_visible_pickup_collapse_and_respawn();
     test_impact_sparks_and_bullet_decals();
     test_v083_tram_yaw_npcs_and_saveload();
+    test_v084_fences_plats_tram_wheels_and_npc_use();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.3 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.4 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

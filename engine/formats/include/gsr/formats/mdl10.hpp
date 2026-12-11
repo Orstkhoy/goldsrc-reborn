@@ -43,6 +43,7 @@ struct MdlSequence {
     f32 fps = 30.0f;
     u32 num_frames = 1;
     bool looping = true;
+    bool has_anim_data = false;
     // Flattened [frame * num_bones + bone] pre-decoded RLE channel poses for fast quaternion slerp!
     std::vector<MdlBoneFramePose> frames;
 };
@@ -71,7 +72,8 @@ struct Mdl10Model {
 // Parses a GoldSrc MDL v10 file (and optional sibling *T.mdl texture model).
 [[nodiscard]] Result<Mdl10Model> parse_mdl10(
     std::span<const u8> mdl_bytes,
-    std::span<const u8> ext_texture_mdl_bytes = {}
+    std::span<const u8> ext_texture_mdl_bytes = {},
+    std::span<const std::span<const u8>> ext_seqgroup_mdls = {}
 );
 
 // Evaluates smooth quaternion-slerp interpolated bone transforms for a sequence at `time_seconds`

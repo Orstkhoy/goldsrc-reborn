@@ -352,7 +352,8 @@ void evaluate_mdl10_pose(
 
 Result<Mdl10Model> parse_mdl10(
     std::span<const u8> bytes,
-    std::span<const u8> ext_texture_mdl_bytes
+    std::span<const u8> ext_texture_mdl_bytes,
+    std::span<const std::span<const u8>> ext_seqgroup_mdls
 ) {
     if (bytes.size() < kMdlHeaderMinSize) {
         return Error{"MDL buffer too small for studiohdr_t"};
@@ -426,8 +427,15 @@ Result<Mdl10Model> parse_mdl10(
             total_poses += seq_poses;
             seq.frames.resize(seq_poses);
 
-            const bool valid_anim = (seq_group == 0 && anim_index > 0 &&
-                                     table_in_bounds(bytes.size(), anim_index, static_cast<i32>(out.bones.size()), 12u));
+            std::span<const u8> anim_src{};
+            if (seq_group == 0) {
+                anim_src = bytes;
+            } else if (seq_group > 0 && static_cast<std::size_t>(seq_group - 1) < ext_seqgroup_mdls.size()) {
+                anim_src = ext_seqgroup_mdls[static_cast<std::size_t>(seq_group - 1)];
+            }
+            const bool valid_anim = (!anim_src.empty() && anim_index > 0 &&
+                                     table_in_bounds(anim_src.size(), anim_index, static_cast<i32>(out.bones.size()), 12u));
+            seq.has_anim_data = valid_anim;
 
             for (u32 f = 0; f < seq.num_frames; ++f) {
                 for (std::size_t bi = 0; bi < out.bones.size(); ++bi) {
@@ -438,10 +446,10 @@ Result<Mdl10Model> parse_mdl10(
                     if (valid_anim) {
                         const std::size_t anim_entry_ofs = static_cast<std::size_t>(anim_index) + bi * 12u;
                         for (int c = 0; c < 6; ++c) {
-                            const u16 rel_ofs = read_le<u16>(bytes.data() + anim_entry_ofs + c * 2u);
-                            if (rel_ofs != 0 && static_cast<std::size_t>(rel_ofs) <= (bytes.size() - anim_entry_ofs)) {
+                            const u16 rel_ofs = read_le<u16>(anim_src.data() + anim_entry_ofs + c * 2u);
+                            if (rel_ofs != 0 && static_cast<std::size_t>(rel_ofs) <= (anim_src.size() - anim_entry_ofs)) {
                                 const i16 delta = extract_rle_anim_value(
-                                    bytes,
+                                    anim_src,
                                     anim_entry_ofs + static_cast<std::size_t>(rel_ofs),
                                     f
                                 );

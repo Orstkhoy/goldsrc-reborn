@@ -1140,7 +1140,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             "sound/weapons/reload1.wav", "sound/items/smallmedkit1.wav",
             "sound/items/gunpickup2.wav", "sound/items/suitchargeok1.wav",
             "sound/debris/bustcrate1.wav", "sound/debris/bustglass1.wav",
-            "sound/player/pl_pain2.wav"
+            "sound/player/pl_pain2.wav", "sound/plats/platmove1.wav"
         )
         for (rel in coreAssets) {
             if (gen != scanGen.get() || Thread.currentThread().isInterrupted) return
@@ -1220,10 +1220,30 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             "monster_sentry" to "models/sentry.mdl",
             "monster_gargantua" to "models/garg.mdl"
         )
+        val monsterSoundMap = mapOf(
+            "models/scientist.mdl" to listOf("sound/scientist/hello.wav", "sound/scientist/letsgo.wav", "sound/scientist/sci_pain1.wav", "sound/scientist/sci_die1.wav"),
+            "models/barney.mdl" to listOf("sound/barney/ba_bring.wav", "sound/barney/ba_followme.wav", "sound/barney/ba_pain1.wav", "sound/barney/ba_die1.wav"),
+            "models/gman.mdl" to listOf("sound/gman/gman_choose1.wav", "sound/gman/gman_choose2.wav"),
+            "models/headcrab.mdl" to listOf("sound/headcrab/hc_attack1.wav", "sound/headcrab/hc_pain1.wav", "sound/headcrab/hc_die1.wav"),
+            "models/zombie.mdl" to listOf("sound/zombie/zo_attack1.wav", "sound/zombie/zo_pain1.wav", "sound/zombie/zo_pain2.wav"),
+            "models/hgrunt.mdl" to listOf("sound/hgrunt/gr_mgun1.wav", "sound/hgrunt/gr_pain1.wav", "sound/hgrunt/gr_die1.wav"),
+            "models/houndeye.mdl" to listOf("sound/houndeye/he_blast1.wav", "sound/houndeye/he_pain1.wav", "sound/houndeye/he_die1.wav"),
+            "models/bullsquid.mdl" to listOf("sound/bullchicken/bc_attack1.wav", "sound/bullchicken/bc_pain1.wav", "sound/bullchicken/bc_die1.wav"),
+            "models/islave.mdl" to listOf("sound/aslave/slv_zap1.wav", "sound/aslave/slv_pain1.wav", "sound/aslave/slv_die1.wav"),
+            "models/agrunt.mdl" to listOf("sound/agrunt/ag_attack1.wav", "sound/agrunt/ag_pain1.wav", "sound/agrunt/ag_die1.wav"),
+            "models/turret.mdl" to listOf("sound/turret/tu_fire1.wav", "sound/turret/tu_ping.wav", "sound/turret/tu_die.wav"),
+            "models/sentry.mdl" to listOf("sound/turret/tu_fire1.wav", "sound/turret/tu_ping.wav", "sound/turret/tu_die.wav"),
+            "models/garg.mdl" to listOf("sound/garg/gar_attack1.wav", "sound/garg/gar_pain1.wav", "sound/garg/gar_die1.wav")
+        )
         for ((cls, mdlPath) in monsterModelMap) {
             if (entText.contains("\"$cls\"")) {
+                val stem = mdlPath.substring(0, mdlPath.length - 4)
                 toLoad.add(mdlPath)
-                toLoad.add(mdlPath.substring(0, mdlPath.length - 4) + "t.mdl")
+                toLoad.add(stem + "t.mdl")
+                for (sg in 1..4) {
+                    toLoad.add(stem + "0$sg.mdl")
+                }
+                monsterSoundMap[mdlPath]?.forEach { toLoad.add(it) }
             }
         }
 

@@ -1391,13 +1391,28 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         bool loaded_mdl = false;
         if (auto mdl_bytes = load_asset_bytes(mdl_key, wad_search_dirs, mem_assets); mdl_bytes) {
             std::vector<u8> tex_mdl_bytes;
+            std::vector<std::vector<u8>> seq_storage;
+            std::vector<std::span<const u8>> seq_spans;
             if (mdl_key.size() > 4) {
-                const std::string t_key = mdl_key.substr(0, mdl_key.size() - 4) + "t.mdl";
+                const std::string stem = mdl_key.substr(0, mdl_key.size() - 4);
+                const std::string t_key = stem + "t.mdl";
                 if (auto tb = load_asset_bytes(t_key, wad_search_dirs, mem_assets); tb) {
                     tex_mdl_bytes = std::move(*tb);
                 }
+                for (int sg = 1; sg <= 8; ++sg) {
+                    const std::string sg_key = stem + (sg < 10 ? "0" : "") + std::to_string(sg) + ".mdl";
+                    if (auto sb = load_asset_bytes(sg_key, wad_search_dirs, mem_assets); sb) {
+                        seq_storage.push_back(std::move(*sb));
+                    } else {
+                        break;
+                    }
+                }
+                seq_spans.reserve(seq_storage.size());
+                for (const auto& buf : seq_storage) {
+                    seq_spans.emplace_back(buf);
+                }
             }
-            if (auto parsed = formats::parse_mdl10(mdl_bytes.value(), tex_mdl_bytes);
+            if (auto parsed = formats::parse_mdl10(mdl_bytes.value(), tex_mdl_bytes, seq_spans);
                 parsed && !parsed.value().vertices.empty() && !parsed.value().indices.empty()) {
                 inst.model = std::move(parsed).value();
                 const u32 tex_base = static_cast<u32>(mesh.textures.size());
@@ -1616,21 +1631,33 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         (void)audio_.play(desc);
     }
 
-    // Preload weapon/item/debris/player WAV files from disk/SAF if mounted
-    static constexpr std::array<const char*, 14> kCombatSounds = {
+    // Preload weapon/item/debris/player/plat/NPC WAV files from disk/SAF if mounted
+    static constexpr std::array<const char*, 15> kCombatSounds = {
         "weapons/cbar_miss1.wav", "weapons/cbar_hit1.wav",
         "weapons/pl_gun3.wav", "weapons/357_shot1.wav",
         "weapons/sbarrel1.wav", "weapons/hks1.wav",
         "weapons/reload1.wav", "weapons/ric1.wav",
         "items/smallmedkit1.wav", "items/gunpickup2.wav",
         "items/suitchargeok1.wav", "debris/bustcrate1.wav",
-        "debris/bustglass1.wav", "player/pl_pain2.wav"
+        "debris/bustglass1.wav", "player/pl_pain2.wav",
+        "plats/platmove1.wav"
     };
-    for (const char* clip : kCombatSounds) {
+    auto preload_clip = [&](const std::string& clip) {
+        if (clip.empty()) return;
         const std::string rel = std::string("sound/") + clip;
         if (auto raw = load_asset_bytes(rel, wad_search_dirs, mem_assets); raw) {
             (void)audio_.load_wav_bytes(clip, raw.value());
         }
+    };
+    for (const char* clip : kCombatSounds) {
+        preload_clip(clip);
+    }
+    for (const auto& npc : world_sim_.npcs()) {
+        preload_clip(npc.sound_use);
+        preload_clip(npc.sound_follow);
+        preload_clip(npc.sound_attack);
+        preload_clip(npc.sound_pain);
+        preload_clip(npc.sound_die);
     }
 
     // Activate map inside ServerBridge DLL if one is loaded
@@ -1746,11 +1773,17 @@ void Engine::update_animated_studios(f32 time_seconds) {
 
     const auto& npcs = world_sim_.npcs();
     auto find_seq = [](const formats::Mdl10Model& mdl, std::initializer_list<const char*> kws) -> std::optional<u32> {
+        // Pass 1: match keyword among sequences that actually have decoded animation data
         for (u32 i = 0; i < static_cast<u32>(mdl.sequences.size()); ++i) {
+            if (!mdl.sequences[i].has_anim_data) continue;
             const std::string lower = formats::to_lower_ascii(mdl.sequences[i].name);
             for (const char* kw : kws) {
                 if (lower.find(kw) != std::string::npos) return i;
             }
+        }
+        // Pass 2: fallback to first sequence with valid animation data (never freeze on unloaded seqgroup)
+        for (u32 i = 0; i < static_cast<u32>(mdl.sequences.size()); ++i) {
+            if (mdl.sequences[i].has_anim_data) return i;
         }
         return std::nullopt;
     };
@@ -2329,37 +2362,19 @@ void Engine::upload_active_viewmodel() {
             active_vm_mdl_ = std::move(parsed).value();
             active_vm_is_mdl_ = true;
 
-            // Auto-orient GoldSrc v_*.mdl so the barrel always points down Vulkan -Z in front of camera
-            f32 sum_x = 0.0f, sum_z = 0.0f;
-            for (const auto& v : active_vm_mdl_.vertices) {
-                sum_x += v.pos[0];
-                sum_z += v.pos[2];
-            }
-            const f32 inv_n = active_vm_mdl_.vertices.empty()
-                ? 1.0f
-                : (1.0f / static_cast<f32>(active_vm_mdl_.vertices.size()));
-            const f32 cx = sum_x * inv_n;
-            const f32 cz = sum_z * inv_n;
-            if (std::abs(cz) >= std::abs(cx)) {
-                active_vm_rot_mode_ = (cz <= 0.0f) ? 0 : 3; // 0: -Z (identity), 3: +Z (180 deg)
-            } else {
-                active_vm_rot_mode_ = (cx >= 0.0f) ? 1 : 2; // 1: +X (+90 deg), 2: -X (-90 deg)
-            }
+            // Exact GoldSrc viewmodel -> Vulkan camera space mapping:
+            // GoldSrc v_*.mdl has +X forward, -Y right, +Z up; goldsrc_to_yup mapped that to (X, Z, -Y),
+            // so Vulkan camera space (+X right, +Y up, -Z forward) is always (v.pos[2], v.pos[1], -v.pos[0]).
+            active_vm_rot_mode_ = 1;
 
             auto xf_vm = [&](const formats::MdlVertex& v) -> rhi::WorldVertexData {
-                f32 px = v.pos[0], py = v.pos[1], pz = v.pos[2];
-                f32 nx = v.normal[0], ny = v.normal[1], nz = v.normal[2];
-                if (active_vm_rot_mode_ == 1) {
-                    px = v.pos[2]; pz = -v.pos[0];
-                    nx = v.normal[2]; nz = -v.normal[0];
-                } else if (active_vm_rot_mode_ == 2) {
-                    px = -v.pos[2]; pz = v.pos[0];
-                    nx = -v.normal[2]; nz = v.normal[0];
-                } else if (active_vm_rot_mode_ == 3) {
-                    px = -v.pos[0]; pz = -v.pos[2];
-                    nx = -v.normal[0]; nz = -v.normal[2];
-                }
-                return rhi::WorldVertexData{{px, py, pz}, {nx, ny, nz}, {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, 5.0f};
+                return rhi::WorldVertexData{
+                    {v.pos[2], v.pos[1], -v.pos[0]},
+                    {v.normal[2], v.normal[1], -v.normal[0]},
+                    {v.uv[0], v.uv[1]},
+                    {0.0f, 0.0f},
+                    5.0f
+                };
             };
 
             scratch_vm_gpu_.clear();
@@ -2443,19 +2458,13 @@ void Engine::update_viewmodel_animation() {
     scratch_vm_gpu_.resize(scratch_vm_pose_.size());
     for (std::size_t i = 0; i < scratch_vm_pose_.size(); ++i) {
         const auto& v = scratch_vm_pose_[i];
-        f32 px = v.pos[0], py = v.pos[1], pz = v.pos[2];
-        f32 nx = v.normal[0], ny = v.normal[1], nz = v.normal[2];
-        if (active_vm_rot_mode_ == 1) {
-            px = v.pos[2]; pz = -v.pos[0];
-            nx = v.normal[2]; nz = -v.normal[0];
-        } else if (active_vm_rot_mode_ == 2) {
-            px = -v.pos[2]; pz = v.pos[0];
-            nx = -v.normal[2]; nz = v.normal[0];
-        } else if (active_vm_rot_mode_ == 3) {
-            px = -v.pos[0]; pz = -v.pos[2];
-            nx = -v.normal[0]; nz = -v.normal[2];
-        }
-        scratch_vm_gpu_[i] = rhi::WorldVertexData{{px, py, pz}, {nx, ny, nz}, {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, 5.0f};
+        scratch_vm_gpu_[i] = rhi::WorldVertexData{
+            {v.pos[2], v.pos[1], -v.pos[0]},
+            {v.normal[2], v.normal[1], -v.normal[0]},
+            {v.uv[0], v.uv[1]},
+            {0.0f, 0.0f},
+            5.0f
+        };
     }
     device_->update_viewmodel_vertices(scratch_vm_gpu_);
 }
@@ -2529,9 +2538,21 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     // Step world movers (trams, trains, plats, doors) BEFORE player_.step
     world_sim_.step(player_.origin_goldsrc(), player_.eye_position_yup(), look_dir_yup, cmd.use, dt);
 
-    // Carry the standing player smoothly with the moving platform/tram before player_.step
+    // Carry the standing player smoothly (translation + tangential rotation) with the moving platform/tram
     if (ground_entity_id > 0 && !player_.is_noclip() && player_.is_on_ground()) {
-        const Vec3 carry = world_sim_.entity_frame_delta(ground_entity_id);
+        Vec3 carry = world_sim_.entity_frame_delta(ground_entity_id);
+        const f32 dyaw = world_sim_.entity_yaw_delta(ground_entity_id);
+        if (std::abs(dyaw) > 1e-6f) {
+            const Vec3 new_pivot = world_sim_.entity_world_pivot(ground_entity_id);
+            const Vec3 old_pivot{new_pivot.x - carry.x, new_pivot.y - carry.y, new_pivot.z - carry.z};
+            const Vec3 p_org = player_.origin_goldsrc();
+            const f32 rx = p_org.x - old_pivot.x;
+            const f32 ry = p_org.y - old_pivot.y;
+            const f32 c = std::cos(dyaw);
+            const f32 s = std::sin(dyaw);
+            carry.x += (rx * c - ry * s) - rx;
+            carry.y += (rx * s + ry * c) - ry;
+        }
         if (std::abs(carry.x) > 1e-6f || std::abs(carry.y) > 1e-6f || std::abs(carry.z) > 1e-6f) {
             player_.translate_goldsrc(carry);
         }
@@ -2908,7 +2929,8 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     const f32 recoil_z = weapons_.recoil_offset() * 30.0f;
     effective.draw_viewmodel = console_.get_bool("r_drawviewmodel", true) && !player_dead_;
     effective.muzzle_flash = weapons_.muzzle_flash_active();
-    effective.viewmodel_offset = {bob_x, bob_y + reload_dip, recoil_z};
+    const f32 mdl_y_shift = active_vm_is_mdl_ ? -1.0f : 0.0f;
+    effective.viewmodel_offset = {bob_x, bob_y + reload_dip + mdl_y_shift, recoil_z};
     effective.viewmodel_pitch_kick = weapons_.recoil_offset() * 2.2f;
 
     // Build 2D Orthographic GoldSrc HUD, PC Main Menu & optional Console Overlay
