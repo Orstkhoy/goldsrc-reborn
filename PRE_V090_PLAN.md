@@ -10,13 +10,13 @@ Read this alongside [AGENTS.md](AGENTS.md) and [docs/ROADMAP.md](docs/ROADMAP.md
 
 Focus: Make the singleplayer campaign (`c0a0.bsp` through core combat chapters) genuinely playable end-to-end on both Desktop and Android.
 
-- [ ] **Tram / Train Entities (`world_simulation.cpp`):**
+- [x] **Tram / Train Entities (`world_simulation.cpp`):**
   - Implement `func_tracktrain` + `path_track` and `func_train` + `path_corner`.
   - Carry the standing player smoothly with moving platforms/trams so `c0a0.bsp` (*Black Mesa Inbound*) plays through the transit intro.
-- [ ] **Translucent & Additive BSP Brushes (`bsp30.cpp`, `vk_device.cpp`):**
+- [x] **Translucent & Additive BSP Brushes (`bsp30.cpp`, `vk_device.cpp`):**
   - Support `rendermode 2` (alpha-blended glass/viewports) and `rendermode 5` (additive light cones) on `func_wall` and `func_illusionary`.
   - Add a dedicated alpha-blended BSP pass (`depthTest = true`, `depthWrite = false`) executed after opaque World Pass 1 (building on existing `{` alpha-cutout grates and `!` water).
-- [ ] **Visible 3D World Pickups (`world_simulation.cpp`, `engine.cpp`):**
+- [x] **Visible 3D World Pickups (`world_simulation.cpp`, `engine.cpp`):**
   - Render `/valve/models/w_*.mdl` (with clean-room fallback boxes when `/valve/` is absent) via the dynamic entity batch for `item_healthkit`, `item_battery`, `weapon_*`, and `ammo_*`.
 - [ ] **NPCs / Monsters (`monster_*`) OR Full `hl.dll` / `libhl.so` C-ABI Parity (`server_bridge.cpp`, `world_simulation.cpp`):**
   - *Standalone path (Android-friendly):* Add lightweight `monster_*` entities (animated MDL + hitbox + health + basic patrol/chase/attack) so singleplayer works without an `arm64` `libhl.so`.
@@ -28,7 +28,7 @@ Focus: Make the singleplayer campaign (`c0a0.bsp` through core combat chapters) 
 - [ ] **Flashlight & Weapon Alt-Fire (`bsp_world.frag`, `world_simulation.cpp`):**
   - Add toggleable flashlight (`impulse 100` / `F` key / Android HUD button) with a spotlight cone in `bsp_world.frag` and HEV battery drain/recharge.
   - Add secondary fire (MP5 grenade, SPAS-12 double shot) and remaining weapons (`weapon_handgrenade`, `weapon_crossbow`, `weapon_rpg`, `weapon_gauss`, `weapon_egon`).
-- [ ] **Impact Sparks & Bullet Decals:**
+- [x] **Impact Sparks & Bullet Decals:**
   - Spawn brief spark sprites or hit decals at `trace_hull` impact points for crisp visual feedback on walls and crates.
 
 ---
