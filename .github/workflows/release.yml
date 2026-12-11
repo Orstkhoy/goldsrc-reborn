@@ -127,27 +127,26 @@ jobs:
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           cat <<'EOF' > release_notes.md
-          ## GoldSrc Reborn v0.5.0 — Low-Latency Spatial Audio, Interactive Entities & Water/Ladders
+          ## GoldSrc Reborn v0.6.0 — GoldSrc C-ABI Game Bridge (`hl.dll` / `client.dll`), 2D Vulkan HUD & Lazy `/valve/` Loader
 
-          ### What's New in `v0.5.0`
-          - **3D Spatial Audio Engine (`gsr_audio`):**
-            - RIFF/WAVE PCM (8-bit/16-bit, mono/stereo) decoder with **GoldSrc `cue` loop points** for looping ambient sounds.
-            - Real-time 44.1 kHz 32-voice stereo mixer with 3D distance rolloff and equal-power stereo panning.
-            - Native low-latency backends: **Android AAudio**, **Windows WaveOut**, **Linux ALSA**, plus headless Null mixer for CI.
-            - Android `Game Folder` picker scans `sound/*.wav` automatically, backed by procedural retro audio fallbacks.
-          - **Interactive Brush Entities & Dynamic Lightstyles (`gsr_world`):**
-            - Simulates `func_door`, `func_door_rotating`, `func_button`, `func_plat`, `func_ladder`, `func_water`, `trigger_once`, `trigger_multiple`, `trigger_teleport` + `info_teleport_destination`, and `ambient_generic` 3D loops.
-            - Live GPU brush animation & dynamic solid AABB collision (closed doors block you; triggered doors slide open smoothly).
-            - All **12 classic GoldSrc dynamic lightstyles (`0..11`)** animated at 10 Hz inside 128-byte Vulkan push constants (flickering fluorescent tubes, strobes, pulses!).
-          - **Water Physics, Ladder Climbing & Footsteps (`gsr_physics`):**
-            - 3D swimming & buoyancy in `func_water` / `CONTENTS_WATER`, climbable `func_ladder` surfaces, and cadence-matched footstep/jump/land/splash audio.
-            - Dedicated **`E` (Desktop)** / **`USE` button (Android)** that highlights green when facing a button or door, plus **Audio Options** (`volume`, `snd_mute`, `snd_footsteps`) in the Options menu.
-          - **Upgraded `gsr_testchamber.bsp`:** Includes a working **button + sliding blast door**, **flickering fluorescent north alcove**, **teleporter to the balcony**, **climbable steel ladder**, **swimmable cooling pool**, and **3D ambient hum**!
+          ### What's New in `v0.6.0`
+          - **GoldSrc Server Game Bridge (`gsr_compat/server_bridge.cpp`):**
+            - Cross-platform `LoadLibrary` / `dlopen` loader for `hl.dll` / `libhl.so` / `libserver.so` exporting `GiveFnptrsToDll` and `GetEntityAPI` / `GetEntityAPI2`.
+            - 1024-slot `edict_t` entity pool + 256 KB 64-bit-safe `pStringBase` string arena.
+            - Wires `pfnTraceLine`, `pfnTraceHull`, `pfnPointContents`, `pfnFindEntityInSphere`, `pfnPrecacheModel`, `pfnPrecacheSound`, `pfnEmitSound`, CVar callbacks, and server→client **User Messages** straight into our modern C++20 subsystems.
+          - **GoldSrc Client Game Bridge (`gsr_compat/client_bridge.cpp`):**
+            - Loads `client.dll` / `libclient.so` via `Initialize`, `HUD_Init`, `HUD_VidInit`, `HUD_Redraw`, `HUD_UpdateClientData`, `HUD_Frame`, and `HUD_Shutdown`.
+            - Implements `cl_enginefunc_t`, `studio_api_t`, `efx_api_t`, `event_api_t`, and User Message hooks (`Health`, `Battery`, etc.).
+          - **Vulkan 2D Orthographic HUD & Bitmap Font Renderer (`gsr_ui` + `shaders/ui/hud_2d.*`):**
+            - Single-draw-call 2D HUD pass (Pass 4 inside the existing render pass, pre-rotation aware for Android landscape!).
+            - Crisp center crosshair, classic Half-Life amber **`+ HEALTH | HEV`** bar, `[E] USE` / `LADDER` / `SWIMMING` status indicators, `sprites/hud.txt` parser, and toggleable **`~` in-game Vulkan Console overlay** on Desktop.
+          - **Android Lazy On-Demand `/valve/` Loader:**
+            - `Game Folder` now indexes `/valve/` on a background thread without preloading hundreds of megabytes of `.wav`/`.mdl` files into RAM—only the skybox, models, sprites, and sounds referenced by the selected `.bsp` map are loaded on demand!
 
           ### Downloads
-          - **Android (`arm64-v8a`):** Install `goldsrc-reborn-v0.5.0-android-arm64-v8a.apk` on Android 8.0+ (Vulkan 1.1+).
-          - **Windows x64:** Unzip `goldsrc-reborn-v0.5.0-windows-x64.zip` and run `goldsrc_reborn.exe`.
-          - **Linux x64:** Extract `goldsrc-reborn-v0.5.0-linux-x64.tar.gz` and run `./goldsrc_reborn`.
+          - **Android (`arm64-v8a`):** Install `goldsrc-reborn-v0.6.0-android-arm64-v8a.apk` on Android 8.0+ (Vulkan 1.1+).
+          - **Windows x64:** Unzip `goldsrc-reborn-v0.6.0-windows-x64.zip` and run `goldsrc_reborn.exe`.
+          - **Linux x64:** Extract `goldsrc-reborn-v0.6.0-linux-x64.tar.gz` and run `./goldsrc_reborn`.
           - **Standalone Open-Source BSP v30 Map:** `gsr_testchamber.bsp`.
           EOF
 
@@ -156,7 +155,7 @@ jobs:
             gh release edit "$TAG" --notes-file release_notes.md
           else
             gh release create "$TAG" artifacts/* \
-              --title "GoldSrc Reborn $TAG — Spatial Audio, Interactive Entities & Water/Ladders" \
+              --title "GoldSrc Reborn $TAG — GoldSrc C-ABI Game Bridge & 2D Vulkan HUD" \
               --notes-file release_notes.md \
               --prerelease
           fi

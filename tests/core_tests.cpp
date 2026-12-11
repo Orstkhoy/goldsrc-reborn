@@ -14,6 +14,7 @@
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
 #include "gsr/runtime/engine.hpp"
+#include "gsr/ui/hud_renderer.hpp"
 #include "gsr/world/world_simulation.hpp"
 
 #include <algorithm>
@@ -478,6 +479,60 @@ void test_interactive_world_water_and_ladders() {
     engine.shutdown();
 }
 
+void test_goldsrc_compat_bridges_and_2d_hud() {
+    // 1. Parse classic GoldSrc sprites/hud.txt format
+    const std::string sample_hud_txt =
+        "3\n"
+        "// Classic Half-Life HUD sprite layout\n"
+        "number_0  640 640hud7   0   0  20 24\n"
+        "cross     640 640hud7 176  72  24 24\n"
+        "suit_full 640 640hud7  40  25  40 40\n";
+    const auto defs = gsr::ui::parse_hud_txt(sample_hud_txt);
+    expect(defs.size() == 3 && defs[1].name == "cross" && defs[1].x == 176 && defs[1].width == 24,
+           "sprites/hud.txt parser decodes GoldSrc HUD definitions cleanly");
+
+#if defined(GSR_TEST_GAME_LIB_PATH)
+    // 2. Dynamically load clean-room synthetic server + client shared library into Engine!
+    gsr::runtime::Engine engine;
+    gsr::runtime::EngineConfig cfg{};
+    cfg.graphics_backend = gsr::rhi::BackendType::Null;
+    cfg.load_default_testchamber = false;
+    cfg.server_library_path = GSR_TEST_GAME_LIB_PATH;
+    cfg.client_library_path = GSR_TEST_GAME_LIB_PATH;
+
+    expect(engine.initialize(cfg).ok(), "Engine v0.6.0 initializes with ServerBridge + ClientBridge");
+    expect(engine.server_bridge().is_loaded(), "ServerBridge loaded synthetic game shared library");
+    expect(engine.client_bridge().is_loaded(), "ClientBridge loaded synthetic client shared library");
+    expect(engine.client_bridge().registered_user_msg_hooks() >= 1, "ClientBridge registered Health UserMsg hook");
+
+    auto map_res = engine.load_bundled_testchamber();
+    expect(map_res.ok(), "Engine activates BSP map inside ServerBridge");
+    expect(engine.server_bridge().active_edict_count() >= 5, "ServerBridge spawned BSP entities into edict pool");
+    expect(engine.server_bridge().precached_model_count() >= 1 &&
+           engine.server_bridge().precached_sound_count() >= 1,
+           "ServerBridge precached models and sounds from game DLL");
+
+    gsr::physics::MoveCommand idle{};
+    for (int i = 0; i < 10; ++i) {
+        engine.step_player(idle, 1.0f / 60.0f);
+        engine.tick_once();
+    }
+
+    expect(std::fabs(engine.console().get_float("test_game_ticks") - 10.0f) < 1e-3f,
+           "ServerBridge ran exactly 10 pfnStartFrame game ticks");
+    expect(std::fabs(engine.console().get_float("test_game_trace_hit") - 1.0f) < 1e-3f,
+           "ServerBridge pfnThink -> pfnTraceLine hit BSP floor cleanly");
+    expect(std::fabs(engine.console().get_float("test_client_hp") - 85.0f) < 1e-3f,
+           "ServerBridge -> ClientBridge Health UserMessage (85) delivered cleanly");
+    expect(engine.hud().vertices().size() > 60,
+           "2D HUD renderer + ClientBridge HUD_Redraw emitted Vulkan 2D quads");
+
+    engine.shutdown();
+    expect(!engine.server_bridge().is_loaded() && !engine.client_bridge().is_loaded(),
+           "ServerBridge and ClientBridge unloaded cleanly on shutdown");
+#endif
+}
+
 void test_math() {
     const auto proj = gsr::math::perspective_vk(60.0f * gsr::math::kPi / 180.0f, 16.0f / 9.0f, 0.1f, 64.0f);
     expect(proj.at(1, 1) < 0.0f, "Vulkan perspective flips Y axis");
@@ -504,10 +559,11 @@ int main() {
     test_bundled_testchamber_and_physics();
     test_wav_decoder_and_3d_audio_mixer();
     test_interactive_world_water_and_ladders();
+    test_goldsrc_compat_bridges_and_2d_hud();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.5.0 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.6.0 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

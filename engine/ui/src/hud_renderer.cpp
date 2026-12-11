@@ -1,0 +1,318 @@
+#include "gsr/ui/hud_renderer.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <sstream>
+
+namespace gsr::ui {
+
+namespace {
+
+// Clean-room 5x7 uppercase/symbol/digit bitmap glyph table (packed 7 rows x 5 bits).
+// Cell 0 in the 16x8 atlas (256x128, 16x16 per cell) is a solid white block for FillRGBA quads!
+struct Glyph5x7 {
+    char ch;
+    u8 rows[7];
+};
+
+constexpr Glyph5x7 kGlyphs[] = {
+    {'0', {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}},
+    {'1', {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E}},
+    {'2', {0x0E,0x11,0x01,0x06,0x08,0x10,0x1F}},
+    {'3', {0x1E,0x01,0x01,0x0E,0x01,0x01,0x1E}},
+    {'4', {0x02,0x06,0x0A,0x12,0x1F,0x02,0x02}},
+    {'5', {0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E}},
+    {'6', {0x0E,0x10,0x1E,0x11,0x11,0x11,0x0E}},
+    {'7', {0x1F,0x01,0x02,0x04,0x08,0x08,0x08}},
+    {'8', {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}},
+    {'9', {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C}},
+
+    {'A', {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}},
+    {'B', {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E}},
+    {'C', {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E}},
+    {'D', {0x1E,0x11,0x11,0x11,0x11,0x11,0x1E}},
+    {'E', {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}},
+    {'F', {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10}},
+    {'G', {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F}},
+    {'H', {0x11,0x11,0x11,0x1F,0x11,0x11,0x11}},
+    {'I', {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E}},
+    {'J', {0x07,0x02,0x02,0x02,0x02,0x12,0x0C}},
+    {'K', {0x11,0x12,0x14,0x18,0x14,0x12,0x11}},
+    {'L', {0x10,0x10,0x10,0x10,0x10,0x10,0x1F}},
+    {'M', {0x11,0x1B,0x15,0x11,0x11,0x11,0x11}},
+    {'N', {0x11,0x19,0x15,0x13,0x11,0x11,0x11}},
+    {'O', {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E}},
+    {'P', {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10}},
+    {'Q', {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D}},
+    {'R', {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11}},
+    {'S', {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}},
+    {'T', {0x1F,0x04,0x04,0x04,0x04,0x04,0x04}},
+    {'U', {0x11,0x11,0x11,0x11,0x11,0x11,0x0E}},
+    {'V', {0x11,0x11,0x11,0x11,0x11,0x0A,0x04}},
+    {'W', {0x11,0x11,0x11,0x15,0x15,0x1B,0x11}},
+    {'X', {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}},
+    {'Y', {0x11,0x11,0x0A,0x04,0x04,0x04,0x04}},
+    {'Z', {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F}},
+
+    {'+', {0x00,0x04,0x04,0x1F,0x04,0x04,0x00}},
+    {'-', {0x00,0x00,0x00,0x1F,0x00,0x00,0x00}},
+    {'.', {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C}},
+    {',', {0x00,0x00,0x00,0x00,0x04,0x04,0x08}},
+    {':', {0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00}},
+    {'/', {0x01,0x02,0x02,0x04,0x08,0x08,0x10}},
+    {'[', {0x0E,0x08,0x08,0x08,0x08,0x08,0x0E}},
+    {']', {0x0E,0x02,0x02,0x02,0x02,0x02,0x0E}},
+    {'(', {0x02,0x04,0x08,0x08,0x08,0x04,0x02}},
+    {')', {0x08,0x04,0x02,0x02,0x02,0x04,0x08}},
+    {'|', {0x04,0x04,0x04,0x04,0x04,0x04,0x04}},
+    {'%', {0x19,0x1A,0x02,0x04,0x08,0x0B,0x13}},
+    {'!', {0x04,0x04,0x04,0x04,0x04,0x00,0x04}},
+    {'?', {0x0E,0x11,0x01,0x06,0x04,0x00,0x04}},
+    {'_', {0x00,0x00,0x00,0x00,0x00,0x00,0x1F}},
+    {'>', {0x10,0x08,0x04,0x02,0x04,0x08,0x10}},
+    {'=', {0x00,0x00,0x1F,0x00,0x1F,0x00,0x00}},
+    {'*', {0x00,0x15,0x0E,0x1F,0x0E,0x15,0x00}}
+};
+
+constexpr u32 kAtlasCols = 16;
+constexpr u32 kAtlasRows = 8;
+constexpr u32 kCellSize  = 16;
+
+int ascii_to_cell(char c) noexcept {
+    const unsigned char uc = static_cast<unsigned char>(std::toupper(static_cast<unsigned char>(c)));
+    if (uc < 32 || uc >= 127) return -1;
+    // Map ASCII 32..126 to cells 1..95 (cell 0 is reserved solid white block)
+    return static_cast<int>(uc - 31);
+}
+
+} // namespace
+
+std::vector<HudSpriteDef> parse_hud_txt(std::string_view text) {
+    std::vector<HudSpriteDef> defs;
+    std::istringstream iss{std::string(text)};
+    std::string line;
+    bool first_line = true;
+
+    while (std::getline(iss, line)) {
+        // Strip comments
+        if (const auto pos = line.find("//"); pos != std::string::npos) {
+            line.erase(pos);
+        }
+        std::istringstream ls(line);
+        std::string first_tok;
+        if (!(ls >> first_tok)) continue;
+
+        if (first_line) {
+            first_line = false;
+            // First line of GoldSrc hud.txt is the total sprite count integer
+            bool all_digits = !first_tok.empty();
+            for (char c : first_tok) {
+                if (!std::isdigit(static_cast<unsigned char>(c))) all_digits = false;
+            }
+            if (all_digits) continue;
+        }
+
+        HudSpriteDef def{};
+        def.name = first_tok;
+        if (ls >> def.resolution >> def.sprite_file >> def.x >> def.y >> def.width >> def.height) {
+            defs.push_back(std::move(def));
+        }
+    }
+    return defs;
+}
+
+HudRenderer::HudRenderer() {
+    build_bitmap_font_atlas();
+    vertices_.reserve(1024);
+}
+
+void HudRenderer::build_bitmap_font_atlas() {
+    atlas_.width = kAtlasCols * kCellSize;  // 256
+    atlas_.height = kAtlasRows * kCellSize; // 128
+    atlas_.rgba8.assign(static_cast<std::size_t>(atlas_.width) * atlas_.height * 4u, 0u);
+
+    auto set_px = [&](u32 x, u32 y, u8 a) {
+        if (x >= atlas_.width || y >= atlas_.height) return;
+        const std::size_t idx = (static_cast<std::size_t>(y) * atlas_.width + x) * 4u;
+        atlas_.rgba8[idx + 0] = 255u;
+        atlas_.rgba8[idx + 1] = 255u;
+        atlas_.rgba8[idx + 2] = 255u;
+        atlas_.rgba8[idx + 3] = a;
+    };
+
+    // Cell 0: solid white block for FillRGBA quads
+    for (u32 y = 0; y < kCellSize; ++y) {
+        for (u32 x = 0; x < kCellSize; ++x) {
+            set_px(x, y, 255u);
+        }
+    }
+
+    // Rasterize each 5x7 glyph scaled 2x cleanly into its 16x16 cell (centered at +3,+1)
+    for (const auto& g : kGlyphs) {
+        const int cell = ascii_to_cell(g.ch);
+        if (cell <= 0) continue;
+        const u32 cx = (static_cast<u32>(cell) % kAtlasCols) * kCellSize;
+        const u32 cy = (static_cast<u32>(cell) / kAtlasCols) * kCellSize;
+
+        for (u32 row = 0; row < 7u; ++row) {
+            for (u32 col = 0; col < 5u; ++col) {
+                if ((g.rows[row] & (1u << (4u - col))) != 0u) {
+                    const u32 px = cx + 3u + col * 2u;
+                    const u32 py = cy + 1u + row * 2u;
+                    set_px(px + 0, py + 0, 255u);
+                    set_px(px + 1, py + 0, 255u);
+                    set_px(px + 0, py + 1, 255u);
+                    set_px(px + 1, py + 1, 255u);
+                }
+            }
+        }
+    }
+}
+
+void HudRenderer::begin_frame(f32 screen_w, f32 screen_h) noexcept {
+    screen_w_ = std::max(1.0f, screen_w);
+    screen_h_ = std::max(1.0f, screen_h);
+    vertices_.clear();
+}
+
+void HudRenderer::push_quad(
+    f32 x, f32 y, f32 w, f32 h,
+    f32 u0, f32 v0, f32 u1, f32 v1,
+    f32 r, f32 g, f32 b, f32 a
+) {
+    const HudVertex v_tl{{x,     y    }, {u0, v0}, {r, g, b, a}};
+    const HudVertex v_tr{{x + w, y    }, {u1, v0}, {r, g, b, a}};
+    const HudVertex v_br{{x + w, y + h}, {u1, v1}, {r, g, b, a}};
+    const HudVertex v_bl{{x,     y + h}, {u0, v1}, {r, g, b, a}};
+    vertices_.push_back(v_tl);
+    vertices_.push_back(v_tr);
+    vertices_.push_back(v_br);
+    vertices_.push_back(v_tl);
+    vertices_.push_back(v_br);
+    vertices_.push_back(v_bl);
+}
+
+void HudRenderer::draw_rect(f32 x, f32 y, f32 w, f32 h, f32 r, f32 g, f32 b, f32 a) {
+    // Sample strictly inside cell 0's solid white block
+    const f32 u = 8.0f / static_cast<f32>(atlas_.width);
+    const f32 v = 8.0f / static_cast<f32>(atlas_.height);
+    push_quad(x, y, w, h, u, v, u, v, r, g, b, a);
+}
+
+void HudRenderer::draw_text(f32 x, f32 y, f32 scale, std::string_view text, f32 r, f32 g, f32 b, f32 a) {
+    const f32 inv_w = 1.0f / static_cast<f32>(atlas_.width);
+    const f32 inv_h = 1.0f / static_cast<f32>(atlas_.height);
+    const f32 cell_px = static_cast<f32>(kCellSize) * scale;
+    const f32 advance = 11.5f * scale;
+
+    f32 cur_x = x;
+    for (char ch : text) {
+        if (ch == ' ') {
+            cur_x += advance;
+            continue;
+        }
+        const int cell = ascii_to_cell(ch);
+        if (cell > 0) {
+            const u32 cx = (static_cast<u32>(cell) % kAtlasCols) * kCellSize;
+            const u32 cy = (static_cast<u32>(cell) / kAtlasCols) * kCellSize;
+            const f32 u0 = (static_cast<f32>(cx) + 0.5f) * inv_w;
+            const f32 v0 = (static_cast<f32>(cy) + 0.5f) * inv_h;
+            const f32 u1 = (static_cast<f32>(cx + kCellSize) - 0.5f) * inv_w;
+            const f32 v1 = (static_cast<f32>(cy + kCellSize) - 0.5f) * inv_h;
+            push_quad(cur_x, y, cell_px, cell_px, u0, v0, u1, v1, r, g, b, a);
+        }
+        cur_x += advance;
+    }
+}
+
+void HudRenderer::draw_crosshair(f32 r, f32 g, f32 b, f32 a) {
+    const f32 cx = screen_w_ * 0.5f;
+    const f32 cy = screen_h_ * 0.5f;
+    const f32 s = std::clamp(screen_h_ / 720.0f, 0.85f, 2.2f);
+    const f32 arm = 7.0f * s;
+    const f32 gap = 4.0f * s;
+    const f32 thick = std::max(2.0f, 2.0f * s);
+
+    draw_rect(cx - gap - arm, cy - thick * 0.5f, arm, thick, r, g, b, a);
+    draw_rect(cx + gap,       cy - thick * 0.5f, arm, thick, r, g, b, a);
+    draw_rect(cx - thick * 0.5f, cy - gap - arm, thick, arm, r, g, b, a);
+    draw_rect(cx - thick * 0.5f, cy + gap,       thick, arm, r, g, b, a);
+    draw_rect(cx - 1.0f, cy - 1.0f, 2.0f, 2.0f, r, g, b, a);
+}
+
+void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
+    // Classic Half-Life 1 HEV amber/orange palette
+    constexpr f32 kAmbR = 1.00f, kAmbG = 0.68f, kAmbB = 0.14f;
+    constexpr f32 kRedR = 1.00f, kRedG = 0.22f, kRedB = 0.14f;
+
+    const f32 ui_s = std::clamp(screen_h_ / 720.0f, 0.85f, 2.0f);
+
+    if (state.show_crosshair) {
+        draw_crosshair(kAmbR, kAmbG, kAmbB, 0.85f);
+    }
+
+    // Bottom-left classic Half-Life HEALTH & SUIT bar
+    const f32 pad = 22.0f * ui_s;
+    const f32 box_h = 46.0f * ui_s;
+    const f32 box_w = 290.0f * ui_s;
+    const f32 by = screen_h_ - pad - box_h;
+
+    draw_rect(pad, by, box_w, box_h, 0.04f, 0.05f, 0.07f, 0.58f);
+    draw_rect(pad, by, box_w, 2.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.65f);
+
+    const bool low_hp = state.health <= 25;
+    const f32 hp_r = low_hp ? kRedR : kAmbR;
+    const f32 hp_g = low_hp ? kRedG : kAmbG;
+    const f32 hp_b = low_hp ? kRedB : kAmbB;
+
+    draw_text(pad + 12.0f * ui_s, by + 13.0f * ui_s, 1.35f * ui_s,
+              "+ " + std::to_string(state.health), hp_r, hp_g, hp_b, 0.95f);
+
+    // Vertical divider
+    draw_rect(pad + 144.0f * ui_s, by + 8.0f * ui_s, 2.0f * ui_s, box_h - 16.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.45f);
+
+    draw_text(pad + 158.0f * ui_s, by + 13.0f * ui_s, 1.35f * ui_s,
+              "HEV " + std::to_string(state.suit), kAmbR, kAmbG, kAmbB, 0.92f);
+
+    // Interactive / movement state prompt near lower-center
+    if (state.show_use_prompt) {
+        const std::string prompt = "[E] USE";
+        const f32 pw = 132.0f * ui_s;
+        const f32 ph = 32.0f * ui_s;
+        const f32 px = (screen_w_ - pw) * 0.5f;
+        const f32 py = screen_h_ * 0.62f;
+        draw_rect(px, py, pw, ph, 0.05f, 0.14f, 0.08f, 0.72f);
+        draw_text(px + 18.0f * ui_s, py + 8.0f * ui_s, 1.05f * ui_s, prompt, 0.35f, 1.0f, 0.55f, 0.98f);
+    } else if (state.on_ladder) {
+        draw_text(screen_w_ * 0.5f - 46.0f * ui_s, screen_h_ * 0.64f, 0.95f * ui_s, "LADDER", kAmbR, kAmbG, kAmbB, 0.85f);
+    } else if (state.water_level >= 2) {
+        draw_text(screen_w_ * 0.5f - 54.0f * ui_s, screen_h_ * 0.64f, 0.95f * ui_s, "SWIMMING", 0.35f, 0.82f, 1.0f, 0.88f);
+    }
+}
+
+void HudRenderer::draw_console_overlay(std::span<const std::string> history, std::string_view input_line) {
+    const f32 ui_s = std::clamp(screen_h_ / 720.0f, 0.85f, 1.75f);
+    const f32 h = screen_h_ * 0.44f;
+    draw_rect(0.0f, 0.0f, screen_w_, h, 0.04f, 0.05f, 0.08f, 0.86f);
+    draw_rect(0.0f, h - 2.0f * ui_s, screen_w_, 2.0f * ui_s, 1.0f, 0.68f, 0.14f, 0.9f);
+
+    draw_text(14.0f * ui_s, 10.0f * ui_s, 0.95f * ui_s,
+              "GOLDSRC REBORN CONSOLE (v0.6.0)", 1.0f, 0.72f, 0.20f, 0.95f);
+
+    const f32 line_h = 18.0f * ui_s;
+    const int max_lines = std::max(1, static_cast<int>((h - 62.0f * ui_s) / line_h));
+    const std::size_t start_idx = (history.size() > static_cast<std::size_t>(max_lines))
+                                      ? (history.size() - static_cast<std::size_t>(max_lines))
+                                      : 0u;
+    f32 y = 34.0f * ui_s;
+    for (std::size_t i = start_idx; i < history.size(); ++i) {
+        draw_text(14.0f * ui_s, y, 0.85f * ui_s, history[i], 0.85f, 0.88f, 0.92f, 0.92f);
+        y += line_h;
+    }
+
+    draw_text(14.0f * ui_s, h - 24.0f * ui_s, 0.95f * ui_s,
+              "] " + std::string(input_line) + "_", 1.0f, 0.85f, 0.35f, 1.0f);
+}
+
+} // namespace gsr::ui

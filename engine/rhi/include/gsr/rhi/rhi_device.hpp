@@ -23,6 +23,9 @@ public:
     virtual void update_world_vertex_slice(u32 first_vertex, std::span<const WorldVertexData> vertices) = 0;
     [[nodiscard]] virtual Result<bool> upload_skybox(const std::array<WorldTextureData, 6>& faces) = 0;
     [[nodiscard]] virtual Result<bool> upload_sprites(const SpriteUploadData& sprites) = 0;
+    [[nodiscard]] virtual Result<bool> upload_hud_font(const WorldTextureData& atlas) = 0;
+    virtual void update_hud_vertices(std::span<const HudVertexData> vertices) = 0;
+    [[nodiscard]] virtual Extent2D display_extent() const noexcept = 0;
     virtual bool render_demo_frame(const FrameInput& input) = 0;
     virtual void wait_idle() = 0;
 };

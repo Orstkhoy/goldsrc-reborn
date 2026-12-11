@@ -1,6 +1,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #include "gsr/core/log.hpp"
+#include "gsr/core/math.hpp"
 #include "gsr/formats/bsp30.hpp"
 #include "gsr/formats/mdl10.hpp"
 #include "gsr/formats/spr.hpp"
@@ -208,6 +209,154 @@ formats::DecodedTexture generate_glow_sprite_texture() {
     return tex;
 }
 
+class EngineServerHost final : public compat::IServerHost {
+public:
+    EngineServerHost(
+        physics::BspCollisionWorld& collision,
+        audio::AudioEngine& audio,
+        core::Console& console,
+        std::string& pending_changelevel
+    )
+        : collision_(collision)
+        , audio_(audio)
+        , console_(console)
+        , pending_changelevel_(pending_changelevel) {}
+
+    compat::ServerTraceHit trace_hull(Vec3 start_g, Vec3 end_g, u32 hull_index) override {
+        const auto tr = collision_.trace_hull(start_g, end_g, hull_index);
+        compat::ServerTraceHit hit{};
+        hit.all_solid = tr.all_solid;
+        hit.start_solid = tr.start_solid;
+        hit.in_open = tr.in_open;
+        hit.in_water = tr.in_water;
+        hit.fraction = tr.fraction;
+        hit.end_pos = tr.end_pos;
+        hit.plane_normal = tr.plane_normal;
+        hit.plane_dist = tr.plane_dist;
+        return hit;
+    }
+
+    i32 point_contents(Vec3 point_g) override {
+        return collision_.point_contents(point_g, 1u);
+    }
+
+    void emit_sound(const std::string& sample, Vec3 origin_g, f32 volume, f32 pitch, bool spatial) override {
+        audio::SoundPlayDesc desc{};
+        desc.clip_name = sample;
+        desc.position_yup = physics::BspCollisionWorld::goldsrc_to_yup(origin_g);
+        desc.spatial = spatial;
+        desc.volume = volume;
+        desc.pitch = pitch;
+        (void)audio_.play(desc);
+    }
+
+    void register_cvar(const std::string& name, const std::string& value) override {
+        if (!console_.find_cvar(name)) {
+            console_.register_cvar(name, value, "Game DLL CVar");
+        }
+    }
+
+    f32 get_cvar_float(const std::string& name) override {
+        return console_.get_float(name, 0.0f);
+    }
+
+    std::string get_cvar_string(const std::string& name) override {
+        return console_.get_string(name, "");
+    }
+
+    void set_cvar_string(const std::string& name, const std::string& value) override {
+        console_.set_cvar(name, value);
+    }
+
+    void console_print(const std::string& text) override {
+        console_.print(text);
+    }
+
+    void request_changelevel(const std::string& map_name) override {
+        pending_changelevel_ = map_name;
+    }
+
+private:
+    physics::BspCollisionWorld& collision_;
+    audio::AudioEngine& audio_;
+    core::Console& console_;
+    std::string& pending_changelevel_;
+};
+
+class EngineClientHost final : public compat::IClientHost {
+public:
+    EngineClientHost(
+        ui::HudRenderer& hud,
+        audio::AudioEngine& audio,
+        core::Console& console,
+        f32& last_time
+    )
+        : hud_(hud)
+        , audio_(audio)
+        , console_(console)
+        , last_time_(last_time) {}
+
+    u32 screen_width() const noexcept override { return static_cast<u32>(hud_.screen_width()); }
+    u32 screen_height() const noexcept override { return static_cast<u32>(hud_.screen_height()); }
+    f32 client_time() const noexcept override { return last_time_; }
+
+    void draw_fill_rgba(f32 x, f32 y, f32 w, f32 h, u8 r, u8 g, u8 b, u8 a) override {
+        hud_.draw_rect(x, y, w, h,
+                       static_cast<f32>(r) / 255.0f,
+                       static_cast<f32>(g) / 255.0f,
+                       static_cast<f32>(b) / 255.0f,
+                       static_cast<f32>(a) / 255.0f);
+    }
+
+    void draw_text(f32 x, f32 y, std::string_view text, f32 r, f32 g, f32 b, f32 a) override {
+        hud_.draw_text(x, y, 1.0f, text, r, g, b, a);
+    }
+
+    void draw_sprite_rect(i32 /*sprite_handle*/, i32 /*frame*/, f32 x, f32 y, f32 r, f32 g, f32 b, bool /*additive*/) override {
+        hud_.draw_rect(x, y, 16.0f, 16.0f, r, g, b, 0.85f);
+    }
+
+    i32 load_hud_sprite(const std::string& /*path*/, i32& out_w, i32& out_h, i32& out_frames) override {
+        out_w = 16;
+        out_h = 16;
+        out_frames = 1;
+        return 1;
+    }
+
+    void play_sound_by_name(const std::string& name, f32 volume) override {
+        audio::SoundPlayDesc desc{};
+        desc.clip_name = name;
+        desc.volume = volume;
+        (void)audio_.play(desc);
+    }
+
+    void execute_client_cmd(const std::string& cmd) override {
+        console_.execute_line(cmd);
+    }
+
+    void console_print(const std::string& text) override {
+        console_.print(text);
+    }
+
+    f32 get_cvar_float(const std::string& name) override {
+        return console_.get_float(name, 0.0f);
+    }
+
+    std::string get_cvar_string(const std::string& name) override {
+        return console_.get_string(name, "");
+    }
+
+    void set_cvar_float(const std::string& name, f32 value) override {
+        console_.set_cvar(name, std::to_string(value));
+    }
+
+private:
+    ui::HudRenderer& hud_;
+    audio::AudioEngine& audio_;
+    core::Console& console_;
+    f32& last_time_;
+};
+
 } // namespace
 
 Engine::Engine() = default;
@@ -233,6 +382,8 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("volume", "0.80", "Master audio volume (0.0-1.0)");
     console_.register_cvar("snd_mute", "0", "Mute all audio output (0/1)");
     console_.register_cvar("snd_footsteps", "1", "Enable footstep, jump, and splash audio (0/1)");
+    console_.register_cvar("hud_draw", "1", "Render 2D GoldSrc HUD overlay (0/1)");
+    console_.register_cvar("crosshair", "1", "Render center crosshair (0/1)");
 
     console_.register_command("noclip", [this](const std::vector<std::string>& args) {
         if (args.size() >= 2) {
@@ -311,6 +462,24 @@ void Engine::register_default_cvars_and_commands() {
             console_.print("Sound clip not found: " + args[1]);
         }
     }, "Play a registered sound clip");
+
+    console_.register_command("load_server", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: load_server <path/to/hl.dll|libhl.so>");
+            return;
+        }
+        auto r = load_server_library(args[1]);
+        console_.print(r ? ("Loaded server DLL: " + args[1]) : ("Failed: " + r.error().message));
+    }, "Load a GoldSrc server game library via C-ABI bridge");
+
+    console_.register_command("load_client", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: load_client <path/to/client.dll|libclient.so>");
+            return;
+        }
+        auto r = load_client_library(args[1]);
+        console_.print(r ? ("Loaded client DLL: " + args[1]) : ("Failed: " + r.error().message));
+    }, "Load a GoldSrc client game library via C-ABI bridge");
 }
 
 Result<bool> Engine::initialize(const EngineConfig& config) {
@@ -322,7 +491,7 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     game_dir_ = config.game_dir;
     register_default_cvars_and_commands();
 
-    core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first v0.5.0)");
+    core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first v0.6.0)");
     core::log_info("Engine", "JobSystem ready with " + std::to_string(jobs_.worker_count()) + " worker threads.");
 
     const auto audio_mode = (!config.enable_audio || config.graphics_backend == rhi::BackendType::Null)
@@ -356,9 +525,24 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     }
 
     device_ = std::move(dev_res).value();
+    server_host_ = std::make_unique<EngineServerHost>(collision_, audio_, console_, pending_changelevel_);
+    client_host_ = std::make_unique<EngineClientHost>(hud_, audio_, console_, last_frame_time_);
+
+    const auto& font = hud_.font_atlas();
+    (void)device_->upload_hud_font(rhi::WorldTextureData{font.width, font.height, font.rgba8});
+
     initialized_ = true;
     has_world_ = false;
     frame_index_ = 0;
+
+    if (!config.server_library_path.empty()) {
+        auto sr = load_server_library(config.server_library_path);
+        if (!sr) core::log_warn("Engine", "Server DLL load warning: " + sr.error().message);
+    }
+    if (!config.client_library_path.empty()) {
+        auto cr = load_client_library(config.client_library_path);
+        if (!cr) core::log_warn("Engine", "Client DLL load warning: " + cr.error().message);
+    }
 
     core::log_info(
         "Engine",
@@ -379,6 +563,20 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     }
 
     return true;
+}
+
+Result<bool> Engine::load_server_library(const std::filesystem::path& library_path) {
+    if (!initialized_ || !server_host_) {
+        return Error{"Engine must be initialized before loading server library"};
+    }
+    return server_bridge_.load_library(library_path, server_host_.get());
+}
+
+Result<bool> Engine::load_client_library(const std::filesystem::path& library_path) {
+    if (!initialized_ || !client_host_) {
+        return Error{"Engine must be initialized before loading client library"};
+    }
+    return client_bridge_.load_library(library_path, client_host_.get());
 }
 
 bool Engine::execute_command(std::string_view line) {
@@ -749,6 +947,16 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         (void)audio_.play(desc);
     }
 
+    // Activate map inside ServerBridge DLL if one is loaded
+    if (server_bridge_.is_loaded()) {
+        std::vector<std::pair<std::string, std::unordered_map<std::string, std::string>>> raw_ents;
+        raw_ents.reserve(mesh.entities.size());
+        for (const auto& e : mesh.entities) {
+            raw_ents.emplace_back(e.classname, e.kv);
+        }
+        server_bridge_.activate_map(map_label, raw_ents);
+    }
+
     world_info_.map_name = std::move(map_label);
     world_info_.spawn_position = mesh.spawn_position;
     world_info_.spawn_yaw_radians = mesh.spawn_yaw_radians;
@@ -938,6 +1146,41 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         }
     }
 
+    // Tick GoldSrc C-ABI Server & Client game bridges if loaded
+    if (server_bridge_.is_loaded()) {
+        const Vec3 angles_deg{
+            -cmd.pitch * 180.0f / math::kPi,
+            cmd.yaw * 180.0f / math::kPi,
+            0.0f
+        };
+        server_bridge_.tick(dt, player_.origin_goldsrc(), angles_deg);
+
+        for (const auto& msg : server_bridge_.take_user_messages()) {
+            if (msg.name == "Health" && !msg.payload.empty()) {
+                hud_health_ = static_cast<int>(msg.payload[0]);
+            } else if (msg.name == "Battery" && !msg.payload.empty()) {
+                hud_suit_ = static_cast<int>(msg.payload[0]);
+            }
+            if (client_bridge_.is_loaded()) {
+                client_bridge_.dispatch_user_message(msg.name, msg.payload);
+            }
+        }
+    }
+
+    if (client_bridge_.is_loaded()) {
+        const Vec3 angles_deg{
+            -cmd.pitch * 180.0f / math::kPi,
+            cmd.yaw * 180.0f / math::kPi,
+            0.0f
+        };
+        client_bridge_.frame(
+            static_cast<f64>(dt),
+            player_.origin_goldsrc(),
+            angles_deg,
+            console_.get_float("default_fov", 90.0f)
+        );
+    }
+
     audio_.update_listener(player_.eye_position_yup(), cmd.yaw, cmd.pitch);
 }
 
@@ -963,6 +1206,42 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
 
     update_pvs_if_needed(effective.camera_position);
     update_animated_studios(effective.time_seconds);
+    last_frame_time_ = effective.time_seconds;
+
+    // Build 2D Orthographic GoldSrc HUD & optional Console Overlay
+    const auto disp = device_->display_extent();
+    hud_.begin_frame(static_cast<f32>(std::max(1u, disp.width)), static_cast<f32>(std::max(1u, disp.height)));
+    if (console_.get_bool("hud_draw", true)) {
+        ui::HudStatusState st{};
+        st.health = hud_health_;
+        st.suit = hud_suit_;
+        st.show_crosshair = console_.get_bool("crosshair", true);
+        st.show_use_prompt = world_sim_.has_nearby_usable();
+        st.on_ladder = player_.is_on_ladder();
+        st.water_level = player_.water_level();
+        st.noclip = player_.is_noclip();
+        st.map_label = world_info_.map_name;
+        hud_.draw_goldsrc_hud(st);
+
+        if (client_bridge_.is_loaded()) {
+            client_bridge_.redraw(effective.time_seconds);
+        }
+    }
+    if (console_overlay_open_) {
+        hud_.draw_console_overlay(console_.history(), "");
+    }
+
+    const auto& hud_v = hud_.vertices();
+    std::vector<rhi::HudVertexData> gpu_hud;
+    gpu_hud.reserve(hud_v.size());
+    for (const auto& v : hud_v) {
+        gpu_hud.push_back(rhi::HudVertexData{
+            {v.pos[0], v.pos[1]},
+            {v.uv[0], v.uv[1]},
+            {v.color[0], v.color[1], v.color[2], v.color[3]}
+        });
+    }
+    device_->update_hud_vertices(gpu_hud);
 
     const bool ok = device_->render_demo_frame(effective);
     if (ok) {
@@ -985,6 +1264,10 @@ void Engine::shutdown() {
     }
 
     jobs_.wait_idle();
+    client_bridge_.unload();
+    server_bridge_.unload();
+    client_host_.reset();
+    server_host_.reset();
     audio_.shutdown();
     world_sim_.clear();
     if (device_) {

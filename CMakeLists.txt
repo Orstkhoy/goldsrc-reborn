@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.5.0
+    VERSION 0.6.0
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -144,6 +144,8 @@ if(GSR_GLSLANG_VALIDATOR OR GSR_GLSLC)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/skybox.frag"     kSkyboxFragSpv    skybox_frag_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/sprite.vert"     kSpriteVertSpv    sprite_vert_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/sprite.frag"     kSpriteFragSpv    sprite_frag_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui/hud_2d.vert"        kHud2dVertSpv     hud_2d_vert_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui/hud_2d.frag"        kHud2dFragSpv     hud_2d_frag_spv)
     add_custom_target(gsr_shaders DEPENDS ${GSR_SHADER_HEADERS})
     set(GSR_HAS_COMPILED_SHADERS ON)
 else()
@@ -242,12 +244,32 @@ target_link_libraries(gsr_world PUBLIC gsr_core gsr_formats gsr_physics)
 gsr_apply_warnings(gsr_world)
 
 # ------------------------------------------------------------------------------
-# GoldSrc C-ABI Compatibility Layer (Header-Only Boundary)
+# GoldSrc C-ABI Compatibility Bridge (hl.dll / client.dll / libhl.so / libclient.so)
 # ------------------------------------------------------------------------------
-add_library(gsr_compat INTERFACE)
-target_include_directories(gsr_compat INTERFACE
+add_library(gsr_compat STATIC
+    engine/compat/src/server_bridge.cpp
+    engine/compat/src/client_bridge.cpp
+)
+target_include_directories(gsr_compat PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/compat/include
 )
+target_link_libraries(gsr_compat PUBLIC gsr_core)
+if(UNIX AND NOT APPLE)
+    target_link_libraries(gsr_compat PRIVATE ${CMAKE_DL_LIBS})
+endif()
+gsr_apply_warnings(gsr_compat)
+
+# ------------------------------------------------------------------------------
+# 2D Orthographic HUD, Bitmap Font & GoldSrc hud.txt Renderer
+# ------------------------------------------------------------------------------
+add_library(gsr_ui STATIC
+    engine/ui/src/hud_renderer.cpp
+)
+target_include_directories(gsr_ui PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/ui/include
+)
+target_link_libraries(gsr_ui PUBLIC gsr_core)
+gsr_apply_warnings(gsr_ui)
 
 # ------------------------------------------------------------------------------
 # Thin Modern RHI (Vulkan 1.1+ via volk + Headless Null Backend)
@@ -299,7 +321,7 @@ add_library(gsr_runtime STATIC
 target_include_directories(gsr_runtime PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime/include
 )
-target_link_libraries(gsr_runtime PUBLIC gsr_core gsr_rhi gsr_formats gsr_physics gsr_audio gsr_world gsr_compat)
+target_link_libraries(gsr_runtime PUBLIC gsr_core gsr_rhi gsr_formats gsr_physics gsr_audio gsr_world gsr_ui gsr_compat)
 gsr_apply_warnings(gsr_runtime)
 
 # ------------------------------------------------------------------------------
@@ -344,10 +366,24 @@ endif()
 # ------------------------------------------------------------------------------
 if(GSR_BUILD_TESTS)
     enable_testing()
+
+    # Clean-room synthetic GoldSrc server + client shared library for C-ABI bridge verification
+    add_library(gsr_test_game SHARED
+        tests/test_game_dll.cpp
+    )
+    target_include_directories(gsr_test_game PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine/compat/include
+    )
+    gsr_apply_warnings(gsr_test_game)
+
     add_executable(gsr_core_tests
         tests/core_tests.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)
+    add_dependencies(gsr_core_tests gsr_test_game)
+    target_compile_definitions(gsr_core_tests PRIVATE
+        GSR_TEST_GAME_LIB_PATH="$<TARGET_FILE:gsr_test_game>"
+    )
     gsr_apply_warnings(gsr_core_tests)
     add_test(NAME gsr_core_tests COMMAND gsr_core_tests)
 endif()

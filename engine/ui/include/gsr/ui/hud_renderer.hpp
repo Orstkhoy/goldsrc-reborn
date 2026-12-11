@@ -1,0 +1,82 @@
+#pragma once
+
+#include "gsr/core/types.hpp"
+
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace gsr::ui {
+
+struct HudVertex {
+    f32 pos[2];
+    f32 uv[2];
+    f32 color[4];
+};
+
+struct HudSpriteDef {
+    std::string name;
+    i32 resolution = 640;
+    std::string sprite_file;
+    i32 x = 0;
+    i32 y = 0;
+    i32 width = 0;
+    i32 height = 0;
+};
+
+struct HudFontAtlas {
+    u32 width = 0;
+    u32 height = 0;
+    std::vector<u8> rgba8;
+};
+
+struct HudStatusState {
+    int health = 100;
+    int suit = 25;
+    int ammo_clip = 17;
+    int ammo_reserve = 68;
+    bool show_crosshair = true;
+    bool show_use_prompt = false;
+    bool on_ladder = false;
+    int water_level = 0;
+    bool noclip = false;
+    bool console_open = false;
+    std::string map_label;
+};
+
+// Parses classic GoldSrc `sprites/hud.txt` sprite atlas definitions.
+[[nodiscard]] std::vector<HudSpriteDef> parse_hud_txt(std::string_view text);
+
+// Clean-room 2D orthographic HUD & crisp bitmap font batcher.
+// Renders all 2D quads (crosshair, classic Half-Life amber HUD, console overlay,
+// and ClientBridge FillRGBA/DrawConsoleString calls) in a single Vulkan draw call!
+class HudRenderer {
+public:
+    HudRenderer();
+
+    [[nodiscard]] const HudFontAtlas& font_atlas() const noexcept { return atlas_; }
+
+    void begin_frame(f32 screen_w, f32 screen_h) noexcept;
+    void draw_rect(f32 x, f32 y, f32 w, f32 h, f32 r, f32 g, f32 b, f32 a);
+    void draw_text(f32 x, f32 y, f32 scale, std::string_view text, f32 r, f32 g, f32 b, f32 a);
+
+    void draw_crosshair(f32 r = 1.0f, f32 g = 0.72f, f32 b = 0.16f, f32 a = 0.90f);
+    void draw_goldsrc_hud(const HudStatusState& state);
+    void draw_console_overlay(std::span<const std::string> history, std::string_view input_line);
+
+    [[nodiscard]] const std::vector<HudVertex>& vertices() const noexcept { return vertices_; }
+    [[nodiscard]] f32 screen_width() const noexcept { return screen_w_; }
+    [[nodiscard]] f32 screen_height() const noexcept { return screen_h_; }
+
+private:
+    void build_bitmap_font_atlas();
+    void push_quad(f32 x, f32 y, f32 w, f32 h, f32 u0, f32 v0, f32 u1, f32 v1, f32 r, f32 g, f32 b, f32 a);
+
+    HudFontAtlas atlas_{};
+    std::vector<HudVertex> vertices_;
+    f32 screen_w_ = 1280.0f;
+    f32 screen_h_ = 720.0f;
+};
+
+} // namespace gsr::ui

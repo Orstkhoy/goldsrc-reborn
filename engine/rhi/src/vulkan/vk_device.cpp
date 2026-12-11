@@ -20,6 +20,8 @@
 #include "bsp_world_vert_spv.hpp"
 #include "demo_scene_frag_spv.hpp"
 #include "demo_scene_vert_spv.hpp"
+#include "hud_2d_frag_spv.hpp"
+#include "hud_2d_vert_spv.hpp"
 #include "skybox_frag_spv.hpp"
 #include "skybox_vert_spv.hpp"
 #include "sprite_frag_spv.hpp"
@@ -87,6 +89,11 @@ struct SpritePushConstants {
     f32 cam_up[4];
 };
 static_assert(sizeof(SpritePushConstants) == 96, "Sprite push constants must stay <= 128 bytes for mobile Vulkan");
+
+struct HudPushConstants {
+    f32 ortho_pre_rot[16];
+};
+static_assert(sizeof(HudPushConstants) == 64, "HUD push constants must stay <= 128 bytes for mobile Vulkan");
 
 std::array<SkyboxVertex, 36> build_skybox_vertices() {
     // 6 faces in order: 0:+X(rt), 1:-X(lf), 2:+Y(up), 3:-Y(dn), 4:-Z(ft), 5:+Z(bk)
@@ -401,6 +408,7 @@ public:
 
     ~VulkanDevice() override {
         wait_idle();
+        destroy_hud_resources();
         destroy_sprite_resources();
         destroy_skybox_resources();
         destroy_world_resources();
@@ -451,6 +459,70 @@ public:
     const DeviceInfo& info() const noexcept override { return info_; }
     CommandList* begin_frame() override { return &cmd_list_; }
     void end_frame_and_present() override {}
+
+    Extent2D display_extent() const noexcept override {
+        return {display_extent_.width, display_extent_.height};
+    }
+
+    Result<bool> upload_hud_font(const WorldTextureData& atlas) override {
+        if (surface_ == VK_NULL_HANDLE || command_pool_ == VK_NULL_HANDLE || single_tex_desc_layout_ == VK_NULL_HANDLE) {
+            return true;
+        }
+        wait_idle();
+        destroy_hud_resources();
+
+        if (!upload_rgba8_texture(atlas, hud_font_tex_)) {
+            destroy_hud_resources();
+            return Error{"Failed to upload HUD bitmap font atlas"};
+        }
+
+        const VkMemoryPropertyFlags host_flags =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        constexpr std::size_t kMaxHudVerts = 8192u;
+        const VkDeviceSize vb_size = static_cast<VkDeviceSize>(kMaxHudVerts * sizeof(HudVertexData));
+        if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, hud_vb_, hud_vb_mem_) ||
+            vkMapMemory(device_, hud_vb_mem_, 0, vb_size, 0, &hud_vb_mapped_) != VK_SUCCESS) {
+            destroy_hud_resources();
+            return Error{"Failed to allocate dynamic 2D HUD vertex buffer"};
+        }
+        hud_vb_capacity_ = kMaxHudVerts;
+
+        VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+        VkDescriptorPoolCreateInfo pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 1, 1, &pool_size};
+        if (vkCreateDescriptorPool(device_, &pool_ci, nullptr, &hud_desc_pool_) != VK_SUCCESS) {
+            destroy_hud_resources();
+            return Error{"Failed to create HUD descriptor pool"};
+        }
+
+        VkDescriptorSetAllocateInfo alloc_i{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, hud_desc_pool_, 1, &single_tex_desc_layout_};
+        if (vkAllocateDescriptorSets(device_, &alloc_i, &hud_desc_set_) != VK_SUCCESS) {
+            destroy_hud_resources();
+            return Error{"Failed to allocate HUD descriptor set"};
+        }
+
+        VkDescriptorImageInfo img_info{lightmap_sampler_, hud_font_tex_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = hud_desc_set_;
+        write.dstBinding = 0;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.pImageInfo = &img_info;
+        vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+        return true;
+    }
+
+    void update_hud_vertices(std::span<const HudVertexData> vertices) override {
+        if (!hud_vb_mapped_ || hud_vb_capacity_ == 0) {
+            hud_vertex_count_ = 0;
+            return;
+        }
+        const std::size_t count = std::min(vertices.size(), hud_vb_capacity_);
+        if (count > 0) {
+            std::memcpy(hud_vb_mapped_, vertices.data(), count * sizeof(HudVertexData));
+        }
+        hud_vertex_count_ = static_cast<u32>(count);
+    }
 
     void resize(u32 width, u32 height) override {
         requested_width_ = width;
@@ -1552,6 +1624,75 @@ private:
             vkDestroyShaderModule(device_, fs_mod, nullptr);
             if (!ok) return false;
         }
+
+        // 4. 2D Orthographic HUD & Bitmap Font Pipeline (Alpha-Blended, Depth Disabled)
+        {
+            VkShaderModuleCreateInfo vs_ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, shaders::kHud2dVertSpv.size() * sizeof(u32), shaders::kHud2dVertSpv.data()};
+            VkShaderModuleCreateInfo fs_ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, shaders::kHud2dFragSpv.size() * sizeof(u32), shaders::kHud2dFragSpv.data()};
+            VkShaderModule vs_mod = VK_NULL_HANDLE, fs_mod = VK_NULL_HANDLE;
+            if (vkCreateShaderModule(device_, &vs_ci, nullptr, &vs_mod) != VK_SUCCESS ||
+                vkCreateShaderModule(device_, &fs_ci, nullptr, &fs_mod) != VK_SUCCESS) {
+                if (vs_mod) vkDestroyShaderModule(device_, vs_mod, nullptr);
+                if (fs_mod) vkDestroyShaderModule(device_, fs_mod, nullptr);
+                return false;
+            }
+
+            std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
+            stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs_mod, "main", nullptr};
+            stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs_mod, "main", nullptr};
+
+            VkVertexInputBindingDescription binding{0, sizeof(HudVertexData), VK_VERTEX_INPUT_RATE_VERTEX};
+            std::array<VkVertexInputAttributeDescription, 3> attrs{};
+            attrs[0] = {0, 0, VK_FORMAT_R32G32_SFLOAT,       static_cast<u32>(offsetof(HudVertexData, pos))};
+            attrs[1] = {1, 0, VK_FORMAT_R32G32_SFLOAT,       static_cast<u32>(offsetof(HudVertexData, uv))};
+            attrs[2] = {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, static_cast<u32>(offsetof(HudVertexData, color))};
+            VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, nullptr, 0, 1, &binding, 3, attrs.data()};
+
+            VkPipelineRasterizationStateCreateInfo rs{};
+            rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+            rs.polygonMode = VK_POLYGON_MODE_FILL;
+            rs.cullMode = VK_CULL_MODE_NONE;
+            rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+            rs.lineWidth = 1.0f;
+
+            VkPipelineDepthStencilStateCreateInfo ds{};
+            ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+            ds.depthTestEnable = VK_FALSE;
+            ds.depthWriteEnable = VK_FALSE;
+
+            VkPipelineColorBlendAttachmentState cb_att{};
+            cb_att.blendEnable = VK_TRUE;
+            cb_att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+            cb_att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            cb_att.colorBlendOp = VK_BLEND_OP_ADD;
+            cb_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            cb_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            cb_att.alphaBlendOp = VK_BLEND_OP_ADD;
+            cb_att.colorWriteMask = 0xFu;
+
+            VkPipelineColorBlendStateCreateInfo cb{};
+            cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+            cb.attachmentCount = 1;
+            cb.pAttachments = &cb_att;
+
+            VkPushConstantRange pc_range{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(HudPushConstants)};
+            VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &single_tex_desc_layout_, 1, &pc_range};
+
+            bool ok = vkCreatePipelineLayout(device_, &lci, nullptr, &hud_pipeline_layout_) == VK_SUCCESS;
+            if (ok) {
+                VkGraphicsPipelineCreateInfo gp{};
+                gp.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+                gp.stageCount = 2; gp.pStages = stages.data();
+                gp.pVertexInputState = &vi; gp.pInputAssemblyState = &ia; gp.pViewportState = &vp;
+                gp.pRasterizationState = &rs; gp.pMultisampleState = &ms; gp.pDepthStencilState = &ds;
+                gp.pColorBlendState = &cb; gp.pDynamicState = &dyn;
+                gp.layout = hud_pipeline_layout_; gp.renderPass = render_pass_;
+                ok = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp, nullptr, &hud_pipeline_) == VK_SUCCESS;
+            }
+            vkDestroyShaderModule(device_, vs_mod, nullptr);
+            vkDestroyShaderModule(device_, fs_mod, nullptr);
+            if (!ok) return false;
+        }
 #endif
         return true;
     }
@@ -1720,6 +1861,30 @@ private:
             vkCmdDrawIndexed(cmd, cube_index_count_, 1, cube_index_offset_, 0, 0);
         }
 
+        // Pass 4: 2D Orthographic HUD & Bitmap Font Overlay (Single Draw Call, Pre-Rotation Aware!)
+        if (hud_vertex_count_ > 0 && hud_pipeline_ != VK_NULL_HANDLE &&
+            hud_vb_ != VK_NULL_HANDLE && hud_desc_set_ != VK_NULL_HANDLE) {
+            math::Mat4 ortho{};
+            ortho.m.fill(0.0f);
+            ortho.at(0, 0) = 2.0f / disp_w;
+            ortho.at(1, 1) = 2.0f / disp_h;
+            ortho.at(2, 2) = 1.0f;
+            ortho.at(3, 0) = -1.0f;
+            ortho.at(3, 1) = -1.0f;
+            ortho.at(3, 3) = 1.0f;
+            const math::Mat4 ortho_rot = math::multiply(pre_rot, ortho);
+
+            HudPushConstants hpc{};
+            std::memcpy(hpc.ortho_pre_rot, ortho_rot.m.data(), sizeof(hpc.ortho_pre_rot));
+
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hud_pipeline_);
+            const VkDeviceSize offset = 0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &hud_vb_, &offset);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hud_pipeline_layout_, 0, 1, &hud_desc_set_, 0, nullptr);
+            vkCmdPushConstants(cmd, hud_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(hpc), &hpc);
+            vkCmdDraw(cmd, hud_vertex_count_, 1, 0, 0);
+        }
+
         vkCmdEndRenderPass(cmd);
         vkEndCommandBuffer(cmd);
     }
@@ -1776,6 +1941,23 @@ private:
         for (auto& t : skybox_textures_) destroy_gpu_texture(t);
     }
 
+    void destroy_hud_resources() {
+        hud_vertex_count_ = 0;
+        hud_vb_capacity_ = 0;
+        hud_desc_set_ = VK_NULL_HANDLE;
+        if (hud_desc_pool_ != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(device_, hud_desc_pool_, nullptr);
+            hud_desc_pool_ = VK_NULL_HANDLE;
+        }
+        destroy_gpu_texture(hud_font_tex_);
+        if (hud_vb_mapped_ != nullptr && hud_vb_mem_ != VK_NULL_HANDLE) {
+            vkUnmapMemory(device_, hud_vb_mem_);
+            hud_vb_mapped_ = nullptr;
+        }
+        if (hud_vb_ != VK_NULL_HANDLE) { vkDestroyBuffer(device_, hud_vb_, nullptr); hud_vb_ = VK_NULL_HANDLE; }
+        if (hud_vb_mem_ != VK_NULL_HANDLE) { vkFreeMemory(device_, hud_vb_mem_, nullptr); hud_vb_mem_ = VK_NULL_HANDLE; }
+    }
+
     void destroy_sprite_resources() {
         sprite_batches_.clear();
         sprite_desc_sets_.clear();
@@ -1801,6 +1983,8 @@ private:
     }
 
     void destroy_render_resources() {
+        if (hud_pipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, hud_pipeline_, nullptr); hud_pipeline_ = VK_NULL_HANDLE; }
+        if (hud_pipeline_layout_ != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device_, hud_pipeline_layout_, nullptr); hud_pipeline_layout_ = VK_NULL_HANDLE; }
         if (sprite_pipeline_additive_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, sprite_pipeline_additive_, nullptr); sprite_pipeline_additive_ = VK_NULL_HANDLE; }
         if (sprite_pipeline_alpha_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, sprite_pipeline_alpha_, nullptr); sprite_pipeline_alpha_ = VK_NULL_HANDLE; }
         if (sprite_pipeline_layout_ != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device_, sprite_pipeline_layout_, nullptr); sprite_pipeline_layout_ = VK_NULL_HANDLE; }
@@ -1909,6 +2093,18 @@ private:
     std::vector<GpuTexture> sprite_textures_;
     std::vector<SpriteBatchData> sprite_batches_;
 
+    // 2D Orthographic HUD & Bitmap Font Resources
+    VkPipelineLayout hud_pipeline_layout_ = VK_NULL_HANDLE;
+    VkPipeline hud_pipeline_ = VK_NULL_HANDLE;
+    VkBuffer hud_vb_ = VK_NULL_HANDLE;
+    VkDeviceMemory hud_vb_mem_ = VK_NULL_HANDLE;
+    void* hud_vb_mapped_ = nullptr;
+    std::size_t hud_vb_capacity_ = 0;
+    u32 hud_vertex_count_ = 0;
+    VkDescriptorPool hud_desc_pool_ = VK_NULL_HANDLE;
+    VkDescriptorSet hud_desc_set_ = VK_NULL_HANDLE;
+    GpuTexture hud_font_tex_{};
+
     VkCommandPool command_pool_ = VK_NULL_HANDLE;
     std::array<FrameSync, kMaxFramesInFlight> frames_{};
     u32 current_frame_ = 0;
@@ -1931,9 +2127,9 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = desc.app_name.c_str();
-    app_info.applicationVersion = VK_MAKE_VERSION(0, 5, 0);
+    app_info.applicationVersion = VK_MAKE_VERSION(0, 6, 0);
     app_info.pEngineName = "GoldSrc Reborn";
-    app_info.engineVersion = VK_MAKE_VERSION(0, 5, 0);
+    app_info.engineVersion = VK_MAKE_VERSION(0, 6, 0);
     app_info.apiVersion = VK_API_VERSION_1_1;
 
     std::vector<const char*> enabled_layers;

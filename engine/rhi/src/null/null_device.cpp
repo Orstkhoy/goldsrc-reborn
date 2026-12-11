@@ -38,6 +38,9 @@ public:
     void update_world_vertex_slice(u32, std::span<const WorldVertexData>) override {}
     Result<bool> upload_skybox(const std::array<WorldTextureData, 6>&) override { return true; }
     Result<bool> upload_sprites(const SpriteUploadData&) override { return true; }
+    Result<bool> upload_hud_font(const WorldTextureData&) override { return true; }
+    void update_hud_vertices(std::span<const HudVertexData>) override {}
+    Extent2D display_extent() const noexcept override { return {1280u, 720u}; }
     bool render_demo_frame(const FrameInput&) override { return true; }
     void wait_idle() override {}
 

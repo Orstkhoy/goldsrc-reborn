@@ -142,6 +142,12 @@ struct SpriteUploadData {
     std::vector<WorldTextureData> textures;
 };
 
+struct HudVertexData {
+    f32 pos[2];
+    f32 uv[2];
+    f32 color[4];
+};
+
 struct DeviceCreateDesc {
     BackendType backend = BackendType::Auto;
     std::string app_name = "GoldSrc Reborn";

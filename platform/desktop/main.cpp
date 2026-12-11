@@ -63,9 +63,9 @@ void update_win32_title(Win32AppState& state, int fps) {
     const char* mode = state.engine->is_noclip() ? "NOCLIP" : "WALK";
     const std::string use_hint = state.engine->world_sim().has_nearby_usable() ? " | [E] USE" : "";
     const std::string title =
-        "GoldSrc Reborn v0.5.0 [Vulkan] | " + wi.map_name +
+        "GoldSrc Reborn v0.6.0 [Vulkan] | " + wi.map_name +
         " | " + mode + " | FOV " + std::to_string(fov) + " | " + std::to_string(fps) + " FPS | " + std::to_string(spd) +
-        " ups" + use_hint + " | E Use | [/] FOV | V Noclip | F Lights";
+        " ups" + use_hint + " | E Use | ~ Console | [/] FOV | V Noclip";
     SetWindowTextA(state.hwnd, title.c_str());
 }
 
@@ -130,6 +130,8 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 } else if (wparam == VK_OEM_6) { // ']' increase FOV
                     const float f = std::clamp(state->engine->console().get_float("default_fov", 90.0f) + 5.0f, 60.0f, 120.0f);
                     state->engine->console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
+                } else if (wparam == VK_OEM_3) { // '`' / '~' toggle 2D Vulkan Console overlay
+                    state->engine->toggle_console_overlay();
                 }
             }
             return 0;
@@ -344,7 +346,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         BlackPixel(dpy, screen), BlackPixel(dpy, screen)
     );
 
-    XStoreName(dpy, win, "GoldSrc Reborn v0.5.0 — Vulkan (WASD+Space+Ctrl | E Use | [/] FOV | V Noclip | F Lights | ESC Quit)");
+    XStoreName(dpy, win, "GoldSrc Reborn v0.6.0 — Vulkan (WASD+Space+Ctrl | E Use | ~ Console | [/] FOV | V Noclip | ESC Quit)");
     Atom wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(dpy, win, &wm_delete, 1);
     XSelectInput(
@@ -414,6 +416,9 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                 if (down && sym == XK_bracketright) {
                     const float f = std::clamp(engine.console().get_float("default_fov", 90.0f) + 5.0f, 60.0f, 120.0f);
                     engine.console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
+                }
+                if (down && sym == XK_grave) {
+                    engine.toggle_console_overlay();
                 }
                 if (sym == XK_w || sym == XK_W || sym == XK_Up) k_w = down;
                 if (sym == XK_s || sym == XK_S || sym == XK_Down) k_s = down;
@@ -498,6 +503,10 @@ int main(int argc, char** argv) {
             headless = true;
         } else if (arg.starts_with("--map=")) {
             config.initial_map_path = std::string(arg.substr(6));
+        } else if (arg.starts_with("--server-dll=")) {
+            config.server_library_path = std::string(arg.substr(13));
+        } else if (arg.starts_with("--client-dll=")) {
+            config.client_library_path = std::string(arg.substr(13));
         } else if (arg.starts_with("--cmd=")) {
             startup_cmds.emplace_back(arg.substr(6));
         } else if (arg.starts_with("--exec=")) {

@@ -67,10 +67,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var optVolume = 0.80f
     private var optMute = false
     private var optFootsteps = true
+    private var optHudDraw = true
+    private var optCrosshair = true
 
     private val discoveredMaps = mutableListOf<MapEntry>(
         MapEntry("gsr_testchamber.bsp (Built-in)", null)
     )
+    private val assetUriIndex = HashMap<String, Uri>()
 
     private val hudHandler = Handler(Looper.getMainLooper())
     private val hudUpdater = object : Runnable {
@@ -117,7 +120,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
 
         statusLabel = TextView(this).apply {
-            text = "GoldSrc Reborn v0.5.0 [Vulkan]"
+            text = "GoldSrc Reborn v0.6.0 [Vulkan]"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.argb(145, 12, 14, 18))
             setPadding(14, 10, 14, 10)
@@ -239,6 +242,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         optVolume = prefs.getFloat("volume", 0.80f).coerceIn(0.0f, 1.0f)
         optMute = prefs.getBoolean("snd_mute", false)
         optFootsteps = prefs.getBoolean("snd_footsteps", true)
+        optHudDraw = prefs.getBoolean("hud_draw", true)
+        optCrosshair = prefs.getBoolean("crosshair", true)
     }
 
     private fun saveAndApplyAllOptions() {
@@ -256,12 +261,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             .putFloat("volume", optVolume)
             .putBoolean("snd_mute", optMute)
             .putBoolean("snd_footsteps", optFootsteps)
+            .putBoolean("hud_draw", optHudDraw)
+            .putBoolean("crosshair", optCrosshair)
             .apply()
 
         if (surfaceReady) {
             val cmd = String.format(
                 Locale.US,
-                "default_fov %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d; volume %.2f; snd_mute %d; snd_footsteps %d",
+                "default_fov %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d; volume %.2f; snd_mute %d; snd_footsteps %d; hud_draw %d; crosshair %d",
                 optFov,
                 optSensitivity,
                 if (optInvertY) 1 else 0,
@@ -274,7 +281,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 if (optShowPos) 1 else 0,
                 optVolume,
                 if (optMute) 1 else 0,
-                if (optFootsteps) 1 else 0
+                if (optFootsteps) 1 else 0,
+                if (optHudDraw) 1 else 0,
+                if (optCrosshair) 1 else 0
             )
             nativeExecuteCommand(cmd)
         }
@@ -352,6 +361,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         addSwitch("Fullbright Mode (r_fullbright)", optFullbright) { optFullbright = it }
         addSwitch("BSP PVS Room Culling (r_pvs)", optPvs) { optPvs = it }
         addSwitch("6-Sided Skybox (r_skybox)", optSkybox) { optSkybox = it }
+        addSwitch("2D GoldSrc HUD (hud_draw)", optHudDraw) { optHudDraw = it }
+        addSwitch("Center Crosshair (crosshair)", optCrosshair) { optCrosshair = it }
         addSwitch("Show FPS & Speed HUD (cl_showpos)", optShowPos) { optShowPos = it }
 
         addSection("CONTROLS & PHYSICS")
@@ -390,6 +401,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 optVolume = 0.80f
                 optMute = false
                 optFootsteps = true
+                optHudDraw = true
+                optCrosshair = true
                 saveAndApplyAllOptions()
                 Toast.makeText(this, "Options reset to GoldSrc defaults", Toast.LENGTH_SHORT).show()
             }
@@ -462,99 +475,163 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun scanGameFolderTree(treeUri: Uri) {
-        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        val rootChildrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId)
+        Toast.makeText(this, "Indexing GoldSrc folder in background...", Toast.LENGTH_SHORT).show()
+        Thread {
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val rootChildrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId)
 
-        var wadCount = 0
-        var texCount = 0
-        var assetCount = 0
-        val foundMaps = mutableListOf<MapEntry>()
-        foundMaps.add(MapEntry("gsr_testchamber.bsp (Built-in)", null))
+            var wadCount = 0
+            var texCount = 0
+            val foundMaps = mutableListOf<MapEntry>()
+            foundMaps.add(MapEntry("gsr_testchamber.bsp (Built-in)", null))
+            val indexedAssets = HashMap<String, Uri>()
 
-        fun scanDir(childrenUri: Uri, relPrefix: String, depth: Int) {
-            if (depth > 3) return
-            val projection = arrayOf(
-                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE
-            )
-            contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                while (cursor.moveToNext()) {
-                    val docId = cursor.getString(0) ?: continue
-                    val name = cursor.getString(1) ?: continue
-                    val mime = cursor.getString(2) ?: ""
-                    val lower = name.lowercase()
-                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                    val relPath = if (relPrefix.isEmpty()) lower else "$relPrefix/$lower"
+            fun scanDir(childrenUri: Uri, relPrefix: String, depth: Int) {
+                if (depth > 3) return
+                val projection = arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE
+                )
+                contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val docId = cursor.getString(0) ?: continue
+                        val name = cursor.getString(1) ?: continue
+                        val mime = cursor.getString(2) ?: ""
+                        val lower = name.lowercase()
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                        val relPath = if (relPrefix.isEmpty()) lower else "$relPrefix/$lower"
 
-                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        val subUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
-                        if (lower == "valve" || lower == "cstrike") {
-                            scanDir(subUri, "", depth + 1)
-                        } else if (lower == "maps" || lower == "gfx" || lower == "env" ||
-                            lower == "sprites" || lower == "models" || lower == "sound" ||
-                            relPrefix.startsWith("sound")
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            val subUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+                            if (lower == "valve" || lower == "cstrike") {
+                                scanDir(subUri, "", depth + 1)
+                            } else if (lower == "maps" || lower == "gfx" || lower == "env" ||
+                                lower == "sprites" || lower == "models" || lower == "sound" ||
+                                relPrefix.startsWith("sound")
+                            ) {
+                                scanDir(subUri, relPath, depth + 1)
+                            }
+                        } else if (lower.endsWith(".wad")) {
+                            try {
+                                val bytes = contentResolver.openInputStream(docUri)?.use { it.readBytes() }
+                                if (bytes != null && bytes.isNotEmpty()) {
+                                    texCount += nativeRegisterWadBytes(bytes)
+                                    wadCount++
+                                }
+                            } catch (_: Exception) {
+                            }
+                        } else if (lower.endsWith(".bsp")) {
+                            foundMaps.add(MapEntry(name, docUri))
+                        } else if (lower.endsWith(".tga") || lower.endsWith(".spr") ||
+                            lower.endsWith(".mdl") || lower.endsWith(".wav")
                         ) {
-                            scanDir(subUri, relPath, depth + 1)
-                        }
-                    } else if (lower.endsWith(".wad")) {
-                        try {
-                            val bytes = contentResolver.openInputStream(docUri)?.use { it.readBytes() }
-                            if (bytes != null && bytes.isNotEmpty()) {
-                                texCount += nativeRegisterWadBytes(bytes)
-                                wadCount++
-                            }
-                        } catch (_: Exception) {
-                        }
-                    } else if (lower.endsWith(".bsp")) {
-                        foundMaps.add(MapEntry(name, docUri))
-                    } else if (lower.endsWith(".tga") || lower.endsWith(".spr") || lower.endsWith(".mdl") || lower.endsWith(".wav")) {
-                        try {
-                            val bytes = contentResolver.openInputStream(docUri)?.use { it.readBytes() }
-                            if (bytes != null && bytes.isNotEmpty() && bytes.size <= 4 * 1024 * 1024) {
-                                nativeRegisterExternalAsset(relPath, bytes)
-                                assetCount++
-                            }
-                        } catch (_: Exception) {
+                            // Lazy index: store URI only (zero RAM spike on full 400 MB /valve/ folders!)
+                            indexedAssets[relPath] = docUri
                         }
                     }
                 }
             }
+
+            nativeClearRegisteredAssets()
+            scanDir(rootChildrenUri, "", 0)
+
+            runOnUiThread {
+                assetUriIndex.clear()
+                assetUriIndex.putAll(indexedAssets)
+                discoveredMaps.clear()
+                discoveredMaps.addAll(foundMaps)
+
+                Toast.makeText(
+                    this,
+                    "Indexed $wadCount WADs ($texCount tex), ${indexedAssets.size} lazy assets, ${foundMaps.size - 1} maps",
+                    Toast.LENGTH_LONG
+                ).show()
+
+                if (foundMaps.size > 1) {
+                    showMapPickerDialog()
+                }
+            }
+        }.start()
+    }
+
+    private fun preloadMapAssetsFromIndex(bspBytes: ByteArray) {
+        if (assetUriIndex.isEmpty() || bspBytes.size < 12) return
+        // Read BSP Lump 0 (Entities) offset/length to find skyname + referenced models/sprites/sounds
+        fun le32(ofs: Int): Int =
+            (bspBytes[ofs].toInt() and 0xFF) or
+                ((bspBytes[ofs + 1].toInt() and 0xFF) shl 8) or
+                ((bspBytes[ofs + 2].toInt() and 0xFF) shl 16) or
+                ((bspBytes[ofs + 3].toInt() and 0xFF) shl 24)
+
+        val entOfs = le32(4)
+        val entLen = le32(8)
+        if (entOfs < 0 || entLen <= 0 || entOfs + entLen > bspBytes.size) return
+
+        val entText = String(bspBytes, entOfs, entLen, Charsets.ISO_8859_1).lowercase()
+        val toLoad = LinkedHashSet<String>()
+
+        // Skybox faces (gfx/env/<sky>rt/lf/up/dn/ft/bk.tga)
+        val skyRegex = Regex("\"skyname\"\\s+\"([^\"]+)\"")
+        val skyName = skyRegex.find(entText)?.groupValues?.getOrNull(1) ?: "desert"
+        for (suf in arrayOf("rt", "lf", "up", "dn", "ft", "bk")) {
+            toLoad.add("gfx/env/${skyName}$suf.tga")
         }
 
-        nativeClearRegisteredAssets()
-        scanDir(rootChildrenUri, "", 0)
+        // Referenced .mdl, .spr, and .wav strings in map entity lump
+        val assetRegex = Regex("\"([^\"]+\\.(?:mdl|spr|wav))\"")
+        for (m in assetRegex.findAll(entText)) {
+            val raw = m.groupValues[1].replace('\\', '/').trimStart('/')
+            toLoad.add(raw)
+            if (raw.endsWith(".wav") && !raw.startsWith("sound/")) {
+                toLoad.add("sound/$raw")
+            }
+            if (raw.endsWith(".mdl") && raw.length > 4) {
+                toLoad.add(raw.substring(0, raw.length - 4) + "t.mdl")
+            }
+        }
 
-        discoveredMaps.clear()
-        discoveredMaps.addAll(foundMaps)
-
-        Toast.makeText(
-            this,
-            "Loaded $wadCount WADs ($texCount tex), $assetCount sky/mdl/spr assets, ${foundMaps.size - 1} maps",
-            Toast.LENGTH_LONG
-        ).show()
-
-        if (foundMaps.size > 1) {
-            showMapPickerDialog()
+        var loadedBytes = 0
+        val maxBudgetBytes = 48 * 1024 * 1024 // Cap per-map lazy preload safely at 48 MB
+        for (rel in toLoad) {
+            if (loadedBytes >= maxBudgetBytes) break
+            val uri = assetUriIndex[rel] ?: continue
+            try {
+                val data = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (data != null && data.isNotEmpty() && data.size <= 4 * 1024 * 1024) {
+                    nativeRegisterExternalAsset(rel, data)
+                    loadedBytes += data.size
+                }
+            } catch (_: Exception) {
+            }
         }
     }
 
     private fun loadBspFromUri(uri: Uri, name: String) {
-        try {
-            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            if (bytes == null || bytes.isEmpty()) {
-                Toast.makeText(this, "Selected file is empty", Toast.LENGTH_SHORT).show()
-                return
+        Thread {
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes == null || bytes.isEmpty()) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Selected file is empty", Toast.LENGTH_SHORT).show()
+                    }
+                    return@Thread
+                }
+                preloadMapAssetsFromIndex(bytes)
+                runOnUiThread {
+                    if (surfaceReady) {
+                        applyBspBytes(bytes, name)
+                    } else {
+                        pendingBspBytes = bytes
+                        pendingBspName = name
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Failed reading file: ${e.message}", Toast.LENGTH_LONG).show()
+                }
             }
-            if (surfaceReady) {
-                applyBspBytes(bytes, name)
-            } else {
-                pendingBspBytes = bytes
-                pendingBspName = name
-            }
-        } catch (e: Exception) {
-            Toast.makeText(this, "Failed reading file: ${e.message}", Toast.LENGTH_LONG).show()
-        }
+        }.start()
     }
 
     private fun queryDisplayName(uri: Uri): String {

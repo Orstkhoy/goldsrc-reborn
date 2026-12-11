@@ -1,6 +1,8 @@
 #pragma once
 
 #include "gsr/audio/audio_engine.hpp"
+#include "gsr/compat/client_bridge.hpp"
+#include "gsr/compat/server_bridge.hpp"
 #include "gsr/core/cvar.hpp"
 #include "gsr/core/job_system.hpp"
 #include "gsr/core/types.hpp"
@@ -11,6 +13,7 @@
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
 #include "gsr/rhi/rhi_device.hpp"
+#include "gsr/ui/hud_renderer.hpp"
 #include "gsr/world/world_simulation.hpp"
 
 #include <filesystem>
@@ -28,6 +31,8 @@ struct EngineConfig {
     std::string game_dir = "valve";
     std::filesystem::path base_path = ".";
     std::filesystem::path initial_map_path;
+    std::filesystem::path server_library_path;
+    std::filesystem::path client_library_path;
     bool load_default_testchamber = true;
     rhi::BackendType graphics_backend = rhi::BackendType::Auto;
     bool enable_gpu_validation = true;
@@ -73,6 +78,15 @@ public:
     u32 register_wad_bytes(std::span<const u8> wad_bytes);
     void register_external_asset(std::string relative_path, std::vector<u8> bytes);
     void clear_registered_assets();
+
+    [[nodiscard]] Result<bool> load_server_library(const std::filesystem::path& library_path);
+    [[nodiscard]] Result<bool> load_client_library(const std::filesystem::path& library_path);
+    [[nodiscard]] compat::ServerBridge& server_bridge() noexcept { return server_bridge_; }
+    [[nodiscard]] compat::ClientBridge& client_bridge() noexcept { return client_bridge_; }
+    [[nodiscard]] ui::HudRenderer& hud() noexcept { return hud_; }
+
+    void toggle_console_overlay() noexcept { console_overlay_open_ = !console_overlay_open_; }
+    [[nodiscard]] bool is_console_overlay_open() const noexcept { return console_overlay_open_; }
 
     bool execute_command(std::string_view line);
     [[nodiscard]] core::Console& console() noexcept { return console_; }
@@ -134,7 +148,17 @@ private:
     physics::BspCollisionWorld collision_;
     physics::PlayerMove player_;
     world::WorldSimulation world_sim_;
+    ui::HudRenderer hud_;
+    compat::ServerBridge server_bridge_;
+    compat::ClientBridge client_bridge_;
+    std::unique_ptr<compat::IServerHost> server_host_;
+    std::unique_ptr<compat::IClientHost> client_host_;
     u32 footstep_toggle_ = 0;
+    f32 last_frame_time_ = 0.0f;
+    bool console_overlay_open_ = false;
+    int hud_health_ = 100;
+    int hud_suit_ = 25;
+    std::string pending_changelevel_;
 
     // PVS & Dynamic Studio State
     formats::BspPvsData world_pvs_;
