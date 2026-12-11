@@ -454,14 +454,17 @@ void test_interactive_world_water_and_ladders() {
     expect(door_state == gsr::world::MoverState::Opening || door_state == gsr::world::MoverState::Open,
            "Blast door opens smoothly when triggered");
 
-    // 4. Water swimming physics test (place player inside cooling basin X=-340, Y=0, Z=24 -> Y-up (-340, 52, 0))
+    // 4. Water swimming physics test (place player inside cooling basin X=-340, Y=0, Z=36 -> Y-up (-340, 64, 0))
     gsr::physics::PlayerMove pm = engine.player();
-    pm.spawn_at_yup({-340.0f, 52.0f, 0.0f}, 0.0f);
+    pm.spawn_at_yup({-340.0f, 64.0f, 0.0f}, 0.0f);
     pm.set_noclip(false);
+    pm.step(engine.collision(), idle, 1.0f / 60.0f);
+    expect(pm.water_level() >= 2, "Player detects waist-deep cooling tank water volume");
+    const gsr::f32 water_z0 = pm.origin_goldsrc().z;
     gsr::physics::MoveCommand swim_up{};
     swim_up.jump = true;
-    for (int i = 0; i < 20; ++i) pm.step(engine.collision(), swim_up, 1.0f / 60.0f);
-    expect(pm.water_level() >= 1, "Player detects cooling tank water volume");
+    for (int i = 0; i < 12; ++i) pm.step(engine.collision(), swim_up, 1.0f / 60.0f);
+    expect(pm.origin_goldsrc().z > water_z0 + 5.0f, "Player swims upward with Jump buoyancy in water");
 
     // 5. Ladder climbing physics test (place player against ladder at X=200, Y=192, Z=36 -> Y-up (200, 64, -192))
     pm.spawn_at_yup({200.0f, 64.0f, -192.0f}, 0.0f);

@@ -166,8 +166,18 @@ i32 BspCollisionWorld::point_contents(Vec3 point_goldsrc, u32 hull_index) const 
 }
 
 bool BspCollisionWorld::is_in_water(Vec3 point_goldsrc) const noexcept {
-    const i32 c = point_contents(point_goldsrc, 1u);
-    return c == kContentsWater || c == kContentsSlime || c == kContentsLava;
+    for (const auto& wv : water_volumes_) {
+        if (point_in_aabb(point_goldsrc, wv.mins_goldsrc, wv.maxs_goldsrc)) {
+            return wv.contents == kContentsWater ||
+                   wv.contents == kContentsSlime ||
+                   wv.contents == kContentsLava;
+        }
+    }
+    if (valid_) {
+        const i32 c = hull_point_contents(head_nodes_[1], point_goldsrc);
+        return c == kContentsWater || c == kContentsSlime || c == kContentsLava;
+    }
+    return false;
 }
 
 bool BspCollisionWorld::is_touching_ladder(Vec3 origin_goldsrc, u32 hull_index) const noexcept {
