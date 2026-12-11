@@ -293,6 +293,24 @@ VkCompositeAlphaFlagBitsKHR choose_composite_alpha(VkCompositeAlphaFlagsKHR supp
     return VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
 }
 
+bool is_rotated_90_or_270(VkSurfaceTransformFlagBitsKHR transform) noexcept {
+    return transform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ||
+           transform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
+}
+
+math::Mat4 make_pre_transform_matrix(VkSurfaceTransformFlagBitsKHR transform) noexcept {
+    switch (transform) {
+        case VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR:
+            return math::rotate_z(math::kPi * 0.5f);
+        case VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR:
+            return math::rotate_z(math::kPi);
+        case VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR:
+            return math::rotate_z(-math::kPi * 0.5f);
+        default:
+            return math::Mat4{};
+    }
+}
+
 bool create_native_surface(VkInstance instance, const NativeSurfaceDesc& desc, VkSurfaceKHR& out_surface) {
     out_surface = VK_NULL_HANDLE;
 #if defined(_WIN32)
@@ -728,7 +746,9 @@ public:
             recreate_swapchain();
             return true;
         }
-        if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
+        if (acq == VK_SUBOPTIMAL_KHR) {
+            needs_recreate_ = true;
+        } else if (acq != VK_SUCCESS) {
             return false;
         }
 
@@ -1148,6 +1168,7 @@ private:
         }
 
         sc_ci.preTransform = caps.currentTransform;
+        pre_transform_ = caps.currentTransform;
         sc_ci.compositeAlpha = choose_composite_alpha(caps.supportedCompositeAlpha);
         sc_ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
         sc_ci.clipped = VK_TRUE;
@@ -1537,11 +1558,19 @@ private:
         VkRect2D scissor{{0, 0}, swapchain_extent_};
         vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-        const f32 aspect = static_cast<f32>(swapchain_extent_.width) /
-                           static_cast<f32>(std::max<u32>(swapchain_extent_.height, 1u));
+        // On Android landscape, swapchain_extent_ is in portrait pre-rotated buffer dimensions
+        // when pre_transform_ is ROTATE_90 or ROTATE_270, so compute display aspect accordingly!
+        const bool swapped_axes = is_rotated_90_or_270(pre_transform_);
+        const f32 disp_w = static_cast<f32>(swapped_axes ? swapchain_extent_.height : swapchain_extent_.width);
+        const f32 disp_h = static_cast<f32>(std::max<u32>(swapped_axes ? swapchain_extent_.width : swapchain_extent_.height, 1u));
+        const f32 aspect = disp_w / disp_h;
+        const math::Mat4 pre_rot = make_pre_transform_matrix(pre_transform_);
 
         if (has_world_ && world_pipeline_ != VK_NULL_HANDLE) {
-            const math::Mat4 proj = math::perspective_vk(75.0f * math::kPi / 180.0f, aspect, 4.0f, 16384.0f);
+            const math::Mat4 proj = math::multiply(
+                pre_rot,
+                math::perspective_vk(75.0f * math::kPi / 180.0f, aspect, 4.0f, 16384.0f)
+            );
             const f32 pitch = std::clamp(input.camera_pitch, -1.52f, 1.52f);
             const Vec3 forward{
                 std::cos(pitch) * std::sin(input.camera_yaw),
@@ -1641,7 +1670,10 @@ private:
             vkCmdBindVertexBuffers(cmd, 0, 1, &vertex_buffer_, &offset);
             vkCmdBindIndexBuffer(cmd, index_buffer_, 0, VK_INDEX_TYPE_UINT16);
 
-            const math::Mat4 proj = math::perspective_vk(60.0f * math::kPi / 180.0f, aspect, 0.1f, 64.0f);
+            const math::Mat4 proj = math::multiply(
+                pre_rot,
+                math::perspective_vk(60.0f * math::kPi / 180.0f, aspect, 0.1f, 64.0f)
+            );
             const f32 pitch = std::clamp(input.camera_pitch, -1.1f, 1.25f);
             const f32 dist = std::clamp(input.camera_distance, 2.2f, 10.0f);
             const Vec3 eye{
@@ -1783,6 +1815,7 @@ private:
     VkFormat swapchain_format_ = VK_FORMAT_B8G8R8A8_UNORM;
     VkFormat depth_format_ = VK_FORMAT_D32_SFLOAT;
     VkExtent2D swapchain_extent_{};
+    VkSurfaceTransformFlagBitsKHR pre_transform_ = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     std::vector<VkImageView> swapchain_image_views_;
     std::vector<VkFramebuffer> framebuffers_;
 
@@ -1870,9 +1903,9 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = desc.app_name.c_str();
-    app_info.applicationVersion = VK_MAKE_VERSION(0, 4, 0);
+    app_info.applicationVersion = VK_MAKE_VERSION(0, 4, 1);
     app_info.pEngineName = "GoldSrc Reborn";
-    app_info.engineVersion = VK_MAKE_VERSION(0, 4, 0);
+    app_info.engineVersion = VK_MAKE_VERSION(0, 4, 1);
     app_info.apiVersion = VK_API_VERSION_1_1;
 
     std::vector<const char*> enabled_layers;

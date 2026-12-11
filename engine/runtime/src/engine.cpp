@@ -292,7 +292,7 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     game_dir_ = config.game_dir;
     register_default_cvars_and_commands();
 
-    core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first v0.4.0)");
+    core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first v0.4.1)");
     core::log_info("Engine", "JobSystem ready with " + std::to_string(jobs_.worker_count()) + " worker threads.");
 
     vfs_.clear_mounts();

@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.Surface
@@ -89,7 +90,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
 
         statusLabel = TextView(this).apply {
-            text = "GoldSrc Reborn v0.4.0 [Vulkan]"
+            text = "GoldSrc Reborn v0.4.1 [Vulkan]"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.argb(145, 12, 14, 18))
             setPadding(14, 10, 14, 10)
@@ -343,6 +344,22 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun queryDisplayName(uri: Uri): String {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val col = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (col >= 0) {
+                        val name = cursor.getString(col)
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "map.bsp"
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
@@ -351,7 +368,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val uri: Uri = data?.data ?: return
 
         if (requestCode == REQ_OPEN_BSP) {
-            val name = uri.lastPathSegment?.substringAfterLast('/') ?: "map.bsp"
+            val name = queryDisplayName(uri)
             loadBspFromUri(uri, name)
         } else if (requestCode == REQ_OPEN_FOLDER) {
             try {

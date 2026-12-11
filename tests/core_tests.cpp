@@ -346,6 +346,12 @@ void test_math() {
     const auto proj = gsr::math::perspective_vk(60.0f * gsr::math::kPi / 180.0f, 16.0f / 9.0f, 0.1f, 64.0f);
     expect(proj.at(1, 1) < 0.0f, "Vulkan perspective flips Y axis");
     expect(proj.at(2, 3) < 0.0f, "Right-handed perspective sets w = -z");
+
+    // Verify Android Vulkan pre-rotation (+90 deg maps clip (0, -1) top -> (+1, 0) buffer right)
+    const auto rot90 = gsr::math::rotate_z(gsr::math::kPi * 0.5f);
+    const gsr::f32 bx = rot90.at(0, 0) * 0.0f + rot90.at(1, 0) * (-1.0f);
+    const gsr::f32 by = rot90.at(0, 1) * 0.0f + rot90.at(1, 1) * (-1.0f);
+    expect(std::fabs(bx - 1.0f) < 1e-4f && std::fabs(by) < 1e-4f, "Vulkan ROTATE_90 pre-rotation maps top->+X");
 }
 
 } // namespace

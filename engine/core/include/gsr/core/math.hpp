@@ -91,6 +91,17 @@ inline Mat4 rotate_x(f32 radians) noexcept {
     return out;
 }
 
+inline Mat4 rotate_z(f32 radians) noexcept {
+    const f32 c = std::cos(radians);
+    const f32 s = std::sin(radians);
+    Mat4 out{};
+    out.at(0, 0) = c;
+    out.at(1, 0) = -s;
+    out.at(0, 1) = s;
+    out.at(1, 1) = c;
+    return out;
+}
+
 // Right-handed look-at view matrix.
 inline Mat4 look_at(Vec3 eye, Vec3 target, Vec3 up) noexcept {
     const Vec3 f = normalize(sub(target, eye));
