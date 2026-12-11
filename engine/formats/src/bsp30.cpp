@@ -14,6 +14,8 @@ namespace gsr::formats {
 namespace {
 
 constexpr std::size_t kBspPlaneDiskSize   = 20;
+constexpr std::size_t kBspNodeDiskSize    = 24;
+constexpr std::size_t kBspLeafDiskSize    = 28;
 constexpr std::size_t kBspTexInfoDiskSize = 40;
 constexpr std::size_t kBspFaceDiskSize    = 20;
 constexpr std::size_t kBspEdgeDiskSize    = 4;
@@ -30,6 +32,11 @@ T read_le(const u8* ptr) noexcept {
 // Determinant is +1, preserving triangle handedness.
 Vec3 goldsrc_to_yup(Vec3 g) noexcept {
     return {g.x, g.z, -g.y};
+}
+
+// Inverse conversion from right-handed Vulkan Y-up back to GoldSrc Z-up (x, -z, y).
+Vec3 yup_to_goldsrc(Vec3 v) noexcept {
+    return {v.x, -v.z, v.y};
 }
 
 struct BspPlane {
@@ -64,8 +71,17 @@ struct BspModel {
     Vec3 mins{};
     Vec3 maxs{};
     Vec3 origin{};
+    i32 headnode0 = 0;
+    i32 visleafs = 0;
     i32 firstface = 0;
     i32 numfaces = 0;
+};
+
+struct PendingFaceRange {
+    u32 bsp_face_index = 0;
+    u32 local_first_index = 0;
+    u32 index_count = 0;
+    bool is_submodel = false;
 };
 
 struct ParsedEntity {
@@ -315,6 +331,125 @@ Result<BspSummary> inspect_bsp30(std::span<const u8> bytes) {
     return summary;
 }
 
+bool has_valid_pvs(const BspPvsData& pvs) noexcept {
+    return !pvs.planes.empty() &&
+           !pvs.nodes.empty() &&
+           pvs.leaves.size() > 1u &&
+           !pvs.visibility.empty() &&
+           pvs.vis_leafs > 0 &&
+           pvs.head_node >= 0 &&
+           static_cast<std::size_t>(pvs.head_node) < pvs.nodes.size();
+}
+
+i32 find_bsp_leaf(const BspPvsData& pvs, Vec3 pos_yup) noexcept {
+    if (pvs.leaves.empty() ||
+        !std::isfinite(pos_yup.x) || !std::isfinite(pos_yup.y) || !std::isfinite(pos_yup.z)) {
+        return 0;
+    }
+    if (pvs.head_node < 0) {
+        const i32 leaf_idx = -(pvs.head_node + 1);
+        return (leaf_idx >= 0 && static_cast<std::size_t>(leaf_idx) < pvs.leaves.size()) ? leaf_idx : 0;
+    }
+    if (pvs.nodes.empty() || pvs.planes.empty()) {
+        return 0;
+    }
+
+    const Vec3 p = yup_to_goldsrc(pos_yup);
+    i32 node_idx = pvs.head_node;
+    int guard = 0;
+
+    while (node_idx >= 0) {
+        if (++guard > 4096 || static_cast<std::size_t>(node_idx) >= pvs.nodes.size()) {
+            return 0;
+        }
+        const BspNode& node = pvs.nodes[static_cast<std::size_t>(node_idx)];
+        if (node.plane_num >= pvs.planes.size()) {
+            return 0;
+        }
+        const BspVisPlane& pl = pvs.planes[node.plane_num];
+        f32 d = 0.0f;
+        if (pl.type == 0) {
+            d = p.x - pl.dist;
+        } else if (pl.type == 1) {
+            d = p.y - pl.dist;
+        } else if (pl.type == 2) {
+            d = p.z - pl.dist;
+        } else {
+            d = pl.normal.x * p.x + pl.normal.y * p.y + pl.normal.z * p.z - pl.dist;
+        }
+        if (!std::isfinite(d)) {
+            return 0;
+        }
+        node_idx = (d >= 0.0f) ? static_cast<i32>(node.children[0]) : static_cast<i32>(node.children[1]);
+    }
+
+    const i32 leaf_idx = -(node_idx + 1);
+    if (leaf_idx < 0 || static_cast<std::size_t>(leaf_idx) >= pvs.leaves.size()) {
+        return 0;
+    }
+    return leaf_idx;
+}
+
+void decompress_pvs_row(const BspPvsData& pvs, i32 leaf_index, std::vector<u8>& out_bitset) {
+    const std::size_t max_leaves = (pvs.leaves.size() > 1u) ? (pvs.leaves.size() - 1u) : 0u;
+    std::size_t vis_leaf_count = max_leaves;
+    if (pvs.vis_leafs > 0) {
+        vis_leaf_count = std::min<std::size_t>(static_cast<std::size_t>(pvs.vis_leafs), max_leaves);
+    }
+    vis_leaf_count = std::min<std::size_t>(vis_leaf_count, 65536u);
+
+    const std::size_t row_bytes = (vis_leaf_count + 7u) / 8u;
+    if (row_bytes == 0u) {
+        out_bitset.clear();
+        return;
+    }
+
+    if (leaf_index <= 0 ||
+        static_cast<std::size_t>(leaf_index) >= pvs.leaves.size() ||
+        pvs.visibility.empty()) {
+        out_bitset.assign(row_bytes, 0xFFu);
+        return;
+    }
+
+    const i32 vis_ofs = pvs.leaves[static_cast<std::size_t>(leaf_index)].vis_offset;
+    if (vis_ofs < 0 || static_cast<std::size_t>(vis_ofs) >= pvs.visibility.size()) {
+        out_bitset.assign(row_bytes, 0xFFu);
+        return;
+    }
+
+    out_bitset.assign(row_bytes, 0u);
+    std::size_t in_pos = static_cast<std::size_t>(vis_ofs);
+    std::size_t out_pos = 0;
+
+    while (out_pos < row_bytes && in_pos < pvs.visibility.size()) {
+        const u8 c = pvs.visibility[in_pos++];
+        if (c != 0u) {
+            out_bitset[out_pos++] = c;
+        } else {
+            if (in_pos >= pvs.visibility.size()) {
+                break;
+            }
+            const u8 zero_run = pvs.visibility[in_pos++];
+            if (zero_run == 0u) {
+                break;
+            }
+            out_pos += std::min<std::size_t>(static_cast<std::size_t>(zero_run), row_bytes - out_pos);
+        }
+    }
+}
+
+bool is_leaf_visible(std::span<const u8> pvs_bitset, i32 leaf_index) noexcept {
+    if (leaf_index <= 0) {
+        return false;
+    }
+    const std::size_t bit_idx = static_cast<std::size_t>(leaf_index - 1);
+    const std::size_t byte_idx = bit_idx >> 3u;
+    if (byte_idx >= pvs_bitset.size()) {
+        return false;
+    }
+    return (pvs_bitset[byte_idx] & static_cast<u8>(1u << (bit_idx & 7u))) != 0u;
+}
+
 Result<BspWorldMesh> build_bsp30_world(
     std::span<const u8> bsp_bytes,
     const std::unordered_map<std::string, DecodedTexture>& external_textures
@@ -404,20 +539,132 @@ Result<BspWorldMesh> build_bsp30_world(
                 }
             } else {
                 const std::string lower_mod = to_lower_ascii(mod_it->second);
-                if (lower_mod.size() > 4 && lower_mod.substr(lower_mod.size() - 4) == ".mdl") {
+                const bool is_mdl = lower_mod.size() > 4 && lower_mod.substr(lower_mod.size() - 4) == ".mdl";
+                const bool is_spr_ext = lower_mod.size() > 4 && lower_mod.substr(lower_mod.size() - 4) == ".spr";
+                const bool is_spr_cls = (cls == "env_glow" || cls == "env_sprite" || cls == "cycler_sprite");
+
+                if (is_mdl) {
                     if (const auto org_it = ent.kv.find("origin"); org_it != ent.kv.end()) {
                         Vec3 g_org{};
                         if (parse_vec3_string(org_it->second, g_org)) {
                             BspStudioProp prop{};
                             prop.model_path = mod_it->second;
                             prop.origin_yup = goldsrc_to_yup(g_org);
+
                             if (const auto ang_it = ent.kv.find("angle"); ang_it != ent.kv.end()) {
                                 try {
-                                    prop.yaw_radians = std::stof(ang_it->second) * math::kPi / 180.0f;
+                                    const f32 yaw_deg = std::stof(ang_it->second);
+                                    if (std::isfinite(yaw_deg)) {
+                                        prop.yaw_radians = yaw_deg * math::kPi / 180.0f;
+                                        prop.angles.y = yaw_deg;
+                                    }
                                 } catch (...) {
                                 }
                             }
+                            if (const auto angs_it = ent.kv.find("angles"); angs_it != ent.kv.end()) {
+                                Vec3 ang{};
+                                if (parse_vec3_string(angs_it->second, ang)) {
+                                    prop.angles = ang;
+                                    prop.yaw_radians = ang.y * math::kPi / 180.0f;
+                                }
+                            }
+                            if (const auto seq_it = ent.kv.find("sequence"); seq_it != ent.kv.end()) {
+                                try {
+                                    prop.sequence = std::max<i32>(0, std::stoi(seq_it->second));
+                                } catch (...) {
+                                }
+                            }
+                            if (const auto fr_it = ent.kv.find("framerate"); fr_it != ent.kv.end()) {
+                                try {
+                                    const f32 fr = std::stof(fr_it->second);
+                                    if (std::isfinite(fr) && fr >= 0.0f) {
+                                        prop.framerate = fr;
+                                    }
+                                } catch (...) {
+                                }
+                            }
+
                             world.studio_props.push_back(std::move(prop));
+                        }
+                    }
+                } else if (is_spr_cls || is_spr_ext) {
+                    if (const auto org_it = ent.kv.find("origin"); org_it != ent.kv.end()) {
+                        Vec3 g_org{};
+                        if (parse_vec3_string(org_it->second, g_org)) {
+                            BspSpriteEntity spr{};
+                            spr.model_path = mod_it->second;
+                            spr.origin_yup = goldsrc_to_yup(g_org);
+                            spr.is_glow = (cls == "env_glow");
+                            spr.rendermode = spr.is_glow ? 3 : 0;
+                            spr.renderamt = 1.0f;
+                            spr.rendercolor = {1.0f, 1.0f, 1.0f};
+
+                            if (const auto sc_it = ent.kv.find("scale"); sc_it != ent.kv.end()) {
+                                try {
+                                    const f32 s = std::stof(sc_it->second);
+                                    if (std::isfinite(s) && s > 0.0f) {
+                                        spr.scale = s;
+                                    }
+                                } catch (...) {
+                                }
+                            }
+                            if (const auto fr_it = ent.kv.find("framerate"); fr_it != ent.kv.end()) {
+                                try {
+                                    const f32 fr = std::stof(fr_it->second);
+                                    if (std::isfinite(fr) && fr >= 0.0f) {
+                                        spr.framerate = fr;
+                                    }
+                                } catch (...) {
+                                }
+                            }
+                            if (const auto rm_it = ent.kv.find("rendermode"); rm_it != ent.kv.end()) {
+                                try {
+                                    spr.rendermode = std::stoi(rm_it->second);
+                                } catch (...) {
+                                }
+                            }
+                            if (const auto ra_it = ent.kv.find("renderamt"); ra_it != ent.kv.end()) {
+                                try {
+                                    const f32 amt = std::stof(ra_it->second);
+                                    if (std::isfinite(amt) && spr.rendermode != 0) {
+                                        spr.renderamt = std::clamp(amt / 255.0f, 0.0f, 1.0f);
+                                    }
+                                } catch (...) {
+                                }
+                            }
+                            if (spr.rendermode == 0) {
+                                // GoldSrc kRenderNormal always renders opaque regardless of Hammer's default renderamt=0.
+                                spr.renderamt = 1.0f;
+                            }
+                            if (const auto rc_it = ent.kv.find("rendercolor"); rc_it != ent.kv.end()) {
+                                Vec3 rc{};
+                                if (parse_vec3_string(rc_it->second, rc)) {
+                                    if (rc.x > 0.0f || rc.y > 0.0f || rc.z > 0.0f) {
+                                        spr.rendercolor = {
+                                            std::clamp(rc.x / 255.0f, 0.0f, 1.0f),
+                                            std::clamp(rc.y / 255.0f, 0.0f, 1.0f),
+                                            std::clamp(rc.z / 255.0f, 0.0f, 1.0f)
+                                        };
+                                    }
+                                }
+                            }
+                            if (const auto ang_it = ent.kv.find("angle"); ang_it != ent.kv.end()) {
+                                try {
+                                    const f32 yaw_deg = std::stof(ang_it->second);
+                                    if (std::isfinite(yaw_deg)) {
+                                        spr.angles.y = yaw_deg;
+                                    }
+                                } catch (...) {
+                                }
+                            }
+                            if (const auto angs_it = ent.kv.find("angles"); angs_it != ent.kv.end()) {
+                                Vec3 ang{};
+                                if (parse_vec3_string(angs_it->second, ang)) {
+                                    spr.angles = ang;
+                                }
+                            }
+
+                            world.sprite_entities.push_back(std::move(spr));
                         }
                     }
                 }
@@ -494,8 +741,76 @@ Result<BspWorldMesh> build_bsp30_world(
         models[i].mins = {read_le<f32>(p + 0), read_le<f32>(p + 4), read_le<f32>(p + 8)};
         models[i].maxs = {read_le<f32>(p + 12), read_le<f32>(p + 16), read_le<f32>(p + 20)};
         models[i].origin = {read_le<f32>(p + 24), read_le<f32>(p + 28), read_le<f32>(p + 32)};
+        models[i].headnode0 = read_le<i32>(p + 36);
+        models[i].visleafs = read_le<i32>(p + 52);
         models[i].firstface = read_le<i32>(p + 56);
         models[i].numfaces = read_le<i32>(p + 60);
+    }
+
+    // 2b. Parse PVS Lumps (Planes, Lump 4 Visibility, Lump 5 Nodes, Lump 10 Leaves, Lump 11 MarkSurfaces)
+    world.pvs.planes.resize(planes.size());
+    for (std::size_t i = 0; i < planes.size(); ++i) {
+        world.pvs.planes[i] = BspVisPlane{planes[i].normal, planes[i].dist, planes[i].type};
+    }
+
+    const auto vis_raw = lump_span(BspLumpType::Visibility);
+    world.pvs.visibility.assign(vis_raw.begin(), vis_raw.end());
+
+    const auto nodes_raw = lump_span(BspLumpType::Nodes);
+    const std::size_t node_count = nodes_raw.size() / kBspNodeDiskSize;
+    world.pvs.nodes.resize(node_count);
+    for (std::size_t i = 0; i < node_count; ++i) {
+        const u8* p = nodes_raw.data() + i * kBspNodeDiskSize;
+        BspNode& n = world.pvs.nodes[i];
+        n.plane_num = read_le<u32>(p + 0);
+        n.children[0] = read_le<i16>(p + 4);
+        n.children[1] = read_le<i16>(p + 6);
+        n.mins[0] = read_le<i16>(p + 8);
+        n.mins[1] = read_le<i16>(p + 10);
+        n.mins[2] = read_le<i16>(p + 12);
+        n.maxs[0] = read_le<i16>(p + 14);
+        n.maxs[1] = read_le<i16>(p + 16);
+        n.maxs[2] = read_le<i16>(p + 18);
+        n.first_face = read_le<u16>(p + 20);
+        n.num_faces = read_le<u16>(p + 22);
+    }
+
+    const auto leaves_raw = lump_span(BspLumpType::Leaves);
+    const std::size_t leaf_count = leaves_raw.size() / kBspLeafDiskSize;
+    world.pvs.leaves.resize(leaf_count);
+    for (std::size_t i = 0; i < leaf_count; ++i) {
+        const u8* p = leaves_raw.data() + i * kBspLeafDiskSize;
+        BspLeaf& lf = world.pvs.leaves[i];
+        lf.contents = read_le<i32>(p + 0);
+        lf.vis_offset = read_le<i32>(p + 4);
+        lf.mins[0] = read_le<i16>(p + 8);
+        lf.mins[1] = read_le<i16>(p + 10);
+        lf.mins[2] = read_le<i16>(p + 12);
+        lf.maxs[0] = read_le<i16>(p + 14);
+        lf.maxs[1] = read_le<i16>(p + 16);
+        lf.maxs[2] = read_le<i16>(p + 18);
+        lf.first_marksurface = read_le<u16>(p + 20);
+        lf.num_marksurfaces = read_le<u16>(p + 22);
+    }
+
+    const auto ms_raw = lump_span(BspLumpType::MarkSurfaces);
+    const std::size_t ms_count = ms_raw.size() / sizeof(u16);
+    world.pvs.marksurfaces.resize(ms_count);
+    for (std::size_t i = 0; i < ms_count; ++i) {
+        world.pvs.marksurfaces[i] = read_le<u16>(ms_raw.data() + i * sizeof(u16));
+    }
+
+    const i32 max_leaf_count = (world.pvs.leaves.size() > 1u)
+                                   ? static_cast<i32>(std::min<std::size_t>(world.pvs.leaves.size() - 1u, 65536u))
+                                   : 0;
+    if (!models.empty()) {
+        world.pvs.head_node = models[0].headnode0;
+        world.pvs.vis_leafs = std::clamp(models[0].visleafs, 0, max_leaf_count);
+        world.pvs.world_face_count = static_cast<u32>(std::max<i32>(0, models[0].numfaces));
+    } else {
+        world.pvs.head_node = 0;
+        world.pvs.vis_leafs = max_leaf_count;
+        world.pvs.world_face_count = static_cast<u32>(faces.size());
     }
 
     // 3. Parse Textures Lump (embedded miptex -> external WAD -> procedural fallback)
@@ -557,8 +872,9 @@ Result<BspWorldMesh> build_bsp30_world(
     LightmapAtlasPacker lm_packer(2048, 2048);
 
     std::vector<std::vector<u32>> indices_by_texture(world.textures.size());
+    std::vector<std::vector<PendingFaceRange>> face_ranges_by_texture(world.textures.size());
 
-    auto process_face_range = [&](i32 first_face, i32 num_faces, Vec3 offset_goldsrc) {
+    auto process_face_range = [&](i32 first_face, i32 num_faces, Vec3 offset_goldsrc, bool is_submodel) {
         if (first_face < 0 || num_faces <= 0) return;
         const std::size_t end_face = std::min<std::size_t>(
             faces.size(),
@@ -581,9 +897,10 @@ Result<BspWorldMesh> build_bsp30_world(
             std::vector<Vec3> poly;
             poly.reserve(static_cast<std::size_t>(face.numedges));
             for (i32 ei = 0; ei < face.numedges; ++ei) {
-                const std::size_t se_idx = static_cast<std::size_t>(face.firstedge + ei);
+                const std::size_t se_idx =
+                    static_cast<std::size_t>(face.firstedge) + static_cast<std::size_t>(ei);
                 if (se_idx >= surfedges.size()) break;
-                const i32 se = surfedges[se_idx];
+                const i64 se = static_cast<i64>(surfedges[se_idx]);
                 const std::size_t edge_idx = static_cast<std::size_t>(se >= 0 ? se : -se);
                 if (edge_idx >= edges.size()) break;
                 const u16 v_idx = (se >= 0) ? edges[edge_idx].v0 : edges[edge_idx].v1;
@@ -690,6 +1007,7 @@ Result<BspWorldMesh> build_bsp30_world(
             const bool flip_winding = math::dot(tri_n, yn) < 0.0f;
 
             auto& bucket = indices_by_texture[tex_idx];
+            const u32 local_first = static_cast<u32>(bucket.size());
             for (std::size_t k = 1; k + 1 < poly.size(); ++k) {
                 const u32 i0 = base_vert;
                 const u32 i1 = base_vert + static_cast<u32>(k);
@@ -704,12 +1022,21 @@ Result<BspWorldMesh> build_bsp30_world(
                     bucket.push_back(i2);
                 }
             }
+            const u32 local_count = static_cast<u32>(bucket.size()) - local_first;
+            if (local_count > 0u) {
+                face_ranges_by_texture[tex_idx].push_back(PendingFaceRange{
+                    static_cast<u32>(fi),
+                    local_first,
+                    local_count,
+                    is_submodel
+                });
+            }
         }
     };
 
     if (!models.empty()) {
         // Model 0 is the main static worldspawn geometry
-        process_face_range(models[0].firstface, models[0].numfaces, {0.0f, 0.0f, 0.0f});
+        process_face_range(models[0].firstface, models[0].numfaces, {0.0f, 0.0f, 0.0f}, false);
 
         // Visible brush submodels (doors, crates, bridges, func_wall)
         for (std::size_t m = 1; m < models.size(); ++m) {
@@ -721,7 +1048,7 @@ Result<BspWorldMesh> build_bsp30_world(
                 org.y += it->second.y;
                 org.z += it->second.z;
             }
-            process_face_range(models[m].firstface, models[m].numfaces, org);
+            process_face_range(models[m].firstface, models[m].numfaces, org, true);
         }
 
         if (!found_spawn) {
@@ -734,20 +1061,37 @@ Result<BspWorldMesh> build_bsp30_world(
         }
     } else {
         // Fallback for synthetic/minimal BSPs with no models lump
-        process_face_range(0, static_cast<i32>(faces.size()), {0.0f, 0.0f, 0.0f});
+        process_face_range(0, static_cast<i32>(faces.size()), {0.0f, 0.0f, 0.0f}, false);
     }
 
-    // 5. Flatten per-texture index buckets into contiguous draw batches
+    // 5. Flatten per-texture index buckets into contiguous draw batches & aligned per-face ranges
     for (u32 ti = 0; ti < static_cast<u32>(indices_by_texture.size()); ++ti) {
         const auto& bucket = indices_by_texture[ti];
         if (bucket.empty()) continue;
+
+        const u32 batch_first = static_cast<u32>(world.indices.size());
         BspDrawBatch batch{};
         batch.texture_index = ti;
-        batch.first_index = static_cast<u32>(world.indices.size());
+        batch.first_index = batch_first;
         batch.index_count = static_cast<u32>(bucket.size());
         batch.alpha_masked = world.textures[ti].alpha_masked;
+        batch.is_sky = texture_sky[ti];
+        batch.is_liquid = texture_liquid[ti];
         world.indices.insert(world.indices.end(), bucket.begin(), bucket.end());
         world.batches.push_back(batch);
+
+        for (const auto& pr : face_ranges_by_texture[ti]) {
+            world.face_draw_ranges.push_back(BspFaceDrawRange{
+                pr.bsp_face_index,
+                ti,
+                batch_first + pr.local_first_index,
+                pr.index_count,
+                batch.alpha_masked,
+                batch.is_sky,
+                batch.is_liquid,
+                pr.is_submodel
+            });
+        }
     }
 
     world.lightmap_width = lm_packer.width();

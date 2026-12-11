@@ -10,7 +10,8 @@ namespace gsr::physics {
 
 namespace {
 
-constexpr f32 kGravity        = 800.0f;
+constexpr f32 kMinGravity     = -2000.0f;
+constexpr f32 kMaxGravity     = 10000.0f;
 constexpr f32 kMaxSpeed       = 320.0f;
 constexpr f32 kCrouchSpeed    = 130.0f;
 constexpr f32 kFriction       = 4.0f;
@@ -38,6 +39,13 @@ Vec3 clip_velocity(Vec3 in, Vec3 normal) noexcept {
 }
 
 } // namespace
+
+void PlayerMove::set_gravity(f32 gravity) noexcept {
+    if (!std::isfinite(gravity)) {
+        return;
+    }
+    gravity_ = std::clamp(gravity, kMinGravity, kMaxGravity);
+}
 
 void PlayerMove::spawn_at_yup(Vec3 eye_pos_yup, f32 /*yaw_rad*/) noexcept {
     const Vec3 eye_g = BspCollisionWorld::yup_to_goldsrc(eye_pos_yup);
@@ -242,8 +250,8 @@ void PlayerMove::step_slide_move(const BspCollisionWorld& world, f32 dt) noexcep
 }
 
 void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept {
+    if (!std::isfinite(dt) || dt <= 0.0f) return;
     dt = std::clamp(dt, 0.0f, 0.05f);
-    if (dt <= 0.0f) return;
 
     if (noclip_ || !world.valid()) {
         step_noclip(cmd, dt);
@@ -257,7 +265,8 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
             origin_.z -= 18.0f;
         }
     } else if (!cmd.crouch && crouching_) {
-        const Vec3 stand_pos{origin_.x, origin_.y, origin_.z + 18.0f};
+        // Shift origin up by +18u only when grounded (matching crouch descent), never in mid-air.
+        const Vec3 stand_pos{origin_.x, origin_.y, on_ground_ ? (origin_.z + 18.0f) : origin_.z};
         const TraceResult tr = world.trace_hull(stand_pos, stand_pos, 1u);
         if (!tr.start_solid && !tr.all_solid) {
             crouching_ = false;
@@ -304,10 +313,10 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
         velocity_.z = 0.0f;
         step_slide_move(world, dt);
     } else {
-        velocity_.z -= kGravity * dt * 0.5f;
+        velocity_.z -= gravity_ * dt * 0.5f;
         air_accelerate(wish_dir, wish_speed, kAirAccelerate, dt);
         fly_move(world, dt);
-        velocity_.z -= kGravity * dt * 0.5f;
+        velocity_.z -= gravity_ * dt * 0.5f;
     }
 
     categorize_position(world);

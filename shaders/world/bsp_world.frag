@@ -46,7 +46,12 @@ void main() {
         if (skin.a < 0.5) {
             discard;
         }
-        float ndl = max(dot(normalize(in_normal), normalize(vec3(0.45, 0.85, 0.35))), 0.0);
+        if (pc.params.y >= 0.5) {
+            out_frag_color = vec4(skin.rgb, 1.0);
+            return;
+        }
+        vec3 n = (dot(in_normal, in_normal) > 1e-6) ? normalize(in_normal) : vec3(0.0, 1.0, 0.0);
+        float ndl = max(dot(n, normalize(vec3(0.45, 0.85, 0.35))), 0.0);
         vec3 studio_light = vec3(0.38, 0.40, 0.44) + vec3(0.85, 0.80, 0.72) * ndl;
         out_frag_color = vec4(clamp(skin.rgb * studio_light, 0.0, 1.0), 1.0);
         return;
@@ -55,12 +60,13 @@ void main() {
     vec4 albedo = texture(g_diffuse, in_uv);
 
     // Flag 2: Alpha-masked GoldSrc '{' textures (fences, grates, ladders)
-    if (in_flags > 1.5 && in_flags < 2.5 && albedo.a < 0.5) {
+    bool is_cutout = (in_flags > 1.5 && in_flags < 2.5);
+    if (is_cutout && albedo.a < 0.5) {
         discard;
     }
 
     vec3 light = vec3(1.0);
-    if (pc.params.y < 0.5 && in_flags < 0.5) {
+    if (pc.params.y < 0.5 && (in_flags < 0.5 || is_cutout)) {
         vec3 lm = texture(g_lightmap, in_lm_uv).rgb;
         light = lm * pc.params.x;
     } else if (pc.params.y >= 0.5) {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string_view>
 
 namespace gsr::core {
@@ -11,7 +12,10 @@ enum class LogLevel {
     Error
 };
 
+using LogSink = std::function<void(LogLevel level, std::string_view subsystem, std::string_view message)>;
+
 void set_min_log_level(LogLevel level) noexcept;
+void set_log_sink(LogSink sink);
 void log_message(LogLevel level, std::string_view subsystem, std::string_view message);
 
 inline void log_info(std::string_view subsystem, std::string_view message) {

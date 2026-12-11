@@ -2,6 +2,7 @@
 
 #include "gsr/core/types.hpp"
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -80,17 +81,6 @@ struct NativeSurfaceDesc {
     u32 height = 720;
 };
 
-struct FrameInput {
-    f32 time_seconds = 0.0f;
-    f32 camera_yaw = 0.65f;
-    f32 camera_pitch = 0.38f;
-    f32 camera_distance = 4.2f;
-    f32 overbright_scale = 1.85f;
-    bool use_free_camera = false;
-    Vec3 camera_position{0.0f, 64.0f, 0.0f};
-    bool fullbright_mode = false;
-};
-
 struct WorldVertexData {
     f32 pos[3];
     f32 normal[3];
@@ -109,6 +99,7 @@ struct WorldBatchData {
     u32 texture_index = 0;
     u32 first_index = 0;
     u32 index_count = 0;
+    bool is_sky = false;
 };
 
 struct WorldUploadData {
@@ -117,6 +108,57 @@ struct WorldUploadData {
     std::span<const WorldBatchData> batches;
     std::vector<WorldTextureData> textures;
     WorldTextureData lightmap_atlas;
+};
+
+// 6-sided GoldSrc skybox upload data (order: 0=rt, 1=bk, 2=lf, 3=ft, 4=up, 5=dn).
+struct SkyboxUploadData {
+    std::array<WorldTextureData, 6> faces;
+};
+
+struct StudioUploadData {
+    std::span<const WorldVertexData> initial_vertices;
+    std::span<const u32> indices;
+    std::span<const WorldBatchData> batches;
+    std::vector<WorldTextureData> textures;
+};
+
+enum class SpriteBlendMode : u8 {
+    AlphaBlend = 0,
+    Additive = 1
+};
+
+struct SpriteVertexData {
+    f32 pos[3];
+    f32 uv[2];
+    f32 color[4];
+};
+static_assert(sizeof(SpriteVertexData) == 36, "SpriteVertexData must be tightly packed (36 bytes)");
+
+struct SpriteBatchData {
+    u32 texture_index = 0;
+    u32 first_vertex = 0;
+    u32 vertex_count = 0;
+    SpriteBlendMode blend = SpriteBlendMode::AlphaBlend;
+};
+
+struct SpriteTextureUploadData {
+    std::vector<WorldTextureData> textures;
+};
+
+struct FrameInput {
+    f32 time_seconds = 0.0f;
+    f32 camera_yaw = 0.65f;
+    f32 camera_pitch = 0.38f;
+    f32 camera_distance = 4.2f;
+    f32 overbright_scale = 1.85f;
+    bool use_free_camera = false;
+    Vec3 camera_position{0.0f, 64.0f, 0.0f};
+    bool fullbright_mode = false;
+    std::span<const WorldBatchData> visible_batches{};
+    bool use_visible_batches = false;
+    std::span<const WorldVertexData> studio_vertices{};
+    std::span<const SpriteVertexData> sprite_vertices{};
+    std::span<const SpriteBatchData> sprite_batches{};
 };
 
 struct DeviceCreateDesc {

@@ -34,6 +34,12 @@ public:
     void end_frame_and_present() override {}
     void resize(u32, u32) override {}
     Result<bool> upload_world(const WorldUploadData&) override { return true; }
+    Result<bool> upload_skybox(const SkyboxUploadData&) override { return true; }
+    void clear_skybox() override {}
+    Result<bool> upload_studio_models(const StudioUploadData&) override { return true; }
+    void clear_studio_models() override {}
+    Result<bool> upload_sprite_textures(const SpriteTextureUploadData&) override { return true; }
+    void clear_sprite_textures() override {}
     bool render_demo_frame(const FrameInput&) override { return true; }
     void wait_idle() override {}
 

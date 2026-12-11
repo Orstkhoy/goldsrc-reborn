@@ -20,6 +20,10 @@
 #include "bsp_world_vert_spv.hpp"
 #include "demo_scene_frag_spv.hpp"
 #include "demo_scene_vert_spv.hpp"
+#include "skybox_frag_spv.hpp"
+#include "skybox_vert_spv.hpp"
+#include "sprite_frag_spv.hpp"
+#include "sprite_vert_spv.hpp"
 #endif
 
 #include <algorithm>
@@ -65,6 +69,22 @@ struct BspPushConstants {
     f32 params[4];
 };
 static_assert(sizeof(BspPushConstants) == 80, "BSP push constants must stay <= 128 bytes for mobile Vulkan");
+
+struct SkyboxVertex {
+    f32 pos[3];
+    f32 uv[2];
+};
+static_assert(sizeof(SkyboxVertex) == 20, "SkyboxVertex must remain tightly packed");
+
+struct SkyboxPushConstants {
+    f32 view_proj_rot[16];
+};
+static_assert(sizeof(SkyboxPushConstants) == 64, "Skybox push constants must stay <= 128 bytes for mobile Vulkan");
+
+struct SpritePushConstants {
+    f32 view_proj[16];
+};
+static_assert(sizeof(SpritePushConstants) == 64, "Sprite push constants must stay <= 128 bytes for mobile Vulkan");
 
 struct DemoGeometry {
     std::vector<DemoVertex> vertices;
@@ -336,6 +356,9 @@ public:
 
     ~VulkanDevice() override {
         wait_idle();
+        destroy_sprite_resources();
+        destroy_studio_resources();
+        destroy_skybox_resources();
         destroy_world_resources();
         destroy_swapchain_resources();
         destroy_render_resources();
@@ -375,6 +398,18 @@ public:
         }
         if (!create_world_pipeline_and_samplers()) {
             return Error{"Failed to create Vulkan BSP world graphics pipeline"};
+        }
+        if (!create_fallback_white_texture()) {
+            return Error{"Failed to create Vulkan 1x1 fallback white texture"};
+        }
+        if (!create_skybox_geometry_buffers()) {
+            return Error{"Failed to upload skybox cube geometry buffers to Vulkan"};
+        }
+        if (!create_skybox_pipeline()) {
+            return Error{"Failed to create Vulkan skybox graphics pipeline"};
+        }
+        if (!create_sprite_pipelines()) {
+            return Error{"Failed to create Vulkan sprite graphics pipelines"};
         }
 
         info_.has_swapchain = true;
@@ -521,6 +556,322 @@ public:
         return true;
     }
 
+    Result<bool> upload_skybox(const SkyboxUploadData& skybox) override {
+        if (surface_ == VK_NULL_HANDLE || command_pool_ == VK_NULL_HANDLE) {
+            return true; // Headless mode
+        }
+
+        for (const auto& face : skybox.faces) {
+            if (face.width == 0 || face.height == 0 ||
+                face.rgba8.size() < static_cast<std::size_t>(face.width) * face.height * 4u) {
+                return Error{"Skybox face texture data is invalid or incomplete"};
+            }
+        }
+
+        wait_idle();
+        destroy_skybox_resources();
+
+        for (std::size_t i = 0; i < skybox.faces.size(); ++i) {
+            if (!upload_rgba8_texture(skybox.faces[i], skybox_textures_[i])) {
+                destroy_skybox_resources();
+                return Error{"Failed to upload skybox face texture"};
+            }
+        }
+
+        VkDescriptorPoolSize pool_size{};
+        pool_size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        pool_size.descriptorCount = 6u;
+
+        VkDescriptorPoolCreateInfo pool_ci{};
+        pool_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        pool_ci.maxSets = 6u;
+        pool_ci.poolSizeCount = 1u;
+        pool_ci.pPoolSizes = &pool_size;
+
+        if (vkCreateDescriptorPool(device_, &pool_ci, nullptr, &skybox_desc_pool_) != VK_SUCCESS) {
+            destroy_skybox_resources();
+            return Error{"Failed to create descriptor pool for skybox"};
+        }
+
+        const std::array<VkDescriptorSetLayout, 6> layouts = {
+            single_tex_desc_layout_, single_tex_desc_layout_, single_tex_desc_layout_,
+            single_tex_desc_layout_, single_tex_desc_layout_, single_tex_desc_layout_
+        };
+        VkDescriptorSetAllocateInfo alloc_info{};
+        alloc_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        alloc_info.descriptorPool = skybox_desc_pool_;
+        alloc_info.descriptorSetCount = 6u;
+        alloc_info.pSetLayouts = layouts.data();
+
+        if (vkAllocateDescriptorSets(device_, &alloc_info, skybox_desc_sets_.data()) != VK_SUCCESS) {
+            destroy_skybox_resources();
+            return Error{"Failed to allocate descriptor sets for skybox"};
+        }
+
+        for (std::size_t i = 0; i < 6u; ++i) {
+            VkDescriptorImageInfo img_info{};
+            img_info.sampler = lightmap_sampler_; // CLAMP_TO_EDGE for seamless skybox corners
+            img_info.imageView = skybox_textures_[i].view;
+            img_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+            VkWriteDescriptorSet write{};
+            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            write.dstSet = skybox_desc_sets_[i];
+            write.dstBinding = 0;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            write.pImageInfo = &img_info;
+
+            vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+        }
+
+        has_skybox_ = true;
+        core::log_info(
+            "RHI/Vulkan",
+            "Uploaded 6-sided TGA skybox (" + std::to_string(skybox.faces[0].width) + "x" +
+                std::to_string(skybox.faces[0].height) + " per face)."
+        );
+        return true;
+    }
+
+    void clear_skybox() override {
+        if (surface_ == VK_NULL_HANDLE || device_ == VK_NULL_HANDLE) {
+            has_skybox_ = false;
+            return;
+        }
+        wait_idle();
+        destroy_skybox_resources();
+    }
+
+    Result<bool> upload_studio_models(const StudioUploadData& studio) override {
+        if (surface_ == VK_NULL_HANDLE || command_pool_ == VK_NULL_HANDLE) {
+            return true; // Headless mode
+        }
+        if (studio.initial_vertices.empty() || studio.indices.empty() || studio.batches.empty()) {
+            clear_studio_models();
+            return true;
+        }
+        if (studio.textures.empty()) {
+            return Error{"Studio model upload data has no textures"};
+        }
+
+        wait_idle();
+        destroy_studio_resources();
+
+        const VkMemoryPropertyFlags host_flags =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        const VkDeviceSize vb_size = static_cast<VkDeviceSize>(studio.initial_vertices.size() * sizeof(WorldVertexData));
+        const VkDeviceSize ib_size = static_cast<VkDeviceSize>(studio.indices.size() * sizeof(u32));
+
+        for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+            if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, studio_vb_[i], studio_vb_mem_[i])) {
+                destroy_studio_resources();
+                return Error{"Failed to allocate dynamic studio model vertex buffer"};
+            }
+            if (vkMapMemory(device_, studio_vb_mem_[i], 0, vb_size, 0, &studio_vb_mapped_[i]) != VK_SUCCESS) {
+                destroy_studio_resources();
+                return Error{"Failed to map dynamic studio model vertex buffer"};
+            }
+            std::memcpy(studio_vb_mapped_[i], studio.initial_vertices.data(), static_cast<std::size_t>(vb_size));
+        }
+
+        if (!create_buffer(ib_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, host_flags, studio_ib_, studio_ib_mem_)) {
+            destroy_studio_resources();
+            return Error{"Failed to allocate studio model index buffer"};
+        }
+        void* mapped_ib = nullptr;
+        if (vkMapMemory(device_, studio_ib_mem_, 0, ib_size, 0, &mapped_ib) != VK_SUCCESS) {
+            destroy_studio_resources();
+            return Error{"Failed to map studio model index buffer"};
+        }
+        std::memcpy(mapped_ib, studio.indices.data(), static_cast<std::size_t>(ib_size));
+        vkUnmapMemory(device_, studio_ib_mem_);
+
+        studio_textures_.reserve(studio.textures.size());
+        for (const auto& t : studio.textures) {
+            GpuTexture gpu_tex{};
+            if (!upload_rgba8_texture(t, gpu_tex)) {
+                destroy_studio_resources();
+                return Error{"Failed to upload studio model skin texture"};
+            }
+            studio_textures_.push_back(gpu_tex);
+        }
+
+        const u32 tex_count = static_cast<u32>(studio_textures_.size());
+        VkDescriptorPoolSize pool_size{};
+        pool_size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        pool_size.descriptorCount = tex_count * 2u;
+
+        VkDescriptorPoolCreateInfo pool_ci{};
+        pool_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        pool_ci.maxSets = tex_count;
+        pool_ci.poolSizeCount = 1u;
+        pool_ci.pPoolSizes = &pool_size;
+
+        if (vkCreateDescriptorPool(device_, &pool_ci, nullptr, &studio_desc_pool_) != VK_SUCCESS) {
+            destroy_studio_resources();
+            return Error{"Failed to create descriptor pool for studio models"};
+        }
+
+        std::vector<VkDescriptorSetLayout> layouts(tex_count, world_desc_layout_);
+        VkDescriptorSetAllocateInfo alloc_info{};
+        alloc_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        alloc_info.descriptorPool = studio_desc_pool_;
+        alloc_info.descriptorSetCount = tex_count;
+        alloc_info.pSetLayouts = layouts.data();
+
+        studio_desc_sets_.resize(tex_count, VK_NULL_HANDLE);
+        if (vkAllocateDescriptorSets(device_, &alloc_info, studio_desc_sets_.data()) != VK_SUCCESS) {
+            destroy_studio_resources();
+            return Error{"Failed to allocate descriptor sets for studio models"};
+        }
+
+        const VkImageView lm_fallback_view =
+            (fallback_white_tex_.view != VK_NULL_HANDLE) ? fallback_white_tex_.view : world_lightmap_.view;
+        if (lm_fallback_view == VK_NULL_HANDLE) {
+            destroy_studio_resources();
+            return Error{"Missing fallback lightmap texture for studio model descriptors"};
+        }
+
+        for (u32 i = 0; i < tex_count; ++i) {
+            VkDescriptorImageInfo diff_info{};
+            diff_info.sampler = diffuse_sampler_;
+            diff_info.imageView = studio_textures_[i].view;
+            diff_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+            VkDescriptorImageInfo lm_info{};
+            lm_info.sampler = lightmap_sampler_;
+            lm_info.imageView = lm_fallback_view;
+            lm_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+            std::array<VkWriteDescriptorSet, 2> writes{};
+            writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[0].dstSet = studio_desc_sets_[i];
+            writes[0].dstBinding = 0;
+            writes[0].descriptorCount = 1;
+            writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[0].pImageInfo = &diff_info;
+
+            writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[1].dstSet = studio_desc_sets_[i];
+            writes[1].dstBinding = 1;
+            writes[1].descriptorCount = 1;
+            writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[1].pImageInfo = &lm_info;
+
+            vkUpdateDescriptorSets(device_, static_cast<u32>(writes.size()), writes.data(), 0, nullptr);
+        }
+
+        studio_batches_.assign(studio.batches.begin(), studio.batches.end());
+        studio_vertex_count_ = studio.initial_vertices.size();
+        has_studio_ = true;
+
+        core::log_info(
+            "RHI/Vulkan",
+            "Uploaded animated MDL studio models: " + std::to_string(studio_vertex_count_) + " verts, " +
+                std::to_string(studio.indices.size() / 3u) + " tris, " +
+                std::to_string(studio_batches_.size()) + " batches, " +
+                std::to_string(studio_textures_.size()) + " skins."
+        );
+        return true;
+    }
+
+    void clear_studio_models() override {
+        if (surface_ == VK_NULL_HANDLE || device_ == VK_NULL_HANDLE) {
+            has_studio_ = false;
+            studio_vertex_count_ = 0;
+            studio_batches_.clear();
+            return;
+        }
+        wait_idle();
+        destroy_studio_resources();
+    }
+
+    Result<bool> upload_sprite_textures(const SpriteTextureUploadData& sprites) override {
+        if (surface_ == VK_NULL_HANDLE || command_pool_ == VK_NULL_HANDLE) {
+            return true; // Headless mode
+        }
+        if (sprites.textures.empty()) {
+            clear_sprite_textures();
+            return true;
+        }
+
+        wait_idle();
+        destroy_sprite_resources();
+
+        sprite_textures_.reserve(sprites.textures.size());
+        for (const auto& t : sprites.textures) {
+            GpuTexture gpu_tex{};
+            if (!upload_rgba8_texture(t, gpu_tex)) {
+                destroy_sprite_resources();
+                return Error{"Failed to upload SPR v2 sprite texture"};
+            }
+            sprite_textures_.push_back(gpu_tex);
+        }
+
+        const u32 tex_count = static_cast<u32>(sprite_textures_.size());
+        VkDescriptorPoolSize pool_size{};
+        pool_size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        pool_size.descriptorCount = tex_count;
+
+        VkDescriptorPoolCreateInfo pool_ci{};
+        pool_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        pool_ci.maxSets = tex_count;
+        pool_ci.poolSizeCount = 1u;
+        pool_ci.pPoolSizes = &pool_size;
+
+        if (vkCreateDescriptorPool(device_, &pool_ci, nullptr, &sprite_desc_pool_) != VK_SUCCESS) {
+            destroy_sprite_resources();
+            return Error{"Failed to create descriptor pool for sprites"};
+        }
+
+        std::vector<VkDescriptorSetLayout> layouts(tex_count, single_tex_desc_layout_);
+        VkDescriptorSetAllocateInfo alloc_info{};
+        alloc_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        alloc_info.descriptorPool = sprite_desc_pool_;
+        alloc_info.descriptorSetCount = tex_count;
+        alloc_info.pSetLayouts = layouts.data();
+
+        sprite_desc_sets_.resize(tex_count, VK_NULL_HANDLE);
+        if (vkAllocateDescriptorSets(device_, &alloc_info, sprite_desc_sets_.data()) != VK_SUCCESS) {
+            destroy_sprite_resources();
+            return Error{"Failed to allocate descriptor sets for sprites"};
+        }
+
+        for (u32 i = 0; i < tex_count; ++i) {
+            VkDescriptorImageInfo img_info{};
+            img_info.sampler = lightmap_sampler_; // CLAMP_TO_EDGE prevents sprite edge bleeding
+            img_info.imageView = sprite_textures_[i].view;
+            img_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+            VkWriteDescriptorSet write{};
+            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            write.dstSet = sprite_desc_sets_[i];
+            write.dstBinding = 0;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            write.pImageInfo = &img_info;
+
+            vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+        }
+
+        has_sprites_ = true;
+        core::log_info(
+            "RHI/Vulkan",
+            "Uploaded " + std::to_string(tex_count) + " SPR v2 sprite texture(s)."
+        );
+        return true;
+    }
+
+    void clear_sprite_textures() override {
+        if (surface_ == VK_NULL_HANDLE || device_ == VK_NULL_HANDLE) {
+            has_sprites_ = false;
+            return;
+        }
+        wait_idle();
+        destroy_sprite_resources();
+    }
+
     bool render_demo_frame(const FrameInput& input) override {
         if (surface_ == VK_NULL_HANDLE) {
             return true;
@@ -559,9 +910,35 @@ public:
             return false;
         }
 
+        // Safe to update per-frame-in-flight dynamic VBs after sync.in_flight fence signaled.
+        if (has_studio_ &&
+            !input.studio_vertices.empty() &&
+            input.studio_vertices.size() == studio_vertex_count_ &&
+            studio_vb_mapped_[current_frame_] != nullptr) {
+            std::memcpy(
+                studio_vb_mapped_[current_frame_],
+                input.studio_vertices.data(),
+                input.studio_vertices.size() * sizeof(WorldVertexData)
+            );
+        }
+
+        sprite_vb_count_[current_frame_] = 0;
+        if (has_sprites_ && !input.sprite_vertices.empty() && !input.sprite_batches.empty()) {
+            if (ensure_sprite_vb_capacity(current_frame_, input.sprite_vertices.size())) {
+                std::memcpy(
+                    sprite_vb_mapped_[current_frame_],
+                    input.sprite_vertices.data(),
+                    input.sprite_vertices.size() * sizeof(SpriteVertexData)
+                );
+                sprite_vb_count_[current_frame_] = static_cast<u32>(input.sprite_vertices.size());
+            }
+        }
+
         vkResetFences(device_, 1, &frame.in_flight);
         vkResetCommandBuffer(frame.cmd_buffer, 0);
         record_frame_commands(frame.cmd_buffer, image_index, input);
+
+        const VkSemaphore render_finished_sem = swapchain_render_finished_[image_index];
 
         const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         VkSubmitInfo submit{};
@@ -572,7 +949,7 @@ public:
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &frame.cmd_buffer;
         submit.signalSemaphoreCount = 1;
-        submit.pSignalSemaphores = &frame.render_finished;
+        submit.pSignalSemaphores = &render_finished_sem;
 
         if (vkQueueSubmit(graphics_queue_, 1, &submit, frame.in_flight) != VK_SUCCESS) {
             return false;
@@ -581,7 +958,7 @@ public:
         VkPresentInfoKHR present{};
         present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         present.waitSemaphoreCount = 1;
-        present.pWaitSemaphores = &frame.render_finished;
+        present.pWaitSemaphores = &render_finished_sem;
         present.swapchainCount = 1;
         present.pSwapchains = &swapchain_;
         present.pImageIndices = &image_index;
@@ -607,7 +984,6 @@ private:
     struct FrameSync {
         VkCommandBuffer cmd_buffer = VK_NULL_HANDLE;
         VkSemaphore image_available = VK_NULL_HANDLE;
-        VkSemaphore render_finished = VK_NULL_HANDLE;
         VkFence in_flight = VK_NULL_HANDLE;
     };
 
@@ -641,7 +1017,6 @@ private:
         for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
             frames_[i].cmd_buffer = cmds[i];
             if (vkCreateSemaphore(device_, &sem_ci, nullptr, &frames_[i].image_available) != VK_SUCCESS ||
-                vkCreateSemaphore(device_, &sem_ci, nullptr, &frames_[i].render_finished) != VK_SUCCESS ||
                 vkCreateFence(device_, &fence_ci, nullptr, &frames_[i].in_flight) != VK_SUCCESS) {
                 return false;
             }
@@ -670,6 +1045,8 @@ private:
 
         const u32 mem_type = find_memory_type(physical_device_, req.memoryTypeBits, props);
         if (mem_type == std::numeric_limits<u32>::max()) {
+            vkDestroyBuffer(device_, out_buf, nullptr);
+            out_buf = VK_NULL_HANDLE;
             return false;
         }
 
@@ -678,10 +1055,70 @@ private:
         alloc.allocationSize = req.size;
         alloc.memoryTypeIndex = mem_type;
         if (vkAllocateMemory(device_, &alloc, nullptr, &out_mem) != VK_SUCCESS) {
+            vkDestroyBuffer(device_, out_buf, nullptr);
+            out_buf = VK_NULL_HANDLE;
             return false;
         }
 
-        return vkBindBufferMemory(device_, out_buf, out_mem, 0) == VK_SUCCESS;
+        if (vkBindBufferMemory(device_, out_buf, out_mem, 0) != VK_SUCCESS) {
+            vkDestroyBuffer(device_, out_buf, nullptr);
+            vkFreeMemory(device_, out_mem, nullptr);
+            out_buf = VK_NULL_HANDLE;
+            out_mem = VK_NULL_HANDLE;
+            return false;
+        }
+        return true;
+    }
+
+    bool ensure_sprite_vb_capacity(u32 frame_idx, std::size_t required_verts) {
+        if (required_verts <= sprite_vb_capacity_[frame_idx] &&
+            sprite_vb_[frame_idx] != VK_NULL_HANDLE &&
+            sprite_vb_mapped_[frame_idx] != nullptr) {
+            return true;
+        }
+
+        const std::size_t old_cap = sprite_vb_capacity_[frame_idx];
+        if (sprite_vb_mapped_[frame_idx] != nullptr && sprite_vb_mem_[frame_idx] != VK_NULL_HANDLE) {
+            vkUnmapMemory(device_, sprite_vb_mem_[frame_idx]);
+            sprite_vb_mapped_[frame_idx] = nullptr;
+        }
+        if (sprite_vb_[frame_idx] != VK_NULL_HANDLE) {
+            vkDestroyBuffer(device_, sprite_vb_[frame_idx], nullptr);
+            sprite_vb_[frame_idx] = VK_NULL_HANDLE;
+        }
+        if (sprite_vb_mem_[frame_idx] != VK_NULL_HANDLE) {
+            vkFreeMemory(device_, sprite_vb_mem_[frame_idx], nullptr);
+            sprite_vb_mem_[frame_idx] = VK_NULL_HANDLE;
+        }
+        sprite_vb_capacity_[frame_idx] = 0;
+
+        const std::size_t new_cap = std::max<std::size_t>(
+            required_verts,
+            std::max<std::size_t>(256u, old_cap * 2u)
+        );
+        const VkDeviceSize vb_size = static_cast<VkDeviceSize>(new_cap * sizeof(SpriteVertexData));
+        const VkMemoryPropertyFlags host_flags =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+
+        if (!create_buffer(
+                vb_size,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                host_flags,
+                sprite_vb_[frame_idx],
+                sprite_vb_mem_[frame_idx])) {
+            return false;
+        }
+        if (vkMapMemory(device_, sprite_vb_mem_[frame_idx], 0, vb_size, 0, &sprite_vb_mapped_[frame_idx]) != VK_SUCCESS) {
+            vkDestroyBuffer(device_, sprite_vb_[frame_idx], nullptr);
+            vkFreeMemory(device_, sprite_vb_mem_[frame_idx], nullptr);
+            sprite_vb_[frame_idx] = VK_NULL_HANDLE;
+            sprite_vb_mem_[frame_idx] = VK_NULL_HANDLE;
+            sprite_vb_mapped_[frame_idx] = nullptr;
+            return false;
+        }
+
+        sprite_vb_capacity_[frame_idx] = new_cap;
+        return true;
     }
 
     bool upload_rgba8_texture(const WorldTextureData& src, GpuTexture& out_tex) {
@@ -819,8 +1256,95 @@ private:
             view_ci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             ok = vkCreateImageView(device_, &view_ci, nullptr, &out_tex.view) == VK_SUCCESS;
         }
+        if (!ok) {
+            destroy_gpu_texture(out_tex);
+        }
 
         return ok;
+    }
+
+    bool create_fallback_white_texture() {
+        static constexpr std::array<u8, 4> kWhitePixel = {255u, 255u, 255u, 255u};
+        WorldTextureData white{};
+        white.width = 1;
+        white.height = 1;
+        white.rgba8 = kWhitePixel;
+        return upload_rgba8_texture(white, fallback_white_tex_);
+    }
+
+    bool create_skybox_geometry_buffers() {
+        // Exact GoldSrc Z-up to Vulkan Y-up skybox cube mapping (top-left TGA UV (0,0)):
+        // Order: 0=rt, 1=bk, 2=lf, 3=ft, 4=up, 5=dn.
+        static constexpr std::array<SkyboxVertex, 24> kSkyboxVertices = {{
+            // Face 0 (rt)
+            {{ 1.0f,  1.0f, -1.0f}, {0.0f, 0.0f}},
+            {{ 1.0f,  1.0f,  1.0f}, {1.0f, 0.0f}},
+            {{ 1.0f, -1.0f,  1.0f}, {1.0f, 1.0f}},
+            {{ 1.0f, -1.0f, -1.0f}, {0.0f, 1.0f}},
+            // Face 1 (bk)
+            {{-1.0f,  1.0f, -1.0f}, {0.0f, 0.0f}},
+            {{ 1.0f,  1.0f, -1.0f}, {1.0f, 0.0f}},
+            {{ 1.0f, -1.0f, -1.0f}, {1.0f, 1.0f}},
+            {{-1.0f, -1.0f, -1.0f}, {0.0f, 1.0f}},
+            // Face 2 (lf)
+            {{-1.0f,  1.0f,  1.0f}, {0.0f, 0.0f}},
+            {{-1.0f,  1.0f, -1.0f}, {1.0f, 0.0f}},
+            {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f}},
+            {{-1.0f, -1.0f,  1.0f}, {0.0f, 1.0f}},
+            // Face 3 (ft)
+            {{ 1.0f,  1.0f,  1.0f}, {0.0f, 0.0f}},
+            {{-1.0f,  1.0f,  1.0f}, {1.0f, 0.0f}},
+            {{-1.0f, -1.0f,  1.0f}, {1.0f, 1.0f}},
+            {{ 1.0f, -1.0f,  1.0f}, {0.0f, 1.0f}},
+            // Face 4 (up)
+            {{-1.0f,  1.0f, -1.0f}, {0.0f, 0.0f}},
+            {{-1.0f,  1.0f,  1.0f}, {1.0f, 0.0f}},
+            {{ 1.0f,  1.0f,  1.0f}, {1.0f, 1.0f}},
+            {{ 1.0f,  1.0f, -1.0f}, {0.0f, 1.0f}},
+            // Face 5 (dn)
+            {{ 1.0f, -1.0f, -1.0f}, {0.0f, 0.0f}},
+            {{ 1.0f, -1.0f,  1.0f}, {1.0f, 0.0f}},
+            {{-1.0f, -1.0f,  1.0f}, {1.0f, 1.0f}},
+            {{-1.0f, -1.0f, -1.0f}, {0.0f, 1.0f}}
+        }};
+
+        std::array<u16, 36> indices{};
+        for (u16 f = 0; f < 6u; ++f) {
+            const u16 base = static_cast<u16>(f * 4u);
+            const std::size_t ofs = static_cast<std::size_t>(f) * 6u;
+            indices[ofs + 0] = static_cast<u16>(base + 0u);
+            indices[ofs + 1] = static_cast<u16>(base + 1u);
+            indices[ofs + 2] = static_cast<u16>(base + 2u);
+            indices[ofs + 3] = static_cast<u16>(base + 0u);
+            indices[ofs + 4] = static_cast<u16>(base + 2u);
+            indices[ofs + 5] = static_cast<u16>(base + 3u);
+        }
+
+        const VkDeviceSize vb_size = static_cast<VkDeviceSize>(kSkyboxVertices.size() * sizeof(SkyboxVertex));
+        const VkDeviceSize ib_size = static_cast<VkDeviceSize>(indices.size() * sizeof(u16));
+        const VkMemoryPropertyFlags host_flags =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+
+        if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, skybox_vb_, skybox_vb_mem_)) {
+            return false;
+        }
+        void* mapped = nullptr;
+        if (vkMapMemory(device_, skybox_vb_mem_, 0, vb_size, 0, &mapped) != VK_SUCCESS) {
+            return false;
+        }
+        std::memcpy(mapped, kSkyboxVertices.data(), static_cast<std::size_t>(vb_size));
+        vkUnmapMemory(device_, skybox_vb_mem_);
+
+        if (!create_buffer(ib_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, host_flags, skybox_ib_, skybox_ib_mem_)) {
+            return false;
+        }
+        if (vkMapMemory(device_, skybox_ib_mem_, 0, ib_size, 0, &mapped) != VK_SUCCESS) {
+            return false;
+        }
+        std::memcpy(mapped, indices.data(), static_cast<std::size_t>(ib_size));
+        vkUnmapMemory(device_, skybox_ib_mem_);
+
+        return true;
     }
 
     bool create_demo_geometry_buffers() {
@@ -895,10 +1419,16 @@ private:
         VkSubpassDependency dep{};
         dep.srcSubpass = VK_SUBPASS_EXTERNAL;
         dep.dstSubpass = 0;
-        dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-        dep.srcAccessMask = 0;
-        dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-        dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        dep.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 
         const std::array<VkAttachmentDescription, 2> attachments = {color_att, depth_att};
         VkRenderPassCreateInfo rp_ci{};
@@ -981,6 +1511,12 @@ private:
         const VkSurfaceFormatKHR surface_fmt = choose_surface_format(formats);
         swapchain_format_ = surface_fmt.format;
 
+        // Create the render pass as soon as formats are known so pipelines can build even if the initial
+        // surface extent is 0x0 (e.g. window launched minimized).
+        if (render_pass_ == VK_NULL_HANDLE && !create_render_pass()) {
+            return false;
+        }
+
         if (caps.currentExtent.width != std::numeric_limits<u32>::max()) {
             swapchain_extent_ = caps.currentExtent;
         } else {
@@ -1051,6 +1587,9 @@ private:
         }
 
         framebuffers_.resize(actual_count, VK_NULL_HANDLE);
+        swapchain_render_finished_.resize(actual_count, VK_NULL_HANDLE);
+        VkSemaphoreCreateInfo sem_ci{};
+        sem_ci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
         for (u32 i = 0; i < actual_count; ++i) {
             const std::array<VkImageView, 2> fb_views = {swapchain_image_views_[i], depth_image_view_};
             VkFramebufferCreateInfo fb_ci{};
@@ -1061,7 +1600,8 @@ private:
             fb_ci.width = swapchain_extent_.width;
             fb_ci.height = swapchain_extent_.height;
             fb_ci.layers = 1;
-            if (vkCreateFramebuffer(device_, &fb_ci, nullptr, &framebuffers_[i]) != VK_SUCCESS) {
+            if (vkCreateFramebuffer(device_, &fb_ci, nullptr, &framebuffers_[i]) != VK_SUCCESS ||
+                vkCreateSemaphore(device_, &sem_ci, nullptr, &swapchain_render_finished_[i]) != VK_SUCCESS) {
                 return false;
             }
         }
@@ -1217,6 +1757,18 @@ private:
             return false;
         }
 
+        // Single-texture descriptor layout shared by skybox and sprite pipelines (set 0, binding 0).
+        VkDescriptorSetLayoutBinding single_binding{
+            0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr
+        };
+        VkDescriptorSetLayoutCreateInfo single_dsl_ci{};
+        single_dsl_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        single_dsl_ci.bindingCount = 1;
+        single_dsl_ci.pBindings = &single_binding;
+        if (vkCreateDescriptorSetLayout(device_, &single_dsl_ci, nullptr, &single_tex_desc_layout_) != VK_SUCCESS) {
+            return false;
+        }
+
 #if defined(GSR_HAS_SHADERS) && GSR_HAS_SHADERS
         VkShaderModuleCreateInfo vs_ci{};
         vs_ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
@@ -1334,13 +1886,280 @@ private:
 #endif
     }
 
+    bool create_skybox_pipeline() {
+#if defined(GSR_HAS_SHADERS) && GSR_HAS_SHADERS
+        VkShaderModuleCreateInfo vs_ci{};
+        vs_ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        vs_ci.codeSize = shaders::kSkyboxVertSpv.size() * sizeof(u32);
+        vs_ci.pCode = shaders::kSkyboxVertSpv.data();
+
+        VkShaderModuleCreateInfo fs_ci{};
+        fs_ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        fs_ci.codeSize = shaders::kSkyboxFragSpv.size() * sizeof(u32);
+        fs_ci.pCode = shaders::kSkyboxFragSpv.data();
+
+        VkShaderModule vs_mod = VK_NULL_HANDLE;
+        VkShaderModule fs_mod = VK_NULL_HANDLE;
+        if (vkCreateShaderModule(device_, &vs_ci, nullptr, &vs_mod) != VK_SUCCESS ||
+            vkCreateShaderModule(device_, &fs_ci, nullptr, &fs_mod) != VK_SUCCESS) {
+            if (vs_mod != VK_NULL_HANDLE) vkDestroyShaderModule(device_, vs_mod, nullptr);
+            if (fs_mod != VK_NULL_HANDLE) vkDestroyShaderModule(device_, fs_mod, nullptr);
+            return false;
+        }
+
+        std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
+        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs_mod, "main", nullptr};
+        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs_mod, "main", nullptr};
+
+        VkVertexInputBindingDescription binding{0, sizeof(SkyboxVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+        std::array<VkVertexInputAttributeDescription, 2> attrs{};
+        attrs[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<u32>(offsetof(SkyboxVertex, pos))};
+        attrs[1] = {1, 0, VK_FORMAT_R32G32_SFLOAT,    static_cast<u32>(offsetof(SkyboxVertex, uv))};
+
+        VkPipelineVertexInputStateCreateInfo vi{};
+        vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        vi.vertexBindingDescriptionCount = 1;
+        vi.pVertexBindingDescriptions = &binding;
+        vi.vertexAttributeDescriptionCount = static_cast<u32>(attrs.size());
+        vi.pVertexAttributeDescriptions = attrs.data();
+
+        VkPipelineInputAssemblyStateCreateInfo ia{};
+        ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+        VkPipelineViewportStateCreateInfo vp{};
+        vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+        vp.viewportCount = 1;
+        vp.scissorCount = 1;
+
+        VkPipelineRasterizationStateCreateInfo rs{};
+        rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        rs.polygonMode = VK_POLYGON_MODE_FILL;
+        rs.cullMode = VK_CULL_MODE_NONE;
+        rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        rs.lineWidth = 1.0f;
+
+        VkPipelineMultisampleStateCreateInfo ms{};
+        ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+        VkPipelineDepthStencilStateCreateInfo ds{};
+        ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+        ds.depthTestEnable = VK_TRUE;
+        ds.depthWriteEnable = VK_FALSE;
+        ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+
+        VkPipelineColorBlendAttachmentState cb_att{};
+        cb_att.blendEnable = VK_FALSE;
+        cb_att.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+
+        VkPipelineColorBlendStateCreateInfo cb{};
+        cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        cb.attachmentCount = 1;
+        cb.pAttachments = &cb_att;
+
+        const std::array<VkDynamicState, 2> dyn_states = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dyn{};
+        dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+        dyn.dynamicStateCount = static_cast<u32>(dyn_states.size());
+        dyn.pDynamicStates = dyn_states.data();
+
+        VkPushConstantRange pc_range{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(SkyboxPushConstants)};
+        VkPipelineLayoutCreateInfo layout_ci{};
+        layout_ci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        layout_ci.setLayoutCount = 1;
+        layout_ci.pSetLayouts = &single_tex_desc_layout_;
+        layout_ci.pushConstantRangeCount = 1;
+        layout_ci.pPushConstantRanges = &pc_range;
+
+        bool ok = vkCreatePipelineLayout(device_, &layout_ci, nullptr, &skybox_pipeline_layout_) == VK_SUCCESS;
+        if (ok) {
+            VkGraphicsPipelineCreateInfo gp_ci{};
+            gp_ci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+            gp_ci.stageCount = static_cast<u32>(stages.size());
+            gp_ci.pStages = stages.data();
+            gp_ci.pVertexInputState = &vi;
+            gp_ci.pInputAssemblyState = &ia;
+            gp_ci.pViewportState = &vp;
+            gp_ci.pRasterizationState = &rs;
+            gp_ci.pMultisampleState = &ms;
+            gp_ci.pDepthStencilState = &ds;
+            gp_ci.pColorBlendState = &cb;
+            gp_ci.pDynamicState = &dyn;
+            gp_ci.layout = skybox_pipeline_layout_;
+            gp_ci.renderPass = render_pass_;
+            gp_ci.subpass = 0;
+
+            ok = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp_ci, nullptr, &skybox_pipeline_) == VK_SUCCESS;
+        }
+
+        vkDestroyShaderModule(device_, vs_mod, nullptr);
+        vkDestroyShaderModule(device_, fs_mod, nullptr);
+        return ok;
+#else
+        return true;
+#endif
+    }
+
+    bool create_sprite_pipelines() {
+#if defined(GSR_HAS_SHADERS) && GSR_HAS_SHADERS
+        VkShaderModuleCreateInfo vs_ci{};
+        vs_ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        vs_ci.codeSize = shaders::kSpriteVertSpv.size() * sizeof(u32);
+        vs_ci.pCode = shaders::kSpriteVertSpv.data();
+
+        VkShaderModuleCreateInfo fs_ci{};
+        fs_ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        fs_ci.codeSize = shaders::kSpriteFragSpv.size() * sizeof(u32);
+        fs_ci.pCode = shaders::kSpriteFragSpv.data();
+
+        VkShaderModule vs_mod = VK_NULL_HANDLE;
+        VkShaderModule fs_mod = VK_NULL_HANDLE;
+        if (vkCreateShaderModule(device_, &vs_ci, nullptr, &vs_mod) != VK_SUCCESS ||
+            vkCreateShaderModule(device_, &fs_ci, nullptr, &fs_mod) != VK_SUCCESS) {
+            if (vs_mod != VK_NULL_HANDLE) vkDestroyShaderModule(device_, vs_mod, nullptr);
+            if (fs_mod != VK_NULL_HANDLE) vkDestroyShaderModule(device_, fs_mod, nullptr);
+            return false;
+        }
+
+        std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
+        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs_mod, "main", nullptr};
+        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs_mod, "main", nullptr};
+
+        VkVertexInputBindingDescription binding{0, sizeof(SpriteVertexData), VK_VERTEX_INPUT_RATE_VERTEX};
+        std::array<VkVertexInputAttributeDescription, 3> attrs{};
+        attrs[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT,    static_cast<u32>(offsetof(SpriteVertexData, pos))};
+        attrs[1] = {1, 0, VK_FORMAT_R32G32_SFLOAT,       static_cast<u32>(offsetof(SpriteVertexData, uv))};
+        attrs[2] = {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, static_cast<u32>(offsetof(SpriteVertexData, color))};
+
+        VkPipelineVertexInputStateCreateInfo vi{};
+        vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        vi.vertexBindingDescriptionCount = 1;
+        vi.pVertexBindingDescriptions = &binding;
+        vi.vertexAttributeDescriptionCount = static_cast<u32>(attrs.size());
+        vi.pVertexAttributeDescriptions = attrs.data();
+
+        VkPipelineInputAssemblyStateCreateInfo ia{};
+        ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+        VkPipelineViewportStateCreateInfo vp{};
+        vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+        vp.viewportCount = 1;
+        vp.scissorCount = 1;
+
+        VkPipelineRasterizationStateCreateInfo rs{};
+        rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        rs.polygonMode = VK_POLYGON_MODE_FILL;
+        rs.cullMode = VK_CULL_MODE_NONE;
+        rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        rs.lineWidth = 1.0f;
+
+        VkPipelineMultisampleStateCreateInfo ms{};
+        ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+        VkPipelineDepthStencilStateCreateInfo ds{};
+        ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+        ds.depthTestEnable = VK_TRUE;
+        ds.depthWriteEnable = VK_FALSE;
+        ds.depthCompareOp = VK_COMPARE_OP_LESS;
+
+        const std::array<VkDynamicState, 2> dyn_states = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dyn{};
+        dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+        dyn.dynamicStateCount = static_cast<u32>(dyn_states.size());
+        dyn.pDynamicStates = dyn_states.data();
+
+        VkPushConstantRange pc_range{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(SpritePushConstants)};
+        VkPipelineLayoutCreateInfo layout_ci{};
+        layout_ci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        layout_ci.setLayoutCount = 1;
+        layout_ci.pSetLayouts = &single_tex_desc_layout_;
+        layout_ci.pushConstantRangeCount = 1;
+        layout_ci.pPushConstantRanges = &pc_range;
+
+        bool ok = vkCreatePipelineLayout(device_, &layout_ci, nullptr, &sprite_pipeline_layout_) == VK_SUCCESS;
+        if (ok) {
+            VkPipelineColorBlendAttachmentState alpha_att{};
+            alpha_att.blendEnable = VK_TRUE;
+            alpha_att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+            alpha_att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            alpha_att.colorBlendOp = VK_BLEND_OP_ADD;
+            alpha_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            alpha_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            alpha_att.alphaBlendOp = VK_BLEND_OP_ADD;
+            alpha_att.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                       VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+
+            VkPipelineColorBlendStateCreateInfo alpha_cb{};
+            alpha_cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+            alpha_cb.attachmentCount = 1;
+            alpha_cb.pAttachments = &alpha_att;
+
+            VkGraphicsPipelineCreateInfo gp_ci{};
+            gp_ci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+            gp_ci.stageCount = static_cast<u32>(stages.size());
+            gp_ci.pStages = stages.data();
+            gp_ci.pVertexInputState = &vi;
+            gp_ci.pInputAssemblyState = &ia;
+            gp_ci.pViewportState = &vp;
+            gp_ci.pRasterizationState = &rs;
+            gp_ci.pMultisampleState = &ms;
+            gp_ci.pDepthStencilState = &ds;
+            gp_ci.pColorBlendState = &alpha_cb;
+            gp_ci.pDynamicState = &dyn;
+            gp_ci.layout = sprite_pipeline_layout_;
+            gp_ci.renderPass = render_pass_;
+            gp_ci.subpass = 0;
+
+            ok = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp_ci, nullptr, &sprite_alpha_pipeline_) == VK_SUCCESS;
+
+            if (ok) {
+                VkPipelineColorBlendAttachmentState add_att{};
+                add_att.blendEnable = VK_TRUE;
+                add_att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+                add_att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+                add_att.colorBlendOp = VK_BLEND_OP_ADD;
+                add_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+                add_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                add_att.alphaBlendOp = VK_BLEND_OP_ADD;
+                add_att.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                         VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+
+                VkPipelineColorBlendStateCreateInfo add_cb{};
+                add_cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+                add_cb.attachmentCount = 1;
+                add_cb.pAttachments = &add_att;
+
+                gp_ci.pColorBlendState = &add_cb;
+                ok = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp_ci, nullptr, &sprite_additive_pipeline_) == VK_SUCCESS;
+            }
+        }
+
+        vkDestroyShaderModule(device_, vs_mod, nullptr);
+        vkDestroyShaderModule(device_, fs_mod, nullptr);
+        return ok;
+#else
+        return true;
+#endif
+    }
+
     void record_frame_commands(VkCommandBuffer cmd, u32 image_index, const FrameInput& input) {
         VkCommandBufferBeginInfo begin_info{};
         begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         vkBeginCommandBuffer(cmd, &begin_info);
 
+        const bool has_sprite_draws =
+            has_sprites_ &&
+            sprite_vb_[current_frame_] != VK_NULL_HANDLE &&
+            sprite_vb_count_[current_frame_] > 0 &&
+            !input.sprite_batches.empty();
+        const bool draw_world_scene = has_world_ || has_studio_ || has_skybox_ || has_sprite_draws;
+
         std::array<VkClearValue, 2> clears{};
-        if (has_world_) {
+        if (draw_world_scene) {
             clears[0].color = {{0.14f, 0.19f, 0.27f, 1.0f}};
         } else {
             clears[0].color = {{0.05f, 0.06f, 0.08f, 1.0f}};
@@ -1370,12 +2189,7 @@ private:
         const f32 aspect = static_cast<f32>(swapchain_extent_.width) /
                            static_cast<f32>(std::max<u32>(swapchain_extent_.height, 1u));
 
-        if (has_world_ && world_pipeline_ != VK_NULL_HANDLE) {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_);
-            const VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &world_vb_, &offset);
-            vkCmdBindIndexBuffer(cmd, world_ib_, 0, VK_INDEX_TYPE_UINT32);
-
+        if (draw_world_scene) {
             const math::Mat4 proj = math::perspective_vk(75.0f * math::kPi / 180.0f, aspect, 4.0f, 16384.0f);
             const f32 pitch = std::clamp(input.camera_pitch, -1.52f, 1.52f);
             const Vec3 forward{
@@ -1388,29 +2202,198 @@ private:
             const math::Mat4 view = math::look_at(eye, target, {0.0f, 1.0f, 0.0f});
             const math::Mat4 vp = math::multiply(proj, view);
 
-            BspPushConstants pc{};
-            std::memcpy(pc.view_proj, vp.m.data(), sizeof(pc.view_proj));
-            pc.params[0] = input.overbright_scale;
-            pc.params[1] = input.fullbright_mode ? 1.0f : 0.0f;
-            pc.params[2] = input.time_seconds;
-            pc.params[3] = 0.0f;
+            BspPushConstants bsp_pc{};
+            std::memcpy(bsp_pc.view_proj, vp.m.data(), sizeof(bsp_pc.view_proj));
+            bsp_pc.params[0] = input.overbright_scale;
+            bsp_pc.params[1] = input.fullbright_mode ? 1.0f : 0.0f;
+            bsp_pc.params[2] = input.time_seconds;
+            bsp_pc.params[3] = 0.0f;
 
-            vkCmdPushConstants(
-                cmd, world_pipeline_layout_,
-                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                0, sizeof(BspPushConstants), &pc
-            );
+            const bool render_skybox =
+                has_skybox_ &&
+                skybox_pipeline_ != VK_NULL_HANDLE &&
+                skybox_vb_ != VK_NULL_HANDLE &&
+                skybox_ib_ != VK_NULL_HANDLE;
 
-            for (const auto& batch : world_batches_) {
-                if (batch.texture_index >= world_desc_sets_.size()) continue;
-                vkCmdBindDescriptorSets(
-                    cmd,
-                    VK_PIPELINE_BIND_POINT_GRAPHICS,
-                    world_pipeline_layout_,
-                    0, 1, &world_desc_sets_[batch.texture_index],
-                    0, nullptr
+            bool world_pipeline_bound = false;
+
+            // 1. Opaque / alpha-masked / liquid BSP world (skip SKY batches when TGA skybox is active)
+            if (has_world_ && world_pipeline_ != VK_NULL_HANDLE) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_);
+                vkCmdPushConstants(
+                    cmd, world_pipeline_layout_,
+                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                    0, sizeof(BspPushConstants), &bsp_pc
                 );
-                vkCmdDrawIndexed(cmd, batch.index_count, 1, batch.first_index, 0, 0);
+                world_pipeline_bound = true;
+
+                const VkDeviceSize offset = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &world_vb_, &offset);
+                vkCmdBindIndexBuffer(cmd, world_ib_, 0, VK_INDEX_TYPE_UINT32);
+
+                const std::span<const WorldBatchData> active_batches =
+                    input.use_visible_batches
+                        ? input.visible_batches
+                        : std::span<const WorldBatchData>(world_batches_);
+
+                u32 bound_tex = std::numeric_limits<u32>::max();
+                for (const auto& batch : active_batches) {
+                    if (render_skybox && batch.is_sky) {
+                        continue; // Keep depth = 1.0 so the 6-sided skybox draws behind SKY portals
+                    }
+                    if (batch.index_count == 0 || batch.texture_index >= world_desc_sets_.size()) {
+                        continue;
+                    }
+                    if (batch.texture_index != bound_tex) {
+                        vkCmdBindDescriptorSets(
+                            cmd,
+                            VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            world_pipeline_layout_,
+                            0, 1, &world_desc_sets_[batch.texture_index],
+                            0, nullptr
+                        );
+                        bound_tex = batch.texture_index;
+                    }
+                    vkCmdDrawIndexed(cmd, batch.index_count, 1, batch.first_index, 0, 0);
+                }
+            }
+
+            // 2. Animated MDL v10 studio models (reusing world_pipeline_ + per-frame dynamic VB)
+            if (has_studio_ &&
+                world_pipeline_ != VK_NULL_HANDLE &&
+                studio_vb_[current_frame_] != VK_NULL_HANDLE &&
+                studio_ib_ != VK_NULL_HANDLE &&
+                !studio_batches_.empty()) {
+                if (!world_pipeline_bound) {
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_);
+                    vkCmdPushConstants(
+                        cmd, world_pipeline_layout_,
+                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                        0, sizeof(BspPushConstants), &bsp_pc
+                    );
+                    world_pipeline_bound = true;
+                }
+
+                const VkDeviceSize offset = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &studio_vb_[current_frame_], &offset);
+                vkCmdBindIndexBuffer(cmd, studio_ib_, 0, VK_INDEX_TYPE_UINT32);
+
+                u32 bound_studio_tex = std::numeric_limits<u32>::max();
+                for (const auto& batch : studio_batches_) {
+                    if (batch.index_count == 0 || batch.texture_index >= studio_desc_sets_.size()) {
+                        continue;
+                    }
+                    if (batch.texture_index != bound_studio_tex) {
+                        vkCmdBindDescriptorSets(
+                            cmd,
+                            VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            world_pipeline_layout_,
+                            0, 1, &studio_desc_sets_[batch.texture_index],
+                            0, nullptr
+                        );
+                        bound_studio_tex = batch.texture_index;
+                    }
+                    vkCmdDrawIndexed(cmd, batch.index_count, 1, batch.first_index, 0, 0);
+                }
+            }
+
+            // 3. 6-sided TGA skybox (depth = 1.0 with LESS_OR_EQUAL, rotation-only view matrix)
+            if (render_skybox) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skybox_pipeline_);
+                const VkDeviceSize offset = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &skybox_vb_, &offset);
+                vkCmdBindIndexBuffer(cmd, skybox_ib_, 0, VK_INDEX_TYPE_UINT16);
+
+                math::Mat4 view_rot = view;
+                view_rot.at(3, 0) = 0.0f;
+                view_rot.at(3, 1) = 0.0f;
+                view_rot.at(3, 2) = 0.0f;
+                view_rot.at(3, 3) = 1.0f;
+                const math::Mat4 vp_rot = math::multiply(proj, view_rot);
+
+                SkyboxPushConstants sky_pc{};
+                std::memcpy(sky_pc.view_proj_rot, vp_rot.m.data(), sizeof(sky_pc.view_proj_rot));
+                vkCmdPushConstants(
+                    cmd,
+                    skybox_pipeline_layout_,
+                    VK_SHADER_STAGE_VERTEX_BIT,
+                    0,
+                    sizeof(SkyboxPushConstants),
+                    &sky_pc
+                );
+
+                for (u32 face = 0; face < 6u; ++face) {
+                    if (skybox_desc_sets_[face] == VK_NULL_HANDLE) {
+                        continue;
+                    }
+                    vkCmdBindDescriptorSets(
+                        cmd,
+                        VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        skybox_pipeline_layout_,
+                        0, 1, &skybox_desc_sets_[face],
+                        0, nullptr
+                    );
+                    vkCmdDrawIndexed(cmd, 6u, 1u, face * 6u, 0, 0);
+                }
+            }
+
+            // 4. Alpha-blended & additive SPR v2 billboards (drawn last inside render_pass_)
+            if (has_sprite_draws &&
+                sprite_alpha_pipeline_ != VK_NULL_HANDLE &&
+                sprite_additive_pipeline_ != VK_NULL_HANDLE) {
+                const VkDeviceSize offset = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &sprite_vb_[current_frame_], &offset);
+
+                SpritePushConstants sprite_pc{};
+                std::memcpy(sprite_pc.view_proj, vp.m.data(), sizeof(sprite_pc.view_proj));
+
+                VkPipeline bound_sprite_pipe = VK_NULL_HANDLE;
+                u32 bound_sprite_tex = std::numeric_limits<u32>::max();
+                bool sprite_pc_pushed = false;
+                const u32 max_verts = sprite_vb_count_[current_frame_];
+
+                for (const auto& batch : input.sprite_batches) {
+                    if (batch.vertex_count == 0 || batch.texture_index >= sprite_desc_sets_.size()) {
+                        continue;
+                    }
+                    if (batch.first_vertex > max_verts ||
+                        batch.vertex_count > max_verts - batch.first_vertex) {
+                        continue;
+                    }
+
+                    const VkPipeline target_pipe =
+                        (batch.blend == SpriteBlendMode::Additive)
+                            ? sprite_additive_pipeline_
+                            : sprite_alpha_pipeline_;
+                    if (target_pipe != bound_sprite_pipe) {
+                        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target_pipe);
+                        bound_sprite_pipe = target_pipe;
+                        if (!sprite_pc_pushed) {
+                            vkCmdPushConstants(
+                                cmd,
+                                sprite_pipeline_layout_,
+                                VK_SHADER_STAGE_VERTEX_BIT,
+                                0,
+                                sizeof(SpritePushConstants),
+                                &sprite_pc
+                            );
+                            sprite_pc_pushed = true;
+                        }
+                    }
+
+                    if (batch.texture_index != bound_sprite_tex) {
+                        vkCmdBindDescriptorSets(
+                            cmd,
+                            VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            sprite_pipeline_layout_,
+                            0, 1, &sprite_desc_sets_[batch.texture_index],
+                            0, nullptr
+                        );
+                        bound_sprite_tex = batch.texture_index;
+                    }
+
+                    vkCmdDraw(cmd, batch.vertex_count, 1, batch.first_vertex, 0);
+                }
             }
         } else if (pipeline_ != VK_NULL_HANDLE) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
@@ -1524,7 +2507,95 @@ private:
         }
     }
 
+    void destroy_skybox_resources() {
+        has_skybox_ = false;
+        skybox_desc_sets_.fill(VK_NULL_HANDLE);
+
+        if (skybox_desc_pool_ != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(device_, skybox_desc_pool_, nullptr);
+            skybox_desc_pool_ = VK_NULL_HANDLE;
+        }
+        for (auto& t : skybox_textures_) {
+            destroy_gpu_texture(t);
+        }
+    }
+
+    void destroy_studio_resources() {
+        has_studio_ = false;
+        studio_vertex_count_ = 0;
+        studio_batches_.clear();
+        studio_desc_sets_.clear();
+
+        if (studio_desc_pool_ != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(device_, studio_desc_pool_, nullptr);
+            studio_desc_pool_ = VK_NULL_HANDLE;
+        }
+        for (auto& t : studio_textures_) {
+            destroy_gpu_texture(t);
+        }
+        studio_textures_.clear();
+
+        for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+            if (studio_vb_mapped_[i] != nullptr && studio_vb_mem_[i] != VK_NULL_HANDLE) {
+                vkUnmapMemory(device_, studio_vb_mem_[i]);
+                studio_vb_mapped_[i] = nullptr;
+            }
+            if (studio_vb_[i] != VK_NULL_HANDLE) {
+                vkDestroyBuffer(device_, studio_vb_[i], nullptr);
+                studio_vb_[i] = VK_NULL_HANDLE;
+            }
+            if (studio_vb_mem_[i] != VK_NULL_HANDLE) {
+                vkFreeMemory(device_, studio_vb_mem_[i], nullptr);
+                studio_vb_mem_[i] = VK_NULL_HANDLE;
+            }
+        }
+        if (studio_ib_ != VK_NULL_HANDLE) {
+            vkDestroyBuffer(device_, studio_ib_, nullptr);
+            studio_ib_ = VK_NULL_HANDLE;
+        }
+        if (studio_ib_mem_ != VK_NULL_HANDLE) {
+            vkFreeMemory(device_, studio_ib_mem_, nullptr);
+            studio_ib_mem_ = VK_NULL_HANDLE;
+        }
+    }
+
+    void destroy_sprite_resources() {
+        has_sprites_ = false;
+        sprite_desc_sets_.clear();
+
+        if (sprite_desc_pool_ != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(device_, sprite_desc_pool_, nullptr);
+            sprite_desc_pool_ = VK_NULL_HANDLE;
+        }
+        for (auto& t : sprite_textures_) {
+            destroy_gpu_texture(t);
+        }
+        sprite_textures_.clear();
+
+        for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+            if (sprite_vb_mapped_[i] != nullptr && sprite_vb_mem_[i] != VK_NULL_HANDLE) {
+                vkUnmapMemory(device_, sprite_vb_mem_[i]);
+                sprite_vb_mapped_[i] = nullptr;
+            }
+            if (sprite_vb_[i] != VK_NULL_HANDLE) {
+                vkDestroyBuffer(device_, sprite_vb_[i], nullptr);
+                sprite_vb_[i] = VK_NULL_HANDLE;
+            }
+            if (sprite_vb_mem_[i] != VK_NULL_HANDLE) {
+                vkFreeMemory(device_, sprite_vb_mem_[i], nullptr);
+                sprite_vb_mem_[i] = VK_NULL_HANDLE;
+            }
+            sprite_vb_capacity_[i] = 0;
+            sprite_vb_count_[i] = 0;
+        }
+    }
+
     void destroy_swapchain_resources() {
+        for (VkSemaphore sem : swapchain_render_finished_) {
+            if (sem != VK_NULL_HANDLE) vkDestroySemaphore(device_, sem, nullptr);
+        }
+        swapchain_render_finished_.clear();
+
         for (VkFramebuffer fb : framebuffers_) {
             if (fb != VK_NULL_HANDLE) vkDestroyFramebuffer(device_, fb, nullptr);
         }
@@ -1555,6 +2626,47 @@ private:
     }
 
     void destroy_render_resources() {
+        if (sprite_additive_pipeline_ != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device_, sprite_additive_pipeline_, nullptr);
+            sprite_additive_pipeline_ = VK_NULL_HANDLE;
+        }
+        if (sprite_alpha_pipeline_ != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device_, sprite_alpha_pipeline_, nullptr);
+            sprite_alpha_pipeline_ = VK_NULL_HANDLE;
+        }
+        if (sprite_pipeline_layout_ != VK_NULL_HANDLE) {
+            vkDestroyPipelineLayout(device_, sprite_pipeline_layout_, nullptr);
+            sprite_pipeline_layout_ = VK_NULL_HANDLE;
+        }
+        if (skybox_pipeline_ != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device_, skybox_pipeline_, nullptr);
+            skybox_pipeline_ = VK_NULL_HANDLE;
+        }
+        if (skybox_pipeline_layout_ != VK_NULL_HANDLE) {
+            vkDestroyPipelineLayout(device_, skybox_pipeline_layout_, nullptr);
+            skybox_pipeline_layout_ = VK_NULL_HANDLE;
+        }
+        if (skybox_vb_ != VK_NULL_HANDLE) {
+            vkDestroyBuffer(device_, skybox_vb_, nullptr);
+            skybox_vb_ = VK_NULL_HANDLE;
+        }
+        if (skybox_vb_mem_ != VK_NULL_HANDLE) {
+            vkFreeMemory(device_, skybox_vb_mem_, nullptr);
+            skybox_vb_mem_ = VK_NULL_HANDLE;
+        }
+        if (skybox_ib_ != VK_NULL_HANDLE) {
+            vkDestroyBuffer(device_, skybox_ib_, nullptr);
+            skybox_ib_ = VK_NULL_HANDLE;
+        }
+        if (skybox_ib_mem_ != VK_NULL_HANDLE) {
+            vkFreeMemory(device_, skybox_ib_mem_, nullptr);
+            skybox_ib_mem_ = VK_NULL_HANDLE;
+        }
+        destroy_gpu_texture(fallback_white_tex_);
+        if (single_tex_desc_layout_ != VK_NULL_HANDLE) {
+            vkDestroyDescriptorSetLayout(device_, single_tex_desc_layout_, nullptr);
+            single_tex_desc_layout_ = VK_NULL_HANDLE;
+        }
         if (world_pipeline_ != VK_NULL_HANDLE) {
             vkDestroyPipeline(device_, world_pipeline_, nullptr);
             world_pipeline_ = VK_NULL_HANDLE;
@@ -1605,7 +2717,6 @@ private:
         }
         for (auto& f : frames_) {
             if (f.image_available != VK_NULL_HANDLE) vkDestroySemaphore(device_, f.image_available, nullptr);
-            if (f.render_finished != VK_NULL_HANDLE) vkDestroySemaphore(device_, f.render_finished, nullptr);
             if (f.in_flight != VK_NULL_HANDLE) vkDestroyFence(device_, f.in_flight, nullptr);
             f = {};
         }
@@ -1629,6 +2740,7 @@ private:
     VkExtent2D swapchain_extent_{};
     std::vector<VkImageView> swapchain_image_views_;
     std::vector<VkFramebuffer> framebuffers_;
+    std::vector<VkSemaphore> swapchain_render_finished_;
 
     VkImage depth_image_ = VK_NULL_HANDLE;
     VkDeviceMemory depth_memory_ = VK_NULL_HANDLE;
@@ -1651,18 +2763,59 @@ private:
     VkSampler diffuse_sampler_ = VK_NULL_HANDLE;
     VkSampler lightmap_sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout world_desc_layout_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout single_tex_desc_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout world_pipeline_layout_ = VK_NULL_HANDLE;
     VkPipeline world_pipeline_ = VK_NULL_HANDLE;
     VkDescriptorPool world_desc_pool_ = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> world_desc_sets_;
     std::vector<GpuTexture> world_textures_;
     GpuTexture world_lightmap_{};
+    GpuTexture fallback_white_tex_{};
     VkBuffer world_vb_ = VK_NULL_HANDLE;
     VkDeviceMemory world_vb_mem_ = VK_NULL_HANDLE;
     VkBuffer world_ib_ = VK_NULL_HANDLE;
     VkDeviceMemory world_ib_mem_ = VK_NULL_HANDLE;
     std::vector<WorldBatchData> world_batches_;
     bool has_world_ = false;
+
+    // 6-Sided TGA Skybox Rendering Resources
+    VkPipelineLayout skybox_pipeline_layout_ = VK_NULL_HANDLE;
+    VkPipeline skybox_pipeline_ = VK_NULL_HANDLE;
+    VkBuffer skybox_vb_ = VK_NULL_HANDLE;
+    VkDeviceMemory skybox_vb_mem_ = VK_NULL_HANDLE;
+    VkBuffer skybox_ib_ = VK_NULL_HANDLE;
+    VkDeviceMemory skybox_ib_mem_ = VK_NULL_HANDLE;
+    VkDescriptorPool skybox_desc_pool_ = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, 6> skybox_desc_sets_{};
+    std::array<GpuTexture, 6> skybox_textures_{};
+    bool has_skybox_ = false;
+
+    // Animated MDL v10 Studio Model Resources
+    VkDescriptorPool studio_desc_pool_ = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> studio_desc_sets_;
+    std::vector<GpuTexture> studio_textures_;
+    std::array<VkBuffer, kMaxFramesInFlight> studio_vb_{};
+    std::array<VkDeviceMemory, kMaxFramesInFlight> studio_vb_mem_{};
+    std::array<void*, kMaxFramesInFlight> studio_vb_mapped_{};
+    VkBuffer studio_ib_ = VK_NULL_HANDLE;
+    VkDeviceMemory studio_ib_mem_ = VK_NULL_HANDLE;
+    std::vector<WorldBatchData> studio_batches_;
+    std::size_t studio_vertex_count_ = 0;
+    bool has_studio_ = false;
+
+    // SPR v2 Billboard Sprite Resources
+    VkPipelineLayout sprite_pipeline_layout_ = VK_NULL_HANDLE;
+    VkPipeline sprite_alpha_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline sprite_additive_pipeline_ = VK_NULL_HANDLE;
+    VkDescriptorPool sprite_desc_pool_ = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> sprite_desc_sets_;
+    std::vector<GpuTexture> sprite_textures_;
+    std::array<VkBuffer, kMaxFramesInFlight> sprite_vb_{};
+    std::array<VkDeviceMemory, kMaxFramesInFlight> sprite_vb_mem_{};
+    std::array<void*, kMaxFramesInFlight> sprite_vb_mapped_{};
+    std::array<std::size_t, kMaxFramesInFlight> sprite_vb_capacity_{};
+    std::array<u32, kMaxFramesInFlight> sprite_vb_count_{};
+    bool has_sprites_ = false;
 
     VkCommandPool command_pool_ = VK_NULL_HANDLE;
     std::array<FrameSync, kMaxFramesInFlight> frames_{};
@@ -1686,9 +2839,9 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = desc.app_name.c_str();
-    app_info.applicationVersion = VK_MAKE_VERSION(0, 2, 0);
+    app_info.applicationVersion = VK_MAKE_VERSION(0, 4, 0);
     app_info.pEngineName = "GoldSrc Reborn";
-    app_info.engineVersion = VK_MAKE_VERSION(0, 2, 0);
+    app_info.engineVersion = VK_MAKE_VERSION(0, 4, 0);
     app_info.apiVersion = VK_API_VERSION_1_1;
 
     std::vector<const char*> enabled_layers;

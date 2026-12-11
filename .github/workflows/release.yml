@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.3.0)'
+        description: 'Release tag (e.g. v0.4.0)'
         required: true
-        default: 'v0.3.0'
+        default: 'v0.4.0'
 
 permissions:
   contents: write
@@ -25,8 +25,9 @@ jobs:
         run: |
           Invoke-WebRequest -Uri "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-windows-x86_64-release.zip" -OutFile glslang.zip
           Expand-Archive -Path glslang.zip -DestinationPath "$env:RUNNER_TEMP\glslang" -Force
-          $binDir = (Get-ChildItem -Path "$env:RUNNER_TEMP\glslang" -Recurse -Filter "glslangValidator.exe" | Select-Object -First 1).DirectoryName
-          echo "$binDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $compiler = Get-ChildItem -Path "$env:RUNNER_TEMP\glslang" -Recurse -Include "glslangValidator.exe","glslang.exe" | Select-Object -First 1
+          if (-not $compiler) { throw "No glslang shader compiler executable found in archive" }
+          echo $compiler.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Configure & Build
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON
@@ -127,15 +128,16 @@ jobs:
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           cat <<'EOF' > release_notes.md
-          ## GoldSrc Reborn — Playable Physics, Models & Android Game Folder Support
+          ## GoldSrc Reborn — Skyboxes, Animated MDL10, SPR2, Console/CVars & BSP PVS
 
           A modern C++20 successor to **Xash3D-FWGS** built natively on **Vulkan** for **Android** and **Desktop**.
 
-          ### Highlights in This Release
-          - **Real GoldSrc BSP Hull Collision & Player Physics (`pm_shared`):** Authentic Hull 1 (standing) & Hull 3 (crouching) ClipNode tracing, gravity, ground friction, **18-unit stair climbing**, wall sliding, crouching with headroom checks, and classic **30 ups air-strafing / bunnyhopping** — with an instant **Walk / Noclip** toggle!
-          - **Bundled Original GoldSrc `BSP v30` Test Chamber (`gsr_testchamber.bsp`):** Boots straight into a playable Black Mesa-inspired test chamber with walkable stairs, jumpable hazard pedestal, `{` alpha-cutout grate railing, animated `!water` cooling pool, and baked RGB lightmaps (also attached as a standalone `.bsp` download!).
-          - **Real `MDL v10` Studio Models & `TGA` Skybox Decoder:** Parses GoldSrc `.mdl` (`IDST`) bones, paletted skins, and triangle strip/fan commands (`tricmds`) to render map studio props automatically, plus animated `!water` UV ripples in Vulkan.
-          - **Android `Game Folder` Picker (`ACTION_OPEN_DOCUMENT_TREE`) + Mobile HUD:** Pick your `valve/` or `cstrike/` folder once on Android to auto-load all `.wad` textures and browse all `.bsp` maps from an in-app **Maps** dialog — with **JUMP**, **Crouch**, **Walk/Noclip**, **Lights/Bright**, dual-thumb controls, and live **FPS + Speed (ups)** HUD.
+          ### Highlights in This Release (`v0.4.0`)
+          - **6-Sided TGA Skyboxes (`gfx/env/<skyname>{rt,bk,lf,ft,up,dn}.tga`):** Full uncompressed and RLE-compressed 24/32-bit TGA decoder (including orientation and horizontal-flip bits) paired with a dedicated depth-tested Vulkan skybox pipeline driven by `worldspawn` `skyname`, with procedural sky fallback when skybox textures are absent.
+          - **Animated `MDL v10` Studio Models + External `*T.mdl` Textures:** Parses `mstudioseqdesc_t` sequences and RLE `mstudioanim_t` bone channels, evaluates smooth 120Hz+ poses via shortest-arc quaternion SLERP, skins vertices per frame into a dynamic Vulkan studio vertex buffer, and automatically loads external `*T.mdl` texture/skin packages.
+          - **`SPR v2` (`IDSP`) Sprite Billboards:** Full decoder supporting all 4 GoldSrc texture formats (`Normal`, `Additive`, `IndexAlpha`, `AlphaTest`), `SPR_SINGLE` & `SPR_GROUP` per-frame intervals, and all 5 sprite orientations, rendered for `env_sprite` and `env_glow` entities through dedicated alpha-blended (depth-sorted) and additive Vulkan pipelines.
+          - **CVar Registry, Developer Console & `.cfg` Script Parser:** Case-insensitive bounded CVars (`sv_gravity`, `r_fullbright`, `r_overbright`, `cl_showpos`, `r_novis`), interactive console commands (`echo`, `toggle`, `find`, `cvarlist`, `cmdlist`, `clear`, `exec`, `noclip`, `map`, `status`), automatic `config.cfg` + `autoexec.cfg` execution with recursion-depth guard, and live `cl_showpos` telemetry.
+          - **BSP v30 PVS Visibility Culling & Physics Polish:** Real GoldSrc Lump 4 RLE PVS decompression with per-leaf `MarkSurfaces` batch merging (toggleable via `r_novis 1`), plus Hull 3 crouching backoff fixes and hardened VFS memory overlays with path-traversal protection.
 
           ### Downloads
           - **Windows x64:** Unzip `goldsrc-reborn-*-windows-x64.zip` and run `goldsrc_reborn.exe` (WASD + Space + Ctrl, `V` Walk/Noclip, `F` Lights, drag & drop any `.bsp` onto the window!).
@@ -146,10 +148,12 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" artifacts/* --clobber
-            gh release edit "$TAG" --notes-file release_notes.md
+            gh release edit "$TAG" \
+              --title "GoldSrc Reborn $TAG — Skyboxes, Animated MDL10, SPR2, Console/CVars & BSP PVS" \
+              --notes-file release_notes.md
           else
             gh release create "$TAG" artifacts/* \
-              --title "GoldSrc Reborn $TAG — Playable GoldSrc Physics, MDL10 & Android Folder Picker" \
+              --title "GoldSrc Reborn $TAG — Skyboxes, Animated MDL10, SPR2, Console/CVars & BSP PVS" \
               --notes-file release_notes.md \
               --prerelease
           fi

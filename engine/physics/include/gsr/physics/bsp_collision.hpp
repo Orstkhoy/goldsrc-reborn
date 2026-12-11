@@ -52,14 +52,17 @@ private:
         i16 children[2]{};
     };
 
+    [[nodiscard]] i32 resolve_head_node(u32 hull_index) const noexcept;
     [[nodiscard]] i32 hull_point_contents(i32 node_num, Vec3 p) const noexcept;
     bool recursive_hull_check(
+        i32 head_node,
         i32 node_num,
         f32 p1f,
         f32 p2f,
         Vec3 p1,
         Vec3 p2,
-        TraceResult& trace
+        TraceResult& trace,
+        u32 depth
     ) const noexcept;
 
     bool valid_ = false;

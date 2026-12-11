@@ -26,11 +26,14 @@ public:
 
     void set_noclip(bool enabled) noexcept { noclip_ = enabled; }
     [[nodiscard]] bool is_noclip() const noexcept { return noclip_; }
+    void set_gravity(f32 gravity) noexcept;
+    [[nodiscard]] f32 gravity() const noexcept { return gravity_; }
     [[nodiscard]] bool is_on_ground() const noexcept { return on_ground_; }
     [[nodiscard]] bool is_crouching() const noexcept { return crouching_; }
 
     [[nodiscard]] Vec3 eye_position_yup() const noexcept;
     [[nodiscard]] f32 horizontal_speed_ups() const noexcept;
+    [[nodiscard]] Vec3 origin_goldsrc() const noexcept { return origin_; }
     [[nodiscard]] Vec3 velocity_goldsrc() const noexcept { return velocity_; }
 
 private:
@@ -44,6 +47,7 @@ private:
 
     Vec3 origin_{0.0f, 0.0f, 36.0f}; // GoldSrc Z-up hull center
     Vec3 velocity_{0.0f, 0.0f, 0.0f};
+    f32 gravity_ = 800.0f;
     f32 eye_height_ = 28.0f;
     bool on_ground_ = false;
     bool crouching_ = false;

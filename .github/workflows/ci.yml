@@ -35,8 +35,9 @@ jobs:
         run: |
           Invoke-WebRequest -Uri "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-windows-x86_64-release.zip" -OutFile glslang.zip
           Expand-Archive -Path glslang.zip -DestinationPath "$env:RUNNER_TEMP\glslang" -Force
-          $binDir = (Get-ChildItem -Path "$env:RUNNER_TEMP\glslang" -Recurse -Filter "glslangValidator.exe" | Select-Object -First 1).DirectoryName
-          echo "$binDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $compiler = Get-ChildItem -Path "$env:RUNNER_TEMP\glslang" -Recurse -Include "glslangValidator.exe","glslang.exe" | Select-Object -First 1
+          if (-not $compiler) { throw "No glslang shader compiler executable found in archive" }
+          echo $compiler.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON
       - name: Build

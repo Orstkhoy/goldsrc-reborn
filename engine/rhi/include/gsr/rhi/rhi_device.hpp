@@ -17,6 +17,12 @@ public:
     virtual void end_frame_and_present() = 0;
     virtual void resize(u32 width, u32 height) = 0;
     [[nodiscard]] virtual Result<bool> upload_world(const WorldUploadData& world) = 0;
+    [[nodiscard]] virtual Result<bool> upload_skybox(const SkyboxUploadData& skybox) = 0;
+    virtual void clear_skybox() = 0;
+    [[nodiscard]] virtual Result<bool> upload_studio_models(const StudioUploadData& studio) = 0;
+    virtual void clear_studio_models() = 0;
+    [[nodiscard]] virtual Result<bool> upload_sprite_textures(const SpriteTextureUploadData& sprites) = 0;
+    virtual void clear_sprite_textures() = 0;
     virtual bool render_demo_frame(const FrameInput& input) = 0;
     virtual void wait_idle() = 0;
 };

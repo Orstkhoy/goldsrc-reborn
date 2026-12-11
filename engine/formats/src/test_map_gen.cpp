@@ -223,9 +223,28 @@ public:
         i16 children[2];
     };
 
+    struct NodeRec {
+        u32 planenum;
+        i16 children[2];
+        i16 mins[3];
+        i16 maxs[3];
+        u16 first_face;
+        u16 num_faces;
+    };
+
+    struct LeafRec {
+        i32 contents;
+        i32 vis_offset;
+        i16 mins[3];
+        i16 maxs[3];
+        u16 first_marksurface;
+        u16 num_marksurfaces;
+        u8 ambient[4];
+    };
+
     BspBuilder() {
         // Edge 0 is reserved dummy edge in Quake/GoldSrc BSP
-        edges_.push_back({0, 0});
+        edges_.push_back({u16{0}, u16{0}});
     }
 
     u16 add_plane(Vec3 normal, f32 dist) {
@@ -397,6 +416,68 @@ public:
         return         add_clipnode({1, 0, 0}, room.min_x + hx, n1, s);
     }
 
+    // Builds a valid BSP rendering tree + PVS separating solid outside (leaf 0) from room interior (leaf 1).
+    void build_room_pvs(const Aabb& room) {
+        const i16 mn[3] = {
+            static_cast<i16>(room.min_x),
+            static_cast<i16>(room.min_y),
+            static_cast<i16>(room.min_z)
+        };
+        const i16 mx[3] = {
+            static_cast<i16>(room.max_x),
+            static_cast<i16>(room.max_y),
+            static_cast<i16>(room.max_z)
+        };
+
+        // 6 boundary planes (all deduplicated with the room wall planes already emitted)
+        const u32 p_min_x = add_plane({1, 0, 0}, room.min_x);
+        const u32 p_max_x = add_plane({1, 0, 0}, room.max_x);
+        const u32 p_min_y = add_plane({0, 1, 0}, room.min_y);
+        const u32 p_max_y = add_plane({0, 1, 0}, room.max_y);
+        const u32 p_min_z = add_plane({0, 0, 1}, room.min_z);
+        const u32 p_max_z = add_plane({0, 0, 1}, room.max_z);
+
+        // Child indices: >=0 -> node index; -1 -> leaf 0 (solid outside); -2 -> leaf 1 (empty room)
+        nodes_.clear();
+        nodes_.push_back(NodeRec{p_min_x, {1, -1}, {mn[0], mn[1], mn[2]}, {mx[0], mx[1], mx[2]}, 0, 0});
+        nodes_.push_back(NodeRec{p_max_x, {-1, 2}, {mn[0], mn[1], mn[2]}, {mx[0], mx[1], mx[2]}, 0, 0});
+        nodes_.push_back(NodeRec{p_min_y, {3, -1}, {mn[0], mn[1], mn[2]}, {mx[0], mx[1], mx[2]}, 0, 0});
+        nodes_.push_back(NodeRec{p_max_y, {-1, 4}, {mn[0], mn[1], mn[2]}, {mx[0], mx[1], mx[2]}, 0, 0});
+        nodes_.push_back(NodeRec{p_min_z, {5, -1}, {mn[0], mn[1], mn[2]}, {mx[0], mx[1], mx[2]}, 0, 0});
+        nodes_.push_back(NodeRec{p_max_z, {-1, -2}, {mn[0], mn[1], mn[2]}, {mx[0], mx[1], mx[2]}, 0, 0});
+
+        marksurfaces_.clear();
+        marksurfaces_.reserve(faces_.size());
+        for (std::size_t i = 0; i < faces_.size(); ++i) {
+            marksurfaces_.push_back(static_cast<u16>(i));
+        }
+
+        leaves_.clear();
+        // Leaf 0: shared solid outside leaf
+        leaves_.push_back(LeafRec{
+            static_cast<i32>(kBspContentsSolid),
+            -1,
+            {0, 0, 0},
+            {0, 0, 0},
+            0,
+            0,
+            {0, 0, 0, 0}
+        });
+        // Leaf 1: open chamber interior referencing all world faces
+        leaves_.push_back(LeafRec{
+            static_cast<i32>(kBspContentsEmpty),
+            0,
+            {mn[0], mn[1], mn[2]},
+            {mx[0], mx[1], mx[2]},
+            0,
+            static_cast<u16>(marksurfaces_.size()),
+            {0, 0, 0, 0}
+        });
+
+        // 1-byte PVS row for leaf 1: bit 0 set -> leaf 1 sees leaf 1
+        visibility_ = {0x01u};
+    }
+
     std::vector<u8> serialize(
         const std::string& entities_text,
         const std::vector<std::vector<u8>>& miptex_blocks,
@@ -456,6 +537,22 @@ public:
         }
         write_lump(BspLumpType::Vertices, verts_buf);
 
+        // 4: Visibility
+        write_lump(BspLumpType::Visibility, visibility_);
+
+        // 5: Nodes (24B dnode_t)
+        std::vector<u8> nodes_buf;
+        for (const auto& n : nodes_) {
+            append_le<u32>(nodes_buf, n.planenum);
+            append_le<i16>(nodes_buf, n.children[0]);
+            append_le<i16>(nodes_buf, n.children[1]);
+            for (int k = 0; k < 3; ++k) append_le<i16>(nodes_buf, n.mins[k]);
+            for (int k = 0; k < 3; ++k) append_le<i16>(nodes_buf, n.maxs[k]);
+            append_le<u16>(nodes_buf, n.first_face);
+            append_le<u16>(nodes_buf, n.num_faces);
+        }
+        write_lump(BspLumpType::Nodes, nodes_buf);
+
         // 6: TexInfo
         std::vector<u8> ti_buf;
         for (const auto& ti : texinfos_) {
@@ -490,6 +587,24 @@ public:
             append_le<i16>(clip_buf, cn.children[1]);
         }
         write_lump(BspLumpType::ClipNodes, clip_buf);
+
+        // 10: Leaves (28B dleaf_t)
+        std::vector<u8> leaves_buf;
+        for (const auto& lf : leaves_) {
+            append_le<i32>(leaves_buf, lf.contents);
+            append_le<i32>(leaves_buf, lf.vis_offset);
+            for (int k = 0; k < 3; ++k) append_le<i16>(leaves_buf, lf.mins[k]);
+            for (int k = 0; k < 3; ++k) append_le<i16>(leaves_buf, lf.maxs[k]);
+            append_le<u16>(leaves_buf, lf.first_marksurface);
+            append_le<u16>(leaves_buf, lf.num_marksurfaces);
+            for (int k = 0; k < 4; ++k) leaves_buf.push_back(lf.ambient[k]);
+        }
+        write_lump(BspLumpType::Leaves, leaves_buf);
+
+        // 11: MarkSurfaces (2B u16)
+        std::vector<u8> ms_buf;
+        for (u16 ms : marksurfaces_) append_le<u16>(ms_buf, ms);
+        write_lump(BspLumpType::MarkSurfaces, ms_buf);
 
         // 12: Edges
         std::vector<u8> edge_buf;
@@ -530,6 +645,10 @@ private:
     std::vector<FaceRec> faces_;
     std::vector<u8> lighting_;
     std::vector<ClipNodeRec> clipnodes_;
+    std::vector<NodeRec> nodes_;
+    std::vector<LeafRec> leaves_;
+    std::vector<u16> marksurfaces_;
+    std::vector<u8> visibility_;
 };
 
 } // namespace
@@ -626,6 +745,7 @@ std::vector<u8> generate_testchamber_bsp30() {
 
     const i32 head_hull1 = build_hull_tree(16.0f, 16.0f, 36.0f);
     const i32 head_hull3 = build_hull_tree(16.0f, 16.0f, 18.0f);
+    b.build_room_pvs(room);
 
     const std::string entities =
         "{\n"

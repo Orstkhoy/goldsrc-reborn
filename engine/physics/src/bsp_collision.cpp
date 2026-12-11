@@ -23,7 +23,7 @@ T read_le(const u8* p) noexcept {
 }
 
 f32 plane_distance(Vec3 normal, f32 dist, i32 type, Vec3 p) noexcept {
-    if (type < 3) {
+    if (type >= 0 && type < 3) {
         if (type == 0) return p.x - dist;
         if (type == 1) return p.y - dist;
         return p.z - dist;
@@ -108,23 +108,36 @@ i32 BspCollisionWorld::hull_point_contents(i32 node_num, Vec3 p) const noexcept 
     return node_num;
 }
 
+i32 BspCollisionWorld::resolve_head_node(u32 hull_index) const noexcept {
+    // Only hulls 1..3 index LUMP_CLIPNODES (headnode[0] indexes LUMP_NODES, not LUMP_CLIPNODES).
+    const u32 h = (hull_index >= 1u && hull_index < 4u) ? hull_index : 1u;
+    const i32 candidate = head_nodes_[h];
+    if (candidate >= 0 && static_cast<std::size_t>(candidate) < clipnodes_.size()) {
+        return candidate;
+    }
+    return head_nodes_[1];
+}
+
 i32 BspCollisionWorld::point_contents(Vec3 point_goldsrc, u32 hull_index) const noexcept {
     if (!valid_) return kContentsEmpty;
-    const u32 h = (hull_index == 3 && head_nodes_[3] >= 0 &&
-                   static_cast<std::size_t>(head_nodes_[3]) < clipnodes_.size())
-                      ? 3u
-                      : 1u;
-    return hull_point_contents(head_nodes_[h], point_goldsrc);
+    return hull_point_contents(resolve_head_node(hull_index), point_goldsrc);
 }
 
 bool BspCollisionWorld::recursive_hull_check(
+    i32 head_node,
     i32 node_num,
     f32 p1f,
     f32 p2f,
     Vec3 p1,
     Vec3 p2,
-    TraceResult& trace
+    TraceResult& trace,
+    u32 depth
 ) const noexcept {
+    constexpr u32 kMaxHullDepth = 2048u;
+    if (depth >= kMaxHullDepth) {
+        trace.start_solid = true;
+        return false;
+    }
     if (node_num < 0) {
         if (node_num != kContentsSolid) {
             trace.all_solid = false;
@@ -153,10 +166,10 @@ bool BspCollisionWorld::recursive_hull_check(
     const f32 t2 = plane_distance(plane.normal, plane.dist, plane.type, p2);
 
     if (t1 >= 0.0f && t2 >= 0.0f) {
-        return recursive_hull_check(node.children[0], p1f, p2f, p1, p2, trace);
+        return recursive_hull_check(head_node, node.children[0], p1f, p2f, p1, p2, trace, depth + 1u);
     }
     if (t1 < 0.0f && t2 < 0.0f) {
-        return recursive_hull_check(node.children[1], p1f, p2f, p1, p2, trace);
+        return recursive_hull_check(head_node, node.children[1], p1f, p2f, p1, p2, trace, depth + 1u);
     }
 
     f32 frac = 0.0f;
@@ -176,13 +189,13 @@ bool BspCollisionWorld::recursive_hull_check(
     const int side = (t1 < 0.0f) ? 1 : 0;
 
     // Trace near side first
-    if (!recursive_hull_check(node.children[side], p1f, midf, p1, mid, trace)) {
+    if (!recursive_hull_check(head_node, node.children[side], p1f, midf, p1, mid, trace, depth + 1u)) {
         return false;
     }
 
     // If far side is not solid at the split point, continue tracing across
     if (hull_point_contents(node.children[side ^ 1], mid) != kContentsSolid) {
-        return recursive_hull_check(node.children[side ^ 1], midf, p2f, mid, p2, trace);
+        return recursive_hull_check(head_node, node.children[side ^ 1], midf, p2f, mid, p2, trace, depth + 1u);
     }
 
     if (trace.all_solid) {
@@ -198,11 +211,11 @@ bool BspCollisionWorld::recursive_hull_check(
         trace.plane_dist = -plane.dist;
     }
 
-    // Back off slightly if mid is still numerically inside solid
+    // Back off slightly if mid is still numerically inside solid in the active hull
     f32 adjusted_frac = frac;
     Vec3 adjusted_mid = mid;
     f32 adjusted_midf = midf;
-    while (hull_point_contents(head_nodes_[1], adjusted_mid) == kContentsSolid) {
+    while (hull_point_contents(head_node, adjusted_mid) == kContentsSolid) {
         adjusted_frac -= 0.05f;
         if (adjusted_frac < 0.0f) {
             trace.fraction = midf;
@@ -234,12 +247,8 @@ TraceResult BspCollisionWorld::trace_hull(Vec3 start_goldsrc, Vec3 end_goldsrc, 
         return trace;
     }
 
-    const u32 h = (hull_index == 3 && head_nodes_[3] >= 0 &&
-                   static_cast<std::size_t>(head_nodes_[3]) < clipnodes_.size())
-                      ? 3u
-                      : 1u;
-
-    recursive_hull_check(head_nodes_[h], 0.0f, 1.0f, start_goldsrc, end_goldsrc, trace);
+    const i32 head_node = resolve_head_node(hull_index);
+    recursive_hull_check(head_node, head_node, 0.0f, 1.0f, start_goldsrc, end_goldsrc, trace, 0u);
 
     if (trace.fraction == 1.0f) {
         trace.end_pos = end_goldsrc;
