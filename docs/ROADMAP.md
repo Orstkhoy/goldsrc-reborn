@@ -64,6 +64,12 @@ This document defines the exact scope, target modules, and acceptance criteria f
 - **Client Prediction, Interpolation & 3D Remote Players (`client.cpp`, `vk_device.cpp`):** 64-command client-side prediction + reconciliation, smooth remote player interpolation rendered in a single extra Vulkan draw call (zero render-pass breaks), live Chat, Killfeed, Ping badge, and **`TAB` / Android Scoreboard**.
 - **Half-Life PC-Style Starter UI & Persisted `/valve/` Launcher (`v0.8.1`):** Removed the bundled test map from app startup and release packaging; added an authentic Half-Life Main Menu (`NEW GAME` → `c0a0.bsp`, `HAZARD COURSE` → `t0a0.bsp`, `CHAPTERS & MAPS`, `MULTIPLAYER`, `OPTIONS`, `SELECT /valve/ GAME FOLDER`) with persisted Android SAF URI auto-loading, seamless `trigger_changelevel` chapter transitions, and a clean single in-game `MENU` button.
 
+### `v0.8.2` — Campaign World & Rendering Foundations *(Shipped)*
+- **Trains, Trams & Map Trigger Logic (`world_simulation.cpp`, `bsp_collision.cpp`, `player_move.cpp`):** Added `func_tracktrain` + `path_track`, `func_train` + `path_corner`, `trigger_auto`, `trigger_relay`, `multi_manager`, `ent_dump`, exact BSP submodel clip-hull collision (`models[N].headnodes[1..3]`), and smooth standing player carry (`PlayerMove::translate_goldsrc`).
+- **Translucent & Additive BSP Brushes (`bsp30.cpp`, `bsp_translucent.frag`, `vk_device.cpp`):** Added `rendermode 2` (alpha glass), `rendermode 4` (solid alpha-cutout), and `rendermode 5` (additive light cones) rendered in Pass 2.5 after the skybox with back-to-front alpha sorting.
+- **Visible 3D World Pickups (`engine.cpp`, `world_simulation.cpp`):** Static-prop rendering of `/valve/models/w_*.mdl` (with 4×4 colored fallback boxes) that collapse on collection and restore on respawn.
+- **Dynamic Impact Sparks & Oriented Bullet Decals (`vk_device.cpp`, `engine.cpp`):** Double-buffered dynamic additive spark sprites with gravity + ricochet audio and a 64-quad oriented bullet-hole decal ring buffer on static world geometry.
+
 ---
 
 ## Upcoming Releases
