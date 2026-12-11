@@ -410,20 +410,31 @@ void Engine::register_default_cvars_and_commands() {
 
     console_.register_command("map", [this](const std::vector<std::string>& args) {
         if (args.size() < 2) {
-            console_.print("Usage: map <path/to/map.bsp | testchamber>");
+            console_.print("Usage: map <mapname | path/to/map.bsp>");
             return;
         }
-        if (formats::to_lower_ascii(args[1]) == "testchamber" ||
-            formats::to_lower_ascii(args[1]) == "gsr_testchamber") {
-            auto r = load_bundled_testchamber();
-            if (!r) console_.print("Error: " + r.error().message);
+        std::string target = args[1];
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(target, ec) && !ec) {
+            auto r = load_bsp_file(target);
+            if (!r) console_.print("Error loading map: " + r.error().message);
             return;
         }
-        auto r = load_bsp_file(args[1]);
-        if (!r) {
-            console_.print("Error loading map: " + r.error().message);
+        std::string clean = formats::to_lower_ascii(target);
+        if (clean.starts_with("maps/")) clean.erase(0, 5);
+        if (clean.ends_with(".bsp")) clean.erase(clean.size() - 4);
+        if (!game_folder_path_.empty()) {
+            const auto candidate = game_folder_path_ / "maps" / (clean + ".bsp");
+            if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
+                auto r = load_bsp_file(candidate);
+                if (!r) console_.print("Error loading map: " + r.error().message);
+                return;
+            }
         }
-    }, "Load a GoldSrc BSP v30 map");
+        // Defer to platform SAF map loader on Android if not found on local disk
+        external_changelevel_request_ = clean;
+        console_.print("Requesting map: " + clean + ".bsp");
+    }, "Load a GoldSrc BSP v30 map from /valve/maps/");
 
     console_.register_command("exec", [this](const std::vector<std::string>& args) {
         if (args.size() < 2) {
@@ -599,7 +610,7 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     game_dir_ = config.game_dir;
     register_default_cvars_and_commands();
 
-    core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first v0.8.0)");
+    core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first v0.8.1)");
     core::log_info("Engine", "JobSystem ready with " + std::to_string(jobs_.worker_count()) + " worker threads.");
 
     const auto audio_mode = (!config.enable_audio || config.graphics_backend == rhi::BackendType::Null)
@@ -613,6 +624,26 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     vfs_.mount_directory(config.base_path / "valve", 0);
     if (!config.game_dir.empty() && config.game_dir != "valve") {
         vfs_.mount_directory(config.base_path / config.game_dir, 10);
+    }
+
+    // Auto-detect an existing Half-Life /valve/ folder if present in base_path (or standard Steam path on Windows)
+    {
+        std::error_code ec;
+        std::vector<std::filesystem::path> candidates = {
+            config.base_path / config.game_dir,
+            config.base_path / "valve",
+            config.base_path
+        };
+#if defined(_WIN32)
+        candidates.emplace_back("C:/Program Files (x86)/Steam/steamapps/common/Half-Life/valve");
+        candidates.emplace_back("C:/Program Files/Steam/steamapps/common/Half-Life/valve");
+#endif
+        for (const auto& cand : candidates) {
+            if (std::filesystem::is_directory(cand / "maps", ec) && !ec) {
+                (void)set_game_folder(cand);
+                break;
+            }
+        }
     }
 
     // Automatically run autoexec.cfg if present in VFS
@@ -776,6 +807,81 @@ void Engine::clear_registered_assets() {
 Result<LoadedWorldInfo> Engine::load_bundled_testchamber() {
     const auto bsp_bytes = formats::generate_testchamber_bsp30();
     return load_bsp_memory(bsp_bytes, {}, "gsr_testchamber.bsp");
+}
+
+u32 Engine::set_game_folder(const std::filesystem::path& folder_path) {
+    std::error_code ec;
+    std::filesystem::path resolved = folder_path;
+    if (std::filesystem::is_directory(folder_path / "valve", ec) && !ec &&
+        !std::filesystem::is_directory(folder_path / "maps", ec)) {
+        resolved = folder_path / "valve";
+    }
+    if (!std::filesystem::is_directory(resolved, ec) || ec) {
+        return 0;
+    }
+
+    game_folder_path_ = resolved;
+    base_path_ = resolved.has_parent_path() ? resolved.parent_path() : resolved;
+    game_dir_ = resolved.filename().string();
+
+    vfs_.clear_mounts();
+    vfs_.mount_directory(resolved, 10);
+    active_asset_dirs_.clear();
+    active_asset_dirs_.push_back(resolved);
+    if (resolved.has_parent_path()) {
+        active_asset_dirs_.push_back(resolved.parent_path());
+    }
+
+    discovered_maps_.clear();
+    const auto maps_dir = resolved / "maps";
+    if (std::filesystem::is_directory(maps_dir, ec) && !ec) {
+        for (const auto& entry : std::filesystem::directory_iterator(maps_dir, ec)) {
+            if (ec) break;
+            if (!entry.is_regular_file(ec) || ec) continue;
+            if (formats::to_lower_ascii(entry.path().extension().string()) == ".bsp") {
+                discovered_maps_.push_back(entry.path());
+            }
+        }
+        std::sort(discovered_maps_.begin(), discovered_maps_.end(), [](const auto& a, const auto& b) {
+            return formats::to_lower_ascii(a.filename().string()) < formats::to_lower_ascii(b.filename().string());
+        });
+    }
+
+    core::log_info("Engine", "Mounted game folder: " + resolved.string() +
+                                 " (" + std::to_string(discovered_maps_.size()) + " maps found)");
+    return static_cast<u32>(discovered_maps_.size());
+}
+
+Result<LoadedWorldInfo> Engine::start_new_game() {
+    auto find_map = [&](std::string_view stem) -> std::optional<std::filesystem::path> {
+        const std::string target = formats::to_lower_ascii(stem) + ".bsp";
+        for (const auto& p : discovered_maps_) {
+            if (formats::to_lower_ascii(p.filename().string()) == target) {
+                return p;
+            }
+        }
+        return std::nullopt;
+    };
+
+    if (auto c0 = find_map("c0a0")) return load_bsp_file(*c0);
+    if (auto c1 = find_map("c1a0")) return load_bsp_file(*c1);
+    if (!discovered_maps_.empty()) return load_bsp_file(discovered_maps_.front());
+    return Error{"No Half-Life maps found — select your /valve/ game folder first"};
+}
+
+Result<LoadedWorldInfo> Engine::start_hazard_course() {
+    for (const auto& p : discovered_maps_) {
+        if (formats::to_lower_ascii(p.filename().string()) == "t0a0.bsp") {
+            return load_bsp_file(p);
+        }
+    }
+    return Error{"Hazard Course (t0a0.bsp) not found in /valve/maps/"};
+}
+
+std::string Engine::consume_external_changelevel() {
+    std::string out = std::move(external_changelevel_request_);
+    external_changelevel_request_.clear();
+    return out;
 }
 
 Result<LoadedWorldInfo> Engine::load_bsp_file(const std::filesystem::path& bsp_path) {
@@ -1865,6 +1971,9 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             const auto dirs = active_asset_dirs_;
             (void)load_bsp_memory(bytes.value(), dirs, next_map + ".bsp");
             return;
+        } else {
+            // Defer to platform loader (e.g. Android SAF assetUriIndex)
+            external_changelevel_request_ = formats::to_lower_ascii(next_map);
         }
     }
 
@@ -2026,10 +2135,10 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     effective.viewmodel_offset = {bob_x, bob_y + reload_dip, recoil_z};
     effective.viewmodel_pitch_kick = weapons_.recoil_offset() * 2.2f;
 
-    // Build 2D Orthographic GoldSrc HUD & optional Console Overlay
+    // Build 2D Orthographic GoldSrc HUD, PC Main Menu & optional Console Overlay
     const auto disp = device_->display_extent();
     hud_.begin_frame(static_cast<f32>(std::max(1u, disp.width)), static_cast<f32>(std::max(1u, disp.height)));
-    if (console_.get_bool("hud_draw", true)) {
+    if (has_world_ && console_.get_bool("hud_draw", true)) {
         const auto& spec = weapons_.active_spec();
         const auto& slot = weapons_.slot(weapons_.active_weapon());
         ui::HudStatusState st{};
@@ -2076,6 +2185,9 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         if (client_bridge_.is_loaded()) {
             client_bridge_.redraw(effective.time_seconds);
         }
+    }
+    if (main_menu_state_.visible) {
+        hud_.draw_main_menu(main_menu_state_);
     }
     if (console_overlay_open_) {
         hud_.draw_console_overlay(console_.history(), console_input_);

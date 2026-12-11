@@ -40,7 +40,6 @@ jobs:
         run: |
           $tag = if ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
           New-Item -ItemType Directory -Force -Path dist/win | Out-Null
-          .\build\Release\gsr_export_testmap.exe dist/win/gsr_testchamber.bsp
           Copy-Item build/Release/goldsrc_reborn.exe dist/win/
           Copy-Item README.md dist/win/
           Copy-Item LICENSE dist/win/
@@ -64,20 +63,16 @@ jobs:
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON
           cmake --build build --parallel
           ctest --test-dir build --output-on-failure
-      - name: Package Linux Release Tarball & Standalone Test Map
+      - name: Package Linux Release Tarball
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           mkdir -p dist/linux
-          ./build/gsr_export_testmap dist/linux/gsr_testchamber.bsp
-          cp dist/linux/gsr_testchamber.bsp gsr_testchamber.bsp
           cp build/goldsrc_reborn README.md LICENSE dist/linux/
           tar -czf "goldsrc-reborn-${TAG}-linux-x64.tar.gz" -C dist/linux .
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux
-          path: |
-            goldsrc-reborn-*-linux-x64.tar.gz
-            gsr_testchamber.bsp
+          path: goldsrc-reborn-*-linux-x64.tar.gz
 
   build-android:
     name: Package Android APK (arm64-v8a + Vulkan)
@@ -130,20 +125,22 @@ jobs:
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           cat <<'EOF' > release_notes.md
-          ## GoldSrc Reborn v0.8.0 — LAN, Self-Hosted & Non-VAC Community Multiplayer
+          ## GoldSrc Reborn v0.8.1 — Authentic Half-Life Starter UI & Game Folder Launcher
 
-          ### What's New in `v0.8.0`
-          - **Cross-Play LAN & Self-Hosted Multiplayer (Android ↔ Windows ↔ Linux):** Host a live 60 Hz listen server directly from your phone (**`MP` → `Host LAN Game`**) or PC (`--host` / `--dedicated` / console `host 27015`), and join over Wi-Fi via the **LAN Server Browser** or `connect <ip:port>`.
-          - **Custom GoldSrc-Inspired UDP `NetChannel` (`engine/net/`):** Cross-platform non-blocking Winsock2/POSIX UDP sockets, reliable + unreliable channels, 32-bit ACK history, RTT ping estimation, automatic multi-fragment reassembly, and bit-packed delta-compressed player snapshots.
-          - **Lag-Compensated Hitscan Combat & 3D Remote Players:** Server-authoritative 5-weapon combat with 500ms position-history rewind, 80% HEV armor absorption, frag/death tracking, automatic respawn, and smooth interpolated 3D HEV-suit remote players rendered in a single mobile-friendly Vulkan draw call!
-          - **Multiplayer HUD, Chat, Killfeed & Scoreboard:** Live `MP | PING XXms | F:N` readout, bottom-left chat log (`say <msg>`), top-right killfeed banners, and centered **`TAB` / Android Scoreboard**.
-          - **Standard `A2S_INFO` Server Queries:** Responds to and parses standard GoldSrc/ReHLDS `A2S_INFO` server info queries for non-VAC community server browsing.
+          ### What's New in `v0.8.1`
+          - **Removed Bundled Test Map (`gsr_testchamber.bsp`):** The engine no longer boots into a fake test chamber or bundles a test `.bsp`. Instead, it launches straight into a clean **Half-Life PC-style Main Menu**!
+          - **Persisted `/valve/` Game Folder Launcher (Android & Desktop):** Pick your Half-Life `/valve/` directory once — GoldSrc Reborn remembers it automatically across restarts, indexes all WADs, maps, models, sprites, and sounds, and boots straight into the original Half-Life campaign & maps.
+          - **PC-Style Half-Life Main Menu:**
+            - **`NEW GAME`** — Launches **`c0a0.bsp`** (*Black Mesa Inbound*, or first available map).
+            - **`HAZARD COURSE`** — Launches **`t0a0.bsp`** (Training Room).
+            - **`CHAPTERS / MAPS`** — Organized browser of every `.bsp` in `/valve/maps/` with friendly Half-Life chapter names (`Black Mesa Inbound`, `Anomalous Materials`, `Unforeseen Consequences`, `Office Complex`, `We've Got Hostiles`, `Surface Tension`, `Boot Camp`, `Crossfire`, etc.).
+            - **`MULTIPLAYER`**, **`OPTIONS`**, **`CONSOLE`**, and **`CHANGE GAME FOLDER`**.
+          - **Clean In-Game HUD & Seamless Chapter Transitions:** On Android, the 6-button top bar is replaced by a single sleek **`MENU`** button in-game, and walking through `trigger_changelevel` triggers seamlessly loads the next Half-Life chapter `.bsp` from your `/valve/` folder!
 
           ### Downloads
-          - **Android (`arm64-v8a`):** Install `goldsrc-reborn-v0.8.0-android-arm64-v8a.apk` on Android 8.0+ (Vulkan 1.1+).
-          - **Windows x64:** Unzip `goldsrc-reborn-v0.8.0-windows-x64.zip` and run `goldsrc_reborn.exe` (supports `--host`, `--dedicated`, `--connect=<ip:port>`).
-          - **Linux x64:** Extract `goldsrc-reborn-v0.8.0-linux-x64.tar.gz` and run `./goldsrc_reborn`.
-          - **Standalone Open-Source BSP v30 Map:** `gsr_testchamber.bsp`.
+          - **Android (`arm64-v8a`):** Install `goldsrc-reborn-v0.8.1-android-arm64-v8a.apk` on Android 8.0+ (Vulkan 1.1+) and select your Half-Life `valve` folder.
+          - **Windows x64:** Unzip `goldsrc-reborn-v0.8.1-windows-x64.zip` and run `goldsrc_reborn.exe` (point it to your Half-Life `valve` folder from the Main Menu or `--base=<path>`).
+          - **Linux x64:** Extract `goldsrc-reborn-v0.8.1-linux-x64.tar.gz` and run `./goldsrc_reborn`.
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -151,7 +148,7 @@ jobs:
             gh release edit "$TAG" --notes-file release_notes.md
           else
             gh release create "$TAG" artifacts/* \
-              --title "GoldSrc Reborn $TAG — LAN & Self-Hosted Multiplayer" \
+              --title "GoldSrc Reborn $TAG — Half-Life PC-Style Starter UI & Launcher" \
               --notes-file release_notes.md \
               --prerelease
           fi

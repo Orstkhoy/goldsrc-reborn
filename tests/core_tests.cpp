@@ -1108,6 +1108,53 @@ void test_multiplayer_udp_loopback() {
     engine.shutdown();
 }
 
+void test_starter_menu_and_valve_folder_launcher() {
+    // 1. Default startup loads NO test map (boots cleanly into Half-Life Starter Main Menu)
+    gsr::runtime::Engine engine;
+    gsr::runtime::EngineConfig cfg{};
+    cfg.graphics_backend = gsr::rhi::BackendType::Null;
+    cfg.enable_audio = false;
+    expect(engine.initialize(cfg).ok(), "Engine boots cleanly into Starter Main Menu");
+    expect(!engine.has_loaded_world(), "Default startup does NOT auto-load bundled testchamber");
+
+    // 2. Half-Life PC Main Menu rendering & mouse hit-testing
+    gsr::ui::MainMenuState menu{};
+    menu.visible = true;
+    menu.items = {"NEW GAME", "HAZARD COURSE", "SELECT /VALVE/ FOLDER", "QUIT"};
+    menu.selected_index = 0;
+    engine.set_main_menu_state(menu);
+    engine.tick_once();
+    expect(!engine.hud().vertices().empty(), "Main Menu renders 2D Vulkan HUD geometry");
+    expect(engine.hud().hit_test_main_menu(menu, 120.0f, 240.0f) == 0, "Main Menu hit-tests row 0 (NEW GAME)");
+    expect(engine.hud().hit_test_main_menu(menu, 120.0f, 285.0f) == 1, "Main Menu hit-tests row 1 (HAZARD COURSE)");
+
+    // 3. Synthetic /valve/ folder mounting -> New Game (c0a0.bsp) & Hazard Course (t0a0.bsp)
+    const auto fake_hl = std::filesystem::temp_directory_path() / "gsr_v081_fake_hl";
+    std::filesystem::remove_all(fake_hl);
+    std::filesystem::create_directories(fake_hl / "valve" / "maps");
+    const auto bsp = gsr::formats::generate_testchamber_bsp30();
+    {
+        std::ofstream f1(fake_hl / "valve" / "maps" / "c0a0.bsp", std::ios::binary);
+        f1.write(reinterpret_cast<const char*>(bsp.data()), static_cast<std::streamsize>(bsp.size()));
+        std::ofstream f2(fake_hl / "valve" / "maps" / "t0a0.bsp", std::ios::binary);
+        f2.write(reinterpret_cast<const char*>(bsp.data()), static_cast<std::streamsize>(bsp.size()));
+    }
+
+    const gsr::u32 map_count = engine.set_game_folder(fake_hl);
+    expect(map_count == 2u, "set_game_folder resolves parent Half-Life dir -> valve/ and finds 2 maps");
+    auto ng = engine.start_new_game();
+    expect(ng && ng.value().map_name == "c0a0.bsp", "start_new_game launches c0a0.bsp");
+    auto hc = engine.start_hazard_course();
+    expect(hc && hc.value().map_name == "t0a0.bsp", "start_hazard_course launches t0a0.bsp");
+
+    // 4. External SAF changelevel hook for maps not present on local POSIX disk
+    engine.execute_command("map c1a0");
+    expect(engine.consume_external_changelevel() == "c1a0", "Missing local map queues external changelevel for Android SAF");
+
+    engine.shutdown();
+    std::filesystem::remove_all(fake_hl);
+}
+
 } // namespace
 
 int main() {
@@ -1127,10 +1174,11 @@ int main() {
     test_weapons_damage_pickups_and_breakables();
     test_v070_hardening_regressions();
     test_multiplayer_udp_loopback();
+    test_starter_menu_and_valve_folder_launcher();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.0 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.1 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

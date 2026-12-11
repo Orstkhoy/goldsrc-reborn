@@ -60,9 +60,9 @@ struct AndroidRuntime {
     gsr::u32 pending_h = 0;
 
     bool pending_bsp = false;
-    bool pending_testchamber = false;
     std::vector<gsr::u8> pending_bsp_bytes;
     std::string pending_bsp_name;
+    std::string pending_changelevel_out;
     std::vector<std::string> pending_commands;
 
     gsr::f32 camera_yaw = 0.0f;
@@ -279,7 +279,6 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
         auto last_time = start_time;
         auto fps_window = start_time;
         int frames_in_window = 0;
-        bool initial_world_attempted = false;
 
         while (g_app.running.load(std::memory_order_acquire)) {
             const auto now = std::chrono::steady_clock::now();
@@ -287,7 +286,6 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
             last_time = now;
 
             bool do_resize = false;
-            bool do_testchamber = false;
             gsr::u32 rw = 0, rh = 0;
             std::vector<gsr::u8> bsp_to_load;
             std::string bsp_label;
@@ -299,10 +297,6 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                     bsp_to_load = std::move(g_app.pending_bsp_bytes);
                     bsp_label = std::move(g_app.pending_bsp_name);
                     g_app.pending_bsp = false;
-                }
-                if (g_app.pending_testchamber) {
-                    do_testchamber = true;
-                    g_app.pending_testchamber = false;
                 }
                 if (g_app.resize_pending) {
                     do_resize = true;
@@ -328,19 +322,7 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                 sync_cached_input_cvars_on_render_thread();
             }
 
-            if (do_testchamber && g_app.engine) {
-                initial_world_attempted = true;
-                auto tc_res = g_app.engine->load_bundled_testchamber();
-                if (tc_res) {
-                    std::scoped_lock lock(g_app.state_mutex);
-                    g_app.camera_yaw = tc_res.value().spawn_yaw_radians;
-                    g_app.camera_pitch = 0.0f;
-                    if (g_app.noclip_enabled) {
-                        g_app.noclip_dirty = true;
-                    }
-                }
-            } else if (!bsp_to_load.empty() && g_app.engine) {
-                initial_world_attempted = true;
+            if (!bsp_to_load.empty() && g_app.engine) {
                 const std::vector<std::filesystem::path> wad_dirs = {
                     render_base_path / "valve",
                     render_base_path / "cstrike",
@@ -356,19 +338,6 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                     }
                 } else {
                     gsr::core::log_error("Android", "Failed to load BSP: " + load_res.error().message);
-                }
-            } else if (!initial_world_attempted && g_app.engine && !g_app.engine->has_loaded_world()) {
-                initial_world_attempted = true;
-                auto tc_res = g_app.engine->load_bundled_testchamber();
-                if (tc_res) {
-                    std::scoped_lock lock(g_app.state_mutex);
-                    g_app.camera_yaw = tc_res.value().spawn_yaw_radians;
-                    g_app.camera_pitch = 0.0f;
-                    if (g_app.noclip_enabled) {
-                        g_app.noclip_dirty = true;
-                    }
-                } else {
-                    gsr::core::log_warn("Android", "Could not boot bundled testchamber: " + tc_res.error().message);
                 }
             }
 
@@ -427,7 +396,9 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                     g_app.engine->console().set_cvar("r_fullbright", fullbright_val ? "1" : "0");
                 }
 
-                g_app.engine->step_player(cmd, dt);
+                if (g_app.engine->has_loaded_world()) {
+                    g_app.engine->step_player(cmd, dt);
+                }
                 frame.use_free_camera = g_app.engine->has_loaded_world();
                 frame.camera_position = g_app.engine->player().eye_position_yup();
                 g_app.current_speed_ups.store(
@@ -438,6 +409,9 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                     g_app.engine->world_sim().has_nearby_usable(),
                     std::memory_order_relaxed
                 );
+
+                // Check for pending trigger_changelevel / `map <name>` request for Android SAF loader
+                std::string chg = g_app.engine->consume_external_changelevel();
 
                 // Refresh thread-safe MP status & LAN server browser snapshot for UI dialogs
                 std::string mp_st = g_app.engine->multiplayer_status_summary();
@@ -452,6 +426,9 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                     std::scoped_lock lock(g_app.state_mutex);
                     g_app.mp_status_cache = std::move(mp_st);
                     g_app.lan_servers_cache = std::move(lan_rows);
+                    if (!chg.empty()) {
+                        g_app.pending_changelevel_out = std::move(chg);
+                    }
                 }
             }
 
@@ -705,15 +682,6 @@ Java_com_goldsrcreborn_app_MainActivity_nativeClearMapAssets(JNIEnv*, jobject) {
     g_app.pending_asset_ops.push_back(std::move(op));
 }
 
-JNIEXPORT void JNICALL
-Java_com_goldsrcreborn_app_MainActivity_nativeLoadTestchamber(JNIEnv*, jobject) {
-    std::scoped_lock lock(g_app.state_mutex);
-    g_app.pending_bsp = false;
-    g_app.pending_bsp_bytes.clear();
-    g_app.pending_bsp_name.clear();
-    g_app.pending_testchamber = true;
-}
-
 JNIEXPORT jboolean JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeLoadBspBytes(JNIEnv* env, jobject, jbyteArray bytes, jstring name) {
     if (bytes == nullptr) return JNI_FALSE;
@@ -730,12 +698,22 @@ Java_com_goldsrcreborn_app_MainActivity_nativeLoadBspBytes(JNIEnv* env, jobject,
     std::string bsp_name = jstring_to_std(env, name);
     {
         std::scoped_lock lock(g_app.state_mutex);
-        g_app.pending_testchamber = false;
         g_app.pending_bsp_bytes = std::move(copy);
         g_app.pending_bsp_name = std::move(bsp_name);
         g_app.pending_bsp = true;
     }
     return JNI_TRUE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeConsumeChangelevelRequest(JNIEnv* env, jobject) {
+    std::string out;
+    {
+        std::scoped_lock lock(g_app.state_mutex);
+        out = std::move(g_app.pending_changelevel_out);
+        g_app.pending_changelevel_out.clear();
+    }
+    return env->NewStringUTF(out.c_str());
 }
 
 JNIEXPORT jint JNICALL

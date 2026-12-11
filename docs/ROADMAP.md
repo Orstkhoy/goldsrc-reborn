@@ -58,11 +58,11 @@ This document defines the exact scope, target modules, and acceptance criteria f
 - **Working Health, HEV Armor, Damage, Pickups & Breakables:** Fall damage, underwater drowning, `trigger_hurt`, 80% HEV armor absorption, death & respawn, `item_healthkit`, `item_battery`, `weapon_*`/`ammo_*` pickups, `func_healthcharger`/`func_recharge` wall chargers, shootable `func_breakable` crates/glass, and `impulse 101` / `god` commands.
 - **Mobile & Desktop Combat Controls + Seamless Skybox:** Android `FIRE`, `RLD`, `WEP` buttons + automatic `/valve/models/v_*.mdl` & weapon WAV preloading; Desktop RMB/Enter Fire, `R` Reload, `1`–`5`/`Q`/Scroll Wheel; fixed GoldSrc skybox face orientation seam (`bk/ft/up/dn/rt/lf`).
 
-### `v0.8.0` — Networking & Multiplayer (LAN, Self-Hosted & Non-VAC Community Servers) *(Shipped)*
+### `v0.8.0`–`v0.8.1` — Multiplayer & Authentic Half-Life Starter UI *(Shipped)*
 - **Cross-Platform UDP Transport (`engine/net/`):** Non-blocking Winsock2/POSIX UDP sockets, dual-channel reliable/unreliable `NetChannel` with 32-bit ACK history, RTT ping tracking, and automatic multi-fragment reassembly.
 - **Authoritative 60 Hz Listen & Dedicated Server (`server.cpp`):** Bit-packed delta-compressed snapshots, lag-compensated Hull-0 hitscan combat, HEV armor/damage/frags/deaths/respawn, LAN broadcast discovery, and standard GoldSrc/Source **`A2S_INFO`** query responses.
 - **Client Prediction, Interpolation & 3D Remote Players (`client.cpp`, `vk_device.cpp`):** 64-command client-side prediction + reconciliation, smooth remote player interpolation rendered in a single extra Vulkan draw call (zero render-pass breaks), live Chat, Killfeed, Ping badge, and **`TAB` / Android Scoreboard**.
-- **Cross-Platform UI & CLI:** Android **`MP`** dialog (`Host LAN Game`, `Scan LAN Servers`, `Direct Connect`, `Chat`, `Scores`, `Player Name`) + `INTERNET` permissions; Desktop `--dedicated`, `--host`, `--connect=<ip:port>`, and `TAB` scoreboard.
+- **Half-Life PC-Style Starter UI & Persisted `/valve/` Launcher (`v0.8.1`):** Removed the bundled test map from app startup and release packaging; added an authentic Half-Life Main Menu (`NEW GAME` → `c0a0.bsp`, `HAZARD COURSE` → `t0a0.bsp`, `CHAPTERS & MAPS`, `MULTIPLAYER`, `OPTIONS`, `SELECT /valve/ GAME FOLDER`) with persisted Android SAF URI auto-loading, seamless `trigger_changelevel` chapter transitions, and a clean single in-game `MENU` button.
 
 ---
 

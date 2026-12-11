@@ -70,6 +70,17 @@ struct HudStatusState {
     std::string map_label;
 };
 
+struct MainMenuState {
+    bool visible = false;
+    bool in_game = false;
+    std::string title = "HALF-LIFE";
+    std::string subtitle = "GOLDSRC REBORN";
+    std::string folder_status;
+    std::string hint_line;
+    std::vector<std::string> items;
+    int selected_index = 0;
+};
+
 // Parses classic GoldSrc `sprites/hud.txt` sprite atlas definitions.
 [[nodiscard]] std::vector<HudSpriteDef> parse_hud_txt(std::string_view text);
 
@@ -88,6 +99,8 @@ public:
 
     void draw_crosshair(f32 r = 1.0f, f32 g = 0.72f, f32 b = 0.16f, f32 a = 0.90f);
     void draw_goldsrc_hud(const HudStatusState& state);
+    void draw_main_menu(const MainMenuState& menu);
+    [[nodiscard]] int hit_test_main_menu(const MainMenuState& menu, f32 mouse_x, f32 mouse_y) const noexcept;
     void draw_console_overlay(std::span<const std::string> history, std::string_view input_line);
 
     [[nodiscard]] const std::vector<HudVertex>& vertices() const noexcept { return vertices_; }

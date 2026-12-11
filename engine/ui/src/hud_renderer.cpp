@@ -412,6 +412,73 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
     }
 }
 
+void HudRenderer::draw_main_menu(const MainMenuState& menu) {
+    if (!menu.visible) return;
+    constexpr f32 kAmbR = 1.00f, kAmbG = 0.64f, kAmbB = 0.12f;
+    const f32 ui_s = std::clamp(screen_h_ / 720.0f, 0.85f, 1.85f);
+
+    // Classic Half-Life PC backdrop (opaque dark charcoal on startup, translucent dark tint when paused in-game)
+    draw_rect(0.0f, 0.0f, screen_w_, screen_h_, 0.04f, 0.045f, 0.055f, menu.in_game ? 0.72f : 1.0f);
+
+    // Subtle industrial left accent bar + horizontal header rule
+    const f32 left_x = 76.0f * ui_s;
+    draw_rect(left_x - 24.0f * ui_s, 68.0f * ui_s, 4.0f * ui_s, screen_h_ - 136.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.70f);
+
+    // Bold Half-Life PC Title
+    draw_text(left_x, 72.0f * ui_s, 3.10f * ui_s, menu.title, kAmbR, kAmbG, kAmbB, 0.98f);
+    draw_text(left_x + 4.0f * ui_s, 128.0f * ui_s, 1.00f * ui_s, menu.subtitle, 0.76f, 0.80f, 0.86f, 0.88f);
+    draw_rect(left_x, 154.0f * ui_s, std::min(560.0f * ui_s, screen_w_ * 0.65f), 2.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.55f);
+
+    // Folder status badge
+    if (!menu.folder_status.empty()) {
+        draw_text(left_x, 168.0f * ui_s, 0.85f * ui_s, menu.folder_status, 0.72f, 0.82f, 0.90f, 0.90f);
+    }
+
+    // Left-aligned classic Half-Life interactive menu items
+    const f32 start_y = 228.0f * ui_s;
+    const f32 row_h = 44.0f * ui_s;
+    const f32 item_w = std::min(460.0f * ui_s, screen_w_ * 0.58f);
+
+    for (std::size_t i = 0; i < menu.items.size(); ++i) {
+        const bool sel = (static_cast<int>(i) == menu.selected_index);
+        const f32 y = start_y + static_cast<f32>(i) * row_h;
+        if (sel) {
+            draw_rect(left_x - 10.0f * ui_s, y - 4.0f * ui_s, item_w, row_h - 6.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.18f);
+            draw_rect(left_x - 10.0f * ui_s, y - 4.0f * ui_s, 4.0f * ui_s, row_h - 6.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.95f);
+        }
+        draw_text(
+            left_x + (sel ? 8.0f * ui_s : 0.0f),
+            y + 6.0f * ui_s,
+            1.35f * ui_s,
+            menu.items[i],
+            sel ? 1.0f : 0.84f,
+            sel ? 0.80f : 0.86f,
+            sel ? 0.30f : 0.90f,
+            sel ? 1.0f : 0.85f
+        );
+    }
+
+    // Footer hint line
+    if (!menu.hint_line.empty()) {
+        draw_text(left_x, screen_h_ - 48.0f * ui_s, 0.82f * ui_s, menu.hint_line, 0.62f, 0.68f, 0.74f, 0.85f);
+    }
+}
+
+int HudRenderer::hit_test_main_menu(const MainMenuState& menu, f32 mouse_x, f32 mouse_y) const noexcept {
+    if (!menu.visible || menu.items.empty()) return -1;
+    const f32 ui_s = std::clamp(screen_h_ / 720.0f, 0.85f, 1.85f);
+    const f32 left_x = 66.0f * ui_s;
+    const f32 item_w = std::min(460.0f * ui_s, screen_w_ * 0.58f);
+    if (mouse_x < left_x || mouse_x > left_x + item_w) return -1;
+
+    const f32 start_y = 224.0f * ui_s;
+    const f32 row_h = 44.0f * ui_s;
+    if (mouse_y < start_y) return -1;
+    const int idx = static_cast<int>((mouse_y - start_y) / row_h);
+    if (idx < 0 || static_cast<std::size_t>(idx) >= menu.items.size()) return -1;
+    return idx;
+}
+
 void HudRenderer::draw_console_overlay(std::span<const std::string> history, std::string_view input_line) {
     const f32 ui_s = std::clamp(screen_h_ / 720.0f, 0.85f, 1.75f);
     const f32 h = screen_h_ * 0.44f;
@@ -419,7 +486,7 @@ void HudRenderer::draw_console_overlay(std::span<const std::string> history, std
     draw_rect(0.0f, h - 2.0f * ui_s, screen_w_, 2.0f * ui_s, 1.0f, 0.68f, 0.14f, 0.9f);
 
     draw_text(14.0f * ui_s, 10.0f * ui_s, 0.95f * ui_s,
-              "GOLDSRC REBORN CONSOLE (v0.8.0)", 1.0f, 0.72f, 0.20f, 0.95f);
+              "GOLDSRC REBORN CONSOLE (v0.8.1)", 1.0f, 0.72f, 0.20f, 0.95f);
 
     const f32 line_h = 18.0f * ui_s;
     const int max_lines = std::max(1, static_cast<int>((h - 62.0f * ui_s) / line_h));

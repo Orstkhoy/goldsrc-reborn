@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -36,9 +37,18 @@ import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : Activity(), SurfaceHolder.Callback {
 
-    private data class MapEntry(val name: String, val uri: Uri?)
+    private data class MapEntry(val name: String, val uri: Uri)
 
     private lateinit var surfaceView: SurfaceView
+    private lateinit var inGameTopBar: LinearLayout
+    private lateinit var actionCluster: LinearLayout
+    private lateinit var starterOverlay: FrameLayout
+    private lateinit var menuFolderStatus: TextView
+    private lateinit var menuResumeBtn: Button
+    private lateinit var menuNewGameBtn: Button
+    private lateinit var menuHazardBtn: Button
+    private lateinit var menuMapsBtn: Button
+    private lateinit var menuFolderBtn: Button
     private lateinit var statusLabel: TextView
     private lateinit var noclipBtn: Button
     private lateinit var crouchBtn: Button
@@ -54,10 +64,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var lookLastY = 0f
 
     private var surfaceReady = false
+    private var menuOpen = true
+    private var indexingFolder = false
+    private var indexedWadCount = 0
+    private var indexedTexCount = 0
     private var noclip = false
     private var crouching = false
     private var activeMapUri: Uri? = null
-    private var activeMapName = "gsr_testchamber.bsp"
+    private var activeMapName = ""
+    private var savedValveTreeUri: String? = null
     private var mapReloadNeededOnSurface = false
     private var pendingMapLoadGen = 0L
 
@@ -80,9 +95,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var optDrawViewmodel = true
     private var optPlayerName = "Freeman"
 
-    private val discoveredMaps = mutableListOf<MapEntry>(
-        MapEntry("gsr_testchamber.bsp (Built-in)", null)
-    )
+    private val discoveredMaps = mutableListOf<MapEntry>()
     @Volatile
     private var assetUriIndex: Map<String, Uri> = emptyMap()
 
@@ -95,17 +108,25 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         override fun run() {
             if (isFinishing || isDestroyed) return
             if (surfaceReady) {
-                statusLabel.visibility = if (optShowPos) View.VISIBLE else View.GONE
-                if (optShowPos) {
-                    val fps = nativeGetFps()
-                    val speed = nativeGetSpeedUps()
-                    val mode = if (noclip) "NOCLIP" else "WALK"
-                    statusLabel.text = "$activeMapName • $mode • ${fps} FPS • ${speed} ups"
+                if (!menuOpen && activeMapUri != null) {
+                    statusLabel.visibility = if (optShowPos) View.VISIBLE else View.GONE
+                    if (optShowPos) {
+                        val fps = nativeGetFps()
+                        val speed = nativeGetSpeedUps()
+                        val mode = if (noclip) "NOCLIP" else "WALK"
+                        statusLabel.text = "$activeMapName • $mode • ${fps} FPS • ${speed} ups"
+                    }
+                    val nearUsable = nativeHasNearbyUsable()
+                    useBtn.setBackgroundColor(
+                        if (nearUsable) Color.argb(230, 48, 170, 96) else Color.argb(180, 56, 66, 82)
+                    )
                 }
-                val nearUsable = nativeHasNearbyUsable()
-                useBtn.setBackgroundColor(
-                    if (nearUsable) Color.argb(230, 48, 170, 96) else Color.argb(180, 56, 66, 82)
-                )
+
+                // Seamless Half-Life trigger_changelevel / `map <name>` loading from SAF index
+                val nextMap = nativeConsumeChangelevelRequest()
+                if (nextMap.isNotEmpty()) {
+                    loadMapByName(nextMap)
+                }
             }
             hudHandler.postDelayed(this, 350L)
         }
@@ -129,52 +150,32 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         )
 
-        // Top HUD Bar
-        val topBar = LinearLayout(this).apply {
+        // Clean In-Game Top-Right Bar (only FPS/speed readout + sleek single MENU button!)
+        inGameTopBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(18, 12, 18, 12)
+            setPadding(16, 12, 18, 12)
         }
 
         statusLabel = TextView(this).apply {
-            text = "GoldSrc Reborn v0.8.0 [Vulkan]"
+            text = "Half-Life • Vulkan"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.argb(145, 12, 14, 18))
             setPadding(14, 10, 14, 10)
             textSize = 12f
         }
-        topBar.addView(statusLabel)
+        inGameTopBar.addView(statusLabel)
 
         val btnMargin = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { leftMargin = 10 }
 
-        topBar.addView(makeHudButton("Game Folder", Color.argb(200, 224, 120, 16)) {
-            openGameFolderPicker()
-        }, btnMargin)
-
-        topBar.addView(makeHudButton("Maps", Color.argb(180, 44, 62, 86)) {
-            showMapPickerDialog()
-        }, btnMargin)
-
-        topBar.addView(makeHudButton("Open .bsp", Color.argb(180, 44, 62, 86)) {
-            openBspPicker()
-        }, btnMargin)
-
-        topBar.addView(makeHudButton("MP", Color.argb(200, 34, 118, 168)) {
-            showMultiplayerDialog()
-        }, btnMargin)
-
-        topBar.addView(makeHudButton("Console", Color.argb(180, 74, 52, 92)) {
-            showConsoleDialog()
-        }, btnMargin)
-
-        topBar.addView(makeHudButton("Options", Color.argb(190, 46, 56, 68)) {
-            showOptionsDialog()
+        inGameTopBar.addView(makeHudButton("MENU", Color.argb(215, 224, 120, 16)) {
+            setMenuVisible(true)
         }, btnMargin)
 
         root.addView(
-            topBar,
+            inGameTopBar,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -184,7 +185,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         // Bottom-Right Mobile Action Cluster:
         // Top combat row (WEP, RLD, FIRE) + bottom movement row (Walk, Crouch, USE, JUMP)
-        val actionCluster = LinearLayout(this).apply {
+        actionCluster = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
             setPadding(20, 10, 24, 22)
@@ -283,8 +284,272 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         )
 
+        // Full-Screen Authentic Half-Life PC-Style Starter & Pause Menu Overlay
+        starterOverlay = buildHalfLifeStarterOverlay()
+        root.addView(
+            starterOverlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
         setContentView(root)
         enableImmersiveMode()
+        setMenuVisible(true)
+
+        // Auto-restore persisted /valve/ folder on startup so Half-Life is ready immediately!
+        val savedUriStr = savedValveTreeUri
+        if (!savedUriStr.isNullOrBlank()) {
+            try {
+                val uri = Uri.parse(savedUriStr)
+                val hasPerm = contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+                if (hasPerm) {
+                    scanGameFolderTree(uri, autoOpenMapPicker = false)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun buildHalfLifeStarterOverlay(): FrameLayout {
+        val overlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(242, 13, 15, 19))
+            isClickable = true
+            isFocusable = true
+        }
+
+        // Classic Black Mesa amber left vertical stripe
+        val accentStripe = View(this).apply {
+            setBackgroundColor(Color.rgb(240, 148, 28))
+        }
+        overlay.addView(
+            accentStripe,
+            FrameLayout.LayoutParams(10, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START)
+        )
+
+        val scroll = ScrollView(this)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(72, 42, 72, 36)
+        }
+        scroll.addView(col)
+
+        // Iconic Half-Life PC Title Header
+        col.addView(TextView(this).apply {
+            text = "HALF-LIFE"
+            setTextColor(Color.rgb(245, 156, 30))
+            textSize = 36f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.08f
+        })
+
+        col.addView(TextView(this).apply {
+            text = "GOLDSRC REBORN v0.8.1  •  VULKAN ENGINE"
+            setTextColor(Color.rgb(176, 186, 200))
+            textSize = 12f
+            setPadding(2, 0, 0, 14)
+        })
+
+        menuFolderStatus = TextView(this).apply {
+            text = "Select your Half-Life /valve/ folder to play original Half-Life."
+            setTextColor(Color.rgb(220, 228, 236))
+            setBackgroundColor(Color.argb(175, 24, 30, 38))
+            setPadding(18, 12, 18, 12)
+            textSize = 13f
+        }
+        col.addView(menuFolderStatus)
+
+        val itemParams = LinearLayout.LayoutParams(
+            760,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = 10 }
+
+        fun makeMenuItem(label: String, bgColor: Int, textColor: Int = Color.WHITE, onClick: () -> Unit): Button {
+            return Button(this).apply {
+                text = label
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setTextColor(textColor)
+                setBackgroundColor(bgColor)
+                setPadding(28, 18, 28, 18)
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                isAllCaps = false
+                setOnClickListener { onClick() }
+            }
+        }
+
+        menuResumeBtn = makeMenuItem("Resume Game", Color.argb(235, 42, 138, 78)) {
+            setMenuVisible(false)
+        }
+        col.addView(menuResumeBtn, itemParams)
+
+        menuNewGameBtn = makeMenuItem("New Game  (Black Mesa Inbound)", Color.argb(235, 224, 120, 16)) {
+            startHalfLifeCampaign()
+        }
+        col.addView(menuNewGameBtn, itemParams)
+
+        menuHazardBtn = makeMenuItem("Hazard Course  (Training)", Color.argb(210, 42, 52, 66)) {
+            loadMapByName("t0a0")
+        }
+        col.addView(menuHazardBtn, itemParams)
+
+        menuMapsBtn = makeMenuItem("Chapters & Maps", Color.argb(210, 42, 52, 66)) {
+            showMapPickerDialog()
+        }
+        col.addView(menuMapsBtn, itemParams)
+
+        col.addView(makeMenuItem("Find Servers / Multiplayer", Color.argb(210, 34, 78, 112)) {
+            showMultiplayerDialog()
+        }, itemParams)
+
+        col.addView(makeMenuItem("Options", Color.argb(210, 42, 52, 66)) {
+            showOptionsDialog()
+        }, itemParams)
+
+        col.addView(makeMenuItem("Developer Console", Color.argb(210, 62, 46, 80)) {
+            showConsoleDialog()
+        }, itemParams)
+
+        menuFolderBtn = makeMenuItem("Select /valve/ Game Folder...", Color.argb(235, 224, 120, 16)) {
+            openGameFolderPicker()
+        }
+        col.addView(menuFolderBtn, itemParams)
+
+        col.addView(makeMenuItem("Open Single .bsp File...", Color.argb(175, 36, 42, 52)) {
+            openBspPicker()
+        }, itemParams)
+
+        overlay.addView(
+            scroll,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        return overlay
+    }
+
+    private fun refreshStarterMenuState() {
+        val inGame = (activeMapUri != null)
+        val hasMaps = discoveredMaps.isNotEmpty()
+        val hasHazard = discoveredMaps.any { it.name.equals("t0a0.bsp", ignoreCase = true) }
+
+        starterOverlay.setBackgroundColor(
+            if (inGame) Color.argb(206, 12, 14, 18) else Color.argb(246, 13, 15, 19)
+        )
+        menuResumeBtn.visibility = if (inGame) View.VISIBLE else View.GONE
+        menuNewGameBtn.visibility = if (hasMaps) View.VISIBLE else View.GONE
+        menuHazardBtn.visibility = if (hasHazard) View.VISIBLE else View.GONE
+        menuMapsBtn.visibility = if (hasMaps) View.VISIBLE else View.GONE
+
+        if (indexingFolder) {
+            menuFolderStatus.text = "Indexing your /valve/ folder (WADs, maps, models, sounds)..."
+            menuFolderBtn.text = "Indexing /valve/..."
+            menuFolderBtn.setBackgroundColor(Color.argb(180, 80, 86, 96))
+        } else if (hasMaps) {
+            val activeInfo = if (inGame) " • Playing: $activeMapName" else ""
+            menuFolderStatus.text = "Half-Life /valve/ ready • ${discoveredMaps.size} maps • $indexedWadCount WADs ($indexedTexCount tex)$activeInfo"
+            menuFolderBtn.text = "Change /valve/ Game Folder..."
+            menuFolderBtn.setBackgroundColor(Color.argb(190, 44, 52, 64))
+        } else {
+            menuFolderStatus.text = "Choose your PC Half-Life /valve/ folder (containing halflife.wad & maps/) to launch Half-Life."
+            menuFolderBtn.text = "Select /valve/ Game Folder"
+            menuFolderBtn.setBackgroundColor(Color.argb(235, 224, 120, 16))
+        }
+    }
+
+    private fun setMenuVisible(visible: Boolean) {
+        // Stay on starter menu if no map is loaded yet
+        menuOpen = visible || (activeMapUri == null)
+        refreshStarterMenuState()
+        starterOverlay.visibility = if (menuOpen) View.VISIBLE else View.GONE
+        inGameTopBar.visibility = if (menuOpen) View.GONE else View.VISIBLE
+        actionCluster.visibility = if (menuOpen) View.GONE else View.VISIBLE
+        if (menuOpen) {
+            nativeSetMoveInput(0f, 0f)
+            nativeSetJump(false)
+            nativeSetUse(false)
+            nativeSetFire(false)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (activeMapUri != null) {
+            setMenuVisible(!menuOpen)
+        } else {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
+    }
+
+    private fun startHalfLifeCampaign() {
+        val preferred = listOf("c0a0.bsp", "c1a0.bsp", "t0a0.bsp")
+        for (name in preferred) {
+            val match = discoveredMaps.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            if (match != null) {
+                loadBspFromUri(match.uri, match.name)
+                return
+            }
+        }
+        val first = discoveredMaps.firstOrNull()
+        if (first != null) {
+            loadBspFromUri(first.uri, first.name)
+        } else {
+            Toast.makeText(this, "Select your Half-Life /valve/ folder first", Toast.LENGTH_LONG).show()
+            openGameFolderPicker()
+        }
+    }
+
+    private fun loadMapByName(mapName: String) {
+        val clean = mapName.lowercase(Locale.US).removePrefix("maps/").removeSuffix(".bsp")
+        val targetBsp = "$clean.bsp"
+        val match = discoveredMaps.firstOrNull { it.name.equals(targetBsp, ignoreCase = true) }
+        if (match != null) {
+            Toast.makeText(this, "Loading ${friendlyChapterLabel(match.name)}...", Toast.LENGTH_SHORT).show()
+            loadBspFromUri(match.uri, match.name)
+        } else {
+            Toast.makeText(this, "Map not found in /valve/maps/: $targetBsp", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun friendlyChapterLabel(fileName: String): String {
+        val stem = fileName.lowercase(Locale.US).removeSuffix(".bsp")
+        val title = when {
+            stem == "c0a0" -> "Ch.1 Black Mesa Inbound"
+            stem.startsWith("c0a0") -> "Black Mesa Inbound ($stem)"
+            stem == "t0a0" -> "Hazard Course (Training)"
+            stem == "c1a0" -> "Ch.2 Anomalous Materials"
+            stem == "c1a1" -> "Ch.3 Unforeseen Consequences"
+            stem == "c1a2" -> "Ch.4 Office Complex"
+            stem == "c1a3" -> "Ch.5 We've Got Hostiles"
+            stem == "c1a4" -> "Ch.6 Blast Pit"
+            stem == "c2a1" -> "Ch.7 Power Up"
+            stem == "c2a2" -> "Ch.8 On A Rail"
+            stem == "c2a3" -> "Ch.9 Apprehension"
+            stem == "c2a4" -> "Ch.10 Residue Processing"
+            stem == "c2a4d" -> "Ch.11 Questionable Ethics"
+            stem == "c2a5" -> "Ch.12 Surface Tension"
+            stem == "c3a1" -> "Ch.13 Forget About Freeman!"
+            stem == "c3a2" -> "Ch.14 Lambda Core"
+            stem == "c4a1" -> "Ch.15 Xen"
+            stem == "c4a2" -> "Ch.16 Gonarch's Lair"
+            stem == "c4a1a" -> "Ch.17 Interloper"
+            stem == "c4a3" -> "Ch.18 Nihilanth"
+            stem == "boot_camp" -> "MP: Boot Camp"
+            stem == "crossfire" -> "MP: Crossfire"
+            stem == "bounce" -> "MP: Bounce"
+            stem == "datacore" -> "MP: Datacore"
+            stem == "frenzy" -> "MP: Frenzy"
+            stem == "rapidcore" -> "MP: Rapidcore"
+            stem == "snark_pit" -> "MP: Snark Pit"
+            stem == "stalkyard" -> "MP: Stalkyard"
+            stem == "subtransit" -> "MP: Subtransit"
+            stem == "undertow" -> "MP: Undertow"
+            else -> null
+        }
+        return if (title != null) "$title  [$fileName]" else fileName
     }
 
     override fun onDestroy() {
@@ -327,6 +592,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         optCrosshair = prefs.getBoolean("crosshair", true)
         optDrawViewmodel = prefs.getBoolean("r_drawviewmodel", true)
         optPlayerName = prefs.getString("player_name", "Freeman") ?: "Freeman"
+        savedValveTreeUri = prefs.getString("saved_valve_tree_uri", null)
     }
 
     private fun saveAndApplyAllOptions() {
@@ -528,6 +794,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> {
+                        if (activeMapUri == null && discoveredMaps.isNotEmpty()) {
+                            startHalfLifeCampaign()
+                        }
                         nativeExecuteCommand("host 27015")
                         Toast.makeText(this, "Hosting LAN server on UDP 27015!", Toast.LENGTH_LONG).show()
                     }
@@ -665,28 +934,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun showMapPickerDialog() {
         val entries = discoveredMaps.toList()
-        val labels = entries.map { it.name }.toTypedArray()
+        if (entries.isEmpty()) {
+            Toast.makeText(this, "No maps indexed yet — select your /valve/ folder first", Toast.LENGTH_LONG).show()
+            openGameFolderPicker()
+            return
+        }
+        val labels = entries.map { friendlyChapterLabel(it.name) }.toTypedArray()
         showManagedDialog(
             AlertDialog.Builder(this)
-                .setTitle("Select GoldSrc Map")
+                .setTitle("Half-Life Chapters & Maps (${entries.size})")
                 .setItems(labels) { _, which ->
                     val entry = entries.getOrNull(which) ?: return@setItems
-                    if (entry.uri == null) {
-                        val gen = mapLoadGen.incrementAndGet()
-                        pendingMapLoadGen = 0L
-                        activeMapUri = null
-                        activeMapName = "gsr_testchamber.bsp"
-                        mapReloadNeededOnSurface = false
-                        if (!ioExecutor.isShutdown) {
-                            ioExecutor.execute {
-                                if (gen != mapLoadGen.get() || Thread.currentThread().isInterrupted) return@execute
-                                nativeClearMapAssets()
-                                nativeLoadTestchamber()
-                            }
-                        }
-                    } else {
-                        loadBspFromUri(entry.uri, entry.name)
-                    }
+                    loadBspFromUri(entry.uri, entry.name)
                 }
                 .setNegativeButton("Cancel", null)
         )
@@ -717,10 +976,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun scanGameFolderTree(treeUri: Uri) {
+    private fun scanGameFolderTree(treeUri: Uri, autoOpenMapPicker: Boolean = false) {
         if (ioExecutor.isShutdown) return
         val gen = scanGen.incrementAndGet()
-        Toast.makeText(this, "Indexing GoldSrc folder in background...", Toast.LENGTH_SHORT).show()
+        indexingFolder = true
+        refreshStarterMenuState()
+        Toast.makeText(this, "Loading Half-Life /valve/ folder...", Toast.LENGTH_SHORT).show()
         ioExecutor.execute {
             if (gen != scanGen.get() || Thread.currentThread().isInterrupted) return@execute
             try {
@@ -730,7 +991,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 var wadCount = 0
                 var texCount = 0
                 val foundMaps = mutableListOf<MapEntry>()
-                foundMaps.add(MapEntry("gsr_testchamber.bsp (Built-in)", null))
                 val indexedAssets = HashMap<String, Uri>()
 
                 fun scanDir(childrenUri: Uri, relPrefix: String, depth: Int) {
@@ -752,7 +1012,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
                             if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                                 val subUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
-                                if (lower == "valve" || lower == "cstrike") {
+                                if (lower == "valve" || lower == "cstrike" || lower == "gearbox" || lower == "bshift") {
                                     scanDir(subUri, "", depth + 1)
                                 } else if (lower == "maps" || lower == "gfx" || lower == "env" ||
                                     lower == "sprites" || lower == "models" || lower == "sound" ||
@@ -793,25 +1053,46 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 preloadCoreWeaponAssets(publishedIndex, gen)
                 if (gen != scanGen.get() || Thread.currentThread().isInterrupted) return@execute
 
+                // Sort Half-Life campaign chapters first (c0a0, t0a0, c1a0..c4a3), then multiplayer/custom maps
+                foundMaps.sortWith(compareBy<MapEntry> {
+                    val s = it.name.lowercase(Locale.US)
+                    when {
+                        s == "c0a0.bsp" -> 0
+                        s == "t0a0.bsp" -> 1
+                        s.startsWith("c0a") -> 2
+                        s.startsWith("c1a") -> 3
+                        s.startsWith("c2a") -> 4
+                        s.startsWith("c3a") -> 5
+                        s.startsWith("c4a") -> 6
+                        else -> 7
+                    }
+                }.thenBy { it.name.lowercase(Locale.US) })
+
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     if (gen != scanGen.get()) return@runOnUiThread
+                    indexingFolder = false
+                    indexedWadCount = wadCount
+                    indexedTexCount = texCount
                     discoveredMaps.clear()
                     discoveredMaps.addAll(foundMaps)
+                    refreshStarterMenuState()
 
                     Toast.makeText(
                         this,
-                        "Indexed $wadCount WADs ($texCount tex), ${publishedIndex.size} lazy assets, ${foundMaps.size - 1} maps",
+                        "Half-Life ready: ${foundMaps.size} maps, $wadCount WADs ($texCount tex)",
                         Toast.LENGTH_LONG
                     ).show()
 
-                    if (foundMaps.size > 1) {
-                        showMapPickerDialog()
+                    if (autoOpenMapPicker && foundMaps.isNotEmpty()) {
+                        setMenuVisible(true)
                     }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
+                    indexingFolder = false
+                    refreshStarterMenuState()
                     Toast.makeText(this, "Failed indexing folder: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
@@ -949,6 +1230,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     if (ok) {
                         activeMapUri = uri
                         activeMapName = resolvedName
+                        setMenuVisible(false)
                     } else {
                         Toast.makeText(this, "Not a valid GoldSrc BSP v30 file", Toast.LENGTH_LONG).show()
                     }
@@ -1012,7 +1294,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } catch (_: Exception) {
             }
-            scanGameFolderTree(uri)
+            savedValveTreeUri = uri.toString()
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("saved_valve_tree_uri", savedValveTreeUri)
+                .apply()
+            scanGameFolderTree(uri, autoOpenMapPicker = false)
         }
     }
 
@@ -1141,8 +1428,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeRegisterExternalAsset(relPath: String, bytes: ByteArray, isCore: Boolean)
     private external fun nativeClearRegisteredAssets()
     private external fun nativeClearMapAssets()
-    private external fun nativeLoadTestchamber()
     private external fun nativeLoadBspBytes(bytes: ByteArray, name: String): Boolean
+    private external fun nativeConsumeChangelevelRequest(): String
     private external fun nativeGetFps(): Int
     private external fun nativeGetSpeedUps(): Int
     private external fun nativeHasNearbyUsable(): Boolean

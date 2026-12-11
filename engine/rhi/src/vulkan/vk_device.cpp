@@ -2157,33 +2157,6 @@ private:
                     vkCmdDraw(cmd, sb.vertex_count, 1, sb.first_vertex, 0);
                 }
             }
-        } else if (pipeline_ != VK_NULL_HANDLE) {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
-            const VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &vertex_buffer_, &offset);
-            vkCmdBindIndexBuffer(cmd, index_buffer_, 0, VK_INDEX_TYPE_UINT16);
-
-            const math::Mat4 proj = math::multiply(
-                pre_rot,
-                math::perspective_vk(60.0f * math::kPi / 180.0f, aspect, 0.1f, 64.0f)
-            );
-            const f32 pitch = std::clamp(input.camera_pitch, -1.1f, 1.25f);
-            const f32 dist = std::clamp(input.camera_distance, 2.2f, 10.0f);
-            const Vec3 eye{
-                std::cos(pitch) * std::sin(input.camera_yaw) * dist,
-                std::sin(pitch) * dist + 0.35f,
-                std::cos(pitch) * std::cos(input.camera_yaw) * dist
-            };
-            const math::Mat4 view = math::look_at(eye, {0.0f, -0.1f, 0.0f}, {0.0f, 1.0f, 0.0f});
-            const math::Mat4 vp = math::multiply(proj, view);
-
-            DemoPushConstants pc{};
-            std::memcpy(pc.mvp, vp.m.data(), sizeof(pc.mvp));
-            pc.light_dir_obj[0] = 0.45f; pc.light_dir_obj[1] = 0.85f; pc.light_dir_obj[2] = 0.35f;
-            pc.params[0] = input.time_seconds; pc.params[1] = 1.15f;
-            vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
-            vkCmdDrawIndexed(cmd, floor_index_count_, 1, floor_index_offset_, 0, 0);
-            vkCmdDrawIndexed(cmd, cube_index_count_, 1, cube_index_offset_, 0, 0);
         }
 
         // Pass 3.5: First-Person 3D Weapon Viewmodel (Cleared Tile Depth so gun never clips walls!)

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.8.0
+    VERSION 0.8.1
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -360,7 +360,7 @@ if(GSR_BUILD_DESKTOP)
     gsr_apply_warnings(goldsrc_reborn)
     if(WIN32)
         target_compile_definitions(goldsrc_reborn PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-        target_link_libraries(goldsrc_reborn PRIVATE user32 gdi32 shell32)
+        target_link_libraries(goldsrc_reborn PRIVATE user32 gdi32 shell32 ole32)
     elseif(GSR_HAS_X11)
         target_compile_definitions(goldsrc_reborn PRIVATE GSR_HAS_X11=1)
         target_link_libraries(goldsrc_reborn PRIVATE ${X11_LIBRARIES})

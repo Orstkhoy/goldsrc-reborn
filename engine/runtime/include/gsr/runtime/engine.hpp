@@ -37,7 +37,7 @@ struct EngineConfig {
     std::filesystem::path initial_map_path;
     std::filesystem::path server_library_path;
     std::filesystem::path client_library_path;
-    bool load_default_testchamber = true;
+    bool load_default_testchamber = false;
     rhi::BackendType graphics_backend = rhi::BackendType::Auto;
     bool enable_gpu_validation = true;
     bool enable_audio = true;
@@ -76,6 +76,16 @@ public:
         const std::vector<std::filesystem::path>& wad_search_dirs = {},
         std::string map_label = "BSP World"
     );
+
+    // Mounts a Half-Life /valve/ (or parent Half-Life install) folder and scans maps/*.bsp.
+    u32 set_game_folder(const std::filesystem::path& folder_path);
+    [[nodiscard]] const std::filesystem::path& game_folder_path() const noexcept { return game_folder_path_; }
+    [[nodiscard]] const std::vector<std::filesystem::path>& discovered_maps() const noexcept { return discovered_maps_; }
+    [[nodiscard]] Result<LoadedWorldInfo> start_new_game();
+    [[nodiscard]] Result<LoadedWorldInfo> start_hazard_course();
+    [[nodiscard]] std::string consume_external_changelevel();
+    void set_main_menu_state(ui::MainMenuState menu) { main_menu_state_ = std::move(menu); }
+    [[nodiscard]] const ui::MainMenuState& main_menu_state() const noexcept { return main_menu_state_; }
 
     // Registers external WAD3 or relative game assets (gfx/env/*.tga, models/*.mdl, sprites/*.spr)
     // e.g. from Android SAF Game Folder picker.
@@ -179,8 +189,12 @@ private:
     u64 frame_index_ = 0;
     std::filesystem::path base_path_ = ".";
     std::string game_dir_ = "valve";
+    std::filesystem::path game_folder_path_;
+    std::vector<std::filesystem::path> discovered_maps_;
     std::vector<std::filesystem::path> active_asset_dirs_;
     LoadedWorldInfo world_info_{};
+    ui::MainMenuState main_menu_state_{};
+    std::string external_changelevel_request_;
 
     core::Console console_;
     core::Vfs vfs_;
