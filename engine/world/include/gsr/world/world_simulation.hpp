@@ -137,6 +137,29 @@ private:
         bool has_angle = false;
     };
 
+    struct TriggerRelay {
+        std::string targetname;
+        std::string target;
+        f32 delay = 0.0f;
+        bool remove_on_fire = false;
+        bool fired = false;
+    };
+
+    struct MultiManagerEntry {
+        std::string target;
+        f32 delay = 0.0f;
+    };
+
+    struct MultiManager {
+        std::string targetname;
+        std::vector<MultiManagerEntry> entries;
+    };
+
+    struct PendingTargetFire {
+        std::string target;
+        f32 timer = 0.0f;
+    };
+
     struct BrushEntity {
         i32 id = 0;
         BrushEntityKind kind = BrushEntityKind::Door;
@@ -176,6 +199,7 @@ private:
         bool dirty = false;
     };
 
+    void fire_target_impl(std::string_view target, int depth);
     void activate_entity(BrushEntity& ent);
     void emit_dirty_slice(const BrushEntity& ent);
     void emit_collapsed_slice(const BrushEntity& ent);
@@ -185,6 +209,9 @@ private:
     std::vector<BrushEntity> entities_;
     std::vector<PickupItem> pickups_;
     std::vector<TeleportDest> teleport_dests_;
+    std::vector<TriggerRelay> trigger_relays_;
+    std::vector<MultiManager> multi_managers_;
+    std::vector<PendingTargetFire> pending_fires_;
     std::vector<physics::VolumeBox> water_volumes_;
     std::vector<physics::VolumeBox> ladder_volumes_;
     std::vector<AmbientEmitter> ambients_;

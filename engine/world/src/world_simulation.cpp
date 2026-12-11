@@ -93,6 +93,9 @@ void WorldSimulation::clear() {
     entities_.clear();
     pickups_.clear();
     teleport_dests_.clear();
+    trigger_relays_.clear();
+    multi_managers_.clear();
+    pending_fires_.clear();
     water_volumes_.clear();
     ladder_volumes_.clear();
     ambients_.clear();
@@ -116,9 +119,66 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
     }
 
     i32 next_id = 1;
+    std::vector<PendingTargetFire> auto_triggers;
+
+    auto is_standard_mm_key = [](std::string_view k) -> bool {
+        return k == "classname" || k == "targetname" || k == "origin" ||
+               k == "angles" || k == "angle" || k == "spawnflags" ||
+               k == "style" || k == "zhlt_lightflags" || k == "wait" ||
+               k == "delay" || k == "killtarget" || k == "master";
+    };
 
     for (const auto& ent : mesh.entities) {
         const std::string& cls = ent.classname;
+
+        // 0. Logic / trigger point entities (trigger_auto, trigger_relay, multi_manager)
+        if (cls == "trigger_auto") {
+            const std::string tgt = to_lower(get_kv_str(ent.kv, "target"));
+            if (!tgt.empty()) {
+                const f32 delay = std::max(0.0f, get_kv_float(ent.kv, "delay", 0.0f));
+                auto_triggers.push_back({tgt, delay});
+            }
+            continue;
+        }
+        if (cls == "trigger_relay") {
+            TriggerRelay tr{};
+            tr.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
+            tr.target = to_lower(get_kv_str(ent.kv, "target"));
+            tr.delay = std::max(0.0f, get_kv_float(ent.kv, "delay", 0.0f));
+            const int flags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
+            tr.remove_on_fire = (flags & 1) != 0;
+            if (!tr.targetname.empty() && !tr.target.empty()) {
+                trigger_relays_.push_back(std::move(tr));
+            }
+            continue;
+        }
+        if (cls == "multi_manager") {
+            MultiManager mm{};
+            mm.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
+            if (!mm.targetname.empty()) {
+                for (const auto& [k, v] : ent.kv) {
+                    const std::string kl = to_lower(k);
+                    if (is_standard_mm_key(kl)) continue;
+                    std::string tgt = kl;
+                    const std::size_t hash_pos = tgt.find('#');
+                    if (hash_pos != std::string::npos) {
+                        tgt.resize(hash_pos);
+                    }
+                    if (tgt.empty()) continue;
+                    f32 delay = 0.0f;
+                    try {
+                        delay = std::max(0.0f, std::stof(v));
+                    } catch (...) {
+                        delay = 0.0f;
+                    }
+                    mm.entries.push_back({std::move(tgt), delay});
+                }
+                if (!mm.entries.empty()) {
+                    multi_managers_.push_back(std::move(mm));
+                }
+            }
+            continue;
+        }
 
         // 1. Teleport destinations
         if (cls == "info_teleport_destination") {
@@ -349,6 +409,15 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
         }
     }
 
+    // Fire trigger_auto entities after all map entities have been loaded
+    for (const auto& at : auto_triggers) {
+        if (at.timer <= 0.0f) {
+            fire_target(at.target);
+        } else {
+            pending_fires_.push_back(at);
+        }
+    }
+
     if (!entities_.empty() || !water_volumes_.empty() || !ladder_volumes_.empty() || !ambients_.empty()) {
         core::log_info(
             "World",
@@ -416,11 +485,37 @@ void WorldSimulation::activate_entity(BrushEntity& ent) {
 }
 
 void WorldSimulation::fire_target(std::string_view target) {
-    if (target.empty()) return;
+    fire_target_impl(target, 0);
+}
+
+void WorldSimulation::fire_target_impl(std::string_view target, int depth) {
+    if (target.empty() || depth > 16) return;
     const std::string t_low = to_lower(target);
     for (auto& ent : entities_) {
         if (ent.targetname == t_low) {
             activate_entity(ent);
+        }
+    }
+    for (auto& relay : trigger_relays_) {
+        if (relay.targetname == t_low) {
+            if (relay.remove_on_fire && relay.fired) continue;
+            relay.fired = true;
+            if (relay.delay <= 0.0f) {
+                fire_target_impl(relay.target, depth + 1);
+            } else {
+                pending_fires_.push_back({relay.target, relay.delay});
+            }
+        }
+    }
+    for (const auto& mm : multi_managers_) {
+        if (mm.targetname == t_low) {
+            for (const auto& entry : mm.entries) {
+                if (entry.delay <= 0.0f) {
+                    fire_target_impl(entry.target, depth + 1);
+                } else {
+                    pending_fires_.push_back({entry.target, entry.delay});
+                }
+            }
         }
     }
 }
@@ -515,6 +610,25 @@ void WorldSimulation::step(
     const bool use_just_pressed = use_pressed && !prev_use_pressed_;
     prev_use_pressed_ = use_pressed;
     has_nearby_usable_ = false;
+
+    // 0. Advance delayed target fires (multi_manager, trigger_relay, delayed trigger_auto)
+    if (!pending_fires_.empty()) {
+        std::vector<std::string> due;
+        std::vector<PendingTargetFire> remaining;
+        remaining.reserve(pending_fires_.size());
+        for (auto& pf : pending_fires_) {
+            pf.timer -= dt;
+            if (pf.timer <= 0.0f) {
+                due.push_back(std::move(pf.target));
+            } else {
+                remaining.push_back(std::move(pf));
+            }
+        }
+        pending_fires_ = std::move(remaining);
+        for (const auto& tgt : due) {
+            fire_target(tgt);
+        }
+    }
 
     const Vec3 p_min{player_origin_goldsrc.x - 18.0f, player_origin_goldsrc.y - 18.0f, player_origin_goldsrc.z - 36.0f};
     const Vec3 p_max{player_origin_goldsrc.x + 18.0f, player_origin_goldsrc.y + 18.0f, player_origin_goldsrc.z + 36.0f};

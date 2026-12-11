@@ -1155,6 +1155,54 @@ void test_starter_menu_and_valve_folder_launcher() {
     std::filesystem::remove_all(fake_hl);
 }
 
+void test_ent_dump_and_trigger_logic() {
+    // 1. trigger_auto -> multi_manager -> delayed door + trigger_relay
+    gsr::formats::BspWorldMesh mesh{};
+    mesh.vertices.resize(3);
+    gsr::formats::BspSubmodelSpan sm1{};
+    sm1.model_index = 1;
+    sm1.first_vertex = 0;
+    sm1.vertex_count = 3;
+    sm1.mins_goldsrc = {-16.0f, -16.0f, 0.0f};
+    sm1.maxs_goldsrc = {16.0f, 16.0f, 64.0f};
+    mesh.submodels.push_back(sm1);
+
+    gsr::formats::BspSubmodelSpan sm2 = sm1;
+    sm2.model_index = 2;
+    mesh.submodels.push_back(sm2);
+
+    mesh.entities.push_back({"func_door", {{"model", "*1"}, {"targetname", "door_fast"}, {"speed", "200"}}});
+    mesh.entities.push_back({"func_door", {{"model", "*2"}, {"targetname", "door_delayed"}, {"speed", "200"}}});
+    mesh.entities.push_back({"trigger_relay", {{"targetname", "relay_delayed"}, {"target", "door_delayed"}, {"delay", "0.2"}}});
+    mesh.entities.push_back({"multi_manager", {{"targetname", "mm_start"}, {"door_fast", "0"}, {"relay_delayed#1", "0.25"}}});
+    mesh.entities.push_back({"trigger_auto", {{"target", "mm_start"}}});
+
+    gsr::world::WorldSimulation sim;
+    sim.load_from_world(mesh);
+    expect(sim.entity_state_by_targetname("door_fast") == gsr::world::MoverState::Opening,
+           "trigger_auto -> multi_manager opens 0-delay target on load");
+    expect(sim.entity_state_by_targetname("door_delayed") == gsr::world::MoverState::Closed,
+           "multi_manager holds delayed target until timer elapses");
+
+    for (int i = 0; i < 12; ++i) {
+        sim.step({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, -1.0f}, false, 0.05f);
+    }
+    expect(sim.entity_state_by_targetname("door_delayed") == gsr::world::MoverState::Opening,
+           "multi_manager -> trigger_relay opens delayed target after combined delay");
+
+    // 2. ent_dump console command on bundled testchamber
+    gsr::runtime::Engine engine;
+    gsr::runtime::EngineConfig cfg{};
+    cfg.graphics_backend = gsr::rhi::BackendType::Null;
+    cfg.enable_audio = false;
+    cfg.load_default_testchamber = true;
+    expect(static_cast<bool>(engine.initialize(cfg)), "Engine initializes for ent_dump test");
+    const std::size_t before = engine.console().history().size();
+    expect(engine.execute_command("ent_dump"), "ent_dump executes cleanly");
+    expect(engine.console().history().size() > before + 1u, "ent_dump prints loaded map entities to console");
+    engine.shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -1175,6 +1223,7 @@ int main() {
     test_v070_hardening_regressions();
     test_multiplayer_udp_loopback();
     test_starter_menu_and_valve_folder_launcher();
+    test_ent_dump_and_trigger_logic();
     test_math();
 
     if (g_failures == 0) {

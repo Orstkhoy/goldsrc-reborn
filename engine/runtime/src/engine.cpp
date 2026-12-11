@@ -475,6 +475,32 @@ void Engine::register_default_cvars_and_commands() {
         console_.print("Fired target: " + args[1]);
     }, "Trigger interactive map entities by targetname");
 
+    console_.register_command("ent_dump", [this](const std::vector<std::string>& args) {
+        if (loaded_entities_.empty()) {
+            console_.print("ent_dump: no entities loaded.");
+            return;
+        }
+        const std::string filter = (args.size() >= 2) ? formats::to_lower_ascii(args[1]) : std::string{};
+        u32 matched = 0;
+        for (std::size_t i = 0; i < loaded_entities_.size(); ++i) {
+            const auto& e = loaded_entities_[i];
+            if (!filter.empty() && formats::to_lower_ascii(e.classname).find(filter) == std::string::npos) {
+                continue;
+            }
+            std::vector<std::pair<std::string, std::string>> pairs(e.kv.begin(), e.kv.end());
+            std::sort(pairs.begin(), pairs.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            std::string line = "[" + std::to_string(i) + "] " + e.classname;
+            for (const auto& [k, v] : pairs) {
+                if (k == "classname") continue;
+                line += " | " + k + "="" + v + """;
+            }
+            console_.print(line);
+            core::log_info("EntDump", line);
+            ++matched;
+        }
+        console_.print("ent_dump: " + std::to_string(matched) + " / " + std::to_string(loaded_entities_.size()) + " entities.");
+    }, "Print classname and all key/values for loaded map entities (optional classname filter)");
+
     console_.register_command("play", [this](const std::vector<std::string>& args) {
         if (args.size() < 2) {
             console_.print("Usage: play <sound/path.wav>");
@@ -1204,6 +1230,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         uploaded_vm_weapon_ = world::WeaponId::Count;
     }
     upload_active_viewmodel();
+
+    // Cache parsed entities for ent_dump inspection
+    loaded_entities_ = mesh.entities;
 
     // Load interactive brush entities, water/ladder volumes, and 3D ambient sound emitters
     audio_.stop_all();
@@ -2233,6 +2262,7 @@ void Engine::shutdown() {
     client_host_.reset();
     server_host_.reset();
     audio_.shutdown();
+    loaded_entities_.clear();
     world_sim_.clear();
     if (device_) {
         device_->wait_idle();

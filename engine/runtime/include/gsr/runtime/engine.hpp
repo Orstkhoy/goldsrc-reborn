@@ -241,6 +241,9 @@ private:
     std::vector<std::string> kill_feed_;
     std::vector<rhi::WorldVertexData> scratch_remote_verts_;
 
+    // Entity dump cache (populated on map load for ent_dump)
+    std::vector<formats::BspEntityData> loaded_entities_;
+
     // PVS & Dynamic Studio State
     formats::BspPvsData world_pvs_;
     std::vector<u32> full_world_indices_;
