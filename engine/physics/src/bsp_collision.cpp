@@ -72,6 +72,7 @@ void BspCollisionWorld::clear() noexcept {
     water_volumes_.clear();
     ladder_volumes_.clear();
     for (int i = 0; i < 4; ++i) head_nodes_[i] = 0;
+    model_head_nodes_.clear();
 }
 
 void BspCollisionWorld::set_dynamic_solids(std::vector<DynamicSolidBox> solids) {
@@ -126,9 +127,17 @@ Result<bool> BspCollisionWorld::load_from_bsp30(std::span<const u8> bsp_bytes) {
         clipnodes_[i].children[1] = read_le<i16>(c + 6);
     }
 
-    // Model 0 headnode[0..3] sit at offset 36 inside dmodel_t
+    // Read headnode[0..3] (offset 36, 64-byte stride) for all BSP models (model 0 = world, 1..N = brush submodels)
+    const std::size_t model_count = models_raw.size() / kModelSize;
+    model_head_nodes_.resize(model_count);
+    for (std::size_t m = 0; m < model_count; ++m) {
+        const u8* mp = models_raw.data() + m * kModelSize;
+        for (int i = 0; i < 4; ++i) {
+            model_head_nodes_[m][static_cast<std::size_t>(i)] = read_le<i32>(mp + 36 + i * 4);
+        }
+    }
     for (int i = 0; i < 4; ++i) {
-        head_nodes_[i] = read_le<i32>(models_raw.data() + 36 + i * 4);
+        head_nodes_[i] = model_head_nodes_[0][static_cast<std::size_t>(i)];
     }
 
     // Build exact Hull 0 (point-ray) tree from BSP Lump 5 (Nodes) + Lump 10 (Leafs) when present,
@@ -173,11 +182,20 @@ Result<bool> BspCollisionWorld::load_from_bsp30(std::span<const u8> bsp_bytes) {
                 }
             }
             head_nodes_[0] = base + orig_h0;
+            for (std::size_t m = 0; m < model_head_nodes_.size(); ++m) {
+                const i32 mh0 = model_head_nodes_[m][0];
+                if (mh0 >= 0 && static_cast<std::size_t>(mh0) < node_count) {
+                    model_head_nodes_[m][0] = base + mh0;
+                } else {
+                    model_head_nodes_[m][0] = -1;
+                }
+            }
             hull0_built = true;
         }
     }
     if (!nodes_raw.empty() && !hull0_built) {
         head_nodes_[0] = -1;
+        for (auto& mh : model_head_nodes_) mh[0] = -1;
     }
 
     valid_ = !clipnodes_.empty() &&
@@ -409,6 +427,57 @@ void BspCollisionWorld::trace_dynamic_solids(
     const f32 seg_len = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
 
     for (const auto& box : dynamic_solids_) {
+        // Prefer exact BSP submodel clip hulls (handles hollow entities like func_tracktrain)
+        if (valid_ && box.model_index > 0u && box.model_index < model_head_nodes_.size()) {
+            const auto& mh = model_head_nodes_[box.model_index];
+            u32 h = 1u;
+            if (hull_index == 0u && mh[0] >= 0 && static_cast<std::size_t>(mh[0]) < clipnodes_.size()) {
+                h = 0u;
+            } else if (hull_index == 3u && mh[3] >= 0 && static_cast<std::size_t>(mh[3]) < clipnodes_.size()) {
+                h = 3u;
+            }
+            const i32 head = mh[h];
+            if (head > 0 && head != head_nodes_[h] && static_cast<std::size_t>(head) < clipnodes_.size()) {
+                const Vec3 start_local{
+                    start_g.x - box.hull_offset_goldsrc.x,
+                    start_g.y - box.hull_offset_goldsrc.y,
+                    start_g.z - box.hull_offset_goldsrc.z
+                };
+                const Vec3 end_local{
+                    end_g.x - box.hull_offset_goldsrc.x,
+                    end_g.y - box.hull_offset_goldsrc.y,
+                    end_g.z - box.hull_offset_goldsrc.z
+                };
+                TraceResult sub{};
+                sub.fraction = 1.0f;
+                sub.all_solid = true;
+                sub.end_pos = end_local;
+                recursive_hull_check(head, head, 0.0f, 1.0f, start_local, end_local, sub, 0);
+                if (sub.all_solid) {
+                    trace.all_solid = true;
+                    trace.start_solid = true;
+                    trace.fraction = 0.0f;
+                    trace.end_pos = start_g;
+                    trace.hit_entity_id = box.entity_id;
+                    return;
+                }
+                if (sub.fraction < trace.fraction) {
+                    trace.fraction = sub.fraction;
+                    trace.end_pos = {
+                        sub.end_pos.x + box.hull_offset_goldsrc.x,
+                        sub.end_pos.y + box.hull_offset_goldsrc.y,
+                        sub.end_pos.z + box.hull_offset_goldsrc.z
+                    };
+                    trace.plane_normal = sub.plane_normal;
+                    trace.plane_dist = sub.plane_dist;
+                    trace.start_solid = trace.start_solid || sub.start_solid;
+                    trace.all_solid = false;
+                    trace.hit_entity_id = box.entity_id;
+                }
+                continue;
+            }
+        }
+
         const Vec3 mn{box.mins_goldsrc.x - ext.x, box.mins_goldsrc.y - ext.y, box.mins_goldsrc.z - ext.z};
         const Vec3 mx{box.maxs_goldsrc.x + ext.x, box.maxs_goldsrc.y + ext.y, box.maxs_goldsrc.z + ext.z};
 

@@ -8,6 +8,7 @@
 #include <array>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace gsr::world {
@@ -17,6 +18,8 @@ enum class BrushEntityKind {
     DoorRotating,
     Button,
     Platform,
+    Train,
+    TrackTrain,
     Breakable,
     HealthCharger,
     SuitCharger,
@@ -121,6 +124,9 @@ public:
     [[nodiscard]] u32 intact_breakable_count() const noexcept;
     [[nodiscard]] bool has_nearby_usable() const noexcept { return has_nearby_usable_; }
     [[nodiscard]] MoverState entity_state_by_targetname(std::string_view targetname) const noexcept;
+    [[nodiscard]] Vec3 entity_offset_by_targetname(std::string_view targetname) const noexcept;
+    [[nodiscard]] Vec3 entity_frame_delta(i32 entity_id) const noexcept;
+    [[nodiscard]] bool is_entity_moving(i32 entity_id) const noexcept;
 
 private:
     struct PickupItem {
@@ -160,6 +166,18 @@ private:
         f32 timer = 0.0f;
     };
 
+    struct PathNode {
+        Vec3 origin{};
+        std::string targetname;
+        std::string target;
+        std::string altpath;
+        std::string message;
+        f32 speed = 0.0f;
+        f32 wait = 0.0f;
+        i32 spawnflags = 0;
+        bool fired_once = false;
+    };
+
     struct BrushEntity {
         i32 id = 0;
         BrushEntityKind kind = BrushEntityKind::Door;
@@ -197,6 +215,16 @@ private:
         bool broken = false;
         bool fired_once = false;
         bool dirty = false;
+
+        // Train / TrackTrain state
+        Vec3 offset_g{};
+        Vec3 ref_point{};
+        i32 next_node = -1;
+        f32 cur_speed = 0.0f;
+        f32 start_speed = 0.0f;
+        f32 height_offset = 0.0f;
+        bool moving = false;
+        Vec3 frame_delta{};
     };
 
     void fire_target_impl(std::string_view target, int depth);
@@ -205,6 +233,7 @@ private:
     void emit_collapsed_slice(const BrushEntity& ent);
     [[nodiscard]] Vec3 current_offset_goldsrc(const BrushEntity& ent) const noexcept;
     [[nodiscard]] Vec3 entity_center_yup(const BrushEntity& ent) const noexcept;
+    [[nodiscard]] i32 lookup_path_node(std::string_view name) const noexcept;
 
     std::vector<BrushEntity> entities_;
     std::vector<PickupItem> pickups_;
@@ -212,6 +241,8 @@ private:
     std::vector<TriggerRelay> trigger_relays_;
     std::vector<MultiManager> multi_managers_;
     std::vector<PendingTargetFire> pending_fires_;
+    std::vector<PathNode> path_nodes_;
+    std::unordered_map<std::string, i32> path_by_name_;
     std::vector<physics::VolumeBox> water_volumes_;
     std::vector<physics::VolumeBox> ladder_volumes_;
     std::vector<AmbientEmitter> ambients_;

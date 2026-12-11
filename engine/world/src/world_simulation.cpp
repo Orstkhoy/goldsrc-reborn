@@ -96,6 +96,8 @@ void WorldSimulation::clear() {
     trigger_relays_.clear();
     multi_managers_.clear();
     pending_fires_.clear();
+    path_nodes_.clear();
+    path_by_name_.clear();
     water_volumes_.clear();
     ladder_volumes_.clear();
     ambients_.clear();
@@ -116,6 +118,25 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
     std::unordered_map<u32, const formats::BspSubmodelSpan*> submodel_map;
     for (const auto& sm : mesh.submodels) {
         submodel_map[sm.model_index] = &sm;
+    }
+
+    // First pass: collect path_corner & path_track point nodes before the brush pass (entity order is arbitrary)
+    for (const auto& ent : mesh.entities) {
+        if (ent.classname == "path_corner" || ent.classname == "path_track") {
+            PathNode pn{};
+            pn.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
+            if (pn.targetname.empty()) continue;
+            if (!parse_vec3(get_kv_str(ent.kv, "origin"), pn.origin)) continue;
+            pn.target = to_lower(get_kv_str(ent.kv, "target"));
+            pn.altpath = to_lower(get_kv_str(ent.kv, "altpath"));
+            pn.message = to_lower(get_kv_str(ent.kv, "message"));
+            pn.speed = get_kv_float(ent.kv, "speed", 0.0f);
+            pn.wait = get_kv_float(ent.kv, "wait", 0.0f);
+            pn.spawnflags = static_cast<i32>(get_kv_float(ent.kv, "spawnflags", 0.0f));
+            const i32 idx = static_cast<i32>(path_nodes_.size());
+            path_by_name_[pn.targetname] = idx;
+            path_nodes_.push_back(std::move(pn));
+        }
     }
 
     i32 next_id = 1;
@@ -366,6 +387,53 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
             be.sound_open = "doors/doormove1.wav";
             be.sound_close = "doors/doormove1.wav";
             entities_.push_back(std::move(be));
+        } else if (cls == "func_train" || cls == "func_tracktrain") {
+            const bool is_track = (cls == "func_tracktrain");
+            be.kind = is_track ? BrushEntityKind::TrackTrain : BrushEntityKind::Train;
+            be.speed = std::max(1.0f, get_kv_float(ent.kv, "speed", is_track ? 64.0f : 100.0f));
+            be.start_speed = std::max(0.0f, get_kv_float(ent.kv, "startspeed", 0.0f));
+            be.height_offset = is_track ? get_kv_float(ent.kv, "height", 0.0f) : 0.0f;
+            be.solid = true;
+            be.touch_activatable = false;
+            const bool has_origin_brush =
+                (std::abs(sm.base_origin_goldsrc.x) > 1e-4f ||
+                 std::abs(sm.base_origin_goldsrc.y) > 1e-4f ||
+                 std::abs(sm.base_origin_goldsrc.z) > 1e-4f);
+            be.ref_point = has_origin_brush
+                ? sm.base_origin_goldsrc
+                : Vec3{
+                      (world_mins.x + world_maxs.x) * 0.5f,
+                      (world_mins.y + world_maxs.y) * 0.5f,
+                      (world_mins.z + world_maxs.z) * 0.5f
+                  };
+            const i32 first_idx = lookup_path_node(be.target);
+            if (first_idx >= 0) {
+                const PathNode& first_node = path_nodes_[static_cast<std::size_t>(first_idx)];
+                be.offset_g = {
+                    first_node.origin.x - be.ref_point.x,
+                    first_node.origin.y - be.ref_point.y,
+                    (first_node.origin.z + be.height_offset) - be.ref_point.z
+                };
+                be.next_node = lookup_path_node(first_node.target);
+                if (std::abs(be.offset_g.x) > 1e-4f ||
+                    std::abs(be.offset_g.y) > 1e-4f ||
+                    std::abs(be.offset_g.z) > 1e-4f) {
+                    emit_dirty_slice(be);
+                }
+            }
+            if (is_track) {
+                if (be.start_speed > 0.0f) {
+                    be.cur_speed = be.start_speed;
+                    be.moving = true;
+                }
+            } else {
+                // func_train starts automatically when unnamed
+                if (be.targetname.empty()) {
+                    be.cur_speed = be.speed;
+                    be.moving = true;
+                }
+            }
+            entities_.push_back(std::move(be));
         } else if (cls == "trigger_once" || cls == "trigger_multiple") {
             be.kind = (cls == "trigger_once") ? BrushEntityKind::TriggerOnce : BrushEntityKind::TriggerMultiple;
             be.solid = false;
@@ -429,9 +497,18 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
     }
 }
 
+i32 WorldSimulation::lookup_path_node(std::string_view name) const noexcept {
+    if (name.empty()) return -1;
+    const auto it = path_by_name_.find(to_lower(name));
+    return (it != path_by_name_.end()) ? it->second : -1;
+}
+
 Vec3 WorldSimulation::current_offset_goldsrc(const BrushEntity& ent) const noexcept {
     if (ent.kind == BrushEntityKind::DoorRotating) {
         return {0.0f, 0.0f, 0.0f};
+    }
+    if (ent.kind == BrushEntityKind::Train || ent.kind == BrushEntityKind::TrackTrain) {
+        return ent.offset_g;
     }
     const f32 d = ent.travel_distance * ent.progress;
     return {
@@ -480,6 +557,17 @@ void WorldSimulation::activate_entity(BrushEntity& ent) {
             }
         } else if (ent.state == MoverState::Open) {
             ent.wait_timer = ent.wait_seconds;
+        }
+        return;
+    }
+
+    if (ent.kind == BrushEntityKind::Train || ent.kind == BrushEntityKind::TrackTrain) {
+        if (ent.next_node >= 0) {
+            ent.moving = true;
+            ent.wait_timer = 0.0f;
+            if (ent.cur_speed <= 0.0f) {
+                ent.cur_speed = (ent.start_speed > 0.0f) ? ent.start_speed : ent.speed;
+            }
         }
     }
 }
@@ -778,11 +866,81 @@ void WorldSimulation::step(
 
     // 2. Advance mover state machines & emit updated vertex slices
     for (auto& ent : entities_) {
+        ent.frame_delta = {0.0f, 0.0f, 0.0f};
         if (!ent.solid || ent.kind == BrushEntityKind::Breakable ||
             ent.kind == BrushEntityKind::HealthCharger || ent.kind == BrushEntityKind::SuitCharger) {
             continue;
         }
 
+        if (ent.kind == BrushEntityKind::Train || ent.kind == BrushEntityKind::TrackTrain) {
+            if (!ent.moving || ent.next_node < 0 || ent.cur_speed <= 0.0f) {
+                continue;
+            }
+            if (ent.wait_timer > 0.0f) {
+                ent.wait_timer = std::max(0.0f, ent.wait_timer - dt);
+                continue;
+            }
+            const Vec3 old_offset = ent.offset_g;
+            f32 budget = ent.cur_speed * dt;
+            int guard = 0;
+            while (budget > 1e-5f && ent.next_node >= 0 && ++guard <= 64) {
+                PathNode& n = path_nodes_[static_cast<std::size_t>(ent.next_node)];
+                const Vec3 target_pos{n.origin.x, n.origin.y, n.origin.z + ent.height_offset};
+                const Vec3 cur_pos{
+                    ent.ref_point.x + ent.offset_g.x,
+                    ent.ref_point.y + ent.offset_g.y,
+                    ent.ref_point.z + ent.offset_g.z
+                };
+                const Vec3 to{target_pos.x - cur_pos.x, target_pos.y - cur_pos.y, target_pos.z - cur_pos.z};
+                const f32 d = std::sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
+                if (d > 1e-5f && budget < d) {
+                    const f32 scale = budget / d;
+                    ent.offset_g.x += to.x * scale;
+                    ent.offset_g.y += to.y * scale;
+                    ent.offset_g.z += to.z * scale;
+                    break;
+                }
+                ent.offset_g.x += to.x;
+                ent.offset_g.y += to.y;
+                ent.offset_g.z += to.z;
+                budget -= d;
+                if (n.speed != 0.0f) {
+                    ent.cur_speed = std::abs(n.speed);
+                }
+                if (!n.message.empty()) {
+                    const bool fire_once = (n.spawnflags & 2) != 0;
+                    if (!fire_once || !n.fired_once) {
+                        n.fired_once = true;
+                        fire_target(n.message);
+                    }
+                }
+                if ((n.spawnflags & 8) != 0) {
+                    ent.moving = false;
+                }
+                ent.wait_timer = std::max(0.0f, n.wait);
+                ent.next_node = lookup_path_node(n.target);
+                if (ent.next_node < 0) {
+                    ent.moving = false;
+                    break;
+                }
+                if (ent.wait_timer > 0.0f || !ent.moving) {
+                    break;
+                }
+            }
+            ent.frame_delta = {
+                ent.offset_g.x - old_offset.x,
+                ent.offset_g.y - old_offset.y,
+                ent.offset_g.z - old_offset.z
+            };
+            if (std::abs(ent.frame_delta.x) > 1e-5f ||
+                std::abs(ent.frame_delta.y) > 1e-5f ||
+                std::abs(ent.frame_delta.z) > 1e-5f) {
+                emit_dirty_slice(ent);
+            }
+            continue;
+        }
+
+        const Vec3 old_offset = current_offset_goldsrc(ent);
         const f32 prev_progress = ent.progress;
         const f32 rate = ent.speed / std::max(1.0f, std::abs(ent.travel_distance));
 
@@ -816,6 +974,12 @@ void WorldSimulation::step(
         }
 
         if (std::abs(ent.progress - prev_progress) > 1e-5f) {
+            const Vec3 new_offset = current_offset_goldsrc(ent);
+            ent.frame_delta = {
+                new_offset.x - old_offset.x,
+                new_offset.y - old_offset.y,
+                new_offset.z - old_offset.z
+            };
             emit_dirty_slice(ent);
         }
     }
@@ -831,10 +995,17 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
             continue;
         }
         const Vec3 ofs = current_offset_goldsrc(ent);
+        const Vec3 hull_ofs{
+            ent.pivot_goldsrc.x + ofs.x,
+            ent.pivot_goldsrc.y + ofs.y,
+            ent.pivot_goldsrc.z + ofs.z
+        };
         out.push_back(physics::DynamicSolidBox{
             {ent.base_mins_goldsrc.x + ofs.x, ent.base_mins_goldsrc.y + ofs.y, ent.base_mins_goldsrc.z + ofs.z},
             {ent.base_maxs_goldsrc.x + ofs.x, ent.base_maxs_goldsrc.y + ofs.y, ent.base_maxs_goldsrc.z + ofs.z},
-            ent.id
+            ent.id,
+            ent.submodel_index,
+            hull_ofs
         });
     }
     return out;
@@ -892,6 +1063,42 @@ MoverState WorldSimulation::entity_state_by_targetname(std::string_view targetna
         }
     }
     return MoverState::Closed;
+}
+
+Vec3 WorldSimulation::entity_offset_by_targetname(std::string_view targetname) const noexcept {
+    const std::string t = to_lower(targetname);
+    for (const auto& ent : entities_) {
+        if (ent.targetname == t) {
+            return current_offset_goldsrc(ent);
+        }
+    }
+    return {0.0f, 0.0f, 0.0f};
+}
+
+Vec3 WorldSimulation::entity_frame_delta(i32 entity_id) const noexcept {
+    if (entity_id <= 0) return {0.0f, 0.0f, 0.0f};
+    for (const auto& ent : entities_) {
+        if (ent.id == entity_id) {
+            return ent.frame_delta;
+        }
+    }
+    return {0.0f, 0.0f, 0.0f};
+}
+
+bool WorldSimulation::is_entity_moving(i32 entity_id) const noexcept {
+    if (entity_id <= 0) return false;
+    for (const auto& ent : entities_) {
+        if (ent.id == entity_id) {
+            if (ent.kind == BrushEntityKind::Train || ent.kind == BrushEntityKind::TrackTrain) {
+                return true;
+            }
+            return ent.kind == BrushEntityKind::Door ||
+                   ent.kind == BrushEntityKind::DoorRotating ||
+                   ent.kind == BrushEntityKind::Platform ||
+                   ent.kind == BrushEntityKind::Button;
+        }
+    }
+    return false;
 }
 
 } // namespace gsr::world

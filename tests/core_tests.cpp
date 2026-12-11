@@ -358,6 +358,89 @@ void test_bundled_testchamber_and_physics() {
     engine.shutdown();
 }
 
+void test_trains_and_player_carry() {
+    // Build a synthetic BspWorldMesh by hand: two path_track nodes, one func_tracktrain (*1), one door (*2) triggered by path_track.message
+    gsr::formats::BspWorldMesh mesh{};
+    mesh.vertices.resize(6);
+    for (int i = 0; i < 6; ++i) {
+        mesh.vertices[static_cast<std::size_t>(i)].pos[0] = static_cast<gsr::f32>(i);
+    }
+
+    gsr::formats::BspSubmodelSpan sm_train{};
+    sm_train.model_index = 1;
+    sm_train.first_vertex = 0;
+    sm_train.vertex_count = 3;
+    sm_train.base_origin_goldsrc = {0.0f, 0.0f, 0.0f};
+    sm_train.mins_goldsrc = {-32.0f, -32.0f, 0.0f};
+    sm_train.maxs_goldsrc = {32.0f, 32.0f, 16.0f};
+    mesh.submodels.push_back(sm_train);
+
+    gsr::formats::BspSubmodelSpan sm_door{};
+    sm_door.model_index = 2;
+    sm_door.first_vertex = 3;
+    sm_door.vertex_count = 3;
+    sm_door.mins_goldsrc = {200.0f, -16.0f, 0.0f};
+    sm_door.maxs_goldsrc = {216.0f, 16.0f, 64.0f};
+    mesh.submodels.push_back(sm_door);
+
+    // Put func_tracktrain BEFORE path_track nodes to verify arbitrary entity lump order
+    mesh.entities.push_back({
+        "func_tracktrain",
+        {{"model", "*1"}, {"targetname", "tram1"}, {"target", "p1"}, {"speed", "100"}, {"startspeed", "100"}}
+    });
+    mesh.entities.push_back({
+        "func_door",
+        {{"model", "*2"}, {"targetname", "station_gate"}, {"speed", "100"}}
+    });
+    mesh.entities.push_back({
+        "path_track",
+        {{"targetname", "p1"}, {"origin", "0 0 8"}, {"target", "p2"}}
+    });
+    mesh.entities.push_back({
+        "path_track",
+        {{"targetname", "p2"}, {"origin", "200 0 8"}, {"message", "station_gate"}}
+    });
+
+    gsr::world::WorldSimulation sim;
+    sim.load_from_world(mesh);
+    (void)sim.take_dirty_vertex_slices(); // consume initial placement slice
+
+    bool saw_nonzero_delta = false;
+    for (int i = 0; i < 100; ++i) {
+        sim.step({0.0f, 0.0f, 52.0f}, {0.0f, 80.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.04f);
+        const auto boxes = sim.collect_solid_boxes();
+        if (!boxes.empty()) {
+            const gsr::Vec3 delta = sim.entity_frame_delta(boxes[0].entity_id);
+            if (delta.x > 0.5f) {
+                saw_nonzero_delta = true;
+            }
+        }
+    }
+
+    const gsr::Vec3 final_ofs = sim.entity_offset_by_targetname("tram1");
+    expect(std::abs(final_ofs.x - 200.0f) < 1.0f, "func_tracktrain reaches second path_track node");
+    expect(saw_nonzero_delta, "func_tracktrain reports non-zero frame_delta while moving");
+    expect(sim.entity_state_by_targetname("station_gate") != gsr::world::MoverState::Closed,
+           "path_track.message fires target entity on arrival");
+
+    // Step again after reaching the end: train must remain stopped with zero frame_delta
+    sim.step({0.0f, 0.0f, 52.0f}, {0.0f, 80.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.04f);
+    const auto boxes_after = sim.collect_solid_boxes();
+    expect(!boxes_after.empty() && std::abs(sim.entity_frame_delta(boxes_after[0].entity_id).x) < 1e-4f,
+           "func_tracktrain stops cleanly at end of track");
+
+    // Verify PlayerMove::translate_goldsrc carries player cleanly
+    gsr::physics::PlayerMove pm;
+    pm.spawn_at_yup({0.0f, 64.0f, 0.0f}, 0.0f);
+    const gsr::Vec3 before = pm.origin_goldsrc();
+    pm.translate_goldsrc({10.0f, -5.0f, 2.0f});
+    const gsr::Vec3 after = pm.origin_goldsrc();
+    expect(std::abs((after.x - before.x) - 10.0f) < 1e-4f &&
+           std::abs((after.y - before.y) + 5.0f) < 1e-4f &&
+           std::abs((after.z - before.z) - 2.0f) < 1e-4f,
+           "PlayerMove::translate_goldsrc shifts player origin cleanly");
+}
+
 void test_wav_decoder_and_3d_audio_mixer() {
     // Construct a synthetic 16-bit mono PCM WAV with a GoldSrc 'cue ' loop marker at sample 64
     constexpr gsr::u32 kFrames = 256;
@@ -1224,6 +1307,7 @@ int main() {
     test_multiplayer_udp_loopback();
     test_starter_menu_and_valve_folder_launcher();
     test_ent_dump_and_trigger_logic();
+    test_trains_and_player_carry();
     test_math();
 
     if (g_failures == 0) {

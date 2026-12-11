@@ -59,6 +59,12 @@ void PlayerMove::teleport_to_yup(Vec3 eye_pos_yup) noexcept {
     on_ladder_ = false;
 }
 
+void PlayerMove::translate_goldsrc(Vec3 delta_goldsrc) noexcept {
+    origin_.x += delta_goldsrc.x;
+    origin_.y += delta_goldsrc.y;
+    origin_.z += delta_goldsrc.z;
+}
+
 Vec3 PlayerMove::eye_position_yup() const noexcept {
     return BspCollisionWorld::goldsrc_to_yup({origin_.x, origin_.y, origin_.z + eye_height_});
 }

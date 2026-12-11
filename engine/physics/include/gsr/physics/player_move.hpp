@@ -45,6 +45,7 @@ class PlayerMove {
 public:
     void spawn_at_yup(Vec3 eye_pos_yup, f32 yaw_rad) noexcept;
     void teleport_to_yup(Vec3 eye_pos_yup) noexcept;
+    void translate_goldsrc(Vec3 delta_goldsrc) noexcept;
     void set_params(const MoveParams& params) noexcept { params_ = params; }
     [[nodiscard]] const MoveParams& params() const noexcept { return params_; }
     void step(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept;

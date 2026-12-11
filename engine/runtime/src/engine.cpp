@@ -1808,6 +1808,31 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     mp.air_accelerate = console_.get_float("sv_airaccelerate", 10.0f);
     player_.set_params(mp);
 
+    const f32 cp = std::cos(cmd.pitch);
+    const Vec3 look_dir_yup{cp * std::sin(cmd.yaw), std::sin(cmd.pitch), -cp * std::cos(cmd.yaw)};
+
+    // Detect moving brush entity under the player's feet BEFORE advancing world movers
+    i32 ground_entity_id = -1;
+    if (!player_.is_noclip() && player_.is_on_ground()) {
+        const Vec3 p_org = player_.origin_goldsrc();
+        const u32 hull = player_.is_crouching() ? 3u : 1u;
+        const auto ground_tr = collision_.trace_hull(p_org, {p_org.x, p_org.y, p_org.z - 2.0f}, hull);
+        if (ground_tr.fraction < 1.0f && ground_tr.hit_entity_id > 0) {
+            ground_entity_id = ground_tr.hit_entity_id;
+        }
+    }
+
+    // Step world movers (trams, trains, plats, doors) BEFORE player_.step
+    world_sim_.step(player_.origin_goldsrc(), player_.eye_position_yup(), look_dir_yup, cmd.use, dt);
+
+    // Carry the standing player smoothly with the moving platform/tram before player_.step
+    if (ground_entity_id > 0 && !player_.is_noclip() && player_.is_on_ground()) {
+        const Vec3 carry = world_sim_.entity_frame_delta(ground_entity_id);
+        if (std::abs(carry.x) > 1e-6f || std::abs(carry.y) > 1e-6f || std::abs(carry.z) > 1e-6f) {
+            player_.translate_goldsrc(carry);
+        }
+    }
+
     collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
     player_.step(collision_, cmd, dt);
 
@@ -1857,9 +1882,6 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     }
 
     const Vec3 eye_yup = player_.eye_position_yup();
-    const f32 cp = std::cos(cmd.pitch);
-    const Vec3 look_dir_yup{cp * std::sin(cmd.yaw), std::sin(cmd.pitch), -cp * std::cos(cmd.yaw)};
-    world_sim_.step(player_.origin_goldsrc(), eye_yup, look_dir_yup, cmd.use, dt);
 
     // Step weapons, hitscan gunfire & crowbar melee traces!
     world::WeaponFireEvent fire_ev{};

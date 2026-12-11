@@ -2,6 +2,7 @@
 
 #include "gsr/core/types.hpp"
 
+#include <array>
 #include <span>
 #include <vector>
 
@@ -19,6 +20,8 @@ struct DynamicSolidBox {
     Vec3 mins_goldsrc{};
     Vec3 maxs_goldsrc{};
     i32 entity_id = -1;
+    u32 model_index = 0;         // 0 = AABB fallback; >= 1 = BSP submodel clip hull
+    Vec3 hull_offset_goldsrc{};  // World-space offset of submodel's local clip hull
 };
 
 struct VolumeBox {
@@ -87,6 +90,7 @@ private:
 
     bool valid_ = false;
     i32 head_nodes_[4] = {0, 0, 0, 0};
+    std::vector<std::array<i32, 4>> model_head_nodes_;
     std::vector<Plane> planes_;
     std::vector<ClipNode> clipnodes_;
     std::vector<DynamicSolidBox> dynamic_solids_;
