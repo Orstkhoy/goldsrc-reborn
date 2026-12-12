@@ -39,6 +39,18 @@ namespace gsr::audio {
 struct AudioEngine::NativeBackend {
     AAudioStream* stream = nullptr;
     AudioEngine* owner = nullptr;
+    std::atomic<bool> needs_reopen{false};
+
+    static void error_callback(
+        AAudioStream* /*stream*/,
+        void* user_data,
+        aaudio_result_t /*error*/
+    ) {
+        auto* self = static_cast<NativeBackend*>(user_data);
+        if (self) {
+            self->needs_reopen.store(true, std::memory_order_release);
+        }
+    }
 
     static aaudio_data_callback_result_t data_callback(
         AAudioStream* /*stream*/,
@@ -65,7 +77,9 @@ struct AudioEngine::NativeBackend {
         AAudioStreamBuilder_setSampleRate(builder, static_cast<int32_t>(kOutputSampleRate));
         AAudioStreamBuilder_setChannelCount(builder, 2);
         AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
+        needs_reopen.store(false, std::memory_order_relaxed);
         AAudioStreamBuilder_setDataCallback(builder, &data_callback, this);
+        AAudioStreamBuilder_setErrorCallback(builder, &error_callback, this);
 
         const aaudio_result_t open_res = AAudioStreamBuilder_openStream(builder, &stream);
         AAudioStreamBuilder_delete(builder);
@@ -97,6 +111,14 @@ struct AudioEngine::NativeBackend {
             AAudioStream_close(stream);
             stream = nullptr;
         }
+    }
+
+    bool reopen_if_needed(AudioEngine* engine) {
+        if (!needs_reopen.exchange(false, std::memory_order_acq_rel)) {
+            return true;
+        }
+        stop();
+        return start(engine);
     }
 
     static const char* name() noexcept { return "Android AAudio"; }
@@ -205,6 +227,8 @@ struct AudioEngine::NativeBackend {
             event = nullptr;
         }
     }
+
+    bool reopen_if_needed(AudioEngine* /*engine*/) noexcept { return true; }
 
     static const char* name() noexcept { return "Windows WaveOut"; }
 };
@@ -332,6 +356,8 @@ struct AudioEngine::NativeBackend {
         }
     }
 
+    bool reopen_if_needed(AudioEngine* /*engine*/) noexcept { return true; }
+
     static const char* name() noexcept { return "Linux ALSA"; }
 };
 
@@ -340,6 +366,8 @@ struct AudioEngine::NativeBackend {
 struct AudioEngine::NativeBackend {
     bool start(AudioEngine*) { return false; }
     void stop() {}
+    bool reopen_if_needed(AudioEngine* /*engine*/) noexcept { return true; }
+
     static const char* name() noexcept { return "Null"; }
 };
 
@@ -351,7 +379,7 @@ struct AudioEngine::NativeBackend {
 
 AudioEngine::AudioEngine() {
     voices_.resize(kMaxVoices);
-    retired_clips_.reserve(kMaxVoices * 2u);
+    retired_clips_.reserve(kRetiredClipsReserve);
 }
 
 AudioEngine::~AudioEngine() {
@@ -380,6 +408,7 @@ bool AudioEngine::initialize(AudioBackendType backend) {
     if (backend != AudioBackendType::Null) {
         auto nat = std::make_unique<NativeBackend>();
         if (nat->start(this)) {
+            std::scoped_lock block(backend_mutex_);
             native_ = std::move(nat);
             chosen_name = NativeBackend::name();
         } else {
@@ -403,9 +432,12 @@ bool AudioEngine::initialize(AudioBackendType backend) {
 
 void AudioEngine::shutdown() {
     initialized_.store(false, std::memory_order_release);
-    if (native_) {
-        native_->stop();
-        native_.reset();
+    {
+        std::scoped_lock block(backend_mutex_);
+        if (native_) {
+            native_->stop();
+            native_.reset();
+        }
     }
     stop_all();
     output_sample_rate_.store(kOutputSampleRate, std::memory_order_relaxed);
@@ -414,7 +446,7 @@ void AudioEngine::shutdown() {
         std::scoped_lock lock(mutex_);
         backend_name_ = "Null";
         to_free.swap(retired_clips_);
-        retired_clips_.reserve(kMaxVoices * 2u);
+        retired_clips_.reserve(kRetiredClipsReserve);
     }
 }
 
@@ -454,7 +486,7 @@ void AudioEngine::register_clip(std::string key, SoundClip clip, bool is_builtin
     {
         std::scoped_lock lock(mutex_);
         to_free.swap(retired_clips_);
-        retired_clips_.reserve(kMaxVoices * 2u);
+        retired_clips_.reserve(kRetiredClipsReserve);
         clips_[normalize_key(key)] = ClipEntry{
             std::make_shared<const SoundClip>(std::move(clip)),
             is_builtin
@@ -476,7 +508,7 @@ void AudioEngine::clear_external_clips() {
     {
         std::scoped_lock lock(mutex_);
         to_free.swap(retired_clips_);
-        retired_clips_.reserve(kMaxVoices * 2u);
+        retired_clips_.reserve(kRetiredClipsReserve);
         for (auto it = clips_.begin(); it != clips_.end();) {
             if (!it->second.is_builtin) {
                 it = clips_.erase(it);
@@ -511,7 +543,16 @@ void AudioEngine::set_voice_scale(f32 scale) noexcept {
     voice_scale_.store(safe, std::memory_order_relaxed);
 }
 
+void AudioEngine::maybe_reopen_backend() {
+    if (!initialized_.load(std::memory_order_acquire)) return;
+    std::scoped_lock block(backend_mutex_);
+    if (native_) {
+        (void)native_->reopen_if_needed(this);
+    }
+}
+
 void AudioEngine::update_listener(Vec3 pos_yup, f32 yaw_rad, f32 /*pitch_rad*/) noexcept {
+    maybe_reopen_backend();
     std::scoped_lock lock(mutex_);
     if (std::isfinite(pos_yup.x) && std::isfinite(pos_yup.y) && std::isfinite(pos_yup.z)) {
         listener_pos_ = pos_yup;
@@ -522,10 +563,11 @@ void AudioEngine::update_listener(Vec3 pos_yup, f32 yaw_rad, f32 /*pitch_rad*/) 
 }
 
 u32 AudioEngine::play(const SoundPlayDesc& desc) {
+    maybe_reopen_backend();
     std::vector<std::shared_ptr<const SoundClip>> to_free;
     std::scoped_lock lock(mutex_);
     to_free.swap(retired_clips_);
-    retired_clips_.reserve(kMaxVoices * 2u);
+    retired_clips_.reserve(kRetiredClipsReserve);
 
     const std::string key = normalize_key(desc.clip_name);
     auto it = clips_.find(key);
@@ -533,7 +575,29 @@ u32 AudioEngine::play(const SoundPlayDesc& desc) {
         return 0;
     }
 
-    // Pick first inactive voice, or steal the quietest non-looping voice
+    auto estimate_gain = [this](const Voice& v) -> f32 {
+        if (!v.spatial) {
+            return v.volume;
+        }
+        const Vec3 delta{
+            v.position_yup.x - listener_pos_.x,
+            v.position_yup.y - listener_pos_.y,
+            v.position_yup.z - listener_pos_.z
+        };
+        const f32 dist = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+        if (!std::isfinite(dist) || dist >= v.max_distance) {
+            return 0.0f;
+        }
+        if (dist <= v.min_distance) {
+            return v.volume;
+        }
+        const f32 t = (dist - v.min_distance) / (v.max_distance - v.min_distance);
+        const f32 atten = std::clamp(1.0f - t, 0.0f, 1.0f);
+        return v.volume * atten * atten;
+    };
+
+    // Pick first inactive voice, else steal inaudible distant looping ambients first,
+    // then the quietest (3D-attenuated) non-looping voice, then quietest overall.
     Voice* slot = nullptr;
     for (auto& v : voices_) {
         if (!v.active) {
@@ -542,19 +606,35 @@ u32 AudioEngine::play(const SoundPlayDesc& desc) {
         }
     }
     if (!slot) {
-        f32 min_vol = std::numeric_limits<f32>::max();
+        f32 min_gain = std::numeric_limits<f32>::max();
         for (auto& v : voices_) {
-            if (!v.loop && v.volume < min_vol) {
-                min_vol = v.volume;
-                slot = &v;
+            if (v.loop) {
+                const f32 eff = estimate_gain(v);
+                if (eff <= 1e-4f && eff < min_gain) {
+                    min_gain = eff;
+                    slot = &v;
+                }
             }
         }
     }
     if (!slot) {
-        f32 min_vol = std::numeric_limits<f32>::max();
+        f32 min_gain = std::numeric_limits<f32>::max();
         for (auto& v : voices_) {
-            if (v.volume < min_vol) {
-                min_vol = v.volume;
+            if (!v.loop) {
+                const f32 eff = estimate_gain(v);
+                if (eff < min_gain) {
+                    min_gain = eff;
+                    slot = &v;
+                }
+            }
+        }
+    }
+    if (!slot) {
+        f32 min_gain = std::numeric_limits<f32>::max();
+        for (auto& v : voices_) {
+            const f32 eff = estimate_gain(v);
+            if (eff < min_gain) {
+                min_gain = eff;
                 slot = &v;
             }
         }
@@ -577,7 +657,7 @@ u32 AudioEngine::play(const SoundPlayDesc& desc) {
     slot->volume = std::isfinite(desc.volume) ? std::clamp(desc.volume, 0.0f, 2.0f) : 0.0f;
     slot->pitch = std::isfinite(desc.pitch) ? std::clamp(desc.pitch, 0.25f, 4.0f) : 1.0f;
     slot->spatial = desc.spatial;
-    slot->loop = desc.loop || slot->clip->looping;
+    slot->loop = desc.loop;
     slot->position_yup = {
         std::isfinite(desc.position_yup.x) ? desc.position_yup.x : 0.0f,
         std::isfinite(desc.position_yup.y) ? desc.position_yup.y : 0.0f,
@@ -596,7 +676,7 @@ void AudioEngine::stop_voice(u32 handle) {
     std::vector<std::shared_ptr<const SoundClip>> to_free;
     std::scoped_lock lock(mutex_);
     to_free.swap(retired_clips_);
-    retired_clips_.reserve(kMaxVoices * 2u);
+    retired_clips_.reserve(kRetiredClipsReserve);
     for (auto& v : voices_) {
         if (v.active && v.handle == handle) {
             v.active = false;
@@ -611,18 +691,28 @@ void AudioEngine::stop_all() {
     std::vector<std::shared_ptr<const SoundClip>> to_free;
     std::scoped_lock lock(mutex_);
     to_free.swap(retired_clips_);
-    retired_clips_.reserve(kMaxVoices * 2u);
+    retired_clips_.reserve(kRetiredClipsReserve);
     for (auto& v : voices_) {
         v.active = false;
         if (v.clip) {
             to_free.push_back(std::move(v.clip));
         }
     }
-    voice_pcm_queue_.clear();
+    for (auto& spk : voice_speakers_) {
+        spk.pcm_queue.clear();
+        spk.resample_phase = 0.0;
+        spk.last_sample = 0.0f;
+        spk.has_last_sample = false;
+    }
 }
 
 void AudioEngine::push_voice_pcm(std::span<const i16> mono_pcm, u32 sample_rate, f32 volume) {
-    if (mono_pcm.empty()) return;
+    push_voice_pcm(mono_pcm.data(), mono_pcm.size(), sample_rate, 0u, volume);
+}
+
+void AudioEngine::push_voice_pcm(const i16* samples, std::size_t count, u32 sample_rate, u8 speaker_slot, f32 volume) {
+    if (!samples || count == 0u) return;
+    maybe_reopen_backend();
 
     const u32 src_rate = std::clamp(sample_rate, 8000u, 192000u);
     const u32 raw_out = output_sample_rate_.load(std::memory_order_relaxed);
@@ -631,32 +721,40 @@ void AudioEngine::push_voice_pcm(std::span<const i16> mono_pcm, u32 sample_rate,
     constexpr f32 kInvI16 = 1.0f / 32768.0f;
 
     const f64 step = static_cast<f64>(src_rate) / static_cast<f64>(dst_rate);
-    const std::size_t expected_out = static_cast<std::size_t>(
-        std::ceil((static_cast<f64>(mono_pcm.size()) * static_cast<f64>(dst_rate)) / static_cast<f64>(src_rate))
-    );
-    std::vector<f32> resampled;
-    resampled.reserve(expected_out);
+    const std::size_t max_queued = static_cast<std::size_t>(dst_rate / 2u); // ~0.5s latency cap
 
-    f64 pos = 0.0;
-    const f64 limit = static_cast<f64>(mono_pcm.size());
+    std::scoped_lock lock(mutex_);
+    auto& spk = voice_speakers_[static_cast<std::size_t>(speaker_slot) % kMaxVoiceSpeakers];
+
+    const f32 prev_sample = spk.has_last_sample ? spk.last_sample : (static_cast<f32>(samples[0]) * kInvI16);
+    f64 pos = (spk.has_last_sample && std::isfinite(spk.resample_phase) && spk.resample_phase >= 0.0)
+                  ? spk.resample_phase
+                  : 0.0;
+    const f64 limit = static_cast<f64>(count);
+
+    auto virtual_sample = [samples, prev_sample](std::size_t vidx) -> f32 {
+        return (vidx == 0u) ? prev_sample : (static_cast<f32>(samples[vidx - 1u]) * kInvI16);
+    };
+
     while (pos < limit) {
         const std::size_t idx0 = static_cast<std::size_t>(pos);
-        const std::size_t idx1 = (idx0 + 1u < mono_pcm.size()) ? (idx0 + 1u) : idx0;
+        const std::size_t idx1 = (idx0 + 1u <= count) ? (idx0 + 1u) : count;
         const f32 frac = static_cast<f32>(pos - static_cast<f64>(idx0));
-        const f32 s0 = static_cast<f32>(mono_pcm[idx0]) * kInvI16;
-        const f32 s1 = static_cast<f32>(mono_pcm[idx1]) * kInvI16;
-        resampled.push_back((s0 + (s1 - s0) * frac) * safe_vol);
+        const f32 s0 = virtual_sample(idx0);
+        const f32 s1 = virtual_sample(idx1);
+        spk.pcm_queue.push_back((s0 + (s1 - s0) * frac) * safe_vol);
         pos += step;
     }
 
-    const std::size_t max_queued = static_cast<std::size_t>(dst_rate / 2u); // ~0.5s latency cap
-    std::scoped_lock lock(mutex_);
-    voice_pcm_queue_.insert(voice_pcm_queue_.end(), resampled.begin(), resampled.end());
-    if (voice_pcm_queue_.size() > max_queued) {
-        const std::size_t excess = voice_pcm_queue_.size() - max_queued;
-        voice_pcm_queue_.erase(
-            voice_pcm_queue_.begin(),
-            voice_pcm_queue_.begin() + static_cast<std::ptrdiff_t>(excess)
+    spk.resample_phase = pos - limit;
+    spk.last_sample = static_cast<f32>(samples[count - 1u]) * kInvI16;
+    spk.has_last_sample = true;
+
+    if (spk.pcm_queue.size() > max_queued) {
+        const std::size_t excess = spk.pcm_queue.size() - max_queued;
+        spk.pcm_queue.erase(
+            spk.pcm_queue.begin(),
+            spk.pcm_queue.begin() + static_cast<std::ptrdiff_t>(excess)
         );
     }
 }
@@ -684,7 +782,11 @@ void AudioEngine::mix_stereo_f32(f32* out_interleaved, std::size_t frame_count) 
     auto retire_voice = [this](Voice& v) {
         v.active = false;
         if (v.clip) {
-            retired_clips_.push_back(std::move(v.clip));
+            if (retired_clips_.size() < retired_clips_.capacity()) {
+                retired_clips_.push_back(std::move(v.clip));
+            } else {
+                v.clip.reset();
+            }
         }
     };
 
@@ -721,12 +823,14 @@ void AudioEngine::mix_stereo_f32(f32* out_interleaved, std::size_t frame_count) 
             }
             advance_voice_silent(v);
         }
-        const std::size_t drain = std::min(frame_count, voice_pcm_queue_.size());
-        if (drain > 0u) {
-            voice_pcm_queue_.erase(
-                voice_pcm_queue_.begin(),
-                voice_pcm_queue_.begin() + static_cast<std::ptrdiff_t>(drain)
-            );
+        for (auto& spk : voice_speakers_) {
+            const std::size_t drain = std::min(frame_count, spk.pcm_queue.size());
+            if (drain > 0u) {
+                spk.pcm_queue.erase(
+                    spk.pcm_queue.begin(),
+                    spk.pcm_queue.begin() + static_cast<std::ptrdiff_t>(drain)
+                );
+            }
         }
         return;
     }
@@ -828,18 +932,21 @@ void AudioEngine::mix_stereo_f32(f32* out_interleaved, std::size_t frame_count) 
         }
     }
 
-    // Mix streaming multiplayer voice chat into both L/R channels
-    if (!voice_pcm_queue_.empty()) {
+    // Mix all active streaming multiplayer voice speakers into both L/R channels
+    {
         const f32 vscale = voice_scale_.load(std::memory_order_relaxed);
         const f32 voice_gain = (std::isfinite(vscale) && vscale > 0.0f) ? (vscale * master) : 0.0f;
-        const std::size_t voice_frames = std::min(frame_count, voice_pcm_queue_.size());
-        for (std::size_t f = 0; f < voice_frames; ++f) {
-            const f32 vs = voice_pcm_queue_.front();
-            voice_pcm_queue_.pop_front();
-            if (voice_gain > 0.0f) {
-                const f32 scaled = vs * voice_gain;
-                out_interleaved[f * 2u + 0u] += scaled;
-                out_interleaved[f * 2u + 1u] += scaled;
+        for (auto& spk : voice_speakers_) {
+            if (spk.pcm_queue.empty()) continue;
+            const std::size_t voice_frames = std::min(frame_count, spk.pcm_queue.size());
+            for (std::size_t f = 0; f < voice_frames; ++f) {
+                const f32 vs = spk.pcm_queue.front();
+                spk.pcm_queue.pop_front();
+                if (voice_gain > 0.0f) {
+                    const f32 scaled = vs * voice_gain;
+                    out_interleaved[f * 2u + 0u] += scaled;
+                    out_interleaved[f * 2u + 1u] += scaled;
+                }
             }
         }
     }

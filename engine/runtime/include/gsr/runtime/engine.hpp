@@ -138,6 +138,7 @@ public:
     u32 play_sound_auto(const audio::PlayDesc& desc);
     bool ensure_sound_loaded(std::string_view clip_path);
     void apply_damage(f32 amount, bool bypass_armor = false);
+    void apply_cs_damage(f32 amount, f32 armor_penetration, bool headshot = false);
     void respawn_player();
     [[nodiscard]] int player_health() const noexcept { return hud_health_; }
     [[nodiscard]] int player_armor() const noexcept { return hud_suit_; }
@@ -330,6 +331,8 @@ private:
     f32 flash_blind_timer_ = 0.0f;
     f32 flash_blind_max_ = 0.0f;
     u8 cs_player_team_ = 2; // 1=T, 2=CT
+    bool cs_spectating_ = false;
+    f32 net_cmd_accum_s_ = 0.0f;
     bool buy_menu_open_ = false;
     int buy_menu_selected_ = 0;
     int buy_menu_category_ = 0; // 0=root categories, 1..5=weapon categories, 8=equipment

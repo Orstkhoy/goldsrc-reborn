@@ -192,8 +192,28 @@ void PlayerMove::fly_move(const BspCollisionWorld& world, f32 dt) noexcept {
 
         const TraceResult tr = world.trace_hull(origin_, end, hull);
         if (tr.all_solid) {
-            velocity_ = {0.0f, 0.0f, 0.0f};
-            return;
+            constexpr std::array<Vec3, 18> kNudgeOffsets = {{
+                {0.0f, 0.0f, 1.0f},  {0.0f, 0.0f, 2.0f},  {0.0f, 0.0f, 4.0f},
+                {1.0f, 0.0f, 0.0f},  {-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f},  {0.0f, -1.0f, 0.0f},
+                {2.0f, 0.0f, 0.0f},  {-2.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 0.0f},  {0.0f, -2.0f, 0.0f},
+                {2.0f, 2.0f, 1.0f},  {-2.0f, 2.0f, 1.0f}, {2.0f, -2.0f, 1.0f}, {-2.0f, -2.0f, 1.0f},
+                {4.0f, 0.0f, 2.0f},  {-4.0f, 0.0f, 2.0f}, {0.0f, 0.0f, -2.0f}
+            }};
+            bool nudged = false;
+            for (const Vec3& off : kNudgeOffsets) {
+                const Vec3 cand{origin_.x + off.x, origin_.y + off.y, origin_.z + off.z};
+                const TraceResult ntr = world.trace_hull(cand, cand, hull);
+                if (!ntr.all_solid && !ntr.start_solid) {
+                    origin_ = cand;
+                    nudged = true;
+                    break;
+                }
+            }
+            if (!nudged) {
+                velocity_ = {0.0f, 0.0f, 0.0f};
+                return;
+            }
+            continue;
         }
 
         if (tr.fraction > 0.0f) {
@@ -321,9 +341,10 @@ void PlayerMove::step_ladder_move(const BspCollisionWorld& world, const MoveComm
         return;
     }
 
-    // Looking up/down while holding forward climbs up/down smoothly;
-    // holding forward looking roughly level still climbs upward gently.
-    const f32 pitch_bias = (std::abs(cmd.pitch) < 0.25f) ? 0.85f : std::sin(cmd.pitch);
+    // Continuous climb bias: looking level gives a gentle upward bias without any
+    // discontinuity at -0.25 rad, blending smoothly into sin(pitch).
+    const f32 horiz_weight = std::exp(-(cmd.pitch * cmd.pitch) / (2.0f * 0.35f * 0.35f));
+    const f32 pitch_bias = std::sin(cmd.pitch) + 0.45f * horiz_weight;
     const f32 climb_z = cmd.forward * kLadderMaxSpeed * std::clamp(pitch_bias * 1.4f, -1.0f, 1.0f) +
                         cmd.up * (kLadderMaxSpeed * 0.7f);
 
@@ -380,6 +401,25 @@ void PlayerMove::step_water_move(const BspCollisionWorld& world, const MoveComma
     if (wish_speed > 1e-4f) {
         const Vec3 wish_dir{wish_vel.x / wish_speed, wish_vel.y / wish_speed, wish_vel.z / wish_speed};
         accelerate(wish_dir, std::min(wish_speed, kWaterMaxSpeed), 6.0f, dt);
+    }
+
+    // GoldSrc PM_CheckWaterJump: ledge mantle boost when swimming against a low wall while holding jump
+    if (cmd.jump) {
+        const Vec3 flat_fwd{std::sin(cmd.yaw), std::cos(cmd.yaw), 0.0f};
+        const u32 hull = crouching_ ? 3u : 1u;
+        const Vec3 wall_end{origin_.x + flat_fwd.x * 24.0f, origin_.y + flat_fwd.y * 24.0f, origin_.z};
+        const TraceResult wall_tr = world.trace_hull(origin_, wall_end, hull);
+        if (!wall_tr.all_solid && wall_tr.fraction < 1.0f && std::abs(wall_tr.plane_normal.z) < 0.3f) {
+            const Vec3 top_start{origin_.x, origin_.y, origin_.z + 24.0f};
+            const Vec3 top_end{origin_.x + flat_fwd.x * 32.0f, origin_.y + flat_fwd.y * 32.0f, origin_.z + 24.0f};
+            const TraceResult top_tr = world.trace_hull(top_start, top_end, 0u);
+            if (!top_tr.all_solid && !top_tr.start_solid && top_tr.fraction >= 0.99f && !world.is_in_water(top_start)) {
+                velocity_.x = flat_fwd.x * 160.0f;
+                velocity_.y = flat_fwd.y * 160.0f;
+                velocity_.z = std::max(velocity_.z, 260.0f);
+                last_events_.jumped = true;
+            }
+        }
     }
 
     const Vec3 before = origin_;
@@ -472,11 +512,13 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
     const i32 prev_water = water_level_;
     f32 prev_vz = velocity_.z;
 
-    // Handle crouching (Hull 1 <-> Hull 3) with headroom check on uncrouch
+    // Handle crouching (Hull 1 <-> Hull 3) with headroom check on uncrouch;
+    // compensate eye_height_ when shifting hull origin by 18u so world-space eye Z eases smoothly.
     if (cmd.crouch && !crouching_) {
         crouching_ = true;
         if (on_ground_) {
             origin_.z -= 18.0f;
+            eye_height_ += 18.0f;
         }
     } else if (!cmd.crouch && crouching_) {
         if (on_ground_) {
@@ -485,6 +527,7 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
             if (!tr.start_solid && !tr.all_solid) {
                 crouching_ = false;
                 origin_ = stand_pos;
+                eye_height_ -= 18.0f;
             }
         } else {
             const TraceResult tr = world.trace_hull(origin_, origin_, 1u);
@@ -496,6 +539,7 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
                 if (!tr_up.start_solid && !tr_up.all_solid) {
                     crouching_ = false;
                     origin_ = lifted_pos;
+                    eye_height_ -= 18.0f;
                 }
             }
         }

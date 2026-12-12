@@ -79,7 +79,7 @@ void main() {
     }
 
     vec3 light = vec3(1.0);
-    bool is_lit_world = (in_flags < 0.5) || (in_flags >= 10.5);
+    bool is_lit_world = (in_flags < 0.5) || (abs(in_flags - 2.0) < 0.5) || (in_flags >= 10.5);
     if (pc.params.y < 0.5 && is_lit_world) {
         vec3 lm = texture(g_lightmap, in_lm_uv).rgb;
         float ls = 1.0;

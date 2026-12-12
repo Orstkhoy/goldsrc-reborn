@@ -84,6 +84,8 @@ struct AndroidRuntime {
     bool jump_pressed = false;
     bool use_pressed = false;
     bool fire_pressed = false;
+    bool alt_fire_pressed = false;
+    bool sprint_enabled = false;
     bool reload_pending = false;
     int weapon_cycle_delta = 0;
     bool crouch_enabled = false;
@@ -284,6 +286,7 @@ void stop_render_loop() {
         g_app.jump_pressed = false;
         g_app.use_pressed = false;
         g_app.fire_pressed = false;
+        g_app.alt_fire_pressed = false;
         g_app.reload_pending = false;
         g_app.weapon_cycle_delta = 0;
         g_app.resize_pending = false;
@@ -539,8 +542,10 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                 cmd.pitch = g_app.camera_pitch;
                 cmd.jump = g_app.jump_pressed;
                 cmd.crouch = g_app.crouch_enabled;
+                cmd.sprint = g_app.sprint_enabled;
                 cmd.use = g_app.use_pressed;
                 cmd.fire = g_app.fire_pressed;
+                cmd.alt_fire = g_app.alt_fire_pressed;
                 cmd.reload = g_app.reload_pending;
                 g_app.reload_pending = false;
 
@@ -639,6 +644,7 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                     g_app.jump_pressed = false;
                     g_app.use_pressed = false;
                     g_app.fire_pressed = false;
+        g_app.alt_fire_pressed = false;
                     g_app.resize_pending = false;
                 }
                 break;
@@ -726,6 +732,18 @@ JNIEXPORT void JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeCycleWeapon(JNIEnv*, jobject) {
     std::scoped_lock lock(g_app.state_mutex);
     g_app.weapon_cycle_delta += 1;
+}
+
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeSetAltFire(JNIEnv*, jobject, jboolean pressed) {
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.alt_fire_pressed = (pressed == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeSetSprint(JNIEnv*, jobject, jboolean enabled) {
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.sprint_enabled = (enabled == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL

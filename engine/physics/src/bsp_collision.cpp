@@ -255,6 +255,16 @@ i32 BspCollisionWorld::point_contents(Vec3 point_goldsrc, u32 hull_index) const 
             return c;
         }
     }
+    if (!dynamic_solids_.empty()) {
+        const Vec3 ext = hull_half_extents(hull_index);
+        for (const auto& box : dynamic_solids_) {
+            const Vec3 mn{box.mins_goldsrc.x - ext.x, box.mins_goldsrc.y - ext.y, box.mins_goldsrc.z - ext.z};
+            const Vec3 mx{box.maxs_goldsrc.x + ext.x, box.maxs_goldsrc.y + ext.y, box.maxs_goldsrc.z + ext.z};
+            if (point_in_aabb(point_goldsrc, mn, mx)) {
+                return kContentsSolid;
+            }
+        }
+    }
     for (const auto& wv : water_volumes_) {
         if (point_in_aabb(point_goldsrc, wv.mins_goldsrc, wv.maxs_goldsrc)) {
             return wv.contents;

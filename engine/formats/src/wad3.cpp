@@ -85,16 +85,18 @@ Result<DecodedTexture> decode_goldsrc_miptex_impl(
 
     for (std::size_t i = 0; i < pixel_count; ++i) {
         const u8 idx = indices[i];
-        const std::size_t safe_idx = (static_cast<std::size_t>(idx) < pal_colors) ? static_cast<std::size_t>(idx) : 0u;
-        const u8 r = palette[safe_idx * 3 + 0];
-        const u8 g = palette[safe_idx * 3 + 1];
-        const u8 b = palette[safe_idx * 3 + 2];
-        const u8 a = (tex.alpha_masked && idx == 255) ? 0u : 255u;
-
-        tex.rgba8[i * 4 + 0] = r;
-        tex.rgba8[i * 4 + 1] = g;
-        tex.rgba8[i * 4 + 2] = b;
-        tex.rgba8[i * 4 + 3] = a;
+        if (tex.alpha_masked && idx == 255u) {
+            tex.rgba8[i * 4 + 0] = 0u;
+            tex.rgba8[i * 4 + 1] = 0u;
+            tex.rgba8[i * 4 + 2] = 0u;
+            tex.rgba8[i * 4 + 3] = 0u;
+        } else {
+            const std::size_t safe_idx = (static_cast<std::size_t>(idx) < pal_colors) ? static_cast<std::size_t>(idx) : 0u;
+            tex.rgba8[i * 4 + 0] = palette[safe_idx * 3 + 0];
+            tex.rgba8[i * 4 + 1] = palette[safe_idx * 3 + 1];
+            tex.rgba8[i * 4 + 2] = palette[safe_idx * 3 + 2];
+            tex.rgba8[i * 4 + 3] = 255u;
+        }
     }
 
     return tex;

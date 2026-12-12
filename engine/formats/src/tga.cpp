@@ -98,6 +98,23 @@ Result<TgaImage> decode_tga(std::span<const u8> bytes) {
         }
     }
 
+    // Legacy 32-bpp TGAs with 0 attribute bits often leave alpha bytes as 0;
+    // force opaque alpha if all decoded alpha values are 0.
+    if (bpp == 32u && (desc & 0x0Fu) == 0u) {
+        bool all_zero_alpha = true;
+        for (std::size_t i = 0; i < pixel_count; ++i) {
+            if (raw_rgba[i * 4u + 3u] != 0u) {
+                all_zero_alpha = false;
+                break;
+            }
+        }
+        if (all_zero_alpha) {
+            for (std::size_t i = 0; i < pixel_count; ++i) {
+                raw_rgba[i * 4u + 3u] = 255u;
+            }
+        }
+    }
+
     // Handle TGA descriptor origin bits:
     // bit 5 (0x20): 0 = bottom-to-top, 1 = top-to-bottom
     // bit 4 (0x10): 0 = left-to-right, 1 = right-to-left

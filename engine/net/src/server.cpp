@@ -701,8 +701,8 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             }
         }
 
-        // Verify challenge if supplied (legacy 0-challenge accepted when password is empty)
-        if (challenge != 0u && !verify_challenge(src, challenge, now_seconds)) {
+        // Verify challenge whenever supplied, and require a valid challenge on passworded servers
+        if ((challenge != 0u || !config_.password.empty()) && !verify_challenge(src, challenge, now_seconds)) {
             BitWriter rej(64);
             rej.write_u32(kOobMagic);
             rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
@@ -937,8 +937,14 @@ void NetServer::resolve_hitscan(
     wf.write_u8(shooter.slot_index);
     wf.write_u8(static_cast<u8>(fire_ev.weapon));
     wf.write_vec3_coord(eye_yup);
+    auto quantize_unit_i16 = [](f32 v) -> i16 {
+        const f32 c = std::isfinite(v) ? std::clamp(v, -1.0f, 1.0f) : 0.0f;
+        return static_cast<i16>(std::lround(c * 16384.0f));
+    };
     wf.write_u8(fire_ev.is_alt_fire ? 1u : 0u);
-    wf.write_vec3_coord(fwd_g);
+    wf.write_i16(quantize_unit_i16(fwd_g.x));
+    wf.write_i16(quantize_unit_i16(fwd_g.y));
+    wf.write_i16(quantize_unit_i16(fwd_g.z));
     wf.write_u8(static_cast<u8>(fire_ev.projectile));
     for (auto& cl : clients_) {
         if (cl.active && cl.slot_index != shooter.slot_index) {
@@ -1265,13 +1271,11 @@ void NetServer::handle_client_payload(
                 relay.write_u16(sample_count);
                 relay.write_bytes(adpcm);
 
-                const bool team_filter = !config_.alltalk &&
-                                         config_.game_mode == GameMode::TeamDeathmatch &&
-                                         cl.team != TeamId::None;
+                const bool team_filter = !config_.alltalk && cl.team != TeamId::None;
                 for (u32 i = 0; i < config_.max_players; ++i) {
                     auto& dst = clients_[i];
                     if (!dst.active || dst.slot_index == cl.slot_index) continue;
-                    if (team_filter && dst.team != cl.team) continue;
+                    if (team_filter && dst.team != TeamId::None && dst.team != cl.team) continue;
                     dst.channel.queue_unreliable(relay.span());
                     dst.channel.transmit(socket_, now_seconds);
                 }
@@ -1377,7 +1381,10 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
         if (!dst.active) continue;
 
         const ClientSlot::SentSnapshotRecord* baseline = nullptr;
-        if (dst.has_baseline && dst.last_acked_snap != 0u && dst.sent_snaps.size() == ClientSlot::kSentSnapRingSize) {
+        if (dst.has_baseline &&
+            dst.last_acked_snap != 0u &&
+            dst.last_acked_snap + 1u == snapshot_seq_ &&
+            dst.sent_snaps.size() == ClientSlot::kSentSnapRingSize) {
             const auto& rec = dst.sent_snaps[dst.last_acked_snap % ClientSlot::kSentSnapRingSize];
             if (rec.seq == dst.last_acked_snap && rec.states.size() == kMaxPlayers) {
                 baseline = &rec;

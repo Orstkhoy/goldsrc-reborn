@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -589,6 +590,21 @@ std::string build_desktop_window_title(gsr::runtime::Engine& engine, int fps, bo
 }
 #endif
 
+#if defined(_WIN32) || (defined(GSR_HAS_X11) && GSR_HAS_X11)
+namespace {
+
+bool is_gameplay_overlay_open(const gsr::runtime::Engine& engine) noexcept {
+    return engine.is_buy_menu_open() || engine.is_team_menu_open() || engine.is_chat_input_open();
+}
+
+int team_menu_option_for_index(int idx) noexcept {
+    static constexpr int kOptions[4] = {1, 2, 5, 6};
+    return kOptions[((idx % 4) + 4) % 4];
+}
+
+} // namespace
+#endif
+
 #if defined(_WIN32)
 
 struct Win32AppState {
@@ -602,6 +618,9 @@ struct Win32AppState {
     bool raw_input_active = false;
     int raw_dx = 0;
     int raw_dy = 0;
+    bool suppress_next_chat_char = false;
+    int team_menu_selected = 1;
+    int last_team_choice = 2;
     CameraInputState cam{};
     DesktopMenuController menu{};
 };
@@ -681,9 +700,19 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     state->want_mouse_lock = false;
                     set_win32_mouse_lock(*state, false);
                     state->engine->set_scoreboard_visible(false);
+                    state->engine->set_voice_push_to_talk(false);
                 } else {
                     state->minimized = false;
                     state->engine->resize(w, h);
+                    if (state->mouse_locked) {
+                        RECT rc{};
+                        GetClientRect(hwnd, &rc);
+                        POINT tl{rc.left, rc.top}, br{rc.right, rc.bottom};
+                        ClientToScreen(hwnd, &tl);
+                        ClientToScreen(hwnd, &br);
+                        RECT clip{tl.x, tl.y, br.x, br.y};
+                        ClipCursor(&clip);
+                    }
                 }
             }
             return 0;
@@ -780,22 +809,29 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     return 0;
                 }
                 if (state->engine->is_team_menu_open()) {
+                    auto apply_team_opt = [&](int opt) {
+                        state->engine->team_menu_select(opt);
+                        if (opt == 1 || opt == 2) state->last_team_choice = opt;
+                        else if (opt == 5) state->last_team_choice = (state->last_team_choice == 1) ? 2 : 1;
+                    };
                     if (wparam == VK_ESCAPE || wparam == 'M') {
                         if (!is_repeat) state->engine->team_menu_close();
                     } else if (wparam == VK_UP) {
                         state->engine->team_menu_move(-1);
+                        state->team_menu_selected = (state->team_menu_selected + 3) % 4;
                     } else if (wparam == VK_DOWN) {
                         state->engine->team_menu_move(1);
+                        state->team_menu_selected = (state->team_menu_selected + 1) % 4;
                     } else if (wparam == '1' && !is_repeat) {
-                        state->engine->team_menu_select(1);
+                        apply_team_opt(1);
                     } else if (wparam == '2' && !is_repeat) {
-                        state->engine->team_menu_select(2);
+                        apply_team_opt(2);
                     } else if (wparam == '5' && !is_repeat) {
-                        state->engine->team_menu_select(5);
+                        apply_team_opt(5);
                     } else if (wparam == '6' && !is_repeat) {
-                        state->engine->team_menu_select(6);
+                        apply_team_opt(6);
                     } else if (wparam == VK_RETURN && !is_repeat) {
-                        state->engine->team_menu_select(2);
+                        apply_team_opt(team_menu_option_for_index(state->team_menu_selected));
                     }
                     return 0;
                 }
@@ -805,13 +841,16 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 }
                 if (wparam == 'M' && !is_repeat && !state->engine->is_chat_input_open()) {
                     state->engine->toggle_team_menu();
+                    state->team_menu_selected = (state->last_team_choice == 1) ? 0 : 1;
                     return 0;
                 }
                 if (state->engine->is_chat_input_open()) {
                     if (wparam == VK_ESCAPE) {
                         state->engine->chat_input_cancel();
+                        state->suppress_next_chat_char = false;
                     } else if (wparam == VK_RETURN) {
                         state->engine->chat_input_submit();
+                        state->suppress_next_chat_char = false;
                     } else if (wparam == VK_BACK) {
                         state->engine->chat_input_backspace();
                     }
@@ -819,10 +858,12 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 }
                 if (wparam == 'Y' && !is_repeat && state->engine->is_multiplayer_connected()) {
                     state->engine->open_chat_input(false);
+                    state->suppress_next_chat_char = true;
                     return 0;
                 }
                 if (wparam == 'U' && !is_repeat && state->engine->is_multiplayer_connected()) {
                     state->engine->open_chat_input(true);
+                    state->suppress_next_chat_char = true;
                     return 0;
                 }
                 if (wparam == VK_ESCAPE) {
@@ -911,6 +952,10 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     }
                 }
             } else if (state && state->engine && state->engine->is_chat_input_open()) {
+                if (state->suppress_next_chat_char) {
+                    state->suppress_next_chat_char = false;
+                    return 0;
+                }
                 if (wparam >= 32u && wparam <= 126u) {
                     state->engine->chat_input_append_char(static_cast<char>(wparam));
                 }
@@ -919,9 +964,11 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         case WM_KILLFOCUS:
             if (state) {
                 state->want_mouse_lock = false;
+                state->suppress_next_chat_char = false;
                 set_win32_mouse_lock(*state, false);
                 if (state->engine) {
                     state->engine->set_scoreboard_visible(false);
+                    state->engine->set_voice_push_to_talk(false);
                 }
             }
             return 0;
@@ -932,7 +979,8 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         case WM_MOUSEWHEEL:
-            if (state && state->engine && !state->engine->is_console_overlay_open() && !state->menu.open) {
+            if (state && state->engine && !state->engine->is_console_overlay_open() &&
+                !state->menu.open && !is_gameplay_overlay_open(*state->engine)) {
                 const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
                 if (delta != 0) {
                     state->engine->cycle_weapon(delta > 0 ? 1 : -1);
@@ -959,6 +1007,9 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                             state->want_mouse_lock = true;
                         }
                     }
+                    return 0;
+                }
+                if (is_gameplay_overlay_open(*state->engine)) {
                     return 0;
                 }
                 if (!state->mouse_locked && state->engine->has_loaded_world()) {
@@ -1027,8 +1078,11 @@ struct Win32MicCapture {
             headers[i] = {};
             headers[i].lpData = reinterpret_cast<LPSTR>(pcm[i]);
             headers[i].dwBufferLength = static_cast<DWORD>(kSamples * sizeof(gsr::i16));
-            waveInPrepareHeader(handle, &headers[i], sizeof(WAVEHDR));
-            waveInAddBuffer(handle, &headers[i], sizeof(WAVEHDR));
+            if (waveInPrepareHeader(handle, &headers[i], sizeof(WAVEHDR)) != MMSYSERR_NOERROR ||
+                waveInAddBuffer(handle, &headers[i], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
+                stop();
+                return;
+            }
         }
         if (waveInStart(handle) != MMSYSERR_NOERROR) {
             stop();
@@ -1047,7 +1101,10 @@ struct Win32MicCapture {
                 }
                 headers[i].dwBytesRecorded = 0;
                 headers[i].dwFlags &= ~static_cast<DWORD>(WHDR_DONE);
-                waveInAddBuffer(handle, &headers[i], sizeof(WAVEHDR));
+                if (waveInAddBuffer(handle, &headers[i], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
+                    stop();
+                    return;
+                }
             }
         }
     }
@@ -1059,7 +1116,9 @@ struct Win32MicCapture {
         }
         waveInReset(handle);
         for (int i = 0; i < kBuffers; ++i) {
-            waveInUnprepareHeader(handle, &headers[i], sizeof(WAVEHDR));
+            if ((headers[i].dwFlags & WHDR_PREPARED) != 0) {
+                waveInUnprepareHeader(handle, &headers[i], sizeof(WAVEHDR));
+            }
         }
         waveInClose(handle);
         handle = nullptr;
@@ -1200,7 +1259,11 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         cmd.yaw = state.cam.yaw;
         cmd.pitch = state.cam.pitch;
 
-        const bool can_lock = (GetForegroundWindow() == hwnd) && !engine.is_console_overlay_open() && !state.menu.open && engine.has_loaded_world();
+        const bool can_lock = (GetForegroundWindow() == hwnd) &&
+                              !engine.is_console_overlay_open() &&
+                              !state.menu.open &&
+                              !is_gameplay_overlay_open(engine) &&
+                              engine.has_loaded_world();
         if (!can_lock) {
             state.want_mouse_lock = false;
             engine.set_scoreboard_visible(false);
@@ -1275,6 +1338,11 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
             } else if (win_mic.active) {
                 win_mic.stop();
             }
+        } else {
+            if (win_mic.active) {
+                win_mic.stop();
+            }
+            engine.set_voice_push_to_talk(false);
         }
 
         if (!state.menu.open && engine.has_loaded_world()) {
@@ -1306,6 +1374,9 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         if (hud_elapsed >= 0.35f) {
             const int fps = static_cast<int>(std::round(static_cast<float>(hud_frames) / hud_elapsed));
             update_win32_title(state, fps, cmd.sprint);
+            if (state.menu.open && state.menu.page == DesktopMenuController::Page::JoinServer) {
+                state.menu.sync_to_engine(engine);
+            }
             hud_frames = 0;
             last_hud_time = now;
         }
@@ -1395,6 +1466,8 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
     std::array<bool, 256> key_down{};
     gsr::u32 cur_w = kInitWidth;
     gsr::u32 cur_h = kInitHeight;
+    int x11_team_menu_selected = 1;
+    int x11_last_team_choice = 2;
 
     auto clear_held_inputs = [&]() {
         k_alt_fire = false;
@@ -1409,6 +1482,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         k_fire = false;
         k_reload = false;
         engine.set_scoreboard_visible(false);
+        engine.set_voice_push_to_talk(false);
     };
 
     const auto start_time = std::chrono::steady_clock::now();
@@ -1522,22 +1596,29 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                         (void)engine.buy_menu_select_number(static_cast<int>(sym - XK_0));
                     }
                 } else if (engine.is_team_menu_open()) {
+                    auto apply_team_opt = [&](int opt) {
+                        engine.team_menu_select(opt);
+                        if (opt == 1 || opt == 2) x11_last_team_choice = opt;
+                        else if (opt == 5) x11_last_team_choice = (x11_last_team_choice == 1) ? 2 : 1;
+                    };
                     if ((sym == XK_Escape || sym == XK_m || sym == XK_M) && !is_repeat) {
                         engine.team_menu_close();
                     } else if (sym == XK_Up) {
                         engine.team_menu_move(-1);
+                        x11_team_menu_selected = (x11_team_menu_selected + 3) % 4;
                     } else if (sym == XK_Down) {
                         engine.team_menu_move(1);
+                        x11_team_menu_selected = (x11_team_menu_selected + 1) % 4;
                     } else if (sym == XK_1 && !is_repeat) {
-                        engine.team_menu_select(1);
+                        apply_team_opt(1);
                     } else if (sym == XK_2 && !is_repeat) {
-                        engine.team_menu_select(2);
+                        apply_team_opt(2);
                     } else if (sym == XK_5 && !is_repeat) {
-                        engine.team_menu_select(5);
+                        apply_team_opt(5);
                     } else if (sym == XK_6 && !is_repeat) {
-                        engine.team_menu_select(6);
+                        apply_team_opt(6);
                     } else if ((sym == XK_Return || sym == XK_KP_Enter) && !is_repeat) {
-                        engine.team_menu_select(2);
+                        apply_team_opt(team_menu_option_for_index(x11_team_menu_selected));
                     }
                 } else if (engine.is_chat_input_open()) {
                     if (sym == XK_Escape) {
@@ -1580,6 +1661,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                             clear_held_inputs();
                         } else if (sym == XK_m || sym == XK_M) {
                             engine.toggle_team_menu();
+                            x11_team_menu_selected = (x11_last_team_choice == 1) ? 0 : 1;
                             clear_held_inputs();
                         } else if ((sym == XK_y || sym == XK_Y) && engine.is_multiplayer_connected()) {
                             engine.open_chat_input(false);
@@ -1666,24 +1748,24 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                                 running = false;
                             }
                         }
-                    } else {
+                    } else if (!is_gameplay_overlay_open(engine)) {
                         k_fire = true;
                     }
                 }
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button1) {
                 k_fire = false;
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button3) {
-                if (!engine.is_console_overlay_open() && !menu.open) {
+                if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
                     k_alt_fire = true;
                 }
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button3) {
                 k_alt_fire = false;
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button4) {
-                if (!engine.is_console_overlay_open() && !menu.open) {
+                if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
                     engine.cycle_weapon(1);
                 }
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button5) {
-                if (!engine.is_console_overlay_open() && !menu.open) {
+                if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
                     engine.cycle_weapon(-1);
                 }
             } else if (ev.type == MotionNotify && !engine.is_console_overlay_open()) {
@@ -1697,7 +1779,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                         menu.selected = hit;
                         menu.sync_to_engine(engine);
                     }
-                } else if (engine.has_loaded_world() && x11_focused) {
+                } else if (engine.has_loaded_world() && x11_focused && !is_gameplay_overlay_open(engine)) {
                     const int cx = static_cast<int>(cur_w / 2);
                     const int cy = static_cast<int>(cur_h / 2);
                     if (ev.xmotion.x == cx && ev.xmotion.y == cy) {
@@ -1726,14 +1808,18 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
 
         gsr::physics::MoveCommand cmd{};
         cmd.yaw = cam.yaw; cmd.pitch = cam.pitch;
-        if (!engine.is_console_overlay_open() && !menu.open) {
+        if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
             cmd.forward = (k_w ? 1.0f : 0.0f) - (k_s ? 1.0f : 0.0f);
             cmd.right = (k_d ? 1.0f : 0.0f) - (k_a ? 1.0f : 0.0f);
             cmd.up = (k_sp ? 1.0f : 0.0f) - (k_ctrl ? 1.0f : 0.0f);
             cmd.jump = k_sp; cmd.crouch = k_ctrl; cmd.sprint = k_sh; cmd.use = k_use;
             cmd.fire = k_fire; cmd.alt_fire = k_alt_fire; cmd.reload = k_reload;
         }
-        const bool want_x11_hide = x11_focused && !engine.is_console_overlay_open() && !menu.open && engine.has_loaded_world();
+        const bool want_x11_hide = x11_focused &&
+                                   !engine.is_console_overlay_open() &&
+                                   !menu.open &&
+                                   !is_gameplay_overlay_open(engine) &&
+                                   engine.has_loaded_world();
         if (want_x11_hide != x11_cursor_hidden) {
             x11_cursor_hidden = want_x11_hide;
             if (x11_cursor_hidden) {
@@ -1769,6 +1855,9 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         if (hud_elapsed >= 0.35f) {
             const int fps = static_cast<int>(std::round(static_cast<float>(hud_frames) / hud_elapsed));
             XStoreName(dpy, win, build_desktop_window_title(engine, fps, cmd.sprint).c_str());
+            if (menu.open && menu.page == DesktopMenuController::Page::JoinServer) {
+                menu.sync_to_engine(engine);
+            }
             hud_frames = 0;
             last_hud_time = now;
         }
@@ -1887,6 +1976,31 @@ int main(int argc, char** argv) {
         scfg.map_name = engine.loaded_world_info().map_name;
         scfg.spawn_eye_yup = engine.loaded_world_info().spawn_position;
         scfg.spawn_yaw = engine.loaded_world_info().spawn_yaw_radians;
+        {
+            std::string gm = engine.console().get_string("mp_gamemode", "dm");
+            for (char& ch : gm) {
+                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            }
+            if (gm == "tdm" || gm == "team" || gm == "teamdeathmatch" || gm == "1") {
+                scfg.game_mode = gsr::net::GameMode::TeamDeathmatch;
+            } else if (gm == "coop" || gm == "co-op" || gm == "2") {
+                scfg.game_mode = gsr::net::GameMode::Coop;
+            } else {
+                scfg.game_mode = gsr::net::GameMode::Deathmatch;
+            }
+        }
+        scfg.frag_limit = static_cast<gsr::i16>(
+            std::clamp<int>(static_cast<int>(std::lround(engine.console().get_float("mp_fraglimit", 20.0f))), 0, 1000)
+        );
+        scfg.time_limit_seconds = std::max(0.0f, engine.console().get_float("mp_timelimit", 10.0f)) * 60.0f;
+        scfg.friendly_fire = engine.console().get_bool("mp_friendlyfire", false);
+        scfg.max_players = static_cast<gsr::u32>(
+            std::clamp<int>(static_cast<int>(std::lround(engine.console().get_float("maxplayers", 8.0f))), 1, static_cast<int>(gsr::net::kMaxPlayers))
+        );
+        scfg.password = engine.console().get_string("sv_password", "");
+        scfg.rcon_password = engine.console().get_string("rcon_password", "");
+        scfg.voice_enabled = engine.console().get_bool("sv_voiceenable", true);
+        scfg.alltalk = engine.console().get_bool("sv_alltalk", true);
         auto sres = engine.net_server().start(scfg);
         if (!sres) {
             gsr::core::log_error("Dedicated", sres.error().message);
@@ -1926,6 +2040,13 @@ int main(int argc, char** argv) {
             }
             engine.net_server().set_world_entity_states(std::move(net_ents));
             engine.net_server().tick(engine.collision(), now_s, dt);
+            if (auto next_map = engine.net_server().take_pending_map_change()) {
+                gsr::core::log_info("Dedicated", "Changing map to: " + *next_map);
+                engine.execute_command("map " + *next_map);
+                const auto& wi = engine.loaded_world_info();
+                engine.net_server().set_map_info(wi.map_name, wi.spawn_position, wi.spawn_yaw_radians);
+                engine.net_server().restart_match();
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
         }
         engine.net_server().stop();

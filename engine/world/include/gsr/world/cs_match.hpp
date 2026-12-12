@@ -38,6 +38,7 @@ struct CsHostage {
     bool following_player = false;
     i32 following_bot_id = -1;
     f32 anim_phase = 0.0f;
+    f32 vel_z = 0.0f;
     std::string model_path = "models/hostage.mdl";
 };
 
@@ -103,6 +104,8 @@ struct CsBot {
     f32 defuse_timer = 0.0f;
     f32 blind_timer = 0.0f;
     f32 roam_timer = 0.0f;
+    f32 detour_timer = 0.0f;
+    f32 steer_dir = 1.0f;
     Vec3 last_pos_g{};
 };
 
@@ -171,6 +174,7 @@ struct CsMatchEvents {
     int hostage_rescued_reward = 0;
     bool all_hostages_rescued = false;
     int cash_delta = 0;
+    int player_he_kills = 0;
 
     bool player_damaged = false;
     f32 player_damage = 0.0f;
@@ -197,6 +201,7 @@ struct CsMatchEvents {
         hostage_rescued_reward = 0;
         all_hostages_rescued = false;
         cash_delta = 0;
+        player_he_kills = 0;
         player_damaged = false;
         player_damage = 0.0f;
         player_armor_penetration = 0.75f;
@@ -256,7 +261,8 @@ public:
         bool has_defuse_kit,
         f32 dt,
         CsMatchEvents& out_events,
-        const physics::BspCollisionWorld* col = nullptr
+        const physics::BspCollisionWorld* col = nullptr,
+        bool on_ground = true
     );
 
     // 3. Hostage Rescue
@@ -265,9 +271,11 @@ public:
         Vec3 player_pos_g,
         const physics::BspCollisionWorld& col,
         f32 dt,
-        CsMatchEvents& out_events
+        CsMatchEvents& out_events,
+        bool player_alive = true,
+        u8 player_team = kCsTeamCT
     );
-    bool damage_hostage(i32 hostage_idx, f32 dmg, CsMatchEvents& out_events);
+    bool damage_hostage(i32 hostage_idx, f32 dmg, CsMatchEvents& out_events, bool by_local_player = true);
 
     // 4. Dropped Weapons & CS Grenades
     u32 drop_weapon(
@@ -296,7 +304,8 @@ public:
         Vec3 eye_g,
         Vec3 dir_g,
         u8 team,
-        i32 bot_id = -1
+        i32 bot_id = -1,
+        const physics::BspCollisionWorld* col = nullptr
     );
 
     void step_grenades(
@@ -304,7 +313,8 @@ public:
         Vec3 player_eye_g,
         Vec3 player_fwd_g,
         f32 dt,
-        CsMatchEvents& out_events
+        CsMatchEvents& out_events,
+        bool friendly_fire = false
     );
 
     [[nodiscard]] bool is_line_blocked_by_smoke(Vec3 a, Vec3 b) const noexcept;
@@ -317,10 +327,16 @@ public:
     void set_bot_freeze(bool enabled) noexcept { settings_.bot_freeze = enabled; }
 
     void set_bot_quota(int n, u8 local_team);
-    i32 add_bot(u8 team);
+    i32 add_bot(u8 team, u8 player_team = kCsTeamNone, bool spawn_alive = true);
     int kick_bots(std::string_view filter = "");
     int kill_all_bots();
-    void reset_bots_for_new_round(bool reset_scores, int start_money = 800);
+    void reset_bots_for_new_round(
+        bool reset_scores,
+        int start_money = 800,
+        u8 winning_team = kCsTeamNone,
+        int t_loss_streak = 0,
+        int ct_loss_streak = 0
+    );
 
     void step_bots(
         const physics::BspCollisionWorld& col,
@@ -341,7 +357,10 @@ public:
         bool headshot,
         std::string_view killer_name,
         std::string_view weapon_name,
-        CsMatchEvents& out_events
+        CsMatchEvents& out_events,
+        f32 armor_penetration = 0.75f,
+        u8 attacker_team = kCsTeamNone,
+        const physics::BspCollisionWorld* col = nullptr
     );
 
     [[nodiscard]] CsRaycastHit raycast_hit_bot_or_hostage(
@@ -414,7 +433,7 @@ private:
         f32 dt
     ) const noexcept;
     void detonate_c4(Vec3 player_pos_g, CsMatchEvents& out_events);
-    void drop_bot_gear(CsBot& bot);
+    void drop_bot_gear(CsBot& bot, const physics::BspCollisionWorld* col = nullptr);
 
     std::vector<CsVolume> bomb_sites_;
     std::vector<CsVolume> rescue_zones_;

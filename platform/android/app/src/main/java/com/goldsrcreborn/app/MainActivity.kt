@@ -97,6 +97,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var menuFolderBtn: Button
     private lateinit var statusLabel: TextView
     private lateinit var noclipBtn: Button
+    private lateinit var walkBtn: Button
     private lateinit var crouchBtn: Button
     private lateinit var useBtn: Button
 
@@ -104,6 +105,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private var movePointerId = MotionEvent.INVALID_POINTER_ID
     private var lookPointerId = MotionEvent.INVALID_POINTER_ID
+    private var firePointerId = MotionEvent.INVALID_POINTER_ID
     private var moveOriginX = 0f
     private var moveOriginY = 0f
     private var lookLastX = 0f
@@ -115,6 +117,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var indexedWadCount = 0
     private var indexedTexCount = 0
     private var noclip = false
+    private var walking = false
     private var crouching = false
     private var activeMapUri: Uri? = null
     private var activeMapName = ""
@@ -144,6 +147,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var optHudDraw = true
     private var optCrosshair = true
     private var optDrawViewmodel = true
+    private var optRightHand = true
     private var optPlayerName = "Freeman"
 
     private val discoveredMaps = mutableListOf<MapEntry>()
@@ -337,12 +341,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             setOnTouchListener { _, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        if (surfaceReady) { nativeSetVoicePtt(true); startVoiceCapture() }
-                        setBackgroundColor(Color.argb(235, 224, 148, 36))
+                        if (surfaceReady && startVoiceCapture()) {
+                            nativeSetVoicePtt(true)
+                            setBackgroundColor(Color.argb(235, 224, 148, 36))
+                        }
                         true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        stopVoiceCapture(); if (surfaceReady) nativeSetVoicePtt(false)
+                        stopVoiceCapture()
+                        if (surfaceReady) nativeSetVoicePtt(false)
                         setBackgroundColor(Color.argb(190, 52, 118, 82))
                         true
                     }
@@ -367,6 +374,29 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         combatRow.addView(rldBtn, btnMargin)
 
+        val altFireBtn = Button(this).apply {
+            text = "ALT"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(205, 168, 92, 28))
+            setPadding(24, 22, 24, 22)
+            minWidth = 0
+            minimumWidth = 0
+            setOnTouchListener { _, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        nativeSetAltFire(true)
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        nativeSetAltFire(false)
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        combatRow.addView(altFireBtn, btnMargin)
+
         val fireBtn = Button(this).apply {
             text = "FIRE"
             setTextColor(Color.WHITE)
@@ -375,22 +405,37 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             setOnTouchListener { _, ev ->
                 when (ev.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        fireDragX = ev.rawX
-                        fireDragY = ev.rawY
+                        firePointerId = ev.getPointerId(0)
+                        fireDragX = ev.getX(0)
+                        fireDragY = ev.getY(0)
                         nativeSetFire(true)
                         true
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        val dx = ev.rawX - fireDragX
-                        val dy = ev.rawY - fireDragY
-                        fireDragX = ev.rawX
-                        fireDragY = ev.rawY
-                        if (dx != 0f || dy != 0f) {
-                            nativeOnTouchDrag(dx, dy)
+                        val idx = if (firePointerId != MotionEvent.INVALID_POINTER_ID) ev.findPointerIndex(firePointerId) else -1
+                        if (idx >= 0) {
+                            val nx = ev.getX(idx)
+                            val ny = ev.getY(idx)
+                            val dx = nx - fireDragX
+                            val dy = ny - fireDragY
+                            fireDragX = nx
+                            fireDragY = ny
+                            if (dx != 0f || dy != 0f) {
+                                nativeOnTouchDrag(dx, dy)
+                            }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_POINTER_UP -> {
+                        val upId = ev.getPointerId(ev.actionIndex)
+                        if (upId == firePointerId) {
+                            firePointerId = MotionEvent.INVALID_POINTER_ID
+                            nativeSetFire(false)
                         }
                         true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        firePointerId = MotionEvent.INVALID_POINTER_ID
                         nativeSetFire(false)
                         true
                     }
@@ -406,12 +451,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             gravity = Gravity.END
         }
 
-        noclipBtn = makeHudButton("Walk", Color.argb(180, 42, 92, 62)) {
+        noclipBtn = makeHudButton("Fly", Color.argb(180, 42, 92, 62)) {
             noclip = !noclip
-            noclipBtn.text = if (noclip) "Noclip" else "Walk"
+            noclipBtn.text = if (noclip) "Noclip" else "Fly"
             nativeSetNoclip(noclip)
         }
         actionBar.addView(noclipBtn, btnMargin)
+
+        walkBtn = makeHudButton("WALK", Color.argb(180, 56, 68, 86)) {
+            walking = !walking
+            walkBtn.setBackgroundColor(
+                if (walking) Color.argb(215, 224, 148, 36) else Color.argb(180, 56, 68, 86)
+            )
+            nativeSetSprint(walking)
+        }
+        actionBar.addView(walkBtn, btnMargin)
 
         crouchBtn = makeHudButton("Crouch", Color.argb(180, 56, 60, 72)) {
             crouching = !crouching
@@ -845,6 +899,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             csTeamOverlay.visibility = View.GONE
             movePointerId = MotionEvent.INVALID_POINTER_ID
             lookPointerId = MotionEvent.INVALID_POINTER_ID
+            firePointerId = MotionEvent.INVALID_POINTER_ID
+            stopVoiceCapture()
+            if (surfaceReady) nativeSetVoicePtt(false)
             thumbstickView?.let { tv ->
                 tv.active = false
                 tv.invalidate()
@@ -853,6 +910,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             nativeSetJump(false)
             nativeSetUse(false)
             nativeSetFire(false)
+            nativeSetAltFire(false)
         }
     }
 
@@ -950,7 +1008,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         return if (title != null) "$title  [$fileName]" else fileName
     }
 
+    override fun onPause() {
+        stopVoiceCapture()
+        if (surfaceReady) nativeSetVoicePtt(false)
+        super.onPause()
+    }
+
+    override fun onStop() {
+        stopVoiceCapture()
+        if (surfaceReady) nativeSetVoicePtt(false)
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        stopVoiceCapture()
+        if (surfaceReady) nativeSetVoicePtt(false)
         activeDialog?.dismiss()
         activeDialog = null
         hudHandler.removeCallbacksAndMessages(null)
@@ -995,6 +1067,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         optHudDraw = prefs.getBoolean("hud_draw", true)
         optCrosshair = prefs.getBoolean("crosshair", true)
         optDrawViewmodel = prefs.getBoolean("r_drawviewmodel", true)
+        optRightHand = prefs.getBoolean("cl_righthand", true)
         optPlayerName = prefs.getString("player_name", "Freeman") ?: "Freeman"
         savedValveTreeUri = prefs.getString("saved_valve_tree_uri", null)
         selectedModSubdir = prefs.getString("saved_mod_subdir", null)
@@ -1020,6 +1093,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             .putBoolean("hud_draw", optHudDraw)
             .putBoolean("crosshair", optCrosshair)
             .putBoolean("r_drawviewmodel", optDrawViewmodel)
+            .putBoolean("cl_righthand", optRightHand)
             .putString("player_name", optPlayerName)
             .apply()
 
@@ -1027,7 +1101,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             val safeName = optPlayerName.replace("\"", "").trim().ifEmpty { "Freeman" }
             val cmd = String.format(
                 Locale.US,
-                "gl_vsync %d; fps_max %d; default_fov %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d; volume %.2f; snd_mute %d; snd_footsteps %d; hud_draw %d; crosshair %d; r_drawviewmodel %d; name \"%s\"",
+                "gl_vsync %d; fps_max %d; default_fov %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d; volume %.2f; snd_mute %d; snd_footsteps %d; hud_draw %d; crosshair %d; r_drawviewmodel %d; cl_righthand %d; name \"%s\"",
                 if (optVsync) 1 else 0,
                 optFpsMax,
                 optFov,
@@ -1046,6 +1120,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 if (optHudDraw) 1 else 0,
                 if (optCrosshair) 1 else 0,
                 if (optDrawViewmodel) 1 else 0,
+                if (optRightHand) 1 else 0,
                 safeName
             )
             nativeExecuteCommand(cmd)
@@ -1129,6 +1204,20 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         addSwitch("2D GoldSrc HUD (hud_draw)", optHudDraw) { optHudDraw = it }
         addSwitch("Center Crosshair (crosshair)", optCrosshair) { optCrosshair = it }
         addSwitch("3D Weapon Viewmodel (r_drawviewmodel)", optDrawViewmodel) { optDrawViewmodel = it }
+        val handBtn = Button(this).apply {
+            text = if (optRightHand) "VIEWMODEL HAND: RIGHT" else "VIEWMODEL HAND: LEFT"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(215, 58, 72, 92))
+            setOnClickListener {
+                optRightHand = !optRightHand
+                text = if (optRightHand) "VIEWMODEL HAND: RIGHT" else "VIEWMODEL HAND: LEFT"
+                saveAndApplyAllOptions()
+            }
+        }
+        container.addView(handBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = 8; bottomMargin = 8 })
         addSwitch("Show FPS & Speed HUD (cl_showpos)", optShowPos) { optShowPos = it }
 
         addSection("CONTROLS & PHYSICS")
@@ -1173,6 +1262,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     optHudDraw = true
                     optCrosshair = true
                     optDrawViewmodel = true
+                    optRightHand = true
                     saveAndApplyAllOptions()
                     Toast.makeText(this, "Options reset to GoldSrc defaults", Toast.LENGTH_SHORT).show()
                 }
@@ -1453,7 +1543,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     return false
                 }
 
-                fun scanDir(childrenUri: Uri, relPrefix: String, depth: Int, collectMaps: Boolean) {
+                fun scanDir(childrenUri: Uri, relPrefix: String, depth: Int, mapOut: MutableList<MapEntry>?) {
                     if (depth > 5 || gen != scanGen.get() || Thread.currentThread().isInterrupted) return
                     contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
                         while (cursor.moveToNext()) {
@@ -1486,7 +1576,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                                     relPrefix == "sound" ||
                                     relPrefix.startsWith("sound/")
                                 if (shouldDescend) {
-                                    scanDir(subUri, relPath, depth + 1, collectMaps)
+                                    scanDir(subUri, relPath, depth + 1, mapOut)
                                 }
                             } else if (lower.endsWith(".wad")) {
                                 val bytes = readUriBytesBounded(docUri, MAX_WAD_OR_BSP_BYTES)
@@ -1498,9 +1588,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                                     }
                                 }
                             } else if (lower.endsWith(".bsp")) {
-                                if (collectMaps) {
-                                    foundMaps.add(MapEntry(name, docUri))
-                                }
+                                mapOut?.add(MapEntry(name, docUri))
                             } else if (
                                 (relPrefix.isEmpty() && (
                                     lower == "liblist.gam" ||
@@ -1572,20 +1660,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
                     activeModDirName = chosen.dirName
                     if (valveEntry != null && chosen.dirName != "valve") {
-                        // Base Half-Life /valve/ assets & WADs first
-                        scanDir(valveEntry.childrenUri, "", 0, collectMaps = false)
+                        // Base Half-Life /valve/ assets & WADs first (collect valve maps once as fallback)
+                        val valveFallbackMaps = mutableListOf<MapEntry>()
+                        scanDir(valveEntry.childrenUri, "", 0, mapOut = valveFallbackMaps)
                         // Selected mod (e.g. /cstrike/, /gearbox/, /bshift/) on top
-                        scanDir(chosen.childrenUri, "", 0, collectMaps = true)
+                        scanDir(chosen.childrenUri, "", 0, mapOut = foundMaps)
                         if (foundMaps.isEmpty()) {
-                            scanDir(valveEntry.childrenUri, "", 0, collectMaps = true)
+                            foundMaps.addAll(valveFallbackMaps)
                         }
                     } else {
-                        scanDir(chosen.childrenUri, "", 0, collectMaps = true)
+                        scanDir(chosen.childrenUri, "", 0, mapOut = foundMaps)
                     }
                 } else {
                     // Direct GoldSrc game/mod folder (/valve/, /cstrike/, /gearbox/, /bshift/, custom mod)
                     detectedParentMods.clear()
-                    scanDir(rootChildrenUri, "", 0, collectMaps = true)
+                    scanDir(rootChildrenUri, "", 0, mapOut = foundMaps)
                 }
 
                 if (gen != scanGen.get() || Thread.currentThread().isInterrupted) return@execute
@@ -1754,6 +1843,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             "models/player/gordon/gordon.mdl", "models/player/gordon/gordont.mdl",
             "models/player/helmet/helmet.mdl", "models/player/helmet/helmett.mdl",
             "models/player/barney/barney.mdl", "models/player/barney/barneyt.mdl",
+            "models/player/terror/terror.mdl", "models/player/terror/terrort.mdl",
+            "models/player/urban/urban.mdl", "models/player/urban/urbant.mdl",
+            "models/player/gign/gign.mdl", "models/player/gign/gignt.mdl",
+            "models/player/gsg9/gsg9.mdl", "models/player/gsg9/gsg9t.mdl",
+            "models/player/sas/sas.mdl", "models/player/sas/sast.mdl",
+            "models/player/arctic/arctic.mdl", "models/player/arctic/arctict.mdl",
+            "models/player/guerilla/guerilla.mdl", "models/player/guerilla/guerillat.mdl",
+            "models/player/leet/leet.mdl", "models/player/leet/leett.mdl",
             "models/player.mdl", "models/playert.mdl",
             "sound/weapons/cbar_miss1.wav", "sound/weapons/cbar_hit1.wav",
             "sound/weapons/pl_gun3.wav", "sound/weapons/357_shot1.wav",
@@ -2123,13 +2220,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         hudHandler.removeCallbacks(hudUpdater)
+        stopVoiceCapture()
+        if (surfaceReady) nativeSetVoicePtt(false)
         surfaceReady = false
         movePointerId = MotionEvent.INVALID_POINTER_ID
         lookPointerId = MotionEvent.INVALID_POINTER_ID
+        firePointerId = MotionEvent.INVALID_POINTER_ID
         nativeSetMoveInput(0f, 0f)
         nativeSetJump(false)
         nativeSetUse(false)
         nativeSetFire(false)
+        nativeSetAltFire(false)
         mapReloadNeededOnSurface = (activeMapUri != null)
         nativeStop()
     }
@@ -2141,6 +2242,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeSetJump(pressed: Boolean)
     private external fun nativeSetUse(pressed: Boolean)
     private external fun nativeSetFire(pressed: Boolean)
+    private external fun nativeSetAltFire(pressed: Boolean)
+    private external fun nativeSetSprint(enabled: Boolean)
     private external fun nativeTriggerReload()
     private external fun nativeCycleWeapon()
     private external fun nativeSetCrouch(enabled: Boolean)
@@ -2153,17 +2256,24 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     @Volatile private var voiceCaptureRunning = false
     private var voiceCaptureThread: Thread? = null
 
-    private fun startVoiceCapture() {
-        if (voiceCaptureRunning) return
+    private fun startVoiceCapture(): Boolean {
+        if (voiceCaptureRunning) return true
+        if (voiceCaptureThread != null) {
+            stopVoiceCapture()
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4102)
-            return
+            return false
         }
-        val minBuf = AudioRecord.getMinBufferSize(
+        val rawMinBuf = AudioRecord.getMinBufferSize(
             16000,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(1280)
+        )
+        if (rawMinBuf <= 0) {
+            return false
+        }
+        val minBuf = rawMinBuf.coerceAtLeast(1280)
         val rec = try {
             AudioRecord(
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION,
@@ -2174,10 +2284,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         } catch (_: SecurityException) {
             null
-        } ?: return
+        } ?: return false
         if (rec.state != AudioRecord.STATE_INITIALIZED) {
             rec.release()
-            return
+            return false
         }
         voiceCaptureRunning = true
         voiceCaptureThread = Thread {
@@ -2199,11 +2309,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             isDaemon = true
             start()
         }
+        return true
     }
 
     private fun stopVoiceCapture() {
         voiceCaptureRunning = false
+        val t = voiceCaptureThread
         voiceCaptureThread = null
+        if (t != null && t !== Thread.currentThread()) {
+            try {
+                t.join(250L)
+            } catch (_: InterruptedException) {
+            }
+        }
     }
 
     private external fun nativeToggleBuyMenu()

@@ -11,7 +11,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#-downloads) · [What's New in v0.8.18](#-whats-new-in-v0818) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#-downloads) · [What's New in v0.8.19](#-whats-new-in-v0819) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -25,15 +25,24 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.18-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.8.18-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
-| **Linux x64** | `goldsrc-reborn-v0.8.18-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.19-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.8.19-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
+| **Linux x64** | `goldsrc-reborn-v0.8.19-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## What's New in `v0.8.18` — Playtest Bugfixes, Real World Models, Explosions & Viewmodel Handedness
+## What's New in `v0.8.19` — Full-Codebase Audit Fixes, Radar/HUD, Bots, Vulkan Shaders, Voice & Android Controls
+
+- **Counter-Strike 1.6 Gameplay & Bot AI Overhaul:** Fixed CT bots getting stuck on walls en route to planted C4 (lateral detour routing + alternating corner steering), preserved C4 on `bot_kick`/`bot_kill`/`bot_quota` reductions, taught T bots to pick up dropped C4, floor-snapped bot-dropped gear, unified the dual C4 timers so detonation always triggers VFX/damage, fixed hostage-map timeouts awarding Terrorist wins, fixed hostage gravity/escort/reward rules, eliminated the infinite-ammo drop/pickup exploit, fixed wall-clipping grenades and HE friendly-fire/LOS rules, enforced CS 1.6 armor penetration + Helmet math, blocked firing during freeze time/defusal, fixed Spectator mode & `cs_team` slaying, and fixed Buy Menu / console `buy` loopholes (`$350` Helmet upgrade, slot-specific ammo refills, buyzone enforcement).
+- **CS 1.6 Radar, Flashbang, Scoreboard & HUD Fixes:** Fixed CS radar blip orientation (90° CCW & inverted yaw bug) and removed the fake static C4 fallback dot; moved flashbang whiteout to draw *on top* of sniper scope, crosshair, radar, and HUD; added Spectator HUD banners and CS scoreboard Spectator rows; fixed right-edge `$16000` cash/ammo clipping, console text wrapping/truncation, and overlapping menus.
+- **Vulkan Renderer, Shaders & Asset Formats:** Raised dynamic entity (`262K` verts), decal (`256` quads), and sprite (`8K` verts) caps; respected alpha/additive blend modes on dynamic entities & viewmodels; fixed `{` alpha-masked fences/grates/ladders to receive lightmaps instead of rendering fullbright; added animated water UV warp & flashlight support to `bsp_translucent.frag`; eliminated bright blue chroma-key fringes on WAD3/MDL/SPR alpha-masked textures; fixed additive SPR double-attenuation, legacy 32-bpp TGAs, `"angles"` parsing, and VGUI2 `ClientScheme.res` / `BackgroundLayout.txt` / platform conditionals.
+- **Half-Life 1 & Physics Polish:** Added wall LOS occlusion to HL1 explosions (RPG, M203, Hand Grenade), fixed C4 viewmodel animation & USP/M4A1 silencer sounds, fixed bolt-action sniper unscoping and HL1 `.357` Magnum zoom, smoothed ladder pitch & ground crouch camera transitions, added water-jump ledge mantling, unstuck nudging, NPC stair step-up, `func_rotating` 360° wrap fix, and `SF_DOOR_START_OPEN` on rotating doors.
+- **Multiplayer, Multi-Speaker Voice & Audio:** Fixed delta-snapshot baseline desyncs, passworded server `challenge == 0` bypass, gunfire direction quantization, high-FPS `UserCmd` flooding, listen/dedicated server map changes, and dead-player voice muting; upgraded `AudioEngine` to 8-channel per-speaker voice mixing with continuous-phase resampling (no 50 Hz clicks), 3D-weighted voice stealing, and Android AAudio disconnect auto-recovery.
+- **Windows, Linux & Android Platform Fixes:** Fixed Win32/X11 mouse/keyboard suppression during Buy/Team/Chat overlays, chat `'y'`/`'u'` character leak, Team Menu `Enter` selection, WinMM/X11/Android mic & PTT lifecycle leaks, Android `ALT` (Alt-Fire) + `WALK` touch buttons, `VIEWMODEL HAND` Android option, multi-touch fire-aim tracking, CS player model SAF preloading, and C-ABI compat bridge fixes.
+
+### Previous Release (`v0.8.18` — Playtest Bugfixes, Real World Models, Explosions & Viewmodel Handedness)
 
 - **Right-Handed CS 1.6 Viewmodels & `cl_righthand` Toggle:** CS 1.6 viewmodels now render **right-handed by default** (`cl_righthand 1`), with live X-axis mirroring + triangle-winding preservation so you can switch between Right and Left hand anytime via console (`cl_righthand 0`/`1`) or the **Options → `VIEWMODEL HAND`** menu.
 - **Authentic C4 Bomb Planting, Detonation & World Model:** Planting C4 now immediately removes `weapon_c4` from your hands and switches to your next weapon, freezes movement during the 3.2s plant animation, renders the real textured `models/w_c4.mdl` snapped cleanly to the floor with a blinking red LED, keeps the C4 countdown ticking even if you die, and detonates with a massive multi-layer 3D fireball/shockwave and authentic lethal CS 1.6 blast damage (`1750u` radius, Gaussian falloff).

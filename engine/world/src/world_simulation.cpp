@@ -890,6 +890,11 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
             be.touch_activatable = be.targetname.empty();
             be.sound_open = "doors/doormove1.wav";
             be.sound_close = "doors/doormove1.wav";
+            if ((rflags & 1) != 0) { // SF_DOOR_START_OPEN
+                be.state = MoverState::Open;
+                be.progress = 1.0f;
+                emit_dirty_slice(be);
+            }
             entities_.push_back(std::move(be));
         } else if (cls == "momentary_rot_button") {
             be.kind = BrushEntityKind::MomentaryRotButton;
@@ -2765,9 +2770,18 @@ void WorldSimulation::step(
                 const f32 dir = ((ent.spawnflags & 2) != 0) ? -1.0f : 1.0f;
                 const f32 prev_deg = ent.cur_angle_deg;
                 ent.cur_angle_deg = std::fmod(ent.cur_angle_deg + dir * ent.speed * dt, 360.0f);
+                if (ent.cur_angle_deg < 0.0f) {
+                    ent.cur_angle_deg += 360.0f;
+                }
                 ent.progress = ent.cur_angle_deg / 360.0f;
                 if (std::abs(ent.rot_axis.z) > 0.5f) {
-                    ent.frame_yaw_delta = (ent.cur_angle_deg - prev_deg) * math::kPi / 180.0f;
+                    f32 delta_deg = ent.cur_angle_deg - prev_deg;
+                    if (delta_deg > 180.0f) {
+                        delta_deg -= 360.0f;
+                    } else if (delta_deg < -180.0f) {
+                        delta_deg += 360.0f;
+                    }
+                    ent.frame_yaw_delta = delta_deg * math::kPi / 180.0f;
                 }
                 emit_dirty_slice(ent);
             }
@@ -3070,20 +3084,40 @@ void WorldSimulation::step(
             const Vec3 target_c{pos_c.x + step_x, pos_c.y + step_y, pos_c.z};
             const auto wall_tr = collision->trace_hull(pos_c, target_c, hull);
             if (!wall_tr.all_solid && !wall_tr.start_solid) {
-                pos_c = wall_tr.end_pos;
+                bool stepped_up = false;
                 if (wall_tr.fraction < 0.99f) {
-                    const f32 rem = 1.0f - wall_tr.fraction;
-                    f32 rx = step_x * rem;
-                    f32 ry = step_y * rem;
-                    const f32 dn = rx * wall_tr.plane_normal.x + ry * wall_tr.plane_normal.y;
-                    if (dn < 0.0f) {
-                        rx -= wall_tr.plane_normal.x * dn;
-                        ry -= wall_tr.plane_normal.y * dn;
+                    // Attempt 18u stair step-up before falling back to wall slide
+                    const Vec3 up_dest{pos_c.x, pos_c.y, pos_c.z + 18.0f};
+                    const auto up_tr = collision->trace_hull(pos_c, up_dest, hull);
+                    if (!up_tr.all_solid && !up_tr.start_solid && up_tr.end_pos.z > pos_c.z + 0.5f) {
+                        const Vec3 step_dest{up_tr.end_pos.x + step_x, up_tr.end_pos.y + step_y, up_tr.end_pos.z};
+                        const auto step_tr = collision->trace_hull(up_tr.end_pos, step_dest, hull);
+                        if (!step_tr.all_solid && !step_tr.start_solid && step_tr.fraction > wall_tr.fraction + 0.05f) {
+                            const Vec3 down_dest{step_tr.end_pos.x, step_tr.end_pos.y, step_tr.end_pos.z - 20.0f};
+                            const auto down_tr = collision->trace_hull(step_tr.end_pos, down_dest, hull);
+                            if (!down_tr.all_solid && !down_tr.start_solid && down_tr.fraction < 1.0f && down_tr.plane_normal.z >= 0.7f) {
+                                pos_c = down_tr.end_pos;
+                                stepped_up = true;
+                            }
+                        }
                     }
-                    if (rx * rx + ry * ry > 1e-4f) {
-                        const auto slide_tr = collision->trace_hull(pos_c, {pos_c.x + rx, pos_c.y + ry, pos_c.z}, hull);
-                        if (!slide_tr.all_solid && !slide_tr.start_solid) {
-                            pos_c = slide_tr.end_pos;
+                }
+                if (!stepped_up) {
+                    pos_c = wall_tr.end_pos;
+                    if (wall_tr.fraction < 0.99f) {
+                        const f32 rem = 1.0f - wall_tr.fraction;
+                        f32 rx = step_x * rem;
+                        f32 ry = step_y * rem;
+                        const f32 dn = rx * wall_tr.plane_normal.x + ry * wall_tr.plane_normal.y;
+                        if (dn < 0.0f) {
+                            rx -= wall_tr.plane_normal.x * dn;
+                            ry -= wall_tr.plane_normal.y * dn;
+                        }
+                        if (rx * rx + ry * ry > 1e-4f) {
+                            const auto slide_tr = collision->trace_hull(pos_c, {pos_c.x + rx, pos_c.y + ry, pos_c.z}, hull);
+                            if (!slide_tr.all_solid && !slide_tr.start_solid) {
+                                pos_c = slide_tr.end_pos;
+                            }
                         }
                     }
                 }
@@ -3683,7 +3717,10 @@ void WorldSimulation::serialize_state(std::string& out) const {
             << ent.wait_timer << ' '
             << ent.health << ' '
             << (ent.fired_once ? 1 : 0) << ' '
-            << ent.charger_pool << '\n';
+            << ent.charger_pool << ' '
+            << (ent.killed ? 1 : 0) << ' '
+            << (ent.active ? 1 : 0) << ' '
+            << ent.cur_angle_deg << '\n';
     }
     for (std::size_t i = 0; i < pickups_.size(); ++i) {
         const auto& pk = pickups_[i];
@@ -3749,12 +3786,20 @@ void WorldSimulation::deserialize_state(std::string_view data) {
                 }
                 int fired_once_v = 0;
                 f32 charger_pool_v = 0.0f;
+                int killed_v = 0;
+                int active_v = 0;
+                f32 cur_angle_v = 0.0f;
                 const bool has_fired_once = static_cast<bool>(ls >> fired_once_v);
                 const bool has_charger_pool = has_fired_once && static_cast<bool>(ls >> charger_pool_v);
+                const bool has_killed = has_charger_pool && static_cast<bool>(ls >> killed_v);
+                const bool has_active = has_killed && static_cast<bool>(ls >> active_v);
+                const bool has_cur_angle = has_active && static_cast<bool>(ls >> cur_angle_v);
                 for (auto& ent : entities_) {
                     if (ent.id != id) continue;
                     ent.state = static_cast<MoverState>(st);
-                    ent.progress = std::clamp(prog, 0.0f, 1.0f);
+                    ent.progress = (ent.kind == BrushEntityKind::Pendulum)
+                                       ? std::clamp(prog, -1.0f, 1.0f)
+                                       : std::clamp(prog, 0.0f, 1.0f);
                     ent.broken = (broken != 0);
                     ent.solid = (solid != 0);
                     ent.moving = (moving != 0);
@@ -3769,6 +3814,15 @@ void WorldSimulation::deserialize_state(std::string_view data) {
                     }
                     if (has_charger_pool && std::isfinite(charger_pool_v)) {
                         ent.charger_pool = std::max(0.0f, charger_pool_v);
+                    }
+                    if (has_killed) {
+                        ent.killed = (killed_v != 0);
+                    }
+                    if (has_active) {
+                        ent.active = (active_v != 0);
+                    }
+                    if (has_cur_angle && std::isfinite(cur_angle_v)) {
+                        ent.cur_angle_deg = cur_angle_v;
                     }
                     ent.frame_delta = {};
                     ent.frame_yaw_delta = 0.0f;

@@ -392,7 +392,20 @@ void HudRenderer::draw_vgui_button(f32 x, f32 y, f32 w, f32 h, f32 ui_s, std::st
     draw_rect(x + w - b, y, b, h, br.r, br.g, br.b, 1.0f);
 
     const auto& tc = selected ? sc.accent : sc.text_normal;
-    draw_text(x + 10.0f * ui_s, y + (h - 14.0f * ui_s) * 0.5f, 0.86f * ui_s, label, tc.r, tc.g, tc.b, 1.0f);
+    const f32 text_s = 0.86f * ui_s;
+    const f32 char_adv = 11.5f * text_s;
+    const f32 cell_extra = (static_cast<f32>(kCellSize) - 11.5f) * text_s;
+    const f32 avail_w = std::max(char_adv, w - 20.0f * ui_s - cell_extra);
+    const std::size_t max_chars = std::max<std::size_t>(1u, static_cast<std::size_t>(avail_w / char_adv));
+    std::string clipped(label);
+    if (clipped.size() > max_chars) {
+        if (max_chars >= 4u) {
+            clipped = clipped.substr(0, max_chars - 2u) + "..";
+        } else {
+            clipped.resize(max_chars);
+        }
+    }
+    draw_text(x + 10.0f * ui_s, y + (h - 14.0f * ui_s) * 0.5f, text_s, clipped, tc.r, tc.g, tc.b, 1.0f);
 }
 
 bool HudRenderer::draw_hud_sprite(
@@ -492,17 +505,16 @@ void HudRenderer::draw_cs_radar(const HudStatusState& state, f32 ui_s) {
     const f32 ny = cy - std::cos(-state.player_yaw_rad) * (rad * 0.82f);
     draw_text(nx - 4.0f * ui_s, ny - 6.0f * ui_s, 0.58f * ui_s, "N", 0.75f, 1.0f, 0.78f, 0.90f);
 
-    // Live CS 1.6 radar blips rotated by -player_yaw_rad and clamped to circle edge
-    const f32 yaw_cos = std::cos(-state.player_yaw_rad);
-    const f32 yaw_sin = std::sin(-state.player_yaw_rad);
+    // Live CS 1.6 radar blips aligned with player yaw (yaw=0 faces +Y North, increases CW toward +X East)
+    const f32 yaw_cos = std::cos(state.player_yaw_rad);
+    const f32 yaw_sin = std::sin(state.player_yaw_rad);
     constexpr f32 kRadarRange = 1200.0f;
     const f32 max_r = rad * 0.90f;
-    bool has_c4_blip = false;
     for (const auto& blip : state.radar_blips) {
-        const f32 rx = blip.rel_x * yaw_cos - blip.rel_y * yaw_sin;
-        const f32 ry = blip.rel_x * yaw_sin + blip.rel_y * yaw_cos;
-        f32 bx = (-ry / kRadarRange) * max_r;
-        f32 by = (-rx / kRadarRange) * max_r;
+        const f32 right = blip.rel_x * yaw_cos - blip.rel_y * yaw_sin;
+        const f32 fwd   = blip.rel_x * yaw_sin + blip.rel_y * yaw_cos;
+        f32 bx = (right / kRadarRange) * max_r;
+        f32 by = (-fwd / kRadarRange) * max_r;
         const f32 dist = std::sqrt(bx * bx + by * by);
         if (dist > max_r && dist > 1e-4f) {
             const f32 clamp_s = max_r / dist;
@@ -515,7 +527,6 @@ void HudRenderer::draw_cs_radar(const HudStatusState& state, f32 ui_s) {
         f32 ba = 0.95f;
         f32 bsize = 5.0f * ui_s;
         if (blip.kind == 1u) {
-            has_c4_blip = true;
             br = 1.00f;
             bg = 0.18f;
             bb = 0.15f;
@@ -536,10 +547,6 @@ void HudRenderer::draw_cs_radar(const HudStatusState& state, f32 ui_s) {
         const f32 py = cy + by - bsize * 0.5f;
         draw_rect(px - 1.0f, py - 1.0f, bsize + 2.0f, bsize + 2.0f, 0.02f, 0.04f, 0.02f, 0.75f);
         draw_rect(px, py, bsize, bsize, br, bg, bb, ba);
-    }
-
-    if (state.cs_bomb_planted && !has_c4_blip) {
-        draw_rect(cx + 14.0f * ui_s, cy - 18.0f * ui_s, 6.0f * ui_s, 6.0f * ui_s, 1.0f, 0.15f, 0.12f, 0.98f);
     }
 }
 
@@ -790,10 +797,22 @@ void HudRenderer::draw_scoreboard_vgui(const HudStatusState& state, f32 ui_s) {
     const auto& sc = scheme_;
     const f32 sb_w = std::min(640.0f * ui_s, screen_w_ * 0.88f);
     const f32 row_h = 24.0f * ui_s;
-    const std::size_t extra_rows = state.is_cstrike ? 4u : 2u;
-    const f32 sb_h = (static_cast<f32>(state.scoreboard.size() + extra_rows) + 1.5f) * row_h + 26.0f * ui_s;
+    bool has_cs_spectators = false;
+    if (state.is_cstrike) {
+        for (const auto& e : state.scoreboard) {
+            if (e.team == 3u || e.team == 0u) {
+                has_cs_spectators = true;
+                break;
+            }
+        }
+    }
+    const std::size_t extra_rows = state.is_cstrike ? (has_cs_spectators ? 5u : 4u) : 2u;
+    const f32 raw_sb_h = (static_cast<f32>(state.scoreboard.size() + extra_rows) + 1.5f) * row_h + 26.0f * ui_s;
+    const f32 max_sb_h = std::max(140.0f * ui_s, screen_h_ - 48.0f * ui_s);
+    const f32 sb_h = std::min(raw_sb_h, max_sb_h);
     const f32 sx = (screen_w_ - sb_w) * 0.5f;
     const f32 sy = (screen_h_ - sb_h) * 0.5f;
+    const f32 max_ry = sy + sb_h - 8.0f * ui_s;
 
     const std::string title = state.map_label.empty()
         ? (state.is_cstrike ? "COUNTER-STRIKE SCOREBOARD" : "HALF-LIFE SCOREBOARD")
@@ -807,39 +826,71 @@ void HudRenderer::draw_scoreboard_vgui(const HudStatusState& state, f32 ui_s) {
     draw_text(sx + sb_w - 64.0f * ui_s, ry, 0.76f * ui_s, "LATENCY", sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
     ry += row_h;
 
+    const f32 row_text_s = 0.80f * ui_s;
+    const f32 name_char_adv = 11.5f * row_text_s;
+    const f32 name_cell_extra = (static_cast<f32>(kCellSize) - 11.5f) * row_text_s;
+    const f32 name_avail_w = std::max(name_char_adv, (sb_w - 220.0f * ui_s) - 26.0f * ui_s - name_cell_extra);
+    const std::size_t max_name_chars = std::max<std::size_t>(1u, static_cast<std::size_t>(name_avail_w / name_char_adv));
+
     auto draw_row = [&](const HudScoreEntry& e, f32 tr, f32 tg, f32 tb) {
+        if (ry + row_h > max_ry) return;
         if (e.is_local) {
             draw_rect(sx + 10.0f * ui_s, ry - 2.0f * ui_s, sb_w - 20.0f * ui_s, row_h,
                       sc.accent.r, sc.accent.g, sc.accent.b, 0.18f);
         }
         std::string nm = e.name;
         if (e.is_dead) nm += " (DEAD)";
-        draw_text(sx + 16.0f * ui_s, ry + 2.0f * ui_s, 0.80f * ui_s, nm, tr, tg, tb, 0.98f);
-        draw_text(sx + sb_w - 210.0f * ui_s, ry + 2.0f * ui_s, 0.80f * ui_s, std::to_string(e.frags), tr, tg, tb, 0.98f);
-        draw_text(sx + sb_w - 130.0f * ui_s, ry + 2.0f * ui_s, 0.80f * ui_s, std::to_string(e.deaths), tr, tg, tb, 0.98f);
-        draw_text(sx + sb_w - 60.0f * ui_s, ry + 2.0f * ui_s, 0.80f * ui_s, std::to_string(e.ping_ms), tr, tg, tb, 0.98f);
+        if (nm.size() > max_name_chars) {
+            if (max_name_chars >= 4u) {
+                nm = nm.substr(0, max_name_chars - 2u) + "..";
+            } else {
+                nm.resize(max_name_chars);
+            }
+        }
+        draw_text(sx + 16.0f * ui_s, ry + 2.0f * ui_s, row_text_s, nm, tr, tg, tb, 0.98f);
+        draw_text(sx + sb_w - 210.0f * ui_s, ry + 2.0f * ui_s, row_text_s, std::to_string(e.frags), tr, tg, tb, 0.98f);
+        draw_text(sx + sb_w - 130.0f * ui_s, ry + 2.0f * ui_s, row_text_s, std::to_string(e.deaths), tr, tg, tb, 0.98f);
+        draw_text(sx + sb_w - 60.0f * ui_s, ry + 2.0f * ui_s, row_text_s, std::to_string(e.ping_ms), tr, tg, tb, 0.98f);
         ry += row_h;
     };
 
     if (state.is_cstrike) {
         // Counter-Terrorists section (classic CS 1.6 light-blue #99CCFF)
-        draw_rect(sx + 10.0f * ui_s, ry, sb_w - 20.0f * ui_s, 1.5f * ui_s, 0.60f, 0.80f, 1.0f, 0.85f);
-        draw_text(sx + 16.0f * ui_s, ry + 4.0f * ui_s, 0.80f * ui_s,
-                  "COUNTER-TERRORISTS  (SCORE: " + std::to_string(state.cs_ct_score) + ")",
-                  0.60f, 0.80f, 1.0f, 1.0f);
-        ry += row_h;
+        if (ry + row_h <= max_ry) {
+            draw_rect(sx + 10.0f * ui_s, ry, sb_w - 20.0f * ui_s, 1.5f * ui_s, 0.60f, 0.80f, 1.0f, 0.85f);
+            draw_text(sx + 16.0f * ui_s, ry + 4.0f * ui_s, row_text_s,
+                      "COUNTER-TERRORISTS  (SCORE: " + std::to_string(state.cs_ct_score) + ")",
+                      0.60f, 0.80f, 1.0f, 1.0f);
+            ry += row_h;
+        }
         for (const auto& e : state.scoreboard) {
-            if (e.team == 2 || e.team == 0) draw_row(e, 0.65f, 0.84f, 1.0f);
+            if (e.team == 2u) draw_row(e, 0.65f, 0.84f, 1.0f);
         }
 
         // Terrorists section (classic CS 1.6 red #FF4040)
-        draw_rect(sx + 10.0f * ui_s, ry, sb_w - 20.0f * ui_s, 1.5f * ui_s, 1.0f, 0.32f, 0.30f, 0.85f);
-        draw_text(sx + 16.0f * ui_s, ry + 4.0f * ui_s, 0.80f * ui_s,
-                  "TERRORISTS  (SCORE: " + std::to_string(state.cs_t_score) + ")",
-                  1.0f, 0.36f, 0.34f, 1.0f);
-        ry += row_h;
+        if (ry + row_h <= max_ry) {
+            draw_rect(sx + 10.0f * ui_s, ry, sb_w - 20.0f * ui_s, 1.5f * ui_s, 1.0f, 0.32f, 0.30f, 0.85f);
+            draw_text(sx + 16.0f * ui_s, ry + 4.0f * ui_s, row_text_s,
+                      "TERRORISTS  (SCORE: " + std::to_string(state.cs_t_score) + ")",
+                      1.0f, 0.36f, 0.34f, 1.0f);
+            ry += row_h;
+        }
         for (const auto& e : state.scoreboard) {
-            if (e.team == 1) draw_row(e, 1.0f, 0.44f, 0.42f);
+            if (e.team == 1u) draw_row(e, 1.0f, 0.44f, 0.42f);
+        }
+
+        // Spectators / Unassigned section
+        if (has_cs_spectators) {
+            if (ry + row_h <= max_ry) {
+                draw_rect(sx + 10.0f * ui_s, ry, sb_w - 20.0f * ui_s, 1.5f * ui_s, 0.65f, 0.70f, 0.75f, 0.85f);
+                draw_text(sx + 16.0f * ui_s, ry + 4.0f * ui_s, row_text_s,
+                          "SPECTATORS",
+                          0.72f, 0.76f, 0.80f, 1.0f);
+                ry += row_h;
+            }
+            for (const auto& e : state.scoreboard) {
+                if (e.team == 3u || e.team == 0u) draw_row(e, 0.72f, 0.76f, 0.80f);
+            }
         }
         return;
     }
@@ -848,9 +899,9 @@ void HudRenderer::draw_scoreboard_vgui(const HudStatusState& state, f32 ui_s) {
         f32 tr = e.is_local ? sc.accent.r : sc.text_normal.r;
         f32 tg = e.is_local ? sc.accent.g : sc.text_normal.g;
         f32 tb = e.is_local ? sc.accent.b : sc.text_normal.b;
-        if (e.team == 1) { tr = 1.0f; tg = 0.42f; tb = 0.38f; }
-        else if (e.team == 2) { tr = 0.42f; tg = 0.76f; tb = 1.0f; }
-        else if (e.team == 3) { tr = 0.65f; tg = 0.70f; tb = 0.75f; }
+        if (e.team == 1u) { tr = 1.0f; tg = 0.42f; tb = 0.38f; }
+        else if (e.team == 2u) { tr = 0.42f; tg = 0.76f; tb = 1.0f; }
+        else if (e.team == 3u) { tr = 0.65f; tg = 0.70f; tb = 0.75f; }
         draw_row(e, tr, tg, tb);
     }
 }
@@ -865,18 +916,37 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
     const f32 kRedB = sc.hud_critical.b;
 
     const f32 ui_s = std::clamp(std::min(screen_w_ / 1280.0f, screen_h_ / 720.0f), 0.50f, 2.0f);
+    const bool hide_alive_hud = state.is_dead || state.mp_spectating;
 
-    if (state.flash_a > 0.01f) {
-        draw_rect(0.0f, 0.0f, screen_w_, screen_h_, state.flash_r, state.flash_g, state.flash_b, state.flash_a);
-    }
+    auto measure_hud_number_w = [&](int value, f32 scale) noexcept -> f32 {
+        const std::string digits = std::to_string(std::max(0, value));
+        const auto* zero = find_hud_sprite("number_0");
+        if (zero && zero->width > 0) {
+            f32 total_w = 0.0f;
+            for (char c : digits) {
+                if (c < '0' || c > '9') continue;
+                char sname[16];
+                std::snprintf(sname, sizeof(sname), "number_%c", c);
+                const auto* d = find_hud_sprite(sname);
+                if (d && d->width > 0) {
+                    total_w += static_cast<f32>(d->width) * scale;
+                }
+            }
+            return total_w;
+        }
+        const f32 ts = 1.45f * scale;
+        const f32 adv = 11.5f * ts;
+        const f32 extra = (static_cast<f32>(kCellSize) - 11.5f) * ts;
+        return static_cast<f32>(digits.size()) * adv + extra;
+    };
 
-    if (state.muzzle_flash && !state.is_dead) {
+    if (state.muzzle_flash && !hide_alive_hud) {
         const f32 mf = 44.0f * ui_s;
         draw_rect(screen_w_ * 0.56f - mf * 0.5f, screen_h_ * 0.60f - mf * 0.5f, mf, mf, 1.0f, 0.86f, 0.42f, 0.36f);
     }
 
     // Authentic Sniper Scope Overlay (AWP / Scout / G3SG1 / Crossbow)
-    if (state.is_scoped && !state.is_dead) {
+    if (state.is_scoped && !hide_alive_hud) {
         const f32 cx = screen_w_ * 0.5f;
         const f32 cy = screen_h_ * 0.5f;
         const f32 scope_r = std::min(screen_w_, screen_h_) * 0.46f;
@@ -900,7 +970,7 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
             draw_rect(cx - 5.0f * ui_s, cy + off - 1.0f, 10.0f * ui_s, 2.0f, 0.01f, 0.01f, 0.01f, 0.90f);
         }
         draw_rect(cx - 2.0f, cy - 2.0f, 4.0f, 4.0f, 1.0f, 0.20f, 0.12f, 0.95f);
-    } else if (state.show_crosshair && !state.is_dead) {
+    } else if (state.show_crosshair && !hide_alive_hud) {
         if (state.crosshair_green || state.crosshair_gap_px > 4.5f) {
             const f32 cr = state.crosshair_green ? 0.25f : kAmbR;
             const f32 cg = state.crosshair_green ? 0.96f : kAmbG;
@@ -920,7 +990,7 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
     }
 
     // Authentic Counter-Strike 1.6 Top-Left Radar & Left-Edge Objective Icons
-    if (!state.is_dead) {
+    if (!hide_alive_hud) {
         if (state.is_cstrike) {
             draw_cs_radar(state, ui_s);
         }
@@ -932,7 +1002,7 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
     const f32 hud_y = screen_h_ - pad - 34.0f * ui_s;
     const f32 spr_s = 1.15f * ui_s;
 
-    if (!state.is_dead) {
+    if (!hide_alive_hud) {
         const bool low_hp = state.health <= 25;
         const f32 hp_r = low_hp ? kRedR : kAmbR;
         const f32 hp_g = low_hp ? kRedG : kAmbG;
@@ -974,41 +1044,60 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
             draw_text(tx + 4.0f * ui_s, hud_y + 4.0f * ui_s, 1.35f * ui_s, tbuf, tr, tg, tb, 0.95f);
         }
 
-        // Bottom-Right Ammo Counter (classic HL1 & CS 1.6 layout: `clip | reserve` with sprite digits)
+        // Bottom-Right Ammo Counter (right-aligned so large reserve/clip digits never clip off-screen)
         const f32 ammo_right = screen_w_ - pad;
         if (!state.is_melee) {
             if (state.is_reloading) {
-                draw_text(ammo_right - 150.0f * ui_s, hud_y + 6.0f * ui_s, 1.00f * ui_s,
+                const f32 reload_s = 1.00f * ui_s;
+                const f32 reload_w = 9.0f * 11.5f * reload_s + (static_cast<f32>(kCellSize) - 11.5f) * reload_s;
+                draw_text(ammo_right - reload_w, hud_y + 6.0f * ui_s, reload_s,
                           "RELOADING", kAmbR, kAmbG, kAmbB, 0.92f);
             } else if (!state.has_clip) {
                 const bool low = (state.ammo_reserve == 0);
-                draw_hud_number(state.ammo_reserve, ammo_right - 72.0f * ui_s, hud_y, spr_s,
+                const f32 res_w = measure_hud_number_w(state.ammo_reserve, spr_s);
+                draw_hud_number(state.ammo_reserve, ammo_right - res_w, hud_y, spr_s,
                                 low ? kRedR : kAmbR, low ? kRedG : kAmbG, low ? kRedB : kAmbB, 0.95f);
             } else {
                 const bool low = (state.ammo_clip == 0);
-                draw_hud_number(state.ammo_clip, ammo_right - 166.0f * ui_s, hud_y, spr_s,
+                const f32 res_w = measure_hud_number_w(state.ammo_reserve, spr_s);
+                const f32 res_x = ammo_right - res_w;
+                const f32 div_x = res_x - 12.0f * ui_s;
+                const f32 clip_w = measure_hud_number_w(state.ammo_clip, spr_s);
+                const f32 clip_x = div_x - 10.0f * ui_s - clip_w;
+                draw_hud_number(state.ammo_clip, clip_x, hud_y, spr_s,
                                 low ? kRedR : kAmbR, low ? kRedG : kAmbG, low ? kRedB : kAmbB, 0.95f);
-                draw_rect(ammo_right - 92.0f * ui_s, hud_y + 4.0f * ui_s, 2.0f * ui_s, 24.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.55f);
-                draw_hud_number(state.ammo_reserve, ammo_right - 82.0f * ui_s, hud_y, spr_s, kAmbR, kAmbG, kAmbB, 0.90f);
+                draw_rect(div_x, hud_y + 4.0f * ui_s, 2.0f * ui_s, 24.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.55f);
+                draw_hud_number(state.ammo_reserve, res_x, hud_y, spr_s, kAmbR, kAmbG, kAmbB, 0.90f);
                 if (state.secondary_ammo >= 0) {
-                    draw_text(ammo_right - 220.0f * ui_s, hud_y + 8.0f * ui_s, 0.90f * ui_s,
-                              "G:" + std::to_string(state.secondary_ammo), kAmbR, kAmbG, kAmbB, 0.92f);
+                    const std::string g_str = "G:" + std::to_string(state.secondary_ammo);
+                    const f32 gs = 0.90f * ui_s;
+                    const f32 g_w = static_cast<f32>(g_str.size()) * 11.5f * gs + (static_cast<f32>(kCellSize) - 11.5f) * gs;
+                    draw_text(clip_x - 16.0f * ui_s - g_w, hud_y + 8.0f * ui_s, gs,
+                              g_str, kAmbR, kAmbG, kAmbB, 0.92f);
                 }
             }
         } else {
-            draw_text(ammo_right - 110.0f * ui_s, hud_y + 6.0f * ui_s, 0.95f * ui_s,
+            const f32 ws = 0.95f * ui_s;
+            const f32 ww = static_cast<f32>(state.weapon_name.size()) * 11.5f * ws + (static_cast<f32>(kCellSize) - 11.5f) * ws;
+            draw_text(ammo_right - ww, hud_y + 6.0f * ui_s, ws,
                       state.weapon_name, kAmbR, kAmbG, kAmbB, 0.85f);
         }
 
-        // CS 1.6 Green `$` Cash directly above bottom-right ammo (classic `dollar` sprite + digits!)
+        // CS 1.6 Green `$` Cash directly above bottom-right ammo (right-aligned so $16000 never clips!)
         if (state.show_money) {
             const f32 my = hud_y - 38.0f * ui_s;
-            const f32 mx = ammo_right - 134.0f * ui_s;
             const auto& mc = sc.hud_money;
+            const f32 num_w = measure_hud_number_w(state.money_amount, spr_s);
+            const auto* dollar_spr = find_hud_sprite("dollar");
+            const f32 sym_w = (dollar_spr && dollar_spr->width > 0)
+                ? (static_cast<f32>(dollar_spr->width) * spr_s + 4.0f * ui_s)
+                : (20.0f * ui_s);
+            const f32 num_x = ammo_right - num_w;
+            const f32 mx = num_x - sym_w;
             if (!draw_hud_sprite("dollar", mx, my, spr_s, mc.r, mc.g, mc.b, 0.95f)) {
                 draw_text(mx, my + 3.0f * ui_s, 1.35f * ui_s, "$", mc.r, mc.g, mc.b, 0.95f);
             }
-            draw_hud_number(state.money_amount, mx + 24.0f * ui_s, my, spr_s, mc.r, mc.g, mc.b, 0.95f);
+            draw_hud_number(state.money_amount, num_x, my, spr_s, mc.r, mc.g, mc.b, 0.95f);
         }
 
         if (!state.weapon_mode_tag.empty()) {
@@ -1024,7 +1113,7 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
     }
 
     // Classic Top 1..5 GoldSrc Weapon Bucket Selector
-    if (!state.is_dead && !state.weapon_slots_bar.empty()) {
+    if (!hide_alive_hud && !state.weapon_slots_bar.empty()) {
         const std::size_t n = std::min<std::size_t>(state.weapon_slots_bar.size(), 5u);
         const f32 item_w = 136.0f * ui_s;
         const f32 gap_w = 6.0f * ui_s;
@@ -1059,15 +1148,39 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         }
     }
 
-    if (state.is_dead) {
-        const f32 dw = 360.0f * ui_s;
+    if (state.mp_spectating) {
+        const f32 bar_h = 34.0f * ui_s;
+        const f32 top_y = state.is_multiplayer ? (pad + 30.0f * ui_s) : 0.0f;
+        const f32 bot_y = screen_h_ - bar_h;
+        const f32 label_s = 0.96f * ui_s;
+        constexpr std::string_view kSpecText = "SPECTATING";
+        const f32 text_w = static_cast<f32>(kSpecText.size()) * 11.5f * label_s +
+                           (static_cast<f32>(kCellSize) - 11.5f) * label_s;
+        // Top & bottom spectator letterbox banners
+        draw_rect(0.0f, top_y, screen_w_, bar_h, 0.03f, 0.04f, 0.05f, 0.78f);
+        draw_rect(0.0f, top_y + bar_h - 1.5f * ui_s, screen_w_, 1.5f * ui_s, sc.accent.r, sc.accent.g, sc.accent.b, 0.70f);
+        draw_text((screen_w_ - text_w) * 0.5f, top_y + 9.0f * ui_s, label_s, kSpecText,
+                  sc.text_bright.r, sc.text_bright.g, sc.text_bright.b, 0.96f);
+
+        draw_rect(0.0f, bot_y, screen_w_, bar_h, 0.03f, 0.04f, 0.05f, 0.78f);
+        draw_rect(0.0f, bot_y, screen_w_, 1.5f * ui_s, sc.accent.r, sc.accent.g, sc.accent.b, 0.70f);
+        draw_text((screen_w_ - text_w) * 0.5f, bot_y + 9.0f * ui_s, label_s, kSpecText,
+                  sc.accent.r, sc.accent.g, sc.accent.b, 0.96f);
+    } else if (state.is_dead) {
+        const std::string_view dead_msg = state.is_cstrike
+            ? "DEAD - WAITING FOR NEXT ROUND"
+            : "DEAD - TAP JUMP TO RESPAWN";
+        const f32 text_s = 1.05f * ui_s;
+        const f32 text_w = static_cast<f32>(dead_msg.size()) * 11.5f * text_s +
+                           (static_cast<f32>(kCellSize) - 11.5f) * text_s;
+        const f32 dw = std::min(std::max(360.0f * ui_s, text_w + 44.0f * ui_s), screen_w_ * 0.90f);
         const f32 dh = 54.0f * ui_s;
         const f32 dx = (screen_w_ - dw) * 0.5f;
         const f32 dy = screen_h_ * 0.44f;
         draw_rect(dx, dy, dw, dh, 0.16f, 0.02f, 0.02f, 0.80f);
         draw_rect(dx, dy, dw, 2.0f * ui_s, kRedR, kRedG, kRedB, 0.95f);
-        draw_text(dx + 22.0f * ui_s, dy + 16.0f * ui_s, 1.05f * ui_s,
-                  "DEAD - TAP JUMP TO RESPAWN", 1.0f, 0.85f, 0.85f, 0.98f);
+        draw_text((screen_w_ - text_w) * 0.5f, dy + 16.0f * ui_s, text_s,
+                  dead_msg, 1.0f, 0.85f, 0.85f, 0.98f);
     } else if (state.action_progress > 0.005f) {
         draw_action_progress_bar(state, ui_s);
     } else if (state.show_use_prompt) {
@@ -1146,12 +1259,14 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         draw_voice_indicators(state, ui_s, hud_y);
     }
 
-    // CS Round Winner / Status Banner (center-top)
+    // CS Round Winner / Status Banner (positioned cleanly below the top weapon slot bar)
     if (state.is_cstrike && !state.cs_round_banner.empty()) {
-        const f32 rw = std::min(420.0f * ui_s, screen_w_ * 0.62f);
-        const f32 rx = (screen_w_ - rw) * 0.5f;
-        const f32 ry = 44.0f * ui_s;
-        draw_text(rx + 12.0f * ui_s, ry, 0.80f * ui_s, state.cs_round_banner,
+        const f32 banner_s = 0.80f * ui_s;
+        const f32 text_w = static_cast<f32>(state.cs_round_banner.size()) * 11.5f * banner_s +
+                           (static_cast<f32>(kCellSize) - 11.5f) * banner_s;
+        const f32 rx = std::max(pad, (screen_w_ - text_w) * 0.5f);
+        const f32 ry = (state.is_multiplayer ? 76.0f : 44.0f) * ui_s;
+        draw_text(rx, ry, banner_s, state.cs_round_banner,
                   state.cs_bomb_planted ? kRedR : kAmbR,
                   state.cs_bomb_planted ? kRedG : kAmbG,
                   state.cs_bomb_planted ? kRedB : kAmbB, 0.94f);
@@ -1210,16 +1325,26 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         }
     }
 
-    // Authentic VGUI2 Overlays (Buy Menu, Team Select, Scoreboard)
+    // Unlock reserved critical vertices for modal VGUI2 overlays & full-screen flashbang whiteout
+    const std::size_t prev_limit = current_vert_limit_;
+    current_vert_limit_ = kMaxHudVerts;
+
+    // Authentic VGUI2 Overlays (mutually exclusive; priority: Buy / Team > Scoreboard)
     if (state.buy_menu_open && !state.buy_menu_items.empty()) {
         draw_cs_buy_menu_vgui(state, ui_s);
-    }
-    if (state.team_menu_open) {
+    } else if (state.team_menu_open) {
         draw_cs_team_menu_vgui(state, ui_s);
-    }
-    if (state.show_scoreboard && !state.scoreboard.empty()) {
+    } else if (state.show_scoreboard && !state.scoreboard.empty()) {
         draw_scoreboard_vgui(state, ui_s);
     }
+
+    // Flashbang / damage screen flash renders AFTER scope, crosshair, radar, weapon bar, killfeed,
+    // HUD status panels, and in-game overlays (right before ESC menu / console).
+    if (state.flash_a > 0.01f) {
+        draw_rect(0.0f, 0.0f, screen_w_, screen_h_, state.flash_r, state.flash_g, state.flash_b, state.flash_a);
+    }
+
+    current_vert_limit_ = prev_limit;
 }
 
 void HudRenderer::draw_main_menu(const MainMenuState& menu) {
@@ -1351,22 +1476,62 @@ void HudRenderer::draw_console_overlay(std::span<const std::string> history, std
 
     current_vert_limit_ = (kMaxHudVerts > kPromptReserveVerts) ? (kMaxHudVerts - kPromptReserveVerts) : kMaxHudVerts;
     const f32 line_h = 17.0f * ui_s;
-    const int max_lines = std::max(1, static_cast<int>((h - 94.0f * ui_s) / line_h));
-    const std::size_t start_idx = (history.size() > static_cast<std::size_t>(max_lines))
-                                      ? (history.size() - static_cast<std::size_t>(max_lines))
-                                      : 0u;
+    const f32 hist_text_s = 0.80f * ui_s;
+    const f32 hist_char_adv = 11.5f * hist_text_s;
+    const f32 hist_cell_extra = (static_cast<f32>(kCellSize) - 11.5f) * hist_text_s;
+    const f32 hist_avail_w = std::max(hist_char_adv, (w - 32.0f * ui_s) - hist_cell_extra);
+    const std::size_t max_hist_chars = std::max<std::size_t>(1u, static_cast<std::size_t>(hist_avail_w / hist_char_adv));
+    const std::size_t max_lines = static_cast<std::size_t>(std::max(1, static_cast<int>((h - 94.0f * ui_s) / line_h)));
+
+    // Split embedded newlines into distinct single-line views so console entries never overlap
+    std::vector<std::string_view> visual_lines;
+    visual_lines.reserve(history.size());
+    for (const auto& entry : history) {
+        std::size_t pos = 0;
+        while (pos <= entry.size()) {
+            const std::size_t nl = entry.find('\n', pos);
+            const std::size_t end = (nl == std::string::npos) ? entry.size() : nl;
+            std::string_view seg(entry.data() + pos, end - pos);
+            if (!seg.empty() && seg.back() == '\r') {
+                seg.remove_suffix(1u);
+            }
+            visual_lines.push_back(seg);
+            if (nl == std::string::npos) break;
+            pos = nl + 1u;
+        }
+    }
+
+    const std::size_t start_idx = (visual_lines.size() > max_lines) ? (visual_lines.size() - max_lines) : 0u;
     f32 y = pad + 44.0f * ui_s;
-    for (std::size_t i = start_idx; i < history.size(); ++i) {
+    for (std::size_t i = start_idx; i < visual_lines.size(); ++i) {
         if (vertices_.size() + 6u > current_vert_limit_) break;
-        draw_text(pad + 16.0f * ui_s, y, 0.80f * ui_s, history[i],
+        std::string line_str(visual_lines[i]);
+        if (line_str.size() > max_hist_chars) {
+            if (max_hist_chars >= 4u) {
+                line_str = line_str.substr(0, max_hist_chars - 2u) + "..";
+            } else {
+                line_str.resize(max_hist_chars);
+            }
+        }
+        draw_text(pad + 16.0f * ui_s, y, hist_text_s, line_str,
                   sc.text_normal.r, sc.text_normal.g, sc.text_normal.b, 0.94f);
         y += line_h;
     }
 
     current_vert_limit_ = kMaxHudVerts;
     draw_vgui_panel(pad + 10.0f * ui_s, pad + h - 36.0f * ui_s, w - 20.0f * ui_s, 26.0f * ui_s, true);
-    draw_text(pad + 16.0f * ui_s, pad + h - 31.0f * ui_s, 0.88f * ui_s,
-              "] " + std::string(input_line) + "_", sc.accent.r, sc.accent.g, sc.accent.b, 1.0f);
+    const f32 inp_text_s = 0.88f * ui_s;
+    const f32 inp_char_adv = 11.5f * inp_text_s;
+    const f32 inp_cell_extra = (static_cast<f32>(kCellSize) - 11.5f) * inp_text_s;
+    const f32 inp_avail_w = std::max(inp_char_adv, (w - 32.0f * ui_s) - inp_cell_extra);
+    const std::size_t max_inp_chars = std::max<std::size_t>(4u, static_cast<std::size_t>(inp_avail_w / inp_char_adv));
+    std::string prompt_str = "] " + std::string(input_line) + "_";
+    if (prompt_str.size() > max_inp_chars) {
+        const std::size_t tail_len = max_inp_chars - 2u;
+        prompt_str = "] " + prompt_str.substr(prompt_str.size() - tail_len);
+    }
+    draw_text(pad + 16.0f * ui_s, pad + h - 31.0f * ui_s, inp_text_s,
+              prompt_str, sc.accent.r, sc.accent.g, sc.accent.b, 1.0f);
 
     current_vert_limit_ = prev_limit;
 }

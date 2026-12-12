@@ -203,7 +203,7 @@ void test_tga_and_spr2_decoders() {
     expect(spr_res.ok() && spr_res.value().frames.size() == 1, "SPR v2 decoder parses additive sprite");
     if (spr_res) {
         const auto& f = spr_res.value().frames[0];
-        expect(f.width == 2 && f.height == 2 && f.rgba8[0] == 250 && f.rgba8[3] == 250, "SPR v2 additive alpha & RGB match");
+        expect(f.width == 2 && f.height == 2 && f.rgba8[0] == 250 && f.rgba8[3] == 255, "SPR v2 additive alpha & RGB match");
     }
 }
 
@@ -2432,6 +2432,7 @@ void test_v0814_universal_mod_and_cs_weapons() {
         expect(arsenal.give_weapon("weapon_awp", true), "Equip AWP");
         gsr::world::ModFireEvent fev{};
         std::string aux;
+        for (int i = 0; i < 30; ++i) { (void)arsenal.step(false, false, false, 0.0f, true, 0.02f, fev, aux); }
         (void)arsenal.step(false, false, true, 0.0f, true, 0.016f, fev, aux);
         expect(arsenal.zoom_fov() > 35.0f && arsenal.zoom_fov() < 45.0f, "AWP stage 1 zoom (~40 FOV)");
         for (int i = 0; i < 20; ++i) { (void)arsenal.step(false, false, false, 0.0f, true, 0.02f, fev, aux); }
@@ -2700,6 +2701,7 @@ void test_v0816_core_engine_upgrades() {
         expect(arsenal.give_weapon("weapon_awp", true), "v0.8.16: equip AWP for zoom speed");
         world::ModFireEvent fev{};
         std::string aux;
+        for (int i = 0; i < 30; ++i) { (void)arsenal.step(false, false, false, 0.0f, true, 0.02f, fev, aux); }
         (void)arsenal.step(false, false, true, 0.0f, true, 0.016f, fev, aux);
         expect(std::abs(arsenal.active_max_speed() - 150.0f) < 0.5f, "v0.8.16: zoomed AWP max_speed == 150");
 
@@ -3225,6 +3227,78 @@ void test_v0818_gameplay_fixes() {
     }
 }
 
+void test_v0819_audit_fixes() {
+    // 1. Exact ammo preservation on weapon pickup (no infinite ammo exploit) & reject duplicate buy.
+    {
+        gsr::world::ModArsenal arsenal;
+        arsenal.configure(gsr::world::ModProfile::CounterStrike, gsr::world::build_cstrike_weapon_catalog());
+        arsenal.reset_loadout(1u);
+        expect(arsenal.give_weapon_with_ammo("weapon_ak47", 7, 13, true), "v0.8.19: give_weapon_with_ammo equips AK-47");
+        const auto* slot = arsenal.active_slot_state();
+        expect(slot != nullptr && slot->clip == 7 && slot->reserve == 13,
+               "v0.8.19: dropped weapon pickup preserves exact clip=7 reserve=13");
+
+        arsenal.set_money(10000);
+        expect(!arsenal.buy_weapon("weapon_ak47", 1u), "v0.8.19: re-buying already owned AK-47 is rejected");
+        expect(arsenal.money() == 10000, "v0.8.19: cash unchanged when duplicate buy rejected");
+    }
+
+    // 2. Hostage map timeout awards Terrorist win.
+    {
+        gsr::world::CsRoundManager rm;
+        rm.set_freeze_time(0.0f);
+        rm.set_round_time(30.0f);
+        rm.reset();
+        bool ended = false;
+        for (int i = 0; i < 100; ++i) {
+            if (rm.step(0.5f, true, true, true) && rm.last_event().round_ended) {
+                ended = true;
+                break;
+            }
+        }
+        expect(ended && !rm.last_event().ct_won, "v0.8.19: hostage map timeout awards Terrorist victory");
+    }
+
+    // 3. C4 planting requires being on_ground.
+    {
+        gsr::world::CsMatchSystem match;
+        gsr::formats::BspWorldMesh bsp{};
+        gsr::formats::BspSubmodelSpan sm{};
+        sm.model_index = 1u;
+        sm.mins_goldsrc = {-128.0f, -128.0f, -64.0f};
+        sm.maxs_goldsrc = { 128.0f,  128.0f, 128.0f};
+        bsp.submodels.push_back(sm);
+        std::vector<gsr::formats::BspEntityData> ents;
+        gsr::formats::BspEntityData e{};
+        e.classname = "func_bomb_target";
+        e.kv["model"] = "*1";
+        ents.push_back(e);
+        match.load_from_bsp_entities(ents, bsp);
+        match.reset_bomb_state(true);
+
+        gsr::world::CsMatchEvents ev{};
+        for (int i = 0; i < 40; ++i) {
+            ev.clear();
+            match.step_player_c4({0.0f, 0.0f, 36.0f}, gsr::world::kCsTeamT, true, false, false, 0.1f, ev, nullptr, false);
+        }
+        expect(!match.c4_planted(), "v0.8.19: airborne player cannot plant C4");
+    }
+
+    // 4. Multi-speaker voice mixing API works cleanly.
+    {
+        gsr::audio::AudioEngine audio;
+        std::vector<gsr::i16> tone_a(320, 4000);
+        std::vector<gsr::i16> tone_b(320, 4000);
+        audio.push_voice_pcm(tone_a.data(), tone_a.size(), 16000u, 1u);
+        audio.push_voice_pcm(tone_b.data(), tone_b.size(), 16000u, 2u);
+        std::vector<gsr::f32> out(640, 0.0f);
+        audio.mix_stereo_f32(out.data(), 320);
+        float peak = 0.0f;
+        for (float v : out) peak = std::max(peak, std::abs(v));
+        expect(peak > 0.15f, "v0.8.19: AudioEngine mixes multiple simultaneous voice speakers");
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -3262,10 +3336,11 @@ int main() {
     test_v0816_core_engine_upgrades();
     test_v0817_bots_objectives_and_voice();
     test_v0818_gameplay_fixes();
+    test_v0819_audit_fixes();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.18 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.19 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

@@ -1478,6 +1478,39 @@ bool ModArsenal::give_weapon(std::string_view classname, bool select_now) {
     return true;
 }
 
+bool ModArsenal::give_weapon_with_ammo(
+    std::string_view classname,
+    i32 clip,
+    i32 reserve,
+    bool auto_select
+) {
+    const u32 idx = find_by_classname(classname);
+    if (idx == kInvalidIndex || idx >= slots_.size()) {
+        return false;
+    }
+
+    const DynamicWeaponDef& def = catalog_[idx];
+    ModWeaponSlotState& slot = slots_[idx];
+    slot.owned = true;
+
+    if (def.is_grenade || def.is_c4) {
+        slot.clip = 0;
+        const int max_r = std::max(1, def.max_reserve);
+        slot.reserve = std::clamp(static_cast<int>(reserve), def.is_c4 ? 1 : 0, max_r);
+    } else if (def.melee) {
+        slot.clip = 0;
+        slot.reserve = 0;
+    } else {
+        slot.clip = std::clamp(static_cast<int>(clip), 0, std::max(0, def.clip_size));
+        slot.reserve = std::clamp(static_cast<int>(reserve), 0, std::max(0, def.max_reserve));
+    }
+
+    if (auto_select || active_index_ == kInvalidIndex) {
+        (void)select_by_index(idx);
+    }
+    return true;
+}
+
 bool ModArsenal::select_by_index(u32 idx) {
     if (idx >= slots_.size() || !slots_[idx].owned) {
         return false;
@@ -1560,6 +1593,12 @@ bool ModArsenal::remove_weapon(std::string_view classname) {
     slots_[idx].clip = 0;
     slots_[idx].reserve = 0;
     if (active_index_ == idx) {
+        reload_timer_ = 0.0f;
+        silencer_timer_ = 0.0f;
+        burst_remaining_ = 0;
+        burst_timer_ = 0.0f;
+        fire_cooldown_ = 0.0f;
+        zoom_stage_ = 0u;
         active_index_ = kInvalidIndex;
         // Prefer primary (slot 1), then pistol (slot 2), then knife (slot 3), then any owned
         for (u8 pref_slot : {u8{1}, u8{2}, u8{3}, u8{4}, u8{5}}) {
@@ -1568,7 +1607,7 @@ bool ModArsenal::remove_weapon(std::string_view classname) {
                     active_index_ = i;
                     anim_state_ = ModAnimState::Draw;
                     anim_time_ = 0.0f;
-                    zoom_stage_ = 0;
+                    zoom_stage_ = 0u;
                     return true;
                 }
             }
@@ -1663,11 +1702,6 @@ bool ModArsenal::step(
 
     const DynamicWeaponDef& def = catalog_[active_index_];
     ModWeaponSlotState& slot = slots_[active_index_];
-    if (def.is_c4) {
-        prev_fire_ = fire_pressed;
-        prev_alt_fire_ = alt_fire_pressed;
-        return false;
-    }
     const bool uses_clip = (!def.melee && !def.is_grenade && !def.is_c4 && def.clip_size > 0);
 
     anim_time_ += dt;
@@ -1682,6 +1716,14 @@ bool ModArsenal::step(
     bob_amp_ += (target_amp - bob_amp_) * (1.0f - std::exp(-10.0f * dt));
     if (bob_amp_ > 0.01f) {
         bob_phase_ += dt * (7.5f + bob_amp_ * 3.5f);
+    }
+
+    if (def.is_c4) {
+        if (anim_state_ == ModAnimState::Draw && fire_cooldown_ <= 0.0f && anim_time_ > 0.35f) {
+            anim_state_ = ModAnimState::Idle;
+            anim_time_ = 0.0f;
+        }
+        return false;
     }
 
     // Update dynamic CS crosshair gap in pixels
@@ -1756,7 +1798,7 @@ bool ModArsenal::step(
 
     // 4. Start manual reload or auto-reload on empty clip
     const bool wants_reload =
-        reload_pressed ||
+        (reload_pressed && fire_cooldown_ <= 0.0f) ||
         (uses_clip && fire_pressed && slot.clip == 0 && slot.reserve > 0 && fire_cooldown_ <= 0.0f);
     if (wants_reload && uses_clip && slot.clip < def.clip_size && slot.reserve > 0) {
         reload_timer_ = def.reload_time;
@@ -1788,7 +1830,14 @@ bool ModArsenal::step(
                     anim_state_ = silencer_target_state_ ? ModAnimState::AddSilencer
                                                          : ModAnimState::DetachSilencer;
                     anim_time_ = 0.0f;
-                    out_aux_sound = def.draw_sound.empty() ? "sound/weapons/usp_silencer_on.wav" : def.draw_sound;
+                    const std::string cls_low = to_lower_ascii(def.classname);
+                    if (cls_low == "weapon_m4a1") {
+                        out_aux_sound = silencer_target_state_ ? "sound/weapons/m4a1_silencer_on.wav"
+                                                               : "sound/weapons/m4a1_silencer_off.wav";
+                    } else {
+                        out_aux_sound = silencer_target_state_ ? "sound/weapons/usp_silencer_on.wav"
+                                                               : "sound/weapons/usp_silencer_off.wav";
+                    }
                     return false;
                 }
                 break;
@@ -1799,14 +1848,20 @@ bool ModArsenal::step(
                 return false;
             }
             case WeaponAltMode::SingleZoom: {
-                zoom_stage_ = (zoom_stage_ == 0u) ? 1u : 0u;
-                out_aux_sound = "sound/weapons/zoom.wav";
-                return false;
+                if (fire_cooldown_ <= 0.0f) {
+                    zoom_stage_ = (zoom_stage_ == 0u) ? 1u : 0u;
+                    out_aux_sound = "sound/weapons/zoom.wav";
+                    return false;
+                }
+                break;
             }
             case WeaponAltMode::DualZoom: {
-                zoom_stage_ = static_cast<u8>((zoom_stage_ + 1u) % 3u);
-                out_aux_sound = "sound/weapons/zoom.wav";
-                return false;
+                if (fire_cooldown_ <= 0.0f) {
+                    zoom_stage_ = static_cast<u8>((zoom_stage_ + 1u) % 3u);
+                    out_aux_sound = "sound/weapons/zoom.wav";
+                    return false;
+                }
+                break;
             }
             case WeaponAltMode::KnifeStab: {
                 if (fire_cooldown_ <= 0.0f) {
@@ -1960,6 +2015,11 @@ bool ModArsenal::step(
                               ? def.fire_silenced_sound
                               : def.fire_sound;
     out_fire.hit_sound = def.hit_sound;
+
+    // Bolt-action snipers (AWP / Scout) unscope after firing
+    if (def.alt_mode == WeaponAltMode::DualZoom && !def.automatic) {
+        zoom_stage_ = 0u;
+    }
     return true;
 }
 
@@ -1987,6 +2047,9 @@ bool ModArsenal::buy_weapon(std::string_view classname, u8 team) {
     if (money_ < def.price) {
         return false;
     }
+    if (!def.is_grenade && slots_[idx].owned) {
+        return false;
+    }
     if (def.is_grenade && slots_[idx].owned && slots_[idx].reserve >= def.max_reserve) {
         return false;
     }
@@ -2004,13 +2067,18 @@ bool ModArsenal::buy_weapon(std::string_view classname, u8 team) {
     return give_weapon(def.classname, true);
 }
 
-void ModArsenal::refill_all_ammo() noexcept {
+bool ModArsenal::refill_all_ammo() noexcept {
     const std::size_t n = std::min(catalog_.size(), slots_.size());
+    bool refilled = false;
     for (std::size_t i = 0; i < n; ++i) {
-        if (slots_[i].owned && !catalog_[i].melee && !catalog_[i].is_c4) {
-            slots_[i].reserve = catalog_[i].max_reserve;
+        if (slots_[i].owned && !catalog_[i].melee && !catalog_[i].is_c4 && !catalog_[i].is_grenade) {
+            if (slots_[i].reserve < catalog_[i].max_reserve) {
+                slots_[i].reserve = catalog_[i].max_reserve;
+                refilled = true;
+            }
         }
     }
+    return refilled;
 }
 
 bool ModArsenal::refill_slot_ammo(u8 hud_slot) noexcept {
@@ -2192,7 +2260,7 @@ void CsRoundManager::start_next_round() {
     last_event_.new_round_started = true;
 }
 
-bool CsRoundManager::step(f32 dt, bool ct_alive, bool t_alive) {
+bool CsRoundManager::step(f32 dt, bool ct_alive, bool t_alive, bool is_hostage_map) {
     last_event_ = CsRoundStepEvent{};
     if (!std::isfinite(dt) || dt < 0.0f) {
         dt = 0.0f;
@@ -2222,7 +2290,11 @@ bool CsRoundManager::step(f32 dt, bool ct_alive, bool t_alive) {
                 return true;
             }
             if (state_.phase_timer_s <= 0.0f) {
-                end_round(true, "Counter-Terrorists Win! (Time Expired)");
+                if (is_hostage_map) {
+                    end_round(false, "Hostages Have Not Been Rescued!");
+                } else {
+                    end_round(true, "Counter-Terrorists Win! (Time Expired)");
+                }
                 return true;
             }
             return false;

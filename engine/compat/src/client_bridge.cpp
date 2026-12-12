@@ -189,6 +189,10 @@ void ClientBridge::unload() {
         slot.clear();
     }
     cvar_ring_cursor_ = 0;
+    for (void* ptr : studio_allocs_) {
+        std::free(ptr);
+    }
+    studio_allocs_.clear();
     std::memset(&exports_, 0, sizeof(exports_));
     host_ = nullptr;
 }
@@ -286,15 +290,35 @@ void ClientBridge::api_spr_draw(int frame, int x, int y, const gsr_rect_t* rc) {
     const auto& rec = self->sprites_[static_cast<std::size_t>(self->active_sprite_ - 1)];
     f32 w = static_cast<f32>(rec.width);
     f32 h = static_cast<f32>(rec.height);
+    f32 src_x = 0.0f;
+    f32 src_y = 0.0f;
+    f32 u0 = 0.0f;
+    f32 v0 = 0.0f;
+    f32 u1 = 1.0f;
+    f32 v1 = 1.0f;
     if (rc) {
         const int rw = rc->right - rc->left;
         const int rh = rc->bottom - rc->top;
         if (rw <= 0 || rh <= 0) return;
+        src_x = static_cast<f32>(rc->left);
+        src_y = static_cast<f32>(rc->top);
         w = static_cast<f32>(rw);
         h = static_cast<f32>(rh);
+        if (rec.width > 0) {
+            u0 = std::clamp(src_x / static_cast<f32>(rec.width), 0.0f, 1.0f);
+            u1 = std::clamp(static_cast<f32>(rc->right) / static_cast<f32>(rec.width), 0.0f, 1.0f);
+        }
+        if (rec.height > 0) {
+            v0 = std::clamp(src_y / static_cast<f32>(rec.height), 0.0f, 1.0f);
+            v1 = std::clamp(static_cast<f32>(rc->bottom) / static_cast<f32>(rec.height), 0.0f, 1.0f);
+        }
     }
-    self->host_->draw_sprite_rect(rec.host_handle, frame, static_cast<f32>(x), static_cast<f32>(y),
-                                  w, h, self->sprite_rgb_[0], self->sprite_rgb_[1], self->sprite_rgb_[2], false);
+    self->host_->draw_sprite_rect_cropped(
+        rec.host_handle, frame,
+        static_cast<f32>(x), static_cast<f32>(y), w, h,
+        src_x, src_y, u0, v0, u1, v1,
+        self->sprite_rgb_[0], self->sprite_rgb_[1], self->sprite_rgb_[2], false
+    );
 }
 
 void ClientBridge::api_spr_draw_holes(int frame, int x, int y, const gsr_rect_t* rc) {
@@ -308,15 +332,35 @@ void ClientBridge::api_spr_draw_additive(int frame, int x, int y, const gsr_rect
     const auto& rec = self->sprites_[static_cast<std::size_t>(self->active_sprite_ - 1)];
     f32 w = static_cast<f32>(rec.width);
     f32 h = static_cast<f32>(rec.height);
+    f32 src_x = 0.0f;
+    f32 src_y = 0.0f;
+    f32 u0 = 0.0f;
+    f32 v0 = 0.0f;
+    f32 u1 = 1.0f;
+    f32 v1 = 1.0f;
     if (rc) {
         const int rw = rc->right - rc->left;
         const int rh = rc->bottom - rc->top;
         if (rw <= 0 || rh <= 0) return;
+        src_x = static_cast<f32>(rc->left);
+        src_y = static_cast<f32>(rc->top);
         w = static_cast<f32>(rw);
         h = static_cast<f32>(rh);
+        if (rec.width > 0) {
+            u0 = std::clamp(src_x / static_cast<f32>(rec.width), 0.0f, 1.0f);
+            u1 = std::clamp(static_cast<f32>(rc->right) / static_cast<f32>(rec.width), 0.0f, 1.0f);
+        }
+        if (rec.height > 0) {
+            v0 = std::clamp(src_y / static_cast<f32>(rec.height), 0.0f, 1.0f);
+            v1 = std::clamp(static_cast<f32>(rc->bottom) / static_cast<f32>(rec.height), 0.0f, 1.0f);
+        }
     }
-    self->host_->draw_sprite_rect(rec.host_handle, frame, static_cast<f32>(x), static_cast<f32>(y),
-                                  w, h, self->sprite_rgb_[0], self->sprite_rgb_[1], self->sprite_rgb_[2], true);
+    self->host_->draw_sprite_rect_cropped(
+        rec.host_handle, frame,
+        static_cast<f32>(x), static_cast<f32>(y), w, h,
+        src_x, src_y, u0, v0, u1, v1,
+        self->sprite_rgb_[0], self->sprite_rgb_[1], self->sprite_rgb_[2], true
+    );
 }
 
 void ClientBridge::api_fill_rgba(int x, int y, int w, int h, int r, int g, int b, int a) {
@@ -411,7 +455,11 @@ float ClientBridge::api_get_client_time() {
 
 void* ClientBridge::api_studio_calloc(int num, size_t sz) {
     if (num <= 0 || sz == 0u) return nullptr;
-    return std::calloc(static_cast<std::size_t>(num), sz);
+    void* ptr = std::calloc(static_cast<std::size_t>(num), sz);
+    if (ptr && active_instance_) {
+        active_instance_->studio_allocs_.push_back(ptr);
+    }
+    return ptr;
 }
 
 int ClientBridge::api_studio_is_hardware() { return 1; }

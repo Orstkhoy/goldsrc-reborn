@@ -95,20 +95,16 @@ Result<SprModel> parse_spr2(std::span<const u8> bytes) {
                 f.rgba8[i * 4 + 1] = last_g;
                 f.rgba8[i * 4 + 2] = last_b;
                 f.rgba8[i * 4 + 3] = idx;
+            } else if (out.tex_format == SprTexFormat::AlphaTest && idx == 255u) {
+                f.rgba8[i * 4 + 0] = 0u;
+                f.rgba8[i * 4 + 1] = 0u;
+                f.rgba8[i * 4 + 2] = 0u;
+                f.rgba8[i * 4 + 3] = 0u;
             } else {
-                const u8 r = palette[p_idx * 3 + 0];
-                const u8 g = palette[p_idx * 3 + 1];
-                const u8 b = palette[p_idx * 3 + 2];
-                u8 a = 255u;
-                if (out.tex_format == SprTexFormat::AlphaTest && idx == 255u) {
-                    a = 0u;
-                } else if (out.tex_format == SprTexFormat::Additive) {
-                    a = (r > g ? (r > b ? r : b) : (g > b ? g : b));
-                }
-                f.rgba8[i * 4 + 0] = r;
-                f.rgba8[i * 4 + 1] = g;
-                f.rgba8[i * 4 + 2] = b;
-                f.rgba8[i * 4 + 3] = a;
+                f.rgba8[i * 4 + 0] = palette[p_idx * 3 + 0];
+                f.rgba8[i * 4 + 1] = palette[p_idx * 3 + 1];
+                f.rgba8[i * 4 + 2] = palette[p_idx * 3 + 2];
+                f.rgba8[i * 4 + 3] = 255u;
             }
         }
         return f;

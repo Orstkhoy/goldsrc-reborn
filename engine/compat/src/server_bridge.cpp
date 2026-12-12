@@ -217,8 +217,11 @@ void ServerBridge::sync_registered_cvars() {
     for (auto& rec : registered_cvars_) {
         if (!rec.ptr) continue;
         rec.ptr->value = host_->get_cvar_float(rec.name);
-        rec.cached_string = host_->get_cvar_string(rec.name);
-        rec.ptr->string = rec.cached_string.c_str();
+        std::string next_str = host_->get_cvar_string(rec.name);
+        if (next_str != rec.cached_string || rec.ptr->string != rec.cached_string.c_str()) {
+            rec.cached_string = std::move(next_str);
+            rec.ptr->string = rec.cached_string.c_str();
+        }
     }
 }
 
@@ -227,8 +230,11 @@ void ServerBridge::sync_registered_cvar(std::string_view name) {
     for (auto& rec : registered_cvars_) {
         if (!rec.ptr || rec.name != name) continue;
         rec.ptr->value = host_->get_cvar_float(rec.name);
-        rec.cached_string = host_->get_cvar_string(rec.name);
-        rec.ptr->string = rec.cached_string.c_str();
+        std::string next_str = host_->get_cvar_string(rec.name);
+        if (next_str != rec.cached_string || rec.ptr->string != rec.cached_string.c_str()) {
+            rec.cached_string = std::move(next_str);
+            rec.ptr->string = rec.cached_string.c_str();
+        }
     }
 }
 
@@ -613,15 +619,37 @@ void ServerBridge::api_trace_hull(const float* v1, const float* v2, int fNoMonst
 
     // When fNoMonsters == 0 (include solid entities), test non-world active edicts respecting `skip`
     if (fNoMonsters == 0 && !hit.all_solid && !hit.start_solid) {
+        Vec3 hull_mins{0.0f, 0.0f, 0.0f};
+        Vec3 hull_maxs{0.0f, 0.0f, 0.0f};
+        switch (hull) {
+            case 1u: // Human standing hull
+                hull_mins = {-16.0f, -16.0f, -36.0f};
+                hull_maxs = { 16.0f,  16.0f,  36.0f};
+                break;
+            case 2u: // Large monster/box hull
+                hull_mins = {-32.0f, -32.0f, -32.0f};
+                hull_maxs = { 32.0f,  32.0f,  32.0f};
+                break;
+            case 3u: // Crouched player hull
+                hull_mins = {-16.0f, -16.0f, -18.0f};
+                hull_maxs = { 16.0f,  16.0f,  18.0f};
+                break;
+            default:
+                break;
+        }
         const Vec3 delta{end.x - start.x, end.y - start.y, end.z - start.z};
         f32 best_frac = ptr->flFraction;
         for (u32 i = 1; i < kMaxEdicts; ++i) {
             gsr_edict_t& e = self->edicts_[i];
             if (e.free || e.v.solid <= 0) continue;
             if (skip && (&e == skip || e.v.owner == skip)) continue;
-            const Vec3 bmin{e.v.absmin.x, e.v.absmin.y, e.v.absmin.z};
-            const Vec3 bmax{e.v.absmax.x, e.v.absmax.y, e.v.absmax.z};
-            if (bmin.x >= bmax.x || bmin.y >= bmax.y || bmin.z >= bmax.z) continue;
+            const Vec3 raw_min{e.v.absmin.x, e.v.absmin.y, e.v.absmin.z};
+            const Vec3 raw_max{e.v.absmax.x, e.v.absmax.y, e.v.absmax.z};
+            if (raw_min.x >= raw_max.x || raw_min.y >= raw_max.y || raw_min.z >= raw_max.z) continue;
+
+            // Minkowski expansion of entity AABB by moving hull [hull_mins, hull_maxs]
+            const Vec3 bmin{raw_min.x - hull_maxs.x, raw_min.y - hull_maxs.y, raw_min.z - hull_maxs.z};
+            const Vec3 bmax{raw_max.x - hull_mins.x, raw_max.y - hull_mins.y, raw_max.z - hull_mins.z};
 
             f32 ent_frac = 1.0f;
             Vec3 ent_normal{};
@@ -680,7 +708,17 @@ gsr_edict_t* ServerBridge::api_create_named_entity(gsr_string_t className) {
 gsr_edict_t* ServerBridge::api_find_entity_in_sphere(gsr_edict_t* start, const float* org, float rad) {
     auto* self = active_instance_;
     if (!self || !org || !std::isfinite(rad) || rad <= 0.0f) return nullptr;
-    const u32 begin_idx = start ? static_cast<u32>(start->edict_index + 1) : 0u;
+    u32 begin_idx = 0u;
+    if (start) {
+        const gsr_edict_t* base = self->edicts_.data();
+        const gsr_edict_t* end_ptr = base + kMaxEdicts;
+        if (start < base || start >= end_ptr) return nullptr;
+        const std::ptrdiff_t ptr_idx = start - base;
+        if (&base[ptr_idx] != start || start->edict_index < 0 || start->edict_index >= static_cast<int>(kMaxEdicts)) {
+            return nullptr;
+        }
+        begin_idx = static_cast<u32>(ptr_idx) + 1u;
+    }
     const float rad2 = rad * rad;
     for (u32 i = begin_idx; i < kMaxEdicts; ++i) {
         gsr_edict_t& e = self->edicts_[i];
@@ -710,7 +748,17 @@ gsr_edict_t* ServerBridge::api_find_entity_by_string(gsr_edict_t* start, const c
     else if (std::strcmp(field, "model") == 0) kind = FieldKind::Model;
     if (kind == FieldKind::Unknown) return nullptr;
 
-    const u32 begin_idx = start ? static_cast<u32>(start->edict_index + 1) : 0u;
+    u32 begin_idx = 0u;
+    if (start) {
+        const gsr_edict_t* base = self->edicts_.data();
+        const gsr_edict_t* end_ptr = base + kMaxEdicts;
+        if (start < base || start >= end_ptr) return nullptr;
+        const std::ptrdiff_t ptr_idx = start - base;
+        if (&base[ptr_idx] != start || start->edict_index < 0 || start->edict_index >= static_cast<int>(kMaxEdicts)) {
+            return nullptr;
+        }
+        begin_idx = static_cast<u32>(ptr_idx) + 1u;
+    }
     for (u32 i = begin_idx; i < kMaxEdicts; ++i) {
         gsr_edict_t& e = self->edicts_[i];
         if (e.free) continue;
@@ -734,7 +782,16 @@ gsr_edict_t* ServerBridge::api_find_entity_by_string(gsr_edict_t* start, const c
 }
 
 int ServerBridge::api_index_of_edict(const gsr_edict_t* e) {
-    return e ? e->edict_index : 0;
+    auto* self = active_instance_;
+    if (!self || !e) return 0;
+    const gsr_edict_t* base = self->edicts_.data();
+    const gsr_edict_t* end_ptr = base + kMaxEdicts;
+    if (e < base || e >= end_ptr) return 0;
+    const std::ptrdiff_t ptr_idx = e - base;
+    if (&base[ptr_idx] != e || e->edict_index < 0 || e->edict_index >= static_cast<int>(kMaxEdicts)) {
+        return 0;
+    }
+    return static_cast<int>(ptr_idx);
 }
 
 gsr_edict_t* ServerBridge::api_pentity_of_ent_index(int idx) {

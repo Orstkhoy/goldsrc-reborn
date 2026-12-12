@@ -426,6 +426,20 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                     break;
                 }
 
+                for (u32 slot = 0; slot < kMaxPlayers; ++slot) {
+                    const bool was_active = curr_players_[slot].active;
+                    const bool now_active = next_players[slot].active;
+                    const bool name_changed = was_active && now_active &&
+                                              curr_players_[slot].name != next_players[slot].name;
+                    if (!now_active || !was_active || name_changed) {
+                        voice_has_seq_[slot] = false;
+                        voice_last_seq_[slot] = 0u;
+                        if (!now_active || name_changed) {
+                            speaker_activity_[slot] = 0.0f;
+                        }
+                    }
+                }
+
                 curr_players_ = next_players;
                 if (snap_ring_.size() >= kSnapRingSize) {
                     snap_ring_.erase(snap_ring_.begin());
@@ -476,7 +490,10 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                 ev.origin_yup = r.read_vec3_coord();
                 if (r.remaining() >= 8u) {
                     ev.alt_fire = (r.read_u8() != 0u);
-                    ev.dir_goldsrc = r.read_vec3_coord();
+                    constexpr f32 kInvDirScale = 1.0f / 16384.0f;
+                    ev.dir_goldsrc.x = static_cast<f32>(r.read_i16()) * kInvDirScale;
+                    ev.dir_goldsrc.y = static_cast<f32>(r.read_i16()) * kInvDirScale;
+                    ev.dir_goldsrc.z = static_cast<f32>(r.read_i16()) * kInvDirScale;
                     ev.projectile_kind = r.read_u8();
                 }
                 if (r.ok()) weapon_events_.push_back(ev);

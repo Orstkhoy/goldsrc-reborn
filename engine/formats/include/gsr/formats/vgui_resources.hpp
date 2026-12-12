@@ -55,6 +55,8 @@ struct BackgroundTileRef {
     bool scaled = false;
     u32 x = 0;
     u32 y = 0;
+    u32 target_width = 0;
+    u32 target_height = 0;
 };
 
 struct StitchedImage {
@@ -326,13 +328,134 @@ struct KvToken {
             continue;
         }
 
-        // Optional Valve platform conditional tag like [$WIN32] or [!$OSX]
+        // Optional Valve platform conditional tag like [$WIN32], [!$OSX], [$X360], [$PS3]
         if (text[pos] == '[') {
+            const std::size_t tag_start = pos + 1u;
+            ++pos;
             while (pos < text.size() && text[pos] != ']' && text[pos] != '\n') {
                 ++pos;
             }
+            const std::string_view cond_expr = text.substr(tag_start, pos - tag_start);
             if (pos < text.size() && text[pos] == ']') {
                 ++pos;
+            }
+
+            // Evaluate desktop platform condition (supports !, &&, ||)
+            auto eval_atom = [](std::string_view atom) noexcept -> bool {
+                while (!atom.empty() && vgui_is_space(atom.front())) atom.remove_prefix(1u);
+                while (!atom.empty() && vgui_is_space(atom.back())) atom.remove_suffix(1u);
+                bool neg = false;
+                while (!atom.empty() && atom.front() == '!') {
+                    neg = !neg;
+                    atom.remove_prefix(1u);
+                    while (!atom.empty() && vgui_is_space(atom.front())) atom.remove_prefix(1u);
+                }
+                bool val = true;
+                if (vgui_iequals(atom, "$X360") || vgui_iequals(atom, "$PS3") ||
+                    vgui_iequals(atom, "$OSX") || vgui_iequals(atom, "$XBOX") ||
+                    vgui_iequals(atom, "$CONSOLE") || vgui_iequals(atom, "$GAMECONSOLE") ||
+                    vgui_iequals(atom, "$DECK")) {
+                    val = false;
+                } else if (vgui_iequals(atom, "$WIN32") || vgui_iequals(atom, "$WINDOWS") ||
+                           vgui_iequals(atom, "$PC") || vgui_iequals(atom, "$LINUX") ||
+                           vgui_iequals(atom, "$DESKTOP")) {
+                    val = true;
+                }
+                return neg ? !val : val;
+            };
+
+            auto eval_cond = [&](std::string_view expr) noexcept -> bool {
+                bool or_result = false;
+                std::size_t cur = 0;
+                while (cur <= expr.size()) {
+                    const std::size_t or_pos = expr.find("||", cur);
+                    const std::string_view and_group = (or_pos == std::string_view::npos)
+                        ? expr.substr(cur)
+                        : expr.substr(cur, or_pos - cur);
+                    bool and_result = true;
+                    std::size_t acur = 0;
+                    while (acur <= and_group.size()) {
+                        const std::size_t and_pos = and_group.find("&&", acur);
+                        const std::string_view atom = (and_pos == std::string_view::npos)
+                            ? and_group.substr(acur)
+                            : and_group.substr(acur, and_pos - acur);
+                        if (!eval_atom(atom)) {
+                            and_result = false;
+                        }
+                        if (and_pos == std::string_view::npos) break;
+                        acur = and_pos + 2u;
+                    }
+                    if (and_result) {
+                        or_result = true;
+                    }
+                    if (or_pos == std::string_view::npos) break;
+                    cur = or_pos + 2u;
+                }
+                return or_result;
+            };
+
+            if (!eval_cond(cond_expr)) {
+                // Skip whitespace/comments to see whether this tag guards a following { ... } block
+                // or the preceding "key" "value" pair.
+                std::size_t look = pos;
+                while (look < text.size()) {
+                    while (look < text.size() && vgui_is_space(text[look])) ++look;
+                    if (look + 1u < text.size() && text[look] == '/' && text[look + 1u] == '/') {
+                        look += 2u;
+                        while (look < text.size() && text[look] != '\n') ++look;
+                        continue;
+                    }
+                    if (look + 1u < text.size() && text[look] == '/' && text[look + 1u] == '*') {
+                        look += 2u;
+                        while (look + 1u < text.size() && !(text[look] == '*' && text[look + 1u] == '/')) ++look;
+                        look = (look + 1u < text.size()) ? (look + 2u) : text.size();
+                        continue;
+                    }
+                    break;
+                }
+                if (look < text.size() && text[look] == '{') {
+                    if (!tokens.empty() && tokens.back().kind == KvToken::Kind::String) {
+                        tokens.pop_back();
+                    }
+                    pos = look + 1u;
+                    u32 depth = 1u;
+                    while (pos < text.size() && depth > 0u) {
+                        if (text[pos] == '/' && (pos + 1u) < text.size() && text[pos + 1u] == '/') {
+                            pos += 2u;
+                            while (pos < text.size() && text[pos] != '\n') ++pos;
+                            continue;
+                        }
+                        if (text[pos] == '/' && (pos + 1u) < text.size() && text[pos + 1u] == '*') {
+                            pos += 2u;
+                            while ((pos + 1u) < text.size() && !(text[pos] == '*' && text[pos + 1u] == '/')) ++pos;
+                            pos = ((pos + 1u) < text.size()) ? (pos + 2u) : text.size();
+                            continue;
+                        }
+                        if (text[pos] == '"') {
+                            ++pos;
+                            while (pos < text.size() && text[pos] != '"') {
+                                if (text[pos] == '\\' && (pos + 1u) < text.size()) {
+                                    pos += 2u;
+                                    continue;
+                                }
+                                ++pos;
+                            }
+                            if (pos < text.size() && text[pos] == '"') ++pos;
+                            continue;
+                        }
+                        if (text[pos] == '{') {
+                            ++depth;
+                        } else if (text[pos] == '}') {
+                            --depth;
+                        }
+                        ++pos;
+                    }
+                } else if (tokens.size() >= 2u &&
+                           tokens[tokens.size() - 1u].kind == KvToken::Kind::String &&
+                           tokens[tokens.size() - 2u].kind == KvToken::Kind::String) {
+                    tokens.pop_back();
+                    tokens.pop_back();
+                }
             }
             continue;
         }
@@ -436,36 +559,13 @@ inline void vgui_apply_scheme_color(
     } else if (key_lower == "yellow" || key_lower == "yellowish" || key_lower == "accent" ||
                key_lower == "frametitlebar.textcolor" || key_lower == "button.depressedtextcolor") {
         scheme.accent = c;
-    } else if (key_lower == "orange" || key_lower == "orangedim" ||
-               key_lower == "brightorange" || key_lower == "hudprimary") {
+    } else if (key_lower == "orange" || key_lower == "brightorange" || key_lower == "hudprimary") {
         scheme.hud_primary = c;
     } else if (key_lower == "red" || key_lower == "hudcritical" || key_lower == "critical") {
         scheme.hud_critical = c;
     } else if (key_lower == "green" || key_lower == "hudmoney" || key_lower == "money") {
         scheme.hud_money = c;
     }
-}
-
-[[nodiscard]] inline bool vgui_frame_has_dark_corners(const SprFrame& frame) noexcept {
-    if (frame.width == 0u || frame.height == 0u ||
-        frame.rgba8.size() < static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height) * 4u) {
-        return false;
-    }
-    const u32 coords[4][2] = {
-        {0u, 0u},
-        {frame.width - 1u, 0u},
-        {0u, frame.height - 1u},
-        {frame.width - 1u, frame.height - 1u}
-    };
-    for (const auto& pt : coords) {
-        const std::size_t idx = (static_cast<std::size_t>(pt[1]) * static_cast<std::size_t>(frame.width) +
-                                 static_cast<std::size_t>(pt[0])) * 4u;
-        const u8 peak = std::max({frame.rgba8[idx + 0u], frame.rgba8[idx + 1u], frame.rgba8[idx + 2u]});
-        if (peak > 8u) {
-            return false;
-        }
-    }
-    return true;
 }
 
 } // namespace detail
@@ -765,6 +865,9 @@ inline void vgui_apply_scheme_color(
         text.substr(0u, std::min(text.size(), detail::kMaxVguiTextBytes))
     );
 
+    u32 declared_w = 0;
+    u32 declared_h = 0;
+
     std::size_t line_start = 0;
     while (line_start < bounded.size()) {
         const std::size_t nl = bounded.find('\n', line_start);
@@ -781,6 +884,21 @@ inline void vgui_apply_scheme_color(
             continue;
         }
         if (detail::vgui_iequals(t0, "resolution")) {
+            if (detail::vgui_line_next_token(line, pos, t1) &&
+                detail::vgui_line_next_token(line, pos, t2)) {
+                u32 rw = 0;
+                u32 rh = 0;
+                if (detail::vgui_parse_u32(t1, rw) && detail::vgui_parse_u32(t2, rh) &&
+                    rw > 0u && rh > 0u &&
+                    rw <= detail::kMaxVguiCanvasDim && rh <= detail::kMaxVguiCanvasDim) {
+                    declared_w = rw;
+                    declared_h = rh;
+                    for (auto& existing : tiles) {
+                        existing.target_width = declared_w;
+                        existing.target_height = declared_h;
+                    }
+                }
+            }
             continue;
         }
         if (!detail::vgui_line_next_token(line, pos, t1) ||
@@ -807,6 +925,8 @@ inline void vgui_apply_scheme_color(
         ref.scaled = detail::vgui_iequals(t1, "scaled");
         ref.x = x;
         ref.y = y;
+        ref.target_width = declared_w;
+        ref.target_height = declared_h;
         tiles.push_back(std::move(ref));
     }
 
@@ -829,8 +949,14 @@ template <typename TileLoader>
 
     u32 canvas_w = 0;
     u32 canvas_h = 0;
+    u32 declared_w = 0;
+    u32 declared_h = 0;
 
     for (const auto& ref : tiles) {
+        if (declared_w == 0u && declared_h == 0u && ref.target_width > 0u && ref.target_height > 0u) {
+            declared_w = std::min(ref.target_width, detail::kMaxVguiCanvasDim);
+            declared_h = std::min(ref.target_height, detail::kMaxVguiCanvasDim);
+        }
         const std::vector<u8> bytes = load_bytes(ref.path);
         if (bytes.empty()) {
             continue;
@@ -852,6 +978,11 @@ template <typename TileLoader>
         canvas_h = std::max(canvas_h, clamped_bottom);
 
         decoded.push_back(DecodedTile{ref.x, ref.y, std::move(img)});
+    }
+
+    if (declared_w > 0u && declared_h > 0u) {
+        canvas_w = std::min(canvas_w, declared_w);
+        canvas_h = std::min(canvas_h, declared_h);
     }
 
     if (decoded.empty() || canvas_w == 0u || canvas_h == 0u) {
@@ -1025,12 +1156,8 @@ template <typename SpriteLoader>
             continue;
         }
 
-        bool is_additive = false;
-        if (model.tex_format == SprTexFormat::Additive || model.tex_format == SprTexFormat::IndexAlpha) {
-            is_additive = true;
-        } else if (model.tex_format == SprTexFormat::Normal && detail::vgui_frame_has_dark_corners(frame)) {
-            is_additive = true;
-        }
+        const bool is_additive =
+            (model.tex_format == SprTexFormat::Additive || model.tex_format == SprTexFormat::IndexAlpha);
 
         sheet_lookup.emplace(key_lower, sheets.size());
         sheets.push_back(LoadedSheet{

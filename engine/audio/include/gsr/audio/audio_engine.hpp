@@ -3,6 +3,7 @@
 #include "gsr/audio/wav.hpp"
 #include "gsr/core/types.hpp"
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <deque>
@@ -42,6 +43,8 @@ class AudioEngine {
 public:
     static constexpr u32 kOutputSampleRate = 44100;
     static constexpr u32 kMaxVoices = 32;
+    static constexpr std::size_t kMaxVoiceSpeakers = 8;
+    static constexpr std::size_t kRetiredClipsReserve = 256;
 
     AudioEngine();
     ~AudioEngine();
@@ -76,6 +79,7 @@ public:
 
     // Enqueues mono 16-bit PCM voice chat audio (resampled to mixer output rate, bounded to ~0.5s).
     void push_voice_pcm(std::span<const i16> mono_pcm, u32 sample_rate = 16000u, f32 volume = 1.0f);
+    void push_voice_pcm(const i16* samples, std::size_t count, u32 sample_rate, u8 speaker_slot = 0u, f32 volume = 1.0f);
 
     // Thread-safe real-time stereo float32 mixer (interleaved L, R in [-1, 1]).
     // Called by native audio callbacks and directly testable in unit tests.
@@ -108,7 +112,15 @@ private:
         f32 max_distance = 1100.0f;
     };
 
+    struct VoiceSpeakerStream {
+        std::deque<f32> pcm_queue;
+        f64 resample_phase = 0.0;
+        f32 last_sample = 0.0f;
+        bool has_last_sample = false;
+    };
+
     struct NativeBackend;
+    void maybe_reopen_backend();
 
     static std::string normalize_key(std::string_view key);
 
@@ -128,8 +140,9 @@ private:
     Vec3 listener_pos_{0.0f, 64.0f, 0.0f};
     Vec3 listener_right_{1.0f, 0.0f, 0.0f};
 
-    std::deque<f32> voice_pcm_queue_;
+    std::array<VoiceSpeakerStream, kMaxVoiceSpeakers> voice_speakers_{};
 
+    std::mutex backend_mutex_;
     std::unique_ptr<NativeBackend> native_;
 };
 

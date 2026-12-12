@@ -429,6 +429,11 @@ Result<BspWorldMesh> build_bsp30_world(
                             }
                         } catch (...) {
                         }
+                    } else if (const auto angs_it = ent.kv.find("angles"); angs_it != ent.kv.end()) {
+                        Vec3 pyr{};
+                        if (parse_vec3_string(angs_it->second, pyr)) {
+                            world.spawn_yaw_radians = (pyr.y - 90.0f) * math::kPi / 180.0f;
+                        }
                     }
                 }
             }
@@ -475,7 +480,7 @@ Result<BspWorldMesh> build_bsp30_world(
                             sri.alpha = std::clamp((has_ramt ? ramt : 255.0f) / 255.0f, 0.0f, 1.0f);
                         } else if (rm == 4) {
                             sri.blend_mode = 0u;
-                            sri.alpha = 1.0f;
+                            sri.alpha = (has_ramt && ramt <= 0.0f) ? 0.0f : 1.0f;
                             sri.alpha_cutout = true;
                         }
                         if (sri.blend_mode != 0u || sri.alpha_cutout) {
@@ -499,6 +504,11 @@ Result<BspWorldMesh> build_bsp30_world(
                                         prop.yaw_radians = deg * math::kPi / 180.0f;
                                     }
                                 } catch (...) {
+                                }
+                            } else if (const auto angs_it = ent.kv.find("angles"); angs_it != ent.kv.end()) {
+                                Vec3 pyr{};
+                                if (parse_vec3_string(angs_it->second, pyr)) {
+                                    prop.yaw_radians = pyr.y * math::kPi / 180.0f;
                                 }
                             }
                             world.studio_props.push_back(std::move(prop));
@@ -1033,7 +1043,7 @@ Result<BspWorldMesh> build_bsp30_world(
             };
             const Vec3 center_y = goldsrc_to_yup(center_g);
             const u32 first_v = static_cast<u32>(world.vertices.size());
-            if (!submodel_hidden[mid] && !(sri.blend_mode != 0u && sri.alpha <= 0.001f)) {
+            if (!submodel_hidden[mid] && sri.alpha > 0.001f) {
                 process_face_range(
                     models[m].firstface,
                     models[m].numfaces,

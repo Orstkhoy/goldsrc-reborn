@@ -25,6 +25,14 @@ public:
     virtual void draw_fill_rgba(f32 x, f32 y, f32 w, f32 h, u8 r, u8 g, u8 b, u8 a) = 0;
     virtual void draw_text(f32 x, f32 y, std::string_view text, f32 r, f32 g, f32 b, f32 a) = 0;
     virtual void draw_sprite_rect(i32 sprite_handle, i32 frame, f32 x, f32 y, f32 w, f32 h, f32 r, f32 g, f32 b, bool additive) = 0;
+    virtual void draw_sprite_rect_cropped(
+        i32 sprite_handle, i32 frame,
+        f32 x, f32 y, f32 w, f32 h,
+        f32 src_x, f32 src_y, f32 u0, f32 v0, f32 u1, f32 v1,
+        f32 r, f32 g, f32 b, bool additive) {
+        (void)src_x; (void)src_y; (void)u0; (void)v0; (void)u1; (void)v1;
+        draw_sprite_rect(sprite_handle, frame, x, y, w, h, r, g, b, additive);
+    }
     virtual i32 load_hud_sprite(const std::string& path, i32& out_w, i32& out_h, i32& out_frames) = 0;
 
     virtual void play_sound_by_name(const std::string& name, f32 volume) = 0;
@@ -133,6 +141,7 @@ private:
     f32 text_rgb_[3] = {1.0f, 0.72f, 0.20f};
     std::array<std::string, 16> cvar_ring_{};
     std::size_t cvar_ring_cursor_ = 0;
+    std::vector<void*> studio_allocs_;
 };
 
 } // namespace gsr::compat

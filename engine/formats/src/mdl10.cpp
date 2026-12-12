@@ -283,10 +283,17 @@ void decode_mdl_textures_from_buffer(
             const u8* palette = src_bytes.data() + pal_ofs;
             for (std::size_t p = 0; p < px_count; ++p) {
                 const u8 ci = indices[p];
-                tex.rgba8[p * 4 + 0] = palette[ci * 3 + 0];
-                tex.rgba8[p * 4 + 1] = palette[ci * 3 + 1];
-                tex.rgba8[p * 4 + 2] = palette[ci * 3 + 2];
-                tex.rgba8[p * 4 + 3] = (tex.alpha_masked && ci == 255) ? 0u : 255u;
+                if (tex.alpha_masked && ci == 255u) {
+                    tex.rgba8[p * 4 + 0] = 0u;
+                    tex.rgba8[p * 4 + 1] = 0u;
+                    tex.rgba8[p * 4 + 2] = 0u;
+                    tex.rgba8[p * 4 + 3] = 0u;
+                } else {
+                    tex.rgba8[p * 4 + 0] = palette[ci * 3 + 0];
+                    tex.rgba8[p * 4 + 1] = palette[ci * 3 + 1];
+                    tex.rgba8[p * 4 + 2] = palette[ci * 3 + 2];
+                    tex.rgba8[p * 4 + 3] = 255u;
+                }
             }
             out_textures.push_back(std::move(tex));
         }

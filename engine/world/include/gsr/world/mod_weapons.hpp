@@ -121,6 +121,7 @@ public:
     void reset_loadout(u8 team = 2);
 
     bool give_weapon(std::string_view classname, bool select_now = true);
+    bool give_weapon_with_ammo(std::string_view classname, i32 clip, i32 reserve, bool auto_select = false);
     bool select_by_index(u32 idx);
     bool select_slot(u8 hud_slot);
     void cycle_weapon(int dir);
@@ -144,7 +145,7 @@ public:
     void set_money(int amount) noexcept;
     void add_money(int delta) noexcept;
     bool buy_weapon(std::string_view classname, u8 team);
-    void refill_all_ammo() noexcept;
+    bool refill_all_ammo() noexcept;
     bool refill_slot_ammo(u8 hud_slot) noexcept;
     [[nodiscard]] std::vector<const DynamicWeaponDef*> buy_catalog(u8 team) const;
 
@@ -266,7 +267,7 @@ public:
 
     void reset();
     // Advances round state machine; returns true if a phase transition occurred.
-    bool step(f32 dt, bool ct_alive, bool t_alive);
+    bool step(f32 dt, bool ct_alive, bool t_alive, bool is_hostage_map = false);
     bool plant_bomb();
     bool defuse_bomb();
     bool force_round_end(bool ct_won, std::string_view banner);

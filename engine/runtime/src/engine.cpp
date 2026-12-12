@@ -901,9 +901,15 @@ void Engine::register_default_cvars_and_commands() {
             toggle_buy_menu();
             return;
         }
+        std::string reason;
+        if (!can_buy_now(reason)) {
+            play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+            console_.print(reason);
+            return;
+        }
         std::string item = formats::to_lower_ascii(args[1]);
         if (item == "vest") {
-            if (mod_arsenal_.money() >= 650) {
+            if (hud_suit_ < 100 && mod_arsenal_.money() >= 650) {
                 mod_arsenal_.add_money(-650);
                 hud_suit_ = 100; suit_f_ = 100.0f;
                 last_bought_vest_ = true;
@@ -915,8 +921,9 @@ void Engine::register_default_cvars_and_commands() {
             return;
         }
         if (item == "vesthelm") {
-            if (mod_arsenal_.money() >= 1000) {
-                mod_arsenal_.add_money(-1000);
+            const int cost = (hud_suit_ >= 100 && !cs_has_helmet_) ? 350 : 1000;
+            if ((!cs_has_helmet_ || hud_suit_ < 100) && mod_arsenal_.money() >= cost) {
+                mod_arsenal_.add_money(-cost);
                 hud_suit_ = 100; suit_f_ = 100.0f; cs_has_helmet_ = true;
                 last_bought_helmet_ = true;
                 play_sound_auto({"items/ammopickup2.wav", {}, false, 0.72f, 1.0f});
@@ -927,7 +934,7 @@ void Engine::register_default_cvars_and_commands() {
             return;
         }
         if (item == "defuser") {
-            if (cs_player_team_ == 2u && mod_arsenal_.money() >= 200) {
+            if (cs_player_team_ == 2u && !cs_has_defuse_kit_ && mod_arsenal_.money() >= 200) {
                 mod_arsenal_.add_money(-200);
                 cs_has_defuse_kit_ = true;
                 last_bought_defuser_ = true;
@@ -978,12 +985,8 @@ void Engine::register_default_cvars_and_commands() {
             return;
         }
         const std::string t = formats::to_lower_ascii(args[1]);
-        cs_player_team_ = (t == "t" || t == "terrorist" || t == "1") ? 1u : 2u;
-        if (mod_arsenal_.is_active()) {
-            mod_arsenal_.reset_loadout(cs_player_team_);
-            upload_active_viewmodel();
-        }
-        console_.print(std::string("Switched CS team to ") + (cs_player_team_ == 1 ? "Terrorist (Glock-18)" : "Counter-Terrorist (USP)"));
+        const int opt = (t == "t" || t == "terrorist" || t == "1") ? 1 : 2;
+        team_menu_select(opt);
     }, "Switch Counter-Strike team (cs_team <ct|t>)");
 
     console_.register_command("changelevel", [this](const std::vector<std::string>& args) {
@@ -1175,25 +1178,40 @@ void Engine::register_default_cvars_and_commands() {
             if (t == "t" || t == "1" || t == "terrorist") team = world::kCsTeamT;
             else if (t == "ct" || t == "2" || t == "counter-terrorist") team = world::kCsTeamCT;
         }
-        const i32 id = cs_match_.add_bot(team);
+        const bool spawn_alive = cs_round_.is_freeze_time() || cs_round_elapsed_s_ < 15.0f || cs_match_.bots().empty();
+        const i32 id = cs_match_.add_bot(team, cs_player_team_, spawn_alive);
         if (id > 0) {
-            console_.print("Added CS bot #" + std::to_string(id) + " (total=" + std::to_string(cs_match_.bots().size()) + ")");
+            const int n = static_cast<int>(cs_match_.bots().size());
+            console_.set_cvar("bot_quota", std::to_string(n));
+            console_.print("Added CS bot #" + std::to_string(id) + " (total=" + std::to_string(n) + ")");
         }
     }, "Add an offline Counter-Strike bot (auto-balanced or specify t/ct)");
 
     console_.register_command("bot_add_t", [this](const std::vector<std::string>&) {
-        const i32 id = cs_match_.add_bot(world::kCsTeamT);
-        if (id > 0) console_.print("Added Terrorist bot #" + std::to_string(id));
+        const bool spawn_alive = cs_round_.is_freeze_time() || cs_round_elapsed_s_ < 15.0f || cs_match_.bots().empty();
+        const i32 id = cs_match_.add_bot(world::kCsTeamT, cs_player_team_, spawn_alive);
+        if (id > 0) {
+            const int n = static_cast<int>(cs_match_.bots().size());
+            console_.set_cvar("bot_quota", std::to_string(n));
+            console_.print("Added Terrorist bot #" + std::to_string(id));
+        }
     }, "Add an offline Terrorist bot");
 
     console_.register_command("bot_add_ct", [this](const std::vector<std::string>&) {
-        const i32 id = cs_match_.add_bot(world::kCsTeamCT);
-        if (id > 0) console_.print("Added Counter-Terrorist bot #" + std::to_string(id));
+        const bool spawn_alive = cs_round_.is_freeze_time() || cs_round_elapsed_s_ < 15.0f || cs_match_.bots().empty();
+        const i32 id = cs_match_.add_bot(world::kCsTeamCT, cs_player_team_, spawn_alive);
+        if (id > 0) {
+            const int n = static_cast<int>(cs_match_.bots().size());
+            console_.set_cvar("bot_quota", std::to_string(n));
+            console_.print("Added Counter-Terrorist bot #" + std::to_string(id));
+        }
     }, "Add an offline Counter-Terrorist bot");
 
     console_.register_command("bot_kick", [this](const std::vector<std::string>& args) {
         const std::string filt = args.size() >= 2 ? args[1] : "";
         const int removed = cs_match_.kick_bots(filt);
+        const int n = static_cast<int>(cs_match_.bots().size());
+        console_.set_cvar("bot_quota", std::to_string(n));
         console_.print("Kicked " + std::to_string(removed) + " bot(s).");
     }, "Kick offline bots (all, t, ct, or name)");
 
@@ -2510,12 +2528,20 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     }
     cs_match_.load_from_bsp_entities(loaded_entities_, mesh);
     if (mod_manifest_.kind == formats::ModKind::CounterStrike && !pending_transition_.active) {
+        cs_spectating_ = false;
+        cs_round_.set_freeze_time(console_.get_float("mp_freezetime", 3.0f));
+        cs_round_.set_round_time(console_.get_float("mp_roundtime", 2.5f) * 60.0f);
+        cs_round_.set_c4_timer(console_.get_float("mp_c4timer", 45.0f));
+        cs_round_.reset();
+        if (mod_arsenal_.is_active()) {
+            mod_arsenal_.set_money(static_cast<int>(console_.get_float("mp_startmoney", 800.0f)));
+        }
         const int quota = static_cast<int>(console_.get_float("bot_quota", 0.0f));
         if (quota > 0) {
             cs_match_.set_bot_difficulty(static_cast<int>(console_.get_float("bot_difficulty", 1.0f)));
             cs_match_.set_bot_quota(quota, cs_player_team_);
         }
-        reset_cs_round_spawn(false);
+        reset_cs_round_spawn(true);
     }
 
     if (net_server_.is_running()) {
@@ -3239,6 +3265,15 @@ bool Engine::can_buy_now(std::string& out_reason) const {
 
 bool Engine::buy_menu_select_number(int num) {
     if (!buy_menu_open_) return false;
+    if (num != 0) {
+        std::string reason;
+        if (!can_buy_now(reason)) {
+            buy_menu_open_ = false;
+            play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+            console_.print(reason);
+            return false;
+        }
+    }
     if (num == 0) {
         if (buy_menu_category_ != 0) {
             buy_menu_category_ = 0;
@@ -3258,11 +3293,11 @@ bool Engine::buy_menu_select_number(int num) {
             return true;
         }
         if (num == 6 || num == 7) {
-            // Primary (6) or Secondary (7) Ammo refill ($60)
+            // Primary (6 -> slot 1) or Secondary (7 -> slot 2) Ammo refill ($60)
             const int cost = 60;
-            if (mod_arsenal_.money() >= cost) {
+            const u8 slot = (num == 6) ? 1u : 2u;
+            if (mod_arsenal_.money() >= cost && mod_arsenal_.refill_slot_ammo(slot)) {
                 mod_arsenal_.set_money(mod_arsenal_.money() - cost);
-                mod_arsenal_.refill_all_ammo();
                 play_sound_auto({"items/9mmclip1.wav", {}, false, 0.70f, 1.0f});
                 return true;
             }
@@ -3279,8 +3314,8 @@ bool Engine::buy_menu_select_number(int num) {
     }
 
     if (buy_menu_category_ == 8) {
-        // Equipment: 1=Kevlar ($650), 2=Kevlar+Helmet ($1000), 3=Flashbang ($200), 4=HE ($300), 5=Smoke ($300), 6=Defuse Kit ($200)
-        if (num == 1 && mod_arsenal_.money() >= 650) {
+        // Equipment: 1=Kevlar ($650), 2=Kevlar+Helmet ($1000 / $350 upgrade), 3=Flashbang ($200), 4=HE ($300), 5=Smoke ($300), 6=Defuse Kit ($200)
+        if (num == 1 && hud_suit_ < 100 && mod_arsenal_.money() >= 650) {
             mod_arsenal_.set_money(mod_arsenal_.money() - 650);
             hud_suit_ = 100;
             suit_f_ = 100.0f;
@@ -3289,20 +3324,23 @@ bool Engine::buy_menu_select_number(int num) {
             play_sound_auto({"items/ammopickup2.wav", {}, false, 0.72f, 1.0f});
             return true;
         }
-        if (num == 2 && mod_arsenal_.money() >= 1000) {
-            mod_arsenal_.set_money(mod_arsenal_.money() - 1000);
-            hud_suit_ = 100;
-            suit_f_ = 100.0f;
-            cs_has_helmet_ = true;
-            last_bought_helmet_ = true;
-            buy_menu_open_ = false;
-            play_sound_auto({"items/ammopickup2.wav", {}, false, 0.72f, 1.0f});
-            return true;
+        if (num == 2 && (!cs_has_helmet_ || hud_suit_ < 100)) {
+            const int cost = (hud_suit_ >= 100 && !cs_has_helmet_) ? 350 : 1000;
+            if (mod_arsenal_.money() >= cost) {
+                mod_arsenal_.set_money(mod_arsenal_.money() - cost);
+                hud_suit_ = 100;
+                suit_f_ = 100.0f;
+                cs_has_helmet_ = true;
+                last_bought_helmet_ = true;
+                buy_menu_open_ = false;
+                play_sound_auto({"items/ammopickup2.wav", {}, false, 0.72f, 1.0f});
+                return true;
+            }
         }
         if (num == 3) return mod_arsenal_.buy_weapon("weapon_flashbang", cs_player_team_) && ((buy_menu_open_ = false), upload_active_viewmodel(), true);
         if (num == 4) return mod_arsenal_.buy_weapon("weapon_hegrenade", cs_player_team_) && ((buy_menu_open_ = false), upload_active_viewmodel(), true);
         if (num == 5) return mod_arsenal_.buy_weapon("weapon_smokegrenade", cs_player_team_) && ((buy_menu_open_ = false), upload_active_viewmodel(), true);
-        if (num == 6 && cs_player_team_ == 2 && mod_arsenal_.money() >= 200) {
+        if (num == 6 && cs_player_team_ == 2 && !cs_has_defuse_kit_ && mod_arsenal_.money() >= 200) {
             mod_arsenal_.set_money(mod_arsenal_.money() - 200);
             cs_has_defuse_kit_ = true;
             last_bought_defuser_ = true;
@@ -3388,7 +3426,9 @@ void Engine::team_menu_select(int option) {
         return;
     }
     team_menu_open_ = false;
-    const bool team_changed = to_spec || (next_team != prev_team);
+    const bool was_spec = cs_spectating_;
+    const bool team_changed = (to_spec != was_spec) || (!to_spec && next_team != prev_team);
+    cs_spectating_ = to_spec;
     if (!to_spec) {
         cs_player_team_ = next_team;
     }
@@ -3406,7 +3446,6 @@ void Engine::team_menu_select(int option) {
         god_mode_ = false;
         apply_damage(10000.0f, true);
         god_mode_ = prev_god;
-        ++local_cs_deaths_;
         console_.print(to_spec ? "Joined Spectator — you have been slain." : "Switched teams — you will respawn next round.");
         play_ui_sound(true);
         return;
@@ -3510,9 +3549,9 @@ void Engine::reset_cs_round_spawn(bool reset_loadout) {
     restored_view_pitch_ = 0.0f;
     has_restored_view_angles_ = true;
 
-    hud_health_ = 100;
-    health_f_ = 100.0f;
-    player_dead_ = false;
+    hud_health_ = cs_spectating_ ? 0 : 100;
+    health_f_ = cs_spectating_ ? 0.0f : 100.0f;
+    player_dead_ = cs_spectating_;
     drown_timer_ = 0.0f;
     flashlight_on_ = false;
     flash_rgba_[3] = 0.0f;
@@ -3538,7 +3577,7 @@ void Engine::reset_cs_round_spawn(bool reset_loadout) {
 
     // Reset C4, hostages, dropped weapons, grenades & offline CS bots for the new round
     cs_match_.set_c4_timer_duration(console_.get_float("mp_c4timer", 45.0f));
-    const bool give_c4 = (cs_player_team_ == world::kCsTeamT && cs_match_.has_bomb_sites());
+    const bool give_c4 = (!cs_spectating_ && cs_player_team_ == world::kCsTeamT && cs_match_.has_bomb_sites());
     cs_match_.reset_bomb_state(give_c4);
     if (give_c4 && mod_arsenal_.is_active()) {
         mod_arsenal_.give_weapon("weapon_c4", false);
@@ -3551,7 +3590,9 @@ void Engine::reset_cs_round_spawn(bool reset_loadout) {
         local_cs_kills_ = 0;
         local_cs_deaths_ = 0;
     }
-    cs_match_.reset_bots_for_new_round(reset_loadout, static_cast<int>(console_.get_float("mp_startmoney", 800.0f)));
+    const auto& last_rev = cs_round_.last_event();
+    const u8 win_team = last_rev.round_ended ? (last_rev.ct_won ? world::kCsTeamCT : world::kCsTeamT) : world::kCsTeamNone;
+    cs_match_.reset_bots_for_new_round(reset_loadout, static_cast<int>(console_.get_float("mp_startmoney", 800.0f)), win_team);
 }
 
 void Engine::push_local_voice_pcm(std::span<const i16> pcm_16k) {
@@ -3583,7 +3624,7 @@ void Engine::apply_cs_match_events(const world::CsMatchEvents& ev) {
     }
     for (const auto& pk : ev.picked_up_weapons) {
         if (mod_arsenal_.is_active()) {
-            mod_arsenal_.give_weapon(pk.classname, false);
+            mod_arsenal_.give_weapon_with_ammo(pk.classname, pk.clip, pk.reserve, false);
             upload_active_viewmodel();
         }
         play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
@@ -3601,12 +3642,11 @@ void Engine::apply_cs_match_events(const world::CsMatchEvents& ev) {
         flash_blind_max_ = std::max(flash_blind_max_, dur);
         trigger_screen_flash(1.0f, 1.0f, 1.0f, std::clamp(ev.flash_blind_intensity, 0.35f, 1.0f));
     }
+    if (ev.player_he_kills != 0) {
+        local_cs_kills_ += ev.player_he_kills;
+    }
     if (ev.player_damaged && ev.player_damage > 0.0f && !player_dead_) {
-        const bool was_alive = !player_dead_;
-        apply_damage(ev.player_damage, false);
-        if (was_alive && player_dead_) {
-            ++local_cs_deaths_;
-        }
+        apply_cs_damage(ev.player_damage, ev.player_armor_penetration, false);
     }
     if (ev.bomb_planted) {
         if (mod_arsenal_.remove_weapon("weapon_c4")) {
@@ -3755,17 +3795,19 @@ void Engine::detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damag
     trigger_screen_flash(1.0f, 0.72f, 0.28f, 0.16f);
 
     if (radius > 1.0f) {
-        // Splash damage to NPCs
+        auto has_blast_los = [&](Vec3 target_g) -> bool {
+            const Vec3 start_g{pos_goldsrc.x, pos_goldsrc.y, pos_goldsrc.z + 4.0f};
+            const auto tr = collision_.trace_hull(start_g, target_g, 0u);
+            return tr.fraction >= 0.96f;
+        };
+        // Splash damage to NPCs (wall-occluded)
         for (std::size_t ni = 0; ni < world_sim_.npcs().size(); ++ni) {
             const auto& npc = world_sim_.npcs()[ni];
             if (!npc.alive) continue;
-            const Vec3 d{
-                npc.origin_goldsrc.x - pos_goldsrc.x,
-                npc.origin_goldsrc.y - pos_goldsrc.y,
-                (npc.origin_goldsrc.z + npc.height * 0.5f) - pos_goldsrc.z
-            };
+            const Vec3 npc_mid{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + npc.height * 0.5f};
+            const Vec3 d{npc_mid.x - pos_goldsrc.x, npc_mid.y - pos_goldsrc.y, npc_mid.z - pos_goldsrc.z};
             const f32 dist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
-            if (dist < radius) {
+            if (dist < radius && has_blast_los(npc_mid)) {
                 const f32 falloff = 1.0f - (dist / radius);
                 (void)world_sim_.damage_npc(npc.id, damage * falloff);
             }
@@ -3784,11 +3826,11 @@ void Engine::detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damag
                 (void)world_sim_.damage_entity(box.entity_id, damage * falloff);
             }
         }
-        // Self-damage + rocket-jump pushback if player is inside blast radius
+        // Self-damage + rocket-jump pushback if player is inside blast radius (wall-occluded)
         const Vec3 po = player_.origin_goldsrc();
         const Vec3 dp{po.x - pos_goldsrc.x, po.y - pos_goldsrc.y, po.z - pos_goldsrc.z};
         const f32 pdist = std::sqrt(dp.x * dp.x + dp.y * dp.y + dp.z * dp.z);
-        if (pdist < radius * 0.85f) {
+        if (pdist < radius * 0.85f && has_blast_los(po)) {
             const f32 falloff = 1.0f - (pdist / (radius * 0.85f));
             apply_damage(damage * 0.45f * falloff, false);
             if (pdist > 1.0f) {
@@ -4124,15 +4166,50 @@ void Engine::apply_damage(f32 amount, bool bypass_armor) {
 
     if (health_f_ <= 0.0f) {
         player_dead_ = true;
+        buy_menu_open_ = false;
         flashlight_on_ = false;
         hud_health_ = 0;
+        if (mod_manifest_.kind == formats::ModKind::CounterStrike) {
+            ++local_cs_deaths_;
+        }
         console_.print("Player died — press Jump or Fire to respawn.");
+    }
+}
+
+void Engine::apply_cs_damage(f32 amount, f32 armor_penetration, bool headshot) {
+    if (amount <= 0.0f || god_mode_ || player_dead_) return;
+    f32 hp_loss = amount;
+    const bool armored = (suit_f_ > 0.0f) && (!headshot || cs_has_helmet_);
+    if (armored) {
+        const f32 ratio = std::clamp(armor_penetration, 0.45f, 1.0f);
+        const f32 desired_hp = amount * ratio;
+        const f32 desired_armor = (amount - desired_hp) * 0.5f;
+        if (desired_armor <= suit_f_) {
+            suit_f_ -= desired_armor;
+            hp_loss = desired_hp;
+        } else {
+            const f32 absorbed = suit_f_ * 2.0f;
+            suit_f_ = 0.0f;
+            hp_loss = std::max(0.0f, amount - absorbed);
+        }
+    }
+    health_f_ = std::max(0.0f, health_f_ - hp_loss);
+    hud_health_ = static_cast<int>(std::ceil(health_f_));
+    hud_suit_ = static_cast<int>(std::ceil(suit_f_));
+    trigger_screen_flash(0.92f, 0.08f, 0.06f, std::clamp(amount / 65.0f, 0.22f, 0.65f));
+    play_sound_auto({"player/pl_pain2.wav", {}, false, 0.78f, 1.0f});
+    if (health_f_ <= 0.0f) {
+        player_dead_ = true;
+        buy_menu_open_ = false;
+        flashlight_on_ = false;
+        hud_health_ = 0;
+        ++local_cs_deaths_;
     }
 }
 
 void Engine::respawn_player() {
     if (mod_manifest_.kind == formats::ModKind::CounterStrike) {
-        reset_cs_round_spawn(true);
+        reset_cs_round_spawn(false);
         play_sound_auto({"items/suitchargeok1.wav", {}, false, 0.7f, 1.0f});
         return;
     }
@@ -4547,11 +4624,11 @@ void Engine::update_remote_player_meshes() {
             device_->update_dynamic_entities(scratch_remote_verts_, scratch_remote_batches_);
             return;
         }
-        scratch_remote_verts_.clear();
-        scratch_remote_batches_.clear();
     }
 
+    const bool skip_proc_remotes = (remote_player_mdl_loaded_ && !remotes.empty());
     for (const auto& rp : remotes) {
+        if (skip_proc_remotes) break;
         if (!rp.alive) continue;
         // GoldSrc hull origin sits 36u above feet standing (18u crouching)
         const f32 half_h = rp.crouching ? 18.0f : 36.0f;
@@ -5091,13 +5168,16 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         // Sync CS round CVars and step round state machine (runs even while dead so round resets!)
         cs_round_.set_freeze_time(console_.get_float("mp_freezetime", 3.0f));
         cs_round_.set_round_time(console_.get_float("mp_roundtime", 2.5f) * 60.0f);
-        cs_round_.set_c4_timer(console_.get_float("mp_c4timer", 45.0f));
+        // Keep CsRoundManager's C4 timer slightly above CsMatchSystem so CsMatchSystem is the single authoritative detonator
+        if (!cs_match_.c4_planted()) {
+            cs_round_.set_c4_timer(console_.get_float("mp_c4timer", 45.0f) + 2.0f);
+        }
         const int ct_bots_alive = cs_match_.alive_ct_bots();
         const int t_bots_alive = cs_match_.alive_t_bots();
         const bool has_bots = !cs_match_.bots().empty();
-        const bool ct_alive = (cs_player_team_ == 2u && !player_dead_) || (ct_bots_alive > 0) || (!has_bots && cs_player_team_ != 2u);
-        const bool t_alive = (cs_player_team_ == 1u && !player_dead_) || (t_bots_alive > 0) || (!has_bots && cs_player_team_ != 1u);
-        if (cs_round_.step(dt, ct_alive, t_alive)) {
+        const bool ct_alive = (!cs_spectating_ && cs_player_team_ == 2u && !player_dead_) || (ct_bots_alive > 0) || (!has_bots && (cs_spectating_ || cs_player_team_ != 2u));
+        const bool t_alive = (!cs_spectating_ && cs_player_team_ == 1u && !player_dead_) || (t_bots_alive > 0) || (!has_bots && (cs_spectating_ || cs_player_team_ != 1u));
+        if (cs_round_.step(dt, ct_alive, t_alive, cs_match_.has_hostages())) {
             const auto& rev = cs_round_.last_event();
             if (rev.round_ended) {
                 const int award = (cs_player_team_ == 2u) ? rev.ct_money_award : rev.t_money_award;
@@ -5132,20 +5212,35 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         if (is_cs_mode) {
             const Vec3 p_g = player_.origin_goldsrc();
             const Vec3 p_eye_g = physics::BspCollisionWorld::yup_to_goldsrc(player_.eye_position_yup());
+            const bool ff = console_.get_bool("mp_friendlyfire", false);
             world::CsMatchEvents mev{};
-            cs_match_.step_player_c4(p_g, cs_player_team_, false, false, false, dt, mev, &collision_);
-            cs_match_.step_hostages(p_g, collision_, dt, mev);
-            cs_match_.step_grenades(collision_, p_eye_g, {1.0f, 0.0f, 0.0f}, dt, mev);
+            cs_match_.step_player_c4(p_g, cs_player_team_, false, false, false, dt, mev, &collision_, false);
+            cs_match_.step_hostages(p_g, collision_, dt, mev, false, cs_player_team_);
+            cs_match_.step_grenades(collision_, p_eye_g, {1.0f, 0.0f, 0.0f}, dt, mev, ff);
             cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, false, cs_round_.is_freeze_time(), dt, mev);
             apply_cs_match_events(mev);
         }
         step_sparks_and_decals(dt);
         if (net_client_.state() != net::ClientConnState::Disconnected) {
-            net_client_.send_user_cmd(cmd, static_cast<u8>(weapons_.active_weapon()), dt, net_clock_s_);
+            net_cmd_accum_s_ += dt;
+            if (net_cmd_accum_s_ >= (1.0f / 120.0f)) {
+                net_cmd_accum_s_ = 0.0f;
+                net_client_.send_user_cmd(cmd, static_cast<u8>(weapons_.active_weapon()), dt, net_clock_s_);
+            }
             if (net_server_.is_running()) {
                 net_server_.tick(collision_, net_clock_s_, 0.0f);
             }
             net_client_.poll(net_clock_s_);
+            if (net_client_.is_connected()) {
+                net_client_.tick(dt);
+                if (console_.get_bool("voice_enable", true)) {
+                    for (const auto& vp : net_client_.consume_voice_packets()) {
+                        audio_.push_voice_pcm(vp.pcm_16k.data(), vp.pcm_16k.size(), 16000u, vp.sender_slot);
+                    }
+                } else {
+                    (void)net_client_.consume_voice_packets();
+                }
+            }
             if (const auto* ls = net_client_.local_player_state(); ls != nullptr) {
                 hud_health_ = static_cast<int>(ls->health);
                 hud_suit_ = static_cast<int>(ls->armor);
@@ -5156,7 +5251,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                     net_client_.reconcile_local_player(player_, collision_);
                 }
             }
-        } else if ((cmd.jump || cmd.fire) && !(is_cs_mode && !cs_match_.bots().empty())) {
+        } else if ((cmd.jump || cmd.fire) && !cs_spectating_ && !(is_cs_mode && !cs_match_.bots().empty())) {
             respawn_player();
         }
         audio_.update_listener(player_.eye_position_yup(), cmd.yaw, cmd.pitch);
@@ -5176,7 +5271,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     mp.sv_stopspeed     = console_.get_float("sv_stopspeed", 100.0f);
     mp.sv_stepsize      = console_.get_float("sv_stepsize", 18.0f);
     mp.cs_movement      = is_cs_mode;
-    mp.frozen           = is_cs_mode && (cs_round_.is_freeze_time() || cs_match_.planting_active());
+    mp.frozen           = is_cs_mode && (cs_round_.is_freeze_time() || cs_match_.planting_active() || cs_match_.defusing_active());
     mp.auto_bhop        = console_.get_bool("sv_autobunnyhopping", false);
     mp.weapon_max_speed = mod_arsenal_.is_active() ? mod_arsenal_.active_max_speed() : 250.0f;
     player_.set_params(mp);
@@ -5343,12 +5438,13 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         world::CsMatchEvents mev{};
         const auto* active_d = mod_arsenal_.is_active() ? mod_arsenal_.active_def() : nullptr;
         const bool holding_c4_fire = (active_d != nullptr && active_d->classname == "weapon_c4" && cmd.fire && !buy_menu_open_);
-        cs_match_.step_player_c4(p_g, cs_player_team_, holding_c4_fire, cmd.use, cs_has_defuse_kit_, dt, mev, &collision_);
+        const bool ff = console_.get_bool("mp_friendlyfire", false);
+        cs_match_.step_player_c4(p_g, cs_player_team_, holding_c4_fire, cmd.use, cs_has_defuse_kit_, dt, mev, &collision_, player_.is_on_ground());
         if (cmd.use && !prev_use_pressed_) {
             (void)cs_match_.try_use_hostage(p_g, cs_player_team_, mev);
         }
-        cs_match_.step_hostages(p_g, collision_, dt, mev);
-        cs_match_.step_grenades(collision_, p_eye_g, p_fwd_g, dt, mev);
+        cs_match_.step_hostages(p_g, collision_, dt, mev, !player_dead_, cs_player_team_);
+        cs_match_.step_grenades(collision_, p_eye_g, p_fwd_g, dt, mev, ff);
         bool has_primary = false, has_pistol = false;
         if (mod_arsenal_.is_active()) {
             for (u32 idx : mod_arsenal_.owned_weapons()) {
@@ -5379,10 +5475,11 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     bool fired = false;
     if (mod_arsenal_.is_active()) {
         world::ModFireEvent mev{};
+        const bool cs_block_weapons = buy_menu_open_ || (is_cs_mode && (cs_round_.is_freeze_time() || cs_match_.planting_active() || cs_match_.defusing_active()));
         fired = mod_arsenal_.step(
-            cmd.fire && !buy_menu_open_,
-            cmd.reload && !buy_menu_open_,
-            cmd.alt_fire && !buy_menu_open_,
+            cmd.fire && !cs_block_weapons,
+            cmd.reload && !cs_block_weapons,
+            cmd.alt_fire && !cs_block_weapons,
             player_.horizontal_speed_ups(),
             player_.is_on_ground(),
             dt,
@@ -5459,7 +5556,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             auto gkind = world::CsGrenade::Kind::HE;
             if (active_mod_cls == "weapon_flashbang") gkind = world::CsGrenade::Kind::Flashbang;
             else if (active_mod_cls == "weapon_smokegrenade") gkind = world::CsGrenade::Kind::Smoke;
-            cs_match_.throw_grenade(gkind, eye_g, look_g, cs_player_team_, -1);
+            cs_match_.throw_grenade(gkind, eye_g, look_g, cs_player_team_, -1, &collision_);
         } else if (fire_ev.projectile != world::ProjectileKind::Hitscan) {
             ActiveProjectile pr{};
             pr.kind = fire_ev.projectile;
@@ -5515,20 +5612,33 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                     const std::string wname = (mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr)
                         ? mod_arsenal_.active_def()->display_name
                         : std::string("Weapon");
+                    const f32 apen = (mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr)
+                        ? mod_arsenal_.active_def()->armor_penetration
+                        : 0.75f;
+                    bool is_teammate = false;
+                    for (const auto& b : cs_match_.bots()) {
+                        if (b.id == cs_hit.target_id) { is_teammate = (b.team == cs_player_team_); break; }
+                    }
                     const bool killed = cs_match_.damage_bot(
                         cs_hit.target_id,
                         fire_ev.damage_per_pellet,
                         cs_hit.headshot,
                         console_.get_string("name", "Player"),
                         wname,
-                        hit_ev
+                        hit_ev,
+                        apen,
+                        cs_player_team_,
+                        &collision_
                     );
                     hitmarker_timer_ = killed ? 0.32f : 0.18f;
                     hitmarker_kill_ = killed;
                     if (killed) {
-                        ++local_cs_kills_;
-                        if (mod_arsenal_.is_active()) {
-                            mod_arsenal_.add_money(300);
+                        if (is_teammate) {
+                            --local_cs_kills_;
+                            if (mod_arsenal_.is_active()) mod_arsenal_.add_money(-3300);
+                        } else {
+                            ++local_cs_kills_;
+                            if (mod_arsenal_.is_active()) mod_arsenal_.add_money(300);
                         }
                     }
                 }
@@ -5776,6 +5886,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             const auto wid = static_cast<world::WeaponId>(wi);
             weapons_.set_slot_state(wid, wid == world::WeaponId::Crowbar, 0, 0);
         }
+        weapons_.set_mp5_grenades(0);
         weapons_.select_weapon(world::WeaponId::Crowbar);
         upload_active_viewmodel();
     }
@@ -5889,43 +6000,44 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             }
         }
 
-        if (!pending_changelevel_.empty()) {
-            const std::string srv_map = std::move(pending_changelevel_);
-            pending_changelevel_.clear();
-            std::string clean_map = normalize_rel_key(srv_map);
-            if (clean_map.starts_with("maps/")) {
-                clean_map.erase(0, 5);
-            }
-            if (clean_map.ends_with(".bsp")) {
-                clean_map.erase(clean_map.size() - 4);
-            }
-            if (!clean_map.empty()) {
-                const std::string bsp_rel = "maps/" + clean_map + ".bsp";
-                const std::string label = clean_map + ".bsp";
+    }
 
-                std::unordered_map<std::string, std::vector<u8>> mem_assets;
-                {
-                    std::scoped_lock lock(asset_mutex_);
-                    mem_assets = registered_assets_;
+    if (!pending_changelevel_.empty()) {
+        const std::string srv_map = std::move(pending_changelevel_);
+        pending_changelevel_.clear();
+        std::string clean_map = normalize_rel_key(srv_map);
+        if (clean_map.starts_with("maps/")) {
+            clean_map.erase(0, 5);
+        }
+        if (clean_map.ends_with(".bsp")) {
+            clean_map.erase(clean_map.size() - 4);
+        }
+        if (!clean_map.empty()) {
+            const std::string bsp_rel = "maps/" + clean_map + ".bsp";
+            const std::string label = clean_map + ".bsp";
+
+            std::unordered_map<std::string, std::vector<u8>> mem_assets;
+            {
+                std::scoped_lock lock(asset_mutex_);
+                mem_assets = registered_assets_;
+            }
+            std::optional<std::vector<u8>> bytes = load_asset_bytes(bsp_rel, active_asset_dirs_, mem_assets);
+            if (!bytes) {
+                if (auto vfs_res = vfs_.read_file(bsp_rel); vfs_res) {
+                    bytes = std::move(vfs_res).value();
                 }
-                std::optional<std::vector<u8>> bytes = load_asset_bytes(bsp_rel, active_asset_dirs_, mem_assets);
-                if (!bytes) {
-                    if (auto vfs_res = vfs_.read_file(bsp_rel); vfs_res) {
-                        bytes = std::move(vfs_res).value();
-                    }
-                }
-                if (bytes) {
-                    core::log_info("Engine", "ServerBridge changelevel -> " + bsp_rel);
-                    const auto dirs = active_asset_dirs_;
-                    auto res = load_bsp_memory(bytes.value(), dirs, label);
-                    if (!res) {
-                        core::log_warn("Engine", "ServerBridge changelevel failed for " + bsp_rel + ": " + res.error().message);
-                    } else {
-                        return;
-                    }
+            }
+            if (bytes) {
+                core::log_info("Engine", "Changelevel -> " + bsp_rel);
+                const auto dirs = active_asset_dirs_;
+                auto res = load_bsp_memory(bytes.value(), dirs, label);
+                if (!res) {
+                    core::log_warn("Engine", "Changelevel failed for " + bsp_rel + ": " + res.error().message);
                 } else {
-                    core::log_warn("Engine", "ServerBridge changelevel target not found: " + bsp_rel);
+                    return;
                 }
+            } else {
+                core::log_warn("Engine", "Changelevel target not found: " + bsp_rel);
             }
         }
     }
@@ -5954,16 +6066,20 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         net_client_.tick(dt);
         if (console_.get_bool("voice_enable", true)) {
             for (const auto& vp : net_client_.consume_voice_packets()) {
-                audio_.push_voice_pcm(vp.pcm_16k);
+                audio_.push_voice_pcm(vp.pcm_16k.data(), vp.pcm_16k.size(), 16000u, vp.sender_slot);
             }
         } else {
             (void)net_client_.consume_voice_packets();
         }
     }
 
-    // Multiplayer Client Sync (Send UserCmd, Receive Snapshots, Reconcile, Chat & Killfeed)
+    // Multiplayer Client Sync (Rate-limited <=120Hz UserCmd, Snapshots, Reconcile, Chat & Killfeed)
     if (net_client_.state() != net::ClientConnState::Disconnected) {
-        net_client_.send_user_cmd(cmd, static_cast<u8>(weapons_.active_weapon()), dt, net_clock_s_);
+        net_cmd_accum_s_ += dt;
+        if (net_cmd_accum_s_ >= (1.0f / 120.0f)) {
+            net_cmd_accum_s_ = 0.0f;
+            net_client_.send_user_cmd(cmd, static_cast<u8>(weapons_.active_weapon()), dt, net_clock_s_);
+        }
         if (net_server_.is_running()) {
             net_server_.tick(collision_, net_clock_s_, 0.0f);
         }
@@ -6126,7 +6242,8 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     if (zoom_fov > 1.0f && zoom_fov < 89.0f && !player_dead_) {
         effective.fov_degrees = zoom_fov;
     }
-    const bool sniper_scoped = (zoom_fov > 1.0f && zoom_fov <= 42.0f && !player_dead_);
+    const bool is_hl1_magnum = (!mod_wep && weapons_.active_weapon() == world::WeaponId::Magnum357);
+    const bool sniper_scoped = (zoom_fov > 1.0f && zoom_fov <= 42.0f && !player_dead_ && !is_hl1_magnum);
     effective.draw_viewmodel = console_.get_bool("r_drawviewmodel", true) && !player_dead_ && !sniper_scoped;
     effective.muzzle_flash = mflash;
     effective.flashlight_on = flashlight_on_ && !player_dead_;
@@ -6154,6 +6271,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         st.suit = hud_suit_;
         st.is_scoped = sniper_scoped;
         st.is_dead = player_dead_;
+        st.mp_spectating = cs_spectating_;
         if (mod_wep) {
             const auto* mdef = mod_arsenal_.active_def();
             const auto* mslot = mod_arsenal_.active_slot_state();
