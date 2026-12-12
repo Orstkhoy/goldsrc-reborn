@@ -255,7 +255,8 @@ public:
         bool holding_use,
         bool has_defuse_kit,
         f32 dt,
-        CsMatchEvents& out_events
+        CsMatchEvents& out_events,
+        const physics::BspCollisionWorld* col = nullptr
     );
 
     // 3. Hostage Rescue
@@ -277,7 +278,8 @@ public:
         int clip,
         int reserve,
         bool is_c4 = false,
-        f32 pickup_cooldown_s = 0.75f
+        f32 pickup_cooldown_s = 0.75f,
+        const physics::BspCollisionWorld* col = nullptr
     );
 
     std::vector<CsPickupResult> try_pickup_weapons(

@@ -3083,6 +3083,148 @@ void test_v0817_bots_objectives_and_voice() {
     }
 }
 
+void test_v0818_gameplay_fixes() {
+    // 1. Auto-BHop is OFF by default (edge-triggered jump) and toggleable via MoveParams::auto_bhop.
+    {
+        const auto bsp_bytes = gsr::formats::generate_testchamber_bsp30();
+        auto world_res = gsr::formats::build_bsp30_world(bsp_bytes);
+        gsr::physics::BspCollisionWorld col;
+        auto col_res = col.load_from_bsp30(bsp_bytes);
+        expect(world_res.ok() && col_res.ok() && col_res.value(), "v0.8.18: testchamber collision built");
+
+        gsr::physics::MoveParams mp{};
+        expect(!mp.auto_bhop, "v0.8.18: MoveParams::auto_bhop defaults to false");
+
+        gsr::physics::PlayerMove pm;
+        pm.set_params(mp);
+        pm.spawn_at_yup(world_res.value().spawn_position, world_res.value().spawn_yaw_radians);
+        pm.set_noclip(false);
+
+        gsr::physics::MoveCommand idle{};
+        for (int i = 0; i < 60; ++i) pm.step(col, idle, 1.0f / 60.0f);
+        expect(pm.is_on_ground(), "v0.8.18: player settles on ground");
+
+        // Press and hold jump: first frame launches player upward.
+        gsr::physics::MoveCommand hold_jump{};
+        hold_jump.jump = true;
+        pm.step(col, hold_jump, 1.0f / 60.0f);
+        expect(!pm.is_on_ground() && pm.velocity_goldsrc().z > 150.0f,
+               "v0.8.18: initial jump press launches player upward");
+
+        // Keep holding jump through landing + 15+ extra frames: must NOT auto-rejump!
+        int ground_frames_while_holding = 0;
+        for (int i = 0; i < 120; ++i) {
+            pm.step(col, hold_jump, 1.0f / 60.0f);
+            if (pm.is_on_ground()) ++ground_frames_while_holding;
+        }
+        expect(ground_frames_while_holding >= 10,
+               "v0.8.18: holding Space does NOT auto-bhop when auto_bhop=false");
+
+        // Release jump for 1 frame, then press again -> jumps normally!
+        pm.step(col, idle, 1.0f / 60.0f);
+        pm.step(col, hold_jump, 1.0f / 60.0f);
+        expect(!pm.is_on_ground() && pm.velocity_goldsrc().z > 150.0f,
+               "v0.8.18: releasing and re-pressing Space jumps normally");
+
+        // Enable auto_bhop: holding jump across landing DOES auto-rejump!
+        mp.auto_bhop = true;
+        pm.set_params(mp);
+        int air_peaks = 0;
+        bool was_falling = false;
+        for (int i = 0; i < 180; ++i) {
+            const float prev_vz = pm.velocity_goldsrc().z;
+            pm.step(col, hold_jump, 1.0f / 60.0f);
+            if (prev_vz < -10.0f) was_falling = true;
+            if (was_falling && pm.velocity_goldsrc().z > 150.0f) {
+                ++air_peaks;
+                was_falling = false;
+            }
+        }
+        expect(air_peaks >= 1, "v0.8.18: sv_autobunnyhopping=1 re-enables holding Space to bhop");
+    }
+
+    // 2. C4 removed from ModArsenal after planting + C4 cannot fire bullets.
+    {
+        gsr::world::ModArsenal arsenal;
+        arsenal.configure(gsr::world::ModProfile::CounterStrike, gsr::world::build_cstrike_weapon_catalog());
+        arsenal.reset_loadout(1u); // Terrorist: Knife + Glock
+        expect(arsenal.give_weapon("weapon_c4", true), "v0.8.18: give and select weapon_c4");
+        expect(arsenal.active_def() != nullptr && arsenal.active_def()->classname == "weapon_c4",
+               "v0.8.18: weapon_c4 is active");
+
+        // Primary fire on C4 must NOT fire a hitscan bullet.
+        gsr::world::ModFireEvent fire_ev{};
+        std::string sound_ev;
+        const bool fired = arsenal.step(true, false, false, 0.0f, true, 1.0f / 60.0f, fire_ev, sound_ev);
+        expect(!fired, "v0.8.18: weapon_c4 cannot fire hitscan bullets");
+
+        // Remove C4 after planting -> no longer owned, switches to best remaining weapon.
+        expect(arsenal.remove_weapon("weapon_c4"), "v0.8.18: remove_weapon removes weapon_c4");
+        expect(arsenal.active_def() != nullptr && arsenal.active_def()->classname != "weapon_c4",
+               "v0.8.18: active weapon switches away from C4 after planting");
+        expect(!arsenal.remove_weapon("weapon_c4"), "v0.8.18: weapon_c4 is no longer owned after removal");
+    }
+
+    // 3. C4 lethal blast radius (1750u) & Gaussian falloff damage.
+    {
+        gsr::world::CsMatchSystem match;
+        gsr::formats::BspWorldMesh bsp{};
+        gsr::formats::BspSubmodelSpan sm{};
+        sm.model_index = 1u;
+        sm.mins_goldsrc = {-128.0f, -128.0f, -64.0f};
+        sm.maxs_goldsrc = { 128.0f,  128.0f, 128.0f};
+        bsp.submodels.push_back(sm);
+        std::vector<gsr::formats::BspEntityData> ents;
+        gsr::formats::BspEntityData e{};
+        e.classname = "func_bomb_target";
+        e.kv["model"] = "*1";
+        ents.push_back(e);
+        match.load_from_bsp_entities(ents, bsp);
+        match.set_c4_timer_duration(10.0f);
+        match.reset_bomb_state(true);
+
+        gsr::world::CsMatchEvents ev{};
+        bool planted = false;
+        for (int i = 0; i < 40; ++i) {
+            ev.clear();
+            match.step_player_c4({0.0f, 0.0f, 36.0f}, gsr::world::kCsTeamT, true, false, false, 0.1f, ev);
+            if (ev.bomb_planted) { planted = true; break; }
+        }
+        expect(planted && match.c4_planted(), "v0.8.18: player plants C4 in bombsite");
+
+        // Detonate C4 with player at 450u distance: must deal lethal (>= 100) blast damage!
+        bool exploded = false;
+        float blast_dmg = 0.0f;
+        for (int i = 0; i < 120; ++i) {
+            ev.clear();
+            match.step_player_c4({450.0f, 0.0f, 36.0f}, gsr::world::kCsTeamT, false, false, false, 0.1f, ev);
+            if (ev.bomb_exploded) {
+                exploded = true;
+                blast_dmg = ev.player_damage;
+                break;
+            }
+        }
+        expect(exploded, "v0.8.18: C4 detonates when timer expires");
+        expect(blast_dmg >= 100.0f, "v0.8.18: C4 blast deals lethal >= 100 damage at 450u distance");
+    }
+
+    // 4. Engine CVars: sv_autobunnyhopping=0 default, cl_righthand=1 default.
+    {
+        gsr::runtime::Engine eng;
+        gsr::runtime::EngineConfig cfg{};
+        cfg.graphics_backend = gsr::rhi::BackendType::Null;
+        cfg.load_default_testchamber = false;
+        expect(eng.initialize(cfg).ok(), "v0.8.18: Engine initializes cleanly on Null RHI");
+        expect(!eng.console().get_bool("sv_autobunnyhopping", true),
+               "v0.8.18: sv_autobunnyhopping defaults to 0");
+        expect(eng.console().get_bool("cl_righthand", false),
+               "v0.8.18: cl_righthand defaults to 1 (right-handed)");
+        eng.console().set_cvar("cl_righthand", "0");
+        expect(!eng.console().get_bool("cl_righthand", true),
+               "v0.8.18: cl_righthand toggles cleanly to 0 (left-handed)");
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -3119,10 +3261,11 @@ int main() {
     test_v0815_original_hl1_and_cs_ui();
     test_v0816_core_engine_upgrades();
     test_v0817_bots_objectives_and_voice();
+    test_v0818_gameplay_fixes();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.17 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.18 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

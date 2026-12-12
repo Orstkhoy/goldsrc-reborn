@@ -32,6 +32,7 @@ struct MoveParams {
     // v0.8.16 Authentic Mod-Driven Movement (CS 1.6 vs Half-Life 1)
     bool cs_movement = false;
     bool frozen = false;
+    bool auto_bhop = false;
     f32 weapon_max_speed = 250.0f;
     f32 walk_speed_ratio = 0.52f;
     f32 crouch_speed_ratio = 0.34f;
@@ -87,6 +88,7 @@ public:
         ladder_detach_timer_ = 0.0f;
         longjump_cooldown_ = 0.0f;
         stamina_timer_ = 0.0f;
+        prev_jump_ = false;
         base_velocity_ = {0.0f, 0.0f, 0.0f};
         gravity_scale_ = 1.0f;
     }
@@ -159,6 +161,7 @@ private:
     bool has_longjump_ = false;
     f32 longjump_cooldown_ = 0.0f;
     f32 stamina_timer_ = 0.0f;
+    bool prev_jump_ = false;
     bool on_ground_ = false;
     bool crouching_ = false;
     bool noclip_ = false;

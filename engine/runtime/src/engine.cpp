@@ -996,6 +996,8 @@ void Engine::register_default_cvars_and_commands() {
 
     console_.register_command("buyammo1", [this](const std::vector<std::string>&) {
         if (!mod_arsenal_.is_active()) return;
+        std::string reason;
+        if (!can_buy_now(reason)) { play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f}); return; }
         constexpr int kAmmoCost = 60;
         if (mod_arsenal_.money() >= kAmmoCost && mod_arsenal_.refill_slot_ammo(1u)) {
             mod_arsenal_.add_money(-kAmmoCost);
@@ -1007,6 +1009,8 @@ void Engine::register_default_cvars_and_commands() {
 
     console_.register_command("buyammo2", [this](const std::vector<std::string>&) {
         if (!mod_arsenal_.is_active()) return;
+        std::string reason;
+        if (!can_buy_now(reason)) { play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f}); return; }
         constexpr int kAmmoCost = 60;
         if (mod_arsenal_.money() >= kAmmoCost && mod_arsenal_.refill_slot_ammo(2u)) {
             mod_arsenal_.add_money(-kAmmoCost);
@@ -1018,6 +1022,8 @@ void Engine::register_default_cvars_and_commands() {
 
     console_.register_command("buyequip", [this](const std::vector<std::string>&) {
         if (!mod_arsenal_.is_active() || mod_arsenal_.profile() != world::ModProfile::CounterStrike) return;
+        std::string reason;
+        if (!can_buy_now(reason)) { play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f}); return; }
         team_menu_open_ = false;
         buy_menu_open_ = true;
         buy_menu_category_ = 8;
@@ -1027,6 +1033,8 @@ void Engine::register_default_cvars_and_commands() {
 
     console_.register_command("rebuy", [this](const std::vector<std::string>&) {
         if (!mod_arsenal_.is_active() || mod_arsenal_.profile() != world::ModProfile::CounterStrike) return;
+        std::string reason;
+        if (!can_buy_now(reason)) { play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f}); return; }
         bool bought_any = false;
         if (last_bought_helmet_ && mod_arsenal_.money() >= 1000 && (!cs_has_helmet_ || hud_suit_ < 100)) {
             mod_arsenal_.add_money(-1000);
@@ -1059,6 +1067,8 @@ void Engine::register_default_cvars_and_commands() {
 
     console_.register_command("autobuy", [this](const std::vector<std::string>&) {
         if (!mod_arsenal_.is_active() || mod_arsenal_.profile() != world::ModProfile::CounterStrike) return;
+        std::string reason;
+        if (!can_buy_now(reason)) { play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f}); return; }
         bool bought_any = false;
         if (mod_arsenal_.money() >= 1000 && (!cs_has_helmet_ || hud_suit_ < 100)) {
             mod_arsenal_.add_money(-1000);
@@ -1114,9 +1124,6 @@ void Engine::register_default_cvars_and_commands() {
         else if (t == "6" || t == "spec" || t == "spectator") opt = 6;
         if (opt != 0) {
             team_menu_select(opt);
-            if (opt == 1 || opt == 2 || opt == 5) {
-                reset_cs_round_spawn(true);
-            }
         }
     }, "Join a Counter-Strike team (1=T, 2=CT, 5=Auto, 6=Spectator)");
 
@@ -1156,6 +1163,7 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("bot_stop", "0", "Freeze CS bot movement and combat");
     console_.register_cvar("bot_freeze", "0", "Freeze CS bot movement while allowing aim");
     console_.register_cvar("mp_buyanywhere", "0", "Allow buying outside CS buy zones");
+    console_.register_cvar("sv_autobunnyhopping", "0", "Allow automatic bunnyhopping when holding jump (0/1)");
     console_.register_cvar("sv_voiceenable", "1", "Enable server voice chat relay");
     console_.register_cvar("voice_enable", "1", "Enable client voice chat playback and transmission");
     console_.register_cvar("voice_scale", "1.0", "Voice chat output volume multiplier");
@@ -2238,6 +2246,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     player_.set_noclip(!has_collision);
     projectiles_.clear();
     beam_trails_.clear();
+    explosions_.clear();
+    world_mdl_cache_.clear();
+    dyn_tex_atlas_dirty_ = true;
     rpg_laser_dot_visible_ = false;
     missing_sound_cache_.clear();
     if (!pending_transition_.active) {
@@ -3178,6 +3189,13 @@ void Engine::toggle_buy_menu() noexcept {
         return;
     }
     team_menu_open_ = false;
+    if (!buy_menu_open_) {
+        std::string reason;
+        if (!can_buy_now(reason)) {
+            console_.print(reason);
+            return;
+        }
+    }
     buy_menu_open_ = !buy_menu_open_;
     buy_menu_category_ = 0;
     buy_menu_selected_ = 0;
@@ -3197,6 +3215,26 @@ void Engine::buy_menu_move(int delta) noexcept {
         n = 7; // 6 equipment items + 0. Back
     }
     buy_menu_selected_ = (buy_menu_selected_ + delta + n) % n;
+}
+
+bool Engine::can_buy_now(std::string& out_reason) const {
+    if (mod_manifest_.kind != formats::ModKind::CounterStrike) return true;
+    if (player_dead_) {
+        out_reason = "You cannot buy while dead.";
+        return false;
+    }
+    if (!console_.get_bool("mp_buyanywhere", false) && !cs_match_.buy_zones().empty()) {
+        if (!cs_match_.is_in_buyzone(player_.origin_goldsrc(), cs_player_team_)) {
+            out_reason = "You are not in a buy zone!";
+            return false;
+        }
+    }
+    const f32 buytime_s = std::max(0.0f, console_.get_float("mp_buytime", 1.5f) * 60.0f);
+    if (buytime_s > 0.0f && cs_round_elapsed_s_ > buytime_s) {
+        out_reason = std::to_string(static_cast<int>(std::round(buytime_s))) + " seconds have passed. You can't buy anything now!";
+        return false;
+    }
+    return true;
 }
 
 bool Engine::buy_menu_select_number(int num) {
@@ -3335,20 +3373,48 @@ void Engine::team_menu_move(int delta) noexcept {
 }
 
 void Engine::team_menu_select(int option) {
+    const u8 prev_team = cs_player_team_;
+    u8 next_team = prev_team;
+    bool to_spec = false;
     if (option == 1) {
-        cs_player_team_ = 1;
+        next_team = 1;
     } else if (option == 2) {
-        cs_player_team_ = 2;
+        next_team = 2;
     } else if (option == 5) {
-        cs_player_team_ = (cs_player_team_ == 1) ? 2 : 1;
+        next_team = (prev_team == 1) ? 2 : 1;
     } else if (option == 6) {
-        team_menu_open_ = false;
-        play_ui_sound(true);
-        return;
+        to_spec = true;
     } else {
         return;
     }
     team_menu_open_ = false;
+    const bool team_changed = to_spec || (next_team != prev_team);
+    if (!to_spec) {
+        cs_player_team_ = next_team;
+    }
+    if (team_changed && has_world_ && !player_dead_) {
+        // Authentic CS 1.6: switching teams while alive slays the player & drops carried weapon/C4
+        if (cs_match_.player_has_c4()) {
+            const Vec3 p_g = player_.origin_goldsrc();
+            cs_match_.drop_weapon("weapon_c4", "C4 Explosive", "models/w_c4.mdl", p_g, 0, 1, true, 0.75f, &collision_);
+            cs_match_.set_player_has_c4(false);
+            (void)mod_arsenal_.remove_weapon("weapon_c4");
+        }
+        cs_has_helmet_ = false;
+        cs_has_defuse_kit_ = false;
+        const bool prev_god = god_mode_;
+        god_mode_ = false;
+        apply_damage(10000.0f, true);
+        god_mode_ = prev_god;
+        ++local_cs_deaths_;
+        console_.print(to_spec ? "Joined Spectator — you have been slain." : "Switched teams — you will respawn next round.");
+        play_ui_sound(true);
+        return;
+    }
+    if (to_spec) {
+        play_ui_sound(true);
+        return;
+    }
     cs_has_helmet_ = false;
     cs_has_defuse_kit_ = false;
     mod_arsenal_.reset_loadout(cs_player_team_);
@@ -3389,6 +3455,7 @@ bool Engine::drop_active_weapon() {
     if (const auto* adef = mod_arsenal_.active_def(); adef != nullptr) {
         dropped_cls = adef->classname;
         dropped_name = adef->display_name;
+        dropped_wm = adef->worldmodel_path;
         dropped_c4 = (adef->classname == "weapon_c4");
     }
     if (const auto* aslot = mod_arsenal_.active_slot_state(); aslot != nullptr) {
@@ -3403,7 +3470,7 @@ bool Engine::drop_active_weapon() {
         const Vec3 fwd_yup{std::sin(last_view_yaw_), 0.0f, -std::cos(last_view_yaw_)};
         const Vec3 fwd_g = physics::BspCollisionWorld::yup_to_goldsrc(fwd_yup);
         const Vec3 drop_pos_g{p_g.x + fwd_g.x * 36.0f, p_g.y + fwd_g.y * 36.0f, p_g.z - 16.0f};
-        cs_match_.drop_weapon(dropped_cls, dropped_name, dropped_wm, drop_pos_g, dropped_clip, dropped_res, dropped_c4);
+        cs_match_.drop_weapon(dropped_cls, dropped_name, dropped_wm, drop_pos_g, dropped_clip, dropped_res, dropped_c4, 0.75f, &collision_);
         if (dropped_c4) {
             cs_match_.set_player_has_c4(false);
         }
@@ -3476,6 +3543,10 @@ void Engine::reset_cs_round_spawn(bool reset_loadout) {
     if (give_c4 && mod_arsenal_.is_active()) {
         mod_arsenal_.give_weapon("weapon_c4", false);
     }
+    cs_round_elapsed_s_ = 0.0f;
+    flash_blind_timer_ = 0.0f;
+    flash_blind_max_ = 0.0f;
+    explosions_.clear();
     if (reset_loadout) {
         local_cs_kills_ = 0;
         local_cs_deaths_ = 0;
@@ -3518,14 +3589,17 @@ void Engine::apply_cs_match_events(const world::CsMatchEvents& ev) {
         play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
     }
     for (const auto& pos_g : ev.he_explosion_positions_g) {
-        spawn_impact_sparks(pos_g, {0.0f, 0.0f, 1.0f}, 20);
+        spawn_explosion_fx(pos_g, 125.0f, false);
     }
     if (ev.screen_shake > 0.0f) {
-        shake_timer_ = std::max(shake_timer_, 0.65f);
-        shake_amplitude_ = std::max(shake_amplitude_, ev.screen_shake);
+        shake_timer_ = std::max(shake_timer_, 0.85f);
+        shake_amplitude_ = std::max(shake_amplitude_, ev.screen_shake * 10.0f);
     }
     if (ev.flash_blind_intensity > 0.05f) {
-        trigger_screen_flash(1.0f, 1.0f, 1.0f, std::clamp(ev.flash_blind_intensity, 0.25f, 1.0f));
+        const f32 dur = std::max(1.2f, ev.flash_blind_duration_s);
+        flash_blind_timer_ = std::max(flash_blind_timer_, dur);
+        flash_blind_max_ = std::max(flash_blind_max_, dur);
+        trigger_screen_flash(1.0f, 1.0f, 1.0f, std::clamp(ev.flash_blind_intensity, 0.35f, 1.0f));
     }
     if (ev.player_damaged && ev.player_damage > 0.0f && !player_dead_) {
         const bool was_alive = !player_dead_;
@@ -3535,6 +3609,9 @@ void Engine::apply_cs_match_events(const world::CsMatchEvents& ev) {
         }
     }
     if (ev.bomb_planted) {
+        if (mod_arsenal_.remove_weapon("weapon_c4")) {
+            upload_active_viewmodel();
+        }
         (void)cs_round_.plant_bomb();
         play_sound_auto({"radio/bombpl.wav", {}, false, 0.85f, 1.0f});
     }
@@ -3547,7 +3624,7 @@ void Engine::apply_cs_match_events(const world::CsMatchEvents& ev) {
         }
     }
     if (ev.bomb_exploded) {
-        spawn_impact_sparks(ev.bomb_explode_pos_g, {0.0f, 0.0f, 1.0f}, 24);
+        spawn_explosion_fx(ev.bomb_explode_pos_g, 320.0f, true);
         if (cs_round_.force_round_end(false, "Target Successfully Bombed!")) {
             const auto& rev = cs_round_.last_event();
             const int award = (cs_player_team_ == world::kCsTeamCT) ? rev.ct_money_award : rev.t_money_award;
@@ -3650,8 +3727,26 @@ void Engine::spawn_bullet_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc) {
     decals_dirty_ = true;
 }
 
+void Engine::spawn_explosion_fx(Vec3 pos_goldsrc, f32 radius, bool is_c4) {
+    ActiveExplosion ex{};
+    ex.pos_yup = physics::BspCollisionWorld::goldsrc_to_yup(pos_goldsrc);
+    ex.age = 0.0f;
+    ex.duration = is_c4 ? 1.85f : 1.05f;
+    ex.max_radius = std::clamp(radius, 64.0f, 360.0f);
+    ex.is_c4 = is_c4;
+    if (explosions_.size() >= 24u) {
+        explosions_.erase(explosions_.begin());
+    }
+    explosions_.push_back(ex);
+    spawn_impact_sparks(pos_goldsrc, {0.0f, 0.0f, 1.0f}, is_c4 ? 24 : 18);
+    shake_timer_ = std::max(shake_timer_, is_c4 ? 1.35f : 0.55f);
+    shake_amplitude_ = std::max(shake_amplitude_, is_c4 ? 14.0f : 6.0f);
+    trigger_screen_flash(1.0f, is_c4 ? 0.62f : 0.72f, 0.22f, is_c4 ? 0.42f : 0.18f);
+}
+
 void Engine::detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damage, f32 radius) {
-    spawn_impact_sparks(pos_goldsrc, normal_goldsrc, 18);
+    (void)normal_goldsrc;
+    spawn_explosion_fx(pos_goldsrc, std::max(96.0f, radius * 0.65f), false);
     const Vec3 hit_y = physics::BspCollisionWorld::goldsrc_to_yup(pos_goldsrc);
     const std::string exp_sfx = ensure_sound_loaded("weapons/explode3.wav")
         ? "weapons/explode3.wav"
@@ -3752,6 +3847,19 @@ void Engine::step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc) {
                 }
             }
             pr.vel_g = {dir.x * spd, dir.y * spd, dir.z * spd};
+            // Emit glowing rocket exhaust sparks behind flying RPG
+            if (sparks_.size() < 240u) {
+                SparkParticle ex{};
+                ex.pos_yup = physics::BspCollisionWorld::goldsrc_to_yup({
+                    pr.pos_g.x - dir.x * 14.0f,
+                    pr.pos_g.y - dir.y * 14.0f,
+                    pr.pos_g.z - dir.z * 14.0f
+                });
+                ex.vel_yup = {0.0f, 18.0f, 0.0f};
+                ex.life = 0.24f;
+                ex.max_life = 0.24f;
+                sparks_.push_back(ex);
+            }
         }
 
         const Vec3 next_g{
@@ -3877,16 +3985,75 @@ void Engine::step_sparks_and_decals(f32 dt) {
             scratch_spark_verts_.push_back(c0); scratch_spark_verts_.push_back(c1); scratch_spark_verts_.push_back(c2);
             scratch_spark_verts_.push_back(c0); scratch_spark_verts_.push_back(c2); scratch_spark_verts_.push_back(c3);
         };
+        // Rocket thruster glow only (actual 3D projectile bodies render in update_remote_player_meshes!)
         for (const auto& pr : projectiles_) {
-            const Vec3 py = physics::BspCollisionWorld::goldsrc_to_yup(pr.pos_g);
             if (pr.kind == world::ProjectileKind::RpgRocket) {
-                emit_sprite(py, 7.5f, 1.0f, 0.65f, 0.18f, 0.98f);
-            } else if (pr.kind == world::ProjectileKind::Mp5Grenade) {
-                emit_sprite(py, 4.5f, 0.95f, 0.78f, 0.25f, 0.95f);
-            } else if (pr.kind == world::ProjectileKind::HandGrenade) {
-                emit_sprite(py, 4.8f, 0.35f, 0.85f, 0.35f, 0.95f);
-            } else if (pr.kind == world::ProjectileKind::CrossbowBolt) {
-                emit_sprite(py, 3.2f, 1.0f, 0.92f, 0.45f, 0.95f);
+                const Vec3 py = physics::BspCollisionWorld::goldsrc_to_yup(pr.pos_g);
+                emit_sprite(py, 9.5f, 1.0f, 0.68f, 0.22f, 0.92f);
+            }
+        }
+        // Render animated multi-layer 3D explosions (HL1 RPG, M203, Hand Grenade, CS HE Grenade & CS C4)
+        if (!explosions_.empty()) {
+            std::size_t ew = 0;
+            for (std::size_t i = 0; i < explosions_.size(); ++i) {
+                ActiveExplosion ex = explosions_[i];
+                ex.age += dt;
+                if (ex.age >= ex.duration) continue;
+                const f32 t = std::clamp(ex.age / std::max(ex.duration, 1e-3f), 0.0f, 1.0f);
+                const f32 expand = std::sqrt(t);
+                const f32 base_r = ex.max_radius * (0.28f + 0.72f * expand);
+                const f32 fade = std::clamp(1.0f - t, 0.0f, 1.0f);
+                const f32 core_a = std::clamp(1.0f - t * 1.45f, 0.0f, 1.0f);
+                // White-hot center core
+                if (core_a > 0.02f) {
+                    emit_sprite({ex.pos_yup.x, ex.pos_yup.y + base_r * 0.18f, ex.pos_yup.z},
+                                base_r * 0.55f, 1.0f, 0.96f, 0.82f, core_a);
+                }
+                // Expanding fiery fireball lobes + rising smoke ring
+                const int lobes = ex.is_c4 ? 14 : 9;
+                for (int k = 0; k < lobes; ++k) {
+                    const f32 ang = (static_cast<f32>(k) / static_cast<f32>(lobes)) * (2.0f * math::kPi) + t * 0.6f;
+                    const f32 ring_r = base_r * (0.35f + 0.38f * static_cast<f32>(k % 3) * 0.5f);
+                    const f32 lift = base_r * (0.15f + 0.48f * t) + static_cast<f32>(k % 3) * (ex.is_c4 ? 18.0f : 9.0f);
+                    const Vec3 lp{
+                        ex.pos_yup.x + std::cos(ang) * ring_r,
+                        ex.pos_yup.y + lift,
+                        ex.pos_yup.z + std::sin(ang) * ring_r
+                    };
+                    if (t < 0.58f) {
+                        const f32 fa = std::clamp(1.0f - t / 0.58f, 0.0f, 1.0f);
+                        emit_sprite(lp, base_r * 0.46f, 1.0f, 0.45f + 0.35f * fa, 0.08f, fa * 0.92f);
+                    }
+                    // Rising warm-to-dark smoke puff
+                    emit_sprite({lp.x, lp.y + base_r * 0.25f * t, lp.z},
+                                base_r * 0.52f, 0.38f * fade + 0.16f, 0.26f * fade + 0.14f, 0.16f, fade * 0.55f);
+                }
+                explosions_[ew++] = ex;
+            }
+            explosions_.resize(ew);
+        }
+        // Render deployed CS Smoke Grenades as soft billowing translucent smoke puffs (no opaque box!)
+        for (const auto& g : cs_match_.grenades()) {
+            if (g.detonated && g.kind == world::CsGrenade::Kind::Smoke && g.smoke_life_s > 0.0f) {
+                const Vec3 gy = physics::BspCollisionWorld::goldsrc_to_yup(g.pos_g);
+                const f32 life_fade = std::clamp(g.smoke_life_s / 3.0f, 0.0f, 1.0f);
+                const f32 grow = std::clamp((world::CsMatchSystem::kSmokeLifeS - g.smoke_life_s) / 1.2f, 0.25f, 1.0f);
+                constexpr int kPuffs = 10;
+                for (int k = 0; k < kPuffs; ++k) {
+                    const f32 ang = (static_cast<f32>(k) / static_cast<f32>(kPuffs)) * (2.0f * math::kPi);
+                    const f32 rad = (k == 0 ? 0.0f : (38.0f + 22.0f * static_cast<f32>(k % 3))) * grow;
+                    const f32 hy = (28.0f + 24.0f * static_cast<f32>(k % 3)) * grow;
+                    emit_sprite({gy.x + std::cos(ang) * rad, gy.y + hy, gy.z + std::sin(ang) * rad},
+                                68.0f * grow, 0.72f, 0.74f, 0.76f, 0.38f * life_fade);
+                }
+            }
+        }
+        // Blinking red LED on planted C4
+        if (cs_match_.c4_planted()) {
+            const bool blink = (std::fmod(last_frame_time_ * 3.5f, 1.0f) < 0.35f);
+            if (blink) {
+                const Vec3 c4_y = physics::BspCollisionWorld::goldsrc_to_yup(cs_match_.c4_pos_g());
+                emit_sprite({c4_y.x, c4_y.y + 6.0f, c4_y.z}, 5.5f, 1.0f, 0.10f, 0.08f, 0.95f);
             }
         }
         if (rpg_laser_dot_visible_) {
@@ -4205,12 +4372,64 @@ void Engine::ensure_remote_player_model_loaded() {
     remote_player_mdl_loaded_ = false;
 }
 
+const Engine::CachedWorldMdl* Engine::get_or_load_world_mdl(std::string_view rel_path) {
+    if (rel_path.empty()) return nullptr;
+    const std::string key = normalize_rel_key(rel_path);
+    if (auto it = world_mdl_cache_.find(key); it != world_mdl_cache_.end()) {
+        return it->second.valid ? &it->second : nullptr;
+    }
+    CachedWorldMdl entry{};
+    std::unordered_map<std::string, std::vector<u8>> mem_assets;
+    {
+        std::scoped_lock lock(asset_mutex_);
+        mem_assets = registered_assets_;
+    }
+    if (auto bytes = load_asset_bytes(key, active_asset_dirs_, mem_assets); bytes) {
+        std::vector<u8> t_bytes;
+        if (key.size() > 4) {
+            const std::string t_key = key.substr(0, key.size() - 4) + "t.mdl";
+            if (auto tb = load_asset_bytes(t_key, active_asset_dirs_, mem_assets); tb) {
+                t_bytes = std::move(*tb);
+            }
+        }
+        if (auto parsed = formats::parse_mdl10(bytes.value(), t_bytes);
+            parsed && !parsed.value().indices.empty()) {
+            entry.model = std::move(parsed).value();
+            entry.valid = true;
+            dyn_tex_atlas_dirty_ = true;
+        }
+    }
+    auto [it, _] = world_mdl_cache_.emplace(key, std::move(entry));
+    return it->second.valid ? &it->second : nullptr;
+}
+
+void Engine::rebuild_dynamic_entity_texture_atlas() {
+    if (!device_ || !dyn_tex_atlas_dirty_) return;
+    dyn_tex_atlas_dirty_ = false;
+    std::vector<rhi::WorldTextureData> all_tex;
+    if (remote_player_mdl_loaded_) {
+        for (const auto& t : remote_player_mdl_.textures) {
+            all_tex.push_back(rhi::WorldTextureData{t.width, t.height, t.rgba8});
+        }
+    }
+    for (auto& [k, entry] : world_mdl_cache_) {
+        if (!entry.valid) continue;
+        entry.tex_base = static_cast<u32>(all_tex.size());
+        for (const auto& t : entry.model.textures) {
+            all_tex.push_back(rhi::WorldTextureData{t.width, t.height, t.rgba8});
+        }
+    }
+    if (!all_tex.empty()) {
+        (void)device_->upload_dynamic_entity_textures(all_tex);
+    }
+}
+
 void Engine::update_remote_player_meshes() {
     if (!device_) return;
     const bool has_cs_entities =
         !cs_match_.bots().empty() || !cs_match_.hostages().empty() ||
         cs_match_.c4_planted() || !cs_match_.dropped_weapons().empty() ||
-        !cs_match_.grenades().empty();
+        !cs_match_.grenades().empty() || !projectiles_.empty();
     if (!net_client_.is_connected() && !has_cs_entities) {
         if (!scratch_remote_verts_.empty()) {
             scratch_remote_verts_.clear();
@@ -4392,35 +4611,167 @@ void Engine::update_remote_player_meshes() {
         emit_box(feet_y, yaw, {-5.5f, 54.0f, -5.5f}, {5.5f, 66.0f, 5.5f}, 0.04f, 0.22f);
     }
 
-    // Render Planted C4 Explosive Package
+    // Close fallback batch for bots/hostages/remotes drawn above
+    scratch_remote_batches_.clear();
+    if (!scratch_remote_verts_.empty()) {
+        scratch_remote_batches_.push_back(rhi::WorldBatchData{
+            0xFFFFFFFFu, 0u, static_cast<u32>(scratch_remote_verts_.size()), false
+        });
+    }
+
+    auto emit_world_mdl = [&](const CachedWorldMdl* wm, Vec3 pos_y, f32 yaw, f32 pitch = 0.0f) -> bool {
+        if (!wm || !wm->valid || wm->model.batches.empty()) return false;
+        const f32 cy = std::cos(yaw), sy = std::sin(yaw);
+        const f32 cp = std::cos(pitch), sp = std::sin(pitch);
+        for (const auto& mb : wm->model.batches) {
+            const u32 first_v = static_cast<u32>(scratch_remote_verts_.size());
+            for (u32 k = 0; k < mb.index_count; ++k) {
+                const u32 idx = wm->model.indices[mb.first_index + k];
+                if (idx >= wm->model.vertices.size()) continue;
+                const auto& v = wm->model.vertices[idx];
+                // Pitch around X then yaw around Y
+                const f32 py1 = v.pos[1] * cp - v.pos[2] * sp;
+                const f32 pz1 = v.pos[1] * sp + v.pos[2] * cp;
+                const f32 wx = v.pos[0] * cy + pz1 * sy + pos_y.x;
+                const f32 wy = py1 + pos_y.y;
+                const f32 wz = -v.pos[0] * sy + pz1 * cy + pos_y.z;
+                const f32 ny1 = v.normal[1] * cp - v.normal[2] * sp;
+                const f32 nz1 = v.normal[1] * sp + v.normal[2] * cp;
+                scratch_remote_verts_.push_back(rhi::WorldVertexData{
+                    {wx, wy, wz},
+                    {v.normal[0] * cy + nz1 * sy, ny1, -v.normal[0] * sy + nz1 * cy},
+                    {v.uv[0], v.uv[1]},
+                    {0.0f, 0.0f},
+                    5.0f
+                });
+            }
+            const u32 vcnt = static_cast<u32>(scratch_remote_verts_.size()) - first_v;
+            if (vcnt > 0u) {
+                scratch_remote_batches_.push_back(rhi::WorldBatchData{
+                    wm->tex_base + mb.texture_index, first_v, vcnt, false
+                });
+            }
+        }
+        return true;
+    };
+
+    auto push_fallback_batch = [&](u32 start_v) {
+        const u32 cnt = static_cast<u32>(scratch_remote_verts_.size()) - start_v;
+        if (cnt > 0u) {
+            scratch_remote_batches_.push_back(rhi::WorldBatchData{0xFFFFFFFFu, start_v, cnt, false});
+        }
+    };
+
+    // Pre-load needed world MDLs and rebuild texture atlas once if any new model loaded
+    const CachedWorldMdl* c4_mdl = cs_match_.c4_planted() ? get_or_load_world_mdl("models/w_c4.mdl") : nullptr;
+    for (const auto& dw : cs_match_.dropped_weapons()) {
+        if (!dw.worldmodel_path.empty()) (void)get_or_load_world_mdl(dw.worldmodel_path);
+        else if (dw.is_c4) (void)get_or_load_world_mdl("models/w_c4.mdl");
+    }
+    for (const auto& g : cs_match_.grenades()) {
+        if (!g.detonated) {
+            const char* gm = (g.kind == world::CsGrenade::Kind::Flashbang) ? "models/w_flashbang.mdl"
+                           : (g.kind == world::CsGrenade::Kind::Smoke ? "models/w_smokegrenade.mdl" : "models/w_hegrenade.mdl");
+            (void)get_or_load_world_mdl(gm);
+        }
+    }
+    for (const auto& pr : projectiles_) {
+        if (pr.kind == world::ProjectileKind::RpgRocket) (void)get_or_load_world_mdl("models/rpgrocket.mdl");
+        else if (pr.kind == world::ProjectileKind::HandGrenade || pr.kind == world::ProjectileKind::Mp5Grenade) (void)get_or_load_world_mdl("models/w_grenade.mdl");
+        else if (pr.kind == world::ProjectileKind::CrossbowBolt) (void)get_or_load_world_mdl("models/crossbow_bolt.mdl");
+    }
+    rebuild_dynamic_entity_texture_atlas();
+
+    // Render Planted C4 Explosive (authentic models/w_c4.mdl or detailed C4 pack fallback)
     if (cs_match_.c4_planted()) {
         const Vec3 c4_y = physics::BspCollisionWorld::goldsrc_to_yup(cs_match_.c4_pos_g());
-        emit_box(c4_y, 0.0f, {-7.0f, 0.0f, -5.0f}, {7.0f, 4.5f, 5.0f}, 0.28f, 0.46f);
-        emit_box(c4_y, 0.0f, {-2.5f, 4.5f, -2.5f}, {2.5f, 6.2f, 2.5f}, 0.04f, 0.22f);
+        if (!emit_world_mdl(c4_mdl, c4_y, 0.0f)) {
+            const u32 sv = static_cast<u32>(scratch_remote_verts_.size());
+            emit_box(c4_y, 0.0f, {-7.0f, 0.0f, -4.5f}, {7.0f, 3.8f, 4.5f}, 0.28f, 0.46f);
+            emit_box(c4_y, 0.0f, {-3.5f, 3.8f, -2.5f}, {3.5f, 4.8f, 2.5f}, 0.78f, 0.96f);
+            emit_box(c4_y, 0.0f, {-1.2f, 4.8f, -1.2f}, {1.2f, 5.6f, 1.2f}, 0.04f, 0.22f);
+            push_fallback_batch(sv);
+        }
     }
 
-    // Render Dropped Weapons & C4 on the Ground
+    // Render Dropped Weapons & C4 (authentic models/w_*.mdl or realistic gun silhouette fallback)
     for (const auto& dw : cs_match_.dropped_weapons()) {
         const Vec3 dw_y = physics::BspCollisionWorld::goldsrc_to_yup(dw.pos_g);
-        if (dw.is_c4) {
-            emit_box(dw_y, 0.0f, {-7.0f, 0.0f, -5.0f}, {7.0f, 4.5f, 5.0f}, 0.04f, 0.22f);
-        } else {
-            emit_box(dw_y, 0.0f, {-12.0f, 0.0f, -2.5f}, {12.0f, 4.0f, 2.5f}, 0.78f, 0.96f);
+        const std::string wm_path = !dw.worldmodel_path.empty() ? dw.worldmodel_path : (dw.is_c4 ? "models/w_c4.mdl" : "");
+        const CachedWorldMdl* wm = wm_path.empty() ? nullptr : get_or_load_world_mdl(wm_path);
+        const f32 yaw = static_cast<f32>(dw.id) * 1.15f;
+        if (!emit_world_mdl(wm, dw_y, yaw)) {
+            const u32 sv = static_cast<u32>(scratch_remote_verts_.size());
+            if (dw.is_c4) {
+                emit_box(dw_y, yaw, {-7.0f, 0.0f, -4.5f}, {7.0f, 3.8f, 4.5f}, 0.04f, 0.22f);
+            } else {
+                // Rifle/Pistol silhouette: receiver + barrel + magazine + stock
+                emit_box(dw_y, yaw, {-9.0f, 0.5f, -1.5f}, {7.0f, 3.8f, 1.5f}, 0.28f, 0.46f);
+                emit_box(dw_y, yaw, { 7.0f, 1.8f, -0.8f}, {17.0f, 3.2f, 0.8f}, 0.78f, 0.96f);
+                emit_box(dw_y, yaw, {-15.0f, 0.5f, -1.2f}, {-9.0f, 3.2f, 1.2f}, 0.04f, 0.22f);
+                emit_box(dw_y, yaw, {-1.5f, 0.0f, -1.0f}, {1.5f, 2.0f, 1.0f}, 0.28f, 0.46f);
+            }
+            push_fallback_batch(sv);
         }
     }
 
-    // Render Active CS Grenades & Smoke Clouds
+    // Render Flying CS Grenades (authentic models/w_*.mdl or cylindrical grenade fallback; smoke clouds render as translucent sprites!)
     for (const auto& g : cs_match_.grenades()) {
+        if (g.detonated) continue;
         const Vec3 gy = physics::BspCollisionWorld::goldsrc_to_yup(g.pos_g);
-        if (!g.detonated) {
-            emit_box(gy, 0.0f, {-3.0f, -3.0f, -3.0f}, {3.0f, 3.0f, 3.0f}, 0.28f, 0.46f);
-        } else if (g.kind == world::CsGrenade::Kind::Smoke && g.smoke_life_s > 0.0f) {
-            const f32 rad = 52.0f * std::min(1.0f, g.smoke_life_s / 2.5f);
-            emit_box(gy, 0.0f, {-rad, 0.0f, -rad}, {rad, rad * 1.45f, rad}, 0.78f, 0.96f);
+        const char* gm = (g.kind == world::CsGrenade::Kind::Flashbang) ? "models/w_flashbang.mdl"
+                       : (g.kind == world::CsGrenade::Kind::Smoke ? "models/w_smokegrenade.mdl" : "models/w_hegrenade.mdl");
+        const CachedWorldMdl* wm = get_or_load_world_mdl(gm);
+        if (!emit_world_mdl(wm, gy, g.fuse_s * 6.0f)) {
+            const u32 sv = static_cast<u32>(scratch_remote_verts_.size());
+            emit_box(gy, g.fuse_s * 6.0f, {-2.2f, -3.2f, -2.2f}, {2.2f, 3.2f, 2.2f}, 0.28f, 0.46f);
+            emit_box(gy, g.fuse_s * 6.0f, {-1.2f, 3.2f, -1.2f}, {1.2f, 4.8f, 1.2f}, 0.78f, 0.96f);
+            push_fallback_batch(sv);
         }
     }
 
-    device_->update_dynamic_entities(scratch_remote_verts_);
+    // Render Flying Half-Life 1 Projectiles (3D RPG Rocket, M203 Grenade, Hand Grenade, Crossbow Bolt!)
+    for (const auto& pr : projectiles_) {
+        const Vec3 py = physics::BspCollisionWorld::goldsrc_to_yup(pr.pos_g);
+        const Vec3 vy = physics::BspCollisionWorld::goldsrc_to_yup(pr.vel_g);
+        const f32 horiz = std::sqrt(vy.x * vy.x + vy.z * vy.z);
+        const f32 yaw = std::atan2(vy.x, -vy.z);
+        const f32 pitch = std::atan2(vy.y, std::max(horiz, 1e-3f));
+        const char* pm = (pr.kind == world::ProjectileKind::RpgRocket) ? "models/rpgrocket.mdl"
+                       : ((pr.kind == world::ProjectileKind::HandGrenade || pr.kind == world::ProjectileKind::Mp5Grenade)
+                              ? "models/w_grenade.mdl"
+                              : "models/crossbow_bolt.mdl");
+        const CachedWorldMdl* wm = get_or_load_world_mdl(pm);
+        if (!emit_world_mdl(wm, py, yaw, pitch)) {
+            const u32 sv = static_cast<u32>(scratch_remote_verts_.size());
+            if (pr.kind == world::ProjectileKind::RpgRocket) {
+                // Shaped 3D RPG Rocket: olive body + orange warhead cone + tail fins
+                emit_box(py, yaw, {-2.2f, -2.2f, -10.0f}, {2.2f, 2.2f, 8.0f}, 0.28f, 0.46f);
+                emit_box(py, yaw, {-1.5f, -1.5f, -15.0f}, {1.5f, 1.5f, -10.0f}, 0.04f, 0.22f);
+                emit_box(py, yaw, {-5.5f, -0.6f, 5.0f}, {5.5f, 0.6f, 10.0f}, 0.78f, 0.96f);
+                emit_box(py, yaw, {-0.6f, -5.5f, 5.0f}, {0.6f, 5.5f, 10.0f}, 0.78f, 0.96f);
+            } else if (pr.kind == world::ProjectileKind::CrossbowBolt) {
+                emit_box(py, yaw, {-0.7f, -0.7f, -12.0f}, {0.7f, 0.7f, 12.0f}, 0.04f, 0.22f);
+            } else {
+                // 3D Hand / M203 Grenade body + top fuse spoon
+                emit_box(py, pr.age * 7.0f, {-2.5f, -3.5f, -2.5f}, {2.5f, 3.5f, 2.5f}, 0.28f, 0.46f);
+                emit_box(py, pr.age * 7.0f, {-1.2f, 3.5f, -1.2f}, {1.2f, 5.2f, 1.2f}, 0.78f, 0.96f);
+            }
+            push_fallback_batch(sv);
+        }
+    }
+
+    device_->update_dynamic_entities(scratch_remote_verts_, scratch_remote_batches_);
+}
+
+bool Engine::should_mirror_viewmodel_x() const noexcept {
+    const bool want_right = console_.get_bool("cl_righthand", true);
+    // Original CS 1.6 v_*.mdl viewmodels are authored left-handed and mirrored when cl_righthand=1;
+    // Half-Life 1 v_*.mdl viewmodels are authored right-handed and mirrored when cl_righthand=0.
+    if (mod_manifest_.kind == formats::ModKind::CounterStrike) {
+        return want_right;
+    }
+    return !want_right;
 }
 
 void Engine::upload_active_viewmodel() {
@@ -4432,17 +4783,21 @@ void Engine::upload_active_viewmodel() {
     const std::string desired_vm_path = use_mod
         ? mod_arsenal_.active_def()->viewmodel_path
         : std::string(world::weapon_spec(active).viewmodel_path);
+    const bool want_righthand = console_.get_bool("cl_righthand", true);
     std::unordered_map<std::string, std::vector<u8>> mem_assets;
     {
         std::scoped_lock lock(asset_mutex_);
-        if (!use_mod && active == uploaded_vm_weapon_ && uploaded_vm_path_ == desired_vm_path) {
-            return;
-        }
-        if (use_mod && uploaded_vm_path_ == desired_vm_path && !desired_vm_path.empty()) {
-            return;
+        if (want_righthand == uploaded_vm_righthand_) {
+            if (!use_mod && active == uploaded_vm_weapon_ && uploaded_vm_path_ == desired_vm_path) {
+                return;
+            }
+            if (use_mod && uploaded_vm_path_ == desired_vm_path && !desired_vm_path.empty()) {
+                return;
+            }
         }
         uploaded_vm_weapon_ = active;
         uploaded_vm_path_ = desired_vm_path;
+        uploaded_vm_righthand_ = want_righthand;
         mem_assets = registered_assets_;
     }
     active_vm_is_mdl_ = false;
@@ -4465,6 +4820,7 @@ void Engine::upload_active_viewmodel() {
             active_vm_mdl_ = std::move(parsed).value();
             active_vm_is_mdl_ = true;
 
+            const bool mirror_x = should_mirror_viewmodel_x();
             active_vm_rot_mode_ = std::clamp(static_cast<int>(console_.get_float("vm_rot_mode", 1.0f)), 0, 5);
             auto xf_vm = [&](const formats::MdlVertex& v) -> rhi::WorldVertexData {
                 f32 px = v.pos[0], py = v.pos[1], pz = v.pos[2];
@@ -4480,6 +4836,10 @@ void Engine::upload_active_viewmodel() {
                 } else if (active_vm_rot_mode_ == 5) {
                     py = v.pos[2]; pz = -v.pos[1]; ny = v.normal[2]; nz = -v.normal[1];
                 }
+                if (mirror_x) {
+                    px = -px;
+                    nx = -nx;
+                }
                 return rhi::WorldVertexData{{px, py, pz}, {nx, ny, nz}, {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, 5.0f};
             };
 
@@ -4487,6 +4847,13 @@ void Engine::upload_active_viewmodel() {
             scratch_vm_gpu_.reserve(active_vm_mdl_.vertices.size());
             for (const auto& v : active_vm_mdl_.vertices) {
                 scratch_vm_gpu_.push_back(xf_vm(v));
+            }
+
+            std::vector<u32> vm_indices = active_vm_mdl_.indices;
+            if (mirror_x) {
+                for (std::size_t i = 0; i + 2 < vm_indices.size(); i += 3) {
+                    std::swap(vm_indices[i + 1], vm_indices[i + 2]);
+                }
             }
 
             std::vector<rhi::WorldBatchData> batches;
@@ -4497,7 +4864,7 @@ void Engine::upload_active_viewmodel() {
 
             rhi::ViewmodelUploadData up{};
             up.vertices = scratch_vm_gpu_;
-            up.indices = active_vm_mdl_.indices;
+            up.indices = vm_indices;
             up.batches = batches;
             up.textures.reserve(active_vm_mdl_.textures.size());
             for (const auto& t : active_vm_mdl_.textures) {
@@ -4513,19 +4880,26 @@ void Engine::upload_active_viewmodel() {
     const auto proc = world::build_procedural_viewmodel(active);
     scratch_vm_gpu_.clear();
     scratch_vm_gpu_.reserve(proc.vertices.size());
+    const bool proc_mirror = !want_righthand;
     for (const auto& v : proc.vertices) {
         scratch_vm_gpu_.push_back(rhi::WorldVertexData{
-            {v.pos[0], v.pos[1], v.pos[2]},
-            {v.normal[0], v.normal[1], v.normal[2]},
+            {proc_mirror ? -v.pos[0] : v.pos[0], v.pos[1], v.pos[2]},
+            {proc_mirror ? -v.normal[0] : v.normal[0], v.normal[1], v.normal[2]},
             {v.uv[0], v.uv[1]},
             {v.lm_uv[0], v.lm_uv[1]},
             v.flags
         });
     }
-    std::array<rhi::WorldBatchData, 1> batch{{{0u, 0u, static_cast<u32>(proc.indices.size()), false}}};
+    std::vector<u32> proc_indices = proc.indices;
+    if (proc_mirror) {
+        for (std::size_t i = 0; i + 2 < proc_indices.size(); i += 3) {
+            std::swap(proc_indices[i + 1], proc_indices[i + 2]);
+        }
+    }
+    std::array<rhi::WorldBatchData, 1> batch{{{0u, 0u, static_cast<u32>(proc_indices.size()), false}}};
     rhi::ViewmodelUploadData up{};
     up.vertices = scratch_vm_gpu_;
-    up.indices = proc.indices;
+    up.indices = proc_indices;
     up.batches = batch;
     up.textures.push_back(rhi::WorldTextureData{proc.texture.width, proc.texture.height, proc.texture.rgba8});
     (void)device_->upload_viewmodel(up);
@@ -4623,6 +4997,7 @@ void Engine::update_viewmodel_animation() {
     }
     formats::evaluate_mdl10_pose(active_vm_mdl_, seq_idx, vm_t, scratch_vm_pose_);
     scratch_vm_gpu_.resize(scratch_vm_pose_.size());
+    const bool mirror_x = should_mirror_viewmodel_x();
     active_vm_rot_mode_ = std::clamp(static_cast<int>(console_.get_float("vm_rot_mode", 1.0f)), 0, 5);
     for (std::size_t i = 0; i < scratch_vm_pose_.size(); ++i) {
         const auto& v = scratch_vm_pose_[i];
@@ -4638,6 +5013,10 @@ void Engine::update_viewmodel_animation() {
             py = -v.pos[2]; pz = v.pos[1]; ny = -v.normal[2]; nz = v.normal[1];
         } else if (active_vm_rot_mode_ == 5) {
             py = v.pos[2]; pz = -v.pos[1]; ny = v.normal[2]; nz = -v.normal[1];
+        }
+        if (mirror_x) {
+            px = -px;
+            nx = -nx;
         }
         scratch_vm_gpu_[i] = rhi::WorldVertexData{{px, py, pz}, {nx, ny, nz}, {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, 5.0f};
     }
@@ -4736,7 +5115,31 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         }
     }
 
+    if (is_cs_mode && cs_round_.is_live()) {
+        cs_round_elapsed_s_ += dt;
+    }
+    if (flash_blind_timer_ > 0.0f) {
+        flash_blind_timer_ = std::max(0.0f, flash_blind_timer_ - dt);
+        const f32 frac = (flash_blind_max_ > 1e-3f) ? std::clamp(flash_blind_timer_ / flash_blind_max_, 0.0f, 1.0f) : 0.0f;
+        flash_rgba_[0] = 1.0f;
+        flash_rgba_[1] = 1.0f;
+        flash_rgba_[2] = 1.0f;
+        flash_rgba_[3] = std::clamp(frac * 1.45f, 0.0f, 1.0f);
+    }
+
     if (player_dead_) {
+        // Keep C4 countdown/detonation, bots, hostages, grenades & explosions ticking while dead!
+        if (is_cs_mode) {
+            const Vec3 p_g = player_.origin_goldsrc();
+            const Vec3 p_eye_g = physics::BspCollisionWorld::yup_to_goldsrc(player_.eye_position_yup());
+            world::CsMatchEvents mev{};
+            cs_match_.step_player_c4(p_g, cs_player_team_, false, false, false, dt, mev, &collision_);
+            cs_match_.step_hostages(p_g, collision_, dt, mev);
+            cs_match_.step_grenades(collision_, p_eye_g, {1.0f, 0.0f, 0.0f}, dt, mev);
+            cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, false, cs_round_.is_freeze_time(), dt, mev);
+            apply_cs_match_events(mev);
+        }
+        step_sparks_and_decals(dt);
         if (net_client_.state() != net::ClientConnState::Disconnected) {
             net_client_.send_user_cmd(cmd, static_cast<u8>(weapons_.active_weapon()), dt, net_clock_s_);
             if (net_server_.is_running()) {
@@ -4753,7 +5156,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                     net_client_.reconcile_local_player(player_, collision_);
                 }
             }
-        } else if (cmd.jump || cmd.fire) {
+        } else if ((cmd.jump || cmd.fire) && !(is_cs_mode && !cs_match_.bots().empty())) {
             respawn_player();
         }
         audio_.update_listener(player_.eye_position_yup(), cmd.yaw, cmd.pitch);
@@ -4773,7 +5176,8 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     mp.sv_stopspeed     = console_.get_float("sv_stopspeed", 100.0f);
     mp.sv_stepsize      = console_.get_float("sv_stepsize", 18.0f);
     mp.cs_movement      = is_cs_mode;
-    mp.frozen           = is_cs_mode && cs_round_.is_freeze_time();
+    mp.frozen           = is_cs_mode && (cs_round_.is_freeze_time() || cs_match_.planting_active());
+    mp.auto_bhop        = console_.get_bool("sv_autobunnyhopping", false);
     mp.weapon_max_speed = mod_arsenal_.is_active() ? mod_arsenal_.active_max_speed() : 250.0f;
     player_.set_params(mp);
 
@@ -4939,7 +5343,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         world::CsMatchEvents mev{};
         const auto* active_d = mod_arsenal_.is_active() ? mod_arsenal_.active_def() : nullptr;
         const bool holding_c4_fire = (active_d != nullptr && active_d->classname == "weapon_c4" && cmd.fire && !buy_menu_open_);
-        cs_match_.step_player_c4(p_g, cs_player_team_, holding_c4_fire, cmd.use, cs_has_defuse_kit_, dt, mev);
+        cs_match_.step_player_c4(p_g, cs_player_team_, holding_c4_fire, cmd.use, cs_has_defuse_kit_, dt, mev, &collision_);
         if (cmd.use && !prev_use_pressed_) {
             (void)cs_match_.try_use_hostage(p_g, cs_player_team_, mev);
         }

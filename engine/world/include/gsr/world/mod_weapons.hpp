@@ -126,6 +126,7 @@ public:
     void cycle_weapon(int dir);
     bool select_last_weapon();
     bool drop_active();
+    bool remove_weapon(std::string_view classname);
 
     bool step(
         bool fire_pressed,

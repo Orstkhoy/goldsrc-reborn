@@ -11,7 +11,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#-downloads) · [What's New in v0.8.17](#-whats-new-in-v0817) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#-downloads) · [What's New in v0.8.18](#-whats-new-in-v0818) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -25,15 +25,24 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.17-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.8.17-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
-| **Linux x64** | `goldsrc-reborn-v0.8.17-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.18-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.8.18-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
+| **Linux x64** | `goldsrc-reborn-v0.8.18-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## What's New in `v0.8.17` — Offline CS Bots, Bomb Plant/Defuse, Hostage Rescue, Grenades & Voice Chat
+## What's New in `v0.8.18` — Playtest Bugfixes, Real World Models, Explosions & Viewmodel Handedness
+
+- **Right-Handed CS 1.6 Viewmodels & `cl_righthand` Toggle:** CS 1.6 viewmodels now render **right-handed by default** (`cl_righthand 1`), with live X-axis mirroring + triangle-winding preservation so you can switch between Right and Left hand anytime via console (`cl_righthand 0`/`1`) or the **Options → `VIEWMODEL HAND`** menu.
+- **Authentic C4 Bomb Planting, Detonation & World Model:** Planting C4 now immediately removes `weapon_c4` from your hands and switches to your next weapon, freezes movement during the 3.2s plant animation, renders the real textured `models/w_c4.mdl` snapped cleanly to the floor with a blinking red LED, keeps the C4 countdown ticking even if you die, and detonates with a massive multi-layer 3D fireball/shockwave and authentic lethal CS 1.6 blast damage (`1750u` radius, Gaussian falloff).
+- **Real `.mdl` World Models & Floor-Snapped Dropped Items:** Dropped weapons, planted C4, thrown CS grenades (`w_hegrenade.mdl`, `w_flashbang.mdl`, `w_smokegrenade.mdl`), HL1 RPG rockets (`rpgrocket.mdl`), HL1 grenades (`w_grenade.mdl`), and crossbow bolts now load and render their real textured `.mdl` world models (with detailed 3D silhouette fallbacks when assets are absent) via mixed-texture Vulkan Pass 1.5 batches, snapped cleanly onto floor geometry.
+- **HL1 & CS 3D Explosions, RPG Trails & Translucent Smoke:** Added animated 3D fireball + shockwave + rising smoke-puff explosion FX for HL1 RPG rockets, M203 grenades, HL1 hand grenades, CS HE grenades, and CS C4, plus live RPG exhaust smoke trails and translucent billowing CS smoke clouds (replacing the opaque smoke box).
+- **Authentic Jump Physics (No Auto-BHop by Default):** Fixed holding `Space` continuously chaining bunnyhops — jumping is now edge-triggered by default (`sv_autobunnyhopping 0`), with an opt-in `sv_autobunnyhopping 1` CVar and **Options → `AUTO BHOP`** toggle for surf/bhop servers.
+- **Team-Change Death, Buy Zone Enforcement & Bot Polish:** Switching teams (`M` / `jointeam`) while alive now properly kills your player and drops C4; `func_buyzone` and `mp_buytime` are now enforced across the Buy Menu and `buy`/`buyammo`/`autobuy`/`rebuy` commands (with `mp_buyanywhere 1` override); CS flashbangs hold peak whiteout before smoothly fading; and offline bots emit spatial footsteps while moving.
+
+### Previous Release (`v0.8.17` — Offline CS Bots, Bomb Plant/Defuse, Hostage Rescue, Grenades & Voice Chat)
 
 - **Offline Counter-Strike 1.6 Bots (`CsMatchSystem`):** Full clean-room offline bot AI with 4 difficulty tiers (`bot_difficulty 0..3`: Easy, Normal, Hard, Expert), team auto-balancing (`bot_quota`, `bot_add`, `bot_add_t`, `bot_add_ct`, `bot_kick`, `bot_kill`, `bot_knives_only`, `bot_pistols_only`, `bot_stop`, `bot_freeze`), round-start economy buying, objective navigation (planting/defusing C4, escorting/guarding hostages), line-of-sight combat with head/body hitboxes, killfeed & CT/T scoreboard integration, and Host Server menu + Android `BOTS` quick-toggle support.
 - **Bomb Planting & Defusal (`de_*`):** Parses `func_bomb_target` volumes directly from BSP maps, gives Terrorists C4 in slot 5, plays 3.2s planting with a centered VGUI2 progress bar + flashing C4 HUD icon, accelerates C4 beeps until detonation (`mp_c4timer`), and supports CT defusal with `E` (10s without kit, 5s with Defuse Kit) plus classic radio announcements (`bombpl`, `bombdef`, `terwin`, `ctwin`).

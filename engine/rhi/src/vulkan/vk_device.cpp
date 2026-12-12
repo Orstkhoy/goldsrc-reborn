@@ -2393,13 +2393,20 @@ private:
                     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_nocull_);
                 }
                 vkCmdBindVertexBuffers(cmd, 0, 1, &dyn_ent_vb_[frame_slot], &offset);
-                if (!dyn_ent_batches_.empty() && !dyn_ent_model_desc_sets_.empty()) {
+                if (!dyn_ent_batches_.empty()) {
                     for (const auto& db : dyn_ent_batches_) {
-                        if (db.texture_index >= dyn_ent_model_desc_sets_.size()) continue;
                         if (db.first_index + db.index_count > dyn_ent_vertex_count_) continue;
+                        VkDescriptorSet ds = VK_NULL_HANDLE;
+                        if (db.texture_index == 0xFFFFFFFFu) {
+                            ds = dyn_ent_desc_set_;
+                        } else if (db.texture_index < dyn_ent_model_desc_sets_.size()) {
+                            ds = dyn_ent_model_desc_sets_[db.texture_index];
+                        } else {
+                            continue;
+                        }
                         vkCmdBindDescriptorSets(
                             cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
-                            0, 1, &dyn_ent_model_desc_sets_[db.texture_index], 0, nullptr
+                            0, 1, &ds, 0, nullptr
                         );
                         vkCmdDraw(cmd, db.index_count, 1, db.first_index, 0);
                     }

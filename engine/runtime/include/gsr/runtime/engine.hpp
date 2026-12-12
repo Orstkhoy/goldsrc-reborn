@@ -258,6 +258,16 @@ private:
     void step_sparks_and_decals(f32 dt);
     void trigger_screen_flash(f32 r, f32 g, f32 b, f32 a) noexcept;
     void apply_cs_match_events(const world::CsMatchEvents& ev);
+    [[nodiscard]] bool should_mirror_viewmodel_x() const noexcept;
+    [[nodiscard]] bool can_buy_now(std::string& out_reason) const;
+    void spawn_explosion_fx(Vec3 pos_goldsrc, f32 radius, bool is_c4);
+    struct CachedWorldMdl {
+        formats::Mdl10Model model;
+        u32 tex_base = 0;
+        bool valid = false;
+    };
+    const CachedWorldMdl* get_or_load_world_mdl(std::string_view rel_path);
+    void rebuild_dynamic_entity_texture_atlas();
 
     bool initialized_ = false;
     bool has_world_ = false;
@@ -305,6 +315,7 @@ private:
     // 3D First-Person Viewmodel State (MDL v10 or clean-room procedural fallback)
     world::WeaponId uploaded_vm_weapon_ = world::WeaponId::Count;
     std::string uploaded_vm_path_;
+    bool uploaded_vm_righthand_ = true;
     i32 vm_last_event_seq_ = -1;
     i32 vm_last_event_frame_ = -1;
     formats::ModManifest mod_manifest_{};
@@ -315,6 +326,9 @@ private:
     bool prev_use_pressed_ = false;
     int local_cs_kills_ = 0;
     int local_cs_deaths_ = 0;
+    f32 cs_round_elapsed_s_ = 0.0f;
+    f32 flash_blind_timer_ = 0.0f;
+    f32 flash_blind_max_ = 0.0f;
     u8 cs_player_team_ = 2; // 1=T, 2=CT
     bool buy_menu_open_ = false;
     int buy_menu_selected_ = 0;
@@ -391,7 +405,17 @@ private:
         f32 max_life = 0.12f;
     };
     std::vector<ActiveProjectile> projectiles_;
+    struct ActiveExplosion {
+        Vec3 pos_yup{};
+        f32 age = 0.0f;
+        f32 duration = 1.15f;
+        f32 max_radius = 96.0f;
+        bool is_c4 = false;
+    };
     std::vector<BeamTrail> beam_trails_;
+    std::vector<ActiveExplosion> explosions_;
+    std::unordered_map<std::string, CachedWorldMdl> world_mdl_cache_;
+    bool dyn_tex_atlas_dirty_ = true;
     bool rpg_laser_dot_visible_ = false;
     Vec3 rpg_laser_dot_yup_{};
 

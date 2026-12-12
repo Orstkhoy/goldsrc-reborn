@@ -31,7 +31,7 @@ constexpr f32 kBuyzoneFallbackRad = 260.0f;
 constexpr f32 kPickupRadius       = 48.0f;
 constexpr f32 kHeBlastRadius      = 350.0f;
 constexpr f32 kHeMaxDamage        = 98.0f;
-constexpr f32 kC4BlastRadius      = 900.0f;
+constexpr f32 kC4BlastRadius      = 1750.0f;
 constexpr f32 kC4MaxDamage        = 500.0f;
 
 constexpr std::array<const char*, 32> kBotRosterNames = {{
@@ -572,8 +572,9 @@ void CsMatchSystem::detonate_c4(Vec3 player_pos_g, CsMatchEvents& out_events) {
     // Blast damage & shake to local player
     const f32 player_dist = vec_dist(player_pos_g, pos);
     if (player_dist < kC4BlastRadius) {
-        const f32 falloff = 1.0f - (player_dist / kC4BlastRadius);
-        const f32 dmg = kC4MaxDamage * falloff * falloff;
+        const f32 ratio = player_dist / kC4BlastRadius;
+        const f32 falloff = std::clamp(1.0f - ratio, 0.0f, 1.0f);
+        const f32 dmg = kC4MaxDamage * std::exp(-3.0f * ratio * ratio);
         out_events.player_damaged = true;
         out_events.player_damage += dmg;
         out_events.player_armor_penetration = 0.85f;
@@ -588,8 +589,8 @@ void CsMatchSystem::detonate_c4(Vec3 player_pos_g, CsMatchEvents& out_events) {
         }
         const f32 d = vec_dist(bot.pos_g, pos);
         if (d < kC4BlastRadius) {
-            const f32 falloff = 1.0f - (d / kC4BlastRadius);
-            const f32 dmg = kC4MaxDamage * falloff * falloff;
+            const f32 ratio = d / kC4BlastRadius;
+            const f32 dmg = kC4MaxDamage * std::exp(-3.0f * ratio * ratio);
             (void)damage_bot(bot.id, dmg, false, "C4", "C4", out_events);
         }
     }
@@ -602,7 +603,8 @@ void CsMatchSystem::step_player_c4(
     bool holding_use,
     bool has_defuse_kit,
     f32 dt,
-    CsMatchEvents& out_events
+    CsMatchEvents& out_events,
+    const physics::BspCollisionWorld* col
 ) {
     const f32 safe_dt = std::clamp(std::isfinite(dt) ? dt : 0.0f, 0.0f, 0.1f);
     if (safe_dt <= 0.0f) {
@@ -624,7 +626,14 @@ void CsMatchSystem::step_player_c4(
         bomb_.plant_progress += safe_dt / kC4PlantDurationS;
         if (bomb_.plant_progress >= 1.0f) {
             bomb_.c4_planted = true;
-            bomb_.c4_pos_g = {player_pos_g.x, player_pos_g.y, player_pos_g.z - 28.0f};
+            Vec3 c4_floor{player_pos_g.x, player_pos_g.y, player_pos_g.z - 34.0f};
+            if (col != nullptr) {
+                const auto ftr = col->trace_hull(player_pos_g, {player_pos_g.x, player_pos_g.y, player_pos_g.z - 128.0f}, 0u);
+                if (ftr.fraction < 1.0f) {
+                    c4_floor = {ftr.end_pos.x, ftr.end_pos.y, ftr.end_pos.z + 1.5f};
+                }
+            }
+            bomb_.c4_pos_g = c4_floor;
             bomb_.c4_timer_s = c4_duration_s_;
             bomb_.c4_beep_timer_s = 1.0f;
             bomb_.player_has_c4 = false;
@@ -847,7 +856,8 @@ u32 CsMatchSystem::drop_weapon(
     int clip,
     int reserve,
     bool is_c4,
-    f32 pickup_cooldown_s
+    f32 pickup_cooldown_s,
+    const physics::BspCollisionWorld* col
 ) {
     DroppedWeapon dw{};
     dw.id = next_dropped_id_++;
@@ -855,6 +865,16 @@ u32 CsMatchSystem::drop_weapon(
     dw.display_name = std::string(display_name);
     dw.worldmodel_path = std::string(worldmodel_path);
     dw.pos_g = pos_g;
+    if (col != nullptr) {
+        const auto ftr = col->trace_hull(
+            {pos_g.x, pos_g.y, pos_g.z + 24.0f},
+            {pos_g.x, pos_g.y, pos_g.z - 192.0f},
+            0u
+        );
+        if (ftr.fraction < 1.0f) {
+            dw.pos_g = {ftr.end_pos.x, ftr.end_pos.y, ftr.end_pos.z + 2.0f};
+        }
+    }
     dw.clip = std::max(0, clip);
     dw.reserve = std::max(0, reserve);
     dw.is_c4 = is_c4;
@@ -1723,7 +1743,14 @@ void CsMatchSystem::step_bots(
                 bot.plant_timer = 0.0f;
                 bot.has_c4 = false;
                 bomb_.c4_planted = true;
-                bomb_.c4_pos_g = {bot.pos_g.x, bot.pos_g.y, bot.pos_g.z - 28.0f};
+                Vec3 c4_floor{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z - 34.0f};
+                if (true) {
+                    const auto ftr = col.trace_hull(bot.pos_g, {bot.pos_g.x, bot.pos_g.y, bot.pos_g.z - 128.0f}, 0u);
+                    if (ftr.fraction < 1.0f) {
+                        c4_floor = {ftr.end_pos.x, ftr.end_pos.y, ftr.end_pos.z + 1.5f};
+                    }
+                }
+                bomb_.c4_pos_g = c4_floor;
                 bomb_.c4_timer_s = c4_duration_s_;
                 bomb_.c4_beep_timer_s = 1.0f;
                 out_events.bomb_planted = true;

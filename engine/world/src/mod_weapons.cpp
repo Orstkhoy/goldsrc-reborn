@@ -1551,6 +1551,32 @@ bool ModArsenal::select_last_weapon() {
     return false;
 }
 
+bool ModArsenal::remove_weapon(std::string_view classname) {
+    const u32 idx = find_by_classname(classname);
+    if (idx == kInvalidIndex || !slots_[idx].owned) {
+        return false;
+    }
+    slots_[idx].owned = false;
+    slots_[idx].clip = 0;
+    slots_[idx].reserve = 0;
+    if (active_index_ == idx) {
+        active_index_ = kInvalidIndex;
+        // Prefer primary (slot 1), then pistol (slot 2), then knife (slot 3), then any owned
+        for (u8 pref_slot : {u8{1}, u8{2}, u8{3}, u8{4}, u8{5}}) {
+            for (u32 i = 0; i < catalog_.size(); ++i) {
+                if (slots_[i].owned && catalog_[i].hud_slot == pref_slot) {
+                    active_index_ = i;
+                    anim_state_ = ModAnimState::Draw;
+                    anim_time_ = 0.0f;
+                    zoom_stage_ = 0;
+                    return true;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 bool ModArsenal::drop_active() {
     if (active_index_ >= catalog_.size() || active_index_ >= slots_.size() || !slots_[active_index_].owned) {
         return false;
@@ -1637,6 +1663,11 @@ bool ModArsenal::step(
 
     const DynamicWeaponDef& def = catalog_[active_index_];
     ModWeaponSlotState& slot = slots_[active_index_];
+    if (def.is_c4) {
+        prev_fire_ = fire_pressed;
+        prev_alt_fire_ = alt_fire_pressed;
+        return false;
+    }
     const bool uses_clip = (!def.melee && !def.is_grenade && !def.is_c4 && def.clip_size > 0);
 
     anim_time_ += dt;

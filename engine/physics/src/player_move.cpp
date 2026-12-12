@@ -62,6 +62,7 @@ void PlayerMove::teleport_to_yup(Vec3 eye_pos_yup) noexcept {
     ladder_detach_timer_ = 0.0f;
     longjump_cooldown_ = 0.0f;
     stamina_timer_ = 0.0f;
+    prev_jump_ = false;
 }
 
 void PlayerMove::translate_goldsrc(Vec3 delta_goldsrc) noexcept {
@@ -401,6 +402,7 @@ void PlayerMove::step_water_move(const BspCollisionWorld& world, const MoveComma
 
 void PlayerMove::check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept {
     if (!cmd.jump || !on_ground_) return;
+    if (prev_jump_ && !params_.auto_bhop) return;
 
     if (!params_.cs_movement && has_longjump_ && on_ground_ && crouching_ && longjump_cooldown_ <= 0.0f &&
         (cmd.forward > 0.1f || horizontal_speed_ups() >= 50.0f)) {
@@ -427,6 +429,7 @@ void PlayerMove::check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept {
 
 void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept {
     last_events_ = {};
+    struct JumpEdgeGuard { bool& dst; bool val; ~JumpEdgeGuard() { dst = val; } } jump_guard{prev_jump_, cmd.jump};
     if (!std::isfinite(dt) || dt <= 0.0f) return;
     dt = std::min(dt, 0.05f);
 

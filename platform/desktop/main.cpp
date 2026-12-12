@@ -219,9 +219,13 @@ struct DesktopMenuController {
             const gsr::f32 vm_fov = engine.console().get_float("vm_fov", 74.0f);
             const bool noclip = engine.player().is_noclip();
             const bool fb = engine.console().get_bool("r_fullbright", false);
+            const bool righthand = engine.console().get_bool("cl_righthand", true);
+            const bool autobhop = engine.console().get_bool("sv_autobunnyhopping", false);
 
             m.items.push_back(std::string("VSYNC: ") + (vsync ? "ON (LOCKED)" : "OFF (UNCAPPED)"));
             m.items.push_back(std::string("FPS MAX: ") + (fps_cap <= 0 ? "UNCAPPED" : std::to_string(fps_cap) + " FPS"));
+            m.items.push_back(std::string("VIEWMODEL HAND: ") + (righthand ? "RIGHT" : "LEFT"));
+            m.items.push_back(std::string("AUTO BHOP: ") + (autobhop ? "ON" : "OFF"));
             m.items.push_back(std::string("VIEWMODEL DEBUGGER: ") + (vm_dbg ? "ON" : "OFF"));
             m.items.push_back("VM ROT MODE: " + std::to_string(vm_rm) + "  (CYCLE 0..5)");
             m.items.push_back("VM OFFSET Y: " + fmt_num(vm_oy) + "  (CYCLE)");
@@ -409,6 +413,14 @@ struct DesktopMenuController {
                     if (cur == kCaps[i]) { next = kCaps[(i + 1) % 6]; break; }
                 }
                 engine.console().set_cvar("fps_max", std::to_string(next));
+            } else if (choice.rfind("VIEWMODEL HAND:", 0) == 0) {
+                const bool rh = !engine.console().get_bool("cl_righthand", true);
+                engine.console().set_cvar("cl_righthand", rh ? "1" : "0");
+                status_notice = rh ? "VIEWMODEL: RIGHT-HANDED" : "VIEWMODEL: LEFT-HANDED";
+            } else if (choice.rfind("AUTO BHOP:", 0) == 0) {
+                const bool bh = !engine.console().get_bool("sv_autobunnyhopping", false);
+                engine.console().set_cvar("sv_autobunnyhopping", bh ? "1" : "0");
+                status_notice = bh ? "AUTO BUNNYHOP: ON" : "AUTO BUNNYHOP: OFF";
             } else if (choice.rfind("VIEWMODEL DEBUGGER:", 0) == 0) {
                 const bool v = !engine.console().get_bool("vm_debug", false);
                 engine.console().set_cvar("vm_debug", v ? "1" : "0");
