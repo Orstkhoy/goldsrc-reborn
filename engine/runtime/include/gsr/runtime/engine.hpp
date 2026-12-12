@@ -221,6 +221,9 @@ public:
     [[nodiscard]] core::Vfs& vfs() noexcept { return vfs_; }
     [[nodiscard]] core::JobSystem& jobs() noexcept { return jobs_; }
     [[nodiscard]] const rhi::Device* gpu_device() const noexcept { return device_.get(); }
+    [[nodiscard]] rhi::BackendType active_graphics_backend() const noexcept {
+        return device_ ? device_->info().backend : rhi::BackendType::Null;
+    }
 
 private:
     struct AnimatedStudioInstance {

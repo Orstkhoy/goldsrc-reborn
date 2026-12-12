@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.9.0"
+#define GSR_VERSION_LABEL "v0.9.1"
 #endif
 
 #if __has_feature(modules)
@@ -141,8 +141,50 @@ struct CameraInputState {
     gsr::f32 pitch = 0.0f;
 };
 
+std::vector<gsr::rhi::BackendType> available_macos_backends() {
+    std::vector<gsr::rhi::BackendType> out;
+    out.push_back(gsr::rhi::BackendType::Auto);
+    if (gsr::rhi::is_metal_compiled_in()) {
+        out.push_back(gsr::rhi::BackendType::Metal);
+    }
+    if (gsr::rhi::is_vulkan_compiled_in()) {
+        out.push_back(gsr::rhi::BackendType::Vulkan);
+    }
+    return out;
+}
+
+gsr::rhi::BackendType read_saved_backend_from_cfg(const std::filesystem::path& cfg_path = "gsr_settings.cfg") {
+    std::ifstream f(cfg_path);
+    if (!f) {
+        return gsr::rhi::BackendType::Auto;
+    }
+    std::string line;
+    while (std::getline(f, line)) {
+        std::size_t start = 0;
+        while (start < line.size() && std::isspace(static_cast<unsigned char>(line[start]))) {
+            ++start;
+        }
+        if (start >= line.size()) {
+            continue;
+        }
+        if (line[start] == '#' || (line[start] == '/' && start + 1 < line.size() && line[start + 1] == '/')) {
+            continue;
+        }
+        std::string_view sv(line.data() + start, line.size() - start);
+        if (sv.starts_with("r_backend") && sv.size() > 9 && std::isspace(static_cast<unsigned char>(sv[9]))) {
+            if (auto parsed = gsr::rhi::parse_backend_type(sv.substr(9)); parsed && *parsed != gsr::rhi::BackendType::Null) {
+                return *parsed;
+            }
+        }
+    }
+    return gsr::rhi::BackendType::Auto;
+}
+
 void ensure_desktop_graphics_cvars(gsr::runtime::Engine& engine, gsr::u32 init_w, gsr::u32 init_h, bool init_fs) {
     auto& con = engine.console();
+    if (!con.find_cvar("r_backend")) {
+        con.register_cvar("r_backend", "auto", "Preferred graphics API on next launch (auto|metal|vulkan)");
+    }
     con.register_cvar("r_fullscreen", init_fs ? "1" : "0", "Enable fullscreen display mode (0/1)");
     con.register_cvar("r_width", std::to_string(init_w), "Windowed display width in points");
     con.register_cvar("r_height", std::to_string(init_h), "Windowed display height in points");
@@ -157,7 +199,9 @@ bool save_desktop_settings(const gsr::runtime::Engine& engine) {
         return false;
     }
     const auto& con = engine.console();
+    const auto saved_be = gsr::rhi::parse_backend_type(con.get_string("r_backend", "auto")).value_or(gsr::rhi::BackendType::Auto);
     f << "// GoldSrc Reborn macOS Desktop Settings\n";
+    f << "r_backend " << gsr::rhi::to_string(saved_be == gsr::rhi::BackendType::Null ? gsr::rhi::BackendType::Auto : saved_be) << "\n";
     f << "r_fullscreen " << (con.get_bool("r_fullscreen", false) ? 1 : 0) << "\n";
     f << "r_width " << static_cast<int>(std::round(con.get_float("r_width", 1280.0f))) << "\n";
     f << "r_height " << static_cast<int>(std::round(con.get_float("r_height", 720.0f))) << "\n";
@@ -413,6 +457,21 @@ struct MacMenuController {
             char ob_buf[32];
             std::snprintf(ob_buf, sizeof(ob_buf), "%.2fX", overbright);
 
+            const auto active_be = engine.active_graphics_backend();
+            const auto selected_be = gsr::rhi::parse_backend_type(
+                engine.console().get_string("r_backend", "auto")
+            ).value_or(gsr::rhi::BackendType::Auto);
+            std::string renderer_label;
+            if (selected_be == gsr::rhi::BackendType::Auto) {
+                renderer_label = std::string("AUTO (") +
+                                 std::string(gsr::rhi::backend_display_name(active_be)) + ")";
+            } else {
+                renderer_label = std::string(gsr::rhi::backend_display_name(selected_be));
+                if (selected_be != active_be) {
+                    renderer_label += " (RESTART)";
+                }
+            }
+            m.items.push_back("RENDERER: " + renderer_label);
             m.items.push_back(std::string("DISPLAY MODE: ") + (fullscreen ? "FULLSCREEN (F11)" : "WINDOWED (F11)"));
             m.items.push_back(std::string("VSYNC: ") + (vsync ? "ON (LOCKED)" : "OFF (UNCAPPED)"));
             m.items.push_back(std::string("FPS MAX: ") + (fps_cap <= 0 ? "UNCAPPED" : std::to_string(fps_cap)));
@@ -660,7 +719,32 @@ struct MacMenuController {
                 selected = 0;
             }
         } else if (page == Page::Graphics) {
-            if (choice.rfind("DISPLAY MODE:", 0) == 0) {
+            if (choice.rfind("RENDERER:", 0) == 0) {
+                const auto backends = available_macos_backends();
+                const auto cur_be = gsr::rhi::parse_backend_type(
+                    engine.console().get_string("r_backend", "auto")
+                ).value_or(gsr::rhi::BackendType::Auto);
+                const int n = static_cast<int>(backends.size());
+                int idx = 0;
+                for (int i = 0; i < n; ++i) {
+                    if (backends[static_cast<std::size_t>(i)] == cur_be) {
+                        idx = i;
+                        break;
+                    }
+                }
+                const auto next_be = backends[static_cast<std::size_t>((idx + 1) % n)];
+                engine.console().set_cvar("r_backend", std::string(gsr::rhi::to_string(next_be)));
+                (void)save_desktop_settings(engine);
+                const auto active_be = engine.active_graphics_backend();
+                if (next_be != gsr::rhi::BackendType::Auto && next_be != active_be) {
+                    status_notice = std::string("RENDERER: ") +
+                                    std::string(gsr::rhi::backend_display_name(next_be)) +
+                                    " (SAVED - RESTART TO APPLY)";
+                } else {
+                    status_notice = std::string("RENDERER: ") +
+                                    std::string(gsr::rhi::backend_display_name(next_be)) + " (SAVED)";
+                }
+            } else if (choice.rfind("DISPLAY MODE:", 0) == 0) {
                 const bool fs = !engine.console().get_bool("r_fullscreen", false);
                 engine.console().set_cvar("r_fullscreen", fs ? "1" : "0");
                 (void)save_desktop_settings(engine);
@@ -1576,6 +1660,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> startup_cmds;
     bool headless = false;
     bool dedicated = false;
+    bool cli_backend_override = false;
     bool fullscreen = false;
     gsr::u32 width = 1280u;
     gsr::u32 height = 720u;
@@ -1603,8 +1688,10 @@ int main(int argc, char** argv) {
             return 0;
         } else if (arg.starts_with("--rhi=")) {
             parse_rhi_value(arg.substr(6));
+            cli_backend_override = true;
         } else if (arg.starts_with("--backend=")) {
             parse_rhi_value(arg.substr(10));
+            cli_backend_override = true;
         } else if (arg == "--fullscreen") {
             fullscreen = true;
         } else if (arg.starts_with("--width=")) {
@@ -1668,6 +1755,13 @@ int main(int argc, char** argv) {
             config.initial_map_path = std::string(arg);
         } else {
             gsr::core::log_warn("macOS", "Ignoring unknown argument: " + std::string(arg));
+        }
+    }
+
+    if (!headless && !cli_backend_override) {
+        const auto saved_be = read_saved_backend_from_cfg();
+        if (saved_be != gsr::rhi::BackendType::Null) {
+            config.graphics_backend = saved_be;
         }
     }
 

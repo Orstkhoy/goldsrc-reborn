@@ -11,7 +11,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux%20%7C%20macOS-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#-downloads) · [What's New in v0.9.0](#-whats-new-in-v090) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#-downloads) · [What's New in v0.9.1](#-whats-new-in-v091) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -25,16 +25,22 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.0-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.9.0-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
-| **Linux x64** | `goldsrc-reborn-v0.9.0-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.0-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --rhi=metal --base=/path/to/Half-Life/valve` |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.1-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.9.1-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** anytime in **Settings → Graphics Settings** |
+| **Linux x64** | `goldsrc-reborn-v0.9.1-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.1-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## What's New in `v0.9.0` — Native DirectX 12 & Metal RHI Backends, Unified-Memory Performance, `cl_showfps`, `net_graph 0..3` & Resolution Switching
+## What's New in `v0.9.1` — In-Settings Renderer Backend Selector (DirectX 12 / Vulkan / Metal)
+
+- **Switchable Renderer in Graphics Settings (`Settings → GRAPHICS SETTINGS...`):** Added a **`RENDERER`** toggle at the top of Graphics Settings so you can switch between **`AUTO`**, **`DIRECTX 12`**, and **`VULKAN`** on Windows (and **`AUTO`** / **`METAL`** / **`VULKAN`** on macOS) directly from the in-game menu without needing command-line flags.
+- **Persistent Startup Config (`r_backend` in `gsr_settings.cfg`):** Selecting a renderer immediately saves `r_backend` (`auto`, `dx12`, `vulkan`, or `metal`) to `gsr_settings.cfg` and displays `(RESTART)` when a restart is required to apply the newly chosen API. On next launch, `gsr_settings.cfg` is read before RHI initialization (while explicit `--rhi=` / `--backend=` CLI flags still override for a single session).
+- **Live Active Backend Badge:** The Main Menu subtitle now dynamically displays the active GPU backend (`[DIRECTX 12]`, `[VULKAN]`, or `[METAL]`) alongside `net_graph` and `r_speeds 1`.
+
+### Previous Release (`v0.9.0` — Native DirectX 12 & Metal RHI Backends, Unified-Memory Performance, `cl_showfps`, `net_graph 0..3` & Resolution Switching)
 
 - **Native DirectX 12 Backend (`--rhi=dx12`, Windows x64):** Full `gsr::rhi::Device` implementation (`Dx12Device`) using DXGI 1.6 flip-model swapchain (`ALLOW_TEARING` for uncapped FPS), shader-visible SRV/sampler descriptor heaps with live Linear/Nearest + 1×–16× Anisotropy, and embedded HLSL shaders (`D3DCompile`) covering BSP world + lightmaps + flashlight, translucent/additive brushes, 6-sided skybox, animated dynamic entities/bots, cleared-depth 3D viewmodels, sprites/decals, and multi-texture 2D VGUI2/HUD.
 - **Native Apple Metal Backend & macOS App (`--rhi=metal`, macOS Apple Silicon):** Full Objective-C++ `gsr::rhi::Device` implementation (`MetalDevice`) with `CAMetalLayer`, triple-buffered rendering, GPU mipmap generation (`MTLBlitCommandEncoder`), live sampler switching, embedded MSL shader library, native Cocoa windowing (`main_macos.mm`), and automated macOS arm64 CI & Release packages.

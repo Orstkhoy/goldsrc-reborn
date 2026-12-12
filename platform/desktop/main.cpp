@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.8.12"
+#define GSR_VERSION_LABEL "v0.9.1"
 #endif
 #define GSR_WIDEN_IMPL(x) L##x
 #define GSR_WIDEN(x) GSR_WIDEN_IMPL(x)
@@ -101,6 +101,48 @@ constexpr std::array<DesktopResolution, 8> kDesktopResolutions = {{
     {3840, 2160},
 }};
 
+std::vector<gsr::rhi::BackendType> available_desktop_backends() {
+    std::vector<gsr::rhi::BackendType> out;
+    out.push_back(gsr::rhi::BackendType::Auto);
+    if (gsr::rhi::is_dx12_compiled_in()) {
+        out.push_back(gsr::rhi::BackendType::DirectX12);
+    }
+    if (gsr::rhi::is_vulkan_compiled_in()) {
+        out.push_back(gsr::rhi::BackendType::Vulkan);
+    }
+    if (gsr::rhi::is_metal_compiled_in()) {
+        out.push_back(gsr::rhi::BackendType::Metal);
+    }
+    return out;
+}
+
+gsr::rhi::BackendType read_saved_backend_from_cfg(const std::filesystem::path& cfg_path = "gsr_settings.cfg") {
+    std::ifstream f(cfg_path);
+    if (!f) {
+        return gsr::rhi::BackendType::Auto;
+    }
+    std::string line;
+    while (std::getline(f, line)) {
+        std::size_t start = 0;
+        while (start < line.size() && std::isspace(static_cast<unsigned char>(line[start]))) {
+            ++start;
+        }
+        if (start >= line.size()) {
+            continue;
+        }
+        if (line[start] == '#' || (line[start] == '/' && start + 1 < line.size() && line[start + 1] == '/')) {
+            continue;
+        }
+        std::string_view sv(line.data() + start, line.size() - start);
+        if (sv.starts_with("r_backend") && sv.size() > 9 && std::isspace(static_cast<unsigned char>(sv[9]))) {
+            if (auto parsed = gsr::rhi::parse_backend_type(sv.substr(9)); parsed && *parsed != gsr::rhi::BackendType::Null) {
+                return *parsed;
+            }
+        }
+    }
+    return gsr::rhi::BackendType::Auto;
+}
+
 void ensure_desktop_graphics_cvars(gsr::runtime::Engine& engine) {
     auto& con = engine.console();
     auto ensure = [&](const char* name, const char* def, const char* help) {
@@ -108,6 +150,7 @@ void ensure_desktop_graphics_cvars(gsr::runtime::Engine& engine) {
             con.register_cvar(name, def, help);
         }
     };
+    ensure("r_backend", "auto", "Preferred graphics API on next launch (auto|dx12|vulkan|metal)");
     ensure("r_width", "1280", "Desktop window width in pixels");
     ensure("r_height", "720", "Desktop window height in pixels");
     ensure("r_fullscreen", "0", "Enable fullscreen display mode (0/1)");
@@ -128,7 +171,9 @@ bool save_desktop_settings(const gsr::runtime::Engine& engine) {
     const int rw = std::clamp(static_cast<int>(std::lround(con.get_float("r_width", 1280.0f))), 320, 7680);
     const int rh = std::clamp(static_cast<int>(std::lround(con.get_float("r_height", 720.0f))), 240, 4320);
     const int ng = std::clamp(static_cast<int>(std::lround(con.get_float("net_graph", 0.0f))), 0, 3);
+    const auto saved_be = gsr::rhi::parse_backend_type(con.get_string("r_backend", "auto")).value_or(gsr::rhi::BackendType::Auto);
     f << "// GoldSrc Reborn Desktop Settings\n";
+    f << "r_backend " << gsr::rhi::to_string(saved_be == gsr::rhi::BackendType::Null ? gsr::rhi::BackendType::Auto : saved_be) << "\n";
     f << "r_width " << rw << "\n";
     f << "r_height " << rh << "\n";
     f << "r_fullscreen " << (con.get_bool("r_fullscreen", false) ? 1 : 0) << "\n";
@@ -253,7 +298,8 @@ struct DesktopMenuController {
             m.subtitle = "GOLDSRC REBORN " GSR_VERSION_LABEL "  -  JOIN SERVER (LAN / IP)";
             m.dialog_title = "FIND SERVERS";
         } else {
-            m.subtitle = "GOLDSRC REBORN " GSR_VERSION_LABEL "  [VULKAN]";
+            m.subtitle = std::string("GOLDSRC REBORN " GSR_VERSION_LABEL "  [") +
+                         std::string(gsr::rhi::backend_display_name(engine.active_graphics_backend())) + "]";
         }
 
         if (!status_notice.empty()) {
@@ -367,6 +413,22 @@ struct DesktopMenuController {
                 ob_str = buf;
             }
 
+            const auto active_be = engine.active_graphics_backend();
+            const auto selected_be = gsr::rhi::parse_backend_type(
+                engine.console().get_string("r_backend", "auto")
+            ).value_or(gsr::rhi::BackendType::Auto);
+            std::string renderer_label;
+            if (selected_be == gsr::rhi::BackendType::Auto) {
+                renderer_label = std::string("AUTO (") +
+                                 std::string(gsr::rhi::backend_display_name(active_be)) + ")";
+            } else {
+                renderer_label = std::string(gsr::rhi::backend_display_name(selected_be));
+                if (selected_be != active_be) {
+                    renderer_label += " (RESTART)";
+                }
+            }
+
+            m.items.push_back("RENDERER: " + renderer_label);
             m.items.push_back("RESOLUTION: " + std::to_string(res_w) + "x" + std::to_string(res_h));
             m.items.push_back(std::string("DISPLAY MODE: ") + (fullscreen ? "FULLSCREEN (F11)" : "WINDOWED (F11)"));
             m.items.push_back(std::string("SHOW FPS (cl_showfps): ") + (show_fps ? "ON" : "OFF"));
@@ -425,7 +487,33 @@ struct DesktopMenuController {
 
     bool apply_graphics_option(gsr::runtime::Engine& engine, const std::string& choice, int dir) {
         const int step = (dir < 0) ? -1 : 1;
-        if (choice.rfind("RESOLUTION:", 0) == 0) {
+        if (choice.rfind("RENDERER:", 0) == 0) {
+            const auto backends = available_desktop_backends();
+            const auto cur_be = gsr::rhi::parse_backend_type(
+                engine.console().get_string("r_backend", "auto")
+            ).value_or(gsr::rhi::BackendType::Auto);
+            const int n = static_cast<int>(backends.size());
+            int idx = 0;
+            for (int i = 0; i < n; ++i) {
+                if (backends[static_cast<std::size_t>(i)] == cur_be) {
+                    idx = i;
+                    break;
+                }
+            }
+            const auto next_be = backends[static_cast<std::size_t>((idx + step + n) % n)];
+            engine.console().set_cvar("r_backend", std::string(gsr::rhi::to_string(next_be)));
+            (void)save_desktop_settings(engine);
+            const auto active_be = engine.active_graphics_backend();
+            if (next_be != gsr::rhi::BackendType::Auto && next_be != active_be) {
+                status_notice = std::string("RENDERER: ") +
+                                std::string(gsr::rhi::backend_display_name(next_be)) +
+                                " (SAVED - RESTART TO APPLY)";
+            } else {
+                status_notice = std::string("RENDERER: ") +
+                                std::string(gsr::rhi::backend_display_name(next_be)) + " (SAVED)";
+            }
+            return true;
+        } else if (choice.rfind("RESOLUTION:", 0) == 0) {
             const int cur_w = static_cast<int>(std::lround(engine.console().get_float("r_width", 1280.0f)));
             const int cur_h = static_cast<int>(std::lround(engine.console().get_float("r_height", 720.0f)));
             const int n = static_cast<int>(kDesktopResolutions.size());
@@ -2468,6 +2556,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> startup_cmds;
     bool headless = false;
     bool dedicated = false;
+    bool cli_backend_override = false;
     gsr::u16 listen_port = gsr::net::kDefaultPort;
 
     for (int i = 1; i < argc; ++i) {
@@ -2477,29 +2566,22 @@ int main(int argc, char** argv) {
             return 0;
         } else if (arg.starts_with("--rhi=") || arg.starts_with("--backend=")) {
             const std::size_t eq = arg.find('=');
-            std::string val(arg.substr(eq + 1));
-            for (char& ch : val) {
-                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            }
-            if (val == "auto") {
-                config.graphics_backend = gsr::rhi::BackendType::Auto;
-            } else if (val == "vulkan") {
-                config.graphics_backend = gsr::rhi::BackendType::Vulkan;
-            } else if (val == "dx12" || val == "d3d12") {
-                config.graphics_backend = gsr::rhi::BackendType::DirectX12;
-            } else if (val == "metal") {
-                config.graphics_backend = gsr::rhi::BackendType::Metal;
-            } else if (val == "null") {
-                config.graphics_backend = gsr::rhi::BackendType::Null;
-                headless = true;
+            const std::string_view raw_val = arg.substr(eq + 1);
+            if (auto parsed = gsr::rhi::parse_backend_type(raw_val)) {
+                config.graphics_backend = *parsed;
+                cli_backend_override = true;
+                if (*parsed == gsr::rhi::BackendType::Null) {
+                    headless = true;
+                }
             } else {
-                gsr::core::log_warn("Desktop", "Ignoring unknown RHI backend: " + val + " (expected auto|vulkan|dx12|metal|null)");
+                gsr::core::log_warn("Desktop", "Ignoring unknown RHI backend: " + std::string(raw_val) + " (expected auto|vulkan|dx12|metal|null)");
             }
         } else if (arg == "--headless") {
             headless = true;
         } else if (arg == "--dedicated") {
             dedicated = true;
             headless = true;
+            cli_backend_override = true;
             config.graphics_backend = gsr::rhi::BackendType::Null;
             config.enable_audio = false;
         } else if (arg == "--host") {
@@ -2540,6 +2622,13 @@ int main(int argc, char** argv) {
             config.initial_map_path = std::string(arg);
         } else {
             gsr::core::log_warn("Desktop", "Ignoring unknown argument: " + std::string(arg));
+        }
+    }
+
+    if (!headless && !cli_backend_override) {
+        const auto saved_be = read_saved_backend_from_cfg();
+        if (saved_be != gsr::rhi::BackendType::Null) {
+            config.graphics_backend = saved_be;
         }
     }
 

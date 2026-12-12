@@ -3,7 +3,9 @@
 #include "gsr/core/types.hpp"
 
 #include <array>
+#include <cctype>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -28,6 +30,43 @@ enum class BackendType {
         case BackendType::Null:      return "null";
     }
     return "unknown";
+}
+
+[[nodiscard]] constexpr std::string_view backend_display_name(BackendType backend) noexcept {
+    switch (backend) {
+        case BackendType::Auto:      return "AUTO";
+        case BackendType::Vulkan:    return "VULKAN";
+        case BackendType::DirectX12: return "DIRECTX 12";
+        case BackendType::Metal:     return "METAL";
+        case BackendType::Null:      return "NULL";
+    }
+    return "UNKNOWN";
+}
+
+[[nodiscard]] inline std::optional<BackendType> parse_backend_type(std::string_view text) {
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) {
+        text.remove_suffix(1);
+    }
+    if (text.size() >= 2 && text.front() == '"' && text.back() == '"') {
+        text.remove_prefix(1);
+        text.remove_suffix(1);
+    }
+    std::string lower;
+    lower.reserve(text.size());
+    for (char c : text) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (lower == "auto") return BackendType::Auto;
+    if (lower == "vulkan" || lower == "vk") return BackendType::Vulkan;
+    if (lower == "dx12" || lower == "d3d12" || lower == "directx12" || lower == "directx 12") {
+        return BackendType::DirectX12;
+    }
+    if (lower == "metal" || lower == "mtl") return BackendType::Metal;
+    if (lower == "null") return BackendType::Null;
+    return std::nullopt;
 }
 
 enum class TextureFormat {

@@ -3516,6 +3516,45 @@ static void test_v090_multi_rhi_hud_and_resolution() {
     }
 }
 
+void test_v091_renderer_selector() {
+    using namespace gsr;
+
+    // 1. Backend parser aliases, case-insensitivity, whitespace & quotes
+    expect(rhi::parse_backend_type("auto") == rhi::BackendType::Auto, "v0.9.1: parse auto");
+    expect(rhi::parse_backend_type("  DX12  ") == rhi::BackendType::DirectX12, "v0.9.1: parse DX12");
+    expect(rhi::parse_backend_type("\"d3d12\"") == rhi::BackendType::DirectX12, "v0.9.1: parse quoted d3d12");
+    expect(rhi::parse_backend_type("DirectX 12") == rhi::BackendType::DirectX12, "v0.9.1: parse DirectX 12");
+    expect(rhi::parse_backend_type("vulkan") == rhi::BackendType::Vulkan, "v0.9.1: parse vulkan");
+    expect(rhi::parse_backend_type("VK") == rhi::BackendType::Vulkan, "v0.9.1: parse VK");
+    expect(rhi::parse_backend_type("Metal") == rhi::BackendType::Metal, "v0.9.1: parse Metal");
+    expect(rhi::parse_backend_type("null") == rhi::BackendType::Null, "v0.9.1: parse null");
+    expect(!rhi::parse_backend_type("opengl").has_value(), "v0.9.1: unknown backend returns nullopt");
+    expect(!rhi::parse_backend_type("").has_value(), "v0.9.1: empty backend returns nullopt");
+
+    // 2. Display names for UI
+    expect(rhi::backend_display_name(rhi::BackendType::Auto) == "AUTO", "v0.9.1: AUTO label");
+    expect(rhi::backend_display_name(rhi::BackendType::DirectX12) == "DIRECTX 12", "v0.9.1: DIRECTX 12 label");
+    expect(rhi::backend_display_name(rhi::BackendType::Vulkan) == "VULKAN", "v0.9.1: VULKAN label");
+    expect(rhi::backend_display_name(rhi::BackendType::Metal) == "METAL", "v0.9.1: METAL label");
+
+    // 3. Engine r_backend CVar & active_graphics_backend()
+    runtime::Engine engine;
+    runtime::EngineConfig cfg{};
+    cfg.graphics_backend = rhi::BackendType::Null;
+    cfg.enable_audio = false;
+    auto init_res = engine.initialize(cfg);
+    expect(static_cast<bool>(init_res), "v0.9.1: engine initializes in null mode");
+    if (init_res) {
+        expect(engine.active_graphics_backend() == rhi::BackendType::Null, "v0.9.1: active_graphics_backend reports Null");
+        expect(engine.console().get_string("r_backend", "") == "auto", "v0.9.1: r_backend defaults to auto");
+        engine.execute_command("r_backend dx12");
+        expect(engine.console().get_string("r_backend", "") == "dx12", "v0.9.1: r_backend switches to dx12");
+        engine.execute_command("r_backend vulkan");
+        expect(engine.console().get_string("r_backend", "") == "vulkan", "v0.9.1: r_backend switches to vulkan");
+        engine.shutdown();
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -3557,10 +3596,11 @@ int main() {
     test_v0820_bots_and_graphics();
     test_v0821_performance_optimizations();
     test_v090_multi_rhi_hud_and_resolution();
+    test_v091_renderer_selector();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.9.0 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.9.1 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

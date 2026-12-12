@@ -382,6 +382,7 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("default_fov", "90", "GoldSrc field of view (degrees, 60-120)");
     console_.register_cvar("sensitivity", "1.0", "Look sensitivity multiplier");
     console_.register_cvar("m_invert_y", "0", "Invert vertical look axis (0/1)");
+    console_.register_cvar("r_backend", "auto", "Preferred graphics API on next launch (auto|dx12|vulkan|metal)");
     console_.register_cvar("r_fullscreen", "0", "Desktop fullscreen mode (0 = Windowed, 1 = Borderless Fullscreen)");
     console_.register_cvar("r_width", "1280", "Desktop window width in pixels");
     console_.register_cvar("r_height", "720", "Desktop window height in pixels");
