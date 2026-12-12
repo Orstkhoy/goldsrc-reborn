@@ -14,12 +14,14 @@ constexpr u32 kMdlSeqMagicIdsq              = 0x51534449u; // 'I','D','S','Q' li
 constexpr std::size_t kMdlHeaderMinSize     = 212;
 constexpr std::size_t kStudioBoneSize       = 112;
 constexpr std::size_t kStudioSeqDescSize    = 176;
+constexpr std::size_t kStudioEventSize      = 76;
 constexpr std::size_t kStudioTextureSize    = 80;
 constexpr std::size_t kStudioBodypartSize   = 76;
 constexpr std::size_t kStudioModelSize      = 112;
 constexpr std::size_t kStudioMeshSize       = 20;
 constexpr i32 kMaxMdlBones                  = 256;
 constexpr i32 kMaxMdlSeqs                   = 512;
+constexpr i32 kMaxMdlSeqEvents              = 64;
 constexpr i32 kMaxMdlTextures               = 256;
 constexpr i32 kMaxMdlSkinRefs               = 4096;
 constexpr i32 kMaxMdlBodyparts              = 64;
@@ -300,7 +302,73 @@ void decode_mdl_textures_from_buffer(
     }
 }
 
+char ascii_lower(char c) noexcept {
+    if (c >= 'A' && c <= 'Z') {
+        return static_cast<char>(c - 'A' + 'a');
+    }
+    return c;
+}
+
+bool iequals_ascii(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (ascii_lower(a[i]) != ascii_lower(b[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool icontains_ascii(std::string_view haystack, std::string_view needle) noexcept {
+    if (needle.empty() || needle.size() > haystack.size()) {
+        return false;
+    }
+    const std::size_t limit = haystack.size() - needle.size();
+    for (std::size_t i = 0; i <= limit; ++i) {
+        bool match = true;
+        for (std::size_t j = 0; j < needle.size(); ++j) {
+            if (ascii_lower(haystack[i + j]) != ascii_lower(needle[j])) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
+
+i32 find_mdl_sequence(
+    const Mdl10Model& model,
+    std::initializer_list<std::string_view> hints
+) noexcept {
+    for (const std::string_view hint : hints) {
+        if (hint.empty()) {
+            continue;
+        }
+        for (std::size_t i = 0; i < model.sequences.size(); ++i) {
+            if (iequals_ascii(model.sequences[i].name, hint)) {
+                return static_cast<i32>(i);
+            }
+        }
+    }
+    for (const std::string_view hint : hints) {
+        if (hint.empty()) {
+            continue;
+        }
+        for (std::size_t i = 0; i < model.sequences.size(); ++i) {
+            if (icontains_ascii(model.sequences[i].name, hint)) {
+                return static_cast<i32>(i);
+            }
+        }
+    }
+    return -1;
+}
 
 void evaluate_mdl10_pose(
     const Mdl10Model& model,
@@ -461,13 +529,43 @@ Result<Mdl10Model> parse_mdl10(
             const f32 raw_fps = read_le<f32>(s + 32);
             seq.fps = std::isfinite(raw_fps) ? std::max(1.0f, raw_fps) : 1.0f;
             // Authentic GoldSrc mstudioseqdesc_t (176 bytes):
-            //   32: fps, 36: flags (STUDIO_LOOPING=1), 56: numframes, 120: numblends, 124: animindex, 156: seqgroup
+            //   32: fps, 36: flags (STUDIO_LOOPING=1), 48: numevents, 52: eventindex,
+            //   56: numframes, 120: numblends, 124: animindex, 156: seqgroup
             const i32 flags = read_le<i32>(s + 36);
             seq.looping = (flags & 1) != 0;
+            const i32 num_events  = read_le<i32>(s + 48);
+            const i32 event_index = read_le<i32>(s + 52);
             const i32 nframes = std::clamp(read_le<i32>(s + 56), 1, 2048);
             seq.num_frames = static_cast<u32>(nframes);
             const i32 anim_index = read_le<i32>(s + 124);
             const i32 seq_group  = read_le<i32>(s + 156);
+
+            if (num_events > 0) {
+                const i32 clamped_events = std::min(num_events, kMaxMdlSeqEvents);
+                if (table_in_bounds(bytes.size(), event_index, clamped_events, kStudioEventSize)) {
+                    seq.events.reserve(static_cast<std::size_t>(clamped_events));
+                    for (i32 ei = 0; ei < clamped_events; ++ei) {
+                        const u8* ev_ptr = bytes.data() + static_cast<std::size_t>(event_index)
+                                           + static_cast<std::size_t>(ei) * kStudioEventSize;
+                        const i32 ev_frame = read_le<i32>(ev_ptr + 0);
+                        const i32 ev_code  = read_le<i32>(ev_ptr + 4);
+                        const char* raw_opts = reinterpret_cast<const char*>(ev_ptr + 12);
+                        std::size_t olen = 0;
+                        while (olen < 64u && raw_opts[olen] != '\0') {
+                            ++olen;
+                        }
+                        std::string sanitized_opts;
+                        sanitized_opts.reserve(olen);
+                        for (std::size_t k = 0; k < olen; ++k) {
+                            const unsigned char ch = static_cast<unsigned char>(raw_opts[k]);
+                            if (ch >= 0x20u && ch <= 0x7Eu) {
+                                sanitized_opts.push_back(static_cast<char>(ch));
+                            }
+                        }
+                        seq.events.push_back(MdlAnimEvent{ev_frame, ev_code, std::move(sanitized_opts)});
+                    }
+                }
+            }
 
             const std::size_t seq_poses = static_cast<std::size_t>(seq.num_frames) * out.bones.size();
             if (seq_poses > kMaxMdlTotalPoses - total_poses) {

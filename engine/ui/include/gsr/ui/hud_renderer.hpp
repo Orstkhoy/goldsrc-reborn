@@ -90,6 +90,21 @@ struct HudStatusState {
     bool show_net_graph = false;
     std::string net_graph_line1;
     std::string net_graph_line2;
+
+    // v0.8.14 Universal Mod & Counter-Strike 1.6 HUD additions
+    f32 crosshair_gap_px = 4.0f;
+    bool crosshair_green = false;
+    bool show_money = false;
+    int money_amount = 800;
+    std::string weapon_mode_tag; // e.g. "SILENCED", "BURST", "2X", "6X"
+    std::vector<std::string> weapon_slots_bar; // e.g. "[1] AK-47", "[2] USP", "[3] KNIFE"
+    int active_slot_bar_index = -1;
+    std::string cs_round_banner; // e.g. "ROUND 1  |  01:55  |  CT 0 - T 0"
+    bool cs_bomb_planted = false;
+    bool buy_menu_open = false;
+    std::string buy_menu_title;
+    std::vector<std::string> buy_menu_items;
+    int buy_menu_selected = 0;
 };
 
 struct MainMenuState {

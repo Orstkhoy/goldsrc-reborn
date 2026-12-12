@@ -4,8 +4,10 @@
 #include "gsr/formats/wad3.hpp"
 
 #include <array>
+#include <initializer_list>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace gsr::formats {
@@ -38,6 +40,12 @@ struct MdlBoneFramePose {
     Vec3 rot_rad{};
 };
 
+struct MdlAnimEvent {
+    i32 frame = 0;
+    i32 event = 0;
+    std::string options;
+};
+
 struct MdlSequence {
     std::string name;
     f32 fps = 30.0f;
@@ -46,6 +54,7 @@ struct MdlSequence {
     bool has_anim_data = false;
     // Flattened [frame * num_bones + bone] pre-decoded RLE channel poses for fast quaternion slerp!
     std::vector<MdlBoneFramePose> frames;
+    std::vector<MdlAnimEvent> events;
 };
 
 struct MdlSkinnedVertexRef {
@@ -84,5 +93,12 @@ void evaluate_mdl10_pose(
     f32 time_seconds,
     std::vector<MdlVertex>& out_vertices
 );
+
+// Searches `model.sequences` case-insensitively: first exact match against any hint,
+// then substring match against any hint. Returns the sequence index or -1 if not found.
+[[nodiscard]] i32 find_mdl_sequence(
+    const Mdl10Model& model,
+    std::initializer_list<std::string_view> hints
+) noexcept;
 
 } // namespace gsr::formats

@@ -11,7 +11,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#-downloads) · [What's New in v0.8.13](#-whats-new-in-v0813) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#-downloads) · [What's New in v0.8.14](#-whats-new-in-v0814) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -25,15 +25,21 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.13-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.8.13-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
-| **Linux x64** | `goldsrc-reborn-v0.8.13-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.14-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.8.14-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
+| **Linux x64** | `goldsrc-reborn-v0.8.14-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## What's New in `v0.8.13`
+## What's New in `v0.8.14`
+
+- **Universal GoldSrc Mod Auto-Loader (`liblist.gam` + Layered VFS):** Select `/cstrike/` (or `/gearbox/`, `/bshift/`, `/tfc/`, `/dod/`, or any custom mod folder) on Desktop or Android — the engine automatically parses `liblist.gam`, mounts `<mod>/` on top of `/valve/`, updates the game title/menus, and discovers all maps and weapons with zero manual config.
+- **Data-Driven Weapons & Embedded MDL v10 Events (`mstudioevent_t`):** Replaces fixed HL1 slots for mods with `ModArsenal` + `discover_mod_weapons()`, reading `sprites/weapon_*.txt` and `models/v_*.mdl` sequences (`draw`, `idle`, `shoot`, `reload`, `add_silencer`, `detach_silencer`, `stab`) and firing authentic `5004` WAV reload/bolt/clip sound triggers baked inside each `.mdl`!
+- **Authentic Counter-Strike 1.6 Gameplay Runtime:** Full 28-weapon CS 1.6 catalog (AK-47, M4A1, AWP, Deagle, USP, Glock-18, MP5, P90, FAMAS, Galil, Knife, HE/Flash/Smoke, C4) with USP/M4A1 attachable silencers, Glock/FAMAS 3-round burst, AWP/Scout/AUG/SG552 dual-stage scopes, dynamic expanding crosshair (`cl_dynamiccrosshair`), `cl_righthand`, `$` Buy Menu (`B` key), and Round/C4 timer (`CsRoundManager`).
+
+### Previous Release (`v0.8.13`)
 
 - **Upgraded Multiplayer Game Modes & Match Rules:** Full support for **Deathmatch**, **Team Deathmatch** (Red vs. Blue auto-balance, `mp_friendlyfire`, team scoring), and **Co-op**, plus `mp_fraglimit`, `mp_timelimit`, intermission winner banners, automatic `mp_mapcycle` rotation with `MapChange` broadcast, multi-spawn anti-telefrag selection (`info_player_deathmatch`/`info_player_coop`), and **Spectator mode** (`spectate`).
 - **Combat Feedback, Projectiles & Netcode Polish:** Added networked projectile replication (`ProjectileEvent`), hitmarker HUD flash + audio confirmation (`HitConfirm`), a **16-snapshot `cl_interp` interpolation ring buffer** with smooth reconciliation blending, live **`net_graph 1`** telemetry overlay, **challenge-response + `sv_password`** handshake, and **RCON** (`rcon_password`, `rcon`, `kick`, `status`, `mp_restart`).

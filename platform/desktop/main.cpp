@@ -131,7 +131,10 @@ struct DesktopMenuController {
         gsr::ui::MainMenuState m{};
         m.visible = open;
         m.in_game = engine.has_loaded_world();
-        m.title = "HALF-LIFE";
+        m.title = engine.mod_manifest().game_title.empty() ? "HALF-LIFE" : engine.mod_manifest().game_title;
+        for (char& c : m.title) {
+            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+        }
         if (page == Page::Maps) {
             m.subtitle = "GOLDSRC REBORN " GSR_VERSION_LABEL "  -  MAP BROWSER";
         } else if (page == Page::SaveLoad) {
@@ -686,6 +689,22 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                             state->want_mouse_lock = true;
                         }
                     }
+                    return 0;
+                }
+                if (state->engine->is_buy_menu_open()) {
+                    if (wparam == VK_ESCAPE || wparam == 'B') {
+                        if (!is_repeat) state->engine->buy_menu_close();
+                    } else if (wparam == VK_UP) {
+                        state->engine->buy_menu_move(-1);
+                    } else if (wparam == VK_DOWN) {
+                        state->engine->buy_menu_move(1);
+                    } else if (wparam == VK_RETURN && !is_repeat) {
+                        (void)state->engine->buy_menu_confirm();
+                    }
+                    return 0;
+                }
+                if (wparam == 'B' && !is_repeat && !state->engine->is_chat_input_open()) {
+                    state->engine->toggle_buy_menu();
                     return 0;
                 }
                 if (state->engine->is_chat_input_open()) {
@@ -1259,6 +1278,16 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                             }
                         }
                     }
+                } else if (engine.is_buy_menu_open()) {
+                    if ((sym == XK_Escape || sym == XK_b || sym == XK_B) && !is_repeat) {
+                        engine.buy_menu_close();
+                    } else if (sym == XK_Up) {
+                        engine.buy_menu_move(-1);
+                    } else if (sym == XK_Down) {
+                        engine.buy_menu_move(1);
+                    } else if ((sym == XK_Return || sym == XK_KP_Enter) && !is_repeat) {
+                        (void)engine.buy_menu_confirm();
+                    }
                 } else if (engine.is_chat_input_open()) {
                     if (sym == XK_Escape) {
                         if (!is_repeat) engine.chat_input_cancel();
@@ -1294,6 +1323,9 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                             menu.open = true;
                             menu.selected = 0;
                             menu.sync_to_engine(engine);
+                            clear_held_inputs();
+                        } else if (sym == XK_b || sym == XK_B) {
+                            engine.toggle_buy_menu();
                             clear_held_inputs();
                         } else if ((sym == XK_y || sym == XK_Y) && engine.is_multiplayer_connected()) {
                             engine.open_chat_input(false);

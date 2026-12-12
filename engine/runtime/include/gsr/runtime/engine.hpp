@@ -17,6 +17,8 @@
 #include "gsr/physics/player_move.hpp"
 #include "gsr/rhi/rhi_device.hpp"
 #include "gsr/ui/hud_renderer.hpp"
+#include "gsr/formats/mod_manifest.hpp"
+#include "gsr/world/mod_weapons.hpp"
 #include "gsr/world/weapons.hpp"
 #include "gsr/world/world_simulation.hpp"
 
@@ -164,6 +166,18 @@ public:
     [[nodiscard]] net::NetClient& net_client() noexcept { return net_client_; }
     [[nodiscard]] net::LocalFriendService& friends() noexcept { return friends_; }
 
+    // Universal GoldSrc Mod Auto-Loader, Data-Driven Arsenal & CS 1.6 Buy Menu (v0.8.14)
+    [[nodiscard]] const formats::ModManifest& mod_manifest() const noexcept { return mod_manifest_; }
+    [[nodiscard]] world::ModArsenal& mod_arsenal() noexcept { return mod_arsenal_; }
+    [[nodiscard]] const world::ModArsenal& mod_arsenal() const noexcept { return mod_arsenal_; }
+    [[nodiscard]] world::CsRoundManager& cs_round() noexcept { return cs_round_; }
+    void refresh_mod_from_assets();
+    void toggle_buy_menu() noexcept;
+    [[nodiscard]] bool is_buy_menu_open() const noexcept { return buy_menu_open_; }
+    void buy_menu_move(int delta) noexcept;
+    bool buy_menu_confirm();
+    void buy_menu_close() noexcept { buy_menu_open_ = false; }
+
     // In-game chat input bar (Y = All Chat, U = Team Chat)
     void open_chat_input(bool team_only = false) noexcept;
     [[nodiscard]] bool is_chat_input_open() const noexcept { return chat_input_open_; }
@@ -266,6 +280,15 @@ private:
 
     // 3D First-Person Viewmodel State (MDL v10 or clean-room procedural fallback)
     world::WeaponId uploaded_vm_weapon_ = world::WeaponId::Count;
+    std::string uploaded_vm_path_;
+    i32 vm_last_event_seq_ = -1;
+    i32 vm_last_event_frame_ = -1;
+    formats::ModManifest mod_manifest_{};
+    world::ModArsenal mod_arsenal_;
+    world::CsRoundManager cs_round_;
+    u8 cs_player_team_ = 2; // 1=T, 2=CT
+    bool buy_menu_open_ = false;
+    int buy_menu_selected_ = 0;
     bool active_vm_is_mdl_ = false;
     int active_vm_rot_mode_ = 0;
     formats::Mdl10Model active_vm_mdl_;

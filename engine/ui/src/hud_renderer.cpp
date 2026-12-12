@@ -336,7 +336,22 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         draw_rect(cx - thick * 0.5f, 0.0f, thick, screen_h_, 0.02f, 0.02f, 0.02f, 0.88f);
         draw_rect(cx - 2.0f, cy - 2.0f, 4.0f, 4.0f, 1.0f, 0.25f, 0.15f, 0.95f);
     } else if (state.show_crosshair && !state.is_dead) {
-        draw_crosshair(kAmbR, kAmbG, kAmbB, 0.85f);
+        if (state.crosshair_green || state.crosshair_gap_px > 4.5f) {
+            const f32 cr = state.crosshair_green ? 0.25f : kAmbR;
+            const f32 cg = state.crosshair_green ? 0.96f : kAmbG;
+            const f32 cb = state.crosshair_green ? 0.30f : kAmbB;
+            const f32 cx = screen_w_ * 0.5f;
+            const f32 cy = screen_h_ * 0.5f;
+            const f32 gap = std::clamp(state.crosshair_gap_px, 2.0f, 36.0f) * ui_s;
+            const f32 len = 8.0f * ui_s;
+            const f32 th = std::max(2.0f, 2.0f * ui_s);
+            draw_rect(cx - gap - len, cy - th * 0.5f, len, th, cr, cg, cb, 0.90f);
+            draw_rect(cx + gap,       cy - th * 0.5f, len, th, cr, cg, cb, 0.90f);
+            draw_rect(cx - th * 0.5f, cy - gap - len, th, len, cr, cg, cb, 0.90f);
+            draw_rect(cx - th * 0.5f, cy + gap,       th, len, cr, cg, cb, 0.90f);
+        } else {
+            draw_crosshair(kAmbR, kAmbG, kAmbB, 0.85f);
+        }
     }
 
     // Bottom-left classic Half-Life HEALTH & SUIT bar
@@ -497,6 +512,88 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         if (!state.net_graph_line2.empty()) {
             draw_text(nx + 8.0f * ui_s, ny + 23.0f * ui_s, 0.72f * ui_s, state.net_graph_line2, 0.78f, 0.90f, 0.98f, 0.92f);
         }
+    }
+
+    // v0.8.14 CS $ Money & Weapon Mode Tag (bottom-right above ammo)
+    if (!state.is_dead && state.show_money) {
+        const f32 mw = 136.0f * ui_s;
+        const f32 mh = 28.0f * ui_s;
+        const f32 mx = screen_w_ - pad - mw;
+        const f32 my = by - mh - 10.0f * ui_s;
+        draw_rect(mx, my, mw, mh, 0.04f, 0.07f, 0.05f, 0.68f);
+        draw_rect(mx, my, mw, 2.0f * ui_s, 0.30f, 0.95f, 0.45f, 0.85f);
+        draw_text(mx + 10.0f * ui_s, my + 6.0f * ui_s, 0.95f * ui_s,
+                  "$ " + std::to_string(state.money_amount), 0.35f, 1.0f, 0.48f, 0.98f);
+    }
+    if (!state.is_dead && !state.weapon_mode_tag.empty()) {
+        const f32 tw = 128.0f * ui_s;
+        const f32 th = 22.0f * ui_s;
+        const f32 tx = screen_w_ - pad - tw;
+        const f32 ty = by - (state.show_money ? 68.0f : 34.0f) * ui_s;
+        draw_rect(tx, ty, tw, th, 0.05f, 0.06f, 0.09f, 0.68f);
+        draw_text(tx + 8.0f * ui_s, ty + 4.0f * ui_s, 0.72f * ui_s,
+                  state.weapon_mode_tag, kAmbR, kAmbG, kAmbB, 0.95f);
+    }
+
+    // v0.8.14 CS Round Timer & Bomb Planted Banner (top-center)
+    if (!state.cs_round_banner.empty()) {
+        const f32 rw = std::min(440.0f * ui_s, screen_w_ * 0.65f);
+        const f32 rh = 28.0f * ui_s;
+        const f32 rx = (screen_w_ - rw) * 0.5f;
+        const f32 ry = state.is_multiplayer ? 42.0f * ui_s : 10.0f * ui_s;
+        const f32 br = state.cs_bomb_planted ? 0.95f : kAmbR;
+        const f32 bg = state.cs_bomb_planted ? 0.20f : kAmbG;
+        const f32 bb = state.cs_bomb_planted ? 0.18f : kAmbB;
+        draw_rect(rx, ry, rw, rh, 0.04f, 0.05f, 0.08f, 0.76f);
+        draw_rect(rx, ry, rw, 2.0f * ui_s, br, bg, bb, 0.90f);
+        draw_text(rx + 12.0f * ui_s, ry + 7.0f * ui_s, 0.78f * ui_s, state.cs_round_banner, br, bg, bb, 0.98f);
+    }
+
+    // v0.8.14 Mod Weapon Slot Bar (bottom-center)
+    if (!state.is_dead && !state.weapon_slots_bar.empty()) {
+        const std::size_t n = std::min<std::size_t>(state.weapon_slots_bar.size(), 5u);
+        const f32 item_w = 104.0f * ui_s;
+        const f32 gap_w = 6.0f * ui_s;
+        const f32 total_w = static_cast<f32>(n) * item_w + static_cast<f32>(n > 0 ? n - 1 : 0) * gap_w;
+        const f32 sx = (screen_w_ - total_w) * 0.5f;
+        const f32 sy = screen_h_ - pad - 24.0f * ui_s;
+        for (std::size_t i = 0; i < n; ++i) {
+            const bool active = (static_cast<int>(i) == state.active_slot_bar_index);
+            const f32 ix = sx + static_cast<f32>(i) * (item_w + gap_w);
+            draw_rect(ix, sy, item_w, 24.0f * ui_s, 0.04f, 0.05f, 0.08f, active ? 0.82f : 0.45f);
+            if (active) {
+                draw_rect(ix, sy, item_w, 2.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.95f);
+            }
+            draw_text(ix + 6.0f * ui_s, sy + 6.0f * ui_s, 0.66f * ui_s,
+                      state.weapon_slots_bar[i],
+                      active ? 1.0f : 0.75f, active ? 0.88f : 0.78f, active ? 0.35f : 0.82f, active ? 0.98f : 0.80f);
+        }
+    }
+
+    // v0.8.14 Counter-Strike Buy Menu Overlay (B key)
+    if (state.buy_menu_open && !state.buy_menu_items.empty()) {
+        const f32 bw = std::min(460.0f * ui_s, screen_w_ * 0.72f);
+        const f32 row_h = 26.0f * ui_s;
+        const std::size_t max_rows = std::min<std::size_t>(state.buy_menu_items.size(), 12u);
+        const f32 bh = 46.0f * ui_s + static_cast<f32>(max_rows) * row_h + 28.0f * ui_s;
+        const f32 bx = (screen_w_ - bw) * 0.5f;
+        const f32 by_m = (screen_h_ - bh) * 0.5f;
+        draw_rect(bx, by_m, bw, bh, 0.03f, 0.04f, 0.07f, 0.88f);
+        draw_rect(bx, by_m, bw, 3.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.95f);
+        const std::string title = state.buy_menu_title.empty() ? "BUY MENU" : state.buy_menu_title;
+        draw_text(bx + 14.0f * ui_s, by_m + 12.0f * ui_s, 0.96f * ui_s, title, kAmbR, kAmbG, kAmbB, 0.98f);
+        for (std::size_t i = 0; i < max_rows; ++i) {
+            const bool sel = (static_cast<int>(i) == state.buy_menu_selected);
+            const f32 ry = by_m + 42.0f * ui_s + static_cast<f32>(i) * row_h;
+            if (sel) {
+                draw_rect(bx + 8.0f * ui_s, ry, bw - 16.0f * ui_s, row_h - 2.0f * ui_s, 0.28f, 0.20f, 0.06f, 0.72f);
+            }
+            draw_text(bx + 16.0f * ui_s, ry + 5.0f * ui_s, 0.78f * ui_s,
+                      state.buy_menu_items[i],
+                      sel ? 1.0f : 0.88f, sel ? 0.92f : 0.90f, sel ? 0.45f : 0.92f, 0.98f);
+        }
+        draw_text(bx + 14.0f * ui_s, by_m + bh - 22.0f * ui_s, 0.66f * ui_s,
+                  "UP/DOWN + ENTER TO BUY  |  B / ESC CLOSE", 0.72f, 0.76f, 0.82f, 0.90f);
     }
 
     // Live In-Game Chat Input Bar (Y = All Chat, U = Team Chat)

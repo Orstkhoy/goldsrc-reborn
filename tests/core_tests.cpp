@@ -14,7 +14,9 @@
 #include "gsr/net/bitbuf.hpp"
 #include "gsr/net/client.hpp"
 #include "gsr/net/netchan.hpp"
+#include "gsr/formats/mod_manifest.hpp"
 #include "gsr/net/friends.hpp"
+#include "gsr/world/mod_weapons.hpp"
 #include "gsr/net/server.hpp"
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
@@ -2365,6 +2367,107 @@ void test_v0813_upgraded_multiplayer() {
     }
 }
 
+
+void test_v0814_universal_mod_and_cs_weapons() {
+    // 1. liblist.gam parser & mod auto-detection
+    {
+        const std::string cs_liblist =
+            "// Counter-Strike liblist.gam\n"
+            "game \"Counter-Strike\"\n"
+            "type \"multiplayer_only\"\n"
+            "mpentity \"info_player_deathmatch\"\n"
+            "gamedll \"dlls\\mp.dll\"\n"
+            "gamedll_linux \"dlls/cs.so\"\n"
+            "fallback_dir \"valve\"\n";
+        const auto m = gsr::formats::parse_liblist_gam(cs_liblist, "cstrike");
+        expect(m.kind == gsr::formats::ModKind::CounterStrike, "liblist.gam detects Counter-Strike");
+        expect(m.game_title == "Counter-Strike", "liblist.gam reads game title");
+        expect(m.fallback_dir == "valve", "liblist.gam reads fallback_dir");
+
+        const auto ws = gsr::formats::parse_weapon_script(
+            "weapon_ak47",
+            "weapon 640 640hud1 0 0 170 45\nammo 640 640hud7 24 72 24 24\nzoom 640 ch_sniper 0 0 256 256\n"
+        );
+        expect(ws.classname == "weapon_ak47" && ws.has_zoom_sprite, "weapon_*.txt parses sprites & zoom");
+    }
+
+    // 2. find_mdl_sequence helper
+    {
+        gsr::formats::Mdl10Model mdl{};
+        mdl.sequences.push_back({"idle1", 30.0f, 10, true, false, {}, {}});
+        mdl.sequences.push_back({"reload_unsil", 30.0f, 30, false, false, {}, {{12, 5004, "weapons/m4a1_clipout.wav"}}});
+        mdl.sequences.push_back({"shoot1", 30.0f, 12, false, false, {}, {}});
+        expect(gsr::formats::find_mdl_sequence(mdl, {"reload_unsil", "reload"}) == 1, "find_mdl_sequence exact match");
+        expect(gsr::formats::find_mdl_sequence(mdl, {"shoot"}) == 2, "find_mdl_sequence substring match");
+        expect(mdl.sequences[1].events.size() == 1u && mdl.sequences[1].events[0].event == 5004,
+               "MdlAnimEvent stores 5004 sound trigger");
+    }
+
+    // 3. Counter-Strike 1.6 catalog, ModArsenal (buy, silencer, burst, dual zoom, knife), & generic mod auto-discovery
+    {
+        const auto cs_cat = gsr::world::discover_mod_weapons(
+            gsr::world::ModProfile::CounterStrike,
+            {"models/v_ak47.mdl", "models/v_m4a1.mdl", "models/v_awp.mdl", "models/v_usp.mdl", "models/v_glock18.mdl", "models/v_knife.mdl", "models/v_customlaser.mdl"},
+            {"weapon_ak47", "weapon_m4a1", "weapon_awp", "weapon_customlaser"},
+            {"weapons/ak47-1.wav", "weapons/customlaser-1.wav"}
+        );
+        expect(cs_cat.size() >= 6u, "CS weapon discovery builds catalog + custom weapons");
+
+        gsr::world::ModArsenal arsenal;
+        arsenal.configure(gsr::world::ModProfile::CounterStrike, gsr::world::build_cstrike_weapon_catalog());
+        arsenal.reset_loadout(2u); // CT -> Knife + USP
+        expect(arsenal.active_def() != nullptr, "CT starts with active weapon");
+        expect(arsenal.money() == 800, "CS starts with $800");
+
+        // Buy AK-47 on T team
+        arsenal.set_money(3100);
+        expect(arsenal.buy_weapon("weapon_ak47", 1u), "T buys AK-47 for $2500");
+        expect(arsenal.money() == 600, "Cash deducted to $600 after AK-47 buy");
+        expect(arsenal.active_def()->classname == "weapon_ak47", "Purchased AK-47 auto-equipped");
+
+        // Verify AWP dual zoom (90 -> 40 -> 15 -> 90)
+        expect(arsenal.give_weapon("weapon_awp", true), "Equip AWP");
+        gsr::world::ModFireEvent fev{};
+        std::string aux;
+        (void)arsenal.step(false, false, true, 0.0f, true, 0.016f, fev, aux);
+        expect(arsenal.zoom_fov() > 35.0f && arsenal.zoom_fov() < 45.0f, "AWP stage 1 zoom (~40 FOV)");
+        for (int i = 0; i < 20; ++i) { (void)arsenal.step(false, false, false, 0.0f, true, 0.02f, fev, aux); }
+        (void)arsenal.step(false, false, true, 0.0f, true, 0.02f, fev, aux);
+        expect(arsenal.zoom_fov() > 10.0f && arsenal.zoom_fov() < 20.0f, "AWP stage 2 zoom (~15 FOV)");
+
+        // Verify USP silencer toggle
+        expect(arsenal.give_weapon("weapon_usp", true), "Equip USP");
+        expect(!arsenal.is_silenced(), "USP starts unsilenced");
+        for (int i = 0; i < 20; ++i) { (void)arsenal.step(false, false, false, 0.0f, true, 0.02f, fev, aux); }
+        (void)arsenal.step(false, false, true, 0.0f, true, 0.016f, fev, aux);
+        for (int i = 0; i < 120; ++i) {
+            (void)arsenal.step(false, false, false, 0.0f, true, 0.02f, fev, aux);
+        }
+        expect(arsenal.is_silenced(), "USP silencer attached after animation");
+
+        // Verify Generic GoldSrc mod auto-discovery
+        const auto gen_cat = gsr::world::discover_mod_weapons(
+            gsr::world::ModProfile::GenericGoldSrc,
+            {"models/v_wrench.mdl", "models/v_m249.mdl"},
+            {"weapon_wrench", "weapon_m249"},
+            {"weapons/m249_fire1.wav"}
+        );
+        expect(gen_cat.size() == 2u, "Generic GoldSrc mod discovers 2 weapons from v_*.mdl");
+    }
+
+    // 4. CS Round Manager (Freeze -> Live -> BombPlanted -> Defuse -> CT Win)
+    {
+        gsr::world::CsRoundManager rm;
+        expect(rm.is_freeze_time(), "CS round starts in FreezeTime");
+        (void)rm.step(3.5f, true, true);
+        expect(rm.is_live(), "CS round transitions to Live after FreezeTime");
+        expect(rm.plant_bomb(), "C4 bomb plants during Live round");
+        expect(rm.is_bomb_planted(), "CS round enters BombPlanted phase");
+        expect(rm.defuse_bomb(), "CT defuses C4 bomb");
+        expect(rm.is_round_end() && rm.state().ct_score == 1, "Defusal awards round to CT");
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -2397,10 +2500,11 @@ int main() {
     test_v0811_hazard_course_entities();
     test_v0812_campaign_and_hazard_course_fixes();
     test_v0813_upgraded_multiplayer();
+    test_v0814_universal_mod_and_cs_weapons();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.13 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.14 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

@@ -420,6 +420,9 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("cl_interp", "0.05", "Client snapshot interpolation delay in seconds (0.01-0.25)");
     console_.register_cvar("cl_model", "gordon", "Multiplayer player model name");
     console_.register_cvar("net_graph", "0", "Show live multiplayer NetGraph telemetry HUD (0/1)");
+    console_.register_cvar("cl_righthand", "1", "Render first-person viewmodel right-handed (1) or left-handed (0)");
+    console_.register_cvar("cl_dynamiccrosshair", "1", "Expand crosshair dynamically with movement and recoil (0/1)");
+    console_.register_cvar("mp_startmoney", "800", "Counter-Strike starting cash ($800-$16000)");
 
     console_.register_command("noclip", [this](const std::vector<std::string>& args) {
         if (args.size() >= 2) {
@@ -852,6 +855,60 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_command("scores", [this](const std::vector<std::string>&) {
         toggle_scoreboard();
     }, "Toggle multiplayer scoreboard overlay");
+
+    console_.register_command("buy", [this](const std::vector<std::string>& args) {
+        if (!mod_arsenal_.is_active()) {
+            console_.print("Buy menu is active when a Counter-Strike or mod folder is loaded.");
+            return;
+        }
+        if (args.size() < 2) {
+            toggle_buy_menu();
+            return;
+        }
+        std::string item = formats::to_lower_ascii(args[1]);
+        if (item.rfind("weapon_", 0) != 0) item = "weapon_" + item;
+        if (mod_arsenal_.buy_weapon(item, cs_player_team_)) {
+            upload_active_viewmodel();
+            console_.print("Purchased " + item + " (Cash: $" + std::to_string(mod_arsenal_.money()) + ")");
+        } else {
+            console_.print("Cannot buy " + item + " (insufficient cash, wrong team, or unknown weapon).");
+        }
+    }, "Open CS Buy Menu or buy a weapon (buy [ak47|m4a1|awp|deagle|...])");
+
+    console_.register_command("give_mod", [this](const std::vector<std::string>& args) {
+        if (!mod_arsenal_.is_active() || args.size() < 2) {
+            console_.print("Usage: give_mod <weapon_classname>");
+            return;
+        }
+        std::string item = formats::to_lower_ascii(args[1]);
+        if (item.rfind("weapon_", 0) != 0) item = "weapon_" + item;
+        if (mod_arsenal_.give_weapon(item, true)) {
+            upload_active_viewmodel();
+            console_.print("Equipped " + item);
+        } else {
+            console_.print("Unknown mod weapon: " + item);
+        }
+    }, "Give and equip a discovered mod weapon");
+
+    console_.register_command("cs_team", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print(std::string("Current CS team: ") + (cs_player_team_ == 1 ? "Terrorist" : "Counter-Terrorist"));
+            return;
+        }
+        const std::string t = formats::to_lower_ascii(args[1]);
+        cs_player_team_ = (t == "t" || t == "terrorist" || t == "1") ? 1u : 2u;
+        if (mod_arsenal_.is_active()) {
+            mod_arsenal_.reset_loadout(cs_player_team_);
+            upload_active_viewmodel();
+        }
+        console_.print(std::string("Switched CS team to ") + (cs_player_team_ == 1 ? "Terrorist (Glock-18)" : "Counter-Terrorist (USP)"));
+    }, "Switch Counter-Strike team (cs_team <ct|t>)");
+
+    console_.register_command("mod_info", [this](const std::vector<std::string>&) {
+        console_.print("Mod: " + mod_manifest_.game_title + " (dir=" + mod_manifest_.mod_dir_name +
+                       ", fallback=" + mod_manifest_.fallback_dir +
+                       ", weapons=" + std::to_string(mod_arsenal_.catalog().size()) + ")");
+    }, "Display detected GoldSrc mod manifest and discovered weapons");
 }
 
 Result<bool> Engine::initialize(const EngineConfig& config) {
@@ -1080,10 +1137,17 @@ u32 Engine::set_game_folder(const std::filesystem::path& folder_path) {
     base_path_ = resolved.has_parent_path() ? resolved.parent_path() : resolved;
     game_dir_ = resolved.filename().string();
 
+    mod_manifest_ = formats::detect_mod_manifest(resolved);
+
     vfs_.clear_mounts();
     vfs_.mount_directory(resolved, 10);
     active_asset_dirs_.clear();
     active_asset_dirs_.push_back(resolved);
+    if (!mod_manifest_.fallback_root.empty() &&
+        std::filesystem::is_directory(mod_manifest_.fallback_root, ec) && !ec) {
+        vfs_.mount_directory(mod_manifest_.fallback_root, 5);
+        active_asset_dirs_.push_back(mod_manifest_.fallback_root);
+    }
     if (resolved.has_parent_path()) {
         active_asset_dirs_.push_back(resolved.parent_path());
     }
@@ -1103,8 +1167,12 @@ u32 Engine::set_game_folder(const std::filesystem::path& folder_path) {
         });
     }
 
+    refresh_mod_from_assets();
+
     core::log_info("Engine", "Mounted game folder: " + resolved.string() +
-                                 " (" + std::to_string(discovered_maps_.size()) + " maps found)");
+                                 " [Mod=" + mod_manifest_.game_title +
+                                 ", maps=" + std::to_string(discovered_maps_.size()) +
+                                 ", mod_weapons=" + std::to_string(mod_arsenal_.catalog().size()) + "]");
     return static_cast<u32>(discovered_maps_.size());
 }
 
@@ -2285,12 +2353,154 @@ void Engine::toggle_flashlight() {
     audio_.play({sfx, {}, false, 0.65f, flashlight_on_ ? 1.05f : 0.92f});
 }
 
+void Engine::refresh_mod_from_assets() {
+    std::vector<std::string> v_mdls;
+    std::vector<std::string> weapon_txts;
+    std::vector<std::string> wavs;
+    std::error_code ec;
+
+    auto scan_dir = [&](const std::filesystem::path& root) {
+        if (root.empty() || !std::filesystem::is_directory(root, ec) || ec) return;
+        const auto models_dir = root / "models";
+        if (std::filesystem::is_directory(models_dir, ec) && !ec) {
+            for (const auto& e : std::filesystem::directory_iterator(models_dir, ec)) {
+                if (ec || !e.is_regular_file(ec)) continue;
+                const std::string fn = formats::to_lower_ascii(e.path().filename().string());
+                if (fn.rfind("v_", 0) == 0 && fn.size() > 6 && fn.substr(fn.size() - 4) == ".mdl") {
+                    v_mdls.push_back("models/" + fn);
+                }
+            }
+        }
+        const auto spr_dir = root / "sprites";
+        if (std::filesystem::is_directory(spr_dir, ec) && !ec) {
+            for (const auto& e : std::filesystem::directory_iterator(spr_dir, ec)) {
+                if (ec || !e.is_regular_file(ec)) continue;
+                const std::string fn = formats::to_lower_ascii(e.path().filename().string());
+                if (fn.rfind("weapon_", 0) == 0 && fn.size() > 11 && fn.substr(fn.size() - 4) == ".txt") {
+                    weapon_txts.push_back(fn.substr(0, fn.size() - 4));
+                }
+            }
+        }
+        const auto snd_dir = root / "sound" / "weapons";
+        if (std::filesystem::is_directory(snd_dir, ec) && !ec) {
+            for (const auto& e : std::filesystem::directory_iterator(snd_dir, ec)) {
+                if (ec || !e.is_regular_file(ec)) continue;
+                const std::string fn = formats::to_lower_ascii(e.path().filename().string());
+                if (fn.size() > 4 && fn.substr(fn.size() - 4) == ".wav") {
+                    wavs.push_back("weapons/" + fn);
+                }
+            }
+        }
+    };
+    scan_dir(game_folder_path_);
+
+    // Also inspect Android SAF in-memory registered assets (including liblist.gam!)
+    {
+        std::scoped_lock lock(asset_mutex_);
+        auto lit = registered_assets_.find("liblist.gam");
+        if (lit != registered_assets_.end() && !lit->second.empty()) {
+            const std::string_view ltxt(reinterpret_cast<const char*>(lit->second.data()), lit->second.size());
+            mod_manifest_ = formats::parse_liblist_gam(ltxt, game_dir_.empty() ? "valve" : game_dir_);
+            mod_manifest_.mod_root = game_folder_path_;
+        }
+        for (const auto& [k, bytes] : registered_assets_) {
+            (void)bytes;
+            if (k.rfind("models/v_", 0) == 0 && k.size() > 13 && k.substr(k.size() - 4) == ".mdl") {
+                v_mdls.push_back(k);
+            } else if (k.rfind("sprites/weapon_", 0) == 0 && k.size() > 19 && k.substr(k.size() - 4) == ".txt") {
+                weapon_txts.push_back(k.substr(8, k.size() - 12));
+            } else if (k.rfind("sound/weapons/", 0) == 0 && k.size() > 18 && k.substr(k.size() - 4) == ".wav") {
+                wavs.push_back(k.substr(6));
+            }
+        }
+    }
+
+    // If CS viewmodels are present even without liblist.gam, auto-detect Counter-Strike!
+    if (mod_manifest_.kind == formats::ModKind::HalfLife) {
+        for (const auto& vm : v_mdls) {
+            if (vm == "models/v_ak47.mdl" || vm == "models/v_m4a1.mdl" || vm == "models/v_awp.mdl" || vm == "models/v_deagle.mdl") {
+                mod_manifest_.kind = formats::ModKind::CounterStrike;
+                mod_manifest_.game_title = "Counter-Strike";
+                mod_manifest_.mod_dir_name = "cstrike";
+                break;
+            }
+        }
+    }
+
+    if (mod_manifest_.kind == formats::ModKind::CounterStrike) {
+        auto catalog = world::discover_mod_weapons(world::ModProfile::CounterStrike, v_mdls, weapon_txts, wavs);
+        mod_arsenal_.configure(world::ModProfile::CounterStrike, std::move(catalog));
+        mod_arsenal_.set_money(static_cast<int>(console_.get_float("mp_startmoney", 800.0f)));
+        mod_arsenal_.reset_loadout(cs_player_team_);
+        cs_round_.reset();
+    } else if (mod_manifest_.kind != formats::ModKind::HalfLife && (!v_mdls.empty() || !weapon_txts.empty())) {
+        auto catalog = world::discover_mod_weapons(world::ModProfile::GenericGoldSrc, v_mdls, weapon_txts, wavs);
+        mod_arsenal_.configure(world::ModProfile::GenericGoldSrc, std::move(catalog));
+        mod_arsenal_.reset_loadout(cs_player_team_);
+    } else {
+        mod_arsenal_.configure(world::ModProfile::HalfLife, {});
+    }
+    uploaded_vm_path_.clear();
+    uploaded_vm_weapon_ = world::WeaponId::Count;
+    upload_active_viewmodel();
+}
+
+void Engine::toggle_buy_menu() noexcept {
+    if (!mod_arsenal_.is_active() || mod_arsenal_.profile() != world::ModProfile::CounterStrike) {
+        buy_menu_open_ = false;
+        return;
+    }
+    buy_menu_open_ = !buy_menu_open_;
+    buy_menu_selected_ = 0;
+}
+
+void Engine::buy_menu_move(int delta) noexcept {
+    if (!buy_menu_open_) return;
+    const auto items = mod_arsenal_.buy_catalog(cs_player_team_);
+    if (items.empty()) return;
+    const int n = static_cast<int>(std::min<std::size_t>(items.size(), 12u));
+    buy_menu_selected_ = (buy_menu_selected_ + delta + n) % n;
+}
+
+bool Engine::buy_menu_confirm() {
+    if (!buy_menu_open_) return false;
+    const auto items = mod_arsenal_.buy_catalog(cs_player_team_);
+    const std::size_t max_n = std::min<std::size_t>(items.size(), 12u);
+    if (buy_menu_selected_ < 0 || static_cast<std::size_t>(buy_menu_selected_) >= max_n) {
+        return false;
+    }
+    const auto* def = items[static_cast<std::size_t>(buy_menu_selected_)];
+    if (!def) return false;
+    const bool ok = mod_arsenal_.buy_weapon(def->classname, cs_player_team_);
+    if (ok) {
+        buy_menu_open_ = false;
+        upload_active_viewmodel();
+        audio_.play({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
+    } else {
+        audio_.play({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+    }
+    return ok;
+}
+
 void Engine::select_weapon(world::WeaponId id) {
+    if (mod_arsenal_.is_active()) {
+        const u8 slot_num = static_cast<u8>(static_cast<u32>(id) + 1u);
+        if (slot_num >= 1u && slot_num <= 5u) {
+            (void)mod_arsenal_.select_slot(slot_num);
+        }
+        upload_active_viewmodel();
+        return;
+    }
     weapons_.select_weapon(id);
     upload_active_viewmodel();
 }
 
 void Engine::cycle_weapon(int direction) {
+    if (mod_arsenal_.is_active()) {
+        mod_arsenal_.cycle_weapon(direction);
+        upload_active_viewmodel();
+        return;
+    }
     weapons_.cycle_weapon(direction);
     upload_active_viewmodel();
 }
@@ -3079,23 +3289,31 @@ void Engine::upload_active_viewmodel() {
     if (!initialized_ || !device_) {
         return;
     }
+    const bool use_mod = mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr;
     const world::WeaponId active = weapons_.active_weapon();
+    const std::string desired_vm_path = use_mod
+        ? mod_arsenal_.active_def()->viewmodel_path
+        : std::string(world::weapon_spec(active).viewmodel_path);
     std::unordered_map<std::string, std::vector<u8>> mem_assets;
     {
         std::scoped_lock lock(asset_mutex_);
-        if (active == uploaded_vm_weapon_) {
+        if (!use_mod && active == uploaded_vm_weapon_ && uploaded_vm_path_ == desired_vm_path) {
+            return;
+        }
+        if (use_mod && uploaded_vm_path_ == desired_vm_path && !desired_vm_path.empty()) {
             return;
         }
         uploaded_vm_weapon_ = active;
+        uploaded_vm_path_ = desired_vm_path;
         mem_assets = registered_assets_;
     }
     active_vm_is_mdl_ = false;
     active_vm_mdl_ = {};
+    vm_last_event_seq_ = -1;
+    vm_last_event_frame_ = -1;
 
-    const auto& spec = world::weapon_spec(active);
-
-    // Try authentic Half-Life /valve/models/v_*.mdl (+ optional *t.mdl) first
-    const std::string key = normalize_rel_key(spec.viewmodel_path);
+    // Try authentic mod or /valve/ models/v_*.mdl (+ optional *t.mdl) first
+    const std::string key = normalize_rel_key(desired_vm_path);
     if (auto mdl_bytes = load_asset_bytes(key, active_asset_dirs_, mem_assets); mdl_bytes) {
         std::vector<u8> tex_mdl_bytes;
         if (key.size() > 4) {
@@ -3180,35 +3398,90 @@ void Engine::update_viewmodel_animation() {
         return;
     }
 
-    const int state = weapons_.anim_state();
+    const bool use_mod = mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr;
     u32 seq_idx = 0u;
-    auto find_seq = [&](std::initializer_list<const char*> keywords) -> std::optional<u32> {
-        for (u32 i = 0; i < static_cast<u32>(active_vm_mdl_.sequences.size()); ++i) {
-            const std::string lower = formats::to_lower_ascii(active_vm_mdl_.sequences[i].name);
-            for (const char* kw : keywords) {
-                if (lower.find(kw) != std::string::npos) {
-                    return i;
+    bool is_idle = false;
+    f32 vm_t = 0.0f;
+
+    if (use_mod) {
+        const auto mstate = mod_arsenal_.anim_state();
+        const bool sil = mod_arsenal_.is_silenced();
+        vm_t = mod_arsenal_.anim_time();
+        i32 found = -1;
+        switch (mstate) {
+            case world::ModAnimState::Attack:
+                found = sil
+                    ? formats::find_mdl_sequence(active_vm_mdl_, {"shoot1", "shoot2", "shoot", "fire", "midslash1", "slash1", "attack"})
+                    : formats::find_mdl_sequence(active_vm_mdl_, {"shoot1_unsil", "shoot_unsil", "shoot1", "shoot", "fire", "midslash1", "slash1", "attack"});
+                break;
+            case world::ModAnimState::AttackAlt:
+                found = formats::find_mdl_sequence(active_vm_mdl_, {"stab", "stab_miss", "shoot2", "alt", "attack2", "shoot1"});
+                break;
+            case world::ModAnimState::Reload:
+                found = sil
+                    ? formats::find_mdl_sequence(active_vm_mdl_, {"reload", "insert"})
+                    : formats::find_mdl_sequence(active_vm_mdl_, {"reload_unsil", "reload", "insert"});
+                break;
+            case world::ModAnimState::Draw:
+                found = sil
+                    ? formats::find_mdl_sequence(active_vm_mdl_, {"draw", "deploy"})
+                    : formats::find_mdl_sequence(active_vm_mdl_, {"draw_unsil", "draw", "deploy"});
+                break;
+            case world::ModAnimState::AddSilencer:
+                found = formats::find_mdl_sequence(active_vm_mdl_, {"add_silencer", "silencer"});
+                break;
+            case world::ModAnimState::DetachSilencer:
+                found = formats::find_mdl_sequence(active_vm_mdl_, {"detach_silencer", "unsil"});
+                break;
+            case world::ModAnimState::Idle:
+            default:
+                is_idle = true;
+                found = sil
+                    ? formats::find_mdl_sequence(active_vm_mdl_, {"idle1", "idle"})
+                    : formats::find_mdl_sequence(active_vm_mdl_, {"idle_unsil", "idle1", "idle"});
+                break;
+        }
+        seq_idx = (found >= 0) ? static_cast<u32>(found) : 0u;
+    } else {
+        const int state = weapons_.anim_state();
+        vm_t = weapons_.anim_time();
+        i32 found = -1;
+        if (state == 1) {
+            found = formats::find_mdl_sequence(active_vm_mdl_, {"shoot", "fire", "attack", "swing"});
+            seq_idx = (found >= 0) ? static_cast<u32>(found) : (active_vm_mdl_.sequences.size() > 1 ? 1u : 0u);
+        } else if (state == 2) {
+            found = formats::find_mdl_sequence(active_vm_mdl_, {"reload"});
+            seq_idx = (found >= 0) ? static_cast<u32>(found) : 0u;
+        } else if (state == 3) {
+            found = formats::find_mdl_sequence(active_vm_mdl_, {"draw", "deploy"});
+            seq_idx = (found >= 0) ? static_cast<u32>(found) : 0u;
+        } else {
+            is_idle = true;
+            found = formats::find_mdl_sequence(active_vm_mdl_, {"idle"});
+            seq_idx = (found >= 0) ? static_cast<u32>(found) : 0u;
+        }
+    }
+
+    if (seq_idx < active_vm_mdl_.sequences.size()) {
+        const auto& sq = active_vm_mdl_.sequences[seq_idx];
+        const f32 dur = (sq.fps > 1e-3f && sq.num_frames > 1) ? static_cast<f32>(sq.num_frames) / sq.fps : 0.0f;
+        if (is_idle && dur > 1e-3f) {
+            vm_t = std::fmod(std::max(0.0f, vm_t), dur);
+        }
+        // Fire embedded GoldSrc mstudioevent_t sound triggers (event 5004) as frames cross them!
+        const i32 cur_frame = static_cast<i32>(std::floor(std::max(0.0f, vm_t) * std::max(1.0f, sq.fps)));
+        if (static_cast<i32>(seq_idx) != vm_last_event_seq_ || cur_frame < vm_last_event_frame_) {
+            vm_last_event_seq_ = static_cast<i32>(seq_idx);
+            vm_last_event_frame_ = -1;
+        }
+        for (const auto& ev : sq.events) {
+            if (ev.frame > vm_last_event_frame_ && ev.frame <= cur_frame) {
+                if (ev.event == 5004 && !ev.options.empty()) {
+                    audio_.play({ev.options, {}, false, 0.72f, 1.0f});
                 }
             }
         }
-        return std::nullopt;
-    };
-
-    if (state == 1) {
-        seq_idx = find_seq({"shoot", "fire", "attack", "swing"}).value_or(active_vm_mdl_.sequences.size() > 1 ? 1u : 0u);
-    } else if (state == 2) {
-        seq_idx = find_seq({"reload"}).value_or(0u);
-    } else if (state == 3) {
-        seq_idx = find_seq({"draw", "deploy"}).value_or(0u);
-    } else {
-        seq_idx = find_seq({"idle"}).value_or(0u);
-    }
-
-    f32 vm_t = weapons_.anim_time();
-    if (state == 0 && seq_idx < active_vm_mdl_.sequences.size()) {
-        const auto& sq = active_vm_mdl_.sequences[seq_idx];
-        const f32 dur = (sq.fps > 1e-3f && sq.num_frames > 1) ? static_cast<f32>(sq.num_frames) / sq.fps : 0.0f;
-        if (dur > 1e-3f) vm_t = std::fmod(std::max(0.0f, vm_t), dur);
+        vm_last_event_frame_ = cur_frame;
     }
     formats::evaluate_mdl10_pose(active_vm_mdl_, seq_idx, vm_t, scratch_vm_pose_);
     scratch_vm_gpu_.resize(scratch_vm_pose_.size());
@@ -3452,19 +3725,54 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
 
     const Vec3 eye_yup = player_.eye_position_yup();
 
-    // Step weapons, hitscan gunfire, alt-fire & crowbar melee traces!
+    if (mod_arsenal_.is_active() && mod_arsenal_.profile() == world::ModProfile::CounterStrike) {
+        (void)cs_round_.step(dt, !player_dead_, true);
+    }
+
+    // Step weapons (ModArsenal for CS/mods, WeaponArsenal for Half-Life 1)
     world::WeaponFireEvent fire_ev{};
     std::string aux_sound;
-    const bool fired = weapons_.step(
-        cmd.fire,
-        cmd.reload,
-        player_.horizontal_speed_ups(),
-        player_.is_on_ground(),
-        dt,
-        fire_ev,
-        aux_sound,
-        cmd.alt_fire
-    );
+    bool fired = false;
+    if (mod_arsenal_.is_active()) {
+        world::ModFireEvent mev{};
+        fired = mod_arsenal_.step(
+            cmd.fire && !buy_menu_open_,
+            cmd.reload && !buy_menu_open_,
+            cmd.alt_fire && !buy_menu_open_,
+            player_.horizontal_speed_ups(),
+            player_.is_on_ground(),
+            dt,
+            mev,
+            aux_sound
+        );
+        if (fired) {
+            fire_ev.projectile = mev.is_grenade ? world::ProjectileKind::HandGrenade : world::ProjectileKind::Hitscan;
+            fire_ev.melee = mev.melee;
+            fire_ev.is_alt_fire = mev.is_alt_fire;
+            fire_ev.explosive = mev.is_grenade;
+            fire_ev.splash_radius = mev.is_grenade ? 260.0f : 0.0f;
+            fire_ev.projectile_speed = mev.is_grenade ? 620.0f : 0.0f;
+            fire_ev.fuse_seconds = mev.is_grenade ? 2.2f : 0.0f;
+            fire_ev.pellets = mev.pellets;
+            fire_ev.damage_per_pellet = mev.damage;
+            fire_ev.spread = mev.spread;
+            fire_ev.range = mev.range;
+            fire_ev.recoil_kick = mev.recoil_kick;
+            fire_ev.fire_sound = mev.fire_sound;
+            fire_ev.hit_sound = mev.hit_sound;
+        }
+    } else {
+        fired = weapons_.step(
+            cmd.fire,
+            cmd.reload,
+            player_.horizontal_speed_ups(),
+            player_.is_on_ground(),
+            dt,
+            fire_ev,
+            aux_sound,
+            cmd.alt_fire
+        );
+    }
     if (!aux_sound.empty()) {
         audio_.play({aux_sound, {}, false, 0.72f, 1.0f});
     }
@@ -4096,24 +4404,31 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     update_viewmodel_animation();
     last_frame_time_ = effective.time_seconds;
 
-    // Populate 3D first-person viewmodel bob, recoil kick & reload dip
-    const f32 bob_x = std::cos(weapons_.bob_phase()) * weapons_.bob_amplitude() * 0.42f;
-    const f32 bob_y = -std::abs(std::sin(weapons_.bob_phase())) * weapons_.bob_amplitude() * 0.34f;
-    const f32 reload_dip = weapons_.is_reloading() ? -2.2f : 0.0f;
-    const f32 recoil_z = weapons_.recoil_offset() * 30.0f;
-    const f32 zoom_fov = weapons_.zoom_fov();
-    if (zoom_fov > 1.0f && !player_dead_) {
+    // Populate 3D first-person viewmodel bob, recoil kick & reload dip (ModArsenal or HL1 WeaponArsenal)
+    const bool mod_wep = mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr;
+    const f32 bob_ph = mod_wep ? mod_arsenal_.bob_phase() : weapons_.bob_phase();
+    const f32 bob_am = mod_wep ? mod_arsenal_.bob_amplitude() : weapons_.bob_amplitude();
+    const f32 rec_off = mod_wep ? mod_arsenal_.recoil_offset() : weapons_.recoil_offset();
+    const bool is_rld = mod_wep ? mod_arsenal_.is_reloading() : weapons_.is_reloading();
+    const bool mflash = mod_wep ? mod_arsenal_.muzzle_flash_active() : weapons_.muzzle_flash_active();
+    const f32 bob_x = std::cos(bob_ph) * bob_am * 0.42f;
+    const f32 bob_y = -std::abs(std::sin(bob_ph)) * bob_am * 0.34f;
+    const f32 reload_dip = is_rld ? -1.4f : 0.0f;
+    const f32 recoil_z = rec_off * 26.0f;
+    const f32 zoom_fov = mod_wep ? mod_arsenal_.zoom_fov() : weapons_.zoom_fov();
+    if (zoom_fov > 1.0f && zoom_fov < 89.0f && !player_dead_) {
         effective.fov_degrees = zoom_fov;
     }
-    const bool sniper_scoped = (zoom_fov > 1.0f && zoom_fov <= 25.0f && !player_dead_);
+    const bool sniper_scoped = (zoom_fov > 1.0f && zoom_fov <= 42.0f && !player_dead_);
     effective.draw_viewmodel = console_.get_bool("r_drawviewmodel", true) && !player_dead_ && !sniper_scoped;
-    effective.muzzle_flash = weapons_.muzzle_flash_active();
+    effective.muzzle_flash = mflash;
     effective.flashlight_on = flashlight_on_ && !player_dead_;
-    const f32 vm_ox = console_.get_float("vm_offset_x", 0.0f);
+    const f32 rh_sign = console_.get_bool("cl_righthand", true) ? 1.0f : -1.0f;
+    const f32 vm_ox = console_.get_float("vm_offset_x", 0.0f) * rh_sign;
     const f32 vm_oy = console_.get_float("vm_offset_y", -1.0f);
     const f32 vm_oz = console_.get_float("vm_offset_z", 0.0f);
     effective.viewmodel_offset = {bob_x + vm_ox, bob_y + reload_dip + (active_vm_is_mdl_ ? vm_oy : 0.0f), recoil_z + vm_oz};
-    effective.viewmodel_pitch_kick = weapons_.recoil_offset() * 2.2f;
+    effective.viewmodel_pitch_kick = rec_off * 2.2f;
     effective.viewmodel_fov_degrees = console_.get_float("vm_fov", 74.0f);
     constexpr f32 kDeg2Rad = math::kPi / 180.0f;
     effective.viewmodel_euler_radians = {
@@ -4127,22 +4442,84 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     const auto disp = device_->display_extent();
     hud_.begin_frame(static_cast<f32>(std::max(1u, disp.width)), static_cast<f32>(std::max(1u, disp.height)));
     if (has_world_ && console_.get_bool("hud_draw", true)) {
-        const auto& spec = weapons_.active_spec();
-        const auto& slot = weapons_.slot(weapons_.active_weapon());
         ui::HudStatusState st{};
         st.health = hud_health_;
         st.suit = hud_suit_;
-        st.ammo_clip = slot.clip;
-        st.ammo_reserve = slot.reserve;
-        st.is_melee = spec.melee;
-        st.has_clip = (spec.clip_size > 0);
-        st.secondary_ammo = (weapons_.active_weapon() == world::WeaponId::Mp5) ? weapons_.mp5_grenades() : -1;
         st.is_scoped = sniper_scoped;
-        st.charge_ratio = weapons_.gauss_charge();
-        st.is_reloading = weapons_.is_reloading();
-        st.muzzle_flash = weapons_.muzzle_flash_active();
         st.is_dead = player_dead_;
-        st.weapon_name = spec.display_name;
+        if (mod_wep) {
+            const auto* mdef = mod_arsenal_.active_def();
+            const auto* mslot = mod_arsenal_.active_slot_state();
+            st.ammo_clip = mslot ? mslot->clip : 0;
+            st.ammo_reserve = mslot ? mslot->reserve : 0;
+            st.is_melee = mdef->melee;
+            st.has_clip = (mdef->clip_size > 0);
+            st.secondary_ammo = -1;
+            st.charge_ratio = 0.0f;
+            st.is_reloading = mod_arsenal_.is_reloading();
+            st.muzzle_flash = mod_arsenal_.muzzle_flash_active();
+            st.weapon_name = mdef->display_name;
+            if (console_.get_bool("cl_dynamiccrosshair", true)) {
+                st.crosshair_gap_px = mod_arsenal_.crosshair_gap();
+            }
+            if (mod_arsenal_.profile() == world::ModProfile::CounterStrike) {
+                st.crosshair_green = true;
+                st.show_money = true;
+                st.money_amount = mod_arsenal_.money();
+                if (mod_arsenal_.is_silenced()) st.weapon_mode_tag = "SILENCED";
+                else if (mod_arsenal_.is_burst_mode()) st.weapon_mode_tag = "BURST (3X)";
+                else if (zoom_fov > 1.0f && zoom_fov <= 20.0f) st.weapon_mode_tag = "ZOOM 6X";
+                else if (zoom_fov > 1.0f && zoom_fov < 80.0f) st.weapon_mode_tag = "ZOOM 2X";
+                const auto& rs = cs_round_.state();
+                const int sec = std::max(0, static_cast<int>(std::ceil(rs.phase_timer_s)));
+                char rbuf[96];
+                std::snprintf(rbuf, sizeof(rbuf), "R%d | %02d:%02d | CT %d - T %d%s",
+                              rs.round_number, sec / 60, sec % 60, rs.ct_score, rs.t_score,
+                              rs.bomb_planted ? " | C4 PLANTED" : "");
+                st.cs_round_banner = rs.winner_banner.empty() ? std::string(rbuf) : rs.winner_banner;
+                st.cs_bomb_planted = rs.bomb_planted;
+                if (buy_menu_open_) {
+                    st.buy_menu_open = true;
+                    st.buy_menu_title = std::string("BUY MENU  ($") + std::to_string(mod_arsenal_.money()) +
+                                        (cs_player_team_ == 1 ? " - TERRORIST)" : " - COUNTER-TERRORIST)");
+                    st.buy_menu_selected = buy_menu_selected_;
+                    const auto bcat = mod_arsenal_.buy_catalog(cs_player_team_);
+                    const std::size_t max_b = std::min<std::size_t>(bcat.size(), 12u);
+                    for (std::size_t i = 0; i < max_b; ++i) {
+                        st.buy_menu_items.push_back(
+                            std::to_string(i + 1) + ". " + bcat[i]->display_name +
+                            "  ($" + std::to_string(bcat[i]->price) + ")"
+                        );
+                    }
+                }
+            }
+            // Populate dynamic 1..5 mod weapon slot bar
+            const auto owned = mod_arsenal_.owned_weapons();
+            for (u8 s = 1; s <= 5; ++s) {
+                for (u32 idx : owned) {
+                    const auto& d = mod_arsenal_.catalog()[idx];
+                    if (d.hud_slot == s) {
+                        if (idx == mod_arsenal_.active_index()) {
+                            st.active_slot_bar_index = static_cast<int>(st.weapon_slots_bar.size());
+                        }
+                        st.weapon_slots_bar.push_back("[" + std::to_string(s) + "] " + d.display_name.substr(0, 10));
+                        break;
+                    }
+                }
+            }
+        } else {
+            const auto& spec = weapons_.active_spec();
+            const auto& slot = weapons_.slot(weapons_.active_weapon());
+            st.ammo_clip = slot.clip;
+            st.ammo_reserve = slot.reserve;
+            st.is_melee = spec.melee;
+            st.has_clip = (spec.clip_size > 0);
+            st.secondary_ammo = (weapons_.active_weapon() == world::WeaponId::Mp5) ? weapons_.mp5_grenades() : -1;
+            st.charge_ratio = weapons_.gauss_charge();
+            st.is_reloading = weapons_.is_reloading();
+            st.muzzle_flash = weapons_.muzzle_flash_active();
+            st.weapon_name = spec.display_name;
+        }
         st.flash_r = flash_rgba_[0];
         st.flash_g = flash_rgba_[1];
         st.flash_b = flash_rgba_[2];
@@ -4207,7 +4584,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 return std::string(b);
             };
             st.debug_lines.push_back(
-                "VM DEBUG: " + std::string(spec.display_name) +
+                "VM DEBUG: " + st.weapon_name +
                 " (" + std::string(active_vm_is_mdl_ ? "MDL" : "PROC") + ") | F7 ROT | F8 DUMP"
             );
             if (!scratch_vm_gpu_.empty()) {
