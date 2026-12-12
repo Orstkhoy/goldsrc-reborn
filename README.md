@@ -11,7 +11,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#-downloads) · [What's New in v0.8.15](#-whats-new-in-v0814) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#-downloads) · [What's New in v0.8.15](#-whats-new-in-v0815) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -33,7 +33,13 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 ---
 
-## What's New in `v0.8.15`
+## What's New in `v0.8.15` — Original Half-Life 1 & Counter-Strike 1.6 UI
+
+- **Data-Driven Original VGUI2 & GoldSrc UI Loader (`vgui_resources.hpp`):** Always reads authentic UI files directly from your mounted `/valve/` (Half-Life 1) and `/cstrike/` (Counter-Strike 1.6) folders — including stitched `resource/BackgroundLayout.txt` + `resource/background/800_*_loading.tga` menu artwork, `resource/GameMenu.res` menu items and `#GameUI_*` tokens, `resource/ClientScheme.res` / `TrackerScheme.res` color schemes (CS 1.6 olive-green `#4C5844` vs. HL1 charcoal/amber), `sprites/hud.txt` + `640hud*.spr` / `radar640.spr` HUD sprite atlases, `gfx/vgui/*.tga` weapon previews, and `sound/UI/buttonrollover.wav` / `buttonclick.wav`.
+- **Multi-Texture & Additive-Blend Vulkan 2D UI Pass:** Added 4 dedicated UI texture slots (`Font`, `Background`, `HudSprites`, `Preview`) plus an additive-blend HUD pipeline inside the single Vulkan render pass for authentic glowing `640hud*.spr` digits and icons on Android and Desktop.
+- **Authentic Original Menus & In-Game HUDs:** Bottom-left `GameMenu.res` main menu over the stitched TGA background, beveled VGUI2 sub-dialogs and console (`~`), sprite-driven Health/HEV/Kevlar+Helmet/Ammo/`$` Cash/Round Timer HUD, CS 1.6 top-left Radar, full-vignette Sniper Scope, categorized **CS 1.6 VGUI2 Buy Menu (`B` + `1`–`8`)** with `gfx/vgui/*.tga` previews, **Team Select (`M`)**, and **CT/T Split Scoreboard (`TAB`)**.
+
+### Previous Release (`v0.8.14`)
 
 - **Universal GoldSrc Mod Auto-Loader (`liblist.gam` + Layered VFS):** Select `/cstrike/` (or `/gearbox/`, `/bshift/`, `/tfc/`, `/dod/`, or any custom mod folder) on Desktop or Android — the engine automatically parses `liblist.gam`, mounts `<mod>/` on top of `/valve/`, updates the game title/menus, and discovers all maps and weapons with zero manual config.
 - **Data-Driven Weapons & Embedded MDL v10 Events (`mstudioevent_t`):** Replaces fixed HL1 slots for mods with `ModArsenal` + `discover_mod_weapons()`, reading `sprites/weapon_*.txt` and `models/v_*.mdl` sequences (`draw`, `idle`, `shoot`, `reload`, `add_silencer`, `detach_silencer`, `stab`) and firing authentic `5004` WAV reload/bolt/clip sound triggers baked inside each `.mdl`!
@@ -70,7 +76,7 @@ Recent releases (`v0.8.10` → `v0.8.12`) focused on **full-codebase hardening**
 | **Models & Animation** | Native MDL v10 loader with RLE bone animation, SLERP interpolation, external `*t.mdl` texture models, and `*01.mdl`–`*08.mdl` sequence groups for first-person viewmodels (`v_*.mdl`), 3D world pickups (`w_*.mdl`), player models, and NPCs |
 | **World & Physics** | GoldSrc `pm_shared`-style player movement (18u step-up, crouch Hull 3, water, ladders, Long Jump, tram base-velocity inheritance), exact BSP world & submodel clip hulls, `func_tracktrain` with HLSDK `wheels` lookahead, `func_train`, `func_plat`, `func_door`/`func_door_rotating`, `momentary_*`, `func_pushable`, `func_conveyor`, triggers, and `GSR_SAVE_V1` Save/Load |
 | **Arsenal & Combat** | Full 10-weapon HL1 arsenal (Crowbar, 9mm, .357, SPAS-12, MP5, Hand Grenade, Crossbow, RPG, Tau Cannon/Gauss, Gluon Gun/Egon) with alt-fire (SPAS-12 double-barrel, M203 grenade, Gauss charged blast), toggleable HEV flashlight cone, and hostile/friendly NPC AI |
-| **Audio & UI** | 3D spatial WAV audio mixer (AAudio / WinMM / ALSA / Null), `sentences.txt` voice queue, 2D orthographic GoldSrc HUD, interactive Main Menu (`CHAPTERS / MAPS`, `SAVE / LOAD`, `OPTIONS & TOOLS`, `JOIN SERVER`), and developer console (`~`) |
+| **Audio & UI** | 3D spatial WAV audio mixer (AAudio / WinMM / ALSA / Null), `sentences.txt` voice queue, authentic VGUI2 & GoldSrc UI loader (`BackgroundLayout.txt` TGA backgrounds, `GameMenu.res`, `ClientScheme.res`, `sprites/hud.txt` + `640hud*.spr` additive HUD digits, CS 1.6 Radar, Buy Menu `B`, Team Select `M`, CT/T Scoreboard `TAB`, and beveled Console `~`) |
 | **Multiplayer & Compat** | Authoritative UDP client/server with delta snapshots, reliable chat, `A2S_INFO` LAN discovery, and an isolated C-ABI compatibility bridge (`engine/compat`) for classic GoldSrc `dlls`/`cl_dlls` |
 
 ---
@@ -89,7 +95,8 @@ Recent releases (`v0.8.10` → `v0.8.12`) focused on **full-codebase hardening**
 | `E` | Use (buttons, cranks, chargers, friendly NPCs) |
 | `F` | Toggle HEV Flashlight |
 | `F6` / `F9` | Quick Save / Quick Load |
-| `TAB` / `ESC` / `~` | Scoreboard / Main Menu / Developer Console |
+| `B` / `M` | CS 1.6 Buy Menu (`1`–`8` categories, `0` back) / Team Select (`1`/`2`/`5`/`6`) |
+| `TAB` / `ESC` / `~` | Scoreboard (CT/T split in CS 1.6) / Main Menu / Developer Console |
 
 **Useful Console Commands:** `map <name>`, `maps`, `noclip`, `god`, `impulse 101`, `gl_vsync 0|1`, `fps_max <n>`, `fov <deg>`, `save <slot>`, `load <slot>`, `ent_dump [filter]`, `connect <ip:port>`
 
