@@ -52,12 +52,26 @@ struct WeaponSlotState {
     int reserve = 0;
 };
 
+enum class ProjectileKind : u8 {
+    Hitscan = 0,
+    Mp5Grenade = 1,
+    HandGrenade = 2,
+    CrossbowBolt = 3,
+    RpgRocket = 4
+};
+
 struct WeaponFireEvent {
     WeaponId weapon = WeaponId::Crowbar;
+    ProjectileKind projectile = ProjectileKind::Hitscan;
     bool melee = false;
     bool is_alt_fire = false;
     bool explosive = false;
+    bool is_beam = false;
+    bool self_zap = false;
     f32 splash_radius = 0.0f;
+    f32 projectile_speed = 0.0f;
+    f32 fuse_seconds = 0.0f;
+    f32 pushback_speed = 0.0f;
     int pellets = 1;
     f32 damage_per_pellet = 25.0f;
     f32 spread = 0.01f;
@@ -112,6 +126,14 @@ public:
     );
     [[nodiscard]] int mp5_grenades() const noexcept { return mp5_grenades_; }
     void set_mp5_grenades(int n) noexcept { mp5_grenades_ = n; }
+    [[nodiscard]] f32 zoom_fov() const noexcept { return zoom_fov_; }
+    [[nodiscard]] bool is_zoomed() const noexcept { return zoom_fov_ > 1.0f; }
+    [[nodiscard]] bool rpg_laser_on() const noexcept { return rpg_laser_on_; }
+    [[nodiscard]] f32 gauss_charge() const noexcept { return gauss_charge_; }
+    [[nodiscard]] bool is_gauss_charging() const noexcept { return gauss_charging_; }
+    [[nodiscard]] bool is_grenade_primed() const noexcept { return grenade_primed_; }
+    [[nodiscard]] f32 grenade_fuse_remaining() const noexcept { return grenade_fuse_; }
+    [[nodiscard]] bool is_egon_firing() const noexcept { return egon_firing_; }
 
     [[nodiscard]] WeaponId active_weapon() const noexcept { return active_; }
     [[nodiscard]] const WeaponSpec& active_spec() const noexcept { return weapon_spec(active_); }
@@ -141,6 +163,16 @@ private:
     bool prev_fire_ = false;
     bool prev_alt_fire_ = false;
     int mp5_grenades_ = 4;
+    f32 zoom_fov_ = 0.0f;
+    bool rpg_laser_on_ = true;
+    bool gauss_charging_ = false;
+    f32 gauss_charge_ = 0.0f;
+    f32 gauss_charge_time_ = 0.0f;
+    f32 gauss_cell_accum_ = 0.0f;
+    int gauss_cells_loaded_ = 0;
+    bool grenade_primed_ = false;
+    f32 grenade_fuse_ = 3.0f;
+    bool egon_firing_ = false;
 };
 
 } // namespace gsr::world

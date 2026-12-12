@@ -416,7 +416,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         })
 
         col.addView(TextView(this).apply {
-            text = "GOLDSRC REBORN v0.8.8  •  VULKAN ENGINE"
+            text = "GOLDSRC REBORN v0.8.9  •  VULKAN ENGINE"
             setTextColor(Color.rgb(176, 186, 200))
             textSize = 12f
             setPadding(2, 0, 0, 14)

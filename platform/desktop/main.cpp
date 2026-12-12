@@ -30,7 +30,7 @@ namespace {
 
 void print_usage() {
     std::cout
-        << "GoldSrc Reborn v0.8.8 - Half-Life PC Launcher & Vulkan GoldSrc Engine\n"
+        << "GoldSrc Reborn v0.8.9 - Half-Life PC Launcher & Vulkan GoldSrc Engine\n"
         << "Usage: goldsrc_reborn [map.bsp] [options]\n"
         << "  --map=<path/to/map.bsp>        Launch directly into a GoldSrc BSP v30 map\n"
         << "  --host                         Host a LAN listen server on startup (UDP 27015)\n"
@@ -119,13 +119,13 @@ struct DesktopMenuController {
         m.in_game = engine.has_loaded_world();
         m.title = "HALF-LIFE";
         if (page == Page::Maps) {
-            m.subtitle = "GOLDSRC REBORN v0.8.8  -  MAP BROWSER";
+            m.subtitle = "GOLDSRC REBORN v0.8.9  -  MAP BROWSER";
         } else if (page == Page::SaveLoad) {
-            m.subtitle = "GOLDSRC REBORN v0.8.8  -  SAVE / LOAD";
+            m.subtitle = "GOLDSRC REBORN v0.8.9  -  SAVE / LOAD";
         } else if (page == Page::Settings) {
-            m.subtitle = "GOLDSRC REBORN v0.8.8  -  SETTINGS & VIEWMODEL DEBUGGER";
+            m.subtitle = "GOLDSRC REBORN v0.8.9  -  SETTINGS & VIEWMODEL DEBUGGER";
         } else {
-            m.subtitle = "GOLDSRC REBORN v0.8.8  [VULKAN]";
+            m.subtitle = "GOLDSRC REBORN v0.8.9  [VULKAN]";
         }
 
         if (!status_notice.empty()) {
@@ -495,7 +495,7 @@ std::filesystem::path browse_win32_folder(HWND owner) {
 void update_win32_title(Win32AppState& state, int fps) {
     if (!state.hwnd || !state.engine) return;
     if (!state.engine->has_loaded_world()) {
-        SetWindowTextA(state.hwnd, "Half-Life - GoldSrc Reborn v0.8.8 [Vulkan] | Main Menu");
+        SetWindowTextA(state.hwnd, "Half-Life - GoldSrc Reborn v0.8.9 [Vulkan] | Main Menu");
         return;
     }
     const auto& wi = state.engine->loaded_world_info();
@@ -508,7 +508,7 @@ void update_win32_title(Win32AppState& state, int fps) {
         ? (" | MP " + std::to_string(state.engine->net_client().ping_ms()) + "ms")
         : "";
     const std::string title =
-        "Half-Life - GoldSrc Reborn v0.8.8 [Vulkan] | " + wi.map_name + " | " + wep + mp_tag +
+        "Half-Life - GoldSrc Reborn v0.8.9 [Vulkan] | " + wi.map_name + " | " + wep + mp_tag +
         " | " + mode + " | FOV " + std::to_string(fov) + " | " + std::to_string(fps) + " FPS | " + std::to_string(spd) +
         " ups" + use_hint + " | LMB Fire | RMB Alt | F Light | ESC Menu | ~ Console";
     SetWindowTextA(state.hwnd, title.c_str());
@@ -547,7 +547,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                         MessageBoxA(
                             hwnd,
                             ("Could not load BSP map:\n" + res.error().message).c_str(),
-                            "GoldSrc Reborn v0.8.8",
+                            "GoldSrc Reborn v0.8.9",
                             MB_ICONWARNING | MB_OK
                         );
                     }
@@ -767,7 +767,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
     HWND hwnd = CreateWindowExW(
         0,
         kClassName,
-        L"Half-Life - GoldSrc Reborn v0.8.8 [Vulkan]",
+        L"Half-Life - GoldSrc Reborn v0.8.9 [Vulkan]",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -802,7 +802,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         MessageBoxA(
             hwnd,
             ("Failed to initialize Vulkan graphics:\n" + init_res.error().message).c_str(),
-            "GoldSrc Reborn v0.8.8",
+            "GoldSrc Reborn v0.8.9",
             MB_ICONERROR | MB_OK
         );
         DestroyWindow(hwnd);
@@ -962,7 +962,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         BlackPixel(dpy, screen), BlackPixel(dpy, screen)
     );
 
-    XStoreName(dpy, win, "Half-Life - GoldSrc Reborn v0.8.8 [Vulkan] (ESC Menu | LMB Fire | RMB Alt | F Light | TAB Scores | ~ Console)");
+    XStoreName(dpy, win, "Half-Life - GoldSrc Reborn v0.8.9 [Vulkan] (ESC Menu | LMB Fire | RMB Alt | F Light | TAB Scores | ~ Console)");
     Atom wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(dpy, win, &wm_delete, 1);
     XSelectInput(

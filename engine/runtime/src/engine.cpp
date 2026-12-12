@@ -1638,14 +1638,19 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
 
     player_.spawn_at_yup(mesh.spawn_position, mesh.spawn_yaw_radians);
     player_.set_noclip(!has_collision);
-    health_f_ = 100.0f;
-    suit_f_ = 25.0f;
-    hud_health_ = 100;
-    hud_suit_ = 25;
-    drown_timer_ = 0.0f;
-    player_dead_ = false;
-    flash_rgba_[3] = 0.0f;
-    weapons_.reset_default_loadout();
+    projectiles_.clear();
+    beam_trails_.clear();
+    rpg_laser_dot_visible_ = false;
+    if (!pending_transition_.active) {
+        health_f_ = 100.0f;
+        suit_f_ = 25.0f;
+        hud_health_ = 100;
+        hud_suit_ = 25;
+        drown_timer_ = 0.0f;
+        player_dead_ = false;
+        flash_rgba_[3] = 0.0f;
+        weapons_.reset_default_loadout();
+    }
     {
         std::scoped_lock lock(asset_mutex_);
         uploaded_vm_weapon_ = world::WeaponId::Count;
@@ -1679,6 +1684,36 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     collision_.set_water_volumes(world_sim_.water_volumes());
     collision_.set_ladder_volumes(world_sim_.ladder_volumes());
     collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
+
+    // Apply seamless Half-Life landmark & tram transition if triggered via trigger_changelevel
+    if (pending_transition_.active) {
+        const PendingTransition tr = pending_transition_;
+        pending_transition_.active = false;
+        Vec3 new_player_origin_g{};
+        if (world_sim_.apply_landmark_transition(tr.req, new_player_origin_g)) {
+            player_.restore_state_goldsrc(new_player_origin_g, tr.player_vel_g, tr.noclip, tr.crouching);
+            world_info_.spawn_position = player_.eye_position_yup();
+            world_info_.spawn_yaw_radians = tr.yaw_rad;
+            collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
+            if (device_) {
+                for (const auto& slice : world_sim_.take_dirty_vertex_slices()) {
+                    scratch_gpu_verts_.resize(slice.vertices.size());
+                    for (std::size_t i = 0; i < slice.vertices.size(); ++i) {
+                        const auto& v = slice.vertices[i];
+                        scratch_gpu_verts_[i] = rhi::WorldVertexData{
+                            {v.pos[0], v.pos[1], v.pos[2]},
+                            {v.normal[0], v.normal[1], v.normal[2]},
+                            {v.uv[0], v.uv[1]},
+                            {v.lm_uv[0], v.lm_uv[1]},
+                            v.flags
+                        };
+                    }
+                    device_->update_world_vertex_slice(slice.first_vertex, scratch_gpu_verts_);
+                }
+            }
+            trigger_screen_flash(0.0f, 0.0f, 0.0f, 0.30f);
+        }
+    }
 
     // Apply deferred Save/Load state when loading a save that required switching maps
     if (!pending_save_state_.empty() &&
@@ -2054,6 +2089,186 @@ void Engine::spawn_bullet_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc) {
     decals_dirty_ = true;
 }
 
+void Engine::detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damage, f32 radius) {
+    spawn_impact_sparks(pos_goldsrc, normal_goldsrc, 18);
+    const Vec3 hit_y = physics::BspCollisionWorld::goldsrc_to_yup(pos_goldsrc);
+    const std::string exp_sfx = audio_.has_clip("weapons/explode3.wav")
+        ? "weapons/explode3.wav"
+        : "weapons/cbar_hit1.wav";
+    audio_.play({exp_sfx, hit_y, true, 0.95f, 0.95f});
+    trigger_screen_flash(1.0f, 0.72f, 0.28f, 0.16f);
+
+    if (radius > 1.0f) {
+        // Splash damage to NPCs
+        for (std::size_t ni = 0; ni < world_sim_.npcs().size(); ++ni) {
+            const auto& npc = world_sim_.npcs()[ni];
+            if (!npc.alive) continue;
+            const Vec3 d{
+                npc.origin_goldsrc.x - pos_goldsrc.x,
+                npc.origin_goldsrc.y - pos_goldsrc.y,
+                (npc.origin_goldsrc.z + npc.height * 0.5f) - pos_goldsrc.z
+            };
+            const f32 dist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+            if (dist < radius) {
+                const f32 falloff = 1.0f - (dist / radius);
+                (void)world_sim_.damage_npc(static_cast<i32>(ni), damage * falloff);
+            }
+        }
+        // Splash damage to breakable brushes within blast radius
+        for (const auto& box : world_sim_.collect_solid_boxes()) {
+            const Vec3 bc{
+                0.5f * (box.mins_goldsrc.x + box.maxs_goldsrc.x),
+                0.5f * (box.mins_goldsrc.y + box.maxs_goldsrc.y),
+                0.5f * (box.mins_goldsrc.z + box.maxs_goldsrc.z)
+            };
+            const Vec3 d{bc.x - pos_goldsrc.x, bc.y - pos_goldsrc.y, bc.z - pos_goldsrc.z};
+            const f32 dist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+            if (dist < radius) {
+                const f32 falloff = 1.0f - (dist / radius);
+                (void)world_sim_.damage_entity(box.entity_id, damage * falloff);
+            }
+        }
+        // Self-damage + rocket-jump pushback if player is inside blast radius
+        const Vec3 po = player_.origin_goldsrc();
+        const Vec3 dp{po.x - pos_goldsrc.x, po.y - pos_goldsrc.y, po.z - pos_goldsrc.z};
+        const f32 pdist = std::sqrt(dp.x * dp.x + dp.y * dp.y + dp.z * dp.z);
+        if (pdist < radius * 0.85f) {
+            const f32 falloff = 1.0f - (pdist / (radius * 0.85f));
+            apply_damage(damage * 0.45f * falloff, false);
+            if (pdist > 1.0f) {
+                const f32 push = 320.0f * falloff;
+                player_.add_velocity_goldsrc({dp.x / pdist * push, dp.y / pdist * push, (dp.z / pdist + 0.35f) * push});
+            }
+        }
+    }
+}
+
+void Engine::step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc) {
+    // Update RPG red laser dot target in world
+    rpg_laser_dot_visible_ = false;
+    Vec3 laser_target_g{};
+    if (!player_dead_ && weapons_.active_weapon() == world::WeaponId::Rpg && weapons_.rpg_laser_on()) {
+        const Vec3 end_g{
+            eye_goldsrc.x + look_dir_goldsrc.x * 4096.0f,
+            eye_goldsrc.y + look_dir_goldsrc.y * 4096.0f,
+            eye_goldsrc.z + look_dir_goldsrc.z * 4096.0f
+        };
+        const auto tr = collision_.trace_hull(eye_goldsrc, end_g, 0u);
+        laser_target_g = tr.end_pos;
+        rpg_laser_dot_yup_ = physics::BspCollisionWorld::goldsrc_to_yup(laser_target_g);
+        rpg_laser_dot_visible_ = true;
+    }
+
+    if (projectiles_.empty()) return;
+
+    std::size_t write = 0;
+    for (std::size_t i = 0; i < projectiles_.size(); ++i) {
+        ActiveProjectile pr = projectiles_[i];
+        pr.age += dt;
+        pr.fuse -= dt;
+
+        // Gravity & guidance by projectile type
+        if (pr.kind == world::ProjectileKind::Mp5Grenade) {
+            pr.vel_g.z -= 800.0f * dt;
+        } else if (pr.kind == world::ProjectileKind::HandGrenade) {
+            pr.vel_g.z -= 600.0f * dt;
+        } else if (pr.kind == world::ProjectileKind::CrossbowBolt) {
+            pr.vel_g.z -= 120.0f * dt;
+        } else if (pr.kind == world::ProjectileKind::RpgRocket) {
+            // HL1 exact: rocket accelerates to 1200 u/s and steers toward the active laser dot!
+            f32 spd = std::sqrt(pr.vel_g.x * pr.vel_g.x + pr.vel_g.y * pr.vel_g.y + pr.vel_g.z * pr.vel_g.z);
+            spd = std::min(1200.0f, spd + 1400.0f * dt);
+            Vec3 dir = (spd > 1e-3f) ? Vec3{pr.vel_g.x / spd, pr.vel_g.y / spd, pr.vel_g.z / spd} : look_dir_goldsrc;
+            if (rpg_laser_dot_visible_ && pr.age > 0.12f) {
+                Vec3 to{laser_target_g.x - pr.pos_g.x, laser_target_g.y - pr.pos_g.y, laser_target_g.z - pr.pos_g.z};
+                const f32 td = std::sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
+                if (td > 8.0f) {
+                    to = {to.x / td, to.y / td, to.z / td};
+                    const f32 steer = std::min(1.0f, dt * 5.5f);
+                    dir = {dir.x + (to.x - dir.x) * steer, dir.y + (to.y - dir.y) * steer, dir.z + (to.z - dir.z) * steer};
+                    const f32 dl = std::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+                    if (dl > 1e-4f) dir = {dir.x / dl, dir.y / dl, dir.z / dl};
+                }
+            }
+            pr.vel_g = {dir.x * spd, dir.y * spd, dir.z * spd};
+        }
+
+        const Vec3 next_g{
+            pr.pos_g.x + pr.vel_g.x * dt,
+            pr.pos_g.y + pr.vel_g.y * dt,
+            pr.pos_g.z + pr.vel_g.z * dt
+        };
+
+        const auto tr = collision_.trace_hull(pr.pos_g, next_g, 0u);
+        f32 npc_frac = 1.0f;
+        Vec3 npc_hit_pos{};
+        const i32 hit_npc = world_sim_.raycast_npc(pr.pos_g, next_g, npc_frac, npc_hit_pos);
+
+        bool dead = false;
+        if (hit_npc >= 0 && npc_frac <= tr.fraction) {
+            if (pr.kind == world::ProjectileKind::CrossbowBolt) {
+                (void)world_sim_.damage_npc(hit_npc, pr.damage);
+                spawn_impact_sparks(npc_hit_pos, {0.0f, 0.0f, 1.0f}, 6);
+                audio_.play({"weapons/xbow_hitbod1.wav", physics::BspCollisionWorld::goldsrc_to_yup(npc_hit_pos), true, 0.85f, 1.0f});
+                dead = true;
+            } else if (pr.kind == world::ProjectileKind::HandGrenade) {
+                // Bounce slightly off NPC
+                pr.pos_g = npc_hit_pos;
+                pr.vel_g = {-pr.vel_g.x * 0.35f, -pr.vel_g.y * 0.35f, pr.vel_g.z * 0.35f};
+            } else {
+                detonate_explosion(npc_hit_pos, {0.0f, 0.0f, 1.0f}, pr.damage, pr.splash_radius);
+                dead = true;
+            }
+        } else if (tr.fraction < 1.0f) {
+            if (pr.kind == world::ProjectileKind::HandGrenade) {
+                // HL1 bouncing grenade!
+                pr.pos_g = {
+                    tr.end_pos.x + tr.plane_normal.x * 2.0f,
+                    tr.end_pos.y + tr.plane_normal.y * 2.0f,
+                    tr.end_pos.z + tr.plane_normal.z * 2.0f
+                };
+                const f32 vn = pr.vel_g.x * tr.plane_normal.x + pr.vel_g.y * tr.plane_normal.y + pr.vel_g.z * tr.plane_normal.z;
+                pr.vel_g.x -= 1.55f * vn * tr.plane_normal.x;
+                pr.vel_g.y -= 1.55f * vn * tr.plane_normal.y;
+                pr.vel_g.z -= 1.55f * vn * tr.plane_normal.z;
+                pr.vel_g.x *= 0.72f;
+                pr.vel_g.y *= 0.72f;
+                pr.vel_g.z *= 0.65f;
+                if (std::abs(vn) > 60.0f) {
+                    audio_.play({"weapons/g_bounce1.wav", physics::BspCollisionWorld::goldsrc_to_yup(pr.pos_g), true, 0.7f, 1.0f});
+                }
+            } else if (pr.kind == world::ProjectileKind::CrossbowBolt) {
+                if (tr.hit_entity_id >= 0) {
+                    (void)world_sim_.damage_entity(tr.hit_entity_id, pr.damage);
+                }
+                spawn_impact_sparks(tr.end_pos, tr.plane_normal, 6);
+                spawn_bullet_decal(tr.end_pos, tr.plane_normal);
+                audio_.play({"weapons/xbow_hit1.wav", physics::BspCollisionWorld::goldsrc_to_yup(tr.end_pos), true, 0.7f, 1.0f});
+                dead = true;
+            } else {
+                detonate_explosion(tr.end_pos, tr.plane_normal, pr.damage, pr.splash_radius);
+                dead = true;
+            }
+        } else {
+            pr.pos_g = next_g;
+        }
+
+        if (!dead && pr.fuse <= 0.0f) {
+            if (pr.kind == world::ProjectileKind::HandGrenade ||
+                pr.kind == world::ProjectileKind::Mp5Grenade ||
+                pr.kind == world::ProjectileKind::RpgRocket) {
+                detonate_explosion(pr.pos_g, {0.0f, 0.0f, 1.0f}, pr.damage, pr.splash_radius);
+            }
+            dead = true;
+        }
+
+        if (!dead) {
+            projectiles_[write++] = pr;
+        }
+    }
+    projectiles_.resize(write);
+}
+
 void Engine::step_sparks_and_decals(f32 dt) {
     if (!sparks_.empty()) {
         std::size_t write = 0;
@@ -2092,6 +2307,50 @@ void Engine::step_sparks_and_decals(f32 dt) {
                 scratch_spark_verts_.push_back(c2);
                 scratch_spark_verts_.push_back(c3);
             }
+        }
+        auto emit_sprite = [&](Vec3 pos_y, f32 sz, f32 r, f32 g, f32 b, f32 a) {
+            const rhi::SpriteVertexData c0{{pos_y.x, pos_y.y, pos_y.z}, {-sz, -sz}, {0.0f, 1.0f}, {r, g, b, a}};
+            const rhi::SpriteVertexData c1{{pos_y.x, pos_y.y, pos_y.z}, { sz, -sz}, {1.0f, 1.0f}, {r, g, b, a}};
+            const rhi::SpriteVertexData c2{{pos_y.x, pos_y.y, pos_y.z}, { sz,  sz}, {1.0f, 0.0f}, {r, g, b, a}};
+            const rhi::SpriteVertexData c3{{pos_y.x, pos_y.y, pos_y.z}, {-sz,  sz}, {0.0f, 0.0f}, {r, g, b, a}};
+            scratch_spark_verts_.push_back(c0); scratch_spark_verts_.push_back(c1); scratch_spark_verts_.push_back(c2);
+            scratch_spark_verts_.push_back(c0); scratch_spark_verts_.push_back(c2); scratch_spark_verts_.push_back(c3);
+        };
+        for (const auto& pr : projectiles_) {
+            const Vec3 py = physics::BspCollisionWorld::goldsrc_to_yup(pr.pos_g);
+            if (pr.kind == world::ProjectileKind::RpgRocket) {
+                emit_sprite(py, 7.5f, 1.0f, 0.65f, 0.18f, 0.98f);
+            } else if (pr.kind == world::ProjectileKind::Mp5Grenade) {
+                emit_sprite(py, 4.5f, 0.95f, 0.78f, 0.25f, 0.95f);
+            } else if (pr.kind == world::ProjectileKind::HandGrenade) {
+                emit_sprite(py, 4.8f, 0.35f, 0.85f, 0.35f, 0.95f);
+            } else if (pr.kind == world::ProjectileKind::CrossbowBolt) {
+                emit_sprite(py, 3.2f, 1.0f, 0.92f, 0.45f, 0.95f);
+            }
+        }
+        if (rpg_laser_dot_visible_) {
+            emit_sprite(rpg_laser_dot_yup_, 4.2f, 1.0f, 0.08f, 0.05f, 0.98f);
+        }
+        if (!beam_trails_.empty()) {
+            std::size_t bw = 0;
+            for (std::size_t i = 0; i < beam_trails_.size(); ++i) {
+                BeamTrail bt = beam_trails_[i];
+                bt.life -= dt;
+                if (bt.life <= 0.0f) continue;
+                const f32 frac = std::clamp(bt.life / std::max(bt.max_life, 1e-3f), 0.0f, 1.0f);
+                constexpr int kSegs = 12;
+                for (int s = 1; s <= kSegs; ++s) {
+                    const f32 u = static_cast<f32>(s) / static_cast<f32>(kSegs);
+                    const Vec3 p_y{
+                        bt.start_yup.x + (bt.end_yup.x - bt.start_yup.x) * u,
+                        bt.start_yup.y + (bt.end_yup.y - bt.start_yup.y) * u,
+                        bt.start_yup.z + (bt.end_yup.z - bt.start_yup.z) * u
+                    };
+                    emit_sprite(p_y, 3.0f + 2.5f * frac, bt.r, bt.g, bt.b, frac);
+                }
+                beam_trails_[bw++] = bt;
+            }
+            beam_trails_.resize(bw);
         }
         device_->update_dynamic_sprites(scratch_spark_verts_);
 
@@ -2778,7 +3037,33 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             return (static_cast<f32>((spread_rng_ >> 8) & 0xFFFFu) / 32767.5f) - 1.0f;
         };
 
-        for (int p = 0; p < fire_ev.pellets; ++p) {
+        const Vec3 look_g = physics::BspCollisionWorld::yup_to_goldsrc(look_dir_yup);
+        if (fire_ev.self_zap) {
+            apply_damage(50.0f, false);
+            trigger_screen_flash(0.95f, 0.75f, 0.20f, 0.45f);
+        }
+        if (fire_ev.pushback_speed > 1.0f) {
+            player_.add_velocity_goldsrc({
+                -look_g.x * fire_ev.pushback_speed,
+                -look_g.y * fire_ev.pushback_speed,
+                -look_g.z * fire_ev.pushback_speed
+            });
+        }
+        if (fire_ev.projectile != world::ProjectileKind::Hitscan) {
+            ActiveProjectile pr{};
+            pr.kind = fire_ev.projectile;
+            pr.pos_g = {eye_g.x + look_g.x * 20.0f, eye_g.y + look_g.y * 20.0f, eye_g.z + look_g.z * 20.0f};
+            const f32 lob_z = (pr.kind == world::ProjectileKind::HandGrenade || pr.kind == world::ProjectileKind::Mp5Grenade) ? 110.0f : 0.0f;
+            pr.vel_g = {
+                look_g.x * fire_ev.projectile_speed,
+                look_g.y * fire_ev.projectile_speed,
+                look_g.z * fire_ev.projectile_speed + lob_z
+            };
+            pr.fuse = fire_ev.fuse_seconds;
+            pr.damage = fire_ev.damage_per_pellet;
+            pr.splash_radius = fire_ev.splash_radius;
+            projectiles_.push_back(pr);
+        } else for (int p = 0; p < fire_ev.pellets; ++p) {
             const f32 sx = (fire_ev.pellets > 1 || fire_ev.spread > 0.0f) ? (next_spread() * fire_ev.spread) : 0.0f;
             const f32 sy = (fire_ev.pellets > 1 || fire_ev.spread > 0.0f) ? (next_spread() * fire_ev.spread) : 0.0f;
             Vec3 dir_y{
@@ -2821,6 +3106,20 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                 if (tr.hit_entity_id >= 0) {
                     (void)world_sim_.damage_entity(tr.hit_entity_id, fire_ev.damage_per_pellet);
                 }
+                if (fire_ev.is_beam) {
+                    const bool is_egon = (fire_ev.weapon == world::WeaponId::Egon);
+                    BeamTrail bt{};
+                    bt.start_yup = {eye_yup.x + right_yup.x * 5.0f - up_yup.x * 4.0f,
+                                    eye_yup.y + right_yup.y * 5.0f - up_yup.y * 4.0f,
+                                    eye_yup.z + right_yup.z * 5.0f - up_yup.z * 4.0f};
+                    bt.end_yup = physics::BspCollisionWorld::goldsrc_to_yup(tr.end_pos);
+                    bt.r = is_egon ? 0.30f : 1.00f;
+                    bt.g = is_egon ? 0.80f : 0.85f;
+                    bt.b = is_egon ? 1.00f : 0.22f;
+                    bt.life = is_egon ? 0.11f : 0.16f;
+                    bt.max_life = bt.life;
+                    beam_trails_.push_back(bt);
+                }
                 if (fire_ev.explosive && fire_ev.splash_radius > 1.0f) {
                     spawn_impact_sparks(tr.end_pos, tr.plane_normal, 14);
                     const Vec3 hit_y = physics::BspCollisionWorld::goldsrc_to_yup(tr.end_pos);
@@ -2853,6 +3152,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     }
 
     // Step dynamic impact sparks (gravity + billboard emission) and upload oriented bullet decals
+    step_projectiles(dt, physics::BspCollisionWorld::yup_to_goldsrc(eye_yup), physics::BspCollisionWorld::yup_to_goldsrc(look_dir_yup));
     step_sparks_and_decals(dt);
 
     // Apply hazard damage events (trigger_hurt)
@@ -2917,22 +3217,30 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         }
     }
 
-    // Handle trigger_changelevel if the next map is available on disk or registered assets
-    if (const std::string next_map = world_sim_.take_changelevel_request(); !next_map.empty()) {
-        const std::string bsp_rel = "maps/" + formats::to_lower_ascii(next_map) + ".bsp";
+    // Handle trigger_changelevel with seamless Half-Life landmark & tram preservation!
+    if (auto cl_req = world_sim_.take_changelevel_request(); !cl_req.map_name.empty()) {
+        pending_transition_.active = true;
+        pending_transition_.req = cl_req;
+        pending_transition_.player_vel_g = player_.velocity_goldsrc();
+        pending_transition_.noclip = player_.is_noclip();
+        pending_transition_.crouching = player_.is_crouching();
+        pending_transition_.yaw_rad = cmd.yaw;
+
+        const std::string bsp_rel = "maps/" + formats::to_lower_ascii(cl_req.map_name) + ".bsp";
         std::unordered_map<std::string, std::vector<u8>> mem_assets;
         {
             std::scoped_lock lock(asset_mutex_);
             mem_assets = registered_assets_;
         }
         if (auto bytes = load_asset_bytes(bsp_rel, active_asset_dirs_, mem_assets); bytes) {
-            core::log_info("Engine", "trigger_changelevel -> " + bsp_rel);
+            core::log_info("Engine", "trigger_changelevel -> " + bsp_rel +
+                (cl_req.has_landmark ? (" (landmark=" + cl_req.landmark_name + ")") : ""));
             const auto dirs = active_asset_dirs_;
-            (void)load_bsp_memory(bytes.value(), dirs, next_map + ".bsp");
+            (void)load_bsp_memory(bytes.value(), dirs, cl_req.map_name + ".bsp");
             return;
         } else {
-            // Defer to platform loader (e.g. Android SAF assetUriIndex)
-            external_changelevel_request_ = formats::to_lower_ascii(next_map);
+            // Defer to platform loader (e.g. Android SAF assetUriIndex) while keeping pending_transition_ armed!
+            external_changelevel_request_ = formats::to_lower_ascii(cl_req.map_name);
         }
     }
 
@@ -3139,7 +3447,12 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     const f32 bob_y = -std::abs(std::sin(weapons_.bob_phase())) * weapons_.bob_amplitude() * 0.34f;
     const f32 reload_dip = weapons_.is_reloading() ? -2.2f : 0.0f;
     const f32 recoil_z = weapons_.recoil_offset() * 30.0f;
-    effective.draw_viewmodel = console_.get_bool("r_drawviewmodel", true) && !player_dead_;
+    const f32 zoom_fov = weapons_.zoom_fov();
+    if (zoom_fov > 1.0f && !player_dead_) {
+        effective.fov_degrees = zoom_fov;
+    }
+    const bool sniper_scoped = (zoom_fov > 1.0f && zoom_fov <= 25.0f && !player_dead_);
+    effective.draw_viewmodel = console_.get_bool("r_drawviewmodel", true) && !player_dead_ && !sniper_scoped;
     effective.muzzle_flash = weapons_.muzzle_flash_active();
     effective.flashlight_on = flashlight_on_ && !player_dead_;
     const f32 vm_ox = console_.get_float("vm_offset_x", 0.0f);
@@ -3168,6 +3481,10 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         st.ammo_clip = slot.clip;
         st.ammo_reserve = slot.reserve;
         st.is_melee = spec.melee;
+        st.has_clip = (spec.clip_size > 0);
+        st.secondary_ammo = (weapons_.active_weapon() == world::WeaponId::Mp5) ? weapons_.mp5_grenades() : -1;
+        st.is_scoped = sniper_scoped;
+        st.charge_ratio = weapons_.gauss_charge();
         st.is_reloading = weapons_.is_reloading();
         st.muzzle_flash = weapons_.muzzle_flash_active();
         st.is_dead = player_dead_;

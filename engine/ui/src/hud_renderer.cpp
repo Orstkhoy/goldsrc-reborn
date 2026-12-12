@@ -259,7 +259,15 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         draw_rect(screen_w_ * 0.56f - mf * 0.5f, screen_h_ * 0.60f - mf * 0.5f, mf, mf, 1.0f, 0.86f, 0.42f, 0.36f);
     }
 
-    if (state.show_crosshair && !state.is_dead) {
+    if (state.is_scoped && !state.is_dead) {
+        // Authentic Half-Life Crossbow sniper scope reticle
+        const f32 cx = screen_w_ * 0.5f;
+        const f32 cy = screen_h_ * 0.5f;
+        const f32 thick = std::max(2.0f, 1.8f * ui_s);
+        draw_rect(0.0f, cy - thick * 0.5f, screen_w_, thick, 0.02f, 0.02f, 0.02f, 0.88f);
+        draw_rect(cx - thick * 0.5f, 0.0f, thick, screen_h_, 0.02f, 0.02f, 0.02f, 0.88f);
+        draw_rect(cx - 2.0f, cy - 2.0f, 4.0f, 4.0f, 1.0f, 0.25f, 0.15f, 0.95f);
+    } else if (state.show_crosshair && !state.is_dead) {
         draw_crosshair(kAmbR, kAmbG, kAmbB, 0.85f);
     }
 
@@ -301,11 +309,25 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
     } else if (state.is_reloading) {
         draw_text(ax + 10.0f * ui_s, by + 22.0f * ui_s, 1.00f * ui_s,
                   "RELOADING...", 1.0f, 0.85f, 0.35f, 0.95f);
+    } else if (!state.has_clip) {
+        const bool low_ammo = state.ammo_reserve == 0;
+        draw_text(ax + 10.0f * ui_s, by + 22.0f * ui_s, 1.15f * ui_s,
+                  std::to_string(state.ammo_reserve),
+                  low_ammo ? kRedR : kAmbR, low_ammo ? kRedG : kAmbG, low_ammo ? kRedB : kAmbB, 0.95f);
     } else {
         const bool low_ammo = state.ammo_clip == 0;
+        std::string ammo_txt = std::to_string(state.ammo_clip) + " | " + std::to_string(state.ammo_reserve);
+        if (state.secondary_ammo >= 0) {
+            ammo_txt += "  G:" + std::to_string(state.secondary_ammo);
+        }
         draw_text(ax + 10.0f * ui_s, by + 22.0f * ui_s, 1.15f * ui_s,
-                  std::to_string(state.ammo_clip) + " | " + std::to_string(state.ammo_reserve),
+                  ammo_txt,
                   low_ammo ? kRedR : kAmbR, low_ammo ? kRedG : kAmbG, low_ammo ? kRedB : kAmbB, 0.95f);
+    }
+    if (state.charge_ratio > 0.01f && !state.is_dead) {
+        const f32 cw = aw * std::clamp(state.charge_ratio, 0.0f, 1.0f);
+        draw_rect(ax, by - 8.0f * ui_s, aw, 5.0f * ui_s, 0.05f, 0.06f, 0.08f, 0.70f);
+        draw_rect(ax, by - 8.0f * ui_s, cw, 5.0f * ui_s, 1.0f, 0.85f, 0.20f, 0.95f);
     }
 
     if (state.is_dead) {
@@ -513,7 +535,7 @@ void HudRenderer::draw_console_overlay(std::span<const std::string> history, std
     draw_rect(0.0f, h - 2.0f * ui_s, screen_w_, 2.0f * ui_s, 1.0f, 0.68f, 0.14f, 0.9f);
 
     draw_text(14.0f * ui_s, 10.0f * ui_s, 0.95f * ui_s,
-              "GOLDSRC REBORN CONSOLE (v0.8.8)", 1.0f, 0.72f, 0.20f, 0.95f);
+              "GOLDSRC REBORN CONSOLE (v0.8.9)", 1.0f, 0.72f, 0.20f, 0.95f);
 
     const f32 line_h = 18.0f * ui_s;
     const int max_lines = std::max(1, static_cast<int>((h - 62.0f * ui_s) / line_h));

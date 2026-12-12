@@ -45,6 +45,10 @@ struct HudStatusState {
     int ammo_clip = 17;
     int ammo_reserve = 68;
     bool is_melee = false;
+    bool has_clip = true;
+    int secondary_ammo = -1;
+    bool is_scoped = false;
+    f32 charge_ratio = 0.0f;
     bool is_reloading = false;
     bool muzzle_flash = false;
     bool is_dead = false;

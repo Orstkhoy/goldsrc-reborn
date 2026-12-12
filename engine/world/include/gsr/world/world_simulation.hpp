@@ -118,6 +118,18 @@ struct TeleportEvent {
     bool set_yaw = false;
 };
 
+struct ChangeLevelRequest {
+    std::string map_name;
+    std::string landmark_name;
+    bool has_landmark = false;
+    Vec3 player_offset_goldsrc{};
+    bool has_tram = false;
+    std::string tram_targetname;
+    Vec3 tram_offset_goldsrc{};
+    f32 tram_speed = 0.0f;
+    f32 tram_yaw = 0.0f;
+};
+
 struct ReplicatedBrushState {
     u16 entity_index = 0;
     u8 state = 0;
@@ -173,7 +185,8 @@ public:
     [[nodiscard]] std::vector<TeleportEvent> take_teleport_events();
     [[nodiscard]] std::vector<PickupEvent> take_pickup_events();
     [[nodiscard]] std::vector<DamageEvent> take_damage_events();
-    [[nodiscard]] std::string take_changelevel_request();
+    [[nodiscard]] ChangeLevelRequest take_changelevel_request();
+    bool apply_landmark_transition(const ChangeLevelRequest& req, Vec3& out_player_origin_goldsrc);
 
     [[nodiscard]] u32 interactive_entity_count() const noexcept { return static_cast<u32>(entities_.size()); }
     [[nodiscard]] u32 pickup_count() const noexcept { return static_cast<u32>(pickups_.size()); }
@@ -244,10 +257,13 @@ private:
         std::string targetname;
         std::string target;
         std::string altpath;
-        std::string message;
+        std::string netname; // HL1 path_track "Fire on Pass"
+        std::string message; // HL1 path_track "Fire on Dead End" / path_corner fire
         f32 speed = 0.0f;
         f32 wait = 0.0f;
         i32 spawnflags = 0;
+        bool is_path_track = false;
+        bool use_altpath = false;
         bool fired_once = false;
     };
 
@@ -299,6 +315,9 @@ private:
         bool moving = false;
         bool yaw_follow = false;
         bool plat_starts_bottom = false;
+        bool toggle_door = false;
+        bool changelevel_use_only = false;
+        std::string landmark_name;
         f32 wheels = 50.0f;
         f32 cur_yaw_radians = 0.0f;
         f32 frame_yaw_delta = 0.0f;
@@ -307,6 +326,7 @@ private:
 
     void fire_target_impl(std::string_view target, int depth);
     void activate_entity(BrushEntity& ent);
+    void queue_changelevel(BrushEntity& ent);
     void emit_dirty_slice(const BrushEntity& ent);
     void emit_collapsed_slice(const BrushEntity& ent);
     [[nodiscard]] Vec3 current_offset_goldsrc(const BrushEntity& ent) const noexcept;
@@ -331,7 +351,9 @@ private:
     std::vector<TeleportEvent> teleport_events_;
     std::vector<PickupEvent> pickup_events_;
     std::vector<DamageEvent> damage_events_;
-    std::string pending_changelevel_;
+    std::unordered_map<std::string, Vec3> landmarks_;
+    ChangeLevelRequest pending_changelevel_{};
+    Vec3 last_player_origin_goldsrc_{};
     bool prev_use_pressed_ = false;
     bool has_nearby_usable_ = false;
 };

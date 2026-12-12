@@ -38,27 +38,27 @@ constexpr std::array<WeaponSpec, static_cast<std::size_t>(WeaponId::Count)> kWea
     {
         WeaponId::HandGrenade, "weapon_handgrenade", "HAND GRENADE", "models/v_grenade.mdl",
         "weapons/g_bounce1.wav", "weapons/explode3.wav", "weapons/reload1.wav",
-        false, false, 1, 10, 1, 95.0f, 0.90f, 0.45f, 0.010f, 1024.0f, 0.045f
+        false, false, 0, 10, 1, 100.0f, 0.75f, 0.0f, 0.008f, 1024.0f, 0.045f
     },
     {
         WeaponId::Crossbow, "weapon_crossbow", "CROSSBOW", "models/v_crossbow.mdl",
         "weapons/xbow_fire1.wav", "weapons/xbow_hitbod1.wav", "weapons/xbow_reload1.wav",
-        false, false, 5, 50, 1, 65.0f, 0.85f, 2.20f, 0.002f, 4096.0f, 0.055f
+        false, false, 5, 50, 1, 50.0f, 0.75f, 4.50f, 0.001f, 4096.0f, 0.055f
     },
     {
         WeaponId::Rpg, "weapon_rpg", "RPG LAUNCHER", "models/v_rpg.mdl",
         "weapons/rocketfire1.wav", "weapons/explode3.wav", "weapons/reload1.wav",
-        false, false, 1, 5, 1, 120.0f, 1.25f, 1.80f, 0.004f, 4096.0f, 0.110f
+        false, false, 1, 5, 1, 120.0f, 1.50f, 2.00f, 0.002f, 4096.0f, 0.110f
     },
     {
         WeaponId::Gauss, "weapon_gauss", "TAU CANNON", "models/v_gauss.mdl",
         "weapons/gauss2.wav", "weapons/electro4.wav", "weapons/reload1.wav",
-        false, true, 20, 100, 1, 28.0f, 0.20f, 1.20f, 0.006f, 4096.0f, 0.040f
+        false, true, 0, 100, 1, 20.0f, 0.20f, 0.0f, 0.002f, 4096.0f, 0.040f
     },
     {
         WeaponId::Egon, "weapon_egon", "GLUON GUN", "models/v_egon.mdl",
         "weapons/egon_run3.wav", "weapons/electro4.wav", "weapons/reload1.wav",
-        false, true, 20, 100, 1, 18.0f, 0.085f, 1.20f, 0.008f, 3072.0f, 0.014f
+        false, true, 0, 100, 1, 14.0f, 0.10f, 0.0f, 0.002f, 2048.0f, 0.012f
     }
 }};
 
@@ -203,6 +203,16 @@ void WeaponArsenal::reset_default_loadout() {
     prev_fire_ = false;
     prev_alt_fire_ = false;
     mp5_grenades_ = 4;
+    zoom_fov_ = 0.0f;
+    rpg_laser_on_ = true;
+    gauss_charging_ = false;
+    gauss_charge_ = 0.0f;
+    gauss_charge_time_ = 0.0f;
+    gauss_cell_accum_ = 0.0f;
+    gauss_cells_loaded_ = 0;
+    grenade_primed_ = false;
+    grenade_fuse_ = 3.0f;
+    egon_firing_ = false;
 }
 
 void WeaponArsenal::select_weapon(WeaponId id) {
@@ -215,6 +225,15 @@ void WeaponArsenal::select_weapon(WeaponId id) {
     recoil_kick_ = 0.0f;
     anim_time_ = 0.0f;
     anim_state_ = 3; // Draw
+    zoom_fov_ = 0.0f;
+    gauss_charging_ = false;
+    gauss_charge_ = 0.0f;
+    gauss_charge_time_ = 0.0f;
+    gauss_cell_accum_ = 0.0f;
+    gauss_cells_loaded_ = 0;
+    grenade_primed_ = false;
+    grenade_fuse_ = 3.0f;
+    egon_firing_ = false;
 }
 
 void WeaponArsenal::cycle_weapon(int direction) {
@@ -268,6 +287,7 @@ bool WeaponArsenal::step(
 ) {
     dt = std::clamp(dt, 0.0f, 0.05f);
     out_aux_sound.clear();
+    out_fire = WeaponFireEvent{};
     anim_time_ += dt;
 
     fire_cooldown_ = std::max(0.0f, fire_cooldown_ - dt);
@@ -285,6 +305,7 @@ bool WeaponArsenal::step(
 
     auto& slot = slots_[static_cast<std::size_t>(active_)];
     const auto& spec = weapon_spec(active_);
+    const bool uses_clip = (!spec.melee && spec.clip_size > 0);
 
     // Finish reload if timer elapsed
     if (reload_timer_ > 0.0f) {
@@ -299,57 +320,257 @@ bool WeaponArsenal::step(
             anim_time_ = 0.0f;
         }
         prev_fire_ = fire_pressed;
+        prev_alt_fire_ = alt_fire_pressed;
+        egon_firing_ = false;
         return false;
     }
 
-    // Start manual reload (or auto-reload when firing empty clip)
+    // Start manual reload (or auto-reload when firing empty clip) for clip-fed weapons
     const bool wants_reload = reload_pressed ||
-                              (!spec.melee && fire_pressed && slot.clip == 0 && slot.reserve > 0 && fire_cooldown_ <= 0.0f);
-    if (wants_reload && !spec.melee && slot.clip < spec.clip_size && slot.reserve > 0) {
+                              (uses_clip && (fire_pressed || (alt_fire_pressed && (active_ == WeaponId::Handgun9mm || active_ == WeaponId::Shotgun))) &&
+                               slot.clip == 0 && slot.reserve > 0 && fire_cooldown_ <= 0.0f);
+    if (wants_reload && uses_clip && slot.clip < spec.clip_size && slot.reserve > 0) {
         reload_timer_ = spec.reload_time;
+        zoom_fov_ = 0.0f;
         anim_state_ = 2; // Reload
         anim_time_ = 0.0f;
         out_aux_sound = spec.reload_sound;
         prev_fire_ = fire_pressed;
+        prev_alt_fire_ = alt_fire_pressed;
+        egon_firing_ = false;
         return false;
     }
 
     // Return attack/draw animation back to idle once cooldown settles
-    if ((anim_state_ == 1 || anim_state_ == 3) && fire_cooldown_ <= 0.0f && anim_time_ > 0.35f) {
+    if ((anim_state_ == 1 || anim_state_ == 3) && fire_cooldown_ <= 0.0f && anim_time_ > 0.35f && !gauss_charging_ && !grenade_primed_) {
         anim_state_ = 0;
         anim_time_ = 0.0f;
     }
 
-    const bool trigger = spec.automatic ? fire_pressed : (fire_pressed && !prev_fire_);
-    const bool alt_trigger = alt_fire_pressed && !prev_alt_fire_;
+    const bool fire_just_pressed = fire_pressed && !prev_fire_;
+    const bool fire_just_released = !fire_pressed && prev_fire_;
+    const bool alt_just_pressed = alt_fire_pressed && !prev_alt_fire_;
+    const bool alt_just_released = !alt_fire_pressed && prev_alt_fire_;
     prev_fire_ = fire_pressed;
     prev_alt_fire_ = alt_fire_pressed;
+    egon_firing_ = false;
+
+    // 1. HAND GRENADE (HL1 exact: Hold LMB to cook 3.0s fuse, Release LMB to throw bouncing grenade)
+    if (active_ == WeaponId::HandGrenade) {
+        if (!grenade_primed_) {
+            if (fire_just_pressed && fire_cooldown_ <= 0.0f && slot.reserve > 0) {
+                grenade_primed_ = true;
+                grenade_fuse_ = 3.0f;
+                anim_state_ = 1;
+                anim_time_ = 0.0f;
+                out_aux_sound = "weapons/reload1.wav";
+            }
+            return false;
+        }
+        grenade_fuse_ -= dt;
+        if (grenade_fuse_ <= 0.0f || fire_just_released || !fire_pressed) {
+            grenade_primed_ = false;
+            if (slot.reserve > 0) --slot.reserve;
+            fire_cooldown_ = spec.fire_interval;
+            recoil_kick_ = 0.05f;
+            anim_state_ = 1;
+            anim_time_ = 0.0f;
+
+            out_fire.weapon = WeaponId::HandGrenade;
+            out_fire.projectile = ProjectileKind::HandGrenade;
+            out_fire.explosive = true;
+            out_fire.splash_radius = 220.0f;
+            out_fire.projectile_speed = (grenade_fuse_ <= 0.0f) ? 10.0f : 560.0f;
+            out_fire.fuse_seconds = std::max(0.01f, grenade_fuse_);
+            out_fire.damage_per_pellet = 100.0f;
+            out_fire.pellets = 1;
+            out_fire.spread = 0.0f;
+            out_fire.range = 1024.0f;
+            out_fire.fire_sound = "weapons/cbar_miss1.wav";
+            out_fire.hit_sound = "weapons/explode3.wav";
+            return true;
+        }
+        return false;
+    }
+
+    // 2. TAU CANNON / GAUSS (HL1 exact: LMB = 2-cell beam; Hold RMB = charge up to 10 cells, Release RMB = charged blast + Gauss-jump pushback!)
+    if (active_ == WeaponId::Gauss) {
+        if (gauss_charging_) {
+            gauss_charge_time_ += dt;
+            gauss_cell_accum_ += dt;
+            while (gauss_cell_accum_ >= 0.25f && gauss_cells_loaded_ < 10 && slot.reserve > 0) {
+                gauss_cell_accum_ -= 0.25f;
+                --slot.reserve;
+                ++gauss_cells_loaded_;
+            }
+            gauss_charge_ = std::clamp(static_cast<f32>(gauss_cells_loaded_) / 10.0f, 0.1f, 1.0f);
+
+            const bool overcharged = (gauss_charge_time_ >= 4.5f);
+            if (overcharged || alt_just_released || !alt_fire_pressed) {
+                const int cells = std::max(1, gauss_cells_loaded_);
+                gauss_charging_ = false;
+                gauss_charge_ = 0.0f;
+                gauss_charge_time_ = 0.0f;
+                gauss_cell_accum_ = 0.0f;
+                gauss_cells_loaded_ = 0;
+
+                muzzle_flash_timer_ = 0.095f;
+                fire_cooldown_ = 0.65f;
+                recoil_kick_ = std::min(0.18f, 0.05f + 0.013f * static_cast<f32>(cells));
+                anim_state_ = 1;
+                anim_time_ = 0.0f;
+
+                out_fire.weapon = WeaponId::Gauss;
+                out_fire.projectile = ProjectileKind::Hitscan;
+                out_fire.is_alt_fire = true;
+                out_fire.is_beam = true;
+                out_fire.explosive = true;
+                out_fire.self_zap = overcharged;
+                out_fire.splash_radius = 64.0f + 10.0f * static_cast<f32>(cells);
+                out_fire.pellets = 1;
+                out_fire.damage_per_pellet = 20.0f * static_cast<f32>(cells);
+                out_fire.pushback_speed = 65.0f * static_cast<f32>(cells);
+                out_fire.spread = 0.0f;
+                out_fire.range = spec.range;
+                out_fire.recoil_kick = recoil_kick_;
+                out_fire.fire_sound = "weapons/gauss2.wav";
+                out_fire.hit_sound = "weapons/electro4.wav";
+                return true;
+            }
+            return false;
+        }
+
+        if (alt_just_pressed && fire_cooldown_ <= 0.0f && slot.reserve > 0) {
+            gauss_charging_ = true;
+            gauss_charge_time_ = 0.0f;
+            gauss_cell_accum_ = 0.0f;
+            --slot.reserve;
+            gauss_cells_loaded_ = 1;
+            gauss_charge_ = 0.1f;
+            anim_state_ = 1;
+            anim_time_ = 0.0f;
+            out_aux_sound = "ambience/pulsemachine.wav";
+            return false;
+        }
+
+        if (fire_pressed && fire_cooldown_ <= 0.0f && slot.reserve >= 2) {
+            slot.reserve -= 2;
+            muzzle_flash_timer_ = 0.06f;
+            fire_cooldown_ = spec.fire_interval;
+            recoil_kick_ = std::min(0.14f, recoil_kick_ + spec.recoil_kick);
+            anim_state_ = 1;
+            anim_time_ = 0.0f;
+
+            out_fire.weapon = WeaponId::Gauss;
+            out_fire.projectile = ProjectileKind::Hitscan;
+            out_fire.is_alt_fire = false;
+            out_fire.is_beam = true;
+            out_fire.pellets = 1;
+            out_fire.damage_per_pellet = 20.0f;
+            out_fire.pushback_speed = 45.0f;
+            out_fire.spread = spec.spread;
+            out_fire.range = spec.range;
+            out_fire.recoil_kick = spec.recoil_kick;
+            out_fire.fire_sound = spec.fire_sound;
+            out_fire.hit_sound = spec.hit_sound;
+            return true;
+        }
+        return false;
+    }
+
+    // 3. GLUON GUN / EGON (HL1 exact: Continuous beam while holding LMB, direct reserve ammo)
+    if (active_ == WeaponId::Egon) {
+        if (fire_pressed && slot.reserve > 0) {
+            egon_firing_ = true;
+            if (fire_cooldown_ <= 0.0f) {
+                --slot.reserve;
+                muzzle_flash_timer_ = 0.11f;
+                fire_cooldown_ = spec.fire_interval;
+                recoil_kick_ = 0.015f;
+                anim_state_ = 1;
+
+                out_fire.weapon = WeaponId::Egon;
+                out_fire.projectile = ProjectileKind::Hitscan;
+                out_fire.is_beam = true;
+                out_fire.explosive = true;
+                out_fire.splash_radius = 64.0f;
+                out_fire.pellets = 1;
+                out_fire.damage_per_pellet = spec.damage;
+                out_fire.spread = spec.spread;
+                out_fire.range = spec.range;
+                out_fire.recoil_kick = spec.recoil_kick;
+                out_fire.fire_sound = spec.fire_sound;
+                out_fire.hit_sound = spec.hit_sound;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // 4. NON-FIRING ALT-FIRE TOGGLES (Crossbow 20deg zoom, .357 40deg zoom, RPG laser toggle)
+    if (alt_just_pressed) {
+        if (active_ == WeaponId::Crossbow) {
+            zoom_fov_ = (zoom_fov_ > 1.0f) ? 0.0f : 20.0f;
+            out_aux_sound = "buttons/blip1.wav";
+            return false;
+        }
+        if (active_ == WeaponId::Magnum357) {
+            zoom_fov_ = (zoom_fov_ > 1.0f) ? 0.0f : 40.0f;
+            out_aux_sound = "buttons/blip1.wav";
+            return false;
+        }
+        if (active_ == WeaponId::Rpg) {
+            rpg_laser_on_ = !rpg_laser_on_;
+            out_aux_sound = "buttons/blip1.wav";
+            return false;
+        }
+    }
 
     if (fire_cooldown_ > 0.0f) {
         return false;
     }
 
-    // Secondary fire (SPAS-12 double-barrel, MP5 M203 grenade, Gauss charged blast)
-    if (alt_trigger) {
+    // 5. ALT-FIRE ATTACKS (Glock rapid burst, SPAS-12 double-barrel, MP5 physical M203 grenade)
+    if (alt_fire_pressed && active_ == WeaponId::Handgun9mm && slot.clip > 0) {
+        --slot.clip;
+        muzzle_flash_timer_ = 0.055f;
+        fire_cooldown_ = 0.20f;
+        recoil_kick_ = std::min(0.14f, recoil_kick_ + 0.032f);
+        anim_state_ = 1;
+        anim_time_ = 0.0f;
+
+        out_fire.weapon = WeaponId::Handgun9mm;
+        out_fire.projectile = ProjectileKind::Hitscan;
+        out_fire.is_alt_fire = true;
+        out_fire.pellets = 1;
+        out_fire.damage_per_pellet = spec.damage;
+        out_fire.spread = 0.065f;
+        out_fire.range = spec.range;
+        out_fire.recoil_kick = 0.032f;
+        out_fire.fire_sound = spec.fire_sound;
+        out_fire.hit_sound = spec.hit_sound;
+        return true;
+    }
+
+    if (alt_just_pressed) {
         if (active_ == WeaponId::Shotgun && slot.clip > 0) {
             const int shells = std::min(2, slot.clip);
             slot.clip -= shells;
-            muzzle_flash_timer_ = 0.075f;
-            fire_cooldown_ = 1.15f;
-            recoil_kick_ = std::min(0.18f, recoil_kick_ + 0.11f);
+            muzzle_flash_timer_ = 0.085f;
+            fire_cooldown_ = (shells == 2) ? 1.50f : 0.76f;
+            recoil_kick_ = std::min(0.18f, recoil_kick_ + 0.12f);
             anim_state_ = 1;
             anim_time_ = 0.0f;
-            out_fire.weapon = active_;
-            out_fire.melee = false;
+
+            out_fire.weapon = WeaponId::Shotgun;
+            out_fire.projectile = ProjectileKind::Hitscan;
             out_fire.is_alt_fire = true;
-            out_fire.explosive = false;
-            out_fire.splash_radius = 0.0f;
             out_fire.pellets = shells * 6;
             out_fire.damage_per_pellet = spec.damage;
             out_fire.spread = 0.095f;
             out_fire.range = spec.range;
-            out_fire.recoil_kick = 0.11f;
-            out_fire.fire_sound = "weapons/dbarrel1.wav";
+            out_fire.recoil_kick = 0.12f;
+            out_fire.fire_sound = (shells == 2) ? "weapons/dbarrel1.wav" : spec.fire_sound;
             out_fire.hit_sound = spec.hit_sound;
             return true;
         }
@@ -360,65 +581,46 @@ bool WeaponArsenal::step(
             recoil_kick_ = std::min(0.18f, recoil_kick_ + 0.09f);
             anim_state_ = 1;
             anim_time_ = 0.0f;
-            out_fire.weapon = active_;
-            out_fire.melee = false;
+
+            out_fire.weapon = WeaponId::Mp5;
+            out_fire.projectile = ProjectileKind::Mp5Grenade;
             out_fire.is_alt_fire = true;
             out_fire.explosive = true;
-            out_fire.splash_radius = 180.0f;
+            out_fire.splash_radius = 200.0f;
+            out_fire.projectile_speed = 800.0f;
+            out_fire.fuse_seconds = 5.0f;
             out_fire.pellets = 1;
             out_fire.damage_per_pellet = 100.0f;
-            out_fire.spread = 0.008f;
+            out_fire.spread = 0.0f;
             out_fire.range = 2048.0f;
             out_fire.recoil_kick = 0.09f;
             out_fire.fire_sound = "weapons/glauncher.wav";
             out_fire.hit_sound = "weapons/explode3.wav";
             return true;
         }
-        if (active_ == WeaponId::Gauss && slot.clip > 0) {
-            const int cells = std::min(4, slot.clip);
-            slot.clip -= cells;
-            muzzle_flash_timer_ = 0.085f;
-            fire_cooldown_ = 0.85f;
-            recoil_kick_ = std::min(0.18f, recoil_kick_ + 0.10f);
-            anim_state_ = 1;
-            anim_time_ = 0.0f;
-            out_fire.weapon = active_;
-            out_fire.melee = false;
-            out_fire.is_alt_fire = true;
-            out_fire.explosive = true;
-            out_fire.splash_radius = 96.0f;
-            out_fire.pellets = 1;
-            out_fire.damage_per_pellet = 25.0f * static_cast<f32>(cells);
-            out_fire.spread = 0.002f;
-            out_fire.range = spec.range;
-            out_fire.recoil_kick = 0.10f;
-            out_fire.fire_sound = "weapons/gauss2.wav";
-            out_fire.hit_sound = "weapons/electro4.wav";
-            return true;
-        }
     }
 
+    // 6. PRIMARY FIRE (Crowbar, Glock, .357, SPAS-12, MP5, Crossbow, RPG)
+    const bool trigger = spec.automatic ? fire_pressed : fire_just_pressed;
     if (!trigger) {
         return false;
     }
-    if (!spec.melee && slot.clip <= 0) {
+    if (uses_clip && slot.clip <= 0) {
         return false;
     }
 
-    if (!spec.melee) {
+    if (uses_clip) {
         --slot.clip;
         muzzle_flash_timer_ = 0.055f;
     }
     fire_cooldown_ = spec.fire_interval;
     recoil_kick_ = std::min(0.14f, recoil_kick_ + spec.recoil_kick);
-    anim_state_ = 1; // Attack / fire
+    anim_state_ = 1;
     anim_time_ = 0.0f;
 
     out_fire.weapon = active_;
     out_fire.melee = spec.melee;
     out_fire.is_alt_fire = false;
-    out_fire.explosive = (active_ == WeaponId::HandGrenade || active_ == WeaponId::Rpg);
-    out_fire.splash_radius = out_fire.explosive ? 190.0f : 0.0f;
     out_fire.pellets = spec.pellets;
     out_fire.damage_per_pellet = spec.damage;
     out_fire.spread = spec.spread;
@@ -426,6 +628,28 @@ bool WeaponArsenal::step(
     out_fire.recoil_kick = spec.recoil_kick;
     out_fire.fire_sound = spec.fire_sound;
     out_fire.hit_sound = spec.hit_sound;
+
+    if (active_ == WeaponId::Crossbow) {
+        if (is_zoomed()) {
+            out_fire.projectile = ProjectileKind::Hitscan;
+            out_fire.damage_per_pellet = 120.0f;
+            out_fire.spread = 0.0f;
+        } else {
+            out_fire.projectile = ProjectileKind::CrossbowBolt;
+            out_fire.projectile_speed = 2000.0f;
+            out_fire.fuse_seconds = 6.0f;
+            out_fire.damage_per_pellet = 50.0f;
+        }
+    } else if (active_ == WeaponId::Rpg) {
+        out_fire.projectile = ProjectileKind::RpgRocket;
+        out_fire.explosive = true;
+        out_fire.splash_radius = 250.0f;
+        out_fire.projectile_speed = 320.0f;
+        out_fire.fuse_seconds = 8.0f;
+        out_fire.damage_per_pellet = 120.0f;
+    } else {
+        out_fire.projectile = ProjectileKind::Hitscan;
+    }
     return true;
 }
 

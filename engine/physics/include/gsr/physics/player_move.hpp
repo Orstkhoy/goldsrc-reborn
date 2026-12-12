@@ -47,6 +47,11 @@ public:
     void spawn_at_yup(Vec3 eye_pos_yup, f32 yaw_rad) noexcept;
     void teleport_to_yup(Vec3 eye_pos_yup) noexcept;
     void translate_goldsrc(Vec3 delta_goldsrc) noexcept;
+    void add_velocity_goldsrc(Vec3 delta_goldsrc) noexcept {
+        velocity_.x += delta_goldsrc.x;
+        velocity_.y += delta_goldsrc.y;
+        velocity_.z += delta_goldsrc.z;
+    }
     void restore_state_goldsrc(Vec3 origin_g, Vec3 vel_g, bool noclip, bool crouching) noexcept {
         origin_ = origin_g;
         velocity_ = vel_g;

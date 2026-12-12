@@ -1710,13 +1710,16 @@ void test_v088_pre090_gate() {
         expect(arsenal.mp5_grenades() == gren_before - 1,
                "v0.8.8: MP5 alt-fire consumes 1 M203 grenade");
 
-        // Gauss alt-fire: charged blast
+        // Gauss alt-fire: hold RMB to charge up, release RMB to fire charged beam + Gauss-jump pushback!
         arsenal.select_weapon(gsr::world::WeaponId::Gauss);
         for (int i = 0; i < 10; ++i) arsenal.step(false, false, 0.0f, true, 0.05f, ev_sg, aux, false);
         gsr::world::WeaponFireEvent ev_gauss{};
-        const bool gauss_fired = arsenal.step(false, false, 0.0f, true, 0.05f, ev_gauss, aux, true);
-        expect(gauss_fired && ev_gauss.is_alt_fire && ev_gauss.damage_per_pellet >= 60.0f,
-               "v0.8.8: Gauss alt-fire fires high-damage charged beam");
+        for (int i = 0; i < 20; ++i) (void)arsenal.step(false, false, 0.0f, true, 0.05f, ev_gauss, aux, true);
+        expect(arsenal.is_gauss_charging() && arsenal.gauss_charge() >= 0.3f,
+               "v0.8.9: Gauss charges while holding RMB");
+        const bool gauss_fired = arsenal.step(false, false, 0.0f, true, 0.05f, ev_gauss, aux, false);
+        expect(gauss_fired && ev_gauss.is_alt_fire && ev_gauss.damage_per_pellet >= 60.0f && ev_gauss.pushback_speed >= 150.0f,
+               "v0.8.9: Gauss release RMB fires charged beam with pushback");
     }
 
     // 3. Multiplayer interactive world brush replication (Host -> UDP Snapshot -> Client)
@@ -1821,6 +1824,113 @@ void test_v088_pre090_gate() {
         srv.stop();
     }
 }
+void test_v089_hl1_weapons_and_tram_transitions() {
+    // 1. Authentic Half-Life 1 weapon alt-fire & projectile behaviors
+    {
+        gsr::world::WeaponArsenal a;
+        for (int i = 0; i < static_cast<int>(gsr::world::WeaponId::Count); ++i) {
+            a.give_weapon(static_cast<gsr::world::WeaponId>(i), 80);
+        }
+        a.set_mp5_grenades(4);
+        gsr::world::WeaponFireEvent ev{};
+        std::string aux;
+        auto settle = [&]() {
+            for (int i = 0; i < 12; ++i) (void)a.step(false, false, 0.0f, true, 0.05f, ev, aux, false);
+        };
+
+        // Glock RMB rapid burst
+        a.select_weapon(gsr::world::WeaponId::Handgun9mm);
+        settle();
+        expect(a.step(false, false, 0.0f, true, 0.05f, ev, aux, true) && ev.is_alt_fire && ev.spread >= 0.05f,
+               "v0.8.9: 9mm Handgun RMB fires rapid-burst wide-spread shot");
+
+        // Crossbow RMB 20-deg sniper scope toggle + instant 120-dmg scoped bolt vs physical unscoped bolt
+        a.select_weapon(gsr::world::WeaponId::Crossbow);
+        settle();
+        expect(!a.is_zoomed(), "v0.8.9: Crossbow starts unzoomed");
+        (void)a.step(false, false, 0.0f, true, 0.05f, ev, aux, true);
+        expect(a.is_zoomed() && a.zoom_fov() == 20.0f, "v0.8.9: Crossbow RMB toggles 20-deg sniper zoom");
+        expect(a.step(true, false, 0.0f, true, 0.05f, ev, aux, false) &&
+               ev.projectile == gsr::world::ProjectileKind::Hitscan && ev.damage_per_pellet >= 120.0f,
+               "v0.8.9: Scoped Crossbow fires instant 120-dmg sniper bolt");
+
+        // RPG RMB laser toggle + physical rocket
+        a.select_weapon(gsr::world::WeaponId::Rpg);
+        settle();
+        expect(a.rpg_laser_on(), "v0.8.9: RPG laser guidance starts ON");
+        (void)a.step(false, false, 0.0f, true, 0.05f, ev, aux, true);
+        expect(!a.rpg_laser_on(), "v0.8.9: RPG RMB toggles laser guidance OFF");
+        expect(a.step(true, false, 0.0f, true, 0.05f, ev, aux, false) &&
+               ev.projectile == gsr::world::ProjectileKind::RpgRocket,
+               "v0.8.9: RPG LMB launches physical rocket");
+
+        // Hand Grenade: hold LMB to pull pin & cook, release LMB to throw physical bouncing grenade
+        a.select_weapon(gsr::world::WeaponId::HandGrenade);
+        settle();
+        expect(!a.step(true, false, 0.0f, true, 0.05f, ev, aux, false) && a.is_grenade_primed(),
+               "v0.8.9: Hand Grenade LMB hold primes fuse without instant throw");
+        for (int i = 0; i < 10; ++i) (void)a.step(true, false, 0.0f, true, 0.05f, ev, aux, false);
+        expect(a.step(false, false, 0.0f, true, 0.05f, ev, aux, false) &&
+               ev.projectile == gsr::world::ProjectileKind::HandGrenade && ev.fuse_seconds < 2.6f,
+               "v0.8.9: Hand Grenade LMB release throws physical grenade with remaining fuse");
+
+        // Egon continuous beam while holding LMB
+        a.select_weapon(gsr::world::WeaponId::Egon);
+        settle();
+        expect(a.step(true, false, 0.0f, true, 0.05f, ev, aux, false) && ev.is_beam && a.is_egon_firing(),
+               "v0.8.9: Egon LMB fires continuous energy beam");
+    }
+
+    // 2. path_track netname ("Fire on Pass") opening func_door gate + USEONLY trigger_changelevel + info_landmark tram carry
+    {
+        gsr::formats::BspWorldMesh mapA;
+        gsr::formats::BspSubmodelSpan sm_tram{};
+        sm_tram.model_index = 1; sm_tram.first_vertex = 0; sm_tram.vertex_count = 3;
+        sm_tram.mins_goldsrc = {-32.0f, -32.0f, 0.0f}; sm_tram.maxs_goldsrc = {32.0f, 32.0f, 64.0f};
+        mapA.submodels.push_back(sm_tram);
+        gsr::formats::BspSubmodelSpan sm_gate{};
+        sm_gate.model_index = 2; sm_gate.first_vertex = 3; sm_gate.vertex_count = 3;
+        sm_gate.mins_goldsrc = {180.0f, -64.0f, 0.0f}; sm_gate.maxs_goldsrc = {196.0f, 64.0f, 128.0f};
+        mapA.submodels.push_back(sm_gate);
+        gsr::formats::BspSubmodelSpan sm_cl{};
+        sm_cl.model_index = 3; sm_cl.first_vertex = 6; sm_cl.vertex_count = 3;
+        sm_cl.mins_goldsrc = {190.0f, -64.0f, 0.0f}; sm_cl.maxs_goldsrc = {260.0f, 64.0f, 128.0f};
+        mapA.submodels.push_back(sm_cl);
+        mapA.vertices.resize(9);
+
+        mapA.entities.push_back({"info_landmark", {{"classname", "info_landmark"}, {"targetname", "lm_bc"}, {"origin", "200 0 0"}}});
+        mapA.entities.push_back({"path_track", {{"classname", "path_track"}, {"targetname", "p1"}, {"origin", "0 0 0"}, {"target", "p2"}}});
+        mapA.entities.push_back({"path_track", {{"classname", "path_track"}, {"targetname", "p2"}, {"origin", "100 0 0"}, {"target", "p3"}, {"netname", "tunnel_gate"}}});
+        mapA.entities.push_back({"path_track", {{"classname", "path_track"}, {"targetname", "p3"}, {"origin", "200 0 0"}, {"netname", "cl_c0a0c"}}});
+        mapA.entities.push_back({"func_tracktrain", {{"classname", "func_tracktrain"}, {"targetname", "tram1"}, {"model", "*1"}, {"target", "p1"}, {"speed", "200"}, {"startspeed", "200"}}});
+        mapA.entities.push_back({"func_door", {{"classname", "func_door"}, {"targetname", "tunnel_gate"}, {"model", "*2"}, {"angles", "-90 0 0"}, {"wait", "-1"}, {"speed", "200"}}});
+        mapA.entities.push_back({"trigger_changelevel", {{"classname", "trigger_changelevel"}, {"targetname", "cl_c0a0c"}, {"model", "*3"}, {"map", "c0a0c"}, {"landmark", "lm_bc"}, {"spawnflags", "2"}}});
+
+        gsr::world::WorldSimulation simA;
+        simA.load_from_world(mapA);
+
+        gsr::world::ChangeLevelRequest req{};
+        for (int i = 0; i < 40 && req.map_name.empty(); ++i) {
+            simA.step({195.0f, 5.0f, 36.0f}, {195.0f, 64.0f, -5.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+            req = simA.take_changelevel_request();
+        }
+        expect(simA.entity_state_by_targetname("tunnel_gate") != gsr::world::MoverState::Closed,
+               "v0.8.9: path_track netname (Fire on Pass) opens tunnel_gate func_door");
+        expect(req.map_name == "c0a0c" && req.has_landmark && req.landmark_name == "lm_bc" && req.has_tram,
+               "v0.8.9: path_track netname fires USEONLY trigger_changelevel with landmark & tram state");
+
+        // Verify landmark transition in destination map c0a0c
+        gsr::formats::BspWorldMesh mapB = mapA;
+        mapB.entities[0] = {"info_landmark", {{"classname", "info_landmark"}, {"targetname", "lm_bc"}, {"origin", "1000 500 0"}}};
+        gsr::world::WorldSimulation simB;
+        simB.load_from_world(mapB);
+        gsr::Vec3 new_p{};
+        expect(simB.apply_landmark_transition(req, new_p), "v0.8.9: Destination map resolves info_landmark transition");
+        expect(std::fabs(new_p.x - 995.0f) < 1.0f && std::fabs(new_p.y - 505.0f) < 1.0f,
+               "v0.8.9: Player spawns at exact landmark-relative offset in destination map");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1850,10 +1960,11 @@ int main() {
     test_v084_fences_plats_tram_wheels_and_npc_use();
     test_v087_fps_uncapper_and_pipeline_cache();
     test_v088_pre090_gate();
+    test_v089_hl1_weapons_and_tram_transitions();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.8 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.9 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

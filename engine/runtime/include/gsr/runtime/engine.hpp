@@ -206,6 +206,8 @@ private:
     void update_remote_player_meshes();
     void spawn_impact_sparks(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, int count);
     void spawn_bullet_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc);
+    void detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damage, f32 radius);
+    void step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc);
     void step_sparks_and_decals(f32 dt);
     void trigger_screen_flash(f32 r, f32 g, f32 b, f32 a) noexcept;
 
@@ -274,6 +276,39 @@ private:
     bool remote_player_mdl_loaded_ = false;
     bool remote_player_mdl_dirty_ = true;
     std::vector<formats::MdlVertex> scratch_remote_pose_;
+
+    // Active Physical Projectiles & Energy Beams (HL1 M203, Hand Grenade, Crossbow Bolt, Guided RPG, Gauss/Egon)
+    struct ActiveProjectile {
+        world::ProjectileKind kind = world::ProjectileKind::Mp5Grenade;
+        Vec3 pos_g{};
+        Vec3 vel_g{};
+        f32 fuse = 3.0f;
+        f32 age = 0.0f;
+        f32 damage = 100.0f;
+        f32 splash_radius = 200.0f;
+    };
+    struct BeamTrail {
+        Vec3 start_yup{};
+        Vec3 end_yup{};
+        f32 r = 1.0f, g = 0.85f, b = 0.25f;
+        f32 life = 0.12f;
+        f32 max_life = 0.12f;
+    };
+    std::vector<ActiveProjectile> projectiles_;
+    std::vector<BeamTrail> beam_trails_;
+    bool rpg_laser_dot_visible_ = false;
+    Vec3 rpg_laser_dot_yup_{};
+
+    // Seamless Landmark Level Transition State (c0a0 -> c0a0a -> c0a0b -> c0a0c -> ...)
+    struct PendingTransition {
+        bool active = false;
+        world::ChangeLevelRequest req{};
+        Vec3 player_vel_g{};
+        bool noclip = false;
+        bool crouching = false;
+        f32 yaw_rad = 0.0f;
+    };
+    PendingTransition pending_transition_{};
 
     // Save / Load Game State
     std::filesystem::path save_dir_{"saves"};
