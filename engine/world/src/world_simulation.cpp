@@ -70,6 +70,19 @@ bool aabb_overlaps(Vec3 a_min, Vec3 a_max, Vec3 b_min, Vec3 b_max) noexcept {
            a_min.z <= b_max.z && a_max.z >= b_min.z;
 }
 
+std::string strip_leading_bang(std::string s) {
+    if (!s.empty() && s[0] == '!') {
+        s.erase(0, 1);
+    }
+    return s;
+}
+
+Vec3 rot_axis_from_spawnflags(int flags) noexcept {
+    if ((flags & 64) != 0) return {1.0f, 0.0f, 0.0f};
+    if ((flags & 128) != 0) return {0.0f, 1.0f, 0.0f};
+    return {0.0f, 0.0f, 1.0f};
+}
+
 } // namespace
 
 std::array<f32, 12> evaluate_goldsrc_lightstyles(f32 time_seconds) noexcept {
@@ -98,6 +111,10 @@ void WorldSimulation::clear() {
     trigger_relays_.clear();
     multi_managers_.clear();
     pending_fires_.clear();
+    env_renders_.clear();
+    multisources_.clear();
+    scripted_sentences_.clear();
+    scripted_sequences_.clear();
     path_nodes_.clear();
     path_by_name_.clear();
     water_volumes_.clear();
@@ -105,6 +122,7 @@ void WorldSimulation::clear() {
     ambients_.clear();
     dirty_slices_.clear();
     sound_events_.clear();
+    sentence_events_.clear();
     teleport_events_.clear();
     pickup_events_.clear();
     damage_events_.clear();
@@ -215,6 +233,95 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
             continue;
         }
 
+        if (cls == "env_render") {
+            EnvRender er{};
+            er.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
+            er.target = to_lower(get_kv_str(ent.kv, "target"));
+            er.rendermode = static_cast<u8>(std::clamp(static_cast<int>(get_kv_float(ent.kv, "rendermode", 0.0f)), 0, 255));
+            er.renderamt = static_cast<u8>(std::clamp(static_cast<int>(get_kv_float(ent.kv, "renderamt", 0.0f)), 0, 255));
+            er.renderfx = static_cast<u8>(std::clamp(static_cast<int>(get_kv_float(ent.kv, "renderfx", 0.0f)), 0, 255));
+            er.spawnflags = static_cast<i32>(get_kv_float(ent.kv, "spawnflags", 0.0f));
+            if (!er.targetname.empty() && !er.target.empty()) {
+                env_renders_.push_back(std::move(er));
+            }
+            continue;
+        }
+        if (cls == "multisource") {
+            Multisource ms{};
+            ms.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
+            ms.target = to_lower(get_kv_str(ent.kv, "target"));
+            if (!ms.targetname.empty()) {
+                multisources_.push_back(std::move(ms));
+            }
+            continue;
+        }
+        if (cls == "scripted_sentence") {
+            ScriptedSentence ss{};
+            ss.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
+            ss.sentence = strip_leading_bang(get_kv_str(ent.kv, "sentence"));
+            ss.entity_name = to_lower(get_kv_str(ent.kv, "entity"));
+            ss.target = to_lower(get_kv_str(ent.kv, "target"));
+            ss.has_origin = parse_vec3(get_kv_str(ent.kv, "origin"), ss.origin_goldsrc);
+            const f32 vol = get_kv_float(ent.kv, "volume", 10.0f);
+            ss.volume = std::clamp(vol / 10.0f, 0.1f, 1.0f);
+            ss.spawnflags = static_cast<i32>(get_kv_float(ent.kv, "spawnflags", 0.0f));
+            ss.spatial = true;
+            ss.is_speaker = false;
+            if (!ss.sentence.empty()) {
+                scripted_sentences_.push_back(std::move(ss));
+            }
+            continue;
+        }
+        if (cls == "speaker") {
+            ScriptedSentence sp{};
+            sp.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
+            sp.sentence = strip_leading_bang(get_kv_str(ent.kv, "message"));
+            sp.target = to_lower(get_kv_str(ent.kv, "target"));
+            sp.has_origin = parse_vec3(get_kv_str(ent.kv, "origin"), sp.origin_goldsrc);
+            const f32 health = get_kv_float(ent.kv, "health", 5.0f);
+            sp.volume = std::clamp(health / 10.0f, 0.1f, 1.0f);
+            sp.spawnflags = static_cast<i32>(get_kv_float(ent.kv, "spawnflags", 0.0f));
+            sp.spatial = sp.has_origin;
+            sp.is_speaker = true;
+            if (!sp.sentence.empty()) {
+                scripted_sentences_.push_back(std::move(sp));
+            }
+            continue;
+        }
+        if (cls == "scripted_sequence") {
+            ScriptedSequence sq{};
+            sq.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
+            sq.entity_name = to_lower(get_kv_str(ent.kv, "m_iszEntity"));
+            if (sq.entity_name.empty()) {
+                sq.entity_name = to_lower(get_kv_str(ent.kv, "m_iszentity"));
+            }
+            sq.idle_sequence = get_kv_str(ent.kv, "m_iszIdle");
+            if (sq.idle_sequence.empty()) {
+                sq.idle_sequence = get_kv_str(ent.kv, "m_iszidle");
+            }
+            sq.play_sequence = get_kv_str(ent.kv, "m_iszPlay");
+            if (sq.play_sequence.empty()) {
+                sq.play_sequence = get_kv_str(ent.kv, "m_iszplay");
+            }
+            sq.has_origin = parse_vec3(get_kv_str(ent.kv, "origin"), sq.origin_goldsrc);
+            Vec3 ang_v{};
+            if (parse_vec3(get_kv_str(ent.kv, "angles"), ang_v)) {
+                sq.yaw_radians = ang_v.y * math::kPi / 180.0f;
+                sq.has_angles = true;
+            } else if (ent.kv.find("angle") != ent.kv.end()) {
+                sq.yaw_radians = get_kv_float(ent.kv, "angle", 0.0f) * math::kPi / 180.0f;
+                sq.has_angles = true;
+            }
+            sq.move_to = static_cast<i32>(get_kv_float(ent.kv, "m_fMoveTo",
+                get_kv_float(ent.kv, "m_fmoveto", 0.0f)));
+            sq.target = to_lower(get_kv_str(ent.kv, "target"));
+            sq.spawnflags = static_cast<i32>(get_kv_float(ent.kv, "spawnflags", 0.0f));
+            if (!sq.entity_name.empty()) {
+                scripted_sequences_.push_back(std::move(sq));
+            }
+            continue;
+        }
+
         // 1. Teleport destinations
         if (cls == "info_teleport_destination") {
             TeleportDest td{};
@@ -242,7 +349,12 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
                 amb.position_yup = physics::BspCollisionWorld::goldsrc_to_yup(org_g);
                 const f32 health = get_kv_float(ent.kv, "health", 7.0f);
                 amb.volume = std::clamp(health / 10.0f, 0.1f, 1.0f);
+                amb.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
                 const int flags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
+                amb.play_everywhere = (flags & 1) != 0;
+                amb.start_silent = (flags & 16) != 0;
+                amb.is_one_shot = (flags & 32) != 0;
+                amb.playing = (!amb.start_silent && !amb.is_one_shot);
                 if ((flags & 2) != 0) amb.max_distance = 520.0f;       // Small radius
                 else if ((flags & 4) != 0) amb.max_distance = 1100.0f; // Medium radius
                 else if ((flags & 8) != 0) amb.max_distance = 2200.0f; // Large radius
@@ -412,63 +524,85 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
                     if (!custom_mdl.empty() && custom_mdl[0] != '*') {
                         npc.model_path = custom_mdl;
                     }
+                    npc.rendermode = static_cast<u8>(std::clamp(static_cast<int>(get_kv_float(ent.kv, "rendermode", 0.0f)), 0, 255));
+                    npc.renderamt = static_cast<u8>(std::clamp(static_cast<int>(get_kv_float(ent.kv, "renderamt", 255.0f)), 0, 255));
+                    npc.renderfx = static_cast<u8>(std::clamp(static_cast<int>(get_kv_float(ent.kv, "renderfx", 0.0f)), 0, 255));
+                    if (npc.rendermode != 0 && npc.renderamt == 0) {
+                        npc.visible = false;
+                    }
+                    const int npc_flags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
+                    const std::string model_low = to_lower(npc.model_path);
+                    const std::string td_str = get_kv_str(ent.kv, "takedamage");
+                    if (cls == "monster_gman" ||
+                        (cls == "monster_generic" &&
+                         (model_low.find("holo") != std::string::npos || npc.rendermode != 0 || td_str == "0")) ||
+                        (npc_flags & 16) != 0) {
+                        npc.invulnerable = true;
+                    }
                     npcs_.push_back(std::move(npc));
                 }
             }
             continue;
         }
 
-        // 2b. Point pickups (healthkits, HEV batteries, weapons, ammo)
+        // 2b. Point pickups (healthkits, HEV batteries, suit, longjump, weapons, ammo)
         {
             Vec3 org_g{};
             if (parse_vec3(get_kv_str(ent.kv, "origin"), org_g)) {
+                const std::string pk_target = to_lower(get_kv_str(ent.kv, "target"));
                 if (cls == "item_healthkit") {
-                    pickups_.push_back({PickupKind::Health, WeaponId::Handgun9mm, 25, org_g, 0.0f, 0u, 0u, {}});
+                    pickups_.push_back({PickupKind::Health, WeaponId::Handgun9mm, 25, org_g, 0.0f, 0u, 0u, {}, pk_target});
                     continue;
                 } else if (cls == "item_battery") {
-                    pickups_.push_back({PickupKind::Battery, WeaponId::Handgun9mm, 15, org_g, 0.0f, 0u, 0u, {}});
+                    pickups_.push_back({PickupKind::Battery, WeaponId::Handgun9mm, 15, org_g, 0.0f, 0u, 0u, {}, pk_target});
+                    continue;
+                } else if (cls == "item_longjump") {
+                    pickups_.push_back({PickupKind::LongJump, WeaponId::Handgun9mm, 1, org_g, 0.0f, 0u, 0u, {}, pk_target});
+                    continue;
+                } else if (cls == "item_suit") {
+                    pickups_.push_back({PickupKind::Suit, WeaponId::Handgun9mm, 1, org_g, 0.0f, 0u, 0u, {}, pk_target});
                     continue;
                 } else if (cls == "weapon_crowbar") {
-                    pickups_.push_back({PickupKind::Weapon, WeaponId::Crowbar, 0, org_g, 0.0f, 0u, 0u, {}});
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Crowbar, 0, org_g, 0.0f, 0u, 0u, {}, pk_target});
                     continue;
                 } else if (cls == "weapon_9mmhandgun" || cls == "weapon_glock") {
-                    pickups_.push_back({PickupKind::Weapon, WeaponId::Handgun9mm, 17, org_g, 0.0f, 0u, 0u, {}});
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Handgun9mm, 17, org_g, 0.0f, 0u, 0u, {}, pk_target});
                     continue;
                 } else if (cls == "weapon_357" || cls == "weapon_python") {
-                    pickups_.push_back({PickupKind::Weapon, WeaponId::Magnum357, 6, org_g, 0.0f, 0u, 0u, {}});
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Magnum357, 6, org_g, 0.0f, 0u, 0u, {}, pk_target});
                     continue;
                 } else if (cls == "weapon_shotgun") {
-                    pickups_.push_back({PickupKind::Weapon, WeaponId::Shotgun, 8, org_g, 0.0f, 0u, 0u, {}});
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Shotgun, 8, org_g, 0.0f, 0u, 0u, {}, pk_target});
                     continue;
                 } else if (cls == "weapon_9mmar" || cls == "weapon_mp5") {
-                    pickups_.push_back({PickupKind::Weapon, WeaponId::Mp5, 25, org_g, 0.0f, 0u, 0u, {}});
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Mp5, 25, org_g, 0.0f, 0u, 0u, {}, pk_target});
                     continue;
                 } else if (cls == "weapon_handgrenade") {
-                    pickups_.push_back({PickupKind::Weapon, WeaponId::HandGrenade, 5, org_g, 0.0f, 0u, 0u, {}});
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::HandGrenade, 5, org_g, 0.0f, 0u, 0u, {}, pk_target});
                     continue;
                 } else if (cls == "weapon_crossbow") {
-                    pickups_.push_back({PickupKind::Weapon, WeaponId::Crossbow, 5, org_g, 0.0f, 0u, 0u, {}});
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Crossbow, 5, org_g, 0.0f, 0u, 0u, {}, pk_target});
                     continue;
                 } else if (cls == "weapon_rpg") {
-                    pickups_.push_back({PickupKind::Weapon, WeaponId::Rpg, 2, org_g, 0.0f, 0u, 0u, {}});
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Rpg, 2, org_g, 0.0f, 0u, 0u, {}, pk_target});
                     continue;
                 } else if (cls == "weapon_gauss") {
-                    pickups_.push_back({PickupKind::Weapon, WeaponId::Gauss, 20, org_g, 0.0f, 0u, 0u, {}});
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Gauss, 20, org_g, 0.0f, 0u, 0u, {}, pk_target});
                     continue;
                 } else if (cls == "weapon_egon") {
-                    pickups_.push_back({PickupKind::Weapon, WeaponId::Egon, 20, org_g, 0.0f, 0u, 0u, {}});
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Egon, 20, org_g, 0.0f, 0u, 0u, {}, pk_target});
                     continue;
                 } else if (cls == "ammo_9mmclip" || cls == "ammo_glockclip") {
-                    pickups_.push_back({PickupKind::Ammo, WeaponId::Handgun9mm, 17, org_g, 0.0f, 0u, 0u, {}});
+                    pickups_.push_back({PickupKind::Ammo, WeaponId::Handgun9mm, 17, org_g, 0.0f, 0u, 0u, {}, pk_target});
                     continue;
                 } else if (cls == "ammo_9mmbox" || cls == "ammo_9mmar" || cls == "ammo_mp5clip") {
-                    pickups_.push_back({PickupKind::Ammo, WeaponId::Mp5, 50, org_g, 0.0f, 0u, 0u, {}});
+                    pickups_.push_back({PickupKind::Ammo, WeaponId::Mp5, 50, org_g, 0.0f, 0u, 0u, {}, pk_target});
                     continue;
                 } else if (cls == "ammo_357") {
-                    pickups_.push_back({PickupKind::Ammo, WeaponId::Magnum357, 6, org_g, 0.0f, 0u, 0u, {}});
+                    pickups_.push_back({PickupKind::Ammo, WeaponId::Magnum357, 6, org_g, 0.0f, 0u, 0u, {}, pk_target});
                     continue;
                 } else if (cls == "ammo_buckshot") {
-                    pickups_.push_back({PickupKind::Ammo, WeaponId::Shotgun, 12, org_g, 0.0f, 0u, 0u, {}});
+                    pickups_.push_back({PickupKind::Ammo, WeaponId::Shotgun, 12, org_g, 0.0f, 0u, 0u, {}, pk_target});
                     continue;
                 }
             }
@@ -514,6 +648,7 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
         be.submodel_index = model_idx;
         be.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
         be.target = to_lower(get_kv_str(ent.kv, "target"));
+        be.master = to_lower(get_kv_str(ent.kv, "master"));
         be.base_mins_goldsrc = world_mins;
         be.base_maxs_goldsrc = world_maxs;
         be.pivot_goldsrc = sm.base_origin_goldsrc;
@@ -579,10 +714,75 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
             be.travel_distance = get_kv_float(ent.kv, "distance", 90.0f);
             be.speed = std::max(20.0f, get_kv_float(ent.kv, "speed", 100.0f));
             be.wait_seconds = get_kv_float(ent.kv, "wait", 4.0f);
+            const int rflags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
+            be.rot_axis = rot_axis_from_spawnflags(rflags);
+            be.toggle_door = (rflags & 32) != 0;
+            if (be.toggle_door) {
+                be.wait_seconds = -1.0f;
+            }
             be.solid = true;
             be.touch_activatable = be.targetname.empty();
             be.sound_open = "doors/doormove1.wav";
             be.sound_close = "doors/doormove1.wav";
+            entities_.push_back(std::move(be));
+        } else if (cls == "momentary_rot_button") {
+            be.kind = BrushEntityKind::MomentaryRotButton;
+            be.travel_distance = get_kv_float(ent.kv, "distance", 90.0f);
+            be.speed = std::max(1.0f, get_kv_float(ent.kv, "speed", 50.0f));
+            be.return_speed = std::max(0.0f, get_kv_float(ent.kv, "returnspeed", 0.0f));
+            const int mflags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
+            be.auto_return = (mflags & 16) != 0;
+            be.rot_axis = rot_axis_from_spawnflags(mflags);
+            be.solid = true;
+            be.touch_activatable = false;
+            be.sound_open = "buttons/blip1.wav";
+            entities_.push_back(std::move(be));
+        } else if (cls == "momentary_door") {
+            be.kind = BrushEntityKind::MomentaryDoor;
+            Vec3 ang_vec{};
+            const std::string angles_str = get_kv_str(ent.kv, "angles");
+            const bool has_angles = !angles_str.empty() && parse_vec3(angles_str, ang_vec);
+            const bool angles_is_zero = has_angles &&
+                std::abs(ang_vec.x) < 1e-4f &&
+                std::abs(ang_vec.y) < 1e-4f &&
+                std::abs(ang_vec.z) < 1e-4f;
+            const bool has_angle_kv = (ent.kv.find("angle") != ent.kv.end());
+            if (has_angles && !(angles_is_zero && has_angle_kv)) {
+                const f32 pr = ang_vec.x * math::kPi / 180.0f;
+                const f32 yr = ang_vec.y * math::kPi / 180.0f;
+                const f32 cp = std::cos(pr);
+                be.move_dir_goldsrc = {cp * std::cos(yr), cp * std::sin(yr), -std::sin(pr)};
+            } else {
+                const f32 ang = get_kv_float(ent.kv, "angle", 0.0f);
+                be.move_dir_goldsrc = movedir_from_angle(ang);
+            }
+            const f32 lip = get_kv_float(ent.kv, "lip", 8.0f);
+            const f32 axis_extent =
+                std::abs(be.move_dir_goldsrc.x) * size.x +
+                std::abs(be.move_dir_goldsrc.y) * size.y +
+                std::abs(be.move_dir_goldsrc.z) * size.z;
+            be.travel_distance = std::max(8.0f, axis_extent - lip);
+            be.speed = std::max(20.0f, get_kv_float(ent.kv, "speed", 100.0f));
+            be.solid = true;
+            be.touch_activatable = false;
+            be.sound_open = "doors/doormove1.wav";
+            be.sound_close = "doors/doormove1.wav";
+            entities_.push_back(std::move(be));
+        } else if (cls == "func_rot_button") {
+            be.kind = BrushEntityKind::RotButton;
+            be.travel_distance = get_kv_float(ent.kv, "distance", 90.0f);
+            be.speed = std::max(1.0f, get_kv_float(ent.kv, "speed", 50.0f));
+            be.wait_seconds = get_kv_float(ent.kv, "wait", 1.0f);
+            const int rflags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
+            be.toggle_door = (rflags & 32) != 0;
+            if (be.toggle_door) {
+                be.wait_seconds = -1.0f;
+            }
+            be.rot_axis = rot_axis_from_spawnflags(rflags);
+            be.solid = true;
+            be.touch_activatable = false;
+            be.sound_open = "buttons/blip1.wav";
+            be.sound_close = "buttons/blip1.wav";
             entities_.push_back(std::move(be));
         } else if (cls == "func_button") {
             be.kind = BrushEntityKind::Button;
@@ -602,6 +802,11 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
             be.travel_distance = (height > 1.0f) ? height : std::max(16.0f, size.z - 8.0f);
             be.speed = std::max(20.0f, get_kv_float(ent.kv, "speed", 150.0f));
             be.wait_seconds = get_kv_float(ent.kv, "wait", 3.0f);
+            const int pflags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
+            if ((pflags & 1) != 0) {
+                be.toggle_door = true;
+                be.wait_seconds = -1.0f;
+            }
             be.solid = true;
             be.plat_starts_bottom = true;
             be.touch_activatable = be.targetname.empty();
@@ -609,7 +814,12 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
             be.sound_close = "plats/platmove1.wav";
             emit_dirty_slice(be);
             entities_.push_back(std::move(be));
-        } else if (cls == "func_wall" || cls == "func_wall_toggle" || cls == "func_conveyor" || cls == "func_pushable") {
+        } else if (cls == "func_pushable") {
+            be.kind = BrushEntityKind::Pushable;
+            be.solid = true;
+            be.touch_activatable = false;
+            entities_.push_back(std::move(be));
+        } else if (cls == "func_wall" || cls == "func_wall_toggle" || cls == "func_conveyor") {
             be.kind = BrushEntityKind::StaticSolid;
             const int flags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
             be.solid = !(cls == "func_wall_toggle" && (flags & 1) != 0);
@@ -724,6 +934,49 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
         }
     }
 
+    // Apply idle sequences from scripted_sequence to matching NPCs on spawn
+    for (const auto& sq : scripted_sequences_) {
+        if (sq.idle_sequence.empty()) continue;
+        NpcEntity* match = nullptr;
+        for (auto& npc : npcs_) {
+            if (npc.targetname == sq.entity_name) {
+                match = &npc;
+                break;
+            }
+        }
+        if (!match) {
+            for (auto& npc : npcs_) {
+                if (to_lower(npc.classname) == sq.entity_name) {
+                    match = &npc;
+                    break;
+                }
+            }
+        }
+        if (match && match->active_sequence_name.empty()) {
+            match->active_sequence_name = sq.idle_sequence;
+        }
+    }
+
+    // Emit unnamed scripted_sentence / non-start-silent speaker at map start
+    for (auto& ss : scripted_sentences_) {
+        if (!ss.targetname.empty()) continue;
+        if (ss.is_speaker && (ss.spawnflags & 1) != 0) continue; // SPEAKER_START_SILENT
+        Vec3 pos_y = physics::BspCollisionWorld::goldsrc_to_yup(ss.origin_goldsrc);
+        if (!ss.entity_name.empty()) {
+            for (const auto& npc : npcs_) {
+                if (npc.targetname == ss.entity_name || to_lower(npc.classname) == ss.entity_name) {
+                    pos_y = physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc);
+                    break;
+                }
+            }
+        }
+        sentence_events_.push_back({ss.sentence, pos_y, ss.volume, ss.spatial});
+        ss.fired = true;
+        if (!ss.target.empty()) {
+            auto_triggers.push_back({ss.target, 0.0f});
+        }
+    }
+
     // Fire trigger_auto entities after all map entities have been loaded
     for (const auto& at : auto_triggers) {
         if (at.timer <= 0.0f) {
@@ -750,11 +1003,27 @@ i32 WorldSimulation::lookup_path_node(std::string_view name) const noexcept {
     return (it != path_by_name_.end()) ? it->second : -1;
 }
 
+bool WorldSimulation::is_master_triggered(std::string_view master) const noexcept {
+    if (master.empty()) return true;
+    const std::string m_low = to_lower(master);
+    for (const auto& ms : multisources_) {
+        if (ms.targetname == m_low) {
+            return ms.active;
+        }
+    }
+    return true;
+}
+
 Vec3 WorldSimulation::current_offset_goldsrc(const BrushEntity& ent) const noexcept {
-    if (ent.kind == BrushEntityKind::DoorRotating || ent.kind == BrushEntityKind::StaticSolid) {
+    if (ent.kind == BrushEntityKind::DoorRotating ||
+        ent.kind == BrushEntityKind::MomentaryRotButton ||
+        ent.kind == BrushEntityKind::RotButton ||
+        ent.kind == BrushEntityKind::StaticSolid) {
         return {0.0f, 0.0f, 0.0f};
     }
-    if (ent.kind == BrushEntityKind::Train || ent.kind == BrushEntityKind::TrackTrain) {
+    if (ent.kind == BrushEntityKind::Train ||
+        ent.kind == BrushEntityKind::TrackTrain ||
+        ent.kind == BrushEntityKind::Pushable) {
         return ent.offset_g;
     }
     const f32 factor = (ent.kind == BrushEntityKind::Platform && ent.plat_starts_bottom)
@@ -854,6 +1123,7 @@ void WorldSimulation::queue_changelevel(BrushEntity& ent) {
 
 void WorldSimulation::activate_entity(BrushEntity& ent) {
     if (ent.cooldown > 0.0f) return;
+    if (!ent.master.empty() && !is_master_triggered(ent.master)) return;
 
     if (ent.kind == BrushEntityKind::TriggerChangeLevel) {
         queue_changelevel(ent);
@@ -869,6 +1139,41 @@ void WorldSimulation::activate_entity(BrushEntity& ent) {
         }
         if (!ent.target.empty()) {
             fire_target(ent.target);
+        }
+        return;
+    }
+
+    if (ent.kind == BrushEntityKind::RotButton) {
+        if (ent.toggle_door) {
+            if (ent.state == MoverState::Closed || ent.state == MoverState::Closing) {
+                ent.state = MoverState::Opening;
+                ent.cooldown = 0.35f;
+                if (!ent.sound_open.empty()) {
+                    sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.9f, 1.0f, true});
+                }
+                if (!ent.target.empty()) {
+                    fire_target(ent.target);
+                }
+            } else if (ent.state == MoverState::Open) {
+                ent.state = MoverState::Closing;
+                ent.cooldown = 0.35f;
+                if (!ent.sound_close.empty()) {
+                    sound_events_.push_back({ent.sound_close, entity_center_yup(ent), 0.85f, 0.95f, true});
+                }
+                if (!ent.target.empty()) {
+                    fire_target(ent.target);
+                }
+            }
+        } else {
+            if (ent.state != MoverState::Closed) return;
+            ent.state = MoverState::Opening;
+            ent.cooldown = 0.35f;
+            if (!ent.sound_open.empty()) {
+                sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.9f, 1.0f, true});
+            }
+            if (!ent.target.empty()) {
+                fire_target(ent.target);
+            }
         }
         return;
     }
@@ -933,10 +1238,107 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth) {
     }
     for (auto& pn : path_nodes_) {
         if (pn.targetname == t_low) {
-            if ((pn.spawnflags & 1) != 0) {
+            if (pn.is_path_track && (pn.spawnflags & 1) != 0) {
                 pn.spawnflags &= ~1;
             } else if (!pn.altpath.empty()) {
                 pn.use_altpath = !pn.use_altpath;
+            }
+        }
+    }
+    for (const auto& er : env_renders_) {
+        if (er.targetname == t_low) {
+            for (auto& npc : npcs_) {
+                if (npc.targetname == er.target) {
+                    if ((er.spawnflags & 1) == 0) npc.renderfx = er.renderfx;
+                    if ((er.spawnflags & 2) == 0) npc.renderamt = er.renderamt;
+                    if ((er.spawnflags & 4) == 0) npc.rendermode = er.rendermode;
+                    npc.visible = (npc.rendermode == 0 || npc.renderamt > 0);
+                }
+            }
+        }
+    }
+    for (auto& ms : multisources_) {
+        if (ms.targetname == t_low) {
+            ms.active = true;
+            if (!ms.target.empty()) {
+                fire_target_impl(ms.target, depth + 1);
+            }
+        }
+    }
+    for (auto& amb : ambients_) {
+        if (!amb.targetname.empty() && amb.targetname == t_low) {
+            if (amb.is_one_shot) {
+                sound_events_.push_back({
+                    amb.sound_path,
+                    amb.position_yup,
+                    amb.volume,
+                    1.0f,
+                    !amb.play_everywhere
+                });
+            } else {
+                amb.playing = !amb.playing;
+                if (amb.playing) {
+                    sound_events_.push_back({
+                        amb.sound_path,
+                        amb.position_yup,
+                        amb.volume,
+                        1.0f,
+                        !amb.play_everywhere
+                    });
+                }
+            }
+        }
+    }
+    for (auto& ss : scripted_sentences_) {
+        if (ss.targetname == t_low) {
+            if (!ss.is_speaker && (ss.spawnflags & 1) != 0 && ss.fired) continue;
+            ss.fired = true;
+            Vec3 pos_y = physics::BspCollisionWorld::goldsrc_to_yup(ss.origin_goldsrc);
+            if (!ss.entity_name.empty()) {
+                for (const auto& npc : npcs_) {
+                    if (npc.targetname == ss.entity_name || to_lower(npc.classname) == ss.entity_name) {
+                        pos_y = physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc);
+                        break;
+                    }
+                }
+            }
+            sentence_events_.push_back({ss.sentence, pos_y, ss.volume, ss.spatial});
+            if (!ss.target.empty()) {
+                fire_target_impl(ss.target, depth + 1);
+            }
+        }
+    }
+    for (auto& sq : scripted_sequences_) {
+        if (sq.targetname == t_low) {
+            NpcEntity* match = nullptr;
+            for (auto& npc : npcs_) {
+                if (npc.targetname == sq.entity_name) {
+                    match = &npc;
+                    break;
+                }
+            }
+            if (!match) {
+                for (auto& npc : npcs_) {
+                    if (to_lower(npc.classname) == sq.entity_name) {
+                        match = &npc;
+                        break;
+                    }
+                }
+            }
+            if (match) {
+                if (sq.move_to != 0) {
+                    if (sq.has_origin) {
+                        match->origin_goldsrc = sq.origin_goldsrc;
+                    }
+                    if (sq.has_angles) {
+                        match->yaw_radians = sq.yaw_radians;
+                    }
+                }
+                match->active_sequence_name = !sq.play_sequence.empty() ? sq.play_sequence : sq.idle_sequence;
+                match->playing_script = !sq.play_sequence.empty();
+                match->sequence_time = 0.0f;
+                match->script_finish_target = sq.target;
+                match->visible = true;
             }
         }
     }
@@ -960,21 +1362,39 @@ void WorldSimulation::emit_dirty_slice(const BrushEntity& ent) {
     slice.first_vertex = ent.first_vertex;
     slice.vertices = ent.base_vertices;
 
-    if (ent.kind == BrushEntityKind::DoorRotating) {
+    if (ent.kind == BrushEntityKind::DoorRotating ||
+        ent.kind == BrushEntityKind::MomentaryRotButton ||
+        ent.kind == BrushEntityKind::RotButton) {
         const f32 rad = (ent.travel_distance * ent.progress) * math::kPi / 180.0f;
         const f32 c = std::cos(rad);
         const f32 s = std::sin(rad);
         const Vec3 pivot_y = physics::BspCollisionWorld::goldsrc_to_yup(ent.pivot_goldsrc);
+        const bool rot_x = std::abs(ent.rot_axis.x) > 0.5f;
+        const bool rot_y = std::abs(ent.rot_axis.y) > 0.5f;
         for (auto& v : slice.vertices) {
-            // GoldSrc Z-axis yaw rotation corresponds to Y-axis rotation in Vulkan Y-up
             const f32 rx = v.pos[0] - pivot_y.x;
+            const f32 ry = v.pos[1] - pivot_y.y;
             const f32 rz = v.pos[2] - pivot_y.z;
-            v.pos[0] = pivot_y.x + rx * c + rz * s;
-            v.pos[2] = pivot_y.z - rx * s + rz * c;
             const f32 nx = v.normal[0];
+            const f32 ny = v.normal[1];
             const f32 nz = v.normal[2];
-            v.normal[0] = nx * c + nz * s;
-            v.normal[2] = -nx * s + nz * c;
+            if (rot_x) {
+                v.pos[1] = pivot_y.y + ry * c - rz * s;
+                v.pos[2] = pivot_y.z + ry * s + rz * c;
+                v.normal[1] = ny * c - nz * s;
+                v.normal[2] = ny * s + nz * c;
+            } else if (rot_y) {
+                v.pos[0] = pivot_y.x + rx * c + ry * s;
+                v.pos[1] = pivot_y.y - rx * s + ry * c;
+                v.normal[0] = nx * c + ny * s;
+                v.normal[1] = -nx * s + ny * c;
+            } else {
+                // GoldSrc Z-axis yaw rotation corresponds to Y-axis rotation in Vulkan Y-up
+                v.pos[0] = pivot_y.x + rx * c + rz * s;
+                v.pos[2] = pivot_y.z - rx * s + rz * c;
+                v.normal[0] = nx * c + nz * s;
+                v.normal[2] = -nx * s + nz * c;
+            }
         }
     } else if (ent.kind == BrushEntityKind::TrackTrain && ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) {
         const f32 c = std::cos(ent.cur_yaw_radians);
@@ -1060,7 +1480,7 @@ bool WorldSimulation::damage_entity(i32 entity_id, f32 damage) {
             }
             return true;
         }
-        if (ent.kind == BrushEntityKind::Button) {
+        if (ent.kind == BrushEntityKind::Button || ent.kind == BrushEntityKind::RotButton) {
             activate_entity(ent);
             return true;
         }
@@ -1128,8 +1548,80 @@ void WorldSimulation::step(
         Vec3 emin{}, emax{};
         entity_world_aabb(ent, emin, emax);
 
+        // Momentary rotary wheel (hold [E] within 96 units)
+        if (ent.kind == BrushEntityKind::MomentaryRotButton) {
+            const Vec3 center_y = entity_center_yup(ent);
+            const Vec3 to_ent{
+                center_y.x - player_eye_yup.x,
+                center_y.y - player_eye_yup.y,
+                center_y.z - player_eye_yup.z
+            };
+            const f32 dist = std::sqrt(to_ent.x * to_ent.x + to_ent.y * to_ent.y + to_ent.z * to_ent.z);
+            bool actively_turned = false;
+            if (dist <= 96.0f) {
+                const f32 inv = (dist > 1e-4f) ? (1.0f / dist) : 1.0f;
+                const f32 facing = math::dot({to_ent.x * inv, to_ent.y * inv, to_ent.z * inv}, look_dir_yup);
+                if (facing > 0.25f || dist < 56.0f) {
+                    has_nearby_usable_ = true;
+                    if (use_pressed && is_master_triggered(ent.master)) {
+                        actively_turned = true;
+                        const f32 prev_prog = ent.progress;
+                        const f32 rate = ent.speed / std::max(1.0f, std::abs(ent.travel_distance));
+                        ent.progress = std::min(1.0f, ent.progress + rate * dt);
+                        if (std::abs(ent.progress - prev_prog) > 1e-5f) {
+                            emit_dirty_slice(ent);
+                            if (!ent.target.empty()) {
+                                for (auto& dst : entities_) {
+                                    if (dst.targetname == ent.target &&
+                                        (dst.kind == BrushEntityKind::MomentaryDoor ||
+                                         dst.kind == BrushEntityKind::Door ||
+                                         dst.kind == BrushEntityKind::DoorRotating)) {
+                                        if (std::abs(dst.progress - ent.progress) > 1e-5f) {
+                                            dst.progress = ent.progress;
+                                            dst.state = (dst.progress >= 0.99f) ? MoverState::Open
+                                                      : (dst.progress <= 0.01f) ? MoverState::Closed
+                                                      : MoverState::Opening;
+                                            emit_dirty_slice(dst);
+                                        }
+                                    }
+                                }
+                                if (prev_prog < 0.99f && ent.progress >= 0.99f) {
+                                    fire_target(ent.target);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (!actively_turned && ent.auto_return && ent.progress > 0.0f && ent.progress < 0.99f) {
+                const f32 prev_prog = ent.progress;
+                const f32 ret_spd = (ent.return_speed > 0.0f) ? ent.return_speed : ent.speed;
+                const f32 rate = ret_spd / std::max(1.0f, std::abs(ent.travel_distance));
+                ent.progress = std::max(0.0f, ent.progress - rate * dt);
+                if (std::abs(ent.progress - prev_prog) > 1e-5f) {
+                    emit_dirty_slice(ent);
+                    if (!ent.target.empty()) {
+                        for (auto& dst : entities_) {
+                            if (dst.targetname == ent.target &&
+                                (dst.kind == BrushEntityKind::MomentaryDoor ||
+                                 dst.kind == BrushEntityKind::Door ||
+                                 dst.kind == BrushEntityKind::DoorRotating)) {
+                                if (std::abs(dst.progress - ent.progress) > 1e-5f) {
+                                    dst.progress = ent.progress;
+                                    dst.state = (dst.progress <= 0.01f) ? MoverState::Closed : MoverState::Closing;
+                                    emit_dirty_slice(dst);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
         // Check if within Use reach (<= 118 units and loosely in front of player)
         if (ent.kind == BrushEntityKind::Button ||
+            ent.kind == BrushEntityKind::RotButton ||
             ent.kind == BrushEntityKind::Door ||
             ent.kind == BrushEntityKind::DoorRotating ||
             ent.kind == BrushEntityKind::HealthCharger ||
@@ -1169,7 +1661,9 @@ void WorldSimulation::step(
                                 }
                             }
                         }
-                    } else if (ent.kind == BrushEntityKind::Button || ent.touch_activatable) {
+                    } else if (ent.kind == BrushEntityKind::Button ||
+                               ent.kind == BrushEntityKind::RotButton ||
+                               ent.touch_activatable) {
                         has_nearby_usable_ = true;
                         const f32 score = dist - facing * 40.0f;
                         if (score < best_use_score) {
@@ -1197,9 +1691,70 @@ void WorldSimulation::step(
             }
         }
 
+        if (ent.kind == BrushEntityKind::Pushable) {
+            const Vec3 old_ofs = ent.offset_g;
+            const bool horiz_near = (p_min.x <= emax.x + 6.0f && p_max.x >= emin.x - 6.0f &&
+                                     p_min.y <= emax.y + 6.0f && p_max.y >= emin.y - 6.0f);
+            const bool vert_overlap = (p_min.z < emax.z - 4.0f && p_max.z > emin.z + 4.0f);
+            const f32 cx = (emin.x + emax.x) * 0.5f;
+            const f32 cy = (emin.y + emax.y) * 0.5f;
+            const f32 cz = (emin.z + emax.z) * 0.5f;
+            f32 move_x = 0.0f;
+            f32 move_y = 0.0f;
+            if (horiz_near && vert_overlap && dt > 0.0f) {
+                f32 dx = cx - player_origin_goldsrc.x;
+                f32 dy = cy - player_origin_goldsrc.y;
+                const f32 len = std::sqrt(dx * dx + dy * dy);
+                if (len > 1e-4f) {
+                    dx /= len;
+                    dy /= len;
+                    const f32 push_dist = 120.0f * dt;
+                    move_x = dx * push_dist;
+                    move_y = dy * push_dist;
+                    if (collision != nullptr && collision->valid()) {
+                        const f32 hx = (emax.x - emin.x) * 0.5f;
+                        const f32 hy = (emax.y - emin.y) * 0.5f;
+                        const f32 edge_ofs = std::abs(dx) * hx + std::abs(dy) * hy + 1.0f;
+                        const Vec3 lead_start{cx + dx * edge_ofs, cy + dy * edge_ofs, cz};
+                        const Vec3 lead_end{lead_start.x + move_x, lead_start.y + move_y, cz};
+                        const auto tr = collision->trace_hull(lead_start, lead_end, 0u);
+                        if (tr.all_solid || tr.start_solid) {
+                            move_x = 0.0f;
+                            move_y = 0.0f;
+                        } else {
+                            move_x *= tr.fraction;
+                            move_y *= tr.fraction;
+                        }
+                    }
+                    ent.offset_g.x += move_x;
+                    ent.offset_g.y += move_y;
+                }
+            }
+            if (collision != nullptr && collision->valid() && dt > 0.0f) {
+                const f32 drop = 320.0f * dt;
+                const Vec3 foot_start{cx + move_x, cy + move_y, emin.z - 0.5f};
+                const Vec3 foot_end{cx + move_x, cy + move_y, emin.z - 0.5f - drop};
+                const auto ftr = collision->trace_hull(foot_start, foot_end, 0u);
+                if (!ftr.all_solid && !ftr.start_solid && ftr.fraction > 1e-4f) {
+                    ent.offset_g.z -= drop * ftr.fraction;
+                }
+            }
+            ent.frame_delta = {
+                ent.offset_g.x - old_ofs.x,
+                ent.offset_g.y - old_ofs.y,
+                ent.offset_g.z - old_ofs.z
+            };
+            if (std::abs(ent.frame_delta.x) > 1e-5f ||
+                std::abs(ent.frame_delta.y) > 1e-5f ||
+                std::abs(ent.frame_delta.z) > 1e-5f) {
+                emit_dirty_slice(ent);
+            }
+            continue;
+        }
+
         if (overlapping) {
             if (ent.kind == BrushEntityKind::TriggerOnce || ent.kind == BrushEntityKind::TriggerMultiple) {
-                if (!ent.fired_once && ent.cooldown <= 0.0f) {
+                if (!ent.fired_once && ent.cooldown <= 0.0f && is_master_triggered(ent.master)) {
                     if (ent.kind == BrushEntityKind::TriggerOnce) {
                         ent.fired_once = true;
                     } else {
@@ -1208,7 +1763,7 @@ void WorldSimulation::step(
                     fire_target(ent.target);
                 }
             } else if (ent.kind == BrushEntityKind::TriggerTeleport) {
-                if (ent.cooldown <= 0.0f && !ent.target.empty()) {
+                if (ent.cooldown <= 0.0f && !ent.target.empty() && is_master_triggered(ent.master)) {
                     for (const auto& dest : teleport_dests_) {
                         if (dest.targetname == ent.target) {
                             ent.cooldown = ent.wait_seconds;
@@ -1248,7 +1803,7 @@ void WorldSimulation::step(
     NpcEntity* best_usable_npc = nullptr;
     f32 best_npc_score = 1e9f;
     for (auto& npc : npcs_) {
-        if (!npc.alive || npc.faction != NpcFaction::Friendly) continue;
+        if (!npc.alive || !npc.visible || npc.faction != NpcFaction::Friendly) continue;
         const Vec3 npc_center_y = physics::BspCollisionWorld::goldsrc_to_yup(
             {npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + npc.height * 0.6f}
         );
@@ -1303,7 +1858,7 @@ void WorldSimulation::step(
         const f32 dy = player_origin_goldsrc.y - pk.origin_goldsrc.y;
         const f32 dz = player_origin_goldsrc.z - pk.origin_goldsrc.z;
         if (dx * dx + dy * dy + dz * dz <= 48.0f * 48.0f) {
-            pk.respawn_timer = 20.0f;
+            pk.respawn_timer = (pk.kind == PickupKind::LongJump || pk.kind == PickupKind::Suit) ? 1e9f : 20.0f;
             if (!pk.base_vertices.empty()) {
                 DirtyVertexSlice collapsed{};
                 collapsed.first_vertex = pk.first_vertex;
@@ -1325,16 +1880,24 @@ void WorldSimulation::step(
                 1.0f,
                 false
             });
+            if (!pk.target.empty()) {
+                fire_target(pk.target);
+            }
         }
     }
 
     // 2. Advance mover state machines & emit updated vertex slices
     for (auto& ent : entities_) {
+        if (ent.kind == BrushEntityKind::Pushable) {
+            continue;
+        }
         ent.frame_delta = {0.0f, 0.0f, 0.0f};
         ent.frame_yaw_delta = 0.0f;
         const bool is_train = (ent.kind == BrushEntityKind::Train || ent.kind == BrushEntityKind::TrackTrain);
         if ((!ent.solid && !is_train) || ent.kind == BrushEntityKind::StaticSolid ||
             ent.kind == BrushEntityKind::Breakable ||
+            ent.kind == BrushEntityKind::MomentaryRotButton ||
+            ent.kind == BrushEntityKind::MomentaryDoor ||
             ent.kind == BrushEntityKind::HealthCharger || ent.kind == BrushEntityKind::SuitCharger) {
             continue;
         }
@@ -1381,7 +1944,7 @@ void WorldSimulation::step(
                 const std::string& next_name = (n.use_altpath && !n.altpath.empty()) ? n.altpath : n.target;
                 const i32 resolved_next = lookup_path_node(next_name);
 
-                const bool fire_once = (n.spawnflags & 2) != 0;
+                const bool fire_once = n.is_path_track ? ((n.spawnflags & 2) != 0) : ((n.spawnflags & 4) != 0);
                 if (!fire_once || !n.fired_once) {
                     bool fired_any = false;
                     if (!n.netname.empty()) {
@@ -1396,8 +1959,22 @@ void WorldSimulation::step(
                         n.fired_once = true;
                     }
                 }
-                if ((n.spawnflags & 8) != 0) {
-                    ent.moving = false;
+                if (n.is_path_track) {
+                    if ((n.spawnflags & 8) != 0) {
+                        ent.moving = false;
+                    }
+                } else {
+                    if ((n.spawnflags & 1) != 0) {
+                        ent.moving = false;
+                    }
+                    if ((n.spawnflags & 2) != 0 && resolved_next >= 0) {
+                        const PathNode& tele = path_nodes_[static_cast<std::size_t>(resolved_next)];
+                        ent.offset_g = {
+                            tele.origin.x - ent.ref_point.x,
+                            tele.origin.y - ent.ref_point.y,
+                            (tele.origin.z + ent.height_offset) - ent.ref_point.z
+                        };
+                    }
                 }
                 ent.wait_timer = std::max(0.0f, n.wait);
                 ent.next_node = resolved_next;
@@ -1563,8 +2140,14 @@ void WorldSimulation::step(
 
     for (auto& npc : npcs_) {
         npc.anim_time += dt;
+        if (npc.playing_script) {
+            npc.sequence_time += dt;
+        }
         if (!npc.alive) {
             npc.state = NpcState::Dead;
+            continue;
+        }
+        if (!npc.visible) {
             continue;
         }
         if (npc.attack_cooldown > 0.0f) {
@@ -1623,7 +2206,7 @@ void WorldSimulation::step(
                 }
             } else {
                 npc.state = NpcState::Idle;
-                if (dist3d <= 256.0f && dist_xy > 4.0f) {
+                if (!npc.playing_script && dist3d <= 256.0f && dist_xy > 4.0f) {
                     npc.yaw_radians = std::atan2(dy, dx);
                 }
             }
@@ -1699,6 +2282,12 @@ std::vector<DirtyVertexSlice> WorldSimulation::take_dirty_vertex_slices() {
 std::vector<WorldSoundEvent> WorldSimulation::take_sound_events() {
     std::vector<WorldSoundEvent> out;
     out.swap(sound_events_);
+    return out;
+}
+
+std::vector<SentenceEvent> WorldSimulation::take_sentence_events() {
+    std::vector<SentenceEvent> out;
+    out.swap(sentence_events_);
     return out;
 }
 
@@ -1906,7 +2495,7 @@ i32 WorldSimulation::raycast_npc(
     i32 best_id = -1;
 
     for (const auto& npc : npcs_) {
-        if (!npc.alive) continue;
+        if (!npc.alive || !npc.visible || npc.invulnerable) continue;
         const Vec3 mn{
             npc.origin_goldsrc.x - npc.radius,
             npc.origin_goldsrc.y - npc.radius,
@@ -1962,7 +2551,7 @@ i32 WorldSimulation::raycast_npc(
 bool WorldSimulation::damage_npc(i32 npc_id, f32 damage) {
     if (damage <= 0.0f) return false;
     for (auto& npc : npcs_) {
-        if (npc.id != npc_id || !npc.alive) continue;
+        if (npc.id != npc_id || !npc.alive || !npc.visible || npc.invulnerable) continue;
         npc.health -= damage;
         if (npc.health <= 0.0f) {
             npc.health = 0.0f;
@@ -1984,6 +2573,20 @@ bool WorldSimulation::damage_npc(i32 npc_id, f32 damage) {
         return true;
     }
     return false;
+}
+
+void WorldSimulation::notify_npc_script_finished(i32 npc_id) {
+    for (auto& npc : npcs_) {
+        if (npc.id != npc_id) continue;
+        if (!npc.playing_script) return;
+        npc.playing_script = false;
+        std::string finish_target = std::move(npc.script_finish_target);
+        npc.script_finish_target.clear();
+        if (!finish_target.empty()) {
+            fire_target(finish_target);
+        }
+        return;
+    }
 }
 
 void WorldSimulation::serialize_state(std::string& out) const {
@@ -2155,6 +2758,9 @@ std::vector<ReplicatedBrushState> WorldSimulation::export_replicated_states() co
         if (b.kind == BrushEntityKind::Door ||
             b.kind == BrushEntityKind::DoorRotating ||
             b.kind == BrushEntityKind::Button ||
+            b.kind == BrushEntityKind::MomentaryRotButton ||
+            b.kind == BrushEntityKind::MomentaryDoor ||
+            b.kind == BrushEntityKind::RotButton ||
             b.kind == BrushEntityKind::Breakable ||
             b.kind == BrushEntityKind::Platform) {
             ReplicatedBrushState st{};

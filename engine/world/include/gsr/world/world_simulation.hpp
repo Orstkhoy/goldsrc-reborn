@@ -17,10 +17,14 @@ enum class BrushEntityKind {
     Door,
     DoorRotating,
     Button,
+    MomentaryRotButton,
+    MomentaryDoor,
+    RotButton,
     Platform,
     Train,
     TrackTrain,
     Breakable,
+    Pushable,
     HealthCharger,
     SuitCharger,
     TriggerOnce,
@@ -35,7 +39,9 @@ enum class PickupKind {
     Health,
     Battery,
     Weapon,
-    Ammo
+    Ammo,
+    LongJump,
+    Suit
 };
 
 struct PickupEvent {
@@ -90,6 +96,15 @@ struct NpcEntity {
     f32 anim_time = 0.0f;
     bool alive = true;
     bool following = false;
+    bool invulnerable = false;
+    u8 rendermode = 0;
+    u8 renderamt = 255;
+    u8 renderfx = 0;
+    bool visible = true;
+    std::string active_sequence_name;
+    f32 sequence_time = 0.0f;
+    bool playing_script = false;
+    std::string script_finish_target;
     std::string sound_use;
     std::string sound_follow;
     std::string sound_attack;
@@ -102,6 +117,11 @@ struct AmbientEmitter {
     Vec3 position_yup{};
     f32 volume = 0.6f;
     f32 max_distance = 1000.0f;
+    std::string targetname;
+    bool start_silent = false;
+    bool is_one_shot = false;
+    bool play_everywhere = false;
+    bool playing = false;
 };
 
 struct WorldSoundEvent {
@@ -109,6 +129,13 @@ struct WorldSoundEvent {
     Vec3 position_yup{};
     f32 volume = 0.85f;
     f32 pitch = 1.0f;
+    bool spatial = true;
+};
+
+struct SentenceEvent {
+    std::string sentence;
+    Vec3 position_yup{};
+    f32 volume = 1.0f;
     bool spatial = true;
 };
 
@@ -184,6 +211,7 @@ public:
     [[nodiscard]] std::vector<ReplicatedBrushState> export_replicated_states() const;
     void apply_replicated_states(std::span<const ReplicatedBrushState> states);
     [[nodiscard]] std::vector<WorldSoundEvent> take_sound_events();
+    [[nodiscard]] std::vector<SentenceEvent> take_sentence_events();
     [[nodiscard]] std::vector<TeleportEvent> take_teleport_events();
     [[nodiscard]] std::vector<PickupEvent> take_pickup_events();
     [[nodiscard]] std::vector<DamageEvent> take_damage_events();
@@ -208,6 +236,7 @@ public:
     [[nodiscard]] u32 alive_npc_count() const noexcept;
     [[nodiscard]] i32 raycast_npc(Vec3 start_goldsrc, Vec3 end_goldsrc, f32& out_fraction, Vec3& out_hit_pos) const noexcept;
     bool damage_npc(i32 npc_id, f32 damage);
+    void notify_npc_script_finished(i32 npc_id);
 
     // Save / Load state serialization (key=value lines)
     void serialize_state(std::string& out) const;
@@ -223,6 +252,7 @@ private:
         u32 first_vertex = 0;
         u32 vertex_count = 0;
         std::vector<formats::BspRenderVertex> base_vertices;
+        std::string target;
     };
     struct TeleportDest {
         std::string targetname;
@@ -254,6 +284,50 @@ private:
         f32 timer = 0.0f;
     };
 
+    struct EnvRender {
+        std::string targetname;
+        std::string target;
+        u8 rendermode = 0;
+        u8 renderamt = 0;
+        u8 renderfx = 0;
+        i32 spawnflags = 0;
+    };
+
+    struct Multisource {
+        std::string targetname;
+        std::string target;
+        bool active = false;
+    };
+
+    struct ScriptedSentence {
+        std::string targetname;
+        std::string sentence;
+        std::string entity_name;
+        std::string target;
+        Vec3 origin_goldsrc{};
+        bool has_origin = false;
+        f32 volume = 1.0f;
+        bool spatial = true;
+        bool is_speaker = false;
+        i32 spawnflags = 0;
+        bool fired = false;
+    };
+
+    struct ScriptedSequence {
+        std::string targetname;
+        std::string entity_name;
+        std::string idle_sequence;
+        std::string play_sequence;
+        Vec3 origin_goldsrc{};
+        bool has_origin = false;
+        f32 yaw_radians = 0.0f;
+        bool has_angles = false;
+        i32 move_to = 0;
+        std::string target;
+        i32 spawnflags = 0;
+        bool fired = false;
+    };
+
     struct PathNode {
         Vec3 origin{};
         std::string targetname;
@@ -275,6 +349,7 @@ private:
         u32 submodel_index = 0;
         std::string targetname;
         std::string target;
+        std::string master;
         std::string sound_open;
         std::string sound_close;
 
@@ -287,8 +362,11 @@ private:
 
         // Motion parameters
         Vec3 move_dir_goldsrc{0.0f, 0.0f, 1.0f};
+        Vec3 rot_axis{0.0f, 0.0f, 1.0f};
         f32 travel_distance = 64.0f; // Units for linear movers, degrees for rotating doors
         f32 speed = 100.0f;
+        f32 return_speed = 0.0f;
+        bool auto_return = false;
         f32 wait_seconds = 3.5f;
         bool solid = true;
         bool touch_activatable = true;
@@ -307,7 +385,7 @@ private:
         bool fired_once = false;
         bool dirty = false;
 
-        // Train / TrackTrain state
+        // Train / TrackTrain / Pushable state
         Vec3 offset_g{};
         Vec3 ref_point{};
         i32 next_node = -1;
@@ -331,6 +409,7 @@ private:
     void queue_changelevel(BrushEntity& ent);
     void emit_dirty_slice(const BrushEntity& ent);
     void emit_collapsed_slice(const BrushEntity& ent);
+    [[nodiscard]] bool is_master_triggered(std::string_view master) const noexcept;
     [[nodiscard]] Vec3 current_offset_goldsrc(const BrushEntity& ent) const noexcept;
     void entity_world_aabb(const BrushEntity& ent, Vec3& out_mins, Vec3& out_maxs) const noexcept;
     [[nodiscard]] Vec3 entity_center_yup(const BrushEntity& ent) const noexcept;
@@ -343,6 +422,10 @@ private:
     std::vector<TriggerRelay> trigger_relays_;
     std::vector<MultiManager> multi_managers_;
     std::vector<PendingTargetFire> pending_fires_;
+    std::vector<EnvRender> env_renders_;
+    std::vector<Multisource> multisources_;
+    std::vector<ScriptedSentence> scripted_sentences_;
+    std::vector<ScriptedSequence> scripted_sequences_;
     std::vector<PathNode> path_nodes_;
     std::unordered_map<std::string, i32> path_by_name_;
     std::vector<physics::VolumeBox> water_volumes_;
@@ -351,6 +434,7 @@ private:
 
     std::vector<DirtyVertexSlice> dirty_slices_;
     std::vector<WorldSoundEvent> sound_events_;
+    std::vector<SentenceEvent> sentence_events_;
     std::vector<TeleportEvent> teleport_events_;
     std::vector<PickupEvent> pickup_events_;
     std::vector<DamageEvent> damage_events_;

@@ -103,6 +103,12 @@ This document defines the exact scope, target modules, and acceptance criteria f
 - **Networking & Multiplayer:** Fixed unreliable delta-snapshot desync via confirmed ACK baselines, capped per-tick `UserCmd` budgets and enforced respawn timer & weapon ownership, prevented `NetChannel` oversized-reliable wedging and sequence-wrap/spoof DoS, fixed client reconciliation velocity preservation (`restore_state_goldsrc`), added client server-timeout detection, and validated/rate-limited `A2S_INFO`.
 - **Core, Formats, Audio & Platforms:** Blocked VFS symlink traversal, fixed MDL v10 signed-offset UB & OOM amplification caps, fixed BSP v30 exact `"sky"` matching & `rendermode 4` batch propagation, fixed muted audio voice advancement / Android AAudio device sample rate / Linux ALSA short-write & disconnect recovery, fixed Win32 minimize/focus/COM & X11 focus pointer-warp bugs, and fixed Android JNI Modified UTF-8 sanitization, SAF mod isolation, and LAN-host async race.
 
+### `v0.8.11` — Hazard Course & Half-Life 1 Campaign Entity Parity *(Shipped)*
+- **`sentences.txt`, `scripted_sentence`, `speaker` & Triggered `ambient_generic`:** Added full GoldSrc `sound/sentences.txt` parser and sequential voice clip queue, `speaker` and `scripted_sentence` entities, and proper `ambient_generic` `Start Silent` (`16`), `Not Toggled` one-shot (`32`), and `Play Everywhere` (`1`) handling.
+- **Invulnerable Holograms, `env_render` & `scripted_sequence`:** Made `holo.mdl` (`monster_generic`) and `monster_gman` invulnerable, added `env_render` visibility/rendermode control, and added `scripted_sequence` playback (`m_iszIdle`, `m_iszPlay`, `m_fMoveTo`, completion `target`).
+- **Long Jump Module (`item_longjump`) & `item_suit`:** Added `item_longjump` (`w_longjump.mdl`) and `item_suit` (`w_suit.mdl`) pickups plus authentic HL1 crouch+forward+jump Long Jump physics (`560` ups forward, `299.33` ups vertical).
+- **Elevators, Cranks, Pushables & Master Locks:** Fixed `func_train` stopping at `path_corner` `SF_CORNER_WAITFORTRIG` (`1`) and `func_plat` `SF_PLAT_TOGGLE` (`1`), added `momentary_rot_button` + `momentary_door` + `func_rot_button` crank/valve rotation, `func_pushable` crate pushing, and `multisource` master locks.
+
 ## Upcoming Releases
 
 ---

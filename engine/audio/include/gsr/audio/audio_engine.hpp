@@ -54,6 +54,7 @@ public:
     bool load_wav_bytes(std::string key, std::span<const u8> wav_bytes);
     void clear_external_clips();
     [[nodiscard]] bool has_clip(std::string_view key) const;
+    [[nodiscard]] f32 clip_duration_seconds(std::string_view key) const;
 
     void set_master_volume(f32 volume) noexcept;
     [[nodiscard]] f32 master_volume() const noexcept { return master_volume_.load(std::memory_order_relaxed); }

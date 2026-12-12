@@ -1360,6 +1360,8 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         else if (cls == "ammo_357") { mdl_rel = "models/w_357ammobox.mdl"; fallback_cat = 3; }
         else if (cls == "ammo_buckshot") { mdl_rel = "models/w_shotbox.mdl"; fallback_cat = 3; }
         else if (cls == "ammo_9mmbox") { mdl_rel = "models/w_chainammo.mdl"; fallback_cat = 3; }
+        else if (cls == "item_longjump") { mdl_rel = "models/w_longjump.mdl"; fallback_cat = 1; }
+        else if (cls == "item_suit") { mdl_rel = "models/w_suit.mdl"; fallback_cat = 1; }
         if (mdl_rel == nullptr) continue;
 
         const auto org_it = ent.kv.find("origin");
@@ -1741,7 +1743,56 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         (void)deserialize_save_state(saved);
     }
 
-    // Preload any ambient_generic WAV files from disk/SAF and start 3D loops
+    // Load /valve/sound/sentences.txt (HL1 Hazard Course & Campaign voice sentences)
+    sentence_queue_.clear();
+    sentence_wait_timer_ = 0.0f;
+    if (!sentences_loaded_) {
+        if (auto sraw = load_asset_bytes("sound/sentences.txt", wad_search_dirs, mem_assets); sraw) {
+            std::string sdata(reinterpret_cast<const char*>(sraw->data()), sraw->size());
+            std::istringstream sstream(sdata);
+            std::string sline;
+            while (std::getline(sstream, sline)) {
+                if (!sline.empty() && sline.back() == '\r') sline.pop_back();
+                const auto comment = sline.find("//");
+                if (comment != std::string::npos) sline.resize(comment);
+                std::istringstream ls(sline);
+                std::string key;
+                if (!(ls >> key) || key.empty()) continue;
+                std::string folder = "vox";
+                std::vector<std::string> clips;
+                std::string tok;
+                while (ls >> tok) {
+                    // Strip trailing/embedded GoldSrc pitch/vol modifiers like (p105)
+                    const auto paren = tok.find('(');
+                    if (paren != std::string::npos) {
+                        tok.resize(paren);
+                    }
+                    if (tok.empty()) continue;
+                    // Normalize slashes
+                    for (char& ch : tok) {
+                        if (ch == '\\') ch = '/';
+                    }
+                    const auto slash = tok.rfind('/');
+                    if (slash != std::string::npos) {
+                        folder = tok.substr(0, slash);
+                        tok = tok.substr(slash + 1);
+                    }
+                    if (tok.empty() || tok[0] == ',') continue;
+                    std::string clip_rel = folder + "/" + tok;
+                    if (!formats::to_lower_ascii(clip_rel).ends_with(".wav")) {
+                        clip_rel += ".wav";
+                    }
+                    clips.push_back(std::move(clip_rel));
+                }
+                if (!clips.empty()) {
+                    sentences_map_[formats::to_lower_ascii(key)] = std::move(clips);
+                }
+            }
+            sentences_loaded_ = !sentences_map_.empty();
+        }
+    }
+
+    // Preload all ambient_generic WAV files from disk/SAF; only auto-start non-silent looping emitters
     for (const auto& amb : world_sim_.ambient_emitters()) {
         if (!audio_.has_clip(amb.sound_path)) {
             const std::string rel = amb.sound_path.starts_with("sound/")
@@ -1751,14 +1802,16 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                 (void)audio_.load_wav_bytes(amb.sound_path, raw.value());
             }
         }
-        audio::SoundPlayDesc desc{};
-        desc.clip_name = audio_.has_clip(amb.sound_path) ? amb.sound_path : "ambience/labdrone1.wav";
-        desc.position_yup = amb.position_yup;
-        desc.spatial = true;
-        desc.volume = amb.volume;
-        desc.max_distance = amb.max_distance;
-        desc.loop = true;
-        (void)audio_.play(desc);
+        if (amb.playing && !amb.start_silent && !amb.is_one_shot && audio_.has_clip(amb.sound_path)) {
+            audio::SoundPlayDesc desc{};
+            desc.clip_name = amb.sound_path;
+            desc.position_yup = amb.position_yup;
+            desc.spatial = !amb.play_everywhere;
+            desc.volume = amb.volume;
+            desc.max_distance = amb.max_distance;
+            desc.loop = true;
+            (void)audio_.play(desc);
+        }
     }
 
     // Preload weapon/item/debris/player/plat/NPC WAV files from disk/SAF if mounted
@@ -1924,31 +1977,79 @@ void Engine::update_animated_studios(f32 time_seconds) {
         f32 pose_time = time_seconds;
         bool npc_dead = false;
 
+        bool npc_visible = true;
         if (inst.npc_id >= 0) {
             for (const auto& npc : npcs) {
                 if (npc.id != inst.npc_id) continue;
+                npc_visible = npc.visible;
                 inst.origin_yup = physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc);
                 inst.yaw_radians = npc.yaw_radians;
                 npc_dead = !npc.alive;
-                pose_time = npc.anim_time;
+                pose_time = npc.playing_script ? npc.sequence_time : npc.anim_time;
                 if (!inst.model.sequences.empty()) {
-                    if (npc.state == world::NpcState::Dead || !npc.alive) {
-                        seq_idx = find_seq(inst.model, {"die", "death", "dead"}).value_or(0u);
-                        const auto& sq = inst.model.sequences[seq_idx];
-                        const f32 dur = (sq.fps > 1e-3f && sq.num_frames > 1)
-                            ? static_cast<f32>(sq.num_frames - 1) / sq.fps
-                            : 0.0f;
-                        pose_time = std::min(npc.anim_time, dur);
-                    } else if (npc.state == world::NpcState::Attack) {
-                        seq_idx = find_seq(inst.model, {"attack", "shoot", "bite", "jump", "claw", "zap"}).value_or(0u);
-                    } else if (npc.state == world::NpcState::Chase) {
-                        seq_idx = find_seq(inst.model, {"run", "walk", "scurry"}).value_or(0u);
-                    } else {
-                        seq_idx = find_seq(inst.model, {"idle", "stand"}).value_or(0u);
+                    bool matched_script = false;
+                    if (!npc.active_sequence_name.empty()) {
+                        const std::string want = formats::to_lower_ascii(npc.active_sequence_name);
+                        for (u32 si = 0; si < static_cast<u32>(inst.model.sequences.size()); ++si) {
+                            if (!inst.model.sequences[si].has_anim_data) continue;
+                            if (formats::to_lower_ascii(inst.model.sequences[si].name) == want) {
+                                seq_idx = si;
+                                matched_script = true;
+                                break;
+                            }
+                        }
+                        if (!matched_script) {
+                            for (u32 si = 0; si < static_cast<u32>(inst.model.sequences.size()); ++si) {
+                                if (!inst.model.sequences[si].has_anim_data) continue;
+                                if (formats::to_lower_ascii(inst.model.sequences[si].name).find(want) != std::string::npos) {
+                                    seq_idx = si;
+                                    matched_script = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (matched_script && npc.playing_script) {
+                            const auto& sq = inst.model.sequences[seq_idx];
+                            const f32 dur = (sq.fps > 1e-3f && sq.num_frames > 1)
+                                ? static_cast<f32>(sq.num_frames - 1) / sq.fps
+                                : 0.25f;
+                            if (dur > 0.0f && npc.sequence_time >= dur) {
+                                pose_time = dur;
+                                world_sim_.notify_npc_script_finished(npc.id);
+                            }
+                        }
+                    }
+                    if (!matched_script) {
+                        if (npc.state == world::NpcState::Dead || !npc.alive) {
+                            seq_idx = find_seq(inst.model, {"die", "death", "dead"}).value_or(0u);
+                            const auto& sq = inst.model.sequences[seq_idx];
+                            const f32 dur = (sq.fps > 1e-3f && sq.num_frames > 1)
+                                ? static_cast<f32>(sq.num_frames - 1) / sq.fps
+                                : 0.0f;
+                            pose_time = std::min(npc.anim_time, dur);
+                        } else if (npc.state == world::NpcState::Attack) {
+                            seq_idx = find_seq(inst.model, {"attack", "shoot", "bite", "jump", "claw", "zap"}).value_or(0u);
+                        } else if (npc.state == world::NpcState::Chase) {
+                            seq_idx = find_seq(inst.model, {"run", "walk", "scurry"}).value_or(0u);
+                        } else {
+                            seq_idx = find_seq(inst.model, {"idle", "stand"}).value_or(0u);
+                        }
                     }
                 }
                 break;
             }
+        }
+        if (!npc_visible) {
+            if (!inst.model.sequences.empty()) {
+                scratch_gpu_verts_.resize(inst.model.vertices.size());
+            } else {
+                scratch_gpu_verts_.resize(inst.fallback_local_verts.size());
+            }
+            for (auto& gv : scratch_gpu_verts_) {
+                gv.pos[0] = 0.0f; gv.pos[1] = -99999.0f; gv.pos[2] = 0.0f;
+            }
+            device_->update_world_vertex_slice(inst.vertex_offset, scratch_gpu_verts_);
+            continue;
         }
 
         const f32 cy = std::cos(inst.yaw_radians);
@@ -3226,6 +3327,16 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             if (weapons_.give_ammo(pk.weapon, pk.amount)) {
                 trigger_screen_flash(0.95f, 0.76f, 0.22f, 0.18f);
             }
+        } else if (pk.kind == world::PickupKind::LongJump) {
+            player_.set_has_longjump(true);
+            trigger_screen_flash(0.95f, 0.76f, 0.22f, 0.26f);
+        } else if (pk.kind == world::PickupKind::Suit) {
+            has_suit_ = true;
+            if (suit_f_ < 25.0f) {
+                suit_f_ = 25.0f;
+                hud_suit_ = 25;
+            }
+            trigger_screen_flash(0.95f, 0.72f, 0.16f, 0.26f);
         }
     }
 
@@ -3233,14 +3344,67 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         player_.teleport_to_yup(tp.dest_eye_yup);
     }
 
+    auto try_preload_sound = [&](const std::string& clip_path) {
+        if (clip_path.empty() || audio_.has_clip(clip_path)) return;
+        std::string norm = clip_path;
+        for (char& ch : norm) {
+            if (ch == '\\') ch = '/';
+        }
+        const std::string rel = norm.starts_with("sound/") ? norm : ("sound/" + norm);
+        std::vector<std::filesystem::path> dirs;
+        std::unordered_map<std::string, std::vector<u8>> mem;
+        {
+            std::lock_guard<std::mutex> lock(asset_mutex_);
+            dirs = active_asset_dirs_;
+            mem = registered_assets_;
+        }
+        if (auto raw = load_asset_bytes(rel, dirs, mem); raw) {
+            (void)audio_.load_wav_bytes(clip_path, raw.value());
+        }
+    };
+
     for (const auto& sev : world_sim_.take_sound_events()) {
-        audio::SoundPlayDesc desc{};
-        desc.clip_name = sev.sound_path;
-        desc.position_yup = sev.position_yup;
-        desc.spatial = sev.spatial;
-        desc.volume = sev.volume;
-        desc.pitch = sev.pitch;
-        (void)audio_.play(desc);
+        try_preload_sound(sev.sound_path);
+        if (audio_.has_clip(sev.sound_path)) {
+            audio::SoundPlayDesc desc{};
+            desc.clip_name = sev.sound_path;
+            desc.position_yup = sev.position_yup;
+            desc.spatial = sev.spatial;
+            desc.volume = sev.volume;
+            desc.pitch = sev.pitch;
+            (void)audio_.play(desc);
+        }
+    }
+
+    for (const auto& sv : world_sim_.take_sentence_events()) {
+        const std::string key = formats::to_lower_ascii(sv.sentence);
+        const auto it = sentences_map_.find(key);
+        if (it != sentences_map_.end()) {
+            for (const auto& clip : it->second) {
+                if (sentence_queue_.size() >= 64u) break;
+                sentence_queue_.push_back({clip, sv.position_yup, sv.volume, sv.spatial});
+            }
+        }
+    }
+    if (sentence_wait_timer_ > 0.0f) {
+        sentence_wait_timer_ = std::max(0.0f, sentence_wait_timer_ - dt);
+    }
+    if (sentence_wait_timer_ <= 0.0f && !sentence_queue_.empty()) {
+        const auto next_clip = std::move(sentence_queue_.front());
+        sentence_queue_.pop_front();
+        try_preload_sound(next_clip.clip_path);
+        if (audio_.has_clip(next_clip.clip_path)) {
+            audio::SoundPlayDesc desc{};
+            desc.clip_name = next_clip.clip_path;
+            desc.position_yup = next_clip.position_yup;
+            desc.spatial = next_clip.spatial;
+            desc.volume = next_clip.volume;
+            desc.max_distance = 1400.0f;
+            (void)audio_.play(desc);
+            const f32 measured = audio_.clip_duration_seconds(next_clip.clip_path);
+            const f32 dur_s = (measured > 0.0f) ? measured : 0.45f;
+            sentence_wait_timer_ = std::max(0.08f, dur_s + 0.04f);
+        }
     }
 
     // Push any moved or shattered brush entity vertices (doors, buttons, plats, breakables) to GPU

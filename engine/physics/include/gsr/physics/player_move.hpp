@@ -30,6 +30,7 @@ struct MoveParams {
 
 struct MoveEvents {
     bool jumped = false;
+    bool long_jumped = false;
     bool landed = false;
     f32 land_speed = 0.0f;
     bool footstep = false;
@@ -38,6 +39,8 @@ struct MoveEvents {
     bool entered_water = false;
     bool exited_water = false;
 };
+
+using PlayerMoveEvents = MoveEvents;
 
 // Classic GoldSrc / Half-Life 1 player movement (pm_shared-inspired).
 // Supports ground friction, 18-unit step-up stairs, wall sliding, crouching,
@@ -64,6 +67,7 @@ public:
         step_distance_ = 0.0f;
         last_events_ = {};
         ladder_detach_timer_ = 0.0f;
+        longjump_cooldown_ = 0.0f;
     }
     void set_params(const MoveParams& params) noexcept { params_ = params; }
     [[nodiscard]] const MoveParams& params() const noexcept { return params_; }
@@ -71,6 +75,8 @@ public:
 
     void set_noclip(bool enabled) noexcept { noclip_ = enabled; }
     [[nodiscard]] bool is_noclip() const noexcept { return noclip_; }
+    void set_has_longjump(bool v) noexcept { has_longjump_ = v; }
+    [[nodiscard]] bool has_longjump() const noexcept { return has_longjump_; }
     [[nodiscard]] bool is_on_ground() const noexcept { return on_ground_; }
     [[nodiscard]] bool is_crouching() const noexcept { return crouching_; }
     [[nodiscard]] bool is_on_ladder() const noexcept { return on_ladder_; }
@@ -86,6 +92,7 @@ private:
     void step_noclip(const MoveCommand& cmd, f32 dt) noexcept;
     void step_ladder_move(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept;
     void step_water_move(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept;
+    void check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept;
     void apply_friction(f32 dt) noexcept;
     void accelerate(Vec3 wish_dir, f32 wish_speed, f32 accel, f32 dt) noexcept;
     void air_accelerate(Vec3 wish_dir, f32 wish_speed, f32 accel, f32 dt) noexcept;
@@ -100,6 +107,8 @@ private:
     f32 eye_height_ = 28.0f;
     f32 step_distance_ = 0.0f;
     f32 ladder_detach_timer_ = 0.0f;
+    bool has_longjump_ = false;
+    f32 longjump_cooldown_ = 0.0f;
     bool on_ground_ = false;
     bool crouching_ = false;
     bool noclip_ = false;

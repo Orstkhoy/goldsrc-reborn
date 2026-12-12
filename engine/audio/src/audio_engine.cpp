@@ -492,6 +492,15 @@ bool AudioEngine::has_clip(std::string_view key) const {
     return clips_.find(normalize_key(key)) != clips_.end();
 }
 
+f32 AudioEngine::clip_duration_seconds(std::string_view key) const {
+    std::scoped_lock lock(mutex_);
+    const auto it = clips_.find(normalize_key(key));
+    if (it == clips_.end() || !it->second.clip || it->second.clip->sample_rate == 0u) {
+        return 0.0f;
+    }
+    return static_cast<f32>(it->second.clip->frame_count()) / static_cast<f32>(it->second.clip->sample_rate);
+}
+
 void AudioEngine::set_master_volume(f32 volume) noexcept {
     const f32 safe = std::isfinite(volume) ? std::clamp(volume, 0.0f, 1.5f) : 0.0f;
     master_volume_.store(safe, std::memory_order_relaxed);

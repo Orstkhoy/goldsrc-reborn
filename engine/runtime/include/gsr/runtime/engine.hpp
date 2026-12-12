@@ -349,6 +349,19 @@ private:
     std::vector<formats::MdlVertex> scratch_pose_verts_;
     std::vector<rhi::WorldVertexData> scratch_gpu_verts_;
 
+    // Half-Life sentences.txt parser & sequential voice playback queue
+    struct QueuedVoiceClip {
+        std::string clip_path;
+        Vec3 position_yup{};
+        f32 volume = 1.0f;
+        bool spatial = true;
+    };
+    bool sentences_loaded_ = false;
+    std::unordered_map<std::string, std::vector<std::string>> sentences_map_;
+    std::deque<QueuedVoiceClip> sentence_queue_;
+    f32 sentence_wait_timer_ = 0.0f;
+    bool has_suit_ = true;
+
     std::mutex asset_mutex_;
     std::unordered_map<std::string, formats::DecodedTexture> registered_wad_textures_;
     std::unordered_map<std::string, std::vector<u8>> registered_assets_;

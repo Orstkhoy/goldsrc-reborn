@@ -49,6 +49,7 @@ void PlayerMove::spawn_at_yup(Vec3 eye_pos_yup, f32 /*yaw_rad*/) noexcept {
     on_ladder_ = false;
     water_level_ = 0;
     ladder_detach_timer_ = 0.0f;
+    longjump_cooldown_ = 0.0f;
     last_events_ = {};
 }
 
@@ -59,6 +60,7 @@ void PlayerMove::teleport_to_yup(Vec3 eye_pos_yup) noexcept {
     on_ground_ = false;
     on_ladder_ = false;
     ladder_detach_timer_ = 0.0f;
+    longjump_cooldown_ = 0.0f;
 }
 
 void PlayerMove::translate_goldsrc(Vec3 delta_goldsrc) noexcept {
@@ -392,6 +394,29 @@ void PlayerMove::step_water_move(const BspCollisionWorld& world, const MoveComma
     }
 }
 
+void PlayerMove::check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept {
+    if (!cmd.jump || !on_ground_) return;
+
+    if (has_longjump_ && on_ground_ && crouching_ && longjump_cooldown_ <= 0.0f &&
+        (cmd.forward > 0.1f || horizontal_speed_ups() >= 50.0f)) {
+        const f32 flen = std::sqrt(fwd_g.x * fwd_g.x + fwd_g.y * fwd_g.y);
+        const f32 fx = (flen > 1e-4f) ? (fwd_g.x / flen) : 0.0f;
+        const f32 fy = (flen > 1e-4f) ? (fwd_g.y / flen) : 1.0f;
+        velocity_.x = fx * 560.0f;
+        velocity_.y = fy * 560.0f;
+        velocity_.z = 299.33f;
+        on_ground_ = false;
+        longjump_cooldown_ = 1.0f;
+        last_events_.long_jumped = true;
+        last_events_.jumped = true;
+        return;
+    }
+
+    velocity_.z = kJumpVelocity;
+    on_ground_ = false;
+    last_events_.jumped = true;
+}
+
 void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept {
     last_events_ = {};
     if (!std::isfinite(dt) || dt <= 0.0f) return;
@@ -404,6 +429,9 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
 
     if (ladder_detach_timer_ > 0.0f) {
         ladder_detach_timer_ = std::max(0.0f, ladder_detach_timer_ - dt);
+    }
+    if (longjump_cooldown_ > 0.0f) {
+        longjump_cooldown_ = std::max(0.0f, longjump_cooldown_ - dt);
     }
 
     const bool was_on_ground = on_ground_;
@@ -462,15 +490,11 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
         return;
     }
 
-    // Jump!
-    if (cmd.jump && on_ground_) {
-        velocity_.z = kJumpVelocity;
-        on_ground_ = false;
-        last_events_.jumped = true;
-    }
-
     const Vec3 fwd_g{std::sin(cmd.yaw), std::cos(cmd.yaw), 0.0f};
     const Vec3 right_g{std::cos(cmd.yaw), -std::sin(cmd.yaw), 0.0f};
+
+    // Jump / Long Jump!
+    check_jump(cmd, fwd_g);
 
     Vec3 wish_vel{
         fwd_g.x * cmd.forward + right_g.x * cmd.right,

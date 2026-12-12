@@ -2033,6 +2033,98 @@ void test_v0810_audit_hardening() {
     }
 }
 
+
+void test_v0811_hazard_course_entities() {
+    // 1. Long Jump Module physics
+    {
+        gsr::physics::BspCollisionWorld col;
+        gsr::physics::PlayerMove pm;
+        pm.set_has_longjump(true);
+
+        const auto test_bsp = gsr::formats::generate_testchamber_bsp30();
+        const auto parsed = gsr::formats::build_bsp30_world(test_bsp);
+        const auto col_res = col.load_from_bsp30(test_bsp);
+        expect(parsed.ok() && col_res.ok() && col_res.value(),
+               "v0.8.11: Testchamber loaded for Long Jump test");
+        pm.spawn_at_yup(parsed.value().spawn_position, parsed.value().spawn_yaw_radians);
+        pm.set_noclip(false);
+        gsr::physics::MoveCommand settle{};
+        for (int i = 0; i < 60; ++i) {
+            pm.step(col, settle, 1.0f / 60.0f);
+        }
+        expect(pm.is_on_ground(), "v0.8.11: Player settles on ground before long jump");
+
+        gsr::physics::MoveCommand lj{};
+        lj.forward = 1.0f;
+        lj.crouch = true;
+        lj.jump = true;
+        lj.yaw = parsed.value().spawn_yaw_radians;
+        pm.step(col, lj, 0.02f);
+        expect(pm.last_events().long_jumped && pm.velocity_goldsrc().z > 250.0f,
+               "v0.8.11: Long Jump Module launches player with HL1 long-jump impulse");
+    }
+
+    // 2. func_train stops on path_corner SF_CORNER_WAITFORTRIG (1) + momentary_rot_button -> momentary_door + env_render + scripted_sentence + invulnerable holo
+    {
+        gsr::formats::BspWorldMesh mesh;
+        for (gsr::u32 m = 1; m <= 3; ++m) {
+            gsr::formats::BspSubmodelSpan sm{};
+            sm.model_index = m;
+            sm.first_vertex = (m - 1) * 3;
+            sm.vertex_count = 3;
+            sm.mins_goldsrc = {-16.0f, -16.0f, 0.0f};
+            sm.maxs_goldsrc = {16.0f, 16.0f, 32.0f};
+            mesh.submodels.push_back(sm);
+        }
+        mesh.vertices.resize(9);
+
+        mesh.entities.push_back({"path_corner", {{"classname", "path_corner"}, {"targetname", "pc1"}, {"origin", "0 0 0"}, {"target", "pc2"}}});
+        mesh.entities.push_back({"path_corner", {{"classname", "path_corner"}, {"targetname", "pc2"}, {"origin", "0 0 50"}, {"target", "pc1"}, {"spawnflags", "1"}}});
+        mesh.entities.push_back({"func_train", {{"classname", "func_train"}, {"targetname", "lift1"}, {"model", "*1"}, {"target", "pc1"}, {"speed", "200"}}});
+
+        mesh.entities.push_back({"momentary_rot_button", {{"classname", "momentary_rot_button"}, {"targetname", "crank1"}, {"model", "*2"}, {"target", "bridge1"}, {"distance", "90"}, {"speed", "90"}}});
+        mesh.entities.push_back({"momentary_door", {{"classname", "momentary_door"}, {"targetname", "bridge1"}, {"model", "*3"}, {"angle", "0"}}});
+
+        mesh.entities.push_back({"monster_generic", {{"classname", "monster_generic"}, {"targetname", "holo1"}, {"model", "models/holo.mdl"}, {"origin", "200 0 0"}, {"rendermode", "5"}, {"renderamt", "0"}}});
+        mesh.entities.push_back({"env_render", {{"classname", "env_render"}, {"targetname", "show_holo"}, {"target", "holo1"}, {"rendermode", "5"}, {"renderamt", "200"}}});
+        mesh.entities.push_back({"scripted_sentence", {{"classname", "scripted_sentence"}, {"targetname", "say_holo"}, {"sentence", "!HOLO_INTRO"}, {"origin", "200 0 0"}}});
+        mesh.entities.push_back({"item_longjump", {{"classname", "item_longjump"}, {"origin", "300 0 16"}}});
+
+        gsr::world::WorldSimulation sim;
+        sim.load_from_world(mesh);
+
+        expect(!sim.npcs().empty() && !sim.npcs()[0].visible && sim.npcs()[0].invulnerable,
+               "v0.8.11: holo.mdl starts invulnerable and hidden when renderamt=0");
+
+        sim.fire_target("lift1");
+        for (int i = 0; i < 30; ++i) {
+            sim.step({0.0f, 0.0f, 36.0f}, {0.0f, 64.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        }
+        expect(!sim.is_entity_moving(1), "v0.8.11: func_train stops at path_corner with SF_CORNER_WAITFORTRIG (no infinite loop)");
+
+        sim.fire_target("show_holo");
+        expect(sim.npcs()[0].visible, "v0.8.11: env_render reveals target NPC");
+        expect(!sim.damage_npc(sim.npcs()[0].id, 100.0f) && sim.npcs()[0].alive,
+               "v0.8.11: Invulnerable hologram cannot be killed");
+
+        sim.fire_target("say_holo");
+        const auto sents = sim.take_sentence_events();
+        expect(sents.size() == 1u && sents[0].sentence == "HOLO_INTRO",
+               "v0.8.11: scripted_sentence emits stripped SentenceEvent");
+
+        for (int i = 0; i < 15; ++i) {
+            sim.step({0.0f, 0.0f, 36.0f}, {0.0f, 64.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, true, 0.05f);
+        }
+        expect(sim.entity_world_pivot(3).x > 1.0f,
+               "v0.8.11: momentary_rot_button drives momentary_door on USE hold");
+
+        sim.step({300.0f, 0.0f, 16.0f}, {300.0f, 64.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        const auto pks = sim.take_pickup_events();
+        expect(!pks.empty() && pks[0].kind == gsr::world::PickupKind::LongJump,
+               "v0.8.11: item_longjump pickup collected");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2064,10 +2156,11 @@ int main() {
     test_v088_pre090_gate();
     test_v089_hl1_weapons_and_tram_transitions();
     test_v0810_audit_hardening();
+    test_v0811_hazard_course_entities();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.10 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.11 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";
