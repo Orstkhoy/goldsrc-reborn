@@ -4,7 +4,7 @@ A modern, clean-room **C++20** successor to **Xash3D-FWGS**, built around a nati
 
 > **Goal:** Run classic GoldSrc games and mods (Half-Life 1, Counter-Strike 1.6, community mods) at locked **120+ FPS** across Android, Windows, and Linux — starting with a laser-focused **Vulkan** backend while keeping a thin RHI seam for future backends (DirectX 12, Metal).
 
-## Current Status — `v0.8.5`
+## Current Status — `v0.8.6`
 
 - **Vulkan World & Translucent Rendering:** Full BSP v30 world rendering with overbright lightmaps, animated lightstyles, custom TGA skyboxes, PVS culling, dedicated alpha/additive translucent brush pipelines (`rendermode 2` glass & `rendermode 5` light cones), dynamic impact sparks, and oriented bullet-hole decals.
 - **Authentic GoldSrc Models & Weapons:** Native MDL v10 parser with RLE bone animation, SLERP interpolation, external `*t.mdl` texture models, and external `*01.mdl`–`*08.mdl` sequence groups — powering first-person weapon viewmodels (`v_*.mdl`), 3D world pickups (`w_*.mdl`), multiplayer player models (`player/*.mdl`), and animated NPCs.

@@ -375,6 +375,8 @@ Result<Mdl10Model> parse_mdl10(
     const i32 bone_index      = read_le<i32>(bytes.data() + 144);
     const i32 num_seqs        = read_le<i32>(bytes.data() + 164);
     const i32 seq_index       = read_le<i32>(bytes.data() + 168);
+    const i32 num_seqgroups   = read_le<i32>(bytes.data() + 172);
+    const i32 seqgroup_index  = read_le<i32>(bytes.data() + 176);
     const i32 num_bodyparts   = read_le<i32>(bytes.data() + 204);
     const i32 bodypart_index  = read_le<i32>(bytes.data() + 208);
 
@@ -413,12 +415,14 @@ Result<Mdl10Model> parse_mdl10(
             seq.name.assign(sname, slen);
             const f32 raw_fps = read_le<f32>(s + 32);
             seq.fps = std::isfinite(raw_fps) ? std::max(1.0f, raw_fps) : 1.0f;
+            // Authentic GoldSrc mstudioseqdesc_t (176 bytes):
+            //   32: fps, 36: flags (STUDIO_LOOPING=1), 56: numframes, 120: numblends, 124: animindex, 156: seqgroup
             const i32 flags = read_le<i32>(s + 36);
-            seq.looping = (flags & 1) != 0 || true; // Default loop for idle/world prop animations
-            const i32 nframes = std::clamp(read_le<i32>(s + 52), 1, 2048);
+            seq.looping = (flags & 1) != 0;
+            const i32 nframes = std::clamp(read_le<i32>(s + 56), 1, 2048);
             seq.num_frames = static_cast<u32>(nframes);
-            const i32 anim_index = read_le<i32>(s + 100);
-            const i32 seq_group  = read_le<i32>(s + 104);
+            const i32 anim_index = read_le<i32>(s + 124);
+            const i32 seq_group  = read_le<i32>(s + 156);
 
             const std::size_t seq_poses = static_cast<std::size_t>(seq.num_frames) * out.bones.size();
             if (seq_poses > kMaxMdlTotalPoses - total_poses) {
@@ -428,13 +432,21 @@ Result<Mdl10Model> parse_mdl10(
             seq.frames.resize(seq_poses);
 
             std::span<const u8> anim_src{};
+            i32 eff_anim_index = anim_index;
             if (seq_group == 0) {
                 anim_src = bytes;
+                // Add mstudioseqgroup_t::data (offset 100 in 104-byte struct) if present
+                if (num_seqgroups > 0 && table_in_bounds(bytes.size(), seqgroup_index, 1, 104u)) {
+                    const i32 sg_data = read_le<i32>(bytes.data() + static_cast<std::size_t>(seqgroup_index) + 100u);
+                    if (sg_data > 0 && sg_data <= static_cast<i32>(bytes.size()) - eff_anim_index) {
+                        eff_anim_index += sg_data;
+                    }
+                }
             } else if (seq_group > 0 && static_cast<std::size_t>(seq_group - 1) < ext_seqgroup_mdls.size()) {
                 anim_src = ext_seqgroup_mdls[static_cast<std::size_t>(seq_group - 1)];
             }
-            const bool valid_anim = (!anim_src.empty() && anim_index > 0 &&
-                                     table_in_bounds(anim_src.size(), anim_index, static_cast<i32>(out.bones.size()), 12u));
+            const bool valid_anim = (!anim_src.empty() && eff_anim_index > 0 &&
+                                     table_in_bounds(anim_src.size(), eff_anim_index, static_cast<i32>(out.bones.size()), 12u));
             seq.has_anim_data = valid_anim;
 
             for (u32 f = 0; f < seq.num_frames; ++f) {
@@ -444,7 +456,7 @@ Result<Mdl10Model> parse_mdl10(
                     for (int c = 0; c < 6; ++c) ch[c] = bone.value[c];
 
                     if (valid_anim) {
-                        const std::size_t anim_entry_ofs = static_cast<std::size_t>(anim_index) + bi * 12u;
+                        const std::size_t anim_entry_ofs = static_cast<std::size_t>(eff_anim_index) + bi * 12u;
                         for (int c = 0; c < 6; ++c) {
                             const u16 rel_ofs = read_le<u16>(anim_src.data() + anim_entry_ofs + c * 2u);
                             if (rel_ofs != 0 && static_cast<std::size_t>(rel_ofs) <= (anim_src.size() - anim_entry_ofs)) {

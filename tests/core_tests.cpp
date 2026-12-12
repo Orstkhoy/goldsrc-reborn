@@ -230,8 +230,9 @@ void test_animated_mdl10_rle_and_slerp() {
     std::memcpy(mdl.data() + seq_ofs, "idle", 4);
     write_le<gsr::f32>(mdl, static_cast<std::size_t>(seq_ofs) + 32, 10.0f);
     write_le<gsr::i32>(mdl, static_cast<std::size_t>(seq_ofs) + 36, 1); // looping
-    write_le<gsr::i32>(mdl, static_cast<std::size_t>(seq_ofs) + 52, 2); // 2 frames
-    write_le<gsr::i32>(mdl, static_cast<std::size_t>(seq_ofs) + 100, anim_ofs);
+    write_le<gsr::i32>(mdl, static_cast<std::size_t>(seq_ofs) + 56, 2); // numframes at offset 56
+    write_le<gsr::i32>(mdl, static_cast<std::size_t>(seq_ofs) + 124, anim_ofs); // animindex at offset 124
+    write_le<gsr::i32>(mdl, static_cast<std::size_t>(seq_ofs) + 156, 0); // seqgroup at offset 156
 
     // Geometry: 3 verts, 3 norms, 1 tri strip
     const gsr::i32 vert_ofs = static_cast<gsr::i32>(mdl.size());
@@ -1633,7 +1634,7 @@ int main() {
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.5 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.6 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

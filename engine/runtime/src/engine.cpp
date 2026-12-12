@@ -394,7 +394,7 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("crosshair", "1", "Render center crosshair (0/1)");
     console_.register_cvar("r_drawviewmodel", "1", "Render first-person 3D weapon viewmodel (0/1)");
     console_.register_cvar("vm_debug", "0", "Show live Viewmodel Debugger HUD overlay (0/1)");
-    console_.register_cvar("vm_rot_mode", "0", "Viewmodel axis preset (0..5: 0=id, 1=+90Y, 2=-90Y, 3=180Y, 4=+90X, 5=-90X)");
+    console_.register_cvar("vm_rot_mode", "1", "Viewmodel axis preset (0..5: 1=Authentic GoldSrc StudioDrawViewModel)");
     console_.register_cvar("vm_offset_x", "0.0", "Viewmodel camera-space X offset");
     console_.register_cvar("vm_offset_y", "-1.0", "Viewmodel camera-space Y offset");
     console_.register_cvar("vm_offset_z", "0.0", "Viewmodel camera-space Z offset");
@@ -506,7 +506,7 @@ void Engine::register_default_cvars_and_commands() {
     });
 
     console_.register_command("vm_reset", [this](const std::vector<std::string>&) {
-        console_.set_cvar("vm_rot_mode", "0");
+        console_.set_cvar("vm_rot_mode", "1");
         console_.set_cvar("vm_offset_x", "0.0");
         console_.set_cvar("vm_offset_y", "-1.0");
         console_.set_cvar("vm_offset_z", "0.0");
@@ -520,7 +520,7 @@ void Engine::register_default_cvars_and_commands() {
 
     console_.register_command("vm_dump", [this](const std::vector<std::string>&) {
         const auto& spec = weapons_.active_spec();
-        const int rm = static_cast<int>(console_.get_float("vm_rot_mode", 0.0f));
+        const int rm = static_cast<int>(console_.get_float("vm_rot_mode", 1.0f));
         auto fmt = [](f32 v) {
             char b[32];
             std::snprintf(b, sizeof(b), "%.2f", v);
@@ -1896,6 +1896,11 @@ void Engine::update_animated_studios(f32 time_seconds) {
         const f32 sy = std::sin(inst.yaw_radians);
 
         if (!inst.model.sequences.empty()) {
+            if (!npc_dead && seq_idx < inst.model.sequences.size()) {
+                const auto& sq = inst.model.sequences[seq_idx];
+                const f32 dur = (sq.fps > 1e-3f && sq.num_frames > 1) ? static_cast<f32>(sq.num_frames) / sq.fps : 0.0f;
+                if (dur > 1e-3f) pose_time = std::fmod(std::max(0.0f, pose_time), dur);
+            }
             formats::evaluate_mdl10_pose(inst.model, seq_idx, pose_time, scratch_pose_verts_);
             scratch_gpu_verts_.resize(scratch_pose_verts_.size());
             for (std::size_t i = 0; i < scratch_pose_verts_.size(); ++i) {
@@ -2434,7 +2439,7 @@ void Engine::upload_active_viewmodel() {
             active_vm_mdl_ = std::move(parsed).value();
             active_vm_is_mdl_ = true;
 
-            active_vm_rot_mode_ = std::clamp(static_cast<int>(console_.get_float("vm_rot_mode", 0.0f)), 0, 5);
+            active_vm_rot_mode_ = std::clamp(static_cast<int>(console_.get_float("vm_rot_mode", 1.0f)), 0, 5);
             auto xf_vm = [&](const formats::MdlVertex& v) -> rhi::WorldVertexData {
                 f32 px = v.pos[0], py = v.pos[1], pz = v.pos[2];
                 f32 nx = v.normal[0], ny = v.normal[1], nz = v.normal[2];
@@ -2529,9 +2534,15 @@ void Engine::update_viewmodel_animation() {
         seq_idx = find_seq({"idle"}).value_or(0u);
     }
 
-    formats::evaluate_mdl10_pose(active_vm_mdl_, seq_idx, weapons_.anim_time(), scratch_vm_pose_);
+    f32 vm_t = weapons_.anim_time();
+    if (state == 0 && seq_idx < active_vm_mdl_.sequences.size()) {
+        const auto& sq = active_vm_mdl_.sequences[seq_idx];
+        const f32 dur = (sq.fps > 1e-3f && sq.num_frames > 1) ? static_cast<f32>(sq.num_frames) / sq.fps : 0.0f;
+        if (dur > 1e-3f) vm_t = std::fmod(std::max(0.0f, vm_t), dur);
+    }
+    formats::evaluate_mdl10_pose(active_vm_mdl_, seq_idx, vm_t, scratch_vm_pose_);
     scratch_vm_gpu_.resize(scratch_vm_pose_.size());
-    active_vm_rot_mode_ = std::clamp(static_cast<int>(console_.get_float("vm_rot_mode", 0.0f)), 0, 5);
+    active_vm_rot_mode_ = std::clamp(static_cast<int>(console_.get_float("vm_rot_mode", 1.0f)), 0, 5);
     for (std::size_t i = 0; i < scratch_vm_pose_.size(); ++i) {
         const auto& v = scratch_vm_pose_[i];
         f32 px = v.pos[0], py = v.pos[1], pz = v.pos[2];
