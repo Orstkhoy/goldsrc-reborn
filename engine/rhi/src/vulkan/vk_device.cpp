@@ -451,6 +451,100 @@ public:
         return vsync_enabled_;
     }
 
+    void set_texture_filter(bool linear, f32 anisotropy) override {
+        const f32 clamped_aniso = std::clamp(anisotropy, 1.0f, 16.0f);
+        if (linear == filter_linear_ && std::abs(clamped_aniso - requested_anisotropy_) < 0.01f) {
+            return;
+        }
+        filter_linear_ = linear;
+        requested_anisotropy_ = clamped_aniso;
+        if (device_ == VK_NULL_HANDLE || diffuse_sampler_ == VK_NULL_HANDLE) {
+            return;
+        }
+
+        wait_idle();
+
+        const VkSamplerCreateInfo diff_samp = build_diffuse_sampler_info();
+        VkSampler new_sampler = VK_NULL_HANDLE;
+        if (vkCreateSampler(device_, &diff_samp, nullptr, &new_sampler) != VK_SUCCESS) {
+            core::log_warn("RHI/Vulkan", "Failed to recreate diffuse sampler for live texture filter change.");
+            return;
+        }
+
+        const VkSampler old_sampler = diffuse_sampler_;
+        diffuse_sampler_ = new_sampler;
+
+        std::vector<VkDescriptorImageInfo> infos;
+        std::vector<VkDescriptorSet> targets;
+        const std::size_t world_count = std::min(world_desc_sets_.size(), world_textures_.size());
+        const std::size_t dyn_model_count = std::min(dyn_ent_model_desc_sets_.size(), dyn_ent_model_textures_.size());
+        const std::size_t vm_count = std::min(vm_desc_sets_.size(), vm_textures_.size());
+        infos.reserve(world_count + dyn_model_count + vm_count + 1u);
+        targets.reserve(world_count + dyn_model_count + vm_count + 1u);
+
+        for (std::size_t i = 0; i < world_count; ++i) {
+            if (world_desc_sets_[i] != VK_NULL_HANDLE && world_textures_[i].view != VK_NULL_HANDLE) {
+                infos.push_back({diffuse_sampler_, world_textures_[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+                targets.push_back(world_desc_sets_[i]);
+            }
+        }
+        if (dyn_ent_desc_set_ != VK_NULL_HANDLE && dyn_ent_tex_.view != VK_NULL_HANDLE) {
+            infos.push_back({diffuse_sampler_, dyn_ent_tex_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+            targets.push_back(dyn_ent_desc_set_);
+        }
+        for (std::size_t i = 0; i < dyn_model_count; ++i) {
+            if (dyn_ent_model_desc_sets_[i] != VK_NULL_HANDLE && dyn_ent_model_textures_[i].view != VK_NULL_HANDLE) {
+                infos.push_back({diffuse_sampler_, dyn_ent_model_textures_[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+                targets.push_back(dyn_ent_model_desc_sets_[i]);
+            }
+        }
+        for (std::size_t i = 0; i < vm_count; ++i) {
+            if (vm_desc_sets_[i] != VK_NULL_HANDLE && vm_textures_[i].view != VK_NULL_HANDLE) {
+                infos.push_back({diffuse_sampler_, vm_textures_[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+                targets.push_back(vm_desc_sets_[i]);
+            }
+        }
+
+        if (!infos.empty()) {
+            std::vector<VkWriteDescriptorSet> writes;
+            writes.reserve(infos.size());
+            for (std::size_t i = 0; i < infos.size(); ++i) {
+                writes.push_back(VkWriteDescriptorSet{
+                    VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    nullptr,
+                    targets[i],
+                    0u,
+                    0u,
+                    1u,
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    &infos[i],
+                    nullptr,
+                    nullptr
+                });
+            }
+            vkUpdateDescriptorSets(device_, static_cast<u32>(writes.size()), writes.data(), 0u, nullptr);
+        }
+
+        if (old_sampler != VK_NULL_HANDLE) {
+            vkDestroySampler(device_, old_sampler, nullptr);
+        }
+
+        core::log_info(
+            "RHI/Vulkan",
+            std::string("Updated texture filter: ") + (filter_linear_ ? "Linear" : "Nearest") +
+                ", anisotropy=" + std::to_string(static_cast<u32>(diff_samp.maxAnisotropy)) + "x (" +
+                std::to_string(infos.size()) + " descriptor sets rebound)."
+        );
+    }
+
+    [[nodiscard]] bool texture_filter_linear() const noexcept override {
+        return filter_linear_;
+    }
+
+    [[nodiscard]] f32 texture_anisotropy() const noexcept override {
+        return requested_anisotropy_;
+    }
+
     Result<bool> upload_hud_font(const WorldTextureData& atlas) override {
         return upload_ui_texture(UiTextureSlot::Font, atlas);
     }
@@ -1923,22 +2017,33 @@ private:
         return true;
     }
 
-    bool create_world_skybox_sprite_pipelines() {
+    [[nodiscard]] VkSamplerCreateInfo build_diffuse_sampler_info() const noexcept {
         VkSamplerCreateInfo diff_samp{};
         diff_samp.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-        diff_samp.magFilter = VK_FILTER_LINEAR;
-        diff_samp.minFilter = VK_FILTER_LINEAR;
-        diff_samp.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        const VkFilter filter = filter_linear_ ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+        diff_samp.magFilter = filter;
+        diff_samp.minFilter = filter;
+        diff_samp.mipmapMode = filter_linear_ ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
         diff_samp.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
         diff_samp.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
         diff_samp.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        if (max_anisotropy_ > 1.0f) {
-            diff_samp.anisotropyEnable = VK_TRUE;
-            diff_samp.maxAnisotropy = max_anisotropy_;
-        }
+        const bool use_aniso = (requested_anisotropy_ > 1.0f && max_anisotropy_ > 1.0f);
+        diff_samp.anisotropyEnable = use_aniso ? VK_TRUE : VK_FALSE;
+        diff_samp.maxAnisotropy = use_aniso
+            ? std::clamp(requested_anisotropy_, 1.0f, max_anisotropy_)
+            : 1.0f;
+        return diff_samp;
+    }
+
+    bool create_world_skybox_sprite_pipelines() {
+        const VkSamplerCreateInfo diff_samp = build_diffuse_sampler_info();
         if (vkCreateSampler(device_, &diff_samp, nullptr, &diffuse_sampler_) != VK_SUCCESS) return false;
 
-        VkSamplerCreateInfo clamp_samp = diff_samp;
+        VkSamplerCreateInfo clamp_samp{};
+        clamp_samp.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        clamp_samp.magFilter = VK_FILTER_LINEAR;
+        clamp_samp.minFilter = VK_FILTER_LINEAR;
+        clamp_samp.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
         clamp_samp.anisotropyEnable = VK_FALSE;
         clamp_samp.maxAnisotropy = 1.0f;
         clamp_samp.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -3292,6 +3397,8 @@ private:
     u32 requested_width_ = 1280;
     u32 requested_height_ = 720;
     f32 max_anisotropy_ = 1.0f;
+    bool filter_linear_ = true;
+    f32 requested_anisotropy_ = 8.0f;
     std::string pipeline_cache_path_;
     VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
     bool vsync_enabled_ = false;
@@ -3467,7 +3574,7 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
     );
 
     const f32 max_aniso = (enabled_features.samplerAnisotropy == VK_TRUE)
-        ? std::min(8.0f, std::max(1.0f, props.limits.maxSamplerAnisotropy))
+        ? std::min(16.0f, std::max(1.0f, props.limits.maxSamplerAnisotropy))
         : 1.0f;
 
     auto vk_dev = std::make_unique<VulkanDevice>(

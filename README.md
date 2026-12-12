@@ -11,7 +11,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#-downloads) · [What's New in v0.8.19](#-whats-new-in-v0819) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#-downloads) · [What's New in v0.8.20](#-whats-new-in-v0820) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -25,15 +25,22 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.19-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.8.19-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
-| **Linux x64** | `goldsrc-reborn-v0.8.19-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.20-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.8.20-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
+| **Linux x64** | `goldsrc-reborn-v0.8.20-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## What's New in `v0.8.19` — Full-Codebase Audit Fixes, Radar/HUD, Bots, Vulkan Shaders, Voice & Android Controls
+## What's New in `v0.8.20` — Dedicated Bot Models & Tactical AI, Graphics Settings & Desktop Fullscreen
+
+- **Authentic Animated CS 1.6 Bot & Hostage Models + Held Weapons:** Replaced blocky placeholder bot boxes with real skeletal-animated GoldSrc `.mdl` player models (`urban`, `gsg9`, `sas`, `gign` for Counter-Terrorists; `terror`, `leet`, `arctic`, `guerilla` for Terrorists) and hostage models (`hostage.mdl` / `scientist.mdl`), complete with automatic floor alignment, full animation state transitions (`Idle`, `Run`, `Crouch`, `Shoot`, `Reload`, `Plant`, `Defuse`, and `Dead` corpse animations held for 3.5s), and each living bot holding its real equipped `models/w_*.mdl` weapon (or `w_c4.mdl` while planting).
+- **BSP NavGraph A* Pathfinding & Tactical Bot Behaviour:** Added automatic BSP walkable navigation graph generation (`build_nav_graph`, flood-fill up to 384 nodes with stair step-up validation) and A* pathfinding (`find_nav_path`) so bots route around walls, corridors, bombsites, and hostage zones cleanly instead of walking into obstacles. Upgraded combat AI with difficulty-tuned reaction times (`Easy`–`Expert`), realistic magazine tracking & 2.1s reload cycles (`items/9mmclip1.wav`), controlled 3–5 shot rifle bursts, lateral combat strafing with collision checks, tactical crouching (+18% accuracy), strategic HE/Flashbang throws, gunfire sound awareness (`alert_sound`), and team CS radio callouts (`enemys`, `fireinhole`, `ct_inpos`, `stormfront`).
+- **Desktop Fullscreen Toggle (Windows & Linux):** Added instant borderless fullscreen support on Windows (Win32 `WS_POPUP` monitor-aware sizing + `ClipCursor` preservation) and Linux (X11 EWMH `_NET_WM_STATE_FULLSCREEN`), controllable anytime via **`F11`**, **`Alt+Enter`**, console (`r_fullscreen 0`/`1`), or the new **Graphics Settings** menu.
+- **Live Graphics Settings Menu & Persisted Config (`gsr_settings.cfg`):** Added a dedicated **Settings → `GRAPHICS SETTINGS...`** page on desktop (and matching graphics options in Android **Options**) with live Vulkan sampler switching (no map reload required!): **Display Mode** (`r_fullscreen`), **VSync** (`gl_vsync`), **FPS Cap** (`fps_max`), **Field of View** (`default_fov`), **Texture Filtering** (`r_texture_filter`: Linear vs Retro Nearest), **Anisotropic Filtering** (`r_anisotropy`: 1x–16x), **Overbright Lighting** (`r_overbright`), **Dynamic Lights** (`r_dynamic`), **Fullbright Mode** (`r_fullbright`), **Viewmodel Hand** (`cl_righthand`), and **Viewmodel FOV** (`vm_fov`), saved automatically to `gsr_settings.cfg`.
+
+### Previous Release (`v0.8.19` — Full-Codebase Audit Fixes, Radar/HUD, Bots, Vulkan Shaders, Voice & Android Controls)
 
 - **Counter-Strike 1.6 Gameplay & Bot AI Overhaul:** Fixed CT bots getting stuck on walls en route to planted C4 (lateral detour routing + alternating corner steering), preserved C4 on `bot_kick`/`bot_kill`/`bot_quota` reductions, taught T bots to pick up dropped C4, floor-snapped bot-dropped gear, unified the dual C4 timers so detonation always triggers VFX/damage, fixed hostage-map timeouts awarding Terrorist wins, fixed hostage gravity/escort/reward rules, eliminated the infinite-ammo drop/pickup exploit, fixed wall-clipping grenades and HE friendly-fire/LOS rules, enforced CS 1.6 armor penetration + Helmet math, blocked firing during freeze time/defusal, fixed Spectator mode & `cs_team` slaying, and fixed Buy Menu / console `buy` loopholes (`$350` Helmet upgrade, slot-specific ammo refills, buyzone enforcement).
 - **CS 1.6 Radar, Flashbang, Scoreboard & HUD Fixes:** Fixed CS radar blip orientation (90° CCW & inverted yaw bug) and removed the fake static C4 fallback dot; moved flashbang whiteout to draw *on top* of sniper scope, crosshair, radar, and HUD; added Spectator HUD banners and CS scoreboard Spectator rows; fixed right-edge `$16000` cash/ammo clipping, console text wrapping/truncation, and overlapping menus.

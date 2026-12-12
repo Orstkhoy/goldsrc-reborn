@@ -4,6 +4,8 @@
 #include "gsr/formats/bsp30.hpp"
 #include "gsr/physics/bsp_collision.hpp"
 
+#include <array>
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -71,10 +73,22 @@ struct CsGrenade {
     i32 owner_bot_id = -1;
 };
 
+enum class CsBotAnimState : u8 {
+    Idle = 0,
+    Run,
+    Crouch,
+    Shoot,
+    Reload,
+    Plant,
+    Defuse,
+    Dead
+};
+
 struct CsBot {
     i32 id = 0;
     std::string name;
     u8 team = kCsTeamT; // 1 = T, 2 = CT
+    u8 model_variant = 0u; // 0..3 round-robin per team (CT: urban/gsg9/sas/gign, T: terror/leet/arctic/guerilla)
     Vec3 pos_g{};
     Vec3 vel_g{};
     f32 yaw_rad = 0.0f;
@@ -84,20 +98,34 @@ struct CsBot {
     bool has_defuse_kit = false;
     bool has_c4 = false;
     bool alive = true;
+    bool crouching = false;
     int money = 800;
     int kills = 0;
     int deaths = 0;
     std::string weapon_classname = "weapon_glock18";
     std::string weapon_name = "Glock 18";
-    int clip = 20;
+    std::string weapon_worldmodel = "models/w_glock18.mdl";
+    i32 clip = 30;
+    i32 max_clip = 30;
     f32 fire_cooldown = 0.0f;
     f32 reload_timer = 0.0f;
     f32 reaction_timer = 0.0f;
     f32 strafe_dir = 1.0f;
     f32 strafe_timer = 0.0f;
+    f32 burst_timer = 0.0f;
+    int burst_shots = 0;
+    f32 grenade_cooldown = 8.0f;
+    bool has_he = false;
+    bool has_flash = false;
+    Vec3 investigate_pos_g{};
+    f32 investigate_timer = 0.0f;
+    std::vector<Vec3> nav_path;
+    std::size_t nav_path_idx = 0u;
     f32 stuck_timer = 0.0f;
     Vec3 goal_g{};
     f32 anim_phase = 0.0f;
+    CsBotAnimState anim_state = CsBotAnimState::Idle;
+    f32 death_timer = 0.0f;
 
     // Internal simulation timers
     f32 plant_timer = 0.0f;
@@ -106,6 +134,7 @@ struct CsBot {
     f32 roam_timer = 0.0f;
     f32 detour_timer = 0.0f;
     f32 steer_dir = 1.0f;
+    bool has_active_target = false;
     Vec3 last_pos_g{};
 };
 
@@ -319,7 +348,12 @@ public:
 
     [[nodiscard]] bool is_line_blocked_by_smoke(Vec3 a, Vec3 b) const noexcept;
 
-    // 5. Offline CS Bots
+    // 5. Offline CS Bots & Automatic BSP NavGraph
+    void build_nav_graph(const physics::BspCollisionWorld& col);
+    [[nodiscard]] std::size_t nav_node_count() const noexcept { return nav_nodes_.size(); }
+    [[nodiscard]] bool find_nav_path(Vec3 from_g, Vec3 to_g, std::vector<Vec3>& out_path) const;
+    void alert_sound(Vec3 pos_g, u8 source_team, f32 hear_radius = 900.0f);
+
     void set_bot_difficulty(int difficulty) noexcept;
     void set_bot_knives_only(bool enabled) noexcept { settings_.bot_knives_only = enabled; }
     void set_bot_pistols_only(bool enabled) noexcept { settings_.bot_pistols_only = enabled; }
@@ -415,6 +449,11 @@ private:
         bool is_melee = false;
     };
 
+    struct NavNode {
+        Vec3 pos_g{};
+        std::vector<u16> neighbors;
+    };
+
     [[nodiscard]] u32 next_rand() noexcept;
     [[nodiscard]] f32 rand_unit() noexcept;
     [[nodiscard]] f32 rand_range(f32 lo, f32 hi) noexcept;
@@ -424,6 +463,8 @@ private:
     void equip_bot_for_round(CsBot& bot);
     [[nodiscard]] Vec3 pick_spawn_for_team(u8 team, std::size_t index, f32& out_yaw) const noexcept;
     [[nodiscard]] Vec3 pick_bot_goal(const CsBot& bot);
+    void assign_bot_goal(CsBot& bot, Vec3 goal_g);
+    void try_play_radio(u8 team, std::string_view wav, Vec3 pos_g, CsMatchEvents& out_events);
     void move_actor_with_collision(
         Vec3& pos_g,
         Vec3& vel_g,
@@ -444,6 +485,9 @@ private:
     std::vector<DroppedWeapon> dropped_weapons_;
     std::vector<CsGrenade> grenades_;
     std::vector<CsBot> bots_;
+    std::vector<NavNode> nav_nodes_;
+    bool nav_build_attempted_ = false;
+    std::array<f32, 3> radio_cooldown_s_{{0.0f, 0.0f, 0.0f}};
 
     CsBombState bomb_{};
     CsBotSettings settings_{};

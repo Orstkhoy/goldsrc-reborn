@@ -40,6 +40,9 @@ public:
     virtual bool render_demo_frame(const FrameInput& input) = 0;
     virtual void set_vsync(bool enabled) { (void)enabled; }
     [[nodiscard]] virtual bool vsync_enabled() const noexcept { return false; }
+    virtual void set_texture_filter(bool linear, f32 anisotropy) { (void)linear; (void)anisotropy; }
+    [[nodiscard]] virtual bool texture_filter_linear() const noexcept { return true; }
+    [[nodiscard]] virtual f32 texture_anisotropy() const noexcept { return 8.0f; }
     virtual void wait_idle() = 0;
 };
 

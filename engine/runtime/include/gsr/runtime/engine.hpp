@@ -265,6 +265,7 @@ private:
     struct CachedWorldMdl {
         formats::Mdl10Model model;
         u32 tex_base = 0;
+        f32 rest_min_y = 0.0f;
         bool valid = false;
     };
     const CachedWorldMdl* get_or_load_world_mdl(std::string_view rel_path);

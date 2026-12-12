@@ -3299,6 +3299,100 @@ void test_v0819_audit_fixes() {
     }
 }
 
+
+static void test_v0820_bots_and_graphics() {
+    using namespace gsr;
+
+    // 1. Bot model variants, weapon worldmodels, animation states, reload, sound alert & BSP NavGraph
+    {
+        world::CsMatchSystem match;
+        formats::BspWorldMesh dummy_mesh{};
+        std::vector<formats::BspEntityData> ents;
+        auto add_spawn = [&](const char* cls, f32 x, f32 y, f32 z) {
+            formats::BspEntityData e{};
+            e.classname = cls;
+            e.kv["origin"] = std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(z);
+            ents.push_back(std::move(e));
+        };
+        for (int i = 0; i < 4; ++i) {
+            add_spawn("info_player_start", -200.0f + i * 64.0f, 0.0f, 40.0f);
+            add_spawn("info_player_deathmatch", 200.0f + i * 64.0f, 0.0f, 40.0f);
+        }
+        match.load_from_bsp_entities(ents, dummy_mesh);
+        match.set_bot_difficulty(2);
+        match.set_bot_quota(6, world::kCsTeamCT);
+        expect(match.bots().size() == 6u, "v0.8.20: bot_quota spawns 6 bots");
+
+        bool saw_distinct_variants = false;
+        u8 first_var = match.bots().empty() ? 0u : match.bots()[0].model_variant;
+        for (const auto& b : match.bots()) {
+            if (b.model_variant != first_var) saw_distinct_variants = true;
+            expect(!b.weapon_worldmodel.empty(), "v0.8.20: bot has non-empty weapon_worldmodel");
+            expect(b.max_clip > 0 && b.clip > 0, "v0.8.20: bot starts with loaded magazine");
+        }
+        expect(saw_distinct_variants, "v0.8.20: bots receive round-robin model variants (0..3)");
+
+        // Test BSP NavGraph flood-fill & A* pathfinding on the real bundled testchamber BSP
+        const auto bsp_bytes = formats::generate_testchamber_bsp30();
+        physics::BspCollisionWorld col;
+        expect(col.load_from_bsp30(bsp_bytes).ok(), "v0.8.20: testchamber BSP loads into collision world");
+        match.build_nav_graph(col);
+        expect(match.nav_node_count() > 0u, "v0.8.20: build_nav_graph generates walkable nav nodes");
+        std::vector<Vec3> path;
+        const bool found = match.find_nav_path({-200.0f, 0.0f, 40.0f}, {200.0f, 0.0f, 40.0f}, path);
+        expect(found && !path.empty(), "v0.8.20: A* find_nav_path returns path between spawns");
+
+        // Test sound awareness alert
+        match.alert_sound({0.0f, 0.0f, 40.0f}, world::kCsTeamCT, 1200.0f);
+        bool any_alerted = false;
+        for (const auto& b : match.bots()) {
+            if (b.team == world::kCsTeamT && b.investigate_timer > 0.0f) {
+                any_alerted = true;
+                break;
+            }
+        }
+        expect(any_alerted, "v0.8.20: alert_sound triggers enemy bot investigation");
+
+        // Test dead bot state & death_timer advance
+        world::CsMatchEvents ev{};
+        const i32 target_id = match.bots()[0].id;
+        const bool killed = match.damage_bot(target_id, 500.0f, true, "Tester", "AK-47", ev, 1.0f, world::kCsTeamCT, &col);
+        expect(killed, "v0.8.20: lethal headshot kills bot");
+        expect(match.bots()[0].anim_state == world::CsBotAnimState::Dead, "v0.8.20: killed bot enters Dead anim_state");
+    }
+
+    // 2. Graphics Settings CVars & Engine live wiring (r_fullscreen, r_texture_filter, r_anisotropy, r_overbright, r_dynamic)
+    {
+        runtime::Engine engine;
+        runtime::EngineConfig cfg{};
+        cfg.graphics_backend = rhi::BackendType::Null;
+        cfg.enable_audio = false;
+        cfg.load_default_testchamber = true;
+        expect(engine.initialize(cfg).ok(), "v0.8.20: engine initializes cleanly");
+        expect(engine.console().find_cvar("r_fullscreen") != nullptr, "v0.8.20: r_fullscreen CVar registered");
+        expect(engine.console().find_cvar("r_texture_filter") != nullptr, "v0.8.20: r_texture_filter CVar registered");
+        expect(engine.console().find_cvar("r_anisotropy") != nullptr, "v0.8.20: r_anisotropy CVar registered");
+        expect(engine.console().find_cvar("r_overbright") != nullptr, "v0.8.20: r_overbright CVar registered");
+        expect(engine.console().find_cvar("r_dynamic") != nullptr, "v0.8.20: r_dynamic CVar registered");
+
+        engine.execute_command("r_fullscreen 1");
+        engine.execute_command("r_texture_filter 0");
+        engine.execute_command("r_anisotropy 16");
+        engine.execute_command("r_overbright 2.20");
+        engine.execute_command("r_dynamic 0");
+        expect(engine.console().get_bool("r_fullscreen", false), "v0.8.20: r_fullscreen toggles to 1");
+        expect(!engine.console().get_bool("r_texture_filter", true), "v0.8.20: r_texture_filter toggles to 0 (nearest)");
+        expect(engine.console().get_float("r_anisotropy", 0.0f) == 16.0f, "v0.8.20: r_anisotropy sets to 16");
+        expect(engine.console().get_float("r_overbright", 0.0f) > 2.1f, "v0.8.20: r_overbright updates live");
+        expect(!engine.console().get_bool("r_dynamic", true), "v0.8.20: r_dynamic toggles to 0");
+
+        rhi::FrameInput fi{};
+        fi.time_seconds = 0.05f;
+        expect(engine.render_frame(fi), "v0.8.20: render_frame succeeds with updated graphics settings");
+        engine.shutdown();
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -3337,10 +3431,11 @@ int main() {
     test_v0817_bots_objectives_and_voice();
     test_v0818_gameplay_fixes();
     test_v0819_audit_fixes();
+    test_v0820_bots_and_graphics();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.19 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.20 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

@@ -132,6 +132,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var optFov = 90
     private var optSensitivity = 1.0f
     private var optInvertY = false
+    private var optTextureFilter = 1
+    private var optAnisotropy = 1
     private var optOverbright = 1.85f
     private var optGravity = 800
     private var optMaxSpeed = 320
@@ -1052,6 +1054,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         optFov = prefs.getInt("default_fov", 90).coerceIn(60, 120)
         optSensitivity = prefs.getFloat("sensitivity", 1.0f).coerceIn(0.2f, 4.0f)
         optInvertY = prefs.getBoolean("m_invert_y", false)
+        optTextureFilter = prefs.getInt("r_texture_filter", 1).coerceIn(0, 1)
+        optAnisotropy = prefs.getInt("r_anisotropy", 1).let { if (it in listOf(1, 2, 4, 8, 16)) it else 1 }
         optOverbright = prefs.getFloat("r_overbright", 1.85f).coerceIn(1.0f, 2.5f)
         optGravity = prefs.getInt("sv_gravity", 800).coerceIn(100, 1200)
         optMaxSpeed = prefs.getInt("sv_maxspeed", 320).coerceIn(150, 600)
@@ -1078,6 +1082,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             .putInt("default_fov", optFov)
             .putFloat("sensitivity", optSensitivity)
             .putBoolean("m_invert_y", optInvertY)
+            .putInt("r_texture_filter", optTextureFilter)
+            .putInt("r_anisotropy", optAnisotropy)
             .putFloat("r_overbright", optOverbright)
             .putInt("sv_gravity", optGravity)
             .putInt("sv_maxspeed", optMaxSpeed)
@@ -1101,10 +1107,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             val safeName = optPlayerName.replace("\"", "").trim().ifEmpty { "Freeman" }
             val cmd = String.format(
                 Locale.US,
-                "gl_vsync %d; fps_max %d; default_fov %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d; volume %.2f; snd_mute %d; snd_footsteps %d; hud_draw %d; crosshair %d; r_drawviewmodel %d; cl_righthand %d; name \"%s\"",
+                "gl_vsync %d; fps_max %d; default_fov %d; r_texture_filter %d; r_anisotropy %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d; volume %.2f; snd_mute %d; snd_footsteps %d; hud_draw %d; crosshair %d; r_drawviewmodel %d; cl_righthand %d; name \"%s\"",
                 if (optVsync) 1 else 0,
                 optFpsMax,
                 optFov,
+                optTextureFilter,
+                optAnisotropy,
                 optSensitivity,
                 if (optInvertY) 1 else 0,
                 optOverbright,
@@ -1192,13 +1200,61 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         addSection("VIDEO & RENDERING")
         addSwitch("VSync (gl_vsync - OFF = Uncapped FPS)", optVsync) { optVsync = it }
         addSlider("FPS Limit (fps_max, 0 = Uncapped)", 0, 240, optFpsMax, { if (it == 0) "Uncapped" else "$it FPS" }) { optFpsMax = it }
-        addSlider("Field of View (default_fov)", 60, 120, optFov, { "${it}°" }) { optFov = it }
-        addSlider(
-            "Brightness / Overbright (r_overbright)",
-            100, 250, (optOverbright * 100f).toInt(),
-            { String.format(Locale.US, "%.2fx", it / 100f) }
-        ) { optOverbright = it / 100f }
-        addSwitch("Fullbright Mode (r_fullbright)", optFullbright) { optFullbright = it }
+        addSlider("FIELD OF VIEW (default_fov)", 60, 120, optFov, { "${it}°" }) { optFov = it }
+
+        val optBtnParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = 8; bottomMargin = 8 }
+
+        val texFilterBtn = Button(this).apply {
+            text = if (optTextureFilter != 0) "TEXTURE FILTER: LINEAR" else "TEXTURE FILTER: NEAREST (RETRO)"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(215, 58, 72, 92))
+            setOnClickListener {
+                optTextureFilter = if (optTextureFilter != 0) 0 else 1
+                text = if (optTextureFilter != 0) "TEXTURE FILTER: LINEAR" else "TEXTURE FILTER: NEAREST (RETRO)"
+                saveAndApplyAllOptions()
+            }
+        }
+        container.addView(texFilterBtn, optBtnParams)
+
+        val anisoLevels = listOf(1, 2, 4, 8, 16)
+        fun formatAniso(v: Int): String = if (v <= 1) "ANISOTROPIC FILTER: OFF" else "ANISOTROPIC FILTER: ${v}X"
+        val anisoBtn = Button(this).apply {
+            text = formatAniso(optAnisotropy)
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(215, 58, 72, 92))
+            setOnClickListener {
+                val idx = anisoLevels.indexOf(optAnisotropy)
+                optAnisotropy = anisoLevels[(idx + 1) % anisoLevels.size]
+                text = formatAniso(optAnisotropy)
+                saveAndApplyAllOptions()
+            }
+        }
+        container.addView(anisoBtn, optBtnParams)
+
+        val overbrightPresets = listOf(1.0f, 1.5f, 1.85f)
+        fun formatOverbright(v: Float): String = when {
+            kotlin.math.abs(v - 1.0f) < 0.05f -> "LIGHTMAP OVERBRIGHT: 1.0X"
+            kotlin.math.abs(v - 1.5f) < 0.05f -> "LIGHTMAP OVERBRIGHT: 1.5X"
+            kotlin.math.abs(v - 1.85f) < 0.05f -> "LIGHTMAP OVERBRIGHT: 1.85X"
+            else -> String.format(Locale.US, "LIGHTMAP OVERBRIGHT: %.2fX", v)
+        }
+        val overbrightBtn = Button(this).apply {
+            text = formatOverbright(optOverbright)
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(215, 58, 72, 92))
+            setOnClickListener {
+                val idx = overbrightPresets.indexOfFirst { kotlin.math.abs(it - optOverbright) < 0.08f }
+                optOverbright = overbrightPresets[(idx + 1) % overbrightPresets.size]
+                text = formatOverbright(optOverbright)
+                saveAndApplyAllOptions()
+            }
+        }
+        container.addView(overbrightBtn, optBtnParams)
+
+        addSwitch("FULLBRIGHT: ON/OFF (r_fullbright)", optFullbright) { optFullbright = it }
         addSwitch("BSP PVS Room Culling (r_pvs)", optPvs) { optPvs = it }
         addSwitch("6-Sided Skybox (r_skybox)", optSkybox) { optSkybox = it }
         addSwitch("2D GoldSrc HUD (hud_draw)", optHudDraw) { optHudDraw = it }
@@ -1247,6 +1303,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     optFov = 90
                     optSensitivity = 1.0f
                     optInvertY = false
+                    optTextureFilter = 1
+                    optAnisotropy = 1
                     optOverbright = 1.85f
                     optGravity = 800
                     optMaxSpeed = 320
