@@ -105,7 +105,11 @@ inline Mat4 rotate_z(f32 radians) noexcept {
 // Right-handed look-at view matrix.
 inline Mat4 look_at(Vec3 eye, Vec3 target, Vec3 up) noexcept {
     const Vec3 f = normalize(sub(target, eye));
-    const Vec3 s = normalize(cross(f, up));
+    Vec3 safe_up = normalize(up);
+    if (std::abs(dot(f, safe_up)) > 0.999f) {
+        safe_up = (std::abs(f.z) < 0.999f) ? Vec3{0.0f, 0.0f, 1.0f} : Vec3{1.0f, 0.0f, 0.0f};
+    }
+    const Vec3 s = normalize(cross(f, safe_up));
     const Vec3 u = cross(s, f);
 
     Mat4 out{};
@@ -121,14 +125,24 @@ inline Mat4 look_at(Vec3 eye, Vec3 target, Vec3 up) noexcept {
 // Right-handed perspective projection configured for Vulkan NDC:
 // Y inverted (top-left origin), Z in [0, 1].
 inline Mat4 perspective_vk(f32 fov_y_radians, f32 aspect, f32 z_near, f32 z_far) noexcept {
-    const f32 f = 1.0f / std::tan(fov_y_radians * 0.5f);
+    const f32 safe_fov = (std::isfinite(fov_y_radians) && fov_y_radians > 1e-3f && fov_y_radians < (kPi - 1e-3f))
+                             ? fov_y_radians
+                             : (kPi * 0.5f);
+    const f32 safe_aspect = (std::isfinite(aspect) && aspect > 0.01f) ? aspect : 1.0f;
+    const f32 safe_near = (std::isfinite(z_near) && z_near > 1e-4f) ? z_near : 0.1f;
+    f32 safe_far = std::isfinite(z_far) ? z_far : (safe_near + 1000.0f);
+    if (std::abs(safe_near - safe_far) <= 1e-4f) {
+        safe_far = safe_near + 1000.0f;
+    }
+
+    const f32 f = 1.0f / std::tan(safe_fov * 0.5f);
     Mat4 out{};
     out.m.fill(0.0f);
-    out.at(0, 0) = f / (aspect > 0.01f ? aspect : 1.0f);
+    out.at(0, 0) = f / safe_aspect;
     out.at(1, 1) = -f; // Vulkan clip-space Y points down
-    out.at(2, 2) = z_far / (z_near - z_far);
+    out.at(2, 2) = safe_far / (safe_near - safe_far);
     out.at(2, 3) = -1.0f;
-    out.at(3, 2) = (z_far * z_near) / (z_near - z_far);
+    out.at(3, 2) = (safe_far * safe_near) / (safe_near - safe_far);
     return out;
 }
 

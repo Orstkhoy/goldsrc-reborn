@@ -72,8 +72,12 @@ public:
     // Called by native audio callbacks and directly testable in unit tests.
     void mix_stereo_f32(f32* out_interleaved, std::size_t frame_count);
 
-    [[nodiscard]] std::string_view backend_name() const noexcept { return backend_name_; }
-    [[nodiscard]] bool is_initialized() const noexcept { return initialized_; }
+    [[nodiscard]] std::string backend_name() const {
+        std::scoped_lock lock(mutex_);
+        return backend_name_;
+    }
+    [[nodiscard]] bool is_initialized() const noexcept { return initialized_.load(std::memory_order_acquire); }
+    [[nodiscard]] u32 output_sample_rate() const noexcept { return output_sample_rate_.load(std::memory_order_relaxed); }
 
 private:
     struct ClipEntry {
@@ -99,7 +103,8 @@ private:
 
     static std::string normalize_key(std::string_view key);
 
-    bool initialized_ = false;
+    std::atomic<bool> initialized_{false};
+    std::atomic<u32> output_sample_rate_{kOutputSampleRate};
     std::string backend_name_ = "Null";
     std::atomic<f32> master_volume_{0.8f};
     std::atomic<bool> muted_{false};
@@ -107,6 +112,7 @@ private:
     mutable std::mutex mutex_;
     std::unordered_map<std::string, ClipEntry> clips_;
     std::vector<Voice> voices_;
+    std::vector<std::shared_ptr<const SoundClip>> retired_clips_;
     u32 next_handle_ = 1;
 
     Vec3 listener_pos_{0.0f, 64.0f, 0.0f};

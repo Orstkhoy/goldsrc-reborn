@@ -84,10 +84,19 @@ private:
         u32 last_acked_snap = 0;
         u32 spread_rng = 0x1337BEEFu;
 
+        struct SentSnapshotRecord {
+            u32 seq = 0;
+            std::array<PlayerNetState, kMaxPlayers> states{};
+        };
+        static constexpr std::size_t kSentSnapRingSize = 32;
+
         std::array<PosSample, 32> history{};
         u32 history_cursor = 0;
         std::array<PlayerNetState, kMaxPlayers> last_sent_states{};
+        std::array<SentSnapshotRecord, kSentSnapRingSize> sent_snaps{};
         bool has_baseline = false;
+        u32 cmds_this_tick = 0;
+        f32 cmd_dt_this_tick = 0.0f;
     };
 
     void process_incoming(const physics::BspCollisionWorld& collision, f64 now_seconds);
@@ -98,7 +107,7 @@ private:
     void broadcast_snapshots(f64 now_seconds);
     void send_reliable_to_all(std::span<const u8> bytes);
     [[nodiscard]] PlayerNetState build_player_state(const ClientSlot& cl) const;
-    [[nodiscard]] Vec3 sample_lag_comp_origin(const ClientSlot& target, f64 query_time) const noexcept;
+    [[nodiscard]] PosSample sample_lag_comp_origin(const ClientSlot& target, f64 query_time) const noexcept;
 
     bool running_ = false;
     ServerConfig config_{};
@@ -107,6 +116,8 @@ private:
     u32 snapshot_seq_ = 0;
     f64 start_time_ = 0.0;
     f64 last_snapshot_time_ = 0.0;
+    f64 a2s_window_start_ = -1.0;
+    u32 a2s_window_count_ = 0;
     std::vector<WorldEntityNetState> world_entities_;
 };
 

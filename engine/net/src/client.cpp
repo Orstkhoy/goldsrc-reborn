@@ -46,6 +46,9 @@ Result<bool> NetClient::connect(const NetAddress& server_addr, std::string playe
     chat_events_.clear();
     kill_events_.clear();
     weapon_events_.clear();
+    world_entity_states_.clear();
+    has_world_entity_states_ = false;
+    pred_ring_.fill({});
 
     channel_.reset(server_addr_, now_seconds);
     send_connect_handshake(now_seconds);
@@ -127,6 +130,7 @@ void NetClient::handle_oob(std::span<const u8> data, f64 now_seconds) {
     BitReader r(data.subspan(5));
 
     if (type == static_cast<u8>(OobType::S2C_Accept)) {
+        if (state_ != ClientConnState::Connecting) return;
         const u8 slot = r.read_u8();
         const u8 maxp = r.read_u8();
         const u16 tick = r.read_u16();
@@ -169,19 +173,11 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                 (void)srv_time;
                 if (!r.ok() || count > kMaxPlayers) return;
 
-                if (snap_seq <= last_snap_seq_) {
-                    return; // Out-of-order stale snapshot
-                }
+                const bool is_stale = (last_snap_seq_ != 0u && static_cast<i32>(snap_seq - last_snap_seq_) <= 0);
 
-                prev_players_ = curr_players_;
-                prev_snap_time_ = curr_snap_time_;
-                curr_snap_time_ = now_seconds;
-                last_snap_seq_ = snap_seq;
-                last_acked_cmd_ = ack_cmd;
-                ++snapshots_received_;
-
+                std::array<PlayerNetState, kMaxPlayers> next_players = curr_players_;
                 if (is_full != 0u) {
-                    for (auto& p : curr_players_) p.active = false;
+                    for (auto& p : next_players) p.active = false;
                 }
 
                 for (u8 i = 0; i < count; ++i) {
@@ -189,7 +185,7 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                     const u8 active = r.read_u8();
                     if (!r.ok() || slot >= kMaxPlayers) return;
 
-                    auto& dst = curr_players_[slot];
+                    auto& dst = next_players[slot];
                     dst.slot = slot;
                     dst.active = (active != 0u);
                     if (dst.active) {
@@ -209,24 +205,45 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                             dst.name = r.read_string();
                         }
                     }
+                    if (!r.ok()) return;
                 }
+
+                std::vector<WorldEntityNetState> next_world_ents;
+                bool parsed_world_ents = false;
                 if (r.remaining() >= 2u) {
                     const u16 ent_count = r.read_u16();
-                    if (r.ok() && ent_count <= 256u) {
-                        world_entity_states_.clear();
-                        world_entity_states_.reserve(ent_count);
-                        for (u16 ei = 0; ei < ent_count; ++ei) {
-                            WorldEntityNetState we{};
-                            we.entity_index = r.read_u16();
-                            we.state = r.read_u8();
-                            we.flags = r.read_u8();
-                            we.progress_q8 = r.read_u8();
-                            if (!r.ok()) break;
-                            world_entity_states_.push_back(we);
-                        }
-                        if (r.ok() && !world_entity_states_.empty()) {
-                            has_world_entity_states_ = true;
-                        }
+                    if (!r.ok() || ent_count > 256u) {
+                        return;
+                    }
+                    next_world_ents.reserve(ent_count);
+                    for (u16 ei = 0; ei < ent_count; ++ei) {
+                        WorldEntityNetState we{};
+                        we.entity_index = r.read_u16();
+                        we.state = r.read_u8();
+                        we.flags = r.read_u8();
+                        we.progress_q8 = r.read_u8();
+                        if (!r.ok()) return;
+                        next_world_ents.push_back(we);
+                    }
+                    parsed_world_ents = true;
+                }
+                if (!r.ok()) return;
+
+                if (is_stale) {
+                    break; // Snapshot body skipped cleanly; continue parsing trailing messages
+                }
+
+                prev_players_ = curr_players_;
+                curr_players_ = std::move(next_players);
+                prev_snap_time_ = curr_snap_time_;
+                curr_snap_time_ = now_seconds;
+                last_snap_seq_ = snap_seq;
+                last_acked_cmd_ = ack_cmd;
+                ++snapshots_received_;
+                if (parsed_world_ents) {
+                    world_entity_states_ = std::move(next_world_ents);
+                    if (!world_entity_states_.empty()) {
+                        has_world_entity_states_ = true;
                     }
                 }
                 has_unreconciled_snap_ = true;
@@ -296,6 +313,13 @@ void NetClient::poll(f64 now_seconds) {
         }
     }
 
+    if (state_ == ClientConnState::Connected && (now_seconds - channel_.last_received_time()) > 15.0) {
+        core::log_warn("NetClient", "Server connection timed out.");
+        reject_reason_ = "Connection timed out";
+        disconnect();
+        return;
+    }
+
     if (state_ == ClientConnState::Connecting && (now_seconds - last_connect_attempt_) >= 0.45) {
         send_connect_handshake(now_seconds);
     }
@@ -322,11 +346,14 @@ void NetClient::reconcile_local_player(
     // Only replay prediction if drift exceeds ~4 units (avoids micro-jitter from quantization)
     if (err_sq < 16.0f) return;
 
-    // Re-anchor at authoritative server position and replay unacknowledged usercmds!
-    const Vec3 eye_yup = physics::BspCollisionWorld::goldsrc_to_yup(
-        {srv.origin_goldsrc.x, srv.origin_goldsrc.y, srv.origin_goldsrc.z + ((srv.flags & kStateCrouch) ? 12.0f : 28.0f)}
+    // Re-anchor at authoritative server position, velocity, and crouch state and replay unacknowledged usercmds!
+    const bool srv_crouch = (srv.flags & kStateCrouch) != 0u;
+    local_player.restore_state_goldsrc(
+        srv.origin_goldsrc,
+        srv.velocity_goldsrc,
+        local_player.is_noclip(),
+        srv_crouch
     );
-    local_player.teleport_to_yup(eye_yup);
 
     if (out_cmd_seq_ > last_acked_cmd_) {
         const u32 replay_start = std::max(last_acked_cmd_ + 1u,
@@ -465,7 +492,8 @@ void LanScanner::poll(f64 now_seconds) {
     for (int i = 0; i < 32; ++i) {
         NetAddress src{};
         const std::size_t n = socket_.recv_from(src, buf);
-        if (n < 6u) break;
+        if (n == 0) break;
+        if (n < 6u) continue;
 
         u32 magic = 0;
         std::memcpy(&magic, buf.data(), sizeof(magic));

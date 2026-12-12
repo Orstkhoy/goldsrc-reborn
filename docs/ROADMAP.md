@@ -94,6 +94,15 @@ This document defines the exact scope, target modules, and acceptance criteria f
 - **Android FPS Controls & Dialog Hygiene:** Drag-to-aim while holding `FIRE`, visual left-side thumbstick overlay, `FLSH` HUD button, and lifecycle-safe `showManagedDialog(...)` for all multiplayer/LAN dialogs.
 - **Multiplayer Sync Polish:** Automatic `server_map_` loading on `S2C_Accept` and snapshot replication of interactive world brush entities (`func_door`, `func_button`, `func_breakable`, `func_plat`).
 
+### `v0.8.9` — Authentic HL1 Weapons, Projectiles & Landmark Transitions *(Shipped)*
+- Authentic Half-Life 1 weapons, alt-fire modes, projectiles (RPG, hand grenade, crossbow bolt, MP5 M203), `path_track` `netname` ("Fire on Pass") gates, and seamless `info_landmark` tram transitions.
+
+### `v0.8.10` — Full-Codebase Hardening & Security Audit Release *(Shipped)*
+- **Gameplay, Physics & World:** Fixed explosion/hitscan splash NPC ID mismatch, cross-map save/load state restoration, landmark spawn preservation, passable `func_tracktrain` movement, `func_door` `"angles"`/`"angle"` precedence, NPC line-of-sight & wall/floor collision, `PlayerMove` crease/step/ladder/landing physics, `deserialize_state` bounds validation, and `ent_dump` formatting.
+- **Vulkan RHI & Shaders:** Fixed inverted `smoothstep` UB in `bsp_world.frag`, separated flashlight vs. viewmodel muzzle-flash push constant, fixed `vkQueueSubmit` fence-deadlock recovery, guarded in-flight dynamic FX teardown with `wait_idle()`, atomic `VkPipelineCache` persistence with header validation, swapchain format-change render-pass/pipeline recreation, and `bsp_world.hlsl` layout parity.
+- **Networking & Multiplayer:** Fixed unreliable delta-snapshot desync via confirmed ACK baselines, capped per-tick `UserCmd` budgets and enforced respawn timer & weapon ownership, prevented `NetChannel` oversized-reliable wedging and sequence-wrap/spoof DoS, fixed client reconciliation velocity preservation (`restore_state_goldsrc`), added client server-timeout detection, and validated/rate-limited `A2S_INFO`.
+- **Core, Formats, Audio & Platforms:** Blocked VFS symlink traversal, fixed MDL v10 signed-offset UB & OOM amplification caps, fixed BSP v30 exact `"sky"` matching & `rendermode 4` batch propagation, fixed muted audio voice advancement / Android AAudio device sample rate / Linux ALSA short-write & disconnect recovery, fixed Win32 minimize/focus/COM & X11 focus pointer-warp bugs, and fixed Android JNI Modified UTF-8 sanitization, SAF mod isolation, and LAN-host async race.
+
 ## Upcoming Releases
 
 ---

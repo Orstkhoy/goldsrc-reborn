@@ -193,9 +193,19 @@ Result<bool> BspCollisionWorld::load_from_bsp30(std::span<const u8> bsp_bytes) {
             hull0_built = true;
         }
     }
-    if (!nodes_raw.empty() && !hull0_built) {
-        head_nodes_[0] = -1;
-        for (auto& mh : model_head_nodes_) mh[0] = -1;
+    if (!hull0_built) {
+        const bool synthetic_clip_hull0 =
+            nodes_raw.empty() && leafs_raw.empty() &&
+            head_nodes_[0] > 0 &&
+            static_cast<std::size_t>(head_nodes_[0]) < clipnodes_.size() &&
+            head_nodes_[0] != head_nodes_[1];
+        if (!synthetic_clip_hull0) {
+            head_nodes_[0] = -1;
+        }
+        for (std::size_t m = 0; m < model_head_nodes_.size(); ++m) {
+            if (m == 0 && synthetic_clip_hull0) continue;
+            model_head_nodes_[m][0] = -1;
+        }
     }
 
     valid_ = !clipnodes_.empty() &&
@@ -276,15 +286,39 @@ bool BspCollisionWorld::is_in_water(Vec3 point_goldsrc) const noexcept {
 }
 
 bool BspCollisionWorld::is_touching_ladder(Vec3 origin_goldsrc, u32 hull_index) const noexcept {
-    if (ladder_volumes_.empty()) return false;
+    Vec3 unused{};
+    return find_ladder_normal(origin_goldsrc, hull_index, unused);
+}
+
+bool BspCollisionWorld::find_ladder_normal(Vec3 origin_goldsrc, u32 hull_index, Vec3& out_normal) const noexcept {
+    if (ladder_volumes_.empty() || !is_finite_vec3(origin_goldsrc)) return false;
     const Vec3 ext = hull_half_extents(hull_index);
     // Slightly pad horizontally by 3 units so walking against a ladder face catches smoothly
     const Vec3 pmin{origin_goldsrc.x - ext.x - 3.0f, origin_goldsrc.y - ext.y - 3.0f, origin_goldsrc.z - ext.z};
     const Vec3 pmax{origin_goldsrc.x + ext.x + 3.0f, origin_goldsrc.y + ext.y + 3.0f, origin_goldsrc.z + ext.z};
     for (const auto& lv : ladder_volumes_) {
-        if (aabb_overlaps(pmin, pmax, lv.mins_goldsrc, lv.maxs_goldsrc)) {
-            return true;
+        if (!aabb_overlaps(pmin, pmax, lv.mins_goldsrc, lv.maxs_goldsrc)) {
+            continue;
         }
+        const f32 cx = std::clamp(origin_goldsrc.x, lv.mins_goldsrc.x, lv.maxs_goldsrc.x);
+        const f32 cy = std::clamp(origin_goldsrc.y, lv.mins_goldsrc.y, lv.maxs_goldsrc.y);
+        f32 dx = origin_goldsrc.x - cx;
+        f32 dy = origin_goldsrc.y - cy;
+        f32 len2 = dx * dx + dy * dy;
+        if (len2 < 1e-6f) {
+            const f32 mid_x = 0.5f * (lv.mins_goldsrc.x + lv.maxs_goldsrc.x);
+            const f32 mid_y = 0.5f * (lv.mins_goldsrc.y + lv.maxs_goldsrc.y);
+            dx = origin_goldsrc.x - mid_x;
+            dy = origin_goldsrc.y - mid_y;
+            len2 = dx * dx + dy * dy;
+        }
+        if (len2 >= 1e-6f) {
+            const f32 inv = 1.0f / std::sqrt(len2);
+            out_normal = {dx * inv, dy * inv, 0.0f};
+        } else {
+            out_normal = {0.0f, 0.0f, 0.0f};
+        }
+        return true;
     }
     return false;
 }
@@ -486,6 +520,7 @@ void BspCollisionWorld::trace_dynamic_solids(
                     trace.hit_entity_id = box.entity_id;
                     return;
                 }
+                trace.start_solid = trace.start_solid || sub.start_solid;
                 if (sub.fraction < trace.fraction) {
                     trace.fraction = sub.fraction;
                     trace.end_pos = local_to_world(sub.end_pos);
@@ -496,8 +531,7 @@ void BspCollisionWorld::trace_dynamic_solids(
                               sub.plane_normal.z
                           }
                         : sub.plane_normal;
-                    trace.plane_dist = sub.plane_dist;
-                    trace.start_solid = trace.start_solid || sub.start_solid;
+                    trace.plane_dist = math::dot(trace.plane_normal, trace.end_pos);
                     trace.all_solid = false;
                     trace.hit_entity_id = box.entity_id;
                 }
@@ -518,6 +552,22 @@ void BspCollisionWorld::trace_dynamic_solids(
                 end_g.z > mn.z && end_g.z < mx.z) {
                 trace.all_solid = true;
             }
+            const f32 dists[6] = {
+                start_g.x - mn.x, mx.x - start_g.x,
+                start_g.y - mn.y, mx.y - start_g.y,
+                start_g.z - mn.z, mx.z - start_g.z
+            };
+            const Vec3 normals[6] = {
+                {-1.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f},
+                {0.0f, -1.0f, 0.0f}, {0.0f, 1.0f, 0.0f},
+                {0.0f, 0.0f, -1.0f}, {0.0f, 0.0f, 1.0f}
+            };
+            int best = 0;
+            for (int k = 1; k < 6; ++k) {
+                if (dists[k] < dists[best]) best = k;
+            }
+            trace.plane_normal = normals[best];
+            trace.plane_dist = math::dot(trace.plane_normal, start_g);
             trace.fraction = 0.0f;
             trace.end_pos = start_g;
             trace.hit_entity_id = box.entity_id;

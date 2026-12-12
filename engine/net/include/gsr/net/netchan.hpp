@@ -65,6 +65,9 @@ private:
     u32 reasm_seq_ = 0;
     u8 reasm_total_ = 0;
     u8 reasm_received_ = 0;
+    bool reasm_has_reliable_ = false;
+    u32 reasm_completed_seq_ = 0;
+    bool has_reasm_completed_ = false;
     std::vector<std::vector<u8>> reasm_parts_;
 
     std::array<SentRecord, 64> sent_history_{};

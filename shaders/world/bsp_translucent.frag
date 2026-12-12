@@ -14,6 +14,7 @@ layout(location = 1) in vec2 in_uv;
 layout(location = 2) in vec2 in_lm_uv;
 layout(location = 3) in float in_flags;
 layout(location = 4) in vec3 in_world_pos;
+layout(location = 5) in vec4 in_clip_pos;
 
 layout(location = 0) out vec4 out_frag_color;
 
@@ -31,7 +32,8 @@ void main() {
         }
         light = lm * pc.params.x * ls;
     } else if (pc.params.y >= 0.5) {
-        float ndl = 0.75 + 0.25 * max(dot(normalize(in_normal), normalize(vec3(0.4, 0.85, 0.35))), 0.0);
+        vec3 n = length(in_normal) > 1e-5 ? normalize(in_normal) : vec3(0.0, 1.0, 0.0);
+        float ndl = 0.75 + 0.25 * max(dot(n, normalize(vec3(0.4, 0.85, 0.35))), 0.0);
         light = vec3(ndl);
     }
 

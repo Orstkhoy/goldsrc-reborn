@@ -74,7 +74,8 @@ bool aabb_overlaps(Vec3 a_min, Vec3 a_max, Vec3 b_min, Vec3 b_max) noexcept {
 
 std::array<f32, 12> evaluate_goldsrc_lightstyles(f32 time_seconds) noexcept {
     std::array<f32, 12> out{};
-    const u64 frame = static_cast<u64>(std::max(0.0f, time_seconds) * 10.0f);
+    const f32 safe_time = std::isfinite(time_seconds) ? std::clamp(time_seconds, 0.0f, 1e9f) : 0.0f;
+    const u64 frame = static_cast<u64>(safe_time * 10.0f);
     for (std::size_t i = 0; i < kGoldSrcLightstyles.size(); ++i) {
         const std::string_view pat = kGoldSrcLightstyles[i];
         if (pat.empty()) {
@@ -109,6 +110,7 @@ void WorldSimulation::clear() {
     damage_events_.clear();
     landmarks_.clear();
     pending_changelevel_ = ChangeLevelRequest{};
+    last_player_origin_goldsrc_ = {};
     prev_use_pressed_ = false;
     has_nearby_usable_ = false;
 }
@@ -534,7 +536,13 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
             be.kind = BrushEntityKind::Door;
             Vec3 ang_vec{};
             const std::string angles_str = get_kv_str(ent.kv, "angles");
-            if (!angles_str.empty() && parse_vec3(angles_str, ang_vec)) {
+            const bool has_angles = !angles_str.empty() && parse_vec3(angles_str, ang_vec);
+            const bool angles_is_zero = has_angles &&
+                std::abs(ang_vec.x) < 1e-4f &&
+                std::abs(ang_vec.y) < 1e-4f &&
+                std::abs(ang_vec.z) < 1e-4f;
+            const bool has_angle_kv = (ent.kv.find("angle") != ent.kv.end());
+            if (has_angles && !(angles_is_zero && has_angle_kv)) {
                 const f32 pr = ang_vec.x * math::kPi / 180.0f;
                 const f32 yr = ang_vec.y * math::kPi / 180.0f;
                 const f32 cp = std::cos(pr);
@@ -760,6 +768,29 @@ Vec3 WorldSimulation::current_offset_goldsrc(const BrushEntity& ent) const noexc
     };
 }
 
+void WorldSimulation::entity_world_aabb(const BrushEntity& ent, Vec3& out_mins, Vec3& out_maxs) const noexcept {
+    const Vec3 ofs = current_offset_goldsrc(ent);
+    out_mins = {ent.base_mins_goldsrc.x + ofs.x, ent.base_mins_goldsrc.y + ofs.y, ent.base_mins_goldsrc.z + ofs.z};
+    out_maxs = {ent.base_maxs_goldsrc.x + ofs.x, ent.base_maxs_goldsrc.y + ofs.y, ent.base_maxs_goldsrc.z + ofs.z};
+    if (ent.kind == BrushEntityKind::TrackTrain && ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) {
+        const f32 c = std::cos(ent.cur_yaw_radians);
+        const f32 s = std::sin(ent.cur_yaw_radians);
+        const f32 xs[2] = {ent.base_mins_goldsrc.x - ent.ref_point.x, ent.base_maxs_goldsrc.x - ent.ref_point.x};
+        const f32 ys[2] = {ent.base_mins_goldsrc.y - ent.ref_point.y, ent.base_maxs_goldsrc.y - ent.ref_point.y};
+        f32 mn_x = 1e9f, mn_y = 1e9f, mx_x = -1e9f, mx_y = -1e9f;
+        for (f32 rx : xs) {
+            for (f32 ry : ys) {
+                const f32 wx = ent.ref_point.x + rx * c - ry * s + ofs.x;
+                const f32 wy = ent.ref_point.y + rx * s + ry * c + ofs.y;
+                mn_x = std::min(mn_x, wx); mx_x = std::max(mx_x, wx);
+                mn_y = std::min(mn_y, wy); mx_y = std::max(mx_y, wy);
+            }
+        }
+        out_mins.x = mn_x; out_maxs.x = mx_x;
+        out_mins.y = mn_y; out_maxs.y = mx_y;
+    }
+}
+
 Vec3 WorldSimulation::entity_center_yup(const BrushEntity& ent) const noexcept {
     const Vec3 ofs = current_offset_goldsrc(ent);
     const Vec3 center_g{
@@ -785,8 +816,25 @@ void WorldSimulation::queue_changelevel(BrushEntity& ent) {
             last_player_origin_goldsrc_.y - lm.y,
             last_player_origin_goldsrc_.z - lm.z
         };
+        const Vec3 p_min{
+            last_player_origin_goldsrc_.x - 18.0f,
+            last_player_origin_goldsrc_.y - 18.0f,
+            last_player_origin_goldsrc_.z - 36.0f
+        };
+        const Vec3 p_max{
+            last_player_origin_goldsrc_.x + 18.0f,
+            last_player_origin_goldsrc_.y + 18.0f,
+            last_player_origin_goldsrc_.z + 36.0f
+        };
         for (const auto& other : entities_) {
             if (other.kind == BrushEntityKind::TrackTrain) {
+                Vec3 tmin{}, tmax{};
+                entity_world_aabb(other, tmin, tmax);
+                const Vec3 pad_min{tmin.x - 48.0f, tmin.y - 48.0f, tmin.z - 48.0f};
+                const Vec3 pad_max{tmax.x + 48.0f, tmax.y + 48.0f, tmax.z + 64.0f};
+                if (!aabb_overlaps(p_min, p_max, pad_min, pad_max)) {
+                    continue;
+                }
                 const Vec3 tpos{
                     other.ref_point.x + other.offset_g.x,
                     other.ref_point.y + other.offset_g.y,
@@ -795,7 +843,7 @@ void WorldSimulation::queue_changelevel(BrushEntity& ent) {
                 req.has_tram = true;
                 req.tram_targetname = other.targetname;
                 req.tram_offset_goldsrc = {tpos.x - lm.x, tpos.y - lm.y, tpos.z - lm.z};
-                req.tram_speed = (other.cur_speed > 0.0f) ? other.cur_speed : other.speed;
+                req.tram_speed = other.moving ? other.cur_speed : 0.0f;
                 req.tram_yaw = other.cur_yaw_radians;
                 break;
             }
@@ -1025,8 +1073,11 @@ void WorldSimulation::step(
     Vec3 player_eye_yup,
     Vec3 look_dir_yup,
     bool use_pressed,
-    f32 dt
+    f32 dt,
+    const physics::BspCollisionWorld* collision,
+    bool player_crouching
 ) {
+    if (!std::isfinite(dt) || dt < 0.0f) dt = 0.0f;
     dt = std::clamp(dt, 0.0f, 0.05f);
     const bool use_just_pressed = use_pressed && !prev_use_pressed_;
     prev_use_pressed_ = use_pressed;
@@ -1052,17 +1103,16 @@ void WorldSimulation::step(
     }
 
     last_player_origin_goldsrc_ = player_origin_goldsrc;
-    const Vec3 p_min{player_origin_goldsrc.x - 18.0f, player_origin_goldsrc.y - 18.0f, player_origin_goldsrc.z - 36.0f};
-    const Vec3 p_max{player_origin_goldsrc.x + 18.0f, player_origin_goldsrc.y + 18.0f, player_origin_goldsrc.z + 36.0f};
+    const f32 player_half_h = player_crouching ? 18.0f : 36.0f;
+    const Vec3 p_min{player_origin_goldsrc.x - 18.0f, player_origin_goldsrc.y - 18.0f, player_origin_goldsrc.z - player_half_h};
+    const Vec3 p_max{player_origin_goldsrc.x + 18.0f, player_origin_goldsrc.y + 18.0f, player_origin_goldsrc.z + player_half_h};
 
     std::vector<std::pair<Vec3, Vec3>> train_boxes;
     for (const auto& tr : entities_) {
         if ((tr.kind == BrushEntityKind::TrackTrain || tr.kind == BrushEntityKind::Train) && tr.moving) {
-            const Vec3 tofs = current_offset_goldsrc(tr);
-            train_boxes.push_back({
-                {tr.base_mins_goldsrc.x + tofs.x, tr.base_mins_goldsrc.y + tofs.y, tr.base_mins_goldsrc.z + tofs.z},
-                {tr.base_maxs_goldsrc.x + tofs.x, tr.base_maxs_goldsrc.y + tofs.y, tr.base_maxs_goldsrc.z + tofs.z}
-            });
+            Vec3 tmin{}, tmax{};
+            entity_world_aabb(tr, tmin, tmax);
+            train_boxes.push_back({tmin, tmax});
         }
     }
 
@@ -1075,9 +1125,8 @@ void WorldSimulation::step(
             ent.cooldown = std::max(0.0f, ent.cooldown - dt);
         }
 
-        const Vec3 ofs = current_offset_goldsrc(ent);
-        const Vec3 emin{ent.base_mins_goldsrc.x + ofs.x, ent.base_mins_goldsrc.y + ofs.y, ent.base_mins_goldsrc.z + ofs.z};
-        const Vec3 emax{ent.base_maxs_goldsrc.x + ofs.x, ent.base_maxs_goldsrc.y + ofs.y, ent.base_maxs_goldsrc.z + ofs.z};
+        Vec3 emin{}, emax{};
+        entity_world_aabb(ent, emin, emax);
 
         // Check if within Use reach (<= 118 units and loosely in front of player)
         if (ent.kind == BrushEntityKind::Button ||
@@ -1283,7 +1332,8 @@ void WorldSimulation::step(
     for (auto& ent : entities_) {
         ent.frame_delta = {0.0f, 0.0f, 0.0f};
         ent.frame_yaw_delta = 0.0f;
-        if (!ent.solid || ent.kind == BrushEntityKind::StaticSolid ||
+        const bool is_train = (ent.kind == BrushEntityKind::Train || ent.kind == BrushEntityKind::TrackTrain);
+        if ((!ent.solid && !is_train) || ent.kind == BrushEntityKind::StaticSolid ||
             ent.kind == BrushEntityKind::Breakable ||
             ent.kind == BrushEntityKind::HealthCharger || ent.kind == BrushEntityKind::SuitCharger) {
             continue;
@@ -1377,6 +1427,9 @@ void WorldSimulation::step(
                 int steps = 0;
                 while (rem > 1e-3f && node_i >= 0 && ++steps <= 16) {
                     const PathNode& n = path_nodes_[static_cast<std::size_t>(node_i)];
+                    if ((n.spawnflags & 1) != 0) {
+                        break;
+                    }
                     const Vec3 np{n.origin.x, n.origin.y, n.origin.z + ent.height_offset};
                     const Vec3 seg{np.x - probe.x, np.y - probe.y, np.z - probe.z};
                     const f32 sd = std::sqrt(seg.x * seg.x + seg.y * seg.y + seg.z * seg.z);
@@ -1388,7 +1441,8 @@ void WorldSimulation::step(
                     }
                     probe = np;
                     rem -= sd;
-                    node_i = lookup_path_node(n.target);
+                    const std::string& next_name = (n.use_altpath && !n.altpath.empty()) ? n.altpath : n.target;
+                    node_i = lookup_path_node(next_name);
                 }
                 f32 dir_x = probe.x - cur_pos.x;
                 f32 dir_y = probe.y - cur_pos.y;
@@ -1465,6 +1519,48 @@ void WorldSimulation::step(
     }
 
     // Step NPCs / Monsters (AI aggro, chase, melee/ranged attack)
+    const bool has_col = (collision != nullptr && collision->valid());
+    auto move_npc_clamped = [&](NpcEntity& npc, f32 step_x, f32 step_y) {
+        if (!has_col) {
+            npc.origin_goldsrc.x += step_x;
+            npc.origin_goldsrc.y += step_y;
+            return;
+        }
+        const u32 hull = (npc.height <= 40.0f) ? 3u : 1u;
+        const f32 half_h = (hull == 3u) ? 18.0f : 36.0f;
+        Vec3 pos_c{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + half_h};
+        if (step_x * step_x + step_y * step_y > 1e-6f) {
+            const Vec3 target_c{pos_c.x + step_x, pos_c.y + step_y, pos_c.z};
+            const auto wall_tr = collision->trace_hull(pos_c, target_c, hull);
+            if (!wall_tr.all_solid && !wall_tr.start_solid) {
+                pos_c = wall_tr.end_pos;
+                if (wall_tr.fraction < 0.99f) {
+                    const f32 rem = 1.0f - wall_tr.fraction;
+                    f32 rx = step_x * rem;
+                    f32 ry = step_y * rem;
+                    const f32 dn = rx * wall_tr.plane_normal.x + ry * wall_tr.plane_normal.y;
+                    if (dn < 0.0f) {
+                        rx -= wall_tr.plane_normal.x * dn;
+                        ry -= wall_tr.plane_normal.y * dn;
+                    }
+                    if (rx * rx + ry * ry > 1e-4f) {
+                        const auto slide_tr = collision->trace_hull(pos_c, {pos_c.x + rx, pos_c.y + ry, pos_c.z}, hull);
+                        if (!slide_tr.all_solid && !slide_tr.start_solid) {
+                            pos_c = slide_tr.end_pos;
+                        }
+                    }
+                }
+            }
+        }
+        // Floor gravity clamp so ground NPCs do not float off ledges
+        const f32 drop = std::max(18.0f, 320.0f * dt);
+        const auto floor_tr = collision->trace_hull(pos_c, {pos_c.x, pos_c.y, pos_c.z - drop}, hull);
+        if (!floor_tr.all_solid && !floor_tr.start_solid) {
+            pos_c = floor_tr.end_pos;
+        }
+        npc.origin_goldsrc = {pos_c.x, pos_c.y, pos_c.z - half_h};
+    };
+
     for (auto& npc : npcs_) {
         npc.anim_time += dt;
         if (!npc.alive) {
@@ -1479,12 +1575,19 @@ void WorldSimulation::step(
         const f32 dz = player_origin_goldsrc.z - (npc.origin_goldsrc.z + npc.height * 0.5f);
         const f32 dist_xy = std::sqrt(dx * dx + dy * dy);
         const f32 dist3d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        bool moved_this_frame = false;
 
         if (npc.faction == NpcFaction::Hostile && dist3d <= npc.aggro_range) {
             if (dist_xy > 1.0f) {
                 npc.yaw_radians = std::atan2(dy, dx);
             }
-            if (dist3d <= npc.attack_range) {
+            bool has_los = true;
+            if (dist3d <= npc.attack_range && has_col) {
+                const Vec3 npc_eye{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + npc.height * 0.75f};
+                const auto los_tr = collision->trace_hull(npc_eye, player_origin_goldsrc, 0u);
+                has_los = (!los_tr.all_solid && !los_tr.start_solid && los_tr.fraction >= 0.999f);
+            }
+            if (dist3d <= npc.attack_range && has_los) {
                 npc.state = NpcState::Attack;
                 if (npc.attack_cooldown <= 0.0f) {
                     npc.attack_cooldown = 1.15f;
@@ -1499,8 +1602,8 @@ void WorldSimulation::step(
                 npc.state = NpcState::Chase;
                 const f32 step_dist = std::min(npc.move_speed * dt, dist_xy - (npc.radius + 20.0f));
                 if (step_dist > 0.0f) {
-                    npc.origin_goldsrc.x += (dx / dist_xy) * step_dist;
-                    npc.origin_goldsrc.y += (dy / dist_xy) * step_dist;
+                    move_npc_clamped(npc, (dx / dist_xy) * step_dist, (dy / dist_xy) * step_dist);
+                    moved_this_frame = true;
                 }
             } else {
                 npc.state = NpcState::Idle;
@@ -1512,8 +1615,8 @@ void WorldSimulation::step(
                     npc.state = NpcState::Chase;
                     const f32 step_dist = std::min(npc.move_speed * dt, dist_xy - 64.0f);
                     if (step_dist > 0.0f) {
-                        npc.origin_goldsrc.x += (dx / dist_xy) * step_dist;
-                        npc.origin_goldsrc.y += (dy / dist_xy) * step_dist;
+                        move_npc_clamped(npc, (dx / dist_xy) * step_dist, (dy / dist_xy) * step_dist);
+                        moved_this_frame = true;
                     }
                 } else {
                     npc.state = NpcState::Idle;
@@ -1526,6 +1629,9 @@ void WorldSimulation::step(
             }
         } else {
             npc.state = NpcState::Idle;
+        }
+        if (has_col && !moved_this_frame && npc.move_speed > 0.0f) {
+            move_npc_clamped(npc, 0.0f, 0.0f);
         }
     }
 }
@@ -1653,8 +1759,8 @@ bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, V
                 desired_pos.z - tram->ref_point.z
             };
             tram->cur_yaw_radians = req.tram_yaw;
-            tram->cur_speed = std::max(req.tram_speed, tram->speed);
-            tram->moving = true;
+            tram->cur_speed = (std::isfinite(req.tram_speed) && req.tram_speed > 0.0f) ? req.tram_speed : 0.0f;
+            tram->moving = (tram->cur_speed > 0.0f);
             tram->wait_timer = 0.0f;
 
             const f32 fx = std::cos(req.tram_yaw);
@@ -1726,13 +1832,13 @@ bool WorldSimulation::is_entity_moving(i32 entity_id) const noexcept {
     if (entity_id <= 0) return false;
     for (const auto& ent : entities_) {
         if (ent.id == entity_id) {
-            if (ent.kind == BrushEntityKind::Train || ent.kind == BrushEntityKind::TrackTrain) {
-                return true;
-            }
-            return ent.kind == BrushEntityKind::Door ||
-                   ent.kind == BrushEntityKind::DoorRotating ||
-                   ent.kind == BrushEntityKind::Platform ||
-                   ent.kind == BrushEntityKind::Button;
+            const f32 d2 = ent.frame_delta.x * ent.frame_delta.x +
+                           ent.frame_delta.y * ent.frame_delta.y +
+                           ent.frame_delta.z * ent.frame_delta.z;
+            return ent.moving ||
+                   ent.state == MoverState::Opening ||
+                   ent.state == MoverState::Closing ||
+                   d2 > 1e-6f;
         }
     }
     return false;
@@ -1787,6 +1893,10 @@ i32 WorldSimulation::raycast_npc(
     f32& out_fraction,
     Vec3& out_hit_pos
 ) const noexcept {
+    if (!std::isfinite(start_goldsrc.x) || !std::isfinite(start_goldsrc.y) || !std::isfinite(start_goldsrc.z) ||
+        !std::isfinite(end_goldsrc.x) || !std::isfinite(end_goldsrc.y) || !std::isfinite(end_goldsrc.z)) {
+        return -1;
+    }
     const Vec3 d{
         end_goldsrc.x - start_goldsrc.x,
         end_goldsrc.y - start_goldsrc.y,
@@ -1890,7 +2000,9 @@ void WorldSimulation::serialize_state(std::string& out) const {
             << ent.next_node << ' '
             << ent.cur_speed << ' '
             << ent.wait_timer << ' '
-            << ent.health << '\n';
+            << ent.health << ' '
+            << (ent.fired_once ? 1 : 0) << ' '
+            << ent.charger_pool << '\n';
     }
     for (std::size_t i = 0; i < pickups_.size(); ++i) {
         const auto& pk = pickups_[i];
@@ -1903,12 +2015,24 @@ void WorldSimulation::serialize_state(std::string& out) const {
             << static_cast<int>(npc.state) << ' '
             << npc.health << ' '
             << npc.origin_goldsrc.x << ' ' << npc.origin_goldsrc.y << ' ' << npc.origin_goldsrc.z << ' '
-            << npc.yaw_radians << '\n';
+            << npc.yaw_radians << ' '
+            << (npc.following ? 1 : 0) << '\n';
+    }
+    for (std::size_t i = 0; i < trigger_relays_.size(); ++i) {
+        oss << "relay " << i << ' ' << (trigger_relays_[i].fired ? 1 : 0) << '\n';
+    }
+    for (std::size_t i = 0; i < path_nodes_.size(); ++i) {
+        const auto& pn = path_nodes_[i];
+        oss << "pathnode " << i << ' '
+            << (pn.use_altpath ? 1 : 0) << ' '
+            << (pn.fired_once ? 1 : 0) << ' '
+            << pn.spawnflags << '\n';
     }
     out += oss.str();
 }
 
 void WorldSimulation::deserialize_state(std::string_view data) {
+    pending_fires_.clear();
     std::istringstream iss{std::string(data)};
     std::string line;
     while (std::getline(iss, line)) {
@@ -1920,20 +2044,42 @@ void WorldSimulation::deserialize_state(std::string_view data) {
             i32 id = 0, st = 0, broken = 0, solid = 1, moving = 0, next_node = -1;
             f32 prog = 0.0f, ox = 0.0f, oy = 0.0f, oz = 0.0f, yaw = 0.0f, spd = 0.0f, wt = 0.0f, hp = 25.0f;
             if (ls >> id >> st >> prog >> broken >> solid >> moving >> ox >> oy >> oz >> yaw >> next_node >> spd >> wt >> hp) {
+                if (st < 0 || st > 3 ||
+                    !std::isfinite(prog) || !std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(oz) ||
+                    !std::isfinite(yaw) || !std::isfinite(spd) || !std::isfinite(wt) || !std::isfinite(hp)) {
+                    continue;
+                }
+                if (next_node < -1 || next_node >= static_cast<i32>(path_nodes_.size())) {
+                    next_node = -1;
+                    moving = 0;
+                }
+                int fired_once_v = 0;
+                f32 charger_pool_v = 0.0f;
+                const bool has_fired_once = static_cast<bool>(ls >> fired_once_v);
+                const bool has_charger_pool = has_fired_once && static_cast<bool>(ls >> charger_pool_v);
                 for (auto& ent : entities_) {
                     if (ent.id != id) continue;
                     ent.state = static_cast<MoverState>(st);
-                    ent.progress = prog;
+                    ent.progress = std::clamp(prog, 0.0f, 1.0f);
                     ent.broken = (broken != 0);
                     ent.solid = (solid != 0);
                     ent.moving = (moving != 0);
                     ent.offset_g = {ox, oy, oz};
                     ent.cur_yaw_radians = yaw;
                     ent.next_node = next_node;
-                    ent.cur_speed = spd;
-                    ent.wait_timer = wt;
+                    ent.cur_speed = std::max(0.0f, spd);
+                    ent.wait_timer = std::max(0.0f, wt);
                     ent.health = hp;
+                    if (has_fired_once) {
+                        ent.fired_once = (fired_once_v != 0);
+                    }
+                    if (has_charger_pool && std::isfinite(charger_pool_v)) {
+                        ent.charger_pool = std::max(0.0f, charger_pool_v);
+                    }
                     ent.frame_delta = {};
+                    ent.frame_yaw_delta = 0.0f;
+                    ent.cooldown = 0.0f;
+                    ent.charger_accum = 0.0f;
                     if (ent.broken) {
                         emit_collapsed_slice(ent);
                     } else {
@@ -1945,9 +2091,9 @@ void WorldSimulation::deserialize_state(std::string_view data) {
         } else if (tag == "pickup") {
             std::size_t idx = 0;
             f32 rt = 0.0f;
-            if (ls >> idx >> rt && idx < pickups_.size()) {
+            if (ls >> idx >> rt && idx < pickups_.size() && std::isfinite(rt)) {
                 auto& pk = pickups_[idx];
-                pk.respawn_timer = rt;
+                pk.respawn_timer = std::max(0.0f, rt);
                 if (!pk.base_vertices.empty()) {
                     DirtyVertexSlice slice{};
                     slice.first_vertex = pk.first_vertex;
@@ -1965,6 +2111,12 @@ void WorldSimulation::deserialize_state(std::string_view data) {
             int alive = 1, st = 0;
             f32 hp = 40.0f, ox = 0.0f, oy = 0.0f, oz = 0.0f, yaw = 0.0f;
             if (ls >> idx >> alive >> st >> hp >> ox >> oy >> oz >> yaw && idx < npcs_.size()) {
+                if (st < 0 || st > 3 ||
+                    !std::isfinite(hp) || !std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(oz) || !std::isfinite(yaw)) {
+                    continue;
+                }
+                int following_v = 0;
+                const bool has_following = static_cast<bool>(ls >> following_v);
                 auto& npc = npcs_[idx];
                 npc.alive = (alive != 0);
                 npc.state = static_cast<NpcState>(st);
@@ -1972,6 +2124,24 @@ void WorldSimulation::deserialize_state(std::string_view data) {
                 npc.origin_goldsrc = {ox, oy, oz};
                 npc.yaw_radians = yaw;
                 npc.attack_cooldown = 0.0f;
+                if (has_following) {
+                    npc.following = (following_v != 0);
+                }
+            }
+        } else if (tag == "relay") {
+            std::size_t idx = 0;
+            int fired = 0;
+            if (ls >> idx >> fired && idx < trigger_relays_.size()) {
+                trigger_relays_[idx].fired = (fired != 0);
+            }
+        } else if (tag == "pathnode") {
+            std::size_t idx = 0;
+            int use_alt = 0, fired_once_v = 0;
+            i32 sflags = 0;
+            if (ls >> idx >> use_alt >> fired_once_v >> sflags && idx < path_nodes_.size()) {
+                path_nodes_[idx].use_altpath = (use_alt != 0);
+                path_nodes_[idx].fired_once = (fired_once_v != 0);
+                path_nodes_[idx].spawnflags = sflags;
             }
         }
     }
@@ -2001,18 +2171,23 @@ std::vector<ReplicatedBrushState> WorldSimulation::export_replicated_states() co
 void WorldSimulation::apply_replicated_states(std::span<const ReplicatedBrushState> states) {
     for (const auto& st : states) {
         if (st.entity_index >= entities_.size()) continue;
+        if (st.state > 3u) continue;
+        const f32 prog = std::isfinite(st.progress) ? std::clamp(st.progress, 0.0f, 1.0f) : 0.0f;
         auto& b = entities_[st.entity_index];
         const bool broken_changed = (b.broken != st.broken);
-        const bool prog_changed = std::abs(b.progress - st.progress) > 0.005f;
+        const bool prog_changed = std::abs(b.progress - prog) > 0.005f;
         const bool state_changed = (static_cast<u8>(b.state) != st.state);
         if (!broken_changed && !prog_changed && !state_changed) continue;
         b.state = static_cast<MoverState>(st.state);
         b.broken = st.broken;
-        b.progress = std::clamp(st.progress, 0.0f, 1.0f);
+        b.progress = prog;
         if (b.broken) {
             b.solid = false;
             emit_collapsed_slice(b);
         } else {
+            if (b.kind == BrushEntityKind::Breakable) {
+                b.solid = true;
+            }
             emit_dirty_slice(b);
         }
     }

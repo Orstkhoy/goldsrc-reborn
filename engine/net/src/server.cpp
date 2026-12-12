@@ -79,6 +79,8 @@ Result<bool> NetServer::start(const ServerConfig& cfg) {
     snapshot_seq_ = 0;
     start_time_ = 0.0;
     last_snapshot_time_ = 0.0;
+    a2s_window_start_ = -1.0;
+    a2s_window_count_ = 0;
 
     core::log_info(
         "NetServer",
@@ -96,6 +98,8 @@ void NetServer::stop() {
     bye.write_u8(static_cast<u8>(MsgType::Disconnect));
     for (auto& cl : clients_) {
         if (cl.active) {
+            // Queue both unreliable (sends immediately even if inflight_reliable_ is busy) and reliable
+            cl.channel.queue_unreliable(bye.span());
             cl.channel.queue_reliable(bye.span());
             cl.channel.transmit(socket_, last_snapshot_time_ + 0.01);
             cl.active = false;
@@ -114,6 +118,7 @@ void NetServer::set_map_info(std::string map_name, Vec3 spawn_eye_yup, f32 spawn
         if (cl.active) {
             spawn_player(cl);
             cl.has_baseline = false;
+            cl.sent_snaps.fill({});
         }
     }
 }
@@ -169,6 +174,21 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
 
     // Standard Valve/GoldSrc A2S_INFO query: FF FF FF FF 'T' "Source Engine Query\0"
     if (type == static_cast<u8>(OobType::A2S_InfoQuery)) {
+        static constexpr char kExpectedA2sPayload[] = "Source Engine Query";
+        constexpr std::size_t kExpectedA2sLen = sizeof(kExpectedA2sPayload); // includes trailing '\0'
+        if (data.size() < 5u + kExpectedA2sLen ||
+            std::memcmp(data.data() + 5u, kExpectedA2sPayload, kExpectedA2sLen) != 0) {
+            return;
+        }
+        if (a2s_window_start_ < 0.0 || (now_seconds - a2s_window_start_) >= 1.0) {
+            a2s_window_start_ = now_seconds;
+            a2s_window_count_ = 0;
+        }
+        if (a2s_window_count_ >= 20u) {
+            return;
+        }
+        ++a2s_window_count_;
+
         BitWriter rep(256);
         rep.write_u32(kOobMagic);
         rep.write_u8(static_cast<u8>(OobType::S2A_InfoResponse));
@@ -257,9 +277,17 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             target->name = player_name;
             target->frags = 0;
             target->deaths = 0;
+            target->last_buttons = 0;
             target->last_cmd_seq = 0;
             target->last_acked_snap = 0;
+            target->spread_rng = 0x1337BEEFu;
+            target->history.fill({});
+            target->history_cursor = 0;
+            target->last_sent_states.fill({});
+            target->sent_snaps.fill({});
             target->has_baseline = false;
+            target->cmds_this_tick = 0;
+            target->cmd_dt_this_tick = 0.0f;
             target->channel.reset(src, now_seconds);
             spawn_player(*target);
             core::log_info("NetServer", "Player '" + player_name + "' connected in slot " +
@@ -295,16 +323,16 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
     }
 }
 
-Vec3 NetServer::sample_lag_comp_origin(const ClientSlot& target, f64 query_time) const noexcept {
-    // Find the recorded position closest to `query_time` in the 32-entry ring buffer
-    Vec3 best = target.move.origin_goldsrc();
+NetServer::PosSample NetServer::sample_lag_comp_origin(const ClientSlot& target, f64 query_time) const noexcept {
+    // Find the recorded position & crouch state closest to `query_time` in the 32-entry ring buffer
+    PosSample best{query_time, target.move.origin_goldsrc(), target.move.is_crouching()};
     f64 best_diff = 1e9;
     for (const auto& s : target.history) {
         if (s.time <= 0.0) continue;
         const f64 diff = std::abs(s.time - query_time);
         if (diff < best_diff) {
             best_diff = diff;
-            best = s.origin_goldsrc;
+            best = s;
         }
     }
     return best;
@@ -373,8 +401,9 @@ void NetServer::resolve_hitscan(
         for (u32 i = 0; i < config_.max_players; ++i) {
             auto& cand = clients_[i];
             if (!cand.active || cand.dead || cand.slot_index == shooter.slot_index) continue;
-            const Vec3 pos_g = sample_lag_comp_origin(cand, query_time);
-            const f32 hz = cand.move.is_crouching() ? 18.0f : 36.0f;
+            const PosSample sampled = sample_lag_comp_origin(cand, query_time);
+            const Vec3 pos_g = sampled.origin_goldsrc;
+            const f32 hz = sampled.crouching ? 18.0f : 36.0f;
             const Vec3 mn{pos_g.x - 18.0f, pos_g.y - 18.0f, pos_g.z - hz};
             const Vec3 mx{pos_g.x + 18.0f, pos_g.y + 18.0f, pos_g.z + hz};
             f32 hit_t = 1.0f;
@@ -438,21 +467,29 @@ void NetServer::handle_client_payload(
 
                 cl.last_acked_snap = std::max(cl.last_acked_snap, ack_snap);
                 if (cmd_seq <= cl.last_cmd_seq) break;
+
+                constexpr u32 kMaxCmdsPerTick = 4u;
+                constexpr f32 kMaxCmdDtPerTick = 0.15f;
+                const f32 cmd_dt = std::clamp(static_cast<f32>(dt_ms) * 0.001f, 0.001f, 0.05f);
+                if (cl.cmds_this_tick >= kMaxCmdsPerTick || (cl.cmd_dt_this_tick + cmd_dt) > kMaxCmdDtPerTick) {
+                    break;
+                }
+                ++cl.cmds_this_tick;
+                cl.cmd_dt_this_tick += cmd_dt;
+
                 cl.last_cmd_seq = cmd_seq;
                 cl.yaw = yaw;
                 cl.pitch = pitch;
                 cl.last_buttons = buttons;
 
-                const f32 cmd_dt = std::clamp(static_cast<f32>(dt_ms) * 0.001f, 0.001f, 0.05f);
                 if (cl.dead) {
-                    if ((buttons & (kBtnJump | kBtnFire)) != 0u) {
+                    if (cl.respawn_timer <= 0.0f && (buttons & (kBtnJump | kBtnFire)) != 0u) {
                         spawn_player(cl);
                     }
                     break;
                 }
 
                 if (weapon_id < static_cast<u8>(world::WeaponId::Count)) {
-                    cl.weapons.give_weapon(static_cast<world::WeaponId>(weapon_id), 0);
                     cl.weapons.select_weapon(static_cast<world::WeaponId>(weapon_id));
                 }
 
@@ -569,7 +606,14 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
         auto& dst = clients_[c];
         if (!dst.active) continue;
 
-        const bool force_full = !dst.has_baseline || dst.last_acked_snap == 0u;
+        const ClientSlot::SentSnapshotRecord* baseline = nullptr;
+        if (dst.has_baseline && dst.last_acked_snap != 0u) {
+            const auto& rec = dst.sent_snaps[dst.last_acked_snap % ClientSlot::kSentSnapRingSize];
+            if (rec.seq == dst.last_acked_snap) {
+                baseline = &rec;
+            }
+        }
+        const bool force_full = (baseline == nullptr);
 
         BitWriter snap(256);
         snap.write_u8(static_cast<u8>(MsgType::Snapshot));
@@ -578,15 +622,15 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
         snap.write_f32(srv_time);
         snap.write_u8(force_full ? 1u : 0u);
 
-        // Count changed slots
+        // Count changed slots against the client's confirmed ACKed baseline
         u8 changed_count = 0;
         for (u32 i = 0; i < config_.max_players; ++i) {
             const bool active_now = current[i].active;
-            const bool active_prev = dst.last_sent_states[i].active;
             if (force_full) {
                 if (active_now) ++changed_count;
-            } else if (active_now || active_prev) {
-                if (player_state_differs(current[i], dst.last_sent_states[i])) {
+            } else {
+                const bool active_prev = baseline->states[i].active;
+                if ((active_now || active_prev) && player_state_differs(current[i], baseline->states[i])) {
                     ++changed_count;
                 }
             }
@@ -595,11 +639,10 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
 
         for (u32 i = 0; i < config_.max_players; ++i) {
             const bool active_now = current[i].active;
-            const bool active_prev = dst.last_sent_states[i].active;
             const bool include = force_full
                                      ? active_now
-                                     : ((active_now || active_prev) &&
-                                        player_state_differs(current[i], dst.last_sent_states[i]));
+                                     : ((active_now || baseline->states[i].active) &&
+                                        player_state_differs(current[i], baseline->states[i]));
             if (!include) continue;
 
             const auto& st = current[i];
@@ -617,14 +660,17 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
                 snap.write_i16(st.frags);
                 snap.write_i16(st.deaths);
                 snap.write_u16(st.ping_ms);
-                const bool send_name = force_full || (st.name != dst.last_sent_states[i].name);
+                const bool send_name = force_full || !baseline->states[i].active ||
+                                       (st.name != baseline->states[i].name);
                 snap.write_u8(send_name ? 1u : 0u);
                 if (send_name) {
                     snap.write_string(st.name, 32);
                 }
             }
-            dst.last_sent_states[i] = st;
         }
+        dst.last_sent_states = current;
+        dst.sent_snaps[snapshot_seq_ % ClientSlot::kSentSnapRingSize] =
+            ClientSlot::SentSnapshotRecord{snapshot_seq_, current};
         dst.has_baseline = true;
 
         // Replicate interactive world brush entities (func_door, func_button, func_breakable, func_plat)
@@ -648,6 +694,11 @@ void NetServer::tick(const physics::BspCollisionWorld& collision, f64 now_second
     if (start_time_ == 0.0) {
         start_time_ = now_seconds;
         last_snapshot_time_ = now_seconds;
+    }
+
+    for (u32 i = 0; i < config_.max_players; ++i) {
+        clients_[i].cmds_this_tick = 0;
+        clients_[i].cmd_dt_this_tick = 0.0f;
     }
 
     process_incoming(collision, now_seconds);

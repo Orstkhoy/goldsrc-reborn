@@ -2,7 +2,7 @@
 
 layout(push_constant) uniform BspPushConstants {
     mat4 view_proj;
-    vec4 params; // x = overbright_scale, y = fullbright, z = time, w = muzzle_flash
+    vec4 params; // x = overbright_scale, y = fullbright, z = time, w = >0 flashlight (world), <0 -muzzle_flash (viewmodel)
     vec4 lightstyles[3]; // GoldSrc dynamic lightstyles 0..11
 } pc;
 
@@ -18,10 +18,25 @@ layout(location = 5) in vec4 in_clip_pos;
 
 layout(location = 0) out vec4 out_frag_color;
 
+vec3 safe_normalize(vec3 v) {
+    return length(v) > 1e-5 ? normalize(v) : vec3(0.0, 1.0, 0.0);
+}
+
+vec3 eval_flashlight() {
+    if (pc.params.w > 0.01 && in_clip_pos.w > 1.0) {
+        vec2 ndc = in_clip_pos.xy / in_clip_pos.w;
+        float r = length(ndc);
+        float cone = 1.0 - smoothstep(0.08, 0.58, r);
+        float atten = 1.0 - smoothstep(24.0, 560.0, in_clip_pos.w);
+        return vec3(1.15, 1.12, 1.02) * (cone * atten * pc.params.w);
+    }
+    return vec3(0.0);
+}
+
 void main() {
     // Flag 3: Sky surface (atmospheric Half-Life desert horizon gradient)
     if (in_flags > 2.5 && in_flags < 3.5) {
-        vec3 dir = normalize(in_world_pos);
+        vec3 dir = safe_normalize(in_world_pos);
         float h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
         vec3 horizon = vec3(0.78, 0.62, 0.45);
         vec3 zenith  = vec3(0.20, 0.34, 0.58);
@@ -48,8 +63,10 @@ void main() {
         if (skin.a < 0.5) {
             discard;
         }
-        float ndl = max(dot(normalize(in_normal), normalize(vec3(0.45, 0.85, 0.35))), 0.0);
-        vec3 studio_light = vec3(0.38, 0.40, 0.44) + vec3(0.85, 0.80, 0.72) * ndl + vec3(1.10, 0.78, 0.35) * pc.params.w;
+        float ndl = max(dot(safe_normalize(in_normal), normalize(vec3(0.45, 0.85, 0.35))), 0.0);
+        float muzzle = pc.params.w < -0.01 ? abs(pc.params.w) : 0.0;
+        vec3 studio_light = vec3(0.38, 0.40, 0.44) + vec3(0.85, 0.80, 0.72) * ndl + vec3(1.10, 0.78, 0.35) * muzzle;
+        studio_light += eval_flashlight();
         out_frag_color = vec4(clamp(skin.rgb * studio_light, 0.0, 1.0), 1.0);
         return;
     }
@@ -72,18 +89,12 @@ void main() {
         }
         light = lm * pc.params.x * ls;
     } else if (pc.params.y >= 0.5) {
-        float ndl = 0.75 + 0.25 * max(dot(normalize(in_normal), normalize(vec3(0.4, 0.85, 0.35))), 0.0);
+        float ndl = 0.75 + 0.25 * max(dot(safe_normalize(in_normal), normalize(vec3(0.4, 0.85, 0.35))), 0.0);
         light = vec3(ndl);
     }
 
-    // HEV Flashlight spotlight cone (pc.params.w carries flashlight intensity on world geometry)
-    if (pc.params.w > 0.01 && in_clip_pos.w > 1.0) {
-        vec2 ndc = in_clip_pos.xy / in_clip_pos.w;
-        float r = length(ndc);
-        float cone = smoothstep(0.58, 0.08, r);
-        float atten = smoothstep(560.0, 24.0, in_clip_pos.w);
-        light += vec3(1.15, 1.12, 1.02) * (cone * atten * pc.params.w);
-    }
+    // HEV Flashlight spotlight cone (pc.params.w > 0 carries flashlight intensity on world geometry)
+    light += eval_flashlight();
 
     vec3 color = clamp(albedo.rgb * light, 0.0, 1.0);
     out_frag_color = vec4(color, 1.0);

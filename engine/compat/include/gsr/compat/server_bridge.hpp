@@ -3,6 +3,8 @@
 #include "gsr/compat/goldsrc_abi.hpp"
 #include "gsr/core/types.hpp"
 
+#include <array>
+#include <deque>
 #include <filesystem>
 #include <span>
 #include <string>
@@ -87,10 +89,33 @@ public:
     [[nodiscard]] gsr_edict_t* edict_at(u32 index) noexcept;
 
 private:
+    struct ActiveGuard {
+        ServerBridge* prev = nullptr;
+        explicit ActiveGuard(ServerBridge* cur) noexcept;
+        ~ActiveGuard() noexcept;
+        ActiveGuard(const ActiveGuard&) = delete;
+        ActiveGuard& operator=(const ActiveGuard&) = delete;
+    };
+
+    struct RegisteredCvar {
+        gsr_cvar_t* ptr = nullptr;
+        std::string name;
+        std::string cached_string;
+    };
+
+    // Zero-padded wrapper around gsr_enginefuncs_t so a raw HL1 DLL reading a larger
+    // enginefuncs_t table during GiveFnptrsToDll reads safe zeroes instead of OOB memory.
+    struct PaddedEngineFuncs {
+        gsr_enginefuncs_t funcs{};
+        std::array<void*, 256> abi_guard_pad{};
+    };
+
     static ServerBridge* active_instance_;
 
     void reset_edicts();
     void populate_enginefuncs();
+    void sync_registered_cvars();
+    void sync_registered_cvar(std::string_view name);
     gsr_edict_t* create_edict_internal();
     void free_edict_internal(gsr_edict_t* e);
 
@@ -137,14 +162,16 @@ private:
     IServerHost* host_ = nullptr;
     bool map_active_ = false;
 
-    gsr_enginefuncs_t engine_funcs_{};
+    PaddedEngineFuncs engine_funcs_padded_{};
     gsr_dll_functions_t dll_funcs_{};
     gsr_globalvars_t globals_{};
 
     std::vector<char> string_arena_;
     std::size_t string_cursor_ = 1; // Offset 0 is always ""
     std::unordered_map<std::string, gsr_string_t> string_cache_;
-    std::string cvar_scratch_;
+    std::array<std::string, 16> cvar_ring_{};
+    std::size_t cvar_ring_cursor_ = 0;
+    std::deque<RegisteredCvar> registered_cvars_;
 
     std::vector<gsr_edict_t> edicts_;
     int next_serial_ = 1;

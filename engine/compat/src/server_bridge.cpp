@@ -24,6 +24,76 @@ namespace gsr::compat {
 
 namespace {
 
+constexpr u64 kAbiCanary = 0xD11CA4A95AFEBEEFull;
+
+struct alignas(alignof(gsr_dll_functions_t)) SafeDllFunctionsStage {
+    gsr_dll_functions_t funcs{};
+    std::array<u64, 128> guard_pad{};
+
+    void arm() noexcept {
+        std::memset(&funcs, 0, sizeof(funcs));
+        guard_pad.fill(kAbiCanary);
+    }
+
+    [[nodiscard]] bool canary_intact() const noexcept {
+        for (u64 word : guard_pad) {
+            if (word != kAbiCanary) return false;
+        }
+        return true;
+    }
+};
+
+bool intersect_segment_aabb(
+    const Vec3& start,
+    const Vec3& delta,
+    const Vec3& bmin,
+    const Vec3& bmax,
+    f32 max_frac,
+    f32& out_frac,
+    Vec3& out_normal
+) noexcept {
+    f32 tmin = 0.0f;
+    f32 tmax = max_frac;
+    Vec3 hit_n{0.0f, 0.0f, 1.0f};
+
+    const f32 s[3] = {start.x, start.y, start.z};
+    const f32 d[3] = {delta.x, delta.y, delta.z};
+    const f32 mn[3] = {bmin.x, bmin.y, bmin.z};
+    const f32 mx[3] = {bmax.x, bmax.y, bmax.z};
+
+    for (int axis = 0; axis < 3; ++axis) {
+        if (std::abs(d[axis]) < 1e-6f) {
+            if (s[axis] < mn[axis] || s[axis] > mx[axis]) {
+                return false;
+            }
+        } else {
+            const f32 inv_d = 1.0f / d[axis];
+            f32 t1 = (mn[axis] - s[axis]) * inv_d;
+            f32 t2 = (mx[axis] - s[axis]) * inv_d;
+            f32 sign = -1.0f;
+            if (t1 > t2) {
+                std::swap(t1, t2);
+                sign = 1.0f;
+            }
+            if (t1 > tmin) {
+                tmin = t1;
+                hit_n = {axis == 0 ? sign : 0.0f, axis == 1 ? sign : 0.0f, axis == 2 ? sign : 0.0f};
+            }
+            tmax = std::min(tmax, t2);
+            if (tmin > tmax) {
+                return false;
+            }
+        }
+    }
+
+    if (tmin < 0.0f || tmin >= max_frac) {
+        return false;
+    }
+    out_frac = tmin;
+    out_normal = hit_n;
+    return true;
+}
+
 void* open_shared_lib(const std::filesystem::path& path, std::string& out_error) {
 #if defined(_WIN32)
     HMODULE mod = LoadLibraryW(path.c_str());
@@ -62,6 +132,15 @@ void close_shared_lib(void* lib) {
 } // namespace
 
 ServerBridge* ServerBridge::active_instance_ = nullptr;
+
+ServerBridge::ActiveGuard::ActiveGuard(ServerBridge* cur) noexcept
+    : prev(ServerBridge::active_instance_) {
+    ServerBridge::active_instance_ = cur;
+}
+
+ServerBridge::ActiveGuard::~ActiveGuard() noexcept {
+    ServerBridge::active_instance_ = prev;
+}
 
 ServerBridge::ServerBridge() {
     string_arena_.assign(kStringArenaBytes, '\0');
@@ -133,45 +212,66 @@ std::vector<UserMessagePacket> ServerBridge::take_user_messages() {
     return out;
 }
 
+void ServerBridge::sync_registered_cvars() {
+    if (!host_) return;
+    for (auto& rec : registered_cvars_) {
+        if (!rec.ptr) continue;
+        rec.ptr->value = host_->get_cvar_float(rec.name);
+        rec.cached_string = host_->get_cvar_string(rec.name);
+        rec.ptr->string = rec.cached_string.c_str();
+    }
+}
+
+void ServerBridge::sync_registered_cvar(std::string_view name) {
+    if (!host_) return;
+    for (auto& rec : registered_cvars_) {
+        if (!rec.ptr || rec.name != name) continue;
+        rec.ptr->value = host_->get_cvar_float(rec.name);
+        rec.cached_string = host_->get_cvar_string(rec.name);
+        rec.ptr->string = rec.cached_string.c_str();
+    }
+}
+
 void ServerBridge::populate_enginefuncs() {
-    std::memset(&engine_funcs_, 0, sizeof(engine_funcs_));
-    engine_funcs_.abi_version = GSR_GOLDSRC_ABI_VERSION;
-    engine_funcs_.pfnPrecacheModel      = &api_precache_model;
-    engine_funcs_.pfnPrecacheSound      = &api_precache_sound;
-    engine_funcs_.pfnSetModel           = &api_set_model;
-    engine_funcs_.pfnModelIndex         = &api_model_index;
-    engine_funcs_.pfnSetSize            = &api_set_size;
-    engine_funcs_.pfnSetOrigin          = &api_set_origin;
-    engine_funcs_.pfnEmitSound          = &api_emit_sound;
-    engine_funcs_.pfnEmitAmbientSound   = &api_emit_ambient_sound;
-    engine_funcs_.pfnTraceLine          = &api_trace_line;
-    engine_funcs_.pfnTraceHull          = &api_trace_hull;
-    engine_funcs_.pfnPointContents      = &api_point_contents;
-    engine_funcs_.pfnCreateEntity       = &api_create_entity;
-    engine_funcs_.pfnRemoveEntity       = &api_remove_entity;
-    engine_funcs_.pfnCreateNamedEntity  = &api_create_named_entity;
-    engine_funcs_.pfnFindEntityInSphere = &api_find_entity_in_sphere;
-    engine_funcs_.pfnFindEntityByString = &api_find_entity_by_string;
-    engine_funcs_.pfnIndexOfEdict       = &api_index_of_edict;
-    engine_funcs_.pfnPEntityOfEntIndex  = &api_pentity_of_ent_index;
-    engine_funcs_.pfnAllocString        = &api_alloc_string;
-    engine_funcs_.pfnSzFromIndex        = &api_sz_from_index;
-    engine_funcs_.pfnCVarRegister       = &api_cvar_register;
-    engine_funcs_.pfnCVarGetFloat       = &api_cvar_get_float;
-    engine_funcs_.pfnCVarGetString      = &api_cvar_get_string;
-    engine_funcs_.pfnCVarSetFloat       = &api_cvar_set_float;
-    engine_funcs_.pfnCVarSetString      = &api_cvar_set_string;
-    engine_funcs_.pfnAlertMessage       = &api_alert_message;
-    engine_funcs_.pfnServerPrint        = &api_server_print;
-    engine_funcs_.pfnRegUserMsg         = &api_reg_user_msg;
-    engine_funcs_.pfnMessageBegin       = &api_message_begin;
-    engine_funcs_.pfnMessageEnd         = &api_message_end;
-    engine_funcs_.pfnWriteByte          = &api_write_byte;
-    engine_funcs_.pfnWriteShort         = &api_write_short;
-    engine_funcs_.pfnWriteLong          = &api_write_long;
-    engine_funcs_.pfnWriteString        = &api_write_string;
-    engine_funcs_.pfnChangeLevel        = &api_change_level;
-    engine_funcs_.pfnTime               = &api_time;
+    engine_funcs_padded_ = {};
+    auto& ef = engine_funcs_padded_.funcs;
+    ef.abi_version = GSR_GOLDSRC_ABI_VERSION;
+    ef.pfnPrecacheModel      = &api_precache_model;
+    ef.pfnPrecacheSound      = &api_precache_sound;
+    ef.pfnSetModel           = &api_set_model;
+    ef.pfnModelIndex         = &api_model_index;
+    ef.pfnSetSize            = &api_set_size;
+    ef.pfnSetOrigin          = &api_set_origin;
+    ef.pfnEmitSound          = &api_emit_sound;
+    ef.pfnEmitAmbientSound   = &api_emit_ambient_sound;
+    ef.pfnTraceLine          = &api_trace_line;
+    ef.pfnTraceHull          = &api_trace_hull;
+    ef.pfnPointContents      = &api_point_contents;
+    ef.pfnCreateEntity       = &api_create_entity;
+    ef.pfnRemoveEntity       = &api_remove_entity;
+    ef.pfnCreateNamedEntity  = &api_create_named_entity;
+    ef.pfnFindEntityInSphere = &api_find_entity_in_sphere;
+    ef.pfnFindEntityByString = &api_find_entity_by_string;
+    ef.pfnIndexOfEdict       = &api_index_of_edict;
+    ef.pfnPEntityOfEntIndex  = &api_pentity_of_ent_index;
+    ef.pfnAllocString        = &api_alloc_string;
+    ef.pfnSzFromIndex        = &api_sz_from_index;
+    ef.pfnCVarRegister       = &api_cvar_register;
+    ef.pfnCVarGetFloat       = &api_cvar_get_float;
+    ef.pfnCVarGetString      = &api_cvar_get_string;
+    ef.pfnCVarSetFloat       = &api_cvar_set_float;
+    ef.pfnCVarSetString      = &api_cvar_set_string;
+    ef.pfnAlertMessage       = &api_alert_message;
+    ef.pfnServerPrint        = &api_server_print;
+    ef.pfnRegUserMsg         = &api_reg_user_msg;
+    ef.pfnMessageBegin       = &api_message_begin;
+    ef.pfnMessageEnd         = &api_message_end;
+    ef.pfnWriteByte          = &api_write_byte;
+    ef.pfnWriteShort         = &api_write_short;
+    ef.pfnWriteLong          = &api_write_long;
+    ef.pfnWriteString        = &api_write_string;
+    ef.pfnChangeLevel        = &api_change_level;
+    ef.pfnTime               = &api_time;
 }
 
 Result<bool> ServerBridge::load_library(const std::filesystem::path& library_path, IServerHost* host) {
@@ -184,6 +284,10 @@ Result<bool> ServerBridge::load_library(const std::filesystem::path& library_pat
     }
 
     auto give_fn = reinterpret_cast<gsr_give_fnptrs_to_dll_fn>(lookup_symbol(mod, "GiveFnptrsToDll"));
+    if (!give_fn) {
+        // 32-bit Windows stdcall decorated export fallback
+        give_fn = reinterpret_cast<gsr_give_fnptrs_to_dll_fn>(lookup_symbol(mod, "_GiveFnptrsToDll@8"));
+    }
     auto api2_fn = reinterpret_cast<gsr_get_entity_api2_fn>(lookup_symbol(mod, "GetEntityAPI2"));
     auto api1_fn = reinterpret_cast<gsr_get_entity_api_fn>(lookup_symbol(mod, "GetEntityAPI"));
 
@@ -200,24 +304,45 @@ Result<bool> ServerBridge::load_library(const std::filesystem::path& library_pat
     host_ = host;
     lib_handle_ = mod;
     loaded_path_ = library_path;
-    active_instance_ = this;
+    ActiveGuard guard(this);
 
-    give_fn(&engine_funcs_, &globals_);
+    give_fn(&engine_funcs_padded_.funcs, &globals_);
 
-    std::memset(&dll_funcs_, 0, sizeof(dll_funcs_));
+    SafeDllFunctionsStage stage{};
+    stage.arm();
     int ok = 0;
+    bool canary_breached = false;
+
     if (api2_fn) {
         int ver = GSR_GOLDSRC_INTERFACE_VERSION;
-        ok = api2_fn(&dll_funcs_, &ver);
-    } else if (api1_fn) {
-        ok = api1_fn(&dll_funcs_, GSR_GOLDSRC_INTERFACE_VERSION);
+        ok = api2_fn(&stage.funcs, &ver);
+        if (!stage.canary_intact()) {
+            canary_breached = true;
+            ok = 0;
+        }
+    }
+    if (!ok && !canary_breached && api1_fn) {
+        stage.arm();
+        ok = api1_fn(&stage.funcs, GSR_GOLDSRC_INTERFACE_VERSION);
+        if (!stage.canary_intact()) {
+            canary_breached = true;
+            ok = 0;
+        }
+    }
+
+    if (canary_breached) {
+        std::memset(&dll_funcs_, 0, sizeof(dll_funcs_));
+        unload();
+        return Error{"Incompatible server DLL ABI (wrote past gsr_dll_functions_t): " + library_path.string()};
     }
 
     if (!ok) {
-        dll_funcs_.pfnGameShutdown = nullptr;
+        std::memset(&dll_funcs_, 0, sizeof(dll_funcs_));
         unload();
         return Error{"GetEntityAPI failed for: " + library_path.string()};
     }
+
+    dll_funcs_ = stage.funcs;
 
     if (dll_funcs_.pfnGameInit) {
         dll_funcs_.pfnGameInit();
@@ -229,7 +354,7 @@ Result<bool> ServerBridge::load_library(const std::filesystem::path& library_pat
 
 void ServerBridge::deactivate_map() {
     if (!is_loaded() || !map_active_) return;
-    active_instance_ = this;
+    ActiveGuard guard(this);
     if (dll_funcs_.pfnServerDeactivate) {
         dll_funcs_.pfnServerDeactivate();
     }
@@ -245,6 +370,9 @@ void ServerBridge::deactivate_map() {
     reset_edicts();
     precached_models_.clear();
     precached_sounds_.clear();
+    string_cursor_ = 1;
+    string_cache_.clear();
+    std::fill(string_arena_.begin(), string_arena_.end(), '\0');
     msg_active_ = false;
     pending_msg_ = {};
     queued_msgs_.clear();
@@ -254,9 +382,11 @@ void ServerBridge::deactivate_map() {
 void ServerBridge::unload() {
     if (!lib_handle_) return;
     deactivate_map();
-    active_instance_ = this;
-    if (dll_funcs_.pfnGameShutdown) {
-        dll_funcs_.pfnGameShutdown();
+    {
+        ActiveGuard guard(this);
+        if (dll_funcs_.pfnGameShutdown) {
+            dll_funcs_.pfnGameShutdown();
+        }
     }
     close_shared_lib(lib_handle_);
     lib_handle_ = nullptr;
@@ -265,16 +395,17 @@ void ServerBridge::unload() {
     precached_models_.clear();
     precached_sounds_.clear();
     user_msg_names_.clear();
+    registered_cvars_.clear();
     msg_active_ = false;
     pending_msg_ = {};
     queued_msgs_.clear();
     string_cursor_ = 1;
     string_cache_.clear();
     std::fill(string_arena_.begin(), string_arena_.end(), '\0');
-    cvar_scratch_.clear();
-    if (active_instance_ == this) {
-        active_instance_ = nullptr;
+    for (auto& slot : cvar_ring_) {
+        slot.clear();
     }
+    cvar_ring_cursor_ = 0;
     host_ = nullptr;
 }
 
@@ -284,7 +415,7 @@ void ServerBridge::activate_map(
 ) {
     if (!is_loaded()) return;
     deactivate_map();
-    active_instance_ = this;
+    ActiveGuard guard(this);
 
     globals_.time = 0.1f;
     globals_.frametime = 1.0f / 60.0f;
@@ -327,11 +458,13 @@ void ServerBridge::activate_map(
 
 void ServerBridge::tick(f32 dt, Vec3 player_origin_g, Vec3 player_angles_deg) {
     if (!is_loaded() || !map_active_) return;
-    active_instance_ = this;
+    ActiveGuard guard(this);
 
     dt = std::clamp(dt, 0.0f, 0.1f);
     globals_.frametime = dt;
     globals_.time += dt;
+
+    sync_registered_cvars();
 
     edicts_[1].v.origin = {player_origin_g.x, player_origin_g.y, player_origin_g.z};
     edicts_[1].v.angles = {player_angles_deg.x, player_angles_deg.y, player_angles_deg.z};
@@ -456,7 +589,7 @@ void ServerBridge::api_trace_line(const float* v1, const float* v2, int fNoMonst
     api_trace_hull(v1, v2, fNoMonsters, 0, skip, ptr);
 }
 
-void ServerBridge::api_trace_hull(const float* v1, const float* v2, int /*fNoMonsters*/, int hullNumber, gsr_edict_t* /*skip*/, gsr_trace_result_t* ptr) {
+void ServerBridge::api_trace_hull(const float* v1, const float* v2, int fNoMonsters, int hullNumber, gsr_edict_t* skip, gsr_trace_result_t* ptr) {
     auto* self = active_instance_;
     if (!ptr) return;
     std::memset(ptr, 0, sizeof(gsr_trace_result_t));
@@ -464,8 +597,10 @@ void ServerBridge::api_trace_hull(const float* v1, const float* v2, int /*fNoMon
     ptr->fInOpen = 1;
     if (!self || !self->host_ || !v1 || !v2) return;
 
-    const u32 hull = (hullNumber == 3) ? 3u : ((hullNumber == 1) ? 1u : 0u);
-    const ServerTraceHit hit = self->host_->trace_hull({v1[0], v1[1], v1[2]}, {v2[0], v2[1], v2[2]}, hull);
+    const u32 hull = (hullNumber >= 0 && hullNumber <= 3) ? static_cast<u32>(hullNumber) : 0u;
+    const Vec3 start{v1[0], v1[1], v1[2]};
+    const Vec3 end{v2[0], v2[1], v2[2]};
+    const ServerTraceHit hit = self->host_->trace_hull(start, end, hull);
     ptr->fAllSolid = hit.all_solid ? 1 : 0;
     ptr->fStartSolid = hit.start_solid ? 1 : 0;
     ptr->fInOpen = hit.in_open ? 1 : 0;
@@ -475,6 +610,37 @@ void ServerBridge::api_trace_hull(const float* v1, const float* v2, int /*fNoMon
     ptr->vecPlaneNormal = {hit.plane_normal.x, hit.plane_normal.y, hit.plane_normal.z};
     ptr->flPlaneDist = hit.plane_dist;
     ptr->pHit = (hit.fraction < 1.0f) ? &self->edicts_[0] : nullptr;
+
+    // When fNoMonsters == 0 (include solid entities), test non-world active edicts respecting `skip`
+    if (fNoMonsters == 0 && !hit.all_solid && !hit.start_solid) {
+        const Vec3 delta{end.x - start.x, end.y - start.y, end.z - start.z};
+        f32 best_frac = ptr->flFraction;
+        for (u32 i = 1; i < kMaxEdicts; ++i) {
+            gsr_edict_t& e = self->edicts_[i];
+            if (e.free || e.v.solid <= 0) continue;
+            if (skip && (&e == skip || e.v.owner == skip)) continue;
+            const Vec3 bmin{e.v.absmin.x, e.v.absmin.y, e.v.absmin.z};
+            const Vec3 bmax{e.v.absmax.x, e.v.absmax.y, e.v.absmax.z};
+            if (bmin.x >= bmax.x || bmin.y >= bmax.y || bmin.z >= bmax.z) continue;
+
+            f32 ent_frac = 1.0f;
+            Vec3 ent_normal{};
+            if (intersect_segment_aabb(start, delta, bmin, bmax, best_frac, ent_frac, ent_normal)) {
+                best_frac = ent_frac;
+                ptr->flFraction = ent_frac;
+                ptr->vecEndPos = {
+                    start.x + delta.x * ent_frac,
+                    start.y + delta.y * ent_frac,
+                    start.z + delta.z * ent_frac
+                };
+                ptr->vecPlaneNormal = {ent_normal.x, ent_normal.y, ent_normal.z};
+                ptr->flPlaneDist = ptr->vecEndPos.x * ent_normal.x +
+                                   ptr->vecEndPos.y * ent_normal.y +
+                                   ptr->vecEndPos.z * ent_normal.z;
+                ptr->pHit = &e;
+            }
+        }
+    }
 
     self->globals_.trace_allsolid = static_cast<float>(ptr->fAllSolid);
     self->globals_.trace_startsolid = static_cast<float>(ptr->fStartSolid);
@@ -513,7 +679,7 @@ gsr_edict_t* ServerBridge::api_create_named_entity(gsr_string_t className) {
 
 gsr_edict_t* ServerBridge::api_find_entity_in_sphere(gsr_edict_t* start, const float* org, float rad) {
     auto* self = active_instance_;
-    if (!self || !org) return nullptr;
+    if (!self || !org || !std::isfinite(rad) || rad <= 0.0f) return nullptr;
     const u32 begin_idx = start ? static_cast<u32>(start->edict_index + 1) : 0u;
     const float rad2 = rad * rad;
     for (u32 i = begin_idx; i < kMaxEdicts; ++i) {
@@ -532,14 +698,34 @@ gsr_edict_t* ServerBridge::api_find_entity_in_sphere(gsr_edict_t* start, const f
 gsr_edict_t* ServerBridge::api_find_entity_by_string(gsr_edict_t* start, const char* field, const char* value) {
     auto* self = active_instance_;
     if (!self || !field || !value) return nullptr;
+
+    enum class FieldKind { Unknown, Classname, Targetname, Target, Globalname, Netname, Message, Model };
+    FieldKind kind = FieldKind::Unknown;
+    if (std::strcmp(field, "classname") == 0) kind = FieldKind::Classname;
+    else if (std::strcmp(field, "targetname") == 0) kind = FieldKind::Targetname;
+    else if (std::strcmp(field, "target") == 0) kind = FieldKind::Target;
+    else if (std::strcmp(field, "globalname") == 0) kind = FieldKind::Globalname;
+    else if (std::strcmp(field, "netname") == 0) kind = FieldKind::Netname;
+    else if (std::strcmp(field, "message") == 0) kind = FieldKind::Message;
+    else if (std::strcmp(field, "model") == 0) kind = FieldKind::Model;
+    if (kind == FieldKind::Unknown) return nullptr;
+
     const u32 begin_idx = start ? static_cast<u32>(start->edict_index + 1) : 0u;
     for (u32 i = begin_idx; i < kMaxEdicts; ++i) {
         gsr_edict_t& e = self->edicts_[i];
         if (e.free) continue;
-        const char* candidate = "";
-        if (std::strcmp(field, "classname") == 0) candidate = self->string_from_index(e.v.classname);
-        else if (std::strcmp(field, "targetname") == 0) candidate = self->string_from_index(e.v.targetname);
-        else if (std::strcmp(field, "target") == 0) candidate = self->string_from_index(e.v.target);
+        gsr_string_t str_ofs = 0;
+        switch (kind) {
+            case FieldKind::Classname:  str_ofs = e.v.classname; break;
+            case FieldKind::Targetname: str_ofs = e.v.targetname; break;
+            case FieldKind::Target:     str_ofs = e.v.target; break;
+            case FieldKind::Globalname: str_ofs = e.v.globalname; break;
+            case FieldKind::Netname:    str_ofs = e.v.netname; break;
+            case FieldKind::Message:    str_ofs = e.v.message; break;
+            case FieldKind::Model:      str_ofs = e.v.model; break;
+            case FieldKind::Unknown:    return nullptr;
+        }
+        const char* candidate = self->string_from_index(str_ofs);
         if (std::strcmp(candidate, value) == 0) {
             return &e;
         }
@@ -571,7 +757,23 @@ void ServerBridge::api_cvar_register(gsr_cvar_t* pCvar) {
     auto* self = active_instance_;
     if (!self || !self->host_ || !pCvar || !pCvar->name) return;
     self->host_->register_cvar(pCvar->name, pCvar->string ? pCvar->string : "0");
-    pCvar->value = self->host_->get_cvar_float(pCvar->name);
+
+    RegisteredCvar* existing = nullptr;
+    for (auto& rec : self->registered_cvars_) {
+        if (rec.ptr == pCvar || rec.name == pCvar->name) {
+            existing = &rec;
+            break;
+        }
+    }
+    if (!existing) {
+        self->registered_cvars_.push_back(RegisteredCvar{pCvar, pCvar->name, {}});
+        existing = &self->registered_cvars_.back();
+    } else {
+        existing->ptr = pCvar;
+    }
+    existing->ptr->value = self->host_->get_cvar_float(existing->name);
+    existing->cached_string = self->host_->get_cvar_string(existing->name);
+    existing->ptr->string = existing->cached_string.c_str();
 }
 
 float ServerBridge::api_cvar_get_float(const char* name) {
@@ -583,20 +785,24 @@ float ServerBridge::api_cvar_get_float(const char* name) {
 const char* ServerBridge::api_cvar_get_string(const char* name) {
     auto* self = active_instance_;
     if (!self || !self->host_ || !name) return "";
-    self->cvar_scratch_ = self->host_->get_cvar_string(name);
-    return self->cvar_scratch_.c_str();
+    auto& slot = self->cvar_ring_[self->cvar_ring_cursor_];
+    self->cvar_ring_cursor_ = (self->cvar_ring_cursor_ + 1u) % self->cvar_ring_.size();
+    slot = self->host_->get_cvar_string(name);
+    return slot.c_str();
 }
 
 void ServerBridge::api_cvar_set_float(const char* name, float val) {
     auto* self = active_instance_;
     if (!self || !self->host_ || !name) return;
     self->host_->set_cvar_string(name, std::to_string(val));
+    self->sync_registered_cvar(name);
 }
 
 void ServerBridge::api_cvar_set_string(const char* name, const char* val) {
     auto* self = active_instance_;
     if (!self || !self->host_ || !name) return;
     self->host_->set_cvar_string(name, val ? val : "");
+    self->sync_registered_cvar(name);
 }
 
 void ServerBridge::api_alert_message(int /*atype*/, const char* fmt, ...) {
@@ -629,9 +835,18 @@ int ServerBridge::api_reg_user_msg(const char* name, int /*size*/) {
 
 void ServerBridge::api_message_begin(int /*dest*/, int type, const float* /*origin*/, gsr_edict_t* /*ed*/) {
     auto* self = active_instance_;
-    if (!self || type < 64) return;
+    if (!self) return;
+    if (type < 64) {
+        self->msg_active_ = false;
+        self->pending_msg_ = {};
+        return;
+    }
     const std::size_t idx = static_cast<std::size_t>(type - 64);
-    if (idx >= self->user_msg_names_.size()) return;
+    if (idx >= self->user_msg_names_.size()) {
+        self->msg_active_ = false;
+        self->pending_msg_ = {};
+        return;
+    }
     self->msg_active_ = true;
     self->pending_msg_.name = self->user_msg_names_[idx];
     self->pending_msg_.payload.clear();

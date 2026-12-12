@@ -163,7 +163,9 @@ public:
         Vec3 player_eye_yup,
         Vec3 look_dir_yup,
         bool use_pressed,
-        f32 dt
+        f32 dt,
+        const physics::BspCollisionWorld* collision = nullptr,
+        bool player_crouching = false
     );
 
     // Triggers all entities whose targetname matches `target`.
@@ -330,6 +332,7 @@ private:
     void emit_dirty_slice(const BrushEntity& ent);
     void emit_collapsed_slice(const BrushEntity& ent);
     [[nodiscard]] Vec3 current_offset_goldsrc(const BrushEntity& ent) const noexcept;
+    void entity_world_aabb(const BrushEntity& ent, Vec3& out_mins, Vec3& out_maxs) const noexcept;
     [[nodiscard]] Vec3 entity_center_yup(const BrushEntity& ent) const noexcept;
     [[nodiscard]] i32 lookup_path_node(std::string_view name) const noexcept;
 

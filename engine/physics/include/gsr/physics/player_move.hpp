@@ -58,6 +58,12 @@ public:
         noclip_ = noclip;
         crouching_ = crouching;
         eye_height_ = crouching ? 12.0f : 28.0f;
+        on_ground_ = false;
+        on_ladder_ = false;
+        water_level_ = 0;
+        step_distance_ = 0.0f;
+        last_events_ = {};
+        ladder_detach_timer_ = 0.0f;
     }
     void set_params(const MoveParams& params) noexcept { params_ = params; }
     [[nodiscard]] const MoveParams& params() const noexcept { return params_; }
@@ -93,6 +99,7 @@ private:
     Vec3 velocity_{0.0f, 0.0f, 0.0f};
     f32 eye_height_ = 28.0f;
     f32 step_distance_ = 0.0f;
+    f32 ladder_detach_timer_ = 0.0f;
     bool on_ground_ = false;
     bool crouching_ = false;
     bool noclip_ = false;

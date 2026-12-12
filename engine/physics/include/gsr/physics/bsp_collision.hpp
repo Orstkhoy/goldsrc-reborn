@@ -59,6 +59,7 @@ public:
     [[nodiscard]] i32 point_contents(Vec3 point_goldsrc, u32 hull_index = 1) const noexcept;
     [[nodiscard]] bool is_in_water(Vec3 point_goldsrc) const noexcept;
     [[nodiscard]] bool is_touching_ladder(Vec3 origin_goldsrc, u32 hull_index = 1) const noexcept;
+    [[nodiscard]] bool find_ladder_normal(Vec3 origin_goldsrc, u32 hull_index, Vec3& out_normal) const noexcept;
     [[nodiscard]] TraceResult trace_hull(Vec3 start_goldsrc, Vec3 end_goldsrc, u32 hull_index = 1) const noexcept;
 
     // Coordinate conversion helpers between GoldSrc Z-up and Vulkan Y-up

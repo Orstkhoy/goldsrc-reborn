@@ -94,6 +94,9 @@ struct MainMenuState {
 // and ClientBridge FillRGBA/DrawConsoleString calls) in a single Vulkan draw call!
 class HudRenderer {
 public:
+    static constexpr std::size_t kMaxHudVerts = 8192u;
+    static constexpr std::size_t kReservedCriticalVerts = 1536u;
+
     HudRenderer();
 
     [[nodiscard]] const HudFontAtlas& font_atlas() const noexcept { return atlas_; }
@@ -118,6 +121,7 @@ private:
 
     HudFontAtlas atlas_{};
     std::vector<HudVertex> vertices_;
+    std::size_t current_vert_limit_ = kMaxHudVerts - kReservedCriticalVerts;
     f32 screen_w_ = 1280.0f;
     f32 screen_h_ = 720.0f;
 };

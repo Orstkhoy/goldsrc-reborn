@@ -258,7 +258,15 @@ bool WeaponArsenal::give_weapon(WeaponId id, int bonus_ammo) {
         slots_[idx].clip = sp.clip_size;
         gave = true;
     }
-    const int add = (bonus_ammo > 0) ? bonus_ammo : sp.clip_size;
+    int default_add = sp.clip_size;
+    if (default_add == 0 && !sp.melee) {
+        if (id == WeaponId::HandGrenade) {
+            default_add = 5;
+        } else if (id == WeaponId::Gauss || id == WeaponId::Egon) {
+            default_add = 20;
+        }
+    }
+    const int add = (bonus_ammo > 0) ? bonus_ammo : default_add;
     if (add > 0 && slots_[idx].reserve < sp.max_reserve) {
         slots_[idx].reserve = std::min(sp.max_reserve, slots_[idx].reserve + add);
         gave = true;
@@ -285,7 +293,9 @@ bool WeaponArsenal::step(
     std::string& out_aux_sound,
     bool alt_fire_pressed
 ) {
+    if (!std::isfinite(dt) || dt < 0.0f) dt = 0.0f;
     dt = std::clamp(dt, 0.0f, 0.05f);
+    if (!std::isfinite(move_speed_ups)) move_speed_ups = 0.0f;
     out_aux_sound.clear();
     out_fire = WeaponFireEvent{};
     anim_time_ += dt;
@@ -298,7 +308,7 @@ bool WeaponArsenal::step(
     const f32 target_amp = (on_ground && move_speed_ups > 20.0f)
                                ? std::clamp(move_speed_ups / 320.0f, 0.0f, 1.0f)
                                : 0.0f;
-    bob_amp_ += (target_amp - bob_amp_) * std::min(1.0f, dt * 10.0f);
+    bob_amp_ += (target_amp - bob_amp_) * (1.0f - std::exp(-10.0f * dt));
     if (bob_amp_ > 0.01f) {
         bob_phase_ += dt * (7.5f + bob_amp_ * 3.5f);
     }

@@ -3,6 +3,7 @@
 #include "gsr/compat/goldsrc_abi.hpp"
 #include "gsr/core/types.hpp"
 
+#include <array>
 #include <filesystem>
 #include <span>
 #include <string>
@@ -23,7 +24,7 @@ public:
 
     virtual void draw_fill_rgba(f32 x, f32 y, f32 w, f32 h, u8 r, u8 g, u8 b, u8 a) = 0;
     virtual void draw_text(f32 x, f32 y, std::string_view text, f32 r, f32 g, f32 b, f32 a) = 0;
-    virtual void draw_sprite_rect(i32 sprite_handle, i32 frame, f32 x, f32 y, f32 r, f32 g, f32 b, bool additive) = 0;
+    virtual void draw_sprite_rect(i32 sprite_handle, i32 frame, f32 x, f32 y, f32 w, f32 h, f32 r, f32 g, f32 b, bool additive) = 0;
     virtual i32 load_hud_sprite(const std::string& path, i32& out_w, i32& out_h, i32& out_frames) = 0;
 
     virtual void play_sound_by_name(const std::string& name, f32 volume) = 0;
@@ -57,6 +58,21 @@ public:
     [[nodiscard]] u32 registered_user_msg_hooks() const noexcept { return static_cast<u32>(msg_hooks_.size()); }
 
 private:
+    struct ActiveGuard {
+        ClientBridge* prev = nullptr;
+        explicit ActiveGuard(ClientBridge* cur) noexcept;
+        ~ActiveGuard() noexcept;
+        ActiveGuard(const ActiveGuard&) = delete;
+        ActiveGuard& operator=(const ActiveGuard&) = delete;
+    };
+
+    // Zero-padded wrapper around gsr_cl_enginefuncs_t so a raw HL1 client DLL reading a
+    // larger cl_enginefunc_t table during Initialize() reads safe zeroes instead of OOB memory.
+    struct PaddedClEngineFuncs {
+        gsr_cl_enginefuncs_t funcs{};
+        std::array<void*, 256> abi_guard_pad{};
+    };
+
     struct SpriteRec {
         i32 host_handle = 0;
         i32 width = 16;
@@ -103,7 +119,7 @@ private:
     std::filesystem::path loaded_path_;
     IClientHost* host_ = nullptr;
 
-    gsr_cl_enginefuncs_t cl_funcs_{};
+    PaddedClEngineFuncs cl_funcs_padded_{};
     gsr_cl_export_funcs_t exports_{};
     gsr_studio_api_t studio_api_{};
     gsr_efx_api_t efx_api_{};
@@ -111,10 +127,12 @@ private:
 
     std::unordered_map<std::string, gsr_pfn_user_msg_hook_t> msg_hooks_;
     std::vector<SpriteRec> sprites_;
+    std::unordered_map<std::string, gsr_hsprite_t> sprite_path_cache_;
     gsr_hsprite_t active_sprite_ = 0;
     f32 sprite_rgb_[3] = {1.0f, 1.0f, 1.0f};
     f32 text_rgb_[3] = {1.0f, 0.72f, 0.20f};
-    std::string cvar_scratch_;
+    std::array<std::string, 16> cvar_ring_{};
+    std::size_t cvar_ring_cursor_ = 0;
 };
 
 } // namespace gsr::compat

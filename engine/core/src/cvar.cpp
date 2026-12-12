@@ -49,10 +49,10 @@ void Console::update_parsed_values(CVar& cv) noexcept {
         cv.int_value = 0;
         return;
     }
-    char* end_f = nullptr;
+    char* end_d = nullptr;
     errno = 0;
-    const f32 parsed_f = std::strtof(cv.value.c_str(), &end_f);
-    if (end_f == cv.value.c_str()) {
+    const f64 parsed_d = std::strtod(cv.value.c_str(), &end_d);
+    if (end_d == cv.value.c_str()) {
         if (iequals_ascii(cv.value, "true") ||
             iequals_ascii(cv.value, "on") ||
             iequals_ascii(cv.value, "yes")) {
@@ -65,21 +65,21 @@ void Console::update_parsed_values(CVar& cv) noexcept {
         return;
     }
 
-    if (!std::isfinite(parsed_f)) {
+    const f32 parsed_f = static_cast<f32>(parsed_d);
+    if (!std::isfinite(parsed_d) || !std::isfinite(parsed_f)) {
         cv.float_value = 0.0f;
         cv.int_value = 0;
         return;
     }
 
     cv.float_value = parsed_f;
-    errno = 0;
-    const long long parsed_i = std::strtoll(cv.value.c_str(), nullptr, 10);
-    const long long min_i32 = static_cast<long long>(std::numeric_limits<i32>::min());
-    const long long max_i32 = static_cast<long long>(std::numeric_limits<i32>::max());
-    cv.int_value = static_cast<i32>(std::clamp(parsed_i, min_i32, max_i32));
+    const f64 min_i32 = static_cast<f64>(std::numeric_limits<i32>::min());
+    const f64 max_i32 = static_cast<f64>(std::numeric_limits<i32>::max());
+    cv.int_value = static_cast<i32>(std::clamp(std::trunc(parsed_d), min_i32, max_i32));
 }
 
 CVar& Console::register_cvar(std::string name, std::string default_val, std::string description) {
+    std::scoped_lock lock(mutex_);
     const std::string key = to_lower(name);
     auto [it, inserted] = cvars_.try_emplace(key);
     if (inserted) {
@@ -93,21 +93,25 @@ CVar& Console::register_cvar(std::string name, std::string default_val, std::str
 }
 
 void Console::register_command(std::string name, CommandCallback callback, std::string description) {
+    std::scoped_lock lock(mutex_);
     const std::string key = to_lower(name);
     commands_[key] = CommandEntry{std::move(callback), std::move(description)};
 }
 
-CVar* Console::find_cvar(std::string_view name) noexcept {
+CVar* Console::find_cvar(std::string_view name) {
+    std::scoped_lock lock(mutex_);
     const auto it = cvars_.find(to_lower(name));
     return (it != cvars_.end()) ? &it->second : nullptr;
 }
 
-const CVar* Console::find_cvar(std::string_view name) const noexcept {
+const CVar* Console::find_cvar(std::string_view name) const {
+    std::scoped_lock lock(mutex_);
     const auto it = cvars_.find(to_lower(name));
     return (it != cvars_.end()) ? &it->second : nullptr;
 }
 
 bool Console::set_cvar(std::string_view name, std::string_view value) {
+    std::scoped_lock lock(mutex_);
     CVar* cv = find_cvar(name);
     if (!cv) {
         return false;
@@ -117,27 +121,32 @@ bool Console::set_cvar(std::string_view name, std::string_view value) {
     return true;
 }
 
-f32 Console::get_float(std::string_view name, f32 fallback) const noexcept {
+f32 Console::get_float(std::string_view name, f32 fallback) const {
+    std::scoped_lock lock(mutex_);
     const CVar* cv = find_cvar(name);
     return cv ? cv->float_value : fallback;
 }
 
-i32 Console::get_int(std::string_view name, i32 fallback) const noexcept {
+i32 Console::get_int(std::string_view name, i32 fallback) const {
+    std::scoped_lock lock(mutex_);
     const CVar* cv = find_cvar(name);
     return cv ? cv->int_value : fallback;
 }
 
-bool Console::get_bool(std::string_view name, bool fallback) const noexcept {
+bool Console::get_bool(std::string_view name, bool fallback) const {
+    std::scoped_lock lock(mutex_);
     const CVar* cv = find_cvar(name);
     return cv ? cv->as_bool() : fallback;
 }
 
 std::string Console::get_string(std::string_view name, std::string_view fallback) const {
+    std::scoped_lock lock(mutex_);
     const CVar* cv = find_cvar(name);
     return cv ? cv->value : std::string(fallback);
 }
 
 void Console::print(std::string line) {
+    std::scoped_lock lock(mutex_);
     log_info("Console", line);
     output_log_.push_back(std::move(line));
     if (output_log_.size() > 256) {
@@ -170,6 +179,7 @@ std::vector<std::string> Console::tokenize_command(std::string_view cmd) {
 }
 
 bool Console::execute_line(std::string_view line) {
+    std::scoped_lock lock(mutex_);
     if (exec_depth_ >= kMaxExecDepth) {
         print("Console execution depth limit exceeded");
         return false;
@@ -236,6 +246,7 @@ bool Console::execute_line(std::string_view line) {
 }
 
 u32 Console::execute_config(std::string_view cfg_text) {
+    std::scoped_lock lock(mutex_);
     if (exec_depth_ >= kMaxExecDepth) {
         print("Console execution depth limit exceeded");
         return 0;

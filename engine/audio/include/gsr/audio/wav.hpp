@@ -2,6 +2,7 @@
 
 #include "gsr/core/types.hpp"
 
+#include <cstddef>
 #include <span>
 #include <vector>
 
@@ -15,8 +16,8 @@ struct SoundClip {
     bool looping = false;
     u32 loop_start_sample = 0; // Frame index where loop wraps back
 
-    [[nodiscard]] u32 frame_count() const noexcept {
-        return (channels > 0) ? static_cast<u32>(samples.size() / channels) : 0u;
+    [[nodiscard]] std::size_t frame_count() const noexcept {
+        return (channels > 0) ? (samples.size() / static_cast<std::size_t>(channels)) : 0u;
     }
 
     [[nodiscard]] bool valid() const noexcept {

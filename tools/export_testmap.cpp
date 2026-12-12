@@ -12,6 +12,11 @@ int main(int argc, char** argv) {
         return 1;
     }
     out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    out.flush();
+    if (!out.good()) {
+        std::cerr << "Failed to write output file: " << out_path << "\n";
+        return 1;
+    }
     std::cout << "Exported " << out_path << " (" << bytes.size() << " bytes)\n";
     return 0;
 }

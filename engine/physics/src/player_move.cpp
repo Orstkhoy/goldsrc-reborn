@@ -48,6 +48,7 @@ void PlayerMove::spawn_at_yup(Vec3 eye_pos_yup, f32 /*yaw_rad*/) noexcept {
     on_ground_ = false;
     on_ladder_ = false;
     water_level_ = 0;
+    ladder_detach_timer_ = 0.0f;
     last_events_ = {};
 }
 
@@ -57,6 +58,7 @@ void PlayerMove::teleport_to_yup(Vec3 eye_pos_yup) noexcept {
     velocity_ = {0.0f, 0.0f, 0.0f};
     on_ground_ = false;
     on_ladder_ = false;
+    ladder_detach_timer_ = 0.0f;
 }
 
 void PlayerMove::translate_goldsrc(Vec3 delta_goldsrc) noexcept {
@@ -154,7 +156,7 @@ void PlayerMove::categorize_position(const BspCollisionWorld& world) noexcept {
 
     // 2. Categorize ladder contact
     const u32 hull = crouching_ ? 3u : 1u;
-    on_ladder_ = world.is_touching_ladder(origin_, hull);
+    on_ladder_ = (ladder_detach_timer_ <= 0.0f) && world.is_touching_ladder(origin_, hull);
 
     // 3. Categorize ground support
     if (velocity_.z > 180.0f || on_ladder_) {
@@ -168,7 +170,8 @@ void PlayerMove::categorize_position(const BspCollisionWorld& world) noexcept {
 
 void PlayerMove::fly_move(const BspCollisionWorld& world, f32 dt) noexcept {
     const u32 hull = crouching_ ? 3u : 1u;
-    const Vec3 original_vel = velocity_;
+    Vec3 original_vel = velocity_;
+    const Vec3 primal_vel = velocity_;
     std::array<Vec3, 5> planes{};
     int num_planes = 0;
     f32 time_left = dt;
@@ -190,6 +193,7 @@ void PlayerMove::fly_move(const BspCollisionWorld& world, f32 dt) noexcept {
 
         if (tr.fraction > 0.0f) {
             origin_ = tr.end_pos;
+            original_vel = velocity_;
             num_planes = 0;
         }
         if (tr.fraction == 1.0f) {
@@ -216,7 +220,14 @@ void PlayerMove::fly_move(const BspCollisionWorld& world, f32 dt) noexcept {
 
         if (i == num_planes) {
             if (num_planes == 2) {
-                const Vec3 crease = math::normalize(math::cross(planes[0], planes[1]));
+                const Vec3 raw_crease = math::cross(planes[0], planes[1]);
+                const f32 crease_len_sq = math::dot(raw_crease, raw_crease);
+                if (crease_len_sq < 1e-6f) {
+                    velocity_ = {0.0f, 0.0f, 0.0f};
+                    break;
+                }
+                const f32 inv_len = 1.0f / std::sqrt(crease_len_sq);
+                const Vec3 crease{raw_crease.x * inv_len, raw_crease.y * inv_len, raw_crease.z * inv_len};
                 const f32 d = math::dot(crease, velocity_);
                 velocity_ = {crease.x * d, crease.y * d, crease.z * d};
             } else {
@@ -225,7 +236,7 @@ void PlayerMove::fly_move(const BspCollisionWorld& world, f32 dt) noexcept {
             }
         }
 
-        if (math::dot(velocity_, original_vel) <= 0.0f) {
+        if (math::dot(velocity_, primal_vel) <= 0.0f) {
             velocity_ = {0.0f, 0.0f, 0.0f};
             break;
         }
@@ -248,11 +259,16 @@ void PlayerMove::step_slide_move(const BspCollisionWorld& world, f32 dt) noexcep
         return;
     }
 
+    const f32 step_gained = up_tr.end_pos.z - start_org.z;
+    if (step_gained <= 0.0f) {
+        return;
+    }
+
     origin_ = up_tr.end_pos;
     velocity_ = start_vel;
     fly_move(world, dt);
 
-    const Vec3 drop_dest{origin_.x, origin_.y, origin_.z - kStepSize};
+    const Vec3 drop_dest{origin_.x, origin_.y, origin_.z - (step_gained + 1.0f)};
     const TraceResult down_tr = world.trace_hull(origin_, drop_dest, hull);
     if (down_tr.all_solid || down_tr.start_solid || down_tr.fraction >= 1.0f || down_tr.plane_normal.z < 0.7f) {
         origin_ = down_org;
@@ -279,13 +295,21 @@ void PlayerMove::step_ladder_move(const BspCollisionWorld& world, const MoveComm
     const Vec3 right_g{std::cos(cmd.yaw), -std::sin(cmd.yaw), 0.0f};
 
     if (cmd.jump) {
+        const u32 hull = crouching_ ? 3u : 1u;
+        Vec3 push_dir{-fwd_g.x, -fwd_g.y, 0.0f};
+        Vec3 ladder_normal{};
+        if (world.find_ladder_normal(origin_, hull, ladder_normal) &&
+            math::dot(ladder_normal, ladder_normal) > 1e-6f) {
+            push_dir = ladder_normal;
+        }
         // Classic GoldSrc jump-off-ladder impulse
         velocity_ = {
-            -fwd_g.x * 160.0f,
-            -fwd_g.y * 160.0f,
+            push_dir.x * 160.0f,
+            push_dir.y * 160.0f,
             kJumpVelocity * 0.85f
         };
         on_ladder_ = false;
+        ladder_detach_timer_ = 0.25f;
         last_events_.jumped = true;
         fly_move(world, dt);
         return;
@@ -351,7 +375,11 @@ void PlayerMove::step_water_move(const BspCollisionWorld& world, const MoveComma
     }
 
     const Vec3 before = origin_;
-    step_slide_move(world, dt);
+    if (velocity_.z > 0.0f) {
+        fly_move(world, dt);
+    } else {
+        step_slide_move(world, dt);
+    }
 
     const f32 dxy = std::sqrt(
         (origin_.x - before.x) * (origin_.x - before.x) +
@@ -374,9 +402,13 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
         return;
     }
 
+    if (ladder_detach_timer_ > 0.0f) {
+        ladder_detach_timer_ = std::max(0.0f, ladder_detach_timer_ - dt);
+    }
+
     const bool was_on_ground = on_ground_;
     const i32 prev_water = water_level_;
-    const f32 prev_vz = velocity_.z;
+    f32 prev_vz = velocity_.z;
 
     // Handle crouching (Hull 1 <-> Hull 3) with headroom check on uncrouch
     if (cmd.crouch && !crouching_) {
@@ -385,18 +417,30 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
             origin_.z -= 18.0f;
         }
     } else if (!cmd.crouch && crouching_) {
-        const Vec3 stand_pos = on_ground_
-                                   ? Vec3{origin_.x, origin_.y, origin_.z + 18.0f}
-                                   : origin_;
-        const TraceResult tr = world.trace_hull(stand_pos, stand_pos, 1u);
-        if (!tr.start_solid && !tr.all_solid) {
-            crouching_ = false;
-            origin_ = stand_pos;
+        if (on_ground_) {
+            const Vec3 stand_pos{origin_.x, origin_.y, origin_.z + 18.0f};
+            const TraceResult tr = world.trace_hull(stand_pos, stand_pos, 1u);
+            if (!tr.start_solid && !tr.all_solid) {
+                crouching_ = false;
+                origin_ = stand_pos;
+            }
+        } else {
+            const TraceResult tr = world.trace_hull(origin_, origin_, 1u);
+            if (!tr.start_solid && !tr.all_solid) {
+                crouching_ = false;
+            } else {
+                const Vec3 lifted_pos{origin_.x, origin_.y, origin_.z + 18.0f};
+                const TraceResult tr_up = world.trace_hull(lifted_pos, lifted_pos, 1u);
+                if (!tr_up.start_solid && !tr_up.all_solid) {
+                    crouching_ = false;
+                    origin_ = lifted_pos;
+                }
+            }
         }
     }
 
     const f32 target_eye = crouching_ ? kEyeCrouch : kEyeStand;
-    eye_height_ += (target_eye - eye_height_) * std::min(1.0f, dt * 16.0f);
+    eye_height_ += (target_eye - eye_height_) * (1.0f - std::exp(-16.0f * dt));
 
     categorize_position(world);
 
@@ -467,6 +511,7 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
         }
     } else {
         velocity_.z -= params_.gravity * dt * 0.5f;
+        prev_vz = velocity_.z;
         air_accelerate(wish_dir, wish_speed, params_.air_accelerate, dt);
         fly_move(world, dt);
         velocity_.z -= params_.gravity * dt * 0.5f;

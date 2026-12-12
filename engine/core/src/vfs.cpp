@@ -2,12 +2,16 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <fstream>
+#include <limits>
 #include <mutex>
 
 namespace gsr::core {
 
 namespace {
+
+constexpr std::uintmax_t kMaxVfsFileSize = 512ull * 1024ull * 1024ull; // 512 MB
 
 u8 ascii_lower_byte(u8 c) noexcept {
     return (c >= static_cast<u8>('A') && c <= static_cast<u8>('Z'))
@@ -113,24 +117,51 @@ bool normalize_virtual_path(
     return true;
 }
 
+std::filesystem::path verify_contained_regular_file(
+    const std::filesystem::path& canon_root,
+    const std::filesystem::path& candidate
+) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(candidate, ec) || ec) {
+        return {};
+    }
+    const auto canon_file = std::filesystem::canonical(candidate, ec);
+    if (ec || !std::filesystem::is_regular_file(canon_file, ec) || ec) {
+        return {};
+    }
+
+    // Verify strict component-wise prefix containment under canonical mount root.
+    auto root_it = canon_root.begin();
+    auto file_it = canon_file.begin();
+    for (; root_it != canon_root.end(); ++root_it, ++file_it) {
+        if (file_it == canon_file.end() || *file_it != *root_it) {
+            return {};
+        }
+    }
+    if (file_it == canon_file.end()) {
+        return {};
+    }
+    return canon_file;
+}
+
 std::filesystem::path resolve_host_file(
     const std::filesystem::path& mount_root,
     const std::filesystem::path& rel,
     const std::vector<std::string>& parts
 ) {
     std::error_code ec;
-    const auto direct = mount_root / rel;
-    if (std::filesystem::is_regular_file(direct, ec) && !ec) {
-        return direct;
-    }
-
-    // Case-insensitive component-by-component fallback for case-sensitive filesystems (Linux/Android).
-    ec.clear();
-    if (!std::filesystem::is_directory(mount_root, ec) || ec) {
+    const auto canon_root = std::filesystem::canonical(mount_root, ec);
+    if (ec || !std::filesystem::is_directory(canon_root, ec) || ec) {
         return {};
     }
 
-    std::filesystem::path current = mount_root;
+    const auto direct = canon_root / rel;
+    if (auto verified = verify_contained_regular_file(canon_root, direct); !verified.empty()) {
+        return verified;
+    }
+
+    // Case-insensitive component-by-component fallback for case-sensitive filesystems (Linux/Android).
+    std::filesystem::path current = canon_root;
     for (std::size_t idx = 0; idx < parts.size(); ++idx) {
         const bool is_last = (idx + 1 == parts.size());
         const std::string& target = parts[idx];
@@ -191,11 +222,7 @@ std::filesystem::path resolve_host_file(
         }
     }
 
-    ec.clear();
-    if (std::filesystem::is_regular_file(current, ec) && !ec) {
-        return current;
-    }
-    return {};
+    return verify_contained_regular_file(canon_root, current);
 }
 
 } // namespace
@@ -258,17 +285,38 @@ Result<std::vector<u8>> Vfs::read_file(std::string_view virtual_path) const {
             continue;
         }
 
+        std::error_code size_ec;
+        const std::uintmax_t file_sz = std::filesystem::file_size(candidate, size_ec);
+        if (size_ec) {
+            return Error{"Failed to determine file size: " + candidate.string()};
+        }
+        if (file_sz > kMaxVfsFileSize ||
+            file_sz > static_cast<std::uintmax_t>(std::numeric_limits<std::size_t>::max()) ||
+            file_sz > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
+            return Error{"File exceeds maximum allowed VFS size: " + candidate.string()};
+        }
+
         std::ifstream stream(candidate, std::ios::binary | std::ios::ate);
         if (!stream) {
             return Error{"Failed to open file: " + candidate.string()};
         }
 
         const auto end_pos = stream.tellg();
-        if (end_pos < 0) {
+        if (end_pos < std::ifstream::pos_type(0)) {
             return Error{"Failed to determine file size: " + candidate.string()};
         }
+        const auto end_off = static_cast<std::streamoff>(end_pos);
+        if (end_off < 0) {
+            return Error{"Failed to determine file size: " + candidate.string()};
+        }
+        const auto u_size = static_cast<std::uintmax_t>(end_off);
+        if (u_size > kMaxVfsFileSize ||
+            u_size > static_cast<std::uintmax_t>(std::numeric_limits<std::size_t>::max()) ||
+            u_size > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
+            return Error{"File exceeds maximum allowed VFS size: " + candidate.string()};
+        }
 
-        std::vector<u8> buffer(static_cast<std::size_t>(end_pos));
+        std::vector<u8> buffer(static_cast<std::size_t>(u_size));
         stream.seekg(0, std::ios::beg);
         if (!buffer.empty() && !stream.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()))) {
             return Error{"Failed to read file contents: " + candidate.string()};

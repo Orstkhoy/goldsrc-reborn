@@ -62,15 +62,21 @@ void JobSystem::worker_loop() {
             ++active_jobs_;
         }
 
-        if (job) {
-            job();
-        }
+        struct ActiveJobGuard {
+            JobSystem* self;
+            ~ActiveJobGuard() noexcept {
+                std::scoped_lock lock(self->mutex_);
+                --self->active_jobs_;
+                if (self->queue_.empty() && self->active_jobs_ == 0) {
+                    self->idle_cv_.notify_all();
+                }
+            }
+        } guard{this};
 
-        {
-            std::scoped_lock lock(mutex_);
-            --active_jobs_;
-            if (queue_.empty() && active_jobs_ == 0) {
-                idle_cv_.notify_all();
+        if (job) {
+            try {
+                job();
+            } catch (...) {
             }
         }
     }

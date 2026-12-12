@@ -18,7 +18,9 @@ public:
 
 class NullDevice final : public Device {
 public:
-    explicit NullDevice(const DeviceCreateDesc& desc) : vsync_enabled_(desc.vsync) {
+    explicit NullDevice(const DeviceCreateDesc& desc)
+        : extent_{desc.surface.width, desc.surface.height}
+        , vsync_enabled_(desc.vsync) {
         info_.backend = BackendType::Null;
         info_.adapter_name = "Headless Null Adapter";
         info_.api_major = 1;
@@ -32,7 +34,7 @@ public:
     const DeviceInfo& info() const noexcept override { return info_; }
     CommandList* begin_frame() override { return &cmd_list_; }
     void end_frame_and_present() override {}
-    void resize(u32, u32) override {}
+    void resize(u32 width, u32 height) override { extent_ = {width, height}; }
     Result<bool> upload_world(const WorldUploadData&) override { return true; }
     void update_world_indices(std::span<const u32>, std::span<const WorldBatchData>) override {}
     void update_world_vertex_slice(u32, std::span<const WorldVertexData>) override {}
@@ -46,7 +48,7 @@ public:
     void update_dynamic_entities(std::span<const WorldVertexData>, std::span<const WorldBatchData>) override {}
     void update_dynamic_sprites(std::span<const SpriteVertexData>) override {}
     void update_decals(std::span<const WorldVertexData>) override {}
-    Extent2D display_extent() const noexcept override { return {1280u, 720u}; }
+    Extent2D display_extent() const noexcept override { return extent_; }
     bool render_demo_frame(const FrameInput&) override { return true; }
     void set_vsync(bool enabled) override { vsync_enabled_ = enabled; }
     bool vsync_enabled() const noexcept override { return vsync_enabled_; }
@@ -55,6 +57,7 @@ public:
 private:
     DeviceInfo info_;
     NullCommandList cmd_list_;
+    Extent2D extent_{1280u, 720u};
     bool vsync_enabled_ = false;
 };
 

@@ -3,6 +3,7 @@
 #include "gsr/core/types.hpp"
 
 #include <functional>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -29,13 +30,13 @@ public:
     CVar& register_cvar(std::string name, std::string default_val, std::string description = {});
     void register_command(std::string name, CommandCallback callback, std::string description = {});
 
-    [[nodiscard]] CVar* find_cvar(std::string_view name) noexcept;
-    [[nodiscard]] const CVar* find_cvar(std::string_view name) const noexcept;
+    [[nodiscard]] CVar* find_cvar(std::string_view name);
+    [[nodiscard]] const CVar* find_cvar(std::string_view name) const;
 
     bool set_cvar(std::string_view name, std::string_view value);
-    [[nodiscard]] f32 get_float(std::string_view name, f32 fallback = 0.0f) const noexcept;
-    [[nodiscard]] i32 get_int(std::string_view name, i32 fallback = 0) const noexcept;
-    [[nodiscard]] bool get_bool(std::string_view name, bool fallback = false) const noexcept;
+    [[nodiscard]] f32 get_float(std::string_view name, f32 fallback = 0.0f) const;
+    [[nodiscard]] i32 get_int(std::string_view name, i32 fallback = 0) const;
+    [[nodiscard]] bool get_bool(std::string_view name, bool fallback = false) const;
     [[nodiscard]] std::string get_string(std::string_view name, std::string_view fallback = {}) const;
 
     // Executes a single command line (may contain ';' separators, quotes, and '//' comments).
@@ -58,6 +59,7 @@ private:
 
     static constexpr u32 kMaxExecDepth = 16;
 
+    mutable std::recursive_mutex mutex_;
     std::unordered_map<std::string, CVar> cvars_;
     std::unordered_map<std::string, CommandEntry> commands_;
     std::vector<std::string> output_log_;

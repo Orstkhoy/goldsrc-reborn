@@ -1,8 +1,9 @@
 #include "gsr/net/udp_socket.hpp"
 
-#include <atomic>
 #include <charconv>
 #include <cstring>
+#include <mutex>
+#include <type_traits>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -13,6 +14,10 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mswsock.h>
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
 #else
 #include <arpa/inet.h>
 #include <cerrno>
@@ -31,17 +36,20 @@ namespace {
 using NativeSock = SOCKET;
 constexpr NativeSock kInvalidSock = INVALID_SOCKET;
 
-std::atomic<int> g_wsa_refcount{0};
+std::mutex g_wsa_mutex;
+int g_wsa_refcount = 0;
 
 void ensure_wsa_init() noexcept {
-    if (g_wsa_refcount.fetch_add(1, std::memory_order_acq_rel) == 0) {
+    std::scoped_lock lock(g_wsa_mutex);
+    if (g_wsa_refcount++ == 0) {
         WSADATA wsa{};
         (void)WSAStartup(MAKEWORD(2, 2), &wsa);
     }
 }
 
 void release_wsa() noexcept {
-    if (g_wsa_refcount.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    std::scoped_lock lock(g_wsa_mutex);
+    if (g_wsa_refcount > 0 && --g_wsa_refcount == 0) {
         (void)WSACleanup();
     }
 }
@@ -191,6 +199,13 @@ Result<bool> UdpSocket::bind(u16 port, bool enable_broadcast) {
         (void)setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&bcast), sizeof(bcast));
     }
 
+#if defined(_WIN32)
+    BOOL new_behavior = FALSE;
+    DWORD bytes_returned = 0;
+    (void)WSAIoctl(s, SIO_UDP_CONNRESET, &new_behavior, sizeof(new_behavior),
+                   nullptr, 0, &bytes_returned, nullptr, nullptr);
+#endif
+
     if (!set_nonblocking(s)) {
 #if defined(_WIN32)
         closesocket(s);
@@ -255,40 +270,55 @@ bool UdpSocket::send_to(const NetAddress& dst, std::span<const u8> payload) cons
         reinterpret_cast<const sockaddr*>(&sin),
         sizeof(sin)
     );
-    return sent == static_cast<decltype(sent)>(payload.size());
+    return sent == static_cast<std::remove_cv_t<decltype(sent)>>(payload.size());
 }
 
 std::size_t UdpSocket::recv_from(NetAddress& out_src, std::span<u8> buffer) const noexcept {
     if (!is_open() || buffer.empty()) {
         return 0;
     }
-    sockaddr_in sin{};
+    for (;;) {
+        sockaddr_in sin{};
 #if defined(_WIN32)
-    int sin_len = sizeof(sin);
-    const int n = ::recvfrom(
-        to_native(handle_),
-        reinterpret_cast<char*>(buffer.data()),
-        static_cast<int>(buffer.size()),
-        0,
-        reinterpret_cast<sockaddr*>(&sin),
-        &sin_len
-    );
-    if (n <= 0) return 0;
+        int sin_len = sizeof(sin);
+        const int n = ::recvfrom(
+            to_native(handle_),
+            reinterpret_cast<char*>(buffer.data()),
+            static_cast<int>(buffer.size()),
+            0,
+            reinterpret_cast<sockaddr*>(&sin),
+            &sin_len
+        );
+        if (n < 0) {
+            const int err = WSAGetLastError();
+            if (err == WSAEINTR || err == WSAECONNRESET) {
+                continue;
+            }
+            return 0;
+        }
+        if (n == 0) return 0;
 #else
-    socklen_t sin_len = sizeof(sin);
-    const ssize_t n = ::recvfrom(
-        to_native(handle_),
-        reinterpret_cast<char*>(buffer.data()),
-        buffer.size(),
-        0,
-        reinterpret_cast<sockaddr*>(&sin),
-        &sin_len
-    );
-    if (n <= 0) return 0;
+        socklen_t sin_len = sizeof(sin);
+        const ssize_t n = ::recvfrom(
+            to_native(handle_),
+            reinterpret_cast<char*>(buffer.data()),
+            buffer.size(),
+            0,
+            reinterpret_cast<sockaddr*>(&sin),
+            &sin_len
+        );
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return 0;
+        }
+        if (n == 0) return 0;
 #endif
-    out_src.ipv4_host = ntohl(sin.sin_addr.s_addr);
-    out_src.port = ntohs(sin.sin_port);
-    return static_cast<std::size_t>(n);
+        out_src.ipv4_host = ntohl(sin.sin_addr.s_addr);
+        out_src.port = ntohs(sin.sin_port);
+        return static_cast<std::size_t>(n);
+    }
 }
 
 std::string detect_local_ipv4() {

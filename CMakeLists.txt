@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.8.9
+    VERSION 0.8.10
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -77,6 +77,9 @@ if(GSR_ENABLE_VULKAN)
     )
     FetchContent_MakeAvailable(volk)
     target_link_libraries(volk PUBLIC Vulkan::Headers)
+    if(GSR_HAS_X11)
+        target_include_directories(volk PRIVATE ${X11_INCLUDE_DIR})
+    endif()
     set(GSR_HAS_VULKAN_SDK ON)
 endif()
 

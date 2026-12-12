@@ -550,6 +550,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         inGameTopBar.visibility = if (menuOpen) View.GONE else View.VISIBLE
         actionCluster.visibility = if (menuOpen) View.GONE else View.VISIBLE
         if (menuOpen) {
+            movePointerId = MotionEvent.INVALID_POINTER_ID
+            lookPointerId = MotionEvent.INVALID_POINTER_ID
+            thumbstickView?.let { tv ->
+                tv.active = false
+                tv.invalidate()
+            }
             nativeSetMoveInput(0f, 0f)
             nativeSetJump(false)
             nativeSetUse(false)
@@ -567,18 +573,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun startHalfLifeCampaign() {
+    private fun startHalfLifeCampaign(onLoaded: (() -> Unit)? = null) {
         val preferred = listOf("c0a0.bsp", "c1a0.bsp", "t0a0.bsp")
         for (name in preferred) {
             val match = discoveredMaps.firstOrNull { it.name.equals(name, ignoreCase = true) }
             if (match != null) {
-                loadBspFromUri(match.uri, match.name)
+                loadBspFromUri(match.uri, match.name, onLoaded)
                 return
             }
         }
         val first = discoveredMaps.firstOrNull()
         if (first != null) {
-            loadBspFromUri(first.uri, first.name)
+            loadBspFromUri(first.uri, first.name, onLoaded)
         } else {
             Toast.makeText(this, "Select your Half-Life /valve/ folder first", Toast.LENGTH_LONG).show()
             openGameFolderPicker()
@@ -639,6 +645,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         activeDialog?.dismiss()
         activeDialog = null
         hudHandler.removeCallbacksAndMessages(null)
+        if (surfaceReady) {
+            surfaceReady = false
+            nativeStop()
+        }
         ioExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -889,10 +899,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 when (which) {
                     0 -> {
                         if (activeMapUri == null && discoveredMaps.isNotEmpty()) {
-                            startHalfLifeCampaign()
+                            startHalfLifeCampaign {
+                                nativeExecuteCommand("host 27015")
+                                Toast.makeText(this, "Hosting LAN server on UDP 27015!", Toast.LENGTH_LONG).show()
+                            }
+                        } else {
+                            nativeExecuteCommand("host 27015")
+                            Toast.makeText(this, "Hosting LAN server on UDP 27015!", Toast.LENGTH_LONG).show()
                         }
-                        nativeExecuteCommand("host 27015")
-                        Toast.makeText(this, "Hosting LAN server on UDP 27015!", Toast.LENGTH_LONG).show()
                     }
                     1 -> {
                         nativeExecuteCommand("lan_scan")
@@ -928,7 +942,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                                 .setTitle("Multiplayer Chat")
                                 .setView(chatInput)
                                 .setPositiveButton("Send") { _, _ ->
-                                    val txt = chatInput.text.toString().trim()
+                                    val txt = chatInput.text.toString()
+                                        .replace(';', ' ')
+                                        .replace('', ' ')
+                                        .replace('
+', ' ')
+                                        .trim()
                                     if (txt.isNotEmpty()) {
                                         nativeExecuteCommand("say $txt")
                                     }
@@ -1058,7 +1077,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 var total = 0
                 while (true) {
                     val read = stream.read(buffer)
-                    if (read <= 0) break
+                    if (read == -1) break
+                    if (read == 0) continue
                     if (read > maxBytes - total) {
                         return null
                     }
@@ -1110,11 +1130,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
                             if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                                 val subUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
-                                if (lower == "valve" || lower == "cstrike" || lower == "gearbox" || lower == "bshift") {
+                                if (lower == "valve") {
                                     scanDir(subUri, "", depth + 1)
+                                } else if (lower == "cstrike" || lower == "gearbox" || lower == "bshift") {
+                                    scanDir(subUri, relPath, depth + 1)
                                 } else if (lower == "maps" || lower == "gfx" || lower == "env" ||
                                     lower == "sprites" || lower == "models" || lower == "sound" ||
-                                    relPrefix.startsWith("sound")
+                                    relPrefix.startsWith("sound") || relPrefix.contains("/sound")
                                 ) {
                                     scanDir(subUri, relPath, depth + 1)
                                 }
@@ -1347,7 +1369,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun loadBspFromUri(uri: Uri, displayName: String? = null) {
+    private fun loadBspFromUri(uri: Uri, displayName: String? = null, onLoaded: (() -> Unit)? = null) {
         if (ioExecutor.isShutdown) return
         val gen = mapLoadGen.incrementAndGet()
         pendingMapLoadGen = gen
@@ -1396,6 +1418,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                         activeMapUri = uri
                         activeMapName = resolvedName
                         setMenuVisible(false)
+                        onLoaded?.invoke()
                     } else {
                         Toast.makeText(this, "Not a valid GoldSrc BSP v30 file", Toast.LENGTH_LONG).show()
                     }

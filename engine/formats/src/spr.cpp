@@ -119,15 +119,30 @@ Result<SprModel> parse_spr2(std::span<const u8> bytes) {
         if (out.frames.size() >= kMaxTotalFrames) {
             return Error{"SPR total frame count exceeds limit"};
         }
-        if (4u > bytes.size() - cursor) break;
+        if (4u > bytes.size() - cursor) {
+            return Error{"SPR frame group header truncated"};
+        }
         const i32 group = read_le<i32>(bytes.data() + cursor);
         cursor += 4;
         if (group == 0) {
             auto fr = decode_single_frame();
             if (!fr) return fr.error();
             out.frames.push_back(std::move(fr).value());
-        } else {
-            if (4u > bytes.size() - cursor) break;
+        } else if (group == 2) {
+            // SPR_ANGLED: 8 directional frames immediately following the group type.
+            constexpr std::size_t kAngledFrameCount = 8u;
+            if (kAngledFrameCount > kMaxTotalFrames - out.frames.size()) {
+                return Error{"SPR total frame count exceeds limit"};
+            }
+            for (std::size_t ai = 0; ai < kAngledFrameCount; ++ai) {
+                auto fr = decode_single_frame();
+                if (!fr) return fr.error();
+                out.frames.push_back(std::move(fr).value());
+            }
+        } else if (group == 1) {
+            if (4u > bytes.size() - cursor) {
+                return Error{"SPR group sub-frame count truncated"};
+            }
             const i32 sub_count = read_le<i32>(bytes.data() + cursor);
             cursor += 4;
             if (sub_count < 1 || sub_count > 1024) {
@@ -146,6 +161,8 @@ Result<SprModel> parse_spr2(std::span<const u8> bytes) {
                 if (!fr) return fr.error();
                 out.frames.push_back(std::move(fr).value());
             }
+        } else {
+            return Error{"SPR unknown frame group type"};
         }
     }
 

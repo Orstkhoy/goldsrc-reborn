@@ -645,15 +645,20 @@ std::vector<u8> generate_testchamber_bsp30() {
     b.add_quad({222, 340, 64}, {222, 232, 64}, {222, 232, 112}, {222, 340, 112}, {1, 0, 0}, ti_grate_yz);
 
     // 4. North Blast-Door Frame Pillars (framing doorway X:[-64..64], Y:[336..360], Z:[0..112])
-    b.add_box({-128.0f, 336.0f, 0.0f, -64.0f, 360.0f, 144.0f}, ti_haz_xy, ti_wall_xz, ti_wall_yz);
-    b.add_box({  64.0f, 336.0f, 0.0f, 128.0f, 360.0f, 144.0f}, ti_haz_xy, ti_wall_xz, ti_wall_yz);
-    b.add_box({-128.0f, 336.0f, 112.0f, 128.0f, 360.0f, 144.0f}, ti_haz_xy, ti_haz_xz, ti_haz_yz);
+    const Aabb pillar_left{-128.0f, 336.0f, 0.0f, -64.0f, 360.0f, 144.0f};
+    const Aabb pillar_right{ 64.0f, 336.0f, 0.0f, 128.0f, 360.0f, 144.0f};
+    const Aabb door_lintel{-128.0f, 336.0f, 112.0f, 128.0f, 360.0f, 144.0f};
+    b.add_box(pillar_left,  ti_haz_xy, ti_wall_xz, ti_wall_yz);
+    b.add_box(pillar_right, ti_haz_xy, ti_wall_xz, ti_wall_yz);
+    b.add_box(door_lintel,  ti_haz_xy, ti_haz_xz,  ti_haz_yz);
     // Illuminated teleport pad marker inside the north alcove (with flickering fluorescent lightstyle 10!)
     b.add_box({-44.0f, 424.0f, 0.0f, 44.0f, 492.0f, 6.0f}, ti_haz_xy, ti_haz_xz, ti_haz_yz, false, 10u);
 
     // 5. Swimmable Cooling Tank on West Side (curbs + animated !WATER_POOL surface at Z = 44)
-    b.add_box({-472, -192, 0, -208, -180, 48}, ti_haz_xy, ti_haz_xz, ti_haz_yz);
-    b.add_box({-472,  180, 0, -208,  192, 48}, ti_haz_xy, ti_haz_xz, ti_haz_yz);
+    const Aabb curb_south{-472.0f, -192.0f, 0.0f, -208.0f, -180.0f, 48.0f};
+    const Aabb curb_north{-472.0f,  180.0f, 0.0f, -208.0f,  192.0f, 48.0f};
+    b.add_box(curb_south, ti_haz_xy, ti_haz_xz, ti_haz_yz);
+    b.add_box(curb_north, ti_haz_xy, ti_haz_xz, ti_haz_yz);
     b.add_quad({-460, -180, 44}, {-220, -180, 44}, {-220, 180, 44}, {-460, 180, 44}, {0, 0, 1}, ti_water_xy, true);
     b.add_quad({-460, 180, 44}, {-220, 180, 44}, {-220, -180, 44}, {-460, -180, 44}, {0, 0, -1}, ti_water_xy, true);
 
@@ -669,40 +674,40 @@ std::vector<u8> generate_testchamber_bsp30() {
     const Aabb btn_box{-116.0f, 316.0f, 38.0f, -84.0f, 336.0f, 70.0f};
     const i32 btn_first = b.current_face_count();
     b.add_box(btn_box, ti_btn_xy, ti_btn_xz, ti_btn_yz, true);
-    models.push_back({btn_box, {0, 0, 0}, {0, 0, 0, 0}, 0, btn_first, b.current_face_count() - btn_first});
+    models.push_back({btn_box, {0, 0, 0}, {-1, -1, -1, -1}, 0, btn_first, b.current_face_count() - btn_first});
 
     // *2: func_door heavy Black Mesa sliding blast door (opens upward!)
     const Aabb door_box{-64.0f, 340.0f, 0.0f, 64.0f, 356.0f, 112.0f};
     const i32 door_first = b.current_face_count();
     b.add_box(door_box, ti_door_xy, ti_door_xz, ti_door_yz);
-    models.push_back({door_box, {0, 0, 0}, {0, 0, 0, 0}, 0, door_first, b.current_face_count() - door_first});
+    models.push_back({door_box, {0, 0, 0}, {-1, -1, -1, -1}, 0, door_first, b.current_face_count() - door_first});
 
     // *3: func_ladder climbable steel ladder on west side of balcony
     const Aabb ladder_box{212.0f, 160.0f, 0.0f, 220.0f, 224.0f, 72.0f};
     const i32 ladder_first = b.current_face_count();
     b.add_quad({214, 160, 0}, {214, 224, 0}, {214, 224, 72}, {214, 160, 72}, {-1, 0, 0}, ti_ladder_yz);
     b.add_quad({214, 224, 0}, {214, 160, 0}, {214, 160, 72}, {214, 224, 72}, {1, 0, 0}, ti_ladder_yz);
-    models.push_back({ladder_box, {0, 0, 0}, {0, 0, 0, 0}, 0, ladder_first, b.current_face_count() - ladder_first});
+    models.push_back({ladder_box, {0, 0, 0}, {-1, -1, -1, -1}, 0, ladder_first, b.current_face_count() - ladder_first});
 
     // *4: func_water volume matching the cooling basin (Z: 0..44)
     const Aabb water_box{-460.0f, -180.0f, 0.0f, -220.0f, 180.0f, 44.0f};
-    models.push_back({water_box, {0, 0, 0}, {0, 0, 0, 0}, 0, b.current_face_count(), 0});
+    models.push_back({water_box, {0, 0, 0}, {-1, -1, -1, -1}, 0, b.current_face_count(), 0});
 
     // *5: trigger_teleport volume inside the north alcove behind the blast door
     const Aabb tele_box{-48.0f, 420.0f, 0.0f, 48.0f, 496.0f, 96.0f};
-    models.push_back({tele_box, {0, 0, 0}, {0, 0, 0, 0}, 0, b.current_face_count(), 0});
+    models.push_back({tele_box, {0, 0, 0}, {-1, -1, -1, -1}, 0, b.current_face_count(), 0});
 
     // *6: func_breakable supply crate in front-left of spawn (shoot or crowbar to shatter!)
     const Aabb crate_box{-152.0f, -160.0f, 0.0f, -104.0f, -112.0f, 48.0f};
     const i32 crate_first = b.current_face_count();
     b.add_box(crate_box, ti_haz_xy, ti_haz_xz, ti_haz_yz);
-    models.push_back({crate_box, {0, 0, 0}, {0, 0, 0, 0}, 0, crate_first, b.current_face_count() - crate_first});
+    models.push_back({crate_box, {0, 0, 0}, {-1, -1, -1, -1}, 0, crate_first, b.current_face_count() - crate_first});
 
     // *7: func_healthcharger wall station near the north blast door
     const Aabb charger_box{84.0f, 316.0f, 36.0f, 116.0f, 336.0f, 76.0f};
     const i32 charger_first = b.current_face_count();
     b.add_box(charger_box, ti_btn_xy, ti_btn_xz, ti_btn_yz, true);
-    models.push_back({charger_box, {0, 0, 0}, {0, 0, 0, 0}, 0, charger_first, b.current_face_count() - charger_first});
+    models.push_back({charger_box, {0, 0, 0}, {-1, -1, -1, -1}, 0, charger_first, b.current_face_count() - charger_first});
 
     // =========================================================================
     // Static ClipNode Trees (Hull 1 standing & Hull 3 crouching)
@@ -718,8 +723,20 @@ std::vector<u8> generate_testchamber_bsp30() {
         const i16 y_split_2 = b.add_clipnode({0, 1, 0}, -120.0f - hy, y_split_3, st2_node);
         const i16 east_zone = b.add_clipnode({0, 1, 0}, -180.0f - hy, y_split_2, st1_node);
 
-        const i16 ped_zone  = b.build_solid_box_subtree(pedestal, hx, hy, hz, empty);
-        const i16 interior  = b.add_clipnode({1, 0, 0}, 180.0f, east_zone, ped_zone);
+        // West cooling tank curbs (X in [-472..-208], cleanly separated at X = -180)
+        const i16 curb_n_node = b.build_solid_box_subtree(curb_north, hx, hy, hz, empty);
+        const i16 curb_s_node = b.build_solid_box_subtree(curb_south, hx, hy, hz, empty);
+        const i16 west_zone   = b.add_clipnode({0, 1, 0}, 0.0f, curb_n_node, curb_s_node);
+
+        // North doorway frame pillars + lintel (Y in [336..360], cleanly separated from pedestal at Y = 200)
+        const i16 lintel_node  = b.build_solid_box_subtree(door_lintel,  hx, hy, hz, empty);
+        const i16 right_p_node = b.build_solid_box_subtree(pillar_right, hx, hy, hz, lintel_node);
+        const i16 doorway_zone = b.build_solid_box_subtree(pillar_left,  hx, hy, hz, right_p_node);
+
+        const i16 ped_zone    = b.build_solid_box_subtree(pedestal, hx, hy, hz, empty);
+        const i16 center_zone = b.add_clipnode({0, 1, 0}, 200.0f, doorway_zone, ped_zone);
+        const i16 west_center = b.add_clipnode({1, 0, 0}, -180.0f, center_zone, west_zone);
+        const i16 interior    = b.add_clipnode({1, 0, 0}, 180.0f, east_zone, west_center);
         return b.wrap_room_bounds(room, hx, hy, hz, interior);
     };
 

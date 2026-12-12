@@ -1,7 +1,9 @@
 #include "gsr/core/log.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <limits>
 #include <mutex>
 
 #if defined(__ANDROID__)
@@ -22,6 +24,17 @@ const char* level_tag(LogLevel level) noexcept {
         case LogLevel::Error: return "ERROR";
     }
     return "INFO ";
+}
+
+int clamped_sv_len(std::string_view sv) noexcept {
+    return static_cast<int>(std::min<std::size_t>(
+        sv.size(),
+        static_cast<std::size_t>(std::numeric_limits<int>::max())
+    ));
+}
+
+const char* safe_sv_data(std::string_view sv) noexcept {
+    return sv.empty() ? "" : sv.data();
 }
 } // namespace
 
@@ -46,8 +59,8 @@ void log_message(LogLevel level, std::string_view subsystem, std::string_view me
         prio,
         "GoldSrcReborn",
         "[%.*s] %.*s",
-        static_cast<int>(subsystem.size()), subsystem.data(),
-        static_cast<int>(message.size()), message.data()
+        clamped_sv_len(subsystem), safe_sv_data(subsystem),
+        clamped_sv_len(message), safe_sv_data(message)
     );
 #else
     std::scoped_lock lock(g_log_mutex);
@@ -56,8 +69,8 @@ void log_message(LogLevel level, std::string_view subsystem, std::string_view me
         out,
         "[%s][%.*s] %.*s\n",
         level_tag(level),
-        static_cast<int>(subsystem.size()), subsystem.data(),
-        static_cast<int>(message.size()), message.data()
+        clamped_sv_len(subsystem), safe_sv_data(subsystem),
+        clamped_sv_len(message), safe_sv_data(message)
     );
     std::fflush(out);
 #endif

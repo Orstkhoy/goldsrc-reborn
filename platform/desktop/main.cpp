@@ -3,8 +3,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -27,6 +29,12 @@
 #endif
 
 namespace {
+
+std::atomic<bool> g_dedicated_stop{false};
+
+void handle_dedicated_signal(int) {
+    g_dedicated_stop.store(true, std::memory_order_relaxed);
+}
 
 void print_usage() {
     std::cout
@@ -124,6 +132,8 @@ struct DesktopMenuController {
             m.subtitle = "GOLDSRC REBORN v0.8.9  -  SAVE / LOAD";
         } else if (page == Page::Settings) {
             m.subtitle = "GOLDSRC REBORN v0.8.9  -  SETTINGS & VIEWMODEL DEBUGGER";
+        } else if (page == Page::JoinServer) {
+            m.subtitle = "GOLDSRC REBORN v0.8.9  -  JOIN SERVER (LAN / IP)";
         } else {
             m.subtitle = "GOLDSRC REBORN v0.8.9  [VULKAN]";
         }
@@ -445,6 +455,8 @@ struct Win32AppState {
     gsr::runtime::Engine* engine = nullptr;
     HWND hwnd = nullptr;
     bool running = true;
+    bool minimized = false;
+    bool want_mouse_lock = false;
     bool mouse_locked = false;
     bool cursor_hidden = false;
     CameraInputState cam{};
@@ -477,18 +489,25 @@ void set_win32_mouse_lock(Win32AppState& state, bool lock) {
 }
 
 std::filesystem::path browse_win32_folder(HWND owner) {
+    const HRESULT hr_com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool com_init = SUCCEEDED(hr_com);
+
     BROWSEINFOW bi{};
     bi.hwndOwner = owner;
     bi.lpszTitle = L"Select your Half-Life /valve/ (or Half-Life install) folder";
     bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
     PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
-    if (!pidl) return {};
-    wchar_t path_buf[MAX_PATH]{};
     std::filesystem::path out;
-    if (SHGetPathFromIDListW(pidl, path_buf)) {
-        out = std::filesystem::path(path_buf);
+    if (pidl) {
+        wchar_t path_buf[MAX_PATH]{};
+        if (SHGetPathFromIDListW(pidl, path_buf)) {
+            out = std::filesystem::path(path_buf);
+        }
+        CoTaskMemFree(pidl);
     }
-    CoTaskMemFree(pidl);
+    if (com_init) {
+        CoUninitialize();
+    }
     return out;
 }
 
@@ -524,10 +543,17 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             return 0;
         case WM_SIZE:
             if (state && state->engine) {
-                state->engine->resize(
-                    static_cast<gsr::u32>(LOWORD(lparam)),
-                    static_cast<gsr::u32>(HIWORD(lparam))
-                );
+                const gsr::u32 w = static_cast<gsr::u32>(LOWORD(lparam));
+                const gsr::u32 h = static_cast<gsr::u32>(HIWORD(lparam));
+                if (wparam == SIZE_MINIMIZED || w == 0 || h == 0) {
+                    state->minimized = true;
+                    state->want_mouse_lock = false;
+                    set_win32_mouse_lock(*state, false);
+                    state->engine->set_scoreboard_visible(false);
+                } else {
+                    state->minimized = false;
+                    state->engine->resize(w, h);
+                }
             }
             return 0;
         case WM_DROPFILES:
@@ -541,6 +567,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                         state->cam.yaw = res.value().spawn_yaw_radians;
                         state->cam.pitch = 0.0f;
                         state->menu.open = false;
+                        state->want_mouse_lock = true;
                         state->menu.sync_to_engine(*state->engine);
                         update_win32_title(*state, 60);
                     } else {
@@ -562,7 +589,9 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     if (!is_repeat) {
                         state->engine->toggle_console_overlay();
                         if (state->engine->is_console_overlay_open()) {
+                            state->want_mouse_lock = false;
                             set_win32_mouse_lock(*state, false);
+                            state->engine->set_scoreboard_visible(false);
                         }
                     }
                     return 0;
@@ -584,7 +613,9 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 if (state->menu.open) {
                     if (wparam == VK_ESCAPE) {
                         if (!is_repeat) {
-                            (void)state->menu.handle_escape(*state->engine);
+                            if (state->menu.handle_escape(*state->engine)) {
+                                state->want_mouse_lock = true;
+                            }
                         }
                     } else if (wparam == VK_UP) {
                         --state->menu.selected;
@@ -597,13 +628,17 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                                                           [hwnd]() { return browse_win32_folder(hwnd); })) {
                             state->running = false;
                             PostQuitMessage(0);
+                        } else if (!state->menu.open && state->engine->has_loaded_world()) {
+                            state->want_mouse_lock = true;
                         }
                     }
                     return 0;
                 }
                 if (wparam == VK_ESCAPE) {
                     if (!is_repeat) {
+                        state->want_mouse_lock = false;
                         set_win32_mouse_lock(*state, false);
+                        state->engine->set_scoreboard_visible(false);
                         state->menu.open = true;
                         state->menu.selected = 0;
                         state->menu.sync_to_engine(*state->engine);
@@ -683,11 +718,21 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             return 0;
         case WM_KILLFOCUS:
             if (state) {
+                state->want_mouse_lock = false;
                 set_win32_mouse_lock(*state, false);
+                if (state->engine) {
+                    state->engine->set_scoreboard_visible(false);
+                }
             }
             return 0;
+        case WM_NCLBUTTONDOWN:
+            if (state) {
+                state->want_mouse_lock = false;
+                set_win32_mouse_lock(*state, false);
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         case WM_MOUSEWHEEL:
-            if (state && state->engine && !state->engine->is_console_overlay_open()) {
+            if (state && state->engine && !state->engine->is_console_overlay_open() && !state->menu.open) {
                 const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
                 if (delta != 0) {
                     state->engine->cycle_weapon(delta > 0 ? 1 : -1);
@@ -710,11 +755,14 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                                                           [hwnd]() { return browse_win32_folder(hwnd); })) {
                             state->running = false;
                             PostQuitMessage(0);
+                        } else if (!state->menu.open && state->engine->has_loaded_world()) {
+                            state->want_mouse_lock = true;
                         }
                     }
                     return 0;
                 }
                 if (!state->mouse_locked && state->engine->has_loaded_world()) {
+                    state->want_mouse_lock = true;
                     set_win32_mouse_lock(*state, true);
                 }
             }
@@ -819,8 +867,10 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         state.cam.yaw = engine.loaded_world_info().spawn_yaw_radians;
         state.cam.pitch = 0.0f;
         state.menu.open = false;
+        state.want_mouse_lock = true;
     } else {
         state.menu.open = true;
+        state.want_mouse_lock = false;
     }
     state.menu.sync_to_engine(engine);
 
@@ -842,6 +892,12 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
 
         if (!state.running) break;
 
+        if (state.minimized || IsIconic(hwnd)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            last_time = std::chrono::steady_clock::now();
+            continue;
+        }
+
         const auto now = std::chrono::steady_clock::now();
         const float elapsed = std::chrono::duration<float>(now - start_time).count();
         const float dt = std::min(0.05f, std::chrono::duration<float>(now - last_time).count());
@@ -851,9 +907,13 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         cmd.yaw = state.cam.yaw;
         cmd.pitch = state.cam.pitch;
 
-        const bool want_lock = (GetForegroundWindow() == hwnd) && !engine.is_console_overlay_open() && !state.menu.open && engine.has_loaded_world();
-        set_win32_mouse_lock(state, want_lock);
-        if (want_lock) {
+        const bool can_lock = (GetForegroundWindow() == hwnd) && !engine.is_console_overlay_open() && !state.menu.open && engine.has_loaded_world();
+        if (!can_lock) {
+            state.want_mouse_lock = false;
+            engine.set_scoreboard_visible(false);
+        }
+        set_win32_mouse_lock(state, state.want_mouse_lock && can_lock);
+        if (state.mouse_locked) {
             RECT rc{};
             GetClientRect(hwnd, &rc);
             POINT tl{rc.left, rc.top}, br{rc.right, rc.bottom};
@@ -1001,6 +1061,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
     menu.sync_to_engine(engine);
 
     bool running = true;
+    bool x11_focused = true;
     bool k_w = false, k_s = false, k_a = false, k_d = false, k_sp = false, k_ctrl = false, k_sh = false, k_use = false;
     bool k_fire = false, k_alt_fire = false, k_reload = false;
     bool x11_cursor_hidden = false;
@@ -1024,6 +1085,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         k_use = false;
         k_fire = false;
         k_reload = false;
+        engine.set_scoreboard_visible(false);
     };
 
     const auto start_time = std::chrono::steady_clock::now();
@@ -1035,7 +1097,10 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
             XNextEvent(dpy, &ev);
             if (ev.type == ClientMessage && static_cast<Atom>(ev.xclient.data.l[0]) == wm_delete) {
                 running = false;
+            } else if (ev.type == FocusIn) {
+                x11_focused = true;
             } else if (ev.type == FocusOut) {
+                x11_focused = false;
                 clear_held_inputs();
                 key_down.fill(false);
             } else if (ev.type == KeyRelease) {
@@ -1243,7 +1308,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                         menu.selected = hit;
                         menu.sync_to_engine(engine);
                     }
-                } else if (engine.has_loaded_world()) {
+                } else if (engine.has_loaded_world() && x11_focused) {
                     const int cx = static_cast<int>(cur_w / 2);
                     const int cy = static_cast<int>(cur_h / 2);
                     const int dx = ev.xmotion.x - cx;
@@ -1274,7 +1339,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
             cmd.jump = k_sp; cmd.crouch = k_ctrl; cmd.sprint = k_sh; cmd.use = k_use;
             cmd.fire = k_fire; cmd.alt_fire = k_alt_fire; cmd.reload = k_reload;
         }
-        const bool want_x11_hide = !engine.is_console_overlay_open() && !menu.open && engine.has_loaded_world();
+        const bool want_x11_hide = x11_focused && !engine.is_console_overlay_open() && !menu.open && engine.has_loaded_world();
         if (want_x11_hide != x11_cursor_hidden) {
             x11_cursor_hidden = want_x11_hide;
             if (x11_cursor_hidden) {
@@ -1344,7 +1409,16 @@ int main(int argc, char** argv) {
         } else if (arg == "--host") {
             startup_cmds.emplace_back("host");
         } else if (arg.starts_with("--port=")) {
-            try { listen_port = static_cast<gsr::u16>(std::stoi(std::string(arg.substr(7)))); } catch (...) {}
+            try {
+                const int parsed = std::stoi(std::string(arg.substr(7)));
+                if (parsed >= 1 && parsed <= 65535) {
+                    listen_port = static_cast<gsr::u16>(parsed);
+                } else {
+                    gsr::core::log_warn("Desktop", "Ignoring out-of-range --port value (must be 1..65535)");
+                }
+            } catch (...) {
+                gsr::core::log_warn("Desktop", "Ignoring invalid --port value");
+            }
             startup_cmds.push_back("port " + std::to_string(listen_port));
         } else if (arg.starts_with("--connect=")) {
             startup_cmds.push_back("connect " + std::string(arg.substr(10)));
@@ -1381,6 +1455,10 @@ int main(int argc, char** argv) {
 #endif
     }
 
+    if (dedicated && config.initial_map_path.empty()) {
+        config.load_default_testchamber = true;
+    }
+
     gsr::runtime::Engine engine;
     auto init_res = engine.initialize(config);
     if (!init_res) {
@@ -1389,6 +1467,14 @@ int main(int argc, char** argv) {
     }
     for (const auto& cmd : startup_cmds) engine.execute_command(cmd);
     if (dedicated) {
+        if (!engine.has_loaded_world()) {
+            auto tc_res = engine.load_bundled_testchamber();
+            if (!tc_res) {
+                gsr::core::log_error("Dedicated", "Failed to load bundled testchamber: " + tc_res.error().message);
+                engine.shutdown();
+                return 1;
+            }
+        }
         gsr::net::ServerConfig scfg{};
         scfg.port = listen_port;
         scfg.dedicated = true;
@@ -1402,14 +1488,42 @@ int main(int argc, char** argv) {
             engine.shutdown();
             return 1;
         }
+        g_dedicated_stop.store(false, std::memory_order_relaxed);
+        std::signal(SIGINT, handle_dedicated_signal);
+        std::signal(SIGTERM, handle_dedicated_signal);
         gsr::core::log_info("Dedicated", "Running headless dedicated server on UDP " +
                                              std::to_string(engine.net_server().bound_port()) + " (Ctrl+C to stop)...");
         const auto t0 = std::chrono::steady_clock::now();
-        while (engine.net_server().is_running()) {
-            const double now_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            engine.net_server().tick(engine.collision(), now_s, 1.0f / 60.0f);
+        auto prev_t = t0;
+        while (engine.net_server().is_running() && !g_dedicated_stop.load(std::memory_order_relaxed)) {
+            const auto now = std::chrono::steady_clock::now();
+            const double now_s = std::chrono::duration<double>(now - t0).count();
+            const float dt = std::clamp(std::chrono::duration<float>(now - prev_t).count(), 0.001f, 0.05f);
+            prev_t = now;
+
+            engine.world_sim().step(
+                engine.loaded_world_info().spawn_position,
+                engine.loaded_world_info().spawn_position,
+                {0.0f, 0.0f, -1.0f},
+                false,
+                dt
+            );
+            const auto rep = engine.world_sim().export_replicated_states();
+            std::vector<gsr::net::WorldEntityNetState> net_ents;
+            net_ents.reserve(rep.size());
+            for (const auto& r : rep) {
+                gsr::net::WorldEntityNetState we{};
+                we.entity_index = r.entity_index;
+                we.state = r.state;
+                we.flags = r.broken ? 1u : 0u;
+                we.progress_q8 = static_cast<gsr::u8>(std::clamp(std::round(r.progress * 255.0f), 0.0f, 255.0f));
+                net_ents.push_back(we);
+            }
+            engine.net_server().set_world_entity_states(std::move(net_ents));
+            engine.net_server().tick(engine.collision(), now_s, dt);
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
         }
+        engine.net_server().stop();
         engine.shutdown();
         return 0;
     }

@@ -140,6 +140,32 @@ std::vector<ParsedEntity> parse_entity_lump(std::string_view text) {
     return entities;
 }
 
+f32 sanitize_f32(f32 v, f32 fallback = 0.0f) noexcept {
+    return std::isfinite(v) ? v : fallback;
+}
+
+Vec3 sanitize_vec3(Vec3 v, Vec3 fallback = {}) noexcept {
+    return (std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z)) ? v : fallback;
+}
+
+bool parse_strict_u32(std::string_view sv, u32& out) noexcept {
+    if (sv.empty()) {
+        return false;
+    }
+    u64 val = 0;
+    for (char c : sv) {
+        if (c < '0' || c > '9') {
+            return false;
+        }
+        val = val * 10u + static_cast<u64>(c - '0');
+        if (val > static_cast<u64>(std::numeric_limits<u32>::max())) {
+            return false;
+        }
+    }
+    out = static_cast<u32>(val);
+    return true;
+}
+
 bool parse_vec3_string(const std::string& s, Vec3& out) {
     std::istringstream iss(s);
     if (!(iss >> out.x >> out.y >> out.z)) {
@@ -160,7 +186,7 @@ bool is_invisible_tool_texture(const std::string& lower_name) {
 }
 
 bool is_sky_texture(const std::string& lower_name) {
-    return lower_name == "sky" || lower_name.rfind("sky", 0) == 0;
+    return lower_name == "sky";
 }
 
 bool is_liquid_texture(const std::string& lower_name) {
@@ -398,7 +424,9 @@ Result<BspWorldMesh> build_bsp30_world(
                     if (const auto ang_it = ent.kv.find("angle"); ang_it != ent.kv.end()) {
                         try {
                             const f32 deg = std::stof(ang_it->second);
-                            world.spawn_yaw_radians = (deg - 90.0f) * math::kPi / 180.0f;
+                            if (std::isfinite(deg)) {
+                                world.spawn_yaw_radians = (deg - 90.0f) * math::kPi / 180.0f;
+                            }
                         } catch (...) {
                         }
                     }
@@ -408,8 +436,8 @@ Result<BspWorldMesh> build_bsp30_world(
 
         if (const auto mod_it = ent.kv.find("model"); mod_it != ent.kv.end() && !mod_it->second.empty()) {
             if (mod_it->second[0] == '*') {
-                try {
-                    const u32 mod_idx = static_cast<u32>(std::stoul(mod_it->second.substr(1)));
+                u32 mod_idx = 0;
+                if (parse_strict_u32(std::string_view(mod_it->second).substr(1), mod_idx)) {
                     if (cls.rfind("trigger_", 0) == 0 || cls == "func_clip" || cls == "func_monsterclip") {
                         submodel_hidden[mod_idx] = true;
                     }
@@ -427,9 +455,16 @@ Result<BspWorldMesh> build_bsp30_world(
                             try { rm = std::stoi(rm_it->second); } catch (...) { rm = 0; }
                         }
                         f32 ramt = 255.0f;
-                        const bool has_ramt = (ent.kv.find("renderamt") != ent.kv.end());
-                        if (has_ramt) {
-                            try { ramt = std::stof(ent.kv.at("renderamt")); } catch (...) { ramt = 255.0f; }
+                        bool has_ramt = false;
+                        if (const auto ra_it = ent.kv.find("renderamt"); ra_it != ent.kv.end()) {
+                            try {
+                                const f32 parsed = std::stof(ra_it->second);
+                                if (std::isfinite(parsed)) {
+                                    ramt = parsed;
+                                    has_ramt = true;
+                                }
+                            } catch (...) {
+                            }
                         }
                         SubmodelRenderInfo sri{};
                         if (rm == 1 || rm == 2) {
@@ -447,7 +482,6 @@ Result<BspWorldMesh> build_bsp30_world(
                             submodel_render[mod_idx] = sri;
                         }
                     }
-                } catch (...) {
                 }
             } else {
                 const std::string lower_mod = to_lower_ascii(mod_it->second);
@@ -460,7 +494,10 @@ Result<BspWorldMesh> build_bsp30_world(
                             prop.origin_yup = goldsrc_to_yup(g_org);
                             if (const auto ang_it = ent.kv.find("angle"); ang_it != ent.kv.end()) {
                                 try {
-                                    prop.yaw_radians = std::stof(ang_it->second) * math::kPi / 180.0f;
+                                    const f32 deg = std::stof(ang_it->second);
+                                    if (std::isfinite(deg)) {
+                                        prop.yaw_radians = deg * math::kPi / 180.0f;
+                                    }
                                 } catch (...) {
                                 }
                             }
@@ -541,8 +578,8 @@ Result<BspWorldMesh> build_bsp30_world(
     std::vector<BspPlane> planes(plane_count);
     for (std::size_t i = 0; i < plane_count; ++i) {
         const u8* p = planes_raw.data() + i * kBspPlaneDiskSize;
-        planes[i].normal = {read_le<f32>(p + 0), read_le<f32>(p + 4), read_le<f32>(p + 8)};
-        planes[i].dist = read_le<f32>(p + 12);
+        planes[i].normal = sanitize_vec3({read_le<f32>(p + 0), read_le<f32>(p + 4), read_le<f32>(p + 8)}, {0.0f, 0.0f, 1.0f});
+        planes[i].dist = sanitize_f32(read_le<f32>(p + 12));
         planes[i].type = read_le<i32>(p + 16);
     }
 
@@ -551,7 +588,7 @@ Result<BspWorldMesh> build_bsp30_world(
     std::vector<Vec3> bsp_verts(vert_count);
     for (std::size_t i = 0; i < vert_count; ++i) {
         const u8* p = verts_raw.data() + i * sizeof(BspVertex);
-        bsp_verts[i] = {read_le<f32>(p + 0), read_le<f32>(p + 4), read_le<f32>(p + 8)};
+        bsp_verts[i] = sanitize_vec3({read_le<f32>(p + 0), read_le<f32>(p + 4), read_le<f32>(p + 8)});
     }
 
     const auto edges_raw = lump_span(BspLumpType::Edges);
@@ -575,8 +612,8 @@ Result<BspWorldMesh> build_bsp30_world(
     for (std::size_t i = 0; i < texinfo_count; ++i) {
         const u8* p = texinfo_raw.data() + i * kBspTexInfoDiskSize;
         for (int k = 0; k < 4; ++k) {
-            texinfos[i].s_vec[k] = read_le<f32>(p + k * 4);
-            texinfos[i].t_vec[k] = read_le<f32>(p + 16 + k * 4);
+            texinfos[i].s_vec[k] = sanitize_f32(read_le<f32>(p + k * 4));
+            texinfos[i].t_vec[k] = sanitize_f32(read_le<f32>(p + 16 + k * 4));
         }
         texinfos[i].miptex = read_le<i32>(p + 32);
         texinfos[i].flags = read_le<i32>(p + 36);
@@ -601,9 +638,9 @@ Result<BspWorldMesh> build_bsp30_world(
     std::vector<BspModel> models(model_count);
     for (std::size_t i = 0; i < model_count; ++i) {
         const u8* p = models_raw.data() + i * kBspModelDiskSize;
-        models[i].mins = {read_le<f32>(p + 0), read_le<f32>(p + 4), read_le<f32>(p + 8)};
-        models[i].maxs = {read_le<f32>(p + 12), read_le<f32>(p + 16), read_le<f32>(p + 20)};
-        models[i].origin = {read_le<f32>(p + 24), read_le<f32>(p + 28), read_le<f32>(p + 32)};
+        models[i].mins = sanitize_vec3({read_le<f32>(p + 0), read_le<f32>(p + 4), read_le<f32>(p + 8)});
+        models[i].maxs = sanitize_vec3({read_le<f32>(p + 12), read_le<f32>(p + 16), read_le<f32>(p + 20)});
+        models[i].origin = sanitize_vec3({read_le<f32>(p + 24), read_le<f32>(p + 28), read_le<f32>(p + 32)});
         models[i].headnode0 = read_le<i32>(p + 36);
         models[i].visleafs = read_le<i32>(p + 52);
         models[i].firstface = read_le<i32>(p + 56);
@@ -725,7 +762,12 @@ Result<BspWorldMesh> build_bsp30_world(
         std::vector<u32> indices;
     };
     std::vector<std::vector<u32>> indices_by_texture(world.textures.size());
+    std::vector<bool> texture_alpha_masked(world.textures.size(), false);
+    for (std::size_t ti = 0; ti < world.textures.size(); ++ti) {
+        texture_alpha_masked[ti] = world.textures[ti].alpha_masked;
+    }
     std::vector<TranslucentBucket> translucent_buckets;
+    std::vector<bool> face_processed(faces.size(), false);
 
     auto process_face_range = [&](i32 first_face, i32 num_faces, Vec3 offset_goldsrc, bool is_submodel,
                                   u8 blend_mode = 0u, f32 blend_alpha = 1.0f, bool force_alpha_cutout = false,
@@ -739,6 +781,8 @@ Result<BspWorldMesh> build_bsp30_world(
         );
 
         for (std::size_t fi = start_face; fi < end_face; ++fi) {
+            if (face_processed[fi]) continue;
+            face_processed[fi] = true;
             const BspFace& face = faces[fi];
             if (face.numedges < 3 || face.firstedge < 0) continue;
             if (face.texinfo < 0 || static_cast<std::size_t>(face.texinfo) >= texinfos.size()) continue;
@@ -773,7 +817,12 @@ Result<BspWorldMesh> build_bsp30_world(
                     break;
                 }
                 const Vec3& v = bsp_verts[v_idx];
-                poly.push_back({v.x + offset_goldsrc.x, v.y + offset_goldsrc.y, v.z + offset_goldsrc.z});
+                const Vec3 p_world{v.x + offset_goldsrc.x, v.y + offset_goldsrc.y, v.z + offset_goldsrc.z};
+                if (!std::isfinite(p_world.x) || !std::isfinite(p_world.y) || !std::isfinite(p_world.z)) {
+                    face_ok = false;
+                    break;
+                }
+                poly.push_back(p_world);
             }
             if (!face_ok || poly.size() < 3) continue;
 
@@ -796,8 +845,8 @@ Result<BspWorldMesh> build_bsp30_world(
                     poly[k].y - offset_goldsrc.y,
                     poly[k].z - offset_goldsrc.z
                 };
-                const f32 s = lv.x * ti.s_vec[0] + lv.y * ti.s_vec[1] + lv.z * ti.s_vec[2] + ti.s_vec[3];
-                const f32 t = lv.x * ti.t_vec[0] + lv.y * ti.t_vec[1] + lv.z * ti.t_vec[2] + ti.t_vec[3];
+                const f32 s = sanitize_f32(lv.x * ti.s_vec[0] + lv.y * ti.s_vec[1] + lv.z * ti.s_vec[2] + ti.s_vec[3]);
+                const f32 t = sanitize_f32(lv.x * ti.t_vec[0] + lv.y * ti.t_vec[1] + lv.z * ti.t_vec[2] + ti.t_vec[3]);
                 raw_s[k] = s;
                 raw_t[k] = t;
                 min_s = std::min(min_s, s);
@@ -850,7 +899,7 @@ Result<BspWorldMesh> build_bsp30_world(
             if (face.side != 0) {
                 gn = {-gn.x, -gn.y, -gn.z};
             }
-            const Vec3 yn = math::normalize(goldsrc_to_yup(gn));
+            const Vec3 yn = sanitize_vec3(math::normalize(goldsrc_to_yup(gn)), {0.0f, 1.0f, 0.0f});
 
             const f32 inv_atlas_w = 1.0f / static_cast<f32>(lm_packer.width());
             const f32 inv_atlas_h = 1.0f / static_cast<f32>(lm_packer.height());
@@ -900,6 +949,9 @@ Result<BspWorldMesh> build_bsp30_world(
             const bool flip_winding = math::dot(poly_n, yn) < 0.0f;
 
             std::vector<u32>* bucket_ptr = &indices_by_texture[tex_idx];
+            if (blend_mode == 0u && force_alpha_cutout) {
+                texture_alpha_masked[tex_idx] = true;
+            }
             if (blend_mode != 0u) {
                 TranslucentBucket* found = nullptr;
                 for (auto& tb : translucent_buckets) {
@@ -1027,7 +1079,7 @@ Result<BspWorldMesh> build_bsp30_world(
         batch.texture_index = ti;
         batch.first_index = static_cast<u32>(world.indices.size());
         batch.index_count = static_cast<u32>(bucket.size());
-        batch.alpha_masked = world.textures[ti].alpha_masked;
+        batch.alpha_masked = texture_alpha_masked[ti];
         batch.is_sky = texture_sky[ti];
         batch.blend_mode = 0u;
         batch.alpha = 1.0f;

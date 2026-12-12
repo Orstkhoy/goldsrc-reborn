@@ -10,16 +10,24 @@ namespace gsr::formats {
 
 namespace {
 
-constexpr std::size_t kMdlHeaderMinSize   = 212;
-constexpr std::size_t kStudioBoneSize     = 112;
-constexpr std::size_t kStudioSeqDescSize  = 176;
-constexpr std::size_t kStudioTextureSize  = 80;
-constexpr std::size_t kStudioBodypartSize = 76;
-constexpr std::size_t kStudioModelSize    = 112;
-constexpr std::size_t kStudioMeshSize     = 20;
-constexpr i32 kMaxMdlBones                = 256;
-constexpr i32 kMaxMdlSeqs                 = 512;
-constexpr std::size_t kMaxMdlTotalPoses   = 1000000u;
+constexpr u32 kMdlSeqMagicIdsq              = 0x51534449u; // 'I','D','S','Q' little-endian
+constexpr std::size_t kMdlHeaderMinSize     = 212;
+constexpr std::size_t kStudioBoneSize       = 112;
+constexpr std::size_t kStudioSeqDescSize    = 176;
+constexpr std::size_t kStudioTextureSize    = 80;
+constexpr std::size_t kStudioBodypartSize   = 76;
+constexpr std::size_t kStudioModelSize      = 112;
+constexpr std::size_t kStudioMeshSize       = 20;
+constexpr i32 kMaxMdlBones                  = 256;
+constexpr i32 kMaxMdlSeqs                   = 512;
+constexpr i32 kMaxMdlTextures               = 256;
+constexpr i32 kMaxMdlSkinRefs               = 4096;
+constexpr i32 kMaxMdlBodyparts              = 64;
+constexpr i32 kMaxMdlMeshes                 = 128;
+constexpr std::size_t kMaxMdlTotalPoses     = 1000000u;
+constexpr std::size_t kMaxMdlVertices       = 500000u;
+constexpr std::size_t kMaxMdlIndices        = 1500000u;
+constexpr std::size_t kMaxMdlTextureBytes   = 64u * 1024u * 1024u;
 
 bool table_in_bounds(std::size_t buf_size, i32 offset, i32 count, std::size_t elem_size) noexcept {
     if (offset < 0 || count < 0 || elem_size == 0) {
@@ -37,6 +45,14 @@ T read_le(const u8* ptr) noexcept {
     return v;
 }
 
+f32 sanitize_f32(f32 v, f32 fallback = 0.0f) noexcept {
+    return std::isfinite(v) ? v : fallback;
+}
+
+Vec3 sanitize_vec3(Vec3 v, Vec3 fallback = {}) noexcept {
+    return (std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z)) ? v : fallback;
+}
+
 Vec3 goldsrc_to_yup(Vec3 g) noexcept {
     return {g.x, g.z, -g.y};
 }
@@ -49,12 +65,13 @@ struct Quat {
 };
 
 Quat euler_to_quat(Vec3 rot_rad) noexcept {
-    const f32 sr = std::sin(rot_rad.x * 0.5f);
-    const f32 cr = std::cos(rot_rad.x * 0.5f);
-    const f32 sp = std::sin(rot_rad.y * 0.5f);
-    const f32 cp = std::cos(rot_rad.y * 0.5f);
-    const f32 sy = std::sin(rot_rad.z * 0.5f);
-    const f32 cy = std::cos(rot_rad.z * 0.5f);
+    const Vec3 r = sanitize_vec3(rot_rad);
+    const f32 sr = std::sin(r.x * 0.5f);
+    const f32 cr = std::cos(r.x * 0.5f);
+    const f32 sp = std::sin(r.y * 0.5f);
+    const f32 cp = std::cos(r.y * 0.5f);
+    const f32 sy = std::sin(r.z * 0.5f);
+    const f32 cy = std::cos(r.z * 0.5f);
 
     return Quat{
         sr * cp * cy - cr * sp * sy,
@@ -66,6 +83,9 @@ Quat euler_to_quat(Vec3 rot_rad) noexcept {
 
 Quat quat_slerp(Quat a, Quat b, f32 t) noexcept {
     f32 cosom = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    if (!std::isfinite(cosom)) {
+        return Quat{};
+    }
     if (cosom < 0.0f) {
         cosom = -cosom;
         b = {-b.x, -b.y, -b.z, -b.w};
@@ -75,9 +95,12 @@ Quat quat_slerp(Quat a, Quat b, f32 t) noexcept {
     f32 sclq = t;
     if ((1.0f - cosom) > 1e-4f) {
         const f32 omega = std::acos(std::clamp(cosom, -1.0f, 1.0f));
-        const f32 inv_sin = 1.0f / std::sin(omega);
-        sclp = std::sin((1.0f - t) * omega) * inv_sin;
-        sclq = std::sin(t * omega) * inv_sin;
+        const f32 sin_omega = std::sin(omega);
+        if (sin_omega > 1e-6f) {
+            const f32 inv_sin = 1.0f / sin_omega;
+            sclp = std::sin((1.0f - t) * omega) * inv_sin;
+            sclq = std::sin(t * omega) * inv_sin;
+        }
     }
 
     Quat out{
@@ -87,9 +110,11 @@ Quat quat_slerp(Quat a, Quat b, f32 t) noexcept {
         sclp * a.w + sclq * b.w
     };
     const f32 len = std::sqrt(out.x * out.x + out.y * out.y + out.z * out.z + out.w * out.w);
-    if (len > 1e-6f) {
+    if (std::isfinite(len) && len > 1e-6f) {
         const f32 inv = 1.0f / len;
         out.x *= inv; out.y *= inv; out.z *= inv; out.w *= inv;
+    } else {
+        return Quat{};
     }
     return out;
 }
@@ -208,34 +233,49 @@ void decode_mdl_textures_from_buffer(
     const i32 num_skin_ref  = read_le<i32>(src_bytes.data() + 192);
     const i32 skin_index    = read_le<i32>(src_bytes.data() + 200);
 
-    if (num_textures > 0 && table_in_bounds(src_bytes.size(), texture_index, num_textures, kStudioTextureSize)) {
+    std::size_t total_tex_bytes = 0;
+    if (num_textures > 0 && num_textures <= kMaxMdlTextures &&
+        table_in_bounds(src_bytes.size(), texture_index, num_textures, kStudioTextureSize)) {
         out_textures.reserve(static_cast<std::size_t>(num_textures));
         for (i32 i = 0; i < num_textures; ++i) {
             const u8* t = src_bytes.data() + static_cast<std::size_t>(texture_index) + static_cast<std::size_t>(i) * kStudioTextureSize;
+            const char* raw_tname = reinterpret_cast<const char*>(t);
+            std::size_t tlen = 0;
+            while (tlen < 64u && raw_tname[tlen] != '\0') ++tlen;
+            const std::string tex_name(raw_tname, tlen);
+
             const i32 flags = read_le<i32>(t + 64);
             const i32 w = read_le<i32>(t + 68);
             const i32 h = read_le<i32>(t + 72);
             const i32 idx_ofs = read_le<i32>(t + 76);
 
             if (w <= 0 || h <= 0 || w > 2048 || h > 2048 || idx_ofs < 0) {
-                out_textures.push_back(make_default_skin());
+                DecodedTexture fallback = make_default_skin();
+                if (!tex_name.empty()) fallback.name = tex_name;
+                out_textures.push_back(std::move(fallback));
                 continue;
             }
             const std::size_t px_count = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+            const std::size_t rgba_bytes = px_count * 4u;
             const std::size_t u_idx_ofs = static_cast<std::size_t>(idx_ofs);
-            if (u_idx_ofs > src_bytes.size() ||
+            if (rgba_bytes > kMaxMdlTextureBytes - total_tex_bytes ||
+                u_idx_ofs > src_bytes.size() ||
                 px_count > (src_bytes.size() - u_idx_ofs) ||
                 (src_bytes.size() - u_idx_ofs - px_count) < 256u * 3u) {
-                out_textures.push_back(make_default_skin());
+                DecodedTexture fallback = make_default_skin();
+                if (!tex_name.empty()) fallback.name = tex_name;
+                out_textures.push_back(std::move(fallback));
                 continue;
             }
+            total_tex_bytes += rgba_bytes;
             const std::size_t pal_ofs = u_idx_ofs + px_count;
 
             DecodedTexture tex{};
+            tex.name = tex_name;
             tex.width = static_cast<u32>(w);
             tex.height = static_cast<u32>(h);
             tex.alpha_masked = (flags & 0x0040) != 0;
-            tex.rgba8.resize(px_count * 4u);
+            tex.rgba8.resize(rgba_bytes);
 
             const u8* indices = src_bytes.data() + u_idx_ofs;
             const u8* palette = src_bytes.data() + pal_ofs;
@@ -250,7 +290,8 @@ void decode_mdl_textures_from_buffer(
         }
     }
 
-    if (num_skin_ref > 0 && table_in_bounds(src_bytes.size(), skin_index, num_skin_ref, sizeof(u16))) {
+    if (num_skin_ref > 0 && num_skin_ref <= kMaxMdlSkinRefs &&
+        table_in_bounds(src_bytes.size(), skin_index, num_skin_ref, sizeof(u16))) {
         out_skin_table.resize(static_cast<std::size_t>(num_skin_ref));
         for (i32 i = 0; i < num_skin_ref; ++i) {
             const std::size_t s_ofs = static_cast<std::size_t>(skin_index) + static_cast<std::size_t>(i) * sizeof(u16);
@@ -304,11 +345,11 @@ void evaluate_mdl10_pose(
             const MdlBoneFramePose& p0 = seq.frames[static_cast<std::size_t>(f0) * num_bones + bi];
             const MdlBoneFramePose& p1 = seq.frames[static_cast<std::size_t>(f1) * num_bones + bi];
 
-            const Vec3 pos{
+            const Vec3 pos = sanitize_vec3({
                 p0.pos.x + (p1.pos.x - p0.pos.x) * frac,
                 p0.pos.y + (p1.pos.y - p0.pos.y) * frac,
                 p0.pos.z + (p1.pos.z - p0.pos.z) * frac
-            };
+            });
             const Quat q = quat_slerp(euler_to_quat(p0.rot_rad), euler_to_quat(p1.rot_rad), frac);
             const BoneTransform local = quat_pos_to_mat34(pos, q);
 
@@ -322,7 +363,7 @@ void evaluate_mdl10_pose(
     } else {
         for (std::size_t bi = 0; bi < num_bones; ++bi) {
             const MdlBone& b = model.bones[bi];
-            const Vec3 pos{b.value[0], b.value[1], b.value[2]};
+            const Vec3 pos = sanitize_vec3({b.value[0], b.value[1], b.value[2]});
             const Quat q = euler_to_quat({b.value[3], b.value[4], b.value[5]});
             const BoneTransform local = quat_pos_to_mat34(pos, q);
             if (b.parent >= 0 && static_cast<std::size_t>(b.parent) < bi) {
@@ -336,17 +377,21 @@ void evaluate_mdl10_pose(
     out_vertices.resize(model.skinned_verts.size());
     for (std::size_t i = 0; i < model.skinned_verts.size(); ++i) {
         const auto& sv = model.skinned_verts[i];
-        Vec3 p = sv.local_pos;
-        Vec3 n = sv.local_normal;
+        Vec3 p = sanitize_vec3(sv.local_pos);
+        Vec3 n = sanitize_vec3(sv.local_normal, {0.0f, 0.0f, 1.0f});
         if (sv.pos_bone < bone_world.size()) {
             p = transform_point(bone_world[sv.pos_bone], p);
         }
         if (sv.norm_bone < bone_world.size()) {
             n = transform_normal(bone_world[sv.norm_bone], n);
         }
-        const Vec3 py = goldsrc_to_yup(p);
-        const Vec3 ny = math::normalize(goldsrc_to_yup(n));
-        out_vertices[i] = MdlVertex{{py.x, py.y, py.z}, {ny.x, ny.y, ny.z}, {sv.uv.x, sv.uv.y}};
+        const Vec3 py = sanitize_vec3(goldsrc_to_yup(p));
+        const Vec3 ny = sanitize_vec3(math::normalize(goldsrc_to_yup(n)), {0.0f, 1.0f, 0.0f});
+        out_vertices[i] = MdlVertex{
+            {py.x, py.y, py.z},
+            {ny.x, ny.y, ny.z},
+            {sanitize_f32(sv.uv.x), sanitize_f32(sv.uv.y)}
+        };
     }
 }
 
@@ -401,7 +446,7 @@ Result<Mdl10Model> parse_mdl10(
         }
     }
 
-    // 2. Parse Sequences & Decode RLE mstudioanimvalue_t Keyframes (for seqgroup == 0)
+    // 2. Parse Sequences & Decode RLE mstudioanimvalue_t Keyframes (seqgroup == 0 and external IDSQ groups)
     if (!out.bones.empty() && num_seqs > 0 && num_seqs <= kMaxMdlSeqs &&
         table_in_bounds(bytes.size(), seq_index, num_seqs, kStudioSeqDescSize)) {
         out.sequences.reserve(static_cast<std::size_t>(num_seqs));
@@ -432,21 +477,43 @@ Result<Mdl10Model> parse_mdl10(
             seq.frames.resize(seq_poses);
 
             std::span<const u8> anim_src{};
-            i32 eff_anim_index = anim_index;
+            std::size_t eff_anim_ofs = 0;
+            bool eff_anim_ok = false;
             if (seq_group == 0) {
                 anim_src = bytes;
-                // Add mstudioseqgroup_t::data (offset 100 in 104-byte struct) if present
-                if (num_seqgroups > 0 && table_in_bounds(bytes.size(), seqgroup_index, 1, 104u)) {
-                    const i32 sg_data = read_le<i32>(bytes.data() + static_cast<std::size_t>(seqgroup_index) + 100u);
-                    if (sg_data > 0 && sg_data <= static_cast<i32>(bytes.size()) - eff_anim_index) {
-                        eff_anim_index += sg_data;
+                if (anim_index > 0) {
+                    eff_anim_ofs = static_cast<std::size_t>(anim_index);
+                    eff_anim_ok = (eff_anim_ofs <= bytes.size());
+                    // Add mstudioseqgroup_t::data (offset 100 in 104-byte struct) if present
+                    if (eff_anim_ok && num_seqgroups > 0 && table_in_bounds(bytes.size(), seqgroup_index, 1, 104u)) {
+                        const i32 sg_data = read_le<i32>(bytes.data() + static_cast<std::size_t>(seqgroup_index) + 100u);
+                        if (sg_data > 0) {
+                            const std::size_t usg = static_cast<std::size_t>(sg_data);
+                            if (usg <= bytes.size() - eff_anim_ofs) {
+                                eff_anim_ofs += usg;
+                            } else {
+                                eff_anim_ok = false;
+                            }
+                        } else if (sg_data < 0) {
+                            eff_anim_ok = false;
+                        }
                     }
                 }
             } else if (seq_group > 0 && static_cast<std::size_t>(seq_group - 1) < ext_seqgroup_mdls.size()) {
-                anim_src = ext_seqgroup_mdls[static_cast<std::size_t>(seq_group - 1)];
+                const auto candidate = ext_seqgroup_mdls[static_cast<std::size_t>(seq_group - 1)];
+                if (candidate.size() >= 8u &&
+                    read_le<u32>(candidate.data() + 0) == kMdlSeqMagicIdsq &&
+                    read_le<i32>(candidate.data() + 4) == kMdlVersionGoldSrc &&
+                    anim_index > 0) {
+                    anim_src = candidate;
+                    eff_anim_ofs = static_cast<std::size_t>(anim_index);
+                    eff_anim_ok = (eff_anim_ofs <= anim_src.size());
+                }
             }
-            const bool valid_anim = (!anim_src.empty() && eff_anim_index > 0 &&
-                                     table_in_bounds(anim_src.size(), eff_anim_index, static_cast<i32>(out.bones.size()), 12u));
+
+            const bool valid_anim = (eff_anim_ok && !anim_src.empty() &&
+                                     eff_anim_ofs <= anim_src.size() &&
+                                     out.bones.size() <= (anim_src.size() - eff_anim_ofs) / 12u);
             seq.has_anim_data = valid_anim;
 
             for (u32 f = 0; f < seq.num_frames; ++f) {
@@ -456,7 +523,7 @@ Result<Mdl10Model> parse_mdl10(
                     for (int c = 0; c < 6; ++c) ch[c] = bone.value[c];
 
                     if (valid_anim) {
-                        const std::size_t anim_entry_ofs = static_cast<std::size_t>(eff_anim_index) + bi * 12u;
+                        const std::size_t anim_entry_ofs = eff_anim_ofs + bi * 12u;
                         for (int c = 0; c < 6; ++c) {
                             const u16 rel_ofs = read_le<u16>(anim_src.data() + anim_entry_ofs + c * 2u);
                             if (rel_ofs != 0 && static_cast<std::size_t>(rel_ofs) <= (anim_src.size() - anim_entry_ofs)) {
@@ -465,7 +532,8 @@ Result<Mdl10Model> parse_mdl10(
                                     anim_entry_ofs + static_cast<std::size_t>(rel_ofs),
                                     f
                                 );
-                                ch[c] += static_cast<f32>(delta) * bone.scale[c];
+                                const f32 updated = ch[c] + static_cast<f32>(delta) * bone.scale[c];
+                                ch[c] = std::isfinite(updated) ? updated : bone.value[c];
                             }
                         }
                     }
@@ -491,7 +559,8 @@ Result<Mdl10Model> parse_mdl10(
     }
 
     // 4. Parse Bodyparts -> Default Submodel 0 -> Meshes -> TriCmd Strips/Fans
-    if (num_bodyparts > 0 && table_in_bounds(bytes.size(), bodypart_index, num_bodyparts, kStudioBodypartSize)) {
+    if (num_bodyparts > 0 && num_bodyparts <= kMaxMdlBodyparts &&
+        table_in_bounds(bytes.size(), bodypart_index, num_bodyparts, kStudioBodypartSize)) {
         for (i32 bp = 0; bp < num_bodyparts; ++bp) {
             const u8* bp_ptr = bytes.data() + static_cast<std::size_t>(bodypart_index) + static_cast<std::size_t>(bp) * kStudioBodypartSize;
             const i32 num_models = read_le<i32>(bp_ptr + 64);
@@ -510,7 +579,8 @@ Result<Mdl10Model> parse_mdl10(
             const i32 norm_info_ix = read_le<i32>(m + 96);
             const i32 norm_index   = read_le<i32>(m + 100);
 
-            if (num_mesh <= 0 || num_verts <= 0 || mesh_index < 0 || vert_index < 0 || norm_index < 0) {
+            if (num_mesh <= 0 || num_mesh > kMaxMdlMeshes || num_verts <= 0 ||
+                mesh_index < 0 || vert_index < 0 || norm_index < 0) {
                 continue;
             }
             if (!table_in_bounds(bytes.size(), mesh_index, num_mesh, kStudioMeshSize) ||
@@ -550,6 +620,9 @@ Result<Mdl10Model> parse_mdl10(
                         is_fan ? -static_cast<i32>(count) : static_cast<i32>(count)
                     );
                     if (nverts > (bytes.size() - cursor) / 8u) break;
+                    if (nverts > kMaxMdlVertices - out.skinned_verts.size()) break;
+                    const std::size_t new_indices = (nverts >= 3u) ? (nverts - 2u) * 3u : 0u;
+                    if (new_indices > kMaxMdlIndices - out.indices.size()) break;
 
                     const u32 base_v = static_cast<u32>(out.skinned_verts.size());
                     for (std::size_t k = 0; k < nverts; ++k) {
@@ -562,22 +635,22 @@ Result<Mdl10Model> parse_mdl10(
                         Vec3 lp{};
                         if (vi < static_cast<u32>(num_verts)) {
                             const u8* vp = bytes.data() + static_cast<std::size_t>(vert_index) + static_cast<std::size_t>(vi) * 12u;
-                            lp = {read_le<f32>(vp + 0), read_le<f32>(vp + 4), read_le<f32>(vp + 8)};
+                            lp = sanitize_vec3({read_le<f32>(vp + 0), read_le<f32>(vp + 4), read_le<f32>(vp + 8)});
                         }
                         Vec3 ln{0.0f, 0.0f, 1.0f};
                         if (num_norms > 0 && ni < static_cast<u32>(num_norms)) {
                             const u8* np = bytes.data() + static_cast<std::size_t>(norm_index) + static_cast<std::size_t>(ni) * 12u;
-                            ln = {read_le<f32>(np + 0), read_le<f32>(np + 4), read_le<f32>(np + 8)};
+                            ln = sanitize_vec3({read_le<f32>(np + 0), read_le<f32>(np + 4), read_le<f32>(np + 8)}, {0.0f, 0.0f, 1.0f});
                         }
                         u8 pb = 0;
-                        if (vert_info_ix >= 0) {
+                        if (vert_info_ix >= 0 && vi < static_cast<u32>(num_verts)) {
                             const std::size_t vinfo_base = static_cast<std::size_t>(vert_info_ix);
                             if (vinfo_base < bytes.size() && static_cast<std::size_t>(vi) < (bytes.size() - vinfo_base)) {
                                 pb = bytes[vinfo_base + static_cast<std::size_t>(vi)];
                             }
                         }
                         u8 nb = pb;
-                        if (norm_info_ix >= 0) {
+                        if (norm_info_ix >= 0 && num_norms > 0 && ni < static_cast<u32>(num_norms)) {
                             const std::size_t ninfo_base = static_cast<std::size_t>(norm_info_ix);
                             if (ninfo_base < bytes.size() && static_cast<std::size_t>(ni) < (bytes.size() - ninfo_base)) {
                                 nb = bytes[ninfo_base + static_cast<std::size_t>(ni)];

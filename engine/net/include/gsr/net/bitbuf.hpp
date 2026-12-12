@@ -43,6 +43,7 @@ public:
 
     // Quantized GoldSrc world coordinate (1/8 unit resolution, range +/- 4095.875)
     void write_coord(f32 v) {
+        if (!std::isfinite(v)) v = 0.0f;
         const f32 clamped = std::clamp(v * 8.0f, -32767.0f, 32767.0f);
         write_i16(static_cast<i16>(std::lround(clamped)));
     }
@@ -55,13 +56,15 @@ public:
 
     // Quantized radian angle in [-pi, +pi] -> 16-bit signed
     void write_angle16(f32 rad) {
+        if (!std::isfinite(rad)) rad = 0.0f;
         constexpr f32 kScale = 32767.0f / 3.14159265358979323846f;
         const f32 wrapped = std::remainder(rad, 6.28318530717958647692f);
         write_i16(static_cast<i16>(std::clamp(std::lround(wrapped * kScale), -32767l, 32767l)));
     }
 
     void write_string(std::string_view s, std::size_t max_len = 255) {
-        const std::size_t n = std::min(s.size(), max_len);
+        const std::size_t capped_max = std::min<std::size_t>(max_len, 255u);
+        const std::size_t n = std::min(s.size(), capped_max);
         write_u8(static_cast<u8>(n));
         for (std::size_t i = 0; i < n; ++i) {
             buf_.push_back(static_cast<u8>(s[i]));

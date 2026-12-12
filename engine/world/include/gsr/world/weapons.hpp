@@ -107,9 +107,10 @@ public:
     void set_slot_state(WeaponId id, bool owned, int clip, int reserve) noexcept {
         const std::size_t idx = static_cast<std::size_t>(id);
         if (idx < slots_.size()) {
+            const auto& sp = weapon_spec(id);
             slots_[idx].owned = owned;
-            slots_[idx].clip = clip;
-            slots_[idx].reserve = reserve;
+            slots_[idx].clip = (clip < 0) ? 0 : (clip > sp.clip_size ? sp.clip_size : clip);
+            slots_[idx].reserve = (reserve < 0) ? 0 : (reserve > sp.max_reserve ? sp.max_reserve : reserve);
         }
     }
 
@@ -125,7 +126,7 @@ public:
         bool alt_fire_pressed = false
     );
     [[nodiscard]] int mp5_grenades() const noexcept { return mp5_grenades_; }
-    void set_mp5_grenades(int n) noexcept { mp5_grenades_ = n; }
+    void set_mp5_grenades(int n) noexcept { mp5_grenades_ = (n < 0) ? 0 : (n > 10 ? 10 : n); }
     [[nodiscard]] f32 zoom_fov() const noexcept { return zoom_fov_; }
     [[nodiscard]] bool is_zoomed() const noexcept { return zoom_fov_ > 1.0f; }
     [[nodiscard]] bool rpg_laser_on() const noexcept { return rpg_laser_on_; }

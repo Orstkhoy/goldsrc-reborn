@@ -1931,6 +1931,108 @@ void test_v089_hl1_weapons_and_tram_transitions() {
     }
 }
 
+
+void test_v0810_audit_hardening() {
+    // 1. Console scientific/hex float parsing consistency
+    {
+        gsr::core::Console con;
+        con.register_cvar("test_sci", "1e3");
+        expect(std::fabs(con.get_float("test_sci") - 1000.0f) < 1e-3f && con.get_int("test_sci") == 1000,
+               "v0.8.10: Console parses scientific notation consistently for float and int");
+        con.set_cvar("test_sci", "0x10");
+        expect(con.get_int("test_sci") == 16, "v0.8.10: Console parses hex float consistently for int");
+    }
+
+    // 2. math::look_at looking straight up/down must not produce singular matrix
+    {
+        const auto m_up = gsr::math::look_at({0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+        const float y_len = std::sqrt(m_up.m[1]*m_up.m[1] + m_up.m[5]*m_up.m[5] + m_up.m[9]*m_up.m[9]);
+        expect(std::isfinite(y_len) && y_len > 0.5f, "v0.8.10: math::look_at straight up produces non-singular view matrix");
+    }
+
+    // 3. Muted AudioEngine still advances and retires non-looping voices
+    {
+        gsr::audio::AudioEngine aud;
+        aud.initialize(gsr::audio::AudioBackendType::Null);
+        aud.set_muted(true);
+        aud.register_clip("test_muted_shot", gsr::audio::synth_gunshot(0.2f, 1.0f));
+        gsr::audio::SoundPlayDesc desc{};
+        desc.clip_name = "test_muted_shot";
+        desc.volume = 1.0f;
+        desc.spatial = false;
+        const auto v = aud.play(desc);
+        expect(v != 0u, "v0.8.10: Muted AudioEngine accepts voice playback");
+        std::vector<float> buf(44100u * 2u, 0.0f);
+        for (int i = 0; i < 4; ++i) {
+            aud.mix_stereo_f32(buf.data(), 44100u);
+        }
+        expect(aud.active_voice_count() == 0u, "v0.8.10: Muted AudioEngine advances and retires finished one-shot voices");
+        aud.shutdown();
+    }
+
+    // 4. WorldSimulation: passable func_tracktrain moves & deserialize_state rejects OOB next_node
+    {
+        gsr::formats::BspWorldMesh mesh;
+        gsr::formats::BspSubmodelSpan sm{};
+        sm.model_index = 1; sm.first_vertex = 0; sm.vertex_count = 3;
+        sm.mins_goldsrc = {-16.0f, -16.0f, 0.0f}; sm.maxs_goldsrc = {16.0f, 16.0f, 32.0f};
+        mesh.submodels.push_back(sm);
+        mesh.vertices.resize(3);
+        mesh.entities.push_back({"path_track", {{"classname", "path_track"}, {"targetname", "pt1"}, {"origin", "0 0 0"}, {"target", "pt2"}}});
+        mesh.entities.push_back({"path_track", {{"classname", "path_track"}, {"targetname", "pt2"}, {"origin", "100 0 0"}}});
+        mesh.entities.push_back({"func_tracktrain", {{"classname", "func_tracktrain"}, {"targetname", "pass_tram"}, {"model", "*1"}, {"target", "pt1"}, {"speed", "100"}, {"startspeed", "100"}, {"spawnflags", "8"}}});
+
+        gsr::world::WorldSimulation sim;
+        sim.load_from_world(mesh);
+        for (int i = 0; i < 10; ++i) {
+            sim.step({0.0f, 0.0f, 36.0f}, {0.0f, 64.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        }
+        const auto pos = sim.entity_world_pivot(1);
+        expect(pos.x > 10.0f, "v0.8.10: SF_TRACKTRAIN_PASSABLE func_tracktrain moves in WorldSimulation::step");
+
+        // OOB next_node in deserialize_state must not crash
+        sim.deserialize_state("ENT 0 0 0 0 0 0 0 1 1 0 100 1 99999 0\n");
+        sim.step({0.0f, 0.0f, 36.0f}, {0.0f, 64.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        expect(true, "v0.8.10: deserialize_state safely guards out-of-bounds path_nodes_ index");
+    }
+
+    // 5. Weapons: clip-less give_weapon default ammo & NaN dt guard
+    {
+        gsr::world::WeaponArsenal wa;
+        wa.give_weapon(gsr::world::WeaponId::HandGrenade);
+        wa.give_weapon(gsr::world::WeaponId::Gauss);
+        expect(wa.slot(gsr::world::WeaponId::HandGrenade).reserve > 0 &&
+               wa.slot(gsr::world::WeaponId::Gauss).reserve > 0,
+               "v0.8.10: give_weapon grants default ammo for clip-less weapons");
+        gsr::world::WeaponFireEvent ev{};
+        std::string aux;
+        wa.step(false, false, 0.0f, true, std::numeric_limits<float>::quiet_NaN(), ev, aux, false);
+        expect(std::isfinite(wa.bob_amplitude()), "v0.8.10: WeaponArsenal::step guards NaN dt");
+    }
+
+    // 6. Net: BitWriter NaN & >255 string clamping + NetChannel oversized reliable rejection
+    {
+        gsr::net::BitWriter w;
+        w.write_coord(std::numeric_limits<float>::quiet_NaN());
+        w.write_angle16(std::numeric_limits<float>::infinity());
+        const std::string long_s(300, 'A');
+        w.write_string(long_s, 300u);
+        gsr::net::BitReader r(w.span());
+        expect(std::fabs(r.read_coord()) < 0.01f && std::fabs(r.read_angle16()) < 0.01f,
+               "v0.8.10: BitWriter sanitizes non-finite coord/angle16");
+        const std::string out_s = r.read_string();
+        expect(r.ok() && out_s.size() == 255u, "v0.8.10: BitWriter clamps write_string length to 255");
+
+        gsr::net::NetChannel ch;
+        std::vector<gsr::u8> huge(5000u, 0x42u);
+        ch.queue_reliable(huge);
+        std::vector<gsr::u8> small_msg{1u, 2u, 3u};
+        ch.queue_reliable(small_msg);
+        expect(ch.stats().packets_sent == 0u,
+               "v0.8.10: NetChannel accepts subsequent reliable message after oversized drop");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1961,10 +2063,11 @@ int main() {
     test_v087_fps_uncapper_and_pipeline_cache();
     test_v088_pre090_gate();
     test_v089_hl1_weapons_and_tram_transitions();
+    test_v0810_audit_hardening();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.9 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.10 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

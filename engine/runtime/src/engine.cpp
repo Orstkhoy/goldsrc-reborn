@@ -245,7 +245,7 @@ public:
     }
 
     i32 point_contents(Vec3 point_g) override {
-        return collision_.point_contents(point_g, 1u);
+        return collision_.point_contents(point_g, 0u);
     }
 
     void emit_sound(const std::string& sample, Vec3 origin_g, f32 volume, f32 pitch, bool spatial) override {
@@ -320,8 +320,8 @@ public:
         hud_.draw_text(x, y, 1.0f, text, r, g, b, a);
     }
 
-    void draw_sprite_rect(i32 /*sprite_handle*/, i32 /*frame*/, f32 x, f32 y, f32 r, f32 g, f32 b, bool /*additive*/) override {
-        hud_.draw_rect(x, y, 16.0f, 16.0f, r, g, b, 0.85f);
+    void draw_sprite_rect(i32 /*sprite_handle*/, i32 /*frame*/, f32 x, f32 y, f32 w, f32 h, f32 r, f32 g, f32 b, bool /*additive*/) override {
+        hud_.draw_rect(x, y, std::max(1.0f, w), std::max(1.0f, h), r, g, b, 0.85f);
     }
 
     i32 load_hud_sprite(const std::string& /*path*/, i32& out_w, i32& out_h, i32& out_frames) override {
@@ -586,7 +586,7 @@ void Engine::register_default_cvars_and_commands() {
             std::string line = "[" + std::to_string(i) + "] " + e.classname;
             for (const auto& [k, v] : pairs) {
                 if (k == "classname") continue;
-                line += " | " + k + "="" + v + """;
+                line += " | " + k + "=\"" + v + "\"";
             }
             console_.print(line);
             core::log_info("EntDump", line);
@@ -1037,10 +1037,8 @@ bool Engine::load_and_upload_skybox(
     const std::string& skyname,
     const std::vector<std::filesystem::path>& dirs
 ) {
-    // GoldSrc skybox convention in Vulkan Y-up (x, z, -y):
-    // 0:+X = bk (GoldSrc +X), 1:-X = ft (GoldSrc -X), 2:+Y = up, 3:-Y = dn,
-    // 4:-Z = rt (GoldSrc +Y), 5:+Z = lf (GoldSrc -Y).
-    static constexpr std::array<const char*, 6> kSuffixes = {"bk", "ft", "up", "dn", "rt", "lf"};
+    // Match cube face layout: 0:+X=rt, 1:-X=lf, 2:+Y=up, 3:-Y=dn, 4:-Z=ft, 5:+Z=bk
+    static constexpr std::array<const char*, 6> kSuffixes = {"rt", "lf", "up", "dn", "ft", "bk"};
     const std::string base = skyname.empty() ? "desert" : formats::to_lower_ascii(skyname);
 
     std::unordered_map<std::string, std::vector<u8>> mem_assets;
@@ -1199,6 +1197,18 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     // Load animated MDL v10 studio props (with sibling *T.mdl skin fallback!)
     std::vector<AnimatedStudioInstance> next_studios;
     std::unordered_map<std::string, formats::Mdl10Model> mdl_cache;
+    std::unordered_map<std::string, u32> mdl_tex_base;
+    auto get_mdl_tex_base = [&](const std::string& key, const formats::Mdl10Model& mdl) -> u32 {
+        if (const auto tit = mdl_tex_base.find(key); tit != mdl_tex_base.end()) {
+            return tit->second;
+        }
+        const u32 base = static_cast<u32>(mesh.textures.size());
+        for (const auto& t : mdl.textures) {
+            mesh.textures.push_back(t);
+        }
+        mdl_tex_base.emplace(key, base);
+        return base;
+    };
     for (const auto& prop : mesh.studio_props) {
         const std::string key = normalize_rel_key(prop.model_path);
         auto it = mdl_cache.find(key);
@@ -1221,10 +1231,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         }
 
         const auto& mdl = it->second;
-        const u32 tex_base = static_cast<u32>(mesh.textures.size());
-        for (const auto& t : mdl.textures) {
-            mesh.textures.push_back(t);
-        }
+        const u32 tex_base = get_mdl_tex_base(key, mdl);
 
         AnimatedStudioInstance inst{};
         inst.model = mdl;
@@ -1391,10 +1398,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
 
         if (mit != mdl_cache.end()) {
             const auto& mdl = mit->second;
-            const u32 tex_base = static_cast<u32>(mesh.textures.size());
-            for (const auto& t : mdl.textures) {
-                mesh.textures.push_back(t);
-            }
+            const u32 tex_base = get_mdl_tex_base(key, mdl);
             const f32 cy = std::cos(yaw_rad);
             const f32 sy = std::sin(yaw_rad);
             for (const auto& v : mdl.vertices) {
@@ -1430,9 +1434,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         }
     }
 
-    // Load world simulation early so NPCs (monster_*) can be bound directly to studio meshes
-    audio_.stop_all();
-    world_sim_.load_from_world(mesh);
+    // Stage world simulation so NPCs (monster_*) can be bound to studio meshes without mutating active state on upload failure
+    world::WorldSimulation next_world_sim;
+    next_world_sim.load_from_world(mesh);
 
     // Append visible 3D NPC / Monster models (authentic /valve/models/*.mdl or procedural fallback)
     std::array<u32, 3> fallback_npc_tex_idx = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
@@ -1455,7 +1459,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         return idx;
     };
 
-    for (const auto& npc : world_sim_.npcs()) {
+    for (const auto& npc : next_world_sim.npcs()) {
         if (npc.model_path.empty()) continue;
         const std::string mdl_key = normalize_rel_key(npc.model_path);
         const Vec3 org_yup = physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc);
@@ -1467,64 +1471,67 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         inst.vertex_offset = static_cast<u32>(mesh.vertices.size());
 
         bool loaded_mdl = false;
-        if (auto mdl_bytes = load_asset_bytes(mdl_key, wad_search_dirs, mem_assets); mdl_bytes) {
-            std::vector<u8> tex_mdl_bytes;
-            std::vector<std::vector<u8>> seq_storage;
-            std::vector<std::span<const u8>> seq_spans;
-            if (mdl_key.size() > 4) {
-                const std::string stem = mdl_key.substr(0, mdl_key.size() - 4);
-                const std::string t_key = stem + "t.mdl";
-                if (auto tb = load_asset_bytes(t_key, wad_search_dirs, mem_assets); tb) {
-                    tex_mdl_bytes = std::move(*tb);
-                }
-                for (int sg = 1; sg <= 8; ++sg) {
-                    const std::string sg_key = stem + (sg < 10 ? "0" : "") + std::to_string(sg) + ".mdl";
-                    if (auto sb = load_asset_bytes(sg_key, wad_search_dirs, mem_assets); sb) {
-                        seq_storage.push_back(std::move(*sb));
-                    } else {
-                        break;
+        auto npc_mit = mdl_cache.find(mdl_key);
+        if (npc_mit == mdl_cache.end()) {
+            if (auto mdl_bytes = load_asset_bytes(mdl_key, wad_search_dirs, mem_assets); mdl_bytes) {
+                std::vector<u8> tex_mdl_bytes;
+                std::vector<std::vector<u8>> seq_storage;
+                std::vector<std::span<const u8>> seq_spans;
+                if (mdl_key.size() > 4) {
+                    const std::string stem = mdl_key.substr(0, mdl_key.size() - 4);
+                    const std::string t_key = stem + "t.mdl";
+                    if (auto tb = load_asset_bytes(t_key, wad_search_dirs, mem_assets); tb) {
+                        tex_mdl_bytes = std::move(*tb);
+                    }
+                    for (int sg = 1; sg <= 8; ++sg) {
+                        const std::string sg_key = stem + (sg < 10 ? "0" : "") + std::to_string(sg) + ".mdl";
+                        if (auto sb = load_asset_bytes(sg_key, wad_search_dirs, mem_assets); sb) {
+                            seq_storage.push_back(std::move(*sb));
+                        } else {
+                            break;
+                        }
+                    }
+                    seq_spans.reserve(seq_storage.size());
+                    for (const auto& buf : seq_storage) {
+                        seq_spans.emplace_back(buf);
                     }
                 }
-                seq_spans.reserve(seq_storage.size());
-                for (const auto& buf : seq_storage) {
-                    seq_spans.emplace_back(buf);
+                if (auto parsed = formats::parse_mdl10(mdl_bytes.value(), tex_mdl_bytes, seq_spans);
+                    parsed && !parsed.value().vertices.empty() && !parsed.value().indices.empty()) {
+                    npc_mit = mdl_cache.emplace(mdl_key, std::move(parsed).value()).first;
                 }
             }
-            if (auto parsed = formats::parse_mdl10(mdl_bytes.value(), tex_mdl_bytes, seq_spans);
-                parsed && !parsed.value().vertices.empty() && !parsed.value().indices.empty()) {
-                inst.model = std::move(parsed).value();
-                const u32 tex_base = static_cast<u32>(mesh.textures.size());
-                for (const auto& t : inst.model.textures) {
-                    mesh.textures.push_back(t);
-                }
-                const f32 cy = std::cos(inst.yaw_radians);
-                const f32 sy = std::sin(inst.yaw_radians);
-                for (const auto& v : inst.model.vertices) {
-                    formats::BspRenderVertex rv{};
-                    rv.pos[0] = v.pos[0] * cy + v.pos[2] * sy + org_yup.x;
-                    rv.pos[1] = v.pos[1] + org_yup.y;
-                    rv.pos[2] = -v.pos[0] * sy + v.pos[2] * cy + org_yup.z;
-                    rv.normal[0] = v.normal[0] * cy + v.normal[2] * sy;
-                    rv.normal[1] = v.normal[1];
-                    rv.normal[2] = -v.normal[0] * sy + v.normal[2] * cy;
-                    rv.uv[0] = v.uv[0]; rv.uv[1] = v.uv[1];
-                    rv.flags = 5.0f;
-                    mesh.vertices.push_back(rv);
-                }
-                for (const auto& mb : inst.model.batches) {
-                    const u32 batch_first_world = static_cast<u32>(mesh.indices.size());
-                    const u32 batch_first_local = static_cast<u32>(inst.indices.size());
-                    for (u32 k = 0; k < mb.index_count; ++k) {
-                        const u32 idx = inst.vertex_offset + inst.model.indices[mb.first_index + k];
-                        mesh.indices.push_back(idx);
-                        inst.indices.push_back(idx);
-                    }
-                    const u32 t_idx = tex_base + mb.texture_index;
-                    mesh.batches.push_back(formats::BspDrawBatch{t_idx, batch_first_world, mb.index_count, false});
-                    inst.batches.push_back(rhi::WorldBatchData{t_idx, batch_first_local, mb.index_count, false});
-                }
-                loaded_mdl = true;
+        }
+        if (npc_mit != mdl_cache.end()) {
+            inst.model = npc_mit->second;
+            const u32 tex_base = get_mdl_tex_base(mdl_key, inst.model);
+            const f32 cy = std::cos(inst.yaw_radians);
+            const f32 sy = std::sin(inst.yaw_radians);
+            for (const auto& v : inst.model.vertices) {
+                formats::BspRenderVertex rv{};
+                rv.pos[0] = v.pos[0] * cy + v.pos[2] * sy + org_yup.x;
+                rv.pos[1] = v.pos[1] + org_yup.y;
+                rv.pos[2] = -v.pos[0] * sy + v.pos[2] * cy + org_yup.z;
+                rv.normal[0] = v.normal[0] * cy + v.normal[2] * sy;
+                rv.normal[1] = v.normal[1];
+                rv.normal[2] = -v.normal[0] * sy + v.normal[2] * cy;
+                rv.uv[0] = v.uv[0]; rv.uv[1] = v.uv[1];
+                rv.flags = 5.0f;
+                mesh.vertices.push_back(rv);
             }
+            for (const auto& mb : inst.model.batches) {
+                const u32 batch_first_world = static_cast<u32>(mesh.indices.size());
+                const u32 batch_first_local = static_cast<u32>(inst.indices.size());
+                for (u32 k = 0; k < mb.index_count; ++k) {
+                    const u32 idx = inst.vertex_offset + inst.model.indices[mb.first_index + k];
+                    mesh.indices.push_back(idx);
+                    inst.indices.push_back(idx);
+                }
+                const u32 t_idx = tex_base + mb.texture_index;
+                mesh.batches.push_back(formats::BspDrawBatch{t_idx, batch_first_world, mb.index_count, false});
+                inst.batches.push_back(rhi::WorldBatchData{t_idx, batch_first_local, mb.index_count, false});
+            }
+            loaded_mdl = true;
         }
 
         if (!loaded_mdl) {
@@ -1620,6 +1627,8 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     }
 
     // Commit staged world data only after GPU upload succeeds
+    audio_.stop_all();
+    world_sim_ = std::move(next_world_sim);
     collision_ = std::move(next_collision);
     animated_studios_ = std::move(next_studios);
     static_pickup_props_ = std::move(next_pickup_props);
@@ -1630,7 +1639,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     world_pvs_ = std::move(mesh.pvs);
     last_pvs_leaf_ = -1;
     last_pvs_enabled_ = console_.get_bool("r_pvs", true);
-    active_asset_dirs_ = wad_search_dirs;
+    if (!wad_search_dirs.empty()) {
+        active_asset_dirs_ = wad_search_dirs;
+    }
 
     const bool custom_sky = load_and_upload_skybox(mesh.skyname, wad_search_dirs);
     const bool is_tc = (map_label == "gsr_testchamber.bsp");
@@ -1648,6 +1659,8 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         hud_suit_ = 25;
         drown_timer_ = 0.0f;
         player_dead_ = false;
+        flashlight_on_ = false;
+        flashlight_battery_ = 100.0f;
         flash_rgba_[3] = 0.0f;
         weapons_.reset_default_loadout();
     }
@@ -1686,11 +1699,13 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
 
     // Apply seamless Half-Life landmark & tram transition if triggered via trigger_changelevel
+    bool landmark_applied = false;
     if (pending_transition_.active) {
         const PendingTransition tr = pending_transition_;
         pending_transition_.active = false;
         Vec3 new_player_origin_g{};
         if (world_sim_.apply_landmark_transition(tr.req, new_player_origin_g)) {
+            landmark_applied = true;
             player_.restore_state_goldsrc(new_player_origin_g, tr.player_vel_g, tr.noclip, tr.crouching);
             world_info_.spawn_position = player_.eye_position_yup();
             world_info_.spawn_yaw_radians = tr.yaw_rad;
@@ -1715,9 +1730,11 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         }
     }
 
+    world_info_.map_name = map_label;
+
     // Apply deferred Save/Load state when loading a save that required switching maps
     if (!pending_save_state_.empty() &&
-        (pending_save_map_.empty() || formats::to_lower_ascii(pending_save_map_) == formats::to_lower_ascii(world_info_.map_name))) {
+        (pending_save_map_.empty() || formats::to_lower_ascii(pending_save_map_) == formats::to_lower_ascii(map_label))) {
         std::string saved = std::move(pending_save_state_);
         pending_save_state_.clear();
         pending_save_map_.clear();
@@ -1783,9 +1800,10 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         server_bridge_.activate_map(map_label, raw_ents);
     }
 
-    world_info_.map_name = std::move(map_label);
-    world_info_.spawn_position = mesh.spawn_position;
-    world_info_.spawn_yaw_radians = mesh.spawn_yaw_radians;
+    if (!landmark_applied) {
+        world_info_.spawn_position = mesh.spawn_position;
+        world_info_.spawn_yaw_radians = mesh.spawn_yaw_radians;
+    }
     world_info_.vertex_count = static_cast<u32>(mesh.vertices.size());
     world_info_.triangle_count = static_cast<u32>(full_world_indices_.size() / 3u);
     world_info_.texture_count = static_cast<u32>(mesh.textures.size());
@@ -2019,7 +2037,7 @@ void Engine::spawn_impact_sparks(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, int 
         return (static_cast<f32>((spread_rng_ >> 8) & 0xFFFFu) / 32767.5f) - 1.0f;
     };
 
-    const int n_spawn = std::clamp(count, 4, 8);
+    const int n_spawn = std::clamp(count, 4, 24);
     for (int i = 0; i < n_spawn; ++i) {
         if (sparks_.size() >= 256u) {
             sparks_.erase(sparks_.begin());
@@ -2111,7 +2129,7 @@ void Engine::detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damag
             const f32 dist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
             if (dist < radius) {
                 const f32 falloff = 1.0f - (dist / radius);
-                (void)world_sim_.damage_npc(static_cast<i32>(ni), damage * falloff);
+                (void)world_sim_.damage_npc(npc.id, damage * falloff);
             }
         }
         // Splash damage to breakable brushes within blast radius
@@ -2176,9 +2194,9 @@ void Engine::step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc) {
             pr.vel_g.z -= 120.0f * dt;
         } else if (pr.kind == world::ProjectileKind::RpgRocket) {
             // HL1 exact: rocket accelerates to 1200 u/s and steers toward the active laser dot!
-            f32 spd = std::sqrt(pr.vel_g.x * pr.vel_g.x + pr.vel_g.y * pr.vel_g.y + pr.vel_g.z * pr.vel_g.z);
-            spd = std::min(1200.0f, spd + 1400.0f * dt);
-            Vec3 dir = (spd > 1e-3f) ? Vec3{pr.vel_g.x / spd, pr.vel_g.y / spd, pr.vel_g.z / spd} : look_dir_goldsrc;
+            const f32 cur_spd = std::sqrt(pr.vel_g.x * pr.vel_g.x + pr.vel_g.y * pr.vel_g.y + pr.vel_g.z * pr.vel_g.z);
+            Vec3 dir = (cur_spd > 1e-3f) ? Vec3{pr.vel_g.x / cur_spd, pr.vel_g.y / cur_spd, pr.vel_g.z / cur_spd} : look_dir_goldsrc;
+            const f32 spd = std::min(1200.0f, cur_spd + 1400.0f * dt);
             if (rpg_laser_dot_visible_ && pr.age > 0.12f) {
                 Vec3 to{laser_target_g.x - pr.pos_g.x, laser_target_g.y - pr.pos_g.y, laser_target_g.z - pr.pos_g.z};
                 const f32 td = std::sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
@@ -2396,6 +2414,7 @@ void Engine::apply_damage(f32 amount, bool bypass_armor) {
 
     if (health_f_ <= 0.0f) {
         player_dead_ = true;
+        flashlight_on_ = false;
         hud_health_ = 0;
         console_.print("Player died — press Jump or Fire to respawn.");
     }
@@ -2408,6 +2427,8 @@ void Engine::respawn_player() {
     hud_health_ = 100;
     hud_suit_ = 25;
     drown_timer_ = 0.0f;
+    flashlight_on_ = false;
+    flashlight_battery_ = 100.0f;
     flash_rgba_[3] = 0.0f;
     player_.spawn_at_yup(world_info_.spawn_position, world_info_.spawn_yaw_radians);
     weapons_.reset_default_loadout();
@@ -2605,23 +2626,34 @@ void Engine::update_remote_player_meshes() {
     scratch_remote_batches_.clear();
 
     if (remote_player_mdl_loaded_ && !remote_player_mdl_.batches.empty()) {
-        auto find_pseq = [&](std::initializer_list<const char*> kws) -> u32 {
+        auto find_pseq = [&](std::initializer_list<const char*> kws) -> std::optional<u32> {
             for (u32 i = 0; i < static_cast<u32>(remote_player_mdl_.sequences.size()); ++i) {
                 const std::string lower = formats::to_lower_ascii(remote_player_mdl_.sequences[i].name);
                 for (const char* kw : kws) {
                     if (lower.find(kw) != std::string::npos) return i;
                 }
             }
-            return 0u;
+            return std::nullopt;
         };
-        const u32 seq_idle = find_pseq({"idle", "look_idle", "stand"});
-        const u32 seq_crouch = find_pseq({"crouch_idle", "crouch"});
-        const u32 seq_run = find_pseq({"run", "walk"});
+        const std::optional<u32> seq_idle = find_pseq({"idle", "look_idle", "stand"});
+        const std::optional<u32> seq_crouch = find_pseq({"crouch_idle", "crouch"});
+        const std::optional<u32> seq_run = find_pseq({"run", "walk"});
+        const auto active_players = net_client_.active_players();
 
         for (const auto& rp : remotes) {
             if (!rp.alive) continue;
-            const u32 seq = rp.crouching ? seq_crouch : seq_run;
-            formats::evaluate_mdl10_pose(remote_player_mdl_, seq != 0u ? seq : seq_idle, static_cast<f32>(net_clock_s_), scratch_remote_pose_);
+            f32 horiz_speed_sq = 0.0f;
+            for (const auto& ap : active_players) {
+                if (ap.slot == rp.slot) {
+                    horiz_speed_sq = ap.velocity_goldsrc.x * ap.velocity_goldsrc.x +
+                                     ap.velocity_goldsrc.y * ap.velocity_goldsrc.y;
+                    break;
+                }
+            }
+            const bool is_moving = (horiz_speed_sq > 25.0f);
+            const std::optional<u32> chosen = rp.crouching ? seq_crouch : (is_moving ? seq_run : seq_idle);
+            const u32 seq = chosen.value_or(seq_idle.value_or(0u));
+            formats::evaluate_mdl10_pose(remote_player_mdl_, seq, static_cast<f32>(net_clock_s_), scratch_remote_pose_);
             if (scratch_remote_pose_.empty()) continue;
 
             // GoldSrc player.mdl origin is at pelvis/center; match player hull origin
@@ -2845,6 +2877,8 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     if (!initialized_ || !has_world_) {
         return;
     }
+    if (!std::isfinite(dt) || dt < 0.0f) dt = 0.0f;
+    dt = std::min(dt, 0.05f);
     last_view_yaw_ = cmd.yaw;
     last_view_pitch_ = cmd.pitch;
 
@@ -2920,7 +2954,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     }
 
     // Step world movers (trams, trains, plats, doors) BEFORE player_.step
-    world_sim_.step(player_.origin_goldsrc(), player_.eye_position_yup(), look_dir_yup, cmd.use, dt);
+    world_sim_.step(player_.origin_goldsrc(), player_.eye_position_yup(), look_dir_yup, cmd.use, dt, &collision_, player_.is_crouching());
 
     // Carry the standing player smoothly (translation + tangential rotation) with the moving platform/tram
     if (ground_entity_id > 0 && !player_.is_noclip() && player_.is_on_ground()) {
@@ -3086,12 +3120,22 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             f32 npc_frac = 1.0f;
             Vec3 npc_hit_pos{};
             const i32 hit_npc_id = world_sim_.raycast_npc(eye_g, end_g, npc_frac, npc_hit_pos);
+            bool did_impact = false;
+            i32 direct_npc_hit_id = -1;
+            Vec3 impact_pos_g = end_g;
+            Vec3 impact_normal_g{0.0f, 0.0f, 1.0f};
             if (hit_npc_id >= 0 && npc_frac <= tr.fraction) {
                 hit_anything = true;
+                did_impact = true;
+                direct_npc_hit_id = hit_npc_id;
+                impact_pos_g = npc_hit_pos;
                 (void)world_sim_.damage_npc(hit_npc_id, fire_ev.damage_per_pellet);
                 spawn_impact_sparks(npc_hit_pos, {0.0f, 0.0f, 1.0f}, 5);
             } else if (tr.fraction < 1.0f) {
                 hit_anything = true;
+                did_impact = true;
+                impact_pos_g = tr.end_pos;
+                impact_normal_g = tr.plane_normal;
                 spawn_impact_sparks(tr.end_pos, tr.plane_normal, fire_ev.pellets > 1 ? 4 : 6);
                 if (!fire_ev.melee && !world_sim_.is_entity_moving(tr.hit_entity_id)) {
                     spawn_bullet_decal(tr.end_pos, tr.plane_normal);
@@ -3106,40 +3150,40 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                 if (tr.hit_entity_id >= 0) {
                     (void)world_sim_.damage_entity(tr.hit_entity_id, fire_ev.damage_per_pellet);
                 }
-                if (fire_ev.is_beam) {
-                    const bool is_egon = (fire_ev.weapon == world::WeaponId::Egon);
-                    BeamTrail bt{};
-                    bt.start_yup = {eye_yup.x + right_yup.x * 5.0f - up_yup.x * 4.0f,
-                                    eye_yup.y + right_yup.y * 5.0f - up_yup.y * 4.0f,
-                                    eye_yup.z + right_yup.z * 5.0f - up_yup.z * 4.0f};
-                    bt.end_yup = physics::BspCollisionWorld::goldsrc_to_yup(tr.end_pos);
-                    bt.r = is_egon ? 0.30f : 1.00f;
-                    bt.g = is_egon ? 0.80f : 0.85f;
-                    bt.b = is_egon ? 1.00f : 0.22f;
-                    bt.life = is_egon ? 0.11f : 0.16f;
-                    bt.max_life = bt.life;
-                    beam_trails_.push_back(bt);
-                }
-                if (fire_ev.explosive && fire_ev.splash_radius > 1.0f) {
-                    spawn_impact_sparks(tr.end_pos, tr.plane_normal, 14);
-                    const Vec3 hit_y = physics::BspCollisionWorld::goldsrc_to_yup(tr.end_pos);
-                    const std::string exp_sfx = audio_.has_clip("weapons/explode3.wav")
-                        ? "weapons/explode3.wav"
-                        : "weapons/cbar_hit1.wav";
-                    audio_.play({exp_sfx, hit_y, true, 0.90f, 0.95f});
-                    for (std::size_t ni = 0; ni < world_sim_.npcs().size(); ++ni) {
-                        const auto& npc = world_sim_.npcs()[ni];
-                        if (!npc.alive) continue;
-                        const Vec3 d{
-                            npc.origin_goldsrc.x - tr.end_pos.x,
-                            npc.origin_goldsrc.y - tr.end_pos.y,
-                            npc.origin_goldsrc.z - tr.end_pos.z
-                        };
-                        const f32 dist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
-                        if (dist < fire_ev.splash_radius) {
-                            const f32 falloff = 1.0f - (dist / fire_ev.splash_radius);
-                            (void)world_sim_.damage_npc(static_cast<i32>(ni), fire_ev.damage_per_pellet * falloff);
-                        }
+            }
+            if (fire_ev.is_beam) {
+                const bool is_egon = (fire_ev.weapon == world::WeaponId::Egon);
+                BeamTrail bt{};
+                bt.start_yup = {eye_yup.x + right_yup.x * 5.0f - up_yup.x * 4.0f,
+                                eye_yup.y + right_yup.y * 5.0f - up_yup.y * 4.0f,
+                                eye_yup.z + right_yup.z * 5.0f - up_yup.z * 4.0f};
+                bt.end_yup = physics::BspCollisionWorld::goldsrc_to_yup(impact_pos_g);
+                bt.r = is_egon ? 0.30f : 1.00f;
+                bt.g = is_egon ? 0.80f : 0.85f;
+                bt.b = is_egon ? 1.00f : 0.22f;
+                bt.life = is_egon ? 0.11f : 0.16f;
+                bt.max_life = bt.life;
+                beam_trails_.push_back(bt);
+            }
+            if (did_impact && fire_ev.explosive && fire_ev.splash_radius > 1.0f) {
+                spawn_impact_sparks(impact_pos_g, impact_normal_g, 14);
+                const Vec3 hit_y = physics::BspCollisionWorld::goldsrc_to_yup(impact_pos_g);
+                const std::string exp_sfx = audio_.has_clip("weapons/explode3.wav")
+                    ? "weapons/explode3.wav"
+                    : "weapons/cbar_hit1.wav";
+                audio_.play({exp_sfx, hit_y, true, 0.90f, 0.95f});
+                for (std::size_t ni = 0; ni < world_sim_.npcs().size(); ++ni) {
+                    const auto& npc = world_sim_.npcs()[ni];
+                    if (!npc.alive || npc.id == direct_npc_hit_id) continue;
+                    const Vec3 d{
+                        npc.origin_goldsrc.x - impact_pos_g.x,
+                        npc.origin_goldsrc.y - impact_pos_g.y,
+                        (npc.origin_goldsrc.z + npc.height * 0.5f) - impact_pos_g.z
+                    };
+                    const f32 dist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+                    if (dist < fire_ev.splash_radius) {
+                        const f32 falloff = 1.0f - (dist / fire_ev.splash_radius);
+                        (void)world_sim_.damage_npc(npc.id, fire_ev.damage_per_pellet * falloff);
                     }
                 }
             }
@@ -3248,7 +3292,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     if (server_bridge_.is_loaded()) {
         const Vec3 angles_deg{
             -cmd.pitch * 180.0f / math::kPi,
-            cmd.yaw * 180.0f / math::kPi,
+            90.0f - cmd.yaw * 180.0f / math::kPi,
             0.0f
         };
         server_bridge_.tick(dt, player_.origin_goldsrc(), angles_deg);
@@ -3257,8 +3301,19 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             if (msg.name == "Health" && !msg.payload.empty()) {
                 hud_health_ = static_cast<int>(msg.payload[0]);
                 health_f_ = static_cast<f32>(hud_health_);
+                if (hud_health_ == 0) {
+                    player_dead_ = true;
+                    flashlight_on_ = false;
+                }
             } else if (msg.name == "Battery" && !msg.payload.empty()) {
-                hud_suit_ = static_cast<int>(msg.payload[0]);
+                if (msg.payload.size() >= 2u) {
+                    const i16 val = static_cast<i16>(
+                        static_cast<u16>(msg.payload[0]) | (static_cast<u16>(msg.payload[1]) << 8u)
+                    );
+                    hud_suit_ = static_cast<int>(val);
+                } else {
+                    hud_suit_ = static_cast<int>(msg.payload[0]);
+                }
                 suit_f_ = static_cast<f32>(hud_suit_);
             }
             if (client_bridge_.is_loaded()) {
@@ -3310,7 +3365,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     if (client_bridge_.is_loaded()) {
         const Vec3 angles_deg{
             -cmd.pitch * 180.0f / math::kPi,
-            cmd.yaw * 180.0f / math::kPi,
+            90.0f - cmd.yaw * 180.0f / math::kPi,
             0.0f
         };
         client_bridge_.frame(
@@ -3332,15 +3387,17 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         // Auto-load server map on connect if client is on a different map
         if (net_client_.is_connected() && !net_client_.server_map().empty()) {
             const std::string& srv_map = net_client_.server_map();
-            if (srv_map != world_info_.map_name && srv_map != last_auto_loaded_server_map_) {
+            const std::string srv_map_l = formats::to_lower_ascii(srv_map);
+            if (srv_map_l != formats::to_lower_ascii(world_info_.map_name) &&
+                srv_map_l != formats::to_lower_ascii(last_auto_loaded_server_map_)) {
                 last_auto_loaded_server_map_ = srv_map;
-                std::string target = srv_map;
-                if (target.size() < 4 || target.substr(target.size() - 4) != ".bsp") {
-                    target += ".bsp";
+                std::string target_l = srv_map_l;
+                if (target_l.size() < 4 || target_l.substr(target_l.size() - 4) != ".bsp") {
+                    target_l += ".bsp";
                 }
                 bool loaded_local = false;
                 for (const auto& mp : discovered_maps_) {
-                    if (mp.filename().string() == target) {
+                    if (formats::to_lower_ascii(mp.filename().string()) == target_l) {
                         if (load_bsp_file(mp)) {
                             loaded_local = true;
                         }
@@ -3624,6 +3681,18 @@ void Engine::shutdown() {
     full_world_batches_.clear();
     world_pvs_ = {};
     pending_changelevel_.clear();
+    projectiles_.clear();
+    beam_trails_.clear();
+    rpg_laser_dot_visible_ = false;
+    pending_transition_ = {};
+    pending_save_state_.clear();
+    pending_save_map_.clear();
+    chat_lines_.clear();
+    kill_feed_.clear();
+    external_changelevel_request_.clear();
+    last_auto_loaded_server_map_.clear();
+    flashlight_on_ = false;
+    flashlight_battery_ = 100.0f;
     console_input_.clear();
     {
         std::scoped_lock lock(asset_mutex_);

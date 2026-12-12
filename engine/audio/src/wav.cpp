@@ -25,6 +25,9 @@ bool tag_eq(const u8* p, const char tag[4]) noexcept {
 }
 
 i16 float_to_i16(f32 x) noexcept {
+    if (!std::isfinite(x)) {
+        return 0;
+    }
     const f32 c = std::clamp(x, -1.0f, 1.0f);
     return static_cast<i16>(c * 32767.0f);
 }
@@ -62,7 +65,8 @@ Result<SoundClip> decode_wav(std::span<const u8> bytes) {
         const u8* chunk = bytes.data() + ofs;
         const u32 chunk_size = read_le<u32>(chunk + 4);
         ofs += 8;
-        const std::size_t avail = std::min<std::size_t>(chunk_size, bytes.size() - ofs);
+        const std::size_t remaining = bytes.size() - ofs;
+        const std::size_t avail = std::min<std::size_t>(chunk_size, remaining);
         const u8* payload = bytes.data() + ofs;
 
         if (tag_eq(chunk, "fmt ") && avail >= 16) {
@@ -72,6 +76,9 @@ Result<SoundClip> decode_wav(std::span<const u8> bytes) {
             bits_per_sample = read_le<u16>(payload + 14);
             has_fmt = true;
         } else if (tag_eq(chunk, "data")) {
+            if (static_cast<std::size_t>(chunk_size) > remaining) {
+                return Error{"WAV data chunk truncated beyond buffer size"};
+            }
             pcm_data = std::span<const u8>(payload, avail);
             has_data = true;
         } else if (tag_eq(chunk, "cue ") && avail >= 28) {
@@ -85,7 +92,6 @@ Result<SoundClip> decode_wav(std::span<const u8> bytes) {
         }
 
         // RIFF chunks are word-aligned (padded to even byte boundary)
-        const std::size_t remaining = bytes.size() - ofs;
         const std::size_t chunk_len = static_cast<std::size_t>(chunk_size);
         const std::size_t pad = static_cast<std::size_t>(chunk_size & 1u);
         if (chunk_len >= remaining || remaining - chunk_len <= pad) {
@@ -137,7 +143,7 @@ Result<SoundClip> decode_wav(std::span<const u8> bytes) {
 
     if (has_cue) {
         clip.looping = true;
-        clip.loop_start_sample = std::min(cue_sample_offset, clip.frame_count() - 1u);
+        clip.loop_start_sample = static_cast<u32>(std::min<std::size_t>(cue_sample_offset, clip.frame_count() - 1u));
     }
 
     return clip;
@@ -356,7 +362,9 @@ SoundClip synth_gunshot(f32 punch, f32 tail_seconds, u32 seed) {
     SoundClip clip{};
     clip.sample_rate = 22050;
     clip.channels = 1;
-    const u32 frames = static_cast<u32>(std::clamp(tail_seconds, 0.12f, 0.75f) * 22050.0f);
+    const f32 safe_punch = std::isfinite(punch) ? std::clamp(punch, 0.25f, 4.0f) : 1.0f;
+    const f32 safe_tail = std::isfinite(tail_seconds) ? std::clamp(tail_seconds, 0.12f, 0.75f) : 0.28f;
+    const u32 frames = static_cast<u32>(safe_tail * 22050.0f);
     clip.samples.resize(frames);
     f32 lp = 0.0f;
     for (u32 i = 0; i < frames; ++i) {
@@ -364,9 +372,9 @@ SoundClip synth_gunshot(f32 punch, f32 tail_seconds, u32 seed) {
         const f32 n = hash_noise(seed * 997u + i);
         lp = lp * 0.70f + n * 0.30f;
         const f32 crack = n * std::exp(-t * 55.0f) * 0.85f;
-        const f32 boom = std::sin(2.0f * math::kPi * std::max(40.0f, 180.0f * punch - t * 650.0f) * t) *
-                         std::exp(-t * (16.0f / std::max(0.5f, punch))) * 0.65f;
-        const f32 tail = lp * std::exp(-t * (10.0f / std::max(0.5f, tail_seconds * 3.0f))) * 0.45f;
+        const f32 boom = std::sin(2.0f * math::kPi * std::max(40.0f, 180.0f * safe_punch - t * 650.0f) * t) *
+                         std::exp(-t * (16.0f / std::max(0.5f, safe_punch))) * 0.65f;
+        const f32 tail = lp * std::exp(-t * (10.0f / std::max(0.5f, safe_tail * 3.0f))) * 0.45f;
         clip.samples[i] = float_to_i16((crack + boom + tail) * 0.72f);
     }
     return clip;

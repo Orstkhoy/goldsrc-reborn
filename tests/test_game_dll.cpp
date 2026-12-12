@@ -95,6 +95,12 @@ void srv_start_frame() {
 void srv_game_shutdown() {
     g_frame_count = 0;
     g_spawn_count = 0;
+    g_client_hp = 0;
+    g_msg_health = 0;
+    g_msg_battery = 0;
+    g_eng = {};
+    g_globals = nullptr;
+    g_cl = {};
 }
 
 int cl_msg_health(const char* /*name*/, int size, void* buf) {
