@@ -2639,6 +2639,211 @@ void test_v0815_original_hl1_and_cs_ui() {
     engine.shutdown();
 }
 
+
+void test_v0816_core_engine_upgrades() {
+    using namespace gsr;
+
+    // Helper: synthesize a valid 16-bit mono PCM WAV in memory
+    auto make_wav = [](u32 sample_count = 64) {
+        std::vector<u8> wav(44u + sample_count * 2u, 0u);
+        auto w32 = [&](std::size_t off, u32 v) {
+            wav[off + 0] = static_cast<u8>(v & 0xFFu);
+            wav[off + 1] = static_cast<u8>((v >> 8) & 0xFFu);
+            wav[off + 2] = static_cast<u8>((v >> 16) & 0xFFu);
+            wav[off + 3] = static_cast<u8>((v >> 24) & 0xFFu);
+        };
+        auto w16 = [&](std::size_t off, u16 v) {
+            wav[off + 0] = static_cast<u8>(v & 0xFFu);
+            wav[off + 1] = static_cast<u8>((v >> 8) & 0xFFu);
+        };
+        std::memcpy(wav.data() + 0, "RIFF", 4);
+        w32(4, 36u + sample_count * 2u);
+        std::memcpy(wav.data() + 8, "WAVEfmt ", 8);
+        w32(16, 16u);
+        w16(20, 1u);   // PCM
+        w16(22, 1u);   // Mono
+        w32(24, 22050u);
+        w32(28, 44100u);
+        w16(32, 2u);
+        w16(34, 16u);
+        std::memcpy(wav.data() + 36, "data", 4);
+        w32(40, sample_count * 2u);
+        for (u32 i = 0; i < sample_count; ++i) {
+            w16(44u + i * 2u, static_cast<u16>((i & 1u) ? 4000 : 0));
+        }
+        return wav;
+    };
+
+    // 1. CS 1.6 per-weapon max_speed, zoomed sniper speed, drop_active, and select_last_weapon
+    {
+        world::ModArsenal arsenal;
+        arsenal.configure(world::ModProfile::CounterStrike, world::build_cstrike_weapon_catalog());
+        arsenal.reset_loadout(2u); // CT: Knife + USP
+
+        auto check_speed = [&](std::string_view cls, f32 expected) {
+            expect(arsenal.give_weapon(cls, true), (std::string("v0.8.16: give ") + std::string(cls)).c_str());
+            expect(std::abs(arsenal.active_max_speed() - expected) < 0.5f,
+                   (std::string("v0.8.16: max_speed for ") + std::string(cls)).c_str());
+        };
+        check_speed("weapon_knife", 250.0f);
+        check_speed("weapon_usp", 250.0f);
+        check_speed("weapon_scout", 260.0f);
+        check_speed("weapon_m4a1", 230.0f);
+        check_speed("weapon_mp5navy", 230.0f);
+        check_speed("weapon_ak47", 221.0f);
+        check_speed("weapon_awp", 210.0f);
+        check_speed("weapon_m249", 220.0f);
+
+        // Zoomed sniper speed = 150
+        expect(arsenal.give_weapon("weapon_awp", true), "v0.8.16: equip AWP for zoom speed");
+        world::ModFireEvent fev{};
+        std::string aux;
+        (void)arsenal.step(false, false, true, 0.0f, true, 0.016f, fev, aux);
+        expect(std::abs(arsenal.active_max_speed() - 150.0f) < 0.5f, "v0.8.16: zoomed AWP max_speed == 150");
+
+        // lastinv + drop_active
+        expect(arsenal.give_weapon("weapon_usp", true), "v0.8.16: switch to USP");
+        expect(arsenal.select_last_weapon(), "v0.8.16: select_last_weapon switches back to AWP");
+        expect(arsenal.active_def() != nullptr && arsenal.active_def()->classname == "weapon_awp", "v0.8.16: active is AWP");
+        expect(arsenal.drop_active(), "v0.8.16: drop AWP succeeds");
+        expect(arsenal.active_def() != nullptr && arsenal.active_def()->classname != "weapon_awp", "v0.8.16: AWP dropped");
+        expect(arsenal.select_slot(3u), "v0.8.16: select knife");
+        expect(!arsenal.drop_active(), "v0.8.16: cannot drop knife");
+    }
+
+    // 2. CsRoundManager economy ($3250 win, $1400..$3400 loss streak) & configurable timers
+    {
+        world::CsRoundManager rm;
+        rm.set_freeze_time(2.0f);
+        rm.set_round_time(60.0f);
+        rm.set_c4_timer(35.0f);
+        rm.reset();
+        expect(rm.is_freeze_time(), "v0.8.16: starts in freeze time");
+        expect(rm.step(2.1f, true, true) && rm.last_event().freeze_ended && rm.is_live(),
+               "v0.8.16: freeze_ended transition to Live");
+
+        // T loses 5 consecutive rounds -> loss bonus escalates $1400, $1900, $2400, $2900, $3400
+        const int expected_loss[5] = {1400, 1900, 2400, 2900, 3400};
+        for (int r = 0; r < 5; ++r) {
+            expect(rm.step(0.1f, true, false), "v0.8.16: round ends when T eliminated");
+            expect(rm.last_event().round_ended && rm.last_event().ct_won, "v0.8.16: CT won event");
+            expect(rm.last_event().ct_money_award == 3250, "v0.8.16: winner gets $3250");
+            expect(rm.last_event().t_money_award == expected_loss[r], "v0.8.16: loser gets CS 1.6 streak bonus");
+            expect(rm.step(5.0f, true, false) && rm.last_event().new_round_started && rm.is_freeze_time(),
+                   "v0.8.16: new_round_started after RoundEnd");
+            (void)rm.step(2.1f, true, true); // enter Live
+        }
+    }
+
+    // 3. PlayerMove CS 1.6 movement: frozen, silent walk (Shift), weapon speed cap
+    {
+        runtime::Engine tmp_eng;
+        runtime::EngineConfig tmp_cfg{};
+        tmp_cfg.graphics_backend = rhi::BackendType::Null;
+        tmp_cfg.enable_audio = false;
+        expect(tmp_eng.initialize(tmp_cfg).ok(), "v0.8.16: init engine for CS movement test");
+        expect(tmp_eng.load_bundled_testchamber().ok(), "v0.8.16: load testchamber for CS movement test");
+        const auto& world = tmp_eng.collision();
+
+        physics::PlayerMove pm;
+        pm.spawn_at_yup(tmp_eng.loaded_world_info().spawn_position, 0.0f);
+        physics::PlayerMoveParams mp{};
+        mp.cs_movement = true;
+        mp.frozen = true;
+        mp.weapon_max_speed = 210.0f;
+        pm.set_params(mp);
+
+        physics::MoveCommand cmd{};
+        cmd.forward = 1.0f;
+        cmd.jump = true;
+        for (int i = 0; i < 20; ++i) pm.step(world, cmd, 0.016f);
+        expect(pm.horizontal_speed_ups() < 0.1f, "v0.8.16: frozen player has zero horizontal speed");
+
+        // Unfreeze and test Shift silent walk (no footsteps, speed capped at 210 * 0.52 = 109.2)
+        mp.frozen = false;
+        pm.set_params(mp);
+        cmd.jump = false;
+        cmd.sprint = true;
+        bool any_footstep = false;
+        for (int i = 0; i < 60; ++i) {
+            pm.step(world, cmd, 0.016f);
+            if (pm.last_events().footstep) any_footstep = true;
+        }
+        expect(!any_footstep, "v0.8.16: CS Shift silent walk suppresses footsteps");
+        expect(pm.horizontal_speed_ups() <= 115.0f && pm.horizontal_speed_ups() >= 80.0f,
+               "v0.8.16: CS Shift silent walk caps speed at ~52% weapon speed");
+    }
+
+    // 4. Engine: play_sound_auto fallbacks, auto-exec server.cfg, CS 0 armor, commands/CVars
+    {
+        runtime::Engine engine;
+        runtime::EngineConfig cfg{};
+        cfg.graphics_backend = rhi::BackendType::Null;
+        cfg.enable_audio = true;
+        expect(engine.initialize(cfg).ok(), "v0.8.16: engine init");
+
+        // Register CS liblist.gam + server.cfg + fallback WAVs
+        const std::string liblist = "game \"Counter-Strike\"\ngamedir \"cstrike\"\n";
+        engine.register_external_asset("liblist.gam", {liblist.begin(), liblist.end()});
+        const std::string srv_cfg = "mp_startmoney 2400\nmp_freezetime 2\nsv_gravity 750\n";
+        engine.register_external_asset("server.cfg", {srv_cfg.begin(), srv_cfg.end()});
+        engine.register_external_asset("sound/weapons/usp1.wav", make_wav());
+        engine.register_external_asset("sound/weapons/m4a1-1.wav", make_wav());
+        engine.register_external_asset("sound/weapons/ak47-2.wav", make_wav());
+
+        engine.refresh_mod_from_assets();
+        expect(engine.player_armor() == 0, "v0.8.16: CS spawns with 0 armor");
+        expect(engine.mod_arsenal().money() == 2400, "v0.8.16: server.cfg mp_startmoney applied");
+        expect(std::abs(engine.console().get_float("sv_gravity", 800.0f) - 750.0f) < 0.5f,
+               "v0.8.16: server.cfg sv_gravity applied");
+
+        // Smart WAV fallbacks via play_sound_auto / ensure_sound_loaded
+        expect(engine.ensure_sound_loaded("sound\\Weapons\\USP_UNSIL-1.WAV"),
+               "v0.8.16: usp_unsil-1.wav falls back to usp1.wav");
+        expect(engine.ensure_sound_loaded("weapons/m4a1_unsil-1.wav"),
+               "v0.8.16: m4a1_unsil-1.wav falls back to m4a1-1.wav");
+        expect(engine.ensure_sound_loaded("weapons/ak47-1.wav"),
+               "v0.8.16: ak47-1.wav falls back to ak47-2.wav");
+        expect(engine.play_sound_auto({"weapons/usp_unsil-1.wav", {}, false, 0.8f, 1.0f}) != 0u,
+               "v0.8.16: play_sound_auto plays auto-loaded fallback clip");
+
+        // impulse 101 in CS requires sv_cheats 1
+        engine.execute_command("impulse 101");
+        expect(engine.mod_arsenal().money() == 2400, "v0.8.16: impulse 101 blocked when sv_cheats 0");
+        engine.execute_command("sv_cheats 1; impulse 101");
+        expect(engine.mod_arsenal().money() == 16000, "v0.8.16: impulse 101 grants $16000 when sv_cheats 1");
+
+        // alias, bind, autobuy, drop, lastinv, kill, and CVars
+        engine.execute_command("alias eco_buy \"buy deagle; buy vest\"");
+        engine.execute_command("eco_buy");
+        expect(engine.player_armor() == 100, "v0.8.16: alias executed buy vest");
+        engine.execute_command("bind g drop");
+        engine.execute_command("autobuy");
+        expect(engine.drop_active_weapon(), "v0.8.16: Engine::drop_active_weapon drops primary");
+        expect(engine.console().find_cvar("mp_c4timer") != nullptr, "v0.8.16: mp_c4timer registered");
+        expect(engine.console().find_cvar("cl_crosshair_color") != nullptr, "v0.8.16: cl_crosshair_color registered");
+        expect(engine.console().find_cvar("hud_fastswitch") != nullptr, "v0.8.16: hud_fastswitch registered");
+
+        // Load testchamber in CS mode and verify death -> round end -> spawn reset
+        expect(engine.load_bundled_testchamber().ok(), "v0.8.16: load testchamber in CS mode");
+        expect(engine.player_armor() == 0, "v0.8.16: CS map load initializes armor to 0");
+        physics::MoveCommand idle{};
+        for (int i = 0; i < 60; ++i) engine.step_player(idle, 0.05f); // finish 2s freeze time -> Live
+        expect(engine.cs_round().is_live(), "v0.8.16: CS round is Live");
+        const int money_before_death = engine.mod_arsenal().money();
+        engine.execute_command("kill");
+        expect(engine.is_player_dead(), "v0.8.16: kill command kills player");
+        // Advance past RoundEnd (4s) -> new round starts & resets spawn/health/alive!
+        for (int i = 0; i < 120; ++i) engine.step_player(idle, 0.05f);
+        expect(!engine.is_player_dead() && engine.player_health() == 100,
+               "v0.8.16: new CS round resets dead player to alive 100 HP");
+        expect(engine.mod_arsenal().money() == std::min(16000, money_before_death + 1400),
+               "v0.8.16: round loss awards $1400");
+
+        engine.shutdown();
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -2673,10 +2878,11 @@ int main() {
     test_v0813_upgraded_multiplayer();
     test_v0814_universal_mod_and_cs_weapons();
     test_v0815_original_hl1_and_cs_ui();
+    test_v0816_core_engine_upgrades();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.15 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.16 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

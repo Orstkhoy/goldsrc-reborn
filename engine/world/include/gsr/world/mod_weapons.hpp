@@ -67,6 +67,7 @@ struct DynamicWeaponDef {
     f32 air_spread = 0.12f;
     f32 recoil_kick = 0.03f;
     f32 range = 4096.0f;
+    f32 max_speed = 250.0f; // Authentic CS 1.6 per-weapon ground max speed (ups)
     WeaponAltMode alt_mode = WeaponAltMode::None;
     f32 zoom_fov_1 = 40.0f;
     f32 zoom_fov_2 = 15.0f;
@@ -123,6 +124,8 @@ public:
     bool select_by_index(u32 idx);
     bool select_slot(u8 hud_slot);
     void cycle_weapon(int dir);
+    bool select_last_weapon();
+    bool drop_active();
 
     bool step(
         bool fire_pressed,
@@ -141,6 +144,7 @@ public:
     void add_money(int delta) noexcept;
     bool buy_weapon(std::string_view classname, u8 team);
     void refill_all_ammo() noexcept;
+    bool refill_slot_ammo(u8 hud_slot) noexcept;
     [[nodiscard]] std::vector<const DynamicWeaponDef*> buy_catalog(u8 team) const;
 
     // Runtime state getters
@@ -150,6 +154,7 @@ public:
     [[nodiscard]] const DynamicWeaponDef* active_def() const noexcept;
     [[nodiscard]] const ModWeaponSlotState* active_slot_state() const noexcept;
     [[nodiscard]] u32 active_index() const noexcept { return active_index_; }
+    [[nodiscard]] f32 active_max_speed() const noexcept;
     [[nodiscard]] f32 zoom_fov() const noexcept;
     [[nodiscard]] bool is_silenced() const noexcept;
     [[nodiscard]] bool is_burst_mode() const noexcept;
@@ -180,6 +185,7 @@ private:
     std::vector<DynamicWeaponDef> catalog_;
     std::vector<ModWeaponSlotState> slots_;
     u32 active_index_ = kInvalidIndex;
+    u32 last_active_index_ = kInvalidIndex;
 
     f32 fire_cooldown_ = 0.0f;
     f32 reload_timer_ = 0.0f;
@@ -210,6 +216,24 @@ enum class CsRoundPhase : u8 {
     RoundEnd = 3
 };
 
+struct CsRoundConfig {
+    f32 freeze_time_s = 3.0f;
+    f32 round_time_s = 115.0f;
+    f32 c4_timer_s = 45.0f;
+    f32 round_end_s = 4.0f;
+};
+
+struct CsRoundStepEvent {
+    bool phase_changed = false;
+    bool freeze_ended = false;
+    bool round_ended = false;
+    bool new_round_started = false;
+    bool ct_won = false;
+    int ct_money_award = 0;
+    int t_money_award = 0;
+    std::string banner;
+};
+
 struct CsRoundState {
     CsRoundPhase phase = CsRoundPhase::FreezeTime;
     int round_number = 1;
@@ -226,8 +250,18 @@ public:
     static constexpr f32 kLiveDurationS = 115.0f;
     static constexpr f32 kBombDurationS = 45.0f;
     static constexpr f32 kRoundEndDurationS = 4.0f;
+    static constexpr int kWinMoneyAward = 3250;
+    static constexpr int kLossBaseAward = 1400;
+    static constexpr int kLossStreakStep = 500;
+    static constexpr int kMaxLossStreak = 4; // $1400 -> $1900 -> $2400 -> $2900 -> $3400
 
     CsRoundManager();
+
+    void configure(const CsRoundConfig& cfg) noexcept;
+    void set_freeze_time(f32 seconds) noexcept;
+    void set_round_time(f32 seconds) noexcept;
+    void set_c4_timer(f32 seconds) noexcept;
+    [[nodiscard]] const CsRoundConfig& config() const noexcept { return config_; }
 
     void reset();
     // Advances round state machine; returns true if a phase transition occurred.
@@ -236,6 +270,7 @@ public:
     bool defuse_bomb();
 
     [[nodiscard]] const CsRoundState& state() const noexcept { return state_; }
+    [[nodiscard]] const CsRoundStepEvent& last_event() const noexcept { return last_event_; }
     [[nodiscard]] bool is_freeze_time() const noexcept { return state_.phase == CsRoundPhase::FreezeTime; }
     [[nodiscard]] bool is_live() const noexcept { return state_.phase == CsRoundPhase::Live; }
     [[nodiscard]] bool is_bomb_planted() const noexcept { return state_.phase == CsRoundPhase::BombPlanted; }
@@ -245,7 +280,11 @@ private:
     void end_round(bool ct_won, std::string_view banner);
     void start_next_round();
 
+    CsRoundConfig config_{};
     CsRoundState state_{};
+    CsRoundStepEvent last_event_{};
+    int ct_loss_streak_ = 0;
+    int t_loss_streak_ = 0;
 };
 
 } // namespace gsr::world

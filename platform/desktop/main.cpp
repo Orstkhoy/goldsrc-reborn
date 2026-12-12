@@ -530,6 +530,40 @@ struct DesktopMenuController {
     }
 };
 
+#if defined(_WIN32) || (defined(GSR_HAS_X11) && GSR_HAS_X11)
+std::string build_desktop_window_title(gsr::runtime::Engine& engine, int fps, bool shift_held) {
+    const std::string game_title = engine.mod_manifest().game_title.empty()
+        ? std::string("Half-Life")
+        : engine.mod_manifest().game_title;
+    if (!engine.has_loaded_world()) {
+        return game_title + " - GoldSrc Reborn " GSR_VERSION_LABEL " [Vulkan] | Main Menu";
+    }
+    const auto& wi = engine.loaded_world_info();
+    const int spd = static_cast<int>(std::round(engine.player().horizontal_speed_ups()));
+    const int fov = static_cast<int>(std::round(engine.console().get_float("default_fov", 90.0f)));
+    const bool is_cs = (engine.mod_manifest().kind == gsr::formats::ModKind::CounterStrike);
+    const char* mode = engine.is_noclip()
+        ? "NOCLIP"
+        : (shift_held ? (is_cs ? "SILENT WALK" : "SPRINT") : "WALK");
+    std::string wep;
+    if (engine.mod_arsenal().is_active()) {
+        if (const auto* def = engine.mod_arsenal().active_def()) {
+            wep = def->display_name;
+        }
+    }
+    if (wep.empty()) {
+        wep = engine.weapons().active_spec().display_name;
+    }
+    const std::string use_hint = engine.world_sim().has_nearby_usable() ? " | [E] USE" : "";
+    const std::string mp_tag = engine.is_multiplayer_connected()
+        ? (" | MP " + std::to_string(engine.net_client().ping_ms()) + "ms")
+        : "";
+    return game_title + " - GoldSrc Reborn " GSR_VERSION_LABEL " [Vulkan] | " + wi.map_name + " | " + wep + mp_tag +
+           " | " + mode + " | FOV " + std::to_string(fov) + " | " + std::to_string(fps) + " FPS | " + std::to_string(spd) +
+           " ups" + use_hint + " | LMB Fire | RMB Alt | F Light | ESC Menu | ~ Console";
+}
+#endif
+
 #if defined(_WIN32)
 
 struct Win32AppState {
@@ -540,6 +574,9 @@ struct Win32AppState {
     bool want_mouse_lock = false;
     bool mouse_locked = false;
     bool cursor_hidden = false;
+    bool raw_input_active = false;
+    int raw_dx = 0;
+    int raw_dy = 0;
     CameraInputState cam{};
     DesktopMenuController menu{};
 };
@@ -547,6 +584,8 @@ struct Win32AppState {
 void set_win32_mouse_lock(Win32AppState& state, bool lock) {
     if (state.mouse_locked == lock) return;
     state.mouse_locked = lock;
+    state.raw_dx = 0;
+    state.raw_dy = 0;
     if (lock && state.hwnd) {
         RECT rc{};
         GetClientRect(state.hwnd, &rc);
@@ -555,7 +594,9 @@ void set_win32_mouse_lock(Win32AppState& state, bool lock) {
         ClientToScreen(state.hwnd, &br);
         RECT clip{tl.x, tl.y, br.x, br.y};
         ClipCursor(&clip);
-        SetCursorPos((tl.x + br.x) / 2, (tl.y + br.y) / 2);
+        if (!state.raw_input_active) {
+            SetCursorPos((tl.x + br.x) / 2, (tl.y + br.y) / 2);
+        }
         if (!state.cursor_hidden) {
             ShowCursor(FALSE);
             state.cursor_hidden = true;
@@ -592,25 +633,9 @@ std::filesystem::path browse_win32_folder(HWND owner) {
     return out;
 }
 
-void update_win32_title(Win32AppState& state, int fps) {
+void update_win32_title(Win32AppState& state, int fps, bool shift_held = false) {
     if (!state.hwnd || !state.engine) return;
-    if (!state.engine->has_loaded_world()) {
-        SetWindowTextA(state.hwnd, "Half-Life - GoldSrc Reborn " GSR_VERSION_LABEL " [Vulkan] | Main Menu");
-        return;
-    }
-    const auto& wi = state.engine->loaded_world_info();
-    const int spd = static_cast<int>(std::round(state.engine->player().horizontal_speed_ups()));
-    const int fov = static_cast<int>(std::round(state.engine->console().get_float("default_fov", 90.0f)));
-    const char* mode = state.engine->is_noclip() ? "NOCLIP" : "WALK";
-    const char* wep = state.engine->weapons().active_spec().display_name;
-    const std::string use_hint = state.engine->world_sim().has_nearby_usable() ? " | [E] USE" : "";
-    const std::string mp_tag = state.engine->is_multiplayer_connected()
-        ? (" | MP " + std::to_string(state.engine->net_client().ping_ms()) + "ms")
-        : "";
-    const std::string title =
-        "Half-Life - GoldSrc Reborn " GSR_VERSION_LABEL " [Vulkan] | " + wi.map_name + " | " + wep + mp_tag +
-        " | " + mode + " | FOV " + std::to_string(fov) + " | " + std::to_string(fps) + " FPS | " + std::to_string(spd) +
-        " ups" + use_hint + " | LMB Fire | RMB Alt | F Light | ESC Menu | ~ Console";
+    const std::string title = build_desktop_window_title(*state.engine, fps, shift_held);
     SetWindowTextA(state.hwnd, title.c_str());
 }
 
@@ -790,6 +815,15 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     }
                 } else if (wparam == 'G') {
                     if (!is_repeat) {
+                        if (state->engine->mod_manifest().kind == gsr::formats::ModKind::CounterStrike) {
+                            state->engine->execute_command("drop");
+                        } else {
+                            const bool fb = !state->engine->console().get_bool("r_fullbright", false);
+                            state->engine->console().set_cvar("r_fullbright", fb ? "1" : "0");
+                        }
+                    }
+                } else if (wparam == VK_F4) {
+                    if (!is_repeat) {
                         const bool fb = !state->engine->console().get_bool("r_fullbright", false);
                         state->engine->console().set_cvar("r_fullbright", fb ? "1" : "0");
                     }
@@ -842,7 +876,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     }
                 } else if (wparam == 'Q') {
                     if (!is_repeat) {
-                        state->engine->cycle_weapon(1);
+                        state->engine->execute_command("lastinv");
                     }
                 }
             }
@@ -912,6 +946,18 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 }
             }
             return 0;
+        case WM_INPUT:
+            if (state && state->mouse_locked && state->raw_input_active) {
+                RAWINPUT raw{};
+                UINT sz = sizeof(raw);
+                if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lparam), RID_INPUT, &raw, &sz, sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1)) {
+                    if (raw.header.dwType == RIM_TYPEMOUSE && (raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) {
+                        state->raw_dx += static_cast<int>(raw.data.mouse.lLastX);
+                        state->raw_dy += static_cast<int>(raw.data.mouse.lLastY);
+                    }
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         case WM_MOUSEMOVE:
             if (state && state->engine && !state->engine->is_console_overlay_open()) {
                 const int mx = GET_X_LPARAM(lparam);
@@ -983,6 +1029,18 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
     state.hwnd = hwnd;
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&state));
 
+    {
+        RAWINPUTDEVICE rid{};
+        rid.usUsagePage = 0x01; // HID_USAGE_PAGE_GENERIC
+        rid.usUsage = 0x02;     // HID_USAGE_GENERIC_MOUSE
+        rid.dwFlags = 0;
+        rid.hwndTarget = hwnd;
+        state.raw_input_active = (RegisterRawInputDevices(&rid, 1, sizeof(rid)) != FALSE);
+        if (!state.raw_input_active) {
+            gsr::core::log_warn("Desktop", "Win32 RegisterRawInputDevices failed; falling back to cursor polling.");
+        }
+    }
+
     config.surface.window_handle = hwnd;
     config.surface.display_handle = hinst;
     config.surface.width = static_cast<gsr::u32>(kInitWidth);
@@ -1018,6 +1076,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         state.want_mouse_lock = false;
     }
     state.menu.sync_to_engine(engine);
+    update_win32_title(state, 60, false);
 
     const auto start_time = std::chrono::steady_clock::now();
     auto last_time = start_time;
@@ -1059,27 +1118,46 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         }
         set_win32_mouse_lock(state, state.want_mouse_lock && can_lock);
         if (state.mouse_locked) {
-            RECT rc{};
-            GetClientRect(hwnd, &rc);
-            POINT tl{rc.left, rc.top}, br{rc.right, rc.bottom};
-            ClientToScreen(hwnd, &tl);
-            ClientToScreen(hwnd, &br);
-            const int cx = (tl.x + br.x) / 2;
-            const int cy = (tl.y + br.y) / 2;
-            POINT cur{};
-            if (GetCursorPos(&cur)) {
-                const int dx = cur.x - cx;
-                const int dy = cur.y - cy;
+            if (state.raw_input_active) {
+                const int dx = state.raw_dx;
+                const int dy = state.raw_dy;
+                state.raw_dx = 0;
+                state.raw_dy = 0;
                 if (dx != 0 || dy != 0) {
-                    const gsr::f32 sens = engine.console().get_float("sensitivity", 1.0f);
+                    const gsr::f32 sens = engine.console().get_float("sensitivity", 3.0f);
                     const gsr::f32 inv_y = engine.console().get_bool("m_invert_y", false) ? -1.0f : 1.0f;
-                    state.cam.yaw += static_cast<gsr::f32>(dx) * 0.0028f * sens;
+                    const gsr::f32 scale = 0.00075f * sens;
+                    state.cam.yaw += static_cast<gsr::f32>(dx) * scale;
                     state.cam.pitch = std::clamp(
-                        state.cam.pitch - static_cast<gsr::f32>(dy) * 0.0028f * sens * inv_y,
+                        state.cam.pitch - static_cast<gsr::f32>(dy) * scale * inv_y,
                         -1.50f,
                         1.50f
                     );
-                    SetCursorPos(cx, cy);
+                }
+            } else {
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                POINT tl{rc.left, rc.top}, br{rc.right, rc.bottom};
+                ClientToScreen(hwnd, &tl);
+                ClientToScreen(hwnd, &br);
+                const int cx = (tl.x + br.x) / 2;
+                const int cy = (tl.y + br.y) / 2;
+                POINT cur{};
+                if (GetCursorPos(&cur)) {
+                    const int dx = cur.x - cx;
+                    const int dy = cur.y - cy;
+                    if (dx != 0 || dy != 0) {
+                        const gsr::f32 sens = engine.console().get_float("sensitivity", 3.0f);
+                        const gsr::f32 inv_y = engine.console().get_bool("m_invert_y", false) ? -1.0f : 1.0f;
+                        const gsr::f32 scale = 0.00075f * sens;
+                        state.cam.yaw += static_cast<gsr::f32>(dx) * scale;
+                        state.cam.pitch = std::clamp(
+                            state.cam.pitch - static_cast<gsr::f32>(dy) * scale * inv_y,
+                            -1.50f,
+                            1.50f
+                        );
+                        SetCursorPos(cx, cy);
+                    }
                 }
             }
             cmd.yaw = state.cam.yaw;
@@ -1104,6 +1182,8 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
 
         if (!state.menu.open && engine.has_loaded_world()) {
             engine.step_player(cmd, dt);
+        }
+        {
             gsr::f32 ry = 0.0f, rp = 0.0f;
             if (engine.take_restored_view_angles(ry, rp)) {
                 state.cam.yaw = ry;
@@ -1128,7 +1208,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         const float hud_elapsed = std::chrono::duration<float>(now - last_hud_time).count();
         if (hud_elapsed >= 0.35f) {
             const int fps = static_cast<int>(std::round(static_cast<float>(hud_frames) / hud_elapsed));
-            update_win32_title(state, fps);
+            update_win32_title(state, fps, cmd.sprint);
             hud_frames = 0;
             last_hud_time = now;
         }
@@ -1204,6 +1284,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         menu.open = true;
     }
     menu.sync_to_engine(engine);
+    XStoreName(dpy, win, build_desktop_window_title(engine, 60, false).c_str());
 
     bool running = true;
     bool x11_focused = true;
@@ -1235,6 +1316,8 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
 
     const auto start_time = std::chrono::steady_clock::now();
     auto last_time = start_time;
+    auto last_hud_time = start_time;
+    int hud_frames = 0;
 
     while (running) {
         while (XPending(dpy) > 0) {
@@ -1409,6 +1492,13 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                         } else if (sym == XK_f || sym == XK_F) {
                             engine.toggle_flashlight();
                         } else if (sym == XK_g || sym == XK_G) {
+                            if (engine.mod_manifest().kind == gsr::formats::ModKind::CounterStrike) {
+                                engine.execute_command("drop");
+                            } else {
+                                const bool fb = !engine.console().get_bool("r_fullbright", false);
+                                engine.console().set_cvar("r_fullbright", fb ? "1" : "0");
+                            }
+                        } else if (sym == XK_F4) {
                             const bool fb = !engine.console().get_bool("r_fullbright", false);
                             engine.console().set_cvar("r_fullbright", fb ? "1" : "0");
                         } else if (sym == XK_v || sym == XK_V) {
@@ -1424,7 +1514,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                         } else if (sym == XK_0) {
                             engine.select_weapon(gsr::world::WeaponId::Egon);
                         } else if (sym == XK_q || sym == XK_Q) {
-                            engine.cycle_weapon(1);
+                            engine.execute_command("lastinv");
                         } else if (sym == XK_F6) {
                             (void)engine.save_game("quicksave");
                         } else if (sym == XK_F7) {
@@ -1513,15 +1603,20 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                 } else if (engine.has_loaded_world() && x11_focused) {
                     const int cx = static_cast<int>(cur_w / 2);
                     const int cy = static_cast<int>(cur_h / 2);
+                    if (ev.xmotion.x == cx && ev.xmotion.y == cy) {
+                        // Ignore synthetic MotionNotify produced by XWarpPointer
+                        continue;
+                    }
                     const int dx = ev.xmotion.x - cx;
                     const int dy = ev.xmotion.y - cy;
-                    if (dx != 0 || dy != 0) {
-                        const gsr::f32 sens = engine.console().get_float("sensitivity", 1.0f);
+                    if (std::abs(dx) <= 300 && std::abs(dy) <= 300) {
+                        const gsr::f32 sens = engine.console().get_float("sensitivity", 3.0f);
                         const gsr::f32 inv_y = engine.console().get_bool("m_invert_y", false) ? -1.0f : 1.0f;
-                        cam.yaw += static_cast<gsr::f32>(dx) * 0.0028f * sens;
-                        cam.pitch = std::clamp(cam.pitch - static_cast<gsr::f32>(dy) * 0.0028f * sens * inv_y, -1.50f, 1.50f);
-                        XWarpPointer(dpy, None, win, 0, 0, 0, 0, cx, cy);
+                        const gsr::f32 scale = 0.00075f * sens;
+                        cam.yaw += static_cast<gsr::f32>(dx) * scale;
+                        cam.pitch = std::clamp(cam.pitch - static_cast<gsr::f32>(dy) * scale * inv_y, -1.50f, 1.50f);
                     }
+                    XWarpPointer(dpy, None, win, 0, 0, 0, 0, cx, cy);
                 }
             }
         }
@@ -1553,6 +1648,8 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         }
         if (!menu.open && engine.has_loaded_world()) {
             engine.step_player(cmd, dt);
+        }
+        {
             gsr::f32 ry = 0.0f, rp = 0.0f;
             if (engine.take_restored_view_angles(ry, rp)) {
                 cam.yaw = ry;
@@ -1569,6 +1666,15 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
 
         if (!engine.render_frame(frame)) break;
         pace_frame_if_capped(now, engine.console().get_float("fps_max", 0.0f));
+
+        ++hud_frames;
+        const float hud_elapsed = std::chrono::duration<float>(now - last_hud_time).count();
+        if (hud_elapsed >= 0.35f) {
+            const int fps = static_cast<int>(std::round(static_cast<float>(hud_frames) / hud_elapsed));
+            XStoreName(dpy, win, build_desktop_window_title(engine, fps, cmd.sprint).c_str());
+            hud_frames = 0;
+            last_hud_time = now;
+        }
     }
 
     XFreeCursor(dpy, blank_cursor);

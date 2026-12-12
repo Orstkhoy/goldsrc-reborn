@@ -322,6 +322,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_knife";
+        d.max_speed = 250.0f;
         d.display_name = "Knife";
         d.viewmodel_path = "models/v_knife.mdl";
         d.worldmodel_path = "models/w_knife.mdl";
@@ -357,6 +358,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_glock18";
+        d.max_speed = 250.0f;
         d.display_name = "9x19mm Sidearm (Glock-18)";
         d.viewmodel_path = "models/v_glock18.mdl";
         d.worldmodel_path = "models/w_glock18.mdl";
@@ -387,6 +389,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_usp";
+        d.max_speed = 250.0f;
         d.display_name = "K&M .45 Tactical (USP)";
         d.viewmodel_path = "models/v_usp.mdl";
         d.worldmodel_path = "models/w_usp.mdl";
@@ -418,6 +421,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_p228";
+        d.max_speed = 250.0f;
         d.display_name = "228 Compact (P228)";
         d.viewmodel_path = "models/v_p228.mdl";
         d.worldmodel_path = "models/w_p228.mdl";
@@ -447,6 +451,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_deagle";
+        d.max_speed = 250.0f;
         d.display_name = "Night Hawk .50C (Desert Eagle)";
         d.viewmodel_path = "models/v_deagle.mdl";
         d.worldmodel_path = "models/w_deagle.mdl";
@@ -476,6 +481,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_fiveseven";
+        d.max_speed = 250.0f;
         d.display_name = "ES Five-Seven";
         d.viewmodel_path = "models/v_fiveseven.mdl";
         d.worldmodel_path = "models/w_fiveseven.mdl";
@@ -505,6 +511,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_elite";
+        d.max_speed = 250.0f;
         d.display_name = ".40 Dual Elites";
         d.viewmodel_path = "models/v_elite.mdl";
         d.worldmodel_path = "models/w_elite.mdl";
@@ -538,6 +545,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_m3";
+        d.max_speed = 230.0f;
         d.display_name = "Leone 12 Gauge Super (M3)";
         d.viewmodel_path = "models/v_m3.mdl";
         d.worldmodel_path = "models/w_m3.mdl";
@@ -568,6 +576,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_xm1014";
+        d.max_speed = 240.0f;
         d.display_name = "Leone YG1265 Auto Shotgun (XM1014)";
         d.viewmodel_path = "models/v_xm1014.mdl";
         d.worldmodel_path = "models/w_xm1014.mdl";
@@ -598,6 +607,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_tmp";
+        d.max_speed = 250.0f;
         d.display_name = "Schmidt Machine Pistol (TMP)";
         d.viewmodel_path = "models/v_tmp.mdl";
         d.worldmodel_path = "models/w_tmp.mdl";
@@ -628,6 +638,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_mac10";
+        d.max_speed = 250.0f;
         d.display_name = "Ingram MAC-10";
         d.viewmodel_path = "models/v_mac10.mdl";
         d.worldmodel_path = "models/w_mac10.mdl";
@@ -657,6 +668,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_mp5navy";
+        d.max_speed = 230.0f;
         d.display_name = "K&M Sub-Machine Gun (MP5)";
         d.viewmodel_path = "models/v_mp5.mdl";
         d.worldmodel_path = "models/w_mp5.mdl";
@@ -686,6 +698,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_ump45";
+        d.max_speed = 250.0f;
         d.display_name = "K&M UMP45";
         d.viewmodel_path = "models/v_ump45.mdl";
         d.worldmodel_path = "models/w_ump45.mdl";
@@ -715,6 +728,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_p90";
+        d.max_speed = 245.0f;
         d.display_name = "ES C90 (P90)";
         d.viewmodel_path = "models/v_p90.mdl";
         d.worldmodel_path = "models/w_p90.mdl";
@@ -744,6 +758,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_famas";
+        d.max_speed = 240.0f;
         d.display_name = "Clarion 5.56 (FAMAS)";
         d.viewmodel_path = "models/v_famas.mdl";
         d.worldmodel_path = "models/w_famas.mdl";
@@ -774,6 +789,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_galil";
+        d.max_speed = 240.0f;
         d.display_name = "IDF Defender (Galil)";
         d.viewmodel_path = "models/v_galil.mdl";
         d.worldmodel_path = "models/w_galil.mdl";
@@ -803,6 +819,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_ak47";
+        d.max_speed = 221.0f;
         d.display_name = "CV-47 / AK-47";
         d.viewmodel_path = "models/v_ak47.mdl";
         d.worldmodel_path = "models/w_ak47.mdl";
@@ -832,6 +849,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_m4a1";
+        d.max_speed = 230.0f;
         d.display_name = "Maverick M4A1 Carbine";
         d.viewmodel_path = "models/v_m4a1.mdl";
         d.worldmodel_path = "models/w_m4a1.mdl";
@@ -863,6 +881,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_aug";
+        d.max_speed = 240.0f;
         d.display_name = "Bullpup (AUG)";
         d.viewmodel_path = "models/v_aug.mdl";
         d.worldmodel_path = "models/w_aug.mdl";
@@ -895,6 +914,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_sg552";
+        d.max_speed = 235.0f;
         d.display_name = "Krieg 552 (SG552)";
         d.viewmodel_path = "models/v_sg552.mdl";
         d.worldmodel_path = "models/w_sg552.mdl";
@@ -927,6 +947,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_scout";
+        d.max_speed = 260.0f;
         d.display_name = "Schmidt Scout";
         d.viewmodel_path = "models/v_scout.mdl";
         d.worldmodel_path = "models/w_scout.mdl";
@@ -959,6 +980,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_awp";
+        d.max_speed = 210.0f;
         d.display_name = "Magnum Sniper Rifle (AWP)";
         d.viewmodel_path = "models/v_awp.mdl";
         d.worldmodel_path = "models/w_awp.mdl";
@@ -991,6 +1013,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_g3sg1";
+        d.max_speed = 210.0f;
         d.display_name = "D3/AU-1 (G3SG1)";
         d.viewmodel_path = "models/v_g3sg1.mdl";
         d.worldmodel_path = "models/w_g3sg1.mdl";
@@ -1023,6 +1046,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_sg550";
+        d.max_speed = 210.0f;
         d.display_name = "Krieg 550 Commando (SG550)";
         d.viewmodel_path = "models/v_sg550.mdl";
         d.worldmodel_path = "models/w_sg550.mdl";
@@ -1055,6 +1079,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_m249";
+        d.max_speed = 220.0f;
         d.display_name = "M249 Para";
         d.viewmodel_path = "models/v_m249.mdl";
         d.worldmodel_path = "models/w_m249.mdl";
@@ -1088,6 +1113,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_hegrenade";
+        d.max_speed = 250.0f;
         d.display_name = "HE Grenade";
         d.viewmodel_path = "models/v_hegrenade.mdl";
         d.worldmodel_path = "models/w_hegrenade.mdl";
@@ -1116,6 +1142,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_flashbang";
+        d.max_speed = 250.0f;
         d.display_name = "Flashbang";
         d.viewmodel_path = "models/v_flashbang.mdl";
         d.worldmodel_path = "models/w_flashbang.mdl";
@@ -1144,6 +1171,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_smokegrenade";
+        d.max_speed = 250.0f;
         d.display_name = "Smoke Grenade";
         d.viewmodel_path = "models/v_smokegrenade.mdl";
         d.worldmodel_path = "models/w_smokegrenade.mdl";
@@ -1176,6 +1204,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     {
         DynamicWeaponDef d{};
         d.classname = "weapon_c4";
+        d.max_speed = 250.0f;
         d.display_name = "C4 Explosive";
         d.viewmodel_path = "models/v_c4.mdl";
         d.worldmodel_path = "models/w_c4.mdl";
@@ -1338,6 +1367,7 @@ void ModArsenal::configure(ModProfile profile, std::vector<DynamicWeaponDef> cat
     }
     slots_.assign(catalog_.size(), ModWeaponSlotState{});
     active_index_ = kInvalidIndex;
+    last_active_index_ = kInvalidIndex;
     fire_cooldown_ = 0.0f;
     reload_timer_ = 0.0f;
     silencer_timer_ = 0.0f;
@@ -1360,6 +1390,7 @@ void ModArsenal::configure(ModProfile profile, std::vector<DynamicWeaponDef> cat
 void ModArsenal::reset_loadout(u8 team) {
     slots_.assign(catalog_.size(), ModWeaponSlotState{});
     active_index_ = kInvalidIndex;
+    last_active_index_ = kInvalidIndex;
     fire_cooldown_ = 0.0f;
     reload_timer_ = 0.0f;
     silencer_timer_ = 0.0f;
@@ -1454,6 +1485,9 @@ bool ModArsenal::select_by_index(u32 idx) {
     if (active_index_ == idx) {
         return true;
     }
+    if (active_index_ < slots_.size() && slots_[active_index_].owned) {
+        last_active_index_ = active_index_;
+    }
     active_index_ = idx;
     reload_timer_ = 0.0f;
     silencer_timer_ = 0.0f;
@@ -1506,6 +1540,49 @@ void ModArsenal::cycle_weapon(int dir) {
             return;
         }
     }
+}
+
+bool ModArsenal::select_last_weapon() {
+    if (last_active_index_ < slots_.size() &&
+        slots_[last_active_index_].owned &&
+        last_active_index_ != active_index_) {
+        return select_by_index(last_active_index_);
+    }
+    return false;
+}
+
+bool ModArsenal::drop_active() {
+    if (active_index_ >= catalog_.size() || active_index_ >= slots_.size() || !slots_[active_index_].owned) {
+        return false;
+    }
+    const DynamicWeaponDef& def = catalog_[active_index_];
+    // In CS 1.6 you cannot drop the Knife or Grenades (Primary, Pistol, and C4 can be dropped)
+    if (def.melee || def.is_grenade) {
+        return false;
+    }
+
+    const u32 dropped_idx = active_index_;
+    slots_[dropped_idx].owned = false;
+    slots_[dropped_idx].clip = 0;
+    slots_[dropped_idx].reserve = 0;
+    slots_[dropped_idx].silenced = false;
+    slots_[dropped_idx].burst_mode = false;
+    if (last_active_index_ == dropped_idx) {
+        last_active_index_ = kInvalidIndex;
+    }
+
+    // Auto-select best remaining weapon: Primary -> Pistol -> Knife -> any owned
+    static constexpr std::array<u8, 5> kPrioritySlots = {1u, 2u, 3u, 4u, 5u};
+    for (const u8 slot_num : kPrioritySlots) {
+        for (std::size_t i = 0; i < catalog_.size(); ++i) {
+            if (slots_[i].owned && catalog_[i].hud_slot == slot_num) {
+                active_index_ = kInvalidIndex;
+                return select_by_index(static_cast<u32>(i));
+            }
+        }
+    }
+    active_index_ = kInvalidIndex;
+    return true;
 }
 
 f32 ModArsenal::compute_spread(
@@ -1905,6 +1982,21 @@ void ModArsenal::refill_all_ammo() noexcept {
     }
 }
 
+bool ModArsenal::refill_slot_ammo(u8 hud_slot) noexcept {
+    const std::size_t n = std::min(catalog_.size(), slots_.size());
+    bool refilled = false;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (slots_[i].owned && catalog_[i].hud_slot == hud_slot &&
+            !catalog_[i].melee && !catalog_[i].is_c4 && !catalog_[i].is_grenade) {
+            if (slots_[i].reserve < catalog_[i].max_reserve) {
+                slots_[i].reserve = catalog_[i].max_reserve;
+                refilled = true;
+            }
+        }
+    }
+    return refilled;
+}
+
 std::vector<const DynamicWeaponDef*> ModArsenal::buy_catalog(u8 team) const {
     std::vector<const DynamicWeaponDef*> out;
     out.reserve(catalog_.size());
@@ -1928,6 +2020,22 @@ const ModWeaponSlotState* ModArsenal::active_slot_state() const noexcept {
         return nullptr;
     }
     return &slots_[active_index_];
+}
+
+f32 ModArsenal::active_max_speed() const noexcept {
+    if (active_index_ >= catalog_.size()) {
+        return 250.0f;
+    }
+    const DynamicWeaponDef& def = catalog_[active_index_];
+    if (zoom_stage_ > 0u) {
+        if (def.alt_mode == WeaponAltMode::DualZoom) {
+            return 150.0f;
+        }
+        if (def.alt_mode == WeaponAltMode::SingleZoom) {
+            return std::min(def.max_speed, 200.0f);
+        }
+    }
+    return def.max_speed;
 }
 
 f32 ModArsenal::zoom_fov() const noexcept {
@@ -1970,37 +2078,91 @@ CsRoundManager::CsRoundManager() {
     reset();
 }
 
+void CsRoundManager::configure(const CsRoundConfig& cfg) noexcept {
+    set_freeze_time(cfg.freeze_time_s);
+    set_round_time(cfg.round_time_s);
+    set_c4_timer(cfg.c4_timer_s);
+    if (std::isfinite(cfg.round_end_s) && cfg.round_end_s >= 0.5f) {
+        config_.round_end_s = std::clamp(cfg.round_end_s, 0.5f, 15.0f);
+    }
+}
+
+void CsRoundManager::set_freeze_time(f32 seconds) noexcept {
+    if (std::isfinite(seconds)) {
+        config_.freeze_time_s = std::clamp(seconds, 0.0f, 60.0f);
+    }
+}
+
+void CsRoundManager::set_round_time(f32 seconds) noexcept {
+    if (std::isfinite(seconds)) {
+        config_.round_time_s = std::clamp(seconds, 15.0f, 540.0f);
+    }
+}
+
+void CsRoundManager::set_c4_timer(f32 seconds) noexcept {
+    if (std::isfinite(seconds)) {
+        config_.c4_timer_s = std::clamp(seconds, 10.0f, 90.0f);
+    }
+}
+
 void CsRoundManager::reset() {
-    state_.phase = CsRoundPhase::FreezeTime;
+    state_.phase = (config_.freeze_time_s > 0.0f) ? CsRoundPhase::FreezeTime : CsRoundPhase::Live;
     state_.round_number = 1;
     state_.ct_score = 0;
     state_.t_score = 0;
-    state_.phase_timer_s = kFreezeDurationS;
+    state_.phase_timer_s = (state_.phase == CsRoundPhase::FreezeTime) ? config_.freeze_time_s : config_.round_time_s;
     state_.bomb_planted = false;
     state_.winner_banner.clear();
+    ct_loss_streak_ = 0;
+    t_loss_streak_ = 0;
+    last_event_ = CsRoundStepEvent{};
 }
 
 void CsRoundManager::end_round(bool ct_won, std::string_view banner) {
+    int ct_award = 0;
+    int t_award = 0;
     if (ct_won) {
         ++state_.ct_score;
+        ct_award = kWinMoneyAward;
+        t_award = kLossBaseAward + kLossStreakStep * std::min(t_loss_streak_, kMaxLossStreak);
+        ct_loss_streak_ = 0;
+        t_loss_streak_ = std::min(t_loss_streak_ + 1, kMaxLossStreak);
     } else {
         ++state_.t_score;
+        t_award = kWinMoneyAward;
+        ct_award = kLossBaseAward + kLossStreakStep * std::min(ct_loss_streak_, kMaxLossStreak);
+        t_loss_streak_ = 0;
+        ct_loss_streak_ = std::min(ct_loss_streak_ + 1, kMaxLossStreak);
     }
+
     state_.phase = CsRoundPhase::RoundEnd;
-    state_.phase_timer_s = kRoundEndDurationS;
+    state_.phase_timer_s = config_.round_end_s;
     state_.bomb_planted = false;
     state_.winner_banner = std::string(banner);
+
+    last_event_ = CsRoundStepEvent{};
+    last_event_.phase_changed = true;
+    last_event_.round_ended = true;
+    last_event_.ct_won = ct_won;
+    last_event_.ct_money_award = ct_award;
+    last_event_.t_money_award = t_award;
+    last_event_.banner = state_.winner_banner;
 }
 
 void CsRoundManager::start_next_round() {
     ++state_.round_number;
-    state_.phase = CsRoundPhase::FreezeTime;
-    state_.phase_timer_s = kFreezeDurationS;
+    state_.phase = (config_.freeze_time_s > 0.0f) ? CsRoundPhase::FreezeTime : CsRoundPhase::Live;
+    state_.phase_timer_s = (state_.phase == CsRoundPhase::FreezeTime) ? config_.freeze_time_s : config_.round_time_s;
     state_.bomb_planted = false;
     state_.winner_banner.clear();
+
+    last_event_ = CsRoundStepEvent{};
+    last_event_.phase_changed = true;
+    last_event_.new_round_started = true;
 }
 
 bool CsRoundManager::step(f32 dt, bool ct_alive, bool t_alive) {
+    last_event_ = CsRoundStepEvent{};
     if (!std::isfinite(dt) || dt < 0.0f) {
         dt = 0.0f;
     }
@@ -2011,8 +2173,10 @@ bool CsRoundManager::step(f32 dt, bool ct_alive, bool t_alive) {
         case CsRoundPhase::FreezeTime: {
             if (state_.phase_timer_s <= 0.0f) {
                 state_.phase = CsRoundPhase::Live;
-                state_.phase_timer_s = kLiveDurationS;
+                state_.phase_timer_s = config_.round_time_s;
                 state_.winner_banner.clear();
+                last_event_.phase_changed = true;
+                last_event_.freeze_ended = true;
                 return true;
             }
             return false;
@@ -2060,7 +2224,7 @@ bool CsRoundManager::plant_bomb() {
     }
     state_.bomb_planted = true;
     state_.phase = CsRoundPhase::BombPlanted;
-    state_.phase_timer_s = kBombDurationS;
+    state_.phase_timer_s = config_.c4_timer_s;
     state_.winner_banner = "The bomb has been planted!";
     return true;
 }

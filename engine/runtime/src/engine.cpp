@@ -423,6 +423,27 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("cl_righthand", "1", "Render first-person viewmodel right-handed (1) or left-handed (0)");
     console_.register_cvar("cl_dynamiccrosshair", "1", "Expand crosshair dynamically with movement and recoil (0/1)");
     console_.register_cvar("mp_startmoney", "800", "Counter-Strike starting cash ($800-$16000)");
+    console_.register_cvar("sv_restart", "0", "Restart the CS match after N seconds");
+    console_.register_cvar("sv_restartround", "0", "Restart the CS round after N seconds");
+    console_.register_cvar("mp_freezetime", "3", "CS round freeze time in seconds");
+    console_.register_cvar("mp_roundtime", "2.5", "CS round time in minutes");
+    console_.register_cvar("mp_buytime", "1.5", "CS buy time in minutes");
+    console_.register_cvar("mp_c4timer", "45", "CS C4 bomb timer in seconds");
+    console_.register_cvar("mp_autoteambalance", "1", "Auto-balance teams (0/1)");
+    console_.register_cvar("mp_limitteams", "2", "Maximum team player imbalance");
+    console_.register_cvar("mp_maxrounds", "0", "Maximum rounds per map (0 = unlimited)");
+    console_.register_cvar("mp_winlimit", "0", "Round wins required to win map (0 = unlimited)");
+    console_.register_cvar("mp_tkpunish", "0", "Punish team killers next round (0/1)");
+    console_.register_cvar("mp_forcechasecam", "0", "Force spectator chase camera mode");
+    console_.register_cvar("sv_stopspeed", "100", "Minimum stopping speed when applying ground friction");
+    console_.register_cvar("sv_cheats", "0", "Allow cheat commands such as impulse 101 in CS (0/1)");
+    console_.register_cvar("sv_alltalk", "0", "Allow all players to hear voice chat (0/1)");
+    console_.register_cvar("sv_stepsize", "18", "Maximum stair step-up height in units");
+    console_.register_cvar("sv_lan", "1", "LAN-only server mode (0/1)");
+    console_.register_cvar("cl_crosshair_color", "50 250 50", "CS crosshair RGB color");
+    console_.register_cvar("cl_crosshair_size", "auto", "CS crosshair size (auto/small/medium/large)");
+    console_.register_cvar("cl_crosshair_translucent", "1", "Translucent CS crosshair (0/1)");
+    console_.register_cvar("hud_fastswitch", "1", "Immediately switch weapons when pressing slot keys (0/1)");
 
     console_.register_command("noclip", [this](const std::vector<std::string>& args) {
         if (args.size() >= 2) {
@@ -466,15 +487,19 @@ void Engine::register_default_cvars_and_commands() {
             console_.print("Usage: exec <config.cfg>");
             return;
         }
-        auto bytes = vfs_.read_file(args[1]);
-        if (!bytes) {
-            bytes = read_host_file(args[1]);
+        std::vector<u8> raw_bytes;
+        if (auto vb = vfs_.read_file(args[1]); vb && !vb.value().empty()) {
+            raw_bytes = std::move(vb.value());
+        } else if (auto hb = read_host_file(args[1]); hb && !hb.value().empty()) {
+            raw_bytes = std::move(hb.value());
+        } else {
+            raw_bytes = read_ui_asset_bytes(args[1]);
         }
-        if (!bytes) {
+        if (raw_bytes.empty()) {
             console_.print("Could not exec: " + args[1]);
             return;
         }
-        const std::string_view text(reinterpret_cast<const char*>(bytes.value().data()), bytes.value().size());
+        const std::string_view text(reinterpret_cast<const char*>(raw_bytes.data()), raw_bytes.size());
         const u32 count = console_.execute_config(text);
         console_.print("Executed " + std::to_string(count) + " lines from " + args[1]);
     }, "Execute a GoldSrc .cfg file");
@@ -616,7 +641,7 @@ void Engine::register_default_cvars_and_commands() {
         audio::SoundPlayDesc desc{};
         desc.clip_name = args[1];
         desc.volume = 0.9f;
-        if (audio_.play(desc) == 0) {
+        if (play_sound_auto(desc) == 0) {
             console_.print("Sound clip not found: " + args[1]);
         }
     }, "Play a registered sound clip");
@@ -647,6 +672,17 @@ void Engine::register_default_cvars_and_commands() {
         if (args[1] == "100") {
             toggle_flashlight();
         } else if (args[1] == "101") {
+            if (mod_manifest_.kind == formats::ModKind::CounterStrike && mod_arsenal_.is_active()) {
+                if (!console_.get_bool("sv_cheats", false)) {
+                    console_.print("impulse 101 requires sv_cheats 1 in Counter-Strike.");
+                    return;
+                }
+                mod_arsenal_.set_money(16000);
+                play_sound_auto({"items/gunpickup2.wav", {}, false, 0.85f, 1.0f});
+                trigger_screen_flash(0.20f, 0.85f, 0.30f, 0.28f);
+                console_.print("impulse 101: Granted $16,000!");
+                return;
+            }
             health_f_ = 100.0f;
             suit_f_ = 100.0f;
             hud_health_ = 100;
@@ -659,7 +695,7 @@ void Engine::register_default_cvars_and_commands() {
                 const auto& sp = world::weapon_spec(id);
                 weapons_.give_weapon(id, sp.max_reserve);
             }
-            audio_.play({"items/gunpickup2.wav", {}, false, 0.85f, 1.0f});
+            play_sound_auto({"items/gunpickup2.wav", {}, false, 0.85f, 1.0f});
             trigger_screen_flash(1.0f, 0.72f, 0.16f, 0.32f);
             console_.print("impulse 101: Full 10-weapon arsenal, ammo, 100 HP & 100 HEV granted!");
         }
@@ -866,11 +902,57 @@ void Engine::register_default_cvars_and_commands() {
             return;
         }
         std::string item = formats::to_lower_ascii(args[1]);
-        if (item.rfind("weapon_", 0) != 0) item = "weapon_" + item;
+        if (item == "vest") {
+            if (mod_arsenal_.money() >= 650) {
+                mod_arsenal_.add_money(-650);
+                hud_suit_ = 100; suit_f_ = 100.0f;
+                last_bought_vest_ = true;
+                play_sound_auto({"items/ammopickup2.wav", {}, false, 0.72f, 1.0f});
+                console_.print("Purchased Kevlar Vest (Cash: $" + std::to_string(mod_arsenal_.money()) + ")");
+            } else {
+                play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+            }
+            return;
+        }
+        if (item == "vesthelm") {
+            if (mod_arsenal_.money() >= 1000) {
+                mod_arsenal_.add_money(-1000);
+                hud_suit_ = 100; suit_f_ = 100.0f; cs_has_helmet_ = true;
+                last_bought_helmet_ = true;
+                play_sound_auto({"items/ammopickup2.wav", {}, false, 0.72f, 1.0f});
+                console_.print("Purchased Kevlar + Helmet (Cash: $" + std::to_string(mod_arsenal_.money()) + ")");
+            } else {
+                play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+            }
+            return;
+        }
+        if (item == "defuser") {
+            if (cs_player_team_ == 2u && mod_arsenal_.money() >= 200) {
+                mod_arsenal_.add_money(-200);
+                cs_has_defuse_kit_ = true;
+                last_bought_defuser_ = true;
+                play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
+                console_.print("Purchased Defuse Kit (Cash: $" + std::to_string(mod_arsenal_.money()) + ")");
+            } else {
+                play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+            }
+            return;
+        }
+        if (item == "mp5") item = "weapon_mp5navy";
+        else if (item == "hegren") item = "weapon_hegrenade";
+        else if (item == "flash") item = "weapon_flashbang";
+        else if (item == "sgren") item = "weapon_smokegrenade";
+        else if (item.rfind("weapon_", 0) != 0) item = "weapon_" + item;
         if (mod_arsenal_.buy_weapon(item, cs_player_team_)) {
+            if (const auto* d = mod_arsenal_.active_def()) {
+                if (d->hud_slot == 1u) last_bought_primary_ = d->classname;
+                else if (d->hud_slot == 2u) last_bought_secondary_ = d->classname;
+            }
             upload_active_viewmodel();
+            play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
             console_.print("Purchased " + item + " (Cash: $" + std::to_string(mod_arsenal_.money()) + ")");
         } else {
+            play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
             console_.print("Cannot buy " + item + " (insufficient cash, wrong team, or unknown weapon).");
         }
     }, "Open CS Buy Menu or buy a weapon (buy [ak47|m4a1|awp|deagle|...])");
@@ -903,6 +985,226 @@ void Engine::register_default_cvars_and_commands() {
         }
         console_.print(std::string("Switched CS team to ") + (cs_player_team_ == 1 ? "Terrorist (Glock-18)" : "Counter-Terrorist (USP)"));
     }, "Switch Counter-Strike team (cs_team <ct|t>)");
+
+    console_.register_command("changelevel", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: changelevel <mapname>");
+            return;
+        }
+        console_.execute_line("map " + args[1]);
+    }, "Change the active map");
+
+    console_.register_command("buyammo1", [this](const std::vector<std::string>&) {
+        if (!mod_arsenal_.is_active()) return;
+        constexpr int kAmmoCost = 60;
+        if (mod_arsenal_.money() >= kAmmoCost && mod_arsenal_.refill_slot_ammo(1u)) {
+            mod_arsenal_.add_money(-kAmmoCost);
+            play_sound_auto({"items/9mmclip1.wav", {}, false, 0.70f, 1.0f});
+        } else {
+            play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+        }
+    }, "Buy primary weapon ammunition ($60)");
+
+    console_.register_command("buyammo2", [this](const std::vector<std::string>&) {
+        if (!mod_arsenal_.is_active()) return;
+        constexpr int kAmmoCost = 60;
+        if (mod_arsenal_.money() >= kAmmoCost && mod_arsenal_.refill_slot_ammo(2u)) {
+            mod_arsenal_.add_money(-kAmmoCost);
+            play_sound_auto({"items/9mmclip1.wav", {}, false, 0.70f, 1.0f});
+        } else {
+            play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+        }
+    }, "Buy secondary weapon ammunition ($60)");
+
+    console_.register_command("buyequip", [this](const std::vector<std::string>&) {
+        if (!mod_arsenal_.is_active() || mod_arsenal_.profile() != world::ModProfile::CounterStrike) return;
+        team_menu_open_ = false;
+        buy_menu_open_ = true;
+        buy_menu_category_ = 8;
+        buy_menu_selected_ = 0;
+        play_ui_sound(true);
+    }, "Open CS Equipment Buy Menu");
+
+    console_.register_command("rebuy", [this](const std::vector<std::string>&) {
+        if (!mod_arsenal_.is_active() || mod_arsenal_.profile() != world::ModProfile::CounterStrike) return;
+        bool bought_any = false;
+        if (last_bought_helmet_ && mod_arsenal_.money() >= 1000 && (!cs_has_helmet_ || hud_suit_ < 100)) {
+            mod_arsenal_.add_money(-1000);
+            hud_suit_ = 100;
+            suit_f_ = 100.0f;
+            cs_has_helmet_ = true;
+            bought_any = true;
+        } else if (last_bought_vest_ && mod_arsenal_.money() >= 650 && hud_suit_ < 100) {
+            mod_arsenal_.add_money(-650);
+            hud_suit_ = 100;
+            suit_f_ = 100.0f;
+            bought_any = true;
+        }
+        if (!last_bought_primary_.empty() && mod_arsenal_.buy_weapon(last_bought_primary_, cs_player_team_)) {
+            bought_any = true;
+        }
+        if (!last_bought_secondary_.empty() && mod_arsenal_.buy_weapon(last_bought_secondary_, cs_player_team_)) {
+            bought_any = true;
+        }
+        if (last_bought_defuser_ && cs_player_team_ == 2u && !cs_has_defuse_kit_ && mod_arsenal_.money() >= 200) {
+            mod_arsenal_.add_money(-200);
+            cs_has_defuse_kit_ = true;
+            bought_any = true;
+        }
+        if (bought_any) {
+            upload_active_viewmodel();
+            play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
+        }
+    }, "Rebuy previous round CS equipment and weapons");
+
+    console_.register_command("autobuy", [this](const std::vector<std::string>&) {
+        if (!mod_arsenal_.is_active() || mod_arsenal_.profile() != world::ModProfile::CounterStrike) return;
+        bool bought_any = false;
+        if (mod_arsenal_.money() >= 1000 && (!cs_has_helmet_ || hud_suit_ < 100)) {
+            mod_arsenal_.add_money(-1000);
+            hud_suit_ = 100;
+            suit_f_ = 100.0f;
+            cs_has_helmet_ = true;
+            last_bought_helmet_ = true;
+            bought_any = true;
+        } else if (mod_arsenal_.money() >= 650 && hud_suit_ < 100) {
+            mod_arsenal_.add_money(-650);
+            hud_suit_ = 100;
+            suit_f_ = 100.0f;
+            last_bought_vest_ = true;
+            bought_any = true;
+        }
+        const std::array<const char*, 3> pri_order = (cs_player_team_ == 2u)
+            ? std::array<const char*, 3>{"weapon_m4a1", "weapon_famas", "weapon_mp5navy"}
+            : std::array<const char*, 3>{"weapon_ak47", "weapon_galil", "weapon_mp5navy"};
+        for (const char* w : pri_order) {
+            if (mod_arsenal_.buy_weapon(w, cs_player_team_)) {
+                last_bought_primary_ = w;
+                bought_any = true;
+                break;
+            }
+        }
+        if (cs_player_team_ == 2u && !cs_has_defuse_kit_ && mod_arsenal_.money() >= 200) {
+            mod_arsenal_.add_money(-200);
+            cs_has_defuse_kit_ = true;
+            last_bought_defuser_ = true;
+            bought_any = true;
+        }
+        if (bought_any) {
+            mod_arsenal_.refill_all_ammo();
+            upload_active_viewmodel();
+            play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
+        }
+    }, "Automatically buy optimal CS armor and primary weapon");
+
+    console_.register_command("chooseteam", [this](const std::vector<std::string>&) {
+        toggle_team_menu();
+    }, "Open the Counter-Strike team selection menu");
+
+    console_.register_command("jointeam", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            toggle_team_menu();
+            return;
+        }
+        int opt = 0;
+        const std::string t = formats::to_lower_ascii(args[1]);
+        if (t == "1" || t == "t" || t == "terrorist") opt = 1;
+        else if (t == "2" || t == "ct" || t == "counter-terrorist") opt = 2;
+        else if (t == "5" || t == "auto") opt = 5;
+        else if (t == "6" || t == "spec" || t == "spectator") opt = 6;
+        if (opt != 0) {
+            team_menu_select(opt);
+            if (opt == 1 || opt == 2 || opt == 5) {
+                reset_cs_round_spawn(true);
+            }
+        }
+    }, "Join a Counter-Strike team (1=T, 2=CT, 5=Auto, 6=Spectator)");
+
+    console_.register_command("drop", [this](const std::vector<std::string>&) {
+        (void)drop_active_weapon();
+    }, "Drop the currently equipped weapon");
+
+    console_.register_command("lastinv", [this](const std::vector<std::string>&) {
+        (void)switch_last_weapon();
+    }, "Switch to the last equipped weapon");
+
+    for (int s = 1; s <= 5; ++s) {
+        console_.register_command("slot" + std::to_string(s), [this, s](const std::vector<std::string>&) {
+            if (buy_menu_open_) {
+                (void)buy_menu_select_number(s);
+                return;
+            }
+            if (team_menu_open_) {
+                team_menu_select(s);
+                return;
+            }
+            select_weapon(static_cast<world::WeaponId>(s - 1));
+        }, "Select HUD weapon slot " + std::to_string(s));
+    }
+
+    console_.register_command("invnext", [this](const std::vector<std::string>&) {
+        cycle_weapon(1);
+    }, "Select next weapon");
+
+    console_.register_command("invprev", [this](const std::vector<std::string>&) {
+        cycle_weapon(-1);
+    }, "Select previous weapon");
+
+    console_.register_command("kill", [this](const std::vector<std::string>&) {
+        const bool prev_god = god_mode_;
+        god_mode_ = false;
+        apply_damage(10000.0f, true);
+        god_mode_ = prev_god;
+    }, "Commit suicide");
+
+    console_.register_command("alias", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Defined aliases (" + std::to_string(console_aliases_.size()) + "):");
+            for (const auto& [k, v] : console_aliases_) {
+                console_.print("  " + k + " = \"" + v + "\"");
+            }
+            return;
+        }
+        const std::string name = formats::to_lower_ascii(args[1]);
+        if (args.size() == 2) {
+            auto it = console_aliases_.find(name);
+            console_.print(it != console_aliases_.end() ? (name + " = \"" + it->second + "\"") : ("Unknown alias: " + name));
+            return;
+        }
+        std::string body;
+        for (std::size_t i = 2; i < args.size(); ++i) {
+            if (i > 2) body.push_back(' ');
+            body += args[i];
+        }
+        console_aliases_[name] = body;
+        console_.register_command(name, [this, name](const std::vector<std::string>&) {
+            if (auto it = console_aliases_.find(name); it != console_aliases_.end()) {
+                console_.execute_line(it->second);
+            }
+        }, "User console alias");
+    }, "Create or inspect a GoldSrc console alias");
+
+    console_.register_command("bind", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Key bindings (" + std::to_string(key_binds_.size()) + "):");
+            for (const auto& [k, v] : key_binds_) {
+                console_.print("  \"" + k + "\" = \"" + v + "\"");
+            }
+            return;
+        }
+        const std::string key = formats::to_lower_ascii(args[1]);
+        if (args.size() == 2) {
+            auto it = key_binds_.find(key);
+            console_.print(it != key_binds_.end() ? ("\"" + key + "\" = \"" + it->second + "\"") : ("\"" + key + "\" is not bound"));
+            return;
+        }
+        std::string cmd;
+        for (std::size_t i = 2; i < args.size(); ++i) {
+            if (i > 2) cmd.push_back(' ');
+            cmd += args[i];
+        }
+        key_binds_[key] = cmd;
+    }, "Bind a key to a GoldSrc console command");
 
     console_.register_command("mod_info", [this](const std::vector<std::string>&) {
         console_.print("Mod: " + mod_manifest_.game_title + " (dir=" + mod_manifest_.mod_dir_name +
@@ -1082,6 +1384,7 @@ u32 Engine::register_wad_bytes(std::span<const u8> wad_bytes) {
 }
 
 void Engine::register_external_asset(std::string relative_path, std::vector<u8> bytes) {
+    missing_sound_cache_.clear();
     const std::string key = normalize_rel_key(relative_path);
     if (key.empty() || bytes.empty()) return;
     if (key.size() > 4 && key.substr(key.size() - 4) == ".wav") {
@@ -1108,6 +1411,7 @@ void Engine::unregister_external_asset(std::string_view relative_path) {
 }
 
 void Engine::clear_registered_assets() {
+    missing_sound_cache_.clear();
     {
         std::scoped_lock lock(asset_mutex_);
         registered_wad_textures_.clear();
@@ -1865,11 +2169,17 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     projectiles_.clear();
     beam_trails_.clear();
     rpg_laser_dot_visible_ = false;
+    missing_sound_cache_.clear();
     if (!pending_transition_.active) {
+        const bool is_cs_mod = (mod_manifest_.kind == formats::ModKind::CounterStrike);
         health_f_ = 100.0f;
-        suit_f_ = 25.0f;
+        suit_f_ = is_cs_mod ? 0.0f : 25.0f;
         hud_health_ = 100;
-        hud_suit_ = 25;
+        hud_suit_ = is_cs_mod ? 0 : 25;
+        if (is_cs_mod) {
+            cs_has_helmet_ = false;
+            cs_has_defuse_kit_ = false;
+        }
         drown_timer_ = 0.0f;
         player_dead_ = false;
         flashlight_on_ = false;
@@ -2025,7 +2335,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             desc.volume = amb.volume;
             desc.max_distance = amb.max_distance;
             desc.loop = true;
-            const u32 h = audio_.play(desc);
+            const u32 h = play_sound_auto(desc);
             if (h != 0u && amb.id > 0) {
                 ambient_voices_[amb.id] = h;
             }
@@ -2087,8 +2397,12 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     world_info_.has_custom_skybox = custom_sky;
     has_world_ = true;
 
-    // Extract multiplayer spawn points (info_player_deathmatch / info_player_coop / info_player_start)
+    // Extract multiplayer & CS 1.6 team spawn points (CT = info_player_start, T = info_player_deathmatch)
     mp_spawn_points_.clear();
+    ct_spawns_.clear();
+    t_spawns_.clear();
+    ct_spawn_cursor_ = 0;
+    t_spawn_cursor_ = 0;
     for (const auto& e : mesh.entities) {
         const bool is_dm = (e.classname == "info_player_deathmatch");
         const bool is_coop = (e.classname == "info_player_coop");
@@ -2107,6 +2421,14 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         sp.yaw = (90.0f - angle_deg) * (math::kPi / 180.0f);
         sp.team = net::TeamId::None;
         mp_spawn_points_.push_back(sp);
+        if (is_sp) {
+            ct_spawns_.push_back({sp.eye_yup, sp.yaw});
+        } else if (is_dm) {
+            t_spawns_.push_back({sp.eye_yup, sp.yaw});
+        }
+    }
+    if (mod_manifest_.kind == formats::ModKind::CounterStrike && !pending_transition_.active) {
+        reset_cs_round_spawn(false);
     }
 
     if (net_server_.is_running()) {
@@ -2351,7 +2673,7 @@ void Engine::toggle_flashlight() {
     const std::string sfx = audio_.has_clip("items/flashlight1.wav")
         ? "items/flashlight1.wav"
         : "buttons/button9.wav";
-    audio_.play({sfx, {}, false, 0.65f, flashlight_on_ ? 1.05f : 0.92f});
+    play_sound_auto({sfx, {}, false, 0.65f, flashlight_on_ ? 1.05f : 0.92f});
 }
 
 void Engine::refresh_mod_from_assets() {
@@ -2428,11 +2750,28 @@ void Engine::refresh_mod_from_assets() {
         }
     }
 
+    missing_sound_cache_.clear();
+
+    // Auto-execute mounted mod config files (server.cfg, game.cfg, listenserver.cfg)
+    for (const char* cfg_name : {"server.cfg", "game.cfg", "listenserver.cfg"}) {
+        if (auto cfg_bytes = read_ui_asset_bytes(cfg_name); !cfg_bytes.empty()) {
+            const std::string_view cfg_txt(reinterpret_cast<const char*>(cfg_bytes.data()), cfg_bytes.size());
+            (void)console_.execute_config(cfg_txt);
+        }
+    }
+
     if (mod_manifest_.kind == formats::ModKind::CounterStrike) {
         auto catalog = world::discover_mod_weapons(world::ModProfile::CounterStrike, v_mdls, weapon_txts, wavs);
         mod_arsenal_.configure(world::ModProfile::CounterStrike, std::move(catalog));
-        mod_arsenal_.set_money(static_cast<int>(console_.get_float("mp_startmoney", 800.0f)));
         mod_arsenal_.reset_loadout(cs_player_team_);
+        mod_arsenal_.set_money(static_cast<int>(console_.get_float("mp_startmoney", 800.0f)));
+        hud_suit_ = 0;
+        suit_f_ = 0.0f;
+        cs_has_helmet_ = false;
+        cs_has_defuse_kit_ = false;
+        cs_round_.set_freeze_time(console_.get_float("mp_freezetime", 3.0f));
+        cs_round_.set_round_time(console_.get_float("mp_roundtime", 2.5f) * 60.0f);
+        cs_round_.set_c4_timer(console_.get_float("mp_c4timer", 45.0f));
         cs_round_.reset();
     } else if (mod_manifest_.kind != formats::ModKind::HalfLife && (!v_mdls.empty() || !weapon_txts.empty())) {
         auto catalog = world::discover_mod_weapons(world::ModProfile::GenericGoldSrc, v_mdls, weapon_txts, wavs);
@@ -2533,16 +2872,115 @@ std::vector<u8> Engine::read_ui_asset_bytes(std::string_view rel_path) {
     return {};
 }
 
+namespace {
+
+std::string normalize_sound_clip_path(std::string_view clip_path) {
+    std::string norm;
+    norm.reserve(clip_path.size());
+    for (char c : clip_path) {
+        if (c == '\\') norm.push_back('/');
+        else norm.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    while (!norm.empty() && (norm.front() == '/' || norm.front() == '*' || norm.front() == '!' || norm.front() == '#')) {
+        norm.erase(norm.begin());
+    }
+    if (norm.rfind("sound/", 0u) == 0u) {
+        norm.erase(0u, 6u);
+    }
+    return norm;
+}
+
+} // namespace
+
+bool Engine::ensure_sound_loaded(std::string_view clip_path) {
+    const std::string norm = normalize_sound_clip_path(clip_path);
+    if (norm.empty()) {
+        return false;
+    }
+    if (audio_.has_clip(norm)) {
+        return true;
+    }
+    if (missing_sound_cache_.count(norm) > 0u) {
+        return false;
+    }
+
+    std::vector<std::string> candidates;
+    candidates.reserve(6u);
+    candidates.push_back(norm);
+
+    // Smart CS 1.6 / GoldSrc mod filename fallbacks when exact WAV variant is absent
+    auto push_unique = [&](std::string cand) {
+        if (!cand.empty() && std::find(candidates.begin(), candidates.end(), cand) == candidates.end()) {
+            candidates.push_back(std::move(cand));
+        }
+    };
+    if (norm == "weapons/usp_unsil-1.wav") {
+        push_unique("weapons/usp1.wav");
+        push_unique("weapons/usp_unsil-2.wav");
+        push_unique("weapons/usp2.wav");
+    } else if (norm == "weapons/m4a1_unsil-1.wav") {
+        push_unique("weapons/m4a1-1.wav");
+        push_unique("weapons/m4a1_unsil-2.wav");
+        push_unique("weapons/m4a1-2.wav");
+    } else if (const auto pos = norm.find("_unsil-1.wav"); pos != std::string::npos) {
+        const std::string prefix = norm.substr(0u, pos);
+        push_unique(prefix + "-1.wav");
+        push_unique(prefix + "1.wav");
+        push_unique(prefix + "_unsil-2.wav");
+    }
+
+    if (norm.size() > 6u && norm.compare(norm.size() - 6u, 6u, "-1.wav") == 0) {
+        const std::string stem = norm.substr(0u, norm.size() - 6u);
+        push_unique(stem + "-2.wav");
+        push_unique(stem + "1.wav");
+        push_unique(stem + "2.wav");
+    } else if (norm.size() > 6u && norm.compare(norm.size() - 6u, 6u, "-2.wav") == 0) {
+        const std::string stem = norm.substr(0u, norm.size() - 6u);
+        push_unique(stem + "-1.wav");
+        push_unique(stem + "1.wav");
+    } else if (norm.size() > 5u && norm.compare(norm.size() - 5u, 5u, "1.wav") == 0) {
+        const std::string stem = norm.substr(0u, norm.size() - 5u);
+        push_unique(stem + "-1.wav");
+        push_unique(stem + "2.wav");
+    }
+
+    for (const std::string& cand : candidates) {
+        std::vector<u8> bytes = read_ui_asset_bytes("sound/" + cand);
+        if (bytes.empty()) {
+            if (auto vb = vfs_.read_file("sound/" + cand); vb && !vb.value().empty()) {
+                bytes = std::move(vb.value());
+            }
+        }
+        if (!bytes.empty() && audio_.load_wav_bytes(norm, bytes)) {
+            return true;
+        }
+    }
+
+    missing_sound_cache_.insert(norm);
+    return false;
+}
+
+u32 Engine::play_sound_auto(const audio::PlayDesc& desc) {
+    const std::string norm = normalize_sound_clip_path(desc.clip_name);
+    if (norm.empty()) {
+        return 0u;
+    }
+    (void)ensure_sound_loaded(norm);
+    audio::PlayDesc resolved = desc;
+    resolved.clip_name = norm;
+    return audio_.play(resolved);
+}
+
 void Engine::play_ui_sound(bool click) {
     if (click) {
-        if (audio_.has_clip("ui/buttonclick.wav")) {
-            audio_.play({"ui/buttonclick.wav", {}, false, 0.72f, 1.0f});
-        } else if (audio_.has_clip("buttons/button9.wav")) {
-            audio_.play({"buttons/button9.wav", {}, false, 0.55f, 1.0f});
+        if (ensure_sound_loaded("ui/buttonclick.wav")) {
+            play_sound_auto({"ui/buttonclick.wav", {}, false, 0.72f, 1.0f});
+        } else if (ensure_sound_loaded("buttons/button9.wav")) {
+            play_sound_auto({"buttons/button9.wav", {}, false, 0.55f, 1.0f});
         }
     } else {
-        if (audio_.has_clip("ui/buttonrollover.wav")) {
-            audio_.play({"ui/buttonrollover.wav", {}, false, 0.55f, 1.0f});
+        if (ensure_sound_loaded("ui/buttonrollover.wav")) {
+            play_sound_auto({"ui/buttonrollover.wav", {}, false, 0.55f, 1.0f});
         }
     }
 }
@@ -2711,10 +3149,10 @@ bool Engine::buy_menu_select_number(int num) {
             if (mod_arsenal_.money() >= cost) {
                 mod_arsenal_.set_money(mod_arsenal_.money() - cost);
                 mod_arsenal_.refill_all_ammo();
-                audio_.play({"items/9mmclip1.wav", {}, false, 0.70f, 1.0f});
+                play_sound_auto({"items/9mmclip1.wav", {}, false, 0.70f, 1.0f});
                 return true;
             }
-            audio_.play({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+            play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
             return false;
         }
         if (num == 8) {
@@ -2732,8 +3170,9 @@ bool Engine::buy_menu_select_number(int num) {
             mod_arsenal_.set_money(mod_arsenal_.money() - 650);
             hud_suit_ = 100;
             suit_f_ = 100.0f;
+            last_bought_vest_ = true;
             buy_menu_open_ = false;
-            audio_.play({"items/ammopickup2.wav", {}, false, 0.72f, 1.0f});
+            play_sound_auto({"items/ammopickup2.wav", {}, false, 0.72f, 1.0f});
             return true;
         }
         if (num == 2 && mod_arsenal_.money() >= 1000) {
@@ -2741,8 +3180,9 @@ bool Engine::buy_menu_select_number(int num) {
             hud_suit_ = 100;
             suit_f_ = 100.0f;
             cs_has_helmet_ = true;
+            last_bought_helmet_ = true;
             buy_menu_open_ = false;
-            audio_.play({"items/ammopickup2.wav", {}, false, 0.72f, 1.0f});
+            play_sound_auto({"items/ammopickup2.wav", {}, false, 0.72f, 1.0f});
             return true;
         }
         if (num == 3) return mod_arsenal_.buy_weapon("weapon_flashbang", cs_player_team_) && ((buy_menu_open_ = false), upload_active_viewmodel(), true);
@@ -2751,11 +3191,12 @@ bool Engine::buy_menu_select_number(int num) {
         if (num == 6 && cs_player_team_ == 2 && mod_arsenal_.money() >= 200) {
             mod_arsenal_.set_money(mod_arsenal_.money() - 200);
             cs_has_defuse_kit_ = true;
+            last_bought_defuser_ = true;
             buy_menu_open_ = false;
-            audio_.play({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
+            play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
             return true;
         }
-        audio_.play({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+        play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
         return false;
     }
 
@@ -2768,12 +3209,14 @@ bool Engine::buy_menu_select_number(int num) {
         if (idx == num) {
             const bool ok = mod_arsenal_.buy_weapon(d->classname, cs_player_team_);
             if (ok) {
+                if (d->hud_slot == 1u) last_bought_primary_ = d->classname;
+                else if (d->hud_slot == 2u) last_bought_secondary_ = d->classname;
                 buy_menu_open_ = false;
                 buy_menu_category_ = 0;
                 upload_active_viewmodel();
-                audio_.play({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
+                play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
             } else {
-                audio_.play({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+                play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
             }
             return ok;
         }
@@ -2858,6 +3301,75 @@ void Engine::cycle_weapon(int direction) {
     }
     weapons_.cycle_weapon(direction);
     upload_active_viewmodel();
+}
+
+bool Engine::drop_active_weapon() {
+    if (!mod_arsenal_.is_active()) {
+        return false;
+    }
+    if (!mod_arsenal_.drop_active()) {
+        return false;
+    }
+    upload_active_viewmodel();
+    play_sound_auto({"items/gunpickup2.wav", {}, false, 0.65f, 0.90f});
+    return true;
+}
+
+bool Engine::switch_last_weapon() {
+    if (!mod_arsenal_.is_active()) {
+        return false;
+    }
+    if (!mod_arsenal_.select_last_weapon()) {
+        return false;
+    }
+    upload_active_viewmodel();
+    return true;
+}
+
+void Engine::reset_cs_round_spawn(bool reset_loadout) {
+    Vec3 spawn_eye = world_info_.spawn_position;
+    f32 spawn_yaw = world_info_.spawn_yaw_radians;
+    if (cs_player_team_ == 2u && !ct_spawns_.empty()) {
+        const auto& sp = ct_spawns_[ct_spawn_cursor_++ % ct_spawns_.size()];
+        spawn_eye = sp.eye_yup;
+        spawn_yaw = sp.yaw_rad;
+    } else if (cs_player_team_ == 1u && !t_spawns_.empty()) {
+        const auto& sp = t_spawns_[t_spawn_cursor_++ % t_spawns_.size()];
+        spawn_eye = sp.eye_yup;
+        spawn_yaw = sp.yaw_rad;
+    }
+
+    const bool was_dead = player_dead_;
+    player_.spawn_at_yup(spawn_eye, spawn_yaw);
+    restored_view_yaw_ = spawn_yaw;
+    restored_view_pitch_ = 0.0f;
+    has_restored_view_angles_ = true;
+
+    hud_health_ = 100;
+    health_f_ = 100.0f;
+    player_dead_ = false;
+    drown_timer_ = 0.0f;
+    flashlight_on_ = false;
+    flash_rgba_[3] = 0.0f;
+
+    if (was_dead || reset_loadout) {
+        hud_suit_ = 0;
+        suit_f_ = 0.0f;
+        cs_has_helmet_ = false;
+        cs_has_defuse_kit_ = false;
+        if (mod_arsenal_.is_active()) {
+            const int preserved_money = mod_arsenal_.money();
+            mod_arsenal_.reset_loadout(cs_player_team_);
+            mod_arsenal_.set_money(preserved_money);
+        }
+        {
+            std::scoped_lock lock(asset_mutex_);
+            uploaded_vm_path_.clear();
+            uploaded_vm_weapon_ = world::WeaponId::Count;
+            remote_player_mdl_dirty_ = true;
+        }
+        upload_active_viewmodel();
+    }
 }
 
 void Engine::spawn_impact_sparks(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, int count) {
@@ -2948,10 +3460,10 @@ void Engine::spawn_bullet_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc) {
 void Engine::detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damage, f32 radius) {
     spawn_impact_sparks(pos_goldsrc, normal_goldsrc, 18);
     const Vec3 hit_y = physics::BspCollisionWorld::goldsrc_to_yup(pos_goldsrc);
-    const std::string exp_sfx = audio_.has_clip("weapons/explode3.wav")
+    const std::string exp_sfx = ensure_sound_loaded("weapons/explode3.wav")
         ? "weapons/explode3.wav"
         : "weapons/cbar_hit1.wav";
-    audio_.play({exp_sfx, hit_y, true, 0.95f, 0.95f});
+    play_sound_auto({exp_sfx, hit_y, true, 0.95f, 0.95f});
     trigger_screen_flash(1.0f, 0.72f, 0.28f, 0.16f);
 
     if (radius > 1.0f) {
@@ -3065,7 +3577,7 @@ void Engine::step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc) {
             if (pr.kind == world::ProjectileKind::CrossbowBolt) {
                 (void)world_sim_.damage_npc(hit_npc, pr.damage);
                 spawn_impact_sparks(npc_hit_pos, {0.0f, 0.0f, 1.0f}, 6);
-                audio_.play({"weapons/xbow_hitbod1.wav", physics::BspCollisionWorld::goldsrc_to_yup(npc_hit_pos), true, 0.85f, 1.0f});
+                play_sound_auto({"weapons/xbow_hitbod1.wav", physics::BspCollisionWorld::goldsrc_to_yup(npc_hit_pos), true, 0.85f, 1.0f});
                 dead = true;
             } else if (pr.kind == world::ProjectileKind::HandGrenade) {
                 // Bounce slightly off NPC
@@ -3091,7 +3603,7 @@ void Engine::step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc) {
                 pr.vel_g.y *= 0.72f;
                 pr.vel_g.z *= 0.65f;
                 if (std::abs(vn) > 60.0f) {
-                    audio_.play({"weapons/g_bounce1.wav", physics::BspCollisionWorld::goldsrc_to_yup(pr.pos_g), true, 0.7f, 1.0f});
+                    play_sound_auto({"weapons/g_bounce1.wav", physics::BspCollisionWorld::goldsrc_to_yup(pr.pos_g), true, 0.7f, 1.0f});
                 }
             } else if (pr.kind == world::ProjectileKind::CrossbowBolt) {
                 if (tr.hit_entity_id >= 0) {
@@ -3099,7 +3611,7 @@ void Engine::step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc) {
                 }
                 spawn_impact_sparks(tr.end_pos, tr.plane_normal, 6);
                 spawn_bullet_decal(tr.end_pos, tr.plane_normal);
-                audio_.play({"weapons/xbow_hit1.wav", physics::BspCollisionWorld::goldsrc_to_yup(tr.end_pos), true, 0.7f, 1.0f});
+                play_sound_auto({"weapons/xbow_hit1.wav", physics::BspCollisionWorld::goldsrc_to_yup(tr.end_pos), true, 0.7f, 1.0f});
                 dead = true;
             } else {
                 detonate_explosion(tr.end_pos, tr.plane_normal, pr.damage, pr.splash_radius);
@@ -3248,7 +3760,7 @@ void Engine::apply_damage(f32 amount, bool bypass_armor) {
     hud_health_ = static_cast<int>(std::ceil(health_f_));
     hud_suit_ = static_cast<int>(std::ceil(suit_f_));
     trigger_screen_flash(0.92f, 0.08f, 0.06f, std::clamp(amount / 65.0f, 0.22f, 0.65f));
-    audio_.play({"player/pl_pain2.wav", {}, false, 0.78f, 1.0f});
+    play_sound_auto({"player/pl_pain2.wav", {}, false, 0.78f, 1.0f});
 
     if (health_f_ <= 0.0f) {
         player_dead_ = true;
@@ -3259,6 +3771,11 @@ void Engine::apply_damage(f32 amount, bool bypass_armor) {
 }
 
 void Engine::respawn_player() {
+    if (mod_manifest_.kind == formats::ModKind::CounterStrike) {
+        reset_cs_round_spawn(true);
+        play_sound_auto({"items/suitchargeok1.wav", {}, false, 0.7f, 1.0f});
+        return;
+    }
     player_dead_ = false;
     health_f_ = 100.0f;
     suit_f_ = 25.0f;
@@ -3276,7 +3793,7 @@ void Engine::respawn_player() {
         remote_player_mdl_dirty_ = true;
     }
     upload_active_viewmodel();
-    audio_.play({"items/suitchargeok1.wav", {}, false, 0.7f, 1.0f});
+    play_sound_auto({"items/suitchargeok1.wav", {}, false, 0.7f, 1.0f});
 }
 
 Result<bool> Engine::host_lan_server(u16 port, u32 max_players, std::string hostname) {
@@ -3832,7 +4349,7 @@ void Engine::update_viewmodel_animation() {
         for (const auto& ev : sq.events) {
             if (ev.frame > vm_last_event_frame_ && ev.frame <= cur_frame) {
                 if (ev.event == 5004 && !ev.options.empty()) {
-                    audio_.play({ev.options, {}, false, 0.72f, 1.0f});
+                    play_sound_auto({ev.options, {}, false, 0.72f, 1.0f});
                 }
             }
         }
@@ -3901,6 +4418,55 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     audio_.set_master_volume(console_.get_float("volume", 0.8f));
     audio_.set_muted(console_.get_bool("snd_mute", false));
 
+    const bool is_cs_mode = (mod_manifest_.kind == formats::ModKind::CounterStrike && mod_arsenal_.is_active());
+    if (is_cs_mode) {
+        // Handle sv_restart / sv_restartround CVar trigger
+        const f32 req_restart = std::max(console_.get_float("sv_restart", 0.0f),
+                                         console_.get_float("sv_restartround", 0.0f));
+        if (req_restart > 0.0f) {
+            cs_restart_timer_ = std::clamp(req_restart, 0.1f, 60.0f);
+            console_.set_cvar("sv_restart", "0");
+            console_.set_cvar("sv_restartround", "0");
+            console_.print("The game will restart in " + std::to_string(static_cast<int>(std::ceil(cs_restart_timer_))) + " SECOND(S)");
+        }
+        if (cs_restart_timer_ > 0.0f) {
+            cs_restart_timer_ -= dt;
+            if (cs_restart_timer_ <= 0.0f) {
+                cs_restart_timer_ = 0.0f;
+                cs_round_.set_freeze_time(console_.get_float("mp_freezetime", 3.0f));
+                cs_round_.set_round_time(console_.get_float("mp_roundtime", 2.5f) * 60.0f);
+                cs_round_.set_c4_timer(console_.get_float("mp_c4timer", 45.0f));
+                cs_round_.reset();
+                mod_arsenal_.set_money(static_cast<int>(console_.get_float("mp_startmoney", 800.0f)));
+                reset_cs_round_spawn(true);
+                console_.print("Game Commencing!");
+            }
+        }
+
+        // Sync CS round CVars and step round state machine (runs even while dead so round resets!)
+        cs_round_.set_freeze_time(console_.get_float("mp_freezetime", 3.0f));
+        cs_round_.set_round_time(console_.get_float("mp_roundtime", 2.5f) * 60.0f);
+        cs_round_.set_c4_timer(console_.get_float("mp_c4timer", 45.0f));
+        const bool ct_alive = (cs_player_team_ == 2u) ? !player_dead_ : true;
+        const bool t_alive = (cs_player_team_ == 1u) ? !player_dead_ : true;
+        if (cs_round_.step(dt, ct_alive, t_alive)) {
+            const auto& rev = cs_round_.last_event();
+            if (rev.round_ended) {
+                const int award = (cs_player_team_ == 2u) ? rev.ct_money_award : rev.t_money_award;
+                mod_arsenal_.add_money(award);
+                if (!rev.banner.empty()) {
+                    console_.print(rev.banner + " (+$" + std::to_string(award) + ")");
+                }
+                play_sound_auto({rev.ct_won ? "radio/ctwin.wav" : "radio/terwin.wav", {}, false, 0.80f, 1.0f});
+            } else if (rev.new_round_started) {
+                reset_cs_round_spawn(false);
+                play_sound_auto({"radio/locknload.wav", {}, false, 0.75f, 1.0f});
+            } else if (rev.freeze_ended) {
+                play_sound_auto({"radio/com_go.wav", {}, false, 0.75f, 1.0f});
+            }
+        }
+    }
+
     if (player_dead_) {
         if (net_client_.state() != net::ClientConnState::Disconnected) {
             net_client_.send_user_cmd(cmd, static_cast<u8>(weapons_.active_weapon()), dt, net_clock_s_);
@@ -3926,11 +4492,20 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     }
 
     physics::MoveParams mp{};
-    mp.gravity        = console_.get_float("sv_gravity", 800.0f);
-    mp.max_speed      = console_.get_float("sv_maxspeed", 320.0f);
-    mp.friction       = console_.get_float("sv_friction", 4.0f);
-    mp.accelerate     = console_.get_float("sv_accelerate", 10.0f);
-    mp.air_accelerate = console_.get_float("sv_airaccelerate", 10.0f);
+    mp.gravity          = console_.get_float("sv_gravity", 800.0f);
+    mp.sv_gravity       = mp.gravity;
+    mp.max_speed        = console_.get_float("sv_maxspeed", 320.0f);
+    mp.friction         = console_.get_float("sv_friction", 4.0f);
+    mp.sv_friction      = mp.friction;
+    mp.accelerate       = console_.get_float("sv_accelerate", 10.0f);
+    mp.sv_accelerate    = mp.accelerate;
+    mp.air_accelerate   = console_.get_float("sv_airaccelerate", 10.0f);
+    mp.sv_airaccelerate = mp.air_accelerate;
+    mp.sv_stopspeed     = console_.get_float("sv_stopspeed", 100.0f);
+    mp.sv_stepsize      = console_.get_float("sv_stepsize", 18.0f);
+    mp.cs_movement      = is_cs_mode;
+    mp.frozen           = is_cs_mode && cs_round_.is_freeze_time();
+    mp.weapon_max_speed = mod_arsenal_.is_active() ? mod_arsenal_.active_max_speed() : 250.0f;
     player_.set_params(mp);
 
     const f32 cp = std::cos(cmd.pitch);
@@ -4023,25 +4598,25 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     const bool footsteps_on = console_.get_bool("snd_footsteps", true);
     if (footsteps_on) {
         if (ev.jumped) {
-            audio_.play({"player/pl_jump1.wav", {}, false, 0.55f, 1.0f});
+            play_sound_auto({"player/pl_jump1.wav", {}, false, 0.55f, 1.0f});
         }
         if (ev.landed) {
             const f32 vol = std::clamp(ev.land_speed / 500.0f, 0.30f, 0.95f);
-            audio_.play({"player/pl_land1.wav", {}, false, vol, 1.0f});
+            play_sound_auto({"player/pl_land1.wav", {}, false, vol, 1.0f});
         }
         if (ev.entered_water || ev.exited_water) {
-            audio_.play({"player/pl_splash1.wav", {}, false, 0.72f, ev.entered_water ? 1.0f : 1.15f});
+            play_sound_auto({"player/pl_splash1.wav", {}, false, 0.72f, ev.entered_water ? 1.0f : 1.15f});
         }
         if (ev.footstep) {
             const bool alt = ((++footstep_toggle_) & 1u) != 0;
-            audio_.play({alt ? "player/pl_step1.wav" : "player/pl_step2.wav", {}, false, 0.45f, alt ? 0.97f : 1.04f});
+            play_sound_auto({alt ? "player/pl_step1.wav" : "player/pl_step2.wav", {}, false, 0.45f, alt ? 0.97f : 1.04f});
         }
         if (ev.ladder_step) {
             const bool alt = ((++footstep_toggle_) & 1u) != 0;
-            audio_.play({"player/pl_ladder1.wav", {}, false, 0.52f, alt ? 0.95f : 1.06f});
+            play_sound_auto({"player/pl_ladder1.wav", {}, false, 0.52f, alt ? 0.95f : 1.06f});
         }
         if (ev.water_step) {
-            audio_.play({"player/pl_wade1.wav", {}, false, 0.50f, 1.0f});
+            play_sound_auto({"player/pl_wade1.wav", {}, false, 0.50f, 1.0f});
         }
     }
 
@@ -4080,9 +4655,6 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
 
     const Vec3 eye_yup = player_.eye_position_yup();
 
-    if (mod_arsenal_.is_active() && mod_arsenal_.profile() == world::ModProfile::CounterStrike) {
-        (void)cs_round_.step(dt, !player_dead_, true);
-    }
 
     // Step weapons (ModArsenal for CS/mods, WeaponArsenal for Half-Life 1)
     world::WeaponFireEvent fire_ev{};
@@ -4129,7 +4701,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         );
     }
     if (!aux_sound.empty()) {
-        audio_.play({aux_sound, {}, false, 0.72f, 1.0f});
+        play_sound_auto({aux_sound, {}, false, 0.72f, 1.0f});
     }
     if (fired) {
         const Vec3 right_yup{std::cos(cmd.yaw), 0.0f, std::sin(cmd.yaw)};
@@ -4217,10 +4789,10 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                 }
                 if (!fire_ev.melee && p == 0) {
                     const Vec3 hit_y = physics::BspCollisionWorld::goldsrc_to_yup(tr.end_pos);
-                    const std::string impact_sfx = audio_.has_clip("weapons/ric1.wav")
+                    const std::string impact_sfx = ensure_sound_loaded("weapons/ric1.wav")
                                                        ? "weapons/ric1.wav"
                                                        : "weapons/cbar_hit1.wav";
-                    audio_.play({impact_sfx, hit_y, true, 0.35f, 1.35f});
+                    play_sound_auto({impact_sfx, hit_y, true, 0.35f, 1.35f});
                 }
                 if (tr.hit_entity_id >= 0) {
                     (void)world_sim_.damage_entity(tr.hit_entity_id, fire_ev.damage_per_pellet);
@@ -4243,10 +4815,10 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             if (did_impact && fire_ev.explosive && fire_ev.splash_radius > 1.0f) {
                 spawn_impact_sparks(impact_pos_g, impact_normal_g, 14);
                 const Vec3 hit_y = physics::BspCollisionWorld::goldsrc_to_yup(impact_pos_g);
-                const std::string exp_sfx = audio_.has_clip("weapons/explode3.wav")
+                const std::string exp_sfx = ensure_sound_loaded("weapons/explode3.wav")
                     ? "weapons/explode3.wav"
                     : "weapons/cbar_hit1.wav";
-                audio_.play({exp_sfx, hit_y, true, 0.90f, 0.95f});
+                play_sound_auto({exp_sfx, hit_y, true, 0.90f, 0.95f});
                 for (std::size_t ni = 0; ni < world_sim_.npcs().size(); ++ni) {
                     const auto& npc = world_sim_.npcs()[ni];
                     if (!npc.alive || npc.id == direct_npc_hit_id) continue;
@@ -4267,7 +4839,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         const std::string& sfx = (fire_ev.melee && hit_anything && !fire_ev.hit_sound.empty())
                                      ? fire_ev.hit_sound
                                      : fire_ev.fire_sound;
-        audio_.play({sfx, {}, false, 0.85f, 1.0f});
+        play_sound_auto({sfx, {}, false, 0.85f, 1.0f});
     }
 
     // Step dynamic impact sparks (gravity + billboard emission) and upload oriented bullet decals
@@ -4360,7 +4932,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             desc.volume = sev.volume;
             desc.pitch = sev.pitch;
             desc.loop = sev.loop;
-            const u32 h = audio_.play(desc);
+            const u32 h = play_sound_auto(desc);
             if (h != 0u && sev.ambient_id > 0 && sev.loop) {
                 ambient_voices_[sev.ambient_id] = h;
             }
@@ -4379,10 +4951,10 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         if (fx.kind == world::WorldFxKind::Explosion) {
             spawn_impact_sparks(pos_g, {0.0f, 0.0f, 1.0f}, 16);
             try_preload_sound("weapons/explode3.wav");
-            const std::string exp_sfx = audio_.has_clip("weapons/explode3.wav")
+            const std::string exp_sfx = ensure_sound_loaded("weapons/explode3.wav")
                 ? "weapons/explode3.wav"
                 : "weapons/cbar_hit1.wav";
-            audio_.play({exp_sfx, fx.position_yup, true, 0.95f, 0.95f});
+            play_sound_auto({exp_sfx, fx.position_yup, true, 0.95f, 0.95f});
             shake_timer_ = std::max(shake_timer_, 0.65f);
             shake_amplitude_ = std::max(shake_amplitude_, std::clamp(fx.magnitude * 0.08f, 2.0f, 12.0f));
             if (fx.radius > 1.0f && fx.magnitude > 0.0f) {
@@ -4431,7 +5003,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             spawn_impact_sparks(pos_g, {0.0f, 0.0f, 1.0f}, 8);
             try_preload_sound("buttons/spark1.wav");
             if (audio_.has_clip("buttons/spark1.wav")) {
-                audio_.play({"buttons/spark1.wav", fx.position_yup, true, 0.75f, 1.0f});
+                play_sound_auto({"buttons/spark1.wav", fx.position_yup, true, 0.75f, 1.0f});
             }
         }
     }
@@ -4469,7 +5041,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             desc.spatial = next_clip.spatial;
             desc.volume = next_clip.volume;
             desc.max_distance = 1400.0f;
-            (void)audio_.play(desc);
+            (void)play_sound_auto(desc);
             const f32 measured = audio_.clip_duration_seconds(next_clip.clip_path);
             const f32 dur_s = (measured > 0.0f) ? measured : 0.45f;
             sentence_wait_timer_ = std::max(0.08f, dur_s + 0.04f);
@@ -4674,7 +5246,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             player_dead_ = (ls->flags & net::kStateAlive) == 0u;
             if (hud_health_ < prev_hp) {
                 trigger_screen_flash(0.92f, 0.08f, 0.06f, 0.35f);
-                audio_.play({"player/pl_pain2.wav", {}, false, 0.78f, 1.0f});
+                play_sound_auto({"player/pl_pain2.wav", {}, false, 0.78f, 1.0f});
             }
         }
 
@@ -4701,7 +5273,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         for (const auto& hc : net_client_.take_hit_confirm_events()) {
             hitmarker_timer_ = hc.killed ? 0.32f : 0.18f;
             hitmarker_kill_ = hc.killed;
-            audio_.play({hc.killed ? "buttons/blip2.wav" : "buttons/blip1.wav", {}, false, 0.55f, hc.killed ? 1.25f : 1.0f});
+            play_sound_auto({hc.killed ? "buttons/blip2.wav" : "buttons/blip1.wav", {}, false, 0.55f, hc.killed ? 1.25f : 1.0f});
         }
         for (const auto& pr : net_client_.take_projectile_events()) {
             if (pr.shooter_slot != net_client_.local_slot()) {
@@ -4720,7 +5292,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         }
         for (const auto& wf : net_client_.take_weapon_fire_events()) {
             const auto& sp = world::weapon_spec(static_cast<world::WeaponId>(wf.weapon_id));
-            audio_.play({sp.fire_sound, wf.origin_yup, true, 0.80f, 1.0f});
+            play_sound_auto({sp.fire_sound, wf.origin_yup, true, 0.80f, 1.0f});
         }
     }
 

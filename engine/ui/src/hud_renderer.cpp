@@ -837,8 +837,14 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
     // Classic Top 1..5 GoldSrc Weapon Bucket Selector
     if (!state.is_dead && !state.weapon_slots_bar.empty()) {
         const std::size_t n = std::min<std::size_t>(state.weapon_slots_bar.size(), 5u);
-        const f32 item_w = 108.0f * ui_s;
+        const f32 item_w = 136.0f * ui_s;
         const f32 gap_w = 6.0f * ui_s;
+        const f32 pad_x = 5.0f * ui_s;
+        const f32 text_s = 0.60f * ui_s;
+        const f32 char_adv = 11.5f * text_s;
+        const f32 cell_extra = (static_cast<f32>(kCellSize) - 11.5f) * text_s;
+        const f32 avail_w = std::max(char_adv, item_w - pad_x * 2.0f - cell_extra);
+        const std::size_t max_chars = std::max<std::size_t>(1u, static_cast<std::size_t>(avail_w / char_adv));
         const f32 total_w = static_cast<f32>(n) * item_w + static_cast<f32>(n > 0 ? n - 1 : 0) * gap_w;
         const f32 sx = (screen_w_ - total_w) * 0.5f;
         const f32 sy = state.is_multiplayer ? 46.0f * ui_s : 14.0f * ui_s;
@@ -850,8 +856,16 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
                 draw_rect(ix, sy, item_w, 1.5f * ui_s, kAmbR, kAmbG, kAmbB, 0.92f);
                 draw_rect(ix, sy + 20.5f * ui_s, item_w, 1.5f * ui_s, kAmbR, kAmbG, kAmbB, 0.92f);
             }
-            draw_text(ix + 6.0f * ui_s, sy + 5.0f * ui_s, 0.66f * ui_s,
-                      state.weapon_slots_bar[i],
+            std::string label = state.weapon_slots_bar[i];
+            if (label.size() > max_chars) {
+                if (max_chars >= 4u) {
+                    label = label.substr(0, max_chars - 2u) + "..";
+                } else {
+                    label.resize(max_chars);
+                }
+            }
+            draw_text(ix + pad_x, sy + 5.5f * ui_s, text_s,
+                      label,
                       active ? kAmbR : 0.72f, active ? kAmbG : 0.74f, active ? kAmbB : 0.70f, active ? 0.98f : 0.70f);
         }
     }

@@ -1,4 +1,5 @@
 #include "gsr/core/log.hpp"
+#include "gsr/formats/mod_manifest.hpp"
 #include "gsr/formats/wad3.hpp"
 #include "gsr/runtime/engine.hpp"
 
@@ -28,7 +29,7 @@ using ByteBufferPtr = std::shared_ptr<const std::vector<gsr::u8>>;
 constexpr std::size_t kMaxSingleWadBytes = 64u * 1024u * 1024u;
 constexpr std::size_t kMaxCachedWadBytes = 128u * 1024u * 1024u;
 constexpr std::size_t kMaxSingleAssetBytes = 4u * 1024u * 1024u;
-constexpr std::size_t kMaxCoreAssetBytes = 24u * 1024u * 1024u;
+constexpr std::size_t kMaxCoreAssetBytes = 96u * 1024u * 1024u;
 constexpr std::size_t kMaxMapAssetBytes = 48u * 1024u * 1024u;
 constexpr std::size_t kMaxBspBytes = 64u * 1024u * 1024u;
 
@@ -37,6 +38,7 @@ enum class AssetOpKind {
     ClearMapAssets,
     RegisterWad,
     RegisterAsset,
+    RefreshMod,
 };
 
 struct PendingAssetOp {
@@ -66,6 +68,11 @@ struct AndroidRuntime {
     std::string pending_changelevel_out;
     std::vector<std::string> pending_commands;
 
+    bool toggle_buy_menu_pending = false;
+    bool toggle_team_menu_pending = false;
+    std::vector<int> pending_buy_numbers;
+    std::vector<int> pending_team_options;
+
     gsr::f32 camera_yaw = 0.0f;
     gsr::f32 camera_pitch = 0.0f;
     gsr::f32 cached_sensitivity = 1.0f;
@@ -86,6 +93,10 @@ struct AndroidRuntime {
     std::atomic<int> current_fps{0};
     std::atomic<int> current_speed_ups{0};
     std::atomic<bool> has_nearby_usable{false};
+    std::atomic<bool> is_counter_strike_cache{false};
+    std::atomic<bool> buy_menu_open_cache{false};
+    std::atomic<bool> team_menu_open_cache{false};
+    std::string mod_title_cache = "Half-Life";
     std::string mp_status_cache = "Offline";
     std::string lan_servers_cache;
 
@@ -177,6 +188,24 @@ std::string normalize_rel_key(std::string_view path) {
     return out;
 }
 
+bool is_cstrike_map_label(std::string_view label) {
+    const std::string lower = gsr::formats::to_lower_ascii(label);
+    if (lower.find("cstrike/") != std::string::npos || lower.find("cstrike\\") != std::string::npos) {
+        return true;
+    }
+    std::string stem = lower;
+    if (const auto slash = stem.find_last_of("/\\"); slash != std::string::npos) {
+        stem = stem.substr(slash + 1u);
+    }
+    return stem.rfind("de_", 0) == 0 ||
+           stem.rfind("cs_", 0) == 0 ||
+           stem.rfind("as_", 0) == 0 ||
+           stem.rfind("es_", 0) == 0 ||
+           stem.rfind("fy_", 0) == 0 ||
+           stem.rfind("aim_", 0) == 0 ||
+           stem.rfind("awp_", 0) == 0;
+}
+
 void sync_cached_input_cvars_on_render_thread() {
     if (!g_app.engine) return;
     const gsr::f32 sens = g_app.engine->console().get_float("sensitivity", 1.0f);
@@ -186,9 +215,22 @@ void sync_cached_input_cvars_on_render_thread() {
     g_app.cached_invert_y = inv_y;
 }
 
+void sync_cached_mod_state_on_render_thread() {
+    if (!g_app.engine) return;
+    const auto& manifest = g_app.engine->mod_manifest();
+    const std::string title = manifest.game_title.empty() ? std::string("Half-Life") : manifest.game_title;
+    const bool is_cs = (manifest.kind == gsr::formats::ModKind::CounterStrike);
+    g_app.is_counter_strike_cache.store(is_cs, std::memory_order_relaxed);
+    g_app.buy_menu_open_cache.store(g_app.engine->is_buy_menu_open(), std::memory_order_relaxed);
+    g_app.team_menu_open_cache.store(g_app.engine->is_team_menu_open(), std::memory_order_relaxed);
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.mod_title_cache = title;
+}
+
 void apply_asset_ops_on_render_thread(const std::vector<PendingAssetOp>& ops) {
     if (!g_app.engine || ops.empty()) return;
 
+    bool need_mod_refresh = false;
     for (const auto& op : ops) {
         if (!g_app.running.load(std::memory_order_acquire)) break;
         switch (op.kind) {
@@ -208,9 +250,20 @@ void apply_asset_ops_on_render_thread(const std::vector<PendingAssetOp>& ops) {
             case AssetOpKind::RegisterAsset:
                 if (op.data && !op.data->empty()) {
                     g_app.engine->register_external_asset(op.key, *op.data);
+                    if (op.key == "liblist.gam") {
+                        need_mod_refresh = true;
+                    }
                 }
                 break;
+            case AssetOpKind::RefreshMod:
+                need_mod_refresh = true;
+                break;
         }
+    }
+
+    if (need_mod_refresh && g_app.running.load(std::memory_order_acquire)) {
+        g_app.engine->refresh_mod_from_assets();
+        sync_cached_mod_state_on_render_thread();
     }
 }
 
@@ -220,6 +273,8 @@ void stop_render_loop() {
         g_app.render_thread.join();
     }
     g_app.surface_error.store(false, std::memory_order_release);
+    g_app.buy_menu_open_cache.store(false, std::memory_order_relaxed);
+    g_app.team_menu_open_cache.store(false, std::memory_order_relaxed);
     {
         std::scoped_lock lock(g_app.state_mutex);
         g_app.move_forward = 0.0f;
@@ -230,6 +285,10 @@ void stop_render_loop() {
         g_app.reload_pending = false;
         g_app.weapon_cycle_delta = 0;
         g_app.resize_pending = false;
+        g_app.toggle_buy_menu_pending = false;
+        g_app.toggle_team_menu_pending = false;
+        g_app.pending_buy_numbers.clear();
+        g_app.pending_team_options.clear();
     }
     if (g_app.engine) {
         g_app.engine->shutdown();
@@ -327,7 +386,11 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                     g_app.engine->register_external_asset(rel, *data);
                 }
             }
-            sync_cached_input_cvars_on_render_thread();
+            if (g_app.running.load(std::memory_order_acquire)) {
+                g_app.engine->refresh_mod_from_assets();
+                sync_cached_mod_state_on_render_thread();
+                sync_cached_input_cvars_on_render_thread();
+            }
         }
 
         const auto start_time = std::chrono::steady_clock::now();
@@ -346,6 +409,10 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
             std::string bsp_label;
             std::vector<std::string> cmds_to_run;
             std::vector<PendingAssetOp> asset_ops;
+            bool do_toggle_buy = false;
+            bool do_toggle_team = false;
+            std::vector<int> buy_nums_to_run;
+            std::vector<int> team_opts_to_run;
 
             {
                 // Single lock order (state_mutex, asset_cache_mutex) keeps pending_bsp and
@@ -369,6 +436,22 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                     cmds_to_run = std::move(g_app.pending_commands);
                     g_app.pending_commands.clear();
                 }
+                if (g_app.toggle_buy_menu_pending) {
+                    do_toggle_buy = true;
+                    g_app.toggle_buy_menu_pending = false;
+                }
+                if (g_app.toggle_team_menu_pending) {
+                    do_toggle_team = true;
+                    g_app.toggle_team_menu_pending = false;
+                }
+                if (!g_app.pending_buy_numbers.empty()) {
+                    buy_nums_to_run = std::move(g_app.pending_buy_numbers);
+                    g_app.pending_buy_numbers.clear();
+                }
+                if (!g_app.pending_team_options.empty()) {
+                    team_opts_to_run = std::move(g_app.pending_team_options);
+                    g_app.pending_team_options.clear();
+                }
             }
 
             apply_asset_ops_on_render_thread(asset_ops);
@@ -379,9 +462,29 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                     g_app.engine->execute_command(c);
                 }
                 sync_cached_input_cvars_on_render_thread();
+                sync_cached_mod_state_on_render_thread();
+            }
+
+            if (g_app.engine) {
+                if (do_toggle_buy) {
+                    g_app.engine->toggle_buy_menu();
+                }
+                for (int num : buy_nums_to_run) {
+                    (void)g_app.engine->buy_menu_select_number(num);
+                }
+                if (do_toggle_team) {
+                    g_app.engine->toggle_team_menu();
+                }
+                for (int opt : team_opts_to_run) {
+                    g_app.engine->team_menu_select(opt);
+                }
             }
 
             if (!bsp_to_load.empty() && g_app.engine) {
+                if (is_cstrike_map_label(bsp_label)) {
+                    g_app.engine->refresh_mod_from_assets();
+                    sync_cached_mod_state_on_render_thread();
+                }
                 const std::vector<std::filesystem::path> wad_dirs = {
                     render_base_path / "valve",
                     render_base_path / "cstrike",
@@ -389,6 +492,7 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                 };
                 auto load_res = g_app.engine->load_bsp_memory(bsp_to_load, wad_dirs, bsp_label);
                 if (load_res) {
+                    sync_cached_mod_state_on_render_thread();
                     std::scoped_lock lock(g_app.state_mutex);
                     g_app.camera_yaw = load_res.value().spawn_yaw_radians;
                     g_app.camera_pitch = 0.0f;
@@ -474,6 +578,14 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                 );
                 g_app.has_nearby_usable.store(
                     g_app.engine->world_sim().has_nearby_usable(),
+                    std::memory_order_relaxed
+                );
+                g_app.buy_menu_open_cache.store(
+                    g_app.engine->is_buy_menu_open(),
+                    std::memory_order_relaxed
+                );
+                g_app.team_menu_open_cache.store(
+                    g_app.engine->is_team_menu_open(),
                     std::memory_order_relaxed
                 );
 
@@ -629,6 +741,64 @@ Java_com_goldsrcreborn_app_MainActivity_nativeExecuteCommand(JNIEnv* env, jobjec
     g_app.pending_commands.push_back(std::move(cmd));
 }
 
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeRefreshMod(JNIEnv*, jobject) {
+    std::scoped_lock lock(g_app.asset_cache_mutex);
+    PendingAssetOp op{};
+    op.kind = AssetOpKind::RefreshMod;
+    g_app.pending_asset_ops.push_back(std::move(op));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeGetModTitle(JNIEnv* env, jobject) {
+    std::string copy;
+    {
+        std::scoped_lock lock(g_app.state_mutex);
+        copy = g_app.mod_title_cache;
+    }
+    const std::string safe = sanitize_modified_utf8(copy);
+    return env->NewStringUTF(safe.c_str());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeIsCounterStrike(JNIEnv*, jobject) {
+    return g_app.is_counter_strike_cache.load(std::memory_order_relaxed) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeToggleBuyMenu(JNIEnv*, jobject) {
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.toggle_buy_menu_pending = true;
+}
+
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeBuyMenuNumber(JNIEnv*, jobject, jint num) {
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.pending_buy_numbers.push_back(static_cast<int>(num));
+}
+
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeToggleTeamMenu(JNIEnv*, jobject) {
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.toggle_team_menu_pending = true;
+}
+
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeTeamMenuSelect(JNIEnv*, jobject, jint opt) {
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.pending_team_options.push_back(static_cast<int>(opt));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeIsBuyMenuOpen(JNIEnv*, jobject) {
+    return g_app.buy_menu_open_cache.load(std::memory_order_relaxed) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeIsTeamMenuOpen(JNIEnv*, jobject) {
+    return g_app.team_menu_open_cache.load(std::memory_order_relaxed) ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jint JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeRegisterWadBytes(JNIEnv* env, jobject, jbyteArray bytes) {
     if (bytes == nullptr) return 0;
@@ -693,6 +863,27 @@ Java_com_goldsrcreborn_app_MainActivity_nativeRegisterExternalAsset(
     env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(copy.data()));
     auto shared_data = std::make_shared<std::vector<gsr::u8>>(std::move(copy));
 
+    // Pre-parse liblist.gam or CS viewmodel hint so nativeGetModTitle/nativeIsCounterStrike
+    // reflect the detected mod immediately even before the first Vulkan frame drains ops.
+    if (key == "liblist.gam") {
+        const std::string_view ltxt(reinterpret_cast<const char*>(shared_data->data()), shared_data->size());
+        const auto manifest = gsr::formats::parse_liblist_gam(ltxt, "valve");
+        const std::string title = manifest.game_title.empty() ? std::string("Half-Life") : manifest.game_title;
+        const bool is_cs = (manifest.kind == gsr::formats::ModKind::CounterStrike);
+        g_app.is_counter_strike_cache.store(is_cs, std::memory_order_relaxed);
+        std::scoped_lock lock(g_app.state_mutex);
+        g_app.mod_title_cache = title;
+    } else if (key == "models/v_ak47.mdl" || key == "models/v_m4a1.mdl" ||
+               key == "models/v_awp.mdl" || key == "models/v_deagle.mdl") {
+        if (!g_app.is_counter_strike_cache.load(std::memory_order_relaxed)) {
+            std::scoped_lock lock(g_app.state_mutex);
+            if (g_app.mod_title_cache == "Half-Life") {
+                g_app.mod_title_cache = "Counter-Strike";
+                g_app.is_counter_strike_cache.store(true, std::memory_order_relaxed);
+            }
+        }
+    }
+
     std::scoped_lock lock(g_app.asset_cache_mutex);
     if (is_core == JNI_TRUE) {
         if (auto map_it = g_app.cached_map_assets.find(key); map_it != g_app.cached_map_assets.end()) {
@@ -749,6 +940,10 @@ Java_com_goldsrcreborn_app_MainActivity_nativeClearRegisteredAssets(JNIEnv*, job
     g_app.cached_map_assets.clear();
     g_app.cached_map_bytes = 0;
     g_app.pending_asset_ops.clear();
+    g_app.mod_title_cache = "Half-Life";
+    g_app.is_counter_strike_cache.store(false, std::memory_order_relaxed);
+    g_app.buy_menu_open_cache.store(false, std::memory_order_relaxed);
+    g_app.team_menu_open_cache.store(false, std::memory_order_relaxed);
 
     PendingAssetOp op{};
     op.kind = AssetOpKind::ClearAll;

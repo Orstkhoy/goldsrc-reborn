@@ -32,6 +32,8 @@ struct SoundPlayDesc {
     bool loop = false;
 };
 
+using PlayDesc = SoundPlayDesc;
+
 // Cross-platform low-latency 3D spatial audio mixer & output engine.
 // Uses native AAudio on Android, WinMM waveOut on Windows, dynamic ALSA on Linux,
 // and an always-available headless Null mixer for deterministic CI verification.

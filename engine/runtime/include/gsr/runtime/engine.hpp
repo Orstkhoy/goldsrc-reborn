@@ -30,6 +30,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace gsr::runtime {
@@ -130,6 +131,11 @@ public:
 
     void select_weapon(world::WeaponId id);
     void cycle_weapon(int direction = 1);
+    bool drop_active_weapon();
+    bool switch_last_weapon();
+    void reset_cs_round_spawn(bool reset_loadout = false);
+    u32 play_sound_auto(const audio::PlayDesc& desc);
+    bool ensure_sound_loaded(std::string_view clip_path);
     void apply_damage(f32 amount, bool bypass_armor = false);
     void respawn_player();
     [[nodiscard]] int player_health() const noexcept { return hud_health_; }
@@ -305,6 +311,23 @@ private:
     int team_menu_selected_ = 0;
     bool cs_has_helmet_ = false;
     bool cs_has_defuse_kit_ = false;
+    struct TeamSpawnPoint {
+        Vec3 eye_yup{};
+        f32 yaw_rad = 0.0f;
+    };
+    std::vector<TeamSpawnPoint> ct_spawns_;
+    std::vector<TeamSpawnPoint> t_spawns_;
+    u32 ct_spawn_cursor_ = 0;
+    u32 t_spawn_cursor_ = 0;
+    f32 cs_restart_timer_ = 0.0f;
+    std::string last_bought_primary_;
+    std::string last_bought_secondary_;
+    bool last_bought_vest_ = false;
+    bool last_bought_helmet_ = false;
+    bool last_bought_defuser_ = false;
+    std::unordered_map<std::string, std::string> console_aliases_;
+    std::unordered_map<std::string, std::string> key_binds_;
+    std::unordered_set<std::string> missing_sound_cache_;
     formats::VguiScheme vgui_scheme_{formats::default_vgui_scheme(false)};
     std::vector<formats::GameMenuEntry> game_menu_entries_;
     std::string uploaded_preview_path_;

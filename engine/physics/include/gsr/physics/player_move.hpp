@@ -28,7 +28,22 @@ struct MoveParams {
     f32 friction = 4.0f;
     f32 accelerate = 10.0f;
     f32 air_accelerate = 10.0f;
+
+    // v0.8.16 Authentic Mod-Driven Movement (CS 1.6 vs Half-Life 1)
+    bool cs_movement = false;
+    bool frozen = false;
+    f32 weapon_max_speed = 250.0f;
+    f32 walk_speed_ratio = 0.52f;
+    f32 crouch_speed_ratio = 0.34f;
+    f32 sv_accelerate = 10.0f;
+    f32 sv_airaccelerate = 10.0f;
+    f32 sv_friction = 4.0f;
+    f32 sv_stopspeed = 100.0f;
+    f32 sv_gravity = 800.0f;
+    f32 sv_stepsize = 18.0f;
 };
+
+using PlayerMoveParams = MoveParams;
 
 struct MoveEvents {
     bool jumped = false;
@@ -44,9 +59,10 @@ struct MoveEvents {
 
 using PlayerMoveEvents = MoveEvents;
 
-// Classic GoldSrc / Half-Life 1 player movement (pm_shared-inspired).
+// Classic GoldSrc / Half-Life 1 & Counter-Strike 1.6 player movement (pm_shared-inspired).
 // Supports ground friction, 18-unit step-up stairs, wall sliding, crouching,
-// air-strafing / bunnyhopping, water swimming, ladder climbing, and Walk <-> Noclip.
+// air-strafing / bunnyhopping, water swimming, ladder climbing, CS silent walk /
+// landing stamina / freezetime, and Walk <-> Noclip.
 class PlayerMove {
 public:
     void spawn_at_yup(Vec3 eye_pos_yup, f32 yaw_rad) noexcept;
@@ -70,6 +86,7 @@ public:
         last_events_ = {};
         ladder_detach_timer_ = 0.0f;
         longjump_cooldown_ = 0.0f;
+        stamina_timer_ = 0.0f;
         base_velocity_ = {0.0f, 0.0f, 0.0f};
         gravity_scale_ = 1.0f;
     }
@@ -97,6 +114,7 @@ public:
     [[nodiscard]] bool is_crouching() const noexcept { return crouching_; }
     [[nodiscard]] bool is_on_ladder() const noexcept { return on_ladder_; }
     [[nodiscard]] i32 water_level() const noexcept { return water_level_; } // 0=dry, 1=feet, 2=waist, 3=submerged
+    [[nodiscard]] f32 stamina_timer() const noexcept { return stamina_timer_; }
 
     [[nodiscard]] const MoveEvents& last_events() const noexcept { return last_events_; }
     [[nodiscard]] Vec3 origin_goldsrc() const noexcept { return origin_; }
@@ -116,6 +134,19 @@ private:
     void step_slide_move(const BspCollisionWorld& world, f32 dt) noexcept;
     void categorize_position(const BspCollisionWorld& world) noexcept;
 
+    [[nodiscard]] f32 effective_gravity() const noexcept {
+        return (std::abs(params_.sv_gravity - 800.0f) > 1e-3f) ? params_.sv_gravity : params_.gravity;
+    }
+    [[nodiscard]] f32 effective_friction() const noexcept {
+        return (std::abs(params_.sv_friction - 4.0f) > 1e-3f) ? params_.sv_friction : params_.friction;
+    }
+    [[nodiscard]] f32 effective_accelerate() const noexcept {
+        return (std::abs(params_.sv_accelerate - 10.0f) > 1e-3f) ? params_.sv_accelerate : params_.accelerate;
+    }
+    [[nodiscard]] f32 effective_air_accelerate() const noexcept {
+        return (std::abs(params_.sv_airaccelerate - 10.0f) > 1e-3f) ? params_.sv_airaccelerate : params_.air_accelerate;
+    }
+
     MoveParams params_{};
     MoveEvents last_events_{};
     Vec3 origin_{0.0f, 0.0f, 36.0f}; // GoldSrc Z-up hull center
@@ -127,6 +158,7 @@ private:
     f32 ladder_detach_timer_ = 0.0f;
     bool has_longjump_ = false;
     f32 longjump_cooldown_ = 0.0f;
+    f32 stamina_timer_ = 0.0f;
     bool on_ground_ = false;
     bool crouching_ = false;
     bool noclip_ = false;

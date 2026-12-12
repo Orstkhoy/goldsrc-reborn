@@ -11,10 +11,8 @@ namespace gsr::physics {
 namespace {
 
 constexpr f32 kCrouchSpeed      = 130.0f;
-constexpr f32 kStopSpeed        = 100.0f;
 constexpr f32 kAirWishCap       = 30.0f;  // Classic Quake/GoldSrc 30 ups air-strafe cap!
 constexpr f32 kJumpVelocity     = 268.328f;
-constexpr f32 kStepSize         = 18.0f;
 constexpr f32 kOverbounce       = 1.001f;
 constexpr f32 kEyeStand         = 28.0f;
 constexpr f32 kEyeCrouch        = 12.0f;
@@ -22,6 +20,7 @@ constexpr f32 kLadderMaxSpeed   = 200.0f;
 constexpr f32 kWaterMaxSpeed    = 220.0f;
 constexpr f32 kFootstepStride   = 96.0f;
 constexpr f32 kLadderStride     = 52.0f;
+constexpr f32 kCsStaminaMaxS    = 0.65f;
 
 Vec3 clip_velocity(Vec3 in, Vec3 normal) noexcept {
     const f32 backoff = math::dot(in, normal) * kOverbounce;
@@ -50,6 +49,7 @@ void PlayerMove::spawn_at_yup(Vec3 eye_pos_yup, f32 /*yaw_rad*/) noexcept {
     water_level_ = 0;
     ladder_detach_timer_ = 0.0f;
     longjump_cooldown_ = 0.0f;
+    stamina_timer_ = 0.0f;
     last_events_ = {};
 }
 
@@ -61,6 +61,7 @@ void PlayerMove::teleport_to_yup(Vec3 eye_pos_yup) noexcept {
     on_ladder_ = false;
     ladder_detach_timer_ = 0.0f;
     longjump_cooldown_ = 0.0f;
+    stamina_timer_ = 0.0f;
 }
 
 void PlayerMove::translate_goldsrc(Vec3 delta_goldsrc) noexcept {
@@ -106,8 +107,9 @@ void PlayerMove::apply_friction(f32 dt) noexcept {
         return;
     }
 
-    const f32 control = (speed < kStopSpeed) ? kStopSpeed : speed;
-    const f32 drop = control * params_.friction * dt;
+    const f32 stop_speed = std::max(1.0f, params_.sv_stopspeed);
+    const f32 control = (speed < stop_speed) ? stop_speed : speed;
+    const f32 drop = control * effective_friction() * dt;
     const f32 new_speed = std::max(0.0f, speed - drop);
     const f32 scale = new_speed / speed;
     velocity_.x *= scale;
@@ -255,7 +257,8 @@ void PlayerMove::step_slide_move(const BspCollisionWorld& world, f32 dt) noexcep
     const Vec3 down_vel = velocity_;
 
     const u32 hull = crouching_ ? 3u : 1u;
-    const Vec3 up_dest{start_org.x, start_org.y, start_org.z + kStepSize};
+    const f32 step_size = std::clamp(params_.sv_stepsize, 1.0f, 64.0f);
+    const Vec3 up_dest{start_org.x, start_org.y, start_org.z + step_size};
     const TraceResult up_tr = world.trace_hull(start_org, up_dest, hull);
     if (up_tr.all_solid || up_tr.start_solid) {
         return;
@@ -334,7 +337,9 @@ void PlayerMove::step_ladder_move(const BspCollisionWorld& world, const MoveComm
     step_distance_ += dz;
     if (step_distance_ >= kLadderStride) {
         step_distance_ = 0.0f;
-        last_events_.ladder_step = true;
+        if (!(params_.cs_movement && cmd.sprint)) {
+            last_events_.ladder_step = true;
+        }
     }
 }
 
@@ -397,7 +402,7 @@ void PlayerMove::step_water_move(const BspCollisionWorld& world, const MoveComma
 void PlayerMove::check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept {
     if (!cmd.jump || !on_ground_) return;
 
-    if (has_longjump_ && on_ground_ && crouching_ && longjump_cooldown_ <= 0.0f &&
+    if (!params_.cs_movement && has_longjump_ && on_ground_ && crouching_ && longjump_cooldown_ <= 0.0f &&
         (cmd.forward > 0.1f || horizontal_speed_ups() >= 50.0f)) {
         const f32 flen = std::sqrt(fwd_g.x * fwd_g.x + fwd_g.y * fwd_g.y);
         const f32 fx = (flen > 1e-4f) ? (fwd_g.x / flen) : 0.0f;
@@ -435,6 +440,29 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
     }
     if (longjump_cooldown_ > 0.0f) {
         longjump_cooldown_ = std::max(0.0f, longjump_cooldown_ - dt);
+    }
+    if (stamina_timer_ > 0.0f) {
+        stamina_timer_ = std::max(0.0f, stamina_timer_ - dt);
+    }
+
+    // CS 1.6 mp_freezetime: zero horizontal velocity, no walking or jumping (can still look & buy!)
+    if (params_.frozen) {
+        velocity_.x = 0.0f;
+        velocity_.y = 0.0f;
+        categorize_position(world);
+        if (!on_ground_) {
+            const f32 eff_grav = effective_gravity() * gravity_scale_;
+            velocity_.z -= eff_grav * dt * 0.5f;
+            fly_move(world, dt);
+            velocity_.z -= eff_grav * dt * 0.5f;
+            categorize_position(world);
+        }
+        if (on_ground_ && velocity_.z < 0.0f) {
+            velocity_.z = 0.0f;
+        }
+        velocity_.x = 0.0f;
+        velocity_.y = 0.0f;
+        return;
     }
 
     const bool was_on_ground = on_ground_;
@@ -506,7 +534,29 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
     };
 
     const f32 wish_len = std::sqrt(wish_vel.x * wish_vel.x + wish_vel.y * wish_vel.y);
-    const f32 max_spd = crouching_ ? kCrouchSpeed : (cmd.sprint ? params_.max_speed * 1.25f : params_.max_speed);
+    f32 max_spd = params_.max_speed;
+    bool silent_walk = false;
+    if (params_.cs_movement) {
+        // Authentic Counter-Strike 1.6 movement: weapon-capped base speed, NO sprint, Shift = Silent Walk!
+        f32 base_spd = std::min(params_.max_speed, std::max(60.0f, params_.weapon_max_speed));
+        if (stamina_timer_ > 0.0f) {
+            const f32 stamina_frac = std::clamp(stamina_timer_ / kCsStaminaMaxS, 0.0f, 1.0f);
+            base_spd *= (1.0f - 0.35f * stamina_frac);
+        }
+        if (crouching_) {
+            max_spd = base_spd * std::clamp(params_.crouch_speed_ratio, 0.15f, 1.0f);
+            silent_walk = true;
+        } else if (cmd.sprint) {
+            max_spd = base_spd * std::clamp(params_.walk_speed_ratio, 0.20f, 1.0f);
+            silent_walk = true;
+        } else {
+            max_spd = base_spd;
+        }
+    } else {
+        // Authentic Half-Life 1 movement: 320 ups + Sprint + Long Jump
+        max_spd = crouching_ ? kCrouchSpeed : (cmd.sprint ? params_.max_speed * 1.25f : params_.max_speed);
+    }
+
     Vec3 wish_dir{0.0f, 0.0f, 0.0f};
     f32 wish_speed = 0.0f;
     if (wish_len > 1e-4f) {
@@ -519,7 +569,7 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
 
     if (on_ground_) {
         apply_friction(dt);
-        accelerate(wish_dir, wish_speed, params_.accelerate, dt);
+        accelerate(wish_dir, wish_speed, effective_accelerate(), dt);
         velocity_.z = 0.0f;
         step_slide_move(world, dt);
 
@@ -530,17 +580,19 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
         step_distance_ += dxy;
         if (step_distance_ >= kFootstepStride) {
             step_distance_ = 0.0f;
-            if (water_level_ >= 1) {
-                last_events_.water_step = true;
-            } else {
-                last_events_.footstep = true;
+            if (!silent_walk) {
+                if (water_level_ >= 1) {
+                    last_events_.water_step = true;
+                } else {
+                    last_events_.footstep = true;
+                }
             }
         }
     } else {
-        const f32 eff_grav = params_.gravity * gravity_scale_;
+        const f32 eff_grav = effective_gravity() * gravity_scale_;
         velocity_.z -= eff_grav * dt * 0.5f;
         prev_vz = velocity_.z;
-        air_accelerate(wish_dir, wish_speed, params_.air_accelerate, dt);
+        air_accelerate(wish_dir, wish_speed, effective_air_accelerate(), dt);
         fly_move(world, dt);
         velocity_.z -= eff_grav * dt * 0.5f;
     }
@@ -550,6 +602,9 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
         last_events_.landed = true;
         last_events_.land_speed = -prev_vz;
         step_distance_ = 0.0f;
+        if (params_.cs_movement) {
+            stamina_timer_ = kCsStaminaMaxS;
+        }
     }
     if (on_ground_ && velocity_.z < 0.0f) {
         velocity_.z = 0.0f;

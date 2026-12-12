@@ -40,10 +40,14 @@ import java.util.concurrent.atomic.AtomicLong
 class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private data class MapEntry(val name: String, val uri: Uri)
+    private data class ModFolderEntry(val dirName: String, val displayName: String, val childrenUri: Uri)
 
     private lateinit var surfaceView: SurfaceView
     private lateinit var inGameTopBar: LinearLayout
     private lateinit var actionCluster: LinearLayout
+    private lateinit var csControlRow: LinearLayout
+    private lateinit var csBuyKeypadOverlay: LinearLayout
+    private lateinit var csTeamOverlay: LinearLayout
     private lateinit var starterOverlay: FrameLayout
     private var thumbstickView: ThumbstickOverlayView? = null
     private var fireDragX = 0f
@@ -76,11 +80,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             canvas.drawCircle(knobX, knobY, 44f, knobPaint)
         }
     }
+
+    private lateinit var menuTitleView: TextView
+    private lateinit var menuAccentStripe: View
     private lateinit var menuFolderStatus: TextView
     private lateinit var menuResumeBtn: Button
     private lateinit var menuNewGameBtn: Button
     private lateinit var menuHazardBtn: Button
     private lateinit var menuMapsBtn: Button
+    private lateinit var menuSwitchModBtn: Button
     private lateinit var menuFolderBtn: Button
     private lateinit var statusLabel: TextView
     private lateinit var noclipBtn: Button
@@ -106,6 +114,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var activeMapUri: Uri? = null
     private var activeMapName = ""
     private var savedValveTreeUri: String? = null
+    private var selectedModSubdir: String? = null
+    private var currentModTitle = "Half-Life"
+    private var isCounterStrike = false
     private var mapReloadNeededOnSurface = false
     private var pendingMapLoadGen = 0L
 
@@ -131,6 +142,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var optPlayerName = "Freeman"
 
     private val discoveredMaps = mutableListOf<MapEntry>()
+    private val discoveredMods = mutableListOf<ModFolderEntry>()
     @Volatile
     private var assetUriIndex: Map<String, Uri> = emptyMap()
 
@@ -143,6 +155,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         override fun run() {
             if (isFinishing || isDestroyed) return
             if (surfaceReady) {
+                val nativeTitle = nativeGetModTitle().ifBlank { "Half-Life" }
+                val nativeCs = nativeIsCounterStrike()
+                if (nativeTitle != currentModTitle || nativeCs != isCounterStrike) {
+                    currentModTitle = nativeTitle
+                    isCounterStrike = nativeCs
+                    refreshStarterMenuState()
+                }
+
                 if (!menuOpen && activeMapUri != null) {
                     statusLabel.visibility = if (optShowPos) View.VISIBLE else View.GONE
                     if (optShowPos) {
@@ -155,6 +175,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     useBtn.setBackgroundColor(
                         if (nearUsable) Color.argb(230, 48, 170, 96) else Color.argb(180, 56, 66, 82)
                     )
+                    if (isCounterStrike) {
+                        csBuyKeypadOverlay.visibility = if (nativeIsBuyMenuOpen()) View.VISIBLE else View.GONE
+                        csTeamOverlay.visibility = if (nativeIsTeamMenuOpen()) View.VISIBLE else View.GONE
+                    } else {
+                        csBuyKeypadOverlay.visibility = View.GONE
+                        csTeamOverlay.visibility = View.GONE
+                    }
+                } else {
+                    csBuyKeypadOverlay.visibility = View.GONE
+                    csTeamOverlay.visibility = View.GONE
                 }
 
                 // Seamless Half-Life trigger_changelevel / `map <name>` loading from SAF index
@@ -192,7 +222,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
 
         statusLabel = TextView(this).apply {
-            text = "Half-Life • Vulkan"
+            text = "$currentModTitle • Vulkan"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.argb(145, 12, 14, 18))
             setPadding(14, 10, 14, 10)
@@ -219,12 +249,52 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         )
 
         // Bottom-Right Mobile Action Cluster:
-        // Top combat row (WEP, RLD, FIRE) + bottom movement row (Walk, Crouch, USE, JUMP)
+        // Counter-Strike row (BUY, TEAM, DROP, Q - auto-shown only in CS)
+        // + combat row (FLSH, WEP, RLD, FIRE)
+        // + movement row (Walk, Crouch, USE, JUMP)
         actionCluster = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
             setPadding(20, 10, 24, 22)
         }
+
+        csControlRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, 0, 0, 10)
+            visibility = View.GONE
+        }
+
+        val buyBtn = makeHudButton("BUY", Color.argb(220, 212, 152, 28)) {
+            if (surfaceReady) {
+                val willOpen = !nativeIsBuyMenuOpen()
+                nativeToggleBuyMenu()
+                csTeamOverlay.visibility = View.GONE
+                csBuyKeypadOverlay.visibility = if (willOpen) View.VISIBLE else View.GONE
+            }
+        }
+        csControlRow.addView(buyBtn, btnMargin)
+
+        val teamBtn = makeHudButton("TEAM", Color.argb(210, 48, 96, 152)) {
+            if (surfaceReady) {
+                val willOpen = !nativeIsTeamMenuOpen()
+                nativeToggleTeamMenu()
+                csBuyKeypadOverlay.visibility = View.GONE
+                csTeamOverlay.visibility = if (willOpen) View.VISIBLE else View.GONE
+            }
+        }
+        csControlRow.addView(teamBtn, btnMargin)
+
+        val dropBtn = makeHudButton("DROP", Color.argb(200, 138, 66, 52)) {
+            if (surfaceReady) nativeExecuteCommand("drop")
+        }
+        csControlRow.addView(dropBtn, btnMargin)
+
+        val quickSwitchBtn = makeHudButton("Q", Color.argb(200, 68, 78, 96)) {
+            if (surfaceReady) nativeExecuteCommand("lastinv")
+        }
+        csControlRow.addView(quickSwitchBtn, btnMargin)
+        actionCluster.addView(csControlRow)
 
         val combatRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -342,6 +412,34 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         )
 
+        // Counter-Strike 1-8 / 0 Touch Buy Menu Keypad Overlay (bottom-left)
+        csBuyKeypadOverlay = buildCsBuyKeypadOverlay()
+        root.addView(
+            csBuyKeypadOverlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.START
+            ).apply {
+                leftMargin = 20
+                bottomMargin = 22
+            }
+        )
+
+        // Counter-Strike Team Selection Touch Overlay (bottom-left)
+        csTeamOverlay = buildCsTeamOverlay()
+        root.addView(
+            csTeamOverlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.START
+            ).apply {
+                leftMargin = 20
+                bottomMargin = 22
+            }
+        )
+
         // Visual Left-Side Virtual Thumbstick Indicator
         thumbstickView = ThumbstickOverlayView(this).apply {
             isClickable = false
@@ -355,7 +453,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         )
 
-        // Full-Screen Authentic Half-Life PC-Style Starter & Pause Menu Overlay
+        // Full-Screen Authentic GoldSrc PC-Style Starter & Pause Menu Overlay
         starterOverlay = buildHalfLifeStarterOverlay()
         root.addView(
             starterOverlay,
@@ -369,7 +467,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         enableImmersiveMode()
         setMenuVisible(true)
 
-        // Auto-restore persisted /valve/ folder on startup so Half-Life is ready immediately!
+        // Auto-restore persisted GoldSrc game folder on startup
         val savedUriStr = savedValveTreeUri
         if (!savedUriStr.isNullOrBlank()) {
             try {
@@ -383,6 +481,91 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun buildCsBuyKeypadOverlay(): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.argb(205, 16, 20, 24))
+            setPadding(14, 12, 14, 12)
+            visibility = View.GONE
+        }
+        box.addView(TextView(this).apply {
+            text = "BUY MENU (1–8, 0 BACK/CLOSE)"
+            setTextColor(Color.rgb(232, 184, 52))
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(4, 0, 4, 8)
+        })
+
+        val keyParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            rightMargin = 8
+            bottomMargin = 6
+        }
+
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (n in 1..5) {
+            row1.addView(makeHudButton("$n", Color.argb(220, 44, 56, 68)) {
+                if (surfaceReady) nativeBuyMenuNumber(n)
+            }, keyParams)
+        }
+        box.addView(row1)
+
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (n in 6..8) {
+            row2.addView(makeHudButton("$n", Color.argb(220, 44, 56, 68)) {
+                if (surfaceReady) nativeBuyMenuNumber(n)
+            }, keyParams)
+        }
+        row2.addView(makeHudButton("0 Back", Color.argb(220, 120, 56, 48)) {
+            if (surfaceReady) nativeBuyMenuNumber(0)
+        }, keyParams)
+        box.addView(row2)
+        return box
+    }
+
+    private fun buildCsTeamOverlay(): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.argb(205, 16, 20, 24))
+            setPadding(14, 12, 14, 12)
+            visibility = View.GONE
+        }
+        box.addView(TextView(this).apply {
+            text = "CHOOSE TEAM"
+            setTextColor(Color.rgb(232, 184, 52))
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(4, 0, 4, 8)
+        })
+
+        val keyParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { rightMargin = 8 }
+
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(makeHudButton("1: T", Color.argb(225, 164, 58, 44)) {
+            if (surfaceReady) nativeTeamMenuSelect(1)
+            box.visibility = View.GONE
+        }, keyParams)
+        row.addView(makeHudButton("2: CT", Color.argb(225, 46, 98, 168)) {
+            if (surfaceReady) nativeTeamMenuSelect(2)
+            box.visibility = View.GONE
+        }, keyParams)
+        row.addView(makeHudButton("5: Auto", Color.argb(220, 58, 72, 86)) {
+            if (surfaceReady) nativeTeamMenuSelect(5)
+            box.visibility = View.GONE
+        }, keyParams)
+        row.addView(makeHudButton("6: Close", Color.argb(220, 82, 56, 56)) {
+            if (surfaceReady) nativeTeamMenuSelect(6)
+            box.visibility = View.GONE
+        }, keyParams)
+        box.addView(row)
+        return box
+    }
+
     private fun buildHalfLifeStarterOverlay(): FrameLayout {
         val overlay = FrameLayout(this).apply {
             setBackgroundColor(Color.argb(242, 13, 15, 19))
@@ -390,12 +573,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             isFocusable = true
         }
 
-        // Classic Black Mesa amber left vertical stripe
-        val accentStripe = View(this).apply {
+        // Classic GoldSrc left vertical accent stripe
+        menuAccentStripe = View(this).apply {
             setBackgroundColor(Color.rgb(240, 148, 28))
         }
         overlay.addView(
-            accentStripe,
+            menuAccentStripe,
             FrameLayout.LayoutParams(10, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START)
         )
 
@@ -406,17 +589,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         scroll.addView(col)
 
-        // Iconic Half-Life PC Title Header
-        col.addView(TextView(this).apply {
-            text = "HALF-LIFE"
+        // Dynamic GoldSrc Mod Title Header (Half-Life / Counter-Strike / Mod Name)
+        menuTitleView = TextView(this).apply {
+            text = currentModTitle.uppercase(Locale.US)
             setTextColor(Color.rgb(245, 156, 30))
             textSize = 36f
             typeface = Typeface.DEFAULT_BOLD
             letterSpacing = 0.08f
-        })
+        }
+        col.addView(menuTitleView)
 
         col.addView(TextView(this).apply {
-            val appVer = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "0.8.12" } catch (_: Exception) { "0.8.12" }
+            val appVer = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "0.8.16" } catch (_: Exception) { "0.8.16" }
             text = "GOLDSRC REBORN v$appVer  •  VULKAN ENGINE"
             setTextColor(Color.rgb(176, 186, 200))
             textSize = 12f
@@ -424,7 +608,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         })
 
         menuFolderStatus = TextView(this).apply {
-            text = "Select your Half-Life /valve/ folder to play original Half-Life."
+            text = "Select your GoldSrc game folder (/valve/, /cstrike/, or parent Half-Life folder)."
             setTextColor(Color.rgb(220, 228, 236))
             setBackgroundColor(Color.argb(175, 24, 30, 38))
             setPadding(18, 12, 18, 12)
@@ -483,6 +667,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         col.addView(menuMapsBtn, itemParams)
 
+        menuSwitchModBtn = makeMenuItem("Switch Game / Mod...", Color.argb(215, 76, 92, 54)) {
+            showModSwitcherDialog()
+        }
+        menuSwitchModBtn.visibility = View.GONE
+        col.addView(menuSwitchModBtn, itemParams)
+
         col.addView(makeMenuItem("Find Servers / Multiplayer", Color.argb(210, 34, 78, 112)) {
             showMultiplayerDialog()
         }, itemParams)
@@ -495,7 +685,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             showConsoleDialog()
         }, itemParams)
 
-        menuFolderBtn = makeMenuItem("Select /valve/ Game Folder...", Color.argb(235, 224, 120, 16)) {
+        menuFolderBtn = makeMenuItem("Select Game Folder...", Color.argb(235, 224, 120, 16)) {
             openGameFolderPicker()
         }
         col.addView(menuFolderBtn, itemParams)
@@ -519,28 +709,78 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val hasMaps = discoveredMaps.isNotEmpty()
         val hasHazard = discoveredMaps.any { it.name.equals("t0a0.bsp", ignoreCase = true) }
 
+        val accentColor = if (isCounterStrike) Color.rgb(228, 178, 42) else Color.rgb(245, 156, 30)
+        menuTitleView.text = currentModTitle.uppercase(Locale.US)
+        menuTitleView.setTextColor(accentColor)
+        menuAccentStripe.setBackgroundColor(accentColor)
+
+        csControlRow.visibility = if (isCounterStrike) View.VISIBLE else View.GONE
+        if (!isCounterStrike || menuOpen) {
+            csBuyKeypadOverlay.visibility = View.GONE
+            csTeamOverlay.visibility = View.GONE
+        }
+
         starterOverlay.setBackgroundColor(
             if (inGame) Color.argb(206, 12, 14, 18) else Color.argb(246, 13, 15, 19)
         )
         menuResumeBtn.visibility = if (inGame) View.VISIBLE else View.GONE
         menuNewGameBtn.visibility = if (hasMaps) View.VISIBLE else View.GONE
-        menuHazardBtn.visibility = if (hasHazard) View.VISIBLE else View.GONE
+        menuNewGameBtn.text = when {
+            isCounterStrike -> "Play Counter-Strike"
+            currentModTitle.equals("Half-Life", ignoreCase = true) -> "New Game  (Black Mesa Inbound)"
+            else -> "New Game  ($currentModTitle)"
+        }
+        menuHazardBtn.visibility = if (hasHazard && !isCounterStrike) View.VISIBLE else View.GONE
         menuMapsBtn.visibility = if (hasMaps) View.VISIBLE else View.GONE
+        menuMapsBtn.text = if (isCounterStrike) "Maps (${discoveredMaps.size})" else "Chapters & Maps"
+        menuSwitchModBtn.visibility = if (discoveredMods.size > 1) View.VISIBLE else View.GONE
+
+        if (!inGame) {
+            statusLabel.text = "$currentModTitle • Vulkan"
+        }
 
         if (indexingFolder) {
-            menuFolderStatus.text = "Indexing your /valve/ folder (WADs, maps, models, sounds)..."
-            menuFolderBtn.text = "Indexing /valve/..."
+            menuFolderStatus.text = "Indexing game folder (liblist.gam, WADs, UI, maps, models, sounds)..."
+            menuFolderBtn.text = "Indexing Game Folder..."
             menuFolderBtn.setBackgroundColor(Color.argb(180, 80, 86, 96))
         } else if (hasMaps) {
             val activeInfo = if (inGame) " • Playing: $activeMapName" else ""
-            menuFolderStatus.text = "Half-Life /valve/ ready • ${discoveredMaps.size} maps • $indexedWadCount WADs ($indexedTexCount tex)$activeInfo"
-            menuFolderBtn.text = "Change /valve/ Game Folder..."
+            menuFolderStatus.text = "$currentModTitle ready • ${discoveredMaps.size} maps • $indexedWadCount WADs ($indexedTexCount tex)$activeInfo"
+            menuFolderBtn.text = "Change Game Folder..."
             menuFolderBtn.setBackgroundColor(Color.argb(190, 44, 52, 64))
         } else {
-            menuFolderStatus.text = "Choose your PC Half-Life /valve/ folder (containing halflife.wad & maps/) to launch Half-Life."
-            menuFolderBtn.text = "Select /valve/ Game Folder"
+            menuFolderStatus.text = "Choose your GoldSrc game folder (/valve/, /cstrike/, /gearbox/, /bshift/, or parent Half-Life folder)."
+            menuFolderBtn.text = "Select Game Folder"
             menuFolderBtn.setBackgroundColor(Color.argb(235, 224, 120, 16))
         }
+    }
+
+    private fun showModSwitcherDialog() {
+        val mods = discoveredMods.toList()
+        if (mods.isEmpty()) return
+        val labels = mods.map { mod ->
+            val activeMark = if (mod.dirName.equals(selectedModSubdir, ignoreCase = true)) " ✓" else ""
+            "${mod.displayName}  (/${mod.dirName}/)$activeMark"
+        }.toTypedArray()
+        showManagedDialog(
+            AlertDialog.Builder(this)
+                .setTitle("Select GoldSrc Game / Mod")
+                .setItems(labels) { _, which ->
+                    val chosen = mods.getOrNull(which) ?: return@setItems
+                    selectedModSubdir = chosen.dirName
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString("saved_mod_subdir", selectedModSubdir)
+                        .apply()
+                    activeMapUri = null
+                    activeMapName = ""
+                    val savedUriStr = savedValveTreeUri
+                    if (!savedUriStr.isNullOrBlank()) {
+                        scanGameFolderTree(Uri.parse(savedUriStr), autoOpenMapPicker = false)
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+        )
     }
 
     private fun setMenuVisible(visible: Boolean) {
@@ -551,6 +791,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         inGameTopBar.visibility = if (menuOpen) View.GONE else View.VISIBLE
         actionCluster.visibility = if (menuOpen) View.GONE else View.VISIBLE
         if (menuOpen) {
+            csBuyKeypadOverlay.visibility = View.GONE
+            csTeamOverlay.visibility = View.GONE
             movePointerId = MotionEvent.INVALID_POINTER_ID
             lookPointerId = MotionEvent.INVALID_POINTER_ID
             thumbstickView?.let { tv ->
@@ -575,7 +817,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun startHalfLifeCampaign(onLoaded: (() -> Unit)? = null) {
-        val preferred = listOf("c0a0.bsp", "c1a0.bsp", "t0a0.bsp")
+        val preferred = if (isCounterStrike) {
+            listOf("de_dust2.bsp", "de_dust.bsp", "cs_office.bsp", "de_inferno.bsp", "de_nuke.bsp", "cs_italy.bsp", "cs_assault.bsp")
+        } else {
+            listOf("c0a0.bsp", "c1a0.bsp", "t0a0.bsp")
+        }
         for (name in preferred) {
             val match = discoveredMaps.firstOrNull { it.name.equals(name, ignoreCase = true) }
             if (match != null) {
@@ -587,7 +833,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (first != null) {
             loadBspFromUri(first.uri, first.name, onLoaded)
         } else {
-            Toast.makeText(this, "Select your Half-Life /valve/ folder first", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Select your GoldSrc game folder first", Toast.LENGTH_LONG).show()
             openGameFolderPicker()
         }
     }
@@ -600,13 +846,25 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             Toast.makeText(this, "Loading ${friendlyChapterLabel(match.name)}...", Toast.LENGTH_SHORT).show()
             loadBspFromUri(match.uri, match.name)
         } else {
-            Toast.makeText(this, "Map not found in /valve/maps/: $targetBsp", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Map not found in maps/: $targetBsp", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun friendlyChapterLabel(fileName: String): String {
         val stem = fileName.lowercase(Locale.US).removeSuffix(".bsp")
         val title = when {
+            stem == "de_dust2" -> "CS: Dust II"
+            stem == "de_dust" -> "CS: Dust"
+            stem == "de_inferno" -> "CS: Inferno"
+            stem == "de_nuke" -> "CS: Nuke"
+            stem == "de_train" -> "CS: Train"
+            stem == "de_aztec" -> "CS: Aztec"
+            stem == "de_cbble" -> "CS: Cobblestone"
+            stem == "cs_office" -> "CS: Office"
+            stem == "cs_italy" -> "CS: Italy"
+            stem == "cs_assault" -> "CS: Assault"
+            stem == "cs_militia" -> "CS: Militia"
+            stem == "fy_iceworld" -> "CS: Iceworld"
             stem == "c0a0" -> "Ch.1 Black Mesa Inbound"
             stem.startsWith("c0a0") -> "Black Mesa Inbound ($stem)"
             stem == "t0a0" -> "Hazard Course (Training)"
@@ -689,6 +947,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         optDrawViewmodel = prefs.getBoolean("r_drawviewmodel", true)
         optPlayerName = prefs.getString("player_name", "Freeman") ?: "Freeman"
         savedValveTreeUri = prefs.getString("saved_valve_tree_uri", null)
+        selectedModSubdir = prefs.getString("saved_mod_subdir", null)
     }
 
     private fun saveAndApplyAllOptions() {
@@ -1052,14 +1311,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun showMapPickerDialog() {
         val entries = discoveredMaps.toList()
         if (entries.isEmpty()) {
-            Toast.makeText(this, "No maps indexed yet — select your /valve/ folder first", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "No maps indexed yet — select your GoldSrc game folder first", Toast.LENGTH_LONG).show()
             openGameFolderPicker()
             return
         }
         val labels = entries.map { friendlyChapterLabel(it.name) }.toTypedArray()
         showManagedDialog(
             AlertDialog.Builder(this)
-                .setTitle("Half-Life Chapters & Maps (${entries.size})")
+                .setTitle("$currentModTitle Maps (${entries.size})")
                 .setItems(labels) { _, which ->
                     val entry = entries.getOrNull(which) ?: return@setItems
                     loadBspFromUri(entry.uri, entry.name)
@@ -1094,12 +1353,28 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun friendlyModDisplayName(dirName: String): String {
+        return when (dirName.lowercase(Locale.US)) {
+            "valve" -> "Half-Life"
+            "cstrike" -> "Counter-Strike"
+            "czero" -> "Counter-Strike: Condition Zero"
+            "gearbox" -> "Half-Life: Opposing Force"
+            "bshift" -> "Half-Life: Blue Shift"
+            "tfc" -> "Team Fortress Classic"
+            "dod" -> "Day of Defeat"
+            "dmc" -> "Deathmatch Classic"
+            "ricochet" -> "Ricochet"
+            "svencoop" -> "Sven Co-op"
+            else -> dirName
+        }
+    }
+
     private fun scanGameFolderTree(treeUri: Uri, autoOpenMapPicker: Boolean = false) {
         if (ioExecutor.isShutdown) return
         val gen = scanGen.incrementAndGet()
         indexingFolder = true
         refreshStarterMenuState()
-        Toast.makeText(this, "Loading Half-Life /valve/ folder...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Scanning GoldSrc game folder...", Toast.LENGTH_SHORT).show()
         ioExecutor.execute {
             if (gen != scanGen.get() || Thread.currentThread().isInterrupted) return@execute
             try {
@@ -1110,14 +1385,26 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 var texCount = 0
                 val foundMaps = mutableListOf<MapEntry>()
                 val indexedAssets = HashMap<String, Uri>()
+                val projection = arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE
+                )
 
-                fun scanDir(childrenUri: Uri, relPrefix: String, depth: Int) {
+                fun dirHasLiblistOrMaps(childrenUri: Uri): Boolean {
+                    contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                        while (cursor.moveToNext()) {
+                            val n = (cursor.getString(1) ?: continue).lowercase(Locale.US)
+                            val m = cursor.getString(2) ?: ""
+                            if (n == "liblist.gam") return true
+                            if (m == DocumentsContract.Document.MIME_TYPE_DIR && n == "maps") return true
+                        }
+                    }
+                    return false
+                }
+
+                fun scanDir(childrenUri: Uri, relPrefix: String, depth: Int, collectMaps: Boolean) {
                     if (depth > 5 || gen != scanGen.get() || Thread.currentThread().isInterrupted) return
-                    val projection = arrayOf(
-                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                        DocumentsContract.Document.COLUMN_MIME_TYPE
-                    )
                     contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
                         while (cursor.moveToNext()) {
                             if (gen != scanGen.get() || Thread.currentThread().isInterrupted) return
@@ -1130,15 +1417,26 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
                             if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                                 val subUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
-                                if (lower == "valve") {
-                                    scanDir(subUri, "", depth + 1)
-                                } else if (lower == "cstrike" || lower == "gearbox" || lower == "bshift") {
-                                    scanDir(subUri, relPath, depth + 1)
-                                } else if (lower == "maps" || lower == "gfx" || lower == "env" ||
-                                    lower == "sprites" || lower == "models" || lower == "sound" ||
-                                    relPrefix.startsWith("sound") || relPrefix.contains("/sound")
-                                ) {
-                                    scanDir(subUri, relPath, depth + 1)
+                                val shouldDescend =
+                                    lower == "maps" ||
+                                    lower == "resource" ||
+                                    lower == "gfx" ||
+                                    lower == "env" ||
+                                    lower == "vgui" ||
+                                    lower == "background" ||
+                                    lower == "sprites" ||
+                                    lower == "models" ||
+                                    lower == "sound" ||
+                                    relPrefix == "resource" ||
+                                    relPrefix.startsWith("resource/") ||
+                                    relPrefix == "gfx" ||
+                                    relPrefix.startsWith("gfx/") ||
+                                    relPrefix == "models" ||
+                                    relPrefix.startsWith("models/") ||
+                                    relPrefix == "sound" ||
+                                    relPrefix.startsWith("sound/")
+                                if (shouldDescend) {
+                                    scanDir(subUri, relPath, depth + 1, collectMaps)
                                 }
                             } else if (lower.endsWith(".wad")) {
                                 val bytes = readUriBytesBounded(docUri, MAX_WAD_OR_BSP_BYTES)
@@ -1150,43 +1448,144 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                                     }
                                 }
                             } else if (lower.endsWith(".bsp")) {
-                                foundMaps.add(MapEntry(name, docUri))
-                            } else if (lower.endsWith(".tga") || lower.endsWith(".spr") ||
-                                lower.endsWith(".mdl") || lower.endsWith(".wav")
+                                if (collectMaps) {
+                                    foundMaps.add(MapEntry(name, docUri))
+                                }
+                            } else if (
+                                (relPrefix.isEmpty() && (
+                                    lower == "liblist.gam" ||
+                                    lower == "server.cfg" ||
+                                    lower == "game.cfg" ||
+                                    lower == "listenserver.cfg"
+                                )) ||
+                                lower.endsWith(".tga") ||
+                                lower.endsWith(".spr") ||
+                                lower.endsWith(".mdl") ||
+                                lower.endsWith(".wav") ||
+                                lower.endsWith(".txt") ||
+                                lower.endsWith(".res")
                             ) {
-                                // Lazy index: store URI only (zero RAM spike on full 400 MB /valve/ folders!)
+                                // Lazy index: store URI only (mod layer overwrites base /valve/ layer!)
                                 indexedAssets[relPath] = docUri
                             }
                         }
                     }
                 }
 
+                // Inspect root folder to distinguish a direct mod folder (/cstrike/, /valve/, /gearbox/, ...)
+                // from a parent Half-Life directory containing valve/ and/or mod folders.
+                var rootLooksLikeDirectGameDir = false
+                val detectedParentMods = mutableListOf<ModFolderEntry>()
+                val knownModNames = setOf(
+                    "valve", "cstrike", "czero", "gearbox", "bshift",
+                    "tfc", "dod", "dmc", "ricochet", "svencoop", "ts", "ns"
+                )
+                contentResolver.query(rootChildrenUri, projection, null, null, null)?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        if (gen != scanGen.get() || Thread.currentThread().isInterrupted) return@execute
+                        val docId = cursor.getString(0) ?: continue
+                        val name = cursor.getString(1) ?: continue
+                        val mime = cursor.getString(2) ?: ""
+                        val lower = name.lowercase(Locale.US)
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            if (lower == "maps" || lower == "models" || lower == "sprites" ||
+                                lower == "resource" || lower == "gfx" || lower == "sound"
+                            ) {
+                                rootLooksLikeDirectGameDir = true
+                            } else {
+                                val subUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+                                if (lower in knownModNames || dirHasLiblistOrMaps(subUri)) {
+                                    detectedParentMods.add(
+                                        ModFolderEntry(lower, friendlyModDisplayName(lower), subUri)
+                                    )
+                                }
+                            }
+                        } else if (lower == "liblist.gam" || lower.endsWith(".wad")) {
+                            rootLooksLikeDirectGameDir = true
+                        }
+                    }
+                }
+
                 nativeClearRegisteredAssets()
-                scanDir(rootChildrenUri, "", 0)
+
+                var activeModDirName: String? = null
+                if (!rootLooksLikeDirectGameDir && detectedParentMods.isNotEmpty()) {
+                    // Parent Half-Life folder: load /valve/ as base layer + selected mod on top!
+                    val valveEntry = detectedParentMods.firstOrNull { it.dirName == "valve" }
+                    val chosen = detectedParentMods.firstOrNull {
+                        selectedModSubdir != null && it.dirName.equals(selectedModSubdir, ignoreCase = true)
+                    }
+                        ?: detectedParentMods.firstOrNull { it.dirName == "cstrike" }
+                        ?: detectedParentMods.firstOrNull { it.dirName != "valve" }
+                        ?: valveEntry
+                        ?: detectedParentMods.first()
+
+                    activeModDirName = chosen.dirName
+                    if (valveEntry != null && chosen.dirName != "valve") {
+                        // Base Half-Life /valve/ assets & WADs first
+                        scanDir(valveEntry.childrenUri, "", 0, collectMaps = false)
+                        // Selected mod (e.g. /cstrike/, /gearbox/, /bshift/) on top
+                        scanDir(chosen.childrenUri, "", 0, collectMaps = true)
+                        if (foundMaps.isEmpty()) {
+                            scanDir(valveEntry.childrenUri, "", 0, collectMaps = true)
+                        }
+                    } else {
+                        scanDir(chosen.childrenUri, "", 0, collectMaps = true)
+                    }
+                } else {
+                    // Direct GoldSrc game/mod folder (/valve/, /cstrike/, /gearbox/, /bshift/, custom mod)
+                    detectedParentMods.clear()
+                    scanDir(rootChildrenUri, "", 0, collectMaps = true)
+                }
+
                 if (gen != scanGen.get() || Thread.currentThread().isInterrupted) return@execute
 
-                // Atomically publish immutable URI index before core preload / map loads
+                // Atomically publish immutable URI index before core/mod preload & map loads
                 val publishedIndex = Collections.unmodifiableMap(HashMap(indexedAssets))
                 assetUriIndex = publishedIndex
 
-                // Eagerly preload core Half-Life viewmodels & weapon/item sounds (small ~4 MB total)
+                // Register liblist.gam, configs, original UI resources, HUD sprites, viewmodels & weapon/UI sounds
                 preloadCoreWeaponAssets(publishedIndex, gen)
                 if (gen != scanGen.get() || Thread.currentThread().isInterrupted) return@execute
 
-                // Sort Half-Life campaign chapters first (c0a0, t0a0, c1a0..c4a3), then multiplayer/custom maps
-                foundMaps.sortWith(compareBy<MapEntry> {
-                    val s = it.name.lowercase(Locale.US)
-                    when {
-                        s == "c0a0.bsp" -> 0
-                        s == "t0a0.bsp" -> 1
-                        s.startsWith("c0a") -> 2
-                        s.startsWith("c1a") -> 3
-                        s.startsWith("c2a") -> 4
-                        s.startsWith("c3a") -> 5
-                        s.startsWith("c4a") -> 6
-                        else -> 7
-                    }
-                }.thenBy { it.name.lowercase(Locale.US) })
+                // Trigger engine mod auto-detection, original UI loading & ModArsenal setup
+                nativeRefreshMod()
+                val detectedTitle = nativeGetModTitle().ifBlank { "Half-Life" }
+                val detectedCs = nativeIsCounterStrike()
+
+                // Sort maps appropriately for Counter-Strike vs Half-Life
+                if (detectedCs) {
+                    foundMaps.sortWith(compareBy<MapEntry> {
+                        val s = it.name.lowercase(Locale.US)
+                        when {
+                            s == "de_dust2.bsp" -> 0
+                            s == "de_dust.bsp" -> 1
+                            s == "de_inferno.bsp" -> 2
+                            s == "de_nuke.bsp" -> 3
+                            s == "cs_office.bsp" -> 4
+                            s == "cs_italy.bsp" -> 5
+                            s == "cs_assault.bsp" -> 6
+                            s.startsWith("de_") -> 7
+                            s.startsWith("cs_") -> 8
+                            s.startsWith("as_") -> 9
+                            else -> 10
+                        }
+                    }.thenBy { it.name.lowercase(Locale.US) })
+                } else {
+                    foundMaps.sortWith(compareBy<MapEntry> {
+                        val s = it.name.lowercase(Locale.US)
+                        when {
+                            s == "c0a0.bsp" -> 0
+                            s == "t0a0.bsp" -> 1
+                            s.startsWith("c0a") -> 2
+                            s.startsWith("c1a") -> 3
+                            s.startsWith("c2a") -> 4
+                            s.startsWith("c3a") -> 5
+                            s.startsWith("c4a") -> 6
+                            else -> 7
+                        }
+                    }.thenBy { it.name.lowercase(Locale.US) })
+                }
 
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
@@ -1194,13 +1593,20 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     indexingFolder = false
                     indexedWadCount = wadCount
                     indexedTexCount = texCount
+                    currentModTitle = detectedTitle
+                    isCounterStrike = detectedCs
+                    if (activeModDirName != null) {
+                        selectedModSubdir = activeModDirName
+                    }
+                    discoveredMods.clear()
+                    discoveredMods.addAll(detectedParentMods)
                     discoveredMaps.clear()
                     discoveredMaps.addAll(foundMaps)
                     refreshStarterMenuState()
 
                     Toast.makeText(
                         this,
-                        "Half-Life ready: ${foundMaps.size} maps, $wadCount WADs ($texCount tex)",
+                        "$detectedTitle ready: ${foundMaps.size} maps, $wadCount WADs ($texCount tex)",
                         Toast.LENGTH_LONG
                     ).show()
 
@@ -1220,6 +1626,63 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun preloadCoreWeaponAssets(index: Map<String, Uri>, gen: Long) {
+        val ordered = LinkedHashSet<String>()
+
+        // 1. Mod manifest & server/game configs (registered first so mod detection works immediately)
+        for (cfg in arrayOf("liblist.gam", "server.cfg", "game.cfg", "listenserver.cfg")) {
+            if (index.containsKey(cfg)) ordered.add(cfg)
+        }
+
+        // 2. Original GoldSrc UI layouts, schemes, backgrounds, VGUI previews, HUD sprites & UI sounds
+        for (uiFile in arrayOf(
+            "resource/backgroundlayout.txt",
+            "resource/gamemenu.res",
+            "resource/clientscheme.res",
+            "resource/trackerscheme.res",
+            "sprites/hud.txt"
+        )) {
+            if (index.containsKey(uiFile)) ordered.add(uiFile)
+        }
+        val sortedKeys = index.keys.sorted()
+        for (rel in sortedKeys) {
+            if (rel.startsWith("resource/background/") && rel.endsWith(".tga")) {
+                ordered.add(rel)
+            }
+        }
+        for (rel in sortedKeys) {
+            if (rel.startsWith("sprites/weapon_") && rel.endsWith(".txt")) {
+                ordered.add(rel)
+            }
+        }
+        for (rel in sortedKeys) {
+            if (rel.startsWith("sprites/") && !rel.substring(8).contains('/') && rel.endsWith(".spr")) {
+                ordered.add(rel)
+            }
+        }
+        for (rel in sortedKeys) {
+            if (rel.startsWith("gfx/vgui/") && rel.endsWith(".tga")) {
+                ordered.add(rel)
+            }
+        }
+        for (rel in sortedKeys) {
+            if (rel.startsWith("sound/ui/") && rel.endsWith(".wav")) {
+                ordered.add(rel)
+            }
+        }
+
+        // 3. All mod viewmodels (models/v_*.mdl) and weapon sounds (sound/weapons/*.wav)
+        for (rel in sortedKeys) {
+            if (rel.startsWith("models/v_") && !rel.substring(7).contains('/') && rel.endsWith(".mdl")) {
+                ordered.add(rel)
+            }
+        }
+        for (rel in sortedKeys) {
+            if (rel.startsWith("sound/weapons/") && rel.endsWith(".wav")) {
+                ordered.add(rel)
+            }
+        }
+
+        // 4. Core Half-Life worldmodels, player models & common item/environment sounds
         val coreAssets = arrayOf(
             "models/v_crowbar.mdl", "models/v_crowbart.mdl",
             "models/v_9mmhandgun.mdl", "models/v_9mmhandgunt.mdl",
@@ -1247,10 +1710,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             "sound/weapons/sbarrel1.wav", "sound/weapons/hks1.wav",
             "sound/weapons/reload1.wav", "sound/items/smallmedkit1.wav",
             "sound/items/gunpickup2.wav", "sound/items/suitchargeok1.wav",
+            "sound/items/9mmclip1.wav", "sound/items/ammopickup2.wav",
+            "sound/buttons/button9.wav", "sound/buttons/button10.wav",
             "sound/debris/bustcrate1.wav", "sound/debris/bustglass1.wav",
             "sound/player/pl_pain2.wav", "sound/plats/platmove1.wav"
         )
         for (rel in coreAssets) {
+            if (index.containsKey(rel)) ordered.add(rel)
+        }
+
+        for (rel in ordered) {
             if (gen != scanGen.get() || Thread.currentThread().isInterrupted) return
             val uri = index[rel] ?: continue
             val data = readUriBytesBounded(uri, MAX_ASSET_BYTES)
@@ -1483,9 +1952,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             } catch (_: Exception) {
             }
             savedValveTreeUri = uri.toString()
+            selectedModSubdir = null
+            activeMapUri = null
+            activeMapName = ""
             getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString("saved_valve_tree_uri", savedValveTreeUri)
+                .remove("saved_mod_subdir")
                 .apply()
             scanGameFolderTree(uri, autoOpenMapPicker = false)
         }
@@ -1577,7 +2050,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         surfaceReady = nativeStart(
             holder.surface,
             baseDir,
-            "valve",
+            selectedModSubdir ?: "valve",
             rect.width().coerceAtLeast(1),
             rect.height().coerceAtLeast(1)
         )
@@ -1624,6 +2097,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeSetNoclip(enabled: Boolean)
     private external fun nativeSetFullbright(enabled: Boolean)
     private external fun nativeExecuteCommand(command: String)
+    private external fun nativeRefreshMod()
+    private external fun nativeGetModTitle(): String
+    private external fun nativeIsCounterStrike(): Boolean
+    private external fun nativeToggleBuyMenu()
+    private external fun nativeBuyMenuNumber(num: Int)
+    private external fun nativeToggleTeamMenu()
+    private external fun nativeTeamMenuSelect(opt: Int)
+    private external fun nativeIsBuyMenuOpen(): Boolean
+    private external fun nativeIsTeamMenuOpen(): Boolean
     private external fun nativeRegisterWadBytes(bytes: ByteArray): Int
     private external fun nativeRegisterExternalAsset(relPath: String, bytes: ByteArray, isCore: Boolean)
     private external fun nativeClearRegisteredAssets()

@@ -11,7 +11,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#-downloads) · [What's New in v0.8.15](#-whats-new-in-v0815) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#-downloads) · [What's New in v0.8.16](#-whats-new-in-v0816) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -25,15 +25,24 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.15-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.8.15-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
-| **Linux x64** | `goldsrc-reborn-v0.8.15-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.16-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.8.16-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
+| **Linux x64** | `goldsrc-reborn-v0.8.16-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## What's New in `v0.8.15` — Original Half-Life 1 & Counter-Strike 1.6 UI
+## What's New in `v0.8.16` — Auto-Audio, Authentic CS Movement, Raw Input & Android Mod Auto-Detect
+
+- **Automatic Gun & Mod Audio (`play_sound_auto`):** On-demand layered WAV loader and cache across `<mod>/sound/`, `/valve/sound/`, and Android SAF — fixes missing gunshots, silenced fire, reloads, knife hits, and MDL `5004` animation sounds in Half-Life 1, Counter-Strike 1.6, and third-party mods automatically.
+- **Round Win/Loss Spawn Reset & CS 1.6 Economy:** Winning, losing, or expiring a round now cleanly teleports players back to team spawns (`info_player_start` CT / `info_player_deathmatch` T), snaps view angles, resets HP/freeze-time, preserves surviving weapons/armor, and awards authentic CS 1.6 win (`+$3250`) and loss-streak (`+$1400`–`+$3400`) cash.
+- **Authentic Mod-Driven Movement & `.cfg` Auto-Loader:** Automatically executes `server.cfg` / `game.cfg` / `listenserver.cfg` from the mounted mod folder. Counter-Strike 1.6 now uses **no sprint** (`Shift` = Silent Walk at `52%` speed with silent footsteps), per-weapon max speeds (`210`–`260 ups`, `150 ups` zoomed), crouch scaling, landing stamina slowdown, and `mp_freezetime` movement lock, while Half-Life 1 preserves `320 ups` + Long Jump physics.
+- **Complete CS 1.6 Console Commands & CVars:** Added `sv_restart` / `sv_restartround`, `mp_freezetime`, `mp_roundtime`, `mp_buytime`, `mp_c4timer`, `mp_startmoney`, `sv_gravity`, `sv_maxspeed`, `sv_accelerate`, `sv_airaccelerate`, `sv_friction`, `sv_cheats`, `buy`/`buyammo1`/`buyammo2`/`buyequip`/`rebuy`/`autobuy`, `chooseteam`/`jointeam`, `drop` (`G`), `lastinv` (`Q`), `slot1`–`slot5`, `kill`, `cl_crosshair_*`, `hud_fastswitch`, `exec`, `alias`, `bind`, and `impulse 101` (`$16,000` in CS).
+- **PC Raw Input Mouse-Look Fix & HUD Polish:** Switched Win32 FPS mouse look to `WM_INPUT` Raw Input + `ClipCursor` (and filtered X11 warp spikes) to eliminate horizontal-turn flicker and vertical jitter; updated window titles to show the active mod and weapon, fixed CS 0 starting armor, and widened top weapon slot boxes.
+- **Android Automatic Mod Detection & CS Touch Controls:** Android SAF now automatically indexes `liblist.gam`, `.cfg` files, `resource/`, `gfx/vgui/`, `sprites/`, `models/v_*.mdl`, and `sound/weapons/`, updates the launcher title/theme automatically, supports switching mods inside a parent Half-Life folder, and displays auto-toggled CS 1.6 touch controls (`BUY` + `1`–`8` keypad, `TEAM`, `DROP`, `Q`).
+
+### Previous Release (`v0.8.15` — Original Half-Life 1 & Counter-Strike 1.6 UI)
 
 - **Data-Driven Original VGUI2 & GoldSrc UI Loader (`vgui_resources.hpp`):** Always reads authentic UI files directly from your mounted `/valve/` (Half-Life 1) and `/cstrike/` (Counter-Strike 1.6) folders — including stitched `resource/BackgroundLayout.txt` + `resource/background/800_*_loading.tga` menu artwork, `resource/GameMenu.res` menu items and `#GameUI_*` tokens, `resource/ClientScheme.res` / `TrackerScheme.res` color schemes (CS 1.6 olive-green `#4C5844` vs. HL1 charcoal/amber), `sprites/hud.txt` + `640hud*.spr` / `radar640.spr` HUD sprite atlases, `gfx/vgui/*.tga` weapon previews, and `sound/UI/buttonrollover.wav` / `buttonclick.wav`.
 - **Multi-Texture & Additive-Blend Vulkan 2D UI Pass:** Added 4 dedicated UI texture slots (`Font`, `Background`, `HudSprites`, `Preview`) plus an additive-blend HUD pipeline inside the single Vulkan render pass for authentic glowing `640hud*.spr` digits and icons on Android and Desktop.
@@ -95,7 +104,7 @@ Recent releases (`v0.8.10` → `v0.8.12`) focused on **full-codebase hardening**
 | `E` | Use (buttons, cranks, chargers, friendly NPCs) |
 | `F` | Toggle HEV Flashlight |
 | `F6` / `F9` | Quick Save / Quick Load |
-| `B` / `M` | CS 1.6 Buy Menu (`1`–`8` categories, `0` back) / Team Select (`1`/`2`/`5`/`6`) |
+| `B` / `M` / `Q` / `G` | CS 1.6 Buy Menu (`1`–`8`, `0` back) / Team Select / Quick-Switch (`lastinv`) / Drop Weapon |
 | `TAB` / `ESC` / `~` | Scoreboard (CT/T split in CS 1.6) / Main Menu / Developer Console |
 
 **Useful Console Commands:** `map <name>`, `maps`, `noclip`, `god`, `impulse 101`, `gl_vsync 0|1`, `fps_max <n>`, `fov <deg>`, `save <slot>`, `load <slot>`, `ent_dump [filter]`, `connect <ip:port>`
