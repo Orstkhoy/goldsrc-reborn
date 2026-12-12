@@ -1,10 +1,13 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.8.21
+    VERSION 0.9.0
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -301,11 +304,18 @@ gsr_apply_warnings(gsr_ui)
 # ------------------------------------------------------------------------------
 # Thin Modern RHI (Vulkan 1.1+ via volk + Headless Null Backend)
 # ------------------------------------------------------------------------------
-add_library(gsr_rhi STATIC
+set(GSR_RHI_SOURCES
     engine/rhi/src/rhi_factory.cpp
     engine/rhi/src/null/null_device.cpp
     engine/rhi/src/vulkan/vk_device.cpp
+    engine/rhi/src/dx12/dx12_device.cpp
 )
+if(APPLE)
+    list(APPEND GSR_RHI_SOURCES engine/rhi/src/metal/metal_device.mm)
+else()
+    list(APPEND GSR_RHI_SOURCES engine/rhi/src/metal/metal_stub.cpp)
+endif()
+add_library(gsr_rhi STATIC ${GSR_RHI_SOURCES})
 target_include_directories(gsr_rhi PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/rhi/include
 )
@@ -339,6 +349,21 @@ else()
     target_compile_definitions(gsr_rhi PUBLIC GSR_HAS_VULKAN=0)
 endif()
 
+if(WIN32)
+    target_compile_definitions(gsr_rhi PUBLIC GSR_HAS_DX12=1)
+    target_link_libraries(gsr_rhi PRIVATE d3d12 dxgi d3dcompiler)
+else()
+    target_compile_definitions(gsr_rhi PUBLIC GSR_HAS_DX12=0)
+endif()
+
+if(APPLE)
+    target_compile_definitions(gsr_rhi PUBLIC GSR_HAS_METAL=1)
+    set_source_files_properties(engine/rhi/src/metal/metal_device.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(gsr_rhi PRIVATE "-framework Metal" "-framework QuartzCore" "-framework Cocoa" "-framework Foundation")
+else()
+    target_compile_definitions(gsr_rhi PUBLIC GSR_HAS_METAL=0)
+endif()
+
 # ------------------------------------------------------------------------------
 # Engine Runtime Orchestrator
 # ------------------------------------------------------------------------------
@@ -361,10 +386,18 @@ if(GSR_BUILD_DESKTOP)
     target_link_libraries(gsr_export_testmap PRIVATE gsr_formats)
     gsr_apply_warnings(gsr_export_testmap)
 
-    add_executable(goldsrc_reborn
-        platform/desktop/main.cpp
-    )
-    target_link_libraries(goldsrc_reborn PRIVATE gsr_runtime)
+    if(APPLE)
+        add_executable(goldsrc_reborn
+            platform/desktop/main_macos.mm
+        )
+        set_source_files_properties(platform/desktop/main_macos.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_link_libraries(goldsrc_reborn PRIVATE gsr_runtime "-framework Cocoa" "-framework QuartzCore" "-framework Metal" "-framework Foundation")
+    else()
+        add_executable(goldsrc_reborn
+            platform/desktop/main.cpp
+        )
+        target_link_libraries(goldsrc_reborn PRIVATE gsr_runtime)
+    endif()
     gsr_apply_warnings(goldsrc_reborn)
     if(WIN32)
         target_compile_definitions(goldsrc_reborn PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

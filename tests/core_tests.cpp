@@ -3473,6 +3473,49 @@ static void test_v0821_performance_optimizations() {
     }
 }
 
+
+static void test_v090_multi_rhi_hud_and_resolution() {
+    using namespace gsr;
+
+    // 1. Multi-backend RHI contract (Vulkan / DirectX12 / Metal / Null)
+    expect(rhi::to_string(rhi::BackendType::DirectX12) == "dx12", "v0.9.0: BackendType::DirectX12 string is dx12");
+    expect(rhi::to_string(rhi::BackendType::Metal) == "metal", "v0.9.0: BackendType::Metal string is metal");
+    expect(rhi::to_string(rhi::BackendType::Vulkan) == "vulkan", "v0.9.0: BackendType::Vulkan string is vulkan");
+    (void)rhi::is_dx12_compiled_in();
+    (void)rhi::is_metal_compiled_in();
+
+    // 2. cl_showfps 1, net_graph 0..3 (offline + online), r_width/r_height resolution CVars
+    {
+        runtime::Engine engine;
+        runtime::EngineConfig cfg{};
+        cfg.graphics_backend = rhi::BackendType::Null;
+        cfg.enable_audio = false;
+        cfg.load_default_testchamber = true;
+        expect(engine.initialize(cfg).ok(), "v0.9.0: engine initializes cleanly");
+        expect(engine.console().find_cvar("cl_showfps") != nullptr, "v0.9.0: cl_showfps CVar registered");
+        expect(engine.console().find_cvar("net_graph") != nullptr, "v0.9.0: net_graph CVar registered");
+        expect(engine.console().find_cvar("r_width") != nullptr, "v0.9.0: r_width CVar registered");
+        expect(engine.console().find_cvar("r_height") != nullptr, "v0.9.0: r_height CVar registered");
+
+        engine.execute_command("cl_showfps 1");
+        engine.execute_command("r_width 1920");
+        engine.execute_command("r_height 1080");
+        engine.execute_command("r_speeds 1");
+        expect(engine.console().get_bool("cl_showfps", false), "v0.9.0: cl_showfps toggles to 1");
+        expect(static_cast<int>(engine.console().get_float("r_width", 0.0f)) == 1920, "v0.9.0: r_width sets to 1920");
+        expect(static_cast<int>(engine.console().get_float("r_height", 0.0f)) == 1080, "v0.9.0: r_height sets to 1080");
+
+        rhi::FrameInput fi{};
+        fi.use_free_camera = true;
+        for (int ng = 0; ng <= 3; ++ng) {
+            engine.execute_command("net_graph " + std::to_string(ng));
+            fi.time_seconds = 0.016f * static_cast<f32>(ng + 1);
+            expect(engine.render_frame(fi), "v0.9.0: render_frame succeeds for net_graph 0..3 + cl_showfps 1");
+        }
+        engine.shutdown();
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -3513,10 +3556,11 @@ int main() {
     test_v0819_audit_fixes();
     test_v0820_bots_and_graphics();
     test_v0821_performance_optimizations();
+    test_v090_multi_rhi_hud_and_resolution();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.21 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.9.0 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

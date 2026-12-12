@@ -3,6 +3,8 @@
 #include "gsr/core/types.hpp"
 #include "gsr/formats/vgui_resources.hpp"
 
+#include <array>
+#include <chrono>
 #include <span>
 #include <string>
 #include <string_view>
@@ -110,9 +112,15 @@ struct HudStatusState {
     bool chat_input_open = false;
     bool chat_input_team = false;
     std::string chat_input_text;
+    bool show_fps_counter = false;
+    f32 current_fps = 0.0f;
     bool show_net_graph = false;
+    int net_graph_mode = 0; // 0=off, 1=compact text+bar graph, 2=detailed text+frame/packet graph, 3=classic GoldSrc text-only
     std::string net_graph_line1;
     std::string net_graph_line2;
+    std::string net_graph_line3;
+    std::array<f32, 64> net_graph_frametimes_ms{};
+    u32 net_graph_sample_count = 0;
 
     // v0.8.14 / v0.8.15 Original Half-Life 1 & Counter-Strike 1.6 HUD state
     bool is_cstrike = false;
@@ -264,6 +272,12 @@ private:
     f32 screen_w_ = 1280.0f;
     f32 screen_h_ = 720.0f;
     u32 frame_counter_ = 0u;
+    std::chrono::steady_clock::time_point last_frame_tp_{};
+    bool has_last_frame_tp_ = false;
+    f32 smoothed_fps_ = 0.0f;
+    std::array<f32, 64> internal_frametimes_ms_{};
+    u32 internal_ft_cursor_ = 0u;
+    u32 internal_ft_count_ = 0u;
 };
 
 } // namespace gsr::ui

@@ -249,6 +249,22 @@ void HudRenderer::build_bitmap_font_atlas() {
 }
 
 void HudRenderer::begin_frame(f32 screen_w, f32 screen_h) noexcept {
+    const auto now = std::chrono::steady_clock::now();
+    if (has_last_frame_tp_) {
+        const f32 dt_ms = std::chrono::duration<f32, std::milli>(now - last_frame_tp_).count();
+        if (dt_ms > 0.001f && dt_ms < 2000.0f) {
+            const f32 inst_fps = 1000.0f / dt_ms;
+            smoothed_fps_ = (smoothed_fps_ <= 0.1f) ? inst_fps : (smoothed_fps_ * 0.88f + inst_fps * 0.12f);
+            internal_frametimes_ms_[internal_ft_cursor_] = dt_ms;
+            internal_ft_cursor_ = (internal_ft_cursor_ + 1u) % 64u;
+            if (internal_ft_count_ < 64u) {
+                ++internal_ft_count_;
+            }
+        }
+    }
+    last_frame_tp_ = now;
+    has_last_frame_tp_ = true;
+
     screen_w_ = std::max(1.0f, screen_w);
     screen_h_ = std::max(1.0f, screen_h);
     vertices_.clear();
@@ -657,7 +673,19 @@ void HudRenderer::draw_voice_indicators(const HudStatusState& state, f32 ui_s, f
     const f32 bw = std::min(248.0f * ui_s, screen_w_ * 0.36f);
     const f32 bh = 22.0f * ui_s;
     const f32 bx = screen_w_ - pad - bw;
-    f32 vy = hud_y - (state.show_net_graph ? 156.0f : (state.show_money ? 98.0f : 66.0f)) * ui_s;
+    int ng_mode = std::clamp(state.net_graph_mode, 0, 3);
+    if (ng_mode == 0 && state.show_net_graph) {
+        ng_mode = 3;
+    }
+    f32 voice_offset = state.show_money ? 98.0f : 66.0f;
+    if (ng_mode == 2) {
+        voice_offset = state.show_money ? 236.0f : 206.0f;
+    } else if (ng_mode == 1) {
+        voice_offset = state.show_money ? 200.0f : 170.0f;
+    } else if (ng_mode == 3) {
+        voice_offset = state.show_money ? 156.0f : 126.0f;
+    }
+    f32 vy = hud_y - voice_offset * ui_s;
     const f32 text_s = 0.72f * ui_s;
     const f32 char_adv = 11.5f * text_s;
     const f32 avail_w = std::max(char_adv, bw - 18.0f * ui_s);
@@ -1242,15 +1270,196 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         }
     }
 
-    if (state.show_net_graph && !state.net_graph_line1.empty()) {
-        const f32 nw = 340.0f * ui_s;
-        const f32 nh = 40.0f * ui_s;
-        const f32 nx = screen_w_ - pad - nw;
-        const f32 ny = hud_y - 108.0f * ui_s;
-        draw_rect(nx, ny, nw, nh, 0.02f, 0.04f, 0.04f, 0.72f);
-        draw_text(nx + 8.0f * ui_s, ny + 5.0f * ui_s, 0.70f * ui_s, state.net_graph_line1, 0.45f, 1.0f, 0.65f, 0.95f);
-        if (!state.net_graph_line2.empty()) {
-            draw_text(nx + 8.0f * ui_s, ny + 21.0f * ui_s, 0.70f * ui_s, state.net_graph_line2, 0.78f, 0.90f, 0.98f, 0.92f);
+    // Authentic GoldSrc cl_showfps 1 top-left FPS readout
+    if (state.show_fps_counter) {
+        f32 fps_val = state.current_fps;
+        if (fps_val <= 0.0f && state.net_graph_sample_count > 0u) {
+            const u32 n = std::min<u32>(state.net_graph_sample_count, 64u);
+            const u32 avg_n = std::min<u32>(n, 16u);
+            f32 sum_ms = 0.0f;
+            for (u32 i = n - avg_n; i < n; ++i) {
+                sum_ms += std::max(0.01f, state.net_graph_frametimes_ms[i]);
+            }
+            const f32 avg_ms = sum_ms / static_cast<f32>(avg_n);
+            if (avg_ms > 0.001f) {
+                fps_val = 1000.0f / avg_ms;
+            }
+        }
+        if (fps_val <= 0.0f) {
+            fps_val = smoothed_fps_;
+        }
+        const int fps_int = std::max(0, static_cast<int>(std::lround(fps_val)));
+        char fps_buf[32];
+        std::snprintf(fps_buf, sizeof(fps_buf), "%d fps", fps_int);
+
+        f32 fr = 1.00f, fg = 0.28f, fb = 0.22f; // red < 30
+        if (fps_int >= 60) {
+            fr = 0.32f; fg = 1.00f; fb = 0.42f; // green >= 60
+        } else if (fps_int >= 30) {
+            fr = 1.00f; fg = 0.88f; fb = 0.22f; // yellow 30..59
+        }
+
+        // Position cleanly at top-left without colliding with the CS radar or cl_showpos/debug telemetry
+        const bool cs_radar_visible = state.is_cstrike && !hide_alive_hud;
+        const f32 fx = cs_radar_visible ? (154.0f * ui_s) : (12.0f * ui_s);
+        const f32 fy = cs_radar_visible ? (16.0f * ui_s) : (10.0f * ui_s);
+        const f32 fs = 0.92f * ui_s;
+        draw_text(fx + 1.5f * ui_s, fy + 1.5f * ui_s, fs, fps_buf, 0.0f, 0.0f, 0.0f, 0.85f);
+        draw_text(fx, fy, fs, fps_buf, fr, fg, fb, 0.98f);
+    }
+
+    // GoldSrc net_graph 1..3 HUD (backwards-compatible with state.show_net_graph)
+    {
+        int ng_mode = std::clamp(state.net_graph_mode, 0, 3);
+        if (ng_mode == 0 && state.show_net_graph) {
+            ng_mode = 3;
+        }
+        if (ng_mode > 0) {
+            std::array<f32, 64> samples{};
+            u32 sample_count = 0u;
+            if (state.net_graph_sample_count > 0u) {
+                sample_count = std::min<u32>(state.net_graph_sample_count, 64u);
+                for (u32 i = 0u; i < sample_count; ++i) {
+                    samples[i] = state.net_graph_frametimes_ms[i];
+                }
+            } else if (internal_ft_count_ > 0u) {
+                sample_count = internal_ft_count_;
+                const u32 oldest = (internal_ft_count_ < 64u) ? 0u : internal_ft_cursor_;
+                for (u32 i = 0u; i < sample_count; ++i) {
+                    samples[i] = internal_frametimes_ms_[(oldest + i) % 64u];
+                }
+            }
+
+            std::string l1 = state.net_graph_line1;
+            const std::string& l2 = state.net_graph_line2;
+            const std::string& l3 = state.net_graph_line3;
+            if (l1.empty() && (sample_count > 0u || smoothed_fps_ > 0.1f)) {
+                const f32 last_ms = (sample_count > 0u) ? samples[sample_count - 1u]
+                                                        : (smoothed_fps_ > 0.1f ? 1000.0f / smoothed_fps_ : 0.0f);
+                const int fps_i = std::max(0, static_cast<int>(std::lround(
+                    state.current_fps > 0.0f ? state.current_fps : (last_ms > 0.01f ? 1000.0f / last_ms : smoothed_fps_)
+                )));
+                char fb[96];
+                std::snprintf(fb, sizeof(fb), "FPS:%d  FRAME:%.2fms", fps_i, last_ms);
+                l1 = fb;
+            }
+
+            if (!l1.empty() || sample_count > 0u) {
+                const f32 ng_bottom = hud_y - (state.show_money ? 74.0f : 44.0f) * ui_s;
+                const f32 text_s = 0.68f * ui_s;
+                const f32 line_step = 15.0f * ui_s;
+                const int num_lines = (!l1.empty() ? 1 : 0) + (!l2.empty() ? 1 : 0) + (!l3.empty() ? 1 : 0);
+
+                auto draw_bars = [&](f32 gx, f32 gy, f32 gw, f32 gh, f32 max_ms) {
+                    constexpr u32 kMaxBars = 64u;
+                    const f32 slot_w = gw / static_cast<f32>(kMaxBars);
+                    const f32 bar_w = std::max(1.0f, slot_w - 0.8f * ui_s);
+                    const u32 offset = kMaxBars - sample_count;
+                    for (u32 i = 0u; i < sample_count; ++i) {
+                        const f32 ms = std::max(0.0f, samples[i]);
+                        const f32 norm = std::clamp(ms / max_ms, 0.0f, 1.0f);
+                        const f32 bh = std::max(2.0f * ui_s, norm * (gh - 2.0f * ui_s));
+                        f32 br = 1.00f, bg = 0.26f, bb = 0.22f; // red >= 16.7ms
+                        if (ms < 8.3f) {
+                            br = 0.30f; bg = 0.98f; bb = 0.45f; // green < 8.3ms
+                        } else if (ms < 16.7f) {
+                            br = 1.00f; bg = 0.88f; bb = 0.22f; // yellow < 16.7ms
+                        }
+                        const f32 bx = gx + static_cast<f32>(offset + i) * slot_w;
+                        const f32 by = gy + gh - bh;
+                        draw_rect(bx, by, bar_w, bh, br, bg, bb, 0.95f);
+                    }
+                };
+
+                if (ng_mode == 3) {
+                    // Mode 3: Classic GoldSrc compact text-only bottom-right readout
+                    const f32 nw = std::min(344.0f * ui_s, screen_w_ - pad * 2.0f);
+                    const f32 nh = (10.0f * ui_s) + static_cast<f32>(std::max(1, num_lines)) * line_step;
+                    const f32 nx = screen_w_ - pad - nw;
+                    const f32 ny = ng_bottom - nh;
+                    draw_rect(nx, ny, nw, nh, 0.02f, 0.04f, 0.04f, 0.74f);
+                    f32 ty = ny + 5.0f * ui_s;
+                    if (!l1.empty()) {
+                        draw_text(nx + 8.0f * ui_s, ty, text_s, l1, 0.45f, 1.0f, 0.65f, 0.96f);
+                        ty += line_step;
+                    }
+                    if (!l2.empty()) {
+                        draw_text(nx + 8.0f * ui_s, ty, text_s, l2, 0.78f, 0.90f, 0.98f, 0.94f);
+                        ty += line_step;
+                    }
+                    if (!l3.empty()) {
+                        draw_text(nx + 8.0f * ui_s, ty, text_s, l3, 0.94f, 0.86f, 0.62f, 0.92f);
+                    }
+                } else if (ng_mode == 1) {
+                    // Mode 1: Text readout + compact live 64-frame bar graph
+                    const f32 nw = std::min(344.0f * ui_s, screen_w_ - pad * 2.0f);
+                    const f32 graph_h = 34.0f * ui_s;
+                    const f32 text_h = static_cast<f32>(std::max(1, num_lines)) * line_step;
+                    const f32 nh = graph_h + text_h + 16.0f * ui_s;
+                    const f32 nx = screen_w_ - pad - nw;
+                    const f32 ny = ng_bottom - nh;
+                    draw_rect(nx, ny, nw, nh, 0.02f, 0.04f, 0.04f, 0.76f);
+                    draw_rect(nx, ny, nw, 1.5f * ui_s, 0.30f, 0.88f, 0.52f, 0.65f);
+
+                    const f32 gx = nx + 8.0f * ui_s;
+                    const f32 gy = ny + 6.0f * ui_s;
+                    const f32 gw = nw - 16.0f * ui_s;
+                    draw_rect(gx, gy, gw, graph_h, 0.01f, 0.02f, 0.02f, 0.82f);
+                    draw_bars(gx, gy, gw, graph_h, 33.33f);
+
+                    f32 ty = gy + graph_h + 5.0f * ui_s;
+                    if (!l1.empty()) {
+                        draw_text(nx + 8.0f * ui_s, ty, text_s, l1, 0.45f, 1.0f, 0.65f, 0.96f);
+                        ty += line_step;
+                    }
+                    if (!l2.empty()) {
+                        draw_text(nx + 8.0f * ui_s, ty, text_s, l2, 0.78f, 0.90f, 0.98f, 0.94f);
+                        ty += line_step;
+                    }
+                    if (!l3.empty()) {
+                        draw_text(nx + 8.0f * ui_s, ty, text_s, l3, 0.94f, 0.86f, 0.62f, 0.92f);
+                    }
+                } else {
+                    // Mode 2: Larger detailed live frame-time graph with 60/120 FPS reference lines + 3-line telemetry
+                    const f32 nw = std::min(384.0f * ui_s, screen_w_ - pad * 2.0f);
+                    const f32 graph_h = 62.0f * ui_s;
+                    const f32 text_h = static_cast<f32>(std::max(2, num_lines)) * line_step;
+                    const f32 nh = graph_h + text_h + 18.0f * ui_s;
+                    const f32 nx = screen_w_ - pad - nw;
+                    const f32 ny = ng_bottom - nh;
+                    draw_rect(nx, ny, nw, nh, 0.02f, 0.04f, 0.05f, 0.82f);
+                    draw_rect(nx, ny, nw, 1.5f * ui_s, 0.42f, 0.82f, 1.00f, 0.75f);
+
+                    const f32 gx = nx + 8.0f * ui_s;
+                    const f32 gy = ny + 6.0f * ui_s;
+                    const f32 gw = nw - 16.0f * ui_s;
+                    draw_rect(gx, gy, gw, graph_h, 0.01f, 0.02f, 0.03f, 0.86f);
+
+                    // 60 FPS (16.67ms) and 120 FPS (8.33ms) reference lines
+                    constexpr f32 kMaxMs = 33.33f;
+                    const f32 y60 = gy + graph_h - (16.67f / kMaxMs) * graph_h;
+                    const f32 y120 = gy + graph_h - (8.33f / kMaxMs) * graph_h;
+                    draw_rect(gx, y60, gw, 1.0f, 1.00f, 0.84f, 0.22f, 0.50f);
+                    draw_rect(gx, y120, gw, 1.0f, 0.30f, 0.96f, 0.65f, 0.50f);
+                    draw_text(gx + 2.0f * ui_s, y60 - 9.0f * ui_s, 0.52f * ui_s, "60", 1.00f, 0.86f, 0.32f, 0.78f);
+                    draw_text(gx + 2.0f * ui_s, y120 - 9.0f * ui_s, 0.52f * ui_s, "120", 0.38f, 0.98f, 0.72f, 0.78f);
+
+                    draw_bars(gx, gy, gw, graph_h, kMaxMs);
+
+                    f32 ty = gy + graph_h + 6.0f * ui_s;
+                    if (!l1.empty()) {
+                        draw_text(nx + 8.0f * ui_s, ty, text_s, l1, 0.45f, 1.0f, 0.65f, 0.96f);
+                        ty += line_step;
+                    }
+                    if (!l2.empty()) {
+                        draw_text(nx + 8.0f * ui_s, ty, text_s, l2, 0.78f, 0.90f, 0.98f, 0.94f);
+                        ty += line_step;
+                    }
+                    if (!l3.empty()) {
+                        draw_text(nx + 8.0f * ui_s, ty, text_s, l3, 0.94f, 0.86f, 0.62f, 0.94f);
+                    }
+                }
+            }
         }
     }
 
@@ -1315,7 +1524,7 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         const f32 dw = std::min(680.0f * ui_s, screen_w_ - pad * 2.0f);
         const f32 dh = static_cast<f32>(state.debug_lines.size()) * line_h + 16.0f * ui_s;
         const f32 dx = pad;
-        const f32 dy = state.is_cstrike ? 156.0f * ui_s : (pad + 8.0f * ui_s);
+        const f32 dy = state.is_cstrike ? 156.0f * ui_s : (pad + (state.show_fps_counter ? 24.0f : 8.0f) * ui_s);
         draw_rect(dx, dy, dw, dh, 0.03f, 0.05f, 0.08f, 0.80f);
         for (std::size_t i = 0; i < state.debug_lines.size(); ++i) {
             const bool hdr = (i == 0);

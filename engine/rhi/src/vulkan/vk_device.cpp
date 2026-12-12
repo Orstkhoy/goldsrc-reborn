@@ -1016,13 +1016,31 @@ public:
 
         const VkMemoryPropertyFlags host_flags =
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        const VkMemoryPropertyFlags unified_flags =
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 
         const VkDeviceSize vb_size = static_cast<VkDeviceSize>(world.vertices.size() * sizeof(WorldVertexData));
         const VkDeviceSize ib_size = static_cast<VkDeviceSize>(world.indices.size() * sizeof(u32));
 
-        // Prefer DEVICE_LOCAL VRAM for static world vertex/index buffers; fall back gracefully to HOST_VISIBLE.
-        bool vb_device_local = true;
+        // Fast path 1: Unified / ReBAR DEVICE_LOCAL + HOST_VISIBLE VRAM (zero staging copy overhead on iGPUs, Android & ReBAR!)
+        bool vb_unified = true;
         for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+            if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, unified_flags, world_vb_[i], world_vb_mem_[i]) ||
+                vkMapMemory(device_, world_vb_mem_[i], 0, vb_size, 0, &world_vb_mapped_[i]) != VK_SUCCESS) {
+                vb_unified = false;
+                for (u32 j = 0; j < kMaxFramesInFlight; ++j) {
+                    if (world_vb_mapped_[j] != nullptr && world_vb_mem_[j] != VK_NULL_HANDLE) { vkUnmapMemory(device_, world_vb_mem_[j]); world_vb_mapped_[j] = nullptr; }
+                    if (world_vb_[j] != VK_NULL_HANDLE) { vkDestroyBuffer(device_, world_vb_[j], nullptr); world_vb_[j] = VK_NULL_HANDLE; }
+                    if (world_vb_mem_[j] != VK_NULL_HANDLE) { vkFreeMemory(device_, world_vb_mem_[j], nullptr); world_vb_mem_[j] = VK_NULL_HANDLE; }
+                }
+                break;
+            }
+            std::memcpy(world_vb_mapped_[i], world.vertices.data(), static_cast<std::size_t>(vb_size));
+        }
+
+        // Fast path 2: Pure DEVICE_LOCAL VRAM for discrete GPUs without ReBAR; fallback to HOST_VISIBLE.
+        bool vb_device_local = !vb_unified;
+        for (u32 i = 0; vb_device_local && i < kMaxFramesInFlight; ++i) {
             if (!create_buffer(
                     vb_size,
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
@@ -1037,7 +1055,7 @@ public:
                 break;
             }
         }
-        if (!vb_device_local) {
+        if (!vb_unified && !vb_device_local) {
             for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
                 if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, world_vb_[i], world_vb_mem_[i])) {
                     destroy_world_resources();

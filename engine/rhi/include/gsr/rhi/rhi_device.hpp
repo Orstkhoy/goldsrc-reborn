@@ -48,6 +48,8 @@ public:
 };
 
 [[nodiscard]] bool is_vulkan_compiled_in() noexcept;
+[[nodiscard]] bool is_dx12_compiled_in() noexcept;
+[[nodiscard]] bool is_metal_compiled_in() noexcept;
 [[nodiscard]] Result<std::unique_ptr<Device>> create_device(const DeviceCreateDesc& desc);
 [[nodiscard]] std::vector<u8> load_pipeline_cache_bytes(const std::string& path);
 bool save_pipeline_cache_bytes(const std::string& path, std::span<const u8> data);

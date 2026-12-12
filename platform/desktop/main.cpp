@@ -56,7 +56,8 @@ void print_usage() {
         << "  --name=<player>                Set multiplayer player name\n"
         << "  --cmd=\"<console commands>\"     Execute GoldSrc console commands on startup\n"
         << "  --exec=<file.cfg>              Execute a GoldSrc .cfg file on startup\n"
-        << "  --backend=<auto|vulkan|null>   Select RHI backend (default: auto)\n"
+        << "  --rhi=<auto|vulkan|dx12|metal|null> Select RHI backend (default: auto)\n"
+        << "  --backend=<auto|vulkan|dx12|metal|null> Alias for --rhi\n"
         << "  --game=<mod_dir>               Game/mod directory (default: valve)\n"
         << "  --base=<path>                  Base Half-Life installation path (contains valve/)\n"
         << "  --headless                     Run single-frame headless smoke test (no window)\n"
@@ -84,12 +85,38 @@ struct CameraInputState {
     gsr::f32 pitch = 0.0f;
 };
 
+struct DesktopResolution {
+    int width;
+    int height;
+};
+
+constexpr std::array<DesktopResolution, 8> kDesktopResolutions = {{
+    {800, 600},
+    {1024, 768},
+    {1280, 720},
+    {1366, 768},
+    {1600, 900},
+    {1920, 1080},
+    {2560, 1440},
+    {3840, 2160},
+}};
+
 void ensure_desktop_graphics_cvars(gsr::runtime::Engine& engine) {
     auto& con = engine.console();
-    con.register_cvar("r_fullscreen", "0", "Enable fullscreen display mode (0/1)");
-    con.register_cvar("r_texture_filter", "1", "Texture filtering mode (1 = Linear, 0 = Nearest retro)");
-    con.register_cvar("r_anisotropy", "1", "Anisotropic texture filtering level (1/2/4/8/16)");
-    con.register_cvar("r_dynamic", "1", "Enable dynamic lighting (0/1)");
+    auto ensure = [&](const char* name, const char* def, const char* help) {
+        if (!con.find_cvar(name)) {
+            con.register_cvar(name, def, help);
+        }
+    };
+    ensure("r_width", "1280", "Desktop window width in pixels");
+    ensure("r_height", "720", "Desktop window height in pixels");
+    ensure("r_fullscreen", "0", "Enable fullscreen display mode (0/1)");
+    ensure("r_texture_filter", "1", "Texture filtering mode (1 = Linear, 0 = Nearest retro)");
+    ensure("r_anisotropy", "1", "Anisotropic texture filtering level (1/2/4/8/16)");
+    ensure("r_dynamic", "1", "Enable dynamic lighting (0/1)");
+    ensure("cl_showfps", "0", "Show top-left GoldSrc FPS counter (0/1)");
+    ensure("net_graph", "0", "Show live NetGraph HUD (0=off, 1=bar, 2=detailed, 3=compact)");
+    ensure("r_speeds", "0", "Show live renderer performance stats (0/1)");
 }
 
 bool save_desktop_settings(const gsr::runtime::Engine& engine) {
@@ -98,8 +125,16 @@ bool save_desktop_settings(const gsr::runtime::Engine& engine) {
         return false;
     }
     const auto& con = engine.console();
+    const int rw = std::clamp(static_cast<int>(std::lround(con.get_float("r_width", 1280.0f))), 320, 7680);
+    const int rh = std::clamp(static_cast<int>(std::lround(con.get_float("r_height", 720.0f))), 240, 4320);
+    const int ng = std::clamp(static_cast<int>(std::lround(con.get_float("net_graph", 0.0f))), 0, 3);
     f << "// GoldSrc Reborn Desktop Settings\n";
+    f << "r_width " << rw << "\n";
+    f << "r_height " << rh << "\n";
     f << "r_fullscreen " << (con.get_bool("r_fullscreen", false) ? 1 : 0) << "\n";
+    f << "cl_showfps " << (con.get_bool("cl_showfps", false) ? 1 : 0) << "\n";
+    f << "net_graph " << ng << "\n";
+    f << "r_speeds " << (con.get_bool("r_speeds", false) ? 1 : 0) << "\n";
     f << "gl_vsync " << (con.get_bool("gl_vsync", false) ? 1 : 0) << "\n";
     f << "fps_max " << static_cast<int>(std::round(con.get_float("fps_max", 0.0f))) << "\n";
     f << "default_fov " << static_cast<int>(std::round(con.get_float("default_fov", 90.0f))) << "\n";
@@ -302,7 +337,12 @@ struct DesktopMenuController {
             m.items.push_back("RESET VIEWMODEL DEFAULTS");
             m.items.push_back("BACK");
         } else if (page == Page::Graphics) {
+            const int res_w = std::clamp(static_cast<int>(std::lround(engine.console().get_float("r_width", 1280.0f))), 320, 7680);
+            const int res_h = std::clamp(static_cast<int>(std::lround(engine.console().get_float("r_height", 720.0f))), 240, 4320);
             const bool fullscreen = engine.console().get_bool("r_fullscreen", false);
+            const bool show_fps = engine.console().get_bool("cl_showfps", false);
+            const int net_graph = std::clamp(static_cast<int>(std::lround(engine.console().get_float("net_graph", 0.0f))), 0, 3);
+            const bool r_speeds = engine.console().get_bool("r_speeds", false);
             const bool vsync = engine.console().get_bool("gl_vsync", false);
             const int fps_cap = static_cast<int>(std::round(engine.console().get_float("fps_max", 0.0f)));
             const int fov = static_cast<int>(std::round(engine.console().get_float("default_fov", 90.0f)));
@@ -327,7 +367,11 @@ struct DesktopMenuController {
                 ob_str = buf;
             }
 
+            m.items.push_back("RESOLUTION: " + std::to_string(res_w) + "x" + std::to_string(res_h));
             m.items.push_back(std::string("DISPLAY MODE: ") + (fullscreen ? "FULLSCREEN (F11)" : "WINDOWED (F11)"));
+            m.items.push_back(std::string("SHOW FPS (cl_showfps): ") + (show_fps ? "ON" : "OFF"));
+            m.items.push_back(std::string("NET GRAPH (net_graph): ") + (net_graph <= 0 ? std::string("OFF") : std::to_string(net_graph)));
+            m.items.push_back(std::string("R_SPEEDS: ") + (r_speeds ? "ON" : "OFF"));
             m.items.push_back(std::string("VSYNC: ") + (vsync ? "ON (LOCKED)" : "OFF (UNCAPPED)"));
             m.items.push_back(std::string("FPS MAX: ") + (fps_cap <= 0 ? "UNCAPPED" : std::to_string(fps_cap)));
             m.items.push_back("FIELD OF VIEW: " + std::to_string(fov) + " DEG");
@@ -377,6 +421,159 @@ struct DesktopMenuController {
         if (selected >= static_cast<int>(m.items.size())) selected = 0;
         m.selected_index = selected;
         engine.set_main_menu_state(std::move(m));
+    }
+
+    bool apply_graphics_option(gsr::runtime::Engine& engine, const std::string& choice, int dir) {
+        const int step = (dir < 0) ? -1 : 1;
+        if (choice.rfind("RESOLUTION:", 0) == 0) {
+            const int cur_w = static_cast<int>(std::lround(engine.console().get_float("r_width", 1280.0f)));
+            const int cur_h = static_cast<int>(std::lround(engine.console().get_float("r_height", 720.0f)));
+            const int n = static_cast<int>(kDesktopResolutions.size());
+            int idx = -1;
+            for (int i = 0; i < n; ++i) {
+                if (kDesktopResolutions[static_cast<std::size_t>(i)].width == cur_w &&
+                    kDesktopResolutions[static_cast<std::size_t>(i)].height == cur_h) {
+                    idx = i;
+                    break;
+                }
+            }
+            int next_idx = 0;
+            if (idx >= 0) {
+                next_idx = (idx + step + n) % n;
+            } else {
+                next_idx = (step > 0) ? 0 : (n - 1);
+                for (int i = 0; i < n; ++i) {
+                    if (kDesktopResolutions[static_cast<std::size_t>(i)].width > cur_w) {
+                        next_idx = (step > 0) ? i : std::max(0, i - 1);
+                        break;
+                    }
+                }
+            }
+            const auto& res = kDesktopResolutions[static_cast<std::size_t>(next_idx)];
+            engine.console().set_cvar("r_width", std::to_string(res.width));
+            engine.console().set_cvar("r_height", std::to_string(res.height));
+            (void)save_desktop_settings(engine);
+            status_notice = "RESOLUTION: " + std::to_string(res.width) + "x" + std::to_string(res.height);
+            return true;
+        } else if (choice.rfind("DISPLAY MODE:", 0) == 0) {
+            const bool fs = !engine.console().get_bool("r_fullscreen", false);
+            engine.console().set_cvar("r_fullscreen", fs ? "1" : "0");
+            (void)save_desktop_settings(engine);
+            status_notice = fs ? "DISPLAY MODE: FULLSCREEN" : "DISPLAY MODE: WINDOWED";
+            return true;
+        } else if (choice.rfind("SHOW FPS (cl_showfps):", 0) == 0) {
+            const bool v = !engine.console().get_bool("cl_showfps", false);
+            engine.console().set_cvar("cl_showfps", v ? "1" : "0");
+            (void)save_desktop_settings(engine);
+            status_notice = v ? "SHOW FPS: ON" : "SHOW FPS: OFF";
+            return true;
+        } else if (choice.rfind("NET GRAPH (net_graph):", 0) == 0) {
+            const int cur = std::clamp(static_cast<int>(std::lround(engine.console().get_float("net_graph", 0.0f))), 0, 3);
+            const int next = (cur + step + 4) % 4;
+            engine.console().set_cvar("net_graph", std::to_string(next));
+            (void)save_desktop_settings(engine);
+            status_notice = (next == 0) ? "NET GRAPH: OFF" : ("NET GRAPH: MODE " + std::to_string(next));
+            return true;
+        } else if (choice.rfind("R_SPEEDS:", 0) == 0) {
+            const bool v = !engine.console().get_bool("r_speeds", false);
+            engine.console().set_cvar("r_speeds", v ? "1" : "0");
+            (void)save_desktop_settings(engine);
+            status_notice = v ? "R_SPEEDS: ON" : "R_SPEEDS: OFF";
+            return true;
+        } else if (choice.rfind("VSYNC:", 0) == 0) {
+            const bool v = !engine.console().get_bool("gl_vsync", false);
+            engine.console().set_cvar("gl_vsync", v ? "1" : "0");
+            (void)save_desktop_settings(engine);
+            return true;
+        } else if (choice.rfind("FPS MAX:", 0) == 0) {
+            static constexpr int kCaps[] = {0, 60, 120, 144, 240, 360};
+            const int cur = static_cast<int>(std::round(engine.console().get_float("fps_max", 0.0f)));
+            int idx = 0;
+            for (int i = 0; i < 6; ++i) {
+                if (cur == kCaps[i]) { idx = (i + step + 6) % 6; break; }
+            }
+            engine.console().set_cvar("fps_max", std::to_string(kCaps[idx]));
+            (void)save_desktop_settings(engine);
+            return true;
+        } else if (choice.rfind("FIELD OF VIEW:", 0) == 0) {
+            static constexpr int kFovs[] = {75, 80, 90, 100, 110, 120};
+            const int cur = static_cast<int>(std::round(engine.console().get_float("default_fov", 90.0f)));
+            int idx = 0;
+            for (int i = 0; i < 6; ++i) {
+                if (cur == kFovs[i]) { idx = (i + step + 6) % 6; break; }
+                if (kFovs[i] > cur) { idx = (step > 0) ? i : std::max(0, i - 1); break; }
+            }
+            engine.console().set_cvar("default_fov", std::to_string(kFovs[idx]));
+            (void)save_desktop_settings(engine);
+            return true;
+        } else if (choice.rfind("TEXTURE FILTER:", 0) == 0) {
+            const bool lin = !engine.console().get_bool("r_texture_filter", true);
+            engine.console().set_cvar("r_texture_filter", lin ? "1" : "0");
+            (void)save_desktop_settings(engine);
+            return true;
+        } else if (choice.rfind("ANISOTROPIC FILTER:", 0) == 0) {
+            static constexpr int kAniso[] = {1, 2, 4, 8, 16};
+            const int cur = static_cast<int>(std::round(engine.console().get_float("r_anisotropy", 1.0f)));
+            int idx = 0;
+            for (int i = 0; i < 5; ++i) {
+                if (cur == kAniso[i]) { idx = (i + step + 5) % 5; break; }
+                if (kAniso[i] > cur) { idx = (step > 0) ? i : std::max(0, i - 1); break; }
+            }
+            engine.console().set_cvar("r_anisotropy", std::to_string(kAniso[idx]));
+            (void)save_desktop_settings(engine);
+            return true;
+        } else if (choice.rfind("LIGHTMAP OVERBRIGHT:", 0) == 0) {
+            static constexpr gsr::f32 kObs[] = {1.0f, 1.5f, 1.85f};
+            static constexpr const char* kObStrs[] = {"1.0", "1.5", "1.85"};
+            const gsr::f32 cur = engine.console().get_float("r_overbright", 1.85f);
+            int next_idx = 0;
+            for (int i = 0; i < 3; ++i) {
+                if (std::abs(cur - kObs[i]) < 0.08f) { next_idx = (i + step + 3) % 3; break; }
+                if (kObs[i] > cur) { next_idx = (step > 0) ? i : std::max(0, i - 1); break; }
+            }
+            engine.console().set_cvar("r_overbright", kObStrs[next_idx]);
+            (void)save_desktop_settings(engine);
+            return true;
+        } else if (choice.rfind("DYNAMIC LIGHTING:", 0) == 0) {
+            const bool dyn = !engine.console().get_bool("r_dynamic", true);
+            engine.console().set_cvar("r_dynamic", dyn ? "1" : "0");
+            (void)save_desktop_settings(engine);
+            return true;
+        } else if (choice.rfind("FULLBRIGHT:", 0) == 0) {
+            const bool fb = !engine.console().get_bool("r_fullbright", false);
+            engine.console().set_cvar("r_fullbright", fb ? "1" : "0");
+            (void)save_desktop_settings(engine);
+            return true;
+        } else if (choice.rfind("VIEWMODEL HAND:", 0) == 0) {
+            const bool rh = !engine.console().get_bool("cl_righthand", true);
+            engine.console().set_cvar("cl_righthand", rh ? "1" : "0");
+            (void)save_desktop_settings(engine);
+            return true;
+        } else if (choice.rfind("VIEWMODEL FOV:", 0) == 0) {
+            static constexpr int kVmFovs[] = {60, 68, 74, 82, 90};
+            const int cur = static_cast<int>(std::round(engine.console().get_float("vm_fov", 74.0f)));
+            int idx = 0;
+            for (int i = 0; i < 5; ++i) {
+                if (cur == kVmFovs[i]) { idx = (i + step + 5) % 5; break; }
+                if (kVmFovs[i] > cur) { idx = (step > 0) ? i : std::max(0, i - 1); break; }
+            }
+            engine.console().set_cvar("vm_fov", std::to_string(kVmFovs[idx]));
+            (void)save_desktop_settings(engine);
+            return true;
+        }
+        return false;
+    }
+
+    void adjust_selected(gsr::runtime::Engine& engine, int dir) {
+        if (page != Page::Graphics) return;
+        sync_to_engine(engine);
+        const auto& items = engine.main_menu_state().items;
+        if (selected < 0 || static_cast<std::size_t>(selected) >= items.size()) return;
+        const std::string choice = items[static_cast<std::size_t>(selected)];
+        if (apply_graphics_option(engine, choice, dir)) {
+            engine.play_ui_sound(true);
+            sync_to_engine(engine);
+        }
     }
 
     // Returns true if user selected QUIT
@@ -575,82 +772,7 @@ struct DesktopMenuController {
                 selected = 0;
             }
         } else if (page == Page::Graphics) {
-            if (choice.rfind("DISPLAY MODE:", 0) == 0) {
-                const bool fs = !engine.console().get_bool("r_fullscreen", false);
-                engine.console().set_cvar("r_fullscreen", fs ? "1" : "0");
-                (void)save_desktop_settings(engine);
-                status_notice = fs ? "DISPLAY MODE: FULLSCREEN" : "DISPLAY MODE: WINDOWED";
-            } else if (choice.rfind("VSYNC:", 0) == 0) {
-                const bool v = !engine.console().get_bool("gl_vsync", false);
-                engine.console().set_cvar("gl_vsync", v ? "1" : "0");
-                (void)save_desktop_settings(engine);
-            } else if (choice.rfind("FPS MAX:", 0) == 0) {
-                static constexpr int kCaps[] = {0, 60, 120, 144, 240, 360};
-                const int cur = static_cast<int>(std::round(engine.console().get_float("fps_max", 0.0f)));
-                int next = kCaps[0];
-                for (std::size_t i = 0; i < 6; ++i) {
-                    if (cur == kCaps[i]) { next = kCaps[(i + 1) % 6]; break; }
-                }
-                engine.console().set_cvar("fps_max", std::to_string(next));
-                (void)save_desktop_settings(engine);
-            } else if (choice.rfind("FIELD OF VIEW:", 0) == 0) {
-                static constexpr int kFovs[] = {75, 80, 90, 100, 110, 120};
-                const int cur = static_cast<int>(std::round(engine.console().get_float("default_fov", 90.0f)));
-                int next = kFovs[0];
-                for (std::size_t i = 0; i < 6; ++i) {
-                    if (cur == kFovs[i]) { next = kFovs[(i + 1) % 6]; break; }
-                    if (kFovs[i] > cur) { next = kFovs[i]; break; }
-                }
-                engine.console().set_cvar("default_fov", std::to_string(next));
-                (void)save_desktop_settings(engine);
-            } else if (choice.rfind("TEXTURE FILTER:", 0) == 0) {
-                const bool lin = !engine.console().get_bool("r_texture_filter", true);
-                engine.console().set_cvar("r_texture_filter", lin ? "1" : "0");
-                (void)save_desktop_settings(engine);
-            } else if (choice.rfind("ANISOTROPIC FILTER:", 0) == 0) {
-                static constexpr int kAniso[] = {1, 2, 4, 8, 16};
-                const int cur = static_cast<int>(std::round(engine.console().get_float("r_anisotropy", 1.0f)));
-                int next = kAniso[0];
-                for (std::size_t i = 0; i < 5; ++i) {
-                    if (cur == kAniso[i]) { next = kAniso[(i + 1) % 5]; break; }
-                    if (kAniso[i] > cur) { next = kAniso[i]; break; }
-                }
-                engine.console().set_cvar("r_anisotropy", std::to_string(next));
-                (void)save_desktop_settings(engine);
-            } else if (choice.rfind("LIGHTMAP OVERBRIGHT:", 0) == 0) {
-                static constexpr gsr::f32 kObs[] = {1.0f, 1.5f, 1.85f};
-                static constexpr const char* kObStrs[] = {"1.0", "1.5", "1.85"};
-                const gsr::f32 cur = engine.console().get_float("r_overbright", 1.85f);
-                std::size_t next_idx = 0;
-                for (std::size_t i = 0; i < 3; ++i) {
-                    if (std::abs(cur - kObs[i]) < 0.08f) { next_idx = (i + 1) % 3; break; }
-                    if (kObs[i] > cur) { next_idx = i; break; }
-                }
-                engine.console().set_cvar("r_overbright", kObStrs[next_idx]);
-                (void)save_desktop_settings(engine);
-            } else if (choice.rfind("DYNAMIC LIGHTING:", 0) == 0) {
-                const bool dyn = !engine.console().get_bool("r_dynamic", true);
-                engine.console().set_cvar("r_dynamic", dyn ? "1" : "0");
-                (void)save_desktop_settings(engine);
-            } else if (choice.rfind("FULLBRIGHT:", 0) == 0) {
-                const bool fb = !engine.console().get_bool("r_fullbright", false);
-                engine.console().set_cvar("r_fullbright", fb ? "1" : "0");
-                (void)save_desktop_settings(engine);
-            } else if (choice.rfind("VIEWMODEL HAND:", 0) == 0) {
-                const bool rh = !engine.console().get_bool("cl_righthand", true);
-                engine.console().set_cvar("cl_righthand", rh ? "1" : "0");
-                (void)save_desktop_settings(engine);
-            } else if (choice.rfind("VIEWMODEL FOV:", 0) == 0) {
-                static constexpr int kVmFovs[] = {60, 68, 74, 82, 90};
-                const int cur = static_cast<int>(std::round(engine.console().get_float("vm_fov", 74.0f)));
-                int next = kVmFovs[0];
-                for (std::size_t i = 0; i < 5; ++i) {
-                    if (cur == kVmFovs[i]) { next = kVmFovs[(i + 1) % 5]; break; }
-                    if (kVmFovs[i] > cur) { next = kVmFovs[i]; break; }
-                }
-                engine.console().set_cvar("vm_fov", std::to_string(next));
-                (void)save_desktop_settings(engine);
-            } else if (choice == "SAVE SETTINGS") {
+            if (choice == "SAVE SETTINGS") {
                 status_notice = save_desktop_settings(engine)
                     ? "SETTINGS SAVED TO GSR_SETTINGS.CFG"
                     : "FAILED TO SAVE GSR_SETTINGS.CFG";
@@ -658,6 +780,8 @@ struct DesktopMenuController {
                 page = Page::Settings;
                 selected = 0;
                 status_notice.clear();
+            } else {
+                apply_graphics_option(engine, choice, 1);
             }
         } else if (page == Page::HostServer) {
             if (choice == "START LAN SERVER") {
@@ -808,6 +932,8 @@ struct Win32AppState {
     DWORD saved_style = 0;
     DWORD saved_ex_style = 0;
     RECT saved_rect{};
+    int applied_width = 1280;
+    int applied_height = 720;
     bool want_mouse_lock = false;
     bool mouse_locked = false;
     bool cursor_hidden = false;
@@ -887,6 +1013,25 @@ void apply_win32_fullscreen(
         RECT clip{tl.x, tl.y, br.x, br.y};
         ClipCursor(&clip);
     }
+}
+
+void apply_win32_resolution(HWND hwnd, int w, int h) {
+    if (!hwnd) {
+        return;
+    }
+    const int clamped_w = std::clamp(w, 320, 7680);
+    const int clamped_h = std::clamp(h, 240, 4320);
+    RECT rc{0, 0, clamped_w, clamped_h};
+    AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
+    SetWindowPos(
+        hwnd,
+        nullptr,
+        0,
+        0,
+        rc.right - rc.left,
+        rc.bottom - rc.top,
+        SWP_NOMOVE | SWP_NOZORDER
+    );
 }
 
 void set_win32_mouse_lock(Win32AppState& state, bool lock) {
@@ -1074,6 +1219,10 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     } else if (wparam == VK_DOWN) {
                         ++state->menu.selected;
                         state->menu.sync_to_engine(*state->engine);
+                    } else if (wparam == VK_LEFT) {
+                        state->menu.adjust_selected(*state->engine, -1);
+                    } else if (wparam == VK_RIGHT) {
+                        state->menu.adjust_selected(*state->engine, 1);
                     } else if (wparam == VK_RETURN && !is_repeat) {
                         if (state->menu.activate_selected(*state->engine, state->cam,
                                                           [hwnd]() { return browse_win32_folder(hwnd); })) {
@@ -1549,6 +1698,39 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
                     state.mouse_locked
                 );
             }
+            const int want_w = std::clamp(
+                static_cast<int>(std::lround(engine.console().get_float("r_width", static_cast<float>(state.applied_width)))),
+                320,
+                7680
+            );
+            const int want_h = std::clamp(
+                static_cast<int>(std::lround(engine.console().get_float("r_height", static_cast<float>(state.applied_height)))),
+                240,
+                4320
+            );
+            if (want_w != state.applied_width || want_h != state.applied_height) {
+                state.applied_width = want_w;
+                state.applied_height = want_h;
+                if (!state.is_fullscreen) {
+                    apply_win32_resolution(hwnd, want_w, want_h);
+                    engine.resize(static_cast<gsr::u32>(want_w), static_cast<gsr::u32>(want_h));
+                    if (state.mouse_locked) {
+                        RECT rc{};
+                        GetClientRect(hwnd, &rc);
+                        POINT tl{rc.left, rc.top}, br{rc.right, rc.bottom};
+                        ClientToScreen(hwnd, &tl);
+                        ClientToScreen(hwnd, &br);
+                        RECT clip{tl.x, tl.y, br.x, br.y};
+                        ClipCursor(&clip);
+                    }
+                } else {
+                    RECT rc{0, 0, want_w, want_h};
+                    const DWORD style = state.saved_style ? state.saved_style : static_cast<DWORD>(WS_OVERLAPPEDWINDOW);
+                    AdjustWindowRect(&rc, style, FALSE);
+                    state.saved_rect.right = state.saved_rect.left + (rc.right - rc.left);
+                    state.saved_rect.bottom = state.saved_rect.top + (rc.bottom - rc.top);
+                }
+            }
         }
 
         if (state.minimized || IsIconic(hwnd)) {
@@ -1729,6 +1911,16 @@ void apply_x11_fullscreen(Display* dpy, Window win, bool want_fullscreen) {
     XFlush(dpy);
 }
 
+void apply_x11_resolution(Display* dpy, Window win, int w, int h) {
+    if (!dpy || !win) {
+        return;
+    }
+    const unsigned int clamped_w = static_cast<unsigned int>(std::clamp(w, 320, 7680));
+    const unsigned int clamped_h = static_cast<unsigned int>(std::clamp(h, 240, 4320));
+    XResizeWindow(dpy, win, clamped_w, clamped_h);
+    XFlush(dpy);
+}
+
 int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::string>& startup_cmds) {
     Display* dpy = XOpenDisplay(nullptr);
     if (!dpy) {
@@ -1806,6 +1998,9 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
     std::array<bool, 256> key_down{};
     gsr::u32 cur_w = kInitWidth;
     gsr::u32 cur_h = kInitHeight;
+    int applied_width = static_cast<int>(kInitWidth);
+    int applied_height = static_cast<int>(kInitHeight);
+    bool pending_windowed_resize = false;
     int x11_team_menu_selected = 1;
     int x11_last_team_choice = 2;
 
@@ -1996,6 +2191,10 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                     } else if (sym == XK_Down) {
                         ++menu.selected;
                         menu.sync_to_engine(engine);
+                    } else if (sym == XK_Left) {
+                        menu.adjust_selected(engine, -1);
+                    } else if (sym == XK_Right) {
+                        menu.adjust_selected(engine, 1);
                     } else if ((sym == XK_Return || sym == XK_KP_Enter) && !is_repeat) {
                         if (menu.activate_selected(engine, cam, nullptr)) {
                             running = false;
@@ -2159,6 +2358,36 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
             if (want_fs != is_fullscreen) {
                 apply_x11_fullscreen(dpy, win, want_fs);
                 is_fullscreen = want_fs;
+                if (!is_fullscreen && pending_windowed_resize) {
+                    apply_x11_resolution(dpy, win, applied_width, applied_height);
+                    cur_w = static_cast<gsr::u32>(applied_width);
+                    cur_h = static_cast<gsr::u32>(applied_height);
+                    engine.resize(cur_w, cur_h);
+                    pending_windowed_resize = false;
+                }
+            }
+            const int want_w = std::clamp(
+                static_cast<int>(std::lround(engine.console().get_float("r_width", static_cast<float>(applied_width)))),
+                320,
+                7680
+            );
+            const int want_h = std::clamp(
+                static_cast<int>(std::lround(engine.console().get_float("r_height", static_cast<float>(applied_height)))),
+                240,
+                4320
+            );
+            if (want_w != applied_width || want_h != applied_height) {
+                applied_width = want_w;
+                applied_height = want_h;
+                if (!is_fullscreen) {
+                    apply_x11_resolution(dpy, win, want_w, want_h);
+                    cur_w = static_cast<gsr::u32>(want_w);
+                    cur_h = static_cast<gsr::u32>(want_h);
+                    engine.resize(cur_w, cur_h);
+                    pending_windowed_resize = false;
+                } else {
+                    pending_windowed_resize = true;
+                }
             }
         }
 
@@ -2246,13 +2475,26 @@ int main(int argc, char** argv) {
         if (arg == "--help" || arg == "-h") {
             print_usage();
             return 0;
-        } else if (arg == "--backend=vulkan") {
-            config.graphics_backend = gsr::rhi::BackendType::Vulkan;
-        } else if (arg == "--backend=null") {
-            config.graphics_backend = gsr::rhi::BackendType::Null;
-            headless = true;
-        } else if (arg == "--backend=auto") {
-            config.graphics_backend = gsr::rhi::BackendType::Auto;
+        } else if (arg.starts_with("--rhi=") || arg.starts_with("--backend=")) {
+            const std::size_t eq = arg.find('=');
+            std::string val(arg.substr(eq + 1));
+            for (char& ch : val) {
+                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            }
+            if (val == "auto") {
+                config.graphics_backend = gsr::rhi::BackendType::Auto;
+            } else if (val == "vulkan") {
+                config.graphics_backend = gsr::rhi::BackendType::Vulkan;
+            } else if (val == "dx12" || val == "d3d12") {
+                config.graphics_backend = gsr::rhi::BackendType::DirectX12;
+            } else if (val == "metal") {
+                config.graphics_backend = gsr::rhi::BackendType::Metal;
+            } else if (val == "null") {
+                config.graphics_backend = gsr::rhi::BackendType::Null;
+                headless = true;
+            } else {
+                gsr::core::log_warn("Desktop", "Ignoring unknown RHI backend: " + val + " (expected auto|vulkan|dx12|metal|null)");
+            }
         } else if (arg == "--headless") {
             headless = true;
         } else if (arg == "--dedicated") {

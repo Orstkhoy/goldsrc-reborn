@@ -383,6 +383,9 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("sensitivity", "1.0", "Look sensitivity multiplier");
     console_.register_cvar("m_invert_y", "0", "Invert vertical look axis (0/1)");
     console_.register_cvar("r_fullscreen", "0", "Desktop fullscreen mode (0 = Windowed, 1 = Borderless Fullscreen)");
+    console_.register_cvar("r_width", "1280", "Desktop window width in pixels");
+    console_.register_cvar("r_height", "720", "Desktop window height in pixels");
+    console_.register_cvar("cl_showfps", "0", "Show top-left GoldSrc FPS counter (0/1)");
     console_.register_cvar("r_texture_filter", "1", "Texture filtering mode (0 = Retro Nearest, 1 = Linear)");
     console_.register_cvar("r_anisotropy", "8", "Anisotropic texture filtering level (1..16)");
     console_.register_cvar("r_dynamic", "1", "Enable dynamic lights such as flashlight and muzzle flash (0/1)");
@@ -424,7 +427,7 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("rcon_password", "", "Optional remote console (RCON) admin password");
     console_.register_cvar("cl_interp", "0.05", "Client snapshot interpolation delay in seconds (0.01-0.25)");
     console_.register_cvar("cl_model", "gordon", "Multiplayer player model name");
-    console_.register_cvar("net_graph", "0", "Show live multiplayer NetGraph telemetry HUD (0/1)");
+    console_.register_cvar("net_graph", "0", "Show live GoldSrc NetGraph HUD (0=Off, 1=Compact+Graph, 2=Full+Graph, 3=Text Only)");
     console_.register_cvar("cl_righthand", "1", "Render first-person viewmodel right-handed (1) or left-handed (0)");
     console_.register_cvar("cl_dynamiccrosshair", "1", "Expand crosshair dynamically with movement and recoil (0/1)");
     console_.register_cvar("mp_startmoney", "800", "Counter-Strike starting cash ($800-$16000)");
@@ -5039,8 +5042,18 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         }
     }
 
-    // Merge batches sharing the same texture_index to collapse draw calls & descriptor binds
-    if (scratch_remote_batches_.size() > 1u) {
+    // Smart batch merging: only sort & compact when at least two batches share a texture_index
+    bool has_dup_tex = false;
+    for (std::size_t i = 0; !has_dup_tex && i < scratch_remote_batches_.size(); ++i) {
+        const u32 ti = scratch_remote_batches_[i].texture_index;
+        for (std::size_t j = i + 1u; j < scratch_remote_batches_.size(); ++j) {
+            if (scratch_remote_batches_[j].texture_index == ti) {
+                has_dup_tex = true;
+                break;
+            }
+        }
+    }
+    if (has_dup_tex) {
         std::sort(
             scratch_remote_batches_.begin(),
             scratch_remote_batches_.end(),
@@ -6466,6 +6479,22 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     }
 
     const auto cpu_frame_start = std::chrono::steady_clock::now();
+    if (has_wall_frame_tp_) {
+        const f32 wall_ms = std::chrono::duration<f32, std::milli>(cpu_frame_start - last_wall_frame_tp_).count();
+        const f32 clamped_ms = std::clamp(wall_ms, 0.05f, 250.0f);
+        const f32 inst_fps = 1000.0f / clamped_ms;
+        smoothed_wall_fps_ = (smoothed_wall_fps_ <= 0.1f) ? inst_fps : (smoothed_wall_fps_ * 0.90f + inst_fps * 0.10f);
+        if (frametime_ring_count_ < frametime_ring_ms_.size()) {
+            frametime_ring_ms_[frametime_ring_count_++] = clamped_ms;
+        } else {
+            for (std::size_t k = 1u; k < frametime_ring_ms_.size(); ++k) {
+                frametime_ring_ms_[k - 1u] = frametime_ring_ms_[k];
+            }
+            frametime_ring_ms_.back() = clamped_ms;
+        }
+    }
+    last_wall_frame_tp_ = cpu_frame_start;
+    has_wall_frame_tp_ = true;
     const auto disp_pre = device_->display_extent();
     const f32 aspect_pre = static_cast<f32>(std::max(1u, disp_pre.width)) /
                            static_cast<f32>(std::max(1u, disp_pre.height));
@@ -6753,17 +6782,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 st.deaths = static_cast<int>(ls->deaths);
                 st.mp_spectating = (ls->flags & net::kStateSpectating) != 0u;
             }
-            if (console_.get_bool("net_graph", false)) {
-                const auto ng = net_client_.net_graph_stats();
-                st.show_net_graph = true;
-                char l1[128], l2[128];
-                std::snprintf(l1, sizeof(l1), "PING:%ums  LOSS:%.1f%%  INTERP:%.0fms",
-                              ng.ping_ms, ng.packet_loss_pct, ng.interp_ms);
-                std::snprintf(l2, sizeof(l2), "IN:%.1fKB/s  OUT:%.1fKB/s  SNAP:%.0fHz (%u)",
-                              ng.in_kbps, ng.out_kbps, ng.snap_rate_hz, ng.buffered_snaps);
-                st.net_graph_line1 = l1;
-                st.net_graph_line2 = l2;
-            }
+
             if (st.show_scoreboard) {
                 for (const auto& p : net_client_.active_players()) {
                     st.scoreboard.push_back(ui::HudScoreEntry{
@@ -6810,12 +6829,46 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 " | ~ CONSOLE: vm_offset_y / vm_pitch / vm_yaw / vm_reset"
             );
         }
+        st.show_fps_counter = console_.get_bool("cl_showfps", false);
+        st.current_fps = smoothed_wall_fps_;
+        const std::string_view backend_sv = rhi::to_string(device_->info().backend);
+        const int ng_mode = std::clamp(static_cast<int>(console_.get_float("net_graph", 0.0f) + 0.5f), 0, 3);
+        if (ng_mode > 0) {
+            const auto fstats = device_->last_frame_stats();
+            st.show_net_graph = true;
+            st.net_graph_mode = ng_mode;
+            st.net_graph_frametimes_ms = frametime_ring_ms_;
+            st.net_graph_sample_count = frametime_ring_count_;
+            char l1[144], l2[144], l3[144];
+            const f32 disp_fps = (smoothed_wall_fps_ > 0.1f) ? smoothed_wall_fps_ : ((cpu_frame_ms_ > 0.01f) ? (1000.0f / cpu_frame_ms_) : 0.0f);
+            std::snprintf(l1, sizeof(l1), "FPS: %.0f  MS: %.2f  RHI: %.*s",
+                          disp_fps, cpu_frame_ms_,
+                          static_cast<int>(backend_sv.size()), backend_sv.data());
+            if (net_client_.is_connected()) {
+                const auto ng = net_client_.net_graph_stats();
+                std::snprintf(l2, sizeof(l2), "IN:%.1fKB/s OUT:%.1fKB/s PING:%ums LOSS:%.1f%%",
+                              ng.in_kbps, ng.out_kbps, ng.ping_ms, ng.packet_loss_pct);
+                std::snprintf(l3, sizeof(l3), "INTERP:%.0fms SNAP:%.0fHz(%u) DRAWS:%u TRIS:%.1fk",
+                              ng.interp_ms, ng.snap_rate_hz, ng.buffered_snaps,
+                              fstats.draw_calls, static_cast<f32>(fstats.triangles) * 0.001f);
+            } else {
+                std::snprintf(l2, sizeof(l2), "LOCAL  BOTS:%zu  DRAWS:%u  TRIS:%.1fk",
+                              cs_match_.bots().size(), fstats.draw_calls,
+                              static_cast<f32>(fstats.triangles) * 0.001f);
+                std::snprintf(l3, sizeof(l3), "WORLD:%u  DYN:%u  CULLED:%u",
+                              fstats.world_batches, fstats.dyn_batches, last_culled_entities_);
+            }
+            st.net_graph_line1 = l1;
+            st.net_graph_line2 = l2;
+            st.net_graph_line3 = l3;
+        }
         if (console_.get_bool("r_speeds", false)) {
             const auto fstats = device_->last_frame_stats();
-            char rbuf[160];
+            char rbuf[192];
             std::snprintf(
                 rbuf, sizeof(rbuf),
-                "R_SPEEDS: %.2fms | DRAWS: %u (W:%u D:%u) | TRIS: %.1fk | CULLED: %u",
+                "R_SPEEDS [%.*s]: %.2fms | DRAWS: %u (W:%u D:%u) | TRIS: %.1fk | CULLED: %u",
+                static_cast<int>(backend_sv.size()), backend_sv.data(),
                 cpu_frame_ms_,
                 fstats.draw_calls,
                 fstats.world_batches,

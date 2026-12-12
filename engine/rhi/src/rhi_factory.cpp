@@ -5,6 +5,8 @@
 
 #include "gsr/core/log.hpp"
 #include "vulkan/vk_device.hpp"
+#include "dx12/dx12_device.hpp"
+#include "metal/metal_device.hpp"
 
 namespace gsr::rhi {
 
@@ -16,24 +18,57 @@ bool is_vulkan_compiled_in() noexcept {
 #endif
 }
 
+bool is_dx12_compiled_in() noexcept {
+#if defined(GSR_HAS_DX12) && GSR_HAS_DX12
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool is_metal_compiled_in() noexcept {
+#if defined(GSR_HAS_METAL) && GSR_HAS_METAL
+    return true;
+#else
+    return false;
+#endif
+}
+
 Result<std::unique_ptr<Device>> create_device(const DeviceCreateDesc& desc) {
     if (desc.backend == BackendType::Null) {
         return create_null_device(desc);
     }
-
     if (desc.backend == BackendType::Vulkan) {
         return create_vulkan_device(desc);
     }
+    if (desc.backend == BackendType::DirectX12) {
+        return create_dx12_device(desc);
+    }
+    if (desc.backend == BackendType::Metal) {
+        return create_metal_device(desc);
+    }
 
-    // BackendType::Auto -> Prefer Vulkan, fall back gracefully to Null if headless/unavailable.
+    // BackendType::Auto -> Prefer native platform GPU backend (Metal on macOS, Vulkan then DX12 on Windows/Linux/Android)
+    if (is_metal_compiled_in()) {
+        auto mtl_res = create_metal_device(desc);
+        if (mtl_res) {
+            return mtl_res;
+        }
+        core::log_warn("RHI", "Metal initialization failed (" + mtl_res.error().message + "); trying fallback RHI.");
+    }
     if (is_vulkan_compiled_in()) {
         auto vk_res = create_vulkan_device(desc);
         if (vk_res) {
             return vk_res;
         }
-        core::log_warn("RHI", "Vulkan initialization failed (" + vk_res.error().message + "); falling back to Null RHI.");
-    } else {
-        core::log_warn("RHI", "Vulkan SDK was not available at build time; using Null RHI.");
+        core::log_warn("RHI", "Vulkan initialization failed (" + vk_res.error().message + "); trying fallback RHI.");
+    }
+    if (is_dx12_compiled_in()) {
+        auto dx_res = create_dx12_device(desc);
+        if (dx_res) {
+            return dx_res;
+        }
+        core::log_warn("RHI", "DirectX 12 initialization failed (" + dx_res.error().message + "); falling back to Null RHI.");
     }
 
     return create_null_device(desc);

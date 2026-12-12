@@ -8,10 +8,10 @@
 [![CI Status](https://img.shields.io/github/actions/workflow/status/Orstkhoy/goldsrc-reborn/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/Orstkhoy/goldsrc-reborn/actions/workflows/ci.yml)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white)](CMakeLists.txt)
 [![Vulkan](https://img.shields.io/badge/Vulkan-1.1%2B-AC162C?style=for-the-badge&logo=vulkan&logoColor=white)](engine/rhi/)
-[![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
+[![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux%20%7C%20macOS-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#-downloads) · [What's New in v0.8.21](#-whats-new-in-v0821) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#-downloads) · [What's New in v0.9.0](#-whats-new-in-v090) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -25,15 +25,24 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.21-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.8.21-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
-| **Linux x64** | `goldsrc-reborn-v0.8.21-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.0-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.9.0-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
+| **Linux x64** | `goldsrc-reborn-v0.9.0-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.0-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --rhi=metal --base=/path/to/Half-Life/valve` |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## What's New in `v0.8.21` — Major Performance & Optimization Pass (Vulkan, Skinning, Bot AI & Frame Loop)
+## What's New in `v0.9.0` — Native DirectX 12 & Metal RHI Backends, Unified-Memory Performance, `cl_showfps`, `net_graph 0..3` & Resolution Switching
+
+- **Native DirectX 12 Backend (`--rhi=dx12`, Windows x64):** Full `gsr::rhi::Device` implementation (`Dx12Device`) using DXGI 1.6 flip-model swapchain (`ALLOW_TEARING` for uncapped FPS), shader-visible SRV/sampler descriptor heaps with live Linear/Nearest + 1×–16× Anisotropy, and embedded HLSL shaders (`D3DCompile`) covering BSP world + lightmaps + flashlight, translucent/additive brushes, 6-sided skybox, animated dynamic entities/bots, cleared-depth 3D viewmodels, sprites/decals, and multi-texture 2D VGUI2/HUD.
+- **Native Apple Metal Backend & macOS App (`--rhi=metal`, macOS Apple Silicon):** Full Objective-C++ `gsr::rhi::Device` implementation (`MetalDevice`) with `CAMetalLayer`, triple-buffered rendering, GPU mipmap generation (`MTLBlitCommandEncoder`), live sampler switching, embedded MSL shader library, native Cocoa windowing (`main_macos.mm`), and automated macOS arm64 CI & Release packages.
+- **Unified-Memory Fast Path & Smart Batch Merging:** Vulkan now detects `DEVICE_LOCAL | HOST_VISIBLE` unified/ReBAR VRAM (Android Adreno/Mali, Intel/AMD iGPUs, Resizable-BAR GPUs) for zero-staging direct world updates, and dynamic entity batch merging skips sorting/compaction whenever all visible entities already use distinct textures.
+- **Authentic `cl_showfps 1` & Fixed `net_graph 0..3`:** Added classic top-left color-coded `cl_showfps 1` FPS counter and fixed `net_graph` to work both **offline and online** across all 3 modes (`net_graph 1` compact text + live 64-frame colored bar graph, `net_graph 2` detailed graph with 60/120 FPS reference lines + 3-line telemetry, `net_graph 3` classic compact text-only readout) with active RHI backend (`vulkan`/`dx12`/`metal`) displayed in both `net_graph` and `r_speeds 1`.
+- **Live Desktop Resolution Switching (`r_width`, `r_height` & Graphics Settings):** Added 8 standard resolution presets (`800×600` through `3840×2160`) in **Settings → `GRAPHICS SETTINGS...`** (plus live `r_width`/`r_height` console sync, `cl_showfps`, `net_graph`, and `r_speeds` toggles), persisted automatically to `gsr_settings.cfg`.
+
+### Previous Release (`v0.8.21` — Major Performance & Optimization Pass (Vulkan, Skinning, Bot AI & Frame Loop))
 
 - **Batched Vulkan Texture Uploads & Hardware Mipmaps:** Replaced per-texture synchronous `vkQueueWaitIdle` stalls with a batched staging uploader (`create_texture_images_batch`, up to 64 MB per single command buffer submission) and automatic GPU `vkCmdBlitImage` mipmap chains (`minLod = 0`, `maxLod = VK_LOD_CLAMP_NONE`) for world, bot, weapon, and viewmodel textures — dramatically speeding up map loads and boosting texture cache locality on Adreno/Mali mobile GPUs.
 - **`DEVICE_LOCAL` VRAM World Buffers:** Moved BSP static world vertex and index buffers into `VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT` VRAM with race-free per-frame staging uploads for dynamic PVS index updates and animated brush/studio slices.

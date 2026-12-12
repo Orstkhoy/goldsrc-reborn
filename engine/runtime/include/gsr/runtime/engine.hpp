@@ -403,6 +403,11 @@ private:
     std::vector<rhi::HudDrawBatch> scratch_hud_batches_;
     u32 last_culled_entities_ = 0;
     f32 cpu_frame_ms_ = 0.0f;
+    f32 smoothed_wall_fps_ = 0.0f;
+    std::chrono::steady_clock::time_point last_wall_frame_tp_{};
+    bool has_wall_frame_tp_ = false;
+    std::array<f32, 64> frametime_ring_ms_{};
+    u32 frametime_ring_count_ = 0;
     formats::Mdl10Model remote_player_mdl_;
     bool remote_player_mdl_loaded_ = false;
     bool remote_player_mdl_dirty_ = true;

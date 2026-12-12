@@ -14,17 +14,18 @@ namespace gsr::rhi {
 enum class BackendType {
     Auto,
     Vulkan,
+    DirectX12,
+    Metal,
     Null
-    // Future backends planned:
-    // DirectX12,
-    // Metal
 };
 
 [[nodiscard]] constexpr std::string_view to_string(BackendType backend) noexcept {
     switch (backend) {
-        case BackendType::Auto:   return "auto";
-        case BackendType::Vulkan: return "vulkan";
-        case BackendType::Null:   return "null";
+        case BackendType::Auto:      return "auto";
+        case BackendType::Vulkan:    return "vulkan";
+        case BackendType::DirectX12: return "dx12";
+        case BackendType::Metal:     return "metal";
+        case BackendType::Null:      return "null";
     }
     return "unknown";
 }

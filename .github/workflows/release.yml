@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Package Windows x64 (Vulkan)
+    name: Package Windows x64 (Vulkan + DX12)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -109,9 +109,31 @@ jobs:
           name: release-android
           path: goldsrc-reborn-*-android-arm64-v8a.apk
 
+
+  build-macos:
+    name: Package macOS arm64 (Metal + Cocoa)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure & Build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=OFF
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+      - name: Package macOS Release Tarball
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          mkdir -p dist/macos
+          cp build/goldsrc_reborn README.md LICENSE dist/macos/
+          tar -czf "goldsrc-reborn-${TAG}-macos-arm64.tar.gz" -C dist/macos .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: goldsrc-reborn-*-macos-arm64.tar.gz
+
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows, build-linux, build-android]
+    needs: [build-windows, build-linux, build-macos, build-android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
