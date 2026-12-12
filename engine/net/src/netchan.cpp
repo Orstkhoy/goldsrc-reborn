@@ -134,6 +134,7 @@ void NetChannel::transmit(const UdpSocket& sock, f64 now_seconds) {
 
         if (sock.send_to(remote_, pkt.span())) {
             ++stats_.packets_sent;
+            stats_.bytes_sent += pkt.size();
         }
     }
 }
@@ -194,6 +195,7 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
 
     last_recv_time_ = now_seconds;
     ++stats_.packets_received;
+    stats_.bytes_received += datagram.size();
 
     // Update RTT estimate from ACKed sequence
     if (seq_gt(remote_ack, last_remote_ack_) && seq31_diff(remote_ack & kSeqMask, (out_seq_ - 1u) & kSeqMask) <= 0) {

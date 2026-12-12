@@ -11,7 +11,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#-downloads) · [What's New in v0.8.12](#-whats-new-in-v0812) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#-downloads) · [What's New in v0.8.13](#-whats-new-in-v0813) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -25,15 +25,22 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.12-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.8.12-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
-| **Linux x64** | `goldsrc-reborn-v0.8.12-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.13-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.8.13-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
+| **Linux x64** | `goldsrc-reborn-v0.8.13-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## What's New in `v0.8.12`
+## What's New in `v0.8.13`
+
+- **Upgraded Multiplayer Game Modes & Match Rules:** Full support for **Deathmatch**, **Team Deathmatch** (Red vs. Blue auto-balance, `mp_friendlyfire`, team scoring), and **Co-op**, plus `mp_fraglimit`, `mp_timelimit`, intermission winner banners, automatic `mp_mapcycle` rotation with `MapChange` broadcast, multi-spawn anti-telefrag selection (`info_player_deathmatch`/`info_player_coop`), and **Spectator mode** (`spectate`).
+- **Combat Feedback, Projectiles & Netcode Polish:** Added networked projectile replication (`ProjectileEvent`), hitmarker HUD flash + audio confirmation (`HitConfirm`), a **16-snapshot `cl_interp` interpolation ring buffer** with smooth reconciliation blending, live **`net_graph 1`** telemetry overlay, **challenge-response + `sv_password`** handshake, and **RCON** (`rcon_password`, `rcon`, `kick`, `status`, `mp_restart`).
+- **Upgraded Multiplayer UI & Chat:** Added **Host Server Lobby** menu (mode, frag/time limits, friendly fire, max players), in-game chat input bar (`Y` All Chat / `U` Team Chat), team-colored `TAB` scoreboard (`[RED]`/`[BLU]`/`[SPEC]`), and mode/lock badges in the LAN browser.
+- **Friends & Invites Foundations (`v0.8.14+`):** Added architecture spec ([`docs/FRIENDS_AND_INVITES.md`](docs/FRIENDS_AND_INVITES.md)) and C++20 roots (`engine/net/include/gsr/net/friends.hpp` — `InviteCode` `GSR-XXXX-XXXX-XXXXX` codec + `IFriendService`/`LocalFriendService` + `invite_code`/`join_code` console commands).
+
+### Previous Highlights (`v0.8.10` → `v0.8.12`)
 
 Recent releases (`v0.8.10` → `v0.8.12`) focused on **full-codebase hardening**, **Hazard Course parity**, and **Half-Life 1 campaign reliability**:
 

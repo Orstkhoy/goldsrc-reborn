@@ -8,8 +8,9 @@
 #include "gsr/physics/player_move.hpp"
 #include "gsr/world/weapons.hpp"
 
-#include <array>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace gsr::net {
@@ -23,13 +24,27 @@ struct ServerConfig {
     bool dedicated = false;
     Vec3 spawn_eye_yup{0.0f, 68.0f, 280.0f};
     f32 spawn_yaw = 0.0f;
+    GameMode game_mode = GameMode::Deathmatch;
+    i16 frag_limit = 20;
+    f32 time_limit_seconds = 600.0f;
+    bool friendly_fire = false;
+    std::string password;
+    std::string rcon_password;
+    std::vector<std::string> map_cycle;
+};
+
+struct SpawnPoint {
+    Vec3 eye_yup{};
+    f32 yaw = 0.0f;
+    TeamId team = TeamId::None;
 };
 
 // Authoritative 60 Hz GoldSrc multiplayer server (listen or dedicated) with
-// delta-compressed snapshots, lag-compensated hitscan combat, LAN beacons, and A2S_INFO replies.
+// delta-compressed snapshots, lag-compensated hitscan/explosive combat, DM/TDM/Co-op rules,
+// challenge-response & password auth, RCON, LAN beacons, and A2S_INFO replies.
 class NetServer {
 public:
-    NetServer() = default;
+    NetServer();
     ~NetServer() { stop(); }
 
     NetServer(const NetServer&) = delete;
@@ -40,6 +55,7 @@ public:
 
     // Update map metadata & spawn points whenever host changes maps
     void set_map_info(std::string map_name, Vec3 spawn_eye_yup, f32 spawn_yaw);
+    void set_spawn_points(std::vector<SpawnPoint> spawns);
 
     // Advances incoming UDP packets, simulates players against `collision`, and broadcasts delta snapshots.
     void tick(const physics::BspCollisionWorld& collision, f64 now_seconds, f32 dt);
@@ -49,11 +65,25 @@ public:
     [[nodiscard]] u32 connected_player_count() const noexcept;
     [[nodiscard]] const ServerConfig& config() const noexcept { return config_; }
     [[nodiscard]] u32 snapshot_sequence() const noexcept { return snapshot_seq_; }
+    [[nodiscard]] const MatchNetState& match_state() const noexcept { return match_state_; }
 
-    void broadcast_chat(u8 sender_slot, std::string_view sender_name, std::string_view text);
+    void broadcast_chat(u8 sender_slot, std::string_view sender_name, std::string_view text,
+                        bool team_only = false, TeamId sender_team = TeamId::None);
     void set_world_entity_states(std::vector<WorldEntityNetState> states) {
         world_entities_ = std::move(states);
     }
+    void set_npc_states(std::vector<NpcNetState> states) {
+        npc_states_ = std::move(states);
+    }
+
+    // Direct host admin APIs
+    bool kick_player(u8 slot, std::string_view reason = "Kicked by server");
+    void ban_ip(u32 ipv4_be);
+    void unban_all();
+    [[nodiscard]] std::string status_report() const;
+    void restart_match();
+    void trigger_map_change(std::string_view map_name);
+    [[nodiscard]] std::optional<std::string> take_pending_map_change();
 
 private:
     struct PosSample {
@@ -62,12 +92,21 @@ private:
         bool crouching = false;
     };
 
+    struct ChallengeEntry {
+        NetAddress address{};
+        u32 token = 0;
+        f64 issued_at = 0.0;
+    };
+
     struct ClientSlot {
         bool active = false;
         u8 slot_index = 0;
         NetAddress address{};
         NetChannel channel;
         std::string name;
+        std::string model_name = "gordon";
+        TeamId team = TeamId::None;
+        bool spectating = false;
 
         physics::PlayerMove move;
         world::WeaponArsenal weapons;
@@ -86,13 +125,14 @@ private:
 
         struct SentSnapshotRecord {
             u32 seq = 0;
-            std::array<PlayerNetState, kMaxPlayers> states{};
+            std::vector<PlayerNetState> states;
         };
         static constexpr std::size_t kSentSnapRingSize = 32;
+        static constexpr std::size_t kHistorySize = 32;
 
-        std::array<PosSample, 32> history{};
+        std::vector<PosSample> history;
         u32 history_cursor = 0;
-        std::array<PlayerNetState, kMaxPlayers> last_sent_states{};
+        std::vector<PlayerNetState> last_sent_states;
         std::vector<SentSnapshotRecord> sent_snaps;
         bool has_baseline = false;
         u32 cmds_this_tick = 0;
@@ -101,24 +141,49 @@ private:
 
     void process_incoming(const physics::BspCollisionWorld& collision, f64 now_seconds);
     void handle_oob_packet(const NetAddress& src, std::span<const u8> data, f64 now_seconds);
+    void handle_rcon_packet(const NetAddress& src, std::span<const u8> body);
     void handle_client_payload(ClientSlot& cl, const physics::BspCollisionWorld& collision, std::span<const u8> payload, f64 now_seconds);
     void spawn_player(ClientSlot& cl);
+    [[nodiscard]] TeamId pick_balanced_team() const noexcept;
+    [[nodiscard]] bool is_ip_banned(u32 ipv4_host) const noexcept;
+    [[nodiscard]] u32 issue_challenge(const NetAddress& addr, f64 now_seconds);
+    [[nodiscard]] bool verify_challenge(const NetAddress& addr, u32 token, f64 now_seconds) const noexcept;
+    void apply_damage(ClientSlot& shooter, ClientSlot& victim, f32 raw_damage,
+                      world::WeaponId weapon, bool headshot,
+                      u32& out_total_damage, bool& out_killed);
+    void send_hit_confirm(ClientSlot& shooter, u8 victim_slot, u8 damage, bool killed, bool headshot);
     void resolve_hitscan(ClientSlot& shooter, const physics::BspCollisionWorld& collision, const world::WeaponFireEvent& fire_ev, f64 now_seconds);
     void broadcast_snapshots(f64 now_seconds);
+    void broadcast_match_state();
+    void send_match_state_to(ClientSlot& cl);
+    void check_match_rules(f32 dt, f64 now_seconds);
     void send_reliable_to_all(std::span<const u8> bytes);
     [[nodiscard]] PlayerNetState build_player_state(const ClientSlot& cl) const;
     [[nodiscard]] PosSample sample_lag_comp_origin(const ClientSlot& target, f64 query_time) const noexcept;
+    [[nodiscard]] std::string execute_rcon_command(std::string_view cmd);
 
     bool running_ = false;
     ServerConfig config_{};
     UdpSocket socket_;
-    std::array<ClientSlot, kMaxPlayers> clients_{};
+    std::vector<ClientSlot> clients_;
+    std::vector<SpawnPoint> spawn_points_;
+    std::vector<u32> banned_ips_;
+    std::vector<ChallengeEntry> challenges_;
+    u32 challenge_rng_ = 0xA5A55A5Au;
+
+    MatchNetState match_state_{};
+    f32 intermission_timer_ = 0.0f;
+    f64 last_match_state_broadcast_ = -10.0;
+    std::size_t map_cycle_index_ = 0;
+    std::optional<std::string> pending_map_change_;
+
     u32 snapshot_seq_ = 0;
     f64 start_time_ = 0.0;
     f64 last_snapshot_time_ = 0.0;
     f64 a2s_window_start_ = -1.0;
     u32 a2s_window_count_ = 0;
     std::vector<WorldEntityNetState> world_entities_;
+    std::vector<NpcNetState> npc_states_;
 };
 
 } // namespace gsr::net

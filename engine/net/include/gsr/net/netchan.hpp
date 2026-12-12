@@ -16,6 +16,8 @@ struct NetChannelStats {
     u32 packets_received = 0;
     u32 packets_dropped = 0;
     f32 rtt_ms = 0.0f;
+    u64 bytes_sent = 0;
+    u64 bytes_received = 0;
 };
 
 // Quake/GoldSrc-inspired dual-channel (reliable + unreliable) UDP transport with

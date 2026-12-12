@@ -11,6 +11,7 @@
 #include "gsr/formats/mdl10.hpp"
 #include "gsr/formats/wad3.hpp"
 #include "gsr/net/client.hpp"
+#include "gsr/net/friends.hpp"
 #include "gsr/net/server.hpp"
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
@@ -148,9 +149,9 @@ public:
 
     // Multiplayer (LAN, Self-Hosted Listen/Dedicated Server & Non-VAC Community Servers)
     [[nodiscard]] Result<bool> host_lan_server(u16 port = net::kDefaultPort, u32 max_players = 8, std::string hostname = "");
-    [[nodiscard]] Result<bool> connect_to_server(std::string_view address_text);
+    [[nodiscard]] Result<bool> connect_to_server(std::string_view address_text, std::string_view password = {});
     void disconnect_multiplayer();
-    void send_chat_message(std::string_view text);
+    void send_chat_message(std::string_view text, bool team_only = false);
     void start_lan_scan(u16 port = net::kDefaultPort);
     void set_scoreboard_visible(bool visible) noexcept { scoreboard_open_ = visible; }
     void toggle_scoreboard() noexcept { scoreboard_open_ = !scoreboard_open_; }
@@ -161,6 +162,15 @@ public:
     [[nodiscard]] std::vector<net::ServerBrowserEntry> lan_servers() const { return lan_scanner_.results(); }
     [[nodiscard]] net::NetServer& net_server() noexcept { return net_server_; }
     [[nodiscard]] net::NetClient& net_client() noexcept { return net_client_; }
+    [[nodiscard]] net::LocalFriendService& friends() noexcept { return friends_; }
+
+    // In-game chat input bar (Y = All Chat, U = Team Chat)
+    void open_chat_input(bool team_only = false) noexcept;
+    [[nodiscard]] bool is_chat_input_open() const noexcept { return chat_input_open_; }
+    void chat_input_append_char(char ch);
+    void chat_input_backspace();
+    void chat_input_submit();
+    void chat_input_cancel() noexcept;
 
     void resize(u32 width, u32 height);
     bool render_frame(const rhi::FrameInput& input);
@@ -266,8 +276,15 @@ private:
     net::NetServer net_server_;
     net::NetClient net_client_;
     net::LanScanner lan_scanner_;
+    net::LocalFriendService friends_;
+    std::vector<net::SpawnPoint> mp_spawn_points_;
     f64 net_clock_s_ = 0.0;
     bool scoreboard_open_ = false;
+    bool chat_input_open_ = false;
+    bool chat_input_team_ = false;
+    std::string chat_input_buffer_;
+    f32 hitmarker_timer_ = 0.0f;
+    bool hitmarker_kill_ = false;
     std::vector<std::string> chat_lines_;
     std::vector<std::string> kill_feed_;
     std::vector<rhi::WorldVertexData> scratch_remote_verts_;

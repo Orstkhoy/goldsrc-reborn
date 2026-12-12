@@ -36,6 +36,7 @@ struct HudScoreEntry {
     int frags = 0;
     int deaths = 0;
     int ping_ms = 0;
+    u8 team = 0; // 0=None, 1=Red, 2=Blue, 3=Spectator
     bool is_local = false;
 };
 
@@ -73,6 +74,22 @@ struct HudStatusState {
     std::vector<std::string> kill_feed;
     std::string map_label;
     std::vector<std::string> debug_lines;
+    std::string mp_mode_label;
+    int mp_time_remaining_s = 0;
+    int mp_frag_limit = 0;
+    int mp_red_score = 0;
+    int mp_blue_score = 0;
+    bool mp_intermission = false;
+    std::string mp_winner_name;
+    bool mp_spectating = false;
+    f32 hitmarker_alpha = 0.0f;
+    bool hitmarker_kill = false;
+    bool chat_input_open = false;
+    bool chat_input_team = false;
+    std::string chat_input_text;
+    bool show_net_graph = false;
+    std::string net_graph_line1;
+    std::string net_graph_line2;
 };
 
 struct MainMenuState {

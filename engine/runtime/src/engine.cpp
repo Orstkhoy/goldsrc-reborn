@@ -410,6 +410,16 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("maxplayers", "8", "Maximum players on hosted server (1-16)");
     console_.register_cvar("sv_tickrate", "60", "Authoritative server tickrate (Hz)");
     console_.register_cvar("port", "27015", "Multiplayer UDP listen port");
+    console_.register_cvar("mp_gamemode", "dm", "Multiplayer game mode: dm, tdm, or coop");
+    console_.register_cvar("mp_fraglimit", "20", "Multiplayer match frag limit (0 = unlimited)");
+    console_.register_cvar("mp_timelimit", "10", "Multiplayer match time limit in minutes (0 = unlimited)");
+    console_.register_cvar("mp_friendlyfire", "0", "Enable friendly fire in Team Deathmatch (0/1)");
+    console_.register_cvar("mp_mapcycle", "", "Comma-separated map rotation list (e.g. crossfire,boot_camp,bounce)");
+    console_.register_cvar("sv_password", "", "Optional password required to join hosted server");
+    console_.register_cvar("rcon_password", "", "Optional remote console (RCON) admin password");
+    console_.register_cvar("cl_interp", "0.05", "Client snapshot interpolation delay in seconds (0.01-0.25)");
+    console_.register_cvar("cl_model", "gordon", "Multiplayer player model name");
+    console_.register_cvar("net_graph", "0", "Show live multiplayer NetGraph telemetry HUD (0/1)");
 
     console_.register_command("noclip", [this](const std::vector<std::string>& args) {
         if (args.size() >= 2) {
@@ -692,10 +702,11 @@ void Engine::register_default_cvars_and_commands() {
 
     console_.register_command("connect", [this](const std::vector<std::string>& args) {
         if (args.size() < 2) {
-            console_.print("Usage: connect <ip[:port]>");
+            console_.print("Usage: connect <ip[:port]> [password]");
             return;
         }
-        auto r = connect_to_server(args[1]);
+        const std::string_view pw = (args.size() >= 3) ? std::string_view(args[2]) : std::string_view{};
+        auto r = connect_to_server(args[1], pw);
         console_.print(r ? ("Connecting to " + args[1] + "...")
                          : ("Connect failed: " + r.error().message));
     }, "Connect to a GoldSrc Reborn LAN or non-VAC server");
@@ -712,8 +723,126 @@ void Engine::register_default_cvars_and_commands() {
             if (i > 1) msg += ' ';
             msg += args[i];
         }
-        send_chat_message(msg);
+        send_chat_message(msg, false);
     }, "Send a multiplayer chat message");
+
+    console_.register_command("say_team", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) return;
+        std::string msg;
+        for (std::size_t i = 1; i < args.size(); ++i) {
+            if (i > 1) msg += ' ';
+            msg += args[i];
+        }
+        send_chat_message(msg, true);
+    }, "Send a team-only multiplayer chat message");
+
+    console_.register_command("team", [this](const std::vector<std::string>& args) {
+        if (!net_client_.is_connected()) {
+            console_.print("Not connected to a multiplayer server.");
+            return;
+        }
+        if (args.size() < 2) {
+            console_.print("Usage: team <red|blue|spec|none>");
+            return;
+        }
+        const std::string t = formats::to_lower_ascii(args[1]);
+        net::TeamId tid = net::TeamId::None;
+        if (t == "red" || t == "1") tid = net::TeamId::Red;
+        else if (t == "blue" || t == "blu" || t == "2") tid = net::TeamId::Blue;
+        else if (t == "spec" || t == "spectator" || t == "3") tid = net::TeamId::Spectator;
+        net_client_.send_team_select(tid);
+        console_.print("Requested team change: " + t);
+    }, "Switch multiplayer team (red, blue, spec, none)");
+
+    console_.register_command("spectate", [this](const std::vector<std::string>& args) {
+        if (!net_client_.is_connected()) {
+            console_.print("Not connected to a multiplayer server.");
+            return;
+        }
+        bool en = true;
+        if (args.size() >= 2) {
+            en = (args[1] != "0" && args[1] != "off" && args[1] != "false");
+        } else if (const auto* ls = net_client_.local_player_state(); ls != nullptr) {
+            en = (ls->flags & net::kStateSpectating) == 0u;
+        }
+        net_client_.send_spectate(en);
+        console_.print(std::string("Spectator mode ") + (en ? "ON" : "OFF"));
+    }, "Toggle multiplayer spectator mode");
+
+    console_.register_command("rcon", [this](const std::vector<std::string>& args) {
+        if (!net_client_.is_connected()) {
+            console_.print("Not connected to a multiplayer server.");
+            return;
+        }
+        if (args.size() < 2) {
+            console_.print("Usage: rcon <command...>");
+            return;
+        }
+        std::string rcmd;
+        for (std::size_t i = 1; i < args.size(); ++i) {
+            if (i > 1) rcmd += ' ';
+            rcmd += args[i];
+        }
+        net_client_.send_rcon(console_.get_string("rcon_password", ""), rcmd);
+    }, "Send an authenticated RCON admin command to the server");
+
+    console_.register_command("status", [this](const std::vector<std::string>&) {
+        if (net_server_.is_running()) {
+            console_.print(net_server_.status_report());
+        } else {
+            console_.print(multiplayer_status_summary());
+        }
+    }, "Print current server/multiplayer status");
+
+    console_.register_command("kick", [this](const std::vector<std::string>& args) {
+        if (!net_server_.is_running() || args.size() < 2) {
+            console_.print("Usage (host): kick <slot>");
+            return;
+        }
+        try {
+            const u8 slot = static_cast<u8>(std::clamp(std::stoi(args[1]), 0, 15));
+            const bool ok = net_server_.kick_player(slot, "Kicked by host");
+            console_.print(ok ? ("Kicked slot " + std::to_string(slot)) : "Slot not active.");
+        } catch (...) {
+            console_.print("Invalid slot number.");
+        }
+    }, "Kick a connected player slot (host only)");
+
+    console_.register_command("mp_restart", [this](const std::vector<std::string>&) {
+        if (!net_server_.is_running()) {
+            console_.print("Only the host can restart the match.");
+            return;
+        }
+        net_server_.restart_match();
+        console_.print("Match restarted.");
+    }, "Restart the active multiplayer match (host only)");
+
+    console_.register_command("invite_code", [this](const std::vector<std::string>&) {
+        if (!net_server_.is_running()) {
+            console_.print("Host a server first to generate a lobby invite code.");
+            return;
+        }
+        auto ip_parsed = net::NetAddress::parse(net::detect_local_ipv4(), net_server_.bound_port());
+        const u32 ip_host = ip_parsed ? ip_parsed->ipv4_host : 0x7F000001u;
+        const std::string code = net::encode_invite_code(ip_host, net_server_.bound_port(), 0x0813u);
+        console_.print("Lobby Invite Code: " + code + "  (share with friends: join_code " + code + ")");
+    }, "Generate a shareable GSR invite code for the hosted lobby");
+
+    console_.register_command("join_code", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: join_code <GSR-XXXX-XXXX-XXXXX>");
+            return;
+        }
+        net::NetAddress target{};
+        u16 token = 0;
+        if (!net::decode_invite_code(args[1], target, token)) {
+            console_.print("Invalid invite code.");
+            return;
+        }
+        auto r = connect_to_server(target.to_string());
+        console_.print(r ? ("Joining invite " + target.to_string() + "...")
+                         : ("Join failed: " + r.error().message));
+    }, "Join a server using a GSR invite code");
 
     console_.register_command("lan_scan", [this](const std::vector<std::string>&) {
         start_lan_scan(net::kDefaultPort);
@@ -1889,8 +2018,31 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     world_info_.has_custom_skybox = custom_sky;
     has_world_ = true;
 
+    // Extract multiplayer spawn points (info_player_deathmatch / info_player_coop / info_player_start)
+    mp_spawn_points_.clear();
+    for (const auto& e : mesh.entities) {
+        const bool is_dm = (e.classname == "info_player_deathmatch");
+        const bool is_coop = (e.classname == "info_player_coop");
+        const bool is_sp = (e.classname == "info_player_start");
+        if (!is_dm && !is_coop && !is_sp) continue;
+        auto oit = e.kv.find("origin");
+        if (oit == e.kv.end()) continue;
+        f32 gx = 0.0f, gy = 0.0f, gz = 0.0f;
+        if (std::sscanf(oit->second.c_str(), "%f %f %f", &gx, &gy, &gz) != 3) continue;
+        f32 angle_deg = 0.0f;
+        if (auto ait = e.kv.find("angle"); ait != e.kv.end()) {
+            try { angle_deg = std::stof(ait->second); } catch (...) {}
+        }
+        net::SpawnPoint sp{};
+        sp.eye_yup = {gx, gz + 28.0f, -gy};
+        sp.yaw = (90.0f - angle_deg) * (math::kPi / 180.0f);
+        sp.team = net::TeamId::None;
+        mp_spawn_points_.push_back(sp);
+    }
+
     if (net_server_.is_running()) {
         net_server_.set_map_info(world_info_.map_name, world_info_.spawn_position, world_info_.spawn_yaw_radians);
+        net_server_.set_spawn_points(mp_spawn_points_);
     }
 
     core::log_info(
@@ -2574,34 +2726,83 @@ Result<bool> Engine::host_lan_server(u16 port, u32 max_players, std::string host
     scfg.spawn_eye_yup = world_info_.spawn_position;
     scfg.spawn_yaw = world_info_.spawn_yaw_radians;
 
+    const std::string mode_str = formats::to_lower_ascii(console_.get_string("mp_gamemode", "dm"));
+    if (mode_str == "tdm" || mode_str == "team" || mode_str == "1") {
+        scfg.game_mode = net::GameMode::TeamDeathmatch;
+    } else if (mode_str == "coop" || mode_str == "2") {
+        scfg.game_mode = net::GameMode::Coop;
+    } else {
+        scfg.game_mode = net::GameMode::Deathmatch;
+    }
+    scfg.frag_limit = static_cast<i16>(std::clamp(static_cast<int>(console_.get_float("mp_fraglimit", 20.0f)), 0, 500));
+    scfg.time_limit_seconds = std::clamp(console_.get_float("mp_timelimit", 10.0f), 0.0f, 180.0f) * 60.0f;
+    scfg.friendly_fire = console_.get_bool("mp_friendlyfire", false);
+    scfg.password = console_.get_string("sv_password", "");
+    scfg.rcon_password = console_.get_string("rcon_password", "");
+
+    const std::string cycle_str = console_.get_string("mp_mapcycle", "");
+    if (!cycle_str.empty()) {
+        std::size_t pos = 0;
+        while (pos < cycle_str.size()) {
+            const std::size_t comma = cycle_str.find(',', pos);
+            std::string entry = (comma == std::string::npos) ? cycle_str.substr(pos) : cycle_str.substr(pos, comma - pos);
+            while (!entry.empty() && entry.front() == ' ') entry.erase(entry.begin());
+            while (!entry.empty() && entry.back() == ' ') entry.pop_back();
+            if (!entry.empty()) scfg.map_cycle.push_back(std::move(entry));
+            if (comma == std::string::npos) break;
+            pos = comma + 1;
+        }
+    }
+
     auto sres = net_server_.start(scfg);
     if (!sres) {
         return sres.error();
     }
+    if (!mp_spawn_points_.empty()) {
+        net_server_.set_spawn_points(mp_spawn_points_);
+    }
 
     const u16 actual_port = net_server_.bound_port();
+    net_client_.set_interp_delay(console_.get_float("cl_interp", 0.05f));
     auto cres = net_client_.connect(
         net::NetAddress::loopback(actual_port),
         console_.get_string("name", "Freeman"),
-        net_clock_s_
+        net_clock_s_,
+        scfg.password,
+        console_.get_string("cl_model", "gordon")
     );
     if (!cres) {
         net_server_.stop();
         return cres.error();
     }
 
-    chat_lines_.push_back("HOSTING LAN ON " + net::detect_local_ipv4() + ":" + std::to_string(actual_port));
+    const std::string local_ip = net::detect_local_ipv4();
+    friends_.set_presence(
+        scfg.game_mode == net::GameMode::Coop ? net::FriendPresence::InCoop : net::FriendPresence::InMatch,
+        scfg.map_name,
+        local_ip + ":" + std::to_string(actual_port)
+    );
+    chat_lines_.push_back("HOSTING LAN ON " + local_ip + ":" + std::to_string(actual_port));
     return true;
 }
 
-Result<bool> Engine::connect_to_server(std::string_view address_text) {
+Result<bool> Engine::connect_to_server(std::string_view address_text, std::string_view password) {
     disconnect_multiplayer();
     auto parsed = net::NetAddress::parse(address_text, net::kDefaultPort);
     if (!parsed) {
         return Error{"Could not parse server address: " + std::string(address_text)};
     }
-    auto res = net_client_.connect(*parsed, console_.get_string("name", "Freeman"), net_clock_s_);
+    net_client_.set_interp_delay(console_.get_float("cl_interp", 0.05f));
+    std::string pw = password.empty() ? console_.get_string("sv_password", "") : std::string(password);
+    auto res = net_client_.connect(
+        *parsed,
+        console_.get_string("name", "Freeman"),
+        net_clock_s_,
+        std::move(pw),
+        console_.get_string("cl_model", "gordon")
+    );
     if (!res) return res.error();
+    friends_.set_presence(net::FriendPresence::InMatch, world_info_.map_name, parsed->to_string());
     chat_lines_.push_back("CONNECTING TO " + parsed->to_string() + "...");
     return true;
 }
@@ -2610,19 +2811,57 @@ void Engine::disconnect_multiplayer() {
     net_client_.disconnect();
     net_server_.stop();
     scoreboard_open_ = false;
+    chat_input_open_ = false;
+    chat_input_buffer_.clear();
+    friends_.set_presence(net::FriendPresence::InMenu);
     if (device_) {
         device_->update_dynamic_entities({});
     }
 }
 
-void Engine::send_chat_message(std::string_view text) {
+void Engine::send_chat_message(std::string_view text, bool team_only) {
     if (text.empty()) return;
     if (net_client_.is_connected()) {
-        net_client_.send_chat(text);
+        net_client_.send_chat(text, team_only);
     } else {
         chat_lines_.push_back(console_.get_string("name", "Freeman") + ": " + std::string(text));
         if (chat_lines_.size() > 16u) chat_lines_.erase(chat_lines_.begin());
     }
+}
+
+void Engine::open_chat_input(bool team_only) noexcept {
+    chat_input_open_ = true;
+    chat_input_team_ = team_only;
+    chat_input_buffer_.clear();
+}
+
+void Engine::chat_input_append_char(char ch) {
+    if (!chat_input_open_) return;
+    if (chat_input_buffer_.size() < 96u && static_cast<unsigned char>(ch) >= 32u && static_cast<unsigned char>(ch) <= 126u) {
+        chat_input_buffer_.push_back(ch);
+    }
+}
+
+void Engine::chat_input_backspace() {
+    if (chat_input_open_ && !chat_input_buffer_.empty()) {
+        chat_input_buffer_.pop_back();
+    }
+}
+
+void Engine::chat_input_submit() {
+    if (!chat_input_open_) return;
+    const std::string msg = chat_input_buffer_;
+    const bool team_only = chat_input_team_;
+    chat_input_open_ = false;
+    chat_input_buffer_.clear();
+    if (!msg.empty()) {
+        send_chat_message(msg, team_only);
+    }
+}
+
+void Engine::chat_input_cancel() noexcept {
+    chat_input_open_ = false;
+    chat_input_buffer_.clear();
 }
 
 void Engine::start_lan_scan(u16 port) {
@@ -3003,9 +3242,12 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     last_view_yaw_ = cmd.yaw;
     last_view_pitch_ = cmd.pitch;
 
-    // Decay screen tint flash (damage red / heal green / pickup amber)
+    // Decay screen tint flash (damage red / heal green / pickup amber) and hitmarker
     if (flash_rgba_[3] > 0.0f) {
         flash_rgba_[3] = std::max(0.0f, flash_rgba_[3] - dt * 1.45f);
+    }
+    if (hitmarker_timer_ > 0.0f) {
+        hitmarker_timer_ = std::max(0.0f, hitmarker_timer_ - dt);
     }
     net_clock_s_ += static_cast<f64>(std::clamp(dt, 0.001f, 0.05f));
     lan_scanner_.poll(net_clock_s_);
@@ -3023,6 +3265,9 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         }
         net_server_.set_world_entity_states(std::move(net_ents));
         net_server_.tick(collision_, net_clock_s_, dt);
+        if (auto next_map = net_server_.take_pending_map_change()) {
+            pending_changelevel_ = *next_map;
+        }
     }
 
     audio_.set_master_volume(console_.get_float("volume", 0.8f));
@@ -3770,18 +4015,45 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             }
         }
 
+        net_client_.set_interp_delay(console_.get_float("cl_interp", 0.05f));
+        if (auto mc = net_client_.take_map_change_event(); mc && !net_server_.is_running()) {
+            last_auto_loaded_server_map_.clear();
+            external_changelevel_request_ = mc->map_name;
+        }
         for (const auto& ch : net_client_.take_chat_events()) {
-            const std::string line = ch.sender_name + ": " + ch.text;
+            const std::string prefix = ch.team_only ? "[TEAM] " : "";
+            const std::string line = prefix + ch.sender_name + ": " + ch.text;
             chat_lines_.push_back(line);
             if (chat_lines_.size() > 16u) chat_lines_.erase(chat_lines_.begin());
             console_.print("[CHAT] " + line);
         }
         for (const auto& kf : net_client_.take_kill_events()) {
             const auto& sp = world::weapon_spec(static_cast<world::WeaponId>(kf.weapon_id));
-            const std::string line = kf.killer_name + " [" + sp.display_name + "] " + kf.victim_name;
+            const std::string hs = kf.headshot ? " [HS]" : "";
+            const std::string line = kf.killer_name + " [" + sp.display_name + "]" + hs + " " + kf.victim_name;
             kill_feed_.push_back(line);
             if (kill_feed_.size() > 8u) kill_feed_.erase(kill_feed_.begin());
             console_.print("[KILL] " + line);
+        }
+        for (const auto& hc : net_client_.take_hit_confirm_events()) {
+            hitmarker_timer_ = hc.killed ? 0.32f : 0.18f;
+            hitmarker_kill_ = hc.killed;
+            audio_.play({hc.killed ? "buttons/blip2.wav" : "buttons/blip1.wav", {}, false, 0.55f, hc.killed ? 1.25f : 1.0f});
+        }
+        for (const auto& pr : net_client_.take_projectile_events()) {
+            if (pr.shooter_slot != net_client_.local_slot()) {
+                ActiveProjectile ap{};
+                ap.kind = static_cast<world::ProjectileKind>(pr.projectile_kind);
+                ap.pos_g = pr.origin_goldsrc;
+                ap.vel_g = pr.velocity_goldsrc;
+                ap.damage = 0.0f; // Authoritative server handles MP damage; visual/audio only on remote
+                ap.splash_radius = pr.splash_radius;
+                ap.fuse = 2.5f;
+                projectiles_.push_back(ap);
+            }
+        }
+        for (const auto& rr : net_client_.take_rcon_replies()) {
+            console_.print("[RCON] " + rr);
         }
         for (const auto& wf : net_client_.take_weapon_fire_events()) {
             const auto& sp = world::weapon_spec(static_cast<world::WeaponId>(wf.weapon_id));
@@ -3885,16 +4157,44 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         st.chat_lines = chat_lines_;
         st.kill_feed = kill_feed_;
         st.show_scoreboard = scoreboard_open_ && net_client_.is_connected();
+        st.hitmarker_alpha = std::clamp(hitmarker_timer_ / 0.25f, 0.0f, 1.0f);
+        st.hitmarker_kill = hitmarker_kill_;
+        st.chat_input_open = chat_input_open_;
+        st.chat_input_team = chat_input_team_;
+        st.chat_input_text = chat_input_buffer_;
         if (st.is_multiplayer) {
             st.ping_ms = static_cast<int>(net_client_.ping_ms());
+            const auto& ms = net_client_.match_state();
+            if (ms.game_mode == net::GameMode::TeamDeathmatch) st.mp_mode_label = "TDM";
+            else if (ms.game_mode == net::GameMode::Coop) st.mp_mode_label = "COOP";
+            else st.mp_mode_label = "DM";
+            st.mp_time_remaining_s = ms.time_remaining_s;
+            st.mp_frag_limit = static_cast<int>(ms.frag_limit);
+            st.mp_red_score = static_cast<int>(ms.red_score);
+            st.mp_blue_score = static_cast<int>(ms.blue_score);
+            st.mp_intermission = ms.intermission;
+            st.mp_winner_name = ms.winner_name;
             if (const auto* ls = net_client_.local_player_state(); ls != nullptr) {
                 st.frags = static_cast<int>(ls->frags);
                 st.deaths = static_cast<int>(ls->deaths);
+                st.mp_spectating = (ls->flags & net::kStateSpectating) != 0u;
+            }
+            if (console_.get_bool("net_graph", false)) {
+                const auto ng = net_client_.net_graph_stats();
+                st.show_net_graph = true;
+                char l1[128], l2[128];
+                std::snprintf(l1, sizeof(l1), "PING:%ums  LOSS:%.1f%%  INTERP:%.0fms",
+                              ng.ping_ms, ng.packet_loss_pct, ng.interp_ms);
+                std::snprintf(l2, sizeof(l2), "IN:%.1fKB/s  OUT:%.1fKB/s  SNAP:%.0fHz (%u)",
+                              ng.in_kbps, ng.out_kbps, ng.snap_rate_hz, ng.buffered_snaps);
+                st.net_graph_line1 = l1;
+                st.net_graph_line2 = l2;
             }
             if (st.show_scoreboard) {
                 for (const auto& p : net_client_.active_players()) {
                     st.scoreboard.push_back(ui::HudScoreEntry{
                         p.name, p.frags, p.deaths, static_cast<int>(p.ping_ms),
+                        static_cast<u8>(p.team),
                         p.slot == net_client_.local_slot()
                     });
                 }

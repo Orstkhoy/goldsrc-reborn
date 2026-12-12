@@ -424,15 +424,90 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         draw_text(screen_w_ * 0.5f - 54.0f * ui_s, screen_h_ * 0.64f, 0.95f * ui_s, "SWIMMING", 0.35f, 0.82f, 1.0f, 0.88f);
     }
 
-    // Multiplayer HUD: Ping/Frags badge, Chat log (bottom-left), Killfeed (top-right), TAB Scoreboard
+    // Hitmarker flash on server-confirmed hit/kill
+    if (state.hitmarker_alpha > 0.02f) {
+        const f32 cx = screen_w_ * 0.5f;
+        const f32 cy = screen_h_ * 0.5f;
+        const f32 a = std::clamp(state.hitmarker_alpha, 0.0f, 1.0f);
+        const f32 hr = state.hitmarker_kill ? 1.0f : 1.0f;
+        const f32 hg = state.hitmarker_kill ? 0.22f : 0.96f;
+        const f32 hb = state.hitmarker_kill ? 0.22f : 0.96f;
+        const f32 thick = 2.0f * ui_s;
+        const f32 gap = 6.0f * ui_s;
+        const f32 seg = 7.0f * ui_s;
+        for (int k = 0; k < 4; ++k) {
+            const f32 sx = (k & 1) ? 1.0f : -1.0f;
+            const f32 sy = (k & 2) ? 1.0f : -1.0f;
+            for (int step = 0; step < 3; ++step) {
+                const f32 off = gap + static_cast<f32>(step) * (seg * 0.35f);
+                draw_rect(cx + sx * off - thick * 0.5f, cy + sy * off - thick * 0.5f, thick, thick, hr, hg, hb, a);
+            }
+        }
+    }
+
+    // Multiplayer HUD: Mode/Timer/Team Score banner, Ping/Frags badge, NetGraph, Chat Input, Killfeed, Scoreboard
     if (state.is_multiplayer) {
-        const f32 bw = 240.0f * ui_s;
+        const int mins = std::max(0, state.mp_time_remaining_s) / 60;
+        const int secs = std::max(0, state.mp_time_remaining_s) % 60;
+        const std::string time_str = std::to_string(mins) + ":" + (secs < 10 ? "0" : "") + std::to_string(secs);
+        std::string hdr = state.mp_mode_label.empty() ? "DM" : state.mp_mode_label;
+        hdr += "  " + time_str;
+        if (state.mp_mode_label == "TDM") {
+            hdr += "  RED " + std::to_string(state.mp_red_score) + " - " + std::to_string(state.mp_blue_score) + " BLU";
+        } else if (state.mp_frag_limit > 0 && state.mp_mode_label != "CO-OP") {
+            hdr += "  LIM:" + std::to_string(state.mp_frag_limit);
+        }
+        const f32 top_w = std::min(380.0f * ui_s, screen_w_ * 0.6f);
+        const f32 top_x = (screen_w_ - top_w) * 0.5f;
+        draw_rect(top_x, pad, top_w, 28.0f * ui_s, 0.04f, 0.06f, 0.10f, 0.72f);
+        draw_rect(top_x, pad, top_w, 2.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.85f);
+        draw_text(top_x + 12.0f * ui_s, pad + 6.0f * ui_s, 0.88f * ui_s, hdr, 0.96f, 0.94f, 0.88f, 0.98f);
+
+        const f32 bw = 270.0f * ui_s;
         const f32 bh = 28.0f * ui_s;
         draw_rect(pad, pad + 38.0f * ui_s, bw, bh, 0.04f, 0.06f, 0.10f, 0.62f);
         draw_rect(pad, pad + 38.0f * ui_s, bw, 2.0f * ui_s, 0.25f, 0.78f, 1.0f, 0.78f);
-        draw_text(pad + 10.0f * ui_s, pad + 44.0f * ui_s, 0.85f * ui_s,
-                  "MP  PING " + std::to_string(state.ping_ms) + "MS  F:" + std::to_string(state.frags),
-                  0.65f, 0.92f, 1.0f, 0.96f);
+        std::string badge = "MP  PING " + std::to_string(state.ping_ms) + "MS  F:" + std::to_string(state.frags);
+        if (state.mp_spectating) badge += "  [SPEC]";
+        draw_text(pad + 10.0f * ui_s, pad + 44.0f * ui_s, 0.84f * ui_s, badge, 0.65f, 0.92f, 1.0f, 0.96f);
+
+        if (state.mp_intermission) {
+            const f32 iw = 440.0f * ui_s;
+            const f32 ih = 56.0f * ui_s;
+            const f32 ix = (screen_w_ - iw) * 0.5f;
+            const f32 iy = screen_h_ * 0.16f;
+            draw_rect(ix, iy, iw, ih, 0.05f, 0.08f, 0.14f, 0.86f);
+            draw_rect(ix, iy, iw, 3.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.95f);
+            const std::string win_txt = state.mp_winner_name.empty()
+                ? "MATCH COMPLETE - NEXT MAP SOON"
+                : ("WINNER: " + state.mp_winner_name);
+            draw_text(ix + 18.0f * ui_s, iy + 16.0f * ui_s, 1.05f * ui_s, win_txt, 1.0f, 0.85f, 0.30f, 0.98f);
+        }
+    }
+
+    // Live NetGraph overlay (net_graph 1)
+    if (state.show_net_graph && !state.net_graph_line1.empty()) {
+        const f32 nw = 340.0f * ui_s;
+        const f32 nh = 44.0f * ui_s;
+        const f32 nx = screen_w_ - pad - nw;
+        const f32 ny = screen_h_ - pad - nh;
+        draw_rect(nx, ny, nw, nh, 0.02f, 0.04f, 0.07f, 0.74f);
+        draw_rect(nx, ny, nw, 2.0f * ui_s, 0.25f, 0.90f, 0.55f, 0.85f);
+        draw_text(nx + 8.0f * ui_s, ny + 6.0f * ui_s, 0.72f * ui_s, state.net_graph_line1, 0.45f, 1.0f, 0.65f, 0.95f);
+        if (!state.net_graph_line2.empty()) {
+            draw_text(nx + 8.0f * ui_s, ny + 23.0f * ui_s, 0.72f * ui_s, state.net_graph_line2, 0.78f, 0.90f, 0.98f, 0.92f);
+        }
+    }
+
+    // Live In-Game Chat Input Bar (Y = All Chat, U = Team Chat)
+    if (state.chat_input_open) {
+        const f32 ci_w = std::min(520.0f * ui_s, screen_w_ * 0.52f);
+        const f32 ci_h = 28.0f * ui_s;
+        const f32 ci_y = by - ci_h - 8.0f * ui_s;
+        draw_rect(pad, ci_y, ci_w, ci_h, 0.04f, 0.06f, 0.10f, 0.86f);
+        draw_rect(pad, ci_y, ci_w, 2.0f * ui_s, state.chat_input_team ? 0.30f : kAmbR, state.chat_input_team ? 0.78f : kAmbG, state.chat_input_team ? 1.0f : kAmbB, 0.95f);
+        const std::string prompt = (state.chat_input_team ? "TEAM: " : "SAY: ") + state.chat_input_text + "_";
+        draw_text(pad + 8.0f * ui_s, ci_y + 6.0f * ui_s, 0.84f * ui_s, prompt, 0.98f, 0.96f, 0.90f, 0.98f);
     }
 
     if (!state.chat_lines.empty()) {
@@ -514,10 +589,21 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
             if (e.is_local) {
                 draw_rect(sx + 8.0f * ui_s, ry - 2.0f * ui_s, sb_w - 16.0f * ui_s, row_h, 0.95f, 0.62f, 0.12f, 0.20f);
             }
-            const f32 tr = e.is_local ? 1.0f : 0.90f;
-            const f32 tg = e.is_local ? 0.82f : 0.92f;
-            const f32 tb = e.is_local ? 0.35f : 0.95f;
-            draw_text(sx + 16.0f * ui_s, ry + 3.0f * ui_s, 0.84f * ui_s, e.name, tr, tg, tb, 0.96f);
+            f32 tr = e.is_local ? 1.0f : 0.90f;
+            f32 tg = e.is_local ? 0.82f : 0.92f;
+            f32 tb = e.is_local ? 0.35f : 0.95f;
+            std::string display_name = e.name;
+            if (e.team == 1) {
+                tr = 1.0f; tg = 0.42f; tb = 0.38f;
+                display_name = "[RED] " + display_name;
+            } else if (e.team == 2) {
+                tr = 0.42f; tg = 0.74f; tb = 1.0f;
+                display_name = "[BLU] " + display_name;
+            } else if (e.team == 3) {
+                tr = 0.65f; tg = 0.70f; tb = 0.75f;
+                display_name = "[SPEC] " + display_name;
+            }
+            draw_text(sx + 16.0f * ui_s, ry + 3.0f * ui_s, 0.84f * ui_s, display_name, tr, tg, tb, 0.96f);
             draw_text(sx + sb_w - 210.0f * ui_s, ry + 3.0f * ui_s, 0.84f * ui_s, std::to_string(e.frags), tr, tg, tb, 0.96f);
             draw_text(sx + sb_w - 130.0f * ui_s, ry + 3.0f * ui_s, 0.84f * ui_s, std::to_string(e.deaths), tr, tg, tb, 0.96f);
             draw_text(sx + sb_w - 60.0f * ui_s, ry + 3.0f * ui_s, 0.84f * ui_s, std::to_string(e.ping_ms), tr, tg, tb, 0.96f);

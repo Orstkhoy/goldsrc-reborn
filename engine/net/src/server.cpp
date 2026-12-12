@@ -5,8 +5,12 @@
 #include "gsr/net/bitbuf.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstring>
+#include <sstream>
 
 namespace gsr::net {
 
@@ -53,10 +57,55 @@ bool player_state_differs(const PlayerNetState& a, const PlayerNetState& b) noex
            a.frags != b.frags ||
            a.deaths != b.deaths ||
            a.ping_ms != b.ping_ms ||
-           a.name != b.name;
+           a.team != b.team ||
+           a.name != b.name ||
+           a.model_name != b.model_name;
+}
+
+std::string_view trim_sv(std::string_view s) noexcept {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+    return s;
+}
+
+bool iequals(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+const char* team_name_str(TeamId team) noexcept {
+    switch (team) {
+        case TeamId::Red:       return "Red";
+        case TeamId::Blue:      return "Blue";
+        case TeamId::Spectator: return "Spectator";
+        case TeamId::None:
+        default:                return "None";
+    }
+}
+
+const char* game_mode_str(GameMode mode) noexcept {
+    switch (mode) {
+        case GameMode::TeamDeathmatch: return "TeamDeathmatch";
+        case GameMode::Coop:           return "Coop";
+        case GameMode::Deathmatch:
+        default:                       return "Deathmatch";
+    }
 }
 
 } // namespace
+
+NetServer::NetServer() {
+    clients_.resize(kMaxPlayers);
+    for (u8 i = 0; i < kMaxPlayers; ++i) {
+        clients_[i].slot_index = i;
+    }
+}
 
 Result<bool> NetServer::start(const ServerConfig& cfg) {
     stop();
@@ -70,10 +119,27 @@ Result<bool> NetServer::start(const ServerConfig& cfg) {
         return bind_res.error();
     }
 
+    clients_.assign(kMaxPlayers, ClientSlot{});
     for (u8 i = 0; i < kMaxPlayers; ++i) {
-        clients_[i] = ClientSlot{};
         clients_[i].slot_index = i;
     }
+
+    challenges_.clear();
+    pending_map_change_.reset();
+    map_cycle_index_ = 0;
+    for (std::size_t i = 0; i < config_.map_cycle.size(); ++i) {
+        if (config_.map_cycle[i] == config_.map_name) {
+            map_cycle_index_ = i;
+            break;
+        }
+    }
+
+    match_state_ = MatchNetState{};
+    match_state_.game_mode = config_.game_mode;
+    match_state_.frag_limit = config_.frag_limit;
+    match_state_.time_remaining_s = std::max(0.0f, config_.time_limit_seconds);
+    intermission_timer_ = 0.0f;
+    last_match_state_broadcast_ = -10.0;
 
     running_ = true;
     snapshot_seq_ = 0;
@@ -86,6 +152,7 @@ Result<bool> NetServer::start(const ServerConfig& cfg) {
         "NetServer",
         "Listening on UDP port " + std::to_string(socket_.local_port()) +
             " (" + config_.hostname + ", map=" + config_.map_name +
+            ", mode=" + game_mode_str(config_.game_mode) +
             ", maxplayers=" + std::to_string(config_.max_players) + ")"
     );
     return true;
@@ -98,7 +165,6 @@ void NetServer::stop() {
     bye.write_u8(static_cast<u8>(MsgType::Disconnect));
     for (auto& cl : clients_) {
         if (cl.active) {
-            // Queue both unreliable (sends immediately even if inflight_reliable_ is busy) and reliable
             cl.channel.queue_unreliable(bye.span());
             cl.channel.queue_reliable(bye.span());
             cl.channel.transmit(socket_, last_snapshot_time_ + 0.01);
@@ -116,11 +182,17 @@ void NetServer::set_map_info(std::string map_name, Vec3 spawn_eye_yup, f32 spawn
     config_.spawn_yaw = spawn_yaw;
     for (auto& cl : clients_) {
         if (cl.active) {
-            spawn_player(cl);
+            if (!cl.spectating) {
+                spawn_player(cl);
+            }
             cl.has_baseline = false;
             cl.sent_snaps.clear();
         }
     }
+}
+
+void NetServer::set_spawn_points(std::vector<SpawnPoint> spawns) {
+    spawn_points_ = std::move(spawns);
 }
 
 u32 NetServer::connected_player_count() const noexcept {
@@ -131,19 +203,127 @@ u32 NetServer::connected_player_count() const noexcept {
     return n;
 }
 
+TeamId NetServer::pick_balanced_team() const noexcept {
+    if (config_.game_mode != GameMode::TeamDeathmatch) {
+        return TeamId::None;
+    }
+    u32 red_count = 0;
+    u32 blue_count = 0;
+    for (const auto& cl : clients_) {
+        if (!cl.active || cl.spectating) continue;
+        if (cl.team == TeamId::Red) ++red_count;
+        else if (cl.team == TeamId::Blue) ++blue_count;
+    }
+    return (red_count <= blue_count) ? TeamId::Red : TeamId::Blue;
+}
+
+bool NetServer::is_ip_banned(u32 ipv4_host) const noexcept {
+    return std::find(banned_ips_.begin(), banned_ips_.end(), ipv4_host) != banned_ips_.end();
+}
+
+u32 NetServer::issue_challenge(const NetAddress& addr, f64 now_seconds) {
+    challenge_rng_ = challenge_rng_ * 1664525u + 1013904223u;
+    const u32 time_mix = static_cast<u32>(now_seconds * 1000.0);
+    u32 token = challenge_rng_ ^ (addr.ipv4_host * 2654435761u) ^ (static_cast<u32>(addr.port) * 40503u) ^ (time_mix * 2246822519u);
+    if (token == 0u) token = 0x5A5A1234u;
+
+    for (auto& e : challenges_) {
+        if (e.address == addr) {
+            e.token = token;
+            e.issued_at = now_seconds;
+            return token;
+        }
+    }
+    if (challenges_.size() >= 64u) {
+        auto oldest = std::min_element(challenges_.begin(), challenges_.end(),
+                                       [](const ChallengeEntry& a, const ChallengeEntry& b) {
+                                           return a.issued_at < b.issued_at;
+                                       });
+        *oldest = ChallengeEntry{addr, token, now_seconds};
+    } else {
+        challenges_.push_back(ChallengeEntry{addr, token, now_seconds});
+    }
+    return token;
+}
+
+bool NetServer::verify_challenge(const NetAddress& addr, u32 token, f64 now_seconds) const noexcept {
+    if (token == 0u) return false;
+    for (const auto& e : challenges_) {
+        if (e.address == addr && e.token == token) {
+            return (now_seconds - e.issued_at) <= 30.0;
+        }
+    }
+    return false;
+}
+
 void NetServer::spawn_player(ClientSlot& cl) {
-    // Spread players slightly in a circle around spawn_eye_yup so players don't overlap on spawn
-    const f32 angle = static_cast<f32>(cl.slot_index) * (2.0f * math::kPi / 8.0f);
-    const f32 radius = (cl.slot_index == 0) ? 0.0f : 44.0f;
-    const Vec3 pos_yup{
-        config_.spawn_eye_yup.x + std::cos(angle) * radius,
-        config_.spawn_eye_yup.y,
-        config_.spawn_eye_yup.z + std::sin(angle) * radius
-    };
-    cl.move.spawn_at_yup(pos_yup, config_.spawn_yaw);
-    cl.move.set_noclip(false);
+    Vec3 chosen_eye = config_.spawn_eye_yup;
+    f32 chosen_yaw = config_.spawn_yaw;
+
+    if (!spawn_points_.empty()) {
+        std::vector<const SpawnPoint*> candidates;
+        candidates.reserve(spawn_points_.size());
+        if (config_.game_mode == GameMode::TeamDeathmatch &&
+            (cl.team == TeamId::Red || cl.team == TeamId::Blue)) {
+            for (const auto& sp : spawn_points_) {
+                if (sp.team == cl.team) {
+                    candidates.push_back(&sp);
+                }
+            }
+        }
+        if (candidates.empty()) {
+            for (const auto& sp : spawn_points_) {
+                candidates.push_back(&sp);
+            }
+        }
+
+        const SpawnPoint* best = candidates[0];
+        f32 best_min_dist_sq = -1.0f;
+        for (const SpawnPoint* sp : candidates) {
+            const Vec3 sp_g = physics::BspCollisionWorld::yup_to_goldsrc(sp->eye_yup);
+            f32 min_dist_sq = 1e30f;
+            bool any_other = false;
+            for (const auto& other : clients_) {
+                if (!other.active || other.dead || other.spectating || other.slot_index == cl.slot_index) {
+                    continue;
+                }
+                any_other = true;
+                const Vec3 og = other.move.origin_goldsrc();
+                const f32 dx = sp_g.x - og.x;
+                const f32 dy = sp_g.y - og.y;
+                const f32 dz = sp_g.z - og.z;
+                const f32 dsq = dx * dx + dy * dy + dz * dz;
+                if (dsq < min_dist_sq) {
+                    min_dist_sq = dsq;
+                }
+            }
+            if (!any_other) {
+                // Deterministic spread across available spawns by slot index when arena is empty
+                best = candidates[cl.slot_index % candidates.size()];
+                break;
+            }
+            if (min_dist_sq > best_min_dist_sq) {
+                best_min_dist_sq = min_dist_sq;
+                best = sp;
+            }
+        }
+        chosen_eye = best->eye_yup;
+        chosen_yaw = best->yaw;
+    } else {
+        // Spread players slightly in a circle around spawn_eye_yup so players don't overlap on spawn
+        const f32 angle = static_cast<f32>(cl.slot_index) * (2.0f * math::kPi / 8.0f);
+        const f32 radius = (cl.slot_index == 0) ? 0.0f : 44.0f;
+        chosen_eye = {
+            config_.spawn_eye_yup.x + std::cos(angle) * radius,
+            config_.spawn_eye_yup.y,
+            config_.spawn_eye_yup.z + std::sin(angle) * radius
+        };
+    }
+
+    cl.move.spawn_at_yup(chosen_eye, chosen_yaw);
+    cl.move.set_noclip(cl.spectating);
     cl.weapons.reset_default_loadout();
-    cl.yaw = config_.spawn_yaw;
+    cl.yaw = chosen_yaw;
     cl.pitch = 0.0f;
     cl.health = 100.0f;
     cl.armor = 25.0f;
@@ -159,13 +339,242 @@ void NetServer::send_reliable_to_all(std::span<const u8> bytes) {
     }
 }
 
-void NetServer::broadcast_chat(u8 sender_slot, std::string_view sender_name, std::string_view text) {
-    BitWriter w(128);
+void NetServer::broadcast_chat(u8 sender_slot, std::string_view sender_name, std::string_view text,
+                               bool team_only, TeamId sender_team) {
+    BitWriter w(160);
     w.write_u8(static_cast<u8>(MsgType::Chat));
     w.write_u8(sender_slot);
     w.write_string(sender_name, 32);
     w.write_string(text, 160);
+    w.write_u8(team_only ? 1u : 0u);
+    w.write_u8(static_cast<u8>(sender_team));
+
+    if (team_only && sender_team != TeamId::None) {
+        for (auto& cl : clients_) {
+            if (cl.active && cl.team == sender_team) {
+                cl.channel.queue_reliable(w.span());
+            }
+        }
+    } else {
+        send_reliable_to_all(w.span());
+    }
+}
+
+void NetServer::send_match_state_to(ClientSlot& cl) {
+    BitWriter w(64);
+    w.write_u8(static_cast<u8>(MsgType::MatchState));
+    w.write_u8(static_cast<u8>(match_state_.game_mode));
+    w.write_f32(match_state_.time_remaining_s);
+    w.write_i16(match_state_.frag_limit);
+    w.write_i16(match_state_.red_score);
+    w.write_i16(match_state_.blue_score);
+    w.write_u8(match_state_.intermission ? 1u : 0u);
+    w.write_string(match_state_.winner_name, 32);
+    cl.channel.queue_reliable(w.span());
+}
+
+void NetServer::broadcast_match_state() {
+    BitWriter w(64);
+    w.write_u8(static_cast<u8>(MsgType::MatchState));
+    w.write_u8(static_cast<u8>(match_state_.game_mode));
+    w.write_f32(match_state_.time_remaining_s);
+    w.write_i16(match_state_.frag_limit);
+    w.write_i16(match_state_.red_score);
+    w.write_i16(match_state_.blue_score);
+    w.write_u8(match_state_.intermission ? 1u : 0u);
+    w.write_string(match_state_.winner_name, 32);
     send_reliable_to_all(w.span());
+}
+
+bool NetServer::kick_player(u8 slot, std::string_view reason) {
+    if (slot >= clients_.size() || !clients_[slot].active) {
+        return false;
+    }
+    auto& cl = clients_[slot];
+    const std::string name = cl.name;
+
+    // Send a reliable Disconnect + OOB Reject reason so client displays kick message cleanly
+    BitWriter rej(96);
+    rej.write_u32(kOobMagic);
+    rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
+    rej.write_string(reason, 96);
+    (void)socket_.send_to(cl.address, rej.span());
+
+    BitWriter bye(8);
+    bye.write_u8(static_cast<u8>(MsgType::Disconnect));
+    cl.channel.queue_unreliable(bye.span());
+    cl.channel.queue_reliable(bye.span());
+    cl.channel.transmit(socket_, last_snapshot_time_ + 0.01);
+
+    cl.active = false;
+    broadcast_chat(255u, "SERVER", name + " was kicked (" + std::string(reason) + ")");
+    core::log_info("NetServer", "Kicked player '" + name + "' (slot " + std::to_string(slot) + "): " + std::string(reason));
+    return true;
+}
+
+void NetServer::ban_ip(u32 ipv4_be) {
+    if (ipv4_be == 0u) return;
+    if (!is_ip_banned(ipv4_be)) {
+        banned_ips_.push_back(ipv4_be);
+    }
+    for (u8 i = 0; i < static_cast<u8>(clients_.size()); ++i) {
+        if (clients_[i].active && clients_[i].address.ipv4_host == ipv4_be) {
+            (void)kick_player(i, "Banned from server");
+        }
+    }
+}
+
+void NetServer::unban_all() {
+    banned_ips_.clear();
+}
+
+std::string NetServer::status_report() const {
+    std::ostringstream oss;
+    oss << "hostname: " << config_.hostname << "\n"
+        << "map     : " << config_.map_name << "\n"
+        << "mode    : " << game_mode_str(match_state_.game_mode) << "\n"
+        << "players : " << connected_player_count() << "/" << config_.max_players << "\n";
+    if (match_state_.game_mode == GameMode::TeamDeathmatch) {
+        oss << "score   : Red " << match_state_.red_score << " - Blue " << match_state_.blue_score << "\n";
+    }
+    for (const auto& cl : clients_) {
+        if (!cl.active) continue;
+        oss << "#" << static_cast<u32>(cl.slot_index)
+            << " \"" << cl.name << "\""
+            << " team=" << team_name_str(cl.team)
+            << " frags=" << cl.frags
+            << " deaths=" << cl.deaths
+            << " ping=" << cl.channel.ping_ms() << "ms"
+            << " addr=" << cl.address.to_string() << "\n";
+    }
+    return oss.str();
+}
+
+void NetServer::restart_match() {
+    match_state_.game_mode = config_.game_mode;
+    match_state_.frag_limit = config_.frag_limit;
+    match_state_.time_remaining_s = std::max(0.0f, config_.time_limit_seconds);
+    match_state_.red_score = 0;
+    match_state_.blue_score = 0;
+    match_state_.intermission = false;
+    match_state_.winner_name.clear();
+    intermission_timer_ = 0.0f;
+
+    for (auto& cl : clients_) {
+        if (!cl.active) continue;
+        cl.frags = 0;
+        cl.deaths = 0;
+        if (!cl.spectating) {
+            spawn_player(cl);
+        }
+    }
+    broadcast_match_state();
+    broadcast_chat(255u, "SERVER", "Match restarted!");
+}
+
+void NetServer::trigger_map_change(std::string_view map_name) {
+    if (map_name.empty()) return;
+    config_.map_name.assign(map_name);
+    pending_map_change_ = config_.map_name;
+
+    // Reset match state for the incoming map
+    match_state_.time_remaining_s = std::max(0.0f, config_.time_limit_seconds);
+    match_state_.red_score = 0;
+    match_state_.blue_score = 0;
+    match_state_.intermission = false;
+    match_state_.winner_name.clear();
+    intermission_timer_ = 0.0f;
+
+    BitWriter mc(64);
+    mc.write_u8(static_cast<u8>(MsgType::MapChange));
+    mc.write_string(config_.map_name, 48);
+    send_reliable_to_all(mc.span());
+    broadcast_match_state();
+    core::log_info("NetServer", "Changing map to '" + config_.map_name + "'");
+}
+
+std::optional<std::string> NetServer::take_pending_map_change() {
+    std::optional<std::string> out = std::move(pending_map_change_);
+    pending_map_change_.reset();
+    return out;
+}
+
+std::string NetServer::execute_rcon_command(std::string_view raw_cmd) {
+    const std::string_view cmd = trim_sv(raw_cmd);
+    if (cmd.empty()) return "Empty command.";
+
+    std::size_t sp = 0;
+    while (sp < cmd.size() && !std::isspace(static_cast<unsigned char>(cmd[sp]))) ++sp;
+    const std::string_view verb = cmd.substr(0, sp);
+    const std::string_view arg = (sp < cmd.size()) ? trim_sv(cmd.substr(sp)) : std::string_view{};
+
+    if (iequals(verb, "status")) {
+        return status_report();
+    }
+    if (iequals(verb, "restart")) {
+        restart_match();
+        return "Match restarted.";
+    }
+    if (iequals(verb, "changelevel")) {
+        if (arg.empty()) return "Usage: changelevel <map>";
+        trigger_map_change(arg);
+        return "Changing level to " + std::string(arg);
+    }
+    if (iequals(verb, "say")) {
+        if (arg.empty()) return "Usage: say <message>";
+        broadcast_chat(255u, "CONSOLE", arg);
+        return "Broadcasted: " + std::string(arg);
+    }
+    if (iequals(verb, "kick")) {
+        if (arg.empty()) return "Usage: kick <slot|name>";
+        u32 slot_num = 0;
+        const auto [ptr, ec] = std::from_chars(arg.data(), arg.data() + arg.size(), slot_num);
+        if (ec == std::errc{} && ptr == arg.data() + arg.size() && slot_num < clients_.size()) {
+            if (kick_player(static_cast<u8>(slot_num), "Kicked by RCON")) {
+                return "Kicked slot " + std::to_string(slot_num);
+            }
+            return "No active player in slot " + std::to_string(slot_num);
+        }
+        for (u8 i = 0; i < static_cast<u8>(clients_.size()); ++i) {
+            if (clients_[i].active && iequals(clients_[i].name, arg)) {
+                (void)kick_player(i, "Kicked by RCON");
+                return "Kicked player " + std::string(arg);
+            }
+        }
+        return "Player not found: " + std::string(arg);
+    }
+    if (iequals(verb, "ban")) {
+        if (arg.empty()) return "Usage: ban <ip>";
+        auto parsed = NetAddress::parse(arg, 1u);
+        if (!parsed) {
+            return "Invalid IPv4 address: " + std::string(arg);
+        }
+        ban_ip(parsed->ipv4_host);
+        return "Banned IP " + std::string(arg);
+    }
+    return "Unknown RCON command: " + std::string(verb);
+}
+
+void NetServer::handle_rcon_packet(const NetAddress& src, std::span<const u8> body) {
+    BitReader r(body);
+    const std::string pass = r.read_string();
+    const std::string cmd = r.read_string();
+    if (!r.ok()) return;
+
+    std::string reply;
+    if (config_.rcon_password.empty()) {
+        reply = "RCON is disabled on this server.";
+    } else if (pass != config_.rcon_password) {
+        reply = "Bad rcon_password.";
+    } else {
+        reply = execute_rcon_command(cmd);
+    }
+
+    BitWriter out(256);
+    out.write_u32(kOobMagic);
+    out.write_u8(static_cast<u8>(OobType::S2C_RconReply));
+    out.write_string(reply, 255);
+    (void)socket_.send_to(src, out.span());
 }
 
 void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> data, f64 now_seconds) {
@@ -207,7 +616,7 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
 #else
         rep.write_u8('l');
 #endif
-        rep.write_u8(0u); // no password
+        rep.write_u8(config_.password.empty() ? 0u : 1u);
         rep.write_u8(0u); // non-VAC (transparent!)
         rep.write_cstr(GSR_VERSION_STRING);
         (void)socket_.send_to(src, rep.span());
@@ -215,7 +624,7 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
     }
 
     if (type == static_cast<u8>(OobType::GsrLanDiscover)) {
-        BitWriter rep(128);
+        BitWriter rep(144);
         rep.write_u32(kOobMagic);
         rep.write_u8(static_cast<u8>(OobType::GsrLanReply));
         rep.write_u8(kGsrProtocolVersion);
@@ -224,11 +633,45 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
         rep.write_u8(static_cast<u8>(config_.max_players));
         rep.write_string(config_.hostname, 48);
         rep.write_string(config_.map_name, 48);
+        rep.write_u8(static_cast<u8>(config_.game_mode));
+        rep.write_u8(config_.password.empty() ? 0u : 1u);
+        (void)socket_.send_to(src, rep.span());
+        return;
+    }
+
+    if (type == static_cast<u8>(OobType::C2S_Rcon)) {
+        handle_rcon_packet(src, data.subspan(5));
+        return;
+    }
+
+    if (type == static_cast<u8>(OobType::C2S_GetChallenge)) {
+        if (is_ip_banned(src.ipv4_host)) {
+            BitWriter rej(64);
+            rej.write_u32(kOobMagic);
+            rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
+            rej.write_string("You are banned from this server");
+            (void)socket_.send_to(src, rej.span());
+            return;
+        }
+        const u32 token = issue_challenge(src, now_seconds);
+        BitWriter rep(16);
+        rep.write_u32(kOobMagic);
+        rep.write_u8(static_cast<u8>(OobType::S2C_Challenge));
+        rep.write_u32(token);
         (void)socket_.send_to(src, rep.span());
         return;
     }
 
     if (type == static_cast<u8>(OobType::C2S_Connect)) {
+        if (is_ip_banned(src.ipv4_host)) {
+            BitWriter rej(64);
+            rej.write_u32(kOobMagic);
+            rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
+            rej.write_string("You are banned from this server");
+            (void)socket_.send_to(src, rej.span());
+            return;
+        }
+
         BitReader r(data.subspan(5));
         const u8 proto = r.read_u8();
         std::string player_name = r.read_string();
@@ -240,8 +683,48 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             (void)socket_.send_to(src, rej.span());
             return;
         }
+
+        u32 challenge = 0u;
+        std::string client_password;
+        std::string player_model = "gordon";
+        if (r.remaining() >= 4u) {
+            challenge = r.read_u32();
+            if (r.remaining() >= 1u) {
+                client_password = r.read_string();
+            }
+            if (r.remaining() >= 1u) {
+                player_model = r.read_string();
+            }
+            if (!r.ok()) {
+                return;
+            }
+        }
+
+        // Verify challenge if supplied (legacy 0-challenge accepted when password is empty)
+        if (challenge != 0u && !verify_challenge(src, challenge, now_seconds)) {
+            BitWriter rej(64);
+            rej.write_u32(kOobMagic);
+            rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
+            rej.write_string("Invalid or expired challenge token");
+            (void)socket_.send_to(src, rej.span());
+            return;
+        }
+
+        // Enforce sv_password when configured
+        if (!config_.password.empty() && client_password != config_.password) {
+            BitWriter rej(64);
+            rej.write_u32(kOobMagic);
+            rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
+            rej.write_string("Invalid server password");
+            (void)socket_.send_to(src, rej.span());
+            return;
+        }
+
         if (player_name.empty()) {
             player_name = "Freeman";
+        }
+        if (player_model.empty()) {
+            player_model = "gordon";
         }
 
         // Check if already connected from this address (idempotent retry!)
@@ -275,15 +758,18 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             target->active = true;
             target->address = src;
             target->name = player_name;
+            target->model_name = player_model;
+            target->team = pick_balanced_team();
+            target->spectating = false;
             target->frags = 0;
             target->deaths = 0;
             target->last_buttons = 0;
             target->last_cmd_seq = 0;
             target->last_acked_snap = 0;
             target->spread_rng = 0x1337BEEFu;
-            target->history.fill({});
+            target->history.assign(ClientSlot::kHistorySize, PosSample{});
             target->history_cursor = 0;
-            target->last_sent_states.fill({});
+            target->last_sent_states.assign(kMaxPlayers, PlayerNetState{});
             target->sent_snaps.clear();
             target->has_baseline = false;
             target->cmds_this_tick = 0;
@@ -294,7 +780,7 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
                                             std::to_string(target->slot_index) + " (" + src.to_string() + ")");
         }
 
-        BitWriter acc(128);
+        BitWriter acc(144);
         acc.write_u32(kOobMagic);
         acc.write_u8(static_cast<u8>(OobType::S2C_Accept));
         acc.write_u8(target->slot_index);
@@ -302,9 +788,12 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
         acc.write_u16(static_cast<u16>(config_.tickrate));
         acc.write_string(config_.map_name, 48);
         acc.write_string(config_.hostname, 48);
+        acc.write_u8(static_cast<u8>(config_.game_mode));
+        acc.write_u8(static_cast<u8>(target->team));
         (void)socket_.send_to(src, acc.span());
 
         if (is_new) {
+            send_match_state_to(*target);
             broadcast_chat(255u, "SERVER", player_name + " joined the game");
         }
         return;
@@ -324,7 +813,6 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
 }
 
 NetServer::PosSample NetServer::sample_lag_comp_origin(const ClientSlot& target, f64 query_time) const noexcept {
-    // Find the recorded position & crouch state closest to `query_time` in the 32-entry ring buffer
     PosSample best{query_time, target.move.origin_goldsrc(), target.move.is_crouching()};
     f64 best_diff = 1e9;
     for (const auto& s : target.history) {
@@ -336,6 +824,91 @@ NetServer::PosSample NetServer::sample_lag_comp_origin(const ClientSlot& target,
         }
     }
     return best;
+}
+
+void NetServer::send_hit_confirm(ClientSlot& shooter, u8 victim_slot, u8 damage, bool killed, bool headshot) {
+    BitWriter hc(12);
+    hc.write_u8(static_cast<u8>(MsgType::HitConfirm));
+    hc.write_u8(victim_slot);
+    hc.write_u8(damage);
+    u8 flags = 0u;
+    if (killed) flags |= 1u;
+    if (headshot) flags |= 2u;
+    hc.write_u8(flags);
+    shooter.channel.queue_reliable(hc.span());
+}
+
+void NetServer::apply_damage(
+    ClientSlot& shooter,
+    ClientSlot& victim,
+    f32 raw_damage,
+    world::WeaponId weapon,
+    bool headshot,
+    u32& out_total_damage,
+    bool& out_killed
+) {
+    if (raw_damage <= 0.0f || victim.dead || victim.spectating) return;
+
+    const bool self_hit = (shooter.slot_index == victim.slot_index);
+    // Co-op mode: no player-vs-player damage (self-splash still allowed)
+    if (config_.game_mode == GameMode::Coop && !self_hit) {
+        return;
+    }
+    // Team Deathmatch: friendly fire gating
+    const bool same_team = !self_hit &&
+                           config_.game_mode == GameMode::TeamDeathmatch &&
+                           shooter.team != TeamId::None &&
+                           shooter.team == victim.team;
+    if (same_team && !config_.friendly_fire) {
+        return;
+    }
+
+    f32 hp_loss = raw_damage * (headshot ? 1.5f : 1.0f);
+    if (victim.armor > 0.0f) {
+        const f32 absorbed = std::min(hp_loss * 0.80f, victim.armor * 2.0f);
+        victim.armor = std::max(0.0f, victim.armor - absorbed * 0.5f);
+        hp_loss -= absorbed;
+    }
+    const f32 applied = std::min(victim.health, std::max(0.0f, hp_loss));
+    victim.health = std::max(0.0f, victim.health - hp_loss);
+    out_total_damage += static_cast<u32>(std::ceil(applied));
+
+    if (victim.health <= 0.0f && !victim.dead) {
+        victim.dead = true;
+        victim.respawn_timer = 3.0f;
+        ++victim.deaths;
+        out_killed = true;
+
+        bool score_changed = false;
+        if (self_hit || same_team) {
+            --shooter.frags;
+        } else {
+            ++shooter.frags;
+            if (config_.game_mode == GameMode::TeamDeathmatch) {
+                if (shooter.team == TeamId::Red) {
+                    ++match_state_.red_score;
+                    score_changed = true;
+                } else if (shooter.team == TeamId::Blue) {
+                    ++match_state_.blue_score;
+                    score_changed = true;
+                }
+            }
+        }
+
+        BitWriter kf(96);
+        kf.write_u8(static_cast<u8>(MsgType::KillEvent));
+        kf.write_u8(shooter.slot_index);
+        kf.write_u8(victim.slot_index);
+        kf.write_u8(static_cast<u8>(weapon));
+        kf.write_string(shooter.name, 32);
+        kf.write_string(victim.name, 32);
+        kf.write_u8(headshot ? 1u : 0u);
+        send_reliable_to_all(kf.span());
+
+        if (score_changed) {
+            broadcast_match_state();
+        }
+    }
 }
 
 void NetServer::resolve_hitscan(
@@ -355,16 +928,90 @@ void NetServer::resolve_hitscan(
         std::cos(shooter.pitch),
         std::sin(shooter.pitch) * std::cos(shooter.yaw)
     };
+    const Vec3 fwd_g = physics::BspCollisionWorld::yup_to_goldsrc(fwd_y);
 
-    // Broadcast gunfire event so remote clients play 3D weapon sound!
-    BitWriter wf(32);
+    // Broadcast gunfire event so remote clients play 3D weapon sound & muzzle/tracer FX
+    BitWriter wf(48);
     wf.write_u8(static_cast<u8>(MsgType::WeaponFire));
     wf.write_u8(shooter.slot_index);
     wf.write_u8(static_cast<u8>(fire_ev.weapon));
     wf.write_vec3_coord(eye_yup);
+    wf.write_u8(fire_ev.is_alt_fire ? 1u : 0u);
+    wf.write_vec3_coord(fwd_g);
+    wf.write_u8(static_cast<u8>(fire_ev.projectile));
     for (auto& cl : clients_) {
         if (cl.active && cl.slot_index != shooter.slot_index) {
             cl.channel.queue_unreliable(wf.span());
+        }
+    }
+
+    // Handle projectile & explosive weapons
+    if (fire_ev.projectile != world::ProjectileKind::Hitscan || fire_ev.explosive) {
+        const f32 speed = (fire_ev.projectile_speed > 1.0f) ? fire_ev.projectile_speed : 900.0f;
+        const Vec3 vel_g{fwd_g.x * speed, fwd_g.y * speed, fwd_g.z * speed};
+        const f32 proj_dmg = (fire_ev.damage_per_pellet > 0.0f) ? fire_ev.damage_per_pellet : 80.0f;
+        const f32 splash_r = (fire_ev.splash_radius > 0.0f) ? fire_ev.splash_radius : 160.0f;
+
+        BitWriter pe(48);
+        pe.write_u8(static_cast<u8>(MsgType::ProjectileEvent));
+        pe.write_u8(shooter.slot_index);
+        pe.write_u8(static_cast<u8>(fire_ev.projectile));
+        pe.write_vec3_coord(eye_g);
+        pe.write_vec3_coord(vel_g);
+        pe.write_f32(proj_dmg);
+        pe.write_f32(splash_r);
+        for (auto& cl : clients_) {
+            if (cl.active) {
+                cl.channel.queue_unreliable(pe.span());
+            }
+        }
+
+        if (fire_ev.explosive) {
+            const f32 trace_range = (fire_ev.range > 1.0f) ? fire_ev.range : 2048.0f;
+            const Vec3 end_g{
+                eye_g.x + fwd_g.x * trace_range,
+                eye_g.y + fwd_g.y * trace_range,
+                eye_g.z + fwd_g.z * trace_range
+            };
+            const auto world_tr = collision.trace_hull(eye_g, end_g, 0u);
+            f32 impact_t = world_tr.fraction;
+            for (u32 i = 0; i < config_.max_players; ++i) {
+                const auto& cand = clients_[i];
+                if (!cand.active || cand.dead || cand.spectating || cand.slot_index == shooter.slot_index) continue;
+                const Vec3 pg = cand.move.origin_goldsrc();
+                const f32 hz = cand.move.is_crouching() ? 18.0f : 36.0f;
+                f32 ht = 1.0f;
+                if (ray_intersects_aabb(eye_g, end_g,
+                                        {pg.x - 18.0f, pg.y - 18.0f, pg.z - hz},
+                                        {pg.x + 18.0f, pg.y + 18.0f, pg.z + hz}, ht) && ht < impact_t) {
+                    impact_t = ht;
+                }
+            }
+            const Vec3 impact_g{
+                eye_g.x + (end_g.x - eye_g.x) * impact_t,
+                eye_g.y + (end_g.y - eye_g.y) * impact_t,
+                eye_g.z + (end_g.z - eye_g.z) * impact_t
+            };
+
+            for (u32 i = 0; i < config_.max_players; ++i) {
+                auto& cand = clients_[i];
+                if (!cand.active || cand.dead || cand.spectating) continue;
+                const Vec3 pg = cand.move.origin_goldsrc();
+                const f32 dx = pg.x - impact_g.x;
+                const f32 dy = pg.y - impact_g.y;
+                const f32 dz = pg.z - impact_g.z;
+                const f32 dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (dist >= splash_r) continue;
+                const f32 falloff = 1.0f - (dist / splash_r);
+                u32 dmg_dealt = 0;
+                bool killed = false;
+                apply_damage(shooter, cand, proj_dmg * falloff, fire_ev.weapon, false, dmg_dealt, killed);
+                if (dmg_dealt > 0u && cand.slot_index != shooter.slot_index) {
+                    send_hit_confirm(shooter, cand.slot_index,
+                                     static_cast<u8>(std::min<u32>(dmg_dealt, 255u)), killed, false);
+                }
+            }
+            return;
         }
     }
 
@@ -375,6 +1022,10 @@ void NetServer::resolve_hitscan(
         shooter.spread_rng = shooter.spread_rng * 1664525u + 1013904223u;
         return (static_cast<f32>((shooter.spread_rng >> 8) & 0xFFFFu) / 32767.5f) - 1.0f;
     };
+
+    std::array<u32, kMaxPlayers> dmg_per_victim{};
+    std::array<bool, kMaxPlayers> killed_victim{};
+    std::array<bool, kMaxPlayers> headshot_victim{};
 
     for (int p = 0; p < fire_ev.pellets; ++p) {
         const f32 sx = (fire_ev.pellets > 1 || fire_ev.spread > 0.0f) ? (next_spread() * fire_ev.spread) : 0.0f;
@@ -397,10 +1048,11 @@ void NetServer::resolve_hitscan(
         const auto world_tr = collision.trace_hull(eye_g, end_g, 0u);
         f32 best_t = world_tr.fraction;
         ClientSlot* victim = nullptr;
+        bool best_headshot = false;
 
         for (u32 i = 0; i < config_.max_players; ++i) {
             auto& cand = clients_[i];
-            if (!cand.active || cand.dead || cand.slot_index == shooter.slot_index) continue;
+            if (!cand.active || cand.dead || cand.spectating || cand.slot_index == shooter.slot_index) continue;
             const PosSample sampled = sample_lag_comp_origin(cand, query_time);
             const Vec3 pos_g = sampled.origin_goldsrc;
             const f32 hz = sampled.crouching ? 18.0f : 36.0f;
@@ -410,32 +1062,29 @@ void NetServer::resolve_hitscan(
             if (ray_intersects_aabb(eye_g, end_g, mn, mx, hit_t) && hit_t < best_t) {
                 best_t = hit_t;
                 victim = &cand;
+                const f32 hit_z = eye_g.z + (end_g.z - eye_g.z) * hit_t;
+                const f32 head_thresh = pos_g.z + (sampled.crouching ? 8.0f : 20.0f);
+                best_headshot = (hit_z >= head_thresh);
             }
         }
 
         if (victim != nullptr) {
-            f32 hp_loss = fire_ev.damage_per_pellet;
-            if (victim->armor > 0.0f) {
-                const f32 absorbed = std::min(hp_loss * 0.80f, victim->armor * 2.0f);
-                victim->armor = std::max(0.0f, victim->armor - absorbed * 0.5f);
-                hp_loss -= absorbed;
+            u32 dmg = 0;
+            bool killed = false;
+            apply_damage(shooter, *victim, fire_ev.damage_per_pellet, fire_ev.weapon, best_headshot, dmg, killed);
+            if (dmg > 0u) {
+                dmg_per_victim[victim->slot_index] += dmg;
+                killed_victim[victim->slot_index] = killed_victim[victim->slot_index] || killed;
+                headshot_victim[victim->slot_index] = headshot_victim[victim->slot_index] || best_headshot;
             }
-            victim->health = std::max(0.0f, victim->health - hp_loss);
-            if (victim->health <= 0.0f && !victim->dead) {
-                victim->dead = true;
-                victim->respawn_timer = 3.0f;
-                ++victim->deaths;
-                ++shooter.frags;
+        }
+    }
 
-                BitWriter kf(96);
-                kf.write_u8(static_cast<u8>(MsgType::KillEvent));
-                kf.write_u8(shooter.slot_index);
-                kf.write_u8(victim->slot_index);
-                kf.write_u8(static_cast<u8>(fire_ev.weapon));
-                kf.write_string(shooter.name, 32);
-                kf.write_string(victim->name, 32);
-                send_reliable_to_all(kf.span());
-            }
+    for (u8 i = 0; i < static_cast<u8>(config_.max_players); ++i) {
+        if (dmg_per_victim[i] > 0u) {
+            send_hit_confirm(shooter, i,
+                             static_cast<u8>(std::min<u32>(dmg_per_victim[i], 255u)),
+                             killed_victim[i], headshot_victim[i]);
         }
     }
 }
@@ -482,6 +1131,22 @@ void NetServer::handle_client_payload(
                 cl.pitch = pitch;
                 cl.last_buttons = buttons;
 
+                if (match_state_.intermission) {
+                    break;
+                }
+
+                if (cl.spectating) {
+                    physics::MoveCommand mc{};
+                    mc.forward = std::clamp(fwd, -1.0f, 1.0f);
+                    mc.right = std::clamp(right, -1.0f, 1.0f);
+                    mc.up = std::clamp(up, -1.0f, 1.0f);
+                    mc.yaw = yaw;
+                    mc.pitch = pitch;
+                    cl.move.set_noclip(true);
+                    cl.move.step(collision, mc, cmd_dt);
+                    break;
+                }
+
                 if (cl.dead) {
                     if (cl.respawn_timer <= 0.0f && (buttons & (kBtnJump | kBtnFire)) != 0u) {
                         spawn_player(cl);
@@ -503,10 +1168,14 @@ void NetServer::handle_client_payload(
                 mc.crouch = (buttons & kBtnCrouch) != 0u;
                 mc.use = (buttons & kBtnUse) != 0u;
                 mc.fire = (buttons & kBtnFire) != 0u;
+                mc.alt_fire = (buttons & kBtnAltFire) != 0u;
                 mc.reload = (buttons & kBtnReload) != 0u;
                 mc.sprint = (buttons & kBtnSprint) != 0u;
 
                 cl.move.step(collision, mc, cmd_dt);
+                if (cl.history.size() != ClientSlot::kHistorySize) {
+                    cl.history.assign(ClientSlot::kHistorySize, PosSample{});
+                }
                 cl.history[cl.history_cursor % cl.history.size()] = PosSample{
                     now_seconds, cl.move.origin_goldsrc(), cl.move.is_crouching()
                 };
@@ -515,15 +1184,60 @@ void NetServer::handle_client_payload(
                 world::WeaponFireEvent fire_ev{};
                 std::string aux;
                 if (cl.weapons.step(mc.fire, mc.reload, cl.move.horizontal_speed_ups(),
-                                    cl.move.is_on_ground(), cmd_dt, fire_ev, aux)) {
+                                    cl.move.is_on_ground(), cmd_dt, fire_ev, aux, mc.alt_fire)) {
                     resolve_hitscan(cl, collision, fire_ev, now_seconds);
                 }
                 break;
             }
             case MsgType::Chat: {
                 const std::string text = r.read_string();
+                bool team_only = false;
+                if (r.remaining() >= 1u) {
+                    team_only = (r.read_u8() != 0u);
+                }
                 if (r.ok() && !text.empty()) {
-                    broadcast_chat(cl.slot_index, cl.name, text);
+                    broadcast_chat(cl.slot_index, cl.name, text, team_only, cl.team);
+                }
+                break;
+            }
+            case MsgType::TeamSelect: {
+                const u8 raw_team = r.read_u8();
+                if (!r.ok() || raw_team > static_cast<u8>(TeamId::Spectator)) break;
+                const auto requested = static_cast<TeamId>(raw_team);
+                if (requested == TeamId::Spectator) {
+                    cl.team = TeamId::Spectator;
+                    cl.spectating = true;
+                    cl.move.set_noclip(true);
+                    broadcast_chat(255u, "SERVER", cl.name + " is now spectating");
+                } else {
+                    if (config_.game_mode == GameMode::TeamDeathmatch) {
+                        cl.team = (requested == TeamId::Blue) ? TeamId::Blue : TeamId::Red;
+                    } else {
+                        cl.team = TeamId::None;
+                    }
+                    cl.spectating = false;
+                    spawn_player(cl);
+                    broadcast_chat(255u, "SERVER", cl.name + " joined team " + std::string(team_name_str(cl.team)));
+                }
+                break;
+            }
+            case MsgType::Spectate: {
+                const u8 enabled = r.read_u8();
+                if (!r.ok()) break;
+                const bool want_spec = (enabled != 0u);
+                if (want_spec != cl.spectating) {
+                    cl.spectating = want_spec;
+                    if (cl.spectating) {
+                        cl.move.set_noclip(true);
+                        broadcast_chat(255u, "SERVER", cl.name + " entered spectator mode");
+                    } else {
+                        if (config_.game_mode == GameMode::TeamDeathmatch &&
+                            (cl.team == TeamId::None || cl.team == TeamId::Spectator)) {
+                            cl.team = pick_balanced_team();
+                        }
+                        spawn_player(cl);
+                        broadcast_chat(255u, "SERVER", cl.name + " rejoined the match");
+                    }
                 }
                 break;
             }
@@ -581,26 +1295,46 @@ PlayerNetState NetServer::build_player_state(const ClientSlot& cl) const {
     st.armor = static_cast<u8>(std::clamp(std::ceil(cl.armor), 0.0f, 255.0f));
     st.weapon_id = static_cast<u8>(cl.weapons.active_weapon());
     st.flags = 0u;
-    if (!cl.dead) st.flags |= kStateAlive;
+    if (!cl.dead && !cl.spectating) st.flags |= kStateAlive;
     if (cl.move.is_crouching()) st.flags |= kStateCrouch;
     if (cl.move.is_on_ground()) st.flags |= kStateOnGround;
     if (cl.weapons.muzzle_flash_active()) st.flags |= kStateFiring;
     if (cl.weapons.is_reloading()) st.flags |= kStateReload;
+    if (cl.spectating) st.flags |= kStateSpectating;
     st.frags = cl.frags;
     st.deaths = cl.deaths;
     st.ping_ms = static_cast<u16>(std::min<u32>(cl.channel.ping_ms(), 999u));
     st.name = cl.name;
+    st.team = cl.team;
+    st.model_name = cl.model_name;
     return st;
 }
 
 void NetServer::broadcast_snapshots(f64 now_seconds) {
     ++snapshot_seq_;
-    std::array<PlayerNetState, kMaxPlayers> current{};
+    std::vector<PlayerNetState> current(kMaxPlayers);
     for (u32 i = 0; i < config_.max_players; ++i) {
         current[i] = build_player_state(clients_[i]);
     }
 
     const f32 srv_time = static_cast<f32>(now_seconds - start_time_);
+
+    // Pre-serialize NPC snapshot once if any NPCs are present (Co-op sync)
+    BitWriter npc_pkt(64);
+    if (!npc_states_.empty()) {
+        const u16 npc_count = static_cast<u16>(std::min<std::size_t>(npc_states_.size(), 128u));
+        npc_pkt.write_u8(static_cast<u8>(MsgType::NpcSnapshot));
+        npc_pkt.write_u16(npc_count);
+        for (u16 ni = 0; ni < npc_count; ++ni) {
+            const auto& ns = npc_states_[ni];
+            npc_pkt.write_i32(ns.id);
+            npc_pkt.write_vec3_coord(ns.origin_goldsrc);
+            npc_pkt.write_angle16(ns.yaw);
+            npc_pkt.write_u16(ns.health);
+            npc_pkt.write_u8(ns.alive);
+            npc_pkt.write_u8(ns.state);
+        }
+    }
 
     for (u32 c = 0; c < config_.max_players; ++c) {
         auto& dst = clients_[c];
@@ -609,7 +1343,7 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
         const ClientSlot::SentSnapshotRecord* baseline = nullptr;
         if (dst.has_baseline && dst.last_acked_snap != 0u && dst.sent_snaps.size() == ClientSlot::kSentSnapRingSize) {
             const auto& rec = dst.sent_snaps[dst.last_acked_snap % ClientSlot::kSentSnapRingSize];
-            if (rec.seq == dst.last_acked_snap) {
+            if (rec.seq == dst.last_acked_snap && rec.states.size() == kMaxPlayers) {
                 baseline = &rec;
             }
         }
@@ -622,7 +1356,6 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
         snap.write_f32(srv_time);
         snap.write_u8(force_full ? 1u : 0u);
 
-        // Count changed slots against the client's confirmed ACKed baseline
         u8 changed_count = 0;
         for (u32 i = 0; i < config_.max_players; ++i) {
             const bool active_now = current[i].active;
@@ -660,11 +1393,18 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
                 snap.write_i16(st.frags);
                 snap.write_i16(st.deaths);
                 snap.write_u16(st.ping_ms);
+                snap.write_u8(static_cast<u8>(st.team));
                 const bool send_name = force_full || !baseline->states[i].active ||
                                        (st.name != baseline->states[i].name);
                 snap.write_u8(send_name ? 1u : 0u);
                 if (send_name) {
                     snap.write_string(st.name, 32);
+                }
+                const bool send_model = force_full || !baseline->states[i].active ||
+                                        (st.model_name != baseline->states[i].model_name);
+                snap.write_u8(send_model ? 1u : 0u);
+                if (send_model) {
+                    snap.write_string(st.model_name, 32);
                 }
             }
         }
@@ -688,7 +1428,91 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
         }
 
         dst.channel.queue_unreliable(snap.span());
+        if (npc_pkt.size() > 0u) {
+            dst.channel.queue_unreliable(npc_pkt.span());
+        }
         dst.channel.transmit(socket_, now_seconds);
+    }
+}
+
+void NetServer::check_match_rules(f32 dt, f64 now_seconds) {
+    if (match_state_.intermission) {
+        intermission_timer_ -= dt;
+        if (intermission_timer_ <= 0.0f) {
+            if (!config_.map_cycle.empty()) {
+                map_cycle_index_ = (map_cycle_index_ + 1u) % config_.map_cycle.size();
+                trigger_map_change(config_.map_cycle[map_cycle_index_]);
+            } else {
+                restart_match();
+            }
+            last_match_state_broadcast_ = now_seconds;
+        }
+        return;
+    }
+
+    bool triggered_end = false;
+    std::string winner;
+
+    if (config_.time_limit_seconds > 0.0f) {
+        match_state_.time_remaining_s = std::max(0.0f, match_state_.time_remaining_s - dt);
+        if (match_state_.time_remaining_s <= 0.0f) {
+            triggered_end = true;
+        }
+    }
+
+    if (config_.frag_limit > 0) {
+        if (config_.game_mode == GameMode::TeamDeathmatch) {
+            if (match_state_.red_score >= config_.frag_limit) {
+                triggered_end = true;
+                winner = "Red Team";
+            } else if (match_state_.blue_score >= config_.frag_limit) {
+                triggered_end = true;
+                winner = "Blue Team";
+            }
+        } else if (config_.game_mode == GameMode::Deathmatch) {
+            for (const auto& cl : clients_) {
+                if (cl.active && cl.frags >= config_.frag_limit) {
+                    triggered_end = true;
+                    winner = cl.name;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (triggered_end) {
+        if (winner.empty()) {
+            if (config_.game_mode == GameMode::TeamDeathmatch) {
+                if (match_state_.red_score > match_state_.blue_score) winner = "Red Team";
+                else if (match_state_.blue_score > match_state_.red_score) winner = "Blue Team";
+                else winner = "Draw";
+            } else if (config_.game_mode == GameMode::Coop) {
+                winner = "Co-op Squad";
+            } else {
+                const ClientSlot* leader = nullptr;
+                for (const auto& cl : clients_) {
+                    if (!cl.active) continue;
+                    if (!leader || cl.frags > leader->frags ||
+                        (cl.frags == leader->frags && cl.deaths < leader->deaths)) {
+                        leader = &cl;
+                    }
+                }
+                winner = leader ? leader->name : "Draw";
+            }
+        }
+        match_state_.intermission = true;
+        match_state_.winner_name = winner;
+        intermission_timer_ = 5.0f;
+        broadcast_match_state();
+        last_match_state_broadcast_ = now_seconds;
+        broadcast_chat(255u, "SERVER", "Match over! Winner: " + winner);
+        return;
+    }
+
+    // Periodic 1 Hz MatchState broadcast
+    if ((now_seconds - last_match_state_broadcast_) >= 1.0) {
+        last_match_state_broadcast_ = now_seconds;
+        broadcast_match_state();
     }
 }
 
@@ -697,6 +1521,7 @@ void NetServer::tick(const physics::BspCollisionWorld& collision, f64 now_second
     if (start_time_ == 0.0) {
         start_time_ = now_seconds;
         last_snapshot_time_ = now_seconds;
+        last_match_state_broadcast_ = now_seconds;
     }
 
     for (u32 i = 0; i < config_.max_players; ++i) {
@@ -705,12 +1530,13 @@ void NetServer::tick(const physics::BspCollisionWorld& collision, f64 now_second
     }
 
     process_incoming(collision, now_seconds);
+    check_match_rules(dt, now_seconds);
 
     // Timeout inactive clients (> 15 seconds without packet) & auto-respawn dead players
     for (u32 i = 0; i < config_.max_players; ++i) {
         auto& cl = clients_[i];
         if (!cl.active) continue;
-        if (cl.dead) {
+        if (cl.dead && !cl.spectating && !match_state_.intermission) {
             cl.respawn_timer -= dt;
             if (cl.respawn_timer <= 0.0f) {
                 spawn_player(cl);

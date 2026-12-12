@@ -83,7 +83,7 @@ struct CameraInputState {
 };
 
 struct DesktopMenuController {
-    enum class Page { Main, Maps, SaveLoad, Settings, JoinServer };
+    enum class Page { Main, Maps, SaveLoad, Settings, HostServer, JoinServer };
 
     bool open = true;
     int selected = 0;
@@ -138,6 +138,8 @@ struct DesktopMenuController {
             m.subtitle = "GOLDSRC REBORN " GSR_VERSION_LABEL "  -  SAVE / LOAD";
         } else if (page == Page::Settings) {
             m.subtitle = "GOLDSRC REBORN " GSR_VERSION_LABEL "  -  SETTINGS & VIEWMODEL DEBUGGER";
+        } else if (page == Page::HostServer) {
+            m.subtitle = "GOLDSRC REBORN " GSR_VERSION_LABEL "  -  HOST GAME LOBBY";
         } else if (page == Page::JoinServer) {
             m.subtitle = "GOLDSRC REBORN " GSR_VERSION_LABEL "  -  JOIN SERVER (LAN / IP)";
         } else {
@@ -162,7 +164,7 @@ struct DesktopMenuController {
             if (m.in_game) m.items.push_back("SAVE / LOAD...");
             m.items.push_back("OPTIONS & TOOLS...");
             m.items.push_back("SELECT /VALVE/ FOLDER");
-            m.items.push_back("HOST LAN SERVER");
+            m.items.push_back("HOST SERVER LOBBY...");
             m.items.push_back("JOIN SERVER (LAN / IP)...");
             m.items.push_back("QUIT");
         } else if (page == Page::Maps) {
@@ -208,11 +210,27 @@ struct DesktopMenuController {
             m.items.push_back("DUMP VIEWMODEL INFO (LOG)");
             m.items.push_back("RESET VIEWMODEL DEFAULTS");
             m.items.push_back("BACK");
+        } else if (page == Page::HostServer) {
+            const std::string gm = engine.console().get_string("mp_gamemode", "dm");
+            const int fl = static_cast<int>(engine.console().get_float("mp_fraglimit", 20.0f));
+            const int tl = static_cast<int>(engine.console().get_float("mp_timelimit", 10.0f));
+            const bool ff = engine.console().get_bool("mp_friendlyfire", false);
+            const int maxp = static_cast<int>(engine.console().get_float("maxplayers", 8.0f));
+            m.items.push_back("START LAN SERVER");
+            m.items.push_back("GAME MODE: " + (gm == "tdm" ? std::string("TEAM DEATHMATCH") : (gm == "coop" ? std::string("CO-OP") : std::string("DEATHMATCH"))));
+            m.items.push_back("FRAG LIMIT: " + (fl <= 0 ? std::string("UNLIMITED") : std::to_string(fl)));
+            m.items.push_back("TIME LIMIT: " + (tl <= 0 ? std::string("UNLIMITED") : std::to_string(tl) + " MIN"));
+            m.items.push_back(std::string("FRIENDLY FIRE: ") + (ff ? "ON" : "OFF"));
+            m.items.push_back("MAX PLAYERS: " + std::to_string(maxp));
+            m.items.push_back("BACK");
         } else if (page == Page::JoinServer) {
             m.items.push_back("JOIN LOCALHOST (127.0.0.1:27015)");
             m.items.push_back("SCAN LAN SERVERS");
             for (const auto& s : engine.lan_servers()) {
-                m.items.push_back("LAN: " + s.address.to_string() + " | " + s.hostname + " (" + s.map_name + ")");
+                std::string tag = (s.game_mode == gsr::net::GameMode::TeamDeathmatch) ? "[TDM] "
+                                : (s.game_mode == gsr::net::GameMode::Coop ? "[COOP] " : "[DM] ");
+                if (s.password_protected) tag += "[LOCK] ";
+                m.items.push_back("LAN: " + s.address.to_string() + " | " + tag + s.hostname + " (" + s.map_name + ")");
             }
             if (engine.is_multiplayer_connected()) {
                 m.items.push_back("DISCONNECT");
@@ -294,25 +312,10 @@ struct DesktopMenuController {
                 } else {
                     status_notice = "RUN WITH --base=/PATH/TO/HALF-LIFE OR DRAG-DROP A .BSP";
                 }
-            } else if (choice == "HOST LAN SERVER") {
-                if (!engine.has_loaded_world()) {
-                    auto r = engine.start_new_game();
-                    if (r) {
-                        cam.yaw = r.value().spawn_yaw_radians;
-                        cam.pitch = 0.0f;
-                    }
-                }
-                if (engine.has_loaded_world()) {
-                    auto hr = engine.host_lan_server(27015);
-                    if (hr) {
-                        open = false;
-                        status_notice.clear();
-                    } else {
-                        status_notice = hr.error().message;
-                    }
-                } else {
-                    status_notice = "SELECT /VALVE/ FOLDER FIRST BEFORE HOSTING";
-                }
+            } else if (choice == "HOST SERVER LOBBY...") {
+                page = Page::HostServer;
+                selected = 0;
+                status_notice = "CONFIGURE MODE & RULES, THEN SELECT START LAN SERVER";
             } else if (choice == "QUIT") {
                 return true;
             }
@@ -414,6 +417,51 @@ struct DesktopMenuController {
             } else if (choice == "RESET VIEWMODEL DEFAULTS") {
                 engine.execute_command("vm_reset");
                 status_notice = "VIEWMODEL TRANSFORM RESET TO DEFAULTS";
+            } else if (choice == "BACK") {
+                page = Page::Main;
+                selected = 0;
+            }
+        } else if (page == Page::HostServer) {
+            if (choice == "START LAN SERVER") {
+                if (!engine.has_loaded_world()) {
+                    auto r = engine.start_new_game();
+                    if (r) {
+                        cam.yaw = r.value().spawn_yaw_radians;
+                        cam.pitch = 0.0f;
+                    }
+                }
+                if (engine.has_loaded_world()) {
+                    const gsr::u32 maxp = static_cast<gsr::u32>(std::clamp(static_cast<int>(engine.console().get_float("maxplayers", 8.0f)), 1, 16));
+                    auto hr = engine.host_lan_server(27015, maxp);
+                    if (hr) {
+                        open = false;
+                        page = Page::Main;
+                        status_notice.clear();
+                    } else {
+                        status_notice = hr.error().message;
+                    }
+                } else {
+                    status_notice = "SELECT /VALVE/ FOLDER FIRST BEFORE HOSTING";
+                }
+            } else if (choice.rfind("GAME MODE:", 0) == 0) {
+                const std::string cur = engine.console().get_string("mp_gamemode", "dm");
+                const char* next = (cur == "dm") ? "tdm" : (cur == "tdm" ? "coop" : "dm");
+                engine.console().set_cvar("mp_gamemode", next);
+            } else if (choice.rfind("FRAG LIMIT:", 0) == 0) {
+                const int cur = static_cast<int>(engine.console().get_float("mp_fraglimit", 20.0f));
+                const int next = (cur == 0) ? 10 : (cur == 10 ? 20 : (cur == 20 ? 30 : (cur == 30 ? 50 : 0)));
+                engine.console().set_cvar("mp_fraglimit", std::to_string(next));
+            } else if (choice.rfind("TIME LIMIT:", 0) == 0) {
+                const int cur = static_cast<int>(engine.console().get_float("mp_timelimit", 10.0f));
+                const int next = (cur == 0) ? 5 : (cur == 5 ? 10 : (cur == 10 ? 20 : 0));
+                engine.console().set_cvar("mp_timelimit", std::to_string(next));
+            } else if (choice.rfind("FRIENDLY FIRE:", 0) == 0) {
+                const bool ff = !engine.console().get_bool("mp_friendlyfire", false);
+                engine.console().set_cvar("mp_friendlyfire", ff ? "1" : "0");
+            } else if (choice.rfind("MAX PLAYERS:", 0) == 0) {
+                const int cur = static_cast<int>(engine.console().get_float("maxplayers", 8.0f));
+                const int next = (cur == 2) ? 4 : (cur == 4 ? 8 : (cur == 8 ? 12 : (cur == 12 ? 16 : 2)));
+                engine.console().set_cvar("maxplayers", std::to_string(next));
             } else if (choice == "BACK") {
                 page = Page::Main;
                 selected = 0;
@@ -640,6 +688,24 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     }
                     return 0;
                 }
+                if (state->engine->is_chat_input_open()) {
+                    if (wparam == VK_ESCAPE) {
+                        state->engine->chat_input_cancel();
+                    } else if (wparam == VK_RETURN) {
+                        state->engine->chat_input_submit();
+                    } else if (wparam == VK_BACK) {
+                        state->engine->chat_input_backspace();
+                    }
+                    return 0;
+                }
+                if (wparam == 'Y' && !is_repeat && state->engine->is_multiplayer_connected()) {
+                    state->engine->open_chat_input(false);
+                    return 0;
+                }
+                if (wparam == 'U' && !is_repeat && state->engine->is_multiplayer_connected()) {
+                    state->engine->open_chat_input(true);
+                    return 0;
+                }
                 if (wparam == VK_ESCAPE) {
                     if (!is_repeat) {
                         state->want_mouse_lock = false;
@@ -719,6 +785,10 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     if (ch != '`' && ch != '~') {
                         state->engine->console_append_char(ch);
                     }
+                }
+            } else if (state && state->engine && state->engine->is_chat_input_open()) {
+                if (wparam >= 32u && wparam <= 126u) {
+                    state->engine->chat_input_append_char(static_cast<char>(wparam));
                 }
             }
             return 0;
@@ -1189,6 +1259,21 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                             }
                         }
                     }
+                } else if (engine.is_chat_input_open()) {
+                    if (sym == XK_Escape) {
+                        if (!is_repeat) engine.chat_input_cancel();
+                    } else if (sym == XK_Return || sym == XK_KP_Enter) {
+                        if (!is_repeat) engine.chat_input_submit();
+                    } else if (sym == XK_BackSpace) {
+                        engine.chat_input_backspace();
+                    } else {
+                        for (int i = 0; i < text_len; ++i) {
+                            const unsigned char uch = static_cast<unsigned char>(text_buf[i]);
+                            if (uch >= 32u && uch <= 126u) {
+                                engine.chat_input_append_char(static_cast<char>(uch));
+                            }
+                        }
+                    }
                 } else if (menu.open) {
                     if (sym == XK_Escape && !is_repeat) {
                         (void)menu.handle_escape(engine);
@@ -1209,6 +1294,12 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                             menu.open = true;
                             menu.selected = 0;
                             menu.sync_to_engine(engine);
+                            clear_held_inputs();
+                        } else if ((sym == XK_y || sym == XK_Y) && engine.is_multiplayer_connected()) {
+                            engine.open_chat_input(false);
+                            clear_held_inputs();
+                        } else if ((sym == XK_u || sym == XK_U) && engine.is_multiplayer_connected()) {
+                            engine.open_chat_input(true);
                             clear_held_inputs();
                         } else if (sym == XK_f || sym == XK_F) {
                             engine.toggle_flashlight();

@@ -2,8 +2,10 @@
 
 #include "gsr/core/log.hpp"
 #include "gsr/net/bitbuf.hpp"
+#include "gsr/net/friends.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -13,13 +15,39 @@ namespace {
 
 f32 lerp_angle(f32 a, f32 b, f32 t) noexcept {
     constexpr f32 kTwoPi = 6.28318530717958647692f;
-    f32 diff = std::remainder(b - a, kTwoPi);
+    const f32 diff = std::remainder(b - a, kTwoPi);
     return a + diff * t;
+}
+
+Vec3 hermite_vec3(Vec3 p0, Vec3 v0, Vec3 p1, Vec3 v1, f32 dt, f32 t) noexcept {
+    const f32 t2 = t * t;
+    const f32 t3 = t2 * t;
+    const f32 h00 = 2.0f * t3 - 3.0f * t2 + 1.0f;
+    const f32 h10 = t3 - 2.0f * t2 + t;
+    const f32 h01 = -2.0f * t3 + 3.0f * t2;
+    const f32 h11 = t3 - t2;
+    return {
+        h00 * p0.x + h10 * (v0.x * dt) + h01 * p1.x + h11 * (v1.x * dt),
+        h00 * p0.y + h10 * (v0.y * dt) + h01 * p1.y + h11 * (v1.y * dt),
+        h00 * p0.z + h10 * (v0.z * dt) + h01 * p1.z + h11 * (v1.z * dt)
+    };
 }
 
 } // namespace
 
-Result<bool> NetClient::connect(const NetAddress& server_addr, std::string player_name, f64 now_seconds) {
+NetClient::NetClient() {
+    curr_players_.resize(kMaxPlayers);
+    pred_ring_.resize(kPredRingSize);
+    snap_ring_.reserve(kSnapRingSize);
+}
+
+Result<bool> NetClient::connect(
+    const NetAddress& server_addr,
+    std::string player_name,
+    f64 now_seconds,
+    std::string password,
+    std::string player_model
+) {
     disconnect();
 
     if (!server_addr.valid()) {
@@ -32,26 +60,46 @@ Result<bool> NetClient::connect(const NetAddress& server_addr, std::string playe
 
     server_addr_ = server_addr;
     player_name_ = player_name.empty() ? "Freeman" : std::move(player_name);
+    player_password_ = std::move(password);
+    player_model_ = player_model.empty() ? "gordon" : std::move(player_model);
     state_ = ClientConnState::Connecting;
     reject_reason_.clear();
+    challenge_token_ = 0;
+    challenge_received_ = false;
+    connect_retries_ = 0;
     out_cmd_seq_ = 0;
     last_snap_seq_ = 0;
     last_acked_cmd_ = 0;
     snapshots_received_ = 0;
     has_unreconciled_snap_ = false;
-    prev_snap_time_ = now_seconds;
-    curr_snap_time_ = now_seconds;
-    for (auto& p : prev_players_) p = PlayerNetState{};
-    for (auto& p : curr_players_) p = PlayerNetState{};
+    smooth_err_goldsrc_ = {};
+    curr_players_.assign(kMaxPlayers, PlayerNetState{});
+    snap_ring_.clear();
+    pred_ring_.assign(kPredRingSize, PredictedCmd{});
+
+    match_state_ = MatchNetState{};
+    map_change_event_.reset();
     chat_events_.clear();
     kill_events_.clear();
     weapon_events_.clear();
+    hit_confirm_events_.clear();
+    projectile_events_.clear();
+    npc_states_.clear();
+    has_npc_states_ = false;
+    rcon_replies_.clear();
     world_entity_states_.clear();
     has_world_entity_states_ = false;
-    pred_ring_.fill({});
+
+    bw_window_start_ = now_seconds;
+    bw_last_bytes_in_ = 0;
+    bw_last_bytes_out_ = 0;
+    bw_last_snaps_ = 0;
+    in_kbps_ = 0.0f;
+    out_kbps_ = 0.0f;
+    snap_rate_hz_ = 20.0f;
 
     channel_.reset(server_addr_, now_seconds);
-    send_connect_handshake(now_seconds);
+    send_challenge_request(now_seconds);
     core::log_info("NetClient", "Connecting to " + server_addr_.to_string() + " as '" + player_name_ + "'...");
     return true;
 }
@@ -66,30 +114,84 @@ void NetClient::disconnect() {
     socket_.close();
     state_ = ClientConnState::Disconnected;
     has_unreconciled_snap_ = false;
+    challenge_received_ = false;
+    challenge_token_ = 0;
 }
 
-void NetClient::send_connect_handshake(f64 now_seconds) {
-    BitWriter pkt(64);
+void NetClient::set_interp_delay(f32 sec) noexcept {
+    if (!std::isfinite(sec)) return;
+    interp_delay_ = std::clamp(sec, 0.01f, 0.25f);
+}
+
+void NetClient::send_challenge_request(f64 now_seconds) {
+    BitWriter pkt(16);
     pkt.write_u32(kOobMagic);
-    pkt.write_u8(static_cast<u8>(OobType::C2S_Connect));
-    pkt.write_u8(kGsrProtocolVersion);
-    pkt.write_string(player_name_, 32);
+    pkt.write_u8(static_cast<u8>(OobType::C2S_GetChallenge));
     (void)socket_.send_to(server_addr_, pkt.span());
     last_connect_attempt_ = now_seconds;
 }
 
-void NetClient::send_chat(std::string_view text) {
+void NetClient::send_connect_handshake(f64 now_seconds) {
+    BitWriter pkt(128);
+    pkt.write_u32(kOobMagic);
+    pkt.write_u8(static_cast<u8>(OobType::C2S_Connect));
+    pkt.write_u8(kGsrProtocolVersion);
+    pkt.write_string(player_name_, 32);
+    pkt.write_u32(challenge_token_);
+    pkt.write_string(player_password_, 64);
+    pkt.write_string(player_model_, 32);
+    (void)socket_.send_to(server_addr_, pkt.span());
+    last_connect_attempt_ = now_seconds;
+}
+
+void NetClient::send_chat(std::string_view text, bool team_only) {
     if (state_ != ClientConnState::Connected || text.empty()) return;
     BitWriter w(192);
     w.write_u8(static_cast<u8>(MsgType::Chat));
     w.write_string(text, 160);
+    w.write_u8(team_only ? 1u : 0u);
     channel_.queue_reliable(w.span());
+}
+
+void NetClient::send_team_select(TeamId team) {
+    if (state_ != ClientConnState::Connected) return;
+    BitWriter w(8);
+    w.write_u8(static_cast<u8>(MsgType::TeamSelect));
+    w.write_u8(static_cast<u8>(team));
+    channel_.queue_reliable(w.span());
+}
+
+void NetClient::send_spectate(bool enabled) {
+    if (state_ != ClientConnState::Connected) return;
+    BitWriter w(8);
+    w.write_u8(static_cast<u8>(MsgType::Spectate));
+    w.write_u8(enabled ? 1u : 0u);
+    channel_.queue_reliable(w.span());
+}
+
+void NetClient::send_rcon(std::string_view password, std::string_view cmd) {
+    if (!socket_.is_open() || !server_addr_.valid() || cmd.empty()) return;
+    BitWriter pkt(256);
+    pkt.write_u32(kOobMagic);
+    pkt.write_u8(static_cast<u8>(OobType::C2S_Rcon));
+    pkt.write_string(password, 64);
+    pkt.write_string(cmd, 180);
+    (void)socket_.send_to(server_addr_, pkt.span());
 }
 
 void NetClient::send_user_cmd(const physics::MoveCommand& cmd, u8 weapon_id, f32 dt, f64 now_seconds) {
     if (state_ == ClientConnState::Connecting) {
         if ((now_seconds - last_connect_attempt_) >= 0.45) {
-            send_connect_handshake(now_seconds);
+            ++connect_retries_;
+            if (challenge_received_) {
+                send_connect_handshake(now_seconds);
+            } else {
+                send_challenge_request(now_seconds);
+                // Fallback direct C2S_Connect for legacy servers that don't handle C2S_GetChallenge
+                if (connect_retries_ >= 1u) {
+                    send_connect_handshake(now_seconds);
+                }
+            }
         }
         return;
     }
@@ -97,6 +199,9 @@ void NetClient::send_user_cmd(const physics::MoveCommand& cmd, u8 weapon_id, f32
 
     const u32 seq = ++out_cmd_seq_;
     const f32 clamped_dt = std::clamp(dt, 0.001f, 0.05f);
+    if (pred_ring_.size() != kPredRingSize) {
+        pred_ring_.resize(kPredRingSize);
+    }
     pred_ring_[seq % pred_ring_.size()] = PredictedCmd{seq, cmd, clamped_dt};
 
     u8 buttons = 0;
@@ -106,6 +211,7 @@ void NetClient::send_user_cmd(const physics::MoveCommand& cmd, u8 weapon_id, f32
     if (cmd.fire) buttons |= kBtnFire;
     if (cmd.reload) buttons |= kBtnReload;
     if (cmd.sprint) buttons |= kBtnSprint;
+    if (cmd.alt_fire) buttons |= kBtnAltFire;
 
     BitWriter w(32);
     w.write_u8(static_cast<u8>(MsgType::UserCmd));
@@ -122,12 +228,23 @@ void NetClient::send_user_cmd(const physics::MoveCommand& cmd, u8 weapon_id, f32
 
     channel_.queue_unreliable(w.span());
     channel_.transmit(socket_, now_seconds);
+    update_bandwidth_stats(now_seconds);
 }
 
 void NetClient::handle_oob(std::span<const u8> data, f64 now_seconds) {
     if (data.size() < 5u) return;
     const u8 type = data[4];
     BitReader r(data.subspan(5));
+
+    if (type == static_cast<u8>(OobType::S2C_Challenge)) {
+        if (state_ != ClientConnState::Connecting) return;
+        const u32 token = r.read_u32();
+        if (!r.ok()) return;
+        challenge_token_ = token;
+        challenge_received_ = true;
+        send_connect_handshake(now_seconds);
+        return;
+    }
 
     if (type == static_cast<u8>(OobType::S2C_Accept)) {
         if (state_ != ClientConnState::Connecting) return;
@@ -138,6 +255,17 @@ void NetClient::handle_oob(std::span<const u8> data, f64 now_seconds) {
         std::string host = r.read_string();
         if (!r.ok() || slot >= kMaxPlayers) return;
 
+        if (r.remaining() >= 2u) {
+            const u8 gm = r.read_u8();
+            const u8 tm = r.read_u8();
+            if (r.ok()) {
+                match_state_.game_mode = static_cast<GameMode>(gm);
+                if (curr_players_.size() == kMaxPlayers) {
+                    curr_players_[slot].team = static_cast<TeamId>(tm);
+                }
+            }
+        }
+
         local_slot_ = slot;
         max_players_ = maxp;
         server_tickrate_ = tick;
@@ -145,6 +273,10 @@ void NetClient::handle_oob(std::span<const u8> data, f64 now_seconds) {
         server_hostname_ = std::move(host);
         state_ = ClientConnState::Connected;
         channel_.reset(server_addr_, now_seconds);
+        bw_window_start_ = now_seconds;
+        bw_last_bytes_in_ = 0;
+        bw_last_bytes_out_ = 0;
+        bw_last_snaps_ = 0;
         core::log_info("NetClient", "Connected to '" + server_hostname_ + "' (slot=" +
                                         std::to_string(local_slot_) + ", map=" + server_map_ + ")");
         return;
@@ -154,6 +286,15 @@ void NetClient::handle_oob(std::span<const u8> data, f64 now_seconds) {
         reject_reason_ = r.read_string();
         core::log_warn("NetClient", "Connection rejected: " + reject_reason_);
         disconnect();
+        return;
+    }
+
+    if (type == static_cast<u8>(OobType::S2C_RconReply)) {
+        std::string reply = r.read_string();
+        if (r.ok()) {
+            rcon_replies_.push_back(std::move(reply));
+        }
+        return;
     }
 }
 
@@ -170,12 +311,14 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                 const f32 srv_time = r.read_f32();
                 const u8 is_full = r.read_u8();
                 const u8 count = r.read_u8();
-                (void)srv_time;
                 if (!r.ok() || count > kMaxPlayers) return;
 
                 const bool is_stale = (last_snap_seq_ != 0u && static_cast<i32>(snap_seq - last_snap_seq_) <= 0);
 
-                std::array<PlayerNetState, kMaxPlayers> next_players = curr_players_;
+                std::vector<PlayerNetState> next_players = curr_players_;
+                if (next_players.size() != kMaxPlayers) {
+                    next_players.resize(kMaxPlayers);
+                }
                 if (is_full != 0u) {
                     for (auto& p : next_players) p.active = false;
                 }
@@ -200,9 +343,14 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                         dst.frags = r.read_i16();
                         dst.deaths = r.read_i16();
                         dst.ping_ms = r.read_u16();
+                        dst.team = static_cast<TeamId>(r.read_u8());
                         const u8 has_name = r.read_u8();
                         if (has_name != 0u) {
                             dst.name = r.read_string();
+                        }
+                        const u8 has_model = r.read_u8();
+                        if (has_model != 0u) {
+                            dst.model_name = r.read_string();
                         }
                     }
                     if (!r.ok()) return;
@@ -230,13 +378,15 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                 if (!r.ok()) return;
 
                 if (is_stale) {
-                    break; // Snapshot body skipped cleanly; continue parsing trailing messages
+                    break;
                 }
 
-                prev_players_ = curr_players_;
-                curr_players_ = std::move(next_players);
-                prev_snap_time_ = curr_snap_time_;
-                curr_snap_time_ = now_seconds;
+                curr_players_ = next_players;
+                if (snap_ring_.size() >= kSnapRingSize) {
+                    snap_ring_.erase(snap_ring_.begin());
+                }
+                snap_ring_.push_back(TimedSnapshot{snap_seq, now_seconds, srv_time, std::move(next_players)});
+
                 last_snap_seq_ = snap_seq;
                 last_acked_cmd_ = ack_cmd;
                 ++snapshots_received_;
@@ -254,6 +404,10 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                 ev.sender_slot = r.read_u8();
                 ev.sender_name = r.read_string();
                 ev.text = r.read_string();
+                if (r.remaining() >= 2u) {
+                    ev.team_only = (r.read_u8() != 0u);
+                    ev.sender_team = static_cast<TeamId>(r.read_u8());
+                }
                 if (r.ok()) chat_events_.push_back(std::move(ev));
                 break;
             }
@@ -264,6 +418,9 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                 ev.weapon_id = r.read_u8();
                 ev.killer_name = r.read_string();
                 ev.victim_name = r.read_string();
+                if (r.remaining() >= 1u) {
+                    ev.headshot = (r.read_u8() != 0u);
+                }
                 if (r.ok()) kill_events_.push_back(std::move(ev));
                 break;
             }
@@ -272,7 +429,80 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                 ev.shooter_slot = r.read_u8();
                 ev.weapon_id = r.read_u8();
                 ev.origin_yup = r.read_vec3_coord();
+                if (r.remaining() >= 8u) {
+                    ev.alt_fire = (r.read_u8() != 0u);
+                    ev.dir_goldsrc = r.read_vec3_coord();
+                    ev.projectile_kind = r.read_u8();
+                }
                 if (r.ok()) weapon_events_.push_back(ev);
+                break;
+            }
+            case MsgType::MapChange: {
+                MapChangeEvent ev{};
+                ev.map_name = r.read_string();
+                if (r.ok() && !ev.map_name.empty()) {
+                    server_map_ = ev.map_name;
+                    map_change_event_ = std::move(ev);
+                }
+                break;
+            }
+            case MsgType::MatchState: {
+                MatchNetState ms{};
+                ms.game_mode = static_cast<GameMode>(r.read_u8());
+                ms.time_remaining_s = r.read_f32();
+                ms.frag_limit = r.read_i16();
+                ms.red_score = r.read_i16();
+                ms.blue_score = r.read_i16();
+                ms.intermission = (r.read_u8() != 0u);
+                ms.winner_name = r.read_string();
+                if (r.ok()) {
+                    match_state_ = std::move(ms);
+                }
+                break;
+            }
+            case MsgType::ProjectileEvent: {
+                NetProjectileEvent pe{};
+                pe.shooter_slot = r.read_u8();
+                pe.projectile_kind = r.read_u8();
+                pe.origin_goldsrc = r.read_vec3_coord();
+                pe.velocity_goldsrc = r.read_vec3_coord();
+                pe.damage = r.read_f32();
+                pe.splash_radius = r.read_f32();
+                if (r.ok()) {
+                    projectile_events_.push_back(pe);
+                }
+                break;
+            }
+            case MsgType::HitConfirm: {
+                HitConfirmEvent hc{};
+                hc.victim_slot = r.read_u8();
+                hc.damage = r.read_u8();
+                const u8 flags = r.read_u8();
+                hc.killed = (flags & 1u) != 0u;
+                hc.headshot = (flags & 2u) != 0u;
+                if (r.ok()) {
+                    hit_confirm_events_.push_back(hc);
+                }
+                break;
+            }
+            case MsgType::NpcSnapshot: {
+                const u16 count = r.read_u16();
+                if (!r.ok() || count > 256u) return;
+                std::vector<NpcNetState> next_npcs;
+                next_npcs.reserve(count);
+                for (u16 i = 0; i < count; ++i) {
+                    NpcNetState ns{};
+                    ns.id = r.read_i32();
+                    ns.origin_goldsrc = r.read_vec3_coord();
+                    ns.yaw = r.read_angle16();
+                    ns.health = r.read_u16();
+                    ns.alive = r.read_u8();
+                    ns.state = r.read_u8();
+                    if (!r.ok()) return;
+                    next_npcs.push_back(ns);
+                }
+                npc_states_ = std::move(next_npcs);
+                has_npc_states_ = true;
                 break;
             }
             case MsgType::Disconnect: {
@@ -284,6 +514,45 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                 return;
         }
     }
+}
+
+void NetClient::update_bandwidth_stats(f64 now_seconds) noexcept {
+    const f64 elapsed = now_seconds - bw_window_start_;
+    if (elapsed < 0.5) return;
+
+    const auto& st = channel_.stats();
+    const u64 delta_in = (st.bytes_received >= bw_last_bytes_in_) ? (st.bytes_received - bw_last_bytes_in_) : 0u;
+    const u64 delta_out = (st.bytes_sent >= bw_last_bytes_out_) ? (st.bytes_sent - bw_last_bytes_out_) : 0u;
+    const u32 delta_snaps = (snapshots_received_ >= bw_last_snaps_) ? (snapshots_received_ - bw_last_snaps_) : 0u;
+
+    const f32 inst_in_kbps = static_cast<f32>(static_cast<f64>(delta_in) / (elapsed * 1024.0));
+    const f32 inst_out_kbps = static_cast<f32>(static_cast<f64>(delta_out) / (elapsed * 1024.0));
+    const f32 inst_snap_hz = static_cast<f32>(static_cast<f64>(delta_snaps) / elapsed);
+
+    in_kbps_ = (in_kbps_ <= 0.001f) ? inst_in_kbps : (in_kbps_ * 0.6f + inst_in_kbps * 0.4f);
+    out_kbps_ = (out_kbps_ <= 0.001f) ? inst_out_kbps : (out_kbps_ * 0.6f + inst_out_kbps * 0.4f);
+    snap_rate_hz_ = (snap_rate_hz_ <= 0.01f) ? inst_snap_hz : (snap_rate_hz_ * 0.6f + inst_snap_hz * 0.4f);
+
+    bw_window_start_ = now_seconds;
+    bw_last_bytes_in_ = st.bytes_received;
+    bw_last_bytes_out_ = st.bytes_sent;
+    bw_last_snaps_ = snapshots_received_;
+}
+
+NetGraphStats NetClient::net_graph_stats() const noexcept {
+    NetGraphStats g{};
+    const auto& st = channel_.stats();
+    g.ping_ms = channel_.ping_ms();
+    const u32 total_expected = st.packets_received + st.packets_dropped;
+    g.packet_loss_pct = (total_expected > 0u)
+                            ? (100.0f * static_cast<f32>(st.packets_dropped) / static_cast<f32>(total_expected))
+                            : 0.0f;
+    g.in_kbps = in_kbps_;
+    g.out_kbps = out_kbps_;
+    g.interp_ms = interp_delay_ * 1000.0f;
+    g.snap_rate_hz = snap_rate_hz_;
+    g.buffered_snaps = static_cast<u32>(snap_ring_.size());
+    return g;
 }
 
 void NetClient::poll(f64 now_seconds) {
@@ -313,15 +582,26 @@ void NetClient::poll(f64 now_seconds) {
         }
     }
 
-    if (state_ == ClientConnState::Connected && (now_seconds - channel_.last_received_time()) > 15.0) {
-        core::log_warn("NetClient", "Server connection timed out.");
-        reject_reason_ = "Connection timed out";
-        disconnect();
-        return;
+    if (state_ == ClientConnState::Connected) {
+        update_bandwidth_stats(now_seconds);
+        if ((now_seconds - channel_.last_received_time()) > 15.0) {
+            core::log_warn("NetClient", "Server connection timed out.");
+            reject_reason_ = "Connection timed out";
+            disconnect();
+            return;
+        }
     }
 
     if (state_ == ClientConnState::Connecting && (now_seconds - last_connect_attempt_) >= 0.45) {
-        send_connect_handshake(now_seconds);
+        ++connect_retries_;
+        if (challenge_received_) {
+            send_connect_handshake(now_seconds);
+        } else {
+            send_challenge_request(now_seconds);
+            if (connect_retries_ >= 1u) {
+                send_connect_handshake(now_seconds);
+            }
+        }
     }
 }
 
@@ -329,7 +609,7 @@ void NetClient::reconcile_local_player(
     physics::PlayerMove& local_player,
     const physics::BspCollisionWorld& collision
 ) {
-    if (!has_unreconciled_snap_ || state_ != ClientConnState::Connected || local_slot_ >= kMaxPlayers) {
+    if (!has_unreconciled_snap_ || state_ != ClientConnState::Connected || local_slot_ >= curr_players_.size()) {
         return;
     }
     has_unreconciled_snap_ = false;
@@ -337,25 +617,25 @@ void NetClient::reconcile_local_player(
     const auto& srv = curr_players_[local_slot_];
     if (!srv.active) return;
 
-    const Vec3 cur = local_player.origin_goldsrc();
-    const f32 dx = cur.x - srv.origin_goldsrc.x;
-    const f32 dy = cur.y - srv.origin_goldsrc.y;
-    const f32 dz = cur.z - srv.origin_goldsrc.z;
+    const Vec3 before_pos = local_player.origin_goldsrc();
+    const f32 dx = before_pos.x - srv.origin_goldsrc.x;
+    const f32 dy = before_pos.y - srv.origin_goldsrc.y;
+    const f32 dz = before_pos.z - srv.origin_goldsrc.z;
     const f32 err_sq = dx * dx + dy * dy + dz * dz;
 
     // Only replay prediction if drift exceeds ~4 units (avoids micro-jitter from quantization)
     if (err_sq < 16.0f) return;
 
-    // Re-anchor at authoritative server position, velocity, and crouch state and replay unacknowledged usercmds!
     const bool srv_crouch = (srv.flags & kStateCrouch) != 0u;
+    const bool srv_spec = (srv.flags & kStateSpectating) != 0u;
     local_player.restore_state_goldsrc(
         srv.origin_goldsrc,
         srv.velocity_goldsrc,
-        local_player.is_noclip(),
+        srv_spec || local_player.is_noclip(),
         srv_crouch
     );
 
-    if (out_cmd_seq_ > last_acked_cmd_) {
+    if (out_cmd_seq_ > last_acked_cmd_ && !pred_ring_.empty()) {
         const u32 replay_start = std::max(last_acked_cmd_ + 1u,
                                           (out_cmd_seq_ > 32u) ? (out_cmd_seq_ - 32u) : 1u);
         for (u32 s = replay_start; s <= out_cmd_seq_; ++s) {
@@ -365,35 +645,126 @@ void NetClient::reconcile_local_player(
             }
         }
     }
+
+    const Vec3 after_pos = local_player.origin_goldsrc();
+    const Vec3 delta{
+        before_pos.x - after_pos.x,
+        before_pos.y - after_pos.y,
+        before_pos.z - after_pos.z
+    };
+    const f32 delta_sq = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+    if (delta_sq < 48.0f * 48.0f) {
+        smooth_err_goldsrc_.x += delta.x;
+        smooth_err_goldsrc_.y += delta.y;
+        smooth_err_goldsrc_.z += delta.z;
+        const f32 mag = std::sqrt(
+            smooth_err_goldsrc_.x * smooth_err_goldsrc_.x +
+            smooth_err_goldsrc_.y * smooth_err_goldsrc_.y +
+            smooth_err_goldsrc_.z * smooth_err_goldsrc_.z
+        );
+        if (mag > 48.0f) {
+            const f32 scale = 48.0f / mag;
+            smooth_err_goldsrc_.x *= scale;
+            smooth_err_goldsrc_.y *= scale;
+            smooth_err_goldsrc_.z *= scale;
+        }
+    } else {
+        // Large correction (respawn / teleport): snap immediately
+        smooth_err_goldsrc_ = {};
+    }
+}
+
+Vec3 NetClient::sample_reconcile_offset_goldsrc(f32 dt) noexcept {
+    if (dt > 0.0f && std::isfinite(dt)) {
+        // Exponential decay over ~80 ms (tau = 0.028s -> ~94% decayed at 80ms)
+        const f32 decay = std::exp(-dt / 0.028f);
+        smooth_err_goldsrc_.x *= decay;
+        smooth_err_goldsrc_.y *= decay;
+        smooth_err_goldsrc_.z *= decay;
+        const f32 mag_sq = smooth_err_goldsrc_.x * smooth_err_goldsrc_.x +
+                           smooth_err_goldsrc_.y * smooth_err_goldsrc_.y +
+                           smooth_err_goldsrc_.z * smooth_err_goldsrc_.z;
+        if (mag_sq < 0.0025f) {
+            smooth_err_goldsrc_ = {};
+        }
+    }
+    return smooth_err_goldsrc_;
 }
 
 std::vector<RemotePlayerRenderState> NetClient::sample_remote_players(f64 now_seconds) const {
     std::vector<RemotePlayerRenderState> out;
-    if (state_ != ClientConnState::Connected) return out;
+    if (state_ != ClientConnState::Connected || snap_ring_.empty()) return out;
 
-    const f64 span = std::max(0.008, curr_snap_time_ - prev_snap_time_);
-    const f32 alpha = static_cast<f32>(std::clamp((now_seconds - curr_snap_time_) / span, 0.0, 1.0));
+    const f64 render_time = now_seconds - static_cast<f64>(interp_delay_);
+
+    // Find bracketing snapshots [s0, s1] around render_time in the 16-entry ring
+    const TimedSnapshot* s0 = nullptr;
+    const TimedSnapshot* s1 = nullptr;
+    bool extrapolating = false;
+    f32 extrap_dt = 0.0f;
+
+    if (render_time <= snap_ring_.front().recv_time) {
+        s0 = &snap_ring_.front();
+        s1 = &snap_ring_.front();
+    } else if (render_time >= snap_ring_.back().recv_time) {
+        s0 = &snap_ring_.back();
+        s1 = &snap_ring_.back();
+        extrapolating = true;
+        extrap_dt = static_cast<f32>(std::clamp(render_time - snap_ring_.back().recv_time, 0.0, 0.10));
+    } else {
+        for (std::size_t idx = 0; idx + 1u < snap_ring_.size(); ++idx) {
+            if (snap_ring_[idx].recv_time <= render_time && render_time <= snap_ring_[idx + 1u].recv_time) {
+                s0 = &snap_ring_[idx];
+                s1 = &snap_ring_[idx + 1u];
+                break;
+            }
+        }
+        if (!s0) {
+            s0 = &snap_ring_.back();
+            s1 = &snap_ring_.back();
+        }
+    }
+
+    const f64 span_d = s1->recv_time - s0->recv_time;
+    const f32 alpha = (span_d > 1e-4)
+                          ? static_cast<f32>(std::clamp((render_time - s0->recv_time) / span_d, 0.0, 1.0))
+                          : 1.0f;
+    const f32 span_f = static_cast<f32>(span_d);
 
     for (u8 i = 0; i < kMaxPlayers; ++i) {
         if (i == local_slot_) continue;
-        const auto& curr = curr_players_[i];
+        if (i >= s1->players.size()) continue;
+        const auto& curr = s1->players[i];
         if (!curr.active) continue;
 
-        const auto& prev = prev_players_[i];
         Vec3 pos_g = curr.origin_goldsrc;
         f32 yaw = curr.yaw;
         f32 pitch = curr.pitch;
-        if (prev.active) {
+
+        if (extrapolating && extrap_dt > 0.0f) {
+            pos_g = {
+                curr.origin_goldsrc.x + curr.velocity_goldsrc.x * extrap_dt,
+                curr.origin_goldsrc.y + curr.velocity_goldsrc.y * extrap_dt,
+                curr.origin_goldsrc.z + curr.velocity_goldsrc.z * extrap_dt
+            };
+        } else if (s0 != s1 && i < s0->players.size() && s0->players[i].active) {
+            const auto& prev = s0->players[i];
             const f32 dx = curr.origin_goldsrc.x - prev.origin_goldsrc.x;
             const f32 dy = curr.origin_goldsrc.y - prev.origin_goldsrc.y;
             const f32 dz = curr.origin_goldsrc.z - prev.origin_goldsrc.z;
             // Interpolate smoothly unless teleported (> 256u jump)
             if (dx * dx + dy * dy + dz * dz < 256.0f * 256.0f) {
-                pos_g = {
-                    prev.origin_goldsrc.x + dx * alpha,
-                    prev.origin_goldsrc.y + dy * alpha,
-                    prev.origin_goldsrc.z + dz * alpha
-                };
+                if (span_f > 0.001f && span_f <= 0.15f) {
+                    pos_g = hermite_vec3(prev.origin_goldsrc, prev.velocity_goldsrc,
+                                         curr.origin_goldsrc, curr.velocity_goldsrc,
+                                         span_f, alpha);
+                } else {
+                    pos_g = {
+                        prev.origin_goldsrc.x + dx * alpha,
+                        prev.origin_goldsrc.y + dy * alpha,
+                        prev.origin_goldsrc.z + dz * alpha
+                    };
+                }
                 yaw = lerp_angle(prev.yaw, curr.yaw, alpha);
                 pitch = prev.pitch + (curr.pitch - prev.pitch) * alpha;
             }
@@ -411,6 +782,9 @@ std::vector<RemotePlayerRenderState> NetClient::sample_remote_players(f64 now_se
         r.crouching = (curr.flags & kStateCrouch) != 0u;
         r.firing = (curr.flags & kStateFiring) != 0u;
         r.name = curr.name;
+        r.team = curr.team;
+        r.model_name = curr.model_name;
+        r.spectating = (curr.flags & kStateSpectating) != 0u;
         out.push_back(std::move(r));
     }
     return out;
@@ -430,7 +804,7 @@ std::vector<PlayerNetState> NetClient::active_players() const {
 }
 
 const PlayerNetState* NetClient::local_player_state() const noexcept {
-    if (state_ != ClientConnState::Connected || local_slot_ >= kMaxPlayers) return nullptr;
+    if (state_ != ClientConnState::Connected || local_slot_ >= curr_players_.size()) return nullptr;
     return curr_players_[local_slot_].active ? &curr_players_[local_slot_] : nullptr;
 }
 
@@ -449,6 +823,46 @@ std::vector<KillFeedEvent> NetClient::take_kill_events() {
 std::vector<RemoteWeaponFireEvent> NetClient::take_weapon_fire_events() {
     std::vector<RemoteWeaponFireEvent> out;
     out.swap(weapon_events_);
+    return out;
+}
+
+std::vector<WorldEntityNetState> NetClient::take_world_entity_states() {
+    if (!has_world_entity_states_) return {};
+    has_world_entity_states_ = false;
+    std::vector<WorldEntityNetState> out = std::move(world_entity_states_);
+    world_entity_states_.clear();
+    return out;
+}
+
+std::optional<MapChangeEvent> NetClient::take_map_change_event() {
+    std::optional<MapChangeEvent> out = std::move(map_change_event_);
+    map_change_event_.reset();
+    return out;
+}
+
+std::vector<HitConfirmEvent> NetClient::take_hit_confirm_events() {
+    std::vector<HitConfirmEvent> out;
+    out.swap(hit_confirm_events_);
+    return out;
+}
+
+std::vector<NetProjectileEvent> NetClient::take_projectile_events() {
+    std::vector<NetProjectileEvent> out;
+    out.swap(projectile_events_);
+    return out;
+}
+
+std::vector<NpcNetState> NetClient::take_npc_states() {
+    if (!has_npc_states_) return {};
+    has_npc_states_ = false;
+    std::vector<NpcNetState> out = std::move(npc_states_);
+    npc_states_.clear();
+    return out;
+}
+
+std::vector<std::string> NetClient::take_rcon_replies() {
+    std::vector<std::string> out;
+    out.swap(rcon_replies_);
     return out;
 }
 
@@ -516,6 +930,10 @@ void LanScanner::poll(f64 now_seconds) {
             entry.map_name = r.read_string();
             (void)proto;
             if (!r.ok()) continue;
+            if (r.remaining() >= 2u) {
+                entry.game_mode = static_cast<GameMode>(r.read_u8());
+                entry.password_protected = (r.read_u8() != 0u);
+            }
             if (srv_port != 0) entry.address.port = srv_port;
             entry.is_goldsrc_a2s = false;
         } else if (type == static_cast<u8>(OobType::S2A_InfoResponse)) {
@@ -530,6 +948,12 @@ void LanScanner::poll(f64 now_seconds) {
             entry.max_players = r.read_u8();
             (void)proto; (void)folder; (void)game; (void)app_id;
             if (!r.ok()) continue;
+            if (r.remaining() >= 4u) {
+                (void)r.read_u8(); // bots
+                (void)r.read_u8(); // server type
+                (void)r.read_u8(); // environment
+                entry.password_protected = (r.read_u8() != 0u);
+            }
             entry.is_goldsrc_a2s = true;
         } else {
             continue;
@@ -548,14 +972,6 @@ void LanScanner::poll(f64 now_seconds) {
 
 void LanScanner::stop() {
     socket_.close();
-}
-
-std::vector<WorldEntityNetState> NetClient::take_world_entity_states() {
-    if (!has_world_entity_states_) return {};
-    has_world_entity_states_ = false;
-    std::vector<WorldEntityNetState> out = std::move(world_entity_states_);
-    world_entity_states_.clear();
-    return out;
 }
 
 } // namespace gsr::net

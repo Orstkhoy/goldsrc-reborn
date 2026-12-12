@@ -14,6 +14,7 @@
 #include "gsr/net/bitbuf.hpp"
 #include "gsr/net/client.hpp"
 #include "gsr/net/netchan.hpp"
+#include "gsr/net/friends.hpp"
 #include "gsr/net/server.hpp"
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
@@ -2234,6 +2235,136 @@ void test_v0812_campaign_and_hazard_course_fixes() {
 
 } // namespace
 
+
+void test_v0813_upgraded_multiplayer() {
+    // 1. v0.8.14+ Friends & InviteCode codec roots
+    {
+        const auto parsed = gsr::net::NetAddress::parse("192.168.1.42:27015");
+        expect(parsed.has_value(), "Parsed IPv4 address for InviteCode");
+        const std::string code = gsr::net::encode_invite_code(parsed->ipv4_host, parsed->port, 0x0813u);
+        expect(code.rfind("GSR-", 0) == 0, "InviteCode starts with GSR- prefix");
+        gsr::net::NetAddress decoded{};
+        gsr::u16 token = 0;
+        expect(gsr::net::decode_invite_code(code, decoded, token), "InviteCode decodes validly");
+        expect(decoded.ipv4_host == parsed->ipv4_host && decoded.port == parsed->port && token == 0x0813u,
+                   "InviteCode round-trips IP, port, and token");
+
+        // Corrupt a character -> parity check must fail
+        std::string bad = code;
+        bad.back() = (bad.back() == '0') ? '1' : '0';
+        expect(!gsr::net::decode_invite_code(bad, decoded, token), "InviteCode rejects tampered parity");
+
+        gsr::net::LocalFriendService fs("acc-1", "Gordon", "gordon");
+        gsr::net::FriendProfile fp{"acc-2", "Barney", "barney", gsr::net::FriendPresence::Online, "", ""};
+        expect(fs.add_friend(fp), "LocalFriendService adds friend");
+        expect(fs.friends().size() == 1u, "LocalFriendService stores friend");
+        gsr::net::LobbyInvite inv{};
+        inv.invite_code = code;
+        inv.map_name = "crossfire.bsp";
+        expect(fs.send_invite("acc-2", inv), "LocalFriendService sends invite to known friend");
+        expect(!fs.sent_invites().empty(), "LocalFriendService tracks sent invite");
+        fs.receive_invite(inv);
+        expect(!fs.pending_invites().empty(), "LocalFriendService tracks inbound pending invite");
+        expect(fs.remove_friend("acc-2"), "LocalFriendService removes friend");
+    }
+
+    // 2. Upgraded NetServer & NetClient: Challenge-response, sv_password, TDM teams, anti-telefrag spawns, RCON, MapChange, NetGraph
+    {
+        gsr::physics::BspCollisionWorld empty_world{};
+        gsr::net::NetServer srv;
+        gsr::net::ServerConfig cfg{};
+        cfg.port = 0; // ephemeral port
+        cfg.max_players = 4;
+        cfg.hostname = "GSR v0.8.13 TDM Test";
+        cfg.map_name = "crossfire.bsp";
+        cfg.game_mode = gsr::net::GameMode::TeamDeathmatch;
+        cfg.frag_limit = 5;
+        cfg.time_limit_seconds = 300.0f;
+        cfg.friendly_fire = false;
+        cfg.password = "lambda";
+        cfg.rcon_password = "admin123";
+        cfg.map_cycle = {"crossfire.bsp", "boot_camp.bsp"};
+
+        auto sres = srv.start(cfg);
+        expect(static_cast<bool>(sres), "v0.8.13 TDM NetServer starts on ephemeral port");
+        srv.set_spawn_points({
+            {{-128.0f, 68.0f, 0.0f}, 0.0f, gsr::net::TeamId::Red},
+            {{ 128.0f, 68.0f, 0.0f}, 3.14f, gsr::net::TeamId::Blue},
+        });
+        const gsr::u16 port = srv.bound_port();
+        const auto addr = gsr::net::NetAddress::loopback(port);
+
+        // Wrong password must be rejected
+        gsr::net::NetClient bad_cli;
+        expect(static_cast<bool>(bad_cli.connect(addr, "Intruder", 1.0, "wrongpw")), "Bad client initiates handshake");
+        for (int i = 0; i < 15; ++i) {
+            const gsr::f64 t = 1.0 + i * 0.02;
+            srv.tick(empty_world, t, 0.02f);
+            bad_cli.poll(t);
+        }
+        expect(!bad_cli.is_connected(), "Wrong sv_password is rejected");
+
+        // Two valid clients connect with challenge-response + correct password
+        gsr::net::NetClient c1, c2;
+        c1.set_interp_delay(0.06f);
+        expect(static_cast<bool>(c1.connect(addr, "Freeman", 2.0, "lambda", "gordon")), "Client 1 connects");
+        expect(static_cast<bool>(c2.connect(addr, "Shephard", 2.0, "lambda", "helmet")), "Client 2 connects");
+
+        gsr::physics::MoveCommand idle{};
+        for (int i = 0; i < 25; ++i) {
+            const gsr::f64 t = 2.0 + i * 0.02;
+            srv.tick(empty_world, t, 0.02f);
+            c1.poll(t);
+            c2.poll(t);
+            if (c1.is_connected()) c1.send_user_cmd(idle, 1, 0.02f, t);
+            if (c2.is_connected()) c2.send_user_cmd(idle, 1, 0.02f, t);
+        }
+        expect(c1.is_connected() && c2.is_connected(), "Both valid clients connected via challenge-response");
+        expect(srv.connected_player_count() == 2u, "Server reports 2 connected players");
+        expect(c1.match_state().game_mode == gsr::net::GameMode::TeamDeathmatch, "Client received TDM MatchNetState");
+        expect(c1.net_graph_stats().interp_ms >= 59.0f && c1.net_graph_stats().interp_ms <= 61.0f,
+                   "NetGraph reports configured cl_interp");
+
+        // Verify TDM auto-balance assigned different teams
+        const auto* p1 = c1.local_player_state();
+        const auto* p2 = c2.local_player_state();
+        expect(p1 != nullptr && p2 != nullptr, "Both clients have local player state");
+        if (p1 && p2) {
+            expect(p1->team != p2->team, "TDM auto-balances players onto opposite teams");
+        }
+
+        // Verify RCON status & MapChange broadcast
+        c1.send_rcon("admin123", "status");
+        srv.trigger_map_change("boot_camp.bsp");
+        for (int i = 0; i < 15; ++i) {
+            const gsr::f64 t = 2.6 + i * 0.02;
+            srv.tick(empty_world, t, 0.02f);
+            c1.poll(t);
+            c2.poll(t);
+        }
+        const auto rcon_replies = c1.take_rcon_replies();
+        expect(!rcon_replies.empty(), "Authenticated RCON returns status reply");
+        const auto mc = c2.take_map_change_event();
+        expect(mc.has_value() && mc->map_name == "boot_camp.bsp", "Client received MapChange broadcast");
+
+        // Verify Spectator mode toggle
+        c2.send_spectate(true);
+        for (int i = 0; i < 15; ++i) {
+            const gsr::f64 t = 3.0 + i * 0.02;
+            c2.send_user_cmd(idle, 1, 0.02f, t);
+            srv.tick(empty_world, t, 0.02f);
+            c2.poll(t);
+        }
+        if (const auto* sp2 = c2.local_player_state()) {
+            expect((sp2->flags & gsr::net::kStateSpectating) != 0u, "Spectator flag replicated to client");
+        }
+
+        c1.disconnect();
+        c2.disconnect();
+        srv.stop();
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -2265,10 +2396,11 @@ int main() {
     test_v0810_audit_hardening();
     test_v0811_hazard_course_entities();
     test_v0812_campaign_and_hazard_course_fixes();
+    test_v0813_upgraded_multiplayer();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.12 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.13 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

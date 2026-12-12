@@ -17,6 +17,19 @@ inline constexpr u32 kMaxPlayers = 16u;
 inline constexpr std::size_t kMaxDatagramBytes = 1400u;
 inline constexpr std::size_t kMaxFragmentPayload = 1152u;
 
+enum class GameMode : u8 {
+    Deathmatch = 0,
+    TeamDeathmatch = 1,
+    Coop = 2
+};
+
+enum class TeamId : u8 {
+    None = 0,
+    Red = 1,
+    Blue = 2,
+    Spectator = 3
+};
+
 // Out-of-band (connectionless) packet types prefixed with 0xFFFFFFFF
 enum class OobType : u8 {
     A2S_InfoQuery     = 'T', // Standard Source/GoldSrc "Source Engine Query\0"
@@ -26,36 +39,49 @@ enum class OobType : u8 {
     C2S_Connect       = 0x63,
     S2C_Accept        = 0x64,
     S2C_Reject        = 0x65,
-    C2S_Disconnect    = 0x66
+    C2S_Disconnect    = 0x66,
+    C2S_GetChallenge  = 0x67,
+    S2C_Challenge     = 0x68,
+    C2S_Rcon          = 0x69,
+    S2C_RconReply     = 0x6A
 };
 
 // Connected NetChannel message IDs
 enum class MsgType : u8 {
-    Nop          = 0,
-    ServerInfo   = 1,
-    UserCmd      = 2,
-    Snapshot     = 3,
-    Chat         = 4,
-    KillEvent    = 5,
-    WeaponFire   = 6,
-    Disconnect   = 7
+    Nop             = 0,
+    ServerInfo      = 1,
+    UserCmd         = 2,
+    Snapshot        = 3,
+    Chat            = 4,
+    KillEvent       = 5,
+    WeaponFire      = 6,
+    Disconnect      = 7,
+    MapChange       = 8,
+    MatchState      = 9,
+    ProjectileEvent = 10,
+    HitConfirm      = 11,
+    TeamSelect      = 12,
+    Spectate        = 13,
+    NpcSnapshot     = 14
 };
 
 enum PlayerButtonBits : u8 {
-    kBtnJump   = 1u << 0u,
-    kBtnCrouch = 1u << 1u,
-    kBtnUse    = 1u << 2u,
-    kBtnFire   = 1u << 3u,
-    kBtnReload = 1u << 4u,
-    kBtnSprint = 1u << 5u
+    kBtnJump    = 1u << 0u,
+    kBtnCrouch  = 1u << 1u,
+    kBtnUse     = 1u << 2u,
+    kBtnFire    = 1u << 3u,
+    kBtnReload  = 1u << 4u,
+    kBtnSprint  = 1u << 5u,
+    kBtnAltFire = 1u << 6u
 };
 
 enum PlayerStateFlags : u8 {
-    kStateAlive    = 1u << 0u,
-    kStateCrouch   = 1u << 1u,
-    kStateOnGround = 1u << 2u,
-    kStateFiring   = 1u << 3u,
-    kStateReload   = 1u << 4u
+    kStateAlive      = 1u << 0u,
+    kStateCrouch     = 1u << 1u,
+    kStateOnGround   = 1u << 2u,
+    kStateFiring     = 1u << 3u,
+    kStateReload     = 1u << 4u,
+    kStateSpectating = 1u << 5u
 };
 
 struct NetUserCmd {
@@ -86,6 +112,8 @@ struct PlayerNetState {
     i16 deaths = 0;
     u16 ping_ms = 0;
     std::string name;
+    TeamId team = TeamId::None;
+    std::string model_name = "gordon";
 };
 
 struct WorldEntityNetState {
@@ -110,12 +138,16 @@ struct ServerBrowserEntry {
     u8 max_players = 8;
     u16 ping_ms = 0;
     bool is_goldsrc_a2s = false;
+    GameMode game_mode = GameMode::Deathmatch;
+    bool password_protected = false;
 };
 
 struct ChatMessageEvent {
     u8 sender_slot = 255;
     std::string sender_name;
     std::string text;
+    bool team_only = false;
+    TeamId sender_team = TeamId::None;
 };
 
 struct KillFeedEvent {
@@ -124,12 +156,65 @@ struct KillFeedEvent {
     u8 weapon_id = 1;
     std::string killer_name;
     std::string victim_name;
+    bool headshot = false;
 };
 
 struct RemoteWeaponFireEvent {
     u8 shooter_slot = 0;
     u8 weapon_id = 1;
     Vec3 origin_yup{};
+    bool alt_fire = false;
+    Vec3 dir_goldsrc{};
+    u8 projectile_kind = 0;
+};
+
+struct MatchNetState {
+    GameMode game_mode = GameMode::Deathmatch;
+    f32 time_remaining_s = 0.0f;
+    i16 frag_limit = 20;
+    i16 red_score = 0;
+    i16 blue_score = 0;
+    bool intermission = false;
+    std::string winner_name;
+};
+
+struct HitConfirmEvent {
+    u8 victim_slot = 0;
+    u8 damage = 0;
+    bool killed = false;
+    bool headshot = false;
+};
+
+struct MapChangeEvent {
+    std::string map_name;
+};
+
+struct NpcNetState {
+    i32 id = 0;
+    Vec3 origin_goldsrc{};
+    f32 yaw = 0.0f;
+    u16 health = 0;
+    u8 alive = 1;
+    u8 state = 0;
+};
+
+struct NetProjectileEvent {
+    u8 shooter_slot = 0;
+    u8 projectile_kind = 0;
+    Vec3 origin_goldsrc{};
+    Vec3 velocity_goldsrc{};
+    f32 damage = 80.0f;
+    f32 splash_radius = 160.0f;
+};
+
+struct NetGraphStats {
+    u32 ping_ms = 0;
+    f32 packet_loss_pct = 0.0f;
+    f32 in_kbps = 0.0f;
+    f32 out_kbps = 0.0f;
+    f32 interp_ms = 50.0f;
+    f32 snap_rate_hz = 20.0f;
+    u32 buffered_snaps = 0;
 };
 
 } // namespace gsr::net
