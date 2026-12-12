@@ -72,6 +72,8 @@ struct AndroidRuntime {
     bool toggle_team_menu_pending = false;
     std::vector<int> pending_buy_numbers;
     std::vector<int> pending_team_options;
+    bool voice_ptt_active = false;
+    std::vector<std::vector<gsr::i16>> pending_voice_pcm;
 
     gsr::f32 camera_yaw = 0.0f;
     gsr::f32 camera_pitch = 0.0f;
@@ -289,6 +291,8 @@ void stop_render_loop() {
         g_app.toggle_team_menu_pending = false;
         g_app.pending_buy_numbers.clear();
         g_app.pending_team_options.clear();
+        g_app.voice_ptt_active = false;
+        g_app.pending_voice_pcm.clear();
     }
     if (g_app.engine) {
         g_app.engine->shutdown();
@@ -410,6 +414,8 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
             std::vector<std::string> cmds_to_run;
             std::vector<PendingAssetOp> asset_ops;
             bool do_toggle_buy = false;
+            bool voice_ptt = false;
+            std::vector<std::vector<gsr::i16>> voice_chunks;
             bool do_toggle_team = false;
             std::vector<int> buy_nums_to_run;
             std::vector<int> team_opts_to_run;
@@ -440,6 +446,11 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                     do_toggle_buy = true;
                     g_app.toggle_buy_menu_pending = false;
                 }
+                voice_ptt = g_app.voice_ptt_active;
+                if (!g_app.pending_voice_pcm.empty()) {
+                    voice_chunks = std::move(g_app.pending_voice_pcm);
+                    g_app.pending_voice_pcm.clear();
+                }
                 if (g_app.toggle_team_menu_pending) {
                     do_toggle_team = true;
                     g_app.toggle_team_menu_pending = false;
@@ -468,6 +479,10 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
             if (g_app.engine) {
                 if (do_toggle_buy) {
                     g_app.engine->toggle_buy_menu();
+                }
+                g_app.engine->set_voice_push_to_talk(voice_ptt);
+                for (const auto& chunk : voice_chunks) {
+                    g_app.engine->push_local_voice_pcm(chunk);
                 }
                 for (int num : buy_nums_to_run) {
                     (void)g_app.engine->buy_menu_select_number(num);
@@ -767,10 +782,8 @@ Java_com_goldsrcreborn_app_MainActivity_nativeIsCounterStrike(JNIEnv*, jobject) 
 
 JNIEXPORT void JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeSetVoicePtt(JNIEnv*, jobject, jboolean active) {
-    std::lock_guard<std::mutex> lock(g_app.mutex);
-    if (g_app.engine && g_app.engine->is_running()) {
-        g_app.engine->set_voice_push_to_talk(active == JNI_TRUE);
-    }
+    std::scoped_lock lock(g_app.state_mutex);
+    g_app.voice_ptt_active = (active == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
@@ -780,9 +793,9 @@ Java_com_goldsrcreborn_app_MainActivity_nativePushVoicePcm(JNIEnv* env, jobject,
     if (n <= 0) return;
     std::vector<gsr::i16> pcm(static_cast<std::size_t>(n));
     env->GetShortArrayRegion(samples, 0, n, reinterpret_cast<jshort*>(pcm.data()));
-    std::lock_guard<std::mutex> lock(g_app.mutex);
-    if (g_app.engine && g_app.engine->is_running()) {
-        g_app.engine->push_local_voice_pcm(pcm);
+    std::scoped_lock lock(g_app.state_mutex);
+    if (g_app.pending_voice_pcm.size() < 32u) {
+        g_app.pending_voice_pcm.push_back(std::move(pcm));
     }
 }
 

@@ -582,7 +582,6 @@ std::string build_desktop_window_title(gsr::runtime::Engine& engine, int fps, bo
 struct Win32AppState {
     gsr::runtime::Engine* engine = nullptr;
     HWND hwnd = nullptr;
-    Win32MicCapture win_mic{};
     bool running = true;
     bool minimized = false;
     bool want_mouse_lock = false;
@@ -1161,6 +1160,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
     int hud_frames = 0;
 
     MSG msg{};
+    Win32MicCapture win_mic{};
     while (state.running) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) {
