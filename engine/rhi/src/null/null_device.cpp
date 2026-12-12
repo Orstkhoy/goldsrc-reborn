@@ -2,6 +2,8 @@
 
 #include "gsr/core/log.hpp"
 
+#include <cstddef>
+
 namespace gsr::rhi {
 
 namespace {
@@ -41,7 +43,19 @@ public:
     Result<bool> upload_skybox(const std::array<WorldTextureData, 6>&) override { return true; }
     Result<bool> upload_sprites(const SpriteUploadData&) override { return true; }
     Result<bool> upload_hud_font(const WorldTextureData&) override { return true; }
+    Result<bool> upload_ui_texture(UiTextureSlot slot, const WorldTextureData& texture) override {
+        if (static_cast<std::size_t>(slot) >= static_cast<std::size_t>(UiTextureSlot::Count)) {
+            return Error{"Invalid UI texture slot"};
+        }
+        if (texture.width == 0 || texture.height == 0 || texture.rgba8.empty()) {
+            return Error{"Empty UI texture data"};
+        }
+        return true;
+    }
     void update_hud_vertices(std::span<const HudVertexData>) override {}
+    void update_hud_batches(std::span<const HudDrawBatch> batches) override {
+        hud_batch_count_ = batches.size();
+    }
     Result<bool> upload_viewmodel(const ViewmodelUploadData&) override { return true; }
     void update_viewmodel_vertices(std::span<const WorldVertexData>) override {}
     Result<bool> upload_dynamic_entity_textures(std::span<const WorldTextureData>) override { return true; }
@@ -58,6 +72,7 @@ private:
     DeviceInfo info_;
     NullCommandList cmd_list_;
     Extent2D extent_{1280u, 720u};
+    std::size_t hud_batch_count_ = 0;
     bool vsync_enabled_ = false;
 };
 

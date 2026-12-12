@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gsr/core/types.hpp"
+#include "gsr/formats/vgui_resources.hpp"
 
 #include <span>
 #include <string>
@@ -13,6 +14,21 @@ struct HudVertex {
     f32 pos[2];
     f32 uv[2];
     f32 color[4];
+};
+
+// Matches gsr::rhi::UiTextureSlot without coupling gsr_ui to gsr_rhi.
+enum class HudTexSlot : u8 {
+    Font = 0,
+    Background = 1,
+    HudSprites = 2,
+    Preview = 3
+};
+
+struct HudBatch {
+    u32 first_vertex = 0;
+    u32 vertex_count = 0;
+    HudTexSlot texture = HudTexSlot::Font;
+    bool additive = false;
 };
 
 struct HudSpriteDef {
@@ -36,8 +52,9 @@ struct HudScoreEntry {
     int frags = 0;
     int deaths = 0;
     int ping_ms = 0;
-    u8 team = 0; // 0=None, 1=Red, 2=Blue, 3=Spectator
+    u8 team = 0; // 0=None, 1=Terrorist/Red, 2=CT/Blue, 3=Spectator
     bool is_local = false;
+    bool is_dead = false;
 };
 
 struct HudStatusState {
@@ -91,51 +108,104 @@ struct HudStatusState {
     std::string net_graph_line1;
     std::string net_graph_line2;
 
-    // v0.8.14 Universal Mod & Counter-Strike 1.6 HUD additions
+    // v0.8.14 / v0.8.15 Original Half-Life 1 & Counter-Strike 1.6 HUD state
+    bool is_cstrike = false;
+    bool has_helmet = false;
+    bool has_defuse_kit = false;
     f32 crosshair_gap_px = 4.0f;
     bool crosshair_green = false;
     bool show_money = false;
     int money_amount = 800;
     std::string weapon_mode_tag; // e.g. "SILENCED", "BURST", "2X", "6X"
-    std::vector<std::string> weapon_slots_bar; // e.g. "[1] AK-47", "[2] USP", "[3] KNIFE"
+    std::vector<std::string> weapon_slots_bar;
     int active_slot_bar_index = -1;
-    std::string cs_round_banner; // e.g. "ROUND 1  |  01:55  |  CT 0 - T 0"
+    std::string cs_round_banner;
+    int cs_round_time_s = 115;
+    int cs_ct_score = 0;
+    int cs_t_score = 0;
     bool cs_bomb_planted = false;
+    f32 player_yaw_rad = 0.0f;
+
+    // Categorized VGUI2 Buy Menu (B + 1..8)
     bool buy_menu_open = false;
     std::string buy_menu_title;
     std::vector<std::string> buy_menu_items;
     int buy_menu_selected = 0;
+    std::string buy_preview_name;
+    std::string buy_preview_price;
+    std::string buy_preview_clip;
+    std::string buy_preview_caliber;
+    std::string buy_preview_origin;
+
+    // CS 1.6 Team Select VGUI2 Menu (M)
+    bool team_menu_open = false;
+    int team_menu_selected = 0;
+    u8 player_team = 2; // 1=T, 2=CT, 3=Spec
 };
 
 struct MainMenuState {
     bool visible = false;
     bool in_game = false;
+    bool is_cstrike = false;
+    bool is_dialog = false; // false = bottom-left original GameMenu.res over TGA background; true = centered VGUI2 dialog
     std::string title = "HALF-LIFE";
     std::string subtitle = "GOLDSRC REBORN";
+    std::string dialog_title;
     std::string folder_status;
     std::string hint_line;
     std::vector<std::string> items;
+    std::vector<std::string> commands; // Optional parallel GameMenu.res commands
     int selected_index = 0;
 };
 
 // Parses classic GoldSrc `sprites/hud.txt` sprite atlas definitions.
 [[nodiscard]] std::vector<HudSpriteDef> parse_hud_txt(std::string_view text);
 
-// Clean-room 2D orthographic HUD & crisp bitmap font batcher.
-// Renders all 2D quads (crosshair, classic Half-Life amber HUD, console overlay,
-// and ClientBridge FillRGBA/DrawConsoleString calls) in a single Vulkan draw call!
+// Clean-room 2D orthographic HUD, VGUI2 window, and GoldSrc sprite batcher.
+// Renders all 2D quads (stitched TGA menu background, original 640hud*.spr digits/icons,
+// VGUI2 ClientScheme.res beveled dialogs, CS 1.6 radar/buy/team menus, and crisp text)
+// inside a single Vulkan render pass via multi-texture batches!
 class HudRenderer {
 public:
-    static constexpr std::size_t kMaxHudVerts = 8192u;
-    static constexpr std::size_t kReservedCriticalVerts = 1536u;
+    static constexpr std::size_t kMaxHudVerts = 12288u;
+    static constexpr std::size_t kReservedCriticalVerts = 2048u;
 
     HudRenderer();
 
     [[nodiscard]] const HudFontAtlas& font_atlas() const noexcept { return atlas_; }
 
+    // Authentic VGUI2 scheme & loaded original asset state
+    void set_vgui_scheme(const formats::VguiScheme& scheme) noexcept { scheme_ = scheme; }
+    [[nodiscard]] const formats::VguiScheme& vgui_scheme() const noexcept { return scheme_; }
+    void set_has_background_texture(bool loaded) noexcept { has_bg_tex_ = loaded; }
+    [[nodiscard]] bool has_background_texture() const noexcept { return has_bg_tex_; }
+    void set_has_preview_texture(bool loaded) noexcept { has_preview_tex_ = loaded; }
+    [[nodiscard]] bool has_preview_texture() const noexcept { return has_preview_tex_; }
+    void set_hud_sprite_entries(std::vector<formats::HudSpriteAtlasEntry> entries) {
+        sprite_entries_ = std::move(entries);
+    }
+    [[nodiscard]] bool has_hud_sprites() const noexcept { return !sprite_entries_.empty(); }
+    [[nodiscard]] const formats::HudSpriteAtlasEntry* find_hud_sprite(std::string_view name) const noexcept;
+
     void begin_frame(f32 screen_w, f32 screen_h) noexcept;
     void draw_rect(f32 x, f32 y, f32 w, f32 h, f32 r, f32 g, f32 b, f32 a);
+    void draw_textured_rect(
+        HudTexSlot slot,
+        f32 x, f32 y, f32 w, f32 h,
+        f32 u0, f32 v0, f32 u1, f32 v1,
+        f32 r, f32 g, f32 b, f32 a,
+        bool additive = false
+    );
     void draw_text(f32 x, f32 y, f32 scale, std::string_view text, f32 r, f32 g, f32 b, f32 a);
+
+    // Authentic VGUI2 beveled widgets (styled from ClientScheme.res)
+    void draw_vgui_window(f32 x, f32 y, f32 w, f32 h, f32 ui_s, std::string_view title);
+    void draw_vgui_panel(f32 x, f32 y, f32 w, f32 h, bool sunken = true);
+    void draw_vgui_button(f32 x, f32 y, f32 w, f32 h, f32 ui_s, std::string_view label, bool selected);
+
+    // Authentic GoldSrc 640hud*.spr sprite & digit rendering (with crisp fallback)
+    bool draw_hud_sprite(std::string_view name, f32 x, f32 y, f32 scale, f32 r, f32 g, f32 b, f32 a);
+    void draw_hud_number(int value, f32 x, f32 y, f32 scale, f32 r, f32 g, f32 b, f32 a);
 
     void draw_crosshair(f32 r = 1.0f, f32 g = 0.72f, f32 b = 0.16f, f32 a = 0.90f);
     void draw_goldsrc_hud(const HudStatusState& state);
@@ -144,15 +214,31 @@ public:
     void draw_console_overlay(std::span<const std::string> history, std::string_view input_line);
 
     [[nodiscard]] const std::vector<HudVertex>& vertices() const noexcept { return vertices_; }
+    [[nodiscard]] const std::vector<HudBatch>& batches() const noexcept { return batches_; }
     [[nodiscard]] f32 screen_width() const noexcept { return screen_w_; }
     [[nodiscard]] f32 screen_height() const noexcept { return screen_h_; }
 
 private:
     void build_bitmap_font_atlas();
-    void push_quad(f32 x, f32 y, f32 w, f32 h, f32 u0, f32 v0, f32 u1, f32 v1, f32 r, f32 g, f32 b, f32 a);
+    void push_quad(
+        HudTexSlot slot, bool additive,
+        f32 x, f32 y, f32 w, f32 h,
+        f32 u0, f32 v0, f32 u1, f32 v1,
+        f32 r, f32 g, f32 b, f32 a
+    );
+    void draw_cs_radar(const HudStatusState& state, f32 ui_s);
+    void draw_cs_buy_menu_vgui(const HudStatusState& state, f32 ui_s);
+    void draw_cs_team_menu_vgui(const HudStatusState& state, f32 ui_s);
+    void draw_scoreboard_vgui(const HudStatusState& state, f32 ui_s);
 
     HudFontAtlas atlas_{};
+    formats::VguiScheme scheme_{formats::default_vgui_scheme(false)};
+    std::vector<formats::HudSpriteAtlasEntry> sprite_entries_;
+    bool has_bg_tex_ = false;
+    bool has_preview_tex_ = false;
+
     std::vector<HudVertex> vertices_;
+    std::vector<HudBatch> batches_;
     std::size_t current_vert_limit_ = kMaxHudVerts - kReservedCriticalVerts;
     f32 screen_w_ = 1280.0f;
     f32 screen_h_ = 720.0f;

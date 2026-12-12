@@ -140,6 +140,7 @@ public:
     void set_money(int amount) noexcept;
     void add_money(int delta) noexcept;
     bool buy_weapon(std::string_view classname, u8 team);
+    void refill_all_ammo() noexcept;
     [[nodiscard]] std::vector<const DynamicWeaponDef*> buy_catalog(u8 team) const;
 
     // Runtime state getters

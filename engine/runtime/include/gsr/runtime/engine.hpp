@@ -18,6 +18,7 @@
 #include "gsr/rhi/rhi_device.hpp"
 #include "gsr/ui/hud_renderer.hpp"
 #include "gsr/formats/mod_manifest.hpp"
+#include "gsr/formats/vgui_resources.hpp"
 #include "gsr/world/mod_weapons.hpp"
 #include "gsr/world/weapons.hpp"
 #include "gsr/world/world_simulation.hpp"
@@ -177,6 +178,16 @@ public:
     void buy_menu_move(int delta) noexcept;
     bool buy_menu_confirm();
     void buy_menu_close() noexcept { buy_menu_open_ = false; }
+    bool buy_menu_select_number(int num);
+    void toggle_team_menu() noexcept;
+    [[nodiscard]] bool is_team_menu_open() const noexcept { return team_menu_open_; }
+    void team_menu_move(int delta) noexcept;
+    void team_menu_select(int option);
+    void team_menu_close() noexcept { team_menu_open_ = false; }
+    [[nodiscard]] const std::vector<formats::GameMenuEntry>& game_menu_entries() const noexcept { return game_menu_entries_; }
+    [[nodiscard]] const formats::VguiScheme& vgui_scheme() const noexcept { return vgui_scheme_; }
+    void play_ui_sound(bool click);
+    void load_original_ui_resources();
 
     // In-game chat input bar (Y = All Chat, U = Team Chat)
     void open_chat_input(bool team_only = false) noexcept;
@@ -289,6 +300,16 @@ private:
     u8 cs_player_team_ = 2; // 1=T, 2=CT
     bool buy_menu_open_ = false;
     int buy_menu_selected_ = 0;
+    int buy_menu_category_ = 0; // 0=root categories, 1..5=weapon categories, 8=equipment
+    bool team_menu_open_ = false;
+    int team_menu_selected_ = 0;
+    bool cs_has_helmet_ = false;
+    bool cs_has_defuse_kit_ = false;
+    formats::VguiScheme vgui_scheme_{formats::default_vgui_scheme(false)};
+    std::vector<formats::GameMenuEntry> game_menu_entries_;
+    std::string uploaded_preview_path_;
+    std::vector<u8> read_ui_asset_bytes(std::string_view rel_path);
+    void update_buy_preview_texture(std::string_view weapon_classname);
     bool active_vm_is_mdl_ = false;
     int active_vm_rot_mode_ = 0;
     formats::Mdl10Model active_vm_mdl_;

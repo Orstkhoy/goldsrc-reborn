@@ -131,20 +131,27 @@ struct DesktopMenuController {
         gsr::ui::MainMenuState m{};
         m.visible = open;
         m.in_game = engine.has_loaded_world();
+        m.is_cstrike = (engine.mod_manifest().kind == gsr::formats::ModKind::CounterStrike);
+        m.is_dialog = (page != Page::Main);
         m.title = engine.mod_manifest().game_title.empty() ? "HALF-LIFE" : engine.mod_manifest().game_title;
         for (char& c : m.title) {
             if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
         }
         if (page == Page::Maps) {
             m.subtitle = "GOLDSRC REBORN " GSR_VERSION_LABEL "  -  MAP BROWSER";
+            m.dialog_title = "CHAPTERS / MAPS";
         } else if (page == Page::SaveLoad) {
             m.subtitle = "GOLDSRC REBORN " GSR_VERSION_LABEL "  -  SAVE / LOAD";
+            m.dialog_title = "LOAD / SAVE GAME";
         } else if (page == Page::Settings) {
             m.subtitle = "GOLDSRC REBORN " GSR_VERSION_LABEL "  -  SETTINGS & VIEWMODEL DEBUGGER";
+            m.dialog_title = "OPTIONS";
         } else if (page == Page::HostServer) {
             m.subtitle = "GOLDSRC REBORN " GSR_VERSION_LABEL "  -  HOST GAME LOBBY";
+            m.dialog_title = "CREATE SERVER";
         } else if (page == Page::JoinServer) {
             m.subtitle = "GOLDSRC REBORN " GSR_VERSION_LABEL "  -  JOIN SERVER (LAN / IP)";
+            m.dialog_title = "FIND SERVERS";
         } else {
             m.subtitle = "GOLDSRC REBORN " GSR_VERSION_LABEL "  [VULKAN]";
         }
@@ -160,16 +167,27 @@ struct DesktopMenuController {
         m.hint_line = "UP/DOWN OR MOUSE  |  ENTER/CLICK SELECT  |  ESC BACK/RESUME  |  F6/F9 SAVE/LOAD  |  F7/F8 VM DEBUG  |  ~ CONSOLE";
 
         if (page == Page::Main) {
-            if (m.in_game) m.items.push_back("RESUME GAME");
-            m.items.push_back("NEW GAME");
-            m.items.push_back("HAZARD COURSE");
-            m.items.push_back("CHAPTERS / MAPS...");
-            if (m.in_game) m.items.push_back("SAVE / LOAD...");
-            m.items.push_back("OPTIONS & TOOLS...");
-            m.items.push_back("SELECT /VALVE/ FOLDER");
-            m.items.push_back("HOST SERVER LOBBY...");
-            m.items.push_back("JOIN SERVER (LAN / IP)...");
-            m.items.push_back("QUIT");
+            const auto& gm = engine.game_menu_entries();
+            bool has_change_game = false;
+            bool has_maps = false;
+            for (const auto& entry : gm) {
+                if (entry.only_in_game && !m.in_game) continue;
+                if (entry.not_in_game && m.in_game) continue;
+                if (entry.only_multi && !engine.is_multiplayer_connected()) continue;
+                if (entry.label.empty()) continue;
+                m.items.push_back(entry.label);
+                m.commands.push_back(entry.command);
+                if (entry.command == "OpenChangeGameDialog") has_change_game = true;
+                if (entry.command == "OpenMapBrowser") has_maps = true;
+            }
+            if (!has_maps) {
+                m.items.push_back("Maps");
+                m.commands.push_back("OpenMapBrowser");
+            }
+            if (!has_change_game) {
+                m.items.push_back("Change Game / Folder");
+                m.commands.push_back("OpenChangeGameDialog");
+            }
         } else if (page == Page::Maps) {
             const auto& maps = engine.discovered_maps();
             constexpr int kPerPage = 8;
@@ -257,12 +275,15 @@ struct DesktopMenuController {
         const auto& items = engine.main_menu_state().items;
         if (selected < 0 || static_cast<std::size_t>(selected) >= items.size()) return false;
         const std::string choice = items[static_cast<std::size_t>(selected)];
+        const auto& cmds = engine.main_menu_state().commands;
+        const std::string cmd = (static_cast<std::size_t>(selected) < cmds.size()) ? cmds[static_cast<std::size_t>(selected)] : "";
+        engine.play_ui_sound(true);
 
         if (page == Page::Main) {
-            if (choice == "RESUME GAME") {
+            if (cmd == "ResumeGame" || choice == "RESUME GAME" || choice == "Resume Game") {
                 open = false;
                 status_notice.clear();
-            } else if (choice == "NEW GAME") {
+            } else if (cmd == "OpenNewGameDialog" || choice == "NEW GAME" || choice == "New Game") {
                 auto r = engine.start_new_game();
                 if (r) {
                     cam.yaw = r.value().spawn_yaw_radians;
@@ -272,7 +293,7 @@ struct DesktopMenuController {
                 } else {
                     status_notice = r.error().message;
                 }
-            } else if (choice == "HAZARD COURSE") {
+            } else if (cmd == "engine map t0a0" || choice == "HAZARD COURSE" || choice == "Hazard Course") {
                 auto r = engine.start_hazard_course();
                 if (r) {
                     cam.yaw = r.value().spawn_yaw_radians;
@@ -282,44 +303,47 @@ struct DesktopMenuController {
                 } else {
                     status_notice = r.error().message;
                 }
-            } else if (choice == "CHAPTERS / MAPS...") {
+            } else if (cmd == "OpenMapBrowser" || choice == "CHAPTERS / MAPS..." || choice == "Maps") {
                 page = Page::Maps;
                 map_page = 0;
                 selected = 0;
                 status_notice.clear();
-            } else if (choice == "SAVE / LOAD...") {
+            } else if (cmd == "OpenLoadGameDialog" || cmd == "OpenSaveGameDialog" || choice == "SAVE / LOAD...") {
                 page = Page::SaveLoad;
                 selected = 0;
                 status_notice.clear();
-            } else if (choice == "OPTIONS & TOOLS...") {
+            } else if (cmd == "OpenOptionsDialog" || choice == "OPTIONS & TOOLS..." || choice == "Options") {
                 page = Page::Settings;
                 selected = 0;
                 status_notice.clear();
-            } else if (choice == "JOIN SERVER (LAN / IP)...") {
+            } else if (cmd == "OpenServerBrowser" || choice == "JOIN SERVER (LAN / IP)..." || choice == "Find Servers") {
                 page = Page::JoinServer;
                 selected = 0;
                 engine.start_lan_scan();
                 status_notice = "SCANNING LAN (OR TYPE 'CONNECT IP:PORT' IN ~ CONSOLE)";
-            } else if (choice == "SELECT /VALVE/ FOLDER") {
+            } else if (cmd == "OpenChangeGameDialog" || choice == "SELECT /VALVE/ FOLDER" || choice == "Change Game / Folder") {
                 if (pick_folder_cb) {
                     const auto picked = pick_folder_cb();
                     if (!picked.empty()) {
                         const gsr::u32 count = engine.set_game_folder(picked);
                         if (count > 0) {
                             save_valve_folder(engine.game_folder_path());
-                            status_notice = "LOADED /VALVE/ FOLDER (" + std::to_string(count) + " MAPS FOUND)";
+                            status_notice = "LOADED " + engine.mod_manifest().game_title + " (" + std::to_string(count) + " MAPS)";
                         } else {
                             status_notice = "NO .BSP MAPS FOUND IN SELECTED FOLDER";
                         }
                     }
                 } else {
-                    status_notice = "RUN WITH --base=/PATH/TO/HALF-LIFE OR DRAG-DROP A .BSP";
+                    status_notice = "RUN WITH --base=/PATH/TO/HALF-LIFE OR --game=cstrike";
                 }
-            } else if (choice == "HOST SERVER LOBBY...") {
+            } else if (cmd == "OpenCreateMultiplayerGameDialog" || choice == "HOST SERVER LOBBY..." || choice == "Create Server") {
                 page = Page::HostServer;
                 selected = 0;
                 status_notice = "CONFIGURE MODE & RULES, THEN SELECT START LAN SERVER";
-            } else if (choice == "QUIT") {
+            } else if (cmd == "Disconnect" || cmd == "engine disconnect") {
+                engine.disconnect_multiplayer();
+                status_notice = "DISCONNECTED";
+            } else if (cmd == "Quit" || choice == "QUIT" || choice == "Quit") {
                 return true;
             }
         } else if (page == Page::Maps) {
@@ -700,11 +724,37 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                         state->engine->buy_menu_move(1);
                     } else if (wparam == VK_RETURN && !is_repeat) {
                         (void)state->engine->buy_menu_confirm();
+                    } else if (wparam >= '0' && wparam <= '8' && !is_repeat) {
+                        (void)state->engine->buy_menu_select_number(static_cast<int>(wparam - '0'));
+                    }
+                    return 0;
+                }
+                if (state->engine->is_team_menu_open()) {
+                    if (wparam == VK_ESCAPE || wparam == 'M') {
+                        if (!is_repeat) state->engine->team_menu_close();
+                    } else if (wparam == VK_UP) {
+                        state->engine->team_menu_move(-1);
+                    } else if (wparam == VK_DOWN) {
+                        state->engine->team_menu_move(1);
+                    } else if (wparam == '1' && !is_repeat) {
+                        state->engine->team_menu_select(1);
+                    } else if (wparam == '2' && !is_repeat) {
+                        state->engine->team_menu_select(2);
+                    } else if (wparam == '5' && !is_repeat) {
+                        state->engine->team_menu_select(5);
+                    } else if (wparam == '6' && !is_repeat) {
+                        state->engine->team_menu_select(6);
+                    } else if (wparam == VK_RETURN && !is_repeat) {
+                        state->engine->team_menu_select(2);
                     }
                     return 0;
                 }
                 if (wparam == 'B' && !is_repeat && !state->engine->is_chat_input_open()) {
                     state->engine->toggle_buy_menu();
+                    return 0;
+                }
+                if (wparam == 'M' && !is_repeat && !state->engine->is_chat_input_open()) {
+                    state->engine->toggle_team_menu();
                     return 0;
                 }
                 if (state->engine->is_chat_input_open()) {
@@ -1287,6 +1337,26 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                         engine.buy_menu_move(1);
                     } else if ((sym == XK_Return || sym == XK_KP_Enter) && !is_repeat) {
                         (void)engine.buy_menu_confirm();
+                    } else if (sym >= XK_0 && sym <= XK_8 && !is_repeat) {
+                        (void)engine.buy_menu_select_number(static_cast<int>(sym - XK_0));
+                    }
+                } else if (engine.is_team_menu_open()) {
+                    if ((sym == XK_Escape || sym == XK_m || sym == XK_M) && !is_repeat) {
+                        engine.team_menu_close();
+                    } else if (sym == XK_Up) {
+                        engine.team_menu_move(-1);
+                    } else if (sym == XK_Down) {
+                        engine.team_menu_move(1);
+                    } else if (sym == XK_1 && !is_repeat) {
+                        engine.team_menu_select(1);
+                    } else if (sym == XK_2 && !is_repeat) {
+                        engine.team_menu_select(2);
+                    } else if (sym == XK_5 && !is_repeat) {
+                        engine.team_menu_select(5);
+                    } else if (sym == XK_6 && !is_repeat) {
+                        engine.team_menu_select(6);
+                    } else if ((sym == XK_Return || sym == XK_KP_Enter) && !is_repeat) {
+                        engine.team_menu_select(2);
                     }
                 } else if (engine.is_chat_input_open()) {
                     if (sym == XK_Escape) {
@@ -1326,6 +1396,9 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                             clear_held_inputs();
                         } else if (sym == XK_b || sym == XK_B) {
                             engine.toggle_buy_menu();
+                            clear_held_inputs();
+                        } else if (sym == XK_m || sym == XK_M) {
+                            engine.toggle_team_menu();
                             clear_held_inputs();
                         } else if ((sym == XK_y || sym == XK_Y) && engine.is_multiplayer_connected()) {
                             engine.open_chat_input(false);

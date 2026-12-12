@@ -15,6 +15,7 @@
 #include "gsr/net/client.hpp"
 #include "gsr/net/netchan.hpp"
 #include "gsr/formats/mod_manifest.hpp"
+#include "gsr/formats/vgui_resources.hpp"
 #include "gsr/net/friends.hpp"
 #include "gsr/world/mod_weapons.hpp"
 #include "gsr/net/server.hpp"
@@ -1295,8 +1296,8 @@ void test_starter_menu_and_valve_folder_launcher() {
     engine.set_main_menu_state(menu);
     engine.tick_once();
     expect(!engine.hud().vertices().empty(), "Main Menu renders 2D Vulkan HUD geometry");
-    expect(engine.hud().hit_test_main_menu(menu, 120.0f, 240.0f) == 0, "Main Menu hit-tests row 0 (NEW GAME)");
-    expect(engine.hud().hit_test_main_menu(menu, 120.0f, 285.0f) == 1, "Main Menu hit-tests row 1 (HAZARD COURSE)");
+    expect(engine.hud().hit_test_main_menu(menu, 120.0f, 525.0f) == 0, "Main Menu hit-tests row 0 (NEW GAME)");
+    expect(engine.hud().hit_test_main_menu(menu, 120.0f, 559.0f) == 1, "Main Menu hit-tests row 1 (HAZARD COURSE)");
 
     // 3. Synthetic /valve/ folder mounting -> New Game (c0a0.bsp) & Hazard Course (t0a0.bsp)
     const auto fake_hl = std::filesystem::temp_directory_path() / "gsr_v081_fake_hl";
@@ -2468,6 +2469,176 @@ void test_v0814_universal_mod_and_cs_weapons() {
     }
 }
 
+
+void test_v0815_original_hl1_and_cs_ui() {
+    using namespace gsr;
+
+    // 1. VGUI2 ClientScheme.res parsing for both HL1 and CS 1.6
+    const auto hl_scheme = formats::default_vgui_scheme(false);
+    const auto cs_scheme = formats::parse_client_scheme_res(
+        "Scheme { Colors { \"ControlBG\" \"76 88 68 255\" \"BorderBright\" \"136 145 128 255\" } }",
+        true
+    );
+    expect(!hl_scheme.is_cstrike, "v0.8.15 UI: !hl_scheme.is_cstrike");
+    expect(cs_scheme.is_cstrike, "v0.8.15 UI: cs_scheme.is_cstrike");
+    expect(cs_scheme.window_bg.g > cs_scheme.window_bg.r, "v0.8.15 UI: cs_scheme.window_bg.g > cs_scheme.window_bg.r"); // Olive green dominant
+
+    // 2. GameMenu.res Valve KeyValues parsing & localization
+    const std::string gm_res = R"(
+        "GameMenu"
+        {
+            "1" { "label" "#GameUI_GameMenu_ResumeGame" "command" "ResumeGame" "OnlyInGame" "1" }
+            "2" { "label" "#GameUI_GameMenu_NewGame" "command" "OpenNewGameDialog" }
+            "3" { "label" "#GameUI_GameMenu_FindServers" "command" "OpenServerBrowser" }
+            "4" { "label" "#GameUI_GameMenu_Options" "command" "OpenOptionsDialog" }
+            "5" { "label" "#GameUI_GameMenu_Quit" "command" "Quit" }
+        }
+    )";
+    const auto gm = formats::parse_game_menu_res(gm_res);
+    expect(gm.size() == 5u, "v0.8.15 UI: gm.size() == 5u");
+    if (gm.size() == 5u) {
+        expect(gm[0].label == "Resume Game", "v0.8.15 UI: gm[0].label == 'Resume Game'");
+        expect(gm[0].only_in_game, "v0.8.15 UI: gm[0].only_in_game");
+        expect(gm[2].label == "Find Servers", "v0.8.15 UI: gm[2].label == 'Find Servers'");
+        expect(gm[4].command == "Quit", "v0.8.15 UI: gm[4].command == 'Quit'");
+    }
+
+    // 3. BackgroundLayout.txt + synthetic 2x2 TGA stitching
+    auto make_tga = [](u16 w, u16 h, u8 r, u8 g, u8 b) {
+        std::vector<u8> out(18u + static_cast<std::size_t>(w) * h * 4u, 0u);
+        out[2] = 2u; // Uncompressed TrueColor
+        out[12] = static_cast<u8>(w & 0xFFu);
+        out[13] = static_cast<u8>((w >> 8) & 0xFFu);
+        out[14] = static_cast<u8>(h & 0xFFu);
+        out[15] = static_cast<u8>((h >> 8) & 0xFFu);
+        out[16] = 32u;
+        out[17] = 0x20u; // top-left origin
+        for (std::size_t i = 0; i < static_cast<std::size_t>(w) * h; ++i) {
+            out[18u + i * 4u + 0] = b;
+            out[18u + i * 4u + 1] = g;
+            out[18u + i * 4u + 2] = r;
+            out[18u + i * 4u + 3] = 255u;
+        }
+        return out;
+    };
+    const auto tiles = formats::parse_background_layout(
+        "resolution 800 600\n"
+        "resource/background/800_1_a_loading.tga scaled 0 0\n"
+        "resource/background/800_1_b_loading.tga scaled 4 0\n"
+    );
+    expect(tiles.size() == 2u, "v0.8.15 UI: tiles.size() == 2u");
+    const auto tile_a = make_tga(4, 4, 200, 120, 40);
+    const auto tile_b = make_tga(4, 4, 40, 160, 220);
+    auto stitched = formats::stitch_background_tiles(tiles, [&](std::string_view p) {
+        return (p.find("_a_") != std::string_view::npos) ? tile_a : tile_b;
+    });
+    expect(stitched.ok(), "v0.8.15 UI: stitched.ok()");
+    if (stitched.ok()) {
+        expect(stitched.value().width == 8u, "v0.8.15 UI: stitched.value().width == 8u");
+        expect(stitched.value().height == 4u, "v0.8.15 UI: stitched.value().height == 4u");
+    }
+
+    // 4. sprites/hud.txt + synthetic SPR2 atlas builder
+    auto make_spr2 = [](u32 w, u32 h) {
+        std::vector<u8> b;
+        auto push_i32 = [&](i32 v) {
+            for (int i = 0; i < 4; ++i) b.push_back(static_cast<u8>((static_cast<u32>(v) >> (i * 8)) & 0xFFu));
+        };
+        auto push_u16 = [&](u16 v) {
+            b.push_back(static_cast<u8>(v & 0xFFu));
+            b.push_back(static_cast<u8>((v >> 8) & 0xFFu));
+        };
+        push_i32(static_cast<i32>(formats::kSprMagicIdsp));
+        push_i32(2); // version
+        push_i32(0); // type
+        push_i32(1); // tex_format = Additive
+        push_i32(0); // bounding_radius (float bits)
+        push_i32(static_cast<i32>(w));
+        push_i32(static_cast<i32>(h));
+        push_i32(1); // num_frames
+        push_i32(0); // beam_length
+        push_i32(0); // sync_type
+        push_u16(256u); // palette colors
+        for (u32 i = 0; i < 256u; ++i) {
+            b.push_back(static_cast<u8>(i));
+            b.push_back(static_cast<u8>(i));
+            b.push_back(static_cast<u8>(i));
+        }
+        push_i32(0); // single frame group
+        push_i32(0); push_i32(0); // origin
+        push_i32(static_cast<i32>(w));
+        push_i32(static_cast<i32>(h));
+        for (u32 i = 0; i < w * h; ++i) b.push_back(220u);
+        return b;
+    };
+    const auto hud_defs = formats::parse_hud_sprite_defs(
+        "2\n"
+        "number_0 640 640hud7 0 0 16 16\n"
+        "cross 640 640hud7 16 0 16 16\n"
+    );
+    expect(hud_defs.size() == 2u, "v0.8.15 UI: hud_defs.size() == 2u");
+    const auto spr_bytes = make_spr2(32, 16);
+    auto spr_atlas = formats::build_hud_sprite_atlas(hud_defs, [&](std::string_view) { return spr_bytes; });
+    expect(spr_atlas.ok(), "v0.8.15 UI: spr_atlas.ok()");
+    if (spr_atlas.ok()) {
+        expect(spr_atlas.value().find("number_0") != nullptr, "v0.8.15 UI: spr_atlas.value().find('number_0') != nullptr");
+        expect(spr_atlas.value().find("cross") != nullptr, "v0.8.15 UI: spr_atlas.value().find('cross') != nullptr");
+    }
+
+    // 5. End-to-end Engine + HudRenderer multi-texture batch verification
+    runtime::Engine engine;
+    runtime::EngineConfig cfg{};
+    cfg.graphics_backend = rhi::BackendType::Null;
+    cfg.enable_audio = false;
+    cfg.load_default_testchamber = true;
+    expect(engine.initialize(cfg).ok(), "v0.8.15 UI: engine.initialize(cfg).ok()");
+
+    const std::string liblist = "game \"Counter-Strike\"\ngamedir \"cstrike\"\n";
+    engine.register_external_asset("liblist.gam", std::vector<u8>(liblist.begin(), liblist.end()));
+    engine.register_external_asset("resource/gamemenu.res", std::vector<u8>(gm_res.begin(), gm_res.end()));
+    const std::string bg_txt = "resolution 800 600\nresource/background/800_1_a_loading.tga scaled 0 0\n";
+    engine.register_external_asset("resource/backgroundlayout.txt", std::vector<u8>(bg_txt.begin(), bg_txt.end()));
+    engine.register_external_asset("resource/background/800_1_a_loading.tga", tile_a);
+    const std::string htxt = "2\nnumber_0 640 640hud7 0 0 16 16\ncross 640 640hud7 16 0 16 16\n";
+    engine.register_external_asset("sprites/hud.txt", std::vector<u8>(htxt.begin(), htxt.end()));
+    engine.register_external_asset("sprites/640hud7.spr", spr_bytes);
+    engine.refresh_mod_from_assets();
+
+    expect(engine.vgui_scheme().is_cstrike, "v0.8.15 UI: engine.vgui_scheme().is_cstrike");
+    expect(engine.hud().has_background_texture(), "v0.8.15 UI: engine.hud().has_background_texture()");
+    expect(engine.hud().has_hud_sprites(), "v0.8.15 UI: engine.hud().has_hud_sprites()");
+    expect(engine.game_menu_entries().size() == 5u, "v0.8.15 UI: engine.game_menu_entries().size() == 5u");
+
+    // Verify categorized CS 1.6 Buy Menu (B -> 4 Rifles -> 1) + Team Select (M -> 1 Terrorist)
+    engine.mod_arsenal().set_money(16000);
+    engine.toggle_buy_menu();
+    expect(engine.is_buy_menu_open(), "v0.8.15 UI: engine.is_buy_menu_open()");
+    expect(engine.buy_menu_select_number(4), "v0.8.15 UI: engine.buy_menu_select_number(4)"); // Rifles category
+    expect(engine.buy_menu_select_number(1), "v0.8.15 UI: engine.buy_menu_select_number(1)"); // Buy first rifle
+    expect(!engine.is_buy_menu_open(), "v0.8.15 UI: !engine.is_buy_menu_open()");
+
+    engine.toggle_team_menu();
+    expect(engine.is_team_menu_open(), "v0.8.15 UI: engine.is_team_menu_open()");
+    engine.team_menu_select(1); // Switch to Terrorist
+    expect(!engine.is_team_menu_open(), "v0.8.15 UI: !engine.is_team_menu_open()");
+
+    // Verify multi-texture HudRenderer batches include Background + HudSprites + Font
+    rhi::FrameInput fi{};
+    ui::MainMenuState mm{};
+    mm.visible = true;
+    mm.in_game = false;
+    mm.is_cstrike = true;
+    mm.items = {"New Game", "Options", "Quit"};
+    engine.set_main_menu_state(mm);
+    expect(engine.render_frame(fi), "v0.8.15 UI: engine.render_frame(fi)");
+    bool saw_bg = false;
+    for (const auto& b : engine.hud().batches()) {
+        if (b.texture == ui::HudTexSlot::Background) saw_bg = true;
+    }
+    expect(saw_bg, "v0.8.15 UI: saw_bg");
+    engine.shutdown();
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -2501,10 +2672,11 @@ int main() {
     test_v0812_campaign_and_hazard_course_fixes();
     test_v0813_upgraded_multiplayer();
     test_v0814_universal_mod_and_cs_weapons();
+    test_v0815_original_hl1_and_cs_ui();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.14 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.15 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

@@ -980,6 +980,7 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
 
     const auto& font = hud_.font_atlas();
     (void)device_->upload_hud_font(rhi::WorldTextureData{font.width, font.height, font.rgba8});
+    load_original_ui_resources();
 
     initialized_ = true;
     has_world_ = false;
@@ -2443,43 +2444,397 @@ void Engine::refresh_mod_from_assets() {
     uploaded_vm_path_.clear();
     uploaded_vm_weapon_ = world::WeaponId::Count;
     upload_active_viewmodel();
+    load_original_ui_resources();
 }
+
+std::vector<u8> Engine::read_ui_asset_bytes(std::string_view rel_path) {
+    std::string norm;
+    norm.reserve(rel_path.size());
+    for (char c : rel_path) {
+        if (c == '\\') norm.push_back('/');
+        else norm.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    while (!norm.empty() && norm.front() == '/') norm.erase(norm.begin());
+
+    // 1. Check Android SAF / in-memory registered assets first
+    {
+        std::scoped_lock lock(asset_mutex_);
+        if (auto it = registered_assets_.find(norm); it != registered_assets_.end() && !it->second.empty()) {
+            return it->second;
+        }
+    }
+
+    // 2. Check active mod folder, then sibling /valve/ fallback
+    std::vector<std::filesystem::path> dirs;
+    if (!game_folder_path_.empty()) {
+        dirs.push_back(game_folder_path_);
+        const auto parent = game_folder_path_.parent_path();
+        if (!parent.empty()) {
+            const auto valve_dir = parent / "valve";
+            if (valve_dir != game_folder_path_) dirs.push_back(valve_dir);
+        }
+    }
+    for (const auto& d : active_asset_dirs_) {
+        if (std::find(dirs.begin(), dirs.end(), d) == dirs.end()) {
+            dirs.push_back(d);
+        }
+    }
+
+    std::error_code ec;
+    for (const auto& root : dirs) {
+        if (root.empty() || !std::filesystem::is_directory(root, ec) || ec) continue;
+        // Direct case-exact lookup first
+        std::filesystem::path cand = root / std::filesystem::path(rel_path);
+        if (!std::filesystem::is_regular_file(cand, ec) || ec) {
+            cand = root / std::filesystem::path(norm);
+        }
+        if (!std::filesystem::is_regular_file(cand, ec) || ec) {
+            // Case-insensitive segment walk for Linux filesystems with mixed-case Valve assets (e.g., ClientScheme.res, GameMenu.res, UI/)
+            std::filesystem::path cur = root;
+            bool ok = true;
+            std::size_t pos = 0;
+            while (pos < norm.size()) {
+                std::size_t slash = norm.find('/', pos);
+                std::string seg = (slash == std::string::npos) ? norm.substr(pos) : norm.substr(pos, slash - pos);
+                pos = (slash == std::string::npos) ? norm.size() : (slash + 1u);
+                if (seg.empty()) continue;
+                bool matched = false;
+                if (std::filesystem::is_directory(cur, ec) && !ec) {
+                    for (const auto& ent : std::filesystem::directory_iterator(cur, ec)) {
+                        if (ec) break;
+                        if (formats::to_lower_ascii(ent.path().filename().string()) == seg) {
+                            cur = ent.path();
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+                if (!matched) { ok = false; break; }
+            }
+            if (ok && std::filesystem::is_regular_file(cur, ec) && !ec) {
+                cand = cur;
+            }
+        }
+        if (std::filesystem::is_regular_file(cand, ec) && !ec) {
+            std::ifstream f(cand, std::ios::binary);
+            if (f) {
+                f.seekg(0, std::ios::end);
+                const auto sz = f.tellg();
+                if (sz > 0 && sz <= 16 * 1024 * 1024) {
+                    std::vector<u8> buf(static_cast<std::size_t>(sz));
+                    f.seekg(0, std::ios::beg);
+                    if (f.read(reinterpret_cast<char*>(buf.data()), sz)) {
+                        return buf;
+                    }
+                }
+            }
+        }
+    }
+    return {};
+}
+
+void Engine::play_ui_sound(bool click) {
+    if (click) {
+        if (audio_.has_clip("ui/buttonclick.wav")) {
+            audio_.play({"ui/buttonclick.wav", {}, false, 0.72f, 1.0f});
+        } else if (audio_.has_clip("buttons/button9.wav")) {
+            audio_.play({"buttons/button9.wav", {}, false, 0.55f, 1.0f});
+        }
+    } else {
+        if (audio_.has_clip("ui/buttonrollover.wav")) {
+            audio_.play({"ui/buttonrollover.wav", {}, false, 0.55f, 1.0f});
+        }
+    }
+}
+
+void Engine::load_original_ui_resources() {
+    const bool is_cs = (mod_manifest_.kind == formats::ModKind::CounterStrike);
+
+    // 1. VGUI2 Color Scheme (resource/ClientScheme.res -> resource/TrackerScheme.res)
+    vgui_scheme_ = formats::default_vgui_scheme(is_cs);
+    if (auto bytes = read_ui_asset_bytes("resource/ClientScheme.res"); !bytes.empty()) {
+        const std::string_view txt(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        vgui_scheme_ = formats::parse_client_scheme_res(txt, is_cs);
+    } else if (auto tbytes = read_ui_asset_bytes("resource/TrackerScheme.res"); !tbytes.empty()) {
+        const std::string_view txt(reinterpret_cast<const char*>(tbytes.data()), tbytes.size());
+        vgui_scheme_ = formats::parse_client_scheme_res(txt, is_cs);
+    }
+    hud_.set_vgui_scheme(vgui_scheme_);
+
+    // 2. Original Main Menu definition (resource/GameMenu.res)
+    game_menu_entries_.clear();
+    if (auto bytes = read_ui_asset_bytes("resource/GameMenu.res"); !bytes.empty()) {
+        const std::string_view txt(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        game_menu_entries_ = formats::parse_game_menu_res(txt);
+    }
+    if (game_menu_entries_.empty()) {
+        game_menu_entries_ = formats::default_game_menu_entries(is_cs);
+    }
+
+    // 3. Original Main Menu Background (resource/BackgroundLayout.txt + stitched 800_*_loading.tga)
+    bool bg_loaded = false;
+    if (device_) {
+        if (auto layout_bytes = read_ui_asset_bytes("resource/BackgroundLayout.txt"); !layout_bytes.empty()) {
+            const std::string_view ltxt(reinterpret_cast<const char*>(layout_bytes.data()), layout_bytes.size());
+            const auto tiles = formats::parse_background_layout(ltxt);
+            if (!tiles.empty()) {
+                auto stitched = formats::stitch_background_tiles(tiles, [&](std::string_view p) {
+                    return read_ui_asset_bytes(p);
+                });
+                if (stitched.ok() && stitched.value().width > 0 && stitched.value().height > 0) {
+                    const auto& img = stitched.value();
+                    if (device_->upload_ui_texture(rhi::UiTextureSlot::Background,
+                                                   rhi::WorldTextureData{img.width, img.height, img.rgba8}).ok()) {
+                        bg_loaded = true;
+                    }
+                }
+            }
+        }
+    }
+    hud_.set_has_background_texture(bg_loaded);
+
+    // 4. Original GoldSrc HUD Sprite Atlas (sprites/hud.txt + 640hud*.spr + radar640.spr)
+    hud_.set_hud_sprite_entries({});
+    if (device_) {
+        if (auto hud_bytes = read_ui_asset_bytes("sprites/hud.txt"); !hud_bytes.empty()) {
+            const std::string_view htxt(reinterpret_cast<const char*>(hud_bytes.data()), hud_bytes.size());
+            const auto defs = formats::parse_hud_sprite_defs(htxt);
+            if (!defs.empty()) {
+                auto atlas = formats::build_hud_sprite_atlas(defs, [&](std::string_view p) {
+                    return read_ui_asset_bytes(p);
+                });
+                if (atlas.ok() && atlas.value().width > 0 && atlas.value().height > 0) {
+                    auto& a = atlas.value();
+                    if (device_->upload_ui_texture(rhi::UiTextureSlot::HudSprites,
+                                                   rhi::WorldTextureData{a.width, a.height, a.rgba8}).ok()) {
+                        hud_.set_hud_sprite_entries(std::move(a.entries));
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Authentic UI Sounds (sound/UI/buttonrollover.wav & buttonclick.wav)
+    for (const char* sfx : {"sound/ui/buttonrollover.wav", "sound/ui/buttonclick.wav", "sound/ui/buttonclickrelease.wav"}) {
+        if (auto wav = read_ui_asset_bytes(sfx); !wav.empty()) {
+            const std::string clip_name = std::string(sfx).substr(6); // strip "sound/"
+            (void)audio_.load_wav_bytes(clip_name, wav);
+        }
+    }
+    uploaded_preview_path_.clear();
+    hud_.set_has_preview_texture(false);
+}
+
+void Engine::update_buy_preview_texture(std::string_view weapon_classname) {
+    if (!device_) return;
+    std::string short_name(weapon_classname);
+    if (short_name.rfind("weapon_", 0) == 0) short_name = short_name.substr(7);
+    const std::string path = "gfx/vgui/" + short_name + ".tga";
+    if (path == uploaded_preview_path_) return;
+    uploaded_preview_path_ = path;
+    if (auto bytes = read_ui_asset_bytes(path); !bytes.empty()) {
+        if (auto tga = formats::decode_tga(bytes); tga.ok() && tga.value().width > 0 && tga.value().height > 0) {
+            const auto& img = tga.value();
+            if (device_->upload_ui_texture(rhi::UiTextureSlot::Preview,
+                                           rhi::WorldTextureData{img.width, img.height, img.rgba8}).ok()) {
+                hud_.set_has_preview_texture(true);
+                return;
+            }
+        }
+    }
+    hud_.set_has_preview_texture(false);
+}
+
+namespace {
+int cs_weapon_buy_category(const world::DynamicWeaponDef& d) noexcept {
+    if (d.hud_slot == 2) return 1; // Pistols
+    if (d.classname == "weapon_m3" || d.classname == "weapon_xm1014") return 2; // Shotguns
+    if (d.classname == "weapon_mp5navy" || d.classname == "weapon_tmp" ||
+        d.classname == "weapon_mac10" || d.classname == "weapon_p90" ||
+        d.classname == "weapon_ump45") return 3; // SMG
+    if (d.classname == "weapon_m249") return 5; // Machine Guns
+    if (d.hud_slot == 1) return 4; // Rifles
+    return 8; // Equipment / Grenades
+}
+} // namespace
 
 void Engine::toggle_buy_menu() noexcept {
     if (!mod_arsenal_.is_active() || mod_arsenal_.profile() != world::ModProfile::CounterStrike) {
         buy_menu_open_ = false;
         return;
     }
+    team_menu_open_ = false;
     buy_menu_open_ = !buy_menu_open_;
+    buy_menu_category_ = 0;
     buy_menu_selected_ = 0;
 }
 
 void Engine::buy_menu_move(int delta) noexcept {
     if (!buy_menu_open_) return;
-    const auto items = mod_arsenal_.buy_catalog(cs_player_team_);
-    if (items.empty()) return;
-    const int n = static_cast<int>(std::min<std::size_t>(items.size(), 12u));
+    int n = 9;
+    if (buy_menu_category_ >= 1 && buy_menu_category_ <= 5) {
+        const auto all = mod_arsenal_.buy_catalog(cs_player_team_);
+        int count = 0;
+        for (const auto* d : all) {
+            if (cs_weapon_buy_category(*d) == buy_menu_category_) ++count;
+        }
+        n = std::max(1, count + 1); // +1 for 0. Back
+    } else if (buy_menu_category_ == 8) {
+        n = 7; // 6 equipment items + 0. Back
+    }
     buy_menu_selected_ = (buy_menu_selected_ + delta + n) % n;
+}
+
+bool Engine::buy_menu_select_number(int num) {
+    if (!buy_menu_open_) return false;
+    if (num == 0) {
+        if (buy_menu_category_ != 0) {
+            buy_menu_category_ = 0;
+            buy_menu_selected_ = 0;
+            play_ui_sound(true);
+        } else {
+            buy_menu_open_ = false;
+        }
+        return true;
+    }
+
+    if (buy_menu_category_ == 0) {
+        if (num >= 1 && num <= 5) {
+            buy_menu_category_ = num;
+            buy_menu_selected_ = 0;
+            play_ui_sound(true);
+            return true;
+        }
+        if (num == 6 || num == 7) {
+            // Primary (6) or Secondary (7) Ammo refill ($60)
+            const int cost = 60;
+            if (mod_arsenal_.money() >= cost) {
+                mod_arsenal_.set_money(mod_arsenal_.money() - cost);
+                mod_arsenal_.refill_all_ammo();
+                audio_.play({"items/9mmclip1.wav", {}, false, 0.70f, 1.0f});
+                return true;
+            }
+            audio_.play({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+            return false;
+        }
+        if (num == 8) {
+            buy_menu_category_ = 8;
+            buy_menu_selected_ = 0;
+            play_ui_sound(true);
+            return true;
+        }
+        return false;
+    }
+
+    if (buy_menu_category_ == 8) {
+        // Equipment: 1=Kevlar ($650), 2=Kevlar+Helmet ($1000), 3=Flashbang ($200), 4=HE ($300), 5=Smoke ($300), 6=Defuse Kit ($200)
+        if (num == 1 && mod_arsenal_.money() >= 650) {
+            mod_arsenal_.set_money(mod_arsenal_.money() - 650);
+            hud_suit_ = 100;
+            suit_f_ = 100.0f;
+            buy_menu_open_ = false;
+            audio_.play({"items/ammopickup2.wav", {}, false, 0.72f, 1.0f});
+            return true;
+        }
+        if (num == 2 && mod_arsenal_.money() >= 1000) {
+            mod_arsenal_.set_money(mod_arsenal_.money() - 1000);
+            hud_suit_ = 100;
+            suit_f_ = 100.0f;
+            cs_has_helmet_ = true;
+            buy_menu_open_ = false;
+            audio_.play({"items/ammopickup2.wav", {}, false, 0.72f, 1.0f});
+            return true;
+        }
+        if (num == 3) return mod_arsenal_.buy_weapon("weapon_flashbang", cs_player_team_) && ((buy_menu_open_ = false), upload_active_viewmodel(), true);
+        if (num == 4) return mod_arsenal_.buy_weapon("weapon_hegrenade", cs_player_team_) && ((buy_menu_open_ = false), upload_active_viewmodel(), true);
+        if (num == 5) return mod_arsenal_.buy_weapon("weapon_smokegrenade", cs_player_team_) && ((buy_menu_open_ = false), upload_active_viewmodel(), true);
+        if (num == 6 && cs_player_team_ == 2 && mod_arsenal_.money() >= 200) {
+            mod_arsenal_.set_money(mod_arsenal_.money() - 200);
+            cs_has_defuse_kit_ = true;
+            buy_menu_open_ = false;
+            audio_.play({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
+            return true;
+        }
+        audio_.play({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+        return false;
+    }
+
+    // Categories 1..5: pick Nth weapon in that category
+    const auto all = mod_arsenal_.buy_catalog(cs_player_team_);
+    int idx = 0;
+    for (const auto* d : all) {
+        if (cs_weapon_buy_category(*d) != buy_menu_category_) continue;
+        ++idx;
+        if (idx == num) {
+            const bool ok = mod_arsenal_.buy_weapon(d->classname, cs_player_team_);
+            if (ok) {
+                buy_menu_open_ = false;
+                buy_menu_category_ = 0;
+                upload_active_viewmodel();
+                audio_.play({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
+            } else {
+                audio_.play({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+            }
+            return ok;
+        }
+    }
+    return false;
 }
 
 bool Engine::buy_menu_confirm() {
     if (!buy_menu_open_) return false;
-    const auto items = mod_arsenal_.buy_catalog(cs_player_team_);
-    const std::size_t max_n = std::min<std::size_t>(items.size(), 12u);
-    if (buy_menu_selected_ < 0 || static_cast<std::size_t>(buy_menu_selected_) >= max_n) {
-        return false;
+    if (buy_menu_category_ == 0) {
+        if (buy_menu_selected_ == 8) return buy_menu_select_number(0);
+        return buy_menu_select_number(buy_menu_selected_ + 1);
     }
-    const auto* def = items[static_cast<std::size_t>(buy_menu_selected_)];
-    if (!def) return false;
-    const bool ok = mod_arsenal_.buy_weapon(def->classname, cs_player_team_);
-    if (ok) {
-        buy_menu_open_ = false;
-        upload_active_viewmodel();
-        audio_.play({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
+    if (buy_menu_category_ == 8) {
+        if (buy_menu_selected_ == 6) return buy_menu_select_number(0);
+        return buy_menu_select_number(buy_menu_selected_ + 1);
+    }
+    const auto all = mod_arsenal_.buy_catalog(cs_player_team_);
+    int count = 0;
+    for (const auto* d : all) {
+        if (cs_weapon_buy_category(*d) == buy_menu_category_) ++count;
+    }
+    if (buy_menu_selected_ >= count) return buy_menu_select_number(0);
+    return buy_menu_select_number(buy_menu_selected_ + 1);
+}
+
+void Engine::toggle_team_menu() noexcept {
+    if (mod_manifest_.kind != formats::ModKind::CounterStrike) {
+        team_menu_open_ = false;
+        return;
+    }
+    buy_menu_open_ = false;
+    team_menu_open_ = !team_menu_open_;
+    team_menu_selected_ = (cs_player_team_ == 1) ? 0 : 1;
+}
+
+void Engine::team_menu_move(int delta) noexcept {
+    if (!team_menu_open_) return;
+    team_menu_selected_ = (team_menu_selected_ + delta + 4) % 4;
+}
+
+void Engine::team_menu_select(int option) {
+    if (option == 1) {
+        cs_player_team_ = 1;
+    } else if (option == 2) {
+        cs_player_team_ = 2;
+    } else if (option == 5) {
+        cs_player_team_ = (cs_player_team_ == 1) ? 2 : 1;
+    } else if (option == 6) {
+        team_menu_open_ = false;
+        play_ui_sound(true);
+        return;
     } else {
-        audio_.play({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+        return;
     }
-    return ok;
+    team_menu_open_ = false;
+    cs_has_helmet_ = false;
+    cs_has_defuse_kit_ = false;
+    mod_arsenal_.reset_loadout(cs_player_team_);
+    upload_active_viewmodel();
+    play_ui_sound(true);
 }
 
 void Engine::select_weapon(world::WeaponId id) {
@@ -4463,6 +4818,11 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 st.crosshair_gap_px = mod_arsenal_.crosshair_gap();
             }
             if (mod_arsenal_.profile() == world::ModProfile::CounterStrike) {
+                st.is_cstrike = true;
+                st.has_helmet = cs_has_helmet_;
+                st.has_defuse_kit = cs_has_defuse_kit_;
+                st.player_team = cs_player_team_;
+                st.player_yaw_rad = effective.camera_yaw;
                 st.crosshair_green = true;
                 st.show_money = true;
                 st.money_amount = mod_arsenal_.money();
@@ -4472,24 +4832,76 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 else if (zoom_fov > 1.0f && zoom_fov < 80.0f) st.weapon_mode_tag = "ZOOM 2X";
                 const auto& rs = cs_round_.state();
                 const int sec = std::max(0, static_cast<int>(std::ceil(rs.phase_timer_s)));
-                char rbuf[96];
-                std::snprintf(rbuf, sizeof(rbuf), "R%d | %02d:%02d | CT %d - T %d%s",
-                              rs.round_number, sec / 60, sec % 60, rs.ct_score, rs.t_score,
-                              rs.bomb_planted ? " | C4 PLANTED" : "");
-                st.cs_round_banner = rs.winner_banner.empty() ? std::string(rbuf) : rs.winner_banner;
+                st.cs_round_time_s = sec;
+                st.cs_ct_score = rs.ct_score;
+                st.cs_t_score = rs.t_score;
+                st.cs_round_banner = rs.winner_banner;
                 st.cs_bomb_planted = rs.bomb_planted;
+                st.team_menu_open = team_menu_open_;
+                st.team_menu_selected = team_menu_selected_;
                 if (buy_menu_open_) {
                     st.buy_menu_open = true;
-                    st.buy_menu_title = std::string("BUY MENU  ($") + std::to_string(mod_arsenal_.money()) +
-                                        (cs_player_team_ == 1 ? " - TERRORIST)" : " - COUNTER-TERRORIST)");
                     st.buy_menu_selected = buy_menu_selected_;
-                    const auto bcat = mod_arsenal_.buy_catalog(cs_player_team_);
-                    const std::size_t max_b = std::min<std::size_t>(bcat.size(), 12u);
-                    for (std::size_t i = 0; i < max_b; ++i) {
-                        st.buy_menu_items.push_back(
-                            std::to_string(i + 1) + ". " + bcat[i]->display_name +
-                            "  ($" + std::to_string(bcat[i]->price) + ")"
-                        );
+                    const std::string team_tag = (cs_player_team_ == 1) ? "TERRORIST" : "COUNTER-TERRORIST";
+                    if (buy_menu_category_ == 0) {
+                        st.buy_menu_title = "BUY MENU  ($" + std::to_string(mod_arsenal_.money()) + " - " + team_tag + ")";
+                        st.buy_menu_items = {
+                            "1. PISTOLS",
+                            "2. SHOTGUNS",
+                            "3. SMG",
+                            "4. RIFLES",
+                            "5. MACHINE GUNS",
+                            "6. PRIMARY AMMO  ($60)",
+                            "7. SECONDARY AMMO  ($60)",
+                            "8. EQUIPMENT",
+                            "0. EXIT"
+                        };
+                        st.buy_preview_name = "SELECT CATEGORY";
+                        st.buy_preview_price = "$" + std::to_string(mod_arsenal_.money()) + " AVAILABLE";
+                        st.buy_preview_clip = "PRESS 1-8 TO BUY";
+                        hud_.set_has_preview_texture(false);
+                    } else if (buy_menu_category_ == 8) {
+                        st.buy_menu_title = "EQUIPMENT  ($" + std::to_string(mod_arsenal_.money()) + ")";
+                        st.buy_menu_items = {
+                            "1. KEVLAR VEST  ($650)",
+                            "2. KEVLAR + HELMET  ($1000)",
+                            "3. FLASHBANG  ($200)",
+                            "4. HE GRENADE  ($300)",
+                            "5. SMOKE GRENADE  ($300)",
+                            "6. DEFUSAL KIT  ($200)",
+                            "0. BACK"
+                        };
+                        st.buy_preview_name = (buy_menu_selected_ >= 0 && buy_menu_selected_ < 6)
+                            ? st.buy_menu_items[static_cast<std::size_t>(buy_menu_selected_)]
+                            : "BACK TO CATEGORIES";
+                        st.buy_preview_price = "$" + std::to_string(mod_arsenal_.money()) + " AVAILABLE";
+                        hud_.set_has_preview_texture(false);
+                    } else {
+                        static constexpr const char* kCatNames[] = {"", "PISTOLS", "SHOTGUNS", "SMG", "RIFLES", "MACHINE GUNS"};
+                        st.buy_menu_title = std::string(kCatNames[buy_menu_category_]) + "  ($" + std::to_string(mod_arsenal_.money()) + ")";
+                        const auto bcat = mod_arsenal_.buy_catalog(cs_player_team_);
+                        std::vector<const world::DynamicWeaponDef*> filtered;
+                        for (const auto* d : bcat) {
+                            if (cs_weapon_buy_category(*d) == buy_menu_category_) filtered.push_back(d);
+                        }
+                        for (std::size_t i = 0; i < filtered.size(); ++i) {
+                            st.buy_menu_items.push_back(
+                                std::to_string(i + 1) + ". " + filtered[i]->display_name +
+                                "  ($" + std::to_string(filtered[i]->price) + ")"
+                            );
+                        }
+                        st.buy_menu_items.push_back("0. BACK");
+                        if (buy_menu_selected_ >= 0 && static_cast<std::size_t>(buy_menu_selected_) < filtered.size()) {
+                            const auto* sel = filtered[static_cast<std::size_t>(buy_menu_selected_)];
+                            st.buy_preview_name = sel->display_name;
+                            st.buy_preview_price = "$" + std::to_string(sel->price);
+                            st.buy_preview_clip = std::to_string(sel->clip_size) + " / " + std::to_string(sel->max_reserve);
+                            st.buy_preview_caliber = std::to_string(static_cast<int>(sel->damage)) + " DMG";
+                            st.buy_preview_origin = (sel->alt_mode == world::WeaponAltMode::SilencerToggle ? "SUPPRESSOR" : (sel->alt_mode == world::WeaponAltMode::BurstToggle ? "3-ROUND BURST" : ((sel->alt_mode == world::WeaponAltMode::SingleZoom || sel->alt_mode == world::WeaponAltMode::DualZoom) ? "OPTICAL SCOPE" : "STANDARD")));
+                            update_buy_preview_texture(sel->classname);
+                        } else {
+                            hud_.set_has_preview_texture(false);
+                        }
                     }
                 }
             }
@@ -4533,7 +4945,13 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         st.is_multiplayer = net_client_.is_connected();
         st.chat_lines = chat_lines_;
         st.kill_feed = kill_feed_;
-        st.show_scoreboard = scoreboard_open_ && net_client_.is_connected();
+        st.show_scoreboard = scoreboard_open_ && (net_client_.is_connected() || st.is_cstrike);
+        if (st.show_scoreboard && !net_client_.is_connected()) {
+            st.scoreboard.push_back(ui::HudScoreEntry{
+                console_.get_string("name", "Player"),
+                0, 0, 0, cs_player_team_, true, player_dead_
+            });
+        }
         st.hitmarker_alpha = std::clamp(hitmarker_timer_ / 0.25f, 0.0f, 1.0f);
         st.hitmarker_kill = hitmarker_kill_;
         st.chat_input_open = chat_input_open_;
@@ -4637,6 +5055,18 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         });
     }
     device_->update_hud_vertices(gpu_hud);
+    const auto& hud_b = hud_.batches();
+    std::vector<rhi::HudDrawBatch> gpu_batches;
+    gpu_batches.reserve(hud_b.size());
+    for (const auto& b : hud_b) {
+        gpu_batches.push_back(rhi::HudDrawBatch{
+            b.first_vertex,
+            b.vertex_count,
+            static_cast<rhi::UiTextureSlot>(b.texture),
+            b.additive
+        });
+    }
+    device_->update_hud_batches(gpu_batches);
 
     const bool ok = device_->render_demo_frame(effective);
     if (ok) {

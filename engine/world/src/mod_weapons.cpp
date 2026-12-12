@@ -1896,6 +1896,15 @@ bool ModArsenal::buy_weapon(std::string_view classname, u8 team) {
     return give_weapon(def.classname, true);
 }
 
+void ModArsenal::refill_all_ammo() noexcept {
+    const std::size_t n = std::min(catalog_.size(), slots_.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        if (slots_[i].owned && !catalog_[i].melee && !catalog_[i].is_c4) {
+            slots_[i].reserve = catalog_[i].max_reserve;
+        }
+    }
+}
+
 std::vector<const DynamicWeaponDef*> ModArsenal::buy_catalog(u8 team) const {
     std::vector<const DynamicWeaponDef*> out;
     out.reserve(catalog_.size());

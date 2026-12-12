@@ -24,7 +24,9 @@ public:
     [[nodiscard]] virtual Result<bool> upload_skybox(const std::array<WorldTextureData, 6>& faces) = 0;
     [[nodiscard]] virtual Result<bool> upload_sprites(const SpriteUploadData& sprites) = 0;
     [[nodiscard]] virtual Result<bool> upload_hud_font(const WorldTextureData& atlas) = 0;
+    [[nodiscard]] virtual Result<bool> upload_ui_texture(UiTextureSlot slot, const WorldTextureData& texture) = 0;
     virtual void update_hud_vertices(std::span<const HudVertexData> vertices) = 0;
+    virtual void update_hud_batches(std::span<const HudDrawBatch> batches) = 0;
     [[nodiscard]] virtual Result<bool> upload_viewmodel(const ViewmodelUploadData& vm) = 0;
     virtual void update_viewmodel_vertices(std::span<const WorldVertexData> vertices) = 0;
     [[nodiscard]] virtual Result<bool> upload_dynamic_entity_textures(std::span<const WorldTextureData> textures) = 0;

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
+#include <cstdio>
 #include <sstream>
 
 namespace gsr::ui {
@@ -96,42 +98,66 @@ constexpr u32 kCellSize  = 16;
 int ascii_to_cell(char c) noexcept {
     const unsigned char uc = static_cast<unsigned char>(std::toupper(static_cast<unsigned char>(c)));
     if (uc < 32 || uc >= 127) return -1;
-    // Map ASCII 32..126 to cells 1..95 (cell 0 is reserved solid white block)
     return static_cast<int>(uc - 31);
 }
 
-struct MenuWindow {
+struct MenuLayout {
+    f32 item_x = 0.0f;
+    f32 item_w = 0.0f;
+    f32 start_y = 0.0f;
+    f32 row_h = 0.0f;
+    f32 dlg_x = 0.0f;
+    f32 dlg_y = 0.0f;
+    f32 dlg_w = 0.0f;
+    f32 dlg_h = 0.0f;
     std::size_t first_idx = 0;
     std::size_t vis_count = 0;
 };
 
-MenuWindow compute_menu_window(
-    const MainMenuState& menu,
-    f32 screen_h,
-    f32 ui_s,
-    f32 start_y,
-    f32 row_h
-) noexcept {
-    const f32 footer_y = screen_h - 48.0f * ui_s;
-    const f32 avail_h = std::max(0.0f, footer_y - start_y - 8.0f * ui_s);
-    const std::size_t max_vis = (row_h > 1e-3f) ? static_cast<std::size_t>(avail_h / row_h) : 0u;
-    if (max_vis == 0u || menu.items.empty()) {
-        return {0u, 0u};
+MenuLayout compute_menu_layout(const MainMenuState& menu, f32 screen_w, f32 screen_h) noexcept {
+    MenuLayout lo{};
+    const f32 ui_s = std::clamp(std::min(screen_w / 1280.0f, screen_h / 720.0f), 0.50f, 1.85f);
+
+    if (!menu.is_dialog) {
+        // Authentic Valve GoldSrc / VGUI2 bottom-left GameMenu.res layout over original TGA background!
+        const bool compact = (menu.items.size() > 8u);
+        lo.row_h = (compact ? 28.0f : 34.0f) * ui_s;
+        lo.item_x = 64.0f * ui_s;
+        lo.item_w = std::min(360.0f * ui_s, screen_w * 0.45f);
+        const f32 bottom_margin = 76.0f * ui_s;
+        const f32 max_list_h = std::max(lo.row_h, screen_h * 0.52f);
+        const std::size_t max_vis = std::max<std::size_t>(1u, static_cast<std::size_t>(max_list_h / lo.row_h));
+        lo.vis_count = std::min(menu.items.size(), max_vis);
+        const f32 list_h = static_cast<f32>(lo.vis_count) * lo.row_h;
+        lo.start_y = std::max(140.0f * ui_s, screen_h - bottom_margin - list_h);
+    } else {
+        // Authentic centered VGUI2 beveled dialog window (Options, New Game, Find Servers, etc.)
+        lo.dlg_w = std::min(620.0f * ui_s, screen_w * 0.84f);
+        lo.row_h = 32.0f * ui_s;
+        const f32 max_body_h = std::max(lo.row_h * 4.0f, screen_h * 0.62f);
+        const std::size_t max_vis = std::max<std::size_t>(1u, static_cast<std::size_t>(max_body_h / lo.row_h));
+        lo.vis_count = std::min(menu.items.size(), max_vis);
+        const f32 list_h = static_cast<f32>(std::max<std::size_t>(lo.vis_count, 3u)) * lo.row_h;
+        lo.dlg_h = 84.0f * ui_s + list_h + 46.0f * ui_s;
+        lo.dlg_x = (screen_w - lo.dlg_w) * 0.5f;
+        lo.dlg_y = (screen_h - lo.dlg_h) * 0.5f;
+        lo.item_x = lo.dlg_x + 18.0f * ui_s;
+        lo.item_w = lo.dlg_w - 36.0f * ui_s;
+        lo.start_y = lo.dlg_y + 74.0f * ui_s;
     }
-    if (menu.items.size() <= max_vis) {
-        return {0u, menu.items.size()};
+
+    if (menu.items.size() > lo.vis_count && lo.vis_count > 0u) {
+        const std::size_t sel = static_cast<std::size_t>(
+            std::clamp(menu.selected_index, 0, static_cast<int>(menu.items.size() - 1u))
+        );
+        if (sel >= lo.vis_count) {
+            lo.first_idx = sel - lo.vis_count + 1u;
+        }
+        if (lo.first_idx + lo.vis_count > menu.items.size()) {
+            lo.first_idx = menu.items.size() - lo.vis_count;
+        }
     }
-    const std::size_t sel = static_cast<std::size_t>(
-        std::clamp(menu.selected_index, 0, static_cast<int>(menu.items.size() - 1u))
-    );
-    std::size_t first = 0u;
-    if (sel >= max_vis) {
-        first = sel - max_vis + 1u;
-    }
-    if (first + max_vis > menu.items.size()) {
-        first = menu.items.size() - max_vis;
-    }
-    return {first, max_vis};
+    return lo;
 }
 
 } // namespace
@@ -143,7 +169,6 @@ std::vector<HudSpriteDef> parse_hud_txt(std::string_view text) {
     bool first_line = true;
 
     while (std::getline(iss, line)) {
-        // Strip comments
         if (const auto pos = line.find("//"); pos != std::string::npos) {
             line.erase(pos);
         }
@@ -153,7 +178,6 @@ std::vector<HudSpriteDef> parse_hud_txt(std::string_view text) {
 
         if (first_line) {
             first_line = false;
-            // First line of GoldSrc hud.txt is the total sprite count integer
             bool all_digits = !first_tok.empty();
             for (char c : first_tok) {
                 if (!std::isdigit(static_cast<unsigned char>(c))) all_digits = false;
@@ -172,7 +196,15 @@ std::vector<HudSpriteDef> parse_hud_txt(std::string_view text) {
 
 HudRenderer::HudRenderer() {
     build_bitmap_font_atlas();
-    vertices_.reserve(1024);
+    vertices_.reserve(2048);
+    batches_.reserve(16);
+}
+
+const formats::HudSpriteAtlasEntry* HudRenderer::find_hud_sprite(std::string_view name) const noexcept {
+    for (const auto& e : sprite_entries_) {
+        if (e.name == name) return &e;
+    }
+    return nullptr;
 }
 
 void HudRenderer::build_bitmap_font_atlas() {
@@ -189,14 +221,12 @@ void HudRenderer::build_bitmap_font_atlas() {
         atlas_.rgba8[idx + 3] = a;
     };
 
-    // Cell 0: solid white block for FillRGBA quads
     for (u32 y = 0; y < kCellSize; ++y) {
         for (u32 x = 0; x < kCellSize; ++x) {
             set_px(x, y, 255u);
         }
     }
 
-    // Rasterize each 5x7 glyph scaled 2x cleanly into its 16x16 cell (centered at +3,+1)
     for (const auto& g : kGlyphs) {
         const int cell = ascii_to_cell(g.ch);
         if (cell <= 0) continue;
@@ -222,10 +252,12 @@ void HudRenderer::begin_frame(f32 screen_w, f32 screen_h) noexcept {
     screen_w_ = std::max(1.0f, screen_w);
     screen_h_ = std::max(1.0f, screen_h);
     vertices_.clear();
+    batches_.clear();
     current_vert_limit_ = kMaxHudVerts - kReservedCriticalVerts;
 }
 
 void HudRenderer::push_quad(
+    HudTexSlot slot, bool additive,
     f32 x, f32 y, f32 w, f32 h,
     f32 u0, f32 v0, f32 u1, f32 v1,
     f32 r, f32 g, f32 b, f32 a
@@ -233,6 +265,7 @@ void HudRenderer::push_quad(
     if (vertices_.size() + 6u > current_vert_limit_ || vertices_.size() + 6u > kMaxHudVerts) {
         return;
     }
+    const u32 first = static_cast<u32>(vertices_.size());
     const HudVertex v_tl{{x,     y    }, {u0, v0}, {r, g, b, a}};
     const HudVertex v_tr{{x + w, y    }, {u1, v0}, {r, g, b, a}};
     const HudVertex v_br{{x + w, y + h}, {u1, v1}, {r, g, b, a}};
@@ -243,13 +276,31 @@ void HudRenderer::push_quad(
     vertices_.push_back(v_tl);
     vertices_.push_back(v_br);
     vertices_.push_back(v_bl);
+
+    if (!batches_.empty() &&
+        batches_.back().texture == slot &&
+        batches_.back().additive == additive &&
+        batches_.back().first_vertex + batches_.back().vertex_count == first) {
+        batches_.back().vertex_count += 6u;
+    } else {
+        batches_.push_back(HudBatch{first, 6u, slot, additive});
+    }
 }
 
 void HudRenderer::draw_rect(f32 x, f32 y, f32 w, f32 h, f32 r, f32 g, f32 b, f32 a) {
-    // Sample strictly inside cell 0's solid white block
     const f32 u = 8.0f / static_cast<f32>(atlas_.width);
     const f32 v = 8.0f / static_cast<f32>(atlas_.height);
-    push_quad(x, y, w, h, u, v, u, v, r, g, b, a);
+    push_quad(HudTexSlot::Font, false, x, y, w, h, u, v, u, v, r, g, b, a);
+}
+
+void HudRenderer::draw_textured_rect(
+    HudTexSlot slot,
+    f32 x, f32 y, f32 w, f32 h,
+    f32 u0, f32 v0, f32 u1, f32 v1,
+    f32 r, f32 g, f32 b, f32 a,
+    bool additive
+) {
+    push_quad(slot, additive, x, y, w, h, u0, v0, u1, v1, r, g, b, a);
 }
 
 void HudRenderer::draw_text(f32 x, f32 y, f32 scale, std::string_view text, f32 r, f32 g, f32 b, f32 a) {
@@ -262,9 +313,7 @@ void HudRenderer::draw_text(f32 x, f32 y, f32 scale, std::string_view text, f32 
     f32 cur_x = x;
     f32 cur_y = y;
     for (char ch : text) {
-        if (ch == '\r') {
-            continue;
-        }
+        if (ch == '\r') continue;
         if (ch == '\n') {
             cur_x = x;
             cur_y += line_advance;
@@ -288,10 +337,107 @@ void HudRenderer::draw_text(f32 x, f32 y, f32 scale, std::string_view text, f32 
             const f32 v0 = (static_cast<f32>(cy) + 0.5f) * inv_h;
             const f32 u1 = (static_cast<f32>(cx + kCellSize) - 0.5f) * inv_w;
             const f32 v1 = (static_cast<f32>(cy + kCellSize) - 0.5f) * inv_h;
-            push_quad(cur_x, cur_y, cell_px, cell_px, u0, v0, u1, v1, r, g, b, a);
+            push_quad(HudTexSlot::Font, false, cur_x, cur_y, cell_px, cell_px, u0, v0, u1, v1, r, g, b, a);
         }
         cur_x += advance;
     }
+}
+
+void HudRenderer::draw_vgui_window(f32 x, f32 y, f32 w, f32 h, f32 ui_s, std::string_view title) {
+    const auto& sc = scheme_;
+    const f32 b = std::max(1.0f, 1.5f * ui_s);
+    const f32 hdr_h = 30.0f * ui_s;
+
+    // Main VGUI2 window fill
+    draw_rect(x, y, w, h, sc.window_bg.r, sc.window_bg.g, sc.window_bg.b, sc.window_bg.a);
+    // Title bar strip
+    draw_rect(x + b, y + b, w - b * 2.0f, hdr_h, sc.title_bg.r, sc.title_bg.g, sc.title_bg.b, 0.98f);
+    // Outer 1px raised VGUI2 bevel (bright top/left, dark bottom/right)
+    draw_rect(x, y, w, b, sc.border_bright.r, sc.border_bright.g, sc.border_bright.b, 1.0f);
+    draw_rect(x, y, b, h, sc.border_bright.r, sc.border_bright.g, sc.border_bright.b, 1.0f);
+    draw_rect(x, y + h - b, w, b, sc.border_dark.r, sc.border_dark.g, sc.border_dark.b, 1.0f);
+    draw_rect(x + w - b, y, b, h, sc.border_dark.r, sc.border_dark.g, sc.border_dark.b, 1.0f);
+    // Title separator line
+    draw_rect(x + b, y + hdr_h + b, w - b * 2.0f, b, sc.border_dark.r, sc.border_dark.g, sc.border_dark.b, 0.90f);
+
+    if (!title.empty()) {
+        draw_text(x + 12.0f * ui_s, y + 7.0f * ui_s, 0.92f * ui_s, title,
+                  sc.text_bright.r, sc.text_bright.g, sc.text_bright.b, 1.0f);
+    }
+}
+
+void HudRenderer::draw_vgui_panel(f32 x, f32 y, f32 w, f32 h, bool sunken) {
+    const auto& sc = scheme_;
+    const f32 b = 1.0f;
+    draw_rect(x, y, w, h, sc.panel_bg.r, sc.panel_bg.g, sc.panel_bg.b, 0.95f);
+    const auto& tl = sunken ? sc.border_dark : sc.border_bright;
+    const auto& br = sunken ? sc.border_bright : sc.border_dark;
+    draw_rect(x, y, w, b, tl.r, tl.g, tl.b, 1.0f);
+    draw_rect(x, y, b, h, tl.r, tl.g, tl.b, 1.0f);
+    draw_rect(x, y + h - b, w, b, br.r, br.g, br.b, 1.0f);
+    draw_rect(x + w - b, y, b, h, br.r, br.g, br.b, 1.0f);
+}
+
+void HudRenderer::draw_vgui_button(f32 x, f32 y, f32 w, f32 h, f32 ui_s, std::string_view label, bool selected) {
+    const auto& sc = scheme_;
+    const f32 b = 1.0f;
+    const auto& bg = selected ? sc.button_hover : sc.button_bg;
+    draw_rect(x, y, w, h, bg.r, bg.g, bg.b, 0.96f);
+    const auto& tl = selected ? sc.accent : sc.border_bright;
+    const auto& br = sc.border_dark;
+    draw_rect(x, y, w, b, tl.r, tl.g, tl.b, 1.0f);
+    draw_rect(x, y, b, h, tl.r, tl.g, tl.b, 1.0f);
+    draw_rect(x, y + h - b, w, b, br.r, br.g, br.b, 1.0f);
+    draw_rect(x + w - b, y, b, h, br.r, br.g, br.b, 1.0f);
+
+    const auto& tc = selected ? sc.accent : sc.text_normal;
+    draw_text(x + 10.0f * ui_s, y + (h - 14.0f * ui_s) * 0.5f, 0.86f * ui_s, label, tc.r, tc.g, tc.b, 1.0f);
+}
+
+bool HudRenderer::draw_hud_sprite(
+    std::string_view name, f32 x, f32 y, f32 scale, f32 r, f32 g, f32 b, f32 a
+) {
+    const auto* e = find_hud_sprite(name);
+    if (!e || e->width <= 0 || e->height <= 0) return false;
+    draw_textured_rect(
+        HudTexSlot::HudSprites,
+        x, y,
+        static_cast<f32>(e->width) * scale,
+        static_cast<f32>(e->height) * scale,
+        e->u0, e->v0, e->u1, e->v1,
+        r, g, b, a,
+        e->additive
+    );
+    return true;
+}
+
+void HudRenderer::draw_hud_number(int value, f32 x, f32 y, f32 scale, f32 r, f32 g, f32 b, f32 a) {
+    const std::string digits = std::to_string(std::max(0, value));
+    const auto* zero = find_hud_sprite("number_0");
+    if (zero && zero->width > 0) {
+        f32 cx = x;
+        for (char c : digits) {
+            if (c < '0' || c > '9') continue;
+            char sname[16];
+            std::snprintf(sname, sizeof(sname), "number_%c", c);
+            const auto* d = find_hud_sprite(sname);
+            if (d && d->width > 0) {
+                draw_textured_rect(
+                    HudTexSlot::HudSprites,
+                    cx, y,
+                    static_cast<f32>(d->width) * scale,
+                    static_cast<f32>(d->height) * scale,
+                    d->u0, d->v0, d->u1, d->v1,
+                    r, g, b, a,
+                    d->additive
+                );
+                cx += static_cast<f32>(d->width) * scale;
+            }
+        }
+        return;
+    }
+    // Fallback crisp bitmap digits when sprites/hud.txt wasn't loaded
+    draw_text(x, y + 3.0f * scale, 1.45f * scale, digits, r, g, b, a);
 }
 
 void HudRenderer::draw_crosshair(f32 r, f32 g, f32 b, f32 a) {
@@ -309,32 +455,265 @@ void HudRenderer::draw_crosshair(f32 r, f32 g, f32 b, f32 a) {
     draw_rect(cx - 1.0f, cy - 1.0f, 2.0f, 2.0f, r, g, b, a);
 }
 
+void HudRenderer::draw_cs_radar(const HudStatusState& state, f32 ui_s) {
+    const f32 pad = 16.0f * ui_s;
+    const f32 size = 128.0f * ui_s;
+    const f32 cx = pad + size * 0.5f;
+    const f32 cy = pad + size * 0.5f;
+    const f32 rad = size * 0.46f;
+
+    // Prefer authentic sprites/radar640.spr if loaded!
+    if (const auto* rspr = find_hud_sprite("radar"); rspr && rspr->width > 0) {
+        draw_textured_rect(
+            HudTexSlot::HudSprites,
+            pad, pad, size, size,
+            rspr->u0, rspr->v0, rspr->u1, rspr->v1,
+            0.70f, 1.00f, 0.72f, 0.85f,
+            false
+        );
+    } else {
+        // Authentic CS 1.6 translucent green circular radar disc approximation
+        constexpr int kSteps = 10;
+        for (int i = -kSteps; i <= kSteps; ++i) {
+            const f32 t = static_cast<f32>(i) / static_cast<f32>(kSteps + 1);
+            const f32 half_w = rad * std::sqrt(std::max(0.0f, 1.0f - t * t));
+            const f32 band_h = (rad * 2.0f) / static_cast<f32>(kSteps * 2 + 1) + 1.0f;
+            draw_rect(cx - half_w, cy + t * rad - band_h * 0.5f, half_w * 2.0f, band_h, 0.08f, 0.28f, 0.14f, 0.52f);
+        }
+        // Radar axes
+        draw_rect(cx - rad, cy - 0.5f, rad * 2.0f, 1.0f, 0.45f, 0.88f, 0.52f, 0.55f);
+        draw_rect(cx - 0.5f, cy - rad, 1.0f, rad * 2.0f, 0.45f, 0.88f, 0.52f, 0.55f);
+    }
+
+    // Center player blip (facing-up white marker) + North indicator rotated by player yaw
+    draw_rect(cx - 3.0f * ui_s, cy - 3.0f * ui_s, 6.0f * ui_s, 6.0f * ui_s, 0.95f, 1.0f, 0.95f, 0.95f);
+    const f32 nx = cx + std::sin(-state.player_yaw_rad) * (rad * 0.82f);
+    const f32 ny = cy - std::cos(-state.player_yaw_rad) * (rad * 0.82f);
+    draw_text(nx - 4.0f * ui_s, ny - 6.0f * ui_s, 0.58f * ui_s, "N", 0.75f, 1.0f, 0.78f, 0.90f);
+
+    if (state.cs_bomb_planted) {
+        draw_rect(cx + 14.0f * ui_s, cy - 18.0f * ui_s, 6.0f * ui_s, 6.0f * ui_s, 1.0f, 0.15f, 0.12f, 0.98f);
+    }
+}
+
+void HudRenderer::draw_cs_buy_menu_vgui(const HudStatusState& state, f32 ui_s) {
+    const auto& sc = scheme_;
+    const f32 win_w = std::min(760.0f * ui_s, screen_w_ * 0.88f);
+    const f32 win_h = std::min(480.0f * ui_s, screen_h_ * 0.80f);
+    const f32 wx = (screen_w_ - win_w) * 0.5f;
+    const f32 wy = (screen_h_ - win_h) * 0.5f;
+
+    const std::string title = state.buy_menu_title.empty() ? "BUY EQUIPMENT" : state.buy_menu_title;
+    draw_vgui_window(wx, wy, win_w, win_h, ui_s, title);
+
+    // Left column: numbered VGUI2 buy buttons (1..8 + 0 Cancel)
+    const f32 left_x = wx + 18.0f * ui_s;
+    const f32 left_y = wy + 46.0f * ui_s;
+    const f32 left_w = win_w * 0.44f;
+    const f32 row_h = 34.0f * ui_s;
+    const std::size_t max_rows = std::min<std::size_t>(state.buy_menu_items.size(), 10u);
+    for (std::size_t i = 0; i < max_rows; ++i) {
+        const bool sel = (static_cast<int>(i) == state.buy_menu_selected);
+        draw_vgui_button(left_x, left_y + static_cast<f32>(i) * (row_h + 4.0f * ui_s),
+                         left_w, row_h, ui_s, state.buy_menu_items[i], sel);
+    }
+
+    // Right column: authentic CS 1.6 sunken weapon preview & specs panel
+    const f32 right_x = left_x + left_w + 18.0f * ui_s;
+    const f32 right_w = win_w - (right_x - wx) - 18.0f * ui_s;
+    const f32 right_h = win_h - 92.0f * ui_s;
+    draw_vgui_panel(right_x, left_y, right_w, right_h, true);
+
+    const f32 img_h = right_h * 0.48f;
+    if (has_preview_tex_) {
+        draw_textured_rect(
+            HudTexSlot::Preview,
+            right_x + 12.0f * ui_s, left_y + 12.0f * ui_s,
+            right_w - 24.0f * ui_s, img_h - 12.0f * ui_s,
+            0.0f, 0.0f, 1.0f, 1.0f,
+            1.0f, 1.0f, 1.0f, 1.0f,
+            false
+        );
+    } else {
+        draw_rect(right_x + 12.0f * ui_s, left_y + 12.0f * ui_s,
+                  right_w - 24.0f * ui_s, img_h - 12.0f * ui_s,
+                  0.10f, 0.12f, 0.09f, 0.85f);
+        draw_text(right_x + 24.0f * ui_s, left_y + img_h * 0.45f, 1.05f * ui_s,
+                  state.buy_preview_name.empty() ? "COUNTER-STRIKE 1.6" : state.buy_preview_name,
+                  sc.accent.r, sc.accent.g, sc.accent.b, 0.95f);
+    }
+
+    f32 sy = left_y + img_h + 14.0f * ui_s;
+    const f32 lh = 22.0f * ui_s;
+    if (!state.buy_preview_name.empty()) {
+        draw_text(right_x + 14.0f * ui_s, sy, 0.96f * ui_s, state.buy_preview_name,
+                  sc.text_bright.r, sc.text_bright.g, sc.text_bright.b, 1.0f);
+        sy += lh + 4.0f * ui_s;
+    }
+    if (!state.buy_preview_price.empty()) {
+        draw_text(right_x + 14.0f * ui_s, sy, 0.84f * ui_s, "PRICE:   " + state.buy_preview_price,
+                  sc.hud_money.r, sc.hud_money.g, sc.hud_money.b, 0.98f);
+        sy += lh;
+    }
+    if (!state.buy_preview_clip.empty()) {
+        draw_text(right_x + 14.0f * ui_s, sy, 0.80f * ui_s, "CLIP:    " + state.buy_preview_clip,
+                  sc.text_normal.r, sc.text_normal.g, sc.text_normal.b, 0.95f);
+        sy += lh;
+    }
+    if (!state.buy_preview_caliber.empty()) {
+        draw_text(right_x + 14.0f * ui_s, sy, 0.80f * ui_s, "CALIBER: " + state.buy_preview_caliber,
+                  sc.text_normal.r, sc.text_normal.g, sc.text_normal.b, 0.95f);
+        sy += lh;
+    }
+    if (!state.buy_preview_origin.empty()) {
+        draw_text(right_x + 14.0f * ui_s, sy, 0.78f * ui_s, "ORIGIN:  " + state.buy_preview_origin,
+                  sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.92f);
+    }
+
+    draw_text(wx + 18.0f * ui_s, wy + win_h - 28.0f * ui_s, 0.72f * ui_s,
+              "1-8 SELECT  |  UP/DOWN + ENTER  |  0 / B / ESC CANCEL",
+              sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
+}
+
+void HudRenderer::draw_cs_team_menu_vgui(const HudStatusState& state, f32 ui_s) {
+    const auto& sc = scheme_;
+    const f32 win_w = std::min(520.0f * ui_s, screen_w_ * 0.78f);
+    const f32 win_h = 286.0f * ui_s;
+    const f32 wx = (screen_w_ - win_w) * 0.5f;
+    const f32 wy = (screen_h_ - win_h) * 0.5f;
+
+    draw_vgui_window(wx, wy, win_w, win_h, ui_s, "SELECT TEAM");
+
+    constexpr std::array<std::string_view, 4> kTeams = {
+        "1. TERRORIST FORCE",
+        "2. COUNTER-TERRORIST FORCE",
+        "5. AUTO-ASSIGN",
+        "6. SPECTATE"
+    };
+    for (std::size_t i = 0; i < kTeams.size(); ++i) {
+        const bool sel = (static_cast<int>(i) == state.team_menu_selected);
+        draw_vgui_button(wx + 20.0f * ui_s, wy + 52.0f * ui_s + static_cast<f32>(i) * 44.0f * ui_s,
+                         win_w - 40.0f * ui_s, 36.0f * ui_s, ui_s, kTeams[i], sel);
+    }
+    draw_text(wx + 20.0f * ui_s, wy + win_h - 30.0f * ui_s, 0.72f * ui_s,
+              "PRESS 1, 2, 5, 6 OR ENTER  |  M / ESC CANCEL",
+              sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
+}
+
+void HudRenderer::draw_scoreboard_vgui(const HudStatusState& state, f32 ui_s) {
+    const auto& sc = scheme_;
+    const f32 sb_w = std::min(640.0f * ui_s, screen_w_ * 0.88f);
+    const f32 row_h = 24.0f * ui_s;
+    const std::size_t extra_rows = state.is_cstrike ? 4u : 2u;
+    const f32 sb_h = (static_cast<f32>(state.scoreboard.size() + extra_rows) + 1.5f) * row_h + 26.0f * ui_s;
+    const f32 sx = (screen_w_ - sb_w) * 0.5f;
+    const f32 sy = (screen_h_ - sb_h) * 0.5f;
+
+    const std::string title = state.map_label.empty()
+        ? (state.is_cstrike ? "COUNTER-STRIKE SCOREBOARD" : "HALF-LIFE SCOREBOARD")
+        : ((state.is_cstrike ? "COUNTER-STRIKE  -  " : "HALF-LIFE  -  ") + state.map_label);
+    draw_vgui_window(sx, sy, sb_w, sb_h, ui_s, title);
+
+    f32 ry = sy + 40.0f * ui_s;
+    draw_text(sx + 16.0f * ui_s, ry, 0.76f * ui_s, "PLAYER", sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
+    draw_text(sx + sb_w - 220.0f * ui_s, ry, 0.76f * ui_s, "SCORE", sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
+    draw_text(sx + sb_w - 140.0f * ui_s, ry, 0.76f * ui_s, "DEATHS", sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
+    draw_text(sx + sb_w - 64.0f * ui_s, ry, 0.76f * ui_s, "LATENCY", sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
+    ry += row_h;
+
+    auto draw_row = [&](const HudScoreEntry& e, f32 tr, f32 tg, f32 tb) {
+        if (e.is_local) {
+            draw_rect(sx + 10.0f * ui_s, ry - 2.0f * ui_s, sb_w - 20.0f * ui_s, row_h,
+                      sc.accent.r, sc.accent.g, sc.accent.b, 0.18f);
+        }
+        std::string nm = e.name;
+        if (e.is_dead) nm += " (DEAD)";
+        draw_text(sx + 16.0f * ui_s, ry + 2.0f * ui_s, 0.80f * ui_s, nm, tr, tg, tb, 0.98f);
+        draw_text(sx + sb_w - 210.0f * ui_s, ry + 2.0f * ui_s, 0.80f * ui_s, std::to_string(e.frags), tr, tg, tb, 0.98f);
+        draw_text(sx + sb_w - 130.0f * ui_s, ry + 2.0f * ui_s, 0.80f * ui_s, std::to_string(e.deaths), tr, tg, tb, 0.98f);
+        draw_text(sx + sb_w - 60.0f * ui_s, ry + 2.0f * ui_s, 0.80f * ui_s, std::to_string(e.ping_ms), tr, tg, tb, 0.98f);
+        ry += row_h;
+    };
+
+    if (state.is_cstrike) {
+        // Counter-Terrorists section (classic CS 1.6 light-blue #99CCFF)
+        draw_rect(sx + 10.0f * ui_s, ry, sb_w - 20.0f * ui_s, 1.5f * ui_s, 0.60f, 0.80f, 1.0f, 0.85f);
+        draw_text(sx + 16.0f * ui_s, ry + 4.0f * ui_s, 0.80f * ui_s,
+                  "COUNTER-TERRORISTS  (SCORE: " + std::to_string(state.cs_ct_score) + ")",
+                  0.60f, 0.80f, 1.0f, 1.0f);
+        ry += row_h;
+        for (const auto& e : state.scoreboard) {
+            if (e.team == 2 || e.team == 0) draw_row(e, 0.65f, 0.84f, 1.0f);
+        }
+
+        // Terrorists section (classic CS 1.6 red #FF4040)
+        draw_rect(sx + 10.0f * ui_s, ry, sb_w - 20.0f * ui_s, 1.5f * ui_s, 1.0f, 0.32f, 0.30f, 0.85f);
+        draw_text(sx + 16.0f * ui_s, ry + 4.0f * ui_s, 0.80f * ui_s,
+                  "TERRORISTS  (SCORE: " + std::to_string(state.cs_t_score) + ")",
+                  1.0f, 0.36f, 0.34f, 1.0f);
+        ry += row_h;
+        for (const auto& e : state.scoreboard) {
+            if (e.team == 1) draw_row(e, 1.0f, 0.44f, 0.42f);
+        }
+        return;
+    }
+
+    for (const auto& e : state.scoreboard) {
+        f32 tr = e.is_local ? sc.accent.r : sc.text_normal.r;
+        f32 tg = e.is_local ? sc.accent.g : sc.text_normal.g;
+        f32 tb = e.is_local ? sc.accent.b : sc.text_normal.b;
+        if (e.team == 1) { tr = 1.0f; tg = 0.42f; tb = 0.38f; }
+        else if (e.team == 2) { tr = 0.42f; tg = 0.76f; tb = 1.0f; }
+        else if (e.team == 3) { tr = 0.65f; tg = 0.70f; tb = 0.75f; }
+        draw_row(e, tr, tg, tb);
+    }
+}
+
 void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
-    // Classic Half-Life 1 HEV amber/orange palette
-    constexpr f32 kAmbR = 1.00f, kAmbG = 0.68f, kAmbB = 0.14f;
-    constexpr f32 kRedR = 1.00f, kRedG = 0.22f, kRedB = 0.14f;
+    const auto& sc = scheme_;
+    const f32 kAmbR = sc.hud_primary.r;
+    const f32 kAmbG = sc.hud_primary.g;
+    const f32 kAmbB = sc.hud_primary.b;
+    const f32 kRedR = sc.hud_critical.r;
+    const f32 kRedG = sc.hud_critical.g;
+    const f32 kRedB = sc.hud_critical.b;
 
     const f32 ui_s = std::clamp(std::min(screen_w_ / 1280.0f, screen_h_ / 720.0f), 0.50f, 2.0f);
 
-    // Full-screen translucent damage / heal / pickup flash tint
     if (state.flash_a > 0.01f) {
         draw_rect(0.0f, 0.0f, screen_w_, screen_h_, state.flash_r, state.flash_g, state.flash_b, state.flash_a);
     }
 
-    // Muzzle flash warm center pulse
     if (state.muzzle_flash && !state.is_dead) {
         const f32 mf = 44.0f * ui_s;
         draw_rect(screen_w_ * 0.56f - mf * 0.5f, screen_h_ * 0.60f - mf * 0.5f, mf, mf, 1.0f, 0.86f, 0.42f, 0.36f);
     }
 
+    // Authentic Sniper Scope Overlay (AWP / Scout / G3SG1 / Crossbow)
     if (state.is_scoped && !state.is_dead) {
-        // Authentic Half-Life Crossbow sniper scope reticle
         const f32 cx = screen_w_ * 0.5f;
         const f32 cy = screen_h_ * 0.5f;
-        const f32 thick = std::max(2.0f, 1.8f * ui_s);
-        draw_rect(0.0f, cy - thick * 0.5f, screen_w_, thick, 0.02f, 0.02f, 0.02f, 0.88f);
-        draw_rect(cx - thick * 0.5f, 0.0f, thick, screen_h_, 0.02f, 0.02f, 0.02f, 0.88f);
-        draw_rect(cx - 2.0f, cy - 2.0f, 4.0f, 4.0f, 1.0f, 0.25f, 0.15f, 0.95f);
+        const f32 scope_r = std::min(screen_w_, screen_h_) * 0.46f;
+        // Black side bars outside the circular scope field
+        if (cx > scope_r) {
+            draw_rect(0.0f, 0.0f, cx - scope_r, screen_h_, 0.0f, 0.0f, 0.0f, 0.98f);
+            draw_rect(cx + scope_r, 0.0f, screen_w_ - (cx + scope_r), screen_h_, 0.0f, 0.0f, 0.0f, 0.98f);
+        }
+        if (cy > scope_r) {
+            draw_rect(0.0f, 0.0f, screen_w_, cy - scope_r, 0.0f, 0.0f, 0.0f, 0.98f);
+            draw_rect(0.0f, cy + scope_r, screen_w_, screen_h_ - (cy + scope_r), 0.0f, 0.0f, 0.0f, 0.98f);
+        }
+        // Thin authentic black sniper crosshair + mil-dots
+        const f32 thick = std::max(1.5f, 1.6f * ui_s);
+        draw_rect(0.0f, cy - thick * 0.5f, screen_w_, thick, 0.01f, 0.01f, 0.01f, 0.94f);
+        draw_rect(cx - thick * 0.5f, 0.0f, thick, screen_h_, 0.01f, 0.01f, 0.01f, 0.94f);
+        for (int t = -3; t <= 3; ++t) {
+            if (t == 0) continue;
+            const f32 off = static_cast<f32>(t) * 28.0f * ui_s;
+            draw_rect(cx + off - 1.0f, cy - 5.0f * ui_s, 2.0f, 10.0f * ui_s, 0.01f, 0.01f, 0.01f, 0.90f);
+            draw_rect(cx - 5.0f * ui_s, cy + off - 1.0f, 10.0f * ui_s, 2.0f, 0.01f, 0.01f, 0.01f, 0.90f);
+        }
+        draw_rect(cx - 2.0f, cy - 2.0f, 4.0f, 4.0f, 1.0f, 0.20f, 0.12f, 0.95f);
     } else if (state.show_crosshair && !state.is_dead) {
         if (state.crosshair_green || state.crosshair_gap_px > 4.5f) {
             const f32 cr = state.crosshair_green ? 0.25f : kAmbR;
@@ -354,64 +733,126 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         }
     }
 
-    // Bottom-left classic Half-Life HEALTH & SUIT bar
+    // Authentic Counter-Strike 1.6 Top-Left Radar
+    if (state.is_cstrike && !state.is_dead) {
+        draw_cs_radar(state, ui_s);
+    }
+
+    // Bottom HUD (Original Half-Life 1 & Counter-Strike 1.6 sprite-driven digits & icons!)
     const f32 pad = 22.0f * ui_s;
-    const f32 box_h = 46.0f * ui_s;
-    const f32 box_w = 290.0f * ui_s;
-    const f32 by = screen_h_ - pad - box_h;
+    const f32 hud_y = screen_h_ - pad - 34.0f * ui_s;
+    const f32 spr_s = 1.15f * ui_s;
 
     if (!state.is_dead) {
-        draw_rect(pad, by, box_w, box_h, 0.04f, 0.05f, 0.07f, 0.58f);
-        draw_rect(pad, by, box_w, 2.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.65f);
-
         const bool low_hp = state.health <= 25;
         const f32 hp_r = low_hp ? kRedR : kAmbR;
         const f32 hp_g = low_hp ? kRedG : kAmbG;
         const f32 hp_b = low_hp ? kRedB : kAmbB;
 
-        draw_text(pad + 12.0f * ui_s, by + 13.0f * ui_s, 1.35f * ui_s,
-                  "+ " + std::to_string(state.health), hp_r, hp_g, hp_b, 0.95f);
-
-        // Vertical divider
-        draw_rect(pad + 144.0f * ui_s, by + 8.0f * ui_s, 2.0f * ui_s, box_h - 16.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.45f);
-
-        draw_text(pad + 158.0f * ui_s, by + 13.0f * ui_s, 1.35f * ui_s,
-                  "HEV " + std::to_string(state.suit), kAmbR, kAmbG, kAmbB, 0.92f);
-
-        // Weapon & Ammo panel (placed cleanly beside HEALTH/HEV so Android bottom-right touch controls never overlap!)
-        const f32 ax = pad + box_w + 14.0f * ui_s;
-        const f32 aw = 220.0f * ui_s;
-        draw_rect(ax, by, aw, box_h, 0.04f, 0.05f, 0.07f, 0.58f);
-        draw_rect(ax, by, aw, 2.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.65f);
-
-        draw_text(ax + 10.0f * ui_s, by + 6.0f * ui_s, 0.72f * ui_s,
-                  state.weapon_name, kAmbR, kAmbG, kAmbB, 0.85f);
-
-        if (state.is_melee) {
-            draw_text(ax + 10.0f * ui_s, by + 22.0f * ui_s, 1.05f * ui_s,
-                      "MELEE", kAmbR, kAmbG, kAmbB, 0.92f);
-        } else if (state.is_reloading) {
-            draw_text(ax + 10.0f * ui_s, by + 22.0f * ui_s, 1.00f * ui_s,
-                      "RELOADING...", 1.0f, 0.85f, 0.35f, 0.95f);
-        } else if (!state.has_clip) {
-            const bool low_ammo = state.ammo_reserve == 0;
-            draw_text(ax + 10.0f * ui_s, by + 22.0f * ui_s, 1.15f * ui_s,
-                      std::to_string(state.ammo_reserve),
-                      low_ammo ? kRedR : kAmbR, low_ammo ? kRedG : kAmbG, low_ammo ? kRedB : kAmbB, 0.95f);
-        } else {
-            const bool low_ammo = state.ammo_clip == 0;
-            std::string ammo_txt = std::to_string(state.ammo_clip) + " | " + std::to_string(state.ammo_reserve);
-            if (state.secondary_ammo >= 0) {
-                ammo_txt += "  G:" + std::to_string(state.secondary_ammo);
-            }
-            draw_text(ax + 10.0f * ui_s, by + 22.0f * ui_s, 1.15f * ui_s,
-                      ammo_txt,
-                      low_ammo ? kRedR : kAmbR, low_ammo ? kRedG : kAmbG, low_ammo ? kRedB : kAmbB, 0.95f);
+        // Health: real `cross` sprite from 640hud7.spr + `number_0..9` sprites!
+        if (!draw_hud_sprite("cross", pad, hud_y, spr_s, hp_r, hp_g, hp_b, 0.95f)) {
+            draw_text(pad, hud_y + 3.0f * ui_s, 1.45f * ui_s, "+", hp_r, hp_g, hp_b, 0.95f);
         }
+        draw_hud_number(state.health, pad + 34.0f * ui_s, hud_y, spr_s, hp_r, hp_g, hp_b, 0.95f);
+
+        // Armor / HEV Suit: real `suit_full` / `suit_empty` / `suithelmet_full` sprite + `number_0..9`!
+        const f32 suit_x = pad + 152.0f * ui_s;
+        const char* suit_spr = (state.is_cstrike && state.has_helmet)
+            ? "suithelmet_full"
+            : (state.suit > 0 ? "suit_full" : "suit_empty");
+        if (!draw_hud_sprite(suit_spr, suit_x, hud_y, spr_s, kAmbR, kAmbG, kAmbB, 0.92f)) {
+            if (!draw_hud_sprite("suit_empty", suit_x, hud_y, spr_s, kAmbR, kAmbG, kAmbB, 0.92f)) {
+                draw_text(suit_x, hud_y + 5.0f * ui_s, 1.05f * ui_s,
+                          state.is_cstrike ? (state.has_helmet ? "K+H" : "KEV") : "HEV",
+                          kAmbR, kAmbG, kAmbB, 0.90f);
+            }
+        }
+        draw_hud_number(state.suit, suit_x + 42.0f * ui_s, hud_y, spr_s, kAmbR, kAmbG, kAmbB, 0.92f);
+
+        // CS 1.6 Bottom-Center Round Timer (`stopwatch` sprite + MM:SS)
+        if (state.is_cstrike) {
+            const int sec = std::max(0, state.cs_round_time_s);
+            char tbuf[16];
+            std::snprintf(tbuf, sizeof(tbuf), "%d:%02d", sec / 60, sec % 60);
+            const f32 tx = screen_w_ * 0.5f - 48.0f * ui_s;
+            const f32 tr = state.cs_bomb_planted ? kRedR : kAmbR;
+            const f32 tg = state.cs_bomb_planted ? kRedG : kAmbG;
+            const f32 tb = state.cs_bomb_planted ? kRedB : kAmbB;
+            if (!draw_hud_sprite(state.cs_bomb_planted ? "c4" : "stopwatch", tx - 28.0f * ui_s, hud_y + 2.0f * ui_s, spr_s, tr, tg, tb, 0.95f)) {
+                draw_text(tx - 30.0f * ui_s, hud_y + 6.0f * ui_s, 0.90f * ui_s,
+                          state.cs_bomb_planted ? "C4" : "T", tr, tg, tb, 0.95f);
+            }
+            draw_text(tx + 4.0f * ui_s, hud_y + 4.0f * ui_s, 1.35f * ui_s, tbuf, tr, tg, tb, 0.95f);
+        }
+
+        // Bottom-Right Ammo Counter (classic HL1 & CS 1.6 layout: `clip | reserve` with sprite digits)
+        const f32 ammo_right = screen_w_ - pad;
+        if (!state.is_melee) {
+            if (state.is_reloading) {
+                draw_text(ammo_right - 150.0f * ui_s, hud_y + 6.0f * ui_s, 1.00f * ui_s,
+                          "RELOADING", kAmbR, kAmbG, kAmbB, 0.92f);
+            } else if (!state.has_clip) {
+                const bool low = (state.ammo_reserve == 0);
+                draw_hud_number(state.ammo_reserve, ammo_right - 72.0f * ui_s, hud_y, spr_s,
+                                low ? kRedR : kAmbR, low ? kRedG : kAmbG, low ? kRedB : kAmbB, 0.95f);
+            } else {
+                const bool low = (state.ammo_clip == 0);
+                draw_hud_number(state.ammo_clip, ammo_right - 166.0f * ui_s, hud_y, spr_s,
+                                low ? kRedR : kAmbR, low ? kRedG : kAmbG, low ? kRedB : kAmbB, 0.95f);
+                draw_rect(ammo_right - 92.0f * ui_s, hud_y + 4.0f * ui_s, 2.0f * ui_s, 24.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.55f);
+                draw_hud_number(state.ammo_reserve, ammo_right - 82.0f * ui_s, hud_y, spr_s, kAmbR, kAmbG, kAmbB, 0.90f);
+                if (state.secondary_ammo >= 0) {
+                    draw_text(ammo_right - 220.0f * ui_s, hud_y + 8.0f * ui_s, 0.90f * ui_s,
+                              "G:" + std::to_string(state.secondary_ammo), kAmbR, kAmbG, kAmbB, 0.92f);
+                }
+            }
+        } else {
+            draw_text(ammo_right - 110.0f * ui_s, hud_y + 6.0f * ui_s, 0.95f * ui_s,
+                      state.weapon_name, kAmbR, kAmbG, kAmbB, 0.85f);
+        }
+
+        // CS 1.6 Green `$` Cash directly above bottom-right ammo (classic `dollar` sprite + digits!)
+        if (state.show_money) {
+            const f32 my = hud_y - 38.0f * ui_s;
+            const f32 mx = ammo_right - 134.0f * ui_s;
+            const auto& mc = sc.hud_money;
+            if (!draw_hud_sprite("dollar", mx, my, spr_s, mc.r, mc.g, mc.b, 0.95f)) {
+                draw_text(mx, my + 3.0f * ui_s, 1.35f * ui_s, "$", mc.r, mc.g, mc.b, 0.95f);
+            }
+            draw_hud_number(state.money_amount, mx + 24.0f * ui_s, my, spr_s, mc.r, mc.g, mc.b, 0.95f);
+        }
+
+        if (!state.weapon_mode_tag.empty()) {
+            const f32 ty = hud_y - (state.show_money ? 68.0f : 32.0f) * ui_s;
+            draw_text(ammo_right - 126.0f * ui_s, ty, 0.78f * ui_s, state.weapon_mode_tag, kAmbR, kAmbG, kAmbB, 0.92f);
+        }
+
         if (state.charge_ratio > 0.01f) {
-            const f32 cw = aw * std::clamp(state.charge_ratio, 0.0f, 1.0f);
-            draw_rect(ax, by - 8.0f * ui_s, aw, 5.0f * ui_s, 0.05f, 0.06f, 0.08f, 0.70f);
-            draw_rect(ax, by - 8.0f * ui_s, cw, 5.0f * ui_s, 1.0f, 0.85f, 0.20f, 0.95f);
+            const f32 cw = 160.0f * ui_s * std::clamp(state.charge_ratio, 0.0f, 1.0f);
+            draw_rect(ammo_right - 166.0f * ui_s, hud_y - 12.0f * ui_s, 160.0f * ui_s, 5.0f * ui_s, 0.05f, 0.06f, 0.08f, 0.70f);
+            draw_rect(ammo_right - 166.0f * ui_s, hud_y - 12.0f * ui_s, cw, 5.0f * ui_s, 1.0f, 0.85f, 0.20f, 0.95f);
+        }
+    }
+
+    // Classic Top 1..5 GoldSrc Weapon Bucket Selector
+    if (!state.is_dead && !state.weapon_slots_bar.empty()) {
+        const std::size_t n = std::min<std::size_t>(state.weapon_slots_bar.size(), 5u);
+        const f32 item_w = 108.0f * ui_s;
+        const f32 gap_w = 6.0f * ui_s;
+        const f32 total_w = static_cast<f32>(n) * item_w + static_cast<f32>(n > 0 ? n - 1 : 0) * gap_w;
+        const f32 sx = (screen_w_ - total_w) * 0.5f;
+        const f32 sy = state.is_multiplayer ? 46.0f * ui_s : 14.0f * ui_s;
+        for (std::size_t i = 0; i < n; ++i) {
+            const bool active = (static_cast<int>(i) == state.active_slot_bar_index);
+            const f32 ix = sx + static_cast<f32>(i) * (item_w + gap_w);
+            draw_rect(ix, sy, item_w, 22.0f * ui_s, 0.02f, 0.03f, 0.02f, active ? 0.65f : 0.30f);
+            if (active) {
+                draw_rect(ix, sy, item_w, 1.5f * ui_s, kAmbR, kAmbG, kAmbB, 0.92f);
+                draw_rect(ix, sy + 20.5f * ui_s, item_w, 1.5f * ui_s, kAmbR, kAmbG, kAmbB, 0.92f);
+            }
+            draw_text(ix + 6.0f * ui_s, sy + 5.0f * ui_s, 0.66f * ui_s,
+                      state.weapon_slots_bar[i],
+                      active ? kAmbR : 0.72f, active ? kAmbG : 0.74f, active ? kAmbB : 0.70f, active ? 0.98f : 0.70f);
         }
     }
 
@@ -420,31 +861,28 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         const f32 dh = 54.0f * ui_s;
         const f32 dx = (screen_w_ - dw) * 0.5f;
         const f32 dy = screen_h_ * 0.44f;
-        draw_rect(dx, dy, dw, dh, 0.20f, 0.02f, 0.02f, 0.82f);
+        draw_rect(dx, dy, dw, dh, 0.16f, 0.02f, 0.02f, 0.80f);
         draw_rect(dx, dy, dw, 2.0f * ui_s, kRedR, kRedG, kRedB, 0.95f);
         draw_text(dx + 22.0f * ui_s, dy + 16.0f * ui_s, 1.05f * ui_s,
                   "DEAD - TAP JUMP TO RESPAWN", 1.0f, 0.85f, 0.85f, 0.98f);
     } else if (state.show_use_prompt) {
-        // Interactive / movement state prompt near lower-center
-        const std::string prompt = "[E] USE";
         const f32 pw = 132.0f * ui_s;
-        const f32 ph = 32.0f * ui_s;
+        const f32 ph = 30.0f * ui_s;
         const f32 px = (screen_w_ - pw) * 0.5f;
-        const f32 py = screen_h_ * 0.62f;
-        draw_rect(px, py, pw, ph, 0.05f, 0.14f, 0.08f, 0.72f);
-        draw_text(px + 18.0f * ui_s, py + 8.0f * ui_s, 1.05f * ui_s, prompt, 0.35f, 1.0f, 0.55f, 0.98f);
+        const f32 py = screen_h_ * 0.64f;
+        draw_rect(px, py, pw, ph, 0.04f, 0.08f, 0.05f, 0.72f);
+        draw_text(px + 18.0f * ui_s, py + 7.0f * ui_s, 1.00f * ui_s, "[E] USE", kAmbR, kAmbG, kAmbB, 0.98f);
     } else if (state.on_ladder) {
         draw_text(screen_w_ * 0.5f - 46.0f * ui_s, screen_h_ * 0.64f, 0.95f * ui_s, "LADDER", kAmbR, kAmbG, kAmbB, 0.85f);
     } else if (state.water_level >= 2) {
         draw_text(screen_w_ * 0.5f - 54.0f * ui_s, screen_h_ * 0.64f, 0.95f * ui_s, "SWIMMING", 0.35f, 0.82f, 1.0f, 0.88f);
     }
 
-    // Hitmarker flash on server-confirmed hit/kill
     if (state.hitmarker_alpha > 0.02f) {
         const f32 cx = screen_w_ * 0.5f;
         const f32 cy = screen_h_ * 0.5f;
         const f32 a = std::clamp(state.hitmarker_alpha, 0.0f, 1.0f);
-        const f32 hr = state.hitmarker_kill ? 1.0f : 1.0f;
+        const f32 hr = 1.0f;
         const f32 hg = state.hitmarker_kill ? 0.22f : 0.96f;
         const f32 hb = state.hitmarker_kill ? 0.22f : 0.96f;
         const f32 thick = 2.0f * ui_s;
@@ -460,7 +898,6 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         }
     }
 
-    // Multiplayer HUD: Mode/Timer/Team Score banner, Ping/Frags badge, NetGraph, Chat Input, Killfeed, Scoreboard
     if (state.is_multiplayer) {
         const int mins = std::max(0, state.mp_time_remaining_s) / 60;
         const int secs = std::max(0, state.mp_time_remaining_s) % 60;
@@ -474,237 +911,104 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         }
         const f32 top_w = std::min(380.0f * ui_s, screen_w_ * 0.6f);
         const f32 top_x = (screen_w_ - top_w) * 0.5f;
-        draw_rect(top_x, pad, top_w, 28.0f * ui_s, 0.04f, 0.06f, 0.10f, 0.72f);
-        draw_rect(top_x, pad, top_w, 2.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.85f);
-        draw_text(top_x + 12.0f * ui_s, pad + 6.0f * ui_s, 0.88f * ui_s, hdr, 0.96f, 0.94f, 0.88f, 0.98f);
-
-        const f32 bw = 270.0f * ui_s;
-        const f32 bh = 28.0f * ui_s;
-        draw_rect(pad, pad + 38.0f * ui_s, bw, bh, 0.04f, 0.06f, 0.10f, 0.62f);
-        draw_rect(pad, pad + 38.0f * ui_s, bw, 2.0f * ui_s, 0.25f, 0.78f, 1.0f, 0.78f);
-        std::string badge = "MP  PING " + std::to_string(state.ping_ms) + "MS  F:" + std::to_string(state.frags);
-        if (state.mp_spectating) badge += "  [SPEC]";
-        draw_text(pad + 10.0f * ui_s, pad + 44.0f * ui_s, 0.84f * ui_s, badge, 0.65f, 0.92f, 1.0f, 0.96f);
+        draw_rect(top_x, pad, top_w, 24.0f * ui_s, 0.04f, 0.05f, 0.06f, 0.68f);
+        draw_text(top_x + 12.0f * ui_s, pad + 5.0f * ui_s, 0.84f * ui_s, hdr, 0.96f, 0.94f, 0.88f, 0.98f);
 
         if (state.mp_intermission) {
             const f32 iw = 440.0f * ui_s;
-            const f32 ih = 56.0f * ui_s;
+            const f32 ih = 52.0f * ui_s;
             const f32 ix = (screen_w_ - iw) * 0.5f;
-            const f32 iy = screen_h_ * 0.16f;
-            draw_rect(ix, iy, iw, ih, 0.05f, 0.08f, 0.14f, 0.86f);
-            draw_rect(ix, iy, iw, 3.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.95f);
-            const std::string win_txt = state.mp_winner_name.empty()
-                ? "MATCH COMPLETE - NEXT MAP SOON"
-                : ("WINNER: " + state.mp_winner_name);
-            draw_text(ix + 18.0f * ui_s, iy + 16.0f * ui_s, 1.05f * ui_s, win_txt, 1.0f, 0.85f, 0.30f, 0.98f);
+            const f32 iy = screen_h_ * 0.18f;
+            draw_vgui_window(ix, iy, iw, ih, ui_s,
+                             state.mp_winner_name.empty() ? "MATCH COMPLETE" : ("WINNER: " + state.mp_winner_name));
         }
     }
 
-    // Live NetGraph overlay (net_graph 1)
     if (state.show_net_graph && !state.net_graph_line1.empty()) {
         const f32 nw = 340.0f * ui_s;
-        const f32 nh = 44.0f * ui_s;
+        const f32 nh = 40.0f * ui_s;
         const f32 nx = screen_w_ - pad - nw;
-        const f32 ny = screen_h_ - pad - nh;
-        draw_rect(nx, ny, nw, nh, 0.02f, 0.04f, 0.07f, 0.74f);
-        draw_rect(nx, ny, nw, 2.0f * ui_s, 0.25f, 0.90f, 0.55f, 0.85f);
-        draw_text(nx + 8.0f * ui_s, ny + 6.0f * ui_s, 0.72f * ui_s, state.net_graph_line1, 0.45f, 1.0f, 0.65f, 0.95f);
+        const f32 ny = hud_y - 108.0f * ui_s;
+        draw_rect(nx, ny, nw, nh, 0.02f, 0.04f, 0.04f, 0.72f);
+        draw_text(nx + 8.0f * ui_s, ny + 5.0f * ui_s, 0.70f * ui_s, state.net_graph_line1, 0.45f, 1.0f, 0.65f, 0.95f);
         if (!state.net_graph_line2.empty()) {
-            draw_text(nx + 8.0f * ui_s, ny + 23.0f * ui_s, 0.72f * ui_s, state.net_graph_line2, 0.78f, 0.90f, 0.98f, 0.92f);
+            draw_text(nx + 8.0f * ui_s, ny + 21.0f * ui_s, 0.70f * ui_s, state.net_graph_line2, 0.78f, 0.90f, 0.98f, 0.92f);
         }
     }
 
-    // v0.8.14 CS $ Money & Weapon Mode Tag (bottom-right above ammo)
-    if (!state.is_dead && state.show_money) {
-        const f32 mw = 136.0f * ui_s;
-        const f32 mh = 28.0f * ui_s;
-        const f32 mx = screen_w_ - pad - mw;
-        const f32 my = by - mh - 10.0f * ui_s;
-        draw_rect(mx, my, mw, mh, 0.04f, 0.07f, 0.05f, 0.68f);
-        draw_rect(mx, my, mw, 2.0f * ui_s, 0.30f, 0.95f, 0.45f, 0.85f);
-        draw_text(mx + 10.0f * ui_s, my + 6.0f * ui_s, 0.95f * ui_s,
-                  "$ " + std::to_string(state.money_amount), 0.35f, 1.0f, 0.48f, 0.98f);
-    }
-    if (!state.is_dead && !state.weapon_mode_tag.empty()) {
-        const f32 tw = 128.0f * ui_s;
-        const f32 th = 22.0f * ui_s;
-        const f32 tx = screen_w_ - pad - tw;
-        const f32 ty = by - (state.show_money ? 68.0f : 34.0f) * ui_s;
-        draw_rect(tx, ty, tw, th, 0.05f, 0.06f, 0.09f, 0.68f);
-        draw_text(tx + 8.0f * ui_s, ty + 4.0f * ui_s, 0.72f * ui_s,
-                  state.weapon_mode_tag, kAmbR, kAmbG, kAmbB, 0.95f);
-    }
-
-    // v0.8.14 CS Round Timer & Bomb Planted Banner (top-center)
-    if (!state.cs_round_banner.empty()) {
-        const f32 rw = std::min(440.0f * ui_s, screen_w_ * 0.65f);
-        const f32 rh = 28.0f * ui_s;
+    // CS Round Winner / Status Banner (center-top)
+    if (state.is_cstrike && !state.cs_round_banner.empty()) {
+        const f32 rw = std::min(420.0f * ui_s, screen_w_ * 0.62f);
         const f32 rx = (screen_w_ - rw) * 0.5f;
-        const f32 ry = state.is_multiplayer ? 42.0f * ui_s : 10.0f * ui_s;
-        const f32 br = state.cs_bomb_planted ? 0.95f : kAmbR;
-        const f32 bg = state.cs_bomb_planted ? 0.20f : kAmbG;
-        const f32 bb = state.cs_bomb_planted ? 0.18f : kAmbB;
-        draw_rect(rx, ry, rw, rh, 0.04f, 0.05f, 0.08f, 0.76f);
-        draw_rect(rx, ry, rw, 2.0f * ui_s, br, bg, bb, 0.90f);
-        draw_text(rx + 12.0f * ui_s, ry + 7.0f * ui_s, 0.78f * ui_s, state.cs_round_banner, br, bg, bb, 0.98f);
-    }
-
-    // v0.8.14 Mod Weapon Slot Bar (bottom-center)
-    if (!state.is_dead && !state.weapon_slots_bar.empty()) {
-        const std::size_t n = std::min<std::size_t>(state.weapon_slots_bar.size(), 5u);
-        const f32 item_w = 104.0f * ui_s;
-        const f32 gap_w = 6.0f * ui_s;
-        const f32 total_w = static_cast<f32>(n) * item_w + static_cast<f32>(n > 0 ? n - 1 : 0) * gap_w;
-        const f32 sx = (screen_w_ - total_w) * 0.5f;
-        const f32 sy = screen_h_ - pad - 24.0f * ui_s;
-        for (std::size_t i = 0; i < n; ++i) {
-            const bool active = (static_cast<int>(i) == state.active_slot_bar_index);
-            const f32 ix = sx + static_cast<f32>(i) * (item_w + gap_w);
-            draw_rect(ix, sy, item_w, 24.0f * ui_s, 0.04f, 0.05f, 0.08f, active ? 0.82f : 0.45f);
-            if (active) {
-                draw_rect(ix, sy, item_w, 2.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.95f);
-            }
-            draw_text(ix + 6.0f * ui_s, sy + 6.0f * ui_s, 0.66f * ui_s,
-                      state.weapon_slots_bar[i],
-                      active ? 1.0f : 0.75f, active ? 0.88f : 0.78f, active ? 0.35f : 0.82f, active ? 0.98f : 0.80f);
-        }
-    }
-
-    // v0.8.14 Counter-Strike Buy Menu Overlay (B key)
-    if (state.buy_menu_open && !state.buy_menu_items.empty()) {
-        const f32 bw = std::min(460.0f * ui_s, screen_w_ * 0.72f);
-        const f32 row_h = 26.0f * ui_s;
-        const std::size_t max_rows = std::min<std::size_t>(state.buy_menu_items.size(), 12u);
-        const f32 bh = 46.0f * ui_s + static_cast<f32>(max_rows) * row_h + 28.0f * ui_s;
-        const f32 bx = (screen_w_ - bw) * 0.5f;
-        const f32 by_m = (screen_h_ - bh) * 0.5f;
-        draw_rect(bx, by_m, bw, bh, 0.03f, 0.04f, 0.07f, 0.88f);
-        draw_rect(bx, by_m, bw, 3.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.95f);
-        const std::string title = state.buy_menu_title.empty() ? "BUY MENU" : state.buy_menu_title;
-        draw_text(bx + 14.0f * ui_s, by_m + 12.0f * ui_s, 0.96f * ui_s, title, kAmbR, kAmbG, kAmbB, 0.98f);
-        for (std::size_t i = 0; i < max_rows; ++i) {
-            const bool sel = (static_cast<int>(i) == state.buy_menu_selected);
-            const f32 ry = by_m + 42.0f * ui_s + static_cast<f32>(i) * row_h;
-            if (sel) {
-                draw_rect(bx + 8.0f * ui_s, ry, bw - 16.0f * ui_s, row_h - 2.0f * ui_s, 0.28f, 0.20f, 0.06f, 0.72f);
-            }
-            draw_text(bx + 16.0f * ui_s, ry + 5.0f * ui_s, 0.78f * ui_s,
-                      state.buy_menu_items[i],
-                      sel ? 1.0f : 0.88f, sel ? 0.92f : 0.90f, sel ? 0.45f : 0.92f, 0.98f);
-        }
-        draw_text(bx + 14.0f * ui_s, by_m + bh - 22.0f * ui_s, 0.66f * ui_s,
-                  "UP/DOWN + ENTER TO BUY  |  B / ESC CLOSE", 0.72f, 0.76f, 0.82f, 0.90f);
+        const f32 ry = 44.0f * ui_s;
+        draw_text(rx + 12.0f * ui_s, ry, 0.80f * ui_s, state.cs_round_banner,
+                  state.cs_bomb_planted ? kRedR : kAmbR,
+                  state.cs_bomb_planted ? kRedG : kAmbG,
+                  state.cs_bomb_planted ? kRedB : kAmbB, 0.94f);
     }
 
     // Live In-Game Chat Input Bar (Y = All Chat, U = Team Chat)
     if (state.chat_input_open) {
         const f32 ci_w = std::min(520.0f * ui_s, screen_w_ * 0.52f);
-        const f32 ci_h = 28.0f * ui_s;
-        const f32 ci_y = by - ci_h - 8.0f * ui_s;
-        draw_rect(pad, ci_y, ci_w, ci_h, 0.04f, 0.06f, 0.10f, 0.86f);
-        draw_rect(pad, ci_y, ci_w, 2.0f * ui_s, state.chat_input_team ? 0.30f : kAmbR, state.chat_input_team ? 0.78f : kAmbG, state.chat_input_team ? 1.0f : kAmbB, 0.95f);
-        const std::string prompt = (state.chat_input_team ? "TEAM: " : "SAY: ") + state.chat_input_text + "_";
-        draw_text(pad + 8.0f * ui_s, ci_y + 6.0f * ui_s, 0.84f * ui_s, prompt, 0.98f, 0.96f, 0.90f, 0.98f);
+        const f32 ci_h = 26.0f * ui_s;
+        const f32 ci_y = hud_y - ci_h - 16.0f * ui_s;
+        draw_rect(pad, ci_y, ci_w, ci_h, 0.04f, 0.05f, 0.06f, 0.84f);
+        const std::string prompt = (state.chat_input_team ? "SAY_TEAM: " : "SAY: ") + state.chat_input_text + "_";
+        draw_text(pad + 8.0f * ui_s, ci_y + 5.0f * ui_s, 0.82f * ui_s, prompt, kAmbR, kAmbG, kAmbB, 0.98f);
     }
 
     if (!state.chat_lines.empty()) {
         const f32 line_h = 18.0f * ui_s;
         const std::size_t n = std::min<std::size_t>(state.chat_lines.size(), 5u);
-        const f32 ch_h = static_cast<f32>(n) * line_h + 12.0f * ui_s;
-        const f32 ch_y = by - ch_h - 10.0f * ui_s;
-        const f32 ch_w = std::min(520.0f * ui_s, screen_w_ * 0.48f);
-        draw_rect(pad, ch_y, ch_w, ch_h, 0.03f, 0.04f, 0.06f, 0.52f);
+        const f32 ch_h = static_cast<f32>(n) * line_h + 8.0f * ui_s;
+        const f32 ch_y = hud_y - ch_h - (state.chat_input_open ? 46.0f : 14.0f) * ui_s;
         const std::size_t start = state.chat_lines.size() - n;
         for (std::size_t i = 0; i < n; ++i) {
-            draw_text(pad + 8.0f * ui_s, ch_y + 6.0f * ui_s + static_cast<f32>(i) * line_h,
-                      0.82f * ui_s, state.chat_lines[start + i], 0.92f, 0.94f, 0.98f, 0.94f);
+            draw_text(pad + 4.0f * ui_s, ch_y + static_cast<f32>(i) * line_h,
+                      0.80f * ui_s, state.chat_lines[start + i], 0.96f, 0.92f, 0.72f, 0.95f);
         }
     }
 
+    // Top-right Killfeed (classic CS 1.6 / HL1 clean translucent kill notices)
     if (!state.kill_feed.empty()) {
         const f32 line_h = 20.0f * ui_s;
         const std::size_t n = std::min<std::size_t>(state.kill_feed.size(), 4u);
         const f32 kf_w = std::min(340.0f * ui_s, screen_w_ - pad * 2.0f);
         const f32 kf_x = screen_w_ - pad - kf_w;
-        const f32 kf_y = 76.0f * ui_s;
+        const f32 kf_y = 18.0f * ui_s;
         const std::size_t start = state.kill_feed.size() - n;
         for (std::size_t i = 0; i < n; ++i) {
-            const f32 y = kf_y + static_cast<f32>(i) * (line_h + 4.0f * ui_s);
-            draw_rect(kf_x, y, kf_w, line_h, 0.14f, 0.03f, 0.03f, 0.65f);
-            draw_text(kf_x + 8.0f * ui_s, y + 3.0f * ui_s, 0.80f * ui_s,
-                      state.kill_feed[start + i], 1.0f, 0.78f, 0.38f, 0.96f);
+            const f32 y = kf_y + static_cast<f32>(i) * (line_h + 3.0f * ui_s);
+            draw_rect(kf_x, y, kf_w, line_h, 0.04f, 0.04f, 0.04f, 0.55f);
+            draw_text(kf_x + 8.0f * ui_s, y + 3.0f * ui_s, 0.78f * ui_s,
+                      state.kill_feed[start + i], kAmbR, kAmbG, kAmbB, 0.98f);
         }
     }
 
-    // Live Viewmodel / Engine Diagnostic Overlay (enabled via `vm_debug 1` or Settings & Tools menu)
     if (!state.debug_lines.empty()) {
         const f32 line_h = 18.0f * ui_s;
         const f32 dw = std::min(680.0f * ui_s, screen_w_ - pad * 2.0f);
         const f32 dh = static_cast<f32>(state.debug_lines.size()) * line_h + 16.0f * ui_s;
         const f32 dx = pad;
-        const f32 dy = pad + (state.is_multiplayer ? 72.0f * ui_s : 8.0f * ui_s);
+        const f32 dy = state.is_cstrike ? 156.0f * ui_s : (pad + 8.0f * ui_s);
         draw_rect(dx, dy, dw, dh, 0.03f, 0.05f, 0.08f, 0.80f);
-        draw_rect(dx, dy, dw, 2.0f * ui_s, 0.28f, 0.90f, 0.62f, 0.92f);
         for (std::size_t i = 0; i < state.debug_lines.size(); ++i) {
             const bool hdr = (i == 0);
-            draw_text(
-                dx + 10.0f * ui_s,
-                dy + 8.0f * ui_s + static_cast<f32>(i) * line_h,
-                (hdr ? 0.86f : 0.78f) * ui_s,
-                state.debug_lines[i],
-                hdr ? 0.35f : 0.88f,
-                hdr ? 1.00f : 0.92f,
-                hdr ? 0.68f : 0.96f,
-                0.96f
-            );
+            draw_text(dx + 10.0f * ui_s, dy + 8.0f * ui_s + static_cast<f32>(i) * line_h,
+                      (hdr ? 0.86f : 0.78f) * ui_s, state.debug_lines[i],
+                      hdr ? 0.35f : 0.88f, hdr ? 1.00f : 0.92f, hdr ? 0.68f : 0.96f, 0.96f);
         }
     }
 
+    // Authentic VGUI2 Overlays (Buy Menu, Team Select, Scoreboard)
+    if (state.buy_menu_open && !state.buy_menu_items.empty()) {
+        draw_cs_buy_menu_vgui(state, ui_s);
+    }
+    if (state.team_menu_open) {
+        draw_cs_team_menu_vgui(state, ui_s);
+    }
     if (state.show_scoreboard && !state.scoreboard.empty()) {
-        const f32 sb_w = std::min(560.0f * ui_s, screen_w_ * 0.86f);
-        const f32 row_h = 24.0f * ui_s;
-        const f32 sb_h = (static_cast<f32>(state.scoreboard.size()) + 2.4f) * row_h;
-        const f32 sx = (screen_w_ - sb_w) * 0.5f;
-        const f32 sy = (screen_h_ - sb_h) * 0.5f;
-
-        draw_rect(sx, sy, sb_w, sb_h, 0.03f, 0.05f, 0.08f, 0.84f);
-        draw_rect(sx, sy, sb_w, 3.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.90f);
-        draw_text(sx + 16.0f * ui_s, sy + 10.0f * ui_s, 0.95f * ui_s,
-                  "GOLDSRC REBORN SCOREBOARD", kAmbR, kAmbG, kAmbB, 0.98f);
-        draw_text(sx + 16.0f * ui_s, sy + row_h + 6.0f * ui_s, 0.80f * ui_s,
-                  "PLAYER", 0.72f, 0.78f, 0.86f, 0.90f);
-        draw_text(sx + sb_w - 220.0f * ui_s, sy + row_h + 6.0f * ui_s, 0.80f * ui_s,
-                  "FRAGS", 0.72f, 0.78f, 0.86f, 0.90f);
-        draw_text(sx + sb_w - 140.0f * ui_s, sy + row_h + 6.0f * ui_s, 0.80f * ui_s,
-                  "DEATHS", 0.72f, 0.78f, 0.86f, 0.90f);
-        draw_text(sx + sb_w - 64.0f * ui_s, sy + row_h + 6.0f * ui_s, 0.80f * ui_s,
-                  "PING", 0.72f, 0.78f, 0.86f, 0.90f);
-
-        for (std::size_t i = 0; i < state.scoreboard.size(); ++i) {
-            const auto& e = state.scoreboard[i];
-            const f32 ry = sy + (static_cast<f32>(i) + 2.0f) * row_h + 4.0f * ui_s;
-            if (e.is_local) {
-                draw_rect(sx + 8.0f * ui_s, ry - 2.0f * ui_s, sb_w - 16.0f * ui_s, row_h, 0.95f, 0.62f, 0.12f, 0.20f);
-            }
-            f32 tr = e.is_local ? 1.0f : 0.90f;
-            f32 tg = e.is_local ? 0.82f : 0.92f;
-            f32 tb = e.is_local ? 0.35f : 0.95f;
-            std::string display_name = e.name;
-            if (e.team == 1) {
-                tr = 1.0f; tg = 0.42f; tb = 0.38f;
-                display_name = "[RED] " + display_name;
-            } else if (e.team == 2) {
-                tr = 0.42f; tg = 0.74f; tb = 1.0f;
-                display_name = "[BLU] " + display_name;
-            } else if (e.team == 3) {
-                tr = 0.65f; tg = 0.70f; tb = 0.75f;
-                display_name = "[SPEC] " + display_name;
-            }
-            draw_text(sx + 16.0f * ui_s, ry + 3.0f * ui_s, 0.84f * ui_s, display_name, tr, tg, tb, 0.96f);
-            draw_text(sx + sb_w - 210.0f * ui_s, ry + 3.0f * ui_s, 0.84f * ui_s, std::to_string(e.frags), tr, tg, tb, 0.96f);
-            draw_text(sx + sb_w - 130.0f * ui_s, ry + 3.0f * ui_s, 0.84f * ui_s, std::to_string(e.deaths), tr, tg, tb, 0.96f);
-            draw_text(sx + sb_w - 60.0f * ui_s, ry + 3.0f * ui_s, 0.84f * ui_s, std::to_string(e.ping_ms), tr, tg, tb, 0.96f);
-        }
+        draw_scoreboard_vgui(state, ui_s);
     }
 }
 
@@ -713,60 +1017,100 @@ void HudRenderer::draw_main_menu(const MainMenuState& menu) {
     const std::size_t prev_limit = current_vert_limit_;
     current_vert_limit_ = kMaxHudVerts;
 
-    constexpr f32 kAmbR = 1.00f, kAmbG = 0.64f, kAmbB = 0.12f;
+    const auto& sc = scheme_;
     const f32 ui_s = std::clamp(std::min(screen_w_ / 1280.0f, screen_h_ / 720.0f), 0.50f, 1.85f);
 
-    // Classic Half-Life PC backdrop (opaque dark charcoal on startup, translucent dark tint when paused in-game)
-    draw_rect(0.0f, 0.0f, screen_w_, screen_h_, 0.04f, 0.045f, 0.055f, menu.in_game ? 0.72f : 1.0f);
-
-    // Subtle industrial left accent bar + horizontal header rule
-    const f32 left_x = 76.0f * ui_s;
-    const f32 accent_h = std::max(0.0f, screen_h_ - 136.0f * ui_s);
-    if (accent_h > 0.0f) {
-        draw_rect(left_x - 24.0f * ui_s, 68.0f * ui_s, 4.0f * ui_s, accent_h, kAmbR, kAmbG, kAmbB, 0.70f);
-    }
-
-    // Bold Half-Life PC Title
-    draw_text(left_x, 72.0f * ui_s, 3.10f * ui_s, menu.title, kAmbR, kAmbG, kAmbB, 0.98f);
-    draw_text(left_x + 4.0f * ui_s, 128.0f * ui_s, 1.00f * ui_s, menu.subtitle, 0.76f, 0.80f, 0.86f, 0.88f);
-    draw_rect(left_x, 154.0f * ui_s, std::min(560.0f * ui_s, screen_w_ * 0.65f), 2.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.55f);
-
-    // Folder status badge
-    if (!menu.folder_status.empty()) {
-        draw_text(left_x, 168.0f * ui_s, 0.85f * ui_s, menu.folder_status, 0.72f, 0.82f, 0.90f, 0.90f);
-    }
-
-    // Left-aligned classic Half-Life interactive menu items (adaptive row height + clamped above footer)
-    const bool compact = (menu.items.size() > 7u);
-    const f32 start_y = (compact ? 204.0f : 224.0f) * ui_s;
-    const f32 row_h = (compact ? 36.0f : 44.0f) * ui_s;
-    const f32 text_s = (compact ? 1.12f : 1.32f) * ui_s;
-    const f32 item_w = std::min(540.0f * ui_s, screen_w_ * 0.68f);
-
-    const MenuWindow win = compute_menu_window(menu, screen_h_, ui_s, start_y, row_h);
-    for (std::size_t row = 0; row < win.vis_count; ++row) {
-        const std::size_t i = win.first_idx + row;
-        const bool sel = (static_cast<int>(i) == menu.selected_index);
-        const f32 y = start_y + static_cast<f32>(row) * row_h;
-        if (sel) {
-            draw_rect(left_x - 10.0f * ui_s, y - 4.0f * ui_s, item_w, row_h - 6.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.18f);
-            draw_rect(left_x - 10.0f * ui_s, y - 4.0f * ui_s, 4.0f * ui_s, row_h - 6.0f * ui_s, kAmbR, kAmbG, kAmbB, 0.95f);
+    // 1. Original Stitched `resource/background/800_*_loading.tga` full-screen backdrop!
+    if (!menu.in_game) {
+        if (has_bg_tex_) {
+            draw_textured_rect(
+                HudTexSlot::Background,
+                0.0f, 0.0f, screen_w_, screen_h_,
+                0.0f, 0.0f, 1.0f, 1.0f,
+                1.0f, 1.0f, 1.0f, 1.0f,
+                false
+            );
+            // Subtle bottom-left gradient scrim so original white GameMenu.res labels stay razor-sharp
+            if (!menu.is_dialog) {
+                draw_rect(0.0f, screen_h_ * 0.42f, std::min(460.0f * ui_s, screen_w_ * 0.52f),
+                          screen_h_ * 0.58f, 0.0f, 0.0f, 0.0f, 0.32f);
+            }
+        } else {
+            // Fallback dark atmospheric backdrop when no game folder is mounted yet
+            draw_rect(0.0f, 0.0f, screen_w_, screen_h_,
+                      sc.is_cstrike ? 0.09f : 0.05f,
+                      sc.is_cstrike ? 0.11f : 0.05f,
+                      sc.is_cstrike ? 0.08f : 0.055f, 1.0f);
         }
-        draw_text(
-            left_x + (sel ? 8.0f * ui_s : 0.0f),
-            y + (compact ? 4.0f : 6.0f) * ui_s,
-            text_s,
-            menu.items[i],
-            sel ? 1.0f : 0.84f,
-            sel ? 0.80f : 0.86f,
-            sel ? 0.30f : 0.90f,
-            sel ? 1.0f : 0.85f
-        );
+    } else {
+        // In-game pause tint (lets the live 3D Vulkan world remain visible behind the VGUI2 menu!)
+        draw_rect(0.0f, 0.0f, screen_w_, screen_h_, 0.0f, 0.0f, 0.0f, 0.48f);
     }
 
-    // Footer hint line
-    if (!menu.hint_line.empty()) {
-        draw_text(left_x, screen_h_ - 48.0f * ui_s, 0.82f * ui_s, menu.hint_line, 0.62f, 0.68f, 0.74f, 0.85f);
+    const MenuLayout lo = compute_menu_layout(menu, screen_w_, screen_h_);
+
+    if (!menu.is_dialog) {
+        // Authentic Valve GoldSrc / VGUI2 Bottom-Left Main Menu (driven by resource/GameMenu.res!)
+        // Only draw title lockup if no original TGA background is loaded (the TGA already has the iconic logo!)
+        if (!has_bg_tex_) {
+            draw_text(lo.item_x, 68.0f * ui_s, 2.90f * ui_s, menu.title,
+                      sc.accent.r, sc.accent.g, sc.accent.b, 0.98f);
+            draw_text(lo.item_x + 4.0f * ui_s, 122.0f * ui_s, 0.95f * ui_s, menu.subtitle,
+                      sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.92f);
+        }
+
+        // Subtle status pill at top-right (non-intrusive, keeps original menu silhouette 100% authentic)
+        if (!menu.folder_status.empty()) {
+            const f32 st_w = std::min(520.0f * ui_s, screen_w_ * 0.55f);
+            const f32 st_x = screen_w_ - st_w - 20.0f * ui_s;
+            draw_rect(st_x, 16.0f * ui_s, st_w, 24.0f * ui_s, sc.window_bg.r, sc.window_bg.g, sc.window_bg.b, 0.72f);
+            draw_text(st_x + 10.0f * ui_s, 21.0f * ui_s, 0.72f * ui_s, menu.folder_status,
+                      sc.text_normal.r, sc.text_normal.g, sc.text_normal.b, 0.92f);
+        }
+
+        // Bottom-left menu items (crisp drop-shadowed VGUI2 GameMenu text)
+        const f32 text_s = (menu.items.size() > 8u ? 1.05f : 1.22f) * ui_s;
+        for (std::size_t row = 0; row < lo.vis_count; ++row) {
+            const std::size_t i = lo.first_idx + row;
+            const bool sel = (static_cast<int>(i) == menu.selected_index);
+            const f32 y = lo.start_y + static_cast<f32>(row) * lo.row_h;
+            // Drop shadow
+            draw_text(lo.item_x + 2.0f * ui_s, y + 6.0f * ui_s, text_s, menu.items[i], 0.0f, 0.0f, 0.0f, 0.85f);
+            // Foreground (classic bright gold/white highlight on hover, clean warm off-white idle)
+            const f32 r = sel ? sc.accent.r : sc.text_bright.r;
+            const f32 g = sel ? sc.accent.g : sc.text_bright.g;
+            const f32 b = sel ? sc.accent.b : sc.text_bright.b;
+            draw_text(lo.item_x, y + 4.0f * ui_s, text_s, menu.items[i], r, g, b, sel ? 1.0f : 0.90f);
+        }
+
+        if (!menu.hint_line.empty()) {
+            draw_text(lo.item_x, screen_h_ - 32.0f * ui_s, 0.68f * ui_s, menu.hint_line,
+                      sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.80f);
+        }
+    } else {
+        // Centered Authentic VGUI2 Beveled Dialog Window (ClientScheme.res olive-green CS 1.6 or charcoal HL1)
+        const std::string& wtitle = menu.dialog_title.empty() ? menu.subtitle : menu.dialog_title;
+        draw_vgui_window(lo.dlg_x, lo.dlg_y, lo.dlg_w, lo.dlg_h, ui_s, wtitle);
+
+        if (!menu.folder_status.empty()) {
+            draw_text(lo.dlg_x + 18.0f * ui_s, lo.dlg_y + 42.0f * ui_s, 0.74f * ui_s,
+                      menu.folder_status, sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.94f);
+        }
+
+        const f32 list_h = static_cast<f32>(std::max<std::size_t>(lo.vis_count, 3u)) * lo.row_h + 8.0f * ui_s;
+        draw_vgui_panel(lo.item_x - 4.0f * ui_s, lo.start_y - 4.0f * ui_s, lo.item_w + 8.0f * ui_s, list_h, true);
+
+        for (std::size_t row = 0; row < lo.vis_count; ++row) {
+            const std::size_t i = lo.first_idx + row;
+            const bool sel = (static_cast<int>(i) == menu.selected_index);
+            const f32 y = lo.start_y + static_cast<f32>(row) * lo.row_h;
+            draw_vgui_button(lo.item_x, y + 2.0f * ui_s, lo.item_w, lo.row_h - 4.0f * ui_s, ui_s, menu.items[i], sel);
+        }
+
+        if (!menu.hint_line.empty()) {
+            draw_text(lo.dlg_x + 18.0f * ui_s, lo.dlg_y + lo.dlg_h - 28.0f * ui_s, 0.68f * ui_s,
+                      menu.hint_line, sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.90f);
+        }
     }
 
     current_vert_limit_ = prev_limit;
@@ -774,55 +1118,45 @@ void HudRenderer::draw_main_menu(const MainMenuState& menu) {
 
 int HudRenderer::hit_test_main_menu(const MainMenuState& menu, f32 mouse_x, f32 mouse_y) const noexcept {
     if (!menu.visible || menu.items.empty()) return -1;
-    const f32 ui_s = std::clamp(std::min(screen_w_ / 1280.0f, screen_h_ / 720.0f), 0.50f, 1.85f);
-    const f32 left_x = 66.0f * ui_s;
-    const bool compact = (menu.items.size() > 7u);
-    const f32 item_w = std::min(540.0f * ui_s, screen_w_ * 0.68f);
-    if (mouse_x < left_x || mouse_x > left_x + item_w) return -1;
-
-    const f32 draw_start_y = (compact ? 204.0f : 224.0f) * ui_s;
-    const f32 hit_start_y = (compact ? 200.0f : 220.0f) * ui_s;
-    const f32 row_h = (compact ? 36.0f : 44.0f) * ui_s;
-    if (mouse_y < hit_start_y) return -1;
-
-    const MenuWindow win = compute_menu_window(menu, screen_h_, ui_s, draw_start_y, row_h);
-    const int row = static_cast<int>((mouse_y - hit_start_y) / row_h);
-    if (row < 0 || static_cast<std::size_t>(row) >= win.vis_count) return -1;
-    return static_cast<int>(win.first_idx + static_cast<std::size_t>(row));
+    const MenuLayout lo = compute_menu_layout(menu, screen_w_, screen_h_);
+    if (mouse_x < lo.item_x - 8.0f || mouse_x > lo.item_x + lo.item_w + 8.0f) return -1;
+    if (mouse_y < lo.start_y || lo.row_h <= 1e-3f) return -1;
+    const int row = static_cast<int>((mouse_y - lo.start_y) / lo.row_h);
+    if (row < 0 || static_cast<std::size_t>(row) >= lo.vis_count) return -1;
+    return static_cast<int>(lo.first_idx + static_cast<std::size_t>(row));
 }
 
 void HudRenderer::draw_console_overlay(std::span<const std::string> history, std::string_view input_line) {
     const std::size_t prev_limit = current_vert_limit_;
+    const auto& sc = scheme_;
     const f32 ui_s = std::clamp(std::min(screen_w_ / 1280.0f, screen_h_ / 720.0f), 0.50f, 1.75f);
-    const f32 h = screen_h_ * 0.44f;
+    const f32 pad = 24.0f * ui_s;
+    const f32 w = screen_w_ - pad * 2.0f;
+    const f32 h = screen_h_ * 0.48f;
 
-    // Reserve critical budget for console chrome + input prompt so long history never truncates them
     constexpr std::size_t kPromptReserveVerts = 600u;
     current_vert_limit_ = kMaxHudVerts;
-    draw_rect(0.0f, 0.0f, screen_w_, h, 0.04f, 0.05f, 0.08f, 0.86f);
-    draw_rect(0.0f, h - 2.0f * ui_s, screen_w_, 2.0f * ui_s, 1.0f, 0.68f, 0.14f, 0.9f);
+    draw_vgui_window(pad, pad, w, h, ui_s, "CONSOLE  (" GSR_VERSION_LABEL ")");
+    draw_vgui_panel(pad + 10.0f * ui_s, pad + 38.0f * ui_s, w - 20.0f * ui_s, h - 82.0f * ui_s, true);
 
-    draw_text(14.0f * ui_s, 10.0f * ui_s, 0.95f * ui_s,
-              "GOLDSRC REBORN CONSOLE (" GSR_VERSION_LABEL ")", 1.0f, 0.72f, 0.20f, 0.95f);
-
-    // Draw history lines within the non-reserved budget
     current_vert_limit_ = (kMaxHudVerts > kPromptReserveVerts) ? (kMaxHudVerts - kPromptReserveVerts) : kMaxHudVerts;
-    const f32 line_h = 18.0f * ui_s;
-    const int max_lines = std::max(1, static_cast<int>((h - 62.0f * ui_s) / line_h));
+    const f32 line_h = 17.0f * ui_s;
+    const int max_lines = std::max(1, static_cast<int>((h - 94.0f * ui_s) / line_h));
     const std::size_t start_idx = (history.size() > static_cast<std::size_t>(max_lines))
                                       ? (history.size() - static_cast<std::size_t>(max_lines))
                                       : 0u;
-    f32 y = 34.0f * ui_s;
+    f32 y = pad + 44.0f * ui_s;
     for (std::size_t i = start_idx; i < history.size(); ++i) {
         if (vertices_.size() + 6u > current_vert_limit_) break;
-        draw_text(14.0f * ui_s, y, 0.85f * ui_s, history[i], 0.85f, 0.88f, 0.92f, 0.92f);
+        draw_text(pad + 16.0f * ui_s, y, 0.80f * ui_s, history[i],
+                  sc.text_normal.r, sc.text_normal.g, sc.text_normal.b, 0.94f);
         y += line_h;
     }
 
-    // Lift cap to full kMaxHudVerts for the input prompt
     current_vert_limit_ = kMaxHudVerts;
-    draw_text(14.0f * ui_s, h - 24.0f * ui_s, 0.95f * ui_s,
-              "] " + std::string(input_line) + "_", 1.0f, 0.85f, 0.35f, 1.0f);
+    draw_vgui_panel(pad + 10.0f * ui_s, pad + h - 36.0f * ui_s, w - 20.0f * ui_s, 26.0f * ui_s, true);
+    draw_text(pad + 16.0f * ui_s, pad + h - 31.0f * ui_s, 0.88f * ui_s,
+              "] " + std::string(input_line) + "_", sc.accent.r, sc.accent.g, sc.accent.b, 1.0f);
 
     current_vert_limit_ = prev_limit;
 }

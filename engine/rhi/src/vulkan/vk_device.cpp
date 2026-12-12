@@ -452,47 +452,38 @@ public:
     }
 
     Result<bool> upload_hud_font(const WorldTextureData& atlas) override {
+        return upload_ui_texture(UiTextureSlot::Font, atlas);
+    }
+
+    Result<bool> upload_ui_texture(UiTextureSlot slot, const WorldTextureData& texture) override {
+        const std::size_t slot_idx = static_cast<std::size_t>(slot);
+        if (slot_idx >= kUiTextureSlotCount) {
+            return Error{"Invalid UI texture slot"};
+        }
+        if (texture.width == 0 || texture.height == 0 || texture.rgba8.empty()) {
+            return Error{"Empty UI texture data"};
+        }
         if (surface_ == VK_NULL_HANDLE || command_pool_ == VK_NULL_HANDLE || single_tex_desc_layout_ == VK_NULL_HANDLE) {
             return true;
         }
+
         wait_idle();
-        destroy_hud_resources();
-
-        if (!upload_rgba8_texture(atlas, hud_font_tex_)) {
-            destroy_hud_resources();
-            return Error{"Failed to upload HUD bitmap font atlas"};
+        if (!ensure_hud_base_resources()) {
+            return Error{"Failed to initialize 2D HUD Vulkan resources"};
         }
 
-        const VkMemoryPropertyFlags host_flags =
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        constexpr std::size_t kMaxHudVerts = 8192u;
-        const VkDeviceSize vb_size = static_cast<VkDeviceSize>(kMaxHudVerts * sizeof(HudVertexData));
-        for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
-            if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, hud_vb_[i], hud_vb_mem_[i]) ||
-                vkMapMemory(device_, hud_vb_mem_[i], 0, vb_size, 0, &hud_vb_mapped_[i]) != VK_SUCCESS) {
-                destroy_hud_resources();
-                return Error{"Failed to allocate dynamic 2D HUD vertex buffer"};
-            }
-        }
-        hud_vb_capacity_ = kMaxHudVerts;
-
-        VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
-        VkDescriptorPoolCreateInfo pool_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 1, 1, &pool_size};
-        if (vkCreateDescriptorPool(device_, &pool_ci, nullptr, &hud_desc_pool_) != VK_SUCCESS) {
-            destroy_hud_resources();
-            return Error{"Failed to create HUD descriptor pool"};
+        GpuTexture new_tex{};
+        if (!upload_rgba8_texture(texture, new_tex)) {
+            return Error{"Failed to upload 2D UI texture"};
         }
 
-        VkDescriptorSetAllocateInfo alloc_i{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, hud_desc_pool_, 1, &single_tex_desc_layout_};
-        if (vkAllocateDescriptorSets(device_, &alloc_i, &hud_desc_set_) != VK_SUCCESS) {
-            destroy_hud_resources();
-            return Error{"Failed to allocate HUD descriptor set"};
-        }
+        destroy_gpu_texture(ui_textures_[slot_idx]);
+        ui_textures_[slot_idx] = new_tex;
 
-        VkDescriptorImageInfo img_info{lightmap_sampler_, hud_font_tex_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo img_info{lightmap_sampler_, ui_textures_[slot_idx].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet write{};
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet = hud_desc_set_;
+        write.dstSet = ui_desc_sets_[slot_idx];
         write.dstBinding = 0;
         write.descriptorCount = 1;
         write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -512,6 +503,10 @@ public:
         hud_cpu_vertices_.assign(vertices.begin(), vertices.begin() + static_cast<std::ptrdiff_t>(count));
         hud_vertex_count_ = static_cast<u32>(count);
         hud_vb_dirty_mask_ = (count > 0) ? kAllFrameSlotsMask : 0u;
+    }
+
+    void update_hud_batches(std::span<const HudDrawBatch> batches) override {
+        hud_batches_.assign(batches.begin(), batches.end());
     }
 
     Result<bool> upload_viewmodel(const ViewmodelUploadData& vm) override {
@@ -2279,6 +2274,19 @@ private:
                 gp.pColorBlendState = &cb; gp.pDynamicState = &dyn;
                 gp.layout = hud_pipeline_layout_; gp.renderPass = render_pass_;
                 ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &gp, nullptr, &hud_pipeline_) == VK_SUCCESS;
+                if (ok) {
+                    VkPipelineColorBlendAttachmentState add_att = cb_att;
+                    add_att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+                    add_att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+                    add_att.colorBlendOp = VK_BLEND_OP_ADD;
+                    add_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+                    add_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                    add_att.alphaBlendOp = VK_BLEND_OP_ADD;
+                    VkPipelineColorBlendStateCreateInfo add_cb = cb;
+                    add_cb.pAttachments = &add_att;
+                    gp.pColorBlendState = &add_cb;
+                    ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &gp, nullptr, &hud_additive_pipeline_) == VK_SUCCESS;
+                }
             }
             vkDestroyShaderModule(device_, vs_mod, nullptr);
             vkDestroyShaderModule(device_, fs_mod, nullptr);
@@ -2600,9 +2608,9 @@ private:
             }
         }
 
-        // Pass 4: 2D Orthographic HUD & Bitmap Font Overlay (Single Draw Call, Pre-Rotation Aware!)
+        // Pass 4: 2D Orthographic HUD & Multi-Texture UI Overlay (Pre-Rotation Aware!)
         if (hud_vertex_count_ > 0 && hud_pipeline_ != VK_NULL_HANDLE &&
-            hud_vb_[frame_slot] != VK_NULL_HANDLE && hud_desc_set_ != VK_NULL_HANDLE) {
+            hud_vb_[frame_slot] != VK_NULL_HANDLE && ui_desc_sets_[0] != VK_NULL_HANDLE) {
             math::Mat4 ortho{};
             ortho.m.fill(0.0f);
             ortho.at(0, 0) = 2.0f / disp_w;
@@ -2616,12 +2624,49 @@ private:
             HudPushConstants hpc{};
             std::memcpy(hpc.ortho_pre_rot, ortho_rot.m.data(), sizeof(hpc.ortho_pre_rot));
 
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hud_pipeline_);
             const VkDeviceSize offset = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &hud_vb_[frame_slot], &offset);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hud_pipeline_layout_, 0, 1, &hud_desc_set_, 0, nullptr);
             vkCmdPushConstants(cmd, hud_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(hpc), &hpc);
-            vkCmdDraw(cmd, hud_vertex_count_, 1, 0, 0);
+
+            if (hud_batches_.empty()) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hud_pipeline_);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hud_pipeline_layout_, 0, 1, &ui_desc_sets_[0], 0, nullptr);
+                vkCmdDraw(cmd, hud_vertex_count_, 1, 0, 0);
+            } else {
+                VkPipeline bound_pipeline = VK_NULL_HANDLE;
+                VkDescriptorSet bound_desc = VK_NULL_HANDLE;
+                for (const auto& batch : hud_batches_) {
+                    if (batch.first_vertex >= hud_vertex_count_ || batch.vertex_count == 0u) {
+                        continue;
+                    }
+                    const u32 max_count = hud_vertex_count_ - batch.first_vertex;
+                    const u32 count = std::min(batch.vertex_count, max_count);
+                    if (count == 0u) {
+                        continue;
+                    }
+
+                    const VkPipeline target_pipeline =
+                        (batch.additive && hud_additive_pipeline_ != VK_NULL_HANDLE)
+                            ? hud_additive_pipeline_
+                            : hud_pipeline_;
+                    if (target_pipeline != bound_pipeline) {
+                        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target_pipeline);
+                        bound_pipeline = target_pipeline;
+                    }
+
+                    const std::size_t raw_slot = static_cast<std::size_t>(batch.texture);
+                    VkDescriptorSet target_desc =
+                        (raw_slot < kUiTextureSlotCount && ui_desc_sets_[raw_slot] != VK_NULL_HANDLE)
+                            ? ui_desc_sets_[raw_slot]
+                            : ui_desc_sets_[0];
+                    if (target_desc != bound_desc) {
+                        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hud_pipeline_layout_, 0, 1, &target_desc, 0, nullptr);
+                        bound_desc = target_desc;
+                    }
+
+                    vkCmdDraw(cmd, count, 1, batch.first_vertex, 0);
+                }
+            }
         }
 
         vkCmdEndRenderPass(cmd);
@@ -2788,17 +2833,85 @@ private:
         if (vm_ib_mem_ != VK_NULL_HANDLE) { vkFreeMemory(device_, vm_ib_mem_, nullptr); vm_ib_mem_ = VK_NULL_HANDLE; }
     }
 
+    bool ensure_hud_base_resources() {
+        if (hud_desc_pool_ != VK_NULL_HANDLE && hud_vb_capacity_ > 0) {
+            return true;
+        }
+
+        const VkMemoryPropertyFlags host_flags =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        constexpr std::size_t kMaxHudVerts = 16384u;
+        const VkDeviceSize vb_size = static_cast<VkDeviceSize>(kMaxHudVerts * sizeof(HudVertexData));
+        for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+            if (hud_vb_[i] == VK_NULL_HANDLE) {
+                if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, hud_vb_[i], hud_vb_mem_[i]) ||
+                    vkMapMemory(device_, hud_vb_mem_[i], 0, vb_size, 0, &hud_vb_mapped_[i]) != VK_SUCCESS) {
+                    destroy_hud_resources();
+                    return false;
+                }
+            }
+        }
+        hud_vb_capacity_ = kMaxHudVerts;
+
+        if (ui_white_fallback_tex_.image == VK_NULL_HANDLE) {
+            static constexpr std::array<u8, 4> kWhite1x1 = {255u, 255u, 255u, 255u};
+            if (!upload_rgba8_texture(WorldTextureData{1u, 1u, kWhite1x1}, ui_white_fallback_tex_)) {
+                destroy_hud_resources();
+                return false;
+            }
+        }
+
+        const u32 slot_count = static_cast<u32>(kUiTextureSlotCount);
+        VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, slot_count};
+        VkDescriptorPoolCreateInfo pool_ci{
+            VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, slot_count, 1u, &pool_size
+        };
+        if (vkCreateDescriptorPool(device_, &pool_ci, nullptr, &hud_desc_pool_) != VK_SUCCESS) {
+            destroy_hud_resources();
+            return false;
+        }
+
+        std::array<VkDescriptorSetLayout, kUiTextureSlotCount> layouts{};
+        layouts.fill(single_tex_desc_layout_);
+        VkDescriptorSetAllocateInfo alloc_i{
+            VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, hud_desc_pool_, slot_count, layouts.data()
+        };
+        if (vkAllocateDescriptorSets(device_, &alloc_i, ui_desc_sets_.data()) != VK_SUCCESS) {
+            destroy_hud_resources();
+            return false;
+        }
+
+        VkDescriptorImageInfo fallback_img{
+            lightmap_sampler_, ui_white_fallback_tex_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        };
+        std::array<VkWriteDescriptorSet, kUiTextureSlotCount> writes{};
+        for (std::size_t i = 0; i < kUiTextureSlotCount; ++i) {
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = ui_desc_sets_[i];
+            writes[i].dstBinding = 0;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[i].pImageInfo = &fallback_img;
+        }
+        vkUpdateDescriptorSets(device_, slot_count, writes.data(), 0, nullptr);
+        return true;
+    }
+
     void destroy_hud_resources() {
         hud_vertex_count_ = 0;
         hud_vb_capacity_ = 0;
         hud_cpu_vertices_.clear();
+        hud_batches_.clear();
         hud_vb_dirty_mask_ = 0u;
-        hud_desc_set_ = VK_NULL_HANDLE;
+        ui_desc_sets_.fill(VK_NULL_HANDLE);
         if (hud_desc_pool_ != VK_NULL_HANDLE) {
             vkDestroyDescriptorPool(device_, hud_desc_pool_, nullptr);
             hud_desc_pool_ = VK_NULL_HANDLE;
         }
-        destroy_gpu_texture(hud_font_tex_);
+        for (auto& tex : ui_textures_) {
+            destroy_gpu_texture(tex);
+        }
+        destroy_gpu_texture(ui_white_fallback_tex_);
         for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
             if (hud_vb_mapped_[i] != nullptr && hud_vb_mem_[i] != VK_NULL_HANDLE) {
                 vkUnmapMemory(device_, hud_vb_mem_[i]);
@@ -2839,6 +2952,7 @@ private:
     }
 
     void destroy_graphics_pipelines() {
+        if (hud_additive_pipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, hud_additive_pipeline_, nullptr); hud_additive_pipeline_ = VK_NULL_HANDLE; }
         if (hud_pipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, hud_pipeline_, nullptr); hud_pipeline_ = VK_NULL_HANDLE; }
         if (hud_pipeline_layout_ != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device_, hud_pipeline_layout_, nullptr); hud_pipeline_layout_ = VK_NULL_HANDLE; }
         if (sprite_pipeline_additive_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, sprite_pipeline_additive_, nullptr); sprite_pipeline_additive_ = VK_NULL_HANDLE; }
@@ -2946,19 +3060,23 @@ private:
     std::vector<GpuTexture> sprite_textures_;
     std::vector<SpriteBatchData> sprite_batches_;
 
-    // 2D Orthographic HUD & Bitmap Font Resources
+    // 2D Orthographic HUD & Multi-Texture UI Resources
+    static constexpr std::size_t kUiTextureSlotCount = static_cast<std::size_t>(UiTextureSlot::Count);
     VkPipelineLayout hud_pipeline_layout_ = VK_NULL_HANDLE;
     VkPipeline hud_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline hud_additive_pipeline_ = VK_NULL_HANDLE;
     std::array<VkBuffer, kMaxFramesInFlight> hud_vb_{};
     std::array<VkDeviceMemory, kMaxFramesInFlight> hud_vb_mem_{};
     std::array<void*, kMaxFramesInFlight> hud_vb_mapped_{};
     std::size_t hud_vb_capacity_ = 0;
     std::vector<HudVertexData> hud_cpu_vertices_;
+    std::vector<HudDrawBatch> hud_batches_;
     u32 hud_vb_dirty_mask_ = 0u;
     u32 hud_vertex_count_ = 0;
     VkDescriptorPool hud_desc_pool_ = VK_NULL_HANDLE;
-    VkDescriptorSet hud_desc_set_ = VK_NULL_HANDLE;
-    GpuTexture hud_font_tex_{};
+    std::array<VkDescriptorSet, kUiTextureSlotCount> ui_desc_sets_{};
+    std::array<GpuTexture, kUiTextureSlotCount> ui_textures_{};
+    GpuTexture ui_white_fallback_tex_{};
 
     // First-Person 3D Viewmodel Resources
     std::array<VkBuffer, kMaxFramesInFlight> vm_vb_{};

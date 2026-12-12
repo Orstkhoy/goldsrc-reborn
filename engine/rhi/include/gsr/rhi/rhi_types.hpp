@@ -169,6 +169,21 @@ struct HudVertexData {
     f32 color[4];
 };
 
+enum class UiTextureSlot : u8 {
+    Font = 0,
+    Background = 1,
+    HudSprites = 2,
+    Preview = 3,
+    Count = 4
+};
+
+struct HudDrawBatch {
+    u32 first_vertex = 0;
+    u32 vertex_count = 0;
+    UiTextureSlot texture = UiTextureSlot::Font;
+    bool additive = false;
+};
+
 struct ViewmodelUploadData {
     std::span<const WorldVertexData> vertices;
     std::span<const u32> indices;

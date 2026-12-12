@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.8.14
+    VERSION 0.8.15
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -294,7 +294,7 @@ add_library(gsr_ui STATIC
 target_include_directories(gsr_ui PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/ui/include
 )
-target_link_libraries(gsr_ui PUBLIC gsr_core)
+target_link_libraries(gsr_ui PUBLIC gsr_core gsr_formats)
 gsr_apply_warnings(gsr_ui)
 
 # ------------------------------------------------------------------------------
