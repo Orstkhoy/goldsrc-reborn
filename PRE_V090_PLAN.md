@@ -25,7 +25,7 @@ Focus: Make the singleplayer campaign (`c0a0.bsp` through core combat chapters) 
   - Implement `save` / `load` commands and Quicksave (`F6`) / Quickload (`F9`).
   - Persist current map name, player origin/yaw/pitch/velocity, health/HEV, weapon inventory/ammo, and broken/opened entity states to disk.
   - Wire a **Load Game** button into the Starter Menu.
-- [ ] **Flashlight & Weapon Alt-Fire (`bsp_world.frag`, `world_simulation.cpp`):**
+- [x] **Flashlight & Weapon Alt-Fire (`bsp_world.frag`, `world_simulation.cpp`):**
   - Add toggleable flashlight (`impulse 100` / `F` key / Android HUD button) with a spotlight cone in `bsp_world.frag` and HEV battery drain/recharge.
   - Add secondary fire (MP5 grenade, SPAS-12 double shot) and remaining weapons (`weapon_handgrenade`, `weapon_crossbow`, `weapon_rpg`, `weapon_gauss`, `weapon_egon`).
 - [x] **Impact Sparks & Bullet Decals:**
@@ -39,9 +39,9 @@ Focus: Eliminate frame-in-flight hazards, strip legacy scaffolding, and lock dow
 
 - [x] **Double-Buffer `dyn_ent_vb_` (`vk_device.cpp`):**
   - Match `world_vb_`, `world_ib_`, `hud_vb_`, and `vm_vb_` by double-buffering `dyn_ent_vb_` per `kMaxFramesInFlight` (`2`) to prevent CPU-write / GPU-read races at 120 FPS in multiplayer.
-- [ ] **Remove Legacy `v0.1.0` Demo Cube Pipeline (`vk_device.cpp`, `CMakeLists.txt`):**
+- [x] **Remove Legacy `v0.1.0` Demo Cube Pipeline (`vk_device.cpp`, `CMakeLists.txt`):**
   - Delete `demo_scene.vert`, `demo_scene.frag`, `vertex_buffer_`, `index_buffer_`, `pipeline_`, and `pipeline_layout_`.
-- [ ] **Enforce 100% Backend-Agnostic `gsr::rhi::Device` (`rhi_device.hpp`):**
+- [x] **Enforce 100% Backend-Agnostic `gsr::rhi::Device` (`rhi_device.hpp`):**
   - Audit `engine/runtime/`, `engine/ui/`, and `platform/` to guarantee zero `Vk*` types leak across the RHI boundary before DX12/Metal backends are introduced.
 
 ---
@@ -50,12 +50,12 @@ Focus: Eliminate frame-in-flight hazards, strip legacy scaffolding, and lock dow
 
 Focus: Native FPS feel on both mouse/keyboard and touchscreens, with full menu parity and lifecycle-safe Android dialogs.
 
-- [ ] **Real PC FPS Mouse Look (`platform/desktop/main.cpp`):**
+- [x] **Real PC FPS Mouse Look (`platform/desktop/main.cpp`):**
   - Replace hold-Left-Click drag-to-look with locked/hidden cursor FPS look in-game.
   - Bind `Left-Click` = Fire, `Right-Click` = Alt-Fire, `ESC` = release cursor & open Pause Menu.
-- [ ] **Desktop Menu Parity (`platform/desktop/main.cpp`):**
+- [x] **Desktop Menu Parity (`platform/desktop/main.cpp`):**
   - Add `CHAPTERS / MAPS`, `JOIN SERVER (IP:PORT)`, and `OPTIONS` submenus to `DesktopMenuController` to match Android.
-- [ ] **Android FPS Controls & Dialog Hygiene (`MainActivity.kt`):**
+- [x] **Android FPS Controls & Dialog Hygiene (`MainActivity.kt`):**
   - **Drag-to-aim on FIRE:** Allow aiming while holding the FIRE button so players can track moving targets.
   - **Visual thumbstick:** Render a left-side thumbstick indicator during movement.
   - **Leak-free dialogs:** Route `showMultiplayerDialog` and `showLanBrowserDialog` through `showManagedDialog(...)` instead of calling `.show()` directly.
@@ -67,9 +67,9 @@ Focus: Native FPS feel on both mouse/keyboard and touchscreens, with full menu p
 
 Focus: Seamless join flow and consistent interactive world state across clients.
 
-- [ ] **Auto-Load Server Map on Connect (`engine.cpp`, `client.cpp`):**
+- [x] **Auto-Load Server Map on Connect (`engine.cpp`, `client.cpp`):**
   - On `S2C_Accept` with `server_map_`, automatically load the target map (`load_bsp_file` on Desktop / `external_changelevel_request_` on Android) if the client is not already on it.
-- [ ] **Replicate Interactive World Entities (`server.cpp`):**
+- [x] **Replicate Interactive World Entities (`server.cpp`):**
   - Sync `func_door`, `func_button`, and `func_breakable` states (open/closed/shattered) in network snapshots.
 - [x] **Authentic Remote Player Models (`engine.cpp`):**
   - Render `/valve/models/player/*.mdl` (`gordon.mdl`, `helmet.mdl`, `barney.mdl`) when `/valve/` is mounted, keeping the procedural HEV character as fallback.

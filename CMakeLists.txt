@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.8.7
+    VERSION 0.8.8
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -136,8 +136,6 @@ function(gsr_compile_shader SHADER_SRC VAR_NAME OUT_HEADER_NAME)
 endfunction()
 
 if(GSR_GLSLANG_VALIDATOR OR GSR_GLSLC)
-    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/demo_scene.vert" kDemoSceneVertSpv demo_scene_vert_spv)
-    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/demo_scene.frag" kDemoSceneFragSpv demo_scene_frag_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/bsp_world.vert"  kBspWorldVertSpv  bsp_world_vert_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/bsp_world.frag"  kBspWorldFragSpv  bsp_world_frag_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/bsp_translucent.frag" kBspTransFragSpv bsp_trans_frag_spv)

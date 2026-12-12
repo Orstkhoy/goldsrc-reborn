@@ -628,15 +628,19 @@ void Engine::register_default_cvars_and_commands() {
 
     console_.register_command("impulse", [this](const std::vector<std::string>& args) {
         if (args.size() < 2) {
-            console_.print("Usage: impulse <101>");
+            console_.print("Usage: impulse <100 | 101>");
             return;
         }
-        if (args[1] == "101") {
+        if (args[1] == "100") {
+            toggle_flashlight();
+        } else if (args[1] == "101") {
             health_f_ = 100.0f;
             suit_f_ = 100.0f;
             hud_health_ = 100;
             hud_suit_ = 100;
+            flashlight_battery_ = 100.0f;
             player_dead_ = false;
+            weapons_.set_mp5_grenades(10);
             for (u32 i = 0; i < static_cast<u32>(world::WeaponId::Count); ++i) {
                 const auto id = static_cast<world::WeaponId>(i);
                 const auto& sp = world::weapon_spec(id);
@@ -644,9 +648,9 @@ void Engine::register_default_cvars_and_commands() {
             }
             audio_.play({"items/gunpickup2.wav", {}, false, 0.85f, 1.0f});
             trigger_screen_flash(1.0f, 0.72f, 0.16f, 0.32f);
-            console_.print("impulse 101: Full arsenal, ammo, 100 HP & 100 HEV granted!");
+            console_.print("impulse 101: Full 10-weapon arsenal, ammo, 100 HP & 100 HEV granted!");
         }
-    }, "GoldSrc cheat/action impulse (impulse 101 = full arsenal + HEV)");
+    }, "GoldSrc impulse (100 = flashlight, 101 = full arsenal + HEV)");
 
     console_.register_command("god", [this](const std::vector<std::string>&) {
         god_mode_ = !god_mode_;
@@ -1942,6 +1946,19 @@ void Engine::update_animated_studios(f32 time_seconds) {
     }
 }
 
+void Engine::toggle_flashlight() {
+    if (player_dead_) return;
+    if (!flashlight_on_ && flashlight_battery_ <= 1.0f) {
+        flashlight_on_ = false;
+        return;
+    }
+    flashlight_on_ = !flashlight_on_;
+    const std::string sfx = audio_.has_clip("items/flashlight1.wav")
+        ? "items/flashlight1.wav"
+        : "buttons/button9.wav";
+    audio_.play({sfx, {}, false, 0.65f, flashlight_on_ ? 1.05f : 0.92f});
+}
+
 void Engine::select_weapon(world::WeaponId id) {
     weapons_.select_weapon(id);
     upload_active_viewmodel();
@@ -2579,6 +2596,18 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     net_clock_s_ += static_cast<f64>(std::clamp(dt, 0.001f, 0.05f));
     lan_scanner_.poll(net_clock_s_);
     if (net_server_.is_running()) {
+        const auto rep = world_sim_.export_replicated_states();
+        std::vector<net::WorldEntityNetState> net_ents;
+        net_ents.reserve(rep.size());
+        for (const auto& r : rep) {
+            net::WorldEntityNetState we{};
+            we.entity_index = r.entity_index;
+            we.state = r.state;
+            we.flags = r.broken ? 1u : 0u;
+            we.progress_q8 = static_cast<u8>(std::clamp(std::round(r.progress * 255.0f), 0.0f, 255.0f));
+            net_ents.push_back(we);
+        }
+        net_server_.set_world_entity_states(std::move(net_ents));
         net_server_.tick(collision_, net_clock_s_, dt);
     }
 
@@ -2702,9 +2731,23 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         drown_timer_ = 0.0f;
     }
 
+    // HEV Flashlight battery drain / recharge
+    if (flashlight_on_) {
+        flashlight_battery_ = std::max(0.0f, flashlight_battery_ - 6.5f * dt);
+        if (suit_f_ > 0.0f) {
+            suit_f_ = std::max(0.0f, suit_f_ - 0.35f * dt);
+            hud_suit_ = static_cast<i32>(std::round(suit_f_));
+        }
+        if (flashlight_battery_ <= 0.0f) {
+            flashlight_on_ = false;
+        }
+    } else if (flashlight_battery_ < 100.0f) {
+        flashlight_battery_ = std::min(100.0f, flashlight_battery_ + 10.0f * dt);
+    }
+
     const Vec3 eye_yup = player_.eye_position_yup();
 
-    // Step weapons, hitscan gunfire & crowbar melee traces!
+    // Step weapons, hitscan gunfire, alt-fire & crowbar melee traces!
     world::WeaponFireEvent fire_ev{};
     std::string aux_sound;
     const bool fired = weapons_.step(
@@ -2714,7 +2757,8 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         player_.is_on_ground(),
         dt,
         fire_ev,
-        aux_sound
+        aux_sound,
+        cmd.alt_fire
     );
     if (!aux_sound.empty()) {
         audio_.play({aux_sound, {}, false, 0.72f, 1.0f});
@@ -2776,6 +2820,28 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                 }
                 if (tr.hit_entity_id >= 0) {
                     (void)world_sim_.damage_entity(tr.hit_entity_id, fire_ev.damage_per_pellet);
+                }
+                if (fire_ev.explosive && fire_ev.splash_radius > 1.0f) {
+                    spawn_impact_sparks(tr.end_pos, tr.plane_normal, 14);
+                    const Vec3 hit_y = physics::BspCollisionWorld::goldsrc_to_yup(tr.end_pos);
+                    const std::string exp_sfx = audio_.has_clip("weapons/explode3.wav")
+                        ? "weapons/explode3.wav"
+                        : "weapons/cbar_hit1.wav";
+                    audio_.play({exp_sfx, hit_y, true, 0.90f, 0.95f});
+                    for (std::size_t ni = 0; ni < world_sim_.npcs().size(); ++ni) {
+                        const auto& npc = world_sim_.npcs()[ni];
+                        if (!npc.alive) continue;
+                        const Vec3 d{
+                            npc.origin_goldsrc.x - tr.end_pos.x,
+                            npc.origin_goldsrc.y - tr.end_pos.y,
+                            npc.origin_goldsrc.z - tr.end_pos.z
+                        };
+                        const f32 dist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+                        if (dist < fire_ev.splash_radius) {
+                            const f32 falloff = 1.0f - (dist / fire_ev.splash_radius);
+                            (void)world_sim_.damage_npc(static_cast<i32>(ni), fire_ev.damage_per_pellet * falloff);
+                        }
+                    }
                 }
             }
         }
@@ -2954,6 +3020,51 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             net_server_.tick(collision_, net_clock_s_, 0.0f);
         }
         net_client_.poll(net_clock_s_);
+
+        // Auto-load server map on connect if client is on a different map
+        if (net_client_.is_connected() && !net_client_.server_map().empty()) {
+            const std::string& srv_map = net_client_.server_map();
+            if (srv_map != world_info_.map_name && srv_map != last_auto_loaded_server_map_) {
+                last_auto_loaded_server_map_ = srv_map;
+                std::string target = srv_map;
+                if (target.size() < 4 || target.substr(target.size() - 4) != ".bsp") {
+                    target += ".bsp";
+                }
+                bool loaded_local = false;
+                for (const auto& mp : discovered_maps_) {
+                    if (mp.filename().string() == target) {
+                        if (load_bsp_file(mp)) {
+                            loaded_local = true;
+                        }
+                        break;
+                    }
+                }
+                if (!loaded_local) {
+                    external_changelevel_request_ = srv_map;
+                }
+            }
+        } else if (!net_client_.is_connected()) {
+            last_auto_loaded_server_map_.clear();
+        }
+
+        // Apply replicated interactive world brush entities on remote clients
+        if (!net_server_.is_running()) {
+            const auto net_ents = net_client_.take_world_entity_states();
+            if (!net_ents.empty()) {
+                std::vector<world::ReplicatedBrushState> rep;
+                rep.reserve(net_ents.size());
+                for (const auto& we : net_ents) {
+                    rep.push_back({
+                        we.entity_index,
+                        we.state,
+                        (we.flags & 1u) != 0u,
+                        static_cast<f32>(we.progress_q8) / 255.0f
+                    });
+                }
+                world_sim_.apply_replicated_states(rep);
+            }
+        }
+
         net_client_.reconcile_local_player(player_, collision_);
 
         if (const auto* ls = net_client_.local_player_state(); ls != nullptr) {
@@ -3030,6 +3141,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     const f32 recoil_z = weapons_.recoil_offset() * 30.0f;
     effective.draw_viewmodel = console_.get_bool("r_drawviewmodel", true) && !player_dead_;
     effective.muzzle_flash = weapons_.muzzle_flash_active();
+    effective.flashlight_on = flashlight_on_ && !player_dead_;
     const f32 vm_ox = console_.get_float("vm_offset_x", 0.0f);
     const f32 vm_oy = console_.get_float("vm_offset_y", -1.0f);
     const f32 vm_oz = console_.get_float("vm_offset_z", 0.0f);

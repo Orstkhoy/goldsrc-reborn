@@ -17,6 +17,7 @@ layout(location = 1) out vec2 out_uv;
 layout(location = 2) out vec2 out_lm_uv;
 layout(location = 3) out float out_flags;
 layout(location = 4) out vec3 out_world_pos;
+layout(location = 5) out vec4 out_clip_pos;
 
 void main() {
     gl_Position = pc.view_proj * vec4(in_pos, 1.0);
@@ -25,4 +26,5 @@ void main() {
     out_lm_uv = in_lm_uv;
     out_flags = in_flags;
     out_world_pos = in_pos;
+    out_clip_pos = gl_Position;
 }

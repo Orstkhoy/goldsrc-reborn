@@ -4,7 +4,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
@@ -43,6 +45,37 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var inGameTopBar: LinearLayout
     private lateinit var actionCluster: LinearLayout
     private lateinit var starterOverlay: FrameLayout
+    private var thumbstickView: ThumbstickOverlayView? = null
+    private var fireDragX = 0f
+    private var fireDragY = 0f
+
+    private class ThumbstickOverlayView(context: Context) : View(context) {
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 5f
+            color = Color.argb(125, 240, 156, 36)
+        }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(42, 240, 156, 36)
+        }
+        private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(185, 245, 165, 42)
+        }
+        var active = false
+        var originX = 0f
+        var originY = 0f
+        var knobX = 0f
+        var knobY = 0f
+
+        override fun onDraw(canvas: Canvas) {
+            if (!active) return
+            canvas.drawCircle(originX, originY, 115f, fillPaint)
+            canvas.drawCircle(originX, originY, 115f, ringPaint)
+            canvas.drawCircle(knobX, knobY, 44f, knobPaint)
+        }
+    }
     private lateinit var menuFolderStatus: TextView
     private lateinit var menuResumeBtn: Button
     private lateinit var menuNewGameBtn: Button
@@ -199,6 +232,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             setPadding(0, 0, 0, 12)
         }
 
+        val flashBtn = makeHudButton("FLSH", Color.argb(190, 146, 118, 36)) {
+            if (surfaceReady) nativeExecuteCommand("impulse 100")
+        }
+        combatRow.addView(flashBtn, btnMargin)
+
         val wepBtn = makeHudButton("WEP", Color.argb(190, 62, 74, 96)) {
             nativeCycleWeapon()
         }
@@ -216,8 +254,26 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             setPadding(36, 22, 36, 22)
             setOnTouchListener { _, ev ->
                 when (ev.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> { nativeSetFire(true); true }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { nativeSetFire(false); true }
+                    MotionEvent.ACTION_DOWN -> {
+                        fireDragX = ev.rawX
+                        fireDragY = ev.rawY
+                        nativeSetFire(true)
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = ev.rawX - fireDragX
+                        val dy = ev.rawY - fireDragY
+                        fireDragX = ev.rawX
+                        fireDragY = ev.rawY
+                        if (dx != 0f || dy != 0f) {
+                            nativeOnTouchDrag(dx, dy)
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        nativeSetFire(false)
+                        true
+                    }
                     else -> false
                 }
             }
@@ -286,6 +342,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         )
 
+        // Visual Left-Side Virtual Thumbstick Indicator
+        thumbstickView = ThumbstickOverlayView(this).apply {
+            isClickable = false
+            isFocusable = false
+        }
+        root.addView(
+            thumbstickView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
         // Full-Screen Authentic Half-Life PC-Style Starter & Pause Menu Overlay
         starterOverlay = buildHalfLifeStarterOverlay()
         root.addView(
@@ -347,7 +416,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         })
 
         col.addView(TextView(this).apply {
-            text = "GOLDSRC REBORN v0.8.1  •  VULKAN ENGINE"
+            text = "GOLDSRC REBORN v0.8.8  •  VULKAN ENGINE"
             setTextColor(Color.rgb(176, 186, 200))
             textSize = 12f
             setPadding(2, 0, 0, 14)
@@ -813,7 +882,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             "Player Name: $optPlayerName",
             "Disconnect"
         )
-        AlertDialog.Builder(this)
+        showManagedDialog(
+            AlertDialog.Builder(this)
             .setTitle("Multiplayer • $status")
             .setItems(items) { _, which ->
                 when (which) {
@@ -834,35 +904,37 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                             hint = "e.g. 192.168.1.42:27015"
                             setSingleLine(true)
                         }
-                        AlertDialog.Builder(this)
-                            .setTitle("Direct Connect (LAN / Non-VAC)")
-                            .setView(ipInput)
-                            .setPositiveButton("Connect") { _, _ ->
-                                val addr = ipInput.text.toString().trim()
-                                if (addr.isNotEmpty()) {
-                                    nativeExecuteCommand("connect $addr")
-                                    Toast.makeText(this, "Connecting to $addr...", Toast.LENGTH_SHORT).show()
+                        showManagedDialog(
+                            AlertDialog.Builder(this)
+                                .setTitle("Direct Connect (LAN / Non-VAC)")
+                                .setView(ipInput)
+                                .setPositiveButton("Connect") { _, _ ->
+                                    val addr = ipInput.text.toString().trim()
+                                    if (addr.isNotEmpty()) {
+                                        nativeExecuteCommand("connect $addr")
+                                        Toast.makeText(this, "Connecting to $addr...", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
-                            }
-                            .setNegativeButton("Cancel", null)
-                            .show()
+                                .setNegativeButton("Cancel", null)
+                        )
                     }
                     3 -> {
                         val chatInput = EditText(this).apply {
                             hint = "Type message..."
                             setSingleLine(true)
                         }
-                        AlertDialog.Builder(this)
-                            .setTitle("Multiplayer Chat")
-                            .setView(chatInput)
-                            .setPositiveButton("Send") { _, _ ->
-                                val txt = chatInput.text.toString().trim()
-                                if (txt.isNotEmpty()) {
-                                    nativeExecuteCommand("say $txt")
+                        showManagedDialog(
+                            AlertDialog.Builder(this)
+                                .setTitle("Multiplayer Chat")
+                                .setView(chatInput)
+                                .setPositiveButton("Send") { _, _ ->
+                                    val txt = chatInput.text.toString().trim()
+                                    if (txt.isNotEmpty()) {
+                                        nativeExecuteCommand("say $txt")
+                                    }
                                 }
-                            }
-                            .setNegativeButton("Cancel", null)
-                            .show()
+                                .setNegativeButton("Cancel", null)
+                        )
                     }
                     4 -> nativeExecuteCommand("scores")
                     5 -> {
@@ -870,18 +942,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                             setText(optPlayerName)
                             setSingleLine(true)
                         }
-                        AlertDialog.Builder(this)
-                            .setTitle("Set Player Name")
-                            .setView(nameInput)
-                            .setPositiveButton("Save") { _, _ ->
-                                val n = nameInput.text.toString().trim()
-                                if (n.isNotEmpty()) {
-                                    optPlayerName = n
-                                    saveAndApplyAllOptions()
+                        showManagedDialog(
+                            AlertDialog.Builder(this)
+                                .setTitle("Set Player Name")
+                                .setView(nameInput)
+                                .setPositiveButton("Save") { _, _ ->
+                                    val n = nameInput.text.toString().trim()
+                                    if (n.isNotEmpty()) {
+                                        optPlayerName = n
+                                        saveAndApplyAllOptions()
+                                    }
                                 }
-                            }
-                            .setNegativeButton("Cancel", null)
-                            .show()
+                                .setNegativeButton("Cancel", null)
+                        )
                     }
                     6 -> {
                         nativeExecuteCommand("disconnect")
@@ -890,7 +963,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 }
             }
             .setNegativeButton("Close", null)
-            .show()
+        )
     }
 
     private fun showLanBrowserDialog() {
@@ -904,19 +977,20 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             val p = row.split('|')
             if (p.size >= 5) "${p[1]} • ${p[2]} (${p[3]}) • ${p[4]} [${p[0]}]" else row
         }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("LAN Server Browser")
-            .setItems(labels) { _, which ->
-                val addr = rows[which].substringBefore('|')
-                nativeExecuteCommand("connect $addr")
-                Toast.makeText(this, "Joining $addr...", Toast.LENGTH_SHORT).show()
-            }
-            .setNeutralButton("Rescan") { _, _ ->
-                nativeExecuteCommand("lan_scan")
-                hudHandler.postDelayed({ showLanBrowserDialog() }, 850L)
-            }
-            .setNegativeButton("Close", null)
-            .show()
+        showManagedDialog(
+            AlertDialog.Builder(this)
+                .setTitle("LAN Server Browser")
+                .setItems(labels) { _, which ->
+                    val addr = rows[which].substringBefore('|')
+                    nativeExecuteCommand("connect $addr")
+                    Toast.makeText(this, "Joining $addr...", Toast.LENGTH_SHORT).show()
+                }
+                .setNeutralButton("Rescan") { _, _ ->
+                    nativeExecuteCommand("lan_scan")
+                    hudHandler.postDelayed({ showLanBrowserDialog() }, 850L)
+                }
+                .setNegativeButton("Close", null)
+        )
     }
 
     private fun showConsoleDialog() {
@@ -1422,6 +1496,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                         val strafe = ((x - moveOriginX) / 130f).coerceIn(-1f, 1f)
                         val forward = ((moveOriginY - y) / 130f).coerceIn(-1f, 1f)
                         nativeSetMoveInput(forward, strafe)
+                        thumbstickView?.let { tv ->
+                            tv.active = true
+                            tv.originX = moveOriginX
+                            tv.originY = moveOriginY
+                            tv.knobX = moveOriginX + strafe * 95f
+                            tv.knobY = moveOriginY - forward * 95f
+                            tv.invalidate()
+                        }
                     } else if (id == lookPointerId) {
                         val dx = x - lookLastX
                         val dy = y - lookLastY
@@ -1436,6 +1518,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 if (id == movePointerId || event.actionMasked == MotionEvent.ACTION_CANCEL) {
                     movePointerId = MotionEvent.INVALID_POINTER_ID
                     nativeSetMoveInput(0f, 0f)
+                    thumbstickView?.let { tv ->
+                        tv.active = false
+                        tv.invalidate()
+                    }
                 }
                 if (id == lookPointerId || event.actionMasked == MotionEvent.ACTION_CANCEL) {
                     lookPointerId = MotionEvent.INVALID_POINTER_ID

@@ -131,6 +131,9 @@ public:
     [[nodiscard]] int player_health() const noexcept { return hud_health_; }
     [[nodiscard]] int player_armor() const noexcept { return hud_suit_; }
     [[nodiscard]] bool is_player_dead() const noexcept { return player_dead_; }
+    void toggle_flashlight();
+    [[nodiscard]] bool is_flashlight_on() const noexcept { return flashlight_on_; }
+    [[nodiscard]] f32 flashlight_battery() const noexcept { return flashlight_battery_; }
     [[nodiscard]] u32 active_spark_count() const noexcept { return static_cast<u32>(sparks_.size()); }
     [[nodiscard]] u32 active_decal_count() const noexcept { return static_cast<u32>(bullet_decals_.size()); }
 
@@ -242,9 +245,12 @@ private:
     f32 drown_timer_ = 0.0f;
     f32 flash_rgba_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     bool player_dead_ = false;
+    bool flashlight_on_ = false;
+    f32 flashlight_battery_ = 100.0f;
     bool god_mode_ = false;
     u32 spread_rng_ = 0x5A17C319u;
     std::string pending_changelevel_;
+    std::string last_auto_loaded_server_map_;
 
     // 3D First-Person Viewmodel State (MDL v10 or clean-room procedural fallback)
     world::WeaponId uploaded_vm_weapon_ = world::WeaponId::Count;

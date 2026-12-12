@@ -1646,6 +1646,181 @@ void test_v087_fps_uncapper_and_pipeline_cache() {
     std::filesystem::remove(tmp_cache, ec);
 }
 
+void test_v088_pre090_gate() {
+    // 1. Flashlight toggle (impulse 100) + battery drain & recharge
+    {
+        gsr::runtime::EngineConfig ecfg{};
+        ecfg.graphics_backend = gsr::rhi::BackendType::Null;
+        ecfg.enable_audio = false;
+        ecfg.load_default_testchamber = true;
+        gsr::runtime::Engine eng;
+        expect(eng.initialize(ecfg).ok(), "v0.8.8: Headless engine initialized for flashlight test");
+        expect(!eng.is_flashlight_on(), "v0.8.8: Flashlight starts OFF");
+        const gsr::f32 start_bat = eng.flashlight_battery();
+        expect(start_bat >= 99.0f, "v0.8.8: Flashlight battery starts full");
+        eng.execute_command("impulse 100");
+        expect(eng.is_flashlight_on(), "v0.8.8: impulse 100 toggles flashlight ON");
+        gsr::physics::MoveCommand cmd{};
+        for (int i = 0; i < 20; ++i) eng.step_player(cmd, 0.05f);
+        expect(eng.flashlight_battery() < start_bat - 3.0f, "v0.8.8: Flashlight drains battery while ON");
+        const gsr::f32 drained_bat = eng.flashlight_battery();
+        eng.execute_command("impulse 100");
+        expect(!eng.is_flashlight_on(), "v0.8.8: impulse 100 toggles flashlight OFF");
+        for (int i = 0; i < 10; ++i) eng.step_player(cmd, 0.05f);
+        expect(eng.flashlight_battery() > drained_bat + 2.0f, "v0.8.8: Flashlight recharges battery while OFF");
+        eng.shutdown();
+    }
+
+    // 2. Full 10-weapon arsenal + secondary alt-fire (SPAS-12 double barrel, MP5 M203, Gauss blast)
+    {
+        gsr::world::WeaponArsenal arsenal;
+        expect(static_cast<int>(gsr::world::WeaponId::Count) == 10, "v0.8.8: All 10 HL1 weapons registered");
+        for (int i = 0; i < static_cast<int>(gsr::world::WeaponId::Count); ++i) {
+            arsenal.give_weapon(static_cast<gsr::world::WeaponId>(i), 50);
+        }
+        arsenal.set_mp5_grenades(5);
+        expect(arsenal.slot(gsr::world::WeaponId::HandGrenade).owned &&
+               arsenal.slot(gsr::world::WeaponId::Crossbow).owned &&
+               arsenal.slot(gsr::world::WeaponId::Rpg).owned &&
+               arsenal.slot(gsr::world::WeaponId::Gauss).owned &&
+               arsenal.slot(gsr::world::WeaponId::Egon).owned,
+               "v0.8.8: All 5 new HL1 weapons unlocked cleanly");
+
+        // SPAS-12 alt-fire: 12 pellets, consumes 2 shells
+        arsenal.select_weapon(gsr::world::WeaponId::Shotgun);
+        const int shells_before = arsenal.slot(gsr::world::WeaponId::Shotgun).clip;
+        gsr::world::WeaponFireEvent ev_sg{};
+        std::string aux;
+        // Let draw cooldown elapse
+        for (int i = 0; i < 10; ++i) arsenal.step(false, false, 0.0f, true, 0.05f, ev_sg, aux, false);
+        const bool sg_fired = arsenal.step(false, false, 0.0f, true, 0.05f, ev_sg, aux, true);
+        expect(sg_fired && ev_sg.is_alt_fire && ev_sg.pellets == 12,
+               "v0.8.8: SPAS-12 alt-fire shoots 12-pellet double blast");
+        expect(arsenal.slot(gsr::world::WeaponId::Shotgun).clip == shells_before - 2,
+               "v0.8.8: SPAS-12 alt-fire consumes 2 shells");
+
+        // MP5 alt-fire: explosive M203 grenade with splash_radius > 0
+        arsenal.select_weapon(gsr::world::WeaponId::Mp5);
+        for (int i = 0; i < 10; ++i) arsenal.step(false, false, 0.0f, true, 0.05f, ev_sg, aux, false);
+        const int gren_before = arsenal.mp5_grenades();
+        gsr::world::WeaponFireEvent ev_mp5{};
+        const bool mp5_fired = arsenal.step(false, false, 0.0f, true, 0.05f, ev_mp5, aux, true);
+        expect(mp5_fired && ev_mp5.is_alt_fire && ev_mp5.explosive && ev_mp5.splash_radius > 0.0f,
+               "v0.8.8: MP5 alt-fire launches explosive M203 grenade");
+        expect(arsenal.mp5_grenades() == gren_before - 1,
+               "v0.8.8: MP5 alt-fire consumes 1 M203 grenade");
+
+        // Gauss alt-fire: charged blast
+        arsenal.select_weapon(gsr::world::WeaponId::Gauss);
+        for (int i = 0; i < 10; ++i) arsenal.step(false, false, 0.0f, true, 0.05f, ev_sg, aux, false);
+        gsr::world::WeaponFireEvent ev_gauss{};
+        const bool gauss_fired = arsenal.step(false, false, 0.0f, true, 0.05f, ev_gauss, aux, true);
+        expect(gauss_fired && ev_gauss.is_alt_fire && ev_gauss.damage_per_pellet >= 60.0f,
+               "v0.8.8: Gauss alt-fire fires high-damage charged beam");
+    }
+
+    // 3. Multiplayer interactive world brush replication (Host -> UDP Snapshot -> Client)
+    {
+        gsr::formats::BspWorldMesh mesh;
+        gsr::formats::BspSubmodelSpan door_range{};
+        door_range.model_index = 1;
+        door_range.first_vertex = 0;
+        door_range.vertex_count = 3;
+        door_range.mins_goldsrc = {0.0f, 0.0f, 0.0f};
+        door_range.maxs_goldsrc = {64.0f, 16.0f, 96.0f};
+        mesh.submodels.push_back(door_range);
+        gsr::formats::BspSubmodelSpan crate_range{};
+        crate_range.model_index = 2;
+        crate_range.first_vertex = 3;
+        crate_range.vertex_count = 3;
+        crate_range.mins_goldsrc = {100.0f, 0.0f, 0.0f};
+        crate_range.maxs_goldsrc = {132.0f, 32.0f, 32.0f};
+        mesh.submodels.push_back(crate_range);
+        mesh.vertices.resize(6);
+        mesh.entities.push_back(gsr::formats::BspEntityData{
+            "func_door",
+            {{"classname", "func_door"}, {"model", "*1"}, {"targetname", "mp_door"}, {"angle", "-1"}}
+        });
+        mesh.entities.push_back(gsr::formats::BspEntityData{
+            "func_breakable",
+            {{"classname", "func_breakable"}, {"model", "*2"}, {"health", "10"}}
+        });
+
+        gsr::world::WorldSimulation host_sim;
+        gsr::world::WorldSimulation client_sim;
+        host_sim.load_from_world(mesh);
+        client_sim.load_from_world(mesh);
+
+        // Host opens door and shatters crate
+        host_sim.fire_target("mp_door");
+        for (int i = 0; i < 20; ++i) {
+            host_sim.step({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        }
+        for (const auto& bx : host_sim.collect_solid_boxes()) { host_sim.damage_entity(bx.entity_id, 50.0f); }
+        expect(host_sim.intact_breakable_count() == 0u, "v0.8.8: Host crate shattered");
+
+        // Send over loopback UDP NetServer -> NetClient
+        const auto bsp = gsr::formats::generate_testchamber_bsp30();
+        gsr::physics::BspCollisionWorld collision;
+        (void)collision.load_from_bsp30(bsp);
+
+        gsr::net::NetServer srv;
+        gsr::net::ServerConfig scfg{};
+        scfg.port = 0;
+        scfg.max_players = 4;
+        scfg.tickrate = 60.0f;
+        scfg.hostname = "v088_test";
+        scfg.map_name = "c1a0.bsp";
+        auto sres = srv.start(scfg);
+        expect(sres && sres.value() && srv.bound_port() != 0, "v0.8.8: NetServer started on ephemeral port");
+
+        gsr::net::NetClient cli;
+        expect(cli.connect(gsr::net::NetAddress::loopback(srv.bound_port()), "ClientPlayer", 0.0).ok(),
+               "v0.8.8: NetClient connecting");
+
+        std::vector<gsr::net::WorldEntityNetState> net_ents;
+        for (const auto& s : host_sim.export_replicated_states()) {
+            gsr::net::WorldEntityNetState ne{};
+            ne.entity_index = s.entity_index;
+            ne.state = s.state;
+            ne.flags = s.broken ? 1u : 0u;
+            ne.progress_q8 = static_cast<gsr::u8>(std::clamp(s.progress, 0.0f, 1.0f) * 255.0f + 0.5f);
+            net_ents.push_back(ne);
+        }
+        srv.set_world_entity_states(net_ents);
+
+        std::vector<gsr::net::WorldEntityNetState> recv_ents;
+        gsr::f64 t_sec = 0.0;
+        for (int tick = 0; tick < 60 && recv_ents.empty(); ++tick) {
+            t_sec += 0.02;
+            srv.tick(collision, t_sec, 0.02f);
+            cli.poll(t_sec);
+            auto got = cli.take_world_entity_states();
+            if (!got.empty()) recv_ents = std::move(got);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        expect(cli.is_connected(), "v0.8.8: NetClient connected");
+        expect(cli.server_map() == "c1a0.bsp", "v0.8.8: NetClient received server_map_ for auto-load");
+        expect(recv_ents.size() >= 2u, "v0.8.8: NetClient received replicated world brush entity states");
+
+        std::vector<gsr::world::ReplicatedBrushState> apply_list;
+        for (const auto& ne : recv_ents) {
+            gsr::world::ReplicatedBrushState rs{};
+            rs.entity_index = ne.entity_index;
+            rs.state = ne.state;
+            rs.broken = (ne.flags & 1u) != 0;
+            rs.progress = static_cast<gsr::f32>(ne.progress_q8) / 255.0f;
+            apply_list.push_back(rs);
+        }
+        client_sim.apply_replicated_states(apply_list);
+        expect(client_sim.intact_breakable_count() == 0u, "v0.8.8: Client crate shattered via network replication");
+        expect(client_sim.entity_state_by_targetname("mp_door") != gsr::world::MoverState::Closed,
+               "v0.8.8: Client door opened via network replication");
+
+        cli.disconnect();
+        srv.stop();
+    }
+}
 } // namespace
 
 int main() {
@@ -1674,10 +1849,11 @@ int main() {
     test_v083_tram_yaw_npcs_and_saveload();
     test_v084_fences_plats_tram_wheels_and_npc_use();
     test_v087_fps_uncapper_and_pipeline_cache();
+    test_v088_pre090_gate();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.7 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.8 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

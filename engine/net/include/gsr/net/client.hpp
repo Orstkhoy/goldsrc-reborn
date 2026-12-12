@@ -76,6 +76,7 @@ public:
     [[nodiscard]] std::vector<ChatMessageEvent> take_chat_events();
     [[nodiscard]] std::vector<KillFeedEvent> take_kill_events();
     [[nodiscard]] std::vector<RemoteWeaponFireEvent> take_weapon_fire_events();
+    [[nodiscard]] std::vector<WorldEntityNetState> take_world_entity_states();
 
 private:
     struct PredictedCmd {
@@ -116,6 +117,8 @@ private:
     std::vector<ChatMessageEvent> chat_events_;
     std::vector<KillFeedEvent> kill_events_;
     std::vector<RemoteWeaponFireEvent> weapon_events_;
+    std::vector<WorldEntityNetState> world_entity_states_;
+    bool has_world_entity_states_ = false;
 };
 
 // Lightweight non-blocking LAN broadcast & A2S_INFO GoldSrc server browser scanner.

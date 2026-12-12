@@ -87,6 +87,13 @@ This document defines the exact scope, target modules, and acceptance criteria f
 
 ---
 
+### `v0.8.8` — PRE-0.9.0 Completion Gate *(Shipped)*
+- **HEV Flashlight & Full 10-Weapon Arsenal + Alt-Fire:** Toggleable HEV spotlight cone in `bsp_world.frag` (`F` / `impulse 100` / Android `FLSH`) with battery drain/recharge, secondary fire (SPAS-12 12-pellet double shot, MP5 M203 explosive grenade, Gauss charged blast), and all 5 remaining HL1 weapons (`weapon_handgrenade`, `weapon_crossbow`, `weapon_rpg`, `weapon_gauss`, `weapon_egon`).
+- **RHI Freeze & Legacy Cleanup:** Removed the legacy `v0.1.0` demo cube pipeline (`demo_scene.vert/.frag`, `vertex_buffer_`, `index_buffer_`, `pipeline_`, `pipeline_layout_`) and verified 0 `Vk*` symbol leaks across `engine/runtime/`, `engine/ui/`, and `platform/`.
+- **Real PC FPS Look & Desktop Menu Parity:** Locked/hidden-cursor FPS mouse look on Win32 & X11 (`LMB` Fire, `RMB` Alt-Fire, `F` Flashlight, `G` Fullbright, `1`–`0` Weapons, `ESC` Menu) plus `CHAPTERS / MAPS...`, `OPTIONS & TOOLS...`, and `JOIN SERVER (LAN / IP)...` submenus.
+- **Android FPS Controls & Dialog Hygiene:** Drag-to-aim while holding `FIRE`, visual left-side thumbstick overlay, `FLSH` HUD button, and lifecycle-safe `showManagedDialog(...)` for all multiplayer/LAN dialogs.
+- **Multiplayer Sync Polish:** Automatic `server_map_` loading on `S2C_Accept` and snapshot replication of interactive world brush entities (`func_door`, `func_button`, `func_breakable`, `func_plat`).
+
 ## Upcoming Releases
 
 ---

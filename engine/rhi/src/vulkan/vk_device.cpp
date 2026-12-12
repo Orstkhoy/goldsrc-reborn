@@ -19,8 +19,6 @@
 #include "bsp_world_frag_spv.hpp"
 #include "bsp_trans_frag_spv.hpp"
 #include "bsp_world_vert_spv.hpp"
-#include "demo_scene_frag_spv.hpp"
-#include "demo_scene_vert_spv.hpp"
 #include "hud_2d_frag_spv.hpp"
 #include "hud_2d_vert_spv.hpp"
 #include "skybox_frag_spv.hpp"
@@ -54,24 +52,10 @@ bool is_tile_based_vendor(u32 vendor_id) noexcept {
            vendor_id == kVendorImagination;
 }
 
-struct DemoVertex {
-    f32 pos[3];
-    f32 normal[3];
-    f32 uv[2];
-    f32 color[3];
-};
-
 struct SkyboxVertex {
     f32 pos[3];
     f32 uv[2];
 };
-
-struct DemoPushConstants {
-    f32 mvp[16];
-    f32 light_dir_obj[4];
-    f32 params[4];
-};
-static_assert(sizeof(DemoPushConstants) == 96, "Push constants must stay <= 128 bytes for mobile Vulkan");
 
 struct BspPushConstants {
     f32 view_proj[16];
@@ -120,56 +104,6 @@ std::array<SkyboxVertex, 36> build_skybox_vertices() {
         {{ 1,-1, 1},{0,1}}, {{-1,-1, 1},{1,1}}, {{-1, 1, 1},{1,0}},
         {{ 1,-1, 1},{0,1}}, {{-1, 1, 1},{1,0}}, {{ 1, 1, 1},{0,0}}
     }};
-}
-
-struct DemoGeometry {
-    std::vector<DemoVertex> vertices;
-    std::vector<u16> indices;
-    u32 cube_index_offset = 0;
-    u32 cube_index_count = 0;
-    u32 floor_index_offset = 0;
-    u32 floor_index_count = 0;
-};
-
-DemoGeometry build_demo_geometry() {
-    DemoGeometry geo{};
-
-    auto push_quad = [&](
-        Vec3 p0, Vec3 p1, Vec3 p2, Vec3 p3,
-        Vec3 n, Vec3 col, f32 uv_scale = 1.0f
-    ) {
-        const u16 base = static_cast<u16>(geo.vertices.size());
-        geo.vertices.push_back({{p0.x, p0.y, p0.z}, {n.x, n.y, n.z}, {0.0f, 0.0f}, {col.x, col.y, col.z}});
-        geo.vertices.push_back({{p1.x, p1.y, p1.z}, {n.x, n.y, n.z}, {uv_scale, 0.0f}, {col.x, col.y, col.z}});
-        geo.vertices.push_back({{p2.x, p2.y, p2.z}, {n.x, n.y, n.z}, {uv_scale, uv_scale}, {col.x, col.y, col.z}});
-        geo.vertices.push_back({{p3.x, p3.y, p3.z}, {n.x, n.y, n.z}, {0.0f, uv_scale}, {col.x, col.y, col.z}});
-        geo.indices.push_back(base + 0);
-        geo.indices.push_back(base + 1);
-        geo.indices.push_back(base + 2);
-        geo.indices.push_back(base + 0);
-        geo.indices.push_back(base + 2);
-        geo.indices.push_back(base + 3);
-    };
-
-    geo.cube_index_offset = 0;
-    constexpr f32 h = 0.85f;
-    const Vec3 amber{0.92f, 0.50f, 0.08f};
-    push_quad({-h, -h,  h}, { h, -h,  h}, { h,  h,  h}, {-h,  h,  h}, { 0,  0,  1}, amber);
-    push_quad({ h, -h, -h}, {-h, -h, -h}, {-h,  h, -h}, { h,  h, -h}, { 0,  0, -1}, amber);
-    push_quad({ h, -h,  h}, { h, -h, -h}, { h,  h, -h}, { h,  h,  h}, { 1,  0,  0}, amber);
-    push_quad({-h, -h, -h}, {-h, -h,  h}, {-h,  h,  h}, {-h,  h, -h}, {-1,  0,  0}, amber);
-    push_quad({-h,  h,  h}, { h,  h,  h}, { h,  h, -h}, {-h,  h, -h}, { 0,  1,  0}, amber);
-    push_quad({-h, -h, -h}, { h, -h, -h}, { h, -h,  h}, {-h, -h,  h}, { 0, -1,  0}, amber);
-    geo.cube_index_count = static_cast<u32>(geo.indices.size());
-
-    geo.floor_index_offset = geo.cube_index_count;
-    constexpr f32 f = 7.5f;
-    constexpr f32 fy = -1.25f;
-    const Vec3 concrete{0.26f, 0.28f, 0.31f};
-    push_quad({-f, fy,  f}, { f, fy,  f}, { f, fy, -f}, {-f, fy, -f}, {0, 1, 0}, concrete, 2.0f);
-    geo.floor_index_count = static_cast<u32>(geo.indices.size()) - geo.floor_index_offset;
-
-    return geo;
 }
 
 bool has_instance_layer(const char* layer_name) {
@@ -485,13 +419,10 @@ public:
         if (!create_swapchain_and_framebuffers()) {
             return Error{"Failed to create Vulkan swapchain and framebuffers"};
         }
-        if (!create_demo_geometry_buffers()) {
-            return Error{"Failed to upload demo/skybox geometry buffers to Vulkan"};
+        if (!create_skybox_vertex_buffer()) {
+            return Error{"Failed to upload skybox geometry buffer to Vulkan"};
         }
         init_pipeline_cache();
-        if (!create_demo_pipeline()) {
-            return Error{"Failed to create Vulkan demo graphics pipeline"};
-        }
         if (!create_world_skybox_sprite_pipelines()) {
             return Error{"Failed to create Vulkan BSP world / skybox / sprite graphics pipelines"};
         }
@@ -1656,43 +1587,18 @@ private:
         return ok;
     }
 
-    bool create_demo_geometry_buffers() {
-        const DemoGeometry geo = build_demo_geometry();
-        cube_index_offset_ = geo.cube_index_offset;
-        cube_index_count_ = geo.cube_index_count;
-        floor_index_offset_ = geo.floor_index_offset;
-        floor_index_count_ = geo.floor_index_count;
-
-        const VkDeviceSize vb_size = static_cast<VkDeviceSize>(geo.vertices.size() * sizeof(DemoVertex));
-        const VkDeviceSize ib_size = static_cast<VkDeviceSize>(geo.indices.size() * sizeof(u16));
+    bool create_skybox_vertex_buffer() {
         const VkMemoryPropertyFlags host_flags =
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-
-        if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, vertex_buffer_, vertex_memory_)) {
-            return false;
-        }
-        void* mapped = nullptr;
-        if (vkMapMemory(device_, vertex_memory_, 0, vb_size, 0, &mapped) != VK_SUCCESS) return false;
-        std::memcpy(mapped, geo.vertices.data(), static_cast<std::size_t>(vb_size));
-        vkUnmapMemory(device_, vertex_memory_);
-
-        if (!create_buffer(ib_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, host_flags, index_buffer_, index_memory_)) {
-            return false;
-        }
-        if (vkMapMemory(device_, index_memory_, 0, ib_size, 0, &mapped) != VK_SUCCESS) return false;
-        std::memcpy(mapped, geo.indices.data(), static_cast<std::size_t>(ib_size));
-        vkUnmapMemory(device_, index_memory_);
-
-        // Upload static unit-cube skybox vertex buffer
         const auto sky_verts = build_skybox_vertices();
         const VkDeviceSize sky_sz = static_cast<VkDeviceSize>(sky_verts.size() * sizeof(SkyboxVertex));
         if (!create_buffer(sky_sz, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, skybox_vb_, skybox_vb_mem_)) {
             return false;
         }
+        void* mapped = nullptr;
         if (vkMapMemory(device_, skybox_vb_mem_, 0, sky_sz, 0, &mapped) != VK_SUCCESS) return false;
         std::memcpy(mapped, sky_verts.data(), static_cast<std::size_t>(sky_sz));
         vkUnmapMemory(device_, skybox_vb_mem_);
-
         return true;
     }
 
@@ -1910,89 +1816,6 @@ private:
 
         needs_recreate_ = false;
         return true;
-    }
-
-    bool create_demo_pipeline() {
-#if defined(GSR_HAS_SHADERS) && GSR_HAS_SHADERS
-        VkShaderModuleCreateInfo vs_ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, shaders::kDemoSceneVertSpv.size() * sizeof(u32), shaders::kDemoSceneVertSpv.data()};
-        VkShaderModuleCreateInfo fs_ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, shaders::kDemoSceneFragSpv.size() * sizeof(u32), shaders::kDemoSceneFragSpv.data()};
-
-        VkShaderModule vs_mod = VK_NULL_HANDLE;
-        VkShaderModule fs_mod = VK_NULL_HANDLE;
-        if (vkCreateShaderModule(device_, &vs_ci, nullptr, &vs_mod) != VK_SUCCESS ||
-            vkCreateShaderModule(device_, &fs_ci, nullptr, &fs_mod) != VK_SUCCESS) {
-            if (vs_mod != VK_NULL_HANDLE) vkDestroyShaderModule(device_, vs_mod, nullptr);
-            if (fs_mod != VK_NULL_HANDLE) vkDestroyShaderModule(device_, fs_mod, nullptr);
-            return false;
-        }
-
-        std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
-        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs_mod, "main", nullptr};
-        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs_mod, "main", nullptr};
-
-        VkVertexInputBindingDescription binding{0, sizeof(DemoVertex), VK_VERTEX_INPUT_RATE_VERTEX};
-        std::array<VkVertexInputAttributeDescription, 4> attrs{};
-        attrs[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<u32>(offsetof(DemoVertex, pos))};
-        attrs[1] = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<u32>(offsetof(DemoVertex, normal))};
-        attrs[2] = {2, 0, VK_FORMAT_R32G32_SFLOAT,    static_cast<u32>(offsetof(DemoVertex, uv))};
-        attrs[3] = {3, 0, VK_FORMAT_R32G32B32_SFLOAT, static_cast<u32>(offsetof(DemoVertex, color))};
-
-        VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, nullptr, 0, 1, &binding, static_cast<u32>(attrs.size()), attrs.data()};
-        VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, nullptr, 0, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_FALSE};
-        VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, nullptr, 0, 1, nullptr, 1, nullptr};
-
-        VkPipelineRasterizationStateCreateInfo rs{};
-        rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-        rs.polygonMode = VK_POLYGON_MODE_FILL;
-        rs.cullMode = VK_CULL_MODE_BACK_BIT;
-        rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-        rs.lineWidth = 1.0f;
-
-        VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, nullptr, 0, VK_SAMPLE_COUNT_1_BIT, VK_FALSE, 0.0f, nullptr, VK_FALSE, VK_FALSE};
-        VkPipelineDepthStencilStateCreateInfo ds{};
-        ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-        ds.depthTestEnable = VK_TRUE;
-        ds.depthWriteEnable = VK_TRUE;
-        ds.depthCompareOp = VK_COMPARE_OP_LESS;
-
-        VkPipelineColorBlendAttachmentState cb_att{};
-        cb_att.colorWriteMask = 0xFu;
-        VkPipelineColorBlendStateCreateInfo cb{};
-        cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-        cb.attachmentCount = 1;
-        cb.pAttachments = &cb_att;
-
-        const std::array<VkDynamicState, 2> dyn_states = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-        VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, nullptr, 0, 2, dyn_states.data()};
-
-        VkPushConstantRange pc_range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(DemoPushConstants)};
-        VkPipelineLayoutCreateInfo layout_ci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 0, nullptr, 1, &pc_range};
-
-        bool ok = vkCreatePipelineLayout(device_, &layout_ci, nullptr, &pipeline_layout_) == VK_SUCCESS;
-        if (ok) {
-            VkGraphicsPipelineCreateInfo gp_ci{};
-            gp_ci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-            gp_ci.stageCount = 2;
-            gp_ci.pStages = stages.data();
-            gp_ci.pVertexInputState = &vi;
-            gp_ci.pInputAssemblyState = &ia;
-            gp_ci.pViewportState = &vp;
-            gp_ci.pRasterizationState = &rs;
-            gp_ci.pMultisampleState = &ms;
-            gp_ci.pDepthStencilState = &ds;
-            gp_ci.pColorBlendState = &cb;
-            gp_ci.pDynamicState = &dyn;
-            gp_ci.layout = pipeline_layout_;
-            gp_ci.renderPass = render_pass_;
-            ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &gp_ci, nullptr, &pipeline_) == VK_SUCCESS;
-        }
-
-        vkDestroyShaderModule(device_, vs_mod, nullptr);
-        vkDestroyShaderModule(device_, fs_mod, nullptr);
-        return ok;
-#else
-        return true;
-#endif
     }
 
     bool create_world_skybox_sprite_pipelines() {
@@ -2435,7 +2258,7 @@ private:
             pc.params[0] = input.overbright_scale;
             pc.params[1] = input.fullbright_mode ? 1.0f : 0.0f;
             pc.params[2] = input.time_seconds;
-            pc.params[3] = 0.0f;
+            pc.params[3] = input.flashlight_on ? 1.0f : 0.0f;
             std::memcpy(pc.lightstyles, input.lightstyles.data(), sizeof(pc.lightstyles));
 
             vkCmdPushConstants(
@@ -2937,13 +2760,7 @@ private:
         if (world_desc_layout_ != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(device_, world_desc_layout_, nullptr); world_desc_layout_ = VK_NULL_HANDLE; }
         if (diffuse_sampler_ != VK_NULL_HANDLE) { vkDestroySampler(device_, diffuse_sampler_, nullptr); diffuse_sampler_ = VK_NULL_HANDLE; }
         if (lightmap_sampler_ != VK_NULL_HANDLE) { vkDestroySampler(device_, lightmap_sampler_, nullptr); lightmap_sampler_ = VK_NULL_HANDLE; }
-        if (pipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, pipeline_, nullptr); pipeline_ = VK_NULL_HANDLE; }
-        if (pipeline_layout_ != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device_, pipeline_layout_, nullptr); pipeline_layout_ = VK_NULL_HANDLE; }
         if (render_pass_ != VK_NULL_HANDLE) { vkDestroyRenderPass(device_, render_pass_, nullptr); render_pass_ = VK_NULL_HANDLE; }
-        if (vertex_buffer_ != VK_NULL_HANDLE) { vkDestroyBuffer(device_, vertex_buffer_, nullptr); vertex_buffer_ = VK_NULL_HANDLE; }
-        if (vertex_memory_ != VK_NULL_HANDLE) { vkFreeMemory(device_, vertex_memory_, nullptr); vertex_memory_ = VK_NULL_HANDLE; }
-        if (index_buffer_ != VK_NULL_HANDLE) { vkDestroyBuffer(device_, index_buffer_, nullptr); index_buffer_ = VK_NULL_HANDLE; }
-        if (index_memory_ != VK_NULL_HANDLE) { vkFreeMemory(device_, index_memory_, nullptr); index_memory_ = VK_NULL_HANDLE; }
         for (auto& f : frames_) {
             if (f.image_available != VK_NULL_HANDLE) vkDestroySemaphore(device_, f.image_available, nullptr);
             if (f.in_flight != VK_NULL_HANDLE) vkDestroyFence(device_, f.in_flight, nullptr);
@@ -2976,17 +2793,6 @@ private:
     VkImageView depth_image_view_ = VK_NULL_HANDLE;
 
     VkRenderPass render_pass_ = VK_NULL_HANDLE;
-    VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
-    VkPipeline pipeline_ = VK_NULL_HANDLE;
-
-    VkBuffer vertex_buffer_ = VK_NULL_HANDLE;
-    VkDeviceMemory vertex_memory_ = VK_NULL_HANDLE;
-    VkBuffer index_buffer_ = VK_NULL_HANDLE;
-    VkDeviceMemory index_memory_ = VK_NULL_HANDLE;
-    u32 cube_index_offset_ = 0;
-    u32 cube_index_count_ = 0;
-    u32 floor_index_offset_ = 0;
-    u32 floor_index_count_ = 0;
 
     // Shared Samplers & Layouts
     VkSampler diffuse_sampler_ = VK_NULL_HANDLE;
@@ -3171,9 +2977,9 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = desc.app_name.c_str();
-    app_info.applicationVersion = VK_MAKE_VERSION(0, 8, 7);
+    app_info.applicationVersion = VK_MAKE_VERSION(0, 8, 8);
     app_info.pEngineName = "GoldSrc Reborn";
-    app_info.engineVersion = VK_MAKE_VERSION(0, 8, 7);
+    app_info.engineVersion = VK_MAKE_VERSION(0, 8, 8);
     app_info.apiVersion = VK_API_VERSION_1_1;
 
     std::vector<const char*> enabled_layers;

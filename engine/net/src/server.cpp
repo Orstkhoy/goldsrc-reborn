@@ -627,6 +627,17 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
         }
         dst.has_baseline = true;
 
+        // Replicate interactive world brush entities (func_door, func_button, func_breakable, func_plat)
+        const u16 ent_count = static_cast<u16>(std::min<std::size_t>(world_entities_.size(), 128u));
+        snap.write_u16(ent_count);
+        for (u16 ei = 0; ei < ent_count; ++ei) {
+            const auto& we = world_entities_[ei];
+            snap.write_u16(we.entity_index);
+            snap.write_u8(we.state);
+            snap.write_u8(we.flags);
+            snap.write_u8(we.progress_q8);
+        }
+
         dst.channel.queue_unreliable(snap.span());
         dst.channel.transmit(socket_, now_seconds);
     }

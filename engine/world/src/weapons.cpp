@@ -34,6 +34,31 @@ constexpr std::array<WeaponSpec, static_cast<std::size_t>(WeaponId::Count)> kWea
         WeaponId::Mp5, "weapon_9mmar", "MP5 9MM AR", "models/v_9mmar.mdl",
         "weapons/hks1.wav", "weapons/cbar_hit1.wav", "weapons/reload1.wav",
         false, true, 50, 200, 1, 12.0f, 0.095f, 1.45f, 0.032f, 4096.0f, 0.022f
+    },
+    {
+        WeaponId::HandGrenade, "weapon_handgrenade", "HAND GRENADE", "models/v_grenade.mdl",
+        "weapons/g_bounce1.wav", "weapons/explode3.wav", "weapons/reload1.wav",
+        false, false, 1, 10, 1, 95.0f, 0.90f, 0.45f, 0.010f, 1024.0f, 0.045f
+    },
+    {
+        WeaponId::Crossbow, "weapon_crossbow", "CROSSBOW", "models/v_crossbow.mdl",
+        "weapons/xbow_fire1.wav", "weapons/xbow_hitbod1.wav", "weapons/xbow_reload1.wav",
+        false, false, 5, 50, 1, 65.0f, 0.85f, 2.20f, 0.002f, 4096.0f, 0.055f
+    },
+    {
+        WeaponId::Rpg, "weapon_rpg", "RPG LAUNCHER", "models/v_rpg.mdl",
+        "weapons/rocketfire1.wav", "weapons/explode3.wav", "weapons/reload1.wav",
+        false, false, 1, 5, 1, 120.0f, 1.25f, 1.80f, 0.004f, 4096.0f, 0.110f
+    },
+    {
+        WeaponId::Gauss, "weapon_gauss", "TAU CANNON", "models/v_gauss.mdl",
+        "weapons/gauss2.wav", "weapons/electro4.wav", "weapons/reload1.wav",
+        false, true, 20, 100, 1, 28.0f, 0.20f, 1.20f, 0.006f, 4096.0f, 0.040f
+    },
+    {
+        WeaponId::Egon, "weapon_egon", "GLUON GUN", "models/v_egon.mdl",
+        "weapons/egon_run3.wav", "weapons/electro4.wav", "weapons/reload1.wav",
+        false, true, 20, 100, 1, 18.0f, 0.085f, 1.20f, 0.008f, 3072.0f, 0.014f
     }
 }};
 
@@ -123,6 +148,26 @@ ProceduralViewmodelMesh build_procedural_viewmodel(WeaponId id) {
             append_vm_box(mesh, {3.8f, -5.6f, -25.5f}, {6.2f, -3.3f, -6.0f}, 0.04f, 0.22f);
             append_vm_box(mesh, {4.2f, -6.2f, -23.0f}, {5.8f, -5.0f, -12.0f}, 0.28f, 0.46f);
             break;
+        case WeaponId::HandGrenade:
+            append_vm_box(mesh, {4.1f, -5.8f, -13.5f}, {6.1f, -3.2f, -10.5f}, 0.04f, 0.22f);
+            append_vm_box(mesh, {4.6f, -3.2f, -12.6f}, {5.6f, -2.4f, -11.4f}, 0.54f, 0.72f);
+            break;
+        case WeaponId::Crossbow:
+            append_vm_box(mesh, {4.1f, -5.4f, -23.0f}, {5.9f, -3.5f, -6.5f}, 0.04f, 0.22f);
+            append_vm_box(mesh, {0.5f, -4.7f, -22.0f}, {9.5f, -4.0f, -20.5f}, 0.28f, 0.46f);
+            break;
+        case WeaponId::Rpg:
+            append_vm_box(mesh, {3.4f, -6.0f, -28.0f}, {6.8f, -2.6f, -4.0f}, 0.04f, 0.22f);
+            append_vm_box(mesh, {4.2f, -2.6f, -25.0f}, {6.0f, -1.7f, -22.5f}, 0.54f, 0.72f);
+            break;
+        case WeaponId::Gauss:
+            append_vm_box(mesh, {3.6f, -5.8f, -24.5f}, {6.6f, -2.8f, -6.0f}, 0.28f, 0.46f);
+            append_vm_box(mesh, {4.2f, -4.8f, -26.5f}, {6.0f, -3.4f, -22.0f}, 0.78f, 0.96f);
+            break;
+        case WeaponId::Egon:
+            append_vm_box(mesh, {3.6f, -5.6f, -25.0f}, {6.6f, -2.9f, -6.0f}, 0.28f, 0.46f);
+            append_vm_box(mesh, {4.4f, -4.8f, -27.5f}, {5.8f, -3.6f, -24.0f}, 0.54f, 0.72f);
+            break;
         case WeaponId::Mp5:
         default:
             // MP5 receiver + barrel + curved magazine + foregrip
@@ -156,6 +201,8 @@ void WeaponArsenal::reset_default_loadout() {
     anim_time_ = 0.0f;
     anim_state_ = 3; // Draw
     prev_fire_ = false;
+    prev_alt_fire_ = false;
+    mp5_grenades_ = 4;
 }
 
 void WeaponArsenal::select_weapon(WeaponId id) {
@@ -216,7 +263,8 @@ bool WeaponArsenal::step(
     bool on_ground,
     f32 dt,
     WeaponFireEvent& out_fire,
-    std::string& out_aux_sound
+    std::string& out_aux_sound,
+    bool alt_fire_pressed
 ) {
     dt = std::clamp(dt, 0.0f, 0.05f);
     out_aux_sound.clear();
@@ -273,9 +321,84 @@ bool WeaponArsenal::step(
     }
 
     const bool trigger = spec.automatic ? fire_pressed : (fire_pressed && !prev_fire_);
+    const bool alt_trigger = alt_fire_pressed && !prev_alt_fire_;
     prev_fire_ = fire_pressed;
+    prev_alt_fire_ = alt_fire_pressed;
 
-    if (!trigger || fire_cooldown_ > 0.0f) {
+    if (fire_cooldown_ > 0.0f) {
+        return false;
+    }
+
+    // Secondary fire (SPAS-12 double-barrel, MP5 M203 grenade, Gauss charged blast)
+    if (alt_trigger) {
+        if (active_ == WeaponId::Shotgun && slot.clip > 0) {
+            const int shells = std::min(2, slot.clip);
+            slot.clip -= shells;
+            muzzle_flash_timer_ = 0.075f;
+            fire_cooldown_ = 1.15f;
+            recoil_kick_ = std::min(0.18f, recoil_kick_ + 0.11f);
+            anim_state_ = 1;
+            anim_time_ = 0.0f;
+            out_fire.weapon = active_;
+            out_fire.melee = false;
+            out_fire.is_alt_fire = true;
+            out_fire.explosive = false;
+            out_fire.splash_radius = 0.0f;
+            out_fire.pellets = shells * 6;
+            out_fire.damage_per_pellet = spec.damage;
+            out_fire.spread = 0.095f;
+            out_fire.range = spec.range;
+            out_fire.recoil_kick = 0.11f;
+            out_fire.fire_sound = "weapons/dbarrel1.wav";
+            out_fire.hit_sound = spec.hit_sound;
+            return true;
+        }
+        if (active_ == WeaponId::Mp5 && mp5_grenades_ > 0) {
+            --mp5_grenades_;
+            muzzle_flash_timer_ = 0.075f;
+            fire_cooldown_ = 1.00f;
+            recoil_kick_ = std::min(0.18f, recoil_kick_ + 0.09f);
+            anim_state_ = 1;
+            anim_time_ = 0.0f;
+            out_fire.weapon = active_;
+            out_fire.melee = false;
+            out_fire.is_alt_fire = true;
+            out_fire.explosive = true;
+            out_fire.splash_radius = 180.0f;
+            out_fire.pellets = 1;
+            out_fire.damage_per_pellet = 100.0f;
+            out_fire.spread = 0.008f;
+            out_fire.range = 2048.0f;
+            out_fire.recoil_kick = 0.09f;
+            out_fire.fire_sound = "weapons/glauncher.wav";
+            out_fire.hit_sound = "weapons/explode3.wav";
+            return true;
+        }
+        if (active_ == WeaponId::Gauss && slot.clip > 0) {
+            const int cells = std::min(4, slot.clip);
+            slot.clip -= cells;
+            muzzle_flash_timer_ = 0.085f;
+            fire_cooldown_ = 0.85f;
+            recoil_kick_ = std::min(0.18f, recoil_kick_ + 0.10f);
+            anim_state_ = 1;
+            anim_time_ = 0.0f;
+            out_fire.weapon = active_;
+            out_fire.melee = false;
+            out_fire.is_alt_fire = true;
+            out_fire.explosive = true;
+            out_fire.splash_radius = 96.0f;
+            out_fire.pellets = 1;
+            out_fire.damage_per_pellet = 25.0f * static_cast<f32>(cells);
+            out_fire.spread = 0.002f;
+            out_fire.range = spec.range;
+            out_fire.recoil_kick = 0.10f;
+            out_fire.fire_sound = "weapons/gauss2.wav";
+            out_fire.hit_sound = "weapons/electro4.wav";
+            return true;
+        }
+    }
+
+    if (!trigger) {
         return false;
     }
     if (!spec.melee && slot.clip <= 0) {
@@ -293,6 +416,9 @@ bool WeaponArsenal::step(
 
     out_fire.weapon = active_;
     out_fire.melee = spec.melee;
+    out_fire.is_alt_fire = false;
+    out_fire.explosive = (active_ == WeaponId::HandGrenade || active_ == WeaponId::Rpg);
+    out_fire.splash_radius = out_fire.explosive ? 190.0f : 0.0f;
     out_fire.pellets = spec.pellets;
     out_fire.damage_per_pellet = spec.damage;
     out_fire.spread = spec.spread;

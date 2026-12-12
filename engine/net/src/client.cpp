@@ -210,6 +210,25 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                         }
                     }
                 }
+                if (r.remaining() >= 2u) {
+                    const u16 ent_count = r.read_u16();
+                    if (r.ok() && ent_count <= 256u) {
+                        world_entity_states_.clear();
+                        world_entity_states_.reserve(ent_count);
+                        for (u16 ei = 0; ei < ent_count; ++ei) {
+                            WorldEntityNetState we{};
+                            we.entity_index = r.read_u16();
+                            we.state = r.read_u8();
+                            we.flags = r.read_u8();
+                            we.progress_q8 = r.read_u8();
+                            if (!r.ok()) break;
+                            world_entity_states_.push_back(we);
+                        }
+                        if (r.ok() && !world_entity_states_.empty()) {
+                            has_world_entity_states_ = true;
+                        }
+                    }
+                }
                 has_unreconciled_snap_ = true;
                 break;
             }
@@ -501,6 +520,14 @@ void LanScanner::poll(f64 now_seconds) {
 
 void LanScanner::stop() {
     socket_.close();
+}
+
+std::vector<WorldEntityNetState> NetClient::take_world_entity_states() {
+    if (!has_world_entity_states_) return {};
+    has_world_entity_states_ = false;
+    std::vector<WorldEntityNetState> out = std::move(world_entity_states_);
+    world_entity_states_.clear();
+    return out;
 }
 
 } // namespace gsr::net

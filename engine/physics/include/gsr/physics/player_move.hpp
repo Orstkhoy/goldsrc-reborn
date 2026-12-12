@@ -15,8 +15,9 @@ struct MoveCommand {
     bool crouch = false;
     bool sprint = false;
     bool use = false;   // E / Use button for buttons & doors
-    bool fire = false;  // Primary attack (fire weapon / swing crowbar)
-    bool reload = false; // Manual reload
+    bool fire = false;     // Primary attack (fire weapon / swing crowbar)
+    bool alt_fire = false; // Secondary attack (SPAS-12 double-barrel, MP5 grenade, Gauss blast)
+    bool reload = false;   // Manual reload
 };
 
 struct MoveParams {

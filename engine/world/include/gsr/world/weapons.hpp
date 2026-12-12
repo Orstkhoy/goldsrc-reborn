@@ -17,7 +17,12 @@ enum class WeaponId : u32 {
     Magnum357 = 2,
     Shotgun = 3,
     Mp5 = 4,
-    Count = 5
+    HandGrenade = 5,
+    Crossbow = 6,
+    Rpg = 7,
+    Gauss = 8,
+    Egon = 9,
+    Count = 10
 };
 
 struct WeaponSpec {
@@ -50,6 +55,9 @@ struct WeaponSlotState {
 struct WeaponFireEvent {
     WeaponId weapon = WeaponId::Crowbar;
     bool melee = false;
+    bool is_alt_fire = false;
+    bool explosive = false;
+    f32 splash_radius = 0.0f;
     int pellets = 1;
     f32 damage_per_pellet = 25.0f;
     f32 spread = 0.01f;
@@ -91,7 +99,7 @@ public:
         }
     }
 
-    // Advances timers & handles fire/reload inputs. Emits a WeaponFireEvent if a shot/swing fired!
+    // Advances timers & handles fire/alt-fire/reload inputs. Emits a WeaponFireEvent if a shot/swing fired!
     bool step(
         bool fire_pressed,
         bool reload_pressed,
@@ -99,8 +107,11 @@ public:
         bool on_ground,
         f32 dt,
         WeaponFireEvent& out_fire,
-        std::string& out_aux_sound
+        std::string& out_aux_sound,
+        bool alt_fire_pressed = false
     );
+    [[nodiscard]] int mp5_grenades() const noexcept { return mp5_grenades_; }
+    void set_mp5_grenades(int n) noexcept { mp5_grenades_ = n; }
 
     [[nodiscard]] WeaponId active_weapon() const noexcept { return active_; }
     [[nodiscard]] const WeaponSpec& active_spec() const noexcept { return weapon_spec(active_); }
@@ -128,6 +139,8 @@ private:
     f32 anim_time_ = 0.0f;
     int anim_state_ = 0;
     bool prev_fire_ = false;
+    bool prev_alt_fire_ = false;
+    int mp5_grenades_ = 4;
 };
 
 } // namespace gsr::world

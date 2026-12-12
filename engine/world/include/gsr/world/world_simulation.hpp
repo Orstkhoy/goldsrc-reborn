@@ -118,6 +118,13 @@ struct TeleportEvent {
     bool set_yaw = false;
 };
 
+struct ReplicatedBrushState {
+    u16 entity_index = 0;
+    u8 state = 0;
+    bool broken = false;
+    f32 progress = 0.0f;
+};
+
 struct DirtyVertexSlice {
     u32 first_vertex = 0;
     std::vector<formats::BspRenderVertex> vertices;
@@ -160,6 +167,8 @@ public:
     [[nodiscard]] const std::vector<AmbientEmitter>& ambient_emitters() const noexcept { return ambients_; }
 
     [[nodiscard]] std::vector<DirtyVertexSlice> take_dirty_vertex_slices();
+    [[nodiscard]] std::vector<ReplicatedBrushState> export_replicated_states() const;
+    void apply_replicated_states(std::span<const ReplicatedBrushState> states);
     [[nodiscard]] std::vector<WorldSoundEvent> take_sound_events();
     [[nodiscard]] std::vector<TeleportEvent> take_teleport_events();
     [[nodiscard]] std::vector<PickupEvent> take_pickup_events();

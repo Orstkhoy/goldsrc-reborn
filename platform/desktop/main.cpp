@@ -30,7 +30,7 @@ namespace {
 
 void print_usage() {
     std::cout
-        << "GoldSrc Reborn v0.8.7 - Half-Life PC Launcher & Vulkan GoldSrc Engine\n"
+        << "GoldSrc Reborn v0.8.8 - Half-Life PC Launcher & Vulkan GoldSrc Engine\n"
         << "Usage: goldsrc_reborn [map.bsp] [options]\n"
         << "  --map=<path/to/map.bsp>        Launch directly into a GoldSrc BSP v30 map\n"
         << "  --host                         Host a LAN listen server on startup (UDP 27015)\n"
@@ -69,7 +69,7 @@ struct CameraInputState {
 };
 
 struct DesktopMenuController {
-    enum class Page { Main, Maps, SaveLoad, Settings };
+    enum class Page { Main, Maps, SaveLoad, Settings, JoinServer };
 
     bool open = true;
     int selected = 0;
@@ -119,13 +119,13 @@ struct DesktopMenuController {
         m.in_game = engine.has_loaded_world();
         m.title = "HALF-LIFE";
         if (page == Page::Maps) {
-            m.subtitle = "GOLDSRC REBORN v0.8.7  -  MAP BROWSER";
+            m.subtitle = "GOLDSRC REBORN v0.8.8  -  MAP BROWSER";
         } else if (page == Page::SaveLoad) {
-            m.subtitle = "GOLDSRC REBORN v0.8.7  -  SAVE / LOAD";
+            m.subtitle = "GOLDSRC REBORN v0.8.8  -  SAVE / LOAD";
         } else if (page == Page::Settings) {
-            m.subtitle = "GOLDSRC REBORN v0.8.7  -  SETTINGS & VIEWMODEL DEBUGGER";
+            m.subtitle = "GOLDSRC REBORN v0.8.8  -  SETTINGS & VIEWMODEL DEBUGGER";
         } else {
-            m.subtitle = "GOLDSRC REBORN v0.8.7  [VULKAN]";
+            m.subtitle = "GOLDSRC REBORN v0.8.8  [VULKAN]";
         }
 
         if (!status_notice.empty()) {
@@ -142,11 +142,12 @@ struct DesktopMenuController {
             if (m.in_game) m.items.push_back("RESUME GAME");
             m.items.push_back("NEW GAME");
             m.items.push_back("HAZARD COURSE");
-            m.items.push_back("LOAD MAP...");
+            m.items.push_back("CHAPTERS / MAPS...");
             if (m.in_game) m.items.push_back("SAVE / LOAD...");
-            m.items.push_back("SETTINGS & TOOLS...");
+            m.items.push_back("OPTIONS & TOOLS...");
             m.items.push_back("SELECT /VALVE/ FOLDER");
             m.items.push_back("HOST LAN SERVER");
+            m.items.push_back("JOIN SERVER (LAN / IP)...");
             m.items.push_back("QUIT");
         } else if (page == Page::Maps) {
             const auto& maps = engine.discovered_maps();
@@ -191,6 +192,16 @@ struct DesktopMenuController {
             m.items.push_back("DUMP VIEWMODEL INFO (LOG)");
             m.items.push_back("RESET VIEWMODEL DEFAULTS");
             m.items.push_back("BACK");
+        } else if (page == Page::JoinServer) {
+            m.items.push_back("JOIN LOCALHOST (127.0.0.1:27015)");
+            m.items.push_back("SCAN LAN SERVERS");
+            for (const auto& s : engine.lan_servers()) {
+                m.items.push_back("LAN: " + s.address.to_string() + " | " + s.hostname + " (" + s.map_name + ")");
+            }
+            if (engine.is_multiplayer_connected()) {
+                m.items.push_back("DISCONNECT");
+            }
+            m.items.push_back("BACK");
         }
 
         if (selected < 0) selected = static_cast<int>(m.items.size()) - 1;
@@ -234,18 +245,24 @@ struct DesktopMenuController {
                 } else {
                     status_notice = r.error().message;
                 }
-            } else if (choice == "LOAD MAP...") {
+            } else if (choice == "CHAPTERS / MAPS...") {
                 page = Page::Maps;
+                map_page = 0;
                 selected = 0;
                 status_notice.clear();
             } else if (choice == "SAVE / LOAD...") {
                 page = Page::SaveLoad;
                 selected = 0;
                 status_notice.clear();
-            } else if (choice == "SETTINGS & TOOLS...") {
+            } else if (choice == "OPTIONS & TOOLS...") {
                 page = Page::Settings;
                 selected = 0;
                 status_notice.clear();
+            } else if (choice == "JOIN SERVER (LAN / IP)...") {
+                page = Page::JoinServer;
+                selected = 0;
+                engine.start_lan_scan();
+                status_notice = "SCANNING LAN (OR TYPE 'CONNECT IP:PORT' IN ~ CONSOLE)";
             } else if (choice == "SELECT /VALVE/ FOLDER") {
                 if (pick_folder_cb) {
                     const auto picked = pick_folder_cb();
@@ -385,6 +402,37 @@ struct DesktopMenuController {
                 page = Page::Main;
                 selected = 0;
             }
+        } else if (page == Page::JoinServer) {
+            if (choice == "JOIN LOCALHOST (127.0.0.1:27015)") {
+                auto cr = engine.connect_to_server("127.0.0.1:27015");
+                if (cr) {
+                    page = Page::Main;
+                    open = false;
+                    status_notice.clear();
+                } else {
+                    status_notice = cr.error().message;
+                }
+            } else if (choice == "SCAN LAN SERVERS") {
+                engine.start_lan_scan();
+                status_notice = "LAN SCAN SENT ON UDP 27015";
+            } else if (choice.rfind("LAN: ", 0) == 0) {
+                const auto sep = choice.find(" | ");
+                const std::string addr = (sep != std::string::npos) ? choice.substr(5, sep - 5) : choice.substr(5);
+                auto cr = engine.connect_to_server(addr);
+                if (cr) {
+                    page = Page::Main;
+                    open = false;
+                    status_notice.clear();
+                } else {
+                    status_notice = cr.error().message;
+                }
+            } else if (choice == "DISCONNECT") {
+                engine.disconnect_multiplayer();
+                status_notice = "DISCONNECTED FROM SERVER";
+            } else if (choice == "BACK") {
+                page = Page::Main;
+                selected = 0;
+            }
         }
         sync_to_engine(engine);
         return false;
@@ -397,12 +445,36 @@ struct Win32AppState {
     gsr::runtime::Engine* engine = nullptr;
     HWND hwnd = nullptr;
     bool running = true;
-    bool dragging = false;
-    int last_mouse_x = 0;
-    int last_mouse_y = 0;
+    bool mouse_locked = false;
+    bool cursor_hidden = false;
     CameraInputState cam{};
     DesktopMenuController menu{};
 };
+
+void set_win32_mouse_lock(Win32AppState& state, bool lock) {
+    if (state.mouse_locked == lock) return;
+    state.mouse_locked = lock;
+    if (lock && state.hwnd) {
+        RECT rc{};
+        GetClientRect(state.hwnd, &rc);
+        POINT tl{rc.left, rc.top}, br{rc.right, rc.bottom};
+        ClientToScreen(state.hwnd, &tl);
+        ClientToScreen(state.hwnd, &br);
+        RECT clip{tl.x, tl.y, br.x, br.y};
+        ClipCursor(&clip);
+        SetCursorPos((tl.x + br.x) / 2, (tl.y + br.y) / 2);
+        if (!state.cursor_hidden) {
+            ShowCursor(FALSE);
+            state.cursor_hidden = true;
+        }
+    } else {
+        ClipCursor(nullptr);
+        if (state.cursor_hidden) {
+            ShowCursor(TRUE);
+            state.cursor_hidden = false;
+        }
+    }
+}
 
 std::filesystem::path browse_win32_folder(HWND owner) {
     BROWSEINFOW bi{};
@@ -423,7 +495,7 @@ std::filesystem::path browse_win32_folder(HWND owner) {
 void update_win32_title(Win32AppState& state, int fps) {
     if (!state.hwnd || !state.engine) return;
     if (!state.engine->has_loaded_world()) {
-        SetWindowTextA(state.hwnd, "Half-Life - GoldSrc Reborn v0.8.7 [Vulkan] | Main Menu");
+        SetWindowTextA(state.hwnd, "Half-Life - GoldSrc Reborn v0.8.8 [Vulkan] | Main Menu");
         return;
     }
     const auto& wi = state.engine->loaded_world_info();
@@ -436,9 +508,9 @@ void update_win32_title(Win32AppState& state, int fps) {
         ? (" | MP " + std::to_string(state.engine->net_client().ping_ms()) + "ms")
         : "";
     const std::string title =
-        "Half-Life - GoldSrc Reborn v0.8.7 [Vulkan] | " + wi.map_name + " | " + wep + mp_tag +
+        "Half-Life - GoldSrc Reborn v0.8.8 [Vulkan] | " + wi.map_name + " | " + wep + mp_tag +
         " | " + mode + " | FOV " + std::to_string(fov) + " | " + std::to_string(fps) + " FPS | " + std::to_string(spd) +
-        " ups" + use_hint + " | ESC Menu | RMB Fire | TAB Scores | ~ Console";
+        " ups" + use_hint + " | LMB Fire | RMB Alt | F Light | ESC Menu | ~ Console";
     SetWindowTextA(state.hwnd, title.c_str());
 }
 
@@ -475,7 +547,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                         MessageBoxA(
                             hwnd,
                             ("Could not load BSP map:\n" + res.error().message).c_str(),
-                            "GoldSrc Reborn v0.8.7",
+                            "GoldSrc Reborn v0.8.8",
                             MB_ICONWARNING | MB_OK
                         );
                     }
@@ -489,11 +561,8 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 if (wparam == VK_OEM_3) { // '`' / '~' toggle 2D Vulkan Console overlay
                     if (!is_repeat) {
                         state->engine->toggle_console_overlay();
-                        if (state->engine->is_console_overlay_open() && state->dragging) {
-                            if (GetCapture() == hwnd) {
-                                ReleaseCapture();
-                            }
-                            state->dragging = false;
+                        if (state->engine->is_console_overlay_open()) {
+                            set_win32_mouse_lock(*state, false);
                         }
                     }
                     return 0;
@@ -534,15 +603,16 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 }
                 if (wparam == VK_ESCAPE) {
                     if (!is_repeat) {
+                        set_win32_mouse_lock(*state, false);
                         state->menu.open = true;
                         state->menu.selected = 0;
                         state->menu.sync_to_engine(*state->engine);
-                        if (state->dragging) {
-                            if (GetCapture() == hwnd) ReleaseCapture();
-                            state->dragging = false;
-                        }
                     }
                 } else if (wparam == 'F') {
+                    if (!is_repeat) {
+                        state->engine->toggle_flashlight();
+                    }
+                } else if (wparam == 'G') {
                     if (!is_repeat) {
                         const bool fb = !state->engine->console().get_bool("r_fullbright", false);
                         state->engine->console().set_cvar("r_fullbright", fb ? "1" : "0");
@@ -586,9 +656,13 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 } else if (wparam == VK_OEM_6) { // ']' increase FOV
                     const float f = std::clamp(state->engine->console().get_float("default_fov", 90.0f) + 5.0f, 60.0f, 120.0f);
                     state->engine->console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
-                } else if (wparam >= static_cast<WPARAM>('1') && wparam <= static_cast<WPARAM>('5')) {
+                } else if (wparam >= static_cast<WPARAM>('1') && wparam <= static_cast<WPARAM>('9')) {
                     if (!is_repeat) {
                         state->engine->select_weapon(static_cast<gsr::world::WeaponId>(wparam - static_cast<WPARAM>('1')));
+                    }
+                } else if (wparam == static_cast<WPARAM>('0')) {
+                    if (!is_repeat) {
+                        state->engine->select_weapon(gsr::world::WeaponId::Egon);
                     }
                 } else if (wparam == 'Q') {
                     if (!is_repeat) {
@@ -607,17 +681,9 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 }
             }
             return 0;
-        case WM_CAPTURECHANGED:
-            if (state) {
-                state->dragging = false;
-            }
-            return 0;
         case WM_KILLFOCUS:
             if (state) {
-                if (state->dragging && GetCapture() == hwnd) {
-                    ReleaseCapture();
-                }
-                state->dragging = false;
+                set_win32_mouse_lock(*state, false);
             }
             return 0;
         case WM_MOUSEWHEEL:
@@ -648,18 +714,9 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     }
                     return 0;
                 }
-                state->dragging = true;
-                state->last_mouse_x = mx;
-                state->last_mouse_y = my;
-                SetCapture(hwnd);
-            }
-            return 0;
-        case WM_LBUTTONUP:
-            if (state) {
-                if (state->dragging && GetCapture() == hwnd) {
-                    ReleaseCapture();
+                if (!state->mouse_locked && state->engine->has_loaded_world()) {
+                    set_win32_mouse_lock(*state, true);
                 }
-                state->dragging = false;
             }
             return 0;
         case WM_MOUSEMOVE:
@@ -677,20 +734,6 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                         state->menu.sync_to_engine(*state->engine);
                     }
                     return 0;
-                }
-                if (state->dragging) {
-                    const int dx = mx - state->last_mouse_x;
-                    const int dy = my - state->last_mouse_y;
-                    state->last_mouse_x = mx;
-                    state->last_mouse_y = my;
-                    const gsr::f32 sens = state->engine->console().get_float("sensitivity", 1.0f);
-                    const gsr::f32 inv_y = state->engine->console().get_bool("m_invert_y", false) ? -1.0f : 1.0f;
-                    state->cam.yaw += static_cast<gsr::f32>(dx) * 0.0055f * sens;
-                    state->cam.pitch = std::clamp(
-                        state->cam.pitch - static_cast<gsr::f32>(dy) * 0.0055f * sens * inv_y,
-                        -1.50f,
-                        1.50f
-                    );
                 }
             }
             return 0;
@@ -724,7 +767,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
     HWND hwnd = CreateWindowExW(
         0,
         kClassName,
-        L"Half-Life - GoldSrc Reborn v0.8.7 [Vulkan]",
+        L"Half-Life - GoldSrc Reborn v0.8.8 [Vulkan]",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -759,7 +802,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         MessageBoxA(
             hwnd,
             ("Failed to initialize Vulkan graphics:\n" + init_res.error().message).c_str(),
-            "GoldSrc Reborn v0.8.7",
+            "GoldSrc Reborn v0.8.8",
             MB_ICONERROR | MB_OK
         );
         DestroyWindow(hwnd);
@@ -808,20 +851,49 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         cmd.yaw = state.cam.yaw;
         cmd.pitch = state.cam.pitch;
 
-        if (GetForegroundWindow() == hwnd && !engine.is_console_overlay_open() && !state.menu.open) {
+        const bool want_lock = (GetForegroundWindow() == hwnd) && !engine.is_console_overlay_open() && !state.menu.open && engine.has_loaded_world();
+        set_win32_mouse_lock(state, want_lock);
+        if (want_lock) {
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            POINT tl{rc.left, rc.top}, br{rc.right, rc.bottom};
+            ClientToScreen(hwnd, &tl);
+            ClientToScreen(hwnd, &br);
+            const int cx = (tl.x + br.x) / 2;
+            const int cy = (tl.y + br.y) / 2;
+            POINT cur{};
+            if (GetCursorPos(&cur)) {
+                const int dx = cur.x - cx;
+                const int dy = cur.y - cy;
+                if (dx != 0 || dy != 0) {
+                    const gsr::f32 sens = engine.console().get_float("sensitivity", 1.0f);
+                    const gsr::f32 inv_y = engine.console().get_bool("m_invert_y", false) ? -1.0f : 1.0f;
+                    state.cam.yaw += static_cast<gsr::f32>(dx) * 0.0028f * sens;
+                    state.cam.pitch = std::clamp(
+                        state.cam.pitch - static_cast<gsr::f32>(dy) * 0.0028f * sens * inv_y,
+                        -1.50f,
+                        1.50f
+                    );
+                    SetCursorPos(cx, cy);
+                }
+            }
+            cmd.yaw = state.cam.yaw;
+            cmd.pitch = state.cam.pitch;
+
             auto key_down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
-            cmd.forward = (key_down('W') || key_down(VK_UP) ? 1.0f : 0.0f) -
-                          (key_down('S') || key_down(VK_DOWN) ? 1.0f : 0.0f);
-            cmd.right   = (key_down('D') || key_down(VK_RIGHT) ? 1.0f : 0.0f) -
-                          (key_down('A') || key_down(VK_LEFT) ? 1.0f : 0.0f);
-            cmd.up      = (key_down(VK_SPACE) ? 1.0f : 0.0f) -
-                          (key_down(VK_CONTROL) || key_down('C') ? 1.0f : 0.0f);
-            cmd.jump    = key_down(VK_SPACE);
-            cmd.crouch  = key_down(VK_CONTROL) || key_down('C');
-            cmd.sprint  = key_down(VK_SHIFT);
-            cmd.use     = key_down('E');
-            cmd.fire    = key_down(VK_RBUTTON) || key_down(VK_RETURN);
-            cmd.reload  = key_down('R');
+            cmd.forward  = (key_down('W') || key_down(VK_UP) ? 1.0f : 0.0f) -
+                           (key_down('S') || key_down(VK_DOWN) ? 1.0f : 0.0f);
+            cmd.right    = (key_down('D') || key_down(VK_RIGHT) ? 1.0f : 0.0f) -
+                           (key_down('A') || key_down(VK_LEFT) ? 1.0f : 0.0f);
+            cmd.up       = (key_down(VK_SPACE) ? 1.0f : 0.0f) -
+                           (key_down(VK_CONTROL) || key_down('C') ? 1.0f : 0.0f);
+            cmd.jump     = key_down(VK_SPACE);
+            cmd.crouch   = key_down(VK_CONTROL) || key_down('C');
+            cmd.sprint   = key_down(VK_SHIFT);
+            cmd.use      = key_down('E');
+            cmd.fire     = key_down(VK_LBUTTON) || key_down(VK_RETURN);
+            cmd.alt_fire = key_down(VK_RBUTTON);
+            cmd.reload   = key_down('R');
             engine.set_scoreboard_visible(key_down(VK_TAB));
         }
 
@@ -857,6 +929,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         }
     }
 
+    set_win32_mouse_lock(state, false);
     state.engine = nullptr;
     engine.shutdown();
     DestroyWindow(hwnd);
@@ -889,7 +962,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         BlackPixel(dpy, screen), BlackPixel(dpy, screen)
     );
 
-    XStoreName(dpy, win, "Half-Life - GoldSrc Reborn v0.8.7 [Vulkan] (ESC Menu | RMB Fire | TAB Scores | ~ Console)");
+    XStoreName(dpy, win, "Half-Life - GoldSrc Reborn v0.8.8 [Vulkan] (ESC Menu | LMB Fire | RMB Alt | F Light | TAB Scores | ~ Console)");
     Atom wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(dpy, win, &wm_delete, 1);
     XSelectInput(
@@ -928,16 +1001,19 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
     menu.sync_to_engine(engine);
 
     bool running = true;
-    bool dragging = false;
     bool k_w = false, k_s = false, k_a = false, k_d = false, k_sp = false, k_ctrl = false, k_sh = false, k_use = false;
-    bool k_fire = false, k_reload = false;
+    bool k_fire = false, k_alt_fire = false, k_reload = false;
+    bool x11_cursor_hidden = false;
+    Pixmap blank_pm = XCreatePixmap(dpy, win, 1, 1, 1);
+    XColor dummy_col{};
+    Cursor blank_cursor = XCreatePixmapCursor(dpy, blank_pm, blank_pm, &dummy_col, &dummy_col, 0, 0);
+    XFreePixmap(dpy, blank_pm);
     std::array<bool, 256> key_down{};
     gsr::u32 cur_w = kInitWidth;
     gsr::u32 cur_h = kInitHeight;
-    int last_x = 0, last_y = 0;
 
     auto clear_held_inputs = [&]() {
-        dragging = false;
+        k_alt_fire = false;
         k_w = false;
         k_s = false;
         k_a = false;
@@ -1064,6 +1140,8 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                             menu.sync_to_engine(engine);
                             clear_held_inputs();
                         } else if (sym == XK_f || sym == XK_F) {
+                            engine.toggle_flashlight();
+                        } else if (sym == XK_g || sym == XK_G) {
                             const bool fb = !engine.console().get_bool("r_fullbright", false);
                             engine.console().set_cvar("r_fullbright", fb ? "1" : "0");
                         } else if (sym == XK_v || sym == XK_V) {
@@ -1074,8 +1152,10 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                         } else if (sym == XK_k || sym == XK_K) {
                             const bool sky = !engine.console().get_bool("r_skybox", true);
                             engine.console().set_cvar("r_skybox", sky ? "1" : "0");
-                        } else if (sym >= XK_1 && sym <= XK_5) {
+                        } else if (sym >= XK_1 && sym <= XK_9) {
                             engine.select_weapon(static_cast<gsr::world::WeaponId>(sym - XK_1));
+                        } else if (sym == XK_0) {
+                            engine.select_weapon(gsr::world::WeaponId::Egon);
                         } else if (sym == XK_q || sym == XK_Q) {
                             engine.cycle_weapon(1);
                         } else if (sym == XK_F6) {
@@ -1133,19 +1213,17 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                             }
                         }
                     } else {
-                        dragging = true;
-                        last_x = ev.xbutton.x;
-                        last_y = ev.xbutton.y;
+                        k_fire = true;
                     }
                 }
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button1) {
-                dragging = false;
+                k_fire = false;
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button3) {
                 if (!engine.is_console_overlay_open() && !menu.open) {
-                    k_fire = true;
+                    k_alt_fire = true;
                 }
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button3) {
-                k_fire = false;
+                k_alt_fire = false;
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button4) {
                 if (!engine.is_console_overlay_open() && !menu.open) {
                     engine.cycle_weapon(1);
@@ -1165,14 +1243,18 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                         menu.selected = hit;
                         menu.sync_to_engine(engine);
                     }
-                } else if (dragging) {
-                    const int dx = ev.xmotion.x - last_x;
-                    const int dy = ev.xmotion.y - last_y;
-                    last_x = ev.xmotion.x; last_y = ev.xmotion.y;
-                    const gsr::f32 sens = engine.console().get_float("sensitivity", 1.0f);
-                    const gsr::f32 inv_y = engine.console().get_bool("m_invert_y", false) ? -1.0f : 1.0f;
-                    cam.yaw += static_cast<gsr::f32>(dx) * 0.0055f * sens;
-                    cam.pitch = std::clamp(cam.pitch - static_cast<gsr::f32>(dy) * 0.0055f * sens * inv_y, -1.50f, 1.50f);
+                } else if (engine.has_loaded_world()) {
+                    const int cx = static_cast<int>(cur_w / 2);
+                    const int cy = static_cast<int>(cur_h / 2);
+                    const int dx = ev.xmotion.x - cx;
+                    const int dy = ev.xmotion.y - cy;
+                    if (dx != 0 || dy != 0) {
+                        const gsr::f32 sens = engine.console().get_float("sensitivity", 1.0f);
+                        const gsr::f32 inv_y = engine.console().get_bool("m_invert_y", false) ? -1.0f : 1.0f;
+                        cam.yaw += static_cast<gsr::f32>(dx) * 0.0028f * sens;
+                        cam.pitch = std::clamp(cam.pitch - static_cast<gsr::f32>(dy) * 0.0028f * sens * inv_y, -1.50f, 1.50f);
+                        XWarpPointer(dpy, None, win, 0, 0, 0, 0, cx, cy);
+                    }
                 }
             }
         }
@@ -1190,7 +1272,17 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
             cmd.right = (k_d ? 1.0f : 0.0f) - (k_a ? 1.0f : 0.0f);
             cmd.up = (k_sp ? 1.0f : 0.0f) - (k_ctrl ? 1.0f : 0.0f);
             cmd.jump = k_sp; cmd.crouch = k_ctrl; cmd.sprint = k_sh; cmd.use = k_use;
-            cmd.fire = k_fire; cmd.reload = k_reload;
+            cmd.fire = k_fire; cmd.alt_fire = k_alt_fire; cmd.reload = k_reload;
+        }
+        const bool want_x11_hide = !engine.is_console_overlay_open() && !menu.open && engine.has_loaded_world();
+        if (want_x11_hide != x11_cursor_hidden) {
+            x11_cursor_hidden = want_x11_hide;
+            if (x11_cursor_hidden) {
+                XDefineCursor(dpy, win, blank_cursor);
+                XWarpPointer(dpy, None, win, 0, 0, 0, 0, static_cast<int>(cur_w / 2), static_cast<int>(cur_h / 2));
+            } else {
+                XUndefineCursor(dpy, win);
+            }
         }
         if (!menu.open && engine.has_loaded_world()) {
             engine.step_player(cmd, dt);
@@ -1212,6 +1304,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         pace_frame_if_capped(now, engine.console().get_float("fps_max", 0.0f));
     }
 
+    XFreeCursor(dpy, blank_cursor);
     engine.shutdown();
     XDestroyWindow(dpy, win);
     XCloseDisplay(dpy);

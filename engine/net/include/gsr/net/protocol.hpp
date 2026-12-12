@@ -88,6 +88,13 @@ struct PlayerNetState {
     std::string name;
 };
 
+struct WorldEntityNetState {
+    u16 entity_index = 0;
+    u8 state = 0;       // BrushState (Closed/Opening/Open/Closing)
+    u8 flags = 0;       // bit 0 = broken
+    u8 progress_q8 = 0; // progress [0..1] quantized to [0..255]
+};
+
 struct NetSnapshot {
     u32 seq = 0;
     u32 ack_cmd = 0;

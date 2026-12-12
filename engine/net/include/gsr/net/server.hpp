@@ -51,6 +51,9 @@ public:
     [[nodiscard]] u32 snapshot_sequence() const noexcept { return snapshot_seq_; }
 
     void broadcast_chat(u8 sender_slot, std::string_view sender_name, std::string_view text);
+    void set_world_entity_states(std::vector<WorldEntityNetState> states) {
+        world_entities_ = std::move(states);
+    }
 
 private:
     struct PosSample {
@@ -104,6 +107,7 @@ private:
     u32 snapshot_seq_ = 0;
     f64 start_time_ = 0.0;
     f64 last_snapshot_time_ = 0.0;
+    std::vector<WorldEntityNetState> world_entities_;
 };
 
 } // namespace gsr::net

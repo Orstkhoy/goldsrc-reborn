@@ -14,6 +14,7 @@ layout(location = 1) in vec2 in_uv;
 layout(location = 2) in vec2 in_lm_uv;
 layout(location = 3) in float in_flags;
 layout(location = 4) in vec3 in_world_pos;
+layout(location = 5) in vec4 in_clip_pos;
 
 layout(location = 0) out vec4 out_frag_color;
 
@@ -73,6 +74,15 @@ void main() {
     } else if (pc.params.y >= 0.5) {
         float ndl = 0.75 + 0.25 * max(dot(normalize(in_normal), normalize(vec3(0.4, 0.85, 0.35))), 0.0);
         light = vec3(ndl);
+    }
+
+    // HEV Flashlight spotlight cone (pc.params.w carries flashlight intensity on world geometry)
+    if (pc.params.w > 0.01 && in_clip_pos.w > 1.0) {
+        vec2 ndc = in_clip_pos.xy / in_clip_pos.w;
+        float r = length(ndc);
+        float cone = smoothstep(0.58, 0.08, r);
+        float atten = smoothstep(560.0, 24.0, in_clip_pos.w);
+        light += vec3(1.15, 1.12, 1.02) * (cone * atten * pc.params.w);
     }
 
     vec3 color = clamp(albedo.rgb * light, 0.0, 1.0);

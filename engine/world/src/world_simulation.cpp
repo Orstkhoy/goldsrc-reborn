@@ -430,6 +430,21 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
                 } else if (cls == "weapon_9mmar" || cls == "weapon_mp5") {
                     pickups_.push_back({PickupKind::Weapon, WeaponId::Mp5, 25, org_g, 0.0f, 0u, 0u, {}});
                     continue;
+                } else if (cls == "weapon_handgrenade") {
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::HandGrenade, 5, org_g, 0.0f, 0u, 0u, {}});
+                    continue;
+                } else if (cls == "weapon_crossbow") {
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Crossbow, 5, org_g, 0.0f, 0u, 0u, {}});
+                    continue;
+                } else if (cls == "weapon_rpg") {
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Rpg, 2, org_g, 0.0f, 0u, 0u, {}});
+                    continue;
+                } else if (cls == "weapon_gauss") {
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Gauss, 20, org_g, 0.0f, 0u, 0u, {}});
+                    continue;
+                } else if (cls == "weapon_egon") {
+                    pickups_.push_back({PickupKind::Weapon, WeaponId::Egon, 20, org_g, 0.0f, 0u, 0u, {}});
+                    continue;
                 } else if (cls == "ammo_9mmclip" || cls == "ammo_glockclip") {
                     pickups_.push_back({PickupKind::Ammo, WeaponId::Handgun9mm, 17, org_g, 0.0f, 0u, 0u, {}});
                     continue;
@@ -1770,6 +1785,47 @@ void WorldSimulation::deserialize_state(std::string_view data) {
                 npc.yaw_radians = yaw;
                 npc.attack_cooldown = 0.0f;
             }
+        }
+    }
+}
+
+std::vector<ReplicatedBrushState> WorldSimulation::export_replicated_states() const {
+    std::vector<ReplicatedBrushState> out;
+    out.reserve(entities_.size());
+    for (std::size_t i = 0; i < entities_.size(); ++i) {
+        const auto& b = entities_[i];
+        if (b.kind == BrushEntityKind::Door ||
+            b.kind == BrushEntityKind::DoorRotating ||
+            b.kind == BrushEntityKind::Button ||
+            b.kind == BrushEntityKind::Breakable ||
+            b.kind == BrushEntityKind::Platform) {
+            ReplicatedBrushState st{};
+            st.entity_index = static_cast<u16>(i);
+            st.state = static_cast<u8>(b.state);
+            st.broken = b.broken;
+            st.progress = std::clamp(b.progress, 0.0f, 1.0f);
+            out.push_back(st);
+        }
+    }
+    return out;
+}
+
+void WorldSimulation::apply_replicated_states(std::span<const ReplicatedBrushState> states) {
+    for (const auto& st : states) {
+        if (st.entity_index >= entities_.size()) continue;
+        auto& b = entities_[st.entity_index];
+        const bool broken_changed = (b.broken != st.broken);
+        const bool prog_changed = std::abs(b.progress - st.progress) > 0.005f;
+        const bool state_changed = (static_cast<u8>(b.state) != st.state);
+        if (!broken_changed && !prog_changed && !state_changed) continue;
+        b.state = static_cast<MoverState>(st.state);
+        b.broken = st.broken;
+        b.progress = std::clamp(st.progress, 0.0f, 1.0f);
+        if (b.broken) {
+            b.solid = false;
+            emit_collapsed_slice(b);
+        } else {
+            emit_dirty_slice(b);
         }
     }
 }

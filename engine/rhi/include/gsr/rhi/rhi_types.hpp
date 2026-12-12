@@ -92,6 +92,7 @@ struct FrameInput {
     bool enable_skybox = true;
     bool draw_viewmodel = true;
     bool muzzle_flash = false;
+    bool flashlight_on = false;
     Vec3 viewmodel_offset{0.0f, 0.0f, 0.0f};
     f32 viewmodel_pitch_kick = 0.0f;
     f32 viewmodel_fov_degrees = 74.0f;
