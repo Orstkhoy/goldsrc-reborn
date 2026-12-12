@@ -93,7 +93,7 @@ private:
         std::array<PosSample, 32> history{};
         u32 history_cursor = 0;
         std::array<PlayerNetState, kMaxPlayers> last_sent_states{};
-        std::array<SentSnapshotRecord, kSentSnapRingSize> sent_snaps{};
+        std::vector<SentSnapshotRecord> sent_snaps;
         bool has_baseline = false;
         u32 cmds_this_tick = 0;
         f32 cmd_dt_this_tick = 0.0f;

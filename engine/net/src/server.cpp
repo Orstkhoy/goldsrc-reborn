@@ -118,7 +118,7 @@ void NetServer::set_map_info(std::string map_name, Vec3 spawn_eye_yup, f32 spawn
         if (cl.active) {
             spawn_player(cl);
             cl.has_baseline = false;
-            cl.sent_snaps.fill({});
+            cl.sent_snaps.clear();
         }
     }
 }
@@ -284,7 +284,7 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             target->history.fill({});
             target->history_cursor = 0;
             target->last_sent_states.fill({});
-            target->sent_snaps.fill({});
+            target->sent_snaps.clear();
             target->has_baseline = false;
             target->cmds_this_tick = 0;
             target->cmd_dt_this_tick = 0.0f;
@@ -607,7 +607,7 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
         if (!dst.active) continue;
 
         const ClientSlot::SentSnapshotRecord* baseline = nullptr;
-        if (dst.has_baseline && dst.last_acked_snap != 0u) {
+        if (dst.has_baseline && dst.last_acked_snap != 0u && dst.sent_snaps.size() == ClientSlot::kSentSnapRingSize) {
             const auto& rec = dst.sent_snaps[dst.last_acked_snap % ClientSlot::kSentSnapRingSize];
             if (rec.seq == dst.last_acked_snap) {
                 baseline = &rec;
@@ -669,6 +669,9 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
             }
         }
         dst.last_sent_states = current;
+        if (dst.sent_snaps.size() != ClientSlot::kSentSnapRingSize) {
+            dst.sent_snaps.resize(ClientSlot::kSentSnapRingSize);
+        }
         dst.sent_snaps[snapshot_seq_ % ClientSlot::kSentSnapRingSize] =
             ClientSlot::SentSnapshotRecord{snapshot_seq_, current};
         dst.has_baseline = true;

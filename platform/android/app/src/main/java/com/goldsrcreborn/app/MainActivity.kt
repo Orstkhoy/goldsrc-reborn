@@ -944,9 +944,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                                 .setPositiveButton("Send") { _, _ ->
                                     val txt = chatInput.text.toString()
                                         .replace(';', ' ')
-                                        .replace('', ' ')
-                                        .replace('
-', ' ')
+                                        .replace('\r', ' ')
+                                        .replace('\n', ' ')
                                         .trim()
                                     if (txt.isNotEmpty()) {
                                         nativeExecuteCommand("say $txt")
