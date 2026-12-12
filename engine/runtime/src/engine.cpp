@@ -1362,6 +1362,19 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         else if (cls == "ammo_9mmbox") { mdl_rel = "models/w_chainammo.mdl"; fallback_cat = 3; }
         else if (cls == "item_longjump") { mdl_rel = "models/w_longjump.mdl"; fallback_cat = 1; }
         else if (cls == "item_suit") { mdl_rel = "models/w_suit.mdl"; fallback_cat = 1; }
+        else if (cls == "weapon_handgrenade") { mdl_rel = "models/w_grenade.mdl"; fallback_cat = 2; }
+        else if (cls == "weapon_crossbow") { mdl_rel = "models/w_crossbow.mdl"; fallback_cat = 2; }
+        else if (cls == "weapon_rpg") { mdl_rel = "models/w_rpg.mdl"; fallback_cat = 2; }
+        else if (cls == "weapon_gauss") { mdl_rel = "models/w_gauss.mdl"; fallback_cat = 2; }
+        else if (cls == "weapon_egon") { mdl_rel = "models/w_egon.mdl"; fallback_cat = 2; }
+        else if (cls == "weapon_satchel") { mdl_rel = "models/w_satchel.mdl"; fallback_cat = 2; }
+        else if (cls == "weapon_tripmine") { mdl_rel = "models/w_tripmine.mdl"; fallback_cat = 2; }
+        else if (cls == "weapon_snark") { mdl_rel = "models/w_sqknest.mdl"; fallback_cat = 2; }
+        else if (cls == "weapon_hornetgun") { mdl_rel = "models/w_hgun.mdl"; fallback_cat = 2; }
+        else if (cls == "ammo_argrenades") { mdl_rel = "models/w_argrenade.mdl"; fallback_cat = 3; }
+        else if (cls == "ammo_crossbow") { mdl_rel = "models/w_crossbow_clip.mdl"; fallback_cat = 3; }
+        else if (cls == "ammo_rpgclip") { mdl_rel = "models/w_rpgammo.mdl"; fallback_cat = 3; }
+        else if (cls == "ammo_gaussclip" || cls == "ammo_egonclip") { mdl_rel = "models/w_gaussammo.mdl"; fallback_cat = 3; }
         if (mdl_rel == nullptr) continue;
 
         const auto org_it = ent.kv.find("origin");
@@ -1792,6 +1805,10 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         }
     }
 
+    ambient_voices_.clear();
+    shake_timer_ = 0.0f;
+    shake_amplitude_ = 0.0f;
+
     // Preload all ambient_generic WAV files from disk/SAF; only auto-start non-silent looping emitters
     for (const auto& amb : world_sim_.ambient_emitters()) {
         if (!audio_.has_clip(amb.sound_path)) {
@@ -1810,7 +1827,10 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             desc.volume = amb.volume;
             desc.max_distance = amb.max_distance;
             desc.loop = true;
-            (void)audio_.play(desc);
+            const u32 h = audio_.play(desc);
+            if (h != 0u && amb.id > 0) {
+                ambient_voices_[amb.id] = h;
+            }
         }
     }
 
@@ -3058,6 +3078,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     world_sim_.step(player_.origin_goldsrc(), player_.eye_position_yup(), look_dir_yup, cmd.use, dt, &collision_, player_.is_crouching());
 
     // Carry the standing player smoothly (translation + tangential rotation) with the moving platform/tram
+    Vec3 last_carry{0.0f, 0.0f, 0.0f};
     if (ground_entity_id > 0 && !player_.is_noclip() && player_.is_on_ground()) {
         Vec3 carry = world_sim_.entity_frame_delta(ground_entity_id);
         const f32 dyaw = world_sim_.entity_yaw_delta(ground_entity_id);
@@ -3072,12 +3093,57 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             carry.x += (rx * c - ry * s) - rx;
             carry.y += (rx * s + ry * c) - ry;
         }
+        last_carry = carry;
         if (std::abs(carry.x) > 1e-6f || std::abs(carry.y) > 1e-6f || std::abs(carry.z) > 1e-6f) {
             player_.translate_goldsrc(carry);
+            if (dt > 1e-4f) {
+                player_.set_base_velocity_goldsrc({carry.x / dt, carry.y / dt, carry.z / dt});
+            }
+        } else {
+            player_.clear_base_velocity();
+        }
+    } else if (player_.is_on_ground()) {
+        player_.clear_base_velocity();
+    }
+
+    // Apply trigger_gravity and trigger_push / func_conveyor forces
+    player_.set_gravity_scale(world_sim_.player_gravity_scale());
+    for (const auto& push : world_sim_.take_push_events()) {
+        if (player_.is_noclip()) continue;
+        if (push.additive) {
+            player_.add_velocity_goldsrc({
+                push.velocity_goldsrc.x * dt * 8.0f,
+                push.velocity_goldsrc.y * dt * 8.0f,
+                push.velocity_goldsrc.z * dt * 8.0f
+            });
+        } else {
+            player_.translate_goldsrc({
+                push.velocity_goldsrc.x * dt,
+                push.velocity_goldsrc.y * dt,
+                push.velocity_goldsrc.z * dt
+            });
         }
     }
 
-    collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
+    const auto dynamic_solids = world_sim_.collect_solid_boxes();
+    collision_.set_dynamic_solids(dynamic_solids);
+
+    // SV_PushMove: if a moving tram/door/platform swept into an airborne or standing player, push cleanly
+    if (!player_.is_noclip()) {
+        if (std::abs(last_carry.x) > 1e-6f || std::abs(last_carry.y) > 1e-6f || std::abs(last_carry.z) > 1e-6f) {
+            (void)player_.resolve_moving_solid_push(collision_, last_carry);
+        } else {
+            for (const auto& box : dynamic_solids) {
+                const Vec3 fd = world_sim_.entity_frame_delta(box.entity_id);
+                if (fd.x * fd.x + fd.y * fd.y + fd.z * fd.z > 1e-6f) {
+                    if (player_.resolve_moving_solid_push(collision_, fd)) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     player_.step(collision_, cmd, dt);
 
     const auto& ev = player_.last_events();
@@ -3364,16 +3430,111 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     };
 
     for (const auto& sev : world_sim_.take_sound_events()) {
+        if (sev.stop && sev.ambient_id > 0) {
+            if (auto it = ambient_voices_.find(sev.ambient_id); it != ambient_voices_.end()) {
+                audio_.stop_voice(it->second);
+                ambient_voices_.erase(it);
+            }
+            continue;
+        }
         try_preload_sound(sev.sound_path);
         if (audio_.has_clip(sev.sound_path)) {
+            if (sev.ambient_id > 0 && sev.loop) {
+                if (auto it = ambient_voices_.find(sev.ambient_id); it != ambient_voices_.end()) {
+                    audio_.stop_voice(it->second);
+                    ambient_voices_.erase(it);
+                }
+            }
             audio::SoundPlayDesc desc{};
             desc.clip_name = sev.sound_path;
             desc.position_yup = sev.position_yup;
             desc.spatial = sev.spatial;
             desc.volume = sev.volume;
             desc.pitch = sev.pitch;
-            (void)audio_.play(desc);
+            desc.loop = sev.loop;
+            const u32 h = audio_.play(desc);
+            if (h != 0u && sev.ambient_id > 0 && sev.loop) {
+                ambient_voices_[sev.ambient_id] = h;
+            }
         }
+    }
+
+    // Handle world FX events (env_explosion, env_shake, env_fade, env_beam/env_laser, env_spark)
+    if (shake_timer_ > 0.0f) {
+        shake_timer_ = std::max(0.0f, shake_timer_ - dt);
+        if (shake_timer_ <= 0.0f) {
+            shake_amplitude_ = 0.0f;
+        }
+    }
+    for (const auto& fx : world_sim_.take_fx_events()) {
+        const Vec3 pos_g = physics::BspCollisionWorld::yup_to_goldsrc(fx.position_yup);
+        if (fx.kind == world::WorldFxKind::Explosion) {
+            spawn_impact_sparks(pos_g, {0.0f, 0.0f, 1.0f}, 16);
+            try_preload_sound("weapons/explode3.wav");
+            const std::string exp_sfx = audio_.has_clip("weapons/explode3.wav")
+                ? "weapons/explode3.wav"
+                : "weapons/cbar_hit1.wav";
+            audio_.play({exp_sfx, fx.position_yup, true, 0.95f, 0.95f});
+            shake_timer_ = std::max(shake_timer_, 0.65f);
+            shake_amplitude_ = std::max(shake_amplitude_, std::clamp(fx.magnitude * 0.08f, 2.0f, 12.0f));
+            if (fx.radius > 1.0f && fx.magnitude > 0.0f) {
+                const Vec3 p_g = player_.origin_goldsrc();
+                const f32 pd = std::sqrt(
+                    (p_g.x - pos_g.x) * (p_g.x - pos_g.x) +
+                    (p_g.y - pos_g.y) * (p_g.y - pos_g.y) +
+                    (p_g.z - pos_g.z) * (p_g.z - pos_g.z)
+                );
+                if (pd < fx.radius) {
+                    apply_damage(fx.magnitude * (1.0f - pd / fx.radius), false);
+                }
+                for (const auto& npc : world_sim_.npcs()) {
+                    if (!npc.alive) continue;
+                    const f32 nd = std::sqrt(
+                        (npc.origin_goldsrc.x - pos_g.x) * (npc.origin_goldsrc.x - pos_g.x) +
+                        (npc.origin_goldsrc.y - pos_g.y) * (npc.origin_goldsrc.y - pos_g.y) +
+                        (npc.origin_goldsrc.z - pos_g.z) * (npc.origin_goldsrc.z - pos_g.z)
+                    );
+                    if (nd < fx.radius) {
+                        (void)world_sim_.damage_npc(npc.id, fx.magnitude * (1.0f - nd / fx.radius));
+                    }
+                }
+            }
+        } else if (fx.kind == world::WorldFxKind::Shake) {
+            shake_timer_ = std::max(shake_timer_, std::max(0.25f, fx.duration));
+            shake_amplitude_ = std::max(shake_amplitude_, std::clamp(fx.magnitude, 1.0f, 16.0f));
+        } else if (fx.kind == world::WorldFxKind::Fade) {
+            trigger_screen_flash(
+                static_cast<f32>(fx.color_r) / 255.0f,
+                static_cast<f32>(fx.color_g) / 255.0f,
+                static_cast<f32>(fx.color_b) / 255.0f,
+                std::clamp(static_cast<f32>(fx.color_a) / 255.0f, 0.15f, 0.95f)
+            );
+        } else if (fx.kind == world::WorldFxKind::Beam) {
+            BeamTrail bt{};
+            bt.start_yup = fx.position_yup;
+            bt.end_yup = fx.end_position_yup;
+            bt.r = static_cast<f32>(fx.color_r) / 255.0f;
+            bt.g = static_cast<f32>(fx.color_g) / 255.0f;
+            bt.b = static_cast<f32>(fx.color_b) / 255.0f;
+            bt.life = (fx.duration > 0.01f) ? fx.duration : 0.25f;
+            bt.max_life = bt.life;
+            beam_trails_.push_back(bt);
+        } else if (fx.kind == world::WorldFxKind::Spark) {
+            spawn_impact_sparks(pos_g, {0.0f, 0.0f, 1.0f}, 8);
+            try_preload_sound("buttons/spark1.wav");
+            if (audio_.has_clip("buttons/spark1.wav")) {
+                audio_.play({"buttons/spark1.wav", fx.position_yup, true, 0.75f, 1.0f});
+            }
+        }
+    }
+
+    if (world_sim_.take_weapon_strip_event()) {
+        for (int wi = 0; wi < static_cast<int>(world::WeaponId::Count); ++wi) {
+            const auto wid = static_cast<world::WeaponId>(wi);
+            weapons_.set_slot_state(wid, wid == world::WeaponId::Crowbar, 0, 0);
+        }
+        weapons_.select_weapon(world::WeaponId::Crowbar);
+        upload_active_viewmodel();
     }
 
     for (const auto& sv : world_sim_.take_sentence_events()) {

@@ -32,7 +32,16 @@ enum class BrushEntityKind {
     TriggerTeleport,
     TriggerHurt,
     TriggerChangeLevel,
-    StaticSolid
+    StaticSolid,
+    ButtonTarget,
+    WallToggle,
+    TrackChange,
+    Conveyor,
+    TriggerPush,
+    TriggerGravity,
+    Rotating,
+    Pendulum,
+    Tank
 };
 
 enum class PickupKind {
@@ -53,6 +62,33 @@ struct PickupEvent {
 struct DamageEvent {
     f32 amount = 0.0f;
     bool bypass_armor = false;
+};
+
+enum class WorldFxKind {
+    Explosion,
+    Shake,
+    Fade,
+    Beam,
+    Spark
+};
+
+struct WorldFxEvent {
+    WorldFxKind kind = WorldFxKind::Explosion;
+    Vec3 position_yup{};
+    Vec3 end_position_yup{};
+    f32 magnitude = 0.0f;
+    f32 radius = 0.0f;
+    f32 duration = 0.0f;
+    f32 frequency = 0.0f;
+    u8 color_r = 255;
+    u8 color_g = 255;
+    u8 color_b = 255;
+    u8 color_a = 255;
+};
+
+struct PlayerPushEvent {
+    Vec3 velocity_goldsrc{};
+    bool additive = true;
 };
 
 enum class MoverState {
@@ -78,6 +114,8 @@ struct NpcEntity {
     i32 id = 0;
     std::string classname;
     std::string targetname;
+    std::string target;
+    std::string killtarget;
     std::string model_path;
     Vec3 origin_goldsrc{};
     Vec3 spawn_origin_goldsrc{};
@@ -105,6 +143,12 @@ struct NpcEntity {
     f32 sequence_time = 0.0f;
     bool playing_script = false;
     std::string script_finish_target;
+    Vec3 script_move_target{};
+    bool has_script_move_target = false;
+    f32 script_move_speed = 85.0f;
+    std::string pending_play_sequence;
+    f32 script_target_yaw = 0.0f;
+    bool has_script_target_yaw = false;
     std::string sound_use;
     std::string sound_follow;
     std::string sound_attack;
@@ -122,6 +166,8 @@ struct AmbientEmitter {
     bool is_one_shot = false;
     bool play_everywhere = false;
     bool playing = false;
+    i32 id = 0;
+    bool killed = false;
 };
 
 struct WorldSoundEvent {
@@ -130,6 +176,9 @@ struct WorldSoundEvent {
     f32 volume = 0.85f;
     f32 pitch = 1.0f;
     bool spatial = true;
+    i32 ambient_id = 0;
+    bool stop = false;
+    bool loop = false;
 };
 
 struct SentenceEvent {
@@ -155,6 +204,8 @@ struct ChangeLevelRequest {
     Vec3 tram_offset_goldsrc{};
     f32 tram_speed = 0.0f;
     f32 tram_yaw = 0.0f;
+    std::string changetarget;
+    std::unordered_map<std::string, int> global_states;
 };
 
 struct ReplicatedBrushState {
@@ -215,8 +266,15 @@ public:
     [[nodiscard]] std::vector<TeleportEvent> take_teleport_events();
     [[nodiscard]] std::vector<PickupEvent> take_pickup_events();
     [[nodiscard]] std::vector<DamageEvent> take_damage_events();
+    [[nodiscard]] std::vector<PlayerPushEvent> take_push_events();
+    [[nodiscard]] std::vector<WorldFxEvent> take_fx_events();
+    [[nodiscard]] bool take_weapon_strip_event();
     [[nodiscard]] ChangeLevelRequest take_changelevel_request();
     bool apply_landmark_transition(const ChangeLevelRequest& req, Vec3& out_player_origin_goldsrc);
+
+    [[nodiscard]] f32 player_gravity_scale() const noexcept { return player_gravity_scale_; }
+    [[nodiscard]] const std::unordered_map<std::string, int>& global_states() const noexcept { return global_states_; }
+    void set_global_state(std::string_view name, int state);
 
     [[nodiscard]] u32 interactive_entity_count() const noexcept { return static_cast<u32>(entities_.size()); }
     [[nodiscard]] u32 pickup_count() const noexcept { return static_cast<u32>(pickups_.size()); }
@@ -264,6 +322,7 @@ private:
     struct TriggerRelay {
         std::string targetname;
         std::string target;
+        std::string killtarget;
         f32 delay = 0.0f;
         bool remove_on_fire = false;
         bool fired = false;
@@ -293,10 +352,70 @@ private:
         i32 spawnflags = 0;
     };
 
+    struct EnvGlobal {
+        std::string targetname;
+        std::string globalstate;
+        std::string killtarget;
+        i32 initialstate = 0;
+        i32 triggermode = 0;
+        i32 spawnflags = 0;
+        bool killed = false;
+    };
+
+    struct TriggerCounter {
+        std::string targetname;
+        std::string target;
+        std::string killtarget;
+        i32 count = 2;
+        i32 current_count = 0;
+        f32 delay = 0.0f;
+        bool repeatable = false;
+        bool fired = false;
+        bool killed = false;
+    };
+
+    struct GameCounterSet {
+        std::string targetname;
+        std::string target;
+        i32 value = 0;
+        bool remove_on_fire = false;
+        bool fired = false;
+        bool killed = false;
+    };
+
+    struct EnvFxEntity {
+        WorldFxKind kind = WorldFxKind::Explosion;
+        std::string targetname;
+        std::string target;
+        Vec3 origin_goldsrc{};
+        f32 magnitude = 100.0f;
+        f32 radius = 250.0f;
+        f32 duration = 1.0f;
+        f32 frequency = 2.5f;
+        u8 color_r = 255;
+        u8 color_g = 255;
+        u8 color_b = 255;
+        u8 color_a = 255;
+        i32 spawnflags = 0;
+        bool active = false;
+        bool killed = false;
+    };
+
+    struct GamePlayerEquip {
+        std::string targetname;
+        i32 spawnflags = 0;
+        std::vector<PickupEvent> items;
+    };
+
     struct Multisource {
         std::string targetname;
         std::string target;
+        std::string killtarget;
+        std::string globalstate;
+        i32 expected_inputs = 1;
+        i32 active_count = 0;
         bool active = false;
+        bool killed = false;
     };
 
     struct ScriptedSentence {
@@ -304,6 +423,7 @@ private:
         std::string sentence;
         std::string entity_name;
         std::string target;
+        std::string killtarget;
         Vec3 origin_goldsrc{};
         bool has_origin = false;
         f32 volume = 1.0f;
@@ -311,6 +431,7 @@ private:
         bool is_speaker = false;
         i32 spawnflags = 0;
         bool fired = false;
+        bool killed = false;
     };
 
     struct ScriptedSequence {
@@ -323,9 +444,12 @@ private:
         f32 yaw_radians = 0.0f;
         bool has_angles = false;
         i32 move_to = 0;
+        f32 radius = 0.0f;
         std::string target;
+        std::string killtarget;
         i32 spawnflags = 0;
         bool fired = false;
+        bool killed = false;
     };
 
     struct PathNode {
@@ -349,6 +473,8 @@ private:
         u32 submodel_index = 0;
         std::string targetname;
         std::string target;
+        std::string killtarget;
+        std::string netname;
         std::string master;
         std::string sound_open;
         std::string sound_close;
@@ -370,6 +496,7 @@ private:
         f32 wait_seconds = 3.5f;
         bool solid = true;
         bool touch_activatable = true;
+        i32 spawnflags = 0;
 
         // Runtime state
         MoverState state = MoverState::Closed;
@@ -380,12 +507,20 @@ private:
         f32 charger_pool = 50.0f;
         f32 charger_accum = 0.0f;
         f32 hurt_damage = 15.0f;
+        f32 explode_magnitude = 0.0f;
+        f32 gravity_scale = 1.0f;
+        f32 cur_angle_deg = 0.0f;
         bool is_glass = false;
         bool broken = false;
         bool fired_once = false;
         bool dirty = false;
+        bool active = true;
+        bool suppressed_until_exit = false;
+        bool killed = false;
+        bool momentary_reversing = false;
+        bool tank_is_laser = false;
 
-        // Train / TrackTrain / Pushable state
+        // Train / TrackTrain / TrackChange / Pushable / ChangeLevel state
         Vec3 offset_g{};
         Vec3 ref_point{};
         i32 next_node = -1;
@@ -398,6 +533,10 @@ private:
         bool toggle_door = false;
         bool changelevel_use_only = false;
         std::string landmark_name;
+        std::string changetarget;
+        std::string track_train_name;
+        std::string top_track;
+        std::string bottom_track;
         f32 wheels = 50.0f;
         f32 cur_yaw_radians = 0.0f;
         f32 frame_yaw_delta = 0.0f;
@@ -405,7 +544,11 @@ private:
     };
 
     void fire_target_impl(std::string_view target, int depth);
+    void kill_target(std::string_view name);
     void activate_entity(BrushEntity& ent);
+    void break_entity(BrushEntity& ent);
+    void trigger_scripted_sequence(ScriptedSequence& sq);
+    void emit_env_fx(const EnvFxEntity& fx);
     void queue_changelevel(BrushEntity& ent);
     void emit_dirty_slice(const BrushEntity& ent);
     void emit_collapsed_slice(const BrushEntity& ent);
@@ -423,11 +566,18 @@ private:
     std::vector<MultiManager> multi_managers_;
     std::vector<PendingTargetFire> pending_fires_;
     std::vector<EnvRender> env_renders_;
+    std::vector<EnvGlobal> env_globals_;
+    std::vector<TriggerCounter> trigger_counters_;
+    std::vector<GameCounterSet> game_counter_sets_;
+    std::vector<EnvFxEntity> env_fx_;
+    std::vector<std::string> weapon_strip_targets_;
+    std::vector<GamePlayerEquip> player_equips_;
     std::vector<Multisource> multisources_;
     std::vector<ScriptedSentence> scripted_sentences_;
     std::vector<ScriptedSequence> scripted_sequences_;
     std::vector<PathNode> path_nodes_;
     std::unordered_map<std::string, i32> path_by_name_;
+    std::unordered_map<std::string, Vec3> named_origins_;
     std::vector<physics::VolumeBox> water_volumes_;
     std::vector<physics::VolumeBox> ladder_volumes_;
     std::vector<AmbientEmitter> ambients_;
@@ -438,9 +588,15 @@ private:
     std::vector<TeleportEvent> teleport_events_;
     std::vector<PickupEvent> pickup_events_;
     std::vector<DamageEvent> damage_events_;
+    std::vector<PlayerPushEvent> push_events_;
+    std::vector<WorldFxEvent> fx_events_;
     std::unordered_map<std::string, Vec3> landmarks_;
+    std::unordered_map<std::string, int> global_states_;
     ChangeLevelRequest pending_changelevel_{};
     Vec3 last_player_origin_goldsrc_{};
+    f32 changelevel_cooldown_ = 0.0f;
+    f32 player_gravity_scale_ = 1.0f;
+    bool weapon_strip_pending_ = false;
     bool prev_use_pressed_ = false;
     bool has_nearby_usable_ = false;
 };

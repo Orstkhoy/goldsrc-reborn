@@ -356,6 +356,10 @@ private:
         f32 volume = 1.0f;
         bool spatial = true;
     };
+    std::unordered_map<i32, u32> ambient_voices_;
+    f32 shake_timer_ = 0.0f;
+    f32 shake_amplitude_ = 0.0f;
+
     bool sentences_loaded_ = false;
     std::unordered_map<std::string, std::vector<std::string>> sentences_map_;
     std::deque<QueuedVoiceClip> sentence_queue_;

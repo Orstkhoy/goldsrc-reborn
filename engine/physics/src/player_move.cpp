@@ -402,9 +402,9 @@ void PlayerMove::check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept {
         const f32 flen = std::sqrt(fwd_g.x * fwd_g.x + fwd_g.y * fwd_g.y);
         const f32 fx = (flen > 1e-4f) ? (fwd_g.x / flen) : 0.0f;
         const f32 fy = (flen > 1e-4f) ? (fwd_g.y / flen) : 1.0f;
-        velocity_.x = fx * 560.0f;
-        velocity_.y = fy * 560.0f;
-        velocity_.z = 299.33f;
+        velocity_.x = fx * 560.0f + base_velocity_.x;
+        velocity_.y = fy * 560.0f + base_velocity_.y;
+        velocity_.z = 299.33f + std::max(0.0f, base_velocity_.z);
         on_ground_ = false;
         longjump_cooldown_ = 1.0f;
         last_events_.long_jumped = true;
@@ -412,7 +412,10 @@ void PlayerMove::check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept {
         return;
     }
 
-    velocity_.z = kJumpVelocity;
+    // Inherit moving platform / tram base velocity on jump (GoldSrc pm_shared)
+    velocity_.x += base_velocity_.x;
+    velocity_.y += base_velocity_.y;
+    velocity_.z = kJumpVelocity + std::max(0.0f, base_velocity_.z);
     on_ground_ = false;
     last_events_.jumped = true;
 }
@@ -534,11 +537,12 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
             }
         }
     } else {
-        velocity_.z -= params_.gravity * dt * 0.5f;
+        const f32 eff_grav = params_.gravity * gravity_scale_;
+        velocity_.z -= eff_grav * dt * 0.5f;
         prev_vz = velocity_.z;
         air_accelerate(wish_dir, wish_speed, params_.air_accelerate, dt);
         fly_move(world, dt);
-        velocity_.z -= params_.gravity * dt * 0.5f;
+        velocity_.z -= eff_grav * dt * 0.5f;
     }
 
     categorize_position(world);
@@ -550,6 +554,42 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f3
     if (on_ground_ && velocity_.z < 0.0f) {
         velocity_.z = 0.0f;
     }
+}
+
+bool PlayerMove::resolve_moving_solid_push(const BspCollisionWorld& world, Vec3 mover_delta_goldsrc) noexcept {
+    if (noclip_ || !world.valid()) return false;
+    const f32 d2 = mover_delta_goldsrc.x * mover_delta_goldsrc.x +
+                   mover_delta_goldsrc.y * mover_delta_goldsrc.y +
+                   mover_delta_goldsrc.z * mover_delta_goldsrc.z;
+    if (d2 < 1e-8f) return false;
+    const u32 hull = crouching_ ? 3u : 1u;
+    const TraceResult stuck = world.trace_hull(origin_, origin_, hull);
+    if (!stuck.start_solid && !stuck.all_solid) {
+        return false;
+    }
+    // Try pushing player along the mover's frame displacement (SV_PushMove)
+    const Vec3 cand{
+        origin_.x + mover_delta_goldsrc.x,
+        origin_.y + mover_delta_goldsrc.y,
+        origin_.z + mover_delta_goldsrc.z
+    };
+    const TraceResult tr = world.trace_hull(cand, cand, hull);
+    if (!tr.start_solid && !tr.all_solid) {
+        origin_ = cand;
+        return true;
+    }
+    // Fallback: step slightly further along mover delta (up to 2x) to clear fast walls
+    const Vec3 cand2{
+        origin_.x + mover_delta_goldsrc.x * 1.5f,
+        origin_.y + mover_delta_goldsrc.y * 1.5f,
+        origin_.z + mover_delta_goldsrc.z * 1.5f + 2.0f
+    };
+    const TraceResult tr2 = world.trace_hull(cand2, cand2, hull);
+    if (!tr2.start_solid && !tr2.all_solid) {
+        origin_ = cand2;
+        return true;
+    }
+    return false;
 }
 
 } // namespace gsr::physics

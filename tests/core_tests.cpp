@@ -2125,6 +2125,113 @@ void test_v0811_hazard_course_entities() {
     }
 }
 
+void test_v0812_campaign_and_hazard_course_fixes() {
+    // 1. Tram base-velocity inheritance on jump + trigger_gravity
+    {
+        gsr::physics::BspCollisionWorld col;
+        gsr::physics::PlayerMove pm;
+        const auto test_bsp = gsr::formats::generate_testchamber_bsp30();
+        const auto parsed = gsr::formats::build_bsp30_world(test_bsp);
+        const auto col_res = col.load_from_bsp30(test_bsp);
+        expect(parsed.ok() && col_res.ok() && col_res.value(), "v0.8.12: Testchamber loaded for tram jump test");
+        pm.spawn_at_yup(parsed.value().spawn_position, parsed.value().spawn_yaw_radians);
+        pm.set_noclip(false);
+        gsr::physics::MoveCommand idle{};
+        for (int i = 0; i < 60; ++i) pm.step(col, idle, 1.0f / 60.0f);
+        expect(pm.is_on_ground(), "v0.8.12: Player settles on ground before tram jump");
+
+        pm.set_base_velocity_goldsrc({160.0f, 0.0f, 0.0f});
+        gsr::physics::MoveCommand jmp{};
+        jmp.jump = true;
+        pm.step(col, jmp, 0.02f);
+        expect(pm.last_events().jumped && pm.velocity_goldsrc().x > 140.0f,
+               "v0.8.12: Jumping inside moving tram inherits horizontal base velocity");
+    }
+
+    // 2. trigger_changelevel ping-pong suppression + env_global + changetarget + button_target + trigger_counter + func_wall_toggle + func_door_rotating collision + trigger_hurt toggle
+    {
+        gsr::formats::BspWorldMesh mesh;
+        for (gsr::u32 m = 1; m <= 6; ++m) {
+            gsr::formats::BspSubmodelSpan sm{};
+            sm.model_index = m;
+            sm.first_vertex = (m - 1) * 3;
+            sm.vertex_count = 3;
+            sm.mins_goldsrc = {-32.0f, -32.0f, 0.0f};
+            sm.maxs_goldsrc = {32.0f, 32.0f, 64.0f};
+            mesh.submodels.push_back(sm);
+        }
+        mesh.vertices.resize(18);
+
+        mesh.entities.push_back({"info_landmark", {{"classname", "info_landmark"}, {"targetname", "c0a0toc0a0a"}, {"origin", "0 0 0"}}});
+        mesh.entities.push_back({"trigger_changelevel", {{"classname", "trigger_changelevel"}, {"model", "*1"}, {"map", "c0a0"}, {"landmark", "c0a0toc0a0a"}}});
+        mesh.entities.push_back({"button_target", {{"classname", "button_target"}, {"targetname", "tgt1"}, {"model", "*2"}, {"target", "range_cnt"}}});
+        mesh.entities.push_back({"trigger_counter", {{"classname", "trigger_counter"}, {"targetname", "range_cnt"}, {"count", "2"}, {"target", "range_wall"}}});
+        mesh.entities.push_back({"func_wall_toggle", {{"classname", "func_wall_toggle"}, {"targetname", "range_wall"}, {"model", "*3"}}});
+        mesh.entities.push_back({"func_door_rotating", {{"classname", "func_door_rotating"}, {"targetname", "rot_bridge"}, {"model", "*4"}, {"distance", "90"}, {"speed", "180"}}});
+        mesh.entities.push_back({"trigger_hurt", {{"classname", "trigger_hurt"}, {"targetname", "elec_water"}, {"model", "*5"}, {"dmg", "20"}, {"spawnflags", "2"}}});
+        mesh.entities.push_back({"trigger_gravity", {{"classname", "trigger_gravity"}, {"model", "*6"}, {"gravity", "0.5"}}});
+        mesh.entities.push_back({"env_global", {{"classname", "env_global"}, {"targetname", "set_pwr"}, {"globalstate", "power_on"}, {"triggermode", "1"}}});
+        mesh.entities.push_back({"env_fade", {{"classname", "env_fade"}, {"targetname", "do_fade"}, {"rendercolor", "255 0 0"}, {"renderamt", "180"}}});
+
+        gsr::world::WorldSimulation sim;
+        sim.load_from_world(mesh);
+
+        // Apply landmark transition inside overlapping return trigger_changelevel -> must NOT ping-pong!
+        gsr::world::ChangeLevelRequest req{};
+        req.map_name = "c0a0a";
+        req.landmark_name = "c0a0toc0a0a";
+        req.has_landmark = true;
+        req.player_offset_goldsrc = {0.0f, 0.0f, 32.0f};
+        req.changetarget = "set_pwr";
+        gsr::Vec3 new_org{};
+        expect(sim.apply_landmark_transition(req, new_org), "v0.8.12: apply_landmark_transition succeeds");
+        for (int i = 0; i < 40; ++i) {
+            sim.step(new_org, {0.0f, 64.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        }
+        expect(sim.take_changelevel_request().map_name.empty(),
+               "v0.8.12: Overlapping return trigger_changelevel suppressed until player exits (no ping-pong)");
+        auto gs_it = sim.global_states().find("power_on");
+        expect(gs_it != sim.global_states().end() && gs_it->second == 1,
+               "v0.8.12: changetarget fired env_global on destination map");
+
+        // button_target + trigger_counter -> func_wall_toggle
+        const auto solids_before = sim.collect_solid_boxes().size();
+        expect(sim.damage_entity(2, 10.0f), "v0.8.12: button_target responds to weapon damage (shot 1)");
+        expect(sim.collect_solid_boxes().size() == solids_before, "v0.8.12: trigger_counter waits for count=2");
+        expect(sim.damage_entity(2, 10.0f), "v0.8.12: button_target responds to weapon damage (shot 2)");
+        expect(sim.collect_solid_boxes().size() == solids_before - 1u,
+               "v0.8.12: trigger_counter fires func_wall_toggle off after 2 hits");
+
+        // func_door_rotating remains solid when rotated past 35% (rotating bridge stays walkable!)
+        sim.fire_target("rot_bridge");
+        for (int i = 0; i < 20; ++i) {
+            sim.step({200.0f, 200.0f, 32.0f}, {200.0f, 64.0f, -200.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        }
+        bool bridge_solid = false;
+        for (const auto& box : sim.collect_solid_boxes()) {
+            if (box.entity_id == 4) {
+                bridge_solid = true;
+                break;
+            }
+        }
+        expect(bridge_solid, "v0.8.12: func_door_rotating keeps rotated solid collision past 35% open");
+
+        // trigger_hurt START_OFF starts inactive, then toggles active on fire_target
+        sim.step({0.0f, 0.0f, 32.0f}, {0.0f, 64.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        expect(sim.take_damage_events().empty(), "v0.8.12: trigger_hurt with START_OFF deals no damage before activation");
+        expect(std::abs(sim.player_gravity_scale() - 0.5f) < 1e-3f, "v0.8.12: trigger_gravity scales player gravity");
+        sim.fire_target("elec_water");
+        sim.step({0.0f, 0.0f, 32.0f}, {0.0f, 64.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        expect(!sim.take_damage_events().empty(), "v0.8.12: trigger_hurt deals damage once toggled ON");
+
+        // env_fade FX event
+        sim.fire_target("do_fade");
+        const auto fxs = sim.take_fx_events();
+        expect(!fxs.empty() && fxs[0].kind == gsr::world::WorldFxKind::Fade,
+               "v0.8.12: env_fade emits WorldFxEvent::Fade");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2157,10 +2264,11 @@ int main() {
     test_v089_hl1_weapons_and_tram_transitions();
     test_v0810_audit_hardening();
     test_v0811_hazard_course_entities();
+    test_v0812_campaign_and_hazard_course_fixes();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.11 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.12 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";
