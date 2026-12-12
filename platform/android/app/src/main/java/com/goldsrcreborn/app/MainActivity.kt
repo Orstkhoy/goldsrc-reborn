@@ -5,7 +5,12 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
@@ -294,6 +299,25 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             if (surfaceReady) nativeExecuteCommand("lastinv")
         }
         csControlRow.addView(quickSwitchBtn, btnMargin)
+
+        var androidBotQuota = 0
+        val botsBtn = makeHudButton("BOTS", Color.argb(200, 64, 118, 86)) {
+            if (surfaceReady) {
+                androidBotQuota = when (androidBotQuota) {
+                    0 -> 4
+                    4 -> 8
+                    8 -> 10
+                    else -> 0
+                }
+                nativeExecuteCommand("bot_quota $androidBotQuota")
+                Toast.makeText(
+                    this,
+                    if (androidBotQuota > 0) "Offline Bots: $androidBotQuota" else "Offline Bots: Off",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        csControlRow.addView(botsBtn, btnMargin)
         actionCluster.addView(csControlRow)
 
         val combatRow = LinearLayout(this).apply {
@@ -301,6 +325,32 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             gravity = Gravity.END
             setPadding(0, 0, 0, 12)
         }
+
+        val micBtn = Button(this).apply {
+            text = "MIC"
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(190, 52, 118, 82))
+            setPadding(16, 10, 16, 10)
+            minWidth = 0
+            minimumWidth = 0
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        if (surfaceReady) { nativeSetVoicePtt(true); startVoiceCapture() }
+                        setBackgroundColor(Color.argb(235, 224, 148, 36))
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        stopVoiceCapture(); if (surfaceReady) nativeSetVoicePtt(false)
+                        setBackgroundColor(Color.argb(190, 52, 118, 82))
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        combatRow.addView(micBtn, btnMargin)
 
         val flashBtn = makeHudButton("FLSH", Color.argb(190, 146, 118, 36)) {
             if (surfaceReady) nativeExecuteCommand("impulse 100")
@@ -2100,7 +2150,65 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeRefreshMod()
     private external fun nativeGetModTitle(): String
     private external fun nativeIsCounterStrike(): Boolean
+    @Volatile private var voiceCaptureRunning = false
+    private var voiceCaptureThread: Thread? = null
+
+    private fun startVoiceCapture() {
+        if (voiceCaptureRunning) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4102)
+            return
+        }
+        val minBuf = AudioRecord.getMinBufferSize(
+            16000,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(1280)
+        val rec = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                16000,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf
+            )
+        } catch (_: SecurityException) {
+            null
+        } ?: return
+        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+            rec.release()
+            return
+        }
+        voiceCaptureRunning = true
+        voiceCaptureThread = Thread {
+            val chunk = ShortArray(320)
+            try {
+                rec.startRecording()
+                while (voiceCaptureRunning) {
+                    val read = rec.read(chunk, 0, chunk.size)
+                    if (read > 0 && surfaceReady) {
+                        nativePushVoicePcm(if (read == chunk.size) chunk else chunk.copyOf(read))
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { rec.stop() } catch (_: Exception) {}
+                rec.release()
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun stopVoiceCapture() {
+        voiceCaptureRunning = false
+        voiceCaptureThread = null
+    }
+
     private external fun nativeToggleBuyMenu()
+    private external fun nativeSetVoicePtt(active: Boolean)
+    private external fun nativePushVoicePcm(samples: ShortArray)
     private external fun nativeBuyMenuNumber(num: Int)
     private external fun nativeToggleTeamMenu()
     private external fun nativeTeamMenuSelect(opt: Int)

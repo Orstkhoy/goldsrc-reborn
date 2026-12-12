@@ -11,7 +11,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#-downloads) · [What's New in v0.8.16](#-whats-new-in-v0816) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#-downloads) · [What's New in v0.8.17](#-whats-new-in-v0817) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -25,15 +25,24 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.16-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.8.16-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
-| **Linux x64** | `goldsrc-reborn-v0.8.16-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.17-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.8.17-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
+| **Linux x64** | `goldsrc-reborn-v0.8.17-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## What's New in `v0.8.16` — Auto-Audio, Authentic CS Movement, Raw Input & Android Mod Auto-Detect
+## What's New in `v0.8.17` — Offline CS Bots, Bomb Plant/Defuse, Hostage Rescue, Grenades & Voice Chat
+
+- **Offline Counter-Strike 1.6 Bots (`CsMatchSystem`):** Full clean-room offline bot AI with 4 difficulty tiers (`bot_difficulty 0..3`: Easy, Normal, Hard, Expert), team auto-balancing (`bot_quota`, `bot_add`, `bot_add_t`, `bot_add_ct`, `bot_kick`, `bot_kill`, `bot_knives_only`, `bot_pistols_only`, `bot_stop`, `bot_freeze`), round-start economy buying, objective navigation (planting/defusing C4, escorting/guarding hostages), line-of-sight combat with head/body hitboxes, killfeed & CT/T scoreboard integration, and Host Server menu + Android `BOTS` quick-toggle support.
+- **Bomb Planting & Defusal (`de_*`):** Parses `func_bomb_target` volumes directly from BSP maps, gives Terrorists C4 in slot 5, plays 3.2s planting with a centered VGUI2 progress bar + flashing C4 HUD icon, accelerates C4 beeps until detonation (`mp_c4timer`), and supports CT defusal with `E` (10s without kit, 5s with Defuse Kit) plus classic radio announcements (`bombpl`, `bombdef`, `terwin`, `ctwin`).
+- **Hostage Rescue (`cs_*`):** Parses `hostage_entity` and `func_hostage_rescue` zones; CTs press `E` to lead hostages to the rescue zone for `+$1000` each (winning the round when all living hostages are rescued), with HUD hostage counters and live blue radar blips.
+- **Buy Zones, Dropped Weapons & CS Grenades:** Parses `func_buyzone` (with `mp_buyanywhere` override), physically drops weapons and C4 into the world (`G` / `drop` or on death) for walk-over pickup, and simulates HE Grenade splash damage, Flashbang view-angle whiteout, and Smoke Grenade clouds that block bot line of sight.
+- **Multiplayer Voice Chat (IMA-ADPCM UDP + Live Mic Capture):** Added 16 kHz mono 4:1 IMA-ADPCM voice codec (`voice.hpp`), authoritative UDP server relay (`sv_voiceenable`, `sv_alltalk`, team-filtered or all-talk), resampled stereo voice mixing in `AudioEngine` (`voice_enable`, `voice_scale`), `K` Push-To-Talk with Windows WinMM live microphone capture, Android `MIC` hold-to-talk with `AudioRecord` capture, and bottom-right HUD speaker badges.
+- **Live CS 1.6 Radar & Objective HUD:** Top-left yaw-rotated radar now plots live blips for teammates, hostages, and planted/dropped C4 alongside left-edge Buy Zone, flashing C4, Defuse Kit, and Hostage status indicators.
+
+### Previous Release (`v0.8.16` — Auto-Audio, Authentic CS Movement, Raw Input & Android Mod Auto-Detect)
 
 - **Automatic Gun & Mod Audio (`play_sound_auto`):** On-demand layered WAV loader and cache across `<mod>/sound/`, `/valve/sound/`, and Android SAF — fixes missing gunshots, silenced fire, reloads, knife hits, and MDL `5004` animation sounds in Half-Life 1, Counter-Strike 1.6, and third-party mods automatically.
 - **Round Win/Loss Spawn Reset & CS 1.6 Economy:** Winning, losing, or expiring a round now cleanly teleports players back to team spawns (`info_player_start` CT / `info_player_deathmatch` T), snaps view angles, resets HP/freeze-time, preserves surviving weapons/armor, and awards authentic CS 1.6 win (`+$3250`) and loss-streak (`+$1400`–`+$3400`) cash.
@@ -105,9 +114,10 @@ Recent releases (`v0.8.10` → `v0.8.12`) focused on **full-codebase hardening**
 | `F` | Toggle HEV Flashlight |
 | `F6` / `F9` | Quick Save / Quick Load |
 | `B` / `M` / `Q` / `G` | CS 1.6 Buy Menu (`1`–`8`, `0` back) / Team Select / Quick-Switch (`lastinv`) / Drop Weapon |
+| `K` | Push-To-Talk Multiplayer Voice Chat (`+voicerecord`) |
 | `TAB` / `ESC` / `~` | Scoreboard (CT/T split in CS 1.6) / Main Menu / Developer Console |
 
-**Useful Console Commands:** `map <name>`, `maps`, `noclip`, `god`, `impulse 101`, `gl_vsync 0|1`, `fps_max <n>`, `fov <deg>`, `save <slot>`, `load <slot>`, `ent_dump [filter]`, `connect <ip:port>`
+**Useful Console Commands:** `map <name>`, `maps`, `bot_quota <n>`, `bot_difficulty 0..3`, `bot_add`, `bot_kick`, `sv_restart 1`, `sv_alltalk 0|1`, `voice_scale <f>`, `noclip`, `god`, `impulse 101`, `gl_vsync 0|1`, `fps_max <n>`, `fov <deg>`, `save <slot>`, `load <slot>`, `connect <ip:port>`
 
 </details>
 
@@ -115,7 +125,7 @@ Recent releases (`v0.8.10` → `v0.8.12`) focused on **full-codebase hardening**
 <summary><strong>Android Touch Controls</strong></summary>
 
 - Left visual thumbstick for movement, right-side swipe (and drag-to-aim directly on `FIRE`) for camera look.
-- Dedicated `FIRE`, `ALT`, `JMP`, `CRCH`, `USE`, `RLD`, `FLSH`, `WEP`, and `MENU` buttons with SAF `/valve/` folder mounting and lifecycle-safe dialogs.
+- Dedicated `FIRE`, `ALT`, `JMP`, `CRCH`, `USE`, `RLD`, `MIC` (Push-to-Talk), `FLSH`, `WEP`, and `MENU` buttons, plus auto-toggled CS 1.6 controls (`BUY` + `1`–`8`, `TEAM`, `DROP`, `Q`, `BOTS`) with automatic SAF mod detection.
 
 </details>
 

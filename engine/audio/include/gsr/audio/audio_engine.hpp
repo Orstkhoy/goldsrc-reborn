@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -62,6 +63,8 @@ public:
     [[nodiscard]] f32 master_volume() const noexcept { return master_volume_.load(std::memory_order_relaxed); }
     void set_muted(bool muted) noexcept { muted_.store(muted, std::memory_order_relaxed); }
     [[nodiscard]] bool is_muted() const noexcept { return muted_.load(std::memory_order_relaxed); }
+    void set_voice_scale(f32 scale) noexcept;
+    [[nodiscard]] f32 voice_scale() const noexcept { return voice_scale_.load(std::memory_order_relaxed); }
 
     void update_listener(Vec3 pos_yup, f32 yaw_rad, f32 pitch_rad) noexcept;
 
@@ -70,6 +73,9 @@ public:
     void stop_voice(u32 handle);
     void stop_all();
     [[nodiscard]] u32 active_voice_count() const;
+
+    // Enqueues mono 16-bit PCM voice chat audio (resampled to mixer output rate, bounded to ~0.5s).
+    void push_voice_pcm(std::span<const i16> mono_pcm, u32 sample_rate = 16000u, f32 volume = 1.0f);
 
     // Thread-safe real-time stereo float32 mixer (interleaved L, R in [-1, 1]).
     // Called by native audio callbacks and directly testable in unit tests.
@@ -111,6 +117,7 @@ private:
     std::string backend_name_ = "Null";
     std::atomic<f32> master_volume_{0.8f};
     std::atomic<bool> muted_{false};
+    std::atomic<f32> voice_scale_{1.0f};
 
     mutable std::mutex mutex_;
     std::unordered_map<std::string, ClipEntry> clips_;
@@ -120,6 +127,8 @@ private:
 
     Vec3 listener_pos_{0.0f, 64.0f, 0.0f};
     Vec3 listener_right_{1.0f, 0.0f, 0.0f};
+
+    std::deque<f32> voice_pcm_queue_;
 
     std::unique_ptr<NativeBackend> native_;
 };

@@ -57,6 +57,12 @@ struct HudScoreEntry {
     bool is_dead = false;
 };
 
+struct HudRadarBlip {
+    f32 rel_x = 0.0f;
+    f32 rel_y = 0.0f;
+    u8 kind = 0; // 0=teammate green, 1=planted/dropped C4 red, 2=hostage blue, 3=enemy red
+};
+
 struct HudStatusState {
     int health = 100;
     int suit = 25;
@@ -125,6 +131,18 @@ struct HudStatusState {
     int cs_t_score = 0;
     bool cs_bomb_planted = false;
     f32 player_yaw_rad = 0.0f;
+
+    // v0.8.17 CS 1.6 objective icons, plant/defuse bar, live radar blips & voice chat indicators
+    bool in_buyzone = false;
+    bool in_bomb_site = false;
+    bool has_c4 = false;
+    f32 action_progress = 0.0f; // 0..1 for C4 plant/defuse bar
+    std::string action_progress_label; // e.g. "PLANTING C4...", "DEFUSING C4..."
+    std::vector<HudRadarBlip> radar_blips;
+    bool voice_transmitting = false;
+    std::vector<std::string> voice_speakers;
+    int hostages_remaining = 0;
+    int hostages_rescued = 0;
 
     // Categorized VGUI2 Buy Menu (B + 1..8)
     bool buy_menu_open = false;
@@ -227,6 +245,9 @@ private:
         f32 r, f32 g, f32 b, f32 a
     );
     void draw_cs_radar(const HudStatusState& state, f32 ui_s);
+    void draw_cs_objective_icons(const HudStatusState& state, f32 ui_s);
+    void draw_action_progress_bar(const HudStatusState& state, f32 ui_s);
+    void draw_voice_indicators(const HudStatusState& state, f32 ui_s, f32 hud_y);
     void draw_cs_buy_menu_vgui(const HudStatusState& state, f32 ui_s);
     void draw_cs_team_menu_vgui(const HudStatusState& state, f32 ui_s);
     void draw_scoreboard_vgui(const HudStatusState& state, f32 ui_s);
@@ -242,6 +263,7 @@ private:
     std::size_t current_vert_limit_ = kMaxHudVerts - kReservedCriticalVerts;
     f32 screen_w_ = 1280.0f;
     f32 screen_h_ = 720.0f;
+    u32 frame_counter_ = 0u;
 };
 
 } // namespace gsr::ui

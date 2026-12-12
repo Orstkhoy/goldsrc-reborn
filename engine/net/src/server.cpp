@@ -3,6 +3,7 @@
 #include "gsr/core/log.hpp"
 #include "gsr/core/math.hpp"
 #include "gsr/net/bitbuf.hpp"
+#include "gsr/net/voice.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1238,6 +1239,41 @@ void NetServer::handle_client_payload(
                         spawn_player(cl);
                         broadcast_chat(255u, "SERVER", cl.name + " rejoined the match");
                     }
+                }
+                break;
+            }
+            case MsgType::VoiceData: {
+                const u8 sender_hint = r.read_u8();
+                (void)sender_hint;
+                const u16 sequence = r.read_u16();
+                const u16 sample_count = r.read_u16();
+                if (!r.ok() || sample_count == 0u || sample_count > kMaxVoicePacketSamples) {
+                    return;
+                }
+                const std::span<const u8> adpcm = r.read_bytes(voice_adpcm_encoded_bytes(sample_count));
+                if (!r.ok()) {
+                    return;
+                }
+                if (!config_.voice_enabled) {
+                    break;
+                }
+
+                BitWriter relay(6u + adpcm.size());
+                relay.write_u8(static_cast<u8>(MsgType::VoiceData));
+                relay.write_u8(cl.slot_index);
+                relay.write_u16(sequence);
+                relay.write_u16(sample_count);
+                relay.write_bytes(adpcm);
+
+                const bool team_filter = !config_.alltalk &&
+                                         config_.game_mode == GameMode::TeamDeathmatch &&
+                                         cl.team != TeamId::None;
+                for (u32 i = 0; i < config_.max_players; ++i) {
+                    auto& dst = clients_[i];
+                    if (!dst.active || dst.slot_index == cl.slot_index) continue;
+                    if (team_filter && dst.team != cl.team) continue;
+                    dst.channel.queue_unreliable(relay.span());
+                    dst.channel.transmit(socket_, now_seconds);
                 }
                 break;
             }

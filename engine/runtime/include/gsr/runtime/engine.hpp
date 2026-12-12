@@ -19,6 +19,7 @@
 #include "gsr/ui/hud_renderer.hpp"
 #include "gsr/formats/mod_manifest.hpp"
 #include "gsr/formats/vgui_resources.hpp"
+#include "gsr/world/cs_match.hpp"
 #include "gsr/world/mod_weapons.hpp"
 #include "gsr/world/weapons.hpp"
 #include "gsr/world/world_simulation.hpp"
@@ -178,6 +179,11 @@ public:
     [[nodiscard]] world::ModArsenal& mod_arsenal() noexcept { return mod_arsenal_; }
     [[nodiscard]] const world::ModArsenal& mod_arsenal() const noexcept { return mod_arsenal_; }
     [[nodiscard]] world::CsRoundManager& cs_round() noexcept { return cs_round_; }
+    [[nodiscard]] world::CsMatchSystem& cs_match() noexcept { return cs_match_; }
+    [[nodiscard]] const world::CsMatchSystem& cs_match() const noexcept { return cs_match_; }
+    void set_voice_push_to_talk(bool active) noexcept { voice_ptt_active_ = active; }
+    [[nodiscard]] bool is_voice_push_to_talk() const noexcept { return voice_ptt_active_; }
+    void push_local_voice_pcm(std::span<const i16> pcm_16k);
     void refresh_mod_from_assets();
     void toggle_buy_menu() noexcept;
     [[nodiscard]] bool is_buy_menu_open() const noexcept { return buy_menu_open_; }
@@ -251,6 +257,7 @@ private:
     void step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc);
     void step_sparks_and_decals(f32 dt);
     void trigger_screen_flash(f32 r, f32 g, f32 b, f32 a) noexcept;
+    void apply_cs_match_events(const world::CsMatchEvents& ev);
 
     bool initialized_ = false;
     bool has_world_ = false;
@@ -303,6 +310,11 @@ private:
     formats::ModManifest mod_manifest_{};
     world::ModArsenal mod_arsenal_;
     world::CsRoundManager cs_round_;
+    world::CsMatchSystem cs_match_;
+    bool voice_ptt_active_ = false;
+    bool prev_use_pressed_ = false;
+    int local_cs_kills_ = 0;
+    int local_cs_deaths_ = 0;
     u8 cs_player_team_ = 2; // 1=T, 2=CT
     bool buy_menu_open_ = false;
     int buy_menu_selected_ = 0;

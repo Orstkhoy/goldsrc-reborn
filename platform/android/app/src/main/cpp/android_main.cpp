@@ -766,6 +766,27 @@ Java_com_goldsrcreborn_app_MainActivity_nativeIsCounterStrike(JNIEnv*, jobject) 
 }
 
 JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativeSetVoicePtt(JNIEnv*, jobject, jboolean active) {
+    std::lock_guard<std::mutex> lock(g_app.mutex);
+    if (g_app.engine && g_app.engine->is_running()) {
+        g_app.engine->set_voice_push_to_talk(active == JNI_TRUE);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_goldsrcreborn_app_MainActivity_nativePushVoicePcm(JNIEnv* env, jobject, jshortArray samples) {
+    if (!samples) return;
+    const jsize n = env->GetArrayLength(samples);
+    if (n <= 0) return;
+    std::vector<gsr::i16> pcm(static_cast<std::size_t>(n));
+    env->GetShortArrayRegion(samples, 0, n, reinterpret_cast<jshort*>(pcm.data()));
+    std::lock_guard<std::mutex> lock(g_app.mutex);
+    if (g_app.engine && g_app.engine->is_running()) {
+        g_app.engine->push_local_voice_pcm(pcm);
+    }
+}
+
+JNIEXPORT void JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeToggleBuyMenu(JNIEnv*, jobject) {
     std::scoped_lock lock(g_app.state_mutex);
     g_app.toggle_buy_menu_pending = true;

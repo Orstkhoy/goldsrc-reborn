@@ -268,6 +268,7 @@ public:
     bool step(f32 dt, bool ct_alive, bool t_alive);
     bool plant_bomb();
     bool defuse_bomb();
+    bool force_round_end(bool ct_won, std::string_view banner);
 
     [[nodiscard]] const CsRoundState& state() const noexcept { return state_; }
     [[nodiscard]] const CsRoundStepEvent& last_event() const noexcept { return last_event_; }

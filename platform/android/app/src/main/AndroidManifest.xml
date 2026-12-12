@@ -13,6 +13,8 @@
         android:version="0x401000"
         android:required="true" />
 
+        <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <application
         android:label="GoldSrc Reborn"
         android:theme="@style/Theme.GoldSrcReborn"

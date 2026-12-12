@@ -17,8 +17,10 @@
 #include "gsr/formats/mod_manifest.hpp"
 #include "gsr/formats/vgui_resources.hpp"
 #include "gsr/net/friends.hpp"
+#include "gsr/world/cs_match.hpp"
 #include "gsr/world/mod_weapons.hpp"
 #include "gsr/net/server.hpp"
+#include "gsr/net/voice.hpp"
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
 #include "gsr/runtime/engine.hpp"
@@ -2844,6 +2846,243 @@ void test_v0816_core_engine_upgrades() {
     }
 }
 
+
+void test_v0817_bots_objectives_and_voice() {
+    // 1. CsMatchSystem: BSP Objectives, C4 Plant/Defuse, Hostages, Dropped Weapons, Grenades & Offline Bots
+    {
+        gsr::world::CsMatchSystem match;
+        gsr::formats::BspWorldMesh bsp{};
+        auto add_sm = [&](gsr::u32 idx, gsr::Vec3 mn, gsr::Vec3 mx) {
+            gsr::formats::BspSubmodelSpan sm{};
+            sm.model_index = idx;
+            sm.mins_goldsrc = mn;
+            sm.maxs_goldsrc = mx;
+            bsp.submodels.push_back(sm);
+        };
+        add_sm(1u, { 200.0f,  200.0f,   0.0f}, { 400.0f,  400.0f, 128.0f}); // *1 bomb site A
+        add_sm(2u, {-400.0f, -400.0f,   0.0f}, {-200.0f, -200.0f, 128.0f}); // *2 CT buyzone
+        add_sm(3u, {-400.0f,  200.0f,   0.0f}, {-200.0f,  400.0f, 128.0f}); // *3 rescue zone
+
+        std::vector<gsr::formats::BspEntityData> ents;
+        {
+            gsr::formats::BspEntityData e{};
+            e.classname = "func_bomb_target";
+            e.kv["model"] = "*1";
+            ents.push_back(e);
+        }
+        {
+            gsr::formats::BspEntityData e{};
+            e.classname = "func_buyzone";
+            e.kv["model"] = "*2";
+            e.kv["team"] = "2";
+            ents.push_back(e);
+        }
+        {
+            gsr::formats::BspEntityData e{};
+            e.classname = "func_hostage_rescue";
+            e.kv["model"] = "*3";
+            ents.push_back(e);
+        }
+        {
+            gsr::formats::BspEntityData e{};
+            e.classname = "hostage_entity";
+            e.kv["origin"] = "0 0 36";
+            ents.push_back(e);
+        }
+        {
+            gsr::formats::BspEntityData e{};
+            e.classname = "info_player_start";
+            e.kv["origin"] = "-300 -300 36";
+            ents.push_back(e);
+        }
+        {
+            gsr::formats::BspEntityData e{};
+            e.classname = "info_player_deathmatch";
+            e.kv["origin"] = "300 -300 36";
+            ents.push_back(e);
+        }
+
+        match.load_from_bsp_entities(ents, bsp);
+        expect(match.has_bomb_sites(), "v0.8.17: parsed func_bomb_target from BSP entities");
+        expect(match.has_hostages() && match.hostages().size() == 1u, "v0.8.17: parsed hostage_entity from BSP entities");
+        expect(match.is_in_bomb_site({300.0f, 300.0f, 36.0f}), "v0.8.17: bomb site volume detection works");
+        expect(match.is_in_buyzone({-300.0f, -300.0f, 36.0f}, gsr::world::kCsTeamCT), "v0.8.17: CT buyzone detection works");
+        expect(!match.is_in_buyzone({300.0f, 300.0f, 36.0f}, gsr::world::kCsTeamCT), "v0.8.17: outside buyzone returns false");
+
+        // C4 Plant (3.2s) & Defuse with Kit (5.0s)
+        match.set_c4_timer_duration(45.0f);
+        match.reset_bomb_state(true);
+        expect(match.player_has_c4(), "v0.8.17: Terrorist receives C4");
+        gsr::world::CsMatchEvents ev{};
+        bool planted = false;
+        for (int i = 0; i < 40; ++i) {
+            ev.clear();
+            match.step_player_c4({300.0f, 300.0f, 36.0f}, gsr::world::kCsTeamT, true, false, false, 0.1f, ev);
+            if (ev.bomb_planted) { planted = true; break; }
+        }
+        expect(planted && match.c4_planted(), "v0.8.17: C4 plants after 3.2s inside bomb site");
+
+        bool defused = false;
+        for (int i = 0; i < 60; ++i) {
+            ev.clear();
+            match.step_player_c4({300.0f, 300.0f, 36.0f}, gsr::world::kCsTeamCT, false, true, true, 0.1f, ev);
+            if (ev.bomb_defused) { defused = true; break; }
+        }
+        expect(defused && !match.c4_planted(), "v0.8.17: CT defuses planted C4 with kit in 5.0s");
+
+        // Hostage Use -> Follow -> Rescue Zone
+        gsr::physics::BspCollisionWorld empty_col;
+        ev.clear();
+        expect(match.try_use_hostage({24.0f, 0.0f, 36.0f}, gsr::world::kCsTeamCT, ev), "v0.8.17: CT uses hostage with E");
+        bool all_rescued = false;
+        int total_reward = 0;
+        for (int i = 0; i < 120; ++i) {
+            ev.clear();
+            match.step_hostages({-300.0f, 300.0f, 36.0f}, empty_col, 0.1f, ev);
+            total_reward += ev.hostage_rescued_reward;
+            if (ev.all_hostages_rescued) { all_rescued = true; break; }
+        }
+        expect(all_rescued && total_reward >= 1000, "v0.8.17: Hostage follows CT into rescue zone and awards $1000");
+
+        // Dropped Weapon & Pickup
+        match.drop_weapon("weapon_ak47", "AK-47", "models/w_ak47.mdl", {0.0f, 0.0f, 16.0f}, 30, 90, false, 0.0f);
+        expect(match.dropped_weapons().size() == 1u, "v0.8.17: drop_weapon spawns world pickup");
+        ev.clear();
+        const auto picked = match.try_pickup_weapons({4.0f, 0.0f, 20.0f}, gsr::world::kCsTeamCT, false, true, 0.1f, ev);
+        expect(picked.size() == 1u && picked[0].classname == "weapon_ak47", "v0.8.17: walking over dropped primary picks it up");
+
+        // Smoke Grenade LOS blocking
+        match.throw_grenade(gsr::world::CsGrenade::Kind::Smoke, {0.0f, 0.0f, 40.0f}, {1.0f, 0.0f, 0.0f}, gsr::world::kCsTeamCT, -1);
+        for (int i = 0; i < 30; ++i) {
+            ev.clear();
+            match.step_grenades(empty_col, {-200.0f, 0.0f, 40.0f}, {1.0f, 0.0f, 0.0f}, 0.1f, ev);
+        }
+        expect(!match.grenades().empty() && match.grenades()[0].detonated, "v0.8.17: Smoke grenade deploys smoke cloud");
+        const gsr::Vec3 sp = match.grenades()[0].pos_g;
+        expect(match.is_line_blocked_by_smoke({sp.x - 200.0f, sp.y, sp.z}, {sp.x + 200.0f, sp.y, sp.z}),
+               "v0.8.17: Deployed smoke blocks bot line of sight");
+
+        // Offline CS Bots: quota, difficulty, combat raycast, damage & killfeed
+        match.set_bot_difficulty(2);
+        match.set_bot_quota(6, gsr::world::kCsTeamCT);
+        expect(match.bots().size() == 6u, "v0.8.17: bot_quota spawns 6 balanced CS bots");
+        expect(match.alive_t_bots() > 0 && match.alive_ct_bots() > 0, "v0.8.17: bots split across CT and T teams");
+
+        // Find a T bot and eliminate it via raycast + damage_bot
+        gsr::i32 target_t_id = -1;
+        gsr::Vec3 target_t_pos{};
+        for (const auto& b : match.bots()) {
+            if (b.team == gsr::world::kCsTeamT && b.alive) {
+                target_t_id = b.id;
+                target_t_pos = b.pos_g;
+                break;
+            }
+        }
+        expect(target_t_id > 0, "v0.8.17: found living Terrorist bot");
+        const auto rh = match.raycast_hit_bot_or_hostage(
+            {target_t_pos.x - 100.0f, target_t_pos.y, target_t_pos.z + 24.0f},
+            {target_t_pos.x + 100.0f, target_t_pos.y, target_t_pos.z + 24.0f},
+            gsr::world::kCsTeamCT,
+            false
+        );
+        expect(rh.hit && !rh.is_hostage && rh.target_id > 0, "v0.8.17: hitscan raycast hits enemy bot");
+        ev.clear();
+        const bool bot_killed = match.damage_bot(rh.target_id, 250.0f, rh.headshot, "Player", "M4A1", ev);
+        expect(bot_killed && !ev.kill_feed.empty(), "v0.8.17: lethal bot damage emits killfeed entry");
+        expect(match.kick_bots("all") == 6, "v0.8.17: bot_kick removes all offline bots");
+    }
+
+    // 2. Multiplayer Voice Chat: IMA-ADPCM 4:1 Codec + UDP Loopback Relay + AudioEngine Voice Mixer
+    {
+        std::vector<gsr::i16> sine_pcm(gsr::net::kVoiceFrameSamples);
+        for (std::size_t i = 0; i < sine_pcm.size(); ++i) {
+            const double ph = 2.0 * 3.14159265358979323846 * 440.0 * static_cast<double>(i) / 16000.0;
+            sine_pcm[i] = static_cast<gsr::i16>(std::sin(ph) * 14000.0);
+        }
+        gsr::net::VoiceCodecState enc_state{};
+        const auto encoded = gsr::net::encode_voice_adpcm(sine_pcm, enc_state);
+        expect(encoded.size() == 3u + sine_pcm.size() / 2u, "v0.8.17: IMA-ADPCM encodes 320 samples to 163 bytes (~4:1)");
+        const auto decoded = gsr::net::decode_voice_adpcm(encoded);
+        expect(decoded.size() == sine_pcm.size(), "v0.8.17: IMA-ADPCM decodes exact sample count");
+
+        gsr::physics::BspCollisionWorld empty_world;
+        gsr::net::NetServer srv;
+        gsr::net::ServerConfig cfg{};
+        cfg.port = 0;
+        cfg.max_players = 4;
+        cfg.hostname = "VoiceTest";
+        cfg.map_name = "de_dust2.bsp";
+        cfg.voice_enabled = true;
+        cfg.alltalk = true;
+        expect(static_cast<bool>(srv.start(cfg)), "v0.8.17: Voice NetServer starts");
+        const auto addr = gsr::net::NetAddress::loopback(srv.bound_port());
+
+        gsr::net::NetClient c1, c2;
+        expect(static_cast<bool>(c1.connect(addr, "Speaker", 1.0)), "v0.8.17: Voice client 1 connects");
+        expect(static_cast<bool>(c2.connect(addr, "Listener", 1.0)), "v0.8.17: Voice client 2 connects");
+        for (int i = 0; i < 20; ++i) {
+            const gsr::f64 t = 1.0 + i * 0.02;
+            srv.tick(empty_world, t, 0.02f);
+            c1.poll(t);
+            c2.poll(t);
+        }
+        expect(c1.is_connected() && c2.is_connected(), "v0.8.17: Voice clients connected");
+
+        c1.send_voice_pcm(sine_pcm);
+        for (int i = 0; i < 10; ++i) {
+            const gsr::f64 t = 2.0 + i * 0.02;
+            srv.tick(empty_world, t, 0.02f);
+            c1.poll(t);
+            c2.poll(t);
+        }
+        const auto vpkts = c2.consume_voice_packets();
+        expect(!vpkts.empty() && vpkts[0].pcm_16k.size() == sine_pcm.size(),
+               "v0.8.17: Listener client received relayed ADPCM voice packet");
+        const auto speakers = c2.active_voice_speakers();
+        expect(!speakers.empty() && speakers[0] == "Speaker",
+               "v0.8.17: Active voice speakers list tracks talking player name");
+
+        // AudioEngine voice playback mixer
+        gsr::audio::AudioEngine audio;
+        audio.set_voice_scale(1.0f);
+        audio.push_voice_pcm(vpkts[0].pcm_16k);
+        std::vector<gsr::f32> mix_buf(512u * 2u, 0.0f);
+        audio.mix_stereo_f32(mix_buf.data(), 512u);
+        gsr::f32 peak = 0.0f;
+        for (gsr::f32 sample : mix_buf) {
+            peak = std::max(peak, std::abs(sample));
+        }
+        expect(peak > 0.05f, "v0.8.17: AudioEngine mixes resampled voice PCM into stereo output");
+
+        c1.disconnect();
+        c2.disconnect();
+        srv.stop();
+    }
+
+    // 3. HUD Objective Icons, Plant/Defuse Progress Bar, Radar Blips & Voice Indicators
+    {
+        gsr::ui::HudRenderer hud;
+        hud.begin_frame(1280.0f, 720.0f);
+        gsr::ui::HudStatusState st{};
+        st.is_cstrike = true;
+        st.in_buyzone = true;
+        st.in_bomb_site = true;
+        st.has_c4 = true;
+        st.has_defuse_kit = true;
+        st.action_progress = 0.65f;
+        st.action_progress_label = "PLANTING C4...";
+        st.hostages_remaining = 3;
+        st.hostages_rescued = 1;
+        st.voice_transmitting = true;
+        st.voice_speakers = {"Speaker"};
+        st.radar_blips.push_back({120.0f, -80.0f, 0u});
+        st.radar_blips.push_back({300.0f, 150.0f, 1u});
+        hud.draw_goldsrc_hud(st);
+        expect(!hud.vertices().empty() && !hud.batches().empty(),
+               "v0.8.17: HudRenderer renders CS objective icons, progress bar, radar blips & voice badges");
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -2879,10 +3118,11 @@ int main() {
     test_v0814_universal_mod_and_cs_weapons();
     test_v0815_original_hl1_and_cs_ui();
     test_v0816_core_engine_upgrades();
+    test_v0817_bots_objectives_and_voice();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.16 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.17 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

@@ -25,6 +25,7 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <mmsystem.h>
 #include <windowsx.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -243,6 +244,11 @@ struct DesktopMenuController {
             m.items.push_back("TIME LIMIT: " + (tl <= 0 ? std::string("UNLIMITED") : std::to_string(tl) + " MIN"));
             m.items.push_back(std::string("FRIENDLY FIRE: ") + (ff ? "ON" : "OFF"));
             m.items.push_back("MAX PLAYERS: " + std::to_string(maxp));
+            const int bq = static_cast<int>(engine.console().get_float("bot_quota", 0.0f));
+            const int bd = std::clamp(static_cast<int>(engine.console().get_float("bot_difficulty", 1.0f)), 0, 3);
+            static constexpr const char* kDiffLabels[] = {"EASY", "NORMAL", "HARD", "EXPERT"};
+            m.items.push_back("BOT QUOTA: " + (bq > 0 ? std::to_string(bq) : std::string("OFF")));
+            m.items.push_back(std::string("BOT DIFFICULTY: ") + kDiffLabels[bd]);
             m.items.push_back("BACK");
         } else if (page == Page::JoinServer) {
             m.items.push_back("JOIN LOCALHOST (127.0.0.1:27015)");
@@ -489,6 +495,13 @@ struct DesktopMenuController {
                 const int cur = static_cast<int>(engine.console().get_float("maxplayers", 8.0f));
                 const int next = (cur == 2) ? 4 : (cur == 4 ? 8 : (cur == 8 ? 12 : (cur == 12 ? 16 : 2)));
                 engine.console().set_cvar("maxplayers", std::to_string(next));
+            } else if (choice.rfind("BOT QUOTA:", 0) == 0) {
+                const int cur = static_cast<int>(engine.console().get_float("bot_quota", 0.0f));
+                const int next = (cur == 0) ? 4 : (cur == 4 ? 8 : (cur == 8 ? 10 : (cur == 10 ? 16 : 0)));
+                engine.console().set_cvar("bot_quota", std::to_string(next));
+            } else if (choice.rfind("BOT DIFFICULTY:", 0) == 0) {
+                const int cur = static_cast<int>(engine.console().get_float("bot_difficulty", 1.0f));
+                engine.console().set_cvar("bot_difficulty", std::to_string((cur + 1) % 4));
             } else if (choice == "BACK") {
                 page = Page::Main;
                 selected = 0;
@@ -569,6 +582,7 @@ std::string build_desktop_window_title(gsr::runtime::Engine& engine, int fps, bo
 struct Win32AppState {
     gsr::runtime::Engine* engine = nullptr;
     HWND hwnd = nullptr;
+    Win32MicCapture win_mic{};
     bool running = true;
     bool minimized = false;
     bool want_mouse_lock = false;
@@ -836,11 +850,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                         const bool pvs = !state->engine->console().get_bool("r_pvs", true);
                         state->engine->console().set_cvar("r_pvs", pvs ? "1" : "0");
                     }
-                } else if (wparam == 'K') {
-                    if (!is_repeat) {
-                        const bool sky = !state->engine->console().get_bool("r_skybox", true);
-                        state->engine->console().set_cvar("r_skybox", sky ? "1" : "0");
-                    }
+
                 } else if (wparam == VK_F6) {
                     if (!is_repeat) {
                         (void)state->engine->save_game("quicksave");
@@ -980,6 +990,73 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
 }
+
+struct Win32MicCapture {
+    HWAVEIN handle = nullptr;
+    static constexpr int kBuffers = 4;
+    static constexpr int kSamples = 320; // 20 ms at 16 kHz
+    WAVEHDR headers[kBuffers]{};
+    gsr::i16 pcm[kBuffers][kSamples]{};
+    bool active = false;
+
+    void start() {
+        if (active) return;
+        WAVEFORMATEX fmt{};
+        fmt.wFormatTag = WAVE_FORMAT_PCM;
+        fmt.nChannels = 1;
+        fmt.nSamplesPerSec = 16000;
+        fmt.wBitsPerSample = 16;
+        fmt.nBlockAlign = 2;
+        fmt.nAvgBytesPerSec = 32000;
+        if (waveInOpen(&handle, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
+            handle = nullptr;
+            return;
+        }
+        for (int i = 0; i < kBuffers; ++i) {
+            headers[i] = {};
+            headers[i].lpData = reinterpret_cast<LPSTR>(pcm[i]);
+            headers[i].dwBufferLength = static_cast<DWORD>(kSamples * sizeof(gsr::i16));
+            waveInPrepareHeader(handle, &headers[i], sizeof(WAVEHDR));
+            waveInAddBuffer(handle, &headers[i], sizeof(WAVEHDR));
+        }
+        if (waveInStart(handle) != MMSYSERR_NOERROR) {
+            stop();
+            return;
+        }
+        active = true;
+    }
+
+    void poll(gsr::runtime::Engine& engine) {
+        if (!active || !handle) return;
+        for (int i = 0; i < kBuffers; ++i) {
+            if ((headers[i].dwFlags & WHDR_DONE) != 0) {
+                const std::size_t n = headers[i].dwBytesRecorded / sizeof(gsr::i16);
+                if (n > 0) {
+                    engine.push_local_voice_pcm(std::span<const gsr::i16>(pcm[i], n));
+                }
+                headers[i].dwBytesRecorded = 0;
+                headers[i].dwFlags &= ~static_cast<DWORD>(WHDR_DONE);
+                waveInAddBuffer(handle, &headers[i], sizeof(WAVEHDR));
+            }
+        }
+    }
+
+    void stop() {
+        if (!handle) {
+            active = false;
+            return;
+        }
+        waveInReset(handle);
+        for (int i = 0; i < kBuffers; ++i) {
+            waveInUnprepareHeader(handle, &headers[i], sizeof(WAVEHDR));
+        }
+        waveInClose(handle);
+        handle = nullptr;
+        active = false;
+    }
+
+    ~Win32MicCapture() { stop(); }
+};
 
 int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std::string>& startup_cmds) {
     HINSTANCE hinst = GetModuleHandleW(nullptr);
@@ -1178,6 +1255,14 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
             cmd.alt_fire = key_down(VK_RBUTTON);
             cmd.reload   = key_down('R');
             engine.set_scoreboard_visible(key_down(VK_TAB));
+            const bool ptt = key_down('K');
+            engine.set_voice_push_to_talk(ptt);
+            if (ptt && engine.is_multiplayer_connected()) {
+                win_mic.start();
+                win_mic.poll(engine);
+            } else if (win_mic.active) {
+                win_mic.stop();
+            }
         }
 
         if (!state.menu.open && engine.has_loaded_world()) {
@@ -1363,6 +1448,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                 if (sym == XK_r || sym == XK_R) k_reload = false;
                 if (sym == XK_Return) k_fire = false;
                 if (sym == XK_Tab) engine.set_scoreboard_visible(false);
+                if (sym == XK_k || sym == XK_K) engine.set_voice_push_to_talk(false);
                 if (sym == XK_Control_L || sym == XK_Control_R || sym == XK_c || sym == XK_C) k_ctrl = false;
                 if (sym == XK_Shift_L || sym == XK_Shift_R) k_sh = false;
             } else if (ev.type == KeyPress) {
@@ -1507,8 +1593,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                             const bool pvs = !engine.console().get_bool("r_pvs", true);
                             engine.console().set_cvar("r_pvs", pvs ? "1" : "0");
                         } else if (sym == XK_k || sym == XK_K) {
-                            const bool sky = !engine.console().get_bool("r_skybox", true);
-                            engine.console().set_cvar("r_skybox", sky ? "1" : "0");
+                            engine.set_voice_push_to_talk(true);
                         } else if (sym >= XK_1 && sym <= XK_9) {
                             engine.select_weapon(static_cast<gsr::world::WeaponId>(sym - XK_1));
                         } else if (sym == XK_0) {

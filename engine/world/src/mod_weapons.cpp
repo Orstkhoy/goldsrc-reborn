@@ -2237,4 +2237,12 @@ bool CsRoundManager::defuse_bomb() {
     return true;
 }
 
+bool CsRoundManager::force_round_end(bool ct_won, std::string_view banner) {
+    if (state_.phase == CsRoundPhase::RoundEnd) {
+        return false;
+    }
+    end_round(ct_won, banner);
+    return true;
+}
+
 } // namespace gsr::world

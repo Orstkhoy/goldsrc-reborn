@@ -1,0 +1,435 @@
+#pragma once
+
+#include "gsr/core/types.hpp"
+#include "gsr/formats/bsp30.hpp"
+#include "gsr/physics/bsp_collision.hpp"
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace gsr::world {
+
+inline constexpr u8 kCsTeamNone = 0u;
+inline constexpr u8 kCsTeamT    = 1u;
+inline constexpr u8 kCsTeamCT   = 2u;
+
+struct CsVolume {
+    std::string label;
+    Vec3 mins_g{};
+    Vec3 maxs_g{};
+    Vec3 center_g{};
+    u8 team = kCsTeamNone; // 0 = both, 1 = T, 2 = CT
+};
+
+struct CsSpawnPoint {
+    Vec3 origin_g{};
+    f32 yaw_rad = 0.0f;
+};
+
+struct CsHostage {
+    i32 id = 0;
+    Vec3 origin_g{};
+    Vec3 home_origin_g{};
+    f32 yaw_rad = 0.0f;
+    f32 health = 100.0f;
+    bool alive = true;
+    bool rescued = false;
+    bool following_player = false;
+    i32 following_bot_id = -1;
+    f32 anim_phase = 0.0f;
+    std::string model_path = "models/hostage.mdl";
+};
+
+struct DroppedWeapon {
+    u32 id = 0;
+    std::string classname;
+    std::string display_name;
+    std::string worldmodel_path;
+    Vec3 pos_g{};
+    int clip = 0;
+    int reserve = 0;
+    bool is_c4 = false;
+    f32 pickup_cooldown_s = 0.0f;
+};
+
+struct CsGrenade {
+    enum class Kind : u8 {
+        HE = 0,
+        Flashbang = 1,
+        Smoke = 2
+    };
+
+    Kind kind = Kind::HE;
+    Vec3 pos_g{};
+    Vec3 vel_g{};
+    f32 fuse_s = 1.65f;
+    f32 smoke_life_s = 0.0f;
+    bool detonated = false;
+    u8 owner_team = kCsTeamNone;
+    i32 owner_bot_id = -1;
+};
+
+struct CsBot {
+    i32 id = 0;
+    std::string name;
+    u8 team = kCsTeamT; // 1 = T, 2 = CT
+    Vec3 pos_g{};
+    Vec3 vel_g{};
+    f32 yaw_rad = 0.0f;
+    f32 health = 100.0f;
+    f32 armor = 0.0f;
+    bool has_helmet = false;
+    bool has_defuse_kit = false;
+    bool has_c4 = false;
+    bool alive = true;
+    int money = 800;
+    int kills = 0;
+    int deaths = 0;
+    std::string weapon_classname = "weapon_glock18";
+    std::string weapon_name = "Glock 18";
+    int clip = 20;
+    f32 fire_cooldown = 0.0f;
+    f32 reload_timer = 0.0f;
+    f32 reaction_timer = 0.0f;
+    f32 strafe_dir = 1.0f;
+    f32 strafe_timer = 0.0f;
+    f32 stuck_timer = 0.0f;
+    Vec3 goal_g{};
+    f32 anim_phase = 0.0f;
+
+    // Internal simulation timers
+    f32 plant_timer = 0.0f;
+    f32 defuse_timer = 0.0f;
+    f32 blind_timer = 0.0f;
+    f32 roam_timer = 0.0f;
+    Vec3 last_pos_g{};
+};
+
+struct CsBotSettings {
+    int bot_quota = 0;
+    int bot_difficulty = 1; // 0 = Easy, 1 = Normal, 2 = Hard, 3 = Expert
+    bool bot_knives_only = false;
+    bool bot_pistols_only = false;
+    bool bot_stop = false;
+    bool bot_freeze = false;
+};
+
+struct CsBombState {
+    bool c4_planted = false;
+    Vec3 c4_pos_g{};
+    f32 c4_timer_s = 45.0f;
+    f32 c4_beep_timer_s = 0.0f;
+    bool player_has_c4 = false;
+    f32 plant_progress = 0.0f;   // 0..1 (3.2s)
+    f32 defuse_progress = 0.0f;  // 0..1 (10.0s no kit, 5.0s with kit)
+    bool planting_active = false;
+    bool defusing_active = false;
+};
+
+struct CsSoundEvent {
+    std::string sound_path;
+    Vec3 pos_g{};
+    f32 volume = 0.85f;
+    bool spatial = true;
+};
+
+struct CsKillFeedEntry {
+    std::string killer;
+    std::string victim;
+    std::string weapon;
+    bool headshot = false;
+    u8 killer_team = kCsTeamNone;
+    u8 victim_team = kCsTeamNone;
+    std::string formatted;
+};
+
+struct CsPickupResult {
+    std::string classname;
+    std::string display_name;
+    int clip = 0;
+    int reserve = 0;
+    bool is_c4 = false;
+};
+
+struct CsRaycastHit {
+    bool hit = false;
+    bool is_hostage = false;
+    i32 target_id = -1; // Bot id when !is_hostage, hostage index when is_hostage
+    bool headshot = false;
+    f32 fraction = 1.0f;
+    Vec3 hit_pos_g{};
+};
+
+struct CsMatchEvents {
+    bool bomb_planted = false;
+    bool bomb_defused = false;
+    bool bomb_exploded = false;
+    Vec3 bomb_explode_pos_g{};
+
+    int hostage_rescued_count = 0;
+    int hostage_rescued_reward = 0;
+    bool all_hostages_rescued = false;
+    int cash_delta = 0;
+
+    bool player_damaged = false;
+    f32 player_damage = 0.0f;
+    f32 player_armor_penetration = 0.75f;
+    Vec3 last_damage_source_g{};
+
+    f32 screen_shake = 0.0f;
+    f32 flash_blind_intensity = 0.0f;
+    f32 flash_blind_duration_s = 0.0f;
+
+    std::vector<CsSoundEvent> sounds;
+    std::vector<CsKillFeedEntry> kill_feed;
+    std::vector<std::string> hud_messages;
+    std::vector<CsPickupResult> picked_up_weapons;
+    std::vector<Vec3> he_explosion_positions_g;
+    std::vector<Vec3> flash_explosion_positions_g;
+
+    void clear() {
+        bomb_planted = false;
+        bomb_defused = false;
+        bomb_exploded = false;
+        bomb_explode_pos_g = {};
+        hostage_rescued_count = 0;
+        hostage_rescued_reward = 0;
+        all_hostages_rescued = false;
+        cash_delta = 0;
+        player_damaged = false;
+        player_damage = 0.0f;
+        player_armor_penetration = 0.75f;
+        last_damage_source_g = {};
+        screen_shake = 0.0f;
+        flash_blind_intensity = 0.0f;
+        flash_blind_duration_s = 0.0f;
+        sounds.clear();
+        kill_feed.clear();
+        hud_messages.clear();
+        picked_up_weapons.clear();
+        he_explosion_positions_g.clear();
+        flash_explosion_positions_g.clear();
+    }
+};
+
+// Clean-room Counter-Strike 1.6 offline match subsystem:
+// BSP objective volumes, C4 plant/defuse, hostage rescue, buy zones,
+// dropped weapons, HE/Flashbang/Smoke grenades, and offline CS bots.
+class CsMatchSystem {
+public:
+    static constexpr f32 kC4PlantDurationS = 3.2f;
+    static constexpr f32 kC4DefuseNoKitS   = 10.0f;
+    static constexpr f32 kC4DefuseKitS     = 5.0f;
+    static constexpr f32 kC4DefuseRange    = 96.0f;
+    static constexpr f32 kC4DefaultTimerS  = 45.0f;
+    static constexpr f32 kSmokeLifeS       = 16.0f;
+    static constexpr f32 kSmokeRadius      = 144.0f;
+    static constexpr int kMaxBots          = 31;
+
+    CsMatchSystem() = default;
+
+    void clear();
+
+    // 1. BSP Objective Parsing
+    void load_from_bsp_entities(
+        const std::vector<formats::BspEntityData>& entities,
+        const formats::BspWorldMesh& bsp
+    );
+    void load_from_world(const formats::BspWorldMesh& bsp);
+
+    [[nodiscard]] bool is_in_bomb_site(Vec3 pos_g) const noexcept;
+    [[nodiscard]] std::string bomb_site_label(Vec3 pos_g) const;
+    [[nodiscard]] bool is_in_buyzone(Vec3 pos_g, u8 team) const noexcept;
+    [[nodiscard]] bool is_in_rescue_zone(Vec3 pos_g) const noexcept;
+
+    // 2. Bomb Planting & Defusal
+    void set_c4_timer_duration(f32 seconds) noexcept;
+    void set_player_has_c4(bool has_c4) noexcept { bomb_.player_has_c4 = has_c4; }
+    void reset_bomb_state(bool give_player_c4 = false) noexcept;
+
+    void step_player_c4(
+        Vec3 player_pos_g,
+        u8 player_team,
+        bool holding_c4_and_fire,
+        bool holding_use,
+        bool has_defuse_kit,
+        f32 dt,
+        CsMatchEvents& out_events
+    );
+
+    // 3. Hostage Rescue
+    bool try_use_hostage(Vec3 player_pos_g, u8 player_team, CsMatchEvents& out_events);
+    void step_hostages(
+        Vec3 player_pos_g,
+        const physics::BspCollisionWorld& col,
+        f32 dt,
+        CsMatchEvents& out_events
+    );
+    bool damage_hostage(i32 hostage_idx, f32 dmg, CsMatchEvents& out_events);
+
+    // 4. Dropped Weapons & CS Grenades
+    u32 drop_weapon(
+        std::string_view classname,
+        std::string_view display_name,
+        std::string_view worldmodel_path,
+        Vec3 pos_g,
+        int clip,
+        int reserve,
+        bool is_c4 = false,
+        f32 pickup_cooldown_s = 0.75f
+    );
+
+    std::vector<CsPickupResult> try_pickup_weapons(
+        Vec3 player_pos_g,
+        u8 player_team,
+        bool has_primary,
+        bool has_pistol,
+        f32 dt,
+        CsMatchEvents& out_events
+    );
+
+    void throw_grenade(
+        CsGrenade::Kind kind,
+        Vec3 eye_g,
+        Vec3 dir_g,
+        u8 team,
+        i32 bot_id = -1
+    );
+
+    void step_grenades(
+        const physics::BspCollisionWorld& col,
+        Vec3 player_eye_g,
+        Vec3 player_fwd_g,
+        f32 dt,
+        CsMatchEvents& out_events
+    );
+
+    [[nodiscard]] bool is_line_blocked_by_smoke(Vec3 a, Vec3 b) const noexcept;
+
+    // 5. Offline CS Bots
+    void set_bot_difficulty(int difficulty) noexcept;
+    void set_bot_knives_only(bool enabled) noexcept { settings_.bot_knives_only = enabled; }
+    void set_bot_pistols_only(bool enabled) noexcept { settings_.bot_pistols_only = enabled; }
+    void set_bot_stop(bool enabled) noexcept { settings_.bot_stop = enabled; }
+    void set_bot_freeze(bool enabled) noexcept { settings_.bot_freeze = enabled; }
+
+    void set_bot_quota(int n, u8 local_team);
+    i32 add_bot(u8 team);
+    int kick_bots(std::string_view filter = "");
+    int kill_all_bots();
+    void reset_bots_for_new_round(bool reset_scores, int start_money = 800);
+
+    void step_bots(
+        const physics::BspCollisionWorld& col,
+        Vec3 player_pos_g,
+        Vec3 player_eye_g,
+        u8 player_team,
+        bool player_alive,
+        bool frozen,
+        f32 dt,
+        CsMatchEvents& out_events
+    );
+
+    // Applies damage to a bot (armor absorbs a share unless unhelmeted headshot).
+    // Returns true if the bot was killed by this hit.
+    bool damage_bot(
+        i32 bot_id,
+        f32 dmg,
+        bool headshot,
+        std::string_view killer_name,
+        std::string_view weapon_name,
+        CsMatchEvents& out_events
+    );
+
+    [[nodiscard]] CsRaycastHit raycast_hit_bot_or_hostage(
+        Vec3 start_g,
+        Vec3 end_g,
+        u8 shooter_team,
+        bool friendly_fire = false
+    ) const noexcept;
+
+    // Read-only state accessors
+    [[nodiscard]] const std::vector<CsVolume>& bomb_sites() const noexcept { return bomb_sites_; }
+    [[nodiscard]] const std::vector<CsVolume>& rescue_zones() const noexcept { return rescue_zones_; }
+    [[nodiscard]] const std::vector<CsVolume>& buy_zones() const noexcept { return buy_zones_; }
+    [[nodiscard]] const std::vector<CsSpawnPoint>& ct_spawns() const noexcept { return ct_spawns_; }
+    [[nodiscard]] const std::vector<CsSpawnPoint>& t_spawns() const noexcept { return t_spawns_; }
+    [[nodiscard]] const std::vector<CsHostage>& hostages() const noexcept { return hostages_; }
+    [[nodiscard]] const std::vector<DroppedWeapon>& dropped_weapons() const noexcept { return dropped_weapons_; }
+    [[nodiscard]] const std::vector<CsGrenade>& grenades() const noexcept { return grenades_; }
+    [[nodiscard]] const std::vector<CsBot>& bots() const noexcept { return bots_; }
+    [[nodiscard]] const CsBombState& bomb_state() const noexcept { return bomb_; }
+    [[nodiscard]] const CsBotSettings& bot_settings() const noexcept { return settings_; }
+
+    [[nodiscard]] bool has_bomb_sites() const noexcept { return !bomb_sites_.empty(); }
+    [[nodiscard]] bool has_hostages() const noexcept { return !hostages_.empty(); }
+    [[nodiscard]] bool c4_planted() const noexcept { return bomb_.c4_planted; }
+    [[nodiscard]] Vec3 c4_pos_g() const noexcept { return bomb_.c4_pos_g; }
+    [[nodiscard]] f32 c4_timer_s() const noexcept { return bomb_.c4_timer_s; }
+    [[nodiscard]] bool player_has_c4() const noexcept { return bomb_.player_has_c4; }
+    [[nodiscard]] f32 plant_progress() const noexcept { return bomb_.plant_progress; }
+    [[nodiscard]] f32 defuse_progress() const noexcept { return bomb_.defuse_progress; }
+    [[nodiscard]] bool planting_active() const noexcept { return bomb_.planting_active; }
+    [[nodiscard]] bool defusing_active() const noexcept { return bomb_.defusing_active; }
+
+    [[nodiscard]] int alive_ct_bots() const noexcept;
+    [[nodiscard]] int alive_t_bots() const noexcept;
+
+private:
+    struct BotWeaponStats {
+        const char* classname = "weapon_glock18";
+        const char* display_name = "Glock 18";
+        const char* worldmodel = "models/w_glock18.mdl";
+        const char* fire_sound = "weapons/glock18-2.wav";
+        int price = 400;
+        int clip_size = 20;
+        int reserve_size = 120;
+        f32 damage = 21.0f;
+        f32 armor_pen = 0.55f;
+        f32 fire_interval = 0.16f;
+        f32 reload_time = 2.2f;
+        f32 max_range = 1600.0f;
+        bool is_primary = false;
+        bool is_melee = false;
+    };
+
+    [[nodiscard]] u32 next_rand() noexcept;
+    [[nodiscard]] f32 rand_unit() noexcept;
+    [[nodiscard]] f32 rand_range(f32 lo, f32 hi) noexcept;
+    [[nodiscard]] CsBot* find_bot(i32 bot_id) noexcept;
+    [[nodiscard]] const CsBot* find_bot(i32 bot_id) const noexcept;
+    [[nodiscard]] static BotWeaponStats weapon_stats_for(std::string_view classname) noexcept;
+    void equip_bot_for_round(CsBot& bot);
+    [[nodiscard]] Vec3 pick_spawn_for_team(u8 team, std::size_t index, f32& out_yaw) const noexcept;
+    [[nodiscard]] Vec3 pick_bot_goal(const CsBot& bot);
+    void move_actor_with_collision(
+        Vec3& pos_g,
+        Vec3& vel_g,
+        Vec3 wish_dir_xy,
+        f32 speed,
+        const physics::BspCollisionWorld& col,
+        f32 dt
+    ) const noexcept;
+    void detonate_c4(Vec3 player_pos_g, CsMatchEvents& out_events);
+    void drop_bot_gear(CsBot& bot);
+
+    std::vector<CsVolume> bomb_sites_;
+    std::vector<CsVolume> rescue_zones_;
+    std::vector<CsVolume> buy_zones_;
+    std::vector<CsSpawnPoint> ct_spawns_;
+    std::vector<CsSpawnPoint> t_spawns_;
+    std::vector<CsHostage> hostages_;
+    std::vector<DroppedWeapon> dropped_weapons_;
+    std::vector<CsGrenade> grenades_;
+    std::vector<CsBot> bots_;
+
+    CsBombState bomb_{};
+    CsBotSettings settings_{};
+    f32 c4_duration_s_ = kC4DefaultTimerS;
+    u32 next_dropped_id_ = 1u;
+    i32 next_bot_id_ = 1;
+    u32 rng_state_ = 0x1337C516u;
+};
+
+} // namespace gsr::world

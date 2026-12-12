@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.8.16
+    VERSION 0.8.17
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -244,6 +244,7 @@ add_library(gsr_world STATIC
     engine/world/src/world_simulation.cpp
     engine/world/src/weapons.cpp
     engine/world/src/mod_weapons.cpp
+    engine/world/src/cs_match.cpp
 )
 target_include_directories(gsr_world PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/world/include

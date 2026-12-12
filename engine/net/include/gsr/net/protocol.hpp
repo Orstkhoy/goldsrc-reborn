@@ -62,8 +62,11 @@ enum class MsgType : u8 {
     HitConfirm      = 11,
     TeamSelect      = 12,
     Spectate        = 13,
-    NpcSnapshot     = 14
+    NpcSnapshot     = 14,
+    VoiceData       = 21
 };
+
+using PacketType = MsgType;
 
 enum PlayerButtonBits : u8 {
     kBtnJump    = 1u << 0u,

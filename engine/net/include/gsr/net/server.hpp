@@ -31,6 +31,8 @@ struct ServerConfig {
     std::string password;
     std::string rcon_password;
     std::vector<std::string> map_cycle;
+    bool voice_enabled = true;
+    bool alltalk = true;
 };
 
 struct SpawnPoint {
@@ -75,6 +77,10 @@ public:
     void set_npc_states(std::vector<NpcNetState> states) {
         npc_states_ = std::move(states);
     }
+    void set_voice_enabled(bool enabled) noexcept { config_.voice_enabled = enabled; }
+    void set_alltalk(bool enabled) noexcept { config_.alltalk = enabled; }
+    [[nodiscard]] bool voice_enabled() const noexcept { return config_.voice_enabled; }
+    [[nodiscard]] bool alltalk() const noexcept { return config_.alltalk; }
 
     // Direct host admin APIs
     bool kick_player(u8 slot, std::string_view reason = "Kicked by server");

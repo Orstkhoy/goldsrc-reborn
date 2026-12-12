@@ -254,6 +254,7 @@ void HudRenderer::begin_frame(f32 screen_w, f32 screen_h) noexcept {
     vertices_.clear();
     batches_.clear();
     current_vert_limit_ = kMaxHudVerts - kReservedCriticalVerts;
+    ++frame_counter_;
 }
 
 void HudRenderer::push_quad(
@@ -491,8 +492,193 @@ void HudRenderer::draw_cs_radar(const HudStatusState& state, f32 ui_s) {
     const f32 ny = cy - std::cos(-state.player_yaw_rad) * (rad * 0.82f);
     draw_text(nx - 4.0f * ui_s, ny - 6.0f * ui_s, 0.58f * ui_s, "N", 0.75f, 1.0f, 0.78f, 0.90f);
 
-    if (state.cs_bomb_planted) {
+    // Live CS 1.6 radar blips rotated by -player_yaw_rad and clamped to circle edge
+    const f32 yaw_cos = std::cos(-state.player_yaw_rad);
+    const f32 yaw_sin = std::sin(-state.player_yaw_rad);
+    constexpr f32 kRadarRange = 1200.0f;
+    const f32 max_r = rad * 0.90f;
+    bool has_c4_blip = false;
+    for (const auto& blip : state.radar_blips) {
+        const f32 rx = blip.rel_x * yaw_cos - blip.rel_y * yaw_sin;
+        const f32 ry = blip.rel_x * yaw_sin + blip.rel_y * yaw_cos;
+        f32 bx = (-ry / kRadarRange) * max_r;
+        f32 by = (-rx / kRadarRange) * max_r;
+        const f32 dist = std::sqrt(bx * bx + by * by);
+        if (dist > max_r && dist > 1e-4f) {
+            const f32 clamp_s = max_r / dist;
+            bx *= clamp_s;
+            by *= clamp_s;
+        }
+        f32 br = 0.35f;
+        f32 bg = 1.00f;
+        f32 bb = 0.40f;
+        f32 ba = 0.95f;
+        f32 bsize = 5.0f * ui_s;
+        if (blip.kind == 1u) {
+            has_c4_blip = true;
+            br = 1.00f;
+            bg = 0.18f;
+            bb = 0.15f;
+            ba = 0.98f;
+            bsize = 6.0f * ui_s;
+        } else if (blip.kind == 2u) {
+            br = 0.30f;
+            bg = 0.78f;
+            bb = 1.00f;
+            ba = 0.95f;
+        } else if (blip.kind == 3u) {
+            br = 1.00f;
+            bg = 0.45f;
+            bb = 0.15f;
+            ba = 0.96f;
+        }
+        const f32 px = cx + bx - bsize * 0.5f;
+        const f32 py = cy + by - bsize * 0.5f;
+        draw_rect(px - 1.0f, py - 1.0f, bsize + 2.0f, bsize + 2.0f, 0.02f, 0.04f, 0.02f, 0.75f);
+        draw_rect(px, py, bsize, bsize, br, bg, bb, ba);
+    }
+
+    if (state.cs_bomb_planted && !has_c4_blip) {
         draw_rect(cx + 14.0f * ui_s, cy - 18.0f * ui_s, 6.0f * ui_s, 6.0f * ui_s, 1.0f, 0.15f, 0.12f, 0.98f);
+    }
+}
+
+void HudRenderer::draw_cs_objective_icons(const HudStatusState& state, f32 ui_s) {
+    const auto& sc = scheme_;
+    const f32 x = 22.0f * ui_s;
+    f32 y = screen_h_ * 0.46f;
+    const f32 step = 38.0f * ui_s;
+    const f32 spr_s = 1.15f * ui_s;
+
+    auto draw_fallback_badge = [&](std::string_view label, f32 r, f32 g, f32 b, f32 a) {
+        const f32 text_s = 0.88f * ui_s;
+        const f32 pad_x = 7.0f * ui_s;
+        const f32 bw = static_cast<f32>(label.size()) * 11.5f * text_s + pad_x * 2.0f;
+        const f32 bh = 26.0f * ui_s;
+        draw_rect(x, y, bw, bh, 0.04f, 0.06f, 0.04f, 0.72f);
+        draw_rect(x, y, 2.5f * ui_s, bh, r, g, b, a);
+        draw_text(x + pad_x, y + 6.0f * ui_s, text_s, label, r, g, b, a);
+    };
+
+    if (state.in_buyzone) {
+        constexpr f32 kGrnR = 0.25f;
+        constexpr f32 kGrnG = 0.96f;
+        constexpr f32 kGrnB = 0.32f;
+        if (!draw_hud_sprite("buyzone", x, y, spr_s, kGrnR, kGrnG, kGrnB, 0.95f)) {
+            draw_fallback_badge("BUY", kGrnR, kGrnG, kGrnB, 0.96f);
+        }
+        y += step;
+    }
+
+    if (state.has_c4) {
+        f32 cr = sc.hud_primary.r;
+        f32 cg = sc.hud_primary.g;
+        f32 cb = sc.hud_primary.b;
+        f32 ca = 0.95f;
+        if (state.in_bomb_site) {
+            const f32 pulse = 0.5f + 0.5f * std::sin(static_cast<f32>(frame_counter_) * 0.28f);
+            cr = 1.00f;
+            cg = 0.16f;
+            cb = 0.14f;
+            ca = 0.45f + 0.53f * pulse;
+        }
+        if (!draw_hud_sprite("c4", x, y, spr_s, cr, cg, cb, ca)) {
+            draw_fallback_badge("C4", cr, cg, cb, ca);
+        }
+        y += step;
+    }
+
+    if (state.has_defuse_kit) {
+        constexpr f32 kGrnR = 0.25f;
+        constexpr f32 kGrnG = 0.96f;
+        constexpr f32 kGrnB = 0.32f;
+        if (!draw_hud_sprite("defuser", x, y, spr_s, kGrnR, kGrnG, kGrnB, 0.95f)) {
+            draw_fallback_badge("KIT", kGrnR, kGrnG, kGrnB, 0.96f);
+        }
+        y += step;
+    }
+
+    if (state.hostages_remaining > 0 || state.hostages_rescued > 0) {
+        const int rescued = std::max(0, state.hostages_rescued);
+        const int total = std::max(0, state.hostages_remaining) + rescued;
+        const std::string tag = "H: " + std::to_string(rescued) + "/" + std::to_string(total);
+        draw_fallback_badge(tag, 0.35f, 0.82f, 1.00f, 0.92f);
+    }
+}
+
+void HudRenderer::draw_action_progress_bar(const HudStatusState& state, f32 ui_s) {
+    const auto& sc = scheme_;
+    const f32 frac = std::clamp(state.action_progress, 0.0f, 1.0f);
+    const f32 bar_w = std::min(280.0f * ui_s, screen_w_ * 0.45f);
+    const f32 bar_h = 18.0f * ui_s;
+    const f32 bar_x = (screen_w_ - bar_w) * 0.5f;
+    const f32 bar_y = screen_h_ * 0.62f;
+
+    bool is_defuse = false;
+    if (!state.action_progress_label.empty()) {
+        std::string upper = state.action_progress_label;
+        for (char& ch : upper) {
+            ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        }
+        is_defuse = (upper.find("DEFUS") != std::string::npos);
+    }
+    const f32 fill_r = is_defuse ? 0.30f : sc.hud_primary.r;
+    const f32 fill_g = is_defuse ? 0.92f : sc.hud_primary.g;
+    const f32 fill_b = is_defuse ? 0.38f : sc.hud_primary.b;
+
+    if (!state.action_progress_label.empty()) {
+        const f32 text_s = 0.86f * ui_s;
+        const f32 text_w = static_cast<f32>(state.action_progress_label.size()) * 11.5f * text_s;
+        const f32 text_x = (screen_w_ - text_w) * 0.5f;
+        const f32 text_y = bar_y - 20.0f * ui_s;
+        draw_text(text_x + 1.0f, text_y + 1.0f, text_s, state.action_progress_label, 0.0f, 0.0f, 0.0f, 0.85f);
+        draw_text(text_x, text_y, text_s, state.action_progress_label, fill_r, fill_g, fill_b, 0.98f);
+    }
+
+    draw_vgui_panel(bar_x, bar_y, bar_w, bar_h, true);
+    const f32 inset = std::max(2.0f, 2.0f * ui_s);
+    const f32 inner_w = std::max(0.0f, (bar_w - inset * 2.0f) * frac);
+    const f32 inner_h = std::max(1.0f, bar_h - inset * 2.0f);
+    if (inner_w > 0.5f) {
+        draw_rect(bar_x + inset, bar_y + inset, inner_w, inner_h, fill_r, fill_g, fill_b, 0.96f);
+    }
+}
+
+void HudRenderer::draw_voice_indicators(const HudStatusState& state, f32 ui_s, f32 hud_y) {
+    const auto& sc = scheme_;
+    const f32 pad = 22.0f * ui_s;
+    const f32 bw = std::min(248.0f * ui_s, screen_w_ * 0.36f);
+    const f32 bh = 22.0f * ui_s;
+    const f32 bx = screen_w_ - pad - bw;
+    f32 vy = hud_y - (state.show_net_graph ? 156.0f : (state.show_money ? 98.0f : 66.0f)) * ui_s;
+    const f32 text_s = 0.72f * ui_s;
+    const f32 char_adv = 11.5f * text_s;
+    const f32 avail_w = std::max(char_adv, bw - 18.0f * ui_s);
+    const std::size_t max_chars = std::max<std::size_t>(1u, static_cast<std::size_t>(avail_w / char_adv));
+
+    auto draw_badge = [&](std::string label, f32 ar, f32 ag, f32 ab, f32 tr, f32 tg, f32 tb) {
+        if (label.size() > max_chars) {
+            if (max_chars >= 4u) {
+                label = label.substr(0, max_chars - 2u) + "..";
+            } else {
+                label.resize(max_chars);
+            }
+        }
+        draw_vgui_panel(bx, vy, bw, bh, false);
+        draw_rect(bx + 1.0f, vy + 1.0f, 3.0f * ui_s, bh - 2.0f, ar, ag, ab, 0.98f);
+        draw_text(bx + 9.0f * ui_s, vy + 5.0f * ui_s, text_s, label, tr, tg, tb, 0.98f);
+        vy -= (bh + 4.0f * ui_s);
+    };
+
+    if (state.voice_transmitting) {
+        draw_badge("[MIC] TRANSMITTING", 0.35f, 0.98f, 0.42f, 0.42f, 1.00f, 0.48f);
+    }
+
+    const std::size_t max_speakers = std::min<std::size_t>(state.voice_speakers.size(), 6u);
+    for (std::size_t i = 0; i < max_speakers; ++i) {
+        draw_badge("[VOICE] " + state.voice_speakers[i],
+                   sc.hud_primary.r, sc.hud_primary.g, sc.hud_primary.b,
+                   sc.text_bright.r, sc.text_bright.g, sc.text_bright.b);
     }
 }
 
@@ -733,9 +919,12 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         }
     }
 
-    // Authentic Counter-Strike 1.6 Top-Left Radar
-    if (state.is_cstrike && !state.is_dead) {
-        draw_cs_radar(state, ui_s);
+    // Authentic Counter-Strike 1.6 Top-Left Radar & Left-Edge Objective Icons
+    if (!state.is_dead) {
+        if (state.is_cstrike) {
+            draw_cs_radar(state, ui_s);
+        }
+        draw_cs_objective_icons(state, ui_s);
     }
 
     // Bottom HUD (Original Half-Life 1 & Counter-Strike 1.6 sprite-driven digits & icons!)
@@ -879,6 +1068,8 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         draw_rect(dx, dy, dw, 2.0f * ui_s, kRedR, kRedG, kRedB, 0.95f);
         draw_text(dx + 22.0f * ui_s, dy + 16.0f * ui_s, 1.05f * ui_s,
                   "DEAD - TAP JUMP TO RESPAWN", 1.0f, 0.85f, 0.85f, 0.98f);
+    } else if (state.action_progress > 0.005f) {
+        draw_action_progress_bar(state, ui_s);
     } else if (state.show_use_prompt) {
         const f32 pw = 132.0f * ui_s;
         const f32 ph = 30.0f * ui_s;
@@ -948,6 +1139,11 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         if (!state.net_graph_line2.empty()) {
             draw_text(nx + 8.0f * ui_s, ny + 21.0f * ui_s, 0.70f * ui_s, state.net_graph_line2, 0.78f, 0.90f, 0.98f, 0.92f);
         }
+    }
+
+    // Bottom-right VGUI2 Voice Chat Speaker Indicators
+    if (state.voice_transmitting || !state.voice_speakers.empty()) {
+        draw_voice_indicators(state, ui_s, hud_y);
     }
 
     // CS Round Winner / Status Banner (center-top)

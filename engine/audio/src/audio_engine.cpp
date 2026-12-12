@@ -506,6 +506,11 @@ void AudioEngine::set_master_volume(f32 volume) noexcept {
     master_volume_.store(safe, std::memory_order_relaxed);
 }
 
+void AudioEngine::set_voice_scale(f32 scale) noexcept {
+    const f32 safe = std::isfinite(scale) ? std::clamp(scale, 0.0f, 2.0f) : 0.0f;
+    voice_scale_.store(safe, std::memory_order_relaxed);
+}
+
 void AudioEngine::update_listener(Vec3 pos_yup, f32 yaw_rad, f32 /*pitch_rad*/) noexcept {
     std::scoped_lock lock(mutex_);
     if (std::isfinite(pos_yup.x) && std::isfinite(pos_yup.y) && std::isfinite(pos_yup.z)) {
@@ -613,6 +618,47 @@ void AudioEngine::stop_all() {
             to_free.push_back(std::move(v.clip));
         }
     }
+    voice_pcm_queue_.clear();
+}
+
+void AudioEngine::push_voice_pcm(std::span<const i16> mono_pcm, u32 sample_rate, f32 volume) {
+    if (mono_pcm.empty()) return;
+
+    const u32 src_rate = std::clamp(sample_rate, 8000u, 192000u);
+    const u32 raw_out = output_sample_rate_.load(std::memory_order_relaxed);
+    const u32 dst_rate = (raw_out >= 8000u && raw_out <= 192000u) ? raw_out : kOutputSampleRate;
+    const f32 safe_vol = std::isfinite(volume) ? std::clamp(volume, 0.0f, 2.0f) : 0.0f;
+    constexpr f32 kInvI16 = 1.0f / 32768.0f;
+
+    const f64 step = static_cast<f64>(src_rate) / static_cast<f64>(dst_rate);
+    const std::size_t expected_out = static_cast<std::size_t>(
+        std::ceil((static_cast<f64>(mono_pcm.size()) * static_cast<f64>(dst_rate)) / static_cast<f64>(src_rate))
+    );
+    std::vector<f32> resampled;
+    resampled.reserve(expected_out);
+
+    f64 pos = 0.0;
+    const f64 limit = static_cast<f64>(mono_pcm.size());
+    while (pos < limit) {
+        const std::size_t idx0 = static_cast<std::size_t>(pos);
+        const std::size_t idx1 = (idx0 + 1u < mono_pcm.size()) ? (idx0 + 1u) : idx0;
+        const f32 frac = static_cast<f32>(pos - static_cast<f64>(idx0));
+        const f32 s0 = static_cast<f32>(mono_pcm[idx0]) * kInvI16;
+        const f32 s1 = static_cast<f32>(mono_pcm[idx1]) * kInvI16;
+        resampled.push_back((s0 + (s1 - s0) * frac) * safe_vol);
+        pos += step;
+    }
+
+    const std::size_t max_queued = static_cast<std::size_t>(dst_rate / 2u); // ~0.5s latency cap
+    std::scoped_lock lock(mutex_);
+    voice_pcm_queue_.insert(voice_pcm_queue_.end(), resampled.begin(), resampled.end());
+    if (voice_pcm_queue_.size() > max_queued) {
+        const std::size_t excess = voice_pcm_queue_.size() - max_queued;
+        voice_pcm_queue_.erase(
+            voice_pcm_queue_.begin(),
+            voice_pcm_queue_.begin() + static_cast<std::ptrdiff_t>(excess)
+        );
+    }
 }
 
 u32 AudioEngine::active_voice_count() const {
@@ -674,6 +720,13 @@ void AudioEngine::mix_stereo_f32(f32* out_interleaved, std::size_t frame_count) 
                 continue;
             }
             advance_voice_silent(v);
+        }
+        const std::size_t drain = std::min(frame_count, voice_pcm_queue_.size());
+        if (drain > 0u) {
+            voice_pcm_queue_.erase(
+                voice_pcm_queue_.begin(),
+                voice_pcm_queue_.begin() + static_cast<std::ptrdiff_t>(drain)
+            );
         }
         return;
     }
@@ -772,6 +825,22 @@ void AudioEngine::mix_stereo_f32(f32* out_interleaved, std::size_t frame_count) 
             out_interleaved[f * 2u + 0u] += sl * gain_l;
             out_interleaved[f * 2u + 1u] += sr * gain_r;
             v.cursor += step;
+        }
+    }
+
+    // Mix streaming multiplayer voice chat into both L/R channels
+    if (!voice_pcm_queue_.empty()) {
+        const f32 vscale = voice_scale_.load(std::memory_order_relaxed);
+        const f32 voice_gain = (std::isfinite(vscale) && vscale > 0.0f) ? (vscale * master) : 0.0f;
+        const std::size_t voice_frames = std::min(frame_count, voice_pcm_queue_.size());
+        for (std::size_t f = 0; f < voice_frames; ++f) {
+            const f32 vs = voice_pcm_queue_.front();
+            voice_pcm_queue_.pop_front();
+            if (voice_gain > 0.0f) {
+                const f32 scaled = vs * voice_gain;
+                out_interleaved[f * 2u + 0u] += scaled;
+                out_interleaved[f * 2u + 1u] += scaled;
+            }
         }
     }
 

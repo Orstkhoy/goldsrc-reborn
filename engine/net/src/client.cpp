@@ -98,6 +98,14 @@ Result<bool> NetClient::connect(
     out_kbps_ = 0.0f;
     snap_rate_hz_ = 20.0f;
 
+    voice_encode_state_ = {};
+    voice_out_seq_ = 0;
+    last_poll_time_ = now_seconds;
+    incoming_voice_.clear();
+    speaker_activity_.fill(0.0f);
+    voice_last_seq_.fill(0);
+    voice_has_seq_.fill(false);
+
     channel_.reset(server_addr_, now_seconds);
     send_challenge_request(now_seconds);
     core::log_info("NetClient", "Connecting to " + server_addr_.to_string() + " as '" + player_name_ + "'...");
@@ -116,6 +124,12 @@ void NetClient::disconnect() {
     has_unreconciled_snap_ = false;
     challenge_received_ = false;
     challenge_token_ = 0;
+    voice_encode_state_ = {};
+    voice_out_seq_ = 0;
+    incoming_voice_.clear();
+    speaker_activity_.fill(0.0f);
+    voice_last_seq_.fill(0);
+    voice_has_seq_.fill(false);
 }
 
 void NetClient::set_interp_delay(f32 sec) noexcept {
@@ -179,7 +193,38 @@ void NetClient::send_rcon(std::string_view password, std::string_view cmd) {
     (void)socket_.send_to(server_addr_, pkt.span());
 }
 
+void NetClient::send_voice_pcm(std::span<const i16> pcm_16k) {
+    if (state_ != ClientConnState::Connected || pcm_16k.empty()) return;
+
+    std::size_t offset = 0u;
+    while (offset < pcm_16k.size()) {
+        const std::size_t chunk_len = std::min(kVoiceFrameSamples, pcm_16k.size() - offset);
+        const std::span<const i16> chunk = pcm_16k.subspan(offset, chunk_len);
+        const std::vector<u8> encoded = encode_voice_adpcm(chunk, voice_encode_state_);
+
+        BitWriter w(6u + encoded.size());
+        w.write_u8(static_cast<u8>(MsgType::VoiceData));
+        w.write_u8(local_slot_);
+        w.write_u16(++voice_out_seq_);
+        w.write_u16(static_cast<u16>(chunk_len));
+        w.write_bytes(encoded);
+        channel_.queue_unreliable(w.span());
+        offset += chunk_len;
+    }
+    channel_.transmit(socket_, last_poll_time_);
+}
+
+void NetClient::tick(f32 dt) noexcept {
+    if (!(dt > 0.0f) || !std::isfinite(dt)) return;
+    for (f32& timer : speaker_activity_) {
+        if (timer > 0.0f) {
+            timer = std::max(0.0f, timer - dt);
+        }
+    }
+}
+
 void NetClient::send_user_cmd(const physics::MoveCommand& cmd, u8 weapon_id, f32 dt, f64 now_seconds) {
+    last_poll_time_ = now_seconds;
     if (state_ == ClientConnState::Connecting) {
         if ((now_seconds - last_connect_attempt_) >= 0.45) {
             ++connect_retries_;
@@ -505,6 +550,51 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                 has_npc_states_ = true;
                 break;
             }
+            case MsgType::VoiceData: {
+                const u8 sender_slot = r.read_u8();
+                const u16 sequence = r.read_u16();
+                const u16 sample_count = r.read_u16();
+                if (!r.ok() || sample_count == 0u || sample_count > kMaxVoicePacketSamples) {
+                    return;
+                }
+                const std::span<const u8> adpcm = r.read_bytes(voice_adpcm_encoded_bytes(sample_count));
+                if (!r.ok()) {
+                    return;
+                }
+                if (sender_slot >= kMaxPlayers) {
+                    break;
+                }
+                if (voice_has_seq_[sender_slot]) {
+                    const i16 seq_delta = static_cast<i16>(sequence - voice_last_seq_[sender_slot]);
+                    if (seq_delta <= 0 && seq_delta > -32) {
+                        break;
+                    }
+                }
+                voice_has_seq_[sender_slot] = true;
+                voice_last_seq_[sender_slot] = sequence;
+
+                std::vector<i16> pcm = decode_voice_adpcm(adpcm);
+                if (pcm.size() > sample_count) {
+                    pcm.resize(sample_count);
+                }
+                std::string speaker_name;
+                if (sender_slot < curr_players_.size() && !curr_players_[sender_slot].name.empty()) {
+                    speaker_name = curr_players_[sender_slot].name;
+                } else {
+                    speaker_name = "Player " + std::to_string(sender_slot);
+                }
+                constexpr std::size_t kMaxIncomingVoicePackets = 32u;
+                if (incoming_voice_.size() >= kMaxIncomingVoicePackets) {
+                    incoming_voice_.erase(incoming_voice_.begin());
+                }
+                incoming_voice_.push_back(ReceivedVoicePacket{
+                    sender_slot,
+                    std::move(speaker_name),
+                    std::move(pcm)
+                });
+                speaker_activity_[sender_slot] = 0.45f;
+                break;
+            }
             case MsgType::Disconnect: {
                 core::log_info("NetClient", "Server closed connection.");
                 disconnect();
@@ -556,6 +646,7 @@ NetGraphStats NetClient::net_graph_stats() const noexcept {
 }
 
 void NetClient::poll(f64 now_seconds) {
+    last_poll_time_ = now_seconds;
     if (state_ == ClientConnState::Disconnected) return;
 
     std::array<u8, 2048> buf{};
@@ -863,6 +954,26 @@ std::vector<NpcNetState> NetClient::take_npc_states() {
 std::vector<std::string> NetClient::take_rcon_replies() {
     std::vector<std::string> out;
     out.swap(rcon_replies_);
+    return out;
+}
+
+std::vector<ReceivedVoicePacket> NetClient::consume_voice_packets() {
+    std::vector<ReceivedVoicePacket> out;
+    out.swap(incoming_voice_);
+    return out;
+}
+
+std::vector<std::string> NetClient::active_voice_speakers() const {
+    std::vector<std::string> out;
+    for (u8 slot = 0; slot < kMaxPlayers; ++slot) {
+        if (speaker_activity_[slot] > 0.0f) {
+            if (slot < curr_players_.size() && !curr_players_[slot].name.empty()) {
+                out.push_back(curr_players_[slot].name);
+            } else {
+                out.push_back("Player " + std::to_string(slot));
+            }
+        }
+    }
     return out;
 }
 

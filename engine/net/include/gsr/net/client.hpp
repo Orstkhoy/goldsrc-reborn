@@ -4,10 +4,13 @@
 #include "gsr/net/netchan.hpp"
 #include "gsr/net/protocol.hpp"
 #include "gsr/net/udp_socket.hpp"
+#include "gsr/net/voice.hpp"
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
 
+#include <array>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -36,6 +39,12 @@ struct RemotePlayerRenderState {
     TeamId team = TeamId::None;
     std::string model_name = "gordon";
     bool spectating = false;
+};
+
+struct ReceivedVoicePacket {
+    u8 sender_slot = 0;
+    std::string speaker_name;
+    std::vector<i16> pcm_16k;
 };
 
 // GoldSrc multiplayer UDP client with client-side movement prediction/smooth reconciliation,
@@ -74,6 +83,8 @@ public:
     void send_team_select(TeamId team);
     void send_spectate(bool enabled);
     void send_rcon(std::string_view password, std::string_view cmd);
+    void send_voice_pcm(std::span<const i16> pcm_16k);
+    void tick(f32 dt) noexcept;
 
     [[nodiscard]] ClientConnState state() const noexcept { return state_; }
     [[nodiscard]] bool is_connected() const noexcept { return state_ == ClientConnState::Connected; }
@@ -102,6 +113,8 @@ public:
     [[nodiscard]] std::vector<NetProjectileEvent> take_projectile_events();
     [[nodiscard]] std::vector<NpcNetState> take_npc_states();
     [[nodiscard]] std::vector<std::string> take_rcon_replies();
+    [[nodiscard]] std::vector<ReceivedVoicePacket> consume_voice_packets();
+    [[nodiscard]] std::vector<std::string> active_voice_speakers() const;
 
 private:
     struct PredictedCmd {
@@ -179,6 +192,15 @@ private:
     f32 in_kbps_ = 0.0f;
     f32 out_kbps_ = 0.0f;
     f32 snap_rate_hz_ = 20.0f;
+
+    // Voice chat state (IMA-ADPCM encoder + bounded jitter/receive queue + HUD speaker timers)
+    VoiceCodecState voice_encode_state_{};
+    u16 voice_out_seq_ = 0;
+    f64 last_poll_time_ = 0.0;
+    std::vector<ReceivedVoicePacket> incoming_voice_;
+    std::array<f32, kMaxPlayers> speaker_activity_{};
+    std::array<u16, kMaxPlayers> voice_last_seq_{};
+    std::array<bool, kMaxPlayers> voice_has_seq_{};
 };
 
 // Lightweight non-blocking LAN broadcast & A2S_INFO GoldSrc server browser scanner.
