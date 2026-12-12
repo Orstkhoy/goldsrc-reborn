@@ -172,6 +172,10 @@ add_library(gsr_core STATIC
 target_include_directories(gsr_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/core/include
 )
+target_compile_definitions(gsr_core PUBLIC
+    GSR_VERSION_STRING="${PROJECT_VERSION}"
+    GSR_VERSION_LABEL="v${PROJECT_VERSION}"
+)
 gsr_apply_warnings(gsr_core)
 
 find_package(Threads REQUIRED)

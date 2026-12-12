@@ -1,61 +1,132 @@
+<div align="center">
+
 # GoldSrc Reborn (`goldsrc-reborn`)
 
-A modern, clean-room **C++20** successor to **Xash3D-FWGS**, built around a native **Vulkan** renderer, multithreaded job system, and **Android-first** performance.
+**A modern, clean-room C++20 successor to Xash3D-FWGS built around a native Vulkan RHI, multithreaded job system, and Android-first performance.**
 
-> **Goal:** Run classic GoldSrc games and mods (Half-Life 1, Counter-Strike 1.6, community mods) at locked **120+ FPS** across Android, Windows, and Linux — starting with a laser-focused **Vulkan** backend while keeping a thin RHI seam for future backends (DirectX 12, Metal).
+[![Latest Release](https://img.shields.io/github/v/release/Orstkhoy/goldsrc-reborn?include_prereleases&style=for-the-badge&color=f59c1e&label=Release)](https://github.com/Orstkhoy/goldsrc-reborn/releases/latest)
+[![CI Status](https://img.shields.io/github/actions/workflow/status/Orstkhoy/goldsrc-reborn/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/Orstkhoy/goldsrc-reborn/actions/workflows/ci.yml)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white)](CMakeLists.txt)
+[![Vulkan](https://img.shields.io/badge/Vulkan-1.1%2B-AC162C?style=for-the-badge&logo=vulkan&logoColor=white)](engine/rhi/)
+[![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-## Current Status — `v0.8.9` (PRE-0.9.0 Gate Complete)
+[Downloads](#-downloads) · [What's New in v0.8.12](#-whats-new-in-v0812) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
 
-- **Vulkan World, FPS Uncapper & Performance:** Full BSP v30 world rendering with overbright lightmaps, animated lightstyles, custom TGA skyboxes, PVS culling, dedicated alpha/additive translucent brush pipelines (`rendermode 2` glass & `rendermode 5` light cones), dynamic impact sparks, oriented bullet-hole decals, **live FPS Uncapper (`gl_vsync 0` / `fps_max` with `IMMEDIATE`/`MAILBOX` swapchain switching)**, **8x anisotropic texture filtering**, and **`VkPipelineCache` disk persistence**.
-- **Authentic GoldSrc Models & Weapons:** Native MDL v10 parser with RLE bone animation, SLERP interpolation, external `*t.mdl` texture models, and external `*01.mdl`–`*08.mdl` sequence groups — powering first-person weapon viewmodels (`v_*.mdl`), 3D world pickups (`w_*.mdl`), multiplayer player models (`player/*.mdl`), and animated NPCs.
-- **Campaign World Simulation & Physics:** GoldSrc player movement & BSP clip-hull collision (including exact submodel clip hulls for hollow trams, doors, solid metal fences/grates/ladder backs via `func_wall`), smooth `func_tracktrain` / `func_train` with HLSDK `wheels` lookahead & rotational player carry, `func_plat` / `func_platrot` elevators, `trigger_auto` / `trigger_relay` / `multi_manager` map logic, water, ladders, breakables, and chargers.
-- **NPCs, Combat & Save/Load:** `monster_*` NPC spawning, hostile AI (aggro/chase/attack/damage/death), friendly `[E] USE` Follow/Wait interaction, authentic per-monster Half-Life WAV playback, and full `GSR_SAVE_V1` Save/Load (`save`/`load` console commands, Desktop `F6`/`F9`, Android Menu).
-- **Full 10-Weapon Arsenal, Alt-Fire & HEV Flashlight:** All 10 classic Half-Life weapons (Crowbar, 9mm, .357, SPAS-12, MP5, Hand Grenade, Crossbow, RPG, Tau Cannon/Gauss, Gluon Gun/Egon) with secondary fire (SPAS-12 double-barrel, MP5 M203 grenade, Gauss charged blast) and toggleable HEV flashlight (`F` / `impulse 100` / Android `FLSH`) with spotlight cone shader & battery drain/recharge.
-- **Native PC & Android FPS Controls:** Locked/hidden-cursor FPS mouse look on Windows & Linux (`LMB` Fire, `RMB` Alt-Fire, `F` Flashlight, `1`–`0` weapons, `ESC` Menu with `CHAPTERS / MAPS`, `OPTIONS & TOOLS`, and `JOIN SERVER` LAN browser) plus Android drag-to-aim on `FIRE`, visual left-side thumbstick, and lifecycle-safe dialogs.
-- **Audio, HUD & LAN Multiplayer:** 3D spatial WAV audio mixer, 2D orthographic GoldSrc HUD + console + main menu, and authoritative UDP client/server multiplayer with delta snapshots, reliable chat, and `A2S_INFO` LAN discovery.
-- **Cross-Platform Builds:** Prebuilt **Android (`arm64-v8a` APK)** with Storage Access Framework (`/valve/` folder mounting), **Windows x64**, and **Linux x64** binaries published on [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases).
+</div>
 
-## Core Design Pillars
+> **Goal:** Run classic GoldSrc games and mods (Half-Life 1, Counter-Strike 1.6, community mods) at locked **120+ FPS** across **Android**, **Windows**, and **Linux** — powered by a laser-focused **Vulkan** renderer with a thin RHI seam for future backends (DirectX 12, Metal).
 
-1. **Vulkan-First Thin RHI (`gsr::rhi`)**
-   - **Vulkan** across **Android**, **Windows**, and **Linux** via `volk` + `Vulkan-Headers` — one high-performance modern graphics backend to build and polish first.
-   - Designed from Day 1 for **tile-based mobile GPUs** (Adreno, Mali, Xclipse) with explicit render-pass load/store actions and compact push constants (`<= 128 bytes`).
-   - **Batched BSP World & Dynamic Buffers:** Eliminates legacy GoldSrc draw-call and lightmap-atlas bottlenecks with double-buffered dynamic vertex streams.
-   - **Future-Ready Shaders & RHI:** Compiled **SPIR-V** shaders with a clean RHI interface so **DirectX 12** (Windows) and **Metal** can be plugged in later without touching game or world code.
+---
 
-2. **Toggleable Visual Modes**
-   - **Authentic GoldSrc Mode:** Faithful overbright lightmaps, classic texture filtering, skyboxes, and fog.
-   - **Modern Enhanced Mode (Planned):** Dynamic shadows (sun + flashlight), optional PBR material overrides loaded alongside WAD3/BSP textures, and modern anti-aliasing/upscaling.
+## Downloads
 
-3. **Clean GoldSrc Compatibility Layer**
-   - Strictly isolated **C-ABI compatibility bridge** (`engine/compat`) so legacy `cl_dlls` / `dlls` game libraries never leak global state into the modern engine core.
-   - Native binary parsers for **BSP v30**, **WAD3**, **MDL v10** (with external `*t.mdl` and `*01.mdl` sequence groups), **SPR v2**, **TGA**, and **WAV**.
+Prebuilt binaries for every release are published automatically on [**GitHub Releases**](https://github.com/Orstkhoy/goldsrc-reborn/releases):
 
-4. **Android-First Engineering**
-   - Native C++20 NDK core + thin Kotlin launcher targeting `arm64-v8a` with native Vulkan.
-   - Explicit tile-memory budgeting, 90/120Hz frame pacing, Storage Access Framework (SAF) `/valve/` mounting with automatic asset preloading, customizable touch HUD, and controller support.
+| Platform | Package | Quick Start |
+| --- | --- | --- |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.12-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.8.12-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
+| **Linux x64** | `goldsrc-reborn-v0.8.12-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
 
-## Architecture Overview
+*(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
-```text
-+-------------------------------------------------------------------+
-|                     Platform Launchers                            |
-|     Desktop (Windows / Linux)       Android (Kotlin + NDK)        |
-+-------------------------------------------------------------------+
-|                     Engine Runtime & Core (C++20)                 |
-|   Job System  |  Async VFS (Dir/WAD3/PAK/SAF)  |  Logging & CVar  |
-+-------------------------------------------------------------------+
-|  World Sim, Physics, Audio, UI, Net  |  Formats (BSP/WAD/MDL/SPR) |
-+-------------------------------------------------------------------+
-|                     Thin Modern RHI (gsr::rhi)                    |
-|                     Compiled SPIR-V Shaders                       |
-+---------------------------------+---------------------------------+
-|          Vulkan Backend         |      Future RHI Backends        |
-|    (Android / Windows / Linux)  |     (DirectX 12, Metal...)      |
-+---------------------------------+---------------------------------+
+---
+
+## What's New in `v0.8.12`
+
+Recent releases (`v0.8.10` → `v0.8.12`) focused on **full-codebase hardening**, **Hazard Course parity**, and **Half-Life 1 campaign reliability**:
+
+- **Seamless Level Transitions (`c0a0` ↔ `c0a0a` Fix):** Exit-gated `trigger_changelevel` suppression + transition cooldown prevents bidirectional map ping-pong lag, with destination `changetarget` firing and cross-level `env_global` state persistence.
+- **Authentic Tram & Platform Physics:** Jumping inside a moving `func_tracktrain` now inherits horizontal/vertical base velocity (`PlayerMove`), and `SV_PushMove`-style moving-solid push resolution keeps airborne players inside moving trams and elevators.
+- **Hazard Course End-to-End Parity:**
+  - `sound/sentences.txt` parser + sequential voice queue for Gina's hologram narration (`scripted_sentence`, `speaker`, triggered `ambient_generic` with looping stop handles).
+  - Invulnerable `holo.mdl` / `monster_gman`, brush + NPC `env_render` visibility control, and `scripted_sequence` smooth walk/run + animation chaining.
+  - `item_longjump` & `item_suit` pickups with authentic HL1 crouch+forward+jump Long Jump physics (`560` ups horizontal / `299.33` ups vertical).
+  - Working cranks & bridges (`momentary_rot_button`, `momentary_door`, `func_rot_button`, rotated-hull `func_door_rotating` collision), Weapon Range targets (`button_target`, `trigger_counter`, `game_counter`, multi-input `multisource`), and elevators (`path_corner` `WAITFORTRIG`, `func_plat` toggle, `func_trackchange`).
+- **Campaign Entities & FX:** `func_wall_toggle`, universal `killtarget`, `func_conveyor`, `trigger_push`, `trigger_gravity`, `func_rotating`, `func_pendulum`, `func_pushable` (gravity + trigger activation + breakable), `func_breakable` (`explodemagnitude` chain explosions), toggleable `trigger_hurt`, `env_explosion`/`env_shake`/`env_fade`/`env_beam`/`env_laser`/`env_spark`, `player_weaponstrip`, NPC death triggers, and missing campaign weapon/ammo pickups.
+- **Engine Hardening (`v0.8.10`):** Full-codebase audit fixing memory/UB/bounds safety across BSP/WAD/MDL/SPR/TGA/WAV parsers, Vulkan RHI resource teardown, audio mixer lock discipline, and UDP netcode hardening (ASan + UBSan clean).
+
+---
+
+## Feature Highlights
+
+| Subsystem | Capabilities |
+| --- | --- |
+| **Vulkan Renderer** | BSP v30 world geometry, overbright lightmaps, animated lightstyles, custom TGA skyboxes, PVS culling, dedicated alpha/additive translucent brush pipelines (`rendermode 2` & `5`), impact sparks, oriented bullet decals, **live FPS Uncapper (`gl_vsync 0` / `fps_max`)**, **8x anisotropic filtering**, and **`VkPipelineCache`** disk persistence |
+| **Models & Animation** | Native MDL v10 loader with RLE bone animation, SLERP interpolation, external `*t.mdl` texture models, and `*01.mdl`–`*08.mdl` sequence groups for first-person viewmodels (`v_*.mdl`), 3D world pickups (`w_*.mdl`), player models, and NPCs |
+| **World & Physics** | GoldSrc `pm_shared`-style player movement (18u step-up, crouch Hull 3, water, ladders, Long Jump, tram base-velocity inheritance), exact BSP world & submodel clip hulls, `func_tracktrain` with HLSDK `wheels` lookahead, `func_train`, `func_plat`, `func_door`/`func_door_rotating`, `momentary_*`, `func_pushable`, `func_conveyor`, triggers, and `GSR_SAVE_V1` Save/Load |
+| **Arsenal & Combat** | Full 10-weapon HL1 arsenal (Crowbar, 9mm, .357, SPAS-12, MP5, Hand Grenade, Crossbow, RPG, Tau Cannon/Gauss, Gluon Gun/Egon) with alt-fire (SPAS-12 double-barrel, M203 grenade, Gauss charged blast), toggleable HEV flashlight cone, and hostile/friendly NPC AI |
+| **Audio & UI** | 3D spatial WAV audio mixer (AAudio / WinMM / ALSA / Null), `sentences.txt` voice queue, 2D orthographic GoldSrc HUD, interactive Main Menu (`CHAPTERS / MAPS`, `SAVE / LOAD`, `OPTIONS & TOOLS`, `JOIN SERVER`), and developer console (`~`) |
+| **Multiplayer & Compat** | Authoritative UDP client/server with delta snapshots, reliable chat, `A2S_INFO` LAN discovery, and an isolated C-ABI compatibility bridge (`engine/compat`) for classic GoldSrc `dlls`/`cl_dlls` |
+
+---
+
+## Controls
+
+<details>
+<summary><strong>Desktop (Windows & Linux) & Console Commands</strong></summary>
+
+| Input | Action |
+| --- | --- |
+| `W` `A` `S` `D` + Mouse | Move & locked-cursor FPS look |
+| `Space` / `Ctrl` / `Shift` | Jump (Long Jump when crouching + moving with module) / Crouch / Sprint |
+| `LMB` / `RMB` / `R` | Primary Fire / Alt-Fire / Reload |
+| `1`–`0` / Mouse Wheel | Select / Cycle Weapons |
+| `E` | Use (buttons, cranks, chargers, friendly NPCs) |
+| `F` | Toggle HEV Flashlight |
+| `F6` / `F9` | Quick Save / Quick Load |
+| `TAB` / `ESC` / `~` | Scoreboard / Main Menu / Developer Console |
+
+**Useful Console Commands:** `map <name>`, `maps`, `noclip`, `god`, `impulse 101`, `gl_vsync 0|1`, `fps_max <n>`, `fov <deg>`, `save <slot>`, `load <slot>`, `ent_dump [filter]`, `connect <ip:port>`
+
+</details>
+
+<details>
+<summary><strong>Android Touch Controls</strong></summary>
+
+- Left visual thumbstick for movement, right-side swipe (and drag-to-aim directly on `FIRE`) for camera look.
+- Dedicated `FIRE`, `ALT`, `JMP`, `CRCH`, `USE`, `RLD`, `FLSH`, `WEP`, and `MENU` buttons with SAF `/valve/` folder mounting and lifecycle-safe dialogs.
+
+</details>
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph Platform["Platform Launchers"]
+        Desktop["Desktop (Windows Win32 / Linux X11)"]
+        Android["Android (Kotlin + NDK arm64-v8a + SAF)"]
+    end
+
+    subgraph Runtime["Engine Runtime & Core (C++20)"]
+        Engine["Engine Orchestrator (gsr_runtime)"]
+        Core["Job System · Async VFS (Dir/WAD3/PAK/SAF) · CVar & Log"]
+    end
+
+    subgraph Subsystems["Game & Asset Subsystems"]
+        World["World Simulation & Weapons (gsr_world)"]
+        Physics["BSP Clip-Hull Collision & PlayerMove (gsr_physics)"]
+        Formats["Parsers: BSP30 · WAD3 · MDL10 · SPR2 · TGA · WAV"]
+        AudioUI["3D Audio · 2D HUD/Menu · UDP Net · C-ABI Compat"]
+    end
+
+    subgraph RHI["Thin Modern RHI (gsr_rhi) + SPIR-V Shaders"]
+        Vulkan["Vulkan 1.1+ Backend (volk + Vulkan-Headers)"]
+        Null["Null Backend (Headless CI & Tests)"]
+        Future["Future Backends (DirectX 12 / Metal)"]
+    end
+
+    Platform --> Engine
+    Engine --> Core
+    Engine --> World & Physics & Formats & AudioUI
+    Engine --> RHI
+    RHI --> Vulkan & Null & Future
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/ROADMAP.md](docs/ROADMAP.md), and [AGENTS.md](AGENTS.md) for the technical design, release-by-release roadmap, and contributor / AI agent handoff guide.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/ROADMAP.md](docs/ROADMAP.md), and [AGENTS.md](AGENTS.md) for the full technical design, release-by-release roadmap, and contributor guide.
 
 ## Repository Structure
 
@@ -64,9 +135,9 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/ROADMAP.md](docs/ROADMAP
 | `engine/core/` | Multithreaded job system, logging (stdout + Android logcat), CVar/console, and Virtual File System (VFS) |
 | `engine/rhi/` | Thin modern RHI abstraction plus **Vulkan** and **Null** (headless/CI) backends |
 | `engine/formats/` | Clean C++20 binary loaders for GoldSrc formats (`BSP v30`, `WAD3`, `MDL v10`, `SPR v2`, `TGA`, `WAV`) |
-| `engine/physics/` | BSP v30 clip-hull collision (world + submodel hulls) and GoldSrc player movement |
-| `engine/world/` | Interactive brush entities (doors, plats, trains, triggers, fences), weapons, pickups, NPCs, and Save/Load |
-| `engine/audio/` | 3D spatial WAV audio mixer and sound playback |
+| `engine/physics/` | BSP v30 clip-hull collision (world + rotated submodel hulls) and GoldSrc player movement |
+| `engine/world/` | Interactive brush entities, triggers, weapons, pickups, NPCs, FX, `env_global`, and Save/Load |
+| `engine/audio/` | 3D spatial WAV audio mixer (AAudio / WinMM / ALSA / Null) and `sentences.txt` playback |
 | `engine/ui/` | 2D orthographic GoldSrc HUD, main menu, scoreboard, and console overlay |
 | `engine/net/` | Authoritative UDP client/server multiplayer, delta snapshots, and `A2S_INFO` LAN scanner |
 | `engine/compat/` | Isolated C-ABI compatibility bridge for classic GoldSrc game DLLs/SOs |
@@ -74,16 +145,18 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/ROADMAP.md](docs/ROADMAP
 | `shaders/` | GLSL shaders compiled to SPIR-V for Vulkan (world, translucent/additive, skybox, sprites, HUD) |
 | `platform/desktop/` | Windows (Win32) & Linux (X11) Vulkan launcher |
 | `platform/android/` | Android Gradle + Kotlin + NDK project targeting `arm64-v8a` with Vulkan and SAF |
-| `tests/` | Automated CTest suite covering VFS, formats, physics, world simulation, NPCs, Save/Load, net, and RHI |
+| `tests/` | Automated CTest suite (Debug + ASan/UBSan) covering VFS, formats, physics, world, NPCs, Save/Load, net, and RHI |
+
+---
 
 ## Building
 
 ### Prerequisites
-- **CMake 3.25+** and **Ninja** (or Visual Studio 2022 on Windows)
+- **CMake 3.22+** and **Ninja** (or Visual Studio 2022 on Windows)
 - **C++20 compiler** (MSVC 19.36+, Clang 16+, or GCC 12+)
 - **glslangValidator / glslang** for SPIR-V shader compilation
-- **Vulkan SDK** on Desktop (optional; Vulkan headers + `volk` are fetched automatically via CMake)
-- **Android NDK r26+** (for `platform/android`)
+- **Vulkan SDK** *(optional — Vulkan headers + `volk` are fetched automatically via CMake)*
+- **Android NDK r26+** *(for `platform/android`)*
 
 ### Quick Start (Desktop)
 
@@ -110,7 +183,9 @@ cd platform/android
 ./gradlew assembleDebug
 ```
 
+---
+
 ## License
 
 MIT License — see [LICENSE](LICENSE).
-*(Note: Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not included in this repository.)*
+*(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not included in this repository.)*

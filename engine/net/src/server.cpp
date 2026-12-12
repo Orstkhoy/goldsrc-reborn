@@ -209,7 +209,7 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
 #endif
         rep.write_u8(0u); // no password
         rep.write_u8(0u); // non-VAC (transparent!)
-        rep.write_cstr("0.8.0");
+        rep.write_cstr(GSR_VERSION_STRING);
         (void)socket_.send_to(src, rep.span());
         return;
     }
@@ -236,7 +236,7 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             BitWriter rej(64);
             rej.write_u32(kOobMagic);
             rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
-            rej.write_string("Protocol mismatch (need GoldSrc Reborn v0.8.0)");
+            rej.write_string("Protocol mismatch (need GoldSrc Reborn " GSR_VERSION_LABEL ")");
             (void)socket_.send_to(src, rej.span());
             return;
         }
