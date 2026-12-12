@@ -3,6 +3,7 @@
 #include "gsr/core/math.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -384,7 +385,15 @@ void evaluate_mdl10_pose(
     std::vector<MdlVertex>& out_vertices
 ) {
     const std::size_t num_bones = model.bones.size();
-    std::vector<BoneTransform> bone_world(num_bones);
+    std::array<BoneTransform, 128> stack_bones;
+    BoneTransform* bone_ptr = nullptr;
+    if (num_bones <= stack_bones.size()) {
+        bone_ptr = stack_bones.data();
+    } else {
+        thread_local std::vector<BoneTransform> heap_bones;
+        heap_bones.resize(num_bones);
+        bone_ptr = heap_bones.data();
+    }
 
     bool has_seq = false;
     if (!model.sequences.empty() && sequence_index < model.sequences.size() && num_bones > 0) {
@@ -430,9 +439,9 @@ void evaluate_mdl10_pose(
 
             const i32 parent = model.bones[bi].parent;
             if (parent >= 0 && static_cast<std::size_t>(parent) < bi) {
-                bone_world[bi] = concat_mat34(bone_world[static_cast<std::size_t>(parent)], local);
+                bone_ptr[bi] = concat_mat34(bone_ptr[static_cast<std::size_t>(parent)], local);
             } else {
-                bone_world[bi] = local;
+                bone_ptr[bi] = local;
             }
         }
     } else {
@@ -442,9 +451,9 @@ void evaluate_mdl10_pose(
             const Quat q = euler_to_quat({b.value[3], b.value[4], b.value[5]});
             const BoneTransform local = quat_pos_to_mat34(pos, q);
             if (b.parent >= 0 && static_cast<std::size_t>(b.parent) < bi) {
-                bone_world[bi] = concat_mat34(bone_world[static_cast<std::size_t>(b.parent)], local);
+                bone_ptr[bi] = concat_mat34(bone_ptr[static_cast<std::size_t>(b.parent)], local);
             } else {
-                bone_world[bi] = local;
+                bone_ptr[bi] = local;
             }
         }
     }
@@ -454,11 +463,11 @@ void evaluate_mdl10_pose(
         const auto& sv = model.skinned_verts[i];
         Vec3 p = sanitize_vec3(sv.local_pos);
         Vec3 n = sanitize_vec3(sv.local_normal, {0.0f, 0.0f, 1.0f});
-        if (sv.pos_bone < bone_world.size()) {
-            p = transform_point(bone_world[sv.pos_bone], p);
+        if (sv.pos_bone < num_bones) {
+            p = transform_point(bone_ptr[sv.pos_bone], p);
         }
-        if (sv.norm_bone < bone_world.size()) {
-            n = transform_normal(bone_world[sv.norm_bone], n);
+        if (sv.norm_bone < num_bones) {
+            n = transform_normal(bone_ptr[sv.norm_bone], n);
         }
         const Vec3 py = sanitize_vec3(goldsrc_to_yup(p));
         const Vec3 ny = sanitize_vec3(math::normalize(goldsrc_to_yup(n)), {0.0f, 1.0f, 0.0f});

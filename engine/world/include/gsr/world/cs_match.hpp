@@ -136,6 +136,14 @@ struct CsBot {
     f32 steer_dir = 1.0f;
     bool has_active_target = false;
     Vec3 last_pos_g{};
+
+    // Perception & pathing cache (staggered across frames)
+    f32 los_check_timer = 0.0f;
+    f32 path_recalc_timer = 0.0f;
+    bool cached_enemy_visible = false;
+    bool cached_enemy_is_player = false;
+    i32 cached_enemy_bot_id = -1;
+    Vec3 cached_enemy_pos_g{};
 };
 
 struct CsBotSettings {
@@ -454,6 +462,11 @@ private:
         std::vector<u16> neighbors;
     };
 
+    struct NavOpenEntry {
+        f32 f = 0.0f;
+        u16 idx = 0u;
+    };
+
     [[nodiscard]] u32 next_rand() noexcept;
     [[nodiscard]] f32 rand_unit() noexcept;
     [[nodiscard]] f32 rand_range(f32 lo, f32 hi) noexcept;
@@ -463,7 +476,7 @@ private:
     void equip_bot_for_round(CsBot& bot);
     [[nodiscard]] Vec3 pick_spawn_for_team(u8 team, std::size_t index, f32& out_yaw) const noexcept;
     [[nodiscard]] Vec3 pick_bot_goal(const CsBot& bot);
-    void assign_bot_goal(CsBot& bot, Vec3 goal_g);
+    void assign_bot_goal(CsBot& bot, Vec3 goal_g, bool force_repath = false);
     void try_play_radio(u8 team, std::string_view wav, Vec3 pos_g, CsMatchEvents& out_events);
     void move_actor_with_collision(
         Vec3& pos_g,
@@ -486,6 +499,11 @@ private:
     std::vector<CsGrenade> grenades_;
     std::vector<CsBot> bots_;
     std::vector<NavNode> nav_nodes_;
+    mutable std::vector<f32> nav_g_score_;
+    mutable std::vector<u16> nav_came_from_;
+    mutable std::vector<u8> nav_closed_;
+    mutable std::vector<NavOpenEntry> nav_open_;
+    mutable std::vector<u16> nav_chain_;
     bool nav_build_attempted_ = false;
     std::array<f32, 3> radio_cooldown_s_{{0.0f, 0.0f, 0.0f}};
 

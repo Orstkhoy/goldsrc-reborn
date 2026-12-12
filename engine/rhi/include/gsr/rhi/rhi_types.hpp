@@ -79,6 +79,13 @@ struct NativeSurfaceDesc {
     u32 height = 720;
 };
 
+struct FrameStats {
+    u32 draw_calls = 0;
+    u32 world_batches = 0;
+    u32 dyn_batches = 0;
+    u32 triangles = 0;
+};
+
 struct FrameInput {
     f32 time_seconds = 0.0f;
     f32 camera_yaw = 0.65f;

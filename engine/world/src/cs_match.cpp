@@ -41,8 +41,12 @@ constexpr f32 kNavConnectDist     = 170.0f;
 constexpr f32 kNavMaxZDiff        = 42.0f;
 constexpr f32 kNavGoalThreshold   = 140.0f;
 constexpr f32 kNavWaypointReach   = 48.0f;
-constexpr f32 kBotReloadDurationS = 2.1f;
-constexpr f32 kRadioCooldownS     = 6.0f;
+constexpr f32 kBotReloadDurationS     = 2.1f;
+constexpr f32 kRadioCooldownS         = 6.0f;
+constexpr f32 kBotMaxSightRange       = 1650.0f;
+constexpr f32 kBotMaxSightRangeSq     = kBotMaxSightRange * kBotMaxSightRange;
+constexpr f32 kBotLosCheckIntervalS   = 0.075f;
+constexpr f32 kBotPathRecalcIntervalS = 0.45f;
 
 constexpr std::array<const char*, 32> kBotRosterNames = {{
     "Cliffe", "Minh", "Gooseman", "Barkman",
@@ -1430,6 +1434,13 @@ void CsMatchSystem::build_nav_graph(const physics::BspCollisionWorld& col) {
             }
         }
     }
+
+    // Pre-reserve A* scratch buffers so subsequent find_nav_path() calls perform zero heap allocations
+    nav_g_score_.reserve(count);
+    nav_came_from_.reserve(count);
+    nav_closed_.reserve(count);
+    nav_open_.reserve(count * 2u);
+    nav_chain_.reserve(count);
 }
 
 bool CsMatchSystem::find_nav_path(Vec3 from_g, Vec3 to_g, std::vector<Vec3>& out_path) const {
@@ -1461,47 +1472,48 @@ bool CsMatchSystem::find_nav_path(Vec3 from_g, Vec3 to_g, std::vector<Vec3>& out
 
     const std::size_t n = nav_nodes_.size();
     constexpr u16 kInvalidParent = 0xFFFFu;
-    std::vector<f32> g_score(n, std::numeric_limits<f32>::max());
-    std::vector<u16> parent(n, kInvalidParent);
-    std::vector<u8> closed(n, 0u);
+    nav_g_score_.assign(n, std::numeric_limits<f32>::max());
+    nav_came_from_.assign(n, kInvalidParent);
+    nav_closed_.assign(n, 0u);
+    nav_open_.clear();
 
-    struct OpenEntry {
-        f32 f = 0.0f;
-        u16 idx = 0u;
-        bool operator>(const OpenEntry& rhs) const noexcept { return f > rhs.f; }
+    const auto open_cmp = [](const NavOpenEntry& a, const NavOpenEntry& b) noexcept {
+        return a.f > b.f;
     };
-    std::priority_queue<OpenEntry, std::vector<OpenEntry>, std::greater<OpenEntry>> open_set;
 
     const Vec3 goal_pos = nav_nodes_[goal_idx].pos_g;
-    g_score[start_idx] = 0.0f;
-    open_set.push(OpenEntry{vec_dist(nav_nodes_[start_idx].pos_g, goal_pos), static_cast<u16>(start_idx)});
+    nav_g_score_[start_idx] = 0.0f;
+    nav_open_.push_back(NavOpenEntry{vec_dist(nav_nodes_[start_idx].pos_g, goal_pos), static_cast<u16>(start_idx)});
+    std::push_heap(nav_open_.begin(), nav_open_.end(), open_cmp);
 
     bool reached = false;
-    while (!open_set.empty()) {
-        const OpenEntry cur = open_set.top();
-        open_set.pop();
+    while (!nav_open_.empty()) {
+        std::pop_heap(nav_open_.begin(), nav_open_.end(), open_cmp);
+        const NavOpenEntry cur = nav_open_.back();
+        nav_open_.pop_back();
         const std::size_t u = static_cast<std::size_t>(cur.idx);
-        if (closed[u] != 0u) {
+        if (nav_closed_[u] != 0u) {
             continue;
         }
         if (u == goal_idx) {
             reached = true;
             break;
         }
-        closed[u] = 1u;
+        nav_closed_[u] = 1u;
 
         const Vec3 pu = nav_nodes_[u].pos_g;
         for (const u16 nb_u16 : nav_nodes_[u].neighbors) {
             const std::size_t v = static_cast<std::size_t>(nb_u16);
-            if (v >= n || closed[v] != 0u) {
+            if (v >= n || nav_closed_[v] != 0u) {
                 continue;
             }
-            const f32 tentative_g = g_score[u] + vec_dist(pu, nav_nodes_[v].pos_g);
-            if (tentative_g < g_score[v]) {
-                parent[v] = static_cast<u16>(u);
-                g_score[v] = tentative_g;
+            const f32 tentative_g = nav_g_score_[u] + vec_dist(pu, nav_nodes_[v].pos_g);
+            if (tentative_g < nav_g_score_[v]) {
+                nav_came_from_[v] = static_cast<u16>(u);
+                nav_g_score_[v] = tentative_g;
                 const f32 f = tentative_g + vec_dist(nav_nodes_[v].pos_g, goal_pos);
-                open_set.push(OpenEntry{f, nb_u16});
+                nav_open_.push_back(NavOpenEntry{f, nb_u16});
+                std::push_heap(nav_open_.begin(), nav_open_.end(), open_cmp);
             }
         }
     }
@@ -1510,27 +1522,26 @@ bool CsMatchSystem::find_nav_path(Vec3 from_g, Vec3 to_g, std::vector<Vec3>& out
         return false;
     }
 
-    std::vector<u16> chain;
-    chain.reserve(32u);
+    nav_chain_.clear();
     std::size_t cur = goal_idx;
-    while (cur != start_idx && chain.size() <= n) {
-        chain.push_back(static_cast<u16>(cur));
-        const u16 p = parent[cur];
+    while (cur != start_idx && nav_chain_.size() <= n) {
+        nav_chain_.push_back(static_cast<u16>(cur));
+        const u16 p = nav_came_from_[cur];
         if (p == kInvalidParent) {
             return false;
         }
         cur = static_cast<std::size_t>(p);
     }
-    chain.push_back(static_cast<u16>(start_idx));
-    std::reverse(chain.begin(), chain.end());
+    nav_chain_.push_back(static_cast<u16>(start_idx));
+    std::reverse(nav_chain_.begin(), nav_chain_.end());
 
     std::size_t first_idx = 0u;
-    if (chain.size() > 1u && vec_dist_xy(from_g, nav_nodes_[chain[0]].pos_g) <= kNavWaypointReach) {
+    if (nav_chain_.size() > 1u && vec_dist_xy(from_g, nav_nodes_[nav_chain_[0]].pos_g) <= kNavWaypointReach) {
         first_idx = 1u;
     }
-    out_path.reserve(chain.size() - first_idx + 1u);
-    for (std::size_t i = first_idx; i < chain.size(); ++i) {
-        out_path.push_back(nav_nodes_[chain[i]].pos_g);
+    out_path.reserve(nav_chain_.size() - first_idx + 1u);
+    for (std::size_t i = first_idx; i < nav_chain_.size(); ++i) {
+        out_path.push_back(nav_nodes_[nav_chain_[i]].pos_g);
     }
     if (out_path.empty() || vec_dist_xy(out_path.back(), to_g) > 24.0f) {
         out_path.push_back(to_g);
@@ -1538,12 +1549,18 @@ bool CsMatchSystem::find_nav_path(Vec3 from_g, Vec3 to_g, std::vector<Vec3>& out
     return true;
 }
 
-void CsMatchSystem::assign_bot_goal(CsBot& bot, Vec3 goal_g) {
+void CsMatchSystem::assign_bot_goal(CsBot& bot, Vec3 goal_g, bool force_repath) {
     bot.goal_g = goal_g;
-    bot.nav_path.clear();
-    bot.nav_path_idx = 0u;
     if (!nav_nodes_.empty() && vec_dist_xy(bot.pos_g, goal_g) > kNavGoalThreshold) {
-        (void)find_nav_path(bot.pos_g, goal_g, bot.nav_path);
+        if (force_repath || bot.nav_path.empty() || bot.path_recalc_timer <= 0.0f) {
+            bot.nav_path.clear();
+            bot.nav_path_idx = 0u;
+            (void)find_nav_path(bot.pos_g, goal_g, bot.nav_path);
+            bot.path_recalc_timer = kBotPathRecalcIntervalS;
+        }
+    } else {
+        bot.nav_path.clear();
+        bot.nav_path_idx = 0u;
     }
 }
 
@@ -1561,6 +1578,7 @@ void CsMatchSystem::alert_sound(Vec3 pos_g, u8 source_team, f32 hear_radius) {
         if (vec_dist(bot.pos_g, pos_g) <= hear_radius) {
             bot.investigate_pos_g = pos_g;
             bot.investigate_timer = 4.5f;
+            bot.los_check_timer = 0.0f;
             assign_bot_goal(bot, pos_g);
         }
     }
@@ -1777,6 +1795,12 @@ i32 CsMatchSystem::add_bot(u8 team, u8 player_team, bool spawn_alive) {
     bot.grenade_cooldown = 8.0f;
     bot.investigate_timer = 0.0f;
     bot.has_active_target = false;
+    bot.los_check_timer = static_cast<f32>(bot.id % 5) * 0.016f;
+    bot.path_recalc_timer = static_cast<f32>(bot.id % 6) * 0.075f;
+    bot.cached_enemy_visible = false;
+    bot.cached_enemy_is_player = false;
+    bot.cached_enemy_bot_id = -1;
+    bot.cached_enemy_pos_g = {};
 
     bots_.push_back(std::move(bot));
     settings_.bot_quota = static_cast<int>(bots_.size());
@@ -1859,6 +1883,9 @@ int CsMatchSystem::kill_all_bots() {
             b.anim_state = CsBotAnimState::Dead;
             b.death_timer = 0.0f;
             b.has_active_target = false;
+            b.cached_enemy_visible = false;
+            b.cached_enemy_is_player = false;
+            b.cached_enemy_bot_id = -1;
             b.investigate_timer = 0.0f;
             b.nav_path.clear();
             b.nav_path_idx = 0u;
@@ -1980,7 +2007,13 @@ void CsMatchSystem::reset_bots_for_new_round(
     }
 
     for (auto& b : bots_) {
-        assign_bot_goal(b, pick_bot_goal(b));
+        b.cached_enemy_visible = false;
+        b.cached_enemy_is_player = false;
+        b.cached_enemy_bot_id = -1;
+        b.cached_enemy_pos_g = {};
+        assign_bot_goal(b, pick_bot_goal(b), true);
+        b.los_check_timer = static_cast<f32>(b.id % 5) * 0.016f;
+        b.path_recalc_timer = static_cast<f32>(b.id % 6) * 0.075f;
     }
 }
 
@@ -2255,6 +2288,12 @@ void CsMatchSystem::step_bots(
         if (bot.investigate_timer > 0.0f) {
             bot.investigate_timer = std::max(0.0f, bot.investigate_timer - safe_dt);
         }
+        if (bot.los_check_timer > 0.0f) {
+            bot.los_check_timer = std::max(0.0f, bot.los_check_timer - safe_dt);
+        }
+        if (bot.path_recalc_timer > 0.0f) {
+            bot.path_recalc_timer = std::max(0.0f, bot.path_recalc_timer - safe_dt);
+        }
         if (bot.reload_timer > 0.0f) {
             bot.reload_timer -= safe_dt;
             if (bot.reload_timer <= 0.0f) {
@@ -2265,22 +2304,30 @@ void CsMatchSystem::step_bots(
 
         const Vec3 bot_eye{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z + kEyeHeightOffset};
 
-        // 1. Target acquisition (visible enemies, respecting BSP LOS and smoke clouds)
+        // 1. Staggered target acquisition (~13 Hz LOS scan; live cached tracking between scans)
         bool has_enemy = false;
         bool enemy_is_player = false;
         i32 enemy_bot_id = -1;
         Vec3 enemy_pos{};
-        f32 best_enemy_dist = wstats.max_range;
+        const f32 max_sight_range = std::min(wstats.max_range, kBotMaxSightRange);
+        f32 best_enemy_dist = max_sight_range;
 
-        if (bot.blind_timer <= 0.0f) {
+        if (bot.blind_timer > 0.0f) {
+            bot.cached_enemy_visible = false;
+            bot.cached_enemy_is_player = false;
+            bot.cached_enemy_bot_id = -1;
+        } else if (bot.los_check_timer <= 0.0f) {
+            bot.los_check_timer = kBotLosCheckIntervalS;
+
             if (player_alive && player_team != kCsTeamNone && player_team != bot.team) {
-                const f32 d = vec_dist(bot_eye, player_eye_g);
-                if (d < best_enemy_dist &&
+                const f32 dist_sq = vec_len_sq(math::sub(bot_eye, player_eye_g));
+                if (dist_sq <= kBotMaxSightRangeSq && dist_sq < best_enemy_dist * best_enemy_dist &&
                     !is_line_blocked_by_smoke(bot_eye, player_eye_g) &&
                     has_line_of_sight(col, bot_eye, player_eye_g)) {
-                    best_enemy_dist = d;
+                    best_enemy_dist = std::sqrt(dist_sq);
                     has_enemy = true;
                     enemy_is_player = true;
+                    enemy_bot_id = -1;
                     enemy_pos = player_pos_g;
                 }
             }
@@ -2290,16 +2337,58 @@ void CsMatchSystem::step_bots(
                     continue;
                 }
                 const Vec3 other_eye{other.pos_g.x, other.pos_g.y, other.pos_g.z + kEyeHeightOffset};
-                const f32 d = vec_dist(bot_eye, other_eye);
-                if (d < best_enemy_dist &&
-                    !is_line_blocked_by_smoke(bot_eye, other_eye) &&
+                const f32 dist_sq = vec_len_sq(math::sub(bot_eye, other_eye));
+                if (dist_sq > kBotMaxSightRangeSq || dist_sq >= best_enemy_dist * best_enemy_dist) {
+                    continue;
+                }
+                if (!is_line_blocked_by_smoke(bot_eye, other_eye) &&
                     has_line_of_sight(col, bot_eye, other_eye)) {
-                    best_enemy_dist = d;
+                    best_enemy_dist = std::sqrt(dist_sq);
                     has_enemy = true;
                     enemy_is_player = false;
                     enemy_bot_id = other.id;
                     enemy_pos = other.pos_g;
                 }
+            }
+
+            bot.cached_enemy_visible = has_enemy;
+            bot.cached_enemy_is_player = enemy_is_player;
+            bot.cached_enemy_bot_id = enemy_bot_id;
+            bot.cached_enemy_pos_g = enemy_pos;
+        } else if (bot.cached_enemy_visible) {
+            const f32 max_sight_sq = max_sight_range * max_sight_range;
+            if (bot.cached_enemy_is_player) {
+                if (player_alive && player_team != kCsTeamNone && player_team != bot.team) {
+                    const f32 dist_sq = vec_len_sq(math::sub(bot_eye, player_eye_g));
+                    if (dist_sq <= kBotMaxSightRangeSq && dist_sq < max_sight_sq) {
+                        has_enemy = true;
+                        enemy_is_player = true;
+                        enemy_bot_id = -1;
+                        enemy_pos = player_pos_g;
+                        best_enemy_dist = std::sqrt(dist_sq);
+                        bot.cached_enemy_pos_g = enemy_pos;
+                    }
+                }
+            } else if (bot.cached_enemy_bot_id >= 0) {
+                const CsBot* target_bot = find_bot(bot.cached_enemy_bot_id);
+                if (target_bot != nullptr && target_bot->alive && target_bot->team != bot.team) {
+                    const Vec3 target_eye{target_bot->pos_g.x, target_bot->pos_g.y, target_bot->pos_g.z + kEyeHeightOffset};
+                    const f32 dist_sq = vec_len_sq(math::sub(bot_eye, target_eye));
+                    if (dist_sq <= kBotMaxSightRangeSq && dist_sq < max_sight_sq) {
+                        has_enemy = true;
+                        enemy_is_player = false;
+                        enemy_bot_id = target_bot->id;
+                        enemy_pos = target_bot->pos_g;
+                        best_enemy_dist = std::sqrt(dist_sq);
+                        bot.cached_enemy_pos_g = enemy_pos;
+                    }
+                }
+            }
+            if (!has_enemy) {
+                bot.cached_enemy_visible = false;
+                bot.cached_enemy_is_player = false;
+                bot.cached_enemy_bot_id = -1;
+                bot.los_check_timer = 0.0f;
             }
         }
 
@@ -2576,6 +2665,13 @@ void CsMatchSystem::step_bots(
             }
         }
 
+        // Refresh stale A* path once path_recalc_timer expires
+        if (!nav_nodes_.empty() && bot.path_recalc_timer <= 0.0f &&
+            vec_dist_xy(bot.pos_g, bot.goal_g) > kNavGoalThreshold &&
+            (bot.nav_path.empty() || vec_dist_xy(bot.nav_path.back(), bot.goal_g) > 48.0f)) {
+            assign_bot_goal(bot, bot.goal_g, true);
+        }
+
         Vec3 wish_xy{};
         f32 move_speed = 210.0f;
         if (has_enemy && !wstats.is_melee) {
@@ -2683,7 +2779,7 @@ void CsMatchSystem::step_bots(
                 bot.strafe_dir = -bot.strafe_dir;
                 bot.steer_dir = -bot.steer_dir;
                 bot.detour_timer = 2.5f;
-                assign_bot_goal(bot, pick_bot_goal(bot));
+                assign_bot_goal(bot, pick_bot_goal(bot), true);
             }
         } else {
             bot.stuck_timer = 0.0f;
@@ -2737,6 +2833,7 @@ bool CsMatchSystem::damage_bot(
     }
 
     bot->health -= effective_dmg;
+    bot->los_check_timer = 0.0f;
     if (bot->health > 0.0f) {
         return false;
     }
@@ -2747,6 +2844,9 @@ bool CsMatchSystem::damage_bot(
     bot->anim_state = CsBotAnimState::Dead;
     bot->death_timer = 0.0f;
     bot->has_active_target = false;
+    bot->cached_enemy_visible = false;
+    bot->cached_enemy_is_player = false;
+    bot->cached_enemy_bot_id = -1;
     bot->investigate_timer = 0.0f;
     bot->nav_path.clear();
     bot->nav_path_idx = 0u;

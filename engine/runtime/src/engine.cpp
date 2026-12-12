@@ -386,6 +386,7 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("r_texture_filter", "1", "Texture filtering mode (0 = Retro Nearest, 1 = Linear)");
     console_.register_cvar("r_anisotropy", "8", "Anisotropic texture filtering level (1..16)");
     console_.register_cvar("r_dynamic", "1", "Enable dynamic lights such as flashlight and muzzle flash (0/1)");
+    console_.register_cvar("r_speeds", "0", "Show live renderer performance stats (CPU ms, draws, tris, culled) (0/1)");
     console_.register_cvar("r_fullbright", "0", "Disable lightmaps and render fullbright (0/1)");
     console_.register_cvar("r_overbright", "1.85", "GoldSrc lightmap overbright multiplier");
     console_.register_cvar("r_pvs", "1", "Enable BSP PVS leaf visibility culling (0/1)");
@@ -2589,17 +2590,17 @@ void Engine::update_pvs_if_needed(Vec3 camera_yup) {
         return;
     }
 
-    std::vector<u32> vis_indices;
-    std::vector<formats::BspDrawBatch> vis_bsp_batches;
-    if (!world_pvs_.build_visible_geometry(leaf, vis_indices, vis_bsp_batches)) {
+    scratch_pvs_indices_.clear();
+    scratch_pvs_bsp_batches_.clear();
+    if (!world_pvs_.build_visible_geometry(leaf, scratch_pvs_indices_, scratch_pvs_bsp_batches_)) {
         device_->update_world_indices(full_world_indices_, full_world_batches_);
         return;
     }
 
-    std::vector<rhi::WorldBatchData> gpu_batches;
-    gpu_batches.reserve(vis_bsp_batches.size() + animated_studios_.size() * 2u);
-    for (const auto& b : vis_bsp_batches) {
-        gpu_batches.push_back(rhi::WorldBatchData{
+    scratch_pvs_gpu_batches_.clear();
+    scratch_pvs_gpu_batches_.reserve(scratch_pvs_bsp_batches_.size() + animated_studios_.size() * 2u);
+    for (const auto& b : scratch_pvs_bsp_batches_) {
+        scratch_pvs_gpu_batches_.push_back(rhi::WorldBatchData{
             b.texture_index, b.first_index, b.index_count, b.is_sky, b.blend_mode, b.alpha, b.center_yup
         });
     }
@@ -2607,30 +2608,30 @@ void Engine::update_pvs_if_needed(Vec3 camera_yup) {
     // Append animated studio props so they remain visible alongside PVS-culled world
     for (const auto& inst : animated_studios_) {
         for (const auto& sb : inst.batches) {
-            const u32 first = static_cast<u32>(vis_indices.size());
-            vis_indices.insert(
-                vis_indices.end(),
+            const u32 first = static_cast<u32>(scratch_pvs_indices_.size());
+            scratch_pvs_indices_.insert(
+                scratch_pvs_indices_.end(),
                 inst.indices.begin() + sb.first_index,
                 inst.indices.begin() + sb.first_index + sb.index_count
             );
-            gpu_batches.push_back(rhi::WorldBatchData{sb.texture_index, first, sb.index_count, false});
+            scratch_pvs_gpu_batches_.push_back(rhi::WorldBatchData{sb.texture_index, first, sb.index_count, false});
         }
     }
 
     // Append static 3D world pickups so PVS never drops them
     for (const auto& pp : static_pickup_props_) {
         for (const auto& sb : pp.batches) {
-            const u32 first = static_cast<u32>(vis_indices.size());
-            vis_indices.insert(
-                vis_indices.end(),
+            const u32 first = static_cast<u32>(scratch_pvs_indices_.size());
+            scratch_pvs_indices_.insert(
+                scratch_pvs_indices_.end(),
                 pp.indices.begin() + sb.first_index,
                 pp.indices.begin() + sb.first_index + sb.index_count
             );
-            gpu_batches.push_back(rhi::WorldBatchData{sb.texture_index, first, sb.index_count, false});
+            scratch_pvs_gpu_batches_.push_back(rhi::WorldBatchData{sb.texture_index, first, sb.index_count, false});
         }
     }
 
-    device_->update_world_indices(vis_indices, gpu_batches);
+    device_->update_world_indices(scratch_pvs_indices_, scratch_pvs_gpu_batches_);
 }
 
 void Engine::update_animated_studios(f32 time_seconds) {
@@ -4487,6 +4488,23 @@ const Engine::CachedWorldMdl* Engine::get_or_load_world_mdl(std::string_view rel
                 }
             }
             entry.rest_min_y = min_y;
+            auto find_cached_seq = [&](std::initializer_list<const char*> kws) -> u32 {
+                for (const char* kw : kws) {
+                    for (u32 i = 0; i < static_cast<u32>(entry.model.sequences.size()); ++i) {
+                        const std::string lower = formats::to_lower_ascii(entry.model.sequences[i].name);
+                        if (lower.find(kw) != std::string::npos) return i;
+                    }
+                }
+                return 0u;
+            };
+            entry.seq_idle   = find_cached_seq({"idle1", "ref_aim_rifle", "ref_aim_onehanded", "idle"});
+            entry.seq_run    = find_cached_seq({"run", "walk", "ref_aim_rifle"});
+            entry.seq_walk   = find_cached_seq({"walk", "run", "idle1", "idle"});
+            entry.seq_crouch = find_cached_seq({"crouch_aim_rifle", "crouch_idle", "crouch_run", "crouch"});
+            entry.seq_shoot  = find_cached_seq({"ref_shoot_rifle", "ref_shoot_mp5", "ref_shoot_onehanded", "shoot", "run"});
+            entry.seq_reload = find_cached_seq({"ref_reload_rifle", "ref_reload_onehanded", "reload", "idle1", "idle"});
+            entry.seq_plant  = find_cached_seq({"crouch_aim_c4", "crouch_idle", "crouch"});
+            entry.seq_dead   = find_cached_seq({"death1", "death2", "death3", "head", "gutshot", "die"});
             entry.valid = true;
             dyn_tex_atlas_dirty_ = true;
         }
@@ -4516,7 +4534,8 @@ void Engine::rebuild_dynamic_entity_texture_atlas() {
     }
 }
 
-void Engine::update_remote_player_meshes() {
+void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect) {
+    last_culled_entities_ = 0u;
     if (!device_) return;
     const bool has_cs_entities =
         !cs_match_.bots().empty() || !cs_match_.hostages().empty() ||
@@ -4738,14 +4757,30 @@ void Engine::update_remote_player_meshes() {
     }
     rebuild_dynamic_entity_texture_atlas();
 
-    auto find_mdl_seq = [](const formats::Mdl10Model& mdl, std::initializer_list<const char*> kws) -> std::optional<u32> {
-        for (const char* kw : kws) {
-            for (u32 i = 0; i < static_cast<u32>(mdl.sequences.size()); ++i) {
-                const std::string lower = formats::to_lower_ascii(mdl.sequences[i].name);
-                if (lower.find(kw) != std::string::npos) return i;
-            }
-        }
-        return std::nullopt;
+    // Fast view-frustum sphere culling (Y-up camera basis matching VulkanDevice projection)
+    const f32 cam_cy = std::cos(cam.camera_yaw);
+    const f32 cam_sy = std::sin(cam.camera_yaw);
+    const f32 cam_cp = std::cos(cam.camera_pitch);
+    const f32 cam_sp = std::sin(cam.camera_pitch);
+    const Vec3 cam_fwd{cam_sy * cam_cp, cam_sp, -cam_cy * cam_cp};
+    const Vec3 cam_right{cam_cy, 0.0f, cam_sy};
+    const Vec3 cam_up{-cam_sy * cam_sp, cam_cp, cam_cy * cam_sp};
+    const f32 half_fov_rad = std::clamp(cam.fov_degrees, 30.0f, 130.0f) * 0.5f * (math::kPi / 180.0f);
+    const f32 tan_v = std::tan(half_fov_rad) * 1.18f; // generous +18% margin so weapons/limbs never pop
+    const f32 tan_h = tan_v * std::max(0.5f, aspect);
+    auto is_sphere_visible = [&](Vec3 center_y, f32 radius) -> bool {
+        if (!cam.use_free_camera) return true;
+        const Vec3 d{center_y.x - cam.camera_position.x,
+                     center_y.y - cam.camera_position.y,
+                     center_y.z - cam.camera_position.z};
+        const f32 z = d.x * cam_fwd.x + d.y * cam_fwd.y + d.z * cam_fwd.z;
+        if (z < -radius || z > 6000.0f + radius) return false;
+        const f32 z_pos = std::max(1.0f, z);
+        const f32 x = d.x * cam_right.x + d.y * cam_right.y + d.z * cam_right.z;
+        if (std::abs(x) > z_pos * tan_h + radius * 1.45f) return false;
+        const f32 y = d.x * cam_up.x + d.y * cam_up.y + d.z * cam_up.z;
+        if (std::abs(y) > z_pos * tan_v + radius * 1.45f) return false;
+        return true;
     };
 
     auto emit_animated_mdl = [&](const CachedWorldMdl* wm, Vec3 feet_y, f32 yaw_goldsrc, u32 seq, f32 anim_time) -> bool {
@@ -4818,40 +4853,44 @@ void Engine::update_remote_player_meshes() {
         return true;
     };
 
-    // Render Offline Counter-Strike Bots (real animated CS 1.6 CT/T .mdl + held w_*.mdl weapon!)
+    // Render Offline Counter-Strike Bots (frustum-culled, cached sequences, real animated CS 1.6 CT/T .mdl + held w_*.mdl!)
     for (const auto& bot : cs_match_.bots()) {
         if (!bot.alive && bot.death_timer >= 3.5f) continue;
         const Vec3 center_y = physics::BspCollisionWorld::goldsrc_to_yup(bot.pos_g);
+        if (!is_sphere_visible(center_y, 72.0f)) {
+            ++last_culled_entities_;
+            continue;
+        }
         const Vec3 feet_y{center_y.x, center_y.y - 36.0f, center_y.z};
         const CachedWorldMdl* bmdl = resolve_bot_mdl(bot);
         bool drew_mdl = false;
         if (bmdl && bmdl->valid && !bmdl->model.batches.empty()) {
-            u32 seq = 0u;
+            u32 seq = bmdl->seq_idle;
             f32 anim_t = bot.anim_phase;
             switch (bot.anim_state) {
                 case world::CsBotAnimState::Dead:
-                    seq = find_mdl_seq(bmdl->model, {"death1", "death2", "death3", "head", "gutshot", "die"}).value_or(0u);
+                    seq = bmdl->seq_dead;
                     anim_t = bot.death_timer;
                     break;
                 case world::CsBotAnimState::Plant:
                 case world::CsBotAnimState::Defuse:
-                    seq = find_mdl_seq(bmdl->model, {"crouch_aim_c4", "crouch_idle", "crouch"}).value_or(0u);
+                    seq = bmdl->seq_plant;
                     break;
                 case world::CsBotAnimState::Crouch:
-                    seq = find_mdl_seq(bmdl->model, {"crouch_aim_rifle", "crouch_idle", "crouch_run", "crouch"}).value_or(0u);
+                    seq = bmdl->seq_crouch;
                     break;
                 case world::CsBotAnimState::Shoot:
-                    seq = find_mdl_seq(bmdl->model, {"ref_shoot_rifle", "ref_shoot_mp5", "ref_shoot_onehanded", "shoot", "run"}).value_or(0u);
+                    seq = bmdl->seq_shoot;
                     break;
                 case world::CsBotAnimState::Reload:
-                    seq = find_mdl_seq(bmdl->model, {"ref_reload_rifle", "ref_reload_onehanded", "reload", "idle1", "idle"}).value_or(0u);
+                    seq = bmdl->seq_reload;
                     break;
                 case world::CsBotAnimState::Run:
-                    seq = find_mdl_seq(bmdl->model, {"run", "walk", "ref_aim_rifle"}).value_or(0u);
+                    seq = bmdl->seq_run;
                     break;
                 case world::CsBotAnimState::Idle:
                 default:
-                    seq = find_mdl_seq(bmdl->model, {"idle1", "ref_aim_rifle", "ref_aim_onehanded", "idle"}).value_or(0u);
+                    seq = bmdl->seq_idle;
                     break;
             }
             drew_mdl = emit_animated_mdl(bmdl, feet_y, bot.yaw_rad, seq, anim_t);
@@ -4890,18 +4929,20 @@ void Engine::update_remote_player_meshes() {
         }
     }
 
-    // Render Hostages (authentic models/hostage.mdl or models/scientist.mdl with walk/idle animation!)
+    // Render Hostages (frustum-culled, cached sequences, authentic models/hostage.mdl or models/scientist.mdl!)
     for (const auto& h : cs_match_.hostages()) {
         if (!h.alive || h.rescued) continue;
         const Vec3 center_y = physics::BspCollisionWorld::goldsrc_to_yup(h.origin_g);
+        if (!is_sphere_visible(center_y, 70.0f)) {
+            ++last_culled_entities_;
+            continue;
+        }
         const Vec3 feet_y{center_y.x, center_y.y - 36.0f, center_y.z};
         const CachedWorldMdl* hmdl = resolve_hostage_mdl(h);
         bool drew_mdl = false;
         if (hmdl && hmdl->valid && !hmdl->model.batches.empty()) {
             const bool moving = (h.following_player || h.following_bot_id >= 0);
-            const u32 seq = moving
-                ? find_mdl_seq(hmdl->model, {"run", "walk", "idle1", "idle"}).value_or(0u)
-                : find_mdl_seq(hmdl->model, {"idle1", "idle2", "idle"}).value_or(0u);
+            const u32 seq = moving ? hmdl->seq_walk : hmdl->seq_idle;
             drew_mdl = emit_animated_mdl(hmdl, feet_y, h.yaw_rad, seq, h.anim_phase);
         }
         if (!drew_mdl) {
@@ -4927,9 +4968,13 @@ void Engine::update_remote_player_meshes() {
         }
     }
 
-    // Render Dropped Weapons & C4 (authentic models/w_*.mdl or realistic gun silhouette fallback)
+    // Render Dropped Weapons & C4 (frustum-culled, authentic models/w_*.mdl or gun silhouette fallback)
     for (const auto& dw : cs_match_.dropped_weapons()) {
         const Vec3 dw_y = physics::BspCollisionWorld::goldsrc_to_yup(dw.pos_g);
+        if (!is_sphere_visible(dw_y, 32.0f)) {
+            ++last_culled_entities_;
+            continue;
+        }
         const std::string wm_path = !dw.worldmodel_path.empty() ? dw.worldmodel_path : (dw.is_c4 ? "models/w_c4.mdl" : "");
         const CachedWorldMdl* wm = wm_path.empty() ? nullptr : get_or_load_world_mdl(wm_path);
         const f32 yaw = static_cast<f32>(dw.id) * 1.15f;
@@ -4994,7 +5039,42 @@ void Engine::update_remote_player_meshes() {
         }
     }
 
-    device_->update_dynamic_entities(scratch_remote_verts_, scratch_remote_batches_);
+    // Merge batches sharing the same texture_index to collapse draw calls & descriptor binds
+    if (scratch_remote_batches_.size() > 1u) {
+        std::sort(
+            scratch_remote_batches_.begin(),
+            scratch_remote_batches_.end(),
+            [](const rhi::WorldBatchData& a, const rhi::WorldBatchData& b) {
+                if (a.texture_index != b.texture_index) return a.texture_index < b.texture_index;
+                return a.first_index < b.first_index;
+            }
+        );
+        scratch_merged_verts_.clear();
+        scratch_merged_verts_.reserve(scratch_remote_verts_.size());
+        scratch_merged_batches_.clear();
+        for (const auto& b : scratch_remote_batches_) {
+            if (b.index_count == 0u || b.first_index + b.index_count > scratch_remote_verts_.size()) continue;
+            const u32 dst_first = static_cast<u32>(scratch_merged_verts_.size());
+            scratch_merged_verts_.insert(
+                scratch_merged_verts_.end(),
+                scratch_remote_verts_.begin() + b.first_index,
+                scratch_remote_verts_.begin() + b.first_index + b.index_count
+            );
+            if (!scratch_merged_batches_.empty() &&
+                scratch_merged_batches_.back().texture_index == b.texture_index &&
+                scratch_merged_batches_.back().blend_mode == b.blend_mode &&
+                scratch_merged_batches_.back().is_sky == b.is_sky) {
+                scratch_merged_batches_.back().index_count += b.index_count;
+            } else {
+                rhi::WorldBatchData mb = b;
+                mb.first_index = dst_first;
+                scratch_merged_batches_.push_back(mb);
+            }
+        }
+        device_->update_dynamic_entities(scratch_merged_verts_, scratch_merged_batches_);
+    } else {
+        device_->update_dynamic_entities(scratch_remote_verts_, scratch_remote_batches_);
+    }
 }
 
 bool Engine::should_mirror_viewmodel_x() const noexcept {
@@ -6385,9 +6465,13 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         effective.fullbright_mode = true;
     }
 
+    const auto cpu_frame_start = std::chrono::steady_clock::now();
+    const auto disp_pre = device_->display_extent();
+    const f32 aspect_pre = static_cast<f32>(std::max(1u, disp_pre.width)) /
+                           static_cast<f32>(std::max(1u, disp_pre.height));
     update_pvs_if_needed(effective.camera_position);
     update_animated_studios(effective.time_seconds);
-    update_remote_player_meshes();
+    update_remote_player_meshes(effective, aspect_pre);
     upload_active_viewmodel();
     update_viewmodel_animation();
     last_frame_time_ = effective.time_seconds;
@@ -6726,6 +6810,21 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 " | ~ CONSOLE: vm_offset_y / vm_pitch / vm_yaw / vm_reset"
             );
         }
+        if (console_.get_bool("r_speeds", false)) {
+            const auto fstats = device_->last_frame_stats();
+            char rbuf[160];
+            std::snprintf(
+                rbuf, sizeof(rbuf),
+                "R_SPEEDS: %.2fms | DRAWS: %u (W:%u D:%u) | TRIS: %.1fk | CULLED: %u",
+                cpu_frame_ms_,
+                fstats.draw_calls,
+                fstats.world_batches,
+                fstats.dyn_batches,
+                static_cast<f32>(fstats.triangles) * 0.001f,
+                last_culled_entities_
+            );
+            st.debug_lines.push_back(rbuf);
+        }
         hud_.draw_goldsrc_hud(st);
 
         if (client_bridge_.is_loaded()) {
@@ -6740,30 +6839,34 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     }
 
     const auto& hud_v = hud_.vertices();
-    std::vector<rhi::HudVertexData> gpu_hud;
-    gpu_hud.reserve(hud_v.size());
+    scratch_hud_verts_.clear();
+    scratch_hud_verts_.reserve(hud_v.size());
     for (const auto& v : hud_v) {
-        gpu_hud.push_back(rhi::HudVertexData{
+        scratch_hud_verts_.push_back(rhi::HudVertexData{
             {v.pos[0], v.pos[1]},
             {v.uv[0], v.uv[1]},
             {v.color[0], v.color[1], v.color[2], v.color[3]}
         });
     }
-    device_->update_hud_vertices(gpu_hud);
+    device_->update_hud_vertices(scratch_hud_verts_);
     const auto& hud_b = hud_.batches();
-    std::vector<rhi::HudDrawBatch> gpu_batches;
-    gpu_batches.reserve(hud_b.size());
+    scratch_hud_batches_.clear();
+    scratch_hud_batches_.reserve(hud_b.size());
     for (const auto& b : hud_b) {
-        gpu_batches.push_back(rhi::HudDrawBatch{
+        scratch_hud_batches_.push_back(rhi::HudDrawBatch{
             b.first_vertex,
             b.vertex_count,
             static_cast<rhi::UiTextureSlot>(b.texture),
             b.additive
         });
     }
-    device_->update_hud_batches(gpu_batches);
+    device_->update_hud_batches(scratch_hud_batches_);
 
     const bool ok = device_->render_demo_frame(effective);
+    const f32 frame_ms = std::chrono::duration<f32, std::milli>(
+        std::chrono::steady_clock::now() - cpu_frame_start
+    ).count();
+    cpu_frame_ms_ = (cpu_frame_ms_ <= 0.001f) ? frame_ms : (cpu_frame_ms_ * 0.88f + frame_ms * 0.12f);
     if (ok) {
         ++frame_index_;
     }

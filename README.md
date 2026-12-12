@@ -11,7 +11,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#-downloads) · [What's New in v0.8.20](#-whats-new-in-v0820) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#-downloads) · [What's New in v0.8.21](#-whats-new-in-v0821) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -25,15 +25,23 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.20-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.8.20-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
-| **Linux x64** | `goldsrc-reborn-v0.8.20-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.8.21-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.8.21-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — select `/valve/` from the Main Menu or pass `--base=<path>` |
+| **Linux x64** | `goldsrc-reborn-v0.8.21-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## What's New in `v0.8.20` — Dedicated Bot Models & Tactical AI, Graphics Settings & Desktop Fullscreen
+## What's New in `v0.8.21` — Major Performance & Optimization Pass (Vulkan, Skinning, Bot AI & Frame Loop)
+
+- **Batched Vulkan Texture Uploads & Hardware Mipmaps:** Replaced per-texture synchronous `vkQueueWaitIdle` stalls with a batched staging uploader (`create_texture_images_batch`, up to 64 MB per single command buffer submission) and automatic GPU `vkCmdBlitImage` mipmap chains (`minLod = 0`, `maxLod = VK_LOD_CLAMP_NONE`) for world, bot, weapon, and viewmodel textures — dramatically speeding up map loads and boosting texture cache locality on Adreno/Mali mobile GPUs.
+- **`DEVICE_LOCAL` VRAM World Buffers:** Moved BSP static world vertex and index buffers into `VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT` VRAM with race-free per-frame staging uploads for dynamic PVS index updates and animated brush/studio slices.
+- **Frustum Culling, Cached Sequences & Dynamic Batch Merging:** Bots, hostages, and dropped weapons outside the camera view frustum now skip skeletal skinning and vertex emission completely; `.mdl` animation sequence IDs are pre-cached once on load (zero per-frame string scanning); and dynamic entity draw batches sharing the same texture are automatically merged to collapse Vulkan draw calls and descriptor binds.
+- **Zero-Allocation MDL10 Skinning, A\* Pathfinding & Frame Loop:** Replaced per-call heap allocations in `evaluate_mdl10_pose` with a 128-bone stack buffer (`std::array<BoneTransform, 128>`), promoted A\* pathfinding buffers (`nav_g_score_`, `nav_came_from_`, `nav_closed_`, `nav_open_`) and PVS/HUD upload buffers to persistent scratch storage, and staggered bot LOS scans (~13 Hz round-robin with fast squared-distance early-out and instant wake on damage or gunfire) + throttled A\* re-pathing for smooth frame pacing with high bot counts.
+- **Live Renderer Profiler (`r_speeds 1`):** Added `rhi::FrameStats` and the classic `r_speeds` CVar to display live smoothed CPU frame time (`ms`), draw calls (world + dynamic), triangle count, and frustum-culled entity count directly on the HUD.
+
+### Previous Release (`v0.8.20` — Dedicated Bot Models & Tactical AI, Graphics Settings & Desktop Fullscreen)
 
 - **Authentic Animated CS 1.6 Bot & Hostage Models + Held Weapons:** Replaced blocky placeholder bot boxes with real skeletal-animated GoldSrc `.mdl` player models (`urban`, `gsg9`, `sas`, `gign` for Counter-Terrorists; `terror`, `leet`, `arctic`, `guerilla` for Terrorists) and hostage models (`hostage.mdl` / `scientist.mdl`), complete with automatic floor alignment, full animation state transitions (`Idle`, `Run`, `Crouch`, `Shoot`, `Reload`, `Plant`, `Defuse`, and `Dead` corpse animations held for 3.5s), and each living bot holding its real equipped `models/w_*.mdl` weapon (or `w_c4.mdl` while planting).
 - **BSP NavGraph A* Pathfinding & Tactical Bot Behaviour:** Added automatic BSP walkable navigation graph generation (`build_nav_graph`, flood-fill up to 384 nodes with stair step-up validation) and A* pathfinding (`find_nav_path`) so bots route around walls, corridors, bombsites, and hostage zones cleanly instead of walking into obstacles. Upgraded combat AI with difficulty-tuned reaction times (`Easy`–`Expert`), realistic magazine tracking & 2.1s reload cycles (`items/9mmclip1.wav`), controlled 3–5 shot rifle bursts, lateral combat strafing with collision checks, tactical crouching (+18% accuracy), strategic HE/Flashbang throws, gunfire sound awareness (`alert_sound`), and team CS radio callouts (`enemys`, `fireinhole`, `ct_inpos`, `stormfront`).

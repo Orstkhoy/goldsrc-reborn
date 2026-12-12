@@ -545,6 +545,10 @@ public:
         return requested_anisotropy_;
     }
 
+    [[nodiscard]] FrameStats last_frame_stats() const noexcept override {
+        return last_frame_stats_;
+    }
+
     Result<bool> upload_hud_font(const WorldTextureData& atlas) override {
         return upload_ui_texture(UiTextureSlot::Font, atlas);
     }
@@ -655,14 +659,9 @@ public:
             return Error{"Failed to upload viewmodel white texture"};
         }
 
-        vm_textures_.reserve(vm.textures.size());
-        for (const auto& t : vm.textures) {
-            GpuTexture gpu_t{};
-            if (!upload_rgba8_texture(t, gpu_t)) {
-                destroy_viewmodel_resources();
-                return Error{"Failed to upload viewmodel skin texture"};
-            }
-            vm_textures_.push_back(gpu_t);
+        if (!create_texture_images_batch(vm.textures, true, vm_textures_)) {
+            destroy_viewmodel_resources();
+            return Error{"Failed to upload viewmodel skin textures"};
         }
 
         const u32 tex_count = static_cast<u32>(vm_textures_.size());
@@ -729,14 +728,9 @@ public:
             }
         }
 
-        dyn_ent_model_textures_.reserve(textures.size());
-        for (const auto& t : textures) {
-            GpuTexture gpu_t{};
-            if (!upload_rgba8_texture(t, gpu_t)) {
-                destroy_dynamic_entity_model_textures();
-                return Error{"Failed to upload player MDL texture"};
-            }
-            dyn_ent_model_textures_.push_back(gpu_t);
+        if (!create_texture_images_batch(textures, true, dyn_ent_model_textures_)) {
+            destroy_dynamic_entity_model_textures();
+            return Error{"Failed to upload player MDL textures"};
         }
 
         const u32 tex_count = static_cast<u32>(dyn_ent_model_textures_.size());
@@ -1026,46 +1020,152 @@ public:
         const VkDeviceSize vb_size = static_cast<VkDeviceSize>(world.vertices.size() * sizeof(WorldVertexData));
         const VkDeviceSize ib_size = static_cast<VkDeviceSize>(world.indices.size() * sizeof(u32));
 
+        // Prefer DEVICE_LOCAL VRAM for static world vertex/index buffers; fall back gracefully to HOST_VISIBLE.
+        bool vb_device_local = true;
         for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
-            if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, world_vb_[i], world_vb_mem_[i])) {
-                destroy_world_resources();
-                return Error{"Failed to allocate BSP world vertex buffer"};
+            if (!create_buffer(
+                    vb_size,
+                    VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                    world_vb_[i],
+                    world_vb_mem_[i])) {
+                vb_device_local = false;
+                for (u32 j = 0; j < kMaxFramesInFlight; ++j) {
+                    if (world_vb_[j] != VK_NULL_HANDLE) { vkDestroyBuffer(device_, world_vb_[j], nullptr); world_vb_[j] = VK_NULL_HANDLE; }
+                    if (world_vb_mem_[j] != VK_NULL_HANDLE) { vkFreeMemory(device_, world_vb_mem_[j], nullptr); world_vb_mem_[j] = VK_NULL_HANDLE; }
+                }
+                break;
             }
-            if (vkMapMemory(device_, world_vb_mem_[i], 0, vb_size, 0, &world_vb_mapped_[i]) != VK_SUCCESS) {
-                destroy_world_resources();
-                return Error{"Failed to map BSP world vertex buffer"};
-            }
-            std::memcpy(world_vb_mapped_[i], world.vertices.data(), static_cast<std::size_t>(vb_size));
         }
+        if (!vb_device_local) {
+            for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+                if (!create_buffer(vb_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host_flags, world_vb_[i], world_vb_mem_[i])) {
+                    destroy_world_resources();
+                    return Error{"Failed to allocate BSP world vertex buffer"};
+                }
+                if (vkMapMemory(device_, world_vb_mem_[i], 0, vb_size, 0, &world_vb_mapped_[i]) != VK_SUCCESS) {
+                    destroy_world_resources();
+                    return Error{"Failed to map BSP world vertex buffer"};
+                }
+                std::memcpy(world_vb_mapped_[i], world.vertices.data(), static_cast<std::size_t>(vb_size));
+            }
+        }
+        world_vb_device_local_ = vb_device_local;
         world_vb_capacity_ = world.vertices.size();
 
+        bool ib_device_local = true;
         for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
-            if (!create_buffer(ib_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, host_flags, world_ib_[i], world_ib_mem_[i])) {
-                destroy_world_resources();
-                return Error{"Failed to allocate BSP world index buffer"};
+            if (!create_buffer(
+                    ib_size,
+                    VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                    world_ib_[i],
+                    world_ib_mem_[i])) {
+                ib_device_local = false;
+                for (u32 j = 0; j < kMaxFramesInFlight; ++j) {
+                    if (world_ib_[j] != VK_NULL_HANDLE) { vkDestroyBuffer(device_, world_ib_[j], nullptr); world_ib_[j] = VK_NULL_HANDLE; }
+                    if (world_ib_mem_[j] != VK_NULL_HANDLE) { vkFreeMemory(device_, world_ib_mem_[j], nullptr); world_ib_mem_[j] = VK_NULL_HANDLE; }
+                }
+                break;
             }
-            if (vkMapMemory(device_, world_ib_mem_[i], 0, ib_size, 0, &world_ib_mapped_[i]) != VK_SUCCESS) {
-                destroy_world_resources();
-                return Error{"Failed to map BSP world index buffer"};
-            }
-            std::memcpy(world_ib_mapped_[i], world.indices.data(), static_cast<std::size_t>(ib_size));
         }
+        if (!ib_device_local) {
+            for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+                if (!create_buffer(ib_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, host_flags, world_ib_[i], world_ib_mem_[i])) {
+                    destroy_world_resources();
+                    return Error{"Failed to allocate BSP world index buffer"};
+                }
+                if (vkMapMemory(device_, world_ib_mem_[i], 0, ib_size, 0, &world_ib_mapped_[i]) != VK_SUCCESS) {
+                    destroy_world_resources();
+                    return Error{"Failed to map BSP world index buffer"};
+                }
+                std::memcpy(world_ib_mapped_[i], world.indices.data(), static_cast<std::size_t>(ib_size));
+            }
+        }
+        world_ib_device_local_ = ib_device_local;
         world_ib_capacity_ = world.indices.size();
         world_ib_dirty_mask_ = 0u;
+
+        // Upload DEVICE_LOCAL world geometry via one temporary staging buffer and a single copy command buffer.
+        if (world_vb_device_local_ || world_ib_device_local_) {
+            const VkDeviceSize vb_stage_offset = 0;
+            const VkDeviceSize ib_stage_offset = world_vb_device_local_ ? ((vb_size + 3u) & ~VkDeviceSize{3u}) : 0;
+            const VkDeviceSize total_stage_size =
+                (world_vb_device_local_ ? vb_size : 0) +
+                (world_ib_device_local_ ? ((world_vb_device_local_ ? (ib_stage_offset - vb_size) : 0) + ib_size) : 0);
+
+            VkBuffer staging_buf = VK_NULL_HANDLE;
+            VkDeviceMemory staging_mem = VK_NULL_HANDLE;
+            if (!create_buffer(total_stage_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host_flags, staging_buf, staging_mem)) {
+                destroy_world_resources();
+                return Error{"Failed to allocate staging buffer for BSP world geometry"};
+            }
+
+            void* stage_mapped = nullptr;
+            bool stage_ok = vkMapMemory(device_, staging_mem, 0, total_stage_size, 0, &stage_mapped) == VK_SUCCESS;
+            if (stage_ok) {
+                auto* dst_bytes = static_cast<u8*>(stage_mapped);
+                if (world_vb_device_local_) {
+                    std::memcpy(dst_bytes + vb_stage_offset, world.vertices.data(), static_cast<std::size_t>(vb_size));
+                }
+                if (world_ib_device_local_) {
+                    std::memcpy(dst_bytes + ib_stage_offset, world.indices.data(), static_cast<std::size_t>(ib_size));
+                }
+                vkUnmapMemory(device_, staging_mem);
+
+                VkCommandBufferAllocateInfo cmd_ai{
+                    VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, command_pool_, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1u
+                };
+                VkCommandBuffer cmd = VK_NULL_HANDLE;
+                stage_ok = vkAllocateCommandBuffers(device_, &cmd_ai, &cmd) == VK_SUCCESS;
+                if (stage_ok) {
+                    VkCommandBufferBeginInfo bi{
+                        VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr
+                    };
+                    stage_ok = vkBeginCommandBuffer(cmd, &bi) == VK_SUCCESS;
+                    if (stage_ok) {
+                        for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+                            if (world_vb_device_local_) {
+                                VkBufferCopy region{vb_stage_offset, 0u, vb_size};
+                                vkCmdCopyBuffer(cmd, staging_buf, world_vb_[i], 1u, &region);
+                            }
+                            if (world_ib_device_local_) {
+                                VkBufferCopy region{ib_stage_offset, 0u, ib_size};
+                                vkCmdCopyBuffer(cmd, staging_buf, world_ib_[i], 1u, &region);
+                            }
+                        }
+                        stage_ok = vkEndCommandBuffer(cmd) == VK_SUCCESS;
+                    }
+                    if (stage_ok) {
+                        VkSubmitInfo submit{};
+                        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+                        submit.commandBufferCount = 1u;
+                        submit.pCommandBuffers = &cmd;
+                        stage_ok = vkQueueSubmit(graphics_queue_, 1u, &submit, VK_NULL_HANDLE) == VK_SUCCESS;
+                        if (stage_ok) {
+                            vkQueueWaitIdle(graphics_queue_);
+                        }
+                    }
+                    vkFreeCommandBuffers(device_, command_pool_, 1u, &cmd);
+                }
+            }
+            vkDestroyBuffer(device_, staging_buf, nullptr);
+            vkFreeMemory(device_, staging_mem, nullptr);
+
+            if (!stage_ok) {
+                destroy_world_resources();
+                return Error{"Failed to upload BSP world geometry to DEVICE_LOCAL memory"};
+            }
+        }
 
         if (!upload_rgba8_texture(world.lightmap_atlas, world_lightmap_)) {
             destroy_world_resources();
             return Error{"Failed to upload BSP lightmap atlas texture"};
         }
 
-        world_textures_.reserve(world.textures.size());
-        for (const auto& t : world.textures) {
-            GpuTexture gpu_tex{};
-            if (!upload_rgba8_texture(t, gpu_tex)) {
-                destroy_world_resources();
-                return Error{"Failed to upload BSP diffuse texture"};
-            }
-            world_textures_.push_back(gpu_tex);
+        if (!create_texture_images_batch(world.textures, true, world_textures_)) {
+            destroy_world_resources();
+            return Error{"Failed to upload BSP diffuse textures"};
         }
 
         const u32 tex_count = static_cast<u32>(world_textures_.size());
@@ -1745,6 +1845,339 @@ private:
         return ok;
     }
 
+    bool create_texture_images_batch(
+        std::span<const WorldTextureData> textures,
+        bool generate_mipmaps,
+        std::vector<GpuTexture>& out_textures
+    ) {
+        out_textures.clear();
+        if (textures.empty()) {
+            return true;
+        }
+
+        bool can_blit_mips = false;
+        VkFilter blit_filter = VK_FILTER_LINEAR;
+        if (generate_mipmaps) {
+            VkFormatProperties fmt_props{};
+            vkGetPhysicalDeviceFormatProperties(physical_device_, VK_FORMAT_R8G8B8A8_UNORM, &fmt_props);
+            const VkFormatFeatureFlags required_blit =
+                VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+            can_blit_mips = (fmt_props.optimalTilingFeatures & required_blit) == required_blit;
+            if ((fmt_props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) == 0) {
+                blit_filter = VK_FILTER_NEAREST;
+            }
+        }
+
+        struct BatchTexItem {
+            u32 width = 0;
+            u32 height = 0;
+            u32 mip_levels = 1;
+            VkDeviceSize byte_size = 0;
+            VkDeviceSize staging_offset = 0;
+        };
+
+        std::vector<BatchTexItem> items;
+        items.reserve(textures.size());
+        for (const auto& src : textures) {
+            if (src.width == 0 || src.height == 0) {
+                return false;
+            }
+            const u64 pixel_count = static_cast<u64>(src.width) * static_cast<u64>(src.height);
+            if (pixel_count > std::numeric_limits<u64>::max() / 4u) {
+                return false;
+            }
+            const VkDeviceSize byte_size = static_cast<VkDeviceSize>(pixel_count * 4u);
+            if (byte_size > static_cast<VkDeviceSize>(std::numeric_limits<std::size_t>::max()) ||
+                static_cast<VkDeviceSize>(src.rgba8.size()) < byte_size) {
+                return false;
+            }
+            u32 mip_levels = 1u;
+            if (can_blit_mips) {
+                const u32 max_dim = std::max(src.width, src.height);
+                mip_levels = static_cast<u32>(std::floor(std::log2(static_cast<double>(max_dim)))) + 1u;
+                if (mip_levels < 1u) {
+                    mip_levels = 1u;
+                }
+            }
+            items.push_back(BatchTexItem{src.width, src.height, mip_levels, byte_size, 0u});
+        }
+
+        out_textures.resize(textures.size());
+        auto cleanup_all = [&]() {
+            for (auto& t : out_textures) {
+                destroy_gpu_texture(t);
+            }
+            out_textures.clear();
+        };
+
+        constexpr VkDeviceSize kMaxChunkBytes = 64ull * 1024ull * 1024ull;
+        std::size_t chunk_start = 0;
+        while (chunk_start < items.size()) {
+            VkDeviceSize chunk_bytes = 0;
+            std::size_t chunk_end = chunk_start;
+            while (chunk_end < items.size()) {
+                const VkDeviceSize aligned_offset = (chunk_bytes + 3u) & ~VkDeviceSize{3u};
+                const VkDeviceSize next_bytes = aligned_offset + items[chunk_end].byte_size;
+                if (chunk_end > chunk_start && next_bytes > kMaxChunkBytes) {
+                    break;
+                }
+                items[chunk_end].staging_offset = aligned_offset;
+                chunk_bytes = next_bytes;
+                ++chunk_end;
+            }
+
+            VkBuffer staging_buf = VK_NULL_HANDLE;
+            VkDeviceMemory staging_mem = VK_NULL_HANDLE;
+            if (!create_buffer(
+                    chunk_bytes,
+                    VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                    staging_buf,
+                    staging_mem)) {
+                cleanup_all();
+                return false;
+            }
+
+            void* mapped = nullptr;
+            if (vkMapMemory(device_, staging_mem, 0, chunk_bytes, 0, &mapped) != VK_SUCCESS) {
+                vkDestroyBuffer(device_, staging_buf, nullptr);
+                vkFreeMemory(device_, staging_mem, nullptr);
+                cleanup_all();
+                return false;
+            }
+            auto* dst_base = static_cast<u8*>(mapped);
+            for (std::size_t i = chunk_start; i < chunk_end; ++i) {
+                std::memcpy(
+                    dst_base + items[i].staging_offset,
+                    textures[i].rgba8.data(),
+                    static_cast<std::size_t>(items[i].byte_size)
+                );
+            }
+            vkUnmapMemory(device_, staging_mem);
+
+            bool ok = true;
+            for (std::size_t i = chunk_start; i < chunk_end && ok; ++i) {
+                const auto& item = items[i];
+                auto& tex = out_textures[i];
+
+                VkImageCreateInfo img_ci{};
+                img_ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+                img_ci.imageType = VK_IMAGE_TYPE_2D;
+                img_ci.format = VK_FORMAT_R8G8B8A8_UNORM;
+                img_ci.extent = {item.width, item.height, 1u};
+                img_ci.mipLevels = item.mip_levels;
+                img_ci.arrayLayers = 1u;
+                img_ci.samples = VK_SAMPLE_COUNT_1_BIT;
+                img_ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+                img_ci.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                               (item.mip_levels > 1u ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u);
+                img_ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+                img_ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+                ok = vkCreateImage(device_, &img_ci, nullptr, &tex.image) == VK_SUCCESS;
+                if (ok) {
+                    VkMemoryRequirements req{};
+                    vkGetImageMemoryRequirements(device_, tex.image, &req);
+                    const u32 mem_type = find_memory_type(
+                        physical_device_, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+                    );
+                    ok = (mem_type != std::numeric_limits<u32>::max());
+                    if (ok) {
+                        VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, req.size, mem_type};
+                        ok = vkAllocateMemory(device_, &alloc, nullptr, &tex.memory) == VK_SUCCESS &&
+                             vkBindImageMemory(device_, tex.image, tex.memory, 0) == VK_SUCCESS;
+                    }
+                }
+            }
+
+            if (ok) {
+                VkCommandBufferAllocateInfo cmd_ai{
+                    VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, command_pool_, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1u
+                };
+                VkCommandBuffer cmd = VK_NULL_HANDLE;
+                ok = vkAllocateCommandBuffers(device_, &cmd_ai, &cmd) == VK_SUCCESS;
+                if (ok) {
+                    VkCommandBufferBeginInfo bi{
+                        VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr
+                    };
+                    ok = vkBeginCommandBuffer(cmd, &bi) == VK_SUCCESS;
+                    if (ok) {
+                        const std::size_t chunk_count = chunk_end - chunk_start;
+                        std::vector<VkImageMemoryBarrier> init_barriers;
+                        init_barriers.reserve(chunk_count);
+                        for (std::size_t i = chunk_start; i < chunk_end; ++i) {
+                            VkImageMemoryBarrier b{};
+                            b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                            b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                            b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                            b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                            b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                            b.image = out_textures[i].image;
+                            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, items[i].mip_levels, 0u, 1u};
+                            b.srcAccessMask = 0;
+                            b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                            init_barriers.push_back(b);
+                        }
+                        vkCmdPipelineBarrier(
+                            cmd,
+                            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            0,
+                            0, nullptr,
+                            0, nullptr,
+                            static_cast<u32>(init_barriers.size()),
+                            init_barriers.data()
+                        );
+
+                        for (std::size_t i = chunk_start; i < chunk_end; ++i) {
+                            VkBufferImageCopy region{};
+                            region.bufferOffset = items[i].staging_offset;
+                            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
+                            region.imageExtent = {items[i].width, items[i].height, 1u};
+                            vkCmdCopyBufferToImage(
+                                cmd, staging_buf, out_textures[i].image,
+                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &region
+                            );
+                        }
+
+                        std::vector<VkImageMemoryBarrier> final_barriers;
+                        final_barriers.reserve(chunk_count * 2u);
+                        for (std::size_t i = chunk_start; i < chunk_end; ++i) {
+                            const auto& item = items[i];
+                            VkImage img = out_textures[i].image;
+                            if (item.mip_levels > 1u) {
+                                i32 mip_w = static_cast<i32>(item.width);
+                                i32 mip_h = static_cast<i32>(item.height);
+                                for (u32 level = 1u; level < item.mip_levels; ++level) {
+                                    VkImageMemoryBarrier to_src{};
+                                    to_src.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                                    to_src.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                                    to_src.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                                    to_src.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                                    to_src.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                                    to_src.image = img;
+                                    to_src.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level - 1u, 1u, 0u, 1u};
+                                    to_src.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                                    to_src.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                                    vkCmdPipelineBarrier(
+                                        cmd,
+                                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                        0, 0, nullptr, 0, nullptr, 1u, &to_src
+                                    );
+
+                                    const i32 next_w = std::max(1, mip_w / 2);
+                                    const i32 next_h = std::max(1, mip_h / 2);
+                                    VkImageBlit blit{};
+                                    blit.srcOffsets[0] = {0, 0, 0};
+                                    blit.srcOffsets[1] = {mip_w, mip_h, 1};
+                                    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level - 1u, 0u, 1u};
+                                    blit.dstOffsets[0] = {0, 0, 0};
+                                    blit.dstOffsets[1] = {next_w, next_h, 1};
+                                    blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0u, 1u};
+
+                                    vkCmdBlitImage(
+                                        cmd,
+                                        img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                        img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                        1u, &blit, blit_filter
+                                    );
+
+                                    mip_w = next_w;
+                                    mip_h = next_h;
+                                }
+
+                                // Levels [0 .. mip_levels - 2] are in TRANSFER_SRC_OPTIMAL
+                                VkImageMemoryBarrier src_to_read{};
+                                src_to_read.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                                src_to_read.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                                src_to_read.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                                src_to_read.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                                src_to_read.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                                src_to_read.image = img;
+                                src_to_read.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, item.mip_levels - 1u, 0u, 1u};
+                                src_to_read.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                                src_to_read.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                                final_barriers.push_back(src_to_read);
+
+                                // Last mip level is in TRANSFER_DST_OPTIMAL
+                                VkImageMemoryBarrier dst_to_read{};
+                                dst_to_read.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                                dst_to_read.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                                dst_to_read.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                                dst_to_read.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                                dst_to_read.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                                dst_to_read.image = img;
+                                dst_to_read.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, item.mip_levels - 1u, 1u, 0u, 1u};
+                                dst_to_read.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                                dst_to_read.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                                final_barriers.push_back(dst_to_read);
+                            } else {
+                                VkImageMemoryBarrier to_read{};
+                                to_read.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                                to_read.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                                to_read.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                                to_read.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                                to_read.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                                to_read.image = img;
+                                to_read.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u};
+                                to_read.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                                to_read.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                                final_barriers.push_back(to_read);
+                            }
+                        }
+
+                        vkCmdPipelineBarrier(
+                            cmd,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                            0,
+                            0, nullptr,
+                            0, nullptr,
+                            static_cast<u32>(final_barriers.size()),
+                            final_barriers.data()
+                        );
+
+                        ok = vkEndCommandBuffer(cmd) == VK_SUCCESS;
+                    }
+                    if (ok) {
+                        VkSubmitInfo submit{};
+                        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+                        submit.commandBufferCount = 1u;
+                        submit.pCommandBuffers = &cmd;
+                        ok = vkQueueSubmit(graphics_queue_, 1u, &submit, VK_NULL_HANDLE) == VK_SUCCESS;
+                        if (ok) {
+                            vkQueueWaitIdle(graphics_queue_);
+                        }
+                    }
+                    vkFreeCommandBuffers(device_, command_pool_, 1u, &cmd);
+                }
+            }
+
+            vkDestroyBuffer(device_, staging_buf, nullptr);
+            vkFreeMemory(device_, staging_mem, nullptr);
+
+            for (std::size_t i = chunk_start; i < chunk_end && ok; ++i) {
+                VkImageViewCreateInfo view_ci{};
+                view_ci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+                view_ci.image = out_textures[i].image;
+                view_ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                view_ci.format = VK_FORMAT_R8G8B8A8_UNORM;
+                view_ci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, items[i].mip_levels, 0u, 1u};
+                ok = vkCreateImageView(device_, &view_ci, nullptr, &out_textures[i].view) == VK_SUCCESS;
+            }
+
+            if (!ok) {
+                cleanup_all();
+                return false;
+            }
+
+            chunk_start = chunk_end;
+        }
+
+        return true;
+    }
+
     bool create_skybox_vertex_buffer() {
         const VkMemoryPropertyFlags host_flags =
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -2032,6 +2465,8 @@ private:
         diff_samp.maxAnisotropy = use_aniso
             ? std::clamp(requested_anisotropy_, 1.0f, max_anisotropy_)
             : 1.0f;
+        diff_samp.minLod = 0.0f;
+        diff_samp.maxLod = VK_LOD_CLAMP_NONE;
         return diff_samp;
     }
 
@@ -2420,11 +2855,176 @@ private:
         return true;
     }
 
+    void record_world_buffer_uploads(VkCommandBuffer cmd, u32 frame_slot) {
+        if (!has_world_) {
+            return;
+        }
+        const u32 slot_bit = 1u << frame_slot;
+        const VkMemoryPropertyFlags host_flags =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        std::array<VkBufferMemoryBarrier, 2> barriers{};
+        u32 barrier_count = 0u;
+
+        if (world_ib_device_local_ && (world_ib_dirty_mask_ & slot_bit) != 0 && world_ib_[frame_slot] != VK_NULL_HANDLE) {
+            const std::size_t count = std::min(world_ib_cpu_.size(), world_ib_capacity_);
+            if (count > 0) {
+                const VkDeviceSize full_ib_bytes = static_cast<VkDeviceSize>(world_ib_capacity_ * sizeof(u32));
+                const VkDeviceSize copy_bytes = static_cast<VkDeviceSize>(count * sizeof(u32));
+                if (world_ib_staging_[frame_slot] == VK_NULL_HANDLE) {
+                    if (create_buffer(
+                            full_ib_bytes,
+                            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                            host_flags,
+                            world_ib_staging_[frame_slot],
+                            world_ib_staging_mem_[frame_slot])) {
+                        if (vkMapMemory(
+                                device_,
+                                world_ib_staging_mem_[frame_slot],
+                                0,
+                                full_ib_bytes,
+                                0,
+                                &world_ib_staging_mapped_[frame_slot]) != VK_SUCCESS) {
+                            vkDestroyBuffer(device_, world_ib_staging_[frame_slot], nullptr);
+                            vkFreeMemory(device_, world_ib_staging_mem_[frame_slot], nullptr);
+                            world_ib_staging_[frame_slot] = VK_NULL_HANDLE;
+                            world_ib_staging_mem_[frame_slot] = VK_NULL_HANDLE;
+                            world_ib_staging_mapped_[frame_slot] = nullptr;
+                        }
+                    }
+                }
+                if (world_ib_staging_mapped_[frame_slot] != nullptr) {
+                    std::memcpy(world_ib_staging_mapped_[frame_slot], world_ib_cpu_.data(), static_cast<std::size_t>(copy_bytes));
+                    VkBufferCopy region{0u, 0u, copy_bytes};
+                    vkCmdCopyBuffer(cmd, world_ib_staging_[frame_slot], world_ib_[frame_slot], 1u, &region);
+
+                    VkBufferMemoryBarrier b{};
+                    b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+                    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                    b.dstAccessMask = VK_ACCESS_INDEX_READ_BIT;
+                    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    b.buffer = world_ib_[frame_slot];
+                    b.offset = 0u;
+                    b.size = copy_bytes;
+                    barriers[barrier_count++] = b;
+                }
+            }
+            world_ib_dirty_mask_ &= ~slot_bit;
+        }
+
+        if (world_vb_device_local_ && world_vb_[frame_slot] != VK_NULL_HANDLE && !world_vb_pending_slices_[frame_slot].empty()) {
+            auto& queue = world_vb_pending_slices_[frame_slot];
+            VkDeviceSize total_bytes = 0u;
+            for (const auto& slice : queue) {
+                const std::size_t first = static_cast<std::size_t>(slice.first_vertex);
+                if (!slice.vertices.empty() && first <= world_vb_capacity_ && slice.vertices.size() <= world_vb_capacity_ - first) {
+                    total_bytes += static_cast<VkDeviceSize>(slice.vertices.size() * sizeof(WorldVertexData));
+                }
+            }
+            if (total_bytes > 0u) {
+                if (total_bytes > world_vb_slice_staging_capacity_[frame_slot]) {
+                    if (world_vb_slice_staging_mapped_[frame_slot] != nullptr && world_vb_slice_staging_mem_[frame_slot] != VK_NULL_HANDLE) {
+                        vkUnmapMemory(device_, world_vb_slice_staging_mem_[frame_slot]);
+                        world_vb_slice_staging_mapped_[frame_slot] = nullptr;
+                    }
+                    if (world_vb_slice_staging_[frame_slot] != VK_NULL_HANDLE) {
+                        vkDestroyBuffer(device_, world_vb_slice_staging_[frame_slot], nullptr);
+                        world_vb_slice_staging_[frame_slot] = VK_NULL_HANDLE;
+                    }
+                    if (world_vb_slice_staging_mem_[frame_slot] != VK_NULL_HANDLE) {
+                        vkFreeMemory(device_, world_vb_slice_staging_mem_[frame_slot], nullptr);
+                        world_vb_slice_staging_mem_[frame_slot] = VK_NULL_HANDLE;
+                    }
+                    world_vb_slice_staging_capacity_[frame_slot] = 0u;
+
+                    const VkDeviceSize new_cap = std::max<VkDeviceSize>(total_bytes, 65536u);
+                    if (create_buffer(
+                            new_cap,
+                            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                            host_flags,
+                            world_vb_slice_staging_[frame_slot],
+                            world_vb_slice_staging_mem_[frame_slot])) {
+                        if (vkMapMemory(
+                                device_,
+                                world_vb_slice_staging_mem_[frame_slot],
+                                0,
+                                new_cap,
+                                0,
+                                &world_vb_slice_staging_mapped_[frame_slot]) == VK_SUCCESS) {
+                            world_vb_slice_staging_capacity_[frame_slot] = new_cap;
+                        } else {
+                            vkDestroyBuffer(device_, world_vb_slice_staging_[frame_slot], nullptr);
+                            vkFreeMemory(device_, world_vb_slice_staging_mem_[frame_slot], nullptr);
+                            world_vb_slice_staging_[frame_slot] = VK_NULL_HANDLE;
+                            world_vb_slice_staging_mem_[frame_slot] = VK_NULL_HANDLE;
+                            world_vb_slice_staging_mapped_[frame_slot] = nullptr;
+                        }
+                    }
+                }
+                if (world_vb_slice_staging_mapped_[frame_slot] != nullptr) {
+                    auto* dst_bytes = static_cast<u8*>(world_vb_slice_staging_mapped_[frame_slot]);
+                    std::vector<VkBufferCopy> regions;
+                    regions.reserve(queue.size());
+                    VkDeviceSize src_offset = 0u;
+                    for (const auto& slice : queue) {
+                        const std::size_t first = static_cast<std::size_t>(slice.first_vertex);
+                        if (!slice.vertices.empty() && first <= world_vb_capacity_ && slice.vertices.size() <= world_vb_capacity_ - first) {
+                            const VkDeviceSize bytes = static_cast<VkDeviceSize>(slice.vertices.size() * sizeof(WorldVertexData));
+                            std::memcpy(dst_bytes + src_offset, slice.vertices.data(), static_cast<std::size_t>(bytes));
+                            regions.push_back(VkBufferCopy{
+                                src_offset,
+                                static_cast<VkDeviceSize>(first * sizeof(WorldVertexData)),
+                                bytes
+                            });
+                            src_offset += bytes;
+                        }
+                    }
+                    if (!regions.empty()) {
+                        vkCmdCopyBuffer(
+                            cmd,
+                            world_vb_slice_staging_[frame_slot],
+                            world_vb_[frame_slot],
+                            static_cast<u32>(regions.size()),
+                            regions.data()
+                        );
+                        VkBufferMemoryBarrier b{};
+                        b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+                        b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                        b.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+                        b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                        b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                        b.buffer = world_vb_[frame_slot];
+                        b.offset = 0u;
+                        b.size = VK_WHOLE_SIZE;
+                        barriers[barrier_count++] = b;
+                    }
+                }
+            }
+            queue.clear();
+        }
+
+        if (barrier_count > 0u) {
+            vkCmdPipelineBarrier(
+                cmd,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                0,
+                0, nullptr,
+                barrier_count, barriers.data(),
+                0, nullptr
+            );
+        }
+    }
+
     bool record_frame_commands(VkCommandBuffer cmd, u32 image_index, u32 frame_slot, const FrameInput& input) {
         VkCommandBufferBeginInfo begin_info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, 0, nullptr};
         if (vkBeginCommandBuffer(cmd, &begin_info) != VK_SUCCESS) {
             return false;
         }
+
+        record_world_buffer_uploads(cmd, frame_slot);
+
+        FrameStats stats{};
 
         std::array<VkClearValue, 2> clears{};
         clears[0].color = has_world_ ? VkClearColorValue{{0.14f, 0.19f, 0.27f, 1.0f}}
@@ -2509,6 +3109,9 @@ private:
                     0, 1, &world_desc_sets_[batch.texture_index], 0, nullptr
                 );
                 vkCmdDrawIndexed(cmd, batch.index_count, 1, batch.first_index, 0, 0);
+                ++stats.draw_calls;
+                ++stats.world_batches;
+                stats.triangles += batch.index_count / 3u;
             }
 
             // Pass 1.5: Multiplayer Remote Players & Dynamic Entities (Double-buffered, authentic MDL or HEV fallback)
@@ -2561,6 +3164,9 @@ private:
                             0, 1, &ds, 0, nullptr
                         );
                         vkCmdDraw(cmd, db.index_count, 1, db.first_index, 0);
+                        ++stats.draw_calls;
+                        ++stats.dyn_batches;
+                        stats.triangles += db.index_count / 3u;
                     }
                     if (dyn_pc_dirty) {
                         vkCmdPushConstants(
@@ -2576,6 +3182,9 @@ private:
                         0, 1, &dyn_ent_desc_set_, 0, nullptr
                     );
                     vkCmdDraw(cmd, dyn_ent_vertex_count_, 1, 0, 0);
+                    ++stats.draw_calls;
+                    ++stats.dyn_batches;
+                    stats.triangles += dyn_ent_vertex_count_ / 3u;
                 }
             }
 
@@ -2600,6 +3209,8 @@ private:
                         0, 1, &skybox_desc_sets_[face], 0, nullptr
                     );
                     vkCmdDraw(cmd, 6u, 1u, face * 6u, 0u);
+                    ++stats.draw_calls;
+                    stats.triangles += 2u;
                 }
             }
 
@@ -2628,6 +3239,9 @@ private:
                                 0, 1, &world_desc_sets_[batch.texture_index], 0, nullptr
                             );
                             vkCmdDrawIndexed(cmd, batch.index_count, 1, batch.first_index, 0, 0);
+                            ++stats.draw_calls;
+                            ++stats.world_batches;
+                            stats.triangles += batch.index_count / 3u;
                         }
                     }
 
@@ -2647,6 +3261,9 @@ private:
                                 0, 1, &world_desc_sets_[batch.texture_index], 0, nullptr
                             );
                             vkCmdDrawIndexed(cmd, batch.index_count, 1, batch.first_index, 0, 0);
+                            ++stats.draw_calls;
+                            ++stats.world_batches;
+                            stats.triangles += batch.index_count / 3u;
                         }
                     }
                 }
@@ -2671,6 +3288,8 @@ private:
                     0, 1, &decal_desc_set_, 0, nullptr
                 );
                 vkCmdDraw(cmd, decal_vertex_count_, 1u, 0u, 0u);
+                ++stats.draw_calls;
+                stats.triangles += decal_vertex_count_ / 3u;
             }
 
             // Pass 3: Camera-Facing Blended SPR v2 Sprites + Dynamic Impact Sparks
@@ -2701,6 +3320,8 @@ private:
                             0, 1, &sprite_desc_sets_[sb.texture_index], 0, nullptr
                         );
                         vkCmdDraw(cmd, sb.vertex_count, 1, sb.first_vertex, 0);
+                        ++stats.draw_calls;
+                        stats.triangles += sb.vertex_count / 3u;
                     }
                 }
 
@@ -2713,6 +3334,8 @@ private:
                         0, 1, &dyn_sprite_desc_set_, 0, nullptr
                     );
                     vkCmdDraw(cmd, dyn_sprite_vertex_count_, 1u, 0u, 0u);
+                    ++stats.draw_calls;
+                    stats.triangles += dyn_sprite_vertex_count_ / 3u;
                 }
             }
         }
@@ -2797,6 +3420,8 @@ private:
                     0, 1, &vm_desc_sets_[vb.texture_index], 0, nullptr
                 );
                 vkCmdDrawIndexed(cmd, vb.index_count, 1, vb.first_index, 0, 0);
+                ++stats.draw_calls;
+                stats.triangles += vb.index_count / 3u;
             }
         }
 
@@ -2824,6 +3449,8 @@ private:
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hud_pipeline_);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hud_pipeline_layout_, 0, 1, &ui_desc_sets_[0], 0, nullptr);
                 vkCmdDraw(cmd, hud_vertex_count_, 1, 0, 0);
+                ++stats.draw_calls;
+                stats.triangles += hud_vertex_count_ / 3u;
             } else {
                 VkPipeline bound_pipeline = VK_NULL_HANDLE;
                 VkDescriptorSet bound_desc = VK_NULL_HANDLE;
@@ -2857,12 +3484,18 @@ private:
                     }
 
                     vkCmdDraw(cmd, count, 1, batch.first_vertex, 0);
+                    ++stats.draw_calls;
+                    stats.triangles += count / 3u;
                 }
             }
         }
 
         vkCmdEndRenderPass(cmd);
-        return vkEndCommandBuffer(cmd) == VK_SUCCESS;
+        if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
+            return false;
+        }
+        last_frame_stats_ = stats;
+        return true;
     }
 
     bool recreate_swapchain() {
@@ -2911,7 +3544,22 @@ private:
             if (world_vb_mem_[i] != VK_NULL_HANDLE) { vkFreeMemory(device_, world_vb_mem_[i], nullptr); world_vb_mem_[i] = VK_NULL_HANDLE; }
             if (world_ib_[i] != VK_NULL_HANDLE) { vkDestroyBuffer(device_, world_ib_[i], nullptr); world_ib_[i] = VK_NULL_HANDLE; }
             if (world_ib_mem_[i] != VK_NULL_HANDLE) { vkFreeMemory(device_, world_ib_mem_[i], nullptr); world_ib_mem_[i] = VK_NULL_HANDLE; }
+            if (world_ib_staging_mapped_[i] != nullptr && world_ib_staging_mem_[i] != VK_NULL_HANDLE) {
+                vkUnmapMemory(device_, world_ib_staging_mem_[i]);
+                world_ib_staging_mapped_[i] = nullptr;
+            }
+            if (world_ib_staging_[i] != VK_NULL_HANDLE) { vkDestroyBuffer(device_, world_ib_staging_[i], nullptr); world_ib_staging_[i] = VK_NULL_HANDLE; }
+            if (world_ib_staging_mem_[i] != VK_NULL_HANDLE) { vkFreeMemory(device_, world_ib_staging_mem_[i], nullptr); world_ib_staging_mem_[i] = VK_NULL_HANDLE; }
+            if (world_vb_slice_staging_mapped_[i] != nullptr && world_vb_slice_staging_mem_[i] != VK_NULL_HANDLE) {
+                vkUnmapMemory(device_, world_vb_slice_staging_mem_[i]);
+                world_vb_slice_staging_mapped_[i] = nullptr;
+            }
+            if (world_vb_slice_staging_[i] != VK_NULL_HANDLE) { vkDestroyBuffer(device_, world_vb_slice_staging_[i], nullptr); world_vb_slice_staging_[i] = VK_NULL_HANDLE; }
+            if (world_vb_slice_staging_mem_[i] != VK_NULL_HANDLE) { vkFreeMemory(device_, world_vb_slice_staging_mem_[i], nullptr); world_vb_slice_staging_mem_[i] = VK_NULL_HANDLE; }
+            world_vb_slice_staging_capacity_[i] = 0u;
         }
+        world_vb_device_local_ = false;
+        world_ib_device_local_ = false;
     }
 
     void destroy_skybox_resources() {
@@ -3220,11 +3868,20 @@ private:
     std::array<VkBuffer, kMaxFramesInFlight> world_vb_{};
     std::array<VkDeviceMemory, kMaxFramesInFlight> world_vb_mem_{};
     std::array<void*, kMaxFramesInFlight> world_vb_mapped_{};
+    std::array<VkBuffer, kMaxFramesInFlight> world_vb_slice_staging_{};
+    std::array<VkDeviceMemory, kMaxFramesInFlight> world_vb_slice_staging_mem_{};
+    std::array<void*, kMaxFramesInFlight> world_vb_slice_staging_mapped_{};
+    std::array<VkDeviceSize, kMaxFramesInFlight> world_vb_slice_staging_capacity_{};
+    bool world_vb_device_local_ = false;
     std::size_t world_vb_capacity_ = 0;
     std::array<std::vector<PendingWorldVertexSlice>, kMaxFramesInFlight> world_vb_pending_slices_{};
     std::array<VkBuffer, kMaxFramesInFlight> world_ib_{};
     std::array<VkDeviceMemory, kMaxFramesInFlight> world_ib_mem_{};
     std::array<void*, kMaxFramesInFlight> world_ib_mapped_{};
+    std::array<VkBuffer, kMaxFramesInFlight> world_ib_staging_{};
+    std::array<VkDeviceMemory, kMaxFramesInFlight> world_ib_staging_mem_{};
+    std::array<void*, kMaxFramesInFlight> world_ib_staging_mapped_{};
+    bool world_ib_device_local_ = false;
     std::size_t world_ib_capacity_ = 0;
     std::vector<u32> world_ib_cpu_;
     u32 world_ib_dirty_mask_ = 0u;
@@ -3404,6 +4061,7 @@ private:
     bool vsync_enabled_ = false;
     bool needs_recreate_ = false;
 
+    FrameStats last_frame_stats_{};
     DeviceInfo info_;
     VulkanCommandList cmd_list_;
 };

@@ -3393,6 +3393,86 @@ static void test_v0820_bots_and_graphics() {
     }
 }
 
+
+static void test_v0821_performance_optimizations() {
+    using namespace gsr;
+
+    // 1. Staggered bot perception phases, instant alert wake, and repeated zero-alloc A* pathfinding
+    {
+        world::CsMatchSystem match;
+        formats::BspWorldMesh dummy_mesh{};
+        std::vector<formats::BspEntityData> ents;
+        auto add_spawn = [&](const char* cls, f32 x, f32 y, f32 z) {
+            formats::BspEntityData e{};
+            e.classname = cls;
+            e.kv["origin"] = std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(z);
+            ents.push_back(std::move(e));
+        };
+        for (int i = 0; i < 4; ++i) {
+            add_spawn("info_player_start", -200.0f + i * 64.0f, 0.0f, 40.0f);
+            add_spawn("info_player_deathmatch", 200.0f + i * 64.0f, 0.0f, 40.0f);
+        }
+        match.load_from_bsp_entities(ents, dummy_mesh);
+        match.set_bot_quota(8, world::kCsTeamCT);
+        expect(match.bots().size() == 8u, "v0.8.21: 8 bots spawned for staggered AI test");
+
+        bool staggered_los = false;
+        const f32 t0 = match.bots().empty() ? 0.0f : match.bots()[0].los_check_timer;
+        for (const auto& b : match.bots()) {
+            if (std::abs(b.los_check_timer - t0) > 1e-4f) {
+                staggered_los = true;
+                break;
+            }
+        }
+        expect(staggered_los, "v0.8.21: bot LOS perception timers are staggered across frames");
+
+        // Alert sound immediately wakes enemy bots' los_check_timer
+        match.alert_sound({0.0f, 0.0f, 40.0f}, world::kCsTeamCT, 1200.0f);
+        bool woke_immediately = false;
+        for (const auto& b : match.bots()) {
+            if (b.team == world::kCsTeamT && b.los_check_timer <= 0.0f) {
+                woke_immediately = true;
+                break;
+            }
+        }
+        expect(woke_immediately, "v0.8.21: alert_sound wakes enemy bot LOS check immediately");
+
+        // Repeated A* pathfinding reuses internal scratch buffers cleanly
+        const auto bsp_bytes = formats::generate_testchamber_bsp30();
+        physics::BspCollisionWorld col;
+        expect(col.load_from_bsp30(bsp_bytes).ok(), "v0.8.21: testchamber BSP loaded");
+        match.build_nav_graph(col);
+        std::vector<Vec3> path;
+        for (int iter = 0; iter < 16; ++iter) {
+            const bool ok = match.find_nav_path({-200.0f, 0.0f, 40.0f}, {200.0f, 0.0f, 40.0f}, path);
+            expect(ok && !path.empty(), "v0.8.21: repeated zero-alloc A* find_nav_path succeeds");
+        }
+    }
+
+    // 2. r_speeds CVar, frustum culling path & zero-alloc HUD/PVS render loop
+    {
+        runtime::Engine engine;
+        runtime::EngineConfig cfg{};
+        cfg.graphics_backend = rhi::BackendType::Null;
+        cfg.enable_audio = false;
+        cfg.load_default_testchamber = true;
+        expect(engine.initialize(cfg).ok(), "v0.8.21: engine initializes cleanly");
+        expect(engine.console().find_cvar("r_speeds") != nullptr, "v0.8.21: r_speeds CVar registered");
+        engine.execute_command("r_speeds 1");
+        expect(engine.console().get_bool("r_speeds", false), "v0.8.21: r_speeds enables cleanly");
+
+        rhi::FrameInput fi{};
+        fi.use_free_camera = true;
+        fi.camera_position = {0.0f, 64.0f, 0.0f};
+        for (int f = 0; f < 5; ++f) {
+            fi.time_seconds = 0.016f * static_cast<f32>(f + 1);
+            fi.camera_yaw = static_cast<f32>(f) * 0.8f;
+            expect(engine.render_frame(fi), "v0.8.21: render_frame succeeds with r_speeds=1 and frustum culling");
+        }
+        engine.shutdown();
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -3432,10 +3512,11 @@ int main() {
     test_v0818_gameplay_fixes();
     test_v0819_audit_fixes();
     test_v0820_bots_and_graphics();
+    test_v0821_performance_optimizations();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.20 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.21 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

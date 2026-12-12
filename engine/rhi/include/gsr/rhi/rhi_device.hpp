@@ -43,6 +43,7 @@ public:
     virtual void set_texture_filter(bool linear, f32 anisotropy) { (void)linear; (void)anisotropy; }
     [[nodiscard]] virtual bool texture_filter_linear() const noexcept { return true; }
     [[nodiscard]] virtual f32 texture_anisotropy() const noexcept { return 8.0f; }
+    [[nodiscard]] virtual FrameStats last_frame_stats() const noexcept { return {}; }
     virtual void wait_idle() = 0;
 };
 
