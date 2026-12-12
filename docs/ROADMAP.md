@@ -70,30 +70,43 @@ This document defines the exact scope, target modules, and acceptance criteria f
 - **Visible 3D World Pickups (`engine.cpp`, `world_simulation.cpp`):** Static-prop rendering of `/valve/models/w_*.mdl` (with 4×4 colored fallback boxes) that collapse on collection and restore on respawn.
 - **Dynamic Impact Sparks & Oriented Bullet Decals (`vk_device.cpp`, `engine.cpp`):** Double-buffered dynamic additive spark sprites with gravity + ricochet audio and a 64-quad oriented bullet-hole decal ring buffer on static world geometry.
 
+### `v0.8.3`–`v0.8.4` — Campaign Polish, NPCs, Save/Load & Physics Fixes *(Shipped)*
+- **TrackTrain Yaw-Follow & Smooth Lookahead:** HLSDK `wheels` lookahead interpolation, rotated submodel clip hulls, and rotational player carry on curved tram tracks.
+- **Solid Fences, Elevators & Ladders:** Solid collision for `func_wall` / `func_wall_toggle` / `func_conveyor` / `func_pushable` (metal fences, grates, ladder backs) and fixed `func_plat` / `func_platrot` start-at-bottom & hold-at-top behavior.
+- **NPCs, External Seqgroups & Save/Load:** `monster_*` NPC spawning with external `*01.mdl`–`*08.mdl` seqgroup loading, hostile AI, friendly `[E] USE` Follow/Wait interaction, authentic per-monster WAV audio, Gordon player model rendering, and `GSR_SAVE_V1` Save/Load (`F6`/`F9`).
+
+### `v0.8.5`–`v0.8.6` — Viewmodel Debugger, PC Menu & Authentic GoldSrc MDL v10 Sequences *(Shipped)*
+- **Upgraded Multi-Page PC Menu:** Paginated `LOAD MAP...` browser, `SAVE / LOAD...`, and `SETTINGS & TOOLS...` submenus.
+- **Live Viewmodel Debugger:** `vm_debug`, `vm_rot_mode 0..5`, `vm_offset_*`, `vm_pitch/yaw/roll`, `vm_fov`, `vm_dump`, `vm_reset`, and `F7`/`F8` hotkeys.
+- **Authentic GoldSrc `mstudioseqdesc_t` Binary Offsets (`v0.8.6`):** Fixed `numframes`, `animindex`, `seqgroup`, and `mstudioseqgroup_t::data` offsets in `mdl10.cpp`, unlocking authentic Half-Life bone animations for all `v_*.mdl` viewmodels, NPCs, and player models.
+
+### `v0.8.7` — FPS Uncapper & Pre-0.9.0 Vulkan Readiness *(Shipped)*
+- **FPS Uncapper (`gl_vsync` & `fps_max`):** Dynamic Vulkan swapchain present-mode selection (`VK_PRESENT_MODE_IMMEDIATE_KHR` -> `MAILBOX_KHR` -> `FIFO_KHR` when `gl_vsync 0`), optional sub-millisecond `fps_max` frame pacing, and live toggles in Desktop `SETTINGS & TOOLS...` and Android `Options`.
+- **`VkPipelineCache` Disk Persistence:** Loads and saves `gsr_pipeline_cache.bin` across launches for all 9 Vulkan graphics pipelines, eliminating shader hitching (verified with automated round-trip unit tests).
+- **Anisotropic Texture Filtering:** Enables `samplerAnisotropy` (up to 8x) on diffuse BSP/model samplers when supported by the GPU for crisp distant textures.
+
 ---
 
 ## Upcoming Releases
 
 ---
 
-### `v0.9.0` — Android Performance Polish, Controller/Gyro & Modern RHI Backends (DX12 / Metal)
+### `v0.9.0` — Android Performance Polish, Controller/Gyro & In-Engine UI
 **Goal:** Make the Android experience rival or surpass Xash3D-FWGS on phones, tablets, and handhelds (Retroid, Odin, Steam Deck).
 
 - **Deliverables:**
   - **In-Engine Launcher & Settings UI (`engine/ui/`)**: Dear ImGui or custom Vulkan UI for Mod/Game selector, graphics settings, keybindings, and visual Touch HUD Layout Editor (drag/resize/opacity for every touch button).
   - **Android Mobile Performance**:
-    - `VkPipelineCache` disk persistence (eliminates shader stutter).
     - Android Frame Pacing (**Swappy**) for locked 60/90/120Hz delivery.
     - `VK_KHR_dynamic_rendering` fast path where supported (Android 13+ / Desktop Vulkan 1.3) while keeping Vulkan 1.1 `VkRenderPass` fallback.
-    - Surface pre-rotation matrix support (`surface_caps.currentTransform`) to eliminate compositor blit overhead.
-    - GPU mipmap generation & anisotropic filtering for crisp distant textures.
+    - GPU mipmap chain generation (`vkCmdBlitImage` mip levels) alongside `v0.8.7`'s anisotropic filtering & `VkPipelineCache` persistence.
   - **Controller & Gyro Aiming**: Full DualSense / Xbox / Backbone gamepad support (`KeyEvent` / `MotionEvent` axes) + optional gyroscope aiming on Android.
 - **Acceptance Criteria:**
-  - Verified `VkPipelineCache` save/load round-trip test and Android APK builds cleanly with Swappy + controller input hooks.
+  - Android APK builds cleanly with Swappy + controller/gyro input hooks and Touch HUD Layout Editor.
 
 ---
 
-### `v0.9.0` — Modern Visual Enhancements & Additional RHI Backends
+### `v0.9.5` — Modern Visual Enhancements & Additional RHI Backends
 **Goal:** Deliver optional next-gen graphics upgrades and expand `gsr::rhi` beyond Vulkan.
 
 - **Deliverables:**

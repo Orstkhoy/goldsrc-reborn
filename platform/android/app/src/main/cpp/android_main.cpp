@@ -448,6 +448,20 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                 g_app.running.store(false, std::memory_order_release);
                 break;
             }
+            const float fps_cap = g_app.engine->console().get_float("fps_max", 0.0f);
+            if (fps_cap >= 10.0f) {
+                const auto target = std::chrono::duration<double>(1.0 / static_cast<double>(fps_cap));
+                const auto elapsed = std::chrono::steady_clock::now() - now;
+                if (elapsed < target) {
+                    const auto rem = target - elapsed;
+                    if (rem > std::chrono::milliseconds(2)) {
+                        std::this_thread::sleep_for(rem - std::chrono::milliseconds(1));
+                    }
+                    while (std::chrono::steady_clock::now() - now < target) {
+                        std::this_thread::yield();
+                    }
+                }
+            }
 
             ++frames_in_window;
             const float win_s = std::chrono::duration<float>(now - fps_window).count();

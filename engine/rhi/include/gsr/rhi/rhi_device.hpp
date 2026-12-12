@@ -36,10 +36,14 @@ public:
     virtual void update_decals(std::span<const WorldVertexData> vertices) = 0;
     [[nodiscard]] virtual Extent2D display_extent() const noexcept = 0;
     virtual bool render_demo_frame(const FrameInput& input) = 0;
+    virtual void set_vsync(bool enabled) { (void)enabled; }
+    [[nodiscard]] virtual bool vsync_enabled() const noexcept { return false; }
     virtual void wait_idle() = 0;
 };
 
 [[nodiscard]] bool is_vulkan_compiled_in() noexcept;
 [[nodiscard]] Result<std::unique_ptr<Device>> create_device(const DeviceCreateDesc& desc);
+[[nodiscard]] std::vector<u8> load_pipeline_cache_bytes(const std::string& path);
+bool save_pipeline_cache_bytes(const std::string& path, std::span<const u8> data);
 
 } // namespace gsr::rhi

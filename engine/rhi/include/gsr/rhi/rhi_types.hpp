@@ -186,6 +186,8 @@ struct DeviceCreateDesc {
         false;
 #endif
     NativeSurfaceDesc surface{};
+    std::string pipeline_cache_path = "gsr_pipeline_cache.bin";
+    bool vsync = false; // v0.8.7: uncapped FPS by default (gl_vsync 0)
 };
 
 struct DeviceInfo {

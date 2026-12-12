@@ -4,9 +4,9 @@ A modern, clean-room **C++20** successor to **Xash3D-FWGS**, built around a nati
 
 > **Goal:** Run classic GoldSrc games and mods (Half-Life 1, Counter-Strike 1.6, community mods) at locked **120+ FPS** across Android, Windows, and Linux — starting with a laser-focused **Vulkan** backend while keeping a thin RHI seam for future backends (DirectX 12, Metal).
 
-## Current Status — `v0.8.6`
+## Current Status — `v0.8.7`
 
-- **Vulkan World & Translucent Rendering:** Full BSP v30 world rendering with overbright lightmaps, animated lightstyles, custom TGA skyboxes, PVS culling, dedicated alpha/additive translucent brush pipelines (`rendermode 2` glass & `rendermode 5` light cones), dynamic impact sparks, and oriented bullet-hole decals.
+- **Vulkan World, FPS Uncapper & Performance:** Full BSP v30 world rendering with overbright lightmaps, animated lightstyles, custom TGA skyboxes, PVS culling, dedicated alpha/additive translucent brush pipelines (`rendermode 2` glass & `rendermode 5` light cones), dynamic impact sparks, oriented bullet-hole decals, **live FPS Uncapper (`gl_vsync 0` / `fps_max` with `IMMEDIATE`/`MAILBOX` swapchain switching)**, **8x anisotropic texture filtering**, and **`VkPipelineCache` disk persistence**.
 - **Authentic GoldSrc Models & Weapons:** Native MDL v10 parser with RLE bone animation, SLERP interpolation, external `*t.mdl` texture models, and external `*01.mdl`–`*08.mdl` sequence groups — powering first-person weapon viewmodels (`v_*.mdl`), 3D world pickups (`w_*.mdl`), multiplayer player models (`player/*.mdl`), and animated NPCs.
 - **Campaign World Simulation & Physics:** GoldSrc player movement & BSP clip-hull collision (including exact submodel clip hulls for hollow trams, doors, solid metal fences/grates/ladder backs via `func_wall`), smooth `func_tracktrain` / `func_train` with HLSDK `wheels` lookahead & rotational player carry, `func_plat` / `func_platrot` elevators, `trigger_auto` / `trigger_relay` / `multi_manager` map logic, water, ladders, breakables, and chargers.
 - **NPCs, Combat & Save/Load:** `monster_*` NPC spawning, hostile AI (aggro/chase/attack/damage/death), friendly `[E] USE` Follow/Wait interaction, authentic per-monster Half-Life WAV playback, and full `GSR_SAVE_V1` Save/Load (`save`/`load` console commands, Desktop `F6`/`F9`, Android Menu).

@@ -18,7 +18,7 @@ public:
 
 class NullDevice final : public Device {
 public:
-    explicit NullDevice(const DeviceCreateDesc& desc) {
+    explicit NullDevice(const DeviceCreateDesc& desc) : vsync_enabled_(desc.vsync) {
         info_.backend = BackendType::Null;
         info_.adapter_name = "Headless Null Adapter";
         info_.api_major = 1;
@@ -48,11 +48,14 @@ public:
     void update_decals(std::span<const WorldVertexData>) override {}
     Extent2D display_extent() const noexcept override { return {1280u, 720u}; }
     bool render_demo_frame(const FrameInput&) override { return true; }
+    void set_vsync(bool enabled) override { vsync_enabled_ = enabled; }
+    bool vsync_enabled() const noexcept override { return vsync_enabled_; }
     void wait_idle() override {}
 
 private:
     DeviceInfo info_;
     NullCommandList cmd_list_;
+    bool vsync_enabled_ = false;
 };
 
 } // namespace

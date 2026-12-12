@@ -30,7 +30,7 @@ namespace {
 
 void print_usage() {
     std::cout
-        << "GoldSrc Reborn v0.8.6 - Half-Life PC Launcher & Vulkan GoldSrc Engine\n"
+        << "GoldSrc Reborn v0.8.7 - Half-Life PC Launcher & Vulkan GoldSrc Engine\n"
         << "Usage: goldsrc_reborn [map.bsp] [options]\n"
         << "  --map=<path/to/map.bsp>        Launch directly into a GoldSrc BSP v30 map\n"
         << "  --host                         Host a LAN listen server on startup (UDP 27015)\n"
@@ -46,6 +46,21 @@ void print_usage() {
         << "  --headless                     Run single-frame headless smoke test (no window)\n"
         << "  --no-validation                Disable Vulkan validation layers\n"
         << "  --help                         Show this message\n";
+}
+
+void pace_frame_if_capped(const std::chrono::steady_clock::time_point& frame_start, float fps_max) {
+    if (fps_max < 10.0f) return;
+    const auto target = std::chrono::duration<double>(1.0 / static_cast<double>(fps_max));
+    const auto elapsed = std::chrono::steady_clock::now() - frame_start;
+    if (elapsed < target) {
+        const auto rem = target - elapsed;
+        if (rem > std::chrono::milliseconds(2)) {
+            std::this_thread::sleep_for(rem - std::chrono::milliseconds(1));
+        }
+        while (std::chrono::steady_clock::now() - frame_start < target) {
+            std::this_thread::yield();
+        }
+    }
 }
 
 struct CameraInputState {
@@ -104,13 +119,13 @@ struct DesktopMenuController {
         m.in_game = engine.has_loaded_world();
         m.title = "HALF-LIFE";
         if (page == Page::Maps) {
-            m.subtitle = "GOLDSRC REBORN v0.8.6  -  MAP BROWSER";
+            m.subtitle = "GOLDSRC REBORN v0.8.7  -  MAP BROWSER";
         } else if (page == Page::SaveLoad) {
-            m.subtitle = "GOLDSRC REBORN v0.8.6  -  SAVE / LOAD";
+            m.subtitle = "GOLDSRC REBORN v0.8.7  -  SAVE / LOAD";
         } else if (page == Page::Settings) {
-            m.subtitle = "GOLDSRC REBORN v0.8.6  -  SETTINGS & VIEWMODEL DEBUGGER";
+            m.subtitle = "GOLDSRC REBORN v0.8.7  -  SETTINGS & VIEWMODEL DEBUGGER";
         } else {
-            m.subtitle = "GOLDSRC REBORN v0.8.6  [VULKAN]";
+            m.subtitle = "GOLDSRC REBORN v0.8.7  [VULKAN]";
         }
 
         if (!status_notice.empty()) {
@@ -154,6 +169,8 @@ struct DesktopMenuController {
             m.items.push_back("QUICK LOAD (F9)");
             m.items.push_back("BACK");
         } else if (page == Page::Settings) {
+            const bool vsync = engine.console().get_bool("gl_vsync", false);
+            const int fps_cap = static_cast<int>(std::round(engine.console().get_float("fps_max", 0.0f)));
             const bool vm_dbg = engine.console().get_bool("vm_debug", false);
             const int vm_rm = std::clamp(static_cast<int>(engine.console().get_float("vm_rot_mode", 1.0f)), 0, 5);
             const gsr::f32 vm_oy = engine.console().get_float("vm_offset_y", -1.0f);
@@ -162,6 +179,8 @@ struct DesktopMenuController {
             const bool noclip = engine.player().is_noclip();
             const bool fb = engine.console().get_bool("r_fullbright", false);
 
+            m.items.push_back(std::string("VSYNC: ") + (vsync ? "ON (LOCKED)" : "OFF (UNCAPPED)"));
+            m.items.push_back(std::string("FPS MAX: ") + (fps_cap <= 0 ? "UNCAPPED" : std::to_string(fps_cap) + " FPS"));
             m.items.push_back(std::string("VIEWMODEL DEBUGGER: ") + (vm_dbg ? "ON" : "OFF"));
             m.items.push_back("VM ROT MODE: " + std::to_string(vm_rm) + "  (CYCLE 0..5)");
             m.items.push_back("VM OFFSET Y: " + fmt_num(vm_oy) + "  (CYCLE)");
@@ -310,7 +329,18 @@ struct DesktopMenuController {
                 selected = 0;
             }
         } else if (page == Page::Settings) {
-            if (choice.rfind("VIEWMODEL DEBUGGER:", 0) == 0) {
+            if (choice.rfind("VSYNC:", 0) == 0) {
+                const bool v = !engine.console().get_bool("gl_vsync", false);
+                engine.console().set_cvar("gl_vsync", v ? "1" : "0");
+            } else if (choice.rfind("FPS MAX:", 0) == 0) {
+                static constexpr int kCaps[] = {0, 60, 120, 144, 240, 360};
+                const int cur = static_cast<int>(std::round(engine.console().get_float("fps_max", 0.0f)));
+                int next = kCaps[0];
+                for (std::size_t i = 0; i < 6; ++i) {
+                    if (cur == kCaps[i]) { next = kCaps[(i + 1) % 6]; break; }
+                }
+                engine.console().set_cvar("fps_max", std::to_string(next));
+            } else if (choice.rfind("VIEWMODEL DEBUGGER:", 0) == 0) {
                 const bool v = !engine.console().get_bool("vm_debug", false);
                 engine.console().set_cvar("vm_debug", v ? "1" : "0");
             } else if (choice.rfind("VM ROT MODE:", 0) == 0) {
@@ -393,7 +423,7 @@ std::filesystem::path browse_win32_folder(HWND owner) {
 void update_win32_title(Win32AppState& state, int fps) {
     if (!state.hwnd || !state.engine) return;
     if (!state.engine->has_loaded_world()) {
-        SetWindowTextA(state.hwnd, "Half-Life - GoldSrc Reborn v0.8.6 [Vulkan] | Main Menu");
+        SetWindowTextA(state.hwnd, "Half-Life - GoldSrc Reborn v0.8.7 [Vulkan] | Main Menu");
         return;
     }
     const auto& wi = state.engine->loaded_world_info();
@@ -406,7 +436,7 @@ void update_win32_title(Win32AppState& state, int fps) {
         ? (" | MP " + std::to_string(state.engine->net_client().ping_ms()) + "ms")
         : "";
     const std::string title =
-        "Half-Life - GoldSrc Reborn v0.8.6 [Vulkan] | " + wi.map_name + " | " + wep + mp_tag +
+        "Half-Life - GoldSrc Reborn v0.8.7 [Vulkan] | " + wi.map_name + " | " + wep + mp_tag +
         " | " + mode + " | FOV " + std::to_string(fov) + " | " + std::to_string(fps) + " FPS | " + std::to_string(spd) +
         " ups" + use_hint + " | ESC Menu | RMB Fire | TAB Scores | ~ Console";
     SetWindowTextA(state.hwnd, title.c_str());
@@ -445,7 +475,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                         MessageBoxA(
                             hwnd,
                             ("Could not load BSP map:\n" + res.error().message).c_str(),
-                            "GoldSrc Reborn v0.8.6",
+                            "GoldSrc Reborn v0.8.7",
                             MB_ICONWARNING | MB_OK
                         );
                     }
@@ -694,7 +724,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
     HWND hwnd = CreateWindowExW(
         0,
         kClassName,
-        L"Half-Life - GoldSrc Reborn v0.8.6 [Vulkan]",
+        L"Half-Life - GoldSrc Reborn v0.8.7 [Vulkan]",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -729,7 +759,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         MessageBoxA(
             hwnd,
             ("Failed to initialize Vulkan graphics:\n" + init_res.error().message).c_str(),
-            "GoldSrc Reborn v0.8.6",
+            "GoldSrc Reborn v0.8.7",
             MB_ICONERROR | MB_OK
         );
         DestroyWindow(hwnd);
@@ -815,6 +845,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
             gsr::core::log_error("Desktop", "Frame rendering failed; exiting.");
             break;
         }
+        pace_frame_if_capped(now, engine.console().get_float("fps_max", 0.0f));
 
         ++hud_frames;
         const float hud_elapsed = std::chrono::duration<float>(now - last_hud_time).count();
@@ -858,7 +889,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         BlackPixel(dpy, screen), BlackPixel(dpy, screen)
     );
 
-    XStoreName(dpy, win, "Half-Life - GoldSrc Reborn v0.8.6 [Vulkan] (ESC Menu | RMB Fire | TAB Scores | ~ Console)");
+    XStoreName(dpy, win, "Half-Life - GoldSrc Reborn v0.8.7 [Vulkan] (ESC Menu | RMB Fire | TAB Scores | ~ Console)");
     Atom wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(dpy, win, &wm_delete, 1);
     XSelectInput(
@@ -1178,6 +1209,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         frame.camera_position = engine.player().eye_position_yup();
 
         if (!engine.render_frame(frame)) break;
+        pace_frame_if_capped(now, engine.console().get_float("fps_max", 0.0f));
     }
 
     engine.shutdown();

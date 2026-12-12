@@ -1604,6 +1604,48 @@ void test_v084_fences_plats_tram_wheels_and_npc_use() {
     }
 }
 
+void test_v087_fps_uncapper_and_pipeline_cache() {
+    // 1. NullDevice VSync toggle round-trip
+    gsr::rhi::DeviceCreateDesc ddesc{};
+    ddesc.backend = gsr::rhi::BackendType::Null;
+    ddesc.vsync = false;
+    auto dev_res = gsr::rhi::create_device(ddesc);
+    expect(dev_res.ok(), "v0.8.7: NullDevice creation succeeded");
+    if (dev_res) {
+        auto& dev = *dev_res.value();
+        expect(!dev.vsync_enabled(), "v0.8.7: Device defaults to uncapped (vsync OFF)");
+        dev.set_vsync(true);
+        expect(dev.vsync_enabled(), "v0.8.7: Device set_vsync(true) updates state");
+        dev.set_vsync(false);
+        expect(!dev.vsync_enabled(), "v0.8.7: Device set_vsync(false) uncapped again");
+    }
+
+    // 2. Engine gl_vsync & fps_max CVars default to uncapped and propagate on render_frame
+    gsr::runtime::EngineConfig ecfg{};
+    ecfg.graphics_backend = gsr::rhi::BackendType::Null;
+    ecfg.enable_audio = false;
+    gsr::runtime::Engine eng;
+    expect(eng.initialize(ecfg).ok(), "v0.8.7: Headless engine initialized");
+    expect(!eng.console().get_bool("gl_vsync", true), "v0.8.7: gl_vsync defaults to 0 (uncapped)");
+    expect(eng.console().get_float("fps_max", -1.0f) == 0.0f, "v0.8.7: fps_max defaults to 0 (uncapped)");
+    eng.execute_command("gl_vsync 1; fps_max 144");
+    expect(eng.console().get_bool("gl_vsync", false), "v0.8.7: gl_vsync toggled to 1 via console");
+    expect(eng.console().get_float("fps_max", 0.0f) == 144.0f, "v0.8.7: fps_max set to 144 via console");
+    gsr::rhi::FrameInput fi{};
+    expect(eng.render_frame(fi), "v0.8.7: render_frame syncs gl_vsync cleanly");
+    eng.shutdown();
+
+    // 3. VkPipelineCache disk persistence round-trip
+    const std::filesystem::path tmp_cache = std::filesystem::temp_directory_path() / "gsr_test_pipeline_cache_v087.bin";
+    std::error_code ec;
+    std::filesystem::remove(tmp_cache, ec);
+    const std::vector<gsr::u8> sample = {0x47, 0x53, 0x52, 0x50, 0x01, 0x02, 0x03, 0x04, 0xFE, 0xED};
+    expect(gsr::rhi::save_pipeline_cache_bytes(tmp_cache.string(), sample), "v0.8.7: save_pipeline_cache_bytes writes cache");
+    const std::vector<gsr::u8> loaded = gsr::rhi::load_pipeline_cache_bytes(tmp_cache.string());
+    expect(loaded == sample, "v0.8.7: load_pipeline_cache_bytes round-trips exact bytes");
+    std::filesystem::remove(tmp_cache, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1631,10 +1673,11 @@ int main() {
     test_impact_sparks_and_bullet_decals();
     test_v083_tram_yaw_npcs_and_saveload();
     test_v084_fences_plats_tram_wheels_and_npc_use();
+    test_v087_fps_uncapper_and_pipeline_cache();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.8.6 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.8.7 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

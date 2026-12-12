@@ -83,6 +83,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var optOverbright = 1.85f
     private var optGravity = 800
     private var optMaxSpeed = 320
+    private var optVsync = false
+    private var optFpsMax = 0
     private var optFullbright = false
     private var optPvs = true
     private var optSkybox = true
@@ -593,6 +595,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         optOverbright = prefs.getFloat("r_overbright", 1.85f).coerceIn(1.0f, 2.5f)
         optGravity = prefs.getInt("sv_gravity", 800).coerceIn(100, 1200)
         optMaxSpeed = prefs.getInt("sv_maxspeed", 320).coerceIn(150, 600)
+        optVsync = prefs.getBoolean("gl_vsync", false)
+        optFpsMax = prefs.getInt("fps_max", 0).coerceIn(0, 240)
         optFullbright = prefs.getBoolean("r_fullbright", false)
         optPvs = prefs.getBoolean("r_pvs", true)
         optSkybox = prefs.getBoolean("r_skybox", true)
@@ -615,6 +619,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             .putFloat("r_overbright", optOverbright)
             .putInt("sv_gravity", optGravity)
             .putInt("sv_maxspeed", optMaxSpeed)
+            .putBoolean("gl_vsync", optVsync)
+            .putInt("fps_max", optFpsMax)
             .putBoolean("r_fullbright", optFullbright)
             .putBoolean("r_pvs", optPvs)
             .putBoolean("r_skybox", optSkybox)
@@ -632,7 +638,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             val safeName = optPlayerName.replace("\"", "").trim().ifEmpty { "Freeman" }
             val cmd = String.format(
                 Locale.US,
-                "default_fov %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d; volume %.2f; snd_mute %d; snd_footsteps %d; hud_draw %d; crosshair %d; r_drawviewmodel %d; name \"%s\"",
+                "gl_vsync %d; fps_max %d; default_fov %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d; volume %.2f; snd_mute %d; snd_footsteps %d; hud_draw %d; crosshair %d; r_drawviewmodel %d; name \"%s\"",
+                if (optVsync) 1 else 0,
+                optFpsMax,
                 optFov,
                 optSensitivity,
                 if (optInvertY) 1 else 0,
@@ -718,6 +726,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
 
         addSection("VIDEO & RENDERING")
+        addSwitch("VSync (gl_vsync - OFF = Uncapped FPS)", optVsync) { optVsync = it }
+        addSlider("FPS Limit (fps_max, 0 = Uncapped)", 0, 240, optFpsMax, { if (it == 0) "Uncapped" else "$it FPS" }) { optFpsMax = it }
         addSlider("Field of View (default_fov)", 60, 120, optFov, { "${it}°" }) { optFov = it }
         addSlider(
             "Brightness / Overbright (r_overbright)",
@@ -762,6 +772,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     optOverbright = 1.85f
                     optGravity = 800
                     optMaxSpeed = 320
+                    optVsync = false
+                    optFpsMax = 0
                     optFullbright = false
                     optPvs = true
                     optSkybox = true

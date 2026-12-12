@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <fstream>
 #include "gsr/rhi/rhi_device.hpp"
 
 #include "gsr/core/log.hpp"
@@ -66,6 +67,28 @@ TranslucentDrawOrder sort_translucent_back_to_front(
         out.alpha_indices.push_back(a.idx);
     }
     return out;
+}
+
+std::vector<u8> load_pipeline_cache_bytes(const std::string& path) {
+    if (path.empty()) return {};
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in.is_open()) return {};
+    const std::streamoff sz = in.tellg();
+    if (sz <= 0 || sz > 32 * 1024 * 1024) return {};
+    in.seekg(0, std::ios::beg);
+    std::vector<u8> bytes(static_cast<std::size_t>(sz));
+    if (!in.read(reinterpret_cast<char*>(bytes.data()), sz)) {
+        return {};
+    }
+    return bytes;
+}
+
+bool save_pipeline_cache_bytes(const std::string& path, std::span<const u8> data) {
+    if (path.empty() || data.empty()) return false;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) return false;
+    out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    return out.good();
 }
 
 } // namespace gsr::rhi

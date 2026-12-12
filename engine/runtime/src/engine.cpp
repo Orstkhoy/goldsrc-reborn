@@ -386,6 +386,8 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("r_overbright", "1.85", "GoldSrc lightmap overbright multiplier");
     console_.register_cvar("r_pvs", "1", "Enable BSP PVS leaf visibility culling (0/1)");
     console_.register_cvar("r_skybox", "1", "Render 6-sided TGA/procedural skybox (0/1)");
+    console_.register_cvar("gl_vsync", "0", "Enable VSync (0 = Uncapped FPS, 1 = Locked to display refresh)");
+    console_.register_cvar("fps_max", "0", "Maximum framerate cap (0 = Uncapped, or >= 10 FPS)");
     console_.register_cvar("cl_showpos", "1", "Show live speed/FPS telemetry");
     console_.register_cvar("volume", "0.80", "Master audio volume (0.0-1.0)");
     console_.register_cvar("snd_mute", "0", "Mute all audio output (0/1)");
@@ -2998,6 +3000,11 @@ void Engine::resize(u32 width, u32 height) {
 bool Engine::render_frame(const rhi::FrameInput& input) {
     if (!initialized_ || !device_) {
         return false;
+    }
+
+    const bool want_vsync = console_.get_bool("gl_vsync", false);
+    if (device_->vsync_enabled() != want_vsync) {
+        device_->set_vsync(want_vsync);
     }
 
     rhi::FrameInput effective = input;

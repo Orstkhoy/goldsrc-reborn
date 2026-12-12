@@ -367,6 +367,37 @@ bool has_native_surface_request(const NativeSurfaceDesc& desc) noexcept {
 #endif
 }
 
+VkPresentModeKHR choose_present_mode(VkPhysicalDevice gpu, VkSurfaceKHR surface, bool vsync) {
+    if (vsync) {
+        return VK_PRESENT_MODE_FIFO_KHR;
+    }
+    u32 count = 0;
+    if (vkGetPhysicalDeviceSurfacePresentModesKHR(gpu, surface, &count, nullptr) != VK_SUCCESS || count == 0) {
+        return VK_PRESENT_MODE_FIFO_KHR;
+    }
+    std::vector<VkPresentModeKHR> modes(count);
+    if (vkGetPhysicalDeviceSurfacePresentModesKHR(gpu, surface, &count, modes.data()) != VK_SUCCESS) {
+        return VK_PRESENT_MODE_FIFO_KHR;
+    }
+    // Uncapped FPS: prefer IMMEDIATE (zero VSync wait), fallback to MAILBOX (uncapped render, tear-free), then FIFO
+    for (VkPresentModeKHR m : modes) {
+        if (m == VK_PRESENT_MODE_IMMEDIATE_KHR) return m;
+    }
+    for (VkPresentModeKHR m : modes) {
+        if (m == VK_PRESENT_MODE_MAILBOX_KHR) return m;
+    }
+    return VK_PRESENT_MODE_FIFO_KHR;
+}
+
+const char* present_mode_name(VkPresentModeKHR mode) noexcept {
+    switch (mode) {
+        case VK_PRESENT_MODE_IMMEDIATE_KHR: return "IMMEDIATE (Uncapped)";
+        case VK_PRESENT_MODE_MAILBOX_KHR: return "MAILBOX (Uncapped/Triple-Buffered)";
+        case VK_PRESENT_MODE_FIFO_RELAXED_KHR: return "FIFO_RELAXED";
+        default: return "FIFO (VSync)";
+    }
+}
+
 class VulkanCommandList final : public CommandList {
 public:
     void begin() override {}
@@ -395,6 +426,9 @@ public:
         QueueSelection queues,
         u32 initial_width,
         u32 initial_height,
+        f32 max_anisotropy,
+        std::string pipeline_cache_path,
+        bool vsync,
         DeviceInfo info
     )
         : instance_(instance)
@@ -406,6 +440,9 @@ public:
         , queues_(queues)
         , requested_width_(initial_width)
         , requested_height_(initial_height)
+        , max_anisotropy_(max_anisotropy)
+        , pipeline_cache_path_(std::move(pipeline_cache_path))
+        , vsync_enabled_(vsync)
         , info_(std::move(info)) {}
 
     ~VulkanDevice() override {
@@ -419,6 +456,7 @@ public:
         destroy_world_resources();
         destroy_swapchain_resources();
         destroy_render_resources();
+        save_and_destroy_pipeline_cache();
         if (device_ != VK_NULL_HANDLE) {
             vkDestroyDevice(device_, nullptr);
             device_ = VK_NULL_HANDLE;
@@ -450,6 +488,7 @@ public:
         if (!create_demo_geometry_buffers()) {
             return Error{"Failed to upload demo/skybox geometry buffers to Vulkan"};
         }
+        init_pipeline_cache();
         if (!create_demo_pipeline()) {
             return Error{"Failed to create Vulkan demo graphics pipeline"};
         }
@@ -467,6 +506,18 @@ public:
 
     Extent2D display_extent() const noexcept override {
         return {display_extent_.width, display_extent_.height};
+    }
+
+    void set_vsync(bool enabled) override {
+        if (vsync_enabled_ != enabled) {
+            vsync_enabled_ = enabled;
+            needs_recreate_ = true;
+            core::log_info("RHI/Vulkan", std::string("VSync ") + (enabled ? "ON (FIFO)" : "OFF (Uncapped FPS)") + " - recreating swapchain.");
+        }
+    }
+
+    bool vsync_enabled() const noexcept override {
+        return vsync_enabled_;
     }
 
     Result<bool> upload_hud_font(const WorldTextureData& atlas) override {
@@ -1807,10 +1858,12 @@ private:
             sc_ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         }
 
+        const VkPresentModeKHR chosen_pm = choose_present_mode(physical_device_, surface_, vsync_enabled_);
         sc_ci.preTransform = pre_transform_;
         sc_ci.compositeAlpha = choose_composite_alpha(caps.supportedCompositeAlpha);
-        sc_ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        sc_ci.presentMode = chosen_pm;
         sc_ci.clipped = VK_TRUE;
+        core::log_info("RHI/Vulkan", std::string("Swapchain present mode: ") + present_mode_name(chosen_pm));
 
         if (vkCreateSwapchainKHR(device_, &sc_ci, nullptr, &swapchain_) != VK_SUCCESS) return false;
 
@@ -1931,7 +1984,7 @@ private:
             gp_ci.pDynamicState = &dyn;
             gp_ci.layout = pipeline_layout_;
             gp_ci.renderPass = render_pass_;
-            ok = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp_ci, nullptr, &pipeline_) == VK_SUCCESS;
+            ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &gp_ci, nullptr, &pipeline_) == VK_SUCCESS;
         }
 
         vkDestroyShaderModule(device_, vs_mod, nullptr);
@@ -1947,12 +2000,19 @@ private:
         diff_samp.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
         diff_samp.magFilter = VK_FILTER_LINEAR;
         diff_samp.minFilter = VK_FILTER_LINEAR;
+        diff_samp.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
         diff_samp.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
         diff_samp.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
         diff_samp.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        if (max_anisotropy_ > 1.0f) {
+            diff_samp.anisotropyEnable = VK_TRUE;
+            diff_samp.maxAnisotropy = max_anisotropy_;
+        }
         if (vkCreateSampler(device_, &diff_samp, nullptr, &diffuse_sampler_) != VK_SUCCESS) return false;
 
         VkSamplerCreateInfo clamp_samp = diff_samp;
+        clamp_samp.anisotropyEnable = VK_FALSE;
+        clamp_samp.maxAnisotropy = 1.0f;
         clamp_samp.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         clamp_samp.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         clamp_samp.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -2034,12 +2094,12 @@ private:
                 gp.pRasterizationState = &rs; gp.pMultisampleState = &ms; gp.pDepthStencilState = &ds;
                 gp.pColorBlendState = &cb; gp.pDynamicState = &dyn;
                 gp.layout = world_pipeline_layout_; gp.renderPass = render_pass_;
-                ok = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp, nullptr, &world_pipeline_) == VK_SUCCESS;
+                ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &gp, nullptr, &world_pipeline_) == VK_SUCCESS;
                 if (ok) {
                     VkPipelineRasterizationStateCreateInfo rs_nocull = rs;
                     rs_nocull.cullMode = VK_CULL_MODE_NONE;
                     gp.pRasterizationState = &rs_nocull;
-                    ok = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp, nullptr, &world_pipeline_nocull_) == VK_SUCCESS;
+                    ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &gp, nullptr, &world_pipeline_nocull_) == VK_SUCCESS;
                     gp.pRasterizationState = &rs;
                 }
             }
@@ -2082,7 +2142,7 @@ private:
                     tgp.pRasterizationState = &trs; tgp.pMultisampleState = &ms; tgp.pDepthStencilState = &tds;
                     tgp.pColorBlendState = &tcb; tgp.pDynamicState = &dyn;
                     tgp.layout = world_pipeline_layout_; tgp.renderPass = render_pass_;
-                    ok = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &tgp, nullptr, &world_pipeline_alpha_) == VK_SUCCESS;
+                    ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &tgp, nullptr, &world_pipeline_alpha_) == VK_SUCCESS;
 
                     if (ok) {
                         VkPipelineColorBlendAttachmentState add_att = alpha_att;
@@ -2091,7 +2151,7 @@ private:
                         add_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
                         add_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
                         tcb.pAttachments = &add_att;
-                        ok = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &tgp, nullptr, &world_pipeline_additive_) == VK_SUCCESS;
+                        ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &tgp, nullptr, &world_pipeline_additive_) == VK_SUCCESS;
                     }
                     vkDestroyShaderModule(device_, tfs_mod, nullptr);
                 }
@@ -2155,7 +2215,7 @@ private:
                 gp.pRasterizationState = &rs; gp.pMultisampleState = &ms; gp.pDepthStencilState = &ds;
                 gp.pColorBlendState = &cb; gp.pDynamicState = &dyn;
                 gp.layout = skybox_pipeline_layout_; gp.renderPass = render_pass_;
-                ok = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp, nullptr, &skybox_pipeline_) == VK_SUCCESS;
+                ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &gp, nullptr, &skybox_pipeline_) == VK_SUCCESS;
             }
             vkDestroyShaderModule(device_, vs_mod, nullptr);
             vkDestroyShaderModule(device_, fs_mod, nullptr);
@@ -2226,11 +2286,11 @@ private:
                 gp.pRasterizationState = &rs; gp.pMultisampleState = &ms; gp.pDepthStencilState = &ds;
                 gp.pColorBlendState = &add_cb; gp.pDynamicState = &dyn;
                 gp.layout = sprite_pipeline_layout_; gp.renderPass = render_pass_;
-                ok = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp, nullptr, &sprite_pipeline_additive_) == VK_SUCCESS;
+                ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &gp, nullptr, &sprite_pipeline_additive_) == VK_SUCCESS;
 
                 if (ok) {
                     add_att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-                    ok = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp, nullptr, &sprite_pipeline_alpha_) == VK_SUCCESS;
+                    ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &gp, nullptr, &sprite_pipeline_alpha_) == VK_SUCCESS;
                 }
             }
             vkDestroyShaderModule(device_, vs_mod, nullptr);
@@ -2300,7 +2360,7 @@ private:
                 gp.pRasterizationState = &rs; gp.pMultisampleState = &ms; gp.pDepthStencilState = &ds;
                 gp.pColorBlendState = &cb; gp.pDynamicState = &dyn;
                 gp.layout = hud_pipeline_layout_; gp.renderPass = render_pass_;
-                ok = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gp, nullptr, &hud_pipeline_) == VK_SUCCESS;
+                ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &gp, nullptr, &hud_pipeline_) == VK_SUCCESS;
             }
             vkDestroyShaderModule(device_, vs_mod, nullptr);
             vkDestroyShaderModule(device_, fs_mod, nullptr);
@@ -3055,8 +3115,46 @@ private:
     std::array<FrameSync, kMaxFramesInFlight> frames_{};
     u32 current_frame_ = 0;
 
+    void init_pipeline_cache() {
+        if (device_ == VK_NULL_HANDLE || pipeline_cache_ != VK_NULL_HANDLE) return;
+        const std::vector<u8> cached = load_pipeline_cache_bytes(pipeline_cache_path_);
+        VkPipelineCacheCreateInfo pc_ci{};
+        pc_ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+        pc_ci.initialDataSize = cached.size();
+        pc_ci.pInitialData = cached.empty() ? nullptr : cached.data();
+        if (vkCreatePipelineCache(device_, &pc_ci, nullptr, &pipeline_cache_) == VK_SUCCESS) {
+            if (!cached.empty()) {
+                core::log_info("RHI/Vulkan", "Loaded VkPipelineCache (" + std::to_string(cached.size()) + " bytes) from " + pipeline_cache_path_);
+            }
+        } else {
+            pipeline_cache_ = VK_NULL_HANDLE;
+        }
+    }
+
+    void save_and_destroy_pipeline_cache() {
+        if (device_ == VK_NULL_HANDLE || pipeline_cache_ == VK_NULL_HANDLE) return;
+        if (!pipeline_cache_path_.empty()) {
+            std::size_t data_size = 0;
+            if (vkGetPipelineCacheData(device_, pipeline_cache_, &data_size, nullptr) == VK_SUCCESS && data_size > 0) {
+                std::vector<u8> data(data_size);
+                if (vkGetPipelineCacheData(device_, pipeline_cache_, &data_size, data.data()) == VK_SUCCESS && data_size > 0) {
+                    data.resize(data_size);
+                    if (save_pipeline_cache_bytes(pipeline_cache_path_, data)) {
+                        core::log_info("RHI/Vulkan", "Saved VkPipelineCache (" + std::to_string(data_size) + " bytes) to " + pipeline_cache_path_);
+                    }
+                }
+            }
+        }
+        vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
+        pipeline_cache_ = VK_NULL_HANDLE;
+    }
+
     u32 requested_width_ = 1280;
     u32 requested_height_ = 720;
+    f32 max_anisotropy_ = 1.0f;
+    std::string pipeline_cache_path_;
+    VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
+    bool vsync_enabled_ = false;
     bool needs_recreate_ = false;
 
     DeviceInfo info_;
@@ -3073,9 +3171,9 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = desc.app_name.c_str();
-    app_info.applicationVersion = VK_MAKE_VERSION(0, 7, 0);
+    app_info.applicationVersion = VK_MAKE_VERSION(0, 8, 7);
     app_info.pEngineName = "GoldSrc Reborn";
-    app_info.engineVersion = VK_MAKE_VERSION(0, 7, 0);
+    app_info.engineVersion = VK_MAKE_VERSION(0, 8, 7);
     app_info.apiVersion = VK_API_VERSION_1_1;
 
     std::vector<const char*> enabled_layers;
@@ -3179,12 +3277,20 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
         device_exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     }
 
+    VkPhysicalDeviceFeatures supported_features{};
+    vkGetPhysicalDeviceFeatures(chosen_gpu, &supported_features);
+    VkPhysicalDeviceFeatures enabled_features{};
+    if (supported_features.samplerAnisotropy == VK_TRUE) {
+        enabled_features.samplerAnisotropy = VK_TRUE;
+    }
+
     VkDeviceCreateInfo device_ci{};
     device_ci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     device_ci.queueCreateInfoCount = static_cast<u32>(queue_cis.size());
     device_ci.pQueueCreateInfos = queue_cis.data();
     device_ci.enabledExtensionCount = static_cast<u32>(device_exts.size());
     device_ci.ppEnabledExtensionNames = device_exts.empty() ? nullptr : device_exts.data();
+    device_ci.pEnabledFeatures = &enabled_features;
 
     VkDevice logical_device = VK_NULL_HANDLE;
     if (const VkResult res = vkCreateDevice(chosen_gpu, &device_ci, nullptr, &logical_device); res != VK_SUCCESS) {
@@ -3220,9 +3326,14 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
             (info.tile_based_gpu ? " [Tile-GPU Optimizations Active]" : "")
     );
 
+    const f32 max_aniso = (enabled_features.samplerAnisotropy == VK_TRUE)
+        ? std::min(8.0f, std::max(1.0f, props.limits.maxSamplerAnisotropy))
+        : 1.0f;
+
     auto vk_dev = std::make_unique<VulkanDevice>(
         instance, surface, chosen_gpu, logical_device, graphics_queue, present_queue,
-        chosen_queues, desc.surface.width, desc.surface.height, std::move(info)
+        chosen_queues, desc.surface.width, desc.surface.height, max_aniso,
+        desc.pipeline_cache_path, desc.vsync, std::move(info)
     );
 
     auto pres_res = vk_dev->initialize_presentation();
