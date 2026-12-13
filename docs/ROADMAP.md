@@ -3,10 +3,10 @@
 This document defines the exact scope, target modules, and acceptance criteria for every release of **`goldsrc-reborn`** so both human contributors and AI agents can pick up any milestone cleanly and ship incrementally.
 
 > **Engineering Invariants (All Releases):**
-> - **Vulkan-First** until `v0.9.0` (keep `gsr::rhi` backend-agnostic; DX12/Metal come later).
+> - **Strict RHI Isolation:** Zero `Vk*`, `ID3D12*`, `MTL*`, or `sl::` symbols outside `engine/rhi/src/`.
 > - **Mobile GPU Safety:** Push constants `<= 128 bytes`, explicit `StoreOp::DontCare` on transient depth attachments, Vulkan 1.1+ baseline (`minSdk 26`).
-> - **Zero Proprietary Assets:** Never commit Valve `.bsp`, `.wad`, `.mdl`, `.wav`, or `.dll` files. Use clean-room procedural test assets and unit tests.
-> - **Green 3-Platform CI Before Every Tag:** Linux (`GCC + Vulkan + X11`), Windows (`MSVC + Vulkan + Win32`), and Android (`arm64-v8a` APK + Vulkan) + all `ctest` suites must pass.
+> - **Zero Proprietary Assets:** Never commit Valve `.bsp`, `.wad`, `.mdl`, `.wav`, or proprietary `.dll` files. Use clean-room procedural test assets and unit tests.
+> - **Green 4-Platform CI Before Every Tag:** Windows (`MSVC + Vulkan + DX12 + Win32`), macOS (`Clang + Metal + Cocoa`), Linux (`GCC + Vulkan + X11`), and Android (`arm64-v8a` APK + Vulkan) + all `ctest` suites must pass.
 
 ---
 
@@ -128,37 +128,30 @@ This document defines the exact scope, target modules, and acceptance criteria f
 - **Long Jump Module (`item_longjump`) & `item_suit`:** Added `item_longjump` (`w_longjump.mdl`) and `item_suit` (`w_suit.mdl`) pickups plus authentic HL1 crouch+forward+jump Long Jump physics (`560` ups forward, `299.33` ups vertical).
 - **Elevators, Cranks, Pushables & Master Locks:** Fixed `func_train` stopping at `path_corner` `SF_CORNER_WAITFORTRIG` (`1`) and `func_plat` `SF_PLAT_TOGGLE` (`1`), added `momentary_rot_button` + `momentary_door` + `func_rot_button` crank/valve rotation, `func_pushable` crate pushing, and `multisource` master locks.
 
+### `v0.8.15`–`v0.8.20` — Authentic HL1/CS 1.6 UI, Tactical Bots, Graphics Settings & Fullscreen *(Shipped)*
+- Authentic VGUI2/GoldSrc UI loader (`BackgroundLayout.txt`, `GameMenu.res`, `ClientScheme.res`, `sprites/hud.txt`, CS 1.6 Radar, Buy Menu, Team Select, Scoreboard, Voice Chat).
+- Animated CS 1.6 bot & hostage `.mdl` models with held `w_*.mdl` weapons, automatic BSP NavGraph A\* pathfinding, difficulty-tuned combat AI, live Graphics Settings menu (`gsr_settings.cfg`), and Win32/X11 borderless fullscreen (`F11` / `Alt+Enter`).
+
+### `v0.8.21` — Major Performance & Optimization Pass *(Shipped)*
+- Batched Vulkan texture uploads + hardware `vkCmdBlitImage` mipmaps, `DEVICE_LOCAL` VRAM world buffers, view-frustum culling, cached `.mdl` sequence IDs, dynamic batch merging, zero-alloc MDL10 stack bone evaluation, staggered 13 Hz bot LOS, and `r_speeds 1` live renderer profiler.
+
+### `v0.9.0`–`v0.9.2` — Native DirectX 12, Apple Metal, In-Settings Renderer Switcher & Streamline DLSS 5 *(Shipped)*
+- **Native DirectX 12 (`engine/rhi/src/dx12/`) & Apple Metal (`engine/rhi/src/metal/`, `platform/desktop/main_macos.mm`):** Full `gsr::rhi::Device` implementations with DXGI 1.6 flip-model tearing, `CAMetalLayer` triple buffering, GPU mipmaps, and automated 4-platform CI & Release packaging.
+- **Unified-Memory Fast Path, `cl_showfps 1`, `net_graph 0..3` & Live Resolutions:** Zero-staging Vulkan unified-memory world updates, classic `cl_showfps` + offline/online `net_graph 0..3`, and 8 live resolution presets (`800×600`–`3840×2160`).
+- **In-Settings Renderer Selector (`v0.9.1`):** Switch **`AUTO`** / **`DIRECTX 12`** / **`VULKAN`** / **`METAL`** directly in **Settings → Graphics Settings** (`r_backend` persisted in `gsr_settings.cfg`).
+- **NVIDIA Streamline DLSS 5 (`v0.9.2`):** Runtime `sl.interposer.dll` / `kFeatureDLSS_NR` bridge on Windows DirectX 12 with offscreen pre-UI scene rendering, fullscreen HLSL depth-reprojection motion vectors (`R16G16_FLOAT`), automatic temporal resets, and in-settings `r_dlss5` toggle.
+
 ## Upcoming Releases
 
 ---
 
-### `v0.9.0` — Android Performance Polish, Controller/Gyro & In-Engine UI
-**Goal:** Make the Android experience rival or surpass Xash3D-FWGS on phones, tablets, and handhelds (Retroid, Odin, Steam Deck).
+### `v0.9.5` — Modern Visual Enhancements, Upscalers (DLSS 4.5 / FSR) & Android Handheld Polish
+**Goal:** Deliver optional next-gen visuals, cross-vendor upscaling, and flagship Android handheld support.
 
 - **Deliverables:**
-  - **In-Engine Launcher & Settings UI (`engine/ui/`)**: Dear ImGui or custom Vulkan UI for Mod/Game selector, graphics settings, keybindings, and visual Touch HUD Layout Editor (drag/resize/opacity for every touch button).
-  - **Android Mobile Performance**:
-    - Android Frame Pacing (**Swappy**) for locked 60/90/120Hz delivery.
-    - `VK_KHR_dynamic_rendering` fast path where supported (Android 13+ / Desktop Vulkan 1.3) while keeping Vulkan 1.1 `VkRenderPass` fallback.
-    - GPU mipmap chain generation (`vkCmdBlitImage` mip levels) alongside `v0.8.7`'s anisotropic filtering & `VkPipelineCache` persistence.
-  - **Controller & Gyro Aiming**: Full DualSense / Xbox / Backbone gamepad support (`KeyEvent` / `MotionEvent` axes) + optional gyroscope aiming on Android.
-- **Acceptance Criteria:**
-  - Android APK builds cleanly with Swappy + controller/gyro input hooks and Touch HUD Layout Editor.
-
----
-
-### `v0.9.5` — Modern Visual Enhancements & Additional RHI Backends
-**Goal:** Deliver optional next-gen graphics upgrades and expand `gsr::rhi` beyond Vulkan.
-
-- **Deliverables:**
-  - **Optional Modern Enhanced Visual Mode** (toggleable vs Classic Faithful Mode):
-    - Real-time dynamic flashlight shadow map + optional cascaded sun shadows blended cleanly with BSP lightmaps.
-    - Optional PBR material pack loader (`*_norm.png`, `*_rough.png`, `*_metal.png` overrides alongside classic WAD3 textures).
-    - MSAA + optional FSR/CAS sharpening post-process pass.
-  - **DirectX 12 RHI Backend** (`engine/rhi/src/dx12/`): Native Windows DX12 backend implementing `gsr::rhi::Device` with HLSL/Slang -> DXIL shaders.
-  - **Metal RHI Backend (Optional)** (`engine/rhi/src/metal/`): Native macOS / iOS support.
-- **Acceptance Criteria:**
-  - Windows CI builds and tests both Vulkan and DirectX 12 backends behind `gsr::rhi::create_device(...)`.
+  - **Cross-Vendor Upscaling & AA:** DLSS 4.5 Super Resolution (`sl.dlss.dll`) and open-source AMD FSR / CAS sharpening built on the `v0.9.2` pre-UI + motion-vector pipeline.
+  - **Optional Modern Enhanced Visual Mode:** Dynamic flashlight shadow map, optional PBR material pack overrides (`*_norm.png`, `*_rough.png`, `*_metal.png`), and MSAA.
+  - **Android Handheld & Mobile Polish:** Android Frame Pacing (**Swappy**) for locked 60/90/120Hz, visual Touch HUD Layout Editor, and full DualSense / Xbox / Backbone controller + gyro aiming.
 
 ---
 

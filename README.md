@@ -2,20 +2,22 @@
 
 # GoldSrc Reborn (`goldsrc-reborn`)
 
-**A modern, clean-room C++20 successor to Xash3D-FWGS built around a native Vulkan RHI, multithreaded job system, and Android-first performance.**
+**A modern, clean-room C++20 GoldSrc-compatible engine for Half-Life 1, Counter-Strike 1.6 & classic mods — powered by native Vulkan, DirectX 12, Apple Metal & NVIDIA Streamline DLSS 5.**
 
 [![Latest Release](https://img.shields.io/github/v/release/Orstkhoy/goldsrc-reborn?include_prereleases&style=for-the-badge&color=f59c1e&label=Release)](https://github.com/Orstkhoy/goldsrc-reborn/releases/latest)
 [![CI Status](https://img.shields.io/github/actions/workflow/status/Orstkhoy/goldsrc-reborn/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/Orstkhoy/goldsrc-reborn/actions/workflows/ci.yml)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white)](CMakeLists.txt)
-[![Vulkan](https://img.shields.io/badge/Vulkan-1.1%2B-AC162C?style=for-the-badge&logo=vulkan&logoColor=white)](engine/rhi/)
-[![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux%20%7C%20macOS-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
+[![Vulkan](https://img.shields.io/badge/Vulkan-1.1%2B-AC162C?style=for-the-badge&logo=vulkan&logoColor=white)](engine/rhi/src/vulkan/)
+[![DirectX 12](https://img.shields.io/badge/DirectX-12-107C10?style=for-the-badge&logo=windows&logoColor=white)](engine/rhi/src/dx12/)
+[![Metal](https://img.shields.io/badge/Apple-Metal-555555?style=for-the-badge&logo=apple&logoColor=white)](engine/rhi/src/metal/)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#-downloads) · [What's New in v0.9.2](#-whats-new-in-v092) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#downloads) · [What's New in v0.9.2](#whats-new-in-v092--nvidia-dlss-5-3d-guided-neural-rendering-support-via-streamline-windows-directx-12) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
-> **Goal:** Run classic GoldSrc games and mods (Half-Life 1, Counter-Strike 1.6, community mods) at locked **120+ FPS** across **Android**, **Windows**, and **Linux** — powered by a laser-focused **Vulkan** renderer with a thin RHI seam for future backends (DirectX 12, Metal).
+> **Goal:** Run classic GoldSrc games and mods (Half-Life 1, Counter-Strike 1.6, community mods) at locked **120+ FPS** across **Windows**, **macOS (Apple Silicon)**, **Linux**, and **Android** — powered by a clean, backend-agnostic C++20 RHI with native **Vulkan**, **DirectX 12 (+ Streamline DLSS 5)**, and **Apple Metal** backends.
 
 ---
 
@@ -144,7 +146,7 @@ Recent releases (`v0.8.10` → `v0.8.12`) focused on **full-codebase hardening**
 
 | Subsystem | Capabilities |
 | --- | --- |
-| **Vulkan Renderer** | BSP v30 world geometry, overbright lightmaps, animated lightstyles, custom TGA skyboxes, PVS culling, dedicated alpha/additive translucent brush pipelines (`rendermode 2` & `5`), impact sparks, oriented bullet decals, **live FPS Uncapper (`gl_vsync 0` / `fps_max`)**, **8x anisotropic filtering**, and **`VkPipelineCache`** disk persistence |
+| **Multi-API RHI Renderer** | Native **Vulkan 1.1+**, **DirectX 12** (with optional **NVIDIA Streamline DLSS 5** pre-UI + motion-vector pass), and **Apple Metal** backends switchable in-game (`r_backend`); BSP v30 geometry, overbright lightmaps, animated lightstyles, 6-sided TGA skyboxes, PVS + frustum culling, GPU mipmaps, `DEVICE_LOCAL` VRAM & unified-memory fast paths, live resolution & fullscreen switching, `cl_showfps`, `net_graph 0..3`, and `r_speeds 1` |
 | **Models & Animation** | Native MDL v10 loader with RLE bone animation, SLERP interpolation, external `*t.mdl` texture models, and `*01.mdl`–`*08.mdl` sequence groups for first-person viewmodels (`v_*.mdl`), 3D world pickups (`w_*.mdl`), player models, and NPCs |
 | **World & Physics** | GoldSrc `pm_shared`-style player movement (18u step-up, crouch Hull 3, water, ladders, Long Jump, tram base-velocity inheritance), exact BSP world & submodel clip hulls, `func_tracktrain` with HLSDK `wheels` lookahead, `func_train`, `func_plat`, `func_door`/`func_door_rotating`, `momentary_*`, `func_pushable`, `func_conveyor`, triggers, and `GSR_SAVE_V1` Save/Load |
 | **Arsenal & Combat** | Full 10-weapon HL1 arsenal (Crowbar, 9mm, .357, SPAS-12, MP5, Hand Grenade, Crossbow, RPG, Tau Cannon/Gauss, Gluon Gun/Egon) with alt-fire (SPAS-12 double-barrel, M203 grenade, Gauss charged blast), toggleable HEV flashlight cone, and hostile/friendly NPC AI |
@@ -169,9 +171,10 @@ Recent releases (`v0.8.10` → `v0.8.12`) focused on **full-codebase hardening**
 | `F6` / `F9` | Quick Save / Quick Load |
 | `B` / `M` / `Q` / `G` | CS 1.6 Buy Menu (`1`–`8`, `0` back) / Team Select / Quick-Switch (`lastinv`) / Drop Weapon |
 | `K` | Push-To-Talk Multiplayer Voice Chat (`+voicerecord`) |
+| `F11` / `Alt+Enter` | Toggle Borderless Fullscreen (Windows & Linux) |
 | `TAB` / `ESC` / `~` | Scoreboard (CT/T split in CS 1.6) / Main Menu / Developer Console |
 
-**Useful Console Commands:** `map <name>`, `maps`, `bot_quota <n>`, `bot_difficulty 0..3`, `bot_add`, `bot_kick`, `sv_restart 1`, `sv_alltalk 0|1`, `voice_scale <f>`, `noclip`, `god`, `impulse 101`, `gl_vsync 0|1`, `fps_max <n>`, `fov <deg>`, `save <slot>`, `load <slot>`, `connect <ip:port>`
+**Useful Console Commands:** `map <name>`, `maps`, `r_backend auto|dx12|vulkan|metal`, `r_dlss5 0|1`, `r_width <px>`, `r_height <px>`, `r_fullscreen 0|1`, `cl_showfps 0|1`, `net_graph 0..3`, `r_speeds 0|1`, `bot_quota <n>`, `bot_difficulty 0..3`, `bot_add`, `bot_kick`, `sv_restart 1`, `sv_alltalk 0|1`, `voice_scale <f>`, `noclip`, `god`, `impulse 101`, `gl_vsync 0|1`, `fps_max <n>`, `fov <deg>`, `save <slot>`, `load <slot>`, `connect <ip:port>`
 
 </details>
 
@@ -190,7 +193,7 @@ Recent releases (`v0.8.10` → `v0.8.12`) focused on **full-codebase hardening**
 ```mermaid
 flowchart TB
     subgraph Platform["Platform Launchers"]
-        Desktop["Desktop (Windows Win32 / Linux X11)"]
+        Desktop["Desktop (Windows Win32 · macOS Cocoa · Linux X11)"]
         Android["Android (Kotlin + NDK arm64-v8a + SAF)"]
     end
 
@@ -206,17 +209,18 @@ flowchart TB
         AudioUI["3D Audio · 2D HUD/Menu · UDP Net · C-ABI Compat"]
     end
 
-    subgraph RHI["Thin Modern RHI (gsr_rhi) + SPIR-V Shaders"]
-        Vulkan["Vulkan 1.1+ Backend (volk + Vulkan-Headers)"]
-        Null["Null Backend (Headless CI & Tests)"]
-        Future["Future Backends (DirectX 12 / Metal)"]
+    subgraph RHI["Thin Modern RHI (gsr_rhi)"]
+        Vulkan["Vulkan 1.1+ (SPIR-V · volk)"]
+        DX12["DirectX 12 (HLSL · Streamline DLSS 5)"]
+        Metal["Apple Metal (MSL · CAMetalLayer)"]
+        Null["Null Backend (Headless CI & Dedicated)"]
     end
 
     Platform --> Engine
     Engine --> Core
     Engine --> World & Physics & Formats & AudioUI
     Engine --> RHI
-    RHI --> Vulkan & Null & Future
+    RHI --> Vulkan & DX12 & Metal & Null
 ```
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/ROADMAP.md](docs/ROADMAP.md), and [AGENTS.md](AGENTS.md) for the full technical design, release-by-release roadmap, and contributor guide.
@@ -226,7 +230,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/ROADMAP.md](docs/ROADMAP
 | Path | Description |
 | --- | --- |
 | `engine/core/` | Multithreaded job system, logging (stdout + Android logcat), CVar/console, and Virtual File System (VFS) |
-| `engine/rhi/` | Thin modern RHI abstraction plus **Vulkan** and **Null** (headless/CI) backends |
+| `engine/rhi/` | Backend-agnostic RHI plus native **Vulkan**, **DirectX 12 (+ Streamline DLSS 5)**, **Apple Metal**, and **Null** backends |
 | `engine/formats/` | Clean C++20 binary loaders for GoldSrc formats (`BSP v30`, `WAD3`, `MDL v10`, `SPR v2`, `TGA`, `WAV`) |
 | `engine/physics/` | BSP v30 clip-hull collision (world + rotated submodel hulls) and GoldSrc player movement |
 | `engine/world/` | Interactive brush entities, triggers, weapons, pickups, NPCs, FX, `env_global`, and Save/Load |
@@ -236,7 +240,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/ROADMAP.md](docs/ROADMAP
 | `engine/compat/` | Isolated C-ABI compatibility bridge for classic GoldSrc game DLLs/SOs |
 | `engine/runtime/` | High-level `Engine` orchestrator wiring core, VFS, world, physics, audio, UI, net, and RHI |
 | `shaders/` | GLSL shaders compiled to SPIR-V for Vulkan (world, translucent/additive, skybox, sprites, HUD) |
-| `platform/desktop/` | Windows (Win32) & Linux (X11) Vulkan launcher |
+| `platform/desktop/` | Windows (Win32), macOS (Cocoa/Metal), & Linux (X11) launchers |
 | `platform/android/` | Android Gradle + Kotlin + NDK project targeting `arm64-v8a` with Vulkan and SAF |
 | `tests/` | Automated CTest suite (Debug + ASan/UBSan) covering VFS, formats, physics, world, NPCs, Save/Load, net, and RHI |
 
