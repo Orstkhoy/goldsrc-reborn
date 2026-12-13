@@ -96,3 +96,9 @@ Every update follows a strict, predictable versioning and naming scheme:
 5. **Verify All 4 Platforms in CI & Release**:
    - Push to `main` and confirm all 4 CI jobs in `.github/workflows/ci.yml` pass (`Linux x64`, `Windows x64`, `macOS arm64`, `Android arm64-v8a`).
    - Push annotated tag `git tag -a vX.Y.Z[.W] -m "..." && git push origin vX.Y.Z[.W]` and verify `.github/workflows/release.yml` succeeds and publishes all 4 platform artifacts before reporting completion.
+
+## 8. Repository Hygiene & Organization Rules
+- **Keep `README.md` Short:** Only list the **latest release** (3–5 bullets) directly in `README.md` plus a compact `<details>` table for recent versions. Put full release notes in `CHANGELOG.md`.
+- **Update `CHANGELOG.md` on Every Release:** Add the new version section at the top of `CHANGELOG.md` whenever tagging `v0.9.x` or `v0.9.x.y`.
+- **Pre-Release Smoke Test:** Review `docs/PLAYTEST_CHECKLIST.md` before tagging any release.
+- **GitHub Organization:** Assign every open issue a descriptive title, area label(s) (`multiplayer`, `cs1.6`, `hl1-dm`, `campaign`, `launcher`, `physics`, `rhi`, `friends`, `audio`, `android`), and a target Milestone (`v0.9.7`, `v0.10.0`, etc.).

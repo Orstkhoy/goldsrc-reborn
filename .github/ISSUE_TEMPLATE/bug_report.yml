@@ -1,6 +1,6 @@
 name: Bug Report
 description: Report a gameplay, rendering, launcher, audio, or crash issue in GoldSrc Reborn
-title: "[Bug]: "
+title: "[Bug]: <short summary of the issue>"
 labels: ["bug", "needs-triage"]
 body:
   - type: markdown
