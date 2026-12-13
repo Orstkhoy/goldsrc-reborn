@@ -135,7 +135,12 @@ This document defines the exact scope, target modules, and acceptance criteria f
 ### `v0.8.21` — Major Performance & Optimization Pass *(Shipped)*
 - Batched Vulkan texture uploads + hardware `vkCmdBlitImage` mipmaps, `DEVICE_LOCAL` VRAM world buffers, view-frustum culling, cached `.mdl` sequence IDs, dynamic batch merging, zero-alloc MDL10 stack bone evaluation, staggered 13 Hz bot LOS, and `r_speeds 1` live renderer profiler.
 
-### `v0.9.0`–`v0.9.2` — Native DirectX 12, Apple Metal, In-Settings Renderer Switcher & Streamline DLSS 5 *(Shipped)*
+### `v0.9.3` — Classic CS 1.6 Create Server, Server Browser, Friends & `gsr_relay` *(Shipped)*
+- **Classic CS 1.6 Tabbed Create Server & 5-Tab Server Browser (`engine/ui/src/multiplayer_dialogs.cpp`):** Full VGUI2 `Create Server` (`Server` / `Game` / `CPU Player Options`) and `Find Servers` (`Internet` / `Favorites` / `History` / `LAN` / `Friends`) dialogs with sorting, filtering, persistent Favorites/History (`gsr_favorites.json`, `gsr_history.json`), and GoldSrc + `gsr_relay` master server queries.
+- **Finalized Friends, Presence & Invites (`engine/net/src/friends.cpp`, `tools/gsr_relay.cpp`):** Persistent `gsr_identity.json` & `gsr_friends.json`, signed 5-minute invite tokens (`GSR-XXXX-XXXX-XXXXX` / `goldsrc-reborn://join/...`), in-game Friends VGUI2 window, `[F1]`/`[F2]` live invite toast, and zero-dependency self-hostable `gsr_relay` UDP server.
+- **DLSS 5 Temporarily Removed:** Experimental Streamline / DLSS 5 integration has been temporarily removed so DirectX 12 runs purely native; neural rendering / DLSS will return in a later milestone.
+
+### `v0.9.0`–`v0.9.2` — Native DirectX 12, Apple Metal & In-Settings Renderer Switcher *(Shipped)*
 - **Native DirectX 12 (`engine/rhi/src/dx12/`) & Apple Metal (`engine/rhi/src/metal/`, `platform/desktop/main_macos.mm`):** Full `gsr::rhi::Device` implementations with DXGI 1.6 flip-model tearing, `CAMetalLayer` triple buffering, GPU mipmaps, and automated 4-platform CI & Release packaging.
 - **Unified-Memory Fast Path, `cl_showfps 1`, `net_graph 0..3` & Live Resolutions:** Zero-staging Vulkan unified-memory world updates, classic `cl_showfps` + offline/online `net_graph 0..3`, and 8 live resolution presets (`800×600`–`3840×2160`).
 - **In-Settings Renderer Selector (`v0.9.1`):** Switch **`AUTO`** / **`DIRECTX 12`** / **`VULKAN`** / **`METAL`** directly in **Settings → Graphics Settings** (`r_backend` persisted in `gsr_settings.cfg`).

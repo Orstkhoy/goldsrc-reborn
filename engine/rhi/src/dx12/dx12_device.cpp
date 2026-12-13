@@ -1,5 +1,4 @@
 #include "dx12/dx12_device.hpp"
-#include "dx12/streamline_dx12.hpp"
 
 #if !defined(_WIN32) || !defined(GSR_HAS_DX12) || !GSR_HAS_DX12
 
@@ -862,9 +861,7 @@ public:
         }
         update_samplers();
 
-        // Probe optional NVIDIA Streamline runtime (DLSS 5 / kFeatureDLSS_NR) BEFORE swapchain
-        // creation so manual-hooking swapchain upgrade hooks Present & ResizeBuffers properly.
-        (void)streamline_.initialize(device_.Get(), chosen_adapter.Get());
+        // DLSS 5 / Streamline temporarily removed in v0.9.3; running pure native DirectX 12.
 
         // Swapchain & Render Targets (when a Win32 HWND is provided)
         if (hwnd_ != nullptr) {
@@ -887,7 +884,7 @@ public:
             "RHI/DX12",
             "Initialized native DirectX 12 device on " + info_.adapter_name +
             (allow_tearing_ ? " (tearing enabled)" : " (standard flip)") +
-            " | DLSS 5: " + streamline_.status_label()
+            " | Native DirectX 12"
         );
         return true;
     }
@@ -909,7 +906,6 @@ public:
         }
 
         wait_idle();
-        streamline_.free_viewport_resources();
         for (u32 i = 0u; i < kFrameCount; ++i) {
             back_buffers_[i].Reset();
             fence_values_[i] = 0u;
@@ -1318,7 +1314,6 @@ public:
     void set_neural_render_config(const NeuralRenderConfig& cfg) override {
         if (neural_config_.enabled && !cfg.enabled) {
             wait_idle();
-            streamline_.free_viewport_resources();
         }
         if (!neural_config_.enabled && cfg.enabled) {
             temporal_reset_pending_ = true;
@@ -1328,10 +1323,10 @@ public:
 
     NeuralRenderStatus neural_render_status() const noexcept override {
         NeuralRenderStatus st{};
-        st.streamline_loaded = streamline_.is_streamline_loaded();
-        st.dlss_nr_supported = streamline_.is_dlss_nr_supported();
-        st.dlss_nr_active = dlss_nr_last_frame_active_;
-        st.status_label = streamline_.status_label();
+        st.streamline_loaded = false;
+        st.dlss_nr_supported = false;
+        st.dlss_nr_active = false;
+        st.status_label = "TEMPORARILY REMOVED";
         return st;
     }
 
@@ -1379,10 +1374,7 @@ public:
             return false;
         }
 
-        const bool use_dlss5 =
-            has_world_ && neural_config_.enabled && streamline_.is_dlss_nr_supported() &&
-            scene_color_ && scene_uplift_out_ && mvec_buffer_ && dlss_depth_buffer_ &&
-            vm_depth_buffer_ && pso_mvec_;
+        constexpr bool use_dlss5 = false;
         dlss_nr_last_frame_active_ = false;
 
         const D3D12_CPU_DESCRIPTOR_HANDLE bb_rtv = get_rtv_handle(slot);
@@ -1892,42 +1884,7 @@ public:
             };
             cmd->ResourceBarrier(6u, pre_sl);
 
-            DlssNrFrameParams sl_params{};
-            sl_params.width = extent_.width;
-            sl_params.height = extent_.height;
-            sl_params.frame_index = total_frame_counter_++;
-            sl_params.proj = cur_proj;
-            sl_params.inv_proj = invert_mat4(cur_proj);
-            sl_params.clip_to_prev_clip = clip_to_prev;
-            sl_params.prev_clip_to_clip = prev_to_clip;
-            sl_params.camera_pos = cur_eye;
-            sl_params.camera_up = cur_up;
-            sl_params.camera_right = cur_right;
-            sl_params.camera_fwd = cur_fwd;
-            sl_params.camera_near = 4.0f;
-            sl_params.camera_far = 16384.0f;
-            sl_params.camera_fov_y = fov_y_rad;
-            sl_params.camera_aspect = aspect;
-            sl_params.intensity = neural_config_.intensity;
-            sl_params.local_tone_strength = neural_config_.local_tone_strength;
-            sl_params.local_structure_strength = neural_config_.local_structure_strength;
-            sl_params.global_tone_strength = neural_config_.global_tone_strength;
-            sl_params.style = neural_config_.style;
-            sl_params.preset = neural_config_.preset;
-            sl_params.use_auto_mask = neural_config_.use_auto_mask;
-            sl_params.skin_structure_strength = neural_config_.skin_structure_strength;
-            sl_params.reset_history = reset_hist;
-            sl_params.cmd_list = cmd;
-            sl_params.depth_resource = dlss_depth_buffer_.Get();
-            sl_params.depth_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-            sl_params.mvec_resource = mvec_buffer_.Get();
-            sl_params.mvec_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-            sl_params.input_color_resource = scene_color_.Get();
-            sl_params.input_color_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-            sl_params.output_color_resource = scene_uplift_out_.Get();
-            sl_params.output_color_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-
-            const bool sl_ok = streamline_.evaluate_dlss_nr(sl_params);
+            const bool sl_ok = false;
             dlss_nr_last_frame_active_ = sl_ok;
 
             // 3. Copy uplifted (or fallback raw scene) color to swapchain backbuffer
@@ -2076,13 +2033,11 @@ public:
 private:
     void shutdown() {
         wait_idle();
-        streamline_.free_viewport_resources();
         // Release swapchain (which may be a Streamline proxy) BEFORE slShutdown / FreeLibrary.
         for (u32 i = 0u; i < kFrameCount; ++i) {
             back_buffers_[i].Reset();
         }
         swapchain_.Reset();
-        streamline_.shutdown();
         unmap_buffer_array(world_vb_, world_vb_mapped_);
         unmap_buffer_array(world_ib_, world_ib_mapped_);
         unmap_buffer_array(hud_vb_, hud_vb_mapped_);
@@ -2254,15 +2209,6 @@ private:
         factory_->MakeWindowAssociation(hwnd_, DXGI_MWA_NO_ALT_ENTER);
         if (FAILED(sc1.As(&swapchain_))) {
             return false;
-        }
-        if (streamline_.is_dlss_nr_supported()) {
-            IDXGISwapChain3* raw_sc = swapchain_.Get();
-            void* proxy_sc = static_cast<void*>(raw_sc);
-            if (streamline_.upgrade_swapchain(&proxy_sc) && proxy_sc != nullptr && proxy_sc != raw_sc) {
-                // Streamline's DXGISwapChain proxy AddRef'd raw_sc and starts with refCount == 1.
-                // Attach adopts that ref and releases our previous ComPtr reference on raw_sc.
-                swapchain_.Attach(static_cast<IDXGISwapChain3*>(proxy_sc));
-            }
         }
         frame_index_ = swapchain_->GetCurrentBackBufferIndex();
         return create_render_target_views() && create_depth_buffer() && create_neural_render_targets();
@@ -3148,7 +3094,6 @@ private:
     ComPtr<ID3D12PipelineState> pso_mvec_;
 
     // DLSS 5 (3D-Guided Neural Rendering) & Streamline resources
-    StreamlineDx12Bridge streamline_;
     NeuralRenderConfig neural_config_{};
     ComPtr<ID3D12Resource> scene_color_;
     ComPtr<ID3D12Resource> scene_uplift_out_;

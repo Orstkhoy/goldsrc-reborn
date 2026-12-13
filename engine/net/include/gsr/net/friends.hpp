@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -184,7 +185,7 @@ public:
 };
 
 // In-memory reference implementation of IFriendService for local/LAN play and unit tests.
-class LocalFriendService final : public IFriendService {
+class LocalFriendService : public IFriendService {
 public:
     explicit LocalFriendService(
         std::string account_id = "local-player",
@@ -304,12 +305,75 @@ public:
         return sent_invites_;
     }
 
-private:
+protected:
     FriendProfile local_{};
     std::vector<FriendProfile> friends_;
     std::vector<LobbyInvite> pending_invites_;
     std::vector<LobbyInvite> sent_invites_;
     u64 invite_counter_ = 0;
+};
+
+
+struct LocalIdentity {
+    std::string account_id;      // e.g. "Lecha#4821"
+    std::string display_name;    // e.g. "Lecha"
+    std::string discriminator;   // 4-digit tag
+    std::string public_key_hex;  // 64-hex local public key
+    std::string secret_key_hex;  // 64-hex local secret key
+};
+
+struct FriendRequest {
+    std::string from_account_id;
+    std::string from_name;
+    f64 received_at = 0.0;
+};
+
+[[nodiscard]] bool parse_invite_link(std::string_view raw, NetAddress& out_addr, u16& out_token) noexcept;
+[[nodiscard]] std::string format_invite_link(std::string_view invite_code);
+[[nodiscard]] u16 derive_invite_token(std::string_view host_secret, u32 session_id, u64 bucket_5min) noexcept;
+
+// Persistent + UDP Relay-backed Friends, Presence, Invite & STUN service (v0.9.3).
+// Works seamlessly offline/LAN when no relay is configured, and upgrades to live online presence
+// and one-click friend invites whenever pointed at a gsr-relay endpoint.
+class RelayFriendService final : public LocalFriendService {
+public:
+    explicit RelayFriendService(std::string default_name = "Player");
+
+    [[nodiscard]] const LocalIdentity& identity() const noexcept { return identity_; }
+    void set_display_name(std::string_view name);
+
+    bool load_from_disk(const std::filesystem::path& config_dir);
+    bool save_to_disk(const std::filesystem::path& config_dir) const;
+
+    bool block_account(std::string_view account_id);
+    [[nodiscard]] bool is_blocked(std::string_view account_id) const noexcept;
+    [[nodiscard]] const std::vector<std::string>& blocked_accounts() const noexcept { return blocked_accounts_; }
+
+    bool send_friend_request(std::string_view target_handle);
+    bool accept_friend_request(std::string_view from_account_id);
+    bool decline_friend_request(std::string_view from_account_id);
+    [[nodiscard]] const std::vector<FriendRequest>& incoming_requests() const noexcept { return incoming_requests_; }
+
+    void set_relay_address(const NetAddress& addr);
+    [[nodiscard]] bool is_relay_connected() const noexcept { return relay_connected_; }
+    [[nodiscard]] const NetAddress& reflexive_address() const noexcept { return reflexive_addr_; }
+
+    bool send_invite(std::string_view to_account_id, const LobbyInvite& invite) override;
+    void poll(f64 now_seconds);
+
+private:
+    LocalIdentity identity_{};
+    std::vector<std::string> blocked_accounts_;
+    std::vector<FriendRequest> incoming_requests_;
+
+    UdpSocket socket_;
+    NetAddress relay_addr_{};
+    NetAddress reflexive_addr_{};
+    bool relay_enabled_ = false;
+    bool relay_connected_ = false;
+    f64 last_heartbeat_time_ = -100.0;
+    f64 last_relay_reply_time_ = 0.0;
+    u64 relay_invite_seq_ = 0;
 };
 
 } // namespace gsr::net

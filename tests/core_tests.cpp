@@ -3555,52 +3555,127 @@ void test_v091_renderer_selector() {
     }
 }
 
-void test_v092_dlss5_neural_render() {
+void test_v093_cs16_multiplayer_browser_and_friends() {
     using namespace gsr;
 
-    runtime::Engine engine;
-    runtime::EngineConfig cfg{};
-    cfg.graphics_backend = rhi::BackendType::Null;
-    cfg.enable_audio = false;
-    auto init_res = engine.initialize(cfg);
-    expect(static_cast<bool>(init_res), "v0.9.2: engine initializes in null mode");
-    if (init_res) {
-        expect(!engine.console().get_bool("r_dlss5", true), "v0.9.2: r_dlss5 defaults to 0");
-        expect(std::abs(engine.console().get_float("r_dlss5_intensity", 0.0f) - 1.0f) < 1e-3f,
-               "v0.9.2: r_dlss5_intensity defaults to 1.0");
-        expect(std::abs(engine.console().get_float("r_dlss5_structure", 0.0f) - 1.0f) < 1e-3f,
-               "v0.9.2: r_dlss5_structure defaults to 1.0");
-        expect(std::abs(engine.console().get_float("r_dlss5_tone", 0.0f) - 1.0f) < 1e-3f,
-               "v0.9.2: r_dlss5_tone defaults to 1.0");
-        expect(static_cast<int>(engine.console().get_float("r_dlss5_style", -1.0f)) == 0,
-               "v0.9.2: r_dlss5_style defaults to 0");
-        expect(static_cast<int>(engine.console().get_float("r_dlss5_preset", -1.0f)) == 0,
-               "v0.9.2: r_dlss5_preset defaults to 0");
-        const auto st = engine.neural_render_status();
-        expect(!st.dlss_nr_active, "v0.9.2: DLSS 5 is inactive on Null backend");
-        engine.execute_command("r_dlss5 1");
-        engine.execute_command("r_dlss5_intensity 1.0");
-        engine.execute_command("r_dlss5_structure 5.0");
-        engine.execute_command("r_dlss5_tone 4.5");
-        engine.execute_command("r_dlss5_style 1");
-        engine.execute_command("r_dlss5_preset 1");
-        expect(engine.console().get_bool("r_dlss5", false), "v0.9.2: r_dlss5 toggles to 1 via console");
-        expect(std::abs(engine.console().get_float("r_dlss5_structure", 0.0f) - 5.0f) < 1e-3f,
-               "v0.9.2: r_dlss5_structure updates via console");
-        expect(std::abs(engine.console().get_float("r_dlss5_tone", 0.0f) - 4.5f) < 1e-3f,
-               "v0.9.2: r_dlss5_tone updates via console");
-        expect(static_cast<int>(engine.console().get_float("r_dlss5_style", -1.0f)) == 1,
-               "v0.9.2: r_dlss5_style updates via console");
-        expect(static_cast<int>(engine.console().get_float("r_dlss5_preset", -1.0f)) == 1,
-               "v0.9.2: r_dlss5_preset updates via console");
-        auto world_res = engine.load_bundled_testchamber();
-        expect(static_cast<bool>(world_res), "v0.9.2: testchamber loads cleanly with r_dlss5 1");
-        rhi::FrameInput fi{};
-        fi.time_seconds = 0.016f;
-        fi.use_free_camera = true;
-        expect(engine.render_frame(fi), "v0.9.2: render_frame succeeds with r_dlss5 1 fallback");
-        engine.shutdown();
+    // 1. ServerListStore favorites & history persistence
+    const std::filesystem::path tmp_dir = std::filesystem::temp_directory_path() / "gsr_v093_test_store";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    {
+        net::ServerListStore store;
+        net::SavedServerEntry fav{};
+        fav.address = "192.168.1.50:27015";
+        fav.hostname = "Dust2 24/7";
+        fav.map_name = "de_dust2";
+        fav.game_dir = "cstrike";
+        expect(store.add_favorite(fav), "v0.9.3: add_favorite succeeds");
+        expect(store.is_favorite("192.168.1.50:27015"), "v0.9.3: is_favorite returns true");
+        store.record_history(fav);
+        expect(store.save(tmp_dir), "v0.9.3: ServerListStore saves to disk");
+
+        net::ServerListStore loaded;
+        expect(loaded.load(tmp_dir), "v0.9.3: ServerListStore loads from disk");
+        expect(loaded.favorites().size() == 1u && loaded.favorites()[0].map_name == "de_dust2",
+               "v0.9.3: favorite persisted cleanly");
+        expect(loaded.history().size() == 1u, "v0.9.3: history persisted cleanly");
+        expect(loaded.remove_favorite("192.168.1.50:27015"), "v0.9.3: remove_favorite succeeds");
     }
+
+    // 2. Classic GoldSrc master server reply packet parsing
+    {
+        std::vector<u8> pkt = {
+            0xFF, 0xFF, 0xFF, 0xFF, 0x66, 0x0A,
+            192, 168, 1, 10, 0x69, 0x87, // 192.168.1.10:27015
+            10, 0, 0, 5, 0x69, 0x88,     // 10.0.0.5:27016
+            0, 0, 0, 0, 0, 0             // Sentinel
+        };
+        const auto addrs = net::MasterServerClient::parse_goldsrc_master_reply(pkt);
+        expect(addrs.size() == 2u, "v0.9.3: GoldSrc master parser extracts 2 servers");
+        if (addrs.size() == 2u) {
+            expect(addrs[0].to_string() == "192.168.1.10:27015", "v0.9.3: first master addr matches");
+            expect(addrs[1].to_string() == "10.0.0.5:27016", "v0.9.3: second master addr matches");
+        }
+    }
+
+    // 3. RelayFriendService identity, friends persistence & deep-link invite parsing
+    {
+        net::RelayFriendService fs("Lecha");
+        const std::string orig_id = fs.identity().account_id;
+        expect(fs.send_friend_request("Alyx#2004"), "v0.9.3: send_friend_request adds friend");
+        expect(fs.save_to_disk(tmp_dir), "v0.9.3: RelayFriendService saves identity & friends");
+
+        net::RelayFriendService fs2("Other");
+        expect(fs2.load_from_disk(tmp_dir), "v0.9.3: RelayFriendService reloads from disk");
+        expect(fs2.identity().account_id == orig_id, "v0.9.3: persisted account_id matches");
+        expect(fs2.friends().size() == 1u && fs2.friends()[0].account_id == "Alyx#2004",
+               "v0.9.3: persisted friend graph matches");
+
+        const u16 tok = net::derive_invite_token("secret", 27015u, 42u);
+        const std::string code = net::encode_invite_code(0xC0A80132u, 27015u, tok);
+        const std::string link = net::format_invite_link(code);
+        net::NetAddress decoded_addr{};
+        u16 decoded_tok = 0;
+        expect(net::parse_invite_link(link, decoded_addr, decoded_tok),
+               "v0.9.3: goldsrc-reborn://join/ deep link parses cleanly");
+        expect(decoded_addr.port == 27015u && decoded_tok == tok,
+               "v0.9.3: deep link port and signed token round-trip");
+    }
+
+    // 4. Server browser filtering & sorting
+    {
+        ui::ServerBrowserDialogState sb{};
+        sb.rows = {
+            {"1.1.1.1:27015", "Alpha", "cstrike", "de_dust2", 12, 16, 4, 85, false, false, ""},
+            {"2.2.2.2:27015", "Beta",  "cstrike", "de_inferno", 16, 16, 0, 25, true, false, ""},
+            {"3.3.3.3:27015", "Gamma", "cstrike", "de_dust2", 4, 16, 2, 30, false, false, ""},
+        };
+        sb.map_filter = "dust2";
+        sb.filter_not_full = true;
+        sb.filter_no_password = true;
+        sb.sort_column = ui::ServerSortColumn::Latency;
+        sb.sort_ascending = true;
+        std::vector<ui::ServerBrowserRow> out;
+        ui::filter_and_sort_server_rows(sb, out);
+        expect(out.size() == 2u && out[0].hostname == "Gamma" && out[1].hostname == "Alpha",
+               "v0.9.3: server browser filter + latency sort works");
+    }
+
+    // 5. Engine VGUI2 dialogs render cleanly on Null backend
+    {
+        runtime::Engine engine;
+        runtime::EngineConfig cfg{};
+        cfg.graphics_backend = rhi::BackendType::Null;
+        cfg.enable_audio = false;
+        auto init_res = engine.initialize(cfg);
+        expect(static_cast<bool>(init_res), "v0.9.3: engine initializes in null mode");
+        if (init_res) {
+            expect(static_cast<bool>(engine.load_bundled_testchamber()), "v0.9.3: testchamber loads");
+            rhi::FrameInput fi{};
+            fi.time_seconds = 0.016f;
+            fi.use_free_camera = true;
+
+            engine.open_create_server_dialog();
+            expect(engine.create_server_dialog().visible, "v0.9.3: Create Server dialog opens");
+            expect(engine.render_frame(fi), "v0.9.3: render_frame succeeds with Create Server dialog");
+
+            engine.open_server_browser_dialog(3);
+            expect(engine.server_browser_dialog().visible, "v0.9.3: Server Browser dialog opens");
+            expect(engine.render_frame(fi), "v0.9.3: render_frame succeeds with Server Browser dialog");
+
+            engine.open_friends_dialog(0);
+            expect(engine.friends_dialog().visible, "v0.9.3: Friends dialog opens");
+            expect(engine.render_frame(fi), "v0.9.3: render_frame succeeds with Friends dialog");
+
+            bool started = false;
+            expect(engine.handle_vgui_dialog_key(true, false, false, false, false, started),
+                   "v0.9.3: ESC closes active VGUI2 dialog");
+            expect(!engine.is_any_vgui_dialog_open(), "v0.9.3: all VGUI2 dialogs closed after ESC");
+            engine.shutdown();
+        }
+    }
+
+    std::filesystem::remove_all(tmp_dir, ec);
 }
 
 int main() {
@@ -3645,11 +3720,11 @@ int main() {
     test_v0821_performance_optimizations();
     test_v090_multi_rhi_hud_and_resolution();
     test_v091_renderer_selector();
-    test_v092_dlss5_neural_render();
+    test_v093_cs16_multiplayer_browser_and_friends();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.9.2 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.9.3 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

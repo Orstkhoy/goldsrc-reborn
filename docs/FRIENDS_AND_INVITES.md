@@ -1,6 +1,6 @@
 # Friends, Presence & Invite System Architecture (`v0.8.14+`)
 
-> **Status:** Architectural Plan & C++20 Foundation Roots (`engine/net/include/gsr/net/friends.hpp`) landed in `v0.8.13`. Full backend, NAT traversal, and UI rollout targeted for **`v0.8.14+`**.
+> **Status:** **Implemented in `v0.9.3`** (`engine/net/src/friends.cpp`, `tools/gsr_relay.cpp`, `engine/ui/src/multiplayer_dialogs.cpp`, `engine/runtime/src/dialog_controller.cpp`).
 
 ## 1. Goals
 

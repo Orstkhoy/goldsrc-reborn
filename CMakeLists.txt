@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.9.2
+    VERSION 0.9.3
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -263,6 +263,8 @@ add_library(gsr_net STATIC
     engine/net/src/netchan.cpp
     engine/net/src/server.cpp
     engine/net/src/client.cpp
+    engine/net/src/server_list_store.cpp
+    engine/net/src/friends.cpp
 )
 target_include_directories(gsr_net PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/net/include
@@ -294,11 +296,12 @@ gsr_apply_warnings(gsr_compat)
 # ------------------------------------------------------------------------------
 add_library(gsr_ui STATIC
     engine/ui/src/hud_renderer.cpp
+    engine/ui/src/multiplayer_dialogs.cpp
 )
 target_include_directories(gsr_ui PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/ui/include
 )
-target_link_libraries(gsr_ui PUBLIC gsr_core gsr_formats)
+target_link_libraries(gsr_ui PUBLIC gsr_core gsr_formats gsr_net)
 gsr_apply_warnings(gsr_ui)
 
 # ------------------------------------------------------------------------------
@@ -309,7 +312,6 @@ set(GSR_RHI_SOURCES
     engine/rhi/src/null/null_device.cpp
     engine/rhi/src/vulkan/vk_device.cpp
     engine/rhi/src/dx12/dx12_device.cpp
-    engine/rhi/src/dx12/streamline_dx12.cpp
 )
 if(APPLE)
     list(APPEND GSR_RHI_SOURCES engine/rhi/src/metal/metal_device.mm)
@@ -319,9 +321,6 @@ endif()
 add_library(gsr_rhi STATIC ${GSR_RHI_SOURCES})
 target_include_directories(gsr_rhi PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/rhi/include
-)
-target_include_directories(gsr_rhi PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/streamline/include
 )
 target_include_directories(gsr_rhi PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/rhi/src
@@ -373,6 +372,7 @@ endif()
 # ------------------------------------------------------------------------------
 add_library(gsr_runtime STATIC
     engine/runtime/src/engine.cpp
+    engine/runtime/src/dialog_controller.cpp
 )
 target_include_directories(gsr_runtime PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime/include
@@ -389,6 +389,12 @@ if(GSR_BUILD_DESKTOP)
     )
     target_link_libraries(gsr_export_testmap PRIVATE gsr_formats)
     gsr_apply_warnings(gsr_export_testmap)
+
+    add_executable(gsr_relay
+        tools/gsr_relay.cpp
+    )
+    target_link_libraries(gsr_relay PRIVATE gsr_net)
+    gsr_apply_warnings(gsr_relay)
 
     if(APPLE)
         add_executable(goldsrc_reborn

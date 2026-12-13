@@ -33,6 +33,10 @@ struct ServerConfig {
     std::vector<std::string> map_cycle;
     bool voice_enabled = true;
     bool alltalk = true;
+    std::string game_dir = "valve";
+    u8 bot_count = 0;
+    bool lan_only = true;
+    NetAddress master_address{};
 };
 
 struct SpawnPoint {
@@ -57,6 +61,10 @@ public:
 
     // Update map metadata & spawn points whenever host changes maps
     void set_map_info(std::string map_name, Vec3 spawn_eye_yup, f32 spawn_yaw);
+    void set_bot_count(u8 count) noexcept { config_.bot_count = count; }
+    void set_game_dir(std::string dir) { if (!dir.empty()) config_.game_dir = std::move(dir); }
+    void register_invite_token(u16 token, f64 expires_at);
+    [[nodiscard]] bool validate_invite_token(u16 token, f64 now_seconds) const noexcept;
     void set_spawn_points(std::vector<SpawnPoint> spawns);
 
     // Advances incoming UDP packets, simulates players against `collision`, and broadcasts delta snapshots.
@@ -187,6 +195,9 @@ private:
     f64 start_time_ = 0.0;
     f64 last_snapshot_time_ = 0.0;
     f64 a2s_window_start_ = -1.0;
+    f64 last_master_heartbeat_ = -100.0;
+    struct ActiveInviteToken { u16 token = 0; f64 expires_at = 0.0; };
+    std::vector<ActiveInviteToken> invite_tokens_;
     u32 a2s_window_count_ = 0;
     std::vector<WorldEntityNetState> world_entities_;
     std::vector<NpcNetState> npc_states_;

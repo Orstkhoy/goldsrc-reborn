@@ -1074,10 +1074,11 @@ void LanScanner::poll(f64 now_seconds) {
             const u16 app_id = r.read_u16();
             entry.players = r.read_u8();
             entry.max_players = r.read_u8();
-            (void)proto; (void)folder; (void)game; (void)app_id;
+            entry.game_dir = folder.empty() ? "valve" : folder;
+            (void)proto; (void)game; (void)app_id;
             if (!r.ok()) continue;
             if (r.remaining() >= 4u) {
-                (void)r.read_u8(); // bots
+                entry.bot_count = r.read_u8();
                 (void)r.read_u8(); // server type
                 (void)r.read_u8(); // environment
                 entry.password_protected = (r.read_u8() != 0u);

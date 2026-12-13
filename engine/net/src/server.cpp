@@ -605,12 +605,12 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
         rep.write_u8(kGsrProtocolVersion);
         rep.write_cstr(config_.hostname);
         rep.write_cstr(config_.map_name);
-        rep.write_cstr("valve");
-        rep.write_cstr("GoldSrc Reborn");
-        rep.write_u16(70u); // Half-Life AppID (informational)
-        rep.write_u8(static_cast<u8>(connected_player_count()));
+        rep.write_cstr(config_.game_dir.empty() ? "valve" : config_.game_dir);
+        rep.write_cstr(config_.game_dir == "cstrike" ? "Counter-Strike" : "GoldSrc Reborn");
+        rep.write_u16(config_.game_dir == "cstrike" ? 10u : 70u);
+        rep.write_u8(static_cast<u8>(connected_player_count() + config_.bot_count));
         rep.write_u8(static_cast<u8>(config_.max_players));
-        rep.write_u8(0u); // bots
+        rep.write_u8(config_.bot_count);
         rep.write_u8(config_.dedicated ? 'd' : 'l');
 #if defined(_WIN32)
         rep.write_u8('w');
@@ -1559,8 +1559,33 @@ void NetServer::check_match_rules(f32 dt, f64 now_seconds) {
     }
 }
 
+void NetServer::register_invite_token(u16 token, f64 expires_at) {
+    if (token == 0u) return;
+    invite_tokens_.push_back(ActiveInviteToken{token, expires_at});
+    if (invite_tokens_.size() > 64u) {
+        invite_tokens_.erase(invite_tokens_.begin());
+    }
+}
+
+bool NetServer::validate_invite_token(u16 token, f64 now_seconds) const noexcept {
+    for (const auto& t : invite_tokens_) {
+        if (t.token == token && now_seconds <= t.expires_at) return true;
+    }
+    return false;
+}
+
 void NetServer::tick(const physics::BspCollisionWorld& collision, f64 now_seconds, f32 dt) {
     if (!running_) return;
+    if (!config_.lan_only && config_.master_address.ipv4_host != 0u && config_.master_address.port != 0u &&
+        (now_seconds - last_master_heartbeat_) >= 30.0) {
+        last_master_heartbeat_ = now_seconds;
+        BitWriter hb(64);
+        hb.write_u32(kGsrRelayMagic);
+        hb.write_u8(static_cast<u8>(RelayMsgType::MasterHeartbeat));
+        hb.write_u16(config_.port);
+        hb.write_string(config_.game_dir.empty() ? "valve" : config_.game_dir, 32);
+        (void)socket_.send_to(config_.master_address, hb.span());
+    }
     if (start_time_ == 0.0) {
         start_time_ = now_seconds;
         last_snapshot_time_ = now_seconds;

@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#downloads) · [What's New in v0.9.2](#whats-new-in-v092--nvidia-dlss-5-3d-guided-neural-rendering-support-via-streamline-windows-directx-12) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#downloads) · [What's New in v0.9.3](#whats-new-in-v093--classic-cs-16-create-server-server-browser--friends) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -27,14 +27,23 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.2-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.9.2-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** & **DLSS 5** in **Settings → Graphics Settings** |
-| **Linux x64** | `goldsrc-reborn-v0.9.2-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.2-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.3-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.9.3-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
+| **Linux x64** | `goldsrc-reborn-v0.9.3-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.3-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
+
+## What's New in `v0.9.3` — Classic CS 1.6 Create Server, Server Browser & Friends
+
+> **Notice on DLSS 5:** Experimental NVIDIA Streamline / DLSS 5 support has been **temporarily removed** in `v0.9.3` so DirectX 12 stays lean, fast, and rock-solid while we focus on core multiplayer, classic CS 1.6 UI, and stability. We plan to revisit DLSS / neural rendering in a later update.
+
+- **Classic CS 1.6 Tabbed "Create Server" Dialog (`VGUI2`):** Full authentic olive-drab VGUI2 modal with **`Server`**, **`Game`**, and **`CPU Player Options`** tabs — map dropdown (`< Random Map >` + all discovered `.bsp` maps), quick bot toggle (`Include CPU players`), bot count (`0–31`), 4 difficulty levels (`Easy`/`Normal`/`Hard`/`Expert`), `hostname`/`sv_password`/`sv_lan`, CS 1.6 match rules (`mp_timelimit`, `mp_winlimit`, `mp_roundtime`, `mp_freezetime`, `mp_startmoney`, `mp_friendlyfire`), and bot weapon/behavior controls.
+- **Classic CS 1.6 5-Tab "Find Servers" Server Browser:** **`Internet`**, **`Favorites`**, **`History`**, **`LAN`**, and **`Friends`** tabs with 6 sortable columns (`PW`, `Servers`, `Game`, `Players` + bot count, `Map`, color-coded `Latency`), map/latency/not-full/has-players/no-password filters, persistent `gsr_favorites.json` & `gsr_history.json`, direct Add-by-IP & password popups, and classic Valve/GoldSrc `0x31` + `gsr_relay` master server querying.
+- **Finalized Friends, Presence & Invite System:** Persistent local player identity (`Player#XXXX` in `gsr_identity.json`) and friend graph (`gsr_friends.json`), in-game **`Friends`** VGUI2 window (live presence dots, requests, one-click Invite / Join, clipboard-copied `GSR-XXXX-XXXX-XXXXX` codes & `goldsrc-reborn://join/` deep links), short-lived signed invite tokens bypassing `sv_password`, and non-intrusive live **Lobby Invite toast** (`F1` Accept / `F2` Decline).
+- **Self-Hostable `gsr_relay` Server (`tools/gsr_relay.cpp`):** Zero-dependency C++20 UDP server combining Master Server heartbeats/queries, Friends presence/invite signaling, and STUN / UDP hole-punching (`sv_master` / `sv_relay`).
 
 ## What's New in `v0.9.2` — NVIDIA DLSS 5 (3D-Guided Neural Rendering) Support via Streamline (Windows DirectX 12)
 

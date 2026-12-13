@@ -383,13 +383,13 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("sensitivity", "1.0", "Look sensitivity multiplier");
     console_.register_cvar("m_invert_y", "0", "Invert vertical look axis (0/1)");
     console_.register_cvar("r_backend", "auto", "Preferred graphics API on next launch (auto|dx12|vulkan|metal)");
-    console_.register_cvar("r_dlss5", "0", "Enable NVIDIA DLSS 5 (3D-Guided Neural Rendering via Streamline, Windows DX12) (0/1)");
-    console_.register_cvar("r_dlss5_intensity", "1.0", "DLSS 5 neural output blend intensity (0.0..1.0)");
-    console_.register_cvar("r_dlss5_structure", "1.0", "DLSS 5 local structure/texture synthesis strength (0.0..8.0)");
-    console_.register_cvar("r_dlss5_tone", "1.0", "DLSS 5 local tone/relighting strength (0.0..8.0)");
-    console_.register_cvar("r_dlss5_style", "0", "DLSS 5 visual style (0 = Balanced, 1 = Sharp, 2 = Cinematic)");
-    console_.register_cvar("r_dlss5_preset", "0", "DLSS 5 neural model preset (0 = Default/Full, 1 = Full Quality, 2 = Fast FP8)");
-    console_.register_cvar("r_dlss5_automask", "0", "DLSS 5 automatic skin/structure mask (0/1)");
+    console_.register_cvar("sv_lan", "1", "LAN-only server mode (1 = LAN only, 0 = register with master server)");
+    console_.register_cvar("sv_master", "127.0.0.1:27011", "Master server address (host:port) for Internet server browser & heartbeats");
+    console_.register_cvar("sv_relay", "", "Optional gsr_relay address (host:port) for online Friends presence & invites");
+    console_.register_cvar("mp_roundtime", "2.0", "CS round duration in minutes");
+    console_.register_cvar("mp_freezetime", "3", "CS round start freeze time in seconds");
+    console_.register_cvar("mp_startmoney", "800", "CS starting player money");
+    console_.register_cvar("mp_winlimit", "16", "Round win limit for CS matches");
     console_.register_cvar("r_fullscreen", "0", "Desktop fullscreen mode (0 = Windowed, 1 = Borderless Fullscreen)");
     console_.register_cvar("r_width", "1280", "Desktop window width in pixels");
     console_.register_cvar("r_height", "720", "Desktop window height in pixels");
@@ -4278,6 +4278,12 @@ Result<bool> Engine::host_lan_server(u16 port, u32 max_players, std::string host
     scfg.friendly_fire = console_.get_bool("mp_friendlyfire", false);
     scfg.password = console_.get_string("sv_password", "");
     scfg.rcon_password = console_.get_string("rcon_password", "");
+    scfg.game_dir = (mod_manifest_.kind == formats::ModKind::CounterStrike) ? "cstrike" : "valve";
+    scfg.bot_count = static_cast<u8>(std::clamp<std::size_t>(cs_match_.bots().size(), 0u, 31u));
+    scfg.lan_only = console_.get_bool("sv_lan", true);
+    if (auto ma = net::NetAddress::parse(console_.get_string("sv_master", ""), net::kDefaultRelayPort); ma) {
+        scfg.master_address = *ma;
+    }
 
     const std::string cycle_str = console_.get_string("mp_mapcycle", "");
     if (!cycle_str.empty()) {
@@ -4342,6 +4348,12 @@ Result<bool> Engine::connect_to_server(std::string_view address_text, std::strin
     );
     if (!res) return res.error();
     friends_.set_presence(net::FriendPresence::InMatch, world_info_.map_name, parsed->to_string());
+    net::SavedServerEntry hist{};
+    hist.address = parsed->to_string();
+    hist.hostname = parsed->to_string();
+    hist.map_name = world_info_.map_name;
+    hist.game_dir = (mod_manifest_.kind == formats::ModKind::CounterStrike) ? "cstrike" : "valve";
+    server_list_store_.record_history(hist);
     chat_lines_.push_back("CONNECTING TO " + parsed->to_string() + "...");
     return true;
 }
@@ -4405,6 +4417,73 @@ void Engine::chat_input_cancel() noexcept {
 
 void Engine::start_lan_scan(u16 port) {
     (void)lan_scanner_.start_scan(net_clock_s_, port);
+}
+
+void Engine::scan_internet_servers(std::string_view game_dir_filter) {
+    std::vector<net::NetAddress> masters;
+    const std::string master_str = console_.get_string("sv_master", "127.0.0.1:27011");
+    if (auto m = net::NetAddress::parse(master_str, net::kDefaultRelayPort); m) {
+        masters.push_back(*m);
+    }
+    const std::string relay_str = console_.get_string("sv_relay", "");
+    if (!relay_str.empty()) {
+        if (auto r = net::NetAddress::parse(relay_str, net::kDefaultRelayPort); r) {
+            masters.push_back(*r);
+        }
+    }
+    (void)master_client_.start_internet_query(masters, game_dir_filter, net_clock_s_);
+}
+
+void Engine::probe_server_addresses(const std::vector<net::NetAddress>& addrs) {
+    (void)master_client_.start_direct_probe(addrs, net_clock_s_);
+}
+
+void Engine::load_multiplayer_stores(const std::filesystem::path& config_dir) {
+    (void)server_list_store_.load(config_dir);
+    (void)friends_.load_from_disk(config_dir);
+    const std::string pname = console_.get_string("name", "");
+    if (!pname.empty() && friends_.identity().display_name == "Player") {
+        friends_.set_display_name(pname);
+    }
+    const std::string relay_str = console_.get_string("sv_relay", "");
+    if (!relay_str.empty()) {
+        if (auto ra = net::NetAddress::parse(relay_str, net::kDefaultRelayPort); ra) {
+            friends_.set_relay_address(*ra);
+        }
+    }
+}
+
+void Engine::save_multiplayer_stores(const std::filesystem::path& config_dir) const {
+    (void)server_list_store_.save(config_dir);
+    (void)friends_.save_to_disk(config_dir);
+}
+
+std::string Engine::generate_active_invite_code() {
+    if (!net_server_.is_running()) return {};
+    const u16 port = net_server_.bound_port();
+    net::NetAddress host_addr{};
+    if (friends_.reflexive_address().ipv4_host != 0u) {
+        host_addr = friends_.reflexive_address();
+        host_addr.port = port;
+    } else if (auto local = net::NetAddress::parse(net::detect_local_ipv4(), port); local) {
+        host_addr = *local;
+    } else {
+        host_addr = net::NetAddress::loopback(port);
+    }
+    const u64 bucket = static_cast<u64>(std::max(0.0, net_clock_s_) / 300.0);
+    const u16 token = net::derive_invite_token(friends_.identity().secret_key_hex, port, bucket);
+    net_server_.register_invite_token(token, net_clock_s_ + 300.0);
+    active_invite_code_ = net::encode_invite_code(host_addr.ipv4_host, host_addr.port, token);
+    return active_invite_code_;
+}
+
+Result<bool> Engine::join_by_invite_code(std::string_view code_or_link) {
+    net::NetAddress target{};
+    u16 token = 0;
+    if (!net::parse_invite_link(code_or_link, target, token)) {
+        return Error{"Invalid invite code or goldsrc-reborn://join link."};
+    }
+    return connect_to_server(target.to_string(), "#GSRTOK:" + std::to_string(token));
 }
 
 std::string Engine::multiplayer_status_summary() const {
@@ -5376,6 +5455,29 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     }
     net_clock_s_ += static_cast<f64>(std::clamp(dt, 0.001f, 0.05f));
     lan_scanner_.poll(net_clock_s_);
+    master_client_.poll(net_clock_s_);
+    friends_.poll(net_clock_s_);
+    if (net_server_.is_running()) {
+        net_server_.set_bot_count(static_cast<u8>(std::clamp<std::size_t>(cs_match_.bots().size(), 0u, 31u)));
+    }
+    if (invite_toast_.visible) {
+        invite_toast_.remaining_seconds -= dt;
+        if (invite_toast_.remaining_seconds <= 0.0f) {
+            invite_toast_.visible = false;
+        }
+    } else {
+        const auto invs = friends_.pending_invites();
+        if (!invs.empty()) {
+            const auto& inv = invs.front();
+            invite_toast_.visible = true;
+            invite_toast_.invite_id = inv.invite_id;
+            invite_toast_.from_name = inv.from_name.empty() ? inv.from_account_id : inv.from_name;
+            invite_toast_.map_name = inv.map_name.empty() ? "Lobby" : inv.map_name;
+            invite_toast_.server_address = inv.server_address;
+            invite_toast_.invite_code = inv.invite_code;
+            invite_toast_.remaining_seconds = 15.0f;
+        }
+    }
     if (net_server_.is_running()) {
         const auto rep = world_sim_.export_replicated_states();
         std::vector<net::WorldEntityNetState> net_ents;
@@ -6479,15 +6581,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     }
     {
         rhi::NeuralRenderConfig nr_cfg{};
-        nr_cfg.enabled = console_.get_bool("r_dlss5", false);
-        nr_cfg.intensity = std::clamp(console_.get_float("r_dlss5_intensity", 1.0f), 0.0f, 8.0f);
-        nr_cfg.local_structure_strength = std::clamp(console_.get_float("r_dlss5_structure", 1.0f), 0.0f, 8.0f);
-        nr_cfg.local_tone_strength = std::clamp(console_.get_float("r_dlss5_tone", 1.0f), 0.0f, 8.0f);
-        nr_cfg.global_tone_strength = nr_cfg.local_tone_strength;
-        nr_cfg.style = static_cast<u32>(std::clamp(static_cast<int>(std::lround(console_.get_float("r_dlss5_style", 0.0f))), 0, 2));
-        nr_cfg.preset = static_cast<u32>(std::clamp(static_cast<int>(std::lround(console_.get_float("r_dlss5_preset", 0.0f))), 0, 2));
-        nr_cfg.use_auto_mask = console_.get_bool("r_dlss5_automask", false);
-        nr_cfg.skin_structure_strength = nr_cfg.local_structure_strength;
+        nr_cfg.enabled = false;
         device_->set_neural_render_config(nr_cfg);
     }
 
@@ -6854,7 +6948,6 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         st.show_fps_counter = console_.get_bool("cl_showfps", false);
         st.current_fps = smoothed_wall_fps_;
         const std::string_view backend_sv = rhi::to_string(device_->info().backend);
-        const bool dlss5_active = device_->neural_render_status().dlss_nr_active;
         const int ng_mode = std::clamp(static_cast<int>(console_.get_float("net_graph", 0.0f) + 0.5f), 0, 3);
         if (ng_mode > 0) {
             const auto fstats = device_->last_frame_stats();
@@ -6867,7 +6960,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             std::snprintf(l1, sizeof(l1), "FPS: %.0f  MS: %.2f  RHI: %.*s%s",
                           disp_fps, cpu_frame_ms_,
                           static_cast<int>(backend_sv.size()), backend_sv.data(),
-                          dlss5_active ? " [DLSS5]" : "");
+                          "");
             if (net_client_.is_connected()) {
                 const auto ng = net_client_.net_graph_stats();
                 std::snprintf(l2, sizeof(l2), "IN:%.1fKB/s OUT:%.1fKB/s PING:%ums LOSS:%.1f%%",
@@ -6893,7 +6986,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 rbuf, sizeof(rbuf),
                 "R_SPEEDS [%.*s%s]: %.2fms | DRAWS: %u (W:%u D:%u) | TRIS: %.1fk | CULLED: %u",
                 static_cast<int>(backend_sv.size()), backend_sv.data(),
-                dlss5_active ? "+DLSS5" : "",
+                "",
                 cpu_frame_ms_,
                 fstats.draw_calls,
                 fstats.world_batches,
@@ -6911,6 +7004,18 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     }
     if (main_menu_state_.visible) {
         hud_.draw_main_menu(main_menu_state_);
+    }
+    if (create_server_dialog_.visible) {
+        ui::draw_create_server_dialog(hud_, create_server_dialog_);
+    }
+    if (server_browser_dialog_.visible) {
+        ui::draw_server_browser_dialog(hud_, server_browser_dialog_);
+    }
+    if (friends_dialog_.visible) {
+        ui::draw_friends_dialog(hud_, friends_dialog_);
+    }
+    if (invite_toast_.visible) {
+        ui::draw_invite_toast(hud_, invite_toast_);
     }
     if (console_overlay_open_) {
         hud_.draw_console_overlay(console_.history(), console_input_);
@@ -6965,6 +7070,7 @@ void Engine::shutdown() {
     }
 
     lan_scanner_.stop();
+    master_client_.stop();
     disconnect_multiplayer();
     jobs_.wait_idle();
     client_bridge_.unload();

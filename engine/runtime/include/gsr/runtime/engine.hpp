@@ -12,6 +12,8 @@
 #include "gsr/formats/wad3.hpp"
 #include "gsr/net/client.hpp"
 #include "gsr/net/friends.hpp"
+#include "gsr/net/server_list_store.hpp"
+#include "gsr/ui/multiplayer_dialogs.hpp"
 #include "gsr/net/server.hpp"
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
@@ -93,6 +95,26 @@ public:
     void set_main_menu_state(ui::MainMenuState menu) { main_menu_state_ = std::move(menu); }
     [[nodiscard]] const ui::MainMenuState& main_menu_state() const noexcept { return main_menu_state_; }
 
+    // v0.9.3 Classic CS 1.6 VGUI2 Dialogs & Invite Toast
+    [[nodiscard]] ui::CreateServerDialogState& create_server_dialog() noexcept { return create_server_dialog_; }
+    [[nodiscard]] const ui::CreateServerDialogState& create_server_dialog() const noexcept { return create_server_dialog_; }
+    [[nodiscard]] ui::ServerBrowserDialogState& server_browser_dialog() noexcept { return server_browser_dialog_; }
+    [[nodiscard]] const ui::ServerBrowserDialogState& server_browser_dialog() const noexcept { return server_browser_dialog_; }
+    [[nodiscard]] ui::FriendsDialogState& friends_dialog() noexcept { return friends_dialog_; }
+    [[nodiscard]] const ui::FriendsDialogState& friends_dialog() const noexcept { return friends_dialog_; }
+    [[nodiscard]] ui::InviteToastState& invite_toast() noexcept { return invite_toast_; }
+    [[nodiscard]] const ui::InviteToastState& invite_toast() const noexcept { return invite_toast_; }
+    void open_create_server_dialog();
+    void open_server_browser_dialog(int initial_tab = 3);
+    void open_friends_dialog(int initial_tab = 0);
+    void refresh_server_browser_rows();
+    void sync_friends_dialog_state();
+    [[nodiscard]] bool is_any_vgui_dialog_open() const noexcept;
+    bool handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, std::string& out_clipboard_text);
+    bool handle_vgui_dialog_char(char ch);
+    bool handle_vgui_dialog_key(bool is_escape, bool is_enter, bool is_backspace,
+                                bool is_f1, bool is_f2, bool& out_started_game);
+
     // Registers external WAD3 or relative game assets (gfx/env/*.tga, models/*.mdl, sprites/*.spr)
     // e.g. from Android SAF Game Folder picker.
     u32 register_wad_bytes(std::span<const u8> wad_bytes);
@@ -171,9 +193,20 @@ public:
     [[nodiscard]] bool is_hosting_server() const noexcept { return net_server_.is_running(); }
     [[nodiscard]] std::string multiplayer_status_summary() const;
     [[nodiscard]] std::vector<net::ServerBrowserEntry> lan_servers() const { return lan_scanner_.results(); }
+    [[nodiscard]] std::vector<net::ServerBrowserEntry> master_servers() const { return master_client_.results(); }
+    [[nodiscard]] bool is_master_querying() const noexcept { return master_client_.is_querying(); }
+    void scan_internet_servers(std::string_view game_dir_filter = {});
+    void probe_server_addresses(const std::vector<net::NetAddress>& addrs);
+    [[nodiscard]] net::ServerListStore& server_list_store() noexcept { return server_list_store_; }
+    [[nodiscard]] const net::ServerListStore& server_list_store() const noexcept { return server_list_store_; }
+    void load_multiplayer_stores(const std::filesystem::path& config_dir);
+    void save_multiplayer_stores(const std::filesystem::path& config_dir) const;
+    [[nodiscard]] std::string generate_active_invite_code();
+    [[nodiscard]] Result<bool> join_by_invite_code(std::string_view code_or_link);
     [[nodiscard]] net::NetServer& net_server() noexcept { return net_server_; }
     [[nodiscard]] net::NetClient& net_client() noexcept { return net_client_; }
-    [[nodiscard]] net::LocalFriendService& friends() noexcept { return friends_; }
+    [[nodiscard]] net::RelayFriendService& friends() noexcept { return friends_; }
+    [[nodiscard]] const net::RelayFriendService& friends() const noexcept { return friends_; }
 
     // Universal GoldSrc Mod Auto-Loader, Data-Driven Arsenal & CS 1.6 Buy Menu (v0.8.14)
     [[nodiscard]] const formats::ModManifest& mod_manifest() const noexcept { return mod_manifest_; }
@@ -295,6 +328,10 @@ private:
     std::vector<std::filesystem::path> active_asset_dirs_;
     LoadedWorldInfo world_info_{};
     ui::MainMenuState main_menu_state_{};
+    ui::CreateServerDialogState create_server_dialog_{};
+    ui::ServerBrowserDialogState server_browser_dialog_{};
+    ui::FriendsDialogState friends_dialog_{};
+    ui::InviteToastState invite_toast_{};
     std::string external_changelevel_request_;
 
     core::Console console_;
@@ -387,7 +424,10 @@ private:
     net::NetServer net_server_;
     net::NetClient net_client_;
     net::LanScanner lan_scanner_;
-    net::LocalFriendService friends_;
+    net::MasterServerClient master_client_;
+    net::ServerListStore server_list_store_;
+    net::RelayFriendService friends_;
+    std::string active_invite_code_;
     std::vector<net::SpawnPoint> mp_spawn_points_;
     f64 net_clock_s_ = 0.0;
     bool scoreboard_open_ = false;

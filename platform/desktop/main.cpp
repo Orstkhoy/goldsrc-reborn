@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.9.2"
+#define GSR_VERSION_LABEL "v0.9.3"
 #endif
 #define GSR_WIDEN_IMPL(x) L##x
 #define GSR_WIDEN(x) GSR_WIDEN_IMPL(x)
@@ -151,13 +151,6 @@ void ensure_desktop_graphics_cvars(gsr::runtime::Engine& engine) {
         }
     };
     ensure("r_backend", "auto", "Preferred graphics API on next launch (auto|dx12|vulkan|metal)");
-    ensure("r_dlss5", "0", "Enable NVIDIA DLSS 5 (3D-Guided Neural Rendering via Streamline, Windows DX12) (0/1)");
-    ensure("r_dlss5_intensity", "1.0", "DLSS 5 neural output blend intensity (0.0..1.0)");
-    ensure("r_dlss5_structure", "1.0", "DLSS 5 local structure/texture synthesis strength (0.0..8.0)");
-    ensure("r_dlss5_tone", "1.0", "DLSS 5 local tone/relighting strength (0.0..8.0)");
-    ensure("r_dlss5_style", "0", "DLSS 5 visual style (0 = Balanced, 1 = Sharp, 2 = Cinematic)");
-    ensure("r_dlss5_preset", "0", "DLSS 5 neural model preset (0 = Default/Full, 1 = Full Quality, 2 = Fast FP8)");
-    ensure("r_dlss5_automask", "0", "DLSS 5 automatic skin/structure mask (0/1)");
     ensure("r_width", "1280", "Desktop window width in pixels");
     ensure("r_height", "720", "Desktop window height in pixels");
     ensure("r_fullscreen", "0", "Enable fullscreen display mode (0/1)");
@@ -181,13 +174,13 @@ bool save_desktop_settings(const gsr::runtime::Engine& engine) {
     const auto saved_be = gsr::rhi::parse_backend_type(con.get_string("r_backend", "auto")).value_or(gsr::rhi::BackendType::Auto);
     f << "// GoldSrc Reborn Desktop Settings\n";
     f << "r_backend " << gsr::rhi::to_string(saved_be == gsr::rhi::BackendType::Null ? gsr::rhi::BackendType::Auto : saved_be) << "\n";
-    f << "r_dlss5 " << (con.get_bool("r_dlss5", false) ? 1 : 0) << "\n";
-    f << "r_dlss5_intensity " << con.get_string("r_dlss5_intensity", "1.0") << "\n";
-    f << "r_dlss5_structure " << con.get_string("r_dlss5_structure", "1.0") << "\n";
-    f << "r_dlss5_tone " << con.get_string("r_dlss5_tone", "1.0") << "\n";
-    f << "r_dlss5_style " << std::clamp(static_cast<int>(std::lround(con.get_float("r_dlss5_style", 0.0f))), 0, 2) << "\n";
-    f << "r_dlss5_preset " << std::clamp(static_cast<int>(std::lround(con.get_float("r_dlss5_preset", 0.0f))), 0, 2) << "\n";
-    f << "r_dlss5_automask " << (con.get_bool("r_dlss5_automask", false) ? 1 : 0) << "\n";
+    f << "sv_lan " << (con.get_bool("sv_lan", true) ? 1 : 0) << "\n";
+    f << "sv_master " << con.get_string("sv_master", "127.0.0.1:27011") << "\n";
+    f << "sv_relay " << con.get_string("sv_relay", "") << "\n";
+    f << "mp_roundtime " << con.get_string("mp_roundtime", "2.0") << "\n";
+    f << "mp_freezetime " << con.get_string("mp_freezetime", "3") << "\n";
+    f << "mp_startmoney " << con.get_string("mp_startmoney", "800") << "\n";
+    f << "mp_winlimit " << con.get_string("mp_winlimit", "16") << "\n";
     f << "r_width " << rw << "\n";
     f << "r_height " << rh << "\n";
     f << "r_fullscreen " << (con.get_bool("r_fullscreen", false) ? 1 : 0) << "\n";
@@ -201,6 +194,7 @@ bool save_desktop_settings(const gsr::runtime::Engine& engine) {
     f << "r_anisotropy " << static_cast<int>(std::round(con.get_float("r_anisotropy", 1.0f))) << "\n";
     f << "r_overbright " << con.get_string("r_overbright", "1.85") << "\n";
     f << "r_dynamic " << (con.get_bool("r_dynamic", true) ? 1 : 0) << "\n";
+    engine.save_multiplayer_stores(".");
     f << "r_fullbright " << (con.get_bool("r_fullbright", false) ? 1 : 0) << "\n";
     f << "cl_righthand " << (con.get_bool("cl_righthand", true) ? 1 : 0) << "\n";
     f << "vm_fov " << con.get_string("vm_fov", "74.0") << "\n";
@@ -211,6 +205,7 @@ bool save_desktop_settings(const gsr::runtime::Engine& engine) {
 }
 
 void load_desktop_settings(gsr::runtime::Engine& engine) {
+    engine.load_multiplayer_stores(".");
     ensure_desktop_graphics_cvars(engine);
     std::ifstream f("gsr_settings.cfg");
     if (!f) {
@@ -348,6 +343,8 @@ struct DesktopMenuController {
                 m.items.push_back("Change Game / Folder");
                 m.commands.push_back("OpenChangeGameDialog");
             }
+            m.items.push_back("Friends");
+            m.commands.push_back("OpenFriendsDialog");
         } else if (page == Page::Maps) {
             const auto& maps = engine.discovered_maps();
             constexpr int kPerPage = 8;
@@ -442,63 +439,7 @@ struct DesktopMenuController {
                 }
             }
 
-            const bool dlss5_want = engine.console().get_bool("r_dlss5", false);
-            const auto nr_status = engine.neural_render_status();
-            std::string dlss5_label;
-            if (active_be != gsr::rhi::BackendType::DirectX12) {
-                dlss5_label = (dlss5_want ? "ON" : "OFF") + std::string(" (SWITCH TO DX12)");
-            } else if (nr_status.dlss_nr_supported) {
-                dlss5_label = dlss5_want ? "ON (ACTIVE)" : "OFF (READY)";
-            } else {
-                dlss5_label = std::string("UNAVAILABLE (") + nr_status.status_label + ")";
-            }
-
-            struct Dlss5StrengthPreset {
-                const char* label;
-                float intensity;
-                float structure;
-                float tone;
-            };
-            static constexpr std::array<Dlss5StrengthPreset, 6> kDlss5Strengths = {{
-                {"SUBTLE (0.75X)",       0.75f, 0.75f, 0.75f},
-                {"DEFAULT (1.0X)",       1.00f, 1.00f, 1.00f},
-                {"HIGH (2.0X)",          1.00f, 2.00f, 2.00f},
-                {"ULTRA 4K (3.5X)",      1.00f, 3.50f, 3.50f},
-                {"MAX OVERDRIVE (5.0X)", 1.00f, 5.00f, 4.50f},
-                {"EXTREME (7.0X)",       1.00f, 7.00f, 6.00f},
-            }};
-            const float cur_int = engine.console().get_float("r_dlss5_intensity", 1.0f);
-            const float cur_str = engine.console().get_float("r_dlss5_structure", 1.0f);
-            const float cur_ton = engine.console().get_float("r_dlss5_tone", 1.0f);
-            std::string strength_label;
-            for (const auto& sp : kDlss5Strengths) {
-                if (std::abs(cur_int - sp.intensity) < 0.05f &&
-                    std::abs(cur_str - sp.structure) < 0.05f &&
-                    std::abs(cur_ton - sp.tone) < 0.05f) {
-                    strength_label = sp.label;
-                    break;
-                }
-            }
-            if (strength_label.empty()) {
-                char sbuf[48]{};
-                std::snprintf(sbuf, sizeof(sbuf), "CUSTOM (S:%.1f T:%.1f)", cur_str, cur_ton);
-                strength_label = sbuf;
-            }
-            const int dlss5_style = std::clamp(
-                static_cast<int>(std::lround(engine.console().get_float("r_dlss5_style", 0.0f))), 0, 2
-            );
-            static constexpr const char* kDlss5StyleLabels[] = {"BALANCED", "SHARP", "CINEMATIC"};
-            const int dlss5_preset = std::clamp(
-                static_cast<int>(std::lround(engine.console().get_float("r_dlss5_preset", 0.0f))), 0, 2
-            );
-            const char* dlss5_model_label =
-                (dlss5_preset == 2) ? "FAST FP8 (PRESET B)" : "FULL QUALITY (PRESET A)";
-
             m.items.push_back("RENDERER: " + renderer_label);
-            m.items.push_back("DLSS 5 (NEURAL): " + dlss5_label);
-            m.items.push_back("DLSS 5 STRENGTH: " + strength_label);
-            m.items.push_back(std::string("DLSS 5 STYLE: ") + kDlss5StyleLabels[dlss5_style]);
-            m.items.push_back(std::string("DLSS 5 MODEL: ") + dlss5_model_label);
             m.items.push_back("RESOLUTION: " + std::to_string(res_w) + "x" + std::to_string(res_h));
             m.items.push_back(std::string("DISPLAY MODE: ") + (fullscreen ? "FULLSCREEN (F11)" : "WINDOWED (F11)"));
             m.items.push_back(std::string("SHOW FPS (cl_showfps): ") + (show_fps ? "ON" : "OFF"));
@@ -583,79 +524,6 @@ struct DesktopMenuController {
                                 std::string(gsr::rhi::backend_display_name(next_be)) + " (SAVED)";
             }
             return true;
-        } else if (choice.rfind("DLSS 5 (NEURAL):", 0) == 0) {
-            const bool next_dlss5 = !engine.console().get_bool("r_dlss5", false);
-            engine.console().set_cvar("r_dlss5", next_dlss5 ? "1" : "0");
-            (void)save_desktop_settings(engine);
-            const auto nr_status = engine.neural_render_status();
-            if (engine.active_graphics_backend() != gsr::rhi::BackendType::DirectX12) {
-                status_notice = "DLSS 5 SAVED - SWITCH RENDERER TO DIRECTX 12 & RESTART";
-            } else if (!nr_status.dlss_nr_supported) {
-                if (nr_status.status_label == "INVALID NVNGX_DLSSNR.DLL SIG") {
-                    status_notice = "DLSS 5: NVNGX_DLSSNR.DLL SIGNATURE INVALID (USE UNMODIFIED NVIDIA DLL)";
-                } else if (nr_status.status_label == "SL DLL VERSION MISMATCH") {
-                    status_notice = "DLSS 5: STREAMLINE DLL VERSION MISMATCH (MATCH SL.COMMON + SL.DLSS_NR VERSIONS)";
-                } else {
-                    status_notice = "DLSS 5: " + nr_status.status_label + " (PLACE SIGNED STREAMLINE + NVNGX_DLSSNR DLLS IN /streamline/)";
-                }
-            } else {
-                status_notice = next_dlss5 ? "DLSS 5 NEURAL RENDERING: ON" : "DLSS 5 NEURAL RENDERING: OFF";
-            }
-            return true;
-        } else if (choice.rfind("DLSS 5 STRENGTH:", 0) == 0) {
-            struct Dlss5StrengthPreset {
-                const char* label;
-                const char* intensity;
-                const char* structure;
-                const char* tone;
-                float s_val;
-            };
-            static constexpr std::array<Dlss5StrengthPreset, 6> kDlss5Strengths = {{
-                {"SUBTLE (0.75X)",       "0.75", "0.75", "0.75", 0.75f},
-                {"DEFAULT (1.0X)",       "1.0",  "1.0",  "1.0",  1.00f},
-                {"HIGH (2.0X)",          "1.0",  "2.0",  "2.0",  2.00f},
-                {"ULTRA 4K (3.5X)",      "1.0",  "3.5",  "3.5",  3.50f},
-                {"MAX OVERDRIVE (5.0X)", "1.0",  "5.0",  "4.5",  5.00f},
-                {"EXTREME (7.0X)",       "1.0",  "7.0",  "6.0",  7.00f},
-            }};
-            const float cur_str = engine.console().get_float("r_dlss5_structure", 1.0f);
-            const int n = static_cast<int>(kDlss5Strengths.size());
-            int closest = 1;
-            float best_diff = 1e9f;
-            for (int i = 0; i < n; ++i) {
-                const float d = std::abs(cur_str - kDlss5Strengths[static_cast<std::size_t>(i)].s_val);
-                if (d < best_diff) {
-                    best_diff = d;
-                    closest = i;
-                }
-            }
-            const auto& next_sp = kDlss5Strengths[static_cast<std::size_t>((closest + step + n) % n)];
-            engine.console().set_cvar("r_dlss5_intensity", next_sp.intensity);
-            engine.console().set_cvar("r_dlss5_structure", next_sp.structure);
-            engine.console().set_cvar("r_dlss5_tone", next_sp.tone);
-            (void)save_desktop_settings(engine);
-            status_notice = std::string("DLSS 5 STRENGTH: ") + next_sp.label;
-            return true;
-        } else if (choice.rfind("DLSS 5 STYLE:", 0) == 0) {
-            static constexpr const char* kDlss5StyleLabels[] = {"BALANCED", "SHARP", "CINEMATIC"};
-            const int cur_style = std::clamp(
-                static_cast<int>(std::lround(engine.console().get_float("r_dlss5_style", 0.0f))), 0, 2
-            );
-            const int next_style = (cur_style + step + 3) % 3;
-            engine.console().set_cvar("r_dlss5_style", std::to_string(next_style));
-            (void)save_desktop_settings(engine);
-            status_notice = std::string("DLSS 5 STYLE: ") + kDlss5StyleLabels[next_style];
-            return true;
-        } else if (choice.rfind("DLSS 5 MODEL:", 0) == 0) {
-            const int cur_preset = std::clamp(
-                static_cast<int>(std::lround(engine.console().get_float("r_dlss5_preset", 0.0f))), 0, 2
-            );
-            const int next_preset = (cur_preset == 2) ? 1 : 2;
-            engine.console().set_cvar("r_dlss5_preset", std::to_string(next_preset));
-            (void)save_desktop_settings(engine);
-            status_notice = (next_preset == 2)
-                ? "DLSS 5 MODEL: FAST FP8 (PRESET B)"
-                : "DLSS 5 MODEL: FULL QUALITY (PRESET A)";
             return true;
         } else if (choice.rfind("RESOLUTION:", 0) == 0) {
             const int cur_w = static_cast<int>(std::lround(engine.console().get_float("r_width", 1280.0f)));
@@ -860,10 +728,8 @@ struct DesktopMenuController {
                 selected = 0;
                 status_notice.clear();
             } else if (cmd == "OpenServerBrowser" || choice == "JOIN SERVER (LAN / IP)..." || choice == "Find Servers") {
-                page = Page::JoinServer;
-                selected = 0;
-                engine.start_lan_scan();
-                status_notice = "SCANNING LAN (OR TYPE 'CONNECT IP:PORT' IN ~ CONSOLE)";
+                engine.open_server_browser_dialog(3);
+                status_notice.clear();
             } else if (cmd == "OpenChangeGameDialog" || choice == "SELECT /VALVE/ FOLDER" || choice == "Change Game / Folder") {
                 if (pick_folder_cb) {
                     const auto picked = pick_folder_cb();
@@ -880,9 +746,11 @@ struct DesktopMenuController {
                     status_notice = "RUN WITH --base=/PATH/TO/HALF-LIFE OR --game=cstrike";
                 }
             } else if (cmd == "OpenCreateMultiplayerGameDialog" || choice == "HOST SERVER LOBBY..." || choice == "Create Server") {
-                page = Page::HostServer;
-                selected = 0;
-                status_notice = "CONFIGURE MODE & RULES, THEN SELECT START LAN SERVER";
+                engine.open_create_server_dialog();
+                status_notice.clear();
+            } else if (cmd == "OpenFriendsDialog" || choice == "Friends") {
+                engine.open_friends_dialog(0);
+                status_notice.clear();
             } else if (cmd == "Disconnect" || cmd == "engine disconnect") {
                 engine.disconnect_multiplayer();
                 status_notice = "DISCONNECTED";
@@ -1401,6 +1269,23 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         case WM_KEYDOWN:
             if (state && state->engine) {
+                if (state->engine->is_any_vgui_dialog_open() || state->engine->invite_toast().visible) {
+                    const bool is_esc = (wparam == VK_ESCAPE);
+                    const bool is_ent = (wparam == VK_RETURN);
+                    const bool is_bs  = (wparam == VK_BACK);
+                    const bool is_f1  = (wparam == VK_F1);
+                    const bool is_f2  = (wparam == VK_F2);
+                    if (is_esc || is_ent || is_bs || is_f1 || is_f2) {
+                        bool started = false;
+                        if (state->engine->handle_vgui_dialog_key(is_esc, is_ent, is_bs, is_f1, is_f2, started)) {
+                            if (started) {
+                                state->menu.open = false;
+                                if (state->engine->has_loaded_world()) state->want_mouse_lock = true;
+                            }
+                            return 0;
+                        }
+                    }
+                }
                 const bool is_repeat = (lparam & 0x40000000L) != 0;
                 if (wparam == VK_F11) {
                     if (!is_repeat) {
@@ -1616,6 +1501,12 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             }
             return 0;
         case WM_CHAR:
+            if (state && state->engine && state->engine->is_any_vgui_dialog_open()) {
+                if (wparam >= 32u && wparam <= 126u) {
+                    (void)state->engine->handle_vgui_dialog_char(static_cast<char>(wparam));
+                }
+                return 0;
+            }
             if (state && state->engine && state->engine->is_console_overlay_open()) {
                 if (wparam >= 32u && wparam <= 126u) {
                     const char ch = static_cast<char>(wparam);
@@ -1663,6 +1554,34 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             if (state && state->engine && !state->engine->is_console_overlay_open()) {
                 const int mx = GET_X_LPARAM(lparam);
                 const int my = GET_Y_LPARAM(lparam);
+                if (state->engine->is_any_vgui_dialog_open() || state->engine->invite_toast().visible) {
+                    bool started = false;
+                    std::string clip;
+                    if (state->engine->handle_vgui_dialog_click(
+                            static_cast<gsr::f32>(mx), static_cast<gsr::f32>(my), started, clip)) {
+                        if (!clip.empty() && OpenClipboard(hwnd)) {
+                            EmptyClipboard();
+                            if (HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, clip.size() + 1)) {
+                                if (void* ptr = GlobalLock(hg)) {
+                                    std::memcpy(ptr, clip.c_str(), clip.size() + 1);
+                                    GlobalUnlock(hg);
+                                    SetClipboardData(CF_TEXT, hg);
+                                }
+                            }
+                            CloseClipboard();
+                        }
+                        if (started) {
+                            state->menu.open = false;
+                            save_desktop_settings(*state->engine);
+                            if (state->engine->has_loaded_world()) {
+                                state->want_mouse_lock = true;
+                            }
+                        } else {
+                            state->engine->save_multiplayer_stores(".");
+                        }
+                        return 0;
+                    }
+                }
                 if (state->menu.open) {
                     const int hit = state->engine->hud().hit_test_main_menu(
                         state->engine->main_menu_state(),
@@ -2519,7 +2438,19 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                 }
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button1) {
                 if (!engine.is_console_overlay_open()) {
-                    if (menu.open) {
+                    bool started = false;
+                    std::string clip;
+                    if ((engine.is_any_vgui_dialog_open() || engine.invite_toast().visible) &&
+                        engine.handle_vgui_dialog_click(
+                            static_cast<gsr::f32>(ev.xbutton.x),
+                            static_cast<gsr::f32>(ev.xbutton.y), started, clip)) {
+                        if (started) {
+                            menu.open = false;
+                            save_desktop_settings(engine);
+                        } else {
+                            engine.save_multiplayer_stores(".");
+                        }
+                    } else if (menu.open) {
                         const int hit = engine.hud().hit_test_main_menu(
                             engine.main_menu_state(),
                             static_cast<gsr::f32>(ev.xbutton.x),

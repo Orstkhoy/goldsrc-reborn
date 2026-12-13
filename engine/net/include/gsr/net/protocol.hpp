@@ -133,12 +133,33 @@ struct NetSnapshot {
     std::vector<PlayerNetState> players;
 };
 
+constexpr u32 kGsrRelayMagic = 0x52534731u; // "1GSR" lightweight master/presence/STUN relay header
+constexpr u16 kDefaultRelayPort = 27011u;
+
+enum class RelayMsgType : u8 {
+    MasterHeartbeat  = 1,
+    MasterQuery      = 2,
+    MasterList       = 3,
+    PresenceUpdate   = 10,
+    FriendsQuery     = 11,
+    FriendsStatus    = 12,
+    FriendRequest    = 13,
+    LobbyInvite      = 14,
+    StunPing         = 20,
+    StunPong         = 21,
+    HolePunchRequest = 22,
+    HolePunchPeer    = 23,
+    RelayForward     = 24,
+};
+
 struct ServerBrowserEntry {
     NetAddress address{};
     std::string hostname;
     std::string map_name;
+    std::string game_dir = "valve";
     u8 players = 0;
     u8 max_players = 8;
+    u8 bot_count = 0;
     u16 ping_ms = 0;
     bool is_goldsrc_a2s = false;
     GameMode game_mode = GameMode::Deathmatch;
