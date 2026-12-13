@@ -3,6 +3,9 @@
 #include "gsr/core/types.hpp"
 #include "gsr/formats/bsp30.hpp"
 #include "gsr/physics/bsp_collision.hpp"
+#include "gsr/ai/ai_agent.hpp"
+#include "gsr/ai/cs_tactical_adapter.hpp"
+#include "gsr/ai/dm_arena_adapter.hpp"
 
 #include <array>
 #include <cstddef>
@@ -145,6 +148,9 @@ struct CsBot {
     bool cached_enemy_is_player = false;
     i32 cached_enemy_bot_id = -1;
     Vec3 cached_enemy_pos_g{};
+    bool has_smoke = false;
+    int kill_streak = 0;
+    ai::AiAgent ai_agent{};
 };
 
 struct CsBotSettings {
@@ -359,7 +365,19 @@ public:
 
     // 5. Offline CS Bots & Automatic BSP NavGraph
     void build_nav_graph(const physics::BspCollisionWorld& col);
-    [[nodiscard]] std::size_t nav_node_count() const noexcept { return nav_nodes_.size(); }
+    [[nodiscard]] std::size_t nav_node_count() const noexcept {
+        return !ai_nav_graph_.empty() ? ai_nav_graph_.node_count() : nav_nodes_.size();
+    }
+    [[nodiscard]] const ai::NavGraph& ai_nav_graph() const noexcept { return ai_nav_graph_; }
+    [[nodiscard]] const ai::SquadBlackboard& ai_squad(u8 team_slot) const noexcept {
+        return ai_squads_[team_slot < 2u ? team_slot : 0u];
+    }
+    void set_dm_pickups(std::vector<ai::PickupView> pickups) { dm_pickups_ = std::move(pickups); }
+    void set_player_match_stats(i32 frags, i32 kill_streak, std::string_view name = "Player") {
+        player_frags_ = frags;
+        player_kill_streak_ = kill_streak;
+        if (!name.empty()) player_name_ = std::string(name);
+    }
     [[nodiscard]] bool find_nav_path(Vec3 from_g, Vec3 to_g, std::vector<Vec3>& out_path) const;
     void alert_sound(Vec3 pos_g, u8 source_team, f32 hear_radius = 900.0f);
 
@@ -512,6 +530,16 @@ private:
     std::vector<CsGrenade> grenades_;
     std::vector<CsBot> bots_;
     std::vector<NavNode> nav_nodes_;
+    ai::NavGraph ai_nav_graph_{};
+    std::array<ai::SquadBlackboard, 2> ai_squads_{};
+    std::vector<ai::PickupView> dm_pickups_{};
+    i32 player_frags_ = 0;
+    i32 player_kill_streak_ = 0;
+    std::string player_name_ = "Player";
+    f32 ai_sim_time_s_ = 0.0f;
+    u32 ai_tick_frame_ = 0u;
+    i32 t_loss_streak_ = 0;
+    i32 ct_loss_streak_ = 0;
     mutable std::vector<f32> nav_g_score_;
     mutable std::vector<u16> nav_came_from_;
     mutable std::vector<u8> nav_closed_;

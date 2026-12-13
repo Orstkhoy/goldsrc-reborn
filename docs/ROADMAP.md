@@ -194,7 +194,7 @@ This document defines the exact scope, target modules, and acceptance criteria f
 
 ---
 
-### `v0.10.0` — Next-Gen Smart Bots Overhaul *(Milestone #2 — Next Up)*
+### `v0.10.0` — Next-Gen Smart Bots Overhaul *(Shipped)*
 **Goal:** Replace dice-roll/360°-vision bots with a deeply researched, human-feeling **shared AI core** (navigation, perception, cover, squad tactics) that upgrades CS 1.6 and HL1 Deathmatch first and directly powers Half-Life 1 Campaign NPCs in `v0.11.0`.
 
 - **Phase 1 — Reference Analysis:** Deep-dive study of classic FPS bot systems (**CS:CZ ZBot**, **YAPB / PODBot**, **Quake III / Unreal** arena item routing, and **Utility AI / GOAP**) to document what makes bots feel intelligent and fair.
@@ -206,7 +206,7 @@ This document defines the exact scope, target modules, and acceptance criteria f
 
 ---
 
-### `v0.11.0` — Playable Half-Life 1 Campaign *(Milestone #3 — Planned)*
+### `v0.11.0` — Playable Half-Life 1 Campaign *(Milestone #3 — Next Up)*
 **Goal:** Playable end-to-end Half-Life 1 singleplayer campaign (`c0a0`–`c5a1`) leveraging the `v0.10.0` shared AI core for smarter HECU Marines, allies, and monsters alongside full scripted-sequence, trigger, and save/load parity.
 
 - **Deliverables:**

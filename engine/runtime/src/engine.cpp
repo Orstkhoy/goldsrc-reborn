@@ -1200,6 +1200,7 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("bot_difficulty", "1", "CS bot difficulty (0=Easy, 1=Normal, 2=Hard, 3=Expert)");
     console_.register_cvar("bot_stop", "0", "Freeze CS bot movement and combat");
     console_.register_cvar("bot_freeze", "0", "Freeze CS bot movement while allowing aim");
+    console_.register_cvar("bot_debug", "0", "Bot AI debug overlay (0=Off, 1=HUD+Paths/LKP, 2=+NavGraph)");
     console_.register_cvar("mp_buyanywhere", "0", "Allow buying outside CS buy zones");
     console_.register_cvar("sv_autobunnyhopping", "0", "Allow automatic bunnyhopping when holding jump (0/1)");
     console_.register_cvar("sv_voiceenable", "1", "Enable server voice chat relay");
@@ -4283,6 +4284,58 @@ void Engine::step_sparks_and_decals(f32 dt) {
             }
             beam_trails_.resize(bw);
         }
+        // v0.10.0 Phase 2: Live 3D Bot Debug Overlay (bot_debug 1 = active paths + LKP/aim, 2 = +waypoints)
+        const int bot_dbg_mode = static_cast<int>(console_.get_float("bot_debug", 0.0f));
+        if (bot_dbg_mode > 0 && !cs_match_.bots().empty()) {
+            for (const auto& b : cs_match_.bots()) {
+                if (!b.alive) continue;
+                const f32 tr = (b.team == world::kCsTeamT) ? 1.0f : 0.25f;
+                const f32 tg = (b.team == world::kCsTeamT) ? 0.35f : 0.75f;
+                const f32 tb = (b.team == world::kCsTeamT) ? 0.20f : 1.0f;
+
+                // Active path nodes
+                for (std::size_t pi = b.nav_path_idx; pi < b.nav_path.size(); ++pi) {
+                    const Vec3 wp_g = b.nav_path[pi];
+                    const Vec3 wp_y = physics::BspCollisionWorld::goldsrc_to_yup({wp_g.x, wp_g.y, wp_g.z + 16.0f});
+                    emit_sprite(wp_y, 3.6f, tr, tg, tb, 0.85f);
+                    if (pi + 1u < b.nav_path.size()) {
+                        const Vec3 nxt_g = b.nav_path[pi + 1u];
+                        const Vec3 mid_y = physics::BspCollisionWorld::goldsrc_to_yup({
+                            0.5f * (wp_g.x + nxt_g.x),
+                            0.5f * (wp_g.y + nxt_g.y),
+                            0.5f * (wp_g.z + nxt_g.z) + 16.0f
+                        });
+                        emit_sprite(mid_y, 2.2f, tr, tg, tb, 0.55f);
+                    }
+                }
+                // Last-known threat / investigate marker (yellow/orange)
+                if (b.cached_enemy_visible || b.investigate_timer > 0.0f) {
+                    const Vec3 mk_g = b.cached_enemy_visible ? b.cached_enemy_pos_g : b.investigate_pos_g;
+                    const Vec3 mk_y = physics::BspCollisionWorld::goldsrc_to_yup({mk_g.x, mk_g.y, mk_g.z + 40.0f});
+                    emit_sprite(mk_y, 5.2f, 1.0f, 0.88f, 0.15f, 0.92f);
+                }
+            }
+        }
+        if (bot_dbg_mode >= 2 && !cs_match_.ai_nav_graph().empty()) {
+            std::vector<ai::NavDebugEdge> nav_edges;
+            const Vec3 cam_g = player_.origin_goldsrc();
+            cs_match_.ai_nav_graph().collect_debug_edges(cam_g, 768.0f, nav_edges);
+            const std::size_t max_draw = std::min<std::size_t>(nav_edges.size(), 180u);
+            for (std::size_t ei = 0; ei < max_draw; ++ei) {
+                const auto& e = nav_edges[ei];
+                const f32 dng = std::clamp(e.max_danger * 0.5f, 0.0f, 1.0f);
+                const bool special = ((e.flags & (ai::NavEdgeFlags::kCrouch | ai::NavEdgeFlags::kLadder | ai::NavEdgeFlags::kJump)) != 0u);
+                const f32 r = special ? 0.25f : (0.15f + 0.85f * dng);
+                const f32 g = special ? 0.95f : (0.85f * (1.0f - dng));
+                const f32 b = special ? 0.35f : (0.90f * (1.0f - dng));
+                const Vec3 mid_y = physics::BspCollisionWorld::goldsrc_to_yup({
+                    0.5f * (e.a_g.x + e.b_g.x),
+                    0.5f * (e.a_g.y + e.b_g.y),
+                    0.5f * (e.a_g.z + e.b_g.z) + 8.0f
+                });
+                emit_sprite(mid_y, 2.4f, r, g, b, 0.72f);
+            }
+        }
         device_->update_dynamic_sprites(scratch_spark_verts_);
 
         if (decals_dirty_) {
@@ -6629,7 +6682,35 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                 const Vec3 p_g = player_.origin_goldsrc();
                 const Vec3 p_eye_g = physics::BspCollisionWorld::yup_to_goldsrc(eye_yup);
                 world::CsMatchEvents mev{};
+                // v0.10.0 Phase 3: Sync live HL1 DM pickups & player stats for item routing + Bounty Coalition
+                {
+                    std::vector<ai::PickupView> dm_pks;
+                    const auto& w_pickups = world_sim_.pickups();
+                    dm_pks.reserve(w_pickups.size());
+                    for (std::size_t pi = 0; pi < w_pickups.size(); ++pi) {
+                        const auto& pk = w_pickups[pi];
+                        ai::PickupView pv{};
+                        pv.entity_id = static_cast<i32>(pi);
+                        pv.origin_g = pk.origin_goldsrc;
+                        pv.available = (pk.respawn_timer <= 0.0f);
+                        pv.is_charger = false;
+                        if (pk.kind == world::PickupKind::Health) pv.health_value = static_cast<f32>(pk.amount);
+                        else if (pk.kind == world::PickupKind::Battery || pk.kind == world::PickupKind::Suit) pv.armor_value = static_cast<f32>(pk.amount);
+                        else if (pk.kind == world::PickupKind::Weapon) pv.weapon_value = 40.0f;
+                        else pv.ammo_value = static_cast<f32>(pk.amount);
+                        dm_pks.push_back(pv);
+                    }
+                    cs_match_.set_dm_pickups(std::move(dm_pks));
+                    cs_match_.set_player_match_stats(local_cs_kills_, local_cs_kills_, console_.get_string("name", "Player"));
+                }
                 cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, !player_dead_, false, dt, mev);
+                for (std::size_t bi = 0; bi < cs_match_.bots().size(); ++bi) {
+                    const auto& b = cs_match_.bots()[bi];
+                    if (!b.alive) continue;
+                    if (const auto tp = world_sim_.check_teleport_overlap(b.pos_g)) {
+                        cs_match_.teleport_bot(bi, tp->first, tp->second);
+                    }
+                }
                 apply_cs_match_events(mev);
                 // Individual bots auto-respawn after 3s at rotating DM spawnpoints inside cs_match_.step_bots()
             }
@@ -7914,6 +7995,48 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 " R=" + fmt1(console_.get_float("vm_roll", 0.0f)) +
                 " | ~ CONSOLE: vm_offset_y / vm_pitch / vm_yaw / vm_reset"
             );
+        }
+        const int hud_bot_dbg = static_cast<int>(console_.get_float("bot_debug", 0.0f));
+        if (hud_bot_dbg > 0) {
+            const auto& bots = cs_match_.bots();
+            int alive_t = 0, alive_ct = 0;
+            for (const auto& b : bots) {
+                if (!b.alive) continue;
+                if (b.team == world::kCsTeamT) ++alive_t; else ++alive_ct;
+            }
+            st.debug_lines.push_back(
+                "BOT DEBUG (lvl=" + std::to_string(hud_bot_dbg) +
+                ") | BOTS=" + std::to_string(bots.size()) +
+                " (T:" + std::to_string(alive_t) + " CT:" + std::to_string(alive_ct) +
+                ") | NAV_NODES=" + std::to_string(cs_match_.nav_node_count()) +
+                " | DIFF=" + std::to_string(cs_match_.bot_settings().bot_difficulty)
+            );
+            if (cs_match_.ai_squad(0u).bounty().active) {
+                st.debug_lines.push_back(
+                    "DM BOUNTY COALITION ACTIVE -> TARGET ID=" +
+                    std::to_string(cs_match_.ai_squad(0u).bounty().target_entity_id) +
+                    " (FRAGS=" + std::to_string(cs_match_.ai_squad(0u).bounty().target_frags) +
+                    " LEAD=+" + std::to_string(cs_match_.ai_squad(0u).bounty().target_lead) + ")"
+                );
+            }
+            int shown = 0;
+            for (const auto& b : bots) {
+                if (!b.alive || shown >= 6) continue;
+                char line[160];
+                std::snprintf(
+                    line, sizeof(line),
+                    "#%d %-10s HP:%3.0f WP:%zu/%zu %s%s",
+                    b.id,
+                    b.name.c_str(),
+                    b.health,
+                    b.nav_path_idx,
+                    b.nav_path.size(),
+                    b.cached_enemy_visible ? "COMBAT" : (b.investigate_timer > 0.0f ? "SOUND" : "NAV"),
+                    b.stuck_timer > 0.4f ? " [STUCK]" : ""
+                );
+                st.debug_lines.emplace_back(line);
+                ++shown;
+            }
         }
         st.show_fps_counter = console_.get_bool("cl_showfps", false);
         st.current_fps = smoothed_wall_fps_;

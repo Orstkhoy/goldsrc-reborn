@@ -293,6 +293,18 @@ public:
 
     [[nodiscard]] u32 interactive_entity_count() const noexcept { return static_cast<u32>(entities_.size()); }
     [[nodiscard]] u32 pickup_count() const noexcept { return static_cast<u32>(pickups_.size()); }
+    struct PickupItem {
+        PickupKind kind = PickupKind::Health;
+        WeaponId weapon = WeaponId::Handgun9mm;
+        int amount = 25;
+        Vec3 origin_goldsrc{};
+        f32 respawn_timer = 0.0f;
+        u32 first_vertex = 0;
+        u32 vertex_count = 0;
+        std::vector<formats::BspRenderVertex> base_vertices;
+        std::string target;
+    };
+    [[nodiscard]] const std::vector<PickupItem>& pickups() const noexcept { return pickups_; }
     [[nodiscard]] u32 intact_breakable_count() const noexcept;
     [[nodiscard]] bool has_nearby_usable() const noexcept { return has_nearby_usable_; }
     [[nodiscard]] MoverState entity_state_by_targetname(std::string_view targetname) const noexcept;
@@ -316,17 +328,6 @@ public:
     void deserialize_state(std::string_view data);
 
 private:
-    struct PickupItem {
-        PickupKind kind = PickupKind::Health;
-        WeaponId weapon = WeaponId::Handgun9mm;
-        int amount = 25;
-        Vec3 origin_goldsrc{};
-        f32 respawn_timer = 0.0f;
-        u32 first_vertex = 0;
-        u32 vertex_count = 0;
-        std::vector<formats::BspRenderVertex> base_vertices;
-        std::string target;
-    };
     struct TeleportDest {
         std::string targetname;
         Vec3 origin_goldsrc{};

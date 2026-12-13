@@ -223,7 +223,75 @@ constexpr std::array<const char*, 3> kDeathSounds = {{
     return true;
 }
 
-[[nodiscard]] bool is_primary_classname(std::string_view cls) noexcept {
+[[nodiscard]] 
+ai::WeaponClass weapon_class_for(std::string_view cls) noexcept {
+    if (cls == "weapon_knife" || cls == "weapon_crowbar") return ai::WeaponClass::Melee;
+    if (cls == "weapon_awp" || cls == "weapon_scout" || cls == "weapon_crossbow") return ai::WeaponClass::Sniper;
+    if (cls == "weapon_m3" || cls == "weapon_xm1014" || cls == "weapon_shotgun") return ai::WeaponClass::Shotgun;
+    if (cls == "weapon_rpg" || cls == "weapon_handgrenade") return ai::WeaponClass::Explosive;
+    if (cls == "weapon_glock18" || cls == "weapon_usp" || cls == "weapon_deagle" ||
+        cls == "weapon_p228" || cls == "weapon_fiveseven" || cls == "weapon_elite" ||
+        cls == "weapon_9mmhandgun" || cls == "weapon_357") {
+        return ai::WeaponClass::Pistol;
+    }
+    return ai::WeaponClass::SmgRifle;
+}
+
+class BspAiWorldView final : public ai::IAIWorldView {
+public:
+    BspAiWorldView(
+        const physics::BspCollisionWorld& col,
+        f32 sim_time_s,
+        std::span<const ai::SmokeVolume> smokes
+    ) noexcept : col_(col), sim_time_s_(sim_time_s), smokes_(smokes) {}
+
+    f32 time_seconds() const noexcept override { return sim_time_s_; }
+
+    ai::RayTraceResult trace_line(Vec3 start_g, Vec3 end_g, i32) const noexcept override {
+        ai::RayTraceResult r{};
+        r.end_pos_g = end_g;
+        if (!col_.valid()) return r;
+        const auto tr = col_.trace_hull(start_g, end_g, 0u);
+        r.hit = tr.all_solid || tr.start_solid || tr.fraction < 0.99f;
+        r.start_solid = tr.start_solid;
+        r.fraction = tr.fraction;
+        r.end_pos_g = tr.end_pos;
+        r.plane_normal_g = tr.plane_normal;
+        r.hit_entity_id = tr.hit_entity_id;
+        return r;
+    }
+
+    ai::RayTraceResult trace_hull(Vec3 start_g, Vec3 end_g, bool crouched) const noexcept override {
+        ai::RayTraceResult r{};
+        r.end_pos_g = end_g;
+        if (!col_.valid()) return r;
+        const auto tr = col_.trace_hull(start_g, end_g, crouched ? 3u : 1u);
+        r.hit = tr.all_solid || tr.start_solid || tr.fraction < 0.99f;
+        r.start_solid = tr.start_solid;
+        r.fraction = tr.fraction;
+        r.end_pos_g = tr.end_pos;
+        r.plane_normal_g = tr.plane_normal;
+        r.hit_entity_id = tr.hit_entity_id;
+        return r;
+    }
+
+    i32 count_walls_between(Vec3 a_g, Vec3 b_g) const noexcept override {
+        if (!col_.valid()) return 0;
+        const auto tr = col_.trace_hull(a_g, b_g, 0u);
+        return (tr.fraction < 0.98f) ? 1 : 0;
+    }
+
+    f32 sample_light_level(Vec3) const noexcept override { return 0.78f; }
+    std::span<const ai::SmokeVolume> smoke_volumes() const noexcept override { return smokes_; }
+    std::span<const ai::HazardVolume> hazard_volumes() const noexcept override { return {}; }
+
+private:
+    const physics::BspCollisionWorld& col_;
+    f32 sim_time_s_ = 0.0f;
+    std::span<const ai::SmokeVolume> smokes_;
+};
+
+bool is_primary_classname(std::string_view cls) noexcept {
     return cls == "weapon_ak47" || cls == "weapon_m4a1" || cls == "weapon_awp" ||
            cls == "weapon_mp5navy" || cls == "weapon_famas" || cls == "weapon_galil" ||
            cls == "weapon_aug" || cls == "weapon_sg552" || cls == "weapon_scout" ||
@@ -310,6 +378,12 @@ void CsMatchSystem::clear() {
     grenades_.clear();
     bots_.clear();
     nav_nodes_.clear();
+    ai_nav_graph_.clear();
+    ai_squads_[0].reset();
+    ai_squads_[1].reset();
+    dm_pickups_.clear();
+    ai_sim_time_s_ = 0.0f;
+    ai_tick_frame_ = 0u;
     nav_build_attempted_ = false;
     radio_cooldown_s_ = {{0.0f, 0.0f, 0.0f}};
     bomb_ = CsBombState{};
@@ -1266,6 +1340,23 @@ bool CsMatchSystem::is_line_blocked_by_smoke(Vec3 a, Vec3 b) const noexcept {
 
 void CsMatchSystem::build_nav_graph(const physics::BspCollisionWorld& col) {
     nav_nodes_.clear();
+    ai_nav_graph_.clear();
+    {
+        std::vector<Vec3> seeds;
+        for (const auto& sp : t_spawns_) seeds.push_back(sp.origin_g);
+        for (const auto& sp : ct_spawns_) seeds.push_back(sp.origin_g);
+        for (const auto& bs : bomb_sites_) seeds.push_back(bs.center_g);
+        for (const auto& hz : rescue_zones_) seeds.push_back(hz.center_g);
+        for (const auto& bz : buy_zones_) seeds.push_back(bz.center_g);
+        for (const auto& h : hostages_) seeds.push_back(h.origin_g);
+        if (!seeds.empty() && col.valid()) {
+            ai::NavGraphConfig cfg{};
+            cfg.grid_step = 72.0f;
+            cfg.max_nodes = 2400;
+            cfg.max_link_dist = 128.0f;
+            ai_nav_graph_.build_from_bsp(col, seeds, cfg);
+        }
+    }
     nav_build_attempted_ = true;
 
     if (!col.valid()) {
@@ -1458,6 +1549,21 @@ void CsMatchSystem::build_nav_graph(const physics::BspCollisionWorld& col) {
 
 bool CsMatchSystem::find_nav_path(Vec3 from_g, Vec3 to_g, std::vector<Vec3>& out_path) const {
     out_path.clear();
+    if (!ai_nav_graph_.empty()) {
+        const i32 start_n = ai_nav_graph_.nearest_node(from_g, nullptr, 384.0f);
+        const i32 goal_n = ai_nav_graph_.nearest_node(to_g, nullptr, 384.0f);
+        if (start_n >= 0 && goal_n >= 0) {
+            std::vector<i32> node_ids;
+            if (ai_nav_graph_.find_path({start_n, goal_n, 0u, 0.5f, false, {}}, node_ids)) {
+                out_path.reserve(node_ids.size() + 1u);
+                for (i32 nid : node_ids) {
+                    out_path.push_back(ai_nav_graph_.node(nid).origin_g);
+                }
+                out_path.push_back(to_g);
+                return true;
+            }
+        }
+    }
     if (nav_nodes_.empty()) {
         return false;
     }
@@ -1681,6 +1787,12 @@ CsMatchSystem::BotWeaponStats CsMatchSystem::weapon_stats_for(std::string_view c
 
 void CsMatchSystem::set_bot_difficulty(int difficulty) noexcept {
     settings_.bot_difficulty = std::clamp(difficulty, 0, 3);
+    const auto tier = static_cast<ai::BotDifficulty>(settings_.bot_difficulty);
+    for (auto& b : bots_) {
+        const i8 saved_morale = b.ai_agent.personality().morale;
+        b.ai_agent.personality() = ai::generate_personality(tier, static_cast<u32>(b.id * 977 + 17));
+        b.ai_agent.personality().morale = saved_morale;
+    }
 }
 
 std::string CsMatchSystem::resolve_bot_sound(std::string_view cs_sound) const {
@@ -1784,82 +1896,53 @@ void CsMatchSystem::equip_bot_for_round(CsBot& bot) {
         return;
     }
 
-    if (settings_.bot_knives_only) {
-        apply_weapon(weapon_stats_for("weapon_knife"));
-        bot.has_he = false;
-        bot.has_flash = false;
-        return;
-    }
-
-    // Armor + Defuse Kit purchases
-    if (bot.money >= 1000 && (bot.armor < 80.0f || !bot.has_helmet)) {
-        bot.money -= 1000;
-        bot.armor = 100.0f;
-        bot.has_helmet = true;
-    } else if (bot.money >= 650 && bot.armor < 50.0f) {
-        bot.money -= 650;
-        bot.armor = 100.0f;
-    }
-    if (bot.team == kCsTeamCT && has_bomb_sites() && !bot.has_defuse_kit && bot.money >= 200) {
-        bot.money -= 200;
-        bot.has_defuse_kit = true;
-    }
-
-    if (settings_.bot_pistols_only) {
-        if (bot.money >= 650) {
-            bot.money -= 650;
-            apply_weapon(weapon_stats_for("weapon_deagle"));
-        } else {
-            apply_weapon(weapon_stats_for(bot.team == kCsTeamCT ? "weapon_usp" : "weapon_glock18"));
+    // v0.10.0 Phase 3: Team-aware CS 1.6 economy planner (FullBuy / Eco / ForceBuy)
+    i32 team_money_sum = 0;
+    i32 team_count = 0;
+    i32 team_kits = 0;
+    for (const auto& mate : bots_) {
+        if (mate.team == bot.team) {
+            team_money_sum += mate.money;
+            ++team_count;
+            if (mate.has_defuse_kit) ++team_kits;
         }
-        return;
     }
-
-    // Buy primary if bot doesn't already hold one and can afford it
-    const bool has_primary = is_primary_classname(bot.weapon_classname);
-    if (!has_primary) {
-        const char* chosen = (bot.team == kCsTeamCT) ? "weapon_usp" : "weapon_glock18";
-        int cost = 0;
-
-        if (bot.money >= 4750 && (next_rand() % 5u == 0u)) {
-            chosen = "weapon_awp";
-            cost = 4750;
-        } else if (bot.team == kCsTeamT && bot.money >= 2500) {
-            chosen = "weapon_ak47";
-            cost = 2500;
-        } else if (bot.team == kCsTeamCT && bot.money >= 3100) {
-            chosen = "weapon_m4a1";
-            cost = 3100;
-        } else if (bot.team == kCsTeamCT && bot.money >= 2250) {
-            chosen = "weapon_famas";
-            cost = 2250;
-        } else if (bot.team == kCsTeamT && bot.money >= 2000) {
-            chosen = "weapon_galil";
-            cost = 2000;
-        } else if (bot.money >= 1500) {
-            chosen = "weapon_mp5navy";
-            cost = 1500;
-        } else if (bot.money >= 650) {
-            chosen = "weapon_deagle";
-            cost = 650;
-        }
-
-        bot.money = std::max(0, bot.money - cost);
-        apply_weapon(weapon_stats_for(chosen));
+    const i32 team_avg_money = (team_count > 0) ? (team_money_sum / team_count) : bot.money;
+    const i32 loss_streak = (bot.team == kCsTeamT) ? t_loss_streak_ : ct_loss_streak_;
+    u32 buy_rng = next_rand();
+    const ai::CsBuyPlan plan = ai::plan_cs_buy(
+        bot.team,
+        bot.money,
+        team_avg_money,
+        loss_streak,
+        is_primary_classname(bot.weapon_classname),
+        bot.armor >= 80.0f,
+        bot.has_helmet,
+        bot.has_defuse_kit,
+        team_kits,
+        settings_.bot_knives_only,
+        settings_.bot_pistols_only,
+        bot.ai_agent.personality(),
+        buy_rng
+    );
+    bot.money = std::max(0, bot.money - plan.total_cost);
+    if (plan.buy_armor) bot.armor = 100.0f;
+    if (plan.buy_helmet) bot.has_helmet = true;
+    if (plan.buy_defuse_kit && has_bomb_sites()) bot.has_defuse_kit = true;
+    if (plan.buy_he) bot.has_he = true;
+    if (plan.buy_flash) bot.has_flash = true;
+    if (plan.buy_smoke) bot.has_smoke = true;
+    if (plan.weapon_classname != nullptr) {
+        apply_weapon(weapon_stats_for(plan.weapon_classname));
+    } else if (bot.weapon_classname.empty()) {
+        apply_weapon(weapon_stats_for(bot.team == kCsTeamCT ? "weapon_usp" : "weapon_glock18"));
     } else {
         apply_weapon(weapon_stats_for(bot.weapon_classname));
     }
-
-    // Buy tactical grenades when bot has spare cash (>= $3500)
-    if (bot.money >= 3500) {
-        if (!bot.has_he && bot.money >= 300) {
-            bot.money -= 300;
-            bot.has_he = true;
-        }
-        if (!bot.has_flash && bot.money >= 200) {
-            bot.money -= 200;
-            bot.has_flash = true;
-        }
+    if (settings_.bot_knives_only) {
+        bot.has_he = false;
+        bot.has_flash = false;
+        bot.has_smoke = false;
     }
 }
 
@@ -1901,6 +1984,12 @@ i32 CsMatchSystem::add_bot(u8 team, u8 player_team, bool spawn_alive) {
     }
     bot.model_variant = static_cast<u8>(team_idx % 4u);
     bot.pos_g = deathmatch_ffa_ ? pick_dm_spawn({}, bot.yaw_rad) : pick_spawn_for_team(assigned_team, team_idx, bot.yaw_rad);
+    bot.ai_agent.init(
+        bot.id,
+        static_cast<ai::BotDifficulty>(std::clamp(settings_.bot_difficulty, 0, 3)),
+        next_rand(),
+        bot.yaw_rad * (180.0f / math::kPi)
+    );
     bot.last_pos_g = bot.pos_g;
     equip_bot_for_round(bot);
     assign_bot_goal(bot, pick_bot_goal(bot));
@@ -2453,11 +2542,103 @@ void CsMatchSystem::step_bots(
         }
     }
 
-    if (frozen || settings_.bot_freeze || settings_.bot_stop) {
+    ai_sim_time_s_ += safe_dt;
+    ++ai_tick_frame_;
+    ai_nav_graph_.decay_danger(safe_dt);
+    ai_nav_graph_.decay_reservations(safe_dt);
+    ai_squads_[0].tick_prune(ai_sim_time_s_);
+    ai_squads_[1].tick_prune(ai_sim_time_s_);
+
+    if (frozen || settings_.bot_stop) {
         for (auto& bot : bots_) {
             if (bot.alive) {
                 bot.vel_g = {};
                 bot.anim_state = CsBotAnimState::Idle;
+            }
+        }
+        return;
+    }
+
+    // Build shared smoke volumes + AI world view + live target list for Perception & DM Bounty Coalition
+    std::vector<ai::SmokeVolume> active_smokes;
+    for (const auto& g : grenades_) {
+        if (g.kind == CsGrenade::Kind::Smoke && g.detonated && g.smoke_life_s > 0.0f) {
+            active_smokes.push_back({g.pos_g, kSmokeRadius, std::clamp(g.smoke_life_s / 3.0f, 0.25f, 1.0f)});
+        }
+    }
+    BspAiWorldView ai_world(col, ai_sim_time_s_, active_smokes);
+
+    std::vector<ai::BotTargetView> ai_targets;
+    ai_targets.reserve(bots_.size() + 1u);
+    if (player_alive) {
+        ai::BotTargetView pv{};
+        pv.entity_id = 0; // Human player sentinel
+        pv.team = player_team;
+        pv.alive = true;
+        pv.origin_g = player_pos_g;
+        pv.health = 100.0f;
+        pv.weapon_threat = 1.25f;
+        pv.frags = player_frags_;
+        pv.kill_streak = player_kill_streak_;
+        ai_targets.push_back(pv);
+    }
+    for (const auto& ob : bots_) {
+        ai::BotTargetView bv{};
+        bv.entity_id = ob.id;
+        bv.team = ob.team;
+        bv.alive = ob.alive;
+        bv.crouched = ob.crouching;
+        bv.origin_g = ob.pos_g;
+        bv.velocity_g = ob.vel_g;
+        bv.health = ob.health;
+        bv.armor = ob.armor;
+        bv.weapon_threat = (ob.weapon_classname == "weapon_awp" || ob.weapon_classname == "weapon_rpg") ? 1.8f : 1.0f;
+        bv.frags = ob.kills;
+        bv.kill_streak = ob.kill_streak;
+        ai_targets.push_back(bv);
+    }
+
+    // HL1 Deathmatch: Anti-Snowball Bounty Coalition against a dominant top fragger
+    i32 active_bounty_id = -1;
+    f32 coalition_truce = 1.0f;
+    if (deathmatch_ffa_) {
+        ai::BountyCoalitionConfig bcfg{};
+        if (ai_squads_[0].update_dm_bounty_coalition(ai_targets, ai_sim_time_s_, bcfg)) {
+            const i32 bid = ai_squads_[0].bounty().target_entity_id;
+            std::string_view leader_name = player_name_;
+            if (bid > 0) {
+                if (const CsBot* lb = find_bot(bid)) leader_name = lb->name;
+            }
+            (void)ai_squads_[0].request_bark(ai::BarkEvent::BountyTarget, -1, bid, ai_sim_time_s_);
+            out_events.hud_messages.push_back(
+                ai::format_bounty_callout(leader_name, ai_squads_[0].bounty().target_frags)
+            );
+        }
+        if (ai_squads_[0].bounty().active) {
+            active_bounty_id = ai_squads_[0].bounty().target_entity_id;
+            coalition_truce = bcfg.truce_aggro_scale;
+        }
+    }
+
+    // bot_freeze: freeze movement while allowing human-like spring aim tracking!
+    if (settings_.bot_freeze) {
+        for (auto& bot : bots_) {
+            if (!bot.alive) continue;
+            bot.vel_g = {};
+            bot.anim_state = CsBotAnimState::Idle;
+            const Vec3 eye{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z + kEyeHeightOffset};
+            bot.ai_agent.perception().update_vision(
+                ai_world, bot.ai_agent.personality(), bot.id, bot.team, deathmatch_ffa_,
+                eye, bot.ai_agent.motor().yaw_deg(), bot.ai_agent.motor().pitch_deg(),
+                ai_targets, safe_dt, active_bounty_id, coalition_truce
+            );
+            if (const auto* tm = bot.ai_agent.perception().select_primary_target(ai_sim_time_s_)) {
+                bot.ai_agent.motor().step_aim(
+                    bot.ai_agent.personality(), eye,
+                    {tm->last_known_pos_g.x, tm->last_known_pos_g.y, tm->last_known_pos_g.z + 42.0f},
+                    0.0f, 0.0f, safe_dt, bot.ai_agent.rng_state()
+                );
+                bot.yaw_rad = bot.ai_agent.motor().yaw_deg() * (math::kPi / 180.0f);
             }
         }
         return;
@@ -2676,10 +2857,45 @@ void CsMatchSystem::step_bots(
 
         // 3. Combat engagement (reaction delay, grenades, controlled bursts, reloads)
         bool fired_this_tick = false;
+        const u8 sq_slot = (bot.team == kCsTeamCT && !deathmatch_ffa_) ? 1u : 0u;
+        // In HL1 DM Bounty Coalition mode, prioritize the runaway leader when visible!
+        if (deathmatch_ffa_ && active_bounty_id >= 0 && active_bounty_id != bot.id && bot.blind_timer <= 0.0f) {
+            Vec3 bounty_pos{};
+            bool bounty_vis = false;
+            if (active_bounty_id == 0 && player_alive) {
+                bounty_pos = player_pos_g;
+                bounty_vis = !is_line_blocked_by_smoke(bot_eye, player_eye_g) && has_line_of_sight(col, bot_eye, player_eye_g);
+            } else if (const CsBot* bb = find_bot(active_bounty_id); bb && bb->alive) {
+                const Vec3 beye{bb->pos_g.x, bb->pos_g.y, bb->pos_g.z + kEyeHeightOffset};
+                bounty_pos = bb->pos_g;
+                bounty_vis = !is_line_blocked_by_smoke(bot_eye, beye) && has_line_of_sight(col, bot_eye, beye);
+            }
+            if (bounty_vis) {
+                has_enemy = true;
+                enemy_is_player = (active_bounty_id == 0);
+                enemy_bot_id = enemy_is_player ? -1 : active_bounty_id;
+                enemy_pos = bounty_pos;
+                best_enemy_dist = vec_dist(bot.pos_g, bounty_pos);
+            }
+        }
+
         if (has_enemy) {
-            const Vec3 to_enemy = math::sub(enemy_pos, bot.pos_g);
-            bot.yaw_rad = std::atan2(to_enemy.y, to_enemy.x);
+            const i32 target_id = enemy_is_player ? 0 : enemy_bot_id;
+            ai_squads_[sq_slot].report_threat(bot.id, target_id, enemy_pos, {}, ai_sim_time_s_, 0.25f);
+            bot.ai_agent.motor().push_target_sample(
+                {enemy_pos.x, enemy_pos.y, enemy_pos.z + 42.0f}, ai_sim_time_s_
+            );
+            const Vec3 lagged = bot.ai_agent.motor().sample_lagged_target(
+                ai_sim_time_s_, bot.ai_agent.personality().tracking_lag_s,
+                {enemy_pos.x, enemy_pos.y, enemy_pos.z + 42.0f}
+            );
+            bot.ai_agent.motor().step_aim(
+                bot.ai_agent.personality(), bot_eye, lagged,
+                0.0f, 0.0f, safe_dt, bot.ai_agent.rng_state()
+            );
+            bot.yaw_rad = bot.ai_agent.motor().yaw_deg() * (math::kPi / 180.0f);
             bot.reaction_timer += safe_dt;
+            const Vec3 to_enemy = math::sub(enemy_pos, bot.pos_g);
 
             // Tactical HE / Flashbang throw at medium range (320..850u) with clear forward path (>= 160u)
             if (bot.reaction_timer >= reaction_base &&
@@ -2736,6 +2952,8 @@ void CsMatchSystem::step_bots(
                         } else if (enemy_bot_id >= 0) {
                             if (damage_bot(enemy_bot_id, wstats.damage, false, bot.name, wstats.display_name, out_events, wstats.armor_pen, bot.team, &col)) {
                                 bot.kills += 1;
+                                bot.kill_streak += 1;
+                                ai::adjust_morale(bot.ai_agent.personality(), 1);
                                 bot.money = std::min(16000, bot.money + 300);
                             }
                         }
@@ -2752,13 +2970,24 @@ void CsMatchSystem::step_bots(
                         push_sound(out_events, resolve_bot_sound(wstats.fire_sound), bot.pos_g, 0.88f, true);
                         alert_sound(bot.pos_g, bot.team, 900.0f);
 
-                        // Controlled 3-5 shot bursts for automatic rifles/SMGs
+                        // v0.10.0 Phase 3: Distance-banded CS 1.6 fire discipline (spray/burst/tap)
+                        const auto cs_fd = ai::evaluate_cs_fire_discipline(
+                            best_enemy_dist,
+                            bot.ai_agent.motor().aim_error_deg(),
+                            bot.vel_g,
+                            weapon_class_for(bot.weapon_classname),
+                            bot.ai_agent.personality(),
+                            bot.reaction_timer >= reaction_base,
+                            true,
+                            bot.blind_timer,
+                            bot.burst_shots
+                        );
                         if (wstats.is_primary && bot.weapon_classname != "weapon_awp") {
                             bot.burst_shots += 1;
-                            const int burst_limit = 3 + static_cast<int>(next_rand() % 3u);
+                            const int burst_limit = std::max(1, cs_fd.recommended_burst_rounds);
                             if (bot.burst_shots >= burst_limit) {
                                 bot.burst_shots = 0;
-                                bot.burst_timer = 0.25f;
+                                bot.burst_timer = (cs_fd.fire_mode == ai::CsFireMode::Tap) ? 0.34f : 0.24f;
                             }
                         }
 
@@ -2776,6 +3005,8 @@ void CsMatchSystem::step_bots(
                             } else if (enemy_bot_id >= 0) {
                                 if (damage_bot(enemy_bot_id, raw_dmg, is_hs, bot.name, wstats.display_name, out_events, wstats.armor_pen, bot.team, &col)) {
                                     bot.kills += 1;
+                                    bot.kill_streak += 1;
+                                    ai::adjust_morale(bot.ai_agent.personality(), 1);
                                     bot.money = std::min(16000, bot.money + 300);
                                 }
                             }
@@ -3032,6 +3263,16 @@ bool CsMatchSystem::damage_bot(
     bot->nav_path.clear();
     bot->nav_path_idx = 0u;
     bot->deaths += 1;
+    bot->kill_streak = 0;
+    ai::adjust_morale(bot->ai_agent.personality(), -1);
+    if (!ai_nav_graph_.empty()) {
+        const i32 v_node = ai_nav_graph_.nearest_node(bot->pos_g, col, 384.0f);
+        const u8 d_slot = (bot->team == kCsTeamCT && !deathmatch_ffa_) ? 1u : 0u;
+        if (v_node >= 0) {
+            ai_nav_graph_.record_death_danger(v_node, -1, d_slot, 1.0f);
+        }
+        ai_squads_[d_slot].record_teammate_death(-1, bot->pos_g, ai_sim_time_s_);
+    }
 
     const u8 killer_team = (attacker_team != kCsTeamNone)
                                ? attacker_team

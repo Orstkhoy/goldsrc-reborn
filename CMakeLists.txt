@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.9.7.1
+    VERSION 0.10.0
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -241,6 +241,26 @@ endif()
 gsr_apply_warnings(gsr_audio)
 
 # ------------------------------------------------------------------------------
+# Shared AI Core (NavGraph, Perception, Human Motor, Utility AI, Squad Blackboard)
+# ------------------------------------------------------------------------------
+add_library(gsr_ai STATIC
+    engine/ai/src/personality.cpp
+    engine/ai/src/nav_graph.cpp
+    engine/ai/src/perception.cpp
+    engine/ai/src/human_motor.cpp
+    engine/ai/src/utility_ai.cpp
+    engine/ai/src/squad_blackboard.cpp
+    engine/ai/src/ai_agent.cpp
+    engine/ai/src/cs_tactical_adapter.cpp
+    engine/ai/src/dm_arena_adapter.cpp
+)
+target_include_directories(gsr_ai PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/engine/ai/include
+)
+target_link_libraries(gsr_ai PUBLIC gsr_core gsr_formats gsr_physics)
+gsr_apply_warnings(gsr_ai)
+
+# ------------------------------------------------------------------------------
 # Interactive GoldSrc World Entity Simulation (Doors, Buttons, Triggers, Lightstyles)
 # ------------------------------------------------------------------------------
 add_library(gsr_world STATIC
@@ -252,7 +272,7 @@ add_library(gsr_world STATIC
 target_include_directories(gsr_world PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/world/include
 )
-target_link_libraries(gsr_world PUBLIC gsr_core gsr_formats gsr_physics)
+target_link_libraries(gsr_world PUBLIC gsr_core gsr_formats gsr_physics gsr_ai)
 gsr_apply_warnings(gsr_world)
 
 # ------------------------------------------------------------------------------

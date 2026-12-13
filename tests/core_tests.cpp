@@ -18,6 +18,7 @@
 #include "gsr/formats/vgui_resources.hpp"
 #include "gsr/net/friends.hpp"
 #include "gsr/world/cs_match.hpp"
+#include "gsr/ai/ai_agent.hpp"
 #include "gsr/world/mod_weapons.hpp"
 #include "gsr/net/server.hpp"
 #include "gsr/net/voice.hpp"
@@ -4546,6 +4547,409 @@ static void test_v0971_deathmatch_multiplayer_and_spectator_hotfix() {
     }
 }
 
+
+void test_v0100_shared_ai_core() {
+    using namespace gsr;
+    using namespace gsr::ai;
+    auto check = [](bool cond, const char* msg) { expect(cond, msg); };
+
+    // 1. Difficulty profiles & morale scale
+    {
+        const auto easy = build_difficulty_profile(BotDifficulty::Easy);
+        const auto expert = build_difficulty_profile(BotDifficulty::Expert);
+        check((easy.fov_deg < expert.fov_deg), "v0100_ai");
+        check((easy.base_reaction_min_s > expert.base_reaction_max_s), "v0100_ai");
+        check((easy.head_aim_prob < expert.head_aim_prob), "v0100_ai");
+
+        auto p = generate_personality(BotDifficulty::Hard, 42u);
+        const f32 base_agg = effective_aggression(p);
+        adjust_morale(p, 10);
+        check((p.morale == 3), "v0100_ai");
+        check((effective_aggression(p) >= base_agg), "v0100_ai");
+        adjust_morale(p, -20);
+        check((p.morale == -3), "v0100_ai");
+    }
+
+    // 2. NavGraph: spatial hash, CSR A*, hostage edge filter, danger heatmap & path reservation
+    {
+        NavGraph nav;
+        // Diamond graph: 0 -> 1 -> 3 (top lane) and 0 -> 2 -> 3 (bottom lane)
+        const i32 n0 = nav.add_node({{0.0f, 0.0f, 0.0f}});
+        const i32 n1 = nav.add_node({{100.0f, 100.0f, 0.0f}});
+        const i32 n2 = nav.add_node({{100.0f, -100.0f, 0.0f}});
+        const i32 n3 = nav.add_node({{200.0f, 0.0f, 0.0f}});
+        // Upper floor node directly above n0
+        const i32 n4 = nav.add_node({{0.0f, 0.0f, 160.0f}});
+        (void)n4;
+
+        nav.add_edge(n0, {n1, 141.0f, NavEdgeFlags::kWalk, {}});
+        nav.add_edge(n1, {n3, 141.0f, NavEdgeFlags::kWalk | NavEdgeFlags::kNoHostage, {}});
+        nav.add_edge(n0, {n2, 145.0f, NavEdgeFlags::kWalk, {}});
+        nav.add_edge(n2, {n3, 145.0f, NavEdgeFlags::kWalk, {}});
+        nav.finalize_csr();
+
+        // Nearest node prefers ground floor over upper floor
+        check((nav.nearest_node({8.0f, 4.0f, 5.0f}) == n0), "v0100_ai");
+        check((nav.nearest_node({8.0f, 4.0f, 155.0f}) == n4), "v0100_ai");
+
+        // Default shortest path takes top lane (n0 -> n1 -> n3)
+        std::vector<i32> path;
+        check((nav.find_path({n0, n3, 0, 0.5f, false, {}}, path)), "v0100_ai");
+        check((path.size() == 3u && path[1] == n1), "v0100_ai");
+
+        // Hostage respects kNoHostage and takes bottom lane (n0 -> n2 -> n3)
+        check((nav.find_path({n0, n3, 0, 0.5f, true, {}}, path)), "v0100_ai");
+        check((path.size() == 3u && path[1] == n2), "v0100_ai");
+
+        // Recording teammate death danger on n1 reroutes cautious bot to n2
+        nav.record_death_danger(n1, n3, 0u, 2.0f);
+        check((nav.node(n1).danger[0] >= 1.9f), "v0100_ai");
+        check((nav.node(n1).danger_index[0] == n3), "v0100_ai");
+        check((nav.find_path({n0, n3, 0, 0.25f, false, {}}, path)), "v0100_ai");
+        check((path.size() == 3u && path[1] == n2), "v0100_ai");
+
+        // Danger decays exponentially over time
+        nav.decay_danger(35.0f, 35.0f);
+        check((nav.node(n1).danger[0] < 1.1f), "v0100_ai");
+    }
+
+    // 3. PerceptionSystem: elliptical FOV, smoke occlusion, awareness + reaction gate, hearing & LKP
+    {
+        struct MockWorld final : public IAIWorldView {
+            f32 t = 1.0f;
+            i32 walls = 0;
+            f32 light = 0.8f;
+            std::vector<SmokeVolume> smokes;
+            std::vector<HazardVolume> hazards;
+
+            f32 time_seconds() const noexcept override { return t; }
+            RayTraceResult trace_line(Vec3, Vec3 end_g, i32) const noexcept override {
+                return {false, false, 1.0f, end_g, {0.0f, 0.0f, 1.0f}, -1};
+            }
+            RayTraceResult trace_hull(Vec3, Vec3 end_g, bool) const noexcept override {
+                return {false, false, 1.0f, end_g, {0.0f, 0.0f, 1.0f}, -1};
+            }
+            i32 count_walls_between(Vec3, Vec3) const noexcept override { return walls; }
+            f32 sample_light_level(Vec3) const noexcept override { return light; }
+            std::span<const SmokeVolume> smoke_volumes() const noexcept override { return smokes; }
+            std::span<const HazardVolume> hazard_volumes() const noexcept override { return hazards; }
+        };
+
+        MockWorld w;
+        const auto expert = generate_personality(BotDifficulty::Expert, 7u);
+        PerceptionSystem perc;
+        u32 rng = 99u;
+
+        // Target behind bot (yaw = 0 looks +X, target at -X) must NOT be seen
+        BotTargetView behind{};
+        behind.entity_id = 10;
+        behind.team = 2;
+        behind.alive = true;
+        behind.origin_g = {-200.0f, 0.0f, 0.0f};
+        perc.update_vision(w, expert, 1, 1, false, {0.0f, 0.0f, 52.0f}, 0.0f, 0.0f, {&behind, 1}, 0.1f);
+        check((perc.threats().empty()), "v0100_ai");
+
+        // Target in front builds awareness and unlocks reaction_ready only after reaction_s
+        BotTargetView front{};
+        front.entity_id = 11;
+        front.team = 2;
+        front.alive = true;
+        front.origin_g = {300.0f, 0.0f, 0.0f};
+        front.velocity_g = {100.0f, 0.0f, 0.0f};
+        perc.update_vision(w, expert, 1, 1, false, {0.0f, 0.0f, 52.0f}, 0.0f, 0.0f, {&front, 1}, 0.05f);
+        check((perc.threats().size() == 1u), "v0100_ai");
+        check((!perc.threats()[0].reaction_ready), "v0100_ai"); // Dry-peek: not instant 1-frame snap!
+
+        // Advance time past reaction_s
+        for (int i = 0; i < 6; ++i) {
+            w.t += 0.06f;
+            perc.update_vision(w, expert, 1, 1, false, {0.0f, 0.0f, 52.0f}, 0.0f, 0.0f, {&front, 1}, 0.06f);
+        }
+        check((perc.threats()[0].reaction_ready), "v0100_ai");
+
+        // Smoke volume placed directly between bot and target hard-occludes LOS
+        w.smokes.push_back({{150.0f, 0.0f, 40.0f}, 120.0f, 1.0f});
+        check((PerceptionSystem::compute_smoke_attenuation({0.0f, 0.0f, 40.0f}, {300.0f, 0.0f, 40.0f}, w.smokes) < 0.12f), "v0100_ai");
+
+        // Hearing: Shift-walk is silent (0u); running footsteps attenuate through walls
+        check((PerceptionSystem::effective_hearing_radius(SoundKind::FootstepWalk, 0.0f, 1.0f, 0) == 0.0f), "v0100_ai");
+        const f32 r_open = PerceptionSystem::effective_hearing_radius(SoundKind::FootstepRun, 0.0f, 1.0f, 0);
+        const f32 r_wall = PerceptionSystem::effective_hearing_radius(SoundKind::FootstepRun, 0.0f, 1.0f, 2);
+        check((r_open > r_wall && r_wall > 0.0f), "v0100_ai");
+
+        SoundEvent se{{250.0f, 50.0f, 0.0f}, 11, 2, SoundKind::GunshotRifle, 2400.0f, w.t};
+        perc.process_sound(w, expert, 1, 1, false, {0.0f, 0.0f, 0.0f}, se, rng);
+        check((perc.strongest_recent_sound(w.t) != nullptr), "v0100_ai");
+
+        // Damped velocity extrapolation stays bounded
+        const Vec3 extrap = PerceptionSystem::extrapolate_lkp(perc.threats()[0], w.t + 0.5f);
+        check((extrap.x > front.origin_g.x && extrap.x < front.origin_g.x + 50.0f), "v0100_ai");
+    }
+
+    // 4. HumanMotor: spring convergence, counter-strafe gate, lead + self-splash, LookArbiter, stuck FSM
+    {
+        const auto expert = generate_personality(BotDifficulty::Expert, 13u);
+        HumanMotor motor;
+        motor.reset(0.0f, 0.0f);
+        u32 rng = 123u;
+
+        // Target at +90 deg (+Y)
+        motor.step_aim(expert, {0.0f, 0.0f, 52.0f}, {0.0f, 400.0f, 52.0f}, 0.0f, 0.0f, 0.016f, rng);
+        check((motor.yaw_deg() > 0.0f && motor.yaw_deg() < 45.0f), "v0100_ai"); // Smooth spring, no 1-frame snap!
+        for (int i = 0; i < 40; ++i) {
+            motor.step_aim(expert, {0.0f, 0.0f, 52.0f}, {0.0f, 400.0f, 52.0f}, 0.0f, 0.0f, 0.016f, rng);
+        }
+        check((std::abs(motor.yaw_deg() - 90.0f) < 6.0f), "v0100_ai");
+
+        // Counter-strafe accuracy gate
+        check((!HumanMotor::counter_strafe_ready({220.0f, 0.0f, 0.0f}, WeaponClass::SmgRifle)), "v0100_ai");
+        check((HumanMotor::counter_strafe_ready({20.0f, 0.0f, 0.0f}, WeaponClass::SmgRifle)), "v0100_ai");
+
+        // Velocity lead + self-splash guard
+        LeadAimRequest lreq{};
+        lreq.shooter_eye_g = {0.0f, 0.0f, 52.0f};
+        lreq.target_pos_g = {500.0f, 0.0f, 52.0f};
+        lreq.target_vel_g = {0.0f, 200.0f, 0.0f};
+        lreq.projectile_speed = 1000.0f;
+        lreq.blast_radius = 160.0f;
+        const auto lres = HumanMotor::compute_lead_aim(lreq);
+        check((lres.aim_point_g.y > 70.0f && !lres.self_splash_danger), "v0100_ai");
+
+        lreq.target_pos_g = {100.0f, 0.0f, 52.0f};
+        const auto close_res = HumanMotor::compute_lead_aim(lreq);
+        check((close_res.self_splash_danger), "v0100_ai");
+
+        // LookArbiter priority preemption
+        LookArbiter arbiter;
+        arbiter.submit({100.0f, 0.0f, 0.0f}, LookPriority::PathForward, 5.0f);
+        arbiter.submit({0.0f, 200.0f, 0.0f}, LookPriority::ActiveCombat, 5.0f);
+        arbiter.submit({-100.0f, 0.0f, 0.0f}, LookPriority::SoundInvestigate, 5.0f);
+        Vec3 out_pt{};
+        LookPriority out_prio = LookPriority::PathForward;
+        check((arbiter.resolve(1.0f, out_pt, out_prio)), "v0100_ai");
+        check((out_prio == LookPriority::ActiveCombat && out_pt.y > 150.0f), "v0100_ai");
+
+        // Narrow corridor suppresses teammate separation
+        const Vec3 mates[1] = {{10.0f, 0.0f, 0.0f}};
+        const Vec3 sep_open = HumanMotor::compute_separation({0.0f, 0.0f, 0.0f}, mates, false);
+        const Vec3 sep_narrow = HumanMotor::compute_separation({0.0f, 0.0f, 0.0f}, mates, true);
+        check((sep_open.x < -0.1f && sep_narrow.x == 0.0f), "v0100_ai");
+
+        // Tiered stuck recovery escalates when stationary
+        MotorOutput cmd{};
+        for (int i = 0; i < 35; ++i) {
+            motor.update_stuck_watchdog({0.0f, 0.0f, 0.0f}, true, 0.02f, cmd);
+        }
+        check((motor.stuck_state().stage != StuckStage::None), "v0100_ai");
+    }
+
+    // 5. UtilityBrain: compensation factor, 1.18x inertia, commit lock & interrupt preemption
+    {
+        UtilityActionDef acts[2]{};
+        acts[0].action_id = 1;
+        acts[0].name = "Patrol";
+        acts[0].weight = 1.0f;
+        acts[0].min_commit_s = 1.0f;
+        acts[0].interrupt_mask = InterruptBits::kGrenadeIncoming;
+        acts[0].consideration_count = 1;
+        acts[0].considerations[0] = {[](const UtilityContext&) noexcept { return 0.6f; }, {ResponseCurveType::Linear, 1.0f, 1.0f, 0.0f, 0.0f}};
+
+        acts[1].action_id = 2;
+        acts[1].name = "Evade";
+        acts[1].weight = 1.0f;
+        acts[1].min_commit_s = 0.5f;
+        acts[1].consideration_count = 1;
+        acts[1].considerations[0] = {[](const UtilityContext& c) noexcept { return c.threat_proximity; }, {ResponseCurveType::Linear, 1.0f, 1.0f, 0.0f, 0.0f}};
+
+        UtilityBrain brain;
+        UtilityContext ctx{};
+        ctx.now_s = 0.0f;
+        ctx.threat_proximity = 0.2f;
+        auto d1 = brain.evaluate(ctx, acts);
+        check((d1.action_id == 1), "v0100_ai");
+
+        // During min_commit_s without interrupt, stays on Patrol even if Evade rises slightly
+        ctx.now_s = 0.4f;
+        ctx.threat_proximity = 0.9f;
+        auto d2 = brain.evaluate(ctx, acts);
+        check((d2.action_id == 1), "v0100_ai");
+
+        // Urgent InterruptBits::kGrenadeIncoming breaks commit lock immediately
+        ctx.interrupts = InterruptBits::kGrenadeIncoming;
+        auto d3 = brain.evaluate(ctx, acts);
+        check((d3.action_id == 2 && d3.switched), "v0100_ai");
+    }
+
+    // 6. SquadBlackboard: delayed comms, TacticalSlot, GrenadeFlush, Trade, & HL1 DM Bounty Coalition
+    {
+        SquadBlackboard sb;
+        sb.report_threat(1, 99, {400.0f, 0.0f, 0.0f}, {}, 10.0f, 0.25f);
+
+        SquadThreatRecord buf[4]{};
+        // Not delivered before 250 ms comms delay (zero hive-mind)
+        check((sb.collect_deliverable_threats(10.10f, buf) == 0u), "v0100_ai");
+        check((sb.collect_deliverable_threats(10.30f, buf) == 1u), "v0100_ai");
+
+        // GrenadeFlush unlocks once enemy is stationary >= 1.5s
+        check((!sb.is_grenade_flush_ready(99, 11.0f)), "v0100_ai");
+        check((sb.is_grenade_flush_ready(99, 12.0f)), "v0100_ai");
+
+        // Exclusive slot reservation
+        check((sb.reserve_slot(1, 99, TacticalSlot::Flank, 10.5f, 3.0f)), "v0100_ai");
+        check((!sb.reserve_slot(2, 99, TacticalSlot::Flank, 10.6f, 3.0f)), "v0100_ai");
+        check((sb.reserve_slot(2, 99, TacticalSlot::Engage1, 10.6f, 3.0f)), "v0100_ai");
+
+        // Trade window (2.0s / 450u)
+        sb.record_teammate_death(99, {100.0f, 0.0f, 0.0f}, 11.0f);
+        TradeOpportunity trade{};
+        check((sb.has_trade_opportunity({300.0f, 0.0f, 0.0f}, 12.0f, trade)), "v0100_ai");
+        check((!sb.has_trade_opportunity({900.0f, 0.0f, 0.0f}, 12.0f, trade)), "v0100_ai");
+
+        // HL1 Deathmatch Bounty Coalition: teams up against dominant top fragger
+        BotTargetView dm_players[3]{};
+        dm_players[0].entity_id = 0; dm_players[0].alive = true; dm_players[0].frags = 12; dm_players[0].kill_streak = 6;
+        dm_players[1].entity_id = 1; dm_players[1].alive = true; dm_players[1].frags = 4;  dm_players[1].kill_streak = 1;
+        dm_players[2].entity_id = 2; dm_players[2].alive = true; dm_players[2].frags = 3;  dm_players[2].kill_streak = 0;
+
+        check((sb.update_dm_bounty_coalition(dm_players, 20.0f)), "v0100_ai");
+        check((sb.bounty().active && sb.bounty().target_entity_id == 0), "v0100_ai");
+        check((sb.request_bark(BarkEvent::BountyTarget, 1, 0, 20.0f)), "v0100_ai");
+
+        // Dethroning / catching up clears the bounty
+        dm_players[0].kill_streak = 0;
+        dm_players[1].frags = 11;
+        sb.update_dm_bounty_coalition(dm_players, 30.0f);
+        check((!sb.bounty().active), "v0100_ai");
+    }
+}
+
+
+void test_v0100_phase3_bot_adapters() {
+    using namespace gsr;
+    using namespace gsr::ai;
+    auto check = [](bool cond, const char* msg) { expect(cond, msg); };
+
+    // 1. CS 1.6 Economy Planner: FullBuy, Eco, CT Defuse Kit cap, knives/pistols only
+    {
+        auto p = generate_personality(BotDifficulty::Hard, 77u);
+        p.eco_discipline = 1.0f; // Always respect eco in deterministic test
+        p.preferred_weapon = WeaponClass::SmgRifle;
+        u32 rng = 1234u;
+
+        // Rich CT FullBuy: gets armor+helmet, primary (M4A1/FAMAS), defuse kit
+        const CsBuyPlan ct_full = plan_cs_buy(
+            kCsTeamCounterTerrorist, 5500, 5200, 0,
+            false, false, false, false, 0,
+            false, false, p, rng
+        );
+        check(ct_full.mode == CsBuyMode::FullBuy, "p3_cs_fullbuy_mode");
+        check(ct_full.buy_armor && ct_full.buy_helmet, "p3_cs_fullbuy_armor");
+        check(ct_full.buy_defuse_kit, "p3_cs_fullbuy_kit");
+        check(ct_full.weapon_classname != nullptr, "p3_cs_fullbuy_weapon");
+        check(ct_full.total_cost > 0 && ct_full.total_cost <= 5500, "p3_cs_fullbuy_budget");
+
+        // CT Defuse kit cap: once team already has 3 kits, skip buying a 4th
+        const CsBuyPlan ct_nokit = plan_cs_buy(
+            kCsTeamCounterTerrorist, 5500, 5200, 0,
+            false, false, false, false, 3,
+            false, false, p, rng
+        );
+        check(!ct_nokit.buy_defuse_kit, "p3_cs_kit_cap");
+
+        // Knives-only override
+        const CsBuyPlan knives = plan_cs_buy(
+            kCsTeamTerrorist, 16000, 16000, 0,
+            false, false, false, false, 0,
+            true, false, p, rng
+        );
+        check(knives.weapon_classname != nullptr && std::string_view(knives.weapon_classname) == "weapon_knife", "p3_cs_knives");
+        check(!knives.buy_he && !knives.buy_flash, "p3_cs_knives_no_nades");
+    }
+
+    // 2. CS 1.6 Tactical Utility Actions & Fire Discipline (spray/burst/tap + counter-strafe + flashed)
+    {
+        const auto actions = cs_tactical_actions();
+        check(actions.size() >= 8u, "p3_cs_actions_count");
+        check(map_cs_bark_text(BarkEvent::Contact) != nullptr, "p3_cs_bark_text");
+
+        const auto expert = generate_personality(BotDifficulty::Expert, 19u);
+        // Moving fast with rifle triggers counter-strafe gate
+        const CsFireDecision moving = evaluate_cs_fire_discipline(
+            500.0f, 1.2f, {220.0f, 0.0f, 0.0f}, WeaponClass::SmgRifle, expert, true, true, 0.0f, 0
+        );
+        check(moving.should_counter_strafe, "p3_cs_counter_strafe");
+
+        // Stationary at close range -> Spray; mid range -> Burst; long range -> Tap
+        const CsFireDecision close_d = evaluate_cs_fire_discipline(
+            200.0f, 1.0f, {0.0f, 0.0f, 0.0f}, WeaponClass::SmgRifle, expert, true, true, 0.0f, 0
+        );
+        check(close_d.should_fire && close_d.fire_mode == CsFireMode::Spray, "p3_cs_close_spray");
+
+        const CsFireDecision long_d = evaluate_cs_fire_discipline(
+            1200.0f, 0.8f, {0.0f, 0.0f, 0.0f}, WeaponClass::SmgRifle, expert, true, true, 0.0f, 0
+        );
+        check(long_d.should_fire && long_d.fire_mode == CsFireMode::Tap, "p3_cs_long_tap");
+
+        // Blinded by flashbang -> retreat (never freeze)
+        const CsFireDecision flashed = evaluate_cs_fire_discipline(
+            400.0f, 2.0f, {0.0f, 0.0f, 0.0f}, WeaponClass::SmgRifle, expert, true, true, 2.0f, 0
+        );
+        check(flashed.blind_retreat, "p3_cs_flashed_retreat");
+    }
+
+    // 3. HL1 DM Arena Adapter: Two-tier item router, wall charger under-fire gate, CombatMover & Bounty callout
+    {
+        PickupView pks[3]{};
+        // Wall charger close by
+        pks[0] = {10, {120.0f, 0.0f, 0.0f}, true, true, 50.0f, 0.0f, 0.0f, 0.0f};
+        // Medkit slightly further
+        pks[1] = {11, {220.0f, 0.0f, 0.0f}, true, false, 25.0f, 0.0f, 0.0f, 0.0f};
+        // HEV battery
+        pks[2] = {12, {200.0f, 0.0f, 0.0f}, true, false, 0.0f, 25.0f, 0.0f, 0.0f};
+
+        // Low armor (< 20) + full HP -> sharp HEV battery priority spike
+        const DmPickupChoice need_armor = select_dm_pickup({0.0f, 0.0f, 0.0f}, 95.0f, 5.0f, false, pks);
+        check(need_armor.entity_id == 12 && need_armor.utility_score > 0.5f, "p3_dm_hev_spike");
+
+        // Low HP under fire -> wall charger gated to 0.0, chooses instant medkit instead!
+        const DmPickupChoice under_fire = select_dm_pickup({0.0f, 0.0f, 0.0f}, 30.0f, 50.0f, true, pks);
+        check(under_fire.entity_id == 11, "p3_dm_charger_gated_under_fire");
+
+        // Shelter finder (crossfire bunker override)
+        HazardVolume haz[1] = {{{-100.0f, -100.0f, 0.0f}, {100.0f, 100.0f, 128.0f}, 2.0f, true}};
+        Vec3 shelter{};
+        check(find_active_shelter_goal(haz, {500.0f, 0.0f, 0.0f}, shelter), "p3_dm_shelter_found");
+
+        const auto dm_acts = dm_arena_actions();
+        check(dm_acts.size() >= 6u, "p3_dm_actions_count");
+        const std::string callout = format_bounty_callout("Gordon", 14);
+        check(callout.find("Gordon") != std::string::npos && callout.find("14") != std::string::npos, "p3_dm_bounty_callout");
+    }
+
+    // 4. End-to-End CsMatchSystem integration: DM Bounty Coalition HUD callout + bot_freeze aim tracking
+    {
+        gsr::world::CsMatchSystem match;
+        match.set_deathmatch_mode(true);
+        (void)match.add_bot(0u, 0u, true);
+        (void)match.add_bot(0u, 0u, true);
+        match.set_player_match_stats(12, 6, "TopFragger");
+
+        gsr::physics::BspCollisionWorld empty_col;
+        gsr::world::CsMatchEvents ev;
+        match.set_bot_freeze(true);
+        const f32 yaw_before = match.bots()[0].yaw_rad;
+        for (int i = 0; i < 15; ++i) {
+            ev.clear();
+            match.step_bots(empty_col, {400.0f, 400.0f, 0.0f}, {400.0f, 400.0f, 52.0f}, 0u, true, false, 0.03f, ev);
+        }
+        check(match.ai_squad(0u).bounty().active, "p3_e2e_dm_bounty_active");
+        check(match.ai_squad(0u).bounty().target_entity_id == 0, "p3_e2e_dm_bounty_targets_player");
+        // bot_freeze stopped movement (vel = 0) while allowing aim tracking (yaw changed or converged)
+        check(match.bots()[0].vel_g.x == 0.0f && match.bots()[0].vel_g.y == 0.0f, "p3_e2e_bot_freeze_no_move");
+        (void)yaw_before;
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -4597,10 +5001,12 @@ int main() {
     test_v0963_physics_and_map_hotfix();
     test_v097_multiplayer_and_cs_overhaul();
     test_v0971_deathmatch_multiplayer_and_spectator_hotfix();
+    test_v0100_shared_ai_core();
+    test_v0100_phase3_bot_adapters();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.9.7.1 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.10.0 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

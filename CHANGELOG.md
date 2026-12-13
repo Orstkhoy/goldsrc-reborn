@@ -6,6 +6,25 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 ---
 
 
+## v0.10.0 — Next-Gen Smart Bots Overhaul
+
+### Added
+- **Shared C++20 AI Core (`engine/ai/`, CMake target `gsr_ai`):**
+  - Spatial-hashed `NavGraph` (`1,500–4,000+` floor-grounded nodes, 8-way BSP flood-fill, Standing/Ducked/Jump/CrouchJump/Drop/Ladder/`NoHostage`/`Narrow` edge flags, decaying team danger heatmaps + killer-node tracking, in-flight path reservation, CSR A*, and load-time cover/sniper heuristics).
+  - Human-like `PerceptionSystem`: 3-point LOS (head/chest/pelvis), elliptical FOV, foveal/peripheral awareness accumulator, lightmap/muzzle-flash/smoke attenuation, wall-attenuated hearing bus (`ReactionQueue`, silent Shift-walk), damped LKP velocity extrapolation, and hysteresis target selection.
+  - `HumanMotor`: critically-damped spring aim controller, 16-slot tracking-lag ring buffer, Ornstein-Uhlenbeck micro-sway, delayed recoil pull-down, CS counter-strafe gate, 2-iteration projectile velocity-lead + self-splash guard, priority `LookArbiter`, tiered stuck-recovery FSM, and narrow-corridor separation suppression.
+  - Zero-allocation IAUS `UtilityBrain` (normalized response curves, Dave Mark's compensation factor, `1.18x` inertia, `min_commit_s` + `InterruptBits`) and `SquadBlackboard` (`150–350 ms` delayed radio comms, `TacticalSlot` reservations, `GrenadeFlush`, `Trade` window, and `BarkArbiter`).
+- **CS 1.6 Tactical Adapter (`cs_tactical_adapter`):** Team-aware FullBuy/Eco/ForceBuy economy planner (`plan_cs_buy`), distance-banded spray/burst/tap fire discipline (`evaluate_cs_fire_discipline`), CS utility action table, and tactical radio bark mapping.
+- **HL1 Deathmatch Arena Adapter + Anti-Snowball Bounty Coalition (`dm_arena_adapter`):**
+  - Two-tier utility item routing (`select_dm_pickup`) connected to live `WorldSimulation::pickups()` (HEV `< 20` armor & `< 45` HP priority spikes, `3.0s` wall-charger channel penalty gated under fire).
+  - **Anti-Snowball Bounty Coalition:** When any Deathmatch player or bot hits a dominant lead (`>= 8` frags with `>= 6` lead or `>= 5` kill streak), AI bots temporarily team up against the top fragger with a HUD callout, shared LKP intel, and temporary coalition truce until dethroned.
+  - Decoupled `CombatMover`, `crossfire` bunker shelter helper, and HL1 DM bot teleporter support (`check_teleport_overlap`).
+- **Live Debug Overlay (`bot_debug 1` / `bot_debug 2`):** HUD telemetry, 3D active bot paths, LKP markers, nearby NavGraph danger-heatmap edges, and active DM Bounty Coalition readout across Vulkan, DirectX 12, and Metal.
+- **Design Doc & Automated Tests:** Added `docs/BOT_AI_DESIGN.md` plus `test_v0100_shared_ai_core()` and `test_v0100_phase3_bot_adapters()` in `tests/core_tests.cpp`.
+
+### Fixed
+- Separated `bot_freeze` from `bot_stop`: `bot_freeze 1` now freezes movement while still allowing smooth spring-aim target tracking.
+
 ## v0.9.7.1 — Multiplayer, Deathmatch & Spectator Hotfix
 
 ### Fixed

@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.9.7.1)](#latest-update--v0971-multiplayer-deathmatch--spectator-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.10.0)](#latest-update--v0100-next-gen-smart-bots-overhaul) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -44,27 +44,29 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.7.1-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.9.7.1-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
-| **Linux x64** | `goldsrc-reborn-v0.9.7.1-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.7.1-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.10.0-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.10.0-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
+| **Linux x64** | `goldsrc-reborn-v0.10.0-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.10.0-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## Latest Update — `v0.9.7.1` (Multiplayer, Deathmatch & Spectator Hotfix)
-- **Half-Life 1 Deathmatch Now 🟢 Mostly Playable (`#21`, `#22`, `#23`):** Added vanilla **Crowbar + 9mm Handgun (17/68)** DM starting loadout, real HL1 bot weapons & kill-feed names (`MP5`, `Shotgun`, `.357 Magnum`, `Crossbow`, `Tau Cannon`, `9mm Handgun`), `sv_cheats 1`-gated `noclip`, indestructible `matUnbreakableGlass` (`rapidcore.bsp`), and CS command isolation (`bot_add_t` / `bot_add_ct`).
-- **Spectator 3rd-Person PVS Culling (`#24`):** Applied the spectator camera override before BSP PVS culling so 3rd-person and Free-Look spectator modes render all visible geometry cleanly.
-- **Multiplayer `host` Spawns & Combat (`#25`):** Tagged CS 1.6 CT/T spawn points so both teams spawn at their own spawns, mapped active CS weapons in `NetClient` user commands, and synced local host damage to `NetServer`.
+## Latest Update — `v0.10.0` (Next-Gen Smart Bots Overhaul)
+- **Shared C++20 AI Core (`engine/ai/`, `gsr_ai`):** Built a zero-allocation, reusable AI core powering CS 1.6 bots, HL1 Deathmatch bots, and upcoming HL1 Campaign NPCs (`v0.11.0`): spatial-hashed `NavGraph` (up to `2,400+` floor-grounded nodes, vents/ladders/jumps, decaying danger heatmaps, CSR A*), 3-point LOS + elliptical FOV + awareness accumulator + wall-attenuated hearing, critically-damped spring aim with tracking-lag ring buffer & Ornstein-Uhlenbeck micro-sway, IAUS Utility AI, and delayed `SquadBlackboard` comms (`150–350 ms`).
+- **CS 1.6 Tactical Adapter:** Team-aware **FullBuy / Eco / ForceBuy** economy planner (Vest/Helm → Primary → Ammo → 2–3 CT Defuse Kits → HE/Flash/Smoke → Deagle), distance-banded spray/burst/tap fire discipline with counter-strafe gating, flashbang retreat/suppression, and `bot_freeze` spring-aim tracking (distinct from `bot_stop`).
+- **HL1 Deathmatch Arena Adapter + Anti-Snowball Bounty Coalition:** Two-tier utility item routing (medkits, HEV `< 20` armor spike, wall-charger channel penalties gated under fire), arena `CombatMover` & `trigger_teleport` support, and the **DM Bounty Coalition** — when any player or bot hits a runaway frag lead (`>= 8` frags with `>= 6` lead or `>= 5` streak), AI bots temporarily team up against the top fragger with a live HUD callout and shared LKP intel until dethroned!
+- **Live Debug Overlay (`bot_debug 1` / `bot_debug 2`):** Visualize active bot paths, LKP threat markers, nearby NavGraph edges color-coded by danger heatmap, and active DM Bounty Coalition telemetry across Vulkan, DirectX 12, and Metal. See [**`docs/BOT_AI_DESIGN.md`**](docs/BOT_AI_DESIGN.md).
 
-> **Roadmap Order Update:** **`v0.10.0 — Next-Gen Smart Bots Overhaul`** is now up next *before* **`v0.11.0 — Playable HL1 Campaign`**! Building the shared AI core (navigation graph, perception/memory, cover evaluation, and squad tactics) first immediately upgrades CS 1.6 and HL1 Deathmatch while giving HL1 Campaign NPCs (HECU Marines, allies, and monsters) a much smarter brain right out of the gate. See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
+> **Up Next:** **`v0.11.0 — Playable Half-Life 1 Campaign`** (`c0a0`–`c5a1`), plugging HECU Marines, Scientists, Barneys, and Xen monsters directly into the new `v0.10.0` Shared AI Core! See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
 
 <details>
-<summary><strong>Previous Releases (v0.9.0 – v0.9.7)</strong> — click to expand</summary>
+<summary><strong>Previous Releases (v0.9.0 – v0.9.7.1)</strong> — click to expand</summary>
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v0.9.7.1`** | Multiplayer, Deathmatch & Spectator Hotfix: HL1 DM vanilla loadout & HL1 bot weapons (`#21`), `matUnbreakableGlass` (`#22`), CS command isolation (`#23`), spectator 3rd-person PVS (`#24`), MP `host` team spawns & combat (`#25`) |
 | **`v0.9.7`** | Multiplayer, Friends & CS 1.6 Overhaul: CS MP physics & T/CT teams (`#8`), Launcher Edit Name & real Friend Invite codes, CS grenade models + CT Tactical Shield (`#18`), hide `[E] USE` in CS (`#17`), bot C4 plant/defuse (`#19`), walkable slope adhesion (`#20`) |
 | **`v0.9.6.3`** | Physics & Map Hotfix: high-res Win32 frame limiter (`#14`), surf boosters (`#11`, `#16`), `sv_stepsize` (`#12`), drop-gate collision (`#13`), `crossfire` nuke (`#7`), `cs_italy` chickens (`#9`), spawn overlap (`#10`), bot jail teleports (`#15`) |
 | **`v0.9.6.2`** | Multiplayer Hotfix: 100 Hz high-FPS multiplayer `UserCmd` physics parity & authentic CS 1.6/HL1 remote player models (`#6`) |
