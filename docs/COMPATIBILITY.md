@@ -1,6 +1,6 @@
 # GoldSrc Reborn — Compatibility & Playability Matrix
 
-Current honest playability status for **Half-Life 1**, **Counter-Strike 1.6**, and classic GoldSrc mods on **`v0.9.7` (Early Alpha)**.
+Current honest playability status for **Half-Life 1**, **Counter-Strike 1.6**, and classic GoldSrc mods on **`v0.9.7.1` (Early Alpha)**.
 Found something broken? Press **`F10`** in-game or use the Launcher's **Bug Report** tab to submit a pre-filled report!
 
 ## Overall Playability Summary
@@ -40,5 +40,5 @@ Found something broken? Press **`F10`** in-game or use the Launcher's **Bug Repo
 | **Bomb Defusal (`de_dust2`, `de_inferno`, etc.)** | 🟢 **Mostly Playable** | Buy menu, C4 plant/defuse, round economy, bots with A* nav |
 | **Hostage Rescue (`cs_office`, `cs_assault`, etc.)** | 🟢 **Mostly Playable** | Hostage follow & rescue zones; authentic HUD without crosshair hitmarker (`cl_hitmarker 0`) |
 | **Surf / KZ (`surf_ski_2`, etc.)** | 🟢 **Mostly Playable** | 100 Hz fixed-step air-accel & swept `trigger_teleport` |
-| **Spectator Mode** | 🟢 **Playable** | First-Person, wall-clamped Third-Person Chase Cam, Free Look |
-| **Multiplayer (Create Server / Browser / Friends)** | 🟡 **Partially Playable** | Classic VGUI2 dialogs, Launcher Friends tab, LAN + `gsr_relay` master & invite codes |
+| **Spectator Mode** | 🟢 **Playable** | First-Person, wall-clamped Third-Person Chase Cam, Free Look, camera-accurate BSP PVS (`v0.9.7.1`) |
+| **Multiplayer (Create Server / Browser / Friends)** | 🟡 **Partially Playable** | Classic VGUI2 dialogs, Launcher Friends tab, LAN + `gsr_relay` master & invite codes, CS team spawns & weapon/damage sync (`v0.9.7.1`) |

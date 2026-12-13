@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.9.7)](#latest-update--v097-multiplayer-friends--cs-16-overhaul) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.9.7.1)](#latest-update--v0971-multiplayer-deathmatch--spectator-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -44,25 +44,28 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.7-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.9.7-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
-| **Linux x64** | `goldsrc-reborn-v0.9.7-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.7-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.7.1-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.9.7.1-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
+| **Linux x64** | `goldsrc-reborn-v0.9.7.1-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.7.1-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## Latest Update — `v0.9.7` (Multiplayer, Friends & CS 1.6 Overhaul)
-- **CS 1.6 Multiplayer Physics, Teams & Friends (`#8`):** Synced CS 1.6 `PlayerMoveParams` into `NetServer` (eliminating HL1 Shift-sprint in CS multiplayer), defaulted CS 1.6 servers to team mode with working `M` Team Select (fixing everyone showing as Spectator), added **Edit Name** to the Launcher Friends tab, and fixed Friend Invites to use real invite codes + LAN IP.
-- **CS 1.6 Grenades, Tactical Shield & Buy Menu (`#18`, `#17`):** Fixed Flashbang/Smoke grenades falling back to HL1 `HandGrenade` + `w_grenade.mdl` when throwing the last grenade, hid Defusal Kit for Terrorists, added CT **Tactical Shield** (`$2200`, pairs with pistols), and hid non-vanilla `[E] USE` prompts in CS 1.6.
-- **Slope Walking & Bot Objectives (`#20`, `#19`):** Added GoldSrc `PM_WalkMove` ramp adhesion so players walk firmly on `de_dust2` slopes without sliding, and extracted/hardened `step_bot_plant()` / `step_bot_defuse()`.
+## Latest Update — `v0.9.7.1` (Multiplayer, Deathmatch & Spectator Hotfix)
+- **Half-Life 1 Deathmatch Now 🟢 Mostly Playable (`#21`, `#22`, `#23`):** Added vanilla **Crowbar + 9mm Handgun (17/68)** DM starting loadout, real HL1 bot weapons & kill-feed names (`MP5`, `Shotgun`, `.357 Magnum`, `Crossbow`, `Tau Cannon`, `9mm Handgun`), `sv_cheats 1`-gated `noclip`, indestructible `matUnbreakableGlass` (`rapidcore.bsp`), and CS command isolation (`bot_add_t` / `bot_add_ct`).
+- **Spectator 3rd-Person PVS Culling (`#24`):** Applied the spectator camera override before BSP PVS culling so 3rd-person and Free-Look spectator modes render all visible geometry cleanly.
+- **Multiplayer `host` Spawns & Combat (`#25`):** Tagged CS 1.6 CT/T spawn points so both teams spawn at their own spawns, mapped active CS weapons in `NetClient` user commands, and synced local host damage to `NetServer`.
+
+> **Roadmap Order Update:** **`v0.10.0 — Next-Gen Smart Bots Overhaul`** is now up next *before* **`v0.11.0 — Playable HL1 Campaign`**! Building the shared AI core (navigation graph, perception/memory, cover evaluation, and squad tactics) first immediately upgrades CS 1.6 and HL1 Deathmatch while giving HL1 Campaign NPCs (HECU Marines, allies, and monsters) a much smarter brain right out of the gate. See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
 
 <details>
-<summary><strong>Previous Releases (v0.9.0 – v0.9.6.3)</strong> — click to expand</summary>
+<summary><strong>Previous Releases (v0.9.0 – v0.9.7)</strong> — click to expand</summary>
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v0.9.7`** | Multiplayer, Friends & CS 1.6 Overhaul: CS MP physics & T/CT teams (`#8`), Launcher Edit Name & real Friend Invite codes, CS grenade models + CT Tactical Shield (`#18`), hide `[E] USE` in CS (`#17`), bot C4 plant/defuse (`#19`), walkable slope adhesion (`#20`) |
 | **`v0.9.6.3`** | Physics & Map Hotfix: high-res Win32 frame limiter (`#14`), surf boosters (`#11`, `#16`), `sv_stepsize` (`#12`), drop-gate collision (`#13`), `crossfire` nuke (`#7`), `cs_italy` chickens (`#9`), spawn overlap (`#10`), bot jail teleports (`#15`) |
 | **`v0.9.6.2`** | Multiplayer Hotfix: 100 Hz high-FPS multiplayer `UserCmd` physics parity & authentic CS 1.6/HL1 remote player models (`#6`) |
 | **`v0.9.6.1`** | Gameplay Hotfix: HL1 DM bot hitscan/audio (`#1`), spawn rotation (`#2`), DM monster filtering (`#3`), MP5 grenades (`#4`), vanilla CS HUD `cl_hitmarker 0` (`#5`) |
@@ -80,7 +83,7 @@ See **[CHANGELOG.md](CHANGELOG.md)** for the full version history from `v0.8.10`
 
 | Subsystem | Capabilities |
 | --- | --- |
-| **Multi-API RHI Renderer** | Native **Vulkan 1.1+**, **DirectX 12** (with optional **NVIDIA Streamline DLSS 5** pre-UI + motion-vector pass), and **Apple Metal** backends switchable in-game (`r_backend`); BSP v30 geometry, overbright lightmaps, animated lightstyles, 6-sided TGA skyboxes, PVS + frustum culling, GPU mipmaps, `DEVICE_LOCAL` VRAM & unified-memory fast paths, live resolution & fullscreen switching, `cl_showfps`, `net_graph 0..3`, and `r_speeds 1` |
+| **Multi-API RHI Renderer** | Native **Vulkan 1.1+**, **DirectX 12**, and **Apple Metal** backends switchable in-game (`r_backend`); BSP v30 geometry, overbright lightmaps, animated lightstyles, 6-sided TGA skyboxes, PVS + frustum culling, GPU mipmaps, `DEVICE_LOCAL` VRAM & unified-memory fast paths, live resolution & fullscreen switching, `cl_showfps`, `net_graph 0..3`, and `r_speeds 1` |
 | **Models & Animation** | Native MDL v10 loader with RLE bone animation, SLERP interpolation, external `*t.mdl` texture models, and `*01.mdl`–`*08.mdl` sequence groups for first-person viewmodels (`v_*.mdl`), 3D world pickups (`w_*.mdl`), player models, and NPCs |
 | **World & Physics** | GoldSrc `pm_shared`-style player movement (18u step-up, crouch Hull 3, water, ladders, Long Jump, tram base-velocity inheritance), exact BSP world & submodel clip hulls, `func_tracktrain` with HLSDK `wheels` lookahead, `func_train`, `func_plat`, `func_door`/`func_door_rotating`, `momentary_*`, `func_pushable`, `func_conveyor`, triggers, and `GSR_SAVE_V1` Save/Load |
 | **Arsenal & Combat** | Full 10-weapon HL1 arsenal (Crowbar, 9mm, .357, SPAS-12, MP5, Hand Grenade, Crossbow, RPG, Tau Cannon/Gauss, Gluon Gun/Egon) with alt-fire (SPAS-12 double-barrel, M203 grenade, Gauss charged blast), toggleable HEV flashlight cone, and hostile/friendly NPC AI |
@@ -106,9 +109,9 @@ See **[CHANGELOG.md](CHANGELOG.md)** for the full version history from `v0.8.10`
 | `B` / `M` / `Q` / `G` | CS 1.6 Buy Menu (`1`–`8`, `0` back) / Team Select / Quick-Switch (`lastinv`) / Drop Weapon |
 | `K` | Push-To-Talk Multiplayer Voice Chat (`+voicerecord`) |
 | `F11` / `Alt+Enter` | Toggle Borderless Fullscreen (Windows & Linux) |
-| `TAB` / `ESC` / `~` | Scoreboard (CT/T split in CS 1.6) / Main Menu / Developer Console |
+| `TAB` / `ESC` / `~` / `F10` | Scoreboard (CT/T split in CS 1.6) / Main Menu / Developer Console / Bug Report Capture |
 
-**Useful Console Commands:** `map <name>`, `maps`, `r_backend auto|dx12|vulkan|metal`, `r_dlss5 0|1`, `r_width <px>`, `r_height <px>`, `r_fullscreen 0|1`, `cl_showfps 0|1`, `net_graph 0..3`, `r_speeds 0|1`, `bot_quota <n>`, `bot_difficulty 0..3`, `bot_add`, `bot_kick`, `sv_restart 1`, `sv_alltalk 0|1`, `voice_scale <f>`, `noclip`, `god`, `impulse 101`, `gl_vsync 0|1`, `fps_max <n>`, `fov <deg>`, `save <slot>`, `load <slot>`, `connect <ip:port>`
+**Useful Console Commands:** `map <name>`, `maps`, `r_backend auto|dx12|vulkan|metal`, `r_width <px>`, `r_height <px>`, `r_fullscreen 0|1`, `cl_showfps 0|1`, `net_graph 0..3`, `r_speeds 0|1`, `bot_quota <n>`, `bot_difficulty 0..3`, `bot_add`, `bot_kick`, `sv_restart 1`, `sv_alltalk 0|1`, `voice_scale <f>`, `sv_cheats 0|1`, `noclip`, `god`, `impulse 101`, `gl_vsync 0|1`, `fps_max <n>`, `fov <deg>`, `save <slot>`, `load <slot>`, `connect <ip:port>`
 
 </details>
 

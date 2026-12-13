@@ -135,6 +135,10 @@ This document defines the exact scope, target modules, and acceptance criteria f
 ### `v0.8.21` — Major Performance & Optimization Pass *(Shipped)*
 - Batched Vulkan texture uploads + hardware `vkCmdBlitImage` mipmaps, `DEVICE_LOCAL` VRAM world buffers, view-frustum culling, cached `.mdl` sequence IDs, dynamic batch merging, zero-alloc MDL10 stack bone evaluation, staggered 13 Hz bot LOS, and `r_speeds 1` live renderer profiler.
 
+### `v0.9.7.1` — Multiplayer, Deathmatch & Spectator Hotfix *(Shipped)*
+- **Half-Life 1 Deathmatch Overhaul (🟢 Mostly Playable — `#21`, `#22`, `#23`):** Authentic Crowbar + 9mm Handgun (`17/68`) DM spawn loadout, real HL1 bot weapons & kill-feed names, `sv_cheats 1`-gated `noclip`, indestructible `matUnbreakableGlass` (`rapidcore.bsp`), and CS command isolation (`bot_add_t` / `bot_add_ct`).
+- **Spectator 3rd-Person PVS & Multiplayer `host` Fixes (`#24`, `#25`):** Camera-accurate BSP PVS in spectator mode, team-tagged CS 1.6 CT/T spawn points, CS weapon mapping in `NetClient` user commands, and `NetServer::apply_external_damage()` for listen-server host damage/death sync.
+
 ### `v0.9.7` — Multiplayer, Friends & CS 1.6 Overhaul *(Shipped)*
 - **CS 1.6 Multiplayer Physics, Teams & Launcher Friends (`engine/net/`, `engine/runtime/`, `engine/ui/`, `platform/desktop/main.cpp`):** Synced CS 1.6 `PlayerMoveParams` into `NetServer`, defaulted CS 1.6 servers to team mode with working `M` Team Select, added Launcher **Edit Name**, and fixed Friend Invites (`#8`).
 - **CS 1.6 Grenades, Tactical Shield, Buy Menu & HUD (`engine/world/src/mod_weapons.cpp`, `engine/runtime/src/engine.cpp`):** Fixed Flashbang/Smoke grenade throw routing + authentic `w_*.mdl` models, hid Defusal Kit for Terrorists, added CT Tactical Shield (`#18`), and hid `[E] USE` prompt in CS 1.6 (`#17`).
@@ -190,24 +194,24 @@ This document defines the exact scope, target modules, and acceptance criteria f
 
 ---
 
-### `v0.10.0` — Playable Half-Life 1 Campaign *(Milestone #2)*
-**Goal:** Playable end-to-end Half-Life 1 singleplayer campaign (`c0a0`–`c5a1`) with scripted sequences, triggers, AI, and save/load parity.
+### `v0.10.0` — Next-Gen Smart Bots Overhaul *(Milestone #2 — Next Up)*
+**Goal:** Replace dice-roll/360°-vision bots with a deeply researched, human-feeling **shared AI core** (navigation, perception, cover, squad tactics) that upgrades CS 1.6 and HL1 Deathmatch first and directly powers Half-Life 1 Campaign NPCs in `v0.11.0`.
 
-- **Deliverables:**
-  - Full `scripted_sequence`, `multisource`, `trigger_changelevel`, and chapter-transition reliability across early and late HL1 chapters.
-  - Complete HL1 NPC AI, boss encounters, and authentic weapon/HEV/HUD progression.
+- **Phase 1 — Reference Analysis:** Deep-dive study of classic FPS bot systems (**CS:CZ ZBot**, **YAPB / PODBot**, **Quake III / Unreal** arena item routing, and **Utility AI / GOAP**) to document what makes bots feel intelligent and fair.
+- **Phase 2 — Shared AI Core & Behavior Architecture:**
+  - **Human Perception & Memory:** Forward FOV vision cones, directional sound hearing, short-term memory of last-seen enemy positions, and corner-checking.
+  - **Human Aim & Gunplay:** Smooth angular aim tracking (spring/PID) with target-velocity tracking error, recoil/spray control, and movement inaccuracy instead of pure probability rolls.
+  - **Tactical Planning & Personalities:** Cover/hiding-spot & chokepoint analysis on the BSP NavGraph (doors, ladders, jump links), distinct bot personalities (entry fragger, lurker, AWPer, support), squad coordination (trading frags, holding crossfires, rotating on callouts), and HL1 DM weapon/health/battery pickup routing — cleanly separated from mode-specific rules so HL1 Campaign NPCs (`monster_human_grunt`, allies) can reuse the same brain.
+- **Phase 3 — Implementation & Debug Tooling:** Clean C++20 bot brain implementation + live `bot_debug 1` in-game overlay showing sight cones, nav paths, goals, and decision scores.
 
 ---
 
-### `v0.11.0` — Next-Gen Smart Bots Overhaul *(Milestone #3 — Planned)*
-**Goal:** Replace dice-roll/360°-vision bots with deeply researched, human-feeling tactical bots across CS 1.6 and HL1 Deathmatch.
+### `v0.11.0` — Playable Half-Life 1 Campaign *(Milestone #3 — Planned)*
+**Goal:** Playable end-to-end Half-Life 1 singleplayer campaign (`c0a0`–`c5a1`) leveraging the `v0.10.0` shared AI core for smarter HECU Marines, allies, and monsters alongside full scripted-sequence, trigger, and save/load parity.
 
-- **Phase 1 — Reference Analysis:** Deep-dive study of classic FPS bot systems (**CS:CZ ZBot**, **YAPB / PODBot**, **Quake III / Unreal** arena item routing, and **Utility AI / GOAP**) to document what makes bots feel intelligent and fair.
-- **Phase 2 — Behavior & System Architecture:**
-  - **Human Perception & Memory:** Forward FOV vision cones, directional sound hearing, short-term memory of last-seen enemy positions, and corner-checking.
-  - **Human Aim & Gunplay:** Smooth angular aim tracking (spring/PID) with target-velocity tracking error, recoil/spray control, and movement inaccuracy instead of pure probability rolls.
-  - **Tactical Planning & Personalities:** Cover/hiding-spot & chokepoint analysis on the BSP NavGraph, distinct bot personalities (entry fragger, lurker, AWPer, support), squad coordination (trading frags, holding crossfires, rotating on callouts), and HL1 DM weapon/health/battery pickup routing.
-- **Phase 3 — Implementation & Debug Tooling:** Clean C++20 bot brain implementation + live `bot_debug 1` in-game overlay showing sight cones, nav paths, goals, and decision scores.
+- **Deliverables:**
+  - Full `scripted_sequence`, `multisource`, `trigger_changelevel`, and chapter-transition reliability across early and late HL1 chapters.
+  - Complete HL1 NPC/squad AI (powered by the `v0.10.0` perception, cover, and navgraph core), boss encounters, and authentic weapon/HEV/HUD progression.
 
 ---
 
