@@ -1403,13 +1403,13 @@ void test_v083_tram_yaw_npcs_and_saveload() {
         gsr::world::WorldSimulation sim;
         sim.load_from_world(mesh);
         const gsr::f32 init_yaw = sim.entity_yaw_by_targetname("tram1");
-        expect(std::abs(init_yaw - gsr::math::kPi * 0.5f) < 0.05f, "func_tracktrain initializes yaw to +90 deg along +Y track");
+        expect(std::abs(std::abs(init_yaw) - gsr::math::kPi * 0.5f) < 0.05f && init_yaw < 0.0f, "func_tracktrain initializes yaw to -90 deg (GoldSrc -X front along +Y track)");
 
         for (int i = 0; i < 120; ++i) {
             sim.step({0, 0, 0}, {0, 0, 0}, {0, 0, -1}, false, 0.025f);
         }
         const gsr::f32 final_yaw = sim.entity_yaw_by_targetname("tram1");
-        expect(std::abs(std::abs(final_yaw) - gsr::math::kPi) < 0.15f, "func_tracktrain turns to face -X (~180 deg) after corner");
+        expect(std::abs(final_yaw) < 0.15f, "func_tracktrain turns to 0 deg (GoldSrc -X front along -X track) after corner");
     }
 
     // 2. NPCs / Monsters: spawn, aggro chase, attack damage, raycast hit & death
@@ -3755,6 +3755,125 @@ void test_v094_bugfix_regressions() {
     }
 }
 
+
+void test_v095_launcher_physics_and_hl1_fixes() {
+    // 1. High-FPS physics parity: 100 FPS (0.01s) vs 1000 FPS (0.001s) produce identical jump trajectory!
+    {
+        const auto bsp_bytes = gsr::formats::generate_testchamber_bsp30();
+        expect(!bsp_bytes.empty(), "v0.9.5: testchamber BSP builds for FPS parity check");
+        if (!bsp_bytes.empty()) {
+            gsr::physics::BspCollisionWorld col;
+            expect(col.load_from_bsp30(bsp_bytes).ok(), "v0.9.5: collision loads for FPS parity check");
+            gsr::physics::PlayerMove pm_100, pm_1000;
+            pm_100.spawn_at_yup({0.0f, 80.0f, 0.0f}, 0.0f);
+            pm_1000.spawn_at_yup({0.0f, 80.0f, 0.0f}, 0.0f);
+            gsr::physics::MoveCommand cmd{};
+            cmd.forward = 1.0f;
+            for (int f = 0; f < 40; ++f) {
+                cmd.jump = (f == 15);
+                pm_100.step(col, cmd, 0.01f);
+            }
+            for (int f = 0; f < 400; ++f) {
+                cmd.jump = (f >= 150 && f < 160);
+                pm_1000.step(col, cmd, 0.001f);
+            }
+            const auto o100 = pm_100.origin_goldsrc();
+            const auto o1000 = pm_1000.origin_goldsrc();
+            expect(std::abs(o100.x - o1000.x) < 1.0f &&
+                   std::abs(o100.y - o1000.y) < 1.0f &&
+                   std::abs(o100.z - o1000.z) < 1.0f,
+                   "v0.9.5: 100 FPS and 1000 FPS player physics match identically");
+        }
+    }
+
+    // 2. Solid NPC hulls + scientist bodygroup assignment + HEV suit multisource + locked eye scanner sound
+    {
+        gsr::formats::BspWorldMesh mesh{};
+        gsr::formats::BspSubmodelSpan sm{};
+        sm.model_index = 1u;
+        sm.mins_goldsrc = {0.0f, 0.0f, 0.0f};
+        sm.maxs_goldsrc = {16.0f, 16.0f, 16.0f};
+        mesh.submodels.push_back(sm);
+
+        gsr::formats::BspEntityData sci0{}, sci1{};
+        sci0.classname = "monster_scientist";
+        sci0.kv["origin"] = "128 0 0";
+        sci0.kv["body"] = "2";
+        sci1.classname = "monster_scientist";
+        sci1.kv["origin"] = "192 0 0";
+        mesh.entities.push_back(sci0);
+        mesh.entities.push_back(sci1);
+
+        gsr::formats::BspEntityData ms{};
+        ms.classname = "multisource";
+        ms.kv["targetname"] = "hev_suit_ms";
+        ms.kv["globalstate"] = "suit_equipped";
+        mesh.entities.push_back(ms);
+
+        gsr::formats::BspEntityData btn{};
+        btn.classname = "func_button";
+        btn.kv["model"] = "*1";
+        btn.kv["master"] = "hev_suit_ms";
+        btn.kv["locked_sound"] = "2";
+        mesh.entities.push_back(btn);
+
+        gsr::world::WorldSimulation sim;
+        sim.load_from_world(mesh);
+        expect(sim.npcs().size() == 2u, "v0.9.5: 2 scientists loaded");
+        if (sim.npcs().size() == 2u) {
+            expect(sim.npcs()[0].body == 2, "v0.9.5: explicit scientist bodygroup preserved");
+        }
+        const auto solids = sim.collect_solid_boxes();
+        bool found_npc_solid = false;
+        for (const auto& b : solids) {
+            if (b.entity_id <= -10000) { found_npc_solid = true; break; }
+        }
+        expect(found_npc_solid, "v0.9.5: alive NPCs emit solid collision hulls");
+
+        // Pressing locked retinal eye scanner emits locked deny sound
+        sim.step({8.0f, 8.0f, 8.0f}, {8.0f, 36.0f, -8.0f}, {1.0f, 0.0f, 0.0f}, true, 0.016f);
+        const auto snds = sim.take_sound_events();
+        bool played_locked = false;
+        for (const auto& se : snds) {
+            if (se.sound_path.find("button2.wav") != std::string::npos) { played_locked = true; break; }
+        }
+        expect(played_locked, "v0.9.5: locked eye scanner plays original deny sound");
+
+        // Setting HEV suit unlocks suit multisource
+        sim.set_player_has_suit(true);
+        expect(sim.player_has_suit(), "v0.9.5: HEV suit state tracked on WorldSimulation");
+    }
+
+    // 3. Neutral Launcher mod discovery (discovers valve & cstrike cleanly)
+    {
+        const auto tmp = std::filesystem::temp_directory_path() / "gsr_v095_mods_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tmp, ec);
+        std::filesystem::create_directories(tmp / "valve" / "maps", ec);
+        std::filesystem::create_directories(tmp / "cstrike" / "maps", ec);
+        { std::ofstream f(tmp / "valve" / "liblist.gam"); f << "game \"Half-Life\"\n"; }
+        { std::ofstream f(tmp / "cstrike" / "liblist.gam"); f << "game \"Counter-Strike\"\n"; }
+        const auto mods = gsr::runtime::Engine::discover_installed_mods(tmp / "valve");
+        expect(mods.size() == 2u, "v0.9.5: launcher discovers both valve and cstrike from root");
+        if (mods.size() == 2u) {
+            expect(mods[0].dir_name == "valve" && mods[1].dir_name == "cstrike",
+                   "v0.9.5: launcher orders Half-Life and Counter-Strike cleanly");
+        }
+        std::filesystem::remove_all(tmp, ec);
+    }
+
+    // 4. CS 1.6 Spectator camera mode cycling (ThirdPerson -> FreeLook -> FirstPerson)
+    {
+        gsr::runtime::Engine engine;
+        const auto m0 = engine.spectator_cam_mode();
+        engine.cycle_spectator_cam_mode();
+        const auto m1 = engine.spectator_cam_mode();
+        engine.cycle_spectator_cam_mode();
+        const auto m2 = engine.spectator_cam_mode();
+        expect(m0 != m1 && m1 != m2 && m0 != m2, "v0.9.5: spectator cycles all 3 camera modes");
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -3799,10 +3918,11 @@ int main() {
     test_v091_renderer_selector();
     test_v093_cs16_multiplayer_browser_and_friends();
     test_v094_bugfix_regressions();
+    test_v095_launcher_physics_and_hl1_fixes();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.9.4 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.9.5 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

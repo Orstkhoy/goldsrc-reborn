@@ -84,7 +84,8 @@ struct Mdl10Model {
 [[nodiscard]] Result<Mdl10Model> parse_mdl10(
     std::span<const u8> mdl_bytes,
     std::span<const u8> ext_texture_mdl_bytes = {},
-    std::span<const std::span<const u8>> ext_seqgroup_mdls = {}
+    std::span<const std::span<const u8>> ext_seqgroup_mdls = {},
+    i32 body_index = 0
 );
 
 // Evaluates smooth quaternion-slerp interpolated bone transforms for a sequence at `time_seconds`

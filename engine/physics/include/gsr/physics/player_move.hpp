@@ -125,6 +125,7 @@ public:
     [[nodiscard]] Vec3 velocity_goldsrc() const noexcept { return velocity_; }
 
 private:
+    void step_fixed(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept;
     void step_noclip(const MoveCommand& cmd, f32 dt) noexcept;
     void step_ladder_move(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept;
     void step_water_move(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept;
@@ -152,6 +153,10 @@ private:
     MoveParams params_{};
     MoveEvents last_events_{};
     Vec3 origin_{0.0f, 0.0f, 36.0f}; // GoldSrc Z-up hull center
+    Vec3 prev_origin_{0.0f, 0.0f, 36.0f};
+    f32 prev_eye_height_ = 28.0f;
+    f32 step_accum_ = 0.0f;
+    bool pending_jump_ = false;
     Vec3 velocity_{0.0f, 0.0f, 0.0f};
     Vec3 base_velocity_{0.0f, 0.0f, 0.0f};
     f32 gravity_scale_ = 1.0f;

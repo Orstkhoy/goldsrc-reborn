@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#downloads) · [What's New in v0.9.4](#whats-new-in-v094--major-cs-16--hl1-qa-bugfix-pass) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#downloads) · [What's New in v0.9.5](#whats-new-in-v095--neutral-launcher-split-configs-mouse-scaling-fix--16-hl1cs-16-fixes) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -27,14 +27,23 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.4-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.9.4-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
-| **Linux x64** | `goldsrc-reborn-v0.9.4-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.4-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.5-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.9.5-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
+| **Linux x64** | `goldsrc-reborn-v0.9.5-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.5-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
+
+## What's New in `v0.9.5` — Neutral Launcher, Split Configs, Mouse Scaling Fix & 16 HL1/CS 1.6 Fixes
+
+- **Neutral GoldSrc Reborn Launcher & Game-Native UI Takeover:** Starts in a clean, game-agnostic launcher that auto-discovers all installed GoldSrc games/mods (`valve`, `cstrike`, `gearbox`, `bshift`, `tfc`, and custom `liblist.gam` mods), lets you configure **Graphics Settings** directly from the launcher, and hands off seamlessly to each game's native `BackgroundLayout.txt` / `GameMenu.res` / `ClientScheme.res` / `sprites/hud.txt` UI — with a clean **Change Game** button to return to the launcher anytime.
+- **Two-Layer Settings Isolation:** Engine-wide video, audio, and renderer settings are stored in `gsr_engine.cfg` (with automatic migration from legacy `gsr_settings.cfg`), while per-game bindings, sensitivity, FOV, and mod CVars live separately in `<mod>/gsr_config.cfg`.
+- **Fullscreen & Resolution Mouse Cursor Fix:** Maps Win32 and X11 client cursor coordinates into the active HUD render resolution (`hud_w / client_w`, `hud_h / client_h`) and updates HUD extents immediately on `Engine::resize`, so menu clicks hit the exact button under your cursor at every resolution in both Fullscreen and Windowed modes.
+- **High-FPS Physics Parity (100 Hz Fixed-Step):** `PlayerMove` now runs a fixed **100 Hz (`0.01s`)** GoldSrc physics accumulator with smooth visual eye interpolation and jump-edge latching, ensuring identical jump height, air acceleration, friction, and surfing at 30, 100, 300, or 2000+ FPS.
+- **HL1 Campaign (`c0a0`–`c1a0e`) & NPC Fixes:** Fixed `c0a0` tram orientation (`func_tracktrain` `-X` front convention so the door faces the platform), kept `item_suit` on its pedestal, wired `multisource` HEV suit check so Barney lets you through in `c1a0`, added eye scanner locked/access sounds, fixed `c1a0b` `func_plat` trigger pad and `c1a0e` `func_button` travel/direction animation, fixed `c1a0c` crystal cart `SF_TRIGGER_NOCLIENTS`/`SF_TRIGGER_PUSHABLES` triggers, added solid player-vs-NPC hull collisions, added `MDL v10` `body` bodygroup selection so scientists render all 4 heads (`Walter`, `Einstein`, `Luther`, `Slick`), and enabled walking leg animations for moving NPCs.
+- **Authentic Movement Audio, Sprite Weapon Bucket HUD & CS 1.6 Spectator:** Replaced synthetic jump/land placeholders with authentic 4-variant GoldSrc `player/pl_step1..4.wav`, `pl_ladder1..4.wav`, `pl_wade1..4.wav`, `pl_splash1..2.wav`, and `pl_fallpain1/3.wav`; upgraded the weapon selection bar to render original `sprites/hud.txt` / `640hud*.spr` weapon icons and ammo bars for both HL1 and CS 1.6; and added a full CS 1.6 Spectator mode with **First-Person**, **Third-Person Chase Cam** (wall-clamped orbit), and **Free Look** (`Space` cycles mode, `LMB`/`RMB` cycles alive players/bots).
 
 ## What's New in `v0.9.4` — Major CS 1.6 & HL1 QA Bugfix Pass
 

@@ -155,6 +155,9 @@ public:
     [[nodiscard]] const std::vector<DynamicWeaponDef>& catalog() const noexcept { return catalog_; }
     [[nodiscard]] const DynamicWeaponDef* active_def() const noexcept;
     [[nodiscard]] const ModWeaponSlotState* active_slot_state() const noexcept;
+    [[nodiscard]] const ModWeaponSlotState* slot_state(u32 idx) const noexcept {
+        return idx < slots_.size() ? &slots_[idx] : nullptr;
+    }
     [[nodiscard]] u32 active_index() const noexcept { return active_index_; }
     [[nodiscard]] f32 active_max_speed() const noexcept;
     [[nodiscard]] f32 zoom_fov() const noexcept;

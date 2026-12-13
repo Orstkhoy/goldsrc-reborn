@@ -139,6 +139,8 @@ struct NpcEntity {
     u8 renderamt = 255;
     u8 renderfx = 0;
     bool visible = true;
+    i32 body = 0;
+    bool moving = false;
     std::string active_sequence_name;
     f32 sequence_time = 0.0f;
     bool playing_script = false;
@@ -278,6 +280,8 @@ public:
     [[nodiscard]] f32 player_gravity_scale() const noexcept { return player_gravity_scale_; }
     [[nodiscard]] const std::unordered_map<std::string, int>& global_states() const noexcept { return global_states_; }
     void set_global_state(std::string_view name, int state);
+    void set_player_has_suit(bool has_suit) noexcept { player_has_suit_ = has_suit; if (has_suit) global_states_["suit_equipped"] = 1; }
+    [[nodiscard]] bool player_has_suit() const noexcept { return player_has_suit_; }
 
     [[nodiscard]] u32 interactive_entity_count() const noexcept { return static_cast<u32>(entities_.size()); }
     [[nodiscard]] u32 pickup_count() const noexcept { return static_cast<u32>(pickups_.size()); }
@@ -481,6 +485,7 @@ private:
         std::string master;
         std::string sound_open;
         std::string sound_close;
+        std::string sound_locked;
 
         // Geometry & vertex slice cache for live GPU animation
         u32 first_vertex = 0;
@@ -603,6 +608,7 @@ private:
     bool weapon_strip_pending_ = false;
     bool prev_use_pressed_ = false;
     bool has_nearby_usable_ = false;
+    bool player_has_suit_ = false;
 };
 
 } // namespace gsr::world

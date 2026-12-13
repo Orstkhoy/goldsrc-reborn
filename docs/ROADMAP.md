@@ -135,6 +135,12 @@ This document defines the exact scope, target modules, and acceptance criteria f
 ### `v0.8.21` — Major Performance & Optimization Pass *(Shipped)*
 - Batched Vulkan texture uploads + hardware `vkCmdBlitImage` mipmaps, `DEVICE_LOCAL` VRAM world buffers, view-frustum culling, cached `.mdl` sequence IDs, dynamic batch merging, zero-alloc MDL10 stack bone evaluation, staggered 13 Hz bot LOS, and `r_speeds 1` live renderer profiler.
 
+### `v0.9.5` — Neutral Launcher, Split Configs, Mouse Scaling Fix, 100 Hz Physics & 16 HL1/CS 1.6 Fixes *(Shipped)*
+- **Neutral Multi-Game Launcher & Split Configs (`platform/desktop/main.cpp`, `engine/ui/`, `engine/runtime/`):** Game-agnostic launcher auto-discovering installed mods (`valve`, `cstrike`, `gearbox`, `bshift`, `tfc`, `liblist.gam`), built-in Launcher Graphics Settings, native per-game UI takeover, clean `Change Game` return, and two-layer config isolation (`gsr_engine.cfg` global vs. `<mod>/gsr_config.cfg` per-game).
+- **Fullscreen/Resolution Mouse Coordinate Scaling (`platform/desktop/main.cpp`, `engine/ui/`):** Maps Win32/X11 mouse coordinates into active HUD render resolution and updates HUD extents on resize.
+- **100 Hz Fixed-Step GoldSrc Physics (`engine/physics/src/player_move.cpp`):** Fixed `0.01s` physics accumulator with smooth visual interpolation and jump latching for frame-rate-independent movement and surfing.
+- **HL1 Campaign, NPCs, Audio, Sprite Weapon HUD & CS 1.6 Spectator (`engine/formats/`, `engine/world/`, `engine/ui/`, `engine/runtime/`):** `MDL v10` `body` bodygroups (4 scientist heads), NPC solid hulls & walking leg animations, `c0a0` tram orientation, `item_suit` pedestal & `c1a0` Barney `multisource` HEV check, eye scanner sounds, `c1a0b` elevator, `c1a0e` button travel, `c1a0c` crystal cart triggers, authentic HL1/CS 1.6 footsteps/jump/land audio, original `sprites/hud.txt` weapon bucket bar, and CS 1.6 Spectator (First-Person / Third-Person Chase / Free Look).
+
 ### `v0.9.4` — Major CS 1.6 & HL1 QA Bugfix Pass *(Shipped)*
 - **CS 1.6 Surf Teleporters & Grounding (`engine/world/`):** Added `info_target`/`misc_teleporter_dest` destination parsing + yaw application, swept player hull AABB overlap to stop fast surf tunneling (`surf_ski_2`), and `DROP_TO_FLOOR` grounding for world pickups and standing NPCs.
 - **MDL Chrome, Projectiles & HUD (`engine/formats/`, `engine/ui/`, `engine/runtime/`):** Implemented GoldSrc `STUDIO_NF_CHROME` sphere-mapped UVs (fixing black `.357` Python & HEV grenade gloves), removed legacy 2D placeholder muzzle flash square, fixed `rpgrocket.mdl`/`crossbow_bolt.mdl` nose-first orientation, and fixed post-death projectile ticking + respawn texture/cache refresh.
@@ -156,7 +162,7 @@ This document defines the exact scope, target modules, and acceptance criteria f
 
 ---
 
-### `v0.9.5` — Modern Visual Enhancements, Upscalers (DLSS 4.5 / FSR) & Android Handheld Polish
+### `v0.9.6` — Modern Visual Enhancements, Upscalers (DLSS 4.5 / FSR) & Android Handheld Polish
 **Goal:** Deliver optional next-gen visuals, cross-vendor upscaling, and flagship Android handheld support.
 
 - **Deliverables:**

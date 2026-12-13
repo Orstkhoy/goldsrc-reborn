@@ -1137,60 +1137,111 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         }
     }
 
-    // Classic Top 1..5 GoldSrc Weapon Bucket Selector
+    // Authentic GoldSrc 1..5 Weapon Bucket Selector (renders real sprites/hud.txt 640hud*.spr icons!)
     if (!hide_alive_hud && !state.weapon_slots_bar.empty()) {
         const std::size_t n = std::min<std::size_t>(state.weapon_slots_bar.size(), 5u);
-        const f32 item_w = 136.0f * ui_s;
+        const f32 active_w = 152.0f * ui_s;
+        const f32 compact_w = 34.0f * ui_s;
         const f32 gap_w = 6.0f * ui_s;
-        const f32 pad_x = 5.0f * ui_s;
-        const f32 text_s = 0.60f * ui_s;
-        const f32 char_adv = 11.5f * text_s;
-        const f32 cell_extra = (static_cast<f32>(kCellSize) - 11.5f) * text_s;
-        const f32 avail_w = std::max(char_adv, item_w - pad_x * 2.0f - cell_extra);
-        const std::size_t max_chars = std::max<std::size_t>(1u, static_cast<std::size_t>(avail_w / char_adv));
-        const f32 total_w = static_cast<f32>(n) * item_w + static_cast<f32>(n > 0 ? n - 1 : 0) * gap_w;
-        const f32 sx = (screen_w_ - total_w) * 0.5f;
-        const f32 sy = state.is_multiplayer ? 46.0f * ui_s : 14.0f * ui_s;
+        f32 total_w = 0.0f;
         for (std::size_t i = 0; i < n; ++i) {
             const bool active = (static_cast<int>(i) == state.active_slot_bar_index);
-            const f32 ix = sx + static_cast<f32>(i) * (item_w + gap_w);
-            draw_rect(ix, sy, item_w, 22.0f * ui_s, 0.02f, 0.03f, 0.02f, active ? 0.65f : 0.30f);
-            if (active) {
-                draw_rect(ix, sy, item_w, 1.5f * ui_s, kAmbR, kAmbG, kAmbB, 0.92f);
-                draw_rect(ix, sy + 20.5f * ui_s, item_w, 1.5f * ui_s, kAmbR, kAmbG, kAmbB, 0.92f);
+            total_w += (active ? active_w : compact_w) + (i + 1 < n ? gap_w : 0.0f);
+        }
+        f32 ix = (screen_w_ - total_w) * 0.5f;
+        const f32 sy = state.is_multiplayer ? 46.0f * ui_s : 14.0f * ui_s;
+        const f32 hdr_h = 22.0f * ui_s;
+        for (std::size_t i = 0; i < n; ++i) {
+            const bool active = (static_cast<int>(i) == state.active_slot_bar_index);
+            const f32 bw = active ? active_w : compact_w;
+            const std::string bucket_spr = "bucket" + std::to_string(i + 1u);
+            // Slot number header box (authentic GoldSrc bucket1..5)
+            draw_rect(ix, sy, bw, hdr_h, 0.02f, 0.025f, 0.02f, active ? 0.68f : 0.38f);
+            draw_rect(ix, sy, bw, 1.2f * ui_s, kAmbR, kAmbG, kAmbB, active ? 0.92f : 0.35f);
+            draw_rect(ix, sy + hdr_h - 1.2f * ui_s, bw, 1.2f * ui_s, kAmbR, kAmbG, kAmbB, active ? 0.92f : 0.35f);
+            if (const auto* bspr = find_hud_sprite(bucket_spr)) {
+                const f32 bsc = (hdr_h - 4.0f * ui_s) / std::max<f32>(1.0f, static_cast<f32>(bspr->height));
+                draw_hud_sprite(bucket_spr, ix + 5.0f * ui_s, sy + 2.0f * ui_s, bsc,
+                                kAmbR, kAmbG, kAmbB, active ? 0.98f : 0.55f);
+            } else {
+                draw_text(ix + 8.0f * ui_s, sy + 4.5f * ui_s, 0.70f * ui_s,
+                          std::to_string(i + 1u), kAmbR, kAmbG, kAmbB, active ? 0.98f : 0.60f);
             }
-            std::string label = state.weapon_slots_bar[i];
-            if (label.size() > max_chars) {
-                if (max_chars >= 4u) {
-                    label = label.substr(0, max_chars - 2u) + "..";
-                } else {
-                    label.resize(max_chars);
+
+            if (active) {
+                const f32 card_y = sy + hdr_h + 3.0f * ui_s;
+                const f32 card_h = 46.0f * ui_s;
+                draw_rect(ix, card_y, bw, card_h, 0.02f, 0.025f, 0.02f, 0.66f);
+                draw_rect(ix, card_y, bw, 1.5f * ui_s, kAmbR, kAmbG, kAmbB, 0.88f);
+                draw_rect(ix, card_y + card_h - 1.5f * ui_s, bw, 1.5f * ui_s, kAmbR, kAmbG, kAmbB, 0.88f);
+                draw_rect(ix, card_y, 1.5f * ui_s, card_h, kAmbR, kAmbG, kAmbB, 0.88f);
+                draw_rect(ix + bw - 1.5f * ui_s, card_y, 1.5f * ui_s, card_h, kAmbR, kAmbG, kAmbB, 0.88f);
+
+                // Ammo bar along top of active weapon bucket
+                const f32 ammo_r = (i < state.weapon_slots_ammo_ratio.size())
+                    ? std::clamp(state.weapon_slots_ammo_ratio[i], 0.0f, 1.0f) : 1.0f;
+                draw_rect(ix + 5.0f * ui_s, card_y + 4.0f * ui_s, (bw - 10.0f * ui_s) * ammo_r, 3.0f * ui_s,
+                          ammo_r > 0.25f ? 0.22f : kRedR, ammo_r > 0.25f ? 0.86f : kRedG, ammo_r > 0.25f ? 0.30f : kRedB, 0.90f);
+
+                // Draw authentic original 640hud*.spr weapon sprite if available!
+                bool drew_sprite = false;
+                if (i < state.weapon_slots_sprites.size() && !state.weapon_slots_sprites[i].empty()) {
+                    if (const auto* wspr = find_hud_sprite(state.weapon_slots_sprites[i])) {
+                        const f32 max_w = bw - 14.0f * ui_s;
+                        const f32 max_h = card_h - 14.0f * ui_s;
+                        const f32 scale = std::min(max_w / std::max<f32>(1.0f, static_cast<f32>(wspr->width)),
+                                                   max_h / std::max<f32>(1.0f, static_cast<f32>(wspr->height)));
+                        const f32 sw = static_cast<f32>(wspr->width) * scale;
+                        const f32 sh = static_cast<f32>(wspr->height) * scale;
+                        draw_hud_sprite(state.weapon_slots_sprites[i], ix + (bw - sw) * 0.5f, card_y + 8.0f * ui_s + (max_h - sh) * 0.5f,
+                                        scale, kAmbR, kAmbG, kAmbB, 0.96f);
+                        drew_sprite = true;
+                    }
+                }
+                if (!drew_sprite) {
+                    const f32 ts = 0.62f * ui_s;
+                    std::string label = state.weapon_slots_bar[i];
+                    if (label.size() > 14u) label = label.substr(0, 12u) + "..";
+                    draw_text(ix + 7.0f * ui_s, card_y + 18.0f * ui_s, ts, label, kAmbR, kAmbG, kAmbB, 0.98f);
                 }
             }
-            draw_text(ix + pad_x, sy + 5.5f * ui_s, text_s,
-                      label,
-                      active ? kAmbR : 0.72f, active ? kAmbG : 0.74f, active ? kAmbB : 0.70f, active ? 0.98f : 0.70f);
+            ix += bw + gap_w;
         }
     }
 
     if (state.mp_spectating) {
-        const f32 bar_h = 34.0f * ui_s;
-        const f32 top_y = state.is_multiplayer ? (pad + 30.0f * ui_s) : 0.0f;
-        const f32 bot_y = screen_h_ - bar_h;
-        const f32 label_s = 0.96f * ui_s;
-        constexpr std::string_view kSpecText = "SPECTATING";
-        const f32 text_w = static_cast<f32>(kSpecText.size()) * 11.5f * label_s +
-                           (static_cast<f32>(kCellSize) - 11.5f) * label_s;
-        // Top & bottom spectator letterbox banners
-        draw_rect(0.0f, top_y, screen_w_, bar_h, 0.03f, 0.04f, 0.05f, 0.78f);
-        draw_rect(0.0f, top_y + bar_h - 1.5f * ui_s, screen_w_, 1.5f * ui_s, sc.accent.r, sc.accent.g, sc.accent.b, 0.70f);
-        draw_text((screen_w_ - text_w) * 0.5f, top_y + 9.0f * ui_s, label_s, kSpecText,
-                  sc.text_bright.r, sc.text_bright.g, sc.text_bright.b, 0.96f);
+        const f32 top_h = 46.0f * ui_s;
+        const f32 bot_h = 44.0f * ui_s;
+        const f32 top_y = state.is_multiplayer ? (pad + 26.0f * ui_s) : 0.0f;
+        const f32 bot_y = screen_h_ - bot_h;
+        // Authentic CS 1.6 top & bottom black spectator letterbox bars
+        draw_rect(0.0f, top_y, screen_w_, top_h, 0.02f, 0.025f, 0.03f, 0.86f);
+        draw_rect(0.0f, top_y + top_h - 1.5f * ui_s, screen_w_, 1.5f * ui_s, sc.accent.r, sc.accent.g, sc.accent.b, 0.75f);
 
-        draw_rect(0.0f, bot_y, screen_w_, bar_h, 0.03f, 0.04f, 0.05f, 0.78f);
-        draw_rect(0.0f, bot_y, screen_w_, 1.5f * ui_s, sc.accent.r, sc.accent.g, sc.accent.b, 0.70f);
-        draw_text((screen_w_ - text_w) * 0.5f, bot_y + 9.0f * ui_s, label_s, kSpecText,
-                  sc.accent.r, sc.accent.g, sc.accent.b, 0.96f);
+        const std::string mode_lbl = state.spectator_mode_label.empty() ? "FREE LOOK" : state.spectator_mode_label;
+        const std::string top_left = "CS 1.6 SPECTATOR  -  " + mode_lbl;
+        draw_text(pad, top_y + 14.0f * ui_s, 0.86f * ui_s, top_left, kAmbR, kAmbG, kAmbB, 0.98f);
+
+        if (state.is_cstrike) {
+            const std::string score_str = "CT " + std::to_string(state.cs_ct_score) + "  :  " + std::to_string(state.cs_t_score) + " T";
+            const f32 sw = static_cast<f32>(score_str.size()) * 11.5f * (0.86f * ui_s);
+            draw_text(screen_w_ - pad - sw - 8.0f * ui_s, top_y + 14.0f * ui_s, 0.86f * ui_s, score_str,
+                      0.90f, 0.94f, 0.98f, 0.96f);
+        }
+
+        draw_rect(0.0f, bot_y, screen_w_, bot_h, 0.02f, 0.025f, 0.03f, 0.86f);
+        draw_rect(0.0f, bot_y, screen_w_, 1.5f * ui_s, sc.accent.r, sc.accent.g, sc.accent.b, 0.75f);
+
+        std::string target_line = state.spectator_target_name.empty()
+            ? "FREE CAMERA"
+            : (state.spectator_target_name + "  (" + std::to_string(state.spectator_target_hp) + " HP)");
+        const f32 tr = (state.spectator_target_team == 1u) ? 1.0f : (state.spectator_target_team == 2u ? 0.55f : kAmbR);
+        const f32 tg = (state.spectator_target_team == 1u) ? 0.42f : (state.spectator_target_team == 2u ? 0.78f : kAmbG);
+        const f32 tb = (state.spectator_target_team == 1u) ? 0.36f : (state.spectator_target_team == 2u ? 1.0f : kAmbB);
+        draw_text(pad, bot_y + 7.0f * ui_s, 0.88f * ui_s, target_line, tr, tg, tb, 0.98f);
+        draw_text(pad, bot_y + 25.0f * ui_s, 0.64f * ui_s,
+                  "[LMB/RMB] NEXT/PREV PLAYER   |   [SPACE] CAMERA MODE   |   [M] JOIN TEAM",
+                  0.76f, 0.80f, 0.84f, 0.90f);
     } else if (state.is_dead) {
         const std::string_view dead_msg = state.is_cstrike
             ? "DEAD - WAITING FOR NEXT ROUND"
@@ -1560,6 +1611,50 @@ void HudRenderer::draw_main_menu(const MainMenuState& menu) {
 
     const auto& sc = scheme_;
     const f32 ui_s = std::clamp(std::min(screen_w_ / 1280.0f, screen_h_ / 720.0f), 0.50f, 1.85f);
+
+    // 0. Neutral GoldSrc Reborn Launcher UI (clean dark-slate game selector, not CS/HL1 themed)
+    if (menu.is_launcher) {
+        draw_rect(0.0f, 0.0f, screen_w_, screen_h_, 0.07f, 0.085f, 0.11f, 1.0f);
+        draw_rect(0.0f, 0.0f, screen_w_, 64.0f * ui_s, 0.045f, 0.055f, 0.075f, 1.0f);
+        draw_rect(0.0f, 64.0f * ui_s, screen_w_, 2.0f * ui_s, 0.24f, 0.56f, 0.92f, 0.92f);
+        draw_text(28.0f * ui_s, 14.0f * ui_s, 1.25f * ui_s, "GOLDSRC REBORN", 0.95f, 0.97f, 1.0f, 1.0f);
+        draw_text(28.0f * ui_s, 42.0f * ui_s, 0.68f * ui_s, menu.subtitle, 0.55f, 0.72f, 0.92f, 0.95f);
+
+        const MenuLayout lo = compute_menu_layout(menu, screen_w_, screen_h_);
+        const f32 card_pad = 20.0f * ui_s;
+        const f32 px = lo.item_x - card_pad;
+        const f32 py = lo.start_y - 44.0f * ui_s;
+        const f32 pw = lo.item_w + card_pad * 2.0f;
+        const f32 ph = static_cast<f32>(lo.vis_count) * lo.row_h + 76.0f * ui_s;
+        draw_rect(px, py, pw, ph, 0.10f, 0.12f, 0.155f, 0.96f);
+        draw_rect(px, py, pw, 2.0f * ui_s, 0.24f, 0.56f, 0.92f, 0.85f);
+        draw_text(px + card_pad, py + 14.0f * ui_s, 0.85f * ui_s,
+                  menu.dialog_title.empty() ? "SELECT GAME" : menu.dialog_title,
+                  0.88f, 0.93f, 0.98f, 0.98f);
+
+        for (std::size_t row = 0; row < lo.vis_count; ++row) {
+            const std::size_t idx = lo.first_idx + row;
+            const bool sel = (static_cast<int>(idx) == menu.selected_index);
+            const f32 ry = lo.start_y + static_cast<f32>(row) * lo.row_h;
+            const f32 rh = lo.row_h - 6.0f * ui_s;
+            draw_rect(lo.item_x, ry, lo.item_w, rh,
+                      sel ? 0.17f : 0.125f, sel ? 0.30f : 0.145f, sel ? 0.46f : 0.185f, 0.95f);
+            if (sel) {
+                draw_rect(lo.item_x, ry, 4.0f * ui_s, rh, 0.32f, 0.68f, 1.0f, 1.0f);
+            }
+            draw_text(lo.item_x + 16.0f * ui_s, ry + (rh - 14.0f * ui_s) * 0.5f, 0.88f * ui_s,
+                      menu.items[idx], sel ? 1.0f : 0.86f, sel ? 1.0f : 0.90f, sel ? 1.0f : 0.94f, 1.0f);
+        }
+
+        if (!menu.folder_status.empty()) {
+            draw_text(28.0f * ui_s, screen_h_ - 46.0f * ui_s, 0.70f * ui_s, menu.folder_status, 0.68f, 0.78f, 0.88f, 0.92f);
+        }
+        if (!menu.hint_line.empty()) {
+            draw_text(28.0f * ui_s, screen_h_ - 24.0f * ui_s, 0.62f * ui_s, menu.hint_line, 0.50f, 0.58f, 0.68f, 0.88f);
+        }
+        current_vert_limit_ = prev_limit;
+        return;
+    }
 
     // 1. Original Stitched `resource/background/800_*_loading.tga` full-screen backdrop!
     if (!menu.in_game) {

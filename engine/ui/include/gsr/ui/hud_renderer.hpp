@@ -107,6 +107,10 @@ struct HudStatusState {
     bool mp_intermission = false;
     std::string mp_winner_name;
     bool mp_spectating = false;
+    std::string spectator_mode_label;
+    std::string spectator_target_name;
+    int spectator_target_hp = 0;
+    u8 spectator_target_team = 0; // 1=T, 2=CT
     f32 hitmarker_alpha = 0.0f;
     bool hitmarker_kill = false;
     bool chat_input_open = false;
@@ -132,6 +136,8 @@ struct HudStatusState {
     int money_amount = 800;
     std::string weapon_mode_tag; // e.g. "SILENCED", "BURST", "2X", "6X"
     std::vector<std::string> weapon_slots_bar;
+    std::vector<std::string> weapon_slots_sprites;
+    std::vector<f32> weapon_slots_ammo_ratio;
     int active_slot_bar_index = -1;
     std::string cs_round_banner;
     int cs_round_time_s = 115;
@@ -174,6 +180,7 @@ struct MainMenuState {
     bool in_game = false;
     bool is_cstrike = false;
     bool is_dialog = false; // false = bottom-left original GameMenu.res over TGA background; true = centered VGUI2 dialog
+    bool is_launcher = false; // Neutral GoldSrc Reborn game launcher UI (not CS/HL1 themed)
     std::string title = "HALF-LIFE";
     std::string subtitle = "GOLDSRC REBORN";
     std::string dialog_title;
@@ -241,6 +248,7 @@ public:
 
     [[nodiscard]] const std::vector<HudVertex>& vertices() const noexcept { return vertices_; }
     [[nodiscard]] const std::vector<HudBatch>& batches() const noexcept { return batches_; }
+    void set_screen_size(f32 w, f32 h) noexcept { if (w > 0.0f && h > 0.0f) { screen_w_ = w; screen_h_ = h; } }
     [[nodiscard]] f32 screen_width() const noexcept { return screen_w_; }
     [[nodiscard]] f32 screen_height() const noexcept { return screen_h_; }
 

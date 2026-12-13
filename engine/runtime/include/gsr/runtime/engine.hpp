@@ -52,6 +52,19 @@ struct EngineConfig {
     rhi::NativeSurfaceDesc surface{};
 };
 
+struct InstalledModInfo {
+    std::string dir_name;
+    std::string display_name;
+    std::filesystem::path folder_path;
+    std::size_t map_count = 0;
+};
+
+enum class SpectatorCamMode : u8 {
+    FirstPerson = 0,
+    ThirdPerson = 1,
+    FreeLook = 2
+};
+
 struct LoadedWorldInfo {
     std::string map_name;
     Vec3 spawn_position{0.0f, 64.0f, 0.0f};
@@ -187,6 +200,10 @@ public:
     // Unloads the active BSP world and returns cleanly to the main menu background (Leave Game / disconnect).
     void unload_world();
     [[nodiscard]] static bool is_hl1_campaign_map(std::string_view map_name) noexcept;
+    [[nodiscard]] static std::vector<InstalledModInfo> discover_installed_mods(const std::filesystem::path& root_or_mod_dir);
+    [[nodiscard]] SpectatorCamMode spectator_cam_mode() const noexcept { return spec_cam_mode_; }
+    void cycle_spectator_cam_mode() noexcept;
+    void cycle_spectator_target(int delta) noexcept;
     void send_chat_message(std::string_view text, bool team_only = false);
     void start_lan_scan(u16 port = net::kDefaultPort);
     void set_scoreboard_visible(bool visible) noexcept { scoreboard_open_ = visible; }
@@ -361,6 +378,18 @@ private:
     f32 drown_timer_ = 0.0f;
     f32 flash_rgba_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     bool player_dead_ = false;
+    SpectatorCamMode spec_cam_mode_ = SpectatorCamMode::ThirdPerson;
+    int spec_target_idx_ = 0;
+    bool spec_prev_jump_ = false;
+    bool spec_prev_fire_ = false;
+    bool spec_prev_alt_fire_ = false;
+    bool spec_cam_active_ = false;
+    Vec3 spec_cam_eye_yup_{};
+    f32 spec_cam_yaw_ = 0.0f;
+    f32 spec_cam_pitch_ = 0.0f;
+    std::string spec_target_name_;
+    int spec_target_hp_ = 0;
+    u8 spec_target_team_ = 0;
     bool flashlight_on_ = false;
     f32 flashlight_battery_ = 100.0f;
     bool god_mode_ = false;

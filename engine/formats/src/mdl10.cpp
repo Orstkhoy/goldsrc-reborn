@@ -492,7 +492,8 @@ void evaluate_mdl10_pose(
 Result<Mdl10Model> parse_mdl10(
     std::span<const u8> bytes,
     std::span<const u8> ext_texture_mdl_bytes,
-    std::span<const std::span<const u8>> ext_seqgroup_mdls
+    std::span<const std::span<const u8>> ext_seqgroup_mdls,
+    i32 body_index
 ) {
     if (bytes.size() < kMdlHeaderMinSize) {
         return Error{"MDL buffer too small for studiohdr_t"};
@@ -688,12 +689,21 @@ Result<Mdl10Model> parse_mdl10(
         for (i32 bp = 0; bp < num_bodyparts; ++bp) {
             const u8* bp_ptr = bytes.data() + static_cast<std::size_t>(bodypart_index) + static_cast<std::size_t>(bp) * kStudioBodypartSize;
             const i32 num_models = read_le<i32>(bp_ptr + 64);
+            const i32 bp_base = std::max<i32>(1, read_le<i32>(bp_ptr + 68));
             const i32 model_index = read_le<i32>(bp_ptr + 72);
             if (num_models <= 0 || !table_in_bounds(bytes.size(), model_index, 1, kStudioModelSize)) {
                 continue;
             }
+            i32 sub_idx = 0;
+            if (body_index > 0 && num_models > 1) {
+                sub_idx = (body_index / bp_base) % num_models;
+                if (!table_in_bounds(bytes.size(), model_index, sub_idx + 1, kStudioModelSize)) {
+                    sub_idx = 0;
+                }
+            }
 
-            const u8* m = bytes.data() + static_cast<std::size_t>(model_index);
+            const u8* m = bytes.data() + static_cast<std::size_t>(model_index) +
+                          static_cast<std::size_t>(sub_idx) * kStudioModelSize;
             const i32 num_mesh     = read_le<i32>(m + 72);
             const i32 mesh_index   = read_le<i32>(m + 76);
             const i32 num_verts    = read_le<i32>(m + 80);

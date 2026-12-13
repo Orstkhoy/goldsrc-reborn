@@ -204,6 +204,7 @@ void WorldSimulation::clear() {
     weapon_strip_pending_ = false;
     prev_use_pressed_ = false;
     has_nearby_usable_ = false;
+    player_has_suit_ = false;
 }
 
 void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
@@ -601,6 +602,14 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
                     yaw_deg = angles_v.y;
                 }
                 npc.yaw_radians = yaw_deg * math::kPi / 180.0f;
+                const i32 raw_body = static_cast<i32>(get_kv_float(ent.kv, "body", -1.0f));
+                if (raw_body >= 0) {
+                    npc.body = raw_body;
+                } else if (cls == "monster_scientist" || cls == "monster_sitting_scientist" || cls == "monster_scientist_dead") {
+                    npc.body = npc.id % 4; // Varied Einstein / Luther / Slick / Walter heads
+                } else {
+                    npc.body = 0;
+                }
 
                 bool recognized = true;
                 if (cls == "monster_scientist" || cls == "monster_sitting_scientist") {
@@ -953,10 +962,14 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
             entities_.push_back(std::move(be));
         } else if (cls == "func_button") {
             be.kind = BrushEntityKind::Button;
-            const f32 ang = get_kv_float(ent.kv, "angle", 0.0f);
-            be.move_dir_goldsrc = movedir_from_angle(ang);
+            be.move_dir_goldsrc = parse_movedir_from_kv(ent.kv);
             const int bflags = be.spawnflags;
-            be.travel_distance = ((bflags & 1) != 0) ? 0.0f : 5.0f; // DONTMOVE
+            const f32 lip = get_kv_float(ent.kv, "lip", 4.0f);
+            const f32 axis_extent =
+                std::abs(be.move_dir_goldsrc.x) * size.x +
+                std::abs(be.move_dir_goldsrc.y) * size.y +
+                std::abs(be.move_dir_goldsrc.z) * size.z;
+            be.travel_distance = ((bflags & 1) != 0) ? 0.0f : std::max(1.0f, axis_extent - lip); // DONTMOVE
             be.speed = std::max(10.0f, get_kv_float(ent.kv, "speed", 40.0f));
             const f32 raw_wait = get_kv_float(ent.kv, "wait", 2.0f);
             be.wait_seconds = (raw_wait < 0.0f) ? -1.0f : std::max(0.1f, raw_wait);
@@ -967,8 +980,29 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
             be.health = get_kv_float(ent.kv, "health", 0.0f);
             be.solid = true;
             be.touch_activatable = (bflags & 256) != 0; // TOUCH_ONLY
-            be.sound_open = "buttons/blip1.wav";
-            be.sound_close = "buttons/blip1.wav";
+            const int snd_idx = static_cast<int>(get_kv_float(ent.kv, "sounds", 0.0f));
+            switch (snd_idx) {
+                case 1:  be.sound_open = "buttons/button1.wav"; break;
+                case 2:  be.sound_open = "buttons/button2.wav"; break;
+                case 3:  be.sound_open = "buttons/button3.wav"; break;
+                case 4:  be.sound_open = "buttons/button4.wav"; break;
+                case 5:  be.sound_open = "buttons/button5.wav"; break;
+                case 6:  be.sound_open = "buttons/button6.wav"; break;
+                case 7:  be.sound_open = "buttons/button7.wav"; break;
+                case 8:  be.sound_open = "buttons/button8.wav"; break;
+                case 9:  be.sound_open = "buttons/button9.wav"; break;
+                case 10: be.sound_open = "buttons/button10.wav"; break;
+                case 11: be.sound_open = "buttons/button11.wav"; break;
+                default: be.sound_open = "buttons/blip1.wav"; break;
+            }
+            be.sound_close = be.sound_open;
+            const int locked_snd = static_cast<int>(get_kv_float(ent.kv, "locked_sound", 0.0f));
+            if (locked_snd == 2) be.sound_locked = "buttons/button2.wav";
+            else if (locked_snd == 8) be.sound_locked = "buttons/button8.wav";
+            else if (locked_snd == 10) be.sound_locked = "buttons/button10.wav";
+            else if (locked_snd == 11) be.sound_locked = "buttons/button11.wav";
+            else if (locked_snd == 12) be.sound_locked = "buttons/latchlocked1.wav";
+            else if (!be.master.empty()) be.sound_locked = "buttons/button2.wav"; // Retinal eye scanner deny buzz
             entities_.push_back(std::move(be));
         } else if (cls == "button_target") {
             be.kind = BrushEntityKind::ButtonTarget;
@@ -1125,7 +1159,9 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
                     const f32 dx = second.origin.x - first_node.origin.x;
                     const f32 dy = second.origin.y - first_node.origin.y;
                     if (dx * dx + dy * dy > 1e-3f) {
-                        be.cur_yaw_radians = std::atan2(dy, dx);
+                        // GoldSrc CFuncTrackTrain faces -X in Hammer; add pi so door faces platform side
+                        be.cur_yaw_radians = std::atan2(dy, dx) + math::kPi;
+                        if (be.cur_yaw_radians > math::kPi) be.cur_yaw_radians -= 2.0f * math::kPi;
                     }
                 }
                 if (std::abs(be.offset_g.x) > 1e-4f ||
@@ -1309,6 +1345,11 @@ bool WorldSimulation::is_master_triggered(std::string_view master) const noexcep
     for (const auto& ms : multisources_) {
         if (ms.killed) continue;
         if (ms.targetname == m_low) {
+            if (player_has_suit_ &&
+                (ms.targetname.find("suit") != std::string::npos ||
+                 ms.globalstate.find("suit") != std::string::npos)) {
+                return true;
+            }
             bool gs_on = false;
             if (!ms.globalstate.empty()) {
                 const auto it = global_states_.find(ms.globalstate);
@@ -1695,7 +1736,14 @@ void WorldSimulation::emit_env_fx(const EnvFxEntity& fx) {
 void WorldSimulation::activate_entity(BrushEntity& ent) {
     if (ent.killed) return;
     if (ent.cooldown > 0.0f) return;
-    if (!ent.master.empty() && !is_master_triggered(ent.master)) return;
+    if (!ent.master.empty() && !is_master_triggered(ent.master)) {
+        if (ent.kind == BrushEntityKind::Button || ent.kind == BrushEntityKind::RotButton) {
+            ent.cooldown = 0.65f;
+            const std::string& lsnd = ent.sound_locked.empty() ? std::string("buttons/button2.wav") : ent.sound_locked;
+            sound_events_.push_back({lsnd, entity_center_yup(ent), 0.90f, 1.0f, true});
+        }
+        return;
+    }
 
     if (ent.kind == BrushEntityKind::TriggerChangeLevel) {
         queue_changelevel(ent);
@@ -2188,6 +2236,7 @@ void WorldSimulation::ground_entities(const physics::BspCollisionWorld& collisio
 
     // 1. Drop floating point pickups downward to the BSP floor (GoldSrc DROP_TO_FLOOR)
     for (auto& pk : pickups_) {
+        if (pk.kind == PickupKind::Suit) continue; // Keep HEV suit on its authored brush pedestal
         const Vec3 start{pk.origin_goldsrc.x, pk.origin_goldsrc.y, pk.origin_goldsrc.z + 4.0f};
         const Vec3 end{pk.origin_goldsrc.x, pk.origin_goldsrc.y, pk.origin_goldsrc.z - 256.0f};
         const auto tr = collision.trace_hull(start, end, 0u);
@@ -2556,12 +2605,17 @@ void WorldSimulation::step(
         }
 
         // Check touch / volume overlap (use swept player hull for non-solid triggers to prevent high-speed tunneling)
+        const f32 plat_top_pad = (ent.kind == BrushEntityKind::Platform) ? 24.0f : 6.0f;
         const Vec3 pad_min{emin.x - 6.0f, emin.y - 6.0f, emin.z - 6.0f};
-        const Vec3 pad_max{emax.x + 6.0f, emax.y + 6.0f, emax.z + 6.0f};
+        const Vec3 pad_max{emax.x + 6.0f, emax.y + 6.0f, emax.z + plat_top_pad};
         const bool use_swept = (ent.kind == BrushEntityKind::TriggerTeleport ||
                                 ent.kind == BrushEntityKind::TriggerOnce ||
                                 ent.kind == BrushEntityKind::TriggerMultiple);
-        bool overlapping = aabb_overlaps(use_swept ? swept_p_min : p_min, use_swept ? swept_p_max : p_max, pad_min, pad_max);
+        const bool noclient_trig = ((ent.kind == BrushEntityKind::TriggerOnce ||
+                                     ent.kind == BrushEntityKind::TriggerMultiple) &&
+                                    (ent.spawnflags & 2) != 0);
+        bool overlapping = !noclient_trig &&
+            aabb_overlaps(use_swept ? swept_p_min : p_min, use_swept ? swept_p_max : p_max, pad_min, pad_max);
         if (!overlapping &&
             (ent.kind == BrushEntityKind::TriggerOnce ||
              ent.kind == BrushEntityKind::TriggerMultiple ||
@@ -2576,7 +2630,7 @@ void WorldSimulation::step(
         if (!overlapping &&
             (ent.kind == BrushEntityKind::TriggerOnce ||
              ent.kind == BrushEntityKind::TriggerMultiple) &&
-            (ent.spawnflags & 4) != 0) { // SF_TRIGGER_PUSHABLES
+            ((ent.spawnflags & 4) != 0 || (ent.spawnflags & 2) != 0)) { // SF_TRIGGER_PUSHABLES / NOCLIENTS (c1a0c crystal cart)
             for (const auto& [pbmin, pbmax] : pushable_boxes) {
                 if (aabb_overlaps(pbmin, pbmax, pad_min, pad_max)) {
                     overlapping = true;
@@ -2822,6 +2876,10 @@ void WorldSimulation::step(
                 1.0f,
                 false
             });
+            if (pk.kind == PickupKind::Suit) {
+                player_has_suit_ = true;
+                global_states_["suit_equipped"] = 1;
+            }
             if (!pk.target.empty()) {
                 fire_target(pk.target);
             }
@@ -3023,7 +3081,8 @@ void WorldSimulation::step(
                     dir_y = ent.frame_delta.y;
                 }
                 if (dir_x * dir_x + dir_y * dir_y > 1e-4f) {
-                    const f32 target_yaw = std::atan2(dir_y, dir_x);
+                    f32 target_yaw = std::atan2(dir_y, dir_x) + math::kPi;
+                    if (target_yaw > math::kPi) target_yaw -= 2.0f * math::kPi;
                     f32 diff = target_yaw - ent.cur_yaw_radians;
                     while (diff > math::kPi) diff -= 2.0f * math::kPi;
                     while (diff < -math::kPi) diff += 2.0f * math::kPi;
@@ -3233,6 +3292,7 @@ void WorldSimulation::step(
         const f32 dist_xy = std::sqrt(dx * dx + dy * dy);
         const f32 dist3d = std::sqrt(dx * dx + dy * dy + dz * dz);
         bool moved_this_frame = false;
+        npc.moving = false;
 
         if (npc.playing_script && !npc.script_finish_target.empty() && npc.sequence_time >= 2.2f) {
             notify_npc_script_finished(npc.id);
@@ -3261,10 +3321,12 @@ void WorldSimulation::step(
                 const Vec3 before_pos = npc.origin_goldsrc;
                 npc.yaw_radians = std::atan2(sdy, sdx);
                 npc.state = NpcState::Chase;
+                npc.active_sequence_name.clear();
                 const f32 step_dist = std::min(npc.script_move_speed * dt, sdist);
                 if (step_dist > 0.0f) {
                     move_npc_clamped(npc, (sdx / sdist) * step_dist, (sdy / sdist) * step_dist);
                     moved_this_frame = true;
+                    npc.moving = true;
                 }
                 const f32 moved_sq = (npc.origin_goldsrc.x - before_pos.x) * (npc.origin_goldsrc.x - before_pos.x) +
                                      (npc.origin_goldsrc.y - before_pos.y) * (npc.origin_goldsrc.y - before_pos.y);
@@ -3309,6 +3371,7 @@ void WorldSimulation::step(
                 if (step_dist > 0.0f) {
                     move_npc_clamped(npc, (dx / dist_xy) * step_dist, (dy / dist_xy) * step_dist);
                     moved_this_frame = true;
+                    npc.moving = true;
                 }
             } else {
                 npc.state = NpcState::Idle;
@@ -3413,6 +3476,21 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
             hull_ofs,
             hull_pivot,
             box_yaw
+        });
+    }
+    // Solid GoldSrc hulls for alive/visible NPCs so players cannot walk through scientists/Barney
+    for (const auto& npc : npcs_) {
+        if (!npc.alive || !npc.visible) continue;
+        const f32 r = std::max(12.0f, npc.radius);
+        const f32 h = std::max(24.0f, npc.height);
+        out.push_back(physics::DynamicSolidBox{
+            {npc.origin_goldsrc.x - r, npc.origin_goldsrc.y - r, npc.origin_goldsrc.z},
+            {npc.origin_goldsrc.x + r, npc.origin_goldsrc.y + r, npc.origin_goldsrc.z + h},
+            -10000 - npc.id,
+            0u,
+            {0.0f, 0.0f, 0.0f},
+            {0.0f, 0.0f, 0.0f},
+            0.0f
         });
     }
     return out;

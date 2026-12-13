@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.9.4"
+#define GSR_VERSION_LABEL "v0.9.5"
 #endif
 #define GSR_WIDEN_IMPL(x) L##x
 #define GSR_WIDEN(x) GSR_WIDEN_IMPL(x)
@@ -116,8 +116,11 @@ std::vector<gsr::rhi::BackendType> available_desktop_backends() {
     return out;
 }
 
-gsr::rhi::BackendType read_saved_backend_from_cfg(const std::filesystem::path& cfg_path = "gsr_settings.cfg") {
+gsr::rhi::BackendType read_saved_backend_from_cfg(const std::filesystem::path& cfg_path = "gsr_engine.cfg") {
     std::ifstream f(cfg_path);
+    if (!f && cfg_path == "gsr_engine.cfg") {
+        f.open("gsr_settings.cfg");
+    }
     if (!f) {
         return gsr::rhi::BackendType::Auto;
     }
@@ -162,8 +165,44 @@ void ensure_desktop_graphics_cvars(gsr::runtime::Engine& engine) {
     ensure("r_speeds", "0", "Show live renderer performance stats (0/1)");
 }
 
+void save_per_game_settings(const gsr::runtime::Engine& engine) {
+    if (engine.game_folder_path().empty()) return;
+    std::ofstream gf(engine.game_folder_path() / "gsr_config.cfg", std::ios::trunc);
+    if (!gf) return;
+    const auto& con = engine.console();
+    gf << "// GoldSrc Reborn Per-Game Settings (" << engine.game_folder_path().filename().string() << ")\n";
+    gf << "sensitivity " << con.get_string("sensitivity", "1.0") << "\n";
+    gf << "default_fov " << static_cast<int>(std::round(con.get_float("default_fov", 90.0f))) << "\n";
+    gf << "cl_righthand " << (con.get_bool("cl_righthand", true) ? 1 : 0) << "\n";
+    gf << "vm_fov " << con.get_string("vm_fov", "74.0") << "\n";
+    gf << "sv_autobunnyhopping " << (con.get_bool("sv_autobunnyhopping", false) ? 1 : 0) << "\n";
+    gf << "sv_lan " << (con.get_bool("sv_lan", true) ? 1 : 0) << "\n";
+    gf << "mp_roundtime " << con.get_string("mp_roundtime", "2.0") << "\n";
+    gf << "mp_freezetime " << con.get_string("mp_freezetime", "3") << "\n";
+    gf << "mp_startmoney " << con.get_string("mp_startmoney", "800") << "\n";
+    gf << "mp_winlimit " << con.get_string("mp_winlimit", "16") << "\n";
+}
+
+void exec_cfg_file(gsr::runtime::Engine& engine, const std::filesystem::path& path) {
+    std::ifstream f(path);
+    if (!f) return;
+    std::string line;
+    while (std::getline(f, line)) {
+        std::size_t start = 0;
+        while (start < line.size() && std::isspace(static_cast<unsigned char>(line[start]))) ++start;
+        if (start >= line.size()) continue;
+        if (line[start] == '#' || (line[start] == '/' && start + 1 < line.size() && line[start + 1] == '/')) continue;
+        engine.execute_command(line.substr(start));
+    }
+}
+
+void load_per_game_settings(gsr::runtime::Engine& engine) {
+    if (engine.game_folder_path().empty()) return;
+    exec_cfg_file(engine, engine.game_folder_path() / "gsr_config.cfg");
+}
+
 bool save_desktop_settings(const gsr::runtime::Engine& engine) {
-    std::ofstream f("gsr_settings.cfg", std::ios::trunc);
+    std::ofstream f("gsr_engine.cfg", std::ios::trunc);
     if (!f) {
         return false;
     }
@@ -172,15 +211,8 @@ bool save_desktop_settings(const gsr::runtime::Engine& engine) {
     const int rh = std::clamp(static_cast<int>(std::lround(con.get_float("r_height", 720.0f))), 240, 4320);
     const int ng = std::clamp(static_cast<int>(std::lround(con.get_float("net_graph", 0.0f))), 0, 3);
     const auto saved_be = gsr::rhi::parse_backend_type(con.get_string("r_backend", "auto")).value_or(gsr::rhi::BackendType::Auto);
-    f << "// GoldSrc Reborn Desktop Settings\n";
+    f << "// GoldSrc Reborn Global Engine & Graphics Settings\n";
     f << "r_backend " << gsr::rhi::to_string(saved_be == gsr::rhi::BackendType::Null ? gsr::rhi::BackendType::Auto : saved_be) << "\n";
-    f << "sv_lan " << (con.get_bool("sv_lan", true) ? 1 : 0) << "\n";
-    f << "sv_master " << con.get_string("sv_master", "127.0.0.1:27011") << "\n";
-    f << "sv_relay " << con.get_string("sv_relay", "") << "\n";
-    f << "mp_roundtime " << con.get_string("mp_roundtime", "2.0") << "\n";
-    f << "mp_freezetime " << con.get_string("mp_freezetime", "3") << "\n";
-    f << "mp_startmoney " << con.get_string("mp_startmoney", "800") << "\n";
-    f << "mp_winlimit " << con.get_string("mp_winlimit", "16") << "\n";
     f << "r_width " << rw << "\n";
     f << "r_height " << rh << "\n";
     f << "r_fullscreen " << (con.get_bool("r_fullscreen", false) ? 1 : 0) << "\n";
@@ -189,52 +221,40 @@ bool save_desktop_settings(const gsr::runtime::Engine& engine) {
     f << "r_speeds " << (con.get_bool("r_speeds", false) ? 1 : 0) << "\n";
     f << "gl_vsync " << (con.get_bool("gl_vsync", false) ? 1 : 0) << "\n";
     f << "fps_max " << static_cast<int>(std::round(con.get_float("fps_max", 0.0f))) << "\n";
-    f << "default_fov " << static_cast<int>(std::round(con.get_float("default_fov", 90.0f))) << "\n";
     f << "r_texture_filter " << (con.get_bool("r_texture_filter", true) ? 1 : 0) << "\n";
     f << "r_anisotropy " << static_cast<int>(std::round(con.get_float("r_anisotropy", 1.0f))) << "\n";
     f << "r_overbright " << con.get_string("r_overbright", "1.85") << "\n";
     f << "r_dynamic " << (con.get_bool("r_dynamic", true) ? 1 : 0) << "\n";
-    engine.save_multiplayer_stores(".");
     f << "r_fullbright " << (con.get_bool("r_fullbright", false) ? 1 : 0) << "\n";
-    f << "cl_righthand " << (con.get_bool("cl_righthand", true) ? 1 : 0) << "\n";
-    f << "vm_fov " << con.get_string("vm_fov", "74.0") << "\n";
-    f << "sv_autobunnyhopping " << (con.get_bool("sv_autobunnyhopping", false) ? 1 : 0) << "\n";
-    f << "sensitivity " << con.get_string("sensitivity", "1.0") << "\n";
     f << "volume " << con.get_string("volume", "0.80") << "\n";
+    f << "sv_master " << con.get_string("sv_master", "127.0.0.1:27011") << "\n";
+    f << "sv_relay " << con.get_string("sv_relay", "") << "\n";
+    engine.save_multiplayer_stores(".");
+    save_per_game_settings(engine);
     return static_cast<bool>(f);
 }
 
 void load_desktop_settings(gsr::runtime::Engine& engine) {
     engine.load_multiplayer_stores(".");
     ensure_desktop_graphics_cvars(engine);
-    std::ifstream f("gsr_settings.cfg");
-    if (!f) {
-        return;
+    if (std::filesystem::exists("gsr_engine.cfg")) {
+        exec_cfg_file(engine, "gsr_engine.cfg");
+    } else if (std::filesystem::exists("gsr_settings.cfg")) {
+        exec_cfg_file(engine, "gsr_settings.cfg");
     }
-    std::string line;
-    while (std::getline(f, line)) {
-        std::size_t start = 0;
-        while (start < line.size() && std::isspace(static_cast<unsigned char>(line[start]))) {
-            ++start;
-        }
-        if (start >= line.size()) {
-            continue;
-        }
-        if (line[start] == '#' || (line[start] == '/' && start + 1 < line.size() && line[start + 1] == '/')) {
-            continue;
-        }
-        engine.execute_command(line.substr(start));
-    }
+    load_per_game_settings(engine);
 }
 
 struct DesktopMenuController {
-    enum class Page { Main, Maps, SaveLoad, Settings, Graphics, HostServer, JoinServer };
+    enum class Page { Launcher, Main, Maps, SaveLoad, Settings, Graphics, HostServer, JoinServer };
 
     bool open = true;
     int selected = 0;
-    Page page = Page::Main;
+    Page page = Page::Launcher;
+    Page graphics_return_page = Page::Settings;
     int map_page = 0;
     std::string status_notice;
+    std::vector<gsr::runtime::InstalledModInfo> launcher_mods;
 
     void load_saved_valve_folder(gsr::runtime::Engine& engine) {
         if (!engine.game_folder_path().empty()) return;
@@ -259,9 +279,12 @@ struct DesktopMenuController {
     // Returns true if menu was closed; false if it stepped back to Main page
     bool handle_escape(gsr::runtime::Engine& engine) {
         if (page == Page::Graphics) {
-            page = Page::Settings;
+            page = graphics_return_page;
             selected = 0;
             sync_to_engine(engine);
+            return false;
+        }
+        if (page == Page::Launcher) {
             return false;
         }
         if (page != Page::Main) {
@@ -283,12 +306,17 @@ struct DesktopMenuController {
         m.visible = open;
         m.in_game = engine.has_loaded_world();
         m.is_cstrike = (engine.mod_manifest().kind == gsr::formats::ModKind::CounterStrike);
+        m.is_launcher = (page == Page::Launcher);
         m.is_dialog = (page != Page::Main);
         m.title = engine.mod_manifest().game_title.empty() ? "HALF-LIFE" : engine.mod_manifest().game_title;
         for (char& c : m.title) {
             if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
         }
-        if (page == Page::Maps) {
+        if (page == Page::Launcher) {
+            m.subtitle = std::string("LAUNCHER " GSR_VERSION_LABEL "  |  BACKEND: ") +
+                         std::string(gsr::rhi::backend_display_name(engine.active_graphics_backend()));
+            m.dialog_title = "SELECT GAME TO LAUNCH";
+        } else if (page == Page::Maps) {
             m.subtitle = "GOLDSRC REBORN " GSR_VERSION_LABEL "  -  MAP BROWSER";
             m.dialog_title = "CHAPTERS / MAPS";
         } else if (page == Page::SaveLoad) {
@@ -321,7 +349,23 @@ struct DesktopMenuController {
         }
         m.hint_line = "UP/DOWN OR MOUSE  |  ENTER/CLICK SELECT  |  ESC BACK/RESUME  |  F6/F9 SAVE/LOAD  |  F7/F8 VM DEBUG  |  ~ CONSOLE";
 
-        if (page == Page::Main) {
+        if (page == Page::Launcher) {
+            launcher_mods = gsr::runtime::Engine::discover_installed_mods(engine.game_folder_path());
+            for (const auto& mod : launcher_mods) {
+                std::string label = "PLAY: " + mod.display_name + "  [" + mod.dir_name + "]";
+                if (mod.map_count > 0) {
+                    label += "  (" + std::to_string(mod.map_count) + " MAPS)";
+                }
+                m.items.push_back(std::move(label));
+            }
+            if (launcher_mods.empty() && !engine.game_folder_path().empty()) {
+                m.items.push_back("PLAY: " + m.title);
+            }
+            m.items.push_back("PLAY: BUNDLED TEST CHAMBER");
+            m.items.push_back("GRAPHICS SETTINGS...");
+            m.items.push_back("SELECT HALF-LIFE FOLDER...");
+            m.items.push_back("QUIT");
+        } else if (page == Page::Main) {
             const auto& gm = engine.game_menu_entries();
             bool has_change_game = false;
             bool has_maps = false;
@@ -690,7 +734,49 @@ struct DesktopMenuController {
         const std::string cmd = (static_cast<std::size_t>(selected) < cmds.size()) ? cmds[static_cast<std::size_t>(selected)] : "";
         engine.play_ui_sound(true);
 
-        if (page == Page::Main) {
+        if (page == Page::Launcher) {
+            const int mod_count = static_cast<int>(launcher_mods.size());
+            if (selected >= 0 && selected < mod_count) {
+                save_per_game_settings(engine);
+                const auto& mod = launcher_mods[static_cast<std::size_t>(selected)];
+                engine.unload_world();
+                const gsr::u32 cnt = engine.set_game_folder(mod.folder_path);
+                save_valve_folder(engine.game_folder_path());
+                load_per_game_settings(engine);
+                page = Page::Main;
+                selected = 0;
+                status_notice = "LAUNCHED " + mod.display_name + " (" + std::to_string(cnt) + " MAPS)";
+                sync_to_engine(engine);
+                return false;
+            } else if (choice == "PLAY: BUNDLED TEST CHAMBER") {
+                if (engine.load_bundled_testchamber()) {
+                    page = Page::Main;
+                    open = false;
+                    status_notice.clear();
+                }
+            } else if (choice == "GRAPHICS SETTINGS...") {
+                graphics_return_page = Page::Launcher;
+                page = Page::Graphics;
+                selected = 0;
+                status_notice.clear();
+            } else if (choice == "SELECT HALF-LIFE FOLDER...") {
+                if (pick_folder_cb) {
+                    const auto picked = pick_folder_cb();
+                    if (!picked.empty()) {
+                        (void)engine.set_game_folder(picked);
+                        save_valve_folder(engine.game_folder_path());
+                        launcher_mods = gsr::runtime::Engine::discover_installed_mods(engine.game_folder_path());
+                        status_notice = "FOUND " + std::to_string(launcher_mods.size()) + " GAME(S) IN FOLDER";
+                    }
+                }
+            } else if (choice == "QUIT") {
+                return true;
+            } else if (choice.rfind("PLAY: ", 0) == 0) {
+                page = Page::Main;
+                selected = 0;
+                status_notice.clear();
+            }
+        } else if (page == Page::Main) {
             if (cmd == "ResumeGame" || choice == "RESUME GAME" || choice == "Resume Game") {
                 open = false;
                 status_notice.clear();
@@ -731,20 +817,11 @@ struct DesktopMenuController {
                 engine.open_server_browser_dialog(3);
                 status_notice.clear();
             } else if (cmd == "OpenChangeGameDialog" || choice == "SELECT /VALVE/ FOLDER" || choice == "Change Game / Folder") {
-                if (pick_folder_cb) {
-                    const auto picked = pick_folder_cb();
-                    if (!picked.empty()) {
-                        const gsr::u32 count = engine.set_game_folder(picked);
-                        if (count > 0) {
-                            save_valve_folder(engine.game_folder_path());
-                            status_notice = "LOADED " + engine.mod_manifest().game_title + " (" + std::to_string(count) + " MAPS)";
-                        } else {
-                            status_notice = "NO .BSP MAPS FOUND IN SELECTED FOLDER";
-                        }
-                    }
-                } else {
-                    status_notice = "RUN WITH --base=/PATH/TO/HALF-LIFE OR --game=cstrike";
-                }
+                save_per_game_settings(engine);
+                engine.unload_world();
+                page = Page::Launcher;
+                selected = 0;
+                status_notice.clear();
             } else if (cmd == "OpenCreateMultiplayerGameDialog" || choice == "HOST SERVER LOBBY..." || choice == "Create Server") {
                 engine.open_create_server_dialog();
                 status_notice.clear();
@@ -807,6 +884,7 @@ struct DesktopMenuController {
             }
         } else if (page == Page::Settings) {
             if (choice == "GRAPHICS SETTINGS...") {
+                graphics_return_page = Page::Settings;
                 page = Page::Graphics;
                 selected = 0;
                 status_notice.clear();
@@ -1557,13 +1635,16 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             return 0;
         case WM_LBUTTONDOWN:
             if (state && state->engine && !state->engine->is_console_overlay_open()) {
-                const int mx = GET_X_LPARAM(lparam);
-                const int my = GET_Y_LPARAM(lparam);
+                RECT crc{};
+                GetClientRect(hwnd, &crc);
+                const gsr::f32 cw = static_cast<gsr::f32>(std::max<LONG>(1, crc.right - crc.left));
+                const gsr::f32 ch = static_cast<gsr::f32>(std::max<LONG>(1, crc.bottom - crc.top));
+                const gsr::f32 mx = static_cast<gsr::f32>(GET_X_LPARAM(lparam)) * (std::max(1.0f, state->engine->hud().screen_width()) / cw);
+                const gsr::f32 my = static_cast<gsr::f32>(GET_Y_LPARAM(lparam)) * (std::max(1.0f, state->engine->hud().screen_height()) / ch);
                 if (state->engine->is_any_vgui_dialog_open() || state->engine->invite_toast().visible) {
                     bool started = false;
                     std::string clip;
-                    if (state->engine->handle_vgui_dialog_click(
-                            static_cast<gsr::f32>(mx), static_cast<gsr::f32>(my), started, clip)) {
+                    if (state->engine->handle_vgui_dialog_click(mx, my, started, clip)) {
                         if (!clip.empty() && OpenClipboard(hwnd)) {
                             EmptyClipboard();
                             if (HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, clip.size() + 1)) {
@@ -1628,13 +1709,17 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         case WM_MOUSEMOVE:
             if (state && state->engine && !state->engine->is_console_overlay_open()) {
-                const int mx = GET_X_LPARAM(lparam);
-                const int my = GET_Y_LPARAM(lparam);
+                RECT crc{};
+                GetClientRect(hwnd, &crc);
+                const gsr::f32 cw = static_cast<gsr::f32>(std::max<LONG>(1, crc.right - crc.left));
+                const gsr::f32 ch = static_cast<gsr::f32>(std::max<LONG>(1, crc.bottom - crc.top));
+                const gsr::f32 mx = static_cast<gsr::f32>(GET_X_LPARAM(lparam)) * (std::max(1.0f, state->engine->hud().screen_width()) / cw);
+                const gsr::f32 my = static_cast<gsr::f32>(GET_Y_LPARAM(lparam)) * (std::max(1.0f, state->engine->hud().screen_height()) / ch);
                 if (state->menu.open) {
                     const int hit = state->engine->hud().hit_test_main_menu(
                         state->engine->main_menu_state(),
-                        static_cast<gsr::f32>(mx),
-                        static_cast<gsr::f32>(my)
+                        mx,
+                        my
                     );
                     if (hit >= 0 && hit != state->menu.selected) {
                         state->menu.selected = hit;
@@ -1804,6 +1889,9 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
     }
     state.engine = &engine;
     load_desktop_settings(engine);
+    if (!config.initial_map_path.empty() || (!config.game_dir.empty() && config.game_dir != "valve")) {
+        state.menu.page = DesktopMenuController::Page::Main;
+    }
     state.menu.load_saved_valve_folder(engine);
 
     for (const auto& cmd : startup_cmds) {
@@ -2131,6 +2219,9 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
     }
     DesktopMenuController menu{};
     load_desktop_settings(engine);
+    if (!config.initial_map_path.empty() || (!config.game_dir.empty() && config.game_dir != "valve")) {
+        menu.page = DesktopMenuController::Page::Main;
+    }
     menu.load_saved_valve_folder(engine);
     for (const auto& cmd : startup_cmds) engine.execute_command(cmd);
 
@@ -2447,12 +2538,16 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                 }
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button1) {
                 if (!engine.is_console_overlay_open()) {
+                    XWindowAttributes wa{};
+                    XGetWindowAttributes(dpy, win, &wa);
+                    const gsr::f32 xw = static_cast<gsr::f32>(std::max(1, wa.width));
+                    const gsr::f32 xh = static_cast<gsr::f32>(std::max(1, wa.height));
+                    const gsr::f32 mx = static_cast<gsr::f32>(ev.xbutton.x) * (std::max(1.0f, engine.hud().screen_width()) / xw);
+                    const gsr::f32 my = static_cast<gsr::f32>(ev.xbutton.y) * (std::max(1.0f, engine.hud().screen_height()) / xh);
                     bool started = false;
                     std::string clip;
                     if ((engine.is_any_vgui_dialog_open() || engine.invite_toast().visible) &&
-                        engine.handle_vgui_dialog_click(
-                            static_cast<gsr::f32>(ev.xbutton.x),
-                            static_cast<gsr::f32>(ev.xbutton.y), started, clip)) {
+                        engine.handle_vgui_dialog_click(mx, my, started, clip)) {
                         if (started) {
                             menu.open = false;
                             save_desktop_settings(engine);
@@ -2461,9 +2556,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                         }
                     } else if (menu.open) {
                         const int hit = engine.hud().hit_test_main_menu(
-                            engine.main_menu_state(),
-                            static_cast<gsr::f32>(ev.xbutton.x),
-                            static_cast<gsr::f32>(ev.xbutton.y)
+                            engine.main_menu_state(), mx, my
                         );
                         if (hit >= 0) {
                             menu.selected = hit;
@@ -2493,10 +2586,14 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                 }
             } else if (ev.type == MotionNotify && !engine.is_console_overlay_open()) {
                 if (menu.open) {
+                    XWindowAttributes wa{};
+                    XGetWindowAttributes(dpy, win, &wa);
+                    const gsr::f32 xw = static_cast<gsr::f32>(std::max(1, wa.width));
+                    const gsr::f32 xh = static_cast<gsr::f32>(std::max(1, wa.height));
+                    const gsr::f32 mx = static_cast<gsr::f32>(ev.xmotion.x) * (std::max(1.0f, engine.hud().screen_width()) / xw);
+                    const gsr::f32 my = static_cast<gsr::f32>(ev.xmotion.y) * (std::max(1.0f, engine.hud().screen_height()) / xh);
                     const int hit = engine.hud().hit_test_main_menu(
-                        engine.main_menu_state(),
-                        static_cast<gsr::f32>(ev.xmotion.x),
-                        static_cast<gsr::f32>(ev.xmotion.y)
+                        engine.main_menu_state(), mx, my
                     );
                     if (hit >= 0 && hit != menu.selected) {
                         menu.selected = hit;

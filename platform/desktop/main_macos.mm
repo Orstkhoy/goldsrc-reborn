@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.9.4"
+#define GSR_VERSION_LABEL "v0.9.5"
 #endif
 
 #if __has_feature(modules)

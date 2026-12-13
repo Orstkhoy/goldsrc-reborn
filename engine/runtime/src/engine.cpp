@@ -2010,7 +2010,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             std::istringstream iss(org_it->second);
             if (!(iss >> org_g.x >> org_g.y >> org_g.z)) continue;
         }
-        if (has_collision) {
+        if (has_collision && cls != "item_suit") {
             const Vec3 start_g{org_g.x, org_g.y, org_g.z + 4.0f};
             const Vec3 end_g{org_g.x, org_g.y, org_g.z - 256.0f};
             const auto tr = next_collision.trace_hull(start_g, end_g, 0u);
@@ -2131,7 +2131,10 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         inst.vertex_offset = static_cast<u32>(mesh.vertices.size());
 
         bool loaded_mdl = false;
-        auto npc_mit = mdl_cache.find(mdl_key);
+        const std::string npc_cache_key = (npc.body > 0)
+            ? (mdl_key + "#b" + std::to_string(npc.body))
+            : mdl_key;
+        auto npc_mit = mdl_cache.find(npc_cache_key);
         if (npc_mit == mdl_cache.end()) {
             if (auto mdl_bytes = load_asset_bytes(mdl_key, wad_search_dirs, mem_assets); mdl_bytes) {
                 std::vector<u8> tex_mdl_bytes;
@@ -2156,9 +2159,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                         seq_spans.emplace_back(buf);
                     }
                 }
-                if (auto parsed = formats::parse_mdl10(mdl_bytes.value(), tex_mdl_bytes, seq_spans);
+                if (auto parsed = formats::parse_mdl10(mdl_bytes.value(), tex_mdl_bytes, seq_spans, npc.body);
                     parsed && !parsed.value().vertices.empty() && !parsed.value().indices.empty()) {
-                    npc_mit = mdl_cache.emplace(mdl_key, std::move(parsed).value()).first;
+                    npc_mit = mdl_cache.emplace(npc_cache_key, std::move(parsed).value()).first;
                 }
             }
         }
@@ -2773,6 +2776,8 @@ void Engine::update_animated_studios(f32 time_seconds) {
                             seq_idx = find_seq(inst.model, {"attack", "shoot", "bite", "jump", "claw", "zap"}).value_or(0u);
                         } else if (npc.state == world::NpcState::Chase) {
                             seq_idx = find_seq(inst.model, {"run", "walk", "scurry"}).value_or(0u);
+                        } else if (npc.moving) {
+                            seq_idx = find_seq(inst.model, {"walk", "run", "scurry", "limp"}).value_or(0u);
                         } else {
                             seq_idx = find_seq(inst.model, {"idle", "stand"}).value_or(0u);
                         }
@@ -4437,6 +4442,153 @@ void Engine::disconnect_multiplayer() {
     }
 }
 
+std::vector<InstalledModInfo> Engine::discover_installed_mods(const std::filesystem::path& root_or_mod_dir) {
+    std::vector<InstalledModInfo> mods;
+    std::error_code ec;
+    if (root_or_mod_dir.empty() || !std::filesystem::exists(root_or_mod_dir, ec)) {
+        return mods;
+    }
+
+    auto count_maps = [](const std::filesystem::path& mod_dir) -> std::size_t {
+        std::error_code mec;
+        std::size_t n = 0;
+        const auto maps_dir = mod_dir / "maps";
+        if (std::filesystem::is_directory(maps_dir, mec)) {
+            for (const auto& entry : std::filesystem::directory_iterator(maps_dir, mec)) {
+                if (entry.is_regular_file(mec)) {
+                    const auto ext = formats::to_lower_ascii(entry.path().extension().string());
+                    if (ext == ".bsp") ++n;
+                }
+            }
+        }
+        return n;
+    };
+
+    auto parse_game_title = [](const std::filesystem::path& mod_dir, const std::string& fallback_name) -> std::string {
+        std::ifstream f(mod_dir / "liblist.gam");
+        if (f) {
+            std::string line;
+            while (std::getline(f, line)) {
+                const auto low = formats::to_lower_ascii(line);
+                if (low.find("game ") == 0 || low.find("game\t") == 0) {
+                    const auto q1 = line.find('"');
+                    if (q1 != std::string::npos) {
+                        const auto q2 = line.find('"', q1 + 1);
+                        if (q2 != std::string::npos && q2 > q1 + 1) {
+                            return line.substr(q1 + 1, q2 - q1 - 1);
+                        }
+                    }
+                }
+            }
+        }
+        const auto low_dir = formats::to_lower_ascii(fallback_name);
+        if (low_dir == "valve") return "Half-Life";
+        if (low_dir == "cstrike") return "Counter-Strike 1.6";
+        if (low_dir == "czero") return "Counter-Strike: Condition Zero";
+        if (low_dir == "gearbox") return "Half-Life: Opposing Force";
+        if (low_dir == "bshift") return "Half-Life: Blue Shift";
+        if (low_dir == "tfc") return "Team Fortress Classic";
+        if (low_dir == "dod") return "Day of Defeat";
+        if (low_dir == "dmc") return "Deathmatch Classic";
+        if (low_dir == "ricochet") return "Ricochet";
+        return fallback_name;
+    };
+
+    auto is_mod_dir = [&](const std::filesystem::path& p) -> bool {
+        if (!std::filesystem::is_directory(p, ec)) return false;
+        const std::string name_low = formats::to_lower_ascii(p.filename().string());
+        if (name_low.empty() || name_low[0] == '.' || name_low == "platform" ||
+            name_low == "valve_hd" || name_low == "cstrike_hd" ||
+            name_low == "valve_addon" || name_low == "cstrike_addon" ||
+            name_low == "valve_downloads" || name_low == "cstrike_downloads" ||
+            name_low == "gldrv" || name_low == "logs" || name_low == "config" ||
+            name_low == "save" || name_low == "steamapps") {
+            return false;
+        }
+        if (std::filesystem::exists(p / "liblist.gam", ec)) return true;
+        if (name_low == "valve" || name_low == "cstrike" || name_low == "czero" ||
+            name_low == "gearbox" || name_low == "bshift" || name_low == "tfc" || name_low == "dod") {
+            return std::filesystem::is_directory(p / "maps", ec) || std::filesystem::exists(p / "halflife.wad", ec);
+        }
+        return false;
+    };
+
+    // Determine HL root directory (if user pointed directly at valve/ or cstrike/, step up to parent)
+    std::filesystem::path scan_root = root_or_mod_dir;
+    if (is_mod_dir(root_or_mod_dir) && root_or_mod_dir.has_parent_path()) {
+        const auto parent = root_or_mod_dir.parent_path();
+        if (std::filesystem::exists(parent / "valve", ec) || std::filesystem::exists(parent / "cstrike", ec)) {
+            scan_root = parent;
+        }
+    }
+
+    if (std::filesystem::is_directory(scan_root, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(scan_root, ec)) {
+            if (!is_mod_dir(entry.path())) continue;
+            InstalledModInfo info{};
+            info.dir_name = entry.path().filename().string();
+            info.display_name = parse_game_title(entry.path(), info.dir_name);
+            info.folder_path = entry.path();
+            info.map_count = count_maps(entry.path());
+            mods.push_back(std::move(info));
+        }
+    }
+
+    if (mods.empty() && is_mod_dir(root_or_mod_dir)) {
+        InstalledModInfo info{};
+        info.dir_name = root_or_mod_dir.filename().string();
+        info.display_name = parse_game_title(root_or_mod_dir, info.dir_name);
+        info.folder_path = root_or_mod_dir;
+        info.map_count = count_maps(root_or_mod_dir);
+        mods.push_back(std::move(info));
+    }
+
+    // Sort priority: Half-Life (valve), Counter-Strike (cstrike), then official expansions, then alphabetical
+    auto priority = [](const std::string& d) -> int {
+        const auto low = formats::to_lower_ascii(d);
+        if (low == "valve") return 0;
+        if (low == "cstrike") return 1;
+        if (low == "czero") return 2;
+        if (low == "gearbox") return 3;
+        if (low == "bshift") return 4;
+        if (low == "tfc") return 5;
+        if (low == "dod") return 6;
+        return 10;
+    };
+    std::sort(mods.begin(), mods.end(), [&](const InstalledModInfo& a, const InstalledModInfo& b) {
+        const int pa = priority(a.dir_name);
+        const int pb = priority(b.dir_name);
+        if (pa != pb) return pa < pb;
+        return formats::to_lower_ascii(a.display_name) < formats::to_lower_ascii(b.display_name);
+    });
+    return mods;
+}
+
+void Engine::cycle_spectator_cam_mode() noexcept {
+    const u8 next = static_cast<u8>((static_cast<u8>(spec_cam_mode_) + 1u) % 3u);
+    spec_cam_mode_ = static_cast<SpectatorCamMode>(next);
+}
+
+void Engine::cycle_spectator_target(int delta) noexcept {
+    const auto& bots = cs_match_.bots();
+    if (bots.empty()) {
+        spec_target_idx_ = 0;
+        return;
+    }
+    const int n = static_cast<int>(bots.size());
+    const int step = (delta >= 0) ? 1 : -1;
+    int cur = spec_target_idx_;
+    if (cur < 0 || cur >= n) cur = 0;
+    for (int i = 0; i < n; ++i) {
+        cur = (cur + step + n) % n;
+        if (bots[static_cast<std::size_t>(cur)].alive) {
+            spec_target_idx_ = cur;
+            return;
+        }
+    }
+    spec_target_idx_ = (spec_target_idx_ + step + n) % n;
+}
+
 bool Engine::is_hl1_campaign_map(std::string_view map_name) noexcept {
     if (map_name.empty()) return false;
     std::string base = formats::to_lower_ascii(std::filesystem::path(map_name).filename().string());
@@ -5757,9 +5909,97 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         } else if ((cmd.jump || cmd.fire) && !cs_spectating_ && !(is_cs_mode && !cs_match_.bots().empty())) {
             respawn_player();
         }
-        audio_.update_listener(player_.eye_position_yup(), cmd.yaw, cmd.pitch);
+
+        // CS 1.6 Spectator Camera Controller (Space: cycle mode, LMB/RMB: cycle target, WASD in Free Look)
+        spec_cam_active_ = (is_cs_mode && (cs_spectating_ || !cs_match_.bots().empty()));
+        if (spec_cam_active_) {
+            if (cmd.jump && !spec_prev_jump_) {
+                cycle_spectator_cam_mode();
+            }
+            if (cmd.fire && !spec_prev_fire_) {
+                cycle_spectator_target(+1);
+            }
+            if (cmd.alt_fire && !spec_prev_alt_fire_) {
+                cycle_spectator_target(-1);
+            }
+            spec_prev_jump_ = cmd.jump;
+            spec_prev_fire_ = cmd.fire;
+            spec_prev_alt_fire_ = cmd.alt_fire;
+
+            const auto& bots = cs_match_.bots();
+            const world::CsBot* target = nullptr;
+            if (!bots.empty()) {
+                if (spec_target_idx_ < 0 || spec_target_idx_ >= static_cast<int>(bots.size()) ||
+                    !bots[static_cast<std::size_t>(spec_target_idx_)].alive) {
+                    for (std::size_t bi = 0; bi < bots.size(); ++bi) {
+                        if (bots[bi].alive) {
+                            spec_target_idx_ = static_cast<int>(bi);
+                            break;
+                        }
+                    }
+                }
+                if (spec_target_idx_ >= 0 && spec_target_idx_ < static_cast<int>(bots.size())) {
+                    target = &bots[static_cast<std::size_t>(spec_target_idx_)];
+                }
+            }
+
+            if (spec_cam_mode_ == SpectatorCamMode::FreeLook || target == nullptr) {
+                const f32 speed = cmd.crouch ? 240.0f : 560.0f;
+                const f32 cp = std::cos(cmd.pitch);
+                const Vec3 fwd{cp * std::sin(cmd.yaw), std::sin(cmd.pitch), -cp * std::cos(cmd.yaw)};
+                const Vec3 right{std::cos(cmd.yaw), 0.0f, std::sin(cmd.yaw)};
+                if (spec_cam_eye_yup_.x == 0.0f && spec_cam_eye_yup_.y == 0.0f && spec_cam_eye_yup_.z == 0.0f) {
+                    spec_cam_eye_yup_ = player_.eye_position_yup();
+                }
+                spec_cam_eye_yup_.x += (fwd.x * cmd.forward + right.x * cmd.right) * speed * dt;
+                spec_cam_eye_yup_.y += (fwd.y * cmd.forward + right.y * cmd.right) * speed * dt;
+                spec_cam_eye_yup_.z += (fwd.z * cmd.forward + right.z * cmd.right) * speed * dt;
+                spec_cam_yaw_ = cmd.yaw;
+                spec_cam_pitch_ = cmd.pitch;
+                spec_target_name_.clear();
+                spec_target_hp_ = 0;
+                spec_target_team_ = 0;
+            } else {
+                spec_target_name_ = target->name;
+                spec_target_hp_ = static_cast<int>(std::max(0.0f, target->health));
+                spec_target_team_ = target->team;
+                const Vec3 bot_eye_g{target->pos_g.x, target->pos_g.y, target->pos_g.z + 28.0f};
+                const Vec3 bot_eye_yup = physics::BspCollisionWorld::goldsrc_to_yup(bot_eye_g);
+                if (spec_cam_mode_ == SpectatorCamMode::FirstPerson) {
+                    spec_cam_eye_yup_ = bot_eye_yup;
+                    spec_cam_yaw_ = target->yaw_rad;
+                    spec_cam_pitch_ = 0.0f;
+                } else {
+                    // Third-Person Chase Cam (player mouse orbits around bot, wall-clamped via trace_hull)
+                    const f32 cp = std::cos(cmd.pitch);
+                    const Vec3 look_yup{cp * std::sin(cmd.yaw), std::sin(cmd.pitch), -cp * std::cos(cmd.yaw)};
+                    const f32 chase_dist = 92.0f;
+                    const Vec3 desired_yup{
+                        bot_eye_yup.x - look_yup.x * chase_dist,
+                        bot_eye_yup.y - look_yup.y * chase_dist + 12.0f,
+                        bot_eye_yup.z - look_yup.z * chase_dist
+                    };
+                    const Vec3 desired_g = physics::BspCollisionWorld::yup_to_goldsrc(desired_yup);
+                    const auto tr = collision_.trace_hull(bot_eye_g, desired_g, 0u);
+                    const Vec3 clamped_g = (tr.fraction < 1.0f && !tr.all_solid)
+                        ? Vec3{
+                            bot_eye_g.x + (desired_g.x - bot_eye_g.x) * std::max(0.15f, tr.fraction - 0.08f),
+                            bot_eye_g.y + (desired_g.y - bot_eye_g.y) * std::max(0.15f, tr.fraction - 0.08f),
+                            bot_eye_g.z + (desired_g.z - bot_eye_g.z) * std::max(0.15f, tr.fraction - 0.08f)
+                          }
+                        : desired_g;
+                    spec_cam_eye_yup_ = physics::BspCollisionWorld::goldsrc_to_yup(clamped_g);
+                    spec_cam_yaw_ = cmd.yaw;
+                    spec_cam_pitch_ = cmd.pitch;
+                }
+            }
+            audio_.update_listener(spec_cam_eye_yup_, spec_cam_yaw_, spec_cam_pitch_);
+        } else {
+            audio_.update_listener(player_.eye_position_yup(), cmd.yaw, cmd.pitch);
+        }
         return;
     }
+    spec_cam_active_ = false;
 
     physics::MoveParams mp{};
     mp.gravity          = console_.get_float("sv_gravity", 800.0f);
@@ -5868,26 +6108,43 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     const auto& ev = player_.last_events();
     const bool footsteps_on = console_.get_bool("snd_footsteps", true);
     if (footsteps_on) {
+        static constexpr const char* kStepWavs[4] = {
+            "player/pl_step1.wav", "player/pl_step2.wav", "player/pl_step3.wav", "player/pl_step4.wav"
+        };
+        static constexpr const char* kLadderWavs[4] = {
+            "player/pl_ladder1.wav", "player/pl_ladder2.wav", "player/pl_ladder3.wav", "player/pl_ladder4.wav"
+        };
+        static constexpr const char* kWadeWavs[4] = {
+            "player/pl_wade1.wav", "player/pl_wade2.wav", "player/pl_wade3.wav", "player/pl_wade4.wav"
+        };
         if (ev.jumped) {
-            play_sound_auto({"player/pl_jump1.wav", {}, false, 0.55f, 1.0f});
+            // Authentic GoldSrc HL1 / CS 1.6 uses subtle concrete push-off step on jump (no synthetic boing)
+            const u32 idx = (++footstep_toggle_) & 3u;
+            play_sound_auto({kStepWavs[idx], {}, false, 0.40f, 1.04f});
         }
         if (ev.landed) {
-            const f32 vol = std::clamp(ev.land_speed / 500.0f, 0.30f, 0.95f);
-            play_sound_auto({"player/pl_land1.wav", {}, false, vol, 1.0f});
+            if (ev.land_speed > 580.0f) {
+                play_sound_auto({((++footstep_toggle_) & 1u) ? "player/pl_fallpain1.wav" : "player/pl_fallpain3.wav", {}, false, 0.85f, 1.0f});
+            } else {
+                const f32 vol = std::clamp(ev.land_speed / 460.0f, 0.35f, 0.85f);
+                const u32 idx = (++footstep_toggle_) & 3u;
+                play_sound_auto({kStepWavs[idx], {}, false, vol, 0.92f});
+            }
         }
         if (ev.entered_water || ev.exited_water) {
-            play_sound_auto({"player/pl_splash1.wav", {}, false, 0.72f, ev.entered_water ? 1.0f : 1.15f});
+            play_sound_auto({ev.entered_water ? "player/pl_splash1.wav" : "player/pl_splash2.wav", {}, false, 0.72f, 1.0f});
         }
         if (ev.footstep) {
-            const bool alt = ((++footstep_toggle_) & 1u) != 0;
-            play_sound_auto({alt ? "player/pl_step1.wav" : "player/pl_step2.wav", {}, false, 0.45f, alt ? 0.97f : 1.04f});
+            const u32 idx = (++footstep_toggle_) & 3u;
+            play_sound_auto({kStepWavs[idx], {}, false, 0.48f, (idx & 1u) ? 0.98f : 1.03f});
         }
         if (ev.ladder_step) {
-            const bool alt = ((++footstep_toggle_) & 1u) != 0;
-            play_sound_auto({"player/pl_ladder1.wav", {}, false, 0.52f, alt ? 0.95f : 1.06f});
+            const u32 idx = (++footstep_toggle_) & 3u;
+            play_sound_auto({kLadderWavs[idx], {}, false, 0.54f, (idx & 1u) ? 0.97f : 1.04f});
         }
         if (ev.water_step) {
-            play_sound_auto({"player/pl_wade1.wav", {}, false, 0.50f, 1.0f});
+            const u32 idx = (++footstep_toggle_) & 3u;
+            play_sound_auto({kWadeWavs[idx], {}, false, 0.52f, 1.0f});
         }
     }
 
@@ -6286,6 +6543,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             trigger_screen_flash(0.95f, 0.76f, 0.22f, 0.26f);
         } else if (pk.kind == world::PickupKind::Suit) {
             has_suit_ = true;
+            world_sim_.set_player_has_suit(true);
             if (suit_f_ < 25.0f) {
                 suit_f_ = 25.0f;
                 hud_suit_ = 25;
@@ -6739,6 +6997,7 @@ void Engine::resize(u32 width, u32 height) {
     if (initialized_ && device_) {
         device_->resize(width, height);
     }
+    hud_.set_screen_size(static_cast<f32>(std::max(1u, width)), static_cast<f32>(std::max(1u, height)));
 }
 
 bool Engine::render_frame(const rhi::FrameInput& input) {
@@ -6798,6 +7057,14 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     update_viewmodel_animation();
     last_frame_time_ = effective.time_seconds;
 
+    // Apply CS 1.6 Spectator Camera override (First-Person / Third-Person Chase / Free Look)
+    if (spec_cam_active_ && has_world_) {
+        effective.use_free_camera = true;
+        effective.camera_position = spec_cam_eye_yup_;
+        effective.camera_yaw = spec_cam_yaw_;
+        effective.camera_pitch = spec_cam_pitch_;
+    }
+
     // Populate 3D first-person viewmodel bob, recoil kick & reload dip (ModArsenal or HL1 WeaponArsenal)
     const bool mod_wep = mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr;
     const f32 bob_ph = mod_wep ? mod_arsenal_.bob_phase() : weapons_.bob_phase();
@@ -6843,7 +7110,15 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         st.suit = hud_suit_;
         st.is_scoped = sniper_scoped;
         st.is_dead = player_dead_;
-        st.mp_spectating = cs_spectating_;
+        st.mp_spectating = cs_spectating_ || spec_cam_active_;
+        if (spec_cam_active_) {
+            st.spectator_mode_label = (spec_cam_mode_ == SpectatorCamMode::FirstPerson)
+                ? "FIRST PERSON"
+                : ((spec_cam_mode_ == SpectatorCamMode::ThirdPerson) ? "CHASE CAM" : "FREE LOOK");
+            st.spectator_target_name = spec_target_name_;
+            st.spectator_target_hp = spec_target_hp_;
+            st.spectator_target_team = spec_target_team_;
+        }
         if (mod_wep) {
             const auto* mdef = mod_arsenal_.active_def();
             const auto* mslot = mod_arsenal_.active_slot_state();
@@ -6997,7 +7272,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                     }
                 }
             }
-            // Populate dynamic 1..5 mod weapon slot bar
+            // Populate dynamic 1..5 mod weapon slot bar + authentic sprite icon keys + ammo ratios
             const auto owned = mod_arsenal_.owned_weapons();
             for (u8 s = 1; s <= 5; ++s) {
                 for (u32 idx : owned) {
@@ -7007,6 +7282,19 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                             st.active_slot_bar_index = static_cast<int>(st.weapon_slots_bar.size());
                         }
                         st.weapon_slots_bar.push_back("[" + std::to_string(s) + "] " + d.display_name.substr(0, 10));
+                        std::string spr = d.classname;
+                        if (spr.rfind("weapon_", 0) == 0) spr = spr.substr(7);
+                        st.weapon_slots_sprites.push_back(spr);
+                        f32 ratio = 1.0f;
+                        if (!d.melee && d.clip_size > 0) {
+                            const auto* sl = mod_arsenal_.slot_state(idx);
+                            if (sl) {
+                                const int tot = sl->clip + sl->reserve;
+                                const int cap = std::max(1, d.clip_size + d.max_reserve);
+                                ratio = std::clamp(static_cast<f32>(tot) / static_cast<f32>(cap), 0.0f, 1.0f);
+                            }
+                        }
+                        st.weapon_slots_ammo_ratio.push_back(ratio);
                         break;
                     }
                 }
@@ -7023,6 +7311,37 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             st.is_reloading = weapons_.is_reloading();
             st.muzzle_flash = weapons_.muzzle_flash_active();
             st.weapon_name = spec.display_name;
+
+            // Populate authentic HL1 weapon bucket bar (1..5) with sprites/hud.txt icon names
+            static constexpr std::pair<world::WeaponId, const char*> kHl1Buckets[] = {
+                {world::WeaponId::Crowbar, "weapon_crowbar"},
+                {world::WeaponId::Handgun9mm, "weapon_9mmhandgun"},
+                {world::WeaponId::Magnum357, "weapon_357"},
+                {world::WeaponId::Mp5, "weapon_9mmar"},
+                {world::WeaponId::Shotgun, "weapon_shotgun"},
+                {world::WeaponId::Crossbow, "weapon_crossbow"},
+                {world::WeaponId::Rpg, "weapon_rpg"},
+                {world::WeaponId::Gauss, "weapon_gauss"},
+                {world::WeaponId::Egon, "weapon_egon"},
+                {world::WeaponId::HandGrenade, "weapon_handgrenade"},
+            };
+            for (const auto& [wid, spr_name] : kHl1Buckets) {
+                const auto& wsl = weapons_.slot(wid);
+                if (!wsl.owned) continue;
+                const auto& wsp = world::weapon_spec(wid);
+                if (wid == weapons_.active_weapon()) {
+                    st.active_slot_bar_index = static_cast<int>(st.weapon_slots_bar.size());
+                }
+                st.weapon_slots_bar.push_back(std::string(wsp.display_name).substr(0, 12));
+                st.weapon_slots_sprites.push_back(spr_name);
+                f32 ratio = 1.0f;
+                if (!wsp.melee && (wsp.clip_size > 0 || wsp.max_reserve > 0)) {
+                    const int tot = std::max(0, wsl.clip) + std::max(0, wsl.reserve);
+                    const int cap = std::max(1, wsp.clip_size + wsp.max_reserve);
+                    ratio = std::clamp(static_cast<f32>(tot) / static_cast<f32>(cap), 0.0f, 1.0f);
+                }
+                st.weapon_slots_ammo_ratio.push_back(ratio);
+            }
         }
         st.flash_r = flash_rgba_[0];
         st.flash_g = flash_rgba_[1];

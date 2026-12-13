@@ -40,8 +40,12 @@ Vec3 clip_velocity(Vec3 in, Vec3 normal) noexcept {
 void PlayerMove::spawn_at_yup(Vec3 eye_pos_yup, f32 /*yaw_rad*/) noexcept {
     const Vec3 eye_g = BspCollisionWorld::yup_to_goldsrc(eye_pos_yup);
     origin_ = {eye_g.x, eye_g.y, eye_g.z - kEyeStand};
+    prev_origin_ = origin_;
     velocity_ = {0.0f, 0.0f, 0.0f};
     eye_height_ = kEyeStand;
+    prev_eye_height_ = kEyeStand;
+    step_accum_ = 0.0f;
+    pending_jump_ = false;
     step_distance_ = 0.0f;
     crouching_ = false;
     on_ground_ = false;
@@ -56,6 +60,10 @@ void PlayerMove::spawn_at_yup(Vec3 eye_pos_yup, f32 /*yaw_rad*/) noexcept {
 void PlayerMove::teleport_to_yup(Vec3 eye_pos_yup) noexcept {
     const Vec3 eye_g = BspCollisionWorld::yup_to_goldsrc(eye_pos_yup);
     origin_ = {eye_g.x, eye_g.y, eye_g.z - eye_height_};
+    prev_origin_ = origin_;
+    prev_eye_height_ = eye_height_;
+    step_accum_ = 0.0f;
+    pending_jump_ = false;
     velocity_ = {0.0f, 0.0f, 0.0f};
     on_ground_ = false;
     on_ladder_ = false;
@@ -69,10 +77,21 @@ void PlayerMove::translate_goldsrc(Vec3 delta_goldsrc) noexcept {
     origin_.x += delta_goldsrc.x;
     origin_.y += delta_goldsrc.y;
     origin_.z += delta_goldsrc.z;
+    prev_origin_.x += delta_goldsrc.x;
+    prev_origin_.y += delta_goldsrc.y;
+    prev_origin_.z += delta_goldsrc.z;
 }
 
 Vec3 PlayerMove::eye_position_yup() const noexcept {
-    return BspCollisionWorld::goldsrc_to_yup({origin_.x, origin_.y, origin_.z + eye_height_});
+    constexpr f32 kFixedStep = 0.01f; // 100 Hz GoldSrc physics tick
+    const f32 a = noclip_ ? 1.0f : std::clamp(step_accum_ / kFixedStep, 0.0f, 1.0f);
+    const Vec3 interp{
+        prev_origin_.x + (origin_.x - prev_origin_.x) * a,
+        prev_origin_.y + (origin_.y - prev_origin_.y) * a,
+        prev_origin_.z + (origin_.z - prev_origin_.z) * a
+    };
+    const f32 eye_h = prev_eye_height_ + (eye_height_ - prev_eye_height_) * a;
+    return BspCollisionWorld::goldsrc_to_yup({interp.x, interp.y, interp.z + eye_h});
 }
 
 f32 PlayerMove::horizontal_speed_ups() const noexcept {
@@ -469,14 +488,54 @@ void PlayerMove::check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept {
 
 void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept {
     last_events_ = {};
-    struct JumpEdgeGuard { bool& dst; bool val; ~JumpEdgeGuard() { dst = val; } } jump_guard{prev_jump_, cmd.jump};
     if (!std::isfinite(dt) || dt <= 0.0f) return;
     dt = std::min(dt, 0.05f);
 
     if (noclip_ || !world.valid()) {
         step_noclip(cmd, dt);
+        prev_origin_ = origin_;
+        prev_eye_height_ = eye_height_;
+        step_accum_ = 0.0f;
+        prev_jump_ = cmd.jump;
         return;
     }
+
+    // Fixed 100 Hz (10 ms) GoldSrc physics tick so 30 FPS, 100 FPS, and 5000 FPS
+    // produce identical jump height, air acceleration, friction, and surfing physics.
+    constexpr f32 kFixedStep = 0.01f;
+    pending_jump_ = pending_jump_ || cmd.jump;
+    step_accum_ = std::min(step_accum_ + dt, kFixedStep * 6.0f);
+
+    MoveEvents merged{};
+    int substeps = 0;
+    while (step_accum_ >= kFixedStep - 1e-6f && substeps < 6) {
+        step_accum_ = std::max(0.0f, step_accum_ - kFixedStep);
+        prev_origin_ = origin_;
+        prev_eye_height_ = eye_height_;
+
+        MoveCommand sub_cmd = cmd;
+        sub_cmd.jump = cmd.jump || pending_jump_;
+        pending_jump_ = false;
+
+        last_events_ = {};
+        step_fixed(world, sub_cmd, kFixedStep);
+
+        merged.jumped        = merged.jumped        || last_events_.jumped;
+        merged.long_jumped   = merged.long_jumped   || last_events_.long_jumped;
+        merged.landed        = merged.landed        || last_events_.landed;
+        merged.footstep      = merged.footstep      || last_events_.footstep;
+        merged.ladder_step   = merged.ladder_step   || last_events_.ladder_step;
+        merged.water_step    = merged.water_step    || last_events_.water_step;
+        merged.entered_water = merged.entered_water || last_events_.entered_water;
+        merged.exited_water  = merged.exited_water  || last_events_.exited_water;
+        merged.land_speed    = std::max(merged.land_speed, last_events_.land_speed);
+        ++substeps;
+    }
+    last_events_ = merged;
+}
+
+void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept {
+    struct JumpEdgeGuard { bool& dst; bool val; ~JumpEdgeGuard() { dst = val; } } jump_guard{prev_jump_, cmd.jump};
 
     if (ladder_detach_timer_ > 0.0f) {
         ladder_detach_timer_ = std::max(0.0f, ladder_detach_timer_ - dt);
