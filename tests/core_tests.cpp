@@ -4391,6 +4391,161 @@ void test_v097_multiplayer_and_cs_overhaul() {
     }
 }
 
+
+static void test_v0971_deathmatch_multiplayer_and_spectator_hotfix() {
+    using namespace gsr;
+
+    // 1. #21: HL1 Deathmatch starting loadout gives ONLY Crowbar + 9mm Handgun (17/68)
+    {
+        world::WeaponArsenal wa;
+        wa.reset_deathmatch_loadout();
+        expect(wa.slot(world::WeaponId::Crowbar).owned, "v0.9.7.1 (#21): DM loadout owns Crowbar");
+        expect(wa.slot(world::WeaponId::Handgun9mm).owned, "v0.9.7.1 (#21): DM loadout owns 9mm Handgun");
+        expect(wa.slot(world::WeaponId::Handgun9mm).clip == 17, "v0.9.7.1 (#21): DM 9mm clip is 17");
+        expect(wa.slot(world::WeaponId::Handgun9mm).reserve == 68, "v0.9.7.1 (#21): DM 9mm reserve is 68");
+        expect(!wa.slot(world::WeaponId::Mp5).owned, "v0.9.7.1 (#21): DM loadout does not start with MP5");
+        expect(!wa.slot(world::WeaponId::Shotgun).owned, "v0.9.7.1 (#21): DM loadout does not start with Shotgun");
+        expect(!wa.slot(world::WeaponId::Rpg).owned, "v0.9.7.1 (#21): DM loadout does not start with RPG");
+    }
+
+    // 2. #21: HL1 Deathmatch bots use authentic HL1 weapons (never CS USP .45 / Glock 18)
+    {
+        world::CsMatchSystem dm;
+        dm.set_deathmatch_mode(true);
+        for (int i = 0; i < 6; ++i) {
+            (void)dm.add_bot(0u, 1u, true);
+        }
+        bool any_non_pistol = false;
+        for (const auto& b : dm.bots()) {
+            expect(b.weapon_name != "USP .45" && b.weapon_name != "Glock 18",
+                   "v0.9.7.1 (#21): HL1 DM bot never uses CS USP .45 or Glock 18");
+            if (b.weapon_classname != "weapon_9mmhandgun") {
+                any_non_pistol = true;
+            }
+        }
+        expect(any_non_pistol, "v0.9.7.1 (#21): HL1 DM bots equip varied HL1 weapons beyond starter pistol");
+    }
+
+    // 3. #22: func_breakable material=7 (matUnbreakableGlass) cannot be broken by damage
+    {
+        formats::BspWorldMesh mesh{};
+        formats::BspEntityData unbreak_glass{};
+        unbreak_glass.classname = "func_breakable";
+        unbreak_glass.kv["model"] = "*1";
+        unbreak_glass.kv["health"] = "10";
+        unbreak_glass.kv["material"] = "7"; // matUnbreakableGlass
+        mesh.entities.push_back(unbreak_glass);
+
+        formats::BspEntityData normal_glass{};
+        normal_glass.classname = "func_breakable";
+        normal_glass.kv["model"] = "*2";
+        normal_glass.kv["health"] = "10";
+        normal_glass.kv["material"] = "0"; // matGlass
+        mesh.entities.push_back(normal_glass);
+
+        formats::BspSubmodelSpan sm1{};
+        sm1.model_index = 1;
+        sm1.mins_goldsrc = {-32.0f, -8.0f, 0.0f};
+        sm1.maxs_goldsrc = {32.0f, 8.0f, 64.0f};
+        formats::BspSubmodelSpan sm2{};
+        sm2.model_index = 2;
+        sm2.mins_goldsrc = {64.0f, -8.0f, 0.0f};
+        sm2.maxs_goldsrc = {128.0f, 8.0f, 64.0f};
+        mesh.submodels = {sm1, sm2};
+
+        world::WorldSimulation sim;
+        sim.load_from_world(mesh, true, false);
+        expect(sim.intact_breakable_count() == 2u, "v0.9.7.1 (#22): Both glass breakables start intact");
+        (void)sim.damage_entity(1, 500.0f);
+        expect(sim.intact_breakable_count() == 2u, "v0.9.7.1 (#22): matUnbreakableGlass survives 500 damage");
+        (void)sim.damage_entity(2, 50.0f);
+        expect(sim.intact_breakable_count() == 1u, "v0.9.7.1 (#22): Normal matGlass still breaks cleanly");
+    }
+
+    // 4. #21 + #23: noclip requires sv_cheats 1, and bot_add_t/bot_add_ct are blocked in Half-Life
+    {
+        runtime::Engine eng;
+        runtime::EngineConfig ecfg{};
+        ecfg.enable_audio = false;
+        expect(static_cast<bool>(eng.initialize(ecfg)), "v0.9.7.1: Headless engine init");
+        expect(!eng.is_noclip(), "v0.9.7.1 (#21): noclip starts OFF");
+        eng.console().execute_line("noclip");
+        expect(!eng.is_noclip(), "v0.9.7.1 (#21): noclip blocked when sv_cheats is 0");
+        eng.console().execute_line("sv_cheats 1");
+        eng.console().execute_line("noclip");
+        expect(eng.is_noclip(), "v0.9.7.1 (#21): noclip allowed when sv_cheats is 1");
+        eng.console().execute_line("sv_cheats 0");
+        eng.console().execute_line("noclip 0");
+        expect(!eng.is_noclip(), "v0.9.7.1 (#21): turning noclip OFF always allowed");
+
+        eng.console().execute_line("bot_add_ct");
+        eng.console().execute_line("bot_add_t");
+        expect(eng.console().get_float("bot_quota", 0.0f) == 0.0f,
+               "v0.9.7.1 (#23): bot_add_ct / bot_add_t blocked in Half-Life (valve)");
+        eng.shutdown();
+    }
+
+    // 5. #25: Team-tagged spawns keep T and CT apart + apply_external_damage kills host cleanly
+    {
+        net::NetServer srv;
+        net::ServerConfig cfg{};
+        cfg.port = 0;
+        cfg.max_players = 4;
+        cfg.game_mode = net::GameMode::TeamDeathmatch;
+        cfg.map_name = "de_dust2.bsp";
+        expect(static_cast<bool>(srv.start(cfg)), "v0.9.7.1 (#25): TDM NetServer starts");
+
+        std::vector<net::SpawnPoint> sp;
+        sp.push_back({{100.0f, 40.0f, 100.0f}, 0.0f, net::TeamId::Blue});  // CT spawn
+        sp.push_back({{-900.0f, 40.0f, -900.0f}, 0.0f, net::TeamId::Red}); // T spawn
+        srv.set_spawn_points(sp);
+
+        net::NetClient c1, c2;
+        physics::BspCollisionWorld empty_col;
+        const u16 port = srv.bound_port();
+        expect(static_cast<bool>(c1.connect(net::NetAddress::loopback(port), "T_Player", 0.0)), "v0.9.7.1 (#25): c1 connect");
+        expect(static_cast<bool>(c2.connect(net::NetAddress::loopback(port), "CT_Player", 0.0)), "v0.9.7.1 (#25): c2 connect");
+        for (int step = 0; step < 50; ++step) {
+            const f64 t = static_cast<f64>(step) * 0.02;
+            srv.tick(empty_col, t, 0.0f);
+            c1.poll(t);
+            c2.poll(t);
+            if (c1.is_connected() && c2.is_connected()) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }
+        expect(c1.is_connected() && c2.is_connected(), "v0.9.7.1 (#25): Both clients connected");
+        c1.send_team_select(net::TeamId::Red);
+        c2.send_team_select(net::TeamId::Blue);
+        for (int step = 50; step < 90; ++step) {
+            const f64 t = static_cast<f64>(step) * 0.02;
+            srv.tick(empty_col, t, 0.0f);
+            c1.poll(t);
+            c2.poll(t);
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }
+        const auto* s1 = c1.local_player_state();
+        const auto* s2 = c2.local_player_state();
+        expect(s1 != nullptr && s2 != nullptr, "v0.9.7.1 (#25): Received local states");
+        if (s1 && s2) {
+            expect(s1->origin_goldsrc.x < -500.0f, "v0.9.7.1 (#25): Terrorist spawns at T spawn (-900)");
+            expect(s2->origin_goldsrc.x > 0.0f, "v0.9.7.1 (#25): Counter-Terrorist spawns at CT spawn (+100)");
+        }
+        srv.apply_external_damage(c1.local_slot(), 150.0f);
+        for (int step = 90; step < 120; ++step) {
+            const f64 t = static_cast<f64>(step) * 0.02;
+            srv.tick(empty_col, t, 0.0f);
+            c1.poll(t);
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }
+        const auto* s1_dead = c1.local_player_state();
+        expect(s1_dead != nullptr && (s1_dead->flags & net::kStateAlive) == 0u,
+               "v0.9.7.1 (#25): Host dies properly when taking lethal external/bot damage");
+        c1.disconnect();
+        c2.disconnect();
+        srv.stop();
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -4441,10 +4596,11 @@ int main() {
     test_v0962_multiplayer_hotfix();
     test_v0963_physics_and_map_hotfix();
     test_v097_multiplayer_and_cs_overhaul();
+    test_v0971_deathmatch_multiplayer_and_spectator_hotfix();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.9.7 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.9.7.1 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

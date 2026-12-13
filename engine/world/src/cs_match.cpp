@@ -1610,6 +1610,35 @@ void CsMatchSystem::try_play_radio(u8 team, std::string_view wav, Vec3 pos_g, Cs
 }
 
 CsMatchSystem::BotWeaponStats CsMatchSystem::weapon_stats_for(std::string_view classname) noexcept {
+    // Half-Life 1 Deathmatch weapons (used when deathmatch_ffa_ is active)
+    if (classname == "weapon_crowbar") {
+        return {"weapon_crowbar", "Crowbar", "models/w_crowbar.mdl", "weapons/cbar_miss1.wav",
+                0, 0, 0, 25.0f, 0.80f, 0.45f, 0.0f, 68.0f, false, true};
+    }
+    if (classname == "weapon_9mmhandgun") {
+        return {"weapon_9mmhandgun", "9mm Handgun", "models/w_9mmhandgun.mdl", "weapons/pl_gun3.wav",
+                0, 17, 68, 12.0f, 0.50f, 0.22f, 2.0f, 1600.0f, false, false};
+    }
+    if (classname == "weapon_9mmar") {
+        return {"weapon_9mmar", "MP5", "models/w_9mmar.mdl", "weapons/hks1.wav",
+                0, 50, 150, 14.0f, 0.58f, 0.10f, 2.2f, 2100.0f, true, false};
+    }
+    if (classname == "weapon_shotgun") {
+        return {"weapon_shotgun", "Shotgun", "models/w_shotgun.mdl", "weapons/sbarrel1.wav",
+                0, 8, 32, 38.0f, 0.65f, 0.78f, 2.6f, 1200.0f, false, false};
+    }
+    if (classname == "weapon_357") {
+        return {"weapon_357", ".357 Magnum", "models/w_357.mdl", "weapons/357_shot1.wav",
+                0, 6, 36, 40.0f, 0.85f, 0.75f, 2.5f, 2400.0f, false, false};
+    }
+    if (classname == "weapon_crossbow") {
+        return {"weapon_crossbow", "Crossbow", "models/w_crossbow.mdl", "weapons/xbow_fire1.wav",
+                0, 5, 25, 50.0f, 0.90f, 1.10f, 2.8f, 2800.0f, false, false};
+    }
+    if (classname == "weapon_gauss") {
+        return {"weapon_gauss", "Tau Cannon", "models/w_gauss.mdl", "weapons/gauss2.wav",
+                0, 40, 100, 24.0f, 0.80f, 0.20f, 2.2f, 2600.0f, true, false};
+    }
     if (classname == "weapon_knife") {
         return {"weapon_knife", "Knife", "models/w_knife.mdl", "weapons/knife_slash1.wav",
                 0, 0, 0, 35.0f, 0.85f, 0.50f, 0.0f, 68.0f, false, true};
@@ -1729,6 +1758,31 @@ void CsMatchSystem::equip_bot_for_round(CsBot& bot) {
         bot.clip = static_cast<i32>(st.clip_size);
         bot.max_clip = static_cast<i32>(st.clip_size);
     };
+
+    if (deathmatch_ffa_) {
+        bot.has_he = false;
+        bot.has_flash = false;
+        bot.has_defuse_kit = false;
+        if (settings_.bot_knives_only) {
+            apply_weapon(weapon_stats_for("weapon_crowbar"));
+            return;
+        }
+        if (settings_.bot_pistols_only) {
+            apply_weapon(weapon_stats_for("weapon_9mmhandgun"));
+            return;
+        }
+        static constexpr std::array<const char*, 6> kHl1DmWeapons = {
+            "weapon_9mmar",
+            "weapon_shotgun",
+            "weapon_357",
+            "weapon_crossbow",
+            "weapon_gauss",
+            "weapon_9mmhandgun"
+        };
+        const char* chosen = kHl1DmWeapons[next_rand() % kHl1DmWeapons.size()];
+        apply_weapon(weapon_stats_for(chosen));
+        return;
+    }
 
     if (settings_.bot_knives_only) {
         apply_weapon(weapon_stats_for("weapon_knife"));

@@ -5,6 +5,25 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 
 ---
 
+
+## v0.9.7.1 — Multiplayer, Deathmatch & Spectator Hotfix
+
+### Fixed
+- **Half-Life 1 Deathmatch Loadout, Bots & Cheats (#21):**
+  - Added `WeaponArsenal::reset_deathmatch_loadout()` so HL1 Deathmatch players spawn with authentic **Crowbar + 9mm Handgun (17/68)** instead of every HL1 weapon.
+  - Added HL1 Deathmatch weapons (`Crowbar`, `9mm Handgun`, `MP5`, `Shotgun`, `.357 Magnum`, `Crossbow`, `Tau Cannon`) to `CsMatchSystem::weapon_stats_for()` and `equip_bot_for_round()` so DM bots fight with real HL1 weapons and report HL1 weapon names in the kill feed instead of `USP .45`.
+  - Gated the `noclip` console command behind `sv_cheats 1` (turning `noclip` off remains allowed anytime).
+- **Unbreakable Glass (`matUnbreakableGlass`) (#22):** `func_breakable` entities with GoldSrc `material == 7` (`matUnbreakableGlass`) are now marked indestructible and ignore weapon and touch damage (fixing `rapidcore.bsp`).
+- **Counter-Strike Commands Restricted in Half-Life (#23):** Guarded CS-only commands (`bot_add_t`, `bot_add_ct`, `cs_team`, `chooseteam`, `jointeam`) behind `ModKind::CounterStrike` while keeping generic `bot_add` working in Half-Life Deathmatch.
+- **Spectator 3rd-Person PVS Culling (#24):** Applied the spectator camera override (`spec_cam_eye_yup_`) **before** `update_pvs_if_needed()` in `Engine::render_frame()` so 3rd-person and Free-Look spectator cameras compute BSP PVS from the actual camera position instead of leaving geometry missing.
+- **Multiplayer `host` Spawns & Combat (#25):**
+  - Tagged CS 1.6 `mp_spawn_points_` with `TeamId::Blue` (`info_player_start` = CT) and `TeamId::Red` (`info_player_deathmatch` = T) so Terrorists and Counter-Terrorists spawn at their own team spawns instead of sharing CT spawn.
+  - Mapped active CS `mod_arsenal_` weapons to matching `world::WeaponId` in `net_client_.send_user_cmd()` (`active_net_weapon_id()`) so `NetServer` fires full-auto rifles/SMGs, shotguns, snipers, and melee cleanly in CS multiplayer.
+  - Added `NetServer::apply_external_damage()` and forwarded local host damage (`apply_damage` / `apply_cs_damage`) to `NetServer` so the listen-server host can properly take damage and die to bots and hazards.
+
+### Documentation
+- Updated **Half-Life 1 Deathmatch** compatibility status to **🟢 Mostly Playable** in `README.md` and `docs/COMPATIBILITY.md`.
+
 ## `v0.9.7` — Multiplayer, Friends & CS 1.6 Overhaul *(2026-12-13)*
 - **CS 1.6 Multiplayer Physics & Team State (`#8`):** Added `NetServer::set_move_params()` and synced CS 1.6 `PlayerMoveParams` (`cs_movement = true`, Shift-walk, `sv_accelerate 5.0`) to the server so CS multiplayer no longer uses HL1 speed/Shift-sprint; defaulted CS 1.6 servers to `TeamDeathmatch` and wired `M` Team Select to `NetClient::send_team_select()` so players spawn on T/CT instead of showing up as Spectator.
 - **Launcher Edit Name & Working Friend Invites (`#8`):** Added an **EDIT NAME** button + inline nickname bar to the Launcher Friends profile card (persisted to `gsr_identity.json` and `name` CVar), fixed `FriendInvite` to generate a real `GSR-XXXX-XXXX-XXXXX` invite code with LAN IP + clipboard copy, and wired Launcher invite code submission to `join_by_invite_code()` closing cleanly into the match.

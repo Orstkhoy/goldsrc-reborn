@@ -67,6 +67,7 @@ public:
     [[nodiscard]] bool validate_invite_token(u16 token, f64 now_seconds) const noexcept;
     void set_spawn_points(std::vector<SpawnPoint> spawns);
     void set_move_params(const physics::PlayerMoveParams& params) noexcept;
+    void apply_external_damage(u8 slot, f32 hp_loss);
 
     // Advances incoming UDP packets, simulates players against `collision`, and broadcasts delta snapshots.
     void tick(const physics::BspCollisionWorld& collision, f64 now_seconds, f32 dt);

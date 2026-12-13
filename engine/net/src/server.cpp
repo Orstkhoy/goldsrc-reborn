@@ -201,6 +201,18 @@ void NetServer::set_move_params(const physics::PlayerMoveParams& params) noexcep
     }
 }
 
+void NetServer::apply_external_damage(u8 slot, f32 hp_loss) {
+    if (!running_ || hp_loss <= 0.0f || slot >= config_.max_players) return;
+    auto& cl = clients_[slot];
+    if (!cl.active || cl.dead || cl.spectating) return;
+    cl.health = std::max(0.0f, cl.health - hp_loss);
+    if (cl.health <= 0.0f) {
+        cl.dead = true;
+        cl.respawn_timer = 3.0f;
+        ++cl.deaths;
+    }
+}
+
 void NetServer::set_spawn_points(std::vector<SpawnPoint> spawns) {
     spawn_points_ = std::move(spawns);
 }

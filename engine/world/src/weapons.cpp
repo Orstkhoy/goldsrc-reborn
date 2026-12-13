@@ -215,6 +215,42 @@ void WeaponArsenal::reset_default_loadout() {
     egon_firing_ = false;
 }
 
+void WeaponArsenal::reset_deathmatch_loadout() {
+    for (std::size_t i = 0; i < slots_.size(); ++i) {
+        slots_[i].owned = false;
+        slots_[i].clip = 0;
+        slots_[i].reserve = 0;
+    }
+    // Authentic Half-Life 1 Deathmatch starting loadout: Crowbar + 9mm Handgun (17/68)
+    slots_[static_cast<std::size_t>(WeaponId::Crowbar)].owned = true;
+    auto& pistol = slots_[static_cast<std::size_t>(WeaponId::Handgun9mm)];
+    pistol.owned = true;
+    pistol.clip = kWeaponSpecs[static_cast<std::size_t>(WeaponId::Handgun9mm)].clip_size;
+    pistol.reserve = 68;
+    active_ = WeaponId::Handgun9mm;
+    fire_cooldown_ = 0.0f;
+    reload_timer_ = 0.0f;
+    muzzle_flash_timer_ = 0.0f;
+    recoil_kick_ = 0.0f;
+    bob_phase_ = 0.0f;
+    bob_amp_ = 0.0f;
+    anim_time_ = 0.0f;
+    anim_state_ = 3; // Draw
+    prev_fire_ = false;
+    prev_alt_fire_ = false;
+    mp5_grenades_ = 0;
+    zoom_fov_ = 0.0f;
+    rpg_laser_on_ = true;
+    gauss_charging_ = false;
+    gauss_charge_ = 0.0f;
+    gauss_charge_time_ = 0.0f;
+    gauss_cell_accum_ = 0.0f;
+    gauss_cells_loaded_ = 0;
+    grenade_primed_ = false;
+    grenade_fuse_ = 3.0f;
+    egon_firing_ = false;
+}
+
 void WeaponArsenal::select_weapon(WeaponId id) {
     const std::size_t idx = static_cast<std::size_t>(id);
     if (idx >= slots_.size() || !slots_[idx].owned || active_ == id) return;

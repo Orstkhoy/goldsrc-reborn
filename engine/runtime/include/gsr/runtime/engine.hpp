@@ -178,6 +178,7 @@ public:
     u32 play_sound_auto(const audio::PlayDesc& desc);
     bool ensure_sound_loaded(std::string_view clip_path);
     void apply_damage(f32 amount, bool bypass_armor = false);
+    [[nodiscard]] world::WeaponId active_net_weapon_id() const noexcept;
     void apply_cs_damage(f32 amount, f32 armor_penetration, bool headshot = false);
     void respawn_player();
     [[nodiscard]] int player_health() const noexcept { return hud_health_; }
@@ -208,8 +209,8 @@ public:
     [[nodiscard]] static std::vector<InstalledModInfo> discover_installed_mods(const std::filesystem::path& root_or_mod_dir);
     [[nodiscard]] static std::filesystem::path discover_steam_halflife_root();
     [[nodiscard]] std::string active_backend_display_name() const;
-    [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.9.7") const;
-    [[nodiscard]] std::filesystem::path capture_bug_report(std::string_view summary = {}, std::string_view version_label = "v0.9.7") const;
+    [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.9.7.1") const;
+    [[nodiscard]] std::filesystem::path capture_bug_report(std::string_view summary = {}, std::string_view version_label = "v0.9.7.1") const;
     // v0.9.6.2: Resolves ordered MDL candidate paths for a remote multiplayer player
     [[nodiscard]] static std::vector<std::string> resolve_remote_player_model_candidates(
         bool is_cs_mode, net::TeamId team, u8 slot, std::string_view requested_model);

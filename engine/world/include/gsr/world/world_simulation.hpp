@@ -529,6 +529,7 @@ private:
         f32 gravity_scale = 1.0f;
         f32 cur_angle_deg = 0.0f;
         bool is_glass = false;
+        bool unbreakable = false;
         bool broken = false;
         bool fired_once = false;
         bool dirty = false;

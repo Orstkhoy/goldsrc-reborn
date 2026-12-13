@@ -100,6 +100,7 @@ public:
     WeaponArsenal();
 
     void reset_default_loadout();
+    void reset_deathmatch_loadout();
     void select_weapon(WeaponId id);
     void cycle_weapon(int direction = 1);
     bool give_weapon(WeaponId id, int bonus_ammo = 0);

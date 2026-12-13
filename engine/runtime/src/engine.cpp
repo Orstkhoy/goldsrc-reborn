@@ -464,13 +464,18 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("hud_fastswitch", "1", "Immediately switch weapons when pressing slot keys (0/1)");
 
     console_.register_command("noclip", [this](const std::vector<std::string>& args) {
+        const bool want_off = (args.size() >= 2 && (args[1] == "0" || args[1] == "false"));
+        if (!want_off && !is_noclip() && !console_.get_bool("sv_cheats", false)) {
+            console_.print("noclip requires sv_cheats 1.");
+            return;
+        }
         if (args.size() >= 2) {
             set_noclip(args[1] != "0" && args[1] != "false");
         } else {
             set_noclip(!is_noclip());
         }
         console_.print(std::string("noclip ") + (is_noclip() ? "ON" : "OFF"));
-    }, "Toggle noclip flight mode");
+    }, "Toggle noclip flight mode (requires sv_cheats 1)");
 
     console_.register_command("map", [this](const std::vector<std::string>& args) {
         if (args.size() < 2) {
@@ -998,6 +1003,10 @@ void Engine::register_default_cvars_and_commands() {
     }, "Give and equip a discovered mod weapon");
 
     console_.register_command("cs_team", [this](const std::vector<std::string>& args) {
+        if (mod_manifest_.kind != formats::ModKind::CounterStrike) {
+            console_.print("cs_team is only available in Counter-Strike.");
+            return;
+        }
         if (args.size() < 2) {
             console_.print(std::string("Current CS team: ") + (cs_player_team_ == 1 ? "Terrorist" : "Counter-Terrorist"));
             return;
@@ -1129,10 +1138,18 @@ void Engine::register_default_cvars_and_commands() {
     }, "Automatically buy optimal CS armor and primary weapon");
 
     console_.register_command("chooseteam", [this](const std::vector<std::string>&) {
+        if (mod_manifest_.kind != formats::ModKind::CounterStrike) {
+            console_.print("chooseteam is only available in Counter-Strike.");
+            return;
+        }
         toggle_team_menu();
     }, "Open the Counter-Strike team selection menu");
 
     console_.register_command("jointeam", [this](const std::vector<std::string>& args) {
+        if (mod_manifest_.kind != formats::ModKind::CounterStrike) {
+            console_.print("jointeam is only available in Counter-Strike.");
+            return;
+        }
         if (args.size() < 2) {
             toggle_team_menu();
             return;
@@ -1190,28 +1207,30 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("voice_scale", "1.0", "Voice chat output volume multiplier");
 
     console_.register_command("bot_add", [this](const std::vector<std::string>& args) {
-        if (mod_manifest_.kind != formats::ModKind::CounterStrike && is_hl1_campaign_map(world_info_.map_name)) {
+        const bool is_cs = (mod_manifest_.kind == formats::ModKind::CounterStrike);
+        if (!is_cs && is_hl1_campaign_map(world_info_.map_name)) {
             console_.print("Bots are disabled in Half-Life single-player campaign maps.");
             return;
         }
         u8 team = 0u;
-        if (args.size() >= 2) {
+        if (is_cs && args.size() >= 2) {
             const std::string t = formats::to_lower_ascii(args[1]);
             if (t == "t" || t == "1" || t == "terrorist") team = world::kCsTeamT;
             else if (t == "ct" || t == "2" || t == "counter-terrorist") team = world::kCsTeamCT;
         }
-        const bool spawn_alive = cs_round_.is_freeze_time() || cs_round_elapsed_s_ < 15.0f || cs_match_.bots().empty();
+        const bool spawn_alive = !is_cs || cs_round_.is_freeze_time() || cs_round_elapsed_s_ < 15.0f || cs_match_.bots().empty();
         const i32 id = cs_match_.add_bot(team, cs_player_team_, spawn_alive);
         if (id > 0) {
             const int n = static_cast<int>(cs_match_.bots().size());
             console_.set_cvar("bot_quota", std::to_string(n));
-            console_.print("Added CS bot #" + std::to_string(id) + " (total=" + std::to_string(n) + ")");
+            console_.print(std::string(is_cs ? "Added CS bot #" : "Added Deathmatch bot #") +
+                           std::to_string(id) + " (total=" + std::to_string(n) + ")");
         }
-    }, "Add an offline Counter-Strike bot (auto-balanced or specify t/ct)");
+    }, "Add an offline bot (CS: optional t/ct; HL1 DM: FFA bot)");
 
     console_.register_command("bot_add_t", [this](const std::vector<std::string>&) {
-        if (mod_manifest_.kind != formats::ModKind::CounterStrike && is_hl1_campaign_map(world_info_.map_name)) {
-            console_.print("Bots are disabled in Half-Life single-player campaign maps.");
+        if (mod_manifest_.kind != formats::ModKind::CounterStrike) {
+            console_.print("bot_add_t is a Counter-Strike command. Use 'bot_add' in Half-Life Deathmatch.");
             return;
         }
         const bool spawn_alive = cs_round_.is_freeze_time() || cs_round_elapsed_s_ < 15.0f || cs_match_.bots().empty();
@@ -1221,11 +1240,11 @@ void Engine::register_default_cvars_and_commands() {
             console_.set_cvar("bot_quota", std::to_string(n));
             console_.print("Added Terrorist bot #" + std::to_string(id));
         }
-    }, "Add an offline Terrorist bot");
+    }, "Add an offline Terrorist bot (Counter-Strike only)");
 
     console_.register_command("bot_add_ct", [this](const std::vector<std::string>&) {
-        if (mod_manifest_.kind != formats::ModKind::CounterStrike && is_hl1_campaign_map(world_info_.map_name)) {
-            console_.print("Bots are disabled in Half-Life single-player campaign maps.");
+        if (mod_manifest_.kind != formats::ModKind::CounterStrike) {
+            console_.print("bot_add_ct is a Counter-Strike command. Use 'bot_add' in Half-Life Deathmatch.");
             return;
         }
         const bool spawn_alive = cs_round_.is_freeze_time() || cs_round_elapsed_s_ < 15.0f || cs_match_.bots().empty();
@@ -1235,7 +1254,7 @@ void Engine::register_default_cvars_and_commands() {
             console_.set_cvar("bot_quota", std::to_string(n));
             console_.print("Added Counter-Terrorist bot #" + std::to_string(id));
         }
-    }, "Add an offline Counter-Terrorist bot");
+    }, "Add an offline Counter-Terrorist bot (Counter-Strike only)");
 
     console_.register_command("bot_kick", [this](const std::vector<std::string>& args) {
         const std::string filt = args.size() >= 2 ? args[1] : "";
@@ -2579,7 +2598,11 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         net::SpawnPoint sp{};
         sp.eye_yup = {gx, gz + 28.0f, -gy};
         sp.yaw = (90.0f - angle_deg) * (math::kPi / 180.0f);
-        sp.team = net::TeamId::None;
+        if (mod_manifest_.kind == formats::ModKind::CounterStrike) {
+            sp.team = is_sp ? net::TeamId::Blue : (is_dm ? net::TeamId::Red : net::TeamId::None);
+        } else {
+            sp.team = net::TeamId::None;
+        }
         mp_spawn_points_.push_back(sp);
         if (is_sp) {
             ct_spawns_.push_back({sp.eye_yup, sp.yaw});
@@ -2615,6 +2638,11 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     } else {
         // Half-Life 1 Deathmatch: FFA bot mode with HL1 sounds & rotating DM spawnpoints
         cs_match_.set_deathmatch_mode(true);
+        const std::string map_l = formats::to_lower_ascii(world_info_.map_name);
+        if (!pending_transition_.active && map_l != "gsr_testchamber.bsp") {
+            weapons_.reset_deathmatch_loadout();
+            upload_active_viewmodel();
+        }
         if (!t_spawns_.empty()) {
             last_dm_spawn_idx_ = 0;
             dm_spawn_cursor_ = 1u % static_cast<u32>(t_spawns_.size());
@@ -4294,6 +4322,9 @@ void Engine::apply_damage(f32 amount, bool bypass_armor) {
     health_f_ = std::max(0.0f, health_f_ - hp_loss);
     hud_health_ = static_cast<int>(std::ceil(health_f_));
     hud_suit_ = static_cast<int>(std::ceil(suit_f_));
+    if (net_server_.is_running() && net_client_.is_connected()) {
+        net_server_.apply_external_damage(net_client_.local_slot(), hp_loss);
+    }
     trigger_screen_flash(0.92f, 0.08f, 0.06f, std::clamp(amount / 65.0f, 0.22f, 0.65f));
     play_sound_auto({"player/pl_pain2.wav", {}, false, 0.78f, 1.0f});
 
@@ -4307,6 +4338,32 @@ void Engine::apply_damage(f32 amount, bool bypass_armor) {
         }
         console_.print("Player died — press Jump or Fire to respawn.");
     }
+}
+
+world::WeaponId Engine::active_net_weapon_id() const noexcept {
+    if (!mod_arsenal_.is_active()) {
+        return weapons_.active_weapon();
+    }
+    const auto* d = mod_arsenal_.active_def();
+    if (!d) return world::WeaponId::Handgun9mm;
+    const std::string& cls = d->classname;
+    if (cls == "weapon_knife" || cls == "weapon_c4" || cls == "weapon_shield") {
+        return world::WeaponId::Crowbar;
+    }
+    if (cls == "weapon_hegrenade" || cls == "weapon_flashbang" || cls == "weapon_smokegrenade") {
+        return world::WeaponId::HandGrenade;
+    }
+    if (cls == "weapon_m3" || cls == "weapon_xm1014") {
+        return world::WeaponId::Shotgun;
+    }
+    if (cls == "weapon_awp" || cls == "weapon_scout" || cls == "weapon_deagle" ||
+        cls == "weapon_g3sg1" || cls == "weapon_sg550") {
+        return world::WeaponId::Magnum357;
+    }
+    if (d->automatic) {
+        return world::WeaponId::Mp5;
+    }
+    return world::WeaponId::Handgun9mm;
 }
 
 void Engine::apply_cs_damage(f32 amount, f32 armor_penetration, bool headshot) {
@@ -4329,6 +4386,9 @@ void Engine::apply_cs_damage(f32 amount, f32 armor_penetration, bool headshot) {
     health_f_ = std::max(0.0f, health_f_ - hp_loss);
     hud_health_ = static_cast<int>(std::ceil(health_f_));
     hud_suit_ = static_cast<int>(std::ceil(suit_f_));
+    if (net_server_.is_running() && net_client_.is_connected()) {
+        net_server_.apply_external_damage(net_client_.local_slot(), hp_loss);
+    }
     trigger_screen_flash(0.92f, 0.08f, 0.06f, std::clamp(amount / 65.0f, 0.22f, 0.65f));
     play_sound_auto({"player/pl_pain2.wav", {}, false, 0.78f, 1.0f});
     if (health_f_ <= 0.0f) {
@@ -4405,7 +4465,12 @@ void Engine::respawn_player() {
     beam_trails_.clear();
     explosions_.clear();
     rpg_laser_dot_visible_ = false;
-    weapons_.reset_default_loadout();
+    const std::string resp_map_l = formats::to_lower_ascii(world_info_.map_name);
+    if (cs_match_.is_deathmatch_mode() && resp_map_l != "gsr_testchamber.bsp") {
+        weapons_.reset_deathmatch_loadout();
+    } else {
+        weapons_.reset_default_loadout();
+    }
     {
         std::scoped_lock lock(asset_mutex_);
         uploaded_vm_path_.clear();
@@ -6244,7 +6309,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                 net_cmd.use = net_cmd.use || ((net_cmd_pending_buttons_ & net::kBtnUse) != 0u);
                 net_cmd.reload = net_cmd.reload || ((net_cmd_pending_buttons_ & net::kBtnReload) != 0u);
                 net_cmd_pending_buttons_ = 0u;
-                net_client_.send_user_cmd(net_cmd, static_cast<u8>(weapons_.active_weapon()), kNetCmdStep, net_clock_s_);
+                net_client_.send_user_cmd(net_cmd, static_cast<u8>(active_net_weapon_id()), kNetCmdStep, net_clock_s_);
             }
             if (net_server_.is_running()) {
                 net_server_.tick(collision_, net_clock_s_, 0.0f);
@@ -7272,7 +7337,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             net_cmd.use = net_cmd.use || ((net_cmd_pending_buttons_ & net::kBtnUse) != 0u);
             net_cmd.reload = net_cmd.reload || ((net_cmd_pending_buttons_ & net::kBtnReload) != 0u);
             net_cmd_pending_buttons_ = 0u;
-            net_client_.send_user_cmd(net_cmd, static_cast<u8>(weapons_.active_weapon()), kNetCmdStep, net_clock_s_);
+            net_client_.send_user_cmd(net_cmd, static_cast<u8>(active_net_weapon_id()), kNetCmdStep, net_clock_s_);
         }
         if (net_server_.is_running()) {
             net_server_.tick(collision_, net_clock_s_, 0.0f);
@@ -7448,20 +7513,21 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     const auto disp_pre = device_->display_extent();
     const f32 aspect_pre = static_cast<f32>(std::max(1u, disp_pre.width)) /
                            static_cast<f32>(std::max(1u, disp_pre.height));
-    update_pvs_if_needed(effective.camera_position);
-    update_animated_studios(effective.time_seconds);
-    update_remote_player_meshes(effective, aspect_pre);
-    upload_active_viewmodel();
-    update_viewmodel_animation();
-    last_frame_time_ = effective.time_seconds;
-
-    // Apply CS 1.6 Spectator Camera override (First-Person / Third-Person Chase / Free Look)
+    // Apply CS 1.6 Spectator Camera override BEFORE PVS culling so 3rd-person / Free Look
+    // computes BSP leaf visibility from the actual spectator camera position (#24).
     if (spec_cam_active_ && has_world_) {
         effective.use_free_camera = true;
         effective.camera_position = spec_cam_eye_yup_;
         effective.camera_yaw = spec_cam_yaw_;
         effective.camera_pitch = spec_cam_pitch_;
     }
+
+    update_pvs_if_needed(effective.camera_position);
+    update_animated_studios(effective.time_seconds);
+    update_remote_player_meshes(effective, aspect_pre);
+    upload_active_viewmodel();
+    update_viewmodel_animation();
+    last_frame_time_ = effective.time_seconds;
 
     // Populate 3D first-person viewmodel bob, recoil kick & reload dip (ModArsenal or HL1 WeaponArsenal)
     const bool mod_wep = mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr;

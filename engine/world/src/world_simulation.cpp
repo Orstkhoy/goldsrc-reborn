@@ -1216,6 +1216,7 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
             be.explode_magnitude = std::max(0.0f, get_kv_float(ent.kv, "explodemagnitude", 0.0f));
             const int mat = static_cast<int>(get_kv_float(ent.kv, "material", 1.0f));
             be.is_glass = (mat == 0 || mat == 7);
+            be.unbreakable = (mat == 7); // GoldSrc matUnbreakableGlass (DAMAGE_NO)
             entities_.push_back(std::move(be));
         } else if (cls == "func_healthcharger") {
             be.kind = BrushEntityKind::HealthCharger;
@@ -2320,7 +2321,7 @@ bool WorldSimulation::damage_entity(i32 entity_id, f32 damage) {
     for (auto& ent : entities_) {
         if (ent.id != entity_id || ent.killed) continue;
         if (ent.kind == BrushEntityKind::Breakable && !ent.broken) {
-            if ((ent.spawnflags & 1) != 0) { // SF_BREAK_TRIGGER_ONLY
+            if (ent.unbreakable || (ent.spawnflags & 1) != 0) { // matUnbreakableGlass or SF_BREAK_TRIGGER_ONLY
                 return true;
             }
             ent.health -= damage;
@@ -2800,7 +2801,7 @@ void WorldSimulation::step(
             } else if (ent.kind == BrushEntityKind::TriggerGravity) {
                 player_gravity_scale_ = ent.gravity_scale;
             } else if (ent.kind == BrushEntityKind::Breakable) {
-                if (!ent.broken && ((ent.spawnflags & 2) != 0 || (ent.spawnflags & 4) != 0)) {
+                if (!ent.broken && !ent.unbreakable && ((ent.spawnflags & 2) != 0 || (ent.spawnflags & 4) != 0)) {
                     break_entity(ent);
                 }
             } else if (ent.kind == BrushEntityKind::Platform && ent.state == MoverState::Open) {
