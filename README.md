@@ -13,11 +13,28 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#downloads) · [What's New in v0.9.6](#whats-new-in-v096--modern-launcher-redesign-friends-tab-bug-reporter--window-title-fix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [What's New in v0.9.6](#whats-new-in-v096--modern-launcher-redesign-friends-tab-bug-reporter--window-title-fix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
 > **Goal:** Run classic GoldSrc games and mods (Half-Life 1, Counter-Strike 1.6, community mods) at locked **120+ FPS** across **Windows**, **macOS (Apple Silicon)**, **Linux**, and **Android** — powered by a clean, backend-agnostic C++20 RHI with native **Vulkan**, **DirectX 12**, and **Apple Metal** backends.
+
+---
+
+## Current Playability Status (Early Alpha)
+
+> **Public Alpha Notice:** GoldSrc Reborn is in active early development. Many core engine systems work, **but it is not yet a complete replacement for playing through the full Half-Life 1 campaign.** Testers are welcome — press **`F10`** in-game or open the **Bug Report** tab in the Launcher to submit bugs with automatic map/coordinate diagnostics.
+
+| Mode / Game | Status | Reality Check |
+| --- | --- | --- |
+| **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable** | Early intro maps (`c0a0`–`c1a0e`) load and are actively being fixed, but scripted sequences, triggers, and later chapters are incomplete — you cannot play through the campaign yet. |
+| **Half-Life 1 Deathmatch (`crossfire`, etc.)** | 🟡 **Partially Playable** | Maps, movement, weapons, and projectiles work; bot combat, spawns, and pickups still have known bugs being fixed. |
+| **Counter-Strike 1.6 (Offline Bots / Surf)** | 🟢 **Mostly Playable (Alpha)** | Buy menu, C4/hostages, bots, surf physics, and spectator mode work; some HUD and gameplay polish is still ongoing. |
+| **Multiplayer (LAN / Online / Friends)** | 🟡 **Partially Playable (Experimental)** | Create Server, Server Browser, Friends, and UDP networking are implemented, but still need broader playtesting and bugfixes. |
+| **Half-Life: Hazard Course (`t0a0`)** | 🟡 **Partially Playable** | Movement, long-jump, ladders, and water work; some scripted prompts are still WIP. |
+| **Custom GoldSrc Mods (`liblist.gam`)** | 🟡 **Experimental** | Auto-discovered by the Launcher; BSP/WAD/MDL assets load, mod-specific DLL logic varies. |
+
+See the full breakdown in [**`docs/COMPATIBILITY.md`**](docs/COMPATIBILITY.md) or check open issues on [**GitHub Issues**](https://github.com/Orstkhoy/goldsrc-reborn/issues).
 
 ---
 

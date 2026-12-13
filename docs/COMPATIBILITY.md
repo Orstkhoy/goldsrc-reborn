@@ -1,33 +1,43 @@
-# GoldSrc Reborn — Compatibility Matrix
+# GoldSrc Reborn — Compatibility & Playability Matrix
 
-Current tested status for **Half-Life 1**, **Counter-Strike 1.6**, and classic GoldSrc mods on **`v0.9.6`**.
+Current honest playability status for **Half-Life 1**, **Counter-Strike 1.6**, and classic GoldSrc mods on **`v0.9.6` (Early Alpha)**.
 Found something broken? Press **`F10`** in-game or use the Launcher's **Bug Report** tab to submit a pre-filled report!
+
+## Overall Playability Summary
+
+| Mode / Game | Status | Notes |
+| --- | --- | --- |
+| **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable** | Intro maps (`c0a0`–`c1a0e`) load and are actively being repaired, but full campaign progression is not playable yet. |
+| **Half-Life 1 Deathmatch (`crossfire`, `boot_camp`)** | 🟡 **Partially Playable** | Maps, weapons, movement, and projectiles work; bot damage/audio, spawn rotation, and ammo pickups have open fixes. |
+| **Counter-Strike 1.6 (Bots / Surf / Local)** | 🟢 **Mostly Playable (Alpha)** | Buy menu, C4/hostages, bots, 100 Hz surf physics, and spectator mode work; minor HUD/gameplay polish ongoing. |
+| **Multiplayer (LAN / UDP / `gsr_relay`)** | 🟡 **Partially Playable (Experimental)** | Create Server, Find Servers, Friends, and invite codes work; still experimental under real multi-player load. |
+| **Hazard Course (`t0a0`)** | 🟡 **Partially Playable** | Core movement, long-jump, ladders, and water work; some scripted sequences remain WIP. |
 
 ## Platforms & Renderers
 
 | Platform | Default Backend | Optional Backend | Status |
 | --- | --- | --- | --- |
-| **Windows x64** | DirectX 12 | Vulkan 1.1+ | Playable (CI + Release) |
-| **macOS (`arm64`)** | Apple Metal | Vulkan (MoltenVK) | Playable (CI + Release) |
-| **Linux x64** | Vulkan 1.1+ | — | Playable (CI + Release) |
-| **Android (`arm64-v8a`)** | Vulkan 1.1+ | — | Playable (APK Release) |
+| **Windows x64** | DirectX 12 | Vulkan 1.1+ | Supported (CI + Release) |
+| **macOS (`arm64`)** | Apple Metal | Vulkan (MoltenVK) | Supported (CI + Release) |
+| **Linux x64** | Vulkan 1.1+ | — | Supported (CI + Release) |
+| **Android (`arm64-v8a`)** | Vulkan 1.1+ | — | Supported (APK Release) |
 
-## Half-Life 1 (`valve`)
+## Half-Life 1 (`valve`) Detailed Breakdown
 
 | Area / Chapter | Status | Notes |
 | --- | --- | --- |
-| **Black Mesa Inbound (`c0a0`–`c0a0e`)** | Playable | Tram orientation, blast doors, Barney reception script |
-| **Anomalous Materials (`c1a0`–`c1a0e`)** | Playable | HEV suit pedestal, Barney suit gate, 4 scientist heads, NPC collisions & walking, eye scanner sounds, elevator, button, crystal cart |
-| **Hazard Course (`t0a0`)** | Playable | Long Jump Module, ladders, water, crouching, target range |
-| **Deathmatch (`crossfire`, `boot_camp`)** | Playable | Full weapon arsenal, projectiles, bots, LAN & UDP multiplayer |
-| **Later Campaign Chapters (`c1a1`–`c5a1`)** | In Progress | Core entities & NPCs work; report specific trigger/scripted issues via `F10` |
+| **Black Mesa Inbound (`c0a0`–`c0a0e`)** | 🟡 **WIP / Partial** | Tram orientation, blast doors, and Barney reception script improved, still needs end-to-end polish |
+| **Anomalous Materials (`c1a0`–`c1a0e`)** | 🟡 **WIP / Partial** | HEV suit, Barney suit gate, 4 scientist heads, NPC collisions/walking, eye scanners, elevator, button, crystal cart actively being tested |
+| **Later Campaign Chapters (`c1a1`–`c5a1`)** | 🔴 **Not Playable** | Not yet playtested end-to-end; scripted sequences, triggers, and boss encounters are still in progress |
+| **Hazard Course (`t0a0`)** | 🟡 **Partially Playable** | Long Jump Module, ladders, water, crouching work |
+| **Deathmatch (`crossfire`, `boot_camp`)** | 🟡 **Partially Playable** | Core weapons & maps work; bot gunfire/damage & random spawns tracked in open issues |
 
-## Counter-Strike 1.6 (`cstrike`)
+## Counter-Strike 1.6 (`cstrike`) Detailed Breakdown
 
 | Mode / Feature | Status | Notes |
 | --- | --- | --- |
-| **Bomb Defusal (`de_dust2`, `de_inferno`, etc.)** | Playable | Buy menu, C4 plant/defuse, round economy, bots with A* nav |
-| **Hostage Rescue (`cs_office`, `cs_italy`, etc.)** | Playable | Hostage follow & rescue zones |
-| **Surf / KZ (`surf_ski_2`, etc.)** | Playable | 100 Hz fixed-step air-accel & swept `trigger_teleport` |
-| **Spectator Mode** | Playable | First-Person, wall-clamped Third-Person Chase Cam, Free Look |
-| **Create Server / Server Browser / Friends** | Playable | Classic VGUI2 dialogs, LAN + `gsr_relay` master & invite codes |
+| **Bomb Defusal (`de_dust2`, `de_inferno`, etc.)** | 🟢 **Mostly Playable** | Buy menu, C4 plant/defuse, round economy, bots with A* nav |
+| **Hostage Rescue (`cs_office`, `cs_assault`, etc.)** | 🟢 **Mostly Playable** | Hostage follow & rescue zones; minor HUD authenticity fixes tracked |
+| **Surf / KZ (`surf_ski_2`, etc.)** | 🟢 **Mostly Playable** | 100 Hz fixed-step air-accel & swept `trigger_teleport` |
+| **Spectator Mode** | 🟢 **Playable** | First-Person, wall-clamped Third-Person Chase Cam, Free Look |
+| **Multiplayer (Create Server / Browser / Friends)** | 🟡 **Partially Playable** | Classic VGUI2 dialogs, LAN + `gsr_relay` master & invite codes |
