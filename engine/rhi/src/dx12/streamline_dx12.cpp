@@ -279,7 +279,7 @@ bool StreamlineDx12Bridge::evaluate_dlss_nr(const DlssNrFrameParams& params) {
 
     const sl::ResourceTag tags[4] = {
         sl::ResourceTag(&depth_res,     sl::kBufferTypeDepth,             sl::ResourceLifecycle::eValidUntilEvaluate, &full_extent),
-        sl::ResourceTag(&mvec_res,      sl::kBufferTypeMvec,              sl::ResourceLifecycle::eValidUntilEvaluate, &full_extent),
+        sl::ResourceTag(&mvec_res,      sl::kBufferTypeMotionVectors,              sl::ResourceLifecycle::eValidUntilEvaluate, &full_extent),
         sl::ResourceTag(&in_color_res,  sl::kBufferTypeUpliftInputColor,  sl::ResourceLifecycle::eValidUntilEvaluate, &full_extent),
         sl::ResourceTag(&out_color_res, sl::kBufferTypeUpliftOutputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &full_extent),
     };

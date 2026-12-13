@@ -121,6 +121,16 @@ struct MvecRootConstants {
 };
 static_assert(sizeof(MvecRootConstants) == 80u, "MvecRootConstants must be 20 DWORDs (80 bytes)");
 
+[[nodiscard]] math::Mat4 make_identity_mat4() noexcept {
+    math::Mat4 out{};
+    out.m.fill(0.0f);
+    out.at(0, 0) = 1.0f;
+    out.at(1, 1) = 1.0f;
+    out.at(2, 2) = 1.0f;
+    out.at(3, 3) = 1.0f;
+    return out;
+}
+
 [[nodiscard]] math::Mat4 invert_mat4(const math::Mat4& m) noexcept {
     const f32* a = m.m.data();
     f32 inv[16]{};
@@ -143,7 +153,7 @@ static_assert(sizeof(MvecRootConstants) == 80u, "MvecRootConstants must be 20 DW
     const f32 det = a[0]*inv[0] + a[1]*inv[4] + a[2]*inv[8] + a[3]*inv[12];
     math::Mat4 out{};
     if (std::abs(det) < 1e-12f) {
-        return math::Mat4::identity();
+        return make_identity_mat4();
     }
     const f32 inv_det = 1.0f / det;
     for (int i = 0; i < 16; ++i) {
@@ -1391,8 +1401,8 @@ public:
         const f32 hfov_43_rad = std::clamp(input.fov_degrees, 50.0f, 130.0f) * math::kPi / 180.0f;
         const f32 fov_y_rad = 2.0f * std::atan(std::tan(hfov_43_rad * 0.5f) * 0.75f);
 
-        math::Mat4 cur_proj = math::Mat4::identity();
-        math::Mat4 cur_vp = math::Mat4::identity();
+        math::Mat4 cur_proj = make_identity_mat4();
+        math::Mat4 cur_vp = make_identity_mat4();
         Vec3 cur_eye{};
         Vec3 cur_fwd{0.0f, 0.0f, -1.0f};
         Vec3 cur_right{1.0f, 0.0f, 0.0f};
@@ -1798,8 +1808,8 @@ public:
         if (use_dlss5) {
             const bool reset_hist = temporal_reset_pending_ || !has_prev_vp_;
             const math::Mat4 inv_cur_vp = invert_mat4(cur_vp);
-            const math::Mat4 clip_to_prev = reset_hist ? math::Mat4::identity() : math::multiply(prev_vp_, inv_cur_vp);
-            const math::Mat4 prev_to_clip = reset_hist ? math::Mat4::identity() : invert_mat4(clip_to_prev);
+            const math::Mat4 clip_to_prev = reset_hist ? make_identity_mat4() : math::multiply(prev_vp_, inv_cur_vp);
+            const math::Mat4 prev_to_clip = reset_hist ? make_identity_mat4() : invert_mat4(clip_to_prev);
 
             // 1. Depth -> SRV, Mvec -> RT, generate screen-space motion vectors
             D3D12_RESOURCE_BARRIER pre_mvec[2] = {
@@ -2595,7 +2605,10 @@ private:
             mvec_rs.NumParameters = 2u;
             mvec_rs.pParameters = mvec_params;
             mvec_rs.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
-            if (!create_root_signature(mvec_rs, mvec_root_sig_)) {
+            ComPtr<ID3DBlob> mvec_sig_blob;
+            ComPtr<ID3DBlob> mvec_sig_err;
+            if (FAILED(D3D12SerializeRootSignature(&mvec_rs, D3D_ROOT_SIGNATURE_VERSION_1, &mvec_sig_blob, &mvec_sig_err)) ||
+                FAILED(device_->CreateRootSignature(0u, mvec_sig_blob->GetBufferPointer(), mvec_sig_blob->GetBufferSize(), IID_PPV_ARGS(&mvec_root_sig_)))) {
                 return false;
             }
 
@@ -3035,7 +3048,7 @@ private:
     ComPtr<ID3D12Resource> scene_color_;
     ComPtr<ID3D12Resource> scene_uplift_out_;
     ComPtr<ID3D12Resource> mvec_buffer_;
-    math::Mat4 prev_vp_ = math::Mat4::identity();
+    math::Mat4 prev_vp_ = make_identity_mat4();
     bool has_prev_vp_ = false;
     bool temporal_reset_pending_ = true;
     bool dlss_nr_last_frame_active_ = false;
