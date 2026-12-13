@@ -1,5 +1,8 @@
 #pragma once
 
+#include <optional>
+#include <utility>
+
 #include "gsr/core/types.hpp"
 #include "gsr/formats/bsp30.hpp"
 #include "gsr/physics/bsp_collision.hpp"
@@ -90,6 +93,7 @@ struct WorldFxEvent {
 struct PlayerPushEvent {
     Vec3 velocity_goldsrc{};
     bool additive = true;
+    bool once_impulse = false;
 };
 
 enum class MoverState {
@@ -273,6 +277,9 @@ public:
     [[nodiscard]] std::vector<PickupEvent> take_pickup_events();
     [[nodiscard]] std::vector<DamageEvent> take_damage_events();
     [[nodiscard]] std::vector<PlayerPushEvent> take_push_events();
+    // Checks whether an entity AABB (e.g. CS bot) overlaps an active trigger_teleport
+    [[nodiscard]] std::optional<std::pair<Vec3, f32>> check_teleport_overlap(
+        Vec3 pos_g, f32 half_xy = 16.0f, f32 half_z = 36.0f) const;
     [[nodiscard]] std::vector<WorldFxEvent> take_fx_events();
     [[nodiscard]] bool take_weapon_strip_event();
     [[nodiscard]] ChangeLevelRequest take_changelevel_request();
@@ -332,6 +339,7 @@ private:
         std::string target;
         std::string killtarget;
         f32 delay = 0.0f;
+        int trigger_state = 2; // 0 = Off, 1 = On, 2 = Toggle
         bool remove_on_fire = false;
         bool fired = false;
     };
@@ -349,6 +357,7 @@ private:
     struct PendingTargetFire {
         std::string target;
         f32 timer = 0.0f;
+        int trigger_state = 2;
     };
 
     struct EnvRender {
@@ -552,9 +561,9 @@ private:
         Vec3 frame_delta{};
     };
 
-    void fire_target_impl(std::string_view target, int depth);
+    void fire_target_impl(std::string_view target, int depth, int trigger_state = 2);
     void kill_target(std::string_view name);
-    void activate_entity(BrushEntity& ent);
+    void activate_entity(BrushEntity& ent, int trigger_state = 2);
     void break_entity(BrushEntity& ent);
     void trigger_scripted_sequence(ScriptedSequence& sq);
     void emit_env_fx(const EnvFxEntity& fx);

@@ -6180,6 +6180,13 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             cs_match_.step_hostages(p_g, collision_, dt, mev, false, cs_player_team_);
             cs_match_.step_grenades(collision_, p_eye_g, {1.0f, 0.0f, 0.0f}, dt, mev, ff);
             cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, false, cs_round_.is_freeze_time(), dt, mev);
+            for (std::size_t bi = 0; bi < cs_match_.bots().size(); ++bi) {
+                const auto& b = cs_match_.bots()[bi];
+                if (!b.alive) continue;
+                if (auto tp = world_sim_.check_teleport_overlap(b.pos_g, 16.0f, 36.0f)) {
+                    cs_match_.teleport_bot(bi, tp->first, tp->second);
+                }
+            }
             apply_cs_match_events(mev);
         }
         if (!is_cs_mode) {
@@ -6337,7 +6344,9 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     mp.max_speed        = console_.get_float("sv_maxspeed", 320.0f);
     mp.friction         = console_.get_float("sv_friction", 4.0f);
     mp.sv_friction      = mp.friction;
-    mp.accelerate       = console_.get_float("sv_accelerate", 10.0f);
+    const f32 raw_accel = console_.get_float("sv_accelerate", 10.0f);
+    // Vanilla Counter-Strike 1.6 uses sv_accelerate 5 (HL1 uses 10)
+    mp.accelerate       = (is_cs_mode && std::abs(raw_accel - 10.0f) < 0.01f) ? 5.0f : raw_accel;
     mp.sv_accelerate    = mp.accelerate;
     mp.air_accelerate   = console_.get_float("sv_airaccelerate", 10.0f);
     mp.sv_airaccelerate = mp.air_accelerate;
@@ -6400,11 +6409,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     for (const auto& push : world_sim_.take_push_events()) {
         if (player_.is_noclip()) continue;
         if (push.additive) {
-            player_.add_velocity_goldsrc({
-                push.velocity_goldsrc.x * dt * 8.0f,
-                push.velocity_goldsrc.y * dt * 8.0f,
-                push.velocity_goldsrc.z * dt * 8.0f
-            });
+            player_.apply_trigger_push_goldsrc(push.velocity_goldsrc, dt, push.once_impulse);
         } else {
             player_.translate_goldsrc({
                 push.velocity_goldsrc.x * dt,
@@ -6580,6 +6585,13 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             dt,
             mev
         );
+        for (std::size_t bi = 0; bi < cs_match_.bots().size(); ++bi) {
+            const auto& b = cs_match_.bots()[bi];
+            if (!b.alive) continue;
+            if (auto tp = world_sim_.check_teleport_overlap(b.pos_g, 16.0f, 36.0f)) {
+                cs_match_.teleport_bot(bi, tp->first, tp->second);
+            }
+        }
         apply_cs_match_events(mev);
     }
     prev_use_pressed_ = cmd.use;

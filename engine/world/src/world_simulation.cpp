@@ -410,6 +410,7 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
             tr.target = to_lower(get_kv_str(ent.kv, "target"));
             tr.killtarget = to_lower(get_kv_str(ent.kv, "killtarget"));
             tr.delay = std::max(0.0f, get_kv_float(ent.kv, "delay", 0.0f));
+            tr.trigger_state = std::clamp(static_cast<int>(get_kv_float(ent.kv, "triggerstate", 2.0f)), 0, 2);
             const int flags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
             tr.remove_on_fire = (flags & 1) != 0;
             if (!tr.targetname.empty() && (!tr.target.empty() || !tr.killtarget.empty())) {
@@ -747,7 +748,12 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
                 } else if (cls == "monster_generic") {
                     npc.model_path = get_kv_str(ent.kv, "model");
                     npc.faction = NpcFaction::Friendly;
-                    npc.max_health = 40.0f; npc.move_speed = 0.0f;
+                    const std::string mp_low = to_lower(npc.model_path);
+                    if (mp_low.find("chick") != std::string::npos) {
+                        npc.max_health = 15.0f; npc.height = 22.0f; npc.radius = 12.0f; npc.move_speed = 0.0f;
+                    } else {
+                        npc.max_health = 40.0f; npc.move_speed = 0.0f;
+                    }
                     recognized = !npc.model_path.empty();
                 } else {
                     recognized = false;
@@ -1741,7 +1747,7 @@ void WorldSimulation::emit_env_fx(const EnvFxEntity& fx) {
     }
 }
 
-void WorldSimulation::activate_entity(BrushEntity& ent) {
+void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
     if (ent.killed) return;
     if (ent.cooldown > 0.0f) return;
     if (!ent.master.empty() && !is_master_triggered(ent.master)) {
@@ -1772,7 +1778,13 @@ void WorldSimulation::activate_entity(BrushEntity& ent) {
         ent.kind == BrushEntityKind::TriggerHurt ||
         ent.kind == BrushEntityKind::Rotating ||
         ent.kind == BrushEntityKind::Pendulum) {
-        ent.active = !ent.active;
+        if (trigger_state == 0) {
+            ent.active = false;
+        } else if (trigger_state == 1) {
+            ent.active = true;
+        } else {
+            ent.active = !ent.active;
+        }
         return;
     }
 
@@ -1947,12 +1959,12 @@ void WorldSimulation::fire_target(std::string_view target) {
     fire_target_impl(target, 0);
 }
 
-void WorldSimulation::fire_target_impl(std::string_view target, int depth) {
+void WorldSimulation::fire_target_impl(std::string_view target, int depth, int trigger_state) {
     if (target.empty() || depth > 16) return;
     const std::string t_low = to_lower(target);
     for (auto& ent : entities_) {
         if (ent.targetname == t_low) {
-            activate_entity(ent);
+            activate_entity(ent, trigger_state);
         }
     }
     for (auto& relay : trigger_relays_) {
@@ -1961,9 +1973,9 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth) {
             relay.fired = true;
             if (!relay.target.empty()) {
                 if (relay.delay <= 0.0f) {
-                    fire_target_impl(relay.target, depth + 1);
+                    fire_target_impl(relay.target, depth + 1, relay.trigger_state);
                 } else {
-                    pending_fires_.push_back({relay.target, relay.delay});
+                    pending_fires_.push_back({relay.target, relay.delay, relay.trigger_state});
                 }
             }
             if (!relay.killtarget.empty()) {
@@ -2370,20 +2382,20 @@ void WorldSimulation::step(
 
     // 0. Advance delayed target fires (multi_manager, trigger_relay, delayed trigger_auto)
     if (!pending_fires_.empty()) {
-        std::vector<std::string> due;
+        std::vector<std::pair<std::string, int>> due;
         std::vector<PendingTargetFire> remaining;
         remaining.reserve(pending_fires_.size());
         for (auto& pf : pending_fires_) {
             pf.timer -= dt;
             if (pf.timer <= 0.0f) {
-                due.push_back(std::move(pf.target));
+                due.emplace_back(std::move(pf.target), pf.trigger_state);
             } else {
                 remaining.push_back(std::move(pf));
             }
         }
         pending_fires_ = std::move(remaining);
-        for (const auto& tgt : due) {
-            fire_target(tgt);
+        for (const auto& [tgt, tstate] : due) {
+            fire_target_impl(tgt, 0, tstate);
         }
     }
 
@@ -2774,11 +2786,13 @@ void WorldSimulation::step(
                 }
             } else if (ent.kind == BrushEntityKind::TriggerPush) {
                 if (ent.active && !ent.fired_once) {
+                    const bool is_once = (ent.spawnflags & 1) != 0;
                     push_events_.push_back({
                         {ent.move_dir_goldsrc.x * ent.speed, ent.move_dir_goldsrc.y * ent.speed, ent.move_dir_goldsrc.z * ent.speed},
-                        true
+                        true,
+                        is_once
                     });
-                    if ((ent.spawnflags & 1) != 0) { // ONCE
+                    if (is_once) {
                         ent.fired_once = true;
                         ent.active = false;
                     }
@@ -3475,12 +3489,55 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
                 box_mins.x = mn_x; box_maxs.x = mx_x;
                 box_mins.y = mn_y; box_maxs.y = mx_y;
             }
+        } else if ((ent.kind == BrushEntityKind::DoorRotating ||
+                    ent.kind == BrushEntityKind::Rotating ||
+                    ent.kind == BrushEntityKind::Pendulum) &&
+                   (std::abs(ent.rot_axis.x) > 0.5f || std::abs(ent.rot_axis.y) > 0.5f)) {
+            const f32 ang = (ent.travel_distance * ent.progress) * math::kPi / 180.0f;
+            if (std::abs(ang) > 1e-4f) {
+                const f32 c = std::cos(ang);
+                const f32 s = std::sin(ang);
+                const f32 xs[2] = {ent.base_mins_goldsrc.x - ent.pivot_goldsrc.x, ent.base_maxs_goldsrc.x - ent.pivot_goldsrc.x};
+                const f32 ys[2] = {ent.base_mins_goldsrc.y - ent.pivot_goldsrc.y, ent.base_maxs_goldsrc.y - ent.pivot_goldsrc.y};
+                const f32 zs[2] = {ent.base_mins_goldsrc.z - ent.pivot_goldsrc.z, ent.base_maxs_goldsrc.z - ent.pivot_goldsrc.z};
+                f32 mn_x = 1e9f, mn_y = 1e9f, mn_z = 1e9f;
+                f32 mx_x = -1e9f, mx_y = -1e9f, mx_z = -1e9f;
+                const bool rot_x = std::abs(ent.rot_axis.x) > 0.5f;
+                for (f32 rx : xs) {
+                    for (f32 ry : ys) {
+                        for (f32 rz : zs) {
+                            f32 nx = rx, ny = ry, nz = rz;
+                            if (rot_x) {
+                                ny = ry * c - rz * s;
+                                nz = ry * s + rz * c;
+                            } else {
+                                nx = rx * c + rz * s;
+                                nz = -rx * s + rz * c;
+                            }
+                            const f32 wx = ent.pivot_goldsrc.x + nx;
+                            const f32 wy = ent.pivot_goldsrc.y + ny;
+                            const f32 wz = ent.pivot_goldsrc.z + nz;
+                            mn_x = std::min(mn_x, wx); mx_x = std::max(mx_x, wx);
+                            mn_y = std::min(mn_y, wy); mx_y = std::max(mx_y, wy);
+                            mn_z = std::min(mn_z, wz); mx_z = std::max(mx_z, wz);
+                        }
+                    }
+                }
+                box_mins = {mn_x, mn_y, mn_z};
+                box_maxs = {mx_x, mx_y, mx_z};
+            }
         }
+        const bool non_z_rotated =
+            (ent.kind == BrushEntityKind::DoorRotating ||
+             ent.kind == BrushEntityKind::Rotating ||
+             ent.kind == BrushEntityKind::Pendulum) &&
+            (std::abs(ent.rot_axis.x) > 0.5f || std::abs(ent.rot_axis.y) > 0.5f) &&
+            std::abs(ent.travel_distance * ent.progress) > 0.5f;
         out.push_back(physics::DynamicSolidBox{
             box_mins,
             box_maxs,
             ent.id,
-            ent.submodel_index,
+            non_z_rotated ? 0u : ent.submodel_index,
             hull_ofs,
             hull_pivot,
             box_yaw
@@ -3538,6 +3595,33 @@ std::vector<DamageEvent> WorldSimulation::take_damage_events() {
     std::vector<DamageEvent> out;
     out.swap(damage_events_);
     return out;
+}
+
+std::optional<std::pair<Vec3, f32>> WorldSimulation::check_teleport_overlap(
+    Vec3 pos_g, f32 half_xy, f32 half_z
+) const {
+    const Vec3 p_min{pos_g.x - half_xy, pos_g.y - half_xy, pos_g.z - half_z};
+    const Vec3 p_max{pos_g.x + half_xy, pos_g.y + half_xy, pos_g.z + half_z};
+    for (const auto& ent : entities_) {
+        if (ent.killed || ent.kind != BrushEntityKind::TriggerTeleport || ent.target.empty()) continue;
+        if (!is_master_triggered(ent.master)) continue;
+        const Vec3 ofs = current_offset_goldsrc(ent);
+        const Vec3 emin{ent.base_mins_goldsrc.x + ofs.x, ent.base_mins_goldsrc.y + ofs.y, ent.base_mins_goldsrc.z + ofs.z};
+        const Vec3 emax{ent.base_maxs_goldsrc.x + ofs.x, ent.base_maxs_goldsrc.y + ofs.y, ent.base_maxs_goldsrc.z + ofs.z};
+        if (p_max.x >= emin.x && p_min.x <= emax.x &&
+            p_max.y >= emin.y && p_min.y <= emax.y &&
+            p_max.z >= emin.z && p_min.z <= emax.z) {
+            for (const auto& dest : teleport_dests_) {
+                if (dest.targetname == ent.target) {
+                    return std::make_pair(
+                        Vec3{dest.origin_goldsrc.x, dest.origin_goldsrc.y, dest.origin_goldsrc.z + 36.0f},
+                        dest.yaw_radians
+                    );
+                }
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 std::vector<PlayerPushEvent> WorldSimulation::take_push_events() {

@@ -4164,6 +4164,128 @@ void test_v0962_multiplayer_hotfix() {
     }
 }
 
+void test_v0963_physics_and_map_hotfix() {
+    // 1. Issue #11 & #16: trigger_push lifts off floor and caps smoothly at map speed (no 8x runaway)
+    {
+        gsr::physics::PlayerMove pm;
+        pm.spawn_at_yup({0.0f, 100.0f, 0.0f}, 0.0f);
+        for (int i = 0; i < 100; ++i) {
+            pm.apply_trigger_push_goldsrc({0.0f, 0.0f, 400.0f}, 0.01f, false);
+        }
+        const gsr::f32 vz = pm.velocity_goldsrc().z;
+        expect(vz >= 350.0f && vz <= 405.0f,
+               "v0.9.6.3: Continuous trigger_push reaches and caps at authored speed (~400 u/s, no 8x runaway)");
+        expect(!pm.is_on_ground(),
+               "v0.9.6.3: Upward trigger_push clears on_ground so main-tower booster lifts player");
+    }
+
+    // 2. Issue #7: trigger_relay with triggerstate=0 forces trigger_hurt OFF (never toggles back ON)
+    {
+        gsr::formats::BspWorldMesh w{};
+        gsr::formats::BspSubmodelSpan sm{};
+        sm.model_index = 1;
+        sm.mins_goldsrc = {-64.0f, -64.0f, -64.0f};
+        sm.maxs_goldsrc = {64.0f, 64.0f, 64.0f};
+        w.submodels.push_back(sm);
+
+        gsr::formats::BspEntityData hurt{};
+        hurt.classname = "trigger_hurt";
+        hurt.kv = {{"classname", "trigger_hurt"}, {"model", "*1"}, {"targetname", "nuke_hurt"}, {"dmg", "500"}, {"spawnflags", "2"}};
+        gsr::formats::BspEntityData relay_on{};
+        relay_on.classname = "trigger_relay";
+        relay_on.kv = {{"classname", "trigger_relay"}, {"targetname", "nuke_on"}, {"target", "nuke_hurt"}, {"triggerstate", "1"}};
+        gsr::formats::BspEntityData relay_off{};
+        relay_off.classname = "trigger_relay";
+        relay_off.kv = {{"classname", "trigger_relay"}, {"targetname", "nuke_off"}, {"target", "nuke_hurt"}, {"triggerstate", "0"}};
+        w.entities = {hurt, relay_on, relay_off};
+
+        gsr::world::WorldSimulation sim;
+        sim.load_from_world(w, true, false);
+        sim.fire_target("nuke_on");
+        sim.step({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 28.0f}, {1.0f, 0.0f, 0.0f}, false, 0.02f, nullptr, false);
+        expect(!sim.take_damage_events().empty(), "v0.9.6.3: triggerstate=1 turns trigger_hurt ON");
+        sim.fire_target("nuke_off");
+        sim.fire_target("nuke_off");
+        sim.step({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 28.0f}, {1.0f, 0.0f, 0.0f}, false, 0.6f, nullptr, false);
+        expect(sim.take_damage_events().empty(), "v0.9.6.3: triggerstate=0 forces trigger_hurt OFF cleanly");
+    }
+
+    // 3. Issue #9: cs_italy chicken hostage_entity is damageable at ground level with no -$1500 penalty
+    {
+        gsr::formats::BspWorldMesh w{};
+        gsr::formats::BspEntityData chick{};
+        chick.classname = "hostage_entity";
+        chick.kv = {{"classname", "hostage_entity"}, {"origin", "100 0 0"}, {"model", "models/chick.mdl"}};
+        w.entities = {chick};
+
+        gsr::world::CsMatchSystem cs;
+        cs.load_from_world(w);
+        const auto hit = cs.raycast_hit_bot_or_hostage({0.0f, 0.0f, 8.0f}, {200.0f, 0.0f, 8.0f}, gsr::world::kCsTeamCT, true);
+        expect(hit.hit && hit.is_hostage, "v0.9.6.3: Ground-level shot hits cs_italy chicken");
+        gsr::world::CsMatchEvents mev{};
+        const bool killed = cs.damage_hostage(hit.target_id, 25.0f, mev, true);
+        expect(killed && mev.cash_delta == 0, "v0.9.6.3: Shooting chicken kills it cleanly with zero hostage penalty");
+    }
+
+    // 4. Issue #13: X-axis rotating drop-gate updates collision AABB and clears submodel_index when open
+    {
+        gsr::formats::BspWorldMesh w{};
+        gsr::formats::BspSubmodelSpan sm{};
+        sm.model_index = 1;
+        sm.base_origin_goldsrc = {0.0f, 0.0f, 0.0f};
+        sm.mins_goldsrc = {0.0f, -64.0f, -4.0f};
+        sm.maxs_goldsrc = {64.0f, 64.0f, 4.0f};
+        w.submodels.push_back(sm);
+
+        gsr::formats::BspEntityData gate{};
+        gate.classname = "func_door_rotating";
+        gate.kv = {
+            {"classname", "func_door_rotating"},
+            {"model", "*1"},
+            {"targetname", "drop_gate"},
+            {"origin", "0 0 0"},
+            {"distance", "90"},
+            {"speed", "360"},
+            {"spawnflags", "128"} // Y-axis trapdoor
+        };
+        w.entities = {gate};
+
+        gsr::world::WorldSimulation sim;
+        sim.load_from_world(w, false, false);
+        sim.fire_target("drop_gate");
+        for (int i = 0; i < 40; ++i) {
+            sim.step({500.0f, 500.0f, 500.0f}, {500.0f, 500.0f, 528.0f}, {1.0f, 0.0f, 0.0f}, false, 0.02f, nullptr, false);
+        }
+        const auto boxes = sim.collect_solid_boxes();
+        expect(!boxes.empty() && boxes[0].model_index == 0u && boxes[0].maxs_goldsrc.x < 10.0f,
+               "v0.9.6.3: Open Y-axis drop-gate rotates collision AABB out of doorway and disables static BSP hull");
+    }
+
+    // 5. Issue #15: WorldSimulation::check_teleport_overlap detects bot falling into trigger_teleport
+    {
+        gsr::formats::BspWorldMesh w{};
+        gsr::formats::BspSubmodelSpan sm{};
+        sm.model_index = 1;
+        sm.mins_goldsrc = {-64.0f, -64.0f, -64.0f};
+        sm.maxs_goldsrc = {64.0f, 64.0f, 64.0f};
+        w.submodels.push_back(sm);
+
+        gsr::formats::BspEntityData tp{};
+        tp.classname = "trigger_teleport";
+        tp.kv = {{"classname", "trigger_teleport"}, {"model", "*1"}, {"target", "cage_dest"}};
+        gsr::formats::BspEntityData dest{};
+        dest.classname = "info_teleport_destination";
+        dest.kv = {{"classname", "info_teleport_destination"}, {"targetname", "cage_dest"}, {"origin", "500 600 100"}, {"angles", "0 90 0"}};
+        w.entities = {tp, dest};
+
+        gsr::world::WorldSimulation sim;
+        sim.load_from_world(w, false, false);
+        const auto res = sim.check_teleport_overlap({0.0f, 0.0f, 0.0f});
+        expect(res.has_value() && std::abs(res->first.x - 500.0f) < 1.0f && std::abs(res->first.y - 600.0f) < 1.0f,
+               "v0.9.6.3: Bot overlapping trigger_teleport resolves destination coordinates");
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -4212,10 +4334,11 @@ int main() {
     test_v096_launcher_friends_and_bug_report();
     test_v0961_gameplay_hotfix();
     test_v0962_multiplayer_hotfix();
+    test_v0963_physics_and_map_hotfix();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.9.6.1 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.9.6.3 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

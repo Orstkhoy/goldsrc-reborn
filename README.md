@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [What's New in v0.9.6.2](#whats-new-in-v0961--gameplay-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.9.6.3)](#latest-update--v0963-physics--map-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -28,7 +28,7 @@
 | Mode / Game | Status | Reality Check |
 | --- | --- | --- |
 | **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable** | Early intro maps (`c0a0`–`c1a0e`) load and are actively being fixed, but scripted sequences, triggers, and later chapters are incomplete — you cannot play through the campaign yet. |
-| **Half-Life 1 Deathmatch (`crossfire`, etc.)** | 🟡 **Partially Playable** | Maps, movement, weapons, projectiles, FFA hitscan bot combat, HL1 gunfire/pain audio, spawnpoint rotation, and MP5 AR grenade ammo work (`v0.9.6.2`); broader map/weapon parity is ongoing. |
+| **Half-Life 1 Deathmatch (`crossfire`, etc.)** | 🟡 **Partially Playable** | Maps, movement, weapons, projectiles, FFA hitscan bot combat, HL1 gunfire/pain audio, spawnpoint rotation, and MP5 AR grenade ammo work (`v0.9.6.3`, including `crossfire` nuke trigger fix); broader map/weapon parity is ongoing. |
 | **Counter-Strike 1.6 (Offline Bots / Surf)** | 🟢 **Mostly Playable (Alpha)** | Buy menu, C4/hostages, bots, 100 Hz surf physics, spectator mode, and authentic HUD (`cl_hitmarker 0`) work; minor gameplay polish ongoing. |
 | **Multiplayer (LAN / Online / Friends)** | 🟡 **Partially Playable (Experimental)** | Create Server, Server Browser, Friends, and UDP networking are implemented, but still need broader playtesting and bugfixes. |
 | **Half-Life: Hazard Course (`t0a0`)** | 🟡 **Partially Playable** | Movement, long-jump, ladders, and water work; some scripted prompts are still WIP. |
@@ -44,25 +44,26 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.6.2-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.9.6.2-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
-| **Linux x64** | `goldsrc-reborn-v0.9.6.2-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.6.2-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.6.3-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.9.6.3-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
+| **Linux x64** | `goldsrc-reborn-v0.9.6.3-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.6.3-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## Latest Update — `v0.9.6.2` (Multiplayer Hotfix)
-- **High-FPS Multiplayer Physics Parity (`#6`):** Switched multiplayer `UserCmd` pacing to a true 100 Hz (`10 ms`) fixed-step loop with button latching, fixing movement and physics breakdowns at `240`–`360+` FPS.
-- **Authentic CS 1.6 & HL1 Remote Player Models (`#6`):** Remote CS 1.6 players now render with team-appropriate CT/T models (`urban`, `gsg9`, `sas`, `gign`, `terror`, `leet`, `arctic`, `guerilla`) instead of Gordon Freeman; HL1 DM honors `cl_model`.
-- **Netcode & CI Stability:** Improved server `UserCmd` burst handling, widened client reconciliation replay, and stabilized macOS CI loopback tests.
+## Latest Update — `v0.9.6.3` (Physics & Map Hotfix)
+- **High-Resolution Windows Frame Limiter (`#14`):** Replaced ~15.6 ms OS sleep in `pace_frame_if_capped()` with Win32 high-resolution waitable timers + short spin finish so `fps_max 360` holds true target FPS instead of locking at ~65 FPS.
+- **Surf & Movement Physics (`#11`, `#12`, `#16`):** Fixed upward `trigger_push` boosters (`surf_ski_2` main tower), capped continuous push at authored map speed (fixing Mario tower runaway acceleration), matched CS 1.6 `sv_accelerate 5.0`, and raised `sv_stepsize` cap to `4096`.
+- **Map & Entity Fixes (`#7`, `#9`, `#10`, `#13`, `#15`):** Fixed `crossfire` nuke staying lethal (`trigger_relay` `triggerstate 0`), rotating X/Y drop-gate collision (`surf_ski_2`), killable `cs_italy` chickens with zero hostage penalty, `de_dust2` teammate spawn overlap, and bot `trigger_teleport` cage teleportation.
 
 <details>
-<summary><strong>Previous Releases (v0.9.0 – v0.9.6.1)</strong> — click to expand</summary>
+<summary><strong>Previous Releases (v0.9.0 – v0.9.6.2)</strong> — click to expand</summary>
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v0.9.6.2`** | Multiplayer Hotfix: 100 Hz high-FPS multiplayer `UserCmd` physics parity & authentic CS 1.6/HL1 remote player models (`#6`) |
 | **`v0.9.6.1`** | Gameplay Hotfix: HL1 DM bot hitscan/audio (`#1`), spawn rotation (`#2`), DM monster filtering (`#3`), MP5 grenades (`#4`), vanilla CS HUD `cl_hitmarker 0` (`#5`) |
 | **`v0.9.6`** | Modern 4-tab dark-slate Launcher (`Library`, `Friends`, `Graphics`, `Bug Report`), crisp stroke font atlas, Steam auto-detect, `F10` bug capture |
 | **`v0.9.5`** | Neutral multi-game launcher, split engine/mod configs, fullscreen mouse coordinate scaling fix, 100 Hz fixed-step physics, 16 HL1/CS 1.6 fixes |

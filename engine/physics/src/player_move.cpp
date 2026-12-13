@@ -297,7 +297,7 @@ void PlayerMove::step_slide_move(const BspCollisionWorld& world, f32 dt) noexcep
     const Vec3 down_vel = velocity_;
 
     const u32 hull = crouching_ ? 3u : 1u;
-    const f32 step_size = std::clamp(params_.sv_stepsize, 1.0f, 64.0f);
+    const f32 step_size = std::clamp(params_.sv_stepsize, 1.0f, 4096.0f);
     const Vec3 up_dest{start_org.x, start_org.y, start_org.z + step_size};
     const TraceResult up_tr = world.trace_hull(start_org, up_dest, hull);
     if (up_tr.all_solid || up_tr.start_solid) {

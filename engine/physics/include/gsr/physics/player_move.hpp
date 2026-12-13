@@ -1,5 +1,8 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
+
 #include "gsr/core/types.hpp"
 #include "gsr/physics/bsp_collision.hpp"
 
@@ -73,6 +76,32 @@ public:
         velocity_.x += delta_goldsrc.x;
         velocity_.y += delta_goldsrc.y;
         velocity_.z += delta_goldsrc.z;
+    }
+    void apply_trigger_push_goldsrc(Vec3 push_vel_goldsrc, f32 dt, bool once_impulse) noexcept {
+        const f32 speed = std::sqrt(
+            push_vel_goldsrc.x * push_vel_goldsrc.x +
+            push_vel_goldsrc.y * push_vel_goldsrc.y +
+            push_vel_goldsrc.z * push_vel_goldsrc.z);
+        if (speed <= 1e-4f) return;
+        if (push_vel_goldsrc.z > 20.0f) {
+            on_ground_ = false;
+        }
+        if (once_impulse) {
+            velocity_.x += push_vel_goldsrc.x;
+            velocity_.y += push_vel_goldsrc.y;
+            velocity_.z += push_vel_goldsrc.z;
+            return;
+        }
+        const f32 inv = 1.0f / speed;
+        const Vec3 dir{push_vel_goldsrc.x * inv, push_vel_goldsrc.y * inv, push_vel_goldsrc.z * inv};
+        const f32 cur_proj = velocity_.x * dir.x + velocity_.y * dir.y + velocity_.z * dir.z;
+        const f32 needed = speed - cur_proj;
+        if (needed > 0.0f) {
+            const f32 add = std::min(needed, std::max(speed * std::clamp(dt, 0.0f, 0.05f) * 3.5f, 1.0f));
+            velocity_.x += dir.x * add;
+            velocity_.y += dir.y * add;
+            velocity_.z += dir.z * add;
+        }
     }
     void restore_state_goldsrc(Vec3 origin_g, Vec3 vel_g, bool noclip, bool crouching) noexcept {
         origin_ = origin_g;

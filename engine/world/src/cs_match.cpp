@@ -494,6 +494,14 @@ void CsMatchSystem::load_from_bsp_entities(
                 h.anim_phase = 0.0f;
                 const std::string mdl = get_kv_str(ent.kv, "model");
                 h.model_path = (!mdl.empty() && mdl[0] != '*') ? mdl : std::string("models/hostage.mdl");
+                {
+                    std::string low_m = h.model_path;
+                    for (char& c : low_m) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                    if (low_m.find("chick") != std::string::npos) {
+                        h.is_chicken = true;
+                        h.health = 15.0f;
+                    }
+                }
                 hostages_.push_back(std::move(h));
             }
         } else if (cls == "info_player_start") {
@@ -886,6 +894,10 @@ bool CsMatchSystem::damage_hostage(i32 hostage_idx, f32 dmg, CsMatchEvents& out_
         h.alive = false;
         h.following_player = false;
         h.following_bot_id = -1;
+        if (h.is_chicken) {
+            push_sound(out_events, "misc/killChicken.wav", h.origin_g, 0.9f, true);
+            return true;
+        }
         if (by_local_player) {
             out_events.cash_delta -= 1500;
             out_events.hud_messages.push_back("You killed a hostage! -$1500");
@@ -1977,8 +1989,9 @@ void CsMatchSystem::reset_bots_for_new_round(
     const bool keep_player_c4 = bomb_.player_has_c4;
     reset_bomb_state(keep_player_c4);
 
-    std::size_t t_idx = 0;
-    std::size_t ct_idx = 0;
+    // Reserve spawn slot 0 on each team for the local player so teammates never spawn inside you
+    std::size_t t_idx = (t_spawns_.size() > 1u) ? 1u : 0u;
+    std::size_t ct_idx = (ct_spawns_.size() > 1u) ? 1u : 0u;
     std::vector<std::size_t> t_bot_indices;
 
     for (std::size_t i = 0; i < bots_.size(); ++i) {
@@ -3005,7 +3018,21 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
         if (!h.alive || h.rescued) {
             continue;
         }
-        test_humanoid(h.origin_g, static_cast<i32>(i), true);
+        if (h.is_chicken) {
+            const Vec3 cmin{h.origin_g.x - 14.0f, h.origin_g.y - 14.0f, h.origin_g.z - 4.0f};
+            const Vec3 cmax{h.origin_g.x + 14.0f, h.origin_g.y + 14.0f, h.origin_g.z + 22.0f};
+            f32 frac = 1.0f;
+            if (ray_intersects_aabb(start_g, end_g, cmin, cmax, frac) && frac < best.fraction) {
+                best.hit = true;
+                best.is_hostage = true;
+                best.target_id = static_cast<i32>(i);
+                best.headshot = false;
+                best.fraction = frac;
+                best.hit_pos_g = vec_add(start_g, vec_scale(math::sub(end_g, start_g), frac));
+            }
+        } else {
+            test_humanoid(h.origin_g, static_cast<i32>(i), true);
+        }
     }
 
     return best;

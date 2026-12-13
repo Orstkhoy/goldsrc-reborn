@@ -42,6 +42,7 @@ struct CsHostage {
     f32 anim_phase = 0.0f;
     f32 vel_z = 0.0f;
     std::string model_path = "models/hostage.mdl";
+    bool is_chicken = false;
 };
 
 struct DroppedWeapon {
@@ -424,6 +425,16 @@ public:
     [[nodiscard]] const std::vector<DroppedWeapon>& dropped_weapons() const noexcept { return dropped_weapons_; }
     [[nodiscard]] const std::vector<CsGrenade>& grenades() const noexcept { return grenades_; }
     [[nodiscard]] const std::vector<CsBot>& bots() const noexcept { return bots_; }
+    void teleport_bot(std::size_t bot_index, Vec3 dest_pos_g, f32 dest_yaw_rad) noexcept {
+        if (bot_index >= bots_.size()) return;
+        auto& b = bots_[bot_index];
+        b.pos_g = dest_pos_g;
+        b.last_pos_g = dest_pos_g;
+        b.yaw_rad = dest_yaw_rad;
+        b.vel_g = {};
+        b.nav_path.clear();
+        b.nav_path_idx = 0u;
+    }
     [[nodiscard]] const CsBombState& bomb_state() const noexcept { return bomb_; }
     [[nodiscard]] const CsBotSettings& bot_settings() const noexcept { return settings_; }
 

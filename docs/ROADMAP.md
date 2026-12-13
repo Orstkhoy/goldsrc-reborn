@@ -135,6 +135,11 @@ This document defines the exact scope, target modules, and acceptance criteria f
 ### `v0.8.21` — Major Performance & Optimization Pass *(Shipped)*
 - Batched Vulkan texture uploads + hardware `vkCmdBlitImage` mipmaps, `DEVICE_LOCAL` VRAM world buffers, view-frustum culling, cached `.mdl` sequence IDs, dynamic batch merging, zero-alloc MDL10 stack bone evaluation, staggered 13 Hz bot LOS, and `r_speeds 1` live renderer profiler.
 
+### `v0.9.6.3` — Physics & Map Hotfix *(Shipped)*
+- **Windows High-Resolution Frame Limiter (`platform/desktop/main.cpp`):** Replaced coarse Win32 sleep pacing with `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` + spin finish (`#14`).
+- **Surf Boosters, `sv_stepsize` & CS 1.6 Acceleration (`engine/physics/`, `engine/world/`, `engine/runtime/`):** Fixed upward `trigger_push` lift & Mario-tower speed cap (`#11`, `#16`), CS 1.6 `sv_accelerate 5.0` (`#11`), and `sv_stepsize` up to `4096` (`#12`).
+- **Map & Entity Parity (`engine/world/`):** Fixed `crossfire` nuke `trigger_relay` `triggerstate 0` (`#7`), X/Y-axis `func_door_rotating` drop-gate collision (`#13`), killable `cs_italy` chickens (`#9`), `de_dust2` teammate spawn overlap (`#10`), and bot `trigger_teleport` cage teleportation (`#15`).
+
 ### `v0.9.6.2` — Multiplayer Hotfix *(Shipped)*
 - **High-FPS Multiplayer Movement & Physics Parity (`engine/runtime/src/engine.cpp`, `engine/net/`):** Replaced per-frame `dt` `UserCmd` sends with a 100 Hz (`10 ms`) fixed-step accumulator and button latching matching GoldSrc `PlayerMove`, fixing movement and physics breakdowns at `240`–`360+` FPS (`#6`).
 - **Authentic CS 1.6 & HL1 Remote Player Models (`engine/runtime/src/engine.cpp`):** Resolved per-player CS 1.6 team models (`urban`/`gsg9`/`sas`/`gign` and `terror`/`leet`/`arctic`/`guerilla`) and HL1 `cl_model` through the shared dynamic entity MDL cache instead of hardcoding `gordon.mdl` (`#6`).

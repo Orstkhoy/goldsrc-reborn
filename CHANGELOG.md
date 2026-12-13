@@ -5,6 +5,16 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 
 ---
 
+## `v0.9.6.3` — Physics & Map Hotfix *(2026-12-13)*
+- **High-Resolution Windows Frame Limiter (`#14`):** Replaced `std::this_thread::sleep_for` (~15.6 ms Windows timer tick) in `pace_frame_if_capped()` with Win32 `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` + short spin finish so capped `fps_max` (e.g. `360`) hits its true target instead of locking around ~65 FPS.
+- **Surf Boosters & CS 1.6 Movement Physics (`#11`, `#16`):** Added `PlayerMove::apply_trigger_push_goldsrc()` which clears `on_ground` on upward pushes so `surf_ski_2`'s main-tower booster lifts players cleanly, caps continuous push smoothly at authored map speed instead of `8×` runaway acceleration (fixing the Mario tower booster), and applies authentic CS 1.6 `sv_accelerate = 5.0` by default in CS mode.
+- **Unrestricted `sv_stepsize` (`#12`):** Raised the `sv_stepsize` clamp from `64.0` to `4096.0` so `sv_stepsize 99999` works as expected on surf and custom maps.
+- **Rotating Drop-Gate Collision (`#13`):** Updated `collect_solid_boxes()` to rotate all 8 AABB corners around the entity pivot for X/Y-axis `func_door_rotating` / trapdoors and fall back to the rotated AABB (`model_index = 0`) when rotated off-Z so open drop-gates no longer leave an invisible wall.
+- **`crossfire` Nuke Post-Blast Safety (`#7`):** Parsed `triggerstate` (`0=Off`, `1=On`, `2=Toggle`) on `trigger_relay` and propagated it through `fire_target_impl` / `activate_entity` so `triggerstate 0` forces `trigger_hurt` OFF cleanly after the airstrike instead of toggling it back ON.
+- **Killable `cs_italy` Chickens (`#9`):** Detected chicken `hostage_entity` / `monster_generic` models (`models/chick.mdl`), added a ground-level chicken hitbox, and removed the `-$1500` hostage penalty (playing `misc/killChicken.wav`).
+- **CS 1.6 Spawn Overlap Prevention (`#10`):** Reserved team spawn slot `0` for the local player in `CsMatchSystem::reset_round()` so bots never spawn inside you on `de_dust2`.
+- **Bot `trigger_teleport` Support (`#15`):** Added `WorldSimulation::check_teleport_overlap()` and `CsMatchSystem::teleport_bot()` so bots falling into `surf_ski_2`'s jail trigger teleport into the cage.
+
 ## `v0.9.6.2` — Multiplayer Hotfix *(2026-12-13)*
 - **High-FPS Multiplayer Physics Parity (`#6`):** Replaced per-frame `dt` `UserCmd` sends with a 100 Hz (`10 ms`) fixed-step accumulator and transient button latching matching GoldSrc `PlayerMove`, eliminating movement slowdowns and physics breakdowns at `240`–`360+` FPS.
 - **Authentic CS 1.6 & HL1 Remote Player Models (`#6`):** Remote players in Counter-Strike 1.6 now render using team-appropriate CS 1.6 models (`urban`, `gsg9`, `sas`, `gign`, `terror`, `leet`, `arctic`, `guerilla`) instead of Half-Life's Gordon Freeman, while HL1 Deathmatch honors each player's `cl_model`.

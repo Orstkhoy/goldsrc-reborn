@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.9.6.2"
+#define GSR_VERSION_LABEL "v0.9.6.3"
 #endif
 #define GSR_WIDEN_IMPL(x) L##x
 #define GSR_WIDEN(x) GSR_WIDEN_IMPL(x)
@@ -68,12 +68,33 @@ void print_usage() {
 void pace_frame_if_capped(const std::chrono::steady_clock::time_point& frame_start, float fps_max) {
     if (fps_max < 10.0f) return;
     const auto target = std::chrono::duration<double>(1.0 / static_cast<double>(fps_max));
-    const auto elapsed = std::chrono::steady_clock::now() - frame_start;
+    const auto now = std::chrono::steady_clock::now();
+    const auto elapsed = now - frame_start;
     if (elapsed < target) {
         const auto rem = target - elapsed;
+#ifdef _WIN32
+        // Windows std::this_thread::sleep_for uses ~15.6ms OS timer granularity (~64 FPS ceiling!).
+        // Use a Windows 10+ high-resolution waitable timer (~0.5ms) with a 1.5ms spin finish.
+        if (rem > std::chrono::microseconds(2000)) {
+            static HANDLE s_hi_timer = CreateWaitableTimerExW(
+                nullptr, nullptr, 0x00000002 /*CREATE_WAITABLE_TIMER_HIGH_RESOLUTION*/, TIMER_ALL_ACCESS);
+            if (s_hi_timer != nullptr) {
+                const auto sleep_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    rem - std::chrono::microseconds(1500)).count();
+                if (sleep_ns > 0) {
+                    LARGE_INTEGER due{};
+                    due.QuadPart = -(sleep_ns / 100); // relative 100ns units
+                    if (SetWaitableTimer(s_hi_timer, &due, 0, nullptr, nullptr, FALSE)) {
+                        WaitForSingleObject(s_hi_timer, INFINITE);
+                    }
+                }
+            }
+        }
+#else
         if (rem > std::chrono::milliseconds(2)) {
             std::this_thread::sleep_for(rem - std::chrono::milliseconds(1));
         }
+#endif
         while (std::chrono::steady_clock::now() - frame_start < target) {
             std::this_thread::yield();
         }
