@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.9.1"
+#define GSR_VERSION_LABEL "v0.9.2"
 #endif
 #define GSR_WIDEN_IMPL(x) L##x
 #define GSR_WIDEN(x) GSR_WIDEN_IMPL(x)
@@ -151,6 +151,7 @@ void ensure_desktop_graphics_cvars(gsr::runtime::Engine& engine) {
         }
     };
     ensure("r_backend", "auto", "Preferred graphics API on next launch (auto|dx12|vulkan|metal)");
+    ensure("r_dlss5", "0", "Enable NVIDIA DLSS 5 (3D-Guided Neural Rendering via Streamline, Windows DX12) (0/1)");
     ensure("r_width", "1280", "Desktop window width in pixels");
     ensure("r_height", "720", "Desktop window height in pixels");
     ensure("r_fullscreen", "0", "Enable fullscreen display mode (0/1)");
@@ -174,6 +175,7 @@ bool save_desktop_settings(const gsr::runtime::Engine& engine) {
     const auto saved_be = gsr::rhi::parse_backend_type(con.get_string("r_backend", "auto")).value_or(gsr::rhi::BackendType::Auto);
     f << "// GoldSrc Reborn Desktop Settings\n";
     f << "r_backend " << gsr::rhi::to_string(saved_be == gsr::rhi::BackendType::Null ? gsr::rhi::BackendType::Auto : saved_be) << "\n";
+    f << "r_dlss5 " << (con.get_bool("r_dlss5", false) ? 1 : 0) << "\n";
     f << "r_width " << rw << "\n";
     f << "r_height " << rh << "\n";
     f << "r_fullscreen " << (con.get_bool("r_fullscreen", false) ? 1 : 0) << "\n";
@@ -428,7 +430,19 @@ struct DesktopMenuController {
                 }
             }
 
+            const bool dlss5_want = engine.console().get_bool("r_dlss5", false);
+            const auto nr_status = engine.neural_render_status();
+            std::string dlss5_label;
+            if (active_be != gsr::rhi::BackendType::DirectX12) {
+                dlss5_label = (dlss5_want ? "ON" : "OFF") + std::string(" (SWITCH TO DX12)");
+            } else if (nr_status.dlss_nr_supported) {
+                dlss5_label = dlss5_want ? "ON (ACTIVE)" : "OFF (READY)";
+            } else {
+                dlss5_label = std::string("UNAVAILABLE (") + nr_status.status_label + ")";
+            }
+
             m.items.push_back("RENDERER: " + renderer_label);
+            m.items.push_back("DLSS 5 (NEURAL): " + dlss5_label);
             m.items.push_back("RESOLUTION: " + std::to_string(res_w) + "x" + std::to_string(res_h));
             m.items.push_back(std::string("DISPLAY MODE: ") + (fullscreen ? "FULLSCREEN (F11)" : "WINDOWED (F11)"));
             m.items.push_back(std::string("SHOW FPS (cl_showfps): ") + (show_fps ? "ON" : "OFF"));
@@ -511,6 +525,19 @@ struct DesktopMenuController {
             } else {
                 status_notice = std::string("RENDERER: ") +
                                 std::string(gsr::rhi::backend_display_name(next_be)) + " (SAVED)";
+            }
+            return true;
+        } else if (choice.rfind("DLSS 5 (NEURAL):", 0) == 0) {
+            const bool next_dlss5 = !engine.console().get_bool("r_dlss5", false);
+            engine.console().set_cvar("r_dlss5", next_dlss5 ? "1" : "0");
+            (void)save_desktop_settings(engine);
+            const auto nr_status = engine.neural_render_status();
+            if (engine.active_graphics_backend() != gsr::rhi::BackendType::DirectX12) {
+                status_notice = "DLSS 5 SAVED - SWITCH RENDERER TO DIRECTX 12 & RESTART";
+            } else if (!nr_status.dlss_nr_supported) {
+                status_notice = "DLSS 5: " + nr_status.status_label + " (PLACE STREAMLINE DLLS IN /streamline/)";
+            } else {
+                status_notice = next_dlss5 ? "DLSS 5 NEURAL RENDERING: ON" : "DLSS 5 NEURAL RENDERING: OFF";
             }
             return true;
         } else if (choice.rfind("RESOLUTION:", 0) == 0) {

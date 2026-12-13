@@ -224,6 +224,9 @@ public:
     [[nodiscard]] rhi::BackendType active_graphics_backend() const noexcept {
         return device_ ? device_->info().backend : rhi::BackendType::Null;
     }
+    [[nodiscard]] rhi::NeuralRenderStatus neural_render_status() const noexcept {
+        return device_ ? device_->neural_render_status() : rhi::NeuralRenderStatus{};
+    }
 
 private:
     struct AnimatedStudioInstance {

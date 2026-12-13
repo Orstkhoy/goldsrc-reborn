@@ -11,7 +11,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux%20%7C%20macOS-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#-downloads) · [What's New in v0.9.1](#-whats-new-in-v091) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#-downloads) · [What's New in v0.9.2](#-whats-new-in-v092) · [Features](#-feature-highlights) · [Controls](#-controls) · [Architecture](#-architecture) · [Building](#-building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -25,16 +25,22 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.1-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.9.1-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** anytime in **Settings → Graphics Settings** |
-| **Linux x64** | `goldsrc-reborn-v0.9.1-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.1-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.2-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.9.2-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** & **DLSS 5** in **Settings → Graphics Settings** |
+| **Linux x64** | `goldsrc-reborn-v0.9.2-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.2-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## What's New in `v0.9.1` — In-Settings Renderer Backend Selector (DirectX 12 / Vulkan / Metal)
+## What's New in `v0.9.2` — NVIDIA DLSS 5 (3D-Guided Neural Rendering) Support via Streamline (Windows DirectX 12)
+
+- **Native Streamline 2.14.16 DLSS 5 (`kFeatureDLSS_NR`) Runtime Bridge:** Dynamically loads `sl.interposer.dll` + `sl.dlss_nr.dll` (placed by the user in `<game_dir>/streamline/` or next to `goldsrc_reborn.exe` — zero proprietary binaries bundled) on Windows DirectX 12, querying `slIsFeatureSupported(kFeatureDLSS_NR)` and falling back cleanly when absent or on non-RTX 50-series hardware.
+- **Pre-UI Offscreen Scene + Per-Pixel Motion Vector Pipeline (`Dx12Device`):** When DLSS 5 is active, `Dx12Device` renders all 3D passes (world, skybox, entities, sprites, decals, viewmodel) to an offscreen `R8G8B8A8_UNORM` scene buffer + `R32_TYPELESS`/`R32_FLOAT` readable depth buffer, runs a fullscreen HLSL depth-reprojection pass to generate exact `R16G16_FLOAT` screen-space motion vectors (`clipToPrevClip`), evaluates `slEvaluateFeature(kFeatureDLSS_NR)`, copies the uplifted frame to the swapchain, and composites crisp native-resolution 2D HUD & VGUI2 menus on top (with automatic temporal resets on map loads and window resizes).
+- **In-Settings Toggle (`r_dlss5`) & Live Status:** Added **`DLSS 5 (NEURAL)`** to **Settings → `GRAPHICS SETTINGS...`** (persisted in `gsr_settings.cfg`) showing real-time readiness (`ON (ACTIVE)`, `OFF (READY)`, `SWITCH TO DX12`, or missing DLL diagnostics) plus a `[DLSS5]` badge in `net_graph` and `r_speeds 1`.
+
+### Previous Release (`v0.9.1` — In-Settings Renderer Backend Selector (DirectX 12 / Vulkan / Metal))
 
 - **Switchable Renderer in Graphics Settings (`Settings → GRAPHICS SETTINGS...`):** Added a **`RENDERER`** toggle at the top of Graphics Settings so you can switch between **`AUTO`**, **`DIRECTX 12`**, and **`VULKAN`** on Windows (and **`AUTO`** / **`METAL`** / **`VULKAN`** on macOS) directly from the in-game menu without needing command-line flags.
 - **Persistent Startup Config (`r_backend` in `gsr_settings.cfg`):** Selecting a renderer immediately saves `r_backend` (`auto`, `dx12`, `vulkan`, or `metal`) to `gsr_settings.cfg` and displays `(RESTART)` when a restart is required to apply the newly chosen API. On next launch, `gsr_settings.cfg` is read before RHI initialization (while explicit `--rhi=` / `--backend=` CLI flags still override for a single session).

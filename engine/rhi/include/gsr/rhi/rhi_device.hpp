@@ -44,6 +44,9 @@ public:
     [[nodiscard]] virtual bool texture_filter_linear() const noexcept { return true; }
     [[nodiscard]] virtual f32 texture_anisotropy() const noexcept { return 8.0f; }
     [[nodiscard]] virtual FrameStats last_frame_stats() const noexcept { return {}; }
+    virtual void set_neural_render_config(const NeuralRenderConfig& cfg) { (void)cfg; }
+    [[nodiscard]] virtual NeuralRenderStatus neural_render_status() const noexcept { return {}; }
+    virtual void request_temporal_reset() noexcept {}
     virtual void wait_idle() = 0;
 };
 

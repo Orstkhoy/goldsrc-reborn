@@ -119,6 +119,18 @@ struct NativeSurfaceDesc {
     u32 height = 720;
 };
 
+struct NeuralRenderConfig {
+    bool enabled = false;
+    f32 intensity = 1.0f;
+};
+
+struct NeuralRenderStatus {
+    bool streamline_loaded = false;
+    bool dlss_nr_supported = false;
+    bool dlss_nr_active = false;
+    std::string status_label = "DX12 ONLY";
+};
+
 struct FrameStats {
     u32 draw_calls = 0;
     u32 world_batches = 0;

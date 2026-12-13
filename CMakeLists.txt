@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.9.1
+    VERSION 0.9.2
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -309,6 +309,7 @@ set(GSR_RHI_SOURCES
     engine/rhi/src/null/null_device.cpp
     engine/rhi/src/vulkan/vk_device.cpp
     engine/rhi/src/dx12/dx12_device.cpp
+    engine/rhi/src/dx12/streamline_dx12.cpp
 )
 if(APPLE)
     list(APPEND GSR_RHI_SOURCES engine/rhi/src/metal/metal_device.mm)
@@ -318,6 +319,9 @@ endif()
 add_library(gsr_rhi STATIC ${GSR_RHI_SOURCES})
 target_include_directories(gsr_rhi PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/rhi/include
+)
+target_include_directories(gsr_rhi PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/streamline/include
 )
 target_include_directories(gsr_rhi PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/rhi/src

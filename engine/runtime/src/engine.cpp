@@ -383,6 +383,7 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("sensitivity", "1.0", "Look sensitivity multiplier");
     console_.register_cvar("m_invert_y", "0", "Invert vertical look axis (0/1)");
     console_.register_cvar("r_backend", "auto", "Preferred graphics API on next launch (auto|dx12|vulkan|metal)");
+    console_.register_cvar("r_dlss5", "0", "Enable NVIDIA DLSS 5 (3D-Guided Neural Rendering via Streamline, Windows DX12) (0/1)");
     console_.register_cvar("r_fullscreen", "0", "Desktop fullscreen mode (0 = Windowed, 1 = Borderless Fullscreen)");
     console_.register_cvar("r_width", "1280", "Desktop window width in pixels");
     console_.register_cvar("r_height", "720", "Desktop window height in pixels");
@@ -2243,6 +2244,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         mesh.lightmap_rgba8
     };
 
+    device_->request_temporal_reset();
     auto up_res = device_->upload_world(upload);
     if (!up_res) {
         return up_res.error();
@@ -6469,6 +6471,11 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         std::abs(device_->texture_anisotropy() - want_aniso) > 0.25f) {
         device_->set_texture_filter(want_linear, want_aniso);
     }
+    {
+        rhi::NeuralRenderConfig nr_cfg{};
+        nr_cfg.enabled = console_.get_bool("r_dlss5", false);
+        device_->set_neural_render_config(nr_cfg);
+    }
 
     rhi::FrameInput effective = input;
     effective.fov_degrees = console_.get_float("default_fov", 90.0f);
@@ -6833,6 +6840,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         st.show_fps_counter = console_.get_bool("cl_showfps", false);
         st.current_fps = smoothed_wall_fps_;
         const std::string_view backend_sv = rhi::to_string(device_->info().backend);
+        const bool dlss5_active = device_->neural_render_status().dlss_nr_active;
         const int ng_mode = std::clamp(static_cast<int>(console_.get_float("net_graph", 0.0f) + 0.5f), 0, 3);
         if (ng_mode > 0) {
             const auto fstats = device_->last_frame_stats();
@@ -6842,9 +6850,10 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             st.net_graph_sample_count = frametime_ring_count_;
             char l1[144], l2[144], l3[144];
             const f32 disp_fps = (smoothed_wall_fps_ > 0.1f) ? smoothed_wall_fps_ : ((cpu_frame_ms_ > 0.01f) ? (1000.0f / cpu_frame_ms_) : 0.0f);
-            std::snprintf(l1, sizeof(l1), "FPS: %.0f  MS: %.2f  RHI: %.*s",
+            std::snprintf(l1, sizeof(l1), "FPS: %.0f  MS: %.2f  RHI: %.*s%s",
                           disp_fps, cpu_frame_ms_,
-                          static_cast<int>(backend_sv.size()), backend_sv.data());
+                          static_cast<int>(backend_sv.size()), backend_sv.data(),
+                          dlss5_active ? " [DLSS5]" : "");
             if (net_client_.is_connected()) {
                 const auto ng = net_client_.net_graph_stats();
                 std::snprintf(l2, sizeof(l2), "IN:%.1fKB/s OUT:%.1fKB/s PING:%ums LOSS:%.1f%%",
@@ -6868,8 +6877,9 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             char rbuf[192];
             std::snprintf(
                 rbuf, sizeof(rbuf),
-                "R_SPEEDS [%.*s]: %.2fms | DRAWS: %u (W:%u D:%u) | TRIS: %.1fk | CULLED: %u",
+                "R_SPEEDS [%.*s%s]: %.2fms | DRAWS: %u (W:%u D:%u) | TRIS: %.1fk | CULLED: %u",
                 static_cast<int>(backend_sv.size()), backend_sv.data(),
+                dlss5_active ? "+DLSS5" : "",
                 cpu_frame_ms_,
                 fstats.draw_calls,
                 fstats.world_batches,

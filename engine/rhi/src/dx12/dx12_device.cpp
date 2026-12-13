@@ -1,4 +1,5 @@
 #include "dx12/dx12_device.hpp"
+#include "dx12/streamline_dx12.hpp"
 
 #if !defined(_WIN32) || !defined(GSR_HAS_DX12) || !GSR_HAS_DX12
 
@@ -64,7 +65,12 @@ constexpr u32 kSrvHevFallback        = 3u;
 constexpr u32 kSrvUiTexBase          = 4u;    // 4..7   (UiTextureSlot::Count = 4)
 constexpr u32 kSrvSkyboxBase         = 8u;    // 8..13  (6 faces)
 constexpr u32 kSrvWorldLightmap      = 14u;   // 14
+constexpr u32 kSrvSceneDepth         = 15u;   // 15 (R32_FLOAT view of R32_TYPELESS depth)
 constexpr u32 kSrvWorldTexBase       = 64u;   // 64..2047  (1984 world textures)
+
+constexpr u32 kRtvSceneColor         = kFrameCount;      // Offscreen pre-UI scene color for DLSS 5
+constexpr u32 kRtvMvec               = kFrameCount + 1u; // Screen-space motion vectors (R16G16_FLOAT)
+constexpr u32 kRtvHeapCapacity       = kFrameCount + 2u;
 constexpr u32 kMaxWorldTextures      = 1984u;
 constexpr u32 kSrvSpriteTexBase      = 2048u; // 2048..2559 (512 static sprite textures)
 constexpr u32 kMaxSpriteTextures     = 512u;
@@ -105,6 +111,46 @@ struct HudRootConstants {
     f32 ortho[16];
 };
 static_assert(sizeof(HudRootConstants) == 64u, "HudRootConstants must be 16 DWORDs (64 bytes)");
+
+struct MvecRootConstants {
+    f32 clip_to_prev_clip[16];
+    f32 inv_width;
+    f32 inv_height;
+    f32 pad0;
+    f32 pad1;
+};
+static_assert(sizeof(MvecRootConstants) == 80u, "MvecRootConstants must be 20 DWORDs (80 bytes)");
+
+[[nodiscard]] math::Mat4 invert_mat4(const math::Mat4& m) noexcept {
+    const f32* a = m.m.data();
+    f32 inv[16]{};
+    inv[0]  =  a[5]*a[10]*a[15] - a[5]*a[11]*a[14] - a[9]*a[6]*a[15] + a[9]*a[7]*a[14] + a[13]*a[6]*a[11] - a[13]*a[7]*a[10];
+    inv[4]  = -a[4]*a[10]*a[15] + a[4]*a[11]*a[14] + a[8]*a[6]*a[15] - a[8]*a[7]*a[14] - a[12]*a[6]*a[11] + a[12]*a[7]*a[10];
+    inv[8]  =  a[4]*a[9]*a[15]  - a[4]*a[11]*a[13] - a[8]*a[5]*a[15] + a[8]*a[7]*a[13] + a[12]*a[5]*a[11] - a[12]*a[7]*a[9];
+    inv[12] = -a[4]*a[9]*a[14]  + a[4]*a[10]*a[13] + a[8]*a[5]*a[14] - a[8]*a[6]*a[13] - a[12]*a[5]*a[10] + a[12]*a[6]*a[9];
+    inv[1]  = -a[1]*a[10]*a[15] + a[1]*a[11]*a[14] + a[9]*a[2]*a[15] - a[9]*a[3]*a[14] - a[13]*a[2]*a[11] + a[13]*a[3]*a[10];
+    inv[5]  =  a[0]*a[10]*a[15] - a[0]*a[11]*a[14] - a[8]*a[2]*a[15] + a[8]*a[3]*a[14] + a[12]*a[2]*a[11] - a[12]*a[3]*a[10];
+    inv[9]  = -a[0]*a[9]*a[15]  + a[0]*a[11]*a[13] + a[8]*a[1]*a[15] - a[8]*a[3]*a[13] - a[12]*a[1]*a[11] + a[12]*a[3]*a[9];
+    inv[13] =  a[0]*a[9]*a[14]  - a[0]*a[10]*a[13] - a[8]*a[1]*a[14] + a[8]*a[2]*a[13] + a[12]*a[1]*a[10] - a[12]*a[2]*a[9];
+    inv[2]  =  a[1]*a[6]*a[15]  - a[1]*a[7]*a[14]  - a[5]*a[2]*a[15] + a[5]*a[3]*a[14] + a[13]*a[2]*a[7]  - a[13]*a[3]*a[6];
+    inv[6]  = -a[0]*a[6]*a[15]  + a[0]*a[7]*a[14]  + a[4]*a[2]*a[15] - a[4]*a[3]*a[14] - a[12]*a[2]*a[7]  + a[12]*a[3]*a[6];
+    inv[10] =  a[0]*a[5]*a[15]  - a[0]*a[7]*a[13]  - a[4]*a[1]*a[15] + a[4]*a[3]*a[13] + a[12]*a[1]*a[7]  - a[12]*a[3]*a[5];
+    inv[14] = -a[0]*a[5]*a[14]  + a[0]*a[6]*a[13]  + a[4]*a[1]*a[14] - a[4]*a[2]*a[13] - a[12]*a[1]*a[6]  + a[12]*a[2]*a[5];
+    inv[3]  = -a[1]*a[6]*a[11]  + a[1]*a[7]*a[10]  + a[5]*a[2]*a[11] - a[5]*a[3]*a[10] - a[9]*a[2]*a[7]   + a[9]*a[3]*a[6];
+    inv[7]  =  a[0]*a[6]*a[11]  - a[0]*a[7]*a[10]  - a[4]*a[2]*a[11] + a[4]*a[3]*a[10] + a[8]*a[2]*a[7]   - a[8]*a[3]*a[6];
+    inv[11] = -a[0]*a[5]*a[11]  + a[0]*a[7]*a[9]   + a[4]*a[1]*a[11] - a[4]*a[3]*a[9]  - a[8]*a[1]*a[7]   + a[8]*a[3]*a[5];
+    inv[15] =  a[0]*a[5]*a[10]  - a[0]*a[6]*a[9]   - a[4]*a[1]*a[10] + a[4]*a[2]*a[9]  + a[8]*a[1]*a[6]   - a[8]*a[2]*a[5];
+    const f32 det = a[0]*inv[0] + a[1]*inv[4] + a[2]*inv[8] + a[3]*inv[12];
+    math::Mat4 out{};
+    if (std::abs(det) < 1e-12f) {
+        return math::Mat4::identity();
+    }
+    const f32 inv_det = 1.0f / det;
+    for (int i = 0; i < 16; ++i) {
+        out.m[static_cast<std::size_t>(i)] = inv[i] * inv_det;
+    }
+    return out;
+}
 
 [[nodiscard]] std::array<SkyboxVertex, 36> build_skybox_vertices() noexcept {
     // 6 faces in order: 0:+X(rt), 1:-X(lf), 2:+Y(up), 3:-Y(dn), 4:-Z(ft), 5:+Z(bk)
@@ -558,6 +604,39 @@ float4 ps_main(VSOutput input) : SV_TARGET {
 }
 )HLSL";
 
+constexpr const char* kMvecHlslSource = R"HLSL(
+cbuffer MvecConstants : register(b0) {
+    column_major float4x4 clip_to_prev_clip;
+    float2 inv_dims;
+    float2 pad;
+};
+
+Texture2D<float> g_depth : register(t0);
+
+struct VSOutput {
+    float4 pos : SV_POSITION;
+};
+
+VSOutput VSMain(uint vid : SV_VertexID) {
+    float2 uv = float2((vid << 1) & 2, vid & 2);
+    VSOutput o;
+    o.pos = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    return o;
+}
+
+float2 PSMain(VSOutput i) : SV_TARGET {
+    int2 px = int2(i.pos.xy);
+    float depth = g_depth.Load(int3(px, 0));
+    float2 cur_uv = (float2(px) + 0.5) * inv_dims;
+    float2 cur_ndc = float2(cur_uv.x * 2.0 - 1.0, 1.0 - cur_uv.y * 2.0);
+    float4 prev_clip = mul(clip_to_prev_clip, float4(cur_ndc, depth, 1.0));
+    float denom = abs(prev_clip.w) > 1e-6 ? prev_clip.w : (prev_clip.w < 0.0 ? -1e-6 : 1e-6);
+    float2 prev_ndc = prev_clip.xy / denom;
+    float2 prev_uv = float2(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
+    return prev_uv - cur_uv;
+}
+)HLSL";
+
 class Dx12CommandList final : public CommandList {
 public:
     void begin() override {}
@@ -764,10 +843,14 @@ public:
             return Error{"Failed to create D3D12 static textures and skybox geometry"};
         }
 
+        // Probe optional NVIDIA Streamline runtime (DLSS 5 / kFeatureDLSS_NR).
+        (void)streamline_.initialize(device_.Get(), chosen_adapter.Get());
+
         core::log_info(
             "RHI/DX12",
             "Initialized native DirectX 12 device on " + info_.adapter_name +
-            (allow_tearing_ ? " (tearing enabled)" : " (standard flip)")
+            (allow_tearing_ ? " (tearing enabled)" : " (standard flip)") +
+            " | DLSS 5: " + streamline_.status_label()
         );
         return true;
     }
@@ -789,11 +872,16 @@ public:
         }
 
         wait_idle();
+        streamline_.free_viewport_resources();
         for (u32 i = 0u; i < kFrameCount; ++i) {
             back_buffers_[i].Reset();
             fence_values_[i] = 0u;
         }
         depth_buffer_.Reset();
+        scene_color_.Reset();
+        scene_uplift_out_.Reset();
+        mvec_buffer_.Reset();
+        temporal_reset_pending_ = true;
 
         const UINT flags = allow_tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
         const HRESULT hr = swapchain_->ResizeBuffers(
@@ -805,7 +893,7 @@ public:
         }
 
         frame_index_ = swapchain_->GetCurrentBackBufferIndex();
-        if (!create_render_target_views() || !create_depth_buffer()) {
+        if (!create_render_target_views() || !create_depth_buffer() || !create_neural_render_targets()) {
             core::log_warn("RHI/DX12", "Failed to recreate render targets after swapchain resize.");
         }
     }
@@ -1188,6 +1276,30 @@ public:
     f32 texture_anisotropy() const noexcept override { return texture_anisotropy_; }
     FrameStats last_frame_stats() const noexcept override { return last_frame_stats_; }
 
+    void set_neural_render_config(const NeuralRenderConfig& cfg) override {
+        if (neural_config_.enabled && !cfg.enabled) {
+            wait_idle();
+            streamline_.free_viewport_resources();
+        }
+        if (!neural_config_.enabled && cfg.enabled) {
+            temporal_reset_pending_ = true;
+        }
+        neural_config_ = cfg;
+    }
+
+    NeuralRenderStatus neural_render_status() const noexcept override {
+        NeuralRenderStatus st{};
+        st.streamline_loaded = streamline_.is_streamline_loaded();
+        st.dlss_nr_supported = streamline_.is_dlss_nr_supported();
+        st.dlss_nr_active = dlss_nr_last_frame_active_;
+        st.status_label = streamline_.status_label();
+        return st;
+    }
+
+    void request_temporal_reset() noexcept override {
+        temporal_reset_pending_ = true;
+    }
+
     void wait_idle() override {
         if (!command_queue_ || !fence_ || fence_event_ == nullptr) {
             return;
@@ -1228,13 +1340,21 @@ public:
             return false;
         }
 
-        const D3D12_RESOURCE_BARRIER to_rt = make_transition_barrier(
-            back_buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET
-        );
-        cmd->ResourceBarrier(1u, &to_rt);
+        const bool use_dlss5 =
+            has_world_ && neural_config_.enabled && streamline_.is_dlss_nr_supported() &&
+            scene_color_ && scene_uplift_out_ && mvec_buffer_ && pso_mvec_;
+        dlss_nr_last_frame_active_ = false;
 
-        const D3D12_CPU_DESCRIPTOR_HANDLE rtv = get_rtv_handle(slot);
+        const D3D12_CPU_DESCRIPTOR_HANDLE bb_rtv = get_rtv_handle(slot);
+        const D3D12_CPU_DESCRIPTOR_HANDLE scene_rtv = use_dlss5 ? get_rtv_handle(kRtvSceneColor) : bb_rtv;
         const D3D12_CPU_DESCRIPTOR_HANDLE dsv = dsv_heap_->GetCPUDescriptorHandleForHeapStart();
+
+        if (!use_dlss5) {
+            const D3D12_RESOURCE_BARRIER to_rt = make_transition_barrier(
+                back_buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET
+            );
+            cmd->ResourceBarrier(1u, &to_rt);
+        }
 
         const f32 clear_color[4] = {
             has_world_ ? 0.14f : 0.05f,
@@ -1242,9 +1362,9 @@ public:
             has_world_ ? 0.27f : 0.08f,
             1.0f
         };
-        cmd->ClearRenderTargetView(rtv, clear_color, 0u, nullptr);
+        cmd->ClearRenderTargetView(scene_rtv, clear_color, 0u, nullptr);
         cmd->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0u, 0u, nullptr);
-        cmd->OMSetRenderTargets(1u, &rtv, FALSE, &dsv);
+        cmd->OMSetRenderTargets(1u, &scene_rtv, FALSE, &dsv);
 
         const f32 disp_w = static_cast<f32>(std::max<u32>(extent_.width, 1u));
         const f32 disp_h = static_cast<f32>(std::max<u32>(extent_.height, 1u));
@@ -1271,6 +1391,13 @@ public:
         const f32 hfov_43_rad = std::clamp(input.fov_degrees, 50.0f, 130.0f) * math::kPi / 180.0f;
         const f32 fov_y_rad = 2.0f * std::atan(std::tan(hfov_43_rad * 0.5f) * 0.75f);
 
+        math::Mat4 cur_proj = math::Mat4::identity();
+        math::Mat4 cur_vp = math::Mat4::identity();
+        Vec3 cur_eye{};
+        Vec3 cur_fwd{0.0f, 0.0f, -1.0f};
+        Vec3 cur_right{1.0f, 0.0f, 0.0f};
+        Vec3 cur_up{0.0f, 1.0f, 0.0f};
+
         if (has_world_ && pso_world_opaque_) {
             const math::Mat4 proj = perspective_dx12(fov_y_rad, aspect, 4.0f, 16384.0f);
             const f32 pitch = std::clamp(input.camera_pitch, -1.52f, 1.52f);
@@ -1283,6 +1410,12 @@ public:
             const Vec3 target{eye.x + forward.x, eye.y + forward.y, eye.z + forward.z};
             const math::Mat4 view = math::look_at(eye, target, {0.0f, 1.0f, 0.0f});
             const math::Mat4 vp = math::multiply(proj, view);
+            cur_proj = proj;
+            cur_vp = vp;
+            cur_eye = eye;
+            cur_fwd = math::normalize(forward);
+            cur_right = math::normalize(math::cross(cur_fwd, Vec3{0.0f, 1.0f, 0.0f}));
+            cur_up = math::normalize(math::cross(cur_right, cur_fwd));
 
             const bool draw_skybox = has_skybox_ && input.enable_skybox && pso_skybox_;
 
@@ -1662,6 +1795,129 @@ public:
         }
 
         // Pass 4: 2D Orthographic HUD & VGUI2 Overlay (Top-Left Origin -> DX12 NDC)
+        if (use_dlss5) {
+            const bool reset_hist = temporal_reset_pending_ || !has_prev_vp_;
+            const math::Mat4 inv_cur_vp = invert_mat4(cur_vp);
+            const math::Mat4 clip_to_prev = reset_hist ? math::Mat4::identity() : math::multiply(prev_vp_, inv_cur_vp);
+            const math::Mat4 prev_to_clip = reset_hist ? math::Mat4::identity() : invert_mat4(clip_to_prev);
+
+            // 1. Depth -> SRV, Mvec -> RT, generate screen-space motion vectors
+            D3D12_RESOURCE_BARRIER pre_mvec[2] = {
+                make_transition_barrier(depth_buffer_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
+                make_transition_barrier(mvec_buffer_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                        D3D12_RESOURCE_STATE_RENDER_TARGET),
+            };
+            cmd->ResourceBarrier(2u, pre_mvec);
+
+            const D3D12_CPU_DESCRIPTOR_HANDLE mvec_rtv = get_rtv_handle(kRtvMvec);
+            cmd->OMSetRenderTargets(1u, &mvec_rtv, FALSE, nullptr);
+            cmd->SetGraphicsRootSignature(mvec_root_sig_.Get());
+            cmd->SetPipelineState(pso_mvec_.Get());
+            MvecRootConstants mpc{};
+            std::memcpy(mpc.clip_to_prev_clip, clip_to_prev.m.data(), sizeof(mpc.clip_to_prev_clip));
+            mpc.inv_width = 1.0f / disp_w;
+            mpc.inv_height = 1.0f / disp_h;
+            cmd->SetGraphicsRoot32BitConstants(0u, 20u, &mpc, 0u);
+            cmd->SetGraphicsRootDescriptorTable(1u, get_srv_gpu_handle(kSrvSceneDepth));
+            cmd->DrawInstanced(3u, 1u, 0u, 0u);
+
+            // 2. Transition Mvec, SceneColor, and UpliftOutput for Streamline DLSS 5
+            D3D12_RESOURCE_BARRIER pre_sl[3] = {
+                make_transition_barrier(mvec_buffer_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                make_transition_barrier(scene_color_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                make_transition_barrier(scene_uplift_out_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+            };
+            cmd->ResourceBarrier(3u, pre_sl);
+
+            DlssNrFrameParams sl_params{};
+            sl_params.width = extent_.width;
+            sl_params.height = extent_.height;
+            sl_params.frame_index = total_frame_counter_++;
+            sl_params.proj = cur_proj;
+            sl_params.inv_proj = invert_mat4(cur_proj);
+            sl_params.clip_to_prev_clip = clip_to_prev;
+            sl_params.prev_clip_to_clip = prev_to_clip;
+            sl_params.camera_pos = cur_eye;
+            sl_params.camera_up = cur_up;
+            sl_params.camera_right = cur_right;
+            sl_params.camera_fwd = cur_fwd;
+            sl_params.camera_near = 4.0f;
+            sl_params.camera_far = 16384.0f;
+            sl_params.camera_fov_y = fov_y_rad;
+            sl_params.camera_aspect = aspect;
+            sl_params.reset_history = reset_hist;
+            sl_params.cmd_list = cmd;
+            sl_params.depth_resource = depth_buffer_.Get();
+            sl_params.depth_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            sl_params.mvec_resource = mvec_buffer_.Get();
+            sl_params.mvec_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            sl_params.input_color_resource = scene_color_.Get();
+            sl_params.input_color_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            sl_params.output_color_resource = scene_uplift_out_.Get();
+            sl_params.output_color_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+
+            const bool sl_ok = streamline_.evaluate_dlss_nr(sl_params);
+            dlss_nr_last_frame_active_ = sl_ok;
+
+            // 3. Copy uplifted (or fallback raw scene) color to swapchain backbuffer
+            if (sl_ok) {
+                D3D12_RESOURCE_BARRIER to_copy[2] = {
+                    make_transition_barrier(scene_uplift_out_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                            D3D12_RESOURCE_STATE_COPY_SOURCE),
+                    make_transition_barrier(back_buffer, D3D12_RESOURCE_STATE_PRESENT,
+                                            D3D12_RESOURCE_STATE_COPY_DEST),
+                };
+                cmd->ResourceBarrier(2u, to_copy);
+                cmd->CopyResource(back_buffer, scene_uplift_out_.Get());
+            } else {
+                D3D12_RESOURCE_BARRIER to_copy[3] = {
+                    make_transition_barrier(scene_uplift_out_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                            D3D12_RESOURCE_STATE_COPY_SOURCE),
+                    make_transition_barrier(scene_color_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                            D3D12_RESOURCE_STATE_COPY_SOURCE),
+                    make_transition_barrier(back_buffer, D3D12_RESOURCE_STATE_PRESENT,
+                                            D3D12_RESOURCE_STATE_COPY_DEST),
+                };
+                cmd->ResourceBarrier(3u, to_copy);
+                cmd->CopyResource(back_buffer, scene_color_.Get());
+                const D3D12_RESOURCE_BARRIER restore_sc = make_transition_barrier(
+                    scene_color_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                );
+                cmd->ResourceBarrier(1u, &restore_sc);
+            }
+
+            // 4. Restore backbuffer -> RT for crisp 2D HUD, plus scene_color_ & depth_buffer_ for next frame
+            D3D12_RESOURCE_BARRIER post_sl[3] = {
+                make_transition_barrier(back_buffer, D3D12_RESOURCE_STATE_COPY_DEST,
+                                        D3D12_RESOURCE_STATE_RENDER_TARGET),
+                make_transition_barrier(scene_color_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                        D3D12_RESOURCE_STATE_RENDER_TARGET),
+                make_transition_barrier(depth_buffer_.Get(),
+                                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                        D3D12_RESOURCE_STATE_DEPTH_WRITE),
+            };
+            cmd->ResourceBarrier(3u, post_sl);
+
+            // Re-bind descriptor heaps & state after Streamline evaluation
+            cmd->SetDescriptorHeaps(2u, heaps);
+            cmd->RSSetViewports(1u, &viewport);
+            cmd->RSSetScissorRects(1u, &scissor);
+            cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            cmd->OMSetRenderTargets(1u, &bb_rtv, FALSE, nullptr);
+
+            prev_vp_ = cur_vp;
+            has_prev_vp_ = true;
+            temporal_reset_pending_ = false;
+        } else if (has_world_) {
+            prev_vp_ = cur_vp;
+            has_prev_vp_ = true;
+        }
+
         if (hud_vertex_count_ > 0u && hud_vb_[slot] && ui_texture_valid_[0]) {
             math::Mat4 ortho{};
             ortho.m.fill(0.0f);
@@ -1756,6 +2012,7 @@ public:
 private:
     void shutdown() {
         wait_idle();
+        streamline_.shutdown();
         unmap_buffer_array(world_vb_, world_vb_mapped_);
         unmap_buffer_array(world_ib_, world_ib_mapped_);
         unmap_buffer_array(hud_vb_, hud_vb_mapped_);
@@ -1826,7 +2083,7 @@ private:
     [[nodiscard]] bool create_descriptor_heaps() {
         D3D12_DESCRIPTOR_HEAP_DESC rtv_desc{};
         rtv_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-        rtv_desc.NumDescriptors = kFrameCount;
+        rtv_desc.NumDescriptors = kRtvHeapCapacity;
         rtv_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
         if (FAILED(device_->CreateDescriptorHeap(&rtv_desc, IID_PPV_ARGS(&rtv_heap_)))) {
             return false;
@@ -1922,7 +2179,7 @@ private:
             return false;
         }
         frame_index_ = swapchain_->GetCurrentBackBufferIndex();
-        return create_render_target_views() && create_depth_buffer();
+        return create_render_target_views() && create_depth_buffer() && create_neural_render_targets();
     }
 
     [[nodiscard]] bool create_render_target_views() {
@@ -1944,7 +2201,7 @@ private:
         dd.Height = extent_.height;
         dd.DepthOrArraySize = 1u;
         dd.MipLevels = 1u;
-        dd.Format = DXGI_FORMAT_D32_FLOAT;
+        dd.Format = DXGI_FORMAT_R32_TYPELESS;
         dd.SampleDesc.Count = 1u;
         dd.SampleDesc.Quality = 0u;
         dd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
@@ -1969,6 +2226,60 @@ private:
         device_->CreateDepthStencilView(
             depth_buffer_.Get(), &dsv_desc, dsv_heap_->GetCPUDescriptorHandleForHeapStart()
         );
+
+        D3D12_SHADER_RESOURCE_VIEW_DESC depth_srv{};
+        depth_srv.Format = DXGI_FORMAT_R32_FLOAT;
+        depth_srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        depth_srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        depth_srv.Texture2D.MipLevels = 1u;
+        device_->CreateShaderResourceView(
+            depth_buffer_.Get(), &depth_srv, get_srv_cpu_handle(kSrvSceneDepth)
+        );
+        return true;
+    }
+
+    [[nodiscard]] bool create_neural_render_targets() {
+        const D3D12_HEAP_PROPERTIES hp = make_heap_props(D3D12_HEAP_TYPE_DEFAULT);
+
+        // 1. Pre-UI Scene Color (R8G8B8A8_UNORM, RTV + UAV)
+        D3D12_RESOURCE_DESC sc_desc{};
+        sc_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        sc_desc.Width = extent_.width;
+        sc_desc.Height = extent_.height;
+        sc_desc.DepthOrArraySize = 1u;
+        sc_desc.MipLevels = 1u;
+        sc_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sc_desc.SampleDesc.Count = 1u;
+        sc_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        sc_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+
+        if (FAILED(device_->CreateCommittedResource(
+                &hp, D3D12_HEAP_FLAG_NONE, &sc_desc,
+                D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr,
+                IID_PPV_ARGS(&scene_color_)))) {
+            return false;
+        }
+        device_->CreateRenderTargetView(scene_color_.Get(), nullptr, get_rtv_handle(kRtvSceneColor));
+
+        // 2. DLSS 5 Neural Uplift Output (R8G8B8A8_UNORM, UAV + RTV)
+        if (FAILED(device_->CreateCommittedResource(
+                &hp, D3D12_HEAP_FLAG_NONE, &sc_desc,
+                D3D12_RESOURCE_STATE_COPY_SOURCE, nullptr,
+                IID_PPV_ARGS(&scene_uplift_out_)))) {
+            return false;
+        }
+
+        // 3. Per-Pixel Motion Vectors (R16G16_FLOAT, RTV)
+        D3D12_RESOURCE_DESC mv_desc = sc_desc;
+        mv_desc.Format = DXGI_FORMAT_R16G16_FLOAT;
+        mv_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        if (FAILED(device_->CreateCommittedResource(
+                &hp, D3D12_HEAP_FLAG_NONE, &mv_desc,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+                IID_PPV_ARGS(&mvec_buffer_)))) {
+            return false;
+        }
+        device_->CreateRenderTargetView(mvec_buffer_.Get(), nullptr, get_rtv_handle(kRtvMvec));
         return true;
     }
 
@@ -2257,6 +2568,60 @@ private:
         hud_pso.BlendState = make_blend_desc(2u);
         if (FAILED(device_->CreateGraphicsPipelineState(&hud_pso, IID_PPV_ARGS(&pso_hud_additive_)))) {
             return false;
+        }
+
+        // Motion Vector Fullscreen Pass (for DLSS 5 / Streamline)
+        {
+            D3D12_DESCRIPTOR_RANGE depth_range{};
+            depth_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+            depth_range.NumDescriptors = 1u;
+            depth_range.BaseShaderRegister = 0u;
+            depth_range.RegisterSpace = 0u;
+            depth_range.OffsetInDescriptorsFromTableStart = 0u;
+
+            D3D12_ROOT_PARAMETER mvec_params[2]{};
+            mvec_params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+            mvec_params[0].Constants.ShaderRegister = 0u;
+            mvec_params[0].Constants.RegisterSpace = 0u;
+            mvec_params[0].Constants.Num32BitValues = 20u;
+            mvec_params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+            mvec_params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            mvec_params[1].DescriptorTable.NumDescriptorRanges = 1u;
+            mvec_params[1].DescriptorTable.pDescriptorRanges = &depth_range;
+            mvec_params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+            D3D12_ROOT_SIGNATURE_DESC mvec_rs{};
+            mvec_rs.NumParameters = 2u;
+            mvec_rs.pParameters = mvec_params;
+            mvec_rs.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+            if (!create_root_signature(mvec_rs, mvec_root_sig_)) {
+                return false;
+            }
+
+            ComPtr<ID3DBlob> mvec_vs;
+            ComPtr<ID3DBlob> mvec_ps;
+            if (!compile_hlsl(kMvecHlslSource, "VSMain", "vs_5_0", mvec_vs) ||
+                !compile_hlsl(kMvecHlslSource, "PSMain", "ps_5_0", mvec_ps)) {
+                return false;
+            }
+
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC mvec_pso{};
+            mvec_pso.pRootSignature = mvec_root_sig_.Get();
+            mvec_pso.VS = {mvec_vs->GetBufferPointer(), mvec_vs->GetBufferSize()};
+            mvec_pso.PS = {mvec_ps->GetBufferPointer(), mvec_ps->GetBufferSize()};
+            mvec_pso.BlendState = make_blend_desc(0u);
+            mvec_pso.SampleMask = UINT_MAX;
+            mvec_pso.RasterizerState = make_rasterizer_desc(D3D12_CULL_MODE_NONE);
+            mvec_pso.DepthStencilState = make_depth_desc(false, false, D3D12_COMPARISON_FUNC_ALWAYS);
+            mvec_pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+            mvec_pso.NumRenderTargets = 1u;
+            mvec_pso.RTVFormats[0] = DXGI_FORMAT_R16G16_FLOAT;
+            mvec_pso.DSVFormat = DXGI_FORMAT_UNKNOWN;
+            mvec_pso.SampleDesc.Count = 1u;
+            if (FAILED(device_->CreateGraphicsPipelineState(&mvec_pso, IID_PPV_ARGS(&pso_mvec_)))) {
+                return false;
+            }
         }
 
         return true;
@@ -2661,6 +3026,20 @@ private:
     ComPtr<ID3D12PipelineState> pso_sprite_additive_;
     ComPtr<ID3D12PipelineState> pso_hud_alpha_;
     ComPtr<ID3D12PipelineState> pso_hud_additive_;
+    ComPtr<ID3D12RootSignature> mvec_root_sig_;
+    ComPtr<ID3D12PipelineState> pso_mvec_;
+
+    // DLSS 5 (3D-Guided Neural Rendering) & Streamline resources
+    StreamlineDx12Bridge streamline_;
+    NeuralRenderConfig neural_config_{};
+    ComPtr<ID3D12Resource> scene_color_;
+    ComPtr<ID3D12Resource> scene_uplift_out_;
+    ComPtr<ID3D12Resource> mvec_buffer_;
+    math::Mat4 prev_vp_ = math::Mat4::identity();
+    bool has_prev_vp_ = false;
+    bool temporal_reset_pending_ = true;
+    bool dlss_nr_last_frame_active_ = false;
+    u32 total_frame_counter_ = 0u;
 
     // Static utility textures
     ComPtr<ID3D12Resource> white_tex_;

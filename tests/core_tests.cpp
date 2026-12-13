@@ -3555,6 +3555,31 @@ void test_v091_renderer_selector() {
     }
 }
 
+void test_v092_dlss5_neural_render() {
+    using namespace gsr;
+
+    runtime::Engine engine;
+    runtime::EngineConfig cfg{};
+    cfg.graphics_backend = rhi::BackendType::Null;
+    cfg.enable_audio = false;
+    auto init_res = engine.initialize(cfg);
+    expect(static_cast<bool>(init_res), "v0.9.2: engine initializes in null mode");
+    if (init_res) {
+        expect(!engine.console().get_bool("r_dlss5", true), "v0.9.2: r_dlss5 defaults to 0");
+        const auto st = engine.neural_render_status();
+        expect(!st.dlss_nr_active, "v0.9.2: DLSS 5 is inactive on Null backend");
+        engine.execute_command("r_dlss5 1");
+        expect(engine.console().get_bool("r_dlss5", false), "v0.9.2: r_dlss5 toggles to 1 via console");
+        auto world_res = engine.load_bundled_testchamber();
+        expect(static_cast<bool>(world_res), "v0.9.2: testchamber loads cleanly with r_dlss5 1");
+        rhi::FrameInput fi{};
+        fi.time_seconds = 0.016f;
+        fi.use_free_camera = true;
+        expect(engine.render_frame(fi), "v0.9.2: render_frame succeeds with r_dlss5 1 fallback");
+        engine.shutdown();
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -3597,10 +3622,11 @@ int main() {
     test_v0821_performance_optimizations();
     test_v090_multi_rhi_hud_and_resolution();
     test_v091_renderer_selector();
+    test_v092_dlss5_neural_render();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.9.1 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.9.2 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";
