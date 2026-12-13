@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#downloads) · [What's New in v0.9.5](#whats-new-in-v095--neutral-launcher-split-configs-mouse-scaling-fix--16-hl1cs-16-fixes) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#downloads) · [What's New in v0.9.6](#whats-new-in-v096--modern-launcher-redesign-friends-tab-bug-reporter--window-title-fix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -27,14 +27,22 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.5-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.9.5-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
-| **Linux x64** | `goldsrc-reborn-v0.9.5-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.5-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.6-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.9.6-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
+| **Linux x64** | `goldsrc-reborn-v0.9.6-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.6-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
+
+## What's New in `v0.9.6` — Modern Launcher Redesign, Friends Tab, Bug Reporter & Window Title Fix
+
+- **Complete Modern Launcher Redesign (4-Tab Dark-Slate Desktop UI):** Replaced the old floating text box and blocky 8×8 pixel font with a full-window modern dark-slate launcher rendered with a crisp **512×256 smooth anti-aliased stroke font**, left navigation sidebar (**Library**, **Friends**, **Graphics**, **Bug Report**), game hero banner, 3-column installed game cards with per-game accents, and **removed `Bundled Test Chamber`** from the launcher.
+- **Clean Modern Friends Tab in the Launcher:** Displays your local identity card (`Player#XXXX`) with one-click **Copy Tag**, an inline **+ Add Friend / Invite Code** bar (`Name#XXXX` or `GSR-XXXX-XXXX-XXXXX`), incoming friend request cards (**Accept** / **Decline**), and sleek horizontal friend cards with colored live presence dots (**Online** / **In Game** / **In Menu** / **Offline**) and **Join** / **Invite** / **Remove** pills.
+- **Integrated Dark-Slate Graphics Tab & Steam Auto-Detection:** Graphics Settings now live cleanly inside the Launcher's 2-column dark-slate cards (no more jumping into a neon-green debug box) with a one-click **Reset Engine Graphics** button, and the launcher automatically detects standard Steam Half-Life installations (`libraryfolders.vdf` + `steamapps/common/Half-Life`) on Windows, Linux, and macOS.
+- **In-App & In-Game (`F10`) Bug Reporter + GitHub Issue Forms:** Press **`F10`** in-game, use **Pause Menu → Report a Bug**, or open the Launcher's **Bug Report** tab to save a complete diagnostic file (`bug_reports/gsr_bug_<map>_<timestamp>.txt` with exact `setpos` coordinates, active RHI backend, resolution, CVars, and console log), copy Markdown system info to the clipboard, or open a **pre-filled GitHub Bug Report** in your browser. Added structured `.github/ISSUE_TEMPLATE/` YAML forms, PR template, `docs/COMPATIBILITY.md`, and `CONTRIBUTING.md`.
+- **Fixed Window Title Bar Backend Mismatch:** Removed the hardcoded `[Vulkan]` title text on Win32 and X11—the window title bar now always displays the real active GPU backend (`[DirectX 12]`, `[Vulkan]`, or `[Metal]`) and shows `GoldSrc Reborn v0.9.6 [<Backend>] - Launcher` while in the launcher.
 
 ## What's New in `v0.9.5` — Neutral Launcher, Split Configs, Mouse Scaling Fix & 16 HL1/CS 1.6 Fixes
 

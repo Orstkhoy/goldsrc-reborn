@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.9.5"
+#define GSR_VERSION_LABEL "v0.9.6"
 #endif
 #define GSR_WIDEN_IMPL(x) L##x
 #define GSR_WIDEN(x) GSR_WIDEN_IMPL(x)
@@ -245,6 +245,46 @@ void load_desktop_settings(gsr::runtime::Engine& engine) {
     load_per_game_settings(engine);
 }
 
+void open_url_in_browser(const std::string& url) {
+#if defined(_WIN32)
+    ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#elif defined(__APPLE__)
+    const std::string cmd = "open \"" + url + "\" &";
+    (void)std::system(cmd.c_str());
+#else
+    const std::string cmd = "xdg-open \"" + url + "\" >/dev/null 2>&1 &";
+    (void)std::system(cmd.c_str());
+#endif
+}
+
+void copy_text_to_clipboard(const std::string& text) {
+#if defined(_WIN32)
+    if (OpenClipboard(nullptr)) {
+        EmptyClipboard();
+        HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, text.size() + 1);
+        if (hmem) {
+            void* ptr = GlobalLock(hmem);
+            if (ptr) {
+                std::memcpy(ptr, text.data(), text.size() + 1);
+                GlobalUnlock(hmem);
+                SetClipboardData(CF_TEXT, hmem);
+            }
+        }
+        CloseClipboard();
+    }
+#elif defined(__APPLE__)
+    if (FILE* p = popen("pbcopy", "w")) {
+        std::fwrite(text.data(), 1, text.size(), p);
+        pclose(p);
+    }
+#else
+    if (FILE* p = popen("xclip -selection clipboard 2>/dev/null || xsel --clipboard --input 2>/dev/null", "w")) {
+        std::fwrite(text.data(), 1, text.size(), p);
+        pclose(p);
+    }
+#endif
+}
+
 struct DesktopMenuController {
     enum class Page { Launcher, Main, Maps, SaveLoad, Settings, Graphics, HostServer, JoinServer };
 
@@ -255,6 +295,12 @@ struct DesktopMenuController {
     int map_page = 0;
     std::string status_notice;
     std::vector<gsr::runtime::InstalledModInfo> launcher_mods;
+    gsr::ui::LauncherTab launcher_tab = gsr::ui::LauncherTab::Library;
+    int launcher_selected_game = 0;
+    bool launcher_add_friend_active = false;
+    std::string launcher_add_friend_input;
+    gsr::f32 launcher_mouse_x = -1.0f;
+    gsr::f32 launcher_mouse_y = -1.0f;
 
     void load_saved_valve_folder(gsr::runtime::Engine& engine) {
         if (!engine.game_folder_path().empty()) return;
@@ -262,6 +308,16 @@ struct DesktopMenuController {
         std::string saved;
         if (std::getline(f, saved) && !saved.empty()) {
             (void)engine.set_game_folder(saved);
+            return;
+        }
+        const auto steam_root = gsr::runtime::Engine::discover_steam_halflife_root();
+        if (!steam_root.empty()) {
+            const auto mods = gsr::runtime::Engine::discover_installed_mods(steam_root);
+            if (!mods.empty()) {
+                (void)engine.set_game_folder(mods.front().folder_path);
+                save_valve_folder(mods.front().folder_path);
+                status_notice = "AUTO-DETECTED STEAM HALF-LIFE (" + std::to_string(mods.size()) + " GAMES FOUND)";
+            }
         }
     }
 
@@ -349,23 +405,118 @@ struct DesktopMenuController {
         }
         m.hint_line = "UP/DOWN OR MOUSE  |  ENTER/CLICK SELECT  |  ESC BACK/RESUME  |  F6/F9 SAVE/LOAD  |  F7/F8 VM DEBUG  |  ~ CONSOLE";
 
-        if (page == Page::Launcher) {
+        if (page == Page::Launcher && open) {
             launcher_mods = gsr::runtime::Engine::discover_installed_mods(engine.game_folder_path());
+            gsr::ui::LauncherState ls{};
+            ls.visible = true;
+            ls.active_tab = launcher_tab;
+            ls.version_label = GSR_VERSION_LABEL;
+            ls.backend_name = engine.active_backend_display_name();
+            const int rw = std::max(640, engine.console().get_int("r_width", 1280));
+            const int rh = std::max(480, engine.console().get_int("r_height", 720));
+            ls.resolution_label = std::to_string(rw) + "x" + std::to_string(rh);
+            ls.display_mode_label = engine.console().get_bool("r_fullscreen", false) ? "FULLSCREEN" : "WINDOWED";
+#if defined(_WIN32)
+            ls.platform_label = "WINDOWS X64";
+#elif defined(__APPLE__)
+            ls.platform_label = "MACOS ARM64";
+#else
+            ls.platform_label = "LINUX X64";
+#endif
+            ls.root_folder_label = engine.game_folder_path().empty()
+                ? std::string{}
+                : engine.game_folder_path().string();
+            ls.status_notice = status_notice;
+            if (engine.has_loaded_world()) {
+                ls.last_map_label = engine.loaded_world_info().map_name;
+                const auto p = engine.player().origin_goldsrc();
+                ls.last_pos_label = "SETPOS " + std::to_string(static_cast<int>(p.x)) + " " +
+                                    std::to_string(static_cast<int>(p.y)) + " " +
+                                    std::to_string(static_cast<int>(p.z));
+            }
             for (const auto& mod : launcher_mods) {
-                std::string label = "PLAY: " + mod.display_name + "  [" + mod.dir_name + "]";
-                if (mod.map_count > 0) {
-                    label += "  (" + std::to_string(mod.map_count) + " MAPS)";
+                ls.games.push_back({mod.dir_name, mod.display_name, mod.folder_path.string(), mod.map_count});
+            }
+            if (!ls.games.empty()) {
+                launcher_selected_game = std::clamp(launcher_selected_game, 0, static_cast<int>(ls.games.size()) - 1);
+            } else {
+                launcher_selected_game = 0;
+            }
+            ls.selected_game = launcher_selected_game;
+
+            const auto& ident = engine.friends().identity();
+            ls.local_account_id = ident.account_id;
+            ls.local_display_name = ident.display_name;
+            ls.relay_connected = engine.friends().is_relay_connected();
+            ls.add_friend_input_active = launcher_add_friend_active;
+            ls.add_friend_input = launcher_add_friend_input;
+            for (const auto& req : engine.friends().incoming_requests()) {
+                ls.incoming_requests.push_back({req.from_account_id, req.from_name});
+            }
+            for (const auto& fr : engine.friends().friends()) {
+                gsr::ui::LauncherFriendEntry e{};
+                e.account_id = fr.account_id;
+                e.display_name = fr.display_name;
+                e.current_map = fr.current_map;
+                e.join_address = fr.join_address;
+                e.presence = static_cast<gsr::u8>(fr.presence);
+                if (fr.presence == gsr::net::FriendPresence::InMatch || fr.presence == gsr::net::FriendPresence::InCoop) {
+                    e.status_text = fr.current_map.empty() ? "IN GAME" : ("IN GAME  |  " + fr.current_map);
+                } else if (fr.presence == gsr::net::FriendPresence::Online) {
+                    e.status_text = "ONLINE";
+                } else if (fr.presence == gsr::net::FriendPresence::InMenu) {
+                    e.status_text = "IN MENU";
+                } else {
+                    e.status_text = "OFFLINE";
                 }
-                m.items.push_back(std::move(label));
+                ls.friends.push_back(std::move(e));
             }
-            if (launcher_mods.empty() && !engine.game_folder_path().empty()) {
-                m.items.push_back("PLAY: " + m.title);
+
+            const std::string want_be = engine.console().get_string("r_backend", "auto");
+            std::string be_val = engine.active_backend_display_name();
+            if (want_be != "auto") {
+                std::string up = want_be;
+                for (char& ch : up) if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+                if (up == "DX12") up = "DIRECTX 12";
+                if (up != be_val && !(up == "DIRECTX 12" && be_val == "DirectX 12") &&
+                    !(up == "VULKAN" && be_val == "Vulkan") && !(up == "METAL" && be_val == "Metal")) {
+                    be_val = up + " (RESTART)";
+                }
             }
-            m.items.push_back("PLAY: BUNDLED TEST CHAMBER");
-            m.items.push_back("GRAPHICS SETTINGS...");
-            m.items.push_back("SELECT HALF-LIFE FOLDER...");
-            m.items.push_back("QUIT");
-        } else if (page == Page::Main) {
+            const int fps_cap = engine.console().get_int("fps_max", 0);
+            const int fov = static_cast<int>(std::round(engine.console().get_float("default_fov", 90.0f)));
+            ls.gfx_left = {
+                {"RENDERER", be_val, true},
+                {"RESOLUTION", ls.resolution_label, false},
+                {"DISPLAY MODE", ls.display_mode_label, false},
+                {"VSYNC", engine.console().get_bool("gl_vsync", false) ? "ON" : "OFF (UNCAPPED)", false},
+                {"FPS MAX", fps_cap <= 0 ? "UNCAPPED" : std::to_string(fps_cap), false},
+                {"FIELD OF VIEW", std::to_string(fov) + " DEG", false},
+            };
+            const int aniso = static_cast<int>(std::round(engine.console().get_float("r_anisotropy", 8.0f)));
+            const int ng = engine.console().get_int("net_graph", 0);
+            ls.gfx_right = {
+                {"TEXTURE FILTER", engine.console().get_bool("r_texture_filter", true) ? "LINEAR (SMOOTH)" : "NEAREST (RETRO)", false},
+                {"ANISOTROPY", std::to_string(aniso) + "X", false},
+                {"LIGHTMAP BRIGHT", fmt_num(engine.console().get_float("r_lightmap_overbright", 1.85f)) + "X", false},
+                {"DYNAMIC LIGHTS", engine.console().get_bool("r_dynamic", true) ? "ON" : "OFF", false},
+                {"SHOW FPS", engine.console().get_bool("cl_showfps", false) ? "ON" : "OFF", false},
+                {"NET GRAPH", ng <= 0 ? "OFF" : ("MODE " + std::to_string(ng)), false},
+            };
+            ls.mouse_x = launcher_mouse_x;
+            ls.mouse_y = launcher_mouse_y;
+
+            engine.set_launcher_state(std::move(ls));
+            m.visible = false;
+            engine.set_main_menu_state(std::move(m));
+            return;
+        } else {
+            gsr::ui::LauncherState hidden{};
+            hidden.visible = false;
+            engine.set_launcher_state(std::move(hidden));
+        }
+
+        if (page == Page::Main) {
             const auto& gm = engine.game_menu_entries();
             bool has_change_game = false;
             bool has_maps = false;
@@ -389,6 +540,10 @@ struct DesktopMenuController {
             }
             m.items.push_back("Friends");
             m.commands.push_back("OpenFriendsDialog");
+            if (m.in_game) {
+                m.items.push_back("Report a Bug (F10)");
+                m.commands.push_back("CaptureBugReport");
+            }
         } else if (page == Page::Maps) {
             const auto& maps = engine.discovered_maps();
             constexpr int kPerPage = 8;
@@ -828,6 +983,10 @@ struct DesktopMenuController {
             } else if (cmd == "OpenFriendsDialog" || choice == "Friends") {
                 engine.open_friends_dialog(0);
                 status_notice.clear();
+            } else if (cmd == "CaptureBugReport") {
+                const auto path = engine.capture_bug_report({}, GSR_VERSION_LABEL);
+                status_notice = path.empty() ? "FAILED TO SAVE BUG REPORT" : ("SAVED: " + path.string());
+                open_url_in_browser(engine.build_github_bug_url({}, GSR_VERSION_LABEL));
             } else if (cmd == "Disconnect" || cmd == "engine disconnect") {
                 engine.unload_world();
                 open = true;
@@ -1051,15 +1210,318 @@ struct DesktopMenuController {
         sync_to_engine(engine);
         return false;
     }
+
+    void handle_launcher_hover(gsr::runtime::Engine& engine, gsr::f32 mx, gsr::f32 my) {
+        if (page != Page::Launcher || !open) return;
+        launcher_mouse_x = mx;
+        launcher_mouse_y = my;
+        sync_to_engine(engine);
+    }
+
+    bool handle_launcher_char(gsr::runtime::Engine& engine, char ch) {
+        if (page != Page::Launcher || !open || !launcher_add_friend_active) return false;
+        if (ch >= 32 && ch <= 126 && launcher_add_friend_input.size() < 48u) {
+            launcher_add_friend_input.push_back(ch);
+            sync_to_engine(engine);
+        }
+        return true;
+    }
+
+    bool handle_launcher_backspace(gsr::runtime::Engine& engine) {
+        if (page != Page::Launcher || !open || !launcher_add_friend_active) return false;
+        if (!launcher_add_friend_input.empty()) {
+            launcher_add_friend_input.pop_back();
+            sync_to_engine(engine);
+        }
+        return true;
+    }
+
+    void submit_launcher_add_friend(gsr::runtime::Engine& engine) {
+        std::string raw = launcher_add_friend_input;
+        while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.front()))) raw.erase(raw.begin());
+        while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.back()))) raw.pop_back();
+        if (raw.empty()) {
+            launcher_add_friend_active = false;
+            sync_to_engine(engine);
+            return;
+        }
+        gsr::net::NetAddress addr{};
+        gsr::u16 tok = 0;
+        if (gsr::net::parse_invite_link(raw, addr, tok) || gsr::net::decode_invite_code(raw, addr, tok)) {
+            const std::string host = addr.to_string();
+            engine.execute_command("connect " + host);
+            status_notice = "JOINING INVITE " + host;
+        } else {
+            (void)engine.friends().send_friend_request(raw);
+            engine.save_multiplayer_stores(".");
+            status_notice = "ADDED FRIEND: " + raw;
+        }
+        launcher_add_friend_input.clear();
+        launcher_add_friend_active = false;
+        sync_to_engine(engine);
+    }
+
+    bool handle_launcher_click(gsr::runtime::Engine& engine, CameraInputState& cam, const std::function<std::filesystem::path()>& pick_folder_cb, gsr::f32 mx, gsr::f32 my) {
+        if (page != Page::Launcher || !open) return false;
+        launcher_mouse_x = mx;
+        launcher_mouse_y = my;
+        const auto hit = engine.hit_test_launcher(mx, my);
+        using K = gsr::ui::LauncherHitKind;
+        switch (hit.kind) {
+            case K::Nothing:
+                return false;
+            case K::TabLibrary:
+                launcher_tab = gsr::ui::LauncherTab::Library;
+                launcher_add_friend_active = false;
+                break;
+            case K::TabFriends:
+                launcher_tab = gsr::ui::LauncherTab::Friends;
+                break;
+            case K::TabGraphics:
+                launcher_tab = gsr::ui::LauncherTab::Graphics;
+                launcher_add_friend_active = false;
+                break;
+            case K::TabBugReport:
+                launcher_tab = gsr::ui::LauncherTab::BugReport;
+                launcher_add_friend_active = false;
+                break;
+            case K::SidebarQuit:
+                return true;
+            case K::SidebarBrowseFolder: {
+                const auto picked = pick_folder_cb ? pick_folder_cb() : std::filesystem::path{};
+                if (!picked.empty()) {
+                    const auto mods = gsr::runtime::Engine::discover_installed_mods(picked);
+                    const auto target = mods.empty() ? picked : mods.front().folder_path;
+                    if (engine.set_game_folder(target)) {
+                        save_valve_folder(target);
+                        status_notice = "LOADED FOLDER (" + std::to_string(mods.size()) + " GAMES FOUND)";
+                    }
+                }
+                break;
+            }
+            case K::AutoDetectSteam: {
+                const auto steam_root = gsr::runtime::Engine::discover_steam_halflife_root();
+                if (!steam_root.empty()) {
+                    const auto mods = gsr::runtime::Engine::discover_installed_mods(steam_root);
+                    if (!mods.empty() && engine.set_game_folder(mods.front().folder_path)) {
+                        save_valve_folder(mods.front().folder_path);
+                        status_notice = "STEAM AUTO-DETECTED: " + std::to_string(mods.size()) + " GAMES READY";
+                    }
+                } else {
+                    status_notice = "STEAM HALF-LIFE NOT FOUND - USE GAME FOLDER BUTTON";
+                }
+                break;
+            }
+            case K::SelectGameCard:
+                if (hit.index >= 0 && static_cast<std::size_t>(hit.index) < launcher_mods.size()) {
+                    launcher_selected_game = hit.index;
+                    (void)engine.set_game_folder(launcher_mods[static_cast<std::size_t>(hit.index)].folder_path);
+                    status_notice = "SELECTED " + launcher_mods[static_cast<std::size_t>(hit.index)].display_name;
+                }
+                break;
+            case K::PlaySelectedGame:
+                if (launcher_selected_game >= 0 && static_cast<std::size_t>(launcher_selected_game) < launcher_mods.size()) {
+                    const auto& mod = launcher_mods[static_cast<std::size_t>(launcher_selected_game)];
+                    save_per_game_settings(engine);
+                    (void)engine.set_game_folder(mod.folder_path);
+                    save_valve_folder(mod.folder_path);
+                    load_per_game_settings(engine);
+                    page = Page::Main;
+                    selected = 0;
+                    status_notice.clear();
+                }
+                break;
+            case K::CopyFriendTag:
+                copy_text_to_clipboard(engine.friends().identity().account_id);
+                status_notice = "COPIED FRIEND TAG: " + engine.friends().identity().account_id;
+                break;
+            case K::ToggleAddFriend:
+                launcher_add_friend_active = !launcher_add_friend_active;
+                if (launcher_add_friend_active) launcher_add_friend_input.clear();
+                break;
+            case K::SubmitAddFriend:
+                submit_launcher_add_friend(engine);
+                return false;
+            case K::CancelAddFriend:
+                launcher_add_friend_active = false;
+                launcher_add_friend_input.clear();
+                break;
+            case K::AcceptFriendRequest: {
+                const auto reqs = engine.friends().incoming_requests();
+                if (hit.index >= 0 && static_cast<std::size_t>(hit.index) < reqs.size()) {
+                    (void)engine.friends().accept_friend_request(reqs[static_cast<std::size_t>(hit.index)].from_account_id);
+                    engine.save_multiplayer_stores(".");
+                    status_notice = "ACCEPTED FRIEND REQUEST";
+                }
+                break;
+            }
+            case K::DeclineFriendRequest: {
+                const auto reqs = engine.friends().incoming_requests();
+                if (hit.index >= 0 && static_cast<std::size_t>(hit.index) < reqs.size()) {
+                    (void)engine.friends().decline_friend_request(reqs[static_cast<std::size_t>(hit.index)].from_account_id);
+                    engine.save_multiplayer_stores(".");
+                    status_notice = "DECLINED FRIEND REQUEST";
+                }
+                break;
+            }
+            case K::FriendJoin: {
+                const auto frs = engine.friends().friends();
+                if (hit.index >= 0 && static_cast<std::size_t>(hit.index) < frs.size() && !frs[static_cast<std::size_t>(hit.index)].join_address.empty()) {
+                    const std::string& addr = frs[static_cast<std::size_t>(hit.index)].join_address;
+                    engine.execute_command("connect " + addr);
+                    page = Page::Main;
+                    open = false;
+                    status_notice = "CONNECTING TO " + addr;
+                }
+                break;
+            }
+            case K::FriendInvite: {
+                const auto frs = engine.friends().friends();
+                if (hit.index >= 0 && static_cast<std::size_t>(hit.index) < frs.size()) {
+                    gsr::net::LobbyInvite inv{};
+                    inv.map_name = engine.has_loaded_world() ? engine.loaded_world_info().map_name : "de_dust2";
+                    inv.server_address = "127.0.0.1:27015";
+                    (void)engine.friends().send_invite(frs[static_cast<std::size_t>(hit.index)].account_id, inv);
+                    status_notice = "SENT INVITE TO " + frs[static_cast<std::size_t>(hit.index)].display_name;
+                }
+                break;
+            }
+            case K::FriendRemove: {
+                const auto frs = engine.friends().friends();
+                if (hit.index >= 0 && static_cast<std::size_t>(hit.index) < frs.size()) {
+                    (void)engine.friends().remove_friend(frs[static_cast<std::size_t>(hit.index)].account_id);
+                    engine.save_multiplayer_stores(".");
+                    status_notice = "REMOVED " + frs[static_cast<std::size_t>(hit.index)].display_name;
+                }
+                break;
+            }
+            case K::GfxLeftRow: {
+                auto& con = engine.console();
+                if (hit.index == 0) {
+#if defined(_WIN32)
+                    const std::string cur = con.get_string("r_backend", "auto");
+                    const char* next = (cur == "auto") ? "dx12" : (cur == "dx12" ? "vulkan" : "auto");
+                    con.set_cvar("r_backend", next);
+                    status_notice = std::string("RENDERER SET TO ") + next + " (RESTART TO APPLY)";
+#elif defined(__APPLE__)
+                    const std::string cur = con.get_string("r_backend", "auto");
+                    const char* next = (cur == "auto") ? "metal" : (cur == "metal" ? "vulkan" : "auto");
+                    con.set_cvar("r_backend", next);
+                    status_notice = std::string("RENDERER SET TO ") + next + " (RESTART TO APPLY)";
+#else
+                    con.set_cvar("r_backend", "vulkan");
+                    status_notice = "VULKAN IS THE ACTIVE LINUX RENDERER";
+#endif
+                } else if (hit.index == 1) {
+                    static constexpr std::pair<int, int> kRes[] = {
+                        {800,600},{1024,768},{1280,720},{1600,900},{1920,1080},{2560,1440},{3840,2160}
+                    };
+                    const int cw = con.get_int("r_width", 1280);
+                    int next_i = 0;
+                    for (int i = 0; i < 7; ++i) {
+                        if (kRes[i].first == cw) { next_i = (i + 1) % 7; break; }
+                    }
+                    con.set_cvar("r_width", std::to_string(kRes[next_i].first));
+                    con.set_cvar("r_height", std::to_string(kRes[next_i].second));
+                    status_notice = "RESOLUTION: " + std::to_string(kRes[next_i].first) + "x" + std::to_string(kRes[next_i].second);
+                } else if (hit.index == 2) {
+                    const bool fs = !con.get_bool("r_fullscreen", false);
+                    con.set_cvar("r_fullscreen", fs ? "1" : "0");
+                    status_notice = fs ? "DISPLAY MODE: FULLSCREEN" : "DISPLAY MODE: WINDOWED";
+                } else if (hit.index == 3) {
+                    const bool vs = !con.get_bool("gl_vsync", false);
+                    con.set_cvar("gl_vsync", vs ? "1" : "0");
+                } else if (hit.index == 4) {
+                    static constexpr int kCaps[] = {0, 60, 120, 144, 240, 300};
+                    const int c = con.get_int("fps_max", 0);
+                    int ni = 0;
+                    for (int i = 0; i < 6; ++i) if (kCaps[i] == c) { ni = (i + 1) % 6; break; }
+                    con.set_cvar("fps_max", std::to_string(kCaps[ni]));
+                } else if (hit.index == 5) {
+                    const int f = static_cast<int>(std::round(con.get_float("default_fov", 90.0f)));
+                    const int nf = (f >= 115) ? 75 : (f + 5);
+                    con.set_cvar("default_fov", std::to_string(nf));
+                }
+                (void)save_desktop_settings(engine);
+                break;
+            }
+            case K::GfxRightRow: {
+                auto& con = engine.console();
+                if (hit.index == 0) {
+                    con.set_cvar("r_texture_filter", con.get_bool("r_texture_filter", true) ? "0" : "1");
+                } else if (hit.index == 1) {
+                    const int a = static_cast<int>(std::round(con.get_float("r_anisotropy", 8.0f)));
+                    const int na = (a >= 16) ? 1 : (a * 2);
+                    con.set_cvar("r_anisotropy", std::to_string(na));
+                } else if (hit.index == 2) {
+                    const float b = con.get_float("r_lightmap_overbright", 1.85f);
+                    const float nb = (b >= 2.20f) ? 1.0f : (b + 0.25f);
+                    con.set_cvar("r_lightmap_overbright", fmt_num(nb));
+                } else if (hit.index == 3) {
+                    con.set_cvar("r_dynamic", con.get_bool("r_dynamic", true) ? "0" : "1");
+                } else if (hit.index == 4) {
+                    con.set_cvar("cl_showfps", con.get_bool("cl_showfps", false) ? "0" : "1");
+                } else if (hit.index == 5) {
+                    const int ng = (con.get_int("net_graph", 0) + 1) % 4;
+                    con.set_cvar("net_graph", std::to_string(ng));
+                }
+                (void)save_desktop_settings(engine);
+                break;
+            }
+            case K::GfxResetEngine: {
+                auto& con = engine.console();
+                con.set_cvar("r_backend", "auto");
+                con.set_cvar("r_width", "1280");
+                con.set_cvar("r_height", "720");
+                con.set_cvar("r_fullscreen", "0");
+                con.set_cvar("gl_vsync", "0");
+                con.set_cvar("fps_max", "0");
+                con.set_cvar("default_fov", "90");
+                con.set_cvar("r_texture_filter", "1");
+                con.set_cvar("r_anisotropy", "8");
+                con.set_cvar("r_lightmap_overbright", "1.85");
+                con.set_cvar("r_dynamic", "1");
+                con.set_cvar("cl_showfps", "0");
+                con.set_cvar("net_graph", "0");
+                (void)save_desktop_settings(engine);
+                status_notice = "ENGINE GRAPHICS RESET TO DEFAULTS";
+                break;
+            }
+            case K::BugSaveReport: {
+                const auto path = engine.capture_bug_report({}, GSR_VERSION_LABEL);
+                status_notice = path.empty() ? "COULD NOT WRITE BUG REPORT" : ("SAVED: " + path.string());
+                break;
+            }
+            case K::BugOpenGitHub: {
+                const auto path = engine.capture_bug_report({}, GSR_VERSION_LABEL);
+                open_url_in_browser(engine.build_github_bug_url({}, GSR_VERSION_LABEL));
+                status_notice = path.empty()
+                    ? "OPENED PRE-FILLED GITHUB BUG FORM"
+                    : ("OPENED GITHUB FORM + SAVED " + path.filename().string());
+                break;
+            }
+            case K::BugCopySysInfo:
+                copy_text_to_clipboard(engine.format_system_diagnostics(GSR_VERSION_LABEL));
+                status_notice = "COPIED SYSTEM DIAGNOSTICS TO CLIPBOARD";
+                break;
+        }
+        (void)cam;
+        sync_to_engine(engine);
+        return false;
+    }
 };
 
 #if defined(_WIN32) || (defined(GSR_HAS_X11) && GSR_HAS_X11)
 std::string build_desktop_window_title(gsr::runtime::Engine& engine, int fps, bool shift_held) {
+    const std::string backend = engine.active_backend_display_name();
+    if (engine.launcher_state().visible) {
+        return "GoldSrc Reborn " GSR_VERSION_LABEL " [" + backend + "] - Launcher";
+    }
     const std::string game_title = engine.mod_manifest().game_title.empty()
         ? std::string("Half-Life")
         : engine.mod_manifest().game_title;
     if (!engine.has_loaded_world()) {
-        return game_title + " - GoldSrc Reborn " GSR_VERSION_LABEL " [Vulkan] | Main Menu";
+        return game_title + " - GoldSrc Reborn " GSR_VERSION_LABEL " [" + backend + "] | Main Menu";
     }
     const auto& wi = engine.loaded_world_info();
     const int spd = static_cast<int>(std::round(engine.player().horizontal_speed_ups()));
@@ -1081,7 +1543,7 @@ std::string build_desktop_window_title(gsr::runtime::Engine& engine, int fps, bo
     const std::string mp_tag = engine.is_multiplayer_connected()
         ? (" | MP " + std::to_string(engine.net_client().ping_ms()) + "ms")
         : "";
-    return game_title + " - GoldSrc Reborn " GSR_VERSION_LABEL " [Vulkan] | " + wi.map_name + " | " + wep + mp_tag +
+    return game_title + " - GoldSrc Reborn " GSR_VERSION_LABEL " [" + backend + "] | " + wi.map_name + " | " + wep + mp_tag +
            " | " + mode + " | FOV " + std::to_string(fov) + " | " + std::to_string(fps) + " FPS | " + std::to_string(spd) +
            " ups" + use_hint + " | LMB Fire | RMB Alt | F Light | ESC Menu | ~ Console";
 }
@@ -1562,6 +2024,13 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     if (!is_repeat) {
                         (void)state->engine->load_game("quicksave");
                     }
+                } else if (wparam == VK_F10) {
+                    if (!is_repeat) {
+                        const auto path = state->engine->capture_bug_report({}, GSR_VERSION_LABEL);
+                        state->menu.status_notice = path.empty() ? "FAILED TO SAVE BUG REPORT" : ("SAVED BUG REPORT: " + path.string());
+                        state->engine->console().print(state->menu.status_notice);
+                        if (state->menu.open) state->menu.sync_to_engine(*state->engine);
+                    }
                 } else if (wparam == VK_OEM_4) { // '[' decrease FOV
                     const float f = std::clamp(state->engine->console().get_float("default_fov", 90.0f) - 5.0f, 60.0f, 120.0f);
                     state->engine->console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
@@ -1584,6 +2053,16 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             }
             return 0;
         case WM_CHAR:
+            if (state && state->engine && state->menu.open && state->menu.page == DesktopMenuController::Page::Launcher && state->menu.launcher_add_friend_active) {
+                if (wparam == '\r') {
+                    state->menu.submit_launcher_add_friend(*state->engine);
+                } else if (wparam == '\b') {
+                    (void)state->menu.handle_launcher_backspace(*state->engine);
+                } else if (wparam >= 32u && wparam <= 126u) {
+                    (void)state->menu.handle_launcher_char(*state->engine, static_cast<char>(wparam));
+                }
+                return 0;
+            }
             if (state && state->engine && state->engine->is_any_vgui_dialog_open()) {
                 if (wparam >= 32u && wparam <= 126u) {
                     (void)state->engine->handle_vgui_dialog_char(static_cast<char>(wparam));
@@ -1668,6 +2147,12 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                         return 0;
                     }
                 }
+                if (state->menu.open && state->menu.page == DesktopMenuController::Page::Launcher) {
+                    if (state->menu.handle_launcher_click(*state->engine, state->cam, [hwnd]() { return browse_win32_folder(hwnd); }, mx, my)) {
+                        state->running = false;
+                    }
+                    return 0;
+                }
                 if (state->menu.open) {
                     const int hit = state->engine->hud().hit_test_main_menu(
                         state->engine->main_menu_state(),
@@ -1715,6 +2200,10 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 const gsr::f32 ch = static_cast<gsr::f32>(std::max<LONG>(1, crc.bottom - crc.top));
                 const gsr::f32 mx = static_cast<gsr::f32>(GET_X_LPARAM(lparam)) * (std::max(1.0f, state->engine->hud().screen_width()) / cw);
                 const gsr::f32 my = static_cast<gsr::f32>(GET_Y_LPARAM(lparam)) * (std::max(1.0f, state->engine->hud().screen_height()) / ch);
+                if (state->menu.open && state->menu.page == DesktopMenuController::Page::Launcher) {
+                    state->menu.handle_launcher_hover(*state->engine, mx, my);
+                    return 0;
+                }
                 if (state->menu.open) {
                     const int hit = state->engine->hud().hit_test_main_menu(
                         state->engine->main_menu_state(),
@@ -1834,7 +2323,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
     HWND hwnd = CreateWindowExW(
         0,
         kClassName,
-        L"Half-Life - GoldSrc Reborn " GSR_WIDEN(GSR_VERSION_LABEL) L" [Vulkan]",
+        L"GoldSrc Reborn " GSR_WIDEN(GSR_VERSION_LABEL) L" - Launcher",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -2193,7 +2682,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         BlackPixel(dpy, screen), BlackPixel(dpy, screen)
     );
 
-    XStoreName(dpy, win, "Half-Life - GoldSrc Reborn " GSR_VERSION_LABEL " [Vulkan] (ESC Menu | LMB Fire | RMB Alt | F Light | TAB Scores | ~ Console)");
+    XStoreName(dpy, win, "GoldSrc Reborn " GSR_VERSION_LABEL " - Launcher");
     Atom wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(dpy, win, &wm_delete, 1);
     XSelectInput(
@@ -2507,6 +2996,11 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                             engine.execute_command("vm_dump");
                         } else if (sym == XK_F9) {
                             (void)engine.load_game("quicksave");
+                        } else if (sym == XK_F10) {
+                            const auto path = engine.capture_bug_report({}, GSR_VERSION_LABEL);
+                            menu.status_notice = path.empty() ? "FAILED TO SAVE BUG REPORT" : ("SAVED BUG REPORT: " + path.string());
+                            engine.console().print(menu.status_notice);
+                            if (menu.open) menu.sync_to_engine(engine);
                         }
                     }
                     if (sym == XK_bracketleft) {
@@ -2554,6 +3048,10 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                         } else {
                             engine.save_multiplayer_stores(".");
                         }
+                    } else if (menu.open && menu.page == DesktopMenuController::Page::Launcher) {
+                        if (menu.handle_launcher_click(engine, cam, nullptr, mx, my)) {
+                            running = false;
+                        }
                     } else if (menu.open) {
                         const int hit = engine.hud().hit_test_main_menu(
                             engine.main_menu_state(), mx, my
@@ -2592,6 +3090,10 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                     const gsr::f32 xh = static_cast<gsr::f32>(std::max(1, wa.height));
                     const gsr::f32 mx = static_cast<gsr::f32>(ev.xmotion.x) * (std::max(1.0f, engine.hud().screen_width()) / xw);
                     const gsr::f32 my = static_cast<gsr::f32>(ev.xmotion.y) * (std::max(1.0f, engine.hud().screen_height()) / xh);
+                    if (menu.page == DesktopMenuController::Page::Launcher) {
+                        menu.handle_launcher_hover(engine, mx, my);
+                        continue;
+                    }
                     const int hit = engine.hud().hit_test_main_menu(
                         engine.main_menu_state(), mx, my
                     );

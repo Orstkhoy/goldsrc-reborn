@@ -1,0 +1,41 @@
+name: Map / Campaign Compatibility Issue
+description: Report a broken trigger, stuck NPC, missing entity, or surf/KZ issue on a specific BSP map
+title: "[Map]: "
+labels: ["bug", "map-compat"]
+body:
+  - type: input
+    id: map_name
+    attributes:
+      label: Map Name
+      placeholder: "e.g. c1a0c, surf_ski_2, de_inferno"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: game
+    attributes:
+      label: Game / Mod
+      options:
+        - Half-Life (valve)
+        - Counter-Strike 1.6 (cstrike)
+        - Half-Life: Opposing Force (gearbox)
+        - Half-Life: Blue Shift (bshift)
+        - Custom Mod
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Engine Version
+      placeholder: "e.g. v0.9.6"
+    validations:
+      required: true
+
+  - type: textarea
+    id: issue
+    attributes:
+      label: What is broken on this map?
+      description: Include `setpos` coordinates (press F10 in-game) and screenshots if possible.
+    validations:
+      required: true

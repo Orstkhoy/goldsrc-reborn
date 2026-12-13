@@ -3874,6 +3874,83 @@ void test_v095_launcher_physics_and_hl1_fixes() {
     }
 }
 
+
+void test_v096_launcher_friends_and_bug_report() {
+    // 1. Upgraded smooth 512x256 anti-aliased font atlas + modern 4-tab Launcher rendering & hit-testing
+    {
+        gsr::ui::HudRenderer hud;
+        expect(hud.font_atlas().width == 512u && hud.font_atlas().height == 256u,
+               "v0.9.6: HudRenderer builds 512x256 smooth anti-aliased font atlas");
+
+        gsr::ui::LauncherState st{};
+        st.visible = true;
+        st.active_tab = gsr::ui::LauncherTab::Library;
+        st.version_label = "v0.9.6";
+        st.backend_name = "DirectX 12";
+        st.games = {
+            {"valve", "Half-Life", "/games/valve", 125},
+            {"cstrike", "Counter-Strike 1.6", "/games/cstrike", 42},
+        };
+        st.friends = {
+            {"Alex#4821", "Alex", "IN GAME | de_dust2", "de_dust2", "127.0.0.1:27015", 3},
+        };
+        st.gfx_left = {{"RENDERER", "DIRECTX 12", true}, {"RESOLUTION", "1920x1080", false}};
+        st.gfx_right = {{"TEXTURE FILTER", "LINEAR", false}, {"SHOW FPS", "ON", false}};
+
+        hud.begin_frame(1280.0f, 720.0f);
+        hud.draw_launcher(st);
+        expect(!hud.vertices().empty(), "v0.9.6: Modern Launcher Library tab emits vertices");
+
+        // Hit-test sidebar tabs (Library, Friends, Graphics, Bug Report)
+        expect(hud.hit_test_launcher(st, 80.0f, 130.0f).kind == gsr::ui::LauncherHitKind::TabLibrary,
+               "v0.9.6: Launcher Library sidebar tab hit-tests cleanly");
+        expect(hud.hit_test_launcher(st, 80.0f, 178.0f).kind == gsr::ui::LauncherHitKind::TabFriends,
+               "v0.9.6: Launcher Friends sidebar tab hit-tests cleanly");
+        expect(hud.hit_test_launcher(st, 80.0f, 226.0f).kind == gsr::ui::LauncherHitKind::TabGraphics,
+               "v0.9.6: Launcher Graphics sidebar tab hit-tests cleanly");
+        expect(hud.hit_test_launcher(st, 80.0f, 274.0f).kind == gsr::ui::LauncherHitKind::TabBugReport,
+               "v0.9.6: Launcher Bug Report sidebar tab hit-tests cleanly");
+
+        // Render Friends, Graphics, and Bug Report tabs cleanly
+        st.active_tab = gsr::ui::LauncherTab::Friends;
+        hud.begin_frame(1280.0f, 720.0f);
+        hud.draw_launcher(st);
+        expect(!hud.vertices().empty(), "v0.9.6: Modern Launcher Friends tab renders cleanly");
+
+        st.active_tab = gsr::ui::LauncherTab::Graphics;
+        hud.begin_frame(1280.0f, 720.0f);
+        hud.draw_launcher(st);
+        expect(!hud.vertices().empty(), "v0.9.6: Modern Launcher Graphics tab renders cleanly");
+
+        st.active_tab = gsr::ui::LauncherTab::BugReport;
+        hud.begin_frame(1280.0f, 720.0f);
+        hud.draw_launcher(st);
+        expect(!hud.vertices().empty(), "v0.9.6: Modern Launcher Bug Report tab renders cleanly");
+    }
+
+    // 2. Engine diagnostics, pre-filled GitHub Bug URL, and capture_bug_report
+    {
+        gsr::runtime::Engine engine;
+        gsr::runtime::EngineConfig cfg{};
+        cfg.graphics_backend = gsr::rhi::BackendType::Null;
+        cfg.enable_audio = false;
+        if (engine.initialize(cfg)) {
+            expect(engine.active_backend_display_name() == "Null",
+                   "v0.9.6: active_backend_display_name reports real active backend");
+            const std::string url = engine.build_github_bug_url("Test issue", "v0.9.6");
+            expect(url.find("https://github.com/Orstkhoy/goldsrc-reborn/issues/new?template=bug_report.yml") == 0 &&
+                   url.find("version=v0.9.6") != std::string::npos,
+                   "v0.9.6: build_github_bug_url generates pre-filled GitHub issue URL");
+            const auto report_path = engine.capture_bug_report("Unit test diagnostic", "v0.9.6");
+            expect(!report_path.empty() && std::filesystem::exists(report_path),
+                   "v0.9.6: capture_bug_report writes diagnostic report file");
+            std::error_code ec;
+            std::filesystem::remove(report_path, ec);
+            engine.shutdown();
+        }
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -3919,6 +3996,7 @@ int main() {
     test_v093_cs16_multiplayer_browser_and_friends();
     test_v094_bugfix_regressions();
     test_v095_launcher_physics_and_hl1_fixes();
+    test_v096_launcher_friends_and_bug_report();
     test_math();
 
     if (g_failures == 0) {

@@ -4589,6 +4589,198 @@ void Engine::cycle_spectator_target(int delta) noexcept {
     spec_target_idx_ = (spec_target_idx_ + step + n) % n;
 }
 
+
+std::filesystem::path Engine::discover_steam_halflife_root() {
+    std::error_code ec;
+    std::vector<std::filesystem::path> candidates;
+#if defined(_WIN32)
+    candidates.emplace_back("C:/Program Files (x86)/Steam/steamapps/common/Half-Life");
+    candidates.emplace_back("C:/Program Files/Steam/steamapps/common/Half-Life");
+    candidates.emplace_back("D:/SteamLibrary/steamapps/common/Half-Life");
+    candidates.emplace_back("E:/SteamLibrary/steamapps/common/Half-Life");
+    candidates.emplace_back("D:/Steam/steamapps/common/Half-Life");
+    const std::filesystem::path vdf = "C:/Program Files (x86)/Steam/steamapps/libraryfolders.vdf";
+#elif defined(__APPLE__)
+    if (const char* home = std::getenv("HOME")) {
+        candidates.emplace_back(std::filesystem::path(home) / "Library/Application Support/Steam/steamapps/common/Half-Life");
+    }
+    const std::filesystem::path vdf = std::getenv("HOME")
+        ? (std::filesystem::path(std::getenv("HOME")) / "Library/Application Support/Steam/steamapps/libraryfolders.vdf")
+        : std::filesystem::path{};
+#else
+    if (const char* home = std::getenv("HOME")) {
+        candidates.emplace_back(std::filesystem::path(home) / ".local/share/Steam/steamapps/common/Half-Life");
+        candidates.emplace_back(std::filesystem::path(home) / ".steam/steam/steamapps/common/Half-Life");
+        candidates.emplace_back(std::filesystem::path(home) / ".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Half-Life");
+    }
+    const std::filesystem::path vdf = std::getenv("HOME")
+        ? (std::filesystem::path(std::getenv("HOME")) / ".local/share/Steam/steamapps/libraryfolders.vdf")
+        : std::filesystem::path{};
+#endif
+    if (!vdf.empty() && std::filesystem::exists(vdf, ec)) {
+        std::ifstream f(vdf);
+        std::string line;
+        while (std::getline(f, line)) {
+            if (line.find("\"path\"") != std::string::npos) {
+                const auto q1 = line.find('"', line.find("\"path\"") + 6);
+                if (q1 != std::string::npos) {
+                    const auto q2 = line.find('"', q1 + 1);
+                    if (q2 != std::string::npos && q2 > q1 + 1) {
+                        std::string p = line.substr(q1 + 1, q2 - q1 - 1);
+                        std::string clean;
+                        for (std::size_t i = 0; i < p.size(); ++i) {
+                            if (p[i] == '\\' && i + 1 < p.size() && p[i + 1] == '\\') {
+                                clean.push_back('/');
+                                ++i;
+                            } else {
+                                clean.push_back(p[i]);
+                            }
+                        }
+                        candidates.emplace_back(std::filesystem::path(clean) / "steamapps/common/Half-Life");
+                    }
+                }
+            }
+        }
+    }
+    for (const auto& c : candidates) {
+        if (std::filesystem::is_directory(c / "valve", ec) || std::filesystem::is_directory(c / "cstrike", ec)) {
+            return c;
+        }
+    }
+    return {};
+}
+
+std::string Engine::active_backend_display_name() const {
+    switch (active_graphics_backend()) {
+        case rhi::BackendType::DirectX12: return "DirectX 12";
+        case rhi::BackendType::Vulkan:    return "Vulkan";
+        case rhi::BackendType::Metal:     return "Metal";
+        default:                          return "Null";
+    }
+}
+
+std::string Engine::format_system_diagnostics(std::string_view version_label) const {
+    std::ostringstream oss;
+#if defined(_WIN32)
+    constexpr const char* kPlat = "Windows x64";
+#elif defined(__APPLE__)
+    constexpr const char* kPlat = "macOS (Apple Silicon)";
+#elif defined(__ANDROID__)
+    constexpr const char* kPlat = "Android (arm64-v8a)";
+#else
+    constexpr const char* kPlat = "Linux x64";
+#endif
+    const auto ext = device_ ? device_->display_extent() : rhi::Extent2D{0u, 0u};
+    const Vec3 pos = player_.origin_goldsrc();
+    oss << "Version: " << version_label << "\n";
+    oss << "Platform: " << kPlat << "\n";
+    oss << "Active Backend: " << active_backend_display_name() << "\n";
+    oss << "Resolution: " << ext.width << "x" << ext.height
+        << (console_.get_bool("r_fullscreen", false) ? " (Fullscreen)" : " (Windowed)") << "\n";
+    const std::string gdir = game_folder_path_.empty() ? std::string("valve") : game_folder_path_.filename().string();
+    oss << "Game/Mod: " << gdir << "\n";
+    oss << "Map: " << (has_world_ ? world_info_.map_name : "(Launcher / Main Menu)") << "\n";
+    if (has_world_) {
+        oss << "Coordinates: setpos " << static_cast<int>(pos.x) << " "
+            << static_cast<int>(pos.y) << " " << static_cast<int>(pos.z) << "\n";
+    }
+    oss << "CVars: gl_vsync=" << (console_.get_bool("gl_vsync", false) ? "1" : "0")
+        << " fps_max=" << console_.get_int("fps_max", 0)
+        << " default_fov=" << static_cast<int>(console_.get_float("default_fov", 90.0f))
+        << " r_texture_filter=" << (console_.get_bool("r_texture_filter", true) ? "1" : "0")
+        << " r_anisotropy=" << static_cast<int>(console_.get_float("r_anisotropy", 8.0f)) << "\n";
+    return oss.str();
+}
+
+std::filesystem::path Engine::capture_bug_report(std::string_view summary, std::string_view version_label) const {
+    std::error_code ec;
+    const std::filesystem::path dir = "bug_reports";
+    std::filesystem::create_directories(dir, ec);
+
+    const auto now = std::chrono::system_clock::now();
+    const auto secs = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+    std::string map_tag = has_world_ ? world_info_.map_name : "launcher";
+    for (char& ch : map_tag) {
+        if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_' && ch != '-') ch = '_';
+    }
+    const std::filesystem::path out_path = dir / ("gsr_bug_" + map_tag + "_" + std::to_string(secs) + ".txt");
+
+    std::ofstream f(out_path);
+    if (!f) return {};
+    f << "=== GoldSrc Reborn Diagnostic Bug Report ===\n";
+    if (!summary.empty()) {
+        f << "Summary: " << summary << "\n";
+    }
+    f << format_system_diagnostics(version_label);
+    f << "\n=== Recent Console Log ===\n";
+    const auto& hist = console_.history();
+    const std::size_t start = (hist.size() > 60u) ? (hist.size() - 60u) : 0u;
+    for (std::size_t i = start; i < hist.size(); ++i) {
+        f << hist[i] << "\n";
+    }
+    return out_path;
+}
+
+std::string Engine::build_github_bug_url(std::string_view summary, std::string_view version_label) const {
+    auto url_encode = [](std::string_view in) -> std::string {
+        static constexpr char kHex[] = "0123456789ABCDEF";
+        std::string out;
+        out.reserve(in.size() * 2u);
+        for (unsigned char c : in) {
+            if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+                out.push_back(static_cast<char>(c));
+            } else if (c == ' ') {
+                out.push_back('+');
+            } else {
+                out.push_back('%');
+                out.push_back(kHex[(c >> 4u) & 0x0Fu]);
+                out.push_back(kHex[c & 0x0Fu]);
+            }
+        }
+        return out;
+    };
+
+#if defined(_WIN32)
+    const std::string plat = "Windows x64";
+#elif defined(__APPLE__)
+    const std::string plat = "macOS (Apple Silicon)";
+#elif defined(__ANDROID__)
+    const std::string plat = "Android (arm64-v8a)";
+#else
+    const std::string plat = "Linux x64";
+#endif
+    std::string game_opt = "GoldSrc Reborn Launcher";
+    const std::string gdir = game_folder_path_.empty() ? std::string{} : game_folder_path_.filename().string();
+    if (has_world_ || !gdir.empty()) {
+        const auto gd = formats::to_lower_ascii(gdir);
+        if (gd == "valve") game_opt = "Half-Life (valve)";
+        else if (gd == "cstrike") game_opt = "Counter-Strike 1.6 (cstrike)";
+        else if (gd == "gearbox") game_opt = "Half-Life: Opposing Force (gearbox)";
+        else if (gd == "bshift") game_opt = "Half-Life: Blue Shift (bshift)";
+        else if (gd == "tfc") game_opt = "Team Fortress Classic (tfc)";
+        else if (!gd.empty()) game_opt = "Custom Mod";
+    }
+    std::string map_field = has_world_ ? world_info_.map_name : "Launcher";
+    if (has_world_) {
+        const Vec3 pos = player_.origin_goldsrc();
+        map_field += " (setpos " + std::to_string(static_cast<int>(pos.x)) + " " +
+                     std::to_string(static_cast<int>(pos.y)) + " " +
+                     std::to_string(static_cast<int>(pos.z)) + ")";
+    }
+    const std::string diag = format_system_diagnostics(version_label);
+    std::string url = "https://github.com/Orstkhoy/goldsrc-reborn/issues/new?template=bug_report.yml";
+    url += "&game=" + url_encode(game_opt);
+    url += "&platform=" + url_encode(plat);
+    url += "&backend=" + url_encode(active_backend_display_name());
+    url += "&version=" + url_encode(version_label);
+    url += "&map=" + url_encode(map_field);
+    url += "&diagnostics=" + url_encode(diag);
+    if (!summary.empty()) {
+        url += "&title=" + url_encode(std::string("[Bug]: ") + std::string(summary));
+    }
+    return url;
+}
+
 bool Engine::is_hl1_campaign_map(std::string_view map_name) noexcept {
     if (map_name.empty()) return false;
     std::string base = formats::to_lower_ascii(std::filesystem::path(map_name).filename().string());
@@ -7498,7 +7690,9 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             client_bridge_.redraw(effective.time_seconds);
         }
     }
-    if (main_menu_state_.visible) {
+    if (launcher_state_.visible) {
+        hud_.draw_launcher(launcher_state_);
+    } else if (main_menu_state_.visible) {
         hud_.draw_main_menu(main_menu_state_);
     }
     if (create_server_dialog_.visible) {

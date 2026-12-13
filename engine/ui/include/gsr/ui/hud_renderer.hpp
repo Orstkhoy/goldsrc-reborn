@@ -191,6 +191,108 @@ struct MainMenuState {
     int selected_index = 0;
 };
 
+enum class LauncherTab : u8 {
+    Library = 0,
+    Friends = 1,
+    Graphics = 2,
+    BugReport = 3
+};
+
+struct LauncherGameCard {
+    std::string dir_name;
+    std::string display_name;
+    std::string folder_path;
+    std::size_t map_count = 0;
+};
+
+struct LauncherFriendEntry {
+    std::string account_id;
+    std::string display_name;
+    std::string status_text;
+    std::string current_map;
+    std::string join_address;
+    u8 presence = 0; // 0=Offline, 1=Online, 2=InMenu, 3=InMatch, 4=InCoop
+};
+
+struct LauncherRequestEntry {
+    std::string from_account_id;
+    std::string from_name;
+};
+
+struct LauncherGraphicRow {
+    std::string label;
+    std::string value;
+    bool highlight = false;
+};
+
+struct LauncherState {
+    bool visible = false;
+    LauncherTab active_tab = LauncherTab::Library;
+    std::string version_label = "v0.9.6";
+    std::string backend_name = "DirectX 12";
+    std::string resolution_label = "1280x720";
+    std::string display_mode_label = "Windowed";
+    std::string platform_label = "Windows x64";
+    std::string root_folder_label;
+    std::string status_notice;
+    std::string last_map_label;
+    std::string last_pos_label;
+
+    // Library tab
+    std::vector<LauncherGameCard> games;
+    int selected_game = 0;
+
+    // Friends tab
+    std::string local_account_id = "Player#0000";
+    std::string local_display_name = "Player";
+    bool relay_connected = false;
+    bool add_friend_input_active = false;
+    std::string add_friend_input;
+    std::vector<LauncherFriendEntry> friends;
+    std::vector<LauncherRequestEntry> incoming_requests;
+
+    // Graphics tab (two clean dark-slate columns inside the launcher)
+    std::vector<LauncherGraphicRow> gfx_left;
+    std::vector<LauncherGraphicRow> gfx_right;
+
+    // Hover state updated on mouse move for crisp visual feedback
+    f32 mouse_x = -1.0f;
+    f32 mouse_y = -1.0f;
+};
+
+enum class LauncherHitKind : u8 {
+    Nothing = 0,
+    TabLibrary,
+    TabFriends,
+    TabGraphics,
+    TabBugReport,
+    SidebarBrowseFolder,
+    SidebarQuit,
+    PlaySelectedGame,
+    SelectGameCard,       // index = game index
+    AutoDetectSteam,
+    CopyFriendTag,
+    ToggleAddFriend,
+    SubmitAddFriend,
+    CancelAddFriend,
+    AcceptFriendRequest,  // index = request index
+    DeclineFriendRequest, // index = request index
+    FriendJoin,           // index = friend index
+    FriendInvite,         // index = friend index
+    FriendRemove,         // index = friend index
+    GfxLeftRow,           // index = row index
+    GfxRightRow,          // index = row index
+    GfxResetEngine,
+    BugSaveReport,
+    BugOpenGitHub,
+    BugCopySysInfo
+};
+
+struct LauncherHit {
+    LauncherHitKind kind = LauncherHitKind::Nothing;
+    int index = -1;
+};
+
 // Parses classic GoldSrc `sprites/hud.txt` sprite atlas definitions.
 [[nodiscard]] std::vector<HudSpriteDef> parse_hud_txt(std::string_view text);
 
@@ -244,6 +346,8 @@ public:
     void draw_goldsrc_hud(const HudStatusState& state);
     void draw_main_menu(const MainMenuState& menu);
     [[nodiscard]] int hit_test_main_menu(const MainMenuState& menu, f32 mouse_x, f32 mouse_y) const noexcept;
+    void draw_launcher(const LauncherState& state);
+    [[nodiscard]] LauncherHit hit_test_launcher(const LauncherState& state, f32 mouse_x, f32 mouse_y) const noexcept;
     void draw_console_overlay(std::span<const std::string> history, std::string_view input_line);
 
     [[nodiscard]] const std::vector<HudVertex>& vertices() const noexcept { return vertices_; }

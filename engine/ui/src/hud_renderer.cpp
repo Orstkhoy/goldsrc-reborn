@@ -93,7 +93,8 @@ constexpr Glyph5x7 kGlyphs[] = {
 
 constexpr u32 kAtlasCols = 16;
 constexpr u32 kAtlasRows = 8;
-constexpr u32 kCellSize  = 16;
+constexpr u32 kCellSize    = 16;
+constexpr u32 kAtlasCellPx = 32; // 2x supersampled anti-aliased glyph cells (512x256 atlas)
 
 int ascii_to_cell(char c) noexcept {
     const unsigned char uc = static_cast<unsigned char>(std::toupper(static_cast<unsigned char>(c)));
@@ -208,8 +209,8 @@ const formats::HudSpriteAtlasEntry* HudRenderer::find_hud_sprite(std::string_vie
 }
 
 void HudRenderer::build_bitmap_font_atlas() {
-    atlas_.width = kAtlasCols * kCellSize;  // 256
-    atlas_.height = kAtlasRows * kCellSize; // 128
+    atlas_.width = kAtlasCols * kAtlasCellPx;  // 512
+    atlas_.height = kAtlasRows * kAtlasCellPx; // 256
     atlas_.rgba8.assign(static_cast<std::size_t>(atlas_.width) * atlas_.height * 4u, 0u);
 
     auto set_px = [&](u32 x, u32 y, u8 a) {
@@ -218,30 +219,88 @@ void HudRenderer::build_bitmap_font_atlas() {
         atlas_.rgba8[idx + 0] = 255u;
         atlas_.rgba8[idx + 1] = 255u;
         atlas_.rgba8[idx + 2] = 255u;
-        atlas_.rgba8[idx + 3] = a;
+        atlas_.rgba8[idx + 3] = std::max(atlas_.rgba8[idx + 3], a);
     };
 
-    for (u32 y = 0; y < kCellSize; ++y) {
-        for (u32 x = 0; x < kCellSize; ++x) {
+    // Cell 0 = solid white block used by draw_rect()
+    for (u32 y = 0; y < kAtlasCellPx; ++y) {
+        for (u32 x = 0; x < kAtlasCellPx; ++x) {
             set_px(x, y, 255u);
         }
     }
 
+    // Distance from point (px, py) to line segment (ax, ay)-(bx, by)
+    auto seg_dist = [](f32 px, f32 py, f32 ax, f32 ay, f32 bx, f32 by) noexcept -> f32 {
+        const f32 dx = bx - ax;
+        const f32 dy = by - ay;
+        const f32 l2 = dx * dx + dy * dy;
+        f32 t = 0.0f;
+        if (l2 > 1e-6f) {
+            t = std::clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0.0f, 1.0f);
+        }
+        const f32 cx = ax + t * dx;
+        const f32 cy = ay + t * dy;
+        return std::sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy));
+    };
+
     for (const auto& g : kGlyphs) {
         const int cell = ascii_to_cell(g.ch);
         if (cell <= 0) continue;
-        const u32 cx = (static_cast<u32>(cell) % kAtlasCols) * kCellSize;
-        const u32 cy = (static_cast<u32>(cell) / kAtlasCols) * kCellSize;
+        const u32 cell_x = (static_cast<u32>(cell) % kAtlasCols) * kAtlasCellPx;
+        const u32 cell_y = (static_cast<u32>(cell) / kAtlasCols) * kAtlasCellPx;
 
-        for (u32 row = 0; row < 7u; ++row) {
-            for (u32 col = 0; col < 5u; ++col) {
-                if ((g.rows[row] & (1u << (4u - col))) != 0u) {
-                    const u32 px = cx + 3u + col * 2u;
-                    const u32 py = cy + 1u + row * 2u;
-                    set_px(px + 0, py + 0, 255u);
-                    set_px(px + 1, py + 0, 255u);
-                    set_px(px + 0, py + 1, 255u);
-                    set_px(px + 1, py + 1, 255u);
+        auto bit = [&](int r, int c) noexcept -> bool {
+            if (r < 0 || r >= 7 || c < 0 || c >= 5) return false;
+            return (g.rows[static_cast<std::size_t>(r)] & (1u << (4u - static_cast<u32>(c)))) != 0u;
+        };
+
+        struct Seg { f32 ax, ay, bx, by; };
+        std::vector<Seg> segs;
+        segs.reserve(32);
+
+        auto to_pt = [](int r, int c) noexcept -> std::pair<f32, f32> {
+            return {6.5f + static_cast<f32>(c) * 4.75f, 4.0f + static_cast<f32>(r) * 4.0f};
+        };
+
+        for (int r = 0; r < 7; ++r) {
+            for (int c = 0; c < 5; ++c) {
+                if (!bit(r, c)) continue;
+                const auto [x0, y0] = to_pt(r, c);
+                bool linked = false;
+                // Connect horizontal, vertical, and clean diagonal strokes for smooth non-blocky curves
+                const int dirs[4][2] = {{0, 1}, {1, 0}, {1, 1}, {1, -1}};
+                for (const auto& d : dirs) {
+                    const int nr = r + d[0];
+                    const int nc = c + d[1];
+                    if (!bit(nr, nc)) continue;
+                    // Avoid thickening diagonal bridges when an L-corner already connects them
+                    if (d[0] != 0 && d[1] != 0 && (bit(r, nc) || bit(nr, c))) continue;
+                    const auto [x1, y1] = to_pt(nr, nc);
+                    segs.push_back({x0, y0, x1, y1});
+                    linked = true;
+                }
+                if (!linked) {
+                    segs.push_back({x0, y0, x0, y0});
+                }
+            }
+        }
+
+        constexpr f32 kStrokeRadius = 1.75f;
+        constexpr f32 kAaSoftness = 1.05f;
+        for (u32 ly = 0; ly < kAtlasCellPx; ++ly) {
+            for (u32 lx = 0; lx < kAtlasCellPx; ++lx) {
+                const f32 px = static_cast<f32>(lx) + 0.5f;
+                const f32 py = static_cast<f32>(ly) + 0.5f;
+                f32 min_d = 999.0f;
+                for (const auto& sg : segs) {
+                    const f32 d = seg_dist(px, py, sg.ax, sg.ay, sg.bx, sg.by);
+                    if (d < min_d) min_d = d;
+                }
+                if (min_d < kStrokeRadius + kAaSoftness) {
+                    const f32 cov = std::clamp((kStrokeRadius + kAaSoftness - min_d) / (kAaSoftness * 1.45f), 0.0f, 1.0f);
+                    // Smoothstep coverage
+                    const f32 sm = cov * cov * (3.0f - 2.0f * cov);
+                    set_px(cell_x + lx, cell_y + ly, static_cast<u8>(std::clamp(sm * 255.0f, 0.0f, 255.0f)));
                 }
             }
         }
@@ -305,8 +364,8 @@ void HudRenderer::push_quad(
 }
 
 void HudRenderer::draw_rect(f32 x, f32 y, f32 w, f32 h, f32 r, f32 g, f32 b, f32 a) {
-    const f32 u = 8.0f / static_cast<f32>(atlas_.width);
-    const f32 v = 8.0f / static_cast<f32>(atlas_.height);
+    const f32 u = (static_cast<f32>(kAtlasCellPx) * 0.5f) / static_cast<f32>(atlas_.width);
+    const f32 v = (static_cast<f32>(kAtlasCellPx) * 0.5f) / static_cast<f32>(atlas_.height);
     push_quad(HudTexSlot::Font, false, x, y, w, h, u, v, u, v, r, g, b, a);
 }
 
@@ -348,12 +407,12 @@ void HudRenderer::draw_text(f32 x, f32 y, f32 scale, std::string_view text, f32 
         }
         const int cell = ascii_to_cell(ch);
         if (cell > 0) {
-            const u32 cx = (static_cast<u32>(cell) % kAtlasCols) * kCellSize;
-            const u32 cy = (static_cast<u32>(cell) / kAtlasCols) * kCellSize;
+            const u32 cx = (static_cast<u32>(cell) % kAtlasCols) * kAtlasCellPx;
+            const u32 cy = (static_cast<u32>(cell) / kAtlasCols) * kAtlasCellPx;
             const f32 u0 = (static_cast<f32>(cx) + 0.5f) * inv_w;
             const f32 v0 = (static_cast<f32>(cy) + 0.5f) * inv_h;
-            const f32 u1 = (static_cast<f32>(cx + kCellSize) - 0.5f) * inv_w;
-            const f32 v1 = (static_cast<f32>(cy + kCellSize) - 0.5f) * inv_h;
+            const f32 u1 = (static_cast<f32>(cx + kAtlasCellPx) - 0.5f) * inv_w;
+            const f32 v1 = (static_cast<f32>(cy + kAtlasCellPx) - 0.5f) * inv_h;
             push_quad(HudTexSlot::Font, false, cur_x, cur_y, cell_px, cell_px, u0, v0, u1, v1, r, g, b, a);
         }
         cur_x += advance;
@@ -1835,6 +1894,617 @@ void HudRenderer::draw_console_overlay(std::span<const std::string> history, std
               prompt_str, sc.accent.r, sc.accent.g, sc.accent.b, 1.0f);
 
     current_vert_limit_ = prev_limit;
+}
+
+
+namespace {
+
+struct Rect2D {
+    f32 x = 0.0f;
+    f32 y = 0.0f;
+    f32 w = 0.0f;
+    f32 h = 0.0f;
+    [[nodiscard]] bool contains(f32 px, f32 py) const noexcept {
+        return px >= x && px <= (x + w) && py >= y && py <= (y + h);
+    }
+};
+
+struct LauncherLayoutMetrics {
+    f32 s = 1.0f;
+    f32 sidebar_w = 248.0f;
+    f32 status_h = 34.0f;
+    f32 content_x = 248.0f;
+    f32 content_w = 1000.0f;
+    f32 content_h = 686.0f;
+
+    Rect2D tab_rects[4]{};
+    Rect2D browse_btn{};
+    Rect2D quit_btn{};
+
+    // Library tab
+    Rect2D hero_card{};
+    Rect2D play_btn{};
+    Rect2D steam_btn{};
+    std::vector<Rect2D> game_cards;
+
+    // Friends tab
+    Rect2D profile_card{};
+    Rect2D copy_tag_btn{};
+    Rect2D add_friend_btn{};
+    Rect2D add_input_box{};
+    Rect2D add_submit_btn{};
+    Rect2D add_cancel_btn{};
+    std::vector<Rect2D> req_accept_btns;
+    std::vector<Rect2D> req_decline_btns;
+    std::vector<Rect2D> friend_cards;
+    std::vector<Rect2D> friend_join_btns;
+    std::vector<Rect2D> friend_invite_btns;
+    std::vector<Rect2D> friend_remove_btns;
+
+    // Graphics tab
+    Rect2D gfx_left_card{};
+    Rect2D gfx_right_card{};
+    std::vector<Rect2D> gfx_left_rows;
+    std::vector<Rect2D> gfx_right_rows;
+    Rect2D gfx_reset_btn{};
+
+    // Bug Report tab
+    Rect2D bug_info_card{};
+    Rect2D bug_save_btn{};
+    Rect2D bug_github_btn{};
+    Rect2D bug_copy_btn{};
+};
+
+LauncherLayoutMetrics compute_launcher_layout(const LauncherState& st, f32 sw, f32 sh) {
+    LauncherLayoutMetrics m{};
+    m.s = std::clamp(std::min(sw / 1280.0f, sh / 720.0f), 0.78f, 1.55f);
+    const f32 s = m.s;
+
+    m.sidebar_w = std::clamp(246.0f * s, 210.0f, sw * 0.28f);
+    m.status_h = 34.0f * s;
+    m.content_x = m.sidebar_w;
+    m.content_w = std::max(320.0f, sw - m.sidebar_w);
+    m.content_h = std::max(240.0f, sh - m.status_h);
+
+    // Sidebar tabs
+    const f32 tab_x = 14.0f * s;
+    const f32 tab_w = m.sidebar_w - 28.0f * s;
+    const f32 tab_h = 42.0f * s;
+    const f32 tab_y0 = 112.0f * s;
+    for (int i = 0; i < 4; ++i) {
+        m.tab_rects[i] = {tab_x, tab_y0 + static_cast<f32>(i) * (tab_h + 6.0f * s), tab_w, tab_h};
+    }
+
+    // Sidebar footer actions
+    const f32 foot_h = 36.0f * s;
+    m.quit_btn = {tab_x, m.content_h - foot_h - 14.0f * s, tab_w, foot_h};
+    m.browse_btn = {tab_x, m.quit_btn.y - foot_h - 8.0f * s, tab_w, foot_h};
+
+    const f32 pad = 28.0f * s;
+    const f32 cx = m.content_x + pad;
+    const f32 cw = std::max(260.0f, m.content_w - pad * 2.0f);
+
+    if (st.active_tab == LauncherTab::Library) {
+        const f32 hero_h = std::clamp(232.0f * s, 185.0f, m.content_h * 0.42f);
+        m.hero_card = {cx, pad, cw, hero_h};
+        const f32 btn_h = 44.0f * s;
+        const f32 play_w = std::min(220.0f * s, cw * 0.36f);
+        const f32 steam_w = std::min(210.0f * s, cw * 0.36f);
+        const f32 btn_y = m.hero_card.y + m.hero_card.h - btn_h - 22.0f * s;
+        m.play_btn = {cx + 26.0f * s, btn_y, play_w, btn_h};
+        m.steam_btn = {m.play_btn.x + m.play_btn.w + 14.0f * s, btn_y, steam_w, btn_h};
+
+        const f32 grid_y = m.hero_card.y + m.hero_card.h + 44.0f * s;
+        const int cols = (cw >= 780.0f * s) ? 3 : ((cw >= 460.0f * s) ? 2 : 1);
+        const f32 gap = 16.0f * s;
+        const f32 card_w = (cw - gap * static_cast<f32>(cols - 1)) / static_cast<f32>(cols);
+        const f32 card_h = 112.0f * s;
+        const std::size_t max_cards = std::min<std::size_t>(st.games.size(), 9u);
+        m.game_cards.reserve(max_cards);
+        for (std::size_t i = 0; i < max_cards; ++i) {
+            const int col = static_cast<int>(i) % cols;
+            const int row = static_cast<int>(i) / cols;
+            const f32 gx = cx + static_cast<f32>(col) * (card_w + gap);
+            const f32 gy = grid_y + static_cast<f32>(row) * (card_h + gap);
+            if (gy + card_h > m.content_h - 12.0f * s) break;
+            m.game_cards.push_back({gx, gy, card_w, card_h});
+        }
+    } else if (st.active_tab == LauncherTab::Friends) {
+        m.profile_card = {cx, pad, cw, 88.0f * s};
+        const f32 pbtn_h = 36.0f * s;
+        const f32 pbtn_y = m.profile_card.y + (m.profile_card.h - pbtn_h) * 0.5f;
+        const f32 add_w = 188.0f * s;
+        const f32 copy_w = 140.0f * s;
+        m.add_friend_btn = {cx + cw - add_w - 20.0f * s, pbtn_y, add_w, pbtn_h};
+        m.copy_tag_btn = {m.add_friend_btn.x - copy_w - 10.0f * s, pbtn_y, copy_w, pbtn_h};
+
+        f32 cur_y = m.profile_card.y + m.profile_card.h + 16.0f * s;
+        if (st.add_friend_input_active) {
+            const f32 bar_h = 46.0f * s;
+            const f32 sub_w = 108.0f * s;
+            const f32 can_w = 96.0f * s;
+            m.add_cancel_btn = {cx + cw - can_w, cur_y + 4.0f * s, can_w, bar_h - 8.0f * s};
+            m.add_submit_btn = {m.add_cancel_btn.x - sub_w - 8.0f * s, cur_y + 4.0f * s, sub_w, bar_h - 8.0f * s};
+            m.add_input_box = {cx, cur_y, std::max(140.0f, m.add_submit_btn.x - cx - 10.0f * s), bar_h};
+            cur_y += bar_h + 16.0f * s;
+        }
+
+        if (!st.incoming_requests.empty()) {
+            cur_y += 24.0f * s;
+            const f32 rh = 52.0f * s;
+            for (std::size_t i = 0; i < std::min<std::size_t>(st.incoming_requests.size(), 3u); ++i) {
+                const f32 bw = 96.0f * s;
+                const f32 bh = 32.0f * s;
+                const f32 by = cur_y + (rh - bh) * 0.5f;
+                m.req_decline_btns.push_back({cx + cw - bw - 14.0f * s, by, bw, bh});
+                m.req_accept_btns.push_back({cx + cw - bw * 2.0f - 24.0f * s, by, bw, bh});
+                cur_y += rh + 8.0f * s;
+            }
+            cur_y += 10.0f * s;
+        }
+
+        cur_y += 26.0f * s; // "FRIENDS" section title
+        const f32 card_h = 64.0f * s;
+        for (std::size_t i = 0; i < st.friends.size(); ++i) {
+            if (cur_y + card_h > m.content_h - 14.0f * s) break;
+            m.friend_cards.push_back({cx, cur_y, cw, card_h});
+            const f32 bh = 32.0f * s;
+            const f32 by = cur_y + (card_h - bh) * 0.5f;
+            const f32 rem_w = 88.0f * s;
+            const f32 inv_w = 88.0f * s;
+            const f32 join_w = 84.0f * s;
+            const Rect2D rem_r{cx + cw - rem_w - 16.0f * s, by, rem_w, bh};
+            const Rect2D inv_r{rem_r.x - inv_w - 8.0f * s, by, inv_w, bh};
+            const Rect2D join_r{inv_r.x - join_w - 8.0f * s, by, join_w, bh};
+            m.friend_remove_btns.push_back(rem_r);
+            m.friend_invite_btns.push_back(inv_r);
+            m.friend_join_btns.push_back(join_r);
+            cur_y += card_h + 10.0f * s;
+        }
+    } else if (st.active_tab == LauncherTab::Graphics) {
+        const f32 top_y = pad + 40.0f * s;
+        const f32 foot_h_g = 46.0f * s;
+        const f32 card_h = std::max(200.0f, m.content_h - top_y - foot_h_g - 22.0f * s);
+        const f32 gap = 18.0f * s;
+        const f32 col_w = (cw - gap) * 0.5f;
+        m.gfx_left_card = {cx, top_y, col_w, card_h};
+        m.gfx_right_card = {cx + col_w + gap, top_y, col_w, card_h};
+
+        auto fill_rows = [&](const Rect2D& card, std::size_t count, std::vector<Rect2D>& out) {
+            const f32 ry0 = card.y + 46.0f * s;
+            const f32 avail = std::max(80.0f, card.h - 58.0f * s);
+            const f32 row_h = std::min(44.0f * s, avail / std::max<f32>(1.0f, static_cast<f32>(count)));
+            for (std::size_t i = 0; i < count; ++i) {
+                out.push_back({card.x + 14.0f * s, ry0 + static_cast<f32>(i) * row_h, card.w - 28.0f * s, row_h - 6.0f * s});
+            }
+        };
+        fill_rows(m.gfx_left_card, st.gfx_left.size(), m.gfx_left_rows);
+        fill_rows(m.gfx_right_card, st.gfx_right.size(), m.gfx_right_rows);
+
+        m.gfx_reset_btn = {cx, m.content_h - foot_h_g - 6.0f * s, 236.0f * s, 38.0f * s};
+    } else if (st.active_tab == LauncherTab::BugReport) {
+        const f32 top_y = pad + 40.0f * s;
+        const f32 info_h = std::min(264.0f * s, m.content_h * 0.50f);
+        m.bug_info_card = {cx, top_y, cw, info_h};
+        const f32 btn_y = m.bug_info_card.y + m.bug_info_card.h + 22.0f * s;
+        const f32 gap = 14.0f * s;
+        const f32 bw = (cw - gap * 2.0f) / 3.0f;
+        const f32 bh = 54.0f * s;
+        m.bug_save_btn = {cx, btn_y, bw, bh};
+        m.bug_github_btn = {cx + bw + gap, btn_y, bw, bh};
+        m.bug_copy_btn = {cx + (bw + gap) * 2.0f, btn_y, bw, bh};
+    }
+
+    return m;
+}
+
+std::string clip_text_to_width(std::string_view text, f32 max_w, f32 scale) {
+    const f32 adv = 11.5f * scale;
+    if (adv <= 1e-3f) return {};
+    const std::size_t max_chars = static_cast<std::size_t>(std::max(1.0f, max_w / adv));
+    if (text.size() <= max_chars) return std::string(text);
+    if (max_chars <= 3u) return std::string(text.substr(0, max_chars));
+    return std::string(text.substr(0, max_chars - 3u)) + "...";
+}
+
+} // namespace
+
+void HudRenderer::draw_launcher(const LauncherState& st) {
+    if (!st.visible) return;
+    const std::size_t prev_limit = current_vert_limit_;
+    current_vert_limit_ = kMaxHudVerts;
+
+    const LauncherLayoutMetrics lo = compute_launcher_layout(st, screen_w_, screen_h_);
+    const f32 s = lo.s;
+
+    auto draw_card_border = [&](const Rect2D& r, f32 br, f32 bg, f32 bb, f32 ba) {
+        const f32 t = std::max(1.0f, 1.2f * s);
+        draw_rect(r.x, r.y, r.w, t, br, bg, bb, ba);
+        draw_rect(r.x, r.y + r.h - t, r.w, t, br, bg, bb, ba);
+        draw_rect(r.x, r.y, t, r.h, br, bg, bb, ba);
+        draw_rect(r.x + r.w - t, r.y, t, r.h, br, bg, bb, ba);
+    };
+
+    auto draw_pill_btn = [&](const Rect2D& r, std::string_view label, bool primary, bool hovered,
+                             f32 ar = 0.23f, f32 ag = 0.51f, f32 ab = 0.96f) {
+        if (primary) {
+            const f32 boost = hovered ? 0.08f : 0.0f;
+            draw_rect(r.x, r.y, r.w, r.h, std::min(1.0f, ar + boost), std::min(1.0f, ag + boost), std::min(1.0f, ab + boost), 1.0f);
+            draw_card_border(r, std::min(1.0f, ar + 0.22f), std::min(1.0f, ag + 0.22f), std::min(1.0f, ab + 0.22f), 0.90f);
+        } else {
+            draw_rect(r.x, r.y, r.w, r.h, hovered ? 0.16f : 0.11f, hovered ? 0.21f : 0.15f, hovered ? 0.29f : 0.21f, 1.0f);
+            draw_card_border(r, hovered ? 0.34f : 0.20f, hovered ? 0.44f : 0.27f, hovered ? 0.60f : 0.38f, 0.95f);
+        }
+        const f32 ts = 0.78f * s;
+        const std::string lbl = clip_text_to_width(label, r.w - 16.0f * s, ts);
+        const f32 tw = static_cast<f32>(lbl.size()) * 11.5f * ts;
+        const f32 tx = r.x + std::max(8.0f * s, (r.w - tw) * 0.5f);
+        const f32 ty = r.y + (r.h - 15.0f * ts) * 0.5f;
+        draw_text(tx, ty, ts, lbl, primary ? 1.0f : 0.92f, primary ? 1.0f : 0.94f, primary ? 1.0f : 0.98f, 1.0f);
+    };
+
+    // 1. Full-window modern dark-slate canvas (#0D1117) + subtle top glow
+    draw_rect(0.0f, 0.0f, screen_w_, screen_h_, 0.051f, 0.067f, 0.090f, 1.0f);
+    draw_rect(lo.content_x, 0.0f, lo.content_w, 180.0f * s, 0.09f, 0.14f, 0.24f, 0.22f);
+
+    // 2. Left Sidebar (#121822) + subtle right divider
+    draw_rect(0.0f, 0.0f, lo.sidebar_w, lo.content_h, 0.075f, 0.098f, 0.137f, 1.0f);
+    draw_rect(lo.sidebar_w - 1.0f, 0.0f, 1.0f, lo.content_h, 0.17f, 0.22f, 0.31f, 0.95f);
+
+    // Brand header
+    draw_rect(14.0f * s, 20.0f * s, 4.0f * s, 46.0f * s, 0.96f, 0.62f, 0.12f, 1.0f);
+    draw_text(28.0f * s, 22.0f * s, 1.06f * s, "GOLDSRC", 0.96f, 0.97f, 1.0f, 1.0f);
+    draw_text(28.0f * s, 44.0f * s, 0.88f * s, "REBORN", 0.96f, 0.65f, 0.18f, 1.0f);
+    // Version + live backend badge
+    const std::string badge = st.version_label + "  |  " + st.backend_name;
+    draw_rect(14.0f * s, 74.0f * s, lo.sidebar_w - 28.0f * s, 22.0f * s, 0.10f, 0.14f, 0.21f, 1.0f);
+    draw_text(22.0f * s, 78.0f * s, 0.62f * s, clip_text_to_width(badge, lo.sidebar_w - 40.0f * s, 0.62f * s),
+              0.56f, 0.78f, 0.98f, 0.95f);
+
+    // 4 Navigation Tabs
+    const char* tab_names[4] = {"LIBRARY", "FRIENDS", "GRAPHICS", "BUG REPORT"};
+    for (int i = 0; i < 4; ++i) {
+        const Rect2D& r = lo.tab_rects[i];
+        const bool active = (static_cast<int>(st.active_tab) == i);
+        const bool hover = r.contains(st.mouse_x, st.mouse_y);
+        if (active) {
+            draw_rect(r.x, r.y, r.w, r.h, 0.13f, 0.21f, 0.34f, 1.0f);
+            draw_rect(r.x, r.y + 6.0f * s, 3.5f * s, r.h - 12.0f * s, 0.29f, 0.62f, 1.0f, 1.0f);
+        } else if (hover) {
+            draw_rect(r.x, r.y, r.w, r.h, 0.11f, 0.15f, 0.22f, 0.95f);
+        }
+        std::string label = tab_names[i];
+        if (i == 1 && (!st.friends.empty() || !st.incoming_requests.empty())) {
+            label += " (" + std::to_string(st.friends.size()) + ")";
+        }
+        draw_text(r.x + 16.0f * s, r.y + (r.h - 13.0f * s) * 0.5f, 0.80f * s, label,
+                  active ? 1.0f : (hover ? 0.94f : 0.74f),
+                  active ? 1.0f : (hover ? 0.96f : 0.79f),
+                  active ? 1.0f : (hover ? 1.0f : 0.87f), 1.0f);
+    }
+
+    // Sidebar footer buttons
+    draw_pill_btn(lo.browse_btn, "GAME FOLDER...", false, lo.browse_btn.contains(st.mouse_x, st.mouse_y));
+    draw_pill_btn(lo.quit_btn, "QUIT", false, lo.quit_btn.contains(st.mouse_x, st.mouse_y));
+
+    // 3. Active Tab Content
+    const f32 pad = 28.0f * s;
+    const f32 cx = lo.content_x + pad;
+
+    if (st.active_tab == LauncherTab::Library) {
+        // Hero Banner Card
+        const Rect2D& hc = lo.hero_card;
+        draw_rect(hc.x, hc.y, hc.w, hc.h, 0.095f, 0.125f, 0.180f, 1.0f);
+        if (has_bg_tex_ && !st.games.empty()) {
+            draw_textured_rect(HudTexSlot::Background, hc.x, hc.y, hc.w, hc.h, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.34f, false);
+            draw_rect(hc.x, hc.y, hc.w, hc.h, 0.05f, 0.07f, 0.11f, 0.55f);
+        }
+        draw_rect(hc.x, hc.y, hc.w, 3.0f * s, 0.96f, 0.62f, 0.12f, 0.95f);
+        draw_card_border(hc, 0.19f, 0.25f, 0.35f, 0.95f);
+
+        if (!st.games.empty()) {
+            const int sel = std::clamp(st.selected_game, 0, static_cast<int>(st.games.size()) - 1);
+            const auto& g = st.games[static_cast<std::size_t>(sel)];
+            draw_text(hc.x + 26.0f * s, hc.y + 22.0f * s, 0.66f * s, "READY TO LAUNCH", 0.96f, 0.68f, 0.22f, 0.95f);
+            draw_text(hc.x + 26.0f * s, hc.y + 46.0f * s, 1.65f * s,
+                      clip_text_to_width(g.display_name, hc.w - 52.0f * s, 1.65f * s), 0.98f, 0.99f, 1.0f, 1.0f);
+            const std::string meta = "MOD: " + g.dir_name + "   |   " + std::to_string(g.map_count) + " MAPS   |   NATIVE GAME UI";
+            draw_text(hc.x + 26.0f * s, hc.y + 94.0f * s, 0.74f * s,
+                      clip_text_to_width(meta, hc.w - 52.0f * s, 0.74f * s), 0.68f, 0.78f, 0.90f, 0.95f);
+            draw_text(hc.x + 26.0f * s, hc.y + 118.0f * s, 0.62f * s,
+                      clip_text_to_width(g.folder_path, hc.w - 52.0f * s, 0.62f * s), 0.48f, 0.57f, 0.68f, 0.92f);
+
+            draw_pill_btn(lo.play_btn, "PLAY " + g.display_name, true,
+                          lo.play_btn.contains(st.mouse_x, st.mouse_y), 0.14f, 0.58f, 0.32f);
+            draw_pill_btn(lo.steam_btn, "AUTO-DETECT STEAM", false,
+                          lo.steam_btn.contains(st.mouse_x, st.mouse_y));
+        } else {
+            draw_text(hc.x + 26.0f * s, hc.y + 26.0f * s, 0.68f * s, "WELCOME TO GOLDSRC REBORN", 0.96f, 0.68f, 0.22f, 0.95f);
+            draw_text(hc.x + 26.0f * s, hc.y + 54.0f * s, 1.32f * s, "SELECT YOUR HALF-LIFE FOLDER", 0.98f, 0.99f, 1.0f, 1.0f);
+            draw_text(hc.x + 26.0f * s, hc.y + 92.0f * s, 0.72f * s,
+                      "POINT TO YOUR HALF-LIFE INSTALL TO DISCOVER VALVE, CSTRIKE & MODS.", 0.68f, 0.76f, 0.86f, 0.95f);
+            draw_pill_btn(lo.play_btn, "BROWSE FOLDER...", true, lo.play_btn.contains(st.mouse_x, st.mouse_y));
+            draw_pill_btn(lo.steam_btn, "AUTO-DETECT STEAM", false, lo.steam_btn.contains(st.mouse_x, st.mouse_y));
+        }
+
+        // Installed Games Grid
+        const f32 grid_hdr_y = hc.y + hc.h + 18.0f * s;
+        draw_text(cx, grid_hdr_y, 0.74f * s,
+                  "INSTALLED GAMES & MODS (" + std::to_string(st.games.size()) + ")", 0.72f, 0.80f, 0.90f, 0.95f);
+
+        for (std::size_t i = 0; i < lo.game_cards.size(); ++i) {
+            const Rect2D& r = lo.game_cards[i];
+            const auto& g = st.games[i];
+            const bool sel = (static_cast<int>(i) == st.selected_game);
+            const bool hov = r.contains(st.mouse_x, st.mouse_y);
+
+            draw_rect(r.x, r.y, r.w, r.h,
+                      sel ? 0.135f : (hov ? 0.115f : 0.090f),
+                      sel ? 0.185f : (hov ? 0.150f : 0.118f),
+                      sel ? 0.275f : (hov ? 0.215f : 0.168f), 1.0f);
+
+            // Distinct accent bar per classic game
+            f32 ar = 0.56f, ag = 0.42f, ab = 0.96f;
+            if (g.dir_name == "valve") { ar = 0.96f; ag = 0.62f; ab = 0.12f; }
+            else if (g.dir_name == "cstrike" || g.dir_name == "czero") { ar = 0.22f; ag = 0.68f; ab = 0.96f; }
+            else if (g.dir_name == "gearbox") { ar = 0.18f; ag = 0.78f; ab = 0.42f; }
+            else if (g.dir_name == "bshift") { ar = 0.36f; ag = 0.48f; ab = 0.96f; }
+            draw_rect(r.x, r.y, r.w, 3.5f * s, ar, ag, ab, 1.0f);
+            draw_card_border(r, sel ? ar : 0.18f, sel ? ag : 0.24f, sel ? ab : 0.34f, sel ? 0.95f : 0.85f);
+
+            draw_text(r.x + 16.0f * s, r.y + 18.0f * s, 0.92f * s,
+                      clip_text_to_width(g.display_name, r.w - 32.0f * s, 0.92f * s), 0.98f, 0.99f, 1.0f, 1.0f);
+            draw_text(r.x + 16.0f * s, r.y + 48.0f * s, 0.68f * s,
+                      "MOD: " + g.dir_name, 0.62f, 0.72f, 0.84f, 0.92f);
+            draw_text(r.x + 16.0f * s, r.y + 74.0f * s, 0.66f * s,
+                      std::to_string(g.map_count) + " MAPS  |  " + (sel ? "SELECTED" : "CLICK TO SELECT"),
+                      sel ? ar : 0.50f, sel ? ag : 0.60f, sel ? ab : 0.72f, 0.95f);
+        }
+    } else if (st.active_tab == LauncherTab::Friends) {
+        // Profile Header Card
+        const Rect2D& pc = lo.profile_card;
+        draw_rect(pc.x, pc.y, pc.w, pc.h, 0.095f, 0.125f, 0.180f, 1.0f);
+        draw_card_border(pc, 0.19f, 0.25f, 0.35f, 0.95f);
+
+        // Avatar badge
+        const f32 av = 50.0f * s;
+        const f32 av_x = pc.x + 18.0f * s;
+        const f32 av_y = pc.y + (pc.h - av) * 0.5f;
+        draw_rect(av_x, av_y, av, av, 0.18f, 0.36f, 0.68f, 1.0f);
+        draw_card_border({av_x, av_y, av, av}, 0.38f, 0.62f, 0.98f, 0.95f);
+        std::string init = st.local_display_name.empty() ? "P" : st.local_display_name.substr(0, 2);
+        draw_text(av_x + 12.0f * s, av_y + 15.0f * s, 1.15f * s, init, 1.0f, 1.0f, 1.0f, 1.0f);
+
+        // Presence dot + name + relay status
+        draw_rect(av_x + av + 16.0f * s, pc.y + 24.0f * s, 9.0f * s, 9.0f * s, 0.20f, 0.82f, 0.48f, 1.0f);
+        draw_text(av_x + av + 32.0f * s, pc.y + 20.0f * s, 0.96f * s, st.local_account_id, 0.98f, 0.99f, 1.0f, 1.0f);
+        draw_text(av_x + av + 16.0f * s, pc.y + 50.0f * s, 0.66f * s,
+                  st.relay_connected ? "ONLINE  |  RELAY CONNECTED" : "ONLINE  |  LOCAL & LAN FRIENDS",
+                  0.56f, 0.72f, 0.86f, 0.92f);
+
+        draw_pill_btn(lo.copy_tag_btn, "COPY TAG", false, lo.copy_tag_btn.contains(st.mouse_x, st.mouse_y));
+        draw_pill_btn(lo.add_friend_btn, "+ ADD FRIEND / CODE", true, lo.add_friend_btn.contains(st.mouse_x, st.mouse_y));
+
+        // Inline Add Friend / Join Code bar
+        if (st.add_friend_input_active) {
+            draw_rect(lo.add_input_box.x, lo.add_input_box.y, lo.add_input_box.w, lo.add_input_box.h, 0.06f, 0.08f, 0.12f, 1.0f);
+            draw_card_border(lo.add_input_box, 0.28f, 0.56f, 0.96f, 1.0f);
+            const std::string prompt = st.add_friend_input.empty()
+                ? "TYPE NAME#1234 OR GSR-XXXX-XXXX-XXXXX INVITE CODE..."
+                : (st.add_friend_input + "_");
+            draw_text(lo.add_input_box.x + 14.0f * s, lo.add_input_box.y + 15.0f * s, 0.78f * s,
+                      clip_text_to_width(prompt, lo.add_input_box.w - 24.0f * s, 0.78f * s),
+                      st.add_friend_input.empty() ? 0.45f : 0.98f,
+                      st.add_friend_input.empty() ? 0.54f : 0.99f,
+                      st.add_friend_input.empty() ? 0.66f : 1.0f, 1.0f);
+            draw_pill_btn(lo.add_submit_btn, "ADD / JOIN", true, lo.add_submit_btn.contains(st.mouse_x, st.mouse_y), 0.14f, 0.58f, 0.32f);
+            draw_pill_btn(lo.add_cancel_btn, "CANCEL", false, lo.add_cancel_btn.contains(st.mouse_x, st.mouse_y));
+        }
+
+        // Incoming Friend Requests
+        if (!st.incoming_requests.empty() && !lo.req_accept_btns.empty()) {
+            const f32 ry_hdr = lo.req_accept_btns[0].y - 30.0f * s;
+            draw_text(cx, ry_hdr, 0.72f * s, "INCOMING REQUESTS", 0.96f, 0.72f, 0.24f, 0.95f);
+            for (std::size_t i = 0; i < lo.req_accept_btns.size(); ++i) {
+                const auto& req = st.incoming_requests[i];
+                const f32 row_y = lo.req_accept_btns[i].y - 10.0f * s;
+                const Rect2D row_r{cx, row_y, pc.w, 52.0f * s};
+                draw_rect(row_r.x, row_r.y, row_r.w, row_r.h, 0.11f, 0.14f, 0.20f, 1.0f);
+                draw_card_border(row_r, 0.36f, 0.30f, 0.18f, 0.90f);
+                draw_text(row_r.x + 16.0f * s, row_r.y + 18.0f * s, 0.80f * s,
+                          req.from_name + " (" + req.from_account_id + ")", 0.96f, 0.97f, 1.0f, 1.0f);
+                draw_pill_btn(lo.req_accept_btns[i], "ACCEPT", true, lo.req_accept_btns[i].contains(st.mouse_x, st.mouse_y), 0.14f, 0.58f, 0.32f);
+                draw_pill_btn(lo.req_decline_btns[i], "DECLINE", false, lo.req_decline_btns[i].contains(st.mouse_x, st.mouse_y));
+            }
+        }
+
+        // Friends List Cards
+        const f32 list_hdr_y = !lo.friend_cards.empty()
+            ? (lo.friend_cards[0].y - 24.0f * s)
+            : (pc.y + pc.h + (st.add_friend_input_active ? 84.0f * s : 24.0f * s));
+        draw_text(cx, list_hdr_y, 0.74f * s,
+                  "FRIENDS (" + std::to_string(st.friends.size()) + ")", 0.72f, 0.80f, 0.90f, 0.95f);
+
+        if (st.friends.empty()) {
+            const Rect2D emp{cx, list_hdr_y + 26.0f * s, pc.w, 120.0f * s};
+            draw_rect(emp.x, emp.y, emp.w, emp.h, 0.085f, 0.112f, 0.160f, 1.0f);
+            draw_card_border(emp, 0.17f, 0.23f, 0.32f, 0.90f);
+            draw_text(emp.x + 24.0f * s, emp.y + 30.0f * s, 0.88f * s, "NO FRIENDS ADDED YET", 0.90f, 0.93f, 0.98f, 1.0f);
+            draw_text(emp.x + 24.0f * s, emp.y + 62.0f * s, 0.68f * s,
+                      "CLICK + ADD FRIEND / CODE TO ADD A PLAYER#XXXX OR JOIN VIA GSR- INVITE CODE.",
+                      0.56f, 0.66f, 0.78f, 0.95f);
+        } else {
+            for (std::size_t i = 0; i < lo.friend_cards.size(); ++i) {
+                const Rect2D& r = lo.friend_cards[i];
+                const auto& fr = st.friends[i];
+                const bool hov = r.contains(st.mouse_x, st.mouse_y);
+                draw_rect(r.x, r.y, r.w, r.h, hov ? 0.115f : 0.090f, hov ? 0.150f : 0.118f, hov ? 0.215f : 0.168f, 1.0f);
+                draw_card_border(r, hov ? 0.28f : 0.17f, hov ? 0.37f : 0.23f, hov ? 0.52f : 0.33f, 0.95f);
+
+                // Presence dot color
+                f32 dr = 0.45f, dg = 0.52f, db = 0.62f;
+                if (fr.presence == 3u || fr.presence == 4u) { dr = 0.20f; dg = 0.84f; db = 0.48f; }
+                else if (fr.presence == 1u) { dr = 0.28f; dg = 0.74f; db = 0.98f; }
+                else if (fr.presence == 2u) { dr = 0.96f; dg = 0.70f; db = 0.20f; }
+
+                draw_rect(r.x + 18.0f * s, r.y + (r.h - 10.0f * s) * 0.5f, 10.0f * s, 10.0f * s, dr, dg, db, 1.0f);
+                const f32 text_max_w = std::max(120.0f, lo.friend_join_btns[i].x - (r.x + 42.0f * s) - 12.0f * s);
+                draw_text(r.x + 40.0f * s, r.y + 13.0f * s, 0.84f * s,
+                          clip_text_to_width(fr.display_name + "  [" + fr.account_id + "]", text_max_w, 0.84f * s),
+                          0.97f, 0.98f, 1.0f, 1.0f);
+                draw_text(r.x + 40.0f * s, r.y + 37.0f * s, 0.64f * s,
+                          clip_text_to_width(fr.status_text, text_max_w, 0.64f * s), dr, dg, db, 0.95f);
+
+                if (!fr.join_address.empty()) {
+                    draw_pill_btn(lo.friend_join_btns[i], "JOIN", true, lo.friend_join_btns[i].contains(st.mouse_x, st.mouse_y), 0.14f, 0.58f, 0.32f);
+                }
+                draw_pill_btn(lo.friend_invite_btns[i], "INVITE", false, lo.friend_invite_btns[i].contains(st.mouse_x, st.mouse_y));
+                draw_pill_btn(lo.friend_remove_btns[i], "REMOVE", false, lo.friend_remove_btns[i].contains(st.mouse_x, st.mouse_y));
+            }
+        }
+    } else if (st.active_tab == LauncherTab::Graphics) {
+        draw_text(cx, pad, 1.12f * s, "ENGINE GRAPHICS & DISPLAY", 0.98f, 0.99f, 1.0f, 1.0f);
+
+        auto draw_gfx_card = [&](const Rect2D& card, std::string_view hdr,
+                                 const std::vector<LauncherGraphicRow>& rows,
+                                 const std::vector<Rect2D>& rects) {
+            draw_rect(card.x, card.y, card.w, card.h, 0.090f, 0.118f, 0.168f, 1.0f);
+            draw_rect(card.x, card.y, card.w, 3.0f * s, 0.24f, 0.54f, 0.96f, 0.95f);
+            draw_card_border(card, 0.18f, 0.24f, 0.34f, 0.95f);
+            draw_text(card.x + 16.0f * s, card.y + 16.0f * s, 0.74f * s, hdr, 0.66f, 0.80f, 0.98f, 0.95f);
+
+            for (std::size_t i = 0; i < rects.size() && i < rows.size(); ++i) {
+                const Rect2D& r = rects[i];
+                const bool hov = r.contains(st.mouse_x, st.mouse_y);
+                draw_rect(r.x, r.y, r.w, r.h, hov ? 0.145f : 0.112f, hov ? 0.195f : 0.145f, hov ? 0.280f : 0.205f, 1.0f);
+                draw_card_border(r, hov ? 0.30f : 0.19f, hov ? 0.54f : 0.26f, hov ? 0.92f : 0.36f, 0.90f);
+                const f32 ty = r.y + (r.h - 13.0f * s) * 0.5f;
+                draw_text(r.x + 12.0f * s, ty, 0.72f * s, rows[i].label, 0.76f, 0.83f, 0.92f, 1.0f);
+                const f32 vs = 0.74f * s;
+                const std::string val = clip_text_to_width(rows[i].value, r.w * 0.48f, vs);
+                const f32 vw = static_cast<f32>(val.size()) * 11.5f * vs;
+                draw_text(r.x + r.w - vw - 12.0f * s, ty, vs, val,
+                          rows[i].highlight ? 0.98f : 0.42f,
+                          rows[i].highlight ? 0.72f : 0.84f,
+                          rows[i].highlight ? 0.22f : 1.0f, 1.0f);
+            }
+        };
+
+        draw_gfx_card(lo.gfx_left_card, "DISPLAY & RENDERER", st.gfx_left, lo.gfx_left_rows);
+        draw_gfx_card(lo.gfx_right_card, "VISUALS & TELEMETRY", st.gfx_right, lo.gfx_right_rows);
+
+        draw_pill_btn(lo.gfx_reset_btn, "RESET ENGINE GRAPHICS", false, lo.gfx_reset_btn.contains(st.mouse_x, st.mouse_y));
+        draw_text(lo.gfx_reset_btn.x + lo.gfx_reset_btn.w + 18.0f * s,
+                  lo.gfx_reset_btn.y + 12.0f * s, 0.66f * s,
+                  "SAVED AUTOMATICALLY TO GSR_ENGINE.CFG (PER-GAME BINDS STAY IN <MOD>/GSR_CONFIG.CFG)",
+                  0.52f, 0.62f, 0.74f, 0.92f);
+    } else if (st.active_tab == LauncherTab::BugReport) {
+        draw_text(cx, pad, 1.12f * s, "BUG REPORT & DIAGNOSTICS", 0.98f, 0.99f, 1.0f, 1.0f);
+
+        const Rect2D& ic = lo.bug_info_card;
+        draw_rect(ic.x, ic.y, ic.w, ic.h, 0.090f, 0.118f, 0.168f, 1.0f);
+        draw_rect(ic.x, ic.y, ic.w, 3.0f * s, 0.96f, 0.48f, 0.22f, 0.95f);
+        draw_card_border(ic, 0.18f, 0.24f, 0.34f, 0.95f);
+        draw_text(ic.x + 20.0f * s, ic.y + 18.0f * s, 0.74f * s, "SESSION & SYSTEM DIAGNOSTICS", 0.96f, 0.68f, 0.28f, 0.95f);
+
+        const std::pair<const char*, std::string> rows[] = {
+            {"VERSION", st.version_label + " (" + st.platform_label + ")"},
+            {"ACTIVE BACKEND", st.backend_name},
+            {"DISPLAY", st.resolution_label + "  |  " + st.display_mode_label},
+            {"GAME FOLDER", st.root_folder_label.empty() ? "(NOT SET)" : st.root_folder_label},
+            {"LAST MAP / POS", st.last_map_label.empty() ? "NONE (IN LAUNCHER)" : (st.last_map_label + "  " + st.last_pos_label)},
+        };
+        f32 ry = ic.y + 52.0f * s;
+        for (const auto& [k, v] : rows) {
+            draw_text(ic.x + 20.0f * s, ry, 0.72f * s, k, 0.56f, 0.66f, 0.78f, 0.95f);
+            draw_text(ic.x + 190.0f * s, ry, 0.74f * s,
+                      clip_text_to_width(v, ic.w - 210.0f * s, 0.74f * s), 0.94f, 0.96f, 1.0f, 1.0f);
+            ry += 34.0f * s;
+        }
+
+        draw_pill_btn(lo.bug_save_btn, "SAVE DIAGNOSTIC FILE", true, lo.bug_save_btn.contains(st.mouse_x, st.mouse_y), 0.14f, 0.58f, 0.32f);
+        draw_pill_btn(lo.bug_github_btn, "OPEN GITHUB ISSUE", true, lo.bug_github_btn.contains(st.mouse_x, st.mouse_y), 0.23f, 0.51f, 0.96f);
+        draw_pill_btn(lo.bug_copy_btn, "COPY SYSTEM INFO", false, lo.bug_copy_btn.contains(st.mouse_x, st.mouse_y));
+
+        draw_text(cx, lo.bug_save_btn.y + lo.bug_save_btn.h + 22.0f * s, 0.68f * s,
+                  "TIP: PRESS F10 ANYTIME IN-GAME TO CAPTURE YOUR EXACT MAP, COORDINATES & CONSOLE LOG.",
+                  0.60f, 0.72f, 0.86f, 0.92f);
+    }
+
+    // 4. Bottom Status Bar
+    const f32 sb_y = screen_h_ - lo.status_h;
+    draw_rect(0.0f, sb_y, screen_w_, lo.status_h, 0.062f, 0.082f, 0.115f, 1.0f);
+    draw_rect(0.0f, sb_y, screen_w_, 1.0f, 0.17f, 0.22f, 0.31f, 0.95f);
+    const std::string left_st = !st.status_notice.empty()
+        ? st.status_notice
+        : (st.backend_name + "  |  " + st.resolution_label + "  |  " + st.display_mode_label);
+    draw_text(16.0f * s, sb_y + 10.0f * s, 0.64f * s,
+              clip_text_to_width(left_st, screen_w_ * 0.62f, 0.64f * s),
+              !st.status_notice.empty() ? 0.42f : 0.64f,
+              !st.status_notice.empty() ? 0.92f : 0.74f,
+              !st.status_notice.empty() ? 0.62f : 0.86f, 0.98f);
+    const std::string right_st = "F10: QUICK BUG REPORT";
+    const f32 rw = static_cast<f32>(right_st.size()) * 11.5f * 0.62f * s;
+    draw_text(screen_w_ - rw - 16.0f * s, sb_y + 10.0f * s, 0.62f * s, right_st, 0.50f, 0.60f, 0.74f, 0.90f);
+
+    current_vert_limit_ = prev_limit;
+}
+
+LauncherHit HudRenderer::hit_test_launcher(const LauncherState& st, f32 mouse_x, f32 mouse_y) const noexcept {
+    if (!st.visible) return {};
+    const LauncherLayoutMetrics lo = compute_launcher_layout(st, screen_w_, screen_h_);
+
+    if (lo.tab_rects[0].contains(mouse_x, mouse_y)) return {LauncherHitKind::TabLibrary, 0};
+    if (lo.tab_rects[1].contains(mouse_x, mouse_y)) return {LauncherHitKind::TabFriends, 1};
+    if (lo.tab_rects[2].contains(mouse_x, mouse_y)) return {LauncherHitKind::TabGraphics, 2};
+    if (lo.tab_rects[3].contains(mouse_x, mouse_y)) return {LauncherHitKind::TabBugReport, 3};
+    if (lo.browse_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::SidebarBrowseFolder, 0};
+    if (lo.quit_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::SidebarQuit, 0};
+
+    if (st.active_tab == LauncherTab::Library) {
+        if (lo.play_btn.contains(mouse_x, mouse_y)) {
+            return st.games.empty()
+                ? LauncherHit{LauncherHitKind::SidebarBrowseFolder, 0}
+                : LauncherHit{LauncherHitKind::PlaySelectedGame, st.selected_game};
+        }
+        if (lo.steam_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::AutoDetectSteam, 0};
+        for (std::size_t i = 0; i < lo.game_cards.size(); ++i) {
+            if (lo.game_cards[i].contains(mouse_x, mouse_y)) {
+                return {LauncherHitKind::SelectGameCard, static_cast<int>(i)};
+            }
+        }
+    } else if (st.active_tab == LauncherTab::Friends) {
+        if (lo.copy_tag_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::CopyFriendTag, 0};
+        if (lo.add_friend_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::ToggleAddFriend, 0};
+        if (st.add_friend_input_active) {
+            if (lo.add_submit_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::SubmitAddFriend, 0};
+            if (lo.add_cancel_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::CancelAddFriend, 0};
+        }
+        for (std::size_t i = 0; i < lo.req_accept_btns.size(); ++i) {
+            if (lo.req_accept_btns[i].contains(mouse_x, mouse_y)) return {LauncherHitKind::AcceptFriendRequest, static_cast<int>(i)};
+            if (lo.req_decline_btns[i].contains(mouse_x, mouse_y)) return {LauncherHitKind::DeclineFriendRequest, static_cast<int>(i)};
+        }
+        for (std::size_t i = 0; i < lo.friend_cards.size(); ++i) {
+            if (i < st.friends.size() && !st.friends[i].join_address.empty() && lo.friend_join_btns[i].contains(mouse_x, mouse_y)) {
+                return {LauncherHitKind::FriendJoin, static_cast<int>(i)};
+            }
+            if (lo.friend_invite_btns[i].contains(mouse_x, mouse_y)) return {LauncherHitKind::FriendInvite, static_cast<int>(i)};
+            if (lo.friend_remove_btns[i].contains(mouse_x, mouse_y)) return {LauncherHitKind::FriendRemove, static_cast<int>(i)};
+        }
+    } else if (st.active_tab == LauncherTab::Graphics) {
+        if (lo.gfx_reset_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::GfxResetEngine, 0};
+        for (std::size_t i = 0; i < lo.gfx_left_rows.size(); ++i) {
+            if (lo.gfx_left_rows[i].contains(mouse_x, mouse_y)) return {LauncherHitKind::GfxLeftRow, static_cast<int>(i)};
+        }
+        for (std::size_t i = 0; i < lo.gfx_right_rows.size(); ++i) {
+            if (lo.gfx_right_rows[i].contains(mouse_x, mouse_y)) return {LauncherHitKind::GfxRightRow, static_cast<int>(i)};
+        }
+    } else if (st.active_tab == LauncherTab::BugReport) {
+        if (lo.bug_save_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::BugSaveReport, 0};
+        if (lo.bug_github_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::BugOpenGitHub, 0};
+        if (lo.bug_copy_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::BugCopySysInfo, 0};
+    }
+    return {};
 }
 
 } // namespace gsr::ui

@@ -1,0 +1,90 @@
+name: Bug Report
+description: Report a gameplay, rendering, launcher, audio, or crash issue in GoldSrc Reborn
+title: "[Bug]: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve **GoldSrc Reborn**!
+        **Tip:** Press **F10** in-game or open **Bug Report** in the Launcher to generate a diagnostic file with your map, exact coordinates, GPU backend, and console log.
+
+  - type: dropdown
+    id: game
+    attributes:
+      label: Game / Mod
+      options:
+        - Half-Life (valve)
+        - Counter-Strike 1.6 (cstrike)
+        - Half-Life: Opposing Force (gearbox)
+        - Half-Life: Blue Shift (bshift)
+        - Team Fortress Classic (tfc)
+        - GoldSrc Reborn Launcher
+        - Custom Mod
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows x64
+        - macOS (Apple Silicon)
+        - Linux x64
+        - Android (arm64-v8a)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Graphics Backend (RHI)
+      options:
+        - DirectX 12
+        - Vulkan
+        - Apple Metal
+        - Unknown / Auto
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Engine Version
+      placeholder: "e.g. v0.9.6"
+    validations:
+      required: true
+
+  - type: input
+    id: map
+    attributes:
+      label: Map Name & Coordinates (if applicable)
+      placeholder: "e.g. c1a0e (setpos 124 -380 48) or de_dust2"
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly. Screenshots or short clips help a lot!
+      placeholder: "Explain what went wrong and what you expected to happen instead..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Launch ...
+        2. Load map ...
+        3. Do ...
+    validations:
+      required: false
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic Info / Console Log
+      description: Paste output from the Launcher's "Copy System Info" button or attach your `bug_reports/gsr_bug_*.txt` file.
+      render: text

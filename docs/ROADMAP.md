@@ -135,6 +135,11 @@ This document defines the exact scope, target modules, and acceptance criteria f
 ### `v0.8.21` — Major Performance & Optimization Pass *(Shipped)*
 - Batched Vulkan texture uploads + hardware `vkCmdBlitImage` mipmaps, `DEVICE_LOCAL` VRAM world buffers, view-frustum culling, cached `.mdl` sequence IDs, dynamic batch merging, zero-alloc MDL10 stack bone evaluation, staggered 13 Hz bot LOS, and `r_speeds 1` live renderer profiler.
 
+### `v0.9.6` — Modern Launcher Redesign, Friends Tab, `F10` Bug Reporter & GitHub Issue Forms *(Shipped)*
+- **Modern 4-Tab Desktop Launcher & Smooth Anti-Aliased Font (`engine/ui/`, `platform/desktop/main.cpp`):** Upgraded font atlas to a crisp `512x256` smooth anti-aliased stroke atlas; redesigned the Launcher into a full-window dark-slate app with **Library** (hero banner + game cards + Steam auto-detect, `Bundled Test Chamber` removed), **Friends** (profile card, copy tag, inline add/invite code bar, requests, presence cards), **Graphics** (2-column dark-slate cards + reset), and **Bug Report** tabs.
+- **In-Game `F10` Bug Reporter & GitHub Infrastructure (`engine/runtime/`, `.github/ISSUE_TEMPLATE/`, `docs/COMPATIBILITY.md`, `CONTRIBUTING.md`):** Captures version, OS, active RHI backend, resolution, map, exact `setpos` coordinates, CVars, and console log to `bug_reports/`; opens pre-filled GitHub Issue URLs; added structured YAML Issue Forms and Compatibility Matrix.
+- **Window Title Bar Backend Fix (`platform/desktop/main.cpp`):** Wired Win32/X11 window titles to `Engine::active_backend_display_name()` and Launcher mode instead of hardcoded `[Vulkan]`.
+
 ### `v0.9.5` — Neutral Launcher, Split Configs, Mouse Scaling Fix, 100 Hz Physics & 16 HL1/CS 1.6 Fixes *(Shipped)*
 - **Neutral Multi-Game Launcher & Split Configs (`platform/desktop/main.cpp`, `engine/ui/`, `engine/runtime/`):** Game-agnostic launcher auto-discovering installed mods (`valve`, `cstrike`, `gearbox`, `bshift`, `tfc`, `liblist.gam`), built-in Launcher Graphics Settings, native per-game UI takeover, clean `Change Game` return, and two-layer config isolation (`gsr_engine.cfg` global vs. `<mod>/gsr_config.cfg` per-game).
 - **Fullscreen/Resolution Mouse Coordinate Scaling (`platform/desktop/main.cpp`, `engine/ui/`):** Maps Win32/X11 mouse coordinates into active HUD render resolution and updates HUD extents on resize.
@@ -162,7 +167,7 @@ This document defines the exact scope, target modules, and acceptance criteria f
 
 ---
 
-### `v0.9.6` — Modern Visual Enhancements, Upscalers (DLSS 4.5 / FSR) & Android Handheld Polish
+### `v0.9.7` — Modern Visual Enhancements, Upscalers (DLSS 4.5 / FSR) & Android Handheld Polish
 **Goal:** Deliver optional next-gen visuals, cross-vendor upscaling, and flagship Android handheld support.
 
 - **Deliverables:**
