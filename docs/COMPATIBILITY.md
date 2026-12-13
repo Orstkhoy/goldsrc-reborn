@@ -8,10 +8,11 @@ Found something broken? Press **`F10`** in-game or use the Launcher's **Bug Repo
 | Mode / Game | Status | Notes |
 | --- | --- | --- |
 | **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable** | Intro maps (`c0a0`–`c1a0e`) load and are actively being repaired, but full campaign progression is not playable yet. |
-| **Half-Life 1 Deathmatch (`crossfire`, `boot_camp`)** | 🟡 **Partially Playable** | Maps, weapons, movement, and projectiles work; bot damage/audio, spawn rotation, and ammo pickups have open fixes. |
-| **Counter-Strike 1.6 (Bots / Surf / Local)** | 🟢 **Mostly Playable (Alpha)** | Buy menu, C4/hostages, bots, 100 Hz surf physics, and spectator mode work; minor HUD/gameplay polish ongoing. |
+| **Half-Life 1 Deathmatch (`crossfire`, `boot_camp`)** | 🟡 **Partially Playable** | Maps, weapons, projectiles, FFA hitscan bot combat, HL1 gunfire/pain audio, spawnpoint rotation, and MP5 AR grenade ammo work (`v0.9.6.1`); broader map and weapon parity is still ongoing. |
+| **Counter-Strike 1.6 (Bots / Surf / Local)** | 🟢 **Mostly Playable (Alpha)** | Buy menu, C4/hostages, bots, 100 Hz surf physics, spectator mode, and authentic HUD (`cl_hitmarker 0`) work; minor gameplay polish ongoing. |
 | **Multiplayer (LAN / UDP / `gsr_relay`)** | 🟡 **Partially Playable (Experimental)** | Create Server, Find Servers, Friends, and invite codes work; still experimental under real multi-player load. |
 | **Hazard Course (`t0a0`)** | 🟡 **Partially Playable** | Core movement, long-jump, ladders, and water work; some scripted sequences remain WIP. |
+| **Custom GoldSrc Mods (`liblist.gam`)** | 🟡 **Experimental** | Auto-discovered by the Launcher; BSP/WAD/MDL assets load, mod-specific DLL logic varies. |
 
 ## Platforms & Renderers
 
@@ -26,18 +27,18 @@ Found something broken? Press **`F10`** in-game or use the Launcher's **Bug Repo
 
 | Area / Chapter | Status | Notes |
 | --- | --- | --- |
-| **Black Mesa Inbound (`c0a0`–`c0a0e`)** | 🟡 **WIP / Partial** | Tram orientation, blast doors, and Barney reception script improved, still needs end-to-end polish |
-| **Anomalous Materials (`c1a0`–`c1a0e`)** | 🟡 **WIP / Partial** | HEV suit, Barney suit gate, 4 scientist heads, NPC collisions/walking, eye scanners, elevator, button, crystal cart actively being tested |
+| **Black Mesa Inbound (`c0a0`–`c0a0e`)** | 🟡 **WIP / Partial** | Tram orientation, blast doors, and Barney reception script improved; still needs end-to-end polish |
+| **Anomalous Materials (`c1a0`–`c1a0e`)** | 🟡 **WIP / Partial** | HEV suit, Barney suit gate, 4 scientist heads, NPC collisions/walking, eye scanners, elevator, button, and crystal cart actively being tested |
 | **Later Campaign Chapters (`c1a1`–`c5a1`)** | 🔴 **Not Playable** | Not yet playtested end-to-end; scripted sequences, triggers, and boss encounters are still in progress |
-| **Hazard Course (`t0a0`)** | 🟡 **Partially Playable** | Long Jump Module, ladders, water, crouching work |
-| **Deathmatch (`crossfire`, `boot_camp`)** | 🟡 **Partially Playable** | Core weapons & maps work; bot gunfire/damage & random spawns tracked in open issues |
+| **Hazard Course (`t0a0`)** | 🟡 **Partially Playable** | Long Jump Module, ladders, water, and crouching work |
+| **Deathmatch (`crossfire`, `boot_camp`)** | 🟡 **Partially Playable** | Hitscan bot kills, HL1 weapon/pain audio, rotating player & bot spawns, `SF_NOTDEATHMATCH` monster suppression, and MP5 AR grenade pickups fixed in `v0.9.6.1` |
 
 ## Counter-Strike 1.6 (`cstrike`) Detailed Breakdown
 
 | Mode / Feature | Status | Notes |
 | --- | --- | --- |
 | **Bomb Defusal (`de_dust2`, `de_inferno`, etc.)** | 🟢 **Mostly Playable** | Buy menu, C4 plant/defuse, round economy, bots with A* nav |
-| **Hostage Rescue (`cs_office`, `cs_assault`, etc.)** | 🟢 **Mostly Playable** | Hostage follow & rescue zones; minor HUD authenticity fixes tracked |
+| **Hostage Rescue (`cs_office`, `cs_assault`, etc.)** | 🟢 **Mostly Playable** | Hostage follow & rescue zones; authentic HUD without crosshair hitmarker (`cl_hitmarker 0`) |
 | **Surf / KZ (`surf_ski_2`, etc.)** | 🟢 **Mostly Playable** | 100 Hz fixed-step air-accel & swept `trigger_teleport` |
 | **Spectator Mode** | 🟢 **Playable** | First-Person, wall-clamped Third-Person Chase Cam, Free Look |
-| **Multiplayer (Create Server / Browser / Friends)** | 🟡 **Partially Playable** | Classic VGUI2 dialogs, LAN + `gsr_relay` master & invite codes |
+| **Multiplayer (Create Server / Browser / Friends)** | 🟡 **Partially Playable** | Classic VGUI2 dialogs, Launcher Friends tab, LAN + `gsr_relay` master & invite codes |

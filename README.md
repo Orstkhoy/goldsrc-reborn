@@ -28,8 +28,8 @@
 | Mode / Game | Status | Reality Check |
 | --- | --- | --- |
 | **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable** | Early intro maps (`c0a0`–`c1a0e`) load and are actively being fixed, but scripted sequences, triggers, and later chapters are incomplete — you cannot play through the campaign yet. |
-| **Half-Life 1 Deathmatch (`crossfire`, etc.)** | 🟡 **Partially Playable** | Maps, movement, weapons, and projectiles work; bot combat, spawns, and pickups still have known bugs being fixed. |
-| **Counter-Strike 1.6 (Offline Bots / Surf)** | 🟢 **Mostly Playable (Alpha)** | Buy menu, C4/hostages, bots, surf physics, and spectator mode work; some HUD and gameplay polish is still ongoing. |
+| **Half-Life 1 Deathmatch (`crossfire`, etc.)** | 🟡 **Partially Playable** | Maps, movement, weapons, projectiles, FFA hitscan bot combat, HL1 gunfire/pain audio, spawnpoint rotation, and MP5 AR grenade ammo work (`v0.9.6.1`); broader map/weapon parity is ongoing. |
+| **Counter-Strike 1.6 (Offline Bots / Surf)** | 🟢 **Mostly Playable (Alpha)** | Buy menu, C4/hostages, bots, 100 Hz surf physics, spectator mode, and authentic HUD (`cl_hitmarker 0`) work; minor gameplay polish ongoing. |
 | **Multiplayer (LAN / Online / Friends)** | 🟡 **Partially Playable (Experimental)** | Create Server, Server Browser, Friends, and UDP networking are implemented, but still need broader playtesting and bugfixes. |
 | **Half-Life: Hazard Course (`t0a0`)** | 🟡 **Partially Playable** | Movement, long-jump, ladders, and water work; some scripted prompts are still WIP. |
 | **Custom GoldSrc Mods (`liblist.gam`)** | 🟡 **Experimental** | Auto-discovered by the Launcher; BSP/WAD/MDL assets load, mod-specific DLL logic varies. |

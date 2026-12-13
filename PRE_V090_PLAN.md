@@ -1,3 +1,5 @@
+> **Archived Historical Document:** All pre-`v0.9.0` milestones below have shipped. See [`docs/ROADMAP.md`](docs/ROADMAP.md) and [`AGENTS.md`](AGENTS.md) for current development and release workflow.
+
 # PRE_V090_PLAN.md — Campaign, Hardening & Polish Gate (Before `v0.9.0`)
 
 This document defines the mandatory gameplay, renderer, UI, and multiplayer deliverables for **`goldsrc-reborn`** that must be completed and verified **before** starting `v0.9.0` (multi-backend RHI: DX12 / Metal).
