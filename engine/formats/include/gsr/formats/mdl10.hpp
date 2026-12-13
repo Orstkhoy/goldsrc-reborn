@@ -63,6 +63,7 @@ struct MdlSkinnedVertexRef {
     Vec2 uv{};
     u8 pos_bone = 0;
     u8 norm_bone = 0;
+    bool chrome = false;
 };
 
 // Complete animated GoldSrc MDL v10 rig (supports RLE mstudioanimvalue_t + quaternion slerp + *T.mdl skins).
@@ -72,6 +73,7 @@ struct Mdl10Model {
     std::vector<u32> indices;
     std::vector<MdlMeshBatch> batches;
     std::vector<DecodedTexture> textures;
+    std::vector<u32> texture_flags; // Raw GoldSrc STUDIO_NF_* flags per texture (0x0002 = STUDIO_NF_CHROME)
 
     std::vector<MdlBone> bones;
     std::vector<MdlSequence> sequences;

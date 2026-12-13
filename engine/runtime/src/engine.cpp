@@ -767,9 +767,9 @@ void Engine::register_default_cvars_and_commands() {
     }, "Connect to a GoldSrc Reborn LAN or non-VAC server");
 
     console_.register_command("disconnect", [this](const std::vector<std::string>&) {
-        disconnect_multiplayer();
-        console_.print("Disconnected from multiplayer.");
-    }, "Disconnect from multiplayer and stop any local server");
+        unload_world();
+        console_.print("Disconnected from game.");
+    }, "Leave the current game/server and return to the main menu");
 
     console_.register_command("say", [this](const std::vector<std::string>& args) {
         if (args.size() < 2) return;
@@ -1188,6 +1188,10 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("voice_scale", "1.0", "Voice chat output volume multiplier");
 
     console_.register_command("bot_add", [this](const std::vector<std::string>& args) {
+        if (mod_manifest_.kind != formats::ModKind::CounterStrike && is_hl1_campaign_map(world_info_.map_name)) {
+            console_.print("Bots are disabled in Half-Life single-player campaign maps.");
+            return;
+        }
         u8 team = 0u;
         if (args.size() >= 2) {
             const std::string t = formats::to_lower_ascii(args[1]);
@@ -1204,6 +1208,10 @@ void Engine::register_default_cvars_and_commands() {
     }, "Add an offline Counter-Strike bot (auto-balanced or specify t/ct)");
 
     console_.register_command("bot_add_t", [this](const std::vector<std::string>&) {
+        if (mod_manifest_.kind != formats::ModKind::CounterStrike && is_hl1_campaign_map(world_info_.map_name)) {
+            console_.print("Bots are disabled in Half-Life single-player campaign maps.");
+            return;
+        }
         const bool spawn_alive = cs_round_.is_freeze_time() || cs_round_elapsed_s_ < 15.0f || cs_match_.bots().empty();
         const i32 id = cs_match_.add_bot(world::kCsTeamT, cs_player_team_, spawn_alive);
         if (id > 0) {
@@ -1214,6 +1222,10 @@ void Engine::register_default_cvars_and_commands() {
     }, "Add an offline Terrorist bot");
 
     console_.register_command("bot_add_ct", [this](const std::vector<std::string>&) {
+        if (mod_manifest_.kind != formats::ModKind::CounterStrike && is_hl1_campaign_map(world_info_.map_name)) {
+            console_.print("Bots are disabled in Half-Life single-player campaign maps.");
+            return;
+        }
         const bool spawn_alive = cs_round_.is_freeze_time() || cs_round_elapsed_s_ < 15.0f || cs_match_.bots().empty();
         const i32 id = cs_match_.add_bot(world::kCsTeamCT, cs_player_team_, spawn_alive);
         if (id > 0) {
@@ -1998,6 +2010,14 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             std::istringstream iss(org_it->second);
             if (!(iss >> org_g.x >> org_g.y >> org_g.z)) continue;
         }
+        if (has_collision) {
+            const Vec3 start_g{org_g.x, org_g.y, org_g.z + 4.0f};
+            const Vec3 end_g{org_g.x, org_g.y, org_g.z - 256.0f};
+            const auto tr = next_collision.trace_hull(start_g, end_g, 0u);
+            if (!tr.start_solid && !tr.all_solid && tr.fraction < 1.0f) {
+                org_g.z = tr.end_pos.z + 1.0f;
+            }
+        }
         const Vec3 org_yup = physics::BspCollisionWorld::goldsrc_to_yup(org_g);
         f32 yaw_rad = 0.0f;
         if (const auto ang_it = ent.kv.find("angle"); ang_it != ent.kv.end()) {
@@ -2028,11 +2048,19 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         if (mit != mdl_cache.end()) {
             const auto& mdl = mit->second;
             const u32 tex_base = get_mdl_tex_base(key, mdl);
+            f32 mdl_min_y = 0.0f;
+            if (!mdl.vertices.empty()) {
+                mdl_min_y = mdl.vertices[0].pos[1];
+                for (const auto& v : mdl.vertices) {
+                    if (v.pos[1] < mdl_min_y) mdl_min_y = v.pos[1];
+                }
+            }
+            const f32 base_y = (mdl_min_y < 0.0f) ? (org_yup.y - mdl_min_y) : org_yup.y;
             const f32 cy = std::cos(yaw_rad);
             const f32 sy = std::sin(yaw_rad);
             for (const auto& v : mdl.vertices) {
                 const f32 rx = v.pos[0] * cy + v.pos[2] * sy + org_yup.x;
-                const f32 ry = v.pos[1] + org_yup.y;
+                const f32 ry = v.pos[1] + base_y;
                 const f32 rz = -v.pos[0] * sy + v.pos[2] * cy + org_yup.z;
                 const f32 nx = v.normal[0] * cy + v.normal[2] * sy;
                 const f32 ny = v.normal[1];
@@ -2066,6 +2094,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     // Stage world simulation so NPCs (monster_*) can be bound to studio meshes without mutating active state on upload failure
     world::WorldSimulation next_world_sim;
     next_world_sim.load_from_world(mesh);
+    if (has_collision) {
+        next_world_sim.ground_entities(next_collision);
+    }
 
     // Append visible 3D NPC / Monster models (authentic /valve/models/*.mdl or procedural fallback)
     std::array<u32, 3> fallback_npc_tex_idx = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
@@ -2562,6 +2593,18 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             cs_match_.set_bot_quota(quota, cs_player_team_);
         }
         reset_cs_round_spawn(true);
+    } else if (is_hl1_campaign_map(world_info_.map_name)) {
+        // Never allow multiplayer bots inside Half-Life 1 single-player campaign chapters
+        (void)cs_match_.kick_bots("all");
+        console_.set_cvar("bot_quota", "0");
+    } else {
+        // Half-Life 1 Deathmatch: allow offline bots if bot_quota > 0
+        const int quota = static_cast<int>(console_.get_float("bot_quota", 0.0f));
+        if (quota > 0) {
+            cs_match_.set_bot_difficulty(static_cast<int>(console_.get_float("bot_difficulty", 1.0f)));
+            cs_match_.set_bot_quota(quota, cs_player_team_);
+            cs_match_.reset_bots_for_new_round(true, false);
+        }
     }
 
     if (net_server_.is_running()) {
@@ -2716,6 +2759,9 @@ void Engine::update_animated_studios(f32 time_seconds) {
                         }
                     }
                     if (!matched_script) {
+                        if (npc.playing_script && npc.sequence_time >= 1.5f) {
+                            world_sim_.notify_npc_script_finished(npc.id);
+                        }
                         if (npc.state == world::NpcState::Dead || !npc.alive) {
                             seq_idx = find_seq(inst.model, {"die", "death", "dead"}).value_or(0u);
                             const auto& sq = inst.model.sequences[seq_idx];
@@ -3832,6 +3878,22 @@ void Engine::detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damag
                 (void)world_sim_.damage_npc(npc.id, damage * falloff);
             }
         }
+        // Splash damage to offline bots (HL1 DM crossfire & CS bots, wall-occluded)
+        if (!cs_match_.bots().empty()) {
+            world::CsMatchEvents bev{};
+            for (const auto& bot : cs_match_.bots()) {
+                if (!bot.alive) continue;
+                const Vec3 bmid{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z};
+                const Vec3 d{bmid.x - pos_goldsrc.x, bmid.y - pos_goldsrc.y, bmid.z - pos_goldsrc.z};
+                const f32 dist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+                if (dist < radius && has_blast_los(bmid)) {
+                    const f32 falloff = 1.0f - (dist / radius);
+                    (void)cs_match_.damage_bot(bot.id, damage * falloff, false,
+                                               console_.get_string("name", "Player"), "Explosion", bev, 0.85f);
+                }
+            }
+            apply_cs_match_events(bev);
+        }
         // Splash damage to breakable brushes within blast radius
         for (const auto& box : world_sim_.collect_solid_boxes()) {
             const Vec3 bc{
@@ -4243,12 +4305,17 @@ void Engine::respawn_player() {
     flashlight_battery_ = 100.0f;
     flash_rgba_[3] = 0.0f;
     player_.spawn_at_yup(world_info_.spawn_position, world_info_.spawn_yaw_radians);
+    beam_trails_.clear();
+    explosions_.clear();
+    rpg_laser_dot_visible_ = false;
     weapons_.reset_default_loadout();
     {
         std::scoped_lock lock(asset_mutex_);
+        uploaded_vm_path_.clear();
         uploaded_vm_weapon_ = world::WeaponId::Count;
         remote_player_mdl_dirty_ = true;
     }
+    dyn_tex_atlas_dirty_ = true;
     upload_active_viewmodel();
     play_sound_auto({"items/suitchargeok1.wav", {}, false, 0.7f, 1.0f});
 }
@@ -4368,6 +4435,69 @@ void Engine::disconnect_multiplayer() {
     if (device_) {
         device_->update_dynamic_entities({});
     }
+}
+
+bool Engine::is_hl1_campaign_map(std::string_view map_name) noexcept {
+    if (map_name.empty()) return false;
+    std::string base = formats::to_lower_ascii(std::filesystem::path(map_name).filename().string());
+    if (base.size() >= 4u && base.substr(base.size() - 4u) == ".bsp") {
+        base.resize(base.size() - 4u);
+    }
+    if (base.size() >= 3u) {
+        const char c0 = base[0];
+        const char c1 = base[1];
+        const char c2 = base[2];
+        if ((c0 == 'c' && c1 >= '0' && c1 <= '5' && c2 == 'a') ||
+            (c0 == 't' && c1 == '0' && c2 == 'a')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Engine::unload_world() {
+    disconnect_multiplayer();
+    for (const auto& [aid, vid] : ambient_voices_) {
+        audio_.stop_voice(vid);
+    }
+    ambient_voices_.clear();
+    sentence_queue_.clear();
+    sentence_wait_timer_ = 0.0f;
+    world_sim_.clear();
+    collision_.clear();
+    (void)cs_match_.kick_bots("all");
+    cs_round_.reset();
+    loaded_entities_.clear();
+    animated_studios_.clear();
+    static_pickup_props_.clear();
+    full_world_indices_.clear();
+    full_world_batches_.clear();
+    world_pvs_ = {};
+    sparks_.clear();
+    bullet_decals_.clear();
+    decal_write_idx_ = 0;
+    decals_dirty_ = false;
+    projectiles_.clear();
+    beam_trails_.clear();
+    explosions_.clear();
+    rpg_laser_dot_visible_ = false;
+    pending_changelevel_.clear();
+    pending_transition_ = {};
+    external_changelevel_request_.clear();
+    last_auto_loaded_server_map_.clear();
+    buy_menu_open_ = false;
+    team_menu_open_ = false;
+    player_dead_ = false;
+    cs_spectating_ = false;
+    flashlight_on_ = false;
+    flash_rgba_[3] = 0.0f;
+    world_info_ = {};
+    has_world_ = false;
+    if (device_) {
+        device_->update_dynamic_entities({});
+        device_->update_decals({});
+    }
+    core::log_info("Engine", "Unloaded world and returned to main menu.");
 }
 
 void Engine::send_chat_message(std::string_view text, bool team_only) {
@@ -4539,6 +4669,7 @@ void Engine::ensure_remote_player_model_loaded() {
                 }
                 if (device_->upload_dynamic_entity_textures(texs)) {
                     remote_player_mdl_loaded_ = true;
+                    dyn_tex_atlas_dirty_ = true;
                     core::log_info("PlayerModel", "Loaded authentic Half-Life player MDL: " + key);
                     return;
                 }
@@ -4909,7 +5040,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         return true;
     };
 
-    auto emit_world_mdl = [&](const CachedWorldMdl* wm, Vec3 pos_y, f32 yaw, f32 pitch = 0.0f) -> bool {
+    auto emit_world_mdl = [&](const CachedWorldMdl* wm, Vec3 pos_y, f32 yaw, f32 pitch = 0.0f, bool goldsrc_plus_x_forward = false) -> bool {
         if (!wm || !wm->valid || wm->model.batches.empty()) return false;
         const f32 cy = std::cos(yaw), sy = std::sin(yaw);
         const f32 cp = std::cos(pitch), sp = std::sin(pitch);
@@ -4919,16 +5050,24 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                 const u32 idx = wm->model.indices[mb.first_index + k];
                 if (idx >= wm->model.vertices.size()) continue;
                 const auto& v = wm->model.vertices[idx];
-                const f32 py1 = v.pos[1] * cp - v.pos[2] * sp;
-                const f32 pz1 = v.pos[1] * sp + v.pos[2] * cp;
-                const f32 wx = v.pos[0] * cy + pz1 * sy + pos_y.x;
+                // GoldSrc projectile MDLs (rpgrocket.mdl, crossbow_bolt.mdl) point along +X in Y-up space;
+                // pre-rotate -90 deg around Y (x' = z, z' = -x) so their nose aligns with -Z before pitch & yaw.
+                const f32 lx = goldsrc_plus_x_forward ? v.pos[2] : v.pos[0];
+                const f32 ly = v.pos[1];
+                const f32 lz = goldsrc_plus_x_forward ? -v.pos[0] : v.pos[2];
+                const f32 lnx = goldsrc_plus_x_forward ? v.normal[2] : v.normal[0];
+                const f32 lny = v.normal[1];
+                const f32 lnz = goldsrc_plus_x_forward ? -v.normal[0] : v.normal[2];
+                const f32 py1 = ly * cp - lz * sp;
+                const f32 pz1 = ly * sp + lz * cp;
+                const f32 wx = lx * cy + pz1 * sy + pos_y.x;
                 const f32 wy = py1 + pos_y.y;
-                const f32 wz = -v.pos[0] * sy + pz1 * cy + pos_y.z;
-                const f32 ny1 = v.normal[1] * cp - v.normal[2] * sp;
-                const f32 nz1 = v.normal[1] * sp + v.normal[2] * cp;
+                const f32 wz = -lx * sy + pz1 * cy + pos_y.z;
+                const f32 ny1 = lny * cp - lnz * sp;
+                const f32 nz1 = lny * sp + lnz * cp;
                 scratch_remote_verts_.push_back(rhi::WorldVertexData{
                     {wx, wy, wz},
-                    {v.normal[0] * cy + nz1 * sy, ny1, -v.normal[0] * sy + nz1 * cy},
+                    {lnx * cy + nz1 * sy, ny1, -lnx * sy + nz1 * cy},
                     {v.uv[0], v.uv[1]},
                     {0.0f, 0.0f},
                     5.0f
@@ -5104,14 +5243,15 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         const Vec3 py = physics::BspCollisionWorld::goldsrc_to_yup(pr.pos_g);
         const Vec3 vy = physics::BspCollisionWorld::goldsrc_to_yup(pr.vel_g);
         const f32 horiz = std::sqrt(vy.x * vy.x + vy.z * vy.z);
-        const f32 yaw = std::atan2(vy.x, -vy.z);
+        const f32 yaw = std::atan2(-vy.x, -vy.z);
         const f32 pitch = std::atan2(vy.y, std::max(horiz, 1e-3f));
+        const bool plus_x_mdl = (pr.kind == world::ProjectileKind::RpgRocket || pr.kind == world::ProjectileKind::CrossbowBolt);
         const char* pm = (pr.kind == world::ProjectileKind::RpgRocket) ? "models/rpgrocket.mdl"
                        : ((pr.kind == world::ProjectileKind::HandGrenade || pr.kind == world::ProjectileKind::Mp5Grenade)
                               ? "models/w_grenade.mdl"
                               : "models/crossbow_bolt.mdl");
         const CachedWorldMdl* wm = get_or_load_world_mdl(pm);
-        if (!emit_world_mdl(wm, py, yaw, pitch)) {
+        if (!emit_world_mdl(wm, py, yaw, pitch, plus_x_mdl)) {
             const u32 sv = static_cast<u32>(scratch_remote_verts_.size());
             if (pr.kind == world::ProjectileKind::RpgRocket) {
                 // Shaped 3D RPG Rocket: olive body + orange warhead cone + tail fins
@@ -5580,6 +5720,9 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, false, cs_round_.is_freeze_time(), dt, mev);
             apply_cs_match_events(mev);
         }
+        if (!is_cs_mode) {
+            step_projectiles(dt, physics::BspCollisionWorld::yup_to_goldsrc(player_.eye_position_yup()), {1.0f, 0.0f, 0.0f});
+        }
         step_sparks_and_decals(dt);
         if (net_client_.state() != net::ClientConnState::Disconnected) {
             net_cmd_accum_s_ += dt;
@@ -5782,6 +5925,35 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     }
 
     const Vec3 eye_yup = player_.eye_position_yup();
+
+    // v0.9.4 Half-Life 1 Deathmatch Offline Bots (strictly disabled on HL1 single-player campaign maps)
+    if (!is_cs_mode) {
+        if (is_hl1_campaign_map(world_info_.map_name)) {
+            if (!cs_match_.bots().empty()) {
+                (void)cs_match_.kick_bots("all");
+                console_.set_cvar("bot_quota", "0");
+            }
+        } else {
+            const int want_quota = std::clamp(static_cast<int>(console_.get_float("bot_quota", 0.0f)), 0, world::CsMatchSystem::kMaxBots);
+            if (want_quota != cs_match_.bot_settings().bot_quota) {
+                cs_match_.set_bot_quota(want_quota, cs_player_team_);
+            }
+            if (!cs_match_.bots().empty()) {
+                cs_match_.set_bot_difficulty(static_cast<int>(console_.get_float("bot_difficulty", 1.0f)));
+                cs_match_.set_bot_stop(console_.get_bool("bot_stop", false));
+                cs_match_.set_bot_freeze(console_.get_bool("bot_freeze", false));
+                const Vec3 p_g = player_.origin_goldsrc();
+                const Vec3 p_eye_g = physics::BspCollisionWorld::yup_to_goldsrc(eye_yup);
+                world::CsMatchEvents mev{};
+                cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, !player_dead_, false, dt, mev);
+                apply_cs_match_events(mev);
+                // Auto-respawn bots in HL1 Deathmatch if all bots are dead
+                if (cs_match_.alive_t_bots() + cs_match_.alive_ct_bots() == 0) {
+                    cs_match_.reset_bots_for_new_round(true, false);
+                }
+            }
+        }
+    }
 
     // v0.8.17 Counter-Strike Offline Bots, C4 Plant/Defuse, Hostages, Grenades & Weapon Pickups
     if (is_cs_mode) {
@@ -6124,6 +6296,11 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
 
     for (const auto& tp : world_sim_.take_teleport_events()) {
         player_.teleport_to_yup(tp.dest_eye_yup);
+        if (tp.set_yaw) {
+            restored_view_yaw_ = tp.dest_yaw_radians;
+            restored_view_pitch_ = 0.0f;
+            has_restored_view_angles_ = true;
+        }
     }
 
     auto try_preload_sound = [&](const std::string& clip_path) {

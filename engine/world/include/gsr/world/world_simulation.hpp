@@ -149,6 +149,7 @@ struct NpcEntity {
     std::string pending_play_sequence;
     f32 script_target_yaw = 0.0f;
     bool has_script_target_yaw = false;
+    f32 script_stuck_timer = 0.0f;
     std::string sound_use;
     std::string sound_follow;
     std::string sound_attack;
@@ -229,6 +230,8 @@ class WorldSimulation {
 public:
     void clear();
     void load_from_world(const formats::BspWorldMesh& mesh);
+    // Snaps ground pickups and standing NPCs downward to the BSP floor (GoldSrc DROP_TO_FLOOR).
+    void ground_entities(const physics::BspCollisionWorld& collision);
     void bind_pickup_mesh(
         Vec3 origin_goldsrc,
         u32 first_vertex,
@@ -594,6 +597,7 @@ private:
     std::unordered_map<std::string, int> global_states_;
     ChangeLevelRequest pending_changelevel_{};
     Vec3 last_player_origin_goldsrc_{};
+    bool has_last_player_origin_ = false;
     f32 changelevel_cooldown_ = 0.0f;
     f32 player_gravity_scale_ = 1.0f;
     bool weapon_strip_pending_ = false;

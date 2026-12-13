@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.9.3"
+#define GSR_VERSION_LABEL "v0.9.4"
 #endif
 #define GSR_WIDEN_IMPL(x) L##x
 #define GSR_WIDEN(x) GSR_WIDEN_IMPL(x)
@@ -752,8 +752,11 @@ struct DesktopMenuController {
                 engine.open_friends_dialog(0);
                 status_notice.clear();
             } else if (cmd == "Disconnect" || cmd == "engine disconnect") {
-                engine.disconnect_multiplayer();
-                status_notice = "DISCONNECTED";
+                engine.unload_world();
+                open = true;
+                page = Page::Main;
+                selected = 0;
+                status_notice = "RETURNED TO MAIN MENU";
             } else if (cmd == "Quit" || choice == "QUIT" || choice == "Quit") {
                 return true;
             }
@@ -1212,7 +1215,9 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     state->engine->set_voice_push_to_talk(false);
                 } else {
                     state->minimized = false;
-                    state->engine->resize(w, h);
+                    const gsr::u32 rw = state->is_fullscreen ? static_cast<gsr::u32>(std::max(320, state->applied_width)) : w;
+                    const gsr::u32 rh = state->is_fullscreen ? static_cast<gsr::u32>(std::max(240, state->applied_height)) : h;
+                    state->engine->resize(rw, rh);
                     if (state->mouse_locked) {
                         RECT rc{};
                         GetClientRect(hwnd, &rc);
@@ -1838,17 +1843,6 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
 
         {
             const bool want_fs = engine.console().get_bool("r_fullscreen", false);
-            if (want_fs != state.is_fullscreen) {
-                apply_win32_fullscreen(
-                    hwnd,
-                    want_fs,
-                    state.is_fullscreen,
-                    state.saved_style,
-                    state.saved_ex_style,
-                    state.saved_rect,
-                    state.mouse_locked
-                );
-            }
             const int want_w = std::clamp(
                 static_cast<int>(std::lround(engine.console().get_float("r_width", static_cast<float>(state.applied_width)))),
                 320,
@@ -1859,12 +1853,27 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
                 240,
                 4320
             );
-            if (want_w != state.applied_width || want_h != state.applied_height) {
+            if (want_fs != state.is_fullscreen) {
+                state.applied_width = want_w;
+                state.applied_height = want_h;
+                apply_win32_fullscreen(
+                    hwnd,
+                    want_fs,
+                    state.is_fullscreen,
+                    state.saved_style,
+                    state.saved_ex_style,
+                    state.saved_rect,
+                    state.mouse_locked
+                );
+                engine.resize(static_cast<gsr::u32>(want_w), static_cast<gsr::u32>(want_h));
+            } else if (want_w != state.applied_width || want_h != state.applied_height) {
                 state.applied_width = want_w;
                 state.applied_height = want_h;
                 if (!state.is_fullscreen) {
                     apply_win32_resolution(hwnd, want_w, want_h);
-                    engine.resize(static_cast<gsr::u32>(want_w), static_cast<gsr::u32>(want_h));
+                }
+                engine.resize(static_cast<gsr::u32>(want_w), static_cast<gsr::u32>(want_h));
+                if (!state.is_fullscreen) {
                     if (state.mouse_locked) {
                         RECT rc{};
                         GetClientRect(hwnd, &rc);

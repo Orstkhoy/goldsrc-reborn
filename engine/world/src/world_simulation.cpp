@@ -199,6 +199,7 @@ void WorldSimulation::clear() {
     pending_changelevel_ = ChangeLevelRequest{};
     last_player_origin_goldsrc_ = {};
     changelevel_cooldown_ = 0.0f;
+    has_last_player_origin_ = false;
     player_gravity_scale_ = 1.0f;
     weapon_strip_pending_ = false;
     prev_use_pressed_ = false;
@@ -534,12 +535,16 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
             continue;
         }
 
-        // 1. Teleport destinations
-        if (cls == "info_teleport_destination") {
+        // 1. Teleport destinations (GoldSrc maps use info_teleport_destination, info_target, or misc_teleporter_dest)
+        if (cls == "info_teleport_destination" || cls == "info_target" || cls == "misc_teleporter_dest") {
             TeleportDest td{};
             td.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
             if (!td.targetname.empty() && parse_vec3(get_kv_str(ent.kv, "origin"), td.origin_goldsrc)) {
-                if (ent.kv.find("angle") != ent.kv.end()) {
+                Vec3 ang_v{};
+                if (parse_vec3(get_kv_str(ent.kv, "angles"), ang_v)) {
+                    td.yaw_radians = (ang_v.y - 90.0f) * math::kPi / 180.0f;
+                    td.has_angle = true;
+                } else if (ent.kv.find("angle") != ent.kv.end()) {
                     const f32 deg = get_kv_float(ent.kv, "angle", 0.0f);
                     td.yaw_radians = (deg - 90.0f) * math::kPi / 180.0f;
                     td.has_angle = true;
@@ -1151,7 +1156,7 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
         } else if (cls == "trigger_teleport") {
             be.kind = BrushEntityKind::TriggerTeleport;
             be.solid = false;
-            be.wait_seconds = 0.6f;
+            be.wait_seconds = 0.15f;
             entities_.push_back(std::move(be));
         } else if (cls == "func_breakable") {
             be.kind = BrushEntityKind::Breakable;
@@ -1211,6 +1216,13 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
         }
         if (match && match->active_sequence_name.empty()) {
             match->active_sequence_name = sq.idle_sequence;
+            if (sq.has_angles) {
+                match->yaw_radians = sq.yaw_radians;
+            }
+            if (sq.has_origin && sq.move_to == 4) {
+                match->origin_goldsrc = sq.origin_goldsrc;
+                match->spawn_origin_goldsrc = sq.origin_goldsrc;
+            }
         }
     }
 
@@ -2171,6 +2183,36 @@ void WorldSimulation::emit_dirty_slice(const BrushEntity& ent) {
     dirty_slices_.push_back(std::move(slice));
 }
 
+void WorldSimulation::ground_entities(const physics::BspCollisionWorld& collision) {
+    if (!collision.valid()) return;
+
+    // 1. Drop floating point pickups downward to the BSP floor (GoldSrc DROP_TO_FLOOR)
+    for (auto& pk : pickups_) {
+        const Vec3 start{pk.origin_goldsrc.x, pk.origin_goldsrc.y, pk.origin_goldsrc.z + 4.0f};
+        const Vec3 end{pk.origin_goldsrc.x, pk.origin_goldsrc.y, pk.origin_goldsrc.z - 256.0f};
+        const auto tr = collision.trace_hull(start, end, 0u);
+        if (!tr.start_solid && !tr.all_solid && tr.fraction < 1.0f) {
+            pk.origin_goldsrc.z = tr.end_pos.z + 1.0f;
+        }
+    }
+
+    // 2. Drop standing NPCs to floor (preserve sitting / scripted-idle NPCs at authored chair/desk heights)
+    for (auto& npc : npcs_) {
+        if (!npc.alive || npc.invulnerable) continue;
+        if (npc.classname == "monster_sitting_scientist") continue;
+        if (!npc.active_sequence_name.empty()) continue;
+        const u32 hull = (npc.height <= 40.0f) ? 3u : 1u;
+        const f32 half_h = (hull == 3u) ? 18.0f : 36.0f;
+        const Vec3 start{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + half_h + 2.0f};
+        const Vec3 end{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + half_h - 128.0f};
+        const auto tr = collision.trace_hull(start, end, hull);
+        if (!tr.start_solid && !tr.all_solid && tr.fraction < 1.0f) {
+            npc.origin_goldsrc.z = tr.end_pos.z - half_h;
+            npc.spawn_origin_goldsrc.z = npc.origin_goldsrc.z;
+        }
+    }
+}
+
 void WorldSimulation::bind_pickup_mesh(
     Vec3 origin_goldsrc,
     u32 first_vertex,
@@ -2288,10 +2330,22 @@ void WorldSimulation::step(
         }
     }
 
+    const Vec3 prev_p_origin = has_last_player_origin_ ? last_player_origin_goldsrc_ : player_origin_goldsrc;
     last_player_origin_goldsrc_ = player_origin_goldsrc;
+    has_last_player_origin_ = true;
     const f32 player_half_h = player_crouching ? 18.0f : 36.0f;
     const Vec3 p_min{player_origin_goldsrc.x - 18.0f, player_origin_goldsrc.y - 18.0f, player_origin_goldsrc.z - player_half_h};
     const Vec3 p_max{player_origin_goldsrc.x + 18.0f, player_origin_goldsrc.y + 18.0f, player_origin_goldsrc.z + player_half_h};
+    const Vec3 swept_p_min{
+        std::min(prev_p_origin.x, player_origin_goldsrc.x) - 18.0f,
+        std::min(prev_p_origin.y, player_origin_goldsrc.y) - 18.0f,
+        std::min(prev_p_origin.z, player_origin_goldsrc.z) - player_half_h
+    };
+    const Vec3 swept_p_max{
+        std::max(prev_p_origin.x, player_origin_goldsrc.x) + 18.0f,
+        std::max(prev_p_origin.y, player_origin_goldsrc.y) + 18.0f,
+        std::max(prev_p_origin.z, player_origin_goldsrc.z) + player_half_h
+    };
 
     std::vector<std::pair<Vec3, Vec3>> train_boxes;
     std::vector<std::pair<Vec3, Vec3>> pushable_boxes;
@@ -2501,10 +2555,13 @@ void WorldSimulation::step(
             }
         }
 
-        // Check touch / volume overlap
+        // Check touch / volume overlap (use swept player hull for non-solid triggers to prevent high-speed tunneling)
         const Vec3 pad_min{emin.x - 6.0f, emin.y - 6.0f, emin.z - 6.0f};
         const Vec3 pad_max{emax.x + 6.0f, emax.y + 6.0f, emax.z + 6.0f};
-        bool overlapping = aabb_overlaps(p_min, p_max, pad_min, pad_max);
+        const bool use_swept = (ent.kind == BrushEntityKind::TriggerTeleport ||
+                                ent.kind == BrushEntityKind::TriggerOnce ||
+                                ent.kind == BrushEntityKind::TriggerMultiple);
+        bool overlapping = aabb_overlaps(use_swept ? swept_p_min : p_min, use_swept ? swept_p_max : p_max, pad_min, pad_max);
         if (!overlapping &&
             (ent.kind == BrushEntityKind::TriggerOnce ||
              ent.kind == BrushEntityKind::TriggerMultiple ||
@@ -2529,6 +2586,17 @@ void WorldSimulation::step(
         }
         if (ent.kind == BrushEntityKind::TriggerChangeLevel && !overlapping) {
             ent.suppressed_until_exit = false;
+        }
+        if ((ent.kind == BrushEntityKind::Door || ent.kind == BrushEntityKind::DoorRotating) &&
+            ent.state == MoverState::Closed && !train_boxes.empty()) {
+            const Vec3 tr_pad_min{emin.x - 160.0f, emin.y - 160.0f, emin.z - 32.0f};
+            const Vec3 tr_pad_max{emax.x + 160.0f, emax.y + 160.0f, emax.z + 32.0f};
+            for (const auto& [tmin, tmax] : train_boxes) {
+                if (aabb_overlaps(tmin, tmax, tr_pad_min, tr_pad_max)) {
+                    activate_entity(ent);
+                    break;
+                }
+            }
         }
 
         if (ent.kind == BrushEntityKind::Pushable) {
@@ -2862,13 +2930,25 @@ void WorldSimulation::step(
                 const bool fire_once = n.is_path_track ? ((n.spawnflags & 2) != 0) : ((n.spawnflags & 4) != 0);
                 if (!fire_once || !n.fired_once) {
                     bool fired_any = false;
-                    if (!n.netname.empty()) {
-                        fire_target(n.netname);
-                        fired_any = true;
-                    }
-                    if (!n.message.empty() && (!n.is_path_track || resolved_next < 0 || n.netname.empty())) {
-                        fire_target(n.message);
-                        fired_any = true;
+                    if (n.is_path_track) {
+                        // HLSDK CPathTrack: `message` = Fire on Pass (always fires); `netname` = Fire on Dead End
+                        if (!n.message.empty()) {
+                            fire_target(n.message);
+                            fired_any = true;
+                        }
+                        if (!n.netname.empty() && (resolved_next < 0 || n.netname != n.message)) {
+                            fire_target(n.netname);
+                            fired_any = true;
+                        }
+                    } else {
+                        if (!n.netname.empty()) {
+                            fire_target(n.netname);
+                            fired_any = true;
+                        }
+                        if (!n.message.empty()) {
+                            fire_target(n.message);
+                            fired_any = true;
+                        }
                     }
                     if (fired_any) {
                         n.fired_once = true;
@@ -3154,12 +3234,16 @@ void WorldSimulation::step(
         const f32 dist3d = std::sqrt(dx * dx + dy * dy + dz * dz);
         bool moved_this_frame = false;
 
+        if (npc.playing_script && !npc.script_finish_target.empty() && npc.sequence_time >= 2.2f) {
+            notify_npc_script_finished(npc.id);
+        }
         if (npc.has_script_move_target) {
             const f32 sdx = npc.script_move_target.x - npc.origin_goldsrc.x;
             const f32 sdy = npc.script_move_target.y - npc.origin_goldsrc.y;
             const f32 sdist = std::sqrt(sdx * sdx + sdy * sdy);
-            if (sdist <= 16.0f) {
+            if (sdist <= 20.0f) {
                 npc.has_script_move_target = false;
+                npc.script_stuck_timer = 0.0f;
                 if (npc.has_script_target_yaw) {
                     npc.yaw_radians = npc.script_target_yaw;
                 }
@@ -3168,13 +3252,31 @@ void WorldSimulation::step(
                 npc.sequence_time = 0.0f;
                 npc.pending_play_sequence.clear();
                 npc.state = NpcState::Idle;
+                if (!npc.playing_script && !npc.script_finish_target.empty()) {
+                    std::string finish_t = std::move(npc.script_finish_target);
+                    npc.script_finish_target.clear();
+                    fire_target(finish_t);
+                }
             } else {
+                const Vec3 before_pos = npc.origin_goldsrc;
                 npc.yaw_radians = std::atan2(sdy, sdx);
                 npc.state = NpcState::Chase;
                 const f32 step_dist = std::min(npc.script_move_speed * dt, sdist);
                 if (step_dist > 0.0f) {
                     move_npc_clamped(npc, (sdx / sdist) * step_dist, (sdy / sdist) * step_dist);
                     moved_this_frame = true;
+                }
+                const f32 moved_sq = (npc.origin_goldsrc.x - before_pos.x) * (npc.origin_goldsrc.x - before_pos.x) +
+                                     (npc.origin_goldsrc.y - before_pos.y) * (npc.origin_goldsrc.y - before_pos.y);
+                if (moved_sq < 0.25f * dt * dt * 60.0f) {
+                    npc.script_stuck_timer += dt;
+                    if (npc.script_stuck_timer >= 1.5f) {
+                        npc.origin_goldsrc.x = npc.script_move_target.x;
+                        npc.origin_goldsrc.y = npc.script_move_target.y;
+                        npc.script_stuck_timer = 0.0f;
+                    }
+                } else {
+                    npc.script_stuck_timer = 0.0f;
                 }
             }
             continue;
@@ -3226,7 +3328,9 @@ void WorldSimulation::step(
                 }
             } else {
                 npc.state = NpcState::Idle;
-                if (!npc.playing_script && dist3d <= 256.0f && dist_xy > 4.0f) {
+                if (!npc.playing_script && npc.active_sequence_name.empty() &&
+                    npc.classname != "monster_sitting_scientist" &&
+                    dist3d <= 256.0f && dist_xy > 4.0f) {
                     npc.yaw_radians = std::atan2(dy, dx);
                 }
             }

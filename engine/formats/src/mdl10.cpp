@@ -224,7 +224,8 @@ DecodedTexture make_default_skin() {
 void decode_mdl_textures_from_buffer(
     std::span<const u8> src_bytes,
     std::vector<DecodedTexture>& out_textures,
-    std::vector<u16>& out_skin_table
+    std::vector<u16>& out_skin_table,
+    std::vector<u32>& out_texture_flags
 ) {
     if (src_bytes.size() < kMdlHeaderMinSize) return;
     const u32 magic = read_le<u32>(src_bytes.data() + 0);
@@ -256,6 +257,7 @@ void decode_mdl_textures_from_buffer(
                 DecodedTexture fallback = make_default_skin();
                 if (!tex_name.empty()) fallback.name = tex_name;
                 out_textures.push_back(std::move(fallback));
+                out_texture_flags.push_back(static_cast<u32>(flags));
                 continue;
             }
             const std::size_t px_count = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
@@ -268,6 +270,7 @@ void decode_mdl_textures_from_buffer(
                 DecodedTexture fallback = make_default_skin();
                 if (!tex_name.empty()) fallback.name = tex_name;
                 out_textures.push_back(std::move(fallback));
+                out_texture_flags.push_back(static_cast<u32>(flags));
                 continue;
             }
             total_tex_bytes += rgba_bytes;
@@ -297,6 +300,7 @@ void decode_mdl_textures_from_buffer(
                 }
             }
             out_textures.push_back(std::move(tex));
+            out_texture_flags.push_back(static_cast<u32>(flags));
         }
     }
 
@@ -471,10 +475,16 @@ void evaluate_mdl10_pose(
         }
         const Vec3 py = sanitize_vec3(goldsrc_to_yup(p));
         const Vec3 ny = sanitize_vec3(math::normalize(goldsrc_to_yup(n)), {0.0f, 1.0f, 0.0f});
+        const f32 uv_u = sv.chrome
+            ? std::clamp(0.5f + ny.x * 0.45f, 0.05f, 0.95f)
+            : sanitize_f32(sv.uv.x);
+        const f32 uv_v = sv.chrome
+            ? std::clamp(0.5f - ny.y * 0.45f, 0.05f, 0.95f)
+            : sanitize_f32(sv.uv.y);
         out_vertices[i] = MdlVertex{
             {py.x, py.y, py.z},
             {ny.x, ny.y, ny.z},
-            {sanitize_f32(sv.uv.x), sanitize_f32(sv.uv.y)}
+            {uv_u, uv_v}
         };
     }
 }
@@ -664,9 +674,9 @@ Result<Mdl10Model> parse_mdl10(
 
     // 3. Decode Skins (main .mdl first, then sibling *T.mdl fallback!)
     std::vector<u16> skin_table;
-    decode_mdl_textures_from_buffer(bytes, out.textures, skin_table);
+    decode_mdl_textures_from_buffer(bytes, out.textures, skin_table, out.texture_flags);
     if (out.textures.empty() && !ext_texture_mdl_bytes.empty()) {
-        decode_mdl_textures_from_buffer(ext_texture_mdl_bytes, out.textures, skin_table);
+        decode_mdl_textures_from_buffer(ext_texture_mdl_bytes, out.textures, skin_table, out.texture_flags);
     }
     if (out.textures.empty()) {
         out.textures.push_back(make_default_skin());
@@ -720,6 +730,7 @@ Result<Mdl10Model> parse_mdl10(
 
                 const f32 inv_w = 1.0f / static_cast<f32>(std::max<u32>(out.textures[tex_idx].width, 1u));
                 const f32 inv_h = 1.0f / static_cast<f32>(std::max<u32>(out.textures[tex_idx].height, 1u));
+                const bool is_chrome = (tex_idx < out.texture_flags.size()) && ((out.texture_flags[tex_idx] & 0x0002u) != 0u);
 
                 const u32 batch_first = static_cast<u32>(out.indices.size());
                 std::size_t cursor = static_cast<std::size_t>(tri_index);
@@ -774,7 +785,7 @@ Result<Mdl10Model> parse_mdl10(
                         out.skinned_verts.push_back(MdlSkinnedVertexRef{
                             lp, ln,
                             {static_cast<f32>(s) * inv_w, static_cast<f32>(t) * inv_h},
-                            pb, nb
+                            pb, nb, is_chrome
                         });
                     }
                     cursor += nverts * 8u;

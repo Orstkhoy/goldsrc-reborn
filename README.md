@@ -2,7 +2,7 @@
 
 # GoldSrc Reborn (`goldsrc-reborn`)
 
-**A modern, clean-room C++20 GoldSrc-compatible engine for Half-Life 1, Counter-Strike 1.6 & classic mods — powered by native Vulkan, DirectX 12, Apple Metal & NVIDIA Streamline DLSS 5.**
+**A modern, clean-room C++20 GoldSrc-compatible engine for Half-Life 1, Counter-Strike 1.6 & classic mods — powered by native Vulkan, DirectX 12 & Apple Metal.**
 
 [![Latest Release](https://img.shields.io/github/v/release/Orstkhoy/goldsrc-reborn?include_prereleases&style=for-the-badge&color=f59c1e&label=Release)](https://github.com/Orstkhoy/goldsrc-reborn/releases/latest)
 [![CI Status](https://img.shields.io/github/actions/workflow/status/Orstkhoy/goldsrc-reborn/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/Orstkhoy/goldsrc-reborn/actions/workflows/ci.yml)
@@ -13,11 +13,11 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Downloads](#downloads) · [What's New in v0.9.3](#whats-new-in-v093--classic-cs-16-create-server-server-browser--friends) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Roadmap](docs/ROADMAP.md)
+[Downloads](#downloads) · [What's New in v0.9.4](#whats-new-in-v094--major-cs-16--hl1-qa-bugfix-pass) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
-> **Goal:** Run classic GoldSrc games and mods (Half-Life 1, Counter-Strike 1.6, community mods) at locked **120+ FPS** across **Windows**, **macOS (Apple Silicon)**, **Linux**, and **Android** — powered by a clean, backend-agnostic C++20 RHI with native **Vulkan**, **DirectX 12 (+ Streamline DLSS 5)**, and **Apple Metal** backends.
+> **Goal:** Run classic GoldSrc games and mods (Half-Life 1, Counter-Strike 1.6, community mods) at locked **120+ FPS** across **Windows**, **macOS (Apple Silicon)**, **Linux**, and **Android** — powered by a clean, backend-agnostic C++20 RHI with native **Vulkan**, **DirectX 12**, and **Apple Metal** backends.
 
 ---
 
@@ -27,14 +27,24 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.3-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.9.3-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
-| **Linux x64** | `goldsrc-reborn-v0.9.3-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.3-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.4-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.9.4-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
+| **Linux x64** | `goldsrc-reborn-v0.9.4-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.4-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
+
+## What's New in `v0.9.4` — Major CS 1.6 & HL1 QA Bugfix Pass
+
+Fixes all **13 gameplay, rendering, campaign, and UI bugs** reported across Counter-Strike 1.6 (`surf_ski_2`) and Half-Life 1 (`crossfire`, `c0a0`, `c1a0`):
+
+- **CS 1.6 Surf & Teleporters:** Added `info_target` / `misc_teleporter_dest` destination support, applied destination yaw on teleport, lowered cooldown to `0.15s`, and added swept previous-to-current player hull AABB overlap so fast surf players never tunnel through thin `trigger_teleport` brushes (e.g. `surf_ski_2`).
+- **MDL Chrome Shading & Weapon Visuals:** Implemented authentic GoldSrc `STUDIO_NF_CHROME` (`0x0002`) sphere-mapped UV generation so the `.357` Python barrel and HEV grenade gloves render with proper metallic sheen instead of solid black, and removed the legacy 2D orange placeholder muzzle-flash square.
+- **HL1 Projectiles, Respawn & Deathmatch Bots:** Fixed `rpgrocket.mdl` and `crossbow_bolt.mdl` orientation so rockets and bolts fly nose-first; kept projectiles ticking after player death and refreshed the dynamic texture atlas + cleared stale trails/viewmodel cache on respawn; blocked bots from spawning in HL1 singleplayer campaign chapters (`c0a*`–`c5a*`, `t0a*`) while enabling full bot AI, combat, explosion splash damage, and auto-respawn in HL1 Deathmatch (`crossfire`).
+- **HL1 Campaign (`c0a0` / `c1a0`) & Grounding:** Added `DROP_TO_FLOOR` grounding for world pickups and standing NPCs so items and scientists never float; fixed `path_track` `message` ("Fire on Pass") firing and auto-opening of blast doors ahead of moving `func_tracktrain` trams in `c0a0`; fixed `scripted_sequence` arrival/completion + stuck recovery so Barney reliably opens the `c0a0e`/`c1a0` tram door; preserved `scripted_sequence` idle pose/yaw so sitting NPCs (Barney at the `c1a0` reception desk) stay seated instead of rotating through desks.
+- **UI & Display Fixes:** Wired `Leave Game` / `Disconnect` (and console `disconnect`) to cleanly unload the active map back to the main menu, and fixed fullscreen resolution switching so changing `r_width x r_height` in Graphics Settings resizes the render surface in Fullscreen mode too.
 
 ## What's New in `v0.9.3` — Classic CS 1.6 Create Server, Server Browser & Friends
 
@@ -239,7 +249,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/ROADMAP.md](docs/ROADMAP
 | Path | Description |
 | --- | --- |
 | `engine/core/` | Multithreaded job system, logging (stdout + Android logcat), CVar/console, and Virtual File System (VFS) |
-| `engine/rhi/` | Backend-agnostic RHI plus native **Vulkan**, **DirectX 12 (+ Streamline DLSS 5)**, **Apple Metal**, and **Null** backends |
+| `engine/rhi/` | Backend-agnostic RHI plus native **Vulkan**, **DirectX 12**, **Apple Metal**, and **Null** backends |
 | `engine/formats/` | Clean C++20 binary loaders for GoldSrc formats (`BSP v30`, `WAD3`, `MDL v10`, `SPR v2`, `TGA`, `WAV`) |
 | `engine/physics/` | BSP v30 clip-hull collision (world + rotated submodel hulls) and GoldSrc player movement |
 | `engine/world/` | Interactive brush entities, triggers, weapons, pickups, NPCs, FX, `env_global`, and Save/Load |

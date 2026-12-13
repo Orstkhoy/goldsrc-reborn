@@ -968,10 +968,7 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         return static_cast<f32>(digits.size()) * adv + extra;
     };
 
-    if (state.muzzle_flash && !hide_alive_hud) {
-        const f32 mf = 44.0f * ui_s;
-        draw_rect(screen_w_ * 0.56f - mf * 0.5f, screen_h_ * 0.60f - mf * 0.5f, mf, mf, 1.0f, 0.86f, 0.42f, 0.36f);
-    }
+    // Muzzle flash is rendered via 3D dynamic lighting (no 2D HUD square overlay).
 
     // Authentic Sniper Scope Overlay (AWP / Scout / G3SG1 / Crossbow)
     if (state.is_scoped && !hide_alive_hud) {

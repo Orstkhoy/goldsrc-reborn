@@ -3678,6 +3678,83 @@ void test_v093_cs16_multiplayer_browser_and_friends() {
     std::filesystem::remove_all(tmp_dir, ec);
 }
 
+
+void test_v094_bugfix_regressions() {
+    // 1. Campaign map detection (blocks bots in HL1 chapters/Hazard Course, allows HL1 DM & CS)
+    expect(gsr::runtime::Engine::is_hl1_campaign_map("c0a0.bsp"), "v0.9.4: c0a0 is HL1 campaign");
+    expect(gsr::runtime::Engine::is_hl1_campaign_map("maps/c1a0d.bsp"), "v0.9.4: c1a0d is HL1 campaign");
+    expect(gsr::runtime::Engine::is_hl1_campaign_map("t0a0.bsp"), "v0.9.4: t0a0 is HL1 campaign");
+    expect(!gsr::runtime::Engine::is_hl1_campaign_map("crossfire.bsp"), "v0.9.4: crossfire is HL1 DM");
+    expect(!gsr::runtime::Engine::is_hl1_campaign_map("surf_ski_2.bsp"), "v0.9.4: surf_ski_2 is not HL1 campaign");
+
+    // 2. STUDIO_NF_CHROME UVs compute non-zero sphere-mapped coordinates instead of black (0,0)
+    {
+        gsr::formats::Mdl10Model mdl{};
+        gsr::formats::MdlSkinnedVertexRef sv{};
+        sv.local_pos = {1.0f, 0.0f, 0.0f};
+        sv.local_normal = {0.0f, 0.0f, 1.0f};
+        sv.uv = {0.0f, 0.0f};
+        sv.chrome = true;
+        mdl.skinned_verts.push_back(sv);
+        std::vector<gsr::formats::MdlVertex> posed;
+        gsr::formats::evaluate_mdl10_pose(mdl, 0u, 0.0f, posed);
+        expect(posed.size() == 1u, "v0.9.4: chrome pose outputs 1 vertex");
+        if (!posed.empty()) {
+            expect(posed[0].uv[0] >= 0.05f && posed[0].uv[0] <= 0.95f &&
+                   posed[0].uv[1] >= 0.05f && posed[0].uv[1] <= 0.95f &&
+                   (posed[0].uv[0] > 0.1f || posed[0].uv[1] > 0.1f),
+                   "v0.9.4: STUDIO_NF_CHROME generates sphere-mapped UVs away from (0,0)");
+        }
+    }
+
+    // 3. info_target + swept trigger_teleport catches fast surf movement without tunneling
+    {
+        gsr::formats::BspWorldMesh mesh{};
+        gsr::formats::BspSubmodelSpan sm{};
+        sm.model_index = 1u;
+        sm.mins_goldsrc = {-16.0f, -16.0f, 0.0f};
+        sm.maxs_goldsrc = {16.0f, 16.0f, 4.0f};
+        mesh.submodels.push_back(sm);
+
+        gsr::formats::BspEntityData dest{};
+        dest.classname = "info_target";
+        dest.kv["targetname"] = "cage_dest";
+        dest.kv["origin"] = "512 256 128";
+        dest.kv["angle"] = "90";
+        mesh.entities.push_back(dest);
+
+        gsr::formats::BspEntityData trig{};
+        trig.classname = "trigger_teleport";
+        trig.kv["model"] = "*1";
+        trig.kv["target"] = "cage_dest";
+        mesh.entities.push_back(trig);
+
+        gsr::world::WorldSimulation sim;
+        sim.load_from_world(mesh);
+        // Frame 1: above thin floor trigger
+        sim.step({0.0f, 0.0f, 80.0f}, {0.0f, 108.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.016f);
+        // Frame 2: tunneled fast below trigger in one frame (high-speed surf fall)
+        sim.step({0.0f, 0.0f, -80.0f}, {0.0f, -52.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.016f);
+        const auto tps = sim.take_teleport_events();
+        expect(!tps.empty(), "v0.9.4: swept trigger_teleport + info_target fires without tunneling");
+    }
+
+    // 4. Engine::unload_world() cleanly exits loaded map back to main menu state
+    {
+        gsr::runtime::Engine engine;
+        gsr::runtime::EngineConfig cfg{};
+        cfg.graphics_backend = gsr::rhi::BackendType::Null;
+        cfg.enable_audio = false;
+        if (engine.initialize(cfg)) {
+            expect(static_cast<bool>(engine.load_bundled_testchamber()), "v0.9.4: testchamber loads before unload");
+            expect(engine.has_loaded_world(), "v0.9.4: has_world is true while in-game");
+            engine.unload_world();
+            expect(!engine.has_loaded_world(), "v0.9.4: unload_world returns cleanly to main menu");
+            engine.shutdown();
+        }
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -3721,10 +3798,11 @@ int main() {
     test_v090_multi_rhi_hud_and_resolution();
     test_v091_renderer_selector();
     test_v093_cs16_multiplayer_browser_and_friends();
+    test_v094_bugfix_regressions();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.9.3 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.9.4 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

@@ -184,6 +184,9 @@ public:
     [[nodiscard]] Result<bool> host_lan_server(u16 port = net::kDefaultPort, u32 max_players = 8, std::string hostname = "");
     [[nodiscard]] Result<bool> connect_to_server(std::string_view address_text, std::string_view password = {});
     void disconnect_multiplayer();
+    // Unloads the active BSP world and returns cleanly to the main menu background (Leave Game / disconnect).
+    void unload_world();
+    [[nodiscard]] static bool is_hl1_campaign_map(std::string_view map_name) noexcept;
     void send_chat_message(std::string_view text, bool team_only = false);
     void start_lan_scan(u16 port = net::kDefaultPort);
     void set_scoreboard_visible(bool visible) noexcept { scoreboard_open_ = visible; }
