@@ -208,9 +208,9 @@ public:
     [[nodiscard]] static std::vector<InstalledModInfo> discover_installed_mods(const std::filesystem::path& root_or_mod_dir);
     [[nodiscard]] static std::filesystem::path discover_steam_halflife_root();
     [[nodiscard]] std::string active_backend_display_name() const;
-    [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.9.6") const;
-    [[nodiscard]] std::filesystem::path capture_bug_report(std::string_view summary = {}, std::string_view version_label = "v0.9.6") const;
-    [[nodiscard]] std::string build_github_bug_url(std::string_view summary = {}, std::string_view version_label = "v0.9.6") const;
+    [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.9.6.1") const;
+    [[nodiscard]] std::filesystem::path capture_bug_report(std::string_view summary = {}, std::string_view version_label = "v0.9.6.1") const;
+    [[nodiscard]] std::string build_github_bug_url(std::string_view summary = {}, std::string_view version_label = "v0.9.6.1") const;
     [[nodiscard]] SpectatorCamMode spectator_cam_mode() const noexcept { return spec_cam_mode_; }
     void cycle_spectator_cam_mode() noexcept;
     void cycle_spectator_target(int delta) noexcept;
@@ -443,6 +443,8 @@ private:
     std::vector<TeamSpawnPoint> t_spawns_;
     u32 ct_spawn_cursor_ = 0;
     u32 t_spawn_cursor_ = 0;
+    u32 dm_spawn_cursor_ = 0;
+    int last_dm_spawn_idx_ = -1;
     f32 cs_restart_timer_ = 0.0f;
     std::string last_bought_primary_;
     std::string last_bought_secondary_;

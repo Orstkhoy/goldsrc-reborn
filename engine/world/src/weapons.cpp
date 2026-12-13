@@ -283,6 +283,12 @@ bool WeaponArsenal::give_ammo(WeaponId id, int amount) {
     return true;
 }
 
+bool WeaponArsenal::give_mp5_grenades(int amount) {
+    if (amount <= 0 || mp5_grenades_ >= 10) return false;
+    mp5_grenades_ = std::min(10, mp5_grenades_ + amount);
+    return true;
+}
+
 bool WeaponArsenal::step(
     bool fire_pressed,
     bool reload_pressed,

@@ -134,7 +134,7 @@ bool try_map_pickup_classname(std::string_view cls, PickupEvent& out) {
     if (cls == "ammo_9mmbox" || cls == "ammo_9mmar" || cls == "ammo_mp5clip") { out = {PickupKind::Ammo, WeaponId::Mp5, 50}; return true; }
     if (cls == "ammo_357") { out = {PickupKind::Ammo, WeaponId::Magnum357, 6}; return true; }
     if (cls == "ammo_buckshot") { out = {PickupKind::Ammo, WeaponId::Shotgun, 12}; return true; }
-    if (cls == "ammo_argrenades") { out = {PickupKind::Ammo, WeaponId::HandGrenade, 2}; return true; }
+    if (cls == "ammo_argrenades" || cls == "ammo_mp5grenades") { out = {PickupKind::Mp5GrenadeAmmo, WeaponId::Mp5, 2}; return true; }
     if (cls == "ammo_crossbow") { out = {PickupKind::Ammo, WeaponId::Crossbow, 5}; return true; }
     if (cls == "ammo_rpgclip") { out = {PickupKind::Ammo, WeaponId::Rpg, 1}; return true; }
     if (cls == "ammo_gaussclip") { out = {PickupKind::Ammo, WeaponId::Gauss, 20}; return true; }
@@ -207,7 +207,7 @@ void WorldSimulation::clear() {
     player_has_suit_ = false;
 }
 
-void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
+void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is_deathmatch, bool allow_monsters) {
     clear();
 
     // Map model index -> submodel span for O(1) lookup
@@ -269,6 +269,11 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
 
     for (const auto& ent : mesh.entities) {
         const std::string& cls = ent.classname;
+        // GoldSrc SF_NOTDEATHMATCH (2048): skip single-player-only entities in Deathmatch maps
+        const int ent_spawnflags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
+        if (is_deathmatch && (ent_spawnflags & 2048) != 0) {
+            continue;
+        }
 
         // 0. Logic / trigger point entities (trigger_auto, trigger_relay, multi_manager, env_global, counters)
         if (cls == "trigger_auto") {
@@ -583,8 +588,11 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh) {
             continue;
         }
 
-        // 2.5. NPCs / Monsters (monster_*)
+        // 2.5. NPCs / Monsters (monster_*) — suppressed in Deathmatch unless mp_allowmonsters is enabled
         if (cls.rfind("monster_", 0) == 0) {
+            if (is_deathmatch && !allow_monsters) {
+                continue;
+            }
             Vec3 org_g{};
             if (parse_vec3(get_kv_str(ent.kv, "origin"), org_g)) {
                 NpcEntity npc{};

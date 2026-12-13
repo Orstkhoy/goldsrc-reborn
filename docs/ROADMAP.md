@@ -135,6 +135,14 @@ This document defines the exact scope, target modules, and acceptance criteria f
 ### `v0.8.21` — Major Performance & Optimization Pass *(Shipped)*
 - Batched Vulkan texture uploads + hardware `vkCmdBlitImage` mipmaps, `DEVICE_LOCAL` VRAM world buffers, view-frustum culling, cached `.mdl` sequence IDs, dynamic batch merging, zero-alloc MDL10 stack bone evaluation, staggered 13 Hz bot LOS, and `r_speeds 1` live renderer profiler.
 
+### `v0.9.6.1` — Gameplay Hotfix *(Shipped)*
+- Fixed HL1 Deathmatch hitscan bot kills, audible damage feedback, and `/valve/sound/` gunfire/reload/pain audio (`#1`).
+- Fixed player & individual bot spawnpoint rotation across `info_player_deathmatch` spawns (`#2`).
+- Suppressed `SF_NOTDEATHMATCH` entities and `monster_*` NPCs (stray Barney on `crossfire`) in Deathmatch maps by default via `mp_allowmonsters 0` (`#3`).
+- Fixed `ammo_argrenades` / `ammo_mp5grenades` pickups refilling MP5 secondary grenades (`#4`).
+- Disabled non-vanilla CS 1.6 crosshair hit/kill indicator by default (`cl_hitmarker 0`) (`#5`).
+- Updated `AGENTS.md` with the versioning, release naming, and 4-platform verification workflow.
+
 ### `v0.9.6` — Modern Launcher Redesign, Friends Tab, `F10` Bug Reporter & GitHub Issue Forms *(Shipped)*
 - **Modern 4-Tab Desktop Launcher & Smooth Anti-Aliased Font (`engine/ui/`, `platform/desktop/main.cpp`):** Upgraded font atlas to a crisp `512x256` smooth anti-aliased stroke atlas; redesigned the Launcher into a full-window dark-slate app with **Library** (hero banner + game cards + Steam auto-detect, `Bundled Test Chamber` removed), **Friends** (profile card, copy tag, inline add/invite code bar, requests, presence cards), **Graphics** (2-column dark-slate cards + reset), and **Bug Report** tabs.
 - **In-Game `F10` Bug Reporter & GitHub Infrastructure (`engine/runtime/`, `.github/ISSUE_TEMPLATE/`, `docs/COMPATIBILITY.md`, `CONTRIBUTING.md`):** Captures version, OS, active RHI backend, resolution, map, exact `setpos` coordinates, CVars, and console log to `bug_reports/`; opens pre-filled GitHub Issue URLs; added structured YAML Issue Forms and Compatibility Matrix.

@@ -367,6 +367,8 @@ public:
     void set_bot_pistols_only(bool enabled) noexcept { settings_.bot_pistols_only = enabled; }
     void set_bot_stop(bool enabled) noexcept { settings_.bot_stop = enabled; }
     void set_bot_freeze(bool enabled) noexcept { settings_.bot_freeze = enabled; }
+    void set_deathmatch_mode(bool enabled) noexcept { deathmatch_ffa_ = enabled; }
+    [[nodiscard]] bool is_deathmatch_mode() const noexcept { return deathmatch_ffa_; }
 
     void set_bot_quota(int n, u8 local_team);
     i32 add_bot(u8 team, u8 player_team = kCsTeamNone, bool spawn_alive = true);
@@ -513,6 +515,10 @@ private:
     u32 next_dropped_id_ = 1u;
     i32 next_bot_id_ = 1;
     u32 rng_state_ = 0x1337C516u;
+    bool deathmatch_ffa_ = false;
+    std::size_t dm_spawn_cursor_ = 0u;
+    [[nodiscard]] std::string resolve_bot_sound(std::string_view cs_sound) const;
+    [[nodiscard]] Vec3 pick_dm_spawn(Vec3 avoid_pos_g, f32& out_yaw) noexcept;
 };
 
 } // namespace gsr::world

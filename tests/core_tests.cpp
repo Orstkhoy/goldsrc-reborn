@@ -3951,6 +3951,118 @@ void test_v096_launcher_friends_and_bug_report() {
     }
 }
 
+
+void test_v0961_gameplay_hotfix() {
+    // 1. Issue #4: ammo_argrenades / ammo_mp5grenades refills MP5 secondary grenades (up to 10)
+    {
+        gsr::world::WeaponArsenal arsenal;
+        arsenal.set_mp5_grenades(2);
+        expect(arsenal.give_mp5_grenades(2), "v0.9.6.1: give_mp5_grenades refills MP5 grenades");
+        expect(arsenal.mp5_grenades() == 4, "v0.9.6.1: MP5 grenade count incremented by 2");
+        arsenal.set_mp5_grenades(10);
+        expect(!arsenal.give_mp5_grenades(2), "v0.9.6.1: give_mp5_grenades returns false when full (10)");
+
+        gsr::formats::BspWorldMesh mesh{};
+        gsr::formats::BspEntityData arg{};
+        arg.classname = "ammo_argrenades";
+        arg.kv["origin"] = "0 0 0";
+        mesh.entities.push_back(arg);
+        gsr::world::WorldSimulation sim;
+        sim.load_from_world(mesh, true, false);
+        sim.step({0.0f, 0.0f, 0.0f}, {0.0f, 28.0f, 0.0f}, {0.0f, 0.0f, -1.0f}, false, 0.05f);
+        const auto pks = sim.take_pickup_events();
+        bool got_mp5_nade = false;
+        for (const auto& pk : pks) {
+            if (pk.kind == gsr::world::PickupKind::Mp5GrenadeAmmo && pk.amount == 2) {
+                got_mp5_nade = true;
+            }
+        }
+        expect(got_mp5_nade, "v0.9.6.1: ammo_argrenades emits PickupKind::Mp5GrenadeAmmo (+2)");
+    }
+
+    // 2. Issue #3: Deathmatch maps suppress monster_barney (and SF_NOTDEATHMATCH entities) unless mp_allowmonsters=1
+    {
+        gsr::formats::BspWorldMesh mesh{};
+        gsr::formats::BspEntityData barney{};
+        barney.classname = "monster_barney";
+        barney.kv["origin"] = "352 -1527 -1714";
+        mesh.entities.push_back(barney);
+
+        gsr::world::WorldSimulation dm_sim;
+        dm_sim.load_from_world(mesh, true, false);
+        expect(dm_sim.npc_count() == 0u, "v0.9.6.1: Deathmatch map suppresses monster_barney when mp_allowmonsters=0");
+
+        gsr::world::WorldSimulation sp_sim;
+        sp_sim.load_from_world(mesh, false, false);
+        expect(sp_sim.npc_count() == 1u, "v0.9.6.1: Singleplayer campaign still spawns monster_barney");
+    }
+
+    // 3. Issue #1 & #2: HL1 Deathmatch FFA bot hitscan, pain/death HL1 audio, and rotating DM spawnpoints
+    {
+        gsr::formats::BspWorldMesh mesh{};
+        for (int i = 0; i < 4; ++i) {
+            gsr::formats::BspEntityData sp{};
+            sp.classname = "info_player_deathmatch";
+            sp.kv["origin"] = std::to_string(i * 300) + " 0 36";
+            mesh.entities.push_back(sp);
+        }
+        gsr::world::CsMatchSystem match;
+        match.set_deathmatch_mode(true);
+        match.load_from_world(mesh);
+        const gsr::i32 b1 = match.add_bot(gsr::world::kCsTeamCT, gsr::world::kCsTeamCT, true);
+        const gsr::i32 b2 = match.add_bot(gsr::world::kCsTeamCT, gsr::world::kCsTeamCT, true);
+        expect(b1 > 0 && b2 > 0, "v0.9.6.1: Added DM bots");
+        const auto pos1 = match.bots()[0].pos_g;
+        const auto pos2 = match.bots()[1].pos_g;
+        expect(std::abs(pos1.x - pos2.x) > 10.0f, "v0.9.6.1: DM bots spawn at distinct info_player_deathmatch points");
+
+        // Hitscan raycast hits same-team bot when friendly_fire=true (HL1 DM FFA)
+        const auto hit = match.raycast_hit_bot_or_hostage(
+            {pos1.x - 100.0f, pos1.y, pos1.z},
+            {pos1.x + 100.0f, pos1.y, pos1.z},
+            gsr::world::kCsTeamCT,
+            true
+        );
+        expect(hit.hit && hit.target_id == b1, "v0.9.6.1: Hitscan raycast hits HL1 DM bot");
+
+        // Non-lethal damage emits HL1 pain sound; lethal damage kills bot and emits HL1 pain/death sound
+        gsr::world::CsMatchEvents ev{};
+        const bool k1 = match.damage_bot(b1, 25.0f, false, "Player", "MP5 9MM AR", ev, 0.75f, gsr::world::kCsTeamCT, nullptr);
+        expect(!k1 && !ev.sounds.empty() && ev.sounds[0].sound_path == "player/pl_pain2.wav",
+               "v0.9.6.1: Non-lethal DM bot hit emits HL1 pain sound");
+
+        ev.clear();
+        const bool k2 = match.damage_bot(b1, 150.0f, true, "Player", "MP5 9MM AR", ev, 1.0f, gsr::world::kCsTeamCT, nullptr);
+        expect(k2 && !ev.sounds.empty() && ev.sounds[0].sound_path.rfind("player/pl_pain", 0) == 0,
+               "v0.9.6.1: Lethal DM bot hit kills bot and emits HL1 sound");
+
+        // Bot auto-respawns individually after 3.0s at a different DM spawnpoint
+        gsr::physics::BspCollisionWorld empty_col;
+        for (int step = 0; step < 35; ++step) {
+            gsr::world::CsMatchEvents sev{};
+            match.step_bots(empty_col, {2000.0f, 0.0f, 36.0f}, {2000.0f, 0.0f, 64.0f}, gsr::world::kCsTeamCT, true, false, 0.1f, sev);
+        }
+        expect(match.bots()[0].alive, "v0.9.6.1: Dead HL1 DM bot auto-respawns after 3s");
+        expect(std::abs(match.bots()[0].pos_g.x - pos1.x) > 10.0f,
+               "v0.9.6.1: Respawned HL1 DM bot moves to a new spawnpoint");
+    }
+
+    // 4. Issue #5: cl_hitmarker defaults to 0 (authentic CS 1.6 / HL1 — no crosshair hitmarker)
+    {
+        gsr::runtime::Engine engine;
+        gsr::runtime::EngineConfig cfg{};
+        cfg.graphics_backend = gsr::rhi::BackendType::Null;
+        cfg.enable_audio = false;
+        if (engine.initialize(cfg)) {
+            expect(engine.console().get_bool("cl_hitmarker", true) == false,
+                   "v0.9.6.1: cl_hitmarker defaults to 0 (authentic CS 1.6 HUD)");
+            expect(engine.console().get_bool("mp_allowmonsters", true) == false,
+                   "v0.9.6.1: mp_allowmonsters defaults to 0");
+            engine.shutdown();
+        }
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -3997,10 +4109,11 @@ int main() {
     test_v094_bugfix_regressions();
     test_v095_launcher_physics_and_hl1_fixes();
     test_v096_launcher_friends_and_bug_report();
+    test_v0961_gameplay_hotfix();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.9.5 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.9.6.1 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

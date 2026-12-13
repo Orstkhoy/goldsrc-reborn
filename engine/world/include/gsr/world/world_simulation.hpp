@@ -49,6 +49,7 @@ enum class PickupKind {
     Battery,
     Weapon,
     Ammo,
+    Mp5GrenadeAmmo,
     LongJump,
     Suit
 };
@@ -231,7 +232,7 @@ struct DirtyVertexSlice {
 class WorldSimulation {
 public:
     void clear();
-    void load_from_world(const formats::BspWorldMesh& mesh);
+    void load_from_world(const formats::BspWorldMesh& mesh, bool is_deathmatch = false, bool allow_monsters = false);
     // Snaps ground pickups and standing NPCs downward to the BSP floor (GoldSrc DROP_TO_FLOOR).
     void ground_entities(const physics::BspCollisionWorld& collision);
     void bind_pickup_mesh(

@@ -304,6 +304,7 @@ void CsMatchSystem::clear() {
     buy_zones_.clear();
     ct_spawns_.clear();
     t_spawns_.clear();
+    dm_spawn_cursor_ = 0u;
     hostages_.clear();
     dropped_weapons_.clear();
     grenades_.clear();
@@ -1585,6 +1586,9 @@ void CsMatchSystem::alert_sound(Vec3 pos_g, u8 source_team, f32 hear_radius) {
 }
 
 void CsMatchSystem::try_play_radio(u8 team, std::string_view wav, Vec3 pos_g, CsMatchEvents& out_events) {
+    if (deathmatch_ffa_) {
+        return;
+    }
     const std::size_t idx = (team < radio_cooldown_s_.size()) ? static_cast<std::size_t>(team) : 0u;
     if (radio_cooldown_s_[idx] > 0.0f) {
         return;
@@ -1638,9 +1642,57 @@ void CsMatchSystem::set_bot_difficulty(int difficulty) noexcept {
     settings_.bot_difficulty = std::clamp(difficulty, 0, 3);
 }
 
+std::string CsMatchSystem::resolve_bot_sound(std::string_view cs_sound) const {
+    if (!deathmatch_ffa_) {
+        return std::string(cs_sound);
+    }
+    if (cs_sound == "weapons/knife_slash1.wav") return "weapons/cbar_miss1.wav";
+    if (cs_sound == "weapons/glock18-2.wav" || cs_sound == "weapons/usp_unsil-1.wav") return "weapons/pl_gun3.wav";
+    if (cs_sound == "weapons/awp1.wav" || cs_sound == "weapons/deagle-1.wav") return "weapons/357_shot1.wav";
+    if (cs_sound == "items/9mmclip1.wav") return "weapons/reload1.wav";
+    if (cs_sound.rfind("weapons/", 0) == 0) return "weapons/hks1.wav";
+    if (cs_sound.rfind("player/die", 0) == 0 || cs_sound.rfind("player/death", 0) == 0) {
+        static constexpr std::array<const char*, 4> kHl1Pain = {
+            "player/pl_pain2.wav", "player/pl_pain4.wav", "player/pl_pain5.wav", "player/pl_pain6.wav"
+        };
+        return kHl1Pain[static_cast<std::size_t>(rng_state_) % kHl1Pain.size()];
+    }
+    return std::string(cs_sound);
+}
+
+Vec3 CsMatchSystem::pick_dm_spawn(Vec3 avoid_pos_g, f32& out_yaw) noexcept {
+    const auto& pool = !t_spawns_.empty() ? t_spawns_ : ct_spawns_;
+    if (pool.empty()) {
+        out_yaw = 0.0f;
+        const f32 ang = static_cast<f32>(dm_spawn_cursor_++) * 1.1f;
+        return {std::cos(ang) * 160.0f, std::sin(ang) * 160.0f, 40.0f};
+    }
+    const std::size_t n = pool.size();
+    std::size_t best_idx = (dm_spawn_cursor_++) % n;
+    if (n > 1u) {
+        // Prefer a rotating spawnpoint that isn't right on top of avoid_pos_g
+        f32 best_dist = -1.0f;
+        for (std::size_t k = 0; k < n; ++k) {
+            const std::size_t idx = (best_idx + k) % n;
+            const f32 d = vec_dist(pool[idx].origin_g, avoid_pos_g);
+            if (d > 96.0f) {
+                best_idx = idx;
+                dm_spawn_cursor_ = (idx + 1u) % n;
+                break;
+            }
+            if (d > best_dist) {
+                best_dist = d;
+                best_idx = idx;
+            }
+        }
+    }
+    out_yaw = pool[best_idx].yaw_rad;
+    return pool[best_idx].origin_g;
+}
+
 Vec3 CsMatchSystem::pick_spawn_for_team(u8 team, std::size_t index, f32& out_yaw) const noexcept {
-    const auto& primary = (team == kCsTeamCT) ? ct_spawns_ : t_spawns_;
-    const auto& fallback = (team == kCsTeamCT) ? t_spawns_ : ct_spawns_;
+    const auto& primary = (deathmatch_ffa_ || team != kCsTeamCT) ? t_spawns_ : ct_spawns_;
+    const auto& fallback = (deathmatch_ffa_ || team != kCsTeamCT) ? ct_spawns_ : t_spawns_;
     if (!primary.empty()) {
         const auto& sp = primary[index % primary.size()];
         out_yaw = sp.yaw_rad;
@@ -1782,7 +1834,7 @@ i32 CsMatchSystem::add_bot(u8 team, u8 player_team, bool spawn_alive) {
         }
     }
     bot.model_variant = static_cast<u8>(team_idx % 4u);
-    bot.pos_g = pick_spawn_for_team(assigned_team, team_idx, bot.yaw_rad);
+    bot.pos_g = deathmatch_ffa_ ? pick_dm_spawn({}, bot.yaw_rad) : pick_spawn_for_team(assigned_team, team_idx, bot.yaw_rad);
     bot.last_pos_g = bot.pos_g;
     equip_bot_for_round(bot);
     assign_bot_goal(bot, pick_bot_goal(bot));
@@ -1990,8 +2042,12 @@ void CsMatchSystem::reset_bots_for_new_round(
         b.has_active_target = false;
         b.roam_timer = rand_range(2.0f, 5.0f);
 
-        const std::size_t sp_idx = (b.team == kCsTeamCT) ? ct_idx++ : t_idx++;
-        b.pos_g = pick_spawn_for_team(b.team, sp_idx, b.yaw_rad);
+        if (deathmatch_ffa_) {
+            b.pos_g = pick_dm_spawn(b.pos_g, b.yaw_rad);
+        } else {
+            const std::size_t sp_idx = (b.team == kCsTeamCT) ? ct_idx++ : t_idx++;
+            b.pos_g = pick_spawn_for_team(b.team, sp_idx, b.yaw_rad);
+        }
         b.last_pos_g = b.pos_g;
         equip_bot_for_round(b);
 
@@ -2219,6 +2275,30 @@ void CsMatchSystem::step_bots(
         if (!bot.alive) {
             bot.anim_state = CsBotAnimState::Dead;
             bot.death_timer += safe_dt;
+            if (deathmatch_ffa_ && bot.death_timer >= 3.0f) {
+                bot.alive = true;
+                bot.health = 100.0f;
+                bot.armor = 0.0f;
+                bot.crouching = false;
+                bot.anim_state = CsBotAnimState::Idle;
+                bot.death_timer = 0.0f;
+                bot.vel_g = {};
+                bot.fire_cooldown = 0.25f;
+                bot.reload_timer = 0.0f;
+                bot.reaction_timer = 0.0f;
+                bot.burst_timer = 0.0f;
+                bot.burst_shots = 0;
+                bot.has_active_target = false;
+                bot.cached_enemy_visible = false;
+                bot.cached_enemy_is_player = false;
+                bot.cached_enemy_bot_id = -1;
+                bot.nav_path.clear();
+                bot.nav_path_idx = 0u;
+                bot.pos_g = pick_dm_spawn(bot.pos_g, bot.yaw_rad);
+                bot.last_pos_g = bot.pos_g;
+                equip_bot_for_round(bot);
+                assign_bot_goal(bot, pick_bot_goal(bot), true);
+            }
         }
     }
 
@@ -2319,7 +2399,7 @@ void CsMatchSystem::step_bots(
         } else if (bot.los_check_timer <= 0.0f) {
             bot.los_check_timer = kBotLosCheckIntervalS;
 
-            if (player_alive && player_team != kCsTeamNone && player_team != bot.team) {
+            if (player_alive && (deathmatch_ffa_ || (player_team != kCsTeamNone && player_team != bot.team))) {
                 const f32 dist_sq = vec_len_sq(math::sub(bot_eye, player_eye_g));
                 if (dist_sq <= kBotMaxSightRangeSq && dist_sq < best_enemy_dist * best_enemy_dist &&
                     !is_line_blocked_by_smoke(bot_eye, player_eye_g) &&
@@ -2333,7 +2413,7 @@ void CsMatchSystem::step_bots(
             }
 
             for (const auto& other : bots_) {
-                if (!other.alive || other.id == bot.id || other.team == bot.team) {
+                if (!other.alive || other.id == bot.id || (!deathmatch_ffa_ && other.team == bot.team)) {
                     continue;
                 }
                 const Vec3 other_eye{other.pos_g.x, other.pos_g.y, other.pos_g.z + kEyeHeightOffset};
@@ -2358,7 +2438,7 @@ void CsMatchSystem::step_bots(
         } else if (bot.cached_enemy_visible) {
             const f32 max_sight_sq = max_sight_range * max_sight_range;
             if (bot.cached_enemy_is_player) {
-                if (player_alive && player_team != kCsTeamNone && player_team != bot.team) {
+                if (player_alive && (deathmatch_ffa_ || (player_team != kCsTeamNone && player_team != bot.team))) {
                     const f32 dist_sq = vec_len_sq(math::sub(bot_eye, player_eye_g));
                     if (dist_sq <= kBotMaxSightRangeSq && dist_sq < max_sight_sq) {
                         has_enemy = true;
@@ -2371,7 +2451,7 @@ void CsMatchSystem::step_bots(
                 }
             } else if (bot.cached_enemy_bot_id >= 0) {
                 const CsBot* target_bot = find_bot(bot.cached_enemy_bot_id);
-                if (target_bot != nullptr && target_bot->alive && target_bot->team != bot.team) {
+                if (target_bot != nullptr && target_bot->alive && (deathmatch_ffa_ || target_bot->team != bot.team)) {
                     const Vec3 target_eye{target_bot->pos_g.x, target_bot->pos_g.y, target_bot->pos_g.z + kEyeHeightOffset};
                     const f32 dist_sq = vec_len_sq(math::sub(bot_eye, target_eye));
                     if (dist_sq <= kBotMaxSightRangeSq && dist_sq < max_sight_sq) {
@@ -2547,7 +2627,7 @@ void CsMatchSystem::step_bots(
                     if (best_enemy_dist <= wstats.max_range) {
                         bot.fire_cooldown = wstats.fire_interval * rof_scale;
                         fired_this_tick = true;
-                        push_sound(out_events, wstats.fire_sound, bot.pos_g, 0.8f, true);
+                        push_sound(out_events, resolve_bot_sound(wstats.fire_sound), bot.pos_g, 0.8f, true);
                         if (enemy_is_player) {
                             out_events.player_damaged = true;
                             out_events.player_damage += wstats.damage;
@@ -2564,12 +2644,12 @@ void CsMatchSystem::step_bots(
                     if (bot.clip <= 0) {
                         bot.reload_timer = kBotReloadDurationS;
                         bot.anim_state = CsBotAnimState::Reload;
-                        push_sound(out_events, "items/9mmclip1.wav", bot.pos_g, 0.75f, true);
+                        push_sound(out_events, resolve_bot_sound("items/9mmclip1.wav"), bot.pos_g, 0.75f, true);
                     } else {
                         bot.clip -= 1;
                         bot.fire_cooldown = wstats.fire_interval * rof_scale;
                         fired_this_tick = true;
-                        push_sound(out_events, wstats.fire_sound, bot.pos_g, 0.88f, true);
+                        push_sound(out_events, resolve_bot_sound(wstats.fire_sound), bot.pos_g, 0.88f, true);
                         alert_sound(bot.pos_g, bot.team, 900.0f);
 
                         // Controlled 3-5 shot bursts for automatic rifles/SMGs
@@ -2604,7 +2684,7 @@ void CsMatchSystem::step_bots(
                         if (bot.clip <= 0) {
                             bot.reload_timer = kBotReloadDurationS;
                             bot.anim_state = CsBotAnimState::Reload;
-                            push_sound(out_events, "items/9mmclip1.wav", bot.pos_g, 0.75f, true);
+                            push_sound(out_events, resolve_bot_sound("items/9mmclip1.wav"), bot.pos_g, 0.75f, true);
                         }
                     }
                 }
@@ -2835,6 +2915,7 @@ bool CsMatchSystem::damage_bot(
     bot->health -= effective_dmg;
     bot->los_check_timer = 0.0f;
     if (bot->health > 0.0f) {
+        push_sound(out_events, deathmatch_ffa_ ? "player/pl_pain2.wav" : "player/bhit_flesh-1.wav", bot->pos_g, 0.85f, true);
         return false;
     }
 
@@ -2866,7 +2947,7 @@ bool CsMatchSystem::damage_bot(
     );
 
     const char* die_snd = kDeathSounds[next_rand() % kDeathSounds.size()];
-    push_sound(out_events, die_snd, bot->pos_g, 0.9f, true);
+    push_sound(out_events, resolve_bot_sound(die_snd), bot->pos_g, 0.9f, true);
     drop_bot_gear(*bot, col);
     return true;
 }

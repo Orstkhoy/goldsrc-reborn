@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [What's New in v0.9.6](#whats-new-in-v096--modern-launcher-redesign-friends-tab-bug-reporter--window-title-fix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [What's New in v0.9.6.1](#whats-new-in-v0961--gameplay-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -44,14 +44,24 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.6-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.9.6-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
-| **Linux x64** | `goldsrc-reborn-v0.9.6-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.6-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.6.1-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.9.6.1-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
+| **Linux x64** | `goldsrc-reborn-v0.9.6.1-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.6.1-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
+
+## What's New in `v0.9.6.1` — Gameplay Hotfix
+
+Fixes all **5 gameplay bug reports** (`#1`–`#5`) from `v0.9.6` across Half-Life 1 Deathmatch (`crossfire`) and Counter-Strike 1.6 (`cs_assault`):
+
+- **Fixed HL1 Deathmatch Hitscan Bot Kills, Damage Feedback & Gunfire Audio (`#1`):** Enabled hitscan bullet detection against offline bots in Half-Life 1 Deathmatch (previously only explosives could kill them), added Free-For-All bot combat with authentic `/valve/sound/` weapon, reload, and pain/death audio fallbacks, and emitted audible hit feedback on non-lethal shots.
+- **Fixed Player & Bot Spawnpoint Rotation (`#2`):** Player respawns and individual bot respawns (every 3 seconds in HL1 Deathmatch) now rotate across `info_player_deathmatch` spawn points—avoiding the previous spot and nearby bots—instead of always respawning at the exact same coordinates.
+- **Removed Stray Barney on `crossfire` (`#3`):** Respected GoldSrc `SF_NOTDEATHMATCH` (`spawnflags & 2048`) and suppressed `monster_*` NPCs on Deathmatch maps by default (`mp_allowmonsters 0`), preventing `monster_barney` from spawning on `crossfire`.
+- **Fixed MP5 9mm AR Grenade Ammo Pickups (`#4`):** Mapped `ammo_argrenades` / `ammo_mp5grenades` to a dedicated `Mp5GrenadeAmmo` pickup so picking up AR grenade ammo properly refills the MP5's underbarrel grenade launcher (`+2`, up to `10`) instead of adding hand grenades.
+- **Removed Non-Vanilla CS 1.6 Crosshair Hit/Kill Indicator (`#5`):** Disabled the crosshair hitmarker by default (`cl_hitmarker 0`) to match authentic Counter-Strike 1.6 and Half-Life 1 HUD behavior.
 
 ## What's New in `v0.9.6` — Modern Launcher Redesign, Friends Tab, Bug Reporter & Window Title Fix
 

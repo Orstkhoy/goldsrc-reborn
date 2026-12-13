@@ -127,6 +127,7 @@ public:
     );
     [[nodiscard]] int mp5_grenades() const noexcept { return mp5_grenades_; }
     void set_mp5_grenades(int n) noexcept { mp5_grenades_ = (n < 0) ? 0 : (n > 10 ? 10 : n); }
+    bool give_mp5_grenades(int amount);
     [[nodiscard]] f32 zoom_fov() const noexcept { return zoom_fov_; }
     [[nodiscard]] bool is_zoomed() const noexcept { return zoom_fov_ > 1.0f; }
     [[nodiscard]] bool rpg_laser_on() const noexcept { return rpg_laser_on_; }
