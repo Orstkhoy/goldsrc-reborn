@@ -1930,6 +1930,7 @@ struct LauncherLayoutMetrics {
     // Friends tab
     Rect2D profile_card{};
     Rect2D copy_tag_btn{};
+    Rect2D edit_name_btn{};
     Rect2D add_friend_btn{};
     Rect2D add_input_box{};
     Rect2D add_submit_btn{};
@@ -2013,13 +2014,15 @@ LauncherLayoutMetrics compute_launcher_layout(const LauncherState& st, f32 sw, f
         m.profile_card = {cx, pad, cw, 88.0f * s};
         const f32 pbtn_h = 36.0f * s;
         const f32 pbtn_y = m.profile_card.y + (m.profile_card.h - pbtn_h) * 0.5f;
-        const f32 add_w = 188.0f * s;
-        const f32 copy_w = 140.0f * s;
-        m.add_friend_btn = {cx + cw - add_w - 20.0f * s, pbtn_y, add_w, pbtn_h};
-        m.copy_tag_btn = {m.add_friend_btn.x - copy_w - 10.0f * s, pbtn_y, copy_w, pbtn_h};
+        const f32 add_w = 184.0f * s;
+        const f32 copy_w = 122.0f * s;
+        const f32 edit_w = 122.0f * s;
+        m.add_friend_btn = {cx + cw - add_w - 16.0f * s, pbtn_y, add_w, pbtn_h};
+        m.copy_tag_btn = {m.add_friend_btn.x - copy_w - 8.0f * s, pbtn_y, copy_w, pbtn_h};
+        m.edit_name_btn = {m.copy_tag_btn.x - edit_w - 8.0f * s, pbtn_y, edit_w, pbtn_h};
 
         f32 cur_y = m.profile_card.y + m.profile_card.h + 16.0f * s;
-        if (st.add_friend_input_active) {
+        if (st.add_friend_input_active || st.edit_name_input_active) {
             const f32 bar_h = 46.0f * s;
             const f32 sub_w = 108.0f * s;
             const f32 can_w = 96.0f * s;
@@ -2282,15 +2285,18 @@ void HudRenderer::draw_launcher(const LauncherState& st) {
                   st.relay_connected ? "ONLINE  |  RELAY CONNECTED" : "ONLINE  |  LOCAL & LAN FRIENDS",
                   0.56f, 0.72f, 0.86f, 0.92f);
 
+        draw_pill_btn(lo.edit_name_btn, "EDIT NAME", st.edit_name_input_active, lo.edit_name_btn.contains(st.mouse_x, st.mouse_y));
         draw_pill_btn(lo.copy_tag_btn, "COPY TAG", false, lo.copy_tag_btn.contains(st.mouse_x, st.mouse_y));
         draw_pill_btn(lo.add_friend_btn, "+ ADD FRIEND / CODE", true, lo.add_friend_btn.contains(st.mouse_x, st.mouse_y));
 
         // Inline Add Friend / Join Code bar
-        if (st.add_friend_input_active) {
+        if (st.add_friend_input_active || st.edit_name_input_active) {
             draw_rect(lo.add_input_box.x, lo.add_input_box.y, lo.add_input_box.w, lo.add_input_box.h, 0.06f, 0.08f, 0.12f, 1.0f);
             draw_card_border(lo.add_input_box, 0.28f, 0.56f, 0.96f, 1.0f);
             const std::string prompt = st.add_friend_input.empty()
-                ? "TYPE NAME#1234 OR GSR-XXXX-XXXX-XXXXX INVITE CODE..."
+                ? (st.edit_name_input_active
+                    ? "TYPE NEW NICKNAME AND PRESS ENTER..."
+                    : "TYPE NAME#1234 OR GSR-XXXX-XXXX-XXXXX INVITE CODE...")
                 : (st.add_friend_input + "_");
             draw_text(lo.add_input_box.x + 14.0f * s, lo.add_input_box.y + 15.0f * s, 0.78f * s,
                       clip_text_to_width(prompt, lo.add_input_box.w - 24.0f * s, 0.78f * s),
@@ -2474,9 +2480,10 @@ LauncherHit HudRenderer::hit_test_launcher(const LauncherState& st, f32 mouse_x,
             }
         }
     } else if (st.active_tab == LauncherTab::Friends) {
+        if (lo.edit_name_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::ToggleEditName, 0};
         if (lo.copy_tag_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::CopyFriendTag, 0};
         if (lo.add_friend_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::ToggleAddFriend, 0};
-        if (st.add_friend_input_active) {
+        if (st.add_friend_input_active || st.edit_name_input_active) {
             if (lo.add_submit_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::SubmitAddFriend, 0};
             if (lo.add_cancel_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::CancelAddFriend, 0};
         }

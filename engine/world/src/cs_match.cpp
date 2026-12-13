@@ -2262,6 +2262,90 @@ void CsMatchSystem::drop_bot_gear(CsBot& bot, const physics::BspCollisionWorld* 
     }
 }
 
+
+bool CsMatchSystem::step_bot_plant(
+    CsBot& bot,
+    const physics::BspCollisionWorld& col,
+    bool nearby_threat,
+    f32 dt,
+    CsMatchEvents& out_events
+) {
+    bool in_or_near_site = is_in_bomb_site(bot.pos_g);
+    if (!in_or_near_site) {
+        for (const auto& site : bomb_sites_) {
+            if (bot.pos_g.x >= site.mins_g.x - 32.0f && bot.pos_g.x <= site.maxs_g.x + 32.0f &&
+                bot.pos_g.y >= site.mins_g.y - 32.0f && bot.pos_g.y <= site.maxs_g.y + 32.0f &&
+                bot.pos_g.z >= site.mins_g.z - 48.0f && bot.pos_g.z <= site.maxs_g.z + 64.0f) {
+                in_or_near_site = true;
+                break;
+            }
+        }
+    }
+    if (bot.team == kCsTeamT && bot.has_c4 && !bomb_.c4_planted && !nearby_threat && in_or_near_site) {
+        bot.weapon_worldmodel = "models/w_c4.mdl";
+        bot.crouching = true;
+        bot.anim_state = CsBotAnimState::Plant;
+        if (bot.plant_timer <= 0.0f) {
+            push_sound(out_events, "weapons/c4_plant.wav", bot.pos_g, 0.9f, true);
+        }
+        bot.plant_timer += dt;
+        if (bot.plant_timer >= kC4PlantDurationS) {
+            bot.plant_timer = 0.0f;
+            bot.has_c4 = false;
+            bot.crouching = false;
+            bot.weapon_worldmodel = weapon_stats_for(bot.weapon_classname).worldmodel;
+            bomb_.c4_planted = true;
+            Vec3 c4_floor{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z - 34.0f};
+            if (col.valid()) {
+                const auto ftr = col.trace_hull(bot.pos_g, {bot.pos_g.x, bot.pos_g.y, bot.pos_g.z - 128.0f}, 0u);
+                if (ftr.fraction < 1.0f) {
+                    c4_floor = {ftr.end_pos.x, ftr.end_pos.y, ftr.end_pos.z + 1.5f};
+                }
+            }
+            bomb_.c4_pos_g = c4_floor;
+            bomb_.c4_timer_s = c4_duration_s_;
+            bomb_.c4_beep_timer_s = 1.0f;
+            out_events.bomb_planted = true;
+            push_sound(out_events, "radio/bombpl.wav", bot.pos_g, 1.0f, false);
+            out_events.hud_messages.push_back("The bomb has been planted!");
+        }
+        return true;
+    }
+    bot.plant_timer = 0.0f;
+    return false;
+}
+
+bool CsMatchSystem::step_bot_defuse(
+    CsBot& bot,
+    bool nearby_threat,
+    f32 dt,
+    CsMatchEvents& out_events
+) {
+    if (bot.team == kCsTeamCT && bomb_.c4_planted && !nearby_threat &&
+        vec_dist(bot.pos_g, bomb_.c4_pos_g) <= (kC4DefuseRange + 24.0f)) {
+        bot.crouching = true;
+        bot.anim_state = CsBotAnimState::Defuse;
+        if (bot.defuse_timer <= 0.0f) {
+            push_sound(out_events, "weapons/c4_disarm.wav", bomb_.c4_pos_g, 0.9f, true);
+        }
+        bot.defuse_timer += dt;
+        const f32 needed = bot.has_defuse_kit ? kC4DefuseKitS : kC4DefuseNoKitS;
+        if (bot.defuse_timer >= needed) {
+            bot.defuse_timer = 0.0f;
+            bot.crouching = false;
+            bomb_.c4_planted = false;
+            bomb_.defusing_active = false;
+            bomb_.defuse_progress = 0.0f;
+            out_events.bomb_defused = true;
+            push_sound(out_events, "radio/bombdef.wav", bomb_.c4_pos_g, 1.0f, false);
+            out_events.hud_messages.push_back("The bomb has been defused!");
+        }
+        return true;
+    }
+    bot.defuse_timer = 0.0f;
+    return false;
+}
+
 void CsMatchSystem::step_bots(
     const physics::BspCollisionWorld& col,
     Vec3 player_pos_g,
@@ -2513,63 +2597,12 @@ void CsMatchSystem::step_bots(
             }
         }
 
-        // T bot planting C4 inside a bomb site
-        if (bot.team == kCsTeamT && bot.has_c4 && !bomb_.c4_planted && !has_enemy && is_in_bomb_site(bot.pos_g)) {
+        const bool nearby_threat = has_enemy && (best_enemy_dist < 420.0f);
+        if (step_bot_plant(bot, col, nearby_threat, safe_dt, out_events)) {
             busy_with_objective = true;
-            bot.weapon_worldmodel = "models/w_c4.mdl";
-            bot.crouching = true;
-            bot.anim_state = CsBotAnimState::Plant;
-            if (bot.plant_timer <= 0.0f) {
-                push_sound(out_events, "weapons/c4_plant.wav", bot.pos_g, 0.9f, true);
-            }
-            bot.plant_timer += safe_dt;
-            if (bot.plant_timer >= kC4PlantDurationS) {
-                bot.plant_timer = 0.0f;
-                bot.has_c4 = false;
-                bot.crouching = false;
-                bot.weapon_worldmodel = wstats.worldmodel;
-                bomb_.c4_planted = true;
-                Vec3 c4_floor{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z - 34.0f};
-                if (col.valid()) {
-                    const auto ftr = col.trace_hull(bot.pos_g, {bot.pos_g.x, bot.pos_g.y, bot.pos_g.z - 128.0f}, 0u);
-                    if (ftr.fraction < 1.0f) {
-                        c4_floor = {ftr.end_pos.x, ftr.end_pos.y, ftr.end_pos.z + 1.5f};
-                    }
-                }
-                bomb_.c4_pos_g = c4_floor;
-                bomb_.c4_timer_s = c4_duration_s_;
-                bomb_.c4_beep_timer_s = 1.0f;
-                out_events.bomb_planted = true;
-                push_sound(out_events, "radio/bombpl.wav", bot.pos_g, 1.0f, false);
-                out_events.hud_messages.push_back("The bomb has been planted!");
-            }
-        } else {
-            bot.plant_timer = 0.0f;
         }
-
-        // CT bot defusing planted C4
-        if (bot.team == kCsTeamCT && bomb_.c4_planted && !has_enemy &&
-            vec_dist(bot.pos_g, bomb_.c4_pos_g) <= kC4DefuseRange) {
+        if (step_bot_defuse(bot, nearby_threat, safe_dt, out_events)) {
             busy_with_objective = true;
-            bot.crouching = true;
-            bot.anim_state = CsBotAnimState::Defuse;
-            if (bot.defuse_timer <= 0.0f) {
-                push_sound(out_events, "weapons/c4_disarm.wav", bomb_.c4_pos_g, 0.9f, true);
-            }
-            bot.defuse_timer += safe_dt;
-            const f32 needed = bot.has_defuse_kit ? kC4DefuseKitS : kC4DefuseNoKitS;
-            if (bot.defuse_timer >= needed) {
-                bot.defuse_timer = 0.0f;
-                bot.crouching = false;
-                bomb_.c4_planted = false;
-                bomb_.defusing_active = false;
-                bomb_.defuse_progress = 0.0f;
-                out_events.bomb_defused = true;
-                push_sound(out_events, "radio/bombdef.wav", bomb_.c4_pos_g, 1.0f, false);
-                out_events.hud_messages.push_back("The bomb has been defused!");
-            }
-        } else {
-            bot.defuse_timer = 0.0f;
         }
 
         // CT bot tagging nearby unrescued hostage

@@ -3292,6 +3292,7 @@ int cs_weapon_buy_category(const world::DynamicWeaponDef& d) noexcept {
         d.classname == "weapon_mac10" || d.classname == "weapon_p90" ||
         d.classname == "weapon_ump45") return 3; // SMG
     if (d.classname == "weapon_m249") return 5; // Machine Guns
+    if (d.classname == "weapon_shield") return 8; // CT Tactical Shield (Equipment)
     if (d.hud_slot == 1) return 4; // Rifles
     return 8; // Equipment / Grenades
 }
@@ -3326,7 +3327,7 @@ void Engine::buy_menu_move(int delta) noexcept {
         }
         n = std::max(1, count + 1); // +1 for 0. Back
     } else if (buy_menu_category_ == 8) {
-        n = 7; // 6 equipment items + 0. Back
+        n = (cs_player_team_ == 2) ? 8 : 6; // CT: 7 items + Back; T: 5 items + Back
     }
     buy_menu_selected_ = (buy_menu_selected_ + delta + n) % n;
 }
@@ -3436,6 +3437,14 @@ bool Engine::buy_menu_select_number(int num) {
             play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
             return true;
         }
+        if (num == 7 && cs_player_team_ == 2 && mod_arsenal_.buy_weapon("weapon_shield", cs_player_team_)) {
+            last_bought_primary_ = "weapon_shield";
+            buy_menu_open_ = false;
+            buy_menu_category_ = 0;
+            upload_active_viewmodel();
+            play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
+            return true;
+        }
         play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
         return false;
     }
@@ -3471,7 +3480,8 @@ bool Engine::buy_menu_confirm() {
         return buy_menu_select_number(buy_menu_selected_ + 1);
     }
     if (buy_menu_category_ == 8) {
-        if (buy_menu_selected_ == 6) return buy_menu_select_number(0);
+        const int eq_count = (cs_player_team_ == 2) ? 7 : 5;
+        if (buy_menu_selected_ >= eq_count) return buy_menu_select_number(0);
         return buy_menu_select_number(buy_menu_selected_ + 1);
     }
     const auto all = mod_arsenal_.buy_catalog(cs_player_team_);
@@ -3519,6 +3529,19 @@ void Engine::team_menu_select(int option) {
     cs_spectating_ = to_spec;
     if (!to_spec) {
         cs_player_team_ = next_team;
+    }
+    if (net_client_.is_connected()) {
+        const net::TeamId tid = to_spec
+            ? net::TeamId::Spectator
+            : ((next_team == 2u) ? net::TeamId::Blue : net::TeamId::Red);
+        net_client_.send_team_select(tid);
+        if (!to_spec) {
+            mod_arsenal_.reset_loadout(cs_player_team_);
+            upload_active_viewmodel();
+        }
+        console_.print(to_spec ? "Joined Spectator." : (next_team == 2u ? "Joined Counter-Terrorists." : "Joined Terrorists."));
+        play_ui_sound(true);
+        return;
     }
     if (team_changed && has_world_ && !player_dead_) {
         // Authentic CS 1.6: switching teams while alive slays the player & drops carried weapon/C4
@@ -4407,7 +4430,10 @@ Result<bool> Engine::host_lan_server(u16 port, u32 max_players, std::string host
     scfg.spawn_yaw = world_info_.spawn_yaw_radians;
 
     const std::string mode_str = formats::to_lower_ascii(console_.get_string("mp_gamemode", "dm"));
-    if (mode_str == "tdm" || mode_str == "team" || mode_str == "1") {
+    if (mod_manifest_.kind == formats::ModKind::CounterStrike && mode_str != "coop" && mode_str != "2") {
+        // CS 1.6 is always team-based (T vs CT) so players never default to Spectator/TeamNone (#8)
+        scfg.game_mode = net::GameMode::TeamDeathmatch;
+    } else if (mode_str == "tdm" || mode_str == "team" || mode_str == "1") {
         scfg.game_mode = net::GameMode::TeamDeathmatch;
     } else if (mode_str == "coop" || mode_str == "2") {
         scfg.game_mode = net::GameMode::Coop;
@@ -4447,6 +4473,7 @@ Result<bool> Engine::host_lan_server(u16 port, u32 max_players, std::string host
     if (!mp_spawn_points_.empty()) {
         net_server_.set_spawn_points(mp_spawn_points_);
     }
+    net_server_.set_move_params(player_.params());
 
     const u16 actual_port = net_server_.bound_port();
     net_client_.set_interp_delay(console_.get_float("cl_interp", 0.05f));
@@ -6601,7 +6628,11 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     world::WeaponFireEvent fire_ev{};
     std::string aux_sound;
     bool fired = false;
+    std::string pre_step_mod_cls;
     if (mod_arsenal_.is_active()) {
+        if (const auto* pre_d = mod_arsenal_.active_def()) {
+            pre_step_mod_cls = pre_d->classname;
+        }
         world::ModFireEvent mev{};
         const bool cs_block_weapons = buy_menu_open_ || (is_cs_mode && (cs_round_.is_freeze_time() || cs_match_.planting_active() || cs_match_.defusing_active()));
         fired = mod_arsenal_.step(
@@ -6672,9 +6703,11 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                 -look_g.z * fire_ev.pushback_speed
             });
         }
-        const std::string active_mod_cls = (mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr)
-            ? mod_arsenal_.active_def()->classname
-            : std::string{};
+        const std::string active_mod_cls = !pre_step_mod_cls.empty()
+            ? pre_step_mod_cls
+            : ((mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr)
+                ? mod_arsenal_.active_def()->classname
+                : std::string{});
         const bool is_cs_nade = is_cs_mode && (
             active_mod_cls == "weapon_hegrenade" ||
             active_mod_cls == "weapon_flashbang" ||
@@ -7206,6 +7239,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     // Sync multiplayer voice settings & drain incoming ADPCM voice packets into AudioEngine
     audio_.set_voice_scale(console_.get_float("voice_scale", 1.0f));
     if (net_server_.is_running()) {
+        net_server_.set_move_params(player_.params());
         net_server_.set_voice_enabled(console_.get_bool("sv_voiceenable", true));
         net_server_.set_alltalk(console_.get_bool("sv_alltalk", false));
     }
@@ -7598,11 +7632,15 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                             "2. KEVLAR + HELMET  ($1000)",
                             "3. FLASHBANG  ($200)",
                             "4. HE GRENADE  ($300)",
-                            "5. SMOKE GRENADE  ($300)",
-                            "6. DEFUSAL KIT  ($200)",
-                            "0. BACK"
+                            "5. SMOKE GRENADE  ($300)"
                         };
-                        st.buy_preview_name = (buy_menu_selected_ >= 0 && buy_menu_selected_ < 6)
+                        if (cs_player_team_ == 2) {
+                            st.buy_menu_items.push_back("6. DEFUSAL KIT  ($200)");
+                            st.buy_menu_items.push_back("7. TACTICAL SHIELD  ($2200)");
+                        }
+                        st.buy_menu_items.push_back("0. BACK");
+                        const int eq_count = (cs_player_team_ == 2) ? 7 : 5;
+                        st.buy_preview_name = (buy_menu_selected_ >= 0 && buy_menu_selected_ < eq_count)
                             ? st.buy_menu_items[static_cast<std::size_t>(buy_menu_selected_)]
                             : "BACK TO CATEGORIES";
                         st.buy_preview_price = "$" + std::to_string(mod_arsenal_.money()) + " AVAILABLE";
@@ -7712,7 +7750,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         st.flash_b = flash_rgba_[2];
         st.flash_a = flash_rgba_[3];
         st.show_crosshair = console_.get_bool("crosshair", true) && !player_dead_;
-        st.show_use_prompt = world_sim_.has_nearby_usable() && !player_dead_;
+        st.show_use_prompt = (mod_manifest_.kind != formats::ModKind::CounterStrike) && world_sim_.has_nearby_usable() && !player_dead_;
         st.on_ladder = player_.is_on_ladder();
         st.water_level = player_.water_level();
         st.noclip = player_.is_noclip();
@@ -7759,6 +7797,10 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 st.frags = static_cast<int>(ls->frags);
                 st.deaths = static_cast<int>(ls->deaths);
                 st.mp_spectating = (ls->flags & net::kStateSpectating) != 0u;
+                if (st.is_cstrike && !st.mp_spectating) {
+                    if (ls->team == net::TeamId::Red) cs_player_team_ = 1u;
+                    else if (ls->team == net::TeamId::Blue) cs_player_team_ = 2u;
+                }
             }
 
             if (st.show_scoreboard) {

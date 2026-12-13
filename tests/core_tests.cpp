@@ -4286,6 +4286,111 @@ void test_v0963_physics_and_map_hotfix() {
     }
 }
 
+
+void test_v097_multiplayer_and_cs_overhaul() {
+    // 1. Issue #8: NetServer enforces CS 1.6 PlayerMoveParams (no HL1 Shift-sprint) & TDM teams
+    {
+        gsr::physics::BspCollisionWorld col;
+        gsr::net::NetServer srv;
+        gsr::net::ServerConfig cfg{};
+        cfg.port = 0;
+        cfg.game_mode = gsr::net::GameMode::TeamDeathmatch;
+        cfg.map_name = "de_dust2";
+        auto sr = srv.start(cfg);
+        expect(static_cast<bool>(sr), "v0.9.7: NetServer starts in CS 1.6 TeamDeathmatch mode");
+
+        gsr::physics::PlayerMoveParams cs_params{};
+        cs_params.cs_movement = true;
+        cs_params.max_speed = 250.0f;
+        cs_params.weapon_max_speed = 250.0f;
+        cs_params.sv_accelerate = 5.0f;
+        srv.set_move_params(cs_params);
+
+        gsr::net::NetClient cli;
+        auto cr = cli.connect(gsr::net::NetAddress::loopback(srv.bound_port()), "Lecha", 0.0, "", "urban");
+        expect(static_cast<bool>(cr), "v0.9.7: NetClient connects to CS 1.6 server");
+
+        gsr::f64 t = 0.0;
+        for (int i = 0; i < 60 && !cli.is_connected(); ++i) {
+            t += 0.016;
+            srv.tick(col, t, 0.016f);
+            cli.poll(t);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        expect(cli.is_connected(), "v0.9.7: Client completes handshake");
+        if (cli.is_connected()) {
+            for (int i = 0; i < 20 && cli.local_player_state() == nullptr; ++i) {
+                t += 0.025;
+                srv.tick(col, t, 0.025f);
+                cli.poll(t);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            const auto* ls = cli.local_player_state();
+            expect(ls != nullptr && (ls->team == gsr::net::TeamId::Red || ls->team == gsr::net::TeamId::Blue),
+                   "v0.9.7: CS 1.6 multiplayer assigns player to T/CT team (not Spectator/None)");
+            cli.send_team_select(gsr::net::TeamId::Blue);
+            for (int i = 0; i < 25; ++i) {
+                t += 0.016;
+                cli.send_user_cmd({}, 0, 0.016f, t);
+                srv.tick(col, t, 0.016f);
+                cli.poll(t);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            ls = cli.local_player_state();
+            expect(ls != nullptr && ls->team == gsr::net::TeamId::Blue,
+                   "v0.9.7: TeamSelect switches multiplayer player to CT cleanly");
+        }
+        cli.disconnect();
+        srv.stop();
+    }
+
+    // 2. Issue #18: CT Tactical Shield is CT-only in ModArsenal and pairs with any Pistol
+    {
+        gsr::world::ModArsenal ars;
+        ars.configure(gsr::world::ModProfile::CounterStrike, gsr::world::build_cstrike_weapon_catalog());
+        ars.set_money(16000);
+        expect(!ars.buy_weapon("weapon_shield", 1u), "v0.9.7: Terrorists cannot buy CT Tactical Shield");
+        expect(ars.buy_weapon("weapon_shield", 2u), "v0.9.7: Counter-Terrorists can buy Tactical Shield");
+        expect(ars.buy_weapon("weapon_deagle", 2u), "v0.9.7: CT can buy a Pistol alongside Tactical Shield");
+    }
+
+    // 3. Issue #19: Bot C4 plant completes cleanly via step_bot_plant
+    {
+        gsr::formats::BspWorldMesh w{};
+        gsr::formats::BspSubmodelSpan sm{};
+        sm.model_index = 1;
+        sm.mins_goldsrc = {-128.0f, -128.0f, -32.0f};
+        sm.maxs_goldsrc = {128.0f, 128.0f, 128.0f};
+        w.submodels.push_back(sm);
+
+        gsr::formats::BspEntityData site{};
+        site.classname = "func_bomb_target";
+        site.kv = {{"classname", "func_bomb_target"}, {"model", "*1"}};
+        gsr::formats::BspEntityData tsp{};
+        tsp.classname = "info_player_deathmatch";
+        tsp.kv = {{"classname", "info_player_deathmatch"}, {"origin", "0 0 36"}};
+        gsr::formats::BspEntityData ctsp{};
+        ctsp.classname = "info_player_start";
+        ctsp.kv = {{"classname", "info_player_start"}, {"origin", "20 0 36"}};
+        w.entities = {site, tsp, ctsp};
+
+        gsr::world::CsMatchSystem cs;
+        cs.load_from_world(w);
+        (void)cs.add_bot(gsr::world::kCsTeamT, gsr::world::kCsTeamCT, true);
+        cs.reset_bots_for_new_round(false, 0u, gsr::world::kCsTeamCT);
+        gsr::physics::BspCollisionWorld empty_col;
+        gsr::world::CsMatchEvents mev{};
+        bool planted = false;
+        for (int i = 0; i < 100; ++i) {
+            mev = {};
+            cs.step_bots(empty_col, {5000.0f, 5000.0f, 0.0f}, {5000.0f, 5000.0f, 28.0f},
+                         gsr::world::kCsTeamCT, false, false, 0.05f, mev);
+            if (mev.bomb_planted) { planted = true; break; }
+        }
+        expect(planted && cs.c4_planted(), "v0.9.7: T bot carrying C4 inside bombsite plants C4 cleanly");
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -4335,10 +4440,11 @@ int main() {
     test_v0961_gameplay_hotfix();
     test_v0962_multiplayer_hotfix();
     test_v0963_physics_and_map_hotfix();
+    test_v097_multiplayer_and_cs_overhaul();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.9.6.3 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.9.7 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

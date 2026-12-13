@@ -5,6 +5,14 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 
 ---
 
+## `v0.9.7` — Multiplayer, Friends & CS 1.6 Overhaul *(2026-12-13)*
+- **CS 1.6 Multiplayer Physics & Team State (`#8`):** Added `NetServer::set_move_params()` and synced CS 1.6 `PlayerMoveParams` (`cs_movement = true`, Shift-walk, `sv_accelerate 5.0`) to the server so CS multiplayer no longer uses HL1 speed/Shift-sprint; defaulted CS 1.6 servers to `TeamDeathmatch` and wired `M` Team Select to `NetClient::send_team_select()` so players spawn on T/CT instead of showing up as Spectator.
+- **Launcher Edit Name & Working Friend Invites (`#8`):** Added an **EDIT NAME** button + inline nickname bar to the Launcher Friends profile card (persisted to `gsr_identity.json` and `name` CVar), fixed `FriendInvite` to generate a real `GSR-XXXX-XXXX-XXXXX` invite code with LAN IP + clipboard copy, and wired Launcher invite code submission to `join_by_invite_code()` closing cleanly into the match.
+- **CS 1.6 Grenades, Tactical Shield & Equipment Menu (`#18`):** Captured the active weapon classname before `ModArsenal::step()` auto-switches away on the last grenade so Flashbang, Smoke, and HE grenades all trigger their proper CS behavior and render `w_flashbang.mdl` / `w_smokegrenade.mdl` / `w_hegrenade.mdl` (never HL1 `w_grenade.mdl`); hid Defusal Kit for Terrorists and added CT-only **Tactical Shield** (`$2200`, Primary slot paired with any Pistol).
+- **Hide `[E] USE` Prompt in CS 1.6 (`#17`):** Suppressed the non-vanilla floating `[E] USE` HUD prompt when playing Counter-Strike 1.6.
+- **Grounded Slope Walking (`#20`):** Added GoldSrc `PM_WalkMove` ramp adhesion in `PlayerMove::step_slide_move()` so players walk up, down, and stand firmly on walkable ramps (`normal.z >= 0.7`) without sliding down while keeping surf ramps (`normal.z < 0.7`) untouched.
+- **Modular & Hardened Bot C4 Plant/Defuse (`#19`):** Extracted `CsMatchSystem::step_bot_plant()` and `CsMatchSystem::step_bot_defuse()`, added bombsite edge margin + nearby-threat check, and added automated `v0.9.7` regression tests.
+
 ## `v0.9.6.3` — Physics & Map Hotfix *(2026-12-13)*
 - **High-Resolution Windows Frame Limiter (`#14`):** Replaced `std::this_thread::sleep_for` (~15.6 ms Windows timer tick) in `pace_frame_if_capped()` with Win32 `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` + short spin finish so capped `fps_max` (e.g. `360`) hits its true target instead of locking around ~65 FPS.
 - **Surf Boosters & CS 1.6 Movement Physics (`#11`, `#16`):** Added `PlayerMove::apply_trigger_push_goldsrc()` which clears `on_ground` on upward pushes so `surf_ski_2`'s main-tower booster lifts players cleanly, caps continuous push smoothly at authored map speed instead of `8×` runaway acceleration (fixing the Mario tower booster), and applies authentic CS 1.6 `sv_accelerate = 5.0` by default in CS mode.

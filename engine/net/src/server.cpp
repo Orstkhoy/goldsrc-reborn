@@ -192,6 +192,15 @@ void NetServer::set_map_info(std::string map_name, Vec3 spawn_eye_yup, f32 spawn
     }
 }
 
+void NetServer::set_move_params(const physics::PlayerMoveParams& params) noexcept {
+    move_params_ = params;
+    for (auto& cl : clients_) {
+        if (cl.active) {
+            cl.move.set_params(move_params_);
+        }
+    }
+}
+
 void NetServer::set_spawn_points(std::vector<SpawnPoint> spawns) {
     spawn_points_ = std::move(spawns);
 }
@@ -321,6 +330,7 @@ void NetServer::spawn_player(ClientSlot& cl) {
         };
     }
 
+    cl.move.set_params(move_params_);
     cl.move.spawn_at_yup(chosen_eye, chosen_yaw);
     cl.move.set_noclip(cl.spectating);
     cl.weapons.reset_default_loadout();

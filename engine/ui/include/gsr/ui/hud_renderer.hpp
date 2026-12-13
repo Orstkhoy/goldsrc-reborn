@@ -228,7 +228,7 @@ struct LauncherGraphicRow {
 struct LauncherState {
     bool visible = false;
     LauncherTab active_tab = LauncherTab::Library;
-    std::string version_label = "v0.9.6.3";
+    std::string version_label = "v0.9.7";
     std::string backend_name = "DirectX 12";
     std::string resolution_label = "1280x720";
     std::string display_mode_label = "Windowed";
@@ -247,6 +247,7 @@ struct LauncherState {
     std::string local_display_name = "Player";
     bool relay_connected = false;
     bool add_friend_input_active = false;
+    bool edit_name_input_active = false;
     std::string add_friend_input;
     std::vector<LauncherFriendEntry> friends;
     std::vector<LauncherRequestEntry> incoming_requests;
@@ -272,6 +273,7 @@ enum class LauncherHitKind : u8 {
     SelectGameCard,       // index = game index
     AutoDetectSteam,
     CopyFriendTag,
+    ToggleEditName,
     ToggleAddFriend,
     SubmitAddFriend,
     CancelAddFriend,

@@ -333,6 +333,20 @@ void PlayerMove::step_slide_move(const BspCollisionWorld& world, f32 dt) noexcep
     } else {
         velocity_.z = down_vel.z;
     }
+
+    // GoldSrc PM_WalkMove ramp adhesion (#20): when walking on/down a walkable slope
+    // (normal.z >= 0.7), snap down to the ramp surface so the player walks smoothly
+    // instead of stepping off into air and sliding down the slope.
+    if (on_ground_ && velocity_.z <= 180.0f) {
+        const f32 snap_dist = std::min(step_size, 18.0f) + 2.0f;
+        const Vec3 snap_dest{origin_.x, origin_.y, origin_.z - snap_dist};
+        const TraceResult snap_tr = world.trace_hull(origin_, snap_dest, hull);
+        if (!snap_tr.all_solid && !snap_tr.start_solid &&
+            snap_tr.fraction < 1.0f && snap_tr.plane_normal.z >= 0.7f) {
+            origin_ = snap_tr.end_pos;
+            velocity_.z = 0.0f;
+        }
+    }
 }
 
 void PlayerMove::step_ladder_move(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept {
@@ -677,7 +691,13 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
         apply_friction(dt);
         accelerate(wish_dir, wish_speed, effective_accelerate(), dt);
         velocity_.z = 0.0f;
-        step_slide_move(world, dt);
+        if (wish_speed < 1e-3f &&
+            (velocity_.x * velocity_.x + velocity_.y * velocity_.y) < 1.0f) {
+            velocity_.x = 0.0f;
+            velocity_.y = 0.0f;
+        } else {
+            step_slide_move(world, dt);
+        }
 
         const f32 dxy = std::sqrt(
             (origin_.x - before.x) * (origin_.x - before.x) +

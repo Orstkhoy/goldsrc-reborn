@@ -135,6 +135,11 @@ This document defines the exact scope, target modules, and acceptance criteria f
 ### `v0.8.21` — Major Performance & Optimization Pass *(Shipped)*
 - Batched Vulkan texture uploads + hardware `vkCmdBlitImage` mipmaps, `DEVICE_LOCAL` VRAM world buffers, view-frustum culling, cached `.mdl` sequence IDs, dynamic batch merging, zero-alloc MDL10 stack bone evaluation, staggered 13 Hz bot LOS, and `r_speeds 1` live renderer profiler.
 
+### `v0.9.7` — Multiplayer, Friends & CS 1.6 Overhaul *(Shipped)*
+- **CS 1.6 Multiplayer Physics, Teams & Launcher Friends (`engine/net/`, `engine/runtime/`, `engine/ui/`, `platform/desktop/main.cpp`):** Synced CS 1.6 `PlayerMoveParams` into `NetServer`, defaulted CS 1.6 servers to team mode with working `M` Team Select, added Launcher **Edit Name**, and fixed Friend Invites (`#8`).
+- **CS 1.6 Grenades, Tactical Shield, Buy Menu & HUD (`engine/world/src/mod_weapons.cpp`, `engine/runtime/src/engine.cpp`):** Fixed Flashbang/Smoke grenade throw routing + authentic `w_*.mdl` models, hid Defusal Kit for Terrorists, added CT Tactical Shield (`#18`), and hid `[E] USE` prompt in CS 1.6 (`#17`).
+- **Slope Walking & Bot C4 Plant/Defuse (`engine/physics/src/player_move.cpp`, `engine/world/src/cs_match.cpp`):** Added GoldSrc ramp adhesion for walkable slopes (`#20`) and extracted/hardened `step_bot_plant()` / `step_bot_defuse()` (`#19`).
+
 ### `v0.9.6.3` — Physics & Map Hotfix *(Shipped)*
 - **Windows High-Resolution Frame Limiter (`platform/desktop/main.cpp`):** Replaced coarse Win32 sleep pacing with `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` + spin finish (`#14`).
 - **Surf Boosters, `sv_stepsize` & CS 1.6 Acceleration (`engine/physics/`, `engine/world/`, `engine/runtime/`):** Fixed upward `trigger_push` lift & Mario-tower speed cap (`#11`, `#16`), CS 1.6 `sv_accelerate 5.0` (`#11`), and `sv_stepsize` up to `4096` (`#12`).
@@ -182,16 +187,6 @@ This document defines the exact scope, target modules, and acceptance criteria f
 - **NVIDIA Streamline DLSS 5 (`v0.9.2`):** Runtime `sl.interposer.dll` / `kFeatureDLSS_NR` bridge on Windows DirectX 12 with offscreen pre-UI scene rendering, fullscreen HLSL depth-reprojection motion vectors (`R16G16_FLOAT`), automatic temporal resets, and in-settings `r_dlss5` toggle.
 
 ## Upcoming Releases
-
----
-
-### `v0.9.7` — Multiplayer & Friends Overhaul *(Milestone #1)*
-**Goal:** Make CS 1.6 and HL1 LAN/online multiplayer, team/spectator state, Launcher identity, and Friend invites rock-solid (`#8`, `#17`).
-
-- **Deliverables:**
-  - **CS 1.6 Multiplayer Parity (`#8`):** Authentic CS 1.6 movement/physics in multiplayer (no HL1 Shift-sprint), working `M` Team Select / CT & T spawn assignment, and accurate alive/spectator state across clients.
-  - **Launcher Profile & Friends Reliability (`#8`):** Editable player nickname in the Launcher Friends tab and reliable Friend invite / `Join` flows over `gsr_relay`.
-  - **CS 1.6 UX Polish (`#17`):** Suppress non-vanilla `[E] Use` prompts on CS 1.6 maps where appropriate.
 
 ---
 

@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.9.6.3"
+#define GSR_VERSION_LABEL "v0.9.7"
 #endif
 #define GSR_WIDEN_IMPL(x) L##x
 #define GSR_WIDEN(x) GSR_WIDEN_IMPL(x)
@@ -319,6 +319,7 @@ struct DesktopMenuController {
     gsr::ui::LauncherTab launcher_tab = gsr::ui::LauncherTab::Library;
     int launcher_selected_game = 0;
     bool launcher_add_friend_active = false;
+    bool launcher_edit_name_active = false;
     std::string launcher_add_friend_input;
     gsr::f32 launcher_mouse_x = -1.0f;
     gsr::f32 launcher_mouse_y = -1.0f;
@@ -470,6 +471,7 @@ struct DesktopMenuController {
             ls.local_display_name = ident.display_name;
             ls.relay_connected = engine.friends().is_relay_connected();
             ls.add_friend_input_active = launcher_add_friend_active;
+            ls.edit_name_input_active = launcher_edit_name_active;
             ls.add_friend_input = launcher_add_friend_input;
             for (const auto& req : engine.friends().incoming_requests()) {
                 ls.incoming_requests.push_back({req.from_account_id, req.from_name});
@@ -1240,7 +1242,7 @@ struct DesktopMenuController {
     }
 
     bool handle_launcher_char(gsr::runtime::Engine& engine, char ch) {
-        if (page != Page::Launcher || !open || !launcher_add_friend_active) return false;
+        if (page != Page::Launcher || !open || (!launcher_add_friend_active && !launcher_edit_name_active)) return false;
         if (ch >= 32 && ch <= 126 && launcher_add_friend_input.size() < 48u) {
             launcher_add_friend_input.push_back(ch);
             sync_to_engine(engine);
@@ -1249,7 +1251,7 @@ struct DesktopMenuController {
     }
 
     bool handle_launcher_backspace(gsr::runtime::Engine& engine) {
-        if (page != Page::Launcher || !open || !launcher_add_friend_active) return false;
+        if (page != Page::Launcher || !open || (!launcher_add_friend_active && !launcher_edit_name_active)) return false;
         if (!launcher_add_friend_input.empty()) {
             launcher_add_friend_input.pop_back();
             sync_to_engine(engine);
@@ -1263,15 +1265,33 @@ struct DesktopMenuController {
         while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.back()))) raw.pop_back();
         if (raw.empty()) {
             launcher_add_friend_active = false;
+            launcher_edit_name_active = false;
+            sync_to_engine(engine);
+            return;
+        }
+        if (launcher_edit_name_active) {
+            if (raw.size() > 24u) raw.resize(24u);
+            engine.friends().set_display_name(raw);
+            engine.console().set_cvar("name", raw);
+            engine.save_multiplayer_stores(".");
+            save_per_game_settings(engine);
+            status_notice = "NICKNAME UPDATED: " + engine.friends().identity().account_id;
+            launcher_add_friend_input.clear();
+            launcher_edit_name_active = false;
             sync_to_engine(engine);
             return;
         }
         gsr::net::NetAddress addr{};
         gsr::u16 tok = 0;
         if (gsr::net::parse_invite_link(raw, addr, tok) || gsr::net::decode_invite_code(raw, addr, tok)) {
-            const std::string host = addr.to_string();
-            engine.execute_command("connect " + host);
-            status_notice = "JOINING INVITE " + host;
+            auto jres = engine.join_by_invite_code(raw);
+            if (jres) {
+                page = Page::Main;
+                open = false;
+                status_notice = "JOINING INVITE " + addr.to_string();
+            } else {
+                status_notice = "JOIN FAILED: " + jres.error().message;
+            }
         } else {
             (void)engine.friends().send_friend_request(raw);
             engine.save_multiplayer_stores(".");
@@ -1294,6 +1314,7 @@ struct DesktopMenuController {
             case K::TabLibrary:
                 launcher_tab = gsr::ui::LauncherTab::Library;
                 launcher_add_friend_active = false;
+                launcher_edit_name_active = false;
                 break;
             case K::TabFriends:
                 launcher_tab = gsr::ui::LauncherTab::Friends;
@@ -1301,10 +1322,12 @@ struct DesktopMenuController {
             case K::TabGraphics:
                 launcher_tab = gsr::ui::LauncherTab::Graphics;
                 launcher_add_friend_active = false;
+                launcher_edit_name_active = false;
                 break;
             case K::TabBugReport:
                 launcher_tab = gsr::ui::LauncherTab::BugReport;
                 launcher_add_friend_active = false;
+                launcher_edit_name_active = false;
                 break;
             case K::SidebarQuit:
                 return true;
@@ -1356,8 +1379,14 @@ struct DesktopMenuController {
                 copy_text_to_clipboard(engine.friends().identity().account_id);
                 status_notice = "COPIED FRIEND TAG: " + engine.friends().identity().account_id;
                 break;
+            case K::ToggleEditName:
+                launcher_edit_name_active = !launcher_edit_name_active;
+                launcher_add_friend_active = false;
+                launcher_add_friend_input = launcher_edit_name_active ? engine.friends().identity().display_name : std::string{};
+                break;
             case K::ToggleAddFriend:
                 launcher_add_friend_active = !launcher_add_friend_active;
+                launcher_edit_name_active = false;
                 if (launcher_add_friend_active) launcher_add_friend_input.clear();
                 break;
             case K::SubmitAddFriend:
@@ -1365,6 +1394,7 @@ struct DesktopMenuController {
                 return false;
             case K::CancelAddFriend:
                 launcher_add_friend_active = false;
+                launcher_edit_name_active = false;
                 launcher_add_friend_input.clear();
                 break;
             case K::AcceptFriendRequest: {
@@ -1399,11 +1429,21 @@ struct DesktopMenuController {
             case K::FriendInvite: {
                 const auto frs = engine.friends().friends();
                 if (hit.index >= 0 && static_cast<std::size_t>(hit.index) < frs.size()) {
+                    if (!engine.is_hosting_server()) {
+                        status_notice = "HOST A SERVER FIRST TO INVITE " + frs[static_cast<std::size_t>(hit.index)].display_name;
+                        break;
+                    }
+                    const std::string code = engine.generate_active_invite_code();
+                    gsr::net::NetAddress host_addr{};
+                    gsr::u16 tok = 0;
+                    (void)gsr::net::decode_invite_code(code, host_addr, tok);
                     gsr::net::LobbyInvite inv{};
                     inv.map_name = engine.has_loaded_world() ? engine.loaded_world_info().map_name : "de_dust2";
-                    inv.server_address = "127.0.0.1:27015";
+                    inv.server_address = host_addr.to_string();
+                    inv.invite_code = code;
                     (void)engine.friends().send_invite(frs[static_cast<std::size_t>(hit.index)].account_id, inv);
-                    status_notice = "SENT INVITE TO " + frs[static_cast<std::size_t>(hit.index)].display_name;
+                    copy_text_to_clipboard(code);
+                    status_notice = "INVITED " + frs[static_cast<std::size_t>(hit.index)].display_name + " (CODE COPIED: " + code + ")";
                 }
                 break;
             }

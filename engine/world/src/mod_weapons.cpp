@@ -1197,6 +1197,36 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.range = 1024.0f;
         add(std::move(d));
     }
+    // CT Tactical Shield (Equipment, $2200, occupies Primary slot so CT can pair with any Pistol)
+    {
+        DynamicWeaponDef d{};
+        d.classname = "weapon_shield";
+        d.display_name = "TACTICAL SHIELD";
+        d.viewmodel_path = "models/shield/v_shield_usp.mdl";
+        d.worldmodel_path = "models/w_shield.mdl";
+        d.playermodel_path = "models/shield/p_shield_usp.mdl";
+        d.fire_sound = "sound/weapons/usp_unsil-1.wav";
+        d.reload_sound = "sound/weapons/usp_clipin.wav";
+        d.draw_sound = "sound/weapons/usp_slideback.wav";
+        d.hud_slot = 1u;
+        d.bucket_pos = 7u;
+        d.price = 2200;
+        d.kill_reward = 300;
+        d.team_mask = 2u; // CT only
+        d.automatic = false;
+        d.clip_size = 12;
+        d.max_reserve = 100;
+        d.damage = 30.0f;
+        d.armor_penetration = 0.50f;
+        d.fire_interval = 0.19f;
+        d.reload_time = 2.5f;
+        d.base_spread = 0.014f;
+        d.move_spread = 0.028f;
+        d.air_spread = 0.075f;
+        d.recoil_kick = 0.012f;
+        d.range = 4096.0f;
+        catalog.push_back(std::move(d));
+    }
 
     // -------------------------------------------------------------------------
     // Slot 5: Objective

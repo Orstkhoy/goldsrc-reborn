@@ -530,6 +530,9 @@ private:
     std::size_t dm_spawn_cursor_ = 0u;
     [[nodiscard]] std::string resolve_bot_sound(std::string_view cs_sound) const;
     [[nodiscard]] Vec3 pick_dm_spawn(Vec3 avoid_pos_g, f32& out_yaw) noexcept;
+    bool step_bot_plant(CsBot& bot, const physics::BspCollisionWorld& col,
+                        bool nearby_threat, f32 dt, CsMatchEvents& out_events);
+    bool step_bot_defuse(CsBot& bot, bool nearby_threat, f32 dt, CsMatchEvents& out_events);
 };
 
 } // namespace gsr::world

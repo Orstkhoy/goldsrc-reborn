@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.9.6.3)](#latest-update--v0963-physics--map-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.9.7)](#latest-update--v097-multiplayer-friends--cs-16-overhaul) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -44,25 +44,26 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.6.3-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.9.6.3-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
-| **Linux x64** | `goldsrc-reborn-v0.9.6.3-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.6.3-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.9.7-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.9.7-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
+| **Linux x64** | `goldsrc-reborn-v0.9.7-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.9.7-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## Latest Update — `v0.9.6.3` (Physics & Map Hotfix)
-- **High-Resolution Windows Frame Limiter (`#14`):** Replaced ~15.6 ms OS sleep in `pace_frame_if_capped()` with Win32 high-resolution waitable timers + short spin finish so `fps_max 360` holds true target FPS instead of locking at ~65 FPS.
-- **Surf & Movement Physics (`#11`, `#12`, `#16`):** Fixed upward `trigger_push` boosters (`surf_ski_2` main tower), capped continuous push at authored map speed (fixing Mario tower runaway acceleration), matched CS 1.6 `sv_accelerate 5.0`, and raised `sv_stepsize` cap to `4096`.
-- **Map & Entity Fixes (`#7`, `#9`, `#10`, `#13`, `#15`):** Fixed `crossfire` nuke staying lethal (`trigger_relay` `triggerstate 0`), rotating X/Y drop-gate collision (`surf_ski_2`), killable `cs_italy` chickens with zero hostage penalty, `de_dust2` teammate spawn overlap, and bot `trigger_teleport` cage teleportation.
+## Latest Update — `v0.9.7` (Multiplayer, Friends & CS 1.6 Overhaul)
+- **CS 1.6 Multiplayer Physics, Teams & Friends (`#8`):** Synced CS 1.6 `PlayerMoveParams` into `NetServer` (eliminating HL1 Shift-sprint in CS multiplayer), defaulted CS 1.6 servers to team mode with working `M` Team Select (fixing everyone showing as Spectator), added **Edit Name** to the Launcher Friends tab, and fixed Friend Invites to use real invite codes + LAN IP.
+- **CS 1.6 Grenades, Tactical Shield & Buy Menu (`#18`, `#17`):** Fixed Flashbang/Smoke grenades falling back to HL1 `HandGrenade` + `w_grenade.mdl` when throwing the last grenade, hid Defusal Kit for Terrorists, added CT **Tactical Shield** (`$2200`, pairs with pistols), and hid non-vanilla `[E] USE` prompts in CS 1.6.
+- **Slope Walking & Bot Objectives (`#20`, `#19`):** Added GoldSrc `PM_WalkMove` ramp adhesion so players walk firmly on `de_dust2` slopes without sliding, and extracted/hardened `step_bot_plant()` / `step_bot_defuse()`.
 
 <details>
-<summary><strong>Previous Releases (v0.9.0 – v0.9.6.2)</strong> — click to expand</summary>
+<summary><strong>Previous Releases (v0.9.0 – v0.9.6.3)</strong> — click to expand</summary>
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v0.9.6.3`** | Physics & Map Hotfix: high-res Win32 frame limiter (`#14`), surf boosters (`#11`, `#16`), `sv_stepsize` (`#12`), drop-gate collision (`#13`), `crossfire` nuke (`#7`), `cs_italy` chickens (`#9`), spawn overlap (`#10`), bot jail teleports (`#15`) |
 | **`v0.9.6.2`** | Multiplayer Hotfix: 100 Hz high-FPS multiplayer `UserCmd` physics parity & authentic CS 1.6/HL1 remote player models (`#6`) |
 | **`v0.9.6.1`** | Gameplay Hotfix: HL1 DM bot hitscan/audio (`#1`), spawn rotation (`#2`), DM monster filtering (`#3`), MP5 grenades (`#4`), vanilla CS HUD `cl_hitmarker 0` (`#5`) |
 | **`v0.9.6`** | Modern 4-tab dark-slate Launcher (`Library`, `Friends`, `Graphics`, `Bug Report`), crisp stroke font atlas, Steam auto-detect, `F10` bug capture |

@@ -66,6 +66,7 @@ public:
     void register_invite_token(u16 token, f64 expires_at);
     [[nodiscard]] bool validate_invite_token(u16 token, f64 now_seconds) const noexcept;
     void set_spawn_points(std::vector<SpawnPoint> spawns);
+    void set_move_params(const physics::PlayerMoveParams& params) noexcept;
 
     // Advances incoming UDP packets, simulates players against `collision`, and broadcasts delta snapshots.
     void tick(const physics::BspCollisionWorld& collision, f64 now_seconds, f32 dt);
@@ -181,6 +182,7 @@ private:
     UdpSocket socket_;
     std::vector<ClientSlot> clients_;
     std::vector<SpawnPoint> spawn_points_;
+    physics::PlayerMoveParams move_params_{};
     std::vector<u32> banned_ips_;
     std::vector<ChallengeEntry> challenges_;
     u32 challenge_rng_ = 0xA5A55A5Au;
