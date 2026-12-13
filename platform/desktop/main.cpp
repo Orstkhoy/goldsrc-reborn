@@ -152,6 +152,8 @@ void ensure_desktop_graphics_cvars(gsr::runtime::Engine& engine) {
     };
     ensure("r_backend", "auto", "Preferred graphics API on next launch (auto|dx12|vulkan|metal)");
     ensure("r_dlss5", "0", "Enable NVIDIA DLSS 5 (3D-Guided Neural Rendering via Streamline, Windows DX12) (0/1)");
+    ensure("r_dlss5_intensity", "1.0", "DLSS 5 neural uplift intensity (0.0..2.0)");
+    ensure("r_dlss5_style", "0", "DLSS 5 visual style (0 = Balanced, 1 = Sharp, 2 = Cinematic)");
     ensure("r_width", "1280", "Desktop window width in pixels");
     ensure("r_height", "720", "Desktop window height in pixels");
     ensure("r_fullscreen", "0", "Enable fullscreen display mode (0/1)");
@@ -176,6 +178,8 @@ bool save_desktop_settings(const gsr::runtime::Engine& engine) {
     f << "// GoldSrc Reborn Desktop Settings\n";
     f << "r_backend " << gsr::rhi::to_string(saved_be == gsr::rhi::BackendType::Null ? gsr::rhi::BackendType::Auto : saved_be) << "\n";
     f << "r_dlss5 " << (con.get_bool("r_dlss5", false) ? 1 : 0) << "\n";
+    f << "r_dlss5_intensity " << con.get_string("r_dlss5_intensity", "1.0") << "\n";
+    f << "r_dlss5_style " << std::clamp(static_cast<int>(std::lround(con.get_float("r_dlss5_style", 0.0f))), 0, 2) << "\n";
     f << "r_width " << rw << "\n";
     f << "r_height " << rh << "\n";
     f << "r_fullscreen " << (con.get_bool("r_fullscreen", false) ? 1 : 0) << "\n";
@@ -535,7 +539,11 @@ struct DesktopMenuController {
             if (engine.active_graphics_backend() != gsr::rhi::BackendType::DirectX12) {
                 status_notice = "DLSS 5 SAVED - SWITCH RENDERER TO DIRECTX 12 & RESTART";
             } else if (!nr_status.dlss_nr_supported) {
-                status_notice = "DLSS 5: " + nr_status.status_label + " (PLACE STREAMLINE DLLS IN /streamline/)";
+                if (nr_status.status_label == "INVALID NVNGX_DLSSNR.DLL SIG") {
+                    status_notice = "DLSS 5: NVNGX_DLSSNR.DLL SIGNATURE INVALID (USE UNMODIFIED NVIDIA DLL)";
+                } else {
+                    status_notice = "DLSS 5: " + nr_status.status_label + " (PLACE SIGNED STREAMLINE + NVNGX_DLSSNR DLLS IN /streamline/)";
+                }
             } else {
                 status_notice = next_dlss5 ? "DLSS 5 NEURAL RENDERING: ON" : "DLSS 5 NEURAL RENDERING: OFF";
             }

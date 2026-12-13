@@ -36,6 +36,11 @@ struct DlssNrFrameParams {
     f32 camera_far = 16384.0f;
     f32 camera_fov_y = 1.2f;
     f32 camera_aspect = 16.0f / 9.0f;
+    f32 intensity = 1.0f;
+    f32 local_tone_strength = 1.0f;
+    f32 local_structure_strength = 1.0f;
+    f32 global_tone_strength = 1.0f;
+    u32 style = 0u;
     bool reset_history = false;
 #if defined(_WIN32)
     ID3D12GraphicsCommandList* cmd_list = nullptr;
@@ -59,9 +64,16 @@ public:
     StreamlineDx12Bridge& operator=(const StreamlineDx12Bridge&) = delete;
 
 #if defined(_WIN32)
-    // Attempts to dynamically load sl.interposer.dll and probe kFeatureDLSS_NR (DLSS 5).
-    // Safe to call on any machine; returns false without error if Streamline DLLs are absent.
+    // Dynamically loads sl.interposer.dll, initializes Streamline, binds the DX12
+    // device, probes kFeatureDLSS_NR (DLSS 5), and resolves slDLSSNRSetOptions.
+    // Call before swapchain creation so manual-hooking swapchain upgrade works cleanly.
+    // Safe on any machine; returns false without error if Streamline DLLs are absent.
     bool initialize(ID3D12Device* device, IDXGIAdapter1* adapter);
+
+    // Upgrades a native IDXGISwapChain* in-place to a Streamline proxy so
+    // sl.common::presentCommon() runs on every Present / ResizeBuffers call.
+    // Caller must release the upgraded swapchain BEFORE calling shutdown().
+    bool upgrade_swapchain(void** swapchain_iface);
 
     // Evaluates DLSS 5 (kFeatureDLSS_NR) for the current frame.
     // Returns true if slEvaluateFeature succeeded and output_color_resource holds the uplifted frame.
@@ -83,13 +95,17 @@ private:
     void* fn_init_ = nullptr;
     void* fn_shutdown_ = nullptr;
     void* fn_set_d3d_device_ = nullptr;
+    void* fn_upgrade_interface_ = nullptr;
     void* fn_is_feature_supported_ = nullptr;
+    void* fn_get_feature_function_ = nullptr;
     void* fn_get_new_frame_token_ = nullptr;
     void* fn_set_constants_ = nullptr;
     void* fn_set_tag_for_frame_ = nullptr;
     void* fn_evaluate_feature_ = nullptr;
     void* fn_free_resources_ = nullptr;
+    void* fn_dlss_nr_set_options_ = nullptr;
     bool resources_allocated_ = false;
+    u32 eval_fail_log_count_ = 0u;
 #endif
     bool sl_initialized_ = false;
     bool dlss_nr_supported_ = false;

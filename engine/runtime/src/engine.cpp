@@ -384,6 +384,8 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("m_invert_y", "0", "Invert vertical look axis (0/1)");
     console_.register_cvar("r_backend", "auto", "Preferred graphics API on next launch (auto|dx12|vulkan|metal)");
     console_.register_cvar("r_dlss5", "0", "Enable NVIDIA DLSS 5 (3D-Guided Neural Rendering via Streamline, Windows DX12) (0/1)");
+    console_.register_cvar("r_dlss5_intensity", "1.0", "DLSS 5 neural uplift intensity (0.0..2.0)");
+    console_.register_cvar("r_dlss5_style", "0", "DLSS 5 visual style (0 = Balanced, 1 = Sharp, 2 = Cinematic)");
     console_.register_cvar("r_fullscreen", "0", "Desktop fullscreen mode (0 = Windowed, 1 = Borderless Fullscreen)");
     console_.register_cvar("r_width", "1280", "Desktop window width in pixels");
     console_.register_cvar("r_height", "720", "Desktop window height in pixels");
@@ -6474,6 +6476,8 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     {
         rhi::NeuralRenderConfig nr_cfg{};
         nr_cfg.enabled = console_.get_bool("r_dlss5", false);
+        nr_cfg.intensity = std::clamp(console_.get_float("r_dlss5_intensity", 1.0f), 0.0f, 2.0f);
+        nr_cfg.style = static_cast<u32>(std::clamp(static_cast<int>(std::lround(console_.get_float("r_dlss5_style", 0.0f))), 0, 2));
         device_->set_neural_render_config(nr_cfg);
     }
 

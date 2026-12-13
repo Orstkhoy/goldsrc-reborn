@@ -65,12 +65,18 @@ constexpr u32 kSrvHevFallback        = 3u;
 constexpr u32 kSrvUiTexBase          = 4u;    // 4..7   (UiTextureSlot::Count = 4)
 constexpr u32 kSrvSkyboxBase         = 8u;    // 8..13  (6 faces)
 constexpr u32 kSrvWorldLightmap      = 14u;   // 14
-constexpr u32 kSrvSceneDepth         = 15u;   // 15 (R32_FLOAT view of R32_TYPELESS depth)
+constexpr u32 kSrvSceneDepth         = 15u;   // 15 (R32_FLOAT view of R32_TYPELESS world depth)
+constexpr u32 kSrvVmDepth            = 16u;   // 16 (R32_FLOAT view of R32_TYPELESS viewmodel depth)
 constexpr u32 kSrvWorldTexBase       = 64u;   // 64..2047  (1984 world textures)
+
+constexpr u32 kDsvWorld              = 0u;    // World + entities depth buffer (preserved for DLSS 5)
+constexpr u32 kDsvViewmodel          = 1u;    // First-person weapon viewmodel depth buffer
+constexpr u32 kDsvHeapCapacity       = 2u;
 
 constexpr u32 kRtvSceneColor         = kFrameCount;      // Offscreen pre-UI scene color for DLSS 5
 constexpr u32 kRtvMvec               = kFrameCount + 1u; // Screen-space motion vectors (R16G16_FLOAT)
-constexpr u32 kRtvHeapCapacity       = kFrameCount + 2u;
+constexpr u32 kRtvDlssDepth          = kFrameCount + 2u; // Merged world+viewmodel depth (R32_FLOAT)
+constexpr u32 kRtvHeapCapacity       = kFrameCount + 3u;
 constexpr u32 kMaxWorldTextures      = 1984u;
 constexpr u32 kSrvSpriteTexBase      = 2048u; // 2048..2559 (512 static sprite textures)
 constexpr u32 kMaxSpriteTextures     = 512u;
@@ -116,7 +122,7 @@ struct MvecRootConstants {
     f32 clip_to_prev_clip[16];
     f32 inv_width;
     f32 inv_height;
-    f32 pad0;
+    f32 has_viewmodel;
     f32 pad1;
 };
 static_assert(sizeof(MvecRootConstants) == 80u, "MvecRootConstants must be 20 DWORDs (80 bytes)");
@@ -618,13 +624,20 @@ constexpr const char* kMvecHlslSource = R"HLSL(
 cbuffer MvecConstants : register(b0) {
     column_major float4x4 clip_to_prev_clip;
     float2 inv_dims;
-    float2 pad;
+    float has_viewmodel;
+    float pad;
 };
 
-Texture2D<float> g_depth : register(t0);
+Texture2D<float> g_depth    : register(t0);
+Texture2D<float> g_vm_depth : register(t1);
 
 struct VSOutput {
     float4 pos : SV_POSITION;
+};
+
+struct PSOutput {
+    float2 mvec  : SV_TARGET0;
+    float  depth : SV_TARGET1;
 };
 
 VSOutput VSMain(uint vid : SV_VertexID) {
@@ -634,16 +647,29 @@ VSOutput VSMain(uint vid : SV_VertexID) {
     return o;
 }
 
-float2 PSMain(VSOutput i) : SV_TARGET {
+PSOutput PSMain(VSOutput i) {
     int2 px = int2(i.pos.xy);
-    float depth = g_depth.Load(int3(px, 0));
+    float world_depth = g_depth.Load(int3(px, 0));
+    float vm_depth = (has_viewmodel > 0.5) ? g_vm_depth.Load(int3(px, 0)) : 1.0;
+
+    PSOutput o;
+    if (vm_depth < 0.99999) {
+        // First-person weapon viewmodel is camera-locked (zero screen-space camera motion)
+        // and sits in front of world geometry.
+        o.mvec = float2(0.0, 0.0);
+        o.depth = lerp(0.001, 0.05, saturate(vm_depth));
+        return o;
+    }
+
     float2 cur_uv = (float2(px) + 0.5) * inv_dims;
     float2 cur_ndc = float2(cur_uv.x * 2.0 - 1.0, 1.0 - cur_uv.y * 2.0);
-    float4 prev_clip = mul(clip_to_prev_clip, float4(cur_ndc, depth, 1.0));
+    float4 prev_clip = mul(clip_to_prev_clip, float4(cur_ndc, world_depth, 1.0));
     float denom = abs(prev_clip.w) > 1e-6 ? prev_clip.w : (prev_clip.w < 0.0 ? -1e-6 : 1e-6);
     float2 prev_ndc = prev_clip.xy / denom;
     float2 prev_uv = float2(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
-    return prev_uv - cur_uv;
+    o.mvec = prev_uv - cur_uv;
+    o.depth = world_depth;
+    return o;
 }
 )HLSL";
 
@@ -836,6 +862,10 @@ public:
         }
         update_samplers();
 
+        // Probe optional NVIDIA Streamline runtime (DLSS 5 / kFeatureDLSS_NR) BEFORE swapchain
+        // creation so manual-hooking swapchain upgrade hooks Present & ResizeBuffers properly.
+        (void)streamline_.initialize(device_.Get(), chosen_adapter.Get());
+
         // Swapchain & Render Targets (when a Win32 HWND is provided)
         if (hwnd_ != nullptr) {
             if (!create_swapchain_and_targets()) {
@@ -852,9 +882,6 @@ public:
         if (!create_static_resources()) {
             return Error{"Failed to create D3D12 static textures and skybox geometry"};
         }
-
-        // Probe optional NVIDIA Streamline runtime (DLSS 5 / kFeatureDLSS_NR).
-        (void)streamline_.initialize(device_.Get(), chosen_adapter.Get());
 
         core::log_info(
             "RHI/DX12",
@@ -888,6 +915,8 @@ public:
             fence_values_[i] = 0u;
         }
         depth_buffer_.Reset();
+        vm_depth_buffer_.Reset();
+        dlss_depth_buffer_.Reset();
         scene_color_.Reset();
         scene_uplift_out_.Reset();
         mvec_buffer_.Reset();
@@ -1352,12 +1381,13 @@ public:
 
         const bool use_dlss5 =
             has_world_ && neural_config_.enabled && streamline_.is_dlss_nr_supported() &&
-            scene_color_ && scene_uplift_out_ && mvec_buffer_ && pso_mvec_;
+            scene_color_ && scene_uplift_out_ && mvec_buffer_ && dlss_depth_buffer_ &&
+            vm_depth_buffer_ && pso_mvec_;
         dlss_nr_last_frame_active_ = false;
 
         const D3D12_CPU_DESCRIPTOR_HANDLE bb_rtv = get_rtv_handle(slot);
         const D3D12_CPU_DESCRIPTOR_HANDLE scene_rtv = use_dlss5 ? get_rtv_handle(kRtvSceneColor) : bb_rtv;
-        const D3D12_CPU_DESCRIPTOR_HANDLE dsv = dsv_heap_->GetCPUDescriptorHandleForHeapStart();
+        const D3D12_CPU_DESCRIPTOR_HANDLE dsv = get_dsv_handle(kDsvWorld);
 
         if (!use_dlss5) {
             const D3D12_RESOURCE_BARRIER to_rt = make_transition_barrier(
@@ -1717,9 +1747,14 @@ public:
             }
         }
 
-        // Pass 3.5: First-Person 3D Weapon Viewmodel (Cleared Depth Pass)
+        // Pass 3.5: First-Person 3D Weapon Viewmodel (Dedicated Depth Buffer to Preserve World Depth)
+        bool drew_viewmodel = false;
         if (has_world_ && input.draw_viewmodel && has_viewmodel_ && !vm_batches_.empty() && vm_vb_[slot] && vm_ib_) {
-            cmd->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0u, 0u, nullptr);
+            drew_viewmodel = true;
+            const D3D12_CPU_DESCRIPTOR_HANDLE vm_dsv =
+                vm_depth_buffer_ ? get_dsv_handle(kDsvViewmodel) : dsv;
+            cmd->OMSetRenderTargets(1u, &scene_rtv, FALSE, &vm_dsv);
+            cmd->ClearDepthStencilView(vm_dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0u, 0u, nullptr);
 
             const f32 clamped_fov = std::clamp(input.viewmodel_fov_degrees, 30.0f, 120.0f);
             const f32 vm_fov_y = clamped_fov * math::kPi / 180.0f;
@@ -1811,37 +1846,51 @@ public:
             const math::Mat4 clip_to_prev = reset_hist ? make_identity_mat4() : math::multiply(prev_vp_, inv_cur_vp);
             const math::Mat4 prev_to_clip = reset_hist ? make_identity_mat4() : invert_mat4(clip_to_prev);
 
-            // 1. Depth -> SRV, Mvec -> RT, generate screen-space motion vectors
-            D3D12_RESOURCE_BARRIER pre_mvec[2] = {
+            // 1. World & Viewmodel Depth -> SRV, Mvec & Merged DLSS Depth -> RT
+            D3D12_RESOURCE_BARRIER pre_mvec[4] = {
                 make_transition_barrier(depth_buffer_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
-                                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
+                                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
+                make_transition_barrier(vm_depth_buffer_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
                 make_transition_barrier(mvec_buffer_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                                         D3D12_RESOURCE_STATE_RENDER_TARGET),
+                make_transition_barrier(dlss_depth_buffer_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                        D3D12_RESOURCE_STATE_RENDER_TARGET),
             };
-            cmd->ResourceBarrier(2u, pre_mvec);
+            cmd->ResourceBarrier(4u, pre_mvec);
 
-            const D3D12_CPU_DESCRIPTOR_HANDLE mvec_rtv = get_rtv_handle(kRtvMvec);
-            cmd->OMSetRenderTargets(1u, &mvec_rtv, FALSE, nullptr);
+            const D3D12_CPU_DESCRIPTOR_HANDLE mvec_rtvs[2] = {
+                get_rtv_handle(kRtvMvec),
+                get_rtv_handle(kRtvDlssDepth),
+            };
+            cmd->OMSetRenderTargets(2u, mvec_rtvs, FALSE, nullptr);
             cmd->SetGraphicsRootSignature(mvec_root_sig_.Get());
             cmd->SetPipelineState(pso_mvec_.Get());
             MvecRootConstants mpc{};
             std::memcpy(mpc.clip_to_prev_clip, clip_to_prev.m.data(), sizeof(mpc.clip_to_prev_clip));
             mpc.inv_width = 1.0f / disp_w;
             mpc.inv_height = 1.0f / disp_h;
+            mpc.has_viewmodel = drew_viewmodel ? 1.0f : 0.0f;
             cmd->SetGraphicsRoot32BitConstants(0u, 20u, &mpc, 0u);
             cmd->SetGraphicsRootDescriptorTable(1u, get_srv_gpu_handle(kSrvSceneDepth));
             cmd->DrawInstanced(3u, 1u, 0u, 0u);
 
-            // 2. Transition Mvec, SceneColor, and UpliftOutput for Streamline DLSS 5
-            D3D12_RESOURCE_BARRIER pre_sl[3] = {
+            // 2. Restore hardware DSVs -> DEPTH_WRITE and transition Mvec, DLSS Depth, SceneColor, UpliftOutput for Streamline
+            D3D12_RESOURCE_BARRIER pre_sl[6] = {
+                make_transition_barrier(depth_buffer_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                        D3D12_RESOURCE_STATE_DEPTH_WRITE),
+                make_transition_barrier(vm_depth_buffer_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                        D3D12_RESOURCE_STATE_DEPTH_WRITE),
                 make_transition_barrier(mvec_buffer_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                make_transition_barrier(dlss_depth_buffer_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                                         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
                 make_transition_barrier(scene_color_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                                         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
                 make_transition_barrier(scene_uplift_out_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
                                         D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
             };
-            cmd->ResourceBarrier(3u, pre_sl);
+            cmd->ResourceBarrier(6u, pre_sl);
 
             DlssNrFrameParams sl_params{};
             sl_params.width = extent_.width;
@@ -1859,10 +1908,15 @@ public:
             sl_params.camera_far = 16384.0f;
             sl_params.camera_fov_y = fov_y_rad;
             sl_params.camera_aspect = aspect;
+            sl_params.intensity = neural_config_.intensity;
+            sl_params.local_tone_strength = neural_config_.local_tone_strength;
+            sl_params.local_structure_strength = neural_config_.local_structure_strength;
+            sl_params.global_tone_strength = neural_config_.global_tone_strength;
+            sl_params.style = neural_config_.style;
             sl_params.reset_history = reset_hist;
             sl_params.cmd_list = cmd;
-            sl_params.depth_resource = depth_buffer_.Get();
-            sl_params.depth_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            sl_params.depth_resource = dlss_depth_buffer_.Get();
+            sl_params.depth_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             sl_params.mvec_resource = mvec_buffer_.Get();
             sl_params.mvec_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             sl_params.input_color_resource = scene_color_.Get();
@@ -1901,17 +1955,14 @@ public:
                 cmd->ResourceBarrier(1u, &restore_sc);
             }
 
-            // 4. Restore backbuffer -> RT for crisp 2D HUD, plus scene_color_ & depth_buffer_ for next frame
-            D3D12_RESOURCE_BARRIER post_sl[3] = {
+            // 4. Restore backbuffer -> RT for crisp 2D HUD, plus scene_color_ for next frame
+            D3D12_RESOURCE_BARRIER post_sl[2] = {
                 make_transition_barrier(back_buffer, D3D12_RESOURCE_STATE_COPY_DEST,
                                         D3D12_RESOURCE_STATE_RENDER_TARGET),
                 make_transition_barrier(scene_color_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                                         D3D12_RESOURCE_STATE_RENDER_TARGET),
-                make_transition_barrier(depth_buffer_.Get(),
-                                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-                                        D3D12_RESOURCE_STATE_DEPTH_WRITE),
             };
-            cmd->ResourceBarrier(3u, post_sl);
+            cmd->ResourceBarrier(2u, post_sl);
 
             // Re-bind descriptor heaps & state after Streamline evaluation
             cmd->SetDescriptorHeaps(2u, heaps);
@@ -2022,6 +2073,12 @@ public:
 private:
     void shutdown() {
         wait_idle();
+        streamline_.free_viewport_resources();
+        // Release swapchain (which may be a Streamline proxy) BEFORE slShutdown / FreeLibrary.
+        for (u32 i = 0u; i < kFrameCount; ++i) {
+            back_buffers_[i].Reset();
+        }
+        swapchain_.Reset();
         streamline_.shutdown();
         unmap_buffer_array(world_vb_, world_vb_mapped_);
         unmap_buffer_array(world_ib_, world_ib_mapped_);
@@ -2066,6 +2123,12 @@ private:
         return h;
     }
 
+    [[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE get_dsv_handle(u32 index) const noexcept {
+        D3D12_CPU_DESCRIPTOR_HANDLE h = dsv_heap_->GetCPUDescriptorHandleForHeapStart();
+        h.ptr += static_cast<SIZE_T>(index) * static_cast<SIZE_T>(dsv_descriptor_size_);
+        return h;
+    }
+
     [[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE get_srv_cpu_handle(u32 index) const noexcept {
         D3D12_CPU_DESCRIPTOR_HANDLE h = srv_heap_->GetCPUDescriptorHandleForHeapStart();
         h.ptr += static_cast<SIZE_T>(index) * static_cast<SIZE_T>(srv_descriptor_size_);
@@ -2102,11 +2165,12 @@ private:
 
         D3D12_DESCRIPTOR_HEAP_DESC dsv_desc{};
         dsv_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-        dsv_desc.NumDescriptors = 1u;
+        dsv_desc.NumDescriptors = kDsvHeapCapacity;
         dsv_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
         if (FAILED(device_->CreateDescriptorHeap(&dsv_desc, IID_PPV_ARGS(&dsv_heap_)))) {
             return false;
         }
+        dsv_descriptor_size_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
 
         D3D12_DESCRIPTOR_HEAP_DESC srv_desc{};
         srv_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
@@ -2188,6 +2252,15 @@ private:
         if (FAILED(sc1.As(&swapchain_))) {
             return false;
         }
+        if (streamline_.is_dlss_nr_supported()) {
+            IDXGISwapChain3* raw_sc = swapchain_.Get();
+            void* proxy_sc = static_cast<void*>(raw_sc);
+            if (streamline_.upgrade_swapchain(&proxy_sc) && proxy_sc != nullptr && proxy_sc != raw_sc) {
+                // Streamline's DXGISwapChain proxy AddRef'd raw_sc and starts with refCount == 1.
+                // Attach adopts that ref and releases our previous ComPtr reference on raw_sc.
+                swapchain_.Attach(static_cast<IDXGISwapChain3*>(proxy_sc));
+            }
+        }
         frame_index_ = swapchain_->GetCurrentBackBufferIndex();
         return create_render_target_views() && create_depth_buffer() && create_neural_render_targets();
     }
@@ -2234,7 +2307,7 @@ private:
         dsv_desc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
         dsv_desc.Flags = D3D12_DSV_FLAG_NONE;
         device_->CreateDepthStencilView(
-            depth_buffer_.Get(), &dsv_desc, dsv_heap_->GetCPUDescriptorHandleForHeapStart()
+            depth_buffer_.Get(), &dsv_desc, get_dsv_handle(kDsvWorld)
         );
 
         D3D12_SHADER_RESOURCE_VIEW_DESC depth_srv{};
@@ -2244,6 +2317,20 @@ private:
         depth_srv.Texture2D.MipLevels = 1u;
         device_->CreateShaderResourceView(
             depth_buffer_.Get(), &depth_srv, get_srv_cpu_handle(kSrvSceneDepth)
+        );
+
+        // Dedicated viewmodel depth buffer so Pass 3.5 never clears world depth needed by DLSS 5.
+        if (FAILED(device_->CreateCommittedResource(
+                &hp, D3D12_HEAP_FLAG_NONE, &dd,
+                D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear_val,
+                IID_PPV_ARGS(&vm_depth_buffer_)))) {
+            return false;
+        }
+        device_->CreateDepthStencilView(
+            vm_depth_buffer_.Get(), &dsv_desc, get_dsv_handle(kDsvViewmodel)
+        );
+        device_->CreateShaderResourceView(
+            vm_depth_buffer_.Get(), &depth_srv, get_srv_cpu_handle(kSrvVmDepth)
         );
         return true;
     }
@@ -2290,6 +2377,18 @@ private:
             return false;
         }
         device_->CreateRenderTargetView(mvec_buffer_.Get(), nullptr, get_rtv_handle(kRtvMvec));
+
+        // 4. Merged World+Viewmodel Depth for DLSS 5 (typed R32_FLOAT, RTV)
+        D3D12_RESOURCE_DESC dd_desc = sc_desc;
+        dd_desc.Format = DXGI_FORMAT_R32_FLOAT;
+        dd_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        if (FAILED(device_->CreateCommittedResource(
+                &hp, D3D12_HEAP_FLAG_NONE, &dd_desc,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+                IID_PPV_ARGS(&dlss_depth_buffer_)))) {
+            return false;
+        }
+        device_->CreateRenderTargetView(dlss_depth_buffer_.Get(), nullptr, get_rtv_handle(kRtvDlssDepth));
         return true;
     }
 
@@ -2580,11 +2679,11 @@ private:
             return false;
         }
 
-        // Motion Vector Fullscreen Pass (for DLSS 5 / Streamline)
+        // Motion Vector + Merged Depth Fullscreen Pass (for DLSS 5 / Streamline)
         {
             D3D12_DESCRIPTOR_RANGE depth_range{};
             depth_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-            depth_range.NumDescriptors = 1u;
+            depth_range.NumDescriptors = 2u; // t0 = world depth, t1 = viewmodel depth
             depth_range.BaseShaderRegister = 0u;
             depth_range.RegisterSpace = 0u;
             depth_range.OffsetInDescriptorsFromTableStart = 0u;
@@ -2628,8 +2727,9 @@ private:
             mvec_pso.RasterizerState = make_rasterizer_desc(D3D12_CULL_MODE_NONE);
             mvec_pso.DepthStencilState = make_depth_desc(false, false, D3D12_COMPARISON_FUNC_ALWAYS);
             mvec_pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-            mvec_pso.NumRenderTargets = 1u;
+            mvec_pso.NumRenderTargets = 2u;
             mvec_pso.RTVFormats[0] = DXGI_FORMAT_R16G16_FLOAT;
+            mvec_pso.RTVFormats[1] = DXGI_FORMAT_R32_FLOAT;
             mvec_pso.DSVFormat = DXGI_FORMAT_UNKNOWN;
             mvec_pso.SampleDesc.Count = 1u;
             if (FAILED(device_->CreateGraphicsPipelineState(&mvec_pso, IID_PPV_ARGS(&pso_mvec_)))) {
@@ -3004,6 +3104,7 @@ private:
     ComPtr<IDXGISwapChain3> swapchain_;
     std::array<ComPtr<ID3D12Resource>, kFrameCount> back_buffers_;
     ComPtr<ID3D12Resource> depth_buffer_;
+    ComPtr<ID3D12Resource> vm_depth_buffer_;
     std::array<ComPtr<ID3D12CommandAllocator>, kFrameCount> command_allocators_;
     ComPtr<ID3D12GraphicsCommandList> command_list_;
     ComPtr<ID3D12CommandAllocator> upload_allocator_;
@@ -3022,6 +3123,7 @@ private:
     ComPtr<ID3D12DescriptorHeap> srv_heap_;
     ComPtr<ID3D12DescriptorHeap> sampler_heap_;
     UINT rtv_descriptor_size_ = 0u;
+    UINT dsv_descriptor_size_ = 0u;
     UINT srv_descriptor_size_ = 0u;
     UINT sampler_descriptor_size_ = 0u;
 
@@ -3048,6 +3150,7 @@ private:
     ComPtr<ID3D12Resource> scene_color_;
     ComPtr<ID3D12Resource> scene_uplift_out_;
     ComPtr<ID3D12Resource> mvec_buffer_;
+    ComPtr<ID3D12Resource> dlss_depth_buffer_;
     math::Mat4 prev_vp_ = make_identity_mat4();
     bool has_prev_vp_ = false;
     bool temporal_reset_pending_ = true;

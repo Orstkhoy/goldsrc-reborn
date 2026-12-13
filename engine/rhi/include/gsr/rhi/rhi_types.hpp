@@ -122,6 +122,10 @@ struct NativeSurfaceDesc {
 struct NeuralRenderConfig {
     bool enabled = false;
     f32 intensity = 1.0f;
+    f32 local_tone_strength = 1.0f;
+    f32 local_structure_strength = 1.0f;
+    f32 global_tone_strength = 1.0f;
+    u32 style = 0u; // 0 = Balanced, 1 = Sharp, 2 = Cinematic
 };
 
 struct NeuralRenderStatus {
