@@ -541,6 +541,8 @@ struct DesktopMenuController {
             } else if (!nr_status.dlss_nr_supported) {
                 if (nr_status.status_label == "INVALID NVNGX_DLSSNR.DLL SIG") {
                     status_notice = "DLSS 5: NVNGX_DLSSNR.DLL SIGNATURE INVALID (USE UNMODIFIED NVIDIA DLL)";
+                } else if (nr_status.status_label == "SL DLL VERSION MISMATCH") {
+                    status_notice = "DLSS 5: STREAMLINE DLL VERSION MISMATCH (MATCH SL.COMMON + SL.DLSS_NR VERSIONS)";
                 } else {
                     status_notice = "DLSS 5: " + nr_status.status_label + " (PLACE SIGNED STREAMLINE + NVNGX_DLSSNR DLLS IN /streamline/)";
                 }

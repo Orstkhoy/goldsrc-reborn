@@ -355,7 +355,7 @@ endif()
 
 if(WIN32)
     target_compile_definitions(gsr_rhi PUBLIC GSR_HAS_DX12=1)
-    target_link_libraries(gsr_rhi PRIVATE d3d12 dxgi d3dcompiler)
+    target_link_libraries(gsr_rhi PRIVATE d3d12 dxgi d3dcompiler version)
 else()
     target_compile_definitions(gsr_rhi PUBLIC GSR_HAS_DX12=0)
 endif()

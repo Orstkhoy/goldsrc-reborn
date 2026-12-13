@@ -4,10 +4,13 @@
 
 #if defined(_WIN32)
 
+#include <winver.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -85,17 +88,60 @@ void sl_log_callback(sl::LogType type, const char* msg) {
     }
 }
 
-[[nodiscard]] bool file_exists_in_any(
+struct DllFileVersion {
+    u16 major = 0u;
+    u16 minor = 0u;
+    u16 patch = 0u;
+    u16 build = 0u;
+};
+
+[[nodiscard]] std::optional<std::filesystem::path> find_file_in_any(
     const std::vector<std::filesystem::path>& dirs,
     const wchar_t* filename
 ) {
     for (const auto& dir : dirs) {
         std::error_code ec;
-        if (std::filesystem::exists(dir / filename, ec)) {
-            return true;
+        const auto candidate = dir / filename;
+        if (std::filesystem::exists(candidate, ec)) {
+            return candidate;
         }
     }
-    return false;
+    return std::nullopt;
+}
+
+[[nodiscard]] std::optional<DllFileVersion> read_dll_file_version(const std::filesystem::path& path) {
+    DWORD handle = 0u;
+    const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &handle);
+    if (size == 0u) {
+        return std::nullopt;
+    }
+    std::vector<u8> buf(size);
+    if (!GetFileVersionInfoW(path.c_str(), 0u, size, buf.data())) {
+        return std::nullopt;
+    }
+    VS_FIXEDFILEINFO* fixed = nullptr;
+    UINT len = 0u;
+    if (!VerQueryValueW(buf.data(), L"\\", reinterpret_cast<void**>(&fixed), &len) ||
+        fixed == nullptr || len < sizeof(VS_FIXEDFILEINFO)) {
+        return std::nullopt;
+    }
+    DllFileVersion v{};
+    v.major = static_cast<u16>(HIWORD(fixed->dwFileVersionMS));
+    v.minor = static_cast<u16>(LOWORD(fixed->dwFileVersionMS));
+    v.patch = static_cast<u16>(HIWORD(fixed->dwFileVersionLS));
+    v.build = static_cast<u16>(LOWORD(fixed->dwFileVersionLS));
+    return v;
+}
+
+[[nodiscard]] std::string format_dll_version(const DllFileVersion& v) {
+    return std::to_string(v.major) + "." + std::to_string(v.minor) + "." +
+           std::to_string(v.patch) + "." + std::to_string(v.build);
+}
+
+// Streamline 2.14.1+ inserted areLatencyIdsEnabled()/areLatencyIdsSupported() at the top
+// of sl::chi::ICompute, shifting all subsequent vtable slots by +2 relative to Streamline 2.12/2.13.
+[[nodiscard]] constexpr bool uses_sl_214_compute_vtable(const DllFileVersion& v) noexcept {
+    return v.major > 2u || (v.major == 2u && v.minor >= 14u);
 }
 
 } // namespace
@@ -191,9 +237,32 @@ bool StreamlineDx12Bridge::initialize(ID3D12Device* device, IDXGIAdapter1* adapt
         plugin_paths.push_back(w.c_str());
     }
 
-    const bool has_sl_common = file_exists_in_any(search_dirs, L"sl.common.dll");
-    const bool has_sl_dlss_nr = file_exists_in_any(search_dirs, L"sl.dlss_nr.dll");
-    const bool has_nvngx_dlssnr = file_exists_in_any(search_dirs, L"nvngx_dlssnr.dll");
+    const auto sl_common_path = find_file_in_any(search_dirs, L"sl.common.dll");
+    const auto sl_dlss_nr_path = find_file_in_any(search_dirs, L"sl.dlss_nr.dll");
+    const auto nvngx_dlssnr_path = find_file_in_any(search_dirs, L"nvngx_dlssnr.dll");
+    const bool has_sl_common = sl_common_path.has_value();
+    const bool has_sl_dlss_nr = sl_dlss_nr_path.has_value();
+    const bool has_nvngx_dlssnr = nvngx_dlssnr_path.has_value();
+
+    if (sl_common_path && sl_dlss_nr_path) {
+        const auto common_ver = read_dll_file_version(*sl_common_path);
+        const auto dlss_nr_ver = read_dll_file_version(*sl_dlss_nr_path);
+        if (common_ver && dlss_nr_ver &&
+            uses_sl_214_compute_vtable(*common_ver) != uses_sl_214_compute_vtable(*dlss_nr_ver)) {
+            core::log_warn(
+                "RHI/Streamline",
+                "Incompatible Streamline plugin ABI detected: sl.common.dll (" +
+                format_dll_version(*common_ver) + ") vs sl.dlss_nr.dll (" +
+                format_dll_version(*dlss_nr_ver) + "). "
+                "Streamline 2.14+ changed the internal sl::chi::ICompute vtable layout; "
+                "pair sl.dlss_nr.dll 2.13.x with sl.interposer.dll + sl.common.dll 2.12.x/2.13.x, "
+                "or pair matching 2.14.x DLLs."
+            );
+            status_label_ = "SL DLL VERSION MISMATCH";
+            shutdown();
+            return false;
+        }
+    }
 
     const sl::Feature features[1] = {sl::kFeatureDLSS_NR};
 
