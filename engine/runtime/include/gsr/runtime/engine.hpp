@@ -208,8 +208,11 @@ public:
     [[nodiscard]] static std::vector<InstalledModInfo> discover_installed_mods(const std::filesystem::path& root_or_mod_dir);
     [[nodiscard]] static std::filesystem::path discover_steam_halflife_root();
     [[nodiscard]] std::string active_backend_display_name() const;
-    [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.9.6.1") const;
-    [[nodiscard]] std::filesystem::path capture_bug_report(std::string_view summary = {}, std::string_view version_label = "v0.9.6.1") const;
+    [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.9.6.2") const;
+    [[nodiscard]] std::filesystem::path capture_bug_report(std::string_view summary = {}, std::string_view version_label = "v0.9.6.2") const;
+    // v0.9.6.2: Resolves ordered MDL candidate paths for a remote multiplayer player
+    [[nodiscard]] static std::vector<std::string> resolve_remote_player_model_candidates(
+        bool is_cs_mode, net::TeamId team, u8 slot, std::string_view requested_model);
     [[nodiscard]] std::string build_github_bug_url(std::string_view summary = {}, std::string_view version_label = "v0.9.6.1") const;
     [[nodiscard]] SpectatorCamMode spectator_cam_mode() const noexcept { return spec_cam_mode_; }
     void cycle_spectator_cam_mode() noexcept;
@@ -428,6 +431,7 @@ private:
     u8 cs_player_team_ = 2; // 1=T, 2=CT
     bool cs_spectating_ = false;
     f32 net_cmd_accum_s_ = 0.0f;
+    u8 net_cmd_pending_buttons_ = 0u;
     bool buy_menu_open_ = false;
     int buy_menu_selected_ = 0;
     int buy_menu_category_ = 0; // 0=root categories, 1..5=weapon categories, 8=equipment

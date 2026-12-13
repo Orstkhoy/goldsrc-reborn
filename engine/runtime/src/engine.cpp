@@ -4450,12 +4450,19 @@ Result<bool> Engine::host_lan_server(u16 port, u32 max_players, std::string host
 
     const u16 actual_port = net_server_.bound_port();
     net_client_.set_interp_delay(console_.get_float("cl_interp", 0.05f));
+    std::string connect_model = console_.get_string("cl_model", "gordon");
+    if (mod_manifest_.kind == formats::ModKind::CounterStrike &&
+        (connect_model.empty() || formats::to_lower_ascii(connect_model) == "gordon")) {
+        connect_model = (cs_player_team_ == world::kCsTeamT) ? "leet" : "urban";
+    }
+    net_cmd_accum_s_ = 0.0f;
+    net_cmd_pending_buttons_ = 0u;
     auto cres = net_client_.connect(
         net::NetAddress::loopback(actual_port),
         console_.get_string("name", "Freeman"),
         net_clock_s_,
         scfg.password,
-        console_.get_string("cl_model", "gordon")
+        std::move(connect_model)
     );
     if (!cres) {
         net_server_.stop();
@@ -4480,12 +4487,19 @@ Result<bool> Engine::connect_to_server(std::string_view address_text, std::strin
     }
     net_client_.set_interp_delay(console_.get_float("cl_interp", 0.05f));
     std::string pw = password.empty() ? console_.get_string("sv_password", "") : std::string(password);
+    std::string connect_model = console_.get_string("cl_model", "gordon");
+    if (mod_manifest_.kind == formats::ModKind::CounterStrike &&
+        (connect_model.empty() || formats::to_lower_ascii(connect_model) == "gordon")) {
+        connect_model = (cs_player_team_ == world::kCsTeamT) ? "leet" : "urban";
+    }
+    net_cmd_accum_s_ = 0.0f;
+    net_cmd_pending_buttons_ = 0u;
     auto res = net_client_.connect(
         *parsed,
         console_.get_string("name", "Freeman"),
         net_clock_s_,
         std::move(pw),
-        console_.get_string("cl_model", "gordon")
+        std::move(connect_model)
     );
     if (!res) return res.error();
     friends_.set_presence(net::FriendPresence::InMatch, world_info_.map_name, parsed->to_string());
@@ -4502,6 +4516,8 @@ Result<bool> Engine::connect_to_server(std::string_view address_text, std::strin
 void Engine::disconnect_multiplayer() {
     net_client_.disconnect();
     net_server_.stop();
+    net_cmd_accum_s_ = 0.0f;
+    net_cmd_pending_buttons_ = 0u;
     scoreboard_open_ = false;
     chat_input_open_ = false;
     chat_input_buffer_.clear();
@@ -5045,6 +5061,68 @@ std::string Engine::multiplayer_status_summary() const {
     return "Offline (LAN IP: " + net::detect_local_ipv4() + ")";
 }
 
+std::vector<std::string> Engine::resolve_remote_player_model_candidates(
+    bool is_cs_mode, net::TeamId team, u8 slot, std::string_view requested_model
+) {
+    static constexpr std::array<const char*, 4> kCsCtModels = {"urban", "gsg9", "sas", "gign"};
+    static constexpr std::array<const char*, 4> kCsTModels  = {"terror", "leet", "arctic", "guerilla"};
+    static constexpr std::array<const char*, 4> kHlModels   = {"gordon", "helmet", "barney", "gina"};
+
+    std::vector<std::string> out;
+    auto push_model = [&](std::string_view name) {
+        if (name.empty()) return;
+        std::string clean;
+        clean.reserve(name.size());
+        for (char c : name) {
+            if (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-') {
+                clean.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            }
+        }
+        if (clean.empty()) return;
+        std::string path = "models/player/" + clean + "/" + clean + ".mdl";
+        for (const auto& existing : out) {
+            if (existing == path) return;
+        }
+        out.push_back(std::move(path));
+    };
+
+    const std::string req_lower = formats::to_lower_ascii(requested_model);
+    if (is_cs_mode) {
+        auto is_cs_model = [](std::string_view m) -> bool {
+            return m == "urban" || m == "gsg9" || m == "sas" || m == "gign" ||
+                   m == "terror" || m == "leet" || m == "arctic" || m == "guerilla" || m == "vip";
+        };
+        // Prefer team-appropriate CS 1.6 models; honor explicit CS model only if it belongs to CS 1.6
+        const bool is_ct = (team == net::TeamId::Blue) || (team == net::TeamId::None && (slot % 2u == 0u));
+        const auto& primary_pool = is_ct ? kCsCtModels : kCsTModels;
+        const auto& secondary_pool = is_ct ? kCsTModels : kCsCtModels;
+        if (is_cs_model(req_lower)) {
+            const bool req_is_ct = (req_lower == "urban" || req_lower == "gsg9" || req_lower == "sas" || req_lower == "gign" || req_lower == "vip");
+            if (team == net::TeamId::None || req_is_ct == is_ct) {
+                push_model(req_lower);
+            }
+        }
+        const std::size_t start_idx = static_cast<std::size_t>(slot % 4u);
+        for (std::size_t k = 0; k < primary_pool.size(); ++k) {
+            push_model(primary_pool[(start_idx + k) % primary_pool.size()]);
+        }
+        for (std::size_t k = 0; k < secondary_pool.size(); ++k) {
+            push_model(secondary_pool[(start_idx + k) % secondary_pool.size()]);
+        }
+        out.emplace_back("models/player.mdl");
+    } else {
+        if (!req_lower.empty()) {
+            push_model(req_lower);
+        }
+        const std::size_t start_idx = static_cast<std::size_t>(slot % kHlModels.size());
+        for (std::size_t k = 0; k < kHlModels.size(); ++k) {
+            push_model(kHlModels[(start_idx + k) % kHlModels.size()]);
+        }
+        out.emplace_back("models/player.mdl");
+    }
+    return out;
+}
+
 void Engine::ensure_remote_player_model_loaded() {
     if (!device_ || !remote_player_mdl_dirty_) return;
     remote_player_mdl_dirty_ = false;
@@ -5228,72 +5306,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         quad({mx.x, mn.y, mn.z}, {mn.x, mn.y, mn.z}, {mn.x, mx.y, mn.z}, {mx.x, mx.y, mn.z}, {0, 0, -1});
     };
 
-    ensure_remote_player_model_loaded();
     scratch_remote_batches_.clear();
-
-    if (remote_player_mdl_loaded_ && !remote_player_mdl_.batches.empty()) {
-        auto find_pseq = [&](std::initializer_list<const char*> kws) -> std::optional<u32> {
-            for (u32 i = 0; i < static_cast<u32>(remote_player_mdl_.sequences.size()); ++i) {
-                const std::string lower = formats::to_lower_ascii(remote_player_mdl_.sequences[i].name);
-                for (const char* kw : kws) {
-                    if (lower.find(kw) != std::string::npos) return i;
-                }
-            }
-            return std::nullopt;
-        };
-        const std::optional<u32> seq_idle = find_pseq({"idle", "look_idle", "stand"});
-        const std::optional<u32> seq_crouch = find_pseq({"crouch_idle", "crouch"});
-        const std::optional<u32> seq_run = find_pseq({"run", "walk"});
-        const auto active_players = net_client_.active_players();
-
-        for (const auto& rp : remotes) {
-            if (!rp.alive) continue;
-            f32 horiz_speed_sq = 0.0f;
-            for (const auto& ap : active_players) {
-                if (ap.slot == rp.slot) {
-                    horiz_speed_sq = ap.velocity_goldsrc.x * ap.velocity_goldsrc.x +
-                                     ap.velocity_goldsrc.y * ap.velocity_goldsrc.y;
-                    break;
-                }
-            }
-            const bool is_moving = (horiz_speed_sq > 25.0f);
-            const std::optional<u32> chosen = rp.crouching ? seq_crouch : (is_moving ? seq_run : seq_idle);
-            const u32 seq = chosen.value_or(seq_idle.value_or(0u));
-            formats::evaluate_mdl10_pose(remote_player_mdl_, seq, static_cast<f32>(net_clock_s_), scratch_remote_pose_);
-            if (scratch_remote_pose_.empty()) continue;
-
-            // GoldSrc player.mdl origin is at pelvis/center; match player hull origin
-            const f32 cy = std::cos(rp.yaw);
-            const f32 sy = std::sin(rp.yaw);
-            for (const auto& mb : remote_player_mdl_.batches) {
-                const u32 first_v = static_cast<u32>(scratch_remote_verts_.size());
-                for (u32 k = 0; k < mb.index_count; ++k) {
-                    const u32 idx = remote_player_mdl_.indices[mb.first_index + k];
-                    if (idx >= scratch_remote_pose_.size()) continue;
-                    const auto& v = scratch_remote_pose_[idx];
-                    scratch_remote_verts_.push_back(rhi::WorldVertexData{
-                        {v.pos[0] * cy + v.pos[2] * sy + rp.origin_yup.x,
-                         v.pos[1] + rp.origin_yup.y,
-                         -v.pos[0] * sy + v.pos[2] * cy + rp.origin_yup.z},
-                        {v.normal[0] * cy + v.normal[2] * sy,
-                         v.normal[1],
-                         -v.normal[0] * sy + v.normal[2] * cy},
-                        {v.uv[0], v.uv[1]},
-                        {0.0f, 0.0f},
-                        5.0f
-                    });
-                }
-                const u32 vcnt = static_cast<u32>(scratch_remote_verts_.size()) - first_v;
-                if (vcnt > 0u) {
-                    scratch_remote_batches_.push_back(rhi::WorldBatchData{mb.texture_index, first_v, vcnt, false});
-                }
-            }
-        }
-        if (!has_cs_entities) {
-            device_->update_dynamic_entities(scratch_remote_verts_, scratch_remote_batches_);
-            return;
-        }
-    }
 
     auto push_fallback_batch = [&](u32 start_v) {
         const u32 cnt = static_cast<u32>(scratch_remote_verts_.size()) - start_v;
@@ -5302,29 +5315,21 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         }
     };
 
-    const bool skip_proc_remotes = (remote_player_mdl_loaded_ && !remotes.empty());
-    {
-        const u32 remote_fb_start = static_cast<u32>(scratch_remote_verts_.size());
-        for (const auto& rp : remotes) {
-            if (skip_proc_remotes) break;
-            if (!rp.alive) continue;
-            // GoldSrc hull origin sits 36u above feet standing (18u crouching)
-            const f32 half_h = rp.crouching ? 18.0f : 36.0f;
-            const Vec3 feet_yup{rp.origin_yup.x, rp.origin_yup.y - half_h, rp.origin_yup.z};
-            const f32 sy = rp.crouching ? 0.62f : 1.0f;
-
-            // Articulated clean-room HEV Suit Character facing -Z (yaw=0 -> north):
-            emit_box(feet_yup, rp.yaw, {-9.0f, 0.0f, -5.0f}, {-2.0f, 30.0f * sy, 5.0f}, 0.28f, 0.46f);
-            emit_box(feet_yup, rp.yaw, { 2.0f, 0.0f, -5.0f}, { 9.0f, 30.0f * sy, 5.0f}, 0.28f, 0.46f);
-            emit_box(feet_yup, rp.yaw, {-11.0f, 30.0f * sy, -7.0f}, {11.0f, 56.0f * sy, 7.0f}, 0.04f, 0.22f);
-            emit_box(feet_yup, rp.yaw, {-4.0f, 40.0f * sy, -8.0f}, {4.0f, 49.0f * sy, -6.5f}, 0.54f, 0.72f);
-            emit_box(feet_yup, rp.yaw, {-6.5f, 56.0f * sy, -6.5f}, {6.5f, 70.0f * sy, 6.5f}, 0.04f, 0.22f);
-            emit_box(feet_yup, rp.yaw, {-5.5f, 61.0f * sy, -7.5f}, {5.5f, 66.5f * sy, -5.8f}, 0.54f, 0.72f);
-            emit_box(feet_yup, rp.yaw, {11.0f, 38.0f * sy, -10.0f}, {15.5f, 52.0f * sy, 4.0f}, 0.04f, 0.22f);
-            emit_box(feet_yup, rp.yaw, {11.5f, 43.0f * sy, -24.0f}, {14.5f, 47.0f * sy, -6.0f}, 0.78f, 0.96f);
-            emit_box(feet_yup, rp.yaw, {-15.5f, 34.0f * sy, -6.0f}, {-11.0f, 52.0f * sy, 4.0f}, 0.04f, 0.22f);
+    const bool is_cs_mode = (mod_manifest_.kind == formats::ModKind::CounterStrike);
+    auto resolve_remote_player_mdl = [&](const net::RemotePlayerRenderState& rp) -> const CachedWorldMdl* {
+        const auto candidates = resolve_remote_player_model_candidates(is_cs_mode, rp.team, rp.slot, rp.model_name);
+        for (const auto& path : candidates) {
+            if (const CachedWorldMdl* wm = get_or_load_world_mdl(path)) {
+                return wm;
+            }
         }
-        push_fallback_batch(remote_fb_start);
+        return nullptr;
+    };
+
+    // Pre-load per-player MDLs (CS 1.6 team models or HL1 player models) before building the shared texture atlas
+    for (const auto& rp : remotes) {
+        if (!rp.alive || rp.spectating) continue;
+        (void)resolve_remote_player_mdl(rp);
     }
 
     auto resolve_bot_mdl = [&](const world::CsBot& bot) -> const CachedWorldMdl* {
@@ -5495,6 +5500,50 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         }
         return true;
     };
+
+    // Render Multiplayer Remote Players (mod & team-appropriate MDLs via shared dynamic texture atlas)
+    if (!remotes.empty()) {
+        const auto active_players = net_client_.active_players();
+        const u32 remote_fb_start = static_cast<u32>(scratch_remote_verts_.size());
+        for (const auto& rp : remotes) {
+            if (!rp.alive || rp.spectating) continue;
+            if (!is_sphere_visible(rp.origin_yup, 72.0f)) {
+                ++last_culled_entities_;
+                continue;
+            }
+            const f32 half_h = rp.crouching ? 18.0f : 36.0f;
+            const Vec3 feet_yup{rp.origin_yup.x, rp.origin_yup.y - half_h, rp.origin_yup.z};
+
+            f32 horiz_speed_sq = 0.0f;
+            for (const auto& ap : active_players) {
+                if (ap.slot == rp.slot) {
+                    horiz_speed_sq = ap.velocity_goldsrc.x * ap.velocity_goldsrc.x +
+                                     ap.velocity_goldsrc.y * ap.velocity_goldsrc.y;
+                    break;
+                }
+            }
+            const bool is_moving = (horiz_speed_sq > 25.0f);
+            if (const CachedWorldMdl* wm = resolve_remote_player_mdl(rp)) {
+                const u32 seq = rp.crouching ? wm->seq_crouch
+                              : (rp.firing ? wm->seq_shoot : (is_moving ? wm->seq_run : wm->seq_idle));
+                if (emit_animated_mdl(wm, feet_yup, rp.yaw, seq, static_cast<f32>(net_clock_s_))) {
+                    continue;
+                }
+            }
+            // Procedural fallback if no player MDL was found on disk
+            const f32 sy = rp.crouching ? 0.62f : 1.0f;
+            emit_box(feet_yup, rp.yaw, {-9.0f, 0.0f, -5.0f}, {-2.0f, 30.0f * sy, 5.0f}, 0.28f, 0.46f);
+            emit_box(feet_yup, rp.yaw, { 2.0f, 0.0f, -5.0f}, { 9.0f, 30.0f * sy, 5.0f}, 0.28f, 0.46f);
+            emit_box(feet_yup, rp.yaw, {-11.0f, 30.0f * sy, -7.0f}, {11.0f, 56.0f * sy, 7.0f}, 0.04f, 0.22f);
+            emit_box(feet_yup, rp.yaw, {-4.0f, 40.0f * sy, -8.0f}, {4.0f, 49.0f * sy, -6.5f}, 0.54f, 0.72f);
+            emit_box(feet_yup, rp.yaw, {-6.5f, 56.0f * sy, -6.5f}, {6.5f, 70.0f * sy, 6.5f}, 0.04f, 0.22f);
+            emit_box(feet_yup, rp.yaw, {-5.5f, 61.0f * sy, -7.5f}, {5.5f, 66.5f * sy, -5.8f}, 0.54f, 0.72f);
+            emit_box(feet_yup, rp.yaw, {11.0f, 38.0f * sy, -10.0f}, {15.5f, 52.0f * sy, 4.0f}, 0.04f, 0.22f);
+            emit_box(feet_yup, rp.yaw, {11.5f, 43.0f * sy, -24.0f}, {14.5f, 47.0f * sy, -6.0f}, 0.78f, 0.96f);
+            emit_box(feet_yup, rp.yaw, {-15.5f, 34.0f * sy, -6.0f}, {-11.0f, 52.0f * sy, 4.0f}, 0.04f, 0.22f);
+        }
+        push_fallback_batch(remote_fb_start);
+    }
 
     // Render Offline Counter-Strike Bots (frustum-culled, cached sequences, real animated CS 1.6 CT/T .mdl + held w_*.mdl!)
     for (const auto& bot : cs_match_.bots()) {
@@ -6145,10 +6194,23 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         }
         step_sparks_and_decals(dt);
         if (net_client_.state() != net::ClientConnState::Disconnected) {
-            net_cmd_accum_s_ += dt;
-            if (net_cmd_accum_s_ >= (1.0f / 120.0f)) {
-                net_cmd_accum_s_ = 0.0f;
-                net_client_.send_user_cmd(cmd, static_cast<u8>(weapons_.active_weapon()), dt, net_clock_s_);
+            constexpr f32 kNetCmdStep = 0.01f; // 100 Hz fixed-step matching PlayerMove
+            if (cmd.jump) net_cmd_pending_buttons_ |= net::kBtnJump;
+            if (cmd.fire) net_cmd_pending_buttons_ |= net::kBtnFire;
+            if (cmd.alt_fire) net_cmd_pending_buttons_ |= net::kBtnAltFire;
+            if (cmd.use) net_cmd_pending_buttons_ |= net::kBtnUse;
+            if (cmd.reload) net_cmd_pending_buttons_ |= net::kBtnReload;
+            net_cmd_accum_s_ = std::min(net_cmd_accum_s_ + dt, kNetCmdStep * 4.0f);
+            while (net_cmd_accum_s_ >= kNetCmdStep) {
+                net_cmd_accum_s_ -= kNetCmdStep;
+                physics::MoveCommand net_cmd = cmd;
+                net_cmd.jump = net_cmd.jump || ((net_cmd_pending_buttons_ & net::kBtnJump) != 0u);
+                net_cmd.fire = net_cmd.fire || ((net_cmd_pending_buttons_ & net::kBtnFire) != 0u);
+                net_cmd.alt_fire = net_cmd.alt_fire || ((net_cmd_pending_buttons_ & net::kBtnAltFire) != 0u);
+                net_cmd.use = net_cmd.use || ((net_cmd_pending_buttons_ & net::kBtnUse) != 0u);
+                net_cmd.reload = net_cmd.reload || ((net_cmd_pending_buttons_ & net::kBtnReload) != 0u);
+                net_cmd_pending_buttons_ = 0u;
+                net_client_.send_user_cmd(net_cmd, static_cast<u8>(weapons_.active_weapon()), kNetCmdStep, net_clock_s_);
             }
             if (net_server_.is_running()) {
                 net_server_.tick(collision_, net_clock_s_, 0.0f);
@@ -7146,12 +7208,25 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         }
     }
 
-    // Multiplayer Client Sync (Rate-limited <=120Hz UserCmd, Snapshots, Reconcile, Chat & Killfeed)
+    // Multiplayer Client Sync (100 Hz fixed-step 10ms UserCmds matching GoldSrc physics at any FPS)
     if (net_client_.state() != net::ClientConnState::Disconnected) {
-        net_cmd_accum_s_ += dt;
-        if (net_cmd_accum_s_ >= (1.0f / 120.0f)) {
-            net_cmd_accum_s_ = 0.0f;
-            net_client_.send_user_cmd(cmd, static_cast<u8>(weapons_.active_weapon()), dt, net_clock_s_);
+        constexpr f32 kNetCmdStep = 0.01f; // 100 Hz exact 10 ms step (prevents high-FPS movement breakdown)
+        if (cmd.jump) net_cmd_pending_buttons_ |= net::kBtnJump;
+        if (cmd.fire) net_cmd_pending_buttons_ |= net::kBtnFire;
+        if (cmd.alt_fire) net_cmd_pending_buttons_ |= net::kBtnAltFire;
+        if (cmd.use) net_cmd_pending_buttons_ |= net::kBtnUse;
+        if (cmd.reload) net_cmd_pending_buttons_ |= net::kBtnReload;
+        net_cmd_accum_s_ = std::min(net_cmd_accum_s_ + dt, kNetCmdStep * 4.0f);
+        while (net_cmd_accum_s_ >= kNetCmdStep) {
+            net_cmd_accum_s_ -= kNetCmdStep;
+            physics::MoveCommand net_cmd = cmd;
+            net_cmd.jump = net_cmd.jump || ((net_cmd_pending_buttons_ & net::kBtnJump) != 0u);
+            net_cmd.fire = net_cmd.fire || ((net_cmd_pending_buttons_ & net::kBtnFire) != 0u);
+            net_cmd.alt_fire = net_cmd.alt_fire || ((net_cmd_pending_buttons_ & net::kBtnAltFire) != 0u);
+            net_cmd.use = net_cmd.use || ((net_cmd_pending_buttons_ & net::kBtnUse) != 0u);
+            net_cmd.reload = net_cmd.reload || ((net_cmd_pending_buttons_ & net::kBtnReload) != 0u);
+            net_cmd_pending_buttons_ = 0u;
+            net_client_.send_user_cmd(net_cmd, static_cast<u8>(weapons_.active_weapon()), kNetCmdStep, net_clock_s_);
         }
         if (net_server_.is_running()) {
             net_server_.tick(collision_, net_clock_s_, 0.0f);

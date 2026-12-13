@@ -28,7 +28,7 @@ body:
     id: version
     attributes:
       label: Engine Version
-      placeholder: "e.g. v0.9.6.1"
+      placeholder: "e.g. v0.9.6.2"
     validations:
       required: true
 

@@ -1,6 +1,6 @@
 # GoldSrc Reborn — Compatibility & Playability Matrix
 
-Current honest playability status for **Half-Life 1**, **Counter-Strike 1.6**, and classic GoldSrc mods on **`v0.9.6.1` (Early Alpha)**.
+Current honest playability status for **Half-Life 1**, **Counter-Strike 1.6**, and classic GoldSrc mods on **`v0.9.6.2` (Early Alpha)**.
 Found something broken? Press **`F10`** in-game or use the Launcher's **Bug Report** tab to submit a pre-filled report!
 
 ## Overall Playability Summary
@@ -8,7 +8,7 @@ Found something broken? Press **`F10`** in-game or use the Launcher's **Bug Repo
 | Mode / Game | Status | Notes |
 | --- | --- | --- |
 | **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable** | Intro maps (`c0a0`–`c1a0e`) load and are actively being repaired, but full campaign progression is not playable yet. |
-| **Half-Life 1 Deathmatch (`crossfire`, `boot_camp`)** | 🟡 **Partially Playable** | Maps, weapons, projectiles, FFA hitscan bot combat, HL1 gunfire/pain audio, spawnpoint rotation, and MP5 AR grenade ammo work (`v0.9.6.1`); broader map and weapon parity is still ongoing. |
+| **Half-Life 1 Deathmatch (`crossfire`, `boot_camp`)** | 🟡 **Partially Playable** | Maps, weapons, projectiles, FFA hitscan bot combat, HL1 gunfire/pain audio, spawnpoint rotation, and MP5 AR grenade ammo work (`v0.9.6.2`); broader map and weapon parity is still ongoing. |
 | **Counter-Strike 1.6 (Bots / Surf / Local)** | 🟢 **Mostly Playable (Alpha)** | Buy menu, C4/hostages, bots, 100 Hz surf physics, spectator mode, and authentic HUD (`cl_hitmarker 0`) work; minor gameplay polish ongoing. |
 | **Multiplayer (LAN / UDP / `gsr_relay`)** | 🟡 **Partially Playable (Experimental)** | Create Server, Find Servers, Friends, and invite codes work; still experimental under real multi-player load. |
 | **Hazard Course (`t0a0`)** | 🟡 **Partially Playable** | Core movement, long-jump, ladders, and water work; some scripted sequences remain WIP. |
@@ -31,7 +31,7 @@ Found something broken? Press **`F10`** in-game or use the Launcher's **Bug Repo
 | **Anomalous Materials (`c1a0`–`c1a0e`)** | 🟡 **WIP / Partial** | HEV suit, Barney suit gate, 4 scientist heads, NPC collisions/walking, eye scanners, elevator, button, and crystal cart actively being tested |
 | **Later Campaign Chapters (`c1a1`–`c5a1`)** | 🔴 **Not Playable** | Not yet playtested end-to-end; scripted sequences, triggers, and boss encounters are still in progress |
 | **Hazard Course (`t0a0`)** | 🟡 **Partially Playable** | Long Jump Module, ladders, water, and crouching work |
-| **Deathmatch (`crossfire`, `boot_camp`)** | 🟡 **Partially Playable** | Hitscan bot kills, HL1 weapon/pain audio, rotating player & bot spawns, `SF_NOTDEATHMATCH` monster suppression, and MP5 AR grenade pickups fixed in `v0.9.6.1` |
+| **Deathmatch (`crossfire`, `boot_camp`)** | 🟡 **Partially Playable** | Hitscan bot kills, HL1 weapon/pain audio, rotating player & bot spawns, `SF_NOTDEATHMATCH` monster suppression, and MP5 AR grenade pickups fixed in `v0.9.6.2` |
 
 ## Counter-Strike 1.6 (`cstrike`) Detailed Breakdown
 

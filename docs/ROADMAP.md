@@ -135,6 +135,11 @@ This document defines the exact scope, target modules, and acceptance criteria f
 ### `v0.8.21` — Major Performance & Optimization Pass *(Shipped)*
 - Batched Vulkan texture uploads + hardware `vkCmdBlitImage` mipmaps, `DEVICE_LOCAL` VRAM world buffers, view-frustum culling, cached `.mdl` sequence IDs, dynamic batch merging, zero-alloc MDL10 stack bone evaluation, staggered 13 Hz bot LOS, and `r_speeds 1` live renderer profiler.
 
+### `v0.9.6.2` — Multiplayer Hotfix *(Shipped)*
+- **High-FPS Multiplayer Movement & Physics Parity (`engine/runtime/src/engine.cpp`, `engine/net/`):** Replaced per-frame `dt` `UserCmd` sends with a 100 Hz (`10 ms`) fixed-step accumulator and button latching matching GoldSrc `PlayerMove`, fixing movement and physics breakdowns at `240`–`360+` FPS (`#6`).
+- **Authentic CS 1.6 & HL1 Remote Player Models (`engine/runtime/src/engine.cpp`):** Resolved per-player CS 1.6 team models (`urban`/`gsg9`/`sas`/`gign` and `terror`/`leet`/`arctic`/`guerilla`) and HL1 `cl_model` through the shared dynamic entity MDL cache instead of hardcoding `gordon.mdl` (`#6`).
+- **macOS CI Loopback Test Stability (`tests/core_tests.cpp`):** Stabilized `test_v0813_upgraded_multiplayer` against macOS loopback UDP delivery races and added `test_v0962_multiplayer_hotfix`.
+
 ### `v0.9.6.1` — Gameplay Hotfix *(Shipped)*
 - Fixed HL1 Deathmatch hitscan bot kills, audible damage feedback, and `/valve/sound/` gunfire/reload/pain audio (`#1`).
 - Fixed player & individual bot spawnpoint rotation across `info_player_deathmatch` spawns (`#2`).

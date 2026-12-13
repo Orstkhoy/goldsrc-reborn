@@ -1124,7 +1124,7 @@ void NetServer::handle_client_payload(
                 cl.last_acked_snap = std::max(cl.last_acked_snap, ack_snap);
                 if (cmd_seq <= cl.last_cmd_seq) break;
 
-                constexpr u32 kMaxCmdsPerTick = 4u;
+                constexpr u32 kMaxCmdsPerTick = 8u;
                 constexpr f32 kMaxCmdDtPerTick = 0.15f;
                 const f32 cmd_dt = std::clamp(static_cast<f32>(dt_ms) * 0.001f, 0.001f, 0.05f);
                 if (cl.cmds_this_tick >= kMaxCmdsPerTick || (cl.cmd_dt_this_tick + cmd_dt) > kMaxCmdDtPerTick) {

@@ -2302,10 +2302,11 @@ void test_v0813_upgraded_multiplayer() {
         // Wrong password must be rejected
         gsr::net::NetClient bad_cli;
         expect(static_cast<bool>(bad_cli.connect(addr, "Intruder", 1.0, "wrongpw")), "Bad client initiates handshake");
-        for (int i = 0; i < 15; ++i) {
+        for (int i = 0; i < 25; ++i) {
             const gsr::f64 t = 1.0 + i * 0.02;
             srv.tick(empty_world, t, 0.02f);
             bad_cli.poll(t);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         expect(!bad_cli.is_connected(), "Wrong sv_password is rejected");
 
@@ -2316,13 +2317,17 @@ void test_v0813_upgraded_multiplayer() {
         expect(static_cast<bool>(c2.connect(addr, "Shephard", 2.0, "lambda", "helmet")), "Client 2 connects");
 
         gsr::physics::MoveCommand idle{};
-        for (int i = 0; i < 25; ++i) {
+        for (int i = 0; i < 40; ++i) {
             const gsr::f64 t = 2.0 + i * 0.02;
             srv.tick(empty_world, t, 0.02f);
             c1.poll(t);
             c2.poll(t);
             if (c1.is_connected()) c1.send_user_cmd(idle, 1, 0.02f, t);
             if (c2.is_connected()) c2.send_user_cmd(idle, 1, 0.02f, t);
+            if (c1.is_connected() && c2.is_connected() && c1.snapshots_received() >= 2u && c2.snapshots_received() >= 2u) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         expect(c1.is_connected() && c2.is_connected(), "Both valid clients connected via challenge-response");
         expect(srv.connected_player_count() == 2u, "Server reports 2 connected players");
@@ -2341,11 +2346,12 @@ void test_v0813_upgraded_multiplayer() {
         // Verify RCON status & MapChange broadcast
         c1.send_rcon("admin123", "status");
         srv.trigger_map_change("boot_camp.bsp");
-        for (int i = 0; i < 15; ++i) {
+        for (int i = 0; i < 25; ++i) {
             const gsr::f64 t = 2.6 + i * 0.02;
             srv.tick(empty_world, t, 0.02f);
             c1.poll(t);
             c2.poll(t);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         const auto rcon_replies = c1.take_rcon_replies();
         expect(!rcon_replies.empty(), "Authenticated RCON returns status reply");
@@ -4063,6 +4069,101 @@ void test_v0961_gameplay_hotfix() {
     }
 }
 
+void test_v0962_multiplayer_hotfix() {
+    // 1. Issue #6A: CS 1.6 remote players must resolve CS 1.6 team models (never Gordon)
+    {
+        const auto ct_models = gsr::runtime::Engine::resolve_remote_player_model_candidates(
+            true, gsr::net::TeamId::Blue, 0u, "gordon");
+        expect(!ct_models.empty() && ct_models[0] == "models/player/urban/urban.mdl",
+               "v0.9.6.2: CS 1.6 CT remote player resolves urban.mdl instead of gordon.mdl");
+        for (const auto& p : ct_models) {
+            expect(p.find("gordon") == std::string::npos,
+                   "v0.9.6.2: CS 1.6 CT candidate list never falls back to gordon.mdl");
+        }
+
+        const auto t_models = gsr::runtime::Engine::resolve_remote_player_model_candidates(
+            true, gsr::net::TeamId::Red, 1u, "gordon");
+        expect(!t_models.empty() && t_models[0] == "models/player/leet/leet.mdl",
+               "v0.9.6.2: CS 1.6 T remote player resolves leet.mdl instead of gordon.mdl");
+
+        const auto cs_custom = gsr::runtime::Engine::resolve_remote_player_model_candidates(
+            true, gsr::net::TeamId::Blue, 0u, "sas");
+        expect(!cs_custom.empty() && cs_custom[0] == "models/player/sas/sas.mdl",
+               "v0.9.6.2: CS 1.6 honors explicit team-matching CS model (sas)");
+
+        const auto hl_models = gsr::runtime::Engine::resolve_remote_player_model_candidates(
+            false, gsr::net::TeamId::None, 0u, "helmet");
+        expect(!hl_models.empty() && hl_models[0] == "models/player/helmet/helmet.mdl",
+               "v0.9.6.2: HL1 DM honors explicit cl_model (helmet)");
+    }
+
+    // 2. Issue #6B: High-FPS (360 FPS) fixed-step 10ms UserCmd pacing matches 60 FPS server physics
+    {
+        auto simulate_at_fps = [](int fps) -> gsr::f32 {
+            gsr::physics::BspCollisionWorld world{};
+            gsr::net::NetServer srv;
+            gsr::net::ServerConfig cfg{};
+            cfg.port = 0;
+            cfg.max_players = 2;
+            cfg.hostname = "GSR HighFPS Test";
+            cfg.map_name = "cs_assault.bsp";
+            cfg.spawn_eye_yup = {0.0f, 100.0f, 0.0f};
+            expect(static_cast<bool>(srv.start(cfg)), "v0.9.6.2: High-FPS test server starts");
+
+            gsr::net::NetClient cli;
+            const auto addr = gsr::net::NetAddress::loopback(srv.bound_port());
+            expect(static_cast<bool>(cli.connect(addr, "Tester", 1.0, "", "urban")), "v0.9.6.2: Client connects");
+            for (int i = 0; i < 40 && !cli.is_connected(); ++i) {
+                const gsr::f64 t = 1.0 + i * 0.01;
+                srv.tick(world, t, 0.01f);
+                cli.poll(t);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            expect(cli.is_connected(), "v0.9.6.2: Client connected for FPS parity test");
+
+            gsr::physics::MoveCommand fwd{};
+            fwd.forward = 1.0f;
+            fwd.yaw = 0.0f;
+
+            constexpr gsr::f32 kNetCmdStep = 0.01f;
+            const gsr::f32 frame_dt = 1.0f / static_cast<gsr::f32>(fps);
+            gsr::f32 accum = 0.0f;
+            gsr::f64 sim_t = 2.0;
+            const int total_frames = fps / 2; // 0.50 seconds of real movement
+            for (int f = 0; f < total_frames; ++f) {
+                sim_t += static_cast<gsr::f64>(frame_dt);
+                accum = std::min(accum + frame_dt, kNetCmdStep * 4.0f);
+                while (accum >= kNetCmdStep) {
+                    accum -= kNetCmdStep;
+                    cli.send_user_cmd(fwd, 1u, kNetCmdStep, sim_t);
+                }
+                srv.tick(world, sim_t, frame_dt);
+                cli.poll(sim_t);
+            }
+            for (int i = 0; i < 20; ++i) {
+                sim_t += 0.01;
+                srv.tick(world, sim_t, 0.01f);
+                cli.poll(sim_t);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            const auto* ls = cli.local_player_state();
+            expect(ls != nullptr, "v0.9.6.2: Received local player state after movement");
+            const gsr::f32 dist = ls ? std::sqrt(ls->origin_goldsrc.x * ls->origin_goldsrc.x +
+                                                 ls->origin_goldsrc.y * ls->origin_goldsrc.y) : 0.0f;
+            cli.disconnect();
+            srv.stop();
+            return dist;
+        };
+
+        const gsr::f32 dist_60 = simulate_at_fps(60);
+        const gsr::f32 dist_360 = simulate_at_fps(360);
+        expect(dist_60 > 40.0f, "v0.9.6.2: 60 FPS multiplayer client moves forward cleanly");
+        expect(dist_360 > 40.0f, "v0.9.6.2: 360 FPS multiplayer client moves forward cleanly");
+        expect(std::abs(dist_360 - dist_60) < 12.0f,
+               "v0.9.6.2: 360 FPS and 60 FPS multiplayer movement displacement match within parity tolerance");
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -4110,6 +4211,7 @@ int main() {
     test_v095_launcher_physics_and_hl1_fixes();
     test_v096_launcher_friends_and_bug_report();
     test_v0961_gameplay_hotfix();
+    test_v0962_multiplayer_hotfix();
     test_math();
 
     if (g_failures == 0) {

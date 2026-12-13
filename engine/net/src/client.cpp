@@ -744,8 +744,9 @@ void NetClient::reconcile_local_player(
     );
 
     if (out_cmd_seq_ > last_acked_cmd_ && !pred_ring_.empty()) {
+        const u32 max_replay = static_cast<u32>(pred_ring_.size());
         const u32 replay_start = std::max(last_acked_cmd_ + 1u,
-                                          (out_cmd_seq_ > 32u) ? (out_cmd_seq_ - 32u) : 1u);
+                                          (out_cmd_seq_ > max_replay) ? (out_cmd_seq_ - max_replay) : 1u);
         for (u32 s = replay_start; s <= out_cmd_seq_; ++s) {
             const auto& pc = pred_ring_[s % pred_ring_.size()];
             if (pc.seq == s) {
