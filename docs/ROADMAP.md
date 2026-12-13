@@ -185,11 +185,42 @@ This document defines the exact scope, target modules, and acceptance criteria f
 
 ---
 
-### `v0.9.7` — Modern Visual Enhancements, Upscalers (DLSS 4.5 / FSR) & Android Handheld Polish
+### `v0.9.7` — Multiplayer & Friends Overhaul *(Milestone #1)*
+**Goal:** Make CS 1.6 and HL1 LAN/online multiplayer, team/spectator state, Launcher identity, and Friend invites rock-solid (`#8`, `#17`).
+
+- **Deliverables:**
+  - **CS 1.6 Multiplayer Parity (`#8`):** Authentic CS 1.6 movement/physics in multiplayer (no HL1 Shift-sprint), working `M` Team Select / CT & T spawn assignment, and accurate alive/spectator state across clients.
+  - **Launcher Profile & Friends Reliability (`#8`):** Editable player nickname in the Launcher Friends tab and reliable Friend invite / `Join` flows over `gsr_relay`.
+  - **CS 1.6 UX Polish (`#17`):** Suppress non-vanilla `[E] Use` prompts on CS 1.6 maps where appropriate.
+
+---
+
+### `v0.10.0` — Playable Half-Life 1 Campaign *(Milestone #2)*
+**Goal:** Playable end-to-end Half-Life 1 singleplayer campaign (`c0a0`–`c5a1`) with scripted sequences, triggers, AI, and save/load parity.
+
+- **Deliverables:**
+  - Full `scripted_sequence`, `multisource`, `trigger_changelevel`, and chapter-transition reliability across early and late HL1 chapters.
+  - Complete HL1 NPC AI, boss encounters, and authentic weapon/HEV/HUD progression.
+
+---
+
+### `v0.11.0` — Next-Gen Smart Bots Overhaul *(Milestone #3 — Planned)*
+**Goal:** Replace dice-roll/360°-vision bots with deeply researched, human-feeling tactical bots across CS 1.6 and HL1 Deathmatch.
+
+- **Phase 1 — Reference Analysis:** Deep-dive study of classic FPS bot systems (**CS:CZ ZBot**, **YAPB / PODBot**, **Quake III / Unreal** arena item routing, and **Utility AI / GOAP**) to document what makes bots feel intelligent and fair.
+- **Phase 2 — Behavior & System Architecture:**
+  - **Human Perception & Memory:** Forward FOV vision cones, directional sound hearing, short-term memory of last-seen enemy positions, and corner-checking.
+  - **Human Aim & Gunplay:** Smooth angular aim tracking (spring/PID) with target-velocity tracking error, recoil/spray control, and movement inaccuracy instead of pure probability rolls.
+  - **Tactical Planning & Personalities:** Cover/hiding-spot & chokepoint analysis on the BSP NavGraph, distinct bot personalities (entry fragger, lurker, AWPer, support), squad coordination (trading frags, holding crossfires, rotating on callouts), and HL1 DM weapon/health/battery pickup routing.
+- **Phase 3 — Implementation & Debug Tooling:** Clean C++20 bot brain implementation + live `bot_debug 1` in-game overlay showing sight cones, nav paths, goals, and decision scores.
+
+---
+
+### `v0.12.0` — Modern Visual Enhancements, Upscalers (DLSS / FSR) & Android Handheld Polish
 **Goal:** Deliver optional next-gen visuals, cross-vendor upscaling, and flagship Android handheld support.
 
 - **Deliverables:**
-  - **Cross-Vendor Upscaling & AA:** DLSS 4.5 Super Resolution (`sl.dlss.dll`) and open-source AMD FSR / CAS sharpening built on the `v0.9.2` pre-UI + motion-vector pipeline.
+  - **Cross-Vendor Upscaling & AA:** DLSS Super Resolution and open-source AMD FSR / CAS sharpening built on the pre-UI + motion-vector pipeline.
   - **Optional Modern Enhanced Visual Mode:** Dynamic flashlight shadow map, optional PBR material pack overrides (`*_norm.png`, `*_rough.png`, `*_metal.png`), and MSAA.
   - **Android Handheld & Mobile Polish:** Android Frame Pacing (**Swappy**) for locked 60/90/120Hz, visual Touch HUD Layout Editor, and full DualSense / Xbox / Backbone controller + gyro aiming.
 
