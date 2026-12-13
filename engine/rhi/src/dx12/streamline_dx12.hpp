@@ -41,6 +41,9 @@ struct DlssNrFrameParams {
     f32 local_structure_strength = 1.0f;
     f32 global_tone_strength = 1.0f;
     u32 style = 0u;
+    u32 preset = 0u;
+    bool use_auto_mask = false;
+    f32 skin_structure_strength = 1.0f;
     bool reset_history = false;
 #if defined(_WIN32)
     ID3D12GraphicsCommandList* cmd_list = nullptr;

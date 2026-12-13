@@ -152,8 +152,12 @@ void ensure_desktop_graphics_cvars(gsr::runtime::Engine& engine) {
     };
     ensure("r_backend", "auto", "Preferred graphics API on next launch (auto|dx12|vulkan|metal)");
     ensure("r_dlss5", "0", "Enable NVIDIA DLSS 5 (3D-Guided Neural Rendering via Streamline, Windows DX12) (0/1)");
-    ensure("r_dlss5_intensity", "1.0", "DLSS 5 neural uplift intensity (0.0..2.0)");
+    ensure("r_dlss5_intensity", "1.0", "DLSS 5 neural output blend intensity (0.0..1.0)");
+    ensure("r_dlss5_structure", "1.0", "DLSS 5 local structure/texture synthesis strength (0.0..8.0)");
+    ensure("r_dlss5_tone", "1.0", "DLSS 5 local tone/relighting strength (0.0..8.0)");
     ensure("r_dlss5_style", "0", "DLSS 5 visual style (0 = Balanced, 1 = Sharp, 2 = Cinematic)");
+    ensure("r_dlss5_preset", "0", "DLSS 5 neural model preset (0 = Default/Full, 1 = Full Quality, 2 = Fast FP8)");
+    ensure("r_dlss5_automask", "0", "DLSS 5 automatic skin/structure mask (0/1)");
     ensure("r_width", "1280", "Desktop window width in pixels");
     ensure("r_height", "720", "Desktop window height in pixels");
     ensure("r_fullscreen", "0", "Enable fullscreen display mode (0/1)");
@@ -179,7 +183,11 @@ bool save_desktop_settings(const gsr::runtime::Engine& engine) {
     f << "r_backend " << gsr::rhi::to_string(saved_be == gsr::rhi::BackendType::Null ? gsr::rhi::BackendType::Auto : saved_be) << "\n";
     f << "r_dlss5 " << (con.get_bool("r_dlss5", false) ? 1 : 0) << "\n";
     f << "r_dlss5_intensity " << con.get_string("r_dlss5_intensity", "1.0") << "\n";
+    f << "r_dlss5_structure " << con.get_string("r_dlss5_structure", "1.0") << "\n";
+    f << "r_dlss5_tone " << con.get_string("r_dlss5_tone", "1.0") << "\n";
     f << "r_dlss5_style " << std::clamp(static_cast<int>(std::lround(con.get_float("r_dlss5_style", 0.0f))), 0, 2) << "\n";
+    f << "r_dlss5_preset " << std::clamp(static_cast<int>(std::lround(con.get_float("r_dlss5_preset", 0.0f))), 0, 2) << "\n";
+    f << "r_dlss5_automask " << (con.get_bool("r_dlss5_automask", false) ? 1 : 0) << "\n";
     f << "r_width " << rw << "\n";
     f << "r_height " << rh << "\n";
     f << "r_fullscreen " << (con.get_bool("r_fullscreen", false) ? 1 : 0) << "\n";
@@ -445,8 +453,52 @@ struct DesktopMenuController {
                 dlss5_label = std::string("UNAVAILABLE (") + nr_status.status_label + ")";
             }
 
+            struct Dlss5StrengthPreset {
+                const char* label;
+                float intensity;
+                float structure;
+                float tone;
+            };
+            static constexpr std::array<Dlss5StrengthPreset, 6> kDlss5Strengths = {{
+                {"SUBTLE (0.75X)",       0.75f, 0.75f, 0.75f},
+                {"DEFAULT (1.0X)",       1.00f, 1.00f, 1.00f},
+                {"HIGH (2.0X)",          1.00f, 2.00f, 2.00f},
+                {"ULTRA 4K (3.5X)",      1.00f, 3.50f, 3.50f},
+                {"MAX OVERDRIVE (5.0X)", 1.00f, 5.00f, 4.50f},
+                {"EXTREME (7.0X)",       1.00f, 7.00f, 6.00f},
+            }};
+            const float cur_int = engine.console().get_float("r_dlss5_intensity", 1.0f);
+            const float cur_str = engine.console().get_float("r_dlss5_structure", 1.0f);
+            const float cur_ton = engine.console().get_float("r_dlss5_tone", 1.0f);
+            std::string strength_label;
+            for (const auto& sp : kDlss5Strengths) {
+                if (std::abs(cur_int - sp.intensity) < 0.05f &&
+                    std::abs(cur_str - sp.structure) < 0.05f &&
+                    std::abs(cur_ton - sp.tone) < 0.05f) {
+                    strength_label = sp.label;
+                    break;
+                }
+            }
+            if (strength_label.empty()) {
+                char sbuf[48]{};
+                std::snprintf(sbuf, sizeof(sbuf), "CUSTOM (S:%.1f T:%.1f)", cur_str, cur_ton);
+                strength_label = sbuf;
+            }
+            const int dlss5_style = std::clamp(
+                static_cast<int>(std::lround(engine.console().get_float("r_dlss5_style", 0.0f))), 0, 2
+            );
+            static constexpr const char* kDlss5StyleLabels[] = {"BALANCED", "SHARP", "CINEMATIC"};
+            const int dlss5_preset = std::clamp(
+                static_cast<int>(std::lround(engine.console().get_float("r_dlss5_preset", 0.0f))), 0, 2
+            );
+            const char* dlss5_model_label =
+                (dlss5_preset == 2) ? "FAST FP8 (PRESET B)" : "FULL QUALITY (PRESET A)";
+
             m.items.push_back("RENDERER: " + renderer_label);
             m.items.push_back("DLSS 5 (NEURAL): " + dlss5_label);
+            m.items.push_back("DLSS 5 STRENGTH: " + strength_label);
+            m.items.push_back(std::string("DLSS 5 STYLE: ") + kDlss5StyleLabels[dlss5_style]);
+            m.items.push_back(std::string("DLSS 5 MODEL: ") + dlss5_model_label);
             m.items.push_back("RESOLUTION: " + std::to_string(res_w) + "x" + std::to_string(res_h));
             m.items.push_back(std::string("DISPLAY MODE: ") + (fullscreen ? "FULLSCREEN (F11)" : "WINDOWED (F11)"));
             m.items.push_back(std::string("SHOW FPS (cl_showfps): ") + (show_fps ? "ON" : "OFF"));
@@ -549,6 +601,61 @@ struct DesktopMenuController {
             } else {
                 status_notice = next_dlss5 ? "DLSS 5 NEURAL RENDERING: ON" : "DLSS 5 NEURAL RENDERING: OFF";
             }
+            return true;
+        } else if (choice.rfind("DLSS 5 STRENGTH:", 0) == 0) {
+            struct Dlss5StrengthPreset {
+                const char* label;
+                const char* intensity;
+                const char* structure;
+                const char* tone;
+                float s_val;
+            };
+            static constexpr std::array<Dlss5StrengthPreset, 6> kDlss5Strengths = {{
+                {"SUBTLE (0.75X)",       "0.75", "0.75", "0.75", 0.75f},
+                {"DEFAULT (1.0X)",       "1.0",  "1.0",  "1.0",  1.00f},
+                {"HIGH (2.0X)",          "1.0",  "2.0",  "2.0",  2.00f},
+                {"ULTRA 4K (3.5X)",      "1.0",  "3.5",  "3.5",  3.50f},
+                {"MAX OVERDRIVE (5.0X)", "1.0",  "5.0",  "4.5",  5.00f},
+                {"EXTREME (7.0X)",       "1.0",  "7.0",  "6.0",  7.00f},
+            }};
+            const float cur_str = engine.console().get_float("r_dlss5_structure", 1.0f);
+            const int n = static_cast<int>(kDlss5Strengths.size());
+            int closest = 1;
+            float best_diff = 1e9f;
+            for (int i = 0; i < n; ++i) {
+                const float d = std::abs(cur_str - kDlss5Strengths[static_cast<std::size_t>(i)].s_val);
+                if (d < best_diff) {
+                    best_diff = d;
+                    closest = i;
+                }
+            }
+            const auto& next_sp = kDlss5Strengths[static_cast<std::size_t>((closest + step + n) % n)];
+            engine.console().set_cvar("r_dlss5_intensity", next_sp.intensity);
+            engine.console().set_cvar("r_dlss5_structure", next_sp.structure);
+            engine.console().set_cvar("r_dlss5_tone", next_sp.tone);
+            (void)save_desktop_settings(engine);
+            status_notice = std::string("DLSS 5 STRENGTH: ") + next_sp.label;
+            return true;
+        } else if (choice.rfind("DLSS 5 STYLE:", 0) == 0) {
+            static constexpr const char* kDlss5StyleLabels[] = {"BALANCED", "SHARP", "CINEMATIC"};
+            const int cur_style = std::clamp(
+                static_cast<int>(std::lround(engine.console().get_float("r_dlss5_style", 0.0f))), 0, 2
+            );
+            const int next_style = (cur_style + step + 3) % 3;
+            engine.console().set_cvar("r_dlss5_style", std::to_string(next_style));
+            (void)save_desktop_settings(engine);
+            status_notice = std::string("DLSS 5 STYLE: ") + kDlss5StyleLabels[next_style];
+            return true;
+        } else if (choice.rfind("DLSS 5 MODEL:", 0) == 0) {
+            const int cur_preset = std::clamp(
+                static_cast<int>(std::lround(engine.console().get_float("r_dlss5_preset", 0.0f))), 0, 2
+            );
+            const int next_preset = (cur_preset == 2) ? 1 : 2;
+            engine.console().set_cvar("r_dlss5_preset", std::to_string(next_preset));
+            (void)save_desktop_settings(engine);
+            status_notice = (next_preset == 2)
+                ? "DLSS 5 MODEL: FAST FP8 (PRESET B)"
+                : "DLSS 5 MODEL: FULL QUALITY (PRESET A)";
             return true;
         } else if (choice.rfind("RESOLUTION:", 0) == 0) {
             const int cur_w = static_cast<int>(std::lround(engine.console().get_float("r_width", 1280.0f)));

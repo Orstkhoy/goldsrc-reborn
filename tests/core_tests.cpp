@@ -3568,18 +3568,31 @@ void test_v092_dlss5_neural_render() {
         expect(!engine.console().get_bool("r_dlss5", true), "v0.9.2: r_dlss5 defaults to 0");
         expect(std::abs(engine.console().get_float("r_dlss5_intensity", 0.0f) - 1.0f) < 1e-3f,
                "v0.9.2: r_dlss5_intensity defaults to 1.0");
+        expect(std::abs(engine.console().get_float("r_dlss5_structure", 0.0f) - 1.0f) < 1e-3f,
+               "v0.9.2: r_dlss5_structure defaults to 1.0");
+        expect(std::abs(engine.console().get_float("r_dlss5_tone", 0.0f) - 1.0f) < 1e-3f,
+               "v0.9.2: r_dlss5_tone defaults to 1.0");
         expect(static_cast<int>(engine.console().get_float("r_dlss5_style", -1.0f)) == 0,
                "v0.9.2: r_dlss5_style defaults to 0");
+        expect(static_cast<int>(engine.console().get_float("r_dlss5_preset", -1.0f)) == 0,
+               "v0.9.2: r_dlss5_preset defaults to 0");
         const auto st = engine.neural_render_status();
         expect(!st.dlss_nr_active, "v0.9.2: DLSS 5 is inactive on Null backend");
         engine.execute_command("r_dlss5 1");
-        engine.execute_command("r_dlss5_intensity 1.25");
+        engine.execute_command("r_dlss5_intensity 1.0");
+        engine.execute_command("r_dlss5_structure 5.0");
+        engine.execute_command("r_dlss5_tone 4.5");
         engine.execute_command("r_dlss5_style 1");
+        engine.execute_command("r_dlss5_preset 1");
         expect(engine.console().get_bool("r_dlss5", false), "v0.9.2: r_dlss5 toggles to 1 via console");
-        expect(std::abs(engine.console().get_float("r_dlss5_intensity", 0.0f) - 1.25f) < 1e-3f,
-               "v0.9.2: r_dlss5_intensity updates via console");
+        expect(std::abs(engine.console().get_float("r_dlss5_structure", 0.0f) - 5.0f) < 1e-3f,
+               "v0.9.2: r_dlss5_structure updates via console");
+        expect(std::abs(engine.console().get_float("r_dlss5_tone", 0.0f) - 4.5f) < 1e-3f,
+               "v0.9.2: r_dlss5_tone updates via console");
         expect(static_cast<int>(engine.console().get_float("r_dlss5_style", -1.0f)) == 1,
                "v0.9.2: r_dlss5_style updates via console");
+        expect(static_cast<int>(engine.console().get_float("r_dlss5_preset", -1.0f)) == 1,
+               "v0.9.2: r_dlss5_preset updates via console");
         auto world_res = engine.load_bundled_testchamber();
         expect(static_cast<bool>(world_res), "v0.9.2: testchamber loads cleanly with r_dlss5 1");
         rhi::FrameInput fi{};

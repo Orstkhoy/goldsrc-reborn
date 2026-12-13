@@ -26,6 +26,8 @@ enum class DLSSNRStyle : uint32_t
 enum class DLSSNRPreset : uint32_t
 {
     eDefault = 0,
+    ePresetA = 1,
+    ePresetB = 2,
     eCount
 };
 

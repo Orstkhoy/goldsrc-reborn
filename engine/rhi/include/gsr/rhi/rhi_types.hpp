@@ -125,7 +125,10 @@ struct NeuralRenderConfig {
     f32 local_tone_strength = 1.0f;
     f32 local_structure_strength = 1.0f;
     f32 global_tone_strength = 1.0f;
-    u32 style = 0u; // 0 = Balanced, 1 = Sharp, 2 = Cinematic
+    u32 style = 0u;  // 0 = Balanced, 1 = Sharp, 2 = Cinematic
+    u32 preset = 0u; // 0 = Default, 1 = Model A, 2 = Model B
+    bool use_auto_mask = false;
+    f32 skin_structure_strength = 1.0f;
 };
 
 struct NeuralRenderStatus {

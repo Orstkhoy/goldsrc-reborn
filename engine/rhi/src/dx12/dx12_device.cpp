@@ -1913,6 +1913,9 @@ public:
             sl_params.local_structure_strength = neural_config_.local_structure_strength;
             sl_params.global_tone_strength = neural_config_.global_tone_strength;
             sl_params.style = neural_config_.style;
+            sl_params.preset = neural_config_.preset;
+            sl_params.use_auto_mask = neural_config_.use_auto_mask;
+            sl_params.skin_structure_strength = neural_config_.skin_structure_strength;
             sl_params.reset_history = reset_hist;
             sl_params.cmd_list = cmd;
             sl_params.depth_resource = dlss_depth_buffer_.Get();

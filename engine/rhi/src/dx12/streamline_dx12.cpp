@@ -461,14 +461,14 @@ bool StreamlineDx12Bridge::evaluate_dlss_nr(const DlssNrFrameParams& params) {
 
     sl::DLSSNROptions nr_opts{};
     nr_opts.mode = sl::DLSSNRMode::eOn;
-    nr_opts.intensity = std::clamp(params.intensity, 0.0f, 2.0f);
-    nr_opts.localToneStrength = std::clamp(params.local_tone_strength, 0.0f, 2.0f);
-    nr_opts.localStructureStrength = std::clamp(params.local_structure_strength, 0.0f, 2.0f);
-    nr_opts.globalToneStrength = std::clamp(params.global_tone_strength, 0.0f, 2.0f);
+    nr_opts.intensity = std::clamp(params.intensity, 0.0f, 8.0f);
+    nr_opts.localToneStrength = std::clamp(params.local_tone_strength, 0.0f, 8.0f);
+    nr_opts.localStructureStrength = std::clamp(params.local_structure_strength, 0.0f, 8.0f);
+    nr_opts.globalToneStrength = std::clamp(params.global_tone_strength, 0.0f, 8.0f);
     nr_opts.style = static_cast<sl::DLSSNRStyle>(std::min<u32>(params.style, 2u));
-    nr_opts.preset = sl::DLSSNRPreset::eDefault;
-    nr_opts.useAutoMask = false;
-    nr_opts.skinStructureStrength = 1.0f;
+    nr_opts.preset = static_cast<sl::DLSSNRPreset>(std::min<u32>(params.preset, 2u));
+    nr_opts.useAutoMask = params.use_auto_mask;
+    nr_opts.skinStructureStrength = std::clamp(params.skin_structure_strength, 0.0f, 8.0f);
     nr_opts.performanceMode = sl::DLSSNRPerformanceMode::eMaxQuality;
 
     const sl::Result opt_res = p_set_opts(viewport, nr_opts);
