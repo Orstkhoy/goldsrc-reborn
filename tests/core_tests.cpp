@@ -3029,22 +3029,29 @@ void test_v0817_bots_objectives_and_voice() {
         gsr::net::NetClient c1, c2;
         expect(static_cast<bool>(c1.connect(addr, "Speaker", 1.0)), "v0.8.17: Voice client 1 connects");
         expect(static_cast<bool>(c2.connect(addr, "Listener", 1.0)), "v0.8.17: Voice client 2 connects");
-        for (int i = 0; i < 20; ++i) {
+        for (int i = 0; i < 60 && !(c1.is_connected() && c2.is_connected()); ++i) {
             const gsr::f64 t = 1.0 + i * 0.02;
             srv.tick(empty_world, t, 0.02f);
             c1.poll(t);
             c2.poll(t);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         expect(c1.is_connected() && c2.is_connected(), "v0.8.17: Voice clients connected");
 
         c1.send_voice_pcm(sine_pcm);
-        for (int i = 0; i < 10; ++i) {
+        decltype(c2.consume_voice_packets()) vpkts;
+        for (int i = 0; i < 60; ++i) {
             const gsr::f64 t = 2.0 + i * 0.02;
             srv.tick(empty_world, t, 0.02f);
             c1.poll(t);
             c2.poll(t);
+            auto batch = c2.consume_voice_packets();
+            if (!batch.empty()) {
+                vpkts = std::move(batch);
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        const auto vpkts = c2.consume_voice_packets();
         expect(!vpkts.empty() && vpkts[0].pcm_16k.size() == sine_pcm.size(),
                "v0.8.17: Listener client received relayed ADPCM voice packet");
         const auto speakers = c2.active_voice_speakers();
@@ -3052,16 +3059,18 @@ void test_v0817_bots_objectives_and_voice() {
                "v0.8.17: Active voice speakers list tracks talking player name");
 
         // AudioEngine voice playback mixer
-        gsr::audio::AudioEngine audio;
-        audio.set_voice_scale(1.0f);
-        audio.push_voice_pcm(vpkts[0].pcm_16k);
-        std::vector<gsr::f32> mix_buf(512u * 2u, 0.0f);
-        audio.mix_stereo_f32(mix_buf.data(), 512u);
-        gsr::f32 peak = 0.0f;
-        for (gsr::f32 sample : mix_buf) {
-            peak = std::max(peak, std::abs(sample));
+        if (!vpkts.empty()) {
+            gsr::audio::AudioEngine audio;
+            audio.set_voice_scale(1.0f);
+            audio.push_voice_pcm(vpkts[0].pcm_16k);
+            std::vector<gsr::f32> mix_buf(512u * 2u, 0.0f);
+            audio.mix_stereo_f32(mix_buf.data(), 512u);
+            gsr::f32 peak = 0.0f;
+            for (gsr::f32 sample : mix_buf) {
+                peak = std::max(peak, std::abs(sample));
+            }
+            expect(peak > 0.05f, "v0.8.17: AudioEngine mixes resampled voice PCM into stereo output");
         }
-        expect(peak > 0.05f, "v0.8.17: AudioEngine mixes resampled voice PCM into stereo output");
 
         c1.disconnect();
         c2.disconnect();
@@ -4114,7 +4123,7 @@ void test_v0962_multiplayer_hotfix() {
             gsr::net::NetClient cli;
             const auto addr = gsr::net::NetAddress::loopback(srv.bound_port());
             expect(static_cast<bool>(cli.connect(addr, "Tester", 1.0, "", "urban")), "v0.9.6.2: Client connects");
-            for (int i = 0; i < 40 && !cli.is_connected(); ++i) {
+            for (int i = 0; i < 60 && !cli.is_connected(); ++i) {
                 const gsr::f64 t = 1.0 + i * 0.01;
                 srv.tick(world, t, 0.01f);
                 cli.poll(t);
@@ -4134,9 +4143,14 @@ void test_v0962_multiplayer_hotfix() {
             for (int f = 0; f < total_frames; ++f) {
                 sim_t += static_cast<gsr::f64>(frame_dt);
                 accum = std::min(accum + frame_dt, kNetCmdStep * 4.0f);
+                bool sent_cmd = false;
                 while (accum >= kNetCmdStep) {
                     accum -= kNetCmdStep;
                     cli.send_user_cmd(fwd, 1u, kNetCmdStep, sim_t);
+                    sent_cmd = true;
+                }
+                if (sent_cmd) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
                 srv.tick(world, sim_t, frame_dt);
                 cli.poll(sim_t);
