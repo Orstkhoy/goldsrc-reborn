@@ -23,7 +23,7 @@
 #endif
 #include <windows.h>
 #include <bcrypt.h>
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
 #include <sys/random.h>
 #else
 #include <cstdlib>
@@ -112,11 +112,11 @@ u32 csprng_u32() noexcept {
     if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&val), sizeof(val), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 && val != 0u) {
         return val;
     }
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
     if (getrandom(&val, sizeof(val), 0) == static_cast<ssize_t>(sizeof(val)) && val != 0u) {
         return val;
     }
-#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+#elif defined(__ANDROID__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
     arc4random_buf(&val, sizeof(val));
     if (val != 0u) return val;
 #endif

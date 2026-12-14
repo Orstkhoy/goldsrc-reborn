@@ -23,7 +23,7 @@
 #include <cstdlib>
 #include <fcntl.h>
 #include <unistd.h>
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
 #include <sys/random.h>
 #endif
 #endif
@@ -144,7 +144,7 @@ bool fill_csprng_bytes(u8* dst, std::size_t len) noexcept {
     if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(dst), static_cast<ULONG>(len), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0) {
         return true;
     }
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
     std::size_t done = 0;
     while (done < len) {
         const ssize_t r = getrandom(dst + done, len - done, 0);
@@ -157,7 +157,7 @@ bool fill_csprng_bytes(u8* dst, std::size_t len) noexcept {
         }
     }
     if (done == len) return true;
-#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+#elif defined(__ANDROID__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
     arc4random_buf(dst, len);
     return true;
 #endif
