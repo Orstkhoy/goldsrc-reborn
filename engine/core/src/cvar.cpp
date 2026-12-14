@@ -45,12 +45,87 @@ bool parse_c_locale_double(std::string_view sv, f64& out) noexcept {
         return false;
     }
 
+    f64 val = 0.0;
+    const bool is_hex = sv.size() >= 2 && sv[0] == '0' && (sv[1] == 'x' || sv[1] == 'X');
+#if defined(__ANDROID__)
+    const std::string_view digits = is_hex ? sv.substr(2) : sv;
+    if (digits.empty()) {
+        return false;
+    }
+    const double base = is_hex ? 16.0 : 10.0;
+    bool any_digit = false;
+    std::size_t i = 0;
+    while (i < digits.size()) {
+        const unsigned char ch = static_cast<unsigned char>(digits[i]);
+        int d = -1;
+        if (ch >= '0' && ch <= '9') {
+            d = ch - '0';
+        } else if (is_hex && ch >= 'a' && ch <= 'f') {
+            d = 10 + (ch - 'a');
+        } else if (is_hex && ch >= 'A' && ch <= 'F') {
+            d = 10 + (ch - 'A');
+        } else {
+            break;
+        }
+        val = val * base + static_cast<double>(d);
+        any_digit = true;
+        ++i;
+    }
+    if (i < digits.size() && digits[i] == '.') {
+        ++i;
+        double frac_scale = 1.0 / base;
+        while (i < digits.size()) {
+            const unsigned char ch = static_cast<unsigned char>(digits[i]);
+            int d = -1;
+            if (ch >= '0' && ch <= '9') {
+                d = ch - '0';
+            } else if (is_hex && ch >= 'a' && ch <= 'f') {
+                d = 10 + (ch - 'a');
+            } else if (is_hex && ch >= 'A' && ch <= 'F') {
+                d = 10 + (ch - 'A');
+            } else {
+                break;
+            }
+            val += static_cast<double>(d) * frac_scale;
+            frac_scale /= base;
+            any_digit = true;
+            ++i;
+        }
+    }
+    if (!any_digit) {
+        return false;
+    }
+    if (i < digits.size() && ((is_hex && (digits[i] == 'p' || digits[i] == 'P')) ||
+                              (!is_hex && (digits[i] == 'e' || digits[i] == 'E')))) {
+        ++i;
+        bool exp_neg = false;
+        if (i < digits.size() && (digits[i] == '-' || digits[i] == '+')) {
+            exp_neg = (digits[i] == '-');
+            ++i;
+        }
+        int exp_val = 0;
+        bool any_exp = false;
+        while (i < digits.size() && digits[i] >= '0' && digits[i] <= '9') {
+            if (exp_val < 10000) {
+                exp_val = exp_val * 10 + (digits[i] - '0');
+            }
+            any_exp = true;
+            ++i;
+        }
+        if (any_exp) {
+            const int signed_exp = exp_neg ? -exp_val : exp_val;
+            val = is_hex ? std::ldexp(val, signed_exp) : (val * std::pow(10.0, signed_exp));
+        }
+    }
+    if (!std::isfinite(val)) {
+        return false;
+    }
+#else
     const char* begin = sv.data();
     const char* end = sv.data() + sv.size();
-    f64 val = 0.0;
     std::from_chars_result res{};
 
-    if (sv.size() >= 2 && sv[0] == '0' && (sv[1] == 'x' || sv[1] == 'X')) {
+    if (is_hex) {
         res = std::from_chars(begin + 2, end, val, std::chars_format::hex);
     } else {
         res = std::from_chars(begin, end, val, std::chars_format::general);
@@ -59,6 +134,7 @@ bool parse_c_locale_double(std::string_view sv, f64& out) noexcept {
     if (res.ec != std::errc{} || res.ptr == begin) {
         return false;
     }
+#endif
     out = negative ? -val : val;
     return true;
 }

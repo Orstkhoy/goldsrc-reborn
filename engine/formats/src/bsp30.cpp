@@ -189,12 +189,58 @@ bool parse_c_f32(std::string_view sv, f32& out) noexcept {
         return false;
     }
     f64 val = 0.0;
+#if defined(__ANDROID__)
+    bool any_digit = false;
+    std::size_t i = 0;
+    while (i < sv.size() && sv[i] >= '0' && sv[i] <= '9') {
+        val = val * 10.0 + static_cast<double>(sv[i] - '0');
+        any_digit = true;
+        ++i;
+    }
+    if (i < sv.size() && sv[i] == '.') {
+        ++i;
+        double frac_scale = 0.1;
+        while (i < sv.size() && sv[i] >= '0' && sv[i] <= '9') {
+            val += static_cast<double>(sv[i] - '0') * frac_scale;
+            frac_scale *= 0.1;
+            any_digit = true;
+            ++i;
+        }
+    }
+    if (!any_digit) {
+        return false;
+    }
+    if (i < sv.size() && (sv[i] == 'e' || sv[i] == 'E')) {
+        ++i;
+        bool exp_neg = false;
+        if (i < sv.size() && (sv[i] == '-' || sv[i] == '+')) {
+            exp_neg = (sv[i] == '-');
+            ++i;
+        }
+        int exp_val = 0;
+        bool any_exp = false;
+        while (i < sv.size() && sv[i] >= '0' && sv[i] <= '9') {
+            if (exp_val < 10000) {
+                exp_val = exp_val * 10 + (sv[i] - '0');
+            }
+            any_exp = true;
+            ++i;
+        }
+        if (any_exp) {
+            val *= std::pow(10.0, exp_neg ? -exp_val : exp_val);
+        }
+    }
+    if (!std::isfinite(val)) {
+        return false;
+    }
+#else
     const char* begin = sv.data();
     const char* end = sv.data() + sv.size();
     const auto [ptr, ec] = std::from_chars(begin, end, val, std::chars_format::general);
     if (ec != std::errc{} || ptr == begin) {
         return false;
     }
+#endif
     const f32 fval = static_cast<f32>(negative ? -val : val);
     if (!std::isfinite(fval)) {
         return false;
