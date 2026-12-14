@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.10.0.2"
+#define GSR_VERSION_LABEL "v0.10.1"
 #endif
 #define GSR_WIDEN_IMPL(x) L##x
 #define GSR_WIDEN(x) GSR_WIDEN_IMPL(x)
@@ -3446,7 +3446,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
 
 } // namespace
 
-int main(int argc, char** argv) {
+extern "C" int gsr_desktop_entry(int argc, char** argv) {
     gsr::runtime::EngineConfig config{};
     std::vector<std::string> startup_cmds;
     bool headless = false;
@@ -3661,3 +3661,9 @@ int main(int argc, char** argv) {
     engine.shutdown();
     return 0;
 }
+
+#if !defined(GSR_FFI_LIBRARY)
+int main(int argc, char** argv) {
+    return gsr_desktop_entry(argc, argv);
+}
+#endif

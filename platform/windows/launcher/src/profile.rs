@@ -1,0 +1,80 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FavoriteServer {
+    pub name: String,
+    pub address: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LauncherProfile {
+    pub base_path: String,
+    pub selected_mod: String,
+    pub selected_map: String,
+    pub rhi_backend: String,
+    pub enable_validation: bool,
+    pub player_name: String,
+    pub exec_cfg: String,
+    pub startup_cmd: String,
+    pub connect_addr: String,
+    pub port: u16,
+    pub favorites: Vec<FavoriteServer>,
+}
+
+impl Default for LauncherProfile {
+    fn default() -> Self {
+        Self {
+            base_path: String::new(),
+            selected_mod: "valve".to_string(),
+            selected_map: String::new(),
+            rhi_backend: "auto".to_string(),
+            enable_validation: false,
+            player_name: "Player".to_string(),
+            exec_cfg: String::new(),
+            startup_cmd: String::new(),
+            connect_addr: "127.0.0.1:27015".to_string(),
+            port: 27015,
+            favorites: Vec::new(),
+        }
+    }
+}
+
+impl LauncherProfile {
+    pub fn profile_path() -> PathBuf {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return PathBuf::from(appdata)
+                .join("GoldSrcReborn")
+                .join("launcher_profile.json");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join(".config")
+                .join("GoldSrcReborn")
+                .join("launcher_profile.json");
+        }
+        PathBuf::from("launcher_profile.json")
+    }
+
+    pub fn load() -> Self {
+        let path = Self::profile_path();
+        let Ok(contents) = fs::read_to_string(&path) else {
+            return Self::default();
+        };
+        serde_json::from_str(&contents).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let path = Self::profile_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create profile directory: {e}"))?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("Failed to serialize profile: {e}"))?;
+        fs::write(&path, json).map_err(|e| format!("Failed to write profile: {e}"))?;
+        Ok(())
+    }
+}

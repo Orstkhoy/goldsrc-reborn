@@ -51,6 +51,17 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Smoke Test Launcher (Headless Null RHI)
         run: .\build\Release\goldsrc_reborn.exe --backend=null --headless
+      - name: Set up Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build Windows Rust Launcher (Direct FFI)
+        shell: pwsh
+        run: |
+          $env:GSR_FFI_LIB_DIR = "$PWD\build\Release"
+          cargo build --release --manifest-path platform/windows/launcher/Cargo.toml
+          Copy-Item build/Release/gsr_engine_ffi.dll platform/windows/launcher/target/release/
+          Test-Path platform/windows/launcher/target/release/goldsrc_launcher.exe
 
   android-apk-vulkan:
     name: Android APK (arm64-v8a + Vulkan)

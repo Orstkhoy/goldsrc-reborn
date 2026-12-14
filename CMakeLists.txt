@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.10.0.2
+    VERSION 0.10.1
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -13,6 +13,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 include(FetchContent)
 
@@ -444,6 +445,29 @@ if(GSR_BUILD_DESKTOP)
         target_link_libraries(goldsrc_reborn PRIVATE ${X11_LIBRARIES})
         target_include_directories(goldsrc_reborn PRIVATE ${X11_INCLUDE_DIR})
     endif()
+
+    if(APPLE)
+        add_library(gsr_engine_ffi SHARED
+            engine/runtime/src/engine_ffi.cpp
+        )
+    else()
+        add_library(gsr_engine_ffi SHARED
+            engine/runtime/src/engine_ffi.cpp
+            platform/desktop/main.cpp
+        )
+        target_compile_definitions(gsr_engine_ffi PRIVATE GSR_FFI_LIBRARY=1)
+    endif()
+    target_compile_definitions(gsr_engine_ffi PRIVATE GSR_FFI_EXPORTS=1)
+    target_link_libraries(gsr_engine_ffi PRIVATE gsr_runtime)
+    gsr_apply_warnings(gsr_engine_ffi)
+    if(WIN32)
+        target_compile_definitions(gsr_engine_ffi PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_link_libraries(gsr_engine_ffi PRIVATE user32 gdi32 shell32 ole32)
+    elseif(GSR_HAS_X11)
+        target_compile_definitions(gsr_engine_ffi PRIVATE GSR_HAS_X11=1)
+        target_link_libraries(gsr_engine_ffi PRIVATE ${X11_LIBRARIES})
+        target_include_directories(gsr_engine_ffi PRIVATE ${X11_INCLUDE_DIR})
+    endif()
 endif()
 
 # ------------------------------------------------------------------------------
@@ -477,6 +501,10 @@ if(GSR_BUILD_TESTS)
         tests/core_tests.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)
+    if(GSR_BUILD_DESKTOP)
+        target_link_libraries(gsr_core_tests PRIVATE gsr_engine_ffi)
+        target_compile_definitions(gsr_core_tests PRIVATE GSR_HAS_ENGINE_FFI=1)
+    endif()
     add_dependencies(gsr_core_tests gsr_test_game)
     target_compile_definitions(gsr_core_tests PRIVATE
         GSR_TEST_GAME_LIB_PATH="$<TARGET_FILE:gsr_test_game>"

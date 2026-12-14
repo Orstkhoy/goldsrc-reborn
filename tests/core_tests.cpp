@@ -25,6 +25,9 @@
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
 #include "gsr/runtime/engine.hpp"
+#ifdef GSR_HAS_ENGINE_FFI
+#include "gsr/runtime/engine_ffi.h"
+#endif
 #include "gsr/ui/hud_renderer.hpp"
 #include "gsr/world/world_simulation.hpp"
 
@@ -5174,6 +5177,85 @@ static void test_v01002_hardening_hotfix() {
     }
 }
 
+
+void test_v0101_engine_ffi() {
+#ifdef GSR_HAS_ENGINE_FFI
+    // 1. Version string
+    const char* ver = gsr_ffi_version();
+    expect(ver != nullptr && std::strlen(ver) > 0,
+           "v0.10.1: gsr_ffi_version returns non-empty version string");
+
+    // 2. Default launch options
+    gsr_ffi_default_launch_options(nullptr);
+    GsrLaunchOptions opts{};
+    gsr_ffi_default_launch_options(&opts);
+    expect(opts.base_path != nullptr && std::strcmp(opts.base_path, ".") == 0,
+           "v0.10.1: default base_path is '.'");
+    expect(opts.game_dir != nullptr && std::strcmp(opts.game_dir, "valve") == 0,
+           "v0.10.1: default game_dir is 'valve'");
+    expect(opts.rhi_backend != nullptr && std::strcmp(opts.rhi_backend, "auto") == 0,
+           "v0.10.1: default rhi_backend is 'auto'");
+    expect(opts.port == 27015u && opts.enable_validation == 1u && opts.headless == 0u,
+           "v0.10.1: default port=27015, enable_validation=1, headless=0");
+
+    // 3. Probe mod directory (liblist.gam + maps/*.bsp)
+    {
+        const auto tmp_mod = std::filesystem::temp_directory_path() / "gsr_ffi_mod_test" / "cstrike";
+        const auto maps_dir = tmp_mod / "maps";
+        std::error_code ec;
+        std::filesystem::remove_all(tmp_mod.parent_path(), ec);
+        std::filesystem::create_directories(maps_dir, ec);
+
+        {
+            std::ofstream f(tmp_mod / "liblist.gam", std::ios::binary);
+            f << "game \"Counter-Strike\"\nstartmap \"de_dust2\"\ntrainmap \"t0a0\"\n";
+        }
+        { std::ofstream f(maps_dir / "de_dust2.bsp", std::ios::binary); f << "BSP"; }
+        { std::ofstream f(maps_dir / "cs_office.bsp", std::ios::binary); f << "BSP"; }
+        { std::ofstream f(maps_dir / "readme.txt", std::ios::binary); f << "ignore"; }
+
+        GsrModInfo info{};
+        const std::string mod_utf8 = tmp_mod.string();
+        const int rc = gsr_ffi_probe_mod(mod_utf8.c_str(), &info);
+        expect(rc == 0 && info.valid == 1u, "v0.10.1: gsr_ffi_probe_mod succeeds on valid mod dir");
+        expect(info.map_count == 2u, "v0.10.1: gsr_ffi_probe_mod counts only *.bsp maps");
+        expect(std::strcmp(info.dir_name, "cstrike") == 0, "v0.10.1: probed dir_name is cstrike");
+        expect(std::strcmp(info.display_name, "Counter-Strike") == 0, "v0.10.1: probed display_name matches liblist.gam");
+        expect(std::strcmp(info.start_map, "de_dust2") == 0, "v0.10.1: probed start_map matches liblist.gam");
+        expect(std::strcmp(info.train_map, "t0a0") == 0, "v0.10.1: probed train_map matches liblist.gam");
+
+        GsrModInfo missing{};
+        const int missing_rc = gsr_ffi_probe_mod((tmp_mod.parent_path() / "nonexistent_mod").string().c_str(), &missing);
+        expect(missing_rc != 0 && missing.valid == 0u, "v0.10.1: gsr_ffi_probe_mod fails on missing directory");
+
+        std::filesystem::remove_all(tmp_mod.parent_path(), ec);
+    }
+
+    // 4. Headless smoke test (null backend + invalid backend)
+    {
+        char err[256] = {};
+        const int smoke_rc = gsr_ffi_run_headless_smoke("null", err, sizeof(err));
+        expect(smoke_rc == 0 && err[0] == '\0', "v0.10.1: gsr_ffi_run_headless_smoke('null') succeeds");
+
+        const int bad_rc = gsr_ffi_run_headless_smoke("not_a_backend", err, sizeof(err));
+        expect(bad_rc != 0 && err[0] != '\0', "v0.10.1: gsr_ffi_run_headless_smoke rejects unknown backend");
+    }
+
+#if !defined(__APPLE__)
+    // 5. Launch desktop in headless + null RHI mode via FFI
+    {
+        char err[256] = {};
+        GsrLaunchOptions launch{};
+        gsr_ffi_default_launch_options(&launch);
+        launch.headless = 1u;
+        launch.rhi_backend = "null";
+        const int launch_rc = gsr_ffi_launch_desktop(&launch, err, sizeof(err));
+        expect(launch_rc == 0 && err[0] == '\0', "v0.10.1: gsr_ffi_launch_desktop headless null exits cleanly");
+    }
+#endif
+#endif
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -5229,6 +5311,7 @@ int main() {
     test_v0100_phase3_bot_adapters();
     test_v01001_bugfix_hotfix();
     test_v01002_hardening_hotfix();
+    test_v0101_engine_ffi();
     test_math();
 
     if (g_failures == 0) {

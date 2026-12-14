@@ -35,6 +35,15 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON
           cmake --build build --config Release --parallel
           ctest --test-dir build -C Release --output-on-failure
+      - name: Set up Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build Windows Rust Launcher (Direct FFI)
+        shell: pwsh
+        run: |
+          $env:GSR_FFI_LIB_DIR = "$PWD\build\Release"
+          cargo build --release --manifest-path platform/windows/launcher/Cargo.toml
       - name: Package Windows Release Zip
         shell: pwsh
         env:
@@ -44,6 +53,8 @@ jobs:
           $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { $env:REF_NAME }
           New-Item -ItemType Directory -Force -Path dist/win | Out-Null
           Copy-Item build/Release/goldsrc_reborn.exe dist/win/
+          Copy-Item build/Release/gsr_engine_ffi.dll dist/win/
+          Copy-Item platform/windows/launcher/target/release/goldsrc_launcher.exe dist/win/
           Copy-Item README.md dist/win/
           Copy-Item LICENSE dist/win/
           Compress-Archive -Path dist/win/* -DestinationPath "goldsrc-reborn-$tag-windows-x64.zip" -Force
