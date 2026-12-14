@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.10.2"
+#define GSR_VERSION_LABEL "v0.10.2.1"
 #endif
 #define GSR_WIDEN_IMPL(x) L##x
 #define GSR_WIDEN(x) GSR_WIDEN_IMPL(x)
@@ -1489,6 +1489,9 @@ struct DesktopMenuController {
                 if (launcher_selected_game >= 0 && static_cast<std::size_t>(launcher_selected_game) < launcher_mods.size()) {
                     const auto& mod = launcher_mods[static_cast<std::size_t>(launcher_selected_game)];
                     save_per_game_settings(engine);
+                    if (engine.has_loaded_world()) {
+                        engine.unload_world();
+                    }
                     (void)engine.set_game_folder(mod.folder_path);
                     save_valve_folder(mod.folder_path);
                     load_per_game_settings(engine);

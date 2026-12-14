@@ -86,7 +86,8 @@ constexpr u32 kMaxDynEntTextures     = 1024u;
 
 constexpr u32 kSamplerHeapCapacity   = 4u;
 constexpr u32 kSamplerWorldDiffuse   = 0u; // Wrap + dynamic linear/nearest + anisotropy
-constexpr u32 kSamplerClampLinear    = 1u; // Clamp-to-edge linear (lightmap, skybox, UI, sprites, decals)
+constexpr u32 kSamplerClampLinear    = 1u; // Clamp-to-edge linear (skybox, UI, sprites, decals)
+constexpr u32 kSamplerLightmap       = 2u; // Dedicated mip-0 clamp bilinear sampler for BSP lightmaps (#33)
 
 struct SkyboxVertex {
     f32 pos[3];
@@ -198,10 +199,6 @@ static_assert(sizeof(MvecRootConstants) == 80u, "MvecRootConstants must be 20 DW
     math::Mat4 proj = math::perspective_vk(fov_y_radians, aspect, z_near, z_far);
     proj.at(1, 1) = -proj.at(1, 1);
     return proj;
-}
-
-[[nodiscard]] UINT64 align_up(UINT64 value, UINT64 alignment) noexcept {
-    return (value + alignment - 1u) & ~(alignment - 1u);
 }
 
 [[nodiscard]] std::string wide_to_utf8(const wchar_t* wstr) {
@@ -452,7 +449,7 @@ float4 ps_opaque(VSOutput input) : SV_TARGET {
     float3 light = float3(1.0, 1.0, 1.0);
     bool is_lit_world = (input.flags < 0.5) || (abs(input.flags - 2.0) < 0.5) || (input.flags >= 10.5);
     if (params.y < 0.5 && is_lit_world) {
-        float3 lm = g_lightmap.Sample(g_lightmap_sampler, input.lm_uv).rgb;
+        float3 lm = g_lightmap.SampleLevel(g_lightmap_sampler, input.lm_uv, 0.0).rgb;
         float ls = 1.0;
         if (input.flags >= 10.5) {
             int style_idx = (int)floor(input.flags - 9.5);
@@ -510,7 +507,7 @@ float4 ps_translucent(VSOutput input) : SV_TARGET {
     float3 light = float3(1.0, 1.0, 1.0);
     bool is_lit_world = (input.flags < 0.5) || (abs(input.flags - 2.0) < 0.5) || (input.flags >= 10.5);
     if (!is_fullbright && is_lit_world) {
-        float3 lm = g_lightmap.Sample(g_lightmap_sampler, input.lm_uv).rgb;
+        float3 lm = g_lightmap.SampleLevel(g_lightmap_sampler, input.lm_uv, 0.0).rgb;
         float ls = 1.0;
         if (input.flags >= 10.5) {
             int style_idx = (int)floor(input.flags - 9.5);
@@ -1528,7 +1525,7 @@ public:
             cmd->SetGraphicsRoot32BitConstants(0u, 32u, &pc, 0u);
             cmd->SetGraphicsRootDescriptorTable(2u, get_srv_gpu_handle(lm_srv));
             cmd->SetGraphicsRootDescriptorTable(3u, get_sampler_gpu_handle(kSamplerWorldDiffuse));
-            cmd->SetGraphicsRootDescriptorTable(4u, get_sampler_gpu_handle(kSamplerClampLinear));
+            cmd->SetGraphicsRootDescriptorTable(4u, get_sampler_gpu_handle(kSamplerLightmap));
 
             for (const auto& batch : world_batches_) {
                 if (batch.blend_mode != 0u) {
@@ -1666,7 +1663,7 @@ public:
                     cmd->IASetIndexBuffer(&world_ibv);
                     cmd->SetGraphicsRootDescriptorTable(2u, get_srv_gpu_handle(lm_srv));
                     cmd->SetGraphicsRootDescriptorTable(3u, get_sampler_gpu_handle(kSamplerWorldDiffuse));
-                    cmd->SetGraphicsRootDescriptorTable(4u, get_sampler_gpu_handle(kSamplerClampLinear));
+                    cmd->SetGraphicsRootDescriptorTable(4u, get_sampler_gpu_handle(kSamplerLightmap));
 
                     if (!trans_order.alpha_indices.empty()) {
                         cmd->SetPipelineState(pso_world_alpha_.Get());
@@ -2247,7 +2244,7 @@ private:
         world_sd.MaxLOD = D3D12_FLOAT32_MAX;
         device_->CreateSampler(&world_sd, get_sampler_cpu_handle(kSamplerWorldDiffuse));
 
-        // Slot 1: Clamp-to-edge linear sampler (lightmap, skybox, sprites, decals, UI)
+        // Slot 1: Clamp-to-edge linear sampler (skybox, sprites, decals, UI)
         D3D12_SAMPLER_DESC clamp_sd{};
         clamp_sd.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         clamp_sd.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -2259,6 +2256,19 @@ private:
         clamp_sd.MinLOD = 0.0f;
         clamp_sd.MaxLOD = D3D12_FLOAT32_MAX;
         device_->CreateSampler(&clamp_sd, get_sampler_cpu_handle(kSamplerClampLinear));
+
+        // Slot 2: Dedicated mip-0 clamp bilinear sampler for BSP lightmaps (#33)
+        D3D12_SAMPLER_DESC lm_sd{};
+        lm_sd.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+        lm_sd.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        lm_sd.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        lm_sd.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        lm_sd.MipLODBias = 0.0f;
+        lm_sd.MaxAnisotropy = 1u;
+        lm_sd.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+        lm_sd.MinLOD = 0.0f;
+        lm_sd.MaxLOD = 0.0f;
+        device_->CreateSampler(&lm_sd, get_sampler_cpu_handle(kSamplerLightmap));
     }
 
     [[nodiscard]] bool create_swapchain_and_targets() {
@@ -3004,24 +3014,23 @@ private:
             return false;
         }
 
-        struct MipCopyInfo {
-            u32 width = 1u;
-            u32 height = 1u;
-            UINT64 offset = 0u;
-            UINT64 row_pitch = 0u;
-        };
-        std::vector<MipCopyInfo> mip_infos(mip_levels);
+        std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(mip_levels);
+        std::vector<UINT> num_rows(mip_levels, 0u);
+        std::vector<UINT64> row_sizes(mip_levels, 0u);
         UINT64 total_upload_size = 0u;
-        u32 mw = w;
-        u32 mh = h;
-        for (u32 m = 0u; m < mip_levels; ++m) {
-            total_upload_size = align_up(total_upload_size, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
-            const UINT64 src_row = static_cast<UINT64>(mw) * 4u;
-            const UINT64 pitch = align_up(src_row, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-            mip_infos[m] = {mw, mh, total_upload_size, pitch};
-            total_upload_size += pitch * static_cast<UINT64>(mh);
-            mw = std::max<u32>(mw >> 1u, 1u);
-            mh = std::max<u32>(mh >> 1u, 1u);
+        device_->GetCopyableFootprints(
+            &td,
+            0u,
+            mip_levels,
+            0u,
+            footprints.data(),
+            num_rows.data(),
+            row_sizes.data(),
+            &total_upload_size
+        );
+        if (total_upload_size == 0u) {
+            out_texture.Reset();
+            return false;
         }
 
         void* mapped = nullptr;
@@ -3043,15 +3052,25 @@ private:
                 mip_prev.swap(mip_curr);
                 cur_src = mip_prev.data();
             }
-            const MipCopyInfo& info = mip_infos[m];
-            const UINT64 src_row_bytes = static_cast<UINT64>(info.width) * 4u;
-            u8* dst_bytes = dst_base + static_cast<std::size_t>(info.offset);
-            for (u32 row = 0u; row < info.height; ++row) {
+            const auto& fp = footprints[m];
+            const UINT64 src_row_bytes = static_cast<UINT64>(cur_w) * 4u;
+            const UINT64 copy_bytes = std::min<UINT64>(src_row_bytes, row_sizes[m]);
+            const UINT rows_to_copy = std::min<UINT>(num_rows[m], cur_h);
+            u8* dst_bytes = dst_base + static_cast<std::size_t>(fp.Offset);
+            for (UINT row = 0u; row < rows_to_copy; ++row) {
+                u8* dst_row = dst_bytes + static_cast<std::size_t>(row) * static_cast<std::size_t>(fp.Footprint.RowPitch);
                 std::memcpy(
-                    dst_bytes + static_cast<std::size_t>(row) * static_cast<std::size_t>(info.row_pitch),
+                    dst_row,
                     cur_src + static_cast<std::size_t>(row) * static_cast<std::size_t>(src_row_bytes),
-                    static_cast<std::size_t>(src_row_bytes)
+                    static_cast<std::size_t>(copy_bytes)
                 );
+                if (fp.Footprint.RowPitch > copy_bytes) {
+                    std::memset(
+                        dst_row + static_cast<std::size_t>(copy_bytes),
+                        0,
+                        static_cast<std::size_t>(fp.Footprint.RowPitch - copy_bytes)
+                    );
+                }
             }
 
             D3D12_TEXTURE_COPY_LOCATION dst_loc{};
@@ -3062,12 +3081,7 @@ private:
             D3D12_TEXTURE_COPY_LOCATION src_loc{};
             src_loc.pResource = out_staging.Get();
             src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-            src_loc.PlacedFootprint.Offset = info.offset;
-            src_loc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-            src_loc.PlacedFootprint.Footprint.Width = info.width;
-            src_loc.PlacedFootprint.Footprint.Height = info.height;
-            src_loc.PlacedFootprint.Footprint.Depth = 1u;
-            src_loc.PlacedFootprint.Footprint.RowPitch = static_cast<UINT>(info.row_pitch);
+            src_loc.PlacedFootprint = fp;
 
             cmd_list->CopyTextureRegion(&dst_loc, 0u, 0u, 0u, &src_loc, nullptr);
         }

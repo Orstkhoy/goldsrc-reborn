@@ -5256,6 +5256,428 @@ void test_v0101_engine_ffi() {
 #endif
 }
 
+void test_v01021_bugfix_hotfix() {
+    using namespace gsr;
+
+    // 1. Direct FFI ABI struct layout & version parity
+#ifdef GSR_HAS_ENGINE_FFI
+    {
+        static_assert(sizeof(GsrModInfo) == 328u, "GsrModInfo ABI size must stay 328 bytes");
+        static_assert(sizeof(GsrLaunchOptions) == 8u * sizeof(const char*) + 8u,
+                      "GsrLaunchOptions ABI size must match Rust #[repr(C)] layout");
+        const char* ver = gsr_ffi_version();
+        expect(ver != nullptr && std::string_view(ver) == "0.10.2.1",
+               "v0.10.2.1: gsr_ffi_version reports 0.10.2.1");
+    }
+#endif
+
+    // 2. Issue #32: Bounty Coalition strictly gated to HL1 DM (never CS) + full bot/blackboard teardown
+    {
+        world::CsMatchSystem cs;
+        cs.set_deathmatch_mode(false);
+        cs.set_bounty_coalition_enabled(false);
+        (void)cs.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        (void)cs.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        (void)cs.add_bot(world::kCsTeamCT, world::kCsTeamCT, true);
+        cs.set_player_match_stats(45, 20, "LeaderCS");
+
+        physics::BspCollisionWorld empty_col;
+        world::CsMatchEvents ev{};
+        for (int i = 0; i < 20; ++i) {
+            ev.clear();
+            cs.step_bots(empty_col, {352.0f, 2464.0f, -90.0f}, {352.0f, 2464.0f, -38.0f},
+                         world::kCsTeamCT, true, false, 0.05f, ev);
+        }
+        expect(!cs.is_bounty_coalition_active() &&
+               !cs.ai_squad(0u).bounty().active &&
+               !cs.ai_squad(1u).bounty().active,
+               "v0.10.2.1 (#32): Bounty Coalition never activates in Counter-Strike even with 45 frags");
+
+        // HL1 Deathmatch enables Bounty Coalition; disabling immediately clears both squads
+        world::CsMatchSystem dm;
+        dm.set_deathmatch_mode(true);
+        dm.set_bounty_coalition_enabled(true);
+        (void)dm.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        (void)dm.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        dm.set_player_match_stats(12, 6, "Freeman");
+        for (int i = 0; i < 20; ++i) {
+            ev.clear();
+            dm.step_bots(empty_col, {400.0f, 400.0f, 0.0f}, {400.0f, 400.0f, 52.0f},
+                         world::kCsTeamCT, true, false, 0.05f, ev);
+        }
+        expect(dm.is_bounty_coalition_active() && dm.ai_squad(0u).bounty().active,
+               "v0.10.2.1 (#32): Bounty Coalition activates in HL1 Deathmatch");
+
+        dm.set_bounty_coalition_enabled(false);
+        expect(!dm.is_bounty_coalition_active() && !dm.ai_squad(0u).bounty().active,
+               "v0.10.2.1 (#32): Disabling Bounty Coalition clears squad bounty immediately");
+
+        // Re-activate then verify load_from_bsp_entities() and clear() tear down bots + blackboards
+        dm.set_bounty_coalition_enabled(true);
+        for (int i = 0; i < 10; ++i) {
+            ev.clear();
+            dm.step_bots(empty_col, {400.0f, 400.0f, 0.0f}, {400.0f, 400.0f, 52.0f},
+                         world::kCsTeamCT, true, false, 0.05f, ev);
+        }
+        expect(!dm.bots().empty() && dm.is_bounty_coalition_active(),
+               "v0.10.2.1 (#32): Setup active bots + bounty before map reload");
+
+        formats::BspWorldMesh empty_bsp{};
+        dm.load_from_bsp_entities(empty_bsp.entities, empty_bsp);
+        expect(dm.bots().empty() && !dm.ai_squad(0u).bounty().active &&
+               dm.bot_settings().bot_quota == 0,
+               "v0.10.2.1 (#32): load_from_bsp_entities clears bots, quota & SquadBlackboard bounty");
+
+        // Engine-level unload_world() & set_game_folder() clear bots, quota, coalition, and kill feed
+        runtime::Engine engine;
+        runtime::EngineConfig cfg{};
+        cfg.graphics_backend = rhi::BackendType::Null;
+        cfg.enable_audio = false;
+        cfg.load_default_testchamber = true;
+        expect(engine.initialize(cfg).ok(), "v0.10.2.1 (#32/#34): Engine init for teardown test");
+        engine.console().execute_line("bot_quota 4");
+        (void)engine.cs_match().add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        (void)engine.cs_match().add_bot(world::kCsTeamCT, world::kCsTeamCT, true);
+        engine.cs_match().set_deathmatch_mode(true);
+        engine.cs_match().set_bounty_coalition_enabled(true);
+        world::CsMatchEvents dmg_ev{};
+        const i32 victim_id = engine.cs_match().bots().front().id;
+        (void)engine.cs_match().damage_bot(victim_id, 500.0f, true, "Freeman", "M4A1", dmg_ev, 1.0f,
+                                           world::kCsTeamCT, nullptr, "weapon_m4a1");
+        expect(!dmg_ev.kill_feed.empty(), "v0.10.2.1 (#34): damage_bot emits structured kill feed entry");
+        if (!dmg_ev.kill_feed.empty()) {
+            engine.push_kill_feed_entry(dmg_ev.kill_feed.front());
+        }
+        expect(engine.kill_feed_count() == 1u, "v0.10.2.1 (#34): kill feed records pushed entry before unload");
+        engine.unload_world();
+        expect(engine.cs_match().bots().empty(),
+               "v0.10.2.1 (#32): Engine::unload_world clears all active bots");
+        expect(engine.console().get_int("bot_quota") == 0,
+               "v0.10.2.1 (#32): Engine::unload_world resets bot_quota CVar to 0");
+        expect(!engine.cs_match().is_bounty_coalition_active(),
+               "v0.10.2.1 (#32): Engine::unload_world clears Bounty Coalition state");
+        expect(engine.kill_feed_count() == 0u,
+               "v0.10.2.1 (#34): Engine::unload_world clears kill feed entries");
+
+        // Mod switch via set_game_folder clears bots + kill log too
+        const auto tmp_root = std::filesystem::temp_directory_path() / "gsr_v01021_modswitch_test";
+        const auto cs_dir = tmp_root / "cstrike";
+        std::error_code ec;
+        std::filesystem::remove_all(tmp_root, ec);
+        std::filesystem::create_directories(cs_dir / "maps", ec);
+        {
+            std::ofstream f(cs_dir / "liblist.gam", std::ios::binary);
+            f << "game \"Counter-Strike\"\ngamedir \"cstrike\"\n";
+        }
+        (void)engine.cs_match().add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        if (!dmg_ev.kill_feed.empty()) {
+            engine.push_kill_feed_entry(dmg_ev.kill_feed.front());
+        }
+        expect(engine.kill_feed_count() == 1u, "v0.10.2.1 (#34): kill feed populated before mod switch");
+        (void)engine.set_game_folder(cs_dir);
+        expect(engine.cs_match().bots().empty() &&
+               !engine.cs_match().is_bounty_coalition_enabled() &&
+               engine.kill_feed_count() == 0u,
+               "v0.10.2.1 (#32/#34): set_game_folder clears bots, coalition, and kill log");
+        std::filesystem::remove_all(tmp_root, ec);
+    }
+
+    // 3. Issue #33: BSP30 lightmap shadowed opaque face -> black block (not white), unlit BSP -> white,
+    //    and multi-lightstyle compositing (styles[0..3])
+    {
+        const auto base_bsp = formats::generate_testchamber_bsp30();
+        const auto base_mesh = formats::build_bsp30_world(base_bsp);
+        expect(base_mesh.ok(), "v0.10.2.1 (#33): baseline testchamber BSP builds cleanly");
+        if (base_mesh.ok()) {
+            const auto& m = base_mesh.value();
+            expect(m.lightmap_width >= 16u && m.lightmap_height >= 16u,
+                   "v0.10.2.1 (#33): lightmap atlas has valid power-of-two dimensions");
+            auto sample_lm = [&](u32 px, u32 py) -> std::array<u8, 4> {
+                const std::size_t idx = (static_cast<std::size_t>(py) * m.lightmap_width + px) * 4u;
+                return {m.lightmap_rgba8[idx], m.lightmap_rgba8[idx + 1u],
+                        m.lightmap_rgba8[idx + 2u], m.lightmap_rgba8[idx + 3u]};
+            };
+            const auto white_px = sample_lm(2u, 2u);
+            const auto black_px = sample_lm(8u, 2u);
+            expect(white_px[0] == 255u && white_px[1] == 255u && white_px[2] == 255u,
+                   "v0.10.2.1 (#33): reserved (2,2) lightmap block is pure white");
+            expect(black_px[0] == 0u && black_px[1] == 0u && black_px[2] == 0u,
+                   "v0.10.2.1 (#33): reserved (8,2) lightmap block is pure black");
+        }
+
+        // Mutate a lit opaque face to lightofs = -1, styles[0] = 255 (hlrad shadowed face in a lit BSP)
+        auto header_res = formats::parse_bsp30_header(base_bsp);
+        expect(header_res.ok(), "v0.10.2.1 (#33): parse_bsp30_header succeeds");
+        if (header_res.ok()) {
+            const auto& hdr = header_res.value();
+            const std::size_t faces_ofs = static_cast<std::size_t>(hdr.lumps[7].offset);
+            const std::size_t faces_len = static_cast<std::size_t>(hdr.lumps[7].length);
+            const std::size_t num_faces = faces_len / 20u;
+            std::size_t target_face = num_faces;
+            for (std::size_t fi = 0; fi < num_faces; ++fi) {
+                i32 lofs = -1;
+                std::memcpy(&lofs, base_bsp.data() + faces_ofs + fi * 20u + 16u, sizeof(i32));
+                if (lofs >= 0) {
+                    target_face = fi;
+                    break;
+                }
+            }
+            expect(target_face < num_faces, "v0.10.2.1 (#33): testchamber has at least one lit face");
+            if (target_face < num_faces) {
+                // 3a. Shadowed face (lightofs = -1) in lit BSP -> black block (8.5/W, 2.5/H)
+                auto shadowed_bsp = base_bsp;
+                const std::size_t f_base = faces_ofs + target_face * 20u;
+                shadowed_bsp[f_base + 12u] = 255u;
+                shadowed_bsp[f_base + 13u] = 255u;
+                shadowed_bsp[f_base + 14u] = 255u;
+                shadowed_bsp[f_base + 15u] = 255u;
+                write_le<i32>(shadowed_bsp, f_base + 16u, -1);
+
+                const auto shadowed_mesh = formats::build_bsp30_world(shadowed_bsp);
+                expect(shadowed_mesh.ok(), "v0.10.2.1 (#33): shadowed-face BSP builds cleanly");
+                if (shadowed_mesh.ok()) {
+                    const auto& sm = shadowed_mesh.value();
+                    const f32 black_u = 8.5f / static_cast<f32>(sm.lightmap_width);
+                    const f32 black_v = 2.5f / static_cast<f32>(sm.lightmap_height);
+                    bool found_black_vert = false;
+                    for (const auto& v : sm.vertices) {
+                        if (v.flags == 0.0f &&
+                            std::fabs(v.lm_uv[0] - black_u) < 1e-4f &&
+                            std::fabs(v.lm_uv[1] - black_v) < 1e-4f) {
+                            found_black_vert = true;
+                            break;
+                        }
+                    }
+                    expect(found_black_vert,
+                           "v0.10.2.1 (#33): shadowed opaque face in lit BSP maps to black lightmap block (no fullbright sliver)");
+                }
+
+                // 3b. Completely unlit BSP (LUMP_LIGHTING length = 0) -> white fallback block (2.5/W, 2.5/H)
+                auto unlit_bsp = base_bsp;
+                write_le<i32>(unlit_bsp, 4u + 8u * 8u + 4u, 0);
+                const auto unlit_mesh = formats::build_bsp30_world(unlit_bsp);
+                expect(unlit_mesh.ok(), "v0.10.2.1 (#33): completely unlit BSP builds cleanly");
+                if (unlit_mesh.ok()) {
+                    const auto& um = unlit_mesh.value();
+                    const f32 white_u = 2.5f / static_cast<f32>(um.lightmap_width);
+                    const f32 white_v = 2.5f / static_cast<f32>(um.lightmap_height);
+                    bool found_white_vert = false;
+                    for (const auto& v : um.vertices) {
+                        if (v.flags == 0.0f &&
+                            std::fabs(v.lm_uv[0] - white_u) < 1e-4f &&
+                            std::fabs(v.lm_uv[1] - white_v) < 1e-4f) {
+                            found_white_vert = true;
+                            break;
+                        }
+                    }
+                    expect(found_white_vert,
+                           "v0.10.2.1 (#33): unlit BSP without LUMP_LIGHTING preserves fullbright white fallback");
+                }
+
+                // 3c. Multi-lightstyle compositing (styles[0] + styles[1]) adds both lightmap layers
+                auto multi_bsp = base_bsp;
+                const i32 new_light_ofs = static_cast<i32>(multi_bsp.size());
+                // Append uniform (40, 20, 10) RGB luxels large enough for two full layers of any face
+                constexpr std::size_t kUniformPixels = 65u * 65u * 2u;
+                for (std::size_t p = 0; p < kUniformPixels; ++p) {
+                    multi_bsp.push_back(40u);
+                    multi_bsp.push_back(20u);
+                    multi_bsp.push_back(10u);
+                }
+                // Point LUMP_LIGHTING to our appended block, and face `target_face` to offset 0 with 2 styles
+                write_le<i32>(multi_bsp, 4u + 8u * 8u, new_light_ofs);
+                write_le<i32>(multi_bsp, 4u + 8u * 8u + 4u, static_cast<i32>(kUniformPixels * 3u));
+                // Clear other faces' lightofs so only target_face uses our 2-layer block cleanly
+                for (std::size_t fi = 0; fi < num_faces; ++fi) {
+                    const std::size_t fb = faces_ofs + fi * 20u;
+                    if (fi == target_face) {
+                        multi_bsp[fb + 12u] = 0u;
+                        multi_bsp[fb + 13u] = 1u;
+                        multi_bsp[fb + 14u] = 255u;
+                        multi_bsp[fb + 15u] = 255u;
+                        write_le<i32>(multi_bsp, fb + 16u, 0);
+                    } else {
+                        multi_bsp[fb + 12u] = 255u;
+                        write_le<i32>(multi_bsp, fb + 16u, -1);
+                    }
+                }
+                const auto multi_mesh = formats::build_bsp30_world(multi_bsp);
+                expect(multi_mesh.ok(), "v0.10.2.1 (#33): multi-lightstyle BSP builds cleanly");
+                if (multi_mesh.ok()) {
+                    const auto& mm = multi_mesh.value();
+                    bool found_composited_texel = false;
+                    for (std::size_t i = 0; i + 3u < mm.lightmap_rgba8.size(); i += 4u) {
+                        if (mm.lightmap_rgba8[i] == 80u &&
+                            mm.lightmap_rgba8[i + 1u] == 40u &&
+                            mm.lightmap_rgba8[i + 2u] == 20u) {
+                            found_composited_texel = true;
+                            break;
+                        }
+                    }
+                    expect(found_composited_texel,
+                           "v0.10.2.1 (#33): multi-lightstyle face composites styles[0] + styles[1] (40+40, 20+20, 10+10)");
+                }
+            }
+        }
+    }
+
+    // 4. Issue #34: Death-notice d_* icon resolver, hud.txt 640->320 fallback, case-insensitive lookup,
+    //    and non-clipping right-aligned kill log rendering
+    {
+        const auto m4 = ui::resolve_death_notice_weapon("weapon_m4a1", true);
+        expect(m4.sprite_name == "d_m4a1" && m4.short_label == "M4A1",
+               "v0.10.2.1 (#34): weapon_m4a1 maps to d_m4a1 / M4A1");
+        const auto m4_disp = ui::resolve_death_notice_weapon("Maverick M4A1 Carbine", true);
+        expect(m4_disp.sprite_name == "d_m4a1",
+               "v0.10.2.1 (#34): display name Maverick M4A1 Carbine resolves to d_m4a1");
+        const auto usp = ui::resolve_death_notice_weapon("weapon_usp", true);
+        expect(usp.sprite_name == "d_usp", "v0.10.2.1 (#34): weapon_usp maps to d_usp");
+        const auto ak = ui::resolve_death_notice_weapon("weapon_ak47", true);
+        expect(ak.sprite_name == "d_ak47", "v0.10.2.1 (#34): weapon_ak47 maps to d_ak47");
+        const auto crow = ui::resolve_death_notice_weapon("weapon_crowbar", false);
+        expect(crow.sprite_name == "d_crowbar", "v0.10.2.1 (#34): HL1 weapon_crowbar maps to d_crowbar");
+        const auto rpg = ui::resolve_death_notice_weapon("weapon_rpg", false);
+        expect(rpg.sprite_name == "d_rpg_rocket" && rpg.alt_sprite == "d_rpg",
+               "v0.10.2.1 (#34): HL1 weapon_rpg maps to d_rpg_rocket with d_rpg fallback");
+
+        // Build synthetic SPR2 for 320hud1 while 640hud1 is missing -> verify 640 -> 320 fallback!
+        auto make_mini_spr2 = [](u32 w, u32 h) -> std::vector<u8> {
+            std::vector<u8> b;
+            auto push_i32 = [&](i32 v) {
+                for (int i = 0; i < 4; ++i) b.push_back(static_cast<u8>((static_cast<u32>(v) >> (i * 8)) & 0xFFu));
+            };
+            b.insert(b.end(), {'I', 'D', 'S', 'P'});
+            push_i32(2); push_i32(0); push_i32(0);
+            push_i32(0); push_i32(static_cast<i32>(w)); push_i32(static_cast<i32>(h));
+            push_i32(1); push_i32(0); push_i32(0);
+            b.push_back(0u); b.push_back(1u); // 256 palette entries
+            for (u32 i = 0; i < 256u; ++i) {
+                b.push_back(static_cast<u8>(i));
+                b.push_back(static_cast<u8>(i));
+                b.push_back(static_cast<u8>(i));
+            }
+            push_i32(0); push_i32(0); push_i32(0);
+            push_i32(static_cast<i32>(w)); push_i32(static_cast<i32>(h));
+            b.insert(b.end(), static_cast<std::size_t>(w) * h, 240u);
+            return b;
+        };
+        const auto hud_defs = formats::parse_hud_sprite_defs(
+            "4\n"
+            "d_m4a1 640 640hud1 0 0 32 16\n"
+            "d_m4a1 320 320hud1 0 0 24 12\n"
+            "d_headshot 640 640hud1 32 0 16 16\n"
+            "d_headshot 320 320hud1 24 0 12 12\n"
+        );
+        const auto spr320 = make_mini_spr2(48u, 16u);
+        auto atlas_res = formats::build_hud_sprite_atlas(hud_defs, [&](std::string_view sprite_name) -> std::vector<u8> {
+            if (sprite_name == "320hud1") return spr320;
+            return {}; // 640hud1 missing -> must fall back cleanly to 320hud1!
+        });
+        expect(atlas_res.ok(), "v0.10.2.1 (#34): build_hud_sprite_atlas falls back from missing 640 SPR to 320 SPR");
+        if (atlas_res.ok()) {
+            expect(atlas_res.value().find("d_m4a1") != nullptr &&
+                   atlas_res.value().find("D_HEADSHOT") != nullptr,
+                   "v0.10.2.1 (#34): HudSpriteAtlas resolves d_m4a1 and case-insensitive D_HEADSHOT");
+
+            ui::HudRenderer hud;
+            hud.set_hud_sprite_entries(atlas_res.value().entries);
+            expect(hud.find_hud_sprite("D_M4A1") != nullptr,
+                   "v0.10.2.1 (#34): HudRenderer::find_hud_sprite matches case-insensitively");
+
+            hud.begin_frame(1280.0f, 720.0f);
+            ui::HudStatusState st{};
+            st.is_cstrike = true;
+            st.mp_spectating = true;
+            st.cs_ct_score = 3;
+            st.cs_t_score = 8;
+            st.kill_feed_entries.push_back(ui::HudKillFeedEntry{
+                "FreemanWithAReallyLongName",
+                "MaverickBotVictim",
+                "d_m4a1",
+                "d_skull",
+                "M4A1",
+                true,
+                world::kCsTeamCT,
+                world::kCsTeamT,
+                0.85f
+            });
+            hud.draw_goldsrc_hud(st);
+
+            bool used_hud_sprites_batch = false;
+            for (const auto& b : hud.batches()) {
+                if (b.texture == ui::HudTexSlot::HudSprites && b.vertex_count > 0u) {
+                    used_hud_sprites_batch = true;
+                    break;
+                }
+            }
+            expect(used_hud_sprites_batch,
+                   "v0.10.2.1 (#34): Kill log renders original d_* weapon + headshot icons via HudSprites batch");
+
+            bool clipped_right = false;
+            for (const auto& v : hud.vertices()) {
+                if (v.pos[0] > 1280.5f) {
+                    clipped_right = true;
+                    break;
+                }
+            }
+            expect(!clipped_right,
+                   "v0.10.2.1 (#34): Right-aligned kill log never clips past right screen edge");
+        }
+    }
+
+    // 5. Issue #35: Bot kills credited on local player death, scoreboard sorting, and HL1 DM scoreboard
+    {
+        world::CsMatchSystem cs;
+        cs.set_deathmatch_mode(false);
+        const i32 bot_id = cs.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        expect(bot_id >= 0 && !cs.bots().empty(), "v0.10.2.1 (#35): added bot for kill credit test");
+        world::CsMatchEvents ev{};
+        cs.record_bot_kill_on_player(bot_id, "Freeman", world::kCsTeamCT, "AK-47", "weapon_ak47", true, ev);
+        expect(cs.bots()[0].kills == 1 && cs.bots()[0].kill_streak == 1,
+               "v0.10.2.1 (#35): record_bot_kill_on_player increments bot kills & kill_streak");
+        expect(ev.kill_feed.size() == 1u &&
+               ev.kill_feed[0].victim == "Freeman" &&
+               ev.kill_feed[0].weapon_classname == "weapon_ak47" &&
+               ev.kill_feed[0].headshot,
+               "v0.10.2.1 (#35): record_bot_kill_on_player emits structured kill feed entry");
+
+        // Scoreboard sorting: frags desc, deaths asc, local first on ties
+        std::vector<ui::HudScoreEntry> rows{
+            {"BotLow", 2, 5, 0, 0, false, false, true, false},
+            {"BotTieMoreDeaths", 10, 4, 0, 0, false, false, true, false},
+            {"BotTieSame", 10, 2, 0, 0, false, false, true, false},
+            {"Freeman", 10, 2, 0, 0, true, false, false, true},
+            {"BotTop", 15, 3, 0, 0, false, false, true, false},
+        };
+        ui::sort_scoreboard_entries(rows);
+        expect(rows[0].name == "BotTop" &&
+               rows[1].name == "Freeman" &&
+               rows[2].name == "BotTieSame" &&
+               rows[3].name == "BotTieMoreDeaths" &&
+               rows[4].name == "BotLow",
+               "v0.10.2.1 (#35): sort_scoreboard_entries orders by frags desc, deaths asc, local tie-break");
+
+        // HL1 Deathmatch Tab scoreboard rendering (with BOT tags + Bounty target highlight)
+        ui::HudRenderer hud_off;
+        hud_off.begin_frame(1280.0f, 720.0f);
+        ui::HudStatusState hl1_st{};
+        hl1_st.is_cstrike = false;
+        hl1_st.map_label = "crossfire.bsp";
+        hl1_st.bounty_coalition_active = true;
+        hl1_st.scoreboard = rows;
+        hl1_st.show_scoreboard = false;
+        hud_off.draw_goldsrc_hud(hl1_st);
+        const std::size_t verts_without_sb = hud_off.vertices().size();
+
+        ui::HudRenderer hud_on;
+        hud_on.begin_frame(1280.0f, 720.0f);
+        hl1_st.show_scoreboard = true;
+        hud_on.draw_goldsrc_hud(hl1_st);
+        expect(hud_on.vertices().size() > verts_without_sb,
+               "v0.10.2.1 (#35): HL1 Deathmatch Tab scoreboard renders players, BOT rows & Bounty indicator");
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -5312,10 +5734,11 @@ int main() {
     test_v01001_bugfix_hotfix();
     test_v01002_hardening_hotfix();
     test_v0101_engine_ffi();
+    test_v01021_bugfix_hotfix();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.10.0.1 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.10.2.1 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

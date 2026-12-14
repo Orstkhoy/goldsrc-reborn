@@ -190,6 +190,19 @@ This document defines the exact scope, target modules, and acceptance criteria f
 - **In-Settings Renderer Selector (`v0.9.1`):** Switch **`AUTO`** / **`DIRECTX 12`** / **`VULKAN`** / **`METAL`** directly in **Settings → Graphics Settings** (`r_backend` persisted in `gsr_settings.cfg`).
 - **NVIDIA Streamline DLSS 5 (`v0.9.2`):** Runtime `sl.interposer.dll` / `kFeatureDLSS_NR` bridge on Windows DirectX 12 with offscreen pre-UI scene rendering, fullscreen HLSL depth-reprojection motion vectors (`R16G16_FLOAT`), automatic temporal resets, and in-settings `r_dlss5` toggle.
 
+### `v0.10.2.1` — Bugfix & Stability Hotfix *(Shipped)*
+- **Windows Launcher Direct FFI ABI Fix & Safeguards (`platform/windows/launcher/`, `tools/`):** Aligned all 4 `extern "C"` bindings with `engine_ffi.h`, added `--self-test` executed in Windows CI/Release, and added `tools/check_ffi_abi.py` + `tools/bump_version.py`.
+- **CS Coalition Isolation & Full Bot Teardown (`#32`):** Strictly gated Bounty Coalition to HL1 DM (`valve`) and cleared bots, `SquadBlackboard`, death memory, and `bot_quota` across unload, map switch, and mod switch.
+- **DirectX 12 & BSP30 Lightmap Fix (`#33`):** Mapped shadowed opaque faces in lit BSPs to black (fixing `de_dust2.bsp` slivers), added multi-lightstyle compositing and dynamic atlas height growth, and hardened DX12 `GetCopyableFootprints` + mip-0 clamped lightmap sampling.
+- **Authentic Kill Log (`#34`) & Live Scoreboard Updates (`#35`):** Rendered original `sprites/hud.txt` `d_*` weapon + `d_headshot` icons with right-aligned bounds and mod-switch clearing; wired bot kills into sorted scoreboards and enabled the `TAB` scoreboard for Half-Life 1 Deathmatch.
+
+### `v0.10.2` — Smart Bots, Better Paths/NavGraph & Detailed Map Learning *(Shipped)*
+- **Anti-Pattern Death Memory & True `Trade` Double-Peeks (`squad_blackboard.*`):** Added `DeathMemoryEntry`, `report_bot_death()`, and `is_angle_recently_punished()` so bots avoid dry-peeking punished angles and rotate, flank, or pop-flash first; added `Trade` shadow-peek coordination (`1.5–2.5m` behind `Engage1`, swinging immediately on damage/death) and rich `BarkEvent` callouts (`Flashing`, `Smoking`, `Rotating`, `Saving`, `BunkerRush`, `TradeSwing`).
+- **CS 1.6 Utility Lineups & Clutch Mindgames (`cs_tactical_adapter.*`, `cs_match.cpp`):** Pop-flash LKP/chokepoint corners, smoke high-exposure sniper lanes (`compute_lane_exposure_score()`), HE-flush entrenched corners, fake-defuse vs. stick-defuse based on C4 timer + alive enemy count, and weapon saving when `eco_discipline` deems retake unwinnable.
+- **HL1 DM Item Timing, Bunker Rush & Satchel Traps (`dm_arena_adapter.*`, `cs_match.cpp`):** Added `DmItemTimerTracker` for Gauss/Gluon/RPG/100-armor/Medkit respawn timing, `HazardMonitor` `crossfire` siren bunker rush + blast-door button priority, and `weapon_satchel` chokepoint trap placement & remote detonation.
+- **Detailed `bot_debug 1/2/3` & Map Learning Inspector (`cs_match.*`):** Level 1 adds Map Learning summary stats; Level 2 adds color-coded `NavGraph` edges, danger heatmap, and labeled Sector Callout pointers (`CHOKE`, `SNIPER`, `COVER`, `BUNKER`, `ITEM`); Level 3 adds the per-bot AI Brain Inspector (top-3 Utility scores, `TacticalSlot`, awareness %, and tactical intent).
+- **Windows/Android Launchers:** Statically linked MSVC CRT and added **Bots & AI** configuration UI to both launchers.
+
 ### `v0.10.1` — Kotlin Compose Android Launcher & Rust Direct FFI Windows Launcher *(Shipped)*
 - **C-ABI Direct FFI (`gsr_engine_ffi`):** Shared library exporting mod probing, headless RHI smoke tests, and in-process desktop launch (`engine_ffi.h`/`engine_ffi.cpp`).
 - **Windows Rust Launcher (`platform/windows/launcher/`):** `eframe`/`egui` desktop hub (`goldsrc_launcher.exe`) with Steam auto-discovery, RHI selector, UDP `A2S_INFO` browser, and `gsr.log` Safe Mode recovery.
@@ -212,12 +225,8 @@ This document defines the exact scope, target modules, and acceptance criteria f
 
 ## Upcoming Releases
 
-### `v0.10.2` — Smart Bots, Better Paths/NavGraph & Detailed Map Learning *(In Progress)*
-- **Anti-Pattern Death Memory & True `Trade` Double-Peeks (`squad_blackboard.*`):** Added `DeathMemoryEntry`, `report_bot_death()`, and `is_angle_recently_punished()` so bots avoid dry-peeking punished angles and rotate, flank, or pop-flash first; added `Trade` shadow-peek coordination (`1.5–2.5m` behind `Engage1`, swinging immediately on damage/death) and rich `BarkEvent` callouts (`Flashing`, `Smoking`, `Rotating`, `Saving`, `BunkerRush`, `TradeSwing`).
-- **CS 1.6 Utility Lineups & Clutch Mindgames (`cs_tactical_adapter.*`, `cs_match.cpp`):** Pop-flash LKP/chokepoint corners, smoke high-exposure sniper lanes (`compute_lane_exposure_score()`), HE-flush entrenched corners, fake-defuse vs. stick-defuse based on C4 timer + alive enemy count, and weapon saving when `eco_discipline` deems retake unwinnable.
-- **HL1 DM Item Timing, Bunker Rush & Satchel Traps (`dm_arena_adapter.*`, `cs_match.cpp`):** Added `DmItemTimerTracker` for Gauss/Gluon/RPG/100-armor/Medkit respawn timing, `HazardMonitor` `crossfire` siren bunker rush + blast-door button priority, and `weapon_satchel` chokepoint trap placement & remote detonation.
-- **Detailed `bot_debug 1/2/3` & Map Learning Inspector (`cs_match.*`):** Level 1 adds Map Learning summary stats; Level 2 adds color-coded `NavGraph` edges, danger heatmap, and labeled Sector Callout pointers (`CHOKE`, `SNIPER`, `COVER`, `BUNKER`, `ITEM`); Level 3 adds the per-bot AI Brain Inspector (top-3 Utility scores, `TacticalSlot`, awareness %, and tactical intent).
-- **Queued Map Vehicles & Mounted Weapons Backlog:** Controllable map vehicles (`func_tracktrain` / `func_traincontrols`) and mounted turrets/cannons (`func_tank`, `func_tankmortar`, `func_tanklaser`).
+### `v0.10.3` — Map Vehicles & Mounted Weapons *(Queued)*
+- Controllable map vehicles (`func_tracktrain` / `func_traincontrols`, e.g. `subtransit.bsp`) and mounted turrets/cannons (`func_tank`, `func_tankmortar`, `func_tanklaser`, e.g. `crossfire.bsp`).
 
 ---
 

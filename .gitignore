@@ -2,6 +2,7 @@
 build/
 out/
 cmake-build-*/
+platform/windows/launcher/target/
 *.user
 *.suo
 *.sln

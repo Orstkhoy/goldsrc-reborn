@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.10.2)](#latest-update--v0102-smart-bots-detailed-map-learning--windows-launcher-fix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.10.2.1)](#latest-update--v01021-windows-launcher-ffi-dx12-lighting-kill-log--scoreboard-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -44,28 +44,29 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.10.2-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.10.2-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Graphics & Config** |
-| **Linux x64** | `goldsrc-reborn-v0.10.2-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.10.2-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.10.2.1-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.10.2.1-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Graphics & Config** |
+| **Linux x64** | `goldsrc-reborn-v0.10.2.1-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.10.2.1-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## Latest Update — `v0.10.2` (Smart Bots, Detailed Map Learning & Windows Launcher Fix)
-- **Windows `goldsrc_launcher.exe` Startup Fix:** Statically linked the MSVC CRT (`/MT` on `gsr_engine_ffi.dll`, `+crt-static` on `goldsrc_launcher.exe`), added `HardwareAcceleration::Preferred` OpenGL fallback, and added a Win32 `MessageBoxW` + `goldsrc_launcher.log` error/panic reporter.
-- **Better Bot Paths & Detailed Map Learning (`NavGraph` + `bot_debug 0..3`):** Denser `64u` corner-cleared nodes, Hull 1 path smoothing/string-pulling, `Walk`/`Jump`/`LongJump`/`Drop`/`Ladder`/`Door`/`Breakable` edge tags, load-time sightline exposure & `half_cover` analysis, named `NavSectorCallout`s (`Chokepoint`, `SniperNest`, `CoverCluster`, `HighGround`, `ItemStation`, `Bunker`), `MapLearningReport` logging, and `bot_debug 1/2/3` visual/AI-Brain pointing out.
-- **Tactical Bot & GoldSrc Movement Upgrades:** Skill-gated Long-Jump, air-strafe/bunnyhop, Shift-walk stealth flanking, crouch-reload behind `half_cover`, `+use`/shooting doors & breakables, CS pop-flashes/smokes/HE-flush/fake-defuse/saving, HL1 DM item respawn timing/`crossfire` bunker rush/satchel traps, anti-pattern death memory, and `Trade` shadow double-peeks.
-- **Bots & AI Roster UI:** Added bot count, difficulty, `bot_debug 0..3`, aggression/teamwork, and custom bot names to both the **Windows Rust** and **Android Compose** launchers.
+## Latest Update — `v0.10.2.1` (Windows Launcher FFI, DX12 Lighting, Kill Log & Scoreboard Hotfix)
+- **Windows Launcher Direct FFI ABI Fix & CI Self-Test:** Fixed all 4 mismatched `extern "C"` signatures in `platform/windows/launcher/src/ffi.rs` (eliminating the `0xC0000005` startup crash in `goldsrc_launcher.exe`), added `--self-test` executed against `gsr_engine_ffi.dll` in Windows CI, and added `tools/check_ffi_abi.py` + `tools/bump_version.py`.
+- **CS Coalition Isolation & Full Bot Teardown (`#32`):** Strictly restricted Anti-Snowball Bounty Coalition to Half-Life 1 Deathmatch (`valve`), and fully cleared bots, `SquadBlackboard` state, death memory, and `bot_quota` across `unload_world()`, map switches, and mod switches.
+- **DirectX 12 & BSP30 Lightmap Artifact Fix (`#33`):** Mapped `hlrad`-shadowed opaque faces in lit BSPs to black instead of fullbright white (eliminating bright floor slivers on `de_dust2.bsp`), composited multi-lightstyle faces (`styles[0..3]`), added dynamic atlas growth, and hardened DX12 lightmap row-pitch uploads + mip-0 clamped sampling.
+- **Authentic GoldSrc Kill Log (`#34`) & Live Scoreboard Updates (`#35`):** Redesigned the top-right kill feed using original `sprites/hud.txt` `d_*` weapon + `d_headshot` icons with right-aligned non-clipping layout and reset on map/mod switch; wired live bot kills/deaths into sorted scoreboards and enabled the `TAB` scoreboard for Half-Life 1 Deathmatch (`BOT` tags + active Bounty target indicator).
 
 > **Up Next:** **`v0.10.3`** (controllable map vehicles like `subtransit.bsp` & mounted map guns/cannons like `crossfire.bsp`) and **`v0.11.0 — Playable Half-Life 1 Campaign`** (`c0a0`–`c5a1`), including HECU Marines, Scientists, Barneys, and Xen monsters on the Shared AI Core! See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
 
 <details>
-<summary><strong>Previous Releases (v0.9.0 – v0.10.1)</strong> — click to expand</summary>
+<summary><strong>Previous Releases (v0.9.0 – v0.10.2)</strong> — click to expand</summary>
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v0.10.2`** | Smart Bots tactical upgrades & detailed `NavGraph` map learning (`bot_debug 1/2/3`, Sector Callouts, AI Brain Inspector, anti-pattern death memory, CS utility lineups, HL1 DM item timing/bunker rush/satchel traps), static MSVC CRT & Bots tab in Windows/Android launchers |
 | **`v0.10.1`** | Kotlin + Jetpack Compose Android Launcher, Rust `eframe`/`egui` Windows Launcher (`goldsrc_launcher.exe`), and `gsr_engine_ffi` C-ABI Direct FFI |
 | **`v0.10.0.2`** | Full-Engine Hardening, RHI, Physics & Netcode Hotfix: security/RCON/relay hardening, DX12/Metal/Vulkan RHI fixes, real-time audio safety, Hull 2 & `base_velocity_` carry, `NavGraph` & world lifecycle parity |
 | **`v0.10.0.1`** | Smart Bots, Coalition, Weapon Buckets & Satchel Hotfix: 5-bucket HL1 HUD & Satchel Charges (`#26`, `#28`), HL1 bot sounds & ALT-fire (`#27`), strict DM Coalition truce/search (`#30`), game-switch bot cleanup & `bot_debug` (`#31`) |

@@ -281,6 +281,7 @@ struct CsKillFeedEntry {
     std::string killer;
     std::string victim;
     std::string weapon;
+    std::string weapon_classname;
     bool headshot = false;
     u8 killer_team = kCsTeamNone;
     u8 victim_team = kCsTeamNone;
@@ -320,6 +321,12 @@ struct CsMatchEvents {
     f32 player_damage = 0.0f;
     f32 player_armor_penetration = 0.75f;
     Vec3 last_damage_source_g{};
+    i32 player_attacker_bot_id = -1;
+    u8 player_attacker_team = kCsTeamNone;
+    bool player_attacker_headshot = false;
+    std::string player_attacker_name;
+    std::string player_attacker_weapon;
+    std::string player_attacker_weapon_classname;
 
     f32 screen_shake = 0.0f;
     f32 flash_blind_intensity = 0.0f;
@@ -346,6 +353,12 @@ struct CsMatchEvents {
         player_damage = 0.0f;
         player_armor_penetration = 0.75f;
         last_damage_source_g = {};
+        player_attacker_bot_id = -1;
+        player_attacker_team = kCsTeamNone;
+        player_attacker_headshot = false;
+        player_attacker_name.clear();
+        player_attacker_weapon.clear();
+        player_attacker_weapon_classname.clear();
         screen_shake = 0.0f;
         flash_blind_intensity = 0.0f;
         flash_blind_duration_s = 0.0f;
@@ -503,8 +516,26 @@ public:
     void set_bot_pistols_only(bool enabled) noexcept { settings_.bot_pistols_only = enabled; }
     void set_bot_stop(bool enabled) noexcept { settings_.bot_stop = enabled; }
     void set_bot_freeze(bool enabled) noexcept { settings_.bot_freeze = enabled; }
-    void set_deathmatch_mode(bool enabled) noexcept { deathmatch_ffa_ = enabled; }
+    void set_deathmatch_mode(bool enabled) noexcept {
+        deathmatch_ffa_ = enabled;
+        if (!deathmatch_ffa_) {
+            ai_squads_[0].clear_bounty();
+            ai_squads_[1].clear_bounty();
+        }
+    }
     [[nodiscard]] bool is_deathmatch_mode() const noexcept { return deathmatch_ffa_; }
+    void set_bounty_coalition_enabled(bool enabled) noexcept {
+        bounty_coalition_enabled_ = enabled;
+        if (!bounty_coalition_enabled_) {
+            ai_squads_[0].clear_bounty();
+            ai_squads_[1].clear_bounty();
+        }
+    }
+    [[nodiscard]] bool is_bounty_coalition_enabled() const noexcept { return bounty_coalition_enabled_; }
+    [[nodiscard]] bool is_bounty_coalition_active() const noexcept {
+        return deathmatch_ffa_ && bounty_coalition_enabled_ &&
+               ai_squads_[0].bounty().active && ai_squads_[0].bounty().target_entity_id >= 0;
+    }
 
     void set_bot_quota(int n, u8 local_team);
     i32 add_bot(u8 team, u8 player_team = kCsTeamNone, bool spawn_alive = true);
@@ -540,7 +571,20 @@ public:
         CsMatchEvents& out_events,
         f32 armor_penetration = 0.75f,
         u8 attacker_team = kCsTeamNone,
-        const physics::BspCollisionWorld* col = nullptr
+        const physics::BspCollisionWorld* col = nullptr,
+        std::string_view weapon_classname = {}
+    );
+
+    // Records a confirmed bot kill on the local player: updates bot frags/streak/money/morale
+    // and emits a structured kill feed notice (#34/#35).
+    void record_bot_kill_on_player(
+        i32 attacker_bot_id,
+        std::string_view player_name,
+        u8 player_team,
+        std::string_view weapon_name,
+        std::string_view weapon_classname,
+        bool headshot,
+        CsMatchEvents& out_events
     );
 
     [[nodiscard]] CsRaycastHit raycast_hit_bot_or_hostage(
@@ -678,6 +722,7 @@ private:
     i32 next_bot_id_ = 1;
     u32 rng_state_ = 0x1337C516u;
     bool deathmatch_ffa_ = false;
+    bool bounty_coalition_enabled_ = true;
     std::size_t dm_spawn_cursor_ = 0u;
     [[nodiscard]] Vec3 pick_dm_spawn(Vec3 avoid_pos_g, f32& out_yaw) noexcept;
     bool step_bot_plant(CsBot& bot, const physics::BspCollisionWorld& col,

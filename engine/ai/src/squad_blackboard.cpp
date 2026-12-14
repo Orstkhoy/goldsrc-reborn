@@ -44,6 +44,11 @@ void SquadBlackboard::reset() noexcept {
     cleared_sectors_ = {};
 }
 
+void SquadBlackboard::clear_bounty() noexcept {
+    bounty_ = {};
+    cleared_sectors_ = {};
+}
+
 void SquadBlackboard::report_threat(
     i32 reporter_id,
     i32 target_entity_id,

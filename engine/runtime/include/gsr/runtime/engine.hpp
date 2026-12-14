@@ -210,12 +210,12 @@ public:
     [[nodiscard]] static std::vector<InstalledModInfo> discover_installed_mods(const std::filesystem::path& root_or_mod_dir);
     [[nodiscard]] static std::filesystem::path discover_steam_halflife_root();
     [[nodiscard]] std::string active_backend_display_name() const;
-    [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.10.0.2") const;
-    [[nodiscard]] std::filesystem::path capture_bug_report(std::string_view summary = {}, std::string_view version_label = "v0.10.0.2") const;
+    [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.10.2.1") const;
+    [[nodiscard]] std::filesystem::path capture_bug_report(std::string_view summary = {}, std::string_view version_label = "v0.10.2.1") const;
     // v0.9.6.2: Resolves ordered MDL candidate paths for a remote multiplayer player
     [[nodiscard]] static std::vector<std::string> resolve_remote_player_model_candidates(
         bool is_cs_mode, net::TeamId team, u8 slot, std::string_view requested_model);
-    [[nodiscard]] std::string build_github_bug_url(std::string_view summary = {}, std::string_view version_label = "v0.10.0.2") const;
+    [[nodiscard]] std::string build_github_bug_url(std::string_view summary = {}, std::string_view version_label = "v0.10.2.1") const;
     [[nodiscard]] SpectatorCamMode spectator_cam_mode() const noexcept { return spec_cam_mode_; }
     void cycle_spectator_cam_mode() noexcept;
     void cycle_spectator_target(int delta) noexcept;
@@ -250,6 +250,9 @@ public:
     [[nodiscard]] world::CsRoundManager& cs_round() noexcept { return cs_round_; }
     [[nodiscard]] world::CsMatchSystem& cs_match() noexcept { return cs_match_; }
     [[nodiscard]] const world::CsMatchSystem& cs_match() const noexcept { return cs_match_; }
+    [[nodiscard]] std::size_t kill_feed_count() const noexcept { return kill_feed_entries_.size(); }
+    void push_kill_feed_entry(const world::CsKillFeedEntry& kf);
+    void clear_kill_feed() noexcept;
     void set_voice_push_to_talk(bool active) noexcept { voice_ptt_active_ = active; }
     [[nodiscard]] bool is_voice_push_to_talk() const noexcept { return voice_ptt_active_; }
     void push_local_voice_pcm(std::span<const i16> pcm_16k);
@@ -333,6 +336,7 @@ private:
     void step_sparks_and_decals(f32 dt);
     void trigger_screen_flash(f32 r, f32 g, f32 b, f32 a) noexcept;
     void apply_cs_match_events(const world::CsMatchEvents& ev);
+    void tick_kill_feed(f32 dt) noexcept;
     [[nodiscard]] bool should_mirror_viewmodel_x() const noexcept;
     [[nodiscard]] bool can_buy_now(std::string& out_reason) const;
     void spawn_explosion_fx(Vec3 pos_goldsrc, f32 radius, bool is_c4);
@@ -427,6 +431,7 @@ private:
     bool prev_use_pressed_ = false;
     int local_cs_kills_ = 0;
     int local_cs_deaths_ = 0;
+    int local_kill_streak_ = 0;
     f32 cs_round_elapsed_s_ = 0.0f;
     f32 flash_blind_timer_ = 0.0f;
     f32 flash_blind_max_ = 0.0f;
@@ -491,8 +496,15 @@ private:
     std::string chat_input_buffer_;
     f32 hitmarker_timer_ = 0.0f;
     bool hitmarker_kill_ = false;
+    struct TimedKillFeedEntry {
+        ui::HudKillFeedEntry entry{};
+        f32 age_s = 0.0f;
+    };
+    static constexpr f32 kKillFeedLifetimeS = 6.0f;
+    static constexpr f32 kKillFeedFadeOutS = 1.2f;
     std::vector<std::string> chat_lines_;
     std::vector<std::string> kill_feed_;
+    std::vector<TimedKillFeedEntry> kill_feed_entries_;
     std::vector<rhi::WorldVertexData> scratch_remote_verts_;
     std::vector<rhi::WorldBatchData> scratch_remote_batches_;
     std::vector<rhi::WorldVertexData> scratch_merged_verts_;

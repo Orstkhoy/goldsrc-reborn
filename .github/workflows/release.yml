@@ -39,11 +39,18 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+      - name: Verify C++/Rust FFI ABI Parity
+        run: python tools/check_ffi_abi.py
       - name: Build Windows Rust Launcher (Direct FFI)
         shell: pwsh
         run: |
           $env:GSR_FFI_LIB_DIR = "$PWD\build\Release"
           cargo build --release --manifest-path platform/windows/launcher/Cargo.toml
+          Copy-Item build/Release/gsr_engine_ffi.dll platform/windows/launcher/target/release/
+      - name: Run Windows Launcher Direct FFI Self-Test
+        shell: pwsh
+        run: |
+          python -c "import subprocess, sys; r = subprocess.run(['platform/windows/launcher/target/release/goldsrc_launcher.exe', '--self-test'], capture_output=True, text=True); print(r.stdout, end=''); print(r.stderr, file=sys.stderr, end=''); sys.exit(r.returncode)"
       - name: Package Windows Release Zip
         shell: pwsh
         env:
@@ -192,7 +199,7 @@ jobs:
 
           ### Downloads
           - **Android (\`arm64-v8a\`):** Install \`goldsrc-reborn-${TAG}-android-arm64-v8a.apk\` on Android 8.0+ (Vulkan 1.1+) and select your Half-Life \`valve\` folder.
-          - **Windows x64:** Unzip \`goldsrc-reborn-${TAG}-windows-x64.zip\` and run \`goldsrc_reborn.exe\` (point it to your Half-Life \`valve\` folder from the Main Menu or \`--base=<path>\`).
+          - **Windows x64:** Unzip \`goldsrc-reborn-${TAG}-windows-x64.zip\` and run \`goldsrc_launcher.exe\` (or \`goldsrc_reborn.exe\` directly; point it to your Half-Life \`valve\` / \`cstrike\` folder from the Launcher or \`--base=<path>\`).
           - **Linux x64:** Extract \`goldsrc-reborn-${TAG}-linux-x64.tar.gz\` and run \`./goldsrc_reborn\`.
           - **macOS (\`arm64\` Metal):** Extract \`goldsrc-reborn-${TAG}-macos-arm64.tar.gz\` and run \`./goldsrc_reborn\`.
           EOF

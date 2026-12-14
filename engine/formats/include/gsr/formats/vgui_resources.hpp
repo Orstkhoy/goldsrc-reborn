@@ -98,6 +98,22 @@ struct HudSpriteAtlas {
                 return &entry;
             }
         }
+        auto lower_eq = [](std::string_view a, std::string_view b) noexcept {
+            if (a.size() != b.size()) return false;
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                unsigned char ca = static_cast<unsigned char>(a[i]);
+                unsigned char cb = static_cast<unsigned char>(b[i]);
+                if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca - 'A' + 'a');
+                if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb - 'A' + 'a');
+                if (ca != cb) return false;
+            }
+            return true;
+        };
+        for (const auto& entry : entries) {
+            if (lower_eq(entry.name, name)) {
+                return &entry;
+            }
+        }
         return nullptr;
     }
 };
@@ -1087,11 +1103,7 @@ template <typename SpriteLoader>
         return Error{"No HUD sprite definitions provided"};
     }
 
-    // Select best resolution entry per sprite name (prefer 640, fallback to 320 / others).
-    std::vector<HudSpriteRect> selected;
-    std::unordered_map<std::string, std::size_t> name_to_idx;
-    selected.reserve(defs.size());
-
+    // Group candidate resolutions per sprite name (prefer 640, fallback to 320 / others if 640 sheet missing).
     auto res_priority = [](i32 res) noexcept -> i32 {
         if (res == 640) return 3;
         if (res > 640)  return 2;
@@ -1099,21 +1111,35 @@ template <typename SpriteLoader>
         return 0;
     };
 
+    struct SpriteGroup {
+        std::vector<HudSpriteRect> candidates;
+    };
+    std::vector<SpriteGroup> groups;
+    std::unordered_map<std::string, std::size_t> name_to_group;
+    groups.reserve(defs.size());
+
     for (const auto& def : defs) {
         if (def.name.empty() || def.sprite_file.empty() || def.width <= 0 || def.height <= 0) {
             continue;
         }
-        const auto it = name_to_idx.find(def.name);
-        if (it == name_to_idx.end()) {
-            name_to_idx.emplace(def.name, selected.size());
-            selected.push_back(def);
-        } else if (res_priority(def.resolution) > res_priority(selected[it->second].resolution)) {
-            selected[it->second] = def;
+        const std::string key_lower = detail::vgui_to_lower(def.name);
+        const auto it = name_to_group.find(key_lower);
+        if (it == name_to_group.end()) {
+            name_to_group.emplace(key_lower, groups.size());
+            groups.push_back(SpriteGroup{{def}});
+        } else {
+            groups[it->second].candidates.push_back(def);
         }
     }
 
-    if (selected.empty()) {
+    if (groups.empty()) {
         return Error{"No valid HUD sprite definitions to pack"};
+    }
+
+    for (auto& g : groups) {
+        std::stable_sort(g.candidates.begin(), g.candidates.end(), [&](const HudSpriteRect& a, const HudSpriteRect& b) {
+            return res_priority(a.resolution) > res_priority(b.resolution);
+        });
     }
 
     struct LoadedSheet {
@@ -1129,22 +1155,22 @@ template <typename SpriteLoader>
     std::vector<LoadedSheet> sheets;
     std::unordered_map<std::string, std::size_t> sheet_lookup;
 
-    for (const auto& def : selected) {
-        const std::string key_lower = detail::vgui_to_lower(def.sprite_file);
-        if (sheet_lookup.find(key_lower) != sheet_lookup.end()) {
-            continue;
+    auto ensure_sheet_loaded = [&](const std::string& sprite_file) -> std::size_t {
+        const std::string key_lower = detail::vgui_to_lower(sprite_file);
+        if (const auto it = sheet_lookup.find(key_lower); it != sheet_lookup.end()) {
+            return it->second;
         }
 
-        const std::string spr_path = "sprites/" + def.sprite_file + ".spr";
+        const std::string spr_path = "sprites/" + sprite_file + ".spr";
         const std::vector<u8> bytes = load_spr_bytes(spr_path);
         if (bytes.empty()) {
             sheet_lookup.emplace(key_lower, static_cast<std::size_t>(-1));
-            continue;
+            return static_cast<std::size_t>(-1);
         }
         auto spr_res = parse_spr2(std::span<const u8>(bytes.data(), bytes.size()));
         if (!spr_res || spr_res.value().frames.empty()) {
             sheet_lookup.emplace(key_lower, static_cast<std::size_t>(-1));
-            continue;
+            return static_cast<std::size_t>(-1);
         }
 
         SprModel model = std::move(spr_res).value();
@@ -1153,13 +1179,14 @@ template <typename SpriteLoader>
             frame.width + detail::kAtlasPaddingPx * 2u > detail::kMaxVguiAtlasDim ||
             frame.height + detail::kAtlasPaddingPx * 2u > detail::kMaxVguiAtlasDim) {
             sheet_lookup.emplace(key_lower, static_cast<std::size_t>(-1));
-            continue;
+            return static_cast<std::size_t>(-1);
         }
 
         const bool is_additive =
             (model.tex_format == SprTexFormat::Additive || model.tex_format == SprTexFormat::IndexAlpha);
 
-        sheet_lookup.emplace(key_lower, sheets.size());
+        const std::size_t idx = sheets.size();
+        sheet_lookup.emplace(key_lower, idx);
         sheets.push_back(LoadedSheet{
             key_lower,
             std::move(frame),
@@ -1169,6 +1196,19 @@ template <typename SpriteLoader>
             0u,
             false
         });
+        return idx;
+    };
+
+    // Pick highest-priority candidate per sprite whose SPR sheet actually decodes (640 -> 320 fallback)
+    std::vector<HudSpriteRect> selected;
+    selected.reserve(groups.size());
+    for (const auto& g : groups) {
+        for (const auto& cand : g.candidates) {
+            if (ensure_sheet_loaded(cand.sprite_file) != static_cast<std::size_t>(-1)) {
+                selected.push_back(cand);
+                break;
+            }
+        }
     }
 
     if (sheets.empty()) {

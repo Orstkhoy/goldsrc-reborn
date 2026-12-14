@@ -352,26 +352,58 @@ DecodedTexture make_fallback_texture(const std::string& name, u32 width, u32 hei
 
 class LightmapAtlasPacker {
 public:
-    LightmapAtlasPacker(u32 width, u32 height)
-        : width_(width), height_(height), rgba_(static_cast<std::size_t>(width) * height * 4u, 255u) {
-        // Reserve top-left 4x4 pure white block for unlit / TEX_SPECIAL faces.
-        cursor_x_ = 6;
-        cursor_y_ = 0;
-        shelf_h_ = 6;
+    static constexpr u32 kMaxHeight = 4096u;
+
+    LightmapAtlasPacker(u32 width, u32 initial_height)
+        : width_(width),
+          height_(initial_height),
+          rgba_(static_cast<std::size_t>(width) * initial_height * 4u, 0u) {
+        // Reserve top-left 6x6 pure white block (0..5, 0..5) for unlit maps & special/additive faces,
+        // and 6x6 pure black block (6..11, 0..5) for shadowed lightofs<0 faces in lit BSPs (#33).
+        for (u32 y = 0; y < 6u && y < height_; ++y) {
+            for (u32 x = 0; x < 6u && x < width_; ++x) {
+                const std::size_t idx = (static_cast<std::size_t>(y) * width_ + x) * 4u;
+                rgba_[idx + 0] = 255u;
+                rgba_[idx + 1] = 255u;
+                rgba_[idx + 2] = 255u;
+                rgba_[idx + 3] = 255u;
+            }
+            for (u32 x = 6u; x < 12u && x < width_; ++x) {
+                const std::size_t idx = (static_cast<std::size_t>(y) * width_ + x) * 4u;
+                rgba_[idx + 0] = 0u;
+                rgba_[idx + 1] = 0u;
+                rgba_[idx + 2] = 0u;
+                rgba_[idx + 3] = 255u;
+            }
+        }
+        cursor_x_ = 12u;
+        cursor_y_ = 0u;
+        shelf_h_ = 6u;
     }
 
     bool allocate_and_write(u32 block_w, u32 block_h, const u8* rgb_src, u32& out_x, u32& out_y) {
-        // Add 1px border around each lightmap block to prevent bilinear atlas bleeding.
-        const u32 padded_w = block_w + 2;
-        const u32 padded_h = block_h + 2;
+        if (block_w == 0u || block_h == 0u || rgb_src == nullptr) {
+            return false;
+        }
+        // Add 1px clamped border around each lightmap block to prevent bilinear atlas bleeding.
+        const u32 padded_w = block_w + 2u;
+        const u32 padded_h = block_h + 2u;
+        if (padded_w > width_) {
+            return false;
+        }
 
         if (cursor_x_ + padded_w > width_) {
-            cursor_x_ = 0;
+            cursor_x_ = 0u;
             cursor_y_ += shelf_h_;
-            shelf_h_ = 0;
+            shelf_h_ = 0u;
         }
-        if (cursor_y_ + padded_h > height_) {
-            return false;
+        while (cursor_y_ + padded_h > height_) {
+            if (height_ >= kMaxHeight) {
+                return false;
+            }
+            const u32 next_h = std::min(height_ * 2u, kMaxHeight);
+            rgba_.resize(static_cast<std::size_t>(width_) * next_h * 4u, 0u);
+            height_ = next_h;
         }
 
         const u32 px = cursor_x_;
@@ -389,15 +421,15 @@ public:
         };
 
         for (u32 y = 0; y < padded_h; ++y) {
-            const u32 sy = std::clamp<u32>(y > 0 ? y - 1 : 0, 0, block_h - 1);
+            const u32 sy = std::clamp<u32>(y > 0u ? y - 1u : 0u, 0u, block_h - 1u);
             for (u32 x = 0; x < padded_w; ++x) {
-                const u32 sx = std::clamp<u32>(x > 0 ? x - 1 : 0, 0, block_w - 1);
+                const u32 sx = std::clamp<u32>(x > 0u ? x - 1u : 0u, 0u, block_w - 1u);
                 write_pixel(px + x, py + y, sx, sy);
             }
         }
 
-        out_x = px + 1;
-        out_y = py + 1;
+        out_x = px + 1u;
+        out_y = py + 1u;
         return true;
     }
 
@@ -908,7 +940,9 @@ Result<BspWorldMesh> build_bsp30_world(
 
     // 4. Pack Lightmaps & Triangulate Visible Surfaces Grouped by Texture
     const auto light_lump = lump_span(BspLumpType::Lighting);
-    LightmapAtlasPacker lm_packer(2048, 2048);
+    const bool map_has_lightdata = !light_lump.empty();
+    LightmapAtlasPacker lm_packer(2048u, 512u);
+    std::vector<u8> combined_lm_scratch;
 
     struct TranslucentBucket {
         u32 texture_index = 0;
@@ -947,8 +981,11 @@ Result<BspWorldMesh> build_bsp30_world(
                                     : 0u;
             if (texture_skip[tex_idx]) continue;
 
-            // Gather polygon vertices in GoldSrc coordinates
+            // Gather polygon vertices in both local BSP coords (exact for texinfo/lightmap extents)
+            // and world GoldSrc coords (with submodel origin applied).
+            std::vector<Vec3> local_poly;
             std::vector<Vec3> poly;
+            local_poly.reserve(static_cast<std::size_t>(face.numedges));
             poly.reserve(static_cast<std::size_t>(face.numedges));
             bool face_ok = true;
             for (i32 ei = 0; ei < face.numedges; ++ei) {
@@ -975,6 +1012,7 @@ Result<BspWorldMesh> build_bsp30_world(
                     face_ok = false;
                     break;
                 }
+                local_poly.push_back(v);
                 poly.push_back(p_world);
             }
             if (!face_ok || poly.size() < 3) continue;
@@ -983,7 +1021,8 @@ Result<BspWorldMesh> build_bsp30_world(
             const f32 inv_tw = 1.0f / static_cast<f32>(std::max<u32>(tex.width, 1u));
             const f32 inv_th = 1.0f / static_cast<f32>(std::max<u32>(tex.height, 1u));
 
-            // Compute raw s,t texture coords and face extents in f64 for GoldSrc CalcSurfaceExtents parity
+            // Compute raw s,t texture coords and face extents in f64 on exact local BSP vertices
+            // (eliminates f32 (v + offset) - offset precision drift on brush submodels, #33).
             std::vector<f64> raw_s(poly.size());
             std::vector<f64> raw_t(poly.size());
             f64 min_s = std::numeric_limits<f64>::max();
@@ -992,10 +1031,9 @@ Result<BspWorldMesh> build_bsp30_world(
             f64 max_t = std::numeric_limits<f64>::lowest();
 
             for (std::size_t k = 0; k < poly.size(); ++k) {
-                // Note: texinfo vecs are evaluated in local BSP vertex coordinates (before submodel origin)
-                const f64 lx = static_cast<f64>(poly[k].x) - static_cast<f64>(offset_goldsrc.x);
-                const f64 ly = static_cast<f64>(poly[k].y) - static_cast<f64>(offset_goldsrc.y);
-                const f64 lz = static_cast<f64>(poly[k].z) - static_cast<f64>(offset_goldsrc.z);
+                const f64 lx = static_cast<f64>(local_poly[k].x);
+                const f64 ly = static_cast<f64>(local_poly[k].y);
+                const f64 lz = static_cast<f64>(local_poly[k].z);
                 const f64 raw_s_val = lx * static_cast<f64>(ti.s_vec[0]) +
                                       ly * static_cast<f64>(ti.s_vec[1]) +
                                       lz * static_cast<f64>(ti.s_vec[2]) +
@@ -1014,8 +1052,8 @@ Result<BspWorldMesh> build_bsp30_world(
                 max_t = std::max(max_t, t);
             }
 
-            // Pack lightmap if present and not TEX_SPECIAL
-            const bool is_special = (ti.flags & 1) != 0 || texture_sky[tex_idx];
+            // Pack lightmap if present and not TEX_SPECIAL (with multi-lightstyle compositing, #33)
+            const bool is_special = (ti.flags & 1) != 0 || texture_sky[tex_idx] || blend_mode == 2u;
             const bool finite_extents = std::isfinite(min_s) && std::isfinite(max_s) &&
                                         std::isfinite(min_t) && std::isfinite(max_t) &&
                                         std::abs(min_s) < 1e7 && std::abs(max_s) < 1e7 &&
@@ -1036,17 +1074,42 @@ Result<BspWorldMesh> build_bsp30_world(
             }
 
             bool has_lightmap = false;
-            u32 atlas_x = 1;
-            u32 atlas_y = 1;
-            if (finite_extents && !is_special && face.lightofs >= 0 && face.styles[0] != 255 &&
-                lm_w >= 1 && lm_w <= 256 && lm_h >= 1 && lm_h <= 256) {
+            u32 active_style_layers = 0u;
+            u32 atlas_x = 1u;
+            u32 atlas_y = 1u;
+            if (finite_extents && !is_special && face.lightofs >= 0 && face.styles[0] != 255u &&
+                lm_w >= 1 && lm_w <= 512 && lm_h >= 1 && lm_h <= 512) {
                 const std::size_t lm_bytes = static_cast<std::size_t>(lm_w) * static_cast<std::size_t>(lm_h) * 3u;
                 const std::size_t lofs = static_cast<std::size_t>(face.lightofs);
-                if (lofs <= light_lump.size() && lm_bytes <= (light_lump.size() - lofs)) {
+                for (u32 s = 0u; s < 4u; ++s) {
+                    if (face.styles[s] == 255u) break;
+                    const std::size_t layer_ofs = lofs + static_cast<std::size_t>(s) * lm_bytes;
+                    if (layer_ofs > light_lump.size() || lm_bytes > (light_lump.size() - layer_ofs)) {
+                        break;
+                    }
+                    ++active_style_layers;
+                }
+                if (active_style_layers == 1u) {
                     has_lightmap = lm_packer.allocate_and_write(
                         static_cast<u32>(lm_w),
                         static_cast<u32>(lm_h),
                         light_lump.data() + lofs,
+                        atlas_x,
+                        atlas_y
+                    );
+                } else if (active_style_layers > 1u) {
+                    combined_lm_scratch.assign(lm_bytes, 0u);
+                    for (u32 s = 0u; s < active_style_layers; ++s) {
+                        const u8* layer_src = light_lump.data() + lofs + static_cast<std::size_t>(s) * lm_bytes;
+                        for (std::size_t b = 0u; b < lm_bytes; ++b) {
+                            const u32 sum = static_cast<u32>(combined_lm_scratch[b]) + static_cast<u32>(layer_src[b]);
+                            combined_lm_scratch[b] = static_cast<u8>(std::min<u32>(sum, 255u));
+                        }
+                    }
+                    has_lightmap = lm_packer.allocate_and_write(
+                        static_cast<u32>(lm_w),
+                        static_cast<u32>(lm_h),
+                        combined_lm_scratch.data(),
                         atlas_x,
                         atlas_y
                     );
@@ -1060,33 +1123,49 @@ Result<BspWorldMesh> build_bsp30_world(
             }
             const Vec3 yn = sanitize_vec3(math::normalize(goldsrc_to_yup(gn)), {0.0f, 1.0f, 0.0f});
 
-            const f32 inv_atlas_w = 1.0f / static_cast<f32>(lm_packer.width());
-            const f32 inv_atlas_h = 1.0f / static_cast<f32>(lm_packer.height());
             f32 surface_flag = texture_sky[tex_idx] ? 3.0f
                              : (texture_liquid[tex_idx] ? 4.0f
                              : ((tex.alpha_masked || force_alpha_cutout) ? 2.0f : (is_special ? 1.0f : 0.0f)));
-            // Encode GoldSrc dynamic lightstyles (1..11) on lit world surfaces as flags 11.0..21.0
-            if (surface_flag == 0.0f && has_lightmap && face.styles[0] >= 1 && face.styles[0] <= 11) {
+            // Encode GoldSrc dynamic lightstyles (1..11) on single-style lit world surfaces as flags 11.0..21.0
+            if (surface_flag == 0.0f && has_lightmap && active_style_layers == 1u &&
+                face.styles[0] >= 1u && face.styles[0] <= 11u) {
                 surface_flag = 10.0f + static_cast<f32>(face.styles[0]);
             }
+
+            // In lit GoldSrc maps, opaque non-special faces with lightofs < 0 or styles[0] == 255
+            // were optimized out by hlrad because they receive zero illumination -> sample black (8.5, 2.5),
+            // NEVER fullbright white (2.5, 2.5)! Unlit maps / translucent glass / special faces keep white (#33).
+            const bool shadowed_unlit_face = map_has_lightdata && !is_special && (blend_mode == 0u) &&
+                                             (face.lightofs < 0 || face.styles[0] == 255u);
+            const f32 fallback_px_u = shadowed_unlit_face ? 8.5f : 2.5f;
+            const f32 fallback_px_v = 2.5f;
 
             const u32 base_vert = static_cast<u32>(world.vertices.size());
             for (std::size_t k = 0; k < poly.size(); ++k) {
                 const Vec3 yp = goldsrc_to_yup(poly[k]);
-                f32 lm_u = 2.0f * inv_atlas_w; // Center of white fallback block
-                f32 lm_v = 2.0f * inv_atlas_h;
+                // Store atlas texel coordinates; normalized to [0, 1] after dynamic atlas height finalizes.
+                f32 lm_px_u = fallback_px_u;
+                f32 lm_px_v = fallback_px_v;
                 if (has_lightmap) {
-                    const f32 ls = static_cast<f32>((raw_s[k] - static_cast<f64>(bmin_s) * 16.0) / 16.0 + 0.5);
-                    const f32 lt = static_cast<f32>((raw_t[k] - static_cast<f64>(bmin_t) * 16.0) / 16.0 + 0.5);
-                    lm_u = (static_cast<f32>(atlas_x) + ls) * inv_atlas_w;
-                    lm_v = (static_cast<f32>(atlas_y) + lt) * inv_atlas_h;
+                    const f32 ls = std::clamp(
+                        static_cast<f32>((raw_s[k] - static_cast<f64>(bmin_s) * 16.0) / 16.0 + 0.5),
+                        0.5f,
+                        static_cast<f32>(lm_w) - 0.5f
+                    );
+                    const f32 lt = std::clamp(
+                        static_cast<f32>((raw_t[k] - static_cast<f64>(bmin_t) * 16.0) / 16.0 + 0.5),
+                        0.5f,
+                        static_cast<f32>(lm_h) - 0.5f
+                    );
+                    lm_px_u = static_cast<f32>(atlas_x) + ls;
+                    lm_px_v = static_cast<f32>(atlas_y) + lt;
                 }
 
                 world.vertices.push_back(BspRenderVertex{
                     {yp.x, yp.y, yp.z},
                     {yn.x, yn.y, yn.z},
                     {static_cast<f32>(raw_s[k]) * inv_tw, static_cast<f32>(raw_t[k]) * inv_th},
-                    {lm_u, lm_v},
+                    {lm_px_u, lm_px_v},
                     surface_flag
                 });
             }
@@ -1277,6 +1356,14 @@ Result<BspWorldMesh> build_bsp30_world(
     world.lightmap_width = lm_packer.width();
     world.lightmap_height = lm_packer.height();
     world.lightmap_rgba8 = lm_packer.take_rgba8();
+
+    // Normalize packed lightmap atlas texel coordinates against final dynamic atlas dimensions
+    const f32 final_inv_lm_w = 1.0f / static_cast<f32>(std::max<u32>(world.lightmap_width, 1u));
+    const f32 final_inv_lm_h = 1.0f / static_cast<f32>(std::max<u32>(world.lightmap_height, 1u));
+    for (auto& v : world.vertices) {
+        v.lm_uv[0] *= final_inv_lm_w;
+        v.lm_uv[1] *= final_inv_lm_h;
+    }
 
     return world;
 }

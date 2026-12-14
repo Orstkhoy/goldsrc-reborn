@@ -172,7 +172,6 @@ pub fn scan_mods(base_path: &Path) -> Vec<DiscoveredMod> {
         return Vec::new();
     };
 
-    let base_str = base_path.to_string_lossy();
     let mut mods = Vec::new();
 
     for entry in entries.flatten() {
@@ -191,7 +190,7 @@ pub fn scan_mods(base_path: &Path) -> Vec<DiscoveredMod> {
         }
 
         let maps = scan_maps(base_path, dir_name);
-        let info = match ffi::probe_mod(&base_str, dir_name) {
+        let info = match ffi::probe_mod(&path) {
             Ok(mut probed) => {
                 if probed.map_count == 0 && !maps.is_empty() {
                     probed.map_count = maps.len() as u32;

@@ -339,12 +339,14 @@ void push_kill_feed(
     std::string_view weapon,
     bool headshot,
     u8 killer_team,
-    u8 victim_team
+    u8 victim_team,
+    std::string_view weapon_classname = {}
 ) {
     CsKillFeedEntry entry{};
     entry.killer = std::string(killer);
     entry.victim = std::string(victim);
     entry.weapon = std::string(weapon);
+    entry.weapon_classname = std::string(weapon_classname);
     entry.headshot = headshot;
     entry.killer_team = killer_team;
     entry.victim_team = victim_team;
@@ -377,6 +379,7 @@ void CsMatchSystem::clear() {
     dropped_weapons_.clear();
     grenades_.clear();
     bots_.clear();
+    settings_.bot_quota = 0;
     nav_nodes_.clear();
     ai_nav_graph_.clear();
     ai_squads_[0].reset();
@@ -387,6 +390,11 @@ void CsMatchSystem::clear() {
     dm_hazard_monitor_.reset();
     dm_satchel_traps_.clear();
     dm_bunker_door_closed_ = false;
+    player_frags_ = 0;
+    player_kill_streak_ = 0;
+    t_loss_streak_ = 0;
+    ct_loss_streak_ = 0;
+    deathmatch_ffa_ = false;
     ai_sim_time_s_ = 0.0f;
     ai_tick_frame_ = 0u;
     nav_build_attempted_ = false;
@@ -444,17 +452,9 @@ void CsMatchSystem::load_from_bsp_entities(
     const std::vector<formats::BspEntityData>& entities,
     const formats::BspWorldMesh& bsp
 ) {
-    bomb_sites_.clear();
-    rescue_zones_.clear();
-    buy_zones_.clear();
-    ct_spawns_.clear();
-    t_spawns_.clear();
-    hostages_.clear();
-    dropped_weapons_.clear();
-    grenades_.clear();
-    nav_nodes_.clear();
-    nav_build_attempted_ = false;
-    radio_cooldown_s_ = {{0.0f, 0.0f, 0.0f}};
+    const bool prev_dm = deathmatch_ffa_;
+    clear();
+    deathmatch_ffa_ = prev_dm;
     reset_bomb_state(false);
 
     std::unordered_map<u32, const formats::BspSubmodelSpan*> submodel_map;
@@ -1214,6 +1214,16 @@ void CsMatchSystem::step_grenades(
                     out_events.player_damage += dmg;
                     out_events.player_armor_penetration = 0.65f;
                     out_events.last_damage_source_g = g.pos_g;
+                    out_events.player_attacker_bot_id = g.owner_bot_id;
+                    out_events.player_attacker_team = g.owner_team;
+                    out_events.player_attacker_headshot = false;
+                    if (g.owner_bot_id >= 0) {
+                        if (const CsBot* owner = find_bot(g.owner_bot_id); owner != nullptr) {
+                            out_events.player_attacker_name = owner->name;
+                        }
+                    }
+                    out_events.player_attacker_weapon = "HE Grenade";
+                    out_events.player_attacker_weapon_classname = "weapon_hegrenade";
                 }
                 out_events.screen_shake = std::max(out_events.screen_shake, std::clamp(falloff * 0.9f, 0.1f, 0.9f));
             }
@@ -1243,7 +1253,7 @@ void CsMatchSystem::step_grenades(
                     const f32 dmg = kHeMaxDamage * falloff;
                     if (dmg > 1.0f) {
                         const bool killed = damage_bot(
-                            bot.id, dmg, false, killer_label, "HE Grenade", out_events, 0.65f, g.owner_team, &col
+                            bot.id, dmg, false, killer_label, "HE Grenade", out_events, 0.65f, g.owner_team, &col, "weapon_hegrenade"
                         );
                         if (killed) {
                             if (g.owner_bot_id >= 0) {
@@ -1253,6 +1263,7 @@ void CsMatchSystem::step_grenades(
                                         : (owner->team != bot.team);
                                     if (valid_enemy) {
                                         owner->kills += 1;
+                                        owner->kill_streak += 1;
                                         owner->money = std::min(16000, owner->money + 300);
                                     } else if (!deathmatch_ffa_) {
                                         owner->kills -= 1;
@@ -2086,6 +2097,8 @@ int CsMatchSystem::kick_bots(std::string_view filter) {
         kicked = static_cast<int>(bots_.size());
         bots_.clear();
         settings_.bot_quota = 0;
+        ai_squads_[0].reset();
+        ai_squads_[1].reset();
         return kicked;
     }
 
@@ -2270,7 +2283,7 @@ void CsMatchSystem::reset_bots_for_new_round(
 
 Vec3 CsMatchSystem::pick_bot_goal(const CsBot& bot) {
     // HL1 DM Bounty Coalition cooperative search (#30): converge on shared LKP or fan out across uncleared sectors!
-    if (deathmatch_ffa_ && ai_squads_[0].bounty().active &&
+    if (deathmatch_ffa_ && bounty_coalition_enabled_ && ai_squads_[0].bounty().active &&
         ai_squads_[0].bounty().target_entity_id != bot.id) {
         const i32 bid = ai_squads_[0].bounty().target_entity_id;
         std::array<ai::SquadThreatRecord, ai::SquadBlackboard::kMaxThreats> threats{};
@@ -2752,10 +2765,11 @@ void CsMatchSystem::step_bots(
         ai_targets.push_back(bv);
     }
 
-    // HL1 Deathmatch: Anti-Snowball Bounty Coalition against a dominant top fragger
+    // HL1 Deathmatch ONLY: Anti-Snowball Bounty Coalition against a dominant top fragger.
+    // Strictly disabled in Counter-Strike (!deathmatch_ffa_) and non-HL1 DM modes (#32).
     i32 active_bounty_id = -1;
     f32 coalition_truce = 1.0f;
-    if (deathmatch_ffa_) {
+    if (deathmatch_ffa_ && bounty_coalition_enabled_) {
         ai::BountyCoalitionConfig bcfg{};
         if (ai_squads_[0].update_dm_bounty_coalition(ai_targets, ai_sim_time_s_, bcfg)) {
             const i32 bid = ai_squads_[0].bounty().target_entity_id;
@@ -2772,6 +2786,9 @@ void CsMatchSystem::step_bots(
             active_bounty_id = ai_squads_[0].bounty().target_entity_id;
             coalition_truce = bcfg.truce_aggro_scale;
         }
+    } else {
+        ai_squads_[0].clear_bounty();
+        ai_squads_[1].clear_bounty();
     }
 
     // bot_freeze: freeze movement while allowing human-like spring aim tracking!
@@ -3172,8 +3189,14 @@ void CsMatchSystem::step_bots(
                             out_events.player_damage += wstats.damage;
                             out_events.player_armor_penetration = wstats.armor_pen;
                             out_events.last_damage_source_g = bot.pos_g;
+                            out_events.player_attacker_bot_id = bot.id;
+                            out_events.player_attacker_team = bot.team;
+                            out_events.player_attacker_headshot = false;
+                            out_events.player_attacker_name = bot.name;
+                            out_events.player_attacker_weapon = wstats.display_name;
+                            out_events.player_attacker_weapon_classname = bot.weapon_classname;
                         } else if (enemy_bot_id >= 0) {
-                            if (damage_bot(enemy_bot_id, wstats.damage, false, bot.name, wstats.display_name, out_events, wstats.armor_pen, bot.team, &col)) {
+                            if (damage_bot(enemy_bot_id, wstats.damage, false, bot.name, wstats.display_name, out_events, wstats.armor_pen, bot.team, &col, bot.weapon_classname)) {
                                 bot.kills += 1;
                                 bot.kill_streak += 1;
                                 ai::adjust_morale(bot.ai_agent.personality(), 1);
@@ -3293,8 +3316,14 @@ void CsMatchSystem::step_bots(
                                 out_events.player_damage += raw_dmg;
                                 out_events.player_armor_penetration = wstats.armor_pen;
                                 out_events.last_damage_source_g = bot.pos_g;
+                                out_events.player_attacker_bot_id = bot.id;
+                                out_events.player_attacker_team = bot.team;
+                                out_events.player_attacker_headshot = is_hs;
+                                out_events.player_attacker_name = bot.name;
+                                out_events.player_attacker_weapon = wstats.display_name;
+                                out_events.player_attacker_weapon_classname = bot.weapon_classname;
                             } else if (enemy_bot_id >= 0) {
-                                if (damage_bot(enemy_bot_id, raw_dmg, is_hs, bot.name, wstats.display_name, out_events, wstats.armor_pen, bot.team, &col)) {
+                                if (damage_bot(enemy_bot_id, raw_dmg, is_hs, bot.name, wstats.display_name, out_events, wstats.armor_pen, bot.team, &col, bot.weapon_classname)) {
                                     bot.kills += 1;
                                     bot.kill_streak += 1;
                                     ai::adjust_morale(bot.ai_agent.personality(), 1);
@@ -3485,13 +3514,19 @@ void CsMatchSystem::step_bots(
                                 out_events.player_damaged = true;
                                 out_events.player_damage += 135.0f * (1.0f - pdist / 240.0f);
                                 out_events.last_damage_source_g = tpos;
+                                out_events.player_attacker_bot_id = bot.id;
+                                out_events.player_attacker_team = bot.team;
+                                out_events.player_attacker_headshot = false;
+                                out_events.player_attacker_name = bot.name;
+                                out_events.player_attacker_weapon = "Satchel Charge";
+                                out_events.player_attacker_weapon_classname = "weapon_satchel";
                             }
                             for (auto& ob : bots_) {
                                 if (!ob.alive || ob.id == bot.id) continue;
                                 const f32 bdist = vec_dist(ob.pos_g, tpos);
                                 if (bdist < 240.0f) {
                                     const f32 sdmg = 135.0f * (1.0f - bdist / 240.0f);
-                                    if (damage_bot(ob.id, sdmg, false, bot.name, "Satchel Charge", out_events, 0.75f, bot.team, &col)) {
+                                    if (damage_bot(ob.id, sdmg, false, bot.name, "Satchel Charge", out_events, 0.75f, bot.team, &col, "weapon_satchel")) {
                                         bot.kills += 1;
                                         bot.kill_streak += 1;
                                     }
@@ -3720,7 +3755,8 @@ bool CsMatchSystem::damage_bot(
     CsMatchEvents& out_events,
     f32 armor_penetration,
     u8 attacker_team,
-    const physics::BspCollisionWorld* col
+    const physics::BspCollisionWorld* col,
+    std::string_view weapon_classname
 ) {
     CsBot* bot = find_bot(bot_id);
     if (bot == nullptr || !bot->alive || dmg <= 0.0f) {
@@ -3787,13 +3823,52 @@ bool CsMatchSystem::damage_bot(
         weapon_name.empty() ? "Weapon" : weapon_name,
         headshot,
         killer_team,
-        bot->team
+        bot->team,
+        weapon_classname
     );
 
     const char* die_snd = kDeathSounds[next_rand() % kDeathSounds.size()];
     push_sound(out_events, resolve_bot_sound(die_snd), bot->pos_g, 0.9f, true);
     drop_bot_gear(*bot, col);
     return true;
+}
+
+void CsMatchSystem::record_bot_kill_on_player(
+    i32 attacker_bot_id,
+    std::string_view player_name,
+    u8 player_team,
+    std::string_view weapon_name,
+    std::string_view weapon_classname,
+    bool headshot,
+    CsMatchEvents& out_events
+) {
+    CsBot* attacker = find_bot(attacker_bot_id);
+    if (attacker == nullptr) {
+        return;
+    }
+    const bool valid_enemy = deathmatch_ffa_ || (player_team == kCsTeamNone) || (attacker->team != player_team);
+    if (valid_enemy) {
+        attacker->kills += 1;
+        attacker->kill_streak += 1;
+        ai::adjust_morale(attacker->ai_agent.personality(), 1);
+        attacker->money = std::min(16000, attacker->money + 300);
+    } else {
+        attacker->kills -= 1;
+        attacker->money = std::max(0, attacker->money - 3300);
+    }
+
+    const std::string_view w_disp = !weapon_name.empty() ? weapon_name : std::string_view(attacker->weapon_name);
+    const std::string_view w_cls = !weapon_classname.empty() ? weapon_classname : std::string_view(attacker->weapon_classname);
+    push_kill_feed(
+        out_events,
+        attacker->name,
+        player_name.empty() ? "Player" : player_name,
+        w_disp.empty() ? "Weapon" : w_disp,
+        headshot,
+        deathmatch_ffa_ ? kCsTeamNone : attacker->team,
+        deathmatch_ffa_ ? kCsTeamNone : player_team,
+        w_cls
+    );
 }
 
 CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(

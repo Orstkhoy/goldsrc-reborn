@@ -336,12 +336,15 @@ bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, st
                 }
 
                 // Configure CS Bots
+                const int desired_quota = d.include_bots ? d.bot_count : 0;
+                console_.set_cvar("bot_difficulty", std::to_string(d.bot_difficulty));
+                console_.set_cvar("bot_quota", std::to_string(desired_quota));
                 cs_match_.set_bot_difficulty(d.bot_difficulty);
                 cs_match_.set_bot_knives_only(d.bot_weapon_mode == 1);
                 cs_match_.set_bot_pistols_only(d.bot_weapon_mode == 2);
                 cs_match_.set_bot_stop(d.bot_stop);
                 cs_match_.set_bot_freeze(d.bot_freeze);
-                cs_match_.set_bot_quota(d.include_bots ? d.bot_count : 0, 2u);
+                cs_match_.set_bot_quota(desired_quota, 2u);
 
                 // Start authoritative server & generate active invite code
                 auto r = host_lan_server(net::kDefaultPort, static_cast<u32>(d.max_players));

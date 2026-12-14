@@ -1,5 +1,6 @@
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
+use std::path::Path;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -18,6 +19,27 @@ pub struct GsrLaunchOptions {
     pub headless: u8,
     pub enable_validation: u8,
     pub reserved: [u8; 2],
+}
+
+impl Default for GsrLaunchOptions {
+    fn default() -> Self {
+        Self {
+            base_path: std::ptr::null(),
+            game_dir: std::ptr::null(),
+            map_path: std::ptr::null(),
+            rhi_backend: std::ptr::null(),
+            connect_addr: std::ptr::null(),
+            player_name: std::ptr::null(),
+            exec_cfg: std::ptr::null(),
+            startup_cmd: std::ptr::null(),
+            port: 0,
+            host_listen: 0,
+            dedicated: 0,
+            headless: 0,
+            enable_validation: 0,
+            reserved: [0; 2],
+        }
+    }
 }
 
 #[repr(C)]
@@ -46,14 +68,18 @@ impl Default for GsrModInfo {
 
 extern "C" {
     pub fn gsr_ffi_version() -> *const c_char;
-    pub fn gsr_ffi_default_launch_options() -> GsrLaunchOptions;
-    pub fn gsr_ffi_probe_mod(
-        base_path: *const c_char,
-        game_dir: *const c_char,
-        out_info: *mut GsrModInfo,
+    pub fn gsr_ffi_default_launch_options(out_opts: *mut GsrLaunchOptions);
+    pub fn gsr_ffi_probe_mod(mod_dir_utf8: *const c_char, out_info: *mut GsrModInfo) -> c_int;
+    pub fn gsr_ffi_run_headless_smoke(
+        rhi_backend_utf8: *const c_char,
+        err_buf: *mut c_char,
+        err_cap: usize,
     ) -> c_int;
-    pub fn gsr_ffi_run_headless_smoke(options: *const GsrLaunchOptions) -> c_int;
-    pub fn gsr_ffi_launch_desktop(options: *const GsrLaunchOptions) -> c_int;
+    pub fn gsr_ffi_launch_desktop(
+        opts: *const GsrLaunchOptions,
+        err_buf: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
 }
 
 #[derive(Debug, Clone)]
@@ -151,7 +177,7 @@ struct OwnedCStringLaunchOptions {
 
 impl OwnedCStringLaunchOptions {
     fn from_safe(opts: &LaunchOptions) -> Self {
-        let mut raw = unsafe { gsr_ffi_default_launch_options() };
+        let mut raw = default_launch_options_raw();
 
         let base_path = make_optional_cstring(Some(&opts.base_path));
         let game_dir = make_optional_cstring(Some(&opts.game_dir));
@@ -190,6 +216,12 @@ impl OwnedCStringLaunchOptions {
     }
 }
 
+pub fn default_launch_options_raw() -> GsrLaunchOptions {
+    let mut raw = GsrLaunchOptions::default();
+    unsafe { gsr_ffi_default_launch_options(&mut raw) };
+    raw
+}
+
 pub fn ffi_version() -> String {
     let ptr = unsafe { gsr_ffi_version() };
     let ver = cstr_ptr_to_string(ptr);
@@ -200,12 +232,18 @@ pub fn ffi_version() -> String {
     }
 }
 
-pub fn probe_mod(base_path: &str, game_dir: &str) -> Result<ModInfo, String> {
-    let c_base = make_cstring(base_path);
-    let c_game = make_cstring(game_dir);
+pub fn probe_mod(mod_dir: &Path) -> Result<ModInfo, String> {
+    let mod_dir_str = mod_dir.to_string_lossy();
+    let fallback_name = mod_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_string();
+
+    let c_mod_dir = make_cstring(&mod_dir_str);
     let mut raw_info = GsrModInfo::default();
 
-    let rc = unsafe { gsr_ffi_probe_mod(c_base.as_ptr(), c_game.as_ptr(), &mut raw_info) };
+    let rc = unsafe { gsr_ffi_probe_mod(c_mod_dir.as_ptr(), &mut raw_info) };
     if rc != 0 && raw_info.valid == 0 {
         return Err(format!("gsr_ffi_probe_mod failed with code {rc}"));
     }
@@ -217,12 +255,12 @@ pub fn probe_mod(base_path: &str, game_dir: &str) -> Result<ModInfo, String> {
         valid: raw_info.valid != 0,
         map_count: raw_info.map_count,
         dir_name: if dir_name.is_empty() {
-            game_dir.to_string()
+            fallback_name.clone()
         } else {
             dir_name
         },
         display_name: if display_name.is_empty() {
-            game_dir.to_string()
+            fallback_name
         } else {
             display_name
         },
@@ -231,14 +269,47 @@ pub fn probe_mod(base_path: &str, game_dir: &str) -> Result<ModInfo, String> {
     })
 }
 
-pub fn run_headless_smoke(options: &LaunchOptions) -> i32 {
-    let mut smoke_opts = options.clone();
-    smoke_opts.headless = true;
-    let owned = OwnedCStringLaunchOptions::from_safe(&smoke_opts);
-    unsafe { gsr_ffi_run_headless_smoke(&owned.raw) as i32 }
+pub fn run_headless_smoke(rhi_backend: &str) -> (i32, String) {
+    let backend = if rhi_backend.trim().is_empty() {
+        "null"
+    } else {
+        rhi_backend.trim()
+    };
+    let c_backend = make_cstring(backend);
+    let mut err_buf = [0 as c_char; 512];
+    let rc = unsafe {
+        gsr_ffi_run_headless_smoke(c_backend.as_ptr(), err_buf.as_mut_ptr(), err_buf.len())
+    };
+    (rc as i32, fixed_buf_to_string(&err_buf))
 }
 
-pub fn launch_desktop(options: &LaunchOptions) -> i32 {
+pub fn launch_desktop(options: &LaunchOptions) -> (i32, String) {
     let owned = OwnedCStringLaunchOptions::from_safe(options);
-    unsafe { gsr_ffi_launch_desktop(&owned.raw) as i32 }
+    let mut err_buf = [0 as c_char; 512];
+    let rc = unsafe {
+        gsr_ffi_launch_desktop(&owned.raw, err_buf.as_mut_ptr(), err_buf.len())
+    };
+    (rc as i32, fixed_buf_to_string(&err_buf))
+}
+
+pub fn verify_abi_layout() -> Result<(), String> {
+    let expected_opts_size = 8 * std::mem::size_of::<*const c_char>() + 8;
+    let actual_opts_size = std::mem::size_of::<GsrLaunchOptions>();
+    if actual_opts_size != expected_opts_size {
+        return Err(format!(
+            "GsrLaunchOptions size mismatch: got {actual_opts_size}, expected {expected_opts_size}"
+        ));
+    }
+    let expected_mod_size = 328usize;
+    let actual_mod_size = std::mem::size_of::<GsrModInfo>();
+    if actual_mod_size != expected_mod_size {
+        return Err(format!(
+            "GsrModInfo size mismatch: got {actual_mod_size}, expected {expected_mod_size}"
+        ));
+    }
+    Ok(())
+}
+
+pub fn cstr_ptr_preview(ptr: *const c_char) -> String {
+    cstr_ptr_to_string(ptr)
 }

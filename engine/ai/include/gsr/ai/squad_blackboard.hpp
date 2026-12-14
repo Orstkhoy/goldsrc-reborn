@@ -242,6 +242,7 @@ public:
     ) noexcept;
 
     [[nodiscard]] const BountyCoalitionState& bounty() const noexcept { return bounty_; }
+    void clear_bounty() noexcept;
 
     // Coalition cooperative search: report & query recently cleared ("target not here") sectors.
     void report_cleared_sector(i32 scout_id, Vec3 pos_g, f32 now_s) noexcept;

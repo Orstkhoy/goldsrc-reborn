@@ -6,6 +6,26 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 ---
 
 
+## v0.10.2.1 — Bugfix & Stability Hotfix (fixes #32, #33, #34, #35)
+- **Windows Rust Launcher Direct FFI ABI Fix & CI Self-Test (`platform/windows/launcher/`, `.github/workflows/`):**
+  - Aligned all four mismatched `extern "C"` declarations in `ffi.rs` (`gsr_ffi_probe_mod`, `gsr_ffi_default_launch_options`, `gsr_ffi_run_headless_smoke`, `gsr_ffi_launch_desktop`) and their callers (`steam_discovery.rs`, `ui.rs`) with `engine/runtime/include/gsr/runtime/engine_ffi.h`, fixing the instant `0xC0000005` startup crash in `goldsrc_launcher.exe`.
+  - Added `#[repr(C)]` struct layout assertions (`GsrModInfo == 328` bytes, `GsrLaunchOptions == 8*ptr+8` bytes) and `goldsrc_launcher.exe --self-test` executed directly against `gsr_engine_ffi.dll` in Windows CI and Release workflows.
+  - Added `tools/check_ffi_abi.py` (enforced in CI across Linux, Windows, and macOS) and `tools/bump_version.py` for single-command version bumping across CMake, Cargo, Android Gradle (`versionCode = 50`), and C++ labels.
+- **Counter-Strike Coalition Leak & Bot Persistence Fix (`#32` — `engine/ai/`, `engine/world/`, `engine/runtime/`, `platform/desktop/`):**
+  - Strictly gated Anti-Snowball Bounty Coalition activation (`set_bounty_coalition_enabled()` / `is_bounty_coalition_active()`) to Half-Life 1 Deathmatch (`valve`), preventing coalition targeting and HUD callouts from leaking into Counter-Strike (`cstrike`).
+  - Added `SquadBlackboard::clear_bounty()` and ensured `CsMatchSystem::clear()`, `load_from_bsp_entities()`, `Engine::unload_world()`, map changes, and `Engine::set_game_folder()` completely tear down bots, `SquadBlackboard` threats/death memory/bounty state, `local_kill_streak_`, and `bot_quota`.
+- **DirectX 12 & BSP30 World Lightmap Artifact Fix (`#33` — `engine/formats/src/bsp30.cpp`, `engine/rhi/src/dx12/dx12_device.cpp`, `shaders/`):**
+  - Mapped `hlrad`-shadowed opaque faces (`lightofs < 0 || styles[0] == 255`) in lit BSP maps to a reserved pure black `(8.5, 2.5)` texel instead of fullbright white `(2.5, 2.5)` (eliminating razor-sharp bright yellow floor slivers under crates/archways on `de_dust2.bsp`), while keeping white fallback for unlit maps, special faces, glass, and additive light cones.
+  - Added multi-lightstyle compositing across `face.styles[0..3]`, exact local-vertex lightmap extent evaluation on brush submodels, dynamic power-of-two atlas height growth up to `4096`, and half-texel UV clamping.
+  - Replaced manual DX12 lightmap staging row-pitch math with `ID3D12Device::GetCopyableFootprints` + zeroed padding, added a dedicated mip-0 clamped lightmap sampler (`s1`), and switched world shaders (HLSL, GLSL, MSL) to explicit mip-0 lightmap sampling (`SampleLevel(..., 0.0)` / `textureLod(..., 0.0)` / `level(0.0f)`).
+- **Kill Log Redesign with Original `sprites/hud.txt` Icons & Game-Switch Reset (`#34` — `engine/formats/`, `engine/ui/`, `engine/runtime/`, `engine/world/`):**
+  - Parsed `d_*` death-notice sprites from `sprites/hud.txt` (`640hud*.spr` with automatic `320hud*.spr` fallback and case-insensitive lookup) and mapped all CS 1.6 and HL1 weapons (`resolve_death_notice_weapon`) + `d_headshot` to authentic kill feed icons with clean compact fallback tags.
+  - Redesigned the top-right kill feed with right-aligned non-clipping bounds, team-colored killer/victim names, spectator top-bar clearance, smooth fade-out (`6.0s` lifetime, `1.2s` fade), and automatic clearing on map change, disconnect, unload, and game/mod switch.
+- **Live Scoreboard Bot Kills & Half-Life 1 Deathmatch Scoreboard (`#35` — `engine/world/`, `engine/ui/`, `engine/runtime/`):**
+  - Added `CsMatchSystem::record_bot_kill_on_player()` and attacker metadata in `CsMatchEvents` so bot kills on the local player (gunfire, melee, HE grenades, HL1 Satchels) update bot frags, streaks, economy, and kill log in real time; included bots on Listen Server scoreboards and sorted rows via `sort_scoreboard_entries()`.
+  - Enabled the `TAB` scoreboard for Half-Life 1 Deathmatch (`valve`), displaying all players and bots (`BOT` tag, frags, deaths, and `[BOUNTY]` highlight + active Bounty Coalition banner).
+- **Tests (`tests/core_tests.cpp`):** Added `test_v01021_bugfix_hotfix()` covering FFI struct sizes/version, `#32` coalition gating & teardown, `#33` shadowed-face black block / unlit fallback / multi-lightstyle compositing, `#34` `d_*` icon resolver / `640->320` fallback / right-edge bounds / kill log reset, and `#35` bot kill crediting / scoreboard sorting / HL1 DM scoreboard rendering.
+
 ## v0.10.2 — Smart Bots, Detailed Map Learning & Windows Launcher Startup Fix
 - **Windows Rust Launcher Startup Fix & Bots Tab (`CMakeLists.txt`, `platform/windows/launcher/`):**
   - Enabled static MSVC CRT (`/MT` via `CMAKE_MSVC_RUNTIME_LIBRARY` and `+crt-static` in `.cargo/config.toml`) so `goldsrc_launcher.exe` and `gsr_engine_ffi.dll` start without requiring external `VCRUNTIME140_1.dll` / `MSVCP140.dll`.

@@ -338,7 +338,7 @@ fragment float4 bsp_world_frag(
     float3 light = float3(1.0f);
     bool is_lit_world = (in.flags < 0.5f) || (abs(in.flags - 2.0f) < 0.5f) || (in.flags >= 10.5f);
     if (u.params.y < 0.5f && is_lit_world) {
-        float3 lm = g_lightmap.sample(g_lightmap_sampler, in.lm_uv).rgb;
+        float3 lm = g_lightmap.sample(g_lightmap_sampler, in.lm_uv, level(0.0f)).rgb;
         float ls = sample_lightstyle(u, in.flags);
         light = lm * u.params.x * ls;
     } else if (u.params.y >= 0.5f) {
@@ -400,7 +400,7 @@ fragment float4 bsp_translucent_frag(
     float3 light = float3(1.0f);
     bool is_lit_world = (in.flags < 0.5f) || (abs(in.flags - 2.0f) < 0.5f) || (in.flags >= 10.5f);
     if (!is_fullbright && is_lit_world) {
-        float3 lm = g_lightmap.sample(g_lightmap_sampler, in.lm_uv).rgb;
+        float3 lm = g_lightmap.sample(g_lightmap_sampler, in.lm_uv, level(0.0f)).rgb;
         float ls = sample_lightstyle(u, in.flags);
         light = lm * u.params.x * ls;
     } else if (is_fullbright) {

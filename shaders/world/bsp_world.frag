@@ -81,7 +81,7 @@ void main() {
     vec3 light = vec3(1.0);
     bool is_lit_world = (in_flags < 0.5) || (abs(in_flags - 2.0) < 0.5) || (in_flags >= 10.5);
     if (pc.params.y < 0.5 && is_lit_world) {
-        vec3 lm = texture(g_lightmap, in_lm_uv).rgb;
+        vec3 lm = textureLod(g_lightmap, in_lm_uv, 0.0).rgb;
         float ls = 1.0;
         if (in_flags >= 10.5) {
             int style_idx = clamp(int(floor(in_flags - 9.5)), 0, 11);

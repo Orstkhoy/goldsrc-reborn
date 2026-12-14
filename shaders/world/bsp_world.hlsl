@@ -120,7 +120,7 @@ float4 ps_main(VSOutput input) : SV_TARGET {
     float3 light = float3(1.0, 1.0, 1.0);
     bool is_lit_world = (input.flags < 0.5) || (abs(input.flags - 2.0) < 0.5) || (input.flags >= 10.5);
     if (pc.params.y < 0.5 && is_lit_world) {
-        float3 lightmap = g_lightmap_tex.Sample(g_lightmap_sampler, input.lm_uv).rgb;
+        float3 lightmap = g_lightmap_tex.SampleLevel(g_lightmap_sampler, input.lm_uv, 0.0).rgb;
         float ls = 1.0;
         if (input.flags >= 10.5) {
             int style_idx = (int)floor(input.flags - 9.5);
@@ -179,7 +179,7 @@ float4 ps_translucent(VSOutput input) : SV_TARGET {
     float3 light = float3(1.0, 1.0, 1.0);
     bool is_lit_world = (input.flags < 0.5) || (abs(input.flags - 2.0) < 0.5) || (input.flags >= 10.5);
     if (!is_fullbright && is_lit_world) {
-        float3 lm = g_lightmap_tex.Sample(g_lightmap_sampler, input.lm_uv).rgb;
+        float3 lm = g_lightmap_tex.SampleLevel(g_lightmap_sampler, input.lm_uv, 0.0).rgb;
         float ls = 1.0;
         if (input.flags >= 10.5) {
             int style_idx = (int)floor(input.flags - 9.5);

@@ -59,7 +59,37 @@ struct HudScoreEntry {
     u8 team = 0; // 0=None, 1=Terrorist/Red, 2=CT/Blue, 3=Spectator
     bool is_local = false;
     bool is_dead = false;
+    bool is_bot = false;
+    bool is_bounty_target = false;
 };
+
+struct HudKillFeedEntry {
+    std::string killer;
+    std::string victim;
+    std::string weapon_sprite;    // Primary GoldSrc hud.txt sprite (e.g. "d_ak47", "d_m4a1", "d_crowbar")
+    std::string weapon_alt_sprite;// Alternate hud.txt sprite (e.g. "d_rpg", "d_skull")
+    std::string weapon_fallback;  // Compact clean fallback tag when sprites are absent (e.g. "AK-47", "M4A1")
+    bool headshot = false;
+    u8 killer_team = 0;           // 0=None/HL1, 1=T/Red, 2=CT/Blue
+    u8 victim_team = 0;           // 0=None/HL1, 1=T/Red, 2=CT/Blue
+    f32 alpha = 1.0f;             // 0..1 smooth fade-out near expiry
+};
+
+struct DeathNoticeWeaponInfo {
+    std::string sprite_name;
+    std::string alt_sprite;
+    std::string short_label;
+};
+
+// Maps a GoldSrc weapon classname or display name (CS 1.6 or HL1) to its original sprites/hud.txt
+// death-notice sprite (`d_*`) and compact fallback badge.
+[[nodiscard]] DeathNoticeWeaponInfo resolve_death_notice_weapon(
+    std::string_view weapon_classname_or_name,
+    bool is_cstrike
+);
+
+// Sorts scoreboard rows by frags descending, deaths ascending, local player first on ties, then name.
+void sort_scoreboard_entries(std::vector<HudScoreEntry>& entries) noexcept;
 
 struct HudRadarBlip {
     f32 rel_x = 0.0f;
@@ -96,9 +126,11 @@ struct HudStatusState {
     int frags = 0;
     int deaths = 0;
     bool show_scoreboard = false;
+    bool bounty_coalition_active = false;
     std::vector<HudScoreEntry> scoreboard;
     std::vector<std::string> chat_lines;
     std::vector<std::string> kill_feed;
+    std::vector<HudKillFeedEntry> kill_feed_entries;
     std::string map_label;
     std::vector<std::string> debug_lines;
     std::string mp_mode_label;
@@ -238,7 +270,7 @@ struct LauncherGraphicRow {
 struct LauncherState {
     bool visible = false;
     LauncherTab active_tab = LauncherTab::Library;
-    std::string version_label = "v0.10.0.2";
+    std::string version_label = "v0.10.2.1";
     std::string backend_name = "DirectX 12";
     std::string resolution_label = "1280x720";
     std::string display_mode_label = "Windowed";

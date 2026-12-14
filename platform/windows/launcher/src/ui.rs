@@ -27,6 +27,7 @@ enum EngineTaskKind {
 struct EngineTaskResult {
     kind: EngineTaskKind,
     exit_code: i32,
+    error_message: String,
     log_tail: String,
 }
 
@@ -255,7 +256,7 @@ impl LauncherApp {
             self.set_status("Engine task is already running", true);
             return;
         }
-        if opts.base_path.is_empty() {
+        if kind != EngineTaskKind::HeadlessSmoke && opts.base_path.is_empty() {
             self.set_status("Please select a Half-Life base directory first", true);
             return;
         }
@@ -268,14 +269,15 @@ impl LauncherApp {
         let ctx_clone = ctx.clone();
         let base_path = opts.base_path.clone();
         thread::spawn(move || {
-            let exit_code = match kind {
+            let (exit_code, error_message) = match kind {
                 EngineTaskKind::DesktopLaunch => ffi::launch_desktop(&opts),
-                EngineTaskKind::HeadlessSmoke => ffi::run_headless_smoke(&opts),
+                EngineTaskKind::HeadlessSmoke => ffi::run_headless_smoke(&opts.rhi_backend),
             };
             let log_tail = Self::read_log_tail_static(&base_path, 25);
             let _ = tx.send(EngineTaskResult {
                 kind,
                 exit_code,
+                error_message,
                 log_tail,
             });
             ctx_clone.request_repaint();
@@ -313,14 +315,16 @@ impl LauncherApp {
                 if res.exit_code == 0 {
                     self.set_status(format!("{label} (code 0)"), false);
                 } else {
-                    let tail_note = if res.log_tail.is_empty() {
-                        String::new()
-                    } else {
+                    let detail = if !res.error_message.is_empty() {
+                        format!(" — {}", res.error_message)
+                    } else if !res.log_tail.is_empty() {
                         let last_line = res.log_tail.lines().last().unwrap_or("");
                         format!(" — {last_line}")
+                    } else {
+                        String::new()
                     };
                     self.set_status(
-                        format!("{label} with code {}{}", res.exit_code, tail_note),
+                        format!("{label} with code {}{}", res.exit_code, detail),
                         true,
                     );
                 }

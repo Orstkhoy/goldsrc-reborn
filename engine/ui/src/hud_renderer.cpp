@@ -201,13 +201,143 @@ HudRenderer::HudRenderer() {
     batches_.reserve(16);
 }
 
+DeathNoticeWeaponInfo resolve_death_notice_weapon(
+    std::string_view weapon_classname_or_name,
+    bool is_cstrike
+) {
+    std::string low;
+    low.reserve(weapon_classname_or_name.size());
+    for (char c : weapon_classname_or_name) {
+        const auto uc = static_cast<unsigned char>(c);
+        if (uc >= 'A' && uc <= 'Z') low.push_back(static_cast<char>(uc - 'A' + 'a'));
+        else low.push_back(static_cast<char>(uc));
+    }
+
+    auto has = [&](std::string_view needle) noexcept {
+        return low.find(needle) != std::string::npos;
+    };
+
+    // Counter-Strike 1.6 death-notice sprites (cstrike/sprites/hud.txt -> 640hud1.spr / 320hud1.spr)
+    if (low == "weapon_ak47" || has("ak-47") || has("ak47") || has("cv-47"))
+        return {"d_ak47", "d_skull", "AK-47"};
+    if (low == "weapon_m4a1" || has("m4a1") || has("maverick"))
+        return {"d_m4a1", "d_skull", "M4A1"};
+    if (low == "weapon_awp" || has("awp") || has("magnum sniper"))
+        return {"d_awp", "d_skull", "AWP"};
+    if (low == "weapon_usp" || has("usp") || has("k&m .45"))
+        return {"d_usp", "d_skull", "USP"};
+    if (low == "weapon_glock18" || has("glock18") || has("glock 18") || (is_cstrike && has("glock")))
+        return {"d_glock18", "d_skull", "GLOCK"};
+    if (low == "weapon_deagle" || has("deagle") || has("desert eagle") || has("night hawk"))
+        return {"d_deagle", "d_skull", "DEAGLE"};
+    if (low == "weapon_p228" || has("p228") || has("228 compact"))
+        return {"d_p228", "d_skull", "P228"};
+    if (low == "weapon_fiveseven" || has("fiveseven") || has("five-seven") || has("5-7"))
+        return {"d_fiveseven", "d_skull", "5-7"};
+    if (low == "weapon_elite" || has("elite") || has("dual"))
+        return {"d_elite", "d_skull", "ELITES"};
+    if (low == "weapon_mp5navy" || has("mp5navy") || (is_cstrike && has("mp5")))
+        return {"d_mp5navy", "d_skull", "MP5"};
+    if (low == "weapon_ump45" || has("ump45") || has("ump"))
+        return {"d_ump45", "d_skull", "UMP45"};
+    if (low == "weapon_p90" || has("p90") || has("c90"))
+        return {"d_p90", "d_skull", "P90"};
+    if (low == "weapon_mac10" || has("mac10") || has("mac-10") || has("ingram"))
+        return {"d_mac10", "d_skull", "MAC-10"};
+    if (low == "weapon_tmp" || has("tmp") || has("schmidt machine"))
+        return {"d_tmp", "d_skull", "TMP"};
+    if (low == "weapon_famas" || has("famas") || has("clarion"))
+        return {"d_famas", "d_skull", "FAMAS"};
+    if (low == "weapon_galil" || has("galil") || has("defender"))
+        return {"d_galil", "d_skull", "GALIL"};
+    if (low == "weapon_aug" || has("aug") || has("bullpup"))
+        return {"d_aug", "d_skull", "AUG"};
+    if (low == "weapon_sg552" || has("sg552") || has("sg 552") || has("krieg 552"))
+        return {"d_sg552", "d_skull", "SG552"};
+    if (low == "weapon_scout" || has("scout"))
+        return {"d_scout", "d_skull", "SCOUT"};
+    if (low == "weapon_sg550" || has("sg550") || has("sg 550") || has("krieg 550"))
+        return {"d_sg550", "d_skull", "SG550"};
+    if (low == "weapon_g3sg1" || has("g3sg1") || has("d3/au"))
+        return {"d_g3sg1", "d_skull", "G3SG1"};
+    if (low == "weapon_m3" || has("leone 12") || low == "m3")
+        return {"d_m3", "d_skull", "M3"};
+    if (low == "weapon_xm1014" || has("xm1014") || has("auto shotgun"))
+        return {"d_xm1014", "d_skull", "XM1014"};
+    if (low == "weapon_m249" || has("m249") || has("para"))
+        return {"d_m249", "d_skull", "M249"};
+    if (low == "weapon_knife" || has("knife"))
+        return {"d_knife", "d_skull", "KNIFE"};
+    if (low == "weapon_hegrenade" || has("hegrenade") || has("he grenade"))
+        return {"d_grenade", "d_skull", "HE"};
+    if (low == "weapon_c4" || low == "c4" || has("c4 "))
+        return {"d_skull", "", "C4"};
+
+    // Half-Life 1 death-notice sprites (valve/sprites/hud.txt -> 640hud*.spr / 320hud*.spr)
+    if (low == "weapon_crowbar" || has("crowbar"))
+        return {"d_crowbar", "d_skull", "CROWBAR"};
+    if (low == "weapon_9mmhandgun" || has("9mmhandgun") || has("9mm handgun") || has("glock"))
+        return {"d_9mmhandgun", "d_skull", "9MM"};
+    if (low == "weapon_357" || has("357") || has("python") || has("magnum"))
+        return {"d_357", "d_skull", ".357"};
+    if (low == "weapon_9mmar" || has("9mmar") || has("9mm assault") || has("mp5"))
+        return {"d_9mmar", "d_skull", "MP5"};
+    if (low == "weapon_shotgun" || has("shotgun"))
+        return {"d_shotgun", "d_skull", "SHOTGUN"};
+    if (low == "weapon_crossbow" || has("crossbow") || has("bolt"))
+        return {"d_crossbow", "d_skull", "CROSSBOW"};
+    if (low == "weapon_rpg" || has("rpg") || has("rocket"))
+        return {"d_rpg_rocket", "d_rpg", "RPG"};
+    if (low == "weapon_gauss" || has("gauss") || has("tau"))
+        return {"d_gauss", "d_skull", "GAUSS"};
+    if (low == "weapon_egon" || has("egon") || has("gluon"))
+        return {"d_egon", "d_skull", "GLUON"};
+    if (low == "weapon_hornetgun" || has("hornet") || has("hivehand"))
+        return {"d_hornet", "d_hornetgun", "HORNET"};
+    if (low == "weapon_handgrenade" || has("handgrenade") || has("hand grenade") || has("grenade"))
+        return {"d_grenade", "d_skull", "GRENADE"};
+    if (low == "weapon_satchel" || has("satchel"))
+        return {"d_satchel", "d_skull", "SATCHEL"};
+    if (low == "weapon_tripmine" || has("tripmine"))
+        return {"d_tripmine", "d_skull", "TRIPMINE"};
+    if (low == "weapon_snark" || has("snark"))
+        return {"d_snark", "d_skull", "SNARK"};
+    if (has("explosion") || has("blast"))
+        return {"d_grenade", "d_skull", "BLAST"};
+
+    // Generic short fallback (strip weapon_ prefix, uppercase, cap at 10 chars)
+    std::string short_lbl(weapon_classname_or_name);
+    if (short_lbl.rfind("weapon_", 0) == 0) short_lbl = short_lbl.substr(7);
+    for (char& c : short_lbl) {
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    }
+    if (short_lbl.size() > 10u) short_lbl.resize(10u);
+    if (short_lbl.empty()) short_lbl = "KILL";
+    return {"d_skull", "", short_lbl};
+}
+
+void sort_scoreboard_entries(std::vector<HudScoreEntry>& entries) noexcept {
+    std::stable_sort(entries.begin(), entries.end(), [](const HudScoreEntry& a, const HudScoreEntry& b) {
+        if (a.frags != b.frags) return a.frags > b.frags;
+        if (a.deaths != b.deaths) return a.deaths < b.deaths;
+        if (a.is_local != b.is_local) return a.is_local;
+        return a.name < b.name;
+    });
+}
+
 void HudRenderer::set_hud_sprite_entries(std::vector<formats::HudSpriteAtlasEntry> entries) {
     sprite_entries_ = std::move(entries);
     sprite_index_.clear();
     sprite_index_.reserve(sprite_entries_.size());
     for (std::size_t i = 0; i < sprite_entries_.size(); ++i) {
         const auto& e = sprite_entries_[i];
-        auto [it, inserted] = sprite_index_.emplace(e.name, i);
+        std::string key;
+        key.reserve(e.name.size());
+        for (char c : e.name) {
+            const auto uc = static_cast<unsigned char>(c);
+            key.push_back((uc >= 'A' && uc <= 'Z') ? static_cast<char>(uc - 'A' + 'a') : static_cast<char>(uc));
+        }
+        auto [it, inserted] = sprite_index_.emplace(std::move(key), i);
         if (!inserted) {
             const auto& cur = sprite_entries_[it->second];
             if (static_cast<i64>(e.width) * e.height > static_cast<i64>(cur.width) * cur.height) {
@@ -218,9 +348,20 @@ void HudRenderer::set_hud_sprite_entries(std::vector<formats::HudSpriteAtlasEntr
 }
 
 const formats::HudSpriteAtlasEntry* HudRenderer::find_hud_sprite(std::string_view name) const noexcept {
-    const auto it = sprite_index_.find(name);
-    if (it != sprite_index_.end() && it->second < sprite_entries_.size()) {
+    if (name.empty()) return nullptr;
+    if (const auto it = sprite_index_.find(name); it != sprite_index_.end() && it->second < sprite_entries_.size()) {
         return &sprite_entries_[it->second];
+    }
+    if (name.size() <= 64u) {
+        char buf[64];
+        for (std::size_t i = 0; i < name.size(); ++i) {
+            const auto uc = static_cast<unsigned char>(name[i]);
+            buf[i] = (uc >= 'A' && uc <= 'Z') ? static_cast<char>(uc - 'A' + 'a') : static_cast<char>(uc);
+        }
+        const auto it = sprite_index_.find(std::string_view(buf, name.size()));
+        if (it != sprite_index_.end() && it->second < sprite_entries_.size()) {
+            return &sprite_entries_[it->second];
+        }
     }
     return nullptr;
 }
@@ -910,7 +1051,9 @@ void HudRenderer::draw_scoreboard_vgui(const HudStatusState& state, f32 ui_s) {
             }
         }
     }
-    const std::size_t extra_rows = state.is_cstrike ? (has_cs_spectators ? 5u : 4u) : 2u;
+    const std::size_t extra_rows = state.is_cstrike
+        ? (has_cs_spectators ? 5u : 4u)
+        : (state.bounty_coalition_active ? 3u : 2u);
     const f32 raw_sb_h = (static_cast<f32>(state.scoreboard.size() + extra_rows) + 1.5f) * row_h + 26.0f * ui_s;
     const f32 max_sb_h = std::max(140.0f * ui_s, screen_h_ - 48.0f * ui_s);
     const f32 sb_h = std::min(raw_sb_h, max_sb_h);
@@ -919,13 +1062,20 @@ void HudRenderer::draw_scoreboard_vgui(const HudStatusState& state, f32 ui_s) {
     const f32 max_ry = sy + sb_h - 8.0f * ui_s;
 
     const std::string title = state.map_label.empty()
-        ? (state.is_cstrike ? "COUNTER-STRIKE SCOREBOARD" : "HALF-LIFE SCOREBOARD")
-        : ((state.is_cstrike ? "COUNTER-STRIKE  -  " : "HALF-LIFE  -  ") + state.map_label);
+        ? (state.is_cstrike ? "COUNTER-STRIKE SCOREBOARD" : "HALF-LIFE DEATHMATCH SCOREBOARD")
+        : ((state.is_cstrike ? "COUNTER-STRIKE  -  " : "HALF-LIFE DEATHMATCH  -  ") + state.map_label);
     draw_vgui_window(sx, sy, sb_w, sb_h, ui_s, title);
 
     f32 ry = sy + 40.0f * ui_s;
+    if (!state.is_cstrike && state.bounty_coalition_active && ry + row_h <= max_ry) {
+        draw_rect(sx + 10.0f * ui_s, ry - 2.0f * ui_s, sb_w - 20.0f * ui_s, row_h, 0.85f, 0.55f, 0.08f, 0.22f);
+        draw_text(sx + 16.0f * ui_s, ry + 2.0f * ui_s, 0.74f * ui_s,
+                  "BOUNTY COALITION ACTIVE  -  BOTS HUNTING TOP FRAGGER",
+                  1.00f, 0.82f, 0.25f, 0.98f);
+        ry += row_h;
+    }
     draw_text(sx + 16.0f * ui_s, ry, 0.76f * ui_s, "PLAYER", sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
-    draw_text(sx + sb_w - 220.0f * ui_s, ry, 0.76f * ui_s, "SCORE", sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
+    draw_text(sx + sb_w - 220.0f * ui_s, ry, 0.76f * ui_s, "FRAGS", sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
     draw_text(sx + sb_w - 140.0f * ui_s, ry, 0.76f * ui_s, "DEATHS", sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
     draw_text(sx + sb_w - 64.0f * ui_s, ry, 0.76f * ui_s, "LATENCY", sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
     ry += row_h;
@@ -938,11 +1088,17 @@ void HudRenderer::draw_scoreboard_vgui(const HudStatusState& state, f32 ui_s) {
 
     auto draw_row = [&](const HudScoreEntry& e, f32 tr, f32 tg, f32 tb) {
         if (ry + row_h > max_ry) return;
-        if (e.is_local) {
+        if (e.is_bounty_target) {
+            draw_rect(sx + 10.0f * ui_s, ry - 2.0f * ui_s, sb_w - 20.0f * ui_s, row_h,
+                      1.00f, 0.72f, 0.12f, 0.22f);
+            draw_rect(sx + 10.0f * ui_s, ry - 2.0f * ui_s, 3.0f * ui_s, row_h,
+                      1.00f, 0.82f, 0.18f, 0.95f);
+        } else if (e.is_local) {
             draw_rect(sx + 10.0f * ui_s, ry - 2.0f * ui_s, sb_w - 20.0f * ui_s, row_h,
                       sc.accent.r, sc.accent.g, sc.accent.b, 0.18f);
         }
         std::string nm = e.name;
+        if (e.is_bounty_target) nm += " [BOUNTY]";
         if (e.is_dead) nm += " (DEAD)";
         if (nm.size() > max_name_chars) {
             if (max_name_chars >= 4u) {
@@ -951,10 +1107,15 @@ void HudRenderer::draw_scoreboard_vgui(const HudStatusState& state, f32 ui_s) {
                 nm.resize(max_name_chars);
             }
         }
-        draw_text(sx + 16.0f * ui_s, ry + 2.0f * ui_s, row_text_s, nm, tr, tg, tb, 0.98f);
+        const f32 nr = e.is_bounty_target ? 1.00f : tr;
+        const f32 ng = e.is_bounty_target ? 0.86f : tg;
+        const f32 nb = e.is_bounty_target ? 0.28f : tb;
+        draw_text(sx + 16.0f * ui_s, ry + 2.0f * ui_s, row_text_s, nm, nr, ng, nb, 0.98f);
         draw_text(sx + sb_w - 210.0f * ui_s, ry + 2.0f * ui_s, row_text_s, std::to_string(e.frags), tr, tg, tb, 0.98f);
         draw_text(sx + sb_w - 130.0f * ui_s, ry + 2.0f * ui_s, row_text_s, std::to_string(e.deaths), tr, tg, tb, 0.98f);
-        draw_text(sx + sb_w - 60.0f * ui_s, ry + 2.0f * ui_s, row_text_s, std::to_string(e.ping_ms), tr, tg, tb, 0.98f);
+        const std::string lat_str = e.is_bot ? "BOT" : std::to_string(e.ping_ms);
+        draw_text(sx + sb_w - 60.0f * ui_s, ry + 2.0f * ui_s, row_text_s, lat_str,
+                  e.is_bot ? sc.text_dim.r : tr, e.is_bot ? sc.text_dim.g : tg, e.is_bot ? sc.text_dim.b : tb, 0.98f);
         ry += row_h;
     };
 
@@ -1719,19 +1880,162 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         }
     }
 
-    // Top-right Killfeed (classic CS 1.6 / HL1 clean translucent kill notices)
-    if (!state.kill_feed.empty()) {
-        const f32 line_h = 20.0f * ui_s;
-        const std::size_t n = std::min<std::size_t>(state.kill_feed.size(), 4u);
-        const f32 kf_w = std::min(340.0f * ui_s, screen_w_ - pad * 2.0f);
-        const f32 kf_x = screen_w_ - pad - kf_w;
-        const f32 kf_y = 18.0f * ui_s;
-        const std::size_t start = state.kill_feed.size() - n;
-        for (std::size_t i = 0; i < n; ++i) {
-            const f32 y = kf_y + static_cast<f32>(i) * (line_h + 3.0f * ui_s);
-            draw_rect(kf_x, y, kf_w, line_h, 0.04f, 0.04f, 0.04f, 0.55f);
-            draw_text(kf_x + 8.0f * ui_s, y + 3.0f * ui_s, 0.78f * ui_s,
-                      state.kill_feed[start + i], kAmbR, kAmbG, kAmbB, 0.98f);
+    // Top-right Kill Log (authentic GoldSrc hud.txt d_* weapon sprites + headshot icon,
+    // right-aligned inside viewport, team-colored names, smooth fade, zero overlap with spectator bar, #34)
+    {
+        const f32 kf_top_y = state.mp_spectating ? (54.0f * ui_s) : (16.0f * ui_s);
+        const f32 right_edge = screen_w_ - pad;
+        const f32 text_s = 0.76f * ui_s;
+        const f32 char_adv = 11.5f * text_s;
+        const f32 cell_extra = (static_cast<f32>(kCellSize) - 11.5f) * text_s;
+        const f32 line_h = 22.0f * ui_s;
+        const f32 row_gap = 4.0f * ui_s;
+        const f32 pad_x = 8.0f * ui_s;
+        const f32 elem_gap = 7.0f * ui_s;
+
+        auto measure_text_w = [&](std::string_view sv) noexcept -> f32 {
+            if (sv.empty()) return 0.0f;
+            return static_cast<f32>(sv.size()) * char_adv + cell_extra;
+        };
+        auto team_rgb = [&](u8 team, bool is_killer) noexcept -> std::array<f32, 3> {
+            if (team == 1u) return {1.00f, 0.36f, 0.32f}; // Terrorist red (#FF5C52)
+            if (team == 2u) return {0.60f, 0.80f, 1.00f}; // Counter-Terrorist blue (#99CCFF)
+            if (is_killer)  return {kAmbR, kAmbG, kAmbB}; // HL1 Deathmatch amber
+            return {0.92f, 0.89f, 0.80f};
+        };
+        auto draw_shadowed = [&](f32 x, f32 y, std::string_view txt, f32 r, f32 g, f32 b, f32 a) {
+            draw_text(x + 1.2f * ui_s, y + 1.2f * ui_s, text_s, txt, 0.0f, 0.0f, 0.0f, 0.72f * a);
+            draw_text(x, y, text_s, txt, r, g, b, a);
+        };
+        auto trim_name = [](std::string_view raw, std::size_t max_chars) -> std::string {
+            if (raw.size() <= max_chars) return std::string(raw);
+            if (max_chars <= 2u) return std::string(raw.substr(0, max_chars));
+            return std::string(raw.substr(0, max_chars - 2u)) + "..";
+        };
+
+        if (!state.kill_feed_entries.empty()) {
+            const std::size_t n = std::min<std::size_t>(state.kill_feed_entries.size(), 5u);
+            const std::size_t start = state.kill_feed_entries.size() - n;
+            const auto* hs_spr = find_hud_sprite("d_headshot");
+
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto& entry = state.kill_feed_entries[start + i];
+                const f32 alpha = std::clamp(entry.alpha, 0.0f, 1.0f);
+                if (alpha <= 0.01f) continue;
+
+                const std::string killer_txt = trim_name(entry.killer, 16u);
+                const std::string victim_txt = trim_name(entry.victim, 16u);
+                const bool show_killer = !killer_txt.empty() && (killer_txt != victim_txt);
+
+                const formats::HudSpriteAtlasEntry* w_spr = nullptr;
+                if (!entry.weapon_sprite.empty()) {
+                    w_spr = find_hud_sprite(entry.weapon_sprite);
+                }
+                if (!w_spr && !entry.weapon_alt_sprite.empty()) {
+                    w_spr = find_hud_sprite(entry.weapon_alt_sprite);
+                }
+                const bool has_w_spr = (w_spr != nullptr && w_spr->width > 0 && w_spr->height > 0);
+                const bool has_hs_spr = entry.headshot && (hs_spr != nullptr && hs_spr->width > 0 && hs_spr->height > 0);
+
+                f32 w_icon_w = 0.0f;
+                f32 w_icon_h = 0.0f;
+                std::string fallback_tag;
+                if (has_w_spr) {
+                    const f32 s = std::clamp((line_h * 0.84f) / static_cast<f32>(w_spr->height), 0.65f * ui_s, 1.35f * ui_s);
+                    w_icon_w = static_cast<f32>(w_spr->width) * s;
+                    w_icon_h = static_cast<f32>(w_spr->height) * s;
+                } else {
+                    fallback_tag = "[" + (entry.weapon_fallback.empty() ? std::string("KILL") : entry.weapon_fallback) + "]";
+                    w_icon_w = measure_text_w(fallback_tag);
+                    w_icon_h = 14.0f * ui_s;
+                }
+
+                f32 hs_w = 0.0f;
+                f32 hs_h = 0.0f;
+                if (entry.headshot) {
+                    if (has_hs_spr) {
+                        const f32 s = std::clamp((line_h * 0.82f) / static_cast<f32>(hs_spr->height), 0.65f * ui_s, 1.30f * ui_s);
+                        hs_w = static_cast<f32>(hs_spr->width) * s;
+                        hs_h = static_cast<f32>(hs_spr->height) * s;
+                    } else {
+                        hs_w = measure_text_w("HS");
+                        hs_h = 14.0f * ui_s;
+                    }
+                }
+
+                const f32 killer_w = show_killer ? measure_text_w(killer_txt) : 0.0f;
+                const f32 victim_w = measure_text_w(victim_txt);
+
+                f32 content_w = w_icon_w;
+                if (show_killer) content_w += killer_w + elem_gap;
+                if (entry.headshot) content_w += 4.0f * ui_s + hs_w;
+                if (!victim_txt.empty()) content_w += elem_gap + victim_w;
+
+                const f32 pill_w = std::min(content_w + pad_x * 2.0f, screen_w_ * 0.56f);
+                const f32 pill_x = std::max(pad, right_edge - pill_w);
+                const f32 y = kf_top_y + static_cast<f32>(i) * (line_h + row_gap);
+                const f32 text_y = y + (line_h - 14.0f * ui_s) * 0.5f;
+
+                draw_rect(pill_x, y, pill_w, line_h, 0.03f, 0.035f, 0.045f, 0.44f * alpha);
+
+                f32 cx = pill_x + pad_x;
+                if (show_killer) {
+                    const auto kc = team_rgb(entry.killer_team, true);
+                    draw_shadowed(cx, text_y, killer_txt, kc[0], kc[1], kc[2], 0.98f * alpha);
+                    cx += killer_w + elem_gap;
+                }
+
+                if (has_w_spr) {
+                    const f32 iy = y + (line_h - w_icon_h) * 0.5f;
+                    draw_textured_rect(
+                        HudTexSlot::HudSprites,
+                        cx, iy, w_icon_w, w_icon_h,
+                        w_spr->u0, w_spr->v0, w_spr->u1, w_spr->v1,
+                        1.00f, 0.68f, 0.14f, 0.96f * alpha,
+                        w_spr->additive
+                    );
+                } else {
+                    draw_shadowed(cx, text_y, fallback_tag, 0.96f, 0.72f, 0.24f, 0.94f * alpha);
+                }
+                cx += w_icon_w;
+
+                if (entry.headshot) {
+                    cx += 4.0f * ui_s;
+                    if (has_hs_spr) {
+                        const f32 hy = y + (line_h - hs_h) * 0.5f;
+                        draw_textured_rect(
+                            HudTexSlot::HudSprites,
+                            cx, hy, hs_w, hs_h,
+                            hs_spr->u0, hs_spr->v0, hs_spr->u1, hs_spr->v1,
+                            1.00f, 0.34f, 0.20f, 0.98f * alpha,
+                            hs_spr->additive
+                        );
+                    } else {
+                        draw_shadowed(cx, text_y, "HS", 1.00f, 0.32f, 0.22f, 0.98f * alpha);
+                    }
+                    cx += hs_w;
+                }
+
+                if (!victim_txt.empty()) {
+                    cx += elem_gap;
+                    const auto vc = team_rgb(entry.victim_team, false);
+                    draw_shadowed(cx, text_y, victim_txt, vc[0], vc[1], vc[2], 0.98f * alpha);
+                }
+            }
+        } else if (!state.kill_feed.empty()) {
+            // Backwards-compatible fallback when only legacy string kill_feed is populated
+            const std::size_t n = std::min<std::size_t>(state.kill_feed.size(), 5u);
+            const std::size_t start = state.kill_feed.size() - n;
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::string& line = state.kill_feed[start + i];
+                const f32 tw = measure_text_w(line);
+                const f32 pill_w = std::min(tw + pad_x * 2.0f, screen_w_ * 0.56f);
+                const f32 pill_x = std::max(pad, right_edge - pill_w);
+                const f32 y = kf_top_y + static_cast<f32>(i) * (line_h + row_gap);
+                const f32 text_y = y + (line_h - 14.0f * ui_s) * 0.5f;
+                draw_rect(pill_x, y, pill_w, line_h, 0.03f, 0.035f, 0.045f, 0.44f);
+                draw_shadowed(pill_x + pad_x, text_y, line, kAmbR, kAmbG, kAmbB, 0.96f);
+            }
         }
     }
 
