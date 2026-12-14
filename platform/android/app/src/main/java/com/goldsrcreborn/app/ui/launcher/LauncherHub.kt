@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
@@ -78,6 +79,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.goldsrcreborn.app.data.BotConfig
 import com.goldsrcreborn.app.data.LauncherTab
 import com.goldsrcreborn.app.data.MapEntry
 import com.goldsrcreborn.app.data.ScanPhase
@@ -121,8 +124,13 @@ fun LauncherHub(
     onVolumeChange: (Float) -> Unit,
     onOverbrightChange: (Float) -> Unit,
     onRunConsoleCommand: (String) -> Unit,
+    onUpdateBotConfig: (((BotConfig) -> BotConfig) -> Unit)? = null,
+    onApplyBotConfig: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val launcherViewModel: LauncherViewModel = viewModel()
+    val effectiveUpdateBotConfig = onUpdateBotConfig ?: launcherViewModel::updateBotConfig
+    val effectiveApplyBotConfig = onApplyBotConfig ?: launcherViewModel::applyBotConfigToEngine
     Surface(
         modifier = modifier.fillMaxSize(),
         color = GoldSrcColors.Background.copy(alpha = if (state.activeMapUri != null) 0.92f else 0.98f)
@@ -185,7 +193,9 @@ fun LauncherHub(
                         onSensitivityChange = onSensitivityChange,
                         onVolumeChange = onVolumeChange,
                         onOverbrightChange = onOverbrightChange,
-                        onRunConsoleCommand = onRunConsoleCommand
+                        onRunConsoleCommand = onRunConsoleCommand,
+                        onUpdateBotConfig = effectiveUpdateBotConfig,
+                        onApplyBotConfig = effectiveApplyBotConfig
                     )
                 }
             }
@@ -853,10 +863,13 @@ private fun SettingsAndLogsTab(
     onSensitivityChange: (Float) -> Unit,
     onVolumeChange: (Float) -> Unit,
     onOverbrightChange: (Float) -> Unit,
-    onRunConsoleCommand: (String) -> Unit
+    onRunConsoleCommand: (String) -> Unit,
+    onUpdateBotConfig: ((BotConfig) -> BotConfig) -> Unit,
+    onApplyBotConfig: () -> Unit
 ) {
     var cmdText by remember { mutableStateOf("") }
     val opts = state.gameOptions
+    val botCfg = state.botConfig
 
     Column(
         modifier = Modifier
@@ -911,6 +924,109 @@ private fun SettingsAndLogsTab(
                         LabeledSwitch("Draw Viewmodel", opts.drawViewmodel, onToggleViewmodel)
                         LabeledSwitch("Mute Audio", opts.mute, onToggleMute)
                     }
+                }
+            }
+        }
+
+        // Bots & AI
+        Card(colors = CardDefaults.cardColors(containerColor = GoldSrcColors.Surface)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.SmartToy, contentDescription = null, tint = GoldSrcColors.Amber)
+                        Text("Bots & AI", style = MaterialTheme.typography.titleMedium, color = GoldSrcColors.Amber)
+                    }
+                    Text(
+                        text = "${botCfg.botQuota} bots",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GoldSrcColors.TealAccent
+                    )
+                }
+
+                LabeledSlider(
+                    label = "Bot Count (bot_quota)",
+                    valueText = "${botCfg.botQuota}",
+                    value = botCfg.botQuota.toFloat(),
+                    valueRange = 0f..16f,
+                    onValueChange = { v -> onUpdateBotConfig { it.copy(botQuota = v.roundToInt()) } }
+                )
+
+                Text("Difficulty (bot_difficulty)", style = MaterialTheme.typography.bodyMedium)
+                val difficulties = listOf(0 to "Easy", 1 to "Normal", 2 to "Hard", 3 to "Expert")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(difficulties) { (level, label) ->
+                        FilterChip(
+                            selected = botCfg.botDifficulty == level,
+                            onClick = { onUpdateBotConfig { it.copy(botDifficulty = level) } },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = GoldSrcColors.AmberMuted,
+                                selectedLabelColor = GoldSrcColors.Amber
+                            )
+                        )
+                    }
+                }
+
+                Text("Debug Overlay (bot_debug)", style = MaterialTheme.typography.bodyMedium)
+                val debugModes = listOf(
+                    0 to "0 Off",
+                    1 to "1 Telemetry",
+                    2 to "2 Map Callouts",
+                    3 to "3 AI Brain"
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(debugModes) { (mode, label) ->
+                        FilterChip(
+                            selected = botCfg.botDebug == mode,
+                            onClick = { onUpdateBotConfig { it.copy(botDebug = mode) } },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = GoldSrcColors.AmberMuted,
+                                selectedLabelColor = GoldSrcColors.Amber
+                            )
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = GoldSrcColors.Outline)
+
+                LabeledSlider(
+                    label = "Aggression",
+                    valueText = "${(botCfg.botAggression * 100).roundToInt()}%",
+                    value = botCfg.botAggression,
+                    valueRange = 0f..1f,
+                    onValueChange = { v -> onUpdateBotConfig { it.copy(botAggression = v) } }
+                )
+                LabeledSlider(
+                    label = "Teamwork",
+                    valueText = "${(botCfg.botTeamwork * 100).roundToInt()}%",
+                    value = botCfg.botTeamwork,
+                    valueRange = 0f..1f,
+                    onValueChange = { v -> onUpdateBotConfig { it.copy(botTeamwork = v) } }
+                )
+
+                OutlinedTextField(
+                    value = botCfg.customBotNames,
+                    onValueChange = { names -> onUpdateBotConfig { it.copy(customBotNames = names) } },
+                    label = { Text("Custom Bot Names (comma-separated)") },
+                    placeholder = { Text("e.g. Barney, Kleiner, Vance, Alyx") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Button(
+                    onClick = onApplyBotConfig,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = GoldSrcColors.Amber,
+                        contentColor = Color(0xFF1A1205)
+                    )
+                ) {
+                    Text("Apply to Match")
                 }
             }
         }

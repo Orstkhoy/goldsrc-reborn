@@ -388,6 +388,27 @@ const ThreatMemory* PerceptionSystem::select_primary_target(
     return best;
 }
 
+bool PerceptionSystem::is_near_lkp(
+    Vec3 self_pos_g,
+    f32 now_s,
+    f32 radius,
+    f32 max_age_s
+) const noexcept {
+    const f32 r2 = radius * radius;
+    for (std::size_t i = 0; i < threat_count_; ++i) {
+        const auto& tm = threats_[i];
+        if (tm.visible_now) continue;
+        if ((now_s - tm.last_seen_time_s) > max_age_s) continue;
+        const f32 dx = self_pos_g.x - tm.last_known_pos_g.x;
+        const f32 dy = self_pos_g.y - tm.last_known_pos_g.y;
+        const f32 dz = self_pos_g.z - tm.last_known_pos_g.z;
+        if (dx * dx + dy * dy + dz * dz <= r2) {
+            return true;
+        }
+    }
+    return false;
+}
+
 Vec3 PerceptionSystem::extrapolate_lkp(
     const ThreatMemory& tm,
     f32 now_s,

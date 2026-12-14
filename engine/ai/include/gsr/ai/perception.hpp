@@ -87,6 +87,14 @@ public:
     // Selects primary target with hysteresis (1.35x switch margin + 0.65s lock).
     [[nodiscard]] const ThreatMemory* select_primary_target(f32 now_s, const PerceptionConfig& cfg = {});
 
+    // Returns true if self_pos_g is within radius of a recent non-visible enemy LKP (for stealth_walk).
+    [[nodiscard]] bool is_near_lkp(
+        Vec3 self_pos_g,
+        f32 now_s,
+        f32 radius = 512.0f,
+        f32 max_age_s = 4.0f
+    ) const noexcept;
+
     // Returns damped velocity-extrapolated LKP position for a threat.
     [[nodiscard]] static Vec3 extrapolate_lkp(
         const ThreatMemory& tm,

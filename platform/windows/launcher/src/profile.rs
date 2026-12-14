@@ -10,6 +10,30 @@ pub struct FavoriteServer {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct BotProfileConfig {
+    pub bot_quota: u32,
+    pub bot_difficulty: u8,
+    pub bot_debug: u8,
+    pub bot_aggression: f32,
+    pub bot_teamwork: f32,
+    pub custom_names: String,
+}
+
+impl Default for BotProfileConfig {
+    fn default() -> Self {
+        Self {
+            bot_quota: 0,
+            bot_difficulty: 1,
+            bot_debug: 0,
+            bot_aggression: 0.5,
+            bot_teamwork: 0.5,
+            custom_names: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LauncherProfile {
     pub base_path: String,
     pub selected_mod: String,
@@ -22,6 +46,7 @@ pub struct LauncherProfile {
     pub connect_addr: String,
     pub port: u16,
     pub favorites: Vec<FavoriteServer>,
+    pub bots: BotProfileConfig,
 }
 
 impl Default for LauncherProfile {
@@ -38,6 +63,7 @@ impl Default for LauncherProfile {
             connect_addr: "127.0.0.1:27015".to_string(),
             port: 27015,
             favorites: Vec::new(),
+            bots: BotProfileConfig::default(),
         }
     }
 }

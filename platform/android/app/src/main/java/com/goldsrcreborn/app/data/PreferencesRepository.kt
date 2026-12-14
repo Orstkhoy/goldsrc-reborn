@@ -57,6 +57,26 @@ class PreferencesRepository(context: Context) {
             .apply()
     }
 
+    fun loadBotConfig(): BotConfig = BotConfig(
+        botQuota = prefs.getInt("bot_quota", 6).coerceIn(0, 32),
+        botDifficulty = prefs.getInt("bot_difficulty", 1).coerceIn(0, 3),
+        botDebug = prefs.getInt("bot_debug", 0).coerceIn(0, 3),
+        botAggression = prefs.getFloat("bot_aggression", 0.5f).coerceIn(0.0f, 1.0f),
+        botTeamwork = prefs.getFloat("bot_teamwork", 0.6f).coerceIn(0.0f, 1.0f),
+        customBotNames = prefs.getString("custom_bot_names", "") ?: ""
+    )
+
+    fun saveBotConfig(config: BotConfig) {
+        prefs.edit()
+            .putInt("bot_quota", config.botQuota.coerceIn(0, 32))
+            .putInt("bot_difficulty", config.botDifficulty.coerceIn(0, 3))
+            .putInt("bot_debug", config.botDebug.coerceIn(0, 3))
+            .putFloat("bot_aggression", config.botAggression.coerceIn(0.0f, 1.0f))
+            .putFloat("bot_teamwork", config.botTeamwork.coerceIn(0.0f, 1.0f))
+            .putString("custom_bot_names", config.customBotNames)
+            .apply()
+    }
+
     fun loadTouchLayoutConfig(): TouchLayoutConfig = TouchLayoutConfig(
         controlScale = prefs.getFloat("touch_scale", 1.0f).coerceIn(0.6f, 1.5f),
         controlOpacity = prefs.getFloat("touch_opacity", 0.78f).coerceIn(0.25f, 1.0f),

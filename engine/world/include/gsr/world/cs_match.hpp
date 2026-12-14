@@ -19,6 +19,87 @@ inline constexpr u8 kCsTeamNone = 0u;
 inline constexpr u8 kCsTeamT    = 1u;
 inline constexpr u8 kCsTeamCT   = 2u;
 
+enum class BotTacticalIntent : u8 {
+    None = 0,
+    Engaging,
+    Flanking,
+    Flashing,
+    Smoking,
+    Trading,
+    Stealth,
+    BunkerRush,
+    Saving,
+    Rotating,
+    Defusing,
+    Planting
+};
+
+[[nodiscard]] inline const char* bot_tactical_intent_name(BotTacticalIntent intent) noexcept {
+    switch (intent) {
+        case BotTacticalIntent::None:       return "IDLE";
+        case BotTacticalIntent::Engaging:   return "ENGAGING";
+        case BotTacticalIntent::Flanking:   return "FLANKING";
+        case BotTacticalIntent::Flashing:   return "FLASHING";
+        case BotTacticalIntent::Smoking:    return "SMOKING";
+        case BotTacticalIntent::Trading:    return "TRADING";
+        case BotTacticalIntent::Stealth:    return "STEALTH";
+        case BotTacticalIntent::BunkerRush: return "BUNKER_RUSH";
+        case BotTacticalIntent::Saving:     return "SAVING";
+        case BotTacticalIntent::Rotating:   return "ROTATING";
+        case BotTacticalIntent::Defusing:   return "DEFUSING";
+        case BotTacticalIntent::Planting:   return "PLANTING";
+    }
+    return "IDLE";
+}
+
+struct BotUtilityTop3Entry {
+    const char* action_name = "Idle";
+    f32 score = 0.0f;
+};
+
+struct BotBrainInspector {
+    i32 bot_id = -1;
+    std::array<BotUtilityTop3Entry, 3> top3{};
+    ai::TacticalSlot slot = ai::TacticalSlot::None;
+    f32 awareness_pct = 0.0f;
+    BotTacticalIntent intent = BotTacticalIntent::None;
+};
+
+enum class SectorCalloutKind : u8 {
+    Choke = 0,
+    Sniper,
+    Cover,
+    Bunker,
+    Item
+};
+
+struct SectorCallout {
+    SectorCalloutKind kind = SectorCalloutKind::Choke;
+    Vec3 pos_g{};
+    f32 score = 0.0f;
+    const char* label = "CHOKE";
+};
+
+struct MapLearningStats {
+    std::size_t nav_nodes = 0;
+    std::size_t nav_edges = 0;
+    std::size_t choke_nodes = 0;
+    std::size_t sniper_nodes = 0;
+    std::size_t cover_nodes = 0;
+    std::size_t bunker_nodes = 0;
+    std::size_t death_memories = 0;
+    f32 total_danger = 0.0f;
+};
+
+struct BotDebugColorEdge {
+    Vec3 a_g{};
+    Vec3 b_g{};
+    u16 flags = 0;
+    f32 danger = 0.0f;
+    std::array<f32, 3> rgb{0.2f, 0.85f, 0.9f};
+    const char* kind_label = "WALK";
+};
+
 struct CsVolume {
     std::string label;
     Vec3 mins_g{};
@@ -152,6 +233,19 @@ struct CsBot {
     Vec3 cached_enemy_pos_g{};
     bool has_smoke = false;
     int kill_streak = 0;
+
+    // v0.10.2 Tactical smarts, mindgames, HL1 DM satchel/timing & bot_debug 3 inspector state
+    BotTacticalIntent tactical_intent = BotTacticalIntent::None;
+    std::array<BotUtilityTop3Entry, 3> top3_utility{};
+    f32 last_awareness_pct = 0.0f;
+    f32 fake_defuse_timer = 0.0f;
+    f32 last_fake_defuse_s = -100.0f;
+    bool saving_weapon = false;
+    bool has_satchel = false;
+    i32 active_satchels = 0;
+    f32 satchel_cooldown = 0.0f;
+    f32 last_damage_taken_s = -100.0f;
+
     ai::AiAgent ai_agent{};
 };
 
@@ -374,7 +468,28 @@ public:
     [[nodiscard]] const ai::SquadBlackboard& ai_squad(u8 team_slot) const noexcept {
         return ai_squads_[team_slot < 2u ? team_slot : 0u];
     }
-    void set_dm_pickups(std::vector<ai::PickupView> pickups) { dm_pickups_ = std::move(pickups); }
+    void set_dm_pickups(std::vector<ai::PickupView> pickups) {
+        dm_pickups_ = std::move(pickups);
+        dm_item_tracker_.sync_from_pickups(dm_pickups_, ai_sim_time_s_);
+    }
+    void set_dm_hazards(std::vector<ai::HazardVolume> hazards) { dm_hazards_ = std::move(hazards); }
+    void trigger_dm_crossfire_siren(Vec3 bunker_pos_g, Vec3 blast_button_pos_g, f32 duration_s = 14.0f) noexcept {
+        dm_bunker_door_closed_ = false;
+        dm_hazard_monitor_.trigger_crossfire_siren(bunker_pos_g, blast_button_pos_g, ai_sim_time_s_, duration_s);
+    }
+    void set_dm_bunker_door_closed(bool closed) noexcept { dm_bunker_door_closed_ = closed; }
+    [[nodiscard]] bool dm_bunker_door_closed() const noexcept { return dm_bunker_door_closed_; }
+    [[nodiscard]] const ai::DmItemTimerTracker& dm_item_tracker() const noexcept { return dm_item_tracker_; }
+    [[nodiscard]] const ai::HazardMonitor& dm_hazard_monitor() const noexcept { return dm_hazard_monitor_; }
+    [[nodiscard]] const std::vector<ai::DmSatchelTrap>& dm_satchel_traps() const noexcept { return dm_satchel_traps_; }
+
+    // bot_debug 1/2/3 Telemetry, Map Learning, Sector Callouts & Per-Bot Brain Inspector
+    [[nodiscard]] MapLearningStats map_learning_stats() const noexcept;
+    [[nodiscard]] std::vector<SectorCallout> sector_callouts(std::size_t max_count = 32u) const;
+    [[nodiscard]] std::vector<BotDebugColorEdge> collect_bot_debug_edges(Vec3 center_g, f32 radius = 768.0f) const;
+    [[nodiscard]] std::vector<BotBrainInspector> collect_bot_brain_inspectors() const;
+    [[nodiscard]] std::vector<std::string> build_bot_debug_lines(int debug_level) const;
+
     void set_player_match_stats(i32 frags, i32 kill_streak, std::string_view name = "Player") {
         player_frags_ = frags;
         player_kill_streak_ = kill_streak;
@@ -536,6 +651,11 @@ private:
     ai::NavGraph ai_nav_graph_{};
     std::array<ai::SquadBlackboard, 2> ai_squads_{};
     std::vector<ai::PickupView> dm_pickups_{};
+    std::vector<ai::HazardVolume> dm_hazards_{};
+    ai::DmItemTimerTracker dm_item_tracker_{};
+    ai::HazardMonitor dm_hazard_monitor_{};
+    std::vector<ai::DmSatchelTrap> dm_satchel_traps_{};
+    bool dm_bunker_door_closed_ = false;
     i32 player_frags_ = 0;
     i32 player_kill_streak_ = 0;
     std::string player_name_ = "Player";

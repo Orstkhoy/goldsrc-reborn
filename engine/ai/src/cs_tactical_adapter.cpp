@@ -1,4 +1,5 @@
 #include "gsr/ai/cs_tactical_adapter.hpp"
+#include "gsr/core/math.hpp"
 
 #include <algorithm>
 #include <array>
@@ -643,6 +644,148 @@ CsFireDecision evaluate_cs_fire_discipline(
     return out;
 }
 
+f32 compute_lane_exposure_score(const NavNode& node) noexcept {
+    f32 score = 0.0f;
+    if ((node.flags & NavNodeFlags::kSniperSpot) != 0u) {
+        score += 0.55f;
+    }
+    if ((node.flags & NavNodeFlags::kChokepoint) != 0u) {
+        score += 0.25f;
+    }
+    if ((node.flags & NavNodeFlags::kCoverSpot) != 0u) {
+        score -= 0.15f;
+    }
+    const f32 traffic_norm = std::clamp(static_cast<f32>(node.traffic_count) / 60.0f, 0.0f, 0.30f);
+    const f32 danger_norm = std::clamp(std::max(node.danger[0], node.danger[1]) * 0.25f, 0.0f, 0.30f);
+    score += traffic_norm + danger_norm;
+    return std::clamp(score, 0.0f, 1.0f);
+}
+
+CsUtilityDecision plan_cs_utility_throw(
+    Vec3 self_eye_g,
+    Vec3 target_pos_g,
+    f32 dist_to_target,
+    bool has_he,
+    bool has_flash,
+    bool has_smoke,
+    bool angle_punished,
+    f32 lane_exposure_score,
+    bool enemy_stationary_or_lkp,
+    bool path_clear
+) noexcept {
+    CsUtilityDecision out{};
+    if (!path_clear || dist_to_target < 220.0f || dist_to_target > 1250.0f) {
+        return out;
+    }
+
+    const Vec3 delta = {
+        target_pos_g.x - self_eye_g.x,
+        target_pos_g.y - self_eye_g.y,
+        target_pos_g.z - self_eye_g.z
+    };
+
+    // 1. Pop-flash before peeking a recently punished angle or LKP/chokepoint corner.
+    if (has_flash && (angle_punished || (enemy_stationary_or_lkp && dist_to_target <= 850.0f)) &&
+        dist_to_target <= 900.0f) {
+        out.kind = CsUtilityKind::PopFlash;
+        out.target_pos_g = target_pos_g;
+        out.aim_dir_g = math::normalize({delta.x, delta.y, delta.z + dist_to_target * 0.19f});
+        out.should_throw = true;
+        return out;
+    }
+
+    // 2. Smoke high-exposure sniper lanes / dangerous chokepoints before crossing.
+    if (has_smoke && lane_exposure_score >= 0.55f && dist_to_target >= 280.0f) {
+        out.kind = CsUtilityKind::SmokeLane;
+        out.target_pos_g = target_pos_g;
+        out.aim_dir_g = math::normalize({delta.x, delta.y, delta.z + dist_to_target * 0.16f});
+        out.should_throw = true;
+        return out;
+    }
+
+    // 3. HE-flush LKP / stationary corner campers.
+    if (has_he && enemy_stationary_or_lkp && dist_to_target >= 280.0f && dist_to_target <= 880.0f) {
+        out.kind = CsUtilityKind::HeFlush;
+        out.target_pos_g = target_pos_g;
+        out.aim_dir_g = math::normalize({delta.x, delta.y, delta.z + dist_to_target * 0.14f});
+        out.should_throw = true;
+        return out;
+    }
+
+    return out;
+}
+
+CsDefuseDecision evaluate_cs_defuse_mindgame(
+    f32 c4_timer_s,
+    bool has_defuse_kit,
+    i32 alive_enemies,
+    i32 alive_teammates,
+    bool enemy_nearby,
+    f32 time_since_fake_s,
+    u32& rng_state
+) noexcept {
+    CsDefuseDecision out{};
+    const f32 needed = has_defuse_kit ? 5.0f : 10.0f;
+
+    if (c4_timer_s < needed + 0.15f) {
+        out.plan = CsDefusePlan::AbortNoTime;
+        return out;
+    }
+
+    // No enemies alive or tight timer -> stick the defuse!
+    if (alive_enemies <= 0 || c4_timer_s <= (needed + 2.5f)) {
+        out.plan = CsDefusePlan::StickDefuse;
+        return out;
+    }
+
+    // Clutch / enemy nearby with ample time -> tap-fake to bait the T out.
+    const bool clutch_pressure = (alive_teammates <= 1 && alive_enemies >= 1);
+    if ((enemy_nearby || clutch_pressure) && c4_timer_s >= (needed + 4.0f) && time_since_fake_s >= 6.0f) {
+        const f32 roll = rand_unit(rng_state);
+        if (roll < 0.72f) {
+            out.plan = CsDefusePlan::FakeDefuse;
+            out.fake_duration_s = 0.85f + 0.40f * rand_unit(rng_state);
+            out.should_tap_and_hold = true;
+            return out;
+        }
+    }
+
+    out.plan = CsDefusePlan::StickDefuse;
+    return out;
+}
+
+bool should_save_weapon(
+    u8 team,
+    bool c4_planted,
+    f32 c4_timer_s,
+    bool has_defuse_kit,
+    f32 dist_to_c4,
+    i32 alive_teammates,
+    i32 alive_enemies,
+    bool has_valuable_weapon,
+    const BotPersonality& personality
+) noexcept {
+    if (!c4_planted || team != kCsTeamCounterTerrorist) {
+        return false;
+    }
+
+    const f32 defuse_time = has_defuse_kit ? 5.0f : 10.0f;
+    const f32 travel_time = std::max(0.0f, dist_to_c4 - 96.0f) / 210.0f;
+
+    // Mathematically unwinnable retake on timer: save weapon & armor!
+    if (c4_timer_s < (travel_time + defuse_time - 0.35f)) {
+        return true;
+    }
+
+    // Outnumbered clutch (e.g. 1v3+) with a valuable rifle/AWP and eco_discipline >= 0.45 -> save.
+    if (has_valuable_weapon && alive_teammates <= 1 && alive_enemies >= 3 &&
+        personality.eco_discipline >= 0.45f) {
+        return true;
+    }
+
+    return false;
+}
+
 const char* map_cs_bark_text(BarkEvent evt) noexcept {
     switch (evt) {
         case BarkEvent::None:             return "";
@@ -654,6 +797,12 @@ const char* map_cs_bark_text(BarkEvent evt) noexcept {
         case BarkEvent::NeedBackup:       return "Need backup!";
         case BarkEvent::ObjectiveSecured: return "Sector clear. Objective secured!";
         case BarkEvent::BountyTarget:     return "Priority target — focus fire!";
+        case BarkEvent::Flashing:         return "Throwing flashbang — look away!";
+        case BarkEvent::Smoking:          return "Smoke out — blocking sightline!";
+        case BarkEvent::Rotating:         return "Angle hot — rotating!";
+        case BarkEvent::Saving:           return "Retake unwinnable — saving weapon.";
+        case BarkEvent::BunkerRush:       return "Siren active — rushing the bunker!";
+        case BarkEvent::TradeSwing:       return "Trading teammate — swinging now!";
     }
     return "";
 }

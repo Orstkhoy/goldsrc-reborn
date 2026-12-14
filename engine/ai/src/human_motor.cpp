@@ -62,6 +62,8 @@ void HumanMotor::reset(f32 init_yaw_deg, f32 init_pitch_deg) noexcept {
     comp_pitch_deg_ = 0.0f;
     comp_yaw_deg_ = 0.0f;
     last_aim_error_deg_ = 0.0f;
+    air_strafe_phase_ = 0.0f;
+    bhop_cooldown_s_ = 0.0f;
     lag_ring_ = {};
     lag_head_ = 0;
     lag_count_ = 0;
@@ -220,6 +222,143 @@ LeadAimResult HumanMotor::compute_lead_aim(
         }
     }
     return out;
+}
+
+bool HumanMotor::execute_long_jump(
+    BotDifficulty difficulty,
+    bool has_longjump,
+    bool on_ground,
+    Vec3 velocity_g,
+    Vec3 move_dir_g,
+    MotorOutput& in_out_cmd
+) noexcept {
+    if (static_cast<u8>(difficulty) < static_cast<u8>(BotDifficulty::Hard) || !has_longjump) {
+        return false;
+    }
+
+    const f32 horiz_dir = std::sqrt(move_dir_g.x * move_dir_g.x + move_dir_g.y * move_dir_g.y);
+    if (horiz_dir > 1e-3f) {
+        in_out_cmd.yaw_deg = std::atan2(move_dir_g.y, move_dir_g.x) * (180.0f / math::kPi);
+    }
+
+    const f32 speed_xy = std::sqrt(velocity_g.x * velocity_g.x + velocity_g.y * velocity_g.y);
+    if (on_ground) {
+        in_out_cmd.forward_move = 1.0f;
+        in_out_cmd.side_move = 0.0f;
+        in_out_cmd.buttons &= ~ButtonBits::kWalk;
+        if (speed_xy >= 90.0f || horiz_dir > 1e-3f) {
+            // GoldSrc Long Jump Module: IN_DUCK | IN_JUMP while moving forward
+            in_out_cmd.buttons |= (ButtonBits::kDuck | ButtonBits::kJump);
+            in_out_cmd.long_jumping = true;
+            return true;
+        }
+    } else {
+        // Tuck feet mid-air to maximize ledge clearance
+        in_out_cmd.buttons |= ButtonBits::kDuck;
+        in_out_cmd.forward_move = 0.25f;
+        in_out_cmd.long_jumping = true;
+        return true;
+    }
+    return false;
+}
+
+void HumanMotor::air_strafe(
+    BotDifficulty difficulty,
+    bool on_ground,
+    bool open_rotation,
+    bool narrow_corridor,
+    Vec3 velocity_g,
+    f32 desired_yaw_deg,
+    f32 dt_s,
+    MotorOutput& in_out_cmd
+) noexcept {
+    if (static_cast<u8>(difficulty) < static_cast<u8>(BotDifficulty::Hard) ||
+        !open_rotation || narrow_corridor) {
+        return;
+    }
+
+    const f32 dt = std::clamp(dt_s, 0.001f, 0.05f);
+    bhop_cooldown_s_ = std::max(0.0f, bhop_cooldown_s_ - dt);
+    const f32 speed_xy = std::sqrt(velocity_g.x * velocity_g.x + velocity_g.y * velocity_g.y);
+
+    if (on_ground) {
+        if (speed_xy >= 180.0f && bhop_cooldown_s_ <= 0.0f) {
+            in_out_cmd.buttons |= ButtonBits::kJump;
+            in_out_cmd.forward_move = 1.0f;
+            in_out_cmd.air_strafing = true;
+            // Expert bots chain bhops immediately; Hard bots have a brief human timing gap
+            bhop_cooldown_s_ = (difficulty == BotDifficulty::Expert) ? 0.02f : 0.14f;
+        }
+        return;
+    }
+
+    // Airborne: release forward_move and pair yaw turn with matching side_move for GoldSrc air-accel.
+    in_out_cmd.forward_move = 0.0f;
+    const f32 dyaw = wrap_angle_deg(desired_yaw_deg - in_out_cmd.yaw_deg);
+    if (std::abs(dyaw) > 1.5f) {
+        const f32 max_air_turn = (difficulty == BotDifficulty::Expert) ? 180.0f : 130.0f;
+        const f32 step = std::clamp(dyaw, -max_air_turn * dt, max_air_turn * dt);
+        in_out_cmd.yaw_deg = wrap_angle_deg(in_out_cmd.yaw_deg + step);
+        in_out_cmd.side_move = (dyaw > 0.0f) ? -1.0f : 1.0f;
+    } else {
+        // Gentle alternating wiggle air-strafe to maintain momentum on straight open rotations
+        air_strafe_phase_ += dt * 4.5f;
+        const f32 sign = (std::sin(air_strafe_phase_) >= 0.0f) ? 1.0f : -1.0f;
+        in_out_cmd.side_move = sign;
+        in_out_cmd.yaw_deg = wrap_angle_deg(in_out_cmd.yaw_deg - sign * 28.0f * dt);
+    }
+    in_out_cmd.air_strafing = true;
+}
+
+void HumanMotor::apply_tactical_movement(
+    const TacticalMoveContext& ctx,
+    MotorOutput& in_out_cmd
+) noexcept {
+    // 1. Long-jump edge traversal (Hard/Expert + has_longjump)
+    if ((ctx.edge_flags & NavEdgeFlags::kLongJump) != 0u) {
+        if (execute_long_jump(
+                ctx.difficulty, ctx.has_longjump, ctx.on_ground,
+                ctx.velocity_g, ctx.move_dir_g, in_out_cmd)) {
+            return;
+        }
+        // Fallback for lower skill or missing module: standard jump
+        if (ctx.on_ground) {
+            in_out_cmd.buttons |= ButtonBits::kJump;
+        }
+    }
+
+    // 2. Interactive obstacle edges: doors (+use) and breakable glass/vents (shoot)
+    if ((ctx.edge_flags & NavEdgeFlags::kDoor) != 0u && ctx.dist_to_obstacle <= 72.0f) {
+        in_out_cmd.buttons |= ButtonBits::kUse;
+        in_out_cmd.interact_obstacle = true;
+    }
+    if ((ctx.edge_flags & NavEdgeFlags::kBreakable) != 0u && ctx.dist_to_obstacle <= 128.0f) {
+        in_out_cmd.buttons |= ButtonBits::kAttack;
+        in_out_cmd.interact_obstacle = true;
+    }
+
+    // 3. Crouch-cover during reloads when near a waist-high half_cover node
+    if (ctx.reloading && ctx.near_half_cover) {
+        in_out_cmd.crouch_cover = true;
+        in_out_cmd.buttons |= ButtonBits::kDuck;
+    }
+
+    // 4. Stealth-walk (IN_RUN / reduced move speed) when flanking near an LKP
+    if (ctx.near_lkp_flank && !ctx.reloading) {
+        in_out_cmd.stealth_walk = true;
+        in_out_cmd.buttons |= ButtonBits::kRun;
+        in_out_cmd.forward_move *= 0.52f;
+        in_out_cmd.side_move *= 0.52f;
+        return;
+    }
+
+    // 5. Skill-gated air-strafe / bunnyhop assist on open rotations
+    if (ctx.open_rotation && (ctx.edge_flags & NavEdgeFlags::kNarrow) == 0u) {
+        air_strafe(
+            ctx.difficulty, ctx.on_ground, ctx.open_rotation, false,
+            ctx.velocity_g, ctx.desired_yaw_deg, ctx.dt_s, in_out_cmd
+        );
+    }
 }
 
 void HumanMotor::update_stuck_watchdog(

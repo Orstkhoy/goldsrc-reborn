@@ -6,6 +6,22 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 ---
 
 
+## v0.10.2 — Smart Bots, Detailed Map Learning & Windows Launcher Startup Fix
+- **Windows Rust Launcher Startup Fix & Bots Tab (`CMakeLists.txt`, `platform/windows/launcher/`):**
+  - Enabled static MSVC CRT (`/MT` via `CMAKE_MSVC_RUNTIME_LIBRARY` and `+crt-static` in `.cargo/config.toml`) so `goldsrc_launcher.exe` and `gsr_engine_ffi.dll` start without requiring external `VCRUNTIME140_1.dll` / `MSVCP140.dll`.
+  - Added `std::panic::set_hook` and `eframe::run_native` error handling writing `goldsrc_launcher.log` and displaying a native Win32 `MessageBoxW` dialog, plus `HardwareAcceleration::Preferred`.
+  - Added the **Bots & AI** tab (`BotProfileConfig`) for bot count, difficulty, `bot_debug 0..3`, aggression/teamwork, and custom names.
+- **Better Bot Paths, Detailed Map Learning & GoldSrc Movement (`engine/ai/`):**
+  - Lowered default `NavGraph` grid step to `64.0f` with `nudge_corner_clearance()`, added Hull 1 + floor-continuity `smooth_path()` string-pulling, exposure/danger-weighted routing, and `kBreakable` / `kDoor` / `kLongJump` / `kLadder` / `kDrop` edge tags + `half_cover` / `exposure_score` node attributes.
+  - Added `NavSectorCallout` clustering (`Chokepoint`, `SniperNest`, `CoverCluster`, `HighGround`, `ItemStation`, `Bunker`) and `MapLearningReport` logging at map load.
+  - Added skill-gated `HumanMotor::execute_long_jump()`, `air_strafe()`, `stealth_walk`, `crouch_cover` during reloads, and `interact_obstacle` (`+use` on doors, fire on breakables).
+- **Tactical Utility, Anti-Pattern Memory & `bot_debug 1/2/3` (`engine/ai/`, `engine/world/`):**
+  - Added `SquadBlackboard` anti-pattern death memory (`report_bot_death()`, `is_angle_recently_punished()`), `Trade` shadow double-peeks, and expanded `BarkEvent` callouts.
+  - Added CS 1.6 pop-flashes, sniper-lane smokes, HE-flushes, fake/stick-defuse, and weapon-saving; added HL1 DM item respawn timers, `crossfire` bunker rush, and `weapon_satchel` traps.
+  - Upgraded `bot_debug 1/2/3` with Map Learning stats, color-coded edges, labeled Sector Callout pointers, and the per-bot AI Brain Inspector.
+- **Android Compose Launcher (`platform/android/`):**
+  - Added **Bots & AI** configuration card (`BotConfig`, `PreferencesRepository`, `LauncherViewModel`, `LauncherHub`) and bumped `versionCode = 49` (`0.10.2`).
+
 ## v0.10.1 — Kotlin Compose Android Launcher & Rust Direct FFI Windows Launcher
 - **C-ABI Direct FFI (`engine/runtime/`, `gsr_engine_ffi`):**
   - Added `engine/runtime/include/gsr/runtime/engine_ffi.h` and `engine/runtime/src/engine_ffi.cpp` exporting `gsr_ffi_version`, `gsr_ffi_default_launch_options`, `gsr_ffi_probe_mod`, `gsr_ffi_run_headless_smoke`, and `gsr_ffi_launch_desktop`.

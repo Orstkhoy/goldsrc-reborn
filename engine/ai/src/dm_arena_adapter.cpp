@@ -54,6 +54,27 @@ inline bool is_avoided_entity(i32 entity_id, std::span<const i32> avoid_entity_i
     return false;
 }
 
+inline f32 default_respawn_for_category(DmItemCategory cat) noexcept {
+    switch (cat) {
+        case DmItemCategory::Medkit: return 15.0f;
+        case DmItemCategory::Armor100: return 20.0f;
+        case DmItemCategory::Gauss:
+        case DmItemCategory::Gluon:
+        case DmItemCategory::Rpg:
+        case DmItemCategory::OtherPowerWeapon:
+            return 20.0f;
+    }
+    return 20.0f;
+}
+
+inline DmItemCategory categorize_pickup(const PickupView& p) noexcept {
+    if (p.weapon_value >= 2.0f) return DmItemCategory::Gauss;
+    if (p.weapon_value >= 1.5f) return DmItemCategory::Rpg;
+    if (p.weapon_value > 0.0f) return DmItemCategory::OtherPowerWeapon;
+    if (p.armor_value >= 50.0f) return DmItemCategory::Armor100;
+    return DmItemCategory::Medkit;
+}
+
 struct RangeBand {
     f32 min_u = 0.0f;
     f32 max_u = 64.0f;
@@ -180,6 +201,242 @@ f32 input_safe_distance(const UtilityContext& ctx) noexcept {
 }
 
 } // namespace
+
+// ============================================================================
+// DmItemTimerTracker
+// ============================================================================
+
+void DmItemTimerTracker::reset() noexcept {
+    items_ = {};
+}
+
+void DmItemTimerTracker::record_pickup_taken(
+    i32 entity_id,
+    DmItemCategory category,
+    Vec3 origin_g,
+    f32 now_s,
+    f32 respawn_s
+) noexcept {
+    if (entity_id < 0) return;
+    const f32 dur = (respawn_s > 0.0f) ? respawn_s : default_respawn_for_category(category);
+
+    DmTrackedItem* slot = nullptr;
+    for (auto& it : items_) {
+        if (it.active && it.entity_id == entity_id) {
+            slot = &it;
+            break;
+        }
+        if (!it.active && slot == nullptr) {
+            slot = &it;
+        }
+    }
+    if (slot == nullptr) {
+        slot = &items_[0];
+    }
+    slot->entity_id = entity_id;
+    slot->category = category;
+    slot->origin_g = origin_g;
+    slot->respawn_duration_s = dur;
+    slot->next_available_s = now_s + dur;
+    slot->available = false;
+    slot->active = true;
+}
+
+void DmItemTimerTracker::sync_from_pickups(std::span<const PickupView> pickups, f32 now_s) noexcept {
+    for (const auto& p : pickups) {
+        if (p.entity_id < 0 || p.is_charger) continue;
+        DmTrackedItem* slot = nullptr;
+        for (auto& it : items_) {
+            if (it.active && it.entity_id == p.entity_id) {
+                slot = &it;
+                break;
+            }
+            if (!it.active && slot == nullptr) {
+                slot = &it;
+            }
+        }
+        if (slot == nullptr) continue;
+
+        const DmItemCategory cat = categorize_pickup(p);
+        const bool was_active = slot->active;
+        const bool was_available = slot->available;
+
+        slot->entity_id = p.entity_id;
+        slot->category = cat;
+        slot->origin_g = p.origin_g;
+        slot->respawn_duration_s = default_respawn_for_category(cat);
+        slot->active = true;
+
+        if (!p.available) {
+            if (!was_active || was_available) {
+                slot->next_available_s = now_s + slot->respawn_duration_s;
+            }
+            slot->available = false;
+        } else {
+            slot->available = true;
+            slot->next_available_s = now_s;
+        }
+    }
+}
+
+bool DmItemTimerTracker::find_imminent_power_item(
+    Vec3 self_pos_g,
+    f32 now_s,
+    f32 lookahead_s,
+    DmTrackedItem& out_item
+) const noexcept {
+    bool found = false;
+    f32 best_score = -1.0f;
+
+    for (const auto& it : items_) {
+        if (!it.active) continue;
+        const f32 time_until = it.available ? 0.0f : std::max(0.0f, it.next_available_s - now_s);
+        if (time_until > lookahead_s) continue;
+
+        f32 priority = 1.0f;
+        switch (it.category) {
+            case DmItemCategory::Gauss:
+            case DmItemCategory::Gluon: priority = 2.6f; break;
+            case DmItemCategory::Rpg:   priority = 2.3f; break;
+            case DmItemCategory::Armor100: priority = 1.9f; break;
+            case DmItemCategory::Medkit:   priority = 1.4f; break;
+            case DmItemCategory::OtherPowerWeapon: priority = 1.5f; break;
+        }
+
+        const f32 dist = dist3d(self_pos_g, it.origin_g);
+        const f32 score = priority / (std::max(dist / 270.0f, 0.5f) + time_until);
+        if (!found || score > best_score) {
+            best_score = score;
+            out_item = it;
+            found = true;
+        }
+    }
+    return found;
+}
+
+std::size_t DmItemTimerTracker::tracked_count() const noexcept {
+    std::size_t n = 0;
+    for (const auto& it : items_) {
+        if (it.active) ++n;
+    }
+    return n;
+}
+
+// ============================================================================
+// HazardMonitor (Crossfire Bunker Rush & Blast-Door Button Priority)
+// ============================================================================
+
+void HazardMonitor::reset() noexcept {
+    siren_active_ = false;
+    siren_expire_s_ = -100.0f;
+    bunker_pos_g_ = {};
+    blast_button_pos_g_ = {};
+}
+
+void HazardMonitor::trigger_crossfire_siren(
+    Vec3 bunker_pos_g,
+    Vec3 blast_button_pos_g,
+    f32 now_s,
+    f32 duration_s
+) noexcept {
+    siren_active_ = true;
+    bunker_pos_g_ = bunker_pos_g;
+    blast_button_pos_g_ = blast_button_pos_g;
+    siren_expire_s_ = now_s + std::max(1.0f, duration_s);
+}
+
+void HazardMonitor::clear_siren() noexcept {
+    siren_active_ = false;
+    siren_expire_s_ = -100.0f;
+}
+
+bool HazardMonitor::is_siren_active(std::span<const HazardVolume> hazards, f32 now_s) const noexcept {
+    if (siren_active_ && now_s < siren_expire_s_) {
+        return true;
+    }
+    for (const auto& h : hazards) {
+        if (h.is_shelter && h.severity >= 1.5f) {
+            return true;
+        }
+    }
+    return false;
+}
+
+BunkerRushDirective HazardMonitor::evaluate_bunker_rush(
+    std::span<const HazardVolume> hazards,
+    Vec3 self_pos_g,
+    bool inside_bunker,
+    bool door_closed,
+    f32 now_s
+) const noexcept {
+    BunkerRushDirective dir{};
+    if (!is_siren_active(hazards, now_s)) {
+        return dir;
+    }
+
+    dir.siren_active = true;
+    if (inside_bunker) {
+        if (!door_closed) {
+            dir.should_press_button = true;
+            dir.target_pos_g = blast_button_pos_g_;
+        }
+        return dir;
+    }
+
+    Vec3 shelter = bunker_pos_g_;
+    if (!find_active_shelter_goal(hazards, self_pos_g, shelter) && !siren_active_) {
+        return dir;
+    }
+    dir.should_rush_bunker = true;
+    dir.target_pos_g = shelter;
+    return dir;
+}
+
+// ============================================================================
+// weapon_satchel Chokepoint Trap Placement & Detonation
+// ============================================================================
+
+DmSatchelAction evaluate_satchel_trap(
+    i32 bot_id,
+    Vec3 bot_pos_g,
+    bool has_satchel_weapon,
+    i32 active_satchel_count,
+    f32 dist_to_choke,
+    std::span<const DmSatchelTrap> traps,
+    std::span<const BotTargetView> enemies,
+    f32 now_s
+) noexcept {
+    // 1. Detonate armed trap if an enemy walks within blast radius and owner is safe.
+    for (const auto& t : traps) {
+        if (!t.armed || t.owner_bot_id != bot_id) continue;
+        if ((now_s - t.placed_time_s) < 0.45f) continue;
+        if (dist3d(bot_pos_g, t.pos_g) < 220.0f) continue; // Don't blow ourselves up
+
+        for (const auto& e : enemies) {
+            if (!e.alive || e.entity_id == bot_id) continue;
+            if (dist3d(e.origin_g, t.pos_g) <= 240.0f) {
+                return DmSatchelAction::DetonateTrap;
+            }
+        }
+    }
+
+    // 2. Place a satchel trap on a chokepoint node if clear of immediate point-blank duel.
+    if (has_satchel_weapon && active_satchel_count < 2 && dist_to_choke <= 160.0f) {
+        bool enemy_too_close = false;
+        for (const auto& e : enemies) {
+            if (!e.alive || e.entity_id == bot_id) continue;
+            if (dist3d(bot_pos_g, e.origin_g) < 260.0f) {
+                enemy_too_close = true;
+                break;
+            }
+        }
+        if (!enemy_too_close) {
+            return DmSatchelAction::PlaceTrap;
+        }
+    }
+
+    return DmSatchelAction::None;
+}
 
 DmPickupChoice select_dm_pickup(
     Vec3 self_pos_g,

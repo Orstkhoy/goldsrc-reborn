@@ -27,7 +27,13 @@ enum class BarkEvent : u8 {
     CoveringFire,
     NeedBackup,
     ObjectiveSecured,
-    BountyTarget // HL1 DM: AI coalition teaming up against a dominant top fragger
+    BountyTarget, // HL1 DM: AI coalition teaming up against a dominant top fragger
+    Flashing,
+    Smoking,
+    Rotating,
+    Saving,
+    BunkerRush,
+    TradeSwing
 };
 
 struct SquadThreatRecord {
@@ -80,6 +86,35 @@ struct TradeOpportunity {
     f32 expire_time_s = -100.0f;
 };
 
+// Anti-pattern death memory: prevents bots from dry-peeking the exact same fatal node/angle repeatedly.
+struct DeathMemoryEntry {
+    i32 victim_bot_id = -1;
+    i32 killer_entity_id = -1;
+    Vec3 death_pos_g{};
+    Vec3 threat_pos_g{};
+    i32 fatal_node = -1;
+    f32 fatal_yaw_deg = 0.0f;
+    f32 timestamp_s = -100.0f;
+    f32 expire_time_s = -100.0f;
+    i32 punish_count = 1;
+    bool active = false;
+};
+
+// True Trade double-peek shadow coordination: Trade bot holds 1.5-2.5m (60-100u) behind Engage1
+// and swings immediately when Engage1 takes damage or dies.
+struct TradeShadowState {
+    i32 engage1_bot_id = -1;
+    i32 target_entity_id = -1;
+    Vec3 engage1_pos_g{};
+    Vec3 engage1_forward_xy{1.0f, 0.0f, 0.0f};
+    Vec3 threat_pos_g{};
+    f32 engage1_last_damage_s = -100.0f;
+    bool engage1_dead = false;
+    bool swing_triggered = false;
+    f32 expire_time_s = -100.0f;
+    bool active = false;
+};
+
 // Shared negative-intel record: a coalition scout checked this area and confirmed the target is not here.
 struct ClearedSectorRecord {
     Vec3 pos_g{};
@@ -93,12 +128,16 @@ public:
     static constexpr std::size_t kMaxThreats = 8;
     static constexpr std::size_t kMaxSlots = 16;
     static constexpr std::size_t kMaxClearedSectors = 16;
+    static constexpr std::size_t kMaxDeathMemories = 16;
     static constexpr f32 kCommsDelayMinS = 0.15f;
     static constexpr f32 kCommsDelayMaxS = 0.35f;
     static constexpr f32 kGrenadeFlushMinStationaryS = 1.5f;
     static constexpr f32 kGrenadeFlushMaxStationaryS = 6.0f;
     static constexpr f32 kTradeWindowS = 2.0f;
     static constexpr f32 kTradeMaxDist = 450.0f;
+    static constexpr f32 kDeathMemoryDurationS = 35.0f;
+    static constexpr f32 kTradeShadowOffsetMinU = 60.0f;  // ~1.5m
+    static constexpr f32 kTradeShadowOffsetMaxU = 100.0f; // ~2.5m
 
     void reset() noexcept;
 
@@ -133,6 +172,56 @@ public:
     // Records teammate death for CS 2.0s / 450u trade window.
     void record_teammate_death(i32 killer_entity_id, Vec3 death_pos_g, f32 now_s) noexcept;
     [[nodiscard]] bool has_trade_opportunity(Vec3 bot_pos_g, f32 now_s, TradeOpportunity& out_trade) const noexcept;
+
+    // Anti-pattern death memory: track fatal nodes & peek angles so bots rotate, flank, or flash first.
+    void report_bot_death(
+        i32 victim_bot_id,
+        i32 killer_entity_id,
+        Vec3 death_pos_g,
+        Vec3 threat_pos_g,
+        i32 fatal_node,
+        f32 now_s,
+        f32 duration_s = kDeathMemoryDurationS
+    ) noexcept;
+    [[nodiscard]] bool is_angle_recently_punished(
+        Vec3 pos_g,
+        f32 look_yaw_deg,
+        f32 now_s,
+        f32 radius = 220.0f,
+        f32 angle_tol_deg = 40.0f,
+        i32* out_punish_count = nullptr
+    ) const noexcept;
+    [[nodiscard]] bool is_node_recently_punished(
+        i32 node_id,
+        f32 now_s,
+        i32* out_punish_count = nullptr
+    ) const noexcept;
+    [[nodiscard]] std::size_t active_death_memory_count(f32 now_s) const noexcept;
+
+    // True Trade double-peek shadow coordination.
+    void update_engage1_shadow(
+        i32 engage1_bot_id,
+        i32 target_entity_id,
+        Vec3 pos_g,
+        Vec3 forward_xy,
+        Vec3 threat_pos_g,
+        f32 now_s
+    ) noexcept;
+    void report_engage1_damaged(
+        i32 engage1_bot_id,
+        i32 attacker_id,
+        Vec3 pos_g,
+        Vec3 threat_pos_g,
+        f32 now_s
+    ) noexcept;
+    [[nodiscard]] bool compute_trade_shadow_goal(
+        i32 trade_bot_id,
+        Vec3 bot_pos_g,
+        f32 now_s,
+        Vec3& out_goal_g,
+        bool& out_swing_now,
+        Vec3& out_swing_target_g
+    ) const noexcept;
 
     // BarkArbiter: rate-limits squad callouts so bots don't spam overlapping radio/HECU lines.
     [[nodiscard]] bool request_bark(
@@ -174,10 +263,14 @@ private:
     std::array<SquadThreatRecord, kMaxThreats> threats_{};
     std::array<SlotReservation, kMaxSlots> slots_{};
     std::array<ClearedSectorRecord, kMaxClearedSectors> cleared_sectors_{};
+    std::array<DeathMemoryEntry, kMaxDeathMemories> death_memories_{};
     TradeOpportunity trade_{};
+    TradeShadowState trade_shadow_{};
     BarkRecord last_bark_{};
-    std::array<f32, 9> last_bark_by_event_{
-        -100.0f, -100.0f, -100.0f, -100.0f, -100.0f, -100.0f, -100.0f, -100.0f, -100.0f
+    std::array<f32, 15> last_bark_by_event_{
+        -100.0f, -100.0f, -100.0f, -100.0f, -100.0f,
+        -100.0f, -100.0f, -100.0f, -100.0f, -100.0f,
+        -100.0f, -100.0f, -100.0f, -100.0f, -100.0f
     };
     BountyCoalitionState bounty_{};
 };

@@ -212,19 +212,21 @@ This document defines the exact scope, target modules, and acceptance criteria f
 
 ## Upcoming Releases
 
-### `v0.10.2` — Interactive Map Vehicles & Mounted Weapons *(Planned Feature Backlog)*
-> *Queued for a future `v0.10.2` feature update (alongside additional feature additions before/alongside `v0.11.0`):*
-- **Controllable Map Vehicles (`func_tracktrain` / `func_traincontrols`):** Full player-controllable map trams/cars (e.g., `subtransit.bsp` rail car controls, speed gears, and player boarding/steering).
-- **Mounted Map Guns & Cannons (`func_tank`, `func_tankmortar`, `func_tanklaser`):** Usable map-mounted turrets, cannons, and artillery controls (e.g., `crossfire.bsp` bunker mortar/mounted weapons).
+### `v0.10.2` — Smart Bots, Better Paths/NavGraph & Detailed Map Learning *(In Progress)*
+- **Anti-Pattern Death Memory & True `Trade` Double-Peeks (`squad_blackboard.*`):** Added `DeathMemoryEntry`, `report_bot_death()`, and `is_angle_recently_punished()` so bots avoid dry-peeking punished angles and rotate, flank, or pop-flash first; added `Trade` shadow-peek coordination (`1.5–2.5m` behind `Engage1`, swinging immediately on damage/death) and rich `BarkEvent` callouts (`Flashing`, `Smoking`, `Rotating`, `Saving`, `BunkerRush`, `TradeSwing`).
+- **CS 1.6 Utility Lineups & Clutch Mindgames (`cs_tactical_adapter.*`, `cs_match.cpp`):** Pop-flash LKP/chokepoint corners, smoke high-exposure sniper lanes (`compute_lane_exposure_score()`), HE-flush entrenched corners, fake-defuse vs. stick-defuse based on C4 timer + alive enemy count, and weapon saving when `eco_discipline` deems retake unwinnable.
+- **HL1 DM Item Timing, Bunker Rush & Satchel Traps (`dm_arena_adapter.*`, `cs_match.cpp`):** Added `DmItemTimerTracker` for Gauss/Gluon/RPG/100-armor/Medkit respawn timing, `HazardMonitor` `crossfire` siren bunker rush + blast-door button priority, and `weapon_satchel` chokepoint trap placement & remote detonation.
+- **Detailed `bot_debug 1/2/3` & Map Learning Inspector (`cs_match.*`):** Level 1 adds Map Learning summary stats; Level 2 adds color-coded `NavGraph` edges, danger heatmap, and labeled Sector Callout pointers (`CHOKE`, `SNIPER`, `COVER`, `BUNKER`, `ITEM`); Level 3 adds the per-bot AI Brain Inspector (top-3 Utility scores, `TacticalSlot`, awareness %, and tactical intent).
+- **Queued Map Vehicles & Mounted Weapons Backlog:** Controllable map vehicles (`func_tracktrain` / `func_traincontrols`) and mounted turrets/cannons (`func_tank`, `func_tankmortar`, `func_tanklaser`).
 
 ---
 
 ### `v0.11.0` — Playable Half-Life 1 Campaign *(Milestone #3 — Next Up)*
-**Goal:** Playable end-to-end Half-Life 1 singleplayer campaign (`c0a0`–`c5a1`) leveraging the `v0.10.0` shared AI core for smarter HECU Marines, allies, and monsters alongside full scripted-sequence, trigger, and save/load parity.
+**Goal:** Playable end-to-end Half-Life 1 singleplayer campaign (`c0a0`–`c5a1`) leveraging the `v0.10.0`–`v0.10.2` shared AI core for smarter **HECU Marines, Scientists, Barneys, and Xen monster AI enhancements** alongside full scripted-sequence, trigger, and save/load parity.
 
 - **Deliverables:**
   - Full `scripted_sequence`, `multisource`, `trigger_changelevel`, and chapter-transition reliability across early and late HL1 chapters.
-  - Complete HL1 NPC/squad AI (powered by the `v0.10.0` perception, cover, and navgraph core), boss encounters, and authentic weapon/HEV/HUD progression.
+  - **HECU Marines, Scientists, Barneys & Xen Monster AI Enhancements:** Squad-coordinated HECU Marine flanking, grenade flush, and cover use; smarter Scientist and Barney ally following/combat; and Xen monster AI (`monster_headcrab`, `monster_houndeye`, `monster_bullchicken`, `monster_alien_slave`, `monster_alien_grunt`, `monster_nihilanth`) powered by the shared perception, cover, and NavGraph core, plus authentic weapon/HEV/HUD progression.
 
 ---
 

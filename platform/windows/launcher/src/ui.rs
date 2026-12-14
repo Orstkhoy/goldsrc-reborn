@@ -1,5 +1,5 @@
 use crate::ffi::{self, LaunchOptions};
-use crate::profile::{FavoriteServer, LauncherProfile};
+use crate::profile::{BotProfileConfig, FavoriteServer, LauncherProfile};
 use crate::server_browser::{self, ServerEntry};
 use crate::steam_discovery::{self, DiscoveredMod};
 use crate::theme;
@@ -13,6 +13,7 @@ use std::thread;
 enum ActiveTab {
     PlayAndMods,
     Multiplayer,
+    BotsAndAi,
     GraphicsAndConfig,
     DiagnosticsAndLogs,
 }
@@ -177,6 +178,34 @@ impl LauncherApp {
         self.log_contents = self.read_log_text();
     }
 
+    fn build_startup_cmd(&self) -> Option<String> {
+        let mut cmds: Vec<String> = Vec::new();
+        if self.profile.bots.bot_quota > 0 {
+            cmds.push(format!("bot_quota {}", self.profile.bots.bot_quota));
+            cmds.push(format!(
+                "bot_difficulty {}",
+                self.profile.bots.bot_difficulty.min(3)
+            ));
+        } else if self.profile.bots.bot_difficulty != 1 {
+            cmds.push(format!(
+                "bot_difficulty {}",
+                self.profile.bots.bot_difficulty.min(3)
+            ));
+        }
+        if self.profile.bots.bot_debug > 0 {
+            cmds.push(format!("bot_debug {}", self.profile.bots.bot_debug.min(3)));
+        }
+        let user_cmd = self.profile.startup_cmd.trim();
+        if !user_cmd.is_empty() {
+            cmds.push(user_cmd.to_string());
+        }
+        if cmds.is_empty() {
+            None
+        } else {
+            Some(cmds.join("; "))
+        }
+    }
+
     fn build_base_launch_options(&self) -> LaunchOptions {
         LaunchOptions {
             base_path: self.profile.base_path.trim().to_string(),
@@ -206,11 +235,7 @@ impl LauncherApp {
             } else {
                 Some(self.profile.exec_cfg.trim().to_string())
             },
-            startup_cmd: if self.profile.startup_cmd.trim().is_empty() {
-                None
-            } else {
-                Some(self.profile.startup_cmd.trim().to_string())
-            },
+            startup_cmd: self.build_startup_cmd(),
             port: self.profile.port,
             host_listen: false,
             dedicated: false,
@@ -374,6 +399,7 @@ impl LauncherApp {
             let tabs = [
                 (ActiveTab::PlayAndMods, "Play & Mods"),
                 (ActiveTab::Multiplayer, "Multiplayer"),
+                (ActiveTab::BotsAndAi, "Bots & AI"),
                 (ActiveTab::GraphicsAndConfig, "Graphics & Config"),
                 (ActiveTab::DiagnosticsAndLogs, "Diagnostics & Logs"),
             ];
@@ -789,6 +815,116 @@ impl LauncherApp {
         });
     }
 
+    fn render_bots_and_ai(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let is_busy = self.engine_rx.is_some();
+
+        theme::card_frame(false).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.heading("Bots & AI Configuration");
+            ui.label(
+                RichText::new("Configure offline bot quota, skill tier, AI debug overlay, and personality.")
+                    .color(theme::TEXT_MUTED),
+            );
+            ui.add_space(8.0);
+
+            egui::Grid::new("bots_ai_grid")
+                .num_columns(2)
+                .spacing([16.0, 10.0])
+                .show(ui, |ui| {
+                    ui.label("Bot Count (bot_quota):");
+                    ui.add(egui::Slider::new(&mut self.profile.bots.bot_quota, 0..=32));
+                    ui.end_row();
+
+                    ui.label("Difficulty (bot_difficulty):");
+                    let diff_labels = ["0 — Easy", "1 — Normal", "2 — Hard", "3 — Expert"];
+                    let diff_idx = (self.profile.bots.bot_difficulty as usize).min(3);
+                    egui::ComboBox::from_id_salt("bot_difficulty_combo")
+                        .selected_text(diff_labels[diff_idx])
+                        .show_ui(ui, |ui| {
+                            for (idx, label) in diff_labels.iter().enumerate() {
+                                ui.selectable_value(
+                                    &mut self.profile.bots.bot_difficulty,
+                                    idx as u8,
+                                    *label,
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("AI Debug Overlay (bot_debug):");
+                    let debug_labels = [
+                        "0 — Off",
+                        "1 — HUD + Paths / LKP",
+                        "2 — +NavGraph Waypoints",
+                        "3 — Full Verbose",
+                    ];
+                    let dbg_idx = (self.profile.bots.bot_debug as usize).min(3);
+                    egui::ComboBox::from_id_salt("bot_debug_combo")
+                        .selected_text(debug_labels[dbg_idx])
+                        .show_ui(ui, |ui| {
+                            for (idx, label) in debug_labels.iter().enumerate() {
+                                ui.selectable_value(
+                                    &mut self.profile.bots.bot_debug,
+                                    idx as u8,
+                                    *label,
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Aggression:");
+                    ui.add(
+                        egui::Slider::new(&mut self.profile.bots.bot_aggression, 0.0..=1.0)
+                            .fixed_decimals(2),
+                    );
+                    ui.end_row();
+
+                    ui.label("Teamwork:");
+                    ui.add(
+                        egui::Slider::new(&mut self.profile.bots.bot_teamwork, 0.0..=1.0)
+                            .fixed_decimals(2),
+                    );
+                    ui.end_row();
+
+                    ui.label("Custom Bot Names:");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.profile.bots.custom_names)
+                            .desired_width(420.0)
+                            .desired_rows(3)
+                            .hint_text("Comma- or newline-separated names (e.g. Maverick, Viper, Goose)"),
+                    );
+                    ui.end_row();
+                });
+
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!is_busy, |ui| {
+                    if theme::accent_button(ui, "Launch with Bots").clicked() {
+                        let opts = self.build_base_launch_options();
+                        self.spawn_engine_task(
+                            ctx,
+                            EngineTaskKind::DesktopLaunch,
+                            opts,
+                            "Launching GoldSrc Reborn with Bots...",
+                        );
+                    }
+                });
+
+                if ui.button("Save Profile").clicked() {
+                    match self.profile.save() {
+                        Ok(()) => self.set_status("Profile saved", false),
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+
+                if ui.button("Reset Defaults").clicked() {
+                    self.profile.bots = BotProfileConfig::default();
+                    self.set_status("Bot & AI settings reset to defaults", false);
+                }
+            });
+        });
+    }
+
     fn render_graphics_and_config(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let is_busy = self.engine_rx.is_some();
 
@@ -1005,6 +1141,7 @@ impl eframe::App for LauncherApp {
             .show(ctx, |ui| match self.active_tab {
                 ActiveTab::PlayAndMods => self.render_play_and_mods(ui, ctx),
                 ActiveTab::Multiplayer => self.render_multiplayer(ui, ctx),
+                ActiveTab::BotsAndAi => self.render_bots_and_ai(ui, ctx),
                 ActiveTab::GraphicsAndConfig => self.render_graphics_and_config(ui, ctx),
                 ActiveTab::DiagnosticsAndLogs => self.render_diagnostics_and_logs(ui, ctx),
             });

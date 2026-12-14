@@ -66,6 +66,15 @@ data class GameOptions(
     val playerName: String = "Freeman"
 )
 
+data class BotConfig(
+    val botQuota: Int = 6,
+    val botDifficulty: Int = 1,
+    val botDebug: Int = 0,
+    val botAggression: Float = 0.5f,
+    val botTeamwork: Float = 0.6f,
+    val customBotNames: String = ""
+)
+
 data class TouchLayoutConfig(
     val controlScale: Float = 1.0f,
     val controlOpacity: Float = 0.78f,

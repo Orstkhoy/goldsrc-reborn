@@ -5,6 +5,7 @@ import android.net.Uri
 import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.goldsrcreborn.app.data.BotConfig
 import com.goldsrcreborn.app.data.ConsoleLogEntry
 import com.goldsrcreborn.app.data.GameOptions
 import com.goldsrcreborn.app.data.HudTelemetry
@@ -45,6 +46,7 @@ data class LauncherUiState(
     val mapSearchQuery: String = "",
     val scanProgress: ScanProgress = ScanProgress(),
     val gameOptions: GameOptions = GameOptions(),
+    val botConfig: BotConfig = BotConfig(),
     val touchConfig: TouchLayoutConfig = TouchLayoutConfig(),
     val telemetry: HudTelemetry = HudTelemetry(),
     val lanServers: List<LanServerInfo> = emptyList(),
@@ -79,6 +81,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             savedValveTreeUri = prefsRepo.getSavedValveTreeUri(),
             selectedModSubdir = prefsRepo.getSelectedModSubdir(),
             gameOptions = prefsRepo.loadGameOptions(),
+            botConfig = prefsRepo.loadBotConfig(),
             touchConfig = prefsRepo.loadTouchLayoutConfig(),
             voicePttEnabled = prefsRepo.isVoicePttEnabled()
         )
@@ -153,6 +156,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
         if (ready) {
             applyOptionsToEngine(_uiState.value.gameOptions)
+            pushBotConfigToEngine(_uiState.value.botConfig)
             eng.setNoclip(_uiState.value.noclip)
             eng.setCrouch(_uiState.value.crouching)
             eng.setSprint(_uiState.value.sprint)
@@ -423,6 +427,54 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             if (options.drawViewmodel) 1 else 0,
             if (options.rightHand) 1 else 0,
             safeName
+        )
+        eng.executeCommand(cmd)
+    }
+
+    fun updateBotConfig(transform: (BotConfig) -> BotConfig) {
+        val updated = transform(_uiState.value.botConfig).let { cfg ->
+            cfg.copy(
+                botQuota = cfg.botQuota.coerceIn(0, 32),
+                botDifficulty = cfg.botDifficulty.coerceIn(0, 3),
+                botDebug = cfg.botDebug.coerceIn(0, 3),
+                botAggression = cfg.botAggression.coerceIn(0f, 1f),
+                botTeamwork = cfg.botTeamwork.coerceIn(0f, 1f)
+            )
+        }
+        prefsRepo.saveBotConfig(updated)
+        _uiState.update { it.copy(botConfig = updated) }
+    }
+
+    fun applyBotConfigToEngine() {
+        val cfg = _uiState.value.botConfig
+        if (engine == null || !_uiState.value.surfaceReady) {
+            showStatus("Start a map first to apply bot settings")
+            return
+        }
+        pushBotConfigToEngine(cfg)
+        appendLog(
+            String.format(
+                Locale.US,
+                "Applied bot config: bot_quota %d; bot_difficulty %d; bot_debug %d (aggression=%.2f, teamwork=%.2f)",
+                cfg.botQuota,
+                cfg.botDifficulty,
+                cfg.botDebug,
+                cfg.botAggression,
+                cfg.botTeamwork
+            )
+        )
+        showStatus("Bot settings applied (${cfg.botQuota} bots)")
+    }
+
+    private fun pushBotConfigToEngine(cfg: BotConfig) {
+        val eng = engine ?: return
+        if (!_uiState.value.surfaceReady) return
+        val cmd = String.format(
+            Locale.US,
+            "bot_quota %d; bot_difficulty %d; bot_debug %d",
+            cfg.botQuota,
+            cfg.botDifficulty,
+            cfg.botDebug
         )
         eng.executeCommand(cmd)
     }

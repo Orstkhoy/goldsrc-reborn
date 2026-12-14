@@ -16,7 +16,8 @@ inline constexpr u32 kDuck      = 1u << 2;
 inline constexpr u32 kUse       = 1u << 3;
 inline constexpr u32 kReload    = 1u << 4;
 inline constexpr u32 kAttack2   = 1u << 5;
-inline constexpr u32 kWalk      = 1u << 6; // Shift-walk (silent footsteps)
+inline constexpr u32 kWalk      = 1u << 6; // Shift-walk (silent footsteps / IN_RUN)
+inline constexpr u32 kRun       = kWalk;   // GoldSrc IN_RUN alias
 } // namespace ButtonBits
 
 enum class SoundKind : u8 {
@@ -97,6 +98,11 @@ struct MotorOutput {
     f32 side_move = 0.0f;    // -1..+1
     u32 buttons = ButtonBits::kNone;
     i32 desired_weapon_slot = -1;
+    bool stealth_walk = false;
+    bool crouch_cover = false;
+    bool interact_obstacle = false; // true for +use (kEdgeDoor) or attack (kEdgeBreakable)
+    bool air_strafing = false;
+    bool long_jumping = false;
 };
 
 // Read-only world abstraction implemented by CsMatchSystem / WorldSimulation or unit-test mocks.

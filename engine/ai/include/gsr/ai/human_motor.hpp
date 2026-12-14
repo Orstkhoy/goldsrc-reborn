@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gsr/ai/nav_graph.hpp"
 #include "gsr/ai/personality.hpp"
 #include "gsr/ai/world_view.hpp"
 #include "gsr/core/types.hpp"
@@ -69,6 +70,22 @@ struct LeadAimResult {
     bool self_splash_danger = false;
 };
 
+struct TacticalMoveContext {
+    BotDifficulty difficulty = BotDifficulty::Normal;
+    u16 edge_flags = NavEdgeFlags::kWalk;
+    bool has_longjump = false;
+    bool on_ground = true;
+    bool open_rotation = false;
+    bool near_lkp_flank = false;
+    bool reloading = false;
+    bool near_half_cover = false;
+    f32 dist_to_obstacle = 999.0f;
+    Vec3 velocity_g{};
+    Vec3 move_dir_g{};
+    f32 desired_yaw_deg = 0.0f;
+    f32 dt_s = 0.016f;
+};
+
 class HumanMotor {
 public:
     static constexpr std::size_t kLagBufferSize = 16;
@@ -100,6 +117,34 @@ public:
         const LeadAimRequest& req,
         const IAIWorldView* world = nullptr,
         i32 self_entity_id = -1
+    ) noexcept;
+
+    // Executes GoldSrc long-jump module (IN_DUCK | IN_JUMP) for Hard/Expert bots with has_longjump.
+    [[nodiscard]] bool execute_long_jump(
+        BotDifficulty difficulty,
+        bool has_longjump,
+        bool on_ground,
+        Vec3 velocity_g,
+        Vec3 move_dir_g,
+        MotorOutput& in_out_cmd
+    ) noexcept;
+
+    // Skill-gated GoldSrc air-strafe & bunnyhop assist on open rotations (Hard/Expert only).
+    void air_strafe(
+        BotDifficulty difficulty,
+        bool on_ground,
+        bool open_rotation,
+        bool narrow_corridor,
+        Vec3 velocity_g,
+        f32 desired_yaw_deg,
+        f32 dt_s,
+        MotorOutput& in_out_cmd
+    ) noexcept;
+
+    // Applies kEdgeLongJump, kEdgeDoor (+use), kEdgeBreakable (attack), stealth_walk, crouch_cover & air_strafe.
+    void apply_tactical_movement(
+        const TacticalMoveContext& ctx,
+        MotorOutput& in_out_cmd
     ) noexcept;
 
     // Tiered stuck-recovery watchdog (< 12-16u progress over 0.45s).
@@ -142,6 +187,10 @@ private:
     f32 comp_pitch_deg_ = 0.0f;
     f32 comp_yaw_deg_ = 0.0f;
     f32 last_aim_error_deg_ = 0.0f;
+
+    // Air-strafe / bunnyhop phase state
+    f32 air_strafe_phase_ = 0.0f;
+    f32 bhop_cooldown_s_ = 0.0f;
 
     std::array<TargetSample, kLagBufferSize> lag_ring_{};
     std::size_t lag_head_ = 0;

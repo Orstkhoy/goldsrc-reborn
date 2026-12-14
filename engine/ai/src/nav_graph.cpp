@@ -1,7 +1,9 @@
 #include "gsr/ai/nav_graph.hpp"
+#include "gsr/core/log.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <queue>
 
@@ -22,6 +24,18 @@ inline f32 dist2d(Vec3 a, Vec3 b) noexcept {
     return std::sqrt(dx * dx + dy * dy);
 }
 
+inline const char* sector_kind_name(u8 kind) noexcept {
+    switch (static_cast<NavSectorKind>(kind)) {
+        case NavSectorKind::Chokepoint:   return "Chokepoint";
+        case NavSectorKind::SniperNest:   return "SniperNest";
+        case NavSectorKind::CoverCluster: return "CoverCluster";
+        case NavSectorKind::HighGround:   return "HighGround";
+        case NavSectorKind::ItemStation:  return "ItemStation";
+        case NavSectorKind::Bunker:       return "Bunker";
+    }
+    return "Sector";
+}
+
 } // namespace
 
 void NavGraph::clear() noexcept {
@@ -30,6 +44,8 @@ void NavGraph::clear() noexcept {
     csr_offsets_.clear();
     csr_edges_.clear();
     spatial_hash_.clear();
+    sector_callouts_.clear();
+    learning_report_ = {};
 }
 
 NavGraph::CellKey NavGraph::to_cell(Vec3 p) const noexcept {
@@ -107,6 +123,16 @@ std::span<const NavEdge> NavGraph::edges_from(i32 idx) const noexcept {
     return std::span<const NavEdge>(csr_edges_.data() + begin, end - begin);
 }
 
+bool NavGraph::has_walkable_edge_flags(i32 from_node, i32 to_node, u16& out_flags) const noexcept {
+    for (const NavEdge& e : edges_from(from_node)) {
+        if (e.to_node == to_node) {
+            out_flags = e.flags;
+            return true;
+        }
+    }
+    return false;
+}
+
 void NavGraph::build_from_bsp(
     const physics::BspCollisionWorld& world,
     std::span<const Vec3> seed_origins_g,
@@ -138,12 +164,46 @@ void NavGraph::build_from_bsp(
         return {false, p};
     };
 
+    // Nudge floor-grounded nodes away from tight walls/corners so bots don't scrape geometry.
+    auto nudge_corner_clearance = [&](Vec3 grounded, bool crouch_only) -> Vec3 {
+        const u32 hull = crouch_only ? 3u : 1u;
+        const Vec3 lift{grounded.x, grounded.y, grounded.z + 18.0f};
+        static constexpr f32 kAxes[2][2] = {{1.0f, 0.0f}, {0.0f, 1.0f}};
+        Vec3 nudged = grounded;
+
+        for (const auto& ax : kAxes) {
+            const Vec3 pos_end{lift.x + ax[0] * 16.0f, lift.y + ax[1] * 16.0f, lift.z};
+            const Vec3 neg_end{lift.x - ax[0] * 16.0f, lift.y - ax[1] * 16.0f, lift.z};
+            const auto tr_pos = world.trace_hull(lift, pos_end, hull);
+            const auto tr_neg = world.trace_hull(lift, neg_end, hull);
+            const bool pos_blocked = tr_pos.start_solid || tr_pos.fraction < 0.85f;
+            const bool neg_blocked = tr_neg.start_solid || tr_neg.fraction < 0.85f;
+            if (pos_blocked && !neg_blocked) {
+                nudged.x -= ax[0] * 10.0f;
+                nudged.y -= ax[1] * 10.0f;
+            } else if (neg_blocked && !pos_blocked) {
+                nudged.x += ax[0] * 10.0f;
+                nudged.y += ax[1] * 10.0f;
+            }
+        }
+
+        if (nudged.x != grounded.x || nudged.y != grounded.y) {
+            bool dummy_crouch = false;
+            const auto [ok, regrounded] = ground_probe(nudged, dummy_crouch);
+            if (ok && std::abs(regrounded.z - grounded.z) <= 12.0f && (!crouch_only || dummy_crouch)) {
+                return regrounded;
+            }
+        }
+        return grounded;
+    };
+
     std::queue<i32> frontier;
     for (const Vec3& seed : seed_origins_g) {
         if (static_cast<i32>(nodes_.size()) >= max_nodes) break;
         bool crouch_only = false;
-        const auto [ok, grounded] = ground_probe(seed, crouch_only);
+        const auto [ok, raw_grounded] = ground_probe(seed, crouch_only);
         if (!ok) continue;
+        const Vec3 grounded = nudge_corner_clearance(raw_grounded, crouch_only);
         if (nearest_node(grounded, nullptr, step * 0.65f) >= 0) continue;
 
         NavNode n{};
@@ -168,28 +228,32 @@ void NavGraph::build_from_bsp(
             if (static_cast<i32>(nodes_.size()) >= max_nodes) break;
             const Vec3 cand{cur_pos.x + d[0] * step, cur_pos.y + d[1] * step, cur_pos.z + 18.0f};
             bool crouch_only = false;
-            const auto [ok, grounded] = ground_probe(cand, crouch_only);
+            const auto [ok, raw_grounded] = ground_probe(cand, crouch_only);
             if (!ok) continue;
 
+            const Vec3 grounded = nudge_corner_clearance(raw_grounded, crouch_only);
             const f32 dz = grounded.z - cur_pos.z;
             if (dz > 54.0f || dz < -192.0f) continue; // Too high to crouch-jump or lethal drop
 
             const i32 existing = nearest_node(grounded, nullptr, step * 0.65f);
             if (existing >= 0) continue;
 
-            // Verify hull sweep from cur_pos -> grounded (Standing or Ducked) with strict wall clearance.
+            // Verify hull sweep from cur_pos -> grounded (Standing or Ducked) with wall clearance.
             const u32 hull = crouch_only ? 3u : 1u;
             const Vec3 lift_a{cur_pos.x, cur_pos.y, cur_pos.z + std::max(18.0f, dz + 8.0f)};
             const Vec3 lift_b{grounded.x, grounded.y, grounded.z + 18.0f};
             const auto sweep = world.trace_hull(lift_a, lift_b, hull);
-            if (sweep.start_solid || sweep.all_solid || sweep.fraction < 0.98f) continue;
-            if (dz <= 18.0f && dz >= -18.0f) {
+            const bool hit_dynamic = (sweep.fraction < 0.96f && sweep.hit_entity_id >= 0);
+            if (sweep.start_solid || sweep.all_solid || (sweep.fraction < 0.96f && !hit_dynamic)) continue;
+
+            if (dz <= 18.0f && dz >= -18.0f && !hit_dynamic) {
                 const auto low_sweep = world.trace_hull(
                     {cur_pos.x, cur_pos.y, cur_pos.z + 4.0f},
                     {grounded.x, grounded.y, grounded.z + 4.0f},
                     hull
                 );
-                if (low_sweep.start_solid || low_sweep.all_solid || low_sweep.fraction < 0.96f) continue;
+                const bool low_dynamic = (low_sweep.fraction < 0.95f && low_sweep.hit_entity_id >= 0);
+                if (low_sweep.start_solid || low_sweep.all_solid || (low_sweep.fraction < 0.95f && !low_dynamic)) continue;
             }
 
             NavNode n{};
@@ -228,14 +292,14 @@ void NavGraph::build_from_bsp(
         }
     }
 
-    // Spatial-hashed local edge linking (replaces O(N^2) all-pairs linking!).
-    const f32 max_link = std::max(cfg.max_link_dist, step * 1.6f);
+    // Spatial-hashed local edge linking + long-jump gap detection (140-280u).
+    const f32 max_link = std::max(cfg.max_link_dist, step * 1.65f);
     for (std::size_t i = 0; i < nodes_.size(); ++i) {
         const Vec3 a = nodes_[i].origin_g;
         const CellKey ck = to_cell(a);
 
-        for (i32 dx = -1; dx <= 1; ++dx) {
-            for (i32 dy = -1; dy <= 1; ++dy) {
+        for (i32 dx = -2; dx <= 2; ++dx) {
+            for (i32 dy = -2; dy <= 2; ++dy) {
                 for (i32 dz = -2; dz <= 1; ++dz) {
                     const auto it = spatial_hash_.find({ck.x + dx, ck.y + dy, ck.z + dz});
                     if (it == spatial_hash_.end()) continue;
@@ -244,6 +308,33 @@ void NavGraph::build_from_bsp(
                         const Vec3 b = nodes_[static_cast<std::size_t>(j)].origin_g;
                         const f32 d2 = dist2d(a, b);
                         const f32 dz_ab = b.z - a.z;
+
+                        // Long-jump gap candidate (140-280u)
+                        if (d2 >= 140.0f && d2 <= 280.0f && dz_ab >= -64.0f && dz_ab <= 36.0f && d2 > max_link) {
+                            const Vec3 mid{
+                                (a.x + b.x) * 0.5f,
+                                (a.y + b.y) * 0.5f,
+                                std::min(a.z, b.z) + 12.0f
+                            };
+                            const auto mid_floor = world.trace_hull(mid, {mid.x, mid.y, mid.z - 64.0f}, 1u);
+                            const bool has_gap = (!mid_floor.start_solid && mid_floor.fraction >= 0.85f);
+                            if (has_gap) {
+                                const auto arc_tr = world.trace_hull(
+                                    {a.x, a.y, a.z + 40.0f},
+                                    {b.x, b.y, b.z + 40.0f},
+                                    1u
+                                );
+                                if (!arc_tr.start_solid && !arc_tr.all_solid && arc_tr.fraction >= 0.98f) {
+                                    NavEdge lj{};
+                                    lj.to_node = j;
+                                    lj.cost = dist3d(a, b) * 1.65f;
+                                    lj.flags = NavEdgeFlags::kLongJump | NavEdgeFlags::kJump | NavEdgeFlags::kNoHostage;
+                                    add_edge(static_cast<i32>(i), lj);
+                                }
+                            }
+                            continue;
+                        }
+
                         if (d2 > max_link || dz_ab > 54.0f || dz_ab < -192.0f) continue;
 
                         const bool need_crouch =
@@ -252,20 +343,27 @@ void NavGraph::build_from_bsp(
                         const Vec3 p_a{a.x, a.y, a.z + std::max(18.0f, dz_ab + 6.0f)};
                         const Vec3 p_b{b.x, b.y, b.z + 18.0f};
                         const auto tr = world.trace_hull(p_a, p_b, hull);
-                        if (tr.start_solid || tr.all_solid || tr.fraction < 0.98f) continue;
-                        if (dz_ab <= 18.0f && dz_ab >= -18.0f) {
+                        const bool hit_dynamic = (tr.fraction < 0.96f && tr.hit_entity_id >= 0);
+                        if (tr.start_solid || tr.all_solid || (tr.fraction < 0.96f && !hit_dynamic)) continue;
+
+                        if (dz_ab <= 18.0f && dz_ab >= -18.0f && !hit_dynamic) {
                             const auto low_tr = world.trace_hull(
                                 {a.x, a.y, a.z + 4.0f},
                                 {b.x, b.y, b.z + 4.0f},
                                 hull
                             );
-                            if (low_tr.start_solid || low_tr.all_solid || low_tr.fraction < 0.96f) continue;
+                            const bool low_dynamic = (low_tr.fraction < 0.95f && low_tr.hit_entity_id >= 0);
+                            if (low_tr.start_solid || low_tr.all_solid || (low_tr.fraction < 0.95f && !low_dynamic)) continue;
                         }
 
                         NavEdge e{};
                         e.to_node = j;
                         e.cost = dist3d(a, b);
                         e.flags = need_crouch ? (NavEdgeFlags::kCrouch | NavEdgeFlags::kNarrow) : NavEdgeFlags::kWalk;
+                        if (hit_dynamic) {
+                            e.flags |= NavEdgeFlags::kDoor | NavEdgeFlags::kNarrow;
+                            e.cost *= 1.15f;
+                        }
                         if (dz_ab > 38.0f) {
                             e.flags |= NavEdgeFlags::kCrouchJump | NavEdgeFlags::kNoHostage;
                             e.cost *= 1.4f;
@@ -350,6 +448,96 @@ i32 NavGraph::nearest_node(
     return (best_los >= 0) ? best_los : best_any;
 }
 
+void NavGraph::smooth_path(
+    const physics::BspCollisionWorld* world,
+    std::vector<i32>& in_out_nodes
+) const {
+    if (in_out_nodes.size() <= 2u) return;
+
+    constexpr u16 kSpecialEdgeMask =
+        NavEdgeFlags::kCrouch | NavEdgeFlags::kJump | NavEdgeFlags::kCrouchJump |
+        NavEdgeFlags::kDrop | NavEdgeFlags::kLadder | NavEdgeFlags::kDoor |
+        NavEdgeFlags::kBreakable | NavEdgeFlags::kLongJump;
+    constexpr u16 kSpecialNodeMask = NavNodeFlags::kCrouchOnly | NavNodeFlags::kHazard;
+
+    std::vector<i32> smoothed;
+    smoothed.reserve(in_out_nodes.size());
+    std::size_t anchor = 0;
+    smoothed.push_back(in_out_nodes[0]);
+
+    const bool has_world = (world != nullptr && world->valid());
+
+    while (anchor + 1u < in_out_nodes.size()) {
+        std::size_t best_next = anchor + 1u;
+
+        // Only string-pull across plain walkable segments.
+        u16 first_flags = 0;
+        if (has_walkable_edge_flags(in_out_nodes[anchor], in_out_nodes[anchor + 1u], first_flags) &&
+            (first_flags & kSpecialEdgeMask) == 0u) {
+            const Vec3 p_a = nodes_[static_cast<std::size_t>(in_out_nodes[anchor])].origin_g;
+
+            for (std::size_t cand = anchor + 2u; cand < in_out_nodes.size(); ++cand) {
+                const i32 prev_id = in_out_nodes[cand - 1u];
+                const i32 cand_id = in_out_nodes[cand];
+                u16 seg_flags = 0;
+                if (!has_walkable_edge_flags(prev_id, cand_id, seg_flags) ||
+                    (seg_flags & kSpecialEdgeMask) != 0u) {
+                    break;
+                }
+                if ((nodes_[static_cast<std::size_t>(prev_id)].flags & kSpecialNodeMask) != 0u) {
+                    break;
+                }
+
+                const Vec3 p_c = nodes_[static_cast<std::size_t>(cand_id)].origin_g;
+                const f32 dz_ac = std::abs(p_c.z - p_a.z);
+                if (dz_ac > 36.0f) break;
+
+                if (has_world) {
+                    if (dist2d(p_a, p_c) > 512.0f) break;
+                    const auto hi = world->trace_hull(
+                        {p_a.x, p_a.y, p_a.z + 18.0f},
+                        {p_c.x, p_c.y, p_c.z + 18.0f},
+                        1u
+                    );
+                    if (hi.start_solid || hi.all_solid || hi.fraction < 0.98f) break;
+                    const auto lo = world->trace_hull(
+                        {p_a.x, p_a.y, p_a.z + 4.0f},
+                        {p_c.x, p_c.y, p_c.z + 4.0f},
+                        1u
+                    );
+                    if (lo.start_solid || lo.all_solid || lo.fraction < 0.96f) break;
+                    // Verify floor continuity at midpoint so we don't shortcut across a gap.
+                    const Vec3 mid{(p_a.x + p_c.x) * 0.5f, (p_a.y + p_c.y) * 0.5f, std::min(p_a.z, p_c.z) + 12.0f};
+                    const auto fl = world->trace_hull(mid, {mid.x, mid.y, mid.z - 42.0f}, 1u);
+                    if (fl.start_solid || fl.fraction >= 0.95f) break;
+                    best_next = cand;
+                } else {
+                    // Without BSP world: prune strictly collinear grid waypoints (~3 deg tolerance).
+                    const Vec3 p_b = nodes_[static_cast<std::size_t>(prev_id)].origin_g;
+                    const f32 dx1 = p_b.x - p_a.x;
+                    const f32 dy1 = p_b.y - p_a.y;
+                    const f32 dx2 = p_c.x - p_a.x;
+                    const f32 dy2 = p_c.y - p_a.y;
+                    const f32 l1 = std::sqrt(dx1 * dx1 + dy1 * dy1);
+                    const f32 l2 = std::sqrt(dx2 * dx2 + dy2 * dy2);
+                    if (l1 < 1e-3f || l2 < 1e-3f || dz_ac > 12.0f) break;
+                    const f32 cos_ang = (dx1 * dx2 + dy1 * dy2) / (l1 * l2);
+                    if (cos_ang >= 0.9985f) {
+                        best_next = cand;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+
+        smoothed.push_back(in_out_nodes[best_next]);
+        anchor = best_next;
+    }
+
+    in_out_nodes.swap(smoothed);
+}
+
 bool NavGraph::find_path(const NavPathQuery& query, std::vector<i32>& out_nodes) const {
     out_nodes.clear();
     const std::size_t n = nodes_.size();
@@ -364,7 +552,11 @@ bool NavGraph::find_path(const NavPathQuery& query, std::vector<i32>& out_nodes)
     }
 
     const u8 team = (query.team_slot < 2u) ? query.team_slot : 0u;
-    const f32 danger_weight = std::max(0.05f, 1.2f - std::clamp(query.aggression, 0.0f, 1.0f));
+    const f32 clamped_aggr = std::clamp(query.aggression, 0.0f, 1.0f);
+    const f32 danger_weight = std::max(0.05f, 1.2f - clamped_aggr);
+    const f32 exposure_weight = (query.exposure_weight > 0.0f)
+        ? query.exposure_weight
+        : (std::max(0.0f, 0.7f - clamped_aggr) * 110.0f);
     const Vec3 goal_pos = nodes_[static_cast<std::size_t>(query.goal_node)].origin_g;
 
     auto is_blacklisted = [&](i32 idx) noexcept {
@@ -413,8 +605,9 @@ bool NavGraph::find_path(const NavPathQuery& query, std::vector<i32>& out_nodes)
 
             const NavNode& nxt_node = nodes_[static_cast<std::size_t>(nxt)];
             f32 step_cost = std::max(1.0f, e.cost);
-            // Danger heatmap + teammate path reservation + hazard penalty
+            // Danger heatmap + exposure score + teammate path reservation + hazard penalty
             step_cost += nxt_node.danger[team] * danger_weight * 180.0f;
+            step_cost += nxt_node.exposure_score * exposure_weight;
             step_cost += nxt_node.reservation[team] * 95.0f;
             if ((nxt_node.flags & NavNodeFlags::kHazard) != 0u) {
                 step_cost += 2500.0f;
@@ -438,7 +631,14 @@ bool NavGraph::find_path(const NavPathQuery& query, std::vector<i32>& out_nodes)
         if (out_nodes.size() > n) break; // Safety guard
     }
     std::reverse(out_nodes.begin(), out_nodes.end());
-    return !out_nodes.empty() && out_nodes.front() == query.start_node;
+    if (out_nodes.empty() || out_nodes.front() != query.start_node) {
+        return false;
+    }
+
+    if (query.smooth_path && out_nodes.size() > 2u) {
+        smooth_path(query.world_for_smoothing, out_nodes);
+    }
+    return true;
 }
 
 void NavGraph::record_death_danger(i32 victim_node, i32 killer_node, u8 team_slot, f32 amount) noexcept {
@@ -522,23 +722,37 @@ void NavGraph::decay_reservations(f32 dt_s) noexcept {
 }
 
 void NavGraph::analyze_tactical_heuristics(const physics::BspCollisionWorld& world) {
+    sector_callouts_.clear();
+    learning_report_ = {};
     if (!world.valid() || nodes_.empty()) return;
 
-    // 8-ray horizontal occlusion & sightline analysis (< 100 ms at map load).
+    // 8-ray horizontal occlusion, sightline exposure, and waist-high half-cover analysis (< 100 ms).
     static constexpr f32 kCos8[8] = {1.0f, 0.7071f, 0.0f, -0.7071f, -1.0f, -0.7071f, 0.0f, 0.7071f};
     static constexpr f32 kSin8[8] = {0.0f, 0.7071f, 1.0f,  0.7071f,  0.0f, -0.7071f, -1.0f, -0.7071f};
 
-    for (auto& n : nodes_) {
+    std::vector<u8> short_wall_counts(nodes_.size(), 0u);
+    const std::size_t half_cover_stride = std::max<std::size_t>(1u, nodes_.size() / 256u);
+
+    f64 exposure_sum = 0.0;
+    f32 max_exp = 0.0f;
+
+    for (std::size_t i = 0; i < nodes_.size(); ++i) {
+        auto& n = nodes_[i];
         const Vec3 eye{n.origin_g.x, n.origin_g.y, n.origin_g.z + 52.0f};
+        const Vec3 crouch_eye{n.origin_g.x, n.origin_g.y, n.origin_g.z + 20.0f};
         int short_walls = 0;
         int long_lines = 0;
         f32 best_sniper_yaw = 0.0f;
         f32 best_sniper_dist = 0.0f;
+        f32 dist_norm_sum = 0.0f;
+        f32 standing_dists[8]{};
 
         for (int r = 0; r < 8; ++r) {
             const Vec3 end{eye.x + kCos8[r] * 1200.0f, eye.y + kSin8[r] * 1200.0f, eye.z};
             const auto tr = world.trace_hull(eye, end, 0u);
             const f32 hit_dist = tr.fraction * 1200.0f;
+            standing_dists[r] = hit_dist;
+            dist_norm_sum += std::clamp(hit_dist / 1200.0f, 0.0f, 1.0f);
             if (hit_dist < 140.0f) {
                 ++short_walls;
             } else if (hit_dist > 780.0f) {
@@ -550,14 +764,208 @@ void NavGraph::analyze_tactical_heuristics(const physics::BspCollisionWorld& wor
             }
         }
 
-        if (short_walls >= 4) {
+        n.exposure_score = std::clamp(dist_norm_sum / 8.0f, 0.0f, 1.0f);
+        exposure_sum += static_cast<f64>(n.exposure_score);
+        max_exp = std::max(max_exp, n.exposure_score);
+        short_wall_counts[i] = static_cast<u8>(short_walls);
+
+        // Sample waist-high crouch cover (blocked at z+20u, open at z+52u).
+        if ((i % half_cover_stride) == 0u && short_walls < 5) {
+            for (int r = 0; r < 8; ++r) {
+                if (standing_dists[r] > 160.0f) {
+                    const Vec3 c_end{crouch_eye.x + kCos8[r] * 96.0f, crouch_eye.y + kSin8[r] * 96.0f, crouch_eye.z};
+                    const auto c_tr = world.trace_hull(crouch_eye, c_end, 0u);
+                    if (c_tr.hit_entity_id >= -1 && c_tr.fraction < 0.95f) {
+                        n.half_cover = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (short_walls >= 4 || n.half_cover) {
             n.flags |= NavNodeFlags::kCoverSpot;
         }
-        if (short_walls >= 2 && long_lines >= 1) {
+        if (short_walls >= 2 && long_lines >= 1 && n.exposure_score <= 0.75f) {
             n.flags |= NavNodeFlags::kSniperSpot;
             n.yaw_min_deg = best_sniper_yaw - 35.0f;
             n.yaw_max_deg = best_sniper_yaw + 35.0f;
         }
+        if (short_walls >= 6 && n.exposure_score <= 0.25f) {
+            n.flags |= NavNodeFlags::kShelter;
+        }
+    }
+
+    // Local HighGround detection via spatial hash.
+    for (std::size_t i = 0; i < nodes_.size(); ++i) {
+        const Vec3 p = nodes_[i].origin_g;
+        const CellKey ck = to_cell(p);
+        f32 z_sum = 0.0f;
+        u32 z_cnt = 0;
+        for (i32 dx = -2; dx <= 2; ++dx) {
+            for (i32 dy = -2; dy <= 2; ++dy) {
+                for (i32 dz = -2; dz <= 1; ++dz) {
+                    const auto it = spatial_hash_.find({ck.x + dx, ck.y + dy, ck.z + dz});
+                    if (it == spatial_hash_.end()) continue;
+                    for (i32 j : it->second) {
+                        if (dist2d(p, nodes_[static_cast<std::size_t>(j)].origin_g) <= 384.0f) {
+                            z_sum += nodes_[static_cast<std::size_t>(j)].origin_g.z;
+                            ++z_cnt;
+                        }
+                    }
+                }
+            }
+        }
+        if (z_cnt >= 4u) {
+            const f32 avg_z = z_sum / static_cast<f32>(z_cnt);
+            if (p.z >= avg_z + 64.0f) {
+                nodes_[i].flags |= NavNodeFlags::kHighGround;
+            }
+        }
+    }
+
+    // Chokepoint traffic scoring via sampled representative paths.
+    if (nodes_.size() >= 6u) {
+        const std::size_t sample_count = std::min<std::size_t>(16u, nodes_.size());
+        const std::size_t stride = std::max<std::size_t>(1u, nodes_.size() / sample_count);
+        std::vector<i32> tmp_path;
+        for (std::size_t s = 0; s < sample_count; ++s) {
+            const i32 a = static_cast<i32>(s * stride);
+            const i32 b = static_cast<i32>(((s + sample_count / 2u) % sample_count) * stride);
+            if (a == b) continue;
+            NavPathQuery q{};
+            q.start_node = a;
+            q.goal_node = b;
+            q.smooth_path = false;
+            if (find_path(q, tmp_path)) {
+                for (i32 nid : tmp_path) {
+                    if (nid >= 0 && static_cast<std::size_t>(nid) < nodes_.size()) {
+                        auto& tc = nodes_[static_cast<std::size_t>(nid)].traffic_count;
+                        if (tc < 65000u) ++tc;
+                    }
+                }
+            }
+        }
+        for (std::size_t i = 0; i < nodes_.size(); ++i) {
+            if (nodes_[i].traffic_count >= 3u && short_wall_counts[i] >= 2u) {
+                nodes_[i].flags |= NavNodeFlags::kChokepoint;
+            }
+        }
+    }
+
+    // Cluster tactical nodes into NavSectorCallouts.
+    auto add_sector_clusters = [&](NavSectorKind kind, u16 required_flag, f32 cluster_radius, const char* prefix) {
+        std::vector<u8> assigned(nodes_.size(), 0u);
+        u32 local_idx = 0;
+        for (std::size_t i = 0; i < nodes_.size(); ++i) {
+            if (assigned[i] || (nodes_[i].flags & required_flag) == 0u) continue;
+            Vec3 sum_pos = nodes_[i].origin_g;
+            f32 sum_exp = nodes_[i].exposure_score;
+            u32 count = 1u;
+            assigned[i] = 1u;
+
+            for (std::size_t j = i + 1u; j < nodes_.size(); ++j) {
+                if (assigned[j] || (nodes_[j].flags & required_flag) == 0u) continue;
+                if (dist3d(nodes_[i].origin_g, nodes_[j].origin_g) <= cluster_radius) {
+                    assigned[j] = 1u;
+                    sum_pos.x += nodes_[j].origin_g.x;
+                    sum_pos.y += nodes_[j].origin_g.y;
+                    sum_pos.z += nodes_[j].origin_g.z;
+                    sum_exp += nodes_[j].exposure_score;
+                    ++count;
+                }
+            }
+
+            // Require >= 2 nodes for CoverCluster to avoid noisy singletons, allow 1 for key landmarks.
+            if (kind == NavSectorKind::CoverCluster && count < 2u) continue;
+
+            NavSectorCallout sc{};
+            sc.id = static_cast<u32>(sector_callouts_.size()) + 1u;
+            sc.position = {
+                sum_pos.x / static_cast<f32>(count),
+                sum_pos.y / static_cast<f32>(count),
+                sum_pos.z / static_cast<f32>(count)
+            };
+            sc.radius = std::clamp(64.0f + static_cast<f32>(count) * 18.0f, 80.0f, cluster_radius);
+            sc.kind = static_cast<u8>(kind);
+            sc.exposure = sum_exp / static_cast<f32>(count);
+            ++local_idx;
+            std::snprintf(sc.label, sizeof(sc.label), "%s #%u", prefix, local_idx);
+            sector_callouts_.push_back(sc);
+        }
+    };
+
+    add_sector_clusters(NavSectorKind::Chokepoint,   NavNodeFlags::kChokepoint, 220.0f, "Chokepoint");
+    add_sector_clusters(NavSectorKind::SniperNest,   NavNodeFlags::kSniperSpot, 240.0f, "Sniper Nest");
+    add_sector_clusters(NavSectorKind::CoverCluster, NavNodeFlags::kCoverSpot,  200.0f, "Cover Cluster");
+    add_sector_clusters(NavSectorKind::HighGround,   NavNodeFlags::kHighGround, 240.0f, "High Ground");
+    add_sector_clusters(NavSectorKind::Bunker,       NavNodeFlags::kShelter,    200.0f, "Bunker");
+    add_sector_clusters(
+        NavSectorKind::ItemStation,
+        NavNodeFlags::kBombsiteA | NavNodeFlags::kBombsiteB | NavNodeFlags::kHostageZone | NavNodeFlags::kRescueZone,
+        240.0f,
+        "Item Station"
+    );
+
+    // Populate MapLearningReport
+    MapLearningReport rep{};
+    rep.total_nodes = static_cast<u32>(nodes_.size());
+    rep.total_edges = static_cast<u32>(csr_edges_.size());
+    rep.avg_exposure = nodes_.empty() ? 0.0f : static_cast<f32>(exposure_sum / static_cast<f64>(nodes_.size()));
+    rep.max_exposure = max_exp;
+    rep.sector_callout_count = static_cast<u32>(sector_callouts_.size());
+
+    for (const NavEdge& e : csr_edges_) {
+        if ((e.flags & NavEdgeFlags::kWalk) != 0u)      ++rep.walk_edges;
+        if ((e.flags & NavEdgeFlags::kCrouch) != 0u)    ++rep.crouch_edges;
+        if ((e.flags & NavEdgeFlags::kJump) != 0u)      ++rep.jump_edges;
+        if ((e.flags & NavEdgeFlags::kLongJump) != 0u)  ++rep.longjump_edges;
+        if ((e.flags & NavEdgeFlags::kDrop) != 0u)      ++rep.drop_edges;
+        if ((e.flags & NavEdgeFlags::kLadder) != 0u)    ++rep.ladder_edges;
+        if ((e.flags & NavEdgeFlags::kDoor) != 0u)      ++rep.door_edges;
+        if ((e.flags & NavEdgeFlags::kBreakable) != 0u) ++rep.breakable_edges;
+    }
+
+    for (const NavNode& n : nodes_) {
+        if ((n.flags & NavNodeFlags::kChokepoint) != 0u) ++rep.chokepoint_count;
+        if ((n.flags & NavNodeFlags::kSniperSpot) != 0u) ++rep.sniper_nest_count;
+        if ((n.flags & NavNodeFlags::kCoverSpot) != 0u)  ++rep.cover_spot_count;
+        if (n.half_cover)                                ++rep.half_cover_count;
+        if ((n.flags & NavNodeFlags::kHighGround) != 0u) ++rep.high_ground_count;
+        if ((n.flags & NavNodeFlags::kShelter) != 0u)    ++rep.bunker_count;
+    }
+
+    char buf[256]{};
+    std::snprintf(
+        buf, sizeof(buf),
+        "[NavGraph] Map Learning Report: %u nodes, %u edges (walk=%u, crouch=%u, jump=%u, longjump=%u, drop=%u, ladder=%u, door=%u, breakable=%u)",
+        rep.total_nodes, rep.total_edges, rep.walk_edges, rep.crouch_edges, rep.jump_edges,
+        rep.longjump_edges, rep.drop_edges, rep.ladder_edges, rep.door_edges, rep.breakable_edges
+    );
+    rep.summary_lines.emplace_back(buf);
+
+    std::snprintf(
+        buf, sizeof(buf),
+        "[NavGraph] Exposure & Cover: avg=%.2f max=%.2f | chokepoints=%u sniper_nests=%u cover=%u (half_cover=%u) high_ground=%u bunkers=%u sectors=%u",
+        rep.avg_exposure, rep.max_exposure, rep.chokepoint_count, rep.sniper_nest_count,
+        rep.cover_spot_count, rep.half_cover_count, rep.high_ground_count, rep.bunker_count,
+        rep.sector_callout_count
+    );
+    rep.summary_lines.emplace_back(buf);
+
+    for (const NavSectorCallout& sc : sector_callouts_) {
+        std::snprintf(
+            buf, sizeof(buf),
+            "[NavGraph] Sector #%u [%s] '%s' at (%.0f, %.0f, %.0f) r=%.0f exposure=%.2f",
+            sc.id, sector_kind_name(sc.kind), sc.label,
+            sc.position.x, sc.position.y, sc.position.z, sc.radius, sc.exposure
+        );
+        rep.summary_lines.emplace_back(buf);
+    }
+
+    learning_report_ = std::move(rep);
+    for (const auto& line : learning_report_.summary_lines) {
+        core::log_info("NavGraph", line);
     }
 }
 
