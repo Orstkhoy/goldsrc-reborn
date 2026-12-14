@@ -6,6 +6,18 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 ---
 
 
+## v0.10.1 — Kotlin Compose Android Launcher & Rust Direct FFI Windows Launcher
+- **C-ABI Direct FFI (`engine/runtime/`, `gsr_engine_ffi`):**
+  - Added `engine/runtime/include/gsr/runtime/engine_ffi.h` and `engine/runtime/src/engine_ffi.cpp` exporting `gsr_ffi_version`, `gsr_ffi_default_launch_options`, `gsr_ffi_probe_mod`, `gsr_ffi_run_headless_smoke`, and `gsr_ffi_launch_desktop`.
+  - Refactored `platform/desktop/main.cpp` to expose `gsr_desktop_entry` so `gsr_engine_ffi` shares the full desktop/headless/dedicated runner without duplicating host code.
+  - Added `test_v0101_engine_ffi()` in `tests/core_tests.cpp`.
+- **Windows Rust Launcher (`platform/windows/launcher/`, `goldsrc_launcher.exe`):**
+  - Built a standalone Rust `eframe`/`egui` launcher (`goldsrc_launcher.exe`) linked directly against `gsr_engine_ffi.dll`.
+  - Added Steam Registry (`HKCU`/`HKLM`) & `libraryfolders.vdf` Half-Life/mod auto-discovery enriched via `gsr_ffi_probe_mod()`, `.bsp` map browser, RHI selector (`Auto`/`Vulkan`/`DX12`), UDP `A2S_INFO` server browser, Listen/Dedicated server controls, headless RHI smoke test (`gsr_ffi_run_headless_smoke()`), `gsr.log` diagnostics, Safe Mode relaunch, and persistent `%APPDATA%/GoldSrcReborn/launcher_profile.json`.
+- **Android Kotlin + Jetpack Compose Launcher (`platform/android/`):**
+  - Replaced the imperative `MainActivity.kt` monolith with Jetpack Compose (Material 3, Compose BOM `2024.10.01`), `LauncherViewModel` (`StateFlow`), and Kotlin Coroutines (`versionCode = 48`).
+  - Added `SafRepository` async folder scanning with progress, `PreferencesRepository`, 5-tab landscape `LauncherHub` (**Play**, **Maps**, **Multiplayer**, **Controls**, **Settings & Logs**), `GameHostScreen` (`SurfaceView` + Compose HUD overlay), Touch Layout Editor, `GamepadHandler`, `VoiceCaptureManager`, and slide-out console drawer while preserving all 38 `android_main.cpp` JNI bindings.
+
 ## v0.10.0.2 — Full-Engine Hardening, Security, RHI, Physics & Netcode Hotfix
 - **Security & Process Hygiene (`platform/`, `engine/net/`, `tools/gsr_relay.cpp`):**
   - Replaced `std::system()` in `open_url_in_browser()` with `fork`/`execvp` (`open`/`xdg-open`) + `http://`/`https://` allowlist; sanitized CLI args, Android LAN browser entries (`\r`/`\n`/`|`/`:`), Direct Connect addresses, `MapChange`, and `rcon changelevel` map names.

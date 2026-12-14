@@ -190,6 +190,11 @@ This document defines the exact scope, target modules, and acceptance criteria f
 - **In-Settings Renderer Selector (`v0.9.1`):** Switch **`AUTO`** / **`DIRECTX 12`** / **`VULKAN`** / **`METAL`** directly in **Settings → Graphics Settings** (`r_backend` persisted in `gsr_settings.cfg`).
 - **NVIDIA Streamline DLSS 5 (`v0.9.2`):** Runtime `sl.interposer.dll` / `kFeatureDLSS_NR` bridge on Windows DirectX 12 with offscreen pre-UI scene rendering, fullscreen HLSL depth-reprojection motion vectors (`R16G16_FLOAT`), automatic temporal resets, and in-settings `r_dlss5` toggle.
 
+### `v0.10.1` — Kotlin Compose Android Launcher & Rust Direct FFI Windows Launcher *(Shipped)*
+- **C-ABI Direct FFI (`gsr_engine_ffi`):** Shared library exporting mod probing, headless RHI smoke tests, and in-process desktop launch (`engine_ffi.h`/`engine_ffi.cpp`).
+- **Windows Rust Launcher (`platform/windows/launcher/`):** `eframe`/`egui` desktop hub (`goldsrc_launcher.exe`) with Steam auto-discovery, RHI selector, UDP `A2S_INFO` browser, and `gsr.log` Safe Mode recovery.
+- **Android Kotlin + Jetpack Compose Launcher (`platform/android/`):** Modular Material 3 Compose UI, Coroutine SAF scanning, Touch Layout Editor, Gamepad/Controller support, and Voice PTT.
+
 ### `v0.10.0.2` — Full-Engine Hardening, Security, RHI, Physics & Netcode Hotfix *(Shipped)*
 - Cross-engine audit & hardening pass across all 10+ C++20 modules, 4 RHI backends, `gsr_relay`, desktop/Android platforms, and CI/Release workflows.
 
@@ -207,8 +212,8 @@ This document defines the exact scope, target modules, and acceptance criteria f
 
 ## Upcoming Releases
 
-### `v0.10.1` — Interactive Map Vehicles & Mounted Weapons *(Planned Feature Backlog)*
-> *Queued for a future `v0.10.1` feature update (alongside additional feature additions before/alongside `v0.11.0`):*
+### `v0.10.2` — Interactive Map Vehicles & Mounted Weapons *(Planned Feature Backlog)*
+> *Queued for a future `v0.10.2` feature update (alongside additional feature additions before/alongside `v0.11.0`):*
 - **Controllable Map Vehicles (`func_tracktrain` / `func_traincontrols`):** Full player-controllable map trams/cars (e.g., `subtransit.bsp` rail car controls, speed gears, and player boarding/steering).
 - **Mounted Map Guns & Cannons (`func_tank`, `func_tankmortar`, `func_tanklaser`):** Usable map-mounted turrets, cannons, and artillery controls (e.g., `crossfire.bsp` bunker mortar/mounted weapons).
 

@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.10.0.2)](#latest-update--v01002-full-engine-hardening-rhi-physics--netcode-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.10.1)](#latest-update--v0101-kotlin-compose-android-launcher--rust-direct-ffi-windows-launcher) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -44,28 +44,28 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.10.0.2-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.10.0.2-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
-| **Linux x64** | `goldsrc-reborn-v0.10.0.2-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.10.0.2-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.10.1-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.10.1-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Graphics & Config** |
+| **Linux x64** | `goldsrc-reborn-v0.10.1-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.10.1-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## Latest Update — `v0.10.0.2` (Full-Engine Hardening, RHI, Physics & Netcode Hotfix)
-- **Security, Netcode & Platform Hardening:** Eliminated URL/LAN/RCON command-injection vectors, locked down `gsr_relay` & challenge auth, fixed `NetServer` delta compression & `NetClient` reconciliation, fixed `NetChannel` 31-bit wraparound & 0-byte UDP datagrams, and hardened Android JNI lifecycle & desktop input/DPI handling.
-- **RHI & Mobile GPU Fixes:** Fixed DX12 `Present()` fence ordering, resize recovery, CPU mipmaps & batched uploads; fixed Metal discrete-GPU texture uploads, Apple Silicon memoryless depth, and dirty-slice VB copies; added Vulkan TBDR transient depth and Flag 5 translucent MDL lighting across all 3 backends.
-- **Core, Audio & Lifecycle Safety:** Fixed `Console`/`JobSystem` thread races, VFS symlink/TOCTOU protection, real-time audio mutex/heap-free hazards, ALSA/WinMM recovery, and complete `unload_world()`/`set_game_folder()`/Save-Load state restoration.
-- **Physics, World & AI Parity:** Implemented Hull 2 (`64×64×64`), `PlayerMove::base_velocity_` ground carry, `SF_DOOR_USE_ONLY`, `func_tracktrain` landmark yaw fix, `NavGraph` scratch buffers, and `wad3`/`bsp30`/`tga`/`spr`/`wav` OOM caps.
+## Latest Update — `v0.10.1` (Kotlin Compose Android Launcher & Rust Direct FFI Windows Launcher)
+- **C-ABI Direct FFI (`gsr_engine_ffi`):** Added `engine/runtime/include/gsr/runtime/engine_ffi.h` & `engine_ffi.cpp` exporting `gsr_ffi_version`, `gsr_ffi_default_launch_options`, `gsr_ffi_probe_mod`, `gsr_ffi_run_headless_smoke`, and `gsr_ffi_launch_desktop`, verified by `test_v0101_engine_ffi()`.
+- **Windows Rust Launcher (`platform/windows/launcher/`, `goldsrc_launcher.exe`):** Built an `eframe`/`egui` GoldSrc launcher linked directly to `gsr_engine_ffi.dll` with Steam Registry & `libraryfolders.vdf` mod auto-discovery, `.bsp` map browser, RHI selector (`Auto`/`Vulkan`/`DX12`), UDP `A2S_INFO` server browser, Dedicated/Listen server runner, headless RHI smoke test, `gsr.log` viewer, and Safe Mode relaunch.
+- **Android Kotlin + Jetpack Compose Launcher (`platform/android/`):** Replaced the 2,454-line imperative `MainActivity.kt` with Jetpack Compose Material 3, Coroutine SAF scanning (`StateFlow<ScanProgress>`), `LauncherViewModel`, 5-tab `LauncherHub` (Play, Maps, Multiplayer, Touch Layout Editor, Settings & Logs), `SurfaceView` + Compose HUD overlay, CS Buy/Team overlays, Voice PTT, and controller/gamepad support.
 
-> **Up Next:** **`v0.10.1`** planned feature backlog (controllable map vehicles like `subtransit.bsp` & mounted map guns/cannons like `crossfire.bsp`) and **`v0.11.0 — Playable Half-Life 1 Campaign`** (`c0a0`–`c5a1`), plugging HECU Marines, Scientists, Barneys, and Xen monsters into the `v0.10.0` Shared AI Core! See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
+> **Up Next:** **`v0.10.2`** planned feature backlog (controllable map vehicles like `subtransit.bsp` & mounted map guns/cannons like `crossfire.bsp`) and **`v0.11.0 — Playable Half-Life 1 Campaign`** (`c0a0`–`c5a1`), plugging HECU Marines, Scientists, Barneys, and Xen monsters into the `v0.10.0` Shared AI Core! See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
 
 <details>
-<summary><strong>Previous Releases (v0.9.0 – v0.10.0.1)</strong> — click to expand</summary>
+<summary><strong>Previous Releases (v0.9.0 – v0.10.0.2)</strong> — click to expand</summary>
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v0.10.0.2`** | Full-Engine Hardening, RHI, Physics & Netcode Hotfix: security/RCON/relay hardening, DX12/Metal/Vulkan RHI fixes, real-time audio safety, Hull 2 & `base_velocity_` carry, `NavGraph` & world lifecycle parity |
 | **`v0.10.0.1`** | Smart Bots, Coalition, Weapon Buckets & Satchel Hotfix: 5-bucket HL1 HUD & Satchel Charges (`#26`, `#28`), HL1 bot sounds & ALT-fire (`#27`), strict DM Coalition truce/search (`#30`), game-switch bot cleanup & `bot_debug` (`#31`) |
 | **`v0.10.0`** | **Next-Gen Smart Bots Overhaul:** Shared C++20 AI Core (`gsr_ai`, BSP `NavGraph`, 3-point LOS/FOV/hearing, spring aim, IAUS Utility AI, `SquadBlackboard`), CS 1.6 economy & fire-discipline adapter, HL1 DM pickup routing + **Anti-Snowball Bounty Coalition**, and live `bot_debug 1`/`2` overlay ([`docs/BOT_AI_DESIGN.md`](docs/BOT_AI_DESIGN.md)) |
 | **`v0.9.7.1`** | Multiplayer, Deathmatch & Spectator Hotfix: HL1 DM vanilla loadout & HL1 bot weapons (`#21`), `matUnbreakableGlass` (`#22`), CS command isolation (`#23`), spectator 3rd-person PVS (`#24`), MP `host` team spawns & combat (`#25`) |
