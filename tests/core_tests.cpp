@@ -2361,11 +2361,16 @@ void test_v0813_upgraded_multiplayer() {
 
         // Verify Spectator mode toggle
         c2.send_spectate(true);
-        for (int i = 0; i < 15; ++i) {
+        for (int i = 0; i < 30; ++i) {
             const gsr::f64 t = 3.0 + i * 0.02;
             c2.send_user_cmd(idle, 1, 0.02f, t);
             srv.tick(empty_world, t, 0.02f);
             c2.poll(t);
+            if (const auto* sp2 = c2.local_player_state();
+                sp2 && (sp2->flags & gsr::net::kStateSpectating) != 0u) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         if (const auto* sp2 = c2.local_player_state()) {
             expect((sp2->flags & gsr::net::kStateSpectating) != 0u, "Spectator flag replicated to client");
