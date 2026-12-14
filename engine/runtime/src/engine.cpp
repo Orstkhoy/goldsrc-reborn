@@ -1617,6 +1617,8 @@ u32 Engine::set_game_folder(const std::filesystem::path& folder_path) {
     game_dir_ = resolved.filename().string();
 
     mod_manifest_ = formats::detect_mod_manifest(resolved);
+    cs_match_.set_deathmatch_mode(false);
+    cs_match_.set_bounty_coalition_enabled(mod_manifest_.kind == formats::ModKind::HalfLife);
 
     vfs_.clear_mounts();
     vfs_.mount_directory(resolved, 10);
@@ -8201,14 +8203,14 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             st.scoreboard.push_back(ui::HudScoreEntry{
                 console_.get_string("name", "Player"),
                 local_cs_kills_, local_cs_deaths_, 0,
-                st.is_cstrike ? cs_player_team_ : 0u,
+                st.is_cstrike ? cs_player_team_ : world::kCsTeamNone,
                 true, player_dead_, false,
                 bounty_active && bounty_target_id == 0
             });
             for (const auto& bot : cs_match_.bots()) {
                 st.scoreboard.push_back(ui::HudScoreEntry{
                     bot.name, bot.kills, bot.deaths, 0,
-                    st.is_cstrike ? bot.team : 0u,
+                    st.is_cstrike ? bot.team : world::kCsTeamNone,
                     false, !bot.alive, true,
                     bounty_active && bounty_target_id == bot.id
                 });
@@ -8257,7 +8259,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                     for (const auto& bot : cs_match_.bots()) {
                         st.scoreboard.push_back(ui::HudScoreEntry{
                             bot.name, bot.kills, bot.deaths, 0,
-                            st.is_cstrike ? bot.team : 0u,
+                            st.is_cstrike ? bot.team : world::kCsTeamNone,
                             false, !bot.alive, true,
                             bounty_active && bounty_target_id == bot.id
                         });

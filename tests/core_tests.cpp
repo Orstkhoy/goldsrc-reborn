@@ -5547,7 +5547,7 @@ void test_v01021_bugfix_hotfix() {
                 for (int i = 0; i < 4; ++i) b.push_back(static_cast<u8>((static_cast<u32>(v) >> (i * 8)) & 0xFFu));
             };
             b.insert(b.end(), {'I', 'D', 'S', 'P'});
-            push_i32(2); push_i32(0); push_i32(0);
+            push_i32(2); push_i32(0); push_i32(1);
             push_i32(0); push_i32(static_cast<i32>(w)); push_i32(static_cast<i32>(h));
             push_i32(1); push_i32(0); push_i32(0);
             b.push_back(0u); b.push_back(1u); // 256 palette entries
@@ -5569,8 +5569,8 @@ void test_v01021_bugfix_hotfix() {
             "d_headshot 320 320hud1 24 0 12 12\n"
         );
         const auto spr320 = make_mini_spr2(48u, 16u);
-        auto atlas_res = formats::build_hud_sprite_atlas(hud_defs, [&](std::string_view sprite_name) -> std::vector<u8> {
-            if (sprite_name == "320hud1") return spr320;
+        auto atlas_res = formats::build_hud_sprite_atlas(hud_defs, [&](std::string_view sprite_path) -> std::vector<u8> {
+            if (sprite_path.find("320hud1") != std::string_view::npos) return spr320;
             return {}; // 640hud1 missing -> must fall back cleanly to 320hud1!
         });
         expect(atlas_res.ok(), "v0.10.2.1 (#34): build_hud_sprite_atlas falls back from missing 640 SPR to 320 SPR");
