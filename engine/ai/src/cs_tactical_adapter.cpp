@@ -321,7 +321,10 @@ CsBuyPlan plan_cs_buy(
     bool knives_only,
     bool pistols_only,
     const BotPersonality& personality,
-    u32& rng_state
+    u32& rng_state,
+    bool existing_has_he,
+    bool existing_has_flash,
+    bool existing_has_smoke
 ) noexcept {
     CsBuyPlan plan{};
     if (knives_only) {
@@ -509,13 +512,13 @@ CsBuyPlan plan_cs_buy(
 
     // Priority 5: HE / Flash / Smoke grenades.
     if (plan.mode == CsBuyMode::FullBuy || remaining >= 500) {
-        if (try_spend(kCostHeGrenade)) {
+        if (!existing_has_he && try_spend(kCostHeGrenade)) {
             plan.buy_he = true;
         }
-        if (try_spend(kCostFlashbang)) {
+        if (!existing_has_flash && try_spend(kCostFlashbang)) {
             plan.buy_flash = true;
         }
-        if ((plan.mode == CsBuyMode::FullBuy || personality.teamwork >= 0.55f) && try_spend(kCostSmoke)) {
+        if (!existing_has_smoke && (plan.mode == CsBuyMode::FullBuy || personality.teamwork >= 0.55f) && try_spend(kCostSmoke)) {
             plan.buy_smoke = true;
         }
     }
@@ -588,7 +591,8 @@ CsFireDecision evaluate_cs_fire_discipline(
 
     // Enforce CS 1.6 counter-strafing accuracy gate for rifles and snipers.
     const bool needs_counter_strafe =
-        (weapon_class == WeaponClass::SmgRifle || weapon_class == WeaponClass::Sniper);
+        (weapon_class == WeaponClass::Sniper) ||
+        (weapon_class == WeaponClass::SmgRifle && personality.counter_strafe_prob >= 0.5f);
     if (needs_counter_strafe && !HumanMotor::counter_strafe_ready(self_vel_g, weapon_class)) {
         out.should_counter_strafe = true;
         out.should_fire = false;

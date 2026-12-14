@@ -10,6 +10,17 @@ namespace gsr::world {
 
 namespace {
 
+[[nodiscard]] bool iequals_ascii(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 [[nodiscard]] std::string to_lower_ascii(std::string_view input) {
     std::string out;
     out.reserve(input.size());
@@ -1209,7 +1220,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.reload_sound = "sound/weapons/usp_clipin.wav";
         d.draw_sound = "sound/weapons/usp_slideback.wav";
         d.hud_slot = 1u;
-        d.bucket_pos = 7u;
+        d.bucket_pos = 18u;
         d.price = 2200;
         d.kill_reward = 300;
         d.team_mask = 2u; // CT only
@@ -1225,7 +1236,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.air_spread = 0.075f;
         d.recoil_kick = 0.012f;
         d.range = 4096.0f;
-        catalog.push_back(std::move(d));
+        add(std::move(d));
     }
 
     // -------------------------------------------------------------------------
@@ -1472,9 +1483,8 @@ void ModArsenal::reset_loadout(u8 team) {
 }
 
 u32 ModArsenal::find_by_classname(std::string_view classname) const noexcept {
-    const std::string needle = to_lower_ascii(classname);
     for (std::size_t i = 0; i < catalog_.size(); ++i) {
-        if (to_lower_ascii(catalog_[i].classname) == needle) {
+        if (iequals_ascii(catalog_[i].classname, classname)) {
             return static_cast<u32>(i);
         }
     }
@@ -2089,8 +2099,17 @@ bool ModArsenal::buy_weapon(std::string_view classname, u8 team) {
         for (std::size_t i = 0; i < catalog_.size(); ++i) {
             if (static_cast<u32>(i) != idx && catalog_[i].hud_slot == def.hud_slot) {
                 slots_[i].owned = false;
+                slots_[i].clip = 0;
+                slots_[i].reserve = 0;
+                slots_[i].silenced = false;
+                slots_[i].burst_mode = false;
             }
         }
+    }
+
+    if (!slots_[idx].owned) {
+        slots_[idx].silenced = false;
+        slots_[idx].burst_mode = false;
     }
 
     money_ -= def.price;

@@ -7,6 +7,7 @@ namespace gsr::formats {
 namespace {
 
 constexpr std::size_t kSprHeaderSize = 40;
+constexpr std::size_t kMaxSprDecodedBytes = 128ull * 1024ull * 1024ull;
 
 template <typename T>
 T read_le(const u8* ptr) noexcept {
@@ -57,6 +58,8 @@ Result<SprModel> parse_spr2(std::span<const u8> bytes) {
     const u8* palette = bytes.data() + cursor;
     cursor += pal_bytes;
 
+    std::size_t total_decoded_bytes = 0;
+
     auto decode_single_frame = [&]() -> Result<SprFrame> {
         if (16u > bytes.size() - cursor) {
             return Error{"SPR frame header truncated"};
@@ -75,10 +78,15 @@ Result<SprModel> parse_spr2(std::span<const u8> bytes) {
         if (px_count > bytes.size() - cursor) {
             return Error{"SPR frame pixels truncated"};
         }
+        const std::size_t rgba_bytes = px_count * 4u;
+        if (rgba_bytes > kMaxSprDecodedBytes - total_decoded_bytes) {
+            return Error{"SPR aggregate decoded size exceeds 128 MB limit"};
+        }
+        total_decoded_bytes += rgba_bytes;
 
         f.width = static_cast<u32>(w);
         f.height = static_cast<u32>(h);
-        f.rgba8.resize(px_count * 4u);
+        f.rgba8.resize(rgba_bytes);
 
         const u8* src = bytes.data() + cursor;
         cursor += px_count;

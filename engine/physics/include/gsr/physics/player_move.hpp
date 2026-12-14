@@ -162,7 +162,7 @@ private:
     void apply_friction(f32 dt) noexcept;
     void accelerate(Vec3 wish_dir, f32 wish_speed, f32 accel, f32 dt) noexcept;
     void air_accelerate(Vec3 wish_dir, f32 wish_speed, f32 accel, f32 dt) noexcept;
-    void fly_move(const BspCollisionWorld& world, f32 dt) noexcept;
+    bool fly_move(const BspCollisionWorld& world, f32 dt) noexcept;
     void step_slide_move(const BspCollisionWorld& world, f32 dt) noexcept;
     void categorize_position(const BspCollisionWorld& world) noexcept;
 

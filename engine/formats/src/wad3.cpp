@@ -2,6 +2,7 @@
 
 #include <cctype>
 #include <cstring>
+#include <unordered_set>
 
 namespace gsr::formats {
 
@@ -10,6 +11,7 @@ namespace {
 constexpr std::size_t kWad3HeaderSize = 12;
 constexpr std::size_t kWad3DirEntrySize = 32;
 constexpr std::size_t kMiptexHeaderSize = 40; // char[16] + 6 * u32
+constexpr std::size_t kMaxWadDecodedTextureBytes = 256ull * 1024ull * 1024ull;
 
 template <typename T>
 T read_le(const u8* ptr) noexcept {
@@ -164,9 +166,14 @@ Result<std::vector<DecodedTexture>> decode_wad3_textures(std::span<const u8> wad
 
     std::vector<DecodedTexture> textures;
     textures.reserve(dir_res.value().entries.size());
+    std::unordered_set<u32> seen_offsets;
+    std::size_t total_decoded_bytes = 0;
 
     for (const auto& entry : dir_res.value().entries) {
         if (entry.type != kWad3TypeMiptex || entry.compression != 0) {
+            continue;
+        }
+        if (!seen_offsets.insert(entry.file_offset).second) {
             continue;
         }
         const std::size_t ofs = entry.file_offset;
@@ -176,6 +183,11 @@ Result<std::vector<DecodedTexture>> decode_wad3_textures(std::span<const u8> wad
         }
         auto tex_res = decode_goldsrc_miptex_impl(wad_bytes.subspan(ofs, sz), entry.name);
         if (tex_res) {
+            const std::size_t tex_bytes = tex_res.value().rgba8.size();
+            if (tex_bytes > kMaxWadDecodedTextureBytes - total_decoded_bytes) {
+                return Error{"WAD3 decoded texture memory exceeds 256 MB limit"};
+            }
+            total_decoded_bytes += tex_bytes;
             textures.push_back(std::move(tex_res).value());
         }
     }

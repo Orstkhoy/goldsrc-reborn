@@ -91,7 +91,7 @@ struct ClearedSectorRecord {
 class SquadBlackboard {
 public:
     static constexpr std::size_t kMaxThreats = 8;
-    static constexpr std::size_t kMaxSlots = 8;
+    static constexpr std::size_t kMaxSlots = 16;
     static constexpr std::size_t kMaxClearedSectors = 16;
     static constexpr f32 kCommsDelayMinS = 0.15f;
     static constexpr f32 kCommsDelayMaxS = 0.35f;
@@ -176,6 +176,9 @@ private:
     std::array<ClearedSectorRecord, kMaxClearedSectors> cleared_sectors_{};
     TradeOpportunity trade_{};
     BarkRecord last_bark_{};
+    std::array<f32, 9> last_bark_by_event_{
+        -100.0f, -100.0f, -100.0f, -100.0f, -100.0f, -100.0f, -100.0f, -100.0f, -100.0f
+    };
     BountyCoalitionState bounty_{};
 };
 

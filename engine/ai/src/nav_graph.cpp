@@ -60,7 +60,7 @@ void NavGraph::add_edge(i32 from_node, const NavEdge& edge) {
     if (from_node < 0 || static_cast<std::size_t>(from_node) >= staging_edges_.size()) {
         return;
     }
-    if (edge.to_node < 0 || edge.to_node == from_node) {
+    if (edge.to_node < 0 || static_cast<std::size_t>(edge.to_node) >= nodes_.size() || edge.to_node == from_node) {
         return;
     }
     auto& list = staging_edges_[static_cast<std::size_t>(from_node)];
@@ -90,6 +90,11 @@ void NavGraph::finalize_csr() {
             csr_edges_.push_back(e);
         }
     }
+    std::vector<std::vector<NavEdge>>().swap(staging_edges_);
+    search_scratch_.g_score.reserve(nodes_.size());
+    search_scratch_.parent.reserve(nodes_.size());
+    search_scratch_.closed.assign(nodes_.size(), 0u);
+    search_scratch_.open_heap.reserve(nodes_.size());
     rebuild_spatial_hash();
 }
 
@@ -231,7 +236,7 @@ void NavGraph::build_from_bsp(
 
         for (i32 dx = -1; dx <= 1; ++dx) {
             for (i32 dy = -1; dy <= 1; ++dy) {
-                for (i32 dz = -1; dz <= 1; ++dz) {
+                for (i32 dz = -2; dz <= 1; ++dz) {
                     const auto it = spatial_hash_.find({ck.x + dx, ck.y + dy, ck.z + dz});
                     if (it == spatial_hash_.end()) continue;
                     for (i32 j : it->second) {
@@ -316,12 +321,19 @@ i32 NavGraph::nearest_node(
                     // Penalize vertical separation on multi-floor maps (de_nuke, crossfire).
                     const f32 rz = (npos.z - pos_g.z) * 1.75f;
                     const f32 d2 = rx * rx + ry * ry + rz * rz;
-                    if (d2 >= best_any_d2) continue;
+                    const bool check_los = (world_for_los != nullptr && world_for_los->valid());
+                    if (check_los) {
+                        if (d2 >= best_los_d2 && d2 >= best_any_d2) continue;
+                    } else {
+                        if (d2 >= best_any_d2) continue;
+                    }
 
-                    best_any_d2 = d2;
-                    best_any = idx;
+                    if (d2 < best_any_d2) {
+                        best_any_d2 = d2;
+                        best_any = idx;
+                    }
 
-                    if (world_for_los != nullptr && world_for_los->valid() && d2 < best_los_d2) {
+                    if (check_los && d2 < best_los_d2) {
                         const Vec3 eye_a{pos_g.x, pos_g.y, pos_g.z + 24.0f};
                         const Vec3 eye_b{npos.x, npos.y, npos.z + 24.0f};
                         const auto tr = world_for_los->trace_hull(eye_a, eye_b, 0u);
@@ -362,24 +374,27 @@ bool NavGraph::find_path(const NavPathQuery& query, std::vector<i32>& out_nodes)
         return false;
     };
 
-    std::vector<f32> g_score(n, std::numeric_limits<f32>::infinity());
-    std::vector<i32> parent(n, -1);
-    std::vector<u8> closed(n, 0u);
+    auto& g_score = search_scratch_.g_score;
+    auto& parent = search_scratch_.parent;
+    auto& closed = search_scratch_.closed;
+    auto& open = search_scratch_.open_heap;
+    g_score.assign(n, std::numeric_limits<f32>::infinity());
+    parent.assign(n, -1);
+    closed.assign(n, 0u);
+    open.clear();
 
-    struct OpenItem {
-        f32 f = 0.0f;
-        i32 node = -1;
-        bool operator>(const OpenItem& o) const noexcept { return f > o.f; }
-    };
-    std::priority_queue<OpenItem, std::vector<OpenItem>, std::greater<OpenItem>> open;
+    using OpenItem = NavSearchScratch::OpenItem;
+    constexpr auto cmp = std::greater<OpenItem>{};
 
     g_score[static_cast<std::size_t>(query.start_node)] = 0.0f;
-    open.push({dist3d(nodes_[static_cast<std::size_t>(query.start_node)].origin_g, goal_pos), query.start_node});
+    open.push_back({dist3d(nodes_[static_cast<std::size_t>(query.start_node)].origin_g, goal_pos), query.start_node});
+    std::push_heap(open.begin(), open.end(), cmp);
 
     bool found = false;
     while (!open.empty()) {
-        const OpenItem cur = open.top();
-        open.pop();
+        std::pop_heap(open.begin(), open.end(), cmp);
+        const OpenItem cur = open.back();
+        open.pop_back();
         if (closed[static_cast<std::size_t>(cur.node)]) continue;
         closed[static_cast<std::size_t>(cur.node)] = 1u;
 
@@ -410,7 +425,8 @@ bool NavGraph::find_path(const NavPathQuery& query, std::vector<i32>& out_nodes)
                 g_score[static_cast<std::size_t>(nxt)] = tentative_g;
                 parent[static_cast<std::size_t>(nxt)] = cur.node;
                 const f32 h = dist3d(nxt_node.origin_g, goal_pos);
-                open.push({tentative_g + h, nxt});
+                open.push_back({tentative_g + h, nxt});
+                std::push_heap(open.begin(), open.end(), cmp);
             }
         }
     }
@@ -438,14 +454,38 @@ void NavGraph::record_death_danger(i32 victim_node, i32 killer_node, u8 team_slo
         }
     };
 
+    if (search_scratch_.closed.size() < nodes_.size()) {
+        search_scratch_.closed.assign(nodes_.size(), 0u);
+    }
+    auto& visited = search_scratch_.closed;
+    auto& hop1 = search_scratch_.hop1;
+    auto& visited_list = search_scratch_.visited_list;
+    hop1.clear();
+    visited_list.clear();
+
+    visited[static_cast<std::size_t>(victim_node)] = 1u;
+    visited_list.push_back(victim_node);
     apply(victim_node, amount);
+
     for (const NavEdge& e1 : edges_from(victim_node)) {
-        apply(e1.to_node, amount * 0.55f);
-        for (const NavEdge& e2 : edges_from(e1.to_node)) {
-            if (e2.to_node != victim_node) {
-                apply(e2.to_node, amount * 0.25f);
-            }
+        const i32 n1 = e1.to_node;
+        if (n1 < 0 || static_cast<std::size_t>(n1) >= nodes_.size() || visited[static_cast<std::size_t>(n1)]) continue;
+        visited[static_cast<std::size_t>(n1)] = 1u;
+        visited_list.push_back(n1);
+        hop1.push_back(n1);
+        apply(n1, amount * 0.55f);
+    }
+    for (i32 n1 : hop1) {
+        for (const NavEdge& e2 : edges_from(n1)) {
+            const i32 n2 = e2.to_node;
+            if (n2 < 0 || static_cast<std::size_t>(n2) >= nodes_.size() || visited[static_cast<std::size_t>(n2)]) continue;
+            visited[static_cast<std::size_t>(n2)] = 1u;
+            visited_list.push_back(n2);
+            apply(n2, amount * 0.25f);
         }
+    }
+    for (i32 idx : visited_list) {
+        visited[static_cast<std::size_t>(idx)] = 0u;
     }
 }
 

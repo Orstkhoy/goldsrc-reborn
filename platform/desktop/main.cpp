@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.10.0.1"
+#define GSR_VERSION_LABEL "v0.10.0.2"
 #endif
 #define GSR_WIDEN_IMPL(x) L##x
 #define GSR_WIDEN(x) GSR_WIDEN_IMPL(x)
@@ -34,6 +34,12 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
+#endif
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -86,8 +92,12 @@ void pace_frame_if_capped(const std::chrono::steady_clock::time_point& frame_sta
                     due.QuadPart = -(sleep_ns / 100); // relative 100ns units
                     if (SetWaitableTimer(s_hi_timer, &due, 0, nullptr, nullptr, FALSE)) {
                         WaitForSingleObject(s_hi_timer, INFINITE);
+                    } else if (rem > std::chrono::milliseconds(16)) {
+                        std::this_thread::sleep_for(rem - std::chrono::milliseconds(16));
                     }
                 }
+            } else if (rem > std::chrono::milliseconds(16)) {
+                std::this_thread::sleep_for(rem - std::chrono::milliseconds(16));
             }
         }
 #else
@@ -266,33 +276,145 @@ void load_desktop_settings(gsr::runtime::Engine& engine) {
     load_per_game_settings(engine);
 }
 
+bool is_allowed_http_url(std::string_view url) noexcept {
+    if (url.empty() || url.size() > 2048u) return false;
+    auto starts_with_ci = [](std::string_view s, std::string_view pfx) -> bool {
+        if (s.size() < pfx.size()) return false;
+        for (std::size_t i = 0; i < pfx.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(s[i])) != pfx[i]) return false;
+        }
+        return true;
+    };
+    if (!starts_with_ci(url, "http://") && !starts_with_ci(url, "https://")) {
+        return false;
+    }
+    for (unsigned char c : url) {
+        if (c < 0x21u || c == 0x7Fu) return false;
+    }
+    return true;
+}
+
+bool is_safe_cli_connect(std::string_view s) noexcept {
+    if (s.empty() || s.size() > 128u) return false;
+    for (unsigned char c : s) {
+        if (!std::isalnum(c) && c != '.' && c != ':' && c != '-' && c != '_') {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string sanitize_cli_name(std::string_view s) {
+    std::string out;
+    out.reserve(std::min<std::size_t>(s.size(), 32u));
+    for (unsigned char c : s) {
+        if (out.size() >= 32u) break;
+        if (c >= 0x20u && c != '"' && c != ';' && c != '\r' && c != '\n') {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    return out;
+}
+
+bool is_safe_cli_exec(std::string_view s) noexcept {
+    if (s.empty() || s.size() > 128u) return false;
+    if (s.find("..") != std::string_view::npos) return false;
+    for (unsigned char c : s) {
+        if (c < 0x20u || c == '"' || c == ';' || c == '|' || c == '&' || c == '$') {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_safe_map_ident(std::string_view name) noexcept {
+    if (name.empty() || name.size() > 64u) return false;
+    if (name.size() > 4u) {
+        const std::string_view tail = name.substr(name.size() - 4u);
+        if (tail[0] == '.' &&
+            std::tolower(static_cast<unsigned char>(tail[1])) == 'b' &&
+            std::tolower(static_cast<unsigned char>(tail[2])) == 's' &&
+            std::tolower(static_cast<unsigned char>(tail[3])) == 'p') {
+            name.remove_suffix(4u);
+        }
+    }
+    if (name.empty()) return false;
+    for (unsigned char c : name) {
+        if (!std::isalnum(c) && c != '_' && c != '-') {
+            return false;
+        }
+    }
+    return true;
+}
+
 void open_url_in_browser(const std::string& url) {
+    if (!is_allowed_http_url(url)) {
+        gsr::core::log_warn("Desktop", "Blocked non-HTTP(S) URL launch.");
+        return;
+    }
 #if defined(_WIN32)
     ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-#elif defined(__APPLE__)
-    const std::string cmd = "open \"" + url + "\" &";
-    (void)std::system(cmd.c_str());
 #else
-    const std::string cmd = "xdg-open \"" + url + "\" >/dev/null 2>&1 &";
-    (void)std::system(cmd.c_str());
+    const char* opener =
+#if defined(__APPLE__)
+        "open";
+#else
+        "xdg-open";
+#endif
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        const pid_t pid2 = ::fork();
+        if (pid2 == 0) {
+            const int devnull = ::open("/dev/null", O_RDWR);
+            if (devnull >= 0) {
+                (void)::dup2(devnull, STDOUT_FILENO);
+                (void)::dup2(devnull, STDERR_FILENO);
+                if (devnull > STDERR_FILENO) ::close(devnull);
+            }
+            char* const argv[] = {
+                const_cast<char*>(opener),
+                const_cast<char*>("--"),
+                const_cast<char*>(url.c_str()),
+                nullptr
+            };
+            ::execvp(opener, argv);
+            ::_exit(127);
+        }
+        ::_exit(0);
+    } else if (pid > 0) {
+        int status = 0;
+        (void)::waitpid(pid, &status, 0);
+    }
 #endif
 }
 
-void copy_text_to_clipboard(const std::string& text) {
 #if defined(_WIN32)
-    if (OpenClipboard(nullptr)) {
-        EmptyClipboard();
-        HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, text.size() + 1);
+void set_win32_clipboard_utf8(HWND owner, const std::string& text) {
+    if (text.empty() || !OpenClipboard(owner)) return;
+    EmptyClipboard();
+    const int wlen = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+    if (wlen > 0) {
+        HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(wlen) * sizeof(wchar_t));
         if (hmem) {
             void* ptr = GlobalLock(hmem);
             if (ptr) {
-                std::memcpy(ptr, text.data(), text.size() + 1);
+                MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, static_cast<LPWSTR>(ptr), wlen);
                 GlobalUnlock(hmem);
-                SetClipboardData(CF_TEXT, hmem);
+                if (!SetClipboardData(CF_UNICODETEXT, hmem)) {
+                    GlobalFree(hmem);
+                }
+            } else {
+                GlobalFree(hmem);
             }
         }
-        CloseClipboard();
     }
+    CloseClipboard();
+}
+#endif
+
+void copy_text_to_clipboard(const std::string& text) {
+#if defined(_WIN32)
+    set_win32_clipboard_utf8(nullptr, text);
 #elif defined(__APPLE__)
     if (FILE* p = popen("pbcopy", "w")) {
         std::fwrite(text.data(), 1, text.size(), p);
@@ -1645,6 +1767,7 @@ struct Win32AppState {
     int raw_dx = 0;
     int raw_dy = 0;
     bool suppress_next_chat_char = false;
+    bool suppress_next_fire = false;
     int team_menu_selected = 1;
     int last_team_choice = 2;
     CameraInputState cam{};
@@ -1816,9 +1939,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     state->engine->set_voice_push_to_talk(false);
                 } else {
                     state->minimized = false;
-                    const gsr::u32 rw = state->is_fullscreen ? static_cast<gsr::u32>(std::max(320, state->applied_width)) : w;
-                    const gsr::u32 rh = state->is_fullscreen ? static_cast<gsr::u32>(std::max(240, state->applied_height)) : h;
-                    state->engine->resize(rw, rh);
+                    state->engine->resize(w, h);
                     if (state->mouse_locked) {
                         RECT rc{};
                         GetClientRect(hwnd, &rc);
@@ -2189,16 +2310,8 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     bool started = false;
                     std::string clip;
                     if (state->engine->handle_vgui_dialog_click(mx, my, started, clip)) {
-                        if (!clip.empty() && OpenClipboard(hwnd)) {
-                            EmptyClipboard();
-                            if (HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, clip.size() + 1)) {
-                                if (void* ptr = GlobalLock(hg)) {
-                                    std::memcpy(ptr, clip.c_str(), clip.size() + 1);
-                                    GlobalUnlock(hg);
-                                    SetClipboardData(CF_TEXT, hg);
-                                }
-                            }
-                            CloseClipboard();
+                        if (!clip.empty()) {
+                            set_win32_clipboard_utf8(hwnd, clip);
                         }
                         if (started) {
                             state->menu.open = false;
@@ -2241,6 +2354,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 }
                 if (!state->mouse_locked && state->engine->has_loaded_world()) {
                     state->want_mouse_lock = true;
+                    state->suppress_next_fire = true;
                     set_win32_mouse_lock(*state, true);
                 }
             }
@@ -2366,6 +2480,16 @@ struct Win32MicCapture {
 int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std::string>& startup_cmds) {
     HINSTANCE hinst = GetModuleHandleW(nullptr);
     const wchar_t* kClassName = L"GoldSrcRebornWindowClass";
+
+    if (HMODULE u32 = GetModuleHandleW(L"user32.dll")) {
+        using SetDpiCtxFn = BOOL(WINAPI*)(HANDLE);
+        auto fn = reinterpret_cast<SetDpiCtxFn>(GetProcAddress(u32, "SetProcessDpiAwarenessContext"));
+        if (fn != nullptr) {
+            (void)fn(reinterpret_cast<HANDLE>(-4)); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        } else {
+            SetProcessDPIAware();
+        }
+    }
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(WNDCLASSEXW);
@@ -2617,7 +2741,10 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
             cmd.crouch   = key_down(VK_CONTROL) || key_down('C');
             cmd.sprint   = key_down(VK_SHIFT);
             cmd.use      = key_down('E');
-            cmd.fire     = key_down(VK_LBUTTON) || key_down(VK_RETURN);
+            if (!key_down(VK_LBUTTON)) {
+                state.suppress_next_fire = false;
+            }
+            cmd.fire     = (!state.suppress_next_fire && key_down(VK_LBUTTON)) || key_down(VK_RETURN);
             cmd.alt_fire = key_down(VK_RBUTTON);
             cmd.reload   = key_down('R');
             engine.set_scoreboard_visible(key_down(VK_TAB));
@@ -2793,6 +2920,8 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
     bool running = true;
     bool is_fullscreen = false;
     bool x11_focused = true;
+    bool x11_mapped = true;
+    bool x11_skip_next_motion = false;
     bool k_w = false, k_s = false, k_a = false, k_d = false, k_sp = false, k_ctrl = false, k_sh = false, k_use = false;
     bool k_fire = false, k_alt_fire = false, k_reload = false;
     bool x11_cursor_hidden = false;
@@ -2842,6 +2971,12 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                 x11_focused = false;
                 clear_held_inputs();
                 key_down.fill(false);
+            } else if (ev.type == UnmapNotify) {
+                x11_mapped = false;
+                clear_held_inputs();
+                key_down.fill(false);
+            } else if (ev.type == MapNotify) {
+                x11_mapped = true;
             } else if (ev.type == KeyRelease) {
                 // Filter synthetic KeyRelease+KeyPress auto-repeat pairs so held movement doesn't stutter
                 // and discrete toggles / Escape can detect repeats via key_down[keycode].
@@ -3130,7 +3265,9 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                             }
                         }
                     } else if (!is_gameplay_overlay_open(engine)) {
-                        k_fire = true;
+                        if (x11_cursor_hidden) {
+                            k_fire = true;
+                        }
                     }
                 }
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button1) {
@@ -3168,22 +3305,25 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                         menu.selected = hit;
                         menu.sync_to_engine(engine);
                     }
-                } else if (engine.has_loaded_world() && x11_focused && !is_gameplay_overlay_open(engine)) {
+                } else if (engine.has_loaded_world() && x11_focused && x11_cursor_hidden && !is_gameplay_overlay_open(engine)) {
                     const int cx = static_cast<int>(cur_w / 2);
                     const int cy = static_cast<int>(cur_h / 2);
                     if (ev.xmotion.x == cx && ev.xmotion.y == cy) {
                         // Ignore synthetic MotionNotify produced by XWarpPointer
                         continue;
                     }
-                    const int dx = ev.xmotion.x - cx;
-                    const int dy = ev.xmotion.y - cy;
-                    if (std::abs(dx) <= 300 && std::abs(dy) <= 300) {
-                        const gsr::f32 sens = engine.console().get_float("sensitivity", 3.0f);
-                        const gsr::f32 inv_y = engine.console().get_bool("m_invert_y", false) ? -1.0f : 1.0f;
-                        const gsr::f32 scale = 0.00075f * sens;
-                        cam.yaw += static_cast<gsr::f32>(dx) * scale;
-                        cam.pitch = std::clamp(cam.pitch - static_cast<gsr::f32>(dy) * scale * inv_y, -1.50f, 1.50f);
+                    if (x11_skip_next_motion) {
+                        x11_skip_next_motion = false;
+                        XWarpPointer(dpy, None, win, 0, 0, 0, 0, cx, cy);
+                        continue;
                     }
+                    const int dx = std::clamp(ev.xmotion.x - cx, -512, 512);
+                    const int dy = std::clamp(ev.xmotion.y - cy, -512, 512);
+                    const gsr::f32 sens = engine.console().get_float("sensitivity", 3.0f);
+                    const gsr::f32 inv_y = engine.console().get_bool("m_invert_y", false) ? -1.0f : 1.0f;
+                    const gsr::f32 scale = 0.00075f * sens;
+                    cam.yaw += static_cast<gsr::f32>(dx) * scale;
+                    cam.pitch = std::clamp(cam.pitch - static_cast<gsr::f32>(dy) * scale * inv_y, -1.50f, 1.50f);
                     XWarpPointer(dpy, None, win, 0, 0, 0, 0, cx, cy);
                 }
             }
@@ -3250,11 +3390,16 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
         if (want_x11_hide != x11_cursor_hidden) {
             x11_cursor_hidden = want_x11_hide;
             if (x11_cursor_hidden) {
+                x11_skip_next_motion = true;
                 XDefineCursor(dpy, win, blank_cursor);
                 XWarpPointer(dpy, None, win, 0, 0, 0, 0, static_cast<int>(cur_w / 2), static_cast<int>(cur_h / 2));
             } else {
                 XUndefineCursor(dpy, win);
             }
+        }
+        if (!x11_mapped) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            continue;
         }
         if (!menu.open && engine.has_loaded_world()) {
             engine.step_player(cmd, dt);
@@ -3349,9 +3494,17 @@ int main(int argc, char** argv) {
             }
             startup_cmds.push_back("port " + std::to_string(listen_port));
         } else if (arg.starts_with("--connect=")) {
-            startup_cmds.push_back("connect " + std::string(arg.substr(10)));
+            const std::string_view val = arg.substr(10);
+            if (is_safe_cli_connect(val)) {
+                startup_cmds.push_back("connect " + std::string(val));
+            } else {
+                gsr::core::log_warn("Desktop", "Ignoring unsafe --connect value");
+            }
         } else if (arg.starts_with("--name=")) {
-            startup_cmds.push_back("name \"" + std::string(arg.substr(7)) + "\"");
+            const std::string clean_name = sanitize_cli_name(arg.substr(7));
+            if (!clean_name.empty()) {
+                startup_cmds.push_back("name \"" + clean_name + "\"");
+            }
         } else if (arg.starts_with("--map=")) {
             config.initial_map_path = std::string(arg.substr(6));
         } else if (arg.starts_with("--server-dll=")) {
@@ -3361,7 +3514,12 @@ int main(int argc, char** argv) {
         } else if (arg.starts_with("--cmd=")) {
             startup_cmds.emplace_back(arg.substr(6));
         } else if (arg.starts_with("--exec=")) {
-            startup_cmds.push_back("exec \"" + std::string(arg.substr(7)) + "\"");
+            const std::string_view val = arg.substr(7);
+            if (is_safe_cli_exec(val)) {
+                startup_cmds.push_back("exec \"" + std::string(val) + "\"");
+            } else {
+                gsr::core::log_warn("Desktop", "Ignoring unsafe --exec value");
+            }
         } else if (arg.starts_with("--game=")) {
             config.game_dir = std::string(arg.substr(7));
         } else if (arg.starts_with("--base=")) {
@@ -3482,11 +3640,15 @@ int main(int argc, char** argv) {
             engine.net_server().set_world_entity_states(std::move(net_ents));
             engine.net_server().tick(engine.collision(), now_s, dt);
             if (auto next_map = engine.net_server().take_pending_map_change()) {
-                gsr::core::log_info("Dedicated", "Changing map to: " + *next_map);
-                engine.execute_command("map " + *next_map);
-                const auto& wi = engine.loaded_world_info();
-                engine.net_server().set_map_info(wi.map_name, wi.spawn_position, wi.spawn_yaw_radians);
-                engine.net_server().restart_match();
+                if (is_safe_map_ident(*next_map)) {
+                    gsr::core::log_info("Dedicated", "Changing map to: " + *next_map);
+                    engine.execute_command("map " + *next_map);
+                    const auto& wi = engine.loaded_world_info();
+                    engine.net_server().set_map_info(wi.map_name, wi.spawn_position, wi.spawn_yaw_radians);
+                    engine.net_server().restart_match();
+                } else {
+                    gsr::core::log_warn("Dedicated", "Rejected unsafe pending map change: " + *next_map);
+                }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
         }

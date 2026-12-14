@@ -47,6 +47,24 @@ void main() {
         shimmer = 0.92 + 0.08 * sin(in_world_pos.x * 0.05 + in_world_pos.z * 0.05 + t * 1.6);
     }
 
+    // Flag 5: GoldSrc MDL v10 Studio Model (translucent / additive submodels)
+    if (in_flags > 4.5 && in_flags < 6.0) {
+        vec4 skin = texture(g_diffuse, sample_uv);
+        if (skin.a < 0.01) {
+            discard;
+        }
+        float ndl = max(dot(safe_normalize(in_normal), normalize(vec3(0.45, 0.85, 0.35))), 0.0);
+        float muzzle = (pc.params.w < -0.01) ? abs(pc.params.w) : 0.0;
+        float flashlight_amt = (pc.params.y >= 1.5) ? 1.0 : 0.0;
+        vec3 studio_light = vec3(0.38, 0.40, 0.44)
+                          + vec3(0.85, 0.80, 0.72) * ndl
+                          + vec3(1.10, 0.78, 0.35) * muzzle;
+        studio_light += eval_flashlight(flashlight_amt);
+        float out_alpha = (pc.params.w < -0.01) ? skin.a : (skin.a * pc.params.w);
+        out_frag_color = vec4(clamp(skin.rgb * studio_light, 0.0, 1.0), out_alpha);
+        return;
+    }
+
     vec4 albedo = texture(g_diffuse, sample_uv);
 
     // Flag 2: Alpha-masked GoldSrc '{' textures

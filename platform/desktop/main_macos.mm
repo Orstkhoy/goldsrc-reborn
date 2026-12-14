@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.10.0.1"
+#define GSR_VERSION_LABEL "v0.10.0.2"
 #endif
 
 #if __has_feature(modules)
@@ -957,6 +957,7 @@ struct MacHostBridge {
     CAMetalLayer* metal_layer = nil;
     bool running = true;
     bool focused = true;
+    bool minimized = false;
     bool is_fullscreen = false;
     bool needs_clear_keys = false;
     gsr::u32 logical_w = 1280u;
@@ -1065,6 +1066,22 @@ struct MacHostBridge {
     }
 }
 
+- (void)windowDidMiniaturize:(NSNotification*)notification {
+    (void)notification;
+    if (self.bridge != nullptr) {
+        self.bridge->minimized = true;
+        self.bridge->focused = false;
+        self.bridge->needs_clear_keys = true;
+    }
+}
+
+- (void)windowDidDeminiaturize:(NSNotification*)notification {
+    (void)notification;
+    if (self.bridge != nullptr) {
+        self.bridge->minimized = false;
+    }
+}
+
 - (void)windowDidEnterFullScreen:(NSNotification*)notification {
     NSWindow* win = static_cast<NSWindow*>(notification.object);
     if (self.bridge != nullptr) {
@@ -1103,7 +1120,10 @@ int run_macos_windowed(
     const std::vector<std::string>& startup_cmds,
     gsr::u32 init_width,
     gsr::u32 init_height,
-    bool init_fullscreen
+    bool init_fullscreen,
+    bool cli_width_override,
+    bool cli_height_override,
+    bool cli_fullscreen_override
 ) {
     @autoreleasepool {
         NSApplication* app = [NSApplication sharedApplication];
@@ -1193,11 +1213,15 @@ int run_macos_windowed(
         bridge.engine = &engine;
 
         load_desktop_settings(engine, init_width, init_height, init_fullscreen);
-        if (init_fullscreen) {
-            engine.console().set_cvar("r_fullscreen", "1");
+        if (cli_fullscreen_override) {
+            engine.console().set_cvar("r_fullscreen", init_fullscreen ? "1" : "0");
         }
-        engine.console().set_cvar("r_width", std::to_string(init_width));
-        engine.console().set_cvar("r_height", std::to_string(init_height));
+        if (cli_width_override) {
+            engine.console().set_cvar("r_width", std::to_string(init_width));
+        }
+        if (cli_height_override) {
+            engine.console().set_cvar("r_height", std::to_string(init_height));
+        }
 
         for (const auto& scmd : startup_cmds) {
             engine.execute_command(scmd);
@@ -1214,7 +1238,7 @@ int run_macos_windowed(
         menu.sync_to_engine(engine);
 
         bool k_w = false, k_s = false, k_a = false, k_d = false;
-        bool k_sp = false, k_ctrl = false, k_sh = false;
+        bool k_sp = false, k_c_crouch = false, k_ctrl_mod = false, k_sh = false;
         bool k_use = false, k_fire = false, k_alt_fire = false, k_reload = false;
         int team_menu_selected = 0;
         int last_team_choice = 2;
@@ -1222,7 +1246,7 @@ int run_macos_windowed(
 
         auto clear_held_inputs = [&]() {
             k_w = k_s = k_a = k_d = false;
-            k_sp = k_ctrl = k_sh = false;
+            k_sp = k_c_crouch = k_ctrl_mod = k_sh = false;
             k_use = k_fire = k_alt_fire = k_reload = false;
             engine.set_scoreboard_visible(false);
             engine.set_voice_push_to_talk(false);
@@ -1375,6 +1399,30 @@ int run_macos_windowed(
                             } else if (kc == kMacKeyDown) {
                                 ++menu.selected;
                                 menu.sync_to_engine(engine);
+                            } else if (kc == kMacKeyLeft) {
+                                if (menu.page == MacMenuController::Page::Maps && menu.map_page > 0) {
+                                    --menu.map_page;
+                                    menu.selected = 0;
+                                    menu.sync_to_engine(engine);
+                                }
+                            } else if (kc == kMacKeyRight) {
+                                if (menu.page == MacMenuController::Page::Maps) {
+                                    ++menu.map_page;
+                                    menu.selected = 0;
+                                    menu.sync_to_engine(engine);
+                                } else if (menu.page == MacMenuController::Page::Settings ||
+                                           menu.page == MacMenuController::Page::Graphics ||
+                                           menu.page == MacMenuController::Page::HostServer) {
+                                    const auto& items = engine.main_menu_state().items;
+                                    if (menu.selected >= 0 && static_cast<std::size_t>(menu.selected) < items.size()) {
+                                        const std::string& cur_item = items[static_cast<std::size_t>(menu.selected)];
+                                        if (cur_item != "BACK" && cur_item != "START LAN SERVER" &&
+                                            cur_item != "SAVE SETTINGS" && cur_item != "GRAPHICS SETTINGS..." &&
+                                            cur_item != "DUMP VIEWMODEL INFO (LOG)" && cur_item != "RESET VIEWMODEL DEFAULTS") {
+                                            (void)menu.activate_selected(engine, cam, pick_folder_cb);
+                                        }
+                                    }
+                                }
                             } else if ((kc == kMacKeyReturn || kc == kMacKeyKpEnter) && !is_repeat) {
                                 if (menu.activate_selected(engine, cam, pick_folder_cb)) {
                                     bridge.running = false;
@@ -1456,7 +1504,7 @@ int run_macos_windowed(
                             if (kc == kMacKeyE) k_use = true;
                             if (kc == kMacKeyR) k_reload = true;
                             if (kc == kMacKeyReturn) k_fire = true;
-                            if (kc == kMacKeyC) k_ctrl = true;
+                            if (kc == kMacKeyC) k_c_crouch = true;
                             if (kc == kMacKeyTab) engine.set_scoreboard_visible(true);
                         }
                         continue; // Consumed keyDown (prevents macOS system alert beep)
@@ -1470,14 +1518,14 @@ int run_macos_windowed(
                         if (kc == kMacKeyE) k_use = false;
                         if (kc == kMacKeyR) k_reload = false;
                         if (kc == kMacKeyReturn) k_fire = false;
-                        if (kc == kMacKeyC) k_ctrl = false;
+                        if (kc == kMacKeyC) k_c_crouch = false;
                         if (kc == kMacKeyK) engine.set_voice_push_to_talk(false);
                         if (kc == kMacKeyTab) engine.set_scoreboard_visible(false);
                         continue;
                     } else if (type == NSEventTypeFlagsChanged) {
                         const NSEventModifierFlags mods = event.modifierFlags;
                         k_sh = (mods & NSEventModifierFlagShift) != 0;
-                        k_ctrl = (mods & NSEventModifierFlagControl) != 0;
+                        k_ctrl_mod = (mods & NSEventModifierFlagControl) != 0;
                         continue;
                     } else if (type == NSEventTypeLeftMouseDown) {
                         if (!engine.is_console_overlay_open()) {
@@ -1573,6 +1621,13 @@ int run_macos_windowed(
                     }
                 }
 
+                if (bridge.minimized) {
+                    set_cursor_capture(false);
+                    last_time = std::chrono::steady_clock::now();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                    continue;
+                }
+
                 const auto now = std::chrono::steady_clock::now();
                 const float dt = std::min(0.05f, std::chrono::duration<float>(now - last_time).count());
                 last_time = now;
@@ -1583,9 +1638,10 @@ int run_macos_windowed(
                 if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
                     cmd.forward = (k_w ? 1.0f : 0.0f) - (k_s ? 1.0f : 0.0f);
                     cmd.right = (k_d ? 1.0f : 0.0f) - (k_a ? 1.0f : 0.0f);
-                    cmd.up = (k_sp ? 1.0f : 0.0f) - (k_ctrl ? 1.0f : 0.0f);
+                    const bool crouch_held = k_c_crouch || k_ctrl_mod;
+                    cmd.up = (k_sp ? 1.0f : 0.0f) - (crouch_held ? 1.0f : 0.0f);
                     cmd.jump = k_sp;
-                    cmd.crouch = k_ctrl;
+                    cmd.crouch = crouch_held;
                     cmd.sprint = k_sh;
                     cmd.use = k_use;
                     cmd.fire = k_fire;
@@ -1663,6 +1719,9 @@ int main(int argc, char** argv) {
     bool headless = false;
     bool dedicated = false;
     bool cli_backend_override = false;
+    bool cli_fullscreen_override = false;
+    bool cli_width_override = false;
+    bool cli_height_override = false;
     bool fullscreen = false;
     gsr::u32 width = 1280u;
     gsr::u32 height = 720u;
@@ -1696,11 +1755,13 @@ int main(int argc, char** argv) {
             cli_backend_override = true;
         } else if (arg == "--fullscreen") {
             fullscreen = true;
+            cli_fullscreen_override = true;
         } else if (arg.starts_with("--width=")) {
             try {
                 const int parsed = std::stoi(std::string(arg.substr(8)));
                 if (parsed >= 320 && parsed <= 7680) {
                     width = static_cast<gsr::u32>(parsed);
+                    cli_width_override = true;
                 }
             } catch (...) {
                 gsr::core::log_warn("macOS", "Ignoring invalid --width value");
@@ -1710,6 +1771,7 @@ int main(int argc, char** argv) {
                 const int parsed = std::stoi(std::string(arg.substr(9)));
                 if (parsed >= 240 && parsed <= 4320) {
                     height = static_cast<gsr::u32>(parsed);
+                    cli_height_override = true;
                 }
             } catch (...) {
                 gsr::core::log_warn("macOS", "Ignoring invalid --height value");
@@ -1768,7 +1830,16 @@ int main(int argc, char** argv) {
     }
 
     if (!headless) {
-        return run_macos_windowed(std::move(config), startup_cmds, width, height, fullscreen);
+        return run_macos_windowed(
+            std::move(config),
+            startup_cmds,
+            width,
+            height,
+            fullscreen,
+            cli_width_override,
+            cli_height_override,
+            cli_fullscreen_override
+        );
     }
 
     if (dedicated && config.initial_map_path.empty()) {

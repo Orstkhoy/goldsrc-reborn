@@ -401,25 +401,30 @@ CreateServerHit hit_test_create_server_dialog(
     if (L.tab_cpu.contains(mx, my)) return {CreateServerHitKind::TabCpuOptions};
 
     if (state.active_tab == 0) {
-        if (state.map_dropdown_open && L.map_list.contains(mx, my) && !state.maps.empty()) {
-            const int visible_rows = 7;
-            const f32 item_h = L.map_list.h / static_cast<f32>(visible_rows);
-            const int r = static_cast<int>((my - L.map_list.y) / item_h);
-            const int idx = state.map_scroll_offset + std::clamp(r, 0, visible_rows - 1);
-            if (idx >= 0 && idx < static_cast<int>(state.maps.size())) {
-                return {CreateServerHitKind::MapDropdownItem, idx};
+        if (state.map_dropdown_open && L.map_list.contains(mx, my)) {
+            if (!state.maps.empty()) {
+                const int visible_rows = 7;
+                const f32 item_h = L.map_list.h / static_cast<f32>(visible_rows);
+                const int r = static_cast<int>((my - L.map_list.y) / item_h);
+                const int idx = state.map_scroll_offset + std::clamp(r, 0, visible_rows - 1);
+                if (idx >= 0 && idx < static_cast<int>(state.maps.size())) {
+                    return {CreateServerHitKind::MapDropdownItem, idx};
+                }
             }
+            return {};
         }
         if (L.map_dropdown.contains(mx, my)) return {CreateServerHitKind::MapDropdownToggle};
         Rect chk_row = {L.chk_bots.x, L.chk_bots.y - 2.0f, 340.0f * L.ui_s, L.chk_bots.h + 4.0f};
         if (chk_row.contains(mx, my)) return {CreateServerHitKind::IncludeBotsCheckbox};
-        if (L.bot_minus.contains(mx, my)) return {CreateServerHitKind::BotCountMinus};
-        if (L.bot_plus.contains(mx, my)) return {CreateServerHitKind::BotCountPlus};
-        if (L.bot_box.contains(mx, my)) return {CreateServerHitKind::BotCountField};
-        for (int i = 0; i < 4; ++i) {
-            Rect rr = {L.rad_diff[i].x, L.rad_diff[i].y - 2.0f, 160.0f * L.ui_s, L.rad_diff[i].h + 6.0f};
-            if (rr.contains(mx, my)) {
-                return {static_cast<CreateServerHitKind>(static_cast<u8>(CreateServerHitKind::DifficultyEasy) + i)};
+        if (state.include_bots) {
+            if (L.bot_minus.contains(mx, my)) return {CreateServerHitKind::BotCountMinus};
+            if (L.bot_plus.contains(mx, my)) return {CreateServerHitKind::BotCountPlus};
+            if (L.bot_box.contains(mx, my)) return {CreateServerHitKind::BotCountField};
+            for (int i = 0; i < 4; ++i) {
+                Rect rr = {L.rad_diff[i].x, L.rad_diff[i].y - 2.0f, 160.0f * L.ui_s, L.rad_diff[i].h + 6.0f};
+                if (rr.contains(mx, my)) {
+                    return {static_cast<CreateServerHitKind>(static_cast<u8>(CreateServerHitKind::DifficultyEasy) + i)};
+                }
             }
         }
     } else if (state.active_tab == 1) {
@@ -763,7 +768,19 @@ ServerBrowserHit hit_test_server_browser_dialog(
     if (L.table_area.contains(mx, my)) {
         const int r = static_cast<int>((my - L.table_area.y - 2.0f) / L.row_h);
         if (r >= 0 && r < L.max_visible_rows) {
-            return {ServerBrowserHitKind::ServerRow, state.scroll_offset + r};
+            int filtered_count = 0;
+            for (const auto& row : state.rows) {
+                if (state.filter_not_full && row.max_players > 0 && row.players >= row.max_players) continue;
+                if (state.filter_has_players && row.players == 0) continue;
+                if (state.filter_no_password && row.password_protected) continue;
+                if (state.max_latency_ms > 0 && row.ping_ms > static_cast<u16>(state.max_latency_ms)) continue;
+                if (!state.map_filter.empty() && !contains_ci(row.map_name, state.map_filter)) continue;
+                ++filtered_count;
+            }
+            const int idx = state.scroll_offset + r;
+            if (idx >= 0 && idx < filtered_count) {
+                return {ServerBrowserHitKind::ServerRow, idx};
+            }
         }
     }
     if (L.filter_map.contains(mx, my)) return {ServerBrowserHitKind::FilterMapField};

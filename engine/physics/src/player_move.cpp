@@ -13,7 +13,7 @@ namespace {
 constexpr f32 kCrouchSpeed      = 130.0f;
 constexpr f32 kAirWishCap       = 30.0f;  // Classic Quake/GoldSrc 30 ups air-strafe cap!
 constexpr f32 kJumpVelocity     = 268.328f;
-constexpr f32 kOverbounce       = 1.001f;
+constexpr f32 kOverbounce       = 1.0f;
 constexpr f32 kEyeStand         = 28.0f;
 constexpr f32 kEyeCrouch        = 12.0f;
 constexpr f32 kLadderMaxSpeed   = 200.0f;
@@ -192,12 +192,13 @@ void PlayerMove::categorize_position(const BspCollisionWorld& world) noexcept {
     on_ground_ = (tr.fraction < 1.0f && tr.plane_normal.z >= 0.7f);
 }
 
-void PlayerMove::fly_move(const BspCollisionWorld& world, f32 dt) noexcept {
+bool PlayerMove::fly_move(const BspCollisionWorld& world, f32 dt) noexcept {
     const u32 hull = crouching_ ? 3u : 1u;
     Vec3 original_vel = velocity_;
     const Vec3 primal_vel = velocity_;
     std::array<Vec3, 5> planes{};
     int num_planes = 0;
+    bool hit_anything = false;
     f32 time_left = dt;
 
     for (int bump = 0; bump < 4; ++bump) {
@@ -211,6 +212,7 @@ void PlayerMove::fly_move(const BspCollisionWorld& world, f32 dt) noexcept {
 
         const TraceResult tr = world.trace_hull(origin_, end, hull);
         if (tr.all_solid) {
+            hit_anything = true;
             constexpr std::array<Vec3, 18> kNudgeOffsets = {{
                 {0.0f, 0.0f, 1.0f},  {0.0f, 0.0f, 2.0f},  {0.0f, 0.0f, 4.0f},
                 {1.0f, 0.0f, 0.0f},  {-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f},  {0.0f, -1.0f, 0.0f},
@@ -230,7 +232,7 @@ void PlayerMove::fly_move(const BspCollisionWorld& world, f32 dt) noexcept {
             }
             if (!nudged) {
                 velocity_ = {0.0f, 0.0f, 0.0f};
-                return;
+                return true;
             }
             continue;
         }
@@ -244,6 +246,7 @@ void PlayerMove::fly_move(const BspCollisionWorld& world, f32 dt) noexcept {
             break;
         }
 
+        hit_anything = true;
         time_left -= time_left * tr.fraction;
 
         if (num_planes < 5) {
@@ -285,53 +288,50 @@ void PlayerMove::fly_move(const BspCollisionWorld& world, f32 dt) noexcept {
             break;
         }
     }
+    return hit_anything;
 }
 
 void PlayerMove::step_slide_move(const BspCollisionWorld& world, f32 dt) noexcept {
     const Vec3 start_org = origin_;
     const Vec3 start_vel = velocity_;
-
-    fly_move(world, dt);
-
-    const Vec3 down_org = origin_;
-    const Vec3 down_vel = velocity_;
-
     const u32 hull = crouching_ ? 3u : 1u;
     const f32 step_size = std::clamp(params_.sv_stepsize, 1.0f, 4096.0f);
-    const Vec3 up_dest{start_org.x, start_org.y, start_org.z + step_size};
-    const TraceResult up_tr = world.trace_hull(start_org, up_dest, hull);
-    if (up_tr.all_solid || up_tr.start_solid) {
-        return;
-    }
 
-    const f32 step_gained = up_tr.end_pos.z - start_org.z;
-    if (step_gained <= 0.0f) {
-        return;
-    }
+    if (fly_move(world, dt)) {
+        const Vec3 down_org = origin_;
+        const Vec3 down_vel = velocity_;
 
-    origin_ = up_tr.end_pos;
-    velocity_ = start_vel;
-    fly_move(world, dt);
+        const Vec3 up_dest{start_org.x, start_org.y, start_org.z + step_size};
+        const TraceResult up_tr = world.trace_hull(start_org, up_dest, hull);
+        if (!up_tr.all_solid && !up_tr.start_solid) {
+            const f32 step_gained = up_tr.end_pos.z - start_org.z;
+            if (step_gained > 0.0f) {
+                origin_ = up_tr.end_pos;
+                velocity_ = start_vel;
+                fly_move(world, dt);
 
-    const Vec3 drop_dest{origin_.x, origin_.y, origin_.z - (step_gained + 1.0f)};
-    const TraceResult down_tr = world.trace_hull(origin_, drop_dest, hull);
-    if (down_tr.all_solid || down_tr.start_solid || down_tr.fraction >= 1.0f || down_tr.plane_normal.z < 0.7f) {
-        origin_ = down_org;
-        velocity_ = down_vel;
-        return;
-    }
-    origin_ = down_tr.end_pos;
+                const Vec3 drop_dest{origin_.x, origin_.y, origin_.z - (step_gained + 1.0f)};
+                const TraceResult down_tr = world.trace_hull(origin_, drop_dest, hull);
+                if (down_tr.all_solid || down_tr.start_solid || down_tr.fraction >= 1.0f || down_tr.plane_normal.z < 0.7f) {
+                    origin_ = down_org;
+                    velocity_ = down_vel;
+                } else {
+                    origin_ = down_tr.end_pos;
 
-    const f32 down_dist = (down_org.x - start_org.x) * (down_org.x - start_org.x) +
-                          (down_org.y - start_org.y) * (down_org.y - start_org.y);
-    const f32 step_dist = (origin_.x - start_org.x) * (origin_.x - start_org.x) +
-                          (origin_.y - start_org.y) * (origin_.y - start_org.y);
+                    const f32 down_dist = (down_org.x - start_org.x) * (down_org.x - start_org.x) +
+                                          (down_org.y - start_org.y) * (down_org.y - start_org.y);
+                    const f32 step_dist = (origin_.x - start_org.x) * (origin_.x - start_org.x) +
+                                          (origin_.y - start_org.y) * (origin_.y - start_org.y);
 
-    if (down_dist >= step_dist) {
-        origin_ = down_org;
-        velocity_ = down_vel;
-    } else {
-        velocity_.z = down_vel.z;
+                    if (down_dist >= step_dist) {
+                        origin_ = down_org;
+                        velocity_ = down_vel;
+                    } else {
+                        velocity_.z = down_vel.z;
+                    }
+                }
+            }
+        }
     }
 
     // GoldSrc PM_WalkMove ramp adhesion (#20): when walking on/down a walkable slope
@@ -500,10 +500,23 @@ void PlayerMove::check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept {
     last_events_.jumped = true;
 }
 
-void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept {
+void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& raw_cmd, f32 dt) noexcept {
     last_events_ = {};
     if (!std::isfinite(dt) || dt <= 0.0f) return;
     dt = std::min(dt, 0.05f);
+
+    MoveCommand cmd = raw_cmd;
+    auto clean_axis = [](f32 v) noexcept -> f32 {
+        return std::isfinite(v) ? std::clamp(v, -1.0f, 1.0f) : 0.0f;
+    };
+    auto clean_angle = [](f32 v) noexcept -> f32 {
+        return std::isfinite(v) ? v : 0.0f;
+    };
+    cmd.forward = clean_axis(cmd.forward);
+    cmd.right   = clean_axis(cmd.right);
+    cmd.up      = clean_axis(cmd.up);
+    cmd.yaw     = clean_angle(cmd.yaw);
+    cmd.pitch   = clean_angle(cmd.pitch);
 
     if (noclip_ || !world.valid()) {
         step_noclip(cmd, dt);
@@ -687,16 +700,28 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
 
     const Vec3 before = origin_;
 
+    const bool has_base_vel =
+        (base_velocity_.x * base_velocity_.x +
+         base_velocity_.y * base_velocity_.y +
+         base_velocity_.z * base_velocity_.z) > 1e-6f;
+
     if (on_ground_) {
         apply_friction(dt);
         accelerate(wish_dir, wish_speed, effective_accelerate(), dt);
         velocity_.z = 0.0f;
-        if (wish_speed < 1e-3f &&
+        if (!has_base_vel &&
+            wish_speed < 1e-3f &&
             (velocity_.x * velocity_.x + velocity_.y * velocity_.y) < 1.0f) {
             velocity_.x = 0.0f;
             velocity_.y = 0.0f;
         } else {
+            velocity_.x += base_velocity_.x;
+            velocity_.y += base_velocity_.y;
+            velocity_.z += base_velocity_.z;
             step_slide_move(world, dt);
+            velocity_.x -= base_velocity_.x;
+            velocity_.y -= base_velocity_.y;
+            velocity_.z -= base_velocity_.z;
         }
 
         const f32 dxy = std::sqrt(
@@ -719,7 +744,13 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
         velocity_.z -= eff_grav * dt * 0.5f;
         prev_vz = velocity_.z;
         air_accelerate(wish_dir, wish_speed, effective_air_accelerate(), dt);
+        velocity_.x += base_velocity_.x;
+        velocity_.y += base_velocity_.y;
+        velocity_.z += base_velocity_.z;
         fly_move(world, dt);
+        velocity_.x -= base_velocity_.x;
+        velocity_.y -= base_velocity_.y;
+        velocity_.z -= base_velocity_.z;
         velocity_.z -= eff_grav * dt * 0.5f;
     }
 
@@ -757,6 +788,7 @@ bool PlayerMove::resolve_moving_solid_push(const BspCollisionWorld& world, Vec3 
     const TraceResult tr = world.trace_hull(cand, cand, hull);
     if (!tr.start_solid && !tr.all_solid) {
         origin_ = cand;
+        prev_origin_ = origin_;
         return true;
     }
     // Fallback: step slightly further along mover delta (up to 2x) to clear fast walls
@@ -768,6 +800,7 @@ bool PlayerMove::resolve_moving_solid_push(const BspCollisionWorld& world, Vec3 
     const TraceResult tr2 = world.trace_hull(cand2, cand2, hull);
     if (!tr2.start_solid && !tr2.all_solid) {
         origin_ = cand2;
+        prev_origin_ = origin_;
         return true;
     }
     return false;

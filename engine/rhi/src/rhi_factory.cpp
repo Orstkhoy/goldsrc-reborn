@@ -83,7 +83,8 @@ TranslucentDrawOrder sort_translucent_back_to_front(
         std::size_t idx = 0;
         f32 dist_sq = 0.0f;
     };
-    std::vector<AlphaEntry> alphas;
+    thread_local std::vector<AlphaEntry> alphas;
+    alphas.clear();
     for (std::size_t i = 0; i < batches.size(); ++i) {
         const auto& b = batches[i];
         if (b.blend_mode == 1u) {

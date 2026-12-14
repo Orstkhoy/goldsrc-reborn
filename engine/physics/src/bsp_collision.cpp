@@ -41,13 +41,33 @@ f32 plane_distance(Vec3 normal, f32 dist, i32 type, Vec3 p) noexcept {
 }
 
 Vec3 hull_half_extents(u32 hull_index) noexcept {
-    if (hull_index == 3u) {
-        return {16.0f, 16.0f, 18.0f}; // Hull 3: crouching player (32x32x36)
-    }
     if (hull_index == 0u) {
         return {0.0f, 0.0f, 0.0f};    // Hull 0: point trace
     }
+    if (hull_index == 2u) {
+        return {32.0f, 32.0f, 32.0f}; // Hull 2: large monster / big hull (64x64x64)
+    }
+    if (hull_index == 3u) {
+        return {16.0f, 16.0f, 18.0f}; // Hull 3: crouching player (32x32x36)
+    }
     return {16.0f, 16.0f, 36.0f};     // Hull 1: standing player (32x32x72)
+}
+
+Vec3 world_to_local_solid(const DynamicSolidBox& box, Vec3 w) noexcept {
+    const bool has_yaw = std::abs(box.hull_yaw_radians) > 1e-4f;
+    const f32 dx = w.x - box.hull_offset_goldsrc.x - box.hull_pivot_goldsrc.x;
+    const f32 dy = w.y - box.hull_offset_goldsrc.y - box.hull_pivot_goldsrc.y;
+    const f32 dz = w.z - box.hull_offset_goldsrc.z;
+    if (!has_yaw) {
+        return {dx + box.hull_pivot_goldsrc.x, dy + box.hull_pivot_goldsrc.y, dz};
+    }
+    const f32 cy = std::cos(box.hull_yaw_radians);
+    const f32 sy = std::sin(box.hull_yaw_radians);
+    return {
+        box.hull_pivot_goldsrc.x + dx * cy + dy * sy,
+        box.hull_pivot_goldsrc.y - dx * sy + dy * cy,
+        dz
+    };
 }
 
 bool point_in_aabb(Vec3 p, Vec3 mn, Vec3 mx) noexcept {
@@ -246,6 +266,9 @@ i32 BspCollisionWorld::point_contents(Vec3 point_goldsrc, u32 hull_index) const 
         if (hull_index == 0u && head_nodes_[0] >= 0 &&
             static_cast<std::size_t>(head_nodes_[0]) < clipnodes_.size()) {
             h = 0u;
+        } else if (hull_index == 2u && head_nodes_[2] >= 0 &&
+                   static_cast<std::size_t>(head_nodes_[2]) < clipnodes_.size()) {
+            h = 2u;
         } else if (hull_index == 3u && head_nodes_[3] >= 0 &&
                    static_cast<std::size_t>(head_nodes_[3]) < clipnodes_.size()) {
             h = 3u;
@@ -258,6 +281,27 @@ i32 BspCollisionWorld::point_contents(Vec3 point_goldsrc, u32 hull_index) const 
     if (!dynamic_solids_.empty()) {
         const Vec3 ext = hull_half_extents(hull_index);
         for (const auto& box : dynamic_solids_) {
+            if (valid_ && box.model_index > 0u && box.model_index < model_head_nodes_.size()) {
+                const auto& mh = model_head_nodes_[box.model_index];
+                u32 h = 1u;
+                if (hull_index == 0u && mh[0] >= 0 && static_cast<std::size_t>(mh[0]) < clipnodes_.size()) {
+                    h = 0u;
+                } else if (hull_index == 2u && mh[2] >= 0 && static_cast<std::size_t>(mh[2]) < clipnodes_.size()) {
+                    h = 2u;
+                } else if (hull_index == 3u && mh[3] >= 0 && static_cast<std::size_t>(mh[3]) < clipnodes_.size()) {
+                    h = 3u;
+                }
+                const i32 head = mh[h];
+                if (head >= 0 && head != head_nodes_[h] && static_cast<std::size_t>(head) < clipnodes_.size()) {
+                    const Vec3 local_p = world_to_local_solid(box, point_goldsrc);
+                    const i32 c = hull_point_contents(head, local_p);
+                    if (c != kContentsEmpty) {
+                        return c;
+                    }
+                    continue;
+                }
+            }
+
             const Vec3 mn{box.mins_goldsrc.x - ext.x, box.mins_goldsrc.y - ext.y, box.mins_goldsrc.z - ext.z};
             const Vec3 mx{box.maxs_goldsrc.x + ext.x, box.maxs_goldsrc.y + ext.y, box.maxs_goldsrc.z + ext.z};
             if (point_in_aabb(point_goldsrc, mn, mx)) {
@@ -341,8 +385,12 @@ bool BspCollisionWorld::recursive_hull_check(
     Vec3 p1,
     Vec3 p2,
     TraceResult& trace,
-    int depth
+    int depth,
+    bool sky_is_solid
 ) const noexcept {
+    const auto is_solid_contents = [sky_is_solid](i32 c) noexcept {
+        return c == kContentsSolid || (sky_is_solid && c == kContentsSky);
+    };
     if (!std::isfinite(p1f) || !std::isfinite(p2f) ||
         !is_finite_vec3(p1) || !is_finite_vec3(p2)) {
         return false;
@@ -357,7 +405,7 @@ bool BspCollisionWorld::recursive_hull_check(
     }
 
     if (node_num < 0) {
-        if (node_num != kContentsSolid) {
+        if (!is_solid_contents(node_num)) {
             trace.all_solid = false;
             if (node_num == kContentsEmpty) {
                 trace.in_open = true;
@@ -387,10 +435,10 @@ bool BspCollisionWorld::recursive_hull_check(
     }
 
     if (t1 >= 0.0f && t2 >= 0.0f) {
-        return recursive_hull_check(hull_head, node.children[0], p1f, p2f, p1, p2, trace, depth + 1);
+        return recursive_hull_check(hull_head, node.children[0], p1f, p2f, p1, p2, trace, depth + 1, sky_is_solid);
     }
     if (t1 < 0.0f && t2 < 0.0f) {
-        return recursive_hull_check(hull_head, node.children[1], p1f, p2f, p1, p2, trace, depth + 1);
+        return recursive_hull_check(hull_head, node.children[1], p1f, p2f, p1, p2, trace, depth + 1, sky_is_solid);
     }
 
     f32 frac = 0.0f;
@@ -415,12 +463,12 @@ bool BspCollisionWorld::recursive_hull_check(
 
     const int side = (t1 < 0.0f) ? 1 : 0;
 
-    if (!recursive_hull_check(hull_head, node.children[side], p1f, midf, p1, mid, trace, depth + 1)) {
+    if (!recursive_hull_check(hull_head, node.children[side], p1f, midf, p1, mid, trace, depth + 1, sky_is_solid)) {
         return false;
     }
 
-    if (hull_point_contents(node.children[side ^ 1], mid) != kContentsSolid) {
-        return recursive_hull_check(hull_head, node.children[side ^ 1], midf, p2f, mid, p2, trace, depth + 1);
+    if (!is_solid_contents(hull_point_contents(node.children[side ^ 1], mid))) {
+        return recursive_hull_check(hull_head, node.children[side ^ 1], midf, p2f, mid, p2, trace, depth + 1, sky_is_solid);
     }
 
     if (trace.all_solid) {
@@ -438,7 +486,7 @@ bool BspCollisionWorld::recursive_hull_check(
     f32 adjusted_frac = frac;
     Vec3 adjusted_mid = mid;
     f32 adjusted_midf = midf;
-    while (hull_point_contents(hull_head, adjusted_mid) == kContentsSolid) {
+    while (is_solid_contents(hull_point_contents(hull_head, adjusted_mid))) {
         adjusted_frac -= 0.05f;
         if (adjusted_frac < 0.0f) {
             trace.fraction = midf;
@@ -477,11 +525,13 @@ void BspCollisionWorld::trace_dynamic_solids(
             u32 h = 1u;
             if (hull_index == 0u && mh[0] >= 0 && static_cast<std::size_t>(mh[0]) < clipnodes_.size()) {
                 h = 0u;
+            } else if (hull_index == 2u && mh[2] >= 0 && static_cast<std::size_t>(mh[2]) < clipnodes_.size()) {
+                h = 2u;
             } else if (hull_index == 3u && mh[3] >= 0 && static_cast<std::size_t>(mh[3]) < clipnodes_.size()) {
                 h = 3u;
             }
             const i32 head = mh[h];
-            if (head > 0 && head != head_nodes_[h] && static_cast<std::size_t>(head) < clipnodes_.size()) {
+            if (head >= 0 && head != head_nodes_[h] && static_cast<std::size_t>(head) < clipnodes_.size()) {
                 const bool has_yaw = std::abs(box.hull_yaw_radians) > 1e-4f;
                 const f32 cy = has_yaw ? std::cos(box.hull_yaw_radians) : 1.0f;
                 const f32 sy = has_yaw ? std::sin(box.hull_yaw_radians) : 0.0f;
@@ -521,7 +571,7 @@ void BspCollisionWorld::trace_dynamic_solids(
                 sub.fraction = 1.0f;
                 sub.all_solid = true;
                 sub.end_pos = end_local;
-                recursive_hull_check(head, head, 0.0f, 1.0f, start_local, end_local, sub, 0);
+                recursive_hull_check(head, head, 0.0f, 1.0f, start_local, end_local, sub, 0, hull_index == 0u);
                 if (sub.all_solid) {
                     trace.all_solid = true;
                     trace.start_solid = true;
@@ -561,27 +611,29 @@ void BspCollisionWorld::trace_dynamic_solids(
                 end_g.y > mn.y && end_g.y < mx.y &&
                 end_g.z > mn.z && end_g.z < mx.z) {
                 trace.all_solid = true;
+                const f32 dists[6] = {
+                    start_g.x - mn.x, mx.x - start_g.x,
+                    start_g.y - mn.y, mx.y - start_g.y,
+                    start_g.z - mn.z, mx.z - start_g.z
+                };
+                const Vec3 normals[6] = {
+                    {-1.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f},
+                    {0.0f, -1.0f, 0.0f}, {0.0f, 1.0f, 0.0f},
+                    {0.0f, 0.0f, -1.0f}, {0.0f, 0.0f, 1.0f}
+                };
+                int best = 0;
+                for (int k = 1; k < 6; ++k) {
+                    if (dists[k] < dists[best]) best = k;
+                }
+                trace.plane_normal = normals[best];
+                trace.plane_dist = math::dot(trace.plane_normal, start_g);
+                trace.fraction = 0.0f;
+                trace.end_pos = start_g;
+                trace.hit_entity_id = box.entity_id;
+                return;
             }
-            const f32 dists[6] = {
-                start_g.x - mn.x, mx.x - start_g.x,
-                start_g.y - mn.y, mx.y - start_g.y,
-                start_g.z - mn.z, mx.z - start_g.z
-            };
-            const Vec3 normals[6] = {
-                {-1.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f},
-                {0.0f, -1.0f, 0.0f}, {0.0f, 1.0f, 0.0f},
-                {0.0f, 0.0f, -1.0f}, {0.0f, 0.0f, 1.0f}
-            };
-            int best = 0;
-            for (int k = 1; k < 6; ++k) {
-                if (dists[k] < dists[best]) best = k;
-            }
-            trace.plane_normal = normals[best];
-            trace.plane_dist = math::dot(trace.plane_normal, start_g);
-            trace.fraction = 0.0f;
-            trace.end_pos = start_g;
-            trace.hit_entity_id = box.entity_id;
-            return;
+            // Exiting trace (!all_solid): do not trap at start_g or skip other solids
+            continue;
         }
 
         if (seg_len < 1e-6f) continue;
@@ -589,6 +641,7 @@ void BspCollisionWorld::trace_dynamic_solids(
         f32 t_enter = -1.0f;
         f32 t_exit = 1.0f;
         Vec3 hit_normal{0.0f, 0.0f, 0.0f};
+        int hit_axis = -1;
         bool miss = false;
 
         const f32 s_arr[3] = {start_g.x, start_g.y, start_g.z};
@@ -613,6 +666,7 @@ void BspCollisionWorld::trace_dynamic_solids(
                 }
                 if (t0 > t_enter) {
                     t_enter = t0;
+                    hit_axis = axis;
                     hit_normal = {0.0f, 0.0f, 0.0f};
                     if (axis == 0) hit_normal.x = n_sign;
                     else if (axis == 1) hit_normal.y = n_sign;
@@ -627,7 +681,9 @@ void BspCollisionWorld::trace_dynamic_solids(
         }
 
         if (!miss && t_enter >= 0.0f && t_enter <= t_exit && t_enter < trace.fraction) {
-            const f32 backoff = kDistEpsilon / seg_len;
+            const f32 backoff = (hit_axis >= 0 && std::abs(d_arr[hit_axis]) > 1e-7f)
+                                    ? (kDistEpsilon / std::abs(d_arr[hit_axis]))
+                                    : (kDistEpsilon / seg_len);
             const f32 hit_frac = std::clamp(t_enter - backoff, 0.0f, 1.0f);
             trace.fraction = hit_frac;
             trace.end_pos = {
@@ -636,6 +692,7 @@ void BspCollisionWorld::trace_dynamic_solids(
                 start_g.z + delta.z * hit_frac
             };
             trace.plane_normal = hit_normal;
+            trace.plane_dist = math::dot(trace.plane_normal, trace.end_pos);
             trace.all_solid = false;
             trace.hit_entity_id = box.entity_id;
         }
@@ -667,12 +724,15 @@ TraceResult BspCollisionWorld::trace_hull(Vec3 start_goldsrc, Vec3 end_goldsrc, 
     if (hull_index == 0u && head_nodes_[0] >= 0 &&
         static_cast<std::size_t>(head_nodes_[0]) < clipnodes_.size()) {
         h = 0u;
+    } else if (hull_index == 2u && head_nodes_[2] >= 0 &&
+               static_cast<std::size_t>(head_nodes_[2]) < clipnodes_.size()) {
+        h = 2u;
     } else if (hull_index == 3u && head_nodes_[3] >= 0 &&
                static_cast<std::size_t>(head_nodes_[3]) < clipnodes_.size()) {
         h = 3u;
     }
 
-    recursive_hull_check(head_nodes_[h], head_nodes_[h], 0.0f, 1.0f, start_goldsrc, end_goldsrc, trace, 0);
+    recursive_hull_check(head_nodes_[h], head_nodes_[h], 0.0f, 1.0f, start_goldsrc, end_goldsrc, trace, 0, hull_index == 0u);
 
     if (trace.all_solid) {
         trace.start_solid = true;

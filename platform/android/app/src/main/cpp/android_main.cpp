@@ -49,6 +49,7 @@ struct PendingAssetOp {
 };
 
 struct AndroidRuntime {
+    std::mutex lifecycle_mutex;
     std::mutex state_mutex;
     std::atomic<bool> running{false};
     std::atomic<bool> surface_error{false};
@@ -321,6 +322,7 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
     jint width,
     jint height
 ) {
+    std::scoped_lock lifecycle_lock(g_app.lifecycle_mutex);
     stop_render_loop();
 
     g_app.native_window = ANativeWindow_fromSurface(env, surface);
@@ -614,10 +616,24 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
 
                 // Refresh thread-safe MP status & LAN server browser snapshot for UI dialogs
                 std::string mp_st = g_app.engine->multiplayer_status_summary();
+                auto sanitize_lan_field = [](std::string_view sv) {
+                    std::string out;
+                    out.reserve(sv.size());
+                    for (char c : sv) {
+                        if (c == '\r' || c == '\n' || c == '|' || c == ';') {
+                            out.push_back(' ');
+                        } else {
+                            out.push_back(c);
+                        }
+                    }
+                    return out;
+                };
                 std::string lan_rows;
                 for (const auto& s : g_app.engine->lan_servers()) {
                     if (!lan_rows.empty()) lan_rows += '\n';
-                    lan_rows += s.address.to_string() + "|" + s.hostname + "|" + s.map_name + "|" +
+                    lan_rows += sanitize_lan_field(s.address.to_string()) + "|" +
+                                sanitize_lan_field(s.hostname) + "|" +
+                                sanitize_lan_field(s.map_name) + "|" +
                                 std::to_string(s.players) + "/" + std::to_string(s.max_players) + "|" +
                                 std::to_string(s.ping_ms) + "ms";
                 }
@@ -808,7 +824,8 @@ JNIEXPORT void JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativePushVoicePcm(JNIEnv* env, jobject, jshortArray samples) {
     if (!samples) return;
     const jsize n = env->GetArrayLength(samples);
-    if (n <= 0) return;
+    constexpr jsize kMaxVoicePcmSamples = 16384;
+    if (n <= 0 || n > kMaxVoicePcmSamples) return;
     std::vector<gsr::i16> pcm(static_cast<std::size_t>(n));
     env->GetShortArrayRegion(samples, 0, n, reinterpret_cast<jshort*>(pcm.data()));
     std::scoped_lock lock(g_app.state_mutex);
@@ -1097,6 +1114,7 @@ Java_com_goldsrcreborn_app_MainActivity_nativeGetLanServers(JNIEnv* env, jobject
 
 JNIEXPORT void JNICALL
 Java_com_goldsrcreborn_app_MainActivity_nativeStop(JNIEnv*, jobject) {
+    std::scoped_lock lifecycle_lock(g_app.lifecycle_mutex);
     stop_render_loop();
 }
 

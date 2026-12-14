@@ -646,6 +646,7 @@ public:
         }
         std::memcpy(ib_map, vm.indices.data(), static_cast<std::size_t>(ib_size));
         vkUnmapMemory(device_, vm_ib_mem_);
+        vm_index_count_ = static_cast<u32>(vm.indices.size());
 
         // 4x4 white fallback lightmap for binding 1
         static constexpr std::array<u8, 64> kWhite4x4 = {
@@ -860,7 +861,7 @@ public:
                                    dyn_sprite_vb_[i], dyn_sprite_vb_mem_[i]) ||
                     vkMapMemory(device_, dyn_sprite_vb_mem_[i], 0, vb_size, 0, &dyn_sprite_vb_mapped_[i]) != VK_SUCCESS) {
                     wait_idle();
-                    destroy_dynamic_fx_resources();
+                    destroy_dynamic_sprite_resources();
                     return;
                 }
             }
@@ -885,20 +886,20 @@ public:
             }
             if (!upload_rgba8_texture(WorldTextureData{kSz, kSz, rgba}, dyn_sprite_glow_tex_)) {
                 wait_idle();
-                destroy_dynamic_fx_resources();
+                destroy_dynamic_sprite_resources();
                 return;
             }
             VkDescriptorPoolSize pool_sz{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u};
             VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 1u, 1u, &pool_sz};
             if (vkCreateDescriptorPool(device_, &pci, nullptr, &dyn_sprite_desc_pool_) != VK_SUCCESS) {
                 wait_idle();
-                destroy_dynamic_fx_resources();
+                destroy_dynamic_sprite_resources();
                 return;
             }
             VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, dyn_sprite_desc_pool_, 1u, &single_tex_desc_layout_};
             if (vkAllocateDescriptorSets(device_, &ai, &dyn_sprite_desc_set_) != VK_SUCCESS) {
                 wait_idle();
-                destroy_dynamic_fx_resources();
+                destroy_dynamic_sprite_resources();
                 return;
             }
             VkDescriptorImageInfo img_i{lightmap_sampler_, dyn_sprite_glow_tex_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -933,7 +934,7 @@ public:
                                    decal_vb_[i], decal_vb_mem_[i]) ||
                     vkMapMemory(device_, decal_vb_mem_[i], 0, vb_size, 0, &decal_vb_mapped_[i]) != VK_SUCCESS) {
                     wait_idle();
-                    destroy_dynamic_fx_resources();
+                    destroy_decal_resources();
                     return;
                 }
             }
@@ -967,20 +968,20 @@ public:
             if (!upload_rgba8_texture(WorldTextureData{kSz, kSz, rgba}, decal_tex_) ||
                 !upload_rgba8_texture(WorldTextureData{1u, 1u, white}, decal_white_tex_)) {
                 wait_idle();
-                destroy_dynamic_fx_resources();
+                destroy_decal_resources();
                 return;
             }
             VkDescriptorPoolSize pool_sz{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2u};
             VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 1u, 1u, &pool_sz};
             if (vkCreateDescriptorPool(device_, &pci, nullptr, &decal_desc_pool_) != VK_SUCCESS) {
                 wait_idle();
-                destroy_dynamic_fx_resources();
+                destroy_decal_resources();
                 return;
             }
             VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, decal_desc_pool_, 1u, &world_desc_layout_};
             if (vkAllocateDescriptorSets(device_, &ai, &decal_desc_set_) != VK_SUCCESS) {
                 wait_idle();
-                destroy_dynamic_fx_resources();
+                destroy_decal_resources();
                 return;
             }
             VkDescriptorImageInfo diff_i{lightmap_sampler_, decal_tex_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -1466,6 +1467,7 @@ public:
         if (acq == VK_SUBOPTIMAL_KHR) {
             needs_recreate_ = true;
         } else if (acq != VK_SUCCESS) {
+            recover_failed_frame_sync(frame);
             return false;
         }
 
@@ -2279,6 +2281,9 @@ private:
         img_ci.samples = VK_SAMPLE_COUNT_1_BIT;
         img_ci.tiling = VK_IMAGE_TILING_OPTIMAL;
         img_ci.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        if (info_.tile_based_gpu) {
+            img_ci.usage |= VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+        }
         img_ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         img_ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
@@ -2286,7 +2291,17 @@ private:
 
         VkMemoryRequirements req{};
         vkGetImageMemoryRequirements(device_, depth_image_, &req);
-        const u32 mem_type = find_memory_type(physical_device_, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        u32 mem_type = std::numeric_limits<u32>::max();
+        if (info_.tile_based_gpu) {
+            mem_type = find_memory_type(
+                physical_device_,
+                req.memoryTypeBits,
+                VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT
+            );
+        }
+        if (mem_type == std::numeric_limits<u32>::max()) {
+            mem_type = find_memory_type(physical_device_, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        }
         if (mem_type == std::numeric_limits<u32>::max()) return false;
 
         VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, req.size, mem_type};
@@ -2343,6 +2358,7 @@ private:
                 display_extent_ = {requested_width_, requested_height_};
                 swapchain_extent_.width = std::clamp(display_extent_.height, caps.minImageExtent.width, caps.maxImageExtent.width);
                 swapchain_extent_.height = std::clamp(display_extent_.width, caps.minImageExtent.height, caps.maxImageExtent.height);
+                display_extent_ = {swapchain_extent_.height, swapchain_extent_.width};
             } else if (caps.currentExtent.width != std::numeric_limits<u32>::max()) {
                 // caps.currentExtent is already in pre-transformed swapchain axes; do not swap it again!
                 swapchain_extent_ = caps.currentExtent;
@@ -2352,6 +2368,7 @@ private:
                 display_extent_.height = std::clamp(requested_height_, caps.minImageExtent.width, caps.maxImageExtent.width);
                 swapchain_extent_.width = std::clamp(display_extent_.height, caps.minImageExtent.width, caps.maxImageExtent.width);
                 swapchain_extent_.height = std::clamp(display_extent_.width, caps.minImageExtent.height, caps.maxImageExtent.height);
+                display_extent_ = {swapchain_extent_.height, swapchain_extent_.width};
             }
         } else {
             if (caps.currentExtent.width != std::numeric_limits<u32>::max()) {
@@ -3114,6 +3131,9 @@ private:
                 0, sizeof(BspPushConstants), &pc
             );
 
+            const std::size_t max_world_indices = world_ib_cpu_.empty()
+                ? world_ib_capacity_
+                : std::min(world_ib_cpu_.size(), world_ib_capacity_);
             for (const auto& batch : world_batches_) {
                 if (batch.blend_mode != 0u) {
                     continue; // Rendered in Pass 2.5 after the skybox!
@@ -3122,6 +3142,11 @@ private:
                     continue; // Leave sky portals at cleared depth 1.0 for the 6-sided skybox pass!
                 }
                 if (batch.texture_index >= world_desc_sets_.size()) continue;
+                if (batch.index_count == 0u ||
+                    batch.first_index > max_world_indices ||
+                    batch.index_count > max_world_indices - batch.first_index) {
+                    continue;
+                }
                 vkCmdBindDescriptorSets(
                     cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
                     0, 1, &world_desc_sets_[batch.texture_index], 0, nullptr
@@ -3142,7 +3167,9 @@ private:
                     BspPushConstants dyn_pc = pc;
                     bool dyn_pc_dirty = false;
                     for (const auto& db : dyn_ent_batches_) {
-                        if (db.first_index + db.index_count > dyn_ent_vertex_count_) continue;
+                        if (db.index_count == 0u ||
+                            db.first_index > dyn_ent_vertex_count_ ||
+                            db.index_count > dyn_ent_vertex_count_ - db.first_index) continue;
                         VkDescriptorSet ds = VK_NULL_HANDLE;
                         if (db.texture_index == 0xFFFFFFFFu) {
                             ds = dyn_ent_desc_set_;
@@ -3246,6 +3273,9 @@ private:
                         for (const std::size_t bi : trans_order.alpha_indices) {
                             const auto& batch = world_batches_[bi];
                             if (batch.texture_index >= world_desc_sets_.size()) continue;
+                            if (batch.index_count == 0u ||
+                                batch.first_index > max_world_indices ||
+                                batch.index_count > max_world_indices - batch.first_index) continue;
                             trans_pc.params[3] = batch.alpha;
                             vkCmdPushConstants(
                                 cmd, world_pipeline_layout_,
@@ -3268,6 +3298,9 @@ private:
                         for (const std::size_t bi : trans_order.additive_indices) {
                             const auto& batch = world_batches_[bi];
                             if (batch.texture_index >= world_desc_sets_.size()) continue;
+                            if (batch.index_count == 0u ||
+                                batch.first_index > max_world_indices ||
+                                batch.index_count > max_world_indices - batch.first_index) continue;
                             trans_pc.params[3] = batch.alpha;
                             vkCmdPushConstants(
                                 cmd, world_pipeline_layout_,
@@ -3409,7 +3442,10 @@ private:
             bool vm_pc_pushed = false;
             const f32 opaque_vm_w = input.muzzle_flash ? -1.0f : 0.0f;
             for (const auto& vb : vm_batches_) {
-                if (vb.texture_index >= vm_desc_sets_.size()) continue;
+                if (vb.texture_index >= vm_desc_sets_.size() ||
+                    vb.index_count == 0u ||
+                    vb.first_index > vm_index_count_ ||
+                    vb.index_count > vm_index_count_ - vb.first_index) continue;
                 VkPipeline target_pipe = default_vm_pipe;
                 f32 target_w = opaque_vm_w;
                 if (vb.blend_mode == 1u && world_pipeline_alpha_ != VK_NULL_HANDLE) {
@@ -3590,7 +3626,7 @@ private:
         for (auto& t : skybox_textures_) destroy_gpu_texture(t);
     }
 
-    void destroy_dynamic_fx_resources() {
+    void destroy_dynamic_sprite_resources() {
         dyn_sprite_vertex_count_ = 0;
         dyn_sprite_vb_capacity_ = 0;
         dyn_sprite_cpu_vertices_.clear();
@@ -3609,7 +3645,9 @@ private:
             if (dyn_sprite_vb_[i] != VK_NULL_HANDLE) { vkDestroyBuffer(device_, dyn_sprite_vb_[i], nullptr); dyn_sprite_vb_[i] = VK_NULL_HANDLE; }
             if (dyn_sprite_vb_mem_[i] != VK_NULL_HANDLE) { vkFreeMemory(device_, dyn_sprite_vb_mem_[i], nullptr); dyn_sprite_vb_mem_[i] = VK_NULL_HANDLE; }
         }
+    }
 
+    void destroy_decal_resources() {
         decal_vertex_count_ = 0;
         decal_vb_capacity_ = 0;
         decal_cpu_vertices_.clear();
@@ -3629,6 +3667,11 @@ private:
             if (decal_vb_[i] != VK_NULL_HANDLE) { vkDestroyBuffer(device_, decal_vb_[i], nullptr); decal_vb_[i] = VK_NULL_HANDLE; }
             if (decal_vb_mem_[i] != VK_NULL_HANDLE) { vkFreeMemory(device_, decal_vb_mem_[i], nullptr); decal_vb_mem_[i] = VK_NULL_HANDLE; }
         }
+    }
+
+    void destroy_dynamic_fx_resources() {
+        destroy_dynamic_sprite_resources();
+        destroy_decal_resources();
     }
 
     void destroy_dynamic_entity_model_textures() {
@@ -3667,6 +3710,7 @@ private:
 
     void destroy_viewmodel_resources() {
         has_viewmodel_ = false;
+        vm_index_count_ = 0u;
         vm_vb_capacity_ = 0;
         vm_cpu_vertices_.clear();
         vm_vb_dirty_mask_ = 0u;
@@ -3954,6 +3998,7 @@ private:
     u32 vm_vb_dirty_mask_ = 0u;
     VkBuffer vm_ib_ = VK_NULL_HANDLE;
     VkDeviceMemory vm_ib_mem_ = VK_NULL_HANDLE;
+    u32 vm_index_count_ = 0u;
     VkDescriptorPool vm_desc_pool_ = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> vm_desc_sets_;
     std::vector<GpuTexture> vm_textures_;
@@ -4094,9 +4139,9 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = desc.app_name.c_str();
-    app_info.applicationVersion = VK_MAKE_VERSION(0, 8, 9);
+    app_info.applicationVersion = VK_MAKE_VERSION(0, 10, 0);
     app_info.pEngineName = "GoldSrc Reborn";
-    app_info.engineVersion = VK_MAKE_VERSION(0, 8, 9);
+    app_info.engineVersion = VK_MAKE_VERSION(0, 10, 0);
     app_info.apiVersion = VK_API_VERSION_1_1;
 
     std::vector<const char*> enabled_layers;

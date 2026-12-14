@@ -353,12 +353,16 @@ private:
     struct MultiManager {
         std::string targetname;
         std::vector<MultiManagerEntry> entries;
+        i32 spawnflags = 0;
+        f32 running_timer = 0.0f;
+        bool killed = false;
     };
 
     struct PendingTargetFire {
         std::string target;
         f32 timer = 0.0f;
         int trigger_state = 2;
+        std::string caller_key;
     };
 
     struct EnvRender {
@@ -368,6 +372,7 @@ private:
         u8 renderamt = 0;
         u8 renderfx = 0;
         i32 spawnflags = 0;
+        bool killed = false;
     };
 
     struct EnvGlobal {
@@ -423,6 +428,7 @@ private:
         std::string targetname;
         i32 spawnflags = 0;
         std::vector<PickupEvent> items;
+        bool killed = false;
     };
 
     struct Multisource {
@@ -432,6 +438,7 @@ private:
         std::string globalstate;
         i32 expected_inputs = 1;
         i32 active_count = 0;
+        std::vector<std::string> active_callers;
         bool active = false;
         bool killed = false;
     };
@@ -515,6 +522,7 @@ private:
         f32 wait_seconds = 3.5f;
         bool solid = true;
         bool touch_activatable = true;
+        bool use_activatable = false;
         i32 spawnflags = 0;
 
         // Runtime state
@@ -563,7 +571,7 @@ private:
         Vec3 frame_delta{};
     };
 
-    void fire_target_impl(std::string_view target, int depth, int trigger_state = 2);
+    void fire_target_impl(std::string_view target, int depth, int trigger_state = 2, std::string_view caller_key = {});
     void kill_target(std::string_view name);
     void activate_entity(BrushEntity& ent, int trigger_state = 2);
     void break_entity(BrushEntity& ent);

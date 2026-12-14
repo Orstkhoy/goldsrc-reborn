@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.10.0.1)](#latest-update--v01001-smart-bots-coalition-weapon-buckets--satchel-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.10.0.2)](#latest-update--v01002-full-engine-hardening-rhi-physics--netcode-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -44,28 +44,29 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.10.0.1-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.10.0.1-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
-| **Linux x64** | `goldsrc-reborn-v0.10.0.1-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.10.0.1-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.10.0.2-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.10.0.2-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
+| **Linux x64** | `goldsrc-reborn-v0.10.0.2-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.10.0.2-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## Latest Update — `v0.10.0.1` (Smart Bots, Coalition, Weapon Buckets & Satchel Hotfix)
-- **HL1 Multi-Weapon 1–5 Bucket HUD & Satchel Charges (`#26`, `#28`):** Aligned keys `1`–`5` with authentic Half-Life 1 5-bucket weapon slots + in-bucket cycling, upgraded the weapon bar to stack all owned weapons vertically per bucket (no 5-weapon cap), and implemented usable Satchel Charges (`weapon_satchel` — `LMB` place/detonate, `RMB` place extra).
-- **HL1 Bot Weapon Sounds & Tactical ALT-Fire (`#27`):** Preserved authentic HL1 bot gunfire audio (Tau Cannon, Shotgun, Crossbow, etc.) in DM FFA and added tactical bot ALT-fire (SPAS-12 double-barrel, MP5 M203 grenade, Gauss charged blast, Crossbow zoom, CS Glock/FAMAS burst).
-- **DM Bounty Coalition Strict Truce & Cooperative Search (`#30`):** Enforced strict coalition truce out of LOS and during leader respawn so coalition bots never kill each other while hunting a runaway leader, plus shared cleared-sector search across uncleared areas.
-- **Game-Switch Bot Cleanup, Wall/Ledge Nav & `bot_debug` (`#31`):** Automatically kicks bots and resets `bot_quota` on game switch; tightened `NavGraph` hull clearance with 2-pass wall-slide, ledge-jumping, and 4-ray obstacle steering; upgraded `bot_debug 1`/`2` HUD and 3D overlays.
+## Latest Update — `v0.10.0.2` (Full-Engine Hardening, RHI, Physics & Netcode Hotfix)
+- **Security, Netcode & Platform Hardening:** Eliminated URL/LAN/RCON command-injection vectors, locked down `gsr_relay` & challenge auth, fixed `NetServer` delta compression & `NetClient` reconciliation, fixed `NetChannel` 31-bit wraparound & 0-byte UDP datagrams, and hardened Android JNI lifecycle & desktop input/DPI handling.
+- **RHI & Mobile GPU Fixes:** Fixed DX12 `Present()` fence ordering, resize recovery, CPU mipmaps & batched uploads; fixed Metal discrete-GPU texture uploads, Apple Silicon memoryless depth, and dirty-slice VB copies; added Vulkan TBDR transient depth and Flag 5 translucent MDL lighting across all 3 backends.
+- **Core, Audio & Lifecycle Safety:** Fixed `Console`/`JobSystem` thread races, VFS symlink/TOCTOU protection, real-time audio mutex/heap-free hazards, ALSA/WinMM recovery, and complete `unload_world()`/`set_game_folder()`/Save-Load state restoration.
+- **Physics, World & AI Parity:** Implemented Hull 2 (`64×64×64`), `PlayerMove::base_velocity_` ground carry, `SF_DOOR_USE_ONLY`, `func_tracktrain` landmark yaw fix, `NavGraph` scratch buffers, and `wad3`/`bsp30`/`tga`/`spr`/`wav` OOM caps.
 
 > **Up Next:** **`v0.10.1`** planned feature backlog (controllable map vehicles like `subtransit.bsp` & mounted map guns/cannons like `crossfire.bsp`) and **`v0.11.0 — Playable Half-Life 1 Campaign`** (`c0a0`–`c5a1`), plugging HECU Marines, Scientists, Barneys, and Xen monsters into the `v0.10.0` Shared AI Core! See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
 
 <details>
-<summary><strong>Previous Releases (v0.9.0 – v0.10.0)</strong> — click to expand</summary>
+<summary><strong>Previous Releases (v0.9.0 – v0.10.0.1)</strong> — click to expand</summary>
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v0.10.0.1`** | Smart Bots, Coalition, Weapon Buckets & Satchel Hotfix: 5-bucket HL1 HUD & Satchel Charges (`#26`, `#28`), HL1 bot sounds & ALT-fire (`#27`), strict DM Coalition truce/search (`#30`), game-switch bot cleanup & `bot_debug` (`#31`) |
 | **`v0.10.0`** | **Next-Gen Smart Bots Overhaul:** Shared C++20 AI Core (`gsr_ai`, BSP `NavGraph`, 3-point LOS/FOV/hearing, spring aim, IAUS Utility AI, `SquadBlackboard`), CS 1.6 economy & fire-discipline adapter, HL1 DM pickup routing + **Anti-Snowball Bounty Coalition**, and live `bot_debug 1`/`2` overlay ([`docs/BOT_AI_DESIGN.md`](docs/BOT_AI_DESIGN.md)) |
 | **`v0.9.7.1`** | Multiplayer, Deathmatch & Spectator Hotfix: HL1 DM vanilla loadout & HL1 bot weapons (`#21`), `matUnbreakableGlass` (`#22`), CS command isolation (`#23`), spectator 3rd-person PVS (`#24`), MP `host` team spawns & combat (`#25`) |
 | **`v0.9.7`** | Multiplayer, Friends & CS 1.6 Overhaul: CS MP physics & T/CT teams (`#8`), Launcher Edit Name & real Friend Invite codes, CS grenade models + CT Tactical Shield (`#18`), hide `[E] USE` in CS (`#17`), bot C4 plant/defuse (`#19`), walkable slope adhesion (`#20`) |

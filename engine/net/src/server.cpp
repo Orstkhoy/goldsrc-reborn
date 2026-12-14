@@ -11,7 +11,23 @@
 #include <charconv>
 #include <cmath>
 #include <cstring>
+#include <random>
 #include <sstream>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#elif defined(__linux__)
+#include <sys/random.h>
+#else
+#include <cstdlib>
+#endif
 
 namespace gsr::net {
 
@@ -90,6 +106,51 @@ const char* team_name_str(TeamId team) noexcept {
     }
 }
 
+u32 csprng_u32() noexcept {
+    u32 val = 0u;
+#if defined(_WIN32)
+    if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&val), sizeof(val), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 && val != 0u) {
+        return val;
+    }
+#elif defined(__linux__)
+    if (getrandom(&val, sizeof(val), 0) == static_cast<ssize_t>(sizeof(val)) && val != 0u) {
+        return val;
+    }
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    arc4random_buf(&val, sizeof(val));
+    if (val != 0u) return val;
+#endif
+    std::random_device rd;
+    val = rd();
+    return (val != 0u) ? val : 0x9E3779B9u;
+}
+
+bool constant_time_equals(std::string_view a, std::string_view b) noexcept {
+    const std::size_t max_len = std::max(a.size(), b.size());
+    u8 diff = (a.size() == b.size()) ? 0u : 1u;
+    for (std::size_t i = 0; i < max_len; ++i) {
+        const u8 ca = (i < a.size()) ? static_cast<u8>(a[i]) : 0u;
+        const u8 cb = (i < b.size()) ? static_cast<u8>(b[i]) : 0u;
+        diff |= static_cast<u8>(ca ^ cb);
+    }
+    return diff == 0u;
+}
+
+bool is_valid_map_name(std::string_view name) noexcept {
+    if (name.empty() || name.size() > 64u) return false;
+    if (name.size() > 4u && iequals(name.substr(name.size() - 4u), ".bsp")) {
+        name.remove_suffix(4u);
+    }
+    if (name.empty()) return false;
+    for (char c : name) {
+        const unsigned char uc = static_cast<unsigned char>(c);
+        if (!std::isalnum(uc) && c != '_' && c != '-') {
+            return false;
+        }
+    }
+    return true;
+}
+
 const char* game_mode_str(GameMode mode) noexcept {
     switch (mode) {
         case GameMode::TeamDeathmatch: return "TeamDeathmatch";
@@ -126,6 +187,8 @@ Result<bool> NetServer::start(const ServerConfig& cfg) {
     }
 
     challenges_.clear();
+    rcon_rate_limits_.clear();
+    challenge_rng_ = csprng_u32();
     pending_map_change_.reset();
     map_cycle_index_ = 0;
     for (std::size_t i = 0; i < config_.map_cycle.size(); ++i) {
@@ -148,6 +211,8 @@ Result<bool> NetServer::start(const ServerConfig& cfg) {
     last_snapshot_time_ = 0.0;
     a2s_window_start_ = -1.0;
     a2s_window_count_ = 0;
+    lan_window_start_ = -1.0;
+    lan_window_count_ = 0;
 
     core::log_info(
         "NetServer",
@@ -244,6 +309,7 @@ bool NetServer::is_ip_banned(u32 ipv4_host) const noexcept {
 }
 
 u32 NetServer::issue_challenge(const NetAddress& addr, f64 now_seconds) {
+    challenge_rng_ ^= csprng_u32();
     challenge_rng_ = challenge_rng_ * 1664525u + 1013904223u;
     const u32 time_mix = static_cast<u32>(now_seconds * 1000.0);
     u32 token = challenge_rng_ ^ (addr.ipv4_host * 2654435761u) ^ (static_cast<u32>(addr.port) * 40503u) ^ (time_mix * 2246822519u);
@@ -268,11 +334,13 @@ u32 NetServer::issue_challenge(const NetAddress& addr, f64 now_seconds) {
     return token;
 }
 
-bool NetServer::verify_challenge(const NetAddress& addr, u32 token, f64 now_seconds) const noexcept {
+bool NetServer::verify_challenge(const NetAddress& addr, u32 token, f64 now_seconds) noexcept {
     if (token == 0u) return false;
-    for (const auto& e : challenges_) {
-        if (e.address == addr && e.token == token) {
-            return (now_seconds - e.issued_at) <= 30.0;
+    for (auto it = challenges_.begin(); it != challenges_.end(); ++it) {
+        if (it->address == addr && it->token == token) {
+            const bool valid = (now_seconds - it->issued_at) <= 30.0;
+            challenges_.erase(it); // Consume challenge token on use
+            return valid;
         }
     }
     return false;
@@ -540,6 +608,7 @@ std::string NetServer::execute_rcon_command(std::string_view raw_cmd) {
     }
     if (iequals(verb, "changelevel")) {
         if (arg.empty()) return "Usage: changelevel <map>";
+        if (!is_valid_map_name(arg)) return "Invalid map name.";
         trigger_map_change(arg);
         return "Changing level to " + std::string(arg);
     }
@@ -578,18 +647,62 @@ std::string NetServer::execute_rcon_command(std::string_view raw_cmd) {
     return "Unknown RCON command: " + std::string(verb);
 }
 
-void NetServer::handle_rcon_packet(const NetAddress& src, std::span<const u8> body) {
+void NetServer::handle_rcon_packet(const NetAddress& src, std::span<const u8> body, f64 now_seconds) {
+    if (is_ip_banned(src.ipv4_host)) {
+        return;
+    }
     BitReader r(body);
     const std::string pass = r.read_string();
     const std::string cmd = r.read_string();
     if (!r.ok()) return;
 
+    RconRateEntry* rate = nullptr;
+    for (auto& e : rcon_rate_limits_) {
+        if (e.ipv4_host == src.ipv4_host) {
+            rate = &e;
+            break;
+        }
+    }
+    if (rate != nullptr && now_seconds < rate->locked_until) {
+        BitWriter out(128);
+        out.write_u32(kOobMagic);
+        out.write_u8(static_cast<u8>(OobType::S2C_RconReply));
+        out.write_string("RCON temporarily locked due to failed attempts.", 255);
+        (void)socket_.send_to(src, out.span());
+        return;
+    }
+
     std::string reply;
     if (config_.rcon_password.empty()) {
         reply = "RCON is disabled on this server.";
-    } else if (pass != config_.rcon_password) {
+    } else if (!constant_time_equals(pass, config_.rcon_password)) {
+        if (rate == nullptr) {
+            if (rcon_rate_limits_.size() >= 64u) {
+                auto oldest = std::min_element(rcon_rate_limits_.begin(), rcon_rate_limits_.end(),
+                                               [](const RconRateEntry& a, const RconRateEntry& b) {
+                                                   return a.window_start < b.window_start;
+                                               });
+                *oldest = RconRateEntry{src.ipv4_host, 0u, now_seconds, 0.0};
+                rate = &(*oldest);
+            } else {
+                rcon_rate_limits_.push_back(RconRateEntry{src.ipv4_host, 0u, now_seconds, 0.0});
+                rate = &rcon_rate_limits_.back();
+            }
+        }
+        if ((now_seconds - rate->window_start) >= 60.0) {
+            rate->window_start = now_seconds;
+            rate->failures = 0u;
+        }
+        ++rate->failures;
+        if (rate->failures >= 5u) {
+            rate->locked_until = now_seconds + 60.0;
+        }
         reply = "Bad rcon_password.";
     } else {
+        if (rate != nullptr) {
+            rate->failures = 0u;
+            rate->locked_until = 0.0;
+        }
         reply = execute_rcon_command(cmd);
     }
 
@@ -647,6 +760,15 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
     }
 
     if (type == static_cast<u8>(OobType::GsrLanDiscover)) {
+        if (lan_window_start_ < 0.0 || (now_seconds - lan_window_start_) >= 1.0) {
+            lan_window_start_ = now_seconds;
+            lan_window_count_ = 0u;
+        }
+        if (lan_window_count_ >= 20u) {
+            return;
+        }
+        ++lan_window_count_;
+
         BitWriter rep(144);
         rep.write_u32(kOobMagic);
         rep.write_u8(static_cast<u8>(OobType::GsrLanReply));
@@ -663,7 +785,10 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
     }
 
     if (type == static_cast<u8>(OobType::C2S_Rcon)) {
-        handle_rcon_packet(src, data.subspan(5));
+        if (is_ip_banned(src.ipv4_host)) {
+            return;
+        }
+        handle_rcon_packet(src, data.subspan(5), now_seconds);
         return;
     }
 
@@ -723,8 +848,8 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             }
         }
 
-        // Verify challenge whenever supplied, and require a valid challenge on passworded servers
-        if ((challenge != 0u || !config_.password.empty()) && !verify_challenge(src, challenge, now_seconds)) {
+        // Always require a valid, unconsumed challenge token
+        if (!verify_challenge(src, challenge, now_seconds)) {
             BitWriter rej(64);
             rej.write_u32(kOobMagic);
             rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
@@ -734,7 +859,7 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
         }
 
         // Enforce sv_password when configured
-        if (!config_.password.empty() && client_password != config_.password) {
+        if (!config_.password.empty() && !constant_time_equals(client_password, config_.password)) {
             BitWriter rej(64);
             rej.write_u32(kOobMagic);
             rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
@@ -1147,9 +1272,9 @@ void NetServer::handle_client_payload(
                 if (cmd_seq <= cl.last_cmd_seq) break;
 
                 constexpr u32 kMaxCmdsPerTick = 8u;
-                constexpr f32 kMaxCmdDtPerTick = 0.15f;
+                constexpr f32 kMaxCmdDtPerTick = 0.05f;
                 const f32 cmd_dt = std::clamp(static_cast<f32>(dt_ms) * 0.001f, 0.001f, 0.05f);
-                if (cl.cmds_this_tick >= kMaxCmdsPerTick || (cl.cmd_dt_this_tick + cmd_dt) > kMaxCmdDtPerTick) {
+                if (cl.cmds_this_tick >= kMaxCmdsPerTick || (cl.cmd_dt_this_tick + cmd_dt) > (kMaxCmdDtPerTick + 1e-5f)) {
                     break;
                 }
                 ++cl.cmds_this_tick;
@@ -1225,13 +1350,22 @@ void NetServer::handle_client_payload(
                     team_only = (r.read_u8() != 0u);
                 }
                 if (r.ok() && !text.empty()) {
-                    broadcast_chat(cl.slot_index, cl.name, text, team_only, cl.team);
+                    if (cl.chat_window_start < 0.0 || (now_seconds - cl.chat_window_start) >= 2.0) {
+                        cl.chat_window_start = now_seconds;
+                        cl.chat_window_count = 0u;
+                    }
+                    if (cl.chat_window_count < 5u) {
+                        ++cl.chat_window_count;
+                        broadcast_chat(cl.slot_index, cl.name, text, team_only, cl.team);
+                    }
                 }
                 break;
             }
             case MsgType::TeamSelect: {
                 const u8 raw_team = r.read_u8();
                 if (!r.ok() || raw_team > static_cast<u8>(TeamId::Spectator)) break;
+                if ((now_seconds - cl.last_team_change_time) < 0.5) break;
+                cl.last_team_change_time = now_seconds;
                 const auto requested = static_cast<TeamId>(raw_team);
                 if (requested == TeamId::Spectator) {
                     cl.team = TeamId::Spectator;
@@ -1253,6 +1387,8 @@ void NetServer::handle_client_payload(
             case MsgType::Spectate: {
                 const u8 enabled = r.read_u8();
                 if (!r.ok()) break;
+                if ((now_seconds - cl.last_team_change_time) < 0.5) break;
+                cl.last_team_change_time = now_seconds;
                 const bool want_spec = (enabled != 0u);
                 if (want_spec != cl.spectating) {
                     cl.spectating = want_spec;
@@ -1285,6 +1421,14 @@ void NetServer::handle_client_payload(
                 if (!config_.voice_enabled) {
                     break;
                 }
+                if (cl.voice_window_start < 0.0 || (now_seconds - cl.voice_window_start) >= 1.0) {
+                    cl.voice_window_start = now_seconds;
+                    cl.voice_window_samples = 0u;
+                }
+                if (cl.voice_window_samples + sample_count > 24000u) {
+                    break;
+                }
+                cl.voice_window_samples += sample_count;
 
                 BitWriter relay(6u + adpcm.size());
                 relay.write_u8(static_cast<u8>(MsgType::VoiceData));
@@ -1293,11 +1437,18 @@ void NetServer::handle_client_payload(
                 relay.write_u16(sample_count);
                 relay.write_bytes(adpcm);
 
-                const bool team_filter = !config_.alltalk && cl.team != TeamId::None;
                 for (u32 i = 0; i < config_.max_players; ++i) {
                     auto& dst = clients_[i];
                     if (!dst.active || dst.slot_index == cl.slot_index) continue;
-                    if (team_filter && dst.team != TeamId::None && dst.team != cl.team) continue;
+                    if (!config_.alltalk) {
+                        if (cl.spectating || cl.team == TeamId::Spectator) {
+                            if (!dst.spectating && dst.team != TeamId::Spectator) continue;
+                        } else if (cl.team != TeamId::None) {
+                            if (dst.spectating || dst.team != cl.team) continue;
+                        } else {
+                            if (dst.spectating) continue;
+                        }
+                    }
                     dst.channel.queue_unreliable(relay.span());
                     dst.channel.transmit(socket_, now_seconds);
                 }
@@ -1321,8 +1472,10 @@ void NetServer::process_incoming(const physics::BspCollisionWorld& collision, f6
 
     for (int i = 0; i < 128; ++i) {
         NetAddress src{};
-        const std::size_t n = socket_.recv_from(src, buf);
-        if (n == 0) break;
+        const auto n_opt = socket_.try_recv_from(src, buf);
+        if (!n_opt) break;
+        const std::size_t n = *n_opt;
+        if (n == 0u) continue;
 
         if (n >= 4u) {
             u32 magic = 0;
@@ -1405,7 +1558,6 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
         const ClientSlot::SentSnapshotRecord* baseline = nullptr;
         if (dst.has_baseline &&
             dst.last_acked_snap != 0u &&
-            dst.last_acked_snap + 1u == snapshot_seq_ &&
             dst.sent_snaps.size() == ClientSlot::kSentSnapRingSize) {
             const auto& rec = dst.sent_snaps[dst.last_acked_snap % ClientSlot::kSentSnapRingSize];
             if (rec.seq == dst.last_acked_snap && rec.states.size() == kMaxPlayers) {
@@ -1420,6 +1572,7 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
         snap.write_u32(dst.last_cmd_seq);
         snap.write_f32(srv_time);
         snap.write_u8(force_full ? 1u : 0u);
+        snap.write_u32(force_full ? 0u : baseline->seq);
 
         u8 changed_count = 0;
         for (u32 i = 0; i < config_.max_players; ++i) {
@@ -1604,7 +1757,7 @@ void NetServer::tick(const physics::BspCollisionWorld& collision, f64 now_second
         BitWriter hb(64);
         hb.write_u32(kGsrRelayMagic);
         hb.write_u8(static_cast<u8>(RelayMsgType::MasterHeartbeat));
-        hb.write_u16(config_.port);
+        hb.write_u16(socket_.local_port());
         hb.write_string(config_.game_dir.empty() ? "valve" : config_.game_dir, 32);
         (void)socket_.send_to(config_.master_address, hb.span());
     }

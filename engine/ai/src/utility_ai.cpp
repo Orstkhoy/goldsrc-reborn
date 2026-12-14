@@ -6,6 +6,9 @@
 namespace gsr::ai {
 
 f32 ResponseCurve::evaluate(f32 x) const noexcept {
+    if (!std::isfinite(x)) {
+        return 0.0f;
+    }
     const f32 xc = std::clamp(x, 0.0f, 1.0f);
     f32 y = 0.0f;
     switch (type) {
@@ -14,7 +17,7 @@ f32 ResponseCurve::evaluate(f32 x) const noexcept {
             break;
         case ResponseCurveType::Polynomial: {
             const f32 base = std::max(0.0f, xc - c);
-            y = m * std::pow(base, k) + b;
+            y = (base <= 0.0f && k <= 0.0f) ? b : (m * std::pow(base, k) + b);
             break;
         }
         case ResponseCurveType::Logistic: {
@@ -25,6 +28,9 @@ f32 ResponseCurve::evaluate(f32 x) const noexcept {
         case ResponseCurveType::Step:
             y = (xc >= c) ? (m + b) : b;
             break;
+    }
+    if (!std::isfinite(y)) {
+        return 0.0f;
     }
     return std::clamp(y, 0.0f, 1.0f);
 }

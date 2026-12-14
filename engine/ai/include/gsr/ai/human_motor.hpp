@@ -76,7 +76,7 @@ public:
     void reset(f32 init_yaw_deg = 0.0f, f32 init_pitch_deg = 0.0f) noexcept;
 
     // Records target position into the 16-slot tracking-lag ring buffer.
-    void push_target_sample(Vec3 target_pos_g, f32 now_s) noexcept;
+    void push_target_sample(Vec3 target_pos_g, f32 now_s, i32 target_id = -1) noexcept;
 
     // Samples lagged target position (human visual-motor latency 60-160 ms).
     [[nodiscard]] Vec3 sample_lagged_target(f32 now_s, f32 lag_s, Vec3 fallback_pos_g) const noexcept;
@@ -146,6 +146,7 @@ private:
     std::array<TargetSample, kLagBufferSize> lag_ring_{};
     std::size_t lag_head_ = 0;
     std::size_t lag_count_ = 0;
+    i32 lag_target_id_ = -1;
 
     StuckRecoveryState stuck_{};
 };

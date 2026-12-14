@@ -201,9 +201,26 @@ HudRenderer::HudRenderer() {
     batches_.reserve(16);
 }
 
+void HudRenderer::set_hud_sprite_entries(std::vector<formats::HudSpriteAtlasEntry> entries) {
+    sprite_entries_ = std::move(entries);
+    sprite_index_.clear();
+    sprite_index_.reserve(sprite_entries_.size());
+    for (std::size_t i = 0; i < sprite_entries_.size(); ++i) {
+        const auto& e = sprite_entries_[i];
+        auto [it, inserted] = sprite_index_.emplace(e.name, i);
+        if (!inserted) {
+            const auto& cur = sprite_entries_[it->second];
+            if (static_cast<i64>(e.width) * e.height > static_cast<i64>(cur.width) * cur.height) {
+                it->second = i;
+            }
+        }
+    }
+}
+
 const formats::HudSpriteAtlasEntry* HudRenderer::find_hud_sprite(std::string_view name) const noexcept {
-    for (const auto& e : sprite_entries_) {
-        if (e.name == name) return &e;
+    const auto it = sprite_index_.find(name);
+    if (it != sprite_index_.end() && it->second < sprite_entries_.size()) {
+        return &sprite_entries_[it->second];
     }
     return nullptr;
 }
@@ -1197,6 +1214,7 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
     }
 
     // Authentic GoldSrc 1..5 Multi-Weapon Bucket Selector (supports multiple weapons per slot key 1..5!)
+    f32 weapon_hud_bottom_y = 0.0f;
     bool has_bucket_items = false;
     for (const auto& bk : state.weapon_buckets) {
         if (!bk.empty()) { has_bucket_items = true; break; }
@@ -1278,6 +1296,9 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
                     }
                     card_y += card_h + 3.0f * ui_s;
                 }
+                weapon_hud_bottom_y = std::max(weapon_hud_bottom_y, card_y);
+            } else {
+                weapon_hud_bottom_y = std::max(weapon_hud_bottom_y, sy + hdr_h);
             }
             ix += bw + gap_w;
         }
@@ -1347,6 +1368,9 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
                     if (label.size() > 14u) label = label.substr(0, 12u) + "..";
                     draw_text(ix + 7.0f * ui_s, card_y + 18.0f * ui_s, ts, label, kAmbR, kAmbG, kAmbB, 0.98f);
                 }
+                weapon_hud_bottom_y = std::max(weapon_hud_bottom_y, card_y + card_h + 3.0f * ui_s);
+            } else {
+                weapon_hud_bottom_y = std::max(weapon_hud_bottom_y, sy + hdr_h);
             }
             ix += bw + gap_w;
         }
@@ -1362,7 +1386,7 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         draw_rect(0.0f, top_y + top_h - 1.5f * ui_s, screen_w_, 1.5f * ui_s, sc.accent.r, sc.accent.g, sc.accent.b, 0.75f);
 
         const std::string mode_lbl = state.spectator_mode_label.empty() ? "FREE LOOK" : state.spectator_mode_label;
-        const std::string top_left = "CS 1.6 SPECTATOR  -  " + mode_lbl;
+        const std::string top_left = std::string(state.is_cstrike ? "CS 1.6 SPECTATOR  -  " : "SPECTATOR  -  ") + mode_lbl;
         draw_text(pad, top_y + 14.0f * ui_s, 0.86f * ui_s, top_left, kAmbR, kAmbG, kAmbB, 0.98f);
 
         if (state.is_cstrike) {
@@ -1665,7 +1689,8 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         const f32 text_w = static_cast<f32>(state.cs_round_banner.size()) * 11.5f * banner_s +
                            (static_cast<f32>(kCellSize) - 11.5f) * banner_s;
         const f32 rx = std::max(pad, (screen_w_ - text_w) * 0.5f);
-        const f32 ry = (state.is_multiplayer ? 76.0f : 44.0f) * ui_s;
+        const f32 base_ry = (state.is_multiplayer ? 76.0f : 44.0f) * ui_s;
+        const f32 ry = (weapon_hud_bottom_y > 0.0f) ? std::max(base_ry, weapon_hud_bottom_y + 10.0f * ui_s) : base_ry;
         draw_text(rx, ry, banner_s, state.cs_round_banner,
                   state.cs_bomb_planted ? kRedR : kAmbR,
                   state.cs_bomb_planted ? kRedG : kAmbG,
@@ -2013,6 +2038,7 @@ struct LauncherLayoutMetrics {
 
     // Friends tab
     Rect2D profile_card{};
+    f32 friends_hdr_y = 0.0f;
     Rect2D copy_tag_btn{};
     Rect2D edit_name_btn{};
     Rect2D add_friend_btn{};
@@ -2095,15 +2121,22 @@ LauncherLayoutMetrics compute_launcher_layout(const LauncherState& st, f32 sw, f
             m.game_cards.push_back({gx, gy, card_w, card_h});
         }
     } else if (st.active_tab == LauncherTab::Friends) {
-        m.profile_card = {cx, pad, cw, 88.0f * s};
-        const f32 pbtn_h = 36.0f * s;
-        const f32 pbtn_y = m.profile_card.y + (m.profile_card.h - pbtn_h) * 0.5f;
-        const f32 add_w = 184.0f * s;
-        const f32 copy_w = 122.0f * s;
-        const f32 edit_w = 122.0f * s;
+        const bool narrow_profile = (cw < 740.0f * s);
+        m.profile_card = {cx, pad, cw, narrow_profile ? 128.0f * s : 88.0f * s};
+        const f32 pbtn_h = 34.0f * s;
+        const f32 pbtn_y = narrow_profile
+            ? (m.profile_card.y + 82.0f * s)
+            : (m.profile_card.y + (m.profile_card.h - pbtn_h) * 0.5f);
+        const f32 gap_b = 8.0f * s;
+        const f32 avail_w = narrow_profile ? (cw - 32.0f * s) : std::max(180.0f * s, cw - 300.0f * s);
+        const f32 raw_total_w = (184.0f + 122.0f + 122.0f) * s + gap_b * 2.0f;
+        const f32 bscale = std::min(1.0f, avail_w / raw_total_w);
+        const f32 add_w = 184.0f * s * bscale;
+        const f32 copy_w = 122.0f * s * bscale;
+        const f32 edit_w = 122.0f * s * bscale;
         m.add_friend_btn = {cx + cw - add_w - 16.0f * s, pbtn_y, add_w, pbtn_h};
-        m.copy_tag_btn = {m.add_friend_btn.x - copy_w - 8.0f * s, pbtn_y, copy_w, pbtn_h};
-        m.edit_name_btn = {m.copy_tag_btn.x - edit_w - 8.0f * s, pbtn_y, edit_w, pbtn_h};
+        m.copy_tag_btn = {m.add_friend_btn.x - copy_w - gap_b, pbtn_y, copy_w, pbtn_h};
+        m.edit_name_btn = {m.copy_tag_btn.x - edit_w - gap_b, pbtn_y, edit_w, pbtn_h};
 
         f32 cur_y = m.profile_card.y + m.profile_card.h + 16.0f * s;
         if (st.add_friend_input_active || st.edit_name_input_active) {
@@ -2130,16 +2163,19 @@ LauncherLayoutMetrics compute_launcher_layout(const LauncherState& st, f32 sw, f
             cur_y += 10.0f * s;
         }
 
+        m.friends_hdr_y = cur_y;
         cur_y += 26.0f * s; // "FRIENDS" section title
         const f32 card_h = 64.0f * s;
+        const f32 f_avail = std::max(140.0f * s, cw - 190.0f * s);
+        const f32 f_scale = std::min(1.0f, f_avail / ((88.0f + 88.0f + 84.0f + 16.0f) * s));
         for (std::size_t i = 0; i < st.friends.size(); ++i) {
             if (cur_y + card_h > m.content_h - 14.0f * s) break;
             m.friend_cards.push_back({cx, cur_y, cw, card_h});
             const f32 bh = 32.0f * s;
             const f32 by = cur_y + (card_h - bh) * 0.5f;
-            const f32 rem_w = 88.0f * s;
-            const f32 inv_w = 88.0f * s;
-            const f32 join_w = 84.0f * s;
+            const f32 rem_w = 88.0f * s * f_scale;
+            const f32 inv_w = 88.0f * s * f_scale;
+            const f32 join_w = 84.0f * s * f_scale;
             const Rect2D rem_r{cx + cw - rem_w - 16.0f * s, by, rem_w, bh};
             const Rect2D inv_r{rem_r.x - inv_w - 8.0f * s, by, inv_w, bh};
             const Rect2D join_r{inv_r.x - join_w - 8.0f * s, by, join_w, bh};
@@ -2356,7 +2392,7 @@ void HudRenderer::draw_launcher(const LauncherState& st) {
         // Avatar badge
         const f32 av = 50.0f * s;
         const f32 av_x = pc.x + 18.0f * s;
-        const f32 av_y = pc.y + (pc.h - av) * 0.5f;
+        const f32 av_y = pc.y + 19.0f * s;
         draw_rect(av_x, av_y, av, av, 0.18f, 0.36f, 0.68f, 1.0f);
         draw_card_border({av_x, av_y, av, av}, 0.38f, 0.62f, 0.98f, 0.95f);
         std::string init = st.local_display_name.empty() ? "P" : st.local_display_name.substr(0, 2);
@@ -2409,9 +2445,7 @@ void HudRenderer::draw_launcher(const LauncherState& st) {
         }
 
         // Friends List Cards
-        const f32 list_hdr_y = !lo.friend_cards.empty()
-            ? (lo.friend_cards[0].y - 24.0f * s)
-            : (pc.y + pc.h + (st.add_friend_input_active ? 84.0f * s : 24.0f * s));
+        const f32 list_hdr_y = lo.friends_hdr_y;
         draw_text(cx, list_hdr_y, 0.74f * s,
                   "FRIENDS (" + std::to_string(st.friends.size()) + ")", 0.72f, 0.80f, 0.90f, 0.95f);
 
@@ -2540,7 +2574,7 @@ void HudRenderer::draw_launcher(const LauncherState& st) {
     current_vert_limit_ = prev_limit;
 }
 
-LauncherHit HudRenderer::hit_test_launcher(const LauncherState& st, f32 mouse_x, f32 mouse_y) const noexcept {
+LauncherHit HudRenderer::hit_test_launcher(const LauncherState& st, f32 mouse_x, f32 mouse_y) const {
     if (!st.visible) return {};
     const LauncherLayoutMetrics lo = compute_launcher_layout(st, screen_w_, screen_h_);
 

@@ -21,6 +21,7 @@ void SquadBlackboard::reset() noexcept {
     slots_ = {};
     trade_ = {};
     last_bark_ = {};
+    last_bark_by_event_.fill(-100.0f);
     bounty_ = {};
     cleared_sectors_ = {};
 }
@@ -171,12 +172,15 @@ bool SquadBlackboard::request_bark(
     f32 cooldown_s
 ) noexcept {
     if (evt == BarkEvent::None) return false;
-    if ((now_s - last_bark_.timestamp_s) < cooldown_s && last_bark_.event == evt) {
+    const std::size_t evt_idx = static_cast<std::size_t>(evt);
+    if (evt_idx >= last_bark_by_event_.size()) return false;
+    if ((now_s - last_bark_by_event_[evt_idx]) < cooldown_s) {
         return false;
     }
     if ((now_s - last_bark_.timestamp_s) < 0.75f && evt != BarkEvent::BountyTarget) {
         return false; // Global anti-overlap chatter window
     }
+    last_bark_by_event_[evt_idx] = now_s;
     last_bark_.event = evt;
     last_bark_.speaker_id = speaker_id;
     last_bark_.target_id = target_id;

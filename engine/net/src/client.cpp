@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 
@@ -17,6 +18,27 @@ f32 lerp_angle(f32 a, f32 b, f32 t) noexcept {
     constexpr f32 kTwoPi = 6.28318530717958647692f;
     const f32 diff = std::remainder(b - a, kTwoPi);
     return a + diff * t;
+}
+
+bool is_safe_map_name(std::string_view name) noexcept {
+    if (name.empty() || name.size() > 64u) return false;
+    if (name.size() > 4u) {
+        const std::string_view tail = name.substr(name.size() - 4u);
+        if ((tail[0] == '.') &&
+            (std::tolower(static_cast<unsigned char>(tail[1])) == 'b') &&
+            (std::tolower(static_cast<unsigned char>(tail[2])) == 's') &&
+            (std::tolower(static_cast<unsigned char>(tail[3])) == 'p')) {
+            name.remove_suffix(4u);
+        }
+    }
+    if (name.empty()) return false;
+    for (char c : name) {
+        const unsigned char uc = static_cast<unsigned char>(c);
+        if (!std::isalnum(uc) && c != '_' && c != '-') {
+            return false;
+        }
+    }
+    return true;
 }
 
 Vec3 hermite_vec3(Vec3 p0, Vec3 v0, Vec3 p1, Vec3 v1, f32 dt, f32 t) noexcept {
@@ -223,7 +245,8 @@ void NetClient::tick(f32 dt) noexcept {
     }
 }
 
-void NetClient::send_user_cmd(const physics::MoveCommand& cmd, u8 weapon_id, f32 dt, f64 now_seconds) {
+void NetClient::send_user_cmd(const physics::MoveCommand& cmd, u8 weapon_id, f32 dt, f64 now_seconds,
+                              std::optional<Vec3> predicted_origin_goldsrc) {
     last_poll_time_ = now_seconds;
     if (state_ == ClientConnState::Connecting) {
         if ((now_seconds - last_connect_attempt_) >= 0.45) {
@@ -247,7 +270,11 @@ void NetClient::send_user_cmd(const physics::MoveCommand& cmd, u8 weapon_id, f32
     if (pred_ring_.size() != kPredRingSize) {
         pred_ring_.resize(kPredRingSize);
     }
-    pred_ring_[seq % pred_ring_.size()] = PredictedCmd{seq, cmd, clamped_dt};
+    pred_ring_[seq % pred_ring_.size()] = PredictedCmd{
+        seq, cmd, clamped_dt,
+        predicted_origin_goldsrc.value_or(Vec3{}),
+        predicted_origin_goldsrc.has_value()
+    };
 
     u8 buttons = 0;
     if (cmd.jump) buttons |= kBtnJump;
@@ -355,12 +382,23 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                 const u32 ack_cmd = r.read_u32();
                 const f32 srv_time = r.read_f32();
                 const u8 is_full = r.read_u8();
+                const u32 baseline_seq = r.read_u32();
                 const u8 count = r.read_u8();
                 if (!r.ok() || count > kMaxPlayers) return;
 
                 const bool is_stale = (last_snap_seq_ != 0u && static_cast<i32>(snap_seq - last_snap_seq_) <= 0);
 
-                std::vector<PlayerNetState> next_players = curr_players_;
+                const TimedSnapshot* base_snap = nullptr;
+                if (is_full == 0u) {
+                    for (const auto& s : snap_ring_) {
+                        if (s.seq == baseline_seq) {
+                            base_snap = &s;
+                            break;
+                        }
+                    }
+                }
+
+                std::vector<PlayerNetState> next_players = (base_snap != nullptr) ? base_snap->players : curr_players_;
                 if (next_players.size() != kMaxPlayers) {
                     next_players.resize(kMaxPlayers);
                 }
@@ -422,7 +460,7 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                 }
                 if (!r.ok()) return;
 
-                if (is_stale) {
+                if (is_stale || (is_full == 0u && base_snap == nullptr)) {
                     break;
                 }
 
@@ -502,7 +540,7 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
             case MsgType::MapChange: {
                 MapChangeEvent ev{};
                 ev.map_name = r.read_string();
-                if (r.ok() && !ev.map_name.empty()) {
+                if (r.ok() && is_safe_map_name(ev.map_name)) {
                     server_map_ = ev.map_name;
                     map_change_event_ = std::move(ev);
                 }
@@ -671,9 +709,10 @@ void NetClient::poll(f64 now_seconds) {
 
     for (int i = 0; i < 64; ++i) {
         NetAddress src{};
-        const std::size_t n = socket_.recv_from(src, buf);
-        if (n == 0) break;
-        if (src != server_addr_) continue;
+        const auto n_opt = socket_.try_recv_from(src, buf);
+        if (!n_opt) break;
+        const std::size_t n = *n_opt;
+        if (n == 0u || src != server_addr_) continue;
 
         if (n >= 4u) {
             u32 magic = 0;
@@ -726,9 +765,17 @@ void NetClient::reconcile_local_player(
     if (!srv.active) return;
 
     const Vec3 before_pos = local_player.origin_goldsrc();
-    const f32 dx = before_pos.x - srv.origin_goldsrc.x;
-    const f32 dy = before_pos.y - srv.origin_goldsrc.y;
-    const f32 dz = before_pos.z - srv.origin_goldsrc.z;
+    Vec3 compare_pos = before_pos;
+    if (last_acked_cmd_ != 0u && !pred_ring_.empty()) {
+        const auto& acked_pc = pred_ring_[last_acked_cmd_ % pred_ring_.size()];
+        if (acked_pc.seq == last_acked_cmd_ && acked_pc.has_predicted_origin) {
+            compare_pos = acked_pc.predicted_origin_goldsrc;
+        }
+    }
+
+    const f32 dx = compare_pos.x - srv.origin_goldsrc.x;
+    const f32 dy = compare_pos.y - srv.origin_goldsrc.y;
+    const f32 dz = compare_pos.z - srv.origin_goldsrc.z;
     const f32 err_sq = dx * dx + dy * dy + dz * dz;
 
     // Only replay prediction if drift exceeds ~4 units (avoids micro-jitter from quantization)
@@ -742,15 +789,24 @@ void NetClient::reconcile_local_player(
         srv_spec || local_player.is_noclip(),
         srv_crouch
     );
+    if (last_acked_cmd_ != 0u && !pred_ring_.empty()) {
+        auto& acked_pc = pred_ring_[last_acked_cmd_ % pred_ring_.size()];
+        if (acked_pc.seq == last_acked_cmd_) {
+            acked_pc.predicted_origin_goldsrc = srv.origin_goldsrc;
+            acked_pc.has_predicted_origin = true;
+        }
+    }
 
     if (out_cmd_seq_ > last_acked_cmd_ && !pred_ring_.empty()) {
         const u32 max_replay = static_cast<u32>(pred_ring_.size());
         const u32 replay_start = std::max(last_acked_cmd_ + 1u,
-                                          (out_cmd_seq_ > max_replay) ? (out_cmd_seq_ - max_replay) : 1u);
+                                          (out_cmd_seq_ >= max_replay) ? (out_cmd_seq_ - max_replay + 1u) : 1u);
         for (u32 s = replay_start; s <= out_cmd_seq_; ++s) {
-            const auto& pc = pred_ring_[s % pred_ring_.size()];
+            auto& pc = pred_ring_[s % pred_ring_.size()];
             if (pc.seq == s) {
                 local_player.step(collision, pc.cmd, pc.dt);
+                pc.predicted_origin_goldsrc = local_player.origin_goldsrc();
+                pc.has_predicted_origin = true;
             }
         }
     }
@@ -1034,8 +1090,9 @@ void LanScanner::poll(f64 now_seconds) {
     std::array<u8, 1400> buf{};
     for (int i = 0; i < 32; ++i) {
         NetAddress src{};
-        const std::size_t n = socket_.recv_from(src, buf);
-        if (n == 0) break;
+        const auto n_opt = socket_.try_recv_from(src, buf);
+        if (!n_opt) break;
+        const std::size_t n = *n_opt;
         if (n < 6u) continue;
 
         u32 magic = 0;

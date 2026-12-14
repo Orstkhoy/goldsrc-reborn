@@ -54,7 +54,10 @@ struct CsBuyPlan {
     bool knives_only,
     bool pistols_only,
     const BotPersonality& personality,
-    u32& rng_state
+    u32& rng_state,
+    bool existing_has_he = false,
+    bool existing_has_flash = false,
+    bool existing_has_smoke = false
 ) noexcept;
 
 // CS 1.6 tactical Utility AI action identifiers.

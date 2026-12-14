@@ -40,7 +40,7 @@ inline Vec3 cross(Vec3 a, Vec3 b) noexcept {
 
 inline Vec3 normalize(Vec3 v) noexcept {
     const f32 len = std::sqrt(dot(v, v));
-    if (len <= 1e-6f) {
+    if (!(len > 1e-6f)) {
         return {0.0f, 1.0f, 0.0f};
     }
     const f32 inv = 1.0f / len;
@@ -130,10 +130,9 @@ inline Mat4 perspective_vk(f32 fov_y_radians, f32 aspect, f32 z_near, f32 z_far)
                              : (kPi * 0.5f);
     const f32 safe_aspect = (std::isfinite(aspect) && aspect > 0.01f) ? aspect : 1.0f;
     const f32 safe_near = (std::isfinite(z_near) && z_near > 1e-4f) ? z_near : 0.1f;
-    f32 safe_far = std::isfinite(z_far) ? z_far : (safe_near + 1000.0f);
-    if (std::abs(safe_near - safe_far) <= 1e-4f) {
-        safe_far = safe_near + 1000.0f;
-    }
+    const f32 safe_far = (std::isfinite(z_far) && z_far > safe_near + 1e-4f)
+                             ? z_far
+                             : (safe_near + 1000.0f);
 
     const f32 f = 1.0f / std::tan(safe_fov * 0.5f);
     Mat4 out{};

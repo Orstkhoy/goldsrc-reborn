@@ -50,8 +50,30 @@ bool intersect_segment_aabb(
     const Vec3& bmax,
     f32 max_frac,
     f32& out_frac,
-    Vec3& out_normal
+    Vec3& out_normal,
+    bool& out_start_solid,
+    bool& out_all_solid
 ) noexcept {
+    out_start_solid = false;
+    out_all_solid = false;
+
+    const bool start_inside =
+        start.x >= bmin.x && start.x <= bmax.x &&
+        start.y >= bmin.y && start.y <= bmax.y &&
+        start.z >= bmin.z && start.z <= bmax.z;
+    if (start_inside) {
+        const Vec3 end{start.x + delta.x, start.y + delta.y, start.z + delta.z};
+        const bool end_inside =
+            end.x >= bmin.x && end.x <= bmax.x &&
+            end.y >= bmin.y && end.y <= bmax.y &&
+            end.z >= bmin.z && end.z <= bmax.z;
+        out_start_solid = true;
+        out_all_solid = end_inside;
+        out_frac = 0.0f;
+        out_normal = {0.0f, 0.0f, 1.0f};
+        return true;
+    }
+
     f32 tmin = 0.0f;
     f32 tmax = max_frac;
     Vec3 hit_n{0.0f, 0.0f, 1.0f};
@@ -312,8 +334,6 @@ Result<bool> ServerBridge::load_library(const std::filesystem::path& library_pat
     loaded_path_ = library_path;
     ActiveGuard guard(this);
 
-    give_fn(&engine_funcs_padded_.funcs, &globals_);
-
     SafeDllFunctionsStage stage{};
     stage.arm();
     int ok = 0;
@@ -348,6 +368,7 @@ Result<bool> ServerBridge::load_library(const std::filesystem::path& library_pat
         return Error{"GetEntityAPI failed for: " + library_path.string()};
     }
 
+    give_fn(&engine_funcs_padded_.funcs, &globals_);
     dll_funcs_ = stage.funcs;
 
     if (dll_funcs_.pfnGameInit) {
@@ -501,6 +522,7 @@ gsr_edict_t* ServerBridge::create_edict_internal() {
             return &edicts_[i];
         }
     }
+    core::log_warn("Compat/Server", "Edict pool exhausted (kMaxEdicts=" + std::to_string(kMaxEdicts) + "); cannot allocate entity.");
     return nullptr;
 }
 
@@ -641,7 +663,7 @@ void ServerBridge::api_trace_hull(const float* v1, const float* v2, int fNoMonst
         f32 best_frac = ptr->flFraction;
         for (u32 i = 1; i < kMaxEdicts; ++i) {
             gsr_edict_t& e = self->edicts_[i];
-            if (e.free || e.v.solid <= 0) continue;
+            if (e.free || e.v.solid < 2) continue;
             if (skip && (&e == skip || e.v.owner == skip)) continue;
             const Vec3 raw_min{e.v.absmin.x, e.v.absmin.y, e.v.absmin.z};
             const Vec3 raw_max{e.v.absmax.x, e.v.absmax.y, e.v.absmax.z};
@@ -653,7 +675,16 @@ void ServerBridge::api_trace_hull(const float* v1, const float* v2, int fNoMonst
 
             f32 ent_frac = 1.0f;
             Vec3 ent_normal{};
-            if (intersect_segment_aabb(start, delta, bmin, bmax, best_frac, ent_frac, ent_normal)) {
+            bool ent_start_solid = false;
+            bool ent_all_solid = false;
+            if (intersect_segment_aabb(start, delta, bmin, bmax, best_frac, ent_frac, ent_normal, ent_start_solid, ent_all_solid)) {
+                if (ent_start_solid) {
+                    ptr->fStartSolid = 1;
+                    if (ent_all_solid) {
+                        ptr->fAllSolid = 1;
+                    }
+                    ptr->fInOpen = 0;
+                }
                 best_frac = ent_frac;
                 ptr->flFraction = ent_frac;
                 ptr->vecEndPos = {
@@ -666,6 +697,9 @@ void ServerBridge::api_trace_hull(const float* v1, const float* v2, int fNoMonst
                                    ptr->vecEndPos.y * ent_normal.y +
                                    ptr->vecEndPos.z * ent_normal.z;
                 ptr->pHit = &e;
+                if (ptr->fAllSolid) {
+                    break;
+                }
             }
         }
     }

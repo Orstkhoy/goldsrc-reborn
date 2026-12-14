@@ -396,7 +396,7 @@ inline constexpr std::size_t kMaxManifestFieldBytes = 256u;
     return manifest;
 }
 
-// Reads <game_folder>/liblist.gam if present and resolves fallback_root as
+// Reads <game_folder>/liblist.gam if present (case-insensitive) and resolves fallback_root as
 // <game_folder.parent_path()>/<fallback_dir> if that directory exists and differs from game_folder.
 [[nodiscard]] inline ModManifest detect_mod_manifest(const std::filesystem::path& game_folder) {
     std::filesystem::path norm_root = game_folder.lexically_normal();
@@ -413,8 +413,26 @@ inline constexpr std::size_t kMaxManifestFieldBytes = 256u;
     bool loaded_liblist = false;
 
     std::error_code ec;
-    const std::filesystem::path liblist_path = norm_root / "liblist.gam";
-    if (std::filesystem::is_regular_file(liblist_path, ec) && !ec) {
+    std::filesystem::path liblist_path = norm_root / "liblist.gam";
+    if (!(std::filesystem::is_regular_file(liblist_path, ec) && !ec)) {
+        liblist_path.clear();
+        std::error_code dir_ec;
+        std::filesystem::directory_iterator it(norm_root, dir_ec);
+        const std::filesystem::directory_iterator end{};
+        while (!dir_ec && it != end) {
+            const auto& entry = *it;
+            std::error_code entry_ec;
+            if (detail::manifest_iequals(entry.path().filename().string(), "liblist.gam") &&
+                entry.is_regular_file(entry_ec) && !entry_ec) {
+                liblist_path = entry.path();
+                break;
+            }
+            it.increment(dir_ec);
+        }
+    }
+
+    ec.clear();
+    if (!liblist_path.empty() && std::filesystem::is_regular_file(liblist_path, ec) && !ec) {
         const auto fsize = std::filesystem::file_size(liblist_path, ec);
         if (!ec && fsize <= detail::kMaxManifestTextBytes) {
             std::ifstream ifs(liblist_path, std::ios::binary);
@@ -435,7 +453,7 @@ inline constexpr std::size_t kMaxManifestFieldBytes = 256u;
     }
 
     ModManifest manifest = parse_liblist_gam(file_text, dir_name);
-    manifest.mod_root = game_folder;
+    manifest.mod_root = norm_root;
     manifest.has_liblist = loaded_liblist;
 
     if (detail::manifest_is_safe_dir_name(manifest.fallback_dir) && norm_root.has_parent_path()) {

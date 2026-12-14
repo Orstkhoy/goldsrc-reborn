@@ -30,15 +30,35 @@ std::string json_escape(std::string_view s) {
     return out;
 }
 
-std::string extract_json_string(std::string_view obj, std::string_view key) {
-    const std::string needle = "\"" + std::string(key) + "\"";
-    auto pos = obj.find(needle);
-    if (pos == std::string_view::npos) return {};
-    pos = obj.find(':', pos + needle.size());
-    if (pos == std::string_view::npos) return {};
-    pos = obj.find('"', pos + 1);
-    if (pos == std::string_view::npos) return {};
-    ++pos;
+std::size_t find_json_object_end(std::string_view text, std::size_t open_pos) noexcept {
+    bool in_string = false;
+    int depth = 0;
+    for (std::size_t i = open_pos; i < text.size(); ++i) {
+        const char c = text[i];
+        if (in_string) {
+            if (c == '\\' && i + 1 < text.size()) {
+                ++i;
+            } else if (c == '"') {
+                in_string = false;
+            }
+        } else {
+            if (c == '"') {
+                in_string = true;
+            } else if (c == '{') {
+                ++depth;
+            } else if (c == '}') {
+                --depth;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+    }
+    return std::string_view::npos;
+}
+
+std::string read_json_string_at(std::string_view obj, std::size_t quote_pos, std::size_t& out_next) {
+    std::size_t pos = quote_pos + 1;
     std::string out;
     while (pos < obj.size()) {
         const char c = obj[pos++];
@@ -56,19 +76,49 @@ std::string extract_json_string(std::string_view obj, std::string_view key) {
             out.push_back(c);
         }
     }
+    out_next = pos;
     return out;
 }
 
+std::size_t find_json_key_value_pos(std::string_view obj, std::string_view key) noexcept {
+    std::size_t pos = 0;
+    while (pos < obj.size()) {
+        if (obj[pos] != '"') {
+            ++pos;
+            continue;
+        }
+        std::size_t after_key = pos;
+        const std::string tok = read_json_string_at(obj, pos, after_key);
+        std::size_t colon = after_key;
+        while (colon < obj.size() && (obj[colon] == ' ' || obj[colon] == '\t' || obj[colon] == '\r' || obj[colon] == '\n')) {
+            ++colon;
+        }
+        if (colon < obj.size() && obj[colon] == ':' && tok == key) {
+            std::size_t val_pos = colon + 1;
+            while (val_pos < obj.size() && (obj[val_pos] == ' ' || obj[val_pos] == '\t' || obj[val_pos] == '\r' || obj[val_pos] == '\n')) {
+                ++val_pos;
+            }
+            return val_pos;
+        }
+        pos = after_key;
+    }
+    return std::string_view::npos;
+}
+
+std::string extract_json_string(std::string_view obj, std::string_view key) {
+    const std::size_t val_pos = find_json_key_value_pos(obj, key);
+    if (val_pos == std::string_view::npos || val_pos >= obj.size() || obj[val_pos] != '"') {
+        return {};
+    }
+    std::size_t dummy = 0;
+    return read_json_string_at(obj, val_pos, dummy);
+}
+
 i64 extract_json_i64(std::string_view obj, std::string_view key) {
-    const std::string needle = "\"" + std::string(key) + "\"";
-    auto pos = obj.find(needle);
-    if (pos == std::string_view::npos) return 0;
-    pos = obj.find(':', pos + needle.size());
-    if (pos == std::string_view::npos) return 0;
-    ++pos;
-    while (pos < obj.size() && (obj[pos] == ' ' || obj[pos] == '\t')) ++pos;
+    std::size_t pos = find_json_key_value_pos(obj, key);
+    if (pos == std::string_view::npos || pos >= obj.size()) return 0;
     bool neg = false;
-    if (pos < obj.size() && obj[pos] == '-') {
+    if (obj[pos] == '-') {
         neg = true;
         ++pos;
     }
@@ -86,7 +136,7 @@ std::vector<SavedServerEntry> parse_saved_list_json(std::string_view text) {
     while (pos < text.size()) {
         const auto open = text.find('{', pos);
         if (open == std::string_view::npos) break;
-        const auto close = text.find('}', open + 1);
+        const auto close = find_json_object_end(text, open);
         if (close == std::string_view::npos) break;
         const std::string_view obj = text.substr(open, close - open + 1);
         SavedServerEntry e{};
@@ -354,8 +404,10 @@ void MasterServerClient::poll(f64 now_seconds) {
     NetAddress src{};
     int processed = 0;
     while (processed < 64) {
-        const std::size_t n = socket_.recv_from(src, buf);
-        if (n == 0) break;
+        const auto n_opt = socket_.try_recv_from(src, buf);
+        if (!n_opt) break;
+        const std::size_t n = *n_opt;
+        if (n == 0u) continue;
         ++processed;
 
         const std::span<const u8> pkt(buf.data(), n);

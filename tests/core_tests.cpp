@@ -5095,6 +5095,80 @@ void test_v01001_bugfix_hotfix() {
     }
 }
 
+
+static void test_v01002_hardening_hotfix() {
+    // 1. Console::as_bool() GoldSrc parity + history() thread-safe copy + multi-token CVar
+    {
+        gsr::core::Console con;
+        auto& cv = con.register_cvar("test_frac", "0.5");
+        expect(cv.as_bool(), "v0.10.0.2: CVar::as_bool() treats 0.5 as true (GoldSrc parity)");
+        (void)con.register_cvar("hostname", "default");
+        con.execute_line("hostname My Dedicated Server");
+        expect(con.get_string("hostname") == "My Dedicated Server",
+               "v0.10.0.2: Console::execute_line preserves multi-token unquoted CVar values");
+        const auto hist = con.history();
+        expect(!hist.empty(), "v0.10.0.2: Console::history() returns snapshot by value");
+    }
+
+    // 2. Hull 2 in test chamber + PlayerMove base_velocity_ carry + NaN MoveCommand sanitization
+    {
+        const auto bsp_bytes = gsr::formats::generate_testchamber_bsp30();
+        const auto wres = gsr::formats::build_bsp30_world(bsp_bytes);
+        gsr::physics::BspCollisionWorld col;
+        expect(wres.ok() && col.load_from_bsp30(bsp_bytes).ok(), "v0.10.0.2: Test chamber loads with Hull 2");
+        const auto tr2 = col.trace_hull({0.0f, 0.0f, 48.0f}, {0.0f, 0.0f, -128.0f}, 2u);
+        expect(tr2.fraction < 1.0f, "v0.10.0.2: Hull 2 (64x64x64) traces against BSP floor");
+
+        gsr::physics::PlayerMove pm;
+        pm.spawn_at_yup(wres.value().spawn_position, wres.value().spawn_yaw_radians);
+        pm.set_noclip(false);
+        const gsr::f32 x0 = pm.origin_goldsrc().x;
+        pm.set_base_velocity_goldsrc({120.0f, 0.0f, 0.0f});
+        gsr::physics::MoveCommand cmd{};
+        cmd.forward = std::numeric_limits<gsr::f32>::quiet_NaN();
+        pm.step(col, cmd, 0.05f);
+        expect(std::isfinite(pm.origin_goldsrc().x) && pm.origin_goldsrc().x > x0 + 1.0f,
+               "v0.10.0.2: PlayerMove applies base_velocity_ and sanitizes NaN MoveCommand");
+    }
+
+    // 3. AI ResponseCurve NaN safety + CS weapon_shield unique ID
+    {
+        gsr::ai::ResponseCurve rc{};
+        const gsr::f32 v = rc.evaluate(std::numeric_limits<gsr::f32>::quiet_NaN());
+        expect(std::isfinite(v) && v == 0.0f,
+               "v0.10.0.2: ResponseCurve::evaluate guards NaN inputs");
+        const auto catalog = gsr::world::build_cstrike_weapon_catalog();
+        gsr::u32 shield_id = 0u, knife_id = 0u;
+        bool found_shield = false, found_knife = false;
+        for (const auto& w : catalog) {
+            if (w.classname == "weapon_shield") { shield_id = w.id; found_shield = true; }
+            if (w.classname == "weapon_knife") { knife_id = w.id; found_knife = true; }
+        }
+        expect(found_shield && found_knife && shield_id != knife_id,
+               "v0.10.0.2: weapon_shield has unique ID distinct from weapon_knife");
+    }
+
+    // 4. UdpSocket::try_recv_from returns nullopt on EWOULDBLOCK and byte count on datagram
+    {
+        gsr::net::UdpSocket s1, s2;
+        if (s1.bind(0) && s2.bind(0)) {
+            std::array<gsr::u8, 16> buf{};
+            gsr::net::NetAddress from{};
+            expect(!s2.try_recv_from(from, buf).has_value(),
+                   "v0.10.0.2: UdpSocket::try_recv_from returns nullopt when no packet is queued");
+            const std::array<gsr::u8, 4> pkt{1, 2, 3, 4};
+            (void)s1.send_to(gsr::net::NetAddress::loopback(s2.local_port()), pkt);
+            std::optional<std::size_t> got;
+            for (int i = 0; i < 20 && !got.has_value(); ++i) {
+                got = s2.try_recv_from(from, buf);
+                if (!got.has_value()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            expect(got.has_value() && *got == 4u,
+                   "v0.10.0.2: UdpSocket::try_recv_from receives datagram cleanly");
+        }
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -5149,6 +5223,7 @@ int main() {
     test_v0100_shared_ai_core();
     test_v0100_phase3_bot_adapters();
     test_v01001_bugfix_hotfix();
+    test_v01002_hardening_hotfix();
     test_math();
 
     if (g_failures == 0) {

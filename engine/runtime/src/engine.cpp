@@ -221,12 +221,12 @@ class EngineServerHost final : public compat::IServerHost {
 public:
     EngineServerHost(
         physics::BspCollisionWorld& collision,
-        audio::AudioEngine& audio,
+        std::function<u32(const audio::PlayDesc&)> play_sound_fn,
         core::Console& console,
         std::string& pending_changelevel
     )
         : collision_(collision)
-        , audio_(audio)
+        , play_sound_fn_(std::move(play_sound_fn))
         , console_(console)
         , pending_changelevel_(pending_changelevel) {}
 
@@ -255,7 +255,9 @@ public:
         desc.spatial = spatial;
         desc.volume = volume;
         desc.pitch = pitch;
-        (void)audio_.play(desc);
+        if (play_sound_fn_) {
+            (void)play_sound_fn_(desc);
+        }
     }
 
     void register_cvar(const std::string& name, const std::string& value) override {
@@ -286,7 +288,7 @@ public:
 
 private:
     physics::BspCollisionWorld& collision_;
-    audio::AudioEngine& audio_;
+    std::function<u32(const audio::PlayDesc&)> play_sound_fn_;
     core::Console& console_;
     std::string& pending_changelevel_;
 };
@@ -295,12 +297,12 @@ class EngineClientHost final : public compat::IClientHost {
 public:
     EngineClientHost(
         ui::HudRenderer& hud,
-        audio::AudioEngine& audio,
+        std::function<u32(const audio::PlayDesc&)> play_sound_fn,
         core::Console& console,
         f32& last_time
     )
         : hud_(hud)
-        , audio_(audio)
+        , play_sound_fn_(std::move(play_sound_fn))
         , console_(console)
         , last_time_(last_time) {}
 
@@ -335,7 +337,9 @@ public:
         audio::SoundPlayDesc desc{};
         desc.clip_name = name;
         desc.volume = volume;
-        (void)audio_.play(desc);
+        if (play_sound_fn_) {
+            (void)play_sound_fn_(desc);
+        }
     }
 
     void execute_client_cmd(const std::string& cmd) override {
@@ -360,7 +364,7 @@ public:
 
 private:
     ui::HudRenderer& hud_;
-    audio::AudioEngine& audio_;
+    std::function<u32(const audio::PlayDesc&)> play_sound_fn_;
     core::Console& console_;
     f32& last_time_;
 };
@@ -1425,8 +1429,11 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     }
 
     device_ = std::move(dev_res).value();
-    server_host_ = std::make_unique<EngineServerHost>(collision_, audio_, console_, pending_changelevel_);
-    client_host_ = std::make_unique<EngineClientHost>(hud_, audio_, console_, last_frame_time_);
+    auto play_sound_cb = [this](const audio::PlayDesc& desc) -> u32 {
+        return play_sound_auto(desc);
+    };
+    server_host_ = std::make_unique<EngineServerHost>(collision_, play_sound_cb, console_, pending_changelevel_);
+    client_host_ = std::make_unique<EngineClientHost>(hud_, play_sound_cb, console_, last_frame_time_);
 
     const auto& font = hud_.font_atlas();
     (void)device_->upload_hud_font(rhi::WorldTextureData{font.width, font.height, font.rgba8});
@@ -1532,13 +1539,13 @@ u32 Engine::register_wad_bytes(std::span<const u8> wad_bytes) {
 }
 
 void Engine::register_external_asset(std::string relative_path, std::vector<u8> bytes) {
-    missing_sound_cache_.clear();
     const std::string key = normalize_rel_key(relative_path);
     if (key.empty() || bytes.empty()) return;
     if (key.size() > 4 && key.substr(key.size() - 4) == ".wav") {
         (void)audio_.load_wav_bytes(key, bytes);
     }
     std::scoped_lock lock(asset_mutex_);
+    missing_sound_cache_.clear();
     registered_assets_[key] = std::move(bytes);
     if (key.find("models/v_") != std::string::npos) {
         uploaded_vm_weapon_ = world::WeaponId::Count;
@@ -1559,9 +1566,9 @@ void Engine::unregister_external_asset(std::string_view relative_path) {
 }
 
 void Engine::clear_registered_assets() {
-    missing_sound_cache_.clear();
     {
         std::scoped_lock lock(asset_mutex_);
+        missing_sound_cache_.clear();
         registered_wad_textures_.clear();
         registered_assets_.clear();
         uploaded_vm_weapon_ = world::WeaponId::Count;
@@ -1591,6 +1598,14 @@ u32 Engine::set_game_folder(const std::filesystem::path& folder_path) {
     console_.set_cvar("bot_quota", "0");
     projectiles_.clear();
     weapons_.clear_active_satchels();
+    audio_.clear_external_clips();
+    sentences_loaded_ = false;
+    sentences_map_.clear();
+    world_mdl_cache_.clear();
+    {
+        std::scoped_lock lock(asset_mutex_);
+        remote_player_mdl_dirty_ = true;
+    }
 
     game_folder_path_ = resolved;
     base_path_ = resolved.has_parent_path() ? resolved.parent_path() : resolved;
@@ -2355,8 +2370,16 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     world_mdl_cache_.clear();
     dyn_tex_atlas_dirty_ = true;
     rpg_laser_dot_visible_ = false;
-    missing_sound_cache_.clear();
-    if (!pending_transition_.active) {
+    {
+        std::scoped_lock lock(asset_mutex_);
+        missing_sound_cache_.clear();
+    }
+    const bool is_transition = pending_transition_.active;
+    struct TransitionGuard {
+        PendingTransition& tr;
+        ~TransitionGuard() { tr.active = false; }
+    } transition_guard{pending_transition_};
+    if (!is_transition) {
         const bool is_cs_mod = (mod_manifest_.kind == formats::ModKind::CounterStrike);
         health_f_ = 100.0f;
         suit_f_ = is_cs_mod ? 0.0f : 25.0f;
@@ -2409,9 +2432,8 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
 
     // Apply seamless Half-Life landmark & tram transition if triggered via trigger_changelevel
     bool landmark_applied = false;
-    if (pending_transition_.active) {
+    if (is_transition) {
         const PendingTransition tr = pending_transition_;
-        pending_transition_.active = false;
         Vec3 new_player_origin_g{};
         if (world_sim_.apply_landmark_transition(tr.req, new_player_origin_g)) {
             landmark_applied = true;
@@ -2462,6 +2484,23 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                 if (!sline.empty() && sline.back() == '\r') sline.pop_back();
                 const auto comment = sline.find("//");
                 if (comment != std::string::npos) sline.resize(comment);
+                {
+                    std::string cleaned;
+                    cleaned.reserve(sline.size());
+                    int paren_depth = 0;
+                    for (char ch : sline) {
+                        if (ch == '(') {
+                            ++paren_depth;
+                            cleaned.push_back(' ');
+                        } else if (ch == ')') {
+                            if (paren_depth > 0) --paren_depth;
+                            cleaned.push_back(' ');
+                        } else if (paren_depth == 0) {
+                            cleaned.push_back(ch);
+                        }
+                    }
+                    sline = std::move(cleaned);
+                }
                 std::istringstream ls(sline);
                 std::string key;
                 if (!(ls >> key) || key.empty()) continue;
@@ -2469,11 +2508,6 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                 std::vector<std::string> clips;
                 std::string tok;
                 while (ls >> tok) {
-                    // Strip trailing/embedded GoldSrc pitch/vol modifiers like (p105)
-                    const auto paren = tok.find('(');
-                    if (paren != std::string::npos) {
-                        tok.resize(paren);
-                    }
                     if (tok.empty()) continue;
                     // Normalize slashes
                     for (char& ch : tok) {
@@ -2623,7 +2657,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     if (has_collision) {
         cs_match_.build_nav_graph(collision_);
     }
-    if (mod_manifest_.kind == formats::ModKind::CounterStrike && !pending_transition_.active) {
+    if (mod_manifest_.kind == formats::ModKind::CounterStrike && !is_transition) {
         cs_match_.set_deathmatch_mode(false);
         cs_spectating_ = false;
         cs_round_.set_freeze_time(console_.get_float("mp_freezetime", 3.0f));
@@ -2648,7 +2682,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         // Half-Life 1 Deathmatch: FFA bot mode with HL1 sounds & rotating DM spawnpoints
         cs_match_.set_deathmatch_mode(true);
         const std::string map_l = formats::to_lower_ascii(world_info_.map_name);
-        if (!pending_transition_.active && map_l != "gsr_testchamber.bsp") {
+        if (!is_transition && map_l != "gsr_testchamber.bsp") {
             weapons_.reset_deathmatch_loadout();
             upload_active_viewmodel();
         }
@@ -2988,7 +3022,15 @@ void Engine::refresh_mod_from_assets() {
         }
     }
 
-    missing_sound_cache_.clear();
+    audio_.clear_external_clips();
+    sentences_loaded_ = false;
+    sentences_map_.clear();
+    world_mdl_cache_.clear();
+    {
+        std::scoped_lock lock(asset_mutex_);
+        missing_sound_cache_.clear();
+        remote_player_mdl_dirty_ = true;
+    }
 
     // Auto-execute mounted mod config files (server.cfg, game.cfg, listenserver.cfg)
     for (const char* cfg_name : {"server.cfg", "game.cfg", "listenserver.cfg"}) {
@@ -3022,6 +3064,26 @@ void Engine::refresh_mod_from_assets() {
     uploaded_vm_weapon_ = world::WeaponId::Count;
     upload_active_viewmodel();
     load_original_ui_resources();
+}
+
+std::optional<std::vector<u8>> Engine::read_registered_asset(std::string_view rel_path) {
+    const std::string key = normalize_rel_key(rel_path);
+    if (key.empty()) return std::nullopt;
+    {
+        std::scoped_lock lock(asset_mutex_);
+        if (const auto it = registered_assets_.find(key); it != registered_assets_.end()) {
+            return it->second;
+        }
+    }
+    std::error_code ec;
+    for (const auto& dir : active_asset_dirs_) {
+        const auto candidate = dir / key;
+        if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
+            auto r = read_host_file(candidate);
+            if (r) return r.value();
+        }
+    }
+    return std::nullopt;
 }
 
 std::vector<u8> Engine::read_ui_asset_bytes(std::string_view rel_path) {
@@ -3138,8 +3200,11 @@ bool Engine::ensure_sound_loaded(std::string_view clip_path) {
     if (audio_.has_clip(norm)) {
         return true;
     }
-    if (missing_sound_cache_.count(norm) > 0u) {
-        return false;
+    {
+        std::scoped_lock lock(asset_mutex_);
+        if (missing_sound_cache_.count(norm) > 0u) {
+            return false;
+        }
     }
 
     std::vector<std::string> candidates;
@@ -3194,7 +3259,10 @@ bool Engine::ensure_sound_loaded(std::string_view clip_path) {
         }
     }
 
-    missing_sound_cache_.insert(norm);
+    {
+        std::scoped_lock lock(asset_mutex_);
+        missing_sound_cache_.insert(norm);
+    }
     return false;
 }
 
@@ -5081,6 +5149,7 @@ bool Engine::is_hl1_campaign_map(std::string_view map_name) noexcept {
 
 void Engine::unload_world() {
     disconnect_multiplayer();
+    server_bridge_.deactivate_map();
     for (const auto& [aid, vid] : ambient_voices_) {
         audio_.stop_voice(vid);
     }
@@ -5094,6 +5163,9 @@ void Engine::unload_world() {
     loaded_entities_.clear();
     animated_studios_.clear();
     static_pickup_props_.clear();
+    world_mdl_cache_.clear();
+    dyn_tex_atlas_dirty_ = false;
+    remote_player_mdl_loaded_ = false;
     full_world_indices_.clear();
     full_world_batches_.clear();
     world_pvs_ = {};
@@ -5104,6 +5176,21 @@ void Engine::unload_world() {
     projectiles_.clear();
     beam_trails_.clear();
     explosions_.clear();
+    weapons_.clear_active_satchels();
+    chat_lines_.clear();
+    kill_feed_.clear();
+    ct_spawns_.clear();
+    t_spawns_.clear();
+    mp_spawn_points_.clear();
+    scoreboard_open_ = false;
+    chat_input_open_ = false;
+    hitmarker_timer_ = 0.0f;
+    shake_timer_ = 0.0f;
+    shake_amplitude_ = 0.0f;
+    flash_blind_timer_ = 0.0f;
+    drown_timer_ = 0.0f;
+    pending_save_state_.clear();
+    pending_save_map_.clear();
     rpg_laser_dot_visible_ = false;
     pending_changelevel_.clear();
     pending_transition_ = {};
@@ -5322,12 +5409,6 @@ void Engine::ensure_remote_player_model_loaded() {
     if (!device_ || !remote_player_mdl_dirty_) return;
     remote_player_mdl_dirty_ = false;
 
-    std::unordered_map<std::string, std::vector<u8>> mem_assets;
-    {
-        std::scoped_lock lock(asset_mutex_);
-        mem_assets = registered_assets_;
-    }
-
     static constexpr std::array<const char*, 4> kPlayerModelPaths = {
         "models/player/gordon/gordon.mdl",
         "models/player/helmet/helmet.mdl",
@@ -5336,11 +5417,11 @@ void Engine::ensure_remote_player_model_loaded() {
     };
     for (const char* path : kPlayerModelPaths) {
         const std::string key = normalize_rel_key(path);
-        if (auto bytes = load_asset_bytes(key, active_asset_dirs_, mem_assets); bytes) {
+        if (auto bytes = read_registered_asset(key); bytes) {
             std::vector<u8> tex_bytes;
             if (key.size() > 4) {
                 const std::string tkey = key.substr(0, key.size() - 4) + "t.mdl";
-                if (auto tb = load_asset_bytes(tkey, active_asset_dirs_, mem_assets); tb) {
+                if (auto tb = read_registered_asset(tkey); tb) {
                     tex_bytes = std::move(*tb);
                 }
             }
@@ -5372,16 +5453,11 @@ const Engine::CachedWorldMdl* Engine::get_or_load_world_mdl(std::string_view rel
         return it->second.valid ? &it->second : nullptr;
     }
     CachedWorldMdl entry{};
-    std::unordered_map<std::string, std::vector<u8>> mem_assets;
-    {
-        std::scoped_lock lock(asset_mutex_);
-        mem_assets = registered_assets_;
-    }
-    if (auto bytes = load_asset_bytes(key, active_asset_dirs_, mem_assets); bytes) {
+    if (auto bytes = read_registered_asset(key); bytes) {
         std::vector<u8> t_bytes;
         if (key.size() > 4) {
             const std::string t_key = key.substr(0, key.size() - 4) + "t.mdl";
-            if (auto tb = load_asset_bytes(t_key, active_asset_dirs_, mem_assets); tb) {
+            if (auto tb = read_registered_asset(t_key); tb) {
                 t_bytes = std::move(*tb);
             }
         }
@@ -5997,7 +6073,6 @@ void Engine::upload_active_viewmodel() {
         ? mod_arsenal_.active_def()->viewmodel_path
         : std::string(world::weapon_spec(active).viewmodel_path);
     const bool want_righthand = console_.get_bool("cl_righthand", true);
-    std::unordered_map<std::string, std::vector<u8>> mem_assets;
     {
         std::scoped_lock lock(asset_mutex_);
         if (want_righthand == uploaded_vm_righthand_) {
@@ -6011,7 +6086,6 @@ void Engine::upload_active_viewmodel() {
         uploaded_vm_weapon_ = active;
         uploaded_vm_path_ = desired_vm_path;
         uploaded_vm_righthand_ = want_righthand;
-        mem_assets = registered_assets_;
     }
     active_vm_is_mdl_ = false;
     active_vm_mdl_ = {};
@@ -6020,11 +6094,11 @@ void Engine::upload_active_viewmodel() {
 
     // Try authentic mod or /valve/ models/v_*.mdl (+ optional *t.mdl) first
     const std::string key = normalize_rel_key(desired_vm_path);
-    if (auto mdl_bytes = load_asset_bytes(key, active_asset_dirs_, mem_assets); mdl_bytes) {
+    if (auto mdl_bytes = read_registered_asset(key); mdl_bytes) {
         std::vector<u8> tex_mdl_bytes;
         if (key.size() > 4) {
             const std::string t_key = key.substr(0, key.size() - 4) + "t.mdl";
-            if (auto tb = load_asset_bytes(t_key, active_asset_dirs_, mem_assets); tb) {
+            if (auto tb = read_registered_asset(t_key); tb) {
                 tex_mdl_bytes = std::move(*tb);
             }
         }
@@ -6397,6 +6471,12 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             step_projectiles(dt, physics::BspCollisionWorld::yup_to_goldsrc(player_.eye_position_yup()), {1.0f, 0.0f, 0.0f});
         }
         step_sparks_and_decals(dt);
+        {
+            const f32 cp_dead = std::cos(cmd.pitch);
+            const Vec3 dead_look{cp_dead * std::sin(cmd.yaw), std::sin(cmd.pitch), -cp_dead * std::cos(cmd.yaw)};
+            world_sim_.step(player_.origin_goldsrc(), player_.eye_position_yup(), dead_look, false, dt, &collision_, false);
+            step_world_sound_fx_and_sentences(dt);
+        }
         if (net_client_.state() != net::ClientConnState::Disconnected) {
             constexpr f32 kNetCmdStep = 0.01f; // 100 Hz fixed-step matching PlayerMove
             if (cmd.jump) net_cmd_pending_buttons_ |= net::kBtnJump;
@@ -6429,6 +6509,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                 } else {
                     (void)net_client_.consume_voice_packets();
                 }
+                drain_net_client_events();
             }
             if (const auto* ls = net_client_.local_player_state(); ls != nullptr) {
                 hud_health_ = static_cast<int>(ls->health);
@@ -6442,6 +6523,9 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             }
         } else if ((cmd.jump || cmd.fire) && !cs_spectating_ && !(is_cs_mode && !cs_match_.bots().empty())) {
             respawn_player();
+        }
+        if (step_compat_bridges_and_changelevel(cmd, dt)) {
+            return;
         }
 
         // CS 1.6 Spectator Camera Controller (Space: cycle mode, LMB/RMB: cycle target, WASD in Free Look)
@@ -7152,182 +7236,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         }
     }
 
-    auto try_preload_sound = [&](const std::string& clip_path) {
-        if (clip_path.empty() || audio_.has_clip(clip_path)) return;
-        std::string norm = clip_path;
-        for (char& ch : norm) {
-            if (ch == '\\') ch = '/';
-        }
-        const std::string rel = norm.starts_with("sound/") ? norm : ("sound/" + norm);
-        std::vector<std::filesystem::path> dirs;
-        std::unordered_map<std::string, std::vector<u8>> mem;
-        {
-            std::lock_guard<std::mutex> lock(asset_mutex_);
-            dirs = active_asset_dirs_;
-            mem = registered_assets_;
-        }
-        if (auto raw = load_asset_bytes(rel, dirs, mem); raw) {
-            (void)audio_.load_wav_bytes(clip_path, raw.value());
-        }
-    };
-
-    for (const auto& sev : world_sim_.take_sound_events()) {
-        if (sev.stop && sev.ambient_id > 0) {
-            if (auto it = ambient_voices_.find(sev.ambient_id); it != ambient_voices_.end()) {
-                audio_.stop_voice(it->second);
-                ambient_voices_.erase(it);
-            }
-            continue;
-        }
-        try_preload_sound(sev.sound_path);
-        if (audio_.has_clip(sev.sound_path)) {
-            if (sev.ambient_id > 0 && sev.loop) {
-                if (auto it = ambient_voices_.find(sev.ambient_id); it != ambient_voices_.end()) {
-                    audio_.stop_voice(it->second);
-                    ambient_voices_.erase(it);
-                }
-            }
-            audio::SoundPlayDesc desc{};
-            desc.clip_name = sev.sound_path;
-            desc.position_yup = sev.position_yup;
-            desc.spatial = sev.spatial;
-            desc.volume = sev.volume;
-            desc.pitch = sev.pitch;
-            desc.loop = sev.loop;
-            const u32 h = play_sound_auto(desc);
-            if (h != 0u && sev.ambient_id > 0 && sev.loop) {
-                ambient_voices_[sev.ambient_id] = h;
-            }
-        }
-    }
-
-    // Handle world FX events (env_explosion, env_shake, env_fade, env_beam/env_laser, env_spark)
-    if (shake_timer_ > 0.0f) {
-        shake_timer_ = std::max(0.0f, shake_timer_ - dt);
-        if (shake_timer_ <= 0.0f) {
-            shake_amplitude_ = 0.0f;
-        }
-    }
-    for (const auto& fx : world_sim_.take_fx_events()) {
-        const Vec3 pos_g = physics::BspCollisionWorld::yup_to_goldsrc(fx.position_yup);
-        if (fx.kind == world::WorldFxKind::Explosion) {
-            spawn_impact_sparks(pos_g, {0.0f, 0.0f, 1.0f}, 16);
-            try_preload_sound("weapons/explode3.wav");
-            const std::string exp_sfx = ensure_sound_loaded("weapons/explode3.wav")
-                ? "weapons/explode3.wav"
-                : "weapons/cbar_hit1.wav";
-            play_sound_auto({exp_sfx, fx.position_yup, true, 0.95f, 0.95f});
-            shake_timer_ = std::max(shake_timer_, 0.65f);
-            shake_amplitude_ = std::max(shake_amplitude_, std::clamp(fx.magnitude * 0.08f, 2.0f, 12.0f));
-            if (fx.radius > 1.0f && fx.magnitude > 0.0f) {
-                const Vec3 p_g = player_.origin_goldsrc();
-                const f32 pd = std::sqrt(
-                    (p_g.x - pos_g.x) * (p_g.x - pos_g.x) +
-                    (p_g.y - pos_g.y) * (p_g.y - pos_g.y) +
-                    (p_g.z - pos_g.z) * (p_g.z - pos_g.z)
-                );
-                if (pd < fx.radius) {
-                    apply_damage(fx.magnitude * (1.0f - pd / fx.radius), false);
-                }
-                for (const auto& npc : world_sim_.npcs()) {
-                    if (!npc.alive) continue;
-                    const f32 nd = std::sqrt(
-                        (npc.origin_goldsrc.x - pos_g.x) * (npc.origin_goldsrc.x - pos_g.x) +
-                        (npc.origin_goldsrc.y - pos_g.y) * (npc.origin_goldsrc.y - pos_g.y) +
-                        (npc.origin_goldsrc.z - pos_g.z) * (npc.origin_goldsrc.z - pos_g.z)
-                    );
-                    if (nd < fx.radius) {
-                        (void)world_sim_.damage_npc(npc.id, fx.magnitude * (1.0f - nd / fx.radius));
-                    }
-                }
-            }
-        } else if (fx.kind == world::WorldFxKind::Shake) {
-            shake_timer_ = std::max(shake_timer_, std::max(0.25f, fx.duration));
-            shake_amplitude_ = std::max(shake_amplitude_, std::clamp(fx.magnitude, 1.0f, 16.0f));
-        } else if (fx.kind == world::WorldFxKind::Fade) {
-            trigger_screen_flash(
-                static_cast<f32>(fx.color_r) / 255.0f,
-                static_cast<f32>(fx.color_g) / 255.0f,
-                static_cast<f32>(fx.color_b) / 255.0f,
-                std::clamp(static_cast<f32>(fx.color_a) / 255.0f, 0.15f, 0.95f)
-            );
-        } else if (fx.kind == world::WorldFxKind::Beam) {
-            BeamTrail bt{};
-            bt.start_yup = fx.position_yup;
-            bt.end_yup = fx.end_position_yup;
-            bt.r = static_cast<f32>(fx.color_r) / 255.0f;
-            bt.g = static_cast<f32>(fx.color_g) / 255.0f;
-            bt.b = static_cast<f32>(fx.color_b) / 255.0f;
-            bt.life = (fx.duration > 0.01f) ? fx.duration : 0.25f;
-            bt.max_life = bt.life;
-            beam_trails_.push_back(bt);
-        } else if (fx.kind == world::WorldFxKind::Spark) {
-            spawn_impact_sparks(pos_g, {0.0f, 0.0f, 1.0f}, 8);
-            try_preload_sound("buttons/spark1.wav");
-            if (audio_.has_clip("buttons/spark1.wav")) {
-                play_sound_auto({"buttons/spark1.wav", fx.position_yup, true, 0.75f, 1.0f});
-            }
-        }
-    }
-
-    if (world_sim_.take_weapon_strip_event()) {
-        for (int wi = 0; wi < static_cast<int>(world::WeaponId::Count); ++wi) {
-            const auto wid = static_cast<world::WeaponId>(wi);
-            weapons_.set_slot_state(wid, wid == world::WeaponId::Crowbar, 0, 0);
-        }
-        weapons_.set_mp5_grenades(0);
-        weapons_.select_weapon(world::WeaponId::Crowbar);
-        upload_active_viewmodel();
-    }
-
-    for (const auto& sv : world_sim_.take_sentence_events()) {
-        const std::string key = formats::to_lower_ascii(sv.sentence);
-        const auto it = sentences_map_.find(key);
-        if (it != sentences_map_.end()) {
-            for (const auto& clip : it->second) {
-                if (sentence_queue_.size() >= 64u) break;
-                sentence_queue_.push_back({clip, sv.position_yup, sv.volume, sv.spatial});
-            }
-        }
-    }
-    if (sentence_wait_timer_ > 0.0f) {
-        sentence_wait_timer_ = std::max(0.0f, sentence_wait_timer_ - dt);
-    }
-    if (sentence_wait_timer_ <= 0.0f && !sentence_queue_.empty()) {
-        const auto next_clip = std::move(sentence_queue_.front());
-        sentence_queue_.pop_front();
-        try_preload_sound(next_clip.clip_path);
-        if (audio_.has_clip(next_clip.clip_path)) {
-            audio::SoundPlayDesc desc{};
-            desc.clip_name = next_clip.clip_path;
-            desc.position_yup = next_clip.position_yup;
-            desc.spatial = next_clip.spatial;
-            desc.volume = next_clip.volume;
-            desc.max_distance = 1400.0f;
-            (void)play_sound_auto(desc);
-            const f32 measured = audio_.clip_duration_seconds(next_clip.clip_path);
-            const f32 dur_s = (measured > 0.0f) ? measured : 0.45f;
-            sentence_wait_timer_ = std::max(0.08f, dur_s + 0.04f);
-        }
-    }
-
-    // Push any moved or shattered brush entity vertices (doors, buttons, plats, breakables) to GPU
-    if (device_) {
-        for (const auto& slice : world_sim_.take_dirty_vertex_slices()) {
-            scratch_gpu_verts_.resize(slice.vertices.size());
-            for (std::size_t i = 0; i < slice.vertices.size(); ++i) {
-                const auto& v = slice.vertices[i];
-                scratch_gpu_verts_[i] = rhi::WorldVertexData{
-                    {v.pos[0], v.pos[1], v.pos[2]},
-                    {v.normal[0], v.normal[1], v.normal[2]},
-                    {v.uv[0], v.uv[1]},
-                    {v.lm_uv[0], v.lm_uv[1]},
-                    v.flags
-                };
-            }
-            device_->update_world_vertex_slice(slice.first_vertex, scratch_gpu_verts_);
-        }
-    }
+    step_world_sound_fx_and_sentences(dt);
 
     // Handle trigger_changelevel with seamless Half-Life landmark & tram preservation!
     if (auto cl_req = world_sim_.take_changelevel_request(); !cl_req.map_name.empty()) {
@@ -7339,12 +7248,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         pending_transition_.yaw_rad = cmd.yaw;
 
         const std::string bsp_rel = "maps/" + formats::to_lower_ascii(cl_req.map_name) + ".bsp";
-        std::unordered_map<std::string, std::vector<u8>> mem_assets;
-        {
-            std::scoped_lock lock(asset_mutex_);
-            mem_assets = registered_assets_;
-        }
-        if (auto bytes = load_asset_bytes(bsp_rel, active_asset_dirs_, mem_assets); bytes) {
+        if (auto bytes = read_registered_asset(bsp_rel); bytes) {
             core::log_info("Engine", "trigger_changelevel -> " + bsp_rel +
                 (cl_req.has_landmark ? (" (landmark=" + cl_req.landmark_name + ")") : ""));
             const auto dirs = active_asset_dirs_;
@@ -7356,93 +7260,8 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         }
     }
 
-    // Tick GoldSrc C-ABI Server & Client game bridges if loaded
-    if (server_bridge_.is_loaded()) {
-        const Vec3 angles_deg{
-            -cmd.pitch * 180.0f / math::kPi,
-            90.0f - cmd.yaw * 180.0f / math::kPi,
-            0.0f
-        };
-        server_bridge_.tick(dt, player_.origin_goldsrc(), angles_deg);
-
-        for (const auto& msg : server_bridge_.take_user_messages()) {
-            if (msg.name == "Health" && !msg.payload.empty()) {
-                hud_health_ = static_cast<int>(msg.payload[0]);
-                health_f_ = static_cast<f32>(hud_health_);
-                if (hud_health_ == 0) {
-                    player_dead_ = true;
-                    flashlight_on_ = false;
-                }
-            } else if (msg.name == "Battery" && !msg.payload.empty()) {
-                if (msg.payload.size() >= 2u) {
-                    const i16 val = static_cast<i16>(
-                        static_cast<u16>(msg.payload[0]) | (static_cast<u16>(msg.payload[1]) << 8u)
-                    );
-                    hud_suit_ = static_cast<int>(val);
-                } else {
-                    hud_suit_ = static_cast<int>(msg.payload[0]);
-                }
-                suit_f_ = static_cast<f32>(hud_suit_);
-            }
-            if (client_bridge_.is_loaded()) {
-                client_bridge_.dispatch_user_message(msg.name, msg.payload);
-            }
-        }
-
-    }
-
-    if (!pending_changelevel_.empty()) {
-        const std::string srv_map = std::move(pending_changelevel_);
-        pending_changelevel_.clear();
-        std::string clean_map = normalize_rel_key(srv_map);
-        if (clean_map.starts_with("maps/")) {
-            clean_map.erase(0, 5);
-        }
-        if (clean_map.ends_with(".bsp")) {
-            clean_map.erase(clean_map.size() - 4);
-        }
-        if (!clean_map.empty()) {
-            const std::string bsp_rel = "maps/" + clean_map + ".bsp";
-            const std::string label = clean_map + ".bsp";
-
-            std::unordered_map<std::string, std::vector<u8>> mem_assets;
-            {
-                std::scoped_lock lock(asset_mutex_);
-                mem_assets = registered_assets_;
-            }
-            std::optional<std::vector<u8>> bytes = load_asset_bytes(bsp_rel, active_asset_dirs_, mem_assets);
-            if (!bytes) {
-                if (auto vfs_res = vfs_.read_file(bsp_rel); vfs_res) {
-                    bytes = std::move(vfs_res).value();
-                }
-            }
-            if (bytes) {
-                core::log_info("Engine", "Changelevel -> " + bsp_rel);
-                const auto dirs = active_asset_dirs_;
-                auto res = load_bsp_memory(bytes.value(), dirs, label);
-                if (!res) {
-                    core::log_warn("Engine", "Changelevel failed for " + bsp_rel + ": " + res.error().message);
-                } else {
-                    return;
-                }
-            } else {
-                core::log_warn("Engine", "Changelevel target not found: " + bsp_rel);
-            }
-        }
-    }
-
-    if (client_bridge_.is_loaded()) {
-        const Vec3 angles_deg{
-            -cmd.pitch * 180.0f / math::kPi,
-            90.0f - cmd.yaw * 180.0f / math::kPi,
-            0.0f
-        };
-        client_bridge_.frame(
-            static_cast<f64>(dt),
-            player_.origin_goldsrc(),
-            angles_deg,
-            console_.get_float("default_fov", 90.0f)
-        );
+    if (step_compat_bridges_and_changelevel(cmd, dt)) {
+        return;
     }
 
     // Sync multiplayer voice settings & drain incoming ADPCM voice packets into AudioEngine
@@ -7549,55 +7368,302 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             }
         }
 
-        net_client_.set_interp_delay(console_.get_float("cl_interp", 0.05f));
-        if (auto mc = net_client_.take_map_change_event(); mc && !net_server_.is_running()) {
-            last_auto_loaded_server_map_.clear();
-            external_changelevel_request_ = mc->map_name;
-        }
-        for (const auto& ch : net_client_.take_chat_events()) {
-            const std::string prefix = ch.team_only ? "[TEAM] " : "";
-            const std::string line = prefix + ch.sender_name + ": " + ch.text;
-            chat_lines_.push_back(line);
-            if (chat_lines_.size() > 16u) chat_lines_.erase(chat_lines_.begin());
-            console_.print("[CHAT] " + line);
-        }
-        for (const auto& kf : net_client_.take_kill_events()) {
-            const auto& sp = world::weapon_spec(static_cast<world::WeaponId>(kf.weapon_id));
-            const std::string hs = kf.headshot ? " [HS]" : "";
-            const std::string line = kf.killer_name + " [" + sp.display_name + "]" + hs + " " + kf.victim_name;
-            kill_feed_.push_back(line);
-            if (kill_feed_.size() > 8u) kill_feed_.erase(kill_feed_.begin());
-            console_.print("[KILL] " + line);
-        }
-        for (const auto& hc : net_client_.take_hit_confirm_events()) {
-            if (console_.get_bool("cl_hitmarker", false)) {
-                hitmarker_timer_ = hc.killed ? 0.32f : 0.18f;
-                hitmarker_kill_ = hc.killed;
-                play_sound_auto({hc.killed ? "buttons/blip2.wav" : "buttons/blip1.wav", {}, false, 0.55f, hc.killed ? 1.25f : 1.0f});
-            }
-        }
-        for (const auto& pr : net_client_.take_projectile_events()) {
-            if (pr.shooter_slot != net_client_.local_slot()) {
-                ActiveProjectile ap{};
-                ap.kind = static_cast<world::ProjectileKind>(pr.projectile_kind);
-                ap.pos_g = pr.origin_goldsrc;
-                ap.vel_g = pr.velocity_goldsrc;
-                ap.damage = 0.0f; // Authoritative server handles MP damage; visual/audio only on remote
-                ap.splash_radius = pr.splash_radius;
-                ap.fuse = 2.5f;
-                projectiles_.push_back(ap);
-            }
-        }
-        for (const auto& rr : net_client_.take_rcon_replies()) {
-            console_.print("[RCON] " + rr);
-        }
-        for (const auto& wf : net_client_.take_weapon_fire_events()) {
-            const auto& sp = world::weapon_spec(static_cast<world::WeaponId>(wf.weapon_id));
-            play_sound_auto({sp.fire_sound, wf.origin_yup, true, 0.80f, 1.0f});
-        }
+        drain_net_client_events();
     }
 
     audio_.update_listener(player_.eye_position_yup(), cmd.yaw, cmd.pitch);
+}
+
+void Engine::step_world_sound_fx_and_sentences(f32 dt) {
+    for (const auto& sev : world_sim_.take_sound_events()) {
+        if (sev.stop && sev.ambient_id > 0) {
+            if (auto it = ambient_voices_.find(sev.ambient_id); it != ambient_voices_.end()) {
+                audio_.stop_voice(it->second);
+                ambient_voices_.erase(it);
+            }
+            continue;
+        }
+        if (ensure_sound_loaded(sev.sound_path)) {
+            if (sev.ambient_id > 0 && sev.loop) {
+                if (auto it = ambient_voices_.find(sev.ambient_id); it != ambient_voices_.end()) {
+                    audio_.stop_voice(it->second);
+                    ambient_voices_.erase(it);
+                }
+            }
+            audio::SoundPlayDesc desc{};
+            desc.clip_name = sev.sound_path;
+            desc.position_yup = sev.position_yup;
+            desc.spatial = sev.spatial;
+            desc.volume = sev.volume;
+            desc.pitch = sev.pitch;
+            desc.loop = sev.loop;
+            const u32 h = play_sound_auto(desc);
+            if (h != 0u && sev.ambient_id > 0 && sev.loop) {
+                ambient_voices_[sev.ambient_id] = h;
+            }
+        }
+    }
+
+    // Handle world FX events (env_explosion, env_shake, env_fade, env_beam/env_laser, env_spark)
+    if (shake_timer_ > 0.0f) {
+        shake_timer_ = std::max(0.0f, shake_timer_ - dt);
+        if (shake_timer_ <= 0.0f) {
+            shake_amplitude_ = 0.0f;
+        }
+    }
+    for (const auto& fx : world_sim_.take_fx_events()) {
+        const Vec3 pos_g = physics::BspCollisionWorld::yup_to_goldsrc(fx.position_yup);
+        if (fx.kind == world::WorldFxKind::Explosion) {
+            spawn_impact_sparks(pos_g, {0.0f, 0.0f, 1.0f}, 16);
+            const std::string exp_sfx = ensure_sound_loaded("weapons/explode3.wav")
+                ? "weapons/explode3.wav"
+                : "weapons/cbar_hit1.wav";
+            play_sound_auto({exp_sfx, fx.position_yup, true, 0.95f, 0.95f});
+            shake_timer_ = std::max(shake_timer_, 0.65f);
+            shake_amplitude_ = std::max(shake_amplitude_, std::clamp(fx.magnitude * 0.08f, 2.0f, 12.0f));
+            if (fx.radius > 1.0f && fx.magnitude > 0.0f) {
+                const Vec3 p_g = player_.origin_goldsrc();
+                const f32 pd = std::sqrt(
+                    (p_g.x - pos_g.x) * (p_g.x - pos_g.x) +
+                    (p_g.y - pos_g.y) * (p_g.y - pos_g.y) +
+                    (p_g.z - pos_g.z) * (p_g.z - pos_g.z)
+                );
+                if (pd < fx.radius) {
+                    apply_damage(fx.magnitude * (1.0f - pd / fx.radius), false);
+                }
+                for (const auto& npc : world_sim_.npcs()) {
+                    if (!npc.alive) continue;
+                    const f32 nd = std::sqrt(
+                        (npc.origin_goldsrc.x - pos_g.x) * (npc.origin_goldsrc.x - pos_g.x) +
+                        (npc.origin_goldsrc.y - pos_g.y) * (npc.origin_goldsrc.y - pos_g.y) +
+                        (npc.origin_goldsrc.z - pos_g.z) * (npc.origin_goldsrc.z - pos_g.z)
+                    );
+                    if (nd < fx.radius) {
+                        (void)world_sim_.damage_npc(npc.id, fx.magnitude * (1.0f - nd / fx.radius));
+                    }
+                }
+            }
+        } else if (fx.kind == world::WorldFxKind::Shake) {
+            shake_timer_ = std::max(shake_timer_, std::max(0.25f, fx.duration));
+            shake_amplitude_ = std::max(shake_amplitude_, std::clamp(fx.magnitude, 1.0f, 16.0f));
+        } else if (fx.kind == world::WorldFxKind::Fade) {
+            trigger_screen_flash(
+                static_cast<f32>(fx.color_r) / 255.0f,
+                static_cast<f32>(fx.color_g) / 255.0f,
+                static_cast<f32>(fx.color_b) / 255.0f,
+                std::clamp(static_cast<f32>(fx.color_a) / 255.0f, 0.15f, 0.95f)
+            );
+        } else if (fx.kind == world::WorldFxKind::Beam) {
+            BeamTrail bt{};
+            bt.start_yup = fx.position_yup;
+            bt.end_yup = fx.end_position_yup;
+            bt.r = static_cast<f32>(fx.color_r) / 255.0f;
+            bt.g = static_cast<f32>(fx.color_g) / 255.0f;
+            bt.b = static_cast<f32>(fx.color_b) / 255.0f;
+            bt.life = (fx.duration > 0.01f) ? fx.duration : 0.25f;
+            bt.max_life = bt.life;
+            beam_trails_.push_back(bt);
+        } else if (fx.kind == world::WorldFxKind::Spark) {
+            spawn_impact_sparks(pos_g, {0.0f, 0.0f, 1.0f}, 8);
+            if (ensure_sound_loaded("buttons/spark1.wav")) {
+                play_sound_auto({"buttons/spark1.wav", fx.position_yup, true, 0.75f, 1.0f});
+            }
+        }
+    }
+
+    if (world_sim_.take_weapon_strip_event()) {
+        for (int wi = 0; wi < static_cast<int>(world::WeaponId::Count); ++wi) {
+            const auto wid = static_cast<world::WeaponId>(wi);
+            weapons_.set_slot_state(wid, wid == world::WeaponId::Crowbar, 0, 0);
+        }
+        weapons_.set_mp5_grenades(0);
+        weapons_.select_weapon(world::WeaponId::Crowbar);
+        upload_active_viewmodel();
+    }
+
+    for (const auto& sv : world_sim_.take_sentence_events()) {
+        const std::string key = formats::to_lower_ascii(sv.sentence);
+        const auto it = sentences_map_.find(key);
+        if (it != sentences_map_.end()) {
+            for (const auto& clip : it->second) {
+                if (sentence_queue_.size() >= 64u) break;
+                sentence_queue_.push_back({clip, sv.position_yup, sv.volume, sv.spatial});
+            }
+        }
+    }
+    if (sentence_wait_timer_ > 0.0f) {
+        sentence_wait_timer_ = std::max(0.0f, sentence_wait_timer_ - dt);
+    }
+    if (sentence_wait_timer_ <= 0.0f && !sentence_queue_.empty()) {
+        const auto next_clip = std::move(sentence_queue_.front());
+        sentence_queue_.pop_front();
+        if (ensure_sound_loaded(next_clip.clip_path)) {
+            const std::string norm = normalize_sound_clip_path(next_clip.clip_path);
+            audio::SoundPlayDesc desc{};
+            desc.clip_name = norm;
+            desc.position_yup = next_clip.position_yup;
+            desc.spatial = next_clip.spatial;
+            desc.volume = next_clip.volume;
+            desc.max_distance = 1400.0f;
+            (void)play_sound_auto(desc);
+            const f32 measured = audio_.clip_duration_seconds(norm);
+            const f32 dur_s = (measured > 0.0f) ? measured : 0.45f;
+            sentence_wait_timer_ = std::max(0.08f, dur_s + 0.04f);
+        }
+    }
+
+    // Push any moved or shattered brush entity vertices (doors, buttons, plats, breakables) to GPU
+    if (device_) {
+        for (const auto& slice : world_sim_.take_dirty_vertex_slices()) {
+            scratch_gpu_verts_.resize(slice.vertices.size());
+            for (std::size_t i = 0; i < slice.vertices.size(); ++i) {
+                const auto& v = slice.vertices[i];
+                scratch_gpu_verts_[i] = rhi::WorldVertexData{
+                    {v.pos[0], v.pos[1], v.pos[2]},
+                    {v.normal[0], v.normal[1], v.normal[2]},
+                    {v.uv[0], v.uv[1]},
+                    {v.lm_uv[0], v.lm_uv[1]},
+                    v.flags
+                };
+            }
+            device_->update_world_vertex_slice(slice.first_vertex, scratch_gpu_verts_);
+        }
+    }
+}
+
+bool Engine::step_compat_bridges_and_changelevel(const physics::MoveCommand& cmd, f32 dt) {
+    // Tick GoldSrc C-ABI Server & Client game bridges if loaded
+    if (server_bridge_.is_loaded()) {
+        const Vec3 angles_deg{
+            -cmd.pitch * 180.0f / math::kPi,
+            90.0f - cmd.yaw * 180.0f / math::kPi,
+            0.0f
+        };
+        server_bridge_.tick(dt, player_.origin_goldsrc(), angles_deg);
+
+        for (const auto& msg : server_bridge_.take_user_messages()) {
+            if (msg.name == "Health" && !msg.payload.empty()) {
+                hud_health_ = static_cast<int>(msg.payload[0]);
+                health_f_ = static_cast<f32>(hud_health_);
+                if (hud_health_ == 0) {
+                    player_dead_ = true;
+                    flashlight_on_ = false;
+                }
+            } else if (msg.name == "Battery" && !msg.payload.empty()) {
+                if (msg.payload.size() >= 2u) {
+                    const i16 val = static_cast<i16>(
+                        static_cast<u16>(msg.payload[0]) | (static_cast<u16>(msg.payload[1]) << 8u)
+                    );
+                    hud_suit_ = static_cast<int>(val);
+                } else {
+                    hud_suit_ = static_cast<int>(msg.payload[0]);
+                }
+                suit_f_ = static_cast<f32>(hud_suit_);
+            }
+            if (client_bridge_.is_loaded()) {
+                client_bridge_.dispatch_user_message(msg.name, msg.payload);
+            }
+        }
+    }
+
+    if (!pending_changelevel_.empty()) {
+        const std::string srv_map = std::move(pending_changelevel_);
+        pending_changelevel_.clear();
+        std::string clean_map = normalize_rel_key(srv_map);
+        if (clean_map.starts_with("maps/")) {
+            clean_map.erase(0, 5);
+        }
+        if (clean_map.ends_with(".bsp")) {
+            clean_map.erase(clean_map.size() - 4);
+        }
+        if (!clean_map.empty()) {
+            const std::string bsp_rel = "maps/" + clean_map + ".bsp";
+            const std::string label = clean_map + ".bsp";
+
+            std::optional<std::vector<u8>> bytes = read_registered_asset(bsp_rel);
+            if (!bytes) {
+                if (auto vfs_res = vfs_.read_file(bsp_rel); vfs_res) {
+                    bytes = std::move(vfs_res).value();
+                }
+            }
+            if (bytes) {
+                core::log_info("Engine", "Changelevel -> " + bsp_rel);
+                const auto dirs = active_asset_dirs_;
+                auto res = load_bsp_memory(bytes.value(), dirs, label);
+                if (!res) {
+                    core::log_warn("Engine", "Changelevel failed for " + bsp_rel + ": " + res.error().message);
+                } else {
+                    return true;
+                }
+            } else {
+                core::log_warn("Engine", "Changelevel target not found: " + bsp_rel);
+            }
+        }
+    }
+
+    if (client_bridge_.is_loaded()) {
+        const Vec3 angles_deg{
+            -cmd.pitch * 180.0f / math::kPi,
+            90.0f - cmd.yaw * 180.0f / math::kPi,
+            0.0f
+        };
+        client_bridge_.frame(
+            static_cast<f64>(dt),
+            player_.origin_goldsrc(),
+            angles_deg,
+            console_.get_float("default_fov", 90.0f)
+        );
+    }
+    return false;
+}
+
+void Engine::drain_net_client_events() {
+    net_client_.set_interp_delay(console_.get_float("cl_interp", 0.05f));
+    if (auto mc = net_client_.take_map_change_event(); mc && !net_server_.is_running()) {
+        last_auto_loaded_server_map_.clear();
+        external_changelevel_request_ = mc->map_name;
+    }
+    for (const auto& ch : net_client_.take_chat_events()) {
+        const std::string prefix = ch.team_only ? "[TEAM] " : "";
+        const std::string line = prefix + ch.sender_name + ": " + ch.text;
+        chat_lines_.push_back(line);
+        if (chat_lines_.size() > 16u) chat_lines_.erase(chat_lines_.begin());
+        console_.print("[CHAT] " + line);
+    }
+    for (const auto& kf : net_client_.take_kill_events()) {
+        const auto& sp = world::weapon_spec(static_cast<world::WeaponId>(kf.weapon_id));
+        const std::string hs = kf.headshot ? " [HS]" : "";
+        const std::string line = kf.killer_name + " [" + sp.display_name + "]" + hs + " " + kf.victim_name;
+        kill_feed_.push_back(line);
+        if (kill_feed_.size() > 8u) kill_feed_.erase(kill_feed_.begin());
+        console_.print("[KILL] " + line);
+    }
+    for (const auto& hc : net_client_.take_hit_confirm_events()) {
+        if (console_.get_bool("cl_hitmarker", false)) {
+            hitmarker_timer_ = hc.killed ? 0.32f : 0.18f;
+            hitmarker_kill_ = hc.killed;
+            play_sound_auto({hc.killed ? "buttons/blip2.wav" : "buttons/blip1.wav", {}, false, 0.55f, hc.killed ? 1.25f : 1.0f});
+        }
+    }
+    for (const auto& pr : net_client_.take_projectile_events()) {
+        if (pr.shooter_slot != net_client_.local_slot()) {
+            ActiveProjectile ap{};
+            ap.kind = static_cast<world::ProjectileKind>(pr.projectile_kind);
+            ap.pos_g = pr.origin_goldsrc;
+            ap.vel_g = pr.velocity_goldsrc;
+            ap.damage = 0.0f; // Authoritative server handles MP damage; visual/audio only on remote
+            ap.splash_radius = pr.splash_radius;
+            ap.fuse = 2.5f;
+            projectiles_.push_back(ap);
+        }
+    }
+    for (const auto& rr : net_client_.take_rcon_replies()) {
+        console_.print("[RCON] " + rr);
+    }
+    for (const auto& wf : net_client_.take_weapon_fire_events()) {
+        const auto& sp = world::weapon_spec(static_cast<world::WeaponId>(wf.weapon_id));
+        play_sound_auto({sp.fire_sound, wf.origin_yup, true, 0.80f, 1.0f});
+    }
 }
 
 void Engine::resize(u32 width, u32 height) {
@@ -8325,6 +8391,9 @@ std::string Engine::serialize_save_state() const {
         << (player_.is_crouching() ? 1 : 0) << ' '
         << (player_dead_ ? 1 : 0) << '\n';
     oss << "vitals " << health_f_ << ' ' << suit_f_ << '\n';
+    oss << "has_suit " << (has_suit_ ? 1 : 0) << '\n';
+    oss << "flashlight " << (flashlight_on_ ? 1 : 0) << ' ' << flashlight_battery_ << '\n';
+    oss << "secondary_ammo " << weapons_.mp5_grenades() << '\n';
     oss << "active_weapon " << static_cast<int>(weapons_.active_weapon()) << '\n';
     for (int i = 0; i < static_cast<int>(world::WeaponId::Count); ++i) {
         const auto& sl = weapons_.slot(static_cast<world::WeaponId>(i));
@@ -8351,6 +8420,10 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
     int crouch = player_.is_crouching() ? 1 : 0;
     int dead = player_dead_ ? 1 : 0;
     f32 hp = health_f_, suit = suit_f_;
+    int has_suit_val = has_suit_ ? 1 : 0;
+    int fl_on = flashlight_on_ ? 1 : 0;
+    f32 fl_bat = flashlight_battery_;
+    int sec_ammo = weapons_.mp5_grenades();
     int active_w = static_cast<int>(weapons_.active_weapon());
 
     std::string line;
@@ -8372,6 +8445,12 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
             ls >> noclip >> crouch >> dead;
         } else if (tag == "vitals") {
             ls >> hp >> suit;
+        } else if (tag == "has_suit") {
+            ls >> has_suit_val;
+        } else if (tag == "flashlight") {
+            ls >> fl_on >> fl_bat;
+        } else if (tag == "secondary_ammo") {
+            ls >> sec_ammo;
         } else if (tag == "active_weapon") {
             ls >> active_w;
         } else if (tag == "weapon") {
@@ -8379,10 +8458,22 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
             if (ls >> idx >> owned >> clip >> res && idx >= 0 && idx < static_cast<int>(world::WeaponId::Count)) {
                 weapons_.set_slot_state(static_cast<world::WeaponId>(idx), owned != 0, clip, res);
             }
-        } else if (tag == "ent" || tag == "pickup" || tag == "npc") {
+        } else {
             world_lines += line;
             world_lines += '\n';
         }
+    }
+
+    if (!saved_map.empty() && !world_info_.map_name.empty() &&
+        formats::to_lower_ascii(saved_map) != formats::to_lower_ascii(world_info_.map_name)) {
+        return Error{"Save file is for map '" + saved_map + "', not '" + world_info_.map_name + "'"};
+    }
+
+    if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) ||
+        !std::isfinite(vel.x) || !std::isfinite(vel.y) || !std::isfinite(vel.z) ||
+        !std::isfinite(yaw) || !std::isfinite(pitch) ||
+        !std::isfinite(hp) || !std::isfinite(suit) || !std::isfinite(fl_bat)) {
+        return Error{"Corrupted save state: non-finite numeric value"};
     }
 
     player_.restore_state_goldsrc(pos, vel, noclip != 0, crouch != 0);
@@ -8396,8 +8487,20 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
     suit_f_ = std::clamp(suit, 0.0f, 100.0f);
     hud_health_ = static_cast<int>(std::round(health_f_));
     hud_suit_ = static_cast<int>(std::round(suit_f_));
+    has_suit_ = (has_suit_val != 0);
     player_dead_ = (dead != 0) || (health_f_ <= 0.0f);
+    flashlight_on_ = !player_dead_ && (fl_on != 0);
+    flashlight_battery_ = std::clamp(fl_bat, 0.0f, 100.0f);
+    weapons_.set_mp5_grenades(std::max(0, sec_ammo));
     drown_timer_ = 0.0f;
+
+    projectiles_.clear();
+    beam_trails_.clear();
+    sparks_.clear();
+    bullet_decals_.clear();
+    decal_write_idx_ = 0;
+    decals_dirty_ = false;
+    explosions_.clear();
 
     if (active_w >= 0 && active_w < static_cast<int>(world::WeaponId::Count)) {
         weapons_.select_weapon(static_cast<world::WeaponId>(active_w));
@@ -8407,6 +8510,8 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
     world_sim_.deserialize_state(world_lines);
     collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
     if (device_) {
+        device_->update_dynamic_sprites({});
+        device_->update_decals({});
         for (const auto& slice : world_sim_.take_dirty_vertex_slices()) {
             std::vector<rhi::WorldVertexData> gv;
             gv.reserve(slice.vertices.size());

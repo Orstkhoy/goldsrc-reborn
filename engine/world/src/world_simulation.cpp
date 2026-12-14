@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <iomanip>
 #include <sstream>
 #include <unordered_map>
 
@@ -421,6 +422,7 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
         if (cls == "multi_manager") {
             MultiManager mm{};
             mm.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
+            mm.spawnflags = static_cast<i32>(get_kv_float(ent.kv, "spawnflags", 0.0f));
             if (!mm.targetname.empty()) {
                 for (const auto& [k, v] : ent.kv) {
                     const std::string kl = to_lower(k);
@@ -895,6 +897,7 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
             }
             be.solid = (dflags & 8) == 0; // SF_DOOR_PASSABLE
             be.touch_activatable = be.targetname.empty() && ((dflags & 256) == 0);
+            be.use_activatable = ((dflags & 256) != 0) || be.touch_activatable;
             be.sound_open = "doors/doormove1.wav";
             be.sound_close = "doors/doormove1.wav";
             if ((dflags & 1) != 0) {
@@ -915,7 +918,8 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
                 be.wait_seconds = -1.0f;
             }
             be.solid = (rflags & 8) == 0; // SF_DOOR_PASSABLE
-            be.touch_activatable = be.targetname.empty();
+            be.touch_activatable = be.targetname.empty() && ((rflags & 256) == 0);
+            be.use_activatable = ((rflags & 256) != 0) || be.touch_activatable;
             be.sound_open = "doors/doormove1.wav";
             be.sound_close = "doors/doormove1.wav";
             if ((rflags & 1) != 0) { // SF_DOOR_START_OPEN
@@ -1333,7 +1337,7 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
         if (at.delay <= 0.0f) {
             fire_target(at.target);
         } else {
-            pending_fires_.push_back({at.target, at.delay});
+            pending_fires_.push_back({at.target, at.delay, 2, {}});
         }
     }
 
@@ -1427,27 +1431,46 @@ void WorldSimulation::entity_world_aabb(const BrushEntity& ent, Vec3& out_mins, 
         }
         out_mins.x = mn_x; out_maxs.x = mx_x;
         out_mins.y = mn_y; out_maxs.y = mx_y;
-    } else if ((ent.kind == BrushEntityKind::DoorRotating ||
-                ent.kind == BrushEntityKind::Rotating ||
-                ent.kind == BrushEntityKind::Pendulum) &&
-               std::abs(ent.rot_axis.z) > 0.5f) {
-        const f32 yaw = (ent.travel_distance * ent.progress) * math::kPi / 180.0f;
-        if (std::abs(yaw) > 1e-4f) {
-            const f32 c = std::cos(yaw);
-            const f32 s = std::sin(yaw);
+    } else if (ent.kind == BrushEntityKind::DoorRotating ||
+               ent.kind == BrushEntityKind::MomentaryRotButton ||
+               ent.kind == BrushEntityKind::RotButton ||
+               ent.kind == BrushEntityKind::Rotating ||
+               ent.kind == BrushEntityKind::Pendulum) {
+        const f32 rad = (ent.travel_distance * ent.progress) * math::kPi / 180.0f;
+        if (std::abs(rad) > 1e-4f) {
+            const f32 c = std::cos(rad);
+            const f32 s = std::sin(rad);
             const f32 xs[2] = {ent.base_mins_goldsrc.x - ent.pivot_goldsrc.x, ent.base_maxs_goldsrc.x - ent.pivot_goldsrc.x};
             const f32 ys[2] = {ent.base_mins_goldsrc.y - ent.pivot_goldsrc.y, ent.base_maxs_goldsrc.y - ent.pivot_goldsrc.y};
-            f32 mn_x = 1e9f, mn_y = 1e9f, mx_x = -1e9f, mx_y = -1e9f;
+            const f32 zs[2] = {ent.base_mins_goldsrc.z - ent.pivot_goldsrc.z, ent.base_maxs_goldsrc.z - ent.pivot_goldsrc.z};
+            const bool rot_x = std::abs(ent.rot_axis.x) > 0.5f;
+            const bool rot_y = std::abs(ent.rot_axis.y) > 0.5f;
+            f32 mn_x = 1e9f, mn_y = 1e9f, mn_z = 1e9f;
+            f32 mx_x = -1e9f, mx_y = -1e9f, mx_z = -1e9f;
             for (f32 rx : xs) {
                 for (f32 ry : ys) {
-                    const f32 wx = ent.pivot_goldsrc.x + rx * c - ry * s;
-                    const f32 wy = ent.pivot_goldsrc.y + rx * s + ry * c;
-                    mn_x = std::min(mn_x, wx); mx_x = std::max(mx_x, wx);
-                    mn_y = std::min(mn_y, wy); mx_y = std::max(mx_y, wy);
+                    for (f32 rz : zs) {
+                        f32 wx = ent.pivot_goldsrc.x + rx + ofs.x;
+                        f32 wy = ent.pivot_goldsrc.y + ry + ofs.y;
+                        f32 wz = ent.pivot_goldsrc.z + rz + ofs.z;
+                        if (rot_x) {
+                            wy = ent.pivot_goldsrc.y + ry * c - rz * s + ofs.y;
+                            wz = ent.pivot_goldsrc.z + ry * s + rz * c + ofs.z;
+                        } else if (rot_y) {
+                            wx = ent.pivot_goldsrc.x + rx * c + rz * s + ofs.x;
+                            wz = ent.pivot_goldsrc.z - rx * s + rz * c + ofs.z;
+                        } else {
+                            wx = ent.pivot_goldsrc.x + rx * c - ry * s + ofs.x;
+                            wy = ent.pivot_goldsrc.y + rx * s + ry * c + ofs.y;
+                        }
+                        mn_x = std::min(mn_x, wx); mx_x = std::max(mx_x, wx);
+                        mn_y = std::min(mn_y, wy); mx_y = std::max(mx_y, wy);
+                        mn_z = std::min(mn_z, wz); mx_z = std::max(mx_z, wz);
+                    }
                 }
             }
-            out_mins.x = mn_x; out_maxs.x = mx_x;
-            out_mins.y = mn_y; out_maxs.y = mx_y;
+            out_mins = {mn_x, mn_y, mn_z};
+            out_maxs = {mx_x, mx_y, mx_z};
         }
     }
 }
@@ -1571,6 +1594,22 @@ void WorldSimulation::kill_target(std::string_view name) {
             sq.fired = true;
         }
     }
+    for (auto& mm : multi_managers_) {
+        if (mm.targetname == t_low) {
+            mm.killed = true;
+        }
+    }
+    for (auto& er : env_renders_) {
+        if (er.targetname == t_low) {
+            er.killed = true;
+        }
+    }
+    for (auto& eq : player_equips_) {
+        if (eq.targetname == t_low) {
+            eq.killed = true;
+        }
+    }
+    std::erase(weapon_strip_targets_, t_low);
     for (auto& amb : ambients_) {
         if (!amb.targetname.empty() && amb.targetname == t_low && !amb.killed) {
             if (amb.playing) {
@@ -1800,7 +1839,7 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
         ent.state = (ent.state == MoverState::Open) ? MoverState::Closed : MoverState::Open;
         sound_events_.push_back({"buttons/blip1.wav", entity_center_yup(ent), 0.9f, 1.0f, true});
         if (!ent.target.empty()) {
-            fire_target(ent.target);
+            fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
         }
         if (!ent.killtarget.empty()) {
             kill_target(ent.killtarget);
@@ -1819,7 +1858,7 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
             sound_events_.push_back({"weapons/explode3.wav", center_y, 0.95f, 1.0f, true});
         }
         if (!ent.target.empty()) {
-            fire_target(ent.target);
+            fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
         }
         if (!ent.killtarget.empty()) {
             kill_target(ent.killtarget);
@@ -1836,7 +1875,7 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
                     sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.9f, 1.0f, true});
                 }
                 if (!ent.target.empty()) {
-                    fire_target(ent.target);
+                    fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
                 }
                 if (!ent.killtarget.empty()) {
                     kill_target(ent.killtarget);
@@ -1848,7 +1887,7 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
                     sound_events_.push_back({ent.sound_close, entity_center_yup(ent), 0.85f, 0.95f, true});
                 }
                 if (!ent.target.empty()) {
-                    fire_target(ent.target);
+                    fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
                 }
                 if (!ent.killtarget.empty()) {
                     kill_target(ent.killtarget);
@@ -1862,7 +1901,7 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
                 sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.9f, 1.0f, true});
             }
             if (!ent.target.empty()) {
-                fire_target(ent.target);
+                fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
             }
             if (!ent.killtarget.empty()) {
                 kill_target(ent.killtarget);
@@ -1880,7 +1919,7 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
                     sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.9f, 1.0f, true});
                 }
                 if (!ent.target.empty()) {
-                    fire_target(ent.target);
+                    fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
                 }
                 if (!ent.killtarget.empty()) {
                     kill_target(ent.killtarget);
@@ -1892,7 +1931,7 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
                     sound_events_.push_back({ent.sound_close, entity_center_yup(ent), 0.85f, 0.95f, true});
                 }
                 if (!ent.target.empty()) {
-                    fire_target(ent.target);
+                    fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
                 }
                 if (!ent.killtarget.empty()) {
                     kill_target(ent.killtarget);
@@ -1906,7 +1945,7 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
                 sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.9f, 1.0f, true});
             }
             if (!ent.target.empty()) {
-                fire_target(ent.target);
+                fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
             }
             if (!ent.killtarget.empty()) {
                 kill_target(ent.killtarget);
@@ -1926,7 +1965,7 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
             }
             if (ent.kind != BrushEntityKind::TrackChange) {
                 if (!ent.target.empty()) {
-                    fire_target(ent.target);
+                    fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
                 }
                 if (!ent.killtarget.empty()) {
                     kill_target(ent.killtarget);
@@ -1960,7 +1999,7 @@ void WorldSimulation::fire_target(std::string_view target) {
     fire_target_impl(target, 0);
 }
 
-void WorldSimulation::fire_target_impl(std::string_view target, int depth, int trigger_state) {
+void WorldSimulation::fire_target_impl(std::string_view target, int depth, int trigger_state, std::string_view caller_key) {
     if (target.empty() || depth > 16) return;
     const std::string t_low = to_lower(target);
     for (auto& ent : entities_) {
@@ -1968,15 +2007,17 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
             activate_entity(ent, trigger_state);
         }
     }
-    for (auto& relay : trigger_relays_) {
+    for (std::size_t r_idx = 0; r_idx < trigger_relays_.size(); ++r_idx) {
+        auto& relay = trigger_relays_[r_idx];
         if (relay.targetname == t_low) {
             if (relay.remove_on_fire && relay.fired) continue;
             relay.fired = true;
             if (!relay.target.empty()) {
+                const std::string ckey = "relay:" + std::to_string(r_idx);
                 if (relay.delay <= 0.0f) {
-                    fire_target_impl(relay.target, depth + 1, relay.trigger_state);
+                    fire_target_impl(relay.target, depth + 1, relay.trigger_state, ckey);
                 } else {
-                    pending_fires_.push_back({relay.target, relay.delay, relay.trigger_state});
+                    pending_fires_.push_back({relay.target, relay.delay, relay.trigger_state, ckey});
                 }
             }
             if (!relay.killtarget.empty()) {
@@ -2010,7 +2051,7 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
                 if (tc.delay <= 0.0f) {
                     fire_target_impl(tc.target, depth + 1);
                 } else {
-                    pending_fires_.push_back({tc.target, tc.delay});
+                    pending_fires_.push_back({tc.target, tc.delay, 2, {}});
                 }
             }
             if (!tc.killtarget.empty()) {
@@ -2034,7 +2075,7 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
         }
     }
     for (const auto& gpe : player_equips_) {
-        if (gpe.targetname == t_low) {
+        if (!gpe.killed && gpe.targetname == t_low) {
             for (const auto& pe : gpe.items) {
                 pickup_events_.push_back(pe);
             }
@@ -2061,7 +2102,7 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
         }
     }
     for (const auto& er : env_renders_) {
-        if (er.targetname == t_low) {
+        if (!er.killed && er.targetname == t_low) {
             for (auto& npc : npcs_) {
                 if (npc.targetname == er.target) {
                     if ((er.spawnflags & 1) == 0) npc.renderfx = er.renderfx;
@@ -2081,21 +2122,54 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
             }
         }
     }
-    for (auto& ms : multisources_) {
+    for (std::size_t ms_idx = 0; ms_idx < multisources_.size(); ++ms_idx) {
+        auto& ms = multisources_[ms_idx];
         if (!ms.killed && ms.targetname == t_low) {
             const bool was_active = ms.active || (ms.active_count >= ms.expected_inputs);
-            if (ms.active_count < ms.expected_inputs) {
-                ++ms.active_count;
+            if (!caller_key.empty()) {
+                auto it = std::find(ms.active_callers.begin(), ms.active_callers.end(), caller_key);
+                if (trigger_state == 0) {
+                    if (it != ms.active_callers.end()) {
+                        ms.active_callers.erase(it);
+                        ms.active_count = std::max(0, ms.active_count - 1);
+                    }
+                } else if (trigger_state == 1) {
+                    if (it == ms.active_callers.end()) {
+                        ms.active_callers.emplace_back(caller_key);
+                        ++ms.active_count;
+                    }
+                } else {
+                    if (it != ms.active_callers.end()) {
+                        ms.active_callers.erase(it);
+                        ms.active_count = std::max(0, ms.active_count - 1);
+                    } else {
+                        ms.active_callers.emplace_back(caller_key);
+                        ++ms.active_count;
+                    }
+                }
+            } else {
+                if (trigger_state == 0) {
+                    ms.active_count = std::max(0, ms.active_count - 1);
+                } else if (trigger_state == 1) {
+                    if (ms.active_count < ms.expected_inputs) {
+                        ++ms.active_count;
+                    }
+                } else {
+                    if (was_active) {
+                        ms.active_count = std::max(0, ms.active_count - 1);
+                    } else if (ms.active_count < ms.expected_inputs) {
+                        ++ms.active_count;
+                    }
+                }
             }
-            if (ms.active_count >= ms.expected_inputs) {
-                ms.active = true;
-                if (!was_active) {
-                    if (!ms.target.empty()) {
-                        fire_target_impl(ms.target, depth + 1);
-                    }
-                    if (!ms.killtarget.empty()) {
-                        kill_target(ms.killtarget);
-                    }
+            ms.active = (ms.active_count >= ms.expected_inputs);
+            if (ms.active && !was_active) {
+                const std::string ms_ckey = "ms:" + std::to_string(ms_idx);
+                if (!ms.target.empty()) {
+                    fire_target_impl(ms.target, depth + 1, 2, ms_ckey);
+                }
+                if (!ms.killtarget.empty()) {
+                    kill_target(ms.killtarget);
                 }
             }
         }
@@ -2168,14 +2242,25 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
             trigger_scripted_sequence(sq);
         }
     }
-    for (const auto& mm : multi_managers_) {
-        if (mm.targetname == t_low) {
+    for (std::size_t mm_idx = 0; mm_idx < multi_managers_.size(); ++mm_idx) {
+        auto& mm = multi_managers_[mm_idx];
+        if (!mm.killed && mm.targetname == t_low) {
+            const bool is_clone = (mm.spawnflags & 1) != 0;
+            if (!is_clone && mm.running_timer > 0.0f) {
+                continue;
+            }
+            const std::string mm_ckey = "mm:" + std::to_string(mm_idx);
+            f32 max_delay = 0.0f;
             for (const auto& entry : mm.entries) {
                 if (entry.delay <= 0.0f) {
-                    fire_target_impl(entry.target, depth + 1);
+                    fire_target_impl(entry.target, depth + 1, 2, mm_ckey);
                 } else {
-                    pending_fires_.push_back({entry.target, entry.delay});
+                    max_delay = std::max(max_delay, entry.delay);
+                    pending_fires_.push_back({entry.target, entry.delay, 2, mm_ckey});
                 }
+            }
+            if (!is_clone && max_delay > 0.0f) {
+                mm.running_timer = max_delay;
             }
         }
     }
@@ -2382,21 +2467,26 @@ void WorldSimulation::step(
     }
 
     // 0. Advance delayed target fires (multi_manager, trigger_relay, delayed trigger_auto)
+    for (auto& mm : multi_managers_) {
+        if (mm.running_timer > 0.0f) {
+            mm.running_timer = std::max(0.0f, mm.running_timer - dt);
+        }
+    }
     if (!pending_fires_.empty()) {
-        std::vector<std::pair<std::string, int>> due;
+        std::vector<PendingTargetFire> due;
         std::vector<PendingTargetFire> remaining;
         remaining.reserve(pending_fires_.size());
         for (auto& pf : pending_fires_) {
             pf.timer -= dt;
             if (pf.timer <= 0.0f) {
-                due.emplace_back(std::move(pf.target), pf.trigger_state);
+                due.push_back(std::move(pf));
             } else {
                 remaining.push_back(std::move(pf));
             }
         }
         pending_fires_ = std::move(remaining);
-        for (const auto& [tgt, tstate] : due) {
-            fire_target_impl(tgt, 0, tstate);
+        for (const auto& pf : due) {
+            fire_target_impl(pf.target, 0, pf.trigger_state, pf.caller_key);
         }
     }
 
@@ -2474,12 +2564,21 @@ void WorldSimulation::step(
             if (!drove_brush) {
                 fire_target(crank.target);
             } else {
-                for (const auto& mm : multi_managers_) {
-                    if (mm.targetname == crank.target) {
+                for (std::size_t mm_idx = 0; mm_idx < multi_managers_.size(); ++mm_idx) {
+                    auto& mm = multi_managers_[mm_idx];
+                    if (!mm.killed && mm.targetname == crank.target) {
+                        const bool is_clone = (mm.spawnflags & 1) != 0;
+                        if (!is_clone && mm.running_timer > 0.0f) continue;
+                        const std::string mm_ckey = "mm:" + std::to_string(mm_idx);
+                        f32 max_delay = 0.0f;
                         for (const auto& entry : mm.entries) {
-                            if (entry.delay <= 0.0f) fire_target(entry.target);
-                            else pending_fires_.push_back({entry.target, entry.delay});
+                            if (entry.delay <= 0.0f) fire_target_impl(entry.target, 0, 2, mm_ckey);
+                            else {
+                                max_delay = std::max(max_delay, entry.delay);
+                                pending_fires_.push_back({entry.target, entry.delay, 2, mm_ckey});
+                            }
                         }
+                        if (!is_clone && max_delay > 0.0f) mm.running_timer = max_delay;
                     }
                 }
                 for (auto& relay : trigger_relays_) {
@@ -2488,7 +2587,7 @@ void WorldSimulation::step(
                         relay.fired = true;
                         if (!relay.target.empty()) {
                             if (relay.delay <= 0.0f) fire_target(relay.target);
-                            else pending_fires_.push_back({relay.target, relay.delay});
+                            else pending_fires_.push_back({relay.target, relay.delay, 2, {}});
                         }
                         if (!relay.killtarget.empty()) kill_target(relay.killtarget);
                     }
@@ -2532,7 +2631,7 @@ void WorldSimulation::step(
                                 if ((ent.spawnflags & 1) != 0 || ent.toggle_door) {
                                     ent.momentary_reversing = true;
                                 } else if (!ent.target.empty()) {
-                                    fire_target(ent.target);
+                                    fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
                                 }
                             } else if (ent.progress <= 0.01f) {
                                 ent.momentary_reversing = false;
@@ -2613,6 +2712,7 @@ void WorldSimulation::step(
                                ent.kind == BrushEntityKind::RotButton ||
                                ent.kind == BrushEntityKind::ButtonTarget ||
                                ent.kind == BrushEntityKind::Tank ||
+                               ent.use_activatable ||
                                ent.touch_activatable) {
                         has_nearby_usable_ = true;
                         const f32 score = dist - facing * 40.0f;
@@ -2744,7 +2844,7 @@ void WorldSimulation::step(
                         ent.cooldown = ent.wait_seconds;
                     }
                     if (!ent.target.empty()) {
-                        fire_target(ent.target);
+                        fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
                     }
                     if (!ent.killtarget.empty()) {
                         kill_target(ent.killtarget);
@@ -3211,7 +3311,7 @@ void WorldSimulation::step(
                     }
                 }
                 if (!ent.target.empty()) {
-                    fire_target(ent.target);
+                    fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
                 }
                 if (!ent.killtarget.empty()) {
                     kill_target(ent.killtarget);
@@ -3317,7 +3417,7 @@ void WorldSimulation::step(
         bool moved_this_frame = false;
         npc.moving = false;
 
-        if (npc.playing_script && !npc.script_finish_target.empty() && npc.sequence_time >= 2.2f) {
+        if (npc.playing_script && npc.sequence_time >= 15.0f) {
             notify_npc_script_finished(npc.id);
         }
         if (npc.has_script_move_target) {
@@ -3728,8 +3828,9 @@ bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, V
             tram->moving = (tram->cur_speed > 0.0f);
             tram->wait_timer = 0.0f;
 
-            const f32 fx = std::cos(req.tram_yaw);
-            const f32 fy = std::sin(req.tram_yaw);
+            const f32 travel_yaw = req.tram_yaw - math::kPi;
+            const f32 fx = std::cos(travel_yaw);
+            const f32 fy = std::sin(travel_yaw);
             i32 best_idx = -1;
             f32 best_score = 1e18f;
             for (i32 i = 0; i < static_cast<i32>(path_nodes_.size()); ++i) {
@@ -4010,6 +4111,19 @@ void WorldSimulation::serialize_state(std::string& out) const {
             << npc.origin_goldsrc.x << ' ' << npc.origin_goldsrc.y << ' ' << npc.origin_goldsrc.z << ' '
             << npc.yaw_radians << ' '
             << (npc.following ? 1 : 0) << '\n';
+        oss << "npcscript " << i << ' '
+            << (npc.visible ? 1 : 0) << ' '
+            << (npc.playing_script ? 1 : 0) << ' '
+            << npc.sequence_time << ' '
+            << (npc.has_script_move_target ? 1 : 0) << ' '
+            << npc.script_move_target.x << ' ' << npc.script_move_target.y << ' ' << npc.script_move_target.z << ' '
+            << npc.script_move_speed << ' '
+            << (npc.has_script_target_yaw ? 1 : 0) << ' '
+            << npc.script_target_yaw << ' '
+            << npc.script_stuck_timer << ' '
+            << std::quoted(npc.active_sequence_name) << ' '
+            << std::quoted(npc.script_finish_target) << ' '
+            << std::quoted(npc.pending_play_sequence) << '\n';
     }
     for (std::size_t i = 0; i < trigger_relays_.size(); ++i) {
         oss << "relay " << i << ' ' << (trigger_relays_[i].fired ? 1 : 0) << '\n';
@@ -4034,6 +4148,17 @@ void WorldSimulation::serialize_state(std::string& out) const {
         const auto& ms = multisources_[i];
         oss << "ms " << i << ' ' << ms.active_count << ' ' << (ms.active ? 1 : 0) << '\n';
     }
+    for (std::size_t i = 0; i < scripted_sequences_.size(); ++i) {
+        const auto& sq = scripted_sequences_[i];
+        oss << "seq " << i << ' ' << (sq.fired ? 1 : 0) << ' ' << (sq.killed ? 1 : 0) << '\n';
+    }
+    for (const auto& pf : pending_fires_) {
+        if (!pf.target.empty()) {
+            oss << "pfire " << std::quoted(pf.target) << ' ' << pf.timer << ' ' << pf.trigger_state
+                << ' ' << std::quoted(pf.caller_key) << '\n';
+        }
+    }
+    oss << "suit " << (player_has_suit_ ? 1 : 0) << '\n';
     out += oss.str();
 }
 
@@ -4187,6 +4312,52 @@ void WorldSimulation::deserialize_state(std::string_view data) {
             if (ls >> idx >> ac >> act_v && idx < multisources_.size()) {
                 multisources_[idx].active_count = std::max(0, ac);
                 multisources_[idx].active = (act_v != 0);
+            }
+        } else if (tag == "npcscript") {
+            std::size_t idx = 0;
+            int vis_v = 1, playing_v = 0, has_mt_v = 0, has_yaw_v = 0;
+            f32 seq_t = 0.0f, mtx = 0.0f, mty = 0.0f, mtz = 0.0f, mspd = 85.0f, syaw = 0.0f, stuck_t = 0.0f;
+            std::string active_seq, finish_tgt, pending_seq;
+            if (ls >> idx >> vis_v >> playing_v >> seq_t >> has_mt_v >> mtx >> mty >> mtz >> mspd >> has_yaw_v >> syaw >> stuck_t
+                   >> std::quoted(active_seq) >> std::quoted(finish_tgt) >> std::quoted(pending_seq) &&
+                idx < npcs_.size()) {
+                if (std::isfinite(seq_t) && std::isfinite(mtx) && std::isfinite(mty) && std::isfinite(mtz) &&
+                    std::isfinite(mspd) && std::isfinite(syaw) && std::isfinite(stuck_t)) {
+                    auto& npc = npcs_[idx];
+                    npc.visible = (vis_v != 0);
+                    npc.playing_script = (playing_v != 0);
+                    npc.sequence_time = std::max(0.0f, seq_t);
+                    npc.has_script_move_target = (has_mt_v != 0);
+                    npc.script_move_target = {mtx, mty, mtz};
+                    npc.script_move_speed = std::max(0.0f, mspd);
+                    npc.has_script_target_yaw = (has_yaw_v != 0);
+                    npc.script_target_yaw = syaw;
+                    npc.script_stuck_timer = std::max(0.0f, stuck_t);
+                    npc.active_sequence_name = std::move(active_seq);
+                    npc.script_finish_target = std::move(finish_tgt);
+                    npc.pending_play_sequence = std::move(pending_seq);
+                }
+            }
+        } else if (tag == "seq") {
+            std::size_t idx = 0;
+            int fired_v = 0, killed_v = 0;
+            if (ls >> idx >> fired_v >> killed_v && idx < scripted_sequences_.size()) {
+                scripted_sequences_[idx].fired = (fired_v != 0);
+                scripted_sequences_[idx].killed = (killed_v != 0);
+            }
+        } else if (tag == "pfire") {
+            std::string tgt;
+            f32 tmr = 0.0f;
+            int tstate = 2;
+            std::string ckey;
+            if (ls >> std::quoted(tgt) >> tmr >> tstate && std::isfinite(tmr) && !tgt.empty()) {
+                ls >> std::quoted(ckey);
+                pending_fires_.push_back({std::move(tgt), std::max(0.0f, tmr), std::clamp(tstate, 0, 2), std::move(ckey)});
+            }
+        } else if (tag == "suit") {
+            int has_suit_v = 0;
+            if (ls >> has_suit_v) {
+                player_has_suit_ = (has_suit_v != 0);
             }
         }
     }

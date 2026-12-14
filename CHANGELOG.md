@@ -6,6 +6,26 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 ---
 
 
+## v0.10.0.2 — Full-Engine Hardening, Security, RHI, Physics & Netcode Hotfix
+- **Security & Process Hygiene (`platform/`, `engine/net/`, `tools/gsr_relay.cpp`):**
+  - Replaced `std::system()` in `open_url_in_browser()` with `fork`/`execvp` (`open`/`xdg-open`) + `http://`/`https://` allowlist; sanitized CLI args, Android LAN browser entries (`\r`/`\n`/`|`/`:`), Direct Connect addresses, `MapChange`, and `rcon changelevel` map names.
+  - Enforced `is_ip_banned()` before `C2S_Rcon`, added per-IP RCON failure lockout and constant-time comparison, removed the `challenge == 0u` bypass, seeded challenges from OS CSPRNG, and consumed challenge tokens on use.
+  - Hardened `gsr_relay` (map caps, per-IP rate limits, MTU-capped `FriendsQuery`, `0x31` amplification guard, `--port` validation) and `friends.cpp` (`src == relay_addr_` verification, `0600` atomic secret save, OS CSPRNG keys, hardened JSON parsing).
+  - Hardened GitHub Actions workflows (`env:` indirection for tags, scoped `contents: write`, Android release signing support) and `CMakeLists.txt` (`FATAL_ERROR` if `GSR_ENABLE_VULKAN=ON` without `glslang`).
+- **Thread Safety & Lifecycle (`engine/core/`, `engine/audio/`, `engine/runtime/`, `platform/android/`):**
+  - Fixed `Console::history()` and `CVar` mutex races, unlocked `CommandCallback` invocation, locale-independent `std::from_chars` CVar/BSP parsing, `JobSystem` teardown ordering (`job = nullptr` before `idle_cv_`), and `Vfs` canonical root caching + `O_NOFOLLOW`/`fstat` TOCTOU protection.
+  - Eliminated real-time heap deallocations (`VoiceRingBuffer` + main-thread retired-clip GC) in `AudioEngine::mix_stereo_f32()`, wired WAV `'cue '` loop points, and added ALSA `-ESTRPIPE` / `reopen_if_needed()` and WinMM error recovery.
+  - Completed `unload_world()` / `set_game_folder()` / `refresh_mod_from_assets()` cache resets, fixed `trigger_changelevel` `pending_transition_` ordering, unified dead-player `step_player()` world/net event draining, eliminated full `registered_assets_` map copies, and added Android `lifecycle_mutex` + `@Volatile surfaceReady` + `AudioRecord.stop()`.
+- **RHI & Shaders (`engine/rhi/`, `shaders/`):**
+  - **DX12:** Signaled fence before `Present()`, guarded `ALLOW_TEARING` against exclusive fullscreen, tracked `swapchain_valid_`/`depth_valid_` across `resize()`, added `w * h * 4` overflow guards, gated unused DLSS 5 targets, and added CPU mipmaps + batched texture uploads.
+  - **Metal:** Used `MTLStorageModePrivate` + staging blit for discrete macOS GPUs, drained `frame_semaphore_` cleanly in `~MetalDevice()`, enabled `MTLStorageModeMemoryless` depth on Apple Silicon, tracked dirty world VB byte slices, and added encoder `nil` / `vm_batches_` bounds checks.
+  - **Vulkan & Shaders:** Enabled `TRANSIENT_ATTACHMENT` + `LAZILY_ALLOCATED` depth on TBDR GPUs, isolated dynamic sprite vs. decal error teardown, added Flag 5 MDL lighting to `bsp_translucent.frag` across all 3 backends, and synced `shaders/world/bsp_world.hlsl`.
+- **Physics, Formats, World, AI & Netcode (`engine/physics/`, `engine/formats/`, `engine/world/`, `engine/ai/`, `engine/net/`):**
+  - Added Hull 2 (`64×64×64`), submodel/rotated `point_contents()`, `trace_dynamic_solids()` `head >= 0`/exit/normal-backoff fixes, Hull 0 `kContentsSky` solid handling, `PlayerMove::base_velocity_` ground/air carry, `kOverbounce = 1.0f` surf parity, and `step_slide_move()` short-circuiting.
+  - Added OOM amplification caps and miptex deduplication in `wad3.cpp`/`bsp30.cpp`/`spr.cpp`/`tga.cpp`/`wav.cpp`, `f64` BSP lightmap extent math, per-batch `rendermode 4` scoping, and out-of-order bone + $O(F)$ RLE support in `mdl10.cpp`.
+  - Fixed `SF_DOOR_USE_ONLY (256)`, `func_tracktrain` 180° landmark yaw flip, non-Z rotating brush AABBs, `multisource`/`multi_manager` semantics, `scripted_sequence` timeout, `world_sim_` Save/Load forwarding + `saved_map` validation, `weapon_shield` ID collision, CS loss streaks/smokes/chicken filtering, DM FFA team checks, `NavGraph` scratch buffers/LOS pruning, and `wrap_angle_deg` `±inf`/`NaN` guards.
+  - Fixed `NetServer` delta compression (`baseline_seq`), `NetClient::reconcile_local_player` historical `cmd_seq` matching, `NetChannel` 31-bit wraparound, 0-byte UDP datagram handling (`try_recv_from`), and `kMaxCmdDtPerTick = 0.05f`.
+
 ## v0.10.0.1 — Smart Bots, Coalition, Weapon Slots & Satchel Hotfix (fixes #26, #27, #28, #30, #31)
 - **HL1 Multi-Weapon 1–5 Bucket HUD & Keybinds (`#26`, `#28`):**
   - Replaced sequential weapon-index keybinding with authentic Half-Life 1 5-bucket slot selection (`WeaponArsenal::select_slot(1..5)`): Slot 1 (Crowbar), Slot 2 (9mm Handgun / .357 Magnum), Slot 3 (MP5 / SPAS-12 / Crossbow), Slot 4 (RPG / Tau Cannon / Gluon Gun), Slot 5 (Hand Grenade / Satchel Charge). Pressing a slot key repeatedly cycles owned weapons inside that bucket.

@@ -2,6 +2,7 @@
 
 #include "gsr/core/types.hpp"
 
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -19,7 +20,7 @@ struct CVar {
     f32 float_value = 0.0f;
     i32 int_value = 0;
 
-    [[nodiscard]] bool as_bool() const noexcept { return int_value != 0; }
+    [[nodiscard]] bool as_bool() const noexcept { return float_value != 0.0f; }
 };
 
 using CommandCallback = std::function<void(const std::vector<std::string>& args)>;
@@ -44,7 +45,7 @@ public:
     // Executes a multi-line GoldSrc .cfg script (autoexec.cfg / config.cfg).
     u32 execute_config(std::string_view cfg_text);
 
-    [[nodiscard]] const std::vector<std::string>& history() const noexcept { return output_log_; }
+    [[nodiscard]] std::vector<std::string> history() const;
     void print(std::string line);
 
 private:
@@ -62,7 +63,7 @@ private:
     mutable std::recursive_mutex mutex_;
     std::unordered_map<std::string, CVar> cvars_;
     std::unordered_map<std::string, CommandEntry> commands_;
-    std::vector<std::string> output_log_;
+    std::deque<std::string> output_log_;
     u32 exec_depth_ = 0;
 };
 

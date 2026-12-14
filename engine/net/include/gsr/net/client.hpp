@@ -67,7 +67,8 @@ public:
     void disconnect();
 
     // Sends local MoveCommand input to the server and drains incoming snapshots & events.
-    void send_user_cmd(const physics::MoveCommand& cmd, u8 weapon_id, f32 dt, f64 now_seconds);
+    void send_user_cmd(const physics::MoveCommand& cmd, u8 weapon_id, f32 dt, f64 now_seconds,
+                       std::optional<Vec3> predicted_origin_goldsrc = std::nullopt);
     void poll(f64 now_seconds);
 
     // Reconciles local predicted PlayerMove against the latest server snapshot when drift occurs.
@@ -121,6 +122,8 @@ private:
         u32 seq = 0;
         physics::MoveCommand cmd{};
         f32 dt = 0.016f;
+        Vec3 predicted_origin_goldsrc{};
+        bool has_predicted_origin = false;
     };
 
     struct TimedSnapshot {

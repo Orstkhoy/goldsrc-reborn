@@ -6,7 +6,6 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
-#include <deque>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -45,6 +44,7 @@ public:
     static constexpr u32 kMaxVoices = 32;
     static constexpr std::size_t kMaxVoiceSpeakers = 8;
     static constexpr std::size_t kRetiredClipsReserve = 256;
+    static constexpr std::size_t kVoiceQueueCapacity = 96000; // 0.5s at 192 kHz
 
     AudioEngine();
     ~AudioEngine();
@@ -69,7 +69,7 @@ public:
     void set_voice_scale(f32 scale) noexcept;
     [[nodiscard]] f32 voice_scale() const noexcept { return voice_scale_.load(std::memory_order_relaxed); }
 
-    void update_listener(Vec3 pos_yup, f32 yaw_rad, f32 pitch_rad) noexcept;
+    void update_listener(Vec3 pos_yup, f32 yaw_rad, f32 pitch_rad);
 
     // Plays a registered clip (or returns 0 if clip not found).
     u32 play(const SoundPlayDesc& desc);
@@ -112,8 +112,52 @@ private:
         f32 max_distance = 1100.0f;
     };
 
+    struct VoiceRingBuffer {
+        std::vector<f32> data;
+        std::size_t head = 0;
+        std::size_t tail = 0;
+        std::size_t count = 0;
+
+        void init(std::size_t cap) {
+            data.assign(cap, 0.0f);
+            head = 0;
+            tail = 0;
+            count = 0;
+        }
+        void clear() noexcept {
+            head = 0;
+            tail = 0;
+            count = 0;
+        }
+        [[nodiscard]] bool empty() const noexcept { return count == 0; }
+        [[nodiscard]] std::size_t size() const noexcept { return count; }
+        void push_overwrite(f32 sample) noexcept {
+            if (data.empty()) return;
+            if (count == data.size()) {
+                head = (head + 1u) % data.size();
+                --count;
+            }
+            data[tail] = sample;
+            tail = (tail + 1u) % data.size();
+            ++count;
+        }
+        f32 pop_front() noexcept {
+            if (count == 0 || data.empty()) return 0.0f;
+            const f32 v = data[head];
+            head = (head + 1u) % data.size();
+            --count;
+            return v;
+        }
+        void drop_front(std::size_t n) noexcept {
+            const std::size_t d = (n < count) ? n : count;
+            if (d == 0 || data.empty()) return;
+            head = (head + d) % data.size();
+            count -= d;
+        }
+    };
+
     struct VoiceSpeakerStream {
-        std::deque<f32> pcm_queue;
+        VoiceRingBuffer pcm_queue;
         f64 resample_phase = 0.0;
         f32 last_sample = 0.0f;
         bool has_last_sample = false;

@@ -9,6 +9,25 @@
 #include <random>
 #include <sstream>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#else
+#include <cerrno>
+#include <cstdlib>
+#include <fcntl.h>
+#include <unistd.h>
+#if defined(__linux__)
+#include <sys/random.h>
+#endif
+#endif
+
 namespace gsr::net {
 
 namespace {
@@ -31,15 +50,35 @@ std::string json_escape(std::string_view s) {
     return out;
 }
 
-std::string extract_str(std::string_view obj, std::string_view key) {
-    const std::string needle = "\"" + std::string(key) + "\"";
-    auto pos = obj.find(needle);
-    if (pos == std::string_view::npos) return {};
-    pos = obj.find(':', pos + needle.size());
-    if (pos == std::string_view::npos) return {};
-    pos = obj.find('"', pos + 1);
-    if (pos == std::string_view::npos) return {};
-    ++pos;
+std::size_t find_json_object_end(std::string_view text, std::size_t open_pos) noexcept {
+    bool in_string = false;
+    int depth = 0;
+    for (std::size_t i = open_pos; i < text.size(); ++i) {
+        const char c = text[i];
+        if (in_string) {
+            if (c == '\\' && i + 1 < text.size()) {
+                ++i;
+            } else if (c == '"') {
+                in_string = false;
+            }
+        } else {
+            if (c == '"') {
+                in_string = true;
+            } else if (c == '{') {
+                ++depth;
+            } else if (c == '}') {
+                --depth;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+    }
+    return std::string_view::npos;
+}
+
+std::string read_json_string_at(std::string_view obj, std::size_t quote_pos, std::size_t& out_next) {
+    std::size_t pos = quote_pos + 1;
     std::string out;
     while (pos < obj.size()) {
         const char c = obj[pos++];
@@ -57,7 +96,37 @@ std::string extract_str(std::string_view obj, std::string_view key) {
             out.push_back(c);
         }
     }
+    out_next = pos;
     return out;
+}
+
+std::string extract_str(std::string_view obj, std::string_view key) {
+    std::size_t pos = 0;
+    while (pos < obj.size()) {
+        if (obj[pos] != '"') {
+            ++pos;
+            continue;
+        }
+        std::size_t after_key = pos;
+        const std::string tok = read_json_string_at(obj, pos, after_key);
+        std::size_t colon = after_key;
+        while (colon < obj.size() && (obj[colon] == ' ' || obj[colon] == '\t' || obj[colon] == '\r' || obj[colon] == '\n')) {
+            ++colon;
+        }
+        if (colon < obj.size() && obj[colon] == ':' && tok == key) {
+            std::size_t val_pos = colon + 1;
+            while (val_pos < obj.size() && (obj[val_pos] == ' ' || obj[val_pos] == '\t' || obj[val_pos] == '\r' || obj[val_pos] == '\n')) {
+                ++val_pos;
+            }
+            if (val_pos < obj.size() && obj[val_pos] == '"') {
+                std::size_t dummy = 0;
+                return read_json_string_at(obj, val_pos, dummy);
+            }
+            return {};
+        }
+        pos = after_key;
+    }
+    return {};
 }
 
 u64 fnv1a_64(std::string_view data, u64 seed = 14695981039346656037ull) noexcept {
@@ -69,15 +138,43 @@ u64 fnv1a_64(std::string_view data, u64 seed = 14695981039346656037ull) noexcept
     return h;
 }
 
-std::string random_hex(std::size_t bytes) {
+bool fill_csprng_bytes(u8* dst, std::size_t len) noexcept {
+    if (len == 0u) return true;
+#if defined(_WIN32)
+    if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(dst), static_cast<ULONG>(len), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0) {
+        return true;
+    }
+#elif defined(__linux__)
+    std::size_t done = 0;
+    while (done < len) {
+        const ssize_t r = getrandom(dst + done, len - done, 0);
+        if (r > 0) {
+            done += static_cast<std::size_t>(r);
+        } else if (errno == EINTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
+    if (done == len) return true;
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    arc4random_buf(dst, len);
+    return true;
+#endif
     std::random_device rd;
-    std::mt19937_64 gen(rd());
-    std::uniform_int_distribution<u32> dist(0, 255);
+    for (std::size_t i = 0; i < len; ++i) {
+        dst[i] = static_cast<u8>(rd() & 0xFFu);
+    }
+    return true;
+}
+
+std::string random_hex(std::size_t bytes) {
+    std::vector<u8> raw(bytes, 0u);
+    (void)fill_csprng_bytes(raw.data(), raw.size());
     static constexpr char kHex[] = "0123456789abcdef";
     std::string out;
     out.reserve(bytes * 2);
-    for (std::size_t i = 0; i < bytes; ++i) {
-        const u32 b = dist(gen);
+    for (u8 b : raw) {
         out.push_back(kHex[(b >> 4u) & 0xFu]);
         out.push_back(kHex[b & 0xFu]);
     }
@@ -85,10 +182,58 @@ std::string random_hex(std::size_t bytes) {
 }
 
 std::string random_discriminator() {
-    std::random_device rd;
-    std::mt19937 gen(rd());
-    std::uniform_int_distribution<int> dist(1000, 9999);
-    return std::to_string(dist(gen));
+    u32 val = 0u;
+    (void)fill_csprng_bytes(reinterpret_cast<u8*>(&val), sizeof(val));
+    return std::to_string(1000u + (val % 9000u));
+}
+
+bool write_atomic_file(const std::filesystem::path& target, std::string_view content, bool mode_0600) {
+    std::error_code ec;
+    const std::filesystem::path tmp = target.string() + ".tmp";
+    bool wrote = false;
+#if !defined(_WIN32)
+    const mode_t mode = mode_0600 ? 0600 : 0644;
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, mode);
+    if (fd >= 0) {
+        std::size_t written = 0;
+        wrote = true;
+        while (written < content.size()) {
+            const ssize_t n = ::write(fd, content.data() + written, content.size() - written);
+            if (n > 0) {
+                written += static_cast<std::size_t>(n);
+            } else if (errno == EINTR) {
+                continue;
+            } else {
+                wrote = false;
+                break;
+            }
+        }
+        ::close(fd);
+    }
+#else
+    if (std::ofstream f(tmp, std::ios::binary | std::ios::trunc); f) {
+        f.write(content.data(), static_cast<std::streamsize>(content.size()));
+        wrote = static_cast<bool>(f);
+    }
+    if (wrote && mode_0600) {
+        std::filesystem::permissions(
+            tmp,
+            std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+            std::filesystem::perm_options::replace,
+            ec
+        );
+    }
+#endif
+    if (!wrote) {
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    std::filesystem::rename(tmp, target, ec);
+    if (ec) {
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -197,7 +342,7 @@ bool RelayFriendService::load_from_disk(const std::filesystem::path& config_dir)
         while (pos < text.size()) {
             const auto open = text.find('{', pos);
             if (open == std::string::npos) break;
-            const auto close = text.find('}', open + 1);
+            const auto close = find_json_object_end(text, open);
             if (close == std::string::npos) break;
             const std::string_view obj(text.data() + open, close - open + 1);
             const std::string kind = extract_str(obj, "kind");
@@ -225,38 +370,34 @@ bool RelayFriendService::save_to_disk(const std::filesystem::path& config_dir) c
     std::error_code ec;
     std::filesystem::create_directories(config_dir, ec);
 
-    bool ok1 = false;
-    if (std::ofstream f(config_dir / "gsr_identity.json", std::ios::binary | std::ios::trunc); f) {
-        f << "{\n"
+    std::ostringstream id_ss;
+    id_ss << "{\n"
           << "  \"account_id\": \"" << json_escape(identity_.account_id) << "\",\n"
           << "  \"display_name\": \"" << json_escape(identity_.display_name) << "\",\n"
           << "  \"discriminator\": \"" << json_escape(identity_.discriminator) << "\",\n"
           << "  \"public_key\": \"" << json_escape(identity_.public_key_hex) << "\",\n"
           << "  \"secret_key\": \"" << json_escape(identity_.secret_key_hex) << "\"\n"
           << "}\n";
-        ok1 = static_cast<bool>(f);
-    }
+    const bool ok1 = write_atomic_file(config_dir / "gsr_identity.json", id_ss.str(), true);
 
-    bool ok2 = false;
-    if (std::ofstream f(config_dir / "gsr_friends.json", std::ios::binary | std::ios::trunc); f) {
-        f << "[\n";
-        std::size_t idx = 0;
-        const std::size_t total = friends_.size() + blocked_accounts_.size();
-        for (const auto& fr : friends_) {
-            f << "  {\"kind\":\"friend\",\"account_id\":\"" << json_escape(fr.account_id)
+    std::ostringstream fr_ss;
+    fr_ss << "[\n";
+    std::size_t idx = 0;
+    const std::size_t total = friends_.size() + blocked_accounts_.size();
+    for (const auto& fr : friends_) {
+        fr_ss << "  {\"kind\":\"friend\",\"account_id\":\"" << json_escape(fr.account_id)
               << "\",\"display_name\":\"" << json_escape(fr.display_name)
               << "\",\"avatar_tag\":\"" << json_escape(fr.avatar_tag) << "\"}";
-            if (++idx < total) f << ",";
-            f << "\n";
-        }
-        for (const auto& blk : blocked_accounts_) {
-            f << "  {\"kind\":\"blocked\",\"account_id\":\"" << json_escape(blk) << "\"}";
-            if (++idx < total) f << ",";
-            f << "\n";
-        }
-        f << "]\n";
-        ok2 = static_cast<bool>(f);
+        if (++idx < total) fr_ss << ",";
+        fr_ss << "\n";
     }
+    for (const auto& blk : blocked_accounts_) {
+        fr_ss << "  {\"kind\":\"blocked\",\"account_id\":\"" << json_escape(blk) << "\"}";
+        if (++idx < total) fr_ss << ",";
+        fr_ss << "\n";
+    }
+    fr_ss << "]\n";
+    const bool ok2 = write_atomic_file(config_dir / "gsr_friends.json", fr_ss.str(), false);
     return ok1 && ok2;
 }
 
@@ -359,6 +500,7 @@ bool RelayFriendService::send_invite(std::string_view to_account_id, const Lobby
 }
 
 void RelayFriendService::poll(f64 now_seconds) {
+    prune_expired_invites(now_seconds);
     if (!relay_enabled_ || !socket_.is_open()) return;
 
     // Periodic presence heartbeat + friend status poll + STUN ping every 5s
@@ -401,10 +543,11 @@ void RelayFriendService::poll(f64 now_seconds) {
     NetAddress src{};
     int count = 0;
     while (count < 32) {
-        const std::size_t n = socket_.recv_from(src, buf);
-        if (n == 0) break;
+        const auto n_opt = socket_.try_recv_from(src, buf);
+        if (!n_opt) break;
+        const std::size_t n = *n_opt;
         ++count;
-        if (n < 5u) continue;
+        if (n < 5u || src != relay_addr_) continue;
 
         BitReader r(std::span<const u8>(buf.data(), n));
         const u32 magic = r.read_u32();

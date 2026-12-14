@@ -54,6 +54,9 @@ public:
     bool send_to(const NetAddress& dst, std::span<const u8> payload) const noexcept;
     // Returns bytes received (>0), or 0 if no packet was queued (EWOULDBLOCK / EAGAIN).
     std::size_t recv_from(NetAddress& out_src, std::span<u8> buffer) const noexcept;
+    // Returns bytes received (>= 0) on packet (including 0-byte UDP datagrams),
+    // or std::nullopt if no packet was queued (EWOULDBLOCK / EAGAIN / error).
+    std::optional<std::size_t> try_recv_from(NetAddress& out_src, std::span<u8> buffer) const noexcept;
 
 private:
     std::uintptr_t handle_ = ~static_cast<std::uintptr_t>(0);

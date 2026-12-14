@@ -7,7 +7,9 @@
 #include <chrono>
 #include <span>
 #include <string>
+#include <functional>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace gsr::ui {
@@ -236,7 +238,7 @@ struct LauncherGraphicRow {
 struct LauncherState {
     bool visible = false;
     LauncherTab active_tab = LauncherTab::Library;
-    std::string version_label = "v0.10.0.1";
+    std::string version_label = "v0.10.0.2";
     std::string backend_name = "DirectX 12";
     std::string resolution_label = "1280x720";
     std::string display_mode_label = "Windowed";
@@ -312,8 +314,8 @@ struct LauncherHit {
 // inside a single Vulkan render pass via multi-texture batches!
 class HudRenderer {
 public:
-    static constexpr std::size_t kMaxHudVerts = 12288u;
-    static constexpr std::size_t kReservedCriticalVerts = 2048u;
+    static constexpr std::size_t kMaxHudVerts = 24576u;
+    static constexpr std::size_t kReservedCriticalVerts = 4096u;
 
     HudRenderer();
 
@@ -326,9 +328,7 @@ public:
     [[nodiscard]] bool has_background_texture() const noexcept { return has_bg_tex_; }
     void set_has_preview_texture(bool loaded) noexcept { has_preview_tex_ = loaded; }
     [[nodiscard]] bool has_preview_texture() const noexcept { return has_preview_tex_; }
-    void set_hud_sprite_entries(std::vector<formats::HudSpriteAtlasEntry> entries) {
-        sprite_entries_ = std::move(entries);
-    }
+    void set_hud_sprite_entries(std::vector<formats::HudSpriteAtlasEntry> entries);
     [[nodiscard]] bool has_hud_sprites() const noexcept { return !sprite_entries_.empty(); }
     [[nodiscard]] const formats::HudSpriteAtlasEntry* find_hud_sprite(std::string_view name) const noexcept;
 
@@ -357,7 +357,7 @@ public:
     void draw_main_menu(const MainMenuState& menu);
     [[nodiscard]] int hit_test_main_menu(const MainMenuState& menu, f32 mouse_x, f32 mouse_y) const noexcept;
     void draw_launcher(const LauncherState& state);
-    [[nodiscard]] LauncherHit hit_test_launcher(const LauncherState& state, f32 mouse_x, f32 mouse_y) const noexcept;
+    [[nodiscard]] LauncherHit hit_test_launcher(const LauncherState& state, f32 mouse_x, f32 mouse_y) const;
     void draw_console_overlay(std::span<const std::string> history, std::string_view input_line);
 
     [[nodiscard]] const std::vector<HudVertex>& vertices() const noexcept { return vertices_; }
@@ -384,7 +384,14 @@ private:
 
     HudFontAtlas atlas_{};
     formats::VguiScheme scheme_{formats::default_vgui_scheme(false)};
+    struct TransparentStringHash {
+        using is_transparent = void;
+        std::size_t operator()(std::string_view sv) const noexcept {
+            return std::hash<std::string_view>{}(sv);
+        }
+    };
     std::vector<formats::HudSpriteAtlasEntry> sprite_entries_;
+    std::unordered_map<std::string, std::size_t, TransparentStringHash, std::equal_to<>> sprite_index_;
     bool has_bg_tex_ = false;
     bool has_preview_tex_ = false;
 

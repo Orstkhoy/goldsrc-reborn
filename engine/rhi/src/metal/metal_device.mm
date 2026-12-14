@@ -372,6 +372,23 @@ fragment float4 bsp_translucent_frag(
         shimmer = 0.92f + 0.08f * sin(in.world_pos.x * 0.05f + in.world_pos.z * 0.05f + t * 1.6f);
     }
 
+    // Flag 5: GoldSrc MDL v10 Studio Model (translucent / additive submodels)
+    if (in.flags > 4.5f && in.flags < 6.0f) {
+        float4 skin = g_diffuse.sample(g_diffuse_sampler, sample_uv);
+        if (skin.a < 0.01f) {
+            discard_fragment();
+        }
+        float ndl = max(dot(safe_normalize(in.normal), normalize(float3(0.45f, 0.85f, 0.35f))), 0.0f);
+        float muzzle = u.params.w < -0.01f ? abs(u.params.w) : 0.0f;
+        float flashlight_amt = (u.params.y >= 1.5f) ? 1.0f : 0.0f;
+        float3 studio_light = float3(0.38f, 0.40f, 0.44f) +
+                              float3(0.85f, 0.80f, 0.72f) * ndl +
+                              float3(1.10f, 0.78f, 0.35f) * muzzle;
+        studio_light += eval_flashlight(in.clip_pos, flashlight_amt);
+        float out_alpha = (u.params.w < -0.01f) ? skin.a : (skin.a * u.params.w);
+        return float4(clamp(skin.rgb * studio_light, 0.0f, 1.0f), out_alpha);
+    }
+
     float4 albedo = g_diffuse.sample(g_diffuse_sampler, sample_uv);
     if (in.flags > 1.5f && in.flags < 2.5f && albedo.a < 0.5f) {
         discard_fragment();
@@ -529,12 +546,18 @@ public:
     MetalDevice() = default;
     ~MetalDevice() override {
         wait_idle();
-#if !__has_feature(objc_arc)
         if (frame_semaphore_ != nullptr) {
+            for (u32 i = 0u; i < kMaxFramesInFlight; ++i) {
+                dispatch_semaphore_wait(frame_semaphore_, DISPATCH_TIME_FOREVER);
+            }
+            for (u32 i = 0u; i < kMaxFramesInFlight; ++i) {
+                dispatch_semaphore_signal(frame_semaphore_);
+            }
+#if !__has_feature(objc_arc)
             dispatch_release(frame_semaphore_);
+#endif
             frame_semaphore_ = nullptr;
         }
-#endif
     }
 
     Result<bool> initialize(const DeviceCreateDesc& desc) {
@@ -665,6 +688,8 @@ public:
             world_cpu_vertices_.assign(world.vertices.begin(), world.vertices.end());
             world_cpu_indices_.assign(world.indices.begin(), world.indices.end());
             world_batches_.assign(world.batches.begin(), world.batches.end());
+            world_vb_dirty_min_.fill(0u);
+            world_vb_dirty_max_.fill(world_cpu_vertices_.size());
             world_vb_dirty_mask_ = kAllFrameSlotsMask;
             world_ib_dirty_mask_ = kAllFrameSlotsMask;
 
@@ -685,17 +710,17 @@ public:
 
             world_textures_.clear();
             world_textures_.reserve(world.textures.size());
-            std::vector<id<MTLTexture>> mip_batch;
-            mip_batch.reserve(world.textures.size());
+            std::vector<PendingTextureUpload> upload_batch;
+            upload_batch.reserve(world.textures.size());
 
             for (const auto& t : world.textures) {
-                ObjCPtr<id<MTLTexture>> mtl_tex = create_rgba8_texture_deferred_mips(t, true, mip_batch);
+                ObjCPtr<id<MTLTexture>> mtl_tex = create_rgba8_texture_deferred_mips(t, true, upload_batch);
                 if (!mtl_tex) {
                     mtl_tex = fallback_white_tex_;
                 }
                 world_textures_.push_back(std::move(mtl_tex));
             }
-            generate_mipmaps_batch(mip_batch);
+            flush_texture_uploads(upload_batch);
 
             if (world.lightmap_atlas.width > 0 && world.lightmap_atlas.height > 0 &&
                 !world.lightmap_atlas.rgba8.empty()) {
@@ -721,7 +746,13 @@ public:
         const std::size_t start = static_cast<std::size_t>(first_vertex);
         if (start >= world_cpu_vertices_.size()) return;
         const std::size_t count = std::min(vertices.size(), world_cpu_vertices_.size() - start);
+        if (count == 0u) return;
         std::memcpy(world_cpu_vertices_.data() + start, vertices.data(), count * sizeof(WorldVertexData));
+        const std::size_t end = start + count;
+        for (u32 i = 0u; i < kMaxFramesInFlight; ++i) {
+            world_vb_dirty_min_[i] = std::min(world_vb_dirty_min_[i], start);
+            world_vb_dirty_max_[i] = std::max(world_vb_dirty_max_[i], end);
+        }
         world_vb_dirty_mask_ = kAllFrameSlotsMask;
     }
 
@@ -808,6 +839,7 @@ public:
         if (vm.vertices.empty() || vm.indices.empty()) {
             has_viewmodel_ = false;
             vm_batches_.clear();
+            vm_index_count_ = 0u;
             return true;
         }
         @autoreleasepool {
@@ -825,6 +857,7 @@ public:
                 return Error{"Failed to allocate Metal viewmodel index buffer."};
             }
             vm_ib_.reset(ib, true);
+            vm_index_count_ = static_cast<u32>(vm.indices.size());
 
             for (u32 slot = 0; slot < kMaxFramesInFlight; ++slot) {
                 if (!ensure_buffer_capacity(
@@ -838,16 +871,16 @@ public:
 
             vm_textures_.clear();
             vm_textures_.reserve(vm.textures.size());
-            std::vector<id<MTLTexture>> mip_batch;
-            mip_batch.reserve(vm.textures.size());
+            std::vector<PendingTextureUpload> upload_batch;
+            upload_batch.reserve(vm.textures.size());
             for (const auto& t : vm.textures) {
-                ObjCPtr<id<MTLTexture>> tex = create_rgba8_texture_deferred_mips(t, true, mip_batch);
+                ObjCPtr<id<MTLTexture>> tex = create_rgba8_texture_deferred_mips(t, true, upload_batch);
                 if (!tex) {
                     tex = fallback_white_tex_;
                 }
                 vm_textures_.push_back(std::move(tex));
             }
-            generate_mipmaps_batch(mip_batch);
+            flush_texture_uploads(upload_batch);
 
             has_viewmodel_ = true;
             return true;
@@ -864,16 +897,16 @@ public:
         @autoreleasepool {
             dyn_ent_model_textures_.clear();
             dyn_ent_model_textures_.reserve(textures.size());
-            std::vector<id<MTLTexture>> mip_batch;
-            mip_batch.reserve(textures.size());
+            std::vector<PendingTextureUpload> upload_batch;
+            upload_batch.reserve(textures.size());
             for (const auto& t : textures) {
-                ObjCPtr<id<MTLTexture>> tex = create_rgba8_texture_deferred_mips(t, true, mip_batch);
+                ObjCPtr<id<MTLTexture>> tex = create_rgba8_texture_deferred_mips(t, true, upload_batch);
                 if (!tex) {
                     tex = fallback_white_tex_;
                 }
                 dyn_ent_model_textures_.push_back(std::move(tex));
             }
-            generate_mipmaps_batch(mip_batch);
+            flush_texture_uploads(upload_batch);
             return true;
         }
     }
@@ -988,6 +1021,10 @@ public:
                 depth_tex_.get().width != fb_w || depth_tex_.get().height != fb_h) {
                 ensure_depth_texture(fb_w, fb_h);
             }
+            if (!depth_tex_) {
+                dispatch_semaphore_signal(frame_semaphore_);
+                return false;
+            }
 
             const u32 slot = frame_slot_;
             frame_slot_ = (frame_slot_ + 1u) % kMaxFramesInFlight;
@@ -1022,13 +1059,19 @@ public:
             rp1.colorAttachments[0].texture = drawable.texture;
             rp1.colorAttachments[0].loadAction = MTLLoadActionClear;
             rp1.colorAttachments[0].storeAction = MTLStoreActionStore;
-            rp1.colorAttachments[0].clearColor = MTLClearColorMake(0.04, 0.05, 0.07, 1.0);
+            rp1.colorAttachments[0].clearColor = has_world_
+                ? MTLClearColorMake(0.14, 0.19, 0.27, 1.0)
+                : MTLClearColorMake(0.05, 0.06, 0.08, 1.0);
             rp1.depthAttachment.texture = depth_tex_.get();
             rp1.depthAttachment.loadAction = MTLLoadActionClear;
             rp1.depthAttachment.storeAction = MTLStoreActionDontCare;
             rp1.depthAttachment.clearDepth = 1.0;
 
             id<MTLRenderCommandEncoder> enc = [cmd_buf renderCommandEncoderWithDescriptor:rp1];
+            if (enc == nil) {
+                dispatch_semaphore_signal(frame_semaphore_);
+                return false;
+            }
             [enc setViewport:viewport];
             [enc setScissorRect:scissor];
             [enc setFrontFacingWinding:MTLWindingCounterClockwise];
@@ -1075,7 +1118,8 @@ public:
                     if (draw_skybox && batch.is_sky) continue;
                     if (batch.texture_index >= world_textures_.size()) continue;
                     if (batch.index_count == 0u ||
-                        static_cast<std::size_t>(batch.first_index) + batch.index_count > max_indices) {
+                        batch.first_index > max_indices ||
+                        batch.index_count > max_indices - batch.first_index) {
                         continue;
                     }
                     [enc setFragmentTexture:world_textures_[batch.texture_index].get() atIndex:0];
@@ -1102,7 +1146,9 @@ public:
                         BspUniforms dyn_pc = pc;
                         bool dyn_pc_dirty = true;
                         for (const auto& db : dyn_ent_batches_) {
-                            if (db.index_count == 0u || db.first_index + db.index_count > dyn_ent_vertex_count_) {
+                            if (db.index_count == 0u ||
+                                db.first_index > dyn_ent_vertex_count_ ||
+                                db.index_count > dyn_ent_vertex_count_ - db.first_index) {
                                 continue;
                             }
                             id<MTLTexture> tex = nil;
@@ -1219,7 +1265,8 @@ public:
                                 const auto& batch = world_batches_[bi];
                                 if (batch.texture_index >= world_textures_.size()) continue;
                                 if (batch.index_count == 0u ||
-                                    static_cast<std::size_t>(batch.first_index) + batch.index_count > max_indices) {
+                                    batch.first_index > max_indices ||
+                                    batch.index_count > max_indices - batch.first_index) {
                                     continue;
                                 }
                                 trans_pc.params[3] = batch.alpha;
@@ -1243,7 +1290,8 @@ public:
                                 const auto& batch = world_batches_[bi];
                                 if (batch.texture_index >= world_textures_.size()) continue;
                                 if (batch.index_count == 0u ||
-                                    static_cast<std::size_t>(batch.first_index) + batch.index_count > max_indices) {
+                                    batch.first_index > max_indices ||
+                                    batch.index_count > max_indices - batch.first_index) {
                                     continue;
                                 }
                                 trans_pc.params[3] = batch.alpha;
@@ -1352,6 +1400,7 @@ public:
                 rp2.depthAttachment.clearDepth = 1.0;
 
                 id<MTLRenderCommandEncoder> enc2 = [cmd_buf renderCommandEncoderWithDescriptor:rp2];
+                if (enc2 != nil) {
                 [enc2 setViewport:viewport];
                 [enc2 setScissorRect:scissor];
                 [enc2 setFrontFacingWinding:MTLWindingCounterClockwise];
@@ -1399,7 +1448,10 @@ public:
                     const f32 opaque_vm_w = input.muzzle_flash ? -1.0f : 0.0f;
 
                     for (const auto& vb : vm_batches_) {
-                        if (vb.texture_index >= vm_textures_.size() || vb.index_count == 0u) continue;
+                        if (vb.texture_index >= vm_textures_.size() ||
+                            vb.index_count == 0u ||
+                            vb.first_index > vm_index_count_ ||
+                            vb.index_count > vm_index_count_ - vb.first_index) continue;
                         u8 target_mode = 0u;
                         f32 target_w = opaque_vm_w;
                         if (vb.blend_mode == 1u && world_alpha_pso_) {
@@ -1505,6 +1557,7 @@ public:
                 }
 
                 [enc2 endEncoding];
+                }
             }
 
             [cmd_buf presentDrawable:drawable];
@@ -1820,19 +1873,36 @@ private:
                                                               height:h
                                                            mipmapped:NO];
         td.usage = MTLTextureUsageRenderTarget;
-        td.storageMode = MTLStorageModePrivate;
+        td.storageMode = info_.tile_based_gpu ? MTLStorageModeMemoryless : MTLStorageModePrivate;
         id<MTLTexture> tex = [device_.get() newTextureWithDescriptor:td];
         depth_tex_.reset(tex, true);
         depth_dirty_ = false;
     }
 
+    struct PendingTextureUpload {
+        ObjCPtr<id<MTLTexture>> tex;
+        ObjCPtr<id<MTLBuffer>> staging;
+        u32 width = 0u;
+        u32 height = 0u;
+        bool generate_mips = false;
+    };
+
     ObjCPtr<id<MTLTexture>> create_rgba8_texture_deferred_mips(
         const WorldTextureData& tex,
         bool generate_mips,
-        std::vector<id<MTLTexture>>& mip_queue
+        std::vector<PendingTextureUpload>& upload_queue
     ) {
-        if (tex.width == 0u || tex.height == 0u ||
-            tex.rgba8.size() < static_cast<std::size_t>(tex.width) * tex.height * 4u) {
+        if (tex.width == 0u || tex.height == 0u || tex.rgba8.data() == nullptr) {
+            return {};
+        }
+        const u64 w64 = static_cast<u64>(tex.width);
+        const u64 h64 = static_cast<u64>(tex.height);
+        if (w64 > (std::numeric_limits<u64>::max)() / 4u ||
+            h64 > ((std::numeric_limits<u64>::max)() / 4u) / w64) {
+            return {};
+        }
+        const u64 needed_bytes = w64 * h64 * 4u;
+        if (static_cast<u64>(tex.rgba8.size()) < needed_bytes) {
             return {};
         }
 
@@ -1848,43 +1918,89 @@ private:
                                                            mipmapped:(mip_levels > 1u ? YES : NO)];
         td.mipmapLevelCount = mip_levels;
         td.usage = MTLTextureUsageShaderRead;
-        td.storageMode = MTLStorageModeShared;
+        td.storageMode = info_.tile_based_gpu ? MTLStorageModeShared : MTLStorageModePrivate;
 
         id<MTLTexture> mtl_tex = [device_.get() newTextureWithDescriptor:td];
         if (mtl_tex == nil) {
             return {};
         }
 
-        [mtl_tex replaceRegion:MTLRegionMake2D(0, 0, tex.width, tex.height)
-                   mipmapLevel:0
-                     withBytes:tex.rgba8.data()
-                   bytesPerRow:static_cast<NSUInteger>(tex.width) * 4u];
-
-        if (generate_mips && mip_levels > 1u) {
-            mip_queue.push_back(mtl_tex);
+        ObjCPtr<id<MTLTexture>> wrapped(mtl_tex, true);
+        if (info_.tile_based_gpu) {
+            [mtl_tex replaceRegion:MTLRegionMake2D(0, 0, tex.width, tex.height)
+                       mipmapLevel:0
+                         withBytes:tex.rgba8.data()
+                       bytesPerRow:static_cast<NSUInteger>(tex.width) * 4u];
+            if (generate_mips && mip_levels > 1u) {
+                PendingTextureUpload pending{};
+                pending.tex = wrapped;
+                pending.width = tex.width;
+                pending.height = tex.height;
+                pending.generate_mips = true;
+                upload_queue.push_back(std::move(pending));
+            }
+        } else {
+            id<MTLBuffer> staging = [device_.get() newBufferWithBytes:tex.rgba8.data()
+                                                               length:static_cast<NSUInteger>(needed_bytes)
+                                                              options:MTLResourceStorageModeShared];
+            if (staging == nil) {
+                return {};
+            }
+            PendingTextureUpload pending{};
+            pending.tex = wrapped;
+            pending.staging.reset(staging, true);
+            pending.width = tex.width;
+            pending.height = tex.height;
+            pending.generate_mips = (generate_mips && mip_levels > 1u);
+            upload_queue.push_back(std::move(pending));
         }
-        return ObjCPtr<id<MTLTexture>>(mtl_tex, true);
+        return wrapped;
     }
 
-    void generate_mipmaps_batch(const std::vector<id<MTLTexture>>& textures) {
-        if (textures.empty() || !command_queue_) return;
+    void flush_texture_uploads(std::vector<PendingTextureUpload>& uploads) {
+        if (uploads.empty() || !command_queue_) {
+            uploads.clear();
+            return;
+        }
         id<MTLCommandBuffer> cb = [command_queue_.get() commandBuffer];
-        if (cb == nil) return;
+        if (cb == nil) {
+            uploads.clear();
+            return;
+        }
         id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-        if (blit == nil) return;
-        for (id<MTLTexture> tex : textures) {
-            if (tex != nil && tex.mipmapLevelCount > 1u) {
-                [blit generateMipmapsForTexture:tex];
+        if (blit == nil) {
+            uploads.clear();
+            return;
+        }
+        for (const auto& item : uploads) {
+            if (!item.tex) continue;
+            if (item.staging) {
+                const NSUInteger bpr = static_cast<NSUInteger>(item.width) * 4u;
+                const NSUInteger bpi = bpr * static_cast<NSUInteger>(item.height);
+                [blit copyFromBuffer:item.staging.get()
+                        sourceOffset:0u
+                   sourceBytesPerRow:bpr
+                 sourceBytesPerImage:bpi
+                          sourceSize:MTLSizeMake(item.width, item.height, 1u)
+                           toTexture:item.tex.get()
+                    destinationSlice:0u
+                    destinationLevel:0u
+                   destinationOrigin:MTLOriginMake(0u, 0u, 0u)];
+            }
+            if (item.generate_mips && item.tex.get().mipmapLevelCount > 1u) {
+                [blit generateMipmapsForTexture:item.tex.get()];
             }
         }
         [blit endEncoding];
         [cb commit];
+        [cb waitUntilCompleted];
+        uploads.clear();
     }
 
     ObjCPtr<id<MTLTexture>> create_rgba8_texture(const WorldTextureData& tex, bool generate_mips) {
-        std::vector<id<MTLTexture>> batch;
+        std::vector<PendingTextureUpload> batch;
         ObjCPtr<id<MTLTexture>> out = create_rgba8_texture_deferred_mips(tex, generate_mips, batch);
-        generate_mipmaps_batch(batch);
+        flush_texture_uploads(batch);
         return out;
     }
 
@@ -1905,8 +2021,24 @@ private:
 
         if ((world_vb_dirty_mask_ & bit) != 0u && !world_cpu_vertices_.empty()) {
             const std::size_t bytes = world_cpu_vertices_.size() * sizeof(WorldVertexData);
+            const bool reallocated = (!world_vb_[slot] || world_vb_capacity_[slot] < bytes);
             if (ensure_buffer_capacity(world_vb_[slot], world_vb_capacity_[slot], bytes)) {
-                std::memcpy([world_vb_[slot].get() contents], world_cpu_vertices_.data(), bytes);
+                const std::size_t copy_start = reallocated
+                    ? 0u
+                    : std::min(world_vb_dirty_min_[slot], world_cpu_vertices_.size());
+                const std::size_t copy_end = reallocated
+                    ? world_cpu_vertices_.size()
+                    : std::min(world_vb_dirty_max_[slot], world_cpu_vertices_.size());
+                if (copy_start < copy_end) {
+                    auto* dst = static_cast<WorldVertexData*>([world_vb_[slot].get() contents]);
+                    std::memcpy(
+                        dst + copy_start,
+                        world_cpu_vertices_.data() + copy_start,
+                        (copy_end - copy_start) * sizeof(WorldVertexData)
+                    );
+                }
+                world_vb_dirty_min_[slot] = std::numeric_limits<std::size_t>::max();
+                world_vb_dirty_max_[slot] = 0u;
                 world_vb_dirty_mask_ &= ~bit;
             }
         }
@@ -2009,6 +2141,8 @@ private:
     std::array<ObjCPtr<id<MTLBuffer>>, kMaxFramesInFlight> world_ib_{};
     std::array<std::size_t, kMaxFramesInFlight> world_ib_capacity_{};
     u32 world_vb_dirty_mask_ = 0u;
+    std::array<std::size_t, kMaxFramesInFlight> world_vb_dirty_min_{};
+    std::array<std::size_t, kMaxFramesInFlight> world_vb_dirty_max_{};
     u32 world_ib_dirty_mask_ = 0u;
     std::vector<ObjCPtr<id<MTLTexture>>> world_textures_;
     ObjCPtr<id<MTLTexture>> world_lightmap_tex_;
@@ -2052,6 +2186,7 @@ private:
     std::vector<WorldVertexData> vm_cpu_vertices_;
     std::vector<WorldBatchData> vm_batches_;
     ObjCPtr<id<MTLBuffer>> vm_ib_;
+    u32 vm_index_count_ = 0u;
     std::array<ObjCPtr<id<MTLBuffer>>, kMaxFramesInFlight> vm_vb_{};
     std::array<std::size_t, kMaxFramesInFlight> vm_vb_capacity_{};
     u32 vm_vb_dirty_mask_ = 0u;

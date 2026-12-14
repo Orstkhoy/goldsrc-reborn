@@ -116,12 +116,17 @@ Result<SoundClip> decode_wav(std::span<const u8> bytes) {
         return Error{"WAV sample rate out of valid range"};
     }
 
+    constexpr std::size_t kMaxDecodedPcmBytes = 128u * 1024u * 1024u;
+
     SoundClip clip{};
     clip.sample_rate = sample_rate;
     clip.channels = channels;
 
     if (bits_per_sample == 8) {
         const std::size_t sample_count = (pcm_data.size() / channels) * channels;
+        if (sample_count > kMaxDecodedPcmBytes / sizeof(i16)) {
+            return Error{"WAV decoded PCM exceeds 128 MB limit"};
+        }
         clip.samples.resize(sample_count);
         for (std::size_t i = 0; i < sample_count; ++i) {
             const int centered = static_cast<int>(pcm_data[i]) - 128;
@@ -131,6 +136,9 @@ Result<SoundClip> decode_wav(std::span<const u8> bytes) {
         const std::size_t bytes_per_frame = static_cast<std::size_t>(channels) * 2u;
         const std::size_t frames = pcm_data.size() / bytes_per_frame;
         const std::size_t sample_count = frames * channels;
+        if (sample_count > kMaxDecodedPcmBytes / sizeof(i16)) {
+            return Error{"WAV decoded PCM exceeds 128 MB limit"};
+        }
         clip.samples.resize(sample_count);
         for (std::size_t i = 0; i < sample_count; ++i) {
             clip.samples[i] = read_le<i16>(pcm_data.data() + i * 2u);

@@ -192,8 +192,13 @@ Result<bool> UdpSocket::bind(u16 port, bool enable_broadcast) {
         return Error{"Failed to create UDP socket"};
     }
 
+#if defined(_WIN32)
+    const BOOL exclusive = TRUE;
+    (void)setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
+#else
     const int reuse = 1;
     (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+#endif
     if (enable_broadcast) {
         const int bcast = 1;
         (void)setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&bcast), sizeof(bcast));
@@ -273,9 +278,9 @@ bool UdpSocket::send_to(const NetAddress& dst, std::span<const u8> payload) cons
     return sent == static_cast<std::remove_cv_t<decltype(sent)>>(payload.size());
 }
 
-std::size_t UdpSocket::recv_from(NetAddress& out_src, std::span<u8> buffer) const noexcept {
+std::optional<std::size_t> UdpSocket::try_recv_from(NetAddress& out_src, std::span<u8> buffer) const noexcept {
     if (!is_open() || buffer.empty()) {
-        return 0;
+        return std::nullopt;
     }
     for (;;) {
         sockaddr_in sin{};
@@ -294,9 +299,8 @@ std::size_t UdpSocket::recv_from(NetAddress& out_src, std::span<u8> buffer) cons
             if (err == WSAEINTR || err == WSAECONNRESET) {
                 continue;
             }
-            return 0;
+            return std::nullopt;
         }
-        if (n == 0) return 0;
 #else
         socklen_t sin_len = sizeof(sin);
         const ssize_t n = ::recvfrom(
@@ -311,14 +315,17 @@ std::size_t UdpSocket::recv_from(NetAddress& out_src, std::span<u8> buffer) cons
             if (errno == EINTR) {
                 continue;
             }
-            return 0;
+            return std::nullopt;
         }
-        if (n == 0) return 0;
 #endif
         out_src.ipv4_host = ntohl(sin.sin_addr.s_addr);
         out_src.port = ntohs(sin.sin_port);
         return static_cast<std::size_t>(n);
     }
+}
+
+std::size_t UdpSocket::recv_from(NetAddress& out_src, std::span<u8> buffer) const noexcept {
+    return try_recv_from(out_src, buffer).value_or(0);
 }
 
 std::string detect_local_ipv4() {

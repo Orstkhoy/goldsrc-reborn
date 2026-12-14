@@ -202,9 +202,11 @@ void ClientBridge::dispatch_user_message(std::string_view name, std::span<const 
     ActiveGuard guard(this);
     const auto it = msg_hooks_.find(std::string(name));
     if (it != msg_hooks_.end() && it->second) {
+        std::string msg_name = it->first;
+        auto hook = it->second;
         std::vector<u8> copy(payload.begin(), payload.end());
-        it->second(
-            it->first.c_str(),
+        hook(
+            msg_name.c_str(),
             static_cast<int>(copy.size()),
             copy.empty() ? nullptr : copy.data()
         );

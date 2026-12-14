@@ -111,7 +111,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var lookLastX = 0f
     private var lookLastY = 0f
 
-    private var surfaceReady = false
+    @Volatile private var surfaceReady = false
     private var menuOpen = true
     private var indexingFolder = false
     private var indexedWadCount = 0
@@ -1382,9 +1382,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                                 .setView(ipInput)
                                 .setPositiveButton("Connect") { _, _ ->
                                     val addr = ipInput.text.toString().trim()
-                                    if (addr.isNotEmpty()) {
+                                    if (isValidServerAddress(addr)) {
                                         nativeExecuteCommand("connect $addr")
                                         Toast.makeText(this, "Connecting to $addr...", Toast.LENGTH_SHORT).show()
+                                    } else if (addr.isNotEmpty()) {
+                                        Toast.makeText(this, "Invalid address (use host or host:port)", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                                 .setNegativeButton("Cancel", null)
@@ -1442,6 +1444,23 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         )
     }
 
+    private fun isValidServerAddress(addr: String): Boolean {
+        if (addr.isEmpty() || addr.length > 260) return false
+        if (addr.any { it.isWhitespace() || it == ';' || it == '"' || it == '\'' || it == '|' }) return false
+        val colonIdx = addr.lastIndexOf(':')
+        val host: String
+        if (colonIdx >= 0) {
+            host = addr.substring(0, colonIdx)
+            val portStr = addr.substring(colonIdx + 1)
+            val port = portStr.toIntOrNull() ?: return false
+            if (port < 1 || port > 65535) return false
+        } else {
+            host = addr
+        }
+        if (host.isEmpty() || host.length > 253 || host.startsWith('.') || host.endsWith('.')) return false
+        return host.all { it.isLetterOrDigit() || it == '.' || it == '-' }
+    }
+
     private fun showLanBrowserDialog() {
         val raw = if (surfaceReady) nativeGetLanServers() else ""
         val rows = raw.split('\n').filter { it.isNotBlank() }
@@ -1457,9 +1476,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             AlertDialog.Builder(this)
                 .setTitle("LAN Server Browser")
                 .setItems(labels) { _, which ->
-                    val addr = rows[which].substringBefore('|')
-                    nativeExecuteCommand("connect $addr")
-                    Toast.makeText(this, "Joining $addr...", Toast.LENGTH_SHORT).show()
+                    val addr = rows[which].substringBefore('|').trim()
+                    if (isValidServerAddress(addr)) {
+                        nativeExecuteCommand("connect $addr")
+                        Toast.makeText(this, "Joining $addr...", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "Invalid LAN server address", Toast.LENGTH_SHORT).show()
+                    }
                 }
                 .setNeutralButton("Rescan") { _, _ ->
                     nativeExecuteCommand("lan_scan")
@@ -2312,6 +2335,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeGetModTitle(): String
     private external fun nativeIsCounterStrike(): Boolean
     @Volatile private var voiceCaptureRunning = false
+    @Volatile private var activeAudioRecord: AudioRecord? = null
     private var voiceCaptureThread: Thread? = null
 
     private fun startVoiceCapture(): Boolean {
@@ -2347,6 +2371,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             rec.release()
             return false
         }
+        activeAudioRecord = rec
         voiceCaptureRunning = true
         voiceCaptureThread = Thread {
             val chunk = ShortArray(320)
@@ -2360,6 +2385,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 }
             } catch (_: Exception) {
             } finally {
+                if (activeAudioRecord === rec) {
+                    activeAudioRecord = null
+                }
                 try { rec.stop() } catch (_: Exception) {}
                 rec.release()
             }
@@ -2372,6 +2400,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun stopVoiceCapture() {
         voiceCaptureRunning = false
+        val rec = activeAudioRecord
+        activeAudioRecord = null
+        if (rec != null) {
+            try {
+                rec.stop()
+            } catch (_: Exception) {
+            }
+        }
         val t = voiceCaptureThread
         voiceCaptureThread = null
         if (t != null && t !== Thread.currentThread()) {

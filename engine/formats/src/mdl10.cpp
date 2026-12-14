@@ -178,38 +178,62 @@ Vec3 transform_normal(const BoneTransform& m, Vec3 n) noexcept {
     });
 }
 
-// Authentic GoldSrc RLE mstudioanimvalue_t decoder:
+// Authentic GoldSrc RLE mstudioanimvalue_t decoder in a single O(F) forward pass:
 // Each 2-byte header has u8 valid, u8 total, followed by `valid` i16 sample deltas.
-i16 extract_rle_anim_value(std::span<const u8> bytes, std::size_t stream_ofs, u32 frame) noexcept {
+void decode_rle_anim_channel(
+    std::span<const u8> bytes,
+    std::size_t stream_ofs,
+    u32 num_frames,
+    f32 base_value,
+    f32 scale,
+    std::vector<MdlBoneFramePose>& frames,
+    std::size_t num_bones,
+    std::size_t bone_idx,
+    int channel
+) noexcept {
     std::size_t ofs = stream_ofs;
-    u32 k = frame;
+    u32 frame = 0;
     int guard = 0;
 
-    while (ofs <= bytes.size() && (bytes.size() - ofs) >= 2u && ++guard < 4096) {
+    while (frame < num_frames && ofs <= bytes.size() && (bytes.size() - ofs) >= 2u && ++guard < 4096) {
         const u8 valid = bytes[ofs + 0];
         const u8 total = bytes[ofs + 1];
         if (total == 0) {
-            return 0;
+            break;
         }
-        if (k < total) {
-            if (valid == 0) {
-                return 0;
+
+        const u32 count = std::min<u32>(total, num_frames - frame);
+        if (valid > 0) {
+            for (u32 k = 0; k < count; ++k) {
+                const u32 sample_idx = (k < valid) ? k : static_cast<u32>(valid - 1u);
+                const std::size_t rel_val_ofs = 2u + static_cast<std::size_t>(sample_idx) * 2u;
+                i16 delta = 0;
+                if (rel_val_ofs <= (bytes.size() - ofs) && (bytes.size() - ofs - rel_val_ofs) >= 2u) {
+                    delta = read_le<i16>(bytes.data() + ofs + rel_val_ofs);
+                }
+                const f32 updated = base_value + static_cast<f32>(delta) * scale;
+                if (std::isfinite(updated)) {
+                    MdlBoneFramePose& pose = frames[static_cast<std::size_t>(frame + k) * num_bones + bone_idx];
+                    switch (channel) {
+                        case 0: pose.pos.x = updated; break;
+                        case 1: pose.pos.y = updated; break;
+                        case 2: pose.pos.z = updated; break;
+                        case 3: pose.rot_rad.x = updated; break;
+                        case 4: pose.rot_rad.y = updated; break;
+                        case 5: pose.rot_rad.z = updated; break;
+                        default: break;
+                    }
+                }
             }
-            const u32 sample_idx = (k < valid) ? k : static_cast<u32>(valid - 1u);
-            const std::size_t rel_val_ofs = 2u + static_cast<std::size_t>(sample_idx) * 2u;
-            if (rel_val_ofs <= (bytes.size() - ofs) && (bytes.size() - ofs - rel_val_ofs) >= 2u) {
-                return read_le<i16>(bytes.data() + ofs + rel_val_ofs);
-            }
-            return 0;
         }
-        k -= total;
+
+        frame += count;
         const std::size_t advance = (1u + static_cast<std::size_t>(valid)) * 2u;
         if (advance > (bytes.size() - ofs)) {
-            return 0;
+            break;
         }
         ofs += advance;
     }
-    return 0;
 }
 
 DecodedTexture make_default_skin() {
@@ -390,13 +414,25 @@ void evaluate_mdl10_pose(
 ) {
     const std::size_t num_bones = model.bones.size();
     std::array<BoneTransform, 128> stack_bones;
+    std::array<BoneTransform, 128> stack_locals;
+    std::array<u8, 128> stack_states{};
     BoneTransform* bone_ptr = nullptr;
+    BoneTransform* local_ptr = nullptr;
+    u8* state_ptr = nullptr;
     if (num_bones <= stack_bones.size()) {
         bone_ptr = stack_bones.data();
+        local_ptr = stack_locals.data();
+        state_ptr = stack_states.data();
     } else {
         thread_local std::vector<BoneTransform> heap_bones;
+        thread_local std::vector<BoneTransform> heap_locals;
+        thread_local std::vector<u8> heap_states;
         heap_bones.resize(num_bones);
+        heap_locals.resize(num_bones);
+        heap_states.assign(num_bones, 0u);
         bone_ptr = heap_bones.data();
+        local_ptr = heap_locals.data();
+        state_ptr = heap_states.data();
     }
 
     bool has_seq = false;
@@ -439,27 +475,39 @@ void evaluate_mdl10_pose(
                 p0.pos.z + (p1.pos.z - p0.pos.z) * frac
             });
             const Quat q = quat_slerp(euler_to_quat(p0.rot_rad), euler_to_quat(p1.rot_rad), frac);
-            const BoneTransform local = quat_pos_to_mat34(pos, q);
-
-            const i32 parent = model.bones[bi].parent;
-            if (parent >= 0 && static_cast<std::size_t>(parent) < bi) {
-                bone_ptr[bi] = concat_mat34(bone_ptr[static_cast<std::size_t>(parent)], local);
-            } else {
-                bone_ptr[bi] = local;
-            }
+            local_ptr[bi] = quat_pos_to_mat34(pos, q);
         }
     } else {
         for (std::size_t bi = 0; bi < num_bones; ++bi) {
             const MdlBone& b = model.bones[bi];
             const Vec3 pos = sanitize_vec3({b.value[0], b.value[1], b.value[2]});
             const Quat q = euler_to_quat({b.value[3], b.value[4], b.value[5]});
-            const BoneTransform local = quat_pos_to_mat34(pos, q);
-            if (b.parent >= 0 && static_cast<std::size_t>(b.parent) < bi) {
-                bone_ptr[bi] = concat_mat34(bone_ptr[static_cast<std::size_t>(b.parent)], local);
-            } else {
-                bone_ptr[bi] = local;
-            }
+            local_ptr[bi] = quat_pos_to_mat34(pos, q);
         }
+    }
+
+    auto resolve_bone = [&](auto& self, std::size_t bi) -> void {
+        if (state_ptr[bi] == 2u) {
+            return;
+        }
+        if (state_ptr[bi] == 1u) {
+            bone_ptr[bi] = local_ptr[bi];
+            state_ptr[bi] = 2u;
+            return;
+        }
+        state_ptr[bi] = 1u;
+        const i32 parent = model.bones[bi].parent;
+        if (parent >= 0 && static_cast<std::size_t>(parent) < num_bones && static_cast<std::size_t>(parent) != bi) {
+            const std::size_t p_idx = static_cast<std::size_t>(parent);
+            self(self, p_idx);
+            bone_ptr[bi] = concat_mat34(bone_ptr[p_idx], local_ptr[bi]);
+        } else {
+            bone_ptr[bi] = local_ptr[bi];
+        }
+        state_ptr[bi] = 2u;
+    };
+    for (std::size_t bi = 0; bi < num_bones; ++bi) {
+        resolve_bone(resolve_bone, bi);
     }
 
     out_vertices.resize(model.skinned_verts.size());
@@ -644,29 +692,32 @@ Result<Mdl10Model> parse_mdl10(
             for (u32 f = 0; f < seq.num_frames; ++f) {
                 for (std::size_t bi = 0; bi < out.bones.size(); ++bi) {
                     const MdlBone& bone = out.bones[bi];
-                    f32 ch[6];
-                    for (int c = 0; c < 6; ++c) ch[c] = bone.value[c];
-
-                    if (valid_anim) {
-                        const std::size_t anim_entry_ofs = eff_anim_ofs + bi * 12u;
-                        for (int c = 0; c < 6; ++c) {
-                            const u16 rel_ofs = read_le<u16>(anim_src.data() + anim_entry_ofs + c * 2u);
-                            if (rel_ofs != 0 && static_cast<std::size_t>(rel_ofs) <= (anim_src.size() - anim_entry_ofs)) {
-                                const i16 delta = extract_rle_anim_value(
-                                    anim_src,
-                                    anim_entry_ofs + static_cast<std::size_t>(rel_ofs),
-                                    f
-                                );
-                                const f32 updated = ch[c] + static_cast<f32>(delta) * bone.scale[c];
-                                ch[c] = std::isfinite(updated) ? updated : bone.value[c];
-                            }
+                    seq.frames[static_cast<std::size_t>(f) * out.bones.size() + bi] = MdlBoneFramePose{
+                        {bone.value[0], bone.value[1], bone.value[2]},
+                        {bone.value[3], bone.value[4], bone.value[5]}
+                    };
+                }
+            }
+            if (valid_anim) {
+                for (std::size_t bi = 0; bi < out.bones.size(); ++bi) {
+                    const MdlBone& bone = out.bones[bi];
+                    const std::size_t anim_entry_ofs = eff_anim_ofs + bi * 12u;
+                    for (int c = 0; c < 6; ++c) {
+                        const u16 rel_ofs = read_le<u16>(anim_src.data() + anim_entry_ofs + c * 2u);
+                        if (rel_ofs != 0 && static_cast<std::size_t>(rel_ofs) <= (anim_src.size() - anim_entry_ofs)) {
+                            decode_rle_anim_channel(
+                                anim_src,
+                                anim_entry_ofs + static_cast<std::size_t>(rel_ofs),
+                                seq.num_frames,
+                                bone.value[c],
+                                bone.scale[c],
+                                seq.frames,
+                                out.bones.size(),
+                                bi,
+                                c
+                            );
                         }
                     }
-
-                    seq.frames[static_cast<std::size_t>(f) * out.bones.size() + bi] = MdlBoneFramePose{
-                        {ch[0], ch[1], ch[2]},
-                        {ch[3], ch[4], ch[5]}
-                    };
                 }
             }
             out.sequences.push_back(std::move(seq));
@@ -681,6 +732,7 @@ Result<Mdl10Model> parse_mdl10(
     }
     if (out.textures.empty()) {
         out.textures.push_back(make_default_skin());
+        out.texture_flags.push_back(0u);
     }
 
     // 4. Parse Bodyparts -> Default Submodel 0 -> Meshes -> TriCmd Strips/Fans

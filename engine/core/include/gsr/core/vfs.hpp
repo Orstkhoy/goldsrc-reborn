@@ -13,6 +13,7 @@ namespace gsr::core {
 struct MountPoint {
     std::filesystem::path host_path;
     i32 priority = 0; // Higher priority overrides lower (e.g. mod dir > valve/)
+    std::filesystem::path canonical_root;
 };
 
 class Vfs {

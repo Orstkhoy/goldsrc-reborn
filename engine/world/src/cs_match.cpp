@@ -833,7 +833,7 @@ bool CsMatchSystem::try_use_hostage(Vec3 player_pos_g, u8 player_team, CsMatchEv
     f32 best_dist = kHostageUseRange;
     for (std::size_t i = 0; i < hostages_.size(); ++i) {
         const auto& h = hostages_[i];
-        if (!h.alive || h.rescued) {
+        if (!h.alive || h.rescued || h.is_chicken) {
             continue;
         }
         const f32 d = vec_dist(player_pos_g, h.origin_g);
@@ -873,7 +873,7 @@ void CsMatchSystem::step_hostages(
     bool rescued_any_this_tick = false;
 
     for (auto& h : hostages_) {
-        if (!h.alive || h.rescued) {
+        if (!h.alive || h.rescued || h.is_chicken) {
             continue;
         }
 
@@ -937,7 +937,7 @@ void CsMatchSystem::step_hostages(
         int alive_total = 0;
         int unrescued_alive = 0;
         for (const auto& h : hostages_) {
-            if (h.alive) {
+            if (h.alive && !h.is_chicken) {
                 alive_total += 1;
                 if (!h.rescued) {
                     unrescued_alive += 1;
@@ -1226,7 +1226,7 @@ void CsMatchSystem::step_grenades(
                 if (!bot.alive) {
                     continue;
                 }
-                if (!friendly_fire && g.owner_team != kCsTeamNone && bot.team == g.owner_team) {
+                if (!friendly_fire && !deathmatch_ffa_ && g.owner_team != kCsTeamNone && bot.team == g.owner_team) {
                     continue;
                 }
                 const f32 d = vec_dist(bot.pos_g, g.pos_g);
@@ -1243,16 +1243,19 @@ void CsMatchSystem::step_grenades(
                         if (killed) {
                             if (g.owner_bot_id >= 0) {
                                 if (CsBot* owner = find_bot(g.owner_bot_id); owner != nullptr) {
-                                    if (owner->team != bot.team) {
+                                    const bool valid_enemy = deathmatch_ffa_
+                                        ? (owner->id != bot.id)
+                                        : (owner->team != bot.team);
+                                    if (valid_enemy) {
                                         owner->kills += 1;
                                         owner->money = std::min(16000, owner->money + 300);
-                                    } else {
+                                    } else if (!deathmatch_ffa_) {
                                         owner->kills -= 1;
                                         owner->money = std::max(0, owner->money - 3300);
                                     }
                                 }
                             } else {
-                                if (g.owner_team == kCsTeamNone || g.owner_team != bot.team) {
+                                if (deathmatch_ffa_ || g.owner_team == kCsTeamNone || g.owner_team != bot.team) {
                                     out_events.player_he_kills += 1;
                                     out_events.cash_delta += 300;
                                 } else {
@@ -1691,7 +1694,7 @@ void CsMatchSystem::alert_sound(Vec3 pos_g, u8 source_team, f32 hear_radius) {
         if (!bot.alive || bot.blind_timer > 0.0f || bot.has_active_target) {
             continue;
         }
-        if (source_team != kCsTeamNone && bot.team == source_team) {
+        if (!deathmatch_ffa_ && source_team != kCsTeamNone && bot.team == source_team) {
             continue;
         }
         if (vec_dist(bot.pos_g, pos_g) <= hear_radius) {
@@ -1888,6 +1891,7 @@ void CsMatchSystem::equip_bot_for_round(CsBot& bot) {
     if (deathmatch_ffa_) {
         bot.has_he = false;
         bot.has_flash = false;
+        bot.has_smoke = false;
         bot.has_defuse_kit = false;
         if (settings_.bot_knives_only) {
             apply_weapon(weapon_stats_for("weapon_crowbar"));
@@ -1924,6 +1928,7 @@ void CsMatchSystem::equip_bot_for_round(CsBot& bot) {
     const i32 team_avg_money = (team_count > 0) ? (team_money_sum / team_count) : bot.money;
     const i32 loss_streak = (bot.team == kCsTeamT) ? t_loss_streak_ : ct_loss_streak_;
     u32 buy_rng = next_rand();
+    const bool map_has_bomb_sites = has_bomb_sites();
     const ai::CsBuyPlan plan = ai::plan_cs_buy(
         bot.team,
         bot.money,
@@ -1932,12 +1937,15 @@ void CsMatchSystem::equip_bot_for_round(CsBot& bot) {
         is_primary_classname(bot.weapon_classname),
         bot.armor >= 80.0f,
         bot.has_helmet,
-        bot.has_defuse_kit,
-        team_kits,
+        bot.has_defuse_kit || !map_has_bomb_sites,
+        map_has_bomb_sites ? team_kits : 99,
         settings_.bot_knives_only,
         settings_.bot_pistols_only,
         bot.ai_agent.personality(),
-        buy_rng
+        buy_rng,
+        bot.has_he,
+        bot.has_flash,
+        bot.has_smoke
     );
     bot.money = std::max(0, bot.money - plan.total_cost);
     if (plan.buy_armor) bot.armor = 100.0f;
@@ -2128,6 +2136,8 @@ void CsMatchSystem::reset_bots_for_new_round(
     int t_loss_streak,
     int ct_loss_streak
 ) {
+    t_loss_streak_ = std::max(0, t_loss_streak);
+    ct_loss_streak_ = std::max(0, ct_loss_streak);
     dropped_weapons_.clear();
     grenades_.clear();
     radio_cooldown_s_ = {{0.0f, 0.0f, 0.0f}};
@@ -2135,7 +2145,7 @@ void CsMatchSystem::reset_bots_for_new_round(
     // Reset hostages back to their home positions
     for (auto& h : hostages_) {
         h.origin_g = h.home_origin_g;
-        h.health = 100.0f;
+        h.health = h.is_chicken ? 15.0f : 100.0f;
         h.alive = true;
         h.rescued = false;
         h.following_player = false;
@@ -2164,6 +2174,7 @@ void CsMatchSystem::reset_bots_for_new_round(
             b.has_defuse_kit = false;
             b.has_he = false;
             b.has_flash = false;
+            b.has_smoke = false;
         } else {
             if (!b.alive) {
                 // Dead bots lose primary and gear
@@ -2173,6 +2184,7 @@ void CsMatchSystem::reset_bots_for_new_round(
                 b.has_defuse_kit = false;
                 b.has_he = false;
                 b.has_flash = false;
+                b.has_smoke = false;
             }
             int round_bonus = b.alive ? 2400 : 1400;
             if (winning_team == kCsTeamT || winning_team == kCsTeamCT) {
@@ -2341,8 +2353,13 @@ Vec3 CsMatchSystem::pick_bot_goal(const CsBot& bot) {
             return site.center_g;
         }
         if (!hostages_.empty()) {
-            const auto& h = hostages_[next_rand() % hostages_.size()];
-            return h.origin_g;
+            std::vector<const CsHostage*> valid_h;
+            for (const auto& h : hostages_) {
+                if (!h.is_chicken) valid_h.push_back(&h);
+            }
+            if (!valid_h.empty()) {
+                return valid_h[next_rand() % valid_h.size()]->origin_g;
+            }
         }
         if (!ct_spawns_.empty()) {
             return ct_spawns_[next_rand() % ct_spawns_.size()].origin_g;
@@ -2354,12 +2371,12 @@ Vec3 CsMatchSystem::pick_bot_goal(const CsBot& bot) {
         if (!hostages_.empty()) {
             // Head toward an unrescued alive hostage, or rescue zone if escorting one
             for (const auto& h : hostages_) {
-                if (h.alive && !h.rescued && h.following_bot_id == bot.id && !rescue_zones_.empty()) {
+                if (h.alive && !h.rescued && !h.is_chicken && h.following_bot_id == bot.id && !rescue_zones_.empty()) {
                     return rescue_zones_[0].center_g;
                 }
             }
             for (const auto& h : hostages_) {
-                if (h.alive && !h.rescued && !h.following_player && h.following_bot_id < 0) {
+                if (h.alive && !h.rescued && !h.is_chicken && !h.following_player && h.following_bot_id < 0) {
                     return h.origin_g;
                 }
             }
@@ -2802,6 +2819,13 @@ void CsMatchSystem::step_bots(
         }
 
         const Vec3 bot_eye{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z + kEyeHeightOffset};
+        if (bot.blind_timer <= 0.0f) {
+            bot.ai_agent.perception().update_vision(
+                ai_world, bot.ai_agent.personality(), bot.id, bot.team, deathmatch_ffa_,
+                bot_eye, bot.ai_agent.motor().yaw_deg(), bot.ai_agent.motor().pitch_deg(),
+                ai_targets, safe_dt, active_bounty_id, coalition_truce
+            );
+        }
 
         // 1. Staggered target acquisition (~13 Hz LOS scan; live cached tracking between scans)
         bool has_enemy = false;
@@ -2939,7 +2963,7 @@ void CsMatchSystem::step_bots(
         // CT bot tagging nearby unrescued hostage
         if (bot.team == kCsTeamCT && !hostages_.empty()) {
             for (auto& h : hostages_) {
-                if (h.alive && !h.rescued && !h.following_player && h.following_bot_id < 0 &&
+                if (h.alive && !h.rescued && !h.is_chicken && !h.following_player && h.following_bot_id < 0 &&
                     vec_dist(bot.pos_g, h.origin_g) <= kHostageUseRange) {
                     h.following_bot_id = bot.id;
                     if (!rescue_zones_.empty()) {
@@ -2953,6 +2977,7 @@ void CsMatchSystem::step_bots(
 
         // 3. Combat engagement (reaction delay, grenades, controlled bursts, reloads)
         bool fired_this_tick = false;
+        bool want_counter_strafe = false;
         const u8 sq_slot = (bot.team == kCsTeamCT && !deathmatch_ffa_) ? 1u : 0u;
         // In HL1 DM Bounty Coalition mode, prioritize the runaway leader when visible!
         if (deathmatch_ffa_ && active_bounty_id >= 0 && active_bounty_id != bot.id && bot.blind_timer <= 0.0f) {
@@ -2979,7 +3004,7 @@ void CsMatchSystem::step_bots(
             const i32 target_id = enemy_is_player ? 0 : enemy_bot_id;
             ai_squads_[sq_slot].report_threat(bot.id, target_id, enemy_pos, {}, ai_sim_time_s_, 0.25f);
             bot.ai_agent.motor().push_target_sample(
-                {enemy_pos.x, enemy_pos.y, enemy_pos.z + 42.0f}, ai_sim_time_s_
+                {enemy_pos.x, enemy_pos.y, enemy_pos.z + 42.0f}, ai_sim_time_s_, target_id
             );
             const Vec3 lagged = bot.ai_agent.motor().sample_lagged_target(
                 ai_sim_time_s_, bot.ai_agent.personality().tracking_lag_s,
@@ -3060,6 +3085,24 @@ void CsMatchSystem::step_bots(
                         bot.anim_state = CsBotAnimState::Reload;
                         push_sound(out_events, resolve_bot_sound("items/9mmclip1.wav"), bot.pos_g, 0.75f, true);
                     } else {
+                        // v0.10.0 Phase 3: Evaluate distance-banded CS 1.6 fire discipline BEFORE consuming ammo
+                        const auto cs_fd = ai::evaluate_cs_fire_discipline(
+                            best_enemy_dist,
+                            bot.ai_agent.motor().aim_error_deg(),
+                            bot.vel_g,
+                            weapon_class_for(bot.weapon_classname),
+                            bot.ai_agent.personality(),
+                            bot.reaction_timer >= reaction_base,
+                            true,
+                            bot.blind_timer,
+                            bot.burst_shots
+                        );
+                        want_counter_strafe = cs_fd.should_counter_strafe;
+                        if (cs_fd.burst_pause) {
+                            bot.burst_shots = 0;
+                            bot.burst_timer = (cs_fd.fire_mode == ai::CsFireMode::Tap) ? 0.34f : 0.24f;
+                        }
+                        if (cs_fd.should_fire) {
                         // v0.10.0.1 (#27): Tactical Bot ALT-Fire (Shotgun double-blast, MP5 M203 grenade, Gauss charged shot, Crossbow zoom, CS burst)
                         bool used_alt_fire = false;
                         f32 alt_dmg_scale = 1.0f;
@@ -3128,18 +3171,6 @@ void CsMatchSystem::step_bots(
                             push_sound(out_events, resolve_bot_sound(fire_snd), bot.pos_g, 0.88f, true);
                             alert_sound(bot.pos_g, bot.team, 900.0f);
 
-                        // v0.10.0 Phase 3: Distance-banded CS 1.6 fire discipline (spray/burst/tap)
-                        const auto cs_fd = ai::evaluate_cs_fire_discipline(
-                            best_enemy_dist,
-                            bot.ai_agent.motor().aim_error_deg(),
-                            bot.vel_g,
-                            weapon_class_for(bot.weapon_classname),
-                            bot.ai_agent.personality(),
-                            bot.reaction_timer >= reaction_base,
-                            true,
-                            bot.blind_timer,
-                            bot.burst_shots
-                        );
                         if (wstats.is_primary && bot.weapon_classname != "weapon_awp") {
                             bot.burst_shots += 1;
                             const int burst_limit = std::max(1, cs_fd.recommended_burst_rounds);
@@ -3174,6 +3205,7 @@ void CsMatchSystem::step_bots(
                             bot.reload_timer = kBotReloadDurationS;
                             bot.anim_state = CsBotAnimState::Reload;
                             push_sound(out_events, resolve_bot_sound("items/9mmclip1.wav"), bot.pos_g, 0.75f, true);
+                        }
                         }
                         }
                     }
@@ -3251,6 +3283,10 @@ void CsMatchSystem::step_bots(
         Vec3 wish_xy{};
         f32 move_speed = 210.0f;
         if (has_enemy && !wstats.is_melee) {
+            if (want_counter_strafe) {
+                wish_xy = {};
+                move_speed = 0.0f;
+            } else {
             // Tactical combat strafe perpendicular to enemy with side clearance check
             const Vec3 to_e = math::sub(enemy_pos, bot.pos_g);
             const f32 len_xy = std::sqrt(to_e.x * to_e.x + to_e.y * to_e.y);
@@ -3280,6 +3316,7 @@ void CsMatchSystem::step_bots(
                         }
                     }
                 }
+            }
             }
         } else {
             // Advance along A* nav_path waypoints when within 48u
@@ -3514,7 +3551,7 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
         if (!bot.alive) {
             continue;
         }
-        if (!friendly_fire && shooter_team != kCsTeamNone && bot.team == shooter_team) {
+        if (!friendly_fire && !deathmatch_ffa_ && shooter_team != kCsTeamNone && bot.team == shooter_team) {
             continue;
         }
         test_humanoid(bot.pos_g, bot.id, false);

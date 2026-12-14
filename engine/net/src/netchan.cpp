@@ -12,6 +12,7 @@ namespace {
 constexpr u32 kFlagHasReliable = 1u << 31u;
 constexpr u32 kSeqMask         = 0x7FFFFFFFu;
 constexpr std::size_t kMaxReliableBatchBytes = kMaxFragmentPayload * 4u;
+constexpr std::size_t kMaxPendingReliable = 512u;
 constexpr i32 kMaxSeqWindow    = 65536;
 
 bool seq_gt(u32 a, u32 b) noexcept {
@@ -48,6 +49,8 @@ void NetChannel::reset(NetAddress remote, f64 now_seconds) {
     reasm_has_reliable_ = false;
     reasm_completed_seq_ = 0;
     has_reasm_completed_ = false;
+    reasm_pkt_count_ = 0;
+    reasm_pkt_bytes_ = 0;
     reasm_parts_.clear();
     sent_history_.fill({});
     stats_ = {};
@@ -55,6 +58,7 @@ void NetChannel::reset(NetAddress remote, f64 now_seconds) {
 
 void NetChannel::queue_reliable(std::span<const u8> message_bytes) {
     if (message_bytes.empty() || message_bytes.size() > kMaxReliableBatchBytes) return;
+    if (pending_reliable_.size() >= kMaxPendingReliable) return;
     pending_reliable_.emplace_back(message_bytes.begin(), message_bytes.end());
 }
 
@@ -193,15 +197,78 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
         }
     }
 
-    last_recv_time_ = now_seconds;
-    ++stats_.packets_received;
-    stats_.bytes_received += datagram.size();
+    std::vector<u8> assembled;
+    u32 completed_pkt_count = 1u;
+    u64 completed_pkt_bytes = datagram.size();
 
-    // Update RTT estimate from ACKed sequence
-    if (seq_gt(remote_ack, last_remote_ack_) && seq31_diff(remote_ack & kSeqMask, (out_seq_ - 1u) & kSeqMask) <= 0) {
-        last_remote_ack_ = remote_ack;
-        const auto& rec = sent_history_[remote_ack % sent_history_.size()];
-        if (rec.seq == remote_ack && rec.sent_time > 0.0) {
+    if (total_frags == 1u) {
+        assembled.assign(chunk.begin(), chunk.end());
+    } else {
+        if (reasm_total_ == 0u || seq != reasm_seq_) {
+            reasm_seq_ = seq;
+            reasm_total_ = total_frags;
+            reasm_received_ = 0;
+            reasm_has_reliable_ = has_reliable;
+            reasm_pkt_count_ = 0;
+            reasm_pkt_bytes_ = 0;
+            reasm_parts_.assign(total_frags, {});
+        }
+        if (reasm_parts_[frag_idx].empty()) {
+            reasm_parts_[frag_idx].assign(chunk.begin(), chunk.end());
+            ++reasm_received_;
+            ++reasm_pkt_count_;
+            reasm_pkt_bytes_ += datagram.size();
+        }
+        if (reasm_received_ < reasm_total_) {
+            return false; // Waiting for remaining fragments; do not update in_seq_ or stats yet
+        }
+        for (const auto& part : reasm_parts_) {
+            assembled.insert(assembled.end(), part.begin(), part.end());
+        }
+        completed_pkt_count = reasm_pkt_count_;
+        completed_pkt_bytes = reasm_pkt_bytes_;
+        reasm_completed_seq_ = seq;
+        has_reasm_completed_ = true;
+        reasm_parts_.clear();
+        reasm_total_ = 0;
+        reasm_received_ = 0;
+        reasm_has_reliable_ = false;
+        reasm_pkt_count_ = 0;
+        reasm_pkt_bytes_ = 0;
+    }
+
+    // Extract reliable section (requiring strict in-order rel_seq == in_reliable_seq_ + 1) + unreliable section
+    BitReader ar(assembled);
+    if (has_reliable) {
+        const u32 rel_seq = ar.read_u32();
+        const u16 rel_len = ar.read_u16();
+        const auto rel_bytes = ar.read_bytes(rel_len);
+        if (!ar.ok()) {
+            return false;
+        }
+        if (rel_seq == in_reliable_seq_ + 1u) {
+            in_reliable_seq_ = rel_seq;
+            out_payload.insert(out_payload.end(), rel_bytes.begin(), rel_bytes.end());
+        } else if (seq_gt(rel_seq, in_reliable_seq_)) {
+            // Out-of-order future reliable batch: drop without advancing in_seq_ or in_reliable_seq_
+            return false;
+        }
+        // Else duplicate retransmission (rel_seq <= in_reliable_seq_): skip rel_bytes, process unreliable & ACK
+    }
+    const auto unrel = ar.read_bytes(ar.remaining());
+    out_payload.insert(out_payload.end(), unrel.begin(), unrel.end());
+
+    last_recv_time_ = now_seconds;
+    stats_.packets_received += completed_pkt_count;
+    stats_.bytes_received += completed_pkt_bytes;
+
+    // Update RTT estimate from ACKed sequence using 31-bit wraparound-safe comparison
+    const u32 remote_ack_masked = remote_ack & kSeqMask;
+    if (seq31_diff(remote_ack_masked, last_remote_ack_) > 0 &&
+        seq31_diff(remote_ack_masked, (out_seq_ - 1u) & kSeqMask) <= 0) {
+        last_remote_ack_ = remote_ack_masked;
+        const auto& rec = sent_history_[remote_ack_masked % sent_history_.size()];
+        if (rec.seq == remote_ack_masked && rec.sent_time > 0.0) {
             const f32 sample_ms = static_cast<f32>((now_seconds - rec.sent_time) * 1000.0);
             if (sample_ms >= 0.0f && sample_ms < 5000.0f) {
                 stats_.rtt_ms = (stats_.rtt_ms <= 0.01f)
@@ -217,7 +284,7 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
         inflight_reliable_.clear();
     }
 
-    // Update incoming ACK bitmask
+    // Update incoming ACK bitmask after full reassembly
     if (seq_delta > 0) {
         const u32 delta = static_cast<u32>(seq_delta);
         if (delta > 1u && delta < 1000u) {
@@ -231,51 +298,6 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
         in_seq_ = seq;
     }
 
-    std::vector<u8> assembled;
-    if (total_frags == 1u) {
-        assembled.assign(chunk.begin(), chunk.end());
-    } else {
-        if (reasm_total_ == 0u || seq != reasm_seq_) {
-            reasm_seq_ = seq;
-            reasm_total_ = total_frags;
-            reasm_received_ = 0;
-            reasm_has_reliable_ = has_reliable;
-            reasm_parts_.assign(total_frags, {});
-        }
-        if (reasm_parts_[frag_idx].empty()) {
-            reasm_parts_[frag_idx].assign(chunk.begin(), chunk.end());
-            ++reasm_received_;
-        }
-        if (reasm_received_ < reasm_total_) {
-            return false; // Waiting for remaining fragments
-        }
-        for (const auto& part : reasm_parts_) {
-            assembled.insert(assembled.end(), part.begin(), part.end());
-        }
-        reasm_completed_seq_ = seq;
-        has_reasm_completed_ = true;
-        reasm_parts_.clear();
-        reasm_total_ = 0;
-        reasm_received_ = 0;
-        reasm_has_reliable_ = false;
-    }
-
-    // Extract reliable section (deduplicating retransmissions) + unreliable section
-    BitReader ar(assembled);
-    if (has_reliable) {
-        const u32 rel_seq = ar.read_u32();
-        const u16 rel_len = ar.read_u16();
-        const auto rel_bytes = ar.read_bytes(rel_len);
-        if (!ar.ok()) {
-            return false;
-        }
-        if (seq_gt(rel_seq, in_reliable_seq_)) {
-            in_reliable_seq_ = rel_seq;
-            out_payload.insert(out_payload.end(), rel_bytes.begin(), rel_bytes.end());
-        }
-    }
-    const auto unrel = ar.read_bytes(ar.remaining());
-    out_payload.insert(out_payload.end(), unrel.begin(), unrel.end());
     return !out_payload.empty();
 }
 

@@ -9,9 +9,8 @@ namespace gsr::ai {
 namespace {
 
 inline f32 wrap_angle_deg(f32 a) noexcept {
-    while (a > 180.0f) a -= 360.0f;
-    while (a < -180.0f) a += 360.0f;
-    return a;
+    if (!std::isfinite(a)) return 0.0f;
+    return std::remainder(a, 360.0f);
 }
 
 inline f32 dist3d(Vec3 a, Vec3 b) noexcept {
@@ -66,10 +65,17 @@ void HumanMotor::reset(f32 init_yaw_deg, f32 init_pitch_deg) noexcept {
     lag_ring_ = {};
     lag_head_ = 0;
     lag_count_ = 0;
+    lag_target_id_ = -1;
     stuck_ = {};
 }
 
-void HumanMotor::push_target_sample(Vec3 target_pos_g, f32 now_s) noexcept {
+void HumanMotor::push_target_sample(Vec3 target_pos_g, f32 now_s, i32 target_id) noexcept {
+    if (target_id >= 0 && lag_target_id_ != target_id) {
+        lag_ring_ = {};
+        lag_head_ = 0;
+        lag_count_ = 0;
+        lag_target_id_ = target_id;
+    }
     lag_ring_[lag_head_] = {target_pos_g, now_s};
     lag_head_ = (lag_head_ + 1u) % kLagBufferSize;
     if (lag_count_ < kLagBufferSize) {
@@ -193,6 +199,7 @@ LeadAimResult HumanMotor::compute_lead_aim(
     if (req.blast_radius > 0.0f) {
         predicted.z -= 18.0f;
     }
+    const Vec3 unlifted_target = predicted;
     if (req.gravity > 0.0f) {
         predicted.z += 0.5f * req.gravity * t * t;
     }
@@ -203,10 +210,10 @@ LeadAimResult HumanMotor::compute_lead_aim(
     // Mandatory muzzle-to-target self-splash guard (< 1.15 * blast_radius)
     if (req.blast_radius > 0.0f) {
         const f32 safe_dist = req.blast_radius * 1.15f;
-        if (dist3d(req.shooter_eye_g, predicted) < safe_dist) {
+        if (dist3d(req.shooter_eye_g, unlifted_target) < safe_dist) {
             out.self_splash_danger = true;
         } else if (world != nullptr) {
-            const auto tr = world->trace_line(req.shooter_eye_g, predicted, self_entity_id);
+            const auto tr = world->trace_line(req.shooter_eye_g, unlifted_target, self_entity_id);
             if (tr.hit && dist3d(req.shooter_eye_g, tr.end_pos_g) < safe_dist) {
                 out.self_splash_danger = true;
             }
@@ -248,9 +255,14 @@ void HumanMotor::update_stuck_watchdog(
 
     // Escalate if progress < 14u over 0.45s
     if (stuck_.stage == StuckStage::None && stuck_.window_elapsed_s >= 0.45f) {
-        stuck_.stage = StuckStage::FeelerStrafe;
-        stuck_.stage_timer_s = 0.0f;
-        stuck_.strafe_sign = -stuck_.strafe_sign;
+        if (moved < 14.0f) {
+            stuck_.stage = StuckStage::FeelerStrafe;
+            stuck_.stage_timer_s = 0.0f;
+            stuck_.strafe_sign = -stuck_.strafe_sign;
+        } else {
+            stuck_.window_elapsed_s = 0.0f;
+            stuck_.anchor_pos_g = current_pos_g;
+        }
     }
 
     if (stuck_.stage != StuckStage::None) {

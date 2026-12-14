@@ -1,10 +1,13 @@
 #include "gsr/formats/tga.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace gsr::formats {
 
 namespace {
+constexpr std::size_t kMaxTgaDecodedBytes = 128ull * 1024ull * 1024ull;
+
 u16 read_u16_le(const u8* p) noexcept {
     return static_cast<u16>(p[0]) | (static_cast<u16>(p[1]) << 8);
 }
@@ -38,12 +41,20 @@ Result<TgaImage> decode_tga(std::span<const u8> bytes) {
 
     const std::size_t pixel_bytes = static_cast<std::size_t>(bpp / 8);
     const std::size_t pixel_count = static_cast<std::size_t>(width) * height;
+    const std::size_t rgba_bytes = pixel_count * 4u;
+    if (rgba_bytes > kMaxTgaDecodedBytes) {
+        return Error{"TGA decoded image exceeds 128 MB limit"};
+    }
+
     std::size_t cursor = 18u + id_len;
     if (cursor > bytes.size()) {
         return Error{"TGA image ID exceeds buffer size"};
     }
 
-    std::vector<u8> raw_rgba(pixel_count * 4u, 255u);
+    TgaImage out{};
+    out.width = width;
+    out.height = height;
+    out.rgba8.resize(rgba_bytes, 255u);
 
     if (image_type == 2) {
         const std::size_t needed = pixel_count * pixel_bytes;
@@ -52,10 +63,10 @@ Result<TgaImage> decode_tga(std::span<const u8> bytes) {
         }
         for (std::size_t i = 0; i < pixel_count; ++i) {
             const u8* p = bytes.data() + cursor + i * pixel_bytes;
-            raw_rgba[i * 4 + 0] = p[2]; // R
-            raw_rgba[i * 4 + 1] = p[1]; // G
-            raw_rgba[i * 4 + 2] = p[0]; // B
-            raw_rgba[i * 4 + 3] = (pixel_bytes == 4) ? p[3] : 255u;
+            out.rgba8[i * 4 + 0] = p[2]; // R
+            out.rgba8[i * 4 + 1] = p[1]; // G
+            out.rgba8[i * 4 + 2] = p[0]; // B
+            out.rgba8[i * 4 + 3] = (pixel_bytes == 4) ? p[3] : 255u;
         }
     } else {
         // RLE-compressed TrueColor TGA
@@ -76,10 +87,10 @@ Result<TgaImage> decode_tga(std::span<const u8> bytes) {
                 const u8 a = (pixel_bytes == 4) ? bytes[cursor + 3] : 255u;
                 cursor += pixel_bytes;
                 for (std::size_t k = 0; k < count && out_px < pixel_count; ++k, ++out_px) {
-                    raw_rgba[out_px * 4 + 0] = r;
-                    raw_rgba[out_px * 4 + 1] = g;
-                    raw_rgba[out_px * 4 + 2] = b;
-                    raw_rgba[out_px * 4 + 3] = a;
+                    out.rgba8[out_px * 4 + 0] = r;
+                    out.rgba8[out_px * 4 + 1] = g;
+                    out.rgba8[out_px * 4 + 2] = b;
+                    out.rgba8[out_px * 4 + 3] = a;
                 }
             } else {
                 const std::size_t needed = count * pixel_bytes;
@@ -88,10 +99,10 @@ Result<TgaImage> decode_tga(std::span<const u8> bytes) {
                 }
                 for (std::size_t k = 0; k < count && out_px < pixel_count; ++k, ++out_px) {
                     const u8* p = bytes.data() + cursor + k * pixel_bytes;
-                    raw_rgba[out_px * 4 + 0] = p[2];
-                    raw_rgba[out_px * 4 + 1] = p[1];
-                    raw_rgba[out_px * 4 + 2] = p[0];
-                    raw_rgba[out_px * 4 + 3] = (pixel_bytes == 4) ? p[3] : 255u;
+                    out.rgba8[out_px * 4 + 0] = p[2];
+                    out.rgba8[out_px * 4 + 1] = p[1];
+                    out.rgba8[out_px * 4 + 2] = p[0];
+                    out.rgba8[out_px * 4 + 3] = (pixel_bytes == 4) ? p[3] : 255u;
                 }
                 cursor += needed;
             }
@@ -103,44 +114,39 @@ Result<TgaImage> decode_tga(std::span<const u8> bytes) {
     if (bpp == 32u && (desc & 0x0Fu) == 0u) {
         bool all_zero_alpha = true;
         for (std::size_t i = 0; i < pixel_count; ++i) {
-            if (raw_rgba[i * 4u + 3u] != 0u) {
+            if (out.rgba8[i * 4u + 3u] != 0u) {
                 all_zero_alpha = false;
                 break;
             }
         }
         if (all_zero_alpha) {
             for (std::size_t i = 0; i < pixel_count; ++i) {
-                raw_rgba[i * 4u + 3u] = 255u;
+                out.rgba8[i * 4u + 3u] = 255u;
             }
         }
     }
 
-    // Handle TGA descriptor origin bits:
+    // Handle TGA descriptor origin bits in-place to avoid duplicate buffer allocation:
     // bit 5 (0x20): 0 = bottom-to-top, 1 = top-to-bottom
     // bit 4 (0x10): 0 = left-to-right, 1 = right-to-left
     const bool top_origin = (desc & 0x20u) != 0;
     const bool right_origin = (desc & 0x10u) != 0;
-    TgaImage out{};
-    out.width = width;
-    out.height = height;
-    if (top_origin && !right_origin) {
-        out.rgba8 = std::move(raw_rgba);
-    } else {
-        out.rgba8.resize(raw_rgba.size());
-        const std::size_t row_bytes = static_cast<std::size_t>(width) * 4u;
+    const std::size_t row_bytes = static_cast<std::size_t>(width) * 4u;
+
+    if (!top_origin) {
+        for (u32 y = 0; y < height / 2u; ++y) {
+            u8* top_row = out.rgba8.data() + static_cast<std::size_t>(y) * row_bytes;
+            u8* bot_row = out.rgba8.data() + static_cast<std::size_t>(height - 1u - y) * row_bytes;
+            std::swap_ranges(top_row, top_row + row_bytes, bot_row);
+        }
+    }
+    if (right_origin) {
         for (u32 y = 0; y < height; ++y) {
-            const u32 src_y = top_origin ? y : (height - 1u - y);
-            const u8* src_row = raw_rgba.data() + static_cast<std::size_t>(src_y) * row_bytes;
-            u8* dst_row = out.rgba8.data() + static_cast<std::size_t>(y) * row_bytes;
-            if (!right_origin) {
-                std::memcpy(dst_row, src_row, row_bytes);
-            } else {
-                for (u32 x = 0; x < width; ++x) {
-                    const u32 src_x = width - 1u - x;
-                    std::memcpy(dst_row + static_cast<std::size_t>(x) * 4u,
-                                src_row + static_cast<std::size_t>(src_x) * 4u,
-                                4u);
-                }
+            u8* row = out.rgba8.data() + static_cast<std::size_t>(y) * row_bytes;
+            for (u32 x = 0; x < width / 2u; ++x) {
+                u8* left_px = row + static_cast<std::size_t>(x) * 4u;
+                u8* right_px = row + static_cast<std::size_t>(width - 1u - x) * 4u;
+                std::swap_ranges(left_px, left_px + 4u, right_px);
             }
         }
     }

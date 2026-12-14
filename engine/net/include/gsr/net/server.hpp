@@ -153,17 +153,29 @@ private:
         bool has_baseline = false;
         u32 cmds_this_tick = 0;
         f32 cmd_dt_this_tick = 0.0f;
+        f64 chat_window_start = -1.0;
+        u32 chat_window_count = 0;
+        f64 voice_window_start = -1.0;
+        u32 voice_window_samples = 0;
+        f64 last_team_change_time = -10.0;
+    };
+
+    struct RconRateEntry {
+        u32 ipv4_host = 0;
+        u32 failures = 0;
+        f64 window_start = 0.0;
+        f64 locked_until = 0.0;
     };
 
     void process_incoming(const physics::BspCollisionWorld& collision, f64 now_seconds);
     void handle_oob_packet(const NetAddress& src, std::span<const u8> data, f64 now_seconds);
-    void handle_rcon_packet(const NetAddress& src, std::span<const u8> body);
+    void handle_rcon_packet(const NetAddress& src, std::span<const u8> body, f64 now_seconds);
     void handle_client_payload(ClientSlot& cl, const physics::BspCollisionWorld& collision, std::span<const u8> payload, f64 now_seconds);
     void spawn_player(ClientSlot& cl);
     [[nodiscard]] TeamId pick_balanced_team() const noexcept;
     [[nodiscard]] bool is_ip_banned(u32 ipv4_host) const noexcept;
     [[nodiscard]] u32 issue_challenge(const NetAddress& addr, f64 now_seconds);
-    [[nodiscard]] bool verify_challenge(const NetAddress& addr, u32 token, f64 now_seconds) const noexcept;
+    [[nodiscard]] bool verify_challenge(const NetAddress& addr, u32 token, f64 now_seconds) noexcept;
     void apply_damage(ClientSlot& shooter, ClientSlot& victim, f32 raw_damage,
                       world::WeaponId weapon, bool headshot,
                       u32& out_total_damage, bool& out_killed);
@@ -198,10 +210,13 @@ private:
     f64 start_time_ = 0.0;
     f64 last_snapshot_time_ = 0.0;
     f64 a2s_window_start_ = -1.0;
+    f64 lan_window_start_ = -1.0;
     f64 last_master_heartbeat_ = -100.0;
     struct ActiveInviteToken { u16 token = 0; f64 expires_at = 0.0; };
     std::vector<ActiveInviteToken> invite_tokens_;
+    std::vector<RconRateEntry> rcon_rate_limits_;
     u32 a2s_window_count_ = 0;
+    u32 lan_window_count_ = 0;
     std::vector<WorldEntityNetState> world_entities_;
     std::vector<NpcNetState> npc_states_;
 };

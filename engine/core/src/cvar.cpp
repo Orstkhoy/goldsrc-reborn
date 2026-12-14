@@ -4,10 +4,10 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cerrno>
+#include <charconv>
 #include <cmath>
-#include <cstdlib>
 #include <limits>
+#include <system_error>
 
 namespace gsr::core {
 
@@ -26,10 +26,57 @@ bool iequals_ascii(std::string_view a, std::string_view b) noexcept {
     return true;
 }
 
+bool parse_c_locale_double(std::string_view sv, f64& out) noexcept {
+    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) {
+        sv.remove_prefix(1);
+    }
+    if (sv.empty()) {
+        return false;
+    }
+
+    bool negative = false;
+    if (sv.front() == '-') {
+        negative = true;
+        sv.remove_prefix(1);
+    } else if (sv.front() == '+') {
+        sv.remove_prefix(1);
+    }
+    if (sv.empty()) {
+        return false;
+    }
+
+    const char* begin = sv.data();
+    const char* end = sv.data() + sv.size();
+    f64 val = 0.0;
+    std::from_chars_result res{};
+
+    if (sv.size() >= 2 && sv[0] == '0' && (sv[1] == 'x' || sv[1] == 'X')) {
+        res = std::from_chars(begin + 2, end, val, std::chars_format::hex);
+    } else {
+        res = std::from_chars(begin, end, val, std::chars_format::general);
+    }
+
+    if (res.ec != std::errc{} || res.ptr == begin) {
+        return false;
+    }
+    out = negative ? -val : val;
+    return true;
+}
+
 struct ExecDepthGuard {
     u32& depth;
     explicit ExecDepthGuard(u32& d) noexcept : depth(d) { ++depth; }
     ~ExecDepthGuard() noexcept { --depth; }
+};
+
+struct UnlockGuard {
+    std::unique_lock<std::recursive_mutex>& lock;
+    explicit UnlockGuard(std::unique_lock<std::recursive_mutex>& l) : lock(l) {
+        lock.unlock();
+    }
+    ~UnlockGuard() {
+        lock.lock();
+    }
 };
 
 } // namespace
@@ -49,10 +96,9 @@ void Console::update_parsed_values(CVar& cv) noexcept {
         cv.int_value = 0;
         return;
     }
-    char* end_d = nullptr;
-    errno = 0;
-    const f64 parsed_d = std::strtod(cv.value.c_str(), &end_d);
-    if (end_d == cv.value.c_str()) {
+
+    f64 parsed_d = 0.0;
+    if (!parse_c_locale_double(cv.value, parsed_d)) {
         if (iequals_ascii(cv.value, "true") ||
             iequals_ascii(cv.value, "on") ||
             iequals_ascii(cv.value, "yes")) {
@@ -112,37 +158,42 @@ const CVar* Console::find_cvar(std::string_view name) const {
 
 bool Console::set_cvar(std::string_view name, std::string_view value) {
     std::scoped_lock lock(mutex_);
-    CVar* cv = find_cvar(name);
-    if (!cv) {
+    const auto it = cvars_.find(to_lower(name));
+    if (it == cvars_.end()) {
         return false;
     }
-    cv->value.assign(value);
-    update_parsed_values(*cv);
+    it->second.value.assign(value);
+    update_parsed_values(it->second);
     return true;
 }
 
 f32 Console::get_float(std::string_view name, f32 fallback) const {
     std::scoped_lock lock(mutex_);
-    const CVar* cv = find_cvar(name);
-    return cv ? cv->float_value : fallback;
+    const auto it = cvars_.find(to_lower(name));
+    return (it != cvars_.end()) ? it->second.float_value : fallback;
 }
 
 i32 Console::get_int(std::string_view name, i32 fallback) const {
     std::scoped_lock lock(mutex_);
-    const CVar* cv = find_cvar(name);
-    return cv ? cv->int_value : fallback;
+    const auto it = cvars_.find(to_lower(name));
+    return (it != cvars_.end()) ? it->second.int_value : fallback;
 }
 
 bool Console::get_bool(std::string_view name, bool fallback) const {
     std::scoped_lock lock(mutex_);
-    const CVar* cv = find_cvar(name);
-    return cv ? cv->as_bool() : fallback;
+    const auto it = cvars_.find(to_lower(name));
+    return (it != cvars_.end()) ? it->second.as_bool() : fallback;
 }
 
 std::string Console::get_string(std::string_view name, std::string_view fallback) const {
     std::scoped_lock lock(mutex_);
-    const CVar* cv = find_cvar(name);
-    return cv ? cv->value : std::string(fallback);
+    const auto it = cvars_.find(to_lower(name));
+    return (it != cvars_.end()) ? it->second.value : std::string(fallback);
+}
+
+std::vector<std::string> Console::history() const {
+    std::scoped_lock lock(mutex_);
+    return {output_log_.begin(), output_log_.end()};
 }
 
 void Console::print(std::string line) {
@@ -150,7 +201,7 @@ void Console::print(std::string line) {
     log_info("Console", line);
     output_log_.push_back(std::move(line));
     if (output_log_.size() > 256) {
-        output_log_.erase(output_log_.begin());
+        output_log_.pop_front();
     }
 }
 
@@ -179,7 +230,7 @@ std::vector<std::string> Console::tokenize_command(std::string_view cmd) {
 }
 
 bool Console::execute_line(std::string_view line) {
-    std::scoped_lock lock(mutex_);
+    std::unique_lock<std::recursive_mutex> lock(mutex_);
     if (exec_depth_ >= kMaxExecDepth) {
         print("Console execution depth limit exceeded");
         return false;
@@ -222,19 +273,28 @@ bool Console::execute_line(std::string_view line) {
 
         const std::string key = to_lower(tokens[0]);
         if (const auto cmd_it = commands_.find(key); cmd_it != commands_.end()) {
-            if (auto cb = cmd_it->second.callback) {
+            CommandCallback cb = cmd_it->second.callback;
+            if (cb) {
+                UnlockGuard unlock_guard(lock);
                 cb(tokens);
             }
             any_ok = true;
             continue;
         }
 
-        if (CVar* cv = find_cvar(key); cv != nullptr) {
+        if (const auto cv_it = cvars_.find(key); cv_it != cvars_.end()) {
+            CVar& cv = cv_it->second;
             if (tokens.size() >= 2) {
-                set_cvar(key, tokens[1]);
-                print("\"" + cv->name + "\" set to \"" + cv->value + "\"");
+                std::string joined_val = tokens[1];
+                for (std::size_t ti = 2; ti < tokens.size(); ++ti) {
+                    joined_val.push_back(' ');
+                    joined_val.append(tokens[ti]);
+                }
+                cv.value = std::move(joined_val);
+                update_parsed_values(cv);
+                print("\"" + cv.name + "\" set to \"" + cv.value + "\"");
             } else {
-                print("\"" + cv->name + "\" is \"" + cv->value + "\" (default \"" + cv->default_value + "\")");
+                print("\"" + cv.name + "\" is \"" + cv.value + "\" (default \"" + cv.default_value + "\")");
             }
             any_ok = true;
             continue;

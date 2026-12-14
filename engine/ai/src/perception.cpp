@@ -9,9 +9,8 @@ namespace gsr::ai {
 namespace {
 
 inline f32 wrap_angle_deg(f32 a) noexcept {
-    while (a > 180.0f) a -= 360.0f;
-    while (a < -180.0f) a += 360.0f;
-    return a;
+    if (!std::isfinite(a)) return 0.0f;
+    return std::remainder(a, 360.0f);
 }
 
 inline f32 dist3d(Vec3 a, Vec3 b) noexcept {
@@ -204,11 +203,15 @@ void PerceptionSystem::update_vision(
                 slot->entity_id = cand.entity_id;
                 slot->first_seen_time_s = now_s;
             } else {
-                // Evict lowest-score entry
-                std::size_t worst = 0;
-                for (std::size_t i = 1; i < threat_count_; ++i) {
-                    if (threats_[i].threat_score < threats_[worst].threat_score) worst = i;
+                // Evict lowest-score entry (avoid evicting locked_target_id_)
+                std::size_t worst = kMaxThreats;
+                for (std::size_t i = 0; i < threat_count_; ++i) {
+                    if (threats_[i].entity_id == locked_target_id_) continue;
+                    if (worst == kMaxThreats || threats_[i].threat_score < threats_[worst].threat_score) {
+                        worst = i;
+                    }
                 }
+                if (worst == kMaxThreats) worst = 0;
                 slot = &threats_[worst];
                 *slot = {};
                 slot->entity_id = cand.entity_id;
@@ -355,7 +358,10 @@ const ThreatMemory* PerceptionSystem::select_primary_target(
         if (tm.entity_id == locked_target_id_) {
             locked = &tm;
         }
-        if (best == nullptr || tm.threat_score > best->threat_score) {
+        const bool better = (best == nullptr) ||
+                            (tm.visible_now && !best->visible_now) ||
+                            (tm.visible_now == best->visible_now && tm.threat_score > best->threat_score);
+        if (better) {
             best = &tm;
         }
     }

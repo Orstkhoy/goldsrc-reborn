@@ -265,6 +265,15 @@ void WeaponArsenal::reset_deathmatch_loadout() {
 void WeaponArsenal::select_weapon(WeaponId id) {
     const std::size_t idx = static_cast<std::size_t>(id);
     if (idx >= slots_.size() || !slots_[idx].owned || active_ == id) return;
+    if (active_ == WeaponId::HandGrenade && grenade_primed_) {
+        WeaponSlotState& hg = slots_[static_cast<std::size_t>(WeaponId::HandGrenade)];
+        if (hg.reserve > 0) {
+            --hg.reserve;
+        }
+        if (hg.reserve <= 0) {
+            hg.owned = false;
+        }
+    }
     active_ = id;
     reload_timer_ = 0.0f;
     fire_cooldown_ = 0.22f;
@@ -562,18 +571,32 @@ bool WeaponArsenal::step(
                 out_fire.weapon = WeaponId::Gauss;
                 out_fire.projectile = ProjectileKind::Hitscan;
                 out_fire.is_alt_fire = true;
-                out_fire.is_beam = true;
-                out_fire.explosive = true;
                 out_fire.self_zap = overcharged;
-                out_fire.splash_radius = 64.0f + 10.0f * static_cast<f32>(cells);
-                out_fire.pellets = 1;
-                out_fire.damage_per_pellet = 20.0f * static_cast<f32>(cells);
-                out_fire.pushback_speed = 65.0f * static_cast<f32>(cells);
-                out_fire.spread = 0.0f;
-                out_fire.range = spec.range;
-                out_fire.recoil_kick = recoil_kick_;
-                out_fire.fire_sound = "weapons/gauss2.wav";
-                out_fire.hit_sound = "weapons/electro4.wav";
+                if (overcharged) {
+                    out_fire.is_beam = false;
+                    out_fire.explosive = false;
+                    out_fire.splash_radius = 0.0f;
+                    out_fire.pellets = 0;
+                    out_fire.damage_per_pellet = 0.0f;
+                    out_fire.pushback_speed = 0.0f;
+                    out_fire.spread = 0.0f;
+                    out_fire.range = 0.0f;
+                    out_fire.recoil_kick = recoil_kick_;
+                    out_fire.fire_sound = "weapons/electro4.wav";
+                    out_fire.hit_sound = "weapons/electro4.wav";
+                } else {
+                    out_fire.is_beam = true;
+                    out_fire.explosive = true;
+                    out_fire.splash_radius = 64.0f + 10.0f * static_cast<f32>(cells);
+                    out_fire.pellets = 1;
+                    out_fire.damage_per_pellet = 20.0f * static_cast<f32>(cells);
+                    out_fire.pushback_speed = 65.0f * static_cast<f32>(cells);
+                    out_fire.spread = 0.0f;
+                    out_fire.range = spec.range;
+                    out_fire.recoil_kick = recoil_kick_;
+                    out_fire.fire_sound = "weapons/gauss2.wav";
+                    out_fire.hit_sound = "weapons/electro4.wav";
+                }
                 return true;
             }
             return false;

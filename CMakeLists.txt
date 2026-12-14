@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.10.0.1
+    VERSION 0.10.0.2
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -19,6 +19,9 @@ include(FetchContent)
 # ------------------------------------------------------------------------------
 # Build Options
 # ------------------------------------------------------------------------------
+if(APPLE AND NOT DEFINED GSR_ENABLE_VULKAN)
+    set(GSR_ENABLE_VULKAN OFF CACHE BOOL "Enable Vulkan RHI backend (Android/Windows/Linux)")
+endif()
 option(GSR_ENABLE_VULKAN "Enable Vulkan RHI backend (Android/Windows/Linux)" ON)
 option(GSR_BUILD_DESKTOP "Build desktop launcher executable" ON)
 option(GSR_BUILD_TESTS "Build automated unit tests" ON)
@@ -154,7 +157,11 @@ if(GSR_GLSLANG_VALIDATOR OR GSR_GLSLC)
     add_custom_target(gsr_shaders DEPENDS ${GSR_SHADER_HEADERS})
     set(GSR_HAS_COMPILED_SHADERS ON)
 else()
-    message(WARNING "No GLSL->SPIR-V compiler (glslangValidator or glslc) found. Graphics pipeline shaders will be disabled.")
+    if(GSR_ENABLE_VULKAN)
+        message(FATAL_ERROR "GSR_ENABLE_VULKAN=ON requires glslangValidator or glslc to compile SPIR-V shaders.")
+    else()
+        message(WARNING "No GLSL->SPIR-V compiler (glslangValidator or glslc) found. Graphics pipeline shaders will be disabled.")
+    endif()
 endif()
 
 message(STATUS "GoldSrc Reborn Configuration:")
@@ -291,7 +298,7 @@ target_include_directories(gsr_net PUBLIC
 )
 target_link_libraries(gsr_net PUBLIC gsr_core gsr_formats gsr_physics gsr_world)
 if(WIN32)
-    target_link_libraries(gsr_net PRIVATE ws2_32)
+    target_link_libraries(gsr_net PRIVATE ws2_32 bcrypt)
 endif()
 gsr_apply_warnings(gsr_net)
 

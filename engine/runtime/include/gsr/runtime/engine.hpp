@@ -210,12 +210,12 @@ public:
     [[nodiscard]] static std::vector<InstalledModInfo> discover_installed_mods(const std::filesystem::path& root_or_mod_dir);
     [[nodiscard]] static std::filesystem::path discover_steam_halflife_root();
     [[nodiscard]] std::string active_backend_display_name() const;
-    [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.10.0.1") const;
-    [[nodiscard]] std::filesystem::path capture_bug_report(std::string_view summary = {}, std::string_view version_label = "v0.10.0.1") const;
+    [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.10.0.2") const;
+    [[nodiscard]] std::filesystem::path capture_bug_report(std::string_view summary = {}, std::string_view version_label = "v0.10.0.2") const;
     // v0.9.6.2: Resolves ordered MDL candidate paths for a remote multiplayer player
     [[nodiscard]] static std::vector<std::string> resolve_remote_player_model_candidates(
         bool is_cs_mode, net::TeamId team, u8 slot, std::string_view requested_model);
-    [[nodiscard]] std::string build_github_bug_url(std::string_view summary = {}, std::string_view version_label = "v0.10.0.1") const;
+    [[nodiscard]] std::string build_github_bug_url(std::string_view summary = {}, std::string_view version_label = "v0.10.0.2") const;
     [[nodiscard]] SpectatorCamMode spectator_cam_mode() const noexcept { return spec_cam_mode_; }
     void cycle_spectator_cam_mode() noexcept;
     void cycle_spectator_target(int delta) noexcept;
@@ -464,6 +464,10 @@ private:
     std::vector<formats::GameMenuEntry> game_menu_entries_;
     std::string uploaded_preview_path_;
     std::vector<u8> read_ui_asset_bytes(std::string_view rel_path);
+    [[nodiscard]] std::optional<std::vector<u8>> read_registered_asset(std::string_view rel_path);
+    void step_world_sound_fx_and_sentences(f32 dt);
+    bool step_compat_bridges_and_changelevel(const physics::MoveCommand& cmd, f32 dt);
+    void drain_net_client_events();
     void update_buy_preview_texture(std::string_view weapon_classname);
     bool active_vm_is_mdl_ = false;
     int active_vm_rot_mode_ = 0;

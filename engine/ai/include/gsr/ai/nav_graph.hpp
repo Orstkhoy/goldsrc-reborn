@@ -146,12 +146,27 @@ private:
     [[nodiscard]] CellKey to_cell(Vec3 p) const noexcept;
     void rebuild_spatial_hash();
 
+    struct NavSearchScratch {
+        struct OpenItem {
+            f32 f = 0.0f;
+            i32 node = -1;
+            bool operator>(const OpenItem& o) const noexcept { return f > o.f; }
+        };
+        std::vector<f32> g_score;
+        std::vector<i32> parent;
+        std::vector<u8> closed;
+        std::vector<OpenItem> open_heap;
+        std::vector<i32> hop1;
+        std::vector<i32> visited_list;
+    };
+
     f32 hash_cell_size_ = 128.0f;
     std::vector<NavNode> nodes_;
     std::vector<std::vector<NavEdge>> staging_edges_;
     std::vector<u32> csr_offsets_;
     std::vector<NavEdge> csr_edges_;
     std::unordered_map<CellKey, std::vector<i32>, CellHash> spatial_hash_;
+    mutable NavSearchScratch search_scratch_;
 };
 
 } // namespace gsr::ai

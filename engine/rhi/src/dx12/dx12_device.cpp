@@ -481,6 +481,23 @@ float4 ps_translucent(VSOutput input) : SV_TARGET {
         shimmer = 0.92 + 0.08 * sin(input.world_pos.x * 0.05 + input.world_pos.z * 0.05 + t * 1.6);
     }
 
+    // Flag 5: GoldSrc MDL v10 Studio Model (translucent / additive submodels)
+    if (input.flags > 4.5 && input.flags < 6.0) {
+        float4 skin = g_diffuse.Sample(g_diffuse_sampler, sample_uv);
+        if (skin.a < 0.01) {
+            discard;
+        }
+        float ndl = max(dot(safe_normalize(input.normal), normalize(float3(0.45, 0.85, 0.35))), 0.0);
+        float muzzle = (params.w < -0.01) ? abs(params.w) : 0.0;
+        float flashlight_amt = (params.y >= 1.5) ? 1.0 : 0.0;
+        float3 studio_light = float3(0.38, 0.40, 0.44)
+                            + float3(0.85, 0.80, 0.72) * ndl
+                            + float3(1.10, 0.78, 0.35) * muzzle;
+        studio_light += eval_flashlight(input.clip_out, flashlight_amt);
+        float out_alpha = (params.w < -0.01) ? skin.a : (skin.a * params.w);
+        return float4(saturate(skin.rgb * studio_light), out_alpha);
+    }
+
     float4 albedo = g_diffuse.Sample(g_diffuse_sampler, sample_uv);
 
     if (input.flags > 1.5 && input.flags < 2.5 && albedo.a < 0.5) {
@@ -906,6 +923,8 @@ public:
         }
 
         wait_idle();
+        swapchain_valid_ = false;
+        depth_valid_ = false;
         for (u32 i = 0u; i < kFrameCount; ++i) {
             back_buffers_[i].Reset();
             fence_values_[i] = 0u;
@@ -923,12 +942,19 @@ public:
             kFrameCount, extent_.width, extent_.height, DXGI_FORMAT_R8G8B8A8_UNORM, flags
         );
         if (FAILED(hr)) {
-            core::log_warn("RHI/DX12", "Swapchain ResizeBuffers failed.");
+            if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+                device_removed_ = true;
+                core::log_warn("RHI/DX12", "DX12 device removed/reset during swapchain ResizeBuffers.");
+            } else {
+                core::log_warn("RHI/DX12", "Swapchain ResizeBuffers failed.");
+            }
             return;
         }
 
         frame_index_ = swapchain_->GetCurrentBackBufferIndex();
-        if (!create_render_target_views() || !create_depth_buffer() || !create_neural_render_targets()) {
+        swapchain_valid_ = create_render_target_views();
+        depth_valid_ = create_depth_buffer();
+        if (!swapchain_valid_ || !depth_valid_ || !create_neural_render_targets()) {
             core::log_warn("RHI/DX12", "Failed to recreate render targets after swapchain resize.");
         }
     }
@@ -946,15 +972,18 @@ public:
             return true;
         }
 
+        if (world.textures.size() > kMaxWorldTextures) {
+            core::log_warn(
+                "RHI/DX12",
+                "World texture count (" + std::to_string(world.textures.size()) +
+                    ") exceeds SRV partition cap (" + std::to_string(kMaxWorldTextures) + "); clamping."
+            );
+        }
         const std::size_t tex_count = std::min<std::size_t>(world.textures.size(), kMaxWorldTextures);
-        world_textures_.resize(tex_count);
-        for (std::size_t i = 0u; i < tex_count; ++i) {
-            if (!upload_rgba8_texture(
-                    world.textures[i],
-                    kSrvWorldTexBase + static_cast<u32>(i),
-                    world_textures_[i])) {
-                return Error{"Failed to upload world texture to DirectX 12"};
-            }
+        if (!upload_rgba8_textures_batch(
+                std::span<const WorldTextureData>(world.textures.data(), tex_count),
+                kSrvWorldTexBase, world_textures_, true)) {
+            return Error{"Failed to upload world textures to DirectX 12"};
         }
 
         if (world.lightmap_atlas.width > 0u && world.lightmap_atlas.height > 0u &&
@@ -1045,9 +1074,15 @@ public:
         has_skybox_ = false;
         for (u32 i = 0u; i < 6u; ++i) {
             skybox_textures_[i].Reset();
-            if (!upload_rgba8_texture(faces[i], kSrvSkyboxBase + i, skybox_textures_[i])) {
-                return Error{"Failed to upload skybox face texture to DirectX 12"};
-            }
+        }
+        std::vector<ComPtr<ID3D12Resource>> sky_batch;
+        if (!upload_rgba8_textures_batch(
+                std::span<const WorldTextureData>(faces.data(), faces.size()),
+                kSrvSkyboxBase, sky_batch, false) || sky_batch.size() != 6u) {
+            return Error{"Failed to upload skybox face textures to DirectX 12"};
+        }
+        for (u32 i = 0u; i < 6u; ++i) {
+            skybox_textures_[i] = std::move(sky_batch[i]);
         }
         has_skybox_ = true;
         return true;
@@ -1064,15 +1099,18 @@ public:
             return true;
         }
 
+        if (sprites.textures.size() > kMaxSpriteTextures) {
+            core::log_warn(
+                "RHI/DX12",
+                "Sprite texture count (" + std::to_string(sprites.textures.size()) +
+                    ") exceeds SRV partition cap (" + std::to_string(kMaxSpriteTextures) + "); clamping."
+            );
+        }
         const std::size_t tex_count = std::min<std::size_t>(sprites.textures.size(), kMaxSpriteTextures);
-        sprite_textures_.resize(tex_count);
-        for (std::size_t i = 0u; i < tex_count; ++i) {
-            if (!upload_rgba8_texture(
-                    sprites.textures[i],
-                    kSrvSpriteTexBase + static_cast<u32>(i),
-                    sprite_textures_[i])) {
-                return Error{"Failed to upload sprite texture to DirectX 12"};
-            }
+        if (!upload_rgba8_textures_batch(
+                std::span<const WorldTextureData>(sprites.textures.data(), tex_count),
+                kSrvSpriteTexBase, sprite_textures_, false)) {
+            return Error{"Failed to upload sprite textures to DirectX 12"};
         }
 
         const UINT64 byte_size = static_cast<UINT64>(sprites.vertices.size() * sizeof(SpriteVertexData));
@@ -1151,15 +1189,18 @@ public:
             return true;
         }
 
+        if (vm.textures.size() > kMaxVmTextures) {
+            core::log_warn(
+                "RHI/DX12",
+                "Viewmodel texture count (" + std::to_string(vm.textures.size()) +
+                    ") exceeds SRV partition cap (" + std::to_string(kMaxVmTextures) + "); clamping."
+            );
+        }
         const std::size_t tex_count = std::min<std::size_t>(vm.textures.size(), kMaxVmTextures);
-        vm_textures_.resize(tex_count);
-        for (std::size_t i = 0u; i < tex_count; ++i) {
-            if (!upload_rgba8_texture(
-                    vm.textures[i],
-                    kSrvVmTexBase + static_cast<u32>(i),
-                    vm_textures_[i])) {
-                return Error{"Failed to upload viewmodel skin texture to DirectX 12"};
-            }
+        if (!upload_rgba8_textures_batch(
+                std::span<const WorldTextureData>(vm.textures.data(), tex_count),
+                kSrvVmTexBase, vm_textures_, true)) {
+            return Error{"Failed to upload viewmodel skin textures to DirectX 12"};
         }
 
         if (!ensure_upload_buffer_array(
@@ -1199,15 +1240,18 @@ public:
     Result<bool> upload_dynamic_entity_textures(std::span<const WorldTextureData> textures) override {
         wait_idle();
         dyn_ent_textures_.clear();
+        if (textures.size() > kMaxDynEntTextures) {
+            core::log_warn(
+                "RHI/DX12",
+                "Dynamic entity texture count (" + std::to_string(textures.size()) +
+                    ") exceeds SRV partition cap (" + std::to_string(kMaxDynEntTextures) + "); clamping."
+            );
+        }
         const std::size_t tex_count = std::min<std::size_t>(textures.size(), kMaxDynEntTextures);
-        dyn_ent_textures_.resize(tex_count);
-        for (std::size_t i = 0u; i < tex_count; ++i) {
-            if (!upload_rgba8_texture(
-                    textures[i],
-                    kSrvDynEntTexBase + static_cast<u32>(i),
-                    dyn_ent_textures_[i])) {
-                return Error{"Failed to upload dynamic entity texture to DirectX 12"};
-            }
+        if (!upload_rgba8_textures_batch(
+                std::span<const WorldTextureData>(textures.data(), tex_count),
+                kSrvDynEntTexBase, dyn_ent_textures_, true)) {
+            return Error{"Failed to upload dynamic entity textures to DirectX 12"};
         }
         return true;
     }
@@ -1349,7 +1393,11 @@ public:
     }
 
     bool render_demo_frame(const FrameInput& input) override {
-        if (!swapchain_ || !command_list_ || !command_queue_) {
+        if (device_removed_) {
+            last_frame_stats_ = {};
+            return false;
+        }
+        if (!swapchain_ || !command_list_ || !command_queue_ || !swapchain_valid_ || !depth_valid_) {
             last_frame_stats_ = {};
             return true;
         }
@@ -1374,7 +1422,7 @@ public:
             return false;
         }
 
-        constexpr bool use_dlss5 = false;
+        constexpr bool use_dlss5 = kUseDlss5;
         dlss_nr_last_frame_active_ = false;
 
         const D3D12_CPU_DESCRIPTOR_HANDLE bb_rtv = get_rtv_handle(slot);
@@ -1489,7 +1537,10 @@ public:
                 if (draw_skybox && batch.is_sky) {
                     continue;
                 }
-                if (batch.texture_index >= world_textures_.size()) {
+                if (batch.texture_index >= world_textures_.size() ||
+                    batch.index_count == 0u ||
+                    batch.first_index > world_ib_cpu_.size() ||
+                    batch.index_count > world_ib_cpu_.size() - batch.first_index) {
                     continue;
                 }
                 cmd->SetGraphicsRootDescriptorTable(
@@ -1516,7 +1567,9 @@ public:
                     BspRootConstants dyn_pc = pc;
                     bool dyn_pc_dirty = false;
                     for (const auto& db : dyn_ent_batches_) {
-                        if (db.first_index + db.index_count > dyn_ent_vertex_count_) {
+                        if (db.index_count == 0u ||
+                            db.first_index > dyn_ent_vertex_count_ ||
+                            db.index_count > dyn_ent_vertex_count_ - db.first_index) {
                             continue;
                         }
                         u32 srv_idx = kSrvHevFallback;
@@ -1619,7 +1672,10 @@ public:
                         cmd->SetPipelineState(pso_world_alpha_.Get());
                         for (const std::size_t bi : trans_order.alpha_indices) {
                             const auto& batch = world_batches_[bi];
-                            if (batch.texture_index >= world_textures_.size()) {
+                            if (batch.texture_index >= world_textures_.size() ||
+                                batch.index_count == 0u ||
+                                batch.first_index > world_ib_cpu_.size() ||
+                                batch.index_count > world_ib_cpu_.size() - batch.first_index) {
                                 continue;
                             }
                             trans_pc.params[3] = batch.alpha;
@@ -1638,7 +1694,10 @@ public:
                         cmd->SetPipelineState(pso_world_additive_.Get());
                         for (const std::size_t bi : trans_order.additive_indices) {
                             const auto& batch = world_batches_[bi];
-                            if (batch.texture_index >= world_textures_.size()) {
+                            if (batch.texture_index >= world_textures_.size() ||
+                                batch.index_count == 0u ||
+                                batch.first_index > world_ib_cpu_.size() ||
+                                batch.index_count > world_ib_cpu_.size() - batch.first_index) {
                                 continue;
                             }
                             trans_pc.params[3] = batch.alpha;
@@ -1800,7 +1859,10 @@ public:
             f32 last_vm_w = 0.0f;
             bool vm_pc_pushed = false;
             for (const auto& vb : vm_batches_) {
-                if (vb.texture_index >= vm_textures_.size()) {
+                if (vb.texture_index >= vm_textures_.size() ||
+                    vb.index_count == 0u ||
+                    vb.first_index > vm_index_count_ ||
+                    vb.index_count > vm_index_count_ - vb.first_index) {
                     continue;
                 }
                 ID3D12PipelineState* target_pso = pso_world_nocull_.Get();
@@ -2014,17 +2076,30 @@ public:
         ID3D12CommandList* lists[1] = {cmd};
         command_queue_->ExecuteCommandLists(1u, lists);
 
+        const UINT64 signal_val = next_fence_value_++;
+        command_queue_->Signal(fence_.Get(), signal_val);
+        fence_values_[slot] = signal_val;
+
+        BOOL fullscreen = FALSE;
+        if (FAILED(swapchain_->GetFullscreenState(&fullscreen, nullptr))) {
+            fullscreen = FALSE;
+        }
         const UINT sync_interval = vsync_enabled_ ? 1u : 0u;
-        const UINT present_flags = (!vsync_enabled_ && allow_tearing_) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+        const UINT present_flags = (!vsync_enabled_ && allow_tearing_ && fullscreen == FALSE)
+            ? DXGI_PRESENT_ALLOW_TEARING
+            : 0u;
         const HRESULT present_hr = swapchain_->Present(sync_interval, present_flags);
+        if (present_hr == DXGI_ERROR_DEVICE_REMOVED || present_hr == DXGI_ERROR_DEVICE_RESET) {
+            device_removed_ = true;
+            swapchain_valid_ = false;
+            core::log_warn("RHI/DX12", "DX12 device removed/reset during Present.");
+            return false;
+        }
         if (FAILED(present_hr) && present_hr != DXGI_STATUS_OCCLUDED) {
             core::log_warn("RHI/DX12", "Swapchain Present returned failure.");
             return false;
         }
 
-        const UINT64 signal_val = next_fence_value_++;
-        command_queue_->Signal(fence_.Get(), signal_val);
-        fence_values_[slot] = signal_val;
         frame_index_ = swapchain_->GetCurrentBackBufferIndex();
         last_frame_stats_ = stats;
         return true;
@@ -2211,7 +2286,9 @@ private:
             return false;
         }
         frame_index_ = swapchain_->GetCurrentBackBufferIndex();
-        return create_render_target_views() && create_depth_buffer() && create_neural_render_targets();
+        swapchain_valid_ = create_render_target_views();
+        depth_valid_ = create_depth_buffer();
+        return swapchain_valid_ && depth_valid_ && create_neural_render_targets();
     }
 
     [[nodiscard]] bool create_render_target_views() {
@@ -2268,23 +2345,28 @@ private:
             depth_buffer_.Get(), &depth_srv, get_srv_cpu_handle(kSrvSceneDepth)
         );
 
-        // Dedicated viewmodel depth buffer so Pass 3.5 never clears world depth needed by DLSS 5.
-        if (FAILED(device_->CreateCommittedResource(
-                &hp, D3D12_HEAP_FLAG_NONE, &dd,
-                D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear_val,
-                IID_PPV_ARGS(&vm_depth_buffer_)))) {
-            return false;
+        if constexpr (kUseDlss5) {
+            // Dedicated viewmodel depth buffer so Pass 3.5 never clears world depth needed by DLSS 5.
+            if (FAILED(device_->CreateCommittedResource(
+                    &hp, D3D12_HEAP_FLAG_NONE, &dd,
+                    D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear_val,
+                    IID_PPV_ARGS(&vm_depth_buffer_)))) {
+                return false;
+            }
+            device_->CreateDepthStencilView(
+                vm_depth_buffer_.Get(), &dsv_desc, get_dsv_handle(kDsvViewmodel)
+            );
+            device_->CreateShaderResourceView(
+                vm_depth_buffer_.Get(), &depth_srv, get_srv_cpu_handle(kSrvVmDepth)
+            );
         }
-        device_->CreateDepthStencilView(
-            vm_depth_buffer_.Get(), &dsv_desc, get_dsv_handle(kDsvViewmodel)
-        );
-        device_->CreateShaderResourceView(
-            vm_depth_buffer_.Get(), &depth_srv, get_srv_cpu_handle(kSrvVmDepth)
-        );
         return true;
     }
 
     [[nodiscard]] bool create_neural_render_targets() {
+        if constexpr (!kUseDlss5) {
+            return true;
+        }
         const D3D12_HEAP_PROPERTIES hp = make_heap_props(D3D12_HEAP_TYPE_DEFAULT);
 
         // 1. Pre-UI Scene Color (R8G8B8A8_UNORM, RTV + UAV)
@@ -2629,7 +2711,7 @@ private:
         }
 
         // Motion Vector + Merged Depth Fullscreen Pass (for DLSS 5 / Streamline)
-        {
+        if constexpr (kUseDlss5) {
             D3D12_DESCRIPTOR_RANGE depth_range{};
             depth_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
             depth_range.NumDescriptors = 2u; // t0 = world depth, t1 = viewmodel depth
@@ -2835,21 +2917,71 @@ private:
         return true;
     }
 
-    [[nodiscard]] bool upload_rgba8_texture(
+    static void generate_rgba8_mip_level(
+        const u8* prev_pixels,
+        u32 prev_w,
+        u32 prev_h,
+        std::vector<u8>& out_pixels,
+        u32& out_w,
+        u32& out_h
+    ) {
+        out_w = std::max<u32>(prev_w >> 1u, 1u);
+        out_h = std::max<u32>(prev_h >> 1u, 1u);
+        out_pixels.resize(static_cast<std::size_t>(out_w) * static_cast<std::size_t>(out_h) * 4u);
+        for (u32 y = 0u; y < out_h; ++y) {
+            const u32 sy0 = std::min(y * 2u, prev_h - 1u);
+            const u32 sy1 = std::min(y * 2u + 1u, prev_h - 1u);
+            for (u32 x = 0u; x < out_w; ++x) {
+                const u32 sx0 = std::min(x * 2u, prev_w - 1u);
+                const u32 sx1 = std::min(x * 2u + 1u, prev_w - 1u);
+                const u8* p00 = prev_pixels + (static_cast<std::size_t>(sy0) * prev_w + sx0) * 4u;
+                const u8* p10 = prev_pixels + (static_cast<std::size_t>(sy0) * prev_w + sx1) * 4u;
+                const u8* p01 = prev_pixels + (static_cast<std::size_t>(sy1) * prev_w + sx0) * 4u;
+                const u8* p11 = prev_pixels + (static_cast<std::size_t>(sy1) * prev_w + sx1) * 4u;
+                u8* dst = out_pixels.data() + (static_cast<std::size_t>(y) * out_w + x) * 4u;
+                for (u32 c = 0u; c < 4u; ++c) {
+                    dst[c] = static_cast<u8>((static_cast<u32>(p00[c]) + p10[c] + p01[c] + p11[c] + 2u) >> 2u);
+                }
+            }
+        }
+    }
+
+    [[nodiscard]] bool encode_rgba8_texture_upload(
         const WorldTextureData& tex,
         u32 srv_slot,
-        ComPtr<ID3D12Resource>& out_texture
+        bool generate_mips,
+        ComPtr<ID3D12Resource>& out_texture,
+        ComPtr<ID3D12Resource>& out_staging,
+        ID3D12GraphicsCommandList* cmd_list
     ) {
         static constexpr std::array<u8, 4> kFallbackPixel = {255u, 255u, 255u, 255u};
         u32 w = tex.width;
         u32 h = tex.height;
         const u8* src_pixels = tex.rgba8.data();
-        const std::size_t needed_bytes = static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u;
-        if (w == 0u || h == 0u || src_pixels == nullptr || tex.rgba8.size() < needed_bytes) {
+        bool valid_tex = (w > 0u && h > 0u && src_pixels != nullptr);
+        if (valid_tex) {
+            const u64 w64 = static_cast<u64>(w);
+            const u64 h64 = static_cast<u64>(h);
+            if (w64 > (std::numeric_limits<u64>::max)() / 4u ||
+                h64 > ((std::numeric_limits<u64>::max)() / 4u) / w64) {
+                valid_tex = false;
+            } else {
+                const u64 needed_bytes = w64 * h64 * 4u;
+                if (static_cast<u64>(tex.rgba8.size()) < needed_bytes) {
+                    valid_tex = false;
+                }
+            }
+        }
+        if (!valid_tex) {
             w = 1u;
             h = 1u;
             src_pixels = kFallbackPixel.data();
         }
+
+        const u32 max_dim = std::max(w, h);
+        const u32 mip_levels = (generate_mips && max_dim > 1u)
+            ? static_cast<u32>(std::floor(std::log2(static_cast<double>(max_dim)))) + 1u
+            : 1u;
 
         const D3D12_HEAP_PROPERTIES default_hp = make_heap_props(D3D12_HEAP_TYPE_DEFAULT);
         D3D12_RESOURCE_DESC td{};
@@ -2858,7 +2990,7 @@ private:
         td.Width = w;
         td.Height = h;
         td.DepthOrArraySize = 1u;
-        td.MipLevels = 1u;
+        td.MipLevels = static_cast<UINT16>(mip_levels);
         td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         td.SampleDesc.Count = 1u;
         td.SampleDesc.Quality = 0u;
@@ -2872,74 +3004,155 @@ private:
             return false;
         }
 
-        const UINT64 src_row_bytes = static_cast<UINT64>(w) * 4u;
-        const UINT64 row_pitch = align_up(src_row_bytes, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-        const UINT64 upload_size = row_pitch * static_cast<UINT64>(h);
+        struct MipCopyInfo {
+            u32 width = 1u;
+            u32 height = 1u;
+            UINT64 offset = 0u;
+            UINT64 row_pitch = 0u;
+        };
+        std::vector<MipCopyInfo> mip_infos(mip_levels);
+        UINT64 total_upload_size = 0u;
+        u32 mw = w;
+        u32 mh = h;
+        for (u32 m = 0u; m < mip_levels; ++m) {
+            total_upload_size = align_up(total_upload_size, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+            const UINT64 src_row = static_cast<UINT64>(mw) * 4u;
+            const UINT64 pitch = align_up(src_row, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+            mip_infos[m] = {mw, mh, total_upload_size, pitch};
+            total_upload_size += pitch * static_cast<UINT64>(mh);
+            mw = std::max<u32>(mw >> 1u, 1u);
+            mh = std::max<u32>(mh >> 1u, 1u);
+        }
 
-        ComPtr<ID3D12Resource> staging;
         void* mapped = nullptr;
-        if (!create_upload_buffer(upload_size, staging, &mapped)) {
+        if (!create_upload_buffer(total_upload_size, out_staging, &mapped)) {
             out_texture.Reset();
             return false;
         }
 
-        auto* dst_bytes = static_cast<u8*>(mapped);
-        for (u32 row = 0u; row < h; ++row) {
-            std::memcpy(
-                dst_bytes + static_cast<std::size_t>(row) * static_cast<std::size_t>(row_pitch),
-                src_pixels + static_cast<std::size_t>(row) * static_cast<std::size_t>(src_row_bytes),
-                static_cast<std::size_t>(src_row_bytes)
-            );
+        auto* dst_base = static_cast<u8*>(mapped);
+        std::vector<u8> mip_prev;
+        std::vector<u8> mip_curr;
+        const u8* cur_src = src_pixels;
+        u32 cur_w = w;
+        u32 cur_h = h;
+
+        for (u32 m = 0u; m < mip_levels; ++m) {
+            if (m > 0u) {
+                generate_rgba8_mip_level(cur_src, cur_w, cur_h, mip_curr, cur_w, cur_h);
+                mip_prev.swap(mip_curr);
+                cur_src = mip_prev.data();
+            }
+            const MipCopyInfo& info = mip_infos[m];
+            const UINT64 src_row_bytes = static_cast<UINT64>(info.width) * 4u;
+            u8* dst_bytes = dst_base + static_cast<std::size_t>(info.offset);
+            for (u32 row = 0u; row < info.height; ++row) {
+                std::memcpy(
+                    dst_bytes + static_cast<std::size_t>(row) * static_cast<std::size_t>(info.row_pitch),
+                    cur_src + static_cast<std::size_t>(row) * static_cast<std::size_t>(src_row_bytes),
+                    static_cast<std::size_t>(src_row_bytes)
+                );
+            }
+
+            D3D12_TEXTURE_COPY_LOCATION dst_loc{};
+            dst_loc.pResource = out_texture.Get();
+            dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            dst_loc.SubresourceIndex = m;
+
+            D3D12_TEXTURE_COPY_LOCATION src_loc{};
+            src_loc.pResource = out_staging.Get();
+            src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            src_loc.PlacedFootprint.Offset = info.offset;
+            src_loc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            src_loc.PlacedFootprint.Footprint.Width = info.width;
+            src_loc.PlacedFootprint.Footprint.Height = info.height;
+            src_loc.PlacedFootprint.Footprint.Depth = 1u;
+            src_loc.PlacedFootprint.Footprint.RowPitch = static_cast<UINT>(info.row_pitch);
+
+            cmd_list->CopyTextureRegion(&dst_loc, 0u, 0u, 0u, &src_loc, nullptr);
         }
-        staging->Unmap(0u, nullptr);
-
-        if (FAILED(upload_allocator_->Reset()) ||
-            FAILED(upload_cmd_list_->Reset(upload_allocator_.Get(), nullptr))) {
-            out_texture.Reset();
-            return false;
-        }
-
-        D3D12_TEXTURE_COPY_LOCATION dst_loc{};
-        dst_loc.pResource = out_texture.Get();
-        dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        dst_loc.SubresourceIndex = 0u;
-
-        D3D12_TEXTURE_COPY_LOCATION src_loc{};
-        src_loc.pResource = staging.Get();
-        src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        src_loc.PlacedFootprint.Offset = 0u;
-        src_loc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        src_loc.PlacedFootprint.Footprint.Width = w;
-        src_loc.PlacedFootprint.Footprint.Height = h;
-        src_loc.PlacedFootprint.Footprint.Depth = 1u;
-        src_loc.PlacedFootprint.Footprint.RowPitch = static_cast<UINT>(row_pitch);
-
-        upload_cmd_list_->CopyTextureRegion(&dst_loc, 0u, 0u, 0u, &src_loc, nullptr);
+        out_staging->Unmap(0u, nullptr);
 
         const D3D12_RESOURCE_BARRIER barrier = make_transition_barrier(
             out_texture.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
         );
-        upload_cmd_list_->ResourceBarrier(1u, &barrier);
-
-        if (FAILED(upload_cmd_list_->Close())) {
-            out_texture.Reset();
-            return false;
-        }
-
-        ID3D12CommandList* lists[1] = {upload_cmd_list_.Get()};
-        command_queue_->ExecuteCommandLists(1u, lists);
-        wait_idle();
+        cmd_list->ResourceBarrier(1u, &barrier);
 
         D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc{};
         srv_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         srv_desc.Texture2D.MostDetailedMip = 0u;
-        srv_desc.Texture2D.MipLevels = 1u;
+        srv_desc.Texture2D.MipLevels = mip_levels;
         srv_desc.Texture2D.PlaneSlice = 0u;
         srv_desc.Texture2D.ResourceMinLODClamp = 0.0f;
 
         device_->CreateShaderResourceView(out_texture.Get(), &srv_desc, get_srv_cpu_handle(srv_slot));
+        return true;
+    }
+
+    [[nodiscard]] bool upload_rgba8_textures_batch(
+        std::span<const WorldTextureData> textures,
+        u32 srv_base,
+        std::vector<ComPtr<ID3D12Resource>>& out_textures,
+        bool generate_mips
+    ) {
+        out_textures.clear();
+        if (textures.empty()) {
+            return true;
+        }
+        if (FAILED(upload_allocator_->Reset()) ||
+            FAILED(upload_cmd_list_->Reset(upload_allocator_.Get(), nullptr))) {
+            return false;
+        }
+        out_textures.resize(textures.size());
+        std::vector<ComPtr<ID3D12Resource>> staging_buffers(textures.size());
+        for (std::size_t i = 0u; i < textures.size(); ++i) {
+            if (!encode_rgba8_texture_upload(
+                    textures[i],
+                    srv_base + static_cast<u32>(i),
+                    generate_mips,
+                    out_textures[i],
+                    staging_buffers[i],
+                    upload_cmd_list_.Get())) {
+                upload_cmd_list_->Close();
+                out_textures.clear();
+                return false;
+            }
+        }
+        if (FAILED(upload_cmd_list_->Close())) {
+            out_textures.clear();
+            return false;
+        }
+        ID3D12CommandList* lists[1] = {upload_cmd_list_.Get()};
+        command_queue_->ExecuteCommandLists(1u, lists);
+        wait_idle();
+        return true;
+    }
+
+    [[nodiscard]] bool upload_rgba8_texture(
+        const WorldTextureData& tex,
+        u32 srv_slot,
+        ComPtr<ID3D12Resource>& out_texture,
+        bool generate_mips = false
+    ) {
+        if (FAILED(upload_allocator_->Reset()) ||
+            FAILED(upload_cmd_list_->Reset(upload_allocator_.Get(), nullptr))) {
+            return false;
+        }
+        ComPtr<ID3D12Resource> staging;
+        if (!encode_rgba8_texture_upload(
+                tex, srv_slot, generate_mips, out_texture, staging, upload_cmd_list_.Get())) {
+            upload_cmd_list_->Close();
+            return false;
+        }
+        if (FAILED(upload_cmd_list_->Close())) {
+            out_texture.Reset();
+            return false;
+        }
+        ID3D12CommandList* lists[1] = {upload_cmd_list_.Get()};
+        command_queue_->ExecuteCommandLists(1u, lists);
+        wait_idle();
         return true;
     }
 
@@ -3040,8 +3253,12 @@ private:
     Dx12CommandList cmd_list_{};
     Extent2D extent_{1280u, 720u};
     HWND hwnd_ = nullptr;
+    static constexpr bool kUseDlss5 = false;
     bool vsync_enabled_ = false;
     bool allow_tearing_ = false;
+    bool swapchain_valid_ = false;
+    bool depth_valid_ = false;
+    bool device_removed_ = false;
     bool texture_filter_linear_ = true;
     f32 texture_anisotropy_ = 8.0f;
     FrameStats last_frame_stats_{};

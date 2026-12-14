@@ -87,7 +87,8 @@ private:
         Vec3 p1,
         Vec3 p2,
         TraceResult& trace,
-        int depth = 0
+        int depth = 0,
+        bool sky_is_solid = false
     ) const noexcept;
     void trace_dynamic_solids(Vec3 start_g, Vec3 end_g, u32 hull_index, TraceResult& trace) const noexcept;
 

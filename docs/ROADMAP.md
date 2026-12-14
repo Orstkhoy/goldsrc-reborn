@@ -190,6 +190,9 @@ This document defines the exact scope, target modules, and acceptance criteria f
 - **In-Settings Renderer Selector (`v0.9.1`):** Switch **`AUTO`** / **`DIRECTX 12`** / **`VULKAN`** / **`METAL`** directly in **Settings → Graphics Settings** (`r_backend` persisted in `gsr_settings.cfg`).
 - **NVIDIA Streamline DLSS 5 (`v0.9.2`):** Runtime `sl.interposer.dll` / `kFeatureDLSS_NR` bridge on Windows DirectX 12 with offscreen pre-UI scene rendering, fullscreen HLSL depth-reprojection motion vectors (`R16G16_FLOAT`), automatic temporal resets, and in-settings `r_dlss5` toggle.
 
+### `v0.10.0.2` — Full-Engine Hardening, Security, RHI, Physics & Netcode Hotfix *(Shipped)*
+- Cross-engine audit & hardening pass across all 10+ C++20 modules, 4 RHI backends, `gsr_relay`, desktop/Android platforms, and CI/Release workflows.
+
 ### `v0.10.0.1` — Smart Bots, Coalition, Weapon Buckets & Satchel Hotfix *(Shipped)*
 - Fixed HL1 1–5 weapon bucket keybinds & multi-weapon-per-slot HUD + added usable Satchel Charge (`#26`, `#28`).
 - Fixed missing HL1 bot weapon fire sounds (Tau Cannon, Shotgun, Crossbow) and added tactical bot ALT-fire (`#27`).

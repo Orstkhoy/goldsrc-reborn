@@ -2,10 +2,17 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdint>
 #include <fstream>
 #include <limits>
 #include <mutex>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace gsr::core {
 
@@ -122,7 +129,8 @@ std::filesystem::path verify_contained_regular_file(
     const std::filesystem::path& candidate
 ) {
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(candidate, ec) || ec) {
+    const auto sym_st = std::filesystem::symlink_status(candidate, ec);
+    if (ec || std::filesystem::is_symlink(sym_st) || !std::filesystem::is_regular_file(sym_st)) {
         return {};
     }
     const auto canon_file = std::filesystem::canonical(candidate, ec);
@@ -145,22 +153,23 @@ std::filesystem::path verify_contained_regular_file(
 }
 
 std::filesystem::path resolve_host_file(
-    const std::filesystem::path& mount_root,
-    const std::filesystem::path& rel,
+    const MountPoint& mount,
     const std::vector<std::string>& parts
 ) {
     std::error_code ec;
-    const auto canon_root = std::filesystem::canonical(mount_root, ec);
-    if (ec || !std::filesystem::is_directory(canon_root, ec) || ec) {
+    std::filesystem::path canon_root = mount.canonical_root;
+    if (canon_root.empty()) {
+        canon_root = std::filesystem::canonical(mount.host_path, ec);
+        if (ec) {
+            return {};
+        }
+    }
+    if (!std::filesystem::is_directory(canon_root, ec) || ec) {
         return {};
     }
 
-    const auto direct = canon_root / rel;
-    if (auto verified = verify_contained_regular_file(canon_root, direct); !verified.empty()) {
-        return verified;
-    }
-
-    // Case-insensitive component-by-component fallback for case-sensitive filesystems (Linux/Android).
+    // Traverse component-by-component, checking symlink_status at every step so
+    // intermediate symlinks cannot escape canon_root.
     std::filesystem::path current = canon_root;
     for (std::size_t idx = 0; idx < parts.size(); ++idx) {
         const bool is_last = (idx + 1 == parts.size());
@@ -168,18 +177,16 @@ std::filesystem::path resolve_host_file(
 
         const auto exact = current / target;
         ec.clear();
-        if (is_last) {
-            if (std::filesystem::is_regular_file(exact, ec) && !ec) {
-                current = exact;
-                continue;
-            }
-        } else {
-            if (std::filesystem::is_directory(exact, ec) && !ec) {
+        const auto exact_st = std::filesystem::symlink_status(exact, ec);
+        if (!ec && !std::filesystem::is_symlink(exact_st)) {
+            if (is_last ? std::filesystem::is_regular_file(exact_st)
+                        : std::filesystem::is_directory(exact_st)) {
                 current = exact;
                 continue;
             }
         }
 
+        // Case-insensitive fallback for case-sensitive filesystems (Linux/Android).
         std::error_code dir_ec;
         std::filesystem::directory_iterator it(current, dir_ec);
         const std::filesystem::directory_iterator end{};
@@ -200,13 +207,16 @@ std::filesystem::path resolve_host_file(
 
             if (name_matches) {
                 std::error_code entry_ec;
-                const bool type_ok = is_last
-                                         ? entry.is_regular_file(entry_ec)
-                                         : entry.is_directory(entry_ec);
-                if (!entry_ec && type_ok) {
-                    current = entry.path();
-                    matched = true;
-                    break;
+                const auto entry_st = std::filesystem::symlink_status(entry.path(), entry_ec);
+                if (!entry_ec && !std::filesystem::is_symlink(entry_st)) {
+                    const bool type_ok = is_last
+                                             ? std::filesystem::is_regular_file(entry_st)
+                                             : std::filesystem::is_directory(entry_st);
+                    if (type_ok) {
+                        current = entry.path();
+                        matched = true;
+                        break;
+                    }
                 }
             }
 
@@ -225,11 +235,28 @@ std::filesystem::path resolve_host_file(
     return verify_contained_regular_file(canon_root, current);
 }
 
+#ifndef _WIN32
+struct FdGuard {
+    int fd = -1;
+    ~FdGuard() noexcept {
+        if (fd >= 0) {
+            ::close(fd);
+        }
+    }
+};
+#endif
+
 } // namespace
 
 void Vfs::mount_directory(std::filesystem::path host_path, i32 priority) {
+    std::error_code ec;
+    auto canon_root = std::filesystem::canonical(host_path, ec);
+    if (ec || !std::filesystem::is_directory(canon_root, ec) || ec) {
+        canon_root.clear();
+    }
+
     std::unique_lock lock(mutex_);
-    mounts_.push_back(MountPoint{std::move(host_path), priority});
+    mounts_.push_back(MountPoint{std::move(host_path), priority, std::move(canon_root)});
     std::stable_sort(mounts_.begin(), mounts_.end(), [](const MountPoint& a, const MountPoint& b) {
         return a.priority > b.priority;
     });
@@ -259,7 +286,7 @@ bool Vfs::exists(std::string_view virtual_path) const {
     }
 
     for (const auto& mount : mounts_snapshot) {
-        if (!resolve_host_file(mount.host_path, rel, parts).empty()) {
+        if (!resolve_host_file(mount, parts).empty()) {
             return true;
         }
     }
@@ -280,11 +307,52 @@ Result<std::vector<u8>> Vfs::read_file(std::string_view virtual_path) const {
     }
 
     for (const auto& mount : mounts_snapshot) {
-        const auto candidate = resolve_host_file(mount.host_path, rel, parts);
+        const auto candidate = resolve_host_file(mount, parts);
         if (candidate.empty()) {
             continue;
         }
 
+#ifndef _WIN32
+        const int fd = ::open(candidate.c_str(), O_RDONLY | O_NOFOLLOW);
+        if (fd < 0) {
+            return Error{"Failed to open file: " + candidate.string()};
+        }
+        FdGuard fd_guard{fd};
+
+        struct stat st{};
+        if (::fstat(fd, &st) != 0) {
+            return Error{"Failed to stat file: " + candidate.string()};
+        }
+        if (!S_ISREG(st.st_mode)) {
+            return Error{"Path is not a regular file: " + candidate.string()};
+        }
+        if (st.st_size < 0) {
+            return Error{"Failed to determine file size: " + candidate.string()};
+        }
+        const auto u_size = static_cast<std::uintmax_t>(st.st_size);
+        if (u_size > kMaxVfsFileSize ||
+            u_size > static_cast<std::uintmax_t>(std::numeric_limits<std::size_t>::max())) {
+            return Error{"File exceeds maximum allowed VFS size: " + candidate.string()};
+        }
+
+        std::vector<u8> buffer(static_cast<std::size_t>(u_size));
+        std::size_t total = 0;
+        while (total < buffer.size()) {
+            const ssize_t n = ::read(fd, buffer.data() + total, buffer.size() - total);
+            if (n < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                return Error{"Failed to read file contents: " + candidate.string()};
+            }
+            if (n == 0) {
+                buffer.resize(total);
+                break;
+            }
+            total += static_cast<std::size_t>(n);
+        }
+        return buffer;
+#else
         std::error_code size_ec;
         const std::uintmax_t file_sz = std::filesystem::file_size(candidate, size_ec);
         if (size_ec) {
@@ -322,6 +390,7 @@ Result<std::vector<u8>> Vfs::read_file(std::string_view virtual_path) const {
             return Error{"Failed to read file contents: " + candidate.string()};
         }
         return buffer;
+#endif
     }
 
     return Error{"File not found in VFS: " + std::string(virtual_path)};
