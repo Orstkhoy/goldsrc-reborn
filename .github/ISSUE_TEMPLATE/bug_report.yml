@@ -52,7 +52,7 @@ body:
     id: version
     attributes:
       label: Engine Version
-      placeholder: "e.g. v0.9.7.1"
+      placeholder: "e.g. v0.10.0.1"
     validations:
       required: true
 

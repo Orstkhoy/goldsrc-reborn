@@ -26,6 +26,8 @@ gsr_rhi        (rhi interface, vulkan via volk, dx12, metal, null backend)   <--
    ↑
 gsr_compat     (isolated GoldSrc C-ABI headers/bridge)
    ↑
+gsr_ai         (shared C++20 AI core: nav_graph, perception, human_motor, utility_ai, squad_blackboard)
+   ↑
 gsr_world      (world_simulation, weapons, mod_weapons, cs_match)
    ↑
 gsr_runtime    (Engine orchestrator wiring core + formats + physics + rhi + compat + world + net + ui)
@@ -68,9 +70,9 @@ platform/      (desktop Win32/X11/macOS launcher, android Kotlin+JNI shell, tool
 Every update follows a strict, predictable versioning and naming scheme:
 
 ### Version Tiers
-- **Hotfix (`v0.9.x.y`, e.g. `v0.9.6.1`)**: Bugfixes only — zero new features, zero UI overhauls, zero config-breaking changes. Ship promptly whenever a crash/blocker or a batch of 3–5 bug reports is resolved.
-- **Alpha Feature Update (`v0.9.x`, e.g. `v0.9.7`)**: New features, launcher/UI improvements, or gameplay system additions bundled with bugfixes.
-- **Milestone Update (`v0.10.0`, `v0.11.0`)**: Major playability jumps (for example, Half-Life 1 Campaign moving from Not Playable to Partially/Mostly Playable, or entering Beta).
+- **Hotfix (`v0.X.Y.Z`, e.g. `v0.10.0.1`)**: Bugfixes of currently existing features only — zero new features, zero UI overhauls, zero config-breaking changes. Ship promptly whenever a crash/blocker or a batch of bug reports is resolved.
+- **Feature Update (`v0.X.Y`, e.g. `v0.10.1`)**: New features within the current milestone without a full milestone goal change (e.g. map vehicles & mounted cannons).
+- **Milestone Update (`v0.X.0`, e.g. `v0.10.0`, `v0.11.0`)**: Major milestone overhaul with a new primary goal (e.g. Smart Bots Overhaul, Playable Half-Life 1 Campaign).
 - **Full Release (`v1.0.0`)**: Half-Life 1 Campaign, Half-Life 1 Deathmatch, Counter-Strike 1.6, and Multiplayer are all solidly playable and stable.
 - **Android `versionCode`**: Always increment by `+1` on **every** release (including hotfixes), since Android requires strictly increasing integer version codes.
 

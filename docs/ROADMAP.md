@@ -3,7 +3,7 @@
 This document defines the exact scope, target modules, and acceptance criteria for every release of **`goldsrc-reborn`** so both human contributors and AI agents can pick up any milestone cleanly and ship incrementally.
 
 > **Engineering Invariants (All Releases):**
-> - **Strict RHI Isolation:** Zero `Vk*`, `ID3D12*`, `MTL*`, or `sl::` symbols outside `engine/rhi/src/`.
+> - **Strict RHI Isolation:** Zero `Vk*`, `ID3D12*`, or `MTL*` symbols outside `engine/rhi/src/`.
 > - **Mobile GPU Safety:** Push constants `<= 128 bytes`, explicit `StoreOp::DontCare` on transient depth attachments, Vulkan 1.1+ baseline (`minSdk 26`).
 > - **Zero Proprietary Assets:** Never commit Valve `.bsp`, `.wad`, `.mdl`, `.wav`, or proprietary `.dll` files. Use clean-room procedural test assets and unit tests.
 > - **Green 4-Platform CI Before Every Tag:** Windows (`MSVC + Vulkan + DX12 + Win32`), macOS (`Clang + Metal + Cocoa`), Linux (`GCC + Vulkan + X11`), and Android (`arm64-v8a` APK + Vulkan) + all `ctest` suites must pass.
@@ -190,29 +190,19 @@ This document defines the exact scope, target modules, and acceptance criteria f
 - **In-Settings Renderer Selector (`v0.9.1`):** Switch **`AUTO`** / **`DIRECTX 12`** / **`VULKAN`** / **`METAL`** directly in **Settings → Graphics Settings** (`r_backend` persisted in `gsr_settings.cfg`).
 - **NVIDIA Streamline DLSS 5 (`v0.9.2`):** Runtime `sl.interposer.dll` / `kFeatureDLSS_NR` bridge on Windows DirectX 12 with offscreen pre-UI scene rendering, fullscreen HLSL depth-reprojection motion vectors (`R16G16_FLOAT`), automatic temporal resets, and in-settings `r_dlss5` toggle.
 
-## Upcoming Releases
-
----
-
-### `v0.10.0` — Next-Gen Smart Bots Overhaul *(Shipped)*
-**Goal:** Replace dice-roll/360°-vision bots with a deeply researched, human-feeling **shared AI core** (navigation, perception, cover, squad tactics) that upgrades CS 1.6 and HL1 Deathmatch first and directly powers Half-Life 1 Campaign NPCs in `v0.11.0`.
-
-- **Phase 1 — Reference Analysis:** Deep-dive study of classic FPS bot systems (**CS:CZ ZBot**, **YAPB / PODBot**, **Quake III / Unreal** arena item routing, and **Utility AI / GOAP**) to document what makes bots feel intelligent and fair.
-- **Phase 2 — Shared AI Core & Behavior Architecture:**
-  - **Human Perception & Memory:** Forward FOV vision cones, directional sound hearing, short-term memory of last-seen enemy positions, and corner-checking.
-  - **Human Aim & Gunplay:** Smooth angular aim tracking (spring/PID) with target-velocity tracking error, recoil/spray control, and movement inaccuracy instead of pure probability rolls.
-  - **Tactical Planning & Personalities:** Cover/hiding-spot & chokepoint analysis on the BSP NavGraph (doors, ladders, jump links), distinct bot personalities (entry fragger, lurker, AWPer, support), squad coordination (trading frags, holding crossfires, rotating on callouts), and HL1 DM weapon/health/battery pickup routing — cleanly separated from mode-specific rules so HL1 Campaign NPCs (`monster_human_grunt`, allies) can reuse the same brain.
-- **Phase 3 — Implementation & Debug Tooling:** Clean C++20 bot brain implementation + live `bot_debug 1` in-game overlay showing sight cones, nav paths, goals, and decision scores.
-
----
-
 ### `v0.10.0.1` — Smart Bots, Coalition, Weapon Buckets & Satchel Hotfix *(Shipped)*
 - Fixed HL1 1–5 weapon bucket keybinds & multi-weapon-per-slot HUD + added usable Satchel Charge (`#26`, `#28`).
 - Fixed missing HL1 bot weapon fire sounds (Tau Cannon, Shotgun, Crossbow) and added tactical bot ALT-fire (`#27`).
-- Enforced strict DM Bounty Coalition truce out of LOS + shared cleared-sector cooperative search (`#30`).
-- Cleared active bots on game/mod switch, improved NavGraph wall clearance & ledge-jumping, and upgraded `bot_debug` (`#31`).
+- Enforced strict DM Bounty Coalition truce out of LOS and during leader respawn + shared cleared-sector cooperative search (`#30`).
+- Cleared active bots on game/mod switch, tightened NavGraph hull sweeps + wall-slide/ledge-jump navigation, and upgraded `bot_debug` (`#31`).
+
+### `v0.10.0` — Next-Gen Smart Bots Overhaul *(Shipped)*
+- **Shared C++20 AI Core (`engine/ai/`, `gsr_ai`):** Spatial-hashed BSP `NavGraph` (up to `2,400+` nodes, decaying danger heatmaps, CSR A*), 3-point LOS + elliptical FOV + wall-attenuated hearing, critically-damped spring aim with tracking-lag ring buffer & micro-sway, IAUS Utility AI, and delayed `SquadBlackboard` comms (`150–350 ms`).
+- **CS 1.6 & HL1 DM Adapters:** Team-aware CS economy planner & distance-banded fire discipline; HL1 DM utility item routing, `trigger_teleport` support, **Anti-Snowball Bounty Coalition**, and live `bot_debug 1`/`2` overlay ([`docs/BOT_AI_DESIGN.md`](BOT_AI_DESIGN.md)).
 
 ---
+
+## Upcoming Releases
 
 ### `v0.10.1` — Interactive Map Vehicles & Mounted Weapons *(Planned Feature Backlog)*
 > *Queued for a future `v0.10.1` feature update (alongside additional feature additions before/alongside `v0.11.0`):*

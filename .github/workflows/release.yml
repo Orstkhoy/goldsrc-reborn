@@ -153,7 +153,7 @@ jobs:
           - **Android (\`arm64-v8a\`):** Install \`goldsrc-reborn-${TAG}-android-arm64-v8a.apk\` on Android 8.0+ (Vulkan 1.1+) and select your Half-Life \`valve\` folder.
           - **Windows x64:** Unzip \`goldsrc-reborn-${TAG}-windows-x64.zip\` and run \`goldsrc_reborn.exe\` (point it to your Half-Life \`valve\` folder from the Main Menu or \`--base=<path>\`).
           - **Linux x64:** Extract \`goldsrc-reborn-${TAG}-linux-x64.tar.gz\` and run \`./goldsrc_reborn\`.
-          - **macOS (`arm64` Metal):** Extract `goldsrc-reborn-${TAG}-macos-arm64.tar.gz` and run `./goldsrc_reborn`.
+          - **macOS (\`arm64\` Metal):** Extract \`goldsrc-reborn-${TAG}-macos-arm64.tar.gz\` and run \`./goldsrc_reborn\`.
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
