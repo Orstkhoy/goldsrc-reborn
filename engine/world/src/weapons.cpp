@@ -13,52 +13,57 @@ constexpr std::array<WeaponSpec, static_cast<std::size_t>(WeaponId::Count)> kWea
     {
         WeaponId::Crowbar, "weapon_crowbar", "CROWBAR", "models/v_crowbar.mdl",
         "weapons/cbar_miss1.wav", "weapons/cbar_hit1.wav", "weapons/reload1.wav",
-        true, true, 0, 0, 1, 25.0f, 0.36f, 0.0f, 0.0f, 72.0f, 0.045f
+        true, true, 0, 0, 1, 25.0f, 0.36f, 0.0f, 0.0f, 72.0f, 0.045f, 1u, 0u
     },
     {
         WeaponId::Handgun9mm, "weapon_9mmhandgun", "9MM HANDGUN", "models/v_9mmhandgun.mdl",
         "weapons/pl_gun3.wav", "weapons/cbar_hit1.wav", "weapons/reload1.wav",
-        false, false, 17, 150, 1, 14.0f, 0.24f, 1.35f, 0.012f, 4096.0f, 0.028f
+        false, false, 17, 150, 1, 14.0f, 0.24f, 1.35f, 0.012f, 4096.0f, 0.028f, 2u, 0u
     },
     {
         WeaponId::Magnum357, "weapon_357", ".357 MAGNUM", "models/v_357.mdl",
         "weapons/357_shot1.wav", "weapons/cbar_hit1.wav", "weapons/reload1.wav",
-        false, false, 6, 36, 1, 50.0f, 0.68f, 1.85f, 0.005f, 4096.0f, 0.068f
+        false, false, 6, 36, 1, 50.0f, 0.68f, 1.85f, 0.005f, 4096.0f, 0.068f, 2u, 1u
     },
     {
         WeaponId::Shotgun, "weapon_shotgun", "SPAS-12 SHOTGUN", "models/v_shotgun.mdl",
         "weapons/sbarrel1.wav", "weapons/cbar_hit1.wav", "weapons/reload1.wav",
-        false, false, 8, 64, 6, 10.0f, 0.76f, 1.55f, 0.065f, 2048.0f, 0.075f
+        false, false, 8, 64, 6, 10.0f, 0.76f, 1.55f, 0.065f, 2048.0f, 0.075f, 3u, 1u
     },
     {
         WeaponId::Mp5, "weapon_9mmar", "MP5 9MM AR", "models/v_9mmar.mdl",
         "weapons/hks1.wav", "weapons/cbar_hit1.wav", "weapons/reload1.wav",
-        false, true, 50, 200, 1, 12.0f, 0.095f, 1.45f, 0.032f, 4096.0f, 0.022f
+        false, true, 50, 200, 1, 12.0f, 0.095f, 1.45f, 0.032f, 4096.0f, 0.022f, 3u, 0u
     },
     {
         WeaponId::HandGrenade, "weapon_handgrenade", "HAND GRENADE", "models/v_grenade.mdl",
         "weapons/g_bounce1.wav", "weapons/explode3.wav", "weapons/reload1.wav",
-        false, false, 0, 10, 1, 100.0f, 0.75f, 0.0f, 0.008f, 1024.0f, 0.045f
+        false, false, 0, 10, 1, 100.0f, 0.75f, 0.0f, 0.008f, 1024.0f, 0.045f, 5u, 0u
     },
     {
         WeaponId::Crossbow, "weapon_crossbow", "CROSSBOW", "models/v_crossbow.mdl",
         "weapons/xbow_fire1.wav", "weapons/xbow_hitbod1.wav", "weapons/xbow_reload1.wav",
-        false, false, 5, 50, 1, 50.0f, 0.75f, 4.50f, 0.001f, 4096.0f, 0.055f
+        false, false, 5, 50, 1, 50.0f, 0.75f, 4.50f, 0.001f, 4096.0f, 0.055f, 3u, 2u
     },
     {
         WeaponId::Rpg, "weapon_rpg", "RPG LAUNCHER", "models/v_rpg.mdl",
         "weapons/rocketfire1.wav", "weapons/explode3.wav", "weapons/reload1.wav",
-        false, false, 1, 5, 1, 120.0f, 1.50f, 2.00f, 0.002f, 4096.0f, 0.110f
+        false, false, 1, 5, 1, 120.0f, 1.50f, 2.00f, 0.002f, 4096.0f, 0.110f, 4u, 0u
     },
     {
         WeaponId::Gauss, "weapon_gauss", "TAU CANNON", "models/v_gauss.mdl",
         "weapons/gauss2.wav", "weapons/electro4.wav", "weapons/reload1.wav",
-        false, true, 0, 100, 1, 20.0f, 0.20f, 0.0f, 0.002f, 4096.0f, 0.040f
+        false, true, 0, 100, 1, 20.0f, 0.20f, 0.0f, 0.002f, 4096.0f, 0.040f, 4u, 1u
     },
     {
         WeaponId::Egon, "weapon_egon", "GLUON GUN", "models/v_egon.mdl",
         "weapons/egon_run3.wav", "weapons/electro4.wav", "weapons/reload1.wav",
-        false, true, 0, 100, 1, 14.0f, 0.10f, 0.0f, 0.002f, 2048.0f, 0.012f
+        false, true, 0, 100, 1, 14.0f, 0.10f, 0.0f, 0.002f, 2048.0f, 0.012f, 4u, 2u
+    },
+    {
+        WeaponId::Satchel, "weapon_satchel", "SATCHEL CHARGE", "models/v_satchel.mdl",
+        "weapons/g_bounce1.wav", "weapons/explode3.wav", "weapons/reload1.wav",
+        false, false, 0, 5, 1, 150.0f, 0.55f, 0.0f, 0.0f, 512.0f, 0.040f, 5u, 1u
     }
 }};
 
@@ -168,6 +173,10 @@ ProceduralViewmodelMesh build_procedural_viewmodel(WeaponId id) {
             append_vm_box(mesh, {3.6f, -5.6f, -25.0f}, {6.6f, -2.9f, -6.0f}, 0.28f, 0.46f);
             append_vm_box(mesh, {4.4f, -4.8f, -27.5f}, {5.8f, -3.6f, -24.0f}, 0.54f, 0.72f);
             break;
+        case WeaponId::Satchel:
+            append_vm_box(mesh, {3.4f, -6.4f, -15.5f}, {6.8f, -2.8f, -9.5f}, 0.04f, 0.22f);
+            append_vm_box(mesh, {4.6f, -2.8f, -13.4f}, {5.6f, -2.1f, -11.6f}, 0.54f, 0.72f);
+            break;
         case WeaponId::Mp5:
         default:
             // MP5 receiver + barrel + curved magazine + foregrip
@@ -213,6 +222,7 @@ void WeaponArsenal::reset_default_loadout() {
     grenade_primed_ = false;
     grenade_fuse_ = 3.0f;
     egon_firing_ = false;
+    active_satchels_ = 0;
 }
 
 void WeaponArsenal::reset_deathmatch_loadout() {
@@ -249,6 +259,7 @@ void WeaponArsenal::reset_deathmatch_loadout() {
     grenade_primed_ = false;
     grenade_fuse_ = 3.0f;
     egon_firing_ = false;
+    active_satchels_ = 0;
 }
 
 void WeaponArsenal::select_weapon(WeaponId id) {
@@ -270,6 +281,30 @@ void WeaponArsenal::select_weapon(WeaponId id) {
     grenade_primed_ = false;
     grenade_fuse_ = 3.0f;
     egon_firing_ = false;
+}
+
+bool WeaponArsenal::select_slot(u8 slot_num) {
+    if (slot_num < 1u || slot_num > 5u) return false;
+    std::vector<WeaponId> bucket;
+    for (std::size_t i = 0; i < slots_.size(); ++i) {
+        if (slots_[i].owned && kWeaponSpecs[i].hud_slot == slot_num) {
+            bucket.push_back(static_cast<WeaponId>(i));
+        }
+    }
+    if (bucket.empty()) return false;
+    std::sort(bucket.begin(), bucket.end(), [](WeaponId a, WeaponId b) {
+        return kWeaponSpecs[static_cast<std::size_t>(a)].hud_slot_pos <
+               kWeaponSpecs[static_cast<std::size_t>(b)].hud_slot_pos;
+    });
+    for (std::size_t i = 0; i < bucket.size(); ++i) {
+        if (bucket[i] == active_) {
+            const WeaponId next_id = bucket[(i + 1u) % bucket.size()];
+            select_weapon(next_id);
+            return true;
+        }
+    }
+    select_weapon(bucket.front());
+    return true;
 }
 
 void WeaponArsenal::cycle_weapon(int direction) {
@@ -298,6 +333,8 @@ bool WeaponArsenal::give_weapon(WeaponId id, int bonus_ammo) {
     if (default_add == 0 && !sp.melee) {
         if (id == WeaponId::HandGrenade) {
             default_add = 5;
+        } else if (id == WeaponId::Satchel) {
+            default_add = 2;
         } else if (id == WeaponId::Gauss || id == WeaponId::Egon) {
             default_add = 20;
         }
@@ -406,6 +443,56 @@ bool WeaponArsenal::step(
     prev_fire_ = fire_pressed;
     prev_alt_fire_ = alt_fire_pressed;
     egon_firing_ = false;
+
+    // 0. SATCHEL CHARGE (HL1 exact: LMB places charge or detonates placed charges; RMB places additional charges)
+    if (active_ == WeaponId::Satchel) {
+        if (fire_cooldown_ > 0.0f) {
+            return false;
+        }
+        if (fire_just_pressed && active_satchels_ > 0) {
+            active_satchels_ = 0;
+            fire_cooldown_ = 0.45f;
+            recoil_kick_ = 0.03f;
+            anim_state_ = 1;
+            anim_time_ = 0.0f;
+
+            out_fire.weapon = WeaponId::Satchel;
+            out_fire.projectile = ProjectileKind::Hitscan;
+            out_fire.detonate_satchels = true;
+            out_fire.explosive = true;
+            out_fire.splash_radius = 260.0f;
+            out_fire.damage_per_pellet = 150.0f;
+            out_fire.pellets = 1;
+            out_fire.fire_sound = "weapons/mine_activate.wav";
+            out_fire.hit_sound = "weapons/explode3.wav";
+            return true;
+        }
+        const bool wants_place = (fire_just_pressed && active_satchels_ == 0) || alt_just_pressed;
+        if (wants_place && slot.reserve > 0) {
+            --slot.reserve;
+            ++active_satchels_;
+            fire_cooldown_ = spec.fire_interval;
+            recoil_kick_ = 0.04f;
+            anim_state_ = 1;
+            anim_time_ = 0.0f;
+
+            out_fire.weapon = WeaponId::Satchel;
+            out_fire.projectile = ProjectileKind::SatchelCharge;
+            out_fire.is_alt_fire = alt_just_pressed;
+            out_fire.explosive = true;
+            out_fire.splash_radius = 260.0f;
+            out_fire.projectile_speed = 320.0f;
+            out_fire.fuse_seconds = 9999.0f;
+            out_fire.damage_per_pellet = 150.0f;
+            out_fire.pellets = 1;
+            out_fire.spread = 0.0f;
+            out_fire.range = 512.0f;
+            out_fire.fire_sound = "weapons/g_bounce1.wav";
+            out_fire.hit_sound = "weapons/explode3.wav";
+            return true;
+        }
+        return false;
+    }
 
     // 1. HAND GRENADE (HL1 exact: Hold LMB to cook 3.0s fuse, Release LMB to throw bouncing grenade)
     if (active_ == WeaponId::HandGrenade) {

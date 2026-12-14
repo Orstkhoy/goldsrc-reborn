@@ -22,6 +22,7 @@ void SquadBlackboard::reset() noexcept {
     trade_ = {};
     last_bark_ = {};
     bounty_ = {};
+    cleared_sectors_ = {};
 }
 
 void SquadBlackboard::report_threat(
@@ -248,6 +249,60 @@ bool SquadBlackboard::update_dm_bounty_coalition(
     return false;
 }
 
+void SquadBlackboard::report_cleared_sector(i32 scout_id, Vec3 pos_g, f32 now_s) noexcept {
+    ClearedSectorRecord* slot = nullptr;
+    ClearedSectorRecord* oldest = &cleared_sectors_[0];
+    for (auto& rec : cleared_sectors_) {
+        if (rec.active && dist3d(rec.pos_g, pos_g) <= 220.0f) {
+            slot = &rec;
+            break;
+        }
+        if (!rec.active && slot == nullptr) {
+            slot = &rec;
+        }
+        if (rec.cleared_time_s < oldest->cleared_time_s) {
+            oldest = &rec;
+        }
+    }
+    if (slot == nullptr) {
+        slot = oldest;
+    }
+    slot->pos_g = pos_g;
+    slot->cleared_time_s = now_s;
+    slot->scout_id = scout_id;
+    slot->active = true;
+}
+
+bool SquadBlackboard::is_sector_recently_cleared(
+    Vec3 pos_g,
+    f32 now_s,
+    f32 radius,
+    f32 max_age_s
+) const noexcept {
+    for (const auto& rec : cleared_sectors_) {
+        if (!rec.active) continue;
+        if ((now_s - rec.cleared_time_s) > max_age_s) continue;
+        if (dist3d(rec.pos_g, pos_g) <= radius) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::size_t SquadBlackboard::collect_cleared_sectors(
+    f32 now_s,
+    std::span<ClearedSectorRecord> out_sectors,
+    f32 max_age_s
+) const noexcept {
+    std::size_t count = 0;
+    for (const auto& rec : cleared_sectors_) {
+        if (count >= out_sectors.size()) break;
+        if (!rec.active || (now_s - rec.cleared_time_s) > max_age_s) continue;
+        out_sectors[count++] = rec;
+    }
+    return count;
+}
+
 void SquadBlackboard::tick_prune(f32 now_s) noexcept {
     for (auto& rec : threats_) {
         if (rec.active && (now_s - rec.report_time_s) > 8.0f) {
@@ -258,6 +313,11 @@ void SquadBlackboard::tick_prune(f32 now_s) noexcept {
         if (s.slot != TacticalSlot::None && now_s >= s.expire_time_s) {
             s.slot = TacticalSlot::None;
             s.bot_id = -1;
+        }
+    }
+    for (auto& cs : cleared_sectors_) {
+        if (cs.active && (now_s - cs.cleared_time_s) > 12.0f) {
+            cs.active = false;
         }
     }
     if (trade_.active && now_s >= trade_.expire_time_s) {

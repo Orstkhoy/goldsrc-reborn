@@ -171,6 +171,7 @@ public:
     [[nodiscard]] const world::WeaponArsenal& weapons() const noexcept { return weapons_; }
 
     void select_weapon(world::WeaponId id);
+    void select_weapon_slot(u8 slot_num);
     void cycle_weapon(int direction = 1);
     bool drop_active_weapon();
     bool switch_last_weapon();

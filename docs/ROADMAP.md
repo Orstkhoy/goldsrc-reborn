@@ -206,6 +206,21 @@ This document defines the exact scope, target modules, and acceptance criteria f
 
 ---
 
+### `v0.10.0.1` — Smart Bots, Coalition, Weapon Buckets & Satchel Hotfix *(Shipped)*
+- Fixed HL1 1–5 weapon bucket keybinds & multi-weapon-per-slot HUD + added usable Satchel Charge (`#26`, `#28`).
+- Fixed missing HL1 bot weapon fire sounds (Tau Cannon, Shotgun, Crossbow) and added tactical bot ALT-fire (`#27`).
+- Enforced strict DM Bounty Coalition truce out of LOS + shared cleared-sector cooperative search (`#30`).
+- Cleared active bots on game/mod switch, improved NavGraph wall clearance & ledge-jumping, and upgraded `bot_debug` (`#31`).
+
+---
+
+### `v0.10.1` — Interactive Map Vehicles & Mounted Weapons *(Planned Feature Backlog)*
+> *Queued for a future `v0.10.1` feature update (alongside additional feature additions before/alongside `v0.11.0`):*
+- **Controllable Map Vehicles (`func_tracktrain` / `func_traincontrols`):** Full player-controllable map trams/cars (e.g., `subtransit.bsp` rail car controls, speed gears, and player boarding/steering).
+- **Mounted Map Guns & Cannons (`func_tank`, `func_tankmortar`, `func_tanklaser`):** Usable map-mounted turrets, cannons, and artillery controls (e.g., `crossfire.bsp` bunker mortar/mounted weapons).
+
+---
+
 ### `v0.11.0` — Playable Half-Life 1 Campaign *(Milestone #3 — Next Up)*
 **Goal:** Playable end-to-end Half-Life 1 singleplayer campaign (`c0a0`–`c5a1`) leveraging the `v0.10.0` shared AI core for smarter HECU Marines, allies, and monsters alongside full scripted-sequence, trigger, and save/load parity.
 

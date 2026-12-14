@@ -22,7 +22,8 @@ enum class WeaponId : u32 {
     Rpg = 7,
     Gauss = 8,
     Egon = 9,
-    Count = 10
+    Satchel = 10,
+    Count = 11
 };
 
 struct WeaponSpec {
@@ -44,6 +45,8 @@ struct WeaponSpec {
     f32 spread = 0.015f;
     f32 range = 64.0f;
     f32 recoil_kick = 0.03f;
+    u8 hud_slot = 1;
+    u8 hud_slot_pos = 0;
 };
 
 struct WeaponSlotState {
@@ -57,7 +60,8 @@ enum class ProjectileKind : u8 {
     Mp5Grenade = 1,
     HandGrenade = 2,
     CrossbowBolt = 3,
-    RpgRocket = 4
+    RpgRocket = 4,
+    SatchelCharge = 5
 };
 
 struct WeaponFireEvent {
@@ -68,6 +72,7 @@ struct WeaponFireEvent {
     bool explosive = false;
     bool is_beam = false;
     bool self_zap = false;
+    bool detonate_satchels = false;
     f32 splash_radius = 0.0f;
     f32 projectile_speed = 0.0f;
     f32 fuse_seconds = 0.0f;
@@ -102,6 +107,7 @@ public:
     void reset_default_loadout();
     void reset_deathmatch_loadout();
     void select_weapon(WeaponId id);
+    bool select_slot(u8 slot_num);
     void cycle_weapon(int direction = 1);
     bool give_weapon(WeaponId id, int bonus_ammo = 0);
     bool give_ammo(WeaponId id, int amount);
@@ -137,6 +143,8 @@ public:
     [[nodiscard]] bool is_grenade_primed() const noexcept { return grenade_primed_; }
     [[nodiscard]] f32 grenade_fuse_remaining() const noexcept { return grenade_fuse_; }
     [[nodiscard]] bool is_egon_firing() const noexcept { return egon_firing_; }
+    [[nodiscard]] int active_satchels() const noexcept { return active_satchels_; }
+    void clear_active_satchels() noexcept { active_satchels_ = 0; }
 
     [[nodiscard]] WeaponId active_weapon() const noexcept { return active_; }
     [[nodiscard]] const WeaponSpec& active_spec() const noexcept { return weapon_spec(active_); }
@@ -176,6 +184,7 @@ private:
     bool grenade_primed_ = false;
     f32 grenade_fuse_ = 3.0f;
     bool egon_firing_ = false;
+    int active_satchels_ = 0;
 };
 
 } // namespace gsr::world

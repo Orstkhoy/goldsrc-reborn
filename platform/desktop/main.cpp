@@ -2098,7 +2098,11 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 } else if (wparam == VK_OEM_6) { // ']' increase FOV
                     const float f = std::clamp(state->engine->console().get_float("default_fov", 90.0f) + 5.0f, 60.0f, 120.0f);
                     state->engine->console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
-                } else if (wparam >= static_cast<WPARAM>('1') && wparam <= static_cast<WPARAM>('9')) {
+                } else if (wparam >= static_cast<WPARAM>('1') && wparam <= static_cast<WPARAM>('5')) {
+                    if (!is_repeat) {
+                        state->engine->select_weapon_slot(static_cast<gsr::u8>(wparam - static_cast<WPARAM>('0')));
+                    }
+                } else if (wparam >= static_cast<WPARAM>('6') && wparam <= static_cast<WPARAM>('9')) {
                     if (!is_repeat) {
                         state->engine->select_weapon(static_cast<gsr::world::WeaponId>(wparam - static_cast<WPARAM>('1')));
                     }
@@ -3040,7 +3044,9 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
                             engine.console().set_cvar("r_pvs", pvs ? "1" : "0");
                         } else if (sym == XK_k || sym == XK_K) {
                             engine.set_voice_push_to_talk(true);
-                        } else if (sym >= XK_1 && sym <= XK_9) {
+                        } else if (sym >= XK_1 && sym <= XK_5) {
+                            engine.select_weapon_slot(static_cast<gsr::u8>(sym - XK_0));
+                        } else if (sym >= XK_6 && sym <= XK_9) {
                             engine.select_weapon(static_cast<gsr::world::WeaponId>(sym - XK_1));
                         } else if (sym == XK_0) {
                             engine.select_weapon(gsr::world::WeaponId::Egon);

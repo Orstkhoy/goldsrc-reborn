@@ -119,6 +119,8 @@ struct CsBot {
     f32 burst_timer = 0.0f;
     int burst_shots = 0;
     f32 grenade_cooldown = 8.0f;
+    f32 alt_fire_cooldown = 0.0f;
+    f32 coalition_clear_timer = 0.0f;
     bool has_he = false;
     bool has_flash = false;
     Vec3 investigate_pos_g{};
@@ -469,6 +471,7 @@ public:
 
     [[nodiscard]] int alive_ct_bots() const noexcept;
     [[nodiscard]] int alive_t_bots() const noexcept;
+    [[nodiscard]] std::string resolve_bot_sound(std::string_view cs_sound) const;
 
 private:
     struct BotWeaponStats {
@@ -556,7 +559,6 @@ private:
     u32 rng_state_ = 0x1337C516u;
     bool deathmatch_ffa_ = false;
     std::size_t dm_spawn_cursor_ = 0u;
-    [[nodiscard]] std::string resolve_bot_sound(std::string_view cs_sound) const;
     [[nodiscard]] Vec3 pick_dm_spawn(Vec3 avoid_pos_g, f32& out_yaw) noexcept;
     bool step_bot_plant(CsBot& bot, const physics::BspCollisionWorld& col,
                         bool nearby_threat, f32 dt, CsMatchEvents& out_events);

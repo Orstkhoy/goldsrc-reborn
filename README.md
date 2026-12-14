@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.10.0)](#latest-update--v0100-next-gen-smart-bots-overhaul) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.10.0.1)](#latest-update--v0100-next-gen-smart-bots-overhaul) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -44,16 +44,16 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.10.0-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.10.0-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
-| **Linux x64** | `goldsrc-reborn-v0.10.0-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.10.0-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.10.0.1-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.10.0.1-windows-x64.zip` | Unzip and run `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Settings → Graphics Settings** |
+| **Linux x64** | `goldsrc-reborn-v0.10.0.1-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.10.0.1-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## Latest Update — `v0.10.0` (Next-Gen Smart Bots Overhaul)
+## Latest Update — `v0.10.0.1` (Smart Bots, Coalition, Weapon Buckets & Satchel Hotfix)
 - **Shared C++20 AI Core (`engine/ai/`, `gsr_ai`):** Built a zero-allocation, reusable AI core powering CS 1.6 bots, HL1 Deathmatch bots, and upcoming HL1 Campaign NPCs (`v0.11.0`): spatial-hashed `NavGraph` (up to `2,400+` floor-grounded nodes, vents/ladders/jumps, decaying danger heatmaps, CSR A*), 3-point LOS + elliptical FOV + awareness accumulator + wall-attenuated hearing, critically-damped spring aim with tracking-lag ring buffer & Ornstein-Uhlenbeck micro-sway, IAUS Utility AI, and delayed `SquadBlackboard` comms (`150–350 ms`).
 - **CS 1.6 Tactical Adapter:** Team-aware **FullBuy / Eco / ForceBuy** economy planner (Vest/Helm → Primary → Ammo → 2–3 CT Defuse Kits → HE/Flash/Smoke → Deagle), distance-banded spray/burst/tap fire discipline with counter-strafe gating, flashbang retreat/suppression, and `bot_freeze` spring-aim tracking (distinct from `bot_stop`).
 - **HL1 Deathmatch Arena Adapter + Anti-Snowball Bounty Coalition:** Two-tier utility item routing (medkits, HEV `< 20` armor spike, wall-charger channel penalties gated under fire), arena `CombatMover` & `trigger_teleport` support, and the **DM Bounty Coalition** — when any player or bot hits a runaway frag lead (`>= 8` frags with `>= 6` lead or `>= 5` streak), AI bots temporarily team up against the top fragger with a live HUD callout and shared LKP intel until dethroned!

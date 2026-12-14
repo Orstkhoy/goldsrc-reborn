@@ -135,10 +135,18 @@ struct HudStatusState {
     bool show_money = false;
     int money_amount = 800;
     std::string weapon_mode_tag; // e.g. "SILENCED", "BURST", "2X", "6X"
+    struct WeaponBucketItem {
+        std::string label;
+        std::string sprite;
+        f32 ammo_ratio = 1.0f;
+        bool active = false;
+    };
     std::vector<std::string> weapon_slots_bar;
     std::vector<std::string> weapon_slots_sprites;
     std::vector<f32> weapon_slots_ammo_ratio;
     int active_slot_bar_index = -1;
+    std::array<std::vector<WeaponBucketItem>, 5> weapon_buckets{};
+    int active_weapon_bucket = -1; // 0..4
     std::string cs_round_banner;
     int cs_round_time_s = 115;
     int cs_ct_score = 0;

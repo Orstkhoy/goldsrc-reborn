@@ -1420,7 +1420,9 @@ int run_macos_windowed(
                                     engine.console().set_cvar("r_pvs", pvs ? "1" : "0");
                                 } else if (kc == kMacKeyK) {
                                     engine.set_voice_push_to_talk(true);
-                                } else if (dig >= 1 && dig <= 9) {
+                                } else if (dig >= 1 && dig <= 5) {
+                                    engine.select_weapon_slot(static_cast<gsr::u8>(dig));
+                                } else if (dig >= 6 && dig <= 9) {
                                     engine.select_weapon(static_cast<gsr::world::WeaponId>(dig - 1));
                                 } else if (dig == 0) {
                                     engine.select_weapon(gsr::world::WeaponId::Egon);

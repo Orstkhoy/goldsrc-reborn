@@ -746,7 +746,9 @@ void Engine::register_default_cvars_and_commands() {
         }
         int slot = 1;
         try { slot = std::stoi(args[1]); } catch (...) {}
-        if (slot >= 1 && slot <= static_cast<int>(world::WeaponId::Count)) {
+        if (slot >= 1 && slot <= 5) {
+            select_weapon_slot(static_cast<u8>(slot));
+        } else if (slot >= 6 && slot <= static_cast<int>(world::WeaponId::Count)) {
             select_weapon(static_cast<world::WeaponId>(slot - 1));
         }
     }, "Switch active weapon slot (1=Crowbar, 2=9mm, 3=.357, 4=Shotgun, 5=MP5)");
@@ -1183,7 +1185,7 @@ void Engine::register_default_cvars_and_commands() {
                 team_menu_select(s);
                 return;
             }
-            select_weapon(static_cast<world::WeaponId>(s - 1));
+            select_weapon_slot(static_cast<u8>(s));
         }, "Select HUD weapon slot " + std::to_string(s));
     }
 
@@ -1583,6 +1585,12 @@ u32 Engine::set_game_folder(const std::filesystem::path& folder_path) {
     if (!std::filesystem::is_directory(resolved, ec) || ec) {
         return 0;
     }
+
+    // v0.10.0.1 (#31): Always clear existing bots & AI state when switching games/mods!
+    (void)cs_match_.kick_bots("all");
+    console_.set_cvar("bot_quota", "0");
+    projectiles_.clear();
+    weapons_.clear_active_satchels();
 
     game_folder_path_ = resolved;
     base_path_ = resolved.has_parent_path() ? resolved.parent_path() : resolved;
@@ -3614,6 +3622,18 @@ void Engine::select_weapon(world::WeaponId id) {
     upload_active_viewmodel();
 }
 
+void Engine::select_weapon_slot(u8 slot_num) {
+    if (slot_num < 1u || slot_num > 5u) {
+        return;
+    }
+    if (mod_arsenal_.is_active()) {
+        (void)mod_arsenal_.select_slot(slot_num);
+    } else {
+        (void)weapons_.select_slot(slot_num);
+    }
+    upload_active_viewmodel();
+}
+
 void Engine::cycle_weapon(int direction) {
     if (mod_arsenal_.is_active()) {
         mod_arsenal_.cycle_weapon(direction);
@@ -4030,7 +4050,8 @@ void Engine::step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc) {
         // Gravity & guidance by projectile type
         if (pr.kind == world::ProjectileKind::Mp5Grenade) {
             pr.vel_g.z -= 800.0f * dt;
-        } else if (pr.kind == world::ProjectileKind::HandGrenade) {
+        } else if (pr.kind == world::ProjectileKind::HandGrenade ||
+                   pr.kind == world::ProjectileKind::SatchelCharge) {
             pr.vel_g.z -= 600.0f * dt;
         } else if (pr.kind == world::ProjectileKind::CrossbowBolt) {
             pr.vel_g.z -= 120.0f * dt;
@@ -4084,7 +4105,8 @@ void Engine::step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc) {
                 spawn_impact_sparks(npc_hit_pos, {0.0f, 0.0f, 1.0f}, 6);
                 play_sound_auto({"weapons/xbow_hitbod1.wav", physics::BspCollisionWorld::goldsrc_to_yup(npc_hit_pos), true, 0.85f, 1.0f});
                 dead = true;
-            } else if (pr.kind == world::ProjectileKind::HandGrenade) {
+            } else if (pr.kind == world::ProjectileKind::HandGrenade ||
+                       pr.kind == world::ProjectileKind::SatchelCharge) {
                 // Bounce slightly off NPC
                 pr.pos_g = npc_hit_pos;
                 pr.vel_g = {-pr.vel_g.x * 0.35f, -pr.vel_g.y * 0.35f, pr.vel_g.z * 0.35f};
@@ -4093,7 +4115,21 @@ void Engine::step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc) {
                 dead = true;
             }
         } else if (tr.fraction < 1.0f) {
-            if (pr.kind == world::ProjectileKind::HandGrenade) {
+            if (pr.kind == world::ProjectileKind::SatchelCharge) {
+                // Satchel Charge lands and rests on the surface until remotely detonated!
+                pr.pos_g = {
+                    tr.end_pos.x + tr.plane_normal.x * 2.0f,
+                    tr.end_pos.y + tr.plane_normal.y * 2.0f,
+                    tr.end_pos.z + tr.plane_normal.z * 2.0f
+                };
+                if (tr.plane_normal.z > 0.7f) {
+                    pr.vel_g = {0.0f, 0.0f, 0.0f};
+                } else {
+                    pr.vel_g.x *= 0.25f;
+                    pr.vel_g.y *= 0.25f;
+                    pr.vel_g.z *= 0.25f;
+                }
+            } else if (pr.kind == world::ProjectileKind::HandGrenade) {
                 // HL1 bouncing grenade!
                 pr.pos_g = {
                     tr.end_pos.x + tr.plane_normal.x * 2.0f,
@@ -4293,19 +4329,33 @@ void Engine::step_sparks_and_decals(f32 dt) {
                 const f32 tg = (b.team == world::kCsTeamT) ? 0.35f : 0.75f;
                 const f32 tb = (b.team == world::kCsTeamT) ? 0.20f : 1.0f;
 
-                // Active path nodes
+                // Overhead status beacon (Red=COMBAT, Orange=STUCK, Gold=COALITION, TeamColor=NAV)
+                {
+                    const bool is_stuck = (b.stuck_timer > 0.35f);
+                    const bool is_coalition = cs_match_.ai_squad(0u).bounty().active &&
+                                              cs_match_.ai_squad(0u).bounty().target_entity_id != b.id;
+                    const f32 br = b.cached_enemy_visible ? 1.0f : (is_stuck ? 1.0f : (is_coalition ? 1.0f : tr));
+                    const f32 bg = b.cached_enemy_visible ? 0.15f : (is_stuck ? 0.50f : (is_coalition ? 0.85f : tg));
+                    const f32 bb = b.cached_enemy_visible ? 0.15f : (is_stuck ? 0.05f : (is_coalition ? 0.10f : tb));
+                    const Vec3 head_y = physics::BspCollisionWorld::goldsrc_to_yup({b.pos_g.x, b.pos_g.y, b.pos_g.z + 78.0f});
+                    emit_sprite(head_y, is_stuck ? 6.4f : 4.8f, br, bg, bb, 0.95f);
+                }
+
+                // Active path nodes with 3-point segment breadcrumbs
                 for (std::size_t pi = b.nav_path_idx; pi < b.nav_path.size(); ++pi) {
                     const Vec3 wp_g = b.nav_path[pi];
                     const Vec3 wp_y = physics::BspCollisionWorld::goldsrc_to_yup({wp_g.x, wp_g.y, wp_g.z + 16.0f});
-                    emit_sprite(wp_y, 3.6f, tr, tg, tb, 0.85f);
+                    emit_sprite(wp_y, 3.8f, tr, tg, tb, 0.88f);
                     if (pi + 1u < b.nav_path.size()) {
                         const Vec3 nxt_g = b.nav_path[pi + 1u];
-                        const Vec3 mid_y = physics::BspCollisionWorld::goldsrc_to_yup({
-                            0.5f * (wp_g.x + nxt_g.x),
-                            0.5f * (wp_g.y + nxt_g.y),
-                            0.5f * (wp_g.z + nxt_g.z) + 16.0f
-                        });
-                        emit_sprite(mid_y, 2.2f, tr, tg, tb, 0.55f);
+                        for (f32 frac : {0.25f, 0.50f, 0.75f}) {
+                            const Vec3 mid_y = physics::BspCollisionWorld::goldsrc_to_yup({
+                                wp_g.x + (nxt_g.x - wp_g.x) * frac,
+                                wp_g.y + (nxt_g.y - wp_g.y) * frac,
+                                wp_g.z + (nxt_g.z - wp_g.z) * frac + 16.0f
+                            });
+                            emit_sprite(mid_y, 2.0f, tr, tg, tb, 0.58f);
+                        }
                     }
                 }
                 // Last-known threat / investigate marker (yellow/orange)
@@ -5539,6 +5589,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         if (pr.kind == world::ProjectileKind::RpgRocket) (void)get_or_load_world_mdl("models/rpgrocket.mdl");
         else if (pr.kind == world::ProjectileKind::HandGrenade || pr.kind == world::ProjectileKind::Mp5Grenade) (void)get_or_load_world_mdl("models/w_grenade.mdl");
         else if (pr.kind == world::ProjectileKind::CrossbowBolt) (void)get_or_load_world_mdl("models/crossbow_bolt.mdl");
+        else if (pr.kind == world::ProjectileKind::SatchelCharge) (void)get_or_load_world_mdl("models/w_satchel.mdl");
     }
     rebuild_dynamic_entity_texture_atlas();
 
@@ -5854,6 +5905,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         const f32 pitch = std::atan2(vy.y, std::max(horiz, 1e-3f));
         const bool plus_x_mdl = (pr.kind == world::ProjectileKind::RpgRocket || pr.kind == world::ProjectileKind::CrossbowBolt);
         const char* pm = (pr.kind == world::ProjectileKind::RpgRocket) ? "models/rpgrocket.mdl"
+                       : (pr.kind == world::ProjectileKind::SatchelCharge) ? "models/w_satchel.mdl"
                        : ((pr.kind == world::ProjectileKind::HandGrenade || pr.kind == world::ProjectileKind::Mp5Grenade)
                               ? "models/w_grenade.mdl"
                               : "models/crossbow_bolt.mdl");
@@ -6862,7 +6914,18 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         if (is_cs_mode && !fire_ev.melee && !is_cs_nade && !mod_arsenal_.is_silenced()) {
             cs_match_.alert_sound(eye_g, cs_player_team_, 1100.0f);
         }
-        if (is_cs_nade) {
+        if (fire_ev.detonate_satchels) {
+            std::vector<ActiveProjectile> remaining;
+            remaining.reserve(projectiles_.size());
+            for (const auto& pr : projectiles_) {
+                if (pr.kind == world::ProjectileKind::SatchelCharge) {
+                    detonate_explosion(pr.pos_g, {0.0f, 0.0f, 1.0f}, pr.damage, pr.splash_radius);
+                } else {
+                    remaining.push_back(pr);
+                }
+            }
+            projectiles_ = std::move(remaining);
+        } else if (is_cs_nade) {
             auto gkind = world::CsGrenade::Kind::HE;
             if (active_mod_cls == "weapon_flashbang") gkind = world::CsGrenade::Kind::Flashbang;
             else if (active_mod_cls == "weapon_smokegrenade") gkind = world::CsGrenade::Kind::Smoke;
@@ -7821,19 +7884,15 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                     }
                 }
             }
-            // Populate dynamic 1..5 mod weapon slot bar + authentic sprite icon keys + ammo ratios
+            // Populate authentic 1..5 multi-weapon buckets + legacy flat bar for CS 1.6
             const auto owned = mod_arsenal_.owned_weapons();
             for (u8 s = 1; s <= 5; ++s) {
+                bool added_flat = false;
                 for (u32 idx : owned) {
                     const auto& d = mod_arsenal_.catalog()[idx];
                     if (d.hud_slot == s) {
-                        if (idx == mod_arsenal_.active_index()) {
-                            st.active_slot_bar_index = static_cast<int>(st.weapon_slots_bar.size());
-                        }
-                        st.weapon_slots_bar.push_back("[" + std::to_string(s) + "] " + d.display_name.substr(0, 10));
                         std::string spr = d.classname;
                         if (spr.rfind("weapon_", 0) == 0) spr = spr.substr(7);
-                        st.weapon_slots_sprites.push_back(spr);
                         f32 ratio = 1.0f;
                         if (!d.melee && d.clip_size > 0) {
                             const auto* sl = mod_arsenal_.slot_state(idx);
@@ -7843,8 +7902,22 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                                 ratio = std::clamp(static_cast<f32>(tot) / static_cast<f32>(cap), 0.0f, 1.0f);
                             }
                         }
-                        st.weapon_slots_ammo_ratio.push_back(ratio);
-                        break;
+                        const bool is_act = (idx == mod_arsenal_.active_index());
+                        if (is_act) {
+                            st.active_weapon_bucket = static_cast<int>(s - 1u);
+                        }
+                        st.weapon_buckets[static_cast<std::size_t>(s - 1u)].push_back(
+                            ui::HudStatusState::WeaponBucketItem{d.display_name.substr(0, 12), spr, ratio, is_act}
+                        );
+                        if (!added_flat) {
+                            if (is_act) {
+                                st.active_slot_bar_index = static_cast<int>(st.weapon_slots_bar.size());
+                            }
+                            st.weapon_slots_bar.push_back("[" + std::to_string(s) + "] " + d.display_name.substr(0, 10));
+                            st.weapon_slots_sprites.push_back(spr);
+                            st.weapon_slots_ammo_ratio.push_back(ratio);
+                            added_flat = true;
+                        }
                     }
                 }
             }
@@ -7861,7 +7934,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             st.muzzle_flash = weapons_.muzzle_flash_active();
             st.weapon_name = spec.display_name;
 
-            // Populate authentic HL1 weapon bucket bar (1..5) with sprites/hud.txt icon names
+            // Populate authentic HL1 1..5 multi-weapon buckets (all owned weapons grouped under their slot key!)
             static constexpr std::pair<world::WeaponId, const char*> kHl1Buckets[] = {
                 {world::WeaponId::Crowbar, "weapon_crowbar"},
                 {world::WeaponId::Handgun9mm, "weapon_9mmhandgun"},
@@ -7873,22 +7946,31 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 {world::WeaponId::Gauss, "weapon_gauss"},
                 {world::WeaponId::Egon, "weapon_egon"},
                 {world::WeaponId::HandGrenade, "weapon_handgrenade"},
+                {world::WeaponId::Satchel, "weapon_satchel"},
             };
             for (const auto& [wid, spr_name] : kHl1Buckets) {
                 const auto& wsl = weapons_.slot(wid);
                 if (!wsl.owned) continue;
                 const auto& wsp = world::weapon_spec(wid);
-                if (wid == weapons_.active_weapon()) {
-                    st.active_slot_bar_index = static_cast<int>(st.weapon_slots_bar.size());
-                }
-                st.weapon_slots_bar.push_back(std::string(wsp.display_name).substr(0, 12));
-                st.weapon_slots_sprites.push_back(spr_name);
                 f32 ratio = 1.0f;
                 if (!wsp.melee && (wsp.clip_size > 0 || wsp.max_reserve > 0)) {
                     const int tot = std::max(0, wsl.clip) + std::max(0, wsl.reserve);
                     const int cap = std::max(1, wsp.clip_size + wsp.max_reserve);
                     ratio = std::clamp(static_cast<f32>(tot) / static_cast<f32>(cap), 0.0f, 1.0f);
                 }
+                const bool is_act = (wid == weapons_.active_weapon());
+                const std::size_t b_idx = (wsp.hud_slot >= 1u && wsp.hud_slot <= 5u)
+                                              ? static_cast<std::size_t>(wsp.hud_slot - 1u)
+                                              : 0u;
+                if (is_act) {
+                    st.active_weapon_bucket = static_cast<int>(b_idx);
+                    st.active_slot_bar_index = static_cast<int>(st.weapon_slots_bar.size());
+                }
+                st.weapon_buckets[b_idx].push_back(
+                    ui::HudStatusState::WeaponBucketItem{std::string(wsp.display_name).substr(0, 12), spr_name, ratio, is_act}
+                );
+                st.weapon_slots_bar.push_back(std::string(wsp.display_name).substr(0, 12));
+                st.weapon_slots_sprites.push_back(spr_name);
                 st.weapon_slots_ammo_ratio.push_back(ratio);
             }
         }
@@ -8011,28 +8093,42 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 ") | NAV_NODES=" + std::to_string(cs_match_.nav_node_count()) +
                 " | DIFF=" + std::to_string(cs_match_.bot_settings().bot_difficulty)
             );
-            if (cs_match_.ai_squad(0u).bounty().active) {
+            const bool coal_active = cs_match_.ai_squad(0u).bounty().active;
+            const i32 coal_target = cs_match_.ai_squad(0u).bounty().target_entity_id;
+            if (coal_active) {
+                std::array<ai::ClearedSectorRecord, ai::SquadBlackboard::kMaxClearedSectors> clr{};
+                const std::size_t n_clr = cs_match_.ai_squad(0u).collect_cleared_sectors(
+                    static_cast<f32>(net_clock_s_), clr, 12.0f
+                );
                 st.debug_lines.push_back(
-                    "DM BOUNTY COALITION ACTIVE -> TARGET ID=" +
-                    std::to_string(cs_match_.ai_squad(0u).bounty().target_entity_id) +
+                    "COALITION ACTIVE -> TARGET=" + std::to_string(coal_target) +
                     " (FRAGS=" + std::to_string(cs_match_.ai_squad(0u).bounty().target_frags) +
-                    " LEAD=+" + std::to_string(cs_match_.ai_squad(0u).bounty().target_lead) + ")"
+                    " LEAD=+" + std::to_string(cs_match_.ai_squad(0u).bounty().target_lead) +
+                    " CLEARED_SECTORS=" + std::to_string(n_clr) + ")"
                 );
             }
             int shown = 0;
             for (const auto& b : bots) {
-                if (!b.alive || shown >= 6) continue;
-                char line[160];
+                if (!b.alive || shown >= 16) continue;
+                const f32 spd_xy = std::sqrt(b.vel_g.x * b.vel_g.x + b.vel_g.y * b.vel_g.y);
+                const char* state_lbl = "NAV";
+                if (b.reload_timer > 0.0f) state_lbl = "RELOAD";
+                else if (b.cached_enemy_visible) state_lbl = (coal_active && b.id != coal_target) ? "HUNT-LOS" : "COMBAT";
+                else if (coal_active && b.id != coal_target) state_lbl = "SEARCH";
+                else if (b.investigate_timer > 0.0f) state_lbl = "SOUND";
+                char line[192];
                 std::snprintf(
                     line, sizeof(line),
-                    "#%d %-10s HP:%3.0f WP:%zu/%zu %s%s",
+                    "#%-2d %-9.9s %-10.10s HP:%3.0f SPD:%3.0f WP:%2zu/%-2zu %-8s%s",
                     b.id,
                     b.name.c_str(),
+                    b.weapon_name.c_str(),
                     b.health,
+                    spd_xy,
                     b.nav_path_idx,
                     b.nav_path.size(),
-                    b.cached_enemy_visible ? "COMBAT" : (b.investigate_timer > 0.0f ? "SOUND" : "NAV"),
-                    b.stuck_timer > 0.4f ? " [STUCK]" : ""
+                    state_lbl,
+                    b.stuck_timer > 0.35f ? " [STUCK]" : ""
                 );
                 st.debug_lines.emplace_back(line);
                 ++shown;

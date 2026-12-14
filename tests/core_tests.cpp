@@ -1681,7 +1681,7 @@ void test_v088_pre090_gate() {
     // 2. Full 10-weapon arsenal + secondary alt-fire (SPAS-12 double barrel, MP5 M203, Gauss blast)
     {
         gsr::world::WeaponArsenal arsenal;
-        expect(static_cast<int>(gsr::world::WeaponId::Count) == 10, "v0.8.8: All 10 HL1 weapons registered");
+        expect(static_cast<int>(gsr::world::WeaponId::Count) >= 10, "v0.8.8: All 10+ HL1 weapons registered");
         for (int i = 0; i < static_cast<int>(gsr::world::WeaponId::Count); ++i) {
             arsenal.give_weapon(static_cast<gsr::world::WeaponId>(i), 50);
         }
@@ -4964,6 +4964,137 @@ void test_v0100_phase3_bot_adapters() {
     }
 }
 
+
+void test_v01001_bugfix_hotfix() {
+    using namespace gsr;
+
+    // 1. #26 & #28: HL1 1..5 weapon bucket selection & cycling + Satchel Charge place/detonate
+    {
+        world::WeaponArsenal ars;
+        ars.reset_deathmatch_loadout(); // Owns Crowbar (slot 1) + 9mm Handgun (slot 2)
+        expect(ars.give_weapon(world::WeaponId::Shotgun, 16), "v0.10.0.1 (#28): give SPAS-12 Shotgun");
+        expect(ars.select_slot(3u) && ars.active_weapon() == world::WeaponId::Shotgun,
+               "v0.10.0.1 (#28): key 3 selects SPAS-12 in bucket 3 even without MP5");
+
+        expect(ars.give_weapon(world::WeaponId::Mp5, 50), "v0.10.0.1 (#26): give MP5 in bucket 3");
+        expect(ars.give_weapon(world::WeaponId::Crossbow, 10), "v0.10.0.1 (#26): give Crossbow in bucket 3");
+        // Bucket 3 order: MP5 (pos 0), Shotgun (pos 1), Crossbow (pos 2). Currently on Shotgun -> next press cycles to Crossbow!
+        expect(ars.select_slot(3u) && ars.active_weapon() == world::WeaponId::Crossbow,
+               "v0.10.0.1 (#26): pressing 3 again cycles to Crossbow in bucket 3");
+        expect(ars.select_slot(3u) && ars.active_weapon() == world::WeaponId::Mp5,
+               "v0.10.0.1 (#26): pressing 3 wraps around to MP5 in bucket 3");
+
+        // Magnum shares bucket 2 with 9mm Handgun
+        expect(ars.give_weapon(world::WeaponId::Magnum357, 12), "v0.10.0.1 (#28): give .357 Magnum");
+        expect(ars.select_slot(2u) && ars.active_weapon() == world::WeaponId::Handgun9mm,
+               "v0.10.0.1 (#28): key 2 selects 9mm Handgun first");
+        expect(ars.select_slot(2u) && ars.active_weapon() == world::WeaponId::Magnum357,
+               "v0.10.0.1 (#28): second press of key 2 cycles to .357 Magnum");
+
+        // Satchel Charge in bucket 5: LMB places charge, RMB places extra charge, LMB detonates all!
+        expect(ars.give_weapon(world::WeaponId::Satchel, 3), "v0.10.0.1 (#26): give Satchel Charge");
+        expect(ars.select_slot(5u) && ars.active_weapon() == world::WeaponId::Satchel,
+               "v0.10.0.1 (#26): key 5 selects Satchel Charge");
+        world::WeaponFireEvent ev{};
+        std::string aux;
+        // Let draw cooldown expire
+        for (int i = 0; i < 10; ++i) {
+            (void)ars.step(false, false, 0.0f, true, 0.05f, ev, aux, false);
+        }
+        expect(ars.step(true, false, 0.0f, true, 0.05f, ev, aux, false) &&
+               ev.projectile == world::ProjectileKind::SatchelCharge &&
+               !ev.detonate_satchels && ars.active_satchels() == 1,
+               "v0.10.0.1 (#26): LMB places first Satchel Charge");
+        for (int i = 0; i < 15; ++i) {
+            (void)ars.step(false, false, 0.0f, true, 0.05f, ev, aux, false);
+        }
+        ev = {};
+        expect(ars.step(false, false, 0.0f, true, 0.05f, ev, aux, true) &&
+               ev.projectile == world::ProjectileKind::SatchelCharge &&
+               ars.active_satchels() == 2,
+               "v0.10.0.1 (#26): RMB places second Satchel Charge while first is active");
+        for (int i = 0; i < 15; ++i) {
+            (void)ars.step(false, false, 0.0f, true, 0.05f, ev, aux, false);
+        }
+        ev = {};
+        expect(ars.step(true, false, 0.0f, true, 0.05f, ev, aux, false) &&
+               ev.detonate_satchels && ars.active_satchels() == 0,
+               "v0.10.0.1 (#26): LMB remotely detonates all placed Satchel Charges");
+    }
+
+    // 2. #26: Multi-weapon HUD buckets render >5 weapons without truncation
+    {
+        ui::HudRenderer hud;
+        hud.begin_frame(1280.0f, 720.0f);
+        ui::HudStatusState st{};
+        st.active_weapon_bucket = 2; // Bucket 3 active with 3 weapons
+        st.weapon_buckets[0].push_back({"CROWBAR", "weapon_crowbar", 1.0f, false});
+        st.weapon_buckets[1].push_back({"9MM HANDGUN", "weapon_9mmhandgun", 1.0f, false});
+        st.weapon_buckets[1].push_back({".357 MAGNUM", "weapon_357", 0.8f, false});
+        st.weapon_buckets[2].push_back({"MP5 9MM AR", "weapon_9mmar", 0.9f, false});
+        st.weapon_buckets[2].push_back({"SPAS-12", "weapon_shotgun", 0.7f, true});
+        st.weapon_buckets[2].push_back({"CROSSBOW", "weapon_crossbow", 0.5f, false});
+        st.weapon_buckets[3].push_back({"TAU CANNON", "weapon_gauss", 1.0f, false});
+        st.weapon_buckets[4].push_back({"SATCHEL", "weapon_satchel", 0.6f, false});
+        hud.draw_goldsrc_hud(st);
+        expect(!hud.vertices().empty(), "v0.10.0.1 (#26): Multi-weapon 5-bucket HUD renders cleanly");
+    }
+
+    // 3. #27: HL1 bot weapon sounds preserved (Tau Cannon / Shotgun / Crossbow) & bot ALT-fire triggers
+    {
+        world::CsMatchSystem match;
+        match.set_deathmatch_mode(true);
+        expect(match.resolve_bot_sound("weapons/gauss2.wav") == "weapons/gauss2.wav",
+               "v0.10.0.1 (#27): DM FFA preserves Tau Cannon sound (weapons/gauss2.wav)");
+        expect(match.resolve_bot_sound("weapons/sbarrel1.wav") == "weapons/sbarrel1.wav",
+               "v0.10.0.1 (#27): DM FFA preserves Shotgun sound (weapons/sbarrel1.wav)");
+        expect(match.resolve_bot_sound("weapons/dbarrel1.wav") == "weapons/dbarrel1.wav",
+               "v0.10.0.1 (#27): DM FFA preserves Shotgun ALT double-barrel sound");
+        expect(match.resolve_bot_sound("weapons/xbow_fire1.wav") == "weapons/xbow_fire1.wav",
+               "v0.10.0.1 (#27): DM FFA preserves Crossbow sound");
+        expect(match.resolve_bot_sound("weapons/ak47-1.wav") == "weapons/hks1.wav",
+               "v0.10.0.1 (#27): DM FFA still remaps CS-only AK-47 sound to HL1 MP5");
+    }
+
+    // 4. #30: DM Bounty Coalition strict truce out of LOS + shared cleared-sector search
+    {
+        ai::SquadBlackboard sq;
+        sq.report_cleared_sector(1, {100.0f, 100.0f, 36.0f}, 10.0f);
+        expect(sq.is_sector_recently_cleared({150.0f, 120.0f, 36.0f}, 12.0f),
+               "v0.10.0.1 (#30): SquadBlackboard tracks recently cleared coalition sector");
+        expect(!sq.is_sector_recently_cleared({900.0f, 900.0f, 36.0f}, 12.0f),
+               "v0.10.0.1 (#30): Distant uncleared sector is not marked cleared");
+        expect(!sq.is_sector_recently_cleared({150.0f, 120.0f, 36.0f}, 25.0f),
+               "v0.10.0.1 (#30): Cleared sector expires after max_age_s");
+
+        // Two coalition bots facing each other while player (id=0) is the bounty target & dead/out-of-LOS:
+        // Neither coalition bot should damage or kill the other!
+        world::CsMatchSystem match;
+        match.set_deathmatch_mode(true);
+        match.set_bot_difficulty(3);
+        match.set_bot_quota(2, world::kCsTeamCT);
+        match.set_player_match_stats(12, 6, "Leader"); // Triggers bounty on player id=0!
+        physics::BspCollisionWorld empty_col;
+        world::CsMatchEvents ev{};
+        // Step with player_alive=false (out of LOS) for 2 seconds: bots must hold truce and report cleared sectors!
+        for (int i = 0; i < 40; ++i) {
+            match.step_bots(empty_col, {5000.0f, 5000.0f, 36.0f}, {5000.0f, 5000.0f, 90.0f},
+                            world::kCsTeamCT, false, false, 0.05f, ev);
+        }
+        bool both_unharmed = (match.bots().size() == 2u);
+        for (const auto& b : match.bots()) {
+            if (!b.alive || b.health < 99.0f) both_unharmed = false;
+        }
+        expect(match.ai_squad(0u).bounty().active && match.ai_squad(0u).bounty().target_entity_id == 0,
+               "v0.10.0.1 (#30): Bounty coalition activates on runaway player leader");
+        expect(both_unharmed,
+               "v0.10.0.1 (#30): Coalition bots hold strict truce and do not shoot each other out of LOS");
+        std::array<ai::ClearedSectorRecord, ai::SquadBlackboard::kMaxClearedSectors> cleared{};
+        expect(match.ai_squad(0u).collect_cleared_sectors(10.0f, cleared, 12.0f) > 0u,
+               "v0.10.0.1 (#30): Coalition bots report cleared sectors while searching for hidden leader");
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -5017,10 +5148,11 @@ int main() {
     test_v0971_deathmatch_multiplayer_and_spectator_hotfix();
     test_v0100_shared_ai_core();
     test_v0100_phase3_bot_adapters();
+    test_v01001_bugfix_hotfix();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.10.0 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.10.0.1 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

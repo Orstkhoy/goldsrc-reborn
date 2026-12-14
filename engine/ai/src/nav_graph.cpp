@@ -172,12 +172,20 @@ void NavGraph::build_from_bsp(
             const i32 existing = nearest_node(grounded, nullptr, step * 0.65f);
             if (existing >= 0) continue;
 
-            // Verify hull sweep from cur_pos -> grounded (Standing or Ducked).
+            // Verify hull sweep from cur_pos -> grounded (Standing or Ducked) with strict wall clearance.
             const u32 hull = crouch_only ? 3u : 1u;
             const Vec3 lift_a{cur_pos.x, cur_pos.y, cur_pos.z + std::max(18.0f, dz + 8.0f)};
             const Vec3 lift_b{grounded.x, grounded.y, grounded.z + 18.0f};
             const auto sweep = world.trace_hull(lift_a, lift_b, hull);
-            if (sweep.start_solid || sweep.fraction < 0.92f) continue;
+            if (sweep.start_solid || sweep.all_solid || sweep.fraction < 0.98f) continue;
+            if (dz <= 18.0f && dz >= -18.0f) {
+                const auto low_sweep = world.trace_hull(
+                    {cur_pos.x, cur_pos.y, cur_pos.z + 4.0f},
+                    {grounded.x, grounded.y, grounded.z + 4.0f},
+                    hull
+                );
+                if (low_sweep.start_solid || low_sweep.all_solid || low_sweep.fraction < 0.96f) continue;
+            }
 
             NavNode n{};
             n.origin_g = grounded;
@@ -239,7 +247,15 @@ void NavGraph::build_from_bsp(
                         const Vec3 p_a{a.x, a.y, a.z + std::max(18.0f, dz_ab + 6.0f)};
                         const Vec3 p_b{b.x, b.y, b.z + 18.0f};
                         const auto tr = world.trace_hull(p_a, p_b, hull);
-                        if (tr.start_solid || tr.fraction < 0.94f) continue;
+                        if (tr.start_solid || tr.all_solid || tr.fraction < 0.98f) continue;
+                        if (dz_ab <= 18.0f && dz_ab >= -18.0f) {
+                            const auto low_tr = world.trace_hull(
+                                {a.x, a.y, a.z + 4.0f},
+                                {b.x, b.y, b.z + 4.0f},
+                                hull
+                            );
+                            if (low_tr.start_solid || low_tr.all_solid || low_tr.fraction < 0.96f) continue;
+                        }
 
                         NavEdge e{};
                         e.to_node = j;

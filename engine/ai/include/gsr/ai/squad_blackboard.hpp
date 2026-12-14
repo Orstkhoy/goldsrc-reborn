@@ -80,10 +80,19 @@ struct TradeOpportunity {
     f32 expire_time_s = -100.0f;
 };
 
+// Shared negative-intel record: a coalition scout checked this area and confirmed the target is not here.
+struct ClearedSectorRecord {
+    Vec3 pos_g{};
+    f32 cleared_time_s = -100.0f;
+    i32 scout_id = -1;
+    bool active = false;
+};
+
 class SquadBlackboard {
 public:
     static constexpr std::size_t kMaxThreats = 8;
     static constexpr std::size_t kMaxSlots = 8;
+    static constexpr std::size_t kMaxClearedSectors = 16;
     static constexpr f32 kCommsDelayMinS = 0.15f;
     static constexpr f32 kCommsDelayMaxS = 0.35f;
     static constexpr f32 kGrenadeFlushMinStationaryS = 1.5f;
@@ -145,11 +154,26 @@ public:
 
     [[nodiscard]] const BountyCoalitionState& bounty() const noexcept { return bounty_; }
 
+    // Coalition cooperative search: report & query recently cleared ("target not here") sectors.
+    void report_cleared_sector(i32 scout_id, Vec3 pos_g, f32 now_s) noexcept;
+    [[nodiscard]] bool is_sector_recently_cleared(
+        Vec3 pos_g,
+        f32 now_s,
+        f32 radius = 260.0f,
+        f32 max_age_s = 12.0f
+    ) const noexcept;
+    [[nodiscard]] std::size_t collect_cleared_sectors(
+        f32 now_s,
+        std::span<ClearedSectorRecord> out_sectors,
+        f32 max_age_s = 12.0f
+    ) const noexcept;
+
     void tick_prune(f32 now_s) noexcept;
 
 private:
     std::array<SquadThreatRecord, kMaxThreats> threats_{};
     std::array<SlotReservation, kMaxSlots> slots_{};
+    std::array<ClearedSectorRecord, kMaxClearedSectors> cleared_sectors_{};
     TradeOpportunity trade_{};
     BarkRecord last_bark_{};
     BountyCoalitionState bounty_{};

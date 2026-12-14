@@ -6,6 +6,23 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 ---
 
 
+## v0.10.0.1 — Smart Bots, Coalition, Weapon Slots & Satchel Hotfix (fixes #26, #27, #28, #30, #31)
+- **HL1 Multi-Weapon 1–5 Bucket HUD & Keybinds (`#26`, `#28`):**
+  - Replaced sequential weapon-index keybinding with authentic Half-Life 1 5-bucket slot selection (`WeaponArsenal::select_slot(1..5)`): Slot 1 (Crowbar), Slot 2 (9mm Handgun / .357 Magnum), Slot 3 (MP5 / SPAS-12 / Crossbow), Slot 4 (RPG / Tau Cannon / Gluon Gun), Slot 5 (Hand Grenade / Satchel Charge). Pressing a slot key repeatedly cycles owned weapons inside that bucket.
+  - Upgraded `HudRenderer` weapon bar to render all 5 numbered buckets and stack every owned weapon in the active bucket vertically instead of truncating at 5 total weapons.
+- **Usable Satchel Charge (`#26`):**
+  - Added `WeaponId::Satchel` (`weapon_satchel`) and `ProjectileKind::SatchelCharge` — `LMB` places a charge (or remotely detonates all placed charges with explosive splash damage) and `RMB` places additional charges before detonation.
+- **Bot ALT-Fire & Authentic HL1 Bot Weapon Sounds (`#27`):**
+  - Fixed `CsMatchSystem::resolve_bot_sound()` overwriting HL1 weapon sounds (`weapons/gauss2.wav`, `weapons/sbarrel1.wav`, `weapons/xbow_fire1.wav`, etc.) with `weapons/hks1.wav`.
+  - Added tactical bot ALT-fire for HL1 Shotgun (double-barrel `weapons/dbarrel1.wav`), MP5 (M203 underbarrel grenade `weapons/glauncher.wav`), Tau Cannon (charged blast `weapons/electro4.wav`), Crossbow (scoped precision), and CS Glock/FAMAS (3-round burst).
+- **DM Bounty Coalition Strict Truce & Cooperative Search (`#30`):**
+  - Enforced a strict coalition truce in both LOS scans and cached target tracking so coalition bots never kill each other even when the runaway leader is out of sight.
+  - Added shared cleared-sector negative intel (`SquadBlackboard::report_cleared_sector` / `is_sector_recently_cleared`) so coalition bots fan out and sweep uncleared sectors together while converging on shared LKP sightings.
+- **Game Switch Bot Cleanup, Wall/Ledge Navigation & Upgraded `bot_debug` (`#31`):**
+  - `Engine::set_game_folder()` now immediately kicks all active bots and resets `bot_quota` to `0` when changing games/mods.
+  - Tightened `NavGraph` hull edge clearance (`>= 0.98f` + low-height walk sweep), added bot ledge-jumping (`vel_g.z = 275 u/s`), 2-pass corner wall sliding, 4-ray obstacle steering, and reachable-node stuck recovery.
+  - Improved `bot_debug` HUD (up to 16 bots with weapon, speed, state, and coalition cleared-sector count) and 3D overlay (overhead status beacons and denser path breadcrumbs).
+
 ## v0.10.0 — Next-Gen Smart Bots Overhaul
 
 ### Added

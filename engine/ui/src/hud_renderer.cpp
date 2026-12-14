@@ -1196,8 +1196,92 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         }
     }
 
-    // Authentic GoldSrc 1..5 Weapon Bucket Selector (renders real sprites/hud.txt 640hud*.spr icons!)
-    if (!hide_alive_hud && !state.weapon_slots_bar.empty()) {
+    // Authentic GoldSrc 1..5 Multi-Weapon Bucket Selector (supports multiple weapons per slot key 1..5!)
+    bool has_bucket_items = false;
+    for (const auto& bk : state.weapon_buckets) {
+        if (!bk.empty()) { has_bucket_items = true; break; }
+    }
+    if (!hide_alive_hud && has_bucket_items) {
+        const f32 active_w = 156.0f * ui_s;
+        const f32 compact_w = 38.0f * ui_s;
+        const f32 gap_w = 6.0f * ui_s;
+        f32 total_w = 0.0f;
+        for (std::size_t b = 0; b < 5u; ++b) {
+            const bool is_act = (static_cast<int>(b) == state.active_weapon_bucket);
+            total_w += (is_act ? active_w : compact_w) + (b + 1u < 5u ? gap_w : 0.0f);
+        }
+        f32 ix = (screen_w_ - total_w) * 0.5f;
+        const f32 sy = state.is_multiplayer ? 46.0f * ui_s : 14.0f * ui_s;
+        const f32 hdr_h = 22.0f * ui_s;
+        for (std::size_t b = 0; b < 5u; ++b) {
+            const auto& items = state.weapon_buckets[b];
+            const bool is_act = (static_cast<int>(b) == state.active_weapon_bucket);
+            const bool has_any = !items.empty();
+            const f32 bw = is_act ? active_w : compact_w;
+            const std::string bucket_spr = "bucket" + std::to_string(b + 1u);
+
+            draw_rect(ix, sy, bw, hdr_h, 0.02f, 0.025f, 0.02f, is_act ? 0.72f : (has_any ? 0.44f : 0.22f));
+            draw_rect(ix, sy, bw, 1.2f * ui_s, kAmbR, kAmbG, kAmbB, is_act ? 0.94f : (has_any ? 0.48f : 0.18f));
+            draw_rect(ix, sy + hdr_h - 1.2f * ui_s, bw, 1.2f * ui_s, kAmbR, kAmbG, kAmbB, is_act ? 0.94f : (has_any ? 0.48f : 0.18f));
+            if (const auto* bspr = find_hud_sprite(bucket_spr)) {
+                const f32 bsc = (hdr_h - 4.0f * ui_s) / std::max<f32>(1.0f, static_cast<f32>(bspr->height));
+                draw_hud_sprite(bucket_spr, ix + 5.0f * ui_s, sy + 2.0f * ui_s, bsc,
+                                kAmbR, kAmbG, kAmbB, is_act ? 0.98f : (has_any ? 0.65f : 0.25f));
+            } else {
+                draw_text(ix + 8.0f * ui_s, sy + 4.5f * ui_s, 0.70f * ui_s,
+                          std::to_string(b + 1u), kAmbR, kAmbG, kAmbB, is_act ? 0.98f : (has_any ? 0.72f : 0.28f));
+            }
+            // Show small item-count pips on buckets holding multiple weapons
+            if (items.size() > 1u) {
+                const std::string cnt = "x" + std::to_string(items.size());
+                draw_text(ix + bw - 18.0f * ui_s, sy + 6.0f * ui_s, 0.50f * ui_s,
+                          cnt, kAmbR, kAmbG, kAmbB, is_act ? 0.90f : 0.62f);
+            }
+
+            if (is_act && has_any) {
+                f32 card_y = sy + hdr_h + 3.0f * ui_s;
+                const f32 card_h = 44.0f * ui_s;
+                for (const auto& item : items) {
+                    const f32 bg_a = item.active ? 0.72f : 0.44f;
+                    const f32 bd_a = item.active ? 0.94f : 0.36f;
+                    const f32 fg_a = item.active ? 0.98f : 0.58f;
+                    draw_rect(ix, card_y, bw, card_h, 0.02f, 0.025f, 0.02f, bg_a);
+                    draw_rect(ix, card_y, bw, 1.4f * ui_s, kAmbR, kAmbG, kAmbB, bd_a);
+                    draw_rect(ix, card_y + card_h - 1.4f * ui_s, bw, 1.4f * ui_s, kAmbR, kAmbG, kAmbB, bd_a);
+                    draw_rect(ix, card_y, 1.4f * ui_s, card_h, kAmbR, kAmbG, kAmbB, bd_a);
+                    draw_rect(ix + bw - 1.4f * ui_s, card_y, 1.4f * ui_s, card_h, kAmbR, kAmbG, kAmbB, bd_a);
+
+                    const f32 ammo_r = std::clamp(item.ammo_ratio, 0.0f, 1.0f);
+                    draw_rect(ix + 5.0f * ui_s, card_y + 4.0f * ui_s, (bw - 10.0f * ui_s) * ammo_r, 2.8f * ui_s,
+                              ammo_r > 0.25f ? 0.22f : kRedR, ammo_r > 0.25f ? 0.86f : kRedG, ammo_r > 0.25f ? 0.30f : kRedB,
+                              item.active ? 0.92f : 0.52f);
+
+                    bool drew_sprite = false;
+                    if (!item.sprite.empty()) {
+                        if (const auto* wspr = find_hud_sprite(item.sprite)) {
+                            const f32 max_w = bw - 14.0f * ui_s;
+                            const f32 max_h = card_h - 14.0f * ui_s;
+                            const f32 scale = std::min(max_w / std::max<f32>(1.0f, static_cast<f32>(wspr->width)),
+                                                       max_h / std::max<f32>(1.0f, static_cast<f32>(wspr->height)));
+                            const f32 sw = static_cast<f32>(wspr->width) * scale;
+                            const f32 sh = static_cast<f32>(wspr->height) * scale;
+                            draw_hud_sprite(item.sprite, ix + (bw - sw) * 0.5f, card_y + 8.0f * ui_s + (max_h - sh) * 0.5f,
+                                            scale, kAmbR, kAmbG, kAmbB, fg_a);
+                            drew_sprite = true;
+                        }
+                    }
+                    if (!drew_sprite) {
+                        const f32 ts = 0.58f * ui_s;
+                        std::string label = item.label;
+                        if (label.size() > 14u) label = label.substr(0, 12u) + "..";
+                        draw_text(ix + 7.0f * ui_s, card_y + 17.0f * ui_s, ts, label, kAmbR, kAmbG, kAmbB, fg_a);
+                    }
+                    card_y += card_h + 3.0f * ui_s;
+                }
+            }
+            ix += bw + gap_w;
+        }
+    } else if (!hide_alive_hud && !state.weapon_slots_bar.empty()) {
         const std::size_t n = std::min<std::size_t>(state.weapon_slots_bar.size(), 5u);
         const f32 active_w = 152.0f * ui_s;
         const f32 compact_w = 34.0f * ui_s;
