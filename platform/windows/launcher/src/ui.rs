@@ -409,7 +409,15 @@ impl LauncherApp {
             ];
             for (tab, label) in tabs {
                 let selected = self.active_tab == tab;
-                if ui.selectable_label(selected, RichText::new(label).strong()).clicked() {
+                let tab_color = if selected {
+                    theme::AMBER
+                } else {
+                    theme::TEXT_SECONDARY
+                };
+                if ui
+                    .selectable_label(selected, RichText::new(label).strong().color(tab_color))
+                    .clicked()
+                {
                     self.active_tab = tab;
                     if tab == ActiveTab::DiagnosticsAndLogs {
                         self.refresh_log_contents();

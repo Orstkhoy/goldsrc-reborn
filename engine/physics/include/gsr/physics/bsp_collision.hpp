@@ -16,6 +16,14 @@ inline constexpr i32 kContentsLava   = -5;
 inline constexpr i32 kContentsSky    = -6;
 inline constexpr i32 kContentsLadder = -16;
 
+namespace NavSolidFlags {
+inline constexpr u8 kDefault   = 0u;                           // Unclassified/legacy dynamic solid
+inline constexpr u8 kDoor      = static_cast<u8>(1u << 0u);    // func_door / func_door_rotating / momentary_door
+inline constexpr u8 kBreakable = static_cast<u8>(1u << 1u);    // Destructible func_breakable (glass/vent/crate)
+inline constexpr u8 kStatic    = static_cast<u8>(1u << 2u);    // Solid func_wall / unbreakable glass / chargers (walkable top, solid sides)
+inline constexpr u8 kPlatform  = static_cast<u8>(1u << 3u);    // func_plat / func_train / func_tracktrain
+} // namespace NavSolidFlags
+
 struct DynamicSolidBox {
     Vec3 mins_goldsrc{};
     Vec3 maxs_goldsrc{};
@@ -24,6 +32,7 @@ struct DynamicSolidBox {
     Vec3 hull_offset_goldsrc{};  // World-space offset of submodel's local clip hull
     Vec3 hull_pivot_goldsrc{};   // Pivot in local submodel space for yaw rotation
     f32 hull_yaw_radians = 0.0f; // CCW yaw around GoldSrc +Z (used by func_tracktrain)
+    u8 nav_flags = NavSolidFlags::kDefault; // Classification for NavGraph (doors/breakables vs solid glass/walls)
 };
 
 struct VolumeBox {
@@ -56,6 +65,8 @@ public:
     void set_ladder_volumes(std::vector<VolumeBox> volumes);
 
     [[nodiscard]] bool valid() const noexcept { return valid_; }
+    [[nodiscard]] const std::vector<DynamicSolidBox>& dynamic_solids() const noexcept { return dynamic_solids_; }
+    [[nodiscard]] const std::vector<VolumeBox>& ladder_volumes() const noexcept { return ladder_volumes_; }
     [[nodiscard]] i32 point_contents(Vec3 point_goldsrc, u32 hull_index = 1) const noexcept;
     [[nodiscard]] bool is_in_water(Vec3 point_goldsrc) const noexcept;
     [[nodiscard]] bool is_touching_ladder(Vec3 origin_goldsrc, u32 hull_index = 1) const noexcept;

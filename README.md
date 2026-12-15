@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.10.2.1)](#latest-update--v01021-windows-launcher-ffi-dx12-lighting-kill-log--scoreboard-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.10.2.2)](#latest-update--v01022-multiplayer-bot-navgraph-audio--launcher-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -44,28 +44,28 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.10.2.1-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.10.2.1-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Graphics & Config** |
-| **Linux x64** | `goldsrc-reborn-v0.10.2.1-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.10.2.1-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.10.2.2-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan 1.1+) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.10.2.2-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Graphics & Config** |
+| **Linux x64** | `goldsrc-reborn-v0.10.2.2-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.10.2.2-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## Latest Update — `v0.10.2.1` (Windows Launcher FFI, DX12 Lighting, Kill Log & Scoreboard Hotfix)
-- **Windows Launcher Direct FFI ABI Fix & CI Self-Test:** Fixed all 4 mismatched `extern "C"` signatures in `platform/windows/launcher/src/ffi.rs` (eliminating the `0xC0000005` startup crash in `goldsrc_launcher.exe`), added `--self-test` executed against `gsr_engine_ffi.dll` in Windows CI, and added `tools/check_ffi_abi.py` + `tools/bump_version.py`.
-- **CS Coalition Isolation & Full Bot Teardown (`#32`):** Strictly restricted Anti-Snowball Bounty Coalition to Half-Life 1 Deathmatch (`valve`), and fully cleared bots, `SquadBlackboard` state, death memory, and `bot_quota` across `unload_world()`, map switches, and mod switches.
-- **DirectX 12 & BSP30 Lightmap Artifact Fix (`#33`):** Mapped `hlrad`-shadowed opaque faces in lit BSPs to black instead of fullbright white (eliminating bright floor slivers on `de_dust2.bsp`), composited multi-lightstyle faces (`styles[0..3]`), added dynamic atlas growth, and hardened DX12 lightmap row-pitch uploads + mip-0 clamped sampling.
-- **Authentic GoldSrc Kill Log (`#34`) & Live Scoreboard Updates (`#35`):** Redesigned the top-right kill feed using original `sprites/hud.txt` `d_*` weapon + `d_headshot` icons with right-aligned non-clipping layout and reset on map/mod switch; wired live bot kills/deaths into sorted scoreboards and enabled the `TAB` scoreboard for Half-Life 1 Deathmatch (`BOT` tags + active Bounty target indicator).
+## Latest Update — `v0.10.2.2` (Multiplayer, Bot NavGraph, Audio & Launcher Hotfix)
+- **Windows Launcher Relaunch, HL1 Direct Launch & UI Contrast (`#36`):** Fixed Win32 window-class, Raw Input, timer, and cursor re-entry cleanup in `platform/desktop/main.cpp` so `goldsrc_launcher.exe` can launch, exit, and relaunch games cleanly without exit code `1`; fixed `--game=valve` dropping Half-Life into the old in-engine launcher UI instead of Half-Life's title screen; improved inactive tab text contrast in `goldsrc_launcher.exe`.
+- **Indoor & Walkable-Glass Bot `NavGraph` Overhaul (`#40`):** Added ceiling-aware multi-height floor probing and sweeps for low-ceiling indoor corridors/doorways and walkable glass (`NavSolidFlags::kStatic`/`kDoor`/`kBreakable`), explicit `ladder_volumes()` seeding/top-dismount linking, indoor entity seeding (`info_node`, teleporters, pickups, `func_plat`, `64u` grid / `4096` node budget), and nearest-first `collect_debug_edges()` sorting (fixing `datacore.bsp` and reaching 100% target coverage on 11/12 official HL1 DM maps).
+- **Tau Cannon ALT & Gluon Gun Looping Audio Fix (`#41`):** Prevented one-shot playback of GoldSrc `'cue '`-marked WAVs from looping indefinitely in `AudioEngine::play()`, and added tracked `gauss_charge_voice_` and `egon_beam_voice_` loop handles that stop immediately on fire release, ammo depletion, weapon switch, death, menu/console open, or world unload.
 
 > **Up Next:** **`v0.10.3`** (controllable map vehicles like `subtransit.bsp` & mounted map guns/cannons like `crossfire.bsp`) and **`v0.11.0 — Playable Half-Life 1 Campaign`** (`c0a0`–`c5a1`), including HECU Marines, Scientists, Barneys, and Xen monsters on the Shared AI Core! See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
 
 <details>
-<summary><strong>Previous Releases (v0.9.0 – v0.10.2)</strong> — click to expand</summary>
+<summary><strong>Previous Releases (v0.9.0 – v0.10.2.1)</strong> — click to expand</summary>
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v0.10.2.1`** | Windows launcher Direct FFI ABI crash fix & `--self-test` + `check_ffi_abi.py`, CS coalition isolation & bot teardown (`#32`), DX12/BSP30 lightmap sliver fix (`#33`), authentic `sprites/hud.txt` `d_*` kill log (`#34`), and live bot-kill & HL1 DM `TAB` scoreboards (`#35`) |
 | **`v0.10.2`** | Smart Bots tactical upgrades & detailed `NavGraph` map learning (`bot_debug 1/2/3`, Sector Callouts, AI Brain Inspector, anti-pattern death memory, CS utility lineups, HL1 DM item timing/bunker rush/satchel traps), static MSVC CRT & Bots tab in Windows/Android launchers |
 | **`v0.10.1`** | Kotlin + Jetpack Compose Android Launcher, Rust `eframe`/`egui` Windows Launcher (`goldsrc_launcher.exe`), and `gsr_engine_ffi` C-ABI Direct FFI |
 | **`v0.10.0.2`** | Full-Engine Hardening, RHI, Physics & Netcode Hotfix: security/RCON/relay hardening, DX12/Metal/Vulkan RHI fixes, real-time audio safety, Hull 2 & `base_velocity_` carry, `NavGraph` & world lifecycle parity |

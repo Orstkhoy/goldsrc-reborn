@@ -6,6 +6,21 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 ---
 
 
+## v0.10.2.2 — Multiplayer, Bot NavGraph, Audio & Launcher Hotfix (fixes #36, #40, #41)
+- **Windows Launcher In-Process Relaunch, Half-Life Direct Launch & UI Contrast (`#36` — `platform/desktop/main.cpp`, `platform/windows/launcher/`):**
+  - Fixed Win32 window-class (`UnregisterClassW` + `ERROR_CLASS_ALREADY_EXISTS`), Raw Input (`RIDEV_REMOVE`), `WM_DESTROY` / `WM_QUIT`, cursor/clip, `Win32MicCapture::stop()`, and `thread_local` high-res timer teardown so stopping a game and relaunching in `goldsrc_launcher.exe` succeeds repeatedly instead of exiting with code `1`.
+  - Tracked explicit `--game=<mod>` CLI arguments in `gsr_desktop_entry` so launching Half-Life (`--game=valve`) from `goldsrc_launcher.exe` opens Half-Life's `Page::Main` title screen directly (matching `cstrike`), while standalone `goldsrc_reborn.exe` without `--game=` still opens the built-in launcher.
+  - Fixed dark-on-dark inactive tab text contrast (`theme::TEXT_SECONDARY` and `widgets.active.fg_stroke = TEXT_PRIMARY`) in `goldsrc_launcher.exe` and added a consecutive 2-launch re-entry check to `--self-test`.
+- **Indoor & Walkable-Glass Bot `NavGraph` Fixes (`#40` — `engine/ai/`, `engine/physics/`, `engine/world/`):**
+  - Added `NavSolidFlags` (`kDoor`, `kBreakable`, `kStatic`, `kPlatform`) on `DynamicSolidBox` and exposed `BspCollisionWorld::dynamic_solids()` / `ladder_volumes()` so `NavGraph` walks on top of static glass/grate surfaces (`func_wall`, unbreakable `func_breakable`) while treating closed doors (`kDoor`) and destructible panes (`kBreakable`) as traversable and static glass walls as solid barriers.
+  - Replaced fixed `+24/+42u` ground probing and unconditional `+18u` sweeps with adaptive ceiling-aware multi-height probing, ceiling-safe sweeps (`+2u` flat, `+18u` step-up, crouch fallback), closed-door step-past, and explicit `ladder_volumes()` bottom/rung/top-dismount seeding and bidirectional `kLadder` linking.
+  - Seeded `CsMatchSystem::build_nav_graph()` from indoor entities (`info_player_coop`, `info_teleport_destination`, `info_node`, `weapon_*`, `item_*`, `ammo_*`, `func_plat`/`func_platrot`) using `grid_step = 64u` and `max_nodes = 4096`.
+  - Sorted `NavGraph::collect_debug_edges()` nearest-first and preserved one-way high-to-low edges so `bot_debug 2` immediately displays indoor nodes around the player instead of consuming its draw budget on distant edges through walls.
+- **Tau Cannon ALT & Gluon Gun Looping Audio Fix (`#41` — `engine/audio/`, `engine/world/src/weapons.cpp`, `engine/runtime/`):**
+  - Fixed `AudioEngine::play()` auto-looping any GoldSrc `'cue '`-marked WAV on one-shot playback (`slot->loop = desc.loop;`), preventing permanent leaked voices from player, bot, and remote weapon SFX while keeping `clip.loop_start_sample` seamless when `desc.loop == true`.
+  - Added `AudioEngine::set_voice_pitch()`, `is_voice_active()`, `WeaponArsenal::cancel_active_actions()`, and tracked `gauss_charge_voice_` / `egon_beam_voice_` handles in `Engine` that stop cleanly on fire release, ammo empty, weapon switch, death, menu/console open, disconnect, map load/unload, save load, or mod switch.
+- **Tests & Version (`tests/core_tests.cpp`, Android `versionCode = 51`):** Added `test_v01022_multiplayer_bot_hotfix()` covering in-process FFI relaunch, cue-marked WAV one-shot retirement vs explicit loop, Tau Cannon ALT / Gluon Gun tracked loop teardown, walkable glass under `80u` low ceiling, ladder `kLadder` linking, nearest-first `collect_debug_edges()`, and indoor entity seeding.
+
 ## v0.10.2.1 — Bugfix & Stability Hotfix (fixes #32, #33, #34, #35)
 - **Windows Rust Launcher Direct FFI ABI Fix & CI Self-Test (`platform/windows/launcher/`, `.github/workflows/`):**
   - Aligned all four mismatched `extern "C"` declarations in `ffi.rs` (`gsr_ffi_probe_mod`, `gsr_ffi_default_launch_options`, `gsr_ffi_run_headless_smoke`, `gsr_ffi_launch_desktop`) and their callers (`steam_discovery.rs`, `ui.rs`) with `engine/runtime/include/gsr/runtime/engine_ffi.h`, fixing the instant `0xC0000005` startup crash in `goldsrc_launcher.exe`.

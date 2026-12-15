@@ -30,6 +30,8 @@ struct SoundPlayDesc {
     f32 pitch = 1.0f;
     f32 min_distance = 72.0f;
     f32 max_distance = 1100.0f;
+    // Must be true to loop; embedded WAV 'cue ' loop_start_sample is honored only when loop == true
+    // so one-shot playback of cue-marked WAVs (e.g. bot/weapon SFX) never leaks an infinite voice.
     bool loop = false;
 };
 
@@ -73,6 +75,8 @@ public:
 
     // Plays a registered clip (or returns 0 if clip not found).
     u32 play(const SoundPlayDesc& desc);
+    void set_voice_pitch(u32 handle, f32 pitch);
+    [[nodiscard]] bool is_voice_active(u32 handle) const;
     void stop_voice(u32 handle);
     void stop_all();
     [[nodiscard]] u32 active_voice_count() const;

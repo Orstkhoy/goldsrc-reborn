@@ -3634,6 +3634,22 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
              ent.kind == BrushEntityKind::Pendulum) &&
             (std::abs(ent.rot_axis.x) > 0.5f || std::abs(ent.rot_axis.y) > 0.5f) &&
             std::abs(ent.travel_distance * ent.progress) > 0.5f;
+        u8 nav_flags = physics::NavSolidFlags::kStatic;
+        if (ent.kind == BrushEntityKind::Door ||
+            ent.kind == BrushEntityKind::DoorRotating ||
+            ent.kind == BrushEntityKind::MomentaryDoor) {
+            nav_flags = physics::NavSolidFlags::kDoor;
+        } else if (ent.kind == BrushEntityKind::Breakable) {
+            const bool trigger_only = (ent.spawnflags & 1) != 0;
+            nav_flags = (ent.unbreakable || trigger_only)
+                ? physics::NavSolidFlags::kStatic
+                : physics::NavSolidFlags::kBreakable;
+        } else if (ent.kind == BrushEntityKind::Platform ||
+                   ent.kind == BrushEntityKind::Train ||
+                   ent.kind == BrushEntityKind::TrackTrain ||
+                   ent.kind == BrushEntityKind::TrackChange) {
+            nav_flags = physics::NavSolidFlags::kPlatform;
+        }
         out.push_back(physics::DynamicSolidBox{
             box_mins,
             box_maxs,
@@ -3641,7 +3657,8 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
             non_z_rotated ? 0u : ent.submodel_index,
             hull_ofs,
             hull_pivot,
-            box_yaw
+            box_yaw,
+            nav_flags
         });
     }
     // Solid GoldSrc hulls for alive/visible NPCs so players cannot walk through scientists/Barney
@@ -3656,7 +3673,8 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
             0u,
             {0.0f, 0.0f, 0.0f},
             {0.0f, 0.0f, 0.0f},
-            0.0f
+            0.0f,
+            physics::NavSolidFlags::kDefault
         });
     }
     return out;

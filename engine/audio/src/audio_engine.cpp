@@ -740,7 +740,9 @@ u32 AudioEngine::play(const SoundPlayDesc& desc) {
     slot->volume = std::isfinite(desc.volume) ? std::clamp(desc.volume, 0.0f, 2.0f) : 0.0f;
     slot->pitch = std::isfinite(desc.pitch) ? std::clamp(desc.pitch, 0.25f, 4.0f) : 1.0f;
     slot->spatial = desc.spatial;
-    slot->loop = desc.loop || it->second.clip->looping;
+    // Only loop when explicitly requested by the caller; WAV 'cue ' loop_start_sample is still
+    // honored during mixing when slot->loop is true, while one-shot callers never leak forever.
+    slot->loop = desc.loop;
     slot->position_yup = {
         std::isfinite(desc.position_yup.x) ? desc.position_yup.x : 0.0f,
         std::isfinite(desc.position_yup.y) ? desc.position_yup.y : 0.0f,
@@ -752,6 +754,29 @@ u32 AudioEngine::play(const SoundPlayDesc& desc) {
                              : std::max(slot->min_distance + 1.0f, 1100.0f);
 
     return handle;
+}
+
+void AudioEngine::set_voice_pitch(u32 handle, f32 pitch) {
+    if (handle == 0u) return;
+    const f32 safe_pitch = std::isfinite(pitch) ? std::clamp(pitch, 0.25f, 4.0f) : 1.0f;
+    std::scoped_lock lock(mutex_);
+    for (auto& v : voices_) {
+        if (v.active && v.handle == handle) {
+            v.pitch = safe_pitch;
+            break;
+        }
+    }
+}
+
+bool AudioEngine::is_voice_active(u32 handle) const {
+    if (handle == 0u) return false;
+    std::scoped_lock lock(mutex_);
+    for (const auto& v : voices_) {
+        if (v.active && v.handle == handle) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void AudioEngine::stop_voice(u32 handle) {

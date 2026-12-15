@@ -145,6 +145,7 @@ public:
     [[nodiscard]] bool is_egon_firing() const noexcept { return egon_firing_; }
     [[nodiscard]] int active_satchels() const noexcept { return active_satchels_; }
     void clear_active_satchels() noexcept { active_satchels_ = 0; }
+    void cancel_active_actions() noexcept;
 
     [[nodiscard]] WeaponId active_weapon() const noexcept { return active_; }
     [[nodiscard]] const WeaponSpec& active_spec() const noexcept { return weapon_spec(active_); }

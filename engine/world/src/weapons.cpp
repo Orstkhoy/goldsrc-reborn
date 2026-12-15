@@ -292,6 +292,20 @@ void WeaponArsenal::select_weapon(WeaponId id) {
     egon_firing_ = false;
 }
 
+void WeaponArsenal::cancel_active_actions() noexcept {
+    gauss_charging_ = false;
+    gauss_charge_ = 0.0f;
+    gauss_charge_time_ = 0.0f;
+    gauss_cell_accum_ = 0.0f;
+    gauss_cells_loaded_ = 0;
+    egon_firing_ = false;
+    grenade_primed_ = false;
+    grenade_fuse_ = 3.0f;
+    zoom_fov_ = 0.0f;
+    prev_fire_ = false;
+    prev_alt_fire_ = false;
+}
+
 bool WeaponArsenal::select_slot(u8 slot_num) {
     if (slot_num < 1u || slot_num > 5u) return false;
     std::vector<WeaponId> bucket;
@@ -611,7 +625,7 @@ bool WeaponArsenal::step(
             gauss_charge_ = 0.1f;
             anim_state_ = 1;
             anim_time_ = 0.0f;
-            out_aux_sound = "ambience/pulsemachine.wav";
+            // Charge hum is managed as a tracked looping voice in Engine::update_weapon_loop_sounds().
             return false;
         }
 

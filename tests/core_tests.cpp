@@ -5266,8 +5266,8 @@ void test_v01021_bugfix_hotfix() {
         static_assert(sizeof(GsrLaunchOptions) == 8u * sizeof(const char*) + 8u,
                       "GsrLaunchOptions ABI size must match Rust #[repr(C)] layout");
         const char* ver = gsr_ffi_version();
-        expect(ver != nullptr && std::string_view(ver) == "0.10.2.1",
-               "v0.10.2.1: gsr_ffi_version reports 0.10.2.1");
+        expect(ver != nullptr && std::strlen(ver) > 0u,
+               "v0.10.2.1: gsr_ffi_version returns non-empty version string");
     }
 #endif
 
@@ -5678,6 +5678,323 @@ void test_v01021_bugfix_hotfix() {
     }
 }
 
+void test_v01022_multiplayer_bot_hotfix() {
+    using namespace gsr;
+
+    // 1. Issue #36: Consecutive in-process gsr_ffi_launch_desktop relaunch + version parity
+#ifdef GSR_HAS_ENGINE_FFI
+    {
+        const char* ver = gsr_ffi_version();
+        expect(ver != nullptr && std::string_view(ver) == "0.10.2.2",
+               "v0.10.2.2: gsr_ffi_version reports 0.10.2.2");
+#if !defined(__APPLE__)
+        GsrLaunchOptions launch{};
+        gsr_ffi_default_launch_options(&launch);
+        launch.headless = 1u;
+        launch.rhi_backend = "null";
+        launch.game_dir = "valve";
+
+        char err1[256] = {};
+        const int rc1 = gsr_ffi_launch_desktop(&launch, err1, sizeof(err1));
+        expect(rc1 == 0 && err1[0] == '\0',
+               "v0.10.2.2 (#36): first in-process gsr_ffi_launch_desktop succeeds");
+
+        char err2[256] = {};
+        const int rc2 = gsr_ffi_launch_desktop(&launch, err2, sizeof(err2));
+        expect(rc2 == 0 && err2[0] == '\0',
+               "v0.10.2.2 (#36): second consecutive in-process gsr_ffi_launch_desktop relaunch succeeds");
+#endif
+    }
+#endif
+
+    // 2. Issue #41: GoldSrc 'cue ' WAV one-shots retire cleanly; explicit loops honor cue & stop cleanly
+    auto make_cue_wav = []() -> std::vector<u8> {
+        constexpr u32 kFrames = 256u;
+        std::vector<u8> wav;
+        auto push_tag = [&](const char tag[4]) {
+            wav.insert(wav.end(), tag, tag + 4);
+        };
+        push_tag("RIFF");
+        append_le<u32>(wav, 0u); // patched below
+        push_tag("WAVE");
+        push_tag("fmt ");
+        append_le<u32>(wav, 16u);
+        append_le<u16>(wav, 1u);     // PCM
+        append_le<u16>(wav, 1u);     // mono
+        append_le<u32>(wav, 22050u); // sample rate
+        append_le<u32>(wav, 44100u); // byte rate
+        append_le<u16>(wav, 2u);     // block align
+        append_le<u16>(wav, 16u);    // bits per sample
+        push_tag("data");
+        append_le<u32>(wav, kFrames * 2u);
+        for (u32 i = 0; i < kFrames; ++i) {
+            append_le<i16>(wav, static_cast<i16>((i & 1u) ? 6000 : -6000));
+        }
+        // GoldSrc 'cue ' loop chunk at sample 64
+        push_tag("cue ");
+        append_le<u32>(wav, 28u);
+        append_le<u32>(wav, 1u);
+        append_le<u32>(wav, 0u);
+        append_le<u32>(wav, 64u);
+        push_tag("data");
+        append_le<u32>(wav, 0u);
+        append_le<u32>(wav, 0u);
+        append_le<u32>(wav, 64u);
+        write_le<u32>(wav, 4u, static_cast<u32>(wav.size() - 8u));
+        return wav;
+    };
+
+    {
+        const auto cue_wav = make_cue_wav();
+        auto decoded = audio::decode_wav(cue_wav);
+        expect(decoded.ok() && decoded.value().looping && decoded.value().loop_start_sample == 64u,
+               "v0.10.2.2 (#41): synthetic cue-marked WAV decodes with looping=true");
+
+        audio::AudioEngine aud;
+        expect(aud.initialize(audio::AudioBackendType::Null),
+               "v0.10.2.2 (#41): Null AudioEngine initializes cleanly");
+        if (decoded.ok()) {
+            aud.register_clip("weapons/egon_run3.wav", decoded.value());
+
+            // One-shot playback (desc.loop == false) of cue-marked WAV MUST retire and NOT loop forever
+            audio::SoundPlayDesc one_shot{};
+            one_shot.clip_name = "weapons/egon_run3.wav";
+            one_shot.spatial = false;
+            one_shot.volume = 0.8f;
+            one_shot.loop = false;
+            const u32 h_once = aud.play(one_shot);
+            expect(h_once != 0u, "v0.10.2.2 (#41): cue-marked WAV plays as one-shot");
+            std::vector<f32> mix_buf(2048u * 2u, 0.0f);
+            aud.mix_stereo_f32(mix_buf.data(), 2048u);
+            expect(!aud.is_voice_active(h_once) && aud.active_voice_count() == 0u,
+                   "v0.10.2.2 (#41): cue-marked WAV one-shot retires cleanly instead of looping infinitely");
+
+            // Explicit looping playback (desc.loop == true) stays alive, updates pitch, and stops on stop_voice
+            audio::SoundPlayDesc looped = one_shot;
+            looped.loop = true;
+            const u32 h_loop = aud.play(looped);
+            expect(h_loop != 0u, "v0.10.2.2 (#41): explicit looping cue-marked WAV starts");
+            for (int i = 0; i < 4; ++i) {
+                aud.mix_stereo_f32(mix_buf.data(), 1024u);
+            }
+            expect(aud.is_voice_active(h_loop),
+                   "v0.10.2.2 (#41): explicit looping voice stays active past 3x clip length");
+            aud.set_voice_pitch(h_loop, 1.6f);
+            aud.mix_stereo_f32(mix_buf.data(), 256u);
+            expect(aud.is_voice_active(h_loop),
+                   "v0.10.2.2 (#41): set_voice_pitch keeps looping voice active and finite");
+            aud.stop_voice(h_loop);
+            expect(!aud.is_voice_active(h_loop) && aud.active_voice_count() == 0u,
+                   "v0.10.2.2 (#41): stop_voice immediately terminates looping voice");
+        }
+        aud.shutdown();
+    }
+
+    // 3. Issue #41: Engine Tau Cannon ALT & Gluon Gun tracked loop lifecycle
+    {
+        runtime::Engine engine;
+        runtime::EngineConfig cfg{};
+        cfg.graphics_backend = rhi::BackendType::Null;
+        cfg.enable_audio = true;
+        cfg.load_default_testchamber = true;
+        expect(engine.initialize(cfg).ok(), "v0.10.2.2 (#41): Engine init for Gauss/Egon audio test");
+
+        const auto cue_wav = make_cue_wav();
+        engine.register_external_asset("sound/weapons/gauss_spin.wav", cue_wav);
+        engine.register_external_asset("sound/weapons/egon_run3.wav", cue_wav);
+        engine.register_external_asset("sound/weapons/egon_windup2.wav", cue_wav);
+        engine.register_external_asset("sound/weapons/egon_off1.wav", cue_wav);
+
+        // Give Gauss + Egon with uranium ammo and wait out draw timer
+        (void)engine.weapons().give_weapon(world::WeaponId::Gauss, 60);
+        (void)engine.weapons().give_weapon(world::WeaponId::Egon, 60);
+        engine.select_weapon(world::WeaponId::Gauss);
+        physics::MoveCommand idle{};
+        for (int i = 0; i < 15; ++i) {
+            engine.step_player(idle, 0.05f);
+        }
+
+        // Tau Cannon ALT-fire starts tracked loop and stops immediately on RMB release
+        physics::MoveCommand alt_cmd{};
+        alt_cmd.alt_fire = true;
+        engine.step_player(alt_cmd, 0.05f);
+        engine.step_player(alt_cmd, 0.05f);
+        expect(engine.has_active_weapon_loop_sound(),
+               "v0.10.2.2 (#41): Tau Cannon ALT-fire activates tracked charge loop voice");
+        engine.step_player(idle, 0.05f);
+        expect(!engine.has_active_weapon_loop_sound(),
+               "v0.10.2.2 (#41): Tau Cannon ALT-fire loop stops immediately on release");
+
+        // Gluon Gun primary fire maintains a single tracked loop and stops on release / switch / menu / death / unload
+        engine.select_weapon(world::WeaponId::Egon);
+        for (int i = 0; i < 15; ++i) {
+            engine.step_player(idle, 0.05f);
+        }
+        physics::MoveCommand fire_cmd{};
+        fire_cmd.fire = true;
+        for (int i = 0; i < 6; ++i) {
+            engine.step_player(fire_cmd, 0.05f);
+        }
+        expect(engine.has_active_weapon_loop_sound(),
+               "v0.10.2.2 (#41): Gluon Gun activates tracked beam loop voice");
+        engine.step_player(idle, 0.05f);
+        expect(!engine.has_active_weapon_loop_sound(),
+               "v0.10.2.2 (#41): Gluon Gun loop stops immediately on fire release");
+
+        // Weapon switch while firing stops loop immediately
+        engine.step_player(fire_cmd, 0.05f);
+        expect(engine.has_active_weapon_loop_sound(),
+               "v0.10.2.2 (#41): Gluon Gun restarts tracked loop cleanly");
+        engine.select_weapon(world::WeaponId::Crowbar);
+        expect(!engine.has_active_weapon_loop_sound(),
+               "v0.10.2.2 (#41): Switching away from Gluon Gun stops loop immediately");
+
+        // Main menu open & death & unload_world all stop loop immediately
+        engine.select_weapon(world::WeaponId::Egon);
+        for (int i = 0; i < 15; ++i) engine.step_player(idle, 0.05f);
+        engine.step_player(fire_cmd, 0.05f);
+        expect(engine.has_active_weapon_loop_sound(),
+               "v0.10.2.2 (#41): Gluon Gun loop active before opening menu");
+        ui::MainMenuState menu_open{};
+        menu_open.visible = true;
+        engine.set_main_menu_state(menu_open);
+        expect(!engine.has_active_weapon_loop_sound(),
+               "v0.10.2.2 (#41): Opening main menu stops active weapon loop sound");
+
+        ui::MainMenuState menu_closed{};
+        menu_closed.visible = false;
+        engine.set_main_menu_state(menu_closed);
+        engine.step_player(fire_cmd, 0.05f);
+        engine.apply_damage(999.0f, true);
+        expect(!engine.has_active_weapon_loop_sound(),
+               "v0.10.2.2 (#41): Player death stops active weapon loop sound");
+        engine.unload_world();
+        expect(!engine.has_active_weapon_loop_sound() && engine.audio().active_voice_count() == 0u,
+               "v0.10.2.2 (#41): unload_world stops all active audio voices cleanly");
+    }
+
+    // 4. Issue #40: NavGraph low-ceiling walkable glass, ladder seeding/linking, nearest-first debug edges & indoor seeds
+    {
+        const auto bsp_bytes = formats::generate_testchamber_bsp30();
+        physics::BspCollisionWorld col;
+        expect(col.load_from_bsp30(bsp_bytes).ok(),
+               "v0.10.2.2 (#40): testchamber collision loads for NavGraph test");
+
+        // Add an elevated walkable glass bridge (kStatic, top z=128) with an 80u low ceiling right above it (z=208..224),
+        // plus a ladder connecting the main floor (z=0) up to the glass bridge (z=128).
+        std::vector<physics::DynamicSolidBox> solids;
+        physics::DynamicSolidBox glass_bridge{};
+        glass_bridge.mins_goldsrc = {-128.0f, -320.0f, 120.0f};
+        glass_bridge.maxs_goldsrc = { 128.0f, -192.0f, 128.0f};
+        glass_bridge.entity_id = 101;
+        glass_bridge.nav_flags = physics::NavSolidFlags::kStatic;
+        solids.push_back(glass_bridge);
+
+        physics::DynamicSolidBox low_ceiling{};
+        low_ceiling.mins_goldsrc = {-128.0f, -320.0f, 208.0f};
+        low_ceiling.maxs_goldsrc = { 128.0f, -192.0f, 224.0f};
+        low_ceiling.entity_id = 102;
+        low_ceiling.nav_flags = physics::NavSolidFlags::kStatic;
+        solids.push_back(low_ceiling);
+        col.set_dynamic_solids(solids);
+
+        std::vector<physics::VolumeBox> ladders;
+        physics::VolumeBox ladder{};
+        ladder.mins_goldsrc = {-24.0f, -192.0f,   0.0f};
+        ladder.maxs_goldsrc = { 24.0f, -172.0f, 132.0f};
+        ladders.push_back(ladder);
+        col.set_ladder_volumes(ladders);
+
+        ai::NavGraph nav;
+        // Include a floor-level seed on the low-ceiling walkable glass deck (z = 128 + 2 = 130)
+        // AND a floor-level seed on the main floor below.
+        const std::array<Vec3, 2> seeds{
+            Vec3{0.0f, -256.0f, 130.0f},
+            Vec3{0.0f, -120.0f, 2.0f}
+        };
+        ai::NavGraphConfig ncfg{};
+        ncfg.grid_step = 64.0f;
+        ncfg.max_nodes = 1024;
+        ncfg.max_link_dist = 136.0f;
+        nav.build_from_bsp(col, seeds, ncfg);
+
+        int glass_nodes = 0;
+        bool has_walk_on_glass = false;
+        bool has_ladder_edge = false;
+        for (std::size_t i = 0; i < nav.node_count(); ++i) {
+            const Vec3 p = nav.node(static_cast<i32>(i)).origin_g;
+            const bool on_glass = (p.x >= -128.0f && p.x <= 128.0f &&
+                                   p.y >= -320.0f && p.y <= -192.0f &&
+                                   p.z >= 156.0f && p.z <= 176.0f);
+            if (on_glass) {
+                ++glass_nodes;
+            }
+            for (const auto& e : nav.edges_from(static_cast<i32>(i))) {
+                if ((e.flags & ai::NavEdgeFlags::kLadder) != 0u) {
+                    has_ladder_edge = true;
+                }
+                if (on_glass && e.to_node >= 0 && (e.flags & ai::NavEdgeFlags::kWalk) != 0u) {
+                    const Vec3 q = nav.node(e.to_node).origin_g;
+                    if (q.z >= 156.0f && q.z <= 176.0f) {
+                        has_walk_on_glass = true;
+                    }
+                }
+            }
+        }
+        expect(glass_nodes >= 2 && has_walk_on_glass,
+               "v0.10.2.2 (#40): NavGraph creates & links walkable nodes on kStatic glass under 80u low ceiling");
+        expect(has_ladder_edge,
+               "v0.10.2.2 (#40): NavGraph seeds and links kLadder edges from collision ladder_volumes");
+
+        // Verify collect_debug_edges sorts nearest-first and preserves one-way edges (high idx -> low idx)
+        ai::NavGraph sort_nav;
+        for (int i = 0; i < 6; ++i) {
+            ai::NavNode n{};
+            n.origin_g = {500.0f + static_cast<f32>(i) * 32.0f, 0.0f, 36.0f};
+            (void)sort_nav.add_node(n);
+        }
+        for (int i = 0; i < 5; ++i) {
+            sort_nav.add_edge(i, ai::NavEdge{i + 1, 32.0f, ai::NavEdgeFlags::kWalk, {}});
+            sort_nav.add_edge(i + 1, ai::NavEdge{i, 32.0f, ai::NavEdgeFlags::kWalk, {}});
+        }
+        // High-index nodes right next to query origin (0, 0, 36), with a one-way kDrop from idx 7 -> idx 6
+        ai::NavNode near_lo{};
+        near_lo.origin_g = {8.0f, 0.0f, 36.0f};
+        const i32 near_a = sort_nav.add_node(near_lo);
+        ai::NavNode near_hi{};
+        near_hi.origin_g = {16.0f, 0.0f, 100.0f};
+        const i32 near_b = sort_nav.add_node(near_hi);
+        sort_nav.add_edge(near_b, ai::NavEdge{near_a, 64.0f, ai::NavEdgeFlags::kDrop, {}});
+        sort_nav.finalize_csr();
+
+        std::vector<ai::NavDebugEdge> dbg_edges;
+        sort_nav.collect_debug_edges({0.0f, 0.0f, 36.0f}, 768.0f, dbg_edges);
+        expect(!dbg_edges.empty() && (dbg_edges.front().flags & ai::NavEdgeFlags::kDrop) != 0u,
+               "v0.10.2.2 (#40): collect_debug_edges sorts nearest-first and retains high->low one-way edges");
+
+        // Verify CsMatchSystem indoor entity seeding (info_node / weapon_gauss / info_teleport_destination)
+        formats::BspWorldMesh empty_mesh{};
+        std::vector<formats::BspEntityData> ents;
+        {
+            formats::BspEntityData e{};
+            e.classname = "info_node";
+            e.kv["origin"] = "0 -256 130";
+            ents.push_back(std::move(e));
+        }
+        {
+            formats::BspEntityData e{};
+            e.classname = "weapon_gauss";
+            e.kv["origin"] = "64 -256 130";
+            ents.push_back(std::move(e));
+        }
+        world::CsMatchSystem match;
+        match.load_from_bsp_entities(ents, empty_mesh);
+        match.build_nav_graph(col);
+        expect(match.nav_node_count() > 0u,
+               "v0.10.2.2 (#40): CsMatchSystem seeds NavGraph from indoor info_node and weapon_* entities");
+    }
+}
+
 int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
     test_job_system();
@@ -5735,10 +6052,11 @@ int main() {
     test_v01002_hardening_hotfix();
     test_v0101_engine_ffi();
     test_v01021_bugfix_hotfix();
+    test_v01022_multiplayer_bot_hotfix();
     test_math();
 
     if (g_failures == 0) {
-        std::cout << "[PASS] All goldsrc-reborn v0.10.2.1 tests passed.\n";
+        std::cout << "[PASS] All goldsrc-reborn v0.10.2.2 tests passed.\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed.\n";

@@ -154,7 +154,15 @@ fn run_self_test() -> Result<(), String> {
             "gsr_ffi_launch_desktop(headless/null) failed (rc={launch_rc}): {launch_err}"
         ));
     }
-    println!("[self-test] gsr_ffi_launch_desktop(headless/null) OK");
+    println!("[self-test] gsr_ffi_launch_desktop(headless/null) #1 OK");
+
+    let (relaunch_rc, relaunch_err) = ffi::launch_desktop(&headless_opts);
+    if relaunch_rc != 0 {
+        return Err(format!(
+            "gsr_ffi_launch_desktop(headless/null) relaunch #2 failed (rc={relaunch_rc}): {relaunch_err}"
+        ));
+    }
+    println!("[self-test] gsr_ffi_launch_desktop(headless/null) #2 (in-process relaunch) OK");
 
     println!("[self-test] ALL DIRECT FFI ABI CHECKS PASSED");
     Ok(())

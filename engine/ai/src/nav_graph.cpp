@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <limits>
 #include <queue>
+#include <tuple>
 
 namespace gsr::ai {
 
@@ -145,29 +146,161 @@ void NavGraph::build_from_bsp(
     }
 
     const f32 step = std::clamp(cfg.grid_step, 48.0f, 128.0f);
-    const i32 max_nodes = std::clamp(cfg.max_nodes, 64, 4096);
+    const i32 max_nodes = std::clamp(cfg.max_nodes, 64, 6144);
 
-    auto ground_probe = [&](Vec3 p, bool& out_crouch_only) -> std::pair<bool, Vec3> {
-        out_crouch_only = false;
-        // Try standing Hull 1 first, then crouch Hull 3 (vents/ducts).
-        const Vec3 start{p.x, p.y, p.z + 24.0f};
-        const Vec3 end{p.x, p.y, p.z - 160.0f};
-        const auto tr1 = world.trace_hull(start, end, 1u);
-        if (!tr1.start_solid && !tr1.all_solid && tr1.fraction < 1.0f && tr1.plane_normal.z >= 0.7f) {
-            return {true, tr1.end_pos};
+    // Map dynamic solid entity_id -> NavSolidFlags so horizontal sweeps distinguish
+    // passable doors/breakables from solid walkable glass/func_wall barriers.
+    std::unordered_map<i32, u8> dynamic_solid_flags;
+    const auto& dyn_solids = world.dynamic_solids();
+    dynamic_solid_flags.reserve(dyn_solids.size());
+    for (const auto& box : dyn_solids) {
+        if (box.entity_id >= 0) {
+            dynamic_solid_flags[box.entity_id] = box.nav_flags;
         }
-        const auto tr3 = world.trace_hull(start, end, 3u);
-        if (!tr3.start_solid && !tr3.all_solid && tr3.fraction < 1.0f && tr3.plane_normal.z >= 0.7f) {
-            out_crouch_only = true;
-            return {true, tr3.end_pos};
+    }
+
+    auto classify_dynamic_hit = [&](i32 entity_id, u16& out_flags) -> bool {
+        if (entity_id < 0) return false;
+        const auto it = dynamic_solid_flags.find(entity_id);
+        const u8 nf = (it != dynamic_solid_flags.end()) ? it->second : physics::NavSolidFlags::kDefault;
+        if (nf == physics::NavSolidFlags::kDefault || (nf & physics::NavSolidFlags::kDoor) != 0u) {
+            out_flags |= NavEdgeFlags::kDoor | NavEdgeFlags::kNarrow;
+            return true;
+        }
+        if ((nf & physics::NavSolidFlags::kBreakable) != 0u) {
+            out_flags |= NavEdgeFlags::kBreakable | NavEdgeFlags::kNarrow;
+            return true;
+        }
+        return false; // kStatic / kPlatform: walkable on top, solid horizontally
+    };
+
+    // Adaptive ceiling-aware and seed-aware floor grounding (handles low indoor ceilings,
+    // floor-origin entity seeds, walkable glass/grate brushes, and crouch vents).
+    auto ground_probe = [&](Vec3 p, bool& out_crouch_only, bool is_seed) -> std::pair<bool, Vec3> {
+        out_crouch_only = false;
+        static constexpr f32 kSeedH1Offsets[4] = {24.0f, 44.0f, 12.0f, 2.0f};
+        static constexpr f32 kStepH1Offsets[4] = {20.0f, 40.0f, 8.0f, 2.0f};
+        static constexpr f32 kSeedH3Offsets[3] = {24.0f, 12.0f, 2.0f};
+        static constexpr f32 kStepH3Offsets[4] = {16.0f, 32.0f, 6.0f, 1.0f};
+
+        const f32* h1_offs = is_seed ? kSeedH1Offsets : kStepH1Offsets;
+        for (int i = 0; i < 4; ++i) {
+            const Vec3 start{p.x, p.y, p.z + h1_offs[i]};
+            const Vec3 end{p.x, p.y, p.z - 160.0f};
+            const auto tr1 = world.trace_hull(start, end, 1u);
+            if (!tr1.start_solid && !tr1.all_solid && tr1.fraction < 1.0f && tr1.plane_normal.z >= 0.7f) {
+                if (is_seed || (tr1.end_pos.z - p.z) <= 54.0f) {
+                    return {true, tr1.end_pos};
+                }
+            }
+        }
+
+        const f32* h3_offs = is_seed ? kSeedH3Offsets : kStepH3Offsets;
+        const int h3_cnt = is_seed ? 3 : 4;
+        for (int i = 0; i < h3_cnt; ++i) {
+            const Vec3 start{p.x, p.y, p.z + h3_offs[i]};
+            const Vec3 end{p.x, p.y, p.z - 160.0f};
+            const auto tr3 = world.trace_hull(start, end, 3u);
+            if (!tr3.start_solid && !tr3.all_solid && tr3.fraction < 1.0f && tr3.plane_normal.z >= 0.7f) {
+                if (is_seed || (tr3.end_pos.z - p.z) <= 54.0f) {
+                    out_crouch_only = true;
+                    return {true, tr3.end_pos};
+                }
+            }
         }
         return {false, p};
+    };
+
+    // Ceiling-aware GoldSrc step/walk/jump/drop hull sweep used by both BFS expansion and edge linking.
+    auto can_sweep_between = [&](Vec3 a, Vec3 b, u32 hull, u16& out_dyn_flags) -> bool {
+        out_dyn_flags = NavEdgeFlags::kNone;
+        const f32 dz = b.z - a.z;
+
+        if (dz <= 18.0f && dz >= -18.0f) {
+            // 1. Direct low sweep (+2u) clears all 74u+ indoor doorways, flat floors, ramps, and walkable glass.
+            u16 dflags = NavEdgeFlags::kNone;
+            const auto tr = world.trace_hull({a.x, a.y, a.z + 2.0f}, {b.x, b.y, b.z + 2.0f}, hull);
+            const bool dyn_ok = (tr.fraction < 0.96f) && classify_dynamic_hit(tr.hit_entity_id, dflags);
+            if (!tr.start_solid && !tr.all_solid && (tr.fraction >= 0.96f || dyn_ok)) {
+                out_dyn_flags = dflags;
+                return true;
+            }
+
+            // 2. Step-up sweep (up to +18u) clears stairs, curbs, and raised walkable glass/grate lips.
+            const auto up_a = world.trace_hull({a.x, a.y, a.z + 1.0f}, {a.x, a.y, a.z + 18.0f}, hull);
+            if (!up_a.start_solid && !up_a.all_solid && up_a.fraction >= 0.75f) {
+                const f32 lift_a_z = up_a.end_pos.z;
+                const f32 lift_b_z = std::max(b.z + 2.0f, std::min(b.z + 18.0f, lift_a_z + std::max(0.0f, dz)));
+                u16 dflags2 = NavEdgeFlags::kNone;
+                const auto tr2 = world.trace_hull({a.x, a.y, lift_a_z}, {b.x, b.y, lift_b_z}, hull);
+                const bool dyn_ok2 = (tr2.fraction < 0.96f) && classify_dynamic_hit(tr2.hit_entity_id, dflags2);
+                if (!tr2.start_solid && !tr2.all_solid && (tr2.fraction >= 0.96f || dyn_ok2)) {
+                    out_dyn_flags = dflags2;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if (dz > 18.0f) {
+            // Jump / crouch-jump up: check headroom first, then sweep horizontally onto destination ledge.
+            const f32 need_lift = dz + 4.0f;
+            const auto up_a = world.trace_hull({a.x, a.y, a.z + 1.0f}, {a.x, a.y, a.z + need_lift}, hull);
+            if (up_a.start_solid || up_a.all_solid || up_a.fraction < 0.85f) {
+                return false;
+            }
+            u16 dflags = NavEdgeFlags::kNone;
+            const auto tr = world.trace_hull({a.x, a.y, up_a.end_pos.z}, {b.x, b.y, b.z + 4.0f}, hull);
+            const bool dyn_ok = (tr.fraction < 0.96f) && classify_dynamic_hit(tr.hit_entity_id, dflags);
+            if (!tr.start_solid && !tr.all_solid && (tr.fraction >= 0.96f || dyn_ok)) {
+                out_dyn_flags = dflags;
+                return true;
+            }
+            return false;
+        }
+
+        // Safe drop (dz < -18u): check horizontal clearance out from ledge, then vertical drop.
+        u16 dflags_h = NavEdgeFlags::kNone;
+        const auto tr_h = world.trace_hull({a.x, a.y, a.z + 4.0f}, {b.x, b.y, a.z + 4.0f}, hull);
+        const bool dyn_h = (tr_h.fraction < 0.96f) && classify_dynamic_hit(tr_h.hit_entity_id, dflags_h);
+        if (!tr_h.start_solid && !tr_h.all_solid && (tr_h.fraction >= 0.96f || dyn_h)) {
+            u16 dflags_v = NavEdgeFlags::kNone;
+            const auto tr_v = world.trace_hull({b.x, b.y, a.z + 4.0f}, {b.x, b.y, b.z + 4.0f}, hull);
+            const bool dyn_v = (tr_v.fraction < 0.96f) && classify_dynamic_hit(tr_v.hit_entity_id, dflags_v);
+            if (!tr_v.start_solid && !tr_v.all_solid && (tr_v.fraction >= 0.96f || dyn_v)) {
+                out_dyn_flags = static_cast<u16>(dflags_h | dflags_v);
+                return true;
+            }
+        }
+
+        // Fallback for steep downward stairs/ramps under low ceilings.
+        u16 dflags_d = NavEdgeFlags::kNone;
+        const auto tr_d = world.trace_hull({a.x, a.y, a.z + 4.0f}, {b.x, b.y, b.z + 4.0f}, hull);
+        const bool dyn_d = (tr_d.fraction < 0.96f) && classify_dynamic_hit(tr_d.hit_entity_id, dflags_d);
+        if (!tr_d.start_solid && !tr_d.all_solid && (tr_d.fraction >= 0.96f || dyn_d)) {
+            out_dyn_flags = dflags_d;
+            return true;
+        }
+        return false;
     };
 
     // Nudge floor-grounded nodes away from tight walls/corners so bots don't scrape geometry.
     auto nudge_corner_clearance = [&](Vec3 grounded, bool crouch_only) -> Vec3 {
         const u32 hull = crouch_only ? 3u : 1u;
-        const Vec3 lift{grounded.x, grounded.y, grounded.z + 18.0f};
+        // Preserve ladder proximity so nodes beside func_ladder stay within the ladder touch envelope.
+        if (world.is_touching_ladder(grounded, hull)) {
+            return grounded;
+        }
+        f32 lift_z = grounded.z + 18.0f;
+        const auto head_tr = world.trace_hull(
+            {grounded.x, grounded.y, grounded.z + 1.0f},
+            {grounded.x, grounded.y, grounded.z + 18.0f},
+            hull
+        );
+        if (head_tr.start_solid || head_tr.all_solid || head_tr.fraction < 0.5f) {
+            lift_z = grounded.z + 2.0f;
+        }
+        const Vec3 lift{grounded.x, grounded.y, lift_z};
         static constexpr f32 kAxes[2][2] = {{1.0f, 0.0f}, {0.0f, 1.0f}};
         Vec3 nudged = grounded;
 
@@ -189,7 +322,7 @@ void NavGraph::build_from_bsp(
 
         if (nudged.x != grounded.x || nudged.y != grounded.y) {
             bool dummy_crouch = false;
-            const auto [ok, regrounded] = ground_probe(nudged, dummy_crouch);
+            const auto [ok, regrounded] = ground_probe(nudged, dummy_crouch, false);
             if (ok && std::abs(regrounded.z - grounded.z) <= 12.0f && (!crouch_only || dummy_crouch)) {
                 return regrounded;
             }
@@ -198,19 +331,114 @@ void NavGraph::build_from_bsp(
     };
 
     std::queue<i32> frontier;
-    for (const Vec3& seed : seed_origins_g) {
-        if (static_cast<i32>(nodes_.size()) >= max_nodes) break;
-        bool crouch_only = false;
-        const auto [ok, raw_grounded] = ground_probe(seed, crouch_only);
-        if (!ok) continue;
-        const Vec3 grounded = nudge_corner_clearance(raw_grounded, crouch_only);
-        if (nearest_node(grounded, nullptr, step * 0.65f) >= 0) continue;
-
+    auto get_or_add_node = [&](Vec3 grounded, bool crouch_only, f32 merge_radius) -> i32 {
+        const i32 existing = nearest_node(grounded, nullptr, merge_radius);
+        if (existing >= 0) return existing;
+        if (static_cast<i32>(nodes_.size()) >= max_nodes) return -1;
         NavNode n{};
         n.origin_g = grounded;
         if (crouch_only) n.flags |= NavNodeFlags::kCrouchOnly;
+        const i32 contents = world.point_contents(grounded, 1u);
+        if (contents == physics::kContentsLava || contents == physics::kContentsSlime) {
+            n.flags |= NavNodeFlags::kHazard;
+        }
         const i32 id = add_node(n);
         frontier.push(id);
+        return id;
+    };
+
+    for (const Vec3& seed : seed_origins_g) {
+        if (static_cast<i32>(nodes_.size()) >= max_nodes) break;
+        bool crouch_only = false;
+        const auto [ok, raw_grounded] = ground_probe(seed, crouch_only, true);
+        if (!ok) continue;
+        const Vec3 grounded = nudge_corner_clearance(raw_grounded, crouch_only);
+        (void)get_or_add_node(grounded, crouch_only, step * 0.65f);
+    }
+
+    // Explicit ladder seeding & vertical chain linking from BSP func_ladder volumes
+    // so multi-floor walkways and elevated grate/glass platforms are always connected.
+    static constexpr f32 kCardDirs[4][2] = {{1.0f, 0.0f}, {-1.0f, 0.0f}, {0.0f, 1.0f}, {0.0f, -1.0f}};
+    for (const auto& lv : world.ladder_volumes()) {
+        if (static_cast<i32>(nodes_.size()) >= max_nodes) break;
+        const f32 cx = 0.5f * (lv.mins_goldsrc.x + lv.maxs_goldsrc.x);
+        const f32 cy = 0.5f * (lv.mins_goldsrc.y + lv.maxs_goldsrc.y);
+        const f32 hx = 0.5f * (lv.maxs_goldsrc.x - lv.mins_goldsrc.x);
+        const f32 hy = 0.5f * (lv.maxs_goldsrc.y - lv.mins_goldsrc.y);
+        const f32 mid_z = 0.5f * (lv.mins_goldsrc.z + lv.maxs_goldsrc.z);
+
+        for (const auto& dir : kCardDirs) {
+            const f32 off_x = dir[0] * (hx + 18.0f);
+            const f32 off_y = dir[1] * (hy + 18.0f);
+            const Vec3 mid_pos{cx + off_x, cy + off_y, mid_z};
+            const auto mid_chk = world.trace_hull(mid_pos, mid_pos, 1u);
+            if (mid_chk.start_solid || mid_chk.all_solid) continue;
+
+            const Vec3 ladder_norm{dir[0], dir[1], 0.0f};
+            std::vector<i32> chain;
+
+            // Bottom landing
+            bool bot_crouch = false;
+            const auto [ok_b, bot_g] = ground_probe({cx + off_x, cy + off_y, lv.mins_goldsrc.z + 36.0f}, bot_crouch, true);
+            if (ok_b && std::abs(bot_g.z - (lv.mins_goldsrc.z + 36.0f)) <= 72.0f) {
+                const i32 bid = get_or_add_node(bot_g, bot_crouch, step * 0.5f);
+                if (bid >= 0) chain.push_back(bid);
+            }
+
+            // Intermediate vertical climb rungs along the ladder face
+            const f32 z_start = lv.mins_goldsrc.z + 36.0f + step;
+            const f32 z_end = lv.maxs_goldsrc.z + 24.0f;
+            for (f32 rz = z_start; rz <= z_end && static_cast<i32>(nodes_.size()) < max_nodes; rz += step) {
+                const Vec3 rung_pos{cx + off_x, cy + off_y, rz};
+                const auto rchk = world.trace_hull(rung_pos, rung_pos, 1u);
+                if (rchk.start_solid || rchk.all_solid) continue;
+                const i32 rid = get_or_add_node(rung_pos, false, step * 0.5f);
+                if (rid >= 0 && (chain.empty() || chain.back() != rid)) {
+                    chain.push_back(rid);
+                }
+            }
+
+            // Top dismount landing(s): probe at ladder face and stepping onto the upper ledge.
+            static constexpr f32 kTopStepOffsets[4] = {0.0f, -28.0f, -48.0f, 24.0f};
+            i32 top_anchor = -1;
+            for (f32 step_in : kTopStepOffsets) {
+                const Vec3 probe_top{
+                    cx + off_x + dir[0] * step_in,
+                    cy + off_y + dir[1] * step_in,
+                    lv.maxs_goldsrc.z + 38.0f
+                };
+                bool top_crouch = false;
+                const auto [ok_t, top_g] = ground_probe(probe_top, top_crouch, true);
+                if (ok_t && std::abs(top_g.z - (lv.maxs_goldsrc.z + 36.0f)) <= 48.0f) {
+                    const i32 tid = get_or_add_node(top_g, top_crouch, step * 0.5f);
+                    if (tid >= 0 && top_anchor < 0) {
+                        top_anchor = tid;
+                    }
+                }
+            }
+            if (top_anchor >= 0 && (chain.empty() || chain.back() != top_anchor)) {
+                chain.push_back(top_anchor);
+            }
+
+            for (std::size_t ci = 0; ci + 1u < chain.size(); ++ci) {
+                const i32 a_id = chain[ci];
+                const i32 b_id = chain[ci + 1u];
+                if (a_id == b_id) continue;
+                const f32 edge_cost = std::max(step, dist3d(
+                    nodes_[static_cast<std::size_t>(a_id)].origin_g,
+                    nodes_[static_cast<std::size_t>(b_id)].origin_g
+                )) * 1.35f;
+                NavEdge e_up{};
+                e_up.to_node = b_id;
+                e_up.cost = edge_cost;
+                e_up.flags = NavEdgeFlags::kLadder | NavEdgeFlags::kNoHostage | NavEdgeFlags::kNarrow;
+                e_up.ladder_normal_g = ladder_norm;
+                add_edge(a_id, e_up);
+                NavEdge e_dn = e_up;
+                e_dn.to_node = a_id;
+                add_edge(b_id, e_dn);
+            }
+        }
     }
 
     // 8-way BFS flood-fill (cardinals + diagonals) + vertical ladder probes.
@@ -223,13 +451,31 @@ void NavGraph::build_from_bsp(
         const i32 cur_idx = frontier.front();
         frontier.pop();
         const Vec3 cur_pos = nodes_[static_cast<std::size_t>(cur_idx)].origin_g;
+        const bool cur_crouch = (nodes_[static_cast<std::size_t>(cur_idx)].flags & NavNodeFlags::kCrouchOnly) != 0u;
 
         for (const auto& d : kDirs) {
             if (static_cast<i32>(nodes_.size()) >= max_nodes) break;
-            const Vec3 cand{cur_pos.x + d[0] * step, cur_pos.y + d[1] * step, cur_pos.z + 18.0f};
+            const Vec3 cand{cur_pos.x + d[0] * step, cur_pos.y + d[1] * step, cur_pos.z};
             bool crouch_only = false;
-            const auto [ok, raw_grounded] = ground_probe(cand, crouch_only);
-            if (!ok) continue;
+            auto [ok, raw_grounded] = ground_probe(cand, crouch_only, false);
+            if (!ok) {
+                // If cand landed inside a closed func_door or breakable window/vent, step past its thickness.
+                u16 door_chk_flags = NavEdgeFlags::kNone;
+                const auto tr_chk = world.trace_hull(
+                    {cur_pos.x, cur_pos.y, cur_pos.z + 4.0f},
+                    {cand.x, cand.y, cand.z + 4.0f},
+                    cur_crouch ? 3u : 1u
+                );
+                if (tr_chk.fraction < 0.96f && classify_dynamic_hit(tr_chk.hit_entity_id, door_chk_flags)) {
+                    const Vec3 cand_past{
+                        cur_pos.x + d[0] * (step + 32.0f),
+                        cur_pos.y + d[1] * (step + 32.0f),
+                        cur_pos.z
+                    };
+                    std::tie(ok, raw_grounded) = ground_probe(cand_past, crouch_only, false);
+                }
+                if (!ok) continue;
+            }
 
             const Vec3 grounded = nudge_corner_clearance(raw_grounded, crouch_only);
             const f32 dz = grounded.z - cur_pos.z;
@@ -238,36 +484,19 @@ void NavGraph::build_from_bsp(
             const i32 existing = nearest_node(grounded, nullptr, step * 0.65f);
             if (existing >= 0) continue;
 
-            // Verify hull sweep from cur_pos -> grounded (Standing or Ducked) with wall clearance.
-            const u32 hull = crouch_only ? 3u : 1u;
-            const Vec3 lift_a{cur_pos.x, cur_pos.y, cur_pos.z + std::max(18.0f, dz + 8.0f)};
-            const Vec3 lift_b{grounded.x, grounded.y, grounded.z + 18.0f};
-            const auto sweep = world.trace_hull(lift_a, lift_b, hull);
-            const bool hit_dynamic = (sweep.fraction < 0.96f && sweep.hit_entity_id >= 0);
-            if (sweep.start_solid || sweep.all_solid || (sweep.fraction < 0.96f && !hit_dynamic)) continue;
-
-            if (dz <= 18.0f && dz >= -18.0f && !hit_dynamic) {
-                const auto low_sweep = world.trace_hull(
-                    {cur_pos.x, cur_pos.y, cur_pos.z + 4.0f},
-                    {grounded.x, grounded.y, grounded.z + 4.0f},
-                    hull
-                );
-                const bool low_dynamic = (low_sweep.fraction < 0.95f && low_sweep.hit_entity_id >= 0);
-                if (low_sweep.start_solid || low_sweep.all_solid || (low_sweep.fraction < 0.95f && !low_dynamic)) continue;
+            // Verify ceiling-aware hull sweep from cur_pos -> grounded (Standing, or Crouch fallback for low ducts).
+            const u32 hull = (crouch_only || cur_crouch) ? 3u : 1u;
+            u16 dyn_flags = NavEdgeFlags::kNone;
+            bool sweep_ok = can_sweep_between(cur_pos, grounded, hull, dyn_flags);
+            if (!sweep_ok && hull == 1u) {
+                sweep_ok = can_sweep_between(cur_pos, grounded, 3u, dyn_flags);
             }
+            if (!sweep_ok) continue;
 
-            NavNode n{};
-            n.origin_g = grounded;
-            if (crouch_only) n.flags |= NavNodeFlags::kCrouchOnly;
-            const i32 contents = world.point_contents(grounded, 1u);
-            if (contents == physics::kContentsLava || contents == physics::kContentsSlime) {
-                n.flags |= NavNodeFlags::kHazard;
-            }
-            const i32 new_id = add_node(n);
-            frontier.push(new_id);
+            (void)get_or_add_node(grounded, crouch_only, step * 0.65f);
         }
 
-        // Ladder climb probe above current node.
+        // Passive ladder climb probe above current node (backup for custom/thin ladders).
         if (world.is_touching_ladder(cur_pos, 1u)) {
             Vec3 ladder_norm{};
             if (!world.find_ladder_normal(cur_pos, 1u, ladder_norm)) { ladder_norm = {1.0f, 0.0f, 0.0f}; }
@@ -337,32 +566,30 @@ void NavGraph::build_from_bsp(
 
                         if (d2 > max_link || dz_ab > 54.0f || dz_ab < -192.0f) continue;
 
-                        const bool need_crouch =
+                        bool need_crouch =
                             ((nodes_[i].flags | nodes_[static_cast<std::size_t>(j)].flags) & NavNodeFlags::kCrouchOnly) != 0u;
-                        const u32 hull = need_crouch ? 3u : 1u;
-                        const Vec3 p_a{a.x, a.y, a.z + std::max(18.0f, dz_ab + 6.0f)};
-                        const Vec3 p_b{b.x, b.y, b.z + 18.0f};
-                        const auto tr = world.trace_hull(p_a, p_b, hull);
-                        const bool hit_dynamic = (tr.fraction < 0.96f && tr.hit_entity_id >= 0);
-                        if (tr.start_solid || tr.all_solid || (tr.fraction < 0.96f && !hit_dynamic)) continue;
-
-                        if (dz_ab <= 18.0f && dz_ab >= -18.0f && !hit_dynamic) {
-                            const auto low_tr = world.trace_hull(
-                                {a.x, a.y, a.z + 4.0f},
-                                {b.x, b.y, b.z + 4.0f},
-                                hull
-                            );
-                            const bool low_dynamic = (low_tr.fraction < 0.95f && low_tr.hit_entity_id >= 0);
-                            if (low_tr.start_solid || low_tr.all_solid || (low_tr.fraction < 0.95f && !low_dynamic)) continue;
+                        u16 dyn_flags = NavEdgeFlags::kNone;
+                        bool link_ok = can_sweep_between(a, b, need_crouch ? 3u : 1u, dyn_flags);
+                        if (!link_ok && !need_crouch) {
+                            // Low crouch doorway/vent connecting two standing rooms.
+                            if (can_sweep_between(a, b, 3u, dyn_flags)) {
+                                need_crouch = true;
+                                link_ok = true;
+                            }
                         }
+                        if (!link_ok) continue;
 
                         NavEdge e{};
                         e.to_node = j;
                         e.cost = dist3d(a, b);
                         e.flags = need_crouch ? (NavEdgeFlags::kCrouch | NavEdgeFlags::kNarrow) : NavEdgeFlags::kWalk;
-                        if (hit_dynamic) {
-                            e.flags |= NavEdgeFlags::kDoor | NavEdgeFlags::kNarrow;
-                            e.cost *= 1.15f;
+                        if (dyn_flags != NavEdgeFlags::kNone) {
+                            e.flags |= dyn_flags;
+                            if ((dyn_flags & NavEdgeFlags::kBreakable) != 0u) {
+                                e.cost *= 1.25f;
+                            } else {
+                                e.cost *= 1.15f;
+                            }
                         }
                         if (dz_ab > 38.0f) {
                             e.flags |= NavEdgeFlags::kCrouchJump | NavEdgeFlags::kNoHostage;
@@ -494,18 +721,20 @@ void NavGraph::smooth_path(
 
                 if (has_world) {
                     if (dist2d(p_a, p_c) > 512.0f) break;
-                    const auto hi = world->trace_hull(
-                        {p_a.x, p_a.y, p_a.z + 18.0f},
-                        {p_c.x, p_c.y, p_c.z + 18.0f},
-                        1u
-                    );
-                    if (hi.start_solid || hi.all_solid || hi.fraction < 0.98f) break;
                     const auto lo = world->trace_hull(
-                        {p_a.x, p_a.y, p_a.z + 4.0f},
-                        {p_c.x, p_c.y, p_c.z + 4.0f},
+                        {p_a.x, p_a.y, p_a.z + 2.0f},
+                        {p_c.x, p_c.y, p_c.z + 2.0f},
                         1u
                     );
-                    if (lo.start_solid || lo.all_solid || lo.fraction < 0.96f) break;
+                    if (lo.start_solid || lo.all_solid || lo.fraction < 0.98f) break;
+                    if (dz_ac > 6.0f) {
+                        const auto hi = world->trace_hull(
+                            {p_a.x, p_a.y, p_a.z + 18.0f},
+                            {p_c.x, p_c.y, p_c.z + 18.0f},
+                            1u
+                        );
+                        if (hi.start_solid || hi.all_solid || hi.fraction < 0.98f) break;
+                    }
                     // Verify floor continuity at midpoint so we don't shortcut across a gap.
                     const Vec3 mid{(p_a.x + p_c.x) * 0.5f, (p_a.y + p_c.y) * 0.5f, std::min(p_a.z, p_c.z) + 12.0f};
                     const auto fl = world->trace_hull(mid, {mid.x, mid.y, mid.z - 42.0f}, 1u);
@@ -973,26 +1202,55 @@ void NavGraph::collect_debug_edges(Vec3 center_g, f32 radius, std::vector<NavDeb
     out_edges.clear();
     if (nodes_.empty()) return;
     const f32 r2 = radius * radius;
+    struct RankedEdge {
+        f32 dist2 = 0.0f;
+        NavDebugEdge edge{};
+    };
+    std::vector<RankedEdge> ranked;
     for (std::size_t i = 0; i < nodes_.size(); ++i) {
+        const i32 ii = static_cast<i32>(i);
         const Vec3 a = nodes_[i].origin_g;
-        const f32 dx = a.x - center_g.x;
-        const f32 dy = a.y - center_g.y;
-        const f32 dz = a.z - center_g.z;
-        if (dx * dx + dy * dy + dz * dz > r2) continue;
+        const f32 dax = a.x - center_g.x;
+        const f32 day = a.y - center_g.y;
+        const f32 daz = a.z - center_g.z;
+        const f32 da2 = dax * dax + day * day + daz * daz;
 
-        for (const NavEdge& e : edges_from(static_cast<i32>(i))) {
-            if (e.to_node <= static_cast<i32>(i)) continue; // Avoid drawing bidirectional duplicates twice
+        for (const NavEdge& e : edges_from(ii)) {
+            if (e.to_node < 0 || static_cast<std::size_t>(e.to_node) >= nodes_.size()) continue;
+            // Avoid drawing bidirectional pairs twice while still preserving one-way edges (e.g., drops).
+            if (e.to_node < ii) {
+                u16 rev_flags = 0u;
+                if (has_walkable_edge_flags(e.to_node, ii, rev_flags)) {
+                    continue;
+                }
+            }
             const auto& nb = nodes_[static_cast<std::size_t>(e.to_node)];
+            const Vec3 b = nb.origin_g;
+            const f32 mx = 0.5f * (a.x + b.x) - center_g.x;
+            const f32 my = 0.5f * (a.y + b.y) - center_g.y;
+            const f32 mz = 0.5f * (a.z + b.z) - center_g.z;
+            const f32 mid_d2 = mx * mx + my * my + mz * mz;
+            if (da2 > r2 && mid_d2 > r2) continue;
+
             NavDebugEdge de{};
             de.a_g = a;
-            de.b_g = nb.origin_g;
+            de.b_g = b;
             de.flags = e.flags;
             de.max_danger = std::max(
                 std::max(nodes_[i].danger[0], nodes_[i].danger[1]),
                 std::max(nb.danger[0], nb.danger[1])
             );
-            out_edges.push_back(de);
+            ranked.push_back({mid_d2, de});
         }
+    }
+    // Sort nearest-first so fixed-budget debug overlays (e.g., bot_debug 2 cap) always show the
+    // player's current indoor room and nearby walkable glass surfaces instead of distant lower-index nodes.
+    std::sort(ranked.begin(), ranked.end(), [](const RankedEdge& lhs, const RankedEdge& rhs) noexcept {
+        return lhs.dist2 < rhs.dist2;
+    });
+    out_edges.reserve(ranked.size());
+    for (const auto& r : ranked) {
+        out_edges.push_back(r.edge);
     }
 }
 

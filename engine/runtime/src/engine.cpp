@@ -1602,7 +1602,10 @@ u32 Engine::set_game_folder(const std::filesystem::path& folder_path) {
     local_kill_streak_ = 0;
     clear_kill_feed();
     projectiles_.clear();
+    stop_weapon_loop_sounds(false);
+    weapons_.cancel_active_actions();
     weapons_.clear_active_satchels();
+    audio_.stop_all();
     audio_.clear_external_clips();
     sentences_loaded_ = false;
     sentences_map_.clear();
@@ -2349,6 +2352,8 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     }
 
     // Commit staged world data only after GPU upload succeeds
+    stop_weapon_loop_sounds(false);
+    weapons_.cancel_active_actions();
     audio_.stop_all();
     world_sim_ = std::move(next_world_sim);
     collision_ = std::move(next_collision);
@@ -3297,6 +3302,112 @@ u32 Engine::play_sound_auto(const audio::PlayDesc& desc) {
     return audio_.play(resolved);
 }
 
+void Engine::set_main_menu_state(ui::MainMenuState menu) {
+    main_menu_state_ = std::move(menu);
+    if (main_menu_state_.visible) {
+        stop_weapon_loop_sounds(false);
+    }
+}
+
+void Engine::toggle_console_overlay() {
+    console_overlay_open_ = !console_overlay_open_;
+    if (console_overlay_open_) {
+        stop_weapon_loop_sounds(false);
+    }
+}
+
+void Engine::stop_weapon_loop_sounds(bool play_egon_off_sfx) {
+    if (gauss_charge_voice_ != 0u) {
+        audio_.stop_voice(gauss_charge_voice_);
+        gauss_charge_voice_ = 0u;
+    }
+    if (egon_beam_voice_ != 0u) {
+        audio_.stop_voice(egon_beam_voice_);
+        egon_beam_voice_ = 0u;
+        if (play_egon_off_sfx && ensure_sound_loaded("weapons/egon_off1.wav")) {
+            audio::PlayDesc off_desc{};
+            off_desc.clip_name = "weapons/egon_off1.wav";
+            off_desc.spatial = false;
+            off_desc.volume = 0.72f;
+            off_desc.pitch = 1.0f;
+            off_desc.loop = false;
+            (void)play_sound_auto(off_desc);
+        }
+    }
+}
+
+void Engine::update_weapon_loop_sounds() {
+    const bool allow_hl_loops = has_world_ && !mod_arsenal_.is_active() && !player_dead_ &&
+                                !main_menu_state_.visible && !console_overlay_open_;
+    const bool want_gauss = allow_hl_loops &&
+                            weapons_.active_weapon() == world::WeaponId::Gauss &&
+                            weapons_.is_gauss_charging();
+    const bool want_egon = allow_hl_loops &&
+                           weapons_.active_weapon() == world::WeaponId::Egon &&
+                           weapons_.is_egon_firing();
+
+    if (want_gauss) {
+        const f32 pitch = 1.0f + std::clamp(weapons_.gauss_charge(), 0.0f, 1.0f) * 1.45f;
+        if (gauss_charge_voice_ == 0u || !audio_.is_voice_active(gauss_charge_voice_)) {
+            std::string clip;
+            if (ensure_sound_loaded("weapons/gauss_spin.wav")) {
+                clip = "weapons/gauss_spin.wav";
+            } else if (ensure_sound_loaded("ambience/pulsemachine.wav")) {
+                clip = "ambience/pulsemachine.wav";
+            } else {
+                clip = "ambience/labdrone1.wav";
+            }
+            audio::PlayDesc desc{};
+            desc.clip_name = std::move(clip);
+            desc.spatial = false;
+            desc.volume = 0.72f;
+            desc.pitch = pitch;
+            desc.loop = true;
+            gauss_charge_voice_ = play_sound_auto(desc);
+        } else {
+            audio_.set_voice_pitch(gauss_charge_voice_, pitch);
+        }
+    } else if (gauss_charge_voice_ != 0u) {
+        audio_.stop_voice(gauss_charge_voice_);
+        gauss_charge_voice_ = 0u;
+    }
+
+    if (want_egon) {
+        if (egon_beam_voice_ == 0u || !audio_.is_voice_active(egon_beam_voice_)) {
+            if (egon_beam_voice_ == 0u && ensure_sound_loaded("weapons/egon_windup2.wav")) {
+                audio::PlayDesc windup{};
+                windup.clip_name = "weapons/egon_windup2.wav";
+                windup.spatial = false;
+                windup.volume = 0.78f;
+                windup.pitch = 1.0f;
+                windup.loop = false;
+                (void)play_sound_auto(windup);
+            }
+            const bool has_egon_run = ensure_sound_loaded("weapons/egon_run3.wav");
+            audio::PlayDesc desc{};
+            desc.clip_name = has_egon_run ? "weapons/egon_run3.wav" : "ambience/labdrone1.wav";
+            desc.spatial = false;
+            desc.volume = 0.80f;
+            desc.pitch = has_egon_run ? 1.0f : 1.80f;
+            desc.loop = true;
+            egon_beam_voice_ = play_sound_auto(desc);
+        }
+    } else if (egon_beam_voice_ != 0u) {
+        audio_.stop_voice(egon_beam_voice_);
+        egon_beam_voice_ = 0u;
+        if (allow_hl_loops && weapons_.active_weapon() == world::WeaponId::Egon &&
+            ensure_sound_loaded("weapons/egon_off1.wav")) {
+            audio::PlayDesc off_desc{};
+            off_desc.clip_name = "weapons/egon_off1.wav";
+            off_desc.spatial = false;
+            off_desc.volume = 0.72f;
+            off_desc.pitch = 1.0f;
+            off_desc.loop = false;
+            (void)play_sound_auto(off_desc);
+        }
+    }
+}
+
 void Engine::play_ui_sound(bool click) {
     if (click) {
         if (ensure_sound_loaded("ui/buttonclick.wav")) {
@@ -3699,6 +3810,7 @@ void Engine::team_menu_select(int option) {
 
 void Engine::select_weapon(world::WeaponId id) {
     if (mod_arsenal_.is_active()) {
+        stop_weapon_loop_sounds(false);
         const u8 slot_num = static_cast<u8>(static_cast<u32>(id) + 1u);
         if (slot_num >= 1u && slot_num <= 5u) {
             (void)mod_arsenal_.select_slot(slot_num);
@@ -3706,7 +3818,11 @@ void Engine::select_weapon(world::WeaponId id) {
         upload_active_viewmodel();
         return;
     }
+    const world::WeaponId prev = weapons_.active_weapon();
     weapons_.select_weapon(id);
+    if (weapons_.active_weapon() != prev) {
+        stop_weapon_loop_sounds(false);
+    }
     upload_active_viewmodel();
 }
 
@@ -3715,20 +3831,30 @@ void Engine::select_weapon_slot(u8 slot_num) {
         return;
     }
     if (mod_arsenal_.is_active()) {
+        stop_weapon_loop_sounds(false);
         (void)mod_arsenal_.select_slot(slot_num);
     } else {
+        const world::WeaponId prev = weapons_.active_weapon();
         (void)weapons_.select_slot(slot_num);
+        if (weapons_.active_weapon() != prev) {
+            stop_weapon_loop_sounds(false);
+        }
     }
     upload_active_viewmodel();
 }
 
 void Engine::cycle_weapon(int direction) {
     if (mod_arsenal_.is_active()) {
+        stop_weapon_loop_sounds(false);
         mod_arsenal_.cycle_weapon(direction);
         upload_active_viewmodel();
         return;
     }
+    const world::WeaponId prev = weapons_.active_weapon();
     weapons_.cycle_weapon(direction);
+    if (weapons_.active_weapon() != prev) {
+        stop_weapon_loop_sounds(false);
+    }
     upload_active_viewmodel();
 }
 
@@ -3752,6 +3878,7 @@ bool Engine::drop_active_weapon() {
     if (!mod_arsenal_.drop_active()) {
         return false;
     }
+    stop_weapon_loop_sounds(false);
     if (!dropped_cls.empty() && mod_manifest_.kind == formats::ModKind::CounterStrike) {
         const Vec3 p_g = player_.origin_goldsrc();
         const Vec3 fwd_yup{std::sin(last_view_yaw_), 0.0f, -std::cos(last_view_yaw_)};
@@ -3774,6 +3901,7 @@ bool Engine::switch_last_weapon() {
     if (!mod_arsenal_.select_last_weapon()) {
         return false;
     }
+    stop_weapon_loop_sounds(false);
     upload_active_viewmodel();
     return true;
 }
@@ -3792,6 +3920,8 @@ void Engine::reset_cs_round_spawn(bool reset_loadout) {
     }
 
     const bool was_dead = player_dead_;
+    stop_weapon_loop_sounds(false);
+    weapons_.cancel_active_actions();
     player_.spawn_at_yup(spawn_eye, spawn_yaw);
     restored_view_yaw_ = spawn_yaw;
     restored_view_pitch_ = 0.0f;
@@ -3910,11 +4040,17 @@ void Engine::tick_kill_feed(f32 dt) noexcept {
 void Engine::apply_cs_match_events(const world::CsMatchEvents& ev) {
     for (const auto& snd : ev.sounds) {
         const Vec3 pos_y = snd.spatial ? physics::BspCollisionWorld::goldsrc_to_yup(snd.pos_g) : Vec3{};
-        if (play_sound_auto({snd.sound_path, pos_y, snd.spatial, snd.volume, 1.0f}) == 0u) {
+        audio::PlayDesc desc{snd.sound_path, pos_y, snd.spatial, snd.volume, 1.0f};
+        desc.loop = false;
+        if (play_sound_auto(desc) == 0u) {
             if (snd.sound_path.rfind("weapons/", 0) == 0) {
-                (void)play_sound_auto({"weapons/hks1.wav", pos_y, snd.spatial, snd.volume, 1.0f});
+                audio::PlayDesc fb{"weapons/hks1.wav", pos_y, snd.spatial, snd.volume, 1.0f};
+                fb.loop = false;
+                (void)play_sound_auto(fb);
             } else if (snd.sound_path.rfind("player/", 0) == 0) {
-                (void)play_sound_auto({"player/pl_pain2.wav", pos_y, snd.spatial, snd.volume, 1.0f});
+                audio::PlayDesc fb{"player/pl_pain2.wav", pos_y, snd.spatial, snd.volume, 1.0f};
+                fb.loop = false;
+                (void)play_sound_auto(fb);
             }
         }
     }
@@ -4614,6 +4750,8 @@ void Engine::apply_damage(f32 amount, bool bypass_armor) {
         buy_menu_open_ = false;
         flashlight_on_ = false;
         hud_health_ = 0;
+        stop_weapon_loop_sounds(false);
+        weapons_.cancel_active_actions();
         if (mod_manifest_.kind == formats::ModKind::CounterStrike || cs_match_.is_deathmatch_mode()) {
             ++local_cs_deaths_;
         }
@@ -4678,6 +4816,8 @@ void Engine::apply_cs_damage(f32 amount, f32 armor_penetration, bool headshot) {
         buy_menu_open_ = false;
         flashlight_on_ = false;
         hud_health_ = 0;
+        stop_weapon_loop_sounds(false);
+        weapons_.cancel_active_actions();
         ++local_cs_deaths_;
         local_kill_streak_ = 0;
     }
@@ -4745,6 +4885,7 @@ void Engine::respawn_player() {
         }
     }
     player_.spawn_at_yup(spawn_pos, spawn_yaw);
+    stop_weapon_loop_sounds(false);
     beam_trails_.clear();
     explosions_.clear();
     rpg_laser_dot_visible_ = false;
@@ -4889,6 +5030,8 @@ Result<bool> Engine::connect_to_server(std::string_view address_text, std::strin
 }
 
 void Engine::disconnect_multiplayer() {
+    stop_weapon_loop_sounds(false);
+    weapons_.cancel_active_actions();
     net_client_.disconnect();
     net_server_.stop();
     net_cmd_accum_s_ = 0.0f;
@@ -5263,10 +5406,13 @@ bool Engine::is_hl1_campaign_map(std::string_view map_name) noexcept {
 void Engine::unload_world() {
     disconnect_multiplayer();
     server_bridge_.deactivate_map();
+    stop_weapon_loop_sounds(false);
+    weapons_.cancel_active_actions();
     for (const auto& [aid, vid] : ambient_voices_) {
         audio_.stop_voice(vid);
     }
     ambient_voices_.clear();
+    audio_.stop_all();
     sentence_queue_.clear();
     sentence_wait_timer_ = 0.0f;
     world_sim_.clear();
@@ -6559,6 +6705,8 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     }
 
     if (player_dead_) {
+        stop_weapon_loop_sounds(false);
+        weapons_.cancel_active_actions();
         // Keep C4 countdown/detonation, bots, hostages, grenades & explosions ticking while dead!
         if (is_cs_mode) {
             const Vec3 p_g = player_.origin_goldsrc();
@@ -7082,6 +7230,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     if (!aux_sound.empty()) {
         play_sound_auto({aux_sound, {}, false, 0.72f, 1.0f});
     }
+    update_weapon_loop_sounds();
     if (fired) {
         const Vec3 right_yup{std::cos(cmd.yaw), 0.0f, std::sin(cmd.yaw)};
         const Vec3 up_yup{
@@ -7301,10 +7450,14 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             }
         }
 
-        const std::string& sfx = (fire_ev.melee && hit_anything && !fire_ev.hit_sound.empty())
-                                     ? fire_ev.hit_sound
-                                     : fire_ev.fire_sound;
-        play_sound_auto({sfx, {}, false, 0.85f, 1.0f});
+        if (fire_ev.weapon != world::WeaponId::Egon) {
+            const std::string& sfx = (fire_ev.melee && hit_anything && !fire_ev.hit_sound.empty())
+                                         ? fire_ev.hit_sound
+                                         : fire_ev.fire_sound;
+            audio::PlayDesc shot_desc{sfx, {}, false, 0.85f, 1.0f};
+            shot_desc.loop = false;
+            play_sound_auto(shot_desc);
+        }
     }
 
     // Step dynamic impact sparks (gravity + billboard emission) and upload oriented bullet decals
@@ -7491,6 +7644,10 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             health_f_ = static_cast<f32>(hud_health_);
             suit_f_ = static_cast<f32>(hud_suit_);
             player_dead_ = (ls->flags & net::kStateAlive) == 0u;
+            if (player_dead_) {
+                stop_weapon_loop_sounds(false);
+                weapons_.cancel_active_actions();
+            }
             if (hud_health_ < prev_hp) {
                 trigger_screen_flash(0.92f, 0.08f, 0.06f, 0.35f);
                 play_sound_auto({"player/pl_pain2.wav", {}, false, 0.78f, 1.0f});
@@ -7601,6 +7758,8 @@ void Engine::step_world_sound_fx_and_sentences(f32 dt) {
     }
 
     if (world_sim_.take_weapon_strip_event()) {
+        stop_weapon_loop_sounds(false);
+        weapons_.cancel_active_actions();
         for (int wi = 0; wi < static_cast<int>(world::WeaponId::Count); ++wi) {
             const auto wid = static_cast<world::WeaponId>(wi);
             weapons_.set_slot_state(wid, wid == world::WeaponId::Crowbar, 0, 0);
@@ -7677,6 +7836,8 @@ bool Engine::step_compat_bridges_and_changelevel(const physics::MoveCommand& cmd
                 if (hud_health_ == 0) {
                     player_dead_ = true;
                     flashlight_on_ = false;
+                    stop_weapon_loop_sounds(false);
+                    weapons_.cancel_active_actions();
                 }
             } else if (msg.name == "Battery" && !msg.payload.empty()) {
                 if (msg.payload.size() >= 2u) {
@@ -7795,7 +7956,9 @@ void Engine::drain_net_client_events() {
     }
     for (const auto& wf : net_client_.take_weapon_fire_events()) {
         const auto& sp = world::weapon_spec(static_cast<world::WeaponId>(wf.weapon_id));
-        play_sound_auto({sp.fire_sound, wf.origin_yup, true, 0.80f, 1.0f});
+        audio::PlayDesc desc{sp.fire_sound, wf.origin_yup, true, 0.80f, 1.0f};
+        desc.loop = false;
+        play_sound_auto(desc);
     }
 }
 
@@ -7809,6 +7972,9 @@ void Engine::resize(u32 width, u32 height) {
 bool Engine::render_frame(const rhi::FrameInput& input) {
     if (!initialized_ || !device_) {
         return false;
+    }
+    if (main_menu_state_.visible || console_overlay_open_) {
+        stop_weapon_loop_sounds(false);
     }
 
     const bool want_vsync = console_.get_bool("gl_vsync", false);
@@ -8494,6 +8660,7 @@ void Engine::shutdown() {
     server_bridge_.unload();
     client_host_.reset();
     server_host_.reset();
+    stop_weapon_loop_sounds(false);
     audio_.shutdown();
     loaded_entities_.clear();
     sparks_.clear();
@@ -8653,6 +8820,8 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
     flashlight_battery_ = std::clamp(fl_bat, 0.0f, 100.0f);
     weapons_.set_mp5_grenades(std::max(0, sec_ammo));
     drown_timer_ = 0.0f;
+    stop_weapon_loop_sounds(false);
+    weapons_.cancel_active_actions();
 
     projectiles_.clear();
     beam_trails_.clear();

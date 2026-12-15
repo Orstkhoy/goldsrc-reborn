@@ -7,6 +7,7 @@ pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x2D, 0x33, 0x3F);
 pub const AMBER: Color32 = Color32::from_rgb(0xF0, 0x9C, 0x24);
 pub const AMBER_DARK: Color32 = Color32::from_rgb(0xB8, 0x72, 0x12);
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xEC, 0xEF, 0xF4);
+pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0xC8, 0xCF, 0xDC);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x96, 0xA0, 0xB0);
 pub const STATUS_OK: Color32 = Color32::from_rgb(0x4C, 0xAF, 0x70);
 pub const STATUS_WARN: Color32 = Color32::from_rgb(0xF0, 0x9C, 0x24);
@@ -46,7 +47,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.widgets.active.bg_fill = AMBER_DARK;
     visuals.widgets.active.weak_bg_fill = AMBER_DARK;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, AMBER);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.5, Color32::BLACK);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.5, TEXT_PRIMARY);
     visuals.widgets.active.rounding = Rounding::same(4.0);
 
     ctx.set_visuals(visuals);

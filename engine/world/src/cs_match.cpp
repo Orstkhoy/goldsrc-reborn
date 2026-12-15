@@ -374,6 +374,7 @@ void CsMatchSystem::clear() {
     buy_zones_.clear();
     ct_spawns_.clear();
     t_spawns_.clear();
+    extra_nav_seeds_.clear();
     dm_spawn_cursor_ = 0u;
     hostages_.clear();
     dropped_weapons_.clear();
@@ -592,6 +593,29 @@ void CsMatchSystem::load_from_bsp_entities(
             Vec3 org{};
             if (parse_vec3(get_kv_str(ent.kv, "origin"), org)) {
                 t_spawns_.push_back(CsSpawnPoint{org, parse_entity_yaw_rad(ent.kv)});
+            }
+        } else if (cls == "info_player_coop" ||
+                   cls == "info_teleport_destination" ||
+                   cls == "info_node" ||
+                   cls.rfind("weapon_", 0) == 0 ||
+                   cls.rfind("item_", 0) == 0 ||
+                   cls.rfind("ammo_", 0) == 0) {
+            Vec3 org{};
+            if (parse_vec3(get_kv_str(ent.kv, "origin"), org)) {
+                extra_nav_seeds_.push_back(org);
+            }
+        } else if (cls == "func_plat" || cls == "func_platrot") {
+            Vec3 mins{};
+            Vec3 maxs{};
+            if (extract_brush_volume(ent, 64.0f, mins, maxs)) {
+                const f32 cx = 0.5f * (mins.x + maxs.x);
+                const f32 cy = 0.5f * (mins.y + maxs.y);
+                const f32 height_kv = get_kv_float(ent.kv, "height", 0.0f);
+                const f32 travel = (height_kv > 1.0f)
+                    ? height_kv
+                    : std::max(16.0f, (maxs.z - mins.z) - 8.0f);
+                extra_nav_seeds_.push_back({cx, cy, maxs.z + 38.0f});
+                extra_nav_seeds_.push_back({cx, cy, maxs.z + travel + 38.0f});
             }
         }
     }
@@ -1362,17 +1386,24 @@ void CsMatchSystem::build_nav_graph(const physics::BspCollisionWorld& col) {
     ai_nav_graph_.clear();
     {
         std::vector<Vec3> seeds;
+        seeds.reserve(
+            t_spawns_.size() + ct_spawns_.size() + bomb_sites_.size() +
+            rescue_zones_.size() + buy_zones_.size() + hostages_.size() +
+            extra_nav_seeds_.size() + dm_pickups_.size()
+        );
         for (const auto& sp : t_spawns_) seeds.push_back(sp.origin_g);
         for (const auto& sp : ct_spawns_) seeds.push_back(sp.origin_g);
         for (const auto& bs : bomb_sites_) seeds.push_back(bs.center_g);
         for (const auto& hz : rescue_zones_) seeds.push_back(hz.center_g);
         for (const auto& bz : buy_zones_) seeds.push_back(bz.center_g);
         for (const auto& h : hostages_) seeds.push_back(h.origin_g);
+        for (const auto& es : extra_nav_seeds_) seeds.push_back(es);
+        for (const auto& pk : dm_pickups_) seeds.push_back(pk.origin_g);
         if (!seeds.empty() && col.valid()) {
             ai::NavGraphConfig cfg{};
-            cfg.grid_step = 72.0f;
-            cfg.max_nodes = 2400;
-            cfg.max_link_dist = 128.0f;
+            cfg.grid_step = 64.0f;
+            cfg.max_nodes = 4096;
+            cfg.max_link_dist = 136.0f;
             ai_nav_graph_.build_from_bsp(col, seeds, cfg);
         }
     }
@@ -1481,6 +1512,11 @@ void CsMatchSystem::build_nav_graph(const physics::BspCollisionWorld& col) {
     for (const auto& vol : buy_zones_) {
         if (!add_seed(vol.center_g)) {
             (void)add_seed({vol.center_g.x, vol.center_g.y, vol.mins_g.z + 40.0f});
+        }
+    }
+    for (const auto& es : extra_nav_seeds_) {
+        if (!add_seed(es)) {
+            (void)add_seed({es.x, es.y, es.z + 36.0f});
         }
     }
     if (nav_nodes_.empty()) {
@@ -1689,7 +1725,7 @@ bool CsMatchSystem::find_nav_path(Vec3 from_g, Vec3 to_g, std::vector<Vec3>& out
 
 void CsMatchSystem::assign_bot_goal(CsBot& bot, Vec3 goal_g, bool force_repath) {
     bot.goal_g = goal_g;
-    if (!nav_nodes_.empty() && vec_dist_xy(bot.pos_g, goal_g) > kNavGoalThreshold) {
+    if ((!ai_nav_graph_.empty() || !nav_nodes_.empty()) && vec_dist_xy(bot.pos_g, goal_g) > kNavGoalThreshold) {
         if (force_repath || bot.nav_path.empty() || bot.path_recalc_timer <= 0.0f) {
             bot.nav_path.clear();
             bot.nav_path_idx = 0u;
@@ -2296,11 +2332,14 @@ Vec3 CsMatchSystem::pick_bot_goal(const CsBot& bot) {
             }
         }
         // Pick an uncleared nav node (or spawnpoint) spread away from other coalition teammates' goals
-        if (!nav_nodes_.empty()) {
-            const std::size_t n = nav_nodes_.size();
-            const std::size_t start = static_cast<std::size_t>((bot.id * 37 + next_rand()) % n);
-            for (std::size_t probe = 0; probe < std::min<std::size_t>(n, 48u); ++probe) {
-                const Vec3 cand = nav_nodes_[(start + probe * 7u) % n].pos_g;
+        const std::size_t n_graph = !ai_nav_graph_.empty() ? ai_nav_graph_.node_count() : nav_nodes_.size();
+        if (n_graph > 0u) {
+            const std::size_t start = static_cast<std::size_t>((bot.id * 37 + next_rand()) % n_graph);
+            for (std::size_t probe = 0; probe < std::min<std::size_t>(n_graph, 48u); ++probe) {
+                const std::size_t idx = (start + probe * 7u) % n_graph;
+                const Vec3 cand = !ai_nav_graph_.empty()
+                    ? ai_nav_graph_.node(static_cast<i32>(idx)).origin_g
+                    : nav_nodes_[idx].pos_g;
                 if (vec_dist_xy(bot.pos_g, cand) < 220.0f) continue;
                 if (ai_squads_[0].is_sector_recently_cleared(cand, ai_sim_time_s_, 260.0f, 12.0f)) continue;
                 bool claimed = false;
@@ -2327,11 +2366,14 @@ Vec3 CsMatchSystem::pick_bot_goal(const CsBot& bot) {
 
     // When detouring around an obstacle, prefer a reachable nav node over a blind point inside a wall (#31)
     if (bot.detour_timer > 0.0f) {
-        if (!nav_nodes_.empty()) {
-            const std::size_t n = nav_nodes_.size();
-            const std::size_t start = static_cast<std::size_t>(next_rand() % n);
-            for (std::size_t k = 0; k < std::min<std::size_t>(n, 24u); ++k) {
-                const Vec3 cand = nav_nodes_[(start + k * 5u) % n].pos_g;
+        const std::size_t n_graph = !ai_nav_graph_.empty() ? ai_nav_graph_.node_count() : nav_nodes_.size();
+        if (n_graph > 0u) {
+            const std::size_t start = static_cast<std::size_t>(next_rand() % n_graph);
+            for (std::size_t k = 0; k < std::min<std::size_t>(n_graph, 24u); ++k) {
+                const std::size_t idx = (start + k * 5u) % n_graph;
+                const Vec3 cand = !ai_nav_graph_.empty()
+                    ? ai_nav_graph_.node(static_cast<i32>(idx)).origin_g
+                    : nav_nodes_[idx].pos_g;
                 const f32 d = vec_dist_xy(bot.pos_g, cand);
                 if (d >= 160.0f && d <= 520.0f && std::abs(cand.z - bot.pos_g.z) <= 96.0f) {
                     return cand;
@@ -2816,9 +2858,9 @@ void CsMatchSystem::step_bots(
     }
 
     // Lazily build BSP NavGraph on first active tick if not already built
-    if (nav_nodes_.empty() && !nav_build_attempted_ && col.valid()) {
+    if (ai_nav_graph_.empty() && nav_nodes_.empty() && !nav_build_attempted_ && col.valid()) {
         build_nav_graph(col);
-        if (!nav_nodes_.empty()) {
+        if (!ai_nav_graph_.empty() || !nav_nodes_.empty()) {
             for (auto& bot : bots_) {
                 if (bot.alive && bot.nav_path.empty() && vec_dist_xy(bot.pos_g, bot.goal_g) > kNavGoalThreshold) {
                     assign_bot_goal(bot, bot.goal_g);
@@ -3590,7 +3632,7 @@ void CsMatchSystem::step_bots(
         }
 
         // Refresh stale A* path once path_recalc_timer expires
-        if (!nav_nodes_.empty() && bot.path_recalc_timer <= 0.0f &&
+        if ((!ai_nav_graph_.empty() || !nav_nodes_.empty()) && bot.path_recalc_timer <= 0.0f &&
             vec_dist_xy(bot.pos_g, bot.goal_g) > kNavGoalThreshold &&
             (bot.nav_path.empty() || vec_dist_xy(bot.nav_path.back(), bot.goal_g) > 48.0f)) {
             assign_bot_goal(bot, bot.goal_g, true);
@@ -4027,6 +4069,9 @@ std::vector<BotDebugColorEdge> CsMatchSystem::collect_bot_debug_edges(Vec3 cente
         } else if ((e.flags & ai::NavEdgeFlags::kDoor) != 0u) {
             ce.rgb = {1.0f, 0.55f, 0.15f};
             ce.kind_label = "DOOR";
+        } else if ((e.flags & ai::NavEdgeFlags::kBreakable) != 0u) {
+            ce.rgb = {0.95f, 0.35f, 0.35f};
+            ce.kind_label = "BREAKABLE";
         } else if ((e.flags & ai::NavEdgeFlags::kCrouchJump) != 0u) {
             ce.rgb = {0.15f, 1.0f, 0.55f};
             ce.kind_label = "LONGJUMP";

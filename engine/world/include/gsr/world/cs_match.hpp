@@ -687,6 +687,7 @@ private:
     std::vector<CsVolume> buy_zones_;
     std::vector<CsSpawnPoint> ct_spawns_;
     std::vector<CsSpawnPoint> t_spawns_;
+    std::vector<Vec3> extra_nav_seeds_;
     std::vector<CsHostage> hostages_;
     std::vector<DroppedWeapon> dropped_weapons_;
     std::vector<CsGrenade> grenades_;

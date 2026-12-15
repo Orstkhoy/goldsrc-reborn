@@ -105,7 +105,7 @@ public:
     [[nodiscard]] Result<LoadedWorldInfo> start_new_game();
     [[nodiscard]] Result<LoadedWorldInfo> start_hazard_course();
     [[nodiscard]] std::string consume_external_changelevel();
-    void set_main_menu_state(ui::MainMenuState menu) { main_menu_state_ = std::move(menu); }
+    void set_main_menu_state(ui::MainMenuState menu);
     void set_launcher_state(ui::LauncherState st) { launcher_state_ = std::move(st); }
     [[nodiscard]] const ui::LauncherState& launcher_state() const noexcept { return launcher_state_; }
     [[nodiscard]] ui::LauncherHit hit_test_launcher(f32 mouse_x, f32 mouse_y) const noexcept {
@@ -146,7 +146,7 @@ public:
     [[nodiscard]] compat::ClientBridge& client_bridge() noexcept { return client_bridge_; }
     [[nodiscard]] ui::HudRenderer& hud() noexcept { return hud_; }
 
-    void toggle_console_overlay() noexcept { console_overlay_open_ = !console_overlay_open_; }
+    void toggle_console_overlay();
     [[nodiscard]] bool is_console_overlay_open() const noexcept { return console_overlay_open_; }
     void console_append_char(char c);
     void console_backspace();
@@ -190,6 +190,9 @@ public:
     [[nodiscard]] f32 flashlight_battery() const noexcept { return flashlight_battery_; }
     [[nodiscard]] u32 active_spark_count() const noexcept { return static_cast<u32>(sparks_.size()); }
     [[nodiscard]] u32 active_decal_count() const noexcept { return static_cast<u32>(bullet_decals_.size()); }
+    [[nodiscard]] bool has_active_weapon_loop_sound() const noexcept {
+        return gauss_charge_voice_ != 0u || egon_beam_voice_ != 0u;
+    }
 
     // Save / Load Game System (Desktop F6/F9 + Console save/load + Android Menu)
     void set_save_directory(std::filesystem::path dir) { save_dir_ = std::move(dir); }
@@ -210,12 +213,12 @@ public:
     [[nodiscard]] static std::vector<InstalledModInfo> discover_installed_mods(const std::filesystem::path& root_or_mod_dir);
     [[nodiscard]] static std::filesystem::path discover_steam_halflife_root();
     [[nodiscard]] std::string active_backend_display_name() const;
-    [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.10.2.1") const;
-    [[nodiscard]] std::filesystem::path capture_bug_report(std::string_view summary = {}, std::string_view version_label = "v0.10.2.1") const;
+    [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.10.2.2") const;
+    [[nodiscard]] std::filesystem::path capture_bug_report(std::string_view summary = {}, std::string_view version_label = "v0.10.2.2") const;
     // v0.9.6.2: Resolves ordered MDL candidate paths for a remote multiplayer player
     [[nodiscard]] static std::vector<std::string> resolve_remote_player_model_candidates(
         bool is_cs_mode, net::TeamId team, u8 slot, std::string_view requested_model);
-    [[nodiscard]] std::string build_github_bug_url(std::string_view summary = {}, std::string_view version_label = "v0.10.2.1") const;
+    [[nodiscard]] std::string build_github_bug_url(std::string_view summary = {}, std::string_view version_label = "v0.10.2.2") const;
     [[nodiscard]] SpectatorCamMode spectator_cam_mode() const noexcept { return spec_cam_mode_; }
     void cycle_spectator_cam_mode() noexcept;
     void cycle_spectator_target(int delta) noexcept;
@@ -471,6 +474,8 @@ private:
     std::vector<u8> read_ui_asset_bytes(std::string_view rel_path);
     [[nodiscard]] std::optional<std::vector<u8>> read_registered_asset(std::string_view rel_path);
     void step_world_sound_fx_and_sentences(f32 dt);
+    void update_weapon_loop_sounds();
+    void stop_weapon_loop_sounds(bool play_egon_off_sfx = false);
     bool step_compat_bridges_and_changelevel(const physics::MoveCommand& cmd, f32 dt);
     void drain_net_client_events();
     void update_buy_preview_texture(std::string_view weapon_classname);
@@ -616,6 +621,8 @@ private:
         bool spatial = true;
     };
     std::unordered_map<i32, u32> ambient_voices_;
+    u32 gauss_charge_voice_ = 0u;
+    u32 egon_beam_voice_ = 0u;
     f32 shake_timer_ = 0.0f;
     f32 shake_amplitude_ = 0.0f;
 

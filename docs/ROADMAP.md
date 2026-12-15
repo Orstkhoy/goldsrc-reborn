@@ -190,6 +190,11 @@ This document defines the exact scope, target modules, and acceptance criteria f
 - **In-Settings Renderer Selector (`v0.9.1`):** Switch **`AUTO`** / **`DIRECTX 12`** / **`VULKAN`** / **`METAL`** directly in **Settings → Graphics Settings** (`r_backend` persisted in `gsr_settings.cfg`).
 - **NVIDIA Streamline DLSS 5 (`v0.9.2`):** Runtime `sl.interposer.dll` / `kFeatureDLSS_NR` bridge on Windows DirectX 12 with offscreen pre-UI scene rendering, fullscreen HLSL depth-reprojection motion vectors (`R16G16_FLOAT`), automatic temporal resets, and in-settings `r_dlss5` toggle.
 
+### `v0.10.2.2` — Multiplayer, Bot NavGraph, Audio & Launcher Hotfix *(Shipped)*
+- **Windows Launcher Relaunch & HL1 Direct Launch (`#36`):** Fixed Win32 in-process re-entry teardown (`UnregisterClassW`, Raw Input, timers, cursor), fixed `--game=valve` opening Half-Life's title screen directly instead of the old in-engine launcher, improved inactive tab contrast, and added a 2-launch re-entry check to `--self-test`.
+- **Indoor & Walkable-Glass Bot `NavGraph` (`#40`):** Added `NavSolidFlags` walkable glass/door/breakable classification, ceiling-aware low-headroom sweeps, explicit `ladder_volumes()` seeding/linking, indoor entity seeding (`info_node`, teleports, pickups, plats), and nearest-first `collect_debug_edges()` sorting.
+- **Tau Cannon ALT & Gluon Gun Audio Loops (`#41`):** Stopped one-shot `'cue '`-marked WAVs from auto-looping infinitely and wired tracked `gauss_charge_voice_` / `egon_beam_voice_` handles with immediate teardown on release, switch, death, menu, or unload.
+
 ### `v0.10.2.1` — Bugfix & Stability Hotfix *(Shipped)*
 - **Windows Launcher Direct FFI ABI Fix & Safeguards (`platform/windows/launcher/`, `tools/`):** Aligned all 4 `extern "C"` bindings with `engine_ffi.h`, added `--self-test` executed in Windows CI/Release, and added `tools/check_ffi_abi.py` + `tools/bump_version.py`.
 - **CS Coalition Isolation & Full Bot Teardown (`#32`):** Strictly gated Bounty Coalition to HL1 DM (`valve`) and cleared bots, `SquadBlackboard`, death memory, and `bot_quota` across unload, map switch, and mod switch.

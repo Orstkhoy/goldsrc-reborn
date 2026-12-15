@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.10.2.1"
+#define GSR_VERSION_LABEL "v0.10.2.2"
 #endif
 #define GSR_WIDEN_IMPL(x) L##x
 #define GSR_WIDEN(x) GSR_WIDEN_IMPL(x)
@@ -81,17 +81,32 @@ void pace_frame_if_capped(const std::chrono::steady_clock::time_point& frame_sta
 #ifdef _WIN32
         // Windows std::this_thread::sleep_for uses ~15.6ms OS timer granularity (~64 FPS ceiling!).
         // Use a Windows 10+ high-resolution waitable timer (~0.5ms) with a 1.5ms spin finish.
+        // Kept thread_local with RAII CloseHandle so repeated in-process FFI launches on worker
+        // threads never leak handles or contend across threads.
         if (rem > std::chrono::microseconds(2000)) {
-            static HANDLE s_hi_timer = CreateWaitableTimerExW(
-                nullptr, nullptr, 0x00000002 /*CREATE_WAITABLE_TIMER_HIGH_RESOLUTION*/, TIMER_ALL_ACCESS);
-            if (s_hi_timer != nullptr) {
+            struct ScopedHiResTimer {
+                HANDLE handle = nullptr;
+                ScopedHiResTimer() {
+                    handle = CreateWaitableTimerExW(
+                        nullptr, nullptr, 0x00000002 /*CREATE_WAITABLE_TIMER_HIGH_RESOLUTION*/, TIMER_ALL_ACCESS);
+                }
+                ~ScopedHiResTimer() {
+                    if (handle != nullptr) {
+                        CloseHandle(handle);
+                    }
+                }
+                ScopedHiResTimer(const ScopedHiResTimer&) = delete;
+                ScopedHiResTimer& operator=(const ScopedHiResTimer&) = delete;
+            };
+            thread_local ScopedHiResTimer t_hi_timer;
+            if (t_hi_timer.handle != nullptr) {
                 const auto sleep_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                     rem - std::chrono::microseconds(1500)).count();
                 if (sleep_ns > 0) {
                     LARGE_INTEGER due{};
                     due.QuadPart = -(sleep_ns / 100); // relative 100ns units
-                    if (SetWaitableTimer(s_hi_timer, &due, 0, nullptr, nullptr, FALSE)) {
-                        WaitForSingleObject(s_hi_timer, INFINITE);
+                    if (SetWaitableTimer(t_hi_timer.handle, &due, 0, nullptr, nullptr, FALSE)) {
+                        WaitForSingleObject(t_hi_timer.handle, INFINITE);
                     } else if (rem > std::chrono::milliseconds(16)) {
                         std::this_thread::sleep_for(rem - std::chrono::milliseconds(16));
                     }
@@ -1927,8 +1942,10 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
     switch (msg) {
         case WM_CLOSE:
         case WM_DESTROY:
-            if (state) state->running = false;
-            PostQuitMessage(0);
+            if (state) {
+                state->running = false;
+                PostQuitMessage(0);
+            }
             return 0;
         case WM_SIZE:
             if (state && state->engine) {
@@ -2480,7 +2497,11 @@ struct Win32MicCapture {
     ~Win32MicCapture() { stop(); }
 };
 
-int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std::string>& startup_cmds) {
+int run_win32_windowed(
+    gsr::runtime::EngineConfig config,
+    const std::vector<std::string>& startup_cmds,
+    bool explicit_game_arg
+) {
     HINSTANCE hinst = GetModuleHandleW(nullptr);
     const wchar_t* kClassName = L"GoldSrcRebornWindowClass";
 
@@ -2494,6 +2515,12 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         }
     }
 
+    // Drain any stale thread messages (e.g. WM_QUIT from an earlier in-process FFI session on this thread).
+    {
+        MSG stale_msg{};
+        while (PeekMessageW(&stale_msg, nullptr, 0, 0, PM_REMOVE)) {}
+    }
+
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(WNDCLASSEXW);
     wc.style = CS_HREDRAW | CS_VREDRAW;
@@ -2502,10 +2529,15 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
     wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     wc.lpszClassName = kClassName;
 
-    if (!RegisterClassExW(&wc)) {
+    const ATOM class_atom = RegisterClassExW(&wc);
+    if (class_atom == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
         gsr::core::log_error("Desktop", "Failed to register Win32 window class.");
         return 1;
     }
+
+    auto unregister_win32_class = [&]() {
+        (void)UnregisterClassW(kClassName, hinst);
+    };
 
     constexpr int kInitWidth = 1280;
     constexpr int kInitHeight = 720;
@@ -2529,6 +2561,7 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
 
     if (!hwnd) {
         gsr::core::log_error("Desktop", "Failed to create Win32 window.");
+        unregister_win32_class();
         return 1;
     }
 
@@ -2550,6 +2583,31 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         }
     }
 
+    auto teardown_win32_window = [&]() {
+        set_win32_mouse_lock(state, false);
+        ClipCursor(nullptr);
+        if (state.raw_input_active) {
+            RAWINPUTDEVICE rid{};
+            rid.usUsagePage = 0x01;
+            rid.usUsage = 0x02;
+            rid.dwFlags = RIDEV_REMOVE;
+            rid.hwndTarget = nullptr;
+            (void)RegisterRawInputDevices(&rid, 1, sizeof(rid));
+            state.raw_input_active = false;
+        }
+        state.engine = nullptr;
+        if (hwnd != nullptr) {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            DragAcceptFiles(hwnd, FALSE);
+            DestroyWindow(hwnd);
+            hwnd = nullptr;
+            state.hwnd = nullptr;
+        }
+        MSG drain_msg{};
+        while (PeekMessageW(&drain_msg, nullptr, 0, 0, PM_REMOVE)) {}
+        unregister_win32_class();
+    };
+
     config.surface.window_handle = hwnd;
     config.surface.display_handle = hinst;
     config.surface.width = static_cast<gsr::u32>(kInitWidth);
@@ -2561,16 +2619,16 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         gsr::core::log_error("Desktop", "Engine initialization failed: " + init_res.error().message);
         MessageBoxA(
             hwnd,
-            ("Failed to initialize Vulkan graphics:\n" + init_res.error().message).c_str(),
+            ("Failed to initialize graphics:\n" + init_res.error().message).c_str(),
             "GoldSrc Reborn " GSR_VERSION_LABEL,
             MB_ICONERROR | MB_OK
         );
-        DestroyWindow(hwnd);
+        teardown_win32_window();
         return 1;
     }
     state.engine = &engine;
     load_desktop_settings(engine);
-    if (!config.initial_map_path.empty() || (!config.game_dir.empty() && config.game_dir != "valve")) {
+    if (!config.initial_map_path.empty() || explicit_game_arg || (!config.game_dir.empty() && config.game_dir != "valve")) {
         state.menu.page = DesktopMenuController::Page::Main;
     }
     state.menu.load_saved_valve_folder(engine);
@@ -2803,10 +2861,11 @@ int run_win32_windowed(gsr::runtime::EngineConfig config, const std::vector<std:
         }
     }
 
+    win_mic.stop();
     set_win32_mouse_lock(state, false);
     state.engine = nullptr;
     engine.shutdown();
-    DestroyWindow(hwnd);
+    teardown_win32_window();
     return 0;
 }
 
@@ -2853,7 +2912,11 @@ void apply_x11_resolution(Display* dpy, Window win, int w, int h) {
     XFlush(dpy);
 }
 
-int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::string>& startup_cmds) {
+int run_x11_windowed(
+    gsr::runtime::EngineConfig config,
+    const std::vector<std::string>& startup_cmds,
+    bool explicit_game_arg
+) {
     Display* dpy = XOpenDisplay(nullptr);
     if (!dpy) {
         gsr::core::log_warn("Desktop", "No X11 DISPLAY available; running single-frame headless fallback.");
@@ -2903,7 +2966,7 @@ int run_x11_windowed(gsr::runtime::EngineConfig config, const std::vector<std::s
     }
     DesktopMenuController menu{};
     load_desktop_settings(engine);
-    if (!config.initial_map_path.empty() || (!config.game_dir.empty() && config.game_dir != "valve")) {
+    if (!config.initial_map_path.empty() || explicit_game_arg || (!config.game_dir.empty() && config.game_dir != "valve")) {
         menu.page = DesktopMenuController::Page::Main;
     }
     menu.load_saved_valve_folder(engine);
@@ -3455,6 +3518,7 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
     bool headless = false;
     bool dedicated = false;
     bool cli_backend_override = false;
+    bool explicit_game_arg = false;
     gsr::u16 listen_port = gsr::net::kDefaultPort;
 
     for (int i = 1; i < argc; ++i) {
@@ -3525,6 +3589,7 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
             }
         } else if (arg.starts_with("--game=")) {
             config.game_dir = std::string(arg.substr(7));
+            explicit_game_arg = !config.game_dir.empty();
         } else if (arg.starts_with("--base=")) {
             config.base_path = std::string(arg.substr(7));
         } else if (arg == "--no-validation") {
@@ -3545,11 +3610,12 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
 
     if (!headless) {
 #if defined(_WIN32)
-        return run_win32_windowed(std::move(config), startup_cmds);
+        return run_win32_windowed(std::move(config), startup_cmds, explicit_game_arg);
 #elif defined(GSR_HAS_X11) && GSR_HAS_X11
-        return run_x11_windowed(std::move(config), startup_cmds);
+        return run_x11_windowed(std::move(config), startup_cmds, explicit_game_arg);
 #endif
     }
+    (void)explicit_game_arg;
 
     if (dedicated && config.initial_map_path.empty()) {
         config.load_default_testchamber = true;

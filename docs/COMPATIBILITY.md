@@ -1,6 +1,6 @@
 # GoldSrc Reborn — Compatibility & Playability Matrix
 
-Current honest playability status for **Half-Life 1**, **Counter-Strike 1.6**, and classic GoldSrc mods on **`v0.10.2.1` (Early Alpha)**.
+Current honest playability status for **Half-Life 1**, **Counter-Strike 1.6**, and classic GoldSrc mods on **`v0.10.2.2` (Early Alpha)**.
 Found something broken? Press **`F10`** in-game or use the Launcher's **Bug Report** tab to submit a pre-filled report!
 
 ## Overall Playability Summary
@@ -8,7 +8,7 @@ Found something broken? Press **`F10`** in-game or use the Launcher's **Bug Repo
 | Mode / Game | Status | Notes |
 | --- | --- | --- |
 | **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable** | Intro maps (`c0a0`–`c1a0e`) load and are actively being repaired, but full campaign progression is not playable yet. |
-| **Half-Life 1 Deathmatch (`crossfire`, `boot_camp`, `rapidcore`)** | 🟢 **Mostly Playable** | Maps, vanilla Crowbar + 9mm Handgun spawn loadout, 5-bucket weapon HUD & Satchel Charges, Smart Bots with ALT-fire & HL1 weapon audio, Anti-Snowball Bounty Coalition, `TAB` scoreboard with `BOT`/Bounty tags, `hud.txt` kill log icons, unbreakable glass (`matUnbreakableGlass`), rotating spawns, and `crossfire` nuke trigger work (`v0.10.2.1`). |
+| **Half-Life 1 Deathmatch (`crossfire`, `boot_camp`, `rapidcore`)** | 🟢 **Mostly Playable** | Maps, vanilla Crowbar + 9mm Handgun spawn loadout, 5-bucket weapon HUD & Satchel Charges, Smart Bots with indoor/walkable-glass `NavGraph`, ALT-fire & clean Tau/Gluon audio, Anti-Snowball Bounty Coalition, `TAB` scoreboard with `BOT`/Bounty tags, `hud.txt` kill log icons, unbreakable glass (`matUnbreakableGlass`), rotating spawns, and `crossfire` nuke trigger work (`v0.10.2.2`). |
 | **Counter-Strike 1.6 (Bots / Surf / Local)** | 🟢 **Mostly Playable (Alpha)** | Buy menu, C4/hostages, Smart Bots (`gsr_ai` economy, tactics, nav & `bot_debug`), live bot-kill scoreboard & authentic `d_*` kill log icons, 100 Hz surf physics, spectator mode, and authentic HUD (`cl_hitmarker 0`) work (`v0.10.2.1`). |
 | **Multiplayer (LAN / UDP / `gsr_relay`)** | 🟡 **Partially Playable (Experimental)** | Create Server, Find Servers, Friends, and invite codes work; still experimental under real multi-player load. |
 | **Hazard Course (`t0a0`)** | 🟡 **Partially Playable** | Core movement, long-jump, ladders, and water work; some scripted sequences remain WIP. |
