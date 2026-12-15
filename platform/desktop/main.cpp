@@ -4,8 +4,11 @@
 #define GSR_VERSION_LABEL "v0.10.2.2"
 #endif
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdlib>
 #include <iostream>

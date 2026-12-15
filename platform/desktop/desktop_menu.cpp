@@ -91,7 +91,7 @@ std::vector<gsr::rhi::BackendType> available_desktop_backends() {
     return out;
 }
 
-gsr::rhi::BackendType read_saved_backend_from_cfg(const std::filesystem::path& cfg_path = "gsr_engine.cfg") {
+gsr::rhi::BackendType read_saved_backend_from_cfg(const std::filesystem::path& cfg_path) {
     std::ifstream f(cfg_path);
     if (!f && cfg_path == "gsr_engine.cfg") {
         f.open("gsr_settings.cfg");

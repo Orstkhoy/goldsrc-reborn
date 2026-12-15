@@ -42,6 +42,7 @@ inline constexpr std::array<DesktopResolution, 8> kDesktopResolutions = {{
 
 void pace_frame_if_capped(const std::chrono::steady_clock::time_point& frame_start, float fps_max);
 std::vector<gsr::rhi::BackendType> available_desktop_backends();
+gsr::rhi::BackendType read_saved_backend_from_cfg(const std::filesystem::path& cfg_path = "gsr_engine.cfg");
 void ensure_desktop_graphics_cvars(gsr::runtime::Engine& engine);
 void save_per_game_settings(const gsr::runtime::Engine& engine);
 void exec_cfg_file(gsr::runtime::Engine& engine, const std::filesystem::path& path);
