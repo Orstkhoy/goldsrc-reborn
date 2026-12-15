@@ -1,8 +1,14 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Documentation Hub
+    url: https://github.com/Orstkhoy/goldsrc-reborn/blob/main/docs/README.md
+    about: Browse architecture specs, build instructions, playtest checklists, and contributor guides.
   - name: Compatibility Matrix
     url: https://github.com/Orstkhoy/goldsrc-reborn/blob/main/docs/COMPATIBILITY.md
     about: Check current Half-Life 1 & Counter-Strike 1.6 map and feature status before opening an issue.
   - name: Release Roadmap
     url: https://github.com/Orstkhoy/goldsrc-reborn/blob/main/docs/ROADMAP.md
-    about: See what features are already planned for upcoming releases.
+    about: See what features and milestones are planned for upcoming releases.
+  - name: Security Vulnerability Report
+    url: https://github.com/Orstkhoy/goldsrc-reborn/security/advisories/new
+    about: Privately report security vulnerabilities in netcode, relay, VFS, or binary format parsers.

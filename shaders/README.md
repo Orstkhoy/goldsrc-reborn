@@ -1,13 +1,10 @@
 # Shaders (`goldsrc-reborn`)
 
-`goldsrc-reborn` ships native shaders for all three GPU backends isolated inside `engine/rhi/src/`:
+`goldsrc-reborn` ships native shaders across all three hardware RHI backends (`Vulkan`, `DirectX 12`, and `Apple Metal`).
 
-- **Vulkan (`shaders/world/`):** Authored in **GLSL 450** (`.vert` / `.frag`) and compiled at build time via `gsr_compile_shader(...)` in `CMakeLists.txt` using `glslangValidator` or `glslc`, then embedded as `constexpr std::array<uint32_t, N>` headers via `cmake/EmbedSpv.cmake`.
-- **DirectX 12 (`engine/rhi/src/dx12/`):** Native HLSL shaders compiled for the Windows DX12 backend.
-- **Apple Metal (`engine/rhi/src/metal/`):** Native MSL shaders compiled for the macOS `arm64` Metal backend.
+For the full 6-stage pipeline draw order, Early-Z opaque vs. `{` alpha-cutout separation, `<= 128 B` push-constant rules, mip-0 lightmap sampling, and `_SRGB` swapchain output specification, see [**`../docs/specs/SHADERS_AND_RHI.md`**](../docs/specs/SHADERS_AND_RHI.md).
 
-## Adding or Modifying a Vulkan Shader
-1. Add or edit the GLSL 450 `.vert` / `.frag` source under `shaders/world/`.
-2. Register new shaders with `gsr_compile_shader(...)` in `CMakeLists.txt`.
-3. Keep push constant blocks `<= 128 bytes` (`static_assert(sizeof(...) <= 128)`) for Android Mali/Adreno compatibility.
-4. Mirror any vertex/uniform layout changes in the DX12 and Metal backends to keep visual parity across all 4 platforms.
+## Source Locations
+- **Vulkan GLSL 450 (`shaders/world/`, `shaders/ui/`):** Compiled to SPIR-V at build time via `gsr_compile_shader(...)` in `CMakeLists.txt` (`glslangValidator` or `glslc`) and embedded into C++20 `constexpr std::array<uint32_t, N>` headers via `cmake/EmbedSpv.cmake`.
+- **DirectX 12 HLSL (`engine/rhi/src/dx12/dx12_device.cpp`):** Native HLSL shaders for the Windows x64 DirectX 12 backend.
+- **Apple Metal MSL (`engine/rhi/src/metal/metal_device.mm`):** Native Metal Shading Language shaders for the macOS `arm64` Metal backend.

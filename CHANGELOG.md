@@ -120,7 +120,7 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
   - **Anti-Snowball Bounty Coalition:** When any Deathmatch player or bot hits a dominant lead (`>= 8` frags with `>= 6` lead or `>= 5` kill streak), AI bots temporarily team up against the top fragger with a HUD callout, shared LKP intel, and temporary coalition truce until dethroned.
   - Decoupled `CombatMover`, `crossfire` bunker shelter helper, and HL1 DM bot teleporter support (`check_teleport_overlap`).
 - **Live Debug Overlay (`bot_debug 1` / `bot_debug 2`):** HUD telemetry, 3D active bot paths, LKP markers, nearby NavGraph danger-heatmap edges, and active DM Bounty Coalition readout across Vulkan, DirectX 12, and Metal.
-- **Design Doc & Automated Tests:** Added `docs/BOT_AI_DESIGN.md` plus `test_v0100_shared_ai_core()` and `test_v0100_phase3_bot_adapters()` in `tests/core_tests.cpp`.
+- **Design Doc & Automated Tests:** Added `docs/specs/BOT_AI_DESIGN.md` plus `test_v0100_shared_ai_core()` and `test_v0100_phase3_bot_adapters()` in `tests/core_tests.cpp`.
 
 ### Fixed
 - Separated `bot_freeze` from `bot_stop`: `bot_freeze 1` now freezes movement while still allowing smooth spring-aim target tracking.
@@ -143,7 +143,7 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 ### Documentation
 - Updated **Half-Life 1 Deathmatch** compatibility status to **🟢 Mostly Playable** in `README.md` and `docs/COMPATIBILITY.md`.
 
-## `v0.9.7` — Multiplayer, Friends & CS 1.6 Overhaul *(2026-12-13)*
+## v0.9.7 — Multiplayer, Friends & CS 1.6 Overhaul *(2026-12-13)*
 - **CS 1.6 Multiplayer Physics & Team State (`#8`):** Added `NetServer::set_move_params()` and synced CS 1.6 `PlayerMoveParams` (`cs_movement = true`, Shift-walk, `sv_accelerate 5.0`) to the server so CS multiplayer no longer uses HL1 speed/Shift-sprint; defaulted CS 1.6 servers to `TeamDeathmatch` and wired `M` Team Select to `NetClient::send_team_select()` so players spawn on T/CT instead of showing up as Spectator.
 - **Launcher Edit Name & Working Friend Invites (`#8`):** Added an **EDIT NAME** button + inline nickname bar to the Launcher Friends profile card (persisted to `gsr_identity.json` and `name` CVar), fixed `FriendInvite` to generate a real `GSR-XXXX-XXXX-XXXXX` invite code with LAN IP + clipboard copy, and wired Launcher invite code submission to `join_by_invite_code()` closing cleanly into the match.
 - **CS 1.6 Grenades, Tactical Shield & Equipment Menu (`#18`):** Captured the active weapon classname before `ModArsenal::step()` auto-switches away on the last grenade so Flashbang, Smoke, and HE grenades all trigger their proper CS behavior and render `w_flashbang.mdl` / `w_smokegrenade.mdl` / `w_hegrenade.mdl` (never HL1 `w_grenade.mdl`); hid Defusal Kit for Terrorists and added CT-only **Tactical Shield** (`$2200`, Primary slot paired with any Pistol).
@@ -151,7 +151,7 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 - **Grounded Slope Walking (`#20`):** Added GoldSrc `PM_WalkMove` ramp adhesion in `PlayerMove::step_slide_move()` so players walk up, down, and stand firmly on walkable ramps (`normal.z >= 0.7`) without sliding down while keeping surf ramps (`normal.z < 0.7`) untouched.
 - **Modular & Hardened Bot C4 Plant/Defuse (`#19`):** Extracted `CsMatchSystem::step_bot_plant()` and `CsMatchSystem::step_bot_defuse()`, added bombsite edge margin + nearby-threat check, and added automated `v0.9.7` regression tests.
 
-## `v0.9.6.3` — Physics & Map Hotfix *(2026-12-13)*
+## v0.9.6.3 — Physics & Map Hotfix *(2026-12-13)*
 - **High-Resolution Windows Frame Limiter (`#14`):** Replaced `std::this_thread::sleep_for` (~15.6 ms Windows timer tick) in `pace_frame_if_capped()` with Win32 `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` + short spin finish so capped `fps_max` (e.g. `360`) hits its true target instead of locking around ~65 FPS.
 - **Surf Boosters & CS 1.6 Movement Physics (`#11`, `#16`):** Added `PlayerMove::apply_trigger_push_goldsrc()` which clears `on_ground` on upward pushes so `surf_ski_2`'s main-tower booster lifts players cleanly, caps continuous push smoothly at authored map speed instead of `8×` runaway acceleration (fixing the Mario tower booster), and applies authentic CS 1.6 `sv_accelerate = 5.0` by default in CS mode.
 - **Unrestricted `sv_stepsize` (`#12`):** Raised the `sv_stepsize` clamp from `64.0` to `4096.0` so `sv_stepsize 99999` works as expected on surf and custom maps.
@@ -161,19 +161,19 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 - **CS 1.6 Spawn Overlap Prevention (`#10`):** Reserved team spawn slot `0` for the local player in `CsMatchSystem::reset_round()` so bots never spawn inside you on `de_dust2`.
 - **Bot `trigger_teleport` Support (`#15`):** Added `WorldSimulation::check_teleport_overlap()` and `CsMatchSystem::teleport_bot()` so bots falling into `surf_ski_2`'s jail trigger teleport into the cage.
 
-## `v0.9.6.2` — Multiplayer Hotfix *(2026-12-13)*
+## v0.9.6.2 — Multiplayer Hotfix *(2026-12-13)*
 - **High-FPS Multiplayer Physics Parity (`#6`):** Replaced per-frame `dt` `UserCmd` sends with a 100 Hz (`10 ms`) fixed-step accumulator and transient button latching matching GoldSrc `PlayerMove`, eliminating movement slowdowns and physics breakdowns at `240`–`360+` FPS.
 - **Authentic CS 1.6 & HL1 Remote Player Models (`#6`):** Remote players in Counter-Strike 1.6 now render using team-appropriate CS 1.6 models (`urban`, `gsg9`, `sas`, `gign`, `terror`, `leet`, `arctic`, `guerilla`) instead of Half-Life's Gordon Freeman, while HL1 Deathmatch honors each player's `cl_model`.
 - **Multiplayer Netcode & CI Stability:** Raised server per-tick `UserCmd` burst cap (`4` → `8` while keeping the `150 ms` anti-speedhack cap), widened client reconciliation replay buffer, and stabilized macOS loopback handshake tests.
 
-## `v0.9.6.1` — Gameplay Hotfix *(2026-12-13)*
+## v0.9.6.1 — Gameplay Hotfix *(2026-12-13)*
 - **HL1 Deathmatch Bot Combat & Audio (`#1`):** Enabled hitscan bot kills in HL1 DM (`crossfire`) with 2× headshot multiplier, audible hit/pain feedback, and authentic `/valve/sound/` gunfire/reload/death audio.
 - **Spawnpoint Rotation (`#2`):** Added farthest-from-bots rotating spawnpoint selection across `info_player_deathmatch` spawns for both players and bots, plus individual 3.0s bot auto-respawn.
 - **DM Map Entity Filtering (`#3`):** Honored `SF_NOTDEATHMATCH` and suppressed `monster_*` NPCs on Deathmatch maps unless `mp_allowmonsters 1`.
 - **MP5 Grenade Ammo (`#4`):** Mapped `ammo_argrenades` / `ammo_mp5grenades` to MP5 secondary grenades (max 10) instead of hand grenades.
 - **Authentic CS 1.6 HUD (`#5`):** Added `cl_hitmarker` cvar defaulting to `0` so the crosshair stays vanilla without hit/kill markers.
 
-## `v0.9.6` — Modern Launcher Redesign, Friends Tab, Bug Reporter & Window Title Fix
+## v0.9.6 — Modern Launcher Redesign, Friends Tab, Bug Reporter & Window Title Fix
 
 - **Complete Modern Launcher Redesign (4-Tab Dark-Slate Desktop UI):** Replaced the old floating text box and blocky 8×8 pixel font with a full-window modern dark-slate launcher rendered with a crisp **512×256 smooth anti-aliased stroke font**, left navigation sidebar (**Library**, **Friends**, **Graphics**, **Bug Report**), game hero banner, 3-column installed game cards with per-game accents, and **removed `Bundled Test Chamber`** from the launcher.
 - **Clean Modern Friends Tab in the Launcher:** Displays your local identity card (`Player#XXXX`) with one-click **Copy Tag**, an inline **+ Add Friend / Invite Code** bar (`Name#XXXX` or `GSR-XXXX-XXXX-XXXXX`), incoming friend request cards (**Accept** / **Decline**), and sleek horizontal friend cards with colored live presence dots (**Online** / **In Game** / **In Menu** / **Offline**) and **Join** / **Invite** / **Remove** pills.
@@ -181,7 +181,7 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 - **In-App & In-Game (`F10`) Bug Reporter + GitHub Issue Forms:** Press **`F10`** in-game, use **Pause Menu → Report a Bug**, or open the Launcher's **Bug Report** tab to save a complete diagnostic file (`bug_reports/gsr_bug_<map>_<timestamp>.txt` with exact `setpos` coordinates, active RHI backend, resolution, CVars, and console log), copy Markdown system info to the clipboard, or open a **pre-filled GitHub Bug Report** in your browser. Added structured `.github/ISSUE_TEMPLATE/` YAML forms, PR template, `docs/COMPATIBILITY.md`, and `CONTRIBUTING.md`.
 - **Fixed Window Title Bar Backend Mismatch:** Removed the hardcoded `[Vulkan]` title text on Win32 and X11—the window title bar now always displays the real active GPU backend (`[DirectX 12]`, `[Vulkan]`, or `[Metal]`) and shows `GoldSrc Reborn v0.9.6 [<Backend>] - Launcher` while in the launcher.
 
-## What's New in `v0.9.5` — Neutral Launcher, Split Configs, Mouse Scaling Fix & 16 HL1/CS 1.6 Fixes
+## v0.9.5 — Neutral Launcher, Split Configs, Mouse Scaling Fix & 16 HL1/CS 1.6 Fixes
 
 - **Neutral GoldSrc Reborn Launcher & Game-Native UI Takeover:** Starts in a clean, game-agnostic launcher that auto-discovers all installed GoldSrc games/mods (`valve`, `cstrike`, `gearbox`, `bshift`, `tfc`, and custom `liblist.gam` mods), lets you configure **Graphics Settings** directly from the launcher, and hands off seamlessly to each game's native `BackgroundLayout.txt` / `GameMenu.res` / `ClientScheme.res` / `sprites/hud.txt` UI — with a clean **Change Game** button to return to the launcher anytime.
 - **Two-Layer Settings Isolation:** Engine-wide video, audio, and renderer settings are stored in `gsr_engine.cfg` (with automatic migration from legacy `gsr_settings.cfg`), while per-game bindings, sensitivity, FOV, and mod CVars live separately in `<mod>/gsr_config.cfg`.
@@ -190,7 +190,7 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 - **HL1 Campaign (`c0a0`–`c1a0e`) & NPC Fixes:** Fixed `c0a0` tram orientation (`func_tracktrain` `-X` front convention so the door faces the platform), kept `item_suit` on its pedestal, wired `multisource` HEV suit check so Barney lets you through in `c1a0`, added eye scanner locked/access sounds, fixed `c1a0b` `func_plat` trigger pad and `c1a0e` `func_button` travel/direction animation, fixed `c1a0c` crystal cart `SF_TRIGGER_NOCLIENTS`/`SF_TRIGGER_PUSHABLES` triggers, added solid player-vs-NPC hull collisions, added `MDL v10` `body` bodygroup selection so scientists render all 4 heads (`Walter`, `Einstein`, `Luther`, `Slick`), and enabled walking leg animations for moving NPCs.
 - **Authentic Movement Audio, Sprite Weapon Bucket HUD & CS 1.6 Spectator:** Replaced synthetic jump/land placeholders with authentic 4-variant GoldSrc `player/pl_step1..4.wav`, `pl_ladder1..4.wav`, `pl_wade1..4.wav`, `pl_splash1..2.wav`, and `pl_fallpain1/3.wav`; upgraded the weapon selection bar to render original `sprites/hud.txt` / `640hud*.spr` weapon icons and ammo bars for both HL1 and CS 1.6; and added a full CS 1.6 Spectator mode with **First-Person**, **Third-Person Chase Cam** (wall-clamped orbit), and **Free Look** (`Space` cycles mode, `LMB`/`RMB` cycles alive players/bots).
 
-## What's New in `v0.9.4` — Major CS 1.6 & HL1 QA Bugfix Pass
+## v0.9.4 — Major CS 1.6 & HL1 QA Bugfix Pass
 
 Fixes all **13 gameplay, rendering, campaign, and UI bugs** reported across Counter-Strike 1.6 (`surf_ski_2`) and Half-Life 1 (`crossfire`, `c0a0`, `c1a0`):
 
@@ -200,7 +200,7 @@ Fixes all **13 gameplay, rendering, campaign, and UI bugs** reported across Coun
 - **HL1 Campaign (`c0a0` / `c1a0`) & Grounding:** Added `DROP_TO_FLOOR` grounding for world pickups and standing NPCs so items and scientists never float; fixed `path_track` `message` ("Fire on Pass") firing and auto-opening of blast doors ahead of moving `func_tracktrain` trams in `c0a0`; fixed `scripted_sequence` arrival/completion + stuck recovery so Barney reliably opens the `c0a0e`/`c1a0` tram door; preserved `scripted_sequence` idle pose/yaw so sitting NPCs (Barney at the `c1a0` reception desk) stay seated instead of rotating through desks.
 - **UI & Display Fixes:** Wired `Leave Game` / `Disconnect` (and console `disconnect`) to cleanly unload the active map back to the main menu, and fixed fullscreen resolution switching so changing `r_width x r_height` in Graphics Settings resizes the render surface in Fullscreen mode too.
 
-## What's New in `v0.9.3` — Classic CS 1.6 Create Server, Server Browser & Friends
+## v0.9.3 — Classic CS 1.6 Create Server, Server Browser & Friends
 
 > **Notice on DLSS 5:** Experimental NVIDIA Streamline / DLSS 5 support has been **temporarily removed** in `v0.9.3` so DirectX 12 stays lean, fast, and rock-solid while we focus on core multiplayer, classic CS 1.6 UI, and stability. We plan to revisit DLSS / neural rendering in a later update.
 
@@ -209,19 +209,19 @@ Fixes all **13 gameplay, rendering, campaign, and UI bugs** reported across Coun
 - **Finalized Friends, Presence & Invite System:** Persistent local player identity (`Player#XXXX` in `gsr_identity.json`) and friend graph (`gsr_friends.json`), in-game **`Friends`** VGUI2 window (live presence dots, requests, one-click Invite / Join, clipboard-copied `GSR-XXXX-XXXX-XXXXX` codes & `goldsrc-reborn://join/` deep links), short-lived signed invite tokens bypassing `sv_password`, and non-intrusive live **Lobby Invite toast** (`F1` Accept / `F2` Decline).
 - **Self-Hostable `gsr_relay` Server (`tools/gsr_relay.cpp`):** Zero-dependency C++20 UDP server combining Master Server heartbeats/queries, Friends presence/invite signaling, and STUN / UDP hole-punching (`sv_master` / `sv_relay`).
 
-## What's New in `v0.9.2` — NVIDIA DLSS 5 (3D-Guided Neural Rendering) Support via Streamline (Windows DirectX 12)
+## v0.9.2 — NVIDIA DLSS 5 (3D-Guided Neural Rendering) Support via Streamline (Windows DirectX 12)
 
 - **Native Streamline DLSS 5 (`kFeatureDLSS_NR`) Runtime Bridge:** Dynamically loads NVIDIA-signed `sl.interposer.dll`, `sl.common.dll`, `sl.dlss_nr.dll`, and `nvngx_dlssnr.dll` (placed by the user in `<game_dir>/streamline/` or next to `goldsrc_reborn.exe` — zero proprietary binaries bundled; keep `sl.interposer.dll` + `sl.common.dll` ABI-matched with `sl.dlss_nr.dll`, e.g., 2.12.x/2.13.x together or 2.14.x together) on Windows DirectX 12, querying `slIsFeatureSupported(kFeatureDLSS_NR)` and falling back cleanly when absent or on non-RTX 50-series hardware.
 - **Pre-UI Offscreen Scene + Per-Pixel Motion Vector Pipeline (`Dx12Device`):** When DLSS 5 is active, `Dx12Device` renders all 3D passes (world, skybox, entities, sprites, decals, viewmodel) to an offscreen `R8G8B8A8_UNORM` scene buffer + `R32_TYPELESS`/`R32_FLOAT` readable depth buffer, runs a fullscreen HLSL depth-reprojection pass to generate exact `R16G16_FLOAT` screen-space motion vectors (`clipToPrevClip`), evaluates `slEvaluateFeature(kFeatureDLSS_NR)`, copies the uplifted frame to the swapchain, and composites crisp native-resolution 2D HUD & VGUI2 menus on top (with automatic temporal resets on map loads and window resizes).
 - **In-Settings Toggle (`r_dlss5`) & Live Status:** Added **`DLSS 5 (NEURAL)`** to **Settings → `GRAPHICS SETTINGS...`** (persisted in `gsr_settings.cfg`) showing real-time readiness (`ON (ACTIVE)`, `OFF (READY)`, `SWITCH TO DX12`, or missing DLL diagnostics) plus a `[DLSS5]` badge in `net_graph` and `r_speeds 1`.
 
-### Previous Release (`v0.9.1` — In-Settings Renderer Backend Selector (DirectX 12 / Vulkan / Metal))
+## v0.9.1 — In-Settings Renderer Backend Selector (DirectX 12 / Vulkan / Metal)
 
 - **Switchable Renderer in Graphics Settings (`Settings → GRAPHICS SETTINGS...`):** Added a **`RENDERER`** toggle at the top of Graphics Settings so you can switch between **`AUTO`**, **`DIRECTX 12`**, and **`VULKAN`** on Windows (and **`AUTO`** / **`METAL`** / **`VULKAN`** on macOS) directly from the in-game menu without needing command-line flags.
 - **Persistent Startup Config (`r_backend` in `gsr_settings.cfg`):** Selecting a renderer immediately saves `r_backend` (`auto`, `dx12`, `vulkan`, or `metal`) to `gsr_settings.cfg` and displays `(RESTART)` when a restart is required to apply the newly chosen API. On next launch, `gsr_settings.cfg` is read before RHI initialization (while explicit `--rhi=` / `--backend=` CLI flags still override for a single session).
 - **Live Active Backend Badge:** The Main Menu subtitle now dynamically displays the active GPU backend (`[DIRECTX 12]`, `[VULKAN]`, or `[METAL]`) alongside `net_graph` and `r_speeds 1`.
 
-### Previous Release (`v0.9.0` — Native DirectX 12 & Metal RHI Backends, Unified-Memory Performance, `cl_showfps`, `net_graph 0..3` & Resolution Switching)
+## v0.9.0 — Native DirectX 12 & Metal RHI Backends, Unified-Memory Performance, `cl_showfps`, `net_graph 0..3` & Resolution Switching
 
 - **Native DirectX 12 Backend (`--rhi=dx12`, Windows x64):** Full `gsr::rhi::Device` implementation (`Dx12Device`) using DXGI 1.6 flip-model swapchain (`ALLOW_TEARING` for uncapped FPS), shader-visible SRV/sampler descriptor heaps with live Linear/Nearest + 1×–16× Anisotropy, and embedded HLSL shaders (`D3DCompile`) covering BSP world + lightmaps + flashlight, translucent/additive brushes, 6-sided skybox, animated dynamic entities/bots, cleared-depth 3D viewmodels, sprites/decals, and multi-texture 2D VGUI2/HUD.
 - **Native Apple Metal Backend & macOS App (`--rhi=metal`, macOS Apple Silicon):** Full Objective-C++ `gsr::rhi::Device` implementation (`MetalDevice`) with `CAMetalLayer`, triple-buffered rendering, GPU mipmap generation (`MTLBlitCommandEncoder`), live sampler switching, embedded MSL shader library, native Cocoa windowing (`main_macos.mm`), and automated macOS arm64 CI & Release packages.
@@ -229,7 +229,7 @@ Fixes all **13 gameplay, rendering, campaign, and UI bugs** reported across Coun
 - **Authentic `cl_showfps 1` & Fixed `net_graph 0..3`:** Added classic top-left color-coded `cl_showfps 1` FPS counter and fixed `net_graph` to work both **offline and online** across all 3 modes (`net_graph 1` compact text + live 64-frame colored bar graph, `net_graph 2` detailed graph with 60/120 FPS reference lines + 3-line telemetry, `net_graph 3` classic compact text-only readout) with active RHI backend (`vulkan`/`dx12`/`metal`) displayed in both `net_graph` and `r_speeds 1`.
 - **Live Desktop Resolution Switching (`r_width`, `r_height` & Graphics Settings):** Added 8 standard resolution presets (`800×600` through `3840×2160`) in **Settings → `GRAPHICS SETTINGS...`** (plus live `r_width`/`r_height` console sync, `cl_showfps`, `net_graph`, and `r_speeds` toggles), persisted automatically to `gsr_settings.cfg`.
 
-### Previous Release (`v0.8.21` — Major Performance & Optimization Pass (Vulkan, Skinning, Bot AI & Frame Loop))
+## v0.8.21 — Major Performance & Optimization Pass (Vulkan, Skinning, Bot AI & Frame Loop)
 
 - **Batched Vulkan Texture Uploads & Hardware Mipmaps:** Replaced per-texture synchronous `vkQueueWaitIdle` stalls with a batched staging uploader (`create_texture_images_batch`, up to 64 MB per single command buffer submission) and automatic GPU `vkCmdBlitImage` mipmap chains (`minLod = 0`, `maxLod = VK_LOD_CLAMP_NONE`) for world, bot, weapon, and viewmodel textures — dramatically speeding up map loads and boosting texture cache locality on Adreno/Mali mobile GPUs.
 - **`DEVICE_LOCAL` VRAM World Buffers:** Moved BSP static world vertex and index buffers into `VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT` VRAM with race-free per-frame staging uploads for dynamic PVS index updates and animated brush/studio slices.
@@ -237,14 +237,14 @@ Fixes all **13 gameplay, rendering, campaign, and UI bugs** reported across Coun
 - **Zero-Allocation MDL10 Skinning, A\* Pathfinding & Frame Loop:** Replaced per-call heap allocations in `evaluate_mdl10_pose` with a 128-bone stack buffer (`std::array<BoneTransform, 128>`), promoted A\* pathfinding buffers (`nav_g_score_`, `nav_came_from_`, `nav_closed_`, `nav_open_`) and PVS/HUD upload buffers to persistent scratch storage, and staggered bot LOS scans (~13 Hz round-robin with fast squared-distance early-out and instant wake on damage or gunfire) + throttled A\* re-pathing for smooth frame pacing with high bot counts.
 - **Live Renderer Profiler (`r_speeds 1`):** Added `rhi::FrameStats` and the classic `r_speeds` CVar to display live smoothed CPU frame time (`ms`), draw calls (world + dynamic), triangle count, and frustum-culled entity count directly on the HUD.
 
-### Previous Release (`v0.8.20` — Dedicated Bot Models & Tactical AI, Graphics Settings & Desktop Fullscreen)
+## v0.8.20 — Dedicated Bot Models & Tactical AI, Graphics Settings & Desktop Fullscreen
 
 - **Authentic Animated CS 1.6 Bot & Hostage Models + Held Weapons:** Replaced blocky placeholder bot boxes with real skeletal-animated GoldSrc `.mdl` player models (`urban`, `gsg9`, `sas`, `gign` for Counter-Terrorists; `terror`, `leet`, `arctic`, `guerilla` for Terrorists) and hostage models (`hostage.mdl` / `scientist.mdl`), complete with automatic floor alignment, full animation state transitions (`Idle`, `Run`, `Crouch`, `Shoot`, `Reload`, `Plant`, `Defuse`, and `Dead` corpse animations held for 3.5s), and each living bot holding its real equipped `models/w_*.mdl` weapon (or `w_c4.mdl` while planting).
 - **BSP NavGraph A* Pathfinding & Tactical Bot Behaviour:** Added automatic BSP walkable navigation graph generation (`build_nav_graph`, flood-fill up to 384 nodes with stair step-up validation) and A* pathfinding (`find_nav_path`) so bots route around walls, corridors, bombsites, and hostage zones cleanly instead of walking into obstacles. Upgraded combat AI with difficulty-tuned reaction times (`Easy`–`Expert`), realistic magazine tracking & 2.1s reload cycles (`items/9mmclip1.wav`), controlled 3–5 shot rifle bursts, lateral combat strafing with collision checks, tactical crouching (+18% accuracy), strategic HE/Flashbang throws, gunfire sound awareness (`alert_sound`), and team CS radio callouts (`enemys`, `fireinhole`, `ct_inpos`, `stormfront`).
 - **Desktop Fullscreen Toggle (Windows & Linux):** Added instant borderless fullscreen support on Windows (Win32 `WS_POPUP` monitor-aware sizing + `ClipCursor` preservation) and Linux (X11 EWMH `_NET_WM_STATE_FULLSCREEN`), controllable anytime via **`F11`**, **`Alt+Enter`**, console (`r_fullscreen 0`/`1`), or the new **Graphics Settings** menu.
 - **Live Graphics Settings Menu & Persisted Config (`gsr_settings.cfg`):** Added a dedicated **Settings → `GRAPHICS SETTINGS...`** page on desktop (and matching graphics options in Android **Options**) with live Vulkan sampler switching (no map reload required!): **Display Mode** (`r_fullscreen`), **VSync** (`gl_vsync`), **FPS Cap** (`fps_max`), **Field of View** (`default_fov`), **Texture Filtering** (`r_texture_filter`: Linear vs Retro Nearest), **Anisotropic Filtering** (`r_anisotropy`: 1x–16x), **Overbright Lighting** (`r_overbright`), **Dynamic Lights** (`r_dynamic`), **Fullbright Mode** (`r_fullbright`), **Viewmodel Hand** (`cl_righthand`), and **Viewmodel FOV** (`vm_fov`), saved automatically to `gsr_settings.cfg`.
 
-### Previous Release (`v0.8.19` — Full-Codebase Audit Fixes, Radar/HUD, Bots, Vulkan Shaders, Voice & Android Controls)
+## v0.8.19 — Full-Codebase Audit Fixes, Radar/HUD, Bots, Vulkan Shaders, Voice & Android Controls
 
 - **Counter-Strike 1.6 Gameplay & Bot AI Overhaul:** Fixed CT bots getting stuck on walls en route to planted C4 (lateral detour routing + alternating corner steering), preserved C4 on `bot_kick`/`bot_kill`/`bot_quota` reductions, taught T bots to pick up dropped C4, floor-snapped bot-dropped gear, unified the dual C4 timers so detonation always triggers VFX/damage, fixed hostage-map timeouts awarding Terrorist wins, fixed hostage gravity/escort/reward rules, eliminated the infinite-ammo drop/pickup exploit, fixed wall-clipping grenades and HE friendly-fire/LOS rules, enforced CS 1.6 armor penetration + Helmet math, blocked firing during freeze time/defusal, fixed Spectator mode & `cs_team` slaying, and fixed Buy Menu / console `buy` loopholes (`$350` Helmet upgrade, slot-specific ammo refills, buyzone enforcement).
 - **CS 1.6 Radar, Flashbang, Scoreboard & HUD Fixes:** Fixed CS radar blip orientation (90° CCW & inverted yaw bug) and removed the fake static C4 fallback dot; moved flashbang whiteout to draw *on top* of sniper scope, crosshair, radar, and HUD; added Spectator HUD banners and CS scoreboard Spectator rows; fixed right-edge `$16000` cash/ammo clipping, console text wrapping/truncation, and overlapping menus.
@@ -253,7 +253,7 @@ Fixes all **13 gameplay, rendering, campaign, and UI bugs** reported across Coun
 - **Multiplayer, Multi-Speaker Voice & Audio:** Fixed delta-snapshot baseline desyncs, passworded server `challenge == 0` bypass, gunfire direction quantization, high-FPS `UserCmd` flooding, listen/dedicated server map changes, and dead-player voice muting; upgraded `AudioEngine` to 8-channel per-speaker voice mixing with continuous-phase resampling (no 50 Hz clicks), 3D-weighted voice stealing, and Android AAudio disconnect auto-recovery.
 - **Windows, Linux & Android Platform Fixes:** Fixed Win32/X11 mouse/keyboard suppression during Buy/Team/Chat overlays, chat `'y'`/`'u'` character leak, Team Menu `Enter` selection, WinMM/X11/Android mic & PTT lifecycle leaks, Android `ALT` (Alt-Fire) + `WALK` touch buttons, `VIEWMODEL HAND` Android option, multi-touch fire-aim tracking, CS player model SAF preloading, and C-ABI compat bridge fixes.
 
-### Previous Release (`v0.8.18` — Playtest Bugfixes, Real World Models, Explosions & Viewmodel Handedness)
+## v0.8.18 — Playtest Bugfixes, Real World Models, Explosions & Viewmodel Handedness
 
 - **Right-Handed CS 1.6 Viewmodels & `cl_righthand` Toggle:** CS 1.6 viewmodels now render **right-handed by default** (`cl_righthand 1`), with live X-axis mirroring + triangle-winding preservation so you can switch between Right and Left hand anytime via console (`cl_righthand 0`/`1`) or the **Options → `VIEWMODEL HAND`** menu.
 - **Authentic C4 Bomb Planting, Detonation & World Model:** Planting C4 now immediately removes `weapon_c4` from your hands and switches to your next weapon, freezes movement during the 3.2s plant animation, renders the real textured `models/w_c4.mdl` snapped cleanly to the floor with a blinking red LED, keeps the C4 countdown ticking even if you die, and detonates with a massive multi-layer 3D fireball/shockwave and authentic lethal CS 1.6 blast damage (`1750u` radius, Gaussian falloff).
@@ -262,7 +262,7 @@ Fixes all **13 gameplay, rendering, campaign, and UI bugs** reported across Coun
 - **Authentic Jump Physics (No Auto-BHop by Default):** Fixed holding `Space` continuously chaining bunnyhops — jumping is now edge-triggered by default (`sv_autobunnyhopping 0`), with an opt-in `sv_autobunnyhopping 1` CVar and **Options → `AUTO BHOP`** toggle for surf/bhop servers.
 - **Team-Change Death, Buy Zone Enforcement & Bot Polish:** Switching teams (`M` / `jointeam`) while alive now properly kills your player and drops C4; `func_buyzone` and `mp_buytime` are now enforced across the Buy Menu and `buy`/`buyammo`/`autobuy`/`rebuy` commands (with `mp_buyanywhere 1` override); CS flashbangs hold peak whiteout before smoothly fading; and offline bots emit spatial footsteps while moving.
 
-### Previous Release (`v0.8.17` — Offline CS Bots, Bomb Plant/Defuse, Hostage Rescue, Grenades & Voice Chat)
+## v0.8.17 — Offline CS Bots, Bomb Plant/Defuse, Hostage Rescue, Grenades & Voice Chat
 
 - **Offline Counter-Strike 1.6 Bots (`CsMatchSystem`):** Full clean-room offline bot AI with 4 difficulty tiers (`bot_difficulty 0..3`: Easy, Normal, Hard, Expert), team auto-balancing (`bot_quota`, `bot_add`, `bot_add_t`, `bot_add_ct`, `bot_kick`, `bot_kill`, `bot_knives_only`, `bot_pistols_only`, `bot_stop`, `bot_freeze`), round-start economy buying, objective navigation (planting/defusing C4, escorting/guarding hostages), line-of-sight combat with head/body hitboxes, killfeed & CT/T scoreboard integration, and Host Server menu + Android `BOTS` quick-toggle support.
 - **Bomb Planting & Defusal (`de_*`):** Parses `func_bomb_target` volumes directly from BSP maps, gives Terrorists C4 in slot 5, plays 3.2s planting with a centered VGUI2 progress bar + flashing C4 HUD icon, accelerates C4 beeps until detonation (`mp_c4timer`), and supports CT defusal with `E` (10s without kit, 5s with Defuse Kit) plus classic radio announcements (`bombpl`, `bombdef`, `terwin`, `ctwin`).
@@ -271,7 +271,7 @@ Fixes all **13 gameplay, rendering, campaign, and UI bugs** reported across Coun
 - **Multiplayer Voice Chat (IMA-ADPCM UDP + Live Mic Capture):** Added 16 kHz mono 4:1 IMA-ADPCM voice codec (`voice.hpp`), authoritative UDP server relay (`sv_voiceenable`, `sv_alltalk`, team-filtered or all-talk), resampled stereo voice mixing in `AudioEngine` (`voice_enable`, `voice_scale`), `K` Push-To-Talk with Windows WinMM live microphone capture, Android `MIC` hold-to-talk with `AudioRecord` capture, and bottom-right HUD speaker badges.
 - **Live CS 1.6 Radar & Objective HUD:** Top-left yaw-rotated radar now plots live blips for teammates, hostages, and planted/dropped C4 alongside left-edge Buy Zone, flashing C4, Defuse Kit, and Hostage status indicators.
 
-### Previous Release (`v0.8.16` — Auto-Audio, Authentic CS Movement, Raw Input & Android Mod Auto-Detect)
+## v0.8.16 — Auto-Audio, Authentic CS Movement, Raw Input & Android Mod Auto-Detect
 
 - **Automatic Gun & Mod Audio (`play_sound_auto`):** On-demand layered WAV loader and cache across `<mod>/sound/`, `/valve/sound/`, and Android SAF — fixes missing gunshots, silenced fire, reloads, knife hits, and MDL `5004` animation sounds in Half-Life 1, Counter-Strike 1.6, and third-party mods automatically.
 - **Round Win/Loss Spawn Reset & CS 1.6 Economy:** Winning, losing, or expiring a round now cleanly teleports players back to team spawns (`info_player_start` CT / `info_player_deathmatch` T), snaps view angles, resets HP/freeze-time, preserves surviving weapons/armor, and awards authentic CS 1.6 win (`+$3250`) and loss-streak (`+$1400`–`+$3400`) cash.
@@ -280,26 +280,26 @@ Fixes all **13 gameplay, rendering, campaign, and UI bugs** reported across Coun
 - **PC Raw Input Mouse-Look Fix & HUD Polish:** Switched Win32 FPS mouse look to `WM_INPUT` Raw Input + `ClipCursor` (and filtered X11 warp spikes) to eliminate horizontal-turn flicker and vertical jitter; updated window titles to show the active mod and weapon, fixed CS 0 starting armor, and widened top weapon slot boxes.
 - **Android Automatic Mod Detection & CS Touch Controls:** Android SAF now automatically indexes `liblist.gam`, `.cfg` files, `resource/`, `gfx/vgui/`, `sprites/`, `models/v_*.mdl`, and `sound/weapons/`, updates the launcher title/theme automatically, supports switching mods inside a parent Half-Life folder, and displays auto-toggled CS 1.6 touch controls (`BUY` + `1`–`8` keypad, `TEAM`, `DROP`, `Q`).
 
-### Previous Release (`v0.8.15` — Original Half-Life 1 & Counter-Strike 1.6 UI)
+## v0.8.15 — Original Half-Life 1 & Counter-Strike 1.6 UI
 
 - **Data-Driven Original VGUI2 & GoldSrc UI Loader (`vgui_resources.hpp`):** Always reads authentic UI files directly from your mounted `/valve/` (Half-Life 1) and `/cstrike/` (Counter-Strike 1.6) folders — including stitched `resource/BackgroundLayout.txt` + `resource/background/800_*_loading.tga` menu artwork, `resource/GameMenu.res` menu items and `#GameUI_*` tokens, `resource/ClientScheme.res` / `TrackerScheme.res` color schemes (CS 1.6 olive-green `#4C5844` vs. HL1 charcoal/amber), `sprites/hud.txt` + `640hud*.spr` / `radar640.spr` HUD sprite atlases, `gfx/vgui/*.tga` weapon previews, and `sound/UI/buttonrollover.wav` / `buttonclick.wav`.
 - **Multi-Texture & Additive-Blend Vulkan 2D UI Pass:** Added 4 dedicated UI texture slots (`Font`, `Background`, `HudSprites`, `Preview`) plus an additive-blend HUD pipeline inside the single Vulkan render pass for authentic glowing `640hud*.spr` digits and icons on Android and Desktop.
 - **Authentic Original Menus & In-Game HUDs:** Bottom-left `GameMenu.res` main menu over the stitched TGA background, beveled VGUI2 sub-dialogs and console (`~`), sprite-driven Health/HEV/Kevlar+Helmet/Ammo/`$` Cash/Round Timer HUD, CS 1.6 top-left Radar, full-vignette Sniper Scope, categorized **CS 1.6 VGUI2 Buy Menu (`B` + `1`–`8`)** with `gfx/vgui/*.tga` previews, **Team Select (`M`)**, and **CT/T Split Scoreboard (`TAB`)**.
 
-### Previous Release (`v0.8.14`)
+## v0.8.14 — Universal GoldSrc Mod Auto-Loader & Counter-Strike 1.6 Runtime
 
 - **Universal GoldSrc Mod Auto-Loader (`liblist.gam` + Layered VFS):** Select `/cstrike/` (or `/gearbox/`, `/bshift/`, `/tfc/`, `/dod/`, or any custom mod folder) on Desktop or Android — the engine automatically parses `liblist.gam`, mounts `<mod>/` on top of `/valve/`, updates the game title/menus, and discovers all maps and weapons with zero manual config.
 - **Data-Driven Weapons & Embedded MDL v10 Events (`mstudioevent_t`):** Replaces fixed HL1 slots for mods with `ModArsenal` + `discover_mod_weapons()`, reading `sprites/weapon_*.txt` and `models/v_*.mdl` sequences (`draw`, `idle`, `shoot`, `reload`, `add_silencer`, `detach_silencer`, `stab`) and firing authentic `5004` WAV reload/bolt/clip sound triggers baked inside each `.mdl`!
 - **Authentic Counter-Strike 1.6 Gameplay Runtime:** Full 28-weapon CS 1.6 catalog (AK-47, M4A1, AWP, Deagle, USP, Glock-18, MP5, P90, FAMAS, Galil, Knife, HE/Flash/Smoke, C4) with USP/M4A1 attachable silencers, Glock/FAMAS 3-round burst, AWP/Scout/AUG/SG552 dual-stage scopes, dynamic expanding crosshair (`cl_dynamiccrosshair`), `cl_righthand`, `$` Buy Menu (`B` key), and Round/C4 timer (`CsRoundManager`).
 
-### Previous Release (`v0.8.13`)
+## v0.8.13 — Upgraded Multiplayer Game Modes, RCON & Friends Roots
 
 - **Upgraded Multiplayer Game Modes & Match Rules:** Full support for **Deathmatch**, **Team Deathmatch** (Red vs. Blue auto-balance, `mp_friendlyfire`, team scoring), and **Co-op**, plus `mp_fraglimit`, `mp_timelimit`, intermission winner banners, automatic `mp_mapcycle` rotation with `MapChange` broadcast, multi-spawn anti-telefrag selection (`info_player_deathmatch`/`info_player_coop`), and **Spectator mode** (`spectate`).
 - **Combat Feedback, Projectiles & Netcode Polish:** Added networked projectile replication (`ProjectileEvent`), hitmarker HUD flash + audio confirmation (`HitConfirm`), a **16-snapshot `cl_interp` interpolation ring buffer** with smooth reconciliation blending, live **`net_graph 1`** telemetry overlay, **challenge-response + `sv_password`** handshake, and **RCON** (`rcon_password`, `rcon`, `kick`, `status`, `mp_restart`).
 - **Upgraded Multiplayer UI & Chat:** Added **Host Server Lobby** menu (mode, frag/time limits, friendly fire, max players), in-game chat input bar (`Y` All Chat / `U` Team Chat), team-colored `TAB` scoreboard (`[RED]`/`[BLU]`/`[SPEC]`), and mode/lock badges in the LAN browser.
-- **Friends & Invites Foundations (`v0.8.15+`):** Added architecture spec ([`docs/FRIENDS_AND_INVITES.md`](docs/FRIENDS_AND_INVITES.md)) and C++20 roots (`engine/net/include/gsr/net/friends.hpp` — `InviteCode` `GSR-XXXX-XXXX-XXXXX` codec + `IFriendService`/`LocalFriendService` + `invite_code`/`join_code` console commands).
+- **Friends & Invites Foundations (`v0.8.15+`):** Added architecture spec ([`docs/specs/FRIENDS_AND_INVITES.md`](docs/specs/FRIENDS_AND_INVITES.md)) and C++20 roots (`engine/net/include/gsr/net/friends.hpp` — `InviteCode` `GSR-XXXX-XXXX-XXXXX` codec + `IFriendService`/`LocalFriendService` + `invite_code`/`join_code` console commands).
 
-### Previous Highlights (`v0.8.10` → `v0.8.12`)
+## v0.8.10 – v0.8.12 — Campaign Transitions, Hazard Course Parity & Engine Hardening
 
 Recent releases (`v0.8.10` → `v0.8.12`) focused on **full-codebase hardening**, **Hazard Course parity**, and **Half-Life 1 campaign reliability**:
 
@@ -313,4 +313,12 @@ Recent releases (`v0.8.10` → `v0.8.12`) focused on **full-codebase hardening**
 - **Campaign Entities & FX:** `func_wall_toggle`, universal `killtarget`, `func_conveyor`, `trigger_push`, `trigger_gravity`, `func_rotating`, `func_pendulum`, `func_pushable` (gravity + trigger activation + breakable), `func_breakable` (`explodemagnitude` chain explosions), toggleable `trigger_hurt`, `env_explosion`/`env_shake`/`env_fade`/`env_beam`/`env_laser`/`env_spark`, `player_weaponstrip`, NPC death triggers, and missing campaign weapon/ammo pickups.
 - **Engine Hardening (`v0.8.10`):** Full-codebase audit fixing memory/UB/bounds safety across BSP/WAD/MDL/SPR/TGA/WAV parsers, Vulkan RHI resource teardown, audio mixer lock discipline, and UDP netcode hardening (ASan + UBSan clean).
 
----
+## Foundation Milestones (v0.1.0 – v0.8.9)
+
+- **`v0.8.8` – `v0.8.9` — Pre-0.9.0 Gate, Projectiles & Landmark Transitions:** Toggleable HEV flashlight, full 10-weapon HL1 arsenal + secondary fire, RPG/grenade/crossbow/M203 projectiles, `info_landmark` tram chapter transitions, locked-cursor desktop FPS look, and complete removal of legacy `v0.1.0` demo pipelines.
+- **`v0.8.5` – `v0.8.7` — Authentic MDL v10 Sequences, FPS Uncapper & `VkPipelineCache`:** Fixed GoldSrc `mstudioseqdesc_t` binary offsets (`v0.8.6`), live viewmodel debugger, dynamic `gl_vsync` / `fps_max` pacing, persistent disk `VkPipelineCache`, and 8x anisotropic texture filtering.
+- **`v0.8.2` – `v0.8.4` — Trams, Translucent Brushes, NPCs & `GSR_SAVE_V1` Save/Load:** `func_tracktrain` (`wheels` lookahead), `func_train`, `trigger_auto`/`trigger_relay`/`multi_manager`, submodel clip hulls, `rendermode 2/4/5` glass & additive passes, 3D `w_*.mdl` pickups, impact sparks/decals, `monster_*` NPCs with `*01.mdl`–`*08.mdl` seqgroups, and `F6`/`F9` Save/Load.
+- **`v0.8.0` – `v0.8.1` — Authoritative UDP Multiplayer & Starter Half-Life Menu:** Cross-platform UDP `NetChannel` with reliable fragmentation, 60 Hz delta-snapshot server, client prediction + remote `.mdl` interpolation, `A2S_INFO` discovery, and Half-Life starter menu with persisted Android SAF `/valve/` mounting.
+- **`v0.6.0` – `v0.7.0` — C-ABI Compat Bridge, 2D HUD, 5-Weapon Combat & Cleared-Depth Viewmodels:** Isolated `engine/compat` C-ABI loader, orthographic 2D HUD & bitmap font, Newell polygon winding for real HL1 maps, Crowbar/9mm/.357/SPAS-12/MP5 combat, health/HEV/chargers/breakables, and 3D `v_*.mdl` viewmodels.
+- **`v0.3.0` – `v0.5.0` — GoldSrc Hull Physics, MDL v10, Skyboxes, PVS, Console & 3D Spatial Audio:** BSP Hull 1/3 collision, `pm_shared` movement (18u steps, air-strafe, water, ladders), skeletal `MDL v10` RLE + SLERP, 6-sided TGA skyboxes, `SPR` v2 sprites, PVS culling, `Console`/`CVar` `.cfg` parser, 32-voice 3D WAV mixer (AAudio/WinMM/ALSA), and interactive doors/buttons/plats/teleporters.
+- **`v0.1.0` – `v0.2.0` — Clean-Room C++20/Vulkan Foundation & BSP v30 World Renderer:** Modular CMake C++20 architecture (`Vulkan-Headers` + `volk`), embedded SPIR-V shader build pipeline, Windows/Linux/Android hosts, and full `BSP v30` + `WAD3` + `2048x2048` RGB lightmap atlas renderer.

@@ -7,16 +7,37 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.3.0)'
+        description: 'Release tag (e.g. v0.10.2.3)'
         required: true
-        default: 'v0.3.0'
+        default: 'v0.10.2.3'
 
 permissions:
   contents: read
 
 jobs:
+  validate-tag:
+    name: Validate Tag & Version Sync
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assert Git Tag Matches CMakeLists.txt & FFI ABI
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          EXPECTED_VER="${TAG#v}"
+          CMAKE_VER=$(python3 -c 'import pathlib, re; m = re.search(r"project\(goldsrc_reborn\s+VERSION\s+([0-9.]+)", pathlib.Path("CMakeLists.txt").read_text()); print(m.group(1) if m else "")')
+          echo "Release tag: ${TAG} | CMake VERSION: ${CMAKE_VER}"
+          if [ "${EXPECTED_VER}" != "${CMAKE_VER}" ]; then
+            echo "::error::Release tag '${TAG}' (${EXPECTED_VER}) does not match CMakeLists.txt VERSION '${CMAKE_VER}'. Run tools/bump_version.py first!"
+            exit 1
+          fi
+          python3 tools/check_ffi_abi.py
+
   build-windows:
     name: Package Windows x64 (Vulkan + DX12)
+    needs: [validate-tag]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,11 +55,15 @@ jobs:
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON
           cmake --build build --config Release --parallel
-          ctest --test-dir build -C Release --output-on-failure
+          ctest --test-dir build -C Release --output-on-failure --parallel
       - name: Set up Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "platform/windows/launcher -> target"
       - name: Verify C++/Rust FFI ABI Parity
         run: python tools/check_ffi_abi.py
       - name: Build Windows Rust Launcher (Direct FFI)
@@ -72,18 +97,19 @@ jobs:
 
   build-linux:
     name: Package Linux x64 (Vulkan + X11)
+    needs: [validate-tag]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build glslang-tools libx11-dev
+          sudo apt-get install -y ninja-build glslang-tools libx11-dev libasound2-dev
       - name: Configure & Build
         run: |
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON
           cmake --build build --parallel
-          ctest --test-dir build --output-on-failure
+          ctest --test-dir build --output-on-failure --parallel
       - name: Package Linux Release Tarball
         env:
           INPUT_TAG: ${{ inputs.tag }}
@@ -100,6 +126,7 @@ jobs:
 
   build-android:
     name: Package Android APK (arm64-v8a + Vulkan)
+    needs: [validate-tag]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -133,7 +160,15 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           TAG="${INPUT_TAG:-$REF_NAME}"
-          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ]; then
+          HAS_ANY_SECRET=0
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] || [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] || [ -n "${ANDROID_KEY_ALIAS:-}" ]; then
+            HAS_ANY_SECRET=1
+          fi
+          if [ "$HAS_ANY_SECRET" -eq 1 ]; then
+            if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] || [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ] || [ -z "${ANDROID_KEY_ALIAS:-}" ]; then
+              echo "::error::Partial Android signing secrets detected. Set ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_ALIAS together."
+              exit 1
+            fi
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/release.keystore"
             gradle -p platform/android assembleRelease --no-daemon \
               -Pandroid.injected.signing.store.file="${RUNNER_TEMP}/release.keystore" \
@@ -141,26 +176,31 @@ jobs:
               -Pandroid.injected.signing.key.alias="${ANDROID_KEY_ALIAS}" \
               -Pandroid.injected.signing.key.password="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
             cp platform/android/app/build/outputs/apk/release/app-release.apk "goldsrc-reborn-${TAG}-android-arm64-v8a.apk"
+            echo "release-signed" > android_signing_mode.txt
           else
+            echo "::notice::No ANDROID_KEYSTORE_BASE64 configured; building debug-signed Early Alpha APK."
             gradle -p platform/android assembleDebug --no-daemon
             cp platform/android/app/build/outputs/apk/debug/app-debug.apk "goldsrc-reborn-${TAG}-android-arm64-v8a.apk"
+            echo "debug-signed" > android_signing_mode.txt
           fi
       - uses: actions/upload-artifact@v4
         with:
           name: release-android
-          path: goldsrc-reborn-*-android-arm64-v8a.apk
-
+          path: |
+            goldsrc-reborn-*-android-arm64-v8a.apk
+            android_signing_mode.txt
 
   build-macos:
     name: Package macOS arm64 (Metal + Cocoa)
+    needs: [validate-tag]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Configure & Build
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=OFF
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=OFF
           cmake --build build --parallel
-          ctest --test-dir build --output-on-failure
+          ctest --test-dir build --output-on-failure --parallel
       - name: Package macOS Release Tarball
         env:
           INPUT_TAG: ${{ inputs.tag }}
@@ -187,30 +227,73 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - name: Create GitHub Release
+      - name: Generate SHA256SUMS & Extract CHANGELOG Release Notes
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          SIGN_MODE="release-signed"
+          if [ -f artifacts/android_signing_mode.txt ]; then
+            SIGN_MODE=$(cat artifacts/android_signing_mode.txt | tr -d '[:space:]')
+            rm -f artifacts/android_signing_mode.txt
+          fi
+          (
+            cd artifacts
+            sha256sum goldsrc-reborn-* > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+          python3 - "$TAG" "$SIGN_MODE" << 'PYEOF'
+          import pathlib, re, sys
+
+          tag = sys.argv[1]
+          sign_mode = sys.argv[2]
+          apk_note = " (debug-signed Early Alpha APK)" if sign_mode == "debug-signed" else ""
+
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          esc = re.escape(tag)
+          m = re.search(rf"(?ms)^##\s+`?{esc}`?\b[^\n]*\n(.*?)(?=^##\s+|\Z)", changelog)
+          header_line = ""
+          section_body = ""
+          if m:
+              full_match = m.group(0).strip()
+              lines = full_match.splitlines()
+              header_line = lines[0].lstrip("#").strip()
+              section_body = "\n".join(lines[1:]).strip()
+
+          out = []
+          if header_line:
+              out.append(f"## {header_line}\n")
+          else:
+              out.append(f"## GoldSrc Reborn {tag}\n")
+
+          if section_body:
+              out.append(section_body + "\n")
+
+          out.append("### Downloads")
+          out.append(f"- **Android (`arm64-v8a`):** Install `goldsrc-reborn-{tag}-android-arm64-v8a.apk`{apk_note} on Android 8.0+ (Vulkan) and select your Half-Life `valve` folder via SAF.")
+          out.append(f"- **Windows x64:** Unzip `goldsrc-reborn-{tag}-windows-x64.zip` and run `goldsrc_launcher.exe` (or `goldsrc_reborn.exe` directly; switch **DirectX 12 / Vulkan** in Graphics & Config).")
+          out.append(f"- **Linux x64:** Extract `goldsrc-reborn-{tag}-linux-x64.tar.gz` and run `./goldsrc_reborn --base=/path/to/Half-Life/valve`.")
+          out.append(f"- **macOS (`arm64` Metal):** Extract `goldsrc-reborn-{tag}-macos-arm64.tar.gz` and run `./goldsrc_reborn --base=/path/to/Half-Life/valve`.")
+          out.append("- **Checksums:** Verify archive integrity against `SHA256SUMS.txt`.")
+
+          pathlib.Path("release_notes.md").write_text("\n".join(out) + "\n", encoding="utf-8")
+          PYEOF
+          cat release_notes.md
+      - name: Publish or Update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           TAG="${INPUT_TAG:-$REF_NAME}"
-          cat <<EOF > release_notes.md
-          ## GoldSrc Reborn ${TAG}
-
-          ### Downloads
-          - **Android (\`arm64-v8a\`):** Install \`goldsrc-reborn-${TAG}-android-arm64-v8a.apk\` on Android 8.0+ (Vulkan 1.1+) and select your Half-Life \`valve\` folder.
-          - **Windows x64:** Unzip \`goldsrc-reborn-${TAG}-windows-x64.zip\` and run \`goldsrc_launcher.exe\` (or \`goldsrc_reborn.exe\` directly; point it to your Half-Life \`valve\` / \`cstrike\` folder from the Launcher or \`--base=<path>\`).
-          - **Linux x64:** Extract \`goldsrc-reborn-${TAG}-linux-x64.tar.gz\` and run \`./goldsrc_reborn\`.
-          - **macOS (\`arm64\` Metal):** Extract \`goldsrc-reborn-${TAG}-macos-arm64.tar.gz\` and run \`./goldsrc_reborn\`.
-          EOF
-
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" artifacts/* --clobber
-            gh release edit "$TAG" --notes-file release_notes.md
+            gh release edit "$TAG" --title "GoldSrc Reborn $TAG" --notes-file release_notes.md
           else
             gh release create "$TAG" artifacts/* \
               --title "GoldSrc Reborn $TAG" \
               --notes-file release_notes.md \
-              --generate-notes \
               --prerelease
           fi

@@ -1,5 +1,6 @@
 # Build outputs
 build/
+build-*/
 out/
 cmake-build-*/
 platform/windows/launcher/target/
@@ -26,12 +27,15 @@ platform/android/app/.cxx/
 *.ap_
 *.dex
 
-# Compiled shaders & caches
+# Compiled shaders, pipeline caches & diagnostic logs
 *.spv
 *.dxil
 *.cso
 *.pdb
 *.ilk
+gsr_pipeline_cache.bin
+bug_reports/gsr_bug_*.txt
+*.log
 
 # Game data (never commit proprietary Valve/mod assets)
 valve/
@@ -40,6 +44,8 @@ cstrike/
 *.wad
 *.mdl
 *.pak
+*.wav
+*.spr
 
 # OS files
 .DS_Store

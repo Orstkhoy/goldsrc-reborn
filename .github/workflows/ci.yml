@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -15,14 +19,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Ninja, glslang-tools, and X11 dev headers
+      - name: Install Ninja, ccache, glslang-tools, X11, and ALSA dev headers
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build glslang-tools libx11-dev
+          sudo apt-get install -y ninja-build ccache glslang-tools libx11-dev libasound2-dev
+      - name: Cache C/C++ build objects
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-linux-rel-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'shaders/**') }}
+          restore-keys: |
+            ccache-linux-rel-${{ runner.os }}-
       - name: Verify C++/Rust FFI ABI Parity
         run: python3 tools/check_ffi_abi.py
+      - name: Audit RHI Header & Symbol Isolation
+        run: |
+          if grep -rnE '\b(Vk[A-Z][A-Za-z0-9_]*|vk[A-Z][A-Za-z0-9_]*|ID3D12[A-Za-z0-9_]*|D3D12_[A-Z0-9_]*|MTL[A-Z][A-Za-z0-9_]*)\b' engine/ platform/ --exclude-dir=rhi; then
+            echo "::error::RHI backend symbol leaked outside engine/rhi/!"
+            exit 1
+          fi
       - name: Configure
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
         run: cmake --build build --parallel
       - name: Run Unit Tests
@@ -35,12 +52,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Ninja
+      - name: Install Ninja & ccache
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build
+          sudo apt-get install -y ninja-build ccache libasound2-dev
+      - name: Cache ASan/UBSan build objects
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-linux-san-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+          restore-keys: |
+            ccache-linux-san-${{ runner.os }}-
       - name: Configure (ASan + UBSan)
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGSR_ENABLE_VULKAN=OFF -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGSR_ENABLE_VULKAN=OFF -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
       - name: Build
         run: cmake --build build --parallel
       - name: Run Sanitized Unit Tests
@@ -78,10 +102,16 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
-      - name: Build Windows Rust Launcher (Direct FFI)
+          components: clippy
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "platform/windows/launcher -> target"
+      - name: Lint & Build Windows Rust Launcher (Direct FFI)
         shell: pwsh
         run: |
           $env:GSR_FFI_LIB_DIR = "$PWD\build\Release"
+          cargo clippy --manifest-path platform/windows/launcher/Cargo.toml -- -D warnings
           cargo build --release --manifest-path platform/windows/launcher/Cargo.toml
           Copy-Item build/Release/gsr_engine_ffi.dll platform/windows/launcher/target/release/
           if (-not (Test-Path platform/windows/launcher/target/release/goldsrc_launcher.exe)) {
@@ -130,7 +160,7 @@ jobs:
       - name: Verify C++/Rust FFI ABI Parity
         run: python3 tools/check_ffi_abi.py
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=OFF
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=OFF
       - name: Build
         run: cmake --build build --parallel
       - name: Run Unit Tests

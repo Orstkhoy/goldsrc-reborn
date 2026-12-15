@@ -1,10 +1,10 @@
-> **Archived Historical Document:** All pre-`v0.9.0` milestones below have shipped. See [`docs/ROADMAP.md`](docs/ROADMAP.md) and [`AGENTS.md`](AGENTS.md) for current development and release workflow.
+> **Archived Historical Document:** All pre-`v0.9.0` milestones below have shipped. See [`../ROADMAP.md`](../ROADMAP.md), [`../../CHANGELOG.md`](../../CHANGELOG.md), and [`../../AGENTS.md`](../../AGENTS.md) for current development and release workflow.
 
 # PRE_V090_PLAN.md — Campaign, Hardening & Polish Gate (Before `v0.9.0`)
 
-This document defines the mandatory gameplay, renderer, UI, and multiplayer deliverables for **`goldsrc-reborn`** that must be completed and verified **before** starting `v0.9.0` (multi-backend RHI: DX12 / Metal).
+This document defines the mandatory gameplay, renderer, UI, and multiplayer deliverables for **`goldsrc-reborn`** that were completed and verified **before** starting `v0.9.0` (multi-backend RHI: DX12 / Metal).
 
-Read this alongside [AGENTS.md](AGENTS.md) and [docs/ROADMAP.md](docs/ROADMAP.md) before picking up tasks in this milestone.
+Read this alongside [`../../AGENTS.md`](../../AGENTS.md) and [`../ROADMAP.md`](../ROADMAP.md) for historical context.
 
 ---
 
@@ -80,17 +80,6 @@ Focus: Seamless join flow and consistent interactive world state across clients.
 
 ## 5. Verification Gate Before Starting `v0.9.0`
 
-Do **not** open `v0.9.0` (DX12 / Metal RHI) until every item below is green:
-
-1. **Unit Tests (`tests/core_tests.cpp`):**
-   - Coverage added for `func_tracktrain` / `path_track` movement, translucent/additive BSP pass sorting, save/load serialization round-trips, and multiplayer entity state replication.
-2. **CI Matrix (`.github/workflows/ci.yml`):**
-   - `Linux (GCC + Vulkan + X11)` — **PASS**
-   - `Windows (MSVC + Vulkan + Win32)` — **PASS**
-   - `Android APK (arm64-v8a + Vulkan)` — **PASS**
-3. **End-to-End Smoke Tests:**
-   - **Desktop:** Boot `c0a0.bsp` with locked-cursor FPS look, ride the tram, Quicksave (`F6`) / Quickload (`F9`), toggle flashlight (`F`), and verify glass/additive brushes in `c1a0.bsp`.
-   - **Android:** Verify drag-to-aim on FIRE, rotate/background activity with MP dialogs open (no `WindowLeaked` crash), and confirm 120 FPS multiplayer stability with double-buffered `dyn_ent_vb_`.
-   - **Multiplayer:** Client joins LAN server on a different map, auto-loads `server_map_`, sees remote `player/*.mdl`, and observes synced doors/breakables.
-4. **RHI Boundary Check:**
-   - `git grep -E "\bVk[A-Z]" engine/runtime engine/ui platform` returns **0 matches**.
+1. **Unit Tests:** Coverage added for `func_tracktrain` / `path_track` movement, translucent/additive BSP pass sorting, save/load serialization round-trips, and multiplayer entity state replication.
+2. **CI Matrix (`.github/workflows/ci.yml`):** Linux, Windows, and Android all green.
+3. **RHI Boundary Check:** `git grep -E "\bVk[A-Z]" engine/runtime engine/ui platform` returns **0 matches**.
