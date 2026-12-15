@@ -777,6 +777,9 @@ impl LauncherApp {
                                         if srv.is_lan {
                                             theme::status_badge(ui, "LAN", theme::STATUS_OK);
                                         }
+                                        if srv.password_protected {
+                                            theme::status_badge(ui, "PW", theme::STATUS_WARN);
+                                        }
                                         ui.label(&srv.name);
                                     });
                                     ui.label(
@@ -1104,7 +1107,7 @@ impl eframe::App for LauncherApp {
                 egui::Frame::none()
                     .fill(theme::CARD_BG)
                     .inner_margin(egui::Margin::same(12.0))
-                    .stroke(egui::Stroke::new(1.0, theme::BORDER_SUBTLE)),
+                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
             )
             .show(ctx, |ui| {
                 self.render_header(ui);
@@ -1115,7 +1118,7 @@ impl eframe::App for LauncherApp {
                 egui::Frame::none()
                     .fill(theme::CARD_BG)
                     .inner_margin(egui::Margin::symmetric(12.0, 6.0))
-                    .stroke(egui::Stroke::new(1.0, theme::BORDER_SUBTLE)),
+                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {

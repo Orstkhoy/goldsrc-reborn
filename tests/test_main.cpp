@@ -1,0 +1,42 @@
+#include "test_harness.hpp"
+
+#include <string_view>
+
+int g_failures = 0;
+
+int main(int argc, char** argv) {
+    gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
+
+    std::string_view suite = "all";
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        if (arg.starts_with("--suite=")) {
+            suite = arg.substr(8u);
+        }
+    }
+
+    if (suite == "all" || suite == "core_formats") {
+        run_core_formats_tests();
+    }
+    if (suite == "all" || suite == "world_physics") {
+        run_world_physics_tests();
+    }
+    if (suite == "all" || suite == "multiplayer_ui") {
+        run_multiplayer_ui_tests();
+    }
+    if (suite == "all" || suite == "ai_bots") {
+        run_ai_bots_tests();
+    }
+    if (suite != "all" && suite != "core_formats" && suite != "world_physics" &&
+        suite != "multiplayer_ui" && suite != "ai_bots") {
+        std::cerr << "[FAIL] Unknown test suite: " << suite << "\n";
+        return 1;
+    }
+
+    if (g_failures == 0) {
+        std::cout << "[PASS] goldsrc-reborn v0.10.2.2 tests passed (suite=" << suite << ").\n";
+        return 0;
+    }
+    std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed (suite=" << suite << ").\n";
+    return 1;
+}

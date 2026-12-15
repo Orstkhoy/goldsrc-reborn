@@ -26,9 +26,28 @@ jobs:
       - name: Build
         run: cmake --build build --parallel
       - name: Run Unit Tests
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure --parallel
       - name: Smoke Test Launcher (Headless Null RHI)
         run: ./build/goldsrc_reborn --backend=null --headless
+
+  linux-asan-ubsan:
+    name: Linux (Debug + ASan/UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+      - name: Configure (ASan + UBSan)
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGSR_ENABLE_VULKAN=OFF -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Run Sanitized Unit Tests
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build --output-on-failure --parallel
 
   windows-msvc-vulkan:
     name: Windows (MSVC + Vulkan + DX12 + Win32)
@@ -52,7 +71,7 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Run Unit Tests
-        run: ctest --test-dir build -C Release --output-on-failure
+        run: ctest --test-dir build -C Release --output-on-failure --parallel
       - name: Smoke Test Launcher (Headless Null RHI)
         run: .\build\Release\goldsrc_reborn.exe --backend=null --headless
       - name: Set up Rust Toolchain
@@ -115,6 +134,6 @@ jobs:
       - name: Build
         run: cmake --build build --parallel
       - name: Run Unit Tests
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure --parallel
       - name: Smoke Test Launcher (Headless Null RHI)
         run: ./build/goldsrc_reborn --rhi=null --headless

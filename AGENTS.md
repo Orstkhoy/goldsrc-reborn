@@ -62,7 +62,7 @@ platform/      (desktop Win32/X11/macOS launcher, android Kotlin+JNI shell, tool
 
 ## 5. Legal / Asset Rules
 - **NEVER commit copyrighted Valve / Half-Life / CS 1.6 files** (`.bsp`, `.wad`, `.mdl`, `.wav`, `.spr`, `.dll`, `.so`).
-- For tests, extend our clean-room procedural generators (e.g. `engine/formats/src/test_map_gen.cpp`) or construct synthetic binary fixtures inside `tests/core_tests.cpp`.
+- For tests, extend our clean-room procedural generators (e.g. `engine/formats/src/test_map_gen.cpp`) or construct synthetic binary fixtures inside the per-domain suites in `tests/` (`test_core_formats.cpp`, `test_world_physics.cpp`, `test_multiplayer_ui.cpp`, `test_ai_bots.cpp`).
 
 ---
 
@@ -85,7 +85,7 @@ Every update follows a strict, predictable versioning and naming scheme:
 
 ## 7. Verification & Release Workflow
 1. **Lock Scope & Link Issues**: Confirm the exact issues/features for the release before coding. Reference `Fixes #N` in commit messages so GitHub auto-closes resolved bug reports on push.
-2. **Add Unit Tests**: Add regression tests in `tests/core_tests.cpp` for every bug fix, format parser, physics behavior, or subsystem change, and confirm local `ctest` passes 100%.
+2. **Add Unit Tests**: Add regression tests in the matching domain suite under `tests/` (`test_core_formats.cpp`, `test_world_physics.cpp`, `test_multiplayer_ui.cpp`, `test_ai_bots.cpp` via `test_harness.hpp`) for every bug fix, format parser, physics behavior, or subsystem change, and confirm local `ctest --parallel` passes 100%.
 3. **Bump Version Strings**:
    - `project(goldsrc_reborn VERSION ...)` in `CMakeLists.txt` (note: CMake supports up to 4 numeric components `MAJOR.MINOR.PATCH.TWEAK`).
    - `versionCode` (+1) and `versionName` in `platform/android/app/build.gradle.kts`.

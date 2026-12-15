@@ -1,0 +1,1051 @@
+#include "gsr/runtime/engine.hpp"
+
+#include "engine_internal.hpp"
+
+#include "gsr/core/log.hpp"
+#include "gsr/core/math.hpp"
+#include "gsr/formats/bsp30.hpp"
+#include "gsr/formats/mdl10.hpp"
+#include "gsr/formats/spr.hpp"
+#include "gsr/formats/test_map_gen.hpp"
+#include "gsr/formats/tga.hpp"
+#include "gsr/formats/wad3.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <initializer_list>
+#include <optional>
+#include <sstream>
+#include <unordered_map>
+
+namespace gsr::runtime {
+
+using namespace engine_detail;
+
+void Engine::register_default_cvars_and_commands() {
+    console_.register_cvar("sv_gravity", "800", "World gravity (units/s^2)");
+    console_.register_cvar("sv_maxspeed", "320", "Maximum player ground speed");
+    console_.register_cvar("sv_friction", "4", "Ground friction factor");
+    console_.register_cvar("sv_accelerate", "10", "Ground acceleration");
+    console_.register_cvar("sv_airaccelerate", "10", "Air-strafing acceleration");
+    console_.register_cvar("default_fov", "90", "GoldSrc field of view (degrees, 60-120)");
+    console_.register_cvar("sensitivity", "1.0", "Look sensitivity multiplier");
+    console_.register_cvar("m_invert_y", "0", "Invert vertical look axis (0/1)");
+    console_.register_cvar("r_backend", "auto", "Preferred graphics API on next launch (auto|dx12|vulkan|metal)");
+    console_.register_cvar("sv_lan", "1", "LAN-only server mode (1 = LAN only, 0 = register with master server)");
+    console_.register_cvar("sv_master", "127.0.0.1:27011", "Master server address (host:port) for Internet server browser & heartbeats");
+    console_.register_cvar("sv_relay", "", "Optional gsr_relay address (host:port) for online Friends presence & invites");
+    console_.register_cvar("mp_roundtime", "2.0", "CS round duration in minutes");
+    console_.register_cvar("mp_freezetime", "3", "CS round start freeze time in seconds");
+    console_.register_cvar("mp_startmoney", "800", "CS starting player money");
+    console_.register_cvar("mp_winlimit", "16", "Round win limit for CS matches");
+    console_.register_cvar("r_fullscreen", "0", "Desktop fullscreen mode (0 = Windowed, 1 = Borderless Fullscreen)");
+    console_.register_cvar("r_width", "1280", "Desktop window width in pixels");
+    console_.register_cvar("r_height", "720", "Desktop window height in pixels");
+    console_.register_cvar("cl_showfps", "0", "Show top-left GoldSrc FPS counter (0/1)");
+    console_.register_cvar("r_texture_filter", "1", "Texture filtering mode (0 = Retro Nearest, 1 = Linear)");
+    console_.register_cvar("r_anisotropy", "8", "Anisotropic texture filtering level (1..16)");
+    console_.register_cvar("r_dynamic", "1", "Enable dynamic lights such as flashlight and muzzle flash (0/1)");
+    console_.register_cvar("r_speeds", "0", "Show live renderer performance stats (CPU ms, draws, tris, culled) (0/1)");
+    console_.register_cvar("r_fullbright", "0", "Disable lightmaps and render fullbright (0/1)");
+    console_.register_cvar("r_overbright", "1.85", "GoldSrc lightmap overbright multiplier");
+    console_.register_cvar("r_pvs", "1", "Enable BSP PVS leaf visibility culling (0/1)");
+    console_.register_cvar("r_skybox", "1", "Render 6-sided TGA/procedural skybox (0/1)");
+    console_.register_cvar("gl_vsync", "0", "Enable VSync (0 = Uncapped FPS, 1 = Locked to display refresh)");
+    console_.register_cvar("fps_max", "0", "Maximum framerate cap (0 = Uncapped, or >= 10 FPS)");
+    console_.register_cvar("cl_showpos", "1", "Show live speed/FPS telemetry");
+    console_.register_cvar("volume", "0.80", "Master audio volume (0.0-1.0)");
+    console_.register_cvar("snd_mute", "0", "Mute all audio output (0/1)");
+    console_.register_cvar("snd_footsteps", "1", "Enable footstep, jump, and splash audio (0/1)");
+    console_.register_cvar("hud_draw", "1", "Render 2D GoldSrc HUD overlay (0/1)");
+    console_.register_cvar("crosshair", "1", "Render center crosshair (0/1)");
+    console_.register_cvar("r_drawviewmodel", "1", "Render first-person 3D weapon viewmodel (0/1)");
+    console_.register_cvar("vm_debug", "0", "Show live Viewmodel Debugger HUD overlay (0/1)");
+    console_.register_cvar("vm_rot_mode", "1", "Viewmodel axis preset (0..5: 1=Authentic GoldSrc StudioDrawViewModel)");
+    console_.register_cvar("vm_offset_x", "0.0", "Viewmodel camera-space X offset");
+    console_.register_cvar("vm_offset_y", "-1.0", "Viewmodel camera-space Y offset");
+    console_.register_cvar("vm_offset_z", "0.0", "Viewmodel camera-space Z offset");
+    console_.register_cvar("vm_pitch", "0.0", "Viewmodel extra pitch in degrees");
+    console_.register_cvar("vm_yaw", "0.0", "Viewmodel extra yaw in degrees");
+    console_.register_cvar("vm_roll", "0.0", "Viewmodel extra roll in degrees");
+    console_.register_cvar("vm_scale", "1.0", "Viewmodel uniform scale");
+    console_.register_cvar("vm_fov", "74.0", "Viewmodel vertical FOV in degrees");
+    console_.register_cvar("name", "Freeman", "Multiplayer player name");
+    console_.register_cvar("hostname", "GoldSrc Reborn LAN", "Hosted multiplayer server name");
+    console_.register_cvar("maxplayers", "8", "Maximum players on hosted server (1-16)");
+    console_.register_cvar("sv_tickrate", "60", "Authoritative server tickrate (Hz)");
+    console_.register_cvar("port", "27015", "Multiplayer UDP listen port");
+    console_.register_cvar("mp_gamemode", "dm", "Multiplayer game mode: dm, tdm, or coop");
+    console_.register_cvar("mp_fraglimit", "20", "Multiplayer match frag limit (0 = unlimited)");
+    console_.register_cvar("mp_timelimit", "10", "Multiplayer match time limit in minutes (0 = unlimited)");
+    console_.register_cvar("mp_friendlyfire", "0", "Enable friendly fire in Team Deathmatch (0/1)");
+    console_.register_cvar("mp_allowmonsters", "0", "Allow monster_* NPCs in Deathmatch maps (0/1)");
+    console_.register_cvar("cl_hitmarker", "0", "Show crosshair hit/kill indicator (0 = authentic HL1/CS 1.6)");
+    console_.register_cvar("mp_mapcycle", "", "Comma-separated map rotation list (e.g. crossfire,boot_camp,bounce)");
+    console_.register_cvar("sv_password", "", "Optional password required to join hosted server");
+    console_.register_cvar("rcon_password", "", "Optional remote console (RCON) admin password");
+    console_.register_cvar("cl_interp", "0.05", "Client snapshot interpolation delay in seconds (0.01-0.25)");
+    console_.register_cvar("cl_model", "gordon", "Multiplayer player model name");
+    console_.register_cvar("net_graph", "0", "Show live GoldSrc NetGraph HUD (0=Off, 1=Compact+Graph, 2=Full+Graph, 3=Text Only)");
+    console_.register_cvar("cl_righthand", "1", "Render first-person viewmodel right-handed (1) or left-handed (0)");
+    console_.register_cvar("cl_dynamiccrosshair", "1", "Expand crosshair dynamically with movement and recoil (0/1)");
+    console_.register_cvar("mp_startmoney", "800", "Counter-Strike starting cash ($800-$16000)");
+    console_.register_cvar("sv_restart", "0", "Restart the CS match after N seconds");
+    console_.register_cvar("sv_restartround", "0", "Restart the CS round after N seconds");
+    console_.register_cvar("mp_freezetime", "3", "CS round freeze time in seconds");
+    console_.register_cvar("mp_roundtime", "2.5", "CS round time in minutes");
+    console_.register_cvar("mp_buytime", "1.5", "CS buy time in minutes");
+    console_.register_cvar("mp_c4timer", "45", "CS C4 bomb timer in seconds");
+    console_.register_cvar("mp_autoteambalance", "1", "Auto-balance teams (0/1)");
+    console_.register_cvar("mp_limitteams", "2", "Maximum team player imbalance");
+    console_.register_cvar("mp_maxrounds", "0", "Maximum rounds per map (0 = unlimited)");
+    console_.register_cvar("mp_winlimit", "0", "Round wins required to win map (0 = unlimited)");
+    console_.register_cvar("mp_tkpunish", "0", "Punish team killers next round (0/1)");
+    console_.register_cvar("mp_forcechasecam", "0", "Force spectator chase camera mode");
+    console_.register_cvar("sv_stopspeed", "100", "Minimum stopping speed when applying ground friction");
+    console_.register_cvar("sv_cheats", "0", "Allow cheat commands such as impulse 101 in CS (0/1)");
+    console_.register_cvar("sv_alltalk", "0", "Allow all players to hear voice chat (0/1)");
+    console_.register_cvar("sv_stepsize", "18", "Maximum stair step-up height in units");
+    console_.register_cvar("sv_lan", "1", "LAN-only server mode (0/1)");
+    console_.register_cvar("cl_crosshair_color", "50 250 50", "CS crosshair RGB color");
+    console_.register_cvar("cl_crosshair_size", "auto", "CS crosshair size (auto/small/medium/large)");
+    console_.register_cvar("cl_crosshair_translucent", "1", "Translucent CS crosshair (0/1)");
+    console_.register_cvar("hud_fastswitch", "1", "Immediately switch weapons when pressing slot keys (0/1)");
+
+    console_.register_command("noclip", [this](const std::vector<std::string>& args) {
+        const bool want_off = (args.size() >= 2 && (args[1] == "0" || args[1] == "false"));
+        if (!want_off && !is_noclip() && !console_.get_bool("sv_cheats", false)) {
+            console_.print("noclip requires sv_cheats 1.");
+            return;
+        }
+        if (args.size() >= 2) {
+            set_noclip(args[1] != "0" && args[1] != "false");
+        } else {
+            set_noclip(!is_noclip());
+        }
+        console_.print(std::string("noclip ") + (is_noclip() ? "ON" : "OFF"));
+    }, "Toggle noclip flight mode (requires sv_cheats 1)");
+
+    console_.register_command("map", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: map <mapname | path/to/map.bsp>");
+            return;
+        }
+        std::string target = args[1];
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(target, ec) && !ec) {
+            auto r = load_bsp_file(target);
+            if (!r) console_.print("Error loading map: " + r.error().message);
+            return;
+        }
+        std::string clean = formats::to_lower_ascii(target);
+        if (clean.starts_with("maps/")) clean.erase(0, 5);
+        if (clean.ends_with(".bsp")) clean.erase(clean.size() - 4);
+        if (!game_folder_path_.empty()) {
+            const auto candidate = game_folder_path_ / "maps" / (clean + ".bsp");
+            if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
+                auto r = load_bsp_file(candidate);
+                if (!r) console_.print("Error loading map: " + r.error().message);
+                return;
+            }
+        }
+        // Defer to platform SAF map loader on Android if not found on local disk
+        external_changelevel_request_ = clean;
+        console_.print("Requesting map: " + clean + ".bsp");
+    }, "Load a GoldSrc BSP v30 map from /valve/maps/");
+
+    console_.register_command("exec", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: exec <config.cfg>");
+            return;
+        }
+        std::vector<u8> raw_bytes;
+        if (auto vb = vfs_.read_file(args[1]); vb && !vb.value().empty()) {
+            raw_bytes = std::move(vb.value());
+        } else if (auto hb = read_host_file(args[1]); hb && !hb.value().empty()) {
+            raw_bytes = std::move(hb.value());
+        } else {
+            raw_bytes = read_ui_asset_bytes(args[1]);
+        }
+        if (raw_bytes.empty()) {
+            console_.print("Could not exec: " + args[1]);
+            return;
+        }
+        const std::string_view text(reinterpret_cast<const char*>(raw_bytes.data()), raw_bytes.size());
+        const u32 count = console_.execute_config(text);
+        console_.print("Executed " + std::to_string(count) + " lines from " + args[1]);
+    }, "Execute a GoldSrc .cfg file");
+
+    console_.register_command("status", [this](const std::vector<std::string>&) {
+        console_.print(
+            "Map: " + world_info_.map_name +
+            " | Tris: " + std::to_string(world_info_.triangle_count) +
+            " | PVS: " + (world_info_.has_pvs ? "available" : "none") +
+            " | Entities: " + std::to_string(world_info_.interactive_entity_count) +
+            " | Props: " + std::to_string(world_info_.studio_prop_count) +
+            " | Sprites: " + std::to_string(world_info_.sprite_count) +
+            " | Audio: " + std::string(audio_.backend_name())
+        );
+    }, "Print current engine and map telemetry");
+
+    console_.register_command("ent_fire", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: ent_fire <targetname>");
+            return;
+        }
+        world_sim_.fire_target(args[1]);
+        console_.print("Fired target: " + args[1]);
+    }, "Trigger interactive map entities by targetname");
+
+    console_.register_command("save", [this](const std::vector<std::string>& args) {
+        const std::string slot = (args.size() >= 2 && !args[1].empty()) ? args[1] : "quicksave";
+        auto res = save_game(slot);
+        if (res) {
+            console_.print("Saved game to slot '" + slot + "'.");
+        } else {
+            console_.print("save failed: " + res.error().message);
+        }
+    });
+
+    console_.register_command("load", [this](const std::vector<std::string>& args) {
+        const std::string slot = (args.size() >= 2 && !args[1].empty()) ? args[1] : "quicksave";
+        auto res = load_game(slot);
+        if (res) {
+            console_.print("Loaded game from slot '" + slot + "'.");
+        } else {
+            console_.print("load failed: " + res.error().message);
+        }
+    });
+
+    console_.register_command("vm_reset", [this](const std::vector<std::string>&) {
+        console_.set_cvar("vm_rot_mode", "1");
+        console_.set_cvar("vm_offset_x", "0.0");
+        console_.set_cvar("vm_offset_y", "-1.0");
+        console_.set_cvar("vm_offset_z", "0.0");
+        console_.set_cvar("vm_pitch", "0.0");
+        console_.set_cvar("vm_yaw", "0.0");
+        console_.set_cvar("vm_roll", "0.0");
+        console_.set_cvar("vm_scale", "1.0");
+        console_.set_cvar("vm_fov", "74.0");
+        console_.print("vm_reset: restored default viewmodel transform CVars.");
+    });
+
+    console_.register_command("vm_dump", [this](const std::vector<std::string>&) {
+        const auto& spec = weapons_.active_spec();
+        const int rm = static_cast<int>(console_.get_float("vm_rot_mode", 1.0f));
+        auto fmt = [](f32 v) {
+            char b[32];
+            std::snprintf(b, sizeof(b), "%.2f", v);
+            return std::string(b);
+        };
+        std::string hdr = std::string("vm_dump: ") + spec.display_name + " (" + spec.viewmodel_path +
+                          ") mdl=" + (active_vm_is_mdl_ ? "YES" : "PROCEDURAL") +
+                          " bones=" + std::to_string(active_vm_mdl_.bones.size()) +
+                          " seqs=" + std::to_string(active_vm_mdl_.sequences.size()) +
+                          " verts=" + std::to_string(scratch_vm_gpu_.size());
+        console_.print(hdr);
+        core::log_info("VMDebug", hdr);
+        if (!scratch_vm_gpu_.empty()) {
+            f32 mnx = 1e9f, mny = 1e9f, mnz = 1e9f, mxx = -1e9f, mxy = -1e9f, mxz = -1e9f;
+            for (const auto& v : scratch_vm_gpu_) {
+                mnx = std::min(mnx, v.pos[0]); mxx = std::max(mxx, v.pos[0]);
+                mny = std::min(mny, v.pos[1]); mxy = std::max(mxy, v.pos[1]);
+                mnz = std::min(mnz, v.pos[2]); mxz = std::max(mxz, v.pos[2]);
+            }
+            std::string bb = "  GPU BBox: X[" + fmt(mnx) + ".." + fmt(mxx) +
+                             "] Y[" + fmt(mny) + ".." + fmt(mxy) +
+                             "] Z[" + fmt(mnz) + ".." + fmt(mxz) + "]";
+            console_.print(bb);
+            core::log_info("VMDebug", bb);
+        }
+        if (!active_vm_mdl_.bones.empty()) {
+            const auto& b0 = active_vm_mdl_.bones[0];
+            std::string b0s = "  Bone0 '" + b0.name + "' rest pos=(" + fmt(b0.value[0]) + "," +
+                              fmt(b0.value[1]) + "," + fmt(b0.value[2]) + ") rot=(" +
+                              fmt(b0.value[3]) + "," + fmt(b0.value[4]) + "," + fmt(b0.value[5]) + ")";
+            console_.print(b0s);
+            core::log_info("VMDebug", b0s);
+        }
+        std::string cv = "  CVars: vm_rot_mode=" + std::to_string(rm) +
+                         " ofs=(" + fmt(console_.get_float("vm_offset_x", 0.0f)) + "," +
+                         fmt(console_.get_float("vm_offset_y", -1.0f)) + "," +
+                         fmt(console_.get_float("vm_offset_z", 0.0f)) + ") euler=(" +
+                         fmt(console_.get_float("vm_pitch", 0.0f)) + "," +
+                         fmt(console_.get_float("vm_yaw", 0.0f)) + "," +
+                         fmt(console_.get_float("vm_roll", 0.0f)) + ") fov=" +
+                         fmt(console_.get_float("vm_fov", 74.0f)) + " scale=" +
+                         fmt(console_.get_float("vm_scale", 1.0f));
+        console_.print(cv);
+        core::log_info("VMDebug", cv);
+    });
+
+    console_.register_command("ent_dump", [this](const std::vector<std::string>& args) {
+        if (loaded_entities_.empty()) {
+            console_.print("ent_dump: no entities loaded.");
+            return;
+        }
+        const std::string filter = (args.size() >= 2) ? formats::to_lower_ascii(args[1]) : std::string{};
+        u32 matched = 0;
+        for (std::size_t i = 0; i < loaded_entities_.size(); ++i) {
+            const auto& e = loaded_entities_[i];
+            if (!filter.empty() && formats::to_lower_ascii(e.classname).find(filter) == std::string::npos) {
+                continue;
+            }
+            std::vector<std::pair<std::string, std::string>> pairs(e.kv.begin(), e.kv.end());
+            std::sort(pairs.begin(), pairs.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            std::string line = "[" + std::to_string(i) + "] " + e.classname;
+            for (const auto& [k, v] : pairs) {
+                if (k == "classname") continue;
+                line += " | " + k + "=\"" + v + "\"";
+            }
+            console_.print(line);
+            core::log_info("EntDump", line);
+            ++matched;
+        }
+        console_.print("ent_dump: " + std::to_string(matched) + " / " + std::to_string(loaded_entities_.size()) + " entities.");
+    }, "Print classname and all key/values for loaded map entities (optional classname filter)");
+
+    console_.register_command("play", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: play <sound/path.wav>");
+            return;
+        }
+        audio::SoundPlayDesc desc{};
+        desc.clip_name = args[1];
+        desc.volume = 0.9f;
+        if (play_sound_auto(desc) == 0) {
+            console_.print("Sound clip not found: " + args[1]);
+        }
+    }, "Play a registered sound clip");
+
+    console_.register_command("load_server", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: load_server <path/to/hl.dll|libhl.so>");
+            return;
+        }
+        auto r = load_server_library(args[1]);
+        console_.print(r ? ("Loaded server DLL: " + args[1]) : ("Failed: " + r.error().message));
+    }, "Load a GoldSrc server game library via C-ABI bridge");
+
+    console_.register_command("load_client", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: load_client <path/to/client.dll|libclient.so>");
+            return;
+        }
+        auto r = load_client_library(args[1]);
+        console_.print(r ? ("Loaded client DLL: " + args[1]) : ("Failed: " + r.error().message));
+    }, "Load a GoldSrc client game library via C-ABI bridge");
+
+    console_.register_command("impulse", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: impulse <100 | 101>");
+            return;
+        }
+        if (args[1] == "100") {
+            toggle_flashlight();
+        } else if (args[1] == "101") {
+            if (mod_manifest_.kind == formats::ModKind::CounterStrike && mod_arsenal_.is_active()) {
+                if (!console_.get_bool("sv_cheats", false)) {
+                    console_.print("impulse 101 requires sv_cheats 1 in Counter-Strike.");
+                    return;
+                }
+                mod_arsenal_.set_money(16000);
+                play_sound_auto({"items/gunpickup2.wav", {}, false, 0.85f, 1.0f});
+                trigger_screen_flash(0.20f, 0.85f, 0.30f, 0.28f);
+                console_.print("impulse 101: Granted $16,000!");
+                return;
+            }
+            health_f_ = 100.0f;
+            suit_f_ = 100.0f;
+            hud_health_ = 100;
+            hud_suit_ = 100;
+            flashlight_battery_ = 100.0f;
+            player_dead_ = false;
+            weapons_.set_mp5_grenades(10);
+            for (u32 i = 0; i < static_cast<u32>(world::WeaponId::Count); ++i) {
+                const auto id = static_cast<world::WeaponId>(i);
+                const auto& sp = world::weapon_spec(id);
+                weapons_.give_weapon(id, sp.max_reserve);
+            }
+            play_sound_auto({"items/gunpickup2.wav", {}, false, 0.85f, 1.0f});
+            trigger_screen_flash(1.0f, 0.72f, 0.16f, 0.32f);
+            console_.print("impulse 101: Full 10-weapon arsenal, ammo, 100 HP & 100 HEV granted!");
+        }
+    }, "GoldSrc impulse (100 = flashlight, 101 = full arsenal + HEV)");
+
+    console_.register_command("god", [this](const std::vector<std::string>&) {
+        god_mode_ = !god_mode_;
+        console_.print(std::string("godmode ") + (god_mode_ ? "ON" : "OFF"));
+    }, "Toggle player invulnerability");
+
+    console_.register_command("hurt", [this](const std::vector<std::string>& args) {
+        f32 dmg = 25.0f;
+        if (args.size() >= 2) {
+            try { dmg = std::stof(args[1]); } catch (...) {}
+        }
+        apply_damage(dmg, false);
+        console_.print("Applied " + std::to_string(static_cast<int>(dmg)) + " damage (HP=" +
+                       std::to_string(hud_health_) + ", HEV=" + std::to_string(hud_suit_) + ")");
+    }, "Test damage and HEV armor absorption");
+
+    console_.register_command("weapon", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: weapon <1..5>");
+            return;
+        }
+        int slot = 1;
+        try { slot = std::stoi(args[1]); } catch (...) {}
+        if (slot >= 1 && slot <= 5) {
+            select_weapon_slot(static_cast<u8>(slot));
+        } else if (slot >= 6 && slot <= static_cast<int>(world::WeaponId::Count)) {
+            select_weapon(static_cast<world::WeaponId>(slot - 1));
+        }
+    }, "Switch active weapon slot (1=Crowbar, 2=9mm, 3=.357, 4=Shotgun, 5=MP5)");
+
+    console_.register_command("host", [this](const std::vector<std::string>& args) {
+        u16 port = static_cast<u16>(std::clamp(static_cast<int>(console_.get_float("port", 27015.0f)), 1024, 65535));
+        if (args.size() >= 2) {
+            try { port = static_cast<u16>(std::clamp(std::stoi(args[1]), 1, 65535)); } catch (...) {}
+        }
+        const u32 maxp = static_cast<u32>(std::clamp(static_cast<int>(console_.get_float("maxplayers", 8.0f)), 1, 16));
+        auto r = host_lan_server(port, maxp, console_.get_string("hostname", "GoldSrc Reborn LAN"));
+        console_.print(r ? ("Hosting LAN server on " + net::detect_local_ipv4() + ":" + std::to_string(net_server_.bound_port()))
+                         : ("Host failed: " + r.error().message));
+    }, "Host a local LAN listen server (host [port])");
+
+    console_.register_command("connect", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: connect <ip[:port]> [password]");
+            return;
+        }
+        const std::string_view pw = (args.size() >= 3) ? std::string_view(args[2]) : std::string_view{};
+        auto r = connect_to_server(args[1], pw);
+        console_.print(r ? ("Connecting to " + args[1] + "...")
+                         : ("Connect failed: " + r.error().message));
+    }, "Connect to a GoldSrc Reborn LAN or non-VAC server");
+
+    console_.register_command("disconnect", [this](const std::vector<std::string>&) {
+        unload_world();
+        console_.print("Disconnected from game.");
+    }, "Leave the current game/server and return to the main menu");
+
+    console_.register_command("say", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) return;
+        std::string msg;
+        for (std::size_t i = 1; i < args.size(); ++i) {
+            if (i > 1) msg += ' ';
+            msg += args[i];
+        }
+        send_chat_message(msg, false);
+    }, "Send a multiplayer chat message");
+
+    console_.register_command("say_team", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) return;
+        std::string msg;
+        for (std::size_t i = 1; i < args.size(); ++i) {
+            if (i > 1) msg += ' ';
+            msg += args[i];
+        }
+        send_chat_message(msg, true);
+    }, "Send a team-only multiplayer chat message");
+
+    console_.register_command("team", [this](const std::vector<std::string>& args) {
+        if (!net_client_.is_connected()) {
+            console_.print("Not connected to a multiplayer server.");
+            return;
+        }
+        if (args.size() < 2) {
+            console_.print("Usage: team <red|blue|spec|none>");
+            return;
+        }
+        const std::string t = formats::to_lower_ascii(args[1]);
+        net::TeamId tid = net::TeamId::None;
+        if (t == "red" || t == "1") tid = net::TeamId::Red;
+        else if (t == "blue" || t == "blu" || t == "2") tid = net::TeamId::Blue;
+        else if (t == "spec" || t == "spectator" || t == "3") tid = net::TeamId::Spectator;
+        net_client_.send_team_select(tid);
+        console_.print("Requested team change: " + t);
+    }, "Switch multiplayer team (red, blue, spec, none)");
+
+    console_.register_command("spectate", [this](const std::vector<std::string>& args) {
+        if (!net_client_.is_connected()) {
+            console_.print("Not connected to a multiplayer server.");
+            return;
+        }
+        bool en = true;
+        if (args.size() >= 2) {
+            en = (args[1] != "0" && args[1] != "off" && args[1] != "false");
+        } else if (const auto* ls = net_client_.local_player_state(); ls != nullptr) {
+            en = (ls->flags & net::kStateSpectating) == 0u;
+        }
+        net_client_.send_spectate(en);
+        console_.print(std::string("Spectator mode ") + (en ? "ON" : "OFF"));
+    }, "Toggle multiplayer spectator mode");
+
+    console_.register_command("rcon", [this](const std::vector<std::string>& args) {
+        if (!net_client_.is_connected()) {
+            console_.print("Not connected to a multiplayer server.");
+            return;
+        }
+        if (args.size() < 2) {
+            console_.print("Usage: rcon <command...>");
+            return;
+        }
+        std::string rcmd;
+        for (std::size_t i = 1; i < args.size(); ++i) {
+            if (i > 1) rcmd += ' ';
+            rcmd += args[i];
+        }
+        net_client_.send_rcon(console_.get_string("rcon_password", ""), rcmd);
+    }, "Send an authenticated RCON admin command to the server");
+
+    console_.register_command("status", [this](const std::vector<std::string>&) {
+        if (net_server_.is_running()) {
+            console_.print(net_server_.status_report());
+        } else {
+            console_.print(multiplayer_status_summary());
+        }
+    }, "Print current server/multiplayer status");
+
+    console_.register_command("kick", [this](const std::vector<std::string>& args) {
+        if (!net_server_.is_running() || args.size() < 2) {
+            console_.print("Usage (host): kick <slot>");
+            return;
+        }
+        try {
+            const u8 slot = static_cast<u8>(std::clamp(std::stoi(args[1]), 0, 15));
+            const bool ok = net_server_.kick_player(slot, "Kicked by host");
+            console_.print(ok ? ("Kicked slot " + std::to_string(slot)) : "Slot not active.");
+        } catch (...) {
+            console_.print("Invalid slot number.");
+        }
+    }, "Kick a connected player slot (host only)");
+
+    console_.register_command("mp_restart", [this](const std::vector<std::string>&) {
+        if (!net_server_.is_running()) {
+            console_.print("Only the host can restart the match.");
+            return;
+        }
+        net_server_.restart_match();
+        console_.print("Match restarted.");
+    }, "Restart the active multiplayer match (host only)");
+
+    console_.register_command("invite_code", [this](const std::vector<std::string>&) {
+        if (!net_server_.is_running()) {
+            console_.print("Host a server first to generate a lobby invite code.");
+            return;
+        }
+        auto ip_parsed = net::NetAddress::parse(net::detect_local_ipv4(), net_server_.bound_port());
+        const u32 ip_host = ip_parsed ? ip_parsed->ipv4_host : 0x7F000001u;
+        const std::string code = net::encode_invite_code(ip_host, net_server_.bound_port(), 0x0813u);
+        console_.print("Lobby Invite Code: " + code + "  (share with friends: join_code " + code + ")");
+    }, "Generate a shareable GSR invite code for the hosted lobby");
+
+    console_.register_command("join_code", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: join_code <GSR-XXXX-XXXX-XXXXX>");
+            return;
+        }
+        net::NetAddress target{};
+        u16 token = 0;
+        if (!net::decode_invite_code(args[1], target, token)) {
+            console_.print("Invalid invite code.");
+            return;
+        }
+        auto r = connect_to_server(target.to_string());
+        console_.print(r ? ("Joining invite " + target.to_string() + "...")
+                         : ("Join failed: " + r.error().message));
+    }, "Join a server using a GSR invite code");
+
+    console_.register_command("lan_scan", [this](const std::vector<std::string>&) {
+        start_lan_scan(net::kDefaultPort);
+        console_.print("Scanning LAN (UDP 27015) for GoldSrc Reborn servers...");
+    }, "Broadcast a LAN discovery ping");
+
+    console_.register_command("scores", [this](const std::vector<std::string>&) {
+        toggle_scoreboard();
+    }, "Toggle multiplayer scoreboard overlay");
+
+    console_.register_command("buy", [this](const std::vector<std::string>& args) {
+        if (!mod_arsenal_.is_active()) {
+            console_.print("Buy menu is active when a Counter-Strike or mod folder is loaded.");
+            return;
+        }
+        if (args.size() < 2) {
+            toggle_buy_menu();
+            return;
+        }
+        std::string reason;
+        if (!can_buy_now(reason)) {
+            play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+            console_.print(reason);
+            return;
+        }
+        std::string item = formats::to_lower_ascii(args[1]);
+        if (item == "vest") {
+            if (hud_suit_ < 100 && mod_arsenal_.money() >= 650) {
+                mod_arsenal_.add_money(-650);
+                hud_suit_ = 100; suit_f_ = 100.0f;
+                last_bought_vest_ = true;
+                play_sound_auto({"items/ammopickup2.wav", {}, false, 0.72f, 1.0f});
+                console_.print("Purchased Kevlar Vest (Cash: $" + std::to_string(mod_arsenal_.money()) + ")");
+            } else {
+                play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+            }
+            return;
+        }
+        if (item == "vesthelm") {
+            const int cost = (hud_suit_ >= 100 && !cs_has_helmet_) ? 350 : 1000;
+            if ((!cs_has_helmet_ || hud_suit_ < 100) && mod_arsenal_.money() >= cost) {
+                mod_arsenal_.add_money(-cost);
+                hud_suit_ = 100; suit_f_ = 100.0f; cs_has_helmet_ = true;
+                last_bought_helmet_ = true;
+                play_sound_auto({"items/ammopickup2.wav", {}, false, 0.72f, 1.0f});
+                console_.print("Purchased Kevlar + Helmet (Cash: $" + std::to_string(mod_arsenal_.money()) + ")");
+            } else {
+                play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+            }
+            return;
+        }
+        if (item == "defuser") {
+            if (cs_player_team_ == 2u && !cs_has_defuse_kit_ && mod_arsenal_.money() >= 200) {
+                mod_arsenal_.add_money(-200);
+                cs_has_defuse_kit_ = true;
+                last_bought_defuser_ = true;
+                play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
+                console_.print("Purchased Defuse Kit (Cash: $" + std::to_string(mod_arsenal_.money()) + ")");
+            } else {
+                play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+            }
+            return;
+        }
+        if (item == "mp5") item = "weapon_mp5navy";
+        else if (item == "hegren") item = "weapon_hegrenade";
+        else if (item == "flash") item = "weapon_flashbang";
+        else if (item == "sgren") item = "weapon_smokegrenade";
+        else if (item.rfind("weapon_", 0) != 0) item = "weapon_" + item;
+        if (mod_arsenal_.buy_weapon(item, cs_player_team_)) {
+            if (const auto* d = mod_arsenal_.active_def()) {
+                if (d->hud_slot == 1u) last_bought_primary_ = d->classname;
+                else if (d->hud_slot == 2u) last_bought_secondary_ = d->classname;
+            }
+            upload_active_viewmodel();
+            play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
+            console_.print("Purchased " + item + " (Cash: $" + std::to_string(mod_arsenal_.money()) + ")");
+        } else {
+            play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+            console_.print("Cannot buy " + item + " (insufficient cash, wrong team, or unknown weapon).");
+        }
+    }, "Open CS Buy Menu or buy a weapon (buy [ak47|m4a1|awp|deagle|...])");
+
+    console_.register_command("give_mod", [this](const std::vector<std::string>& args) {
+        if (!mod_arsenal_.is_active() || args.size() < 2) {
+            console_.print("Usage: give_mod <weapon_classname>");
+            return;
+        }
+        std::string item = formats::to_lower_ascii(args[1]);
+        if (item.rfind("weapon_", 0) != 0) item = "weapon_" + item;
+        if (mod_arsenal_.give_weapon(item, true)) {
+            upload_active_viewmodel();
+            console_.print("Equipped " + item);
+        } else {
+            console_.print("Unknown mod weapon: " + item);
+        }
+    }, "Give and equip a discovered mod weapon");
+
+    console_.register_command("cs_team", [this](const std::vector<std::string>& args) {
+        if (mod_manifest_.kind != formats::ModKind::CounterStrike) {
+            console_.print("cs_team is only available in Counter-Strike.");
+            return;
+        }
+        if (args.size() < 2) {
+            console_.print(std::string("Current CS team: ") + (cs_player_team_ == 1 ? "Terrorist" : "Counter-Terrorist"));
+            return;
+        }
+        const std::string t = formats::to_lower_ascii(args[1]);
+        const int opt = (t == "t" || t == "terrorist" || t == "1") ? 1 : 2;
+        team_menu_select(opt);
+    }, "Switch Counter-Strike team (cs_team <ct|t>)");
+
+    console_.register_command("changelevel", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: changelevel <mapname>");
+            return;
+        }
+        console_.execute_line("map " + args[1]);
+    }, "Change the active map");
+
+    console_.register_command("buyammo1", [this](const std::vector<std::string>&) {
+        if (!mod_arsenal_.is_active()) return;
+        std::string reason;
+        if (!can_buy_now(reason)) { play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f}); return; }
+        constexpr int kAmmoCost = 60;
+        if (mod_arsenal_.money() >= kAmmoCost && mod_arsenal_.refill_slot_ammo(1u)) {
+            mod_arsenal_.add_money(-kAmmoCost);
+            play_sound_auto({"items/9mmclip1.wav", {}, false, 0.70f, 1.0f});
+        } else {
+            play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+        }
+    }, "Buy primary weapon ammunition ($60)");
+
+    console_.register_command("buyammo2", [this](const std::vector<std::string>&) {
+        if (!mod_arsenal_.is_active()) return;
+        std::string reason;
+        if (!can_buy_now(reason)) { play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f}); return; }
+        constexpr int kAmmoCost = 60;
+        if (mod_arsenal_.money() >= kAmmoCost && mod_arsenal_.refill_slot_ammo(2u)) {
+            mod_arsenal_.add_money(-kAmmoCost);
+            play_sound_auto({"items/9mmclip1.wav", {}, false, 0.70f, 1.0f});
+        } else {
+            play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+        }
+    }, "Buy secondary weapon ammunition ($60)");
+
+    console_.register_command("buyequip", [this](const std::vector<std::string>&) {
+        if (!mod_arsenal_.is_active() || mod_arsenal_.profile() != world::ModProfile::CounterStrike) return;
+        std::string reason;
+        if (!can_buy_now(reason)) { play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f}); return; }
+        team_menu_open_ = false;
+        buy_menu_open_ = true;
+        buy_menu_category_ = 8;
+        buy_menu_selected_ = 0;
+        play_ui_sound(true);
+    }, "Open CS Equipment Buy Menu");
+
+    console_.register_command("rebuy", [this](const std::vector<std::string>&) {
+        if (!mod_arsenal_.is_active() || mod_arsenal_.profile() != world::ModProfile::CounterStrike) return;
+        std::string reason;
+        if (!can_buy_now(reason)) { play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f}); return; }
+        bool bought_any = false;
+        if (last_bought_helmet_ && mod_arsenal_.money() >= 1000 && (!cs_has_helmet_ || hud_suit_ < 100)) {
+            mod_arsenal_.add_money(-1000);
+            hud_suit_ = 100;
+            suit_f_ = 100.0f;
+            cs_has_helmet_ = true;
+            bought_any = true;
+        } else if (last_bought_vest_ && mod_arsenal_.money() >= 650 && hud_suit_ < 100) {
+            mod_arsenal_.add_money(-650);
+            hud_suit_ = 100;
+            suit_f_ = 100.0f;
+            bought_any = true;
+        }
+        if (!last_bought_primary_.empty() && mod_arsenal_.buy_weapon(last_bought_primary_, cs_player_team_)) {
+            bought_any = true;
+        }
+        if (!last_bought_secondary_.empty() && mod_arsenal_.buy_weapon(last_bought_secondary_, cs_player_team_)) {
+            bought_any = true;
+        }
+        if (last_bought_defuser_ && cs_player_team_ == 2u && !cs_has_defuse_kit_ && mod_arsenal_.money() >= 200) {
+            mod_arsenal_.add_money(-200);
+            cs_has_defuse_kit_ = true;
+            bought_any = true;
+        }
+        if (bought_any) {
+            upload_active_viewmodel();
+            play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
+        }
+    }, "Rebuy previous round CS equipment and weapons");
+
+    console_.register_command("autobuy", [this](const std::vector<std::string>&) {
+        if (!mod_arsenal_.is_active() || mod_arsenal_.profile() != world::ModProfile::CounterStrike) return;
+        std::string reason;
+        if (!can_buy_now(reason)) { play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f}); return; }
+        bool bought_any = false;
+        if (mod_arsenal_.money() >= 1000 && (!cs_has_helmet_ || hud_suit_ < 100)) {
+            mod_arsenal_.add_money(-1000);
+            hud_suit_ = 100;
+            suit_f_ = 100.0f;
+            cs_has_helmet_ = true;
+            last_bought_helmet_ = true;
+            bought_any = true;
+        } else if (mod_arsenal_.money() >= 650 && hud_suit_ < 100) {
+            mod_arsenal_.add_money(-650);
+            hud_suit_ = 100;
+            suit_f_ = 100.0f;
+            last_bought_vest_ = true;
+            bought_any = true;
+        }
+        const std::array<const char*, 3> pri_order = (cs_player_team_ == 2u)
+            ? std::array<const char*, 3>{"weapon_m4a1", "weapon_famas", "weapon_mp5navy"}
+            : std::array<const char*, 3>{"weapon_ak47", "weapon_galil", "weapon_mp5navy"};
+        for (const char* w : pri_order) {
+            if (mod_arsenal_.buy_weapon(w, cs_player_team_)) {
+                last_bought_primary_ = w;
+                bought_any = true;
+                break;
+            }
+        }
+        if (cs_player_team_ == 2u && !cs_has_defuse_kit_ && mod_arsenal_.money() >= 200) {
+            mod_arsenal_.add_money(-200);
+            cs_has_defuse_kit_ = true;
+            last_bought_defuser_ = true;
+            bought_any = true;
+        }
+        if (bought_any) {
+            mod_arsenal_.refill_all_ammo();
+            upload_active_viewmodel();
+            play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
+        }
+    }, "Automatically buy optimal CS armor and primary weapon");
+
+    console_.register_command("chooseteam", [this](const std::vector<std::string>&) {
+        if (mod_manifest_.kind != formats::ModKind::CounterStrike) {
+            console_.print("chooseteam is only available in Counter-Strike.");
+            return;
+        }
+        toggle_team_menu();
+    }, "Open the Counter-Strike team selection menu");
+
+    console_.register_command("jointeam", [this](const std::vector<std::string>& args) {
+        if (mod_manifest_.kind != formats::ModKind::CounterStrike) {
+            console_.print("jointeam is only available in Counter-Strike.");
+            return;
+        }
+        if (args.size() < 2) {
+            toggle_team_menu();
+            return;
+        }
+        int opt = 0;
+        const std::string t = formats::to_lower_ascii(args[1]);
+        if (t == "1" || t == "t" || t == "terrorist") opt = 1;
+        else if (t == "2" || t == "ct" || t == "counter-terrorist") opt = 2;
+        else if (t == "5" || t == "auto") opt = 5;
+        else if (t == "6" || t == "spec" || t == "spectator") opt = 6;
+        if (opt != 0) {
+            team_menu_select(opt);
+        }
+    }, "Join a Counter-Strike team (1=T, 2=CT, 5=Auto, 6=Spectator)");
+
+    console_.register_command("drop", [this](const std::vector<std::string>&) {
+        (void)drop_active_weapon();
+    }, "Drop the currently equipped weapon");
+
+    console_.register_command("lastinv", [this](const std::vector<std::string>&) {
+        (void)switch_last_weapon();
+    }, "Switch to the last equipped weapon");
+
+    for (int s = 1; s <= 5; ++s) {
+        console_.register_command("slot" + std::to_string(s), [this, s](const std::vector<std::string>&) {
+            if (buy_menu_open_) {
+                (void)buy_menu_select_number(s);
+                return;
+            }
+            if (team_menu_open_) {
+                team_menu_select(s);
+                return;
+            }
+            select_weapon_slot(static_cast<u8>(s));
+        }, "Select HUD weapon slot " + std::to_string(s));
+    }
+
+    console_.register_command("invnext", [this](const std::vector<std::string>&) {
+        cycle_weapon(1);
+    }, "Select next weapon");
+
+    console_.register_command("invprev", [this](const std::vector<std::string>&) {
+        cycle_weapon(-1);
+    }, "Select previous weapon");
+
+    // v0.8.17 Offline CS 1.6 Bots, Buyzone & Multiplayer Voice Chat CVars / Commands
+    console_.register_cvar("bot_quota", "0", "Number of offline CS bots to maintain");
+    console_.register_cvar("bot_difficulty", "1", "CS bot difficulty (0=Easy, 1=Normal, 2=Hard, 3=Expert)");
+    console_.register_cvar("bot_stop", "0", "Freeze CS bot movement and combat");
+    console_.register_cvar("bot_freeze", "0", "Freeze CS bot movement while allowing aim");
+    console_.register_cvar("bot_debug", "0", "Bot AI debug overlay (0=Off, 1=HUD+Paths/LKP, 2=+NavGraph)");
+    console_.register_cvar("mp_buyanywhere", "0", "Allow buying outside CS buy zones");
+    console_.register_cvar("sv_autobunnyhopping", "0", "Allow automatic bunnyhopping when holding jump (0/1)");
+    console_.register_cvar("sv_voiceenable", "1", "Enable server voice chat relay");
+    console_.register_cvar("voice_enable", "1", "Enable client voice chat playback and transmission");
+    console_.register_cvar("voice_scale", "1.0", "Voice chat output volume multiplier");
+
+    console_.register_command("bot_add", [this](const std::vector<std::string>& args) {
+        const bool is_cs = (mod_manifest_.kind == formats::ModKind::CounterStrike);
+        if (!is_cs && is_hl1_campaign_map(world_info_.map_name)) {
+            console_.print("Bots are disabled in Half-Life single-player campaign maps.");
+            return;
+        }
+        u8 team = 0u;
+        if (is_cs && args.size() >= 2) {
+            const std::string t = formats::to_lower_ascii(args[1]);
+            if (t == "t" || t == "1" || t == "terrorist") team = world::kCsTeamT;
+            else if (t == "ct" || t == "2" || t == "counter-terrorist") team = world::kCsTeamCT;
+        }
+        const bool spawn_alive = !is_cs || cs_round_.is_freeze_time() || cs_round_elapsed_s_ < 15.0f || cs_match_.bots().empty();
+        const i32 id = cs_match_.add_bot(team, cs_player_team_, spawn_alive);
+        if (id > 0) {
+            const int n = static_cast<int>(cs_match_.bots().size());
+            console_.set_cvar("bot_quota", std::to_string(n));
+            console_.print(std::string(is_cs ? "Added CS bot #" : "Added Deathmatch bot #") +
+                           std::to_string(id) + " (total=" + std::to_string(n) + ")");
+        }
+    }, "Add an offline bot (CS: optional t/ct; HL1 DM: FFA bot)");
+
+    console_.register_command("bot_add_t", [this](const std::vector<std::string>&) {
+        if (mod_manifest_.kind != formats::ModKind::CounterStrike) {
+            console_.print("bot_add_t is a Counter-Strike command. Use 'bot_add' in Half-Life Deathmatch.");
+            return;
+        }
+        const bool spawn_alive = cs_round_.is_freeze_time() || cs_round_elapsed_s_ < 15.0f || cs_match_.bots().empty();
+        const i32 id = cs_match_.add_bot(world::kCsTeamT, cs_player_team_, spawn_alive);
+        if (id > 0) {
+            const int n = static_cast<int>(cs_match_.bots().size());
+            console_.set_cvar("bot_quota", std::to_string(n));
+            console_.print("Added Terrorist bot #" + std::to_string(id));
+        }
+    }, "Add an offline Terrorist bot (Counter-Strike only)");
+
+    console_.register_command("bot_add_ct", [this](const std::vector<std::string>&) {
+        if (mod_manifest_.kind != formats::ModKind::CounterStrike) {
+            console_.print("bot_add_ct is a Counter-Strike command. Use 'bot_add' in Half-Life Deathmatch.");
+            return;
+        }
+        const bool spawn_alive = cs_round_.is_freeze_time() || cs_round_elapsed_s_ < 15.0f || cs_match_.bots().empty();
+        const i32 id = cs_match_.add_bot(world::kCsTeamCT, cs_player_team_, spawn_alive);
+        if (id > 0) {
+            const int n = static_cast<int>(cs_match_.bots().size());
+            console_.set_cvar("bot_quota", std::to_string(n));
+            console_.print("Added Counter-Terrorist bot #" + std::to_string(id));
+        }
+    }, "Add an offline Counter-Terrorist bot (Counter-Strike only)");
+
+    console_.register_command("bot_kick", [this](const std::vector<std::string>& args) {
+        const std::string filt = args.size() >= 2 ? args[1] : "";
+        const int removed = cs_match_.kick_bots(filt);
+        const int n = static_cast<int>(cs_match_.bots().size());
+        console_.set_cvar("bot_quota", std::to_string(n));
+        console_.print("Kicked " + std::to_string(removed) + " bot(s).");
+    }, "Kick offline bots (all, t, ct, or name)");
+
+    console_.register_command("bot_kill", [this](const std::vector<std::string>&) {
+        const int killed = cs_match_.kill_all_bots();
+        console_.print("Slain " + std::to_string(killed) + " bot(s).");
+    }, "Slay all living offline bots");
+
+    console_.register_command("bot_knives_only", [this](const std::vector<std::string>&) {
+        cs_match_.set_bot_knives_only(true);
+        cs_match_.set_bot_pistols_only(false);
+        console_.print("Bots restricted to knives only.");
+    }, "Restrict offline bots to knives only");
+
+    console_.register_command("bot_pistols_only", [this](const std::vector<std::string>&) {
+        cs_match_.set_bot_knives_only(false);
+        cs_match_.set_bot_pistols_only(true);
+        console_.print("Bots restricted to pistols only.");
+    }, "Restrict offline bots to pistols only");
+
+    console_.register_command("bot_all_weapons", [this](const std::vector<std::string>&) {
+        cs_match_.set_bot_knives_only(false);
+        cs_match_.set_bot_pistols_only(false);
+        console_.print("Bots allowed to use all weapons.");
+    }, "Allow offline bots to buy and use all weapons");
+
+    console_.register_command("+voicerecord", [this](const std::vector<std::string>&) {
+        set_voice_push_to_talk(true);
+    }, "Begin push-to-talk voice transmission");
+
+    console_.register_command("-voicerecord", [this](const std::vector<std::string>&) {
+        set_voice_push_to_talk(false);
+    }, "End push-to-talk voice transmission");
+
+    console_.register_command("kill", [this](const std::vector<std::string>&) {
+        const bool prev_god = god_mode_;
+        god_mode_ = false;
+        apply_damage(10000.0f, true);
+        god_mode_ = prev_god;
+    }, "Commit suicide");
+
+    console_.register_command("alias", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Defined aliases (" + std::to_string(console_aliases_.size()) + "):");
+            for (const auto& [k, v] : console_aliases_) {
+                console_.print("  " + k + " = \"" + v + "\"");
+            }
+            return;
+        }
+        const std::string name = formats::to_lower_ascii(args[1]);
+        if (args.size() == 2) {
+            auto it = console_aliases_.find(name);
+            console_.print(it != console_aliases_.end() ? (name + " = \"" + it->second + "\"") : ("Unknown alias: " + name));
+            return;
+        }
+        std::string body;
+        for (std::size_t i = 2; i < args.size(); ++i) {
+            if (i > 2) body.push_back(' ');
+            body += args[i];
+        }
+        console_aliases_[name] = body;
+        console_.register_command(name, [this, name](const std::vector<std::string>&) {
+            if (auto it = console_aliases_.find(name); it != console_aliases_.end()) {
+                console_.execute_line(it->second);
+            }
+        }, "User console alias");
+    }, "Create or inspect a GoldSrc console alias");
+
+    console_.register_command("bind", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Key bindings (" + std::to_string(key_binds_.size()) + "):");
+            for (const auto& [k, v] : key_binds_) {
+                console_.print("  \"" + k + "\" = \"" + v + "\"");
+            }
+            return;
+        }
+        const std::string key = formats::to_lower_ascii(args[1]);
+        if (args.size() == 2) {
+            auto it = key_binds_.find(key);
+            console_.print(it != key_binds_.end() ? ("\"" + key + "\" = \"" + it->second + "\"") : ("\"" + key + "\" is not bound"));
+            return;
+        }
+        std::string cmd;
+        for (std::size_t i = 2; i < args.size(); ++i) {
+            if (i > 2) cmd.push_back(' ');
+            cmd += args[i];
+        }
+        key_binds_[key] = cmd;
+    }, "Bind a key to a GoldSrc console command");
+
+    console_.register_command("mod_info", [this](const std::vector<std::string>&) {
+        console_.print("Mod: " + mod_manifest_.game_title + " (dir=" + mod_manifest_.mod_dir_name +
+                       ", fallback=" + mod_manifest_.fallback_dir +
+                       ", weapons=" + std::to_string(mod_arsenal_.catalog().size()) + ")");
+    }, "Display detected GoldSrc mod manifest and discovered weapons");
+}
+
+
+bool Engine::execute_command(std::string_view line) {
+    return console_.execute_line(line);
+}
+
+void Engine::console_append_char(char c) {
+    const unsigned char uc = static_cast<unsigned char>(c);
+    if (uc >= 32u && uc < 127u && console_input_.size() < 256u) {
+        console_input_.push_back(c);
+    }
+}
+
+void Engine::console_backspace() {
+    if (!console_input_.empty()) {
+        console_input_.pop_back();
+    }
+}
+
+void Engine::console_submit_input() {
+    if (console_input_.empty()) {
+        return;
+    }
+    const std::string cmd = std::move(console_input_);
+    console_input_.clear();
+    console_.print("] " + cmd);
+    (void)execute_command(cmd);
+}
+
+void Engine::console_clear_input() {
+    console_input_.clear();
+}
+
+
+} // namespace gsr::runtime

@@ -21,33 +21,33 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.extreme_bg_color = Color32::from_rgb(0x0C, 0x0E, 0x11);
     visuals.faint_bg_color = Color32::from_rgb(0x17, 0x1A, 0x20);
     visuals.window_rounding = Rounding::same(6.0);
-    visuals.window_stroke = Stroke::new(1.0, BORDER_SUBTLE);
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
 
     visuals.selection.bg_fill = Color32::from_rgba_premultiplied(0xF0, 0x9C, 0x24, 0x44);
-    visuals.selection.stroke = Stroke::new(1.0, AMBER);
+    visuals.selection.stroke = Stroke::new(1.0_f32, AMBER);
 
     visuals.widgets.noninteractive.bg_fill = CARD_BG;
     visuals.widgets.noninteractive.weak_bg_fill = CARD_BG;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER_SUBTLE);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.noninteractive.rounding = Rounding::same(4.0);
 
     visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x22, 0x27, 0x30);
     visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x22, 0x27, 0x30);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_SUBTLE);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.inactive.rounding = Rounding::same(4.0);
 
     visuals.widgets.hovered.bg_fill = CARD_BG_HOVER;
     visuals.widgets.hovered.weak_bg_fill = CARD_BG_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, AMBER);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, TEXT_PRIMARY);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, AMBER);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, TEXT_PRIMARY);
     visuals.widgets.hovered.rounding = Rounding::same(4.0);
 
     visuals.widgets.active.bg_fill = AMBER_DARK;
     visuals.widgets.active.weak_bg_fill = AMBER_DARK;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, AMBER);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.5, TEXT_PRIMARY);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, AMBER);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, TEXT_PRIMARY);
     visuals.widgets.active.rounding = Rounding::same(4.0);
 
     ctx.set_visuals(visuals);
@@ -62,7 +62,7 @@ pub fn card_frame(selected: bool) -> Frame {
     Frame::none()
         .fill(if selected { CARD_BG_HOVER } else { CARD_BG })
         .stroke(Stroke::new(
-            if selected { 1.5 } else { 1.0 },
+            if selected { 1.5_f32 } else { 1.0_f32 },
             if selected { AMBER } else { BORDER_SUBTLE },
         ))
         .rounding(Rounding::same(6.0))
@@ -73,7 +73,7 @@ pub fn status_badge(ui: &mut egui::Ui, label: &str, color: Color32) {
     let fill = Color32::from_rgba_premultiplied(color.r() / 5, color.g() / 5, color.b() / 5, 220);
     Frame::none()
         .fill(fill)
-        .stroke(Stroke::new(1.0, color))
+        .stroke(Stroke::new(1.0_f32, color))
         .rounding(Rounding::same(4.0))
         .inner_margin(Margin::symmetric(6.0, 2.0))
         .show(ui, |ui| {
@@ -84,7 +84,7 @@ pub fn status_badge(ui: &mut egui::Ui, label: &str, color: Color32) {
 pub fn accent_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let button = egui::Button::new(RichText::new(text).strong().color(Color32::BLACK))
         .fill(AMBER)
-        .stroke(Stroke::new(1.0, AMBER))
+        .stroke(Stroke::new(1.0_f32, AMBER))
         .rounding(Rounding::same(4.0));
     ui.add(button)
 }

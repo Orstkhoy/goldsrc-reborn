@@ -277,9 +277,13 @@ gsr_apply_warnings(gsr_ai)
 # ------------------------------------------------------------------------------
 add_library(gsr_world STATIC
     engine/world/src/world_simulation.cpp
+    engine/world/src/world_sim_load.cpp
+    engine/world/src/world_sim_triggers.cpp
     engine/world/src/weapons.cpp
     engine/world/src/mod_weapons.cpp
     engine/world/src/cs_match.cpp
+    engine/world/src/cs_match_objectives.cpp
+    engine/world/src/cs_match_bots.cpp
 )
 target_include_directories(gsr_world PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/world/include
@@ -328,6 +332,7 @@ gsr_apply_warnings(gsr_compat)
 # ------------------------------------------------------------------------------
 add_library(gsr_ui STATIC
     engine/ui/src/hud_renderer.cpp
+    engine/ui/src/hud_menus.cpp
     engine/ui/src/multiplayer_dialogs.cpp
 )
 target_include_directories(gsr_ui PUBLIC
@@ -404,6 +409,12 @@ endif()
 # ------------------------------------------------------------------------------
 add_library(gsr_runtime STATIC
     engine/runtime/src/engine.cpp
+    engine/runtime/src/engine_commands.cpp
+    engine/runtime/src/engine_world_load.cpp
+    engine/runtime/src/engine_audio_ui.cpp
+    engine/runtime/src/engine_combat.cpp
+    engine/runtime/src/engine_net_diag.cpp
+    engine/runtime/src/engine_frame.cpp
     engine/runtime/src/dialog_controller.cpp
 )
 target_include_directories(gsr_runtime PUBLIC
@@ -435,8 +446,14 @@ if(GSR_BUILD_DESKTOP)
         set_source_files_properties(platform/desktop/main_macos.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_link_libraries(goldsrc_reborn PRIVATE gsr_runtime "-framework Cocoa" "-framework QuartzCore" "-framework Metal" "-framework Foundation")
     else()
-        add_executable(goldsrc_reborn
+        set(GSR_DESKTOP_HOST_SOURCES
             platform/desktop/main.cpp
+            platform/desktop/desktop_menu.cpp
+            platform/desktop/platform_win32.cpp
+            platform/desktop/platform_x11.cpp
+        )
+        add_executable(goldsrc_reborn
+            ${GSR_DESKTOP_HOST_SOURCES}
         )
         target_link_libraries(goldsrc_reborn PRIVATE gsr_runtime)
     endif()
@@ -457,7 +474,7 @@ if(GSR_BUILD_DESKTOP)
     else()
         add_library(gsr_engine_ffi SHARED
             engine/runtime/src/engine_ffi.cpp
-            platform/desktop/main.cpp
+            ${GSR_DESKTOP_HOST_SOURCES}
         )
         target_compile_definitions(gsr_engine_ffi PRIVATE GSR_FFI_LIBRARY=1)
     endif()
@@ -502,7 +519,11 @@ if(GSR_BUILD_TESTS)
     gsr_apply_warnings(gsr_test_game)
 
     add_executable(gsr_core_tests
-        tests/core_tests.cpp
+        tests/test_main.cpp
+        tests/test_core_formats.cpp
+        tests/test_world_physics.cpp
+        tests/test_multiplayer_ui.cpp
+        tests/test_ai_bots.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)
     if(GSR_BUILD_DESKTOP)
@@ -514,5 +535,8 @@ if(GSR_BUILD_TESTS)
         GSR_TEST_GAME_LIB_PATH="$<TARGET_FILE:gsr_test_game>"
     )
     gsr_apply_warnings(gsr_core_tests)
-    add_test(NAME gsr_core_tests COMMAND gsr_core_tests)
+    add_test(NAME gsr_tests_core_formats   COMMAND gsr_core_tests --suite=core_formats)
+    add_test(NAME gsr_tests_world_physics  COMMAND gsr_core_tests --suite=world_physics)
+    add_test(NAME gsr_tests_multiplayer_ui COMMAND gsr_core_tests --suite=multiplayer_ui)
+    add_test(NAME gsr_tests_ai_bots        COMMAND gsr_core_tests --suite=ai_bots)
 endif()

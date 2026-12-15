@@ -107,8 +107,20 @@ def main() -> int:
             1,
         ),
         (
+            ROOT / "platform" / "desktop" / "desktop_common.hpp",
+            r'(#define\s+GSR_VERSION_LABEL\s+")v\d+\.\d+\.\d+(?:\.\d+)?(")',
+            rf"\g<1>{v_label}\g<2>",
+            1,
+        ),
+        (
             ROOT / "platform" / "desktop" / "main_macos.mm",
             r'(#define\s+GSR_VERSION_LABEL\s+")v\d+\.\d+\.\d+(?:\.\d+)?(")',
+            rf"\g<1>{v_label}\g<2>",
+            1,
+        ),
+        (
+            ROOT / "tests" / "test_main.cpp",
+            r'(goldsrc-reborn\s+)v\d+\.\d+\.\d+(?:\.\d+)?(\s+tests)',
             rf"\g<1>{v_label}\g<2>",
             1,
         ),
