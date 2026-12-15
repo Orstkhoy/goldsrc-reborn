@@ -11,6 +11,8 @@ namespace gsr::ui {
 
 namespace {
 
+constexpr u32 kCellSize = 16;
+
 struct MenuLayout {
     f32 item_x = 0.0f;
     f32 item_w = 0.0f;
