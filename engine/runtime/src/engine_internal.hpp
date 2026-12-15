@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -212,6 +213,34 @@ inline formats::DecodedTexture generate_glow_sprite_texture() {
         }
     }
     return tex;
+}
+
+inline std::string normalize_sound_clip_path(std::string_view clip_path) {
+    std::string norm;
+    norm.reserve(clip_path.size());
+    for (char c : clip_path) {
+        if (c == '\\') norm.push_back('/');
+        else norm.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    while (!norm.empty() && (norm.front() == '/' || norm.front() == '*' || norm.front() == '!' || norm.front() == '#')) {
+        norm.erase(norm.begin());
+    }
+    if (norm.rfind("sound/", 0u) == 0u) {
+        norm.erase(0u, 6u);
+    }
+    return norm;
+}
+
+inline int cs_weapon_buy_category(const world::DynamicWeaponDef& d) noexcept {
+    if (d.hud_slot == 2) return 1; // Pistols
+    if (d.classname == "weapon_m3" || d.classname == "weapon_xm1014") return 2; // Shotguns
+    if (d.classname == "weapon_mp5navy" || d.classname == "weapon_tmp" ||
+        d.classname == "weapon_mac10" || d.classname == "weapon_p90" ||
+        d.classname == "weapon_ump45") return 3; // SMG
+    if (d.classname == "weapon_m249") return 5; // Machine Guns
+    if (d.classname == "weapon_shield") return 8; // CT Tactical Shield (Equipment)
+    if (d.hud_slot == 1) return 4; // Rifles
+    return 8; // Equipment / Grenades
 }
 
 } // namespace gsr::runtime::engine_detail
