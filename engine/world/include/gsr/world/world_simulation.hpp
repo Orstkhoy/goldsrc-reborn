@@ -230,6 +230,16 @@ struct DirtyVertexSlice {
     std::vector<formats::BspRenderVertex> vertices;
 };
 
+struct SubmodelTexFrameEvent {
+    u32 submodel_index = 0;
+    u8 frame = 0; // 0 = +0 base texture, 1 = +a alternate texture (#45, #48)
+};
+
+struct SpriteToggleEvent {
+    u32 sprite_index = 0;
+    bool active = true; // Visibility toggle for named env_sprite / env_glow (#45, #48)
+};
+
 // Evaluates the 12 classic Quake/GoldSrc lightstyle animations (0..11) at 10 Hz.
 // Returns intensity multipliers where 'm' == 1.0f, 'a' == 0.0f, 'z' == ~2.08f.
 [[nodiscard]] std::array<f32, 12> evaluate_goldsrc_lightstyles(f32 time_seconds) noexcept;
@@ -274,6 +284,8 @@ public:
     [[nodiscard]] const std::vector<AmbientEmitter>& ambient_emitters() const noexcept { return ambients_; }
 
     [[nodiscard]] std::vector<DirtyVertexSlice> take_dirty_vertex_slices();
+    [[nodiscard]] std::vector<SubmodelTexFrameEvent> take_submodel_tex_frame_events();
+    [[nodiscard]] std::vector<SpriteToggleEvent> take_sprite_toggle_events();
     [[nodiscard]] std::vector<ReplicatedBrushState> export_replicated_states() const;
     void apply_replicated_states(std::span<const ReplicatedBrushState> states);
     [[nodiscard]] std::vector<WorldSoundEvent> take_sound_events();
@@ -328,6 +340,8 @@ public:
     [[nodiscard]] f32 entity_yaw_by_targetname(std::string_view targetname) const noexcept;
     [[nodiscard]] f32 entity_yaw_delta(i32 entity_id) const noexcept;
     [[nodiscard]] Vec3 entity_world_pivot(i32 entity_id) const noexcept;
+    [[nodiscard]] u8 entity_tex_frame_by_targetname(std::string_view targetname) const noexcept;
+    [[nodiscard]] bool sprite_active_by_targetname(std::string_view targetname) const noexcept;
 
     // NPC / Monster simulation & combat queries
     [[nodiscard]] const std::vector<NpcEntity>& npcs() const noexcept { return npcs_; }
@@ -560,7 +574,10 @@ private:
         bool suppressed_until_exit = false;
         bool killed = false;
         bool momentary_reversing = false;
+        bool momentary_driven = false; // Driven proportionally by a momentary_rot_button (#46)
         bool tank_is_laser = false;
+        u8 tex_frame = 0;              // GoldSrc pev->frame (0 = +0, 1 = +a) for toggleable lights (#45, #48)
+        bool start_invisible = false;  // Starts collapsed (rendermode != 0 && renderamt == 0) until env_render (#45, #48)
 
         // Train / TrackTrain / TrackChange / Pushable / ChangeLevel state
         Vec3 offset_g{};
@@ -600,7 +617,15 @@ private:
     [[nodiscard]] Vec3 entity_center_yup(const BrushEntity& ent) const noexcept;
     [[nodiscard]] i32 lookup_path_node(std::string_view name) const noexcept;
 
+    struct ToggleSprite {
+        std::string targetname;
+        u32 sprite_index = 0;
+        bool active = true;
+        bool killed = false;
+    };
+
     std::vector<BrushEntity> entities_;
+    std::vector<ToggleSprite> toggle_sprites_;
     std::vector<PickupItem> pickups_;
     std::vector<NpcEntity> npcs_;
     std::vector<TeleportDest> teleport_dests_;
@@ -625,6 +650,8 @@ private:
     std::vector<AmbientEmitter> ambients_;
 
     std::vector<DirtyVertexSlice> dirty_slices_;
+    std::vector<SubmodelTexFrameEvent> submodel_tex_frame_events_;
+    std::vector<SpriteToggleEvent> sprite_toggle_events_;
     std::vector<WorldSoundEvent> sound_events_;
     std::vector<SentenceEvent> sentence_events_;
     std::vector<TeleportEvent> teleport_events_;

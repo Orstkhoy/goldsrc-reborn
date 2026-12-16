@@ -535,6 +535,7 @@ Result<BspWorldMesh> build_bsp30_world(
         u8 blend_mode = 0; // 0 = opaque, 1 = alpha, 2 = additive
         f32 alpha = 1.0f;
         bool alpha_cutout = false; // rendermode 4 (Solid)
+        bool start_invisible = false; // Named brush starting at renderamt == 0 (revealed later by env_render)
     };
     std::unordered_map<u32, Vec3> submodel_origins;
     std::unordered_map<u32, bool> submodel_hidden;
@@ -630,19 +631,33 @@ Result<BspWorldMesh> build_bsp30_world(
                                 has_ramt = true;
                             }
                         }
+                        const auto tn_it = ent.kv.find("targetname");
+                        const bool has_tn = (tn_it != ent.kv.end() && !tn_it->second.empty());
                         SubmodelRenderInfo sri{};
                         if (rm == 1 || rm == 2) {
                             sri.blend_mode = 1u;
                             sri.alpha = std::clamp((has_ramt ? ramt : 128.0f) / 255.0f, 0.0f, 1.0f);
+                            if (has_tn && has_ramt && ramt <= 0.0f) {
+                                sri.start_invisible = true;
+                                sri.alpha = 1.0f;
+                            }
                         } else if (rm == 3 || rm == 5) {
                             sri.blend_mode = 2u;
                             sri.alpha = std::clamp((has_ramt ? ramt : 255.0f) / 255.0f, 0.0f, 1.0f);
+                            if (has_tn && has_ramt && ramt <= 0.0f) {
+                                sri.start_invisible = true;
+                                sri.alpha = 1.0f;
+                            }
                         } else if (rm == 4) {
                             sri.blend_mode = 0u;
                             sri.alpha = (has_ramt && ramt <= 0.0f) ? 0.0f : 1.0f;
                             sri.alpha_cutout = true;
+                            if (has_tn && has_ramt && ramt <= 0.0f) {
+                                sri.start_invisible = true;
+                                sri.alpha = 1.0f;
+                            }
                         }
-                        if (sri.blend_mode != 0u || sri.alpha_cutout) {
+                        if (sri.blend_mode != 0u || sri.alpha_cutout || sri.start_invisible) {
                             submodel_render[mod_idx] = sri;
                         }
                     }
@@ -684,19 +699,36 @@ Result<BspWorldMesh> build_bsp30_world(
 
                             BspSpritePlacement sp{};
                             sp.sprite_path = mod_it->second;
+                            if (const auto tn_it = ent.kv.find("targetname"); tn_it != ent.kv.end()) {
+                                sp.targetname = to_lower_ascii(tn_it->second);
+                            }
+                            i32 sp_flags = 0;
+                            if (const auto sf_it = ent.kv.find("spawnflags"); sf_it != ent.kv.end()) {
+                                (void)parse_c_i32(sf_it->second, sp_flags);
+                            }
                             sp.origin_yup = goldsrc_to_yup(g_org);
                             sp.additive = (rendermode == 3 || rendermode == 5);
+                            // GoldSrc env_sprite: named sprites start OFF unless SF_SPRITE_STARTON (1) is set (#45, #48)
+                            sp.start_on = (cls == "env_sprite" && !sp.targetname.empty())
+                                ? ((sp_flags & 1) != 0)
+                                : true;
                             sp.alpha = 1.0f;
 
                             // For kRenderNormal (rendermode == 0) keep alpha = 1.0 even when Hammer writes renderamt = 0.
-                            // For non-normal rendermodes parse renderamt/255 and skip if explicitly <= 0.
+                            // For non-normal rendermodes parse renderamt/255; named sprites with renderamt <= 0 stay
+                            // registered as start_on=false so env_render or triggers can reveal them later.
                             bool skip_sprite = false;
                             if (rendermode != 0) {
                                 if (const auto amt_it = ent.kv.find("renderamt"); amt_it != ent.kv.end()) {
                                     f32 amt = 0.0f;
                                     if (parse_c_f32(amt_it->second, amt)) {
                                         if (amt <= 0.0f) {
-                                            skip_sprite = true;
+                                            if (!sp.targetname.empty()) {
+                                                sp.start_on = false;
+                                                sp.alpha = 1.0f;
+                                            } else {
+                                                skip_sprite = true;
+                                            }
                                         } else {
                                             sp.alpha = std::clamp(amt / 255.0f, 0.0f, 1.0f);
                                         }
@@ -938,6 +970,33 @@ Result<BspWorldMesh> build_bsp30_world(
         texture_liquid.push_back(false);
     }
 
+    // Build GoldSrc toggleable texture pair map (+0..+9 <-> +a) for func_wall / button lights (#45, #48)
+    world.alt_texture_indices.assign(world.textures.size(), -1);
+    {
+        std::unordered_map<std::string, u32> tex_by_lower;
+        tex_by_lower.reserve(world.textures.size());
+        for (u32 ti = 0; ti < static_cast<u32>(world.textures.size()); ++ti) {
+            tex_by_lower.emplace(to_lower_ascii(world.textures[ti].name), ti);
+        }
+        for (u32 ti = 0; ti < static_cast<u32>(world.textures.size()); ++ti) {
+            const std::string low = to_lower_ascii(world.textures[ti].name);
+            if (low.size() >= 3 && low[0] == '+') {
+                const char ch = low[1];
+                const std::string suffix = low.substr(2);
+                if (ch >= '0' && ch <= '9') {
+                    if (const auto ait = tex_by_lower.find("+a" + suffix); ait != tex_by_lower.end()) {
+                        world.alt_texture_indices[ti] = static_cast<i32>(ait->second);
+                    }
+                } else if (ch >= 'a' && ch <= 'j') {
+                    if (const auto ait = tex_by_lower.find("+0" + suffix); ait != tex_by_lower.end()) {
+                        world.alt_texture_indices[ti] = static_cast<i32>(ait->second);
+                    }
+                }
+            }
+        }
+    }
+    world.pvs.alt_texture_indices = world.alt_texture_indices;
+
     // 4. Pack Lightmaps & Triangulate Visible Surfaces Grouped by Texture
     const auto light_lump = lump_span(BspLumpType::Lighting);
     const bool map_has_lightdata = !light_lump.empty();
@@ -949,16 +1008,24 @@ Result<BspWorldMesh> build_bsp30_world(
         u8 blend_mode = 1;
         f32 alpha = 1.0f;
         Vec3 center_yup{};
+        u32 submodel_index = 0;
+        std::vector<u32> indices;
+    };
+    struct ToggleableSubmodelBucket {
+        u32 submodel_index = 0;
+        u32 texture_index = 0;
+        bool alpha_masked = false;
         std::vector<u32> indices;
     };
     std::vector<std::vector<u32>> indices_by_texture(world.textures.size());
     std::vector<std::vector<u32>> alpha_cutout_indices_by_texture(world.textures.size());
+    std::vector<ToggleableSubmodelBucket> toggleable_submodel_buckets;
     std::vector<TranslucentBucket> translucent_buckets;
     std::vector<bool> face_processed(faces.size(), false);
 
     auto process_face_range = [&](i32 first_face, i32 num_faces, Vec3 offset_goldsrc, bool is_submodel,
                                   u8 blend_mode = 0u, f32 blend_alpha = 1.0f, bool force_alpha_cutout = false,
-                                  Vec3 entity_center_yup = {}) {
+                                  Vec3 entity_center_yup = {}, u32 submodel_index = 0u) {
         if (first_face < 0 || num_faces <= 0) return;
         const std::size_t start_face = static_cast<std::size_t>(first_face);
         if (start_face >= faces.size()) return;
@@ -1186,14 +1253,19 @@ Result<BspWorldMesh> build_bsp30_world(
             }
             const bool flip_winding = math::dot(poly_n, yn) < 0.0f;
 
+            const bool is_toggleable_sub = (submodel_index > 0u &&
+                                            tex_idx < world.alt_texture_indices.size() &&
+                                            world.alt_texture_indices[tex_idx] >= 0);
             std::vector<u32>* bucket_ptr = (blend_mode == 0u && force_alpha_cutout && !tex.alpha_masked)
                                                ? &alpha_cutout_indices_by_texture[tex_idx]
                                                : &indices_by_texture[tex_idx];
             if (blend_mode != 0u) {
                 TranslucentBucket* found = nullptr;
+                const u32 match_sub = is_toggleable_sub ? submodel_index : 0u;
                 for (auto& tb : translucent_buckets) {
                     if (tb.texture_index == tex_idx &&
                         tb.blend_mode == blend_mode &&
+                        tb.submodel_index == match_sub &&
                         std::abs(tb.alpha - blend_alpha) < 1e-3f &&
                         std::abs(tb.center_yup.x - entity_center_yup.x) < 1e-2f &&
                         std::abs(tb.center_yup.y - entity_center_yup.y) < 1e-2f &&
@@ -1203,8 +1275,22 @@ Result<BspWorldMesh> build_bsp30_world(
                     }
                 }
                 if (!found) {
-                    translucent_buckets.push_back(TranslucentBucket{tex_idx, blend_mode, blend_alpha, entity_center_yup, {}});
+                    translucent_buckets.push_back(TranslucentBucket{tex_idx, blend_mode, blend_alpha, entity_center_yup, match_sub, {}});
                     found = &translucent_buckets.back();
+                }
+                bucket_ptr = &found->indices;
+            } else if (is_toggleable_sub) {
+                const bool am = tex.alpha_masked || force_alpha_cutout;
+                ToggleableSubmodelBucket* found = nullptr;
+                for (auto& sb : toggleable_submodel_buckets) {
+                    if (sb.submodel_index == submodel_index && sb.texture_index == tex_idx && sb.alpha_masked == am) {
+                        found = &sb;
+                        break;
+                    }
+                }
+                if (!found) {
+                    toggleable_submodel_buckets.push_back(ToggleableSubmodelBucket{submodel_index, tex_idx, am, {}});
+                    found = &toggleable_submodel_buckets.back();
                 }
                 bucket_ptr = &found->indices;
             }
@@ -1240,7 +1326,8 @@ Result<BspWorldMesh> build_bsp30_world(
                     tex.alpha_masked || force_alpha_cutout,
                     blend_mode,
                     blend_alpha,
-                    entity_center_yup
+                    entity_center_yup,
+                    submodel_index
                 };
             }
         }
@@ -1270,7 +1357,7 @@ Result<BspWorldMesh> build_bsp30_world(
             };
             const Vec3 center_y = goldsrc_to_yup(center_g);
             const u32 first_v = static_cast<u32>(world.vertices.size());
-            if (!submodel_hidden[mid] && sri.alpha > 0.001f) {
+            if (!submodel_hidden[mid] && (sri.alpha > 0.001f || sri.start_invisible)) {
                 process_face_range(
                     models[m].firstface,
                     models[m].numfaces,
@@ -1279,7 +1366,8 @@ Result<BspWorldMesh> build_bsp30_world(
                     sri.blend_mode,
                     sri.alpha,
                     sri.alpha_cutout,
-                    center_y
+                    center_y,
+                    mid
                 );
             }
             const u32 v_count = static_cast<u32>(world.vertices.size()) - first_v;
@@ -1291,7 +1379,8 @@ Result<BspWorldMesh> build_bsp30_world(
                 models[m].mins,
                 models[m].maxs,
                 sri.blend_mode,
-                sri.alpha
+                sri.alpha,
+                sri.start_invisible
             });
         }
 
@@ -1337,6 +1426,20 @@ Result<BspWorldMesh> build_bsp30_world(
             world.batches.push_back(batch);
         }
     }
+    for (const auto& sb : toggleable_submodel_buckets) {
+        if (sb.indices.empty()) continue;
+        BspDrawBatch batch{};
+        batch.texture_index = sb.texture_index;
+        batch.first_index = static_cast<u32>(world.indices.size());
+        batch.index_count = static_cast<u32>(sb.indices.size());
+        batch.alpha_masked = sb.alpha_masked;
+        batch.is_sky = false;
+        batch.blend_mode = 0u;
+        batch.alpha = 1.0f;
+        batch.submodel_index = sb.submodel_index;
+        world.indices.insert(world.indices.end(), sb.indices.begin(), sb.indices.end());
+        world.batches.push_back(batch);
+    }
     for (const auto& tb : translucent_buckets) {
         if (tb.indices.empty()) continue;
         BspDrawBatch batch{};
@@ -1348,6 +1451,7 @@ Result<BspWorldMesh> build_bsp30_world(
         batch.blend_mode = tb.blend_mode;
         batch.alpha = tb.alpha;
         batch.center_yup = tb.center_yup;
+        batch.submodel_index = tb.submodel_index;
         world.indices.insert(world.indices.end(), tb.indices.begin(), tb.indices.end());
         world.batches.push_back(batch);
     }
@@ -1501,6 +1605,16 @@ bool BspPvsData::build_visible_geometry(
         if (!face_visible[fi]) continue;
         const auto& span = face_spans[fi];
         if (span.index_count == 0 || span.texture_index >= texture_count) continue;
+        u32 resolved_tex = span.texture_index;
+        if (span.submodel_index > 0u) {
+            const auto fit = submodel_tex_frames.find(span.submodel_index);
+            if (fit != submodel_tex_frames.end() && (fit->second & 1u) != 0u &&
+                resolved_tex < alt_texture_indices.size() &&
+                alt_texture_indices[resolved_tex] >= 0 &&
+                static_cast<u32>(alt_texture_indices[resolved_tex]) < texture_count) {
+                resolved_tex = static_cast<u32>(alt_texture_indices[resolved_tex]);
+            }
+        }
         const std::size_t first_idx = static_cast<std::size_t>(span.first_index);
         const std::size_t idx_count = static_cast<std::size_t>(span.index_count);
         if (first_idx > face_indices.size() || idx_count > face_indices.size() - first_idx) {
@@ -1509,7 +1623,7 @@ bool BspPvsData::build_visible_geometry(
         if (span.blend_mode != 0u) {
             PvsTransBucket* found = nullptr;
             for (auto& tb : trans_buckets) {
-                if (tb.texture_index == span.texture_index &&
+                if (tb.texture_index == resolved_tex &&
                     tb.blend_mode == span.blend_mode &&
                     std::abs(tb.alpha - span.alpha) < 1e-3f &&
                     std::abs(tb.center_yup.x - span.center_yup.x) < 1e-2f &&
@@ -1521,7 +1635,7 @@ bool BspPvsData::build_visible_geometry(
             }
             if (!found) {
                 trans_buckets.push_back(PvsTransBucket{
-                    span.texture_index, span.blend_mode, span.alpha, span.center_yup, {}
+                    resolved_tex, span.blend_mode, span.alpha, span.center_yup, {}
                 });
                 found = &trans_buckets.back();
             }
@@ -1533,14 +1647,14 @@ bool BspPvsData::build_visible_geometry(
             continue;
         }
         auto& dst = span.alpha_masked
-            ? cutout_buckets[span.texture_index]
-            : opaque_buckets[span.texture_index];
+            ? cutout_buckets[resolved_tex]
+            : opaque_buckets[resolved_tex];
         dst.insert(
             dst.end(),
             face_indices.begin() + static_cast<std::ptrdiff_t>(first_idx),
             face_indices.begin() + static_cast<std::ptrdiff_t>(first_idx + idx_count)
         );
-        if (span.is_sky) bucket_sky[span.texture_index] = true;
+        if (span.is_sky) bucket_sky[resolved_tex] = true;
     }
 
     out_indices.clear();

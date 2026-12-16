@@ -1632,6 +1632,279 @@ void test_v0103_hazard_course_weapons_changelevel_crates() {
     }
 }
 
+void test_v0103_hazard_course_bridge_lights_range() {
+    using namespace gsr;
+    // 1. Issue #46: Spinning bridge wheel (momentary_rot_button -> START_OPEN func_door_rotating)
+    //    Must smoothly rotate from 90deg -> 0deg without snapping on first press and must NOT auto-close after wait!
+    {
+        formats::BspWorldMesh mesh{};
+        mesh.vertices.resize(8u);
+        for (u32 i = 0; i < 8u; ++i) {
+            mesh.vertices[i].pos[0] = (i < 4u) ? 40.0f : 160.0f;
+            mesh.vertices[i].pos[1] = 32.0f;
+            mesh.vertices[i].pos[2] = 0.0f;
+        }
+        formats::BspSubmodelSpan sm_wheel{};
+        sm_wheel.model_index = 1;
+        sm_wheel.first_vertex = 0;
+        sm_wheel.vertex_count = 4;
+        sm_wheel.base_origin_goldsrc = {40.0f, 0.0f, 32.0f};
+        sm_wheel.mins_goldsrc = {-12.0f, -12.0f, -12.0f};
+        sm_wheel.maxs_goldsrc = {12.0f, 12.0f, 12.0f};
+
+        formats::BspSubmodelSpan sm_bridge{};
+        sm_bridge.model_index = 2;
+        sm_bridge.first_vertex = 4;
+        sm_bridge.vertex_count = 4;
+        sm_bridge.base_origin_goldsrc = {160.0f, 0.0f, 0.0f};
+        sm_bridge.mins_goldsrc = {-96.0f, -24.0f, -8.0f};
+        sm_bridge.maxs_goldsrc = {96.0f, 24.0f, 8.0f};
+        mesh.submodels = {sm_wheel, sm_bridge};
+
+        mesh.entities.push_back({"momentary_rot_button", {
+            {"classname", "momentary_rot_button"},
+            {"targetname", "bridge_wheel"},
+            {"model", "*1"},
+            {"target", "spin_bridge"},
+            {"distance", "90"},
+            {"speed", "90"},
+            {"spawnflags", "1"}
+        }});
+        mesh.entities.push_back({"func_door_rotating", {
+            {"classname", "func_door_rotating"},
+            {"targetname", "spin_bridge"},
+            {"model", "*2"},
+            {"distance", "90"},
+            {"speed", "90"},
+            {"wait", "4"},
+            {"spawnflags", "1"} // SF_DOOR_START_OPEN -> starts rotated 90deg
+        }});
+
+        world::WorldSimulation sim;
+        sim.load_from_world(mesh, false, false);
+        const f32 initial_yaw = sim.entity_yaw_by_targetname("spin_bridge");
+        expect(std::abs(initial_yaw - (math::kPi * 0.5f)) < 0.02f,
+               "v0.10.3 (#46): START_OPEN spinning bridge starts at 90 degrees");
+
+        // Hold [E] facing the wheel from 95u away (tests expanded 118u AABB reach)
+        const Vec3 eye_y = physics::BspCollisionWorld::goldsrc_to_yup({-55.0f, 0.0f, 40.0f});
+        sim.step({-55.0f, 0.0f, 12.0f}, eye_y, {1.0f, 0.0f, 0.0f}, true, 0.05f);
+        const f32 after_first_step = sim.entity_yaw_by_targetname("spin_bridge");
+        expect(after_first_step > 1.25f && after_first_step < initial_yaw,
+               "v0.10.3 (#46): First wheel turn smoothly rotates START_OPEN bridge without snapping to 0");
+
+        // Hold [E] for 1.1s total (22 * 0.05s; WorldSimulation::step clamps dt <= 0.05s) to align bridge to 0 deg
+        for (int i = 0; i < 22; ++i) {
+            sim.step({-55.0f, 0.0f, 12.0f}, eye_y, {1.0f, 0.0f, 0.0f}, true, 0.05f);
+        }
+        expect(std::abs(sim.entity_yaw_by_targetname("spin_bridge")) < 0.02f,
+               "v0.10.3 (#46): Holding [E] aligns spinning bridge smoothly to 0 degrees");
+
+        // Release [E] and wait 6 seconds (120 * 0.05s > door wait=4s): wheel-driven bridge must stay aligned!
+        for (int i = 0; i < 120; ++i) {
+            sim.step({-55.0f, 0.0f, 12.0f}, eye_y, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        }
+        expect(std::abs(sim.entity_yaw_by_targetname("spin_bridge")) < 0.02f,
+               "v0.10.3 (#46): Wheel-driven bridge holds position and never auto-closes while player crosses");
+    }
+
+    // 2. Issue #45: Obstacle wall progress lights (+0/+a func_wall texture frame swap,
+    //    env_render revealing start-invisible func_illusionary, and named env_sprite starting OFF)
+    {
+        formats::BspWorldMesh mesh{};
+        mesh.vertices.resize(8u);
+        for (u32 i = 0; i < 8u; ++i) {
+            mesh.vertices[i].pos[0] = 64.0f;
+            mesh.vertices[i].pos[1] = 48.0f;
+            mesh.vertices[i].pos[2] = 0.0f;
+        }
+        formats::BspSubmodelSpan sm_wall{};
+        sm_wall.model_index = 1;
+        sm_wall.first_vertex = 0;
+        sm_wall.vertex_count = 4;
+        sm_wall.mins_goldsrc = {56.0f, -16.0f, 32.0f};
+        sm_wall.maxs_goldsrc = {64.0f, 16.0f, 64.0f};
+
+        formats::BspSubmodelSpan sm_glow{};
+        sm_glow.model_index = 2;
+        sm_glow.first_vertex = 4;
+        sm_glow.vertex_count = 4;
+        sm_glow.mins_goldsrc = {54.0f, -16.0f, 32.0f};
+        sm_glow.maxs_goldsrc = {56.0f, 16.0f, 64.0f};
+        sm_glow.start_invisible = true;
+        mesh.submodels = {sm_wall, sm_glow};
+
+        formats::BspSpritePlacement sp_off{};
+        sp_off.sprite_path = "sprites/glow01.spr";
+        sp_off.targetname = "course_light_spr";
+        sp_off.start_on = false;
+        mesh.sprites.push_back(sp_off);
+
+        mesh.entities.push_back({"func_wall", {
+            {"classname", "func_wall"},
+            {"targetname", "course_light_wall"},
+            {"model", "*1"}
+        }});
+        mesh.entities.push_back({"func_illusionary", {
+            {"classname", "func_illusionary"},
+            {"targetname", "course_light_overlay"},
+            {"model", "*2"},
+            {"rendermode", "2"},
+            {"renderamt", "0"}
+        }});
+        mesh.entities.push_back({"env_render", {
+            {"classname", "env_render"},
+            {"targetname", "reveal_light_overlay"},
+            {"target", "course_light_overlay"},
+            {"rendermode", "2"},
+            {"renderamt", "255"}
+        }});
+
+        world::WorldSimulation sim;
+        sim.load_from_world(mesh, false, false);
+
+        // Start-invisible func_illusionary must collapse immediately at map load
+        const auto init_slices = sim.take_dirty_vertex_slices();
+        bool found_collapsed_overlay = false;
+        for (const auto& sl : init_slices) {
+            if (sl.first_vertex == 4u && !sl.vertices.empty() && sl.vertices[0].pos[1] < -50000.0f) {
+                found_collapsed_overlay = true;
+            }
+        }
+        expect(found_collapsed_overlay,
+               "v0.10.3 (#45): Start-invisible func_illusionary overlay is collapsed at map spawn");
+        expect(sim.entity_tex_frame_by_targetname("course_light_wall") == 0u,
+               "v0.10.3 (#45): func_wall progress light starts on +0 OFF texture frame");
+        expect(!sim.sprite_active_by_targetname("course_light_spr"),
+               "v0.10.3 (#45): Named env_sprite without SF_SPRITE_STARTON starts OFF");
+
+        // Trigger the obstacle progress light (wall frame, env_render overlay, and sprite)
+        sim.fire_target("course_light_wall");
+        sim.fire_target("reveal_light_overlay");
+        sim.fire_target("course_light_spr");
+
+        const auto tex_ev = sim.take_submodel_tex_frame_events();
+        expect(tex_ev.size() == 1u && tex_ev[0].submodel_index == 1u && tex_ev[0].frame == 1u,
+               "v0.10.3 (#45): Triggering func_wall emits +0 -> +a texture frame swap event");
+        expect(sim.entity_tex_frame_by_targetname("course_light_wall") == 1u,
+               "v0.10.3 (#45): func_wall progress light switches to +a ON frame");
+
+        const auto rev_slices = sim.take_dirty_vertex_slices();
+        bool found_revealed_overlay = false;
+        for (const auto& sl : rev_slices) {
+            if (sl.first_vertex == 4u && !sl.vertices.empty() && std::abs(sl.vertices[0].pos[1] - 48.0f) < 0.1f) {
+                found_revealed_overlay = true;
+            }
+        }
+        expect(found_revealed_overlay,
+               "v0.10.3 (#45): env_render reveals start-invisible func_illusionary overlay");
+
+        const auto spr_ev = sim.take_sprite_toggle_events();
+        expect(spr_ev.size() == 1u && spr_ev[0].sprite_index == 0u && spr_ev[0].active,
+               "v0.10.3 (#45): Triggering named env_sprite emits visibility ON event");
+        expect(sim.sprite_active_by_targetname("course_light_spr"),
+               "v0.10.3 (#45): Named env_sprite is now active");
+    }
+
+    // 3. Issue #48: Firing range (t0a0b2.bsp) — targets start unhit, rapid MP5 hits don't double-toggle,
+    //    and multisource (ignoring noise entities & duplicate multi_manager entries) opens exit gate!
+    {
+        formats::BspWorldMesh mesh{};
+        mesh.vertices.resize(24u);
+        for (u32 m = 1; m <= 6u; ++m) {
+            formats::BspSubmodelSpan sm{};
+            sm.model_index = m;
+            sm.first_vertex = (m - 1u) * 4u;
+            sm.vertex_count = 4u;
+            sm.mins_goldsrc = {static_cast<f32>(m * 48), -16.0f, 0.0f};
+            sm.maxs_goldsrc = {static_cast<f32>(m * 48 + 16), 16.0f, 64.0f};
+            mesh.submodels.push_back(sm);
+        }
+        // 5 hit-indicator sprites (all named, start_on = false!)
+        for (int i = 1; i <= 5; ++i) {
+            formats::BspSpritePlacement sp{};
+            sp.sprite_path = "sprites/glow01.spr";
+            sp.targetname = "hit_light_" + std::to_string(i);
+            sp.start_on = false;
+            mesh.sprites.push_back(sp);
+        }
+        // 5 shootable func_button range targets (health=1, wait=-1), each firing a multi_manager that turns on its light + range_ms
+        for (int i = 1; i <= 5; ++i) {
+            const std::string idx = std::to_string(i);
+            mesh.entities.push_back({"func_button", {
+                {"classname", "func_button"},
+                {"targetname", "range_target_" + idx},
+                {"model", "*" + idx},
+                {"target", "range_mm_" + idx},
+                {"health", "1"},
+                {"wait", "-1"},
+                {"spawnflags", "1"}
+            }});
+            mesh.entities.push_back({"multi_manager", {
+                {"classname", "multi_manager"},
+                {"targetname", "range_mm_" + idx},
+                {"hit_light_" + idx, "0"},
+                {"range_ms#1", "0"},
+                {"range_ms#2", "0.5"} // Duplicate entry targeting same multisource must count ONCE!
+            }});
+        }
+        // Noise OFF-only reset relay targeting range_ms (must NOT inflate expected_inputs!)
+        mesh.entities.push_back({"trigger_relay", {
+            {"classname", "trigger_relay"},
+            {"targetname", "reset_range"},
+            {"target", "range_ms"},
+            {"triggerstate", "0"}
+        }});
+        mesh.entities.push_back({"multisource", {
+            {"classname", "multisource"},
+            {"targetname", "range_ms"},
+            {"target", "range_exit_gate"}
+        }});
+        mesh.entities.push_back({"func_door", {
+            {"classname", "func_door"},
+            {"targetname", "range_exit_gate"},
+            {"model", "*6"},
+            {"angle", "-1"}
+        }});
+
+        world::WorldSimulation sim;
+        sim.load_from_world(mesh, false, false);
+
+        // Verify all 5 range target lights start OFF at spawn (#48)
+        for (int i = 1; i <= 5; ++i) {
+            expect(!sim.sprite_active_by_targetname("hit_light_" + std::to_string(i)),
+                   "v0.10.3 (#48): Firing range target indicator starts OFF (unhit)");
+        }
+        expect(sim.entity_state_by_targetname("range_exit_gate") == world::MoverState::Closed,
+               "v0.10.3 (#48): Firing range exit gate starts closed");
+
+        // Shoot all 5 targets (including a rapid double-hit on target 1 simulating MP5 burst!)
+        const auto solids = sim.collect_solid_boxes();
+        std::vector<i32> target_ids;
+        for (const auto& box : solids) {
+            if (box.model_index >= 1u && box.model_index <= 5u) {
+                target_ids.push_back(box.entity_id);
+            }
+        }
+        expect(target_ids.size() == 5u, "v0.10.3 (#48): All 5 range targets are shootable solid boxes");
+        // Double-tap target 0 immediately (MP5 burst) — cooldown must prevent toggling back off!
+        expect(sim.damage_entity(target_ids[0], 10.0f), "v0.10.3 (#48): Shot 1 hits target 1");
+        expect(sim.damage_entity(target_ids[0], 10.0f), "v0.10.3 (#48): Rapid MP5 follow-up shot absorbed");
+        for (std::size_t i = 1; i < target_ids.size(); ++i) {
+            expect(sim.damage_entity(target_ids[i], 10.0f), "v0.10.3 (#48): Shot hits remaining target");
+        }
+        sim.step({0.0f, 0.0f, 36.0f}, {0.0f, 64.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+
+        for (int i = 1; i <= 5; ++i) {
+            expect(sim.sprite_active_by_targetname("hit_light_" + std::to_string(i)),
+                   "v0.10.3 (#48): Target indicator lights up once shot");
+        }
+        const auto gate_state = sim.entity_state_by_targetname("range_exit_gate");
+        expect(gate_state == world::MoverState::Opening || gate_state == world::MoverState::Open,
+               "v0.10.3 (#48): Firing range exit gate opens once all 5 targets are hit");
+    }
+}
+
 } // namespace
 
 void run_world_physics_tests() {
@@ -1654,4 +1927,5 @@ void run_world_physics_tests() {
     test_v0811_hazard_course_entities();
     test_v0812_campaign_and_hazard_course_fixes();
     test_v0103_hazard_course_weapons_changelevel_crates();
+    test_v0103_hazard_course_bridge_lights_range();
 }

@@ -142,24 +142,39 @@ void WorldSimulation::step(
             if (dst.kind == BrushEntityKind::MomentaryDoor ||
                 dst.kind == BrushEntityKind::Door ||
                 dst.kind == BrushEntityKind::DoorRotating ||
-                dst.kind == BrushEntityKind::Platform) {
+                dst.kind == BrushEntityKind::Platform ||
+                dst.kind == BrushEntityKind::Rotating) {
                 drove_brush = true;
-                if (std::abs(dst.progress - crank.progress) > 1e-5f) {
+                dst.momentary_driven = true;
+                const bool start_open =
+                    (dst.kind == BrushEntityKind::MomentaryDoor ||
+                     dst.kind == BrushEntityKind::Door ||
+                     dst.kind == BrushEntityKind::DoorRotating) &&
+                    ((dst.spawnflags & 1) != 0);
+                const f32 target_prog = start_open ? (1.0f - crank.progress) : crank.progress;
+                if (std::abs(dst.progress - target_prog) > 1e-5f) {
                     const Vec3 old_ofs = current_offset_goldsrc(dst);
-                    const f32 old_yaw = (dst.kind == BrushEntityKind::DoorRotating && std::abs(dst.rot_axis.z) > 0.5f)
+                    const bool is_z_rot =
+                        (dst.kind == BrushEntityKind::DoorRotating || dst.kind == BrushEntityKind::Rotating) &&
+                        std::abs(dst.rot_axis.z) > 0.5f;
+                    const f32 old_yaw = is_z_rot
                         ? (dst.travel_distance * dst.progress * math::kPi / 180.0f)
                         : 0.0f;
-                    dst.progress = crank.progress;
+                    const f32 prev_dst_prog = dst.progress;
+                    dst.progress = target_prog;
+                    if (dst.kind == BrushEntityKind::Rotating) {
+                        dst.cur_angle_deg = dst.travel_distance * dst.progress;
+                    }
                     dst.state = (dst.progress >= 0.99f) ? MoverState::Open
                               : (dst.progress <= 0.01f) ? MoverState::Closed
-                              : (crank.progress >= prev_prog ? MoverState::Opening : MoverState::Closing);
+                              : (dst.progress >= prev_dst_prog ? MoverState::Opening : MoverState::Closing);
                     const Vec3 new_ofs = current_offset_goldsrc(dst);
                     dst.frame_delta = {
                         new_ofs.x - old_ofs.x,
                         new_ofs.y - old_ofs.y,
                         new_ofs.z - old_ofs.z
                     };
-                    if (dst.kind == BrushEntityKind::DoorRotating && std::abs(dst.rot_axis.z) > 0.5f) {
+                    if (is_z_rot) {
                         const f32 new_yaw = (dst.travel_distance * dst.progress * math::kPi / 180.0f);
                         dst.frame_yaw_delta = new_yaw - old_yaw;
                     }
@@ -221,23 +236,32 @@ void WorldSimulation::step(
         Vec3 emin{}, emax{};
         entity_world_aabb(ent, emin, emax);
 
-        // Momentary rotary wheel (hold [E] within 96 units)
+        // Momentary rotary wheel (hold [E] within 118 units of wheel AABB, #46)
         if (ent.kind == BrushEntityKind::MomentaryRotButton) {
-            const Vec3 center_y = entity_center_yup(ent);
+            const Vec3 eye_g = physics::BspCollisionWorld::yup_to_goldsrc(player_eye_yup);
+            const Vec3 closest_g{
+                std::clamp(eye_g.x, emin.x, emax.x),
+                std::clamp(eye_g.y, emin.y, emax.y),
+                std::clamp(eye_g.z, emin.z, emax.z)
+            };
+            const Vec3 closest_y = physics::BspCollisionWorld::goldsrc_to_yup(closest_g);
             const Vec3 to_ent{
-                center_y.x - player_eye_yup.x,
-                center_y.y - player_eye_yup.y,
-                center_y.z - player_eye_yup.z
+                closest_y.x - player_eye_yup.x,
+                closest_y.y - player_eye_yup.y,
+                closest_y.z - player_eye_yup.z
             };
             const f32 dist = std::sqrt(to_ent.x * to_ent.x + to_ent.y * to_ent.y + to_ent.z * to_ent.z);
             bool actively_turned = false;
-            if (dist <= 96.0f) {
+            if (dist <= 118.0f) {
                 const f32 inv = (dist > 1e-4f) ? (1.0f / dist) : 1.0f;
                 const f32 facing = math::dot({to_ent.x * inv, to_ent.y * inv, to_ent.z * inv}, look_dir_yup);
-                if (facing > 0.25f || dist < 56.0f) {
+                if (facing > 0.20f || dist < 64.0f) {
                     has_nearby_usable_ = true;
                     if (use_pressed && is_master_triggered(ent.master)) {
                         actively_turned = true;
+                        if (use_just_pressed && !ent.sound_open.empty()) {
+                            sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.75f, 1.0f, true});
+                        }
                         if (!ent.auto_return && use_just_pressed) {
                             if (ent.progress >= 0.99f) {
                                 if ((ent.spawnflags & 1) != 0 || ent.toggle_door) {
@@ -647,6 +671,9 @@ void WorldSimulation::step(
             continue;
         }
         if (ent.kind == BrushEntityKind::Rotating) {
+            if (ent.momentary_driven) {
+                continue;
+            }
             if (ent.active && std::abs(ent.speed) > 1e-4f && dt > 0.0f) {
                 const f32 dir = ((ent.spawnflags & 2) != 0) ? -1.0f : 1.0f;
                 const f32 prev_deg = ent.cur_angle_deg;
@@ -684,7 +711,8 @@ void WorldSimulation::step(
         }
         const bool is_train = (ent.kind == BrushEntityKind::Train || ent.kind == BrushEntityKind::TrackTrain);
         const bool is_door = (ent.kind == BrushEntityKind::Door || ent.kind == BrushEntityKind::DoorRotating);
-        if ((!ent.solid && !is_train && !is_door) || ent.kind == BrushEntityKind::StaticSolid ||
+        if ((!ent.solid && !is_train && !is_door) || ent.momentary_driven ||
+            ent.kind == BrushEntityKind::StaticSolid ||
             ent.kind == BrushEntityKind::WallToggle ||
             ent.kind == BrushEntityKind::ButtonTarget ||
             ent.kind == BrushEntityKind::Conveyor ||
@@ -924,6 +952,12 @@ void WorldSimulation::step(
         }
 
         if (finished_open || finished_close) {
+            if (finished_close &&
+                (ent.kind == BrushEntityKind::Button || ent.kind == BrushEntityKind::RotButton) &&
+                ent.tex_frame != 0u) {
+                ent.tex_frame = 0u;
+                submodel_tex_frame_events_.push_back({ent.submodel_index, 0u});
+            }
             if ((ent.kind == BrushEntityKind::Door || ent.kind == BrushEntityKind::DoorRotating) && !ent.netname.empty()) {
                 fire_target(ent.netname);
             }
@@ -1375,6 +1409,38 @@ std::optional<std::pair<Vec3, f32>> WorldSimulation::check_teleport_overlap(
     return std::nullopt;
 }
 
+std::vector<SubmodelTexFrameEvent> WorldSimulation::take_submodel_tex_frame_events() {
+    std::vector<SubmodelTexFrameEvent> out;
+    out.swap(submodel_tex_frame_events_);
+    return out;
+}
+
+std::vector<SpriteToggleEvent> WorldSimulation::take_sprite_toggle_events() {
+    std::vector<SpriteToggleEvent> out;
+    out.swap(sprite_toggle_events_);
+    return out;
+}
+
+u8 WorldSimulation::entity_tex_frame_by_targetname(std::string_view targetname) const noexcept {
+    const std::string t_low = to_lower(targetname);
+    for (const auto& e : entities_) {
+        if (!e.killed && e.targetname == t_low) {
+            return e.tex_frame;
+        }
+    }
+    return 0u;
+}
+
+bool WorldSimulation::sprite_active_by_targetname(std::string_view targetname) const noexcept {
+    const std::string t_low = to_lower(targetname);
+    for (const auto& ts : toggle_sprites_) {
+        if (!ts.killed && ts.targetname == t_low) {
+            return ts.active;
+        }
+    }
+    return false;
+}
+
 std::vector<PlayerPushEvent> WorldSimulation::take_push_events() {
     std::vector<PlayerPushEvent> out;
     out.swap(push_events_);
@@ -1463,6 +1529,14 @@ f32 WorldSimulation::entity_yaw_by_targetname(std::string_view targetname) const
     const std::string t = to_lower(targetname);
     for (const auto& ent : entities_) {
         if (ent.targetname == t) {
+            if ((ent.kind == BrushEntityKind::DoorRotating ||
+                 ent.kind == BrushEntityKind::MomentaryRotButton ||
+                 ent.kind == BrushEntityKind::RotButton ||
+                 ent.kind == BrushEntityKind::Rotating ||
+                 ent.kind == BrushEntityKind::Pendulum) &&
+                std::abs(ent.rot_axis.z) > 0.5f) {
+                return (ent.travel_distance * ent.progress) * math::kPi / 180.0f;
+            }
             return ent.cur_yaw_radians;
         }
     }

@@ -216,8 +216,10 @@ u32 Engine::load_and_upload_sprites(
     }
 
     std::vector<formats::DecodedTexture> sprite_textures;
-    std::vector<rhi::SpriteVertexData> sprite_verts;
+    std::vector<rhi::SpriteVertexData> sprite_base_verts;
     std::vector<rhi::SpriteBatchData> sprite_batches;
+    std::vector<i32> placement_to_quad(placements.size(), -1);
+    std::vector<u8> quad_active;
     std::unordered_map<std::string, u32> tex_map;
 
     auto emit_quad = [&](Vec3 center, f32 half_w, f32 half_h, Vec3 col, f32 alpha) {
@@ -226,16 +228,17 @@ u32 Engine::load_and_upload_sprites(
         const rhi::SpriteVertexData v1{{center.x, center.y, center.z}, { half_w, -half_h}, {1, 1}, {c[0], c[1], c[2], c[3]}};
         const rhi::SpriteVertexData v2{{center.x, center.y, center.z}, { half_w,  half_h}, {1, 0}, {c[0], c[1], c[2], c[3]}};
         const rhi::SpriteVertexData v3{{center.x, center.y, center.z}, {-half_w,  half_h}, {0, 0}, {c[0], c[1], c[2], c[3]}};
-        sprite_verts.push_back(v0);
-        sprite_verts.push_back(v1);
-        sprite_verts.push_back(v2);
-        sprite_verts.push_back(v0);
-        sprite_verts.push_back(v2);
-        sprite_verts.push_back(v3);
+        sprite_base_verts.push_back(v0);
+        sprite_base_verts.push_back(v1);
+        sprite_base_verts.push_back(v2);
+        sprite_base_verts.push_back(v0);
+        sprite_base_verts.push_back(v2);
+        sprite_base_verts.push_back(v3);
     };
 
     u32 count = 0;
-    for (const auto& sp : placements) {
+    for (std::size_t pi = 0; pi < placements.size(); ++pi) {
+        const auto& sp = placements[pi];
         const std::string key = normalize_rel_key(sp.sprite_path);
         u32 tex_idx = 0;
         if (const auto it = tex_map.find(key); it != tex_map.end()) {
@@ -259,12 +262,15 @@ u32 Engine::load_and_upload_sprites(
         const auto& dt = sprite_textures[tex_idx];
         const f32 hw = static_cast<f32>(dt.width) * 0.5f * sp.scale;
         const f32 hh = static_cast<f32>(dt.height) * 0.5f * sp.scale;
-        const u32 first_v = static_cast<u32>(sprite_verts.size());
+        const u32 first_v = static_cast<u32>(sprite_base_verts.size());
         const Vec3 tint = (sp.color_rgb.x <= 0.0f && sp.color_rgb.y <= 0.0f && sp.color_rgb.z <= 0.0f)
                               ? Vec3{1.0f, 1.0f, 1.0f}
                               : sp.color_rgb;
         const f32 alpha = std::isfinite(sp.alpha) ? std::clamp(sp.alpha, 0.0f, 1.0f) : 1.0f;
+        const i32 quad_idx = static_cast<i32>(quad_active.size());
         emit_quad(sp.origin_yup, hw, hh, tint, alpha);
+        placement_to_quad[pi] = quad_idx;
+        quad_active.push_back(sp.start_on ? u8{1} : u8{0});
         sprite_batches.push_back(rhi::SpriteBatchData{tex_idx, first_v, 6u, sp.additive});
         ++count;
     }
@@ -272,18 +278,37 @@ u32 Engine::load_and_upload_sprites(
     // Add warm overhead Black Mesa ceiling beacon halo sprites inside our bundled testchamber
     if (is_testchamber && count == 0) {
         sprite_textures.push_back(generate_glow_sprite_texture());
-        const u32 first_v = static_cast<u32>(sprite_verts.size());
+        const u32 first_v = static_cast<u32>(sprite_base_verts.size());
         emit_quad({0.0f, 128.0f, 0.0f}, 42.0f, 42.0f, {1.0f, 0.72f, 0.28f}, 0.85f);
+        quad_active.push_back(1u);
         emit_quad({350.0f, 165.0f, -150.0f}, 36.0f, 36.0f, {0.45f, 0.85f, 1.0f}, 0.80f);
+        quad_active.push_back(1u);
         sprite_batches.push_back(rhi::SpriteBatchData{0u, first_v, 12u, true});
         count = 2;
     }
 
+    world_sprite_textures_ = std::move(sprite_textures);
+    world_sprite_base_verts_ = std::move(sprite_base_verts);
+    world_sprite_batches_ = std::move(sprite_batches);
+    world_sprite_placement_to_quad_ = std::move(placement_to_quad);
+    world_sprite_quad_active_ = std::move(quad_active);
+
+    std::vector<rhi::SpriteVertexData> live_verts = world_sprite_base_verts_;
+    for (std::size_t q = 0; q < world_sprite_quad_active_.size(); ++q) {
+        if (world_sprite_quad_active_[q] == 0u && (q * 6u + 6u) <= live_verts.size()) {
+            for (std::size_t k = 0; k < 6u; ++k) {
+                live_verts[q * 6u + k].corner[0] = 0.0f;
+                live_verts[q * 6u + k].corner[1] = 0.0f;
+                live_verts[q * 6u + k].color[3] = 0.0f;
+            }
+        }
+    }
+
     rhi::SpriteUploadData up{};
-    up.vertices = sprite_verts;
-    up.batches = sprite_batches;
-    up.textures.reserve(sprite_textures.size());
-    for (const auto& t : sprite_textures) {
+    up.vertices = live_verts;
+    up.batches = world_sprite_batches_;
+    up.textures.reserve(world_sprite_textures_.size());
+    for (const auto& t : world_sprite_textures_) {
         up.textures.push_back(rhi::WorldTextureData{t.width, t.height, t.rgba8});
     }
     (void)device_->upload_sprites(up);
@@ -775,11 +800,17 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
 
     std::vector<u32> next_world_indices = mesh.indices;
     std::vector<rhi::WorldBatchData> next_world_batches;
+    std::vector<u32> next_world_batch_submodels;
+    std::vector<u32> next_world_batch_base_tex;
     next_world_batches.reserve(mesh.batches.size());
+    next_world_batch_submodels.reserve(mesh.batches.size());
+    next_world_batch_base_tex.reserve(mesh.batches.size());
     for (const auto& b : mesh.batches) {
         next_world_batches.push_back(rhi::WorldBatchData{
             b.texture_index, b.first_index, b.index_count, b.is_sky, b.blend_mode, b.alpha, b.center_yup, b.alpha_masked
         });
+        next_world_batch_submodels.push_back(b.submodel_index);
+        next_world_batch_base_tex.push_back(b.texture_index);
     }
 
     rhi::WorldUploadData upload{};
@@ -812,6 +843,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     static_pickup_props_ = std::move(next_pickup_props);
     full_world_indices_ = std::move(next_world_indices);
     full_world_batches_ = std::move(next_world_batches);
+    full_world_batch_submodels_ = std::move(next_world_batch_submodels);
+    full_world_batch_base_tex_ = std::move(next_world_batch_base_tex);
+    world_alt_textures_ = std::move(mesh.alt_texture_indices);
     pending_changelevel_.clear();
 
     world_pvs_ = std::move(mesh.pvs);
@@ -1717,6 +1751,14 @@ void Engine::unload_world() {
     remote_player_mdl_loaded_ = false;
     full_world_indices_.clear();
     full_world_batches_.clear();
+    full_world_batch_submodels_.clear();
+    full_world_batch_base_tex_.clear();
+    world_alt_textures_.clear();
+    world_sprite_textures_.clear();
+    world_sprite_base_verts_.clear();
+    world_sprite_batches_.clear();
+    world_sprite_placement_to_quad_.clear();
+    world_sprite_quad_active_.clear();
     world_pvs_ = {};
     sparks_.clear();
     bullet_decals_.clear();

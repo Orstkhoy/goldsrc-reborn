@@ -815,6 +815,70 @@ void Engine::step_world_sound_fx_and_sentences(f32 dt) {
             }
             device_->update_world_vertex_slice(slice.first_vertex, scratch_gpu_verts_);
         }
+
+        // Apply GoldSrc toggleable +0 <-> +a submodel texture frame swaps (#45, #48)
+        const auto tex_events = world_sim_.take_submodel_tex_frame_events();
+        if (!tex_events.empty()) {
+            bool batch_changed = false;
+            for (const auto& ev : tex_events) {
+                world_pvs_.submodel_tex_frames[ev.submodel_index] = ev.frame;
+                for (std::size_t bi = 0; bi < full_world_batches_.size() && bi < full_world_batch_submodels_.size(); ++bi) {
+                    if (full_world_batch_submodels_[bi] != ev.submodel_index) continue;
+                    const u32 base_t = full_world_batch_base_tex_[bi];
+                    u32 desired_t = base_t;
+                    if ((ev.frame & 1u) != 0u &&
+                        base_t < world_alt_textures_.size() &&
+                        world_alt_textures_[base_t] >= 0) {
+                        desired_t = static_cast<u32>(world_alt_textures_[base_t]);
+                    }
+                    if (full_world_batches_[bi].texture_index != desired_t) {
+                        full_world_batches_[bi].texture_index = desired_t;
+                        batch_changed = true;
+                    }
+                }
+            }
+            if (world_pvs_.valid() && last_pvs_enabled_ && last_pvs_leaf_ > 0) {
+                last_pvs_leaf_ = -999999; // Force PVS rebuild with updated submodel texture frames
+            } else if (batch_changed) {
+                device_->update_world_indices(full_world_indices_, full_world_batches_);
+            }
+        }
+
+        // Apply named env_sprite / env_glow visibility toggles (#45, #48)
+        const auto spr_events = world_sim_.take_sprite_toggle_events();
+        if (!spr_events.empty() && !world_sprite_base_verts_.empty()) {
+            bool spr_changed = false;
+            for (const auto& ev : spr_events) {
+                if (ev.sprite_index >= world_sprite_placement_to_quad_.size()) continue;
+                const i32 qi = world_sprite_placement_to_quad_[ev.sprite_index];
+                if (qi < 0 || static_cast<std::size_t>(qi) >= world_sprite_quad_active_.size()) continue;
+                const u8 want = ev.active ? u8{1} : u8{0};
+                if (world_sprite_quad_active_[static_cast<std::size_t>(qi)] != want) {
+                    world_sprite_quad_active_[static_cast<std::size_t>(qi)] = want;
+                    spr_changed = true;
+                }
+            }
+            if (spr_changed) {
+                std::vector<rhi::SpriteVertexData> live_verts = world_sprite_base_verts_;
+                for (std::size_t q = 0; q < world_sprite_quad_active_.size(); ++q) {
+                    if (world_sprite_quad_active_[q] == 0u && (q * 6u + 6u) <= live_verts.size()) {
+                        for (std::size_t k = 0; k < 6u; ++k) {
+                            live_verts[q * 6u + k].corner[0] = 0.0f;
+                            live_verts[q * 6u + k].corner[1] = 0.0f;
+                            live_verts[q * 6u + k].color[3] = 0.0f;
+                        }
+                    }
+                }
+                rhi::SpriteUploadData up{};
+                up.vertices = live_verts;
+                up.batches = world_sprite_batches_;
+                up.textures.reserve(world_sprite_textures_.size());
+                for (const auto& t : world_sprite_textures_) {
+                    up.textures.push_back(rhi::WorldTextureData{t.width, t.height, t.rgba8});
+                }
+                (void)device_->upload_sprites(up);
+            }
+        }
     }
 }
 
@@ -953,6 +1017,14 @@ void Engine::shutdown() {
     static_pickup_props_.clear();
     full_world_indices_.clear();
     full_world_batches_.clear();
+    full_world_batch_submodels_.clear();
+    full_world_batch_base_tex_.clear();
+    world_alt_textures_.clear();
+    world_sprite_textures_.clear();
+    world_sprite_base_verts_.clear();
+    world_sprite_batches_.clear();
+    world_sprite_placement_to_quad_.clear();
+    world_sprite_quad_active_.clear();
     world_pvs_ = {};
     pending_changelevel_.clear();
     projectiles_.clear();
