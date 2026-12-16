@@ -1501,6 +1501,137 @@ void test_v0812_campaign_and_hazard_course_fixes() {
     }
 }
 
+void test_v0103_hazard_course_weapons_changelevel_crates() {
+    using namespace gsr;
+
+    // 1. Issues #44 & #39: HL1 Hazard Course (t0a0) & Campaign (c0a0e) start empty-handed (zero weapons!)
+    {
+        runtime::Engine engine;
+        runtime::EngineConfig cfg{};
+        cfg.graphics_backend = rhi::BackendType::Null;
+        cfg.enable_audio = false;
+        expect(static_cast<bool>(engine.initialize(cfg)), "v0.10.3 (#44/#39): Headless engine init");
+
+        const auto bsp = formats::generate_testchamber_bsp30();
+        expect(static_cast<bool>(engine.load_bsp_memory(bsp, {}, "t0a0.bsp")),
+               "v0.10.3 (#44): Loads Hazard Course map t0a0.bsp");
+        expect(!engine.weapons().has_any_weapon() && !engine.weapons().has_active_weapon(),
+               "v0.10.3 (#44): Player starts empty-handed in Hazard Course t0a0.bsp");
+
+        expect(static_cast<bool>(engine.load_bsp_memory(bsp, {}, "c0a0e.bsp")),
+               "v0.10.3 (#39): Loads HL1 Campaign map c0a0e.bsp");
+        expect(!engine.weapons().has_any_weapon(),
+               "v0.10.3 (#39): Player starts empty-handed in HL1 Campaign c0a0e.bsp");
+
+        // Picking up a weapon auto-equips it cleanly from empty hands
+        expect(engine.weapons().give_weapon(world::WeaponId::Crowbar, 0) &&
+               engine.weapons().has_active_weapon() &&
+               engine.weapons().active_weapon() == world::WeaponId::Crowbar,
+               "v0.10.3 (#44/#39): Picking up weapon from empty hands auto-equips it");
+        engine.shutdown();
+    }
+
+    // 2. Issue #47: Broken func_pushable crate stays collapsed, unpushable & emits Debris FX!
+    {
+        formats::BspWorldMesh mesh{};
+        {
+            formats::BspEntityData crate{};
+            crate.classname = "func_pushable";
+            crate.kv["model"] = "*1";
+            crate.kv["health"] = "20";
+            crate.kv["spawnflags"] = "128"; // SF_PUSH_BREAKABLE
+            mesh.entities.push_back(std::move(crate));
+        }
+        formats::BspSubmodelSpan sm{};
+        sm.model_index = 1;
+        sm.first_vertex = 0;
+        sm.vertex_count = 3;
+        sm.mins_goldsrc = {0.0f, 0.0f, 0.0f};
+        sm.maxs_goldsrc = {32.0f, 32.0f, 32.0f};
+        mesh.submodels.push_back(sm);
+        mesh.vertices.resize(3u);
+        mesh.vertices[0].pos[0] = 0.0f;  mesh.vertices[0].pos[1] = 16.0f; mesh.vertices[0].pos[2] = 0.0f;
+        mesh.vertices[1].pos[0] = 32.0f; mesh.vertices[1].pos[1] = 16.0f; mesh.vertices[1].pos[2] = 0.0f;
+        mesh.vertices[2].pos[0] = 16.0f; mesh.vertices[2].pos[1] = 32.0f; mesh.vertices[2].pos[2] = -32.0f;
+
+        world::WorldSimulation sim;
+        sim.load_from_world(mesh, false, false);
+        (void)sim.take_dirty_vertex_slices();
+        (void)sim.take_fx_events();
+
+        expect(sim.damage_entity(1, 30.0f), "v0.10.3 (#47): Breakable func_pushable breaks on lethal damage");
+        const auto break_slices = sim.take_dirty_vertex_slices();
+        expect(!break_slices.empty() && break_slices[0].vertices[0].pos[1] < -90000.0f,
+               "v0.10.3 (#47): Broken func_pushable emits collapsed vertex slice");
+        const auto break_fx = sim.take_fx_events();
+        bool has_debris = false;
+        for (const auto& fx : break_fx) {
+            if (fx.kind == world::WorldFxKind::Debris) has_debris = true;
+        }
+        expect(has_debris, "v0.10.3 (#47): Breaking func_pushable emits wood Debris FX");
+
+        // Walk directly into the broken crate's old position — must NOT re-emit uncollapsed dirty slice!
+        sim.step({16.0f, 16.0f, 16.0f}, {16.0f, 44.0f, -16.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        expect(sim.take_dirty_vertex_slices().empty() && sim.collect_solid_boxes().empty(),
+               "v0.10.3 (#47): Broken func_pushable stays invisible, non-solid, and cannot be pushed");
+    }
+
+    // 3. Issue #49: Empty parked elevator inside trigger_changelevel MUST NOT bounce-trigger after player exits!
+    {
+        formats::BspWorldMesh mesh{};
+        {
+            formats::BspEntityData lm{};
+            lm.classname = "info_landmark";
+            lm.kv["targetname"] = "lm_elev";
+            lm.kv["origin"] = "0 0 0";
+            mesh.entities.push_back(std::move(lm));
+        }
+        {
+            formats::BspEntityData cl{};
+            cl.classname = "trigger_changelevel";
+            cl.kv["model"] = "*1";
+            cl.kv["map"] = "t0a0b2";
+            cl.kv["landmark"] = "lm_elev";
+            mesh.entities.push_back(std::move(cl));
+        }
+        {
+            formats::BspEntityData tr{};
+            tr.classname = "func_train";
+            tr.kv["model"] = "*2";
+            tr.kv["targetname"] = "elev_train";
+            mesh.entities.push_back(std::move(tr));
+        }
+        formats::BspSubmodelSpan sm1{};
+        sm1.model_index = 1;
+        sm1.mins_goldsrc = {-48.0f, -48.0f, -16.0f};
+        sm1.maxs_goldsrc = {48.0f, 48.0f, 96.0f};
+        formats::BspSubmodelSpan sm2{};
+        sm2.model_index = 2;
+        sm2.mins_goldsrc = {-32.0f, -32.0f, 0.0f};
+        sm2.maxs_goldsrc = {32.0f, 32.0f, 16.0f};
+        mesh.submodels = {sm1, sm2};
+
+        world::WorldSimulation sim;
+        sim.load_from_world(mesh, false, false);
+
+        world::ChangeLevelRequest req{};
+        req.map_name = "t0a0c";
+        req.landmark_name = "lm_elev";
+        req.has_landmark = true;
+        req.player_offset_goldsrc = {0.0f, 0.0f, 36.0f};
+        Vec3 out_origin{};
+        expect(sim.apply_landmark_transition(req, out_origin),
+               "v0.10.3 (#49): Landmark transition applies cleanly");
+
+        // Player steps OUT of the elevator (x=240, well outside trigger_changelevel), while empty elevator stays inside!
+        for (int i = 0; i < 80; ++i) {
+            sim.step({240.0f, 0.0f, 36.0f}, {240.0f, 64.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+            expect(sim.take_changelevel_request().map_name.empty(),
+                   "v0.10.3 (#49): Empty parked elevator inside trigger_changelevel never loops changelevel after player exits");
+        }
+    }
+}
+
 } // namespace
 
 void run_world_physics_tests() {
@@ -1522,4 +1653,5 @@ void run_world_physics_tests() {
     test_v0810_audit_hardening();
     test_v0811_hazard_course_entities();
     test_v0812_campaign_and_hazard_course_fixes();
+    test_v0103_hazard_course_weapons_changelevel_crates();
 }

@@ -74,7 +74,8 @@ enum class WorldFxKind {
     Shake,
     Fade,
     Beam,
-    Spark
+    Spark,
+    Debris
 };
 
 struct WorldFxEvent {

@@ -1363,7 +1363,7 @@ bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, V
             global_states_[to_lower(k)] = v;
         }
     }
-    changelevel_cooldown_ = 1.5f;
+    changelevel_cooldown_ = 2.5f;
     if (!req.has_landmark || req.landmark_name.empty()) {
         if (!req.changetarget.empty()) {
             fire_target(req.changetarget);
@@ -1385,16 +1385,16 @@ bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, V
         lm.z + req.player_offset_goldsrc.z
     };
 
-    // Suppress any trigger_changelevel overlapping the spawned player (expanded by 64u) or sharing the landmark
+    // Suppress any trigger_changelevel overlapping the spawned player (expanded by 96u) or sharing the landmark (#49)
     const Vec3 sp_min{
-        out_player_origin_goldsrc.x - 18.0f - 64.0f,
-        out_player_origin_goldsrc.y - 18.0f - 64.0f,
-        out_player_origin_goldsrc.z - 36.0f - 64.0f
+        out_player_origin_goldsrc.x - 18.0f - 96.0f,
+        out_player_origin_goldsrc.y - 18.0f - 96.0f,
+        out_player_origin_goldsrc.z - 36.0f - 96.0f
     };
     const Vec3 sp_max{
-        out_player_origin_goldsrc.x + 18.0f + 64.0f,
-        out_player_origin_goldsrc.y + 18.0f + 64.0f,
-        out_player_origin_goldsrc.z + 36.0f + 64.0f
+        out_player_origin_goldsrc.x + 18.0f + 96.0f,
+        out_player_origin_goldsrc.y + 18.0f + 96.0f,
+        out_player_origin_goldsrc.z + 36.0f + 96.0f
     };
     for (auto& ent : entities_) {
         if (ent.kind != BrushEntityKind::TriggerChangeLevel) continue;

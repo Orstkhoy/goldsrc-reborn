@@ -225,6 +225,44 @@ void WeaponArsenal::reset_default_loadout() {
     active_satchels_ = 0;
 }
 
+void WeaponArsenal::reset_empty_loadout() {
+    for (std::size_t i = 0; i < slots_.size(); ++i) {
+        slots_[i].owned = false;
+        slots_[i].clip = 0;
+        slots_[i].reserve = 0;
+    }
+    active_ = WeaponId::Crowbar;
+    fire_cooldown_ = 0.0f;
+    reload_timer_ = 0.0f;
+    muzzle_flash_timer_ = 0.0f;
+    recoil_kick_ = 0.0f;
+    bob_phase_ = 0.0f;
+    bob_amp_ = 0.0f;
+    anim_time_ = 0.0f;
+    anim_state_ = 0;
+    prev_fire_ = false;
+    prev_alt_fire_ = false;
+    mp5_grenades_ = 0;
+    zoom_fov_ = 0.0f;
+    rpg_laser_on_ = true;
+    gauss_charging_ = false;
+    gauss_charge_ = 0.0f;
+    gauss_charge_time_ = 0.0f;
+    gauss_cell_accum_ = 0.0f;
+    gauss_cells_loaded_ = 0;
+    grenade_primed_ = false;
+    grenade_fuse_ = 3.0f;
+    egon_firing_ = false;
+    active_satchels_ = 0;
+}
+
+bool WeaponArsenal::has_any_weapon() const noexcept {
+    for (const auto& sl : slots_) {
+        if (sl.owned) return true;
+    }
+    return false;
+}
+
 void WeaponArsenal::reset_deathmatch_loadout() {
     for (std::size_t i = 0; i < slots_.size(); ++i) {
         slots_[i].owned = false;
@@ -260,6 +298,44 @@ void WeaponArsenal::reset_deathmatch_loadout() {
     grenade_fuse_ = 3.0f;
     egon_firing_ = false;
     active_satchels_ = 0;
+}
+
+void WeaponArsenal::reset_empty_loadout() {
+    for (std::size_t i = 0; i < slots_.size(); ++i) {
+        slots_[i].owned = false;
+        slots_[i].clip = 0;
+        slots_[i].reserve = 0;
+    }
+    active_ = WeaponId::Crowbar;
+    fire_cooldown_ = 0.0f;
+    reload_timer_ = 0.0f;
+    muzzle_flash_timer_ = 0.0f;
+    recoil_kick_ = 0.0f;
+    bob_phase_ = 0.0f;
+    bob_amp_ = 0.0f;
+    anim_time_ = 0.0f;
+    anim_state_ = 0;
+    prev_fire_ = false;
+    prev_alt_fire_ = false;
+    mp5_grenades_ = 0;
+    zoom_fov_ = 0.0f;
+    rpg_laser_on_ = true;
+    gauss_charging_ = false;
+    gauss_charge_ = 0.0f;
+    gauss_charge_time_ = 0.0f;
+    gauss_cell_accum_ = 0.0f;
+    gauss_cells_loaded_ = 0;
+    grenade_primed_ = false;
+    grenade_fuse_ = 3.0f;
+    egon_firing_ = false;
+    active_satchels_ = 0;
+}
+
+bool WeaponArsenal::has_any_weapon() const noexcept {
+    for (const auto& sl : slots_) {
+        if (sl.owned) return true;
+    }
+    return false;
 }
 
 void WeaponArsenal::select_weapon(WeaponId id) {
@@ -346,11 +422,17 @@ bool WeaponArsenal::give_weapon(WeaponId id, int bonus_ammo) {
     const std::size_t idx = static_cast<std::size_t>(id);
     if (idx >= slots_.size()) return false;
     const auto& sp = kWeaponSpecs[idx];
+    const bool had_active = has_active_weapon();
     bool gave = false;
     if (!slots_[idx].owned) {
         slots_[idx].owned = true;
         slots_[idx].clip = sp.clip_size;
         gave = true;
+        if (!had_active) {
+            active_ = id;
+            anim_time_ = 0.0f;
+            anim_state_ = 3; // Draw newly picked-up weapon when empty-handed
+        }
     }
     int default_add = sp.clip_size;
     if (default_add == 0 && !sp.melee) {
@@ -416,6 +498,11 @@ bool WeaponArsenal::step(
     }
 
     auto& slot = slots_[static_cast<std::size_t>(active_)];
+    if (!slot.owned) {
+        prev_fire_ = fire_pressed;
+        prev_alt_fire_ = alt_fire_pressed;
+        return false;
+    }
     const auto& spec = weapon_spec(active_);
     const bool uses_clip = (!spec.melee && spec.clip_size > 0);
 

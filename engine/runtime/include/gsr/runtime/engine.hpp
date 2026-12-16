@@ -345,6 +345,7 @@ private:
     void poll_async_dns_connect();
     void update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect);
     void spawn_impact_sparks(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, int count);
+    void spawn_debris_chunks(Vec3 center_goldsrc, f32 radius, f32 r, f32 g, f32 b, int count);
     void spawn_bullet_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc);
     void detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damage, f32 radius);
     void step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc);
@@ -607,6 +608,11 @@ private:
         Vec3 vel_yup{};
         f32 life = 0.0f;
         f32 max_life = 0.35f;
+        f32 r = 1.0f;
+        f32 g = 0.75f;
+        f32 b = 0.25f;
+        f32 base_size = 2.2f;
+        bool custom_color = false;
     };
     static constexpr std::size_t kMaxBulletDecals = 64u;
     std::vector<SparkParticle> sparks_;

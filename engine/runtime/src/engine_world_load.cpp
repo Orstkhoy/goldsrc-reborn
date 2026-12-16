@@ -900,6 +900,37 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         Vec3 new_player_origin_g{};
         if (world_sim_.apply_landmark_transition(tr.req, new_player_origin_g)) {
             landmark_applied = true;
+            // Issue #49: Guard against landing inside solid geometry after elevator/landmark transition
+            if (collision_.valid()) {
+                const u32 hull = tr.crouching ? 3u : 1u;
+                auto chk = collision_.trace_hull(new_player_origin_g, new_player_origin_g, hull);
+                if (chk.start_solid || chk.all_solid) {
+                    static constexpr Vec3 kOffsets[] = {
+                        {0.0f, 0.0f, 12.0f}, {0.0f, 0.0f, 24.0f},
+                        {24.0f, 0.0f, 8.0f}, {-24.0f, 0.0f, 8.0f},
+                        {0.0f, 24.0f, 8.0f}, {0.0f, -24.0f, 8.0f},
+                        {36.0f, 0.0f, 12.0f}, {-36.0f, 0.0f, 12.0f},
+                        {0.0f, 36.0f, 12.0f}, {0.0f, -36.0f, 12.0f}
+                    };
+                    bool rescued = false;
+                    for (const Vec3& off : kOffsets) {
+                        const Vec3 cand{
+                            new_player_origin_g.x + off.x,
+                            new_player_origin_g.y + off.y,
+                            new_player_origin_g.z + off.z
+                        };
+                        const auto cchk = collision_.trace_hull(cand, cand, hull);
+                        if (!cchk.start_solid && !cchk.all_solid) {
+                            new_player_origin_g = cand;
+                            rescued = true;
+                            break;
+                        }
+                    }
+                    if (!rescued) {
+                        new_player_origin_g = physics::BspCollisionWorld::yup_to_goldsrc(mesh.spawn_position);
+                    }
+                }
+            }
             player_.restore_state_goldsrc(new_player_origin_g, tr.player_vel_g, tr.noclip, tr.crouching);
             world_info_.spawn_position = player_.eye_position_yup();
             world_info_.spawn_yaw_radians = tr.yaw_rad;
@@ -1149,11 +1180,23 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         }
         reset_cs_round_spawn(true);
     } else if (is_hl1_campaign_map(world_info_.map_name)) {
-        // Never allow multiplayer bots inside Half-Life 1 single-player campaign chapters
+        // Never allow multiplayer bots inside Half-Life 1 single-player campaign or Hazard Course chapters
         cs_match_.set_deathmatch_mode(false);
         cs_match_.set_bounty_coalition_enabled(false);
         (void)cs_match_.kick_bots("all");
         console_.set_cvar("bot_quota", "0");
+        // Issues #39 & #44: Authentic HL1 Campaign & Hazard Course start empty-handed (zero free weapons!)
+        if (!is_transition) {
+            weapons_.reset_empty_loadout();
+            const std::string map_l = formats::to_lower_ascii(world_info_.map_name);
+            if (map_l == "t0a0.bsp" || map_l.rfind("c0a0", 0) == 0) {
+                has_suit_ = false;
+                suit_f_ = 0.0f;
+                hud_suit_ = 0;
+                world_sim_.set_player_has_suit(false);
+            }
+            upload_active_viewmodel();
+        }
     } else {
         // Half-Life 1 Deathmatch: FFA bot mode with HL1 sounds & rotating DM spawnpoints
         // Bounty Coalition is strictly gated to Half-Life 1 (valve) Deathmatch (#32).

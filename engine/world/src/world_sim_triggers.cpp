@@ -313,6 +313,26 @@ void WorldSimulation::break_entity(BrushEntity& ent) {
         1.0f,
         true
     });
+    // Issue #47: Emit flying wood/glass debris chunks on breakable & pushable crate shatter
+    {
+        const f32 bx = ent.base_maxs_goldsrc.x - ent.base_mins_goldsrc.x;
+        const f32 by = ent.base_maxs_goldsrc.y - ent.base_mins_goldsrc.y;
+        const f32 bz = ent.base_maxs_goldsrc.z - ent.base_mins_goldsrc.z;
+        const f32 rad = std::clamp(std::max({bx, by, bz}) * 0.5f, 12.0f, 64.0f);
+        fx_events_.push_back({
+            WorldFxKind::Debris,
+            center_y,
+            {},
+            ent.is_glass ? 16.0f : 22.0f,
+            rad,
+            0.95f,
+            0.0f,
+            ent.is_glass ? u8{198} : u8{176},
+            ent.is_glass ? u8{236} : u8{118},
+            ent.is_glass ? u8{255} : u8{58},
+            255
+        });
+    }
     const f32 mag = ent.explode_magnitude;
     const Vec3 ofs = current_offset_goldsrc(ent);
     const Vec3 center_g{
