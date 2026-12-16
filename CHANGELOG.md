@@ -6,6 +6,27 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 ---
 
 
+## v0.10.3 — Smart Bot Scavenging, Dynamic Confidence, Vent Crouching, AI Debug Studio & Hazard Course Fixes (fixes #39, #44–#50)
+- **Authentic HL1 DM Bot Scavenging, Finite Ammo & Dynamic Confidence (`#50` — `engine/ai/`, `engine/world/`, `engine/runtime/`):**
+  - HL1 Deathmatch bots now spawn with the authentic Crowbar + 9mm Handgun (`17/68`) instead of free endgame weapons (`#50`), actively scavenging ground `weapon_*`, `ammo_*`, `item_healthkit`, and `item_battery` pickups (`WorldSimulation::try_collect_pickup_for_actor()`) with real respawn timers and per-slot reserve ammo tracking.
+  - Added range-based weapon selection (Shotgun/MP5 close, Crossbow/357 long, Crowbar fallback when dry) and finite M203 grenade counting.
+  - Added a 5-factor **Dynamic Confidence (`0–100%`)** psychological model (health/armor, weapon tier & ammo, outnumbered vs. coalition backup, recent kill/death streak, plus live `AUTO` / `0%..100%` override) driving aggressive pushes, stealth corner ambushes, coalition pinching, reload-to-cover, and fighting retreats.
+- **Bot Crouching, Vent Traversal & Hull-3 Hitbox Parity (`engine/ai/`, `engine/world/`, `engine/runtime/`):**
+  - Normalized `NavGraph` Hull-3 `kCrouchOnly` nodes (`floor_z + 36u`, `-18u` Hull-3 sweeps) and added Hull-3 breakable vent-grate discovery so bots shatter vents and crouch cleanly through narrow ducts and low overhangs.
+  - Added proactive crouch lookahead, mid-air crouch-jump Hull-3 tucking (`crouch_jump_hold_timer`), unified ceiling clearance during combat/strafe/retreat, Hull-3 4-ray obstacle steering, exact 36u crouched hitboxes in `raycast_hit_bot_or_hostage()`, and lowered crouched bot stances in rendering.
+- **Interactive AI Debug Studio (`F4` / `ai_debug_studio 1` — `engine/ui/`, `engine/runtime/`, `platform/`):**
+  - Built an interactive real-time AI Debug Studio working across **DirectX 12**, **Vulkan**, and **Apple Metal** (`F4` / `ai_debug_studio 1`, mouse-interactive HUD with `Esc` close):
+    - Live **Bot Camera** (Player / 1st-Person Bot POV / Wall-Clamped Chase / Free-Cam) and Bot Switcher.
+    - Simulation controls: Pause, `0.25x` slow-mo, `1.0x` normal, Freeze Bots, Toggle Coalition, and Sound Ping (`ai_studio_ping`).
+    - Live **Dynamic Confidence** 5-factor breakdown + `AUTO`/`0%..100%` override strip, top-6 Utility AI score bars, weapon/ammo inventory + scavenge claim, perception/hearing/coalition inspector, surrounding geometry metrics, **Top-Down 2D Tactical Radar**, and upgraded 3D world overlays (`NavGraph`, active A* path, FOV cone, sound rings, scavenge rays, cover probes).
+- **Half-Life 1 Hazard Course & Campaign Fixes (`#39`, `#44`–`#49` — `engine/formats/`, `engine/world/`, `engine/runtime/`):**
+  - **Empty-Handed Campaign & Hazard Course Spawn (`#39`, `#44`):** `t0a0` Hazard Course and `c0a0*` campaign chapters now start empty-handed (and without the HEV suit until picked up), hiding the viewmodel and auto-equipping the first weapon picked up (`WeaponArsenal::reset_empty_loadout()`).
+  - **Elevator `trigger_changelevel` Loop Fix (`#49`):** Prevented empty parked `func_train` elevators from endlessly re-triggering `trigger_changelevel` after the player exits, added post-transition cooldown (`2.5s`) + `24u` exit-margin re-arming + `96u` landmark suppression + BSP hull spawn-clearance rescue.
+  - **Breakable Pushable Crates & Debris FX (`#47`):** Fixed broken `func_pushable` crates reappearing when pushed (`if (ent.broken) continue;`) and added gravity-driven colored wood/glass debris chunks (`WorldFxKind::Debris`).
+  - **Spinning Bridge Wheel (`#46`):** Marked `momentary_rot_button`-targeted `func_door_rotating` bridges as `momentary_driven` so autonomous door timers never fight the wheel or auto-close mid-crossing, honored `SF_DOOR_START_OPEN` & `SF_DOOR_ROTATE_BACKWARDS`, and expanded wheel AABB reach to `118u`.
+  - **Obstacle Progress Wall Lights & Firing Range (`#45`, `#48`):** Implemented GoldSrc `+0..+9 <-> +a` toggleable texture frame swapping (`bsp30` + `WorldSimulation` + `Engine`), preserved named start-invisible `func_wall`/`func_illusionary` brushes for `env_render` reveal, enforced `SF_SPRITE_STARTON` / live toggling for named `env_sprite`/`env_glow`, and fixed `multisource::expected_inputs` filtering so range hit lights start OFF and the exit gate reliably opens once all targets are shot.
+- **Verification (`Android versionCode = 53`):** Added `test_v0103_bot_scavenging_and_confidence()`, `test_v0103_bot_crouching_and_vents()`, `test_v0103_ai_debug_studio()`, `test_v0103_hazard_course_weapons_changelevel_crates()`, and `test_v0103_hazard_course_bridge_lights_range()`; all 5 CI jobs (Linux Release, Linux ASan/UBSan, Windows MSVC + Rust `--self-test`, macOS Metal, Android APK) green.
+
 ## v0.10.2.3 — Engine Architecture, RHI, Bot AI, Netcode & Platform Stability Hotfix (fixes #42)
 - **Core, Formats, Physics, Audio & UI Hardening (`engine/core/`, `engine/formats/`, `engine/physics/`, `engine/audio/`, `engine/ui/`):**
   - Eliminated duplicate CVar registration drift, added atomic VFS/PAK lookup safety, and hardened `mod_manifest` parsing and BSP30 alpha-test vs. opaque batching.
