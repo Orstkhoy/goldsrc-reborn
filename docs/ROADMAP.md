@@ -15,13 +15,12 @@ This roadmap defines the forward-looking scope, tracked GitHub issues, and accep
 
 ## 1. Active & Upcoming Releases
 
-### `v0.10.3` — Map Vehicles, Mounted Weapons & Bot Polish *(Active Milestone)*
-**Goal:** Add interactive controllable map vehicles and mounted turrets/mortars while polishing HL1 Deathmatch / CS 1.6 bot perception, hearing, and full-map `NavGraph` coverage.
+### `v0.10.4` — Controllable Map Vehicles & Mounted Weapons *(Active Milestone)*
+**Goal:** Add interactive controllable map vehicles and mounted turrets/mortars for maps such as `subtransit.bsp` and `crossfire.bsp`.
 
 - **Deliverables:**
   - **Controllable Map Vehicles:** `func_tracktrain` + `func_traincontrols` player driving controls (throttle, reverse, speed tiers, rider carry, and dismount) for maps such as `subtransit.bsp` and custom CS `func_vehicle` maps.
   - **Mounted Weapons & Turrets:** `func_tank`, `func_tankmortar`, `func_tanklaser`, and `func_tankrocket` (`+use` mount/dismount, yaw/pitch arc limits, fire rates, and airstrike/turret integration on `crossfire.bsp` and campaign maps).
-  - **HL1 DM & CS 1.6 Bot Perception / NavGraph Polish:** Strict forward-FOV vision cutover, corner footstep/gunfire hearing, cooperative Bounty Coalition sector sweeps ([`#42`](https://github.com/Orstkhoy/goldsrc-reborn/issues/42)), teleporter/elevator `NavGraph` links, and `NavEdgeFlags` crouch/door/ladder traversal.
 
 ---
 
@@ -31,7 +30,6 @@ This roadmap defines the forward-looking scope, tracked GitHub issues, and accep
 - **Tracked Early-Chapter Fixes:**
   - [`#37`](https://github.com/Orstkhoy/goldsrc-reborn/issues/37) — `c0a0d.bsp` moving tram player push/carry drift.
   - [`#38`](https://github.com/Orstkhoy/goldsrc-reborn/issues/38) — `c0a0e.bsp` Barney door-opening scripted sequence and tram door visibility.
-  - [`#39`](https://github.com/Orstkhoy/goldsrc-reborn/issues/39) — Campaign maps (`c0a0e.bsp`) starting with zero weapons until HEV suit & crowbar/pistol pickups.
 - **Deliverables:**
   - Full `scripted_sequence`, `multisource`, `trigger_changelevel`, `info_landmark`, and cross-chapter `GSR_SAVE_V1` Save/Load parity across `c0a0`–`c5a1`.
   - **Campaign Squad & Monster AI (`gsr_ai`):** Squad-coordinated HECU Marine flanking, grenade flush, and cover use (`HG_*` barks); Scientist and Barney ally follow/wait/combat; and Xen monster behaviors (`monster_headcrab`, `monster_zombie`, `monster_houndeye`, `monster_bullchicken`, `monster_alien_slave`, `monster_alien_grunt`, `monster_gargantua`, `monster_nihilanth`).
@@ -65,6 +63,7 @@ Detailed per-release changelogs and fixed issue links are maintained in [**`../C
 
 | Version | Focus & Key Shipped Capabilities |
 | :--- | :--- |
+| **`v0.10.3`** | Authentic HL1 DM bot scavenging & Dynamic Confidence (`#50`), Hull-3 bot crouching & vent traversal, interactive **AI Debug Studio (`F4`)**, and Hazard Course / campaign fixes (`#39`, `#44`–`#49`: empty-handed spawn, `+0`/`+a` wall lights, spinning bridge wheel, breakable crate debris, firing range, elevator `trigger_changelevel`) |
 | **`v0.10.2.3`** | Full-engine architecture hardening across Core/Formats/Physics/Audio/UI, 5-stage RHI/shader pass parity, Smart Bot perception & customization (`#42`), netcode/runtime stability, and Windows/Desktop/Android host fixes |
 | **`v0.10.2.2`** | Windows launcher in-process relaunch & `--game=valve` direct launch (`#36`), ceiling-aware indoor & walkable-glass `NavGraph` (`#40`), and tracked Tau Cannon / Gluon Gun loop teardown (`#41`) |
 | **`v0.10.2.1`** | Windows Direct FFI ABI fix + `--self-test` + `check_ffi_abi.py`, CS coalition isolation (`#32`), DX12/BSP30 black shadowed lightmap fix (`#33`), `sprites/hud.txt` `d_*` kill log (`#34`), and HL1 DM / bot-kill `TAB` scoreboard (`#35`) |

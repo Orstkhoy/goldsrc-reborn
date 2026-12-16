@@ -1418,7 +1418,7 @@ dependencies = [
 
 [[package]]
 name = "gsr-launcher"
-version = "0.10.2+3"
+version = "0.10.3"
 dependencies = [
  "eframe",
  "egui",
