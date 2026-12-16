@@ -1633,6 +1633,7 @@ void test_v0103_hazard_course_weapons_changelevel_crates() {
 }
 
 void test_v0103_hazard_course_bridge_lights_range() {
+    using namespace gsr;
     // 1. Issue #46: Spinning bridge wheel (momentary_rot_button -> START_OPEN func_door_rotating)
     //    Must smoothly rotate from 90deg -> 0deg without snapping on first press and must NOT auto-close after wait!
     {
