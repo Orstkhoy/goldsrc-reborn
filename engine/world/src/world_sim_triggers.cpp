@@ -298,6 +298,15 @@ void WorldSimulation::kill_target(std::string_view name) {
             npc.has_script_move_target = false;
         }
     }
+    for (auto& ts : toggle_sprites_) {
+        if (!ts.killed && ts.targetname == t_low) {
+            ts.killed = true;
+            if (ts.active) {
+                ts.active = false;
+                sprite_toggle_events_.push_back({ts.sprite_index, false});
+            }
+        }
+    }
 }
 
 void WorldSimulation::break_entity(BrushEntity& ent) {
@@ -381,7 +390,7 @@ void WorldSimulation::break_entity(BrushEntity& ent) {
         }
     }
     if (!tgt.empty()) {
-        fire_target(tgt);
+        fire_target_impl(tgt, 0, 1, "ent:" + std::to_string(self_id));
     }
     if (!ktgt.empty()) {
         kill_target(ktgt);
@@ -486,6 +495,18 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
         return;
     }
 
+    if (ent.kind == BrushEntityKind::StaticSolid) {
+        // GoldSrc CFuncWall::Use toggles pev->frame (0 <-> 1) to swap +0 <-> +a textures (#45, #48)
+        const u8 next_frame = (trigger_state == 0) ? 0u
+                            : (trigger_state == 1) ? 1u
+                            : static_cast<u8>(ent.tex_frame ^ 1u);
+        if (next_frame != ent.tex_frame) {
+            ent.tex_frame = next_frame;
+            submodel_tex_frame_events_.push_back({ent.submodel_index, ent.tex_frame});
+        }
+        return;
+    }
+
     if (ent.kind == BrushEntityKind::WallToggle) {
         ent.solid = !ent.solid;
         if (ent.solid) {
@@ -519,9 +540,16 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
 
     if (ent.kind == BrushEntityKind::ButtonTarget) {
         ent.state = (ent.state == MoverState::Open) ? MoverState::Closed : MoverState::Open;
+        ent.cooldown = 0.25f;
+        const u8 next_frame = (ent.state == MoverState::Open) ? 1u : 0u;
+        if (next_frame != ent.tex_frame) {
+            ent.tex_frame = next_frame;
+            submodel_tex_frame_events_.push_back({ent.submodel_index, ent.tex_frame});
+        }
         sound_events_.push_back({"buttons/blip1.wav", entity_center_yup(ent), 0.9f, 1.0f, true});
         if (!ent.target.empty()) {
-            fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
+            const int ts = (ent.state == MoverState::Open) ? 1 : 0;
+            fire_target_impl(ent.target, 0, ts, "ent:" + std::to_string(ent.id));
         }
         if (!ent.killtarget.empty()) {
             kill_target(ent.killtarget);
@@ -553,11 +581,15 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
             if (ent.state == MoverState::Closed || ent.state == MoverState::Closing) {
                 ent.state = MoverState::Opening;
                 ent.cooldown = 0.35f;
+                if (ent.tex_frame != 1u) {
+                    ent.tex_frame = 1u;
+                    submodel_tex_frame_events_.push_back({ent.submodel_index, 1u});
+                }
                 if (!ent.sound_open.empty()) {
                     sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.9f, 1.0f, true});
                 }
                 if (!ent.target.empty()) {
-                    fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
+                    fire_target_impl(ent.target, 0, 1, "ent:" + std::to_string(ent.id));
                 }
                 if (!ent.killtarget.empty()) {
                     kill_target(ent.killtarget);
@@ -565,11 +597,15 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
             } else if (ent.state == MoverState::Open) {
                 ent.state = MoverState::Closing;
                 ent.cooldown = 0.35f;
+                if (ent.tex_frame != 0u) {
+                    ent.tex_frame = 0u;
+                    submodel_tex_frame_events_.push_back({ent.submodel_index, 0u});
+                }
                 if (!ent.sound_close.empty()) {
                     sound_events_.push_back({ent.sound_close, entity_center_yup(ent), 0.85f, 0.95f, true});
                 }
                 if (!ent.target.empty()) {
-                    fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
+                    fire_target_impl(ent.target, 0, 0, "ent:" + std::to_string(ent.id));
                 }
                 if (!ent.killtarget.empty()) {
                     kill_target(ent.killtarget);
@@ -579,11 +615,16 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
             if (ent.state != MoverState::Closed) return;
             ent.state = MoverState::Opening;
             ent.cooldown = 0.35f;
+            if (ent.tex_frame != 1u) {
+                ent.tex_frame = 1u;
+                submodel_tex_frame_events_.push_back({ent.submodel_index, 1u});
+            }
             if (!ent.sound_open.empty()) {
                 sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.9f, 1.0f, true});
             }
             if (!ent.target.empty()) {
-                fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
+                const int ts = (ent.health > 0.0f || ent.wait_seconds < 0.0f) ? 1 : 2;
+                fire_target_impl(ent.target, 0, ts, "ent:" + std::to_string(ent.id));
             }
             if (!ent.killtarget.empty()) {
                 kill_target(ent.killtarget);
@@ -597,11 +638,15 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
             if (ent.state == MoverState::Closed || ent.state == MoverState::Closing) {
                 ent.state = MoverState::Opening;
                 ent.cooldown = 0.35f;
+                if (ent.tex_frame != 1u) {
+                    ent.tex_frame = 1u;
+                    submodel_tex_frame_events_.push_back({ent.submodel_index, 1u});
+                }
                 if (!ent.sound_open.empty()) {
                     sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.9f, 1.0f, true});
                 }
                 if (!ent.target.empty()) {
-                    fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
+                    fire_target_impl(ent.target, 0, 1, "ent:" + std::to_string(ent.id));
                 }
                 if (!ent.killtarget.empty()) {
                     kill_target(ent.killtarget);
@@ -609,11 +654,15 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
             } else if (ent.state == MoverState::Open) {
                 ent.state = MoverState::Closing;
                 ent.cooldown = 0.35f;
+                if (ent.tex_frame != 0u) {
+                    ent.tex_frame = 0u;
+                    submodel_tex_frame_events_.push_back({ent.submodel_index, 0u});
+                }
                 if (!ent.sound_close.empty()) {
                     sound_events_.push_back({ent.sound_close, entity_center_yup(ent), 0.85f, 0.95f, true});
                 }
                 if (!ent.target.empty()) {
-                    fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
+                    fire_target_impl(ent.target, 0, 0, "ent:" + std::to_string(ent.id));
                 }
                 if (!ent.killtarget.empty()) {
                     kill_target(ent.killtarget);
@@ -623,11 +672,16 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
             if (ent.state != MoverState::Closed) return;
             ent.state = MoverState::Opening;
             ent.cooldown = 0.35f;
+            if (ent.tex_frame != 1u) {
+                ent.tex_frame = 1u;
+                submodel_tex_frame_events_.push_back({ent.submodel_index, 1u});
+            }
             if (!ent.sound_open.empty()) {
                 sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.9f, 1.0f, true});
             }
             if (!ent.target.empty()) {
-                fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
+                const int ts = (ent.wait_seconds < 0.0f) ? 1 : 2;
+                fire_target_impl(ent.target, 0, ts, "ent:" + std::to_string(ent.id));
             }
             if (!ent.killtarget.empty()) {
                 kill_target(ent.killtarget);
@@ -783,6 +837,17 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
             }
         }
     }
+    for (auto& ts : toggle_sprites_) {
+        if (!ts.killed && ts.targetname == t_low) {
+            const bool next_active = (trigger_state == 0) ? false
+                                   : (trigger_state == 1) ? true
+                                   : !ts.active;
+            if (next_active != ts.active) {
+                ts.active = next_active;
+                sprite_toggle_events_.push_back({ts.sprite_index, ts.active});
+            }
+        }
+    }
     for (const auto& er : env_renders_) {
         if (!er.killed && er.targetname == t_low) {
             for (auto& npc : npcs_) {
@@ -799,6 +864,15 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
                         emit_collapsed_slice(ent);
                     } else {
                         emit_dirty_slice(ent);
+                    }
+                }
+            }
+            for (auto& ts : toggle_sprites_) {
+                if (!ts.killed && ts.targetname == er.target) {
+                    const bool vis = !(er.rendermode != 0 && er.renderamt == 0);
+                    if (vis != ts.active) {
+                        ts.active = vis;
+                        sprite_toggle_events_.push_back({ts.sprite_index, ts.active});
                     }
                 }
             }
@@ -1054,12 +1128,21 @@ bool WorldSimulation::damage_entity(i32 entity_id, f32 damage) {
             return true;
         }
         if (ent.kind == BrushEntityKind::ButtonTarget) {
+            if (ent.cooldown > 0.0f) return true; // Prevent MP5 rapid-fire double-toggle (#48)
+            ent.cooldown = 0.25f;
             ent.state = (ent.state == MoverState::Open) ? MoverState::Closed : MoverState::Open;
+            const u8 next_frame = (ent.state == MoverState::Open) ? 1u : 0u;
+            if (next_frame != ent.tex_frame) {
+                ent.tex_frame = next_frame;
+                submodel_tex_frame_events_.push_back({ent.submodel_index, ent.tex_frame});
+            }
             sound_events_.push_back({"buttons/blip1.wav", entity_center_yup(ent), 0.9f, 1.0f, true});
             const std::string tgt = ent.target;
             const std::string ktgt = ent.killtarget;
+            const std::string ckey = "ent:" + std::to_string(ent.id);
+            const int ts = (ent.state == MoverState::Open) ? 1 : 0;
             if (!tgt.empty()) {
-                fire_target(tgt);
+                fire_target_impl(tgt, 0, ts, ckey);
             }
             if (!ktgt.empty()) {
                 kill_target(ktgt);

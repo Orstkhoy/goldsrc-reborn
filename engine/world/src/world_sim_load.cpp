@@ -119,6 +119,7 @@ bool try_map_pickup_classname(std::string_view cls, PickupEvent& out) {
 
 void WorldSimulation::clear() {
     entities_.clear();
+    toggle_sprites_.clear();
     pickups_.clear();
     npcs_.clear();
     teleport_dests_.clear();
@@ -142,6 +143,8 @@ void WorldSimulation::clear() {
     ladder_volumes_.clear();
     ambients_.clear();
     dirty_slices_.clear();
+    submodel_tex_frame_events_.clear();
+    sprite_toggle_events_.clear();
     sound_events_.clear();
     sentence_events_.clear();
     teleport_events_.clear();
@@ -863,9 +866,12 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
         } else if (cls == "func_door_rotating") {
             be.kind = BrushEntityKind::DoorRotating;
             be.travel_distance = get_kv_float(ent.kv, "distance", 90.0f);
+            const int rflags = be.spawnflags;
+            if ((rflags & 2) != 0) { // SF_DOOR_ROTATE_BACKWARDS
+                be.travel_distance = -be.travel_distance;
+            }
             be.speed = std::max(20.0f, get_kv_float(ent.kv, "speed", 100.0f));
             be.wait_seconds = get_kv_float(ent.kv, "wait", 4.0f);
-            const int rflags = be.spawnflags;
             be.rot_axis = rot_axis_from_spawnflags(rflags);
             be.toggle_door = (rflags & 32) != 0;
             if (be.toggle_door) {
@@ -1008,10 +1014,14 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
             be.touch_activatable = false;
             be.health = std::max(1.0f, get_kv_float(ent.kv, "health", 25.0f));
             entities_.push_back(std::move(be));
-        } else if (cls == "func_wall") {
+        } else if (cls == "func_wall" || (cls == "func_illusionary" && !be.targetname.empty())) {
             be.kind = BrushEntityKind::StaticSolid;
-            be.solid = true;
+            be.solid = (cls == "func_wall");
             be.touch_activatable = false;
+            be.start_invisible = sm.start_invisible;
+            if (be.start_invisible) {
+                emit_collapsed_slice(be);
+            }
             entities_.push_back(std::move(be));
         } else if (cls == "func_wall_toggle") {
             be.kind = BrushEntityKind::WallToggle;
@@ -1255,19 +1265,65 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
         }
     }
 
-    // Count expected inputs for each multisource from BSP entity targets & multi_managers
+    // Track named toggleable sprites (env_sprite / env_glow) for indicator lights (#45, #48)
+    for (u32 si = 0; si < static_cast<u32>(mesh.sprites.size()); ++si) {
+        const auto& sp = mesh.sprites[si];
+        if (!sp.targetname.empty()) {
+            toggle_sprites_.push_back(ToggleSprite{sp.targetname, si, sp.start_on, false});
+        }
+    }
+
+    // Mark brush movers targeted by momentary_rot_button as wheel-driven so autonomous door logic
+    // never fights the wheel or auto-closes the bridge (#46)
+    for (const auto& crank : entities_) {
+        if (crank.kind != BrushEntityKind::MomentaryRotButton || crank.target.empty()) continue;
+        for (auto& dst : entities_) {
+            if (dst.targetname != crank.target) continue;
+            if (dst.kind == BrushEntityKind::Door ||
+                dst.kind == BrushEntityKind::DoorRotating ||
+                dst.kind == BrushEntityKind::MomentaryDoor ||
+                dst.kind == BrushEntityKind::Platform ||
+                dst.kind == BrushEntityKind::Rotating) {
+                dst.momentary_driven = true;
+            }
+        }
+    }
+
+    // Count expected inputs for each multisource from real triggerable inputs & unique multi_managers (#48)
+    auto is_multisource_input_entity = [](const formats::BspEntityData& ent) -> bool {
+        const std::string c = to_lower(ent.classname);
+        if (c == "trigger_relay") {
+            const int ts = static_cast<int>(get_kv_float(ent.kv, "triggerstate", 2.0f));
+            return ts != 0; // OFF-only relays reset a multisource rather than contributing an ON input
+        }
+        if (c == "func_wall" || c == "func_illusionary" || c == "func_wall_toggle" ||
+            c == "env_render" || c == "env_sprite" || c == "env_glow" ||
+            c == "ambient_generic" || c == "multisource" || c == "speaker" ||
+            c == "scripted_sentence" || c.rfind("light", 0) == 0 ||
+            c.rfind("info_", 0) == 0 || c == "multi_manager") {
+            return false;
+        }
+        return true;
+    };
     for (auto& ms : multisources_) {
         i32 count = 0;
         for (const auto& ent : mesh.entities) {
-            if (to_lower(get_kv_str(ent.kv, "target")) == ms.targetname) {
+            if (is_multisource_input_entity(ent) &&
+                to_lower(get_kv_str(ent.kv, "target")) == ms.targetname) {
                 ++count;
             }
         }
         for (const auto& mm : multi_managers_) {
+            // Each multi_manager fires under a single caller_key ("mm:<idx>"), so count at most once per mm
+            bool mm_targets_ms = false;
             for (const auto& entry : mm.entries) {
                 if (entry.target == ms.targetname) {
-                    ++count;
+                    mm_targets_ms = true;
+                    break;
                 }
+            }
+            if (mm_targets_ms) {
+                ++count;
             }
         }
         ms.expected_inputs = std::max(1, count);

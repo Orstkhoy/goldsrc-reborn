@@ -80,6 +80,7 @@ struct BspSubmodelSpan {
     Vec3 maxs_goldsrc{};
     u8 blend_mode = 0;          // 0 = opaque, 1 = alpha, 2 = additive
     f32 alpha = 1.0f;
+    bool start_invisible = false; // True when rendermode != 0 && renderamt == 0 at map spawn
 };
 
 struct BspDrawBatch {
@@ -91,6 +92,7 @@ struct BspDrawBatch {
     u8 blend_mode = 0;          // 0 = opaque, 1 = alpha, 2 = additive
     f32 alpha = 1.0f;
     Vec3 center_yup{};          // Used for back-to-front alpha sorting
+    u32 submodel_index = 0;     // Non-zero for brush submodel batches using toggleable +0/+a textures
 };
 
 struct BspStudioProp {
@@ -101,9 +103,11 @@ struct BspStudioProp {
 
 struct BspSpritePlacement {
     std::string sprite_path; // e.g. "sprites/glow01.spr"
+    std::string targetname;  // Lowercase targetname for toggleable env_sprite / env_glow (#45, #48)
     Vec3 origin_yup{};
     f32 scale = 1.0f;
     bool additive = false;
+    bool start_on = true;    // False for named env_sprite without SF_SPRITE_STARTON (1) or renderamt == 0
     Vec3 color_rgb{1.0f, 1.0f, 1.0f};
     f32 alpha = 1.0f;
 };
@@ -135,6 +139,7 @@ struct BspFaceDrawSpan {
     u8 blend_mode = 0;           // 0 = opaque, 1 = alpha, 2 = additive
     f32 alpha = 1.0f;
     Vec3 center_yup{};
+    u32 submodel_index = 0;      // Brush submodel index (*1..*N) or 0 for worldspawn
 };
 
 // Complete GoldSrc BSP v30 Visibility (PVS) dataset for leaf-based room culling.
@@ -151,6 +156,8 @@ struct BspPvsData {
     std::vector<BspFaceDrawSpan> face_spans;
     std::vector<u32> face_indices;
     u32 texture_count = 0;
+    std::vector<i32> alt_texture_indices; // GoldSrc +0..+9 <-> +a toggleable texture pair (-1 if none)
+    std::unordered_map<u32, u8> submodel_tex_frames; // Live pev->frame (0 or 1) per brush submodel
 
     [[nodiscard]] bool valid() const noexcept {
         return !nodes.empty() && leaves.size() > 1 && !visibility.empty() && !face_spans.empty();
@@ -176,6 +183,7 @@ struct BspWorldMesh {
     std::vector<u32> indices;
     std::vector<BspDrawBatch> batches;
     std::vector<DecodedTexture> textures;
+    std::vector<i32> alt_texture_indices; // Parallel to `textures`: paired +0/+a texture index or -1
 
     u32 lightmap_width = 0;
     u32 lightmap_height = 0;

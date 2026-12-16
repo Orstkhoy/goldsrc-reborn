@@ -626,6 +626,14 @@ private:
     formats::BspPvsData world_pvs_;
     std::vector<u32> full_world_indices_;
     std::vector<rhi::WorldBatchData> full_world_batches_;
+    std::vector<u32> full_world_batch_submodels_;
+    std::vector<u32> full_world_batch_base_tex_;
+    std::vector<i32> world_alt_textures_;
+    std::vector<formats::DecodedTexture> world_sprite_textures_;
+    std::vector<rhi::SpriteVertexData> world_sprite_base_verts_;
+    std::vector<rhi::SpriteBatchData> world_sprite_batches_;
+    std::vector<i32> world_sprite_placement_to_quad_;
+    std::vector<u8> world_sprite_quad_active_;
     i32 last_pvs_leaf_ = -1;
     bool last_pvs_enabled_ = true;
     std::vector<AnimatedStudioInstance> animated_studios_;
