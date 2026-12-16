@@ -196,6 +196,22 @@ f32 input_aggression(const UtilityContext& ctx) noexcept {
     return std::clamp(ctx.aggression, 0.0f, 1.0f);
 }
 
+f32 input_confidence(const UtilityContext& ctx) noexcept {
+    return std::clamp(ctx.confidence, 0.0f, 1.0f);
+}
+
+f32 input_low_confidence_or_ehp(const UtilityContext& ctx) noexcept {
+    const f32 ehp_retreat = input_low_effective_hp(ctx);
+    const f32 conf_retreat = (ctx.confidence < 0.35f)
+        ? std::clamp((0.35f - ctx.confidence) / 0.35f, 0.0f, 1.0f) * 0.85f
+        : 0.0f;
+    return std::max(ehp_retreat, conf_retreat);
+}
+
+f32 input_weapon_scavenge_need(const UtilityContext& ctx) noexcept {
+    return std::clamp(std::max(ctx.weapon_need, 1.0f - ctx.ammo_norm) * 0.75f + 0.25f, 0.0f, 1.0f);
+}
+
 f32 input_safe_distance(const UtilityContext& ctx) noexcept {
     return std::clamp(1.0f - ctx.threat_proximity, 0.0f, 1.0f);
 }
@@ -699,22 +715,23 @@ std::span<const UtilityActionDef> dm_arena_actions() noexcept {
             }},
             2
         },
-        // 2: EngageTarget (standard arena duel)
+        // 2: EngageTarget (standard arena duel — modulated by confidence + aggression)
         UtilityActionDef{
             static_cast<u16>(DmActionId::EngageTarget),
             "EngageTarget",
-            1.00f,
+            1.02f,
             0.40f,
             InterruptBits::kHazardShelter | InterruptBits::kBountyActivated |
                 InterruptBits::kGrenadeIncoming | InterruptBits::kLethalDamage |
                 InterruptBits::kTargetDead,
             {{
                 {&input_threat_awareness, ResponseCurve{ResponseCurveType::Linear, 1.0f, 1.0f, 0.0f, 0.0f}},
-                {&input_combat_readiness, ResponseCurve{ResponseCurveType::Linear, 0.65f, 1.0f, 0.35f, 0.0f}},
-                {&input_aggression, ResponseCurve{ResponseCurveType::Linear, 0.35f, 1.0f, 0.65f, 0.0f}},
-                {}, {}, {}
+                {&input_combat_readiness, ResponseCurve{ResponseCurveType::Linear, 0.60f, 1.0f, 0.40f, 0.0f}},
+                {&input_confidence, ResponseCurve{ResponseCurveType::Linear, 0.55f, 1.0f, 0.45f, 0.0f}},
+                {&input_aggression, ResponseCurve{ResponseCurveType::Linear, 0.25f, 1.0f, 0.75f, 0.0f}},
+                {}, {}
             }},
-            3
+            4
         },
         // 3: SeekHealthArmor (medkits, HEV batteries, wall chargers)
         UtilityActionDef{
@@ -732,22 +749,23 @@ std::span<const UtilityActionDef> dm_arena_actions() noexcept {
             }},
             2
         },
-        // 4: SeekPowerWeapon (Gauss, Egon, RPG, Crossbow, Shotgun)
+        // 4: SeekPowerWeapon (scavenge weapons & ammo when under-geared or low reserve)
         UtilityActionDef{
             static_cast<u16>(DmActionId::SeekPowerWeapon),
             "SeekPowerWeapon",
-            0.85f,
-            0.75f,
+            1.08f,
+            0.70f,
             InterruptBits::kHazardShelter | InterruptBits::kBountyActivated |
                 InterruptBits::kGrenadeIncoming | InterruptBits::kLethalDamage |
                 InterruptBits::kMeleeThreat,
             {{
                 {&input_pickup_utility, ResponseCurve{ResponseCurveType::Linear, 1.0f, 1.0f, 0.0f, 0.0f}},
-                {&input_health_norm, ResponseCurve{ResponseCurveType::Linear, 0.70f, 1.0f, 0.30f, 0.0f}},
-                {&input_safe_distance, ResponseCurve{ResponseCurveType::Linear, 0.75f, 1.0f, 0.25f, 0.0f}},
-                {}, {}, {}
+                {&input_weapon_scavenge_need, ResponseCurve{ResponseCurveType::Linear, 0.85f, 1.0f, 0.15f, 0.0f}},
+                {&input_health_norm, ResponseCurve{ResponseCurveType::Linear, 0.60f, 1.0f, 0.40f, 0.0f}},
+                {&input_safe_distance, ResponseCurve{ResponseCurveType::Linear, 0.65f, 1.0f, 0.35f, 0.0f}},
+                {}, {}
             }},
-            3
+            4
         },
         // 5: ShelterFromHazard (crossfire airstrike bunker siren override)
         UtilityActionDef{
@@ -762,15 +780,15 @@ std::span<const UtilityActionDef> dm_arena_actions() noexcept {
             }},
             1
         },
-        // 6: FightingRetreat (effective HP < 40 while under threat)
+        // 6: FightingRetreat (low effective HP or low tactical confidence while under threat)
         UtilityActionDef{
             static_cast<u16>(DmActionId::FightingRetreat),
             "FightingRetreat",
-            1.20f,
+            1.22f,
             0.55f,
             InterruptBits::kHazardShelter | InterruptBits::kTargetDead,
             {{
-                {&input_low_effective_hp, ResponseCurve{ResponseCurveType::Linear, 1.0f, 1.0f, 0.0f, 0.0f}},
+                {&input_low_confidence_or_ehp, ResponseCurve{ResponseCurveType::Linear, 1.0f, 1.0f, 0.0f, 0.0f}},
                 {&input_active_threat, ResponseCurve{ResponseCurveType::Linear, 1.0f, 1.0f, 0.0f, 0.0f}},
                 {}, {}, {}, {}
             }},

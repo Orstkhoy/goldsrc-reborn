@@ -555,9 +555,26 @@ void CsMatchSystem::step_bots(
             bot.reload_timer -= safe_dt;
             if (bot.reload_timer <= 0.0f) {
                 bot.reload_timer = 0.0f;
-                bot.clip = (bot.max_clip > 0) ? bot.max_clip : static_cast<i32>(wstats.clip_size);
+                const i32 target_clip = (bot.max_clip > 0) ? bot.max_clip : static_cast<i32>(wstats.clip_size);
+                if (deathmatch_ffa_) {
+                    const std::size_t aidx = static_cast<std::size_t>(bot.active_dm_weapon);
+                    if (aidx < bot.dm_inventory.size()) {
+                        auto& slot = bot.dm_inventory[aidx];
+                        const i32 need = std::max(0, target_clip - std::max(0, bot.clip));
+                        const i32 take = std::min(need, std::max(0, slot.reserve));
+                        slot.reserve -= take;
+                        bot.clip = std::max(0, bot.clip) + take;
+                        slot.clip = bot.clip;
+                    }
+                } else {
+                    bot.clip = target_clip;
+                }
             }
         }
+        if (bot.ambush_timer > 0.0f) {
+            bot.ambush_timer = std::max(0.0f, bot.ambush_timer - safe_dt);
+        }
+        bot.stealth_walking = false;
 
         // 1. Unified 10 Hz staggered PerceptionSystem vision (strict forward elliptical FOV — fixes #42 rear-vision bug!)
         const f32 eye_z_off = bot.crouching ? 12.0f : kEyeHeightOffset;
@@ -666,9 +683,129 @@ void CsMatchSystem::step_bots(
         bot.has_active_target = has_enemy;
         if (has_enemy) {
             bot.investigate_timer = 0.0f;
+            bot.ambush_timer = 0.0f;
             if (!had_target) {
                 try_play_radio(bot.team, "radio/enemys.wav", bot.pos_g, out_events);
             }
+        }
+
+        // 1b. HL1 DM: Dynamic weapon-range switching & dry-weapon fallback (zero free ammo!)
+        if (deathmatch_ffa_ && bot.reload_timer <= 0.0f) {
+            const std::size_t cur_idx = static_cast<std::size_t>(bot.active_dm_weapon);
+            if (cur_idx < bot.dm_inventory.size() && bot.dm_inventory[cur_idx].owned) {
+                bot.dm_inventory[cur_idx].clip = std::max(0, bot.clip);
+            }
+            const f32 eval_dist = has_enemy ? best_enemy_dist : 450.0f;
+            const WeaponId desired_w = select_best_dm_weapon(bot, eval_dist);
+            if (desired_w != bot.active_dm_weapon) {
+                switch_bot_dm_weapon(bot, desired_w);
+            }
+        }
+        const auto cur_wstats = weapon_stats_for(bot.weapon_classname);
+        bot.weapon_worldmodel = cur_wstats.worldmodel;
+        if (bot.max_clip <= 0 && cur_wstats.clip_size > 0) {
+            bot.max_clip = static_cast<i32>(cur_wstats.clip_size);
+        }
+
+        // 1c. Per-tick Dynamic Confidence (0..1) + local NavGraph geometry telemetry
+        {
+            ai::BotConfidenceBreakdown conf{};
+            conf.vitals = std::clamp(
+                (std::clamp(bot.health, 0.0f, 100.0f) / 100.0f) * 0.65f +
+                (std::clamp(bot.armor, 0.0f, 100.0f) / 100.0f) * 0.35f,
+                0.0f, 1.0f
+            );
+
+            if (deathmatch_ffa_) {
+                const WeaponId best_w = select_best_dm_weapon(bot, has_enemy ? best_enemy_dist : 450.0f);
+                const auto& bslot = bot.dm_inventory[static_cast<std::size_t>(best_w)];
+                const auto bst = weapon_stats_for(dm_weapon_classname(best_w));
+                const f32 ammo_full = (best_w == WeaponId::Crowbar)
+                    ? 1.0f
+                    : std::clamp(
+                          static_cast<f32>(bslot.clip + bslot.reserve) /
+                              static_cast<f32>(std::max(1, bst.clip_size + bst.reserve_size / 2)),
+                          0.15f, 1.0f
+                      );
+                conf.weapon = std::clamp(dm_weapon_tier_score(best_w) * (0.55f + 0.45f * ammo_full), 0.08f, 1.0f);
+            } else {
+                const f32 base_w = cur_wstats.is_melee ? 0.15f : (cur_wstats.is_primary ? 0.85f : 0.45f);
+                const f32 clip_f = (bot.max_clip > 0)
+                    ? std::clamp(static_cast<f32>(bot.clip) / static_cast<f32>(bot.max_clip), 0.25f, 1.0f)
+                    : 1.0f;
+                conf.weapon = std::clamp(base_w * (0.65f + 0.35f * clip_f), 0.10f, 1.0f);
+            }
+
+            int nearby_allies = 0;
+            int nearby_enemies = 0;
+            for (const auto& ob : bots_) {
+                if (!ob.alive || ob.id == bot.id) continue;
+                const f32 d = vec_dist(bot.pos_g, ob.pos_g);
+                if (d > 620.0f) continue;
+                const bool is_ally = deathmatch_ffa_
+                    ? (coalition_member && ob.id != active_bounty_id)
+                    : (ob.team == bot.team);
+                if (is_ally && d <= 540.0f) {
+                    ++nearby_allies;
+                } else if (!is_ally) {
+                    ++nearby_enemies;
+                }
+            }
+            if (player_alive && vec_dist(bot.pos_g, player_pos_g) <= 620.0f) {
+                const bool player_is_ally = (!deathmatch_ffa_ && player_team != kCsTeamNone && player_team == bot.team);
+                if (player_is_ally) ++nearby_allies;
+                else ++nearby_enemies;
+            }
+            if (has_enemy && nearby_enemies == 0) nearby_enemies = 1;
+            conf.allies = std::clamp(0.50f + 0.18f * static_cast<f32>(nearby_allies - nearby_enemies), 0.10f, 1.0f);
+
+            bot.current_nav_node = -1;
+            bot.local_exposure = 0.0f;
+            bot.local_danger = 0.0f;
+            bot.near_cover = false;
+            f32 terrain_val = 0.50f;
+            if (!ai_nav_graph_.empty()) {
+                const i32 nn = ai_nav_graph_.nearest_node(bot.pos_g, nullptr, 256.0f);
+                bot.current_nav_node = nn;
+                if (nn >= 0) {
+                    const auto& n = ai_nav_graph_.node(nn);
+                    bot.local_exposure = std::clamp(ai::compute_lane_exposure_score(n), 0.0f, 1.0f);
+                    const u8 d_slot = (bot.team == kCsTeamCT && !deathmatch_ffa_) ? 1u : 0u;
+                    bot.local_danger = std::clamp(n.danger[d_slot], 0.0f, 1.0f);
+                    bot.near_cover = ((n.flags & ai::NavNodeFlags::kCoverSpot) != 0u);
+                    if (bot.near_cover) terrain_val += 0.18f;
+                    terrain_val -= bot.local_exposure * 0.24f;
+                    terrain_val -= bot.local_danger * 0.28f;
+                }
+            }
+            if (has_enemy) {
+                const f32 z_adv = std::clamp((bot.pos_g.z - enemy_pos.z) / 128.0f, -0.20f, 0.20f);
+                terrain_val += z_adv;
+            }
+            conf.terrain = std::clamp(terrain_val, 0.05f, 1.0f);
+
+            const f32 since_hit = ai_sim_time_s_ - bot.last_damage_taken_s;
+            const f32 recent_panic = (since_hit >= 0.0f && since_hit < 2.2f)
+                ? (0.28f * (1.0f - since_hit / 2.2f))
+                : 0.0f;
+            const f32 morale_norm = static_cast<f32>(bot.ai_agent.personality().morale) * 0.08f;
+            const f32 streak_bonus = static_cast<f32>(std::min(bot.kill_streak, 4)) * 0.06f;
+            conf.momentum = std::clamp(0.50f + morale_norm + streak_bonus - recent_panic, 0.05f, 1.0f);
+
+            const f32 blended =
+                0.30f * conf.vitals +
+                0.25f * conf.weapon +
+                0.15f * conf.allies +
+                0.15f * conf.terrain +
+                0.15f * conf.momentum;
+            if (bot.confidence_override >= 0.0f) {
+                conf.total = std::clamp(bot.confidence_override, 0.0f, 1.0f);
+                conf.override_active = true;
+            } else {
+                conf.total = std::clamp(blended, 0.0f, 1.0f);
+                conf.override_active = false;
+            }
+            bot.confidence = conf;
         }
 
         // 2. Objective interactions (Dropped C4 pickup / bomb plant / defuse / hostage escort)
@@ -823,24 +960,24 @@ void CsMatchSystem::step_bots(
                 bot.reload_timer <= 0.0f &&
                 bot.fire_cooldown <= 0.0f &&
                 bot.burst_timer <= 0.0f) {
-                if (wstats.is_melee) {
-                    if (best_enemy_dist <= wstats.max_range) {
-                        bot.fire_cooldown = wstats.fire_interval * rof_scale;
+                if (cur_wstats.is_melee) {
+                    if (best_enemy_dist <= cur_wstats.max_range) {
+                        bot.fire_cooldown = cur_wstats.fire_interval * rof_scale;
                         fired_this_tick = true;
-                        push_sound(out_events, resolve_bot_sound(wstats.fire_sound), bot.pos_g, 0.8f, true);
+                        push_sound(out_events, resolve_bot_sound(cur_wstats.fire_sound), bot.pos_g, 0.8f, true);
                         if (enemy_is_player) {
                             out_events.player_damaged = true;
-                            out_events.player_damage += wstats.damage;
-                            out_events.player_armor_penetration = wstats.armor_pen;
+                            out_events.player_damage += cur_wstats.damage;
+                            out_events.player_armor_penetration = cur_wstats.armor_pen;
                             out_events.last_damage_source_g = bot.pos_g;
                             out_events.player_attacker_bot_id = bot.id;
                             out_events.player_attacker_team = bot.team;
                             out_events.player_attacker_headshot = false;
                             out_events.player_attacker_name = bot.name;
-                            out_events.player_attacker_weapon = wstats.display_name;
+                            out_events.player_attacker_weapon = cur_wstats.display_name;
                             out_events.player_attacker_weapon_classname = bot.weapon_classname;
                         } else if (enemy_bot_id >= 0) {
-                            if (damage_bot(enemy_bot_id, wstats.damage, false, bot.name, wstats.display_name, out_events, wstats.armor_pen, bot.team, &col, bot.weapon_classname, bot.id, bot.pos_g)) {
+                            if (damage_bot(enemy_bot_id, cur_wstats.damage, false, bot.name, cur_wstats.display_name, out_events, cur_wstats.armor_pen, bot.team, &col, bot.weapon_classname, bot.id, bot.pos_g)) {
                                 bot.kills += 1;
                                 bot.kill_streak += 1;
                                 ai::adjust_morale(bot.ai_agent.personality(), 1);
@@ -849,11 +986,30 @@ void CsMatchSystem::step_bots(
                         }
                     }
                 } else {
-                    if (bot.clip <= 0) {
+                    const auto start_reload_or_fallback = [&]() {
+                        if (deathmatch_ffa_) {
+                            const std::size_t aidx = static_cast<std::size_t>(bot.active_dm_weapon);
+                            if (aidx < bot.dm_inventory.size()) {
+                                bot.dm_inventory[aidx].clip = std::max(0, bot.clip);
+                                if (bot.dm_inventory[aidx].reserve <= 0) {
+                                    const WeaponId fallback_w = select_best_dm_weapon(bot, best_enemy_dist);
+                                    if (fallback_w != bot.active_dm_weapon) {
+                                        switch_bot_dm_weapon(bot, fallback_w);
+                                        return;
+                                    }
+                                    switch_bot_dm_weapon(bot, WeaponId::Crowbar);
+                                    return;
+                                }
+                            }
+                        }
                         bot.reload_timer = kBotReloadDurationS;
                         bot.anim_state = CsBotAnimState::Reload;
                         push_sound(out_events, resolve_bot_sound("items/9mmclip1.wav"), bot.pos_g, 0.75f, true);
                         emit_ai_sound(&col, ai::SoundEvent{bot.pos_g, bot.id, bot.team, ai::SoundKind::Reload, 620.0f, ai_sim_time_s_});
+                    };
+
+                    if (bot.clip <= 0) {
+                        start_reload_or_fallback();
                     } else {
                         // v0.10.0 Phase 3: Evaluate distance-banded CS 1.6 fire discipline BEFORE consuming ammo
                         const auto cs_fd = ai::evaluate_cs_fire_discipline(
@@ -877,10 +1033,11 @@ void CsMatchSystem::step_bots(
                         bool used_alt_fire = false;
                         f32 alt_dmg_scale = 1.0f;
                         f32 alt_acc_scale = 1.0f;
-                        std::string_view fire_snd = wstats.fire_sound;
+                        std::string_view fire_snd = cur_wstats.fire_sound;
 
                         if (bot.alt_fire_cooldown <= 0.0f) {
                             if (bot.weapon_classname == "weapon_9mmar" &&
+                                (!deathmatch_ffa_ || bot.mp5_grenades > 0) &&
                                 best_enemy_dist >= 240.0f && best_enemy_dist <= 780.0f) {
                                 const Vec3 throw_dir = math::normalize({
                                     to_enemy.x, to_enemy.y, to_enemy.z + best_enemy_dist * 0.14f
@@ -891,6 +1048,9 @@ void CsMatchSystem::step_bots(
                                     clear = (!gtr.all_solid && !gtr.start_solid && gtr.fraction >= 0.98f);
                                 }
                                 if (clear) {
+                                    if (deathmatch_ffa_) {
+                                        bot.mp5_grenades = std::max(0, bot.mp5_grenades - 1);
+                                    }
                                     throw_grenade(CsGrenade::Kind::HE, bot_eye, throw_dir, bot.team, bot.id, &col);
                                     bot.alt_fire_cooldown = 6.5f;
                                     bot.fire_cooldown = 0.75f;
@@ -918,7 +1078,7 @@ void CsMatchSystem::step_bots(
                                 used_alt_fire = true;
                             } else if (bot.weapon_classname == "weapon_crossbow" && best_enemy_dist > 450.0f) {
                                 bot.clip -= 1;
-                                bot.fire_cooldown = wstats.fire_interval * rof_scale;
+                                bot.fire_cooldown = cur_wstats.fire_interval * rof_scale;
                                 bot.alt_fire_cooldown = 1.4f;
                                 alt_acc_scale = 1.35f;
                                 used_alt_fire = true;
@@ -934,14 +1094,20 @@ void CsMatchSystem::step_bots(
 
                         if (!used_alt_fire) {
                             bot.clip -= 1;
-                            bot.fire_cooldown = wstats.fire_interval * rof_scale;
+                            bot.fire_cooldown = cur_wstats.fire_interval * rof_scale;
+                        }
+                        if (deathmatch_ffa_) {
+                            const std::size_t aidx = static_cast<std::size_t>(bot.active_dm_weapon);
+                            if (aidx < bot.dm_inventory.size()) {
+                                bot.dm_inventory[aidx].clip = std::max(0, bot.clip);
+                            }
                         }
                         if (!(used_alt_fire && bot.weapon_classname == "weapon_9mmar")) {
                             fired_this_tick = true;
                             push_sound(out_events, resolve_bot_sound(fire_snd), bot.pos_g, 0.88f, true);
                             emit_ai_sound(&col, ai::SoundEvent{bot.pos_g, bot.id, bot.team, ai::SoundKind::GunshotRifle, 1150.0f, ai_sim_time_s_});
 
-                        if (wstats.is_primary && bot.weapon_classname != "weapon_awp") {
+                        if (cur_wstats.is_primary && bot.weapon_classname != "weapon_awp") {
                             bot.burst_shots += 1;
                             const int burst_limit = std::max(1, cs_fd.recommended_burst_rounds);
                             if (bot.burst_shots >= burst_limit) {
@@ -950,25 +1116,25 @@ void CsMatchSystem::step_bots(
                             }
                         }
 
-                        const f32 dist_factor = std::clamp(1.0f - (best_enemy_dist / (wstats.max_range * 1.15f)), 0.15f, 1.0f);
+                        const f32 dist_factor = std::clamp(1.0f - (best_enemy_dist / (cur_wstats.max_range * 1.15f)), 0.15f, 1.0f);
                         const f32 crouch_bonus = bot.crouching ? 1.18f : 1.0f;
                         const f32 hit_prob = std::clamp(base_acc * dist_factor * crouch_bonus * alt_acc_scale, 0.06f, 0.94f);
                         if (rand_unit() < hit_prob) {
                             const bool is_hs = (rand_unit() < hs_rate);
-                            const f32 raw_dmg = wstats.damage * alt_dmg_scale * (is_hs ? 2.5f : 1.0f);
+                            const f32 raw_dmg = cur_wstats.damage * alt_dmg_scale * (is_hs ? 2.5f : 1.0f);
                             if (enemy_is_player) {
                                 out_events.player_damaged = true;
                                 out_events.player_damage += raw_dmg;
-                                out_events.player_armor_penetration = wstats.armor_pen;
+                                out_events.player_armor_penetration = cur_wstats.armor_pen;
                                 out_events.last_damage_source_g = bot.pos_g;
                                 out_events.player_attacker_bot_id = bot.id;
                                 out_events.player_attacker_team = bot.team;
                                 out_events.player_attacker_headshot = is_hs;
                                 out_events.player_attacker_name = bot.name;
-                                out_events.player_attacker_weapon = wstats.display_name;
+                                out_events.player_attacker_weapon = cur_wstats.display_name;
                                 out_events.player_attacker_weapon_classname = bot.weapon_classname;
                             } else if (enemy_bot_id >= 0) {
-                                if (damage_bot(enemy_bot_id, raw_dmg, is_hs, bot.name, wstats.display_name, out_events, wstats.armor_pen, bot.team, &col, bot.weapon_classname, bot.id, bot.pos_g)) {
+                                if (damage_bot(enemy_bot_id, raw_dmg, is_hs, bot.name, cur_wstats.display_name, out_events, cur_wstats.armor_pen, bot.team, &col, bot.weapon_classname, bot.id, bot.pos_g)) {
                                     bot.kills += 1;
                                     bot.kill_streak += 1;
                                     ai::adjust_morale(bot.ai_agent.personality(), 1);
@@ -978,10 +1144,7 @@ void CsMatchSystem::step_bots(
                         }
 
                         if (bot.clip <= 0) {
-                            bot.reload_timer = kBotReloadDurationS;
-                            bot.anim_state = CsBotAnimState::Reload;
-                            push_sound(out_events, resolve_bot_sound("items/9mmclip1.wav"), bot.pos_g, 0.75f, true);
-                            emit_ai_sound(&col, ai::SoundEvent{bot.pos_g, bot.id, bot.team, ai::SoundKind::Reload, 620.0f, ai_sim_time_s_});
+                            start_reload_or_fallback();
                         }
                         }
                         }
@@ -1004,7 +1167,10 @@ void CsMatchSystem::step_bots(
             }
         }
 
-        // 3b. Per-bot Utility AI evaluation (populates bot_debug 3 Brain Inspector top-3 scores & awareness %)
+        // 3b. Per-bot Utility AI evaluation (populates Confidence, Weapon Need, Pickup Utility & top-6 scores)
+        i32 best_scavenge_idx = -1;
+        f32 best_scavenge_score = 0.0f;
+        u16 chosen_utility_action_id = static_cast<u16>(ai::DmActionId::RoamArena);
         {
             ai::UtilityContext uctx{};
             uctx.now_s = ai_sim_time_s_;
@@ -1015,6 +1181,13 @@ void CsMatchSystem::step_bots(
             uctx.threat_proximity = has_enemy ? std::clamp(1.0f - best_enemy_dist / 1400.0f, 0.0f, 1.0f) : 0.0f;
             uctx.objective_urgency = bomb_.c4_planted ? std::clamp(1.0f - (bomb_.c4_timer_s / 45.0f), 0.35f, 1.0f) : (bot.has_c4 ? 0.85f : 0.40f);
             uctx.aggression = bot.ai_agent.personality().aggression;
+            uctx.confidence = bot.confidence.total;
+            if (deathmatch_ffa_) {
+                const f32 best_tier = dm_weapon_tier_score(select_best_dm_weapon(bot, 450.0f));
+                uctx.weapon_need = std::clamp(1.0f - best_tier, 0.0f, 1.0f);
+                best_scavenge_idx = select_best_dm_pickup_index(bot, 1100.0f, best_scavenge_score);
+                uctx.pickup_utility = std::clamp(best_scavenge_score, 0.0f, 1.0f);
+            }
             if (bot.blind_timer > 0.0f) uctx.interrupts |= ai::InterruptBits::kGrenadeIncoming;
             if (deathmatch_ffa_ && dm_hazard_monitor_.is_siren_active(dm_hazards_, ai_sim_time_s_)) {
                 uctx.interrupts |= ai::InterruptBits::kHazardShelter;
@@ -1026,24 +1199,24 @@ void CsMatchSystem::step_bots(
                 uctx.bounty_urgency = 0.95f;
             }
             const auto actions = deathmatch_ffa_ ? ai::dm_arena_actions() : ai::cs_tactical_actions();
-            (void)bot.ai_agent.brain().evaluate(uctx, actions);
+            chosen_utility_action_id = bot.ai_agent.brain().evaluate(uctx, actions).action_id;
             bot.last_awareness_pct = uctx.threat_awareness * 100.0f;
 
-            std::array<BotUtilityTop3Entry, 3> top3{};
+            std::array<BotUtilityTop3Entry, 6> top6{};
             for (const auto& act : actions) {
                 const f32 sc = ai::UtilityBrain::score_action(act, uctx, 0.0f);
-                if (sc > top3[0].score) {
-                    top3[2] = top3[1];
-                    top3[1] = top3[0];
-                    top3[0] = {act.name, sc};
-                } else if (sc > top3[1].score) {
-                    top3[2] = top3[1];
-                    top3[1] = {act.name, sc};
-                } else if (sc > top3[2].score) {
-                    top3[2] = {act.name, sc};
+                for (std::size_t k = 0; k < top6.size(); ++k) {
+                    if (sc > top6[k].score) {
+                        for (std::size_t s = top6.size() - 1u; s > k; --s) {
+                            top6[s] = top6[s - 1u];
+                        }
+                        top6[k] = {act.name, sc};
+                        break;
+                    }
                 }
             }
-            bot.top3_utility = top3;
+            bot.utility_scores = top6;
+            bot.top3_utility = {top6[0], top6[1], top6[2]};
         }
 
         // 3c. CS 1.6 Save-Weapon evaluation when retake is unwinnable
@@ -1124,9 +1297,27 @@ void CsMatchSystem::step_bots(
                     push_sound(out_events, "buttons/button3.wav", br.target_pos_g, 0.9f, true);
                 }
             } else {
+                // Live HL1 DM scavenging: actively route to needed ground weapons, ammo, medkits & HEV batteries
+                if (!has_enemy && best_scavenge_idx >= 0 && best_scavenge_score >= 0.28f &&
+                    (!coalition_member ||
+                     (dm_weapon_tier_score(select_best_dm_weapon(bot, 450.0f)) <= 0.36f &&
+                      vec_dist(bot.pos_g, dm_pickups_[static_cast<std::size_t>(best_scavenge_idx)].origin_g) <= 450.0f)) &&
+                    (chosen_utility_action_id == static_cast<u16>(ai::DmActionId::SeekPowerWeapon) ||
+                     chosen_utility_action_id == static_cast<u16>(ai::DmActionId::SeekHealthArmor) ||
+                     dm_weapon_tier_score(select_best_dm_weapon(bot, 450.0f)) <= 0.36f)) {
+                    const auto& pk = dm_pickups_[static_cast<std::size_t>(best_scavenge_idx)];
+                    bot.claimed_pickup_id = pk.entity_id;
+                    bot.tactical_intent = BotTacticalIntent::Scavenging;
+                    if (vec_dist_xy(bot.goal_g, pk.origin_g) > 44.0f) {
+                        assign_bot_goal(bot, pk.origin_g, false);
+                    }
+                } else {
+                    bot.claimed_pickup_id = -1;
+                }
+
                 // Item respawn timing: pre-position for Gauss/Gluon/RPG/100-armor (never distract active coalition sweep #42!)
                 ai::DmTrackedItem imminent{};
-                if (!has_enemy && !coalition_member &&
+                if (!has_enemy && !coalition_member && bot.claimed_pickup_id < 0 &&
                     dm_item_tracker_.find_imminent_power_item(bot.pos_g, ai_sim_time_s_, 4.5f, imminent)) {
                     if (vec_dist_xy(bot.goal_g, imminent.origin_g) > 56.0f) {
                         assign_bot_goal(bot, imminent.origin_g, false);
@@ -1203,7 +1394,7 @@ void CsMatchSystem::step_bots(
         if (bot.strafe_timer <= 0.0f) {
             bot.strafe_dir = -bot.strafe_dir;
             bot.strafe_timer = rand_range(0.55f, 1.35f);
-            if (has_enemy && !wstats.is_melee && diff_idx >= 1u && best_enemy_dist > 200.0f) {
+            if (has_enemy && !cur_wstats.is_melee && diff_idx >= 1u && best_enemy_dist > 200.0f) {
                 bot.crouching = (rand_unit() < crouch_chance);
             } else {
                 bot.crouching = false;
@@ -1263,8 +1454,38 @@ void CsMatchSystem::step_bots(
         bool nav_use_crouch_hull = false;
         bool nav_on_ladder = false;
         f32 nav_ladder_vel_z = 0.0f;
-        if (has_enemy && !wstats.is_melee) {
-            if (want_counter_strafe) {
+        if (has_enemy && !cur_wstats.is_melee) {
+            const bool reload_cover_retreat = (bot.reload_timer > 0.0f && bot.confidence.total < 0.45f);
+            const bool low_conf_retreat = (bot.confidence.total < 0.32f && best_enemy_dist < 680.0f);
+            if (reload_cover_retreat || low_conf_retreat) {
+                // Fighting retreat / reload-to-cover: backpedal away from threat toward nearest cover node
+                bot.tactical_intent = BotTacticalIntent::Retreating;
+                Vec3 away = math::sub(bot.pos_g, enemy_pos);
+                if (!ai_nav_graph_.empty()) {
+                    f32 best_cov_d = 420.0f;
+                    Vec3 best_cov_p{};
+                    bool found_cov = false;
+                    for (std::size_t ni = 0; ni < ai_nav_graph_.node_count(); ++ni) {
+                        const auto& n = ai_nav_graph_.node(static_cast<i32>(ni));
+                        if ((n.flags & ai::NavNodeFlags::kCoverSpot) == 0u) continue;
+                        const f32 dn = vec_dist(bot.pos_g, n.origin_g);
+                        if (dn > 40.0f && dn < best_cov_d &&
+                            vec_dist(n.origin_g, enemy_pos) > best_enemy_dist - 48.0f) {
+                            best_cov_d = dn;
+                            best_cov_p = n.origin_g;
+                            found_cov = true;
+                        }
+                    }
+                    if (found_cov) {
+                        away = math::sub(best_cov_p, bot.pos_g);
+                    }
+                }
+                const f32 alen = std::sqrt(away.x * away.x + away.y * away.y);
+                if (alen > 1e-3f) {
+                    wish_xy = {away.x / alen, away.y / alen, 0.0f};
+                    move_speed = bot.crouching ? 85.0f : 190.0f;
+                }
+            } else if (want_counter_strafe) {
                 wish_xy = {};
                 move_speed = 0.0f;
             } else {
@@ -1323,7 +1544,7 @@ void CsMatchSystem::step_bots(
             Vec3 target_pt = bot.goal_g;
             u16 active_edge_flags = 0u;
             Vec3 active_ladder_norm{};
-            if (has_enemy && wstats.is_melee) {
+            if (has_enemy && cur_wstats.is_melee) {
                 target_pt = enemy_pos;
             } else if (bot.nav_path_idx < bot.nav_waypoints.size()) {
                 target_pt = bot.nav_waypoints[bot.nav_path_idx].pos_g;
@@ -1381,32 +1602,57 @@ void CsMatchSystem::step_bots(
                 out_events.bot_breakable_rays_g.push_back({bot_eye, target_pt});
             }
 
-            // Smooth corner-audio / LKP pre-aim vs path look orientation (#42)
+            // Smooth corner-audio / LKP pre-aim, Corner Audio Ambush & Low-Confidence Stealth Walk
             if (!has_enemy) {
                 const auto* heard = (bot.blind_timer <= 0.0f)
                     ? bot.ai_agent.perception().strongest_recent_sound(ai_sim_time_s_, 3.0f)
                     : nullptr;
-                if (heard != nullptr) {
+                const f32 heard_dist = (heard != nullptr) ? vec_dist(bot.pos_g, heard->estimated_pos_g) : 9999.0f;
+                // Trigger brief corner ambush when confident near cover and hearing a close-range footstep/gunshot
+                if (heard != nullptr && heard_dist <= 340.0f && bot.near_cover &&
+                    bot.confidence.total >= 0.45f && bot.ambush_timer <= 0.0f && !nav_on_ladder) {
+                    bot.ambush_timer = 1.6f;
+                    bot.ambush_look_pos_g = heard->estimated_pos_g;
+                }
+                if (bot.ambush_timer > 0.0f && !nav_on_ladder) {
+                    wish_xy = {};
+                    move_speed = 0.0f;
+                    bot.tactical_intent = BotTacticalIntent::Ambushing;
                     bot.ai_agent.motor().step_aim(
                         bot.ai_agent.personality(), bot_eye,
-                        {heard->estimated_pos_g.x, heard->estimated_pos_g.y, heard->estimated_pos_g.z + 14.0f},
+                        {bot.ambush_look_pos_g.x, bot.ambush_look_pos_g.y, bot.ambush_look_pos_g.z + 14.0f},
                         0.0f, 0.0f, safe_dt, bot.ai_agent.rng_state()
                     );
                     bot.yaw_rad = bot.ai_agent.motor().yaw_deg() * (math::kPi / 180.0f);
-                } else if (bot.investigate_timer > 0.0f && vec_dist_xy(bot.pos_g, bot.investigate_pos_g) > 24.0f) {
-                    bot.ai_agent.motor().step_aim(
-                        bot.ai_agent.personality(), bot_eye,
-                        {bot.investigate_pos_g.x, bot.investigate_pos_g.y, bot.investigate_pos_g.z + 14.0f},
-                        0.0f, 0.0f, safe_dt, bot.ai_agent.rng_state()
-                    );
-                    bot.yaw_rad = bot.ai_agent.motor().yaw_deg() * (math::kPi / 180.0f);
-                } else if (len_xy > 1e-3f) {
-                    const Vec3 look_pt{target_pt.x, target_pt.y, bot_eye.z};
-                    bot.ai_agent.motor().step_aim(
-                        bot.ai_agent.personality(), bot_eye, look_pt,
-                        0.0f, 0.0f, safe_dt, bot.ai_agent.rng_state()
-                    );
-                    bot.yaw_rad = bot.ai_agent.motor().yaw_deg() * (math::kPi / 180.0f);
+                } else {
+                    if (bot.confidence.total < 0.40f && !nav_on_ladder && !nav_use_crouch_hull &&
+                        (bot.investigate_timer > 0.0f || heard_dist <= 440.0f)) {
+                        bot.stealth_walking = true;
+                        move_speed = std::min(move_speed, 115.0f);
+                        bot.tactical_intent = BotTacticalIntent::Stealth;
+                    }
+                    if (heard != nullptr) {
+                        bot.ai_agent.motor().step_aim(
+                            bot.ai_agent.personality(), bot_eye,
+                            {heard->estimated_pos_g.x, heard->estimated_pos_g.y, heard->estimated_pos_g.z + 14.0f},
+                            0.0f, 0.0f, safe_dt, bot.ai_agent.rng_state()
+                        );
+                        bot.yaw_rad = bot.ai_agent.motor().yaw_deg() * (math::kPi / 180.0f);
+                    } else if (bot.investigate_timer > 0.0f && vec_dist_xy(bot.pos_g, bot.investigate_pos_g) > 24.0f) {
+                        bot.ai_agent.motor().step_aim(
+                            bot.ai_agent.personality(), bot_eye,
+                            {bot.investigate_pos_g.x, bot.investigate_pos_g.y, bot.investigate_pos_g.z + 14.0f},
+                            0.0f, 0.0f, safe_dt, bot.ai_agent.rng_state()
+                        );
+                        bot.yaw_rad = bot.ai_agent.motor().yaw_deg() * (math::kPi / 180.0f);
+                    } else if (len_xy > 1e-3f) {
+                        const Vec3 look_pt{target_pt.x, target_pt.y, bot_eye.z};
+                        bot.ai_agent.motor().step_aim(
+                            bot.ai_agent.personality(), bot_eye, look_pt,
+                            0.0f, 0.0f, safe_dt, bot.ai_agent.rng_state()
+                        );
+                        bot.yaw_rad = bot.ai_agent.motor().yaw_deg() * (math::kPi / 180.0f);
+                    }
                 }
             }
 
@@ -1472,8 +1718,8 @@ void CsMatchSystem::step_bots(
         if (move_speed > 1.0f) {
             bot.anim_phase = std::fmod(bot.anim_phase + safe_dt * (move_speed / 65.0f), 1000.0f);
         }
-        // Emit running footstep audio into AI hearing bus when moving un-crouched above silent walk speed (#42)
-        if (!bot.crouching && !nav_on_ladder && move_speed >= 150.0f &&
+        // Emit running footstep audio into AI hearing bus when moving un-crouched & non-stealth above silent walk speed (#42)
+        if (!bot.crouching && !bot.stealth_walking && !nav_on_ladder && move_speed >= 150.0f &&
             vec_dist_xy(bot.pos_g, bot.last_pos_g) > 60.0f * safe_dt) {
             bot.footstep_emit_timer -= safe_dt;
             if (bot.footstep_emit_timer <= 0.0f) {

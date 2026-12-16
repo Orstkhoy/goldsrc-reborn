@@ -9,6 +9,7 @@
 #include "gsr/world/weapons.hpp"
 
 #include <array>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -308,6 +309,15 @@ public:
         std::string target;
     };
     [[nodiscard]] const std::vector<PickupItem>& pickups() const noexcept { return pickups_; }
+    // Attempts to collect one available ground pickup within collect_radius for an AI actor.
+    // Marks the pickup on its 20s respawn timer, collapses its 3D mesh, emits spatial audio,
+    // and returns true if collected.
+    bool try_collect_pickup_for_actor(
+        Vec3 actor_origin_goldsrc,
+        const std::function<bool(const PickupItem&)>& wants_pickup,
+        PickupItem& out_collected,
+        f32 collect_radius = 48.0f
+    );
     [[nodiscard]] u32 intact_breakable_count() const noexcept;
     [[nodiscard]] bool has_nearby_usable() const noexcept { return has_nearby_usable_; }
     [[nodiscard]] MoverState entity_state_by_targetname(std::string_view targetname) const noexcept;

@@ -186,7 +186,49 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                 const Vec3 p_g = player_.origin_goldsrc();
                 const Vec3 p_eye_g = physics::BspCollisionWorld::yup_to_goldsrc(player_.eye_position_yup());
                 world::CsMatchEvents mev{};
+                {
+                    std::vector<ai::PickupView> dm_pks;
+                    const auto& w_pickups = world_sim_.pickups();
+                    dm_pks.reserve(w_pickups.size());
+                    for (std::size_t pi = 0; pi < w_pickups.size(); ++pi) {
+                        const auto& pk = w_pickups[pi];
+                        ai::PickupView pv{};
+                        pv.entity_id = static_cast<i32>(pi);
+                        pv.origin_g = pk.origin_goldsrc;
+                        pv.available = (pk.respawn_timer <= 0.0f);
+                        pv.is_charger = false;
+                        pv.respawn_remaining_s = pk.respawn_timer;
+                        if (pk.kind == world::PickupKind::Health) {
+                            pv.health_value = static_cast<f32>(pk.amount);
+                        } else if (pk.kind == world::PickupKind::Battery || pk.kind == world::PickupKind::Suit) {
+                            pv.armor_value = static_cast<f32>(pk.amount);
+                        } else if (pk.kind == world::PickupKind::Weapon) {
+                            pv.weapon_slot = static_cast<u8>(pk.weapon);
+                            pv.is_ammo = false;
+                            pv.weapon_value = world::CsMatchSystem::dm_weapon_tier_score(pk.weapon) * 50.0f;
+                        } else if (pk.kind == world::PickupKind::Ammo || pk.kind == world::PickupKind::Mp5GrenadeAmmo) {
+                            pv.weapon_slot = static_cast<u8>(pk.weapon);
+                            pv.is_ammo = true;
+                            pv.ammo_value = static_cast<f32>(pk.amount);
+                        }
+                        dm_pks.push_back(pv);
+                    }
+                    cs_match_.set_dm_pickups(std::move(dm_pks));
+                }
                 cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, false, false, dt, mev);
+                for (std::size_t bi = 0; bi < cs_match_.bots().size(); ++bi) {
+                    const auto& b = cs_match_.bots()[bi];
+                    if (!b.alive) continue;
+                    world::WorldSimulation::PickupItem collected{};
+                    if (world_sim_.try_collect_pickup_for_actor(
+                            b.pos_g,
+                            [&](const world::WorldSimulation::PickupItem& item) {
+                                return cs_match_.bot_needs_dm_pickup(bi, item.kind, item.weapon);
+                            },
+                            collected)) {
+                        (void)cs_match_.apply_dm_pickup_to_bot(bi, collected.kind, collected.weapon, collected.amount);
+                    }
+                }
                 apply_cs_match_events(mev);
             }
             step_projectiles(dt, physics::BspCollisionWorld::yup_to_goldsrc(player_.eye_position_yup()), {1.0f, 0.0f, 0.0f});
@@ -574,7 +616,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                 const Vec3 p_g = player_.origin_goldsrc();
                 const Vec3 p_eye_g = physics::BspCollisionWorld::yup_to_goldsrc(eye_yup);
                 world::CsMatchEvents mev{};
-                // v0.10.0 Phase 3: Sync live HL1 DM pickups & player stats for item routing + Bounty Coalition
+                // v0.10.3: Sync live HL1 DM pickups (with WeaponId slot, ammo flag & respawn timer) + player stats
                 {
                     std::vector<ai::PickupView> dm_pks;
                     const auto& w_pickups = world_sim_.pickups();
@@ -586,10 +628,20 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                         pv.origin_g = pk.origin_goldsrc;
                         pv.available = (pk.respawn_timer <= 0.0f);
                         pv.is_charger = false;
-                        if (pk.kind == world::PickupKind::Health) pv.health_value = static_cast<f32>(pk.amount);
-                        else if (pk.kind == world::PickupKind::Battery || pk.kind == world::PickupKind::Suit) pv.armor_value = static_cast<f32>(pk.amount);
-                        else if (pk.kind == world::PickupKind::Weapon) pv.weapon_value = 40.0f;
-                        else pv.ammo_value = static_cast<f32>(pk.amount);
+                        pv.respawn_remaining_s = pk.respawn_timer;
+                        if (pk.kind == world::PickupKind::Health) {
+                            pv.health_value = static_cast<f32>(pk.amount);
+                        } else if (pk.kind == world::PickupKind::Battery || pk.kind == world::PickupKind::Suit) {
+                            pv.armor_value = static_cast<f32>(pk.amount);
+                        } else if (pk.kind == world::PickupKind::Weapon) {
+                            pv.weapon_slot = static_cast<u8>(pk.weapon);
+                            pv.is_ammo = false;
+                            pv.weapon_value = world::CsMatchSystem::dm_weapon_tier_score(pk.weapon) * 50.0f;
+                        } else if (pk.kind == world::PickupKind::Ammo || pk.kind == world::PickupKind::Mp5GrenadeAmmo) {
+                            pv.weapon_slot = static_cast<u8>(pk.weapon);
+                            pv.is_ammo = true;
+                            pv.ammo_value = static_cast<f32>(pk.amount);
+                        }
                         dm_pks.push_back(pv);
                     }
                     cs_match_.set_dm_pickups(std::move(dm_pks));
@@ -599,6 +651,15 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                 for (std::size_t bi = 0; bi < cs_match_.bots().size(); ++bi) {
                     const auto& b = cs_match_.bots()[bi];
                     if (!b.alive) continue;
+                    world::WorldSimulation::PickupItem collected{};
+                    if (world_sim_.try_collect_pickup_for_actor(
+                            b.pos_g,
+                            [&](const world::WorldSimulation::PickupItem& item) {
+                                return cs_match_.bot_needs_dm_pickup(bi, item.kind, item.weapon);
+                            },
+                            collected)) {
+                        (void)cs_match_.apply_dm_pickup_to_bot(bi, collected.kind, collected.weapon, collected.amount);
+                    }
                     if (const auto tp = world_sim_.check_teleport_overlap(b.pos_g)) {
                         cs_match_.teleport_bot(bi, tp->first, tp->second);
                     }

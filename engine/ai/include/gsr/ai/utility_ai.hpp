@@ -35,6 +35,16 @@ inline constexpr u32 kHazardShelter   = 1u << 4;
 inline constexpr u32 kBountyActivated = 1u << 5;
 } // namespace InterruptBits
 
+struct BotConfidenceBreakdown {
+    f32 vitals = 0.0f;         // -0.25..+0.25 (HP + HEV)
+    f32 weapon = 0.0f;         // -0.22..+0.25 (weapon tier + ammo reserve)
+    f32 allies = 0.0f;         // -0.25..+0.20 (outnumbered vs ally/coalition support)
+    f32 terrain = 0.0f;        // -0.15..+0.15 (cover/high-ground vs exposure/danger)
+    f32 momentum = 0.0f;       // -0.18..+0.15 (morale + recent damage panic)
+    f32 total = 0.50f;         // Final clamped confidence [0.05..0.98]
+    bool override_active = false;
+};
+
 struct UtilityContext {
     f32 now_s = 0.0f;
     f32 health_norm = 1.0f;
@@ -46,6 +56,8 @@ struct UtilityContext {
     f32 pickup_utility = 0.0f;    // 0..1 (DM item routing score)
     f32 bounty_urgency = 0.0f;    // 0..1 (HL1 DM Bounty Coalition target priority)
     f32 aggression = 0.5f;
+    f32 confidence = 0.5f;        // 0..1 (dynamic moment-to-moment tactical confidence)
+    f32 weapon_need = 0.0f;       // 0..1 (higher when pistol/melee-only or low reserve ammo)
     u32 interrupts = InterruptBits::kNone;
 };
 

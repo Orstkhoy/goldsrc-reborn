@@ -80,6 +80,9 @@ struct PickupView {
     f32 armor_value = 0.0f;
     f32 weapon_value = 0.0f;
     f32 ammo_value = 0.0f;
+    u8 weapon_slot = 255u;         // Matches world::WeaponId (0..10), or 255 if non-weapon/non-ammo
+    bool is_ammo = false;          // True for ammo_* boxes vs weapon_* pickups
+    f32 respawn_remaining_s = 0.0f;
 };
 
 struct RayTraceResult {
