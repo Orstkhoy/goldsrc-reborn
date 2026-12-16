@@ -1688,21 +1688,21 @@ void test_v0103_hazard_course_bridge_lights_range() {
 
         // Hold [E] facing the wheel from 95u away (tests expanded 118u AABB reach)
         const Vec3 eye_y = physics::BspCollisionWorld::goldsrc_to_yup({-55.0f, 0.0f, 40.0f});
-        sim.step({-55.0f, 0.0f, 12.0f}, eye_y, {1.0f, 0.0f, 0.0f}, true, 0.1f);
+        sim.step({-55.0f, 0.0f, 12.0f}, eye_y, {1.0f, 0.0f, 0.0f}, true, 0.05f);
         const f32 after_first_step = sim.entity_yaw_by_targetname("spin_bridge");
         expect(after_first_step > 1.25f && after_first_step < initial_yaw,
                "v0.10.3 (#46): First wheel turn smoothly rotates START_OPEN bridge without snapping to 0");
 
-        // Hold [E] for 1.1s total to turn bridge all the way to aligned (0 deg)
-        for (int i = 0; i < 11; ++i) {
-            sim.step({-55.0f, 0.0f, 12.0f}, eye_y, {1.0f, 0.0f, 0.0f}, true, 0.1f);
+        // Hold [E] for 1.1s total (22 * 0.05s; WorldSimulation::step clamps dt <= 0.05s) to align bridge to 0 deg
+        for (int i = 0; i < 22; ++i) {
+            sim.step({-55.0f, 0.0f, 12.0f}, eye_y, {1.0f, 0.0f, 0.0f}, true, 0.05f);
         }
         expect(std::abs(sim.entity_yaw_by_targetname("spin_bridge")) < 0.02f,
                "v0.10.3 (#46): Holding [E] aligns spinning bridge smoothly to 0 degrees");
 
-        // Release [E] and wait 6 seconds (> door wait=4s): wheel-driven bridge must stay aligned!
-        for (int i = 0; i < 60; ++i) {
-            sim.step({-55.0f, 0.0f, 12.0f}, eye_y, {1.0f, 0.0f, 0.0f}, false, 0.1f);
+        // Release [E] and wait 6 seconds (120 * 0.05s > door wait=4s): wheel-driven bridge must stay aligned!
+        for (int i = 0; i < 120; ++i) {
+            sim.step({-55.0f, 0.0f, 12.0f}, eye_y, {1.0f, 0.0f, 0.0f}, false, 0.05f);
         }
         expect(std::abs(sim.entity_yaw_by_targetname("spin_bridge")) < 0.02f,
                "v0.10.3 (#46): Wheel-driven bridge holds position and never auto-closes while player crosses");
