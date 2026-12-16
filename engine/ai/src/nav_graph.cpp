@@ -306,8 +306,11 @@ void NavGraph::build_from_bsp(
         out_crouch_only = false;
         static constexpr f32 kSeedH1Offsets[4] = {24.0f, 44.0f, 12.0f, 2.0f};
         static constexpr f32 kStepH1Offsets[4] = {20.0f, 40.0f, 8.0f, 2.0f};
-        static constexpr f32 kSeedH3Offsets[3] = {24.0f, 12.0f, 2.0f};
-        static constexpr f32 kStepH3Offsets[4] = {16.0f, 32.0f, 6.0f, 1.0f};
+        // Hull-3 (-18..+18) probes relative to canonical standing center p.z (floor + 36):
+        // -18u aligns directly with same-floor ducts, +18/+34u discovers raised wall vents,
+        // and -32u discovers slightly recessed crawlspaces.
+        static constexpr f32 kSeedH3Offsets[5] = {6.0f, -18.0f, -6.0f, 18.0f, -32.0f};
+        static constexpr f32 kStepH3Offsets[5] = {-18.0f, -6.0f, 18.0f, 34.0f, -32.0f};
 
         bool floor_ok = false;
         Vec3 floor_pos = p;
@@ -330,15 +333,18 @@ void NavGraph::build_from_bsp(
 
         if (!floor_ok) {
             const f32* h3_offs = is_seed ? kSeedH3Offsets : kStepH3Offsets;
-            const int h3_cnt = is_seed ? 3 : 4;
+            constexpr int h3_cnt = 5;
             for (int i = 0; i < h3_cnt; ++i) {
                 const Vec3 start{p.x, p.y, p.z + h3_offs[i]};
                 const Vec3 end{p.x, p.y, p.z - 160.0f};
                 const auto tr3 = world.trace_hull(start, end, 3u);
                 if (!tr3.start_solid && !tr3.all_solid && tr3.fraction < 1.0f && tr3.plane_normal.z >= 0.7f) {
-                    if (is_seed || (tr3.end_pos.z - p.z) <= 54.0f) {
+                    // Normalize Hull-3 floor (floor_z + 18) into canonical standing center (floor_z + 36)
+                    // so standing-to-crouch transitions on a flat floor have dz == 0 with zero 18u snag!
+                    const Vec3 canonical{tr3.end_pos.x, tr3.end_pos.y, tr3.end_pos.z + 18.0f};
+                    if (is_seed || (canonical.z - p.z) <= 54.0f) {
                         floor_ok = true;
-                        floor_pos = tr3.end_pos;
+                        floor_pos = canonical;
                         floor_crouch = true;
                         break;
                     }
@@ -376,14 +382,18 @@ void NavGraph::build_from_bsp(
     };
 
     // Ceiling-aware GoldSrc step/walk/jump/drop hull sweep used by both BFS expansion and edge linking.
+    // Both a and b are canonical standing centers (floor_z + 36); Hull-3 shifts down -18u into crouch space.
     auto can_sweep_between = [&](Vec3 a, Vec3 b, u32 hull, u16& out_dyn_flags) -> bool {
         out_dyn_flags = NavEdgeFlags::kNone;
-        const f32 dz = b.z - a.z;
+        const f32 z_shift = (hull == 3u) ? -18.0f : 0.0f;
+        const Vec3 sa{a.x, a.y, a.z + z_shift};
+        const Vec3 sb{b.x, b.y, b.z + z_shift};
+        const f32 dz = sb.z - sa.z;
 
         if (dz <= 18.0f && dz >= -18.0f) {
-            // 1. Direct low sweep (+2u) clears all 74u+ indoor doorways, flat floors, ramps, and walkable glass.
+            // 1. Direct low sweep (+2u) clears all 74u+ doorways (Hull-1) and 38u+ vents/ducts (Hull-3).
             u16 dflags = NavEdgeFlags::kNone;
-            const auto tr = world.trace_hull({a.x, a.y, a.z + 2.0f}, {b.x, b.y, b.z + 2.0f}, hull);
+            const auto tr = world.trace_hull({sa.x, sa.y, sa.z + 2.0f}, {sb.x, sb.y, sb.z + 2.0f}, hull);
             const bool dyn_ok = (tr.fraction < 0.96f) && classify_dynamic_hit(tr.hit_entity_id, dflags);
             if (!tr.start_solid && !tr.all_solid && (tr.fraction >= 0.96f || dyn_ok)) {
                 out_dyn_flags = dflags;
@@ -391,12 +401,12 @@ void NavGraph::build_from_bsp(
             }
 
             // 2. Step-up sweep (up to +18u) clears stairs, curbs, and raised walkable glass/grate lips.
-            const auto up_a = world.trace_hull({a.x, a.y, a.z + 1.0f}, {a.x, a.y, a.z + 18.0f}, hull);
+            const auto up_a = world.trace_hull({sa.x, sa.y, sa.z + 1.0f}, {sa.x, sa.y, sa.z + 18.0f}, hull);
             if (!up_a.start_solid && !up_a.all_solid && up_a.fraction >= 0.75f) {
                 const f32 lift_a_z = up_a.end_pos.z;
-                const f32 lift_b_z = std::max(b.z + 2.0f, std::min(b.z + 18.0f, lift_a_z + std::max(0.0f, dz)));
+                const f32 lift_b_z = std::max(sb.z + 2.0f, std::min(sb.z + 18.0f, lift_a_z + std::max(0.0f, dz)));
                 u16 dflags2 = NavEdgeFlags::kNone;
-                const auto tr2 = world.trace_hull({a.x, a.y, lift_a_z}, {b.x, b.y, lift_b_z}, hull);
+                const auto tr2 = world.trace_hull({sa.x, sa.y, lift_a_z}, {sb.x, sb.y, lift_b_z}, hull);
                 const bool dyn_ok2 = (tr2.fraction < 0.96f) && classify_dynamic_hit(tr2.hit_entity_id, dflags2);
                 if (!tr2.start_solid && !tr2.all_solid && (tr2.fraction >= 0.96f || dyn_ok2)) {
                     out_dyn_flags = dflags2;
@@ -407,14 +417,14 @@ void NavGraph::build_from_bsp(
         }
 
         if (dz > 18.0f) {
-            // Jump / crouch-jump up: check headroom first, then sweep horizontally onto destination ledge.
+            // Jump / crouch-jump up: check headroom first, then sweep horizontally onto destination ledge or raised vent.
             const f32 need_lift = dz + 4.0f;
-            const auto up_a = world.trace_hull({a.x, a.y, a.z + 1.0f}, {a.x, a.y, a.z + need_lift}, hull);
+            const auto up_a = world.trace_hull({sa.x, sa.y, sa.z + 1.0f}, {sa.x, sa.y, sa.z + need_lift}, hull);
             if (up_a.start_solid || up_a.all_solid || up_a.fraction < 0.85f) {
                 return false;
             }
             u16 dflags = NavEdgeFlags::kNone;
-            const auto tr = world.trace_hull({a.x, a.y, up_a.end_pos.z}, {b.x, b.y, b.z + 4.0f}, hull);
+            const auto tr = world.trace_hull({sa.x, sa.y, up_a.end_pos.z}, {sb.x, sb.y, sb.z + 4.0f}, hull);
             const bool dyn_ok = (tr.fraction < 0.96f) && classify_dynamic_hit(tr.hit_entity_id, dflags);
             if (!tr.start_solid && !tr.all_solid && (tr.fraction >= 0.96f || dyn_ok)) {
                 out_dyn_flags = dflags;
@@ -425,11 +435,11 @@ void NavGraph::build_from_bsp(
 
         // Safe drop (dz < -18u): check horizontal clearance out from ledge, then vertical drop.
         u16 dflags_h = NavEdgeFlags::kNone;
-        const auto tr_h = world.trace_hull({a.x, a.y, a.z + 4.0f}, {b.x, b.y, a.z + 4.0f}, hull);
+        const auto tr_h = world.trace_hull({sa.x, sa.y, sa.z + 4.0f}, {sb.x, sb.y, sa.z + 4.0f}, hull);
         const bool dyn_h = (tr_h.fraction < 0.96f) && classify_dynamic_hit(tr_h.hit_entity_id, dflags_h);
         if (!tr_h.start_solid && !tr_h.all_solid && (tr_h.fraction >= 0.96f || dyn_h)) {
             u16 dflags_v = NavEdgeFlags::kNone;
-            const auto tr_v = world.trace_hull({b.x, b.y, a.z + 4.0f}, {b.x, b.y, b.z + 4.0f}, hull);
+            const auto tr_v = world.trace_hull({sb.x, sb.y, sa.z + 4.0f}, {sb.x, sb.y, sb.z + 4.0f}, hull);
             const bool dyn_v = (tr_v.fraction < 0.96f) && classify_dynamic_hit(tr_v.hit_entity_id, dflags_v);
             if (!tr_v.start_solid && !tr_v.all_solid && (tr_v.fraction >= 0.96f || dyn_v)) {
                 out_dyn_flags = static_cast<u16>(dflags_h | dflags_v);
@@ -439,7 +449,7 @@ void NavGraph::build_from_bsp(
 
         // Fallback for steep downward stairs/ramps under low ceilings.
         u16 dflags_d = NavEdgeFlags::kNone;
-        const auto tr_d = world.trace_hull({a.x, a.y, a.z + 4.0f}, {b.x, b.y, b.z + 4.0f}, hull);
+        const auto tr_d = world.trace_hull({sa.x, sa.y, sa.z + 4.0f}, {sb.x, sb.y, sb.z + 4.0f}, hull);
         const bool dyn_d = (tr_d.fraction < 0.96f) && classify_dynamic_hit(tr_d.hit_entity_id, dflags_d);
         if (!tr_d.start_solid && !tr_d.all_solid && (tr_d.fraction >= 0.96f || dyn_d)) {
             out_dyn_flags = dflags_d;
@@ -451,20 +461,24 @@ void NavGraph::build_from_bsp(
     // Nudge floor-grounded nodes away from tight walls/corners so bots don't scrape geometry.
     auto nudge_corner_clearance = [&](Vec3 grounded, bool crouch_only) -> Vec3 {
         const u32 hull = crouch_only ? 3u : 1u;
+        const f32 z_shift = crouch_only ? -18.0f : 0.0f;
+        const Vec3 phys{grounded.x, grounded.y, grounded.z + z_shift};
         // Preserve ladder proximity so nodes beside func_ladder stay within the ladder touch envelope.
-        if (world.is_touching_ladder(grounded, hull)) {
+        if (world.is_touching_ladder(phys, hull)) {
             return grounded;
         }
-        f32 lift_z = grounded.z + 18.0f;
-        const auto head_tr = world.trace_hull(
-            {grounded.x, grounded.y, grounded.z + 1.0f},
-            {grounded.x, grounded.y, grounded.z + 18.0f},
-            hull
-        );
-        if (head_tr.start_solid || head_tr.all_solid || head_tr.fraction < 0.5f) {
-            lift_z = grounded.z + 2.0f;
+        f32 lift_z = phys.z + (crouch_only ? 2.0f : 18.0f);
+        if (!crouch_only) {
+            const auto head_tr = world.trace_hull(
+                {phys.x, phys.y, phys.z + 1.0f},
+                {phys.x, phys.y, phys.z + 18.0f},
+                hull
+            );
+            if (head_tr.start_solid || head_tr.all_solid || head_tr.fraction < 0.5f) {
+                lift_z = phys.z + 2.0f;
+            }
         }
-        const Vec3 lift{grounded.x, grounded.y, lift_z};
+        const Vec3 lift{phys.x, phys.y, lift_z};
         static constexpr f32 kAxes[2][2] = {{1.0f, 0.0f}, {0.0f, 1.0f}};
         Vec3 nudged = grounded;
 
@@ -502,7 +516,10 @@ void NavGraph::build_from_bsp(
         NavNode n{};
         n.origin_g = grounded;
         if (crouch_only) n.flags |= NavNodeFlags::kCrouchOnly;
-        const i32 contents = world.point_contents(grounded, 1u);
+        const i32 contents = world.point_contents(
+            {grounded.x, grounded.y, grounded.z + (crouch_only ? -18.0f : 0.0f)},
+            crouch_only ? 3u : 1u
+        );
         if (contents == physics::kContentsLava || contents == physics::kContentsSlime) {
             n.flags |= NavNodeFlags::kHazard;
         }
@@ -711,14 +728,25 @@ void NavGraph::build_from_bsp(
             bool crouch_only = false;
             auto [ok, raw_grounded] = ground_probe(cand, crouch_only, false);
             if (!ok) {
-                // If cand landed inside a closed func_door or breakable window/vent, step past its thickness.
+                // If cand landed inside a closed func_door or breakable window/vent grate, step past its thickness.
                 u16 door_chk_flags = NavEdgeFlags::kNone;
-                const auto tr_chk = world.trace_hull(
-                    {cur_pos.x, cur_pos.y, cur_pos.z + 4.0f},
-                    {cand.x, cand.y, cand.z + 4.0f},
+                const f32 chk_z_shift = cur_crouch ? -18.0f : 0.0f;
+                auto tr_chk = world.trace_hull(
+                    {cur_pos.x, cur_pos.y, cur_pos.z + chk_z_shift + 4.0f},
+                    {cand.x, cand.y, cand.z + chk_z_shift + 4.0f},
                     cur_crouch ? 3u : 1u
                 );
-                if (tr_chk.fraction < 0.96f && classify_dynamic_hit(tr_chk.hit_entity_id, door_chk_flags)) {
+                bool hit_dyn = (tr_chk.fraction < 0.96f && classify_dynamic_hit(tr_chk.hit_entity_id, door_chk_flags));
+                if (!hit_dyn && !cur_crouch) {
+                    // Retry with Hull-3 at crouch height so breakable grates inside low 40u vents are discovered!
+                    const auto tr_chk3 = world.trace_hull(
+                        {cur_pos.x, cur_pos.y, cur_pos.z - 16.0f},
+                        {cand.x, cand.y, cand.z - 16.0f},
+                        3u
+                    );
+                    hit_dyn = (tr_chk3.fraction < 0.96f && classify_dynamic_hit(tr_chk3.hit_entity_id, door_chk_flags));
+                }
+                if (hit_dyn) {
                     const Vec3 cand_past{
                         cur_pos.x + d[0] * (step + 32.0f),
                         cur_pos.y + d[1] * (step + 32.0f),

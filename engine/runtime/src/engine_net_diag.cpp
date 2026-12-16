@@ -1269,6 +1269,11 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                     seq = bmdl->seq_idle;
                     break;
             }
+            if (bot.crouching && bot.anim_state != world::CsBotAnimState::Dead &&
+                bot.anim_state != world::CsBotAnimState::Plant &&
+                bot.anim_state != world::CsBotAnimState::Defuse) {
+                seq = bmdl->seq_crouch;
+            }
             drew_mdl = emit_animated_mdl(bmdl, feet_y, bot.yaw_rad, seq, anim_t);
         }
         if (!drew_mdl && bot.alive) {
@@ -1276,7 +1281,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             const f32 yaw_box = bot.yaw_rad - (math::kPi * 0.5f);
             const f32 body_u0 = (bot.team == world::kCsTeamCT) ? 0.54f : 0.04f;
             const f32 body_u1 = (bot.team == world::kCsTeamCT) ? 0.72f : 0.22f;
-            const f32 crouch_s = bot.crouching ? 0.68f : 1.0f;
+            const f32 crouch_s = bot.crouching ? 0.52f : 1.0f;
             const f32 leg_sw = (bot.anim_state == world::CsBotAnimState::Run) ? std::sin(bot.anim_phase * 8.0f) * 3.0f : 0.0f;
             emit_box(feet_y, yaw_box, {-8.5f, 0.0f, -4.5f + leg_sw}, {-2.0f, 30.0f * crouch_s, 4.5f + leg_sw}, 0.28f, 0.46f);
             emit_box(feet_y, yaw_box, { 2.0f, 0.0f, -4.5f - leg_sw}, { 8.5f, 30.0f * crouch_s, 4.5f - leg_sw}, 0.28f, 0.46f);
@@ -1294,7 +1299,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                 const f32 cy = std::cos(bot.yaw_rad);
                 const f32 sy = std::sin(bot.yaw_rad);
                 // Forward in Y-up is (cy, 0, -sy); right is (sy, 0, cy)
-                const f32 hand_y = feet_y.y + (bot.crouching ? 29.0f : 44.0f);
+                const f32 hand_y = feet_y.y + (bot.crouching ? 22.0f : 44.0f);
                 const Vec3 hand_pos{
                     feet_y.x + cy * 11.0f + sy * 6.5f,
                     hand_y,

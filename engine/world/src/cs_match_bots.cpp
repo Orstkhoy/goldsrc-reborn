@@ -574,7 +574,11 @@ void CsMatchSystem::step_bots(
         if (bot.ambush_timer > 0.0f) {
             bot.ambush_timer = std::max(0.0f, bot.ambush_timer - safe_dt);
         }
+        if (bot.crouch_jump_hold_timer > 0.0f) {
+            bot.crouch_jump_hold_timer = std::max(0.0f, bot.crouch_jump_hold_timer - safe_dt);
+        }
         bot.stealth_walking = false;
+        bot.forced_crouch_ceiling = false;
 
         // 1. Unified 10 Hz staggered PerceptionSystem vision (strict forward elliptical FOV — fixes #42 rear-vision bug!)
         const f32 eye_z_off = bot.crouching ? 12.0f : kEyeHeightOffset;
@@ -1451,10 +1455,16 @@ void CsMatchSystem::step_bots(
 
         Vec3 wish_xy{};
         f32 move_speed = 210.0f;
-        bool nav_use_crouch_hull = false;
+        bool nav_use_crouch_hull = (bot.crouch_jump_hold_timer > 0.0f);
+        if (nav_use_crouch_hull) {
+            bot.crouching = true;
+        }
         bool nav_on_ladder = false;
         f32 nav_ladder_vel_z = 0.0f;
         if (has_enemy && !cur_wstats.is_melee) {
+            const bool combat_crouch_hull = bot.crouching || nav_use_crouch_hull;
+            const u32 side_hull = combat_crouch_hull ? 3u : 1u;
+            const f32 side_z = bot.pos_g.z + (combat_crouch_hull ? -18.0f : 0.0f);
             const bool reload_cover_retreat = (bot.reload_timer > 0.0f && bot.confidence.total < 0.45f);
             const bool low_conf_retreat = (bot.confidence.total < 0.32f && best_enemy_dist < 680.0f);
             if (reload_cover_retreat || low_conf_retreat) {
@@ -1499,26 +1509,30 @@ void CsMatchSystem::step_bots(
                 move_speed = bot.crouching ? 65.0f : 135.0f;
 
                 if (col.valid()) {
+                    const Vec3 side_start{bot.pos_g.x, bot.pos_g.y, side_z};
                     const Vec3 side_probe{
                         bot.pos_g.x + wish_xy.x * 42.0f,
                         bot.pos_g.y + wish_xy.y * 42.0f,
-                        bot.pos_g.z
+                        side_z
                     };
-                    if (col.trace_hull(bot.pos_g, side_probe, 1u).fraction < 0.75f) {
+                    if (col.trace_hull(side_start, side_probe, side_hull).fraction < 0.75f) {
                         bot.strafe_dir = -bot.strafe_dir;
                         wish_xy = {-ny * bot.strafe_dir, nx * bot.strafe_dir, 0.0f};
                         const Vec3 opp_probe{
                             bot.pos_g.x + wish_xy.x * 42.0f,
                             bot.pos_g.y + wish_xy.y * 42.0f,
-                            bot.pos_g.z
+                            side_z
                         };
-                        if (col.trace_hull(bot.pos_g, opp_probe, 1u).fraction < 0.75f) {
+                        if (col.trace_hull(side_start, opp_probe, side_hull).fraction < 0.75f) {
                             wish_xy = {};
                             move_speed = 0.0f;
                         }
                     }
                 }
             }
+            }
+            if (bot.crouching) {
+                nav_use_crouch_hull = true;
             }
         } else {
             // Advance along A* nav_waypoints preserving NavEdgeFlags (Rule 2)
@@ -1561,23 +1575,32 @@ void CsMatchSystem::step_bots(
                 wish_xy = {to_g.x / len_xy, to_g.y / len_xy, 0.0f};
             }
 
-            // Execute NavEdgeFlags: Hull-3 crouch vents, vertical ladders, +use doors/platforms, breakables
-            if ((active_edge_flags & ai::NavEdgeFlags::kCrouch) != 0u) {
+            // Execute NavEdgeFlags: Proactive Hull-3 crouch lookahead into vents/ducts, ladders, +use doors, breakables
+            bool lookahead_crouch = ((active_edge_flags & ai::NavEdgeFlags::kCrouch) != 0u);
+            if (!lookahead_crouch && bot.nav_path_idx + 1u < bot.nav_waypoints.size()) {
+                const auto& next_wp = bot.nav_waypoints[bot.nav_path_idx + 1u];
+                if ((next_wp.edge_flags & ai::NavEdgeFlags::kCrouch) != 0u &&
+                    vec_dist_xy(bot.pos_g, target_pt) <= 88.0f) {
+                    lookahead_crouch = true;
+                }
+            }
+            if (!lookahead_crouch && col.valid() && (std::abs(wish_xy.x) > 1e-3f || std::abs(wish_xy.y) > 1e-3f)) {
+                // Proactive overhang detection: if standing Hull-1 is blocked ahead but crouched Hull-3 fits, duck!
+                const Vec3 h1_end{bot.pos_g.x + wish_xy.x * 42.0f, bot.pos_g.y + wish_xy.y * 42.0f, bot.pos_g.z + 2.0f};
+                const auto tr_h1 = col.trace_hull({bot.pos_g.x, bot.pos_g.y, bot.pos_g.z + 2.0f}, h1_end, 1u);
+                if (tr_h1.fraction < 0.85f && tr_h1.hit_entity_id < 0) {
+                    const Vec3 h3_start{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z - 16.0f};
+                    const Vec3 h3_end{bot.pos_g.x + wish_xy.x * 42.0f, bot.pos_g.y + wish_xy.y * 42.0f, bot.pos_g.z - 16.0f};
+                    const auto tr_h3 = col.trace_hull(h3_start, h3_end, 3u);
+                    if (!tr_h3.start_solid && !tr_h3.all_solid && tr_h3.fraction >= 0.90f) {
+                        lookahead_crouch = true;
+                    }
+                }
+            }
+            if (lookahead_crouch) {
                 bot.crouching = true;
                 nav_use_crouch_hull = true;
                 move_speed = 115.0f;
-            } else if (col.valid()) {
-                // Keep Hull-3 active while ceiling directly above prevents standing up inside a duct
-                const auto head_chk = col.trace_hull(bot.pos_g, bot.pos_g, 1u);
-                if (head_chk.start_solid || head_chk.all_solid) {
-                    const Vec3 c_chk{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z - 18.0f};
-                    const auto h3_chk = col.trace_hull(c_chk, c_chk, 3u);
-                    if (!h3_chk.start_solid && !h3_chk.all_solid) {
-                        bot.crouching = true;
-                        nav_use_crouch_hull = true;
-                        move_speed = 115.0f;
-                    }
-                }
             }
 
             const bool touching_lad = col.valid() && col.is_touching_ladder(bot.pos_g, 1u);
@@ -1656,12 +1679,20 @@ void CsMatchSystem::step_bots(
                 }
             }
 
-            // Jump / crouch-jump / long-jump over ledges when next waypoint is higher and bot is grounded (#31)
+            // Jump / crouch-jump / long-jump over ledges & into raised wall vents when next waypoint is higher (#31)
             if (!nav_on_ladder &&
                 ((dz_target > 18.0f && dz_target <= 56.0f && len_xy < 120.0f) ||
                  ((active_edge_flags & (ai::NavEdgeFlags::kJump | ai::NavEdgeFlags::kCrouchJump | ai::NavEdgeFlags::kLongJump)) != 0u && len_xy < 180.0f)) &&
                 std::abs(bot.vel_g.z) < 5.0f) {
-                bot.vel_g.z = ((active_edge_flags & ai::NavEdgeFlags::kCrouchJump) != 0u) ? 295.0f : 275.0f;
+                const bool need_crouch_tuck =
+                    ((active_edge_flags & (ai::NavEdgeFlags::kCrouchJump | ai::NavEdgeFlags::kCrouch)) != 0u) ||
+                    (dz_target > 34.0f);
+                bot.vel_g.z = need_crouch_tuck ? 295.0f : 275.0f;
+                if (need_crouch_tuck) {
+                    bot.crouch_jump_hold_timer = 0.45f;
+                    bot.crouching = true;
+                    nav_use_crouch_hull = true;
+                }
                 if ((active_edge_flags & ai::NavEdgeFlags::kLongJump) != 0u) {
                     move_speed = 320.0f;
                 }
@@ -1694,9 +1725,9 @@ void CsMatchSystem::step_bots(
                         const Vec3 cand_end{
                             bot.pos_g.x + std::cos(cand_ang) * 64.0f,
                             bot.pos_g.y + std::sin(cand_ang) * 64.0f,
-                            bot.pos_g.z + 8.0f
+                            steer_z
                         };
-                        const f32 cf = col.trace_hull({bot.pos_g.x, bot.pos_g.y, bot.pos_g.z + 8.0f}, cand_end, 1u).fraction;
+                        const f32 cf = col.trace_hull({bot.pos_g.x, bot.pos_g.y, steer_z}, cand_end, steer_hull).fraction;
                         const f32 bias = ((off > 0.0f) == (bot.steer_dir >= 0.0f)) ? 0.02f : 0.0f;
                         if (cf + bias > best_frac) {
                             best_frac = cf + bias;
@@ -1707,6 +1738,21 @@ void CsMatchSystem::step_bots(
                     if (!has_enemy && bot.investigate_timer <= 0.0f) {
                         bot.yaw_rad = steer_ang;
                     }
+                }
+            }
+        }
+
+        // Unified ceiling clearance check (both combat & navigation): never stand up into a duct/vent ceiling!
+        if (col.valid()) {
+            const auto head_chk = col.trace_hull(bot.pos_g, bot.pos_g, 1u);
+            if (head_chk.start_solid || head_chk.all_solid) {
+                const Vec3 c_chk{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z - 18.0f};
+                const auto h3_chk = col.trace_hull(c_chk, c_chk, 3u);
+                if (!h3_chk.start_solid && !h3_chk.all_solid) {
+                    bot.crouching = true;
+                    bot.forced_crouch_ceiling = true;
+                    nav_use_crouch_hull = true;
+                    move_speed = std::min(move_speed, 115.0f);
                 }
             }
         }
@@ -1921,10 +1967,15 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
     best.hit = false;
     best.fraction = 1.0f;
 
-    const auto test_humanoid = [&](Vec3 center_g, i32 id, bool is_hostage) {
-        // Test head hitbox first for clean headshot priority
-        const Vec3 head_min{center_g.x - kHeadRadius, center_g.y - kHeadRadius, center_g.z + kHeadMinZ};
-        const Vec3 head_max{center_g.x + kHeadRadius, center_g.y + kHeadRadius, center_g.z + kHeadMaxZ};
+    const auto test_humanoid = [&](Vec3 center_g, i32 id, bool is_hostage, bool crouched) {
+        // Test head hitbox first for clean headshot priority.
+        // center_g is canonical Hull-1 center (feet + 36u); when crouched (Hull-3: 36u total height),
+        // both head and body bounds drop cleanly to [feet, feet + 36u].
+        const f32 feet_z = center_g.z - kPlayerHalfHeight;
+        const f32 head_min_z = crouched ? (feet_z + 24.0f) : (center_g.z + kHeadMinZ);
+        const f32 head_max_z = crouched ? (feet_z + 38.0f) : (center_g.z + kHeadMaxZ);
+        const Vec3 head_min{center_g.x - kHeadRadius, center_g.y - kHeadRadius, head_min_z};
+        const Vec3 head_max{center_g.x + kHeadRadius, center_g.y + kHeadRadius, head_max_z};
         f32 head_frac = 1.0f;
         if (ray_intersects_aabb(start_g, end_g, head_min, head_max, head_frac) && head_frac < best.fraction) {
             best.hit = true;
@@ -1936,8 +1987,9 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
             return;
         }
 
-        const Vec3 body_min{center_g.x - kPlayerRadius, center_g.y - kPlayerRadius, center_g.z - kPlayerHalfHeight};
-        const Vec3 body_max{center_g.x + kPlayerRadius, center_g.y + kPlayerRadius, center_g.z + kPlayerHalfHeight};
+        const f32 body_max_z = crouched ? (feet_z + 36.0f) : (center_g.z + kPlayerHalfHeight);
+        const Vec3 body_min{center_g.x - kPlayerRadius, center_g.y - kPlayerRadius, feet_z};
+        const Vec3 body_max{center_g.x + kPlayerRadius, center_g.y + kPlayerRadius, body_max_z};
         f32 body_frac = 1.0f;
         if (ray_intersects_aabb(start_g, end_g, body_min, body_max, body_frac) && body_frac < best.fraction) {
             best.hit = true;
@@ -1956,7 +2008,7 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
         if (!friendly_fire && !deathmatch_ffa_ && shooter_team != kCsTeamNone && bot.team == shooter_team) {
             continue;
         }
-        test_humanoid(bot.pos_g, bot.id, false);
+        test_humanoid(bot.pos_g, bot.id, false, bot.crouching);
     }
 
     for (std::size_t i = 0; i < hostages_.size(); ++i) {
@@ -1977,7 +2029,7 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
                 best.hit_pos_g = vec_add(start_g, vec_scale(math::sub(end_g, start_g), frac));
             }
         } else {
-            test_humanoid(h.origin_g, static_cast<i32>(i), true);
+            test_humanoid(h.origin_g, static_cast<i32>(i), true, false);
         }
     }
 
