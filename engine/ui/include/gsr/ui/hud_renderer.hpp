@@ -346,7 +346,7 @@ struct LauncherHit {
 // inside a single Vulkan render pass via multi-texture batches!
 class HudRenderer {
 public:
-    static constexpr std::size_t kMaxHudVerts = 24576u;
+    static constexpr std::size_t kMaxHudVerts = 32768u;
     static constexpr std::size_t kReservedCriticalVerts = 4096u;
 
     HudRenderer();

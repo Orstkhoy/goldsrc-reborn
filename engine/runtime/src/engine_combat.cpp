@@ -875,32 +875,54 @@ void Engine::step_sparks_and_decals(f32 dt) {
             }
             beam_trails_.resize(bw);
         }
-        // v0.10.0 Phase 2: Live 3D Bot Debug Overlay (bot_debug 1 = active paths + LKP/aim, 2 = +waypoints)
+        // v0.10.0 Phase 2 + v0.10.3 AI Debug Studio: Live 3D Bot Debug Overlay
         const int bot_dbg_mode = static_cast<int>(console_.get_float("bot_debug", 0.0f));
-        if (bot_dbg_mode > 0 && !cs_match_.bots().empty()) {
+        const bool draw_paths = (bot_dbg_mode > 0) || (ai_studio_open_ && ai_studio_show_paths_);
+        const bool draw_nav = (bot_dbg_mode >= 2) || (ai_studio_open_ && ai_studio_show_nav_);
+        const bool draw_pickups = ai_studio_open_ && ai_studio_show_pickups_;
+        const i32 studio_sel_id = (ai_studio_open_ && ai_studio_bot_idx_ >= 0 &&
+                                   ai_studio_bot_idx_ < static_cast<int>(cs_match_.bots().size()))
+            ? cs_match_.bots()[static_cast<std::size_t>(ai_studio_bot_idx_)].id
+            : -1;
+
+        if (draw_paths && !cs_match_.bots().empty()) {
             for (const auto& b : cs_match_.bots()) {
                 if (!b.alive) continue;
-                const f32 tr = (b.team == world::kCsTeamT) ? 1.0f : 0.25f;
-                const f32 tg = (b.team == world::kCsTeamT) ? 0.35f : 0.75f;
-                const f32 tb = (b.team == world::kCsTeamT) ? 0.20f : 1.0f;
+                const bool is_sel = (studio_sel_id >= 0 && b.id == studio_sel_id);
+                const f32 tr = is_sel ? 1.0f : ((b.team == world::kCsTeamT) ? 1.0f : 0.25f);
+                const f32 tg = is_sel ? 0.86f : ((b.team == world::kCsTeamT) ? 0.35f : 0.75f);
+                const f32 tb = is_sel ? 0.16f : ((b.team == world::kCsTeamT) ? 0.20f : 1.0f);
 
-                // Overhead status beacon (Red=COMBAT, Orange=STUCK, Gold=COALITION, TeamColor=NAV)
+                // Overhead status beacon (Red=COMBAT, Orange=STUCK, Gold=SELECTED/COALITION, TeamColor=NAV)
                 {
                     const bool is_stuck = (b.stuck_timer > 0.35f);
                     const bool is_coalition = cs_match_.is_bounty_coalition_active() &&
                                               cs_match_.ai_squad(0u).bounty().target_entity_id != b.id;
-                    const f32 br = b.cached_enemy_visible ? 1.0f : (is_stuck ? 1.0f : (is_coalition ? 1.0f : tr));
-                    const f32 bg = b.cached_enemy_visible ? 0.15f : (is_stuck ? 0.50f : (is_coalition ? 0.85f : tg));
-                    const f32 bb = b.cached_enemy_visible ? 0.15f : (is_stuck ? 0.05f : (is_coalition ? 0.10f : tb));
-                    const Vec3 head_y = physics::BspCollisionWorld::goldsrc_to_yup({b.pos_g.x, b.pos_g.y, b.pos_g.z + 78.0f});
-                    emit_sprite(head_y, is_stuck ? 6.4f : 4.8f, br, bg, bb, 0.95f);
+                    const f32 br = is_sel ? 1.0f : (b.cached_enemy_visible ? 1.0f : (is_stuck ? 1.0f : (is_coalition ? 1.0f : tr)));
+                    const f32 bg = is_sel ? 0.92f : (b.cached_enemy_visible ? 0.15f : (is_stuck ? 0.50f : (is_coalition ? 0.85f : tg)));
+                    const f32 bb = is_sel ? 0.20f : (b.cached_enemy_visible ? 0.15f : (is_stuck ? 0.05f : (is_coalition ? 0.10f : tb)));
+                    const Vec3 head_y = physics::BspCollisionWorld::goldsrc_to_yup({b.pos_g.x, b.pos_g.y, b.pos_g.z + (b.crouching ? 44.0f : 78.0f)});
+                    emit_sprite(head_y, (is_sel || is_stuck) ? 6.4f : 4.8f, br, bg, bb, 0.95f);
+                }
+
+                // Selected bot forward aim/FOV sight ray breadcrumbs
+                if (is_sel) {
+                    const f32 eye_z = b.pos_g.z + (b.crouching ? 12.0f : 28.0f);
+                    const f32 cy = std::cos(b.yaw_rad);
+                    const f32 sy = std::sin(b.yaw_rad);
+                    for (f32 dist : {64.0f, 128.0f, 192.0f, 256.0f}) {
+                        const Vec3 ray_y = physics::BspCollisionWorld::goldsrc_to_yup({
+                            b.pos_g.x + cy * dist, b.pos_g.y + sy * dist, eye_z
+                        });
+                        emit_sprite(ray_y, 2.2f, 1.0f, 0.92f, 0.24f, 0.78f);
+                    }
                 }
 
                 // Active path nodes with 3-point segment breadcrumbs
                 for (std::size_t pi = b.nav_path_idx; pi < b.nav_path.size(); ++pi) {
                     const Vec3 wp_g = b.nav_path[pi];
                     const Vec3 wp_y = physics::BspCollisionWorld::goldsrc_to_yup({wp_g.x, wp_g.y, wp_g.z + 16.0f});
-                    emit_sprite(wp_y, 3.8f, tr, tg, tb, 0.88f);
+                    emit_sprite(wp_y, is_sel ? 4.4f : 3.8f, tr, tg, tb, 0.88f);
                     if (pi + 1u < b.nav_path.size()) {
                         const Vec3 nxt_g = b.nav_path[pi + 1u];
                         for (f32 frac : {0.25f, 0.50f, 0.75f}) {
@@ -909,7 +931,7 @@ void Engine::step_sparks_and_decals(f32 dt) {
                                 wp_g.y + (nxt_g.y - wp_g.y) * frac,
                                 wp_g.z + (nxt_g.z - wp_g.z) * frac + 16.0f
                             });
-                            emit_sprite(mid_y, 2.0f, tr, tg, tb, 0.58f);
+                            emit_sprite(mid_y, is_sel ? 2.6f : 2.0f, tr, tg, tb, 0.62f);
                         }
                     }
                 }
@@ -921,24 +943,39 @@ void Engine::step_sparks_and_decals(f32 dt) {
                 }
             }
         }
-        if (bot_dbg_mode >= 2 && !cs_match_.ai_nav_graph().empty()) {
+        if (draw_pickups) {
+            for (const auto& pk : world_sim_.pickups()) {
+                if (pk.respawn_timer > 0.0f) continue;
+                const bool is_wep = (pk.kind == world::PickupKind::Weapon || pk.kind == world::PickupKind::Ammo || pk.kind == world::PickupKind::Mp5GrenadeAmmo);
+                const Vec3 pk_y = physics::BspCollisionWorld::goldsrc_to_yup({pk.origin_goldsrc.x, pk.origin_goldsrc.y, pk.origin_goldsrc.z + 24.0f});
+                emit_sprite(pk_y, is_wep ? 4.2f : 3.6f, is_wep ? 0.24f : 0.30f, is_wep ? 0.96f : 0.68f, is_wep ? 0.42f : 1.0f, 0.85f);
+            }
+        }
+        if (draw_nav && !cs_match_.ai_nav_graph().empty()) {
             std::vector<ai::NavDebugEdge> nav_edges;
-            const Vec3 cam_g = player_.origin_goldsrc();
+            const Vec3 cam_g = ai_studio_cam_active_
+                ? physics::BspCollisionWorld::yup_to_goldsrc(ai_studio_cam_eye_yup_)
+                : player_.origin_goldsrc();
             cs_match_.ai_nav_graph().collect_debug_edges(cam_g, 768.0f, nav_edges);
             const std::size_t max_draw = std::min<std::size_t>(nav_edges.size(), 180u);
             for (std::size_t ei = 0; ei < max_draw; ++ei) {
                 const auto& e = nav_edges[ei];
                 const f32 dng = std::clamp(e.max_danger * 0.5f, 0.0f, 1.0f);
-                const bool special = ((e.flags & (ai::NavEdgeFlags::kCrouch | ai::NavEdgeFlags::kLadder | ai::NavEdgeFlags::kJump)) != 0u);
-                const f32 r = special ? 0.25f : (0.15f + 0.85f * dng);
-                const f32 g = special ? 0.95f : (0.85f * (1.0f - dng));
-                const f32 b = special ? 0.35f : (0.90f * (1.0f - dng));
+                const bool is_crouch = ((e.flags & ai::NavEdgeFlags::kCrouch) != 0u);
+                const bool is_ladder = ((e.flags & ai::NavEdgeFlags::kLadder) != 0u);
+                const bool is_jump = ((e.flags & (ai::NavEdgeFlags::kJump | ai::NavEdgeFlags::kCrouchJump)) != 0u);
+                f32 r = 0.15f + 0.85f * dng;
+                f32 g = 0.85f * (1.0f - dng);
+                f32 b = 0.90f * (1.0f - dng);
+                if (is_crouch) { r = 0.98f; g = 0.90f; b = 0.20f; }
+                else if (is_ladder) { r = 0.95f; g = 0.28f; b = 0.95f; }
+                else if (is_jump) { r = 0.25f; g = 0.95f; b = 0.35f; }
                 const Vec3 mid_y = physics::BspCollisionWorld::goldsrc_to_yup({
                     0.5f * (e.a_g.x + e.b_g.x),
                     0.5f * (e.a_g.y + e.b_g.y),
                     0.5f * (e.a_g.z + e.b_g.z) + 8.0f
                 });
-                emit_sprite(mid_y, 2.4f, r, g, b, 0.72f);
+                emit_sprite(mid_y, is_crouch ? 3.0f : 2.4f, r, g, b, 0.78f);
             }
         }
         device_->update_dynamic_sprites(scratch_spark_verts_);

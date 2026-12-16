@@ -16,6 +16,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <initializer_list>
@@ -858,6 +859,58 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("bot_stop", "0", "Freeze CS bot movement and combat");
     console_.register_cvar("bot_freeze", "0", "Freeze CS bot movement while allowing aim");
     console_.register_cvar("bot_debug", "0", "Bot AI debug overlay (0=Off, 1=HUD+Paths/LKP, 2=+NavGraph)");
+    console_.register_cvar("ai_debug_studio", "0", "Interactive AI Debug Studio overlay & Bot Camera (0=Off, 1=On, F4)");
+
+    console_.register_command("ai_studio", [this](const std::vector<std::string>&) {
+        toggle_ai_debug_studio();
+    }, "Toggle the interactive AI Debug Studio (F4)");
+
+    console_.register_command("ai_studio_cam", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            ai_debug_studio_cycle_cam();
+            return;
+        }
+        const std::string m = formats::to_lower_ascii(args[1]);
+        if (m == "player" || m == "0") ai_studio_cam_mode_ = ui::AiStudioCamMode::Player;
+        else if (m == "pov" || m == "1st" || m == "1") ai_studio_cam_mode_ = ui::AiStudioCamMode::BotFirstPerson;
+        else if (m == "chase" || m == "3rd" || m == "2") ai_studio_cam_mode_ = ui::AiStudioCamMode::BotChase;
+        else if (m == "free" || m == "3") ai_studio_cam_mode_ = ui::AiStudioCamMode::FreeCam;
+    }, "Set AI Debug Studio camera mode (player|pov|chase|free)");
+
+    console_.register_command("ai_studio_bot", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2 || args[1] == "next") {
+            ai_debug_studio_cycle_bot(1);
+        } else if (args[1] == "prev") {
+            ai_debug_studio_cycle_bot(-1);
+        } else {
+            ai_studio_bot_idx_ = std::max(0, std::atoi(args[1].c_str()));
+        }
+    }, "Select bot in AI Debug Studio (next|prev|<slot>)");
+
+    console_.register_command("ai_studio_conf", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) return;
+        const std::string v = formats::to_lower_ascii(args[1]);
+        const i32 bid = (ai_studio_bot_idx_ >= 0 && ai_studio_bot_idx_ < static_cast<int>(cs_match_.bots().size()))
+            ? cs_match_.bots()[static_cast<std::size_t>(ai_studio_bot_idx_)].id
+            : -1;
+        if (v == "auto" || v == "reset" || v == "-1") {
+            cs_match_.set_bot_confidence_override(bid, -1.0f);
+        } else {
+            const f32 raw = static_cast<f32>(std::atof(v.c_str()));
+            const f32 norm = (raw > 1.0f) ? (raw / 100.0f) : raw;
+            cs_match_.set_bot_confidence_override(bid, std::clamp(norm, 0.0f, 1.0f));
+        }
+    }, "Override selected bot Dynamic Confidence (auto | 0..100)");
+
+    console_.register_command("ai_studio_ping", [this](const std::vector<std::string>&) {
+        const Vec3 src_g = ai_studio_cam_active_
+            ? physics::BspCollisionWorld::yup_to_goldsrc(ai_studio_cam_eye_yup_)
+            : player_.origin_goldsrc();
+        cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
+            src_g, 0, cs_player_team_, ai::SoundKind::GunshotRifle, 1200.0f, 0.0f
+        });
+        console_.print("AI Studio: Injected test gunshot sound ping at camera.");
+    }, "Inject a test sound event at the active camera to test bot hearing");
     console_.register_cvar("mp_buyanywhere", "0", "Allow buying outside CS buy zones");
     console_.register_cvar("sv_autobunnyhopping", "0", "Allow automatic bunnyhopping when holding jump (0/1)");
     console_.register_cvar("sv_voiceenable", "1", "Enable server voice chat relay");

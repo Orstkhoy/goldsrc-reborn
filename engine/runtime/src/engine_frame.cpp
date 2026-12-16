@@ -32,9 +32,29 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         return;
     }
     if (!std::isfinite(dt) || dt < 0.0f) dt = 0.0f;
-    dt = std::min(dt, 0.05f);
+    const f32 raw_dt = std::min(dt, 0.05f);
+    dt = raw_dt;
     last_view_yaw_ = cmd.yaw;
     last_view_pitch_ = cmd.pitch;
+
+    // Keep ai_debug_studio CVar and runtime Studio open state synchronized
+    const bool cvar_studio = console_.get_bool("ai_debug_studio", false);
+    if (cvar_studio != ai_studio_open_) {
+        ai_studio_open_ = cvar_studio;
+        if (!ai_studio_open_) {
+            ai_studio_cam_active_ = false;
+            ai_studio_paused_ = false;
+            ai_studio_time_scale_ = 1.0f;
+        }
+    }
+    update_ai_debug_studio_camera(cmd, raw_dt);
+    if (ai_studio_open_ && ai_studio_paused_) {
+        step_sparks_and_decals(0.0f);
+        return;
+    }
+    if (ai_studio_open_ && ai_studio_time_scale_ > 0.01f && ai_studio_time_scale_ < 0.99f) {
+        dt = raw_dt * ai_studio_time_scale_;
+    }
 
     // Decay screen tint flash (damage red / heal green / pickup amber) and hitmarker
     if (flash_rgba_[3] > 0.0f) {
@@ -1299,9 +1319,13 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     const auto disp_pre = device_->display_extent();
     const f32 aspect_pre = static_cast<f32>(std::max(1u, disp_pre.width)) /
                            static_cast<f32>(std::max(1u, disp_pre.height));
-    // Apply CS 1.6 Spectator Camera override BEFORE PVS culling so 3rd-person / Free Look
-    // computes BSP leaf visibility from the actual spectator camera position (#24).
-    if (spec_cam_active_ && has_world_) {
+    // Apply AI Debug Studio Bot Camera or CS 1.6 Spectator Camera override BEFORE PVS culling
+    if (ai_studio_open_ && ai_studio_cam_active_ && has_world_) {
+        effective.use_free_camera = true;
+        effective.camera_position = ai_studio_cam_eye_yup_;
+        effective.camera_yaw = ai_studio_cam_yaw_;
+        effective.camera_pitch = ai_studio_cam_pitch_;
+    } else if (spec_cam_active_ && has_world_) {
         effective.use_free_camera = true;
         effective.camera_position = spec_cam_eye_yup_;
         effective.camera_yaw = spec_cam_yaw_;
@@ -1332,7 +1356,8 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     }
     const bool is_hl1_magnum = (!mod_wep && weapons_.active_weapon() == world::WeaponId::Magnum357);
     const bool sniper_scoped = (zoom_fov > 1.0f && zoom_fov <= 42.0f && !player_dead_ && !is_hl1_magnum);
-    effective.draw_viewmodel = console_.get_bool("r_drawviewmodel", true) && !player_dead_ && !sniper_scoped;
+    effective.draw_viewmodel = console_.get_bool("r_drawviewmodel", true) && !player_dead_ && !sniper_scoped &&
+                               !(ai_studio_open_ && ai_studio_cam_active_);
     const bool dynamic_lights = console_.get_bool("r_dynamic", true);
     effective.muzzle_flash = mflash && dynamic_lights;
     effective.flashlight_on = flashlight_on_ && !player_dead_ && dynamic_lights;
@@ -1877,6 +1902,10 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     if (invite_toast_.visible) {
         ui::draw_invite_toast(hud_, invite_toast_);
     }
+    if (ai_studio_open_ && has_world_ && !launcher_state_.visible && !main_menu_state_.visible) {
+        sync_ai_debug_studio_state();
+        ui::draw_ai_debug_studio(hud_, ai_studio_state_);
+    }
     if (console_overlay_open_) {
         hud_.draw_console_overlay(console_.history(), console_input_);
     }
@@ -1914,6 +1943,437 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         ++frame_index_;
     }
     return ok;
+}
+
+void Engine::set_ai_debug_studio_open(bool open) noexcept {
+    ai_studio_open_ = open;
+    console_.set_cvar("ai_debug_studio", open ? "1" : "0");
+    if (!open) {
+        ai_studio_cam_active_ = false;
+        ai_studio_paused_ = false;
+        ai_studio_time_scale_ = 1.0f;
+        ai_studio_state_.visible = false;
+    } else {
+        ai_studio_state_.visible = true;
+        if (cs_match_.bots().empty()) {
+            ai_studio_cam_mode_ = ui::AiStudioCamMode::Player;
+        } else if (ai_studio_cam_mode_ == ui::AiStudioCamMode::Player) {
+            ai_studio_cam_mode_ = ui::AiStudioCamMode::BotChase;
+        }
+    }
+}
+
+void Engine::toggle_ai_debug_studio() noexcept {
+    set_ai_debug_studio_open(!ai_studio_open_);
+}
+
+void Engine::ai_debug_studio_cycle_bot(int delta) noexcept {
+    const int n = static_cast<int>(cs_match_.bots().size());
+    if (n <= 0) {
+        ai_studio_bot_idx_ = 0;
+        return;
+    }
+    ai_studio_bot_idx_ = ((ai_studio_bot_idx_ + delta) % n + n) % n;
+}
+
+void Engine::ai_debug_studio_cycle_cam() noexcept {
+    const u8 next = static_cast<u8>((static_cast<u8>(ai_studio_cam_mode_) + 1u) % 4u);
+    ai_studio_cam_mode_ = static_cast<ui::AiStudioCamMode>(next);
+}
+
+void Engine::handle_ai_debug_studio_hover(f32 mx, f32 my) noexcept {
+    ai_studio_state_.mouse_x = mx;
+    ai_studio_state_.mouse_y = my;
+}
+
+bool Engine::handle_ai_debug_studio_click(f32 mx, f32 my) {
+    if (!ai_studio_open_) {
+        return false;
+    }
+    ai_studio_state_.visible = true;
+    ai_studio_state_.mouse_x = mx;
+    ai_studio_state_.mouse_y = my;
+    const ui::AiStudioHit hit = ui::hit_test_ai_debug_studio(
+        ai_studio_state_,
+        std::max(320.0f, hud_.screen_width()),
+        std::max(240.0f, hud_.screen_height()),
+        mx,
+        my
+    );
+    if (hit.kind == ui::AiStudioHitKind::Nothing) {
+        return false;
+    }
+
+    const i32 sel_bot_id = (ai_studio_bot_idx_ >= 0 && ai_studio_bot_idx_ < static_cast<int>(cs_match_.bots().size()))
+        ? cs_match_.bots()[static_cast<std::size_t>(ai_studio_bot_idx_)].id
+        : -1;
+
+    switch (hit.kind) {
+        case ui::AiStudioHitKind::Close:
+            set_ai_debug_studio_open(false);
+            break;
+        case ui::AiStudioHitKind::PrevBot:
+            ai_debug_studio_cycle_bot(-1);
+            break;
+        case ui::AiStudioHitKind::NextBot:
+            ai_debug_studio_cycle_bot(1);
+            break;
+        case ui::AiStudioHitKind::CamPlayer:
+            ai_studio_cam_mode_ = ui::AiStudioCamMode::Player;
+            break;
+        case ui::AiStudioHitKind::CamFirstPerson:
+            ai_studio_cam_mode_ = ui::AiStudioCamMode::BotFirstPerson;
+            break;
+        case ui::AiStudioHitKind::CamChase:
+            ai_studio_cam_mode_ = ui::AiStudioCamMode::BotChase;
+            break;
+        case ui::AiStudioHitKind::CamFree:
+            ai_studio_cam_mode_ = ui::AiStudioCamMode::FreeCam;
+            if (ai_studio_cam_eye_yup_.x == 0.0f && ai_studio_cam_eye_yup_.y == 0.0f && ai_studio_cam_eye_yup_.z == 0.0f) {
+                ai_studio_cam_eye_yup_ = player_.eye_position_yup();
+            }
+            break;
+        case ui::AiStudioHitKind::SimPause:
+            ai_studio_paused_ = !ai_studio_paused_;
+            break;
+        case ui::AiStudioHitKind::SimSlow:
+            ai_studio_paused_ = false;
+            ai_studio_time_scale_ = 0.25f;
+            break;
+        case ui::AiStudioHitKind::SimNormal:
+            ai_studio_paused_ = false;
+            ai_studio_time_scale_ = 1.0f;
+            break;
+        case ui::AiStudioHitKind::ToggleFreeze: {
+            const bool next_f = !console_.get_bool("bot_freeze", false);
+            console_.set_cvar("bot_freeze", next_f ? "1" : "0");
+            cs_match_.set_bot_freeze(next_f);
+            break;
+        }
+        case ui::AiStudioHitKind::ToggleCoalition: {
+            if (cs_match_.is_deathmatch_mode()) {
+                const bool en = !cs_match_.is_bounty_coalition_enabled();
+                cs_match_.set_bounty_coalition_enabled(en);
+                if (en && !cs_match_.is_bounty_coalition_active()) {
+                    local_cs_kills_ = std::max(local_cs_kills_, 10);
+                    local_kill_streak_ = std::max(local_kill_streak_, 6);
+                }
+            }
+            break;
+        }
+        case ui::AiStudioHitKind::PingSound: {
+            const Vec3 src_g = ai_studio_cam_active_
+                ? physics::BspCollisionWorld::yup_to_goldsrc(ai_studio_cam_eye_yup_)
+                : player_.origin_goldsrc();
+            cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
+                src_g, 0, cs_player_team_, ai::SoundKind::GunshotRifle, 1200.0f, 0.0f
+            });
+            break;
+        }
+        case ui::AiStudioHitKind::Toggle3DPaths:
+            ai_studio_show_paths_ = !ai_studio_show_paths_;
+            break;
+        case ui::AiStudioHitKind::Toggle3DNav:
+            ai_studio_show_nav_ = !ai_studio_show_nav_;
+            break;
+        case ui::AiStudioHitKind::Toggle3DPickups:
+            ai_studio_show_pickups_ = !ai_studio_show_pickups_;
+            break;
+        case ui::AiStudioHitKind::ToggleRadar:
+            ai_studio_show_radar_ = !ai_studio_show_radar_;
+            break;
+        case ui::AiStudioHitKind::ConfAuto:
+            cs_match_.set_bot_confidence_override(sel_bot_id, -1.0f);
+            break;
+        case ui::AiStudioHitKind::ConfSet0:
+        case ui::AiStudioHitKind::ConfSet25:
+        case ui::AiStudioHitKind::ConfSet50:
+        case ui::AiStudioHitKind::ConfSet75:
+        case ui::AiStudioHitKind::ConfSet100:
+            cs_match_.set_bot_confidence_override(sel_bot_id, hit.value);
+            break;
+        case ui::AiStudioHitKind::Nothing:
+            return false;
+    }
+    sync_ai_debug_studio_state();
+    return true;
+}
+
+void Engine::update_ai_debug_studio_camera(const physics::MoveCommand& cmd, f32 raw_dt) noexcept {
+    if (!ai_studio_open_ || ai_studio_cam_mode_ == ui::AiStudioCamMode::Player) {
+        ai_studio_cam_active_ = false;
+        return;
+    }
+    const auto& bots = cs_match_.bots();
+    if (!bots.empty()) {
+        if (ai_studio_bot_idx_ < 0 || ai_studio_bot_idx_ >= static_cast<int>(bots.size())) {
+            ai_studio_bot_idx_ = 0;
+        }
+    }
+
+    if (ai_studio_cam_mode_ == ui::AiStudioCamMode::FreeCam || bots.empty()) {
+        ai_studio_cam_active_ = true;
+        if (ai_studio_cam_eye_yup_.x == 0.0f && ai_studio_cam_eye_yup_.y == 0.0f && ai_studio_cam_eye_yup_.z == 0.0f) {
+            ai_studio_cam_eye_yup_ = player_.eye_position_yup();
+        }
+        const f32 speed = cmd.crouch ? 220.0f : 520.0f;
+        const f32 cp = std::cos(cmd.pitch);
+        const Vec3 fwd{cp * std::sin(cmd.yaw), std::sin(cmd.pitch), -cp * std::cos(cmd.yaw)};
+        const Vec3 right{std::cos(cmd.yaw), 0.0f, std::sin(cmd.yaw)};
+        ai_studio_cam_eye_yup_.x += (fwd.x * cmd.forward + right.x * cmd.right) * speed * raw_dt;
+        ai_studio_cam_eye_yup_.y += (fwd.y * cmd.forward + right.y * cmd.right) * speed * raw_dt;
+        ai_studio_cam_eye_yup_.z += (fwd.z * cmd.forward + right.z * cmd.right) * speed * raw_dt;
+        ai_studio_cam_yaw_ = cmd.yaw;
+        ai_studio_cam_pitch_ = cmd.pitch;
+        return;
+    }
+
+    const auto& bot = bots[static_cast<std::size_t>(ai_studio_bot_idx_)];
+    ai_studio_cam_active_ = true;
+    const f32 eye_z = bot.crouching ? 12.0f : 28.0f;
+    const Vec3 bot_eye_g{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z + eye_z};
+    const Vec3 bot_eye_yup = physics::BspCollisionWorld::goldsrc_to_yup(bot_eye_g);
+    const f32 bot_cam_yaw = (math::kPi * 0.5f) - bot.yaw_rad;
+
+    if (ai_studio_cam_mode_ == ui::AiStudioCamMode::BotFirstPerson) {
+        ai_studio_cam_eye_yup_ = bot_eye_yup;
+        ai_studio_cam_yaw_ = bot_cam_yaw;
+        ai_studio_cam_pitch_ = std::clamp(bot.ai_agent.motor().pitch_deg() * (math::kPi / 180.0f), -1.2f, 1.2f);
+    } else {
+        // Wall-clamped 3rd-person Chase Cam behind the bot looking over its shoulder
+        const Vec3 fwd_g{std::cos(bot.yaw_rad), std::sin(bot.yaw_rad), 0.0f};
+        const Vec3 desired_g{
+            bot_eye_g.x - fwd_g.x * 108.0f,
+            bot_eye_g.y - fwd_g.y * 108.0f,
+            bot_eye_g.z + 28.0f
+        };
+        const auto tr = collision_.valid() ? collision_.trace_hull(bot_eye_g, desired_g, 0u) : physics::TraceResult{};
+        const Vec3 clamped_g = (collision_.valid() && tr.fraction < 1.0f && !tr.all_solid)
+            ? Vec3{
+                bot_eye_g.x + (desired_g.x - bot_eye_g.x) * std::max(0.18f, tr.fraction - 0.08f),
+                bot_eye_g.y + (desired_g.y - bot_eye_g.y) * std::max(0.18f, tr.fraction - 0.08f),
+                bot_eye_g.z + (desired_g.z - bot_eye_g.z) * std::max(0.18f, tr.fraction - 0.08f)
+              }
+            : desired_g;
+        ai_studio_cam_eye_yup_ = physics::BspCollisionWorld::goldsrc_to_yup(clamped_g);
+        ai_studio_cam_yaw_ = bot_cam_yaw;
+        ai_studio_cam_pitch_ = -0.22f;
+    }
+}
+
+void Engine::sync_ai_debug_studio_state() {
+    auto& st = ai_studio_state_;
+    st.visible = ai_studio_open_;
+    st.sim_paused = ai_studio_paused_;
+    st.time_scale = ai_studio_time_scale_;
+    st.bots_frozen = cs_match_.bot_settings().bot_freeze;
+    st.coalition_active = cs_match_.is_bounty_coalition_active();
+    st.bounty_target_id = st.coalition_active ? cs_match_.ai_squad(0u).bounty().target_entity_id : -1;
+    st.show_3d_paths = ai_studio_show_paths_;
+    st.show_3d_nav = ai_studio_show_nav_;
+    st.show_3d_pickups = ai_studio_show_pickups_;
+    st.show_radar = ai_studio_show_radar_;
+    st.cam_mode = ai_studio_cam_mode_;
+
+    const auto& bots = cs_match_.bots();
+    st.bot_count = static_cast<i32>(bots.size());
+    st.inventory.clear();
+    st.utility_bars.clear();
+    st.radar_edges.clear();
+    st.radar_blips.clear();
+
+    Vec3 radar_center_g = player_.origin_goldsrc();
+    if (bots.empty()) {
+        st.selected_slot = 0;
+        st.bot_id = -1;
+        st.bot_name.clear();
+        return;
+    }
+
+    if (ai_studio_bot_idx_ < 0 || ai_studio_bot_idx_ >= static_cast<int>(bots.size())) {
+        ai_studio_bot_idx_ = 0;
+    }
+    const auto& b = bots[static_cast<std::size_t>(ai_studio_bot_idx_)];
+    radar_center_g = b.pos_g;
+
+    st.selected_slot = ai_studio_bot_idx_;
+    st.bot_id = b.id;
+    st.bot_name = b.name;
+    st.team_label = cs_match_.is_deathmatch_mode() ? "DM" : ((b.team == world::kCsTeamCT) ? "CT" : "T");
+    st.intent_label = world::bot_tactical_intent_name(b.tactical_intent);
+    if (!b.alive) st.stance_label = "DEAD";
+    else if (b.forced_crouch_ceiling) st.stance_label = "DUCT-CROUCH";
+    else if (b.crouching) st.stance_label = "CROUCH";
+    else if (b.stealth_walking) st.stance_label = "STEALTH";
+    else st.stance_label = "STAND";
+
+    st.health = b.health;
+    st.armor = b.armor;
+    st.speed_ups = std::sqrt(b.vel_g.x * b.vel_g.x + b.vel_g.y * b.vel_g.y);
+    st.yaw_deg = b.yaw_rad * (180.0f / math::kPi);
+    st.active_weapon = b.weapon_name;
+    st.clip = b.clip;
+    if (cs_match_.is_deathmatch_mode()) {
+        const std::size_t aidx = static_cast<std::size_t>(b.active_dm_weapon);
+        st.reserve = (aidx < b.dm_inventory.size()) ? b.dm_inventory[aidx].reserve : 0;
+        for (std::size_t wi = 0; wi < b.dm_inventory.size(); ++wi) {
+            if (!b.dm_inventory[wi].owned) continue;
+            const auto wid = static_cast<world::WeaponId>(wi);
+            st.inventory.push_back({
+                world::weapon_spec(wid).display_name,
+                b.dm_inventory[wi].clip,
+                b.dm_inventory[wi].reserve,
+                wid == b.active_dm_weapon
+            });
+        }
+    } else {
+        st.reserve = b.max_clip * 3;
+        st.inventory.push_back({b.weapon_name, b.clip, st.reserve, true});
+    }
+
+    st.conf_total = b.confidence.total;
+    st.conf_vitals = b.confidence.vitals;
+    st.conf_weapon = b.confidence.weapon;
+    st.conf_allies = b.confidence.allies;
+    st.conf_terrain = b.confidence.terrain;
+    st.conf_momentum = b.confidence.momentum;
+    st.conf_override_active = b.confidence.override_active;
+
+    const char* active_u_name = b.ai_agent.brain().active_action_name();
+    for (const auto& ue : b.utility_scores) {
+        if (ue.action_name == nullptr || ue.score <= 0.001f) continue;
+        const bool is_act = (active_u_name != nullptr && std::strcmp(active_u_name, ue.action_name) == 0);
+        st.utility_bars.push_back({ue.action_name, ue.score, is_act});
+    }
+
+    st.enemy_visible = b.cached_enemy_visible;
+    st.awareness_pct = b.last_awareness_pct;
+    if (b.cached_enemy_visible) {
+        char tb[64];
+        const f32 ed = std::sqrt(
+            (b.cached_enemy_pos_g.x - b.pos_g.x) * (b.cached_enemy_pos_g.x - b.pos_g.x) +
+            (b.cached_enemy_pos_g.y - b.pos_g.y) * (b.cached_enemy_pos_g.y - b.pos_g.y)
+        );
+        std::snprintf(tb, sizeof(tb), "THREAT: %s (%.0fu)",
+                      b.cached_enemy_is_player ? "PLAYER" : ("BOT #" + std::to_string(b.cached_enemy_bot_id)).c_str(),
+                      ed);
+        st.threat_summary = tb;
+    } else if (b.investigate_timer > 0.0f) {
+        st.threat_summary = "THREAT: INVESTIGATING LKP";
+    } else {
+        st.threat_summary = "THREAT: NONE";
+    }
+
+    if (const auto* snd = b.ai_agent.perception().strongest_recent_sound(static_cast<f32>(net_clock_s_), 4.0f)) {
+        const f32 sd = std::sqrt(
+            (snd->estimated_pos_g.x - b.pos_g.x) * (snd->estimated_pos_g.x - b.pos_g.x) +
+            (snd->estimated_pos_g.y - b.pos_g.y) * (snd->estimated_pos_g.y - b.pos_g.y)
+        );
+        char hb[64];
+        std::snprintf(hb, sizeof(hb), "HEARD: SND @ %.0fu", sd);
+        st.hearing_summary = hb;
+    } else {
+        st.hearing_summary = "HEARING: QUIET";
+    }
+
+    if (st.coalition_active) {
+        char cb[64];
+        std::snprintf(cb, sizeof(cb), "COALITION: HUNT #%d (+%d)",
+                      st.bounty_target_id, cs_match_.ai_squad(0u).bounty().target_lead);
+        st.coalition_summary = cb;
+    } else {
+        st.coalition_summary = cs_match_.is_deathmatch_mode() ? "COALITION: STANDBY" : "COALITION: CS TEAM";
+    }
+
+    st.nav_node_id = b.current_nav_node;
+    st.local_exposure = b.local_exposure;
+    st.local_danger = b.local_danger;
+    st.near_cover = b.near_cover;
+    st.crouch_ceiling = b.forced_crouch_ceiling;
+    st.path_wp_idx = static_cast<i32>(b.nav_path_idx);
+    st.path_wp_count = static_cast<i32>(b.nav_path.size());
+    st.pickup_goal_summary = (b.claimed_pickup_id >= 0)
+        ? ("SCAVENGE CLAIM: PICKUP #" + std::to_string(b.claimed_pickup_id))
+        : "";
+
+    // Build Top-Down 2D Tactical Radar (NavGraph edges + active path + pickups + actors)
+    const f32 range = std::max(256.0f, st.radar_range_u);
+    const f32 inv_r = 1.0f / range;
+    if (st.show_radar) {
+        if (!cs_match_.ai_nav_graph().empty()) {
+            std::vector<ai::NavDebugEdge> dbg_edges;
+            cs_match_.ai_nav_graph().collect_debug_edges(radar_center_g, range * 0.92f, dbg_edges);
+            const std::size_t n_e = std::min<std::size_t>(dbg_edges.size(), 48u);
+            for (std::size_t ei = 0; ei < n_e; ++ei) {
+                const auto& e = dbg_edges[ei];
+                u8 ek = 0u;
+                if ((e.flags & ai::NavEdgeFlags::kCrouch) != 0u) ek = 1u;
+                else if (e.max_danger >= 0.45f) ek = 2u;
+                st.radar_edges.push_back({
+                    (e.a_g.x - radar_center_g.x) * inv_r,
+                    (e.a_g.y - radar_center_g.y) * inv_r,
+                    (e.b_g.x - radar_center_g.x) * inv_r,
+                    (e.b_g.y - radar_center_g.y) * inv_r,
+                    ek
+                });
+            }
+        }
+        // Selected bot's active path edges in gold
+        if (b.nav_path_idx < b.nav_path.size()) {
+            Vec3 prev = b.pos_g;
+            const std::size_t limit = std::min<std::size_t>(b.nav_path.size(), b.nav_path_idx + 12u);
+            for (std::size_t pi = b.nav_path_idx; pi < limit; ++pi) {
+                const Vec3 nxt = b.nav_path[pi];
+                st.radar_edges.push_back({
+                    (prev.x - radar_center_g.x) * inv_r,
+                    (prev.y - radar_center_g.y) * inv_r,
+                    (nxt.x - radar_center_g.x) * inv_r,
+                    (nxt.y - radar_center_g.y) * inv_r,
+                    3u
+                });
+                prev = nxt;
+            }
+        }
+        // Pickups on radar
+        for (const auto& pk : world_sim_.pickups()) {
+            if (pk.respawn_timer > 0.0f) continue;
+            const f32 rx = (pk.origin_goldsrc.x - radar_center_g.x) * inv_r;
+            const f32 ry = (pk.origin_goldsrc.y - radar_center_g.y) * inv_r;
+            if (std::abs(rx) > 1.0f || std::abs(ry) > 1.0f) continue;
+            const bool is_wep = (pk.kind == world::PickupKind::Weapon || pk.kind == world::PickupKind::Ammo);
+            st.radar_blips.push_back({rx, ry, 0.0f, is_wep ? 3u : 4u});
+        }
+        // Player blip
+        if (!player_dead_) {
+            const Vec3 pg = player_.origin_goldsrc();
+            const f32 rx = (pg.x - radar_center_g.x) * inv_r;
+            const f32 ry = (pg.y - radar_center_g.y) * inv_r;
+            if (std::abs(rx) <= 1.0f && std::abs(ry) <= 1.0f) {
+                st.radar_blips.push_back({rx, ry, 0.0f, 6u});
+            }
+        }
+        // Other bots + selected bot at center
+        for (const auto& ob : bots) {
+            if (!ob.alive) continue;
+            const f32 rx = (ob.pos_g.x - radar_center_g.x) * inv_r;
+            const f32 ry = (ob.pos_g.y - radar_center_g.y) * inv_r;
+            if (std::abs(rx) > 1.0f || std::abs(ry) > 1.0f) continue;
+            u8 bk = 1u;
+            if (ob.id == b.id) bk = 0u;
+            else if (cs_match_.is_deathmatch_mode()) bk = (st.coalition_active && ob.id != st.bounty_target_id) ? 1u : 2u;
+            else bk = (ob.team == b.team) ? 1u : 2u;
+            st.radar_blips.push_back({rx, ry, ob.yaw_rad, bk});
+        }
+        // LKP / Sound marker
+        if (b.cached_enemy_visible || b.investigate_timer > 0.0f) {
+            const Vec3 mk = b.cached_enemy_visible ? b.cached_enemy_pos_g : b.investigate_pos_g;
+            const f32 rx = (mk.x - radar_center_g.x) * inv_r;
+            const f32 ry = (mk.y - radar_center_g.y) * inv_r;
+            if (std::abs(rx) <= 1.0f && std::abs(ry) <= 1.0f) {
+                st.radar_blips.push_back({rx, ry, 0.0f, 5u});
+            }
+        }
+    }
 }
 
 
