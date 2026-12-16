@@ -17,6 +17,7 @@
 
 #if defined(GSR_HAS_SHADERS) && GSR_HAS_SHADERS
 #include "bsp_world_frag_spv.hpp"
+#include "bsp_alphatest_frag_spv.hpp"
 #include "bsp_trans_frag_spv.hpp"
 #include "bsp_world_vert_spv.hpp"
 #include "hud_2d_frag_spv.hpp"
@@ -66,8 +67,9 @@ static_assert(sizeof(BspPushConstants) == 128, "BSP push constants must stay <= 
 
 struct SkyboxPushConstants {
     f32 view_proj_rot[16];
+    f32 params[4];
 };
-static_assert(sizeof(SkyboxPushConstants) == 64, "Skybox push constants must stay <= 128 bytes for mobile Vulkan");
+static_assert(sizeof(SkyboxPushConstants) == 80 && sizeof(SkyboxPushConstants) <= 128, "Skybox push constants must stay <= 128 bytes for mobile Vulkan");
 
 struct SpritePushConstants {
     f32 view_proj[16];
@@ -78,8 +80,25 @@ static_assert(sizeof(SpritePushConstants) == 96, "Sprite push constants must sta
 
 struct HudPushConstants {
     f32 ortho_pre_rot[16];
+    f32 params[4];
 };
-static_assert(sizeof(HudPushConstants) == 64, "HUD push constants must stay <= 128 bytes for mobile Vulkan");
+static_assert(sizeof(HudPushConstants) == 80 && sizeof(HudPushConstants) <= 128, "HUD push constants must stay <= 128 bytes for mobile Vulkan");
+
+bool is_srgb_vk_format(VkFormat fmt) noexcept {
+    switch (fmt) {
+        case VK_FORMAT_R8G8B8A8_SRGB:
+        case VK_FORMAT_B8G8R8A8_SRGB:
+        case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+            return true;
+        default:
+            return false;
+    }
+}
+
+f32 srgb_channel_to_linear(f32 c) noexcept {
+    c = std::clamp(c, 0.0f, 1.0f);
+    return (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
 
 std::array<SkyboxVertex, 36> build_skybox_vertices() {
     // 6 faces in order: 0:+X(rt), 1:-X(lf), 2:+Y(up), 3:-Y(dn), 4:-Z(ft), 5:+Z(bk)
@@ -1072,23 +1091,47 @@ public:
         world_vb_device_local_ = vb_device_local;
         world_vb_capacity_ = world.vertices.size();
 
-        bool ib_device_local = true;
+        bool ib_unified = true;
+        bool ib_device_local = false;
+        const VkMemoryPropertyFlags unified_ib_flags =
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
-            if (!create_buffer(
-                    ib_size,
-                    VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                    world_ib_[i],
-                    world_ib_mem_[i])) {
-                ib_device_local = false;
+            if (!create_buffer(ib_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, unified_ib_flags, world_ib_[i], world_ib_mem_[i]) ||
+                vkMapMemory(device_, world_ib_mem_[i], 0, ib_size, 0, &world_ib_mapped_[i]) != VK_SUCCESS) {
+                ib_unified = false;
                 for (u32 j = 0; j < kMaxFramesInFlight; ++j) {
+                    if (world_ib_mapped_[j] != nullptr && world_ib_mem_[j] != VK_NULL_HANDLE) {
+                        vkUnmapMemory(device_, world_ib_mem_[j]);
+                        world_ib_mapped_[j] = nullptr;
+                    }
                     if (world_ib_[j] != VK_NULL_HANDLE) { vkDestroyBuffer(device_, world_ib_[j], nullptr); world_ib_[j] = VK_NULL_HANDLE; }
                     if (world_ib_mem_[j] != VK_NULL_HANDLE) { vkFreeMemory(device_, world_ib_mem_[j], nullptr); world_ib_mem_[j] = VK_NULL_HANDLE; }
                 }
                 break;
             }
+            std::memcpy(world_ib_mapped_[i], world.indices.data(), static_cast<std::size_t>(ib_size));
         }
-        if (!ib_device_local) {
+        if (!ib_unified) {
+            ib_device_local = true;
+            for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
+                if (!create_buffer(
+                        ib_size,
+                        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                        world_ib_[i],
+                        world_ib_mem_[i])) {
+                    ib_device_local = false;
+                    for (u32 j = 0; j < kMaxFramesInFlight; ++j) {
+                        if (world_ib_[j] != VK_NULL_HANDLE) { vkDestroyBuffer(device_, world_ib_[j], nullptr); world_ib_[j] = VK_NULL_HANDLE; }
+                        if (world_ib_mem_[j] != VK_NULL_HANDLE) { vkFreeMemory(device_, world_ib_mem_[j], nullptr); world_ib_mem_[j] = VK_NULL_HANDLE; }
+                    }
+                    break;
+                }
+            }
+        }
+        if (!ib_unified && !ib_device_local) {
             for (u32 i = 0; i < kMaxFramesInFlight; ++i) {
                 if (!create_buffer(ib_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, host_flags, world_ib_[i], world_ib_mem_[i])) {
                     destroy_world_resources();
@@ -2400,6 +2443,7 @@ private:
         sc_ci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
         sc_ci.surface = surface_;
         sc_ci.minImageCount = image_count;
+        swapchain_is_srgb_ = is_srgb_vk_format(surface_fmt.format);
         sc_ci.imageFormat = surface_fmt.format;
         sc_ci.imageColorSpace = surface_fmt.colorSpace;
         sc_ci.imageExtent = swapchain_extent_;
@@ -2609,6 +2653,29 @@ private:
                     ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &gp, nullptr, &world_pipeline_nocull_) == VK_SUCCESS;
                     gp.pRasterizationState = &rs;
                 }
+                if (ok) {
+                    VkShaderModuleCreateInfo afs_ci{
+                        VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0,
+                        shaders::kBspAlphaTestFragSpv.size() * sizeof(u32), shaders::kBspAlphaTestFragSpv.data()
+                    };
+                    VkShaderModule afs_mod = VK_NULL_HANDLE;
+                    ok = vkCreateShaderModule(device_, &afs_ci, nullptr, &afs_mod) == VK_SUCCESS;
+                    if (ok) {
+                        std::array<VkPipelineShaderStageCreateInfo, 2> astages = stages;
+                        astages[1].module = afs_mod;
+                        gp.pStages = astages.data();
+                        ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &gp, nullptr, &world_pipeline_alphatest_) == VK_SUCCESS;
+                        if (ok) {
+                            VkPipelineRasterizationStateCreateInfo rs_nocull = rs;
+                            rs_nocull.cullMode = VK_CULL_MODE_NONE;
+                            gp.pRasterizationState = &rs_nocull;
+                            ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &gp, nullptr, &world_pipeline_alphatest_nocull_) == VK_SUCCESS;
+                            gp.pRasterizationState = &rs;
+                        }
+                        gp.pStages = stages.data();
+                        vkDestroyShaderModule(device_, afs_mod, nullptr);
+                    }
+                }
             }
             // Translucent Alpha & Additive BSP Brush Pipelines (share world vertex shader & layout)
             if (ok) {
@@ -2710,7 +2777,7 @@ private:
             cb.attachmentCount = 1;
             cb.pAttachments = &cb_att;
 
-            VkPushConstantRange pc_range{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(SkyboxPushConstants)};
+            VkPushConstantRange pc_range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SkyboxPushConstants)};
             VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &single_tex_desc_layout_, 1, &pc_range};
 
             bool ok = vkCreatePipelineLayout(device_, &lci, nullptr, &skybox_pipeline_layout_) == VK_SUCCESS;
@@ -2766,7 +2833,7 @@ private:
             ds.depthWriteEnable = VK_FALSE;
             ds.depthCompareOp = VK_COMPARE_OP_LESS;
 
-            VkPushConstantRange pc_range{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(SpritePushConstants)};
+            VkPushConstantRange pc_range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SpritePushConstants)};
             VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &single_tex_desc_layout_, 1, &pc_range};
 
             bool ok = vkCreatePipelineLayout(device_, &lci, nullptr, &sprite_pipeline_layout_) == VK_SUCCESS;
@@ -2776,7 +2843,7 @@ private:
                 add_att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
                 add_att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
                 add_att.colorBlendOp = VK_BLEND_OP_ADD;
-                add_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+                add_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
                 add_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
                 add_att.alphaBlendOp = VK_BLEND_OP_ADD;
                 add_att.colorWriteMask = 0xFu;
@@ -2855,7 +2922,7 @@ private:
             cb.attachmentCount = 1;
             cb.pAttachments = &cb_att;
 
-            VkPushConstantRange pc_range{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(HudPushConstants)};
+            VkPushConstantRange pc_range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(HudPushConstants)};
             VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &single_tex_desc_layout_, 1, &pc_range};
 
             bool ok = vkCreatePipelineLayout(device_, &lci, nullptr, &hud_pipeline_layout_) == VK_SUCCESS;
@@ -3062,8 +3129,12 @@ private:
         FrameStats stats{};
 
         std::array<VkClearValue, 2> clears{};
-        clears[0].color = has_world_ ? VkClearColorValue{{0.14f, 0.19f, 0.27f, 1.0f}}
-                                     : VkClearColorValue{{0.05f, 0.06f, 0.08f, 1.0f}};
+        const std::array<f32, 3> raw_clear = has_world_
+            ? std::array<f32, 3>{0.14f, 0.19f, 0.27f}
+            : std::array<f32, 3>{0.05f, 0.06f, 0.08f};
+        clears[0].color = swapchain_is_srgb_
+            ? VkClearColorValue{{srgb_channel_to_linear(raw_clear[0]), srgb_channel_to_linear(raw_clear[1]), srgb_channel_to_linear(raw_clear[2]), 1.0f}}
+            : VkClearColorValue{{raw_clear[0], raw_clear[1], raw_clear[2], 1.0f}};
         clears[1].depthStencil = {1.0f, 0};
 
         VkRenderPassBeginInfo rp_begin{};
@@ -3110,9 +3181,10 @@ private:
             const math::Mat4 vp = math::multiply(proj, view);
 
             const bool draw_skybox = has_skybox_ && input.enable_skybox && skybox_pipeline_ != VK_NULL_HANDLE;
+            const f32 srgb_bit = swapchain_is_srgb_ ? 4.0f : 0.0f;
+            const f32 opaque_flags_y = (input.fullbright_mode ? 1.0f : 0.0f) + srgb_bit;
+            const f32 trans_flags_y = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f) + srgb_bit;
 
-            // Pass 1: Opaque BSP World + Animated MDL Studio Props
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_);
             const VkDeviceSize offset = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &world_vb_[frame_slot], &offset);
             vkCmdBindIndexBuffer(cmd, world_ib_[frame_slot], 0, VK_INDEX_TYPE_UINT32);
@@ -3120,7 +3192,7 @@ private:
             BspPushConstants pc{};
             std::memcpy(pc.view_proj, vp.m.data(), sizeof(pc.view_proj));
             pc.params[0] = input.overbright_scale;
-            pc.params[1] = input.fullbright_mode ? 1.0f : 0.0f;
+            pc.params[1] = opaque_flags_y;
             pc.params[2] = input.time_seconds;
             pc.params[3] = input.flashlight_on ? 1.0f : 0.0f;
             std::memcpy(pc.lightstyles, input.lightstyles.data(), sizeof(pc.lightstyles));
@@ -3134,39 +3206,48 @@ private:
             const std::size_t max_world_indices = world_ib_cpu_.empty()
                 ? world_ib_capacity_
                 : std::min(world_ib_cpu_.size(), world_ib_capacity_);
-            for (const auto& batch : world_batches_) {
-                if (batch.blend_mode != 0u) {
-                    continue; // Rendered in Pass 2.5 after the skybox!
-                }
-                if (draw_skybox && batch.is_sky) {
-                    continue; // Leave sky portals at cleared depth 1.0 for the 6-sided skybox pass!
-                }
-                if (batch.texture_index >= world_desc_sets_.size()) continue;
-                if (batch.index_count == 0u ||
-                    batch.first_index > max_world_indices ||
-                    batch.index_count > max_world_indices - batch.first_index) {
-                    continue;
-                }
-                vkCmdBindDescriptorSets(
-                    cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
-                    0, 1, &world_desc_sets_[batch.texture_index], 0, nullptr
-                );
-                vkCmdDrawIndexed(cmd, batch.index_count, 1, batch.first_index, 0, 0);
-                ++stats.draw_calls;
-                ++stats.world_batches;
-                stats.triangles += batch.index_count / 3u;
-            }
 
-            // Pass 1.5: Multiplayer Remote Players & Dynamic Entities (Double-buffered, authentic MDL or HEV fallback)
-            if (dyn_ent_vertex_count_ > 0 && dyn_ent_vb_[frame_slot] != VK_NULL_HANDLE && dyn_ent_desc_set_ != VK_NULL_HANDLE) {
-                const VkPipeline default_dyn_pipe =
+            auto draw_world_pass = [&](bool want_masked, VkPipeline pipe) {
+                if (pipe == VK_NULL_HANDLE) return;
+                bool bound = false;
+                for (const auto& batch : world_batches_) {
+                    if (batch.blend_mode != 0u || batch.alpha_masked != want_masked) continue;
+                    if (draw_skybox && batch.is_sky) continue;
+                    if (batch.texture_index >= world_desc_sets_.size()) continue;
+                    if (batch.index_count == 0u ||
+                        batch.first_index > max_world_indices ||
+                        batch.index_count > max_world_indices - batch.first_index) {
+                        continue;
+                    }
+                    if (!bound) {
+                        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+                        bound = true;
+                    }
+                    vkCmdBindDescriptorSets(
+                        cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
+                        0, 1, &world_desc_sets_[batch.texture_index], 0, nullptr
+                    );
+                    vkCmdDrawIndexed(cmd, batch.index_count, 1, batch.first_index, 0, 0);
+                    ++stats.draw_calls;
+                    ++stats.world_batches;
+                    stats.triangles += batch.index_count / 3u;
+                }
+            };
+            draw_world_pass(false, world_pipeline_);
+            draw_world_pass(true, (world_pipeline_alphatest_ != VK_NULL_HANDLE) ? world_pipeline_alphatest_ : world_pipeline_);
+
+            const bool has_dyn_ents =
+                dyn_ent_vertex_count_ > 0 && dyn_ent_vb_[frame_slot] != VK_NULL_HANDLE && dyn_ent_desc_set_ != VK_NULL_HANDLE;
+            if (has_dyn_ents) {
+                const VkPipeline opaque_dyn_pipe =
                     (world_pipeline_nocull_ != VK_NULL_HANDLE) ? world_pipeline_nocull_ : world_pipeline_;
+                const VkPipeline masked_dyn_pipe =
+                    (world_pipeline_alphatest_nocull_ != VK_NULL_HANDLE) ? world_pipeline_alphatest_nocull_ : opaque_dyn_pipe;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &dyn_ent_vb_[frame_slot], &offset);
                 if (!dyn_ent_batches_.empty()) {
                     VkPipeline bound_dyn_pipe = VK_NULL_HANDLE;
-                    BspPushConstants dyn_pc = pc;
-                    bool dyn_pc_dirty = false;
                     for (const auto& db : dyn_ent_batches_) {
+                        if (db.blend_mode != 0u) continue;
                         if (db.index_count == 0u ||
                             db.first_index > dyn_ent_vertex_count_ ||
                             db.index_count > dyn_ent_vertex_count_ - db.first_index) continue;
@@ -3178,31 +3259,10 @@ private:
                         } else {
                             continue;
                         }
-                        VkPipeline target_pipe = default_dyn_pipe;
-                        f32 target_y = pc.params[1];
-                        f32 target_w = pc.params[3];
-                        if (db.blend_mode == 1u && world_pipeline_alpha_ != VK_NULL_HANDLE) {
-                            target_pipe = world_pipeline_alpha_;
-                            target_y = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
-                            target_w = db.alpha;
-                        } else if (db.blend_mode == 2u && world_pipeline_additive_ != VK_NULL_HANDLE) {
-                            target_pipe = world_pipeline_additive_;
-                            target_y = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
-                            target_w = db.alpha;
-                        }
+                        const VkPipeline target_pipe = db.alpha_masked ? masked_dyn_pipe : opaque_dyn_pipe;
                         if (target_pipe != bound_dyn_pipe) {
                             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target_pipe);
                             bound_dyn_pipe = target_pipe;
-                        }
-                        if (dyn_pc.params[1] != target_y || dyn_pc.params[3] != target_w) {
-                            dyn_pc.params[1] = target_y;
-                            dyn_pc.params[3] = target_w;
-                            vkCmdPushConstants(
-                                cmd, world_pipeline_layout_,
-                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                                0, sizeof(BspPushConstants), &dyn_pc
-                            );
-                            dyn_pc_dirty = true;
                         }
                         vkCmdBindDescriptorSets(
                             cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
@@ -3213,15 +3273,8 @@ private:
                         ++stats.dyn_batches;
                         stats.triangles += db.index_count / 3u;
                     }
-                    if (dyn_pc_dirty) {
-                        vkCmdPushConstants(
-                            cmd, world_pipeline_layout_,
-                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                            0, sizeof(BspPushConstants), &pc
-                        );
-                    }
                 } else {
-                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, default_dyn_pipe);
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, opaque_dyn_pipe);
                     vkCmdBindDescriptorSets(
                         cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
                         0, 1, &dyn_ent_desc_set_, 0, nullptr
@@ -3233,7 +3286,6 @@ private:
                 }
             }
 
-            // Pass 2: Infinite-Distance 6-Sided Skybox (Early-Z skips all occluded world pixels!)
             if (draw_skybox) {
                 math::Mat4 view_rot = view;
                 view_rot.at(3, 0) = 0.0f;
@@ -3246,7 +3298,12 @@ private:
 
                 SkyboxPushConstants spc{};
                 std::memcpy(spc.view_proj_rot, sky_vp.m.data(), sizeof(spc.view_proj_rot));
-                vkCmdPushConstants(cmd, skybox_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(spc), &spc);
+                spc.params[0] = swapchain_is_srgb_ ? 1.0f : 0.0f;
+                vkCmdPushConstants(
+                    cmd, skybox_pipeline_layout_,
+                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                    0, sizeof(spc), &spc
+                );
 
                 for (u32 face = 0; face < 6u; ++face) {
                     vkCmdBindDescriptorSets(
@@ -3259,12 +3316,11 @@ private:
                 }
             }
 
-            // Pass 2.5: Translucent Alpha (back-to-front) & Additive BSP Brushes (after skybox, before sprites)
             if (world_pipeline_alpha_ != VK_NULL_HANDLE && world_pipeline_additive_ != VK_NULL_HANDLE) {
                 const auto trans_order = sort_translucent_back_to_front(eye, world_batches_);
                 if (!trans_order.alpha_indices.empty() || !trans_order.additive_indices.empty()) {
                     BspPushConstants trans_pc = pc;
-                    trans_pc.params[1] = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
+                    trans_pc.params[1] = trans_flags_y;
                     vkCmdBindVertexBuffers(cmd, 0, 1, &world_vb_[frame_slot], &offset);
                     vkCmdBindIndexBuffer(cmd, world_ib_[frame_slot], 0, VK_INDEX_TYPE_UINT32);
 
@@ -3318,16 +3374,59 @@ private:
                         }
                     }
                 }
+
+                if (has_dyn_ents && !dyn_ent_batches_.empty()) {
+                    const auto dyn_trans = sort_translucent_back_to_front(eye, dyn_ent_batches_);
+                    if (!dyn_trans.alpha_indices.empty() || !dyn_trans.additive_indices.empty()) {
+                        BspPushConstants dyn_pc = pc;
+                        dyn_pc.params[1] = trans_flags_y;
+                        vkCmdBindVertexBuffers(cmd, 0, 1, &dyn_ent_vb_[frame_slot], &offset);
+
+                        auto draw_dyn_blended = [&](const std::vector<std::size_t>& order, VkPipeline pipe) {
+                            if (order.empty() || pipe == VK_NULL_HANDLE) return;
+                            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+                            for (const std::size_t bi : order) {
+                                const auto& db = dyn_ent_batches_[bi];
+                                if (db.index_count == 0u ||
+                                    db.first_index > dyn_ent_vertex_count_ ||
+                                    db.index_count > dyn_ent_vertex_count_ - db.first_index) continue;
+                                VkDescriptorSet ds = VK_NULL_HANDLE;
+                                if (db.texture_index == 0xFFFFFFFFu) {
+                                    ds = dyn_ent_desc_set_;
+                                } else if (db.texture_index < dyn_ent_model_desc_sets_.size()) {
+                                    ds = dyn_ent_model_desc_sets_[db.texture_index];
+                                } else {
+                                    continue;
+                                }
+                                dyn_pc.params[3] = db.alpha;
+                                vkCmdPushConstants(
+                                    cmd, world_pipeline_layout_,
+                                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                    0, sizeof(BspPushConstants), &dyn_pc
+                                );
+                                vkCmdBindDescriptorSets(
+                                    cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
+                                    0, 1, &ds, 0, nullptr
+                                );
+                                vkCmdDraw(cmd, db.index_count, 1, db.first_index, 0);
+                                ++stats.draw_calls;
+                                ++stats.dyn_batches;
+                                stats.triangles += db.index_count / 3u;
+                            }
+                        };
+                        draw_dyn_blended(dyn_trans.alpha_indices, world_pipeline_alpha_);
+                        draw_dyn_blended(dyn_trans.additive_indices, world_pipeline_additive_);
+                    }
+                }
             }
 
-            // Pass 2.75: Oriented Bullet Impact Decals (Alpha-Blended World Pipeline)
             if (decal_vertex_count_ > 0u && decal_vb_[frame_slot] != VK_NULL_HANDLE &&
                 decal_desc_set_ != VK_NULL_HANDLE && world_pipeline_alpha_ != VK_NULL_HANDLE) {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_alpha_);
                 vkCmdBindVertexBuffers(cmd, 0, 1, &decal_vb_[frame_slot], &offset);
                 BspPushConstants decal_pc = pc;
-                decal_pc.params[0] = 1.0f; // Neutral overbright scale so decals aren't overbrightened
-                decal_pc.params[1] = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
+                decal_pc.params[0] = 1.0f;
+                decal_pc.params[1] = trans_flags_y;
                 decal_pc.params[3] = 1.0f;
                 vkCmdPushConstants(
                     cmd, world_pipeline_layout_,
@@ -3355,6 +3454,7 @@ private:
                 SpritePushConstants spc{};
                 std::memcpy(spc.view_proj, vp.m.data(), sizeof(spc.view_proj));
                 spc.cam_right[0] = cam_right.x; spc.cam_right[1] = cam_right.y; spc.cam_right[2] = cam_right.z;
+                spc.cam_right[3] = swapchain_is_srgb_ ? 1.0f : 0.0f;
                 spc.cam_up[0] = cam_up.x;       spc.cam_up[1] = cam_up.y;       spc.cam_up[2] = cam_up.z;
 
                 if (has_static_sprites) {
@@ -3365,7 +3465,11 @@ private:
                             cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             sb.additive ? sprite_pipeline_additive_ : sprite_pipeline_alpha_
                         );
-                        vkCmdPushConstants(cmd, sprite_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(spc), &spc);
+                        vkCmdPushConstants(
+                            cmd, sprite_pipeline_layout_,
+                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                            0, sizeof(spc), &spc
+                        );
                         vkCmdBindDescriptorSets(
                             cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sprite_pipeline_layout_,
                             0, 1, &sprite_desc_sets_[sb.texture_index], 0, nullptr
@@ -3379,7 +3483,11 @@ private:
                 if (has_dyn_sprites) {
                     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sprite_pipeline_additive_);
                     vkCmdBindVertexBuffers(cmd, 0, 1, &dyn_sprite_vb_[frame_slot], &offset);
-                    vkCmdPushConstants(cmd, sprite_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(spc), &spc);
+                    vkCmdPushConstants(
+                        cmd, sprite_pipeline_layout_,
+                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                        0, sizeof(spc), &spc
+                    );
                     vkCmdBindDescriptorSets(
                         cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sprite_pipeline_layout_,
                         0, 1, &dyn_sprite_desc_set_, 0, nullptr
@@ -3426,13 +3534,15 @@ private:
             BspPushConstants vmpc{};
             std::memcpy(vmpc.view_proj, vm_mvp.m.data(), sizeof(vmpc.view_proj));
             vmpc.params[0] = 1.0f;
-            vmpc.params[1] = 0.0f;
+            vmpc.params[1] = swapchain_is_srgb_ ? 4.0f : 0.0f;
             vmpc.params[2] = input.time_seconds;
             vmpc.params[3] = input.muzzle_flash ? -1.0f : 0.0f;
             std::memcpy(vmpc.lightstyles, input.lightstyles.data(), sizeof(vmpc.lightstyles));
 
             const VkPipeline default_vm_pipe =
                 (world_pipeline_nocull_ != VK_NULL_HANDLE) ? world_pipeline_nocull_ : world_pipeline_;
+            const VkPipeline masked_vm_pipe =
+                (world_pipeline_alphatest_nocull_ != VK_NULL_HANDLE) ? world_pipeline_alphatest_nocull_ : default_vm_pipe;
             const VkDeviceSize offset = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &vm_vb_[frame_slot], &offset);
             vkCmdBindIndexBuffer(cmd, vm_ib_, 0, VK_INDEX_TYPE_UINT32);
@@ -3446,7 +3556,7 @@ private:
                     vb.index_count == 0u ||
                     vb.first_index > vm_index_count_ ||
                     vb.index_count > vm_index_count_ - vb.first_index) continue;
-                VkPipeline target_pipe = default_vm_pipe;
+                VkPipeline target_pipe = vb.alpha_masked ? masked_vm_pipe : default_vm_pipe;
                 f32 target_w = opaque_vm_w;
                 if (vb.blend_mode == 1u && world_pipeline_alpha_ != VK_NULL_HANDLE) {
                     target_pipe = world_pipeline_alpha_;
@@ -3494,10 +3604,15 @@ private:
 
             HudPushConstants hpc{};
             std::memcpy(hpc.ortho_pre_rot, ortho_rot.m.data(), sizeof(hpc.ortho_pre_rot));
+            hpc.params[0] = swapchain_is_srgb_ ? 1.0f : 0.0f;
 
             const VkDeviceSize offset = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &hud_vb_[frame_slot], &offset);
-            vkCmdPushConstants(cmd, hud_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(hpc), &hpc);
+            vkCmdPushConstants(
+                cmd, hud_pipeline_layout_,
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0, sizeof(hpc), &hpc
+            );
 
             if (hud_batches_.empty()) {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hud_pipeline_);
@@ -3864,6 +3979,8 @@ private:
         if (skybox_pipeline_layout_ != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device_, skybox_pipeline_layout_, nullptr); skybox_pipeline_layout_ = VK_NULL_HANDLE; }
         if (world_pipeline_alpha_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, world_pipeline_alpha_, nullptr); world_pipeline_alpha_ = VK_NULL_HANDLE; }
         if (world_pipeline_additive_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, world_pipeline_additive_, nullptr); world_pipeline_additive_ = VK_NULL_HANDLE; }
+        if (world_pipeline_alphatest_nocull_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, world_pipeline_alphatest_nocull_, nullptr); world_pipeline_alphatest_nocull_ = VK_NULL_HANDLE; }
+        if (world_pipeline_alphatest_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, world_pipeline_alphatest_, nullptr); world_pipeline_alphatest_ = VK_NULL_HANDLE; }
         if (world_pipeline_nocull_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, world_pipeline_nocull_, nullptr); world_pipeline_nocull_ = VK_NULL_HANDLE; }
         if (world_pipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, world_pipeline_, nullptr); world_pipeline_ = VK_NULL_HANDLE; }
         if (world_pipeline_layout_ != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device_, world_pipeline_layout_, nullptr); world_pipeline_layout_ = VK_NULL_HANDLE; }
@@ -3896,6 +4013,7 @@ private:
 
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkFormat swapchain_format_ = VK_FORMAT_B8G8R8A8_UNORM;
+    bool swapchain_is_srgb_ = false;
     VkFormat depth_format_ = VK_FORMAT_D32_SFLOAT;
     VkExtent2D swapchain_extent_{};
     VkExtent2D display_extent_{1280, 720};
@@ -3921,6 +4039,8 @@ private:
     VkPipelineLayout world_pipeline_layout_ = VK_NULL_HANDLE;
     VkPipeline world_pipeline_ = VK_NULL_HANDLE;
     VkPipeline world_pipeline_nocull_ = VK_NULL_HANDLE;
+    VkPipeline world_pipeline_alphatest_ = VK_NULL_HANDLE;
+    VkPipeline world_pipeline_alphatest_nocull_ = VK_NULL_HANDLE;
     VkPipeline world_pipeline_alpha_ = VK_NULL_HANDLE;
     VkPipeline world_pipeline_additive_ = VK_NULL_HANDLE;
     VkDescriptorPool world_desc_pool_ = VK_NULL_HANDLE;
@@ -4142,7 +4262,21 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
     app_info.applicationVersion = VK_MAKE_VERSION(0, 10, 0);
     app_info.pEngineName = "GoldSrc Reborn";
     app_info.engineVersion = VK_MAKE_VERSION(0, 10, 0);
-    app_info.apiVersion = VK_API_VERSION_1_1;
+    u32 loader_api_version = VK_API_VERSION_1_0;
+    if (vkGetInstanceProcAddr != nullptr) {
+        auto enum_ver = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+            vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion")
+        );
+        if (enum_ver != nullptr) {
+            u32 queried = VK_API_VERSION_1_0;
+            if (enum_ver(&queried) == VK_SUCCESS) {
+                loader_api_version = queried;
+            }
+        }
+    }
+    app_info.apiVersion = (loader_api_version >= VK_API_VERSION_1_1)
+        ? VK_API_VERSION_1_1
+        : VK_API_VERSION_1_0;
 
     std::vector<const char*> enabled_layers;
     if (desc.enable_validation && has_instance_layer("VK_LAYER_KHRONOS_validation")) {

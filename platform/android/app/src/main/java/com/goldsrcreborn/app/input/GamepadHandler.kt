@@ -139,9 +139,19 @@ class GamepadHandler(
         return true
     }
 
+    fun reset() {
+        rightStickX = 0f
+        rightStickY = 0f
+        lastTriggerFire = false
+        lastTriggerAltFire = false
+        lastHatX = 0f
+        lastHatY = 0f
+    }
+
     private fun applyDeadzone(value: Float, deadzone: Float): Float {
-        if (abs(value) <= deadzone) return 0f
+        val dz = deadzone.coerceIn(0f, 0.95f)
+        if (abs(value) <= dz) return 0f
         val sign = if (value >= 0f) 1f else -1f
-        return ((abs(value) - deadzone) / (1f - deadzone)).coerceIn(0f, 1f) * sign
+        return ((abs(value) - dz) / (1f - dz)).coerceIn(0f, 1f) * sign
     }
 }

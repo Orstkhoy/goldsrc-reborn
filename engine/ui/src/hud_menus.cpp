@@ -373,7 +373,8 @@ LauncherLayoutMetrics compute_launcher_layout(const LauncherState& st, f32 sw, f
     m.s = std::clamp(std::min(sw / 1280.0f, sh / 720.0f), 0.78f, 1.55f);
     const f32 s = m.s;
 
-    m.sidebar_w = std::clamp(246.0f * s, 210.0f, sw * 0.28f);
+    const f32 max_sidebar_w = std::max(120.0f, sw * 0.28f);
+    m.sidebar_w = std::clamp(246.0f * s, std::min(210.0f, max_sidebar_w), max_sidebar_w);
     m.status_h = 34.0f * s;
     m.content_x = m.sidebar_w;
     m.content_w = std::max(320.0f, sw - m.sidebar_w);
@@ -398,7 +399,8 @@ LauncherLayoutMetrics compute_launcher_layout(const LauncherState& st, f32 sw, f
     const f32 cw = std::max(260.0f, m.content_w - pad * 2.0f);
 
     if (st.active_tab == LauncherTab::Library) {
-        const f32 hero_h = std::clamp(232.0f * s, 185.0f, m.content_h * 0.42f);
+        const f32 max_hero_h = std::max(96.0f, m.content_h * 0.42f);
+        const f32 hero_h = std::clamp(232.0f * s, std::min(185.0f, max_hero_h), max_hero_h);
         m.hero_card = {cx, pad, cw, hero_h};
         const f32 btn_h = 44.0f * s;
         const f32 play_w = std::min(220.0f * s, cw * 0.36f);

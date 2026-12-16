@@ -236,7 +236,7 @@ struct BspVsOut {
     float3 normal;
     float2 uv;
     float2 lm_uv;
-    float  flags;
+    float  flags [[flat]];
     float3 world_pos;
     float4 clip_pos;
 };
@@ -255,10 +255,12 @@ static inline float sample_lightstyle(constant BspUniforms& u, float flags) {
     return 1.0f;
 }
 
-static inline float3 eval_flashlight(float4 clip_pos, float intensity) {
+static inline float3 eval_flashlight(constant BspUniforms& u, float4 clip_pos, float intensity) {
     if (intensity > 0.01f && clip_pos.w > 1.0f) {
         float2 ndc = clip_pos.xy / clip_pos.w;
-        float r = length(ndc);
+        float sx = max(length(float3(u.view_proj[0][0], u.view_proj[1][0], u.view_proj[2][0])), 1e-4f);
+        float sy = max(length(float3(u.view_proj[0][1], u.view_proj[1][1], u.view_proj[2][1])), 1e-4f);
+        float r = length(float2(ndc.x / sx, ndc.y / sy) * 1.3333333f);
         float cone = 1.0f - smoothstep(0.08f, 0.58f, r);
         float atten = 1.0f - smoothstep(24.0f, 560.0f, clip_pos.w);
         return float3(1.15f, 1.12f, 1.02f) * (cone * atten * intensity);
@@ -310,10 +312,49 @@ fragment float4 bsp_world_frag(
         );
         float3 water_rgb = g_diffuse.sample(g_diffuse_sampler, warped_uv).rgb;
         float shimmer = 0.92f + 0.08f * sin(in.world_pos.x * 0.05f + in.world_pos.z * 0.05f + t * 1.6f);
-        return float4(clamp(water_rgb * shimmer, 0.0f, 1.0f), 1.0f);
+        float3 water_lit = water_rgb * shimmer * (float3(1.0f) + eval_flashlight(u, in.clip_pos, max(u.params.w, 0.0f)));
+        return float4(clamp(water_lit, 0.0f, 1.0f), 1.0f);
     }
 
-    // Flag 5: GoldSrc MDL v10 Studio Model (directional + warm ambient studio lighting)
+    // Flag 5: GoldSrc MDL v10 Studio Model (pure opaque — zero discard_fragment!)
+    if (in.flags > 4.5f && in.flags < 6.0f) {
+        float4 skin = g_diffuse.sample(g_diffuse_sampler, in.uv);
+        float ndl = max(dot(safe_normalize(in.normal), normalize(float3(0.45f, 0.85f, 0.35f))), 0.0f);
+        float muzzle = u.params.w < -0.01f ? abs(u.params.w) : 0.0f;
+        float3 studio_light = float3(0.38f, 0.40f, 0.44f) +
+                              float3(0.85f, 0.80f, 0.72f) * ndl +
+                              float3(1.10f, 0.78f, 0.35f) * muzzle;
+        studio_light += eval_flashlight(u, in.clip_pos, max(u.params.w, 0.0f));
+        return float4(clamp(skin.rgb * studio_light, 0.0f, 1.0f), 1.0f);
+    }
+
+    float4 albedo = g_diffuse.sample(g_diffuse_sampler, in.uv);
+
+    float3 light = float3(1.0f);
+    bool is_lit_world = (in.flags < 0.5f) || (abs(in.flags - 2.0f) < 0.5f) || (in.flags >= 10.5f);
+    if (u.params.y < 0.5f && is_lit_world) {
+        float3 lm = g_lightmap.sample(g_lightmap_sampler, in.lm_uv, level(0.0f)).rgb;
+        float ls = sample_lightstyle(u, in.flags);
+        light = lm * u.params.x * ls;
+    } else if (u.params.y >= 0.5f) {
+        float ndl = 0.75f + 0.25f * max(dot(safe_normalize(in.normal), normalize(float3(0.4f, 0.85f, 0.35f))), 0.0f);
+        light = float3(ndl);
+    }
+
+    light += eval_flashlight(u, in.clip_pos, max(u.params.w, 0.0f));
+    return float4(clamp(albedo.rgb * light, 0.0f, 1.0f), 1.0f);
+}
+)MSL";
+
+constexpr const char* kMslWorldAlphaTestFrag = R"MSL(
+fragment float4 bsp_world_alphatest_frag(
+    BspVsOut in [[stage_in]],
+    constant BspUniforms& u [[buffer(1)]],
+    texture2d<float> g_diffuse [[texture(0)]],
+    texture2d<float> g_lightmap [[texture(1)]],
+    sampler g_diffuse_sampler [[sampler(0)]],
+    sampler g_lightmap_sampler [[sampler(1)]]
+) {
     if (in.flags > 4.5f && in.flags < 6.0f) {
         float4 skin = g_diffuse.sample(g_diffuse_sampler, in.uv);
         if (skin.a < 0.5f) {
@@ -324,14 +365,12 @@ fragment float4 bsp_world_frag(
         float3 studio_light = float3(0.38f, 0.40f, 0.44f) +
                               float3(0.85f, 0.80f, 0.72f) * ndl +
                               float3(1.10f, 0.78f, 0.35f) * muzzle;
-        studio_light += eval_flashlight(in.clip_pos, u.params.w);
+        studio_light += eval_flashlight(u, in.clip_pos, max(u.params.w, 0.0f));
         return float4(clamp(skin.rgb * studio_light, 0.0f, 1.0f), 1.0f);
     }
 
     float4 albedo = g_diffuse.sample(g_diffuse_sampler, in.uv);
-
-    // Flag 2: Alpha-masked GoldSrc '{' textures (fences, grates, ladders)
-    if (in.flags > 1.5f && in.flags < 2.5f && albedo.a < 0.5f) {
+    if (albedo.a < 0.5f) {
         discard_fragment();
     }
 
@@ -346,7 +385,7 @@ fragment float4 bsp_world_frag(
         light = float3(ndl);
     }
 
-    light += eval_flashlight(in.clip_pos, u.params.w);
+    light += eval_flashlight(u, in.clip_pos, max(u.params.w, 0.0f));
     return float4(clamp(albedo.rgb * light, 0.0f, 1.0f), 1.0f);
 }
 )MSL";
@@ -384,7 +423,7 @@ fragment float4 bsp_translucent_frag(
         float3 studio_light = float3(0.38f, 0.40f, 0.44f) +
                               float3(0.85f, 0.80f, 0.72f) * ndl +
                               float3(1.10f, 0.78f, 0.35f) * muzzle;
-        studio_light += eval_flashlight(in.clip_pos, flashlight_amt);
+        studio_light += eval_flashlight(u, in.clip_pos, flashlight_amt);
         float out_alpha = (u.params.w < -0.01f) ? skin.a : (skin.a * u.params.w);
         return float4(clamp(skin.rgb * studio_light, 0.0f, 1.0f), out_alpha);
     }
@@ -408,7 +447,7 @@ fragment float4 bsp_translucent_frag(
         light = float3(ndl);
     }
 
-    light += eval_flashlight(in.clip_pos, flashlight_amt);
+    light += eval_flashlight(u, in.clip_pos, flashlight_amt);
     float3 color = clamp(albedo.rgb * shimmer * light, 0.0f, 1.0f);
     return float4(color, albedo.a * u.params.w);
 }
@@ -1101,8 +1140,6 @@ public:
 
                 id<MTLTexture> lm_tex = world_lightmap_tex_ ? world_lightmap_tex_.get() : fallback_white_tex_.get();
 
-                // Pass 1: Opaque BSP World + Animated MDL Studio Props
-                [enc setRenderPipelineState:world_opaque_pso_.get()];
                 [enc setDepthStencilState:ds_less_write_.get()];
                 [enc setCullMode:MTLCullModeBack];
                 [enc setVertexBuffer:world_vb_[slot].get() offset:0 atIndex:0];
@@ -1113,39 +1150,51 @@ public:
                 [enc setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:1];
 
                 const std::size_t max_indices = world_cpu_indices_.size();
-                for (const auto& batch : world_batches_) {
-                    if (batch.blend_mode != 0u) continue;
-                    if (draw_skybox && batch.is_sky) continue;
-                    if (batch.texture_index >= world_textures_.size()) continue;
-                    if (batch.index_count == 0u ||
-                        batch.first_index > max_indices ||
-                        batch.index_count > max_indices - batch.first_index) {
-                        continue;
+                auto draw_mtl_world = [&](bool want_masked, id<MTLRenderPipelineState> pso) {
+                    if (pso == nil) return;
+                    bool bound = false;
+                    for (const auto& batch : world_batches_) {
+                        if (batch.blend_mode != 0u || batch.alpha_masked != want_masked) continue;
+                        if (draw_skybox && batch.is_sky) continue;
+                        if (batch.texture_index >= world_textures_.size()) continue;
+                        if (batch.index_count == 0u ||
+                            batch.first_index > max_indices ||
+                            batch.index_count > max_indices - batch.first_index) {
+                            continue;
+                        }
+                        if (!bound) {
+                            [enc setRenderPipelineState:pso];
+                            bound = true;
+                        }
+                        [enc setFragmentTexture:world_textures_[batch.texture_index].get() atIndex:0];
+                        [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                        indexCount:batch.index_count
+                                         indexType:MTLIndexTypeUInt32
+                                       indexBuffer:world_ib_[slot].get()
+                                 indexBufferOffset:static_cast<NSUInteger>(batch.first_index) * sizeof(u32)];
+                        ++stats.draw_calls;
+                        ++stats.world_batches;
+                        stats.triangles += batch.index_count / 3u;
                     }
-                    [enc setFragmentTexture:world_textures_[batch.texture_index].get() atIndex:0];
-                    [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-                                    indexCount:batch.index_count
-                                     indexType:MTLIndexTypeUInt32
-                                   indexBuffer:world_ib_[slot].get()
-                             indexBufferOffset:static_cast<NSUInteger>(batch.first_index) * sizeof(u32)];
-                    ++stats.draw_calls;
-                    ++stats.world_batches;
-                    stats.triangles += batch.index_count / 3u;
-                }
+                };
+                draw_mtl_world(false, world_opaque_pso_.get());
+                draw_mtl_world(true, world_alphatest_pso_ ? world_alphatest_pso_.get() : world_opaque_pso_.get());
 
-                // Pass 1.5: Animated Dynamic Entities (bots, hostages, weapons, C4, grenades, remote players)
-                if (dyn_ent_vertex_count_ > 0u && dyn_ent_vb_[slot]) {
+                const bool has_dyn_ents = (dyn_ent_vertex_count_ > 0u && static_cast<bool>(dyn_ent_vb_[slot]));
+                if (has_dyn_ents) {
                     [enc setCullMode:MTLCullModeNone];
+                    [enc setDepthStencilState:ds_less_write_.get()];
                     [enc setVertexBuffer:dyn_ent_vb_[slot].get() offset:0 atIndex:0];
+                    [enc setVertexBytes:&pc length:sizeof(pc) atIndex:1];
+                    [enc setFragmentBytes:&pc length:sizeof(pc) atIndex:1];
                     [enc setFragmentTexture:fallback_white_tex_.get() atIndex:1];
                     [enc setFragmentSamplerState:diffuse_sampler_.get() atIndex:0];
                     [enc setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:1];
 
                     if (!dyn_ent_batches_.empty()) {
-                        u8 bound_mode = 255u;
-                        BspUniforms dyn_pc = pc;
-                        bool dyn_pc_dirty = true;
+                        u8 bound_masked = 255u;
                         for (const auto& db : dyn_ent_batches_) {
+                            if (db.blend_mode != 0u) continue;
                             if (db.index_count == 0u ||
                                 db.first_index > dyn_ent_vertex_count_ ||
                                 db.index_count > dyn_ent_vertex_count_ - db.first_index) {
@@ -1159,42 +1208,11 @@ public:
                             } else {
                                 continue;
                             }
-
-                            f32 target_y = pc.params[1];
-                            f32 target_w = pc.params[3];
-                            u8 target_mode = 0u;
-                            if (db.blend_mode == 1u && world_alpha_pso_) {
-                                target_mode = 1u;
-                                target_y = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
-                                target_w = db.alpha;
-                            } else if (db.blend_mode == 2u && world_additive_pso_) {
-                                target_mode = 2u;
-                                target_y = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
-                                target_w = db.alpha;
+                            const u8 want_m = (db.alpha_masked && world_alphatest_pso_) ? 1u : 0u;
+                            if (want_m != bound_masked) {
+                                [enc setRenderPipelineState:(want_m ? world_alphatest_pso_.get() : world_opaque_pso_.get())];
+                                bound_masked = want_m;
                             }
-
-                            if (target_mode != bound_mode) {
-                                if (target_mode == 1u) {
-                                    [enc setRenderPipelineState:world_alpha_pso_.get()];
-                                    [enc setDepthStencilState:ds_less_nowrite_.get()];
-                                } else if (target_mode == 2u) {
-                                    [enc setRenderPipelineState:world_additive_pso_.get()];
-                                    [enc setDepthStencilState:ds_less_nowrite_.get()];
-                                } else {
-                                    [enc setRenderPipelineState:world_opaque_pso_.get()];
-                                    [enc setDepthStencilState:ds_less_write_.get()];
-                                }
-                                bound_mode = target_mode;
-                            }
-
-                            if (dyn_pc_dirty || dyn_pc.params[1] != target_y || dyn_pc.params[3] != target_w) {
-                                dyn_pc.params[1] = target_y;
-                                dyn_pc.params[3] = target_w;
-                                [enc setVertexBytes:&dyn_pc length:sizeof(dyn_pc) atIndex:1];
-                                [enc setFragmentBytes:&dyn_pc length:sizeof(dyn_pc) atIndex:1];
-                                dyn_pc_dirty = false;
-                            }
-
                             [enc setFragmentTexture:tex atIndex:0];
                             [enc drawPrimitives:MTLPrimitiveTypeTriangle
                                     vertexStart:db.first_index
@@ -1205,9 +1223,6 @@ public:
                         }
                     } else {
                         [enc setRenderPipelineState:world_opaque_pso_.get()];
-                        [enc setDepthStencilState:ds_less_write_.get()];
-                        [enc setVertexBytes:&pc length:sizeof(pc) atIndex:1];
-                        [enc setFragmentBytes:&pc length:sizeof(pc) atIndex:1];
                         [enc setFragmentTexture:dyn_ent_fallback_tex_.get() atIndex:0];
                         [enc drawPrimitives:MTLPrimitiveTypeTriangle
                                 vertexStart:0u
@@ -1218,7 +1233,6 @@ public:
                     }
                 }
 
-                // Pass 2: Infinite-Distance 6-Sided Skybox
                 if (draw_skybox && skybox_vb_) {
                     math::Mat4 view_rot = view;
                     view_rot.at(3, 0) = 0.0f;
@@ -1245,7 +1259,6 @@ public:
                     }
                 }
 
-                // Pass 2.5: Translucent Alpha (back-to-front) & Additive BSP Brushes
                 if (world_alpha_pso_ && world_additive_pso_) {
                     const auto trans_order = sort_translucent_back_to_front(eye, world_batches_);
                     if (!trans_order.alpha_indices.empty() || !trans_order.additive_indices.empty()) {
@@ -1307,6 +1320,53 @@ public:
                                 ++stats.world_batches;
                                 stats.triangles += batch.index_count / 3u;
                             }
+                        }
+                    }
+
+                    if (has_dyn_ents && !dyn_ent_batches_.empty()) {
+                        const auto dyn_trans = sort_translucent_back_to_front(eye, dyn_ent_batches_);
+                        if (!dyn_trans.alpha_indices.empty() || !dyn_trans.additive_indices.empty()) {
+                            BspUniforms dyn_pc = pc;
+                            dyn_pc.params[1] = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
+                            [enc setDepthStencilState:ds_less_nowrite_.get()];
+                            [enc setCullMode:MTLCullModeNone];
+                            [enc setVertexBuffer:dyn_ent_vb_[slot].get() offset:0 atIndex:0];
+                            [enc setFragmentTexture:fallback_white_tex_.get() atIndex:1];
+                            [enc setFragmentSamplerState:diffuse_sampler_.get() atIndex:0];
+                            [enc setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:1];
+
+                            auto draw_mtl_dyn_blended = [&](const std::vector<std::size_t>& order, id<MTLRenderPipelineState> pso) {
+                                if (order.empty() || pso == nil) return;
+                                [enc setRenderPipelineState:pso];
+                                for (const std::size_t bi : order) {
+                                    const auto& db = dyn_ent_batches_[bi];
+                                    if (db.index_count == 0u ||
+                                        db.first_index > dyn_ent_vertex_count_ ||
+                                        db.index_count > dyn_ent_vertex_count_ - db.first_index) {
+                                        continue;
+                                    }
+                                    id<MTLTexture> tex = nil;
+                                    if (db.texture_index == 0xFFFFFFFFu) {
+                                        tex = dyn_ent_fallback_tex_.get();
+                                    } else if (db.texture_index < dyn_ent_model_textures_.size()) {
+                                        tex = dyn_ent_model_textures_[db.texture_index].get();
+                                    } else {
+                                        continue;
+                                    }
+                                    dyn_pc.params[3] = db.alpha;
+                                    [enc setVertexBytes:&dyn_pc length:sizeof(dyn_pc) atIndex:1];
+                                    [enc setFragmentBytes:&dyn_pc length:sizeof(dyn_pc) atIndex:1];
+                                    [enc setFragmentTexture:tex atIndex:0];
+                                    [enc drawPrimitives:MTLPrimitiveTypeTriangle
+                                            vertexStart:db.first_index
+                                            vertexCount:db.index_count];
+                                    ++stats.draw_calls;
+                                    ++stats.dyn_batches;
+                                    stats.triangles += db.index_count / 3u;
+                                }
+                            };
+                            draw_mtl_dyn_blended(dyn_trans.alpha_indices, world_alpha_pso_.get());
+                            draw_mtl_dyn_blended(dyn_trans.additive_indices, world_additive_pso_.get());
                         }
                     }
                 }
@@ -1452,7 +1512,7 @@ public:
                             vb.index_count == 0u ||
                             vb.first_index > vm_index_count_ ||
                             vb.index_count > vm_index_count_ - vb.first_index) continue;
-                        u8 target_mode = 0u;
+                        u8 target_mode = (vb.alpha_masked && world_alphatest_pso_) ? 3u : 0u;
                         f32 target_w = opaque_vm_w;
                         if (vb.blend_mode == 1u && world_alpha_pso_) {
                             target_mode = 1u;
@@ -1469,6 +1529,9 @@ public:
                             } else if (target_mode == 2u) {
                                 [enc2 setRenderPipelineState:world_additive_pso_.get()];
                                 [enc2 setDepthStencilState:ds_less_nowrite_.get()];
+                            } else if (target_mode == 3u) {
+                                [enc2 setRenderPipelineState:world_alphatest_pso_.get()];
+                                [enc2 setDepthStencilState:ds_less_write_.get()];
                             } else {
                                 [enc2 setRenderPipelineState:world_opaque_pso_.get()];
                                 [enc2 setDepthStencilState:ds_less_write_.get()];
@@ -1615,6 +1678,7 @@ private:
     bool create_pipelines_and_depth_states() {
         NSMutableString* msl = [NSMutableString stringWithUTF8String:kMslHeaderAndWorld];
         [msl appendString:[NSString stringWithUTF8String:kMslWorldFrag]];
+        [msl appendString:[NSString stringWithUTF8String:kMslWorldAlphaTestFrag]];
         [msl appendString:[NSString stringWithUTF8String:kMslTranslucentSkyboxSpriteHud]];
         [msl appendString:[NSString stringWithUTF8String:kMslSkyboxSpriteHud]];
 
@@ -1642,6 +1706,7 @@ private:
 
         auto bsp_vs = load_fn(@"bsp_world_vert");
         auto bsp_fs = load_fn(@"bsp_world_frag");
+        auto bsp_alphatest_fs = load_fn(@"bsp_world_alphatest_frag");
         auto bsp_trans_fs = load_fn(@"bsp_translucent_frag");
         auto sky_vs = load_fn(@"skybox_vert");
         auto sky_fs = load_fn(@"skybox_frag");
@@ -1650,7 +1715,7 @@ private:
         auto hud_vs = load_fn(@"hud_vert");
         auto hud_fs = load_fn(@"hud_frag");
 
-        if (!bsp_vs || !bsp_fs || !bsp_trans_fs || !sky_vs || !sky_fs ||
+        if (!bsp_vs || !bsp_fs || !bsp_alphatest_fs || !bsp_trans_fs || !sky_vs || !sky_fs ||
             !spr_vs || !spr_fs || !hud_vs || !hud_fs) {
             core::log_error("RHI/Metal", "Missing one or more required MSL shader entry points.");
             return false;
@@ -1759,8 +1824,9 @@ private:
             return ObjCPtr<id<MTLRenderPipelineState>>(pso, true);
         };
 
-        world_opaque_pso_   = build_pso(bsp_vs.get(), bsp_fs.get(),       world_vd, 0);
-        world_alpha_pso_    = build_pso(bsp_vs.get(), bsp_trans_fs.get(), world_vd, 1);
+        world_opaque_pso_    = build_pso(bsp_vs.get(), bsp_fs.get(),           world_vd, 0);
+        world_alphatest_pso_ = build_pso(bsp_vs.get(), bsp_alphatest_fs.get(), world_vd, 0);
+        world_alpha_pso_     = build_pso(bsp_vs.get(), bsp_trans_fs.get(),     world_vd, 1);
         world_additive_pso_ = build_pso(bsp_vs.get(), bsp_trans_fs.get(), world_vd, 2);
         skybox_pso_         = build_pso(sky_vs.get(), sky_fs.get(),       sky_vd,   0);
         sprite_alpha_pso_   = build_pso(spr_vs.get(), spr_fs.get(),       spr_vd,   1);
@@ -1768,7 +1834,7 @@ private:
         hud_alpha_pso_      = build_pso(hud_vs.get(), hud_fs.get(),       hud_vd,   1);
         hud_additive_pso_   = build_pso(hud_vs.get(), hud_fs.get(),       hud_vd,   2);
 
-        if (!world_opaque_pso_ || !world_alpha_pso_ || !world_additive_pso_ || !skybox_pso_ ||
+        if (!world_opaque_pso_ || !world_alphatest_pso_ || !world_alpha_pso_ || !world_additive_pso_ || !skybox_pso_ ||
             !sprite_alpha_pso_ || !sprite_additive_pso_ || !hud_alpha_pso_ || !hud_additive_pso_) {
             return false;
         }
@@ -2113,6 +2179,7 @@ private:
     ObjCPtr<id<MTLSamplerState>> clamp_linear_sampler_;
 
     ObjCPtr<id<MTLRenderPipelineState>> world_opaque_pso_;
+    ObjCPtr<id<MTLRenderPipelineState>> world_alphatest_pso_;
     ObjCPtr<id<MTLRenderPipelineState>> world_alpha_pso_;
     ObjCPtr<id<MTLRenderPipelineState>> world_additive_pso_;
     ObjCPtr<id<MTLRenderPipelineState>> skybox_pso_;

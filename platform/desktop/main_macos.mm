@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.10.2.2"
+#define GSR_VERSION_LABEL "v0.10.2.3"
 #endif
 
 #if __has_feature(modules)
@@ -1162,6 +1162,7 @@ int run_macos_windowed(
             gsr::core::log_error("macOS", "Failed to create Cocoa NSWindow.");
             return 1;
         }
+        [window setReleasedWhenClosed:NO];
         [window setTitle:@"GoldSrc Reborn " GSR_VERSION_LABEL " [Metal]"];
         [window setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
         [window setAcceptsMouseMovedEvents:YES];
@@ -1796,9 +1797,29 @@ int main(int argc, char** argv) {
             }
             startup_cmds.push_back("port " + std::to_string(listen_port));
         } else if (arg.starts_with("--connect=")) {
-            startup_cmds.push_back("connect " + std::string(arg.substr(10)));
+            const std::string_view val = arg.substr(10);
+            bool safe = !val.empty() && val.size() <= 128u;
+            for (char c : val) {
+                if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == ':' || c == '-' || c == '_')) {
+                    safe = false;
+                    break;
+                }
+            }
+            if (safe) {
+                startup_cmds.push_back("connect " + std::string(val));
+            } else {
+                gsr::core::log_warn("macOS", "Ignoring unsafe --connect value");
+            }
         } else if (arg.starts_with("--name=")) {
-            startup_cmds.push_back("name \"" + std::string(arg.substr(7)) + "\"");
+            std::string safe_name;
+            for (char c : arg.substr(7)) {
+                if (c >= 32 && c <= 126 && c != '"' && c != ';' && c != '\r' && c != '\n' && safe_name.size() < 32u) {
+                    safe_name.push_back(c);
+                }
+            }
+            if (!safe_name.empty()) {
+                startup_cmds.push_back("name \"" + safe_name + "\"");
+            }
         } else if (arg.starts_with("--map=")) {
             config.initial_map_path = std::string(arg.substr(6));
         } else if (arg.starts_with("--server-dll=")) {
@@ -1808,7 +1829,19 @@ int main(int argc, char** argv) {
         } else if (arg.starts_with("--cmd=")) {
             startup_cmds.emplace_back(arg.substr(6));
         } else if (arg.starts_with("--exec=")) {
-            startup_cmds.push_back("exec \"" + std::string(arg.substr(7)) + "\"");
+            const std::string_view val = arg.substr(7);
+            bool safe = !val.empty() && val.size() <= 128u && val.find("..") == std::string_view::npos;
+            for (char c : val) {
+                if (c == ';' || c == '"' || c == '\r' || c == '\n') {
+                    safe = false;
+                    break;
+                }
+            }
+            if (safe) {
+                startup_cmds.push_back("exec \"" + std::string(val) + "\"");
+            } else {
+                gsr::core::log_warn("macOS", "Ignoring unsafe --exec value");
+            }
         } else if (arg.starts_with("--game=")) {
             config.game_dir = std::string(arg.substr(7));
         } else if (arg.starts_with("--base=")) {

@@ -133,7 +133,7 @@ private:
         std::vector<PlayerNetState> players;
     };
 
-    static constexpr std::size_t kSnapRingSize = 16;
+    static constexpr std::size_t kSnapRingSize = 32;
     static constexpr std::size_t kPredRingSize = 64;
 
     void send_challenge_request(f64 now_seconds);

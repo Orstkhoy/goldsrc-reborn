@@ -122,7 +122,11 @@ struct AudioEngine::NativeBackend {
             return true;
         }
         stop();
-        return start(engine);
+        if (!start(engine)) {
+            needs_reopen.store(true, std::memory_order_release);
+            return false;
+        }
+        return true;
     }
 
     static const char* name() noexcept { return "Android AAudio"; }
@@ -252,7 +256,11 @@ struct AudioEngine::NativeBackend {
             return true;
         }
         stop();
-        return start(engine);
+        if (!start(engine)) {
+            needs_reopen.store(true, std::memory_order_release);
+            return false;
+        }
+        return true;
     }
 
     static const char* name() noexcept { return "Windows WaveOut"; }
@@ -398,11 +406,11 @@ struct AudioEngine::NativeBackend {
 
     void stop() {
         running.store(false, std::memory_order_release);
+        if (pcm && fn_drop) {
+            fn_drop(pcm);
+        }
         if (thread.joinable()) thread.join();
         if (pcm) {
-            if (fn_drop) {
-                fn_drop(pcm);
-            }
             if (fn_close) {
                 fn_close(pcm);
             }
@@ -419,7 +427,11 @@ struct AudioEngine::NativeBackend {
             return true;
         }
         stop();
-        return start(engine);
+        if (!start(engine)) {
+            needs_reopen.store(true, std::memory_order_release);
+            return false;
+        }
+        return true;
     }
 
     static const char* name() noexcept { return "Linux ALSA"; }
@@ -553,19 +565,25 @@ void AudioEngine::register_builtin_clips() {
 
 void AudioEngine::register_clip(std::string key, SoundClip clip, bool is_builtin) {
     if (!clip.valid()) return;
+    std::string norm = normalize_key(key);
+    auto shared_clip = std::make_shared<const SoundClip>(std::move(clip));
     std::vector<std::shared_ptr<const SoundClip>> to_free;
     {
         std::scoped_lock lock(mutex_);
         if (!retired_clips_.empty()) {
-            for (auto& c : retired_clips_) {
-                to_free.push_back(std::move(c));
-            }
-            retired_clips_.clear();
+            to_free.swap(retired_clips_);
+            retired_clips_.reserve(kRetiredClipsReserve);
         }
-        clips_[normalize_key(key)] = ClipEntry{
-            std::make_shared<const SoundClip>(std::move(clip)),
-            is_builtin
-        };
+        auto it = clips_.find(norm);
+        if (it != clips_.end()) {
+            if (it->second.clip) {
+                to_free.push_back(std::move(it->second.clip));
+            }
+            it->second.clip = std::move(shared_clip);
+            it->second.is_builtin = is_builtin;
+        } else {
+            clips_.emplace(std::move(norm), ClipEntry{std::move(shared_clip), is_builtin});
+        }
     }
 }
 
@@ -583,13 +601,14 @@ void AudioEngine::clear_external_clips() {
     {
         std::scoped_lock lock(mutex_);
         if (!retired_clips_.empty()) {
-            for (auto& c : retired_clips_) {
-                to_free.push_back(std::move(c));
-            }
-            retired_clips_.clear();
+            to_free.swap(retired_clips_);
+            retired_clips_.reserve(kRetiredClipsReserve);
         }
         for (auto it = clips_.begin(); it != clips_.end();) {
             if (!it->second.is_builtin) {
+                if (it->second.clip) {
+                    to_free.push_back(std::move(it->second.clip));
+                }
                 it = clips_.erase(it);
             } else {
                 ++it;

@@ -19,8 +19,10 @@
 #include <cstring>
 #include <fstream>
 #include <initializer_list>
+#include <mutex>
 #include <optional>
 #include <sstream>
+#include <thread>
 #include <unordered_map>
 
 namespace gsr::runtime {
@@ -42,7 +44,8 @@ Result<bool> Engine::host_lan_server(u16 port, u32 max_players, std::string host
     net::ServerConfig scfg{};
     scfg.port = port;
     scfg.max_players = max_players;
-    scfg.tickrate = console_.get_float("sv_tickrate", 60.0f);
+    scfg.tickrate = std::clamp(console_.get_float("sv_tickrate", 60.0f), 10.0f, 128.0f);
+    scfg.updaterate = std::clamp(console_.get_float("sv_updaterate", 30.0f), 10.0f, scfg.tickrate);
     scfg.hostname = hostname.empty() ? console_.get_string("hostname", "GoldSrc Reborn LAN") : std::move(hostname);
     scfg.map_name = world_info_.map_name.empty() ? "gsr_testchamber.bsp" : world_info_.map_name;
     scfg.spawn_eye_yup = world_info_.spawn_position;
@@ -125,14 +128,87 @@ Result<bool> Engine::host_lan_server(u16 port, u32 max_players, std::string host
     return true;
 }
 
+static bool is_numeric_ipv4_host(std::string_view text) noexcept {
+    const auto colon = text.rfind(':');
+    const std::string_view host = (colon != std::string_view::npos) ? text.substr(0, colon) : text;
+    if (host.empty()) return false;
+    int dots = 0;
+    for (char c : host) {
+        if (c == '.') ++dots;
+        else if (c < '0' || c > '9') return false;
+    }
+    return dots == 3;
+}
+
+void Engine::poll_async_dns_connect() {
+    if (!async_dns_) return;
+    std::optional<net::NetAddress> resolved;
+    std::string addr_text;
+    std::string pw;
+    {
+        std::scoped_lock lk(async_dns_->mu);
+        if (!async_dns_->done) return;
+        resolved = async_dns_->addr;
+        addr_text = async_dns_->address_text;
+        pw = async_dns_->password;
+    }
+    async_dns_.reset();
+    if (!resolved) {
+        console_.print("Could not resolve server address: " + addr_text);
+        chat_lines_.push_back("DNS FAILED: " + addr_text);
+        return;
+    }
+    net_client_.set_interp_delay(console_.get_float("cl_interp", 0.05f));
+    std::string connect_model = console_.get_string("cl_model", "gordon");
+    if (mod_manifest_.kind == formats::ModKind::CounterStrike &&
+        (connect_model.empty() || formats::to_lower_ascii(connect_model) == "gordon")) {
+        connect_model = (cs_player_team_ == world::kCsTeamT) ? "leet" : "urban";
+    }
+    net_cmd_accum_s_ = 0.0f;
+    net_cmd_pending_buttons_ = 0u;
+    auto res = net_client_.connect(
+        *resolved,
+        console_.get_string("name", "Freeman"),
+        net_clock_s_,
+        std::move(pw),
+        std::move(connect_model)
+    );
+    if (!res) {
+        console_.print("Connect failed: " + res.error().message);
+        return;
+    }
+    friends_.set_presence(net::FriendPresence::InMatch, world_info_.map_name, resolved->to_string());
+    net::SavedServerEntry hist{};
+    hist.address = resolved->to_string();
+    hist.hostname = addr_text;
+    hist.map_name = world_info_.map_name;
+    hist.game_dir = (mod_manifest_.kind == formats::ModKind::CounterStrike) ? "cstrike" : "valve";
+    server_list_store_.record_history(hist);
+    chat_lines_.push_back("CONNECTING TO " + resolved->to_string() + "...");
+}
+
 Result<bool> Engine::connect_to_server(std::string_view address_text, std::string_view password) {
     disconnect_multiplayer();
+    std::string pw = password.empty() ? console_.get_string("sv_password", "") : std::string(password);
+    if (!is_numeric_ipv4_host(address_text)) {
+        auto state = std::make_shared<AsyncDnsState>();
+        state->address_text = std::string(address_text);
+        state->password = std::move(pw);
+        async_dns_ = state;
+        chat_lines_.push_back("RESOLVING " + state->address_text + "...");
+        std::thread([state]() {
+            auto parsed = net::NetAddress::parse(state->address_text, net::kDefaultPort);
+            std::scoped_lock lk(state->mu);
+            state->addr = parsed;
+            state->done = true;
+        }).detach();
+        return true;
+    }
     auto parsed = net::NetAddress::parse(address_text, net::kDefaultPort);
     if (!parsed) {
         return Error{"Could not parse server address: " + std::string(address_text)};
     }
     net_client_.set_interp_delay(console_.get_float("cl_interp", 0.05f));
-    std::string pw = password.empty() ? console_.get_string("sv_password", "") : std::string(password);
     std::string connect_model = console_.get_string("cl_model", "gordon");
     if (mod_manifest_.kind == formats::ModKind::CounterStrike &&
         (connect_model.empty() || formats::to_lower_ascii(connect_model) == "gordon")) {
@@ -166,9 +242,14 @@ void Engine::disconnect_multiplayer() {
     net_server_.stop();
     net_cmd_accum_s_ = 0.0f;
     net_cmd_pending_buttons_ = 0u;
+    async_dns_.reset();
     scoreboard_open_ = false;
     chat_input_open_ = false;
     chat_input_buffer_.clear();
+    spec_cam_active_ = false;
+    buy_menu_open_ = false;
+    flash_blind_timer_ = 0.0f;
+    flash_blind_max_ = 0.0f;
     clear_kill_feed();
     friends_.set_presence(net::FriendPresence::InMenu);
     if (device_) {
@@ -729,8 +810,12 @@ std::vector<std::string> Engine::resolve_remote_player_model_candidates(
 }
 
 void Engine::ensure_remote_player_model_loaded() {
-    if (!device_ || !remote_player_mdl_dirty_) return;
-    remote_player_mdl_dirty_ = false;
+    if (!device_) return;
+    {
+        std::scoped_lock lock(asset_mutex_);
+        if (!remote_player_mdl_dirty_) return;
+        remote_player_mdl_dirty_ = false;
+    }
 
     static constexpr std::array<const char*, 4> kPlayerModelPaths = {
         "models/player/gordon/gordon.mdl",
@@ -1045,8 +1130,10 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             }
             const u32 vcnt = static_cast<u32>(scratch_remote_verts_.size()) - first_v;
             if (vcnt > 0u) {
+                const bool masked = (mb.texture_index < wm->model.textures.size()) &&
+                                    wm->model.textures[mb.texture_index].alpha_masked;
                 scratch_remote_batches_.push_back(rhi::WorldBatchData{
-                    wm->tex_base + mb.texture_index, first_v, vcnt, false
+                    wm->tex_base + mb.texture_index, first_v, vcnt, false, 0u, 1.0f, feet_y, masked
                 });
             }
         }
@@ -1088,8 +1175,10 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             }
             const u32 vcnt = static_cast<u32>(scratch_remote_verts_.size()) - first_v;
             if (vcnt > 0u) {
+                const bool masked = (mb.texture_index < wm->model.textures.size()) &&
+                                    wm->model.textures[mb.texture_index].alpha_masked;
                 scratch_remote_batches_.push_back(rhi::WorldBatchData{
-                    wm->tex_base + mb.texture_index, first_v, vcnt, false
+                    wm->tex_base + mb.texture_index, first_v, vcnt, false, 0u, 1.0f, pos_y, masked
                 });
             }
         }
@@ -1331,9 +1420,13 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
     // Smart batch merging: only sort & compact when at least two batches share a texture_index
     bool has_dup_tex = false;
     for (std::size_t i = 0; !has_dup_tex && i < scratch_remote_batches_.size(); ++i) {
+        if (scratch_remote_batches_[i].blend_mode != 0u) continue;
         const u32 ti = scratch_remote_batches_[i].texture_index;
+        const bool am = scratch_remote_batches_[i].alpha_masked;
         for (std::size_t j = i + 1u; j < scratch_remote_batches_.size(); ++j) {
-            if (scratch_remote_batches_[j].texture_index == ti) {
+            if (scratch_remote_batches_[j].blend_mode == 0u &&
+                scratch_remote_batches_[j].texture_index == ti &&
+                scratch_remote_batches_[j].alpha_masked == am) {
                 has_dup_tex = true;
                 break;
             }
@@ -1344,6 +1437,8 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             scratch_remote_batches_.begin(),
             scratch_remote_batches_.end(),
             [](const rhi::WorldBatchData& a, const rhi::WorldBatchData& b) {
+                if (a.blend_mode != b.blend_mode) return a.blend_mode < b.blend_mode;
+                if (a.alpha_masked != b.alpha_masked) return !a.alpha_masked;
                 if (a.texture_index != b.texture_index) return a.texture_index < b.texture_index;
                 return a.first_index < b.first_index;
             }
@@ -1360,8 +1455,10 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                 scratch_remote_verts_.begin() + b.first_index + b.index_count
             );
             if (!scratch_merged_batches_.empty() &&
+                b.blend_mode == 0u &&
+                scratch_merged_batches_.back().blend_mode == 0u &&
+                scratch_merged_batches_.back().alpha_masked == b.alpha_masked &&
                 scratch_merged_batches_.back().texture_index == b.texture_index &&
-                scratch_merged_batches_.back().blend_mode == b.blend_mode &&
                 scratch_merged_batches_.back().is_sky == b.is_sky) {
                 scratch_merged_batches_.back().index_count += b.index_count;
             } else {

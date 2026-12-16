@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.10.2.2
+    VERSION 0.10.2.3
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -43,7 +43,11 @@ function(gsr_apply_warnings target_name)
     if(MSVC)
         target_compile_options(${target_name} PRIVATE /W4 /permissive- /Zc:__cplusplus)
     else()
-        target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(${target_name} PRIVATE
+            -Wall -Wextra -Wpedantic
+            $<$<CONFIG:Release>:-fno-math-errno>
+            $<$<CONFIG:Release>:-fno-trapping-math>
+        )
     endif()
 endfunction()
 
@@ -119,17 +123,17 @@ function(gsr_compile_shader SHADER_SRC VAR_NAME OUT_HEADER_NAME)
     if(GSR_GLSLANG_VALIDATOR)
         add_custom_command(
             OUTPUT "${SPV_OUT}"
-            COMMAND "${GSR_GLSLANG_VALIDATOR}" -V --target-env vulkan1.1 "${SHADER_SRC}" -o "${SPV_OUT}"
+            COMMAND "${GSR_GLSLANG_VALIDATOR}" -V --target-env vulkan1.0 "${SHADER_SRC}" -o "${SPV_OUT}"
             DEPENDS "${SHADER_SRC}"
-            COMMENT "Compiling GLSL shader -> SPIR-V (${OUT_HEADER_NAME})"
+            COMMENT "Compiling GLSL shader -> SPIR-V 1.0 (${OUT_HEADER_NAME})"
             VERBATIM
         )
     elseif(GSR_GLSLC)
         add_custom_command(
             OUTPUT "${SPV_OUT}"
-            COMMAND "${GSR_GLSLC}" --target-env=vulkan1.1 "${SHADER_SRC}" -o "${SPV_OUT}"
+            COMMAND "${GSR_GLSLC}" --target-env=vulkan1.0 -O "${SHADER_SRC}" -o "${SPV_OUT}"
             DEPENDS "${SHADER_SRC}"
-            COMMENT "Compiling GLSL shader -> SPIR-V (${OUT_HEADER_NAME})"
+            COMMENT "Compiling GLSL shader -> SPIR-V 1.0 (${OUT_HEADER_NAME})"
             VERBATIM
         )
     endif()
@@ -150,9 +154,10 @@ function(gsr_compile_shader SHADER_SRC VAR_NAME OUT_HEADER_NAME)
 endfunction()
 
 if(GSR_GLSLANG_VALIDATOR OR GSR_GLSLC)
-    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/bsp_world.vert"  kBspWorldVertSpv  bsp_world_vert_spv)
-    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/bsp_world.frag"  kBspWorldFragSpv  bsp_world_frag_spv)
-    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/bsp_translucent.frag" kBspTransFragSpv bsp_trans_frag_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/bsp_world.vert"           kBspWorldVertSpv     bsp_world_vert_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/bsp_world.frag"           kBspWorldFragSpv     bsp_world_frag_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/bsp_world_alphatest.frag" kBspAlphaTestFragSpv bsp_alphatest_frag_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/bsp_translucent.frag"     kBspTransFragSpv     bsp_trans_frag_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/skybox.vert"     kSkyboxVertSpv    skybox_vert_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/skybox.frag"     kSkyboxFragSpv    skybox_frag_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/sprite.vert"     kSpriteVertSpv    sprite_vert_spv)

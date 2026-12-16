@@ -4,9 +4,11 @@
 #include <cctype>
 #include <cerrno>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <limits>
 #include <mutex>
+#include <unordered_set>
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -246,6 +248,263 @@ struct FdGuard {
 };
 #endif
 
+[[nodiscard]] std::string to_lower_ascii_vfs(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (char ch : sv) {
+        out.push_back(static_cast<char>(ascii_lower_byte(static_cast<u8>(ch))));
+    }
+    return out;
+}
+
+[[nodiscard]] bool iequals_ascii_vfs(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (ascii_lower_byte(static_cast<u8>(a[i])) != ascii_lower_byte(static_cast<u8>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+constexpr std::uintmax_t kPakHeaderBytes = 12u;
+constexpr std::uintmax_t kPakDirEntryBytes = 64u;
+constexpr std::uintmax_t kMaxPakDirEntries = 262144u; // 16 MiB directory table cap
+
+[[nodiscard]] u32 read_le_u32_pak(const u8* p) noexcept {
+    return static_cast<u32>(p[0]) |
+           (static_cast<u32>(p[1]) << 8u) |
+           (static_cast<u32>(p[2]) << 16u) |
+           (static_cast<u32>(p[3]) << 24u);
+}
+
+[[nodiscard]] std::string join_normalized_key(const std::vector<std::string>& parts) {
+    std::string key;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0u) key.push_back('/');
+        key += to_lower_ascii_vfs(parts[i]);
+    }
+    return key;
+}
+
+[[nodiscard]] bool parse_pak_archive_number(std::string_view filename, u32& out_number) noexcept {
+    if (filename.size() < 8u) return false;
+    const std::string lower = to_lower_ascii_vfs(filename);
+    if (!lower.starts_with("pak") || !lower.ends_with(".pak")) {
+        return false;
+    }
+    const std::string_view digits(lower.data() + 3u, lower.size() - 7u);
+    if (digits.empty() || digits.size() > 6u) {
+        return false;
+    }
+    u32 value = 0u;
+    for (char ch : digits) {
+        if (ch < '0' || ch > '9') return false;
+        value = value * 10u + static_cast<u32>(ch - '0');
+    }
+    out_number = value;
+    return true;
+}
+
+[[nodiscard]] Result<std::vector<u8>> read_host_slice(
+    const std::filesystem::path& host_file,
+    u64 offset,
+    u32 byte_len
+) {
+    if (static_cast<std::uintmax_t>(byte_len) > kMaxVfsFileSize ||
+        static_cast<std::uintmax_t>(byte_len) > static_cast<std::uintmax_t>(std::numeric_limits<std::size_t>::max())) {
+        return Error{"PAK entry exceeds maximum allowed VFS size: " + host_file.string()};
+    }
+
+#ifndef _WIN32
+    const int fd = ::open(host_file.c_str(), O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) {
+        return Error{"Failed to open file: " + host_file.string()};
+    }
+    FdGuard fd_guard{fd};
+
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+        return Error{"Invalid regular file: " + host_file.string()};
+    }
+    const auto file_sz = static_cast<u64>(st.st_size);
+    if (offset > file_sz || static_cast<u64>(byte_len) > (file_sz - offset)) {
+        return Error{"PAK entry slice out of bounds: " + host_file.string()};
+    }
+
+    std::vector<u8> buffer(static_cast<std::size_t>(byte_len));
+    std::size_t total = 0;
+    while (total < buffer.size()) {
+        const ssize_t n = ::pread(
+            fd,
+            buffer.data() + total,
+            buffer.size() - total,
+            static_cast<off_t>(offset + total)
+        );
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return Error{"Failed to read file slice: " + host_file.string()};
+        }
+        if (n == 0) {
+            return Error{"Unexpected EOF while reading PAK slice: " + host_file.string()};
+        }
+        total += static_cast<std::size_t>(n);
+    }
+    return buffer;
+#else
+    std::error_code size_ec;
+    const std::uintmax_t file_sz = std::filesystem::file_size(host_file, size_ec);
+    if (size_ec || offset > file_sz || static_cast<std::uintmax_t>(byte_len) > (file_sz - offset)) {
+        return Error{"PAK entry slice out of bounds: " + host_file.string()};
+    }
+    if (offset + byte_len > static_cast<std::uintmax_t>(std::numeric_limits<std::streamoff>::max())) {
+        return Error{"PAK entry offset overflow: " + host_file.string()};
+    }
+
+    std::ifstream stream(host_file, std::ios::binary);
+    if (!stream) {
+        return Error{"Failed to open file: " + host_file.string()};
+    }
+    stream.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+    if (!stream) {
+        return Error{"Failed to seek in PAK archive: " + host_file.string()};
+    }
+    std::vector<u8> buffer(static_cast<std::size_t>(byte_len));
+    if (!buffer.empty() &&
+        !stream.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()))) {
+        return Error{"Failed to read PAK entry contents: " + host_file.string()};
+    }
+    return buffer;
+#endif
+}
+
+void index_single_pak_archive(const std::filesystem::path& pak_file, PakMountIndex& out_idx) {
+    std::error_code ec;
+    const std::uintmax_t file_sz = std::filesystem::file_size(pak_file, ec);
+    if (ec || file_sz < kPakHeaderBytes) {
+        return;
+    }
+
+    auto hdr_res = read_host_slice(pak_file, 0u, static_cast<u32>(kPakHeaderBytes));
+    if (!hdr_res || hdr_res.value().size() != kPakHeaderBytes) {
+        return;
+    }
+    const u8* hdr = hdr_res.value().data();
+    if (std::memcmp(hdr, "PACK", 4u) != 0) {
+        return;
+    }
+
+    const u32 dir_offset = read_le_u32_pak(hdr + 4u);
+    const u32 dir_length = read_le_u32_pak(hdr + 8u);
+    if (dir_length == 0u || (dir_length % kPakDirEntryBytes) != 0u) {
+        return;
+    }
+    const std::uintmax_t entry_count = static_cast<std::uintmax_t>(dir_length) / kPakDirEntryBytes;
+    if (entry_count > kMaxPakDirEntries ||
+        static_cast<std::uintmax_t>(dir_offset) > file_sz ||
+        static_cast<std::uintmax_t>(dir_length) > (file_sz - static_cast<std::uintmax_t>(dir_offset))) {
+        return;
+    }
+
+    auto dir_res = read_host_slice(pak_file, dir_offset, dir_length);
+    if (!dir_res || dir_res.value().size() != dir_length) {
+        return;
+    }
+    const u8* dir_data = dir_res.value().data();
+
+    for (std::uintmax_t i = 0; i < entry_count; ++i) {
+        const u8* rec = dir_data + static_cast<std::size_t>(i * kPakDirEntryBytes);
+        const char* raw_name = reinterpret_cast<const char*>(rec);
+        std::size_t name_len = 0u;
+        while (name_len < 56u && raw_name[name_len] != '\0') {
+            ++name_len;
+        }
+        if (name_len == 0u) {
+            continue;
+        }
+
+        const u32 file_pos = read_le_u32_pak(rec + 56u);
+        const u32 file_len = read_le_u32_pak(rec + 60u);
+        if (static_cast<std::uintmax_t>(file_len) > kMaxVfsFileSize ||
+            static_cast<std::uintmax_t>(file_pos) > file_sz ||
+            static_cast<std::uintmax_t>(file_len) > (file_sz - static_cast<std::uintmax_t>(file_pos))) {
+            continue;
+        }
+
+        std::filesystem::path norm_rel;
+        std::vector<std::string> norm_parts;
+        if (!normalize_virtual_path(std::string_view(raw_name, name_len), norm_rel, norm_parts)) {
+            continue;
+        }
+
+        const std::string key = join_normalized_key(norm_parts);
+        if (key.empty()) {
+            continue;
+        }
+        out_idx.entries[key] = PakEntryRef{pak_file, static_cast<u64>(file_pos), file_len};
+    }
+
+    ++out_idx.archive_count;
+}
+
+[[nodiscard]] std::shared_ptr<const PakMountIndex> build_pak_mount_index(
+    const std::filesystem::path& canon_root
+) {
+    if (canon_root.empty()) {
+        return nullptr;
+    }
+
+    struct CandidatePak {
+        u32 number = 0;
+        std::string lower_name;
+        std::filesystem::path canonical_file;
+    };
+    std::vector<CandidatePak> paks;
+
+    std::error_code dir_ec;
+    std::filesystem::directory_iterator it(canon_root, dir_ec);
+    const std::filesystem::directory_iterator end;
+    for (; !dir_ec && it != end; it.increment(dir_ec)) {
+        std::error_code st_ec;
+        const auto sym_st = std::filesystem::symlink_status(it->path(), st_ec);
+        if (st_ec || std::filesystem::is_symlink(sym_st) || !std::filesystem::is_regular_file(sym_st)) {
+            continue;
+        }
+        const std::string fname = it->path().filename().string();
+        u32 pak_num = 0;
+        if (!parse_pak_archive_number(fname, pak_num)) {
+            continue;
+        }
+        auto verified = verify_contained_regular_file(canon_root, it->path());
+        if (!verified.empty()) {
+            paks.push_back(CandidatePak{pak_num, to_lower_ascii_vfs(fname), std::move(verified)});
+        }
+    }
+
+    if (paks.empty()) {
+        return nullptr;
+    }
+
+    std::sort(paks.begin(), paks.end(), [](const CandidatePak& a, const CandidatePak& b) {
+        if (a.number != b.number) return a.number < b.number;
+        return a.lower_name < b.lower_name;
+    });
+
+    auto idx = std::make_shared<PakMountIndex>();
+    for (const auto& pak : paks) {
+        index_single_pak_archive(pak.canonical_file, *idx);
+    }
+    if (idx->entries.empty() && idx->archive_count == 0u) {
+        return nullptr;
+    }
+    idx->sorted_paths.reserve(idx->entries.size());
+    for (const auto& [k, _] : idx->entries) {
+        idx->sorted_paths.push_back(k);
+    }
+    std::sort(idx->sorted_paths.begin(), idx->sorted_paths.end());
+    return idx;
+}
+
 } // namespace
 
 void Vfs::mount_directory(std::filesystem::path host_path, i32 priority) {
@@ -254,9 +513,15 @@ void Vfs::mount_directory(std::filesystem::path host_path, i32 priority) {
     if (ec || !std::filesystem::is_directory(canon_root, ec) || ec) {
         canon_root.clear();
     }
+    auto pak_idx = build_pak_mount_index(canon_root);
 
     std::unique_lock lock(mutex_);
-    mounts_.push_back(MountPoint{std::move(host_path), priority, std::move(canon_root)});
+    mounts_.push_back(MountPoint{
+        std::move(host_path),
+        priority,
+        std::move(canon_root),
+        std::move(pak_idx)
+    });
     std::stable_sort(mounts_.begin(), mounts_.end(), [](const MountPoint& a, const MountPoint& b) {
         return a.priority > b.priority;
     });
@@ -272,12 +537,24 @@ std::size_t Vfs::mount_count() const {
     return mounts_.size();
 }
 
+std::size_t Vfs::pak_archive_count() const {
+    std::shared_lock lock(mutex_);
+    std::size_t total = 0u;
+    for (const auto& m : mounts_) {
+        if (m.pak_index) {
+            total += m.pak_index->archive_count;
+        }
+    }
+    return total;
+}
+
 bool Vfs::exists(std::string_view virtual_path) const {
     std::filesystem::path rel;
     std::vector<std::string> parts;
     if (!normalize_virtual_path(virtual_path, rel, parts)) {
         return false;
     }
+    const std::string key = join_normalized_key(parts);
 
     std::vector<MountPoint> mounts_snapshot;
     {
@@ -287,6 +564,9 @@ bool Vfs::exists(std::string_view virtual_path) const {
 
     for (const auto& mount : mounts_snapshot) {
         if (!resolve_host_file(mount, parts).empty()) {
+            return true;
+        }
+        if (mount.pak_index && mount.pak_index->entries.find(key) != mount.pak_index->entries.end()) {
             return true;
         }
     }
@@ -299,6 +579,7 @@ Result<std::vector<u8>> Vfs::read_file(std::string_view virtual_path) const {
     if (!normalize_virtual_path(virtual_path, rel, parts)) {
         return Error{"Invalid virtual file path"};
     }
+    const std::string key = join_normalized_key(parts);
 
     std::vector<MountPoint> mounts_snapshot;
     {
@@ -308,92 +589,210 @@ Result<std::vector<u8>> Vfs::read_file(std::string_view virtual_path) const {
 
     for (const auto& mount : mounts_snapshot) {
         const auto candidate = resolve_host_file(mount, parts);
-        if (candidate.empty()) {
-            continue;
-        }
-
+        if (!candidate.empty()) {
 #ifndef _WIN32
-        const int fd = ::open(candidate.c_str(), O_RDONLY | O_NOFOLLOW);
-        if (fd < 0) {
-            return Error{"Failed to open file: " + candidate.string()};
-        }
-        FdGuard fd_guard{fd};
+            const int fd = ::open(candidate.c_str(), O_RDONLY | O_NOFOLLOW);
+            if (fd < 0) {
+                return Error{"Failed to open file: " + candidate.string()};
+            }
+            FdGuard fd_guard{fd};
 
-        struct stat st{};
-        if (::fstat(fd, &st) != 0) {
-            return Error{"Failed to stat file: " + candidate.string()};
-        }
-        if (!S_ISREG(st.st_mode)) {
-            return Error{"Path is not a regular file: " + candidate.string()};
-        }
-        if (st.st_size < 0) {
-            return Error{"Failed to determine file size: " + candidate.string()};
-        }
-        const auto u_size = static_cast<std::uintmax_t>(st.st_size);
-        if (u_size > kMaxVfsFileSize ||
-            u_size > static_cast<std::uintmax_t>(std::numeric_limits<std::size_t>::max())) {
-            return Error{"File exceeds maximum allowed VFS size: " + candidate.string()};
-        }
+            struct stat st{};
+            if (::fstat(fd, &st) != 0) {
+                return Error{"Failed to stat file: " + candidate.string()};
+            }
+            if (!S_ISREG(st.st_mode)) {
+                return Error{"Path is not a regular file: " + candidate.string()};
+            }
+            if (st.st_size < 0) {
+                return Error{"Failed to determine file size: " + candidate.string()};
+            }
+            const auto u_size = static_cast<std::uintmax_t>(st.st_size);
+            if (u_size > kMaxVfsFileSize ||
+                u_size > static_cast<std::uintmax_t>(std::numeric_limits<std::size_t>::max())) {
+                return Error{"File exceeds maximum allowed VFS size: " + candidate.string()};
+            }
 
-        std::vector<u8> buffer(static_cast<std::size_t>(u_size));
-        std::size_t total = 0;
-        while (total < buffer.size()) {
-            const ssize_t n = ::read(fd, buffer.data() + total, buffer.size() - total);
-            if (n < 0) {
-                if (errno == EINTR) {
-                    continue;
+            std::vector<u8> buffer(static_cast<std::size_t>(u_size));
+            std::size_t total = 0;
+            while (total < buffer.size()) {
+                const ssize_t n = ::read(fd, buffer.data() + total, buffer.size() - total);
+                if (n < 0) {
+                    if (errno == EINTR) continue;
+                    return Error{"Failed to read file contents: " + candidate.string()};
                 }
-                return Error{"Failed to read file contents: " + candidate.string()};
+                if (n == 0) {
+                    buffer.resize(total);
+                    break;
+                }
+                total += static_cast<std::size_t>(n);
             }
-            if (n == 0) {
-                buffer.resize(total);
-                break;
-            }
-            total += static_cast<std::size_t>(n);
-        }
-        return buffer;
+            return buffer;
 #else
-        std::error_code size_ec;
-        const std::uintmax_t file_sz = std::filesystem::file_size(candidate, size_ec);
-        if (size_ec) {
-            return Error{"Failed to determine file size: " + candidate.string()};
-        }
-        if (file_sz > kMaxVfsFileSize ||
-            file_sz > static_cast<std::uintmax_t>(std::numeric_limits<std::size_t>::max()) ||
-            file_sz > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
-            return Error{"File exceeds maximum allowed VFS size: " + candidate.string()};
-        }
-
-        std::ifstream stream(candidate, std::ios::binary | std::ios::ate);
-        if (!stream) {
-            return Error{"Failed to open file: " + candidate.string()};
-        }
-
-        const auto end_pos = stream.tellg();
-        if (end_pos < std::ifstream::pos_type(0)) {
-            return Error{"Failed to determine file size: " + candidate.string()};
-        }
-        const auto end_off = static_cast<std::streamoff>(end_pos);
-        if (end_off < 0) {
-            return Error{"Failed to determine file size: " + candidate.string()};
-        }
-        const auto u_size = static_cast<std::uintmax_t>(end_off);
-        if (u_size > kMaxVfsFileSize ||
-            u_size > static_cast<std::uintmax_t>(std::numeric_limits<std::size_t>::max()) ||
-            u_size > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
-            return Error{"File exceeds maximum allowed VFS size: " + candidate.string()};
-        }
-
-        std::vector<u8> buffer(static_cast<std::size_t>(u_size));
-        stream.seekg(0, std::ios::beg);
-        if (!buffer.empty() && !stream.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()))) {
-            return Error{"Failed to read file contents: " + candidate.string()};
-        }
-        return buffer;
+            std::error_code size_ec;
+            const std::uintmax_t file_sz = std::filesystem::file_size(candidate, size_ec);
+            if (size_ec) {
+                return Error{"Failed to determine file size: " + candidate.string()};
+            }
+            if (file_sz > kMaxVfsFileSize ||
+                file_sz > static_cast<std::uintmax_t>(std::numeric_limits<std::size_t>::max()) ||
+                file_sz > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
+                return Error{"File exceeds maximum allowed VFS size: " + candidate.string()};
+            }
+            return read_host_slice(candidate, 0u, static_cast<u32>(file_sz));
 #endif
+        }
+
+        if (mount.pak_index) {
+            if (const auto pit = mount.pak_index->entries.find(key);
+                pit != mount.pak_index->entries.end()) {
+                return read_host_slice(pit->second.pak_host_path, pit->second.offset, pit->second.size);
+            }
+        }
     }
 
     return Error{"File not found in VFS: " + std::string(virtual_path)};
+}
+
+std::vector<std::string> Vfs::list_files(
+    std::string_view virtual_dir,
+    std::string_view extension_filter,
+    bool recursive
+) const {
+    std::string dir_prefix;
+    std::vector<std::string> dir_parts;
+    std::string trimmed_dir(virtual_dir);
+    while (!trimmed_dir.empty() && (trimmed_dir.back() == '/' || trimmed_dir.back() == '\\')) {
+        trimmed_dir.pop_back();
+    }
+    while (!trimmed_dir.empty() && (trimmed_dir.front() == '/' || trimmed_dir.front() == '\\')) {
+        trimmed_dir.erase(trimmed_dir.begin());
+    }
+    if (!trimmed_dir.empty()) {
+        std::filesystem::path rel;
+        if (!normalize_virtual_path(trimmed_dir, rel, dir_parts)) {
+            return {};
+        }
+        dir_prefix = join_normalized_key(dir_parts) + "/";
+    }
+
+    std::string ext = to_lower_ascii_vfs(extension_filter);
+    if (!ext.empty() && ext.front() != '.') {
+        ext.insert(ext.begin(), '.');
+    }
+
+    std::vector<MountPoint> mounts_snapshot;
+    {
+        std::shared_lock lock(mutex_);
+        mounts_snapshot = mounts_;
+    }
+
+    std::unordered_set<std::string> seen;
+    std::vector<std::string> results;
+
+    auto try_accept = [&](const std::string& norm_path) {
+        if (!dir_prefix.empty()) {
+            if (!norm_path.starts_with(dir_prefix)) return;
+            const std::string_view rest(norm_path.data() + dir_prefix.size(), norm_path.size() - dir_prefix.size());
+            if (rest.empty()) return;
+            if (!recursive && rest.find('/') != std::string_view::npos) return;
+        } else if (!recursive && norm_path.find('/') != std::string_view::npos) {
+            return;
+        }
+        if (!ext.empty() && !norm_path.ends_with(ext)) {
+            return;
+        }
+        if (seen.insert(norm_path).second) {
+            results.push_back(norm_path);
+        }
+    };
+
+    for (const auto& mount : mounts_snapshot) {
+        if (!mount.canonical_root.empty()) {
+            std::filesystem::path target_dir = mount.canonical_root;
+            bool dir_ok = true;
+            std::error_code ec;
+            for (const auto& part : dir_parts) {
+                bool matched = false;
+                for (std::filesystem::directory_iterator dit(target_dir, ec), dend;
+                     !ec && dit != dend; dit.increment(ec)) {
+                    std::error_code st_ec;
+                    const auto sym_st = std::filesystem::symlink_status(dit->path(), st_ec);
+                    if (st_ec || std::filesystem::is_symlink(sym_st) || !std::filesystem::is_directory(sym_st)) {
+                        continue;
+                    }
+                    if (iequals_ascii_vfs(dit->path().filename().string(), part)) {
+                        target_dir = dit->path();
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    dir_ok = false;
+                    break;
+                }
+            }
+
+            if (dir_ok) {
+                auto visit_host_entry = [&](const std::filesystem::path& p) {
+                    std::error_code st_ec;
+                    const auto sym_st = std::filesystem::symlink_status(p, st_ec);
+                    if (st_ec || std::filesystem::is_symlink(sym_st) || !std::filesystem::is_regular_file(sym_st)) {
+                        return;
+                    }
+                    if (verify_contained_regular_file(mount.canonical_root, p).empty()) {
+                        return;
+                    }
+                    std::error_code rel_ec;
+                    const auto rel_p = std::filesystem::relative(p, mount.canonical_root, rel_ec);
+                    if (rel_ec) return;
+                    std::filesystem::path dummy_rel;
+                    std::vector<std::string> p_parts;
+                    if (normalize_virtual_path(rel_p.generic_string(), dummy_rel, p_parts)) {
+                        const std::string key = join_normalized_key(p_parts);
+                        u32 dummy_pak = 0;
+                        if (p_parts.size() == 1u && parse_pak_archive_number(p_parts[0], dummy_pak)) {
+                            return;
+                        }
+                        try_accept(key);
+                    }
+                };
+
+                if (recursive) {
+                    std::filesystem::recursive_directory_iterator rit(target_dir, ec), rend;
+                    for (; !ec && rit != rend; rit.increment(ec)) {
+                        std::error_code sym_ec;
+                        if (std::filesystem::is_symlink(std::filesystem::symlink_status(rit->path(), sym_ec))) {
+                            rit.disable_recursion_pending();
+                            continue;
+                        }
+                        visit_host_entry(rit->path());
+                    }
+                } else {
+                    std::filesystem::directory_iterator dit(target_dir, ec), dend;
+                    for (; !ec && dit != dend; dit.increment(ec)) {
+                        visit_host_entry(dit->path());
+                    }
+                }
+            }
+        }
+
+        if (mount.pak_index) {
+            const auto& sp = mount.pak_index->sorted_paths;
+            auto it = dir_prefix.empty()
+                ? sp.begin()
+                : std::lower_bound(sp.begin(), sp.end(), dir_prefix);
+            for (; it != sp.end(); ++it) {
+                if (!dir_prefix.empty() && !it->starts_with(dir_prefix)) {
+                    break;
+                }
+                try_accept(*it);
+            }
+        }
+    }
+
+    std::sort(results.begin(), results.end());
+    return results;
 }
 
 } // namespace gsr::core

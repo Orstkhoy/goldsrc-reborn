@@ -1,6 +1,6 @@
 [package]
 name = "gsr-launcher"
-version = "0.10.2+2"
+version = "0.10.2+3"
 edition = "2021"
 description = "GoldSrc Reborn Windows Desktop Launcher"
 

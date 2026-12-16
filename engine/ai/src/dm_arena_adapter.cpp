@@ -289,9 +289,13 @@ bool DmItemTimerTracker::find_imminent_power_item(
     f32 best_score = -1.0f;
 
     for (const auto& it : items_) {
-        if (!it.active) continue;
+        if (!it.active || it.category == DmItemCategory::Medkit) continue;
         const f32 time_until = it.available ? 0.0f : std::max(0.0f, it.next_available_s - now_s);
         if (time_until > lookahead_s) continue;
+
+        const f32 dist = dist3d(self_pos_g, it.origin_g);
+        if (it.available && dist > 560.0f) continue;
+        if (!it.available && dist > 1400.0f) continue;
 
         f32 priority = 1.0f;
         switch (it.category) {
@@ -299,11 +303,9 @@ bool DmItemTimerTracker::find_imminent_power_item(
             case DmItemCategory::Gluon: priority = 2.6f; break;
             case DmItemCategory::Rpg:   priority = 2.3f; break;
             case DmItemCategory::Armor100: priority = 1.9f; break;
-            case DmItemCategory::Medkit:   priority = 1.4f; break;
+            case DmItemCategory::Medkit:   priority = 0.0f; break;
             case DmItemCategory::OtherPowerWeapon: priority = 1.5f; break;
         }
-
-        const f32 dist = dist3d(self_pos_g, it.origin_g);
         const f32 score = priority / (std::max(dist / 270.0f, 0.5f) + time_until);
         if (!found || score > best_score) {
             best_score = score;

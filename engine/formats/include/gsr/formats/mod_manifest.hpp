@@ -239,9 +239,42 @@ inline constexpr std::size_t kMaxManifestFieldBytes = 256u;
 }
 
 [[nodiscard]] inline i32 infer_default_weapon_slot(std::string_view classname) noexcept {
-    // Slot 0: melee
-    if (manifest_icontains(classname, "knife") ||
-        manifest_icontains(classname, "crowbar") ||
+    // Counter-Strike 1.6 0-indexed slots (0=Primary, 1=Secondary Pistol, 2=Knife, 3=Grenades, 4=C4)
+    if (manifest_icontains(classname, "c4")) {
+        return 4;
+    }
+    if (manifest_icontains(classname, "hegrenade") ||
+        manifest_icontains(classname, "flashbang") ||
+        manifest_icontains(classname, "smokegrenade")) {
+        return 3;
+    }
+    if (manifest_icontains(classname, "knife")) {
+        return 2;
+    }
+    if (manifest_icontains(classname, "ak47") ||
+        manifest_icontains(classname, "m4a1") ||
+        manifest_icontains(classname, "mp5navy") ||
+        manifest_icontains(classname, "m3") ||
+        manifest_icontains(classname, "xm1014") ||
+        manifest_icontains(classname, "tmp") ||
+        manifest_icontains(classname, "mac10") ||
+        manifest_icontains(classname, "ump45") ||
+        manifest_icontains(classname, "p90") ||
+        manifest_icontains(classname, "famas") ||
+        manifest_icontains(classname, "galil") ||
+        manifest_icontains(classname, "aug") ||
+        manifest_icontains(classname, "sg552") ||
+        manifest_icontains(classname, "awp") ||
+        manifest_icontains(classname, "scout") ||
+        manifest_icontains(classname, "g3sg1") ||
+        manifest_icontains(classname, "sg550") ||
+        manifest_icontains(classname, "m249") ||
+        manifest_icontains(classname, "shield")) {
+        return 0;
+    }
+
+    // Half-Life / Generic GoldSrc slots (0=Melee, 1=Pistols, 2=Rifles/Shotguns, 3=Heavy, 4=Explosives)
+    if (manifest_icontains(classname, "crowbar") ||
         manifest_icontains(classname, "wrench") ||
         manifest_icontains(classname, "barnacle") ||
         manifest_icontains(classname, "spade")) {

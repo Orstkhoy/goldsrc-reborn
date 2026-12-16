@@ -6,6 +6,27 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 ---
 
 
+## v0.10.2.3 — Engine Architecture, RHI, Bot AI, Netcode & Platform Stability Hotfix (fixes #42)
+- **Core, Formats, Physics, Audio & UI Hardening (`engine/core/`, `engine/formats/`, `engine/physics/`, `engine/audio/`, `engine/ui/`):**
+  - Eliminated duplicate CVar registration drift, added atomic VFS/PAK lookup safety, and hardened `mod_manifest` parsing and BSP30 alpha-test vs. opaque batching.
+  - Optimized `BspCollisionWorld` dynamic solid broadphase filtering and unified coordinate-space handling.
+  - Hardened `AudioEngine` lock-free voice lifecycle and UI menu/dialog hit-testing and input state transitions.
+- **Multi-Backend RHI & Shader Pipeline Parity (`engine/rhi/`, `shaders/`):**
+  - Split alpha-tested world geometry (`{`-prefixed grates/ladders) into a dedicated `shaders/world/bsp_world_alphatest.frag` pass so `WorldOpaque` runs discard-free with full Early-Z / TBDR Hidden Surface Removal across Vulkan, DirectX 12, and Apple Metal.
+  - Fixed canonical render pass ordering (Opaque → AlphaTest → Skybox → Translucent/Additive → Viewmodel/HUD) so skybox depth no longer overwrites translucent/additive geometry, and aligned sRGB/linear output handling across all three GPU backends.
+- **Smart Bot Perception, `NavGraph` & Coalition Polish (`#42` — `engine/ai/`, `engine/world/`, `engine/runtime/`):**
+  - Removed the 360° omniscient bounty vision override so all bot sight routes through `PerceptionSystem`'s forward elliptical FOV, fixed Hull-1/Hull-3 center LOS & aim heights, added `view_dot` flashbang turn-away attenuation, and wired local player footsteps, jumps, landings, gunshots (HL1 DM + CS), reloads, and explosions (`source_entity_id = 0`) into `emit_ai_sound()` for reliable corner hearing and Bounty Coalition focus.
+  - Upgraded `NavGraph` to a flat dense CSR spatial grid with generation-stamped A* scratch, 3-solves/tick budget, water/teleporter/platform edges, and wired both bot `+use` (`WorldSimulation::trigger_nearby_use`) and breakable ray-damage into `world_sim_`.
+  - Fixed `bot_quota` being clobbered on map load, wired live `bot_aggression`, `bot_teamwork`, and `bot_custom_names` CVars through `Engine` and the Windows Rust Launcher, and completed `CsMatchSystem` round/map teardown.
+- **Networking & Engine Runtime Stability (`engine/net/`, `engine/runtime/`):**
+  - Hardened `NetChannel` fragment reassembly against stale out-of-order resets and added standalone reliable ACK transmission on idle ticks.
+  - Expanded snapshot delta ring to 32 slots, guarded `S2C_Reject` to `Connecting` state, authenticated `C2S_Disconnect` with per-session challenge tokens, decoupled `ServerConfig::updaterate` (`sv_updaterate`) from simulation tickrate, and added `#GSRTOK:` invite-token authentication.
+  - Deduplicated CVars and `status` command, added recursion/hijack protection to `alias`, cached viewmodel animation poses, staged save-state weapon deserialization, removed duplicate listen-server ticks, enabled non-blocking async DNS resolution, and wired smooth client prediction reconciliation into `render_frame()`.
+- **Platform Hosts (`platform/windows/launcher/`, `platform/desktop/`, `platform/android/`):**
+  - Made Windows Rust Launcher LAN UDP discovery ignore `WSAECONNRESET` (`10054`), wrapped worker threads in `catch_unwind`, and forwarded bot customization CVars.
+  - Cached desktop launcher mod discovery per root directory, fixed Win32 `WM_CHAR` name editing and fullscreen client-rect resizing, fixed macOS window double-release (`setReleasedWhenClosed:NO`) and CLI argument sanitization, and hardened Android `LauncherViewModel` engine rebinding/detachment and `GamepadHandler` deadzone clamping.
+- **Verification (`Android versionCode = 52`):** Verified all 4 CTest suites under both Release and ASan+UBSan (`4/4` pass, zero sanitizer errors) and `tools/check_ffi_abi.py`.
+
 ## v0.10.2.2 — Multiplayer, Bot NavGraph, Audio & Launcher Hotfix (fixes #36, #40, #41)
 - **Windows Launcher In-Process Relaunch, Half-Life Direct Launch & UI Contrast (`#36` — `platform/desktop/main.cpp`, `platform/windows/launcher/`):**
   - Fixed Win32 window-class (`UnregisterClassW` + `ERROR_CLASS_ALREADY_EXISTS`), Raw Input (`RIDEV_REMOVE`), `WM_DESTROY` / `WM_QUIT`, cursor/clip, `Win32MicCapture::stop()`, and `thread_local` high-res timer teardown so stopping a game and relaunching in `goldsrc_launcher.exe` succeeds repeatedly instead of exiting with code `1`.

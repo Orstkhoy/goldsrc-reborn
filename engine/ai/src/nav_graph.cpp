@@ -7,6 +7,7 @@
 #include <limits>
 #include <queue>
 #include <tuple>
+#include <unordered_map>
 
 namespace gsr::ai {
 
@@ -44,7 +45,14 @@ void NavGraph::clear() noexcept {
     staging_edges_.clear();
     csr_offsets_.clear();
     csr_edges_.clear();
-    spatial_hash_.clear();
+    staging_bucket_heads_.clear();
+    staging_node_next_.clear();
+    staging_node_cells_.clear();
+    dense_grid_valid_ = false;
+    grid_min_x_ = grid_min_y_ = grid_min_z_ = 0;
+    grid_dim_x_ = grid_dim_y_ = grid_dim_z_ = 0;
+    grid_cell_offsets_.clear();
+    grid_cell_nodes_.clear();
     sector_callouts_.clear();
     learning_report_ = {};
 }
@@ -58,18 +66,124 @@ NavGraph::CellKey NavGraph::to_cell(Vec3 p) const noexcept {
     };
 }
 
-void NavGraph::rebuild_spatial_hash() {
-    spatial_hash_.clear();
-    for (std::size_t i = 0; i < nodes_.size(); ++i) {
-        spatial_hash_[to_cell(nodes_[i].origin_g)].push_back(static_cast<i32>(i));
+void NavGraph::insert_staging_cell(i32 node_idx, CellKey ck) {
+    if (staging_bucket_heads_.size() != kStagingBucketCount) {
+        staging_bucket_heads_.assign(kStagingBucketCount, -1);
     }
+    const std::size_t bucket = hash_cell_key(ck);
+    if (static_cast<std::size_t>(node_idx) >= staging_node_next_.size()) {
+        staging_node_next_.resize(static_cast<std::size_t>(node_idx) + 1u, -1);
+        staging_node_cells_.resize(static_cast<std::size_t>(node_idx) + 1u);
+    }
+    staging_node_cells_[static_cast<std::size_t>(node_idx)] = ck;
+    staging_node_next_[static_cast<std::size_t>(node_idx)] = staging_bucket_heads_[bucket];
+    staging_bucket_heads_[bucket] = node_idx;
+}
+
+void NavGraph::rebuild_spatial_grid() {
+    dense_grid_valid_ = false;
+    grid_cell_offsets_.clear();
+    grid_cell_nodes_.clear();
+    if (nodes_.empty()) return;
+
+    CellKey mn = to_cell(nodes_[0].origin_g);
+    CellKey mx = mn;
+    for (std::size_t i = 1; i < nodes_.size(); ++i) {
+        const CellKey ck = to_cell(nodes_[i].origin_g);
+        mn.x = std::min(mn.x, ck.x); mx.x = std::max(mx.x, ck.x);
+        mn.y = std::min(mn.y, ck.y); mx.y = std::max(mx.y, ck.y);
+        mn.z = std::min(mn.z, ck.z); mx.z = std::max(mx.z, ck.z);
+    }
+
+    const i64 dx = static_cast<i64>(mx.x) - static_cast<i64>(mn.x) + 1;
+    const i64 dy = static_cast<i64>(mx.y) - static_cast<i64>(mn.y) + 1;
+    const i64 dz = static_cast<i64>(mx.z) - static_cast<i64>(mn.z) + 1;
+    const i64 total_cells_i64 = (dx > 0 && dy > 0 && dz > 0 && dx <= 4096 && dy <= 4096 && dz <= 2048)
+        ? (dx * dy * dz)
+        : -1;
+    if (total_cells_i64 <= 0 || static_cast<std::size_t>(total_cells_i64) > kMaxDenseGridCells) {
+        if (staging_bucket_heads_.size() != kStagingBucketCount) {
+            staging_bucket_heads_.assign(kStagingBucketCount, -1);
+            staging_node_next_.assign(nodes_.size(), -1);
+            staging_node_cells_.resize(nodes_.size());
+            for (std::size_t i = 0; i < nodes_.size(); ++i) {
+                insert_staging_cell(static_cast<i32>(i), to_cell(nodes_[i].origin_g));
+            }
+        }
+        return;
+    }
+
+    grid_min_x_ = mn.x; grid_min_y_ = mn.y; grid_min_z_ = mn.z;
+    grid_dim_x_ = static_cast<i32>(dx);
+    grid_dim_y_ = static_cast<i32>(dy);
+    grid_dim_z_ = static_cast<i32>(dz);
+
+    const std::size_t total_cells = static_cast<std::size_t>(total_cells_i64);
+    grid_cell_offsets_.assign(total_cells + 1u, 0u);
+    auto flat_index = [&](CellKey ck) noexcept -> std::size_t {
+        return (static_cast<std::size_t>(ck.z - grid_min_z_) * static_cast<std::size_t>(grid_dim_y_) +
+                static_cast<std::size_t>(ck.y - grid_min_y_)) * static_cast<std::size_t>(grid_dim_x_) +
+               static_cast<std::size_t>(ck.x - grid_min_x_);
+    };
+
+    for (std::size_t i = 0; i < nodes_.size(); ++i) {
+        ++grid_cell_offsets_[flat_index(to_cell(nodes_[i].origin_g)) + 1u];
+    }
+    for (std::size_t c = 1; c <= total_cells; ++c) {
+        grid_cell_offsets_[c] += grid_cell_offsets_[c - 1u];
+    }
+
+    grid_cell_nodes_.assign(nodes_.size(), -1);
+    std::vector<u32> write_cursor(grid_cell_offsets_.begin(), grid_cell_offsets_.begin() + static_cast<std::ptrdiff_t>(total_cells));
+    for (std::size_t i = 0; i < nodes_.size(); ++i) {
+        const std::size_t fi = flat_index(to_cell(nodes_[i].origin_g));
+        grid_cell_nodes_[write_cursor[fi]++] = static_cast<i32>(i);
+    }
+    dense_grid_valid_ = true;
+}
+
+std::span<const i32> NavGraph::dense_cell_nodes(i32 cx, i32 cy, i32 cz) const noexcept {
+    if (!dense_grid_valid_) return {};
+    const i32 ix = cx - grid_min_x_;
+    const i32 iy = cy - grid_min_y_;
+    const i32 iz = cz - grid_min_z_;
+    if (static_cast<u32>(ix) >= static_cast<u32>(grid_dim_x_) ||
+        static_cast<u32>(iy) >= static_cast<u32>(grid_dim_y_) ||
+        static_cast<u32>(iz) >= static_cast<u32>(grid_dim_z_)) {
+        return {};
+    }
+    const std::size_t flat =
+        (static_cast<std::size_t>(iz) * static_cast<std::size_t>(grid_dim_y_) +
+         static_cast<std::size_t>(iy)) * static_cast<std::size_t>(grid_dim_x_) +
+        static_cast<std::size_t>(ix);
+    const u32 beg = grid_cell_offsets_[flat];
+    const u32 end = grid_cell_offsets_[flat + 1u];
+    return std::span<const i32>(grid_cell_nodes_.data() + beg, end - beg);
+}
+
+std::span<const i32> NavGraph::cell_nodes(i32 cx, i32 cy, i32 cz, std::vector<i32>& fallback) const {
+    if (dense_grid_valid_) {
+        return dense_cell_nodes(cx, cy, cz);
+    }
+    fallback.clear();
+    if (staging_bucket_heads_.size() == kStagingBucketCount) {
+        const CellKey target{cx, cy, cz};
+        const std::size_t bucket = hash_cell_key(target);
+        for (i32 cur = staging_bucket_heads_[bucket]; cur >= 0; cur = staging_node_next_[static_cast<std::size_t>(cur)]) {
+            if (staging_node_cells_[static_cast<std::size_t>(cur)] == target) {
+                fallback.push_back(cur);
+            }
+        }
+    }
+    return fallback;
 }
 
 i32 NavGraph::add_node(const NavNode& node) {
     const i32 idx = static_cast<i32>(nodes_.size());
     nodes_.push_back(node);
     staging_edges_.emplace_back();
-    spatial_hash_[to_cell(node.origin_g)].push_back(idx);
+    dense_grid_valid_ = false;
+    insert_staging_cell(idx, to_cell(node.origin_g));
     return idx;
 }
 
@@ -108,11 +222,19 @@ void NavGraph::finalize_csr() {
         }
     }
     std::vector<std::vector<NavEdge>>().swap(staging_edges_);
-    search_scratch_.g_score.reserve(nodes_.size());
-    search_scratch_.parent.reserve(nodes_.size());
-    search_scratch_.closed.assign(nodes_.size(), 0u);
+    search_scratch_.g_score.resize(nodes_.size(), std::numeric_limits<f32>::infinity());
+    search_scratch_.parent.resize(nodes_.size(), -1);
+    search_scratch_.closed.resize(nodes_.size(), 0u);
+    search_scratch_.node_gen.assign(nodes_.size(), 0u);
+    search_scratch_.generation = 0u;
+    search_scratch_.danger_visited.assign(nodes_.size(), 0u);
     search_scratch_.open_heap.reserve(nodes_.size());
-    rebuild_spatial_hash();
+    rebuild_spatial_grid();
+    if (dense_grid_valid_) {
+        std::vector<i32>().swap(staging_bucket_heads_);
+        std::vector<i32>().swap(staging_node_next_);
+        std::vector<CellKey>().swap(staging_node_cells_);
+    }
 }
 
 std::span<const NavEdge> NavGraph::edges_from(i32 idx) const noexcept {
@@ -141,12 +263,12 @@ void NavGraph::build_from_bsp(
 ) {
     clear();
     hash_cell_size_ = std::max(64.0f, cfg.hash_cell_size);
-    if (!world.valid() || seed_origins_g.empty()) {
+    if (!world.valid() || (seed_origins_g.empty() && cfg.teleports.empty() && cfg.platforms.empty())) {
         return;
     }
 
     const f32 step = std::clamp(cfg.grid_step, 48.0f, 128.0f);
-    const i32 max_nodes = std::clamp(cfg.max_nodes, 64, 6144);
+    const i32 max_nodes = std::clamp(cfg.max_nodes, 64, 16384);
 
     // Map dynamic solid entity_id -> NavSolidFlags so horizontal sweeps distinguish
     // passable doors/breakables from solid walkable glass/func_wall barriers.
@@ -171,7 +293,11 @@ void NavGraph::build_from_bsp(
             out_flags |= NavEdgeFlags::kBreakable | NavEdgeFlags::kNarrow;
             return true;
         }
-        return false; // kStatic / kPlatform: walkable on top, solid horizontally
+        if ((nf & physics::NavSolidFlags::kPlatform) != 0u) {
+            out_flags |= NavEdgeFlags::kPlatform;
+            return true;
+        }
+        return false; // kStatic: walkable on top, solid horizontally
     };
 
     // Adaptive ceiling-aware and seed-aware floor grounding (handles low indoor ceilings,
@@ -183,6 +309,10 @@ void NavGraph::build_from_bsp(
         static constexpr f32 kSeedH3Offsets[3] = {24.0f, 12.0f, 2.0f};
         static constexpr f32 kStepH3Offsets[4] = {16.0f, 32.0f, 6.0f, 1.0f};
 
+        bool floor_ok = false;
+        Vec3 floor_pos = p;
+        bool floor_crouch = false;
+
         const f32* h1_offs = is_seed ? kSeedH1Offsets : kStepH1Offsets;
         for (int i = 0; i < 4; ++i) {
             const Vec3 start{p.x, p.y, p.z + h1_offs[i]};
@@ -190,23 +320,57 @@ void NavGraph::build_from_bsp(
             const auto tr1 = world.trace_hull(start, end, 1u);
             if (!tr1.start_solid && !tr1.all_solid && tr1.fraction < 1.0f && tr1.plane_normal.z >= 0.7f) {
                 if (is_seed || (tr1.end_pos.z - p.z) <= 54.0f) {
-                    return {true, tr1.end_pos};
+                    floor_ok = true;
+                    floor_pos = tr1.end_pos;
+                    floor_crouch = false;
+                    break;
                 }
             }
         }
 
-        const f32* h3_offs = is_seed ? kSeedH3Offsets : kStepH3Offsets;
-        const int h3_cnt = is_seed ? 3 : 4;
-        for (int i = 0; i < h3_cnt; ++i) {
-            const Vec3 start{p.x, p.y, p.z + h3_offs[i]};
-            const Vec3 end{p.x, p.y, p.z - 160.0f};
-            const auto tr3 = world.trace_hull(start, end, 3u);
-            if (!tr3.start_solid && !tr3.all_solid && tr3.fraction < 1.0f && tr3.plane_normal.z >= 0.7f) {
-                if (is_seed || (tr3.end_pos.z - p.z) <= 54.0f) {
-                    out_crouch_only = true;
-                    return {true, tr3.end_pos};
+        if (!floor_ok) {
+            const f32* h3_offs = is_seed ? kSeedH3Offsets : kStepH3Offsets;
+            const int h3_cnt = is_seed ? 3 : 4;
+            for (int i = 0; i < h3_cnt; ++i) {
+                const Vec3 start{p.x, p.y, p.z + h3_offs[i]};
+                const Vec3 end{p.x, p.y, p.z - 160.0f};
+                const auto tr3 = world.trace_hull(start, end, 3u);
+                if (!tr3.start_solid && !tr3.all_solid && tr3.fraction < 1.0f && tr3.plane_normal.z >= 0.7f) {
+                    if (is_seed || (tr3.end_pos.z - p.z) <= 54.0f) {
+                        floor_ok = true;
+                        floor_pos = tr3.end_pos;
+                        floor_crouch = true;
+                        break;
+                    }
                 }
             }
+        }
+
+        const bool water_near = world.is_in_water(p) ||
+                                world.is_in_water({p.x, p.y, p.z - 20.0f}) ||
+                                world.is_in_water({p.x, p.y, p.z - 44.0f});
+        if (water_near && (!floor_ok || (p.z - floor_pos.z) > 48.0f)) {
+            f32 best_water_z = std::numeric_limits<f32>::lowest();
+            bool found_water = false;
+            for (f32 sz = p.z - 64.0f; sz <= p.z + 64.0f; sz += 8.0f) {
+                if (world.is_in_water({p.x, p.y, sz})) {
+                    best_water_z = sz;
+                    found_water = true;
+                }
+            }
+            if (found_water) {
+                const Vec3 swim_h1{p.x, p.y, best_water_z + 12.0f};
+                const auto sw_tr1 = world.trace_hull(swim_h1, swim_h1, 1u);
+                if (!sw_tr1.start_solid && !sw_tr1.all_solid) {
+                    out_crouch_only = false;
+                    return {true, swim_h1};
+                }
+            }
+        }
+
+        if (floor_ok) {
+            out_crouch_only = floor_crouch;
+            return {true, floor_pos};
         }
         return {false, p};
     };
@@ -398,26 +562,49 @@ void NavGraph::build_from_bsp(
                 }
             }
 
-            // Top dismount landing(s): probe at ladder face and stepping onto the upper ledge.
-            static constexpr f32 kTopStepOffsets[4] = {0.0f, -28.0f, -48.0f, 24.0f};
-            i32 top_anchor = -1;
-            for (f32 step_in : kTopStepOffsets) {
-                const Vec3 probe_top{
-                    cx + off_x + dir[0] * step_in,
-                    cy + off_y + dir[1] * step_in,
-                    lv.maxs_goldsrc.z + 38.0f
-                };
-                bool top_crouch = false;
-                const auto [ok_t, top_g] = ground_probe(probe_top, top_crouch, true);
-                if (ok_t && std::abs(top_g.z - (lv.maxs_goldsrc.z + 36.0f)) <= 48.0f) {
-                    const i32 tid = get_or_add_node(top_g, top_crouch, step * 0.5f);
-                    if (tid >= 0 && top_anchor < 0) {
-                        top_anchor = tid;
+            static constexpr f32 kTopLongOffsets[4] = {0.0f, -28.0f, -52.0f, 28.0f};
+            static constexpr f32 kTopLatOffsets[3]  = {0.0f, 36.0f, -36.0f};
+            const f32 lat_x = -dir[1];
+            const f32 lat_y = dir[0];
+            std::vector<i32> top_landings;
+            for (f32 step_in : kTopLongOffsets) {
+                for (f32 lat_off : kTopLatOffsets) {
+                    const Vec3 probe_top{
+                        cx + off_x + dir[0] * step_in + lat_x * lat_off,
+                        cy + off_y + dir[1] * step_in + lat_y * lat_off,
+                        lv.maxs_goldsrc.z + 40.0f
+                    };
+                    bool top_crouch = false;
+                    const auto [ok_t, top_g] = ground_probe(probe_top, top_crouch, true);
+                    if (ok_t && std::abs(top_g.z - (lv.maxs_goldsrc.z + 36.0f)) <= 56.0f) {
+                        const i32 tid = get_or_add_node(nudge_corner_clearance(top_g, top_crouch), top_crouch, step * 0.45f);
+                        if (tid >= 0 && std::find(top_landings.begin(), top_landings.end(), tid) == top_landings.end()) {
+                            top_landings.push_back(tid);
+                        }
                     }
                 }
             }
-            if (top_anchor >= 0 && (chain.empty() || chain.back() != top_anchor)) {
-                chain.push_back(top_anchor);
+            if (!top_landings.empty()) {
+                const i32 top_anchor = top_landings.front();
+                if (chain.empty() || chain.back() != top_anchor) {
+                    chain.push_back(top_anchor);
+                }
+                for (std::size_t ti = 1; ti < top_landings.size(); ++ti) {
+                    const i32 lid = top_landings[ti];
+                    const f32 c_lat = std::max(step, dist3d(
+                        nodes_[static_cast<std::size_t>(top_anchor)].origin_g,
+                        nodes_[static_cast<std::size_t>(lid)].origin_g
+                    ));
+                    NavEdge el{};
+                    el.to_node = lid;
+                    el.cost = c_lat * 1.15f;
+                    el.flags = NavEdgeFlags::kLadder | NavEdgeFlags::kNoHostage;
+                    el.ladder_normal_g = ladder_norm;
+                    add_edge(top_anchor, el);
+                    NavEdge el_back = el;
+                    el_back.to_node = top_anchor;
+                    add_edge(lid, el_back);
+                }
             }
 
             for (std::size_t ci = 0; ci + 1u < chain.size(); ++ci) {
@@ -438,6 +625,71 @@ void NavGraph::build_from_bsp(
                 e_dn.to_node = a_id;
                 add_edge(b_id, e_dn);
             }
+        }
+    }
+
+    // Seed & connect vertical func_plat / func_platrot elevator landings before BFS flood-fill
+    for (const auto& plat : cfg.platforms) {
+        if (static_cast<i32>(nodes_.size()) >= max_nodes) break;
+        i32 b_node = -1;
+        i32 t_node = -1;
+        {
+            bool bc = false;
+            const auto [ok_b, bg] = ground_probe({plat.bottom_pos_g.x, plat.bottom_pos_g.y, plat.bottom_pos_g.z + 12.0f}, bc, true);
+            b_node = get_or_add_node(ok_b ? bg : plat.bottom_pos_g, bc, step * 0.45f);
+        }
+        {
+            bool tc = false;
+            const auto [ok_t, tg] = ground_probe({plat.top_pos_g.x, plat.top_pos_g.y, plat.top_pos_g.z + 12.0f}, tc, true);
+            const Vec3 use_top = (ok_t && std::abs(tg.z - plat.top_pos_g.z) <= 48.0f) ? tg : plat.top_pos_g;
+            t_node = get_or_add_node(use_top, tc, step * 0.45f);
+        }
+        if (b_node >= 0 && t_node >= 0 && b_node != t_node) {
+            const f32 pcost = std::max(step, dist3d(
+                nodes_[static_cast<std::size_t>(b_node)].origin_g,
+                nodes_[static_cast<std::size_t>(t_node)].origin_g
+            )) * 1.3f;
+            NavEdge ep{};
+            ep.to_node = t_node;
+            ep.cost = pcost;
+            ep.flags = NavEdgeFlags::kPlatform | NavEdgeFlags::kNoHostage;
+            add_edge(b_node, ep);
+            NavEdge ep_dn = ep;
+            ep_dn.to_node = b_node;
+            add_edge(t_node, ep_dn);
+
+            const f32 pcx = 0.5f * (plat.mins_g.x + plat.maxs_g.x);
+            const f32 pcy = 0.5f * (plat.mins_g.y + plat.maxs_g.y);
+            const f32 phx = std::max(16.0f, 0.5f * (plat.maxs_g.x - plat.mins_g.x));
+            const f32 phy = std::max(16.0f, 0.5f * (plat.maxs_g.y - plat.mins_g.y));
+            for (const auto& dir : kCardDirs) {
+                for (f32 margin : {28.0f, 54.0f}) {
+                    const f32 rx = pcx + dir[0] * (phx + margin);
+                    const f32 ry = pcy + dir[1] * (phy + margin);
+                    bool trc = false;
+                    const auto [ok_tr, trg] = ground_probe({rx, ry, plat.top_pos_g.z + 16.0f}, trc, true);
+                    if (ok_tr && std::abs(trg.z - plat.top_pos_g.z) <= 56.0f) {
+                        const i32 trid = get_or_add_node(nudge_corner_clearance(trg, trc), trc, step * 0.45f);
+                        if (trid >= 0 && trid != t_node) {
+                            NavEdge er{trid, dist3d(nodes_[static_cast<std::size_t>(t_node)].origin_g, trg) * 1.15f, NavEdgeFlags::kPlatform, {}};
+                            add_edge(t_node, er);
+                            NavEdge er_b = er; er_b.to_node = t_node;
+                            add_edge(trid, er_b);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    std::vector<std::pair<NavTeleportLink, i32>> resolved_teleports;
+    for (const auto& tp : cfg.teleports) {
+        if (static_cast<i32>(nodes_.size()) >= max_nodes) break;
+        bool dc = false;
+        const auto [ok_d, dg] = ground_probe({tp.dest_origin_g.x, tp.dest_origin_g.y, tp.dest_origin_g.z + 16.0f}, dc, true);
+        const i32 did = get_or_add_node(ok_d ? nudge_corner_clearance(dg, dc) : tp.dest_origin_g, dc, step * 0.5f);
+        if (did >= 0) {
+            resolved_teleports.push_back({tp, did});
         }
     }
 
@@ -521,7 +773,9 @@ void NavGraph::build_from_bsp(
         }
     }
 
-    // Spatial-hashed local edge linking + long-jump gap detection (140-280u).
+    // Flat CSR spatial-grid local edge linking + long-jump gap detection (140-280u).
+    rebuild_spatial_grid();
+    std::vector<i32> cell_fallback;
     const f32 max_link = std::max(cfg.max_link_dist, step * 1.65f);
     for (std::size_t i = 0; i < nodes_.size(); ++i) {
         const Vec3 a = nodes_[i].origin_g;
@@ -530,9 +784,9 @@ void NavGraph::build_from_bsp(
         for (i32 dx = -2; dx <= 2; ++dx) {
             for (i32 dy = -2; dy <= 2; ++dy) {
                 for (i32 dz = -2; dz <= 1; ++dz) {
-                    const auto it = spatial_hash_.find({ck.x + dx, ck.y + dy, ck.z + dz});
-                    if (it == spatial_hash_.end()) continue;
-                    for (i32 j : it->second) {
+                    const auto cnodes = cell_nodes(ck.x + dx, ck.y + dy, ck.z + dz, cell_fallback);
+                    if (cnodes.empty()) continue;
+                    for (i32 j : cnodes) {
                         if (j == static_cast<i32>(i)) continue;
                         const Vec3 b = nodes_[static_cast<std::size_t>(j)].origin_g;
                         const f32 d2 = dist2d(a, b);
@@ -611,6 +865,41 @@ void NavGraph::build_from_bsp(
         }
     }
 
+    for (const auto& [tp, dest_id] : resolved_teleports) {
+        const Vec3 tcenter{
+            0.5f * (tp.trigger_mins_g.x + tp.trigger_maxs_g.x),
+            0.5f * (tp.trigger_mins_g.y + tp.trigger_maxs_g.y),
+            0.5f * (tp.trigger_mins_g.z + tp.trigger_maxs_g.z)
+        };
+        i32 enter_id = nearest_node(tcenter, nullptr, 160.0f);
+        if (enter_id < 0 && static_cast<i32>(nodes_.size()) < max_nodes) {
+            bool ec = false;
+            const auto [ok_e, eg] = ground_probe(tcenter, ec, true);
+            if (ok_e) enter_id = get_or_add_node(eg, ec, step * 0.45f);
+        }
+        for (std::size_t ni = 0; ni < nodes_.size(); ++ni) {
+            const Vec3 np = nodes_[ni].origin_g;
+            const bool inside =
+                np.x >= tp.trigger_mins_g.x - 40.0f && np.x <= tp.trigger_maxs_g.x + 40.0f &&
+                np.y >= tp.trigger_mins_g.y - 40.0f && np.y <= tp.trigger_maxs_g.y + 40.0f &&
+                np.z >= tp.trigger_mins_g.z - 48.0f && np.z <= tp.trigger_maxs_g.z + 56.0f;
+            if (inside && static_cast<i32>(ni) != dest_id) {
+                NavEdge et{};
+                et.to_node = dest_id;
+                et.cost = step * 0.75f;
+                et.flags = NavEdgeFlags::kTeleport | NavEdgeFlags::kNoHostage;
+                add_edge(static_cast<i32>(ni), et);
+            }
+        }
+        if (enter_id >= 0 && enter_id != dest_id) {
+            NavEdge et{};
+            et.to_node = dest_id;
+            et.cost = step * 0.75f;
+            et.flags = NavEdgeFlags::kTeleport | NavEdgeFlags::kNoHostage;
+            add_edge(enter_id, et);
+        }
+    }
+
     finalize_csr();
     analyze_tactical_heuristics(world);
 }
@@ -634,12 +923,13 @@ i32 NavGraph::nearest_node(
     i32 best_any = -1;
     f32 best_any_d2 = max_search_radius * max_search_radius;
 
+    std::vector<i32> cell_fallback;
     for (i32 dx = -cell_rad; dx <= cell_rad; ++dx) {
         for (i32 dy = -cell_rad; dy <= cell_rad; ++dy) {
             for (i32 dz = -cell_rad; dz <= cell_rad; ++dz) {
-                const auto it = spatial_hash_.find({center.x + dx, center.y + dy, center.z + dz});
-                if (it == spatial_hash_.end()) continue;
-                for (i32 idx : it->second) {
+                const auto cnodes = cell_nodes(center.x + dx, center.y + dy, center.z + dz, cell_fallback);
+                if (cnodes.empty()) continue;
+                for (i32 idx : cnodes) {
                     const Vec3 npos = nodes_[static_cast<std::size_t>(idx)].origin_g;
                     const f32 rx = npos.x - pos_g.x;
                     const f32 ry = npos.y - pos_g.y;
@@ -684,7 +974,8 @@ void NavGraph::smooth_path(
     constexpr u16 kSpecialEdgeMask =
         NavEdgeFlags::kCrouch | NavEdgeFlags::kJump | NavEdgeFlags::kCrouchJump |
         NavEdgeFlags::kDrop | NavEdgeFlags::kLadder | NavEdgeFlags::kDoor |
-        NavEdgeFlags::kBreakable | NavEdgeFlags::kLongJump;
+        NavEdgeFlags::kBreakable | NavEdgeFlags::kLongJump |
+        NavEdgeFlags::kTeleport | NavEdgeFlags::kPlatform;
     constexpr u16 kSpecialNodeMask = NavNodeFlags::kCrouchOnly | NavNodeFlags::kHazard;
 
     std::vector<i32> smoothed;
@@ -798,17 +1089,38 @@ bool NavGraph::find_path(const NavPathQuery& query, std::vector<i32>& out_nodes)
     auto& g_score = search_scratch_.g_score;
     auto& parent = search_scratch_.parent;
     auto& closed = search_scratch_.closed;
+    auto& node_gen = search_scratch_.node_gen;
     auto& open = search_scratch_.open_heap;
-    g_score.assign(n, std::numeric_limits<f32>::infinity());
-    parent.assign(n, -1);
-    closed.assign(n, 0u);
+    if (g_score.size() < n) {
+        g_score.resize(n, std::numeric_limits<f32>::infinity());
+        parent.resize(n, -1);
+        closed.resize(n, 0u);
+        node_gen.assign(n, 0u);
+        search_scratch_.generation = 0u;
+    }
+    ++search_scratch_.generation;
+    if (search_scratch_.generation == 0u) {
+        std::fill(node_gen.begin(), node_gen.end(), 0u);
+        search_scratch_.generation = 1u;
+    }
+    const u32 gen = search_scratch_.generation;
+    auto touch_node = [&](std::size_t idx) noexcept {
+        if (node_gen[idx] != gen) {
+            node_gen[idx] = gen;
+            g_score[idx] = std::numeric_limits<f32>::infinity();
+            parent[idx] = -1;
+            closed[idx] = 0u;
+        }
+    };
     open.clear();
 
     using OpenItem = NavSearchScratch::OpenItem;
     constexpr auto cmp = std::greater<OpenItem>{};
 
-    g_score[static_cast<std::size_t>(query.start_node)] = 0.0f;
-    open.push_back({dist3d(nodes_[static_cast<std::size_t>(query.start_node)].origin_g, goal_pos), query.start_node});
+    const std::size_t start_u = static_cast<std::size_t>(query.start_node);
+    touch_node(start_u);
+    g_score[start_u] = 0.0f;
+    open.push_back({dist3d(nodes_[start_u].origin_g, goal_pos), query.start_node});
     std::push_heap(open.begin(), open.end(), cmp);
 
     bool found = false;
@@ -816,25 +1128,28 @@ bool NavGraph::find_path(const NavPathQuery& query, std::vector<i32>& out_nodes)
         std::pop_heap(open.begin(), open.end(), cmp);
         const OpenItem cur = open.back();
         open.pop_back();
-        if (closed[static_cast<std::size_t>(cur.node)]) continue;
-        closed[static_cast<std::size_t>(cur.node)] = 1u;
+        const std::size_t cur_u = static_cast<std::size_t>(cur.node);
+        touch_node(cur_u);
+        if (closed[cur_u]) continue;
+        closed[cur_u] = 1u;
 
         if (cur.node == query.goal_node) {
             found = true;
             break;
         }
 
-        const f32 cur_g = g_score[static_cast<std::size_t>(cur.node)];
+        const f32 cur_g = g_score[cur_u];
         for (const NavEdge& e : edges_from(cur.node)) {
             const i32 nxt = e.to_node;
             if (nxt < 0 || static_cast<std::size_t>(nxt) >= n) continue;
-            if (closed[static_cast<std::size_t>(nxt)]) continue;
+            const std::size_t nxt_u = static_cast<std::size_t>(nxt);
+            touch_node(nxt_u);
+            if (closed[nxt_u]) continue;
             if (query.is_hostage && (e.flags & NavEdgeFlags::kNoHostage) != 0u) continue;
             if (nxt != query.goal_node && is_blacklisted(nxt)) continue;
 
-            const NavNode& nxt_node = nodes_[static_cast<std::size_t>(nxt)];
+            const NavNode& nxt_node = nodes_[nxt_u];
             f32 step_cost = std::max(1.0f, e.cost);
-            // Danger heatmap + exposure score + teammate path reservation + hazard penalty
             step_cost += nxt_node.danger[team] * danger_weight * 180.0f;
             step_cost += nxt_node.exposure_score * exposure_weight;
             step_cost += nxt_node.reservation[team] * 95.0f;
@@ -843,9 +1158,9 @@ bool NavGraph::find_path(const NavPathQuery& query, std::vector<i32>& out_nodes)
             }
 
             const f32 tentative_g = cur_g + step_cost;
-            if (tentative_g < g_score[static_cast<std::size_t>(nxt)]) {
-                g_score[static_cast<std::size_t>(nxt)] = tentative_g;
-                parent[static_cast<std::size_t>(nxt)] = cur.node;
+            if (tentative_g < g_score[nxt_u]) {
+                g_score[nxt_u] = tentative_g;
+                parent[nxt_u] = cur.node;
                 const f32 h = dist3d(nxt_node.origin_g, goal_pos);
                 open.push_back({tentative_g + h, nxt});
                 std::push_heap(open.begin(), open.end(), cmp);
@@ -883,10 +1198,10 @@ void NavGraph::record_death_danger(i32 victim_node, i32 killer_node, u8 team_slo
         }
     };
 
-    if (search_scratch_.closed.size() < nodes_.size()) {
-        search_scratch_.closed.assign(nodes_.size(), 0u);
+    if (search_scratch_.danger_visited.size() < nodes_.size()) {
+        search_scratch_.danger_visited.assign(nodes_.size(), 0u);
     }
-    auto& visited = search_scratch_.closed;
+    auto& visited = search_scratch_.danger_visited;
     auto& hop1 = search_scratch_.hop1;
     auto& visited_list = search_scratch_.visited_list;
     hop1.clear();
@@ -967,8 +1282,8 @@ void NavGraph::analyze_tactical_heuristics(const physics::BspCollisionWorld& wor
 
     for (std::size_t i = 0; i < nodes_.size(); ++i) {
         auto& n = nodes_[i];
-        const Vec3 eye{n.origin_g.x, n.origin_g.y, n.origin_g.z + 52.0f};
-        const Vec3 crouch_eye{n.origin_g.x, n.origin_g.y, n.origin_g.z + 20.0f};
+        const Vec3 eye{n.origin_g.x, n.origin_g.y, n.origin_g.z + 24.0f};
+        const Vec3 crouch_eye{n.origin_g.x, n.origin_g.y, n.origin_g.z + 10.0f};
         int short_walls = 0;
         int long_lines = 0;
         f32 best_sniper_yaw = 0.0f;
@@ -1025,7 +1340,8 @@ void NavGraph::analyze_tactical_heuristics(const physics::BspCollisionWorld& wor
         }
     }
 
-    // Local HighGround detection via spatial hash.
+    // Local HighGround detection via flat CSR spatial grid.
+    std::vector<i32> hg_fallback;
     for (std::size_t i = 0; i < nodes_.size(); ++i) {
         const Vec3 p = nodes_[i].origin_g;
         const CellKey ck = to_cell(p);
@@ -1034,9 +1350,9 @@ void NavGraph::analyze_tactical_heuristics(const physics::BspCollisionWorld& wor
         for (i32 dx = -2; dx <= 2; ++dx) {
             for (i32 dy = -2; dy <= 2; ++dy) {
                 for (i32 dz = -2; dz <= 1; ++dz) {
-                    const auto it = spatial_hash_.find({ck.x + dx, ck.y + dy, ck.z + dz});
-                    if (it == spatial_hash_.end()) continue;
-                    for (i32 j : it->second) {
+                    const auto cnodes = cell_nodes(ck.x + dx, ck.y + dy, ck.z + dz, hg_fallback);
+                    if (cnodes.empty()) continue;
+                    for (i32 j : cnodes) {
                         if (dist2d(p, nodes_[static_cast<std::size_t>(j)].origin_g) <= 384.0f) {
                             z_sum += nodes_[static_cast<std::size_t>(j)].origin_g.z;
                             ++z_cnt;
@@ -1153,6 +1469,8 @@ void NavGraph::analyze_tactical_heuristics(const physics::BspCollisionWorld& wor
         if ((e.flags & NavEdgeFlags::kLadder) != 0u)    ++rep.ladder_edges;
         if ((e.flags & NavEdgeFlags::kDoor) != 0u)      ++rep.door_edges;
         if ((e.flags & NavEdgeFlags::kBreakable) != 0u) ++rep.breakable_edges;
+        if ((e.flags & NavEdgeFlags::kTeleport) != 0u)  ++rep.teleport_edges;
+        if ((e.flags & NavEdgeFlags::kPlatform) != 0u)  ++rep.platform_edges;
     }
 
     for (const NavNode& n : nodes_) {

@@ -518,7 +518,28 @@ void BspCollisionWorld::trace_dynamic_solids(
     const Vec3 delta{end_g.x - start_g.x, end_g.y - start_g.y, end_g.z - start_g.z};
     const f32 seg_len = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
 
+    const Vec3 cur_end{
+        start_g.x + delta.x * trace.fraction,
+        start_g.y + delta.y * trace.fraction,
+        start_g.z + delta.z * trace.fraction
+    };
+    const Vec3 sweep_min{
+        std::min(start_g.x, cur_end.x) - ext.x - 2.0f,
+        std::min(start_g.y, cur_end.y) - ext.y - 2.0f,
+        std::min(start_g.z, cur_end.z) - ext.z - 2.0f
+    };
+    const Vec3 sweep_max{
+        std::max(start_g.x, cur_end.x) + ext.x + 2.0f,
+        std::max(start_g.y, cur_end.y) + ext.y + 2.0f,
+        std::max(start_g.z, cur_end.z) + ext.z + 2.0f
+    };
+
     for (const auto& box : dynamic_solids_) {
+        if (sweep_max.x < box.mins_goldsrc.x || sweep_min.x > box.maxs_goldsrc.x ||
+            sweep_max.y < box.mins_goldsrc.y || sweep_min.y > box.maxs_goldsrc.y ||
+            sweep_max.z < box.mins_goldsrc.z || sweep_min.z > box.maxs_goldsrc.z) {
+            continue;
+        }
         // Prefer exact BSP submodel clip hulls (handles hollow entities like func_tracktrain)
         if (valid_ && box.model_index > 0u && box.model_index < model_head_nodes_.size()) {
             const auto& mh = model_head_nodes_[box.model_index];

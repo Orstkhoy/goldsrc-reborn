@@ -388,8 +388,10 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                 mesh.indices.push_back(idx_val);
                 inst.indices.push_back(idx_val);
             }
-            mesh.batches.push_back(formats::BspDrawBatch{tex_base + batch.texture_index, world_first, batch.index_count, false, false});
-            inst.batches.push_back(rhi::WorldBatchData{tex_base + batch.texture_index, inst_first, batch.index_count, false});
+            const bool masked = (batch.texture_index < mdl.textures.size()) &&
+                                mdl.textures[batch.texture_index].alpha_masked;
+            mesh.batches.push_back(formats::BspDrawBatch{tex_base + batch.texture_index, world_first, batch.index_count, masked, false});
+            inst.batches.push_back(rhi::WorldBatchData{tex_base + batch.texture_index, inst_first, batch.index_count, false, 0u, 1.0f, prop.origin_yup, masked});
         }
 
         next_studios.push_back(std::move(inst));
@@ -577,8 +579,10 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                     mesh.indices.push_back(idx_val);
                     prop_entry.indices.push_back(idx_val);
                 }
-                mesh.batches.push_back(formats::BspDrawBatch{tex_base + batch.texture_index, world_first, batch.index_count, false, false, 0u, 1.0f, org_yup});
-                prop_entry.batches.push_back(rhi::WorldBatchData{tex_base + batch.texture_index, entry_first, batch.index_count, false, 0u, 1.0f, org_yup});
+                const bool masked = (batch.texture_index < mdl.textures.size()) &&
+                                    mdl.textures[batch.texture_index].alpha_masked;
+                mesh.batches.push_back(formats::BspDrawBatch{tex_base + batch.texture_index, world_first, batch.index_count, masked, false, 0u, 1.0f, org_yup});
+                prop_entry.batches.push_back(rhi::WorldBatchData{tex_base + batch.texture_index, entry_first, batch.index_count, false, 0u, 1.0f, org_yup, masked});
             }
         } else {
             append_fallback_pickup_box(org_yup, get_fallback_pickup_tex(fallback_cat), prop_entry);
@@ -697,8 +701,10 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                     inst.indices.push_back(idx);
                 }
                 const u32 t_idx = tex_base + mb.texture_index;
-                mesh.batches.push_back(formats::BspDrawBatch{t_idx, batch_first_world, mb.index_count, false});
-                inst.batches.push_back(rhi::WorldBatchData{t_idx, batch_first_local, mb.index_count, false});
+                const bool masked = (mb.texture_index < inst.model.textures.size()) &&
+                                    inst.model.textures[mb.texture_index].alpha_masked;
+                mesh.batches.push_back(formats::BspDrawBatch{t_idx, batch_first_world, mb.index_count, masked});
+                inst.batches.push_back(rhi::WorldBatchData{t_idx, batch_first_local, mb.index_count, false, 0u, 1.0f, org_yup, masked});
             }
             loaded_mdl = true;
         }
@@ -772,7 +778,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     next_world_batches.reserve(mesh.batches.size());
     for (const auto& b : mesh.batches) {
         next_world_batches.push_back(rhi::WorldBatchData{
-            b.texture_index, b.first_index, b.index_count, b.is_sky, b.blend_mode, b.alpha, b.center_yup
+            b.texture_index, b.first_index, b.index_count, b.is_sky, b.blend_mode, b.alpha, b.center_yup, b.alpha_masked
         });
     }
 
@@ -1112,7 +1118,6 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     }
     // v0.10.2.1 (#32/#34): Clear bots, AI SquadBlackboard, coalition state, scores & kill log on map change
     cs_match_.clear();
-    console_.set_cvar("bot_quota", "0");
     if (!is_transition) {
         clear_kill_feed();
         local_cs_kills_ = 0;
@@ -1134,6 +1139,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         if (mod_arsenal_.is_active()) {
             mod_arsenal_.set_money(static_cast<int>(console_.get_float("mp_startmoney", 800.0f)));
         }
+        cs_match_.set_bot_aggression(console_.get_float("bot_aggression", -1.0f));
+        cs_match_.set_bot_teamwork(console_.get_float("bot_teamwork", -1.0f));
+        cs_match_.set_custom_bot_names(console_.get_string("bot_custom_names", ""));
         const int quota = static_cast<int>(console_.get_float("bot_quota", 0.0f));
         if (quota > 0) {
             cs_match_.set_bot_difficulty(static_cast<int>(console_.get_float("bot_difficulty", 1.0f)));
@@ -1160,6 +1168,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             last_dm_spawn_idx_ = 0;
             dm_spawn_cursor_ = 1u % static_cast<u32>(t_spawns_.size());
         }
+        cs_match_.set_bot_aggression(console_.get_float("bot_aggression", -1.0f));
+        cs_match_.set_bot_teamwork(console_.get_float("bot_teamwork", -1.0f));
+        cs_match_.set_custom_bot_names(console_.get_string("bot_custom_names", ""));
         const int quota = static_cast<int>(console_.get_float("bot_quota", 0.0f));
         if (quota > 0) {
             cs_match_.set_bot_difficulty(static_cast<int>(console_.get_float("bot_difficulty", 1.0f)));
@@ -1217,7 +1228,7 @@ void Engine::update_pvs_if_needed(Vec3 camera_yup) {
     scratch_pvs_gpu_batches_.reserve(scratch_pvs_bsp_batches_.size() + animated_studios_.size() * 2u);
     for (const auto& b : scratch_pvs_bsp_batches_) {
         scratch_pvs_gpu_batches_.push_back(rhi::WorldBatchData{
-            b.texture_index, b.first_index, b.index_count, b.is_sky, b.blend_mode, b.alpha, b.center_yup
+            b.texture_index, b.first_index, b.index_count, b.is_sky, b.blend_mode, b.alpha, b.center_yup, b.alpha_masked
         });
     }
 
@@ -1230,7 +1241,9 @@ void Engine::update_pvs_if_needed(Vec3 camera_yup) {
                 inst.indices.begin() + sb.first_index,
                 inst.indices.begin() + sb.first_index + sb.index_count
             );
-            scratch_pvs_gpu_batches_.push_back(rhi::WorldBatchData{sb.texture_index, first, sb.index_count, false});
+            scratch_pvs_gpu_batches_.push_back(rhi::WorldBatchData{
+                sb.texture_index, first, sb.index_count, false, sb.blend_mode, sb.alpha, sb.center_yup, sb.alpha_masked
+            });
         }
     }
 
@@ -1243,7 +1256,9 @@ void Engine::update_pvs_if_needed(Vec3 camera_yup) {
                 pp.indices.begin() + sb.first_index,
                 pp.indices.begin() + sb.first_index + sb.index_count
             );
-            scratch_pvs_gpu_batches_.push_back(rhi::WorldBatchData{sb.texture_index, first, sb.index_count, false});
+            scratch_pvs_gpu_batches_.push_back(rhi::WorldBatchData{
+                sb.texture_index, first, sb.index_count, false, sb.blend_mode, sb.alpha, sb.center_yup, sb.alpha_masked
+            });
         }
     }
 
@@ -1679,6 +1694,13 @@ void Engine::unload_world() {
     shake_timer_ = 0.0f;
     shake_amplitude_ = 0.0f;
     flash_blind_timer_ = 0.0f;
+    flash_blind_max_ = 0.0f;
+    spec_cam_active_ = false;
+    buy_menu_open_ = false;
+    team_menu_open_ = false;
+    uploaded_vm_path_.clear();
+    vm_cached_seq_ = ~0u;
+    vm_cached_qframe_ = -1;
     drown_timer_ = 0.0f;
     pending_save_state_.clear();
     pending_save_map_.clear();

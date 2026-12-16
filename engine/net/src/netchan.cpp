@@ -40,6 +40,7 @@ void NetChannel::reset(NetAddress remote, f64 now_seconds) {
     last_acked_reliable_seq_ = 0;
     in_reliable_seq_ = 0;
     reliable_send_time_ = 0.0;
+    needs_ack_ = false;
     inflight_reliable_.clear();
     pending_reliable_.clear();
     unreliable_buf_.clear();
@@ -51,6 +52,7 @@ void NetChannel::reset(NetAddress remote, f64 now_seconds) {
     has_reasm_completed_ = false;
     reasm_pkt_count_ = 0;
     reasm_pkt_bytes_ = 0;
+    reasm_start_time_ = 0.0;
     reasm_parts_.clear();
     sent_history_.fill({});
     stats_ = {};
@@ -96,9 +98,10 @@ void NetChannel::transmit(const UdpSocket& sock, f64 now_seconds) {
         !inflight_reliable_.empty() &&
         (reliable_send_time_ == 0.0 || (now_seconds - reliable_send_time_) >= 0.18);
 
-    if (!need_resend_reliable && unreliable_buf_.empty()) {
+    if (!need_resend_reliable && unreliable_buf_.empty() && !needs_ack_) {
         return;
     }
+    needs_ack_ = false;
 
     // Assemble logical payload: [u32 reliable_seq][u16 rel_len][rel_bytes...][unreliable_bytes...]
     BitWriter logical(inflight_reliable_.size() + unreliable_buf_.size() + 16u);
@@ -205,12 +208,17 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
         assembled.assign(chunk.begin(), chunk.end());
     } else {
         if (reasm_total_ == 0u || seq != reasm_seq_) {
+            if (reasm_total_ > 0u && seq31_diff(seq, reasm_seq_) <= 0 &&
+                (now_seconds - reasm_start_time_) <= 1.0) {
+                return false; // Ignore older/interleaved fragment while active reassembly is in flight
+            }
             reasm_seq_ = seq;
             reasm_total_ = total_frags;
             reasm_received_ = 0;
             reasm_has_reliable_ = has_reliable;
             reasm_pkt_count_ = 0;
             reasm_pkt_bytes_ = 0;
+            reasm_start_time_ = now_seconds;
             reasm_parts_.assign(total_frags, {});
         }
         if (reasm_parts_[frag_idx].empty()) {
@@ -248,12 +256,15 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
         }
         if (rel_seq == in_reliable_seq_ + 1u) {
             in_reliable_seq_ = rel_seq;
+            needs_ack_ = true;
             out_payload.insert(out_payload.end(), rel_bytes.begin(), rel_bytes.end());
         } else if (seq_gt(rel_seq, in_reliable_seq_)) {
             // Out-of-order future reliable batch: drop without advancing in_seq_ or in_reliable_seq_
             return false;
+        } else {
+            // Duplicate retransmission (rel_seq <= in_reliable_seq_): schedule ACK so sender stops resending
+            needs_ack_ = true;
         }
-        // Else duplicate retransmission (rel_seq <= in_reliable_seq_): skip rel_bytes, process unreliable & ACK
     }
     const auto unrel = ar.read_bytes(ar.remaining());
     out_payload.insert(out_payload.end(), unrel.begin(), unrel.end());

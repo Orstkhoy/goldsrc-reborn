@@ -2,6 +2,7 @@
 
 layout(push_constant) uniform SkyboxPushConstants {
     mat4 view_proj_rot; // 64 bytes (translation-stripped view * proj)
+    vec4 params;        // 16 bytes: x = swapchain_is_srgb (80 bytes total <= 128 bytes)
 } pc;
 
 layout(location = 0) in vec3 in_pos;

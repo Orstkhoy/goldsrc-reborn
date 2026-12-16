@@ -2,7 +2,7 @@
 
 layout(push_constant) uniform BspPushConstants {
     mat4 view_proj;
-    vec4 params; // x = overbright_scale, y = bit0: fullbright, bit1: flashlight, z = time, w = per-draw alpha
+    vec4 params; // x = overbright_scale, y = bit0: fullbright | bit1: flashlight | bit2: srgb_out, z = time, w = per-draw alpha
     vec4 lightstyles[3]; // GoldSrc dynamic lightstyles 0..11
 } pc;
 
@@ -12,7 +12,7 @@ layout(set = 0, binding = 1) uniform sampler2D g_lightmap;
 layout(location = 0) in vec3 in_normal;
 layout(location = 1) in vec2 in_uv;
 layout(location = 2) in vec2 in_lm_uv;
-layout(location = 3) in float in_flags;
+layout(location = 3) flat in float in_flags;
 layout(location = 4) in vec3 in_world_pos;
 layout(location = 5) in vec4 in_clip_pos;
 
@@ -22,10 +22,25 @@ vec3 safe_normalize(vec3 v) {
     return length(v) > 1e-5 ? normalize(v) : vec3(0.0, 1.0, 0.0);
 }
 
+vec3 srgb_to_linear(vec3 srgb) {
+    vec3 c = clamp(srgb, 0.0, 1.0);
+    bvec3 cutoff = lessThanEqual(c, vec3(0.04045));
+    vec3 low = c / 12.92;
+    vec3 high = pow((c + 0.055) / 1.055, vec3(2.4));
+    return mix(high, low, cutoff);
+}
+
+vec3 encode_swapchain_rgb(vec3 gamma_rgb, bool is_srgb) {
+    vec3 c = clamp(gamma_rgb, 0.0, 1.0);
+    return is_srgb ? srgb_to_linear(c) : c;
+}
+
 vec3 eval_flashlight(float intensity) {
     if (intensity > 0.01 && in_clip_pos.w > 1.0) {
         vec2 ndc = in_clip_pos.xy / in_clip_pos.w;
-        float r = length(ndc);
+        float sx = max(length(vec3(pc.view_proj[0][0], pc.view_proj[1][0], pc.view_proj[2][0])), 1e-4);
+        float sy = max(length(vec3(pc.view_proj[0][1], pc.view_proj[1][1], pc.view_proj[2][1])), 1e-4);
+        float r = length(vec2(ndc.x / sx, ndc.y / sy) * 1.3333333);
         float cone = 1.0 - smoothstep(0.08, 0.58, r);
         float atten = 1.0 - smoothstep(24.0, 560.0, in_clip_pos.w);
         return vec3(1.15, 1.12, 1.02) * (cone * atten * intensity);
@@ -34,6 +49,11 @@ vec3 eval_flashlight(float intensity) {
 }
 
 void main() {
+    int flags_bits = int(floor(pc.params.y + 0.5));
+    bool is_fullbright = ((flags_bits & 1) != 0);
+    float flashlight_amt = ((flags_bits & 2) != 0) ? 1.0 : 0.0;
+    bool is_srgb = ((flags_bits & 4) != 0);
+
     vec2 sample_uv = in_uv;
     float shimmer = 1.0;
 
@@ -55,13 +75,12 @@ void main() {
         }
         float ndl = max(dot(safe_normalize(in_normal), normalize(vec3(0.45, 0.85, 0.35))), 0.0);
         float muzzle = (pc.params.w < -0.01) ? abs(pc.params.w) : 0.0;
-        float flashlight_amt = (pc.params.y >= 1.5) ? 1.0 : 0.0;
         vec3 studio_light = vec3(0.38, 0.40, 0.44)
                           + vec3(0.85, 0.80, 0.72) * ndl
                           + vec3(1.10, 0.78, 0.35) * muzzle;
         studio_light += eval_flashlight(flashlight_amt);
         float out_alpha = (pc.params.w < -0.01) ? skin.a : (skin.a * pc.params.w);
-        out_frag_color = vec4(clamp(skin.rgb * studio_light, 0.0, 1.0), out_alpha);
+        out_frag_color = vec4(encode_swapchain_rgb(skin.rgb * studio_light, is_srgb), out_alpha);
         return;
     }
 
@@ -71,9 +90,6 @@ void main() {
     if (in_flags > 1.5 && in_flags < 2.5 && albedo.a < 0.5) {
         discard;
     }
-
-    bool is_fullbright = (mod(floor(pc.params.y + 0.5), 2.0) >= 0.5);
-    float flashlight_amt = (pc.params.y >= 1.5) ? 1.0 : 0.0;
 
     vec3 light = vec3(1.0);
     bool is_lit_world = (in_flags < 0.5) || (abs(in_flags - 2.0) < 0.5) || (in_flags >= 10.5);
@@ -92,6 +108,6 @@ void main() {
 
     light += eval_flashlight(flashlight_amt);
 
-    vec3 color = clamp(albedo.rgb * shimmer * light, 0.0, 1.0);
+    vec3 color = encode_swapchain_rgb(albedo.rgb * shimmer * light, is_srgb);
     out_frag_color = vec4(color, albedo.a * pc.params.w);
 }

@@ -2,6 +2,7 @@
 
 layout(push_constant) uniform HudPushConstants {
     mat4 ortho_pre_rot; // 64 bytes: pre_rot * ortho(0..W, 0..H)
+    vec4 params;        // 16 bytes: x = swapchain_is_srgb (80 bytes total <= 128 bytes)
 } pc;
 
 layout(location = 0) in vec2 in_pos;

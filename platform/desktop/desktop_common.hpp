@@ -4,7 +4,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.10.2.2"
+#define GSR_VERSION_LABEL "v0.10.2.3"
 #endif
 #define GSR_WIDEN_IMPL(x) L##x
 #define GSR_WIDEN(x) GSR_WIDEN_IMPL(x)
@@ -69,6 +69,8 @@ struct DesktopMenuController {
     int map_page = 0;
     std::string status_notice;
     std::vector<gsr::runtime::InstalledModInfo> launcher_mods;
+    std::filesystem::path launcher_mods_cached_root_;
+    bool launcher_mods_dirty_ = true;
     gsr::ui::LauncherTab launcher_tab = gsr::ui::LauncherTab::Library;
     int launcher_selected_game = 0;
     bool launcher_add_friend_active = false;

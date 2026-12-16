@@ -69,6 +69,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             invite_toast_.remaining_seconds = 15.0f;
         }
     }
+    poll_async_dns_connect();
     if (net_server_.is_running()) {
         const auto rep = world_sim_.export_replicated_states();
         std::vector<net::WorldEntityNetState> net_ents;
@@ -169,7 +170,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             world::CsMatchEvents mev{};
             cs_match_.step_player_c4(p_g, cs_player_team_, false, false, false, dt, mev, &collision_, false);
             cs_match_.step_hostages(p_g, collision_, dt, mev, false, cs_player_team_);
-            cs_match_.step_grenades(collision_, p_eye_g, {1.0f, 0.0f, 0.0f}, dt, mev, ff);
+            cs_match_.step_grenades(collision_, p_eye_g, {1.0f, 0.0f, 0.0f}, dt, mev, ff, cs_player_team_);
             cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, false, cs_round_.is_freeze_time(), dt, mev);
             for (std::size_t bi = 0; bi < cs_match_.bots().size(); ++bi) {
                 const auto& b = cs_match_.bots()[bi];
@@ -214,10 +215,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                 net_cmd.use = net_cmd.use || ((net_cmd_pending_buttons_ & net::kBtnUse) != 0u);
                 net_cmd.reload = net_cmd.reload || ((net_cmd_pending_buttons_ & net::kBtnReload) != 0u);
                 net_cmd_pending_buttons_ = 0u;
-                net_client_.send_user_cmd(net_cmd, static_cast<u8>(active_net_weapon_id()), kNetCmdStep, net_clock_s_);
-            }
-            if (net_server_.is_running()) {
-                net_server_.tick(collision_, net_clock_s_, 0.0f);
+                net_client_.send_user_cmd(net_cmd, static_cast<u8>(active_net_weapon_id()), kNetCmdStep, net_clock_s_, player_.origin_goldsrc());
             }
             net_client_.poll(net_clock_s_);
             if (net_client_.is_connected()) {
@@ -484,6 +482,34 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         }
     }
 
+    // Emit local player movement sounds into the AI hearing bus so bots hear footsteps/jumps around corners (#42)
+    if (!cs_match_.bots().empty() && !player_.is_noclip() && !player_dead_) {
+        const Vec3 p_g = player_.origin_goldsrc();
+        const bool silent_move = player_.is_crouching() || player_.horizontal_speed_ups() < 150.0f;
+        if (ev.landed) {
+            const f32 rad = (ev.land_speed > 420.0f) ? 880.0f : 720.0f;
+            cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
+                p_g, 0, cs_player_team_, ai::SoundKind::FootstepRun, rad, 0.0f
+            });
+        } else if (ev.entered_water || ev.exited_water) {
+            cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
+                p_g, 0, cs_player_team_, ai::SoundKind::FootstepRun, 840.0f, 0.0f
+            });
+        } else if (ev.jumped) {
+            cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
+                p_g, 0, cs_player_team_, ai::SoundKind::FootstepRun, 700.0f, 0.0f
+            });
+        } else if (ev.ladder_step && !player_.is_crouching()) {
+            cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
+                p_g, 0, cs_player_team_, ai::SoundKind::FootstepRun, 680.0f, 0.0f
+            });
+        } else if ((ev.footstep || ev.water_step) && !silent_move) {
+            cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
+                p_g, 0, cs_player_team_, ai::SoundKind::FootstepRun, ev.water_step ? 780.0f : 760.0f, 0.0f
+            });
+        }
+    }
+
     // Authentic GoldSrc fall damage (> 580 ups impact speed, bypassed in noclip/water)
     if (ev.landed && !player_.is_noclip() && player_.water_level() == 0 && ev.land_speed > 580.0f) {
         const f32 fall_dmg = (ev.land_speed - 580.0f) * (100.0f / (1024.0f - 580.0f));
@@ -535,6 +561,16 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                 cs_match_.set_bot_difficulty(static_cast<int>(console_.get_float("bot_difficulty", 1.0f)));
                 cs_match_.set_bot_stop(console_.get_bool("bot_stop", false));
                 cs_match_.set_bot_freeze(console_.get_bool("bot_freeze", false));
+                const f32 raw_aggr = console_.get_float("bot_aggression", -1.0f);
+                const f32 want_aggr = (!std::isfinite(raw_aggr) || raw_aggr < 0.0f) ? -1.0f : std::clamp(raw_aggr, 0.0f, 1.0f);
+                if (std::abs(want_aggr - cs_match_.bot_settings().bot_aggression) > 1e-3f) {
+                    cs_match_.set_bot_aggression(want_aggr);
+                }
+                const f32 raw_tw = console_.get_float("bot_teamwork", -1.0f);
+                const f32 want_tw = (!std::isfinite(raw_tw) || raw_tw < 0.0f) ? -1.0f : std::clamp(raw_tw, 0.0f, 1.0f);
+                if (std::abs(want_tw - cs_match_.bot_settings().bot_teamwork) > 1e-3f) {
+                    cs_match_.set_bot_teamwork(want_tw);
+                }
                 const Vec3 p_g = player_.origin_goldsrc();
                 const Vec3 p_eye_g = physics::BspCollisionWorld::yup_to_goldsrc(eye_yup);
                 world::CsMatchEvents mev{};
@@ -588,6 +624,16 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         cs_match_.set_bot_difficulty(static_cast<int>(console_.get_float("bot_difficulty", 1.0f)));
         cs_match_.set_bot_stop(console_.get_bool("bot_stop", false));
         cs_match_.set_bot_freeze(console_.get_bool("bot_freeze", false));
+        const f32 raw_aggr = console_.get_float("bot_aggression", -1.0f);
+        const f32 want_aggr = (!std::isfinite(raw_aggr) || raw_aggr < 0.0f) ? -1.0f : std::clamp(raw_aggr, 0.0f, 1.0f);
+        if (std::abs(want_aggr - cs_match_.bot_settings().bot_aggression) > 1e-3f) {
+            cs_match_.set_bot_aggression(want_aggr);
+        }
+        const f32 raw_tw = console_.get_float("bot_teamwork", -1.0f);
+        const f32 want_tw = (!std::isfinite(raw_tw) || raw_tw < 0.0f) ? -1.0f : std::clamp(raw_tw, 0.0f, 1.0f);
+        if (std::abs(want_tw - cs_match_.bot_settings().bot_teamwork) > 1e-3f) {
+            cs_match_.set_bot_teamwork(want_tw);
+        }
         const Vec3 p_g = player_.origin_goldsrc();
         const Vec3 p_eye_g = physics::BspCollisionWorld::yup_to_goldsrc(eye_yup);
         const Vec3 p_fwd_g = physics::BspCollisionWorld::yup_to_goldsrc(look_dir_yup);
@@ -600,7 +646,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             (void)cs_match_.try_use_hostage(p_g, cs_player_team_, mev);
         }
         cs_match_.step_hostages(p_g, collision_, dt, mev, !player_dead_, cs_player_team_);
-        cs_match_.step_grenades(collision_, p_eye_g, p_fwd_g, dt, mev, ff);
+        cs_match_.step_grenades(collision_, p_eye_g, p_fwd_g, dt, mev, ff, cs_player_team_);
         bool has_primary = false, has_pistol = false;
         if (mod_arsenal_.is_active()) {
             for (u32 idx : mod_arsenal_.owned_weapons()) {
@@ -683,6 +729,12 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     }
     if (!aux_sound.empty()) {
         play_sound_auto({aux_sound, {}, false, 0.72f, 1.0f});
+        if (!cs_match_.bots().empty() &&
+            (aux_sound.find("clip") != std::string::npos || aux_sound.find("reload") != std::string::npos)) {
+            cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
+                player_.origin_goldsrc(), 0, cs_player_team_, ai::SoundKind::Reload, 620.0f, 0.0f
+            });
+        }
     }
     update_weapon_loop_sounds();
     if (fired) {
@@ -722,8 +774,16 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             active_mod_cls == "weapon_flashbang" ||
             active_mod_cls == "weapon_smokegrenade"
         );
-        if (is_cs_mode && !fire_ev.melee && !is_cs_nade && !mod_arsenal_.is_silenced()) {
-            cs_match_.alert_sound(eye_g, cs_player_team_, 1100.0f);
+        if (!cs_match_.bots().empty() && !fire_ev.melee && !is_cs_nade) {
+            const bool silenced = is_cs_mode && mod_arsenal_.is_silenced();
+            cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
+                eye_g,
+                0,
+                cs_player_team_,
+                silenced ? ai::SoundKind::GunshotSuppressed : ai::SoundKind::GunshotRifle,
+                silenced ? 420.0f : 1250.0f,
+                0.0f
+            });
         }
         if (fire_ev.detonate_satchels) {
             std::vector<ActiveProjectile> remaining;
@@ -820,7 +880,9 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                         apen,
                         cs_player_team_,
                         &collision_,
-                        wcls
+                        wcls,
+                        0,
+                        eye_g
                     );
                     if (console_.get_bool("cl_hitmarker", false)) {
                         hitmarker_timer_ = killed ? 0.32f : 0.18f;
@@ -1036,10 +1098,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
             net_cmd.use = net_cmd.use || ((net_cmd_pending_buttons_ & net::kBtnUse) != 0u);
             net_cmd.reload = net_cmd.reload || ((net_cmd_pending_buttons_ & net::kBtnReload) != 0u);
             net_cmd_pending_buttons_ = 0u;
-            net_client_.send_user_cmd(net_cmd, static_cast<u8>(active_net_weapon_id()), kNetCmdStep, net_clock_s_);
-        }
-        if (net_server_.is_running()) {
-            net_server_.tick(collision_, net_clock_s_, 0.0f);
+            net_client_.send_user_cmd(net_cmd, static_cast<u8>(active_net_weapon_id()), kNetCmdStep, net_clock_s_, player_.origin_goldsrc());
         }
         net_client_.poll(net_clock_s_);
 
@@ -1139,7 +1198,18 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         device_->set_neural_render_config(nr_cfg);
     }
 
+    poll_async_dns_connect();
     rhi::FrameInput effective = input;
+    if (net_client_.is_connected() && !spec_cam_active_) {
+        const f32 rec_dt = (smoothed_wall_fps_ > 1.0f) ? std::clamp(1.0f / smoothed_wall_fps_, 0.001f, 0.05f) : (1.0f / 60.0f);
+        const Vec3 rec_g = net_client_.sample_reconcile_offset_goldsrc(rec_dt);
+        if (std::abs(rec_g.x) > 1e-4f || std::abs(rec_g.y) > 1e-4f || std::abs(rec_g.z) > 1e-4f) {
+            const Vec3 rec_y = physics::BspCollisionWorld::goldsrc_to_yup(rec_g);
+            effective.camera_position.x += rec_y.x;
+            effective.camera_position.y += rec_y.y;
+            effective.camera_position.z += rec_y.z;
+        }
+    }
     effective.fov_degrees = console_.get_float("default_fov", 90.0f);
     effective.overbright_scale = std::clamp(console_.get_float("r_overbright", 1.85f), 0.5f, 3.0f);
     effective.enable_skybox = console_.get_bool("r_skybox", true);

@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <span>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace gsr::ai {
@@ -25,6 +24,8 @@ inline constexpr u16 kNarrow        = 1u << 7; // Suppress teammate avoidance (d
 inline constexpr u16 kDoor          = 1u << 8; // Passes through a func_door / button
 inline constexpr u16 kBreakable     = 1u << 9; // Passes through breakable glass/vent
 inline constexpr u16 kLongJump      = 1u << 10; // 140-280u gap requiring HL1 long-jump
+inline constexpr u16 kTeleport      = 1u << 11; // Directed trigger_teleport -> destination edge
+inline constexpr u16 kPlatform      = 1u << 12; // Vertical func_plat / func_platrot elevator edge
 
 // Explicit kEdge* aliases
 inline constexpr u16 kEdgeDrop      = kDrop;
@@ -32,6 +33,8 @@ inline constexpr u16 kEdgeLadder    = kLadder;
 inline constexpr u16 kEdgeDoor      = kDoor;
 inline constexpr u16 kEdgeBreakable = kBreakable;
 inline constexpr u16 kEdgeLongJump  = kLongJump;
+inline constexpr u16 kEdgeTeleport  = kTeleport;
+inline constexpr u16 kEdgePlatform  = kPlatform;
 } // namespace NavEdgeFlags
 
 namespace NavNodeFlags {
@@ -79,6 +82,8 @@ struct MapLearningReport {
     u32 ladder_edges = 0;
     u32 door_edges = 0;
     u32 breakable_edges = 0;
+    u32 teleport_edges = 0;
+    u32 platform_edges = 0;
 
     f32 avg_exposure = 0.0f;
     f32 max_exposure = 0.0f;
@@ -115,6 +120,19 @@ struct NavEdge {
     Vec3 ladder_normal_g{};
 };
 
+struct NavTeleportLink {
+    Vec3 trigger_mins_g{};
+    Vec3 trigger_maxs_g{};
+    Vec3 dest_origin_g{};
+};
+
+struct NavPlatformLink {
+    Vec3 mins_g{};
+    Vec3 maxs_g{};
+    Vec3 bottom_pos_g{};
+    Vec3 top_pos_g{};
+};
+
 struct NavPathQuery {
     i32 start_node = -1;
     i32 goal_node = -1;
@@ -129,9 +147,11 @@ struct NavPathQuery {
 
 struct NavGraphConfig {
     f32 grid_step = 64.0f;
-    i32 max_nodes = 3200;
+    i32 max_nodes = 8192;
     f32 max_link_dist = 144.0f;
     f32 hash_cell_size = 128.0f;
+    std::span<const NavTeleportLink> teleports{};
+    std::span<const NavPlatformLink> platforms{};
 };
 
 struct NavDebugEdge {
@@ -211,17 +231,21 @@ private:
         i32 x = 0, y = 0, z = 0;
         bool operator==(const CellKey& o) const noexcept { return x == o.x && y == o.y && z == o.z; }
     };
-    struct CellHash {
-        std::size_t operator()(const CellKey& k) const noexcept {
-            const std::size_t h1 = static_cast<std::size_t>(k.x) * 73856093u;
-            const std::size_t h2 = static_cast<std::size_t>(k.y) * 19349663u;
-            const std::size_t h3 = static_cast<std::size_t>(k.z) * 83492791u;
-            return h1 ^ h2 ^ h3;
-        }
-    };
+    static constexpr std::size_t kStagingBucketCount = 16384u;
+    static constexpr std::size_t kMaxDenseGridCells  = 524288u;
+
+    [[nodiscard]] static std::size_t hash_cell_key(CellKey k) noexcept {
+        const std::size_t h1 = static_cast<std::size_t>(static_cast<u32>(k.x)) * 73856093u;
+        const std::size_t h2 = static_cast<std::size_t>(static_cast<u32>(k.y)) * 19349663u;
+        const std::size_t h3 = static_cast<std::size_t>(static_cast<u32>(k.z)) * 83492791u;
+        return (h1 ^ h2 ^ h3) & (kStagingBucketCount - 1u);
+    }
 
     [[nodiscard]] CellKey to_cell(Vec3 p) const noexcept;
-    void rebuild_spatial_hash();
+    void insert_staging_cell(i32 node_idx, CellKey ck);
+    void rebuild_spatial_grid();
+    [[nodiscard]] std::span<const i32> dense_cell_nodes(i32 cx, i32 cy, i32 cz) const noexcept;
+    [[nodiscard]] std::span<const i32> cell_nodes(i32 cx, i32 cy, i32 cz, std::vector<i32>& fallback) const;
     [[nodiscard]] bool has_walkable_edge_flags(i32 from_node, i32 to_node, u16& out_flags) const noexcept;
 
     struct NavSearchScratch {
@@ -233,9 +257,12 @@ private:
         std::vector<f32> g_score;
         std::vector<i32> parent;
         std::vector<u8> closed;
+        std::vector<u32> node_gen;
+        u32 generation = 0u;
         std::vector<OpenItem> open_heap;
         std::vector<i32> hop1;
         std::vector<i32> visited_list;
+        std::vector<u8> danger_visited;
     };
 
     f32 hash_cell_size_ = 128.0f;
@@ -243,7 +270,20 @@ private:
     std::vector<std::vector<NavEdge>> staging_edges_;
     std::vector<u32> csr_offsets_;
     std::vector<NavEdge> csr_edges_;
-    std::unordered_map<CellKey, std::vector<i32>, CellHash> spatial_hash_;
+
+    std::vector<i32> staging_bucket_heads_;
+    std::vector<i32> staging_node_next_;
+    std::vector<CellKey> staging_node_cells_;
+
+    bool dense_grid_valid_ = false;
+    i32 grid_min_x_ = 0;
+    i32 grid_min_y_ = 0;
+    i32 grid_min_z_ = 0;
+    i32 grid_dim_x_ = 0;
+    i32 grid_dim_y_ = 0;
+    i32 grid_dim_z_ = 0;
+    std::vector<u32> grid_cell_offsets_;
+    std::vector<i32> grid_cell_nodes_;
     std::vector<NavSectorCallout> sector_callouts_;
     MapLearningReport learning_report_{};
     mutable NavSearchScratch search_scratch_;

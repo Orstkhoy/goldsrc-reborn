@@ -219,6 +219,7 @@ pub fn discover_lan_servers() -> Vec<ServerEntry> {
                     None => {}
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset || e.raw_os_error() == Some(10054) => continue,
             Err(_) => break,
         }
     }

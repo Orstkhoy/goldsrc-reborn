@@ -278,8 +278,29 @@ public:
 
     i32 count_walls_between(Vec3 a_g, Vec3 b_g) const noexcept override {
         if (!col_.valid()) return 0;
-        const auto tr = col_.trace_hull(a_g, b_g, 0u);
-        return (tr.fraction < 0.98f) ? 1 : 0;
+        const Vec3 delta = math::sub(b_g, a_g);
+        const f32 total_len = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+        if (total_len < 8.0f) return 0;
+        const Vec3 dir{delta.x / total_len, delta.y / total_len, delta.z / total_len};
+        i32 walls = 0;
+        f32 cursor = 0.0f;
+        for (int step = 0; step < 4 && cursor + 8.0f < total_len; ++step) {
+            const Vec3 cur_pt{a_g.x + dir.x * cursor, a_g.y + dir.y * cursor, a_g.z + dir.z * cursor};
+            const auto tr = col_.trace_hull(cur_pt, b_g, 0u);
+            if (!tr.start_solid && !tr.all_solid && tr.fraction >= 0.98f) {
+                break;
+            }
+            ++walls;
+            const f32 remain = total_len - cursor;
+            cursor += std::max(24.0f, tr.fraction * remain + 24.0f);
+            while (cursor + 8.0f < total_len) {
+                const Vec3 probe{a_g.x + dir.x * cursor, a_g.y + dir.y * cursor, a_g.z + dir.z * cursor};
+                const auto chk = col_.trace_hull(probe, probe, 0u);
+                if (!chk.start_solid && !chk.all_solid) break;
+                cursor += 16.0f;
+            }
+        }
+        return walls;
     }
 
     f32 sample_light_level(Vec3) const noexcept override { return 0.78f; }

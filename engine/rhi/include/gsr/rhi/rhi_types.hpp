@@ -189,6 +189,7 @@ struct WorldBatchData {
     u8 blend_mode = 0;  // 0 = opaque, 1 = alpha, 2 = additive
     f32 alpha = 1.0f;
     Vec3 center_yup{};
+    bool alpha_masked = false; // True for '{' / rendermode 4 cutouts & STUDIO_NF_MASKED MDLs
 };
 
 struct TranslucentDrawOrder {

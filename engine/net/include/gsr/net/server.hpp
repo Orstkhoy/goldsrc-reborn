@@ -19,6 +19,7 @@ struct ServerConfig {
     u16 port = kDefaultPort;
     u32 max_players = 8;
     f32 tickrate = 60.0f;
+    f32 updaterate = 0.0f; // 0 = match tickrate; otherwise clamped to [10, tickrate]
     std::string hostname = "GoldSrc Reborn LAN Server";
     std::string map_name = "gsr_testchamber.bsp";
     bool dedicated = false;
@@ -137,6 +138,7 @@ private:
         u8 last_buttons = 0;
         u32 last_cmd_seq = 0;
         u32 last_acked_snap = 0;
+        u32 session_token = 0;
         u32 spread_rng = 0x1337BEEFu;
 
         struct SentSnapshotRecord {
@@ -148,7 +150,6 @@ private:
 
         std::vector<PosSample> history;
         u32 history_cursor = 0;
-        std::vector<PlayerNetState> last_sent_states;
         std::vector<SentSnapshotRecord> sent_snaps;
         bool has_baseline = false;
         u32 cmds_this_tick = 0;

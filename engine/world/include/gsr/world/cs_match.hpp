@@ -31,7 +31,8 @@ enum class BotTacticalIntent : u8 {
     Saving,
     Rotating,
     Defusing,
-    Planting
+    Planting,
+    HuntingBounty
 };
 
 [[nodiscard]] inline const char* bot_tactical_intent_name(BotTacticalIntent intent) noexcept {
@@ -47,7 +48,8 @@ enum class BotTacticalIntent : u8 {
         case BotTacticalIntent::Saving:     return "SAVING";
         case BotTacticalIntent::Rotating:   return "ROTATING";
         case BotTacticalIntent::Defusing:   return "DEFUSING";
-        case BotTacticalIntent::Planting:   return "PLANTING";
+        case BotTacticalIntent::Planting:      return "PLANTING";
+        case BotTacticalIntent::HuntingBounty: return "BOUNTY_HUNT";
     }
     return "IDLE";
 }
@@ -169,6 +171,12 @@ enum class CsBotAnimState : u8 {
     Dead
 };
 
+struct CsNavWaypoint {
+    Vec3 pos_g{};
+    u16 edge_flags = 0u;
+    Vec3 ladder_normal_g{};
+};
+
 struct CsBot {
     i32 id = 0;
     std::string name;
@@ -207,7 +215,12 @@ struct CsBot {
     Vec3 investigate_pos_g{};
     f32 investigate_timer = 0.0f;
     std::vector<Vec3> nav_path;
+    std::vector<CsNavWaypoint> nav_waypoints;
     std::size_t nav_path_idx = 0u;
+    bool repath_pending = false;
+    bool force_repath_pending = false;
+    f32 coalition_goal_lock_timer = 0.0f;
+    f32 footstep_emit_timer = 0.25f;
     f32 stuck_timer = 0.0f;
     Vec3 goal_g{};
     f32 anim_phase = 0.0f;
@@ -245,6 +258,8 @@ struct CsBot {
     i32 active_satchels = 0;
     f32 satchel_cooldown = 0.0f;
     f32 last_damage_taken_s = -100.0f;
+    i32 last_attacker_entity_id = -1;
+    Vec3 last_attacker_pos_g{};
 
     ai::AiAgent ai_agent{};
 };
@@ -256,6 +271,8 @@ struct CsBotSettings {
     bool bot_pistols_only = false;
     bool bot_stop = false;
     bool bot_freeze = false;
+    f32 bot_aggression = -1.0f;
+    f32 bot_teamwork = -1.0f;
 };
 
 struct CsBombState {
@@ -338,6 +355,8 @@ struct CsMatchEvents {
     std::vector<CsPickupResult> picked_up_weapons;
     std::vector<Vec3> he_explosion_positions_g;
     std::vector<Vec3> flash_explosion_positions_g;
+    std::vector<Vec3> bot_use_positions_g;
+    std::vector<std::pair<Vec3, Vec3>> bot_breakable_rays_g;
 
     void clear() {
         bomb_planted = false;
@@ -368,6 +387,8 @@ struct CsMatchEvents {
         picked_up_weapons.clear();
         he_explosion_positions_g.clear();
         flash_explosion_positions_g.clear();
+        bot_use_positions_g.clear();
+        bot_breakable_rays_g.clear();
     }
 };
 
@@ -467,7 +488,8 @@ public:
         Vec3 player_fwd_g,
         f32 dt,
         CsMatchEvents& out_events,
-        bool friendly_fire = false
+        bool friendly_fire = false,
+        u8 player_team = kCsTeamNone
     );
 
     [[nodiscard]] bool is_line_blocked_by_smoke(Vec3 a, Vec3 b) const noexcept;
@@ -509,13 +531,24 @@ public:
         if (!name.empty()) player_name_ = std::string(name);
     }
     [[nodiscard]] bool find_nav_path(Vec3 from_g, Vec3 to_g, std::vector<Vec3>& out_path) const;
+    [[nodiscard]] bool find_nav_path_waypoints(
+        Vec3 from_g,
+        Vec3 to_g,
+        u8 team_slot,
+        f32 aggression,
+        std::vector<CsNavWaypoint>& out_waypoints
+    ) const;
     void alert_sound(Vec3 pos_g, u8 source_team, f32 hear_radius = 900.0f);
+    void emit_ai_sound(const physics::BspCollisionWorld* col, const ai::SoundEvent& evt);
 
     void set_bot_difficulty(int difficulty) noexcept;
     void set_bot_knives_only(bool enabled) noexcept { settings_.bot_knives_only = enabled; }
     void set_bot_pistols_only(bool enabled) noexcept { settings_.bot_pistols_only = enabled; }
     void set_bot_stop(bool enabled) noexcept { settings_.bot_stop = enabled; }
     void set_bot_freeze(bool enabled) noexcept { settings_.bot_freeze = enabled; }
+    void set_bot_aggression(f32 value) noexcept;
+    void set_bot_teamwork(f32 value) noexcept;
+    void set_custom_bot_names(std::string_view csv);
     void set_deathmatch_mode(bool enabled) noexcept {
         deathmatch_ffa_ = enabled;
         if (!deathmatch_ffa_) {
@@ -572,7 +605,9 @@ public:
         f32 armor_penetration = 0.75f,
         u8 attacker_team = kCsTeamNone,
         const physics::BspCollisionWorld* col = nullptr,
-        std::string_view weapon_classname = {}
+        std::string_view weapon_classname = {},
+        i32 attacker_entity_id = -1,
+        Vec3 attacker_pos_g = {}
     );
 
     // Records a confirmed bot kill on the local player: updates bot frags/streak/money/morale
@@ -612,6 +647,7 @@ public:
         b.yaw_rad = dest_yaw_rad;
         b.vel_g = {};
         b.nav_path.clear();
+        b.nav_waypoints.clear();
         b.nav_path_idx = 0u;
     }
     [[nodiscard]] const CsBombState& bomb_state() const noexcept { return bomb_; }
@@ -677,10 +713,15 @@ private:
         Vec3 wish_dir_xy,
         f32 speed,
         const physics::BspCollisionWorld& col,
-        f32 dt
+        f32 dt,
+        bool use_crouch_hull = false,
+        bool on_ladder = false,
+        f32 ladder_vel_z = 0.0f
     ) const noexcept;
     void detonate_c4(Vec3 player_pos_g, CsMatchEvents& out_events);
     void drop_bot_gear(CsBot& bot, const physics::BspCollisionWorld* col = nullptr);
+    void disarm_bot_satchels(i32 bot_id) noexcept;
+    void execute_bot_repath(CsBot& bot);
 
     std::vector<CsVolume> bomb_sites_;
     std::vector<CsVolume> rescue_zones_;
@@ -688,6 +729,9 @@ private:
     std::vector<CsSpawnPoint> ct_spawns_;
     std::vector<CsSpawnPoint> t_spawns_;
     std::vector<Vec3> extra_nav_seeds_;
+    std::vector<ai::NavTeleportLink> nav_teleports_;
+    std::vector<ai::NavPlatformLink> nav_platforms_;
+    const physics::BspCollisionWorld* last_nav_col_ = nullptr;
     std::vector<CsHostage> hostages_;
     std::vector<DroppedWeapon> dropped_weapons_;
     std::vector<CsGrenade> grenades_;
@@ -714,10 +758,16 @@ private:
     mutable std::vector<NavOpenEntry> nav_open_;
     mutable std::vector<u16> nav_chain_;
     bool nav_build_attempted_ = false;
+    u32 path_solves_this_tick_ = 0u;
+    std::size_t path_solve_rr_cursor_ = 0u;
+    bool in_step_bots_ = false;
+    bool prev_bounty_active_ = false;
+    i32 prev_bounty_target_id_ = -1;
     std::array<f32, 3> radio_cooldown_s_{{0.0f, 0.0f, 0.0f}};
 
     CsBombState bomb_{};
     CsBotSettings settings_{};
+    std::vector<std::string> custom_bot_names_;
     f32 c4_duration_s_ = kC4DefaultTimerS;
     u32 next_dropped_id_ = 1u;
     i32 next_bot_id_ = 1;

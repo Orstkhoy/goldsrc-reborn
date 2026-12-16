@@ -175,6 +175,7 @@ Result<bool> NetServer::start(const ServerConfig& cfg) {
     config_ = cfg;
     config_.max_players = std::clamp(config_.max_players, 1u, kMaxPlayers);
     config_.tickrate = std::clamp(config_.tickrate, 10.0f, 128.0f);
+    config_.updaterate = (config_.updaterate > 0.0f) ? std::clamp(config_.updaterate, 10.0f, config_.tickrate) : config_.tickrate;
 
     auto bind_res = socket_.bind(config_.port, true);
     if (!bind_res) {
@@ -858,14 +859,26 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             return;
         }
 
-        // Enforce sv_password when configured
-        if (!config_.password.empty() && !constant_time_equals(client_password, config_.password)) {
-            BitWriter rej(64);
-            rej.write_u32(kOobMagic);
-            rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
-            rej.write_string("Invalid server password");
-            (void)socket_.send_to(src, rej.span());
-            return;
+        // Enforce sv_password when configured (valid #GSRTOK:<u16> invite tokens bypass password)
+        if (!config_.password.empty()) {
+            bool auth_ok = constant_time_equals(client_password, config_.password);
+            if (!auth_ok && client_password.starts_with("#GSRTOK:")) {
+                u16 tok = 0u;
+                const char* p0 = client_password.data() + 8;
+                const char* p1 = client_password.data() + client_password.size();
+                auto [ptr, ec] = std::from_chars(p0, p1, tok);
+                if (ec == std::errc{} && ptr == p1 && tok != 0u && validate_invite_token(tok, now_seconds)) {
+                    auth_ok = true;
+                }
+            }
+            if (!auth_ok) {
+                BitWriter rej(64);
+                rej.write_u32(kOobMagic);
+                rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
+                rej.write_string("Invalid server password");
+                (void)socket_.send_to(src, rej.span());
+                return;
+            }
         }
 
         if (player_name.empty()) {
@@ -914,10 +927,10 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             target->last_buttons = 0;
             target->last_cmd_seq = 0;
             target->last_acked_snap = 0;
+            target->session_token = challenge;
             target->spread_rng = 0x1337BEEFu;
             target->history.assign(ClientSlot::kHistorySize, PosSample{});
             target->history_cursor = 0;
-            target->last_sent_states.assign(kMaxPlayers, PlayerNetState{});
             target->sent_snaps.clear();
             target->has_baseline = false;
             target->cmds_this_tick = 0;
@@ -948,8 +961,14 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
     }
 
     if (type == static_cast<u8>(OobType::C2S_Disconnect)) {
+        BitReader dr(data.subspan(5));
+        const bool has_token = (dr.remaining() >= 4u);
+        const u32 token = has_token ? dr.read_u32() : 0u;
         for (u32 i = 0; i < config_.max_players; ++i) {
             if (clients_[i].active && clients_[i].address == src) {
+                if (clients_[i].session_token != 0u && (!has_token || token != clients_[i].session_token)) {
+                    break;
+                }
                 const std::string name = clients_[i].name;
                 clients_[i].active = false;
                 broadcast_chat(255u, "SERVER", name + " left the game");
@@ -1626,7 +1645,6 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
                 }
             }
         }
-        dst.last_sent_states = current;
         if (dst.sent_snaps.size() != ClientSlot::kSentSnapRingSize) {
             dst.sent_snaps.resize(ClientSlot::kSentSnapRingSize);
         }
@@ -1792,7 +1810,7 @@ void NetServer::tick(const physics::BspCollisionWorld& collision, f64 now_second
         }
     }
 
-    const f64 snap_interval = 1.0 / static_cast<f64>(config_.tickrate);
+    const f64 snap_interval = 1.0 / static_cast<f64>(std::clamp(config_.updaterate, 10.0f, config_.tickrate));
     if ((now_seconds - last_snapshot_time_) >= snap_interval) {
         last_snapshot_time_ = now_seconds;
         broadcast_snapshots(now_seconds);

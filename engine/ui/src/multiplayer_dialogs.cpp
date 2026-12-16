@@ -312,9 +312,10 @@ void draw_create_server_dialog(HudRenderer& hud, const CreateServerDialogState& 
             hud.draw_vgui_panel(L.map_list.x, L.map_list.y, L.map_list.w, L.map_list.h, true);
             const int visible_rows = 7;
             const f32 item_h = L.map_list.h / static_cast<f32>(visible_rows);
+            const int base_scroll = std::max(0, state.map_scroll_offset);
             for (int r = 0; r < visible_rows; ++r) {
-                const int idx = state.map_scroll_offset + r;
-                if (idx >= static_cast<int>(state.maps.size())) break;
+                const int idx = base_scroll + r;
+                if (idx < 0 || idx >= static_cast<int>(state.maps.size())) break;
                 const f32 iy = L.map_list.y + static_cast<f32>(r) * item_h;
                 if (idx == state.selected_map_index) {
                     hud.draw_rect(L.map_list.x + 2.0f, iy + 1.0f, L.map_list.w - 4.0f, item_h - 2.0f,
@@ -406,7 +407,7 @@ CreateServerHit hit_test_create_server_dialog(
                 const int visible_rows = 7;
                 const f32 item_h = L.map_list.h / static_cast<f32>(visible_rows);
                 const int r = static_cast<int>((my - L.map_list.y) / item_h);
-                const int idx = state.map_scroll_offset + std::clamp(r, 0, visible_rows - 1);
+                const int idx = std::max(0, state.map_scroll_offset) + std::clamp(r, 0, visible_rows - 1);
                 if (idx >= 0 && idx < static_cast<int>(state.maps.size())) {
                     return {CreateServerHitKind::MapDropdownItem, idx};
                 }
@@ -641,8 +642,54 @@ void draw_server_browser_dialog(HudRenderer& hud, const ServerBrowserDialogState
     // Sunken server table
     hud.draw_vgui_panel(L.table_area.x, L.table_area.y, L.table_area.w, L.table_area.h, true);
 
-    std::vector<ServerBrowserRow> filtered;
-    filter_and_sort_server_rows(state, filtered);
+    struct CachedServerView {
+        int active_tab = -1;
+        ServerSortColumn sort_col = ServerSortColumn::Latency;
+        bool sort_asc = true;
+        std::string map_filter;
+        int max_latency_ms = -1;
+        bool filter_not_full = false;
+        bool filter_has_players = false;
+        bool filter_no_password = false;
+        std::vector<ServerBrowserRow> source_snapshot;
+        std::vector<ServerBrowserRow> sorted;
+    };
+    auto rows_equal = [](const std::vector<ServerBrowserRow>& a, const std::vector<ServerBrowserRow>& b) noexcept {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (a[i].address != b[i].address || a[i].players != b[i].players ||
+                a[i].max_players != b[i].max_players || a[i].bot_count != b[i].bot_count ||
+                a[i].ping_ms != b[i].ping_ms || a[i].password_protected != b[i].password_protected ||
+                a[i].is_favorite != b[i].is_favorite || a[i].map_name != b[i].map_name ||
+                a[i].hostname != b[i].hostname || a[i].game_dir != b[i].game_dir ||
+                a[i].friend_name != b[i].friend_name) {
+                return false;
+            }
+        }
+        return true;
+    };
+    thread_local CachedServerView s_cache;
+    if (s_cache.active_tab != state.active_tab ||
+        s_cache.sort_col != state.sort_column ||
+        s_cache.sort_asc != state.sort_ascending ||
+        s_cache.map_filter != state.map_filter ||
+        s_cache.max_latency_ms != state.max_latency_ms ||
+        s_cache.filter_not_full != state.filter_not_full ||
+        s_cache.filter_has_players != state.filter_has_players ||
+        s_cache.filter_no_password != state.filter_no_password ||
+        !rows_equal(s_cache.source_snapshot, state.rows)) {
+        s_cache.active_tab = state.active_tab;
+        s_cache.sort_col = state.sort_column;
+        s_cache.sort_asc = state.sort_ascending;
+        s_cache.map_filter = state.map_filter;
+        s_cache.max_latency_ms = state.max_latency_ms;
+        s_cache.filter_not_full = state.filter_not_full;
+        s_cache.filter_has_players = state.filter_has_players;
+        s_cache.filter_no_password = state.filter_no_password;
+        s_cache.source_snapshot = state.rows;
+        filter_and_sort_server_rows(state, s_cache.sorted);
+    }
+    const auto& filtered = s_cache.sorted;
 
     if (filtered.empty()) {
         std::string empty_msg = state.refreshing
@@ -657,9 +704,10 @@ void draw_server_browser_dialog(HudRenderer& hud, const ServerBrowserDialogState
         hud.draw_text(L.table_area.x + 14.0f * s, L.table_area.y + 18.0f * s, 0.78f * s,
                       empty_msg, sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
     } else {
+        const int base_scroll = std::max(0, state.scroll_offset);
         for (int r = 0; r < L.max_visible_rows; ++r) {
-            const int idx = state.scroll_offset + r;
-            if (idx >= static_cast<int>(filtered.size())) break;
+            const int idx = base_scroll + r;
+            if (idx < 0 || idx >= static_cast<int>(filtered.size())) break;
             const auto& row = filtered[static_cast<std::size_t>(idx)];
             const f32 ry = L.table_area.y + 2.0f + static_cast<f32>(r) * L.row_h;
             const bool sel = (idx == state.selected_row);

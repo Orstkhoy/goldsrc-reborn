@@ -25,6 +25,7 @@ using namespace cs_detail;
 void CsMatchSystem::build_nav_graph(const physics::BspCollisionWorld& col) {
     nav_nodes_.clear();
     ai_nav_graph_.clear();
+    last_nav_col_ = col.valid() ? &col : nullptr;
     {
         std::vector<Vec3> seeds;
         seeds.reserve(
@@ -40,11 +41,15 @@ void CsMatchSystem::build_nav_graph(const physics::BspCollisionWorld& col) {
         for (const auto& h : hostages_) seeds.push_back(h.origin_g);
         for (const auto& es : extra_nav_seeds_) seeds.push_back(es);
         for (const auto& pk : dm_pickups_) seeds.push_back(pk.origin_g);
-        if (!seeds.empty() && col.valid()) {
+        if ((!seeds.empty() || !nav_teleports_.empty() || !nav_platforms_.empty()) && col.valid()) {
             ai::NavGraphConfig cfg{};
             cfg.grid_step = 64.0f;
-            cfg.max_nodes = 4096;
-            cfg.max_link_dist = 136.0f;
+            const bool large_multi_floor =
+                (seeds.size() > 24u) || !nav_teleports_.empty() || !nav_platforms_.empty() || !col.ladder_volumes().empty();
+            cfg.max_nodes = large_multi_floor ? 12288 : 8192;
+            cfg.max_link_dist = 140.0f;
+            cfg.teleports = nav_teleports_;
+            cfg.platforms = nav_platforms_;
             ai_nav_graph_.build_from_bsp(col, seeds, cfg);
         }
     }
@@ -243,21 +248,150 @@ void CsMatchSystem::build_nav_graph(const physics::BspCollisionWorld& col) {
     nav_chain_.reserve(count);
 }
 
+bool CsMatchSystem::find_nav_path_waypoints(
+    Vec3 from_g,
+    Vec3 to_g,
+    u8 team_slot,
+    f32 aggression,
+    std::vector<CsNavWaypoint>& out_waypoints
+) const {
+    out_waypoints.clear();
+    const physics::BspCollisionWorld* smooth_world =
+        (last_nav_col_ != nullptr && last_nav_col_->valid()) ? last_nav_col_ : nullptr;
+    if (!ai_nav_graph_.empty()) {
+        const i32 start_n = ai_nav_graph_.nearest_node(from_g, smooth_world, 420.0f);
+        const i32 goal_n = ai_nav_graph_.nearest_node(to_g, smooth_world, 420.0f);
+        if (start_n >= 0 && goal_n >= 0) {
+            std::vector<i32> node_ids;
+            ai::NavPathQuery q{};
+            q.start_node = start_n;
+            q.goal_node = goal_n;
+            q.team_slot = (team_slot < 2u) ? team_slot : 0u;
+            q.aggression = aggression;
+            q.is_hostage = false;
+            q.smooth_path = true;
+            q.world_for_smoothing = smooth_world;
+            if (ai_nav_graph_.find_path(q, node_ids)) {
+                out_waypoints.reserve(node_ids.size() + 1u);
+                for (std::size_t k = 0; k < node_ids.size(); ++k) {
+                    const i32 nid = node_ids[k];
+                    const auto& nd = ai_nav_graph_.node(nid);
+                    CsNavWaypoint wp{};
+                    wp.pos_g = nd.origin_g;
+                    if ((nd.flags & ai::NavNodeFlags::kCrouchOnly) != 0u) {
+                        wp.edge_flags |= ai::NavEdgeFlags::kCrouch;
+                    }
+                    if (k > 0u) {
+                        for (const auto& ed : ai_nav_graph_.edges_from(node_ids[k - 1u])) {
+                            if (ed.to_node == nid) {
+                                wp.edge_flags |= ed.flags;
+                                wp.ladder_normal_g = ed.ladder_normal_g;
+                                break;
+                            }
+                        }
+                    }
+                    out_waypoints.push_back(wp);
+                }
+                if (out_waypoints.empty() || vec_dist_xy(out_waypoints.back().pos_g, to_g) > 20.0f) {
+                    out_waypoints.push_back(CsNavWaypoint{to_g, 0u, {}});
+                }
+                return true;
+            }
+        }
+    }
+    if (!ai_nav_graph_.empty()) {
+        // Already checked ai_nav_graph_ above; if unreachable, fall back to legacy nav_nodes_ A*
+    }
+    if (nav_nodes_.empty()) {
+        return false;
+    }
+    const auto nearest_node = [&](Vec3 p) -> std::size_t {
+        std::size_t best_idx = 0u;
+        f32 best_score = std::numeric_limits<f32>::max();
+        for (std::size_t i = 0; i < nav_nodes_.size(); ++i) {
+            const Vec3 d = math::sub(nav_nodes_[i].pos_g, p);
+            const f32 score = d.x * d.x + d.y * d.y + 4.0f * d.z * d.z;
+            if (score < best_score) {
+                best_score = score;
+                best_idx = i;
+            }
+        }
+        return best_idx;
+    };
+    const std::size_t start_idx = nearest_node(from_g);
+    const std::size_t goal_idx = nearest_node(to_g);
+    if (start_idx == goal_idx) {
+        out_waypoints.push_back(CsNavWaypoint{to_g, 0u, {}});
+        return true;
+    }
+    const std::size_t n = nav_nodes_.size();
+    constexpr u16 kInvalidParent = 0xFFFFu;
+    nav_g_score_.assign(n, std::numeric_limits<f32>::max());
+    nav_came_from_.assign(n, kInvalidParent);
+    nav_closed_.assign(n, 0u);
+    nav_open_.clear();
+
+    const auto open_cmp = [](const NavOpenEntry& a, const NavOpenEntry& b) noexcept {
+        return a.f > b.f;
+    };
+    const Vec3 goal_pos = nav_nodes_[goal_idx].pos_g;
+    nav_g_score_[start_idx] = 0.0f;
+    nav_open_.push_back(NavOpenEntry{vec_dist(nav_nodes_[start_idx].pos_g, goal_pos), static_cast<u16>(start_idx)});
+    std::push_heap(nav_open_.begin(), nav_open_.end(), open_cmp);
+
+    bool reached = false;
+    while (!nav_open_.empty()) {
+        std::pop_heap(nav_open_.begin(), nav_open_.end(), open_cmp);
+        const NavOpenEntry cur = nav_open_.back();
+        nav_open_.pop_back();
+        const std::size_t u = static_cast<std::size_t>(cur.idx);
+        if (nav_closed_[u] != 0u) continue;
+        if (u == goal_idx) {
+            reached = true;
+            break;
+        }
+        nav_closed_[u] = 1u;
+        const Vec3 pu = nav_nodes_[u].pos_g;
+        for (const u16 nb_u16 : nav_nodes_[u].neighbors) {
+            const std::size_t v = static_cast<std::size_t>(nb_u16);
+            if (v >= n || nav_closed_[v] != 0u) continue;
+            const f32 tentative_g = nav_g_score_[u] + vec_dist(pu, nav_nodes_[v].pos_g);
+            if (tentative_g < nav_g_score_[v]) {
+                nav_came_from_[v] = static_cast<u16>(u);
+                nav_g_score_[v] = tentative_g;
+                nav_open_.push_back(NavOpenEntry{tentative_g + vec_dist(nav_nodes_[v].pos_g, goal_pos), nb_u16});
+                std::push_heap(nav_open_.begin(), nav_open_.end(), open_cmp);
+            }
+        }
+    }
+    if (!reached) {
+        return false;
+    }
+    nav_chain_.clear();
+    std::size_t cur = goal_idx;
+    while (cur != start_idx && nav_chain_.size() <= n) {
+        nav_chain_.push_back(static_cast<u16>(cur));
+        cur = nav_came_from_[cur];
+        if (cur == kInvalidParent) return false;
+    }
+    out_waypoints.reserve(nav_chain_.size() + 1u);
+    for (auto it = nav_chain_.rbegin(); it != nav_chain_.rend(); ++it) {
+        out_waypoints.push_back(CsNavWaypoint{nav_nodes_[*it].pos_g, 0u, {}});
+    }
+    out_waypoints.push_back(CsNavWaypoint{to_g, 0u, {}});
+    return true;
+}
+
 bool CsMatchSystem::find_nav_path(Vec3 from_g, Vec3 to_g, std::vector<Vec3>& out_path) const {
     out_path.clear();
     if (!ai_nav_graph_.empty()) {
-        const i32 start_n = ai_nav_graph_.nearest_node(from_g, nullptr, 384.0f);
-        const i32 goal_n = ai_nav_graph_.nearest_node(to_g, nullptr, 384.0f);
-        if (start_n >= 0 && goal_n >= 0) {
-            std::vector<i32> node_ids;
-            if (ai_nav_graph_.find_path({start_n, goal_n, 0u, 0.5f, false, {}}, node_ids)) {
-                out_path.reserve(node_ids.size() + 1u);
-                for (i32 nid : node_ids) {
-                    out_path.push_back(ai_nav_graph_.node(nid).origin_g);
-                }
-                out_path.push_back(to_g);
-                return true;
+        std::vector<CsNavWaypoint> wps;
+        if (find_nav_path_waypoints(from_g, to_g, 0u, 0.5f, wps)) {
+            out_path.reserve(wps.size());
+            for (const auto& wp : wps) {
+                out_path.push_back(wp.pos_g);
             }
+            return true;
         }
     }
     if (nav_nodes_.empty()) {
@@ -364,18 +498,95 @@ bool CsMatchSystem::find_nav_path(Vec3 from_g, Vec3 to_g, std::vector<Vec3>& out
     return true;
 }
 
+void CsMatchSystem::execute_bot_repath(CsBot& bot) {
+    bot.repath_pending = false;
+    bot.force_repath_pending = false;
+    bot.nav_path.clear();
+    bot.nav_waypoints.clear();
+    bot.nav_path_idx = 0u;
+    const u8 t_slot = (bot.team == kCsTeamCT && !deathmatch_ffa_) ? 1u : 0u;
+    if (!ai_nav_graph_.empty()) {
+        if (find_nav_path_waypoints(bot.pos_g, bot.goal_g, t_slot, bot.ai_agent.personality().aggression, bot.nav_waypoints)) {
+            bot.nav_path.reserve(bot.nav_waypoints.size());
+            for (const auto& wp : bot.nav_waypoints) {
+                bot.nav_path.push_back(wp.pos_g);
+            }
+        }
+    } else if (find_nav_path(bot.pos_g, bot.goal_g, bot.nav_path)) {
+        bot.nav_waypoints.reserve(bot.nav_path.size());
+        for (const Vec3& p : bot.nav_path) {
+            bot.nav_waypoints.push_back(CsNavWaypoint{p, 0u, {}});
+        }
+    }
+    bot.path_recalc_timer = kBotPathRecalcIntervalS;
+}
+
 void CsMatchSystem::assign_bot_goal(CsBot& bot, Vec3 goal_g, bool force_repath) {
     bot.goal_g = goal_g;
     if ((!ai_nav_graph_.empty() || !nav_nodes_.empty()) && vec_dist_xy(bot.pos_g, goal_g) > kNavGoalThreshold) {
-        if (force_repath || bot.nav_path.empty() || bot.path_recalc_timer <= 0.0f) {
-            bot.nav_path.clear();
-            bot.nav_path_idx = 0u;
-            (void)find_nav_path(bot.pos_g, goal_g, bot.nav_path);
-            bot.path_recalc_timer = kBotPathRecalcIntervalS;
+        if (force_repath || bot.nav_waypoints.empty() || bot.path_recalc_timer <= 0.0f) {
+            static constexpr u32 kMaxPathSolvesPerTick = 3u;
+            if (in_step_bots_ && path_solves_this_tick_ >= kMaxPathSolvesPerTick) {
+                bot.repath_pending = true;
+                bot.force_repath_pending = bot.force_repath_pending || force_repath;
+            } else {
+                if (in_step_bots_) ++path_solves_this_tick_;
+                execute_bot_repath(bot);
+            }
         }
     } else {
         bot.nav_path.clear();
+        bot.nav_waypoints.clear();
         bot.nav_path_idx = 0u;
+        bot.repath_pending = false;
+        bot.force_repath_pending = false;
+    }
+}
+
+void CsMatchSystem::emit_ai_sound(const physics::BspCollisionWorld* col, const ai::SoundEvent& evt) {
+    if (evt.base_radius <= 0.0f || bots_.empty()) {
+        return;
+    }
+    ai::SoundEvent stamped = evt;
+    if (stamped.timestamp_s <= 0.0f) {
+        stamped.timestamp_s = ai_sim_time_s_;
+    }
+    static constexpr std::span<const ai::SmokeVolume> kNoSmokes{};
+    const physics::BspCollisionWorld empty_col;
+    const physics::BspCollisionWorld& use_col =
+        (col != nullptr) ? *col : ((last_nav_col_ != nullptr) ? *last_nav_col_ : empty_col);
+    BspAiWorldView wv(use_col, ai_sim_time_s_, kNoSmokes);
+    const i32 active_bounty_id = is_bounty_coalition_active() ? ai_squads_[0].bounty().target_entity_id : -1;
+
+    for (auto& bot : bots_) {
+        if (!bot.alive || bot.blind_timer > 0.0f || bot.id == stamped.source_entity_id) {
+            continue;
+        }
+        if (!deathmatch_ffa_ && stamped.source_team != kCsTeamNone && bot.team == stamped.source_team) {
+            continue;
+        }
+        // Coalition hunters ignore fellow hunters' footsteps/gunfire so they stay focused on the bounty target (#42)
+        if (deathmatch_ffa_ && active_bounty_id >= 0 && bot.id != active_bounty_id &&
+            stamped.source_entity_id >= 0 && stamped.source_entity_id != active_bounty_id) {
+            continue;
+        }
+        const auto* prev_snd = bot.ai_agent.perception().strongest_recent_sound(ai_sim_time_s_, 3.0f);
+        const f32 prev_ts = prev_snd ? prev_snd->timestamp_s : -999.0f;
+        bot.ai_agent.perception().process_sound(
+            wv, bot.ai_agent.personality(), bot.id, bot.team, deathmatch_ffa_,
+            bot.pos_g, stamped, bot.ai_agent.rng_state()
+        );
+        const auto* new_snd = bot.ai_agent.perception().strongest_recent_sound(ai_sim_time_s_, 3.0f);
+        if (new_snd != nullptr && new_snd->timestamp_s >= stamped.timestamp_s - 0.001f && new_snd->timestamp_s >= prev_ts) {
+            bot.los_check_timer = 0.0f;
+            if (!bot.has_active_target) {
+                bot.investigate_pos_g = new_snd->estimated_pos_g;
+                bot.investigate_timer = 4.0f;
+                if (bot.coalition_goal_lock_timer <= 0.0f || stamped.source_entity_id == active_bounty_id) {
+                    assign_bot_goal(bot, new_snd->estimated_pos_g);
+                }
+            }
+        }
     }
 }
 
@@ -383,6 +594,9 @@ void CsMatchSystem::alert_sound(Vec3 pos_g, u8 source_team, f32 hear_radius) {
     if (hear_radius <= 0.0f) {
         return;
     }
+    emit_ai_sound(last_nav_col_, ai::SoundEvent{
+        pos_g, -1, source_team, ai::SoundKind::GunshotRifle, hear_radius, ai_sim_time_s_
+    });
     for (auto& bot : bots_) {
         if (!bot.alive || bot.blind_timer > 0.0f || bot.has_active_target) {
             continue;
@@ -390,7 +604,8 @@ void CsMatchSystem::alert_sound(Vec3 pos_g, u8 source_team, f32 hear_radius) {
         if (!deathmatch_ffa_ && source_team != kCsTeamNone && bot.team == source_team) {
             continue;
         }
-        if (vec_dist(bot.pos_g, pos_g) <= hear_radius) {
+        const bool wall_ok = (last_nav_col_ == nullptr || !last_nav_col_->valid());
+        if (wall_ok && vec_dist(bot.pos_g, pos_g) <= hear_radius) {
             bot.investigate_pos_g = pos_g;
             bot.investigate_timer = 4.5f;
             bot.los_check_timer = 0.0f;
@@ -496,7 +711,69 @@ void CsMatchSystem::set_bot_difficulty(int difficulty) noexcept {
         const i8 saved_morale = b.ai_agent.personality().morale;
         b.ai_agent.personality() = ai::generate_personality(tier, static_cast<u32>(b.id * 977 + 17));
         b.ai_agent.personality().morale = saved_morale;
+        if (settings_.bot_aggression >= 0.0f) b.ai_agent.personality().aggression = settings_.bot_aggression;
+        if (settings_.bot_teamwork >= 0.0f) b.ai_agent.personality().teamwork = settings_.bot_teamwork;
     }
+}
+
+void CsMatchSystem::set_bot_aggression(f32 value) noexcept {
+    if (!std::isfinite(value) || value < 0.0f) {
+        settings_.bot_aggression = -1.0f;
+        return;
+    }
+    settings_.bot_aggression = std::clamp(value, 0.0f, 1.0f);
+    for (auto& b : bots_) {
+        b.ai_agent.personality().aggression = settings_.bot_aggression;
+    }
+}
+
+void CsMatchSystem::set_bot_teamwork(f32 value) noexcept {
+    if (!std::isfinite(value) || value < 0.0f) {
+        settings_.bot_teamwork = -1.0f;
+        return;
+    }
+    settings_.bot_teamwork = std::clamp(value, 0.0f, 1.0f);
+    for (auto& b : bots_) {
+        b.ai_agent.personality().teamwork = settings_.bot_teamwork;
+    }
+}
+
+void CsMatchSystem::set_custom_bot_names(std::string_view csv) {
+    custom_bot_names_.clear();
+    std::size_t pos = 0;
+    while (pos < csv.size() && custom_bot_names_.size() < 32u) {
+        const std::size_t comma = csv.find(',', pos);
+        std::string_view item = (comma == std::string_view::npos) ? csv.substr(pos) : csv.substr(pos, comma - pos);
+        while (!item.empty() && std::isspace(static_cast<unsigned char>(item.front()))) item.remove_prefix(1);
+        while (!item.empty() && std::isspace(static_cast<unsigned char>(item.back()))) item.remove_suffix(1);
+        if (!item.empty()) {
+            std::string clean;
+            clean.reserve(std::min<std::size_t>(item.size(), 24u));
+            for (char ch : item) {
+                if (clean.size() >= 24u) break;
+                const auto uc = static_cast<unsigned char>(ch);
+                if (uc >= 32u && uc < 127u && ch != '"' && ch != ';') {
+                    clean.push_back(ch);
+                }
+            }
+            if (!clean.empty()) {
+                custom_bot_names_.push_back(std::move(clean));
+            }
+        }
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1u;
+    }
+}
+
+void CsMatchSystem::disarm_bot_satchels(i32 bot_id) noexcept {
+    dm_satchel_traps_.erase(
+        std::remove_if(
+            dm_satchel_traps_.begin(),
+            dm_satchel_traps_.end(),
+            [bot_id](const ai::DmSatchelTrap& t) noexcept { return t.owner_bot_id == bot_id; }
+        ),
+        dm_satchel_traps_.end()
+    );
 }
 
 std::string CsMatchSystem::resolve_bot_sound(std::string_view cs_sound) const {
@@ -688,8 +965,13 @@ i32 CsMatchSystem::add_bot(u8 team, u8 player_team, bool spawn_alive) {
     bot.id = next_bot_id_++;
     bot.team = assigned_team;
 
-    const std::size_t name_idx = static_cast<std::size_t>(bot.id - 1) % kBotRosterNames.size();
-    bot.name = std::string(kBotRosterNames[name_idx]);
+    if (!custom_bot_names_.empty()) {
+        const std::size_t cidx = static_cast<std::size_t>(bot.id - 1) % custom_bot_names_.size();
+        bot.name = custom_bot_names_[cidx];
+    } else {
+        const std::size_t name_idx = static_cast<std::size_t>(bot.id - 1) % kBotRosterNames.size();
+        bot.name = std::string(kBotRosterNames[name_idx]);
+    }
     bot.health = spawn_alive ? 100.0f : 0.0f;
     bot.armor = 0.0f;
     bot.alive = spawn_alive;
@@ -712,6 +994,8 @@ i32 CsMatchSystem::add_bot(u8 team, u8 player_team, bool spawn_alive) {
         next_rand(),
         bot.yaw_rad * (180.0f / math::kPi)
     );
+    if (settings_.bot_aggression >= 0.0f) bot.ai_agent.personality().aggression = settings_.bot_aggression;
+    if (settings_.bot_teamwork >= 0.0f) bot.ai_agent.personality().teamwork = settings_.bot_teamwork;
     bot.last_pos_g = bot.pos_g;
     equip_bot_for_round(bot);
     assign_bot_goal(bot, pick_bot_goal(bot));
@@ -742,6 +1026,7 @@ void CsMatchSystem::set_bot_quota(int n, u8 local_team) {
     settings_.bot_quota = target;
 
     while (static_cast<int>(bots_.size()) > target) {
+        disarm_bot_satchels(bots_.back().id);
         if (bots_.back().has_c4 && !bomb_.c4_planted) {
             drop_bot_gear(bots_.back());
         }
@@ -773,6 +1058,7 @@ int CsMatchSystem::kick_bots(std::string_view filter) {
         }
         kicked = static_cast<int>(bots_.size());
         bots_.clear();
+        dm_satchel_traps_.clear();
         settings_.bot_quota = 0;
         ai_squads_[0].reset();
         ai_squads_[1].reset();
@@ -791,6 +1077,7 @@ int CsMatchSystem::kick_bots(std::string_view filter) {
         }
 
         if (match) {
+            disarm_bot_satchels(it->id);
             if (it->has_c4 && !bomb_.c4_planted) {
                 drop_bot_gear(*it);
             }
@@ -820,7 +1107,10 @@ int CsMatchSystem::kill_all_bots() {
             b.cached_enemy_bot_id = -1;
             b.investigate_timer = 0.0f;
             b.nav_path.clear();
+            b.nav_waypoints.clear();
             b.nav_path_idx = 0u;
+            b.active_satchels = 0;
+            disarm_bot_satchels(b.id);
             if (b.has_c4 && !bomb_.c4_planted) {
                 drop_bot_gear(b);
             }
@@ -842,6 +1132,11 @@ void CsMatchSystem::reset_bots_for_new_round(
     ct_loss_streak_ = std::max(0, ct_loss_streak);
     dropped_weapons_.clear();
     grenades_.clear();
+    dm_satchel_traps_.clear();
+    ai_squads_[0].reset();
+    ai_squads_[1].reset();
+    prev_bounty_active_ = false;
+    prev_bounty_target_id_ = -1;
     radio_cooldown_s_ = {{0.0f, 0.0f, 0.0f}};
 
     // Reset hostages back to their home positions
@@ -918,7 +1213,14 @@ void CsMatchSystem::reset_bots_for_new_round(
         b.investigate_pos_g = {};
         b.investigate_timer = 0.0f;
         b.nav_path.clear();
+        b.nav_waypoints.clear();
         b.nav_path_idx = 0u;
+        b.repath_pending = false;
+        b.force_repath_pending = false;
+        b.coalition_goal_lock_timer = 0.0f;
+        b.active_satchels = 0;
+        b.last_damage_taken_s = -100.0f;
+        b.last_attacker_entity_id = -1;
         b.stuck_timer = 0.0f;
         b.plant_timer = 0.0f;
         b.defuse_timer = 0.0f;
@@ -934,6 +1236,15 @@ void CsMatchSystem::reset_bots_for_new_round(
             b.pos_g = pick_spawn_for_team(b.team, sp_idx, b.yaw_rad);
         }
         b.last_pos_g = b.pos_g;
+        {
+            const i8 saved_morale = b.ai_agent.personality().morale;
+            b.ai_agent.reset(b.yaw_rad * (180.0f / math::kPi));
+            if (!reset_scores) {
+                b.ai_agent.personality().morale = saved_morale;
+            }
+            if (settings_.bot_aggression >= 0.0f) b.ai_agent.personality().aggression = settings_.bot_aggression;
+            if (settings_.bot_teamwork >= 0.0f) b.ai_agent.personality().teamwork = settings_.bot_teamwork;
+        }
         equip_bot_for_round(b);
 
         if (b.team == kCsTeamT) {

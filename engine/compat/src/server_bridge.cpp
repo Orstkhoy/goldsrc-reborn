@@ -334,6 +334,8 @@ Result<bool> ServerBridge::load_library(const std::filesystem::path& library_pat
     loaded_path_ = library_path;
     ActiveGuard guard(this);
 
+    give_fn(&engine_funcs_padded_.funcs, &globals_);
+
     SafeDllFunctionsStage stage{};
     stage.arm();
     int ok = 0;
@@ -368,7 +370,6 @@ Result<bool> ServerBridge::load_library(const std::filesystem::path& library_pat
         return Error{"GetEntityAPI failed for: " + library_path.string()};
     }
 
-    give_fn(&engine_funcs_padded_.funcs, &globals_);
     dll_funcs_ = stage.funcs;
 
     if (dll_funcs_.pfnGameInit) {

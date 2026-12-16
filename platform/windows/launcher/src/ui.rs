@@ -196,6 +196,22 @@ impl LauncherApp {
         if self.profile.bots.bot_debug > 0 {
             cmds.push(format!("bot_debug {}", self.profile.bots.bot_debug.min(3)));
         }
+        if (self.profile.bots.bot_aggression - 0.5).abs() > 0.01 {
+            cmds.push(format!("bot_aggression {:.2}", self.profile.bots.bot_aggression.clamp(0.0, 1.0)));
+        }
+        if (self.profile.bots.bot_teamwork - 0.5).abs() > 0.01 {
+            cmds.push(format!("bot_teamwork {:.2}", self.profile.bots.bot_teamwork.clamp(0.0, 1.0)));
+        }
+        let custom_names = self.profile.bots.custom_names.trim();
+        if !custom_names.is_empty() {
+            let safe_names: String = custom_names
+                .chars()
+                .filter(|c| !matches!(c, '"' | ';' | '\r' | '\n'))
+                .collect();
+            if !safe_names.is_empty() {
+                cmds.push(format!("bot_custom_names \"{safe_names}\""));
+            }
+        }
         let user_cmd = self.profile.startup_cmd.trim();
         if !user_cmd.is_empty() {
             cmds.push(user_cmd.to_string());
@@ -269,9 +285,13 @@ impl LauncherApp {
         let ctx_clone = ctx.clone();
         let base_path = opts.base_path.clone();
         thread::spawn(move || {
-            let (exit_code, error_message) = match kind {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match kind {
                 EngineTaskKind::DesktopLaunch => ffi::launch_desktop(&opts),
                 EngineTaskKind::HeadlessSmoke => ffi::run_headless_smoke(&opts.rhi_backend),
+            }));
+            let (exit_code, error_message) = match outcome {
+                Ok(pair) => pair,
+                Err(_) => (-1, "Engine worker thread panicked unexpectedly".to_string()),
             };
             let log_tail = Self::read_log_tail_static(&base_path, 25);
             let _ = tx.send(EngineTaskResult {
@@ -295,7 +315,10 @@ impl LauncherApp {
 
         let ctx_clone = ctx.clone();
         thread::spawn(move || {
-            let results = server_browser::refresh_all(&favorites);
+            let results = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                server_browser::refresh_all(&favorites)
+            }))
+            .unwrap_or_default();
             let _ = tx.send(results);
             ctx_clone.request_repaint();
         });

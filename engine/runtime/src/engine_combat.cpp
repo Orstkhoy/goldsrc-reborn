@@ -302,6 +302,15 @@ void Engine::apply_cs_match_events(const world::CsMatchEvents& ev) {
     for (const auto& pos_g : ev.he_explosion_positions_g) {
         spawn_explosion_fx(pos_g, 125.0f, false);
     }
+    for (const auto& use_pos_g : ev.bot_use_positions_g) {
+        (void)world_sim_.trigger_nearby_use(use_pos_g, 112.0f);
+    }
+    for (const auto& ray : ev.bot_breakable_rays_g) {
+        const auto hit = collision_.trace_hull(ray.first, ray.second, 0u);
+        if (hit.fraction < 1.0f && hit.hit_entity_id >= 0) {
+            (void)world_sim_.damage_entity(hit.hit_entity_id, 35.0f);
+        }
+    }
     if (ev.screen_shake > 0.0f) {
         shake_timer_ = std::max(shake_timer_, 0.85f);
         shake_amplitude_ = std::max(shake_amplitude_, ev.screen_shake * 10.0f);
@@ -486,6 +495,11 @@ void Engine::spawn_explosion_fx(Vec3 pos_goldsrc, f32 radius, bool is_c4) {
 void Engine::detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damage, f32 radius) {
     (void)normal_goldsrc;
     spawn_explosion_fx(pos_goldsrc, std::max(96.0f, radius * 0.65f), false);
+    if (!cs_match_.bots().empty()) {
+        cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
+            pos_goldsrc, 0, cs_player_team_, ai::SoundKind::Explosion, 1400.0f, 0.0f
+        });
+    }
     const Vec3 hit_y = physics::BspCollisionWorld::goldsrc_to_yup(pos_goldsrc);
     const std::string exp_sfx = ensure_sound_loaded("weapons/explode3.wav")
         ? "weapons/explode3.wav"
@@ -524,7 +538,8 @@ void Engine::detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damag
                     const bool killed = cs_match_.damage_bot(
                         bot.id, damage * falloff, false,
                         console_.get_string("name", "Player"), "Explosion", bev, 0.85f,
-                        cs_player_team_, &collision_, "weapon_handgrenade"
+                        cs_player_team_, &collision_, "weapon_handgrenade",
+                        0, pos_goldsrc
                     );
                     if (killed) {
                         ++local_cs_kills_;
@@ -948,9 +963,11 @@ void Engine::trigger_screen_flash(f32 r, f32 g, f32 b, f32 a) noexcept {
 }
 
 void Engine::apply_damage(f32 amount, bool bypass_armor) {
-    if (amount <= 0.0f || god_mode_ || player_dead_) {
+    if (!std::isfinite(amount) || amount <= 0.0f || god_mode_ || player_dead_) {
         return;
     }
+    if (!std::isfinite(health_f_)) health_f_ = 100.0f;
+    if (!std::isfinite(suit_f_)) suit_f_ = 0.0f;
 
     f32 hp_loss = amount;
     if (!bypass_armor && suit_f_ > 0.0f) {
@@ -1013,7 +1030,9 @@ world::WeaponId Engine::active_net_weapon_id() const noexcept {
 }
 
 void Engine::apply_cs_damage(f32 amount, f32 armor_penetration, bool headshot) {
-    if (amount <= 0.0f || god_mode_ || player_dead_) return;
+    if (!std::isfinite(amount) || amount <= 0.0f || god_mode_ || player_dead_) return;
+    if (!std::isfinite(health_f_)) health_f_ = 100.0f;
+    if (!std::isfinite(suit_f_)) suit_f_ = 0.0f;
     f32 hp_loss = amount;
     const bool armored = (suit_f_ > 0.0f) && (!headshot || cs_has_helmet_);
     if (armored) {

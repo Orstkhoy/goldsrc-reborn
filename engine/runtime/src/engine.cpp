@@ -473,7 +473,9 @@ void Engine::upload_active_viewmodel() {
             std::vector<rhi::WorldBatchData> batches;
             batches.reserve(active_vm_mdl_.batches.size());
             for (const auto& b : active_vm_mdl_.batches) {
-                batches.push_back(rhi::WorldBatchData{b.texture_index, b.first_index, b.index_count, false});
+                const bool masked = (b.texture_index < active_vm_mdl_.textures.size()) &&
+                                    active_vm_mdl_.textures[b.texture_index].alpha_masked;
+                batches.push_back(rhi::WorldBatchData{b.texture_index, b.first_index, b.index_count, false, 0u, 1.0f, {}, masked});
             }
 
             rhi::ViewmodelUploadData up{};
@@ -609,10 +611,19 @@ void Engine::update_viewmodel_animation() {
         }
         vm_last_event_frame_ = cur_frame;
     }
-    formats::evaluate_mdl10_pose(active_vm_mdl_, seq_idx, vm_t, scratch_vm_pose_);
-    scratch_vm_gpu_.resize(scratch_vm_pose_.size());
     const bool mirror_x = should_mirror_viewmodel_x();
     active_vm_rot_mode_ = std::clamp(static_cast<int>(console_.get_float("vm_rot_mode", 1.0f)), 0, 5);
+    const i32 qframe = static_cast<i32>(std::lround(std::max(0.0f, vm_t) * 60.0f));
+    if (seq_idx == vm_cached_seq_ && qframe == vm_cached_qframe_ &&
+        mirror_x == vm_cached_mirror_ && active_vm_rot_mode_ == vm_cached_rot_mode_) {
+        return;
+    }
+    vm_cached_seq_ = seq_idx;
+    vm_cached_qframe_ = qframe;
+    vm_cached_mirror_ = mirror_x;
+    vm_cached_rot_mode_ = active_vm_rot_mode_;
+    formats::evaluate_mdl10_pose(active_vm_mdl_, seq_idx, vm_t, scratch_vm_pose_);
+    scratch_vm_gpu_.resize(scratch_vm_pose_.size());
     for (std::size_t i = 0; i < scratch_vm_pose_.size(); ++i) {
         const auto& v = scratch_vm_pose_[i];
         f32 px = v.pos[0], py = v.pos[1], pz = v.pos[2];
@@ -950,8 +961,19 @@ void Engine::shutdown() {
     {
         std::scoped_lock lock(asset_mutex_);
         uploaded_vm_weapon_ = world::WeaponId::Count;
+        uploaded_vm_path_.clear();
         remote_player_mdl_dirty_ = true;
     }
+    world_mdl_cache_.clear();
+    explosions_.clear();
+    flash_blind_timer_ = 0.0f;
+    flash_blind_max_ = 0.0f;
+    spec_cam_active_ = false;
+    buy_menu_open_ = false;
+    team_menu_open_ = false;
+    async_dns_.reset();
+    vm_cached_seq_ = ~0u;
+    vm_cached_qframe_ = -1;
     active_vm_is_mdl_ = false;
     active_vm_mdl_ = {};
     initialized_ = false;
@@ -1008,6 +1030,8 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
     int sec_ammo = weapons_.mp5_grenades();
     int active_w = static_cast<int>(weapons_.active_weapon());
 
+    struct StagedWeaponSlot { int idx; bool owned; int clip; int res; };
+    std::vector<StagedWeaponSlot> staged_weapons;
     std::string line;
     std::string world_lines;
     while (std::getline(iss, line)) {
@@ -1038,7 +1062,7 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
         } else if (tag == "weapon") {
             int idx = 0, owned = 0, clip = 0, res = 0;
             if (ls >> idx >> owned >> clip >> res && idx >= 0 && idx < static_cast<int>(world::WeaponId::Count)) {
-                weapons_.set_slot_state(static_cast<world::WeaponId>(idx), owned != 0, clip, res);
+                staged_weapons.push_back(StagedWeaponSlot{idx, owned != 0, clip, res});
             }
         } else {
             world_lines += line;
@@ -1058,6 +1082,9 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
         return Error{"Corrupted save state: non-finite numeric value"};
     }
 
+    for (const auto& sw : staged_weapons) {
+        weapons_.set_slot_state(static_cast<world::WeaponId>(sw.idx), sw.owned, sw.clip, sw.res);
+    }
     player_.restore_state_goldsrc(pos, vel, noclip != 0, crouch != 0);
     last_view_yaw_ = yaw;
     last_view_pitch_ = pitch;

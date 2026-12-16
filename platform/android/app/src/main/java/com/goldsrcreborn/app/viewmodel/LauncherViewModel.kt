@@ -89,13 +89,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     val uiState: StateFlow<LauncherUiState> = _uiState.asStateFlow()
 
     fun attachEngine(bridge: NativeEngineBridge, hasMicPerm: Boolean) {
-        if (engine != null) {
-            _uiState.update { it.copy(hasMicPermission = hasMicPerm) }
-            return
-        }
+        val firstAttach = (engine == null)
         engine = bridge
         val repo = SafRepository(getApplication(), bridge)
         safRepo = repo
+        _uiState.update { it.copy(hasMicPermission = hasMicPerm) }
+        if (!firstAttach) {
+            return
+        }
 
         _uiState.update { it.copy(hasMicPermission = hasMicPerm) }
         appendLog("GoldSrc Reborn Vulkan Launcher initialized.")
@@ -118,6 +119,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 }
             } catch (_: Exception) {
             }
+        }
+    }
+
+    fun detachEngine(bridge: NativeEngineBridge) {
+        if (engine === bridge) {
+            engine = null
         }
     }
 

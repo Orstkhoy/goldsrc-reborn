@@ -40,10 +40,6 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("sv_lan", "1", "LAN-only server mode (1 = LAN only, 0 = register with master server)");
     console_.register_cvar("sv_master", "127.0.0.1:27011", "Master server address (host:port) for Internet server browser & heartbeats");
     console_.register_cvar("sv_relay", "", "Optional gsr_relay address (host:port) for online Friends presence & invites");
-    console_.register_cvar("mp_roundtime", "2.0", "CS round duration in minutes");
-    console_.register_cvar("mp_freezetime", "3", "CS round start freeze time in seconds");
-    console_.register_cvar("mp_startmoney", "800", "CS starting player money");
-    console_.register_cvar("mp_winlimit", "16", "Round win limit for CS matches");
     console_.register_cvar("r_fullscreen", "0", "Desktop fullscreen mode (0 = Windowed, 1 = Borderless Fullscreen)");
     console_.register_cvar("r_width", "1280", "Desktop window width in pixels");
     console_.register_cvar("r_height", "720", "Desktop window height in pixels");
@@ -79,6 +75,7 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("hostname", "GoldSrc Reborn LAN", "Hosted multiplayer server name");
     console_.register_cvar("maxplayers", "8", "Maximum players on hosted server (1-16)");
     console_.register_cvar("sv_tickrate", "60", "Authoritative server tickrate (Hz)");
+    console_.register_cvar("sv_updaterate", "30", "Server snapshot broadcast rate (Hz)");
     console_.register_cvar("port", "27015", "Multiplayer UDP listen port");
     console_.register_cvar("mp_gamemode", "dm", "Multiplayer game mode: dm, tdm, or coop");
     console_.register_cvar("mp_fraglimit", "20", "Multiplayer match frag limit (0 = unlimited)");
@@ -111,7 +108,9 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("sv_cheats", "0", "Allow cheat commands such as impulse 101 in CS (0/1)");
     console_.register_cvar("sv_alltalk", "0", "Allow all players to hear voice chat (0/1)");
     console_.register_cvar("sv_stepsize", "18", "Maximum stair step-up height in units");
-    console_.register_cvar("sv_lan", "1", "LAN-only server mode (0/1)");
+    console_.register_cvar("bot_aggression", "-1", "Override bot aggression (0.0-1.0, or -1 for per-bot defaults)");
+    console_.register_cvar("bot_teamwork", "-1", "Override bot teamwork (0.0-1.0, or -1 for per-bot defaults)");
+    console_.register_cvar("bot_custom_names", "", "Comma-separated custom bot names");
     console_.register_cvar("cl_crosshair_color", "50 250 50", "CS crosshair RGB color");
     console_.register_cvar("cl_crosshair_size", "auto", "CS crosshair size (auto/small/medium/large)");
     console_.register_cvar("cl_crosshair_translucent", "1", "Translucent CS crosshair (0/1)");
@@ -191,7 +190,12 @@ void Engine::register_default_cvars_and_commands() {
             " | Sprites: " + std::to_string(world_info_.sprite_count) +
             " | Audio: " + std::string(audio_.backend_name())
         );
-    }, "Print current engine and map telemetry");
+        if (net_server_.is_running()) {
+            console_.print(net_server_.status_report());
+        } else {
+            console_.print(multiplayer_status_summary());
+        }
+    }, "Print current engine, map, and multiplayer status");
 
     console_.register_command("ent_fire", [this](const std::vector<std::string>& args) {
         if (args.size() < 2) {
@@ -388,6 +392,11 @@ void Engine::register_default_cvars_and_commands() {
         if (args.size() >= 2) {
             try { dmg = std::stof(args[1]); } catch (...) {}
         }
+        if (!std::isfinite(dmg) || dmg <= 0.0f) {
+            console_.print("Usage: hurt <positive damage amount>");
+            return;
+        }
+        dmg = std::clamp(dmg, 0.0f, 10000.0f);
         apply_damage(dmg, false);
         console_.print("Applied " + std::to_string(static_cast<int>(dmg)) + " damage (HP=" +
                        std::to_string(hud_health_) + ", HEV=" + std::to_string(hud_suit_) + ")");
@@ -503,14 +512,6 @@ void Engine::register_default_cvars_and_commands() {
         }
         net_client_.send_rcon(console_.get_string("rcon_password", ""), rcmd);
     }, "Send an authenticated RCON admin command to the server");
-
-    console_.register_command("status", [this](const std::vector<std::string>&) {
-        if (net_server_.is_running()) {
-            console_.print(net_server_.status_report());
-        } else {
-            console_.print(multiplayer_status_summary());
-        }
-    }, "Print current server/multiplayer status");
 
     console_.register_command("kick", [this](const std::vector<std::string>& args) {
         if (!net_server_.is_running() || args.size() < 2) {
@@ -973,6 +974,10 @@ void Engine::register_default_cvars_and_commands() {
             console_.print(it != console_aliases_.end() ? (name + " = \"" + it->second + "\"") : ("Unknown alias: " + name));
             return;
         }
+        if (console_.has_command(name) && console_aliases_.find(name) == console_aliases_.end()) {
+            console_.print("Cannot alias built-in command: " + name);
+            return;
+        }
         std::string body;
         for (std::size_t i = 2; i < args.size(); ++i) {
             if (i > 2) body.push_back(' ');
@@ -980,8 +985,16 @@ void Engine::register_default_cvars_and_commands() {
         }
         console_aliases_[name] = body;
         console_.register_command(name, [this, name](const std::vector<std::string>&) {
+            constexpr int kMaxAliasDepth = 16;
+            if (alias_exec_depth_ >= kMaxAliasDepth) {
+                console_.print("Alias recursion limit reached for '" + name + "'.");
+                return;
+            }
             if (auto it = console_aliases_.find(name); it != console_aliases_.end()) {
-                console_.execute_line(it->second);
+                const std::string cmd_copy = it->second;
+                ++alias_exec_depth_;
+                console_.execute_line(cmd_copy);
+                --alias_exec_depth_;
             }
         }, "User console alias");
     }, "Create or inspect a GoldSrc console alias");

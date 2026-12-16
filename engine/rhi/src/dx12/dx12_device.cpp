@@ -360,7 +360,7 @@ struct VSOutput {
     float3 normal    : NORMAL;
     float2 uv        : TEXCOORD0;
     float2 lm_uv     : TEXCOORD1;
-    float  flags     : TEXCOORD2;
+    nointerpolation float flags : TEXCOORD2;
     float3 world_pos : TEXCOORD3;
     float4 clip_out  : TEXCOORD4;
 };
@@ -382,7 +382,9 @@ float eval_lightstyle(int idx) {
 float3 eval_flashlight(float4 clip_out, float intensity) {
     if (intensity > 0.01 && clip_out.w > 1.0) {
         float2 ndc = clip_out.xy / clip_out.w;
-        float r = length(ndc);
+        float sx = max(length(float3(view_proj._m00, view_proj._m01, view_proj._m02)), 1e-4);
+        float sy = max(length(float3(view_proj._m10, view_proj._m11, view_proj._m12)), 1e-4);
+        float r = length(float2(ndc.x / sx, ndc.y / sy) * 1.3333333);
         float cone = 1.0 - smoothstep(0.08, 0.58, r);
         float atten = 1.0 - smoothstep(24.0, 560.0, clip_out.w);
         return float3(1.15, 1.12, 1.02) * (cone * atten * intensity);
@@ -421,10 +423,44 @@ float4 ps_opaque(VSOutput input) : SV_TARGET {
         );
         float3 water_rgb = g_diffuse.Sample(g_diffuse_sampler, warped_uv).rgb;
         float shimmer = 0.92 + 0.08 * sin(input.world_pos.x * 0.05 + input.world_pos.z * 0.05 + t * 1.6);
-        return float4(saturate(water_rgb * shimmer), 1.0);
+        float3 water_lit = water_rgb * shimmer * (float3(1.0, 1.0, 1.0) + eval_flashlight(input.clip_out, max(params.w, 0.0)));
+        return float4(saturate(water_lit), 1.0);
     }
 
-    // Flag 5: GoldSrc MDL v10 Studio Model
+    // Flag 5: GoldSrc MDL v10 Studio Model (pure opaque — zero discard!)
+    if (input.flags > 4.5 && input.flags < 6.0) {
+        float4 skin = g_diffuse.Sample(g_diffuse_sampler, input.uv);
+        float ndl = max(dot(safe_normalize(input.normal), normalize(float3(0.45, 0.85, 0.35))), 0.0);
+        float muzzle = (params.w < -0.01) ? abs(params.w) : 0.0;
+        float3 studio_light = float3(0.38, 0.40, 0.44)
+                            + float3(0.85, 0.80, 0.72) * ndl
+                            + float3(1.10, 0.78, 0.35) * muzzle;
+        studio_light += eval_flashlight(input.clip_out, max(params.w, 0.0));
+        return float4(saturate(skin.rgb * studio_light), 1.0);
+    }
+
+    float4 albedo = g_diffuse.Sample(g_diffuse_sampler, input.uv);
+
+    float3 light = float3(1.0, 1.0, 1.0);
+    bool is_lit_world = (input.flags < 0.5) || (abs(input.flags - 2.0) < 0.5) || (input.flags >= 10.5);
+    if (params.y < 0.5 && is_lit_world) {
+        float3 lm = g_lightmap.SampleLevel(g_lightmap_sampler, input.lm_uv, 0.0).rgb;
+        float ls = 1.0;
+        if (input.flags >= 10.5) {
+            int style_idx = (int)floor(input.flags - 9.5);
+            ls = eval_lightstyle(style_idx);
+        }
+        light = lm * params.x * ls;
+    } else if (params.y >= 0.5) {
+        float ndl = 0.75 + 0.25 * max(dot(safe_normalize(input.normal), normalize(float3(0.4, 0.85, 0.35))), 0.0);
+        light = float3(ndl, ndl, ndl);
+    }
+
+    light += eval_flashlight(input.clip_out, max(params.w, 0.0));
+    return float4(saturate(albedo.rgb * light), 1.0);
+}
+
+float4 ps_alphatest(VSOutput input) : SV_TARGET {
     if (input.flags > 4.5 && input.flags < 6.0) {
         float4 skin = g_diffuse.Sample(g_diffuse_sampler, input.uv);
         if (skin.a < 0.5) {
@@ -440,9 +476,7 @@ float4 ps_opaque(VSOutput input) : SV_TARGET {
     }
 
     float4 albedo = g_diffuse.Sample(g_diffuse_sampler, input.uv);
-
-    // Flag 2: Alpha-masked GoldSrc '{' textures
-    if (input.flags > 1.5 && input.flags < 2.5 && albedo.a < 0.5) {
+    if (albedo.a < 0.5) {
         discard;
     }
 
@@ -911,11 +945,11 @@ public:
         if (width == 0u || height == 0u) {
             return;
         }
-        if (width == extent_.width && height == extent_.height) {
+        if (swapchain_valid_ && width == extent_.width && height == extent_.height) {
             return;
         }
-        extent_ = {width, height};
         if (!swapchain_) {
+            extent_ = {width, height};
             return;
         }
 
@@ -936,7 +970,7 @@ public:
 
         const UINT flags = allow_tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
         const HRESULT hr = swapchain_->ResizeBuffers(
-            kFrameCount, extent_.width, extent_.height, DXGI_FORMAT_R8G8B8A8_UNORM, flags
+            kFrameCount, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, flags
         );
         if (FAILED(hr)) {
             if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
@@ -948,6 +982,7 @@ public:
             return;
         }
 
+        extent_ = {width, height};
         frame_index_ = swapchain_->GetCurrentBackBufferIndex();
         swapchain_valid_ = create_render_target_views();
         depth_valid_ = create_depth_buffer();
@@ -1517,9 +1552,7 @@ public:
 
             const u32 lm_srv = has_world_lightmap_ ? kSrvWorldLightmap : kSrvWhite;
 
-            // Pass 1: Opaque BSP World + Animated MDL Studio Props
             cmd->SetGraphicsRootSignature(world_root_sig_.Get());
-            cmd->SetPipelineState(pso_world_opaque_.Get());
             cmd->IASetVertexBuffers(0u, 1u, &world_vbv);
             cmd->IASetIndexBuffer(&world_ibv);
             cmd->SetGraphicsRoot32BitConstants(0u, 32u, &pc, 0u);
@@ -1527,30 +1560,36 @@ public:
             cmd->SetGraphicsRootDescriptorTable(3u, get_sampler_gpu_handle(kSamplerWorldDiffuse));
             cmd->SetGraphicsRootDescriptorTable(4u, get_sampler_gpu_handle(kSamplerLightmap));
 
-            for (const auto& batch : world_batches_) {
-                if (batch.blend_mode != 0u) {
-                    continue;
+            auto draw_dx12_world = [&](bool want_masked, ID3D12PipelineState* pso) {
+                if (!pso) return;
+                bool bound = false;
+                for (const auto& batch : world_batches_) {
+                    if (batch.blend_mode != 0u || batch.alpha_masked != want_masked) continue;
+                    if (draw_skybox && batch.is_sky) continue;
+                    if (batch.texture_index >= world_textures_.size() ||
+                        batch.index_count == 0u ||
+                        batch.first_index > world_ib_cpu_.size() ||
+                        batch.index_count > world_ib_cpu_.size() - batch.first_index) {
+                        continue;
+                    }
+                    if (!bound) {
+                        cmd->SetPipelineState(pso);
+                        bound = true;
+                    }
+                    cmd->SetGraphicsRootDescriptorTable(
+                        1u, get_srv_gpu_handle(kSrvWorldTexBase + batch.texture_index)
+                    );
+                    cmd->DrawIndexedInstanced(batch.index_count, 1u, batch.first_index, 0, 0u);
+                    ++stats.draw_calls;
+                    ++stats.world_batches;
+                    stats.triangles += batch.index_count / 3u;
                 }
-                if (draw_skybox && batch.is_sky) {
-                    continue;
-                }
-                if (batch.texture_index >= world_textures_.size() ||
-                    batch.index_count == 0u ||
-                    batch.first_index > world_ib_cpu_.size() ||
-                    batch.index_count > world_ib_cpu_.size() - batch.first_index) {
-                    continue;
-                }
-                cmd->SetGraphicsRootDescriptorTable(
-                    1u, get_srv_gpu_handle(kSrvWorldTexBase + batch.texture_index)
-                );
-                cmd->DrawIndexedInstanced(batch.index_count, 1u, batch.first_index, 0, 0u);
-                ++stats.draw_calls;
-                ++stats.world_batches;
-                stats.triangles += batch.index_count / 3u;
-            }
+            };
+            draw_dx12_world(false, pso_world_opaque_.Get());
+            draw_dx12_world(true, pso_world_alphatest_ ? pso_world_alphatest_.Get() : pso_world_opaque_.Get());
 
-            // Pass 1.5: Dynamic Entities (bots, hostages, world weapons, C4, grenades)
-            if (dyn_ent_vertex_count_ > 0u && dyn_ent_vb_[slot]) {
+            const bool has_dyn_ents = (dyn_ent_vertex_count_ > 0u && dyn_ent_vb_[slot]);
+            if (has_dyn_ents) {
                 const D3D12_VERTEX_BUFFER_VIEW dyn_vbv{
                     dyn_ent_vb_[slot]->GetGPUVirtualAddress(),
                     static_cast<UINT>(dyn_ent_vertex_count_ * sizeof(WorldVertexData)),
@@ -1561,9 +1600,8 @@ public:
 
                 if (!dyn_ent_batches_.empty()) {
                     ID3D12PipelineState* bound_pso = nullptr;
-                    BspRootConstants dyn_pc = pc;
-                    bool dyn_pc_dirty = false;
                     for (const auto& db : dyn_ent_batches_) {
+                        if (db.blend_mode != 0u) continue;
                         if (db.index_count == 0u ||
                             db.first_index > dyn_ent_vertex_count_ ||
                             db.index_count > dyn_ent_vertex_count_ - db.first_index) {
@@ -1577,38 +1615,19 @@ public:
                         } else {
                             continue;
                         }
-
-                        ID3D12PipelineState* target_pso = pso_world_nocull_.Get();
-                        f32 target_y = pc.params[1];
-                        f32 target_w = pc.params[3];
-                        if (db.blend_mode == 1u) {
-                            target_pso = pso_world_alpha_.Get();
-                            target_y = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
-                            target_w = db.alpha;
-                        } else if (db.blend_mode == 2u) {
-                            target_pso = pso_world_additive_.Get();
-                            target_y = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
-                            target_w = db.alpha;
-                        }
-
+                        ID3D12PipelineState* target_pso =
+                            (db.alpha_masked && pso_world_alphatest_nocull_)
+                                ? pso_world_alphatest_nocull_.Get()
+                                : pso_world_nocull_.Get();
                         if (target_pso != bound_pso) {
                             cmd->SetPipelineState(target_pso);
                             bound_pso = target_pso;
-                        }
-                        if (dyn_pc.params[1] != target_y || dyn_pc.params[3] != target_w) {
-                            dyn_pc.params[1] = target_y;
-                            dyn_pc.params[3] = target_w;
-                            cmd->SetGraphicsRoot32BitConstants(0u, 32u, &dyn_pc, 0u);
-                            dyn_pc_dirty = true;
                         }
                         cmd->SetGraphicsRootDescriptorTable(1u, get_srv_gpu_handle(srv_idx));
                         cmd->DrawInstanced(db.index_count, 1u, db.first_index, 0u);
                         ++stats.draw_calls;
                         ++stats.dyn_batches;
                         stats.triangles += db.index_count / 3u;
-                    }
-                    if (dyn_pc_dirty) {
-                        cmd->SetGraphicsRoot32BitConstants(0u, 32u, &pc, 0u);
                     }
                 } else {
                     cmd->SetPipelineState(pso_world_nocull_.Get());
@@ -1620,7 +1639,6 @@ public:
                 }
             }
 
-            // Pass 2: 6-Sided Infinite Skybox (depth <= 1.0, no depth write)
             if (draw_skybox && skybox_vb_) {
                 math::Mat4 view_rot = view;
                 view_rot.at(3, 0) = 0.0f;
@@ -1651,7 +1669,6 @@ public:
                 }
             }
 
-            // Pass 2.5: Translucent Alpha (sorted back-to-front) & Additive BSP Brushes
             {
                 const auto trans_order = sort_translucent_back_to_front(eye, world_batches_);
                 if (!trans_order.alpha_indices.empty() || !trans_order.additive_indices.empty()) {
@@ -1707,6 +1724,54 @@ public:
                             ++stats.world_batches;
                             stats.triangles += batch.index_count / 3u;
                         }
+                    }
+                }
+
+                if (has_dyn_ents && !dyn_ent_batches_.empty()) {
+                    const auto dyn_trans = sort_translucent_back_to_front(eye, dyn_ent_batches_);
+                    if (!dyn_trans.alpha_indices.empty() || !dyn_trans.additive_indices.empty()) {
+                        const D3D12_VERTEX_BUFFER_VIEW dyn_vbv{
+                            dyn_ent_vb_[slot]->GetGPUVirtualAddress(),
+                            static_cast<UINT>(dyn_ent_vertex_count_ * sizeof(WorldVertexData)),
+                            static_cast<UINT>(sizeof(WorldVertexData))
+                        };
+                        BspRootConstants dyn_pc = pc;
+                        dyn_pc.params[1] = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
+                        cmd->SetGraphicsRootSignature(world_root_sig_.Get());
+                        cmd->IASetVertexBuffers(0u, 1u, &dyn_vbv);
+                        cmd->SetGraphicsRootDescriptorTable(2u, get_srv_gpu_handle(kSrvWhite));
+                        cmd->SetGraphicsRootDescriptorTable(3u, get_sampler_gpu_handle(kSamplerWorldDiffuse));
+                        cmd->SetGraphicsRootDescriptorTable(4u, get_sampler_gpu_handle(kSamplerLightmap));
+
+                        auto draw_dx12_dyn_blended = [&](const std::vector<std::size_t>& order, ID3D12PipelineState* pso) {
+                            if (order.empty() || !pso) return;
+                            cmd->SetPipelineState(pso);
+                            for (const std::size_t bi : order) {
+                                const auto& db = dyn_ent_batches_[bi];
+                                if (db.index_count == 0u ||
+                                    db.first_index > dyn_ent_vertex_count_ ||
+                                    db.index_count > dyn_ent_vertex_count_ - db.first_index) {
+                                    continue;
+                                }
+                                u32 srv_idx = kSrvHevFallback;
+                                if (db.texture_index == 0xFFFFFFFFu) {
+                                    srv_idx = kSrvHevFallback;
+                                } else if (db.texture_index < dyn_ent_textures_.size()) {
+                                    srv_idx = kSrvDynEntTexBase + db.texture_index;
+                                } else {
+                                    continue;
+                                }
+                                dyn_pc.params[3] = db.alpha;
+                                cmd->SetGraphicsRoot32BitConstants(0u, 32u, &dyn_pc, 0u);
+                                cmd->SetGraphicsRootDescriptorTable(1u, get_srv_gpu_handle(srv_idx));
+                                cmd->DrawInstanced(db.index_count, 1u, db.first_index, 0u);
+                                ++stats.draw_calls;
+                                ++stats.dyn_batches;
+                                stats.triangles += db.index_count / 3u;
+                            }
+                        };
+                        draw_dx12_dyn_blended(dyn_trans.alpha_indices, pso_world_alpha_.Get());
+                        draw_dx12_dyn_blended(dyn_trans.additive_indices, pso_world_additive_.Get());
                     }
                 }
             }
@@ -1862,7 +1927,10 @@ public:
                     vb.index_count > vm_index_count_ - vb.first_index) {
                     continue;
                 }
-                ID3D12PipelineState* target_pso = pso_world_nocull_.Get();
+                ID3D12PipelineState* target_pso =
+                    (vb.alpha_masked && pso_world_alphatest_nocull_)
+                        ? pso_world_alphatest_nocull_.Get()
+                        : pso_world_nocull_.Get();
                 f32 target_w = opaque_vm_w;
                 if (vb.blend_mode == 1u) {
                     target_pso = pso_world_alpha_.Get();
@@ -2575,13 +2643,14 @@ private:
         }
 
         // Compile embedded HLSL shaders
-        ComPtr<ID3DBlob> world_vs, world_ps_opaque, world_ps_trans;
+        ComPtr<ID3DBlob> world_vs, world_ps_opaque, world_ps_alphatest, world_ps_trans;
         ComPtr<ID3DBlob> sky_vs, sky_ps;
         ComPtr<ID3DBlob> sprite_vs, sprite_ps;
         ComPtr<ID3DBlob> hud_vs, hud_ps;
 
         if (!compile_hlsl(kWorldHlslSource, "vs_main", "vs_5_0", world_vs) ||
             !compile_hlsl(kWorldHlslSource, "ps_opaque", "ps_5_0", world_ps_opaque) ||
+            !compile_hlsl(kWorldHlslSource, "ps_alphatest", "ps_5_0", world_ps_alphatest) ||
             !compile_hlsl(kWorldHlslSource, "ps_translucent", "ps_5_0", world_ps_trans) ||
             !compile_hlsl(kSkyboxHlslSource, "vs_main", "vs_5_0", sky_vs) ||
             !compile_hlsl(kSkyboxHlslSource, "ps_main", "ps_5_0", sky_ps) ||
@@ -2622,6 +2691,16 @@ private:
 
         pso.RasterizerState = make_rasterizer_desc(D3D12_CULL_MODE_NONE);
         if (FAILED(device_->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&pso_world_nocull_)))) {
+            return false;
+        }
+
+        pso.PS = {world_ps_alphatest->GetBufferPointer(), world_ps_alphatest->GetBufferSize()};
+        pso.RasterizerState = make_rasterizer_desc(D3D12_CULL_MODE_BACK);
+        if (FAILED(device_->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&pso_world_alphatest_)))) {
+            return false;
+        }
+        pso.RasterizerState = make_rasterizer_desc(D3D12_CULL_MODE_NONE);
+        if (FAILED(device_->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&pso_world_alphatest_nocull_)))) {
             return false;
         }
 
@@ -3314,6 +3393,8 @@ private:
     ComPtr<ID3D12RootSignature> hud_root_sig_;
     ComPtr<ID3D12PipelineState> pso_world_opaque_;
     ComPtr<ID3D12PipelineState> pso_world_nocull_;
+    ComPtr<ID3D12PipelineState> pso_world_alphatest_;
+    ComPtr<ID3D12PipelineState> pso_world_alphatest_nocull_;
     ComPtr<ID3D12PipelineState> pso_world_alpha_;
     ComPtr<ID3D12PipelineState> pso_world_additive_;
     ComPtr<ID3D12PipelineState> pso_skybox_;

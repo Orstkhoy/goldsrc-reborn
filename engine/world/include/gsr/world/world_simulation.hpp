@@ -263,6 +263,9 @@ public:
     // Returns true if an interactive entity was hit.
     bool damage_entity(i32 entity_id, f32 damage);
 
+    // Triggers a nearby closed door, button, or elevator platform for an AI actor (bot +use).
+    bool trigger_nearby_use(Vec3 actor_origin_goldsrc, f32 max_dist = 112.0f);
+
     [[nodiscard]] std::vector<physics::DynamicSolidBox> collect_solid_boxes() const;
     [[nodiscard]] const std::vector<physics::VolumeBox>& water_volumes() const noexcept { return water_volumes_; }
     [[nodiscard]] const std::vector<physics::VolumeBox>& ladder_volumes() const noexcept { return ladder_volumes_; }

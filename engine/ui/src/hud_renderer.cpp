@@ -1824,7 +1824,8 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
     // Top-right Kill Log (authentic GoldSrc hud.txt d_* weapon sprites + headshot icon,
     // right-aligned inside viewport, team-colored names, smooth fade, zero overlap with spectator bar, #34)
     {
-        const f32 kf_top_y = state.mp_spectating ? (54.0f * ui_s) : (16.0f * ui_s);
+        const f32 spec_bar_bottom = (state.is_multiplayer ? (pad + 26.0f * ui_s) : 0.0f) + 46.0f * ui_s;
+        const f32 kf_top_y = state.mp_spectating ? (spec_bar_bottom + 8.0f * ui_s) : (16.0f * ui_s);
         const f32 right_edge = screen_w_ - pad;
         const f32 text_s = 0.76f * ui_s;
         const f32 char_adv = 11.5f * text_s;

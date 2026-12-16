@@ -602,6 +602,85 @@ void test_v091_renderer_selector() {
     }
 }
 
+void test_v01023_vfs_pak_and_console() {
+    using namespace gsr;
+
+    // 1. VFS pak0.pak archive indexing, loose-file override, and list_files()
+    {
+        const auto tmp_root = std::filesystem::temp_directory_path() / "gsr_v01023_pak_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tmp_root, ec);
+        std::filesystem::create_directories(tmp_root, ec);
+
+        // Build a valid Quake/GoldSrc PACK archive with 2 entries: maps/dm_arena.bsp + config.cfg
+        const std::string bsp_payload = "SYNTH_BSP_DATA_1234";
+        const std::string cfg_pak_payload = "from_pak";
+        const std::uint32_t data_ofs0 = 12u;
+        const std::uint32_t data_ofs1 = data_ofs0 + static_cast<std::uint32_t>(bsp_payload.size());
+        const std::uint32_t dir_ofs = data_ofs1 + static_cast<std::uint32_t>(cfg_pak_payload.size());
+        const std::uint32_t dir_len = 2u * 64u;
+
+        std::vector<u8> pak;
+        pak.insert(pak.end(), {'P', 'A', 'C', 'K'});
+        append_le<u32>(pak, dir_ofs);
+        append_le<u32>(pak, dir_len);
+        pak.insert(pak.end(), bsp_payload.begin(), bsp_payload.end());
+        pak.insert(pak.end(), cfg_pak_payload.begin(), cfg_pak_payload.end());
+
+        auto append_pak_entry = [&](const char* name, u32 ofs, u32 len) {
+            const std::size_t base = pak.size();
+            pak.resize(base + 56u, 0u);
+            const std::size_t n = std::min<std::size_t>(std::strlen(name), 55u);
+            std::memcpy(pak.data() + base, name, n);
+            append_le<u32>(pak, ofs);
+            append_le<u32>(pak, len);
+        };
+        append_pak_entry("maps/dm_arena.bsp", data_ofs0, static_cast<u32>(bsp_payload.size()));
+        append_pak_entry("config.cfg", data_ofs1, static_cast<u32>(cfg_pak_payload.size()));
+
+        {
+            std::ofstream pf(tmp_root / "pak0.pak", std::ios::binary);
+            pf.write(reinterpret_cast<const char*>(pak.data()), static_cast<std::streamsize>(pak.size()));
+        }
+        {
+            std::ofstream lf(tmp_root / "config.cfg", std::ios::binary);
+            lf << "from_loose";
+        }
+
+        core::Vfs vfs;
+        vfs.mount_directory(tmp_root, 0);
+        expect(vfs.pak_archive_count() == 1u, "v0.10.2.3: VFS indexes pak0.pak on mount");
+        expect(vfs.exists("maps/dm_arena.bsp"), "v0.10.2.3: VFS finds entry inside pak0.pak");
+        auto r_bsp = vfs.read_file("maps/dm_arena.bsp");
+        expect(r_bsp.ok() && std::string(r_bsp.value().begin(), r_bsp.value().end()) == bsp_payload,
+               "v0.10.2.3: VFS reads exact bytes from pak0.pak");
+        auto r_cfg = vfs.read_file("config.cfg");
+        expect(r_cfg.ok() && std::string(r_cfg.value().begin(), r_cfg.value().end()) == "from_loose",
+               "v0.10.2.3: Loose file overrides same-priority pak0.pak entry");
+        const auto maps = vfs.list_files("maps", ".bsp", false);
+        expect(maps.size() == 1u && maps[0] == "maps/dm_arena.bsp",
+               "v0.10.2.3: VFS list_files enumerates PAK maps filtered by extension");
+        std::filesystem::remove_all(tmp_root, ec);
+    }
+
+    // 2. Console::has_command + reentrant execute_config without deadlock + mod_manifest CS weapon slots
+    {
+        core::Console con;
+        con.register_cvar("test_val", "0", "test");
+        con.register_command("bump", [&](const std::vector<std::string>&) {
+            con.set_cvar("test_val", "42");
+        });
+        expect(con.has_command("bump") && !con.has_command("nonexistent_cmd"),
+               "v0.10.2.3: Console::has_command reports registered commands accurately");
+        expect(con.execute_config("bump\n") == 1u && con.get_int("test_val") == 42,
+               "v0.10.2.3: Console::execute_config unlocks around command callbacks cleanly");
+        expect(formats::infer_default_weapon_slot("weapon_ak47") == 0 &&
+               formats::infer_default_weapon_slot("weapon_knife") == 2 &&
+               formats::infer_default_weapon_slot("weapon_c4") == 4,
+               "v0.10.2.3: mod_manifest infers authentic CS 1.6 weapon slots");
+    }
+}
+
 } // namespace
 
 void run_core_formats_tests() {
@@ -619,4 +698,5 @@ void run_core_formats_tests() {
     test_v0821_performance_optimizations();
     test_v090_multi_rhi_hud_and_resolution();
     test_v091_renderer_selector();
+    test_v01023_vfs_pak_and_console();
 }

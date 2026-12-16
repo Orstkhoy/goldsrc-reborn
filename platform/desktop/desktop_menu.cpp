@@ -476,7 +476,11 @@ void DesktopMenuController::sync_to_engine(gsr::runtime::Engine& engine) {
     m.hint_line = "UP/DOWN OR MOUSE  |  ENTER/CLICK SELECT  |  ESC BACK/RESUME  |  F6/F9 SAVE/LOAD  |  F7/F8 VM DEBUG  |  ~ CONSOLE";
 
     if (page == Page::Launcher && open) {
-        launcher_mods = gsr::runtime::Engine::discover_installed_mods(engine.game_folder_path());
+        if (launcher_mods_dirty_ || launcher_mods_cached_root_ != engine.game_folder_path()) {
+            launcher_mods = gsr::runtime::Engine::discover_installed_mods(engine.game_folder_path());
+            launcher_mods_cached_root_ = engine.game_folder_path();
+            launcher_mods_dirty_ = false;
+        }
         gsr::ui::LauncherState ls{};
         ls.visible = true;
         ls.active_tab = launcher_tab;
@@ -992,6 +996,8 @@ bool DesktopMenuController::activate_selected(
                     (void)engine.set_game_folder(picked);
                     save_valve_folder(engine.game_folder_path());
                     launcher_mods = gsr::runtime::Engine::discover_installed_mods(engine.game_folder_path());
+                    launcher_mods_cached_root_ = engine.game_folder_path();
+                    launcher_mods_dirty_ = false;
                     status_notice = "FOUND " + std::to_string(launcher_mods.size()) + " GAME(S) IN FOLDER";
                 }
             }

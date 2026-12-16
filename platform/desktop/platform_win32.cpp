@@ -512,7 +512,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             }
             return 0;
         case WM_CHAR:
-            if (state && state->engine && state->menu.open && state->menu.page == DesktopMenuController::Page::Launcher && state->menu.launcher_add_friend_active) {
+            if (state && state->engine && state->menu.open && state->menu.page == DesktopMenuController::Page::Launcher && (state->menu.launcher_add_friend_active || state->menu.launcher_edit_name_active)) {
                 if (wparam == '\r') {
                     state->menu.submit_launcher_add_friend(*state->engine);
                 } else if (wparam == '\b') {
@@ -945,7 +945,15 @@ int run_win32_windowed(
                     state.saved_rect,
                     state.mouse_locked
                 );
-                engine.resize(static_cast<gsr::u32>(want_w), static_cast<gsr::u32>(want_h));
+                if (state.is_fullscreen) {
+                    RECT crc{};
+                    GetClientRect(hwnd, &crc);
+                    const gsr::u32 cw = static_cast<gsr::u32>(std::max<LONG>(320, crc.right - crc.left));
+                    const gsr::u32 ch = static_cast<gsr::u32>(std::max<LONG>(240, crc.bottom - crc.top));
+                    engine.resize(cw, ch);
+                } else {
+                    engine.resize(static_cast<gsr::u32>(want_w), static_cast<gsr::u32>(want_h));
+                }
             } else if (want_w != state.applied_width || want_h != state.applied_height) {
                 state.applied_width = want_w;
                 state.applied_height = want_h;

@@ -59,6 +59,7 @@ private:
     u32 last_acked_reliable_seq_ = 0;
     u32 in_reliable_seq_ = 0;
     f64 reliable_send_time_ = 0.0;
+    bool needs_ack_ = false;
     std::vector<u8> inflight_reliable_;
     std::deque<std::vector<u8>> pending_reliable_;
     std::vector<u8> unreliable_buf_;
@@ -72,6 +73,7 @@ private:
     bool has_reasm_completed_ = false;
     u32 reasm_pkt_count_ = 0;
     u64 reasm_pkt_bytes_ = 0;
+    f64 reasm_start_time_ = 0.0;
     std::vector<std::vector<u8>> reasm_parts_;
 
     std::array<SentRecord, 64> sent_history_{};

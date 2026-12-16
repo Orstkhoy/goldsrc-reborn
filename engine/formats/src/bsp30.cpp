@@ -1492,9 +1492,9 @@ bool BspPvsData::build_visible_geometry(
         Vec3 center_yup{};
         std::vector<u32> indices;
     };
-    std::vector<std::vector<u32>> buckets(texture_count);
+    std::vector<std::vector<u32>> opaque_buckets(texture_count);
+    std::vector<std::vector<u32>> cutout_buckets(texture_count);
     std::vector<bool> bucket_sky(texture_count, false);
-    std::vector<bool> bucket_alpha_masked(texture_count, false);
     std::vector<PvsTransBucket> trans_buckets;
 
     for (std::size_t fi = 0; fi < face_spans.size(); ++fi) {
@@ -1532,30 +1532,44 @@ bool BspPvsData::build_visible_geometry(
             );
             continue;
         }
-        auto& b = buckets[span.texture_index];
-        b.insert(
-            b.end(),
+        auto& dst = span.alpha_masked
+            ? cutout_buckets[span.texture_index]
+            : opaque_buckets[span.texture_index];
+        dst.insert(
+            dst.end(),
             face_indices.begin() + static_cast<std::ptrdiff_t>(first_idx),
             face_indices.begin() + static_cast<std::ptrdiff_t>(first_idx + idx_count)
         );
         if (span.is_sky) bucket_sky[span.texture_index] = true;
-        if (span.alpha_masked) bucket_alpha_masked[span.texture_index] = true;
     }
 
     out_indices.clear();
     out_batches.clear();
     for (u32 ti = 0; ti < texture_count; ++ti) {
-        if (buckets[ti].empty()) continue;
-        BspDrawBatch batch{};
-        batch.texture_index = ti;
-        batch.first_index = static_cast<u32>(out_indices.size());
-        batch.index_count = static_cast<u32>(buckets[ti].size());
-        batch.alpha_masked = bucket_alpha_masked[ti];
-        batch.is_sky = bucket_sky[ti];
-        batch.blend_mode = 0u;
-        batch.alpha = 1.0f;
-        out_indices.insert(out_indices.end(), buckets[ti].begin(), buckets[ti].end());
-        out_batches.push_back(batch);
+        if (!opaque_buckets[ti].empty()) {
+            BspDrawBatch batch{};
+            batch.texture_index = ti;
+            batch.first_index = static_cast<u32>(out_indices.size());
+            batch.index_count = static_cast<u32>(opaque_buckets[ti].size());
+            batch.alpha_masked = false;
+            batch.is_sky = bucket_sky[ti];
+            batch.blend_mode = 0u;
+            batch.alpha = 1.0f;
+            out_indices.insert(out_indices.end(), opaque_buckets[ti].begin(), opaque_buckets[ti].end());
+            out_batches.push_back(batch);
+        }
+        if (!cutout_buckets[ti].empty()) {
+            BspDrawBatch batch{};
+            batch.texture_index = ti;
+            batch.first_index = static_cast<u32>(out_indices.size());
+            batch.index_count = static_cast<u32>(cutout_buckets[ti].size());
+            batch.alpha_masked = true;
+            batch.is_sky = bucket_sky[ti];
+            batch.blend_mode = 0u;
+            batch.alpha = 1.0f;
+            out_indices.insert(out_indices.end(), cutout_buckets[ti].begin(), cutout_buckets[ti].end());
+            out_batches.push_back(batch);
+        }
     }
     for (const auto& tb : trans_buckets) {
         if (tb.indices.empty()) continue;

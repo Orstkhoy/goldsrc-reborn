@@ -1054,4 +1054,40 @@ bool WorldSimulation::damage_entity(i32 entity_id, f32 damage) {
     return false;
 }
 
+bool WorldSimulation::trigger_nearby_use(Vec3 actor_origin_goldsrc, f32 max_dist) {
+    const f32 max_d2 = std::max(16.0f, max_dist) * std::max(16.0f, max_dist);
+    BrushEntity* best = nullptr;
+    f32 best_d2 = max_d2;
+    for (auto& ent : entities_) {
+        if (ent.killed || ent.cooldown > 0.0f) continue;
+        if (ent.kind != BrushEntityKind::Door &&
+            ent.kind != BrushEntityKind::DoorRotating &&
+            ent.kind != BrushEntityKind::Platform &&
+            ent.kind != BrushEntityKind::Button &&
+            ent.kind != BrushEntityKind::RotButton) {
+            continue;
+        }
+        if (ent.state != MoverState::Closed) continue;
+        if (!is_master_triggered(ent.master)) continue;
+        Vec3 emin{}, emax{};
+        entity_world_aabb(ent, emin, emax);
+        const f32 cx = std::clamp(actor_origin_goldsrc.x, emin.x, emax.x);
+        const f32 cy = std::clamp(actor_origin_goldsrc.y, emin.y, emax.y);
+        const f32 cz = std::clamp(actor_origin_goldsrc.z, emin.z, emax.z);
+        const f32 dx = actor_origin_goldsrc.x - cx;
+        const f32 dy = actor_origin_goldsrc.y - cy;
+        const f32 dz = actor_origin_goldsrc.z - cz;
+        const f32 d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 <= best_d2) {
+            best_d2 = d2;
+            best = &ent;
+        }
+    }
+    if (best != nullptr) {
+        activate_entity(*best);
+        return true;
+    }
+    return false;
+}
+
 } // namespace gsr::world

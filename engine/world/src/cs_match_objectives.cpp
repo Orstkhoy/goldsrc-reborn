@@ -29,6 +29,14 @@ void CsMatchSystem::clear() {
     ct_spawns_.clear();
     t_spawns_.clear();
     extra_nav_seeds_.clear();
+    nav_teleports_.clear();
+    nav_platforms_.clear();
+    last_nav_col_ = nullptr;
+    path_solves_this_tick_ = 0u;
+    path_solve_rr_cursor_ = 0u;
+    in_step_bots_ = false;
+    prev_bounty_active_ = false;
+    prev_bounty_target_id_ = -1;
     dm_spawn_cursor_ = 0u;
     hostages_.clear();
     dropped_weapons_.clear();
@@ -147,6 +155,14 @@ void CsMatchSystem::load_from_bsp_entities(
         return false;
     };
 
+    std::unordered_map<std::string, Vec3> teleport_targets;
+    struct PendingTeleportTrigger {
+        Vec3 mins_g{};
+        Vec3 maxs_g{};
+        std::string target;
+    };
+    std::vector<PendingTeleportTrigger> pending_teleports;
+
     i32 next_hostage_id = 0;
     for (const auto& ent : entities) {
         const std::string cls = to_lower_ascii(ent.classname);
@@ -257,20 +273,63 @@ void CsMatchSystem::load_from_bsp_entities(
             Vec3 org{};
             if (parse_vec3(get_kv_str(ent.kv, "origin"), org)) {
                 extra_nav_seeds_.push_back(org);
+                if (cls == "info_teleport_destination") {
+                    const std::string tname = to_lower_ascii(get_kv_str(ent.kv, "targetname"));
+                    if (!tname.empty()) {
+                        teleport_targets[tname] = org;
+                    }
+                }
             }
-        } else if (cls == "func_plat" || cls == "func_platrot") {
-            Vec3 mins{};
-            Vec3 maxs{};
-            if (extract_brush_volume(ent, 64.0f, mins, maxs)) {
-                const f32 cx = 0.5f * (mins.x + maxs.x);
-                const f32 cy = 0.5f * (mins.y + maxs.y);
-                const f32 height_kv = get_kv_float(ent.kv, "height", 0.0f);
-                const f32 travel = (height_kv > 1.0f)
-                    ? height_kv
-                    : std::max(16.0f, (maxs.z - mins.z) - 8.0f);
-                extra_nav_seeds_.push_back({cx, cy, maxs.z + 38.0f});
-                extra_nav_seeds_.push_back({cx, cy, maxs.z + travel + 38.0f});
+        } else if (cls == "trigger_teleport") {
+            Vec3 mins{}, maxs{};
+            const std::string tgt = to_lower_ascii(get_kv_str(ent.kv, "target"));
+            if (!tgt.empty() && extract_brush_volume(ent, 48.0f, mins, maxs)) {
+                pending_teleports.push_back({mins, maxs, tgt});
             }
+        } else if (cls == "func_plat" || cls == "func_platrot" || cls == "func_door") {
+            Vec3 mins{}, maxs{};
+            if (extract_brush_volume(ent, 48.0f, mins, maxs)) {
+                const f32 brush_h = std::max(16.0f, maxs.z - mins.z);
+                f32 travel_h = get_kv_float(ent.kv, "height", 0.0f);
+                if (cls == "func_door") {
+                    const std::string ang_s = get_kv_str(ent.kv, "angles");
+                    Vec3 ang{};
+                    const f32 lip = get_kv_float(ent.kv, "lip", 0.0f);
+                    if (parse_vec3(ang_s, ang) && std::abs(ang.x) >= 80.0f) {
+                        travel_h = (ang.x < 0.0f) ? (brush_h - lip) : -(brush_h - lip);
+                    } else {
+                        const int move_ang = get_kv_int(ent.kv, "angle", 0);
+                        if (move_ang == -1) travel_h = brush_h - lip;
+                        else if (move_ang == -2) travel_h = -(brush_h - lip);
+                    }
+                } else if (std::abs(travel_h) < 1.0f) {
+                    const f32 lip = get_kv_float(ent.kv, "lip", 8.0f);
+                    travel_h = brush_h - lip;
+                }
+                if (std::abs(travel_h) > 54.0f) {
+                    const f32 cx = 0.5f * (mins.x + maxs.x);
+                    const f32 cy = 0.5f * (mins.y + maxs.y);
+                    const f32 deck_rest_z = maxs.z + 36.0f;
+                    const f32 deck_alt_z = (cls == "func_plat" || cls == "func_platrot")
+                        ? (deck_rest_z - std::abs(travel_h))
+                        : (deck_rest_z + travel_h);
+                    ai::NavPlatformLink pl{};
+                    pl.mins_g = mins;
+                    pl.maxs_g = maxs;
+                    pl.bottom_pos_g = {cx, cy, std::min(deck_rest_z, deck_alt_z)};
+                    pl.top_pos_g = {cx, cy, std::max(deck_rest_z, deck_alt_z)};
+                    nav_platforms_.push_back(pl);
+                    extra_nav_seeds_.push_back(pl.bottom_pos_g);
+                    extra_nav_seeds_.push_back(pl.top_pos_g);
+                }
+            }
+        }
+    }
+
+    for (const auto& pt : pending_teleports) {
+        const auto it = teleport_targets.find(pt.target);
+        if (it != teleport_targets.end()) {
+            nav_teleports_.push_back(ai::NavTeleportLink{pt.mins_g, pt.maxs_g, it->second});
         }
     }
 }
@@ -810,7 +869,8 @@ void CsMatchSystem::step_grenades(
     Vec3 player_fwd_g,
     f32 dt,
     CsMatchEvents& out_events,
-    bool friendly_fire
+    bool friendly_fire,
+    u8 player_team
 ) {
     const f32 safe_dt = std::clamp(std::isfinite(dt) ? dt : 0.0f, 0.0f, 0.1f);
     if (safe_dt <= 0.0f || grenades_.empty()) {
@@ -877,9 +937,15 @@ void CsMatchSystem::step_grenades(
         if (g.kind == CsGrenade::Kind::HE) {
             push_sound(out_events, "weapons/explode3.wav", g.pos_g, 1.0f, true);
             out_events.he_explosion_positions_g.push_back(g.pos_g);
-            alert_sound(g.pos_g, g.owner_team, 1100.0f);
+            emit_ai_sound(&col, ai::SoundEvent{
+                g.pos_g, g.owner_bot_id >= 0 ? g.owner_bot_id : 0, g.owner_team,
+                ai::SoundKind::Explosion, 1400.0f, ai_sim_time_s_
+            });
 
-            // Damage local player
+            // Damage local player (respect friendly_fire when thrown by a teammate bot!)
+            const bool skip_teammate_player =
+                !friendly_fire && !deathmatch_ffa_ && g.owner_bot_id >= 0 &&
+                player_team != kCsTeamNone && g.owner_team == player_team;
             const f32 p_dist = vec_dist(player_eye_g, g.pos_g);
             if (p_dist < kHeBlastRadius) {
                 f32 falloff = 1.0f - (p_dist / kHeBlastRadius);
@@ -887,7 +953,7 @@ void CsMatchSystem::step_grenades(
                     falloff *= 0.35f;
                 }
                 const f32 dmg = kHeMaxDamage * falloff;
-                if (dmg > 1.0f) {
+                if (dmg > 1.0f && !skip_teammate_player) {
                     out_events.player_damaged = true;
                     out_events.player_damage += dmg;
                     out_events.player_armor_penetration = 0.65f;
@@ -931,7 +997,8 @@ void CsMatchSystem::step_grenades(
                     const f32 dmg = kHeMaxDamage * falloff;
                     if (dmg > 1.0f) {
                         const bool killed = damage_bot(
-                            bot.id, dmg, false, killer_label, "HE Grenade", out_events, 0.65f, g.owner_team, &col, "weapon_hegrenade"
+                            bot.id, dmg, false, killer_label, "HE Grenade", out_events, 0.65f, g.owner_team, &col, "weapon_hegrenade",
+                            g.owner_bot_id >= 0 ? g.owner_bot_id : 0, g.pos_g
                         );
                         if (killed) {
                             if (g.owner_bot_id >= 0) {
@@ -996,7 +1063,12 @@ void CsMatchSystem::step_grenades(
                 }
             }
 
-            // Blind nearby bots with LOS
+            emit_ai_sound(&col, ai::SoundEvent{
+                g.pos_g, g.owner_bot_id >= 0 ? g.owner_bot_id : 0, g.owner_team,
+                ai::SoundKind::Explosion, 1100.0f, ai_sim_time_s_
+            });
+
+            // Blind nearby bots with LOS & 3D view_dot angle attenuation (bots turned away aren't full-blinded!)
             for (auto& bot : bots_) {
                 if (!bot.alive) {
                     continue;
@@ -1004,8 +1076,27 @@ void CsMatchSystem::step_grenades(
                 const Vec3 bot_eye{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z + kEyeHeightOffset};
                 const f32 d = vec_dist(bot_eye, g.pos_g);
                 if (d < 1200.0f && has_line_of_sight(col, g.pos_g, bot_eye)) {
-                    const f32 factor = std::clamp(1.0f - (d / 1200.0f), 0.15f, 1.0f);
-                    bot.blind_timer = std::max(bot.blind_timer, 1.5f + factor * 3.0f);
+                    const Vec3 to_flash = math::normalize(math::sub(g.pos_g, bot_eye));
+                    const f32 pitch_rad = -bot.ai_agent.motor().pitch_deg() * (math::kPi / 180.0f);
+                    const Vec3 bot_fwd = math::normalize(Vec3{
+                        std::cos(pitch_rad) * std::cos(bot.yaw_rad),
+                        std::cos(pitch_rad) * std::sin(bot.yaw_rad),
+                        std::sin(pitch_rad)
+                    });
+                    const f32 view_dot = math::dot(bot_fwd, to_flash);
+                    const f32 dist_factor = std::clamp(1.0f - (d / 1200.0f), 0.10f, 1.0f);
+                    if (view_dot < -0.15f) {
+                        // Facing away: brief peripheral flash only when very close
+                        if (d < 360.0f) {
+                            bot.blind_timer = std::max(bot.blind_timer, 0.35f * dist_factor);
+                        }
+                    } else {
+                        const f32 angle_factor = (view_dot >= 0.35f) ? 1.0f : 0.45f;
+                        const f32 eff = dist_factor * angle_factor;
+                        if (eff > 0.08f) {
+                            bot.blind_timer = std::max(bot.blind_timer, (0.8f + eff * 3.4f) * angle_factor);
+                        }
+                    }
                 }
             }
 

@@ -220,6 +220,11 @@ void Console::register_command(std::string name, CommandCallback callback, std::
     commands_[key] = CommandEntry{std::move(callback), std::move(description)};
 }
 
+bool Console::has_command(std::string_view name) const {
+    std::scoped_lock lock(mutex_);
+    return commands_.find(to_lower(name)) != commands_.end();
+}
+
 CVar* Console::find_cvar(std::string_view name) {
     std::scoped_lock lock(mutex_);
     const auto it = cvars_.find(to_lower(name));
@@ -382,7 +387,7 @@ bool Console::execute_line(std::string_view line) {
 }
 
 u32 Console::execute_config(std::string_view cfg_text) {
-    std::scoped_lock lock(mutex_);
+    std::unique_lock<std::recursive_mutex> lock(mutex_);
     if (exec_depth_ >= kMaxExecDepth) {
         print("Console execution depth limit exceeded");
         return 0;
@@ -398,7 +403,12 @@ u32 Console::execute_config(std::string_view cfg_text) {
         if (!line.empty() && line.back() == '\r') {
             line.remove_suffix(1);
         }
-        if (execute_line(line)) {
+        bool ok = false;
+        {
+            UnlockGuard unlock_guard(lock);
+            ok = execute_line(line);
+        }
+        if (ok) {
             ++executed;
         }
         start = end + 1;

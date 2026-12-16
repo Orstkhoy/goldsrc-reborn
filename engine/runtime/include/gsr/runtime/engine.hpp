@@ -213,12 +213,12 @@ public:
     [[nodiscard]] static std::vector<InstalledModInfo> discover_installed_mods(const std::filesystem::path& root_or_mod_dir);
     [[nodiscard]] static std::filesystem::path discover_steam_halflife_root();
     [[nodiscard]] std::string active_backend_display_name() const;
-    [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.10.2.2") const;
-    [[nodiscard]] std::filesystem::path capture_bug_report(std::string_view summary = {}, std::string_view version_label = "v0.10.2.2") const;
+    [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.10.2.3") const;
+    [[nodiscard]] std::filesystem::path capture_bug_report(std::string_view summary = {}, std::string_view version_label = "v0.10.2.3") const;
     // v0.9.6.2: Resolves ordered MDL candidate paths for a remote multiplayer player
     [[nodiscard]] static std::vector<std::string> resolve_remote_player_model_candidates(
         bool is_cs_mode, net::TeamId team, u8 slot, std::string_view requested_model);
-    [[nodiscard]] std::string build_github_bug_url(std::string_view summary = {}, std::string_view version_label = "v0.10.2.2") const;
+    [[nodiscard]] std::string build_github_bug_url(std::string_view summary = {}, std::string_view version_label = "v0.10.2.3") const;
     [[nodiscard]] SpectatorCamMode spectator_cam_mode() const noexcept { return spec_cam_mode_; }
     void cycle_spectator_cam_mode() noexcept;
     void cycle_spectator_target(int delta) noexcept;
@@ -331,6 +331,7 @@ private:
     void upload_active_viewmodel();
     void update_viewmodel_animation();
     void ensure_remote_player_model_loaded();
+    void poll_async_dns_connect();
     void update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect);
     void spawn_impact_sparks(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, int count);
     void spawn_bullet_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc);
@@ -631,6 +632,21 @@ private:
     std::deque<QueuedVoiceClip> sentence_queue_;
     f32 sentence_wait_timer_ = 0.0f;
     bool has_suit_ = true;
+
+    int alias_exec_depth_ = 0;
+    u32 vm_cached_seq_ = ~0u;
+    i32 vm_cached_qframe_ = -1;
+    bool vm_cached_mirror_ = false;
+    int vm_cached_rot_mode_ = -1;
+
+    struct AsyncDnsState {
+        std::mutex mu;
+        bool done = false;
+        std::optional<net::NetAddress> addr;
+        std::string address_text;
+        std::string password;
+    };
+    std::shared_ptr<AsyncDnsState> async_dns_;
 
     std::mutex asset_mutex_;
     std::unordered_map<std::string, formats::DecodedTexture> registered_wad_textures_;

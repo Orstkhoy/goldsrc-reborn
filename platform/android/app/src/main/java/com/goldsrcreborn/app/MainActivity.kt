@@ -264,6 +264,8 @@ class MainActivity : ComponentActivity(), NativeEngineBridge {
 
     override fun onDestroy() {
         voiceManager.stop()
+        gamepadHandler.reset()
+        viewModel.detachEngine(this)
         super.onDestroy()
     }
 

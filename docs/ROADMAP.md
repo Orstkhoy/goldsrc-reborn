@@ -65,6 +65,7 @@ Detailed per-release changelogs and fixed issue links are maintained in [**`../C
 
 | Version | Focus & Key Shipped Capabilities |
 | :--- | :--- |
+| **`v0.10.2.3`** | Full-engine architecture hardening across Core/Formats/Physics/Audio/UI, 5-stage RHI/shader pass parity, Smart Bot perception & customization (`#42`), netcode/runtime stability, and Windows/Desktop/Android host fixes |
 | **`v0.10.2.2`** | Windows launcher in-process relaunch & `--game=valve` direct launch (`#36`), ceiling-aware indoor & walkable-glass `NavGraph` (`#40`), and tracked Tau Cannon / Gluon Gun loop teardown (`#41`) |
 | **`v0.10.2.1`** | Windows Direct FFI ABI fix + `--self-test` + `check_ffi_abi.py`, CS coalition isolation (`#32`), DX12/BSP30 black shadowed lightmap fix (`#33`), `sprites/hud.txt` `d_*` kill log (`#34`), and HL1 DM / bot-kill `TAB` scoreboard (`#35`) |
 | **`v0.10.2`** | `NavSectorCallout` map learning, `SquadBlackboard` death memory & `Trade` double-peeks, CS utility lineups, HL1 DM item timers/bunker rush/satchel traps, `bot_debug 1/2/3` Brain Inspector, static MSVC CRT & Launcher Bots tabs |

@@ -31,8 +31,15 @@ public:
     CVar& register_cvar(std::string name, std::string default_val, std::string description = {});
     void register_command(std::string name, CommandCallback callback, std::string description = {});
 
+    [[nodiscard]] bool has_command(std::string_view name) const;
     [[nodiscard]] CVar* find_cvar(std::string_view name);
     [[nodiscard]] const CVar* find_cvar(std::string_view name) const;
+
+    template <typename Fn>
+    decltype(auto) with_cvar_map(Fn&& fn) const {
+        std::scoped_lock lock(mutex_);
+        return fn(cvars_);
+    }
 
     bool set_cvar(std::string_view name, std::string_view value);
     [[nodiscard]] f32 get_float(std::string_view name, f32 fallback = 0.0f) const;

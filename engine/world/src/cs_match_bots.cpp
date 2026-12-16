@@ -24,37 +24,62 @@ void CsMatchSystem::move_actor_with_collision(
     Vec3 wish_dir_xy,
     f32 speed,
     const physics::BspCollisionWorld& col,
-    f32 dt
+    f32 dt,
+    bool use_crouch_hull,
+    bool on_ladder,
+    f32 ladder_vel_z
 ) const noexcept {
     vel_g.x = wish_dir_xy.x * speed;
     vel_g.y = wish_dir_xy.y * speed;
-    vel_g.z -= kGravityGoldSrc * dt;
+    if (on_ladder) {
+        vel_g.z = ladder_vel_z;
+    } else {
+        vel_g.z -= kGravityGoldSrc * dt;
+    }
 
     if (!col.valid()) {
         pos_g.x += vel_g.x * dt;
         pos_g.y += vel_g.y * dt;
-        vel_g.z = 0.0f;
+        if (on_ladder) {
+            pos_g.z += vel_g.z * dt;
+        } else {
+            vel_g.z = 0.0f;
+        }
+        return;
+    }
+
+    // pos_g stores Hull-1 center (feet + 36u). When crouching through Hull-3 (-18..+18) vents,
+    // shift physical hull center down by 18u during BSP traces and restore +18u afterward!
+    const u32 hull = use_crouch_hull ? 3u : 1u;
+    const f32 z_shift = use_crouch_hull ? -18.0f : 0.0f;
+    Vec3 phys_p{pos_g.x, pos_g.y, pos_g.z + z_shift};
+
+    if (on_ladder) {
+        const Vec3 climb_end{phys_p.x + vel_g.x * dt, phys_p.y + vel_g.y * dt, phys_p.z + vel_g.z * dt};
+        const physics::TraceResult ltr = col.trace_hull(phys_p, climb_end, hull);
+        if (!ltr.all_solid) {
+            phys_p = ltr.end_pos;
+        }
+        pos_g = {phys_p.x, phys_p.y, phys_p.z - z_shift};
         return;
     }
 
     // Horizontal move with step-up (18u) and wall slide
-    const Vec3 horiz_end{pos_g.x + vel_g.x * dt, pos_g.y + vel_g.y * dt, pos_g.z};
-    const physics::TraceResult tr = col.trace_hull(pos_g, horiz_end, 1u);
+    const Vec3 horiz_end{phys_p.x + vel_g.x * dt, phys_p.y + vel_g.y * dt, phys_p.z};
+    const physics::TraceResult tr = col.trace_hull(phys_p, horiz_end, hull);
     if (tr.fraction >= 0.99f && !tr.all_solid) {
-        pos_g = tr.end_pos;
+        phys_p = tr.end_pos;
     } else {
-        // Attempt step-up
-        const Vec3 up_pos{pos_g.x, pos_g.y, pos_g.z + kStepHeight};
-        const physics::TraceResult up_tr = col.trace_hull(pos_g, up_pos, 1u);
+        const Vec3 up_pos{phys_p.x, phys_p.y, phys_p.z + kStepHeight};
+        const physics::TraceResult up_tr = col.trace_hull(phys_p, up_pos, hull);
         const Vec3 step_end{up_tr.end_pos.x + vel_g.x * dt, up_tr.end_pos.y + vel_g.y * dt, up_tr.end_pos.z};
-        const physics::TraceResult step_tr = col.trace_hull(up_tr.end_pos, step_end, 1u);
+        const physics::TraceResult step_tr = col.trace_hull(up_tr.end_pos, step_end, hull);
         if (step_tr.fraction > tr.fraction + 0.05f && !step_tr.all_solid) {
             const Vec3 down_end{step_tr.end_pos.x, step_tr.end_pos.y, step_tr.end_pos.z - kStepHeight - 2.0f};
-            const physics::TraceResult down_tr = col.trace_hull(step_tr.end_pos, down_end, 1u);
-            pos_g = down_tr.end_pos;
+            const physics::TraceResult down_tr = col.trace_hull(step_tr.end_pos, down_end, hull);
+            phys_p = down_tr.end_pos;
         } else {
-            // 2-pass wall slide so bots glide smoothly off 90-degree corners instead of snagging (#31)
-            pos_g = tr.end_pos;
+            phys_p = tr.end_pos;
             f32 remain = (1.0f - tr.fraction) * dt;
             Vec3 cur_vel{vel_g.x, vel_g.y, 0.0f};
             Vec3 hit_n = tr.plane_normal;
@@ -62,10 +87,10 @@ void CsMatchSystem::move_actor_with_collision(
                 const f32 vn = cur_vel.x * hit_n.x + cur_vel.y * hit_n.y;
                 cur_vel.x -= hit_n.x * vn;
                 cur_vel.y -= hit_n.y * vn;
-                const Vec3 slide_end{pos_g.x + cur_vel.x * remain, pos_g.y + cur_vel.y * remain, pos_g.z};
-                const physics::TraceResult slide_tr = col.trace_hull(pos_g, slide_end, 1u);
+                const Vec3 slide_end{phys_p.x + cur_vel.x * remain, phys_p.y + cur_vel.y * remain, phys_p.z};
+                const physics::TraceResult slide_tr = col.trace_hull(phys_p, slide_end, hull);
                 if (!slide_tr.all_solid) {
-                    pos_g = slide_tr.end_pos;
+                    phys_p = slide_tr.end_pos;
                 }
                 if (slide_tr.fraction >= 0.99f || slide_tr.all_solid) {
                     break;
@@ -76,20 +101,20 @@ void CsMatchSystem::move_actor_with_collision(
         }
     }
 
-    // Gravity / jump arc / floor snap (do not clamp upward jump velocity into the floor!)
     const f32 snap_down = (vel_g.z > 10.0f) ? 0.0f : 2.0f;
-    const Vec3 vert_end{pos_g.x, pos_g.y, pos_g.z + vel_g.z * dt - snap_down};
-    const physics::TraceResult floor_tr = col.trace_hull(pos_g, vert_end, 1u);
+    const Vec3 vert_end{phys_p.x, phys_p.y, phys_p.z + vel_g.z * dt - snap_down};
+    const physics::TraceResult floor_tr = col.trace_hull(phys_p, vert_end, hull);
     if (!floor_tr.all_solid) {
-        pos_g = floor_tr.end_pos;
+        phys_p = floor_tr.end_pos;
         if (floor_tr.fraction < 1.0f) {
             if (vel_g.z <= 0.0f && floor_tr.plane_normal.z > 0.7f) {
                 vel_g.z = 0.0f;
             } else if (vel_g.z > 0.0f && floor_tr.plane_normal.z < -0.5f) {
-                vel_g.z = 0.0f; // Hit ceiling
+                vel_g.z = 0.0f;
             }
         }
     }
+    pos_g = {phys_p.x, phys_p.y, phys_p.z - z_shift};
 }
 
 void CsMatchSystem::drop_bot_gear(CsBot& bot, const physics::BspCollisionWorld* col) {
@@ -293,9 +318,22 @@ void CsMatchSystem::step_bots(
                 bot.cached_enemy_is_player = false;
                 bot.cached_enemy_bot_id = -1;
                 bot.nav_path.clear();
+                bot.nav_waypoints.clear();
                 bot.nav_path_idx = 0u;
+                bot.repath_pending = false;
+                bot.force_repath_pending = false;
+                bot.coalition_goal_lock_timer = 0.0f;
+                bot.active_satchels = 0;
+                disarm_bot_satchels(bot.id);
                 bot.pos_g = pick_dm_spawn(bot.pos_g, bot.yaw_rad);
                 bot.last_pos_g = bot.pos_g;
+                {
+                    const i8 saved_m = bot.ai_agent.personality().morale;
+                    bot.ai_agent.reset(bot.yaw_rad * (180.0f / math::kPi));
+                    bot.ai_agent.personality().morale = saved_m;
+                    if (settings_.bot_aggression >= 0.0f) bot.ai_agent.personality().aggression = settings_.bot_aggression;
+                    if (settings_.bot_teamwork >= 0.0f) bot.ai_agent.personality().teamwork = settings_.bot_teamwork;
+                }
                 equip_bot_for_round(bot);
                 assign_bot_goal(bot, pick_bot_goal(bot), true);
             }
@@ -361,10 +399,15 @@ void CsMatchSystem::step_bots(
         ai_targets.push_back(bv);
     }
 
+    if (col.valid()) {
+        last_nav_col_ = &col;
+    }
+
     // HL1 Deathmatch ONLY: Anti-Snowball Bounty Coalition against a dominant top fragger.
     // Strictly disabled in Counter-Strike (!deathmatch_ffa_) and non-HL1 DM modes (#32).
     i32 active_bounty_id = -1;
     f32 coalition_truce = 1.0f;
+    bool bounty_just_activated = false;
     if (deathmatch_ffa_ && bounty_coalition_enabled_) {
         ai::BountyCoalitionConfig bcfg{};
         if (ai_squads_[0].update_dm_bounty_coalition(ai_targets, ai_sim_time_s_, bcfg)) {
@@ -381,11 +424,14 @@ void CsMatchSystem::step_bots(
         if (ai_squads_[0].bounty().active) {
             active_bounty_id = ai_squads_[0].bounty().target_entity_id;
             coalition_truce = bcfg.truce_aggro_scale;
+            bounty_just_activated = (!prev_bounty_active_ || prev_bounty_target_id_ != active_bounty_id);
         }
     } else {
         ai_squads_[0].clear_bounty();
         ai_squads_[1].clear_bounty();
     }
+    prev_bounty_active_ = (active_bounty_id >= 0);
+    prev_bounty_target_id_ = active_bounty_id;
 
     // bot_freeze: freeze movement while allowing human-like spring aim tracking!
     if (settings_.bot_freeze) {
@@ -402,7 +448,7 @@ void CsMatchSystem::step_bots(
             if (const auto* tm = bot.ai_agent.perception().select_primary_target(ai_sim_time_s_)) {
                 bot.ai_agent.motor().step_aim(
                     bot.ai_agent.personality(), eye,
-                    {tm->last_known_pos_g.x, tm->last_known_pos_g.y, tm->last_known_pos_g.z + 42.0f},
+                    {tm->last_known_pos_g.x, tm->last_known_pos_g.y, tm->last_known_pos_g.z + 14.0f},
                     0.0f, 0.0f, safe_dt, bot.ai_agent.rng_state()
                 );
                 bot.yaw_rad = bot.ai_agent.motor().yaw_deg() * (math::kPi / 180.0f);
@@ -436,6 +482,26 @@ void CsMatchSystem::step_bots(
     const f32 hs_rate = kHeadshotRate[diff_idx];
     const f32 rof_scale = kFireRateScale[diff_idx];
     const f32 crouch_chance = kCrouchChance[diff_idx];
+
+    struct StepBotsBudgetScope {
+        bool& flag;
+        u32& solves;
+        ~StepBotsBudgetScope() { flag = false; solves = 0u; }
+    } budget_scope{in_step_bots_, path_solves_this_tick_};
+    in_step_bots_ = true;
+    path_solves_this_tick_ = 0u;
+
+    // Drain up to 3 deferred A* path solves round-robin before stepping movement (Top-10 Opt #3)
+    if (!bots_.empty()) {
+        for (std::size_t k = 0; k < bots_.size() && path_solves_this_tick_ < 3u; ++k) {
+            const std::size_t rri = (path_solve_rr_cursor_ + k) % bots_.size();
+            if (bots_[rri].alive && bots_[rri].repath_pending) {
+                ++path_solves_this_tick_;
+                execute_bot_repath(bots_[rri]);
+                path_solve_rr_cursor_ = (rri + 1u) % bots_.size();
+            }
+        }
+    }
 
     for (std::size_t i = 0; i < bots_.size(); ++i) {
         CsBot& bot = bots_[i];
@@ -473,6 +539,9 @@ void CsMatchSystem::step_bots(
         if (bot.coalition_clear_timer > 0.0f) {
             bot.coalition_clear_timer = std::max(0.0f, bot.coalition_clear_timer - safe_dt);
         }
+        if (bot.coalition_goal_lock_timer > 0.0f) {
+            bot.coalition_goal_lock_timer = std::max(0.0f, bot.coalition_goal_lock_timer - safe_dt);
+        }
         if (bot.investigate_timer > 0.0f) {
             bot.investigate_timer = std::max(0.0f, bot.investigate_timer - safe_dt);
         }
@@ -490,109 +559,106 @@ void CsMatchSystem::step_bots(
             }
         }
 
-        const Vec3 bot_eye{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z + kEyeHeightOffset};
-        if (bot.blind_timer <= 0.0f) {
-            bot.ai_agent.perception().update_vision(
-                ai_world, bot.ai_agent.personality(), bot.id, bot.team, deathmatch_ffa_,
-                bot_eye, bot.ai_agent.motor().yaw_deg(), bot.ai_agent.motor().pitch_deg(),
-                ai_targets, safe_dt, active_bounty_id, coalition_truce
-            );
-        }
-
-        // 1. Staggered target acquisition (~13 Hz LOS scan; live cached tracking between scans)
+        // 1. Unified 10 Hz staggered PerceptionSystem vision (strict forward elliptical FOV — fixes #42 rear-vision bug!)
+        const f32 eye_z_off = bot.crouching ? 12.0f : kEyeHeightOffset;
+        const Vec3 bot_eye{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z + eye_z_off};
         bool has_enemy = false;
         bool enemy_is_player = false;
+        bool enemy_crouched = false;
         i32 enemy_bot_id = -1;
         Vec3 enemy_pos{};
         const f32 max_sight_range = std::min(wstats.max_range, kBotMaxSightRange);
         f32 best_enemy_dist = max_sight_range;
+        const bool coalition_member = (deathmatch_ffa_ && active_bounty_id >= 0 && bot.id != active_bounty_id);
+        const u8 sq_slot_early = (bot.team == kCsTeamCT && !deathmatch_ffa_) ? 1u : 0u;
 
         if (bot.blind_timer > 0.0f) {
             bot.cached_enemy_visible = false;
             bot.cached_enemy_is_player = false;
             bot.cached_enemy_bot_id = -1;
-        } else if (bot.los_check_timer <= 0.0f) {
-            bot.los_check_timer = kBotLosCheckIntervalS;
+        } else {
+            if (bot.los_check_timer <= 0.0f) {
+                static constexpr f32 kVisionStepS = 0.095f;
+                bot.los_check_timer = kVisionStepS;
+                const f32 vis_dt = std::max(safe_dt, kVisionStepS);
+                const f32 look_yaw_deg = bot.yaw_rad * (180.0f / math::kPi);
+                bot.ai_agent.perception().update_vision(
+                    ai_world, bot.ai_agent.personality(), bot.id, bot.team, deathmatch_ffa_,
+                    bot_eye, look_yaw_deg, bot.ai_agent.motor().pitch_deg(),
+                    ai_targets, vis_dt, active_bounty_id, coalition_truce
+                );
 
-            const bool coalition_member = (deathmatch_ffa_ && active_bounty_id >= 0 && bot.id != active_bounty_id);
-            if (player_alive && (!coalition_member || active_bounty_id == 0) &&
-                (deathmatch_ffa_ || (player_team != kCsTeamNone && player_team != bot.team))) {
-                const f32 dist_sq = vec_len_sq(math::sub(bot_eye, player_eye_g));
-                if (dist_sq <= kBotMaxSightRangeSq && dist_sq < best_enemy_dist * best_enemy_dist &&
-                    !is_line_blocked_by_smoke(bot_eye, player_eye_g) &&
-                    has_line_of_sight(col, bot_eye, player_eye_g)) {
-                    best_enemy_dist = std::sqrt(dist_sq);
-                    has_enemy = true;
-                    enemy_is_player = true;
-                    enemy_bot_id = -1;
-                    enemy_pos = player_pos_g;
+                // Ingest shared squad radio / coalition LKP reports into non-visible awareness
+                std::array<ai::SquadThreatRecord, ai::SquadBlackboard::kMaxThreats> shared_threats{};
+                const std::size_t n_shared = ai_squads_[sq_slot_early].collect_deliverable_threats(ai_sim_time_s_, shared_threats);
+                for (std::size_t sti = 0; sti < n_shared; ++sti) {
+                    if (shared_threats[sti].reporter_id == bot.id) continue;
+                    if (coalition_member && shared_threats[sti].target_entity_id != active_bounty_id) continue;
+                    bot.ai_agent.perception().ingest_shared_threat(
+                        shared_threats[sti].target_entity_id,
+                        0u,
+                        shared_threats[sti].pos_g,
+                        shared_threats[sti].report_time_s,
+                        0.55f
+                    );
                 }
             }
 
-            for (const auto& other : bots_) {
-                if (!other.alive || other.id == bot.id || (!deathmatch_ffa_ && other.team == bot.team)) {
-                    continue;
+            // Select primary forward-FOV visible threat (never shootingfellow coalition hunters during active bounty!)
+            const ai::ThreatMemory* chosen_tm = nullptr;
+            if (const ai::ThreatMemory* prim = bot.ai_agent.perception().select_primary_target(ai_sim_time_s_)) {
+                if (!coalition_member || prim->entity_id == active_bounty_id) {
+                    chosen_tm = prim;
                 }
-                if (coalition_member && other.id != active_bounty_id) {
-                    continue; // Strict coalition truce: never shoot fellow hunters while bounty is active (#30)
+            }
+            if (chosen_tm == nullptr && coalition_member) {
+                for (const auto& tm : bot.ai_agent.perception().threats()) {
+                    if (tm.entity_id == active_bounty_id && (tm.visible_now || (ai_sim_time_s_ - tm.last_seen_time_s) <= 2.5f)) {
+                        chosen_tm = &tm;
+                        break;
+                    }
                 }
-                const Vec3 other_eye{other.pos_g.x, other.pos_g.y, other.pos_g.z + kEyeHeightOffset};
-                const f32 dist_sq = vec_len_sq(math::sub(bot_eye, other_eye));
-                if (dist_sq > kBotMaxSightRangeSq || dist_sq >= best_enemy_dist * best_enemy_dist) {
-                    continue;
+            }
+
+            if (chosen_tm != nullptr && chosen_tm->visible_now) {
+                if (chosen_tm->entity_id == 0) {
+                    if (player_alive && (deathmatch_ffa_ || (player_team != kCsTeamNone && player_team != bot.team))) {
+                        const f32 d = vec_dist(bot_eye, player_eye_g);
+                        if (d <= max_sight_range) {
+                            has_enemy = true;
+                            enemy_is_player = true;
+                            enemy_bot_id = -1;
+                            enemy_pos = player_pos_g;
+                            best_enemy_dist = d;
+                        }
+                    }
+                } else if (const CsBot* tb = find_bot(chosen_tm->entity_id); tb != nullptr && tb->alive) {
+                    if ((!coalition_member || tb->id == active_bounty_id) &&
+                        (deathmatch_ffa_ || tb->team != bot.team)) {
+                        const f32 d = vec_dist(bot.pos_g, tb->pos_g);
+                        if (d <= max_sight_range) {
+                            has_enemy = true;
+                            enemy_is_player = false;
+                            enemy_crouched = tb->crouching;
+                            enemy_bot_id = tb->id;
+                            enemy_pos = tb->pos_g;
+                            best_enemy_dist = d;
+                        }
+                    }
                 }
-                if (!is_line_blocked_by_smoke(bot_eye, other_eye) &&
-                    has_line_of_sight(col, bot_eye, other_eye)) {
-                    best_enemy_dist = std::sqrt(dist_sq);
-                    has_enemy = true;
-                    enemy_is_player = false;
-                    enemy_bot_id = other.id;
-                    enemy_pos = other.pos_g;
-                }
+            } else if (chosen_tm != nullptr && !chosen_tm->visible_now &&
+                       (ai_sim_time_s_ - chosen_tm->last_seen_time_s) <= 3.0f) {
+                // Lost sight or received squad callout / back-hit impulse: orient & investigate LKP
+                const Vec3 lkp = ai::PerceptionSystem::extrapolate_lkp(*chosen_tm, ai_sim_time_s_);
+                bot.investigate_pos_g = lkp;
+                bot.investigate_timer = std::max(bot.investigate_timer, 2.0f);
             }
 
             bot.cached_enemy_visible = has_enemy;
             bot.cached_enemy_is_player = enemy_is_player;
             bot.cached_enemy_bot_id = enemy_bot_id;
-            bot.cached_enemy_pos_g = enemy_pos;
-        } else if (bot.cached_enemy_visible) {
-            const f32 max_sight_sq = max_sight_range * max_sight_range;
-            const bool coalition_member = (deathmatch_ffa_ && active_bounty_id >= 0 && bot.id != active_bounty_id);
-            if (bot.cached_enemy_is_player) {
-                if (player_alive && (!coalition_member || active_bounty_id == 0) &&
-                    (deathmatch_ffa_ || (player_team != kCsTeamNone && player_team != bot.team))) {
-                    const f32 dist_sq = vec_len_sq(math::sub(bot_eye, player_eye_g));
-                    if (dist_sq <= kBotMaxSightRangeSq && dist_sq < max_sight_sq) {
-                        has_enemy = true;
-                        enemy_is_player = true;
-                        enemy_bot_id = -1;
-                        enemy_pos = player_pos_g;
-                        best_enemy_dist = std::sqrt(dist_sq);
-                        bot.cached_enemy_pos_g = enemy_pos;
-                    }
-                }
-            } else if (bot.cached_enemy_bot_id >= 0) {
-                const CsBot* target_bot = find_bot(bot.cached_enemy_bot_id);
-                if (target_bot != nullptr && target_bot->alive &&
-                    (!coalition_member || target_bot->id == active_bounty_id) &&
-                    (deathmatch_ffa_ || target_bot->team != bot.team)) {
-                    const Vec3 target_eye{target_bot->pos_g.x, target_bot->pos_g.y, target_bot->pos_g.z + kEyeHeightOffset};
-                    const f32 dist_sq = vec_len_sq(math::sub(bot_eye, target_eye));
-                    if (dist_sq <= kBotMaxSightRangeSq && dist_sq < max_sight_sq) {
-                        has_enemy = true;
-                        enemy_is_player = false;
-                        enemy_bot_id = target_bot->id;
-                        enemy_pos = target_bot->pos_g;
-                        best_enemy_dist = std::sqrt(dist_sq);
-                        bot.cached_enemy_pos_g = enemy_pos;
-                    }
-                }
-            }
-            if (!has_enemy) {
-                bot.cached_enemy_visible = false;
-                bot.cached_enemy_is_player = false;
-                bot.cached_enemy_bot_id = -1;
-                bot.los_check_timer = 0.0f;
+            if (has_enemy) {
+                bot.cached_enemy_pos_g = enemy_pos;
             }
         }
 
@@ -651,36 +717,18 @@ void CsMatchSystem::step_bots(
         bool fired_this_tick = false;
         bool want_counter_strafe = false;
         const u8 sq_slot = (bot.team == kCsTeamCT && !deathmatch_ffa_) ? 1u : 0u;
-        // In HL1 DM Bounty Coalition mode, prioritize the runaway leader when visible!
-        if (deathmatch_ffa_ && active_bounty_id >= 0 && active_bounty_id != bot.id && bot.blind_timer <= 0.0f) {
-            Vec3 bounty_pos{};
-            bool bounty_vis = false;
-            if (active_bounty_id == 0 && player_alive) {
-                bounty_pos = player_pos_g;
-                bounty_vis = !is_line_blocked_by_smoke(bot_eye, player_eye_g) && has_line_of_sight(col, bot_eye, player_eye_g);
-            } else if (const CsBot* bb = find_bot(active_bounty_id); bb && bb->alive) {
-                const Vec3 beye{bb->pos_g.x, bb->pos_g.y, bb->pos_g.z + kEyeHeightOffset};
-                bounty_pos = bb->pos_g;
-                bounty_vis = !is_line_blocked_by_smoke(bot_eye, beye) && has_line_of_sight(col, bot_eye, beye);
-            }
-            if (bounty_vis) {
-                has_enemy = true;
-                enemy_is_player = (active_bounty_id == 0);
-                enemy_bot_id = enemy_is_player ? -1 : active_bounty_id;
-                enemy_pos = bounty_pos;
-                best_enemy_dist = vec_dist(bot.pos_g, bounty_pos);
-            }
-        }
+        // Note: 360-degree bounty omniscient override removed (#42) — coalition hunters use PerceptionSystem forward FOV + shared LKP + corner audio!
 
         if (has_enemy) {
             const i32 target_id = enemy_is_player ? 0 : enemy_bot_id;
             ai_squads_[sq_slot].report_threat(bot.id, target_id, enemy_pos, {}, ai_sim_time_s_, 0.25f);
+            const f32 aim_z_off = enemy_crouched ? 6.0f : 14.0f;
             bot.ai_agent.motor().push_target_sample(
-                {enemy_pos.x, enemy_pos.y, enemy_pos.z + 42.0f}, ai_sim_time_s_, target_id
+                {enemy_pos.x, enemy_pos.y, enemy_pos.z + aim_z_off}, ai_sim_time_s_, target_id
             );
             const Vec3 lagged = bot.ai_agent.motor().sample_lagged_target(
                 ai_sim_time_s_, bot.ai_agent.personality().tracking_lag_s,
-                {enemy_pos.x, enemy_pos.y, enemy_pos.z + 42.0f}
+                {enemy_pos.x, enemy_pos.y, enemy_pos.z + aim_z_off}
             );
             bot.ai_agent.motor().step_aim(
                 bot.ai_agent.personality(), bot_eye, lagged,
@@ -792,7 +840,7 @@ void CsMatchSystem::step_bots(
                             out_events.player_attacker_weapon = wstats.display_name;
                             out_events.player_attacker_weapon_classname = bot.weapon_classname;
                         } else if (enemy_bot_id >= 0) {
-                            if (damage_bot(enemy_bot_id, wstats.damage, false, bot.name, wstats.display_name, out_events, wstats.armor_pen, bot.team, &col, bot.weapon_classname)) {
+                            if (damage_bot(enemy_bot_id, wstats.damage, false, bot.name, wstats.display_name, out_events, wstats.armor_pen, bot.team, &col, bot.weapon_classname, bot.id, bot.pos_g)) {
                                 bot.kills += 1;
                                 bot.kill_streak += 1;
                                 ai::adjust_morale(bot.ai_agent.personality(), 1);
@@ -805,6 +853,7 @@ void CsMatchSystem::step_bots(
                         bot.reload_timer = kBotReloadDurationS;
                         bot.anim_state = CsBotAnimState::Reload;
                         push_sound(out_events, resolve_bot_sound("items/9mmclip1.wav"), bot.pos_g, 0.75f, true);
+                        emit_ai_sound(&col, ai::SoundEvent{bot.pos_g, bot.id, bot.team, ai::SoundKind::Reload, 620.0f, ai_sim_time_s_});
                     } else {
                         // v0.10.0 Phase 3: Evaluate distance-banded CS 1.6 fire discipline BEFORE consuming ammo
                         const auto cs_fd = ai::evaluate_cs_fire_discipline(
@@ -847,7 +896,7 @@ void CsMatchSystem::step_bots(
                                     bot.fire_cooldown = 0.75f;
                                     fired_this_tick = true;
                                     push_sound(out_events, resolve_bot_sound("weapons/glauncher.wav"), bot.pos_g, 0.92f, true);
-                                    alert_sound(bot.pos_g, bot.team, 1100.0f);
+                                    emit_ai_sound(&col, ai::SoundEvent{bot.pos_g, bot.id, bot.team, ai::SoundKind::GunshotRifle, 1300.0f, ai_sim_time_s_});
                                     used_alt_fire = true;
                                 }
                             } else if (bot.weapon_classname == "weapon_shotgun" &&
@@ -890,7 +939,7 @@ void CsMatchSystem::step_bots(
                         if (!(used_alt_fire && bot.weapon_classname == "weapon_9mmar")) {
                             fired_this_tick = true;
                             push_sound(out_events, resolve_bot_sound(fire_snd), bot.pos_g, 0.88f, true);
-                            alert_sound(bot.pos_g, bot.team, 900.0f);
+                            emit_ai_sound(&col, ai::SoundEvent{bot.pos_g, bot.id, bot.team, ai::SoundKind::GunshotRifle, 1150.0f, ai_sim_time_s_});
 
                         if (wstats.is_primary && bot.weapon_classname != "weapon_awp") {
                             bot.burst_shots += 1;
@@ -919,7 +968,7 @@ void CsMatchSystem::step_bots(
                                 out_events.player_attacker_weapon = wstats.display_name;
                                 out_events.player_attacker_weapon_classname = bot.weapon_classname;
                             } else if (enemy_bot_id >= 0) {
-                                if (damage_bot(enemy_bot_id, raw_dmg, is_hs, bot.name, wstats.display_name, out_events, wstats.armor_pen, bot.team, &col, bot.weapon_classname)) {
+                                if (damage_bot(enemy_bot_id, raw_dmg, is_hs, bot.name, wstats.display_name, out_events, wstats.armor_pen, bot.team, &col, bot.weapon_classname, bot.id, bot.pos_g)) {
                                     bot.kills += 1;
                                     bot.kill_streak += 1;
                                     ai::adjust_morale(bot.ai_agent.personality(), 1);
@@ -932,6 +981,7 @@ void CsMatchSystem::step_bots(
                             bot.reload_timer = kBotReloadDurationS;
                             bot.anim_state = CsBotAnimState::Reload;
                             push_sound(out_events, resolve_bot_sound("items/9mmclip1.wav"), bot.pos_g, 0.75f, true);
+                            emit_ai_sound(&col, ai::SoundEvent{bot.pos_g, bot.id, bot.team, ai::SoundKind::Reload, 620.0f, ai_sim_time_s_});
                         }
                         }
                         }
@@ -970,7 +1020,9 @@ void CsMatchSystem::step_bots(
                 uctx.interrupts |= ai::InterruptBits::kHazardShelter;
             }
             if (deathmatch_ffa_ && active_bounty_id >= 0 && bot.id != active_bounty_id) {
-                uctx.interrupts |= ai::InterruptBits::kBountyActivated;
+                if (bounty_just_activated) {
+                    uctx.interrupts |= ai::InterruptBits::kBountyActivated;
+                }
                 uctx.bounty_urgency = 0.95f;
             }
             const auto actions = deathmatch_ffa_ ? ai::dm_arena_actions() : ai::cs_tactical_actions();
@@ -1072,9 +1124,10 @@ void CsMatchSystem::step_bots(
                     push_sound(out_events, "buttons/button3.wav", br.target_pos_g, 0.9f, true);
                 }
             } else {
-                // Item respawn timing: pre-position for Gauss/Gluon/RPG/100-armor/Medkit
+                // Item respawn timing: pre-position for Gauss/Gluon/RPG/100-armor (never distract active coalition sweep #42!)
                 ai::DmTrackedItem imminent{};
-                if (!has_enemy && dm_item_tracker_.find_imminent_power_item(bot.pos_g, ai_sim_time_s_, 4.5f, imminent)) {
+                if (!has_enemy && !coalition_member &&
+                    dm_item_tracker_.find_imminent_power_item(bot.pos_g, ai_sim_time_s_, 4.5f, imminent)) {
                     if (vec_dist_xy(bot.goal_g, imminent.origin_g) > 56.0f) {
                         assign_bot_goal(bot, imminent.origin_g, false);
                     }
@@ -1122,7 +1175,7 @@ void CsMatchSystem::step_bots(
                                 const f32 bdist = vec_dist(ob.pos_g, tpos);
                                 if (bdist < 240.0f) {
                                     const f32 sdmg = 135.0f * (1.0f - bdist / 240.0f);
-                                    if (damage_bot(ob.id, sdmg, false, bot.name, "Satchel Charge", out_events, 0.75f, bot.team, &col, "weapon_satchel")) {
+                                    if (damage_bot(ob.id, sdmg, false, bot.name, "Satchel Charge", out_events, 0.75f, bot.team, &col, "weapon_satchel", bot.id, tpos)) {
                                         bot.kills += 1;
                                         bot.kill_streak += 1;
                                     }
@@ -1163,17 +1216,30 @@ void CsMatchSystem::step_bots(
         }
 
         bot.roam_timer -= safe_dt;
-        const bool nav_finished = (bot.nav_path_idx >= bot.nav_path.size());
-        if (bot.investigate_timer <= 0.0f &&
-            ((vec_dist_xy(bot.pos_g, bot.goal_g) < 64.0f && nav_finished) || bot.roam_timer <= 0.0f)) {
+        const bool nav_finished = (bot.nav_path_idx >= bot.nav_waypoints.size() && bot.nav_path_idx >= bot.nav_path.size());
+        const bool reached_goal = (vec_dist_xy(bot.pos_g, bot.goal_g) < 72.0f && nav_finished);
+        if (coalition_member && bounty_just_activated) {
+            bot.coalition_goal_lock_timer = 0.0f;
+        }
+        const bool can_pick_new_roam =
+            bot.investigate_timer <= 0.0f &&
+            (reached_goal || (bot.roam_timer <= 0.0f && (!coalition_member || bot.coalition_goal_lock_timer <= 0.0f)));
+        if (can_pick_new_roam) {
+            if (coalition_member && reached_goal) {
+                ai_squads_[0].report_cleared_sector(bot.id, bot.pos_g, ai_sim_time_s_);
+            }
             if (bot.team == kCsTeamCT && is_in_bomb_site(bot.pos_g)) {
                 try_play_radio(kCsTeamCT, "radio/ct_inpos.wav", bot.pos_g, out_events);
             }
-            assign_bot_goal(bot, pick_bot_goal(bot));
+            assign_bot_goal(bot, pick_bot_goal(bot), coalition_member);
+            if (coalition_member) {
+                bot.coalition_goal_lock_timer = 5.0f;
+                bot.tactical_intent = BotTacticalIntent::HuntingBounty;
+            }
             if (bot.team == kCsTeamT) {
                 try_play_radio(kCsTeamT, "radio/stormfront.wav", bot.pos_g, out_events);
             }
-            bot.roam_timer = rand_range(4.0f, 8.5f);
+            bot.roam_timer = coalition_member ? 5.5f : rand_range(4.0f, 8.5f);
         }
 
         // Re-check planted C4 urgency for CT bots (respect detour_timer & saving_weapon)
@@ -1186,14 +1252,17 @@ void CsMatchSystem::step_bots(
         }
 
         // Refresh stale A* path once path_recalc_timer expires
-        if ((!ai_nav_graph_.empty() || !nav_nodes_.empty()) && bot.path_recalc_timer <= 0.0f &&
+        if ((!ai_nav_graph_.empty() || !nav_nodes_.empty()) && !bot.repath_pending && bot.path_recalc_timer <= 0.0f &&
             vec_dist_xy(bot.pos_g, bot.goal_g) > kNavGoalThreshold &&
-            (bot.nav_path.empty() || vec_dist_xy(bot.nav_path.back(), bot.goal_g) > 48.0f)) {
+            (bot.nav_waypoints.empty() || vec_dist_xy(bot.nav_waypoints.back().pos_g, bot.goal_g) > 48.0f)) {
             assign_bot_goal(bot, bot.goal_g, true);
         }
 
         Vec3 wish_xy{};
         f32 move_speed = 210.0f;
+        bool nav_use_crouch_hull = false;
+        bool nav_on_ladder = false;
+        f32 nav_ladder_vel_z = 0.0f;
         if (has_enemy && !wstats.is_melee) {
             if (want_counter_strafe) {
                 wish_xy = {};
@@ -1231,50 +1300,145 @@ void CsMatchSystem::step_bots(
             }
             }
         } else {
-            // Advance along A* nav_path waypoints when within 48u
-            while (bot.nav_path_idx < bot.nav_path.size() &&
-                   vec_dist_xy(bot.pos_g, bot.nav_path[bot.nav_path_idx]) <= kNavWaypointReach &&
-                   std::abs(bot.pos_g.z - bot.nav_path[bot.nav_path_idx].z) <= 64.0f) {
-                bot.nav_path_idx += 1u;
+            // Advance along A* nav_waypoints preserving NavEdgeFlags (Rule 2)
+            while (bot.nav_path_idx < bot.nav_waypoints.size()) {
+                const auto& cur_wp = bot.nav_waypoints[bot.nav_path_idx];
+                const bool is_vertical_edge =
+                    (cur_wp.edge_flags & (ai::NavEdgeFlags::kLadder | ai::NavEdgeFlags::kPlatform)) != 0u;
+                const f32 reach_xy = is_vertical_edge ? 40.0f : kNavWaypointReach;
+                const f32 reach_z  = is_vertical_edge ? 26.0f : 64.0f;
+                if (vec_dist_xy(bot.pos_g, cur_wp.pos_g) <= reach_xy &&
+                    std::abs(bot.pos_g.z - cur_wp.pos_g.z) <= reach_z) {
+                    bot.nav_path_idx += 1u;
+                } else {
+                    break;
+                }
             }
-            if (bot.nav_path_idx >= bot.nav_path.size() && !bot.nav_path.empty()) {
+            if (bot.nav_path_idx >= bot.nav_waypoints.size() && !bot.nav_waypoints.empty()) {
+                bot.nav_waypoints.clear();
                 bot.nav_path.clear();
                 bot.nav_path_idx = 0u;
             }
 
             Vec3 target_pt = bot.goal_g;
+            u16 active_edge_flags = 0u;
+            Vec3 active_ladder_norm{};
             if (has_enemy && wstats.is_melee) {
                 target_pt = enemy_pos;
-            } else if (bot.nav_path_idx < bot.nav_path.size()) {
-                target_pt = bot.nav_path[bot.nav_path_idx];
+            } else if (bot.nav_path_idx < bot.nav_waypoints.size()) {
+                target_pt = bot.nav_waypoints[bot.nav_path_idx].pos_g;
+                active_edge_flags = bot.nav_waypoints[bot.nav_path_idx].edge_flags;
+                active_ladder_norm = bot.nav_waypoints[bot.nav_path_idx].ladder_normal_g;
             } else if (bot.investigate_timer > 0.0f) {
                 target_pt = bot.investigate_pos_g;
             }
 
             const Vec3 to_g = math::sub(target_pt, bot.pos_g);
             const f32 len_xy = std::sqrt(to_g.x * to_g.x + to_g.y * to_g.y);
+            const f32 dz_target = target_pt.z - bot.pos_g.z;
             if (len_xy > 1e-3f) {
                 wish_xy = {to_g.x / len_xy, to_g.y / len_xy, 0.0f};
             }
-            if (!has_enemy && len_xy > 1e-3f) {
-                bot.yaw_rad = std::atan2(wish_xy.y, wish_xy.x);
+
+            // Execute NavEdgeFlags: Hull-3 crouch vents, vertical ladders, +use doors/platforms, breakables
+            if ((active_edge_flags & ai::NavEdgeFlags::kCrouch) != 0u) {
+                bot.crouching = true;
+                nav_use_crouch_hull = true;
+                move_speed = 115.0f;
+            } else if (col.valid()) {
+                // Keep Hull-3 active while ceiling directly above prevents standing up inside a duct
+                const auto head_chk = col.trace_hull(bot.pos_g, bot.pos_g, 1u);
+                if (head_chk.start_solid || head_chk.all_solid) {
+                    const Vec3 c_chk{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z - 18.0f};
+                    const auto h3_chk = col.trace_hull(c_chk, c_chk, 3u);
+                    if (!h3_chk.start_solid && !h3_chk.all_solid) {
+                        bot.crouching = true;
+                        nav_use_crouch_hull = true;
+                        move_speed = 115.0f;
+                    }
+                }
             }
 
-            // Jump over ledges/crates when next waypoint is 18..54u higher and bot is grounded (#31)
-            const f32 dz_target = target_pt.z - bot.pos_g.z;
-            if (dz_target > 18.0f && dz_target <= 56.0f && len_xy < 120.0f && std::abs(bot.vel_g.z) < 5.0f) {
-                bot.vel_g.z = 275.0f;
+            const bool touching_lad = col.valid() && col.is_touching_ladder(bot.pos_g, 1u);
+            if (((active_edge_flags & ai::NavEdgeFlags::kLadder) != 0u && std::abs(dz_target) > 12.0f) ||
+                (touching_lad && std::abs(dz_target) > 22.0f && len_xy < 96.0f)) {
+                nav_on_ladder = true;
+                nav_ladder_vel_z = (dz_target >= 0.0f) ? 185.0f : -185.0f;
+                move_speed = (std::abs(dz_target) > 28.0f) ? 70.0f : 155.0f;
+                if (std::abs(active_ladder_norm.x) + std::abs(active_ladder_norm.y) > 0.2f && dz_target > 16.0f) {
+                    // Press gently into ladder face while ascending, step onto floor at top
+                    wish_xy.x = wish_xy.x * 0.65f - active_ladder_norm.x * 0.35f;
+                    wish_xy.y = wish_xy.y * 0.65f - active_ladder_norm.y * 0.35f;
+                }
             }
 
-            // 4-ray local obstacle steering fallback when a wall/corner/door blocks the edge (#31)
-            if (col.valid() && (std::abs(wish_xy.x) > 1e-3f || std::abs(wish_xy.y) > 1e-3f)) {
+            if ((active_edge_flags & (ai::NavEdgeFlags::kDoor | ai::NavEdgeFlags::kPlatform)) != 0u &&
+                vec_dist(bot.pos_g, target_pt) <= 112.0f) {
+                out_events.bot_use_positions_g.push_back(bot.pos_g);
+            }
+            if ((active_edge_flags & ai::NavEdgeFlags::kBreakable) != 0u &&
+                vec_dist(bot.pos_g, target_pt) <= 128.0f) {
+                out_events.bot_breakable_rays_g.push_back({bot_eye, target_pt});
+            }
+
+            // Smooth corner-audio / LKP pre-aim vs path look orientation (#42)
+            if (!has_enemy) {
+                const auto* heard = (bot.blind_timer <= 0.0f)
+                    ? bot.ai_agent.perception().strongest_recent_sound(ai_sim_time_s_, 3.0f)
+                    : nullptr;
+                if (heard != nullptr) {
+                    bot.ai_agent.motor().step_aim(
+                        bot.ai_agent.personality(), bot_eye,
+                        {heard->estimated_pos_g.x, heard->estimated_pos_g.y, heard->estimated_pos_g.z + 14.0f},
+                        0.0f, 0.0f, safe_dt, bot.ai_agent.rng_state()
+                    );
+                    bot.yaw_rad = bot.ai_agent.motor().yaw_deg() * (math::kPi / 180.0f);
+                } else if (bot.investigate_timer > 0.0f && vec_dist_xy(bot.pos_g, bot.investigate_pos_g) > 24.0f) {
+                    bot.ai_agent.motor().step_aim(
+                        bot.ai_agent.personality(), bot_eye,
+                        {bot.investigate_pos_g.x, bot.investigate_pos_g.y, bot.investigate_pos_g.z + 14.0f},
+                        0.0f, 0.0f, safe_dt, bot.ai_agent.rng_state()
+                    );
+                    bot.yaw_rad = bot.ai_agent.motor().yaw_deg() * (math::kPi / 180.0f);
+                } else if (len_xy > 1e-3f) {
+                    const Vec3 look_pt{target_pt.x, target_pt.y, bot_eye.z};
+                    bot.ai_agent.motor().step_aim(
+                        bot.ai_agent.personality(), bot_eye, look_pt,
+                        0.0f, 0.0f, safe_dt, bot.ai_agent.rng_state()
+                    );
+                    bot.yaw_rad = bot.ai_agent.motor().yaw_deg() * (math::kPi / 180.0f);
+                }
+            }
+
+            // Jump / crouch-jump / long-jump over ledges when next waypoint is higher and bot is grounded (#31)
+            if (!nav_on_ladder &&
+                ((dz_target > 18.0f && dz_target <= 56.0f && len_xy < 120.0f) ||
+                 ((active_edge_flags & (ai::NavEdgeFlags::kJump | ai::NavEdgeFlags::kCrouchJump | ai::NavEdgeFlags::kLongJump)) != 0u && len_xy < 180.0f)) &&
+                std::abs(bot.vel_g.z) < 5.0f) {
+                bot.vel_g.z = ((active_edge_flags & ai::NavEdgeFlags::kCrouchJump) != 0u) ? 295.0f : 275.0f;
+                if ((active_edge_flags & ai::NavEdgeFlags::kLongJump) != 0u) {
+                    move_speed = 320.0f;
+                }
+            }
+
+            // 4-ray local obstacle steering fallback when a wall/corner blocks the edge (#31)
+            if (col.valid() && !nav_on_ladder && (std::abs(wish_xy.x) > 1e-3f || std::abs(wish_xy.y) > 1e-3f)) {
+                const u32 steer_hull = nav_use_crouch_hull ? 3u : 1u;
+                const f32 steer_z = bot.pos_g.z + (nav_use_crouch_hull ? -14.0f : 8.0f);
                 const Vec3 probe_end{
                     bot.pos_g.x + wish_xy.x * 46.0f,
                     bot.pos_g.y + wish_xy.y * 46.0f,
-                    bot.pos_g.z + 8.0f
+                    steer_z
                 };
-                const physics::TraceResult ahead = col.trace_hull({bot.pos_g.x, bot.pos_g.y, bot.pos_g.z + 8.0f}, probe_end, 1u);
-                if (ahead.fraction < 0.88f) {
+                const physics::TraceResult ahead = col.trace_hull({bot.pos_g.x, bot.pos_g.y, steer_z}, probe_end, steer_hull);
+                if (ahead.fraction < 0.88f && ahead.hit_entity_id > 0) {
+                    // Closed door or breakable brush directly ahead: interact/break before detouring!
+                    out_events.bot_use_positions_g.push_back(bot.pos_g);
+                    if ((active_edge_flags & ai::NavEdgeFlags::kBreakable) != 0u) {
+                        out_events.bot_breakable_rays_g.push_back({bot_eye, probe_end});
+                    }
+                }
+                if (ahead.fraction < 0.88f && (active_edge_flags & (ai::NavEdgeFlags::kDoor | ai::NavEdgeFlags::kBreakable)) == 0u) {
                     const f32 base_ang = std::atan2(wish_xy.y, wish_xy.x);
                     constexpr std::array<f32, 4> kOffsets = {{0.62f, -0.62f, 1.30f, -1.30f}};
                     f32 best_frac = -1.0f;
@@ -1294,16 +1458,30 @@ void CsMatchSystem::step_bots(
                         }
                     }
                     wish_xy = {std::cos(steer_ang), std::sin(steer_ang), 0.0f};
-                    if (!has_enemy) {
+                    if (!has_enemy && bot.investigate_timer <= 0.0f) {
                         bot.yaw_rad = steer_ang;
                     }
                 }
             }
         }
 
-        move_actor_with_collision(bot.pos_g, bot.vel_g, wish_xy, move_speed, col, safe_dt);
+        move_actor_with_collision(
+            bot.pos_g, bot.vel_g, wish_xy, move_speed, col, safe_dt,
+            nav_use_crouch_hull, nav_on_ladder, nav_ladder_vel_z
+        );
         if (move_speed > 1.0f) {
             bot.anim_phase = std::fmod(bot.anim_phase + safe_dt * (move_speed / 65.0f), 1000.0f);
+        }
+        // Emit running footstep audio into AI hearing bus when moving un-crouched above silent walk speed (#42)
+        if (!bot.crouching && !nav_on_ladder && move_speed >= 150.0f &&
+            vec_dist_xy(bot.pos_g, bot.last_pos_g) > 60.0f * safe_dt) {
+            bot.footstep_emit_timer -= safe_dt;
+            if (bot.footstep_emit_timer <= 0.0f) {
+                bot.footstep_emit_timer = 0.34f;
+                emit_ai_sound(&col, ai::SoundEvent{
+                    bot.pos_g, bot.id, bot.team, ai::SoundKind::FootstepRun, 760.0f, ai_sim_time_s_
+                });
+            }
         }
 
         // Tiered stuck recovery: jump first, then flip steering bias & re-path to a reachable nav node (#31)
@@ -1352,7 +1530,9 @@ bool CsMatchSystem::damage_bot(
     f32 armor_penetration,
     u8 attacker_team,
     const physics::BspCollisionWorld* col,
-    std::string_view weapon_classname
+    std::string_view weapon_classname,
+    i32 attacker_entity_id,
+    Vec3 attacker_pos_g
 ) {
     CsBot* bot = find_bot(bot_id);
     if (bot == nullptr || !bot->alive || dmg <= 0.0f) {
@@ -1375,9 +1555,22 @@ bool CsMatchSystem::damage_bot(
     bot->health -= effective_dmg;
     bot->los_check_timer = 0.0f;
     bot->last_damage_taken_s = ai_sim_time_s_;
+    bot->last_attacker_entity_id = attacker_entity_id;
+    const bool has_att_pos = (std::abs(attacker_pos_g.x) + std::abs(attacker_pos_g.y) + std::abs(attacker_pos_g.z) > 1e-3f);
+    if (has_att_pos) {
+        bot->last_attacker_pos_g = attacker_pos_g;
+        bot->investigate_pos_g = attacker_pos_g;
+        bot->investigate_timer = std::max(bot->investigate_timer, 3.0f);
+        if (attacker_entity_id >= 0) {
+            bot->ai_agent.perception().ingest_shared_threat(
+                attacker_entity_id, attacker_team, attacker_pos_g, ai_sim_time_s_, 0.85f
+            );
+        }
+    }
     {
         const u8 d_slot = (bot->team == kCsTeamCT && !deathmatch_ffa_) ? 1u : 0u;
-        ai_squads_[d_slot].report_engage1_damaged(bot->id, -1, bot->pos_g, bot->cached_enemy_pos_g, ai_sim_time_s_);
+        const Vec3 threat_p = has_att_pos ? attacker_pos_g : bot->cached_enemy_pos_g;
+        ai_squads_[d_slot].report_engage1_damaged(bot->id, attacker_entity_id, bot->pos_g, threat_p, ai_sim_time_s_);
     }
     if (bot->health > 0.0f) {
         push_sound(out_events, deathmatch_ffa_ ? "player/pl_pain2.wav" : "player/bhit_flesh-1.wav", bot->pos_g, 0.85f, true);
@@ -1395,7 +1588,12 @@ bool CsMatchSystem::damage_bot(
     bot->cached_enemy_bot_id = -1;
     bot->investigate_timer = 0.0f;
     bot->nav_path.clear();
+    bot->nav_waypoints.clear();
     bot->nav_path_idx = 0u;
+    bot->repath_pending = false;
+    bot->force_repath_pending = false;
+    bot->active_satchels = 0;
+    disarm_bot_satchels(bot->id);
     bot->deaths += 1;
     bot->kill_streak = 0;
     ai::adjust_morale(bot->ai_agent.personality(), -1);

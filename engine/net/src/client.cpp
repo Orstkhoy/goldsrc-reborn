@@ -139,6 +139,7 @@ void NetClient::disconnect() {
         BitWriter bye(16);
         bye.write_u32(kOobMagic);
         bye.write_u8(static_cast<u8>(OobType::C2S_Disconnect));
+        bye.write_u32(challenge_token_);
         (void)socket_.send_to(server_addr_, bye.span());
     }
     socket_.close();
@@ -355,6 +356,7 @@ void NetClient::handle_oob(std::span<const u8> data, f64 now_seconds) {
     }
 
     if (type == static_cast<u8>(OobType::S2C_Reject)) {
+        if (state_ != ClientConnState::Connecting) return;
         reject_reason_ = r.read_string();
         core::log_warn("NetClient", "Connection rejected: " + reject_reason_);
         disconnect();
