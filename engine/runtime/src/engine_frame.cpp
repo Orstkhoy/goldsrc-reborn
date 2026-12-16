@@ -2341,7 +2341,7 @@ void Engine::sync_ai_debug_studio_state() {
             const f32 ry = (pk.origin_goldsrc.y - radar_center_g.y) * inv_r;
             if (std::abs(rx) > 1.0f || std::abs(ry) > 1.0f) continue;
             const bool is_wep = (pk.kind == world::PickupKind::Weapon || pk.kind == world::PickupKind::Ammo);
-            st.radar_blips.push_back({rx, ry, 0.0f, is_wep ? 3u : 4u});
+            st.radar_blips.push_back({rx, ry, 0.0f, static_cast<u8>(is_wep ? 3u : 4u)});
         }
         // Player blip
         if (!player_dead_) {
