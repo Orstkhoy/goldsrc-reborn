@@ -826,10 +826,12 @@ void Engine::step_world_sound_fx_and_sentences(f32 dt) {
                     if (full_world_batch_submodels_[bi] != ev.submodel_index) continue;
                     const u32 base_t = full_world_batch_base_tex_[bi];
                     u32 desired_t = base_t;
-                    if ((ev.frame & 1u) != 0u &&
-                        base_t < world_alt_textures_.size() &&
-                        world_alt_textures_[base_t] >= 0) {
-                        desired_t = static_cast<u32>(world_alt_textures_[base_t]);
+                    if ((ev.frame & 1u) != 0u) {
+                        if (base_t < world_alt_textures_.size() && world_alt_textures_[base_t] >= 0) {
+                            desired_t = static_cast<u32>(world_alt_textures_[base_t]);
+                        }
+                    } else if (base_t < world_frame0_textures_.size() && world_frame0_textures_[base_t] >= 0) {
+                        desired_t = static_cast<u32>(world_frame0_textures_[base_t]);
                     }
                     if (full_world_batches_[bi].texture_index != desired_t) {
                         full_world_batches_[bi].texture_index = desired_t;
@@ -869,14 +871,7 @@ void Engine::step_world_sound_fx_and_sentences(f32 dt) {
                         }
                     }
                 }
-                rhi::SpriteUploadData up{};
-                up.vertices = live_verts;
-                up.batches = world_sprite_batches_;
-                up.textures.reserve(world_sprite_textures_.size());
-                for (const auto& t : world_sprite_textures_) {
-                    up.textures.push_back(rhi::WorldTextureData{t.width, t.height, t.rgba8});
-                }
-                (void)device_->upload_sprites(up);
+                device_->update_sprite_vertices(live_verts);
             }
         }
     }
@@ -1019,6 +1014,7 @@ void Engine::shutdown() {
     full_world_batches_.clear();
     full_world_batch_submodels_.clear();
     full_world_batch_base_tex_.clear();
+    world_frame0_textures_.clear();
     world_alt_textures_.clear();
     world_sprite_textures_.clear();
     world_sprite_base_verts_.clear();

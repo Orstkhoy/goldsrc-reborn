@@ -1417,6 +1417,7 @@ public:
         }
         std::memcpy(mapped, sprites.vertices.data(), static_cast<std::size_t>(vb_size));
         vkUnmapMemory(device_, sprite_vb_mem_);
+        sprite_vb_vertex_cap_ = static_cast<u32>(sprites.vertices.size());
 
         sprite_textures_.reserve(sprites.textures.size());
         for (const auto& t : sprites.textures) {
@@ -1465,6 +1466,19 @@ public:
 
         sprite_batches_.assign(sprites.batches.begin(), sprites.batches.end());
         return true;
+    }
+
+    void update_sprite_vertices(std::span<const SpriteVertexData> vertices) override {
+        if (surface_ == VK_NULL_HANDLE || sprite_vb_mem_ == VK_NULL_HANDLE ||
+            vertices.empty() || vertices.size() > static_cast<std::size_t>(sprite_vb_vertex_cap_)) {
+            return;
+        }
+        const VkDeviceSize vb_size = static_cast<VkDeviceSize>(vertices.size() * sizeof(SpriteVertexData));
+        void* mapped = nullptr;
+        if (vkMapMemory(device_, sprite_vb_mem_, 0, vb_size, 0, &mapped) == VK_SUCCESS && mapped != nullptr) {
+            std::memcpy(mapped, vertices.data(), static_cast<std::size_t>(vb_size));
+            vkUnmapMemory(device_, sprite_vb_mem_);
+        }
     }
 
     bool render_demo_frame(const FrameInput& input) override {
@@ -3941,6 +3955,7 @@ private:
 
     void destroy_sprite_resources() {
         sprite_batches_.clear();
+        sprite_vb_vertex_cap_ = 0u;
         sprite_desc_sets_.clear();
         if (sprite_desc_pool_ != VK_NULL_HANDLE) {
             vkDestroyDescriptorPool(device_, sprite_desc_pool_, nullptr);
@@ -4090,6 +4105,7 @@ private:
     std::vector<VkDescriptorSet> sprite_desc_sets_;
     std::vector<GpuTexture> sprite_textures_;
     std::vector<SpriteBatchData> sprite_batches_;
+    u32 sprite_vb_vertex_cap_ = 0u;
 
     // 2D Orthographic HUD & Multi-Texture UI Resources
     static constexpr std::size_t kUiTextureSlotCount = static_cast<std::size_t>(UiTextureSlot::Count);

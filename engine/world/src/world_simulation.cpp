@@ -137,53 +137,76 @@ void WorldSimulation::step(
     auto drive_momentary_targets = [&](BrushEntity& crank, f32 prev_prog) {
         if (crank.target.empty()) return;
         bool drove_brush = false;
-        for (auto& dst : entities_) {
-            if (dst.killed || dst.targetname != crank.target) continue;
-            if (dst.kind == BrushEntityKind::MomentaryDoor ||
-                dst.kind == BrushEntityKind::Door ||
-                dst.kind == BrushEntityKind::DoorRotating ||
-                dst.kind == BrushEntityKind::Platform ||
-                dst.kind == BrushEntityKind::Rotating) {
-                drove_brush = true;
-                dst.momentary_driven = true;
-                const bool start_open =
-                    (dst.kind == BrushEntityKind::MomentaryDoor ||
-                     dst.kind == BrushEntityKind::Door ||
-                     dst.kind == BrushEntityKind::DoorRotating) &&
-                    ((dst.spawnflags & 1) != 0);
-                const f32 target_prog = start_open ? (1.0f - crank.progress) : crank.progress;
-                if (std::abs(dst.progress - target_prog) > 1e-5f) {
-                    const Vec3 old_ofs = current_offset_goldsrc(dst);
-                    const bool is_z_rot =
-                        (dst.kind == BrushEntityKind::DoorRotating || dst.kind == BrushEntityKind::Rotating) &&
-                        std::abs(dst.rot_axis.z) > 0.5f;
-                    const f32 old_yaw = is_z_rot
-                        ? (dst.travel_distance * dst.progress * math::kPi / 180.0f)
-                        : 0.0f;
-                    const f32 prev_dst_prog = dst.progress;
-                    dst.progress = target_prog;
-                    if (dst.kind == BrushEntityKind::Rotating) {
-                        dst.cur_angle_deg = dst.travel_distance * dst.progress;
+        auto drive_single_target = [&](std::string_view target_name) {
+            if (target_name.empty()) return;
+            for (auto& dst : entities_) {
+                if (dst.killed || dst.id == crank.id || dst.targetname != target_name) continue;
+                if (dst.kind == BrushEntityKind::MomentaryRotButton ||
+                    dst.kind == BrushEntityKind::MomentaryDoor ||
+                    dst.kind == BrushEntityKind::Door ||
+                    dst.kind == BrushEntityKind::DoorRotating ||
+                    dst.kind == BrushEntityKind::Platform ||
+                    dst.kind == BrushEntityKind::Rotating) {
+                    drove_brush = true;
+                    dst.momentary_driven = true;
+                    dst.use_activatable = false;
+                    dst.touch_activatable = false;
+                    const bool start_open =
+                        (dst.kind == BrushEntityKind::MomentaryDoor ||
+                         dst.kind == BrushEntityKind::Door ||
+                         dst.kind == BrushEntityKind::DoorRotating) &&
+                        ((dst.spawnflags & 1) != 0);
+                    const f32 target_prog = start_open ? (1.0f - crank.progress) : crank.progress;
+                    if (std::abs(dst.progress - target_prog) > 1e-5f) {
+                        const Vec3 old_ofs = current_offset_goldsrc(dst);
+                        const bool is_z_rot =
+                            (dst.kind == BrushEntityKind::MomentaryRotButton ||
+                             dst.kind == BrushEntityKind::DoorRotating ||
+                             dst.kind == BrushEntityKind::Rotating) &&
+                            std::abs(dst.rot_axis.z) > 0.5f;
+                        const f32 old_yaw = is_z_rot
+                            ? (dst.travel_distance * dst.progress * math::kPi / 180.0f)
+                            : 0.0f;
+                        const f32 prev_dst_prog = dst.progress;
+                        dst.progress = target_prog;
+                        if (dst.kind == BrushEntityKind::Rotating) {
+                            dst.cur_angle_deg = dst.travel_distance * dst.progress;
+                        }
+                        dst.state = (dst.progress >= 0.99f) ? MoverState::Open
+                                  : (dst.progress <= 0.01f) ? MoverState::Closed
+                                  : (dst.progress >= prev_dst_prog ? MoverState::Opening : MoverState::Closing);
+                        const Vec3 new_ofs = current_offset_goldsrc(dst);
+                        dst.frame_delta = {
+                            new_ofs.x - old_ofs.x,
+                            new_ofs.y - old_ofs.y,
+                            new_ofs.z - old_ofs.z
+                        };
+                        if (is_z_rot) {
+                            const f32 new_yaw = (dst.travel_distance * dst.progress * math::kPi / 180.0f);
+                            dst.frame_yaw_delta = new_yaw - old_yaw;
+                        }
+                        emit_dirty_slice(dst);
                     }
-                    dst.state = (dst.progress >= 0.99f) ? MoverState::Open
-                              : (dst.progress <= 0.01f) ? MoverState::Closed
-                              : (dst.progress >= prev_dst_prog ? MoverState::Opening : MoverState::Closing);
-                    const Vec3 new_ofs = current_offset_goldsrc(dst);
-                    dst.frame_delta = {
-                        new_ofs.x - old_ofs.x,
-                        new_ofs.y - old_ofs.y,
-                        new_ofs.z - old_ofs.z
-                    };
-                    if (is_z_rot) {
-                        const f32 new_yaw = (dst.travel_distance * dst.progress * math::kPi / 180.0f);
-                        dst.frame_yaw_delta = new_yaw - old_yaw;
+                } else if (dst.kind == BrushEntityKind::Train || dst.kind == BrushEntityKind::TrackTrain) {
+                    drove_brush = true;
+                    if (prev_prog < 0.95f && crank.progress >= 0.95f) {
+                        activate_entity(dst);
                     }
-                    emit_dirty_slice(dst);
                 }
-            } else if (dst.kind == BrushEntityKind::Train || dst.kind == BrushEntityKind::TrackTrain) {
-                drove_brush = true;
-                if (prev_prog < 0.95f && crank.progress >= 0.95f) {
-                    activate_entity(dst);
+            }
+        };
+        drive_single_target(crank.target);
+        for (const auto& rl : trigger_relays_) {
+            if (rl.targetname == crank.target && !rl.target.empty()) {
+                drive_single_target(rl.target);
+            }
+        }
+        for (const auto& mm : multi_managers_) {
+            if (!mm.killed && mm.targetname == crank.target) {
+                for (const auto& e : mm.entries) {
+                    if (e.delay <= 0.0f) {
+                        drive_single_target(e.target);
+                    }
                 }
             }
         }
@@ -236,8 +259,13 @@ void WorldSimulation::step(
         Vec3 emin{}, emax{};
         entity_world_aabb(ent, emin, emax);
 
-        // Momentary rotary wheel (hold [E] within 118 units of wheel AABB, #46)
+        // Momentary rotary wheel (hold [E] within 118 units of wheel AABB, #46).
+        // Driven SF_MOMENTARY_DOOR ("Door Hack", spawnflags & 1) and "Not useable" (spawnflags & 2)
+        // bridges are strictly non-usable directly by the player — only the crankwheel drives them!
         if (ent.kind == BrushEntityKind::MomentaryRotButton) {
+            if (!ent.use_activatable || ent.momentary_driven) {
+                continue;
+            }
             const Vec3 eye_g = physics::BspCollisionWorld::yup_to_goldsrc(player_eye_yup);
             const Vec3 closest_g{
                 std::clamp(eye_g.x, emin.x, emax.x),
@@ -264,11 +292,7 @@ void WorldSimulation::step(
                         }
                         if (!ent.auto_return && use_just_pressed) {
                             if (ent.progress >= 0.99f) {
-                                if ((ent.spawnflags & 1) != 0 || ent.toggle_door) {
-                                    ent.momentary_reversing = true;
-                                } else if (!ent.target.empty()) {
-                                    fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
-                                }
+                                ent.momentary_reversing = true;
                             } else if (ent.progress <= 0.01f) {
                                 ent.momentary_reversing = false;
                             }
@@ -287,10 +311,11 @@ void WorldSimulation::step(
                     }
                 }
             }
-            if (!actively_turned && ent.auto_return && ent.progress > 0.0f && ent.progress < 0.99f) {
+            // Authentic GoldSrc CMomentaryRotButton::Return(): auto-returns only when Auto Return (16)
+            // is set AND returnspeed > 0.
+            if (!actively_turned && ent.auto_return && ent.return_speed > 0.0f && ent.progress > 0.0f) {
                 const f32 prev_prog = ent.progress;
-                const f32 ret_spd = (ent.return_speed > 0.0f) ? ent.return_speed : ent.speed;
-                const f32 rate = ret_spd / std::max(1.0f, std::abs(ent.travel_distance));
+                const f32 rate = ent.return_speed / std::max(1.0f, std::abs(ent.travel_distance));
                 ent.progress = std::max(0.0f, ent.progress - rate * dt);
                 if (std::abs(ent.progress - prev_prog) > 1e-5f) {
                     emit_dirty_slice(ent);
@@ -344,12 +369,13 @@ void WorldSimulation::step(
                                 }
                             }
                         }
-                    } else if (ent.kind == BrushEntityKind::Button ||
-                               ent.kind == BrushEntityKind::RotButton ||
-                               ent.kind == BrushEntityKind::ButtonTarget ||
-                               ent.kind == BrushEntityKind::Tank ||
-                               ent.use_activatable ||
-                               ent.touch_activatable) {
+                    } else if (!ent.momentary_driven &&
+                               (ent.kind == BrushEntityKind::Button ||
+                                ent.kind == BrushEntityKind::RotButton ||
+                                (ent.kind == BrushEntityKind::ButtonTarget && ent.use_activatable) ||
+                                ent.kind == BrushEntityKind::Tank ||
+                                ent.use_activatable ||
+                                ent.touch_activatable)) {
                         has_nearby_usable_ = true;
                         const f32 score = dist - facing * 40.0f;
                         if (score < best_use_score) {
@@ -633,7 +659,10 @@ void WorldSimulation::step(
         const f32 dy = player_origin_goldsrc.y - pk.origin_goldsrc.y;
         const f32 dz = player_origin_goldsrc.z - pk.origin_goldsrc.z;
         if (dx * dx + dy * dy + dz * dz <= 48.0f * 48.0f) {
-            pk.respawn_timer = (pk.kind == PickupKind::LongJump || pk.kind == PickupKind::Suit) ? 1e9f : 20.0f;
+            // Single-player Campaign & Hazard Course (!is_deathmatch_) consume pickups permanently!
+            pk.respawn_timer = (!is_deathmatch_ || pk.kind == PickupKind::LongJump || pk.kind == PickupKind::Suit)
+                ? 1e9f
+                : 20.0f;
             if (!pk.base_vertices.empty()) {
                 DirtyVertexSlice collapsed{};
                 collapsed.first_vertex = pk.first_vertex;
@@ -1234,6 +1263,8 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
             box_mins.x = mn_x; box_maxs.x = mx_x;
             box_mins.y = mn_y; box_maxs.y = mx_y;
         } else if ((ent.kind == BrushEntityKind::DoorRotating ||
+                    ent.kind == BrushEntityKind::MomentaryRotButton ||
+                    ent.kind == BrushEntityKind::RotButton ||
                     ent.kind == BrushEntityKind::Rotating ||
                     ent.kind == BrushEntityKind::Pendulum) &&
                    std::abs(ent.rot_axis.z) > 0.5f) {
@@ -1257,6 +1288,8 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
                 box_mins.y = mn_y; box_maxs.y = mx_y;
             }
         } else if ((ent.kind == BrushEntityKind::DoorRotating ||
+                    ent.kind == BrushEntityKind::MomentaryRotButton ||
+                    ent.kind == BrushEntityKind::RotButton ||
                     ent.kind == BrushEntityKind::Rotating ||
                     ent.kind == BrushEntityKind::Pendulum) &&
                    (std::abs(ent.rot_axis.x) > 0.5f || std::abs(ent.rot_axis.y) > 0.5f)) {
@@ -1296,6 +1329,8 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
         }
         const bool non_z_rotated =
             (ent.kind == BrushEntityKind::DoorRotating ||
+             ent.kind == BrushEntityKind::MomentaryRotButton ||
+             ent.kind == BrushEntityKind::RotButton ||
              ent.kind == BrushEntityKind::Rotating ||
              ent.kind == BrushEntityKind::Pendulum) &&
             (std::abs(ent.rot_axis.x) > 0.5f || std::abs(ent.rot_axis.y) > 0.5f) &&
@@ -1311,6 +1346,7 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
                 ? physics::NavSolidFlags::kStatic
                 : physics::NavSolidFlags::kBreakable;
         } else if (ent.kind == BrushEntityKind::Platform ||
+                   (ent.kind == BrushEntityKind::MomentaryRotButton && ((ent.spawnflags & 1) != 0 || ent.momentary_driven)) ||
                    ent.kind == BrushEntityKind::Train ||
                    ent.kind == BrushEntityKind::TrackTrain ||
                    ent.kind == BrushEntityKind::TrackChange) {
@@ -1518,6 +1554,7 @@ bool WorldSimulation::is_entity_moving(i32 entity_id) const noexcept {
             return ent.moving ||
                    ent.state == MoverState::Opening ||
                    ent.state == MoverState::Closing ||
+                   std::abs(ent.frame_yaw_delta) > 1e-6f ||
                    d2 > 1e-6f;
         }
     }

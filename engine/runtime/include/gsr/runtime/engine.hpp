@@ -628,6 +628,7 @@ private:
     std::vector<rhi::WorldBatchData> full_world_batches_;
     std::vector<u32> full_world_batch_submodels_;
     std::vector<u32> full_world_batch_base_tex_;
+    std::vector<i32> world_frame0_textures_;
     std::vector<i32> world_alt_textures_;
     std::vector<formats::DecodedTexture> world_sprite_textures_;
     std::vector<rhi::SpriteVertexData> world_sprite_base_verts_;

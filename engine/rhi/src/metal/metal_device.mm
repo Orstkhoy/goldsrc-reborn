@@ -842,6 +842,16 @@ public:
         }
     }
 
+    void update_sprite_vertices(std::span<const SpriteVertexData> vertices) override {
+        if (!sprite_vb_ || vertices.empty() || vertices.size() > static_cast<std::size_t>(sprite_vertex_count_)) {
+            return;
+        }
+        void* dst = [sprite_vb_.get() contents];
+        if (dst != nullptr) {
+            std::memcpy(dst, vertices.data(), vertices.size() * sizeof(SpriteVertexData));
+        }
+    }
+
     Result<bool> upload_hud_font(const WorldTextureData& atlas) override {
         return upload_ui_texture(UiTextureSlot::Font, atlas);
     }

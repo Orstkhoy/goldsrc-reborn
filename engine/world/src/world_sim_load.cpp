@@ -163,10 +163,12 @@ void WorldSimulation::clear() {
     prev_use_pressed_ = false;
     has_nearby_usable_ = false;
     player_has_suit_ = false;
+    is_deathmatch_ = false;
 }
 
 void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is_deathmatch, bool allow_monsters) {
     clear();
+    is_deathmatch_ = is_deathmatch;
 
     // Map model index -> submodel span for O(1) lookup
     std::unordered_map<u32, const formats::BspSubmodelSpan*> submodel_map;
@@ -895,11 +897,14 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
             be.return_speed = std::max(0.0f, get_kv_float(ent.kv, "returnspeed", 0.0f));
             const int mflags = be.spawnflags;
             be.auto_return = (mflags & 16) != 0;
-            be.toggle_door = (mflags & 1) != 0;
+            // GoldSrc halflife.fgd / buttons.cpp: bit 1 = SF_MOMENTARY_DOOR ("Door Hack": acts as a wheel-driven
+            // rotating door/bridge, NOT directly +use-able by player!), bit 2 = "Not useable".
+            be.use_activatable = ((mflags & 1) == 0) && ((mflags & 2) == 0);
+            be.toggle_door = false;
             be.rot_axis = rot_axis_from_spawnflags(mflags);
             be.solid = true;
             be.touch_activatable = false;
-            be.sound_open = "buttons/blip1.wav";
+            be.sound_open = "buttons/lever1.wav";
             entities_.push_back(std::move(be));
         } else if (cls == "momentary_door") {
             be.kind = BrushEntityKind::MomentaryDoor;
@@ -925,6 +930,9 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
         } else if (cls == "func_rot_button") {
             be.kind = BrushEntityKind::RotButton;
             be.travel_distance = get_kv_float(ent.kv, "distance", 90.0f);
+            if ((be.spawnflags & 2) != 0) {
+                be.travel_distance = -be.travel_distance;
+            }
             be.speed = std::max(1.0f, get_kv_float(ent.kv, "speed", 50.0f));
             be.wait_seconds = get_kv_float(ent.kv, "wait", 1.0f);
             const int rflags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
@@ -986,7 +994,13 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
             be.kind = BrushEntityKind::ButtonTarget;
             be.solid = true;
             be.touch_activatable = false;
-            be.state = ((be.spawnflags & 2) != 0) ? MoverState::Open : MoverState::Closed;
+            be.use_activatable = (be.spawnflags & 1) != 0; // SF_BTARGET_USE
+            const bool start_on = (be.spawnflags & 2) != 0; // SF_BTARGET_ON
+            be.state = start_on ? MoverState::Open : MoverState::Closed;
+            be.tex_frame = start_on ? 1u : 0u;
+            if (start_on) {
+                submodel_tex_frame_events_.push_back({be.submodel_index, 1u});
+            }
             be.sound_open = "buttons/blip1.wav";
             entities_.push_back(std::move(be));
         } else if (cls == "func_plat" || cls == "func_platrot") {
@@ -1013,6 +1027,9 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
             be.solid = true;
             be.touch_activatable = false;
             be.health = std::max(1.0f, get_kv_float(ent.kv, "health", 25.0f));
+            const int pmat = std::clamp(static_cast<int>(get_kv_float(ent.kv, "material", 1.0f)), 0, 8);
+            be.break_material = static_cast<u8>(pmat);
+            be.is_glass = (pmat == 0 || pmat == 7);
             entities_.push_back(std::move(be));
         } else if (cls == "func_wall" || (cls == "func_illusionary" && !be.targetname.empty())) {
             be.kind = BrushEntityKind::StaticSolid;
@@ -1182,7 +1199,8 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
             be.touch_activatable = false;
             be.health = std::max(1.0f, get_kv_float(ent.kv, "health", 25.0f));
             be.explode_magnitude = std::max(0.0f, get_kv_float(ent.kv, "explodemagnitude", 0.0f));
-            const int mat = static_cast<int>(get_kv_float(ent.kv, "material", 1.0f));
+            const int mat = std::clamp(static_cast<int>(get_kv_float(ent.kv, "material", 1.0f)), 0, 8);
+            be.break_material = static_cast<u8>(mat);
             be.is_glass = (mat == 0 || mat == 7);
             be.unbreakable = (mat == 7); // GoldSrc matUnbreakableGlass (DAMAGE_NO)
             entities_.push_back(std::move(be));
@@ -1273,18 +1291,40 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
         }
     }
 
-    // Mark brush movers targeted by momentary_rot_button as wheel-driven so autonomous door logic
-    // never fights the wheel or auto-closes the bridge (#46)
-    for (const auto& crank : entities_) {
-        if (crank.kind != BrushEntityKind::MomentaryRotButton || crank.target.empty()) continue;
+    // Mark brush movers (including SF_MOMENTARY_DOOR Door-Hack momentary_rot_button bridges!)
+    // targeted directly or via 1-hop relay/multi_manager by a usable momentary_rot_button as wheel-driven,
+    // disabling direct player +use on the driven bridge so ONLY the crankwheel spins it (#46).
+    auto mark_momentary_target = [&](std::string_view tgt_name, i32 crank_id) {
+        if (tgt_name.empty()) return;
         for (auto& dst : entities_) {
-            if (dst.targetname != crank.target) continue;
-            if (dst.kind == BrushEntityKind::Door ||
+            if (dst.id == crank_id || dst.targetname != tgt_name) continue;
+            if (dst.kind == BrushEntityKind::MomentaryRotButton ||
+                dst.kind == BrushEntityKind::Door ||
                 dst.kind == BrushEntityKind::DoorRotating ||
                 dst.kind == BrushEntityKind::MomentaryDoor ||
                 dst.kind == BrushEntityKind::Platform ||
                 dst.kind == BrushEntityKind::Rotating) {
                 dst.momentary_driven = true;
+                dst.use_activatable = false;
+                dst.touch_activatable = false;
+            }
+        }
+    };
+    for (const auto& crank : entities_) {
+        if (crank.kind != BrushEntityKind::MomentaryRotButton || !crank.use_activatable || crank.target.empty()) {
+            continue;
+        }
+        mark_momentary_target(crank.target, crank.id);
+        for (const auto& rl : trigger_relays_) {
+            if (rl.targetname == crank.target && !rl.target.empty()) {
+                mark_momentary_target(rl.target, crank.id);
+            }
+        }
+        for (const auto& mm : multi_managers_) {
+            if (mm.targetname == crank.target) {
+                for (const auto& e : mm.entries) {
+                    mark_momentary_target(e.target, crank.id);
+                }
             }
         }
     }

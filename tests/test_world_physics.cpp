@@ -151,7 +151,7 @@ void test_visible_pickup_collapse_and_respawn() {
     gsr::formats::BspWorldMesh mesh{};
     mesh.entities.push_back({"item_healthkit", {{"origin", "100 0 16"}}});
     gsr::world::WorldSimulation sim;
-    sim.load_from_world(mesh);
+    sim.load_from_world(mesh, /*is_deathmatch=*/true);
 
     std::vector<gsr::formats::BspRenderVertex> box_verts(3);
     box_verts[0].pos[0] = 100.0f; box_verts[0].pos[1] = 20.0f; box_verts[0].pos[2] = 0.0f;
@@ -177,7 +177,20 @@ void test_visible_pickup_collapse_and_respawn() {
             }
         }
     }
-    expect(restored, "Respawning 3D pickup restores original vertex slice");
+    expect(restored, "Respawning 3D pickup restores original vertex slice in Deathmatch");
+
+    // Single-player mode (!is_deathmatch) must consume pickups permanently without 20s respawn
+    gsr::world::WorldSimulation sp_sim;
+    sp_sim.load_from_world(mesh, /*is_deathmatch=*/false);
+    sp_sim.bind_pickup_mesh({100.0f, 0.0f, 16.0f}, 42u, box_verts);
+    sp_sim.step({100.0f, 0.0f, 16.0f}, {100.0f, 44.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+    (void)sp_sim.take_dirty_vertex_slices();
+    bool sp_restored = false;
+    for (int i = 0; i < 450; ++i) {
+        sp_sim.step({500.0f, 500.0f, 16.0f}, {500.0f, 44.0f, -500.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+        if (!sp_sim.take_dirty_vertex_slices().empty()) sp_restored = true;
+    }
+    expect(!sp_restored, "Single-player Hazard Course/Campaign pickups do not respawn after 20s");
 }
 
 void test_impact_sparks_and_bullet_decals() {
@@ -1668,7 +1681,7 @@ void test_v0103_hazard_course_bridge_lights_range() {
             {"target", "spin_bridge"},
             {"distance", "90"},
             {"speed", "90"},
-            {"spawnflags", "1"}
+            {"spawnflags", "0"} // Usable wheel (NOT SF_MOMENTARY_DOOR!)
         }});
         mesh.entities.push_back({"func_door_rotating", {
             {"classname", "func_door_rotating"},
@@ -1706,6 +1719,93 @@ void test_v0103_hazard_course_bridge_lights_range() {
         }
         expect(std::abs(sim.entity_yaw_by_targetname("spin_bridge")) < 0.02f,
                "v0.10.3 (#46): Wheel-driven bridge holds position and never auto-closes while player crosses");
+    }
+
+    // 1b. Issue #46 (Authentic t0a0a.bsp Dual-MomentaryRotButton Door-Hack setup!):
+    //     Crankwheel = momentary_rot_button (spawnflags=16 Auto-Return, returnspeed=0 -> stays put),
+    //     Spinning Bridge = momentary_rot_button (spawnflags=1 SF_MOMENTARY_DOOR "Door Hack").
+    //     Pressing [E] directly on the bridge MUST NOT spin it; turning the crankwheel MUST spin the bridge
+    //     AND rotate its solid collision box + rider yaw delta!
+    {
+        formats::BspWorldMesh mesh{};
+        mesh.vertices.resize(8u);
+        for (u32 i = 0; i < 8u; ++i) {
+            mesh.vertices[i].pos[0] = (i < 4u) ? 0.0f : 300.0f;
+            mesh.vertices[i].pos[1] = 32.0f;
+            mesh.vertices[i].pos[2] = 0.0f;
+        }
+        formats::BspSubmodelSpan sm_wheel{};
+        sm_wheel.model_index = 1;
+        sm_wheel.first_vertex = 0;
+        sm_wheel.vertex_count = 4;
+        sm_wheel.base_origin_goldsrc = {0.0f, 0.0f, 36.0f};
+        sm_wheel.mins_goldsrc = {-10.0f, -10.0f, -10.0f};
+        sm_wheel.maxs_goldsrc = {10.0f, 10.0f, 10.0f};
+
+        formats::BspSubmodelSpan sm_bridge{};
+        sm_bridge.model_index = 2;
+        sm_bridge.first_vertex = 4;
+        sm_bridge.vertex_count = 4;
+        sm_bridge.base_origin_goldsrc = {300.0f, 0.0f, 0.0f};
+        sm_bridge.mins_goldsrc = {-120.0f, -20.0f, -8.0f};
+        sm_bridge.maxs_goldsrc = {120.0f, 20.0f, 8.0f};
+        mesh.submodels = {sm_wheel, sm_bridge};
+
+        mesh.entities.push_back({"momentary_rot_button", {
+            {"classname", "momentary_rot_button"},
+            {"model", "*1"},
+            {"target", "t0a0a_bridge"},
+            {"distance", "90"},
+            {"speed", "90"},
+            {"returnspeed", "0"},
+            {"spawnflags", "16"}
+        }});
+        mesh.entities.push_back({"momentary_rot_button", {
+            {"classname", "momentary_rot_button"},
+            {"targetname", "t0a0a_bridge"},
+            {"model", "*2"},
+            {"distance", "90"},
+            {"speed", "90"},
+            {"spawnflags", "1"} // SF_MOMENTARY_DOOR Door Hack!
+        }});
+
+        world::WorldSimulation sim;
+        sim.load_from_world(mesh, false, false);
+
+        // Stand right next to the bridge (x=300, 300u away from the wheel at x=0) and hold [E] — bridge MUST NOT move!
+        const Vec3 bridge_eye_y = physics::BspCollisionWorld::goldsrc_to_yup({260.0f, 0.0f, 28.0f});
+        for (int i = 0; i < 10; ++i) {
+            sim.step({260.0f, 0.0f, 0.0f}, bridge_eye_y, {1.0f, 0.0f, 0.0f}, true, 0.05f);
+        }
+        expect(std::abs(sim.entity_yaw_by_targetname("t0a0a_bridge")) < 1e-4f,
+               "v0.10.3 (#46): Pressing [E] directly on SF_MOMENTARY_DOOR bridge does NOT spin it");
+
+        // Now walk to the crankwheel (x=-40 -> 30u from wheel) and hold [E] for 1.05s -> bridge spins to 90 deg!
+        const Vec3 wheel_eye_y = physics::BspCollisionWorld::goldsrc_to_yup({-40.0f, 0.0f, 36.0f});
+        f32 total_yaw_delta = 0.0f;
+        for (int i = 0; i < 22; ++i) {
+            sim.step({-40.0f, 0.0f, 8.0f}, wheel_eye_y, {1.0f, 0.0f, 0.0f}, true, 0.05f);
+            total_yaw_delta += sim.entity_yaw_delta(2);
+        }
+        expect(std::abs(sim.entity_yaw_by_targetname("t0a0a_bridge") - (math::kPi * 0.5f)) < 0.02f,
+               "v0.10.3 (#46): Crankwheel spins SF_MOMENTARY_DOOR bridge smoothly to 90 degrees");
+        expect(std::abs(total_yaw_delta - (math::kPi * 0.5f)) < 0.02f,
+               "v0.10.3 (#46): Rotating SF_MOMENTARY_DOOR bridge emits rider frame_yaw_delta");
+
+        // Verify solid box rotated from X-span (240u) to Y-span (240u)!
+        const auto boxes = sim.collect_solid_boxes();
+        bool bridge_box_rotated = false;
+        for (const auto& b : boxes) {
+            if (b.model_index == 2u) {
+                const f32 span_x = b.maxs_goldsrc.x - b.mins_goldsrc.x;
+                const f32 span_y = b.maxs_goldsrc.y - b.mins_goldsrc.y;
+                if (span_y > 200.0f && span_x < 60.0f && std::abs(b.hull_yaw_radians - (math::kPi * 0.5f)) < 0.02f) {
+                    bridge_box_rotated = true;
+                }
+            }
+        }
+        expect(bridge_box_rotated,
+               "v0.10.3 (#46): SF_MOMENTARY_DOOR bridge dynamic collision hull rotates with the mesh");
     }
 
     // 2. Issue #45: Obstacle wall progress lights (+0/+a func_wall texture frame swap,
@@ -1828,17 +1928,15 @@ void test_v0103_hazard_course_bridge_lights_range() {
             sp.start_on = false;
             mesh.sprites.push_back(sp);
         }
-        // 5 shootable func_button range targets (health=1, wait=-1), each firing a multi_manager that turns on its light + range_ms
+        // 5 shootable button_target range targets (matching t0a0b2.bsp!), each firing a multi_manager that turns on its light + range_ms
         for (int i = 1; i <= 5; ++i) {
             const std::string idx = std::to_string(i);
-            mesh.entities.push_back({"func_button", {
-                {"classname", "func_button"},
+            mesh.entities.push_back({"button_target", {
+                {"classname", "button_target"},
                 {"targetname", "range_target_" + idx},
                 {"model", "*" + idx},
                 {"target", "range_mm_" + idx},
-                {"health", "1"},
-                {"wait", "-1"},
-                {"spawnflags", "1"}
+                {"spawnflags", "0"}
             }});
             mesh.entities.push_back({"multi_manager", {
                 {"classname", "multi_manager"},
