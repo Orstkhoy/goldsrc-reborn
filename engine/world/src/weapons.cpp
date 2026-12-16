@@ -300,44 +300,6 @@ void WeaponArsenal::reset_deathmatch_loadout() {
     active_satchels_ = 0;
 }
 
-void WeaponArsenal::reset_empty_loadout() {
-    for (std::size_t i = 0; i < slots_.size(); ++i) {
-        slots_[i].owned = false;
-        slots_[i].clip = 0;
-        slots_[i].reserve = 0;
-    }
-    active_ = WeaponId::Crowbar;
-    fire_cooldown_ = 0.0f;
-    reload_timer_ = 0.0f;
-    muzzle_flash_timer_ = 0.0f;
-    recoil_kick_ = 0.0f;
-    bob_phase_ = 0.0f;
-    bob_amp_ = 0.0f;
-    anim_time_ = 0.0f;
-    anim_state_ = 0;
-    prev_fire_ = false;
-    prev_alt_fire_ = false;
-    mp5_grenades_ = 0;
-    zoom_fov_ = 0.0f;
-    rpg_laser_on_ = true;
-    gauss_charging_ = false;
-    gauss_charge_ = 0.0f;
-    gauss_charge_time_ = 0.0f;
-    gauss_cell_accum_ = 0.0f;
-    gauss_cells_loaded_ = 0;
-    grenade_primed_ = false;
-    grenade_fuse_ = 3.0f;
-    egon_firing_ = false;
-    active_satchels_ = 0;
-}
-
-bool WeaponArsenal::has_any_weapon() const noexcept {
-    for (const auto& sl : slots_) {
-        if (sl.owned) return true;
-    }
-    return false;
-}
-
 void WeaponArsenal::select_weapon(WeaponId id) {
     const std::size_t idx = static_cast<std::size_t>(id);
     if (idx >= slots_.size() || !slots_[idx].owned || active_ == id) return;
