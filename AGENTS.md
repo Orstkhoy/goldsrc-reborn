@@ -91,16 +91,22 @@ platform/      (desktop Win32/X11/macOS host, Windows Rust launcher, Android Kot
 
 ---
 
-## 7. Verification & Release Workflow
+## 7. Engineering Workflow, PR Discipline & Releases
 
 Follow the full step-by-step runbook in [**`docs/operations/RELEASE_PLAYBOOK.md`**](docs/operations/RELEASE_PLAYBOOK.md):
 
-1. **Lock Scope & Preserve `F10` Forms**: Confirm target `#issue` numbers (using `Fixes #N` in commits) and never alter field `id:` keys or dropdown values in `.github/ISSUE_TEMPLATE/bug_report.yml` (coupled to `Engine::build_github_bug_url()`).
-2. **Verify ABI & Add Unit Tests**: Run `python3 tools/check_ffi_abi.py`, add regression tests in the matching suite under `tests/`, and pass **both** Release (`ctest --parallel` + `--backend=null --headless`) and Debug `ASan/UBSan` (`linux-asan-ubsan`) locally.
-3. **Bump Version Atomically**: Run `python3 tools/bump_version.py <VER>` (updates `CMakeLists.txt`, Android `versionCode`/`versionName`, Windows Rust `Cargo.toml`, desktop/macOS `GSR_VERSION_LABEL`, `engine.hpp`, `engine_ffi.cpp`, `hud_renderer.hpp`, and `test_main.cpp`).
-4. **Sync Docs**: Prepend the new release section to `CHANGELOG.md`, update `README.md` (Downloads filenames + Latest Update + Previous Releases table), and update `docs/COMPATIBILITY.md` / `docs/ROADMAP.md` if playability or milestone status changed.
-5. **Verify All 5 CI Jobs Before Tagging**:
-   - Push to `main` and confirm all **5** CI jobs in `.github/workflows/ci.yml` pass (`Linux x64 Release`, `Linux x64 Debug ASan/UBSan`, `Windows x64 + Rust Launcher`, `macOS arm64 Metal`, and `Android arm64-v8a APK`).
+1. **Short PR Branches — Never Push Unverified Code Straight to `main`:**
+   - Branch off `main` using a descriptive name (`fix/issue-42-corner-audio`, `feat/v0103-vehicles`, `chore/preflight`).
+   - Open a PR into `main`, wait for all **5** CI checks (`Linux`, `Linux ASan/UBSan`, `Windows MSVC + Rust`, `macOS Metal`, `Android APK`) to pass, and **Squash & Merge** once green so `main` stays 100% releasable at all times.
+2. **Keep PR Scope Tight (No Mega-Patches):**
+   - Target **1 subsystem or 1–2 tightly related issues per PR**. Split cross-cutting work (e.g., VFS vs. RHI shaders vs. Bot AI vs. Netcode) into separate sequential PRs so regressions are easy to review and bisect.
+   - Confirm target `#issue` numbers (using `Fixes #N` in PR body/commits) and never alter field `id:` keys or dropdown values in `.github/ISSUE_TEMPLATE/bug_report.yml` (coupled to `Engine::build_github_bug_url()`).
+3. **Mandatory Preflight & Regression Tests:**
+   - Every bugfix PR must add at least one regression test in the matching suite under `tests/` that fails without the fix.
+   - Run **`python3 tools/preflight.py`** before pushing (verifies C++/Rust FFI ABI parity, RHI symbol isolation, zero proprietary assets, version lockstep, Rust launcher `cargo check`, and local `cmake --build` + `ctest` when configured).
+4. **Decoupled Release PR & Tagging:**
+   - Merge feature/fix PRs into `main` first.
+   - Cut a small dedicated **Release PR** (`release/v<VER>`): run `python3 tools/bump_version.py <VER>`, sync `CHANGELOG.md` / `README.md` / `docs/COMPATIBILITY.md` / `docs/ROADMAP.md`, pass all 5 CI jobs, and squash-merge into `main`.
    - Only after `main` CI is 100% green, push an annotated tag (`git tag -a v<VER> -m "..." && git push origin v<VER>`) and confirm `.github/workflows/release.yml` publishes all 4 platform packages + `SHA256SUMS.txt`.
 
 ## 8. Repository Hygiene & Organization Rules
