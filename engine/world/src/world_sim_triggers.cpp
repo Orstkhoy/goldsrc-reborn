@@ -315,14 +315,20 @@ void WorldSimulation::break_entity(BrushEntity& ent) {
     ent.solid = false;
     emit_collapsed_slice(ent);
     const Vec3 center_y = entity_center_yup(ent);
-    sound_events_.push_back({
-        ent.is_glass ? "debris/bustglass1.wav" : "debris/bustcrate1.wav",
-        center_y,
-        0.95f,
-        1.0f,
-        true
-    });
-    // Issue #47: Emit flying wood/glass debris chunks on breakable & pushable crate shatter
+    const char* break_sfx = "debris/bustcrate1.wav";
+    u8 deb_r = 176u, deb_g = 118u, deb_b = 58u;
+    if (ent.is_glass) {
+        break_sfx = "debris/bustglass1.wav";
+        deb_r = 198u; deb_g = 236u; deb_b = 255u;
+    } else if (ent.break_material == 2u || ent.break_material == 6u) {
+        break_sfx = "debris/bustmetal1.wav";
+        deb_r = 152u; deb_g = 158u; deb_b = 168u;
+    } else if (ent.break_material == 4u || ent.break_material == 8u) {
+        break_sfx = "debris/bustconcrete1.wav";
+        deb_r = 148u; deb_g = 144u; deb_b = 136u;
+    }
+    sound_events_.push_back({break_sfx, center_y, 0.95f, 1.0f, true});
+    // Issue #47: Emit material-colored floor-bouncing debris chunks on breakable & pushable shatter
     {
         const f32 bx = ent.base_maxs_goldsrc.x - ent.base_mins_goldsrc.x;
         const f32 by = ent.base_maxs_goldsrc.y - ent.base_mins_goldsrc.y;
@@ -336,9 +342,9 @@ void WorldSimulation::break_entity(BrushEntity& ent) {
             rad,
             0.95f,
             0.0f,
-            ent.is_glass ? u8{198} : u8{176},
-            ent.is_glass ? u8{236} : u8{118},
-            ent.is_glass ? u8{255} : u8{58},
+            deb_r,
+            deb_g,
+            deb_b,
             255
         });
     }
@@ -539,8 +545,16 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
     }
 
     if (ent.kind == BrushEntityKind::ButtonTarget) {
-        ent.state = (ent.state == MoverState::Open) ? MoverState::Closed : MoverState::Open;
-        ent.cooldown = 0.25f;
+        if (trigger_state == 0) {
+            ent.state = MoverState::Closed;
+        } else if (trigger_state == 1) {
+            ent.state = MoverState::Open;
+        } else {
+            ent.state = ((ent.spawnflags & 32) != 0 && ent.state == MoverState::Open)
+                ? MoverState::Closed
+                : MoverState::Open;
+        }
+        ent.cooldown = 0.30f;
         const u8 next_frame = (ent.state == MoverState::Open) ? 1u : 0u;
         if (next_frame != ent.tex_frame) {
             ent.tex_frame = next_frame;
@@ -1007,12 +1021,13 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
             }
             const std::string mm_ckey = "mm:" + std::to_string(mm_idx);
             f32 max_delay = 0.0f;
+            const int mm_ts = (trigger_state == 1) ? 1 : 2;
             for (const auto& entry : mm.entries) {
                 if (entry.delay <= 0.0f) {
-                    fire_target_impl(entry.target, depth + 1, 2, mm_ckey);
+                    fire_target_impl(entry.target, depth + 1, mm_ts, mm_ckey);
                 } else {
                     max_delay = std::max(max_delay, entry.delay);
-                    pending_fires_.push_back({entry.target, entry.delay, 2, mm_ckey});
+                    pending_fires_.push_back({entry.target, entry.delay, mm_ts, mm_ckey});
                 }
             }
             if (!is_clone && max_delay > 0.0f) {
@@ -1128,7 +1143,10 @@ bool WorldSimulation::damage_entity(i32 entity_id, f32 damage) {
             return true;
         }
         if (ent.kind == BrushEntityKind::ButtonTarget) {
-            ent.state = (ent.state == MoverState::Open) ? MoverState::Closed : MoverState::Open;
+            // Latch ON unless SF_BUTTON_TOGGLE (32) is set so repeated shots never toggle Firing Range targets OFF (#48),
+            // while still emitting ts=1 fire events so trigger_counter targets increment on every hit!
+            const bool can_toggle_off = (ent.spawnflags & 32) != 0;
+            ent.state = (can_toggle_off && ent.state == MoverState::Open) ? MoverState::Closed : MoverState::Open;
             const u8 next_frame = (ent.state == MoverState::Open) ? 1u : 0u;
             if (next_frame != ent.tex_frame) {
                 ent.tex_frame = next_frame;
@@ -1148,7 +1166,9 @@ bool WorldSimulation::damage_entity(i32 entity_id, f32 damage) {
             return true;
         }
         if (ent.kind == BrushEntityKind::Button || ent.kind == BrushEntityKind::RotButton) {
-            activate_entity(ent);
+            if (ent.cooldown <= 0.0f) {
+                activate_entity(ent);
+            }
             return true;
         }
     }

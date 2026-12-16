@@ -773,10 +773,32 @@ void Engine::step_sparks_and_decals(f32 dt) {
             SparkParticle& sp = sparks_[i];
             sp.life -= dt;
             if (sp.life <= 0.0f) continue;
-            sp.vel_yup.y -= 420.0f * dt;
-            sp.pos_yup.x += sp.vel_yup.x * dt;
-            sp.pos_yup.y += sp.vel_yup.y * dt;
-            sp.pos_yup.z += sp.vel_yup.z * dt;
+            sp.vel_yup.y -= (sp.custom_color ? 560.0f : 420.0f) * dt;
+            const Vec3 next_y{
+                sp.pos_yup.x + sp.vel_yup.x * dt,
+                sp.pos_yup.y + sp.vel_yup.y * dt,
+                sp.pos_yup.z + sp.vel_yup.z * dt
+            };
+            if (sp.custom_color && collision_.valid()) {
+                const Vec3 g0 = physics::BspCollisionWorld::yup_to_goldsrc(sp.pos_yup);
+                const Vec3 g1 = physics::BspCollisionWorld::yup_to_goldsrc(next_y);
+                const auto tr = collision_.trace_hull(g0, g1, 0u);
+                if (!tr.start_solid && !tr.all_solid && tr.fraction < 1.0f) {
+                    const Vec3 hit_y = physics::BspCollisionWorld::goldsrc_to_yup(tr.end_pos);
+                    const Vec3 n_y = physics::BspCollisionWorld::goldsrc_to_yup(tr.plane_normal);
+                    const f32 vn = sp.vel_yup.x * n_y.x + sp.vel_yup.y * n_y.y + sp.vel_yup.z * n_y.z;
+                    if (vn < 0.0f) {
+                        sp.vel_yup.x = (sp.vel_yup.x - 1.42f * vn * n_y.x) * 0.72f;
+                        sp.vel_yup.y = (sp.vel_yup.y - 1.42f * vn * n_y.y) * 0.72f;
+                        sp.vel_yup.z = (sp.vel_yup.z - 1.42f * vn * n_y.z) * 0.72f;
+                    }
+                    sp.pos_yup = {hit_y.x + n_y.x * 0.8f, hit_y.y + n_y.y * 0.8f, hit_y.z + n_y.z * 0.8f};
+                } else {
+                    sp.pos_yup = next_y;
+                }
+            } else {
+                sp.pos_yup = next_y;
+            }
             sparks_[write++] = sp;
         }
         sparks_.resize(write);

@@ -970,7 +970,9 @@ Result<BspWorldMesh> build_bsp30_world(
         texture_liquid.push_back(false);
     }
 
-    // Build GoldSrc toggleable texture pair map (+0..+9 <-> +a) for func_wall / button lights (#45, #48)
+    // Build canonical GoldSrc toggleable texture pair maps: frame 0 -> +0..+9, frame 1 -> +a..+j (#45, #48).
+    // Works identically whether Hammer saved +0... or +a... on the brush face!
+    world.frame0_texture_indices.assign(world.textures.size(), -1);
     world.alt_texture_indices.assign(world.textures.size(), -1);
     {
         std::unordered_map<std::string, u32> tex_by_lower;
@@ -985,16 +987,19 @@ Result<BspWorldMesh> build_bsp30_world(
                 const std::string suffix = low.substr(2);
                 if (ch >= '0' && ch <= '9') {
                     if (const auto ait = tex_by_lower.find("+a" + suffix); ait != tex_by_lower.end()) {
+                        world.frame0_texture_indices[ti] = static_cast<i32>(ti);
                         world.alt_texture_indices[ti] = static_cast<i32>(ait->second);
                     }
                 } else if (ch >= 'a' && ch <= 'j') {
-                    if (const auto ait = tex_by_lower.find("+0" + suffix); ait != tex_by_lower.end()) {
-                        world.alt_texture_indices[ti] = static_cast<i32>(ait->second);
+                    if (const auto z_it = tex_by_lower.find("+0" + suffix); z_it != tex_by_lower.end()) {
+                        world.frame0_texture_indices[ti] = static_cast<i32>(z_it->second);
+                        world.alt_texture_indices[ti] = static_cast<i32>(ti);
                     }
                 }
             }
         }
     }
+    world.pvs.frame0_texture_indices = world.frame0_texture_indices;
     world.pvs.alt_texture_indices = world.alt_texture_indices;
 
     // 4. Pack Lightmaps & Triangulate Visible Surfaces Grouped by Texture
@@ -1256,14 +1261,18 @@ Result<BspWorldMesh> build_bsp30_world(
             const bool is_toggleable_sub = (submodel_index > 0u &&
                                             tex_idx < world.alt_texture_indices.size() &&
                                             world.alt_texture_indices[tex_idx] >= 0);
+            const u32 eff_tex_idx = (is_toggleable_sub && tex_idx < world.frame0_texture_indices.size() &&
+                                     world.frame0_texture_indices[tex_idx] >= 0)
+                ? static_cast<u32>(world.frame0_texture_indices[tex_idx])
+                : tex_idx;
             std::vector<u32>* bucket_ptr = (blend_mode == 0u && force_alpha_cutout && !tex.alpha_masked)
-                                               ? &alpha_cutout_indices_by_texture[tex_idx]
-                                               : &indices_by_texture[tex_idx];
+                                               ? &alpha_cutout_indices_by_texture[eff_tex_idx]
+                                               : &indices_by_texture[eff_tex_idx];
             if (blend_mode != 0u) {
                 TranslucentBucket* found = nullptr;
                 const u32 match_sub = is_toggleable_sub ? submodel_index : 0u;
                 for (auto& tb : translucent_buckets) {
-                    if (tb.texture_index == tex_idx &&
+                    if (tb.texture_index == eff_tex_idx &&
                         tb.blend_mode == blend_mode &&
                         tb.submodel_index == match_sub &&
                         std::abs(tb.alpha - blend_alpha) < 1e-3f &&
@@ -1275,7 +1284,7 @@ Result<BspWorldMesh> build_bsp30_world(
                     }
                 }
                 if (!found) {
-                    translucent_buckets.push_back(TranslucentBucket{tex_idx, blend_mode, blend_alpha, entity_center_yup, match_sub, {}});
+                    translucent_buckets.push_back(TranslucentBucket{eff_tex_idx, blend_mode, blend_alpha, entity_center_yup, match_sub, {}});
                     found = &translucent_buckets.back();
                 }
                 bucket_ptr = &found->indices;
@@ -1283,13 +1292,13 @@ Result<BspWorldMesh> build_bsp30_world(
                 const bool am = tex.alpha_masked || force_alpha_cutout;
                 ToggleableSubmodelBucket* found = nullptr;
                 for (auto& sb : toggleable_submodel_buckets) {
-                    if (sb.submodel_index == submodel_index && sb.texture_index == tex_idx && sb.alpha_masked == am) {
+                    if (sb.submodel_index == submodel_index && sb.texture_index == eff_tex_idx && sb.alpha_masked == am) {
                         found = &sb;
                         break;
                     }
                 }
                 if (!found) {
-                    toggleable_submodel_buckets.push_back(ToggleableSubmodelBucket{submodel_index, tex_idx, am, {}});
+                    toggleable_submodel_buckets.push_back(ToggleableSubmodelBucket{submodel_index, eff_tex_idx, am, {}});
                     found = &toggleable_submodel_buckets.back();
                 }
                 bucket_ptr = &found->indices;
@@ -1608,11 +1617,17 @@ bool BspPvsData::build_visible_geometry(
         u32 resolved_tex = span.texture_index;
         if (span.submodel_index > 0u) {
             const auto fit = submodel_tex_frames.find(span.submodel_index);
-            if (fit != submodel_tex_frames.end() && (fit->second & 1u) != 0u &&
-                resolved_tex < alt_texture_indices.size() &&
-                alt_texture_indices[resolved_tex] >= 0 &&
-                static_cast<u32>(alt_texture_indices[resolved_tex]) < texture_count) {
-                resolved_tex = static_cast<u32>(alt_texture_indices[resolved_tex]);
+            const u8 frame = (fit != submodel_tex_frames.end()) ? fit->second : 0u;
+            if ((frame & 1u) != 0u) {
+                if (resolved_tex < alt_texture_indices.size() &&
+                    alt_texture_indices[resolved_tex] >= 0 &&
+                    static_cast<u32>(alt_texture_indices[resolved_tex]) < texture_count) {
+                    resolved_tex = static_cast<u32>(alt_texture_indices[resolved_tex]);
+                }
+            } else if (resolved_tex < frame0_texture_indices.size() &&
+                       frame0_texture_indices[resolved_tex] >= 0 &&
+                       static_cast<u32>(frame0_texture_indices[resolved_tex]) < texture_count) {
+                resolved_tex = static_cast<u32>(frame0_texture_indices[resolved_tex]);
             }
         }
         const std::size_t first_idx = static_cast<std::size_t>(span.first_index);

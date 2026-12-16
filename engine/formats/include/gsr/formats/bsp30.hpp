@@ -156,7 +156,8 @@ struct BspPvsData {
     std::vector<BspFaceDrawSpan> face_spans;
     std::vector<u32> face_indices;
     u32 texture_count = 0;
-    std::vector<i32> alt_texture_indices; // GoldSrc +0..+9 <-> +a toggleable texture pair (-1 if none)
+    std::vector<i32> frame0_texture_indices; // Canonical +0..+9 OFF frame texture index (-1 if non-toggleable)
+    std::vector<i32> alt_texture_indices;    // Canonical +a..+j ON frame texture index (-1 if non-toggleable)
     std::unordered_map<u32, u8> submodel_tex_frames; // Live pev->frame (0 or 1) per brush submodel
 
     [[nodiscard]] bool valid() const noexcept {
@@ -183,7 +184,8 @@ struct BspWorldMesh {
     std::vector<u32> indices;
     std::vector<BspDrawBatch> batches;
     std::vector<DecodedTexture> textures;
-    std::vector<i32> alt_texture_indices; // Parallel to `textures`: paired +0/+a texture index or -1
+    std::vector<i32> frame0_texture_indices; // Parallel to `textures`: canonical +0 OFF texture index or -1
+    std::vector<i32> alt_texture_indices;    // Parallel to `textures`: canonical +a ON texture index or -1
 
     u32 lightmap_width = 0;
     u32 lightmap_height = 0;

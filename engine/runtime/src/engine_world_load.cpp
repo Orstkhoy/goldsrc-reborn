@@ -845,6 +845,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     full_world_batches_ = std::move(next_world_batches);
     full_world_batch_submodels_ = std::move(next_world_batch_submodels);
     full_world_batch_base_tex_ = std::move(next_world_batch_base_tex);
+    world_frame0_textures_ = std::move(mesh.frame0_texture_indices);
     world_alt_textures_ = std::move(mesh.alt_texture_indices);
     pending_changelevel_.clear();
 
@@ -934,13 +935,16 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         Vec3 new_player_origin_g{};
         if (world_sim_.apply_landmark_transition(tr.req, new_player_origin_g)) {
             landmark_applied = true;
-            // Issue #49: Guard against landing inside solid geometry after elevator/landmark transition
+            // Refresh dynamic solids AFTER apply_landmark_transition so destination elevators/trams
+            // are at their transitioned positions before checking hull clearance (#49)!
+            collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
             if (collision_.valid()) {
                 const u32 hull = tr.crouching ? 3u : 1u;
                 auto chk = collision_.trace_hull(new_player_origin_g, new_player_origin_g, hull);
                 if (chk.start_solid || chk.all_solid) {
                     static constexpr Vec3 kOffsets[] = {
                         {0.0f, 0.0f, 12.0f}, {0.0f, 0.0f, 24.0f},
+                        {0.0f, 0.0f, 36.0f}, {0.0f, 0.0f, 48.0f},
                         {24.0f, 0.0f, 8.0f}, {-24.0f, 0.0f, 8.0f},
                         {0.0f, 24.0f, 8.0f}, {0.0f, -24.0f, 8.0f},
                         {36.0f, 0.0f, 12.0f}, {-36.0f, 0.0f, 12.0f},
@@ -1223,7 +1227,8 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         if (!is_transition) {
             weapons_.reset_empty_loadout();
             const std::string map_l = formats::to_lower_ascii(world_info_.map_name);
-            if (map_l == "t0a0.bsp" || map_l.rfind("c0a0", 0) == 0) {
+            if (map_l == "t0a0.bsp" || map_l.rfind("c0a0", 0) == 0 ||
+                map_l == "c1a0.bsp" || map_l == "c1a0a.bsp" || map_l == "c1a0b.bsp" || map_l == "c1a0d.bsp") {
                 has_suit_ = false;
                 suit_f_ = 0.0f;
                 hud_suit_ = 0;
@@ -1753,6 +1758,7 @@ void Engine::unload_world() {
     full_world_batches_.clear();
     full_world_batch_submodels_.clear();
     full_world_batch_base_tex_.clear();
+    world_frame0_textures_.clear();
     world_alt_textures_.clear();
     world_sprite_textures_.clear();
     world_sprite_base_verts_.clear();

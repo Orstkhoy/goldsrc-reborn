@@ -23,6 +23,7 @@ public:
     virtual void update_world_vertex_slice(u32 first_vertex, std::span<const WorldVertexData> vertices) = 0;
     [[nodiscard]] virtual Result<bool> upload_skybox(const std::array<WorldTextureData, 6>& faces) = 0;
     [[nodiscard]] virtual Result<bool> upload_sprites(const SpriteUploadData& sprites) = 0;
+    virtual void update_sprite_vertices(std::span<const SpriteVertexData> vertices) { (void)vertices; }
     [[nodiscard]] virtual Result<bool> upload_hud_font(const WorldTextureData& atlas) = 0;
     [[nodiscard]] virtual Result<bool> upload_ui_texture(UiTextureSlot slot, const WorldTextureData& texture) = 0;
     virtual void update_hud_vertices(std::span<const HudVertexData> vertices) = 0;

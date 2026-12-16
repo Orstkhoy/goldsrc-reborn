@@ -42,6 +42,7 @@ public:
     void update_world_vertex_slice(u32, std::span<const WorldVertexData>) override {}
     Result<bool> upload_skybox(const std::array<WorldTextureData, 6>&) override { return true; }
     Result<bool> upload_sprites(const SpriteUploadData&) override { return true; }
+    void update_sprite_vertices(std::span<const SpriteVertexData>) override {}
     Result<bool> upload_hud_font(const WorldTextureData&) override { return true; }
     Result<bool> upload_ui_texture(UiTextureSlot slot, const WorldTextureData& texture) override {
         if (static_cast<std::size_t>(slot) >= static_cast<std::size_t>(UiTextureSlot::Count)) {

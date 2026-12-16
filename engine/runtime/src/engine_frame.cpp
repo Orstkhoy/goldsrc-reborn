@@ -1589,6 +1589,16 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                     }
                 }
             }
+        } else if (!weapons_.has_active_weapon()) {
+            st.ammo_clip = 0;
+            st.ammo_reserve = 0;
+            st.is_melee = true;
+            st.has_clip = false;
+            st.secondary_ammo = -1;
+            st.charge_ratio = 0.0f;
+            st.is_reloading = false;
+            st.muzzle_flash = false;
+            st.weapon_name.clear();
         } else {
             const auto& spec = weapons_.active_spec();
             const auto& slot = weapons_.slot(weapons_.active_weapon());

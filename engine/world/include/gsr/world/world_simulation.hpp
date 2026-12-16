@@ -566,6 +566,7 @@ private:
         f32 gravity_scale = 1.0f;
         f32 cur_angle_deg = 0.0f;
         bool is_glass = false;
+        u8 break_material = 1; // GoldSrc Breakable material (0=Glass, 1=Wood, 2=Metal, 4=Cinder, 8=Rocks)
         bool unbreakable = false;
         bool broken = false;
         bool fired_once = false;
@@ -670,6 +671,7 @@ private:
     bool prev_use_pressed_ = false;
     bool has_nearby_usable_ = false;
     bool player_has_suit_ = false;
+    bool is_deathmatch_ = false;
 };
 
 } // namespace gsr::world

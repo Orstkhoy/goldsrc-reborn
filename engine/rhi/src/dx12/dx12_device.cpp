@@ -1158,6 +1158,18 @@ public:
         return true;
     }
 
+    void update_sprite_vertices(std::span<const SpriteVertexData> vertices) override {
+        if (!sprite_vb_ || vertices.empty() || vertices.size() > static_cast<std::size_t>(sprite_vertex_count_)) {
+            return;
+        }
+        void* mapped = nullptr;
+        const D3D12_RANGE read_none{0u, 0u};
+        if (SUCCEEDED(sprite_vb_->Map(0u, &read_none, &mapped)) && mapped != nullptr) {
+            std::memcpy(mapped, vertices.data(), vertices.size() * sizeof(SpriteVertexData));
+            sprite_vb_->Unmap(0u, nullptr);
+        }
+    }
+
     Result<bool> upload_hud_font(const WorldTextureData& atlas) override {
         return upload_ui_texture(UiTextureSlot::Font, atlas);
     }
