@@ -425,6 +425,39 @@ void Engine::spawn_impact_sparks(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, int 
     }
 }
 
+void Engine::spawn_debris_chunks(Vec3 center_goldsrc, f32 radius, f32 r, f32 g, f32 b, int count) {
+    const Vec3 center_y = physics::BspCollisionWorld::goldsrc_to_yup(center_goldsrc);
+    auto next_rand = [&]() -> f32 {
+        spread_rng_ = spread_rng_ * 1664525u + 1013904223u;
+        return (static_cast<f32>((spread_rng_ >> 8) & 0xFFFFu) / 32767.5f) - 1.0f;
+    };
+    const int n = std::clamp(count, 4, 36);
+    for (int i = 0; i < n && sparks_.size() < 160u; ++i) {
+        SparkParticle sp{};
+        const f32 rad = std::clamp(radius, 8.0f, 64.0f);
+        sp.pos_yup = {
+            center_y.x + next_rand() * rad * 0.65f,
+            center_y.y + next_rand() * rad * 0.55f,
+            center_y.z + next_rand() * rad * 0.65f
+        };
+        sp.vel_yup = {
+            next_rand() * 165.0f,
+            95.0f + std::abs(next_rand()) * 145.0f,
+            next_rand() * 165.0f
+        };
+        const f32 life = 0.65f + std::abs(next_rand()) * 0.55f;
+        sp.life = life;
+        sp.max_life = life;
+        const f32 shade = 0.80f + std::abs(next_rand()) * 0.30f;
+        sp.r = std::clamp(r * shade, 0.05f, 1.0f);
+        sp.g = std::clamp(g * shade, 0.05f, 1.0f);
+        sp.b = std::clamp(b * shade, 0.05f, 1.0f);
+        sp.base_size = 4.2f + std::abs(next_rand()) * 4.0f;
+        sp.custom_color = true;
+        sparks_.push_back(sp);
+    }
+}
+
 void Engine::spawn_bullet_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc) {
     Vec3 n_g = normal_goldsrc;
     const f32 nlen = std::sqrt(n_g.x * n_g.x + n_g.y * n_g.y + n_g.z * n_g.z);
@@ -755,11 +788,11 @@ void Engine::step_sparks_and_decals(f32 dt) {
             scratch_spark_verts_.reserve(sparks_.size() * 6u);
             for (const auto& sp : sparks_) {
                 const f32 frac = std::clamp(sp.life / std::max(sp.max_life, 1e-3f), 0.0f, 1.0f);
-                const f32 sz = 2.2f + 2.0f * frac;
-                const f32 r = 1.0f;
-                const f32 g = 0.55f + 0.40f * frac;
-                const f32 b = 0.15f + 0.35f * frac;
-                const f32 a = frac;
+                const f32 sz = sp.custom_color ? (sp.base_size * (0.55f + 0.45f * frac)) : (2.2f + 2.0f * frac);
+                const f32 r = sp.custom_color ? sp.r : 1.0f;
+                const f32 g = sp.custom_color ? sp.g : (0.55f + 0.40f * frac);
+                const f32 b = sp.custom_color ? sp.b : (0.15f + 0.35f * frac);
+                const f32 a = sp.custom_color ? std::clamp(frac * 1.35f, 0.0f, 1.0f) : frac;
                 const rhi::SpriteVertexData c0{{sp.pos_yup.x, sp.pos_yup.y, sp.pos_yup.z}, {-sz, -sz}, {0.0f, 1.0f}, {r, g, b, a}};
                 const rhi::SpriteVertexData c1{{sp.pos_yup.x, sp.pos_yup.y, sp.pos_yup.z}, { sz, -sz}, {1.0f, 1.0f}, {r, g, b, a}};
                 const rhi::SpriteVertexData c2{{sp.pos_yup.x, sp.pos_yup.y, sp.pos_yup.z}, { sz,  sz}, {1.0f, 0.0f}, {r, g, b, a}};
@@ -1174,6 +1207,8 @@ void Engine::respawn_player() {
     const std::string resp_map_l = formats::to_lower_ascii(world_info_.map_name);
     if (cs_match_.is_deathmatch_mode() && resp_map_l != "gsr_testchamber.bsp") {
         weapons_.reset_deathmatch_loadout();
+    } else if (is_hl1_campaign_map(world_info_.map_name)) {
+        weapons_.reset_empty_loadout();
     } else {
         weapons_.reset_default_loadout();
     }

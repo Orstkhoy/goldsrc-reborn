@@ -106,6 +106,12 @@ public:
 
     void reset_default_loadout();
     void reset_deathmatch_loadout();
+    void reset_empty_loadout();
+    [[nodiscard]] bool has_any_weapon() const noexcept;
+    [[nodiscard]] bool has_active_weapon() const noexcept {
+        const std::size_t idx = static_cast<std::size_t>(active_);
+        return idx < slots_.size() && slots_[idx].owned;
+    }
     void select_weapon(WeaponId id);
     bool select_slot(u8 slot_num);
     void cycle_weapon(int direction = 1);

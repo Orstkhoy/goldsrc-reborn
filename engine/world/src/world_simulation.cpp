@@ -127,7 +127,7 @@ void WorldSimulation::step(
             Vec3 tmin{}, tmax{};
             entity_world_aabb(tr, tmin, tmax);
             train_boxes.push_back({tmin, tmax});
-        } else if (tr.kind == BrushEntityKind::Pushable) {
+        } else if (tr.kind == BrushEntityKind::Pushable && !tr.broken) {
             Vec3 pmin_b{}, pmax_b{};
             entity_world_aabb(tr, pmin_b, pmax_b);
             pushable_boxes.push_back({pmin_b, pmax_b});
@@ -351,10 +351,22 @@ void WorldSimulation::step(
             aabb_overlaps(use_swept ? swept_p_min : p_min, use_swept ? swept_p_max : p_max, pad_min, pad_max);
         if (!overlapping &&
             (ent.kind == BrushEntityKind::TriggerOnce ||
-             ent.kind == BrushEntityKind::TriggerMultiple ||
-             ent.kind == BrushEntityKind::TriggerChangeLevel)) {
+             ent.kind == BrushEntityKind::TriggerMultiple)) {
             for (const auto& [tmin, tmax] : train_boxes) {
                 if (aabb_overlaps(tmin, tmax, pad_min, pad_max)) {
+                    overlapping = true;
+                    break;
+                }
+            }
+        }
+        // Issue #49: TriggerChangeLevel may be triggered via a tram/elevator ONLY when the player
+        // is physically inside/riding that train — never by an empty parked elevator after exit!
+        if (!overlapping && ent.kind == BrushEntityKind::TriggerChangeLevel) {
+            for (const auto& [tmin, tmax] : train_boxes) {
+                const Vec3 t_pad_min{tmin.x - 16.0f, tmin.y - 16.0f, tmin.z - 16.0f};
+                const Vec3 t_pad_max{tmax.x + 16.0f, tmax.y + 16.0f, tmax.z + 48.0f};
+                if (aabb_overlaps(p_min, p_max, t_pad_min, t_pad_max) &&
+                    aabb_overlaps(tmin, tmax, pad_min, pad_max)) {
                     overlapping = true;
                     break;
                 }
@@ -371,8 +383,12 @@ void WorldSimulation::step(
                 }
             }
         }
-        if (ent.kind == BrushEntityKind::TriggerChangeLevel && !overlapping) {
-            ent.suppressed_until_exit = false;
+        if (ent.kind == BrushEntityKind::TriggerChangeLevel && !overlapping && changelevel_cooldown_ <= 0.0f) {
+            const Vec3 exit_min{emin.x - 24.0f, emin.y - 24.0f, emin.z - 24.0f};
+            const Vec3 exit_max{emax.x + 24.0f, emax.y + 24.0f, emax.z + 24.0f};
+            if (!aabb_overlaps(p_min, p_max, exit_min, exit_max)) {
+                ent.suppressed_until_exit = false;
+            }
         }
         if ((ent.kind == BrushEntityKind::Door || ent.kind == BrushEntityKind::DoorRotating) &&
             ent.state == MoverState::Closed && !train_boxes.empty()) {
@@ -387,6 +403,10 @@ void WorldSimulation::step(
         }
 
         if (ent.kind == BrushEntityKind::Pushable) {
+            // Issue #47: Broken func_pushable crates stay collapsed, non-solid, and unpushable!
+            if (ent.broken) {
+                continue;
+            }
             const Vec3 old_ofs = ent.offset_g;
             const bool horiz_near = (p_min.x <= emax.x + 6.0f && p_max.x >= emin.x - 6.0f &&
                                      p_min.y <= emax.y + 6.0f && p_max.y >= emin.y - 6.0f);

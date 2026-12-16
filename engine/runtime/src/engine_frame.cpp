@@ -1357,7 +1357,8 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     const bool is_hl1_magnum = (!mod_wep && weapons_.active_weapon() == world::WeaponId::Magnum357);
     const bool sniper_scoped = (zoom_fov > 1.0f && zoom_fov <= 42.0f && !player_dead_ && !is_hl1_magnum);
     effective.draw_viewmodel = console_.get_bool("r_drawviewmodel", true) && !player_dead_ && !sniper_scoped &&
-                               !(ai_studio_open_ && ai_studio_cam_active_);
+                               !(ai_studio_open_ && ai_studio_cam_active_) &&
+                               (mod_wep || weapons_.has_active_weapon());
     const bool dynamic_lights = console_.get_bool("r_dynamic", true);
     effective.muzzle_flash = mflash && dynamic_lights;
     effective.flashlight_on = flashlight_on_ && !player_dead_ && dynamic_lights;
