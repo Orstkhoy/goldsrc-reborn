@@ -1691,6 +1691,91 @@ void test_v0103_bot_scavenging_and_confidence() {
     }
 }
 
+void test_v0103_bot_crouching_and_vents() {
+    using namespace gsr;
+
+    const auto bsp_bytes = formats::generate_testchamber_bsp30();
+    physics::BspCollisionWorld col;
+    expect(col.load_from_bsp30(bsp_bytes).ok(), "v0.10.3: testchamber loads for crouch/vent test");
+
+    // Place a 44u-clearance overhead duct roof on the open south floor (z=0 floor, z=44..128 ceiling).
+    // Hull-1 (72u) cannot pass under it; Hull-3 (36u) fits cleanly!
+    physics::DynamicSolidBox duct_roof{};
+    duct_roof.mins_goldsrc = {-208.0f, -304.0f, 44.0f};
+    duct_roof.maxs_goldsrc = {-112.0f, -176.0f, 128.0f};
+    duct_roof.entity_id = 9001;
+    duct_roof.nav_flags = physics::NavSolidFlags::kStatic;
+    col.set_dynamic_solids({duct_roof});
+
+    // 1. NavGraph discovers kCrouchOnly nodes inside the 44u duct with canonical standing-center Z (~36u)
+    //    and links them with NavEdgeFlags::kCrouch edges!
+    {
+        std::array<Vec3, 2> seeds{{{-256.0f, -240.0f, 36.0f}, {-64.0f, -240.0f, 36.0f}}};
+        ai::NavGraphConfig cfg{};
+        cfg.grid_step = 64.0f;
+        cfg.max_nodes = 1024;
+        ai::NavGraph nav;
+        nav.build_from_bsp(col, seeds, cfg);
+
+        bool found_crouch_node = false;
+        bool canonical_z_ok = false;
+        bool found_crouch_edge = false;
+        for (std::size_t ni = 0; ni < nav.node_count(); ++ni) {
+            const auto& n = nav.node(static_cast<i32>(ni));
+            if ((n.flags & ai::NavNodeFlags::kCrouchOnly) != 0u &&
+                n.origin_g.x >= -208.0f && n.origin_g.x <= -112.0f &&
+                n.origin_g.y >= -304.0f && n.origin_g.y <= -176.0f) {
+                found_crouch_node = true;
+                if (n.origin_g.z >= 30.0f && n.origin_g.z <= 42.0f) {
+                    canonical_z_ok = true;
+                }
+            }
+            for (const auto& e : nav.edges_from(static_cast<i32>(ni))) {
+                if ((e.flags & ai::NavEdgeFlags::kCrouch) != 0u) {
+                    found_crouch_edge = true;
+                }
+            }
+        }
+        expect(found_crouch_node, "v0.10.3: NavGraph flood-fills low 44u duct as kCrouchOnly node");
+        expect(canonical_z_ok, "v0.10.3: Hull-3 kCrouchOnly node normalizes Z to canonical floor+36 (no 18u snag)");
+        expect(found_crouch_edge, "v0.10.3: NavGraph creates kCrouch edges connecting standing floor into duct");
+    }
+
+    // 2. Bot fighting inside the 44u duct stays crouched (forced_crouch_ceiling) & has Hull-3 crouched hitbox!
+    {
+        world::CsMatchSystem match;
+        match.set_deathmatch_mode(true);
+        const i32 bid = match.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        expect(bid > 0, "v0.10.3: Bot spawns for crouch combat & hitbox check");
+        match.teleport_bot(0u, {-160.0f, -240.0f, 36.0f}, 0.0f);
+
+        // Enemy stands directly east in view so bot enters combat branch inside the 44u duct
+        world::CsMatchEvents ev{};
+        for (int s = 0; s < 5; ++s) {
+            match.step_bots(col, {-64.0f, -240.0f, 36.0f}, {-64.0f, -240.0f, 64.0f},
+                            world::kCsTeamCT, true, false, 0.05f, ev);
+        }
+        expect(match.bots()[0].crouching && match.bots()[0].forced_crouch_ceiling,
+               "v0.10.3: Bot stays crouched under 44u duct ceiling even during active combat");
+
+        // Raycast parity: standing head height (z=60) misses crouched bot; crouched head height (z=30) headshots!
+        const Vec3 bp = match.bots()[0].pos_g;
+        const auto miss_high = match.raycast_hit_bot_or_hostage(
+            {bp.x - 96.0f, bp.y, bp.z + 24.0f}, // feet + 60u (standing head)
+            {bp.x + 96.0f, bp.y, bp.z + 24.0f},
+            world::kCsTeamCT, false
+        );
+        const auto hit_crouch_head = match.raycast_hit_bot_or_hostage(
+            {bp.x - 96.0f, bp.y, bp.z - 6.0f},  // feet + 30u (crouched head: feet+24..feet+38)
+            {bp.x + 96.0f, bp.y, bp.z - 6.0f},
+            world::kCsTeamCT, false
+        );
+        expect(!miss_high.hit, "v0.10.3: Shot at standing head height cleanly passes over crouched bot");
+        expect(hit_crouch_head.hit && hit_crouch_head.headshot && hit_crouch_head.target_id == bid,
+               "v0.10.3: Shot at crouched Hull-3 head height registers headshot on crouched bot");
+    }
+}
+
 } // namespace
 
 void run_ai_bots_tests() {
@@ -1703,4 +1788,5 @@ void run_ai_bots_tests() {
     test_v01022_multiplayer_bot_hotfix();
     test_v01023_bot_perception_audio_and_nav();
     test_v0103_bot_scavenging_and_confidence();
+    test_v0103_bot_crouching_and_vents();
 }

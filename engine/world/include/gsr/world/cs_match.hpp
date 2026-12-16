@@ -284,6 +284,8 @@ struct CsBot {
     ai::BotConfidenceBreakdown confidence{};
     f32 confidence_override = -1.0f;
     bool stealth_walking = false;
+    bool forced_crouch_ceiling = false;
+    f32 crouch_jump_hold_timer = 0.0f;
     f32 ambush_timer = 0.0f;
     Vec3 ambush_look_pos_g{};
     i32 current_nav_node = -1;
