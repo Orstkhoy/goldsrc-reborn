@@ -1128,8 +1128,6 @@ bool WorldSimulation::damage_entity(i32 entity_id, f32 damage) {
             return true;
         }
         if (ent.kind == BrushEntityKind::ButtonTarget) {
-            if (ent.cooldown > 0.0f) return true; // Prevent MP5 rapid-fire double-toggle (#48)
-            ent.cooldown = 0.25f;
             ent.state = (ent.state == MoverState::Open) ? MoverState::Closed : MoverState::Open;
             const u8 next_frame = (ent.state == MoverState::Open) ? 1u : 0u;
             if (next_frame != ent.tex_frame) {

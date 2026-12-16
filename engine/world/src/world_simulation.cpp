@@ -1529,6 +1529,14 @@ f32 WorldSimulation::entity_yaw_by_targetname(std::string_view targetname) const
     const std::string t = to_lower(targetname);
     for (const auto& ent : entities_) {
         if (ent.targetname == t) {
+            if ((ent.kind == BrushEntityKind::DoorRotating ||
+                 ent.kind == BrushEntityKind::MomentaryRotButton ||
+                 ent.kind == BrushEntityKind::RotButton ||
+                 ent.kind == BrushEntityKind::Rotating ||
+                 ent.kind == BrushEntityKind::Pendulum) &&
+                std::abs(ent.rot_axis.z) > 0.5f) {
+                return (ent.travel_distance * ent.progress) * math::kPi / 180.0f;
+            }
             return ent.cur_yaw_radians;
         }
     }

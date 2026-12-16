@@ -1828,14 +1828,17 @@ void test_v0103_hazard_course_bridge_lights_range() {
             sp.start_on = false;
             mesh.sprites.push_back(sp);
         }
-        // 5 shootable button_target range targets, each firing a multi_manager that turns on its light + range_ms
+        // 5 shootable func_button range targets (health=1, wait=-1), each firing a multi_manager that turns on its light + range_ms
         for (int i = 1; i <= 5; ++i) {
             const std::string idx = std::to_string(i);
-            mesh.entities.push_back({"button_target", {
-                {"classname", "button_target"},
+            mesh.entities.push_back({"func_button", {
+                {"classname", "func_button"},
                 {"targetname", "range_target_" + idx},
                 {"model", "*" + idx},
-                {"target", "range_mm_" + idx}
+                {"target", "range_mm_" + idx},
+                {"health", "1"},
+                {"wait", "-1"},
+                {"spawnflags", "1"}
             }});
             mesh.entities.push_back({"multi_manager", {
                 {"classname", "multi_manager"},
