@@ -1449,13 +1449,13 @@ void test_v01023_bot_perception_audio_and_nav() {
                std::abs(match.bots()[0].ai_agent.personality().teamwork - 0.75f) < 1e-3f,
                "v0.10.2.3: bot_aggression and bot_teamwork override bot personalities");
 
-        // Place hunter at origin facing +X (yaw=0); place player directly BEHIND at (-160, 0, 36).
+        // Place hunter on open south floor facing +X (yaw=0); place player directly BEHIND with clear LOS.
         // Even with Bounty Coalition active on player (id=0), bot must NOT see behind its back!
-        match.teleport_bot(0u, {0.0f, 0.0f, 36.0f}, 0.0f);
-        match.teleport_bot(1u, {320.0f, 320.0f, 36.0f}, 0.0f);
+        match.teleport_bot(0u, {0.0f, -256.0f, 36.0f}, 0.0f);
+        match.teleport_bot(1u, {160.0f, -320.0f, 36.0f}, 0.0f);
         match.set_player_match_stats(12, 8, "Freeman");
-        const Vec3 rear_player_pos{-160.0f, 0.0f, 36.0f};
-        const Vec3 rear_player_eye{-160.0f, 0.0f, 64.0f};
+        const Vec3 rear_player_pos{-160.0f, -256.0f, 36.0f};
+        const Vec3 rear_player_eye{-160.0f, -256.0f, 64.0f};
         world::CsMatchEvents ev{};
         match.step_bots(col, rear_player_pos, rear_player_eye, world::kCsTeamCT, true, false, 0.05f, ev);
         expect(match.is_bounty_coalition_active(),
@@ -1466,7 +1466,7 @@ void test_v01023_bot_perception_audio_and_nav() {
         // Fellow coalition hunter's footsteps must be ignored by other hunters during coalition
         const f32 inv_before = match.bots()[0].investigate_timer;
         match.emit_ai_sound(&col, ai::SoundEvent{
-            {120.0f, 0.0f, 36.0f}, fellow_id, world::kCsTeamT, ai::SoundKind::FootstepRun, 760.0f, 0.0f
+            {120.0f, -256.0f, 36.0f}, fellow_id, world::kCsTeamT, ai::SoundKind::FootstepRun, 760.0f, 0.0f
         });
         expect(match.bots()[0].investigate_timer <= inv_before + 1e-4f,
                "v0.10.2.3 (#42): Coalition hunter ignores fellow hunter footsteps");
@@ -1486,12 +1486,12 @@ void test_v01023_bot_perception_audio_and_nav() {
         expect(col.load_from_bsp30(bsp_bytes).ok(), "v0.10.2.3: testchamber loads for NavGraph CSR test");
 
         std::array<ai::NavTeleportLink, 1> teleports{{
-            {{-96.0f, -96.0f, 0.0f}, {-32.0f, -32.0f, 72.0f}, {256.0f, 0.0f, 36.0f}}
+            {{-192.0f, -288.0f, 0.0f}, {-128.0f, -224.0f, 72.0f}, {0.0f, 192.0f, 36.0f}}
         }};
         std::array<ai::NavPlatformLink, 1> platforms{{
-            {{64.0f, -64.0f, 0.0f}, {128.0f, 0.0f, 16.0f}, {96.0f, -32.0f, 36.0f}, {96.0f, -32.0f, 132.0f}}
+            {{64.0f, -288.0f, 0.0f}, {128.0f, -224.0f, 16.0f}, {96.0f, -256.0f, 36.0f}, {96.0f, -256.0f, 132.0f}}
         }};
-        std::array<Vec3, 2> seeds{{{0.0f, 0.0f, 36.0f}, {256.0f, 0.0f, 36.0f}}};
+        std::array<Vec3, 2> seeds{{{-160.0f, -256.0f, 36.0f}, {0.0f, 192.0f, 36.0f}}};
         ai::NavGraphConfig cfg{};
         cfg.grid_step = 64.0f;
         cfg.max_nodes = 1024;
@@ -1503,10 +1503,10 @@ void test_v01023_bot_perception_audio_and_nav() {
         expect(!nav.empty() && nav.learning_report().teleport_edges > 0u && nav.learning_report().platform_edges > 0u,
                "v0.10.2.3: NavGraph dense CSR grid builds teleport and platform edges");
 
-        const i32 s = nav.nearest_node({0.0f, 0.0f, 36.0f}, &col, 256.0f);
-        const i32 g = nav.nearest_node({256.0f, 0.0f, 36.0f}, &col, 256.0f);
+        const i32 s = nav.nearest_node({-160.0f, -256.0f, 36.0f}, &col, 256.0f);
+        const i32 g = nav.nearest_node({0.0f, 192.0f, 36.0f}, &col, 256.0f);
         std::vector<i32> path1, path2;
-        expect(s >= 0 && g >= 0 &&
+        expect(s >= 0 && g >= 0 && s != g &&
                nav.find_path({s, g, 0u, 0.5f, false, {}}, path1) &&
                nav.find_path({g, s, 0u, 0.5f, false, {}}, path2) &&
                !path1.empty() && !path2.empty(),
