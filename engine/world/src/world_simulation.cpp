@@ -1888,6 +1888,61 @@ void WorldSimulation::deserialize_state(std::string_view data) {
     }
 }
 
+bool WorldSimulation::try_collect_pickup_for_actor(
+    Vec3 actor_origin_goldsrc,
+    const std::function<bool(const PickupItem&)>& wants_pickup,
+    PickupItem& out_collected,
+    f32 collect_radius
+) {
+    const f32 r = std::max(8.0f, collect_radius);
+    const f32 r2 = r * r;
+    for (auto& pk : pickups_) {
+        if (pk.respawn_timer > 0.0f) {
+            continue;
+        }
+        if (pk.kind == PickupKind::LongJump || pk.kind == PickupKind::Suit) {
+            continue;
+        }
+        const f32 dx = actor_origin_goldsrc.x - pk.origin_goldsrc.x;
+        const f32 dy = actor_origin_goldsrc.y - pk.origin_goldsrc.y;
+        const f32 dz = actor_origin_goldsrc.z - pk.origin_goldsrc.z;
+        if (dx * dx + dy * dy + dz * dz > r2) {
+            continue;
+        }
+        if (wants_pickup && !wants_pickup(pk)) {
+            continue;
+        }
+
+        pk.respawn_timer = 20.0f;
+        if (!pk.base_vertices.empty()) {
+            DirtyVertexSlice collapsed{};
+            collapsed.first_vertex = pk.first_vertex;
+            collapsed.vertices = pk.base_vertices;
+            for (auto& v : collapsed.vertices) {
+                v.pos[0] = 0.0f;
+                v.pos[1] = -99999.0f;
+                v.pos[2] = 0.0f;
+            }
+            dirty_slices_.push_back(std::move(collapsed));
+        }
+        sound_events_.push_back({
+            (pk.kind == PickupKind::Health || pk.kind == PickupKind::Battery)
+                ? "items/smallmedkit1.wav"
+                : "items/gunpickup2.wav",
+            physics::BspCollisionWorld::goldsrc_to_yup(pk.origin_goldsrc),
+            0.78f,
+            1.0f,
+            true
+        });
+        if (!pk.target.empty()) {
+            fire_target(pk.target);
+        }
+        out_collected = pk;
+        return true;
+    }
+    return false;
+}
+
 std::vector<ReplicatedBrushState> WorldSimulation::export_replicated_states() const {
     std::vector<ReplicatedBrushState> out;
     out.reserve(entities_.size());

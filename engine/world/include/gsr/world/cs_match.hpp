@@ -3,6 +3,8 @@
 #include "gsr/core/types.hpp"
 #include "gsr/formats/bsp30.hpp"
 #include "gsr/physics/bsp_collision.hpp"
+#include "gsr/world/weapons.hpp"
+#include "gsr/world/world_simulation.hpp"
 #include "gsr/ai/ai_agent.hpp"
 #include "gsr/ai/cs_tactical_adapter.hpp"
 #include "gsr/ai/dm_arena_adapter.hpp"
@@ -32,27 +34,39 @@ enum class BotTacticalIntent : u8 {
     Rotating,
     Defusing,
     Planting,
-    HuntingBounty
+    HuntingBounty,
+    Scavenging,
+    Retreating,
+    Ambushing
 };
 
 [[nodiscard]] inline const char* bot_tactical_intent_name(BotTacticalIntent intent) noexcept {
     switch (intent) {
-        case BotTacticalIntent::None:       return "IDLE";
-        case BotTacticalIntent::Engaging:   return "ENGAGING";
-        case BotTacticalIntent::Flanking:   return "FLANKING";
-        case BotTacticalIntent::Flashing:   return "FLASHING";
-        case BotTacticalIntent::Smoking:    return "SMOKING";
-        case BotTacticalIntent::Trading:    return "TRADING";
-        case BotTacticalIntent::Stealth:    return "STEALTH";
-        case BotTacticalIntent::BunkerRush: return "BUNKER_RUSH";
-        case BotTacticalIntent::Saving:     return "SAVING";
-        case BotTacticalIntent::Rotating:   return "ROTATING";
-        case BotTacticalIntent::Defusing:   return "DEFUSING";
+        case BotTacticalIntent::None:          return "IDLE";
+        case BotTacticalIntent::Engaging:      return "ENGAGING";
+        case BotTacticalIntent::Flanking:      return "FLANKING";
+        case BotTacticalIntent::Flashing:      return "FLASHING";
+        case BotTacticalIntent::Smoking:       return "SMOKING";
+        case BotTacticalIntent::Trading:       return "TRADING";
+        case BotTacticalIntent::Stealth:       return "STEALTH";
+        case BotTacticalIntent::BunkerRush:    return "BUNKER_RUSH";
+        case BotTacticalIntent::Saving:        return "SAVING";
+        case BotTacticalIntent::Rotating:      return "ROTATING";
+        case BotTacticalIntent::Defusing:      return "DEFUSING";
         case BotTacticalIntent::Planting:      return "PLANTING";
         case BotTacticalIntent::HuntingBounty: return "BOUNTY_HUNT";
+        case BotTacticalIntent::Scavenging:    return "SCAVENGING";
+        case BotTacticalIntent::Retreating:    return "RETREATING";
+        case BotTacticalIntent::Ambushing:     return "AMBUSHING";
     }
     return "IDLE";
 }
+
+struct BotWeaponSlot {
+    bool owned = false;
+    i32 clip = 0;
+    i32 reserve = 0;
+};
 
 struct BotUtilityTop3Entry {
     const char* action_name = "Idle";
@@ -62,9 +76,11 @@ struct BotUtilityTop3Entry {
 struct BotBrainInspector {
     i32 bot_id = -1;
     std::array<BotUtilityTop3Entry, 3> top3{};
+    std::array<BotUtilityTop3Entry, 6> utility_scores{};
     ai::TacticalSlot slot = ai::TacticalSlot::None;
     f32 awareness_pct = 0.0f;
     BotTacticalIntent intent = BotTacticalIntent::None;
+    ai::BotConfidenceBreakdown confidence{};
 };
 
 enum class SectorCalloutKind : u8 {
@@ -260,6 +276,22 @@ struct CsBot {
     f32 last_damage_taken_s = -100.0f;
     i32 last_attacker_entity_id = -1;
     Vec3 last_attacker_pos_g{};
+
+    // v0.10.3 HL1 DM Multi-Weapon Inventory, Dynamic Confidence & Tactical Telemetry
+    std::array<BotWeaponSlot, static_cast<std::size_t>(WeaponId::Count)> dm_inventory{};
+    WeaponId active_dm_weapon = WeaponId::Handgun9mm;
+    i32 mp5_grenades = 0;
+    ai::BotConfidenceBreakdown confidence{};
+    f32 confidence_override = -1.0f;
+    bool stealth_walking = false;
+    f32 ambush_timer = 0.0f;
+    Vec3 ambush_look_pos_g{};
+    i32 current_nav_node = -1;
+    f32 local_exposure = 0.0f;
+    f32 local_danger = 0.0f;
+    bool near_cover = false;
+    i32 claimed_pickup_id = -1;
+    std::array<BotUtilityTop3Entry, 6> utility_scores{};
 
     ai::AiAgent ai_agent{};
 };
@@ -548,7 +580,15 @@ public:
     void set_bot_freeze(bool enabled) noexcept { settings_.bot_freeze = enabled; }
     void set_bot_aggression(f32 value) noexcept;
     void set_bot_teamwork(f32 value) noexcept;
+    void set_bot_confidence_override(i32 bot_id, f32 value) noexcept;
     void set_custom_bot_names(std::string_view csv);
+
+    // v0.10.3 HL1 DM world pickup collection & weapon tier helpers (#50)
+    [[nodiscard]] bool bot_needs_dm_pickup(std::size_t bot_index, PickupKind kind, WeaponId weapon) const noexcept;
+    bool apply_dm_pickup_to_bot(std::size_t bot_index, PickupKind kind, WeaponId weapon, int amount);
+    [[nodiscard]] static const char* dm_weapon_classname(WeaponId id) noexcept;
+    [[nodiscard]] static WeaponId dm_weapon_id_from_classname(std::string_view cls) noexcept;
+    [[nodiscard]] static f32 dm_weapon_tier_score(WeaponId id) noexcept;
     void set_deathmatch_mode(bool enabled) noexcept {
         deathmatch_ffa_ = enabled;
         if (!deathmatch_ffa_) {
@@ -702,6 +742,10 @@ private:
     [[nodiscard]] CsBot* find_bot(i32 bot_id) noexcept;
     [[nodiscard]] const CsBot* find_bot(i32 bot_id) const noexcept;
     [[nodiscard]] static BotWeaponStats weapon_stats_for(std::string_view classname) noexcept;
+    void switch_bot_dm_weapon(CsBot& bot, WeaponId next_id) noexcept;
+    [[nodiscard]] WeaponId select_best_dm_weapon(const CsBot& bot, f32 target_dist) const noexcept;
+    [[nodiscard]] f32 score_dm_pickup_for_bot(const CsBot& bot, const ai::PickupView& pk) const noexcept;
+    [[nodiscard]] i32 select_best_dm_pickup_index(const CsBot& bot, f32 max_dist, f32& out_best_score) const noexcept;
     void equip_bot_for_round(CsBot& bot);
     [[nodiscard]] Vec3 pick_spawn_for_team(u8 team, std::size_t index, f32& out_yaw) const noexcept;
     [[nodiscard]] Vec3 pick_bot_goal(const CsBot& bot);

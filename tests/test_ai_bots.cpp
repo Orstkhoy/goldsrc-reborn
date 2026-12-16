@@ -1535,6 +1535,162 @@ void test_v01023_bot_perception_audio_and_nav() {
     }
 }
 
+void test_v0103_bot_scavenging_and_confidence() {
+    using namespace gsr;
+
+    // 1. Issue #50: HL1 DM bots MUST spawn with Crowbar + 9mm Handgun ONLY (never free Tau Cannon or Satchel)
+    {
+        world::CsMatchSystem match;
+        match.set_deathmatch_mode(true);
+        for (int i = 0; i < 8; ++i) {
+            expect(match.add_bot(world::kCsTeamT, world::kCsTeamCT, true) > 0,
+                   "v0.10.3 (#50): HL1 DM bot spawns cleanly");
+        }
+        bool all_pistol_only = (match.bots().size() == 8u);
+        for (const auto& b : match.bots()) {
+            if (b.weapon_classname != "weapon_9mmhandgun" ||
+                b.active_dm_weapon != world::WeaponId::Handgun9mm ||
+                b.clip != 17 ||
+                b.dm_inventory[static_cast<std::size_t>(world::WeaponId::Handgun9mm)].reserve != 68 ||
+                !b.dm_inventory[static_cast<std::size_t>(world::WeaponId::Crowbar)].owned ||
+                b.dm_inventory[static_cast<std::size_t>(world::WeaponId::Gauss)].owned ||
+                b.has_satchel) {
+                all_pistol_only = false;
+            }
+        }
+        expect(all_pistol_only,
+               "v0.10.3 (#50): Every HL1 DM bot spawns with Crowbar + 9mm Handgun (17/68) and zero free Tau Cannon");
+    }
+
+    // 2. Shared WorldSimulation pickup collection + 20s respawn + single-claimer guard
+    {
+        formats::BspWorldMesh mesh{};
+        {
+            formats::BspEntityData e{};
+            e.classname = "weapon_gauss";
+            e.kv["origin"] = "-160 -256 36";
+            mesh.entities.push_back(std::move(e));
+        }
+        {
+            formats::BspEntityData e{};
+            e.classname = "item_healthkit";
+            e.kv["origin"] = "-96 -256 36";
+            mesh.entities.push_back(std::move(e));
+        }
+        world::WorldSimulation sim;
+        sim.load_from_world(mesh, true, false);
+        expect(sim.pickup_count() == 2u, "v0.10.3: WorldSimulation loads DM weapon_gauss & item_healthkit pickups");
+
+        world::CsMatchSystem match;
+        match.set_deathmatch_mode(true);
+        (void)match.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        (void)match.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        match.teleport_bot(0u, {-160.0f, -256.0f, 36.0f}, 0.0f);
+        match.teleport_bot(1u, {-160.0f, -256.0f, 36.0f}, 0.0f);
+
+        world::WorldSimulation::PickupItem collected{};
+        const bool bot0_got = sim.try_collect_pickup_for_actor(
+            match.bots()[0].pos_g,
+            [&](const world::WorldSimulation::PickupItem& item) {
+                return match.bot_needs_dm_pickup(0u, item.kind, item.weapon);
+            },
+            collected
+        );
+        expect(bot0_got && collected.kind == world::PickupKind::Weapon && collected.weapon == world::WeaponId::Gauss,
+               "v0.10.3 (#50): Bot physically collects ground weapon_gauss pickup from WorldSimulation");
+        expect(match.apply_dm_pickup_to_bot(0u, collected.kind, collected.weapon, collected.amount),
+               "v0.10.3 (#50): apply_dm_pickup_to_bot equips collected Tau Cannon");
+        expect(match.bots()[0].weapon_classname == "weapon_gauss" &&
+               match.bots()[0].dm_inventory[static_cast<std::size_t>(world::WeaponId::Gauss)].owned,
+               "v0.10.3 (#50): Bot auto-upgrades active weapon to scavenged Tau Cannon");
+
+        // Second bot at exact same coordinates must NOT double-collect while on 20s respawn timer
+        world::WorldSimulation::PickupItem dup{};
+        const bool bot1_got = sim.try_collect_pickup_for_actor(
+            match.bots()[1].pos_g,
+            [&](const world::WorldSimulation::PickupItem& item) {
+                return match.bot_needs_dm_pickup(1u, item.kind, item.weapon);
+            },
+            dup
+        );
+        expect(!bot1_got && sim.pickups()[0].respawn_timer >= 19.0f,
+               "v0.10.3 (#50): Scavenged ground weapon enters 20s respawn timer and cannot be double-collected");
+    }
+
+    // 3. Dynamic Confidence breakdown (high gear/HP vs wounded/outnumbered) + live override + Utility AI curves
+    {
+        const auto bsp_bytes = formats::generate_testchamber_bsp30();
+        physics::BspCollisionWorld col;
+        expect(col.load_from_bsp30(bsp_bytes).ok(), "v0.10.3: testchamber loads for confidence test");
+
+        world::CsMatchSystem match;
+        match.set_deathmatch_mode(true);
+        const i32 b0 = match.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        const i32 b1 = match.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        match.teleport_bot(0u, {-160.0f, -256.0f, 36.0f}, 0.0f);
+        match.teleport_bot(1u, {0.0f, 192.0f, 36.0f}, 0.0f);
+
+        // Give bot 0 Tau Cannon + 100 armor; damage bot 1 to 20 HP with pistol only
+        (void)match.apply_dm_pickup_to_bot(0u, world::PickupKind::Weapon, world::WeaponId::Gauss, 40);
+        (void)match.apply_dm_pickup_to_bot(0u, world::PickupKind::Battery, world::WeaponId::Handgun9mm, 100);
+        world::CsMatchEvents ev{};
+        (void)match.damage_bot(b1, 80.0f, false, "Player", "MP5", ev, 1.0f, world::kCsTeamCT, &col, "weapon_9mmar", 0, {0.0f, 128.0f, 36.0f});
+        match.step_bots(col, {0.0f, 128.0f, 36.0f}, {0.0f, 128.0f, 64.0f}, world::kCsTeamCT, true, false, 0.05f, ev);
+
+        expect(match.bots()[0].confidence.total > match.bots()[1].confidence.total + 0.20f,
+               "v0.10.3: Full-HP Gauss+HEV bot has substantially higher Dynamic Confidence than wounded pistol-only bot");
+
+        match.set_bot_confidence_override(b1, 0.92f);
+        match.step_bots(col, {0.0f, 128.0f, 36.0f}, {0.0f, 128.0f, 64.0f}, world::kCsTeamCT, true, false, 0.05f, ev);
+        expect(match.bots()[1].confidence.override_active &&
+               std::abs(match.bots()[1].confidence.total - 0.92f) < 1e-3f,
+               "v0.10.3: Live confidence override locks bot confidence for AI Debug Studio");
+        match.set_bot_confidence_override(b1, -1.0f);
+        match.step_bots(col, {0.0f, 128.0f, 36.0f}, {0.0f, 128.0f, 64.0f}, world::kCsTeamCT, true, false, 0.05f, ev);
+        expect(!match.bots()[1].confidence.override_active,
+               "v0.10.3: Clearing confidence override restores live Dynamic Confidence");
+
+        // Verify DM Utility AI scores SeekPowerWeapon and FightingRetreat properly
+        const auto actions = ai::dm_arena_actions();
+        ai::UtilityContext scavenge_hi{};
+        scavenge_hi.health_norm = 0.90f;
+        scavenge_hi.confidence = 0.55f;
+        scavenge_hi.weapon_need = 0.85f;
+        scavenge_hi.pickup_utility = 0.85f;
+        scavenge_hi.threat_proximity = 0.10f;
+
+        ai::UtilityContext scavenge_lo = scavenge_hi;
+        scavenge_lo.weapon_need = 0.05f;
+
+        ai::UtilityContext retreat_lo_conf{};
+        retreat_lo_conf.health_norm = 0.70f;
+        retreat_lo_conf.armor_norm = 0.20f;
+        retreat_lo_conf.confidence = 0.14f;
+        retreat_lo_conf.threat_awareness = 1.0f;
+        retreat_lo_conf.threat_proximity = 0.75f;
+
+        ai::UtilityContext retreat_hi_conf = retreat_lo_conf;
+        retreat_hi_conf.confidence = 0.90f;
+
+        f32 scavenge_poor = 0.0f, scavenge_rich = 0.0f;
+        f32 retreat_poor = 0.0f, retreat_rich = 0.0f;
+        for (const auto& a : actions) {
+            if (a.action_id == static_cast<u16>(ai::DmActionId::SeekPowerWeapon)) {
+                scavenge_poor = ai::UtilityBrain::score_action(a, scavenge_hi, 0.0f);
+                scavenge_rich = ai::UtilityBrain::score_action(a, scavenge_lo, 0.0f);
+            } else if (a.action_id == static_cast<u16>(ai::DmActionId::FightingRetreat)) {
+                retreat_poor = ai::UtilityBrain::score_action(a, retreat_lo_conf, 0.0f);
+                retreat_rich = ai::UtilityBrain::score_action(a, retreat_hi_conf, 0.0f);
+            }
+        }
+        expect(scavenge_poor > scavenge_rich + 0.10f,
+               "v0.10.3: DM Utility AI boosts SeekPowerWeapon when bot has high weapon_need");
+        expect(retreat_poor > retreat_rich + 0.15f,
+               "v0.10.3: DM Utility AI boosts FightingRetreat when bot has low Dynamic Confidence");
+        (void)b0;
+    }
+}
+
 } // namespace
 
 void run_ai_bots_tests() {
@@ -1546,4 +1702,5 @@ void run_ai_bots_tests() {
     test_v01021_bugfix_hotfix();
     test_v01022_multiplayer_bot_hotfix();
     test_v01023_bot_perception_audio_and_nav();
+    test_v0103_bot_scavenging_and_confidence();
 }

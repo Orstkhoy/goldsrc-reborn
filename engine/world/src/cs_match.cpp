@@ -738,6 +738,337 @@ void CsMatchSystem::set_bot_teamwork(f32 value) noexcept {
     }
 }
 
+void CsMatchSystem::set_bot_confidence_override(i32 bot_id, f32 value) noexcept {
+    const f32 clamped = (!std::isfinite(value) || value < 0.0f) ? -1.0f : std::clamp(value, 0.0f, 1.0f);
+    for (auto& b : bots_) {
+        if (bot_id < 0 || b.id == bot_id) {
+            b.confidence_override = clamped;
+            if (clamped >= 0.0f) {
+                b.confidence.total = clamped;
+                b.confidence.override_active = true;
+            } else {
+                b.confidence.override_active = false;
+            }
+        }
+    }
+}
+
+const char* CsMatchSystem::dm_weapon_classname(WeaponId id) noexcept {
+    switch (id) {
+        case WeaponId::Crowbar:     return "weapon_crowbar";
+        case WeaponId::Handgun9mm:  return "weapon_9mmhandgun";
+        case WeaponId::Magnum357:   return "weapon_357";
+        case WeaponId::Shotgun:     return "weapon_shotgun";
+        case WeaponId::Mp5:         return "weapon_9mmar";
+        case WeaponId::HandGrenade: return "weapon_handgrenade";
+        case WeaponId::Crossbow:    return "weapon_crossbow";
+        case WeaponId::Rpg:         return "weapon_rpg";
+        case WeaponId::Gauss:       return "weapon_gauss";
+        case WeaponId::Egon:        return "weapon_egon";
+        case WeaponId::Satchel:     return "weapon_satchel";
+        case WeaponId::Count:       break;
+    }
+    return "weapon_9mmhandgun";
+}
+
+WeaponId CsMatchSystem::dm_weapon_id_from_classname(std::string_view cls) noexcept {
+    if (cls == "weapon_crowbar") return WeaponId::Crowbar;
+    if (cls == "weapon_9mmhandgun") return WeaponId::Handgun9mm;
+    if (cls == "weapon_357") return WeaponId::Magnum357;
+    if (cls == "weapon_shotgun") return WeaponId::Shotgun;
+    if (cls == "weapon_9mmar") return WeaponId::Mp5;
+    if (cls == "weapon_handgrenade") return WeaponId::HandGrenade;
+    if (cls == "weapon_crossbow") return WeaponId::Crossbow;
+    if (cls == "weapon_rpg") return WeaponId::Rpg;
+    if (cls == "weapon_gauss") return WeaponId::Gauss;
+    if (cls == "weapon_egon") return WeaponId::Egon;
+    if (cls == "weapon_satchel") return WeaponId::Satchel;
+    return WeaponId::Handgun9mm;
+}
+
+f32 CsMatchSystem::dm_weapon_tier_score(WeaponId id) noexcept {
+    switch (id) {
+        case WeaponId::Crowbar:     return 0.12f;
+        case WeaponId::Handgun9mm:  return 0.34f;
+        case WeaponId::HandGrenade: return 0.42f;
+        case WeaponId::Satchel:     return 0.45f;
+        case WeaponId::Shotgun:     return 0.64f;
+        case WeaponId::Mp5:         return 0.68f;
+        case WeaponId::Magnum357:   return 0.78f;
+        case WeaponId::Crossbow:    return 0.80f;
+        case WeaponId::Rpg:         return 0.90f;
+        case WeaponId::Egon:        return 0.94f;
+        case WeaponId::Gauss:       return 0.96f;
+        case WeaponId::Count:       break;
+    }
+    return 0.30f;
+}
+
+void CsMatchSystem::switch_bot_dm_weapon(CsBot& bot, WeaponId next_id) noexcept {
+    const std::size_t idx = static_cast<std::size_t>(next_id);
+    if (idx >= bot.dm_inventory.size() || !bot.dm_inventory[idx].owned) {
+        return;
+    }
+    // Save current clip back into active slot before switching
+    const std::size_t cur_idx = static_cast<std::size_t>(bot.active_dm_weapon);
+    if (cur_idx < bot.dm_inventory.size() && bot.dm_inventory[cur_idx].owned) {
+        bot.dm_inventory[cur_idx].clip = std::max(0, bot.clip);
+    }
+
+    bot.active_dm_weapon = next_id;
+    const BotWeaponStats st = weapon_stats_for(dm_weapon_classname(next_id));
+    bot.weapon_classname = st.classname;
+    bot.weapon_name = st.display_name;
+    bot.weapon_worldmodel = st.worldmodel;
+    bot.max_clip = static_cast<i32>(st.clip_size);
+    bot.clip = bot.dm_inventory[idx].clip;
+    bot.reload_timer = 0.0f;
+    bot.burst_shots = 0;
+    bot.burst_timer = 0.0f;
+}
+
+WeaponId CsMatchSystem::select_best_dm_weapon(const CsBot& bot, f32 target_dist) const noexcept {
+    if (settings_.bot_knives_only) {
+        return WeaponId::Crowbar;
+    }
+    if (settings_.bot_pistols_only) {
+        const auto& p = bot.dm_inventory[static_cast<std::size_t>(WeaponId::Handgun9mm)];
+        return (p.owned && (p.clip > 0 || p.reserve > 0)) ? WeaponId::Handgun9mm : WeaponId::Crowbar;
+    }
+
+    WeaponId best_id = WeaponId::Crowbar;
+    f32 best_score = 0.05f;
+    const f32 dist = std::clamp(std::isfinite(target_dist) ? target_dist : 450.0f, 32.0f, 2600.0f);
+
+    for (std::size_t s = 0; s < bot.dm_inventory.size(); ++s) {
+        const auto id = static_cast<WeaponId>(s);
+        if (id == WeaponId::Satchel || id == WeaponId::HandGrenade) {
+            continue;
+        }
+        const auto& slot = bot.dm_inventory[s];
+        if (!slot.owned) {
+            continue;
+        }
+        if (id != WeaponId::Crowbar && slot.clip <= 0 && slot.reserve <= 0) {
+            continue;
+        }
+        f32 sc = dm_weapon_tier_score(id);
+        // Range-appropriate tactical weighting
+        if (id == WeaponId::Shotgun) {
+            sc += (dist <= 340.0f) ? 0.24f : (dist > 820.0f ? -0.34f : 0.0f);
+        } else if (id == WeaponId::Crossbow || id == WeaponId::Magnum357) {
+            sc += (dist >= 560.0f) ? 0.14f : (dist < 180.0f ? -0.10f : 0.0f);
+        } else if (id == WeaponId::Rpg) {
+            // Never fire RPG point-blank at own feet
+            if (dist < 220.0f) sc -= 0.75f;
+            else if (dist >= 420.0f) sc += 0.06f;
+        } else if (id == WeaponId::Mp5) {
+            sc += (dist >= 160.0f && dist <= 900.0f) ? 0.08f : 0.0f;
+        } else if (id == WeaponId::Crowbar) {
+            sc = (dist <= 78.0f) ? 0.20f : 0.05f;
+        }
+        // Small hysteresis bonus for currently equipped weapon with rounds in clip
+        if (id == bot.active_dm_weapon && slot.clip > 0) {
+            sc += 0.05f;
+        }
+        if (sc > best_score) {
+            best_score = sc;
+            best_id = id;
+        }
+    }
+    return best_id;
+}
+
+bool CsMatchSystem::bot_needs_dm_pickup(std::size_t bot_index, PickupKind kind, WeaponId weapon) const noexcept {
+    if (!deathmatch_ffa_ || bot_index >= bots_.size()) {
+        return false;
+    }
+    const CsBot& bot = bots_[bot_index];
+    if (!bot.alive) {
+        return false;
+    }
+    if (kind == PickupKind::Health) {
+        return bot.health < 99.0f;
+    }
+    if (kind == PickupKind::Battery) {
+        return bot.armor < 99.0f;
+    }
+    if (kind == PickupKind::Mp5GrenadeAmmo) {
+        return !settings_.bot_knives_only && !settings_.bot_pistols_only &&
+               bot.dm_inventory[static_cast<std::size_t>(WeaponId::Mp5)].owned &&
+               bot.mp5_grenades < 10;
+    }
+    if (kind == PickupKind::Weapon) {
+        if (settings_.bot_knives_only && weapon != WeaponId::Crowbar) return false;
+        if (settings_.bot_pistols_only && weapon != WeaponId::Handgun9mm && weapon != WeaponId::Crowbar) return false;
+        if (weapon == WeaponId::Satchel) {
+            return !bot.has_satchel;
+        }
+        const std::size_t idx = static_cast<std::size_t>(weapon);
+        if (idx >= bot.dm_inventory.size()) return false;
+        const auto& slot = bot.dm_inventory[idx];
+        const BotWeaponStats st = weapon_stats_for(dm_weapon_classname(weapon));
+        if (!slot.owned) return true;
+        return st.reserve_size > 0 && slot.reserve < st.reserve_size;
+    }
+    if (kind == PickupKind::Ammo) {
+        if (settings_.bot_knives_only) return false;
+        if (settings_.bot_pistols_only && weapon != WeaponId::Handgun9mm) return false;
+        const std::size_t idx = static_cast<std::size_t>(weapon);
+        if (idx >= bot.dm_inventory.size()) return false;
+        const auto& slot = bot.dm_inventory[idx];
+        const BotWeaponStats st = weapon_stats_for(dm_weapon_classname(weapon));
+        // HL1 allows picking up ammo for owned or standard reserve pools
+        return st.reserve_size > 0 && slot.reserve < st.reserve_size;
+    }
+    return false;
+}
+
+bool CsMatchSystem::apply_dm_pickup_to_bot(std::size_t bot_index, PickupKind kind, WeaponId weapon, int amount) {
+    if (!deathmatch_ffa_ || bot_index >= bots_.size()) {
+        return false;
+    }
+    CsBot& bot = bots_[bot_index];
+    if (!bot.alive) {
+        return false;
+    }
+    if (kind == PickupKind::Health) {
+        if (bot.health >= 100.0f) return false;
+        bot.health = std::min(100.0f, bot.health + static_cast<f32>(std::max(1, amount)));
+        return true;
+    }
+    if (kind == PickupKind::Battery) {
+        if (bot.armor >= 100.0f) return false;
+        bot.armor = std::min(100.0f, bot.armor + static_cast<f32>(std::max(1, amount)));
+        return true;
+    }
+    if (kind == PickupKind::Mp5GrenadeAmmo) {
+        const i32 prev = bot.mp5_grenades;
+        bot.mp5_grenades = std::min(10, bot.mp5_grenades + std::max(1, amount));
+        return bot.mp5_grenades > prev;
+    }
+    if (kind == PickupKind::Weapon) {
+        if (weapon == WeaponId::Satchel) {
+            bot.has_satchel = true;
+            bot.dm_inventory[static_cast<std::size_t>(WeaponId::Satchel)].owned = true;
+            bot.dm_inventory[static_cast<std::size_t>(WeaponId::Satchel)].reserve =
+                std::min(5, bot.dm_inventory[static_cast<std::size_t>(WeaponId::Satchel)].reserve + std::max(1, amount));
+            return true;
+        }
+        const std::size_t idx = static_cast<std::size_t>(weapon);
+        if (idx >= bot.dm_inventory.size()) return false;
+        const BotWeaponStats st = weapon_stats_for(dm_weapon_classname(weapon));
+        auto& slot = bot.dm_inventory[idx];
+        const bool was_owned = slot.owned;
+        const i32 grant = (amount > 0) ? amount : std::max(st.clip_size, 10);
+        if (!was_owned) {
+            slot.owned = true;
+            slot.clip = std::min<i32>(st.clip_size, grant);
+            const i32 leftover = std::max(0, grant - slot.clip);
+            slot.reserve = std::min<i32>(st.reserve_size, slot.reserve + leftover + st.clip_size);
+            // Auto-upgrade active weapon if newly picked up weapon is stronger
+            if (dm_weapon_tier_score(weapon) > dm_weapon_tier_score(bot.active_dm_weapon) ||
+                (bot.clip <= 0 && bot.dm_inventory[static_cast<std::size_t>(bot.active_dm_weapon)].reserve <= 0)) {
+                switch_bot_dm_weapon(bot, weapon);
+            }
+            return true;
+        }
+        if (st.reserve_size > 0 && slot.reserve < st.reserve_size) {
+            slot.reserve = std::min<i32>(st.reserve_size, slot.reserve + grant);
+            return true;
+        }
+        return false;
+    }
+    if (kind == PickupKind::Ammo) {
+        const std::size_t idx = static_cast<std::size_t>(weapon);
+        if (idx >= bot.dm_inventory.size()) return false;
+        const BotWeaponStats st = weapon_stats_for(dm_weapon_classname(weapon));
+        auto& slot = bot.dm_inventory[idx];
+        if (st.reserve_size <= 0 || slot.reserve >= st.reserve_size) {
+            return false;
+        }
+        slot.reserve = std::min<i32>(st.reserve_size, slot.reserve + std::max(1, amount));
+        // Also replenish 9mm reserve for MP5 <-> Handgun9mm shared 9mm ammo pool in HL1!
+        if (weapon == WeaponId::Handgun9mm && bot.dm_inventory[static_cast<std::size_t>(WeaponId::Mp5)].owned) {
+            auto& mp5 = bot.dm_inventory[static_cast<std::size_t>(WeaponId::Mp5)];
+            mp5.reserve = std::min(150, mp5.reserve + std::max(1, amount));
+        }
+        return true;
+    }
+    return false;
+}
+
+f32 CsMatchSystem::score_dm_pickup_for_bot(const CsBot& bot, const ai::PickupView& pk) const noexcept {
+    if (!pk.available) {
+        return 0.0f;
+    }
+    f32 desirability = 0.0f;
+    if (pk.health_value > 0.0f) {
+        if (bot.health >= 92.0f) return 0.0f;
+        desirability = ((100.0f - bot.health) / 100.0f) * 1.45f;
+    } else if (pk.armor_value > 0.0f) {
+        if (bot.armor >= 85.0f) return 0.0f;
+        desirability = ((100.0f - bot.armor) / 100.0f) * 0.95f;
+    } else if (pk.weapon_slot < static_cast<u8>(WeaponId::Count)) {
+        const auto wid = static_cast<WeaponId>(pk.weapon_slot);
+        if (settings_.bot_knives_only) return 0.0f;
+        if (settings_.bot_pistols_only && wid != WeaponId::Handgun9mm) return 0.0f;
+        const auto& slot = bot.dm_inventory[static_cast<std::size_t>(wid)];
+        const BotWeaponStats st = weapon_stats_for(dm_weapon_classname(wid));
+        const f32 cur_best = dm_weapon_tier_score(select_best_dm_weapon(bot, 450.0f));
+        if (!pk.is_ammo && wid != WeaponId::Satchel) {
+            const f32 tier = dm_weapon_tier_score(wid);
+            if (!slot.owned) {
+                desirability = (tier > cur_best) ? (0.85f + (tier - cur_best) * 1.6f) : (0.35f * tier);
+            } else if (st.reserve_size > 0 && slot.reserve < st.reserve_size / 2) {
+                desirability = 0.55f * (1.0f - static_cast<f32>(slot.reserve) / static_cast<f32>(st.reserve_size));
+            }
+        } else if (!pk.is_ammo && wid == WeaponId::Satchel) {
+            desirability = bot.has_satchel ? 0.0f : 0.48f;
+        } else {
+            // Ammo box
+            if (slot.owned && st.reserve_size > 0 && slot.reserve < (st.reserve_size * 3) / 4) {
+                const f32 deficit = 1.0f - static_cast<f32>(slot.reserve) / static_cast<f32>(st.reserve_size);
+                desirability = (0.35f + 0.75f * deficit) * std::max(0.45f, dm_weapon_tier_score(wid));
+            }
+        }
+    } else if (pk.weapon_value > 0.0f) {
+        desirability = 0.75f;
+    }
+
+    if (desirability <= 0.02f) {
+        return 0.0f;
+    }
+    const f32 dist = vec_dist(bot.pos_g, pk.origin_g);
+    const f32 dist_factor = 1.0f / (1.0f + dist / 420.0f);
+    // Avoid multiple bots piling on the exact same claimed pickup
+    f32 contest_scale = 1.0f;
+    for (const auto& ob : bots_) {
+        if (ob.alive && ob.id != bot.id && ob.claimed_pickup_id == pk.entity_id) {
+            contest_scale = 0.55f;
+            break;
+        }
+    }
+    return desirability * dist_factor * contest_scale;
+}
+
+i32 CsMatchSystem::select_best_dm_pickup_index(const CsBot& bot, f32 max_dist, f32& out_best_score) const noexcept {
+    i32 best_idx = -1;
+    f32 best_sc = 0.0f;
+    for (std::size_t pi = 0; pi < dm_pickups_.size(); ++pi) {
+        const auto& pk = dm_pickups_[pi];
+        if (!pk.available) continue;
+        if (vec_dist(bot.pos_g, pk.origin_g) > max_dist) continue;
+        const f32 sc = score_dm_pickup_for_bot(bot, pk);
+        if (sc > best_sc) {
+            best_sc = sc;
+            best_idx = static_cast<i32>(pi);
+        }
+    }
+    out_best_score = best_sc;
+    return best_idx;
+}
+
 void CsMatchSystem::set_custom_bot_names(std::string_view csv) {
     custom_bot_names_.clear();
     std::size_t pos = 0;
@@ -867,27 +1198,25 @@ void CsMatchSystem::equip_bot_for_round(CsBot& bot) {
         bot.has_flash = false;
         bot.has_smoke = false;
         bot.has_defuse_kit = false;
-        bot.has_satchel = !settings_.bot_knives_only && !settings_.bot_pistols_only && ((next_rand() % 3u) == 0u);
+        // Authentic HL1 Deathmatch spawn (#50): Crowbar + 9mm Handgun ONLY — zero free Tau Cannon or Satchels!
+        // Bots must physically scavenge power weapons, ammo, and satchels from real world pickups.
+        bot.dm_inventory.fill(BotWeaponSlot{});
+        bot.mp5_grenades = 0;
+        bot.has_satchel = false;
         bot.active_satchels = 0;
         bot.satchel_cooldown = 0.0f;
+        bot.claimed_pickup_id = -1;
+        bot.stealth_walking = false;
+        bot.ambush_timer = 0.0f;
+        bot.dm_inventory[static_cast<std::size_t>(WeaponId::Crowbar)] = {true, 0, 0};
         if (settings_.bot_knives_only) {
+            bot.active_dm_weapon = WeaponId::Crowbar;
             apply_weapon(weapon_stats_for("weapon_crowbar"));
             return;
         }
-        if (settings_.bot_pistols_only) {
-            apply_weapon(weapon_stats_for("weapon_9mmhandgun"));
-            return;
-        }
-        static constexpr std::array<const char*, 6> kHl1DmWeapons = {
-            "weapon_9mmar",
-            "weapon_shotgun",
-            "weapon_357",
-            "weapon_crossbow",
-            "weapon_gauss",
-            "weapon_9mmhandgun"
-        };
-        const char* chosen = kHl1DmWeapons[next_rand() % kHl1DmWeapons.size()];
-        apply_weapon(weapon_stats_for(chosen));
+        bot.dm_inventory[static_cast<std::size_t>(WeaponId::Handgun9mm)] = {true, 17, 68};
+        bot.active_dm_weapon = WeaponId::Handgun9mm;
+        apply_weapon(weapon_stats_for("weapon_9mmhandgun"));
         return;
     }
 
@@ -1270,9 +1599,17 @@ void CsMatchSystem::reset_bots_for_new_round(
 }
 
 Vec3 CsMatchSystem::pick_bot_goal(const CsBot& bot) {
-    // HL1 DM Bounty Coalition cooperative search (#30): converge on shared LKP or fan out across uncleared sectors!
+    // HL1 DM Bounty Coalition cooperative search (#30) + Coalition Pinching & Quick Scavenge (v0.10.3)
     if (deathmatch_ffa_ && bounty_coalition_enabled_ && ai_squads_[0].bounty().active &&
         ai_squads_[0].bounty().target_entity_id != bot.id) {
+        // If pistol-only / dry, grab an immediately nearby weapon or ammo pickup on the way to the hunt!
+        if (!dm_pickups_.empty() && dm_weapon_tier_score(select_best_dm_weapon(bot, 450.0f)) <= 0.36f) {
+            f32 quick_sc = 0.0f;
+            const i32 quick_idx = select_best_dm_pickup_index(bot, 450.0f, quick_sc);
+            if (quick_idx >= 0 && quick_sc >= 0.42f) {
+                return dm_pickups_[static_cast<std::size_t>(quick_idx)].origin_g;
+            }
+        }
         const i32 bid = ai_squads_[0].bounty().target_entity_id;
         std::array<ai::SquadThreatRecord, ai::SquadBlackboard::kMaxThreats> threats{};
         const std::size_t n_threats = ai_squads_[0].collect_deliverable_threats(ai_sim_time_s_, threats);
@@ -1280,6 +1617,20 @@ Vec3 CsMatchSystem::pick_bot_goal(const CsBot& bot) {
             if (threats[ti].target_entity_id == bid &&
                 (ai_sim_time_s_ - threats[ti].report_time_s) <= 6.0f &&
                 !ai_squads_[0].is_sector_recently_cleared(threats[ti].pos_g, ai_sim_time_s_, 180.0f, 4.0f)) {
+                // Coalition Pinching: confident hunters push LKP directly; lower-confidence hunters flank from an offset angle!
+                if (bot.confidence.total < 0.55f && !ai_nav_graph_.empty()) {
+                    const Vec3 lkp = threats[ti].pos_g;
+                    const std::size_t n_graph = ai_nav_graph_.node_count();
+                    const std::size_t start = static_cast<std::size_t>((bot.id * 29 + next_rand()) % n_graph);
+                    for (std::size_t probe = 0; probe < std::min<std::size_t>(n_graph, 36u); ++probe) {
+                        const Vec3 cand = ai_nav_graph_.node(static_cast<i32>((start + probe * 5u) % n_graph)).origin_g;
+                        const f32 d_lkp = vec_dist_xy(cand, lkp);
+                        if (d_lkp >= 220.0f && d_lkp <= 560.0f && std::abs(cand.z - lkp.z) <= 128.0f &&
+                            !ai_squads_[0].is_sector_recently_cleared(cand, ai_sim_time_s_, 180.0f, 6.0f)) {
+                            return cand;
+                        }
+                    }
+                }
                 return threats[ti].pos_g;
             }
         }
@@ -1313,6 +1664,15 @@ Vec3 CsMatchSystem::pick_bot_goal(const CsBot& bot) {
                     return cand;
                 }
             }
+        }
+    }
+
+    // Normal HL1 DM scavenging: prioritize needed power weapons, ammo boxes, healthkits & HEV batteries!
+    if (deathmatch_ffa_ && bot.detour_timer <= 0.0f && !dm_pickups_.empty()) {
+        f32 pk_score = 0.0f;
+        const i32 pk_idx = select_best_dm_pickup_index(bot, 1400.0f, pk_score);
+        if (pk_idx >= 0 && pk_score >= 0.22f) {
+            return dm_pickups_[static_cast<std::size_t>(pk_idx)].origin_g;
         }
     }
 
@@ -1511,9 +1871,11 @@ std::vector<BotBrainInspector> CsMatchSystem::collect_bot_brain_inspectors() con
         BotBrainInspector ins{};
         ins.bot_id = b.id;
         ins.top3 = b.top3_utility;
+        ins.utility_scores = b.utility_scores;
         ins.slot = ai_squads_[sq_slot].bot_slot(b.id, ai_sim_time_s_);
         ins.awareness_pct = b.last_awareness_pct;
         ins.intent = b.tactical_intent;
+        ins.confidence = b.confidence;
         out.push_back(ins);
     }
     return out;
@@ -1549,9 +1911,10 @@ std::vector<std::string> CsMatchSystem::build_bot_debug_lines(int debug_level) c
             char bl[256];
             std::snprintf(
                 bl, sizeof(bl),
-                "BRAIN #%d INTENT:%s SLOT:%d AWARE:%.0f%% TOP3:[%s:%.2f, %s:%.2f, %s:%.2f]",
+                "BRAIN #%d INTENT:%s CONF:%.0f%% SLOT:%d AWARE:%.0f%% TOP3:[%s:%.2f, %s:%.2f, %s:%.2f]",
                 ins.bot_id,
                 bot_tactical_intent_name(ins.intent),
+                ins.confidence.total * 100.0f,
                 static_cast<int>(ins.slot),
                 ins.awareness_pct,
                 ins.top3[0].action_name ? ins.top3[0].action_name : "-", ins.top3[0].score,
