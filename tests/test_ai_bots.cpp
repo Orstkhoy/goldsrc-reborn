@@ -1776,6 +1776,69 @@ void test_v0103_bot_crouching_and_vents() {
     }
 }
 
+void test_v0103_ai_debug_studio() {
+    using namespace gsr;
+
+    runtime::Engine engine;
+    runtime::EngineConfig cfg{};
+    cfg.graphics_backend = rhi::BackendType::Null;
+    cfg.enable_audio = false;
+    expect(static_cast<bool>(engine.initialize(cfg)), "v0.10.3: Headless engine init for AI Debug Studio");
+
+    const auto bsp = formats::generate_testchamber_bsp30();
+    expect(static_cast<bool>(engine.load_bsp_memory(bsp, {}, "crossfire.bsp")),
+           "v0.10.3: Load DM map for AI Debug Studio");
+    engine.execute_command("bot_quota 2");
+
+    physics::MoveCommand cmd{};
+    for (int s = 0; s < 4; ++s) {
+        engine.step_player(cmd, 0.05f);
+    }
+    expect(engine.cs_match().bots().size() == 2u, "v0.10.3: AI Debug Studio has 2 live bots");
+
+    // 1. Toggle Studio via CVar + render frame populates full Studio state & HUD vertices
+    engine.execute_command("ai_debug_studio 1");
+    engine.step_player(cmd, 0.05f);
+    rhi::FrameInput fi{};
+    fi.time_seconds = 0.25f;
+    expect(engine.render_frame(fi), "v0.10.3: render_frame succeeds with AI Debug Studio open");
+    expect(engine.is_ai_debug_studio_open(), "v0.10.3: ai_debug_studio 1 opens AI Debug Studio");
+
+    const auto& st = engine.ai_debug_studio_state();
+    expect(st.visible && st.bot_count == 2 && st.bot_id > 0 && !st.bot_name.empty(),
+           "v0.10.3: AI Debug Studio syncs selected bot identity & vitals");
+    expect(!st.utility_bars.empty() && !st.inventory.empty() && !st.radar_blips.empty(),
+           "v0.10.3: AI Debug Studio populates Utility AI bars, inventory, and 2D Tactical Radar");
+    expect(!engine.hud().vertices().empty(), "v0.10.3: AI Debug Studio emits HUD geometry");
+
+    // 2. Test bot switching, camera mode cycling, confidence override & sound ping commands
+    const i32 first_bot_id = st.bot_id;
+    engine.ai_debug_studio_cycle_bot(1);
+    engine.execute_command("ai_studio_cam pov");
+    engine.execute_command("ai_studio_conf 100");
+    engine.execute_command("ai_studio_ping");
+    engine.step_player(cmd, 0.05f);
+    expect(engine.render_frame(fi), "v0.10.3: render_frame succeeds in Bot 1st-Person POV mode");
+    expect(engine.ai_debug_studio_state().bot_id != first_bot_id,
+           "v0.10.3: Bot switcher advances to next bot");
+    expect(engine.ai_debug_studio_state().cam_mode == ui::AiStudioCamMode::BotFirstPerson,
+           "v0.10.3: ai_studio_cam pov activates 1st-person Bot POV camera");
+    expect(engine.ai_debug_studio_state().conf_override_active &&
+           engine.ai_debug_studio_state().conf_total >= 0.99f,
+           "v0.10.3: ai_studio_conf 100 locks selected bot Dynamic Confidence to 100%");
+
+    // 3. Click Close button via hit_test_ai_debug_studio (top-right corner of 1280x720 bar)
+    const f32 sw = engine.hud().screen_width();
+    const f32 sh = engine.hud().screen_height();
+    const auto close_hit = ui::hit_test_ai_debug_studio(engine.ai_debug_studio_state(), sw, sh, sw - 20.0f, 20.0f);
+    expect(close_hit.kind == ui::AiStudioHitKind::Close,
+           "v0.10.3: hit_test_ai_debug_studio detects Close button");
+    expect(engine.handle_ai_debug_studio_click(sw - 20.0f, 20.0f) && !engine.is_ai_debug_studio_open(),
+           "v0.10.3: Clicking Close cleanly exits AI Debug Studio");
+
+    engine.shutdown();
+}
+
 } // namespace
 
 void run_ai_bots_tests() {
@@ -1789,4 +1852,5 @@ void run_ai_bots_tests() {
     test_v01023_bot_perception_audio_and_nav();
     test_v0103_bot_scavenging_and_confidence();
     test_v0103_bot_crouching_and_vents();
+    test_v0103_ai_debug_studio();
 }

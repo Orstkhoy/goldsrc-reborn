@@ -425,6 +425,14 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 }
                 if (wparam == VK_ESCAPE) {
                     if (!is_repeat) {
+                        if (state->engine->is_ai_debug_studio_open()) {
+                            state->engine->set_ai_debug_studio_open(false);
+                            if (state->engine->has_loaded_world()) {
+                                state->want_mouse_lock = true;
+                                set_win32_mouse_lock(*state, true);
+                            }
+                            return 0;
+                        }
                         state->want_mouse_lock = false;
                         set_win32_mouse_lock(*state, false);
                         state->engine->set_scoreboard_visible(false);
@@ -447,8 +455,14 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     }
                 } else if (wparam == VK_F4) {
                     if (!is_repeat) {
-                        const bool fb = !state->engine->console().get_bool("r_fullbright", false);
-                        state->engine->console().set_cvar("r_fullbright", fb ? "1" : "0");
+                        state->engine->toggle_ai_debug_studio();
+                        if (state->engine->is_ai_debug_studio_open()) {
+                            state->want_mouse_lock = false;
+                            set_win32_mouse_lock(*state, false);
+                        } else if (state->engine->has_loaded_world() && !state->menu.open) {
+                            state->want_mouse_lock = true;
+                            set_win32_mouse_lock(*state, true);
+                        }
                     }
                 } else if (wparam == 'V') {
                     if (!is_repeat) {
@@ -598,6 +612,10 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                         return 0;
                     }
                 }
+                if (state->engine->is_ai_debug_studio_open()) {
+                    state->engine->handle_ai_debug_studio_hover(mx, my);
+                    return 0;
+                }
                 if (state->menu.open && state->menu.page == DesktopMenuController::Page::Launcher) {
                     if (state->menu.handle_launcher_click(*state->engine, state->cam, [hwnd]() { return browse_win32_folder(hwnd); }, mx, my)) {
                         state->running = false;
@@ -618,6 +636,15 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                             PostQuitMessage(0);
                         } else if (!state->menu.open && state->engine->has_loaded_world()) {
                             state->want_mouse_lock = true;
+                        }
+                    }
+                    return 0;
+                }
+                if (state->engine->is_ai_debug_studio_open()) {
+                    if (state->engine->handle_ai_debug_studio_click(mx, my)) {
+                        if (!state->engine->is_ai_debug_studio_open() && state->engine->has_loaded_world() && !state->menu.open) {
+                            state->want_mouse_lock = true;
+                            set_win32_mouse_lock(*state, true);
                         }
                     }
                     return 0;
@@ -652,6 +679,10 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 const gsr::f32 ch = static_cast<gsr::f32>(std::max<LONG>(1, crc.bottom - crc.top));
                 const gsr::f32 mx = static_cast<gsr::f32>(GET_X_LPARAM(lparam)) * (std::max(1.0f, state->engine->hud().screen_width()) / cw);
                 const gsr::f32 my = static_cast<gsr::f32>(GET_Y_LPARAM(lparam)) * (std::max(1.0f, state->engine->hud().screen_height()) / ch);
+                if (state->engine->is_ai_debug_studio_open()) {
+                    state->engine->handle_ai_debug_studio_hover(mx, my);
+                    return 0;
+                }
                 if (state->menu.open && state->menu.page == DesktopMenuController::Page::Launcher) {
                     state->menu.handle_launcher_hover(*state->engine, mx, my);
                     return 0;

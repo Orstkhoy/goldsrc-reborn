@@ -13,6 +13,7 @@
 #include "gsr/net/client.hpp"
 #include "gsr/net/friends.hpp"
 #include "gsr/net/server_list_store.hpp"
+#include "gsr/ui/ai_debug_studio.hpp"
 #include "gsr/ui/multiplayer_dialogs.hpp"
 #include "gsr/net/server.hpp"
 #include "gsr/physics/bsp_collision.hpp"
@@ -222,6 +223,16 @@ public:
     [[nodiscard]] SpectatorCamMode spectator_cam_mode() const noexcept { return spec_cam_mode_; }
     void cycle_spectator_cam_mode() noexcept;
     void cycle_spectator_target(int delta) noexcept;
+
+    // v0.10.3 Interactive AI Debug Studio (F4 / ai_debug_studio 1)
+    void toggle_ai_debug_studio() noexcept;
+    void set_ai_debug_studio_open(bool open) noexcept;
+    [[nodiscard]] bool is_ai_debug_studio_open() const noexcept { return ai_studio_open_; }
+    void handle_ai_debug_studio_hover(f32 mx, f32 my) noexcept;
+    bool handle_ai_debug_studio_click(f32 mx, f32 my);
+    void ai_debug_studio_cycle_bot(int delta) noexcept;
+    void ai_debug_studio_cycle_cam() noexcept;
+    [[nodiscard]] const ui::AiDebugStudioState& ai_debug_studio_state() const noexcept { return ai_studio_state_; }
     void send_chat_message(std::string_view text, bool team_only = false);
     void start_lan_scan(u16 port = net::kDefaultPort);
     void set_scoreboard_visible(bool visible) noexcept { scoreboard_open_ = visible; }
@@ -338,6 +349,8 @@ private:
     void detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damage, f32 radius);
     void step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc);
     void step_sparks_and_decals(f32 dt);
+    void update_ai_debug_studio_camera(const physics::MoveCommand& cmd, f32 raw_dt) noexcept;
+    void sync_ai_debug_studio_state();
     void trigger_screen_flash(f32 r, f32 g, f32 b, f32 a) noexcept;
     void apply_cs_match_events(const world::CsMatchEvents& ev);
     void tick_kill_feed(f32 dt) noexcept;
@@ -647,6 +660,21 @@ private:
         std::string password;
     };
     std::shared_ptr<AsyncDnsState> async_dns_;
+
+    bool ai_studio_open_ = false;
+    bool ai_studio_paused_ = false;
+    f32 ai_studio_time_scale_ = 1.0f;
+    int ai_studio_bot_idx_ = 0;
+    ui::AiStudioCamMode ai_studio_cam_mode_ = ui::AiStudioCamMode::BotFirstPerson;
+    bool ai_studio_cam_active_ = false;
+    Vec3 ai_studio_cam_eye_yup_{};
+    f32 ai_studio_cam_yaw_ = 0.0f;
+    f32 ai_studio_cam_pitch_ = 0.0f;
+    bool ai_studio_show_paths_ = true;
+    bool ai_studio_show_nav_ = true;
+    bool ai_studio_show_pickups_ = true;
+    bool ai_studio_show_radar_ = true;
+    ui::AiDebugStudioState ai_studio_state_{};
 
     std::mutex asset_mutex_;
     std::unordered_map<std::string, formats::DecodedTexture> registered_wad_textures_;

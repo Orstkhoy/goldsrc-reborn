@@ -353,10 +353,15 @@ int run_x11_windowed(
                 } else {
                     if (!is_repeat) {
                         if (sym == XK_Escape) {
-                            menu.open = true;
-                            menu.selected = 0;
-                            menu.sync_to_engine(engine);
-                            clear_held_inputs();
+                            if (engine.is_ai_debug_studio_open()) {
+                                engine.set_ai_debug_studio_open(false);
+                                clear_held_inputs();
+                            } else {
+                                menu.open = true;
+                                menu.selected = 0;
+                                menu.sync_to_engine(engine);
+                                clear_held_inputs();
+                            }
                         } else if (sym == XK_b || sym == XK_B) {
                             engine.toggle_buy_menu();
                             clear_held_inputs();
@@ -380,8 +385,8 @@ int run_x11_windowed(
                                 engine.console().set_cvar("r_fullbright", fb ? "1" : "0");
                             }
                         } else if (sym == XK_F4) {
-                            const bool fb = !engine.console().get_bool("r_fullbright", false);
-                            engine.console().set_cvar("r_fullbright", fb ? "1" : "0");
+                            engine.toggle_ai_debug_studio();
+                            clear_held_inputs();
                         } else if (sym == XK_v || sym == XK_V) {
                             engine.execute_command("noclip");
                         } else if (sym == XK_p || sym == XK_P) {
@@ -474,6 +479,8 @@ int run_x11_windowed(
                                 running = false;
                             }
                         }
+                    } else if (engine.is_ai_debug_studio_open()) {
+                        (void)engine.handle_ai_debug_studio_click(mx, my);
                     } else if (!is_gameplay_overlay_open(engine)) {
                         if (x11_cursor_hidden) {
                             k_fire = true;
@@ -515,6 +522,14 @@ int run_x11_windowed(
                         menu.selected = hit;
                         menu.sync_to_engine(engine);
                     }
+                } else if (engine.is_ai_debug_studio_open()) {
+                    XWindowAttributes wa{};
+                    XGetWindowAttributes(dpy, win, &wa);
+                    const gsr::f32 xw = static_cast<gsr::f32>(std::max(1, wa.width));
+                    const gsr::f32 xh = static_cast<gsr::f32>(std::max(1, wa.height));
+                    const gsr::f32 mx = static_cast<gsr::f32>(ev.xmotion.x) * (std::max(1.0f, engine.hud().screen_width()) / xw);
+                    const gsr::f32 my = static_cast<gsr::f32>(ev.xmotion.y) * (std::max(1.0f, engine.hud().screen_height()) / xh);
+                    engine.handle_ai_debug_studio_hover(mx, my);
                 } else if (engine.has_loaded_world() && x11_focused && x11_cursor_hidden && !is_gameplay_overlay_open(engine)) {
                     const int cx = static_cast<int>(cur_w / 2);
                     const int cy = static_cast<int>(cur_h / 2);
