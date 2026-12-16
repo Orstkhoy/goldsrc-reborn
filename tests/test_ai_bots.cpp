@@ -1527,7 +1527,7 @@ void test_v01023_bot_perception_audio_and_nav() {
 
         engine.execute_command("bot_quota 2");
         const auto bsp = formats::generate_testchamber_bsp30();
-        expect(static_cast<bool>(engine.load_bsp_memory(bsp, "crossfire.bsp")),
+        expect(static_cast<bool>(engine.load_bsp_memory(bsp, {}, "crossfire.bsp")),
                "v0.10.2.3: Loads HL1 DM map with preset bot_quota");
         expect(engine.console().get_int("bot_quota") == 2 && engine.cs_match().bots().size() == 2u,
                "v0.10.2.3: bot_quota persists into map load instead of being clobbered to 0");

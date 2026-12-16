@@ -674,9 +674,9 @@ void test_v01023_vfs_pak_and_console() {
                "v0.10.2.3: Console::has_command reports registered commands accurately");
         expect(con.execute_config("bump\n") == 1u && con.get_int("test_val") == 42,
                "v0.10.2.3: Console::execute_config unlocks around command callbacks cleanly");
-        expect(formats::infer_default_weapon_slot("weapon_ak47") == 0 &&
-               formats::infer_default_weapon_slot("weapon_knife") == 2 &&
-               formats::infer_default_weapon_slot("weapon_c4") == 4,
+        expect(formats::detail::infer_default_weapon_slot("weapon_ak47") == 0 &&
+               formats::detail::infer_default_weapon_slot("weapon_knife") == 2 &&
+               formats::detail::infer_default_weapon_slot("weapon_c4") == 4,
                "v0.10.2.3: mod_manifest infers authentic CS 1.6 weapon slots");
     }
 }
