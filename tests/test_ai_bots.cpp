@@ -1113,8 +1113,8 @@ void test_v01022_multiplayer_bot_hotfix() {
 #ifdef GSR_HAS_ENGINE_FFI
     {
         const char* ver = gsr_ffi_version();
-        expect(ver != nullptr && std::string_view(ver) == "0.10.2.3",
-               "v0.10.2.3: gsr_ffi_version reports 0.10.2.3");
+        expect(ver != nullptr && std::string_view(ver) == GSR_VERSION_STRING,
+               "gsr_ffi_version matches GSR_VERSION_STRING");
 #if !defined(__APPLE__)
         GsrLaunchOptions launch{};
         gsr_ffi_default_launch_options(&launch);
