@@ -30,14 +30,8 @@ jobs:
           key: ccache-linux-rel-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'shaders/**') }}
           restore-keys: |
             ccache-linux-rel-${{ runner.os }}-
-      - name: Verify C++/Rust FFI ABI Parity
-        run: python3 tools/check_ffi_abi.py
-      - name: Audit RHI Header & Symbol Isolation
-        run: |
-          if grep -rnE '\b(Vk[A-Z][A-Za-z0-9_]*|vk[A-Z][A-Za-z0-9_]*|ID3D12[A-Za-z0-9_]*|D3D12_[A-Z0-9_]*|MTL[A-Z][A-Za-z0-9_]*)\b' engine/ platform/ --exclude-dir=rhi; then
-            echo "::error::RHI backend symbol leaked outside engine/rhi/!"
-            exit 1
-          fi
+      - name: Run Unified Preflight Gate (FFI ABI, RHI Isolation, Asset Hygiene, Version Lockstep)
+        run: python3 tools/preflight.py --ci
       - name: Configure
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build

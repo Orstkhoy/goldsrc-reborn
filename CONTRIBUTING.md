@@ -12,9 +12,14 @@ Thanks for contributing to **`goldsrc-reborn`**! Browse the [**Documentation Hub
    - `tests/test_multiplayer_ui.cpp` (`--suite=multiplayer_ui`: UDP `NetChannel`, client/server, Friends/Relay, HUD/VGUI2, `F10` diagnostics, Direct FFI)
    - `tests/test_ai_bots.cpp` (`--suite=ai_bots`: `NavGraph`, perception, `HumanMotor`, IAUS Utility AI, `SquadBlackboard`, CS 1.6 & HL1 DM bot adapters)
    - `tests/test_game_dll.cpp` (`gsr_test_game` shared library fixture verifying `engine/compat` C-ABI server/client bridges)
-5. **5-Job Cross-Platform CI:** Every PR and push to `main` is verified across **Linux x64 (Vulkan + X11)**, **Linux x64 (Debug + ASan/UBSan)**, **Windows x64 (MSVC + DX12/Vulkan + Rust Launcher `--self-test`)**, **macOS `arm64` (Metal + Cocoa)**, and **Android `arm64-v8a` (Kotlin Compose + NDK Vulkan APK)**.
+5. **PR-Branch Workflow & Tight Scope:** Never push unverified commits directly to `main`. Branch off `main` (`fix/...`, `feat/...`, `chore/...`), keep each PR focused on 1 subsystem or 1–2 related issues, run `python3 tools/preflight.py`, and **Squash & Merge** only after all **5** CI jobs pass (**Linux x64 Vulkan + X11**, **Linux x64 Debug ASan/UBSan**, **Windows x64 MSVC + DX12/Vulkan + Rust Launcher `--self-test`**, **macOS `arm64` Metal**, and **Android `arm64-v8a` APK**).
 
 ## Building & Testing Locally
+
+### One-Command Preflight (Run Before Every Push)
+```bash
+python3 tools/preflight.py
+```
 
 ### Desktop Engine & Unit Tests (CMake + Ninja)
 ```bash

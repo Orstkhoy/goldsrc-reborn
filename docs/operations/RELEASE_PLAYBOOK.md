@@ -7,12 +7,14 @@ Use this exact sequence whenever cutting a hotfix (`v0.X.Y.Z`), feature update (
 ## 1. Pre-Flight Sync & Local Verification
 
 ```bash
-# 1. Sync cleanly with latest main
+# 1. Sync cleanly with latest main and cut a short-lived release branch
 git fetch origin main
-git pull --rebase origin main
+git checkout main
+git pull --ff-only origin main
+git checkout -b release/v<VER>
 
-# 2. Verify C <-> Rust Direct FFI ABI lockstep
-python3 tools/check_ffi_abi.py
+# 2. Run unified static, ABI, RHI isolation, asset hygiene, Rust & local CTest preflight
+python3 tools/preflight.py
 
 # 3. Build Release + Vulkan & run all 4 parallel CTest suites + headless smoke test
 cmake -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON
@@ -55,24 +57,31 @@ ctest --test-dir build-rel --output-on-failure --parallel
    - Update the Early Alpha Playability table tags if playability changed.
 3. **`docs/COMPATIBILITY.md` & `docs/ROADMAP.md`:** Update baseline version references, add `v<VER>` to the newest-first **Shipped Milestones Index** in `docs/ROADMAP.md`, and advance upcoming deliverables if a milestone item shipped.
 
-## 4. Commit, Push & 5-Job `main` CI Gate
+## 4. Open PR, Pass 5-Job CI & Squash-Merge to `main`
 
-Do **not** push a `v<VER>` git tag until `main` is green across all 5 CI jobs:
+Do **not** push directly to `main` or push a `v<VER>` git tag until all 5 CI jobs pass on the PR:
 
 ```bash
+python3 tools/preflight.py
 git add -A
 git status   # Confirm zero build-*/, *.log, bug_reports/*, or proprietary assets are staged
 git commit -m "v<VER>: <concise summary> (fixes #<issue_numbers>)"
-git pull --rebase origin main
-git push origin main
+git push -u origin release/v<VER>
+gh pr create --base main --title "v<VER>: <concise summary>" --fill
 ```
 
-Wait for all **5** `.github/workflows/ci.yml` jobs to succeed on `main`:
+Wait for all **5** `.github/workflows/ci.yml` jobs to succeed on the PR, then **Squash & Merge** into `main`:
 1. `Linux (GCC + Vulkan + X11)`
 2. `Linux (Debug + ASan/UBSan)`
-3. `Windows (MSVC + Vulkan + DX12 + Win32 + Rust Launcher --self-test)`
+3. `Windows (MSVC + Vulkan + DX12 + Win32)`
 4. `Android APK (arm64-v8a + Vulkan)`
 5. `macOS (Clang + Metal + Cocoa)`
+
+```bash
+gh pr merge --squash --delete-branch
+git checkout main
+git pull --ff-only origin main
+```
 
 ## 5. Tag & Verify 4-Platform GitHub Release
 
