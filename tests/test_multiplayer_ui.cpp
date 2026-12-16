@@ -2219,22 +2219,22 @@ void test_v0971_deathmatch_multiplayer_and_spectator_hotfix() {
         expect(!wa.slot(world::WeaponId::Rpg).owned, "v0.9.7.1 (#21): DM loadout does not start with RPG");
     }
 
-    // 2. #21: HL1 Deathmatch bots use authentic HL1 weapons (never CS USP .45 / Glock 18)
+    // 2. #21 / #50: HL1 Deathmatch bots spawn with authentic HL1 9mm Handgun (never CS USP/Glock) and upgrade via pickups
     {
         world::CsMatchSystem dm;
         dm.set_deathmatch_mode(true);
         for (int i = 0; i < 6; ++i) {
             (void)dm.add_bot(0u, 1u, true);
         }
-        bool any_non_pistol = false;
         for (const auto& b : dm.bots()) {
             expect(b.weapon_name != "USP .45" && b.weapon_name != "Glock 18",
                    "v0.9.7.1 (#21): HL1 DM bot never uses CS USP .45 or Glock 18");
-            if (b.weapon_classname != "weapon_9mmhandgun") {
-                any_non_pistol = true;
-            }
+            expect(b.weapon_classname == "weapon_9mmhandgun",
+                   "v0.10.3 (#50): HL1 DM bot spawns with authentic 9mm Handgun before scavenging");
         }
-        expect(any_non_pistol, "v0.9.7.1 (#21): HL1 DM bots equip varied HL1 weapons beyond starter pistol");
+        expect(dm.apply_dm_pickup_to_bot(0u, world::PickupKind::Weapon, world::WeaponId::Shotgun, 8) &&
+               dm.bots()[0].weapon_classname == "weapon_shotgun",
+               "v0.9.7.1 (#21/#50): HL1 DM bots equip scavenged HL1 weapons beyond starter pistol");
     }
 
     // 3. #22: func_breakable material=7 (matUnbreakableGlass) cannot be broken by damage
