@@ -905,6 +905,208 @@ void test_v0103_mdl10_layered_blends_and_p_model_merge() {
            "v0.10.3: find_mdl10_hand_anchor_yup extracts right-hand fallback anchor");
 }
 
+void test_v0104_core_spine_and_input() {
+    using namespace gsr;
+
+    // 1. Shared GoldSrc Math: AngleVectors <-> VectorAngles, QuaternionSlerp, Mat3x4, BoxOnPlaneSide
+    {
+        Vec3 fwd{}, right{}, up{};
+        math::angle_vectors_goldsrc({30.0f, 120.0f, 0.0f}, &fwd, &right, &up);
+        expect(std::fabs(math::length(fwd) - 1.0f) < 1e-4f &&
+               std::fabs(math::dot(fwd, right)) < 1e-4f &&
+               std::fabs(math::dot(fwd, up)) < 1e-4f,
+               "v0.10.4: angle_vectors_goldsrc produces orthonormal basis");
+        const Vec3 roundtrip_ang = math::vector_angles_goldsrc(fwd);
+        expect(std::fabs(roundtrip_ang.x - 30.0f) < 1e-2f &&
+               std::fabs(roundtrip_ang.y - 120.0f) < 1e-2f,
+               "v0.10.4: vector_angles_goldsrc inverts angle_vectors_goldsrc accurately");
+
+        const auto q0 = math::quat_from_euler_rad(0.0f, 0.0f, 0.0f);
+        const auto q1 = math::quat_from_euler_rad(0.0f, 0.0f, math::kPi * 0.5f);
+        const auto qm = math::quat_slerp(q0, q1, 0.5f);
+        const auto m_mid = math::mat3x4_from_quat_pos(qm, {10.0f, 20.0f, 30.0f});
+        const Vec3 p_world = math::mat3x4_transform_point(m_mid, {10.0f, 0.0f, 0.0f});
+        const Vec3 p_local = math::mat3x4_inverse_transform_point(m_mid, p_world);
+        expect(std::fabs(p_world.x - (10.0f + 10.0f * 0.70710678f)) < 1e-2f &&
+               std::fabs(p_world.y - (20.0f + 10.0f * 0.70710678f)) < 1e-2f &&
+               std::fabs(p_local.x - 10.0f) < 1e-3f &&
+               std::fabs(p_local.y) < 1e-3f &&
+               std::fabs(p_local.z) < 1e-3f,
+               "v0.10.4: quat_slerp + Mat3x4 forward/inverse point transforms match 45-deg Z rotation");
+
+        const auto m_child = math::mat3x4_from_quat_pos(q0, {5.0f, 0.0f, 0.0f});
+        const auto m_cat = math::mat3x4_concat(m_mid, m_child);
+        const Vec3 p_cat = math::mat3x4_transform_point(m_cat, {5.0f, 0.0f, 0.0f});
+        expect(math::distance(p_cat, p_world) < 1e-3f,
+               "v0.10.4: mat3x4_concat composes parent-child bone transforms identically");
+
+        expect(math::box_on_plane_side({10.0f, -5.0f, -5.0f}, {20.0f, 5.0f, 5.0f}, {1.0f, 0.0f, 0.0f}, 4.0f) == 1 &&
+               math::box_on_plane_side({-20.0f, -5.0f, -5.0f}, {-10.0f, 5.0f, 5.0f}, {1.0f, 0.0f, 0.0f}, 4.0f) == 2 &&
+               math::box_on_plane_side({-2.0f, -5.0f, -5.0f}, {12.0f, 5.0f, 5.0f}, {1.0f, 0.0f, 0.0f}, 4.0f) == 3,
+               "v0.10.4: box_on_plane_side classifies front (1), back (2), and straddling (3) boxes");
+    }
+
+    // 2. Flagged CVars (FCVAR_ARCHIVE, FCVAR_CHEAT, FCVAR_PROTECTED, bounds clamping, change callbacks) & Cbuf / wait
+    {
+        core::Console con;
+        con.register_cvar("sv_cheats", "0", "Cheats", core::FCVAR_SERVER);
+        con.register_cvar_bounded("volume", "0.8", 0.0f, 1.0f, "Master volume", core::FCVAR_ARCHIVE);
+        con.register_cvar("rcon_password", "secret123", "RCON", core::FCVAR_PROTECTED);
+        con.register_cvar("test_cheat_var", "1", "Cheat var", core::FCVAR_CHEAT);
+
+        int cb_fires = 0;
+        f32 last_vol = -1.0f;
+        con.set_cvar_change_callback("volume", [&](const core::CVar& cv, std::string_view) {
+            ++cb_fires;
+            last_vol = cv.float_value;
+        });
+
+        con.execute_line("volume 2.5");
+        expect(std::fabs(con.get_float("volume") - 1.0f) < 1e-4f && cb_fires == 1 && std::fabs(last_vol - 1.0f) < 1e-4f,
+               "v0.10.4: Bounded CVar clamps out-of-range values and fires change callback outside mutex");
+
+        con.execute_line("test_cheat_var 5");
+        expect(con.get_int("test_cheat_var") == 1,
+               "v0.10.4: FCVAR_CHEAT blocks interactive console modification when sv_cheats is 0");
+        con.execute_line("sv_cheats 1; test_cheat_var 5");
+        expect(con.get_int("test_cheat_var") == 5,
+               "v0.10.4: FCVAR_CHEAT allows modification when sv_cheats is 1");
+
+        const std::string archived = con.serialize_archived_cvars();
+        expect(archived.find("volume \"1\"") != std::string::npos &&
+               archived.find("rcon_password") == std::string::npos,
+               "v0.10.4: serialize_archived_cvars exports FCVAR_ARCHIVE and omits FCVAR_PROTECTED secrets");
+
+        int step_counter = 0;
+        con.register_command("inc_step", [&](const std::vector<std::string>&) { ++step_counter; });
+        con.execute_line("inc_step; wait; inc_step; wait 2; inc_step");
+        expect(step_counter == 1 && con.has_pending_cbuf(),
+               "v0.10.4: `wait` defers subsequent statements on the same console line into Cbuf");
+        con.cbuf_execute();
+        expect(step_counter == 2 && con.cbuf_wait_frames() == 1u,
+               "v0.10.4: Next frame cbuf_execute runs second command and honors `wait 2` countdown");
+        con.cbuf_execute();
+        expect(step_counter == 2,
+               "v0.10.4: `wait 2` holds execution for the intermediate frame");
+        con.cbuf_execute();
+        expect(step_counter == 3 && !con.has_pending_cbuf(),
+               "v0.10.4: Final deferred statement executes cleanly once wait countdown reaches zero");
+
+        const auto ac = con.autocomplete("test_ch");
+        expect(ac.size() == 1u && ac[0] == "test_cheat_var",
+               "v0.10.4: Console::autocomplete matches registered CVars and commands");
+    }
+
+    // 3. VFS GoldSrc Search Chain (_downloads > _addon > _hd > mod > valve > platform), Custom .pak, Writable Layer & Mixed-Case Map/Asset Load
+    {
+        const auto tmp_root = std::filesystem::temp_directory_path() / "gsr_v0104_vfs_chain";
+        std::error_code ec;
+        std::filesystem::remove_all(tmp_root, ec);
+        std::filesystem::create_directories(tmp_root / "valve" / "Sound" / "Weapons", ec);
+        std::filesystem::create_directories(tmp_root / "cstrike" / "MAPS", ec);
+        std::filesystem::create_directories(tmp_root / "cstrike_hd" / "models", ec);
+        std::filesystem::create_directories(tmp_root / "cstrike_downloads" / "maps", ec);
+        std::filesystem::create_directories(tmp_root / "platform" / "resource", ec);
+
+        auto write_str = [](const std::filesystem::path& p, std::string_view s) {
+            std::ofstream f(p, std::ios::binary);
+            f.write(s.data(), static_cast<std::streamsize>(s.size()));
+        };
+        write_str(tmp_root / "cstrike" / "liblist.gam", "game \"Counter-Strike\"\nfallback_dir \"valve\"\n");
+        write_str(tmp_root / "cstrike_hd" / "models" / "Player.mdl", "hd_mdl");
+        write_str(tmp_root / "platform" / "resource" / "TrackerScheme.res", "platform_res");
+        const auto bsp_bytes = formats::generate_testchamber_bsp30();
+        {
+            std::ofstream mf(tmp_root / "cstrike" / "MAPS" / "DE_Dust2_CaseTest.BSP", std::ios::binary);
+            mf.write(reinterpret_cast<const char*>(bsp_bytes.data()), static_cast<std::streamsize>(bsp_bytes.size()));
+        }
+
+        // Write a custom non-numbered addon_extra.pak inside cstrike/
+        {
+            const std::string payload = "custom_pak_ok";
+            const u32 data_ofs = 12u;
+            const u32 dir_ofs = data_ofs + static_cast<u32>(payload.size());
+            std::vector<u8> pak{'P', 'A', 'C', 'K'};
+            auto push_u32 = [&](u32 v) {
+                pak.push_back(static_cast<u8>(v & 0xFFu));
+                pak.push_back(static_cast<u8>((v >> 8u) & 0xFFu));
+                pak.push_back(static_cast<u8>((v >> 16u) & 0xFFu));
+                pak.push_back(static_cast<u8>((v >> 24u) & 0xFFu));
+            };
+            push_u32(dir_ofs);
+            push_u32(64u);
+            pak.insert(pak.end(), payload.begin(), payload.end());
+            const std::size_t base = pak.size();
+            pak.resize(base + 56u, 0u);
+            const char* ename = "gfx/CustomPak.txt";
+            std::memcpy(pak.data() + base, ename, std::strlen(ename));
+            push_u32(data_ofs);
+            push_u32(static_cast<u32>(payload.size()));
+            std::ofstream pf(tmp_root / "cstrike" / "addon_extra.pak", std::ios::binary);
+            pf.write(reinterpret_cast<const char*>(pak.data()), static_cast<std::streamsize>(pak.size()));
+        }
+
+        core::Vfs vfs;
+        const auto mounted = vfs.mount_goldsrc_search_chain(tmp_root, "cstrike", "valve");
+        expect(mounted.size() >= 4u, "v0.10.4: mount_goldsrc_search_chain mounts _downloads, _hd, mod, valve, and platform");
+        expect(vfs.exists("models/player.mdl") && vfs.exists("resource/trackerscheme.res") && vfs.exists("gfx/custompak.txt"),
+               "v0.10.4: VFS resolves _hd, platform, and non-numbered custom .pak case-insensitively");
+
+        const std::string cfg_out = "bind \"space\" \"+jump\"\n";
+        expect(vfs.write_file("userconfig.cfg", std::span<const u8>(reinterpret_cast<const u8*>(cfg_out.data()), cfg_out.size())).ok(),
+               "v0.10.4: VFS writable layer writes userconfig.cfg into primary mod root");
+        expect(!vfs.write_file("../escape.cfg", std::span<const u8>(reinterpret_cast<const u8*>(cfg_out.data()), cfg_out.size())).ok(),
+               "v0.10.4: VFS writable layer blocks .. path traversal");
+
+        // 4. End-to-End Engine `map` mixed-case POSIX load + `bind` / `+/-` hold action movement & custom rebind
+        runtime::Engine engine;
+        runtime::EngineConfig cfg{};
+        cfg.graphics_backend = rhi::BackendType::Null;
+        cfg.enable_audio = false;
+        cfg.base_path = tmp_root;
+        cfg.game_dir = "cstrike";
+        expect(engine.initialize(cfg).ok(), "v0.10.4: Engine initializes on multi-dir mod root");
+        (void)engine.set_game_folder(tmp_root / "cstrike");
+
+        expect(engine.execute_command("map de_dust2_casetest") && engine.has_loaded_world(),
+               "v0.10.4: `map` command loads mixed-case MAPS/DE_Dust2_CaseTest.BSP on POSIX via VFS");
+
+        // Switch to testchamber with mp_freezetime 0 and verify `bind` + `+forward` / `-forward` + `mwheeldown` jump pulse
+        engine.console().set_cvar("mp_freezetime", "0");
+        expect(engine.load_bundled_testchamber().ok(), "v0.10.4: Load testchamber for keybind movement verification");
+        physics::MoveCommand settle_cmd{};
+        for (int i = 0; i < 10; ++i) engine.step_player(settle_cmd, 0.02f);
+        const Vec3 pos0 = engine.player().origin_goldsrc();
+
+        engine.execute_command("bind x \"+forward\"");
+        expect(engine.handle_key_event("x", true), "v0.10.4: Pressing newly bound key 'x' dispatches +forward");
+        physics::MoveCommand empty_cmd{};
+        for (int i = 0; i < 12; ++i) {
+            engine.step_player(empty_cmd, 0.02f);
+        }
+        const Vec3 pos1 = engine.player().origin_goldsrc();
+        const f32 moved_dist = std::hypot(pos1.x - pos0.x, pos1.y - pos0.y);
+        expect(moved_dist > 10.0f,
+               "v0.10.4: Bound +forward key moves player through Engine::step_player without hardcoded OS MoveCommand");
+
+        expect(engine.handle_key_event("x", false), "v0.10.4: Releasing bound key 'x' dispatches -forward");
+        engine.execute_command("unbind x");
+        expect(engine.get_key_binding("x").empty() && !engine.handle_key_event("x", true),
+               "v0.10.4: `unbind` removes binding so key press no longer fires action");
+
+        for (int i = 0; i < 10; ++i) engine.step_player(empty_cmd, 0.02f);
+        // Scroll-wheel +jump pulse (CS 1.6 mwheeldown bhop bind!)
+        engine.execute_command("bind mwheeldown \"+jump\"");
+        expect(engine.handle_mouse_wheel(-1), "v0.10.4: Mouse wheel down fires bound +jump");
+        engine.step_player(empty_cmd, 0.02f);
+        expect(engine.player().velocity_goldsrc().z > 50.0f,
+               "v0.10.4: Scroll-wheel +jump bind triggers jump impulse and auto-releases after step_player");
+
+        engine.shutdown();
+        std::filesystem::remove_all(tmp_root, ec);
+    }
+}
+
 void run_core_formats_tests() {
     test_job_system();
     test_cvar_and_console();
@@ -922,4 +1124,5 @@ void run_core_formats_tests() {
     test_v091_renderer_selector();
     test_v01023_vfs_pak_and_console();
     test_v0103_mdl10_layered_blends_and_p_model_merge();
+    test_v0104_core_spine_and_input();
 }

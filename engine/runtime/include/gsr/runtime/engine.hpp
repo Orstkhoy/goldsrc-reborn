@@ -166,6 +166,21 @@ public:
     [[nodiscard]] core::Console& console() noexcept { return console_; }
     [[nodiscard]] const core::Console& console() const noexcept { return console_; }
 
+    // GoldSrc Keybinding & +/- Hold Action System (v0.10.4)
+    void reset_default_key_binds();
+    void bind_key(std::string_view key_name, std::string_view command);
+    bool unbind_key(std::string_view key_name);
+    void unbind_all_keys();
+    [[nodiscard]] std::string get_key_binding(std::string_view key_name) const;
+    [[nodiscard]] std::string serialize_key_bindings() const;
+    [[nodiscard]] std::string serialize_config_cfg() const;
+    bool handle_key_event(std::string_view key_name, bool pressed);
+    bool handle_mouse_wheel(int delta);
+    void clear_held_key_binds() noexcept;
+    bool take_bound_view_angle_delta(f32& out_dyaw_rad, f32& out_dpitch_rad) noexcept;
+    void console_autocomplete_input();
+    void console_history_navigate(int delta);
+
     void step_player(const physics::MoveCommand& cmd, f32 dt);
     void set_noclip(bool enabled) noexcept { player_.set_noclip(enabled); }
     [[nodiscard]] bool is_noclip() const noexcept { return player_.is_noclip(); }
@@ -529,6 +544,31 @@ private:
     bool last_bought_defuser_ = false;
     std::unordered_map<std::string, std::string> console_aliases_;
     std::unordered_map<std::string, std::string> key_binds_;
+    struct BoundActionState {
+        int forward = 0;
+        int back = 0;
+        int moveleft = 0;
+        int moveright = 0;
+        int moveup = 0;
+        int movedown = 0;
+        int jump = 0;
+        int duck = 0;
+        int speed = 0;
+        int use = 0;
+        int attack = 0;
+        int attack2 = 0;
+        int reload = 0;
+        int turn_left = 0;
+        int turn_right = 0;
+        int look_up = 0;
+        int look_down = 0;
+    };
+    BoundActionState bound_actions_{};
+    std::unordered_set<std::string> held_bound_keys_;
+    std::vector<std::string> pending_wheel_releases_;
+    f32 bound_view_dyaw_rad_ = 0.0f;
+    f32 bound_view_dpitch_rad_ = 0.0f;
+    int console_history_cursor_ = -1;
     std::unordered_set<std::string> missing_sound_cache_;
     formats::VguiScheme vgui_scheme_{formats::default_vgui_scheme(false)};
     std::vector<formats::GameMenuEntry> game_menu_entries_;

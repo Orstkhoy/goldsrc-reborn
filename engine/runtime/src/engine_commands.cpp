@@ -29,39 +29,52 @@ namespace gsr::runtime {
 using namespace engine_detail;
 
 void Engine::register_default_cvars_and_commands() {
-    console_.register_cvar("sv_gravity", "800", "World gravity (units/s^2)");
-    console_.register_cvar("sv_maxspeed", "320", "Maximum player ground speed");
-    console_.register_cvar("sv_friction", "4", "Ground friction factor");
-    console_.register_cvar("sv_accelerate", "10", "Ground acceleration");
-    console_.register_cvar("sv_airaccelerate", "10", "Air-strafing acceleration");
-    console_.register_cvar("default_fov", "90", "GoldSrc field of view (degrees, 60-120)");
-    console_.register_cvar("sensitivity", "1.0", "Look sensitivity multiplier");
-    console_.register_cvar("m_invert_y", "0", "Invert vertical look axis (0/1)");
-    console_.register_cvar("r_backend", "auto", "Preferred graphics API on next launch (auto|dx12|vulkan|metal)");
-    console_.register_cvar("sv_lan", "1", "LAN-only server mode (1 = LAN only, 0 = register with master server)");
-    console_.register_cvar("sv_master", "127.0.0.1:27011", "Master server address (host:port) for Internet server browser & heartbeats");
-    console_.register_cvar("sv_relay", "", "Optional gsr_relay address (host:port) for online Friends presence & invites");
-    console_.register_cvar("r_fullscreen", "0", "Desktop fullscreen mode (0 = Windowed, 1 = Borderless Fullscreen)");
-    console_.register_cvar("r_width", "1280", "Desktop window width in pixels");
-    console_.register_cvar("r_height", "720", "Desktop window height in pixels");
-    console_.register_cvar("cl_showfps", "0", "Show top-left GoldSrc FPS counter (0/1)");
-    console_.register_cvar("r_texture_filter", "1", "Texture filtering mode (0 = Retro Nearest, 1 = Linear)");
-    console_.register_cvar("r_anisotropy", "8", "Anisotropic texture filtering level (1..16)");
-    console_.register_cvar("r_dynamic", "1", "Enable dynamic lights such as flashlight and muzzle flash (0/1)");
-    console_.register_cvar("r_speeds", "0", "Show live renderer performance stats (CPU ms, draws, tris, culled) (0/1)");
-    console_.register_cvar("r_fullbright", "0", "Disable lightmaps and render fullbright (0/1)");
-    console_.register_cvar("r_overbright", "1.85", "GoldSrc lightmap overbright multiplier");
+    using core::FCVAR_ARCHIVE;
+    using core::FCVAR_CHEAT;
+    using core::FCVAR_PRINTABLEONLY;
+    using core::FCVAR_PROTECTED;
+    using core::FCVAR_SERVER;
+    using core::FCVAR_SPONLY;
+    using core::FCVAR_UNLOGGED;
+    using core::FCVAR_USERINFO;
+
+    reset_default_key_binds();
+
+    console_.register_cvar("sv_gravity", "800", "World gravity (units/s^2)", FCVAR_SERVER);
+    console_.register_cvar("sv_maxspeed", "320", "Maximum player ground speed", FCVAR_SERVER);
+    console_.register_cvar("sv_friction", "4", "Ground friction factor", FCVAR_SERVER);
+    console_.register_cvar("sv_accelerate", "10", "Ground acceleration", FCVAR_SERVER);
+    console_.register_cvar("sv_airaccelerate", "10", "Air-strafing acceleration", FCVAR_SERVER);
+    console_.register_cvar_bounded("default_fov", "90", 60.0f, 130.0f, "GoldSrc field of view (degrees, 60-130)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("sensitivity", "1.0", 0.01f, 50.0f, "Look sensitivity multiplier", FCVAR_ARCHIVE);
+    console_.register_cvar("m_invert_y", "0", "Invert vertical look axis (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("cl_yawspeed", "210", 10.0f, 1000.0f, "Keyboard +left/+right yaw turn speed (deg/s)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("cl_pitchspeed", "225", 10.0f, 1000.0f, "Keyboard +lookup/+lookdown pitch speed (deg/s)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_backend", "auto", "Preferred graphics API on next launch (auto|dx12|vulkan|metal)", FCVAR_ARCHIVE);
+    console_.register_cvar("sv_lan", "1", "LAN-only server mode (1 = LAN only, 0 = register with master server)", FCVAR_SERVER);
+    console_.register_cvar("sv_master", "127.0.0.1:27011", "Master server address (host:port) for Internet server browser & heartbeats", FCVAR_ARCHIVE);
+    console_.register_cvar("sv_relay", "", "Optional gsr_relay address (host:port) for online Friends presence & invites", FCVAR_ARCHIVE);
+    console_.register_cvar("r_fullscreen", "0", "Desktop fullscreen mode (0 = Windowed, 1 = Borderless Fullscreen)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_width", "1280", 320.0f, 7680.0f, "Desktop window width in pixels", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_height", "720", 240.0f, 4320.0f, "Desktop window height in pixels", FCVAR_ARCHIVE);
+    console_.register_cvar("cl_showfps", "0", "Show top-left GoldSrc FPS counter (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_texture_filter", "1", "Texture filtering mode (0 = Retro Nearest, 1 = Linear)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_anisotropy", "8", 1.0f, 16.0f, "Anisotropic texture filtering level (1..16)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_dynamic", "1", "Enable dynamic lights such as flashlight and muzzle flash (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_speeds", "0", "Show live renderer performance stats (CPU ms, draws, tris, culled) (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_fullbright", "0", "Disable lightmaps and render fullbright (0/1)", FCVAR_SPONLY);
+    console_.register_cvar_bounded("r_overbright", "1.85", 0.5f, 4.0f, "GoldSrc lightmap overbright multiplier", FCVAR_ARCHIVE);
     console_.register_cvar("r_pvs", "1", "Enable BSP PVS leaf visibility culling (0/1)");
     console_.register_cvar("r_skybox", "1", "Render 6-sided TGA/procedural skybox (0/1)");
-    console_.register_cvar("gl_vsync", "0", "Enable VSync (0 = Uncapped FPS, 1 = Locked to display refresh)");
-    console_.register_cvar("fps_max", "0", "Maximum framerate cap (0 = Uncapped, or >= 10 FPS)");
-    console_.register_cvar("cl_showpos", "1", "Show live speed/FPS telemetry");
-    console_.register_cvar("volume", "0.80", "Master audio volume (0.0-1.0)");
-    console_.register_cvar("snd_mute", "0", "Mute all audio output (0/1)");
-    console_.register_cvar("snd_footsteps", "1", "Enable footstep, jump, and splash audio (0/1)");
-    console_.register_cvar("hud_draw", "1", "Render 2D GoldSrc HUD overlay (0/1)");
-    console_.register_cvar("crosshair", "1", "Render center crosshair (0/1)");
-    console_.register_cvar("r_drawviewmodel", "1", "Render first-person 3D weapon viewmodel (0/1)");
+    console_.register_cvar("gl_vsync", "0", "Enable VSync (0 = Uncapped FPS, 1 = Locked to display refresh)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("fps_max", "0", 0.0f, 1000.0f, "Maximum framerate cap (0 = Uncapped, or >= 10 FPS)", FCVAR_ARCHIVE);
+    console_.register_cvar("cl_showpos", "1", "Show live speed/FPS telemetry", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("volume", "0.80", 0.0f, 1.0f, "Master audio volume (0.0-1.0)", FCVAR_ARCHIVE);
+    console_.register_cvar("snd_mute", "0", "Mute all audio output (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar("snd_footsteps", "1", "Enable footstep, jump, and splash audio (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar("hud_draw", "1", "Render 2D GoldSrc HUD overlay (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar("crosshair", "1", "Render center crosshair (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_drawviewmodel", "1", "Render first-person 3D weapon viewmodel (0/1)", FCVAR_ARCHIVE);
     console_.register_cvar("vm_debug", "0", "Show live Viewmodel Debugger HUD overlay (0/1)");
     console_.register_cvar("vm_rot_mode", "1", "Viewmodel axis preset (0..5: 1=Authentic GoldSrc StudioDrawViewModel)");
     console_.register_cvar("vm_offset_x", "0.0", "Viewmodel camera-space X offset");
@@ -71,51 +84,59 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("vm_yaw", "0.0", "Viewmodel extra yaw in degrees");
     console_.register_cvar("vm_roll", "0.0", "Viewmodel extra roll in degrees");
     console_.register_cvar("vm_scale", "1.0", "Viewmodel uniform scale");
-    console_.register_cvar("vm_fov", "74.0", "Viewmodel vertical FOV in degrees");
-    console_.register_cvar("name", "Freeman", "Multiplayer player name");
-    console_.register_cvar("hostname", "GoldSrc Reborn LAN", "Hosted multiplayer server name");
-    console_.register_cvar("maxplayers", "8", "Maximum players on hosted server (1-16)");
-    console_.register_cvar("sv_tickrate", "60", "Authoritative server tickrate (Hz)");
-    console_.register_cvar("sv_updaterate", "30", "Server snapshot broadcast rate (Hz)");
+    console_.register_cvar_bounded("vm_fov", "74.0", 40.0f, 120.0f, "Viewmodel vertical FOV in degrees", FCVAR_ARCHIVE);
+    console_.register_cvar("name", "Freeman", "Multiplayer player name", FCVAR_ARCHIVE | FCVAR_USERINFO | FCVAR_PRINTABLEONLY);
+    console_.register_cvar("hostname", "GoldSrc Reborn LAN", "Hosted multiplayer server name", FCVAR_SERVER | FCVAR_PRINTABLEONLY);
+    console_.register_cvar_bounded("maxplayers", "8", 1.0f, 32.0f, "Maximum players on hosted server (1-32)", FCVAR_SERVER);
+    console_.register_cvar_bounded("sv_tickrate", "60", 20.0f, 128.0f, "Authoritative server tickrate (Hz)", FCVAR_SERVER);
+    console_.register_cvar_bounded("sv_updaterate", "30", 10.0f, 128.0f, "Server snapshot broadcast rate (Hz)", FCVAR_SERVER);
     console_.register_cvar("port", "27015", "Multiplayer UDP listen port");
-    console_.register_cvar("mp_gamemode", "dm", "Multiplayer game mode: dm, tdm, or coop");
-    console_.register_cvar("mp_fraglimit", "20", "Multiplayer match frag limit (0 = unlimited)");
-    console_.register_cvar("mp_timelimit", "10", "Multiplayer match time limit in minutes (0 = unlimited)");
-    console_.register_cvar("mp_friendlyfire", "0", "Enable friendly fire in Team Deathmatch (0/1)");
-    console_.register_cvar("mp_allowmonsters", "0", "Allow monster_* NPCs in Deathmatch maps (0/1)");
-    console_.register_cvar("cl_hitmarker", "0", "Show crosshair hit/kill indicator (0 = authentic HL1/CS 1.6)");
-    console_.register_cvar("mp_mapcycle", "", "Comma-separated map rotation list (e.g. crossfire,boot_camp,bounce)");
-    console_.register_cvar("sv_password", "", "Optional password required to join hosted server");
-    console_.register_cvar("rcon_password", "", "Optional remote console (RCON) admin password");
-    console_.register_cvar("cl_interp", "0.05", "Client snapshot interpolation delay in seconds (0.01-0.25)");
-    console_.register_cvar("cl_model", "gordon", "Multiplayer player model name");
-    console_.register_cvar("net_graph", "0", "Show live GoldSrc NetGraph HUD (0=Off, 1=Compact+Graph, 2=Full+Graph, 3=Text Only)");
-    console_.register_cvar("cl_righthand", "1", "Render first-person viewmodel right-handed (1) or left-handed (0)");
-    console_.register_cvar("cl_dynamiccrosshair", "1", "Expand crosshair dynamically with movement and recoil (0/1)");
-    console_.register_cvar("mp_startmoney", "800", "Counter-Strike starting cash ($800-$16000)");
-    console_.register_cvar("sv_restart", "0", "Restart the CS match after N seconds");
-    console_.register_cvar("sv_restartround", "0", "Restart the CS round after N seconds");
-    console_.register_cvar("mp_freezetime", "3", "CS round freeze time in seconds");
-    console_.register_cvar("mp_roundtime", "2.5", "CS round time in minutes");
-    console_.register_cvar("mp_buytime", "1.5", "CS buy time in minutes");
-    console_.register_cvar("mp_c4timer", "45", "CS C4 bomb timer in seconds");
-    console_.register_cvar("mp_autoteambalance", "1", "Auto-balance teams (0/1)");
-    console_.register_cvar("mp_limitteams", "2", "Maximum team player imbalance");
-    console_.register_cvar("mp_maxrounds", "0", "Maximum rounds per map (0 = unlimited)");
-    console_.register_cvar("mp_winlimit", "0", "Round wins required to win map (0 = unlimited)");
-    console_.register_cvar("mp_tkpunish", "0", "Punish team killers next round (0/1)");
-    console_.register_cvar("mp_forcechasecam", "0", "Force spectator chase camera mode");
-    console_.register_cvar("sv_stopspeed", "100", "Minimum stopping speed when applying ground friction");
-    console_.register_cvar("sv_cheats", "0", "Allow cheat commands such as impulse 101 in CS (0/1)");
-    console_.register_cvar("sv_alltalk", "0", "Allow all players to hear voice chat (0/1)");
-    console_.register_cvar("sv_stepsize", "18", "Maximum stair step-up height in units");
-    console_.register_cvar("bot_aggression", "-1", "Override bot aggression (0.0-1.0, or -1 for per-bot defaults)");
-    console_.register_cvar("bot_teamwork", "-1", "Override bot teamwork (0.0-1.0, or -1 for per-bot defaults)");
-    console_.register_cvar("bot_custom_names", "", "Comma-separated custom bot names");
-    console_.register_cvar("cl_crosshair_color", "50 250 50", "CS crosshair RGB color");
-    console_.register_cvar("cl_crosshair_size", "auto", "CS crosshair size (auto/small/medium/large)");
-    console_.register_cvar("cl_crosshair_translucent", "1", "Translucent CS crosshair (0/1)");
-    console_.register_cvar("hud_fastswitch", "1", "Immediately switch weapons when pressing slot keys (0/1)");
+    console_.register_cvar("mp_gamemode", "dm", "Multiplayer game mode: dm, tdm, or coop", FCVAR_SERVER);
+    console_.register_cvar("mp_fraglimit", "20", "Multiplayer match frag limit (0 = unlimited)", FCVAR_SERVER);
+    console_.register_cvar("mp_timelimit", "10", "Multiplayer match time limit in minutes (0 = unlimited)", FCVAR_SERVER);
+    console_.register_cvar("mp_friendlyfire", "0", "Enable friendly fire in Team Deathmatch (0/1)", FCVAR_SERVER);
+    console_.register_cvar("mp_allowmonsters", "0", "Allow monster_* NPCs in Deathmatch maps (0/1)", FCVAR_SERVER);
+    console_.register_cvar("cl_hitmarker", "0", "Show crosshair hit/kill indicator (0 = authentic HL1/CS 1.6)", FCVAR_ARCHIVE);
+    console_.register_cvar("mp_mapcycle", "", "Comma-separated map rotation list (e.g. crossfire,boot_camp,bounce)", FCVAR_SERVER);
+    console_.register_cvar("sv_password", "", "Optional password required to join hosted server", FCVAR_SERVER | FCVAR_PROTECTED | FCVAR_UNLOGGED);
+    console_.register_cvar("rcon_password", "", "Optional remote console (RCON) admin password", FCVAR_PROTECTED | FCVAR_UNLOGGED);
+    console_.register_cvar_bounded("cl_interp", "0.05", 0.01f, 0.25f, "Client snapshot interpolation delay in seconds (0.01-0.25)", FCVAR_ARCHIVE);
+    console_.register_cvar("cl_model", "gordon", "Multiplayer player model name", FCVAR_ARCHIVE | FCVAR_USERINFO | FCVAR_PRINTABLEONLY);
+    console_.register_cvar_bounded("net_graph", "0", 0.0f, 3.0f, "Show live GoldSrc NetGraph HUD (0=Off, 1=Compact+Graph, 2=Full+Graph, 3=Text Only)", FCVAR_ARCHIVE);
+    console_.register_cvar("cl_righthand", "1", "Render first-person viewmodel right-handed (1) or left-handed (0)", FCVAR_ARCHIVE);
+    console_.register_cvar("cl_dynamiccrosshair", "1", "Expand crosshair dynamically with movement and recoil (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("mp_startmoney", "800", 800.0f, 16000.0f, "Counter-Strike starting cash ($800-$16000)", FCVAR_SERVER);
+    console_.register_cvar("sv_restart", "0", "Restart the CS match after N seconds", FCVAR_SERVER);
+    console_.register_cvar("sv_restartround", "0", "Restart the CS round after N seconds", FCVAR_SERVER);
+    console_.register_cvar("mp_freezetime", "3", "CS round freeze time in seconds", FCVAR_SERVER);
+    console_.register_cvar("mp_roundtime", "2.5", "CS round time in minutes", FCVAR_SERVER);
+    console_.register_cvar("mp_buytime", "1.5", "CS buy time in minutes", FCVAR_SERVER);
+    console_.register_cvar("mp_c4timer", "45", "CS C4 bomb timer in seconds", FCVAR_SERVER);
+    console_.register_cvar("mp_autoteambalance", "1", "Auto-balance teams (0/1)", FCVAR_SERVER);
+    console_.register_cvar("mp_limitteams", "2", "Maximum team player imbalance", FCVAR_SERVER);
+    console_.register_cvar("mp_maxrounds", "0", "Maximum rounds per map (0 = unlimited)", FCVAR_SERVER);
+    console_.register_cvar("mp_winlimit", "0", "Round wins required to win map (0 = unlimited)", FCVAR_SERVER);
+    console_.register_cvar("mp_tkpunish", "0", "Punish team killers next round (0/1)", FCVAR_SERVER);
+    console_.register_cvar("mp_forcechasecam", "0", "Force spectator chase camera mode", FCVAR_SERVER);
+    console_.register_cvar("sv_stopspeed", "100", "Minimum stopping speed when applying ground friction", FCVAR_SERVER);
+    console_.register_cvar("sv_cheats", "0", "Allow cheat commands such as impulse 101 in CS (0/1)", FCVAR_SERVER);
+    console_.register_cvar("sv_alltalk", "0", "Allow all players to hear voice chat (0/1)", FCVAR_SERVER);
+    console_.register_cvar("sv_stepsize", "18", "Maximum stair step-up height in units", FCVAR_SERVER);
+    console_.register_cvar_bounded("host_timescale", "1.0", 0.05f, 10.0f, "Simulation timescale multiplier (requires sv_cheats 1)", FCVAR_CHEAT | FCVAR_SPONLY);
+    console_.register_cvar("bot_aggression", "-1", "Override bot aggression (0.0-1.0, or -1 for per-bot defaults)", FCVAR_ARCHIVE);
+    console_.register_cvar("bot_teamwork", "-1", "Override bot teamwork (0.0-1.0, or -1 for per-bot defaults)", FCVAR_ARCHIVE);
+    console_.register_cvar("bot_custom_names", "", "Comma-separated custom bot names", FCVAR_ARCHIVE);
+    console_.register_cvar("cl_crosshair_color", "50 250 50", "CS crosshair RGB color", FCVAR_ARCHIVE);
+    console_.register_cvar("cl_crosshair_size", "auto", "CS crosshair size (auto/small/medium/large)", FCVAR_ARCHIVE);
+    console_.register_cvar("cl_crosshair_translucent", "1", "Translucent CS crosshair (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar("hud_fastswitch", "1", "Immediately switch weapons when pressing slot keys (0/1)", FCVAR_ARCHIVE);
+
+    console_.set_cvar_change_callback("volume", [this](const core::CVar& cv, std::string_view) {
+        audio_.set_master_volume(cv.float_value);
+    });
+    console_.set_cvar_change_callback("snd_mute", [this](const core::CVar& cv, std::string_view) {
+        audio_.set_muted(cv.as_bool());
+    });
 
     console_.register_command("noclip", [this](const std::vector<std::string>& args) {
         const bool want_off = (args.size() >= 2 && (args[1] == "0" || args[1] == "false"));
@@ -143,18 +164,29 @@ void Engine::register_default_cvars_and_commands() {
             if (!r) console_.print("Error loading map: " + r.error().message);
             return;
         }
-        std::string clean = formats::to_lower_ascii(target);
+        std::string clean = normalize_rel_key(target);
         if (clean.starts_with("maps/")) clean.erase(0, 5);
         if (clean.ends_with(".bsp")) clean.erase(clean.size() - 4);
-        if (!game_folder_path_.empty()) {
-            const auto candidate = game_folder_path_ / "maps" / (clean + ".bsp");
-            if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
-                auto r = load_bsp_file(candidate);
+        const std::string vfs_bsp = "maps/" + clean + ".bsp";
+        if (auto host_bsp = vfs_.resolve_host_path(vfs_bsp); host_bsp) {
+            auto r = load_bsp_file(*host_bsp);
+            if (!r) console_.print("Error loading map: " + r.error().message);
+            return;
+        }
+        for (const auto& dir : active_asset_dirs_) {
+            const auto ci_cand = resolve_case_insensitive_in_dir(dir, vfs_bsp);
+            if (!ci_cand.empty()) {
+                auto r = load_bsp_file(ci_cand);
                 if (!r) console_.print("Error loading map: " + r.error().message);
                 return;
             }
         }
-        // Defer to platform SAF map loader on Android if not found on local disk
+        if (auto mem_bsp = read_registered_asset(vfs_bsp); mem_bsp && !mem_bsp->empty()) {
+            auto r = load_bsp_memory(*mem_bsp, active_asset_dirs_, clean + ".bsp");
+            if (!r) console_.print("Error loading map: " + r.error().message);
+            return;
+        }
+        // Defer to platform SAF map loader on Android if not found on local disk / VFS / PAK
         external_changelevel_request_ = clean;
         console_.print("Requesting map: " + clean + ".bsp");
     }, "Load a GoldSrc BSP v30 map from /valve/maps/");
@@ -844,6 +876,24 @@ void Engine::register_default_cvars_and_commands() {
             select_weapon_slot(static_cast<u8>(s));
         }, "Select HUD weapon slot " + std::to_string(s));
     }
+    for (int s = 6; s <= 10; ++s) {
+        console_.register_command("slot" + std::to_string(s), [this, s](const std::vector<std::string>&) {
+            const int num = (s == 10) ? 0 : s;
+            if (buy_menu_open_) {
+                (void)buy_menu_select_number(num);
+                return;
+            }
+            if (team_menu_open_) {
+                team_menu_select(num);
+                return;
+            }
+            if (s == 10) {
+                select_weapon(world::WeaponId::Egon);
+            } else {
+                select_weapon(static_cast<world::WeaponId>(s - 1));
+            }
+        }, "Select HUD menu/weapon slot " + std::to_string(s));
+    }
 
     console_.register_command("invnext", [this](const std::vector<std::string>&) {
         cycle_weapon(1);
@@ -1060,10 +1110,60 @@ void Engine::register_default_cvars_and_commands() {
         }, "User console alias");
     }, "Create or inspect a GoldSrc console alias");
 
+    // GoldSrc +/- hold action command pairs
+    auto reg_hold_pair = [this](const char* name, int BoundActionState::* field, const char* desc) {
+        console_.register_command(std::string("+") + name, [this, field](const std::vector<std::string>&) {
+            ++(bound_actions_.*field);
+        }, std::string("Begin ") + desc);
+        console_.register_command(std::string("-") + name, [this, field](const std::vector<std::string>&) {
+            int& ref = bound_actions_.*field;
+            if (ref > 0) --ref;
+        }, std::string("End ") + desc);
+    };
+    reg_hold_pair("forward",   &BoundActionState::forward,    "moving forward");
+    reg_hold_pair("back",      &BoundActionState::back,       "moving backward");
+    reg_hold_pair("moveleft",  &BoundActionState::moveleft,   "strafing left");
+    reg_hold_pair("moveright", &BoundActionState::moveright,  "strafing right");
+    reg_hold_pair("moveup",    &BoundActionState::moveup,     "swimming/flying up");
+    reg_hold_pair("movedown",  &BoundActionState::movedown,   "swimming/flying down");
+    reg_hold_pair("jump",      &BoundActionState::jump,       "jumping");
+    reg_hold_pair("duck",      &BoundActionState::duck,       "crouching");
+    reg_hold_pair("speed",     &BoundActionState::speed,      "walking / speed modifier");
+    reg_hold_pair("use",       &BoundActionState::use,        "using world entity");
+    reg_hold_pair("attack",    &BoundActionState::attack,     "primary weapon fire");
+    reg_hold_pair("attack2",   &BoundActionState::attack2,    "secondary weapon fire");
+    reg_hold_pair("reload",    &BoundActionState::reload,     "weapon reload");
+    reg_hold_pair("left",      &BoundActionState::turn_left,  "turning view left");
+    reg_hold_pair("right",     &BoundActionState::turn_right, "turning view right");
+    reg_hold_pair("lookup",    &BoundActionState::look_up,    "looking up");
+    reg_hold_pair("lookdown",  &BoundActionState::look_down,  "looking down");
+
+    console_.register_command("+showscores", [this](const std::vector<std::string>&) {
+        set_scoreboard_visible(true);
+    }, "Show multiplayer/match scoreboard");
+    console_.register_command("-showscores", [this](const std::vector<std::string>&) {
+        set_scoreboard_visible(false);
+    }, "Hide multiplayer/match scoreboard");
+
+    console_.register_command("messagemode", [this](const std::vector<std::string>&) {
+        if (is_multiplayer_connected() || is_hosting_server()) {
+            clear_held_key_binds();
+            open_chat_input(false);
+        }
+    }, "Open multiplayer global chat prompt");
+    console_.register_command("messagemode2", [this](const std::vector<std::string>&) {
+        if (is_multiplayer_connected() || is_hosting_server()) {
+            clear_held_key_binds();
+            open_chat_input(true);
+        }
+    }, "Open multiplayer team chat prompt");
+
     console_.register_command("bind", [this](const std::vector<std::string>& args) {
         if (args.size() < 2) {
             console_.print("Key bindings (" + std::to_string(key_binds_.size()) + "):");
-            for (const auto& [k, v] : key_binds_) {
+            std::vector<std::pair<std::string, std::string>> sorted(key_binds_.begin(), key_binds_.end());
+            std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (const auto& [k, v] : sorted) {
                 console_.print("  \"" + k + "\" = \"" + v + "\"");
             }
             return;
@@ -1079,8 +1179,79 @@ void Engine::register_default_cvars_and_commands() {
             if (i > 2) cmd.push_back(' ');
             cmd += args[i];
         }
-        key_binds_[key] = cmd;
+        bind_key(key, cmd);
     }, "Bind a key to a GoldSrc console command");
+
+    console_.register_command("unbind", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: unbind <key>");
+            return;
+        }
+        if (!unbind_key(args[1])) {
+            console_.print("\"" + formats::to_lower_ascii(args[1]) + "\" is not bound");
+        }
+    }, "Unbind a key");
+
+    console_.register_command("unbindall", [this](const std::vector<std::string>&) {
+        unbind_all_keys();
+    }, "Unbind all keys");
+
+    console_.register_command("binddefaults", [this](const std::vector<std::string>&) {
+        reset_default_key_binds();
+        console_.print("Restored default GoldSrc key bindings.");
+    }, "Restore default GoldSrc key bindings");
+
+    console_.register_command("writecfg", [this](const std::vector<std::string>& args) {
+        std::string fname = (args.size() >= 2 && !args[1].empty()) ? args[1] : "gsr_config.cfg";
+        if (fname.find('.') == std::string::npos) {
+            fname += ".cfg";
+        }
+        const std::string payload = serialize_config_cfg();
+        const std::span<const u8> bytes(reinterpret_cast<const u8*>(payload.data()), payload.size());
+        if (auto wres = vfs_.write_file(fname, bytes); wres) {
+            console_.print("Wrote configuration to " + fname);
+        } else {
+            console_.print("Failed writing " + fname + ": " + wres.error().message);
+        }
+    }, "Write archived CVars and key bindings to a .cfg file in the active mod directory");
+
+    console_.register_command("cvarlist", [this](const std::vector<std::string>& args) {
+        const std::string filter = (args.size() >= 2) ? formats::to_lower_ascii(args[1]) : std::string{};
+        std::vector<core::CVar> list;
+        console_.with_cvar_map([&](const auto& m) {
+            for (const auto& [name, cv] : m) {
+                if (filter.empty() || name.find(filter) != std::string::npos) {
+                    list.push_back(cv);
+                }
+            }
+        });
+        std::sort(list.begin(), list.end(), [](const core::CVar& a, const core::CVar& b) { return a.name < b.name; });
+        for (const auto& cv : list) {
+            const std::string val = cv.has_flag(core::FCVAR_PROTECTED)
+                                        ? (cv.value.empty() ? "" : "***PROTECTED***")
+                                        : cv.value;
+            std::string tags;
+            if (cv.has_flag(core::FCVAR_ARCHIVE))  tags += "a";
+            if (cv.has_flag(core::FCVAR_SERVER))   tags += "s";
+            if (cv.has_flag(core::FCVAR_USERINFO)) tags += "u";
+            if (cv.has_flag(core::FCVAR_CHEAT))    tags += "c";
+            console_.print("  " + cv.name + " = \"" + val + "\"" + (tags.empty() ? "" : (" [" + tags + "]")));
+        }
+        console_.print("Total matching CVars: " + std::to_string(list.size()));
+    }, "List registered CVars and flags");
+
+    console_.register_command("cmdlist", [this](const std::vector<std::string>& args) {
+        const std::string filter = (args.size() >= 2) ? formats::to_lower_ascii(args[1]) : std::string{};
+        const auto names = console_.list_command_names();
+        std::size_t shown = 0;
+        for (const auto& n : names) {
+            if (filter.empty() || n.find(filter) != std::string::npos) {
+                console_.print("  " + n);
+                ++shown;
+            }
+        }
+        console_.print("Total matching commands: " + std::to_string(shown));
+    }, "List registered console commands");
 
     console_.register_command("mod_info", [this](const std::vector<std::string>&) {
         console_.print("Mod: " + mod_manifest_.game_title + " (dir=" + mod_manifest_.mod_dir_name +
@@ -1090,6 +1261,227 @@ void Engine::register_default_cvars_and_commands() {
 }
 
 
+namespace {
+
+std::string normalize_bind_key_name(std::string_view key_name) {
+    std::string k = formats::to_lower_ascii(key_name);
+    while (!k.empty() && std::isspace(static_cast<unsigned char>(k.front()))) k.erase(k.begin());
+    while (!k.empty() && std::isspace(static_cast<unsigned char>(k.back()))) k.pop_back();
+    if (k == "control" || k == "lctrl" || k == "rctrl") return "ctrl";
+    if (k == "lshift" || k == "rshift") return "shift";
+    if (k == "lalt" || k == "ralt") return "alt";
+    if (k == "return" || k == "kp_enter") return "enter";
+    if (k == "up") return "uparrow";
+    if (k == "down") return "downarrow";
+    if (k == "left") return "leftarrow";
+    if (k == "right") return "rightarrow";
+    if (k == "escape") return "esc";
+    return k;
+}
+
+std::string build_release_command_for_bind(std::string_view bound_cmd) {
+    std::string release_line;
+    std::string cur;
+    bool in_quotes = false;
+    auto flush_sub = [&](std::string_view sub) {
+        std::size_t i = 0;
+        while (i < sub.size() && std::isspace(static_cast<unsigned char>(sub[i]))) ++i;
+        if (i < sub.size() && sub[i] == '+') {
+            if (!release_line.empty()) release_line += "; ";
+            release_line.push_back('-');
+            release_line.append(sub.substr(i + 1u));
+        }
+    };
+    for (std::size_t i = 0; i < bound_cmd.size(); ++i) {
+        const char c = bound_cmd[i];
+        if (c == '"') {
+            in_quotes = !in_quotes;
+            cur.push_back(c);
+        } else if (!in_quotes && c == ';') {
+            flush_sub(cur);
+            cur.clear();
+        } else {
+            cur.push_back(c);
+        }
+    }
+    if (!cur.empty()) {
+        flush_sub(cur);
+    }
+    return release_line;
+}
+
+} // namespace
+
+void Engine::reset_default_key_binds() {
+    clear_held_key_binds();
+    key_binds_.clear();
+    key_binds_["w"]          = "+forward";
+    key_binds_["uparrow"]    = "+forward";
+    key_binds_["s"]          = "+back";
+    key_binds_["downarrow"]  = "+back";
+    key_binds_["a"]          = "+moveleft";
+    key_binds_["leftarrow"]  = "+moveleft";
+    key_binds_["d"]          = "+moveright";
+    key_binds_["rightarrow"] = "+moveright";
+    key_binds_["space"]      = "+jump";
+    key_binds_["ctrl"]       = "+duck";
+    key_binds_["c"]          = "+duck";
+    key_binds_["shift"]      = "+speed";
+    key_binds_["e"]          = "+use";
+    key_binds_["r"]          = "+reload";
+    key_binds_["mouse1"]     = "+attack";
+    key_binds_["enter"]      = "+attack";
+    key_binds_["mouse2"]     = "+attack2";
+    key_binds_["mwheelup"]   = "invprev";
+    key_binds_["mwheeldown"] = "invnext";
+    key_binds_["tab"]        = "+showscores";
+    key_binds_["k"]          = "+voicerecord";
+    key_binds_["f"]          = "impulse 100";
+    key_binds_["b"]          = "buy";
+    key_binds_["m"]          = "chooseteam";
+    key_binds_["g"]          = "drop";
+    key_binds_["q"]          = "lastinv";
+    key_binds_["y"]          = "messagemode";
+    key_binds_["u"]          = "messagemode2";
+    key_binds_["v"]          = "noclip";
+    key_binds_["1"]          = "slot1";
+    key_binds_["2"]          = "slot2";
+    key_binds_["3"]          = "slot3";
+    key_binds_["4"]          = "slot4";
+    key_binds_["5"]          = "slot5";
+    key_binds_["6"]          = "slot6";
+    key_binds_["7"]          = "slot7";
+    key_binds_["8"]          = "slot8";
+    key_binds_["9"]          = "slot9";
+    key_binds_["0"]          = "slot10";
+    key_binds_["f6"]         = "save quicksave";
+    key_binds_["f9"]         = "load quicksave";
+}
+
+void Engine::bind_key(std::string_view key_name, std::string_view command) {
+    const std::string key = normalize_bind_key_name(key_name);
+    if (key.empty()) return;
+    if (held_bound_keys_.erase(key) > 0u) {
+        if (const auto old_it = key_binds_.find(key); old_it != key_binds_.end()) {
+            const std::string rel = build_release_command_for_bind(old_it->second);
+            if (!rel.empty()) (void)console_.execute_line(rel);
+        }
+    }
+    key_binds_[key] = std::string(command);
+}
+
+bool Engine::unbind_key(std::string_view key_name) {
+    const std::string key = normalize_bind_key_name(key_name);
+    if (key.empty()) return false;
+    const auto it = key_binds_.find(key);
+    if (it == key_binds_.end()) return false;
+    if (held_bound_keys_.erase(key) > 0u) {
+        const std::string rel = build_release_command_for_bind(it->second);
+        if (!rel.empty()) (void)console_.execute_line(rel);
+    }
+    key_binds_.erase(it);
+    return true;
+}
+
+void Engine::unbind_all_keys() {
+    clear_held_key_binds();
+    key_binds_.clear();
+}
+
+std::string Engine::get_key_binding(std::string_view key_name) const {
+    const std::string key = normalize_bind_key_name(key_name);
+    const auto it = key_binds_.find(key);
+    return (it != key_binds_.end()) ? it->second : std::string{};
+}
+
+std::string Engine::serialize_key_bindings() const {
+    std::vector<std::pair<std::string, std::string>> sorted(key_binds_.begin(), key_binds_.end());
+    std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::string out;
+    for (const auto& [k, v] : sorted) {
+        out += "bind \"";
+        out += k;
+        out += "\" \"";
+        for (char c : v) {
+            if (c != '"' && c != '\r' && c != '\n') out.push_back(c);
+        }
+        out += "\"\n";
+    }
+    return out;
+}
+
+std::string Engine::serialize_config_cfg() const {
+    std::string out = "// Generated by GoldSrc Reborn\nunbindall\n";
+    out += serialize_key_bindings();
+    out += console_.serialize_archived_cvars();
+    return out;
+}
+
+bool Engine::handle_key_event(std::string_view key_name, bool pressed) {
+    const std::string key = normalize_bind_key_name(key_name);
+    if (key.empty()) return false;
+
+    const auto it = key_binds_.find(key);
+    if (it == key_binds_.end() || it->second.empty()) {
+        if (!pressed) {
+            held_bound_keys_.erase(key);
+        }
+        return false;
+    }
+
+    if (pressed) {
+        if (!held_bound_keys_.insert(key).second) {
+            return true; // Ignore OS auto-repeat while key is already held
+        }
+        const std::string cmd_copy = it->second;
+        (void)console_.execute_line(cmd_copy);
+        return true;
+    }
+
+    if (held_bound_keys_.erase(key) == 0u) {
+        return false;
+    }
+    const std::string release_cmd = build_release_command_for_bind(it->second);
+    if (!release_cmd.empty()) {
+        (void)console_.execute_line(release_cmd);
+    }
+    return true;
+}
+
+bool Engine::handle_mouse_wheel(int delta) {
+    if (delta == 0) return false;
+    const std::string_view key = (delta > 0) ? "mwheelup" : "mwheeldown";
+    held_bound_keys_.erase(std::string(key));
+    if (!handle_key_event(key, true)) {
+        return false;
+    }
+    pending_wheel_releases_.emplace_back(key);
+    return true;
+}
+
+void Engine::clear_held_key_binds() noexcept {
+    held_bound_keys_.clear();
+    pending_wheel_releases_.clear();
+    bound_actions_ = BoundActionState{};
+    bound_view_dyaw_rad_ = 0.0f;
+    bound_view_dpitch_rad_ = 0.0f;
+    scoreboard_open_ = false;
+    voice_ptt_active_ = false;
+}
+
+bool Engine::take_bound_view_angle_delta(f32& out_dyaw_rad, f32& out_dpitch_rad) noexcept {
+    if (std::abs(bound_view_dyaw_rad_) <= 1e-6f && std::abs(bound_view_dpitch_rad_) <= 1e-6f) {
+        out_dyaw_rad = 0.0f;
+        out_dpitch_rad = 0.0f;
+        return false;
+    }
+    out_dyaw_rad = bound_view_dyaw_rad_;
+    out_dpitch_rad = bound_view_dpitch_rad_;
+    bound_view_dyaw_rad_ = 0.0f;
+    bound_view_dpitch_rad_ = 0.0f;
+    return true;
+}
+
 bool Engine::execute_command(std::string_view line) {
     return console_.execute_line(line);
 }
@@ -1098,12 +1490,72 @@ void Engine::console_append_char(char c) {
     const unsigned char uc = static_cast<unsigned char>(c);
     if (uc >= 32u && uc < 127u && console_input_.size() < 256u) {
         console_input_.push_back(c);
+        console_history_cursor_ = -1;
     }
 }
 
 void Engine::console_backspace() {
     if (!console_input_.empty()) {
         console_input_.pop_back();
+        console_history_cursor_ = -1;
+    }
+}
+
+void Engine::console_autocomplete_input() {
+    if (console_input_.empty()) {
+        return;
+    }
+    std::size_t first = 0;
+    while (first < console_input_.size() && std::isspace(static_cast<unsigned char>(console_input_[first]))) ++first;
+    if (console_input_.find(' ', first) != std::string::npos) {
+        return;
+    }
+    const std::string prefix = console_input_.substr(first);
+    const auto matches = console_.autocomplete(prefix);
+    if (matches.empty()) {
+        return;
+    }
+    if (matches.size() == 1u) {
+        console_input_ = matches.front() + " ";
+        return;
+    }
+    std::string lcp = matches.front();
+    for (std::size_t i = 1; i < matches.size(); ++i) {
+        std::size_t k = 0;
+        while (k < lcp.size() && k < matches[i].size() && lcp[k] == matches[i][k]) ++k;
+        lcp.resize(k);
+    }
+    if (lcp.size() > prefix.size()) {
+        console_input_ = lcp;
+    }
+    std::string summary;
+    const std::size_t cap = std::min<std::size_t>(matches.size(), 12u);
+    for (std::size_t i = 0; i < cap; ++i) {
+        if (i > 0) summary += "  ";
+        summary += matches[i];
+    }
+    if (matches.size() > cap) {
+        summary += "  (+" + std::to_string(matches.size() - cap) + " more)";
+    }
+    console_.print("] " + prefix + "* -> " + summary);
+}
+
+void Engine::console_history_navigate(int delta) {
+    const auto hist = console_.input_history();
+    if (hist.empty() || delta == 0) {
+        return;
+    }
+    const int n = static_cast<int>(hist.size());
+    if (console_history_cursor_ < 0) {
+        console_history_cursor_ = (delta < 0) ? (n - 1) : 0;
+    } else {
+        console_history_cursor_ = std::clamp(console_history_cursor_ + delta, 0, n);
+    }
+    if (console_history_cursor_ >= 0 && console_history_cursor_ < n) {
+        console_input_ = hist[static_cast<std::size_t>(console_history_cursor_)];
+    } else {
+        console_input_.clear();
+        console_history_cursor_ = -1;
     }
 }
 
@@ -1113,12 +1565,15 @@ void Engine::console_submit_input() {
     }
     const std::string cmd = std::move(console_input_);
     console_input_.clear();
+    console_history_cursor_ = -1;
+    console_.record_input_history(cmd);
     console_.print("] " + cmd);
     (void)execute_command(cmd);
 }
 
 void Engine::console_clear_input() {
     console_input_.clear();
+    console_history_cursor_ = -1;
 }
 
 

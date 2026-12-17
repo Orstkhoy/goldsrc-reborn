@@ -132,8 +132,7 @@ int run_x11_windowed(
     bool x11_focused = true;
     bool x11_mapped = true;
     bool x11_skip_next_motion = false;
-    bool k_w = false, k_s = false, k_a = false, k_d = false, k_sp = false, k_ctrl = false, k_sh = false, k_use = false;
-    bool k_fire = false, k_alt_fire = false, k_reload = false;
+    bool k_sh = false;
     bool x11_cursor_hidden = false;
     Pixmap blank_pm = XCreatePixmap(dpy, win, 1, 1, 1);
     XColor dummy_col{};
@@ -149,19 +148,51 @@ int run_x11_windowed(
     int x11_last_team_choice = 2;
 
     auto clear_held_inputs = [&]() {
-        k_alt_fire = false;
-        k_w = false;
-        k_s = false;
-        k_a = false;
-        k_d = false;
-        k_sp = false;
-        k_ctrl = false;
         k_sh = false;
-        k_use = false;
-        k_fire = false;
-        k_reload = false;
+        engine.clear_held_key_binds();
         engine.set_scoreboard_visible(false);
         engine.set_voice_push_to_talk(false);
+    };
+
+    auto x11_sym_to_goldsrc_key = [](KeySym sym) -> std::string {
+        if (sym >= XK_a && sym <= XK_z) return std::string(1, static_cast<char>(sym));
+        if (sym >= XK_A && sym <= XK_Z) return std::string(1, static_cast<char>(sym - XK_A + 'a'));
+        if (sym >= XK_0 && sym <= XK_9) return std::string(1, static_cast<char>(sym));
+        if (sym >= XK_F1 && sym <= XK_F12) return std::string("f") + std::to_string(static_cast<int>(sym - XK_F1 + 1));
+        switch (sym) {
+            case XK_space:        return "space";
+            case XK_Tab:          return "tab";
+            case XK_Return:
+            case XK_KP_Enter:     return "enter";
+            case XK_BackSpace:    return "backspace";
+            case XK_Up:           return "uparrow";
+            case XK_Down:         return "downarrow";
+            case XK_Left:         return "leftarrow";
+            case XK_Right:        return "rightarrow";
+            case XK_Shift_L:
+            case XK_Shift_R:      return "shift";
+            case XK_Control_L:
+            case XK_Control_R:    return "ctrl";
+            case XK_Alt_L:
+            case XK_Alt_R:        return "alt";
+            case XK_Insert:       return "ins";
+            case XK_Delete:       return "del";
+            case XK_Page_Down:    return "pgdn";
+            case XK_Page_Up:      return "pgup";
+            case XK_Home:         return "home";
+            case XK_End:          return "end";
+            case XK_bracketleft:  return "[";
+            case XK_bracketright: return "]";
+            case XK_semicolon:    return ";";
+            case XK_apostrophe:   return "'";
+            case XK_comma:        return ",";
+            case XK_period:       return ".";
+            case XK_slash:        return "/";
+            case XK_backslash:    return "\\";
+            case XK_minus:        return "-";
+            case XK_equal:        return "=";
+            default:              return {};
+        }
     };
 
     const auto start_time = std::chrono::steady_clock::now();
@@ -210,18 +241,11 @@ int run_x11_windowed(
                 }
 
                 const KeySym sym = XLookupKeysym(&ev.xkey, 0);
-                if (sym == XK_w || sym == XK_W || sym == XK_Up) k_w = false;
-                if (sym == XK_s || sym == XK_S || sym == XK_Down) k_s = false;
-                if (sym == XK_a || sym == XK_A || sym == XK_Left) k_a = false;
-                if (sym == XK_d || sym == XK_D || sym == XK_Right) k_d = false;
-                if (sym == XK_space) k_sp = false;
-                if (sym == XK_e || sym == XK_E) k_use = false;
-                if (sym == XK_r || sym == XK_R) k_reload = false;
-                if (sym == XK_Return) k_fire = false;
-                if (sym == XK_Tab) engine.set_scoreboard_visible(false);
-                if (sym == XK_k || sym == XK_K) engine.set_voice_push_to_talk(false);
-                if (sym == XK_Control_L || sym == XK_Control_R || sym == XK_c || sym == XK_C) k_ctrl = false;
                 if (sym == XK_Shift_L || sym == XK_Shift_R) k_sh = false;
+                const std::string gkey = x11_sym_to_goldsrc_key(sym);
+                if (!gkey.empty()) {
+                    (void)engine.handle_key_event(gkey, false);
+                }
             } else if (ev.type == KeyPress) {
                 const unsigned int kc = ev.xkey.keycode;
                 const bool is_repeat = (kc < key_down.size()) ? key_down[kc] : false;
@@ -272,6 +296,12 @@ int run_x11_windowed(
                         }
                     } else if (sym == XK_BackSpace) {
                         engine.console_backspace();
+                    } else if (sym == XK_Tab) {
+                        if (!is_repeat) engine.console_autocomplete_input();
+                    } else if (sym == XK_Up) {
+                        engine.console_history_navigate(-1);
+                    } else if (sym == XK_Down) {
+                        engine.console_history_navigate(1);
                     } else {
                         for (int i = 0; i < text_len; ++i) {
                             const unsigned char uch = static_cast<unsigned char>(text_buf[i]);
@@ -351,87 +381,52 @@ int run_x11_windowed(
                         }
                     }
                 } else {
-                    if (!is_repeat) {
-                        if (sym == XK_Escape) {
-                            menu.open = true;
-                            menu.selected = 0;
-                            menu.sync_to_engine(engine);
-                            clear_held_inputs();
-                        } else if (sym == XK_b || sym == XK_B) {
-                            engine.toggle_buy_menu();
-                            clear_held_inputs();
-                        } else if (sym == XK_m || sym == XK_M) {
-                            engine.toggle_team_menu();
-                            x11_team_menu_selected = (x11_last_team_choice == 1) ? 0 : 1;
-                            clear_held_inputs();
-                        } else if ((sym == XK_y || sym == XK_Y) && engine.is_multiplayer_connected()) {
-                            engine.open_chat_input(false);
-                            clear_held_inputs();
-                        } else if ((sym == XK_u || sym == XK_U) && engine.is_multiplayer_connected()) {
-                            engine.open_chat_input(true);
-                            clear_held_inputs();
-                        } else if (sym == XK_f || sym == XK_F) {
-                            engine.toggle_flashlight();
-                        } else if (sym == XK_g || sym == XK_G) {
-                            if (engine.mod_manifest().kind == gsr::formats::ModKind::CounterStrike) {
-                                engine.execute_command("drop");
-                            } else {
-                                const bool fb = !engine.console().get_bool("r_fullbright", false);
-                                engine.console().set_cvar("r_fullbright", fb ? "1" : "0");
+                    if (sym == XK_Shift_L || sym == XK_Shift_R) k_sh = true;
+                    if (sym == XK_Escape && !is_repeat) {
+                        menu.open = true;
+                        menu.selected = 0;
+                        menu.sync_to_engine(engine);
+                        clear_held_inputs();
+                    } else {
+                        const std::string gkey = x11_sym_to_goldsrc_key(sym);
+                        const bool has_bind = !gkey.empty() && !engine.get_key_binding(gkey).empty();
+                        if (has_bind) {
+                            if (!is_repeat) {
+                                (void)engine.handle_key_event(gkey, true);
+                                if (engine.is_team_menu_open()) {
+                                    x11_team_menu_selected = (x11_last_team_choice == 1) ? 0 : 1;
+                                }
+                                if (is_gameplay_overlay_open(engine)) {
+                                    clear_held_inputs();
+                                }
                             }
-                        } else if (sym == XK_F4) {
-                            engine.toggle_ai_debug_studio();
-                        } else if (sym == XK_v || sym == XK_V) {
-                            engine.execute_command("noclip");
-                        } else if (sym == XK_p || sym == XK_P) {
-                            const bool pvs = !engine.console().get_bool("r_pvs", true);
-                            engine.console().set_cvar("r_pvs", pvs ? "1" : "0");
-                        } else if (sym == XK_k || sym == XK_K) {
-                            engine.set_voice_push_to_talk(true);
-                        } else if (sym >= XK_1 && sym <= XK_5) {
-                            engine.select_weapon_slot(static_cast<gsr::u8>(sym - XK_0));
-                        } else if (sym >= XK_6 && sym <= XK_9) {
-                            engine.select_weapon(static_cast<gsr::world::WeaponId>(sym - XK_1));
-                        } else if (sym == XK_0) {
-                            engine.select_weapon(gsr::world::WeaponId::Egon);
-                        } else if (sym == XK_q || sym == XK_Q) {
-                            engine.execute_command("lastinv");
-                        } else if (sym == XK_F6) {
-                            (void)engine.save_game("quicksave");
-                        } else if (sym == XK_F7) {
-                            const int rm = (static_cast<int>(engine.console().get_float("vm_rot_mode", 1.0f)) + 1) % 6;
-                            engine.console().set_cvar("vm_rot_mode", std::to_string(rm));
-                            engine.console().set_cvar("vm_debug", "1");
-                        } else if (sym == XK_F8) {
-                            engine.console().set_cvar("vm_debug", "1");
-                            engine.execute_command("vm_dump");
-                        } else if (sym == XK_F9) {
-                            (void)engine.load_game("quicksave");
-                        } else if (sym == XK_F10) {
-                            const auto path = engine.capture_bug_report({}, GSR_VERSION_LABEL);
-                            menu.status_notice = path.empty() ? "FAILED TO SAVE BUG REPORT" : ("SAVED BUG REPORT: " + path.string());
-                            engine.console().print(menu.status_notice);
-                            if (menu.open) menu.sync_to_engine(engine);
+                        } else if (!is_repeat) {
+                            if (sym == XK_F4) {
+                                engine.toggle_ai_debug_studio();
+                            } else if (sym == XK_p || sym == XK_P) {
+                                const bool pvs = !engine.console().get_bool("r_pvs", true);
+                                engine.console().set_cvar("r_pvs", pvs ? "1" : "0");
+                            } else if (sym == XK_F7) {
+                                const int rm = (static_cast<int>(engine.console().get_float("vm_rot_mode", 1.0f)) + 1) % 6;
+                                engine.console().set_cvar("vm_rot_mode", std::to_string(rm));
+                                engine.console().set_cvar("vm_debug", "1");
+                            } else if (sym == XK_F8) {
+                                engine.console().set_cvar("vm_debug", "1");
+                                engine.execute_command("vm_dump");
+                            } else if (sym == XK_F10) {
+                                const auto path = engine.capture_bug_report({}, GSR_VERSION_LABEL);
+                                menu.status_notice = path.empty() ? "FAILED TO SAVE BUG REPORT" : ("SAVED BUG REPORT: " + path.string());
+                                engine.console().print(menu.status_notice);
+                                if (menu.open) menu.sync_to_engine(engine);
+                            } else if (sym == XK_bracketleft) {
+                                const float f = std::clamp(engine.console().get_float("default_fov", 90.0f) - 5.0f, 60.0f, 120.0f);
+                                engine.console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
+                            } else if (sym == XK_bracketright) {
+                                const float f = std::clamp(engine.console().get_float("default_fov", 90.0f) + 5.0f, 60.0f, 120.0f);
+                                engine.console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
+                            }
                         }
                     }
-                    if (sym == XK_bracketleft) {
-                        const float f = std::clamp(engine.console().get_float("default_fov", 90.0f) - 5.0f, 60.0f, 120.0f);
-                        engine.console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
-                    } else if (sym == XK_bracketright) {
-                        const float f = std::clamp(engine.console().get_float("default_fov", 90.0f) + 5.0f, 60.0f, 120.0f);
-                        engine.console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
-                    }
-                    if (sym == XK_w || sym == XK_W || sym == XK_Up) k_w = true;
-                    if (sym == XK_s || sym == XK_S || sym == XK_Down) k_s = true;
-                    if (sym == XK_a || sym == XK_A || sym == XK_Left) k_a = true;
-                    if (sym == XK_d || sym == XK_D || sym == XK_Right) k_d = true;
-                    if (sym == XK_space) k_sp = true;
-                    if (sym == XK_e || sym == XK_E) k_use = true;
-                    if (sym == XK_r || sym == XK_R) k_reload = true;
-                    if (sym == XK_Return) k_fire = true;
-                    if (sym == XK_Tab) engine.set_scoreboard_visible(true);
-                    if (sym == XK_Control_L || sym == XK_Control_R || sym == XK_c || sym == XK_C) k_ctrl = true;
-                    if (sym == XK_Shift_L || sym == XK_Shift_R) k_sh = true;
                 }
             } else if (ev.type == ConfigureNotify) {
                 const gsr::u32 new_w = static_cast<gsr::u32>(std::max(0, ev.xconfigure.width));
@@ -476,25 +471,31 @@ int run_x11_windowed(
 
                     } else if (!is_gameplay_overlay_open(engine)) {
                         if (x11_cursor_hidden) {
-                            k_fire = true;
+                            (void)engine.handle_key_event("mouse1", true);
                         }
                     }
                 }
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button1) {
-                k_fire = false;
+                (void)engine.handle_key_event("mouse1", false);
+            } else if (ev.type == ButtonPress && ev.xbutton.button == Button2) {
+                if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
+                    (void)engine.handle_key_event("mouse3", true);
+                }
+            } else if (ev.type == ButtonRelease && ev.xbutton.button == Button2) {
+                (void)engine.handle_key_event("mouse3", false);
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button3) {
                 if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
-                    k_alt_fire = true;
+                    (void)engine.handle_key_event("mouse2", true);
                 }
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button3) {
-                k_alt_fire = false;
+                (void)engine.handle_key_event("mouse2", false);
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button4) {
                 if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
-                    engine.cycle_weapon(1);
+                    (void)engine.handle_mouse_wheel(1);
                 }
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button5) {
                 if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
-                    engine.cycle_weapon(-1);
+                    (void)engine.handle_mouse_wheel(-1);
                 }
             } else if (ev.type == MotionNotify && !engine.is_console_overlay_open()) {
                 if (menu.open) {
@@ -586,13 +587,6 @@ int run_x11_windowed(
 
         gsr::physics::MoveCommand cmd{};
         cmd.yaw = cam.yaw; cmd.pitch = cam.pitch;
-        if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
-            cmd.forward = (k_w ? 1.0f : 0.0f) - (k_s ? 1.0f : 0.0f);
-            cmd.right = (k_d ? 1.0f : 0.0f) - (k_a ? 1.0f : 0.0f);
-            cmd.up = (k_sp ? 1.0f : 0.0f) - (k_ctrl ? 1.0f : 0.0f);
-            cmd.jump = k_sp; cmd.crouch = k_ctrl; cmd.sprint = k_sh; cmd.use = k_use;
-            cmd.fire = k_fire; cmd.alt_fire = k_alt_fire; cmd.reload = k_reload;
-        }
         const bool want_x11_hide = x11_focused &&
                                    !engine.is_console_overlay_open() &&
                                    !menu.open &&
@@ -614,6 +608,11 @@ int run_x11_windowed(
         }
         if (!menu.open && engine.has_loaded_world()) {
             engine.step_player(cmd, dt);
+            gsr::f32 bdy = 0.0f, bdp = 0.0f;
+            if (engine.take_bound_view_angle_delta(bdy, bdp)) {
+                cam.yaw += bdy;
+                cam.pitch = std::clamp(cam.pitch + bdp, -1.50f, 1.50f);
+            }
         }
         {
             gsr::f32 ry = 0.0f, rp = 0.0f;

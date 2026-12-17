@@ -126,6 +126,24 @@ bool normalize_virtual_path(
     return true;
 }
 
+bool is_contained_under_root(
+    const std::filesystem::path& canon_root,
+    const std::filesystem::path& canon_target,
+    bool allow_equal = false
+) {
+    auto root_it = canon_root.begin();
+    auto target_it = canon_target.begin();
+    for (; root_it != canon_root.end(); ++root_it, ++target_it) {
+        if (target_it == canon_target.end() || *target_it != *root_it) {
+            return false;
+        }
+    }
+    if (!allow_equal && target_it == canon_target.end()) {
+        return false;
+    }
+    return true;
+}
+
 std::filesystem::path verify_contained_regular_file(
     const std::filesystem::path& canon_root,
     const std::filesystem::path& candidate
@@ -139,16 +157,7 @@ std::filesystem::path verify_contained_regular_file(
     if (ec || !std::filesystem::is_regular_file(canon_file, ec) || ec) {
         return {};
     }
-
-    // Verify strict component-wise prefix containment under canonical mount root.
-    auto root_it = canon_root.begin();
-    auto file_it = canon_file.begin();
-    for (; root_it != canon_root.end(); ++root_it, ++file_it) {
-        if (file_it == canon_file.end() || *file_it != *root_it) {
-            return {};
-        }
-    }
-    if (file_it == canon_file.end()) {
+    if (!is_contained_under_root(canon_root, canon_file, false)) {
         return {};
     }
     return canon_file;
@@ -306,6 +315,11 @@ constexpr std::uintmax_t kMaxPakDirEntries = 262144u; // 16 MiB directory table 
     return true;
 }
 
+[[nodiscard]] bool is_any_pak_filename(std::string_view filename) noexcept {
+    if (filename.size() < 5u) return false;
+    return to_lower_ascii_vfs(filename).ends_with(".pak");
+}
+
 [[nodiscard]] Result<std::vector<u8>> read_host_slice(
     const std::filesystem::path& host_file,
     u64 offset,
@@ -455,6 +469,7 @@ void index_single_pak_archive(const std::filesystem::path& pak_file, PakMountInd
     }
 
     struct CandidatePak {
+        bool is_numbered = false;
         u32 number = 0;
         std::string lower_name;
         std::filesystem::path canonical_file;
@@ -471,13 +486,14 @@ void index_single_pak_archive(const std::filesystem::path& pak_file, PakMountInd
             continue;
         }
         const std::string fname = it->path().filename().string();
-        u32 pak_num = 0;
-        if (!parse_pak_archive_number(fname, pak_num)) {
+        if (!is_any_pak_filename(fname)) {
             continue;
         }
+        u32 pak_num = 0;
+        const bool numbered = parse_pak_archive_number(fname, pak_num);
         auto verified = verify_contained_regular_file(canon_root, it->path());
         if (!verified.empty()) {
-            paks.push_back(CandidatePak{pak_num, to_lower_ascii_vfs(fname), std::move(verified)});
+            paks.push_back(CandidatePak{numbered, pak_num, to_lower_ascii_vfs(fname), std::move(verified)});
         }
     }
 
@@ -485,8 +501,11 @@ void index_single_pak_archive(const std::filesystem::path& pak_file, PakMountInd
         return nullptr;
     }
 
+    // Index pak0..pakN in ascending numerical order first, followed by custom *.pak archives alphabetically
+    // so custom add-on PAKs override base pak0.pak entries.
     std::sort(paks.begin(), paks.end(), [](const CandidatePak& a, const CandidatePak& b) {
-        if (a.number != b.number) return a.number < b.number;
+        if (a.is_numbered != b.is_numbered) return a.is_numbered; // numbered first, custom overrides later
+        if (a.is_numbered && a.number != b.number) return a.number < b.number;
         return a.lower_name < b.lower_name;
     });
 
@@ -503,6 +522,33 @@ void index_single_pak_archive(const std::filesystem::path& pak_file, PakMountInd
     }
     std::sort(idx->sorted_paths.begin(), idx->sorted_paths.end());
     return idx;
+}
+
+std::filesystem::path find_case_insensitive_subdir(
+    const std::filesystem::path& base,
+    std::string_view dir_name
+) {
+    if (dir_name.empty()) {
+        return {};
+    }
+    std::error_code ec;
+    const auto exact = base / dir_name;
+    if (std::filesystem::is_directory(exact, ec) && !ec) {
+        return exact;
+    }
+    if (!std::filesystem::is_directory(base, ec) || ec) {
+        return {};
+    }
+    for (std::filesystem::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code st_ec;
+        if (!it->is_directory(st_ec) || st_ec) {
+            continue;
+        }
+        if (iequals_ascii_vfs(it->path().filename().string(), dir_name)) {
+            return it->path();
+        }
+    }
+    return {};
 }
 
 } // namespace
@@ -527,9 +573,175 @@ void Vfs::mount_directory(std::filesystem::path host_path, i32 priority) {
     });
 }
 
+std::vector<std::filesystem::path> Vfs::mount_goldsrc_search_chain(
+    const std::filesystem::path& base_path,
+    std::string_view mod_dir,
+    std::string_view fallback_dir,
+    std::string_view language
+) {
+    const std::string mod = mod_dir.empty() ? "valve" : std::string(mod_dir);
+    const std::string fb  = fallback_dir.empty() ? "valve" : std::string(fallback_dir);
+    const std::string lang = to_lower_ascii_vfs(language);
+
+    struct ChainCandidate {
+        std::string name;
+        i32 priority;
+        bool is_primary_write;
+    };
+    std::vector<ChainCandidate> chain;
+    auto push_mod_family = [&](const std::string& stem, i32 base_prio, bool writable_main) {
+        chain.push_back({stem + "_downloads", base_prio + 15, false});
+        chain.push_back({stem + "_addon",     base_prio + 12, false});
+        chain.push_back({stem + "_hd",        base_prio + 9,  false});
+        if (!lang.empty() && lang != "english") {
+            chain.push_back({stem + "_" + lang, base_prio + 6, false});
+        }
+        chain.push_back({stem, base_prio, writable_main});
+    };
+
+    push_mod_family(mod, 100, true);
+    if (!iequals_ascii_vfs(fb, mod)) {
+        push_mod_family(fb, 60, false);
+    }
+    if (!iequals_ascii_vfs(mod, "valve") && !iequals_ascii_vfs(fb, "valve")) {
+        push_mod_family("valve", 20, false);
+    }
+    chain.push_back({"platform", 5, false});
+
+    std::vector<std::filesystem::path> mounted_dirs;
+    std::unordered_set<std::string> seen_canon;
+    for (const auto& item : chain) {
+        const auto found = find_case_insensitive_subdir(base_path, item.name);
+        if (found.empty()) {
+            continue;
+        }
+        std::error_code ec;
+        const auto canon = std::filesystem::canonical(found, ec);
+        if (ec || canon.empty()) {
+            continue;
+        }
+        if (!seen_canon.insert(canon.string()).second) {
+            continue;
+        }
+        mount_directory(found, item.priority);
+        if (item.is_primary_write) {
+            set_write_directory(found);
+        }
+        mounted_dirs.push_back(found);
+    }
+    return mounted_dirs;
+}
+
 void Vfs::clear_mounts() {
     std::unique_lock lock(mutex_);
     mounts_.clear();
+    write_root_.clear();
+    canonical_write_root_.clear();
+}
+
+void Vfs::set_write_directory(std::filesystem::path host_path) {
+    std::error_code ec;
+    std::filesystem::create_directories(host_path, ec);
+    auto canon = std::filesystem::canonical(host_path, ec);
+    if (ec || !std::filesystem::is_directory(canon, ec) || ec) {
+        canon.clear();
+    }
+    std::unique_lock lock(mutex_);
+    write_root_ = std::move(host_path);
+    canonical_write_root_ = std::move(canon);
+}
+
+std::filesystem::path Vfs::write_directory() const {
+    std::shared_lock lock(mutex_);
+    return canonical_write_root_.empty() ? write_root_ : canonical_write_root_;
+}
+
+Result<bool> Vfs::write_file(std::string_view virtual_path, std::span<const u8> data) {
+    std::filesystem::path rel;
+    std::vector<std::string> parts;
+    if (!normalize_virtual_path(virtual_path, rel, parts)) {
+        return Error{"Invalid virtual write path"};
+    }
+    if (static_cast<std::uintmax_t>(data.size()) > kMaxVfsFileSize) {
+        return Error{"Write payload exceeds maximum VFS file size"};
+    }
+
+    std::filesystem::path canon_root;
+    {
+        std::shared_lock lock(mutex_);
+        canon_root = canonical_write_root_;
+    }
+    if (canon_root.empty()) {
+        return Error{"VFS has no configured writable directory"};
+    }
+
+    // Walk and create intermediate directories while rejecting any symlink component.
+    std::error_code ec;
+    std::filesystem::path current = canon_root;
+    for (std::size_t i = 0; i + 1u < parts.size(); ++i) {
+        current /= parts[i];
+        const auto st = std::filesystem::symlink_status(current, ec);
+        if (!ec) {
+            if (std::filesystem::is_symlink(st) || !std::filesystem::is_directory(st)) {
+                return Error{"Refusing to traverse non-directory or symlink in VFS write"};
+            }
+        } else {
+            ec.clear();
+            if (!std::filesystem::create_directory(current, ec) && ec) {
+                return Error{"Failed creating VFS subdirectory: " + current.string()};
+            }
+        }
+    }
+
+    const auto canon_parent = std::filesystem::canonical(current, ec);
+    if (ec || !is_contained_under_root(canon_root, canon_parent, /*allow_equal=*/true)) {
+        return Error{"VFS write target parent escaped writable root"};
+    }
+
+    const std::filesystem::path target_file = canon_parent / parts.back();
+    const auto target_st = std::filesystem::symlink_status(target_file, ec);
+    if (!ec && std::filesystem::is_symlink(target_st)) {
+        return Error{"Refusing to overwrite symlink in VFS write"};
+    }
+
+    std::ofstream out(target_file, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        return Error{"Failed opening file for write: " + target_file.string()};
+    }
+    if (!data.empty()) {
+        out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+        if (!out) {
+            return Error{"Failed writing bytes to: " + target_file.string()};
+        }
+    }
+    return true;
+}
+
+void Vfs::register_memory_file(std::string_view virtual_path, std::vector<u8> bytes) {
+    std::filesystem::path rel;
+    std::vector<std::string> parts;
+    if (!normalize_virtual_path(virtual_path, rel, parts)) {
+        return;
+    }
+    const std::string key = join_normalized_key(parts);
+    std::unique_lock lock(mutex_);
+    memory_files_[key] = std::move(bytes);
+}
+
+void Vfs::unregister_memory_file(std::string_view virtual_path) {
+    std::filesystem::path rel;
+    std::vector<std::string> parts;
+    if (!normalize_virtual_path(virtual_path, rel, parts)) {
+        return;
+    }
+    const std::string key = join_normalized_key(parts);
+    std::unique_lock lock(mutex_);
+    memory_files_.erase(key);
+}
+
+void Vfs::clear_memory_files() {
+    std::unique_lock lock(mutex_);
+    memory_files_.clear();
 }
 
 std::size_t Vfs::mount_count() const {
@@ -548,6 +760,28 @@ std::size_t Vfs::pak_archive_count() const {
     return total;
 }
 
+std::optional<std::filesystem::path> Vfs::resolve_host_path(std::string_view virtual_path) const {
+    std::filesystem::path rel;
+    std::vector<std::string> parts;
+    if (!normalize_virtual_path(virtual_path, rel, parts)) {
+        return std::nullopt;
+    }
+
+    std::vector<MountPoint> mounts_snapshot;
+    {
+        std::shared_lock lock(mutex_);
+        mounts_snapshot = mounts_;
+    }
+
+    for (const auto& mount : mounts_snapshot) {
+        const auto candidate = resolve_host_file(mount, parts);
+        if (!candidate.empty()) {
+            return candidate;
+        }
+    }
+    return std::nullopt;
+}
+
 bool Vfs::exists(std::string_view virtual_path) const {
     std::filesystem::path rel;
     std::vector<std::string> parts;
@@ -559,6 +793,9 @@ bool Vfs::exists(std::string_view virtual_path) const {
     std::vector<MountPoint> mounts_snapshot;
     {
         std::shared_lock lock(mutex_);
+        if (memory_files_.find(key) != memory_files_.end()) {
+            return true;
+        }
         mounts_snapshot = mounts_;
     }
 
@@ -584,6 +821,9 @@ Result<std::vector<u8>> Vfs::read_file(std::string_view virtual_path) const {
     std::vector<MountPoint> mounts_snapshot;
     {
         std::shared_lock lock(mutex_);
+        if (const auto mit = memory_files_.find(key); mit != memory_files_.end()) {
+            return mit->second;
+        }
         mounts_snapshot = mounts_;
     }
 
@@ -682,9 +922,14 @@ std::vector<std::string> Vfs::list_files(
     }
 
     std::vector<MountPoint> mounts_snapshot;
+    std::vector<std::string> mem_keys;
     {
         std::shared_lock lock(mutex_);
         mounts_snapshot = mounts_;
+        mem_keys.reserve(memory_files_.size());
+        for (const auto& [k, _] : memory_files_) {
+            mem_keys.push_back(k);
+        }
     }
 
     std::unordered_set<std::string> seen;
@@ -706,6 +951,10 @@ std::vector<std::string> Vfs::list_files(
             results.push_back(norm_path);
         }
     };
+
+    for (const auto& mk : mem_keys) {
+        try_accept(mk);
+    }
 
     for (const auto& mount : mounts_snapshot) {
         if (!mount.canonical_root.empty()) {
@@ -750,8 +999,7 @@ std::vector<std::string> Vfs::list_files(
                     std::vector<std::string> p_parts;
                     if (normalize_virtual_path(rel_p.generic_string(), dummy_rel, p_parts)) {
                         const std::string key = join_normalized_key(p_parts);
-                        u32 dummy_pak = 0;
-                        if (p_parts.size() == 1u && parse_pak_archive_number(p_parts[0], dummy_pak)) {
+                        if (p_parts.size() == 1u && is_any_pak_filename(p_parts[0])) {
                             return;
                         }
                         try_accept(key);

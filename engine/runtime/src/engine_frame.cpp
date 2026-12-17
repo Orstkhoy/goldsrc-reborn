@@ -27,13 +27,46 @@ namespace gsr::runtime {
 
 using namespace engine_detail;
 
-void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
+void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     if (!initialized_ || !has_world_) {
         return;
     }
     if (!std::isfinite(dt) || dt < 0.0f) dt = 0.0f;
     const f32 raw_dt = std::min(dt, 0.05f);
     dt = raw_dt;
+
+    console_.set_multiplayer_client_restricted(net_client_.is_connected() && !net_server_.is_running());
+    (void)console_.cbuf_execute();
+
+    physics::MoveCommand cmd = raw_cmd;
+    if (!console_overlay_open_ && !main_menu_state_.visible && !chat_input_open_) {
+        const f32 bf = (bound_actions_.forward > 0 ? 1.0f : 0.0f) - (bound_actions_.back > 0 ? 1.0f : 0.0f);
+        const f32 br = (bound_actions_.moveright > 0 ? 1.0f : 0.0f) - (bound_actions_.moveleft > 0 ? 1.0f : 0.0f);
+        const f32 bu = (bound_actions_.moveup > 0 || bound_actions_.jump > 0 ? 1.0f : 0.0f) -
+                       (bound_actions_.movedown > 0 || bound_actions_.duck > 0 ? 1.0f : 0.0f);
+        if (std::abs(bf) > 0.0f) cmd.forward = std::clamp(cmd.forward + bf, -1.0f, 1.0f);
+        if (std::abs(br) > 0.0f) cmd.right   = std::clamp(cmd.right + br, -1.0f, 1.0f);
+        if (std::abs(bu) > 0.0f) cmd.up      = std::clamp(cmd.up + bu, -1.0f, 1.0f);
+        cmd.jump     = cmd.jump     || (bound_actions_.jump > 0);
+        cmd.crouch   = cmd.crouch   || (bound_actions_.duck > 0);
+        cmd.sprint   = cmd.sprint   || (bound_actions_.speed > 0);
+        cmd.use      = cmd.use      || (bound_actions_.use > 0);
+        cmd.fire     = cmd.fire     || (bound_actions_.attack > 0);
+        cmd.alt_fire = cmd.alt_fire || (bound_actions_.attack2 > 0);
+        cmd.reload   = cmd.reload   || (bound_actions_.reload > 0);
+
+        const f32 yaw_dir = (bound_actions_.turn_right > 0 ? 1.0f : 0.0f) - (bound_actions_.turn_left > 0 ? 1.0f : 0.0f);
+        const f32 pitch_dir = (bound_actions_.look_up > 0 ? 1.0f : 0.0f) - (bound_actions_.look_down > 0 ? 1.0f : 0.0f);
+        if (std::abs(yaw_dir) > 0.0f || std::abs(pitch_dir) > 0.0f) {
+            const f32 dyaw = yaw_dir * console_.get_float("cl_yawspeed", 210.0f) * math::kDegToRad * raw_dt;
+            const f32 dpitch = pitch_dir * console_.get_float("cl_pitchspeed", 225.0f) * math::kDegToRad * raw_dt;
+            cmd.yaw += dyaw;
+            cmd.pitch = std::clamp(cmd.pitch + dpitch, -1.50f, 1.50f);
+            bound_view_dyaw_rad_ += dyaw;
+            bound_view_dpitch_rad_ += dpitch;
+        }
+    }
+
     last_view_yaw_ = cmd.yaw;
     last_view_pitch_ = cmd.pitch;
 
@@ -1261,6 +1294,14 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
         }
 
         drain_net_client_events();
+    }
+
+    if (!pending_wheel_releases_.empty()) {
+        auto wheel_keys = std::move(pending_wheel_releases_);
+        pending_wheel_releases_.clear();
+        for (const auto& wk : wheel_keys) {
+            (void)handle_key_event(wk, false);
+        }
     }
 
     audio_.update_listener(player_.eye_position_yup(), cmd.yaw, cmd.pitch);

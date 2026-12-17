@@ -1239,19 +1239,65 @@ int run_macos_windowed(
         menu.open = !engine.has_loaded_world();
         menu.sync_to_engine(engine);
 
-        bool k_w = false, k_s = false, k_a = false, k_d = false;
-        bool k_sp = false, k_c_crouch = false, k_ctrl_mod = false, k_sh = false;
-        bool k_use = false, k_fire = false, k_alt_fire = false, k_reload = false;
+        bool k_ctrl_mod = false, k_sh = false;
         int team_menu_selected = 0;
         int last_team_choice = 2;
         bool cursor_captured = false;
 
         auto clear_held_inputs = [&]() {
-            k_w = k_s = k_a = k_d = false;
-            k_sp = k_c_crouch = k_ctrl_mod = k_sh = false;
-            k_use = k_fire = k_alt_fire = k_reload = false;
+            k_ctrl_mod = k_sh = false;
+            engine.clear_held_key_binds();
             engine.set_scoreboard_visible(false);
             engine.set_voice_push_to_talk(false);
+        };
+
+        auto mac_keycode_to_goldsrc_key = [](unsigned short kc) -> std::string {
+            switch (kc) {
+                case kMacKeyA: return "a";
+                case kMacKeyS: return "s";
+                case kMacKeyD: return "d";
+                case kMacKeyF: return "f";
+                case kMacKeyG: return "g";
+                case kMacKeyC: return "c";
+                case kMacKeyV: return "v";
+                case kMacKeyB: return "b";
+                case kMacKeyQ: return "q";
+                case kMacKeyW: return "w";
+                case kMacKeyE: return "e";
+                case kMacKeyR: return "r";
+                case kMacKeyY: return "y";
+                case kMacKeyU: return "u";
+                case kMacKeyP: return "p";
+                case kMacKeyK: return "k";
+                case kMacKeyM: return "m";
+                case kMacKey1: return "1";
+                case kMacKey2: return "2";
+                case kMacKey3: return "3";
+                case kMacKey4: return "4";
+                case kMacKey5: return "5";
+                case kMacKey6: return "6";
+                case kMacKey7: return "7";
+                case kMacKey8: return "8";
+                case kMacKey9: return "9";
+                case kMacKey0: return "0";
+                case kMacKeyReturn:
+                case kMacKeyKpEnter:   return "enter";
+                case kMacKeyTab:       return "tab";
+                case kMacKeySpace:     return "space";
+                case kMacKeyBackspace: return "backspace";
+                case kMacKeyUp:        return "uparrow";
+                case kMacKeyDown:      return "downarrow";
+                case kMacKeyLeft:      return "leftarrow";
+                case kMacKeyRight:     return "rightarrow";
+                case kMacKeyLBracket:  return "[";
+                case kMacKeyRBracket:  return "]";
+                case kMacKeyF4:        return "f4";
+                case kMacKeyF6:        return "f6";
+                case kMacKeyF7:        return "f7";
+                case kMacKeyF8:        return "f8";
+                case kMacKeyF9:        return "f9";
+                default:               return {};
+            }
         };
 
         auto set_cursor_capture = [&](bool capture) {
@@ -1327,6 +1373,12 @@ int run_macos_windowed(
                                 engine.console_submit_input();
                             } else if (kc == kMacKeyBackspace) {
                                 engine.console_backspace();
+                            } else if (kc == kMacKeyTab) {
+                                if (!is_repeat) engine.console_autocomplete_input();
+                            } else if (kc == kMacKeyUp) {
+                                engine.console_history_navigate(-1);
+                            } else if (kc == kMacKeyDown) {
+                                engine.console_history_navigate(1);
                             } else if (event.characters != nil) {
                                 const char* utf8 = [event.characters UTF8String];
                                 if (utf8 != nullptr) {
@@ -1431,102 +1483,70 @@ int run_macos_windowed(
                                 }
                             }
                         } else {
-                            if (!is_repeat) {
-                                const int dig = digit_for_keycode(kc);
-                                if (kc == kMacKeyEscape) {
-                                    menu.open = true;
-                                    menu.selected = 0;
-                                    menu.sync_to_engine(engine);
-                                    clear_held_inputs();
-                                } else if (kc == kMacKeyB) {
-                                    engine.toggle_buy_menu();
-                                    clear_held_inputs();
-                                } else if (kc == kMacKeyM) {
-                                    engine.toggle_team_menu();
-                                    team_menu_selected = (last_team_choice == 1) ? 0 : 1;
-                                    clear_held_inputs();
-                                } else if (kc == kMacKeyY && engine.is_multiplayer_connected()) {
-                                    engine.open_chat_input(false);
-                                    clear_held_inputs();
-                                } else if (kc == kMacKeyU && engine.is_multiplayer_connected()) {
-                                    engine.open_chat_input(true);
-                                    clear_held_inputs();
-                                } else if (kc == kMacKeyF) {
-                                    engine.toggle_flashlight();
-                                } else if (kc == kMacKeyG) {
-                                    if (engine.mod_manifest().kind == gsr::formats::ModKind::CounterStrike) {
-                                        engine.execute_command("drop");
-                                    } else {
-                                        const bool fb = !engine.console().get_bool("r_fullbright", false);
-                                        engine.console().set_cvar("r_fullbright", fb ? "1" : "0");
+                            if (kc == kMacKeyEscape && !is_repeat) {
+                                menu.open = true;
+                                menu.selected = 0;
+                                menu.sync_to_engine(engine);
+                                clear_held_inputs();
+                            } else {
+                                const std::string gkey = mac_keycode_to_goldsrc_key(kc);
+                                const bool has_bind = !gkey.empty() && !engine.get_key_binding(gkey).empty();
+                                if (has_bind) {
+                                    if (!is_repeat) {
+                                        (void)engine.handle_key_event(gkey, true);
+                                        if (engine.is_team_menu_open()) {
+                                            team_menu_selected = (last_team_choice == 1) ? 0 : 1;
+                                        }
+                                        if (is_gameplay_overlay_open(engine)) {
+                                            clear_held_inputs();
+                                        }
                                     }
-                                } else if (kc == kMacKeyF4) {
-                                    engine.toggle_ai_debug_studio();
-                                } else if (kc == kMacKeyV) {
-                                    engine.execute_command("noclip");
-                                } else if (kc == kMacKeyP) {
-                                    const bool pvs = !engine.console().get_bool("r_pvs", true);
-                                    engine.console().set_cvar("r_pvs", pvs ? "1" : "0");
-                                } else if (kc == kMacKeyK) {
-                                    engine.set_voice_push_to_talk(true);
-                                } else if (dig >= 1 && dig <= 5) {
-                                    engine.select_weapon_slot(static_cast<gsr::u8>(dig));
-                                } else if (dig >= 6 && dig <= 9) {
-                                    engine.select_weapon(static_cast<gsr::world::WeaponId>(dig - 1));
-                                } else if (dig == 0) {
-                                    engine.select_weapon(gsr::world::WeaponId::Egon);
-                                } else if (kc == kMacKeyQ) {
-                                    engine.execute_command("lastinv");
-                                } else if (kc == kMacKeyF6) {
-                                    (void)engine.save_game("quicksave");
-                                } else if (kc == kMacKeyF7) {
-                                    const int rm = (static_cast<int>(engine.console().get_float("vm_rot_mode", 1.0f)) + 1) % 6;
-                                    engine.console().set_cvar("vm_rot_mode", std::to_string(rm));
-                                    engine.console().set_cvar("vm_debug", "1");
-                                } else if (kc == kMacKeyF8) {
-                                    engine.console().set_cvar("vm_debug", "1");
-                                    engine.execute_command("vm_dump");
-                                } else if (kc == kMacKeyF9) {
-                                    (void)engine.load_game("quicksave");
+                                } else if (!is_repeat) {
+                                    if (kc == kMacKeyF4) {
+                                        engine.toggle_ai_debug_studio();
+                                    } else if (kc == kMacKeyP) {
+                                        const bool pvs = !engine.console().get_bool("r_pvs", true);
+                                        engine.console().set_cvar("r_pvs", pvs ? "1" : "0");
+                                    } else if (kc == kMacKeyF7) {
+                                        const int rm = (static_cast<int>(engine.console().get_float("vm_rot_mode", 1.0f)) + 1) % 6;
+                                        engine.console().set_cvar("vm_rot_mode", std::to_string(rm));
+                                        engine.console().set_cvar("vm_debug", "1");
+                                    } else if (kc == kMacKeyF8) {
+                                        engine.console().set_cvar("vm_debug", "1");
+                                        engine.execute_command("vm_dump");
+                                    } else if (kc == kMacKeyLBracket) {
+                                        const float f = std::clamp(engine.console().get_float("default_fov", 90.0f) - 5.0f, 60.0f, 120.0f);
+                                        engine.console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
+                                    } else if (kc == kMacKeyRBracket) {
+                                        const float f = std::clamp(engine.console().get_float("default_fov", 90.0f) + 5.0f, 60.0f, 120.0f);
+                                        engine.console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
+                                    }
                                 }
                             }
-                            if (kc == kMacKeyLBracket) {
-                                const float f = std::clamp(engine.console().get_float("default_fov", 90.0f) - 5.0f, 60.0f, 120.0f);
-                                engine.console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
-                            } else if (kc == kMacKeyRBracket) {
-                                const float f = std::clamp(engine.console().get_float("default_fov", 90.0f) + 5.0f, 60.0f, 120.0f);
-                                engine.console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
-                            }
-                            if (kc == kMacKeyW || kc == kMacKeyUp) k_w = true;
-                            if (kc == kMacKeyS || kc == kMacKeyDown) k_s = true;
-                            if (kc == kMacKeyA || kc == kMacKeyLeft) k_a = true;
-                            if (kc == kMacKeyD || kc == kMacKeyRight) k_d = true;
-                            if (kc == kMacKeySpace) k_sp = true;
-                            if (kc == kMacKeyE) k_use = true;
-                            if (kc == kMacKeyR) k_reload = true;
-                            if (kc == kMacKeyReturn) k_fire = true;
-                            if (kc == kMacKeyC) k_c_crouch = true;
-                            if (kc == kMacKeyTab) engine.set_scoreboard_visible(true);
                         }
                         continue; // Consumed keyDown (prevents macOS system alert beep)
                     } else if (type == NSEventTypeKeyUp) {
-                        const unsigned short kc = event.keyCode;
-                        if (kc == kMacKeyW || kc == kMacKeyUp) k_w = false;
-                        if (kc == kMacKeyS || kc == kMacKeyDown) k_s = false;
-                        if (kc == kMacKeyA || kc == kMacKeyLeft) k_a = false;
-                        if (kc == kMacKeyD || kc == kMacKeyRight) k_d = false;
-                        if (kc == kMacKeySpace) k_sp = false;
-                        if (kc == kMacKeyE) k_use = false;
-                        if (kc == kMacKeyR) k_reload = false;
-                        if (kc == kMacKeyReturn) k_fire = false;
-                        if (kc == kMacKeyC) k_c_crouch = false;
-                        if (kc == kMacKeyK) engine.set_voice_push_to_talk(false);
-                        if (kc == kMacKeyTab) engine.set_scoreboard_visible(false);
+                        const std::string gkey = mac_keycode_to_goldsrc_key(event.keyCode);
+                        if (!gkey.empty()) {
+                            (void)engine.handle_key_event(gkey, false);
+                        }
                         continue;
                     } else if (type == NSEventTypeFlagsChanged) {
                         const NSEventModifierFlags mods = event.modifierFlags;
-                        k_sh = (mods & NSEventModifierFlagShift) != 0;
-                        k_ctrl_mod = (mods & NSEventModifierFlagControl) != 0;
+                        const bool next_sh = (mods & NSEventModifierFlagShift) != 0;
+                        const bool next_ctrl = (mods & NSEventModifierFlagControl) != 0;
+                        if (next_sh != k_sh) {
+                            k_sh = next_sh;
+                            if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
+                                (void)engine.handle_key_event("shift", next_sh);
+                            }
+                        }
+                        if (next_ctrl != k_ctrl_mod) {
+                            k_ctrl_mod = next_ctrl;
+                            if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
+                                (void)engine.handle_key_event("ctrl", next_ctrl);
+                            }
+                        }
                         continue;
                     } else if (type == NSEventTypeLeftMouseDown) {
                         if (!engine.is_console_overlay_open()) {
@@ -1544,22 +1564,22 @@ int run_macos_windowed(
                                 }
 
                             } else if (!is_gameplay_overlay_open(engine)) {
-                                k_fire = true;
+                                (void)engine.handle_key_event("mouse1", true);
                             }
                         }
                     } else if (type == NSEventTypeLeftMouseUp) {
-                        k_fire = false;
+                        (void)engine.handle_key_event("mouse1", false);
                     } else if (type == NSEventTypeRightMouseDown) {
                         if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
-                            k_alt_fire = true;
+                            (void)engine.handle_key_event("mouse2", true);
                         }
                     } else if (type == NSEventTypeRightMouseUp) {
-                        k_alt_fire = false;
+                        (void)engine.handle_key_event("mouse2", false);
                     } else if (type == NSEventTypeScrollWheel) {
                         if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
                             const CGFloat dy = event.scrollingDeltaY;
-                            if (dy > 0.1) engine.cycle_weapon(1);
-                            else if (dy < -0.1) engine.cycle_weapon(-1);
+                            if (dy > 0.1) (void)engine.handle_mouse_wheel(1);
+                            else if (dy < -0.1) (void)engine.handle_mouse_wheel(-1);
                         }
                     } else if (type == NSEventTypeMouseMoved ||
                                type == NSEventTypeLeftMouseDragged ||
@@ -1638,19 +1658,6 @@ int run_macos_windowed(
                 gsr::physics::MoveCommand cmd{};
                 cmd.yaw = cam.yaw;
                 cmd.pitch = cam.pitch;
-                if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
-                    cmd.forward = (k_w ? 1.0f : 0.0f) - (k_s ? 1.0f : 0.0f);
-                    cmd.right = (k_d ? 1.0f : 0.0f) - (k_a ? 1.0f : 0.0f);
-                    const bool crouch_held = k_c_crouch || k_ctrl_mod;
-                    cmd.up = (k_sp ? 1.0f : 0.0f) - (crouch_held ? 1.0f : 0.0f);
-                    cmd.jump = k_sp;
-                    cmd.crouch = crouch_held;
-                    cmd.sprint = k_sh;
-                    cmd.use = k_use;
-                    cmd.fire = k_fire;
-                    cmd.alt_fire = k_alt_fire;
-                    cmd.reload = k_reload;
-                }
 
                 const bool want_capture = bridge.focused &&
                                           !engine.is_console_overlay_open() &&
@@ -1661,6 +1668,11 @@ int run_macos_windowed(
 
                 if (!menu.open && engine.has_loaded_world()) {
                     engine.step_player(cmd, dt);
+                    gsr::f32 bdy = 0.0f, bdp = 0.0f;
+                    if (engine.take_bound_view_angle_delta(bdy, bdp)) {
+                        cam.yaw += bdy;
+                        cam.pitch = std::clamp(cam.pitch + bdp, -1.50f, 1.50f);
+                    }
                 }
 
                 {

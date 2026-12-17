@@ -265,6 +265,17 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     }
                     return 0;
                 }
+                if (wparam == VK_MENU && !is_repeat && !state->menu.open &&
+                    !state->engine->is_console_overlay_open() && !is_gameplay_overlay_open(*state->engine)) {
+                    if (state->engine->handle_key_event("alt", true)) {
+                        return 0;
+                    }
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        case WM_SYSKEYUP:
+            if (state && state->engine && wparam == VK_MENU) {
+                (void)state->engine->handle_key_event("alt", false);
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         case WM_KEYDOWN:
@@ -309,6 +320,47 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     }
                     return 0;
                 }
+                auto win32_vk_to_goldsrc_key = [](WPARAM vk) -> std::string {
+                    if (vk >= 'A' && vk <= 'Z') return std::string(1, static_cast<char>(vk - 'A' + 'a'));
+                    if (vk >= '0' && vk <= '9') return std::string(1, static_cast<char>(vk));
+                    if (vk >= VK_F1 && vk <= VK_F12) return "f" + std::to_string(static_cast<int>(vk - VK_F1 + 1));
+                    switch (vk) {
+                        case VK_SPACE:    return "space";
+                        case VK_TAB:      return "tab";
+                        case VK_RETURN:   return "enter";
+                        case VK_BACK:     return "backspace";
+                        case VK_UP:       return "uparrow";
+                        case VK_DOWN:     return "downarrow";
+                        case VK_LEFT:     return "leftarrow";
+                        case VK_RIGHT:    return "rightarrow";
+                        case VK_SHIFT:
+                        case VK_LSHIFT:
+                        case VK_RSHIFT:   return "shift";
+                        case VK_CONTROL:
+                        case VK_LCONTROL:
+                        case VK_RCONTROL: return "ctrl";
+                        case VK_MENU:
+                        case VK_LMENU:
+                        case VK_RMENU:    return "alt";
+                        case VK_INSERT:   return "ins";
+                        case VK_DELETE:   return "del";
+                        case VK_NEXT:     return "pgdn";
+                        case VK_PRIOR:    return "pgup";
+                        case VK_HOME:     return "home";
+                        case VK_END:      return "end";
+                        case VK_OEM_4:    return "[";
+                        case VK_OEM_6:    return "]";
+                        case VK_OEM_1:    return ";";
+                        case VK_OEM_7:    return "'";
+                        case VK_OEM_COMMA:  return ",";
+                        case VK_OEM_PERIOD: return ".";
+                        case VK_OEM_2:    return "/";
+                        case VK_OEM_5:    return "\\";
+                        case VK_OEM_MINUS: return "-";
+                        case VK_OEM_PLUS:  return "=";
+                        default:          return {};
+                    }
+                };
                 if (state->engine->is_console_overlay_open()) {
                     if (wparam == VK_ESCAPE) {
                         if (!is_repeat) {
@@ -320,6 +372,12 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                         }
                     } else if (wparam == VK_BACK) {
                         state->engine->console_backspace();
+                    } else if (wparam == VK_TAB) {
+                        if (!is_repeat) state->engine->console_autocomplete_input();
+                    } else if (wparam == VK_UP) {
+                        state->engine->console_history_navigate(-1);
+                    } else if (wparam == VK_DOWN) {
+                        state->engine->console_history_navigate(1);
                     }
                     return 0;
                 }
@@ -392,15 +450,6 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     }
                     return 0;
                 }
-                if (wparam == 'B' && !is_repeat && !state->engine->is_chat_input_open()) {
-                    state->engine->toggle_buy_menu();
-                    return 0;
-                }
-                if (wparam == 'M' && !is_repeat && !state->engine->is_chat_input_open()) {
-                    state->engine->toggle_team_menu();
-                    state->team_menu_selected = (state->last_team_choice == 1) ? 0 : 1;
-                    return 0;
-                }
                 if (state->engine->is_chat_input_open()) {
                     if (wparam == VK_ESCAPE) {
                         state->engine->chat_input_cancel();
@@ -413,100 +462,97 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     }
                     return 0;
                 }
-                if (wparam == 'Y' && !is_repeat && state->engine->is_multiplayer_connected()) {
-                    state->engine->open_chat_input(false);
-                    state->suppress_next_chat_char = true;
-                    return 0;
-                }
-                if (wparam == 'U' && !is_repeat && state->engine->is_multiplayer_connected()) {
-                    state->engine->open_chat_input(true);
-                    state->suppress_next_chat_char = true;
-                    return 0;
-                }
                 if (wparam == VK_ESCAPE) {
                     if (!is_repeat) {
                         state->want_mouse_lock = false;
                         set_win32_mouse_lock(*state, false);
-                        state->engine->set_scoreboard_visible(false);
+                        state->engine->clear_held_key_binds();
                         state->menu.open = true;
                         state->menu.selected = 0;
                         state->menu.sync_to_engine(*state->engine);
                     }
-                } else if (wparam == 'F') {
+                    return 0;
+                }
+                const std::string gkey = win32_vk_to_goldsrc_key(wparam);
+                const bool has_bind = !gkey.empty() && !state->engine->get_key_binding(gkey).empty();
+                if (has_bind) {
                     if (!is_repeat) {
-                        state->engine->toggle_flashlight();
-                    }
-                } else if (wparam == 'G') {
-                    if (!is_repeat) {
-                        if (state->engine->mod_manifest().kind == gsr::formats::ModKind::CounterStrike) {
-                            state->engine->execute_command("drop");
-                        } else {
-                            const bool fb = !state->engine->console().get_bool("r_fullbright", false);
-                            state->engine->console().set_cvar("r_fullbright", fb ? "1" : "0");
+                        (void)state->engine->handle_key_event(gkey, true);
+                        if (state->engine->is_team_menu_open()) {
+                            state->team_menu_selected = (state->last_team_choice == 1) ? 0 : 1;
+                        }
+                        if (state->engine->is_chat_input_open()) {
+                            state->suppress_next_chat_char = true;
                         }
                     }
-                } else if (wparam == VK_F4) {
-                    if (!is_repeat) {
+                } else if (!is_repeat) {
+                    if (wparam == VK_F4) {
                         state->engine->toggle_ai_debug_studio();
-                    }
-                } else if (wparam == 'V') {
-                    if (!is_repeat) {
-                        state->engine->execute_command("noclip");
-                    }
-                } else if (wparam == 'P') {
-                    if (!is_repeat) {
+                    } else if (wparam == 'P') {
                         const bool pvs = !state->engine->console().get_bool("r_pvs", true);
                         state->engine->console().set_cvar("r_pvs", pvs ? "1" : "0");
-                    }
-
-                } else if (wparam == VK_F6) {
-                    if (!is_repeat) {
-                        (void)state->engine->save_game("quicksave");
-                    }
-                } else if (wparam == VK_F7) {
-                    if (!is_repeat) {
+                    } else if (wparam == VK_F7) {
                         const int rm = (static_cast<int>(state->engine->console().get_float("vm_rot_mode", 1.0f)) + 1) % 6;
                         state->engine->console().set_cvar("vm_rot_mode", std::to_string(rm));
                         state->engine->console().set_cvar("vm_debug", "1");
-                    }
-                } else if (wparam == VK_F8) {
-                    if (!is_repeat) {
+                    } else if (wparam == VK_F8) {
                         state->engine->console().set_cvar("vm_debug", "1");
                         state->engine->execute_command("vm_dump");
-                    }
-                } else if (wparam == VK_F9) {
-                    if (!is_repeat) {
-                        (void)state->engine->load_game("quicksave");
-                    }
-                } else if (wparam == VK_F10) {
-                    if (!is_repeat) {
+                    } else if (wparam == VK_F10) {
                         const auto path = state->engine->capture_bug_report({}, GSR_VERSION_LABEL);
                         state->menu.status_notice = path.empty() ? "FAILED TO SAVE BUG REPORT" : ("SAVED BUG REPORT: " + path.string());
                         state->engine->console().print(state->menu.status_notice);
                         if (state->menu.open) state->menu.sync_to_engine(*state->engine);
+                    } else if (wparam == VK_OEM_4) {
+                        const float f = std::clamp(state->engine->console().get_float("default_fov", 90.0f) - 5.0f, 60.0f, 120.0f);
+                        state->engine->console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
+                    } else if (wparam == VK_OEM_6) {
+                        const float f = std::clamp(state->engine->console().get_float("default_fov", 90.0f) + 5.0f, 60.0f, 120.0f);
+                        state->engine->console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
                     }
-                } else if (wparam == VK_OEM_4) { // '[' decrease FOV
-                    const float f = std::clamp(state->engine->console().get_float("default_fov", 90.0f) - 5.0f, 60.0f, 120.0f);
-                    state->engine->console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
-                } else if (wparam == VK_OEM_6) { // ']' increase FOV
-                    const float f = std::clamp(state->engine->console().get_float("default_fov", 90.0f) + 5.0f, 60.0f, 120.0f);
-                    state->engine->console().set_cvar("default_fov", std::to_string(static_cast<int>(f)));
-                } else if (wparam >= static_cast<WPARAM>('1') && wparam <= static_cast<WPARAM>('5')) {
-                    if (!is_repeat) {
-                        state->engine->select_weapon_slot(static_cast<gsr::u8>(wparam - static_cast<WPARAM>('0')));
+                }
+            }
+            return 0;
+        case WM_KEYUP:
+            if (state && state->engine) {
+                std::string gkey;
+                if (wparam >= 'A' && wparam <= 'Z') gkey.assign(1, static_cast<char>(wparam - 'A' + 'a'));
+                else if (wparam >= '0' && wparam <= '9') gkey.assign(1, static_cast<char>(wparam));
+                else if (wparam >= VK_F1 && wparam <= VK_F12) gkey = "f" + std::to_string(static_cast<int>(wparam - VK_F1 + 1));
+                else {
+                    switch (wparam) {
+                        case VK_SPACE: gkey = "space"; break;
+                        case VK_TAB: gkey = "tab"; break;
+                        case VK_RETURN: gkey = "enter"; break;
+                        case VK_BACK: gkey = "backspace"; break;
+                        case VK_UP: gkey = "uparrow"; break;
+                        case VK_DOWN: gkey = "downarrow"; break;
+                        case VK_LEFT: gkey = "leftarrow"; break;
+                        case VK_RIGHT: gkey = "rightarrow"; break;
+                        case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: gkey = "shift"; break;
+                        case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: gkey = "ctrl"; break;
+                        case VK_MENU: case VK_LMENU: case VK_RMENU: gkey = "alt"; break;
+                        case VK_INSERT: gkey = "ins"; break;
+                        case VK_DELETE: gkey = "del"; break;
+                        case VK_NEXT: gkey = "pgdn"; break;
+                        case VK_PRIOR: gkey = "pgup"; break;
+                        case VK_HOME: gkey = "home"; break;
+                        case VK_END: gkey = "end"; break;
+                        case VK_OEM_4: gkey = "["; break;
+                        case VK_OEM_6: gkey = "]"; break;
+                        case VK_OEM_1: gkey = ";"; break;
+                        case VK_OEM_7: gkey = "'"; break;
+                        case VK_OEM_COMMA: gkey = ","; break;
+                        case VK_OEM_PERIOD: gkey = "."; break;
+                        case VK_OEM_2: gkey = "/"; break;
+                        case VK_OEM_5: gkey = "\\"; break;
+                        case VK_OEM_MINUS: gkey = "-"; break;
+                        case VK_OEM_PLUS: gkey = "="; break;
+                        default: break;
                     }
-                } else if (wparam >= static_cast<WPARAM>('6') && wparam <= static_cast<WPARAM>('9')) {
-                    if (!is_repeat) {
-                        state->engine->select_weapon(static_cast<gsr::world::WeaponId>(wparam - static_cast<WPARAM>('1')));
-                    }
-                } else if (wparam == static_cast<WPARAM>('0')) {
-                    if (!is_repeat) {
-                        state->engine->select_weapon(gsr::world::WeaponId::Egon);
-                    }
-                } else if (wparam == 'Q') {
-                    if (!is_repeat) {
-                        state->engine->execute_command("lastinv");
-                    }
+                }
+                if (!gkey.empty()) {
+                    (void)state->engine->handle_key_event(gkey, false);
                 }
             }
             return 0;
@@ -550,8 +596,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 state->suppress_next_chat_char = false;
                 set_win32_mouse_lock(*state, false);
                 if (state->engine) {
-                    state->engine->set_scoreboard_visible(false);
-                    state->engine->set_voice_push_to_talk(false);
+                    state->engine->clear_held_key_binds();
                 }
             }
             return 0;
@@ -566,7 +611,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 !state->menu.open && !is_gameplay_overlay_open(*state->engine)) {
                 const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
                 if (delta != 0) {
-                    state->engine->cycle_weapon(delta > 0 ? 1 : -1);
+                    (void)state->engine->handle_mouse_wheel(delta > 0 ? 1 : -1);
                 }
             }
             return 0;
@@ -628,9 +673,52 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     state->want_mouse_lock = true;
                     state->suppress_next_fire = true;
                     set_win32_mouse_lock(*state, true);
+                } else if (state->mouse_locked && state->engine->has_loaded_world()) {
+                    (void)state->engine->handle_key_event("mouse1", true);
                 }
             }
             return 0;
+        case WM_LBUTTONUP:
+            if (state && state->engine) {
+                state->suppress_next_fire = false;
+                (void)state->engine->handle_key_event("mouse1", false);
+            }
+            return 0;
+        case WM_RBUTTONDOWN:
+            if (state && state->engine && state->mouse_locked && !state->engine->is_console_overlay_open() &&
+                !state->menu.open && !is_gameplay_overlay_open(*state->engine)) {
+                (void)state->engine->handle_key_event("mouse2", true);
+            }
+            return 0;
+        case WM_RBUTTONUP:
+            if (state && state->engine) {
+                (void)state->engine->handle_key_event("mouse2", false);
+            }
+            return 0;
+        case WM_MBUTTONDOWN:
+            if (state && state->engine && state->mouse_locked && !state->engine->is_console_overlay_open() &&
+                !state->menu.open && !is_gameplay_overlay_open(*state->engine)) {
+                (void)state->engine->handle_key_event("mouse3", true);
+            }
+            return 0;
+        case WM_MBUTTONUP:
+            if (state && state->engine) {
+                (void)state->engine->handle_key_event("mouse3", false);
+            }
+            return 0;
+        case WM_XBUTTONDOWN:
+            if (state && state->engine && state->mouse_locked && !state->engine->is_console_overlay_open() &&
+                !state->menu.open && !is_gameplay_overlay_open(*state->engine)) {
+                const WORD xb = GET_XBUTTON_WPARAM(wparam);
+                (void)state->engine->handle_key_event(xb == XBUTTON2 ? "mouse5" : "mouse4", true);
+            }
+            return TRUE;
+        case WM_XBUTTONUP:
+            if (state && state->engine) {
+                const WORD xb = GET_XBUTTON_WPARAM(wparam);
+                (void)state->engine->handle_key_event(xb == XBUTTON2 ? "mouse5" : "mouse4", false);
+            }
+            return TRUE;
         case WM_INPUT:
             if (state && state->mouse_locked && state->raw_input_active) {
                 RAWINPUT raw{};
@@ -1051,26 +1139,7 @@ int run_win32_windowed(
             cmd.yaw = state.cam.yaw;
             cmd.pitch = state.cam.pitch;
 
-            auto key_down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
-            cmd.forward  = (key_down('W') || key_down(VK_UP) ? 1.0f : 0.0f) -
-                           (key_down('S') || key_down(VK_DOWN) ? 1.0f : 0.0f);
-            cmd.right    = (key_down('D') || key_down(VK_RIGHT) ? 1.0f : 0.0f) -
-                           (key_down('A') || key_down(VK_LEFT) ? 1.0f : 0.0f);
-            cmd.up       = (key_down(VK_SPACE) ? 1.0f : 0.0f) -
-                           (key_down(VK_CONTROL) || key_down('C') ? 1.0f : 0.0f);
-            cmd.jump     = key_down(VK_SPACE);
-            cmd.crouch   = key_down(VK_CONTROL) || key_down('C');
-            cmd.sprint   = key_down(VK_SHIFT);
-            cmd.use      = key_down('E');
-            if (!key_down(VK_LBUTTON)) {
-                state.suppress_next_fire = false;
-            }
-            cmd.fire     = (!state.suppress_next_fire && key_down(VK_LBUTTON)) || key_down(VK_RETURN);
-            cmd.alt_fire = key_down(VK_RBUTTON);
-            cmd.reload   = key_down('R');
-            engine.set_scoreboard_visible(key_down(VK_TAB));
-            const bool ptt = key_down('K');
-            engine.set_voice_push_to_talk(ptt);
+            const bool ptt = engine.is_voice_push_to_talk();
             if (ptt && engine.is_multiplayer_connected()) {
                 win_mic.start();
                 win_mic.poll(engine);
@@ -1086,6 +1155,11 @@ int run_win32_windowed(
 
         if (!state.menu.open && engine.has_loaded_world()) {
             engine.step_player(cmd, dt);
+            gsr::f32 bdy = 0.0f, bdp = 0.0f;
+            if (engine.take_bound_view_angle_delta(bdy, bdp)) {
+                state.cam.yaw += bdy;
+                state.cam.pitch = std::clamp(state.cam.pitch + bdp, -1.50f, 1.50f);
+            }
         }
         {
             gsr::f32 ry = 0.0f, rp = 0.0f;
