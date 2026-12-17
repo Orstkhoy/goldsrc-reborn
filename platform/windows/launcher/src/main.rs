@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai_studio;
 mod ffi;
 mod profile;
 mod server_browser;
@@ -145,9 +146,11 @@ fn run_self_test() -> Result<(), String> {
     }
     println!("[self-test] gsr_ffi_run_headless_smoke error buffer OK ('{bad_err}')");
 
-    let mut headless_opts = ffi::LaunchOptions::default();
-    headless_opts.headless = true;
-    headless_opts.rhi_backend = "null".to_string();
+    let headless_opts = ffi::LaunchOptions {
+        headless: true,
+        rhi_backend: "null".to_string(),
+        ..Default::default()
+    };
     let (launch_rc, launch_err) = ffi::launch_desktop(&headless_opts);
     if launch_rc != 0 {
         return Err(format!(
@@ -163,6 +166,28 @@ fn run_self_test() -> Result<(), String> {
         ));
     }
     println!("[self-test] gsr_ffi_launch_desktop(headless/null) #2 (in-process relaunch) OK");
+
+    let null_snap_rc = unsafe { ffi::gsr_ffi_get_ai_studio_snapshot(std::ptr::null_mut()) };
+    let null_cmd_rc = unsafe { ffi::gsr_ffi_send_ai_studio_command(std::ptr::null()) };
+    if null_snap_rc != -1 || null_cmd_rc != -1 {
+        return Err(format!(
+            "AI Studio FFI null guard failed (snap_rc={null_snap_rc}, cmd_rc={null_cmd_rc})"
+        ));
+    }
+    let mut idle_snap = ffi::GsrAiStudioSnapshot::default();
+    let idle_snap_rc = ffi::get_ai_studio_snapshot(&mut idle_snap);
+    let idle_cmd_rc = ffi::send_ai_studio_command(&ffi::GsrAiStudioCommand::default());
+    if idle_snap_rc != 0 || idle_snap.engine_active != 0 || idle_cmd_rc != 0 {
+        return Err(format!(
+            "AI Studio FFI idle check failed (snap_rc={idle_snap_rc}, active={}, cmd_rc={idle_cmd_rc})",
+            idle_snap.engine_active
+        ));
+    }
+    println!(
+        "[self-test] gsr_ffi_get_ai_studio_snapshot & gsr_ffi_send_ai_studio_command OK (snapshot={}B, cmd={}B)",
+        std::mem::size_of::<ffi::GsrAiStudioSnapshot>(),
+        std::mem::size_of::<ffi::GsrAiStudioCommand>()
+    );
 
     println!("[self-test] ALL DIRECT FFI ABI CHECKS PASSED");
     Ok(())
@@ -209,19 +234,26 @@ fn main() {
         std::process::exit(code);
     }
 
+    let start_ai_studio = std::env::args().any(|arg| arg == "--ai-studio");
+    let win_title = if start_ai_studio {
+        "GoldSrc Reborn — Rust AI Debug Studio"
+    } else {
+        "GoldSrc Reborn Launcher"
+    };
+
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1120.0, 740.0])
+            .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([880.0, 580.0])
-            .with_title("GoldSrc Reborn Launcher"),
+            .with_title(win_title),
         hardware_acceleration: eframe::HardwareAcceleration::Preferred,
         ..Default::default()
     };
 
     if let Err(err) = eframe::run_native(
-        "GoldSrc Reborn Launcher",
+        win_title,
         native_options,
-        Box::new(|cc| Ok(Box::new(LauncherApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(LauncherApp::new(cc, start_ai_studio)))),
     ) {
         let msg = format!("Failed to start GoldSrc Reborn Launcher: {err}");
         append_log(&msg);

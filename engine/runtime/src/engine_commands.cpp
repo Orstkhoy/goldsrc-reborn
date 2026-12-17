@@ -859,7 +859,7 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("bot_stop", "0", "Freeze CS bot movement and combat");
     console_.register_cvar("bot_freeze", "0", "Freeze CS bot movement while allowing aim");
     console_.register_cvar("bot_debug", "0", "Bot AI debug overlay (0=Off, 1=HUD+Paths/LKP, 2=+NavGraph)");
-    console_.register_cvar("ai_debug_studio", "0", "Interactive AI Debug Studio overlay & Bot Camera (0=Off, 1=On, F4)");
+    console_.register_cvar("ai_debug_studio", "0", "Rust AI Debug Studio 3D overlays & Bot Camera bridge (0=Off, 1=On, F4)");
 
     console_.register_command("ai_studio", [this](const std::vector<std::string>&) {
         toggle_ai_debug_studio();
@@ -871,10 +871,10 @@ void Engine::register_default_cvars_and_commands() {
             return;
         }
         const std::string m = formats::to_lower_ascii(args[1]);
-        if (m == "player" || m == "0") ai_studio_cam_mode_ = ui::AiStudioCamMode::Player;
-        else if (m == "pov" || m == "1st" || m == "1") ai_studio_cam_mode_ = ui::AiStudioCamMode::BotFirstPerson;
-        else if (m == "chase" || m == "3rd" || m == "2") ai_studio_cam_mode_ = ui::AiStudioCamMode::BotChase;
-        else if (m == "free" || m == "3") ai_studio_cam_mode_ = ui::AiStudioCamMode::FreeCam;
+        if (m == "player" || m == "0") ai_studio_cam_mode_ = AiStudioCamMode::Player;
+        else if (m == "pov" || m == "1st" || m == "1") ai_studio_cam_mode_ = AiStudioCamMode::BotFirstPerson;
+        else if (m == "chase" || m == "3rd" || m == "2") ai_studio_cam_mode_ = AiStudioCamMode::BotChase;
+        else if (m == "free" || m == "3") ai_studio_cam_mode_ = AiStudioCamMode::FreeCam;
     }, "Set AI Debug Studio camera mode (player|pov|chase|free)");
 
     console_.register_command("ai_studio_bot", [this](const std::vector<std::string>& args) {

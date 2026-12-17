@@ -185,6 +185,14 @@ void UdpSocket::close() noexcept {
 }
 
 Result<bool> UdpSocket::bind(u16 port, bool enable_broadcast) {
+    return bind_internal(port, INADDR_ANY, enable_broadcast);
+}
+
+Result<bool> UdpSocket::bind_loopback(u16 port) {
+    return bind_internal(port, INADDR_LOOPBACK, false);
+}
+
+Result<bool> UdpSocket::bind_internal(u16 port, u32 bind_ipv4_host, bool enable_broadcast) {
     close();
 
     const NativeSock s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -196,8 +204,10 @@ Result<bool> UdpSocket::bind(u16 port, bool enable_broadcast) {
     const BOOL exclusive = TRUE;
     (void)setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
 #else
-    const int reuse = 1;
-    (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+    if (enable_broadcast) {
+        const int reuse = 1;
+        (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+    }
 #endif
     if (enable_broadcast) {
         const int bcast = 1;
@@ -222,7 +232,7 @@ Result<bool> UdpSocket::bind(u16 port, bool enable_broadcast) {
 
     sockaddr_in sin{};
     sin.sin_family = AF_INET;
-    sin.sin_addr.s_addr = htonl(INADDR_ANY);
+    sin.sin_addr.s_addr = htonl(bind_ipv4_host);
     sin.sin_port = htons(port);
 
     if (::bind(s, reinterpret_cast<const sockaddr*>(&sin), sizeof(sin)) != 0) {

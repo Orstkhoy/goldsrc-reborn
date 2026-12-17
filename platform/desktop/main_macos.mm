@@ -243,7 +243,7 @@ void load_desktop_settings(gsr::runtime::Engine& engine, gsr::u32 init_w, gsr::u
 
 bool is_gameplay_overlay_open(const gsr::runtime::Engine& engine) noexcept {
     return engine.is_buy_menu_open() || engine.is_team_menu_open() ||
-           engine.is_chat_input_open() || engine.is_ai_debug_studio_open();
+           engine.is_chat_input_open();
 }
 
 int team_menu_option_for_index(int idx) noexcept {
@@ -1542,12 +1542,7 @@ int run_macos_windowed(
                                         bridge.running = false;
                                     }
                                 }
-                            } else if (engine.is_ai_debug_studio_open()) {
-                                const NSPoint loc = [view convertPoint:event.locationInWindow fromView:nil];
-                                const CGFloat sc = window.backingScaleFactor > 0.0 ? window.backingScaleFactor : 1.0;
-                                const gsr::f32 px = static_cast<gsr::f32>(loc.x * sc);
-                                const gsr::f32 py = static_cast<gsr::f32>((view.bounds.size.height - loc.y) * sc);
-                                (void)engine.handle_ai_debug_studio_click(px, py);
+
                             } else if (!is_gameplay_overlay_open(engine)) {
                                 k_fire = true;
                             }
@@ -1580,12 +1575,7 @@ int run_macos_windowed(
                                     menu.selected = hit;
                                     menu.sync_to_engine(engine);
                                 }
-                            } else if (engine.is_ai_debug_studio_open()) {
-                                const NSPoint loc = [view convertPoint:event.locationInWindow fromView:nil];
-                                const CGFloat sc = window.backingScaleFactor > 0.0 ? window.backingScaleFactor : 1.0;
-                                const gsr::f32 px = static_cast<gsr::f32>(loc.x * sc);
-                                const gsr::f32 py = static_cast<gsr::f32>((view.bounds.size.height - loc.y) * sc);
-                                engine.handle_ai_debug_studio_hover(px, py);
+
                             } else if (cursor_captured && engine.has_loaded_world() && !is_gameplay_overlay_open(engine)) {
                                 const gsr::f32 dx = static_cast<gsr::f32>(event.deltaX);
                                 const gsr::f32 dy = static_cast<gsr::f32>(event.deltaY);

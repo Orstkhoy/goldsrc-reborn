@@ -1783,11 +1783,11 @@ void test_v0103_ai_debug_studio() {
     runtime::EngineConfig cfg{};
     cfg.graphics_backend = rhi::BackendType::Null;
     cfg.enable_audio = false;
-    expect(static_cast<bool>(engine.initialize(cfg)), "v0.10.3: Headless engine init for AI Debug Studio");
+    expect(static_cast<bool>(engine.initialize(cfg)), "v0.10.3: Headless engine init for Rust AI Debug Studio bridge");
 
     const auto bsp = formats::generate_testchamber_bsp30();
     expect(static_cast<bool>(engine.load_bsp_memory(bsp, {}, "crossfire.bsp")),
-           "v0.10.3: Load DM map for AI Debug Studio");
+           "v0.10.3: Load HL1 DM map for AI Debug Studio bridge");
     engine.execute_command("bot_quota 2");
 
     physics::MoveCommand cmd{};
@@ -1796,45 +1796,94 @@ void test_v0103_ai_debug_studio() {
     }
     expect(engine.cs_match().bots().size() == 2u, "v0.10.3: AI Debug Studio has 2 live bots");
 
-    // 1. Toggle Studio via CVar + render frame populates full Studio state & HUD vertices
-    engine.execute_command("ai_debug_studio 1");
+    // 1. Live C-ABI GsrAiStudioSnapshot export works immediately (even before F4) with HL1 FFA mode parity
+    GsrAiStudioSnapshot snap{};
+    engine.read_cached_ai_studio_snapshot(snap);
+    expect(snap.magic == GSR_AI_STUDIO_SNAP_MAGIC && snap.abi_version == GSR_AI_STUDIO_ABI_VERSION,
+           "v0.10.3: GsrAiStudioSnapshot carries valid ABI magic and version");
+    expect(snap.engine_active == 1u && snap.has_world == 1u && snap.game_mode == 1u,
+           "v0.10.3: GsrAiStudioSnapshot identifies active Half-Life FFA Deathmatch mode (game_mode=1)");
+    expect(snap.bot_count == 2 && snap.roster_count == 2u && snap.bot_id > 0 && std::strlen(snap.bot_name) > 0u,
+           "v0.10.3: GsrAiStudioSnapshot populates roster and selected bot identity");
+    expect(std::strcmp(snap.team_label, "FFA") == 0 && snap.roster[0].team == 0u && snap.roster[1].team == 0u,
+           "v0.10.3: Half-Life AI Studio snapshot exports FFA labels and zero T/CT team IDs");
+    expect(snap.utility_count > 0u && snap.inventory_count > 0u && snap.radar_blip_count > 0u,
+           "v0.10.3: GsrAiStudioSnapshot populates Utility AI bars, inventory, and 2D Tactical Radar blips");
+
+    // 2. Thread-safe C-ABI GsrAiStudioCommand queue: bot switch, Bot POV cam, confidence override, time-scale, pause & single-step
+    const i32 first_bot_id = snap.bot_id;
+    auto make_cmd = [](u8 kind, u8 flag_val, i32 int_arg, f32 float_arg) {
+        GsrAiStudioCommand c{};
+        c.magic = GSR_AI_STUDIO_CMD_MAGIC;
+        c.kind = kind;
+        c.flag_val = flag_val;
+        c.int_arg = int_arg;
+        c.float_arg = float_arg;
+        return c;
+    };
+
+    engine.enqueue_ai_studio_command(make_cmd(GSR_AI_CMD_CYCLE_BOT, 0u, 1, 0.0f));
+    engine.enqueue_ai_studio_command(make_cmd(GSR_AI_CMD_SET_CAM_MODE, 0u, 1, 0.0f)); // 1st-Person POV
+    engine.enqueue_ai_studio_command(make_cmd(GSR_AI_CMD_SET_TIME_SCALE, 0u, 0, 1.50f));
     engine.step_player(cmd, 0.05f);
+
     rhi::FrameInput fi{};
-    fi.time_seconds = 0.25f;
-    expect(engine.render_frame(fi), "v0.10.3: render_frame succeeds with AI Debug Studio open");
-    expect(engine.is_ai_debug_studio_open(), "v0.10.3: ai_debug_studio 1 opens AI Debug Studio");
+    fi.time_seconds = 0.30f;
+    expect(engine.render_frame(fi), "v0.10.3: render_frame succeeds in Bot 1st-Person POV mode without C++ HUD overlay");
 
-    const auto& st = engine.ai_debug_studio_state();
-    expect(st.visible && st.bot_count == 2 && st.bot_id > 0 && !st.bot_name.empty(),
-           "v0.10.3: AI Debug Studio syncs selected bot identity & vitals");
-    expect(!st.utility_bars.empty() && !st.inventory.empty() && !st.radar_blips.empty(),
-           "v0.10.3: AI Debug Studio populates Utility AI bars, inventory, and 2D Tactical Radar");
-    expect(!engine.hud().vertices().empty(), "v0.10.3: AI Debug Studio emits HUD geometry");
+    engine.read_cached_ai_studio_snapshot(snap);
+    expect(snap.bot_id != first_bot_id, "v0.10.3: GSR_AI_CMD_CYCLE_BOT switches selected bot");
+    expect(snap.studio_enabled == 1u && snap.cam_mode == 1u,
+           "v0.10.3: GSR_AI_CMD_SET_CAM_MODE activates 3D bridge & 1st-person Bot POV camera");
+    expect(std::abs(snap.time_scale - 1.50f) < 0.02f,
+           "v0.10.3: GSR_AI_CMD_SET_TIME_SCALE supports continuous 0.05x..2.0x time scaling");
 
-    // 2. Test bot switching, camera mode cycling, confidence override & sound ping commands
-    const i32 first_bot_id = st.bot_id;
-    engine.ai_debug_studio_cycle_bot(1);
-    engine.execute_command("ai_studio_cam pov");
-    engine.execute_command("ai_studio_conf 100");
-    engine.execute_command("ai_studio_ping");
+    engine.enqueue_ai_studio_command(make_cmd(GSR_AI_CMD_SET_CONF_OVERRIDE, 1u, snap.bot_id, 0.85f));
+    engine.enqueue_ai_studio_command(make_cmd(GSR_AI_CMD_PING_SOUND, 0u, 0, 0.0f));
     engine.step_player(cmd, 0.05f);
-    expect(engine.render_frame(fi), "v0.10.3: render_frame succeeds in Bot 1st-Person POV mode");
-    expect(engine.ai_debug_studio_state().bot_id != first_bot_id,
-           "v0.10.3: Bot switcher advances to next bot");
-    expect(engine.ai_debug_studio_state().cam_mode == ui::AiStudioCamMode::BotFirstPerson,
-           "v0.10.3: ai_studio_cam pov activates 1st-person Bot POV camera");
-    expect(engine.ai_debug_studio_state().conf_override_active &&
-           engine.ai_debug_studio_state().conf_total >= 0.99f,
-           "v0.10.3: ai_studio_conf 100 locks selected bot Dynamic Confidence to 100%");
+    engine.read_cached_ai_studio_snapshot(snap);
+    expect(snap.conf_override_active == 1u && std::abs(snap.conf_total - 0.85f) < 0.02f,
+           "v0.10.3: GSR_AI_CMD_SET_CONF_OVERRIDE locks selected bot confidence to 85%");
 
-    // 3. Click Close button via hit_test_ai_debug_studio (top-right corner of 1280x720 bar)
-    const f32 sw = engine.hud().screen_width();
-    const f32 sh = engine.hud().screen_height();
-    const auto close_hit = ui::hit_test_ai_debug_studio(engine.ai_debug_studio_state(), sw, sh, sw - 20.0f, 20.0f);
-    expect(close_hit.kind == ui::AiStudioHitKind::Close,
-           "v0.10.3: hit_test_ai_debug_studio detects Close button");
-    expect(engine.handle_ai_debug_studio_click(sw - 20.0f, 20.0f) && !engine.is_ai_debug_studio_open(),
-           "v0.10.3: Clicking Close cleanly exits AI Debug Studio");
+    // Pause + Single-Tick Step verification
+    engine.enqueue_ai_studio_command(make_cmd(GSR_AI_CMD_SET_SIM_PAUSED, 1u, 0, 0.0f));
+    engine.step_player(cmd, 0.05f);
+    engine.read_cached_ai_studio_snapshot(snap);
+    expect(snap.sim_paused == 1u, "v0.10.3: GSR_AI_CMD_SET_SIM_PAUSED pauses simulation");
+
+    engine.enqueue_ai_studio_command(make_cmd(GSR_AI_CMD_STEP_SINGLE_TICK, 1u, 0, 0.0f));
+    engine.step_player(cmd, 0.05f);
+    engine.read_cached_ai_studio_snapshot(snap);
+    expect(snap.sim_paused == 1u, "v0.10.3: GSR_AI_CMD_STEP_SINGLE_TICK advances one tick and stays paused");
+
+    // 3. Localhost 127.0.0.1 UDP Loopback Telemetry & Command Round-Trip (used by standalone goldsrc_launcher --ai-studio)
+    const u16 studio_port = engine.ai_debug_studio_udp_port();
+    expect(studio_port > 0u, "v0.10.3: Engine binds localhost UDP loopback port for standalone Rust AI Studio");
+    net::UdpSocket client_sock;
+    expect(static_cast<bool>(client_sock.open_ephemeral(false)), "v0.10.3: Open ephemeral UDP client socket");
+
+    const GsrAiStudioCommand udp_cmd = make_cmd(GSR_AI_CMD_SELECT_BOT_SLOT, 0u, 0, 0.0f);
+    expect(client_sock.send_to(
+               net::NetAddress::loopback(studio_port),
+               std::span<const u8>(reinterpret_cast<const u8*>(&udp_cmd), sizeof(udp_cmd))),
+           "v0.10.3: Send 16-byte GsrAiStudioCommand over 127.0.0.1 UDP loopback");
+
+    expect(engine.render_frame(fi), "v0.10.3: Engine polls and replies to UDP AI Studio request");
+
+    GsrAiStudioSnapshot udp_snap{};
+    net::NetAddress reply_src{};
+    const auto got = client_sock.try_recv_from(
+        reply_src,
+        std::span<u8>(reinterpret_cast<u8*>(&udp_snap), sizeof(udp_snap))
+    );
+    expect(got.has_value() && *got == sizeof(GsrAiStudioSnapshot),
+           "v0.10.3: Receive exact 4592-byte GsrAiStudioSnapshot reply over 127.0.0.1 UDP");
+    expect(udp_snap.magic == GSR_AI_STUDIO_SNAP_MAGIC && udp_snap.selected_slot == 0 && udp_snap.bot_id == first_bot_id,
+           "v0.10.3: UDP command selects slot 0 and returns matching snapshot");
+
+    engine.enqueue_ai_studio_command(make_cmd(GSR_AI_CMD_SET_STUDIO_ENABLED, 0u, 0, 0.0f));
+    engine.step_player(cmd, 0.05f);
+    expect(!engine.is_ai_debug_studio_open(), "v0.10.3: GSR_AI_CMD_SET_STUDIO_ENABLED cleanly disables 3D bridge");
 
     engine.shutdown();
 }

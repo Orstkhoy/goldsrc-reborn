@@ -5,21 +5,19 @@ fn main() {
     println!("cargo:rerun-if-env-changed=GSR_FFI_LIB_DIR");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    if target_os != "windows" {
+    let explicit_dir = env::var("GSR_FFI_LIB_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if target_os != "windows" && explicit_dir.is_none() {
         return;
     }
 
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string());
     let manifest_path = Path::new(&manifest_dir);
 
-    let mut search_dir: Option<PathBuf> = None;
-
-    if let Ok(explicit_dir) = env::var("GSR_FFI_LIB_DIR") {
-        let trimmed = explicit_dir.trim();
-        if !trimmed.is_empty() {
-            search_dir = Some(PathBuf::from(trimmed));
-        }
-    }
+    let mut search_dir: Option<PathBuf> = explicit_dir.map(PathBuf::from);
 
     if search_dir.is_none() {
         let candidates = [
@@ -32,6 +30,8 @@ fn main() {
             let candidate = manifest_path.join(rel);
             if candidate.join("gsr_engine_ffi.lib").exists()
                 || candidate.join("libgsr_engine_ffi.dll.a").exists()
+                || candidate.join("libgsr_engine_ffi.so").exists()
+                || candidate.join("libgsr_engine_ffi.dylib").exists()
             {
                 search_dir = Some(candidate);
                 break;

@@ -45,6 +45,7 @@ public:
     UdpSocket& operator=(UdpSocket&& other) noexcept;
 
     [[nodiscard]] Result<bool> bind(u16 port, bool enable_broadcast = true);
+    [[nodiscard]] Result<bool> bind_loopback(u16 port);
     [[nodiscard]] Result<bool> open_ephemeral(bool enable_broadcast = true);
     void close() noexcept;
 
@@ -59,6 +60,8 @@ public:
     std::optional<std::size_t> try_recv_from(NetAddress& out_src, std::span<u8> buffer) const noexcept;
 
 private:
+    [[nodiscard]] Result<bool> bind_internal(u16 port, u32 bind_ipv4_host, bool enable_broadcast);
+
     std::uintptr_t handle_ = ~static_cast<std::uintptr_t>(0);
     u16 local_port_ = 0;
 };
