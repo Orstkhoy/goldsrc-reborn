@@ -906,8 +906,11 @@ void Engine::register_default_cvars_and_commands() {
         const Vec3 src_g = ai_studio_cam_active_
             ? physics::BspCollisionWorld::yup_to_goldsrc(ai_studio_cam_eye_yup_)
             : player_.origin_goldsrc();
+        const u8 ping_team = (mod_manifest_.kind == formats::ModKind::CounterStrike)
+            ? cs_player_team_
+            : world::kCsTeamNone;
         cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
-            src_g, 0, cs_player_team_, ai::SoundKind::GunshotRifle, 1200.0f, 0.0f
+            src_g, 0, ping_team, ai::SoundKind::GunshotRifle, 1200.0f, 0.0f
         });
         console_.print("AI Studio: Injected test gunshot sound ping at camera.");
     }, "Inject a test sound event at the active camera to test bot hearing");
@@ -923,14 +926,18 @@ void Engine::register_default_cvars_and_commands() {
             console_.print("Bots are disabled in Half-Life single-player campaign maps.");
             return;
         }
-        u8 team = 0u;
+        if (!is_cs && !cs_match_.is_deathmatch_mode()) {
+            cs_match_.set_deathmatch_mode(true);
+        }
+        u8 team = world::kCsTeamNone;
         if (is_cs && args.size() >= 2) {
             const std::string t = formats::to_lower_ascii(args[1]);
             if (t == "t" || t == "1" || t == "terrorist") team = world::kCsTeamT;
             else if (t == "ct" || t == "2" || t == "counter-terrorist") team = world::kCsTeamCT;
         }
         const bool spawn_alive = !is_cs || cs_round_.is_freeze_time() || cs_round_elapsed_s_ < 15.0f || cs_match_.bots().empty();
-        const i32 id = cs_match_.add_bot(team, cs_player_team_, spawn_alive);
+        const u8 local_team = is_cs ? cs_player_team_ : world::kCsTeamNone;
+        const i32 id = cs_match_.add_bot(team, local_team, spawn_alive);
         if (id > 0) {
             const int n = static_cast<int>(cs_match_.bots().size());
             console_.set_cvar("bot_quota", std::to_string(n));
@@ -983,8 +990,9 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_command("bot_knives_only", [this](const std::vector<std::string>&) {
         cs_match_.set_bot_knives_only(true);
         cs_match_.set_bot_pistols_only(false);
-        console_.print("Bots restricted to knives only.");
-    }, "Restrict offline bots to knives only");
+        const bool is_cs = (mod_manifest_.kind == formats::ModKind::CounterStrike);
+        console_.print(is_cs ? "Bots restricted to knives only." : "Bots restricted to crowbars only.");
+    }, "Restrict offline bots to melee only (CS: knives, HL1 DM: crowbars)");
 
     console_.register_command("bot_pistols_only", [this](const std::vector<std::string>&) {
         cs_match_.set_bot_knives_only(false);

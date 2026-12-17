@@ -209,7 +209,8 @@ f32 input_low_confidence_or_ehp(const UtilityContext& ctx) noexcept {
 }
 
 f32 input_weapon_scavenge_need(const UtilityContext& ctx) noexcept {
-    return std::clamp(std::max(ctx.weapon_need, 1.0f - ctx.ammo_norm) * 0.75f + 0.25f, 0.0f, 1.0f);
+    const f32 raw_need = std::max(ctx.weapon_need, (1.0f - ctx.ammo_norm) * 0.90f);
+    return std::clamp(raw_need, 0.0f, 1.0f);
 }
 
 f32 input_safe_distance(const UtilityContext& ctx) noexcept {

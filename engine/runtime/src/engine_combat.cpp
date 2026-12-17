@@ -941,12 +941,16 @@ void Engine::step_sparks_and_decals(f32 dt) {
             : -1;
 
         if (draw_paths && !cs_match_.bots().empty()) {
+            const bool is_cs_dbg = (mod_manifest_.kind == formats::ModKind::CounterStrike) && !cs_match_.is_deathmatch_mode();
             for (const auto& b : cs_match_.bots()) {
                 if (!b.alive) continue;
                 const bool is_sel = (studio_sel_id >= 0 && b.id == studio_sel_id);
-                const f32 tr = is_sel ? 1.0f : ((b.team == world::kCsTeamT) ? 1.0f : 0.25f);
-                const f32 tg = is_sel ? 0.86f : ((b.team == world::kCsTeamT) ? 0.35f : 0.75f);
-                const f32 tb = is_sel ? 0.16f : ((b.team == world::kCsTeamT) ? 0.20f : 1.0f);
+                const f32 ffa_r = ((b.id & 1) == 0) ? 0.96f : 0.20f;
+                const f32 ffa_g = ((b.id & 1) == 0) ? 0.62f : 0.90f;
+                const f32 ffa_b = ((b.id & 1) == 0) ? 0.14f : 0.72f;
+                const f32 tr = is_sel ? 1.0f : (is_cs_dbg ? ((b.team == world::kCsTeamT) ? 1.0f : 0.25f) : ffa_r);
+                const f32 tg = is_sel ? 0.86f : (is_cs_dbg ? ((b.team == world::kCsTeamT) ? 0.35f : 0.75f) : ffa_g);
+                const f32 tb = is_sel ? 0.16f : (is_cs_dbg ? ((b.team == world::kCsTeamT) ? 0.20f : 1.0f) : ffa_b);
 
                 // Overhead status beacon (Red=COMBAT, Orange=STUCK, Gold=SELECTED/COALITION, TeamColor=NAV)
                 {

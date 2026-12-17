@@ -60,6 +60,15 @@ inline constexpr std::array<const char*, 32> kBotRosterNames = {{
     "Rogue", "Titan", "Wraith", "Zero"
 }};
 
+inline constexpr std::array<const char*, 24> kHlDmBotRosterNames = {{
+    "Freeman", "Calhoun", "Shephard", "Cross",
+    "Green", "Kleiner", "Eli", "Magnusson",
+    "Rosenberg", "Keller", "Colette", "Gina",
+    "Sharpe", "Miller", "Lambda", "SectorC",
+    "BlackMesa", "Anomalous", "Recon", "HEV_MarkIV",
+    "XenRunner", "TauCore", "Crossfire", "Stalkyard"
+}};
+
 inline constexpr std::array<const char*, 5> kHostageSounds = {{
     "hostage/hos1.wav",
     "hostage/hos2.wav",
