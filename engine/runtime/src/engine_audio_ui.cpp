@@ -362,7 +362,7 @@ void Engine::buy_menu_move(int delta) noexcept {
         }
         n = std::max(1, count + 1); // +1 for 0. Back
     } else if (buy_menu_category_ == 8) {
-        n = (cs_player_team_ == 2) ? 8 : 6; // CT: 7 items + Back; T: 5 items + Back
+        n = (cs_player_team_ == 2) ? 9 : 7; // CT: 8 items + Back; T: 6 items + Back
     }
     buy_menu_selected_ = (buy_menu_selected_ + delta + n) % n;
 }
@@ -480,6 +480,15 @@ bool Engine::buy_menu_select_number(int num) {
             play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
             return true;
         }
+        const int nvg_slot = (cs_player_team_ == 2) ? 8 : 6;
+        if (num == nvg_slot && !cs_has_nightvision_ && mod_arsenal_.money() >= 1250) {
+            mod_arsenal_.set_money(mod_arsenal_.money() - 1250);
+            cs_has_nightvision_ = true;
+            last_bought_nvgs_ = true;
+            buy_menu_open_ = false;
+            play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
+            return true;
+        }
         play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
         return false;
     }
@@ -515,7 +524,7 @@ bool Engine::buy_menu_confirm() {
         return buy_menu_select_number(buy_menu_selected_ + 1);
     }
     if (buy_menu_category_ == 8) {
-        const int eq_count = (cs_player_team_ == 2) ? 7 : 5;
+        const int eq_count = (cs_player_team_ == 2) ? 8 : 6;
         if (buy_menu_selected_ >= eq_count) return buy_menu_select_number(0);
         return buy_menu_select_number(buy_menu_selected_ + 1);
     }
@@ -588,6 +597,8 @@ void Engine::team_menu_select(int option) {
         }
         cs_has_helmet_ = false;
         cs_has_defuse_kit_ = false;
+        cs_has_nightvision_ = false;
+        cs_nightvision_on_ = false;
         const bool prev_god = god_mode_;
         god_mode_ = false;
         apply_damage(10000.0f, true);
@@ -602,6 +613,8 @@ void Engine::team_menu_select(int option) {
     }
     cs_has_helmet_ = false;
     cs_has_defuse_kit_ = false;
+    cs_has_nightvision_ = false;
+    cs_nightvision_on_ = false;
     mod_arsenal_.reset_loadout(cs_player_team_);
     upload_active_viewmodel();
     play_ui_sound(true);

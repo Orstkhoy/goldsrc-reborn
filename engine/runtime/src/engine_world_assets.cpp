@@ -251,6 +251,7 @@ void Engine::update_animated_studios(f32 time_seconds) {
 
 
 void Engine::refresh_mod_from_assets() {
+    load_surface_materials();
     std::vector<std::string> v_mdls;
     std::vector<std::string> weapon_txts;
     std::vector<std::string> wavs;

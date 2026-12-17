@@ -503,11 +503,20 @@ void CsMatchSystem::step_player_c4(
         bomb_.plant_progress = 0.0f;
     }
 
-    // 2. Counter-Terrorist defusal logic
+    // 2. Counter-Terrorist defusal logic (requires ground footing, <= 96u range, and unobstructed Hull-0 LOS to C4)
+    bool has_c4_los = true;
+    if (bomb_.c4_planted && col != nullptr && col->valid()) {
+        const Vec3 defuser_eye{player_pos_g.x, player_pos_g.y, player_pos_g.z + 16.0f};
+        const Vec3 c4_target{bomb_.c4_pos_g.x, bomb_.c4_pos_g.y, bomb_.c4_pos_g.z + 4.0f};
+        const auto los_tr = col->trace_hull(defuser_eye, c4_target, 0u);
+        has_c4_los = (!los_tr.all_solid && los_tr.fraction >= 0.97f);
+    }
     const bool can_defuse = (player_team == kCsTeamCT) &&
                             bomb_.c4_planted &&
                             holding_use &&
-                            (vec_dist(player_pos_g, bomb_.c4_pos_g) <= kC4DefuseRange);
+                            on_ground &&
+                            (vec_dist(player_pos_g, bomb_.c4_pos_g) <= kC4DefuseRange) &&
+                            has_c4_los;
     if (can_defuse) {
         if (!bomb_.defusing_active) {
             bomb_.defusing_active = true;

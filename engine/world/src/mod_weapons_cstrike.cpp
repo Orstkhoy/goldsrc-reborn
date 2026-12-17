@@ -12,7 +12,71 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
     std::vector<DynamicWeaponDef> catalog;
     catalog.reserve(29u);
 
+    auto populate_cs16_ballistics = [](DynamicWeaponDef& d) {
+        if (d.melee || d.is_grenade || d.is_c4 || d.classname == "weapon_shield") {
+            d.penetration_power = 0u;
+            d.penetration_distance = 0.0f;
+            d.crouch_spread_scale = 1.0f;
+            return;
+        }
+        if (d.classname == "weapon_awp") {
+            d.penetration_power = 3u;
+            d.penetration_distance = 96.0f;
+            d.crouch_spread_scale = 0.55f;
+            d.kickback = {4.2f, 0.45f, 0.50f, 0.10f, 9.0f, 2.5f, 4u};
+        } else if (d.classname == "weapon_ak47") {
+            d.penetration_power = 2u;
+            d.penetration_distance = 64.0f;
+            d.crouch_spread_scale = 0.62f;
+            d.kickback = {0.95f, 0.35f, 0.275f, 0.045f, 4.75f, 2.75f, 7u};
+        } else if (d.classname == "weapon_m4a1") {
+            d.penetration_power = 2u;
+            d.penetration_distance = 56.0f;
+            d.crouch_spread_scale = 0.60f;
+            d.kickback = {0.65f, 0.30f, 0.225f, 0.035f, 3.75f, 2.25f, 7u};
+        } else if (d.classname == "weapon_deagle") {
+            d.penetration_power = 2u;
+            d.penetration_distance = 64.0f;
+            d.crouch_spread_scale = 0.55f;
+            d.kickback = {2.25f, 0.35f, 0.45f, 0.08f, 6.0f, 2.2f, 4u};
+        } else if (d.classname == "weapon_g3sg1" || d.classname == "weapon_sg550" || d.classname == "weapon_scout") {
+            d.penetration_power = 2u;
+            d.penetration_distance = 64.0f;
+            d.crouch_spread_scale = 0.58f;
+            d.kickback = {1.65f, 0.32f, 0.32f, 0.05f, 5.5f, 2.2f, 5u};
+        } else if (d.classname == "weapon_aug" || d.classname == "weapon_sg552" ||
+                   d.classname == "weapon_famas" || d.classname == "weapon_galil") {
+            d.penetration_power = 2u;
+            d.penetration_distance = 56.0f;
+            d.crouch_spread_scale = 0.62f;
+            d.kickback = {0.72f, 0.30f, 0.24f, 0.038f, 4.1f, 2.4f, 7u};
+        } else if (d.classname == "weapon_m249") {
+            d.penetration_power = 2u;
+            d.penetration_distance = 64.0f;
+            d.crouch_spread_scale = 0.58f;
+            d.kickback = {0.90f, 0.38f, 0.28f, 0.055f, 5.2f, 3.1f, 6u};
+        } else if (d.classname == "weapon_m3" || d.classname == "weapon_xm1014") {
+            d.penetration_power = 0u;
+            d.penetration_distance = 0.0f;
+            d.crouch_spread_scale = 0.85f;
+            d.kickback = {2.8f, 0.40f, 0.35f, 0.06f, 6.5f, 2.4f, 4u};
+        } else if (d.hud_slot == 1u) {
+            // SMGs (MP5, P90, UMP-45, MAC-10, TMP)
+            d.penetration_power = 1u;
+            d.penetration_distance = 36.0f;
+            d.crouch_spread_scale = 0.68f;
+            d.kickback = {0.42f, 0.22f, 0.16f, 0.028f, 3.1f, 1.85f, 8u};
+        } else {
+            // Sidearms (USP, Glock-18, P228, Five-SeveN, Dual Elites)
+            d.penetration_power = 1u;
+            d.penetration_distance = 32.0f;
+            d.crouch_spread_scale = 0.60f;
+            d.kickback = {0.55f, 0.20f, 0.20f, 0.03f, 3.2f, 1.6f, 5u};
+        }
+    };
+
     auto add = [&](DynamicWeaponDef def) {
+        populate_cs16_ballistics(def);
         def.id = static_cast<u32>(catalog.size());
         catalog.push_back(std::move(def));
     };

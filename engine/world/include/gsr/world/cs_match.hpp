@@ -362,6 +362,9 @@ struct CsRaycastHit {
     bool is_hostage = false;
     i32 target_id = -1; // Bot id when !is_hostage, hostage index when is_hostage
     bool headshot = false;
+    i32 hitgroup = 0;            // formats::kHitGroupHead / Chest / Stomach / LeftArm..RightLeg
+    f32 damage_multiplier = 1.0f; // Authentic GoldSrc hitgroup multiplier (4.0x head, 1.25x stomach, 0.75x limbs)
+    f32 target_yaw_rad = 0.0f;   // Victim facing yaw in GoldSrc space (for CS 1.6 knife 3x backstab check)
     f32 fraction = 1.0f;
     Vec3 hit_pos_g{};
 };

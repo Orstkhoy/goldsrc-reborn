@@ -48,6 +48,10 @@ void ModArsenal::configure(ModProfile profile, std::vector<DynamicWeaponDef> cat
     silencer_target_state_ = false;
     muzzle_flash_timer_ = 0.0f;
     recoil_kick_ = 0.0f;
+    punch_angle_deg_ = {0.0f, 0.0f};
+    shots_fired_ = 0;
+    kick_dir_ = 1;
+    grenade_pin_pulled_ = false;
     bob_phase_ = 0.0f;
     bob_amp_ = 0.0f;
     anim_time_ = 0.0f;
@@ -71,6 +75,10 @@ void ModArsenal::reset_loadout(u8 team) {
     silencer_target_state_ = false;
     muzzle_flash_timer_ = 0.0f;
     recoil_kick_ = 0.0f;
+    punch_angle_deg_ = {0.0f, 0.0f};
+    shots_fired_ = 0;
+    kick_dir_ = 1;
+    grenade_pin_pulled_ = false;
     bob_phase_ = 0.0f;
     bob_amp_ = 0.0f;
     anim_time_ = 0.0f;
@@ -101,7 +109,6 @@ void ModArsenal::reset_loadout(u8 team) {
         return;
     }
 
-    // GenericGoldSrc / HalfLife: grant all discovered weapons
     u32 preferred = kInvalidIndex;
     for (std::size_t i = 0; i < catalog_.size(); ++i) {
         const DynamicWeaponDef& def = catalog_[i];
@@ -200,6 +207,8 @@ bool ModArsenal::select_by_index(u32 idx) {
     fire_cooldown_ = 0.25f;
     muzzle_flash_timer_ = 0.0f;
     recoil_kick_ = 0.0f;
+    shots_fired_ = 0;
+    grenade_pin_pulled_ = false;
     anim_state_ = ModAnimState::Draw;
     anim_time_ = 0.0f;
     zoom_stage_ = 0u;
@@ -222,7 +231,6 @@ bool ModArsenal::select_slot(u8 hud_slot) {
         return false;
     }
 
-    // If active weapon is already in this HUD slot, cycle to the next owned weapon in that slot
     for (std::size_t i = 0; i < candidates.size(); ++i) {
         if (candidates[i] == active_index_) {
             const u32 next = candidates[(i + 1u) % candidates.size()];
@@ -271,9 +279,10 @@ bool ModArsenal::remove_weapon(std::string_view classname) {
         burst_remaining_ = 0;
         burst_timer_ = 0.0f;
         fire_cooldown_ = 0.0f;
+        shots_fired_ = 0;
+        grenade_pin_pulled_ = false;
         zoom_stage_ = 0u;
         active_index_ = kInvalidIndex;
-        // Prefer primary (slot 1), then pistol (slot 2), then knife (slot 3), then any owned
         for (u8 pref_slot : {u8{1}, u8{2}, u8{3}, u8{4}, u8{5}}) {
             for (u32 i = 0; i < catalog_.size(); ++i) {
                 if (slots_[i].owned && catalog_[i].hud_slot == pref_slot) {
@@ -294,7 +303,6 @@ bool ModArsenal::drop_active() {
         return false;
     }
     const DynamicWeaponDef& def = catalog_[active_index_];
-    // In CS 1.6 you cannot drop the Knife or Grenades (Primary, Pistol, and C4 can be dropped)
     if (def.melee || def.is_grenade) {
         return false;
     }
@@ -309,7 +317,6 @@ bool ModArsenal::drop_active() {
         last_active_index_ = kInvalidIndex;
     }
 
-    // Auto-select best remaining weapon: Primary -> Pistol -> Knife -> any owned
     static constexpr std::array<u8, 5> kPrioritySlots = {1u, 2u, 3u, 4u, 5u};
     for (const u8 slot_num : kPrioritySlots) {
         for (std::size_t i = 0; i < catalog_.size(); ++i) {
@@ -327,13 +334,18 @@ f32 ModArsenal::compute_spread(
     const DynamicWeaponDef& def,
     const ModWeaponSlotState& slot,
     f32 move_speed_ups,
-    bool on_ground
+    bool on_ground,
+    bool crouching
 ) const noexcept {
     const f32 speed_factor = std::clamp(move_speed_ups / 250.0f, 0.0f, 1.25f);
     f32 spread = def.base_spread
                  + speed_factor * def.move_spread
                  + (on_ground ? 0.0f : def.air_spread)
-                 + recoil_kick_ * 0.45f;
+                 + recoil_kick_ * 0.45f
+                 + static_cast<f32>(std::min(shots_fired_, 12)) * (def.base_spread * 0.16f);
+    if (crouching && on_ground) {
+        spread *= std::clamp(def.crouch_spread_scale, 0.25f, 1.0f);
+    }
     if (zoom_stage_ > 0u) {
         spread *= (zoom_stage_ == 2u) ? 0.15f : 0.30f;
     }
@@ -341,6 +353,71 @@ f32 ModArsenal::compute_spread(
         spread *= 0.85f;
     }
     return std::max(0.0f, spread);
+}
+
+void ModArsenal::drop_punch_angle(f32 dt) noexcept {
+    // Authentic GoldSrc PM_DropPunchAngle spring decay (pm_shared.c:1158):
+    // len -= (10.0 + len * 0.5) * frametime
+    const f32 len = std::sqrt(
+        punch_angle_deg_.x * punch_angle_deg_.x +
+        punch_angle_deg_.y * punch_angle_deg_.y
+    );
+    if (len <= 1e-4f) {
+        punch_angle_deg_ = {0.0f, 0.0f};
+        return;
+    }
+    const f32 next_len = std::max(0.0f, len - (10.0f + len * 0.5f) * dt);
+    const f32 scale = next_len / len;
+    punch_angle_deg_.x *= scale;
+    punch_angle_deg_.y *= scale;
+}
+
+void ModArsenal::apply_kickback(
+    const DynamicWeaponDef& def,
+    bool silenced,
+    f32 move_speed_ups,
+    bool on_ground,
+    bool crouching
+) noexcept {
+    if (def.melee || def.is_grenade || def.is_c4) {
+        return;
+    }
+    const KickBackParams& kb = def.kickback;
+    f32 stance_mult = 1.0f;
+    if (!on_ground) {
+        stance_mult = 1.65f;
+    } else if (crouching) {
+        stance_mult = 0.72f;
+    } else if (move_speed_ups > 90.0f) {
+        stance_mult = 1.22f;
+    }
+    if (silenced) {
+        stance_mult *= 0.88f;
+    }
+
+    const int n = shots_fired_;
+    f32 up_kick = kb.up_base;
+    f32 lat_kick = kb.lateral_base;
+    if (n > 1) {
+        up_kick += static_cast<f32>(n - 1) * kb.up_modifier;
+        lat_kick += static_cast<f32>(n - 1) * kb.lateral_modifier;
+    }
+    up_kick *= stance_mult;
+    lat_kick *= stance_mult;
+
+    punch_angle_deg_.x = std::min(kb.up_max * stance_mult, punch_angle_deg_.x + up_kick);
+    punch_angle_deg_.y = std::clamp(
+        punch_angle_deg_.y + static_cast<f32>(kick_dir_) * lat_kick,
+        -kb.lateral_max * stance_mult,
+         kb.lateral_max * stance_mult
+    );
+
+    // CS 1.6 horizontal spray direction flip: 1 / (direction_change + 1) chance per shot
+    kick_rng_ = kick_rng_ * 1664525u + 1013904223u;
+    const u32 mod_div = static_cast<u32>(kb.direction_change) + 1u;
+    if (((kick_rng_ >> 16u) % mod_div) == 0u) {
+        kick_dir_ = -kick_dir_;
+    }
 }
 
 bool ModArsenal::step(
@@ -351,7 +428,8 @@ bool ModArsenal::step(
     bool on_ground,
     f32 dt,
     ModFireEvent& out_fire,
-    std::string& out_aux_sound
+    std::string& out_aux_sound,
+    bool crouching
 ) {
     if (!std::isfinite(dt) || dt < 0.0f) {
         dt = 0.0f;
@@ -369,7 +447,11 @@ bool ModArsenal::step(
     prev_fire_ = fire_pressed;
     prev_alt_fire_ = alt_fire_pressed;
 
+    drop_punch_angle(dt);
+
     if (active_index_ >= catalog_.size() || !slots_[active_index_].owned) {
+        shots_fired_ = 0;
+        grenade_pin_pulled_ = false;
         return false;
     }
 
@@ -381,6 +463,10 @@ bool ModArsenal::step(
     fire_cooldown_ = std::max(0.0f, fire_cooldown_ - dt);
     muzzle_flash_timer_ = std::max(0.0f, muzzle_flash_timer_ - dt);
     recoil_kick_ = std::max(0.0f, recoil_kick_ - dt * 0.30f);
+
+    if (!fire_pressed && fire_cooldown_ <= 0.0f && burst_remaining_ == 0 && shots_fired_ > 0) {
+        shots_fired_ = 0;
+    }
 
     // Classic GoldSrc walk bobbing
     const f32 target_amp = (on_ground && move_speed_ups > 20.0f)
@@ -400,8 +486,16 @@ bool ModArsenal::step(
     }
 
     // Update dynamic CS crosshair gap in pixels
-    const f32 live_spread = compute_spread(def, slot, move_speed_ups, on_ground);
-    const f32 target_gap = std::clamp(4.0f + live_spread * 165.0f + recoil_kick_ * 65.0f, 4.0f, 36.0f);
+    const f32 live_spread = compute_spread(def, slot, move_speed_ups, on_ground, crouching);
+    const f32 punch_mag = std::sqrt(
+        punch_angle_deg_.x * punch_angle_deg_.x +
+        punch_angle_deg_.y * punch_angle_deg_.y
+    );
+    const f32 target_gap = std::clamp(
+        4.0f + live_spread * 165.0f + recoil_kick_ * 55.0f + punch_mag * 2.2f,
+        4.0f,
+        36.0f
+    );
     crosshair_gap_ += (target_gap - crosshair_gap_) * (1.0f - std::exp(-16.0f * dt));
 
     // 1. Silencer attach/detach transition
@@ -425,6 +519,7 @@ bool ModArsenal::step(
             const int take = std::min(need, slot.reserve);
             slot.clip += take;
             slot.reserve -= take;
+            shots_fired_ = 0;
             anim_state_ = ModAnimState::Idle;
             anim_time_ = 0.0f;
         }
@@ -438,6 +533,7 @@ bool ModArsenal::step(
             if (uses_clip && slot.clip > 0) {
                 --slot.clip;
                 --burst_remaining_;
+                ++shots_fired_;
                 burst_timer_ = (burst_remaining_ > 0) ? 0.06f : 0.0f;
                 if (burst_remaining_ == 0) {
                     fire_cooldown_ = 0.34f;
@@ -456,17 +552,59 @@ bool ModArsenal::step(
                 out_fire.pellets = def.pellets;
                 out_fire.damage = def.damage;
                 out_fire.armor_penetration = def.armor_penetration;
-                out_fire.spread = compute_spread(def, slot, move_speed_ups, on_ground) * 1.25f;
+                out_fire.spread = compute_spread(def, slot, move_speed_ups, on_ground, crouching) * 1.25f;
                 out_fire.range = def.range;
                 out_fire.recoil_kick = def.recoil_kick * 1.15f;
+                out_fire.penetration_power = def.penetration_power;
+                out_fire.penetration_distance = def.penetration_distance;
+                out_fire.punch_angle_deg = punch_angle_deg_;
                 out_fire.fire_sound = def.fire_sound;
                 out_fire.hit_sound = def.hit_sound;
+                apply_kickback(def, slot.silenced, move_speed_ups, on_ground, crouching);
                 return true;
             }
             burst_remaining_ = 0;
             burst_timer_ = 0.0f;
         }
         return false;
+    }
+
+    // 3b. CS 1.6 Grenade Pin-Pull Hold-and-Release:
+    // Holding fire pulls the pin and primes the grenade; releasing fire throws it!
+    if (def.is_grenade && grenade_pin_pulled_) {
+        if (fire_pressed) {
+            return false;
+        }
+        grenade_pin_pulled_ = false;
+        if (slot.reserve <= 0) {
+            return false;
+        }
+        --slot.reserve;
+        fire_cooldown_ = def.fire_interval;
+        recoil_kick_ = std::min(0.18f, recoil_kick_ + def.recoil_kick);
+        anim_state_ = ModAnimState::Attack;
+        anim_time_ = 0.0f;
+
+        out_fire.weapon_id = def.id;
+        out_fire.classname = def.classname;
+        out_fire.melee = false;
+        out_fire.is_alt_fire = false;
+        out_fire.silenced = false;
+        out_fire.is_grenade = true;
+        out_fire.pellets = 1;
+        out_fire.damage = def.damage;
+        out_fire.armor_penetration = def.armor_penetration;
+        out_fire.spread = compute_spread(def, slot, move_speed_ups, on_ground, crouching);
+        out_fire.range = def.range;
+        out_fire.recoil_kick = def.recoil_kick;
+        out_fire.fire_sound = def.fire_sound;
+        out_fire.hit_sound = def.hit_sound;
+
+        if (slot.reserve <= 0) {
+            slot.owned = false;
+            cycle_weapon(1);
+        }
+        return true;
     }
 
     // 4. Start manual reload or auto-reload on empty clip
@@ -477,6 +615,7 @@ bool ModArsenal::step(
         reload_timer_ = def.reload_time;
         zoom_stage_ = 0u;
         burst_remaining_ = 0;
+        shots_fired_ = 0;
         anim_state_ = ModAnimState::Reload;
         anim_time_ = 0.0f;
         out_aux_sound = def.reload_sound.empty() ? "sound/weapons/reload1.wav" : def.reload_sound;
@@ -487,6 +626,7 @@ bool ModArsenal::step(
     if ((anim_state_ == ModAnimState::Attack ||
          anim_state_ == ModAnimState::AttackAlt ||
          anim_state_ == ModAnimState::Draw) &&
+        !grenade_pin_pulled_ &&
         fire_cooldown_ <= 0.0f && anim_time_ > 0.35f) {
         anim_state_ = ModAnimState::Idle;
         anim_time_ = 0.0f;
@@ -550,7 +690,7 @@ bool ModArsenal::step(
                     out_fire.silenced = false;
                     out_fire.is_grenade = false;
                     out_fire.pellets = 1;
-                    out_fire.damage = 65.0f;
+                    out_fire.damage = 65.0f; // 195.0f on backstab (evaluated by ballistics against target forward!)
                     out_fire.armor_penetration = def.armor_penetration;
                     out_fire.spread = 0.0f;
                     out_fire.range = def.range;
@@ -565,6 +705,7 @@ bool ModArsenal::step(
                 if (uses_clip && fire_cooldown_ <= 0.0f && slot.clip > 0) {
                     const int shells = std::min(2, slot.clip);
                     slot.clip -= shells;
+                    ++shots_fired_;
                     fire_cooldown_ = def.fire_interval * (shells == 2 ? 1.65f : 1.0f);
                     muzzle_flash_timer_ = 0.08f;
                     recoil_kick_ = std::min(0.18f, recoil_kick_ + def.recoil_kick * 1.5f);
@@ -580,11 +721,15 @@ bool ModArsenal::step(
                     out_fire.pellets = def.pellets * shells;
                     out_fire.damage = def.damage;
                     out_fire.armor_penetration = def.armor_penetration;
-                    out_fire.spread = compute_spread(def, slot, move_speed_ups, on_ground) * 1.35f;
+                    out_fire.spread = compute_spread(def, slot, move_speed_ups, on_ground, crouching) * 1.35f;
                     out_fire.range = def.range;
                     out_fire.recoil_kick = def.recoil_kick * 1.5f;
+                    out_fire.penetration_power = def.penetration_power;
+                    out_fire.penetration_distance = def.penetration_distance;
+                    out_fire.punch_angle_deg = punch_angle_deg_;
                     out_fire.fire_sound = def.fire_sound;
                     out_fire.hit_sound = def.hit_sound;
+                    apply_kickback(def, slot.silenced, move_speed_ups, on_ground, crouching);
                     return true;
                 }
                 break;
@@ -599,42 +744,20 @@ bool ModArsenal::step(
         return false;
     }
 
-    // C4 does not fire hitscan shots
     if (def.is_c4) {
         return false;
     }
 
-    // 7. Grenade throw
+    // 7. Grenade pin-pull initiation (holds primed while fire_pressed, throws on release above)
     if (def.is_grenade) {
-        if (!fire_just_pressed || slot.reserve <= 0) {
+        if (!fire_pressed || slot.reserve <= 0) {
             return false;
         }
-        --slot.reserve;
-        fire_cooldown_ = def.fire_interval;
-        recoil_kick_ = std::min(0.18f, recoil_kick_ + def.recoil_kick);
-        anim_state_ = ModAnimState::Attack;
+        grenade_pin_pulled_ = true;
+        anim_state_ = ModAnimState::Draw;
         anim_time_ = 0.0f;
-
-        out_fire.weapon_id = def.id;
-        out_fire.classname = def.classname;
-        out_fire.melee = false;
-        out_fire.is_alt_fire = false;
-        out_fire.silenced = false;
-        out_fire.is_grenade = true;
-        out_fire.pellets = 1;
-        out_fire.damage = def.damage;
-        out_fire.armor_penetration = def.armor_penetration;
-        out_fire.spread = compute_spread(def, slot, move_speed_ups, on_ground);
-        out_fire.range = def.range;
-        out_fire.recoil_kick = def.recoil_kick;
-        out_fire.fire_sound = def.fire_sound;
-        out_fire.hit_sound = def.hit_sound;
-
-        if (slot.reserve <= 0) {
-            slot.owned = false;
-            cycle_weapon(1);
-        }
-        return true;
+        out_aux_sound = "sound/weapons/pinpull.wav";
+        return false;
     }
 
     // 8. Primary fire (melee, semi-auto, full-auto, or burst-mode)
@@ -653,6 +776,7 @@ bool ModArsenal::step(
 
     if (uses_clip) {
         --slot.clip;
+        ++shots_fired_;
         if (!slot.silenced) {
             muzzle_flash_timer_ = 0.055f;
         }
@@ -681,13 +805,18 @@ bool ModArsenal::step(
     out_fire.pellets = def.pellets;
     out_fire.damage = slot.silenced ? (def.damage * 0.92f) : def.damage;
     out_fire.armor_penetration = def.armor_penetration;
-    out_fire.spread = compute_spread(def, slot, move_speed_ups, on_ground);
+    out_fire.spread = compute_spread(def, slot, move_speed_ups, on_ground, crouching);
     out_fire.range = def.range;
     out_fire.recoil_kick = effective_recoil;
+    out_fire.penetration_power = def.melee ? 0u : def.penetration_power;
+    out_fire.penetration_distance = def.melee ? 0.0f : def.penetration_distance;
+    out_fire.punch_angle_deg = punch_angle_deg_;
     out_fire.fire_sound = (slot.silenced && !def.fire_silenced_sound.empty())
                               ? def.fire_silenced_sound
                               : def.fire_sound;
     out_fire.hit_sound = def.hit_sound;
+
+    apply_kickback(def, slot.silenced, move_speed_ups, on_ground, crouching);
 
     // Bolt-action snipers (AWP / Scout) unscope after firing
     if (def.alt_mode == WeaponAltMode::DualZoom && !def.automatic) {
@@ -727,7 +856,6 @@ bool ModArsenal::buy_weapon(std::string_view classname, u8 team) {
         return false;
     }
 
-    // In CS 1.6, buying a new Primary (slot 1) or Pistol (slot 2) replaces the previous weapon in that slot
     if (profile_ == ModProfile::CounterStrike && (def.hud_slot == 1u || def.hud_slot == 2u)) {
         for (std::size_t i = 0; i < catalog_.size(); ++i) {
             if (static_cast<u32>(i) != idx && catalog_[i].hud_slot == def.hud_slot) {
@@ -899,18 +1027,28 @@ void CsRoundManager::reset() {
     last_event_ = CsRoundStepEvent{};
 }
 
-void CsRoundManager::end_round(bool ct_won, std::string_view banner) {
+void CsRoundManager::end_round(bool ct_won, std::string_view banner, CsRoundEndReason reason) {
+    const bool was_bomb_planted = state_.bomb_planted;
     int ct_award = 0;
     int t_award = 0;
     if (ct_won) {
         ++state_.ct_score;
-        ct_award = kWinMoneyAward;
+        if (reason == CsRoundEndReason::BombDefused) {
+            ct_award = kBombWinMoneyAward;
+        } else if (reason == CsRoundEndReason::AllHostagesRescued) {
+            ct_award = kHostageWinMoneyAward;
+        } else {
+            ct_award = kWinMoneyAward;
+        }
         t_award = kLossBaseAward + kLossStreakStep * std::min(t_loss_streak_, kMaxLossStreak);
+        if (was_bomb_planted || reason == CsRoundEndReason::BombDefused) {
+            t_award += kBombPlantedTeamBonus;
+        }
         ct_loss_streak_ = 0;
         t_loss_streak_ = std::min(t_loss_streak_ + 1, kMaxLossStreak);
     } else {
         ++state_.t_score;
-        t_award = kWinMoneyAward;
+        t_award = (reason == CsRoundEndReason::TargetBombed) ? kBombWinMoneyAward : kWinMoneyAward;
         ct_award = kLossBaseAward + kLossStreakStep * std::min(ct_loss_streak_, kMaxLossStreak);
         t_loss_streak_ = 0;
         ct_loss_streak_ = std::min(ct_loss_streak_ + 1, kMaxLossStreak);
@@ -925,6 +1063,7 @@ void CsRoundManager::end_round(bool ct_won, std::string_view banner) {
     last_event_.phase_changed = true;
     last_event_.round_ended = true;
     last_event_.ct_won = ct_won;
+    last_event_.reason = reason;
     last_event_.ct_money_award = ct_award;
     last_event_.t_money_award = t_award;
     last_event_.banner = state_.winner_banner;
@@ -964,18 +1103,18 @@ bool CsRoundManager::step(f32 dt, bool ct_alive, bool t_alive, bool is_hostage_m
         }
         case CsRoundPhase::Live: {
             if (!t_alive) {
-                end_round(true, "Counter-Terrorists Win!");
+                end_round(true, "Counter-Terrorists Win!", CsRoundEndReason::Elimination);
                 return true;
             }
             if (!ct_alive) {
-                end_round(false, "Terrorists Win!");
+                end_round(false, "Terrorists Win!", CsRoundEndReason::Elimination);
                 return true;
             }
             if (state_.phase_timer_s <= 0.0f) {
                 if (is_hostage_map) {
-                    end_round(false, "Hostages Have Not Been Rescued!");
+                    end_round(false, "Hostages Have Not Been Rescued!", CsRoundEndReason::TimeExpiredHostageMap);
                 } else {
-                    end_round(true, "Counter-Terrorists Win! (Time Expired)");
+                    end_round(true, "Counter-Terrorists Win! (Time Expired)", CsRoundEndReason::TimeExpiredBombMap);
                 }
                 return true;
             }
@@ -983,11 +1122,11 @@ bool CsRoundManager::step(f32 dt, bool ct_alive, bool t_alive, bool is_hostage_m
         }
         case CsRoundPhase::BombPlanted: {
             if (!ct_alive) {
-                end_round(false, "Terrorists Win!");
+                end_round(false, "Terrorists Win!", CsRoundEndReason::Elimination);
                 return true;
             }
             if (state_.phase_timer_s <= 0.0f) {
-                end_round(false, "Terrorists Win! (Target Bombed)");
+                end_round(false, "Terrorists Win! (Target Bombed)", CsRoundEndReason::TargetBombed);
                 return true;
             }
             return false;
@@ -1018,15 +1157,15 @@ bool CsRoundManager::defuse_bomb() {
     if (state_.phase != CsRoundPhase::BombPlanted || !state_.bomb_planted) {
         return false;
     }
-    end_round(true, "Counter-Terrorists Win! (Bomb Defused)");
+    end_round(true, "Counter-Terrorists Win! (Bomb Defused)", CsRoundEndReason::BombDefused);
     return true;
 }
 
-bool CsRoundManager::force_round_end(bool ct_won, std::string_view banner) {
+bool CsRoundManager::force_round_end(bool ct_won, std::string_view banner, CsRoundEndReason reason) {
     if (state_.phase == CsRoundPhase::RoundEnd) {
         return false;
     }
-    end_round(ct_won, banner);
+    end_round(ct_won, banner, reason);
     return true;
 }
 

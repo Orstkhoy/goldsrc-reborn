@@ -76,6 +76,7 @@ void WorldSimulation::step(
     for (auto& ent : entities_) {
         ent.frame_delta = {0.0f, 0.0f, 0.0f};
         ent.frame_yaw_delta = 0.0f;
+        ent.frame_angle_delta_deg = {0.0f, 0.0f, 0.0f};
     }
 
     // 0. Advance delayed target fires (multi_manager, trigger_relay, delayed trigger_auto)
@@ -123,7 +124,7 @@ void WorldSimulation::step(
     std::vector<std::pair<Vec3, Vec3>> pushable_boxes;
     for (const auto& tr : entities_) {
         if (tr.killed || tr.broken) continue;
-        if ((tr.kind == BrushEntityKind::TrackTrain || tr.kind == BrushEntityKind::Train) && tr.moving) {
+        if ((tr.kind == BrushEntityKind::TrackTrain || tr.kind == BrushEntityKind::Train || tr.kind == BrushEntityKind::Vehicle) && tr.moving) {
             Vec3 tmin{}, tmax{};
             entity_world_aabb(tr, tmin, tmax);
             train_boxes.push_back({tmin, tmax});
@@ -329,7 +330,7 @@ void WorldSimulation::step(
         if (ent.kind == BrushEntityKind::Button ||
             ent.kind == BrushEntityKind::RotButton ||
             (ent.kind == BrushEntityKind::ButtonTarget && (ent.spawnflags & 1) != 0) ||
-            ent.kind == BrushEntityKind::Tank ||
+            (ent.kind == BrushEntityKind::Tank && !ent.tank_controllable) ||
             ent.kind == BrushEntityKind::Door ||
             ent.kind == BrushEntityKind::DoorRotating ||
             ent.kind == BrushEntityKind::HealthCharger ||
@@ -373,7 +374,7 @@ void WorldSimulation::step(
                                (ent.kind == BrushEntityKind::Button ||
                                 ent.kind == BrushEntityKind::RotButton ||
                                 (ent.kind == BrushEntityKind::ButtonTarget && ent.use_activatable) ||
-                                ent.kind == BrushEntityKind::Tank ||
+                                (ent.kind == BrushEntityKind::Tank && !ent.tank_controllable) ||
                                 ent.use_activatable ||
                                 ent.touch_activatable)) {
                         has_nearby_usable_ = true;
@@ -629,7 +630,9 @@ void WorldSimulation::step(
     }
 
     if (use_just_pressed) {
-        if (best_usable_npc != nullptr && (best_usable == nullptr || best_npc_score < best_use_score)) {
+        if (try_toggle_vehicle_or_turret_use(player_origin_goldsrc, player_eye_yup, look_dir_yup, player_crouching)) {
+            // Mounted or dismounted a controllable vehicle/turret cleanly
+        } else if (best_usable_npc != nullptr && (best_usable == nullptr || best_npc_score < best_use_score)) {
             best_usable_npc->following = !best_usable_npc->following;
             const std::string& snd = best_usable_npc->following
                 ? (!best_usable_npc->sound_follow.empty() ? best_usable_npc->sound_follow : best_usable_npc->sound_use)
@@ -694,9 +697,15 @@ void WorldSimulation::step(
         }
     }
 
+    // 1c. Advance controllable map vehicles (`func_tracktrain` gears / `func_vehicle`) & mounted/AI turrets (`func_tank*`)
+    step_vehicles_and_turrets(player_origin_goldsrc, player_eye_yup, look_dir_yup, dt, collision, player_crouching);
+
     // 2. Advance mover state machines & emit updated vertex slices
     for (auto& ent : entities_) {
-        if (ent.killed || ent.kind == BrushEntityKind::Pushable) {
+        if (ent.killed || ent.kind == BrushEntityKind::Pushable ||
+            ent.kind == BrushEntityKind::Vehicle ||
+            ent.kind == BrushEntityKind::TrainControls ||
+            ent.kind == BrushEntityKind::VehicleControls) {
             continue;
         }
         if (ent.kind == BrushEntityKind::Rotating) {
@@ -711,14 +720,18 @@ void WorldSimulation::step(
                     ent.cur_angle_deg += 360.0f;
                 }
                 ent.progress = ent.cur_angle_deg / 360.0f;
-                if (std::abs(ent.rot_axis.z) > 0.5f) {
+                {
                     f32 delta_deg = ent.cur_angle_deg - prev_deg;
-                    if (delta_deg > 180.0f) {
-                        delta_deg -= 360.0f;
-                    } else if (delta_deg < -180.0f) {
-                        delta_deg += 360.0f;
+                    if (delta_deg > 180.0f) delta_deg -= 360.0f;
+                    else if (delta_deg < -180.0f) delta_deg += 360.0f;
+                    ent.frame_angle_delta_deg = {
+                        ent.rot_axis.y * delta_deg,
+                        ent.rot_axis.z * delta_deg,
+                        ent.rot_axis.x * delta_deg
+                    };
+                    if (std::abs(ent.rot_axis.z) > 0.5f) {
+                        ent.frame_yaw_delta = delta_deg * math::kPi / 180.0f;
                     }
-                    ent.frame_yaw_delta = delta_deg * math::kPi / 180.0f;
                 }
                 emit_dirty_slice(ent);
             }
@@ -730,8 +743,14 @@ void WorldSimulation::step(
                 ent.wait_timer += dt;
                 ent.progress = std::sin(ent.wait_timer * (ent.speed * math::kPi / 180.0f));
                 if (std::abs(ent.progress - prev_prog) > 1e-5f) {
+                    const f32 ddeg = ent.travel_distance * (ent.progress - prev_prog);
+                    ent.frame_angle_delta_deg = {
+                        ent.rot_axis.y * ddeg,
+                        ent.rot_axis.z * ddeg,
+                        ent.rot_axis.x * ddeg
+                    };
                     if (std::abs(ent.rot_axis.z) > 0.5f) {
-                        ent.frame_yaw_delta = (ent.travel_distance * (ent.progress - prev_prog)) * math::kPi / 180.0f;
+                        ent.frame_yaw_delta = ddeg * math::kPi / 180.0f;
                     }
                     emit_dirty_slice(ent);
                 }
@@ -794,8 +813,11 @@ void WorldSimulation::step(
                 if (n.speed != 0.0f) {
                     ent.cur_speed = std::abs(n.speed);
                 }
+                ent.cur_node = ent.next_node;
                 const std::string& next_name = (n.use_altpath && !n.altpath.empty()) ? n.altpath : n.target;
-                const i32 resolved_next = lookup_path_node(next_name);
+                const i32 resolved_next = ent.reverse_gear
+                    ? lookup_prev_path_node(ent.next_node)
+                    : lookup_path_node(next_name);
 
                 const bool fire_once = n.is_path_track ? ((n.spawnflags & 2) != 0) : ((n.spawnflags & 4) != 0);
                 if (!fire_once || !n.fired_once) {
@@ -961,8 +983,16 @@ void WorldSimulation::step(
                 new_offset.y - old_offset.y,
                 new_offset.z - old_offset.z
             };
-            if (ent.kind == BrushEntityKind::DoorRotating && std::abs(ent.rot_axis.z) > 0.5f) {
-                ent.frame_yaw_delta = (ent.travel_distance * (ent.progress - prev_progress)) * math::kPi / 180.0f;
+            if (ent.kind == BrushEntityKind::DoorRotating || ent.kind == BrushEntityKind::RotButton) {
+                const f32 ddeg = ent.travel_distance * (ent.progress - prev_progress);
+                ent.frame_angle_delta_deg = {
+                    ent.rot_axis.y * ddeg,
+                    ent.rot_axis.z * ddeg,
+                    ent.rot_axis.x * ddeg
+                };
+                if (std::abs(ent.rot_axis.z) > 0.5f) {
+                    ent.frame_yaw_delta = ddeg * math::kPi / 180.0f;
+                }
             }
             emit_dirty_slice(ent);
             if (ent.kind == BrushEntityKind::TrackChange && !ent.track_train_name.empty()) {

@@ -6,8 +6,6 @@
 #include "gsr/core/types.hpp"
 #include "gsr/physics/bsp_collision.hpp"
 
-#include <cmath>
-
 namespace gsr::physics {
 
 struct MoveCommand {
@@ -19,9 +17,9 @@ struct MoveCommand {
     bool jump = false;
     bool crouch = false;
     bool sprint = false;
-    bool use = false;   // E / Use button for buttons & doors
-    bool fire = false;     // Primary attack (fire weapon / swing crowbar)
-    bool alt_fire = false; // Secondary attack (SPAS-12 double-barrel, MP5 grenade, Gauss blast)
+    bool use = false;      // E / Use button for buttons, doors, vehicles & turrets
+    bool fire = false;     // Primary attack (fire weapon / swing crowbar / fire turret)
+    bool alt_fire = false; // Secondary attack (SPAS-12 double-barrel, MP5 grenade, Gauss blast, zoom)
     bool reload = false;   // Manual reload
 };
 
@@ -32,7 +30,7 @@ struct MoveParams {
     f32 accelerate = 10.0f;
     f32 air_accelerate = 10.0f;
 
-    // v0.8.16 Authentic Mod-Driven Movement (CS 1.6 vs Half-Life 1)
+    // Authentic Mod-Driven Movement (CS 1.6 vs Half-Life 1)
     bool cs_movement = false;
     bool frozen = false;
     bool auto_bhop = false;
@@ -54,6 +52,7 @@ struct MoveEvents {
     bool long_jumped = false;
     bool landed = false;
     f32 land_speed = 0.0f;
+    f32 fall_damage = 0.0f; // GoldSrc PM_CheckFalling / CS_PlayerFallDamage (> 580 ups threshold)
     bool footstep = false;
     bool ladder_step = false;
     bool water_step = false;
@@ -63,10 +62,10 @@ struct MoveEvents {
 
 using PlayerMoveEvents = MoveEvents;
 
-// Classic GoldSrc / Half-Life 1 & Counter-Strike 1.6 player movement (pm_shared-inspired).
-// Supports ground friction, 18-unit step-up stairs, wall sliding, crouching,
-// air-strafing / bunnyhopping, water swimming, ladder climbing, CS silent walk /
-// landing stamina / freezetime, and Walk <-> Noclip.
+// Classic GoldSrc / Half-Life 1 & Counter-Strike 1.6 player movement (pm_shared).
+// Supports ground friction, 18-unit step-up stairs, wall sliding, 0.4s PM_Duck transition & duck-tap,
+// air-strafing / bunnyhopping, fuser2 jump stamina, water/slime/lava swimming, ladder climbing,
+// CS silent walk / landing stamina / freezetime, and Walk <-> Noclip.
 class PlayerMove {
 public:
     void spawn_at_yup(Vec3 eye_pos_yup, f32 yaw_rad) noexcept;
@@ -105,18 +104,25 @@ public:
     }
     void restore_state_goldsrc(Vec3 origin_g, Vec3 vel_g, bool noclip, bool crouching) noexcept {
         origin_ = origin_g;
+        prev_origin_ = origin_g;
         velocity_ = vel_g;
         noclip_ = noclip;
         crouching_ = crouching;
+        in_duck_ = false;
+        duck_time_ms_ = 0.0f;
         eye_height_ = crouching ? 12.0f : 28.0f;
+        prev_eye_height_ = eye_height_;
         on_ground_ = false;
         on_ladder_ = false;
         water_level_ = 0;
+        water_type_ = kContentsEmpty;
         step_distance_ = 0.0f;
         last_events_ = {};
         ladder_detach_timer_ = 0.0f;
         longjump_cooldown_ = 0.0f;
         stamina_timer_ = 0.0f;
+        fuser2_ms_ = 0.0f;
+        fall_velocity_ = 0.0f;
         prev_jump_ = false;
         base_velocity_ = {0.0f, 0.0f, 0.0f};
         gravity_scale_ = 1.0f;
@@ -143,9 +149,22 @@ public:
     [[nodiscard]] bool has_longjump() const noexcept { return has_longjump_; }
     [[nodiscard]] bool is_on_ground() const noexcept { return on_ground_; }
     [[nodiscard]] bool is_crouching() const noexcept { return crouching_; }
+    [[nodiscard]] bool is_in_duck() const noexcept { return in_duck_; }
+    [[nodiscard]] f32 duck_time_ms() const noexcept { return duck_time_ms_; }
+    [[nodiscard]] f32 eye_height_goldsrc() const noexcept { return eye_height_; }
     [[nodiscard]] bool is_on_ladder() const noexcept { return on_ladder_; }
     [[nodiscard]] i32 water_level() const noexcept { return water_level_; } // 0=dry, 1=feet, 2=waist, 3=submerged
+    [[nodiscard]] i32 water_type() const noexcept { return water_type_; }   // kContentsEmpty / Water / Slime / Lava
     [[nodiscard]] f32 stamina_timer() const noexcept { return stamina_timer_; }
+    [[nodiscard]] f32 fuser2_ms() const noexcept { return fuser2_ms_; }     // GoldSrc fuser2 jump-stamina timer (0..1315.79 ms)
+    [[nodiscard]] f32 fall_velocity() const noexcept { return fall_velocity_; }
+
+    // Computes authentic GoldSrc fall damage for a dry landing at `fall_speed_ups`:
+    // 0 below 580 ups, linear up to 100 HP at 1024 ups (`PLAYER_MAX_SAFE_FALL_SPEED`..`PLAYER_FATAL_FALL_SPEED`).
+    [[nodiscard]] static constexpr f32 compute_goldsrc_fall_damage(f32 fall_speed_ups) noexcept {
+        if (fall_speed_ups <= 580.0f) return 0.0f;
+        return (fall_speed_ups - 580.0f) * (100.0f / (1024.0f - 580.0f));
+    }
 
     [[nodiscard]] const MoveEvents& last_events() const noexcept { return last_events_; }
     [[nodiscard]] Vec3 origin_goldsrc() const noexcept { return origin_; }
@@ -158,6 +177,7 @@ private:
     void step_noclip(const MoveCommand& cmd, f32 dt) noexcept;
     void step_ladder_move(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept;
     void step_water_move(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept;
+    void step_duck(const BspCollisionWorld& world, const MoveCommand& cmd) noexcept;
     void check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept;
     void apply_friction(f32 dt) noexcept;
     void accelerate(Vec3 wish_dir, f32 wish_speed, f32 accel, f32 dt) noexcept;
@@ -195,12 +215,17 @@ private:
     bool has_longjump_ = false;
     f32 longjump_cooldown_ = 0.0f;
     f32 stamina_timer_ = 0.0f;
+    f32 fuser2_ms_ = 0.0f;
+    f32 duck_time_ms_ = 0.0f;
+    f32 fall_velocity_ = 0.0f;
     bool prev_jump_ = false;
     bool on_ground_ = false;
     bool crouching_ = false;
+    bool in_duck_ = false;
     bool noclip_ = false;
     bool on_ladder_ = false;
     i32 water_level_ = 0;
+    i32 water_type_ = kContentsEmpty;
 };
 
 } // namespace gsr::physics

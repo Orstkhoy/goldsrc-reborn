@@ -658,6 +658,18 @@ void Engine::register_default_cvars_and_commands() {
             }
             return;
         }
+        if (item == "nvgs" || item == "nightvision") {
+            if (!cs_has_nightvision_ && mod_arsenal_.money() >= 1250) {
+                mod_arsenal_.add_money(-1250);
+                cs_has_nightvision_ = true;
+                last_bought_nvgs_ = true;
+                play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});
+                console_.print("Purchased NightVision Goggles (Cash: $" + std::to_string(mod_arsenal_.money()) + ")");
+            } else {
+                play_sound_auto({"buttons/button10.wav", {}, false, 0.65f, 1.0f});
+            }
+            return;
+        }
         if (item == "mp5") item = "weapon_mp5navy";
         else if (item == "hegren") item = "weapon_hegrenade";
         else if (item == "flash") item = "weapon_flashbang";
@@ -740,6 +752,10 @@ void Engine::register_default_cvars_and_commands() {
         }
     }, "Buy secondary weapon ammunition ($60)");
 
+    console_.register_command("nightvision", [this](const std::vector<std::string>&) {
+        toggle_nightvision();
+    }, "Toggle CS 1.6 NightVision Goggles");
+
     console_.register_command("buyequip", [this](const std::vector<std::string>&) {
         if (!mod_arsenal_.is_active() || mod_arsenal_.profile() != world::ModProfile::CounterStrike) return;
         std::string reason;
@@ -777,6 +793,11 @@ void Engine::register_default_cvars_and_commands() {
         if (last_bought_defuser_ && cs_player_team_ == 2u && !cs_has_defuse_kit_ && mod_arsenal_.money() >= 200) {
             mod_arsenal_.add_money(-200);
             cs_has_defuse_kit_ = true;
+            bought_any = true;
+        }
+        if (last_bought_nvgs_ && !cs_has_nightvision_ && mod_arsenal_.money() >= 1250) {
+            mod_arsenal_.add_money(-1250);
+            cs_has_nightvision_ = true;
             bought_any = true;
         }
         if (bought_any) {

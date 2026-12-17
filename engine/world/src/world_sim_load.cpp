@@ -16,7 +16,11 @@ using namespace sim_detail;
 
 
 void WorldSimulation::clear() {
+    dismount_vehicle_and_turret();
     entities_.clear();
+    initial_entities_.clear();
+    initial_path_nodes_.clear();
+    turret_fire_events_.clear();
     toggle_sprites_.clear();
     pickups_.clear();
     npcs_.clear();
@@ -769,7 +773,7 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
             c == "env_render" || c == "env_sprite" || c == "env_glow" ||
             c == "ambient_generic" || c == "multisource" || c == "speaker" ||
             c == "scripted_sentence" || c.rfind("light", 0) == 0 ||
-            c.rfind("info_", 0) == 0 || c == "multi_manager") {
+            c.rfind("info_", 0) == 0 || c == "multi_manager" || c == "func_traincontrols" || c == "func_vehiclecontrols") {
             return false;
         }
         return true;
@@ -819,6 +823,9 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
             pending_fires_.push_back({at.target, at.delay, 2, {}});
         }
     }
+
+    initial_entities_ = entities_;
+    initial_path_nodes_ = path_nodes_;
 
     if (!entities_.empty() || !water_volumes_.empty() || !ladder_volumes_.empty() || !ambients_.empty()) {
         core::log_info(

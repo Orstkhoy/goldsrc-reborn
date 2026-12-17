@@ -4,6 +4,7 @@
 
 #include <array>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace gsr::physics {
@@ -21,7 +22,7 @@ inline constexpr u8 kDefault   = 0u;                           // Unclassified/l
 inline constexpr u8 kDoor      = static_cast<u8>(1u << 0u);    // func_door / func_door_rotating / momentary_door
 inline constexpr u8 kBreakable = static_cast<u8>(1u << 1u);    // Destructible func_breakable (glass/vent/crate)
 inline constexpr u8 kStatic    = static_cast<u8>(1u << 2u);    // Solid func_wall / unbreakable glass / chargers (walkable top, solid sides)
-inline constexpr u8 kPlatform  = static_cast<u8>(1u << 3u);    // func_plat / func_train / func_tracktrain
+inline constexpr u8 kPlatform  = static_cast<u8>(1u << 3u);    // func_plat / func_train / func_tracktrain / func_vehicle
 } // namespace NavSolidFlags
 
 struct DynamicSolidBox {
@@ -31,7 +32,7 @@ struct DynamicSolidBox {
     u32 model_index = 0;         // 0 = AABB fallback; >= 1 = BSP submodel clip hull
     Vec3 hull_offset_goldsrc{};  // World-space offset of submodel's local clip hull
     Vec3 hull_pivot_goldsrc{};   // Pivot in local submodel space for yaw rotation
-    f32 hull_yaw_radians = 0.0f; // CCW yaw around GoldSrc +Z (used by func_tracktrain)
+    f32 hull_yaw_radians = 0.0f; // CCW yaw around GoldSrc +Z (used by func_tracktrain / func_vehicle / func_tank)
     u8 nav_flags = NavSolidFlags::kDefault; // Classification for NavGraph (doors/breakables vs solid glass/walls)
 };
 
@@ -54,7 +55,7 @@ struct TraceResult {
 };
 
 // Authentic GoldSrc BSP v30 ClipNode hull collision world + dynamic brush entity boxes.
-// Uses Hull 1 (standing player: 32x32x72) and Hull 3 (crouching player: 32x32x36).
+// Uses Hull 0 (point ray), Hull 1 (standing player: 32x32x72), Hull 2 (64x64x64), and Hull 3 (crouching player: 32x32x36).
 class BspCollisionWorld {
 public:
     [[nodiscard]] Result<bool> load_from_bsp30(std::span<const u8> bsp_bytes);
@@ -66,12 +67,30 @@ public:
 
     [[nodiscard]] bool valid() const noexcept { return valid_; }
     [[nodiscard]] const std::vector<DynamicSolidBox>& dynamic_solids() const noexcept { return dynamic_solids_; }
+    [[nodiscard]] const std::vector<VolumeBox>& water_volumes() const noexcept { return water_volumes_; }
     [[nodiscard]] const std::vector<VolumeBox>& ladder_volumes() const noexcept { return ladder_volumes_; }
     [[nodiscard]] i32 point_contents(Vec3 point_goldsrc, u32 hull_index = 1) const noexcept;
+    [[nodiscard]] i32 water_contents_at(Vec3 point_goldsrc) const noexcept;
     [[nodiscard]] bool is_in_water(Vec3 point_goldsrc) const noexcept;
     [[nodiscard]] bool is_touching_ladder(Vec3 origin_goldsrc, u32 hull_index = 1) const noexcept;
     [[nodiscard]] bool find_ladder_normal(Vec3 origin_goldsrc, u32 hull_index, Vec3& out_normal) const noexcept;
     [[nodiscard]] TraceResult trace_hull(Vec3 start_goldsrc, Vec3 end_goldsrc, u32 hull_index = 1) const noexcept;
+
+    // GoldSrc PM_TraceTexture: traces a ray from `start_goldsrc` to `end_goldsrc` against world BSP faces
+    // and active dynamic brush submodels, returning the hit BSP miptex name (or empty string on miss/sky).
+    [[nodiscard]] std::string trace_texture(Vec3 start_goldsrc, Vec3 end_goldsrc) const noexcept;
+
+    // GoldSrc / CS 1.6 FireBullets3 wall penetration probe: steps forward in 4u increments from `entry_pos_goldsrc`
+    // along normalized `dir_goldsrc` up to `max_thickness` to find where the bullet exits solid geometry.
+    // Returns true and populates `out_exit_pos_goldsrc`, `out_exit_normal_goldsrc`, and `out_thickness` when penetrable.
+    [[nodiscard]] bool trace_wall_exit_goldsrc(
+        Vec3 entry_pos_goldsrc,
+        Vec3 dir_goldsrc,
+        f32 max_thickness,
+        Vec3& out_exit_pos_goldsrc,
+        Vec3& out_exit_normal_goldsrc,
+        f32& out_thickness
+    ) const noexcept;
 
     // Coordinate conversion helpers between GoldSrc Z-up and Vulkan Y-up
     [[nodiscard]] static Vec3 goldsrc_to_yup(Vec3 g) noexcept { return {g.x, g.z, -g.y}; }
@@ -89,6 +108,21 @@ private:
         i32 children[2]{};
     };
 
+    struct SurfaceFace {
+        i32 plane_num = 0;
+        bool plane_back = false;
+        u32 first_vert = 0;
+        u16 num_verts = 0;
+        i32 miptex_index = -1;
+        Vec3 mins_g{};
+        Vec3 maxs_g{};
+    };
+
+    struct ModelFaceSpan {
+        u32 first_face = 0;
+        u32 num_faces = 0;
+    };
+
     [[nodiscard]] i32 hull_point_contents(i32 node_num, Vec3 p) const noexcept;
     bool recursive_hull_check(
         i32 hull_head,
@@ -102,12 +136,17 @@ private:
         bool sky_is_solid = false
     ) const noexcept;
     void trace_dynamic_solids(Vec3 start_g, Vec3 end_g, u32 hull_index, TraceResult& trace) const noexcept;
+    [[nodiscard]] i32 raycast_model_faces(u32 model_index, Vec3 local_start_g, Vec3 local_end_g, f32& io_best_t) const noexcept;
 
     bool valid_ = false;
     i32 head_nodes_[4] = {0, 0, 0, 0};
     std::vector<std::array<i32, 4>> model_head_nodes_;
     std::vector<Plane> planes_;
     std::vector<ClipNode> clipnodes_;
+    std::vector<std::string> miptex_names_;
+    std::vector<Vec3> face_poly_verts_;
+    std::vector<SurfaceFace> surface_faces_;
+    std::vector<ModelFaceSpan> model_face_spans_;
     std::vector<DynamicSolidBox> dynamic_solids_;
     std::vector<VolumeBox> water_volumes_;
     std::vector<VolumeBox> ladder_volumes_;

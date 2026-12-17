@@ -54,11 +54,14 @@ Vec3 WorldSimulation::current_offset_goldsrc(const BrushEntity& ent) const noexc
         ent.kind == BrushEntityKind::TriggerGravity ||
         ent.kind == BrushEntityKind::Rotating ||
         ent.kind == BrushEntityKind::Pendulum ||
+        ent.kind == BrushEntityKind::TrainControls ||
+        ent.kind == BrushEntityKind::VehicleControls ||
         ent.kind == BrushEntityKind::Tank) {
         return {0.0f, 0.0f, 0.0f};
     }
     if (ent.kind == BrushEntityKind::Train ||
         ent.kind == BrushEntityKind::TrackTrain ||
+        ent.kind == BrushEntityKind::Vehicle ||
         ent.kind == BrushEntityKind::Pushable) {
         return ent.offset_g;
     }
@@ -77,7 +80,7 @@ void WorldSimulation::entity_world_aabb(const BrushEntity& ent, Vec3& out_mins, 
     const Vec3 ofs = current_offset_goldsrc(ent);
     out_mins = {ent.base_mins_goldsrc.x + ofs.x, ent.base_mins_goldsrc.y + ofs.y, ent.base_mins_goldsrc.z + ofs.z};
     out_maxs = {ent.base_maxs_goldsrc.x + ofs.x, ent.base_maxs_goldsrc.y + ofs.y, ent.base_maxs_goldsrc.z + ofs.z};
-    if (ent.kind == BrushEntityKind::TrackTrain && ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) {
+    if ((ent.kind == BrushEntityKind::TrackTrain || ent.kind == BrushEntityKind::Vehicle) && ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) {
         const f32 c = std::cos(ent.cur_yaw_radians);
         const f32 s = std::sin(ent.cur_yaw_radians);
         const f32 xs[2] = {ent.base_mins_goldsrc.x - ent.ref_point.x, ent.base_maxs_goldsrc.x - ent.ref_point.x};
@@ -573,11 +576,16 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
 
     if (ent.kind == BrushEntityKind::Tank) {
         ent.cooldown = 0.25f;
+        if (ent.tank_kind != TankWeaponKind::MortarField) {
+            if (trigger_state == 0) ent.active = false;
+            else if (trigger_state == 1) ent.active = true;
+            else ent.active = !ent.active;
+        }
         const Vec3 center_y = entity_center_yup(ent);
         if (ent.tank_is_laser) {
             fx_events_.push_back({WorldFxKind::Beam, center_y, center_y, 25.0f, 512.0f, 0.35f, 0.0f, 255, 80, 60, 255});
             sound_events_.push_back({"weapons/gauss2.wav", center_y, 0.9f, 1.0f, true});
-        } else {
+        } else if (ent.tank_kind == TankWeaponKind::MortarField || !ent.tank_controllable) {
             fx_events_.push_back({WorldFxKind::Explosion, center_y, {}, 100.0f, 250.0f, 0.5f, 0.0f, 255, 200, 100, 255});
             sound_events_.push_back({"weapons/explode3.wav", center_y, 0.95f, 1.0f, true});
         }
@@ -1080,7 +1088,32 @@ void WorldSimulation::emit_dirty_slice(const BrushEntity& ent) {
                 v.normal[2] = -nx * s + nz * c;
             }
         }
-    } else if (ent.kind == BrushEntityKind::TrackTrain && ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) {
+    } else if (ent.kind == BrushEntityKind::Tank &&
+               (std::abs(ent.cur_yaw_radians) > 1e-4f || std::abs(ent.tank_pitch_radians) > 1e-4f)) {
+        const f32 cy = std::cos(ent.cur_yaw_radians);
+        const f32 sy = std::sin(ent.cur_yaw_radians);
+        const f32 cp = std::cos(ent.tank_pitch_radians);
+        const f32 sp = std::sin(ent.tank_pitch_radians);
+        const Vec3 pivot_y = physics::BspCollisionWorld::goldsrc_to_yup(ent.pivot_goldsrc);
+        for (auto& v : slice.vertices) {
+            // Pitch in local GoldSrc XY->Z, then yaw around Y-up
+            const f32 rx = v.pos[0] - pivot_y.x;
+            const f32 ry = v.pos[1] - pivot_y.y;
+            const f32 rz = v.pos[2] - pivot_y.z;
+            const f32 px = rx * cp - ry * sp;
+            const f32 py = rx * sp + ry * cp;
+            v.pos[0] = pivot_y.x + px * cy + rz * sy;
+            v.pos[1] = pivot_y.y + py;
+            v.pos[2] = pivot_y.z - px * sy + rz * cy;
+            const f32 nx = v.normal[0] * cp - v.normal[1] * sp;
+            const f32 ny = v.normal[0] * sp + v.normal[1] * cp;
+            const f32 nz = v.normal[2];
+            v.normal[0] = nx * cy + nz * sy;
+            v.normal[1] = ny;
+            v.normal[2] = -nx * sy + nz * cy;
+        }
+    } else if ((ent.kind == BrushEntityKind::TrackTrain || ent.kind == BrushEntityKind::Vehicle) &&
+               ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) {
         const f32 c = std::cos(ent.cur_yaw_radians);
         const f32 s = std::sin(ent.cur_yaw_radians);
         const Vec3 pivot_y = physics::BspCollisionWorld::goldsrc_to_yup(ent.ref_point);
