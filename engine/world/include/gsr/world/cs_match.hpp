@@ -828,6 +828,24 @@ private:
     [[nodiscard]] Vec3 pick_dm_spawn(Vec3 avoid_pos_g, f32& out_yaw) noexcept;
     bool step_bot_plant(CsBot& bot, const physics::BspCollisionWorld& col,
                         bool nearby_threat, f32 dt, CsMatchEvents& out_events);
+    void step_bot_locomotion(
+        CsBot& bot,
+        const physics::BspCollisionWorld& col,
+        f32 safe_dt,
+        CsMatchEvents& out_events,
+        bool busy_with_objective,
+        bool has_enemy,
+        bool is_melee_weapon,
+        u32 diff_idx,
+        f32 crouch_chance,
+        f32 best_enemy_dist,
+        Vec3 enemy_pos,
+        Vec3 bot_eye,
+        bool want_counter_strafe,
+        bool coalition_member,
+        bool bounty_just_activated,
+        bool fired_this_tick
+    );
     bool step_bot_defuse(CsBot& bot, bool nearby_threat, f32 dt, CsMatchEvents& out_events);
 };
 

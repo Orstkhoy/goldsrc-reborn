@@ -1,0 +1,606 @@
+#include "metal/metal_device_internal.hpp"
+
+#if defined(__APPLE__) && defined(GSR_HAS_METAL) && GSR_HAS_METAL
+
+namespace gsr::rhi::metal_detail {
+
+bool MetalDevice::render_demo_frame(const FrameInput& input) {
+    if (!metal_layer_) {
+        last_frame_stats_ = {};
+        return true;
+    }
+
+    dispatch_semaphore_wait(frame_semaphore_, DISPATCH_TIME_FOREVER);
+
+    @autoreleasepool {
+        CAMetalLayer* layer = metal_layer_.get();
+        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        if (drawable == nil || drawable.texture == nil) {
+            dispatch_semaphore_signal(frame_semaphore_);
+            return true;
+        }
+
+        const u32 fb_w = static_cast<u32>(std::max<NSUInteger>(drawable.texture.width, 1u));
+        const u32 fb_h = static_cast<u32>(std::max<NSUInteger>(drawable.texture.height, 1u));
+        if (fb_w != display_extent_.width || fb_h != display_extent_.height) {
+            display_extent_ = {fb_w, fb_h};
+            depth_dirty_ = true;
+        }
+        if (depth_dirty_ || !depth_tex_ ||
+            depth_tex_.get().width != fb_w || depth_tex_.get().height != fb_h) {
+            ensure_depth_texture(fb_w, fb_h);
+        }
+        if (!depth_tex_) {
+            dispatch_semaphore_signal(frame_semaphore_);
+            return false;
+        }
+
+        const u32 slot = frame_slot_;
+        frame_slot_ = (frame_slot_ + 1u) % kMaxFramesInFlight;
+        sync_frame_buffers(slot);
+
+        id<MTLCommandBuffer> cmd_buf = [command_queue_.get() commandBuffer];
+        if (cmd_buf == nil) {
+            dispatch_semaphore_signal(frame_semaphore_);
+            return false;
+        }
+
+        dispatch_semaphore_t sem = frame_semaphore_;
+        [cmd_buf addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull) {
+            dispatch_semaphore_signal(sem);
+        }];
+
+        FrameStats stats{};
+
+        const f32 disp_w = static_cast<f32>(fb_w);
+        const f32 disp_h = static_cast<f32>(fb_h);
+        const f32 aspect = disp_w / disp_h;
+        const MTLViewport viewport{0.0, 0.0, static_cast<double>(fb_w), static_cast<double>(fb_h), 0.0, 1.0};
+        const MTLScissorRect scissor{0u, 0u, static_cast<NSUInteger>(fb_w), static_cast<NSUInteger>(fb_h)};
+
+        const f32 hfov_43_rad = std::clamp(input.fov_degrees, 50.0f, 130.0f) * math::kPi / 180.0f;
+        const f32 fov_y_rad = 2.0f * std::atan(std::tan(hfov_43_rad * 0.5f) * 0.75f);
+
+        // =========================================================================
+        // Render Pass 1: 3D World, Dynamic Entities, Skybox, Translucent, Decals, Sprites
+        // =========================================================================
+        MTLRenderPassDescriptor* rp1 = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp1.colorAttachments[0].texture = drawable.texture;
+        rp1.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp1.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp1.colorAttachments[0].clearColor = has_world_
+            ? MTLClearColorMake(0.14, 0.19, 0.27, 1.0)
+            : MTLClearColorMake(0.05, 0.06, 0.08, 1.0);
+        rp1.depthAttachment.texture = depth_tex_.get();
+        rp1.depthAttachment.loadAction = MTLLoadActionClear;
+        rp1.depthAttachment.storeAction = MTLStoreActionDontCare;
+        rp1.depthAttachment.clearDepth = 1.0;
+
+        id<MTLRenderCommandEncoder> enc = [cmd_buf renderCommandEncoderWithDescriptor:rp1];
+        if (enc == nil) {
+            dispatch_semaphore_signal(frame_semaphore_);
+            return false;
+        }
+        [enc setViewport:viewport];
+        [enc setScissorRect:scissor];
+        [enc setFrontFacingWinding:MTLWindingCounterClockwise];
+
+        if (has_world_ && world_opaque_pso_ && world_vb_[slot] && world_ib_[slot]) {
+            const math::Mat4 proj = perspective_metal(fov_y_rad, aspect, 4.0f, 16384.0f);
+            const f32 pitch = std::clamp(input.camera_pitch, -1.52f, 1.52f);
+            const Vec3 forward{
+                std::cos(pitch) * std::sin(input.camera_yaw),
+                std::sin(pitch),
+                -std::cos(pitch) * std::cos(input.camera_yaw)
+            };
+            const Vec3 eye = input.camera_position;
+            const Vec3 target{eye.x + forward.x, eye.y + forward.y, eye.z + forward.z};
+            const math::Mat4 view = math::look_at(eye, target, {0.0f, 1.0f, 0.0f});
+            const math::Mat4 vp = math::multiply(proj, view);
+
+            const bool draw_skybox = has_skybox_ && input.enable_skybox && static_cast<bool>(skybox_pso_);
+
+            BspUniforms pc{};
+            std::memcpy(pc.view_proj, vp.m.data(), sizeof(pc.view_proj));
+            pc.params[0] = input.overbright_scale;
+            pc.params[1] = input.fullbright_mode ? 1.0f : 0.0f;
+            pc.params[2] = input.time_seconds;
+            pc.params[3] = input.flashlight_on ? 1.0f : 0.0f;
+            std::memcpy(pc.lightstyles, input.lightstyles.data(), sizeof(pc.lightstyles));
+
+            id<MTLTexture> lm_tex = world_lightmap_tex_ ? world_lightmap_tex_.get() : fallback_white_tex_.get();
+
+            [enc setDepthStencilState:ds_less_write_.get()];
+            [enc setCullMode:MTLCullModeBack];
+            [enc setVertexBuffer:world_vb_[slot].get() offset:0 atIndex:0];
+            [enc setVertexBytes:&pc length:sizeof(pc) atIndex:1];
+            [enc setFragmentBytes:&pc length:sizeof(pc) atIndex:1];
+            [enc setFragmentTexture:lm_tex atIndex:1];
+            [enc setFragmentSamplerState:diffuse_sampler_.get() atIndex:0];
+            [enc setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:1];
+
+            const std::size_t max_indices = world_cpu_indices_.size();
+            auto draw_mtl_world = [&](bool want_masked, id<MTLRenderPipelineState> pso) {
+                if (pso == nil) return;
+                bool bound = false;
+                for (const auto& batch : world_batches_) {
+                    if (batch.blend_mode != 0u || batch.alpha_masked != want_masked) continue;
+                    if (draw_skybox && batch.is_sky) continue;
+                    if (batch.texture_index >= world_textures_.size()) continue;
+                    if (batch.index_count == 0u ||
+                        batch.first_index > max_indices ||
+                        batch.index_count > max_indices - batch.first_index) {
+                        continue;
+                    }
+                    if (!bound) {
+                        [enc setRenderPipelineState:pso];
+                        bound = true;
+                    }
+                    [enc setFragmentTexture:world_textures_[batch.texture_index].get() atIndex:0];
+                    [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                    indexCount:batch.index_count
+                                     indexType:MTLIndexTypeUInt32
+                                   indexBuffer:world_ib_[slot].get()
+                             indexBufferOffset:static_cast<NSUInteger>(batch.first_index) * sizeof(u32)];
+                    ++stats.draw_calls;
+                    ++stats.world_batches;
+                    stats.triangles += batch.index_count / 3u;
+                }
+            };
+            draw_mtl_world(false, world_opaque_pso_.get());
+            draw_mtl_world(true, world_alphatest_pso_ ? world_alphatest_pso_.get() : world_opaque_pso_.get());
+
+            const bool has_dyn_ents = (dyn_ent_vertex_count_ > 0u && static_cast<bool>(dyn_ent_vb_[slot]));
+            if (has_dyn_ents) {
+                [enc setCullMode:MTLCullModeNone];
+                [enc setDepthStencilState:ds_less_write_.get()];
+                [enc setVertexBuffer:dyn_ent_vb_[slot].get() offset:0 atIndex:0];
+                [enc setVertexBytes:&pc length:sizeof(pc) atIndex:1];
+                [enc setFragmentBytes:&pc length:sizeof(pc) atIndex:1];
+                [enc setFragmentTexture:fallback_white_tex_.get() atIndex:1];
+                [enc setFragmentSamplerState:diffuse_sampler_.get() atIndex:0];
+                [enc setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:1];
+
+                if (!dyn_ent_batches_.empty()) {
+                    u8 bound_masked = 255u;
+                    for (const auto& db : dyn_ent_batches_) {
+                        if (db.blend_mode != 0u) continue;
+                        if (db.index_count == 0u ||
+                            db.first_index > dyn_ent_vertex_count_ ||
+                            db.index_count > dyn_ent_vertex_count_ - db.first_index) {
+                            continue;
+                        }
+                        id<MTLTexture> tex = nil;
+                        if (db.texture_index == 0xFFFFFFFFu) {
+                            tex = dyn_ent_fallback_tex_.get();
+                        } else if (db.texture_index < dyn_ent_model_textures_.size()) {
+                            tex = dyn_ent_model_textures_[db.texture_index].get();
+                        } else {
+                            continue;
+                        }
+                        const u8 want_m = (db.alpha_masked && world_alphatest_pso_) ? 1u : 0u;
+                        if (want_m != bound_masked) {
+                            [enc setRenderPipelineState:(want_m ? world_alphatest_pso_.get() : world_opaque_pso_.get())];
+                            bound_masked = want_m;
+                        }
+                        [enc setFragmentTexture:tex atIndex:0];
+                        [enc drawPrimitives:MTLPrimitiveTypeTriangle
+                                vertexStart:db.first_index
+                                vertexCount:db.index_count];
+                        ++stats.draw_calls;
+                        ++stats.dyn_batches;
+                        stats.triangles += db.index_count / 3u;
+                    }
+                } else {
+                    [enc setRenderPipelineState:world_opaque_pso_.get()];
+                    [enc setFragmentTexture:dyn_ent_fallback_tex_.get() atIndex:0];
+                    [enc drawPrimitives:MTLPrimitiveTypeTriangle
+                            vertexStart:0u
+                            vertexCount:dyn_ent_vertex_count_];
+                    ++stats.draw_calls;
+                    ++stats.dyn_batches;
+                    stats.triangles += dyn_ent_vertex_count_ / 3u;
+                }
+            }
+
+            if (draw_skybox && skybox_vb_) {
+                math::Mat4 view_rot = view;
+                view_rot.at(3, 0) = 0.0f;
+                view_rot.at(3, 1) = 0.0f;
+                view_rot.at(3, 2) = 0.0f;
+                const math::Mat4 sky_vp = math::multiply(proj, view_rot);
+
+                SkyboxUniforms spc{};
+                std::memcpy(spc.view_proj_rot, sky_vp.m.data(), sizeof(spc.view_proj_rot));
+
+                [enc setRenderPipelineState:skybox_pso_.get()];
+                [enc setDepthStencilState:ds_lequal_nowrite_.get()];
+                [enc setCullMode:MTLCullModeNone];
+                [enc setVertexBuffer:skybox_vb_.get() offset:0 atIndex:0];
+                [enc setVertexBytes:&spc length:sizeof(spc) atIndex:1];
+                [enc setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:0];
+
+                for (u32 face = 0u; face < 6u; ++face) {
+                    if (!skybox_textures_[face]) continue;
+                    [enc setFragmentTexture:skybox_textures_[face].get() atIndex:0];
+                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:face * 6u vertexCount:6u];
+                    ++stats.draw_calls;
+                    stats.triangles += 2u;
+                }
+            }
+
+            if (world_alpha_pso_ && world_additive_pso_) {
+                const auto trans_order = sort_translucent_back_to_front(eye, world_batches_);
+                if (!trans_order.alpha_indices.empty() || !trans_order.additive_indices.empty()) {
+                    BspUniforms trans_pc = pc;
+                    trans_pc.params[1] = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
+
+                    [enc setDepthStencilState:ds_less_nowrite_.get()];
+                    [enc setCullMode:MTLCullModeNone];
+                    [enc setVertexBuffer:world_vb_[slot].get() offset:0 atIndex:0];
+                    [enc setFragmentTexture:lm_tex atIndex:1];
+                    [enc setFragmentSamplerState:diffuse_sampler_.get() atIndex:0];
+                    [enc setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:1];
+
+                    if (!trans_order.alpha_indices.empty()) {
+                        [enc setRenderPipelineState:world_alpha_pso_.get()];
+                        for (const std::size_t bi : trans_order.alpha_indices) {
+                            const auto& batch = world_batches_[bi];
+                            if (batch.texture_index >= world_textures_.size()) continue;
+                            if (batch.index_count == 0u ||
+                                batch.first_index > max_indices ||
+                                batch.index_count > max_indices - batch.first_index) {
+                                continue;
+                            }
+                            trans_pc.params[3] = batch.alpha;
+                            [enc setVertexBytes:&trans_pc length:sizeof(trans_pc) atIndex:1];
+                            [enc setFragmentBytes:&trans_pc length:sizeof(trans_pc) atIndex:1];
+                            [enc setFragmentTexture:world_textures_[batch.texture_index].get() atIndex:0];
+                            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                            indexCount:batch.index_count
+                                             indexType:MTLIndexTypeUInt32
+                                           indexBuffer:world_ib_[slot].get()
+                                     indexBufferOffset:static_cast<NSUInteger>(batch.first_index) * sizeof(u32)];
+                            ++stats.draw_calls;
+                            ++stats.world_batches;
+                            stats.triangles += batch.index_count / 3u;
+                        }
+                    }
+
+                    if (!trans_order.additive_indices.empty()) {
+                        [enc setRenderPipelineState:world_additive_pso_.get()];
+                        for (const std::size_t bi : trans_order.additive_indices) {
+                            const auto& batch = world_batches_[bi];
+                            if (batch.texture_index >= world_textures_.size()) continue;
+                            if (batch.index_count == 0u ||
+                                batch.first_index > max_indices ||
+                                batch.index_count > max_indices - batch.first_index) {
+                                continue;
+                            }
+                            trans_pc.params[3] = batch.alpha;
+                            [enc setVertexBytes:&trans_pc length:sizeof(trans_pc) atIndex:1];
+                            [enc setFragmentBytes:&trans_pc length:sizeof(trans_pc) atIndex:1];
+                            [enc setFragmentTexture:world_textures_[batch.texture_index].get() atIndex:0];
+                            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                            indexCount:batch.index_count
+                                             indexType:MTLIndexTypeUInt32
+                                           indexBuffer:world_ib_[slot].get()
+                                     indexBufferOffset:static_cast<NSUInteger>(batch.first_index) * sizeof(u32)];
+                            ++stats.draw_calls;
+                            ++stats.world_batches;
+                            stats.triangles += batch.index_count / 3u;
+                        }
+                    }
+                }
+
+                if (has_dyn_ents && !dyn_ent_batches_.empty()) {
+                    const auto dyn_trans = sort_translucent_back_to_front(eye, dyn_ent_batches_);
+                    if (!dyn_trans.alpha_indices.empty() || !dyn_trans.additive_indices.empty()) {
+                        BspUniforms dyn_pc = pc;
+                        dyn_pc.params[1] = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
+                        [enc setDepthStencilState:ds_less_nowrite_.get()];
+                        [enc setCullMode:MTLCullModeNone];
+                        [enc setVertexBuffer:dyn_ent_vb_[slot].get() offset:0 atIndex:0];
+                        [enc setFragmentTexture:fallback_white_tex_.get() atIndex:1];
+                        [enc setFragmentSamplerState:diffuse_sampler_.get() atIndex:0];
+                        [enc setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:1];
+
+                        auto draw_mtl_dyn_blended = [&](const std::vector<std::size_t>& order, id<MTLRenderPipelineState> pso) {
+                            if (order.empty() || pso == nil) return;
+                            [enc setRenderPipelineState:pso];
+                            for (const std::size_t bi : order) {
+                                const auto& db = dyn_ent_batches_[bi];
+                                if (db.index_count == 0u ||
+                                    db.first_index > dyn_ent_vertex_count_ ||
+                                    db.index_count > dyn_ent_vertex_count_ - db.first_index) {
+                                    continue;
+                                }
+                                id<MTLTexture> tex = nil;
+                                if (db.texture_index == 0xFFFFFFFFu) {
+                                    tex = dyn_ent_fallback_tex_.get();
+                                } else if (db.texture_index < dyn_ent_model_textures_.size()) {
+                                    tex = dyn_ent_model_textures_[db.texture_index].get();
+                                } else {
+                                    continue;
+                                }
+                                dyn_pc.params[3] = db.alpha;
+                                [enc setVertexBytes:&dyn_pc length:sizeof(dyn_pc) atIndex:1];
+                                [enc setFragmentBytes:&dyn_pc length:sizeof(dyn_pc) atIndex:1];
+                                [enc setFragmentTexture:tex atIndex:0];
+                                [enc drawPrimitives:MTLPrimitiveTypeTriangle
+                                        vertexStart:db.first_index
+                                        vertexCount:db.index_count];
+                                ++stats.draw_calls;
+                                ++stats.dyn_batches;
+                                stats.triangles += db.index_count / 3u;
+                            }
+                        };
+                        draw_mtl_dyn_blended(dyn_trans.alpha_indices, world_alpha_pso_.get());
+                        draw_mtl_dyn_blended(dyn_trans.additive_indices, world_additive_pso_.get());
+                    }
+                }
+            }
+
+            // Pass 2.75: Oriented Bullet Impact Decals
+            if (decal_vertex_count_ > 0u && decal_vb_[slot] && world_alpha_pso_) {
+                BspUniforms decal_pc = pc;
+                decal_pc.params[0] = 1.0f;
+                decal_pc.params[1] = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
+                decal_pc.params[3] = 1.0f;
+
+                [enc setRenderPipelineState:world_alpha_pso_.get()];
+                [enc setDepthStencilState:ds_less_nowrite_.get()];
+                [enc setCullMode:MTLCullModeNone];
+                [enc setVertexBuffer:decal_vb_[slot].get() offset:0 atIndex:0];
+                [enc setVertexBytes:&decal_pc length:sizeof(decal_pc) atIndex:1];
+                [enc setFragmentBytes:&decal_pc length:sizeof(decal_pc) atIndex:1];
+                [enc setFragmentTexture:decal_tex_.get() atIndex:0];
+                [enc setFragmentTexture:fallback_white_tex_.get() atIndex:1];
+                [enc setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:0];
+                [enc setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:1];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0u vertexCount:decal_vertex_count_];
+                ++stats.draw_calls;
+                stats.triangles += decal_vertex_count_ / 3u;
+            }
+
+            // Pass 3: Camera-Facing Billboard Sprites + Dynamic Impact Sparks
+            const bool has_static_sprites = !sprite_batches_.empty() && static_cast<bool>(sprite_vb_);
+            const bool has_dyn_sprites = dyn_sprite_vertex_count_ > 0u && static_cast<bool>(dyn_sprite_vb_[slot]);
+            if ((has_static_sprites || has_dyn_sprites) && sprite_additive_pso_ && sprite_alpha_pso_) {
+                const Vec3 cam_right = math::normalize(math::cross(forward, {0.0f, 1.0f, 0.0f}));
+                const Vec3 cam_up = math::normalize(math::cross(cam_right, forward));
+
+                SpriteUniforms spc{};
+                std::memcpy(spc.view_proj, vp.m.data(), sizeof(spc.view_proj));
+                spc.cam_right[0] = cam_right.x; spc.cam_right[1] = cam_right.y; spc.cam_right[2] = cam_right.z;
+                spc.cam_up[0] = cam_up.x;       spc.cam_up[1] = cam_up.y;       spc.cam_up[2] = cam_up.z;
+
+                [enc setDepthStencilState:ds_less_nowrite_.get()];
+                [enc setCullMode:MTLCullModeNone];
+                [enc setVertexBytes:&spc length:sizeof(spc) atIndex:1];
+                [enc setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:0];
+
+                if (has_static_sprites) {
+                    [enc setVertexBuffer:sprite_vb_.get() offset:0 atIndex:0];
+                    for (const auto& sb : sprite_batches_) {
+                        if (sb.texture_index >= sprite_textures_.size()) continue;
+                        if (sb.vertex_count == 0u || sb.first_vertex + sb.vertex_count > sprite_vertex_count_) {
+                            continue;
+                        }
+                        [enc setRenderPipelineState:(sb.additive ? sprite_additive_pso_.get() : sprite_alpha_pso_.get())];
+                        [enc setFragmentTexture:sprite_textures_[sb.texture_index].get() atIndex:0];
+                        [enc drawPrimitives:MTLPrimitiveTypeTriangle
+                                vertexStart:sb.first_vertex
+                                vertexCount:sb.vertex_count];
+                        ++stats.draw_calls;
+                        stats.triangles += sb.vertex_count / 3u;
+                    }
+                }
+
+                if (has_dyn_sprites) {
+                    [enc setRenderPipelineState:sprite_additive_pso_.get()];
+                    [enc setVertexBuffer:dyn_sprite_vb_[slot].get() offset:0 atIndex:0];
+                    [enc setFragmentTexture:dyn_sprite_glow_tex_.get() atIndex:0];
+                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0u vertexCount:dyn_sprite_vertex_count_];
+                    ++stats.draw_calls;
+                    stats.triangles += dyn_sprite_vertex_count_ / 3u;
+                }
+            }
+        }
+
+        [enc endEncoding];
+
+        // =========================================================================
+        // Render Pass 2: Cleared-Depth 3D Viewmodels + 2D Multi-Texture HUD / VGUI2
+        // =========================================================================
+        const bool want_viewmodel = has_world_ && input.draw_viewmodel && has_viewmodel_ &&
+                                    !vm_batches_.empty() && static_cast<bool>(vm_vb_[slot]) &&
+                                    static_cast<bool>(vm_ib_);
+        const bool want_hud = hud_vertex_count_ > 0u && static_cast<bool>(hud_vb_[slot]) &&
+                              static_cast<bool>(hud_alpha_pso_);
+
+        if (want_viewmodel || want_hud) {
+            MTLRenderPassDescriptor* rp2 = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp2.colorAttachments[0].texture = drawable.texture;
+            rp2.colorAttachments[0].loadAction = MTLLoadActionLoad;
+            rp2.colorAttachments[0].storeAction = MTLStoreActionStore;
+            rp2.depthAttachment.texture = depth_tex_.get();
+            rp2.depthAttachment.loadAction = MTLLoadActionClear;
+            rp2.depthAttachment.storeAction = MTLStoreActionDontCare;
+            rp2.depthAttachment.clearDepth = 1.0;
+
+            id<MTLRenderCommandEncoder> enc2 = [cmd_buf renderCommandEncoderWithDescriptor:rp2];
+            if (enc2 != nil) {
+            [enc2 setViewport:viewport];
+            [enc2 setScissorRect:scissor];
+            [enc2 setFrontFacingWinding:MTLWindingCounterClockwise];
+
+            // Pass 3.5: First-Person 3D Weapon Viewmodel (Cleared Depth)
+            if (want_viewmodel) {
+                const f32 clamped_fov = std::clamp(input.viewmodel_fov_degrees, 30.0f, 120.0f);
+                const f32 vm_fov_y = clamped_fov * math::kPi / 180.0f;
+                const math::Mat4 vm_proj = perspective_metal(vm_fov_y, aspect, 0.5f, 512.0f);
+                const f32 sc = std::clamp(input.viewmodel_scale, 0.05f, 5.0f);
+                math::Mat4 vm_scale_m{};
+                vm_scale_m.at(0, 0) = sc;
+                vm_scale_m.at(1, 1) = sc;
+                vm_scale_m.at(2, 2) = sc;
+                const math::Mat4 vm_rot = math::multiply(
+                    math::rotate_z(input.viewmodel_euler_radians.z),
+                    math::multiply(
+                        math::rotate_y(input.viewmodel_euler_radians.y),
+                        math::rotate_x(input.viewmodel_euler_radians.x + input.viewmodel_pitch_kick)
+                    )
+                );
+                const math::Mat4 vm_model = math::multiply(
+                    math::translate(input.viewmodel_offset),
+                    math::multiply(vm_rot, vm_scale_m)
+                );
+                const math::Mat4 vm_mvp = math::multiply(vm_proj, vm_model);
+
+                BspUniforms vmpc{};
+                std::memcpy(vmpc.view_proj, vm_mvp.m.data(), sizeof(vmpc.view_proj));
+                vmpc.params[0] = 1.0f;
+                vmpc.params[1] = 0.0f;
+                vmpc.params[2] = input.time_seconds;
+                vmpc.params[3] = input.muzzle_flash ? -1.0f : 0.0f;
+                std::memcpy(vmpc.lightstyles, input.lightstyles.data(), sizeof(vmpc.lightstyles));
+
+                [enc2 setCullMode:MTLCullModeNone];
+                [enc2 setVertexBuffer:vm_vb_[slot].get() offset:0 atIndex:0];
+                [enc2 setFragmentTexture:fallback_white_tex_.get() atIndex:1];
+                [enc2 setFragmentSamplerState:diffuse_sampler_.get() atIndex:0];
+                [enc2 setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:1];
+
+                u8 bound_vm_mode = 255u;
+                f32 last_vm_w = 0.0f;
+                bool vm_pc_pushed = false;
+                const f32 opaque_vm_w = input.muzzle_flash ? -1.0f : 0.0f;
+
+                for (const auto& vb : vm_batches_) {
+                    if (vb.texture_index >= vm_textures_.size() ||
+                        vb.index_count == 0u ||
+                        vb.first_index > vm_index_count_ ||
+                        vb.index_count > vm_index_count_ - vb.first_index) continue;
+                    u8 target_mode = (vb.alpha_masked && world_alphatest_pso_) ? 3u : 0u;
+                    f32 target_w = opaque_vm_w;
+                    if (vb.blend_mode == 1u && world_alpha_pso_) {
+                        target_mode = 1u;
+                        target_w = vb.alpha;
+                    } else if (vb.blend_mode == 2u && world_additive_pso_) {
+                        target_mode = 2u;
+                        target_w = vb.alpha;
+                    }
+
+                    if (target_mode != bound_vm_mode) {
+                        if (target_mode == 1u) {
+                            [enc2 setRenderPipelineState:world_alpha_pso_.get()];
+                            [enc2 setDepthStencilState:ds_less_nowrite_.get()];
+                        } else if (target_mode == 2u) {
+                            [enc2 setRenderPipelineState:world_additive_pso_.get()];
+                            [enc2 setDepthStencilState:ds_less_nowrite_.get()];
+                        } else if (target_mode == 3u) {
+                            [enc2 setRenderPipelineState:world_alphatest_pso_.get()];
+                            [enc2 setDepthStencilState:ds_less_write_.get()];
+                        } else {
+                            [enc2 setRenderPipelineState:world_opaque_pso_.get()];
+                            [enc2 setDepthStencilState:ds_less_write_.get()];
+                        }
+                        bound_vm_mode = target_mode;
+                    }
+
+                    if (!vm_pc_pushed || target_w != last_vm_w) {
+                        vmpc.params[3] = target_w;
+                        [enc2 setVertexBytes:&vmpc length:sizeof(vmpc) atIndex:1];
+                        [enc2 setFragmentBytes:&vmpc length:sizeof(vmpc) atIndex:1];
+                        last_vm_w = target_w;
+                        vm_pc_pushed = true;
+                    }
+
+                    [enc2 setFragmentTexture:vm_textures_[vb.texture_index].get() atIndex:0];
+                    [enc2 drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                     indexCount:vb.index_count
+                                      indexType:MTLIndexTypeUInt32
+                                    indexBuffer:vm_ib_.get()
+                              indexBufferOffset:static_cast<NSUInteger>(vb.first_index) * sizeof(u32)];
+                    ++stats.draw_calls;
+                    stats.triangles += vb.index_count / 3u;
+                }
+            }
+
+            // Pass 4: 2D Orthographic HUD & Multi-Texture VGUI2 Overlay
+            if (want_hud) {
+                math::Mat4 ortho{};
+                ortho.m.fill(0.0f);
+                ortho.at(0, 0) = 2.0f / disp_w;
+                ortho.at(1, 1) = -2.0f / disp_h; // Top-left (0,0) -> Metal NDC (-1,+1)
+                ortho.at(2, 2) = 1.0f;
+                ortho.at(3, 0) = -1.0f;
+                ortho.at(3, 1) = 1.0f;
+                ortho.at(3, 3) = 1.0f;
+
+                HudUniforms hpc{};
+                std::memcpy(hpc.ortho, ortho.m.data(), sizeof(hpc.ortho));
+
+                [enc2 setDepthStencilState:ds_always_nowrite_.get()];
+                [enc2 setCullMode:MTLCullModeNone];
+                [enc2 setVertexBuffer:hud_vb_[slot].get() offset:0 atIndex:0];
+                [enc2 setVertexBytes:&hpc length:sizeof(hpc) atIndex:1];
+                [enc2 setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:0];
+
+                id<MTLTexture> default_ui = ui_textures_[0] ? ui_textures_[0].get() : fallback_white_tex_.get();
+                if (hud_batches_.empty()) {
+                    [enc2 setRenderPipelineState:hud_alpha_pso_.get()];
+                    [enc2 setFragmentTexture:default_ui atIndex:0];
+                    [enc2 drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0u vertexCount:hud_vertex_count_];
+                    ++stats.draw_calls;
+                    stats.triangles += hud_vertex_count_ / 3u;
+                } else {
+                    int bound_additive = -1;
+                    id<MTLTexture> bound_tex = nil;
+                    for (const auto& batch : hud_batches_) {
+                        if (batch.first_vertex >= hud_vertex_count_ || batch.vertex_count == 0u) {
+                            continue;
+                        }
+                        const u32 count = std::min(batch.vertex_count, hud_vertex_count_ - batch.first_vertex);
+                        if (count == 0u) continue;
+
+                        const int want_add = (batch.additive && static_cast<bool>(hud_additive_pso_)) ? 1 : 0;
+                        if (want_add != bound_additive) {
+                            [enc2 setRenderPipelineState:(want_add ? hud_additive_pso_.get() : hud_alpha_pso_.get())];
+                            bound_additive = want_add;
+                        }
+
+                        const std::size_t slot_idx = static_cast<std::size_t>(batch.texture);
+                        id<MTLTexture> tex = (slot_idx < static_cast<std::size_t>(UiTextureSlot::Count) && ui_textures_[slot_idx])
+                            ? ui_textures_[slot_idx].get()
+                            : default_ui;
+                        if (tex != bound_tex) {
+                            [enc2 setFragmentTexture:tex atIndex:0];
+                            bound_tex = tex;
+                        }
+
+                        [enc2 drawPrimitives:MTLPrimitiveTypeTriangle
+                                 vertexStart:batch.first_vertex
+                                 vertexCount:count];
+                        ++stats.draw_calls;
+                        stats.triangles += count / 3u;
+                    }
+                }
+            }
+
+            [enc2 endEncoding];
+            }
+        }
+
+        [cmd_buf presentDrawable:drawable];
+        [cmd_buf commit];
+
+        last_frame_stats_ = stats;
+        return true;
+    }
+}
+
+} // namespace gsr::rhi::metal_detail
+
+#endif
