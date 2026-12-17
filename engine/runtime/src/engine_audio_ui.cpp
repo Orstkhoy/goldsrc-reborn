@@ -115,6 +115,7 @@ u32 Engine::play_sound_auto(const audio::PlayDesc& desc) {
 void Engine::set_main_menu_state(ui::MainMenuState menu) {
     main_menu_state_ = std::move(menu);
     if (main_menu_state_.visible) {
+        clear_held_key_binds();
         stop_weapon_loop_sounds(false);
     }
 }
@@ -122,6 +123,8 @@ void Engine::set_main_menu_state(ui::MainMenuState menu) {
 void Engine::toggle_console_overlay() {
     console_overlay_open_ = !console_overlay_open_;
     if (console_overlay_open_) {
+        console_history_cursor_ = -1;
+        clear_held_key_binds();
         stop_weapon_loop_sounds(false);
     }
 }

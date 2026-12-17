@@ -156,6 +156,7 @@ void save_per_game_settings(const gsr::runtime::Engine& engine) {
     gf << "mp_freezetime " << con.get_string("mp_freezetime", "3") << "\n";
     gf << "mp_startmoney " << con.get_string("mp_startmoney", "800") << "\n";
     gf << "mp_winlimit " << con.get_string("mp_winlimit", "16") << "\n";
+    gf << engine.serialize_key_bindings();
 }
 
 void exec_cfg_file(gsr::runtime::Engine& engine, const std::filesystem::path& path) {

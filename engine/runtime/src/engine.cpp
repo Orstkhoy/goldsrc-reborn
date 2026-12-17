@@ -210,10 +210,11 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     audio_.set_muted(console_.get_bool("snd_mute", false));
 
     vfs_.clear_mounts();
-    vfs_.mount_directory(config.base_path / "valve", 0);
-    if (!config.game_dir.empty() && config.game_dir != "valve") {
-        vfs_.mount_directory(config.base_path / config.game_dir, 10);
-    }
+    (void)vfs_.mount_goldsrc_search_chain(
+        config.base_path,
+        config.game_dir.empty() ? "valve" : config.game_dir,
+        "valve"
+    );
 
     // Auto-detect an existing Half-Life /valve/ folder if present in base_path (or standard Steam path on Windows)
     {
@@ -344,6 +345,7 @@ void Engine::register_external_asset(std::string relative_path, std::vector<u8> 
     if (key.size() > 4 && key.substr(key.size() - 4) == ".wav") {
         (void)audio_.load_wav_bytes(key, bytes);
     }
+    vfs_.register_memory_file(key, bytes);
     std::scoped_lock lock(asset_mutex_);
     missing_sound_cache_.clear();
     registered_assets_[key] = std::move(bytes);
@@ -356,16 +358,18 @@ void Engine::register_external_asset(std::string relative_path, std::vector<u8> 
 void Engine::unregister_external_asset(std::string_view relative_path) {
     const std::string key = normalize_rel_key(relative_path);
     if (key.empty()) return;
+    vfs_.unregister_memory_file(key);
     std::scoped_lock lock(asset_mutex_);
     if (registered_assets_.erase(key) > 0u) {
         if (key.find("models/v_") != std::string::npos) {
             uploaded_vm_weapon_ = world::WeaponId::Count;
-        remote_player_mdl_dirty_ = true;
+            remote_player_mdl_dirty_ = true;
         }
     }
 }
 
 void Engine::clear_registered_assets() {
+    vfs_.clear_memory_files();
     {
         std::scoped_lock lock(asset_mutex_);
         missing_sound_cache_.clear();
@@ -980,6 +984,7 @@ void Engine::resize(u32 width, u32 height) {
 
 
 void Engine::tick_once() {
+    (void)console_.cbuf_execute();
     rhi::FrameInput input{};
     input.time_seconds = static_cast<f32>(frame_index_) * (1.0f / 60.0f);
     input.use_free_camera = has_world_;

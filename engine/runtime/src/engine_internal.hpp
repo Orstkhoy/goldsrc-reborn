@@ -43,6 +43,124 @@ inline std::string normalize_rel_key(std::string_view path) {
     return out;
 }
 
+// Case-insensitive relative path resolution inside a host directory (fixes mixed-case assets on Linux/Android).
+inline std::filesystem::path resolve_case_insensitive_in_dir(
+    const std::filesystem::path& root,
+    std::string_view rel_path
+) {
+    if (root.empty() || rel_path.empty()) {
+        return {};
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_directory(root, ec) || ec) {
+        return {};
+    }
+
+    const std::filesystem::path exact = root / std::filesystem::path(rel_path);
+    if (std::filesystem::is_regular_file(exact, ec) && !ec) {
+        return exact;
+    }
+
+    const std::string norm = normalize_rel_key(rel_path);
+    if (norm.empty()) {
+        return {};
+    }
+    const std::filesystem::path lower_cand = root / std::filesystem::path(norm);
+    if (std::filesystem::is_regular_file(lower_cand, ec) && !ec) {
+        return lower_cand;
+    }
+
+    std::filesystem::path cur = root;
+    std::size_t pos = 0;
+    while (pos < norm.size()) {
+        const std::size_t slash = norm.find('/', pos);
+        const bool is_last = (slash == std::string::npos);
+        const std::string seg = is_last ? norm.substr(pos) : norm.substr(pos, slash - pos);
+        pos = is_last ? norm.size() : (slash + 1u);
+        if (seg.empty() || seg == ".") {
+            continue;
+        }
+        if (seg == "..") {
+            return {};
+        }
+
+        const auto direct = cur / seg;
+        ec.clear();
+        if (is_last ? (std::filesystem::is_regular_file(direct, ec) && !ec)
+                    : (std::filesystem::is_directory(direct, ec) && !ec)) {
+            cur = direct;
+            continue;
+        }
+
+        ec.clear();
+        if (!std::filesystem::is_directory(cur, ec) || ec) {
+            return {};
+        }
+        bool matched = false;
+        for (std::filesystem::directory_iterator dit(
+                 cur, std::filesystem::directory_options::skip_permission_denied, ec),
+             dend;
+             !ec && dit != dend; dit.increment(ec)) {
+            std::error_code entry_ec;
+            const bool type_ok = is_last ? dit->is_regular_file(entry_ec) : dit->is_directory(entry_ec);
+            if (entry_ec || !type_ok) {
+                continue;
+            }
+            if (formats::to_lower_ascii(dit->path().filename().string()) == seg) {
+                cur = dit->path();
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            return {};
+        }
+    }
+
+    ec.clear();
+    return (std::filesystem::is_regular_file(cur, ec) && !ec) ? cur : std::filesystem::path{};
+}
+
+inline void decode_wad_bytes_into(
+    std::span<const u8> wad_bytes,
+    std::string_view label,
+    std::unordered_map<std::string, formats::DecodedTexture>& out_textures
+) {
+    auto tex_res = formats::decode_wad3_textures(wad_bytes);
+    if (!tex_res) return;
+
+    std::size_t added = 0;
+    for (auto& tex : tex_res.value()) {
+        const std::string key = formats::to_lower_ascii(tex.name);
+        if (!key.empty() && out_textures.find(key) == out_textures.end()) {
+            out_textures.emplace(key, std::move(tex));
+            ++added;
+        }
+    }
+    if (added > 0u) {
+        core::log_info("WAD3", "Loaded " + std::to_string(added) + " textures from " + std::string(label));
+    }
+}
+
+inline void scan_wads_in_vfs(
+    const core::Vfs& vfs,
+    std::unordered_map<std::string, formats::DecodedTexture>& out_textures
+) {
+    auto wads = vfs.list_files({}, ".wad", false);
+    // Load mod-specific WADs before base halflife.wad so mod overrides win.
+    std::stable_sort(wads.begin(), wads.end(), [](const std::string& a, const std::string& b) {
+        const bool a_hl = (a == "halflife.wad");
+        const bool b_hl = (b == "halflife.wad");
+        if (a_hl != b_hl) return !a_hl;
+        return a < b;
+    });
+    for (const auto& wad_name : wads) {
+        auto bytes_res = vfs.read_file(wad_name);
+        if (!bytes_res) continue;
+        decode_wad_bytes_into(bytes_res.value(), wad_name, out_textures);
+    }
+}
+
 inline void scan_wads_in_directory(
     const std::filesystem::path& dir,
     std::unordered_map<std::string, formats::DecodedTexture>& out_textures
@@ -68,37 +186,34 @@ inline void scan_wads_in_directory(
         auto bytes_res = read_host_file(entry.path());
         if (!bytes_res) continue;
 
-        auto tex_res = formats::decode_wad3_textures(bytes_res.value());
-        if (!tex_res) continue;
-
-        std::size_t added = 0;
-        for (auto& tex : tex_res.value()) {
-            const std::string key = formats::to_lower_ascii(tex.name);
-            if (!key.empty() && out_textures.find(key) == out_textures.end()) {
-                out_textures.emplace(key, std::move(tex));
-                ++added;
-            }
-        }
-        core::log_info("WAD3", "Loaded " + std::to_string(added) + " textures from " + entry.path().filename().string());
+        decode_wad_bytes_into(bytes_res.value(), entry.path().filename().string(), out_textures);
     }
 }
 
 inline std::optional<std::vector<u8>> load_asset_bytes(
     const std::string& relative_path,
     const std::vector<std::filesystem::path>& dirs,
-    const std::unordered_map<std::string, std::vector<u8>>& mem_assets
+    const std::unordered_map<std::string, std::vector<u8>>& mem_assets,
+    const core::Vfs* vfs = nullptr
 ) {
     const std::string key = normalize_rel_key(relative_path);
+    if (key.empty()) {
+        return std::nullopt;
+    }
     if (const auto it = mem_assets.find(key); it != mem_assets.end()) {
         return it->second;
     }
+    if (vfs != nullptr) {
+        if (auto vfs_res = vfs->read_file(key); vfs_res) {
+            return std::move(vfs_res).value();
+        }
+    }
 
-    std::error_code ec;
     for (const auto& dir : dirs) {
-        const auto candidate = dir / key;
-        if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
+        const auto candidate = resolve_case_insensitive_in_dir(dir, key);
+        if (!candidate.empty()) {
             auto r = read_host_file(candidate);
-            if (r) return r.value();
+            if (r) return std::move(r).value();
         }
     }
     return std::nullopt;

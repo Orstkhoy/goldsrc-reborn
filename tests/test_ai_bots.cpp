@@ -1868,14 +1868,21 @@ void test_v0103_ai_debug_studio() {
                std::span<const u8>(reinterpret_cast<const u8*>(&udp_cmd), sizeof(udp_cmd))),
            "v0.10.3: Send 16-byte GsrAiStudioCommand over 127.0.0.1 UDP loopback");
 
-    expect(engine.render_frame(fi), "v0.10.3: Engine polls and replies to UDP AI Studio request");
-
     GsrAiStudioSnapshot udp_snap{};
     net::NetAddress reply_src{};
-    const auto got = client_sock.try_recv_from(
-        reply_src,
-        std::span<u8>(reinterpret_cast<u8*>(&udp_snap), sizeof(udp_snap))
-    );
+    std::optional<std::size_t> got;
+    bool frame_ok = false;
+    for (int attempt = 0; attempt < 50 && !got.has_value(); ++attempt) {
+        frame_ok = engine.render_frame(fi);
+        got = client_sock.try_recv_from(
+            reply_src,
+            std::span<u8>(reinterpret_cast<u8*>(&udp_snap), sizeof(udp_snap))
+        );
+        if (!got.has_value()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    expect(frame_ok, "v0.10.3: Engine polls and replies to UDP AI Studio request");
     expect(got.has_value() && *got == sizeof(GsrAiStudioSnapshot),
            "v0.10.3: Receive exact 4592-byte GsrAiStudioSnapshot reply over 127.0.0.1 UDP");
     expect(udp_snap.magic == GSR_AI_STUDIO_SNAP_MAGIC && udp_snap.selected_slot == 0 && udp_snap.bot_id == first_bot_id,

@@ -76,12 +76,18 @@ u32 Engine::set_game_folder(const std::filesystem::path& folder_path) {
     cs_match_.set_bounty_coalition_enabled(mod_manifest_.kind == formats::ModKind::HalfLife && is_hl_ffa);
 
     vfs_.clear_mounts();
-    vfs_.mount_directory(resolved, 10);
-    active_asset_dirs_.clear();
-    active_asset_dirs_.push_back(resolved);
+    const std::string fallback_dir = mod_manifest_.fallback_dir.empty() ? "valve" : mod_manifest_.fallback_dir;
+    auto mounted_chain = vfs_.mount_goldsrc_search_chain(base_path_, game_dir_, fallback_dir);
+    if (mounted_chain.empty()) {
+        vfs_.mount_directory(resolved, 100);
+        vfs_.set_write_directory(resolved);
+        mounted_chain.push_back(resolved);
+    }
+    active_asset_dirs_ = mounted_chain;
     if (!mod_manifest_.fallback_root.empty() &&
-        std::filesystem::is_directory(mod_manifest_.fallback_root, ec) && !ec) {
-        vfs_.mount_directory(mod_manifest_.fallback_root, 5);
+        std::filesystem::is_directory(mod_manifest_.fallback_root, ec) && !ec &&
+        std::find(active_asset_dirs_.begin(), active_asset_dirs_.end(), mod_manifest_.fallback_root) == active_asset_dirs_.end()) {
+        vfs_.mount_directory(mod_manifest_.fallback_root, 60);
         active_asset_dirs_.push_back(mod_manifest_.fallback_root);
     }
     if (resolved.has_parent_path()) {
@@ -89,19 +95,27 @@ u32 Engine::set_game_folder(const std::filesystem::path& folder_path) {
     }
 
     discovered_maps_.clear();
-    const auto maps_dir = resolved / "maps";
-    if (std::filesystem::is_directory(maps_dir, ec) && !ec) {
-        for (const auto& entry : std::filesystem::directory_iterator(maps_dir, ec)) {
-            if (ec) break;
-            if (!entry.is_regular_file(ec) || ec) continue;
-            if (formats::to_lower_ascii(entry.path().extension().string()) == ".bsp") {
-                discovered_maps_.push_back(entry.path());
+    const auto vfs_maps = vfs_.list_files("maps", ".bsp", false);
+    for (const auto& vmap : vfs_maps) {
+        if (auto host_p = vfs_.resolve_host_path(vmap); host_p) {
+            // Restrict the primary mod map browser to the active mod search family (or all if valve)
+            if (formats::to_lower_ascii(game_dir_) == "valve") {
+                discovered_maps_.push_back(*host_p);
+            } else {
+                const std::string parent_mod = formats::to_lower_ascii(host_p->parent_path().parent_path().filename().string());
+                const std::string g_low = formats::to_lower_ascii(game_dir_);
+                if (parent_mod == g_low || parent_mod.starts_with(g_low + "_")) {
+                    discovered_maps_.push_back(*host_p);
+                }
             }
+        } else if (formats::to_lower_ascii(game_dir_) == "valve") {
+            // Map lives inside pak0.pak (e.g. retail unextracted Half-Life install)
+            discovered_maps_.push_back(resolved / vmap);
         }
-        std::sort(discovered_maps_.begin(), discovered_maps_.end(), [](const auto& a, const auto& b) {
-            return formats::to_lower_ascii(a.filename().string()) < formats::to_lower_ascii(b.filename().string());
-        });
     }
+    std::sort(discovered_maps_.begin(), discovered_maps_.end(), [](const auto& a, const auto& b) {
+        return formats::to_lower_ascii(a.filename().string()) < formats::to_lower_ascii(b.filename().string());
+    });
 
     refresh_mod_from_assets();
 
@@ -142,7 +156,13 @@ Result<LoadedWorldInfo> Engine::start_hazard_course() {
 Result<LoadedWorldInfo> Engine::load_bsp_file(const std::filesystem::path& bsp_path) {
     auto bytes_res = read_host_file(bsp_path);
     if (!bytes_res) {
-        return bytes_res.error();
+        // Fallback: check case-insensitive VFS / pak0.pak for "maps/<filename>"
+        const std::string vkey = "maps/" + formats::to_lower_ascii(bsp_path.filename().string());
+        auto vres = vfs_.read_file(vkey);
+        if (!vres) {
+            return bytes_res.error();
+        }
+        return load_bsp_memory(vres.value(), active_asset_dirs_, bsp_path.filename().string());
     }
 
     std::vector<std::filesystem::path> wad_dirs;
@@ -179,7 +199,7 @@ bool Engine::load_and_upload_skybox(
     bool loaded_all = true;
     for (std::size_t i = 0; i < 6; ++i) {
         const std::string rel = "gfx/env/" + base + kSuffixes[i] + ".tga";
-        auto raw = load_asset_bytes(rel, dirs, mem_assets);
+        auto raw = load_asset_bytes(rel, dirs, mem_assets, &vfs_);
         if (!raw) {
             loaded_all = false;
             break;
@@ -246,7 +266,7 @@ u32 Engine::load_and_upload_sprites(
         if (const auto it = tex_map.find(key); it != tex_map.end()) {
             tex_idx = it->second;
         } else {
-            auto raw = load_asset_bytes(key, dirs, mem_assets);
+            auto raw = load_asset_bytes(key, dirs, mem_assets, &vfs_);
             if (!raw) continue;
             auto parsed = formats::parse_spr2(raw.value());
             if (!parsed || parsed.value().frames.empty()) continue;
@@ -333,6 +353,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         external_textures = registered_wad_textures_;
         mem_assets = registered_assets_;
     }
+    scan_wads_in_vfs(vfs_, external_textures);
     for (const auto& dir : wad_search_dirs) {
         scan_wads_in_directory(dir, external_textures);
     }
@@ -366,14 +387,14 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         const std::string key = normalize_rel_key(prop.model_path);
         auto it = mdl_cache.find(key);
         if (it == mdl_cache.end()) {
-            auto mdl_bytes = load_asset_bytes(key, wad_search_dirs, mem_assets);
+            auto mdl_bytes = load_asset_bytes(key, wad_search_dirs, mem_assets, &vfs_);
             if (!mdl_bytes) continue;
 
             // Check for sibling *T.mdl external texture model (e.g. scientist.mdl -> scientistt.mdl)
             std::vector<u8> tex_mdl_bytes;
             if (key.size() > 4) {
                 const std::string t_key = key.substr(0, key.size() - 4) + "t.mdl";
-                if (auto tb = load_asset_bytes(t_key, wad_search_dirs, mem_assets); tb) {
+                if (auto tb = load_asset_bytes(t_key, wad_search_dirs, mem_assets, &vfs_); tb) {
                     tex_mdl_bytes = std::move(*tb);
                 }
             }
@@ -559,11 +580,11 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         const std::string key = normalize_rel_key(mdl_rel);
         auto mit = mdl_cache.find(key);
         if (mit == mdl_cache.end()) {
-            if (auto mdl_bytes = load_asset_bytes(key, wad_search_dirs, mem_assets); mdl_bytes) {
+            if (auto mdl_bytes = load_asset_bytes(key, wad_search_dirs, mem_assets, &vfs_); mdl_bytes) {
                 std::vector<u8> tex_mdl_bytes;
                 if (key.size() > 4) {
                     const std::string t_key = key.substr(0, key.size() - 4) + "t.mdl";
-                    if (auto tb = load_asset_bytes(t_key, wad_search_dirs, mem_assets); tb) {
+                    if (auto tb = load_asset_bytes(t_key, wad_search_dirs, mem_assets, &vfs_); tb) {
                         tex_mdl_bytes = std::move(*tb);
                     }
                 }
@@ -673,19 +694,19 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             : mdl_key;
         auto npc_mit = mdl_cache.find(npc_cache_key);
         if (npc_mit == mdl_cache.end()) {
-            if (auto mdl_bytes = load_asset_bytes(mdl_key, wad_search_dirs, mem_assets); mdl_bytes) {
+            if (auto mdl_bytes = load_asset_bytes(mdl_key, wad_search_dirs, mem_assets, &vfs_); mdl_bytes) {
                 std::vector<u8> tex_mdl_bytes;
                 std::vector<std::vector<u8>> seq_storage;
                 std::vector<std::span<const u8>> seq_spans;
                 if (mdl_key.size() > 4) {
                     const std::string stem = mdl_key.substr(0, mdl_key.size() - 4);
                     const std::string t_key = stem + "t.mdl";
-                    if (auto tb = load_asset_bytes(t_key, wad_search_dirs, mem_assets); tb) {
+                    if (auto tb = load_asset_bytes(t_key, wad_search_dirs, mem_assets, &vfs_); tb) {
                         tex_mdl_bytes = std::move(*tb);
                     }
                     for (int sg = 1; sg <= 8; ++sg) {
                         const std::string sg_key = stem + (sg < 10 ? "0" : "") + std::to_string(sg) + ".mdl";
-                        if (auto sb = load_asset_bytes(sg_key, wad_search_dirs, mem_assets); sb) {
+                        if (auto sb = load_asset_bytes(sg_key, wad_search_dirs, mem_assets, &vfs_); sb) {
                             seq_storage.push_back(std::move(*sb));
                         } else {
                             break;
@@ -1010,7 +1031,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     sentence_queue_.clear();
     sentence_wait_timer_ = 0.0f;
     if (!sentences_loaded_) {
-        if (auto sraw = load_asset_bytes("sound/sentences.txt", wad_search_dirs, mem_assets); sraw) {
+        if (auto sraw = load_asset_bytes("sound/sentences.txt", wad_search_dirs, mem_assets, &vfs_); sraw) {
             std::string sdata(reinterpret_cast<const char*>(sraw->data()), sraw->size());
             std::istringstream sstream(sdata);
             std::string sline;
@@ -1077,7 +1098,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             const std::string rel = amb.sound_path.starts_with("sound/")
                                         ? amb.sound_path
                                         : ("sound/" + amb.sound_path);
-            if (auto raw = load_asset_bytes(rel, wad_search_dirs, mem_assets); raw) {
+            if (auto raw = load_asset_bytes(rel, wad_search_dirs, mem_assets, &vfs_); raw) {
                 (void)audio_.load_wav_bytes(amb.sound_path, raw.value());
             }
         }
@@ -1110,7 +1131,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     auto preload_clip = [&](const std::string& clip) {
         if (clip.empty()) return;
         const std::string rel = std::string("sound/") + clip;
-        if (auto raw = load_asset_bytes(rel, wad_search_dirs, mem_assets); raw) {
+        if (auto raw = load_asset_bytes(rel, wad_search_dirs, mem_assets, &vfs_); raw) {
             (void)audio_.load_wav_bytes(clip, raw.value());
         }
     };
@@ -1632,12 +1653,14 @@ std::optional<std::vector<u8>> Engine::read_registered_asset(std::string_view re
             return it->second;
         }
     }
-    std::error_code ec;
+    if (auto vres = vfs_.read_file(key); vres) {
+        return std::move(vres).value();
+    }
     for (const auto& dir : active_asset_dirs_) {
-        const auto candidate = dir / key;
-        if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
+        const auto candidate = resolve_case_insensitive_in_dir(dir, key);
+        if (!candidate.empty()) {
             auto r = read_host_file(candidate);
-            if (r) return r.value();
+            if (r) return std::move(r).value();
         }
     }
     return std::nullopt;
@@ -1652,12 +1675,15 @@ std::vector<u8> Engine::read_ui_asset_bytes(std::string_view rel_path) {
     }
     while (!norm.empty() && norm.front() == '/') norm.erase(norm.begin());
 
-    // 1. Check Android SAF / in-memory registered assets first
+    // 1. Check Android SAF / in-memory registered assets & case-insensitive VFS (including pak0..pakN)
     {
         std::scoped_lock lock(asset_mutex_);
         if (auto it = registered_assets_.find(norm); it != registered_assets_.end() && !it->second.empty()) {
             return it->second;
         }
+    }
+    if (auto vres = vfs_.read_file(norm); vres && !vres.value().empty()) {
+        return std::move(vres).value();
     }
 
     // 2. Check active mod folder, then sibling /valve/ fallback
@@ -1731,6 +1757,8 @@ std::vector<u8> Engine::read_ui_asset_bytes(std::string_view rel_path) {
 
 
 void Engine::unload_world() {
+    clear_held_key_binds();
+    console_.cbuf_clear();
     disconnect_multiplayer();
     server_bridge_.deactivate_map();
     stop_weapon_loop_sounds(false);
