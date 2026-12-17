@@ -93,6 +93,7 @@ void Engine::reset_default_key_binds() {
     key_binds_["space"]      = "+jump";
     key_binds_["ctrl"]       = "+duck";
     key_binds_["c"]          = "+duck";
+    key_binds_["n"]          = "nightvision";
     key_binds_["shift"]      = "+speed";
     key_binds_["e"]          = "+use";
     key_binds_["r"]          = "+reload";

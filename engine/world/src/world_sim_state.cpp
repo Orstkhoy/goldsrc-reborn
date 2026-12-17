@@ -28,7 +28,7 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
             ent.pivot_goldsrc.y + ofs.y,
             ent.pivot_goldsrc.z + ofs.z
         };
-        const Vec3 hull_pivot = (ent.kind == BrushEntityKind::TrackTrain)
+        const Vec3 hull_pivot = (ent.kind == BrushEntityKind::TrackTrain || ent.kind == BrushEntityKind::Vehicle)
             ? Vec3{
                   ent.ref_point.x - ent.pivot_goldsrc.x,
                   ent.ref_point.y - ent.pivot_goldsrc.y,
@@ -38,7 +38,7 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
         Vec3 box_mins{ent.base_mins_goldsrc.x + ofs.x, ent.base_mins_goldsrc.y + ofs.y, ent.base_mins_goldsrc.z + ofs.z};
         Vec3 box_maxs{ent.base_maxs_goldsrc.x + ofs.x, ent.base_maxs_goldsrc.y + ofs.y, ent.base_maxs_goldsrc.z + ofs.z};
         f32 box_yaw = 0.0f;
-        if (ent.kind == BrushEntityKind::TrackTrain && ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) {
+        if ((ent.kind == BrushEntityKind::TrackTrain || ent.kind == BrushEntityKind::Vehicle) && ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) {
             box_yaw = ent.cur_yaw_radians;
             const f32 c = std::cos(box_yaw);
             const f32 s = std::sin(box_yaw);
@@ -142,6 +142,7 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
                    (ent.kind == BrushEntityKind::MomentaryRotButton && ((ent.spawnflags & 1) != 0 || ent.momentary_driven)) ||
                    ent.kind == BrushEntityKind::Train ||
                    ent.kind == BrushEntityKind::TrackTrain ||
+                   ent.kind == BrushEntityKind::Vehicle ||
                    ent.kind == BrushEntityKind::TrackChange) {
             nav_flags = physics::NavSolidFlags::kPlatform;
         }
@@ -388,7 +389,7 @@ Vec3 WorldSimulation::entity_world_pivot(i32 entity_id) const noexcept {
     for (const auto& ent : entities_) {
         if (ent.id == entity_id) {
             const Vec3 ofs = current_offset_goldsrc(ent);
-            if (ent.kind == BrushEntityKind::Train || ent.kind == BrushEntityKind::TrackTrain) {
+            if (ent.kind == BrushEntityKind::Train || ent.kind == BrushEntityKind::TrackTrain || ent.kind == BrushEntityKind::Vehicle) {
                 return {ent.ref_point.x + ofs.x, ent.ref_point.y + ofs.y, ent.ref_point.z + ofs.z};
             }
             return {ent.pivot_goldsrc.x + ofs.x, ent.pivot_goldsrc.y + ofs.y, ent.pivot_goldsrc.z + ofs.z};
@@ -411,70 +412,13 @@ i32 WorldSimulation::raycast_npc(
     f32& out_fraction,
     Vec3& out_hit_pos
 ) const noexcept {
-    if (!std::isfinite(start_goldsrc.x) || !std::isfinite(start_goldsrc.y) || !std::isfinite(start_goldsrc.z) ||
-        !std::isfinite(end_goldsrc.x) || !std::isfinite(end_goldsrc.y) || !std::isfinite(end_goldsrc.z)) {
-        return -1;
+    const NpcRaycastHit hit = raycast_npc_hitbox(start_goldsrc, end_goldsrc);
+    if (hit.hit && hit.npc_id >= 0) {
+        out_fraction = hit.fraction;
+        out_hit_pos = hit.hit_pos_goldsrc;
+        return hit.npc_id;
     }
-    const Vec3 d{
-        end_goldsrc.x - start_goldsrc.x,
-        end_goldsrc.y - start_goldsrc.y,
-        end_goldsrc.z - start_goldsrc.z
-    };
-    f32 best_t = 1.0f;
-    i32 best_id = -1;
-
-    for (const auto& npc : npcs_) {
-        if (!npc.alive || !npc.visible || npc.invulnerable) continue;
-        const Vec3 mn{
-            npc.origin_goldsrc.x - npc.radius,
-            npc.origin_goldsrc.y - npc.radius,
-            npc.origin_goldsrc.z
-        };
-        const Vec3 mx{
-            npc.origin_goldsrc.x + npc.radius,
-            npc.origin_goldsrc.y + npc.radius,
-            npc.origin_goldsrc.z + npc.height
-        };
-        f32 tmin = 0.0f;
-        f32 tmax = best_t;
-        const f32 s_arr[3] = {start_goldsrc.x, start_goldsrc.y, start_goldsrc.z};
-        const f32 d_arr[3] = {d.x, d.y, d.z};
-        const f32 mn_arr[3] = {mn.x, mn.y, mn.z};
-        const f32 mx_arr[3] = {mx.x, mx.y, mx.z};
-        bool hit = true;
-        for (int a = 0; a < 3; ++a) {
-            if (std::abs(d_arr[a]) < 1e-6f) {
-                if (s_arr[a] < mn_arr[a] || s_arr[a] > mx_arr[a]) {
-                    hit = false;
-                    break;
-                }
-            } else {
-                f32 t1 = (mn_arr[a] - s_arr[a]) / d_arr[a];
-                f32 t2 = (mx_arr[a] - s_arr[a]) / d_arr[a];
-                if (t1 > t2) std::swap(t1, t2);
-                tmin = std::max(tmin, t1);
-                tmax = std::min(tmax, t2);
-                if (tmin > tmax) {
-                    hit = false;
-                    break;
-                }
-            }
-        }
-        if (hit && tmin >= 0.0f && tmin < best_t) {
-            best_t = tmin;
-            best_id = npc.id;
-        }
-    }
-
-    if (best_id >= 0) {
-        out_fraction = best_t;
-        out_hit_pos = {
-            start_goldsrc.x + d.x * best_t,
-            start_goldsrc.y + d.y * best_t,
-            start_goldsrc.z + d.z * best_t
-        };
-    }
-    return best_id;
+    return -1;
 }
 
 bool WorldSimulation::damage_npc(i32 npc_id, f32 damage) {

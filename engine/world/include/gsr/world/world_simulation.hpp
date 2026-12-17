@@ -27,6 +27,9 @@ enum class BrushEntityKind {
     Platform,
     Train,
     TrackTrain,
+    TrainControls,
+    Vehicle,
+    VehicleControls,
     Breakable,
     Pushable,
     HealthCharger,
@@ -46,6 +49,43 @@ enum class BrushEntityKind {
     Rotating,
     Pendulum,
     Tank
+};
+
+enum class TankWeaponKind : u8 {
+    Bullet = 0,      // func_tank
+    Mortar = 1,      // func_tankmortar
+    Laser = 2,       // func_tanklaser
+    Rocket = 3,      // func_tankrocket
+    MortarField = 4  // func_mortar_field
+};
+
+struct VehicleControlInput {
+    f32 forward = 0.0f;      // [-1, +1] W/S throttle gear step
+    f32 right = 0.0f;        // [-1, +1] A/D lateral steering (func_vehicle)
+    bool fire_pressed = false; // Primary fire while operating func_tank*
+    bool jump_pressed = false; // Jump dismounts active vehicle/turret
+};
+
+struct TurretFireEvent {
+    TankWeaponKind kind = TankWeaponKind::Bullet;
+    i32 turret_entity_id = -1;
+    bool player_controlled = false;
+    Vec3 muzzle_pos_goldsrc{};
+    Vec3 aim_dir_goldsrc{1.0f, 0.0f, 0.0f};
+    f32 damage = 12.0f;
+    f32 splash_radius = 0.0f;
+    f32 spread = 0.02f;
+    f32 range = 4096.0f;
+};
+
+struct NpcRaycastHit {
+    bool hit = false;
+    i32 npc_id = -1;
+    f32 fraction = 1.0f;
+    i32 hitgroup = 0;            // formats::kHitGroupHead / Chest / Stomach / LeftArm..RightLeg
+    f32 damage_multiplier = 1.0f; // Authentic GoldSrc hitgroup damage multiplier
+    Vec3 hit_pos_goldsrc{};
+    Vec3 hit_normal_goldsrc{0.0f, 0.0f, 1.0f};
 };
 
 enum class PickupKind {
@@ -244,11 +284,13 @@ struct SpriteToggleEvent {
 // Returns intensity multipliers where 'm' == 1.0f, 'a' == 0.0f, 'z' == ~2.08f.
 [[nodiscard]] std::array<f32, 12> evaluate_goldsrc_lightstyles(f32 time_seconds) noexcept;
 
-// Built-in GoldSrc interactive brush entity & trigger simulator (works standalone without game DLLs).
+// Built-in GoldSrc interactive brush entity, vehicle, turret & trigger simulator (works standalone without game DLLs).
 class WorldSimulation {
 public:
     void clear();
     void load_from_world(const formats::BspWorldMesh& mesh, bool is_deathmatch = false, bool allow_monsters = false);
+    // Restores broken breakables, doors, buttons, pushables, vehicles, turrets, and chargers for a new CS round.
+    void reset_for_new_round();
     // Snaps ground pickups and standing NPCs downward to the BSP floor (GoldSrc DROP_TO_FLOOR).
     void ground_entities(const physics::BspCollisionWorld& collision);
     void bind_pickup_mesh(
@@ -257,7 +299,7 @@ public:
         std::vector<formats::BspRenderVertex> base_vertices
     );
 
-    // Advances moving brush entities, checks Use/Touch triggers, and emits sound/teleport events.
+    // Advances moving brush entities, vehicles, turrets, checks Use/Touch triggers, and emits sound/teleport events.
     void step(
         Vec3 player_origin_goldsrc,
         Vec3 player_eye_yup,
@@ -267,6 +309,18 @@ public:
         const physics::BspCollisionWorld* collision = nullptr,
         bool player_crouching = false
     );
+
+    // Controllable Map Vehicles (`func_tracktrain` + `func_traincontrols`, `func_vehicle` + `func_vehiclecontrols`)
+    // & Mounted Weapons/Turrets (`func_tank`, `func_tankmortar`, `func_tanklaser`, `func_tankrocket`)
+    void set_vehicle_control_input(const VehicleControlInput& input) noexcept { vehicle_input_ = input; }
+    [[nodiscard]] bool is_controlling_vehicle() const noexcept { return controlled_vehicle_id_ > 0; }
+    [[nodiscard]] bool is_controlling_turret() const noexcept { return controlled_turret_id_ > 0; }
+    [[nodiscard]] i32 controlled_vehicle_id() const noexcept { return controlled_vehicle_id_; }
+    [[nodiscard]] i32 controlled_turret_id() const noexcept { return controlled_turret_id_; }
+    [[nodiscard]] int controlled_vehicle_gear() const noexcept { return controlled_vehicle_gear_; }
+    [[nodiscard]] f32 controlled_vehicle_speed() const noexcept;
+    void dismount_vehicle_and_turret() noexcept;
+    [[nodiscard]] std::vector<TurretFireEvent> take_turret_fire_events();
 
     // Triggers all entities whose targetname matches `target`.
     void fire_target(std::string_view target);
@@ -322,9 +376,6 @@ public:
         std::string target;
     };
     [[nodiscard]] const std::vector<PickupItem>& pickups() const noexcept { return pickups_; }
-    // Attempts to collect one available ground pickup within collect_radius for an AI actor.
-    // Marks the pickup on its 20s respawn timer, collapses its 3D mesh, emits spatial audio,
-    // and returns true if collected.
     bool try_collect_pickup_for_actor(
         Vec3 actor_origin_goldsrc,
         const std::function<bool(const PickupItem&)>& wants_pickup,
@@ -336,6 +387,7 @@ public:
     [[nodiscard]] MoverState entity_state_by_targetname(std::string_view targetname) const noexcept;
     [[nodiscard]] Vec3 entity_offset_by_targetname(std::string_view targetname) const noexcept;
     [[nodiscard]] Vec3 entity_frame_delta(i32 entity_id) const noexcept;
+    [[nodiscard]] Vec3 entity_angle_delta_deg(i32 entity_id) const noexcept;
     [[nodiscard]] bool is_entity_moving(i32 entity_id) const noexcept;
     [[nodiscard]] f32 entity_yaw_by_targetname(std::string_view targetname) const noexcept;
     [[nodiscard]] f32 entity_yaw_delta(i32 entity_id) const noexcept;
@@ -343,10 +395,11 @@ public:
     [[nodiscard]] u8 entity_tex_frame_by_targetname(std::string_view targetname) const noexcept;
     [[nodiscard]] bool sprite_active_by_targetname(std::string_view targetname) const noexcept;
 
-    // NPC / Monster simulation & combat queries
+    // NPC / Monster simulation & combat queries (with per-bone Studio OBB hitgroup multipliers)
     [[nodiscard]] const std::vector<NpcEntity>& npcs() const noexcept { return npcs_; }
     [[nodiscard]] u32 npc_count() const noexcept { return static_cast<u32>(npcs_.size()); }
     [[nodiscard]] u32 alive_npc_count() const noexcept;
+    [[nodiscard]] NpcRaycastHit raycast_npc_hitbox(Vec3 start_goldsrc, Vec3 end_goldsrc) const noexcept;
     [[nodiscard]] i32 raycast_npc(Vec3 start_goldsrc, Vec3 end_goldsrc, f32& out_fraction, Vec3& out_hit_pos) const noexcept;
     bool damage_npc(i32 npc_id, f32 damage);
     void notify_npc_script_finished(i32 npc_id);
@@ -580,14 +633,18 @@ private:
         u8 tex_frame = 0;              // GoldSrc pev->frame (0 = +0, 1 = +a) for toggleable lights (#45, #48)
         bool start_invisible = false;  // Starts collapsed (rendermode != 0 && renderamt == 0) until env_render (#45, #48)
 
-        // Train / TrackTrain / TrackChange / Pushable / ChangeLevel state
+        // Train / TrackTrain / Vehicle / TrackChange / Pushable / ChangeLevel state
         Vec3 offset_g{};
         Vec3 ref_point{};
+        i32 cur_node = -1;
         i32 next_node = -1;
         f32 cur_speed = 0.0f;
         f32 start_speed = 0.0f;
         f32 height_offset = 0.0f;
+        f32 vehicle_length = 128.0f;
+        f32 vehicle_width = 64.0f;
         bool moving = false;
+        bool reverse_gear = false;
         bool yaw_follow = false;
         bool plat_starts_bottom = false;
         bool toggle_door = false;
@@ -599,8 +656,26 @@ private:
         std::string bottom_track;
         f32 wheels = 50.0f;
         f32 cur_yaw_radians = 0.0f;
+        f32 base_yaw_radians = 0.0f;
         f32 frame_yaw_delta = 0.0f;
+        Vec3 frame_angle_delta_deg{};
         Vec3 frame_delta{};
+
+        // Mounted Turret (`CFuncTank`: func_tank / func_tankmortar / func_tanklaser / func_tankrocket)
+        TankWeaponKind tank_kind = TankWeaponKind::Bullet;
+        bool tank_controllable = false;
+        f32 tank_yaw_rate_deg = 120.0f;
+        f32 tank_yaw_range_deg = 90.0f;
+        f32 tank_pitch_rate_deg = 90.0f;
+        f32 tank_pitch_range_deg = 45.0f;
+        f32 tank_pitch_radians = 0.0f;
+        Vec3 tank_barrel_local_g{32.0f, 0.0f, 0.0f};
+        f32 tank_fire_rate = 6.0f;
+        f32 tank_fire_cooldown = 0.0f;
+        f32 tank_damage = 12.0f;
+        f32 tank_spread = 0.02f;
+        f32 tank_min_range = 0.0f;
+        f32 tank_max_range = 2048.0f;
     };
 
     void fire_target_impl(std::string_view target, int depth, int trigger_state = 2, std::string_view caller_key = {});
@@ -617,6 +692,22 @@ private:
     void entity_world_aabb(const BrushEntity& ent, Vec3& out_mins, Vec3& out_maxs) const noexcept;
     [[nodiscard]] Vec3 entity_center_yup(const BrushEntity& ent) const noexcept;
     [[nodiscard]] i32 lookup_path_node(std::string_view name) const noexcept;
+    [[nodiscard]] i32 lookup_prev_path_node(i32 node_index) const noexcept;
+
+    bool try_toggle_vehicle_or_turret_use(
+        Vec3 player_origin_goldsrc,
+        Vec3 player_eye_yup,
+        Vec3 look_dir_yup,
+        bool player_crouching
+    );
+    void step_vehicles_and_turrets(
+        Vec3 player_origin_goldsrc,
+        Vec3 player_eye_yup,
+        Vec3 look_dir_yup,
+        f32 dt,
+        const physics::BspCollisionWorld* collision,
+        bool player_crouching
+    );
 
     void load_brush_entity_from_world(
         const formats::BspWorldMesh& mesh,
@@ -633,6 +724,7 @@ private:
     };
 
     std::vector<BrushEntity> entities_;
+    std::vector<BrushEntity> initial_entities_;
     std::vector<ToggleSprite> toggle_sprites_;
     std::vector<PickupItem> pickups_;
     std::vector<NpcEntity> npcs_;
@@ -651,6 +743,7 @@ private:
     std::vector<ScriptedSentence> scripted_sentences_;
     std::vector<ScriptedSequence> scripted_sequences_;
     std::vector<PathNode> path_nodes_;
+    std::vector<PathNode> initial_path_nodes_;
     std::unordered_map<std::string, i32> path_by_name_;
     std::unordered_map<std::string, Vec3> named_origins_;
     std::vector<physics::VolumeBox> water_volumes_;
@@ -667,9 +760,16 @@ private:
     std::vector<DamageEvent> damage_events_;
     std::vector<PlayerPushEvent> push_events_;
     std::vector<WorldFxEvent> fx_events_;
+    std::vector<TurretFireEvent> turret_fire_events_;
     std::unordered_map<std::string, Vec3> landmarks_;
     std::unordered_map<std::string, int> global_states_;
     ChangeLevelRequest pending_changelevel_{};
+    VehicleControlInput vehicle_input_{};
+    i32 controlled_vehicle_id_ = -1;
+    i32 controlled_controls_id_ = -1;
+    i32 controlled_turret_id_ = -1;
+    int controlled_vehicle_gear_ = 0; // -1 = reverse, 0 = stop, 1..4 = forward 25..100%
+    f32 vehicle_gear_cooldown_ = 0.0f;
     Vec3 last_player_origin_goldsrc_{};
     bool has_last_player_origin_ = false;
     f32 changelevel_cooldown_ = 0.0f;

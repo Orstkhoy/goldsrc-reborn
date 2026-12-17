@@ -1110,6 +1110,7 @@ void test_v088_pre090_gate() {
 
 } // namespace
 void run_world_physics_campaign_tests();
+void run_v0104_batch3_physics_vehicles_tests();
 void run_world_physics_tests() {
     test_bundled_testchamber_and_physics();
     test_trains_and_player_carry();
@@ -1126,4 +1127,5 @@ void run_world_physics_tests() {
     test_v084_fences_plats_tram_wheels_and_npc_use();
     test_v088_pre090_gate();
     run_world_physics_campaign_tests();
+    run_v0104_batch3_physics_vehicles_tests();
 }

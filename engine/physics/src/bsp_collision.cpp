@@ -19,6 +19,10 @@ constexpr std::size_t kNodeSize     = 24;
 constexpr std::size_t kLeafSize     = 28;
 constexpr std::size_t kClipNodeSize = 8;
 constexpr std::size_t kModelSize    = 64;
+constexpr std::size_t kVertexSize   = 12;
+constexpr std::size_t kEdgeSize     = 4;
+constexpr std::size_t kTexInfoSize  = 40;
+constexpr std::size_t kFaceSize     = 20;
 
 template <typename T>
 T read_le(const u8* p) noexcept {
@@ -82,12 +86,55 @@ bool aabb_overlaps(Vec3 a_min, Vec3 a_max, Vec3 b_min, Vec3 b_max) noexcept {
            a_min.z <= b_max.z && a_max.z >= b_min.z;
 }
 
+bool point_in_convex_polygon_3d(Vec3 p, Vec3 normal, const Vec3* verts, u16 count) noexcept {
+    if (count < 3u) return false;
+    const f32 ax = std::abs(normal.x);
+    const f32 ay = std::abs(normal.y);
+    const f32 az = std::abs(normal.z);
+    int u_axis = 0;
+    int v_axis = 1;
+    if (ax >= ay && ax >= az) {
+        u_axis = 1;
+        v_axis = 2;
+    } else if (ay >= ax && ay >= az) {
+        u_axis = 0;
+        v_axis = 2;
+    } else {
+        u_axis = 0;
+        v_axis = 1;
+    }
+    auto get_comp = [](Vec3 v, int axis) noexcept -> f32 {
+        return (axis == 0) ? v.x : ((axis == 1) ? v.y : v.z);
+    };
+    const f32 pu = get_comp(p, u_axis);
+    const f32 pv = get_comp(p, v_axis);
+    bool has_pos = false;
+    bool has_neg = false;
+    for (u16 i = 0; i < count; ++i) {
+        const Vec3 a = verts[i];
+        const Vec3 b = verts[(i + 1u) % count];
+        const f32 au = get_comp(a, u_axis);
+        const f32 av = get_comp(a, v_axis);
+        const f32 bu = get_comp(b, u_axis);
+        const f32 bv = get_comp(b, v_axis);
+        const f32 cross_2d = (bu - au) * (pv - av) - (bv - av) * (pu - au);
+        if (cross_2d > 0.25f) has_pos = true;
+        else if (cross_2d < -0.25f) has_neg = true;
+        if (has_pos && has_neg) return false;
+    }
+    return true;
+}
+
 } // namespace
 
 void BspCollisionWorld::clear() noexcept {
     valid_ = false;
     planes_.clear();
     clipnodes_.clear();
+    miptex_names_.clear();
+    face_poly_verts_.clear();
+    surface_faces_.clear();
+    model_face_spans_.clear();
     dynamic_solids_.clear();
     water_volumes_.clear();
     ladder_volumes_.clear();
@@ -147,17 +194,112 @@ Result<bool> BspCollisionWorld::load_from_bsp30(std::span<const u8> bsp_bytes) {
         clipnodes_[i].children[1] = read_le<i16>(c + 6);
     }
 
-    // Read headnode[0..3] (offset 36, 64-byte stride) for all BSP models (model 0 = world, 1..N = brush submodels)
+    // Read headnode[0..3] (offset 36) and firstface/numfaces (offset 56/60) for all BSP models
     const std::size_t model_count = models_raw.size() / kModelSize;
     model_head_nodes_.resize(model_count);
+    model_face_spans_.resize(model_count);
     for (std::size_t m = 0; m < model_count; ++m) {
         const u8* mp = models_raw.data() + m * kModelSize;
         for (int i = 0; i < 4; ++i) {
             model_head_nodes_[m][static_cast<std::size_t>(i)] = read_le<i32>(mp + 36 + i * 4);
         }
+        const i32 ff = read_le<i32>(mp + 56);
+        const i32 nf = read_le<i32>(mp + 60);
+        if (ff >= 0 && nf > 0) {
+            model_face_spans_[m] = {static_cast<u32>(ff), static_cast<u32>(nf)};
+        }
     }
     for (int i = 0; i < 4; ++i) {
         head_nodes_[i] = model_head_nodes_[0][static_cast<std::size_t>(i)];
+    }
+
+    // Parse BSP Miptex names, TexInfo, Faces, SurfEdges, Edges, and Vertices for PM_TraceTexture
+    const auto tex_raw       = lump(formats::BspLumpType::Textures);
+    const auto verts_raw     = lump(formats::BspLumpType::Vertices);
+    const auto texinfo_raw   = lump(formats::BspLumpType::TexInfo);
+    const auto faces_raw     = lump(formats::BspLumpType::Faces);
+    const auto edges_raw     = lump(formats::BspLumpType::Edges);
+    const auto surfedges_raw = lump(formats::BspLumpType::SurfEdges);
+
+    if (tex_raw.size() >= 4u) {
+        const u32 num_miptex = read_le<u32>(tex_raw.data());
+        if (num_miptex <= 16384u && tex_raw.size() >= 4u + static_cast<std::size_t>(num_miptex) * 4u) {
+            miptex_names_.resize(num_miptex);
+            for (u32 ti = 0; ti < num_miptex; ++ti) {
+                const i32 ofs = read_le<i32>(tex_raw.data() + 4u + static_cast<std::size_t>(ti) * 4u);
+                if (ofs >= 0 && static_cast<std::size_t>(ofs) + 16u <= tex_raw.size()) {
+                    const char* nm = reinterpret_cast<const char*>(tex_raw.data() + static_cast<std::size_t>(ofs));
+                    std::size_t len = 0;
+                    while (len < 16u && nm[len] != '\0') ++len;
+                    miptex_names_[ti].assign(nm, len);
+                }
+            }
+        }
+    }
+
+    if (verts_raw.size() >= kVertexSize &&
+        edges_raw.size() >= kEdgeSize &&
+        surfedges_raw.size() >= 4u &&
+        texinfo_raw.size() >= kTexInfoSize &&
+        faces_raw.size() >= kFaceSize) {
+        const std::size_t vert_count     = verts_raw.size() / kVertexSize;
+        const std::size_t edge_count     = edges_raw.size() / kEdgeSize;
+        const std::size_t surfedge_count = surfedges_raw.size() / 4u;
+        const std::size_t texinfo_count  = texinfo_raw.size() / kTexInfoSize;
+        const std::size_t face_count     = faces_raw.size() / kFaceSize;
+
+        auto read_vert = [&](u32 vi) noexcept -> Vec3 {
+            if (vi >= vert_count) return {};
+            const u8* vp = verts_raw.data() + static_cast<std::size_t>(vi) * kVertexSize;
+            return {read_le<f32>(vp + 0), read_le<f32>(vp + 4), read_le<f32>(vp + 8)};
+        };
+
+        surface_faces_.resize(face_count);
+        face_poly_verts_.reserve(face_count * 4u);
+        for (std::size_t fi = 0; fi < face_count; ++fi) {
+            const u8* fp = faces_raw.data() + fi * kFaceSize;
+            const i16 plane_id    = read_le<i16>(fp + 0);
+            const i16 side        = read_le<i16>(fp + 2);
+            const i32 first_sedge = read_le<i32>(fp + 4);
+            const i16 num_sedges  = read_le<i16>(fp + 8);
+            const i16 texinfo_id  = read_le<i16>(fp + 10);
+
+            SurfaceFace sf{};
+            sf.plane_num  = plane_id;
+            sf.plane_back = (side != 0);
+            if (texinfo_id >= 0 && static_cast<std::size_t>(texinfo_id) < texinfo_count) {
+                const u8* tp = texinfo_raw.data() + static_cast<std::size_t>(texinfo_id) * kTexInfoSize;
+                sf.miptex_index = read_le<i32>(tp + 32);
+            }
+            if (first_sedge >= 0 && num_sedges >= 3 &&
+                static_cast<std::size_t>(first_sedge) + static_cast<std::size_t>(num_sedges) <= surfedge_count) {
+                sf.first_vert = static_cast<u32>(face_poly_verts_.size());
+                Vec3 fmin{1e9f, 1e9f, 1e9f};
+                Vec3 fmax{-1e9f, -1e9f, -1e9f};
+                u16 added = 0;
+                for (i16 ei = 0; ei < num_sedges; ++ei) {
+                    const i32 se = read_le<i32>(surfedges_raw.data() + static_cast<std::size_t>(first_sedge + ei) * 4u);
+                    const std::size_t eidx = static_cast<std::size_t>(std::abs(se));
+                    if (eidx >= edge_count) continue;
+                    const u8* ep = edges_raw.data() + eidx * kEdgeSize;
+                    const u16 v0 = read_le<u16>(ep + 0);
+                    const u16 v1 = read_le<u16>(ep + 2);
+                    const Vec3 v = read_vert((se >= 0) ? v0 : v1);
+                    face_poly_verts_.push_back(v);
+                    fmin.x = std::min(fmin.x, v.x - 0.5f);
+                    fmin.y = std::min(fmin.y, v.y - 0.5f);
+                    fmin.z = std::min(fmin.z, v.z - 0.5f);
+                    fmax.x = std::max(fmax.x, v.x + 0.5f);
+                    fmax.y = std::max(fmax.y, v.y + 0.5f);
+                    fmax.z = std::max(fmax.z, v.z + 0.5f);
+                    ++added;
+                }
+                sf.num_verts = added;
+                sf.mins_g = fmin;
+                sf.maxs_g = fmax;
+            }
+            surface_faces_[fi] = sf;
+        }
     }
 
     // Build exact Hull 0 (point-ray) tree from BSP Lump 5 (Nodes) + Lump 10 (Leafs) when present,
@@ -216,7 +358,7 @@ Result<bool> BspCollisionWorld::load_from_bsp30(std::span<const u8> bsp_bytes) {
     if (!hull0_built) {
         const bool synthetic_clip_hull0 =
             nodes_raw.empty() && leafs_raw.empty() &&
-            head_nodes_[0] > 0 &&
+            head_nodes_[0] >= 0 &&
             static_cast<std::size_t>(head_nodes_[0]) < clipnodes_.size() &&
             head_nodes_[0] != head_nodes_[1];
         if (!synthetic_clip_hull0) {
@@ -317,15 +459,17 @@ i32 BspCollisionWorld::point_contents(Vec3 point_goldsrc, u32 hull_index) const 
     return kContentsEmpty;
 }
 
-bool BspCollisionWorld::is_in_water(Vec3 point_goldsrc) const noexcept {
+i32 BspCollisionWorld::water_contents_at(Vec3 point_goldsrc) const noexcept {
     if (!is_finite_vec3(point_goldsrc)) {
-        return false;
+        return kContentsEmpty;
     }
     for (const auto& wv : water_volumes_) {
         if (point_in_aabb(point_goldsrc, wv.mins_goldsrc, wv.maxs_goldsrc)) {
-            return wv.contents == kContentsWater ||
-                   wv.contents == kContentsSlime ||
-                   wv.contents == kContentsLava;
+            if (wv.contents == kContentsWater ||
+                wv.contents == kContentsSlime ||
+                wv.contents == kContentsLava) {
+                return wv.contents;
+            }
         }
     }
     if (valid_) {
@@ -334,9 +478,15 @@ bool BspCollisionWorld::is_in_water(Vec3 point_goldsrc) const noexcept {
                                    ? head_nodes_[0]
                                    : head_nodes_[1];
         const i32 c = hull_point_contents(water_head, point_goldsrc);
-        return c == kContentsWater || c == kContentsSlime || c == kContentsLava;
+        if (c == kContentsWater || c == kContentsSlime || c == kContentsLava) {
+            return c;
+        }
     }
-    return false;
+    return kContentsEmpty;
+}
+
+bool BspCollisionWorld::is_in_water(Vec3 point_goldsrc) const noexcept {
+    return water_contents_at(point_goldsrc) != kContentsEmpty;
 }
 
 bool BspCollisionWorld::is_touching_ladder(Vec3 origin_goldsrc, u32 hull_index) const noexcept {
@@ -563,7 +713,6 @@ void BspCollisionWorld::trace_dynamic_solids(
                     if (!has_yaw) {
                         return {dx + box.hull_pivot_goldsrc.x, dy + box.hull_pivot_goldsrc.y, dz};
                     }
-                    // Inverse rotation by -yaw around +Z
                     return {
                         box.hull_pivot_goldsrc.x + dx * cy + dy * sy,
                         box.hull_pivot_goldsrc.y - dx * sy + dy * cy,
@@ -653,7 +802,6 @@ void BspCollisionWorld::trace_dynamic_solids(
                 trace.hit_entity_id = box.entity_id;
                 return;
             }
-            // Exiting trace (!all_solid): do not trap at start_g or skip other solids
             continue;
         }
 
@@ -765,6 +913,199 @@ TraceResult BspCollisionWorld::trace_hull(Vec3 start_goldsrc, Vec3 end_goldsrc, 
 
     trace_dynamic_solids(start_goldsrc, end_goldsrc, hull_index, trace);
     return trace;
+}
+
+i32 BspCollisionWorld::raycast_model_faces(
+    u32 model_index,
+    Vec3 local_start_g,
+    Vec3 local_end_g,
+    f32& io_best_t
+) const noexcept {
+    if (model_index >= model_face_spans_.size() || surface_faces_.empty()) {
+        return -1;
+    }
+    const ModelFaceSpan span = model_face_spans_[model_index];
+    if (span.num_faces == 0u || span.first_face >= surface_faces_.size()) {
+        return -1;
+    }
+    const u32 end_face = std::min<u32>(
+        static_cast<u32>(surface_faces_.size()),
+        span.first_face + span.num_faces
+    );
+
+    const Vec3 seg_end{
+        local_start_g.x + (local_end_g.x - local_start_g.x) * io_best_t,
+        local_start_g.y + (local_end_g.y - local_start_g.y) * io_best_t,
+        local_start_g.z + (local_end_g.z - local_start_g.z) * io_best_t
+    };
+    const Vec3 rmin{
+        std::min(local_start_g.x, seg_end.x) - 1.0f,
+        std::min(local_start_g.y, seg_end.y) - 1.0f,
+        std::min(local_start_g.z, seg_end.z) - 1.0f
+    };
+    const Vec3 rmax{
+        std::max(local_start_g.x, seg_end.x) + 1.0f,
+        std::max(local_start_g.y, seg_end.y) + 1.0f,
+        std::max(local_start_g.z, seg_end.z) + 1.0f
+    };
+
+    i32 best_miptex = -1;
+    for (u32 fi = span.first_face; fi < end_face; ++fi) {
+        const SurfaceFace& sf = surface_faces_[fi];
+        if (sf.num_verts < 3u || sf.plane_num < 0 ||
+            static_cast<std::size_t>(sf.plane_num) >= planes_.size() ||
+            static_cast<std::size_t>(sf.first_vert) + sf.num_verts > face_poly_verts_.size()) {
+            continue;
+        }
+        if (!aabb_overlaps(rmin, rmax, sf.mins_g, sf.maxs_g)) {
+            continue;
+        }
+        const Plane& pl = planes_[static_cast<std::size_t>(sf.plane_num)];
+        const Vec3 normal = sf.plane_back
+            ? Vec3{-pl.normal.x, -pl.normal.y, -pl.normal.z}
+            : pl.normal;
+        const f32 dist = sf.plane_back ? -pl.dist : pl.dist;
+
+        const f32 d0 = math::dot(normal, local_start_g) - dist;
+        const f32 d1 = math::dot(normal, local_end_g) - dist;
+        // Front-facing ray crossing from front (>= -0.1) to behind (<= 0.1)
+        if (d0 < -0.1f || d1 > 0.1f || (d0 - d1) <= 1e-5f) {
+            continue;
+        }
+        const f32 t = std::clamp(d0 / (d0 - d1), 0.0f, 1.0f);
+        if (t >= io_best_t) {
+            continue;
+        }
+        const Vec3 hit_p{
+            local_start_g.x + (local_end_g.x - local_start_g.x) * t,
+            local_start_g.y + (local_end_g.y - local_start_g.y) * t,
+            local_start_g.z + (local_end_g.z - local_start_g.z) * t
+        };
+        if (!point_in_convex_polygon_3d(hit_p, normal, &face_poly_verts_[sf.first_vert], sf.num_verts)) {
+            continue;
+        }
+        io_best_t = t;
+        best_miptex = sf.miptex_index;
+    }
+    return best_miptex;
+}
+
+std::string BspCollisionWorld::trace_texture(Vec3 start_goldsrc, Vec3 end_goldsrc) const noexcept {
+    if (!is_finite_vec3(start_goldsrc) || !is_finite_vec3(end_goldsrc) ||
+        surface_faces_.empty() || miptex_names_.empty()) {
+        return {};
+    }
+
+    f32 best_t = 1.0001f;
+    i32 best_miptex = raycast_model_faces(0u, start_goldsrc, end_goldsrc, best_t);
+
+    const Vec3 rmin{
+        std::min(start_goldsrc.x, end_goldsrc.x) - 2.0f,
+        std::min(start_goldsrc.y, end_goldsrc.y) - 2.0f,
+        std::min(start_goldsrc.z, end_goldsrc.z) - 2.0f
+    };
+    const Vec3 rmax{
+        std::max(start_goldsrc.x, end_goldsrc.x) + 2.0f,
+        std::max(start_goldsrc.y, end_goldsrc.y) + 2.0f,
+        std::max(start_goldsrc.z, end_goldsrc.z) + 2.0f
+    };
+
+    for (const auto& box : dynamic_solids_) {
+        if (box.model_index == 0u || box.model_index >= model_face_spans_.size()) {
+            continue;
+        }
+        if (!aabb_overlaps(rmin, rmax, box.mins_goldsrc, box.maxs_goldsrc)) {
+            continue;
+        }
+        const Vec3 ls = world_to_local_solid(box, start_goldsrc);
+        const Vec3 le = world_to_local_solid(box, end_goldsrc);
+        f32 sub_t = best_t;
+        const i32 sub_mip = raycast_model_faces(box.model_index, ls, le, sub_t);
+        if (sub_mip >= 0 && sub_t < best_t) {
+            best_t = sub_t;
+            best_miptex = sub_mip;
+        }
+    }
+
+    if (best_miptex < 0 || static_cast<std::size_t>(best_miptex) >= miptex_names_.size()) {
+        return {};
+    }
+    const std::string& name = miptex_names_[static_cast<std::size_t>(best_miptex)];
+    if (name.size() >= 3u &&
+        (name[0] == 's' || name[0] == 'S') &&
+        (name[1] == 'k' || name[1] == 'K') &&
+        (name[2] == 'y' || name[2] == 'Y')) {
+        return {};
+    }
+    return name;
+}
+
+bool BspCollisionWorld::trace_wall_exit_goldsrc(
+    Vec3 entry_pos_goldsrc,
+    Vec3 dir_goldsrc,
+    f32 max_thickness,
+    Vec3& out_exit_pos_goldsrc,
+    Vec3& out_exit_normal_goldsrc,
+    f32& out_thickness
+) const noexcept {
+    if (!is_finite_vec3(entry_pos_goldsrc) || !is_finite_vec3(dir_goldsrc) || max_thickness <= 1.0f) {
+        return false;
+    }
+    const f32 dlen = std::sqrt(dir_goldsrc.x * dir_goldsrc.x + dir_goldsrc.y * dir_goldsrc.y + dir_goldsrc.z * dir_goldsrc.z);
+    if (dlen < 1e-5f) {
+        return false;
+    }
+    const Vec3 dir{dir_goldsrc.x / dlen, dir_goldsrc.y / dlen, dir_goldsrc.z / dlen};
+    constexpr f32 kStep = 4.0f;
+    const f32 limit = std::clamp(max_thickness, 4.0f, 192.0f);
+
+    bool entered_solid = false;
+    for (f32 dist = kStep; dist <= limit + 0.01f; dist += kStep) {
+        const Vec3 probe{
+            entry_pos_goldsrc.x + dir.x * dist,
+            entry_pos_goldsrc.y + dir.y * dist,
+            entry_pos_goldsrc.z + dir.z * dist
+        };
+        const i32 c = point_contents(probe, 0u);
+        if (c == kContentsSky) {
+            return false;
+        }
+        if (c == kContentsSolid) {
+            entered_solid = true;
+            continue;
+        }
+        // Emerged into open air or water! Trace backward from `probe` to `entry_pos_goldsrc` to find exact exit plane.
+        const TraceResult back_tr = trace_hull(probe, entry_pos_goldsrc, 0u);
+        if (!entered_solid && back_tr.fraction >= 1.0f) {
+            // Very thin (< 4u) sheet/pane (e.g. glass or vent grate)
+            out_exit_pos_goldsrc = probe;
+            out_exit_normal_goldsrc = dir;
+            out_thickness = dist;
+            return true;
+        }
+        if (!back_tr.all_solid && back_tr.fraction < 1.0f) {
+            out_exit_pos_goldsrc = {
+                back_tr.end_pos.x + dir.x * 0.5f,
+                back_tr.end_pos.y + dir.y * 0.5f,
+                back_tr.end_pos.z + dir.z * 0.5f
+            };
+            out_exit_normal_goldsrc = (math::dot(back_tr.plane_normal, back_tr.plane_normal) > 1e-4f)
+                ? back_tr.plane_normal
+                : dir;
+            const Vec3 diff{
+                out_exit_pos_goldsrc.x - entry_pos_goldsrc.x,
+                out_exit_pos_goldsrc.y - entry_pos_goldsrc.y,
+                out_exit_pos_goldsrc.z - entry_pos_goldsrc.z
+            };
+            out_thickness = std::max(1.0f, std::sqrt(diff.x * diff.x + diff.y * diff.y + diff.z * diff.z));
+            return out_thickness <= limit + kStep;
+        }
+        out_exit_pos_goldsrc = probe;
+        out_exit_normal_goldsrc = dir;
+        out_thickness = dist;
+        return true;
+    }
+    return false;
 }
 
 } // namespace gsr::physics

@@ -455,15 +455,10 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     mp.sv_stopspeed     = console_.get_float("sv_stopspeed", 100.0f);
     mp.sv_stepsize      = console_.get_float("sv_stepsize", 18.0f);
     mp.cs_movement      = is_cs_mode;
-    mp.frozen           = is_cs_mode && (cs_round_.is_freeze_time() || cs_match_.planting_active() || cs_match_.defusing_active());
-    mp.auto_bhop        = console_.get_bool("sv_autobunnyhopping", false);
-    mp.weapon_max_speed = mod_arsenal_.is_active() ? mod_arsenal_.active_max_speed() : 250.0f;
-    player_.set_params(mp);
-
     const f32 cp = std::cos(cmd.pitch);
     const Vec3 look_dir_yup{cp * std::sin(cmd.yaw), std::sin(cmd.pitch), -cp * std::cos(cmd.yaw)};
 
-    // Detect moving brush entity under the player's feet BEFORE advancing world movers
+    // Detect moving brush entity under the player's feet BEFORE advancing world movers/vehicles
     i32 ground_entity_id = -1;
     if (!player_.is_noclip() && player_.is_on_ground()) {
         const Vec3 p_org = player_.origin_goldsrc();
@@ -474,25 +469,36 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         }
     }
 
-    // Step world movers (trams, trains, plats, doors) BEFORE player_.step
+    // Feed live player vehicle/turret input & step world movers/vehicles/turrets BEFORE player_.step
+    world_sim_.set_vehicle_control_input({cmd.forward, cmd.right, cmd.fire, cmd.jump});
     world_sim_.step(player_.origin_goldsrc(), player_.eye_position_yup(), look_dir_yup, cmd.use, dt, &collision_, player_.is_crouching());
+    if (ground_entity_id <= 0 && world_sim_.is_controlling_vehicle()) {
+        ground_entity_id = world_sim_.controlled_vehicle_id();
+    }
 
-    // Carry the standing player smoothly (translation + tangential rotation) with the moving platform/tram
+    mp.frozen = (is_cs_mode && (cs_round_.is_freeze_time() || cs_match_.planting_active() || cs_match_.defusing_active())) ||
+                world_sim_.is_controlling_vehicle() ||
+                world_sim_.is_controlling_turret();
+    mp.auto_bhop        = console_.get_bool("sv_autobunnyhopping", false);
+    mp.weapon_max_speed = mod_arsenal_.is_active() ? mod_arsenal_.active_max_speed() : 250.0f;
+    player_.set_params(mp);
+
+    // Carry the standing/driving player smoothly with coupled 3-axis (translation + pitch/yaw/roll) mover kinematics
     Vec3 last_carry{0.0f, 0.0f, 0.0f};
-    if (ground_entity_id > 0 && !player_.is_noclip() && player_.is_on_ground()) {
-        Vec3 carry = world_sim_.entity_frame_delta(ground_entity_id);
+    if (ground_entity_id > 0 && !player_.is_noclip() && (player_.is_on_ground() || world_sim_.is_controlling_vehicle())) {
+        const Vec3 trans = world_sim_.entity_frame_delta(ground_entity_id);
+        Vec3 ang_deg = world_sim_.entity_angle_delta_deg(ground_entity_id);
         const f32 dyaw = world_sim_.entity_yaw_delta(ground_entity_id);
-        if (std::abs(dyaw) > 1e-6f) {
-            const Vec3 new_pivot = world_sim_.entity_world_pivot(ground_entity_id);
-            const Vec3 old_pivot{new_pivot.x - carry.x, new_pivot.y - carry.y, new_pivot.z - carry.z};
-            const Vec3 p_org = player_.origin_goldsrc();
-            const f32 rx = p_org.x - old_pivot.x;
-            const f32 ry = p_org.y - old_pivot.y;
-            const f32 c = std::cos(dyaw);
-            const f32 s = std::sin(dyaw);
-            carry.x += (rx * c - ry * s) - rx;
-            carry.y += (rx * s + ry * c) - ry;
+        if (std::abs(ang_deg.y) < 1e-5f && std::abs(dyaw) > 1e-6f) {
+            ang_deg.y = dyaw * (180.0f / math::kPi);
         }
+        const Vec3 new_pivot = world_sim_.entity_world_pivot(ground_entity_id);
+        const physics::BrushMoverTransformDelta mover_delta{
+            {new_pivot.x - trans.x, new_pivot.y - trans.y, new_pivot.z - trans.z},
+            trans,
+            ang_deg
+        };
+        const Vec3 carry = physics::compute_3axis_rider_carry_goldsrc(player_.origin_goldsrc(), mover_delta);
         last_carry = carry;
         if (std::abs(carry.x) > 1e-6f || std::abs(carry.y) > 1e-6f || std::abs(carry.z) > 1e-6f) {
             player_.translate_goldsrc(carry);
@@ -524,14 +530,23 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     const auto dynamic_solids = world_sim_.collect_solid_boxes();
     collision_.set_dynamic_solids(dynamic_solids);
 
-    // SV_PushMove: if a moving tram/door/platform swept into an airborne or standing player, push cleanly
+    // SV_PushMove / SV_PushRotate: resolve standing or airborne player overlapped by 3-axis moving/rotating brushes
     if (!player_.is_noclip()) {
+        const u32 p_hull = player_.is_crouching() ? 3u : 1u;
         if (std::abs(last_carry.x) > 1e-6f || std::abs(last_carry.y) > 1e-6f || std::abs(last_carry.z) > 1e-6f) {
             (void)player_.resolve_moving_solid_push(collision_, last_carry);
         } else {
             for (const auto& box : dynamic_solids) {
                 const Vec3 fd = world_sim_.entity_frame_delta(box.entity_id);
-                if (fd.x * fd.x + fd.y * fd.y + fd.z * fd.z > 1e-6f) {
+                const Vec3 ad = world_sim_.entity_angle_delta_deg(box.entity_id);
+                if (math::dot(fd, fd) > 1e-6f || math::dot(ad, ad) > 1e-6f) {
+                    const Vec3 np = world_sim_.entity_world_pivot(box.entity_id);
+                    const physics::BrushMoverTransformDelta md{{np.x - fd.x, np.y - fd.y, np.z - fd.z}, fd, ad};
+                    Vec3 p_org = player_.origin_goldsrc();
+                    if (physics::resolve_3axis_brush_push_goldsrc(collision_, p_org, p_hull, md)) {
+                        player_.translate_goldsrc(math::sub(p_org, player_.origin_goldsrc()));
+                        break;
+                    }
                     if (player_.resolve_moving_solid_push(collision_, fd)) {
                         break;
                     }
@@ -542,96 +557,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
 
     player_.step(collision_, cmd, dt);
 
-    const auto& ev = player_.last_events();
-    const bool footsteps_on = console_.get_bool("snd_footsteps", true);
-    if (footsteps_on) {
-        static constexpr const char* kStepWavs[4] = {
-            "player/pl_step1.wav", "player/pl_step2.wav", "player/pl_step3.wav", "player/pl_step4.wav"
-        };
-        static constexpr const char* kLadderWavs[4] = {
-            "player/pl_ladder1.wav", "player/pl_ladder2.wav", "player/pl_ladder3.wav", "player/pl_ladder4.wav"
-        };
-        static constexpr const char* kWadeWavs[4] = {
-            "player/pl_wade1.wav", "player/pl_wade2.wav", "player/pl_wade3.wav", "player/pl_wade4.wav"
-        };
-        if (ev.jumped) {
-            // Authentic GoldSrc HL1 / CS 1.6 uses subtle concrete push-off step on jump (no synthetic boing)
-            const u32 idx = (++footstep_toggle_) & 3u;
-            play_sound_auto({kStepWavs[idx], {}, false, 0.40f, 1.04f});
-        }
-        if (ev.landed) {
-            if (ev.land_speed > 580.0f) {
-                play_sound_auto({((++footstep_toggle_) & 1u) ? "player/pl_fallpain1.wav" : "player/pl_fallpain3.wav", {}, false, 0.85f, 1.0f});
-            } else {
-                const f32 vol = std::clamp(ev.land_speed / 460.0f, 0.35f, 0.85f);
-                const u32 idx = (++footstep_toggle_) & 3u;
-                play_sound_auto({kStepWavs[idx], {}, false, vol, 0.92f});
-            }
-        }
-        if (ev.entered_water || ev.exited_water) {
-            play_sound_auto({ev.entered_water ? "player/pl_splash1.wav" : "player/pl_splash2.wav", {}, false, 0.72f, 1.0f});
-        }
-        if (ev.footstep) {
-            const u32 idx = (++footstep_toggle_) & 3u;
-            play_sound_auto({kStepWavs[idx], {}, false, 0.48f, (idx & 1u) ? 0.98f : 1.03f});
-        }
-        if (ev.ladder_step) {
-            const u32 idx = (++footstep_toggle_) & 3u;
-            play_sound_auto({kLadderWavs[idx], {}, false, 0.54f, (idx & 1u) ? 0.97f : 1.04f});
-        }
-        if (ev.water_step) {
-            const u32 idx = (++footstep_toggle_) & 3u;
-            play_sound_auto({kWadeWavs[idx], {}, false, 0.52f, 1.0f});
-        }
-    }
-
-    // Emit local player movement sounds into the AI hearing bus so bots hear footsteps/jumps around corners (#42)
-    if (!cs_match_.bots().empty() && !player_.is_noclip() && !player_dead_) {
-        const Vec3 p_g = player_.origin_goldsrc();
-        const u8 snd_team = is_cs_mode ? cs_player_team_ : world::kCsTeamNone;
-        const bool silent_move = player_.is_crouching() || player_.horizontal_speed_ups() < 150.0f;
-        if (ev.landed) {
-            const f32 rad = (ev.land_speed > 420.0f) ? 880.0f : 720.0f;
-            cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
-                p_g, 0, snd_team, ai::SoundKind::FootstepRun, rad, 0.0f
-            });
-        } else if (ev.entered_water || ev.exited_water) {
-            cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
-                p_g, 0, snd_team, ai::SoundKind::FootstepRun, 840.0f, 0.0f
-            });
-        } else if (ev.jumped) {
-            cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
-                p_g, 0, snd_team, ai::SoundKind::FootstepRun, 700.0f, 0.0f
-            });
-        } else if (ev.ladder_step && !player_.is_crouching()) {
-            cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
-                p_g, 0, snd_team, ai::SoundKind::FootstepRun, 680.0f, 0.0f
-            });
-        } else if ((ev.footstep || ev.water_step) && !silent_move) {
-            cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
-                p_g, 0, snd_team, ai::SoundKind::FootstepRun, ev.water_step ? 780.0f : 760.0f, 0.0f
-            });
-        }
-    }
-
-    // Authentic GoldSrc fall damage (> 580 ups impact speed, bypassed in noclip/water)
-    if (ev.landed && !player_.is_noclip() && player_.water_level() == 0 && ev.land_speed > 580.0f) {
-        const f32 fall_dmg = (ev.land_speed - 580.0f) * (100.0f / (1024.0f - 580.0f));
-        if (fall_dmg >= 1.0f) {
-            apply_damage(fall_dmg, true);
-        }
-    }
-
-    // Underwater drowning (after 12 seconds submerged)
-    if (player_.water_level() >= 3 && !player_.is_noclip()) {
-        drown_timer_ += dt;
-        if (drown_timer_ >= 12.0f) {
-            drown_timer_ = 10.0f;
-            apply_damage(5.0f, true);
-        }
-    } else {
-        drown_timer_ = 0.0f;
-    }
+    step_player_hazards_and_footsteps(player_.last_events(), is_cs_mode, dt);
 
     // HEV Flashlight battery drain / recharge
     if (flashlight_on_) {
@@ -804,303 +730,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     prev_use_pressed_ = cmd.use;
 
 
-    // Step weapons (ModArsenal for CS/mods, WeaponArsenal for Half-Life 1)
-    world::WeaponFireEvent fire_ev{};
-    std::string aux_sound;
-    bool fired = false;
-    std::string pre_step_mod_cls;
-    if (mod_arsenal_.is_active()) {
-        if (const auto* pre_d = mod_arsenal_.active_def()) {
-            pre_step_mod_cls = pre_d->classname;
-        }
-        world::ModFireEvent mev{};
-        const bool cs_block_weapons = buy_menu_open_ || (is_cs_mode && (cs_round_.is_freeze_time() || cs_match_.planting_active() || cs_match_.defusing_active()));
-        fired = mod_arsenal_.step(
-            cmd.fire && !cs_block_weapons,
-            cmd.reload && !cs_block_weapons,
-            cmd.alt_fire && !cs_block_weapons,
-            player_.horizontal_speed_ups(),
-            player_.is_on_ground(),
-            dt,
-            mev,
-            aux_sound
-        );
-        if (fired) {
-            fire_ev.projectile = mev.is_grenade ? world::ProjectileKind::HandGrenade : world::ProjectileKind::Hitscan;
-            fire_ev.melee = mev.melee;
-            fire_ev.is_alt_fire = mev.is_alt_fire;
-            fire_ev.explosive = mev.is_grenade;
-            fire_ev.splash_radius = mev.is_grenade ? 260.0f : 0.0f;
-            fire_ev.projectile_speed = mev.is_grenade ? 620.0f : 0.0f;
-            fire_ev.fuse_seconds = mev.is_grenade ? 2.2f : 0.0f;
-            fire_ev.pellets = mev.pellets;
-            fire_ev.damage_per_pellet = mev.damage;
-            fire_ev.spread = mev.spread;
-            fire_ev.range = mev.range;
-            fire_ev.recoil_kick = mev.recoil_kick;
-            fire_ev.fire_sound = mev.fire_sound;
-            fire_ev.hit_sound = mev.hit_sound;
-        }
-    } else {
-        fired = weapons_.step(
-            cmd.fire,
-            cmd.reload,
-            player_.horizontal_speed_ups(),
-            player_.is_on_ground(),
-            dt,
-            fire_ev,
-            aux_sound,
-            cmd.alt_fire
-        );
-    }
-    if (!aux_sound.empty()) {
-        play_sound_auto({aux_sound, {}, false, 0.72f, 1.0f});
-        if (!cs_match_.bots().empty() &&
-            (aux_sound.find("clip") != std::string::npos || aux_sound.find("reload") != std::string::npos)) {
-            cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
-                player_.origin_goldsrc(), 0, cs_player_team_, ai::SoundKind::Reload, 620.0f, 0.0f
-            });
-        }
-    }
-    update_weapon_loop_sounds();
-    if (fired) {
-        const Vec3 right_yup{std::cos(cmd.yaw), 0.0f, std::sin(cmd.yaw)};
-        const Vec3 up_yup{
-            -std::sin(cmd.pitch) * std::sin(cmd.yaw),
-            std::cos(cmd.pitch),
-            std::sin(cmd.pitch) * std::cos(cmd.yaw)
-        };
-        const Vec3 eye_g = physics::BspCollisionWorld::yup_to_goldsrc(eye_yup);
-
-        bool hit_anything = false;
-        auto next_spread = [&]() -> f32 {
-            spread_rng_ = spread_rng_ * 1664525u + 1013904223u;
-            return (static_cast<f32>((spread_rng_ >> 8) & 0xFFFFu) / 32767.5f) - 1.0f;
-        };
-
-        const Vec3 look_g = physics::BspCollisionWorld::yup_to_goldsrc(look_dir_yup);
-        if (fire_ev.self_zap) {
-            apply_damage(50.0f, false);
-            trigger_screen_flash(0.95f, 0.75f, 0.20f, 0.45f);
-        }
-        if (fire_ev.pushback_speed > 1.0f) {
-            player_.add_velocity_goldsrc({
-                -look_g.x * fire_ev.pushback_speed,
-                -look_g.y * fire_ev.pushback_speed,
-                -look_g.z * fire_ev.pushback_speed
-            });
-        }
-        const std::string active_mod_cls = !pre_step_mod_cls.empty()
-            ? pre_step_mod_cls
-            : ((mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr)
-                ? mod_arsenal_.active_def()->classname
-                : std::string{});
-        const bool is_cs_nade = is_cs_mode && (
-            active_mod_cls == "weapon_hegrenade" ||
-            active_mod_cls == "weapon_flashbang" ||
-            active_mod_cls == "weapon_smokegrenade"
-        );
-        if (!cs_match_.bots().empty() && !fire_ev.melee && !is_cs_nade) {
-            const bool silenced = is_cs_mode && mod_arsenal_.is_silenced();
-            cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
-                eye_g,
-                0,
-                cs_player_team_,
-                silenced ? ai::SoundKind::GunshotSuppressed : ai::SoundKind::GunshotRifle,
-                silenced ? 420.0f : 1250.0f,
-                0.0f
-            });
-        }
-        if (fire_ev.detonate_satchels) {
-            std::vector<ActiveProjectile> remaining;
-            remaining.reserve(projectiles_.size());
-            for (const auto& pr : projectiles_) {
-                if (pr.kind == world::ProjectileKind::SatchelCharge) {
-                    detonate_explosion(pr.pos_g, {0.0f, 0.0f, 1.0f}, pr.damage, pr.splash_radius);
-                } else {
-                    remaining.push_back(pr);
-                }
-            }
-            projectiles_ = std::move(remaining);
-        } else if (is_cs_nade) {
-            auto gkind = world::CsGrenade::Kind::HE;
-            if (active_mod_cls == "weapon_flashbang") gkind = world::CsGrenade::Kind::Flashbang;
-            else if (active_mod_cls == "weapon_smokegrenade") gkind = world::CsGrenade::Kind::Smoke;
-            cs_match_.throw_grenade(gkind, eye_g, look_g, cs_player_team_, -1, &collision_);
-        } else if (fire_ev.projectile != world::ProjectileKind::Hitscan) {
-            ActiveProjectile pr{};
-            pr.kind = fire_ev.projectile;
-            pr.pos_g = {eye_g.x + look_g.x * 20.0f, eye_g.y + look_g.y * 20.0f, eye_g.z + look_g.z * 20.0f};
-            const f32 lob_z = (pr.kind == world::ProjectileKind::HandGrenade || pr.kind == world::ProjectileKind::Mp5Grenade) ? 110.0f : 0.0f;
-            pr.vel_g = {
-                look_g.x * fire_ev.projectile_speed,
-                look_g.y * fire_ev.projectile_speed,
-                look_g.z * fire_ev.projectile_speed + lob_z
-            };
-            pr.fuse = fire_ev.fuse_seconds;
-            pr.damage = fire_ev.damage_per_pellet;
-            pr.splash_radius = fire_ev.splash_radius;
-            projectiles_.push_back(pr);
-        } else for (int p = 0; p < fire_ev.pellets; ++p) {
-            const f32 sx = (fire_ev.pellets > 1 || fire_ev.spread > 0.0f) ? (next_spread() * fire_ev.spread) : 0.0f;
-            const f32 sy = (fire_ev.pellets > 1 || fire_ev.spread > 0.0f) ? (next_spread() * fire_ev.spread) : 0.0f;
-            Vec3 dir_y{
-                look_dir_yup.x + right_yup.x * sx + up_yup.x * sy,
-                look_dir_yup.y + right_yup.y * sx + up_yup.y * sy,
-                look_dir_yup.z + right_yup.z * sx + up_yup.z * sy
-            };
-            const f32 len = std::sqrt(dir_y.x * dir_y.x + dir_y.y * dir_y.y + dir_y.z * dir_y.z);
-            if (len > 1e-5f) {
-                dir_y = {dir_y.x / len, dir_y.y / len, dir_y.z / len};
-            }
-            const Vec3 dir_g = physics::BspCollisionWorld::yup_to_goldsrc(dir_y);
-            const Vec3 end_g{
-                eye_g.x + dir_g.x * fire_ev.range,
-                eye_g.y + dir_g.y * fire_ev.range,
-                eye_g.z + dir_g.z * fire_ev.range
-            };
-
-            const auto tr = collision_.trace_hull(eye_g, end_g, 0u);
-            f32 npc_frac = 1.0f;
-            Vec3 npc_hit_pos{};
-            const i32 hit_npc_id = world_sim_.raycast_npc(eye_g, end_g, npc_frac, npc_hit_pos);
-            const bool allow_bot_ff = is_cs_mode ? console_.get_bool("mp_friendlyfire", false) : true;
-            const world::CsRaycastHit cs_hit = (is_cs_mode || !cs_match_.bots().empty())
-                ? cs_match_.raycast_hit_bot_or_hostage(eye_g, end_g, cs_player_team_, allow_bot_ff)
-                : world::CsRaycastHit{};
-            bool did_impact = false;
-            i32 direct_npc_hit_id = -1;
-            Vec3 impact_pos_g = end_g;
-            Vec3 impact_normal_g{0.0f, 0.0f, 1.0f};
-            if (cs_hit.hit && cs_hit.fraction <= tr.fraction && cs_hit.fraction <= npc_frac) {
-                hit_anything = true;
-                did_impact = true;
-                impact_pos_g = cs_hit.hit_pos_g;
-                world::CsMatchEvents hit_ev{};
-                if (cs_hit.is_hostage) {
-                    (void)cs_match_.damage_hostage(cs_hit.target_id, fire_ev.damage_per_pellet, hit_ev);
-                } else {
-                    const std::string wname = (mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr)
-                        ? mod_arsenal_.active_def()->display_name
-                        : std::string(weapons_.active_spec().display_name);
-                    const std::string wcls = (mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr)
-                        ? mod_arsenal_.active_def()->classname
-                        : std::string(weapons_.active_spec().classname);
-                    const f32 apen = (mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr)
-                        ? mod_arsenal_.active_def()->armor_penetration
-                        : 0.75f;
-                    bool is_teammate = false;
-                    if (is_cs_mode) {
-                        for (const auto& b : cs_match_.bots()) {
-                            if (b.id == cs_hit.target_id) { is_teammate = (b.team == cs_player_team_); break; }
-                        }
-                    }
-                    const f32 hit_dmg = fire_ev.damage_per_pellet * (cs_hit.headshot ? 2.0f : 1.0f);
-                    const bool killed = cs_match_.damage_bot(
-                        cs_hit.target_id,
-                        hit_dmg,
-                        cs_hit.headshot,
-                        console_.get_string("name", "Player"),
-                        wname,
-                        hit_ev,
-                        apen,
-                        cs_player_team_,
-                        &collision_,
-                        wcls,
-                        0,
-                        eye_g
-                    );
-                    if (console_.get_bool("cl_hitmarker", false)) {
-                        hitmarker_timer_ = killed ? 0.32f : 0.18f;
-                        hitmarker_kill_ = killed;
-                    }
-                    if (killed) {
-                        if (is_teammate) {
-                            --local_cs_kills_;
-                            if (is_cs_mode && mod_arsenal_.is_active()) mod_arsenal_.add_money(-3300);
-                        } else {
-                            ++local_cs_kills_;
-                            ++local_kill_streak_;
-                            if (is_cs_mode && mod_arsenal_.is_active()) mod_arsenal_.add_money(300);
-                        }
-                    }
-                }
-                apply_cs_match_events(hit_ev);
-                spawn_impact_sparks(cs_hit.hit_pos_g, {0.0f, 0.0f, 1.0f}, cs_hit.headshot ? 9 : 5);
-            } else if (hit_npc_id >= 0 && npc_frac <= tr.fraction) {
-                hit_anything = true;
-                did_impact = true;
-                direct_npc_hit_id = hit_npc_id;
-                impact_pos_g = npc_hit_pos;
-                (void)world_sim_.damage_npc(hit_npc_id, fire_ev.damage_per_pellet);
-                spawn_impact_sparks(npc_hit_pos, {0.0f, 0.0f, 1.0f}, 5);
-            } else if (tr.fraction < 1.0f) {
-                hit_anything = true;
-                did_impact = true;
-                impact_pos_g = tr.end_pos;
-                impact_normal_g = tr.plane_normal;
-                spawn_impact_sparks(tr.end_pos, tr.plane_normal, fire_ev.pellets > 1 ? 4 : 6);
-                if (!fire_ev.melee && !world_sim_.is_entity_moving(tr.hit_entity_id)) {
-                    spawn_bullet_decal(tr.end_pos, tr.plane_normal);
-                }
-                if (!fire_ev.melee && p == 0) {
-                    const Vec3 hit_y = physics::BspCollisionWorld::goldsrc_to_yup(tr.end_pos);
-                    const std::string impact_sfx = ensure_sound_loaded("weapons/ric1.wav")
-                                                       ? "weapons/ric1.wav"
-                                                       : "weapons/cbar_hit1.wav";
-                    play_sound_auto({impact_sfx, hit_y, true, 0.35f, 1.35f});
-                }
-                if (tr.hit_entity_id >= 0) {
-                    (void)world_sim_.damage_entity(tr.hit_entity_id, fire_ev.damage_per_pellet);
-                }
-            }
-            if (fire_ev.is_beam) {
-                const bool is_egon = (fire_ev.weapon == world::WeaponId::Egon);
-                BeamTrail bt{};
-                bt.start_yup = {eye_yup.x + right_yup.x * 5.0f - up_yup.x * 4.0f,
-                                eye_yup.y + right_yup.y * 5.0f - up_yup.y * 4.0f,
-                                eye_yup.z + right_yup.z * 5.0f - up_yup.z * 4.0f};
-                bt.end_yup = physics::BspCollisionWorld::goldsrc_to_yup(impact_pos_g);
-                bt.r = is_egon ? 0.30f : 1.00f;
-                bt.g = is_egon ? 0.80f : 0.85f;
-                bt.b = is_egon ? 1.00f : 0.22f;
-                bt.life = is_egon ? 0.11f : 0.16f;
-                bt.max_life = bt.life;
-                beam_trails_.push_back(bt);
-            }
-            if (did_impact && fire_ev.explosive && fire_ev.splash_radius > 1.0f) {
-                spawn_impact_sparks(impact_pos_g, impact_normal_g, 14);
-                const Vec3 hit_y = physics::BspCollisionWorld::goldsrc_to_yup(impact_pos_g);
-                const std::string exp_sfx = ensure_sound_loaded("weapons/explode3.wav")
-                    ? "weapons/explode3.wav"
-                    : "weapons/cbar_hit1.wav";
-                play_sound_auto({exp_sfx, hit_y, true, 0.90f, 0.95f});
-                for (std::size_t ni = 0; ni < world_sim_.npcs().size(); ++ni) {
-                    const auto& npc = world_sim_.npcs()[ni];
-                    if (!npc.alive || npc.id == direct_npc_hit_id) continue;
-                    const Vec3 d{
-                        npc.origin_goldsrc.x - impact_pos_g.x,
-                        npc.origin_goldsrc.y - impact_pos_g.y,
-                        (npc.origin_goldsrc.z + npc.height * 0.5f) - impact_pos_g.z
-                    };
-                    const f32 dist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
-                    if (dist < fire_ev.splash_radius) {
-                        const f32 falloff = 1.0f - (dist / fire_ev.splash_radius);
-                        (void)world_sim_.damage_npc(npc.id, fire_ev.damage_per_pellet * falloff);
-                    }
-                }
-            }
-        }
-
-        if (fire_ev.weapon != world::WeaponId::Egon) {
-            const std::string& sfx = (fire_ev.melee && hit_anything && !fire_ev.hit_sound.empty())
-                                         ? fire_ev.hit_sound
-                                         : fire_ev.fire_sound;
-            audio::PlayDesc shot_desc{sfx, {}, false, 0.85f, 1.0f};
-            shot_desc.loop = false;
-            play_sound_auto(shot_desc);
-        }
-    }
+    execute_player_weapon_and_turret_fire(cmd, eye_yup, look_dir_yup, is_cs_mode, dt);
 
     // Step dynamic impact sparks (gravity + billboard emission) and upload oriented bullet decals
     step_projectiles(dt, physics::BspCollisionWorld::yup_to_goldsrc(eye_yup), physics::BspCollisionWorld::yup_to_goldsrc(look_dir_yup));

@@ -164,14 +164,40 @@ void Engine::reset_cs_round_spawn(bool reset_loadout) {
     health_f_ = cs_spectating_ ? 0.0f : 100.0f;
     player_dead_ = cs_spectating_;
     drown_timer_ = 0.0f;
+    hazard_damage_timer_ = 0.0f;
+    was_drowning_ = false;
     flashlight_on_ = false;
+    cs_nightvision_on_ = false;
     flash_rgba_[3] = 0.0f;
+
+    // Restore broken crates, vents, windows, doors, buttons, pushables, vehicles & turrets for the new CS round!
+    world_sim_.reset_for_new_round();
+    collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
+    if (device_) {
+        for (const auto& slice : world_sim_.take_dirty_vertex_slices()) {
+            scratch_gpu_verts_.resize(slice.vertices.size());
+            for (std::size_t i = 0; i < slice.vertices.size(); ++i) {
+                const auto& v = slice.vertices[i];
+                scratch_gpu_verts_[i] = rhi::WorldVertexData{
+                    {v.pos[0], v.pos[1], v.pos[2]},
+                    {v.normal[0], v.normal[1], v.normal[2]},
+                    {v.uv[0], v.uv[1]},
+                    {v.lm_uv[0], v.lm_uv[1]},
+                    v.flags
+                };
+            }
+            device_->update_world_vertex_slice(slice.first_vertex, scratch_gpu_verts_);
+        }
+    } else {
+        (void)world_sim_.take_dirty_vertex_slices();
+    }
 
     if (was_dead || reset_loadout) {
         hud_suit_ = 0;
         suit_f_ = 0.0f;
         cs_has_helmet_ = false;
         cs_has_defuse_kit_ = false;
+        cs_has_nightvision_ = false;
         if (mod_arsenal_.is_active()) {
             const int preserved_money = mod_arsenal_.money();
             mod_arsenal_.reset_loadout(cs_player_team_);
@@ -204,7 +230,7 @@ void Engine::reset_cs_round_spawn(bool reset_loadout) {
     }
     const auto& last_rev = cs_round_.last_event();
     const u8 win_team = last_rev.round_ended ? (last_rev.ct_won ? world::kCsTeamCT : world::kCsTeamT) : world::kCsTeamNone;
-    cs_match_.reset_bots_for_new_round(reset_loadout, static_cast<int>(console_.get_float("mp_startmoney", 800.0f)), win_team);
+    cs_match_.reset_bots_for_new_round(reset_loadout, static_cast<int>(console_.get_float("mp_startmoney", 800.0f)), win_team, cs_round_.t_loss_streak(), cs_round_.ct_loss_streak());
 }
 
 
@@ -373,7 +399,7 @@ void Engine::apply_cs_match_events(const world::CsMatchEvents& ev) {
     }
     if (ev.bomb_exploded) {
         spawn_explosion_fx(ev.bomb_explode_pos_g, 320.0f, true);
-        if (cs_round_.force_round_end(false, "Target Successfully Bombed!")) {
+        if (cs_round_.force_round_end(false, "Target Successfully Bombed!", world::CsRoundEndReason::TargetBombed)) {
             const auto& rev = cs_round_.last_event();
             const int award = (cs_player_team_ == world::kCsTeamCT) ? rev.ct_money_award : rev.t_money_award;
             mod_arsenal_.add_money(award);
@@ -381,7 +407,7 @@ void Engine::apply_cs_match_events(const world::CsMatchEvents& ev) {
         }
     }
     if (ev.all_hostages_rescued) {
-        if (cs_round_.force_round_end(true, "All Hostages Have Been Rescued!")) {
+        if (cs_round_.force_round_end(true, "All Hostages Have Been Rescued!", world::CsRoundEndReason::AllHostagesRescued)) {
             const auto& rev = cs_round_.last_event();
             const int award = (cs_player_team_ == world::kCsTeamCT) ? rev.ct_money_award : rev.t_money_award;
             mod_arsenal_.add_money(award);

@@ -8,6 +8,7 @@
 #include "gsr/core/types.hpp"
 #include "gsr/core/vfs.hpp"
 #include "gsr/formats/bsp30.hpp"
+#include "gsr/formats/goldsrc_aux.hpp"
 #include "gsr/formats/mdl10.hpp"
 #include "gsr/formats/wad3.hpp"
 #include "gsr/net/client.hpp"
@@ -18,6 +19,7 @@
 #include "gsr/net/server.hpp"
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
+#include "gsr/physics/sv_physics.hpp"
 #include "gsr/rhi/rhi_device.hpp"
 #include "gsr/ui/hud_renderer.hpp"
 #include "gsr/formats/mod_manifest.hpp"
@@ -211,6 +213,14 @@ public:
     void toggle_flashlight();
     [[nodiscard]] bool is_flashlight_on() const noexcept { return flashlight_on_; }
     [[nodiscard]] f32 flashlight_battery() const noexcept { return flashlight_battery_; }
+    void toggle_nightvision();
+    [[nodiscard]] bool has_nightvision() const noexcept { return cs_has_nightvision_; }
+    [[nodiscard]] bool is_nightvision_on() const noexcept { return cs_nightvision_on_; }
+    [[nodiscard]] Vec2 view_punch_angle_deg() const noexcept {
+        return mod_arsenal_.is_active() ? mod_arsenal_.punch_angle_deg() : Vec2{0.0f, 0.0f};
+    }
+    [[nodiscard]] char trace_ground_surface_material() const noexcept;
+    [[nodiscard]] const formats::MaterialSurfaceMap& surface_materials() const noexcept { return surface_materials_; }
     [[nodiscard]] u32 active_spark_count() const noexcept { return static_cast<u32>(sparks_.size()); }
     [[nodiscard]] u32 active_decal_count() const noexcept { return static_cast<u32>(bullet_decals_.size()); }
     [[nodiscard]] bool has_active_weapon_loop_sound() const noexcept {
@@ -526,6 +536,8 @@ private:
     int team_menu_selected_ = 0;
     bool cs_has_helmet_ = false;
     bool cs_has_defuse_kit_ = false;
+    bool cs_has_nightvision_ = false;
+    bool cs_nightvision_on_ = false;
     struct TeamSpawnPoint {
         Vec3 eye_yup{};
         f32 yaw_rad = 0.0f;
@@ -542,6 +554,20 @@ private:
     bool last_bought_vest_ = false;
     bool last_bought_helmet_ = false;
     bool last_bought_defuser_ = false;
+    bool last_bought_nvgs_ = false;
+    f32 hazard_damage_timer_ = 0.0f;
+    bool was_drowning_ = false;
+    formats::MaterialSurfaceMap surface_materials_{};
+    void load_surface_materials();
+    void play_material_footstep(char mat_char, f32 volume, f32 pitch);
+    void step_player_hazards_and_footsteps(const physics::MoveEvents& ev, bool is_cs_mode, f32 dt);
+    void execute_player_weapon_and_turret_fire(
+        const physics::MoveCommand& cmd,
+        Vec3 eye_yup,
+        Vec3 look_dir_yup,
+        bool is_cs_mode,
+        f32 dt
+    );
     std::unordered_map<std::string, std::string> console_aliases_;
     std::unordered_map<std::string, std::string> key_binds_;
     struct BoundActionState {

@@ -105,6 +105,16 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         effective.camera_pitch = spec_cam_pitch_;
     }
 
+    if (!player_dead_ && !effective.use_free_camera && mod_arsenal_.is_active()) {
+        const Vec2 punch = mod_arsenal_.punch_angle_deg();
+        constexpr f32 kPunchRad = math::kPi / 180.0f;
+        effective.camera_pitch = std::clamp(effective.camera_pitch + punch.x * kPunchRad, -1.52f, 1.52f);
+        effective.camera_yaw += punch.y * kPunchRad;
+    }
+    if (cs_nightvision_on_ && cs_has_nightvision_ && !player_dead_) {
+        effective.overbright_scale = std::min(3.0f, effective.overbright_scale * 1.45f);
+    }
+
     update_pvs_if_needed(effective.camera_position);
     update_animated_studios(effective.time_seconds);
     update_remote_player_meshes(effective, aspect_pre);
@@ -288,9 +298,12 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                         if (cs_player_team_ == 2) {
                             st.buy_menu_items.push_back("6. DEFUSAL KIT  ($200)");
                             st.buy_menu_items.push_back("7. TACTICAL SHIELD  ($2200)");
+                            st.buy_menu_items.push_back("8. NIGHTVISION GOGGLES  ($1250)");
+                        } else {
+                            st.buy_menu_items.push_back("6. NIGHTVISION GOGGLES  ($1250)");
                         }
                         st.buy_menu_items.push_back("0. BACK");
-                        const int eq_count = (cs_player_team_ == 2) ? 7 : 5;
+                        const int eq_count = (cs_player_team_ == 2) ? 8 : 6;
                         st.buy_preview_name = (buy_menu_selected_ >= 0 && buy_menu_selected_ < eq_count)
                             ? st.buy_menu_items[static_cast<std::size_t>(buy_menu_selected_)]
                             : "BACK TO CATEGORIES";
@@ -425,10 +438,17 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 st.weapon_slots_ammo_ratio.push_back(ratio);
             }
         }
-        st.flash_r = flash_rgba_[0];
-        st.flash_g = flash_rgba_[1];
-        st.flash_b = flash_rgba_[2];
-        st.flash_a = flash_rgba_[3];
+        if (cs_nightvision_on_ && cs_has_nightvision_ && !player_dead_ && flash_rgba_[3] < 0.25f) {
+            st.flash_r = 0.08f;
+            st.flash_g = 0.92f;
+            st.flash_b = 0.22f;
+            st.flash_a = 0.22f;
+        } else {
+            st.flash_r = flash_rgba_[0];
+            st.flash_g = flash_rgba_[1];
+            st.flash_b = flash_rgba_[2];
+            st.flash_a = flash_rgba_[3];
+        }
         st.show_crosshair = console_.get_bool("crosshair", true) && !player_dead_;
         st.show_use_prompt = (mod_manifest_.kind != formats::ModKind::CounterStrike) && world_sim_.has_nearby_usable() && !player_dead_;
         st.on_ladder = player_.is_on_ladder();

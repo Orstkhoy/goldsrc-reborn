@@ -21,6 +21,10 @@ constexpr f32 kWaterMaxSpeed    = 220.0f;
 constexpr f32 kFootstepStride   = 96.0f;
 constexpr f32 kLadderStride     = 52.0f;
 constexpr f32 kCsStaminaMaxS    = 0.65f;
+constexpr f32 kTimeToDuckS      = 0.4f;     // GoldSrc TIME_TO_DUCK = 0.4s (pm_shared.c)
+constexpr f32 kDuckStartMs      = 1000.0f;  // GoldSrc flDuckTime = 1000 ms -> ducks complete at 600 ms (0.4s)
+constexpr f32 kDuckDoneMs       = 600.0f;
+constexpr f32 kFuser2MaxMs      = 1315.789429f; // CS 1.6 PM_Jump stamina ceiling (1000 / 19 * 25 ms)
 
 Vec3 clip_velocity(Vec3 in, Vec3 normal) noexcept {
     const f32 backoff = math::dot(in, normal) * kOverbounce;
@@ -48,12 +52,17 @@ void PlayerMove::spawn_at_yup(Vec3 eye_pos_yup, f32 /*yaw_rad*/) noexcept {
     pending_jump_ = false;
     step_distance_ = 0.0f;
     crouching_ = false;
+    in_duck_ = false;
+    duck_time_ms_ = 0.0f;
     on_ground_ = false;
     on_ladder_ = false;
     water_level_ = 0;
+    water_type_ = kContentsEmpty;
     ladder_detach_timer_ = 0.0f;
     longjump_cooldown_ = 0.0f;
     stamina_timer_ = 0.0f;
+    fuser2_ms_ = 0.0f;
+    fall_velocity_ = 0.0f;
     last_events_ = {};
 }
 
@@ -70,6 +79,8 @@ void PlayerMove::teleport_to_yup(Vec3 eye_pos_yup) noexcept {
     ladder_detach_timer_ = 0.0f;
     longjump_cooldown_ = 0.0f;
     stamina_timer_ = 0.0f;
+    fuser2_ms_ = 0.0f;
+    fall_velocity_ = 0.0f;
     prev_jump_ = false;
 }
 
@@ -117,6 +128,8 @@ void PlayerMove::step_noclip(const MoveCommand& cmd, f32 dt) noexcept {
     on_ground_ = false;
     on_ladder_ = false;
     water_level_ = 0;
+    water_type_ = kContentsEmpty;
+    fall_velocity_ = 0.0f;
 }
 
 void PlayerMove::apply_friction(f32 dt) noexcept {
@@ -165,15 +178,22 @@ void PlayerMove::air_accelerate(Vec3 wish_dir, f32 wish_speed, f32 accel, f32 dt
 }
 
 void PlayerMove::categorize_position(const BspCollisionWorld& world) noexcept {
-    // 1. Categorize water level (0 = dry, 1 = feet, 2 = waist, 3 = submerged eyes)
+    // 1. Categorize water level & hazard contents (kContentsWater / kContentsSlime / kContentsLava)
     const f32 half_h = crouching_ ? 18.0f : 36.0f;
     water_level_ = 0;
-    if (world.is_in_water({origin_.x, origin_.y, origin_.z - half_h + 2.0f})) {
+    water_type_ = kContentsEmpty;
+    const i32 feet_c = world.water_contents_at({origin_.x, origin_.y, origin_.z - half_h + 2.0f});
+    if (feet_c != kContentsEmpty) {
         water_level_ = 1;
-        if (world.is_in_water({origin_.x, origin_.y, origin_.z})) {
+        water_type_ = feet_c;
+        const i32 waist_c = world.water_contents_at({origin_.x, origin_.y, origin_.z});
+        if (waist_c != kContentsEmpty) {
             water_level_ = 2;
-            if (world.is_in_water({origin_.x, origin_.y, origin_.z + eye_height_})) {
+            water_type_ = waist_c;
+            const i32 eye_c = world.water_contents_at({origin_.x, origin_.y, origin_.z + eye_height_});
+            if (eye_c != kContentsEmpty) {
                 water_level_ = 3;
+                water_type_ = eye_c;
             }
         }
     }
@@ -190,6 +210,92 @@ void PlayerMove::categorize_position(const BspCollisionWorld& world) noexcept {
     const Vec3 probe{origin_.x, origin_.y, origin_.z - 2.0f};
     const TraceResult tr = world.trace_hull(origin_, probe, hull);
     on_ground_ = (tr.fraction < 1.0f && tr.plane_normal.z >= 0.7f);
+}
+
+void PlayerMove::step_duck(const BspCollisionWorld& world, const MoveCommand& cmd) noexcept {
+    // Authentic GoldSrc PM_Duck (pm_shared.c):
+    // - On ground: holding duck starts a 0.4s (TIME_TO_DUCK) spline transition (`in_duck_ = true`,
+    //   `duck_time_ms_` counts down from 1000 -> 600 ms) smoothly lowering world-space eye Z by 34u
+    //   (from floor+64 to floor+30), then switches to Hull 3 (`crouching_ = true`, `origin_.z -= 18`,
+    //   `eye_height_ = 12`) with zero camera discontinuity when the 0.4s duck completes.
+    //   Releasing duck early on ground performs a GoldSrc duck-tap and eases back to 28u.
+    // - In mid-air: pressing duck switches immediately to Hull 3 (`crouching_ = true`) so Half-Life
+    //   crouch-jumping over 54u obstacles works instantaneously without teleporting mid-air uncrouch.
+    auto try_uncrouch = [&]() noexcept -> bool {
+        if (!crouching_) {
+            in_duck_ = false;
+            duck_time_ms_ = 0.0f;
+            return true;
+        }
+        if (on_ground_) {
+            const Vec3 stand_pos{origin_.x, origin_.y, origin_.z + 18.0f};
+            const TraceResult tr = world.trace_hull(stand_pos, stand_pos, 1u);
+            if (!tr.start_solid && !tr.all_solid) {
+                crouching_ = false;
+                in_duck_ = false;
+                duck_time_ms_ = 0.0f;
+                origin_ = stand_pos;
+                eye_height_ -= 18.0f;
+                return true;
+            }
+            return false;
+        }
+        // Mid-air uncrouch: keep origin in place when clear (never teleport upward by +18u in open air!)
+        const TraceResult tr = world.trace_hull(origin_, origin_, 1u);
+        if (!tr.start_solid && !tr.all_solid) {
+            crouching_ = false;
+            in_duck_ = false;
+            duck_time_ms_ = 0.0f;
+            return true;
+        }
+        const Vec3 lifted_pos{origin_.x, origin_.y, origin_.z + 18.0f};
+        const TraceResult tr_up = world.trace_hull(lifted_pos, lifted_pos, 1u);
+        if (!tr_up.start_solid && !tr_up.all_solid) {
+            crouching_ = false;
+            in_duck_ = false;
+            duck_time_ms_ = 0.0f;
+            origin_ = lifted_pos;
+            eye_height_ -= 18.0f;
+            return true;
+        }
+        return false;
+    };
+
+    if (cmd.crouch) {
+        if (!crouching_ && !in_duck_) {
+            in_duck_ = true;
+            duck_time_ms_ = kDuckStartMs;
+        }
+        if (in_duck_) {
+            if (!on_ground_ || duck_time_ms_ <= kDuckDoneMs) {
+                const bool was_ducked = crouching_;
+                crouching_ = true;
+                in_duck_ = false;
+                duck_time_ms_ = 0.0f;
+                if (!was_ducked && on_ground_) {
+                    origin_.z -= 18.0f;
+                    eye_height_ = kEyeCrouch;
+                }
+            } else {
+                // While Hull 1 center is still floor+36, world eye Z lowers smoothly from floor+64 (eye_height=28)
+                // to floor+30 (eye_height=-6), matching Hull 3 center (floor+18) + kEyeCrouch (12) = floor+30!
+                const f32 time_elapsed_s = std::max(0.0f, (kDuckStartMs - duck_time_ms_) * 0.001f);
+                const f32 frac = std::clamp(time_elapsed_s / kTimeToDuckS, 0.0f, 1.0f);
+                const f32 spline = frac * frac * (3.0f - 2.0f * frac);
+                constexpr f32 kInDuckTargetEye = kEyeCrouch - 18.0f; // -6.0f relative to Hull 1 center
+                eye_height_ = kEyeStand + (kInDuckTargetEye - kEyeStand) * spline;
+                return;
+            }
+        }
+    } else if (crouching_ || in_duck_) {
+        (void)try_uncrouch();
+    }
+
+    const f32 target_eye = crouching_ ? kEyeCrouch : kEyeStand;
+    eye_height_ += (target_eye - eye_height_) * (1.0f - std::exp(-16.0f * 0.01f));
+    if (std::abs(target_eye - eye_height_) < 0.02f) {
+        eye_height_ = target_eye;
+    }
 }
 
 bool PlayerMove::fly_move(const BspCollisionWorld& world, f32 dt) noexcept {
@@ -334,9 +440,7 @@ void PlayerMove::step_slide_move(const BspCollisionWorld& world, f32 dt) noexcep
         }
     }
 
-    // GoldSrc PM_WalkMove ramp adhesion (#20): when walking on/down a walkable slope
-    // (normal.z >= 0.7), snap down to the ramp surface so the player walks smoothly
-    // instead of stepping off into air and sliding down the slope.
+    // GoldSrc PM_WalkMove ramp adhesion (#20): snap down to walkable slope
     if (on_ground_ && velocity_.z <= 180.0f) {
         const f32 snap_dist = std::min(step_size, 18.0f) + 2.0f;
         const Vec3 snap_dest{origin_.x, origin_.y, origin_.z - snap_dist};
@@ -350,6 +454,7 @@ void PlayerMove::step_slide_move(const BspCollisionWorld& world, f32 dt) noexcep
 }
 
 void PlayerMove::step_ladder_move(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept {
+    fall_velocity_ = 0.0f;
     const Vec3 fwd_g{std::sin(cmd.yaw), std::cos(cmd.yaw), 0.0f};
     const Vec3 right_g{std::cos(cmd.yaw), -std::sin(cmd.yaw), 0.0f};
 
@@ -361,7 +466,6 @@ void PlayerMove::step_ladder_move(const BspCollisionWorld& world, const MoveComm
             math::dot(ladder_normal, ladder_normal) > 1e-6f) {
             push_dir = ladder_normal;
         }
-        // Classic GoldSrc jump-off-ladder impulse
         velocity_ = {
             push_dir.x * 160.0f,
             push_dir.y * 160.0f,
@@ -374,8 +478,6 @@ void PlayerMove::step_ladder_move(const BspCollisionWorld& world, const MoveComm
         return;
     }
 
-    // Continuous climb bias: looking level gives a gentle upward bias without any
-    // discontinuity at -0.25 rad, blending smoothly into sin(pitch).
     const f32 horiz_weight = std::exp(-(cmd.pitch * cmd.pitch) / (2.0f * 0.35f * 0.35f));
     const f32 pitch_bias = std::sin(cmd.pitch) + 0.45f * horiz_weight;
     const f32 climb_z = cmd.forward * kLadderMaxSpeed * std::clamp(pitch_bias * 1.4f, -1.0f, 1.0f) +
@@ -399,7 +501,7 @@ void PlayerMove::step_ladder_move(const BspCollisionWorld& world, const MoveComm
 }
 
 void PlayerMove::step_water_move(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept {
-    // 3D swimming along view vector + jump floats upward
+    fall_velocity_ = 0.0f;
     const f32 cp = std::cos(cmd.pitch);
     const Vec3 fwd_y{cp * std::sin(cmd.yaw), std::sin(cmd.pitch), -cp * std::cos(cmd.yaw)};
     const Vec3 fwd_g = BspCollisionWorld::yup_to_goldsrc(fwd_y);
@@ -416,11 +518,9 @@ void PlayerMove::step_water_move(const BspCollisionWorld& world, const MoveComma
     } else if (cmd.crouch) {
         wish_vel.z = -kWaterMaxSpeed * 0.75f;
     } else if (std::abs(cmd.forward) < 0.05f && std::abs(cmd.right) < 0.05f) {
-        // Gentle GoldSrc underwater sink drift
         wish_vel.z -= 45.0f;
     }
 
-    // Water friction
     const f32 speed = std::sqrt(velocity_.x * velocity_.x + velocity_.y * velocity_.y + velocity_.z * velocity_.z);
     if (speed > 0.1f) {
         const f32 drop = speed * 2.2f * dt;
@@ -436,7 +536,7 @@ void PlayerMove::step_water_move(const BspCollisionWorld& world, const MoveComma
         accelerate(wish_dir, std::min(wish_speed, kWaterMaxSpeed), 6.0f, dt);
     }
 
-    // GoldSrc PM_CheckWaterJump: ledge mantle boost when swimming against a low wall while holding jump
+    // GoldSrc PM_CheckWaterJump: ledge mantle boost
     if (cmd.jump) {
         const Vec3 flat_fwd{std::sin(cmd.yaw), std::cos(cmd.yaw), 0.0f};
         const u32 hull = crouching_ ? 3u : 1u;
@@ -477,8 +577,10 @@ void PlayerMove::check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept {
     if (!cmd.jump || !on_ground_) return;
     if (prev_jump_ && !params_.auto_bhop) return;
 
-    if (!params_.cs_movement && has_longjump_ && on_ground_ && crouching_ && longjump_cooldown_ <= 0.0f &&
-        (cmd.forward > 0.1f || horizontal_speed_ups() >= 50.0f)) {
+    const bool can_longjump = !params_.cs_movement && has_longjump_ && on_ground_ &&
+                              (crouching_ || in_duck_) && longjump_cooldown_ <= 0.0f &&
+                              (cmd.forward > 0.1f || horizontal_speed_ups() >= 50.0f);
+    if (can_longjump) {
         const f32 flen = std::sqrt(fwd_g.x * fwd_g.x + fwd_g.y * fwd_g.y);
         const f32 fx = (flen > 1e-4f) ? (fwd_g.x / flen) : 0.0f;
         const f32 fy = (flen > 1e-4f) ? (fwd_g.y / flen) : 1.0f;
@@ -492,10 +594,21 @@ void PlayerMove::check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept {
         return;
     }
 
-    // Inherit moving platform / tram base velocity on jump (GoldSrc pm_shared)
+    // Authentic GoldSrc / CS 1.6 fuser2 jump-stamina curve (pm_shared.c PM_Jump):
+    // Consecutive jumps before fuser2_ms_ decays to 0 scale down vertical jump impulse.
+    f32 jump_vel = std::sqrt(2.0f * effective_gravity() * 45.0f); // 268.328157 at 800 gravity
+    if (params_.cs_movement && !params_.auto_bhop) {
+        if (fuser2_ms_ > 0.0f) {
+            const f32 stam_ratio = (fuser2_ms_ * 0.001f) * 19.0f; // [0..25]
+            const f32 factor = std::clamp((100.0f - stam_ratio) * 0.01f, 0.65f, 1.0f);
+            jump_vel *= factor;
+        }
+        fuser2_ms_ = kFuser2MaxMs;
+    }
+
     velocity_.x += base_velocity_.x;
     velocity_.y += base_velocity_.y;
-    velocity_.z = kJumpVelocity + std::max(0.0f, base_velocity_.z);
+    velocity_.z = jump_vel + std::max(0.0f, base_velocity_.z);
     on_ground_ = false;
     last_events_.jumped = true;
 }
@@ -527,8 +640,6 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& raw_cmd
         return;
     }
 
-    // Fixed 100 Hz (10 ms) GoldSrc physics tick so 30 FPS, 100 FPS, and 5000 FPS
-    // produce identical jump height, air acceleration, friction, and surfing physics.
     constexpr f32 kFixedStep = 0.01f;
     pending_jump_ = pending_jump_ || cmd.jump;
     step_accum_ = std::min(step_accum_ + dt, kFixedStep * 6.0f);
@@ -556,6 +667,7 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& raw_cmd
         merged.entered_water = merged.entered_water || last_events_.entered_water;
         merged.exited_water  = merged.exited_water  || last_events_.exited_water;
         merged.land_speed    = std::max(merged.land_speed, last_events_.land_speed);
+        merged.fall_damage   = std::max(merged.fall_damage, last_events_.fall_damage);
         ++substeps;
     }
     last_events_ = merged;
@@ -564,6 +676,7 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& raw_cmd
 void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept {
     struct JumpEdgeGuard { bool& dst; bool val; ~JumpEdgeGuard() { dst = val; } } jump_guard{prev_jump_, cmd.jump};
 
+    const f32 dt_ms = dt * 1000.0f;
     if (ladder_detach_timer_ > 0.0f) {
         ladder_detach_timer_ = std::max(0.0f, ladder_detach_timer_ - dt);
     }
@@ -573,8 +686,14 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
     if (stamina_timer_ > 0.0f) {
         stamina_timer_ = std::max(0.0f, stamina_timer_ - dt);
     }
+    if (fuser2_ms_ > 0.0f) {
+        fuser2_ms_ = std::max(0.0f, fuser2_ms_ - dt_ms);
+    }
+    if (duck_time_ms_ > 0.0f) {
+        duck_time_ms_ = std::max(0.0f, duck_time_ms_ - dt_ms);
+    }
 
-    // CS 1.6 mp_freezetime: zero horizontal velocity, no walking or jumping (can still look & buy!)
+    // CS 1.6 mp_freezetime / C4 plant-defuse lock: zero horizontal velocity, no walking or jumping
     if (params_.frozen) {
         velocity_.x = 0.0f;
         velocity_.y = 0.0f;
@@ -596,48 +715,15 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
 
     const bool was_on_ground = on_ground_;
     const i32 prev_water = water_level_;
-    f32 prev_vz = velocity_.z;
 
-    // Handle crouching (Hull 1 <-> Hull 3) with headroom check on uncrouch;
-    // compensate eye_height_ when shifting hull origin by 18u so world-space eye Z eases smoothly.
-    if (cmd.crouch && !crouching_) {
-        crouching_ = true;
-        if (on_ground_) {
-            origin_.z -= 18.0f;
-            eye_height_ += 18.0f;
-        }
-    } else if (!cmd.crouch && crouching_) {
-        if (on_ground_) {
-            const Vec3 stand_pos{origin_.x, origin_.y, origin_.z + 18.0f};
-            const TraceResult tr = world.trace_hull(stand_pos, stand_pos, 1u);
-            if (!tr.start_solid && !tr.all_solid) {
-                crouching_ = false;
-                origin_ = stand_pos;
-                eye_height_ -= 18.0f;
-            }
-        } else {
-            const TraceResult tr = world.trace_hull(origin_, origin_, 1u);
-            if (!tr.start_solid && !tr.all_solid) {
-                crouching_ = false;
-            } else {
-                const Vec3 lifted_pos{origin_.x, origin_.y, origin_.z + 18.0f};
-                const TraceResult tr_up = world.trace_hull(lifted_pos, lifted_pos, 1u);
-                if (!tr_up.start_solid && !tr_up.all_solid) {
-                    crouching_ = false;
-                    origin_ = lifted_pos;
-                    eye_height_ -= 18.0f;
-                }
-            }
-        }
-    }
-
-    const f32 target_eye = crouching_ ? kEyeCrouch : kEyeStand;
-    eye_height_ += (target_eye - eye_height_) * (1.0f - std::exp(-16.0f * dt));
+    // PM_Duck: 0.4s duck transition, duck-tap, mid-air crouch-jump, and headroom-checked uncrouch
+    step_duck(world, cmd);
 
     categorize_position(world);
 
     if (prev_water == 0 && water_level_ > 0) {
         last_events_.entered_water = true;
+        fall_velocity_ = 0.0f;
     } else if (prev_water > 0 && water_level_ == 0) {
         last_events_.exited_water = true;
     }
@@ -657,7 +743,6 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
     const Vec3 fwd_g{std::sin(cmd.yaw), std::cos(cmd.yaw), 0.0f};
     const Vec3 right_g{std::cos(cmd.yaw), -std::sin(cmd.yaw), 0.0f};
 
-    // Jump / Long Jump!
     check_jump(cmd, fwd_g);
 
     Vec3 wish_vel{
@@ -669,14 +754,17 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
     const f32 wish_len = std::sqrt(wish_vel.x * wish_vel.x + wish_vel.y * wish_vel.y);
     f32 max_spd = params_.max_speed;
     bool silent_walk = false;
+    const bool duck_slow = crouching_ || in_duck_;
     if (params_.cs_movement) {
-        // Authentic Counter-Strike 1.6 movement: weapon-capped base speed, NO sprint, Shift = Silent Walk!
         f32 base_spd = std::min(params_.max_speed, std::max(60.0f, params_.weapon_max_speed));
         if (stamina_timer_ > 0.0f) {
             const f32 stamina_frac = std::clamp(stamina_timer_ / kCsStaminaMaxS, 0.0f, 1.0f);
             base_spd *= (1.0f - 0.35f * stamina_frac);
+        } else if (fuser2_ms_ > 0.0f && !params_.auto_bhop) {
+            const f32 f2_frac = std::clamp(fuser2_ms_ / kFuser2MaxMs, 0.0f, 1.0f);
+            base_spd *= (1.0f - 0.18f * f2_frac);
         }
-        if (crouching_) {
+        if (duck_slow) {
             max_spd = base_spd * std::clamp(params_.crouch_speed_ratio, 0.15f, 1.0f);
             silent_walk = true;
         } else if (cmd.sprint) {
@@ -686,8 +774,7 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
             max_spd = base_spd;
         }
     } else {
-        // Authentic Half-Life 1 movement: 320 ups + Sprint + Long Jump
-        max_spd = crouching_ ? kCrouchSpeed : (cmd.sprint ? params_.max_speed * 1.25f : params_.max_speed);
+        max_spd = duck_slow ? kCrouchSpeed : (cmd.sprint ? params_.max_speed * 1.25f : params_.max_speed);
     }
 
     Vec3 wish_dir{0.0f, 0.0f, 0.0f};
@@ -699,13 +786,13 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
     }
 
     const Vec3 before = origin_;
-
     const bool has_base_vel =
         (base_velocity_.x * base_velocity_.x +
          base_velocity_.y * base_velocity_.y +
          base_velocity_.z * base_velocity_.z) > 1e-6f;
 
     if (on_ground_) {
+        fall_velocity_ = 0.0f;
         apply_friction(dt);
         accelerate(wish_dir, wish_speed, effective_accelerate(), dt);
         velocity_.z = 0.0f;
@@ -742,7 +829,9 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
     } else {
         const f32 eff_grav = effective_gravity() * gravity_scale_;
         velocity_.z -= eff_grav * dt * 0.5f;
-        prev_vz = velocity_.z;
+        if (velocity_.z < 0.0f) {
+            fall_velocity_ = std::max(fall_velocity_, -velocity_.z);
+        }
         air_accelerate(wish_dir, wish_speed, effective_air_accelerate(), dt);
         velocity_.x += base_velocity_.x;
         velocity_.y += base_velocity_.y;
@@ -752,16 +841,29 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
         velocity_.y -= base_velocity_.y;
         velocity_.z -= base_velocity_.z;
         velocity_.z -= eff_grav * dt * 0.5f;
+        if (velocity_.z < 0.0f) {
+            fall_velocity_ = std::max(fall_velocity_, -velocity_.z);
+        }
     }
 
     categorize_position(world);
-    if (!was_on_ground && on_ground_ && prev_vz < -160.0f) {
-        last_events_.landed = true;
-        last_events_.land_speed = -prev_vz;
-        step_distance_ = 0.0f;
-        if (params_.cs_movement) {
-            stamina_timer_ = kCsStaminaMaxS;
+    // GoldSrc PM_CheckFalling: evaluate landing events & fall damage on air -> ground transition
+    if (!was_on_ground && on_ground_) {
+        if (fall_velocity_ > 160.0f) {
+            last_events_.landed = true;
+            last_events_.land_speed = fall_velocity_;
+            if (water_level_ == 0) {
+                last_events_.fall_damage = compute_goldsrc_fall_damage(fall_velocity_);
+            }
+            step_distance_ = 0.0f;
+            if (params_.cs_movement) {
+                stamina_timer_ = kCsStaminaMaxS;
+                if (!params_.auto_bhop && fall_velocity_ > 220.0f) {
+                    fuser2_ms_ = std::max(fuser2_ms_, kFuser2MaxMs * 0.85f);
+                }
+            }
         }
+        fall_velocity_ = 0.0f;
     }
     if (on_ground_ && velocity_.z < 0.0f) {
         velocity_.z = 0.0f;
@@ -779,7 +881,6 @@ bool PlayerMove::resolve_moving_solid_push(const BspCollisionWorld& world, Vec3 
     if (!stuck.start_solid && !stuck.all_solid) {
         return false;
     }
-    // Try pushing player along the mover's frame displacement (SV_PushMove)
     const Vec3 cand{
         origin_.x + mover_delta_goldsrc.x,
         origin_.y + mover_delta_goldsrc.y,
@@ -791,7 +892,6 @@ bool PlayerMove::resolve_moving_solid_push(const BspCollisionWorld& world, Vec3 
         prev_origin_ = origin_;
         return true;
     }
-    // Fallback: step slightly further along mover delta (up to 2x) to clear fast walls
     const Vec3 cand2{
         origin_.x + mover_delta_goldsrc.x * 1.5f,
         origin_.y + mover_delta_goldsrc.y * 1.5f,

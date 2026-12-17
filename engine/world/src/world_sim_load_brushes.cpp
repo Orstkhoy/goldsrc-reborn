@@ -49,7 +49,11 @@ void WorldSimulation::load_brush_entity_from_world(
         return;
     }
     if (cls == "func_water") {
-        water_volumes_.push_back({world_mins, world_maxs, physics::kContentsWater});
+        const int skin = static_cast<int>(get_kv_float(ent.kv, "skin", -3.0f));
+        i32 contents = physics::kContentsWater;
+        if (skin == physics::kContentsSlime) contents = physics::kContentsSlime;
+        else if (skin == physics::kContentsLava) contents = physics::kContentsLava;
+        water_volumes_.push_back({world_mins, world_maxs, contents});
         return;
     }
 
@@ -370,17 +374,128 @@ void WorldSimulation::load_brush_entity_from_world(
         be.rot_axis = rot_axis_from_spawnflags(be.spawnflags);
         be.touch_activatable = false;
         entities_.push_back(std::move(be));
-    } else if (cls == "func_tank" || cls == "func_tankmortar" || cls == "func_tanklaser" || cls == "func_mortar_field") {
+    } else if (cls == "func_traincontrols" || cls == "func_vehiclecontrols") {
+        be.kind = (cls == "func_traincontrols") ? BrushEntityKind::TrainControls : BrushEntityKind::VehicleControls;
+        be.solid = false;
+        be.touch_activatable = false;
+        entities_.push_back(std::move(be));
+    } else if (cls == "func_vehicle") {
+        be.kind = BrushEntityKind::Vehicle;
+        be.solid = (be.spawnflags & 8) == 0;
+        be.touch_activatable = false;
+        be.yaw_follow = true;
+        be.speed = std::max(20.0f, get_kv_float(ent.kv, "speed", 260.0f));
+        be.height_offset = get_kv_float(ent.kv, "height", 0.0f);
+        be.vehicle_length = std::max(32.0f, get_kv_float(ent.kv, "length", std::max(size.x, size.y)));
+        be.vehicle_width  = std::max(24.0f, get_kv_float(ent.kv, "width", std::min(size.x, size.y)));
+        const bool has_origin_brush =
+            (std::abs(sm.base_origin_goldsrc.x) > 1e-4f ||
+             std::abs(sm.base_origin_goldsrc.y) > 1e-4f ||
+             std::abs(sm.base_origin_goldsrc.z) > 1e-4f);
+        be.ref_point = has_origin_brush
+            ? sm.base_origin_goldsrc
+            : Vec3{
+                  (world_mins.x + world_maxs.x) * 0.5f,
+                  (world_mins.y + world_maxs.y) * 0.5f,
+                  (world_mins.z + world_maxs.z) * 0.5f
+              };
+        Vec3 ang_vec{};
+        if (parse_vec3(get_kv_str(ent.kv, "angles"), ang_vec)) {
+            be.base_yaw_radians = ang_vec.y * (math::kPi / 180.0f);
+            be.cur_yaw_radians = be.base_yaw_radians;
+        } else if (ent.kv.find("angle") != ent.kv.end()) {
+            be.base_yaw_radians = get_kv_float(ent.kv, "angle", 0.0f) * (math::kPi / 180.0f);
+            be.cur_yaw_radians = be.base_yaw_radians;
+        }
+        const i32 first_idx = lookup_path_node(be.target);
+        if (first_idx >= 0) {
+            const PathNode& first_node = path_nodes_[static_cast<std::size_t>(first_idx)];
+            be.cur_node = first_idx;
+            be.offset_g = {
+                first_node.origin.x - be.ref_point.x,
+                first_node.origin.y - be.ref_point.y,
+                (first_node.origin.z + be.height_offset) - be.ref_point.z
+            };
+            const i32 second_idx = lookup_path_node(first_node.target);
+            be.next_node = second_idx;
+            if (second_idx >= 0) {
+                const PathNode& second = path_nodes_[static_cast<std::size_t>(second_idx)];
+                const f32 dx = second.origin.x - first_node.origin.x;
+                const f32 dy = second.origin.y - first_node.origin.y;
+                if (dx * dx + dy * dy > 1e-3f) {
+                    be.cur_yaw_radians = std::atan2(dy, dx) + math::kPi;
+                    if (be.cur_yaw_radians > math::kPi) be.cur_yaw_radians -= 2.0f * math::kPi;
+                }
+            }
+            emit_dirty_slice(be);
+        }
+        entities_.push_back(std::move(be));
+    } else if (cls == "func_tank" || cls == "func_tankmortar" || cls == "func_tanklaser" ||
+               cls == "func_tankrocket" || cls == "func_mortar_field") {
         be.kind = BrushEntityKind::Tank;
         be.solid = (cls != "func_mortar_field");
         be.tank_is_laser = (cls == "func_tanklaser");
         be.touch_activatable = false;
+        if (cls == "func_tankmortar") be.tank_kind = TankWeaponKind::Mortar;
+        else if (cls == "func_tanklaser") be.tank_kind = TankWeaponKind::Laser;
+        else if (cls == "func_tankrocket") be.tank_kind = TankWeaponKind::Rocket;
+        else if (cls == "func_mortar_field") be.tank_kind = TankWeaponKind::MortarField;
+        else be.tank_kind = TankWeaponKind::Bullet;
+
+        const bool has_origin_brush =
+            (std::abs(sm.base_origin_goldsrc.x) > 1e-4f ||
+             std::abs(sm.base_origin_goldsrc.y) > 1e-4f ||
+             std::abs(sm.base_origin_goldsrc.z) > 1e-4f);
+        if (!has_origin_brush) {
+            be.pivot_goldsrc = {
+                (world_mins.x + world_maxs.x) * 0.5f,
+                (world_mins.y + world_maxs.y) * 0.5f,
+                (world_mins.z + world_maxs.z) * 0.5f
+            };
+        }
+        Vec3 ang_vec{};
+        if (parse_vec3(get_kv_str(ent.kv, "angles"), ang_vec)) {
+            be.base_yaw_radians = ang_vec.y * (math::kPi / 180.0f);
+        } else {
+            be.base_yaw_radians = get_kv_float(ent.kv, "angle", 0.0f) * (math::kPi / 180.0f);
+        }
+        be.tank_controllable = (cls != "func_mortar_field") &&
+            ((be.spawnflags & 0x8000) != 0 || (be.spawnflags & 32) != 0 || (be.spawnflags & 16) != 0 ||
+             get_kv_float(ent.kv, "controllable", 0.0f) > 0.5f);
+        be.active = (cls == "func_mortar_field") || ((be.spawnflags & 1) != 0); // SF_TANK_ACTIVE
+        be.tank_yaw_rate_deg = std::max(10.0f, get_kv_float(ent.kv, "yawrate", 150.0f));
+        be.tank_yaw_range_deg = std::clamp(get_kv_float(ent.kv, "yawrange", 180.0f), 0.0f, 360.0f);
+        be.tank_pitch_rate_deg = std::max(10.0f, get_kv_float(ent.kv, "pitchrate", 120.0f));
+        be.tank_pitch_range_deg = std::clamp(get_kv_float(ent.kv, "pitchrange", 45.0f), 0.0f, 89.0f);
+        be.tank_barrel_local_g = {
+            get_kv_float(ent.kv, "barrel", std::max(16.0f, size.x * 0.5f + 6.0f)),
+            get_kv_float(ent.kv, "barrely", 0.0f),
+            get_kv_float(ent.kv, "barrelz", 0.0f)
+        };
+        const bool is_heavy = (be.tank_kind == TankWeaponKind::Mortar || be.tank_kind == TankWeaponKind::Rocket);
+        be.tank_fire_rate = std::max(0.25f, get_kv_float(ent.kv, "firerate", is_heavy ? 1.0f : 7.0f));
+        be.tank_damage = std::max(1.0f, get_kv_float(
+            ent.kv, "bullet_damage",
+            get_kv_float(ent.kv, "imagnitude", get_kv_float(ent.kv, "iMagnitude", is_heavy ? 85.0f : 14.0f))
+        ));
+        const int spread_mode = static_cast<int>(get_kv_float(ent.kv, "firespread", 1.0f));
+        static constexpr f32 kTankSpreads[5] = {0.0f, 0.015f, 0.030f, 0.055f, 0.085f};
+        be.tank_spread = kTankSpreads[std::clamp(spread_mode, 0, 4)];
+        be.tank_min_range = std::max(0.0f, get_kv_float(ent.kv, "minrange", get_kv_float(ent.kv, "minRange", 0.0f)));
+        be.tank_max_range = std::max(128.0f, get_kv_float(ent.kv, "maxrange", get_kv_float(ent.kv, "maxRange", 2048.0f)));
         entities_.push_back(std::move(be));
     } else if (cls == "func_train" || cls == "func_tracktrain") {
         const bool is_track = (cls == "func_tracktrain");
         be.kind = is_track ? BrushEntityKind::TrackTrain : BrushEntityKind::Train;
-        be.speed = std::max(1.0f, get_kv_float(ent.kv, "speed", is_track ? 64.0f : 100.0f));
-        be.start_speed = std::max(0.0f, get_kv_float(ent.kv, "startspeed", 0.0f));
+        const f32 raw_spd = get_kv_float(ent.kv, "speed", is_track ? 64.0f : 100.0f);
+        const f32 max_spd = get_kv_float(ent.kv, "maxspeed", 0.0f);
+        if (is_track && raw_spd <= 0.0f) {
+            be.speed = (max_spd > 0.0f) ? max_spd : 100.0f;
+            be.start_speed = std::max(0.0f, get_kv_float(ent.kv, "startspeed", 0.0f));
+        } else {
+            be.speed = std::max(1.0f, std::max(raw_spd, max_spd));
+            be.start_speed = std::max(0.0f, get_kv_float(ent.kv, "startspeed", 0.0f));
+        }
         be.height_offset = is_track ? get_kv_float(ent.kv, "height", 0.0f) : 0.0f;
         be.wheels = is_track ? std::max(8.0f, get_kv_float(ent.kv, "wheels", 50.0f)) : 50.0f;
         const int flags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
@@ -405,6 +520,7 @@ void WorldSimulation::load_brush_entity_from_world(
         const i32 first_idx = lookup_path_node(be.target);
         if (first_idx >= 0) {
             const PathNode& first_node = path_nodes_[static_cast<std::size_t>(first_idx)];
+            be.cur_node = first_idx;
             be.offset_g = {
                 first_node.origin.x - be.ref_point.x,
                 first_node.origin.y - be.ref_point.y,

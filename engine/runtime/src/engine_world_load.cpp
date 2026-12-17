@@ -651,6 +651,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     const bool is_dm_map = (mod_manifest_.kind == formats::ModKind::CounterStrike) ||
                            (!is_hl1_campaign_map(map_label) && dm_spawn_ent_count >= 2u);
     world::WorldSimulation next_world_sim;
+    load_surface_materials();
     next_world_sim.load_from_world(mesh, is_dm_map, console_.get_bool("mp_allowmonsters", false));
     if (has_collision) {
         next_world_sim.ground_entities(next_collision);

@@ -1,6 +1,7 @@
 #include "gsr/world/cs_match.hpp"
 
 #include "cs_match_internal.hpp"
+#include "gsr/formats/mdl10.hpp"
 
 #include "gsr/core/math.hpp"
 
@@ -421,6 +422,59 @@ void CsMatchSystem::record_bot_kill_on_player(
     );
 }
 
+namespace {
+
+const formats::Mdl10Model& canonical_humanoid_hitbox_rig(bool crouched) {
+    static const formats::Mdl10Model kStandRig = [] {
+        formats::Mdl10Model m{};
+        formats::MdlBone root{};
+        root.name = "Bip01";
+        root.parent = -1;
+        m.bones.push_back(root);
+        // Canonical 72u GoldSrc humanoid OBB hitboxes around Hull-1 center (feet = -36, top = +36)
+        m.hitboxes = {
+            {0, formats::kHitGroupHead,     {-10.5f, -10.5f,  20.0f}, {10.5f,  10.5f, 36.0f}},
+            {0, formats::kHitGroupChest,    {-10.5f, -10.5f,   4.0f}, {10.5f,  10.5f, 20.0f}},
+            {0, formats::kHitGroupStomach,  {-10.5f, -10.5f, -10.0f}, {10.5f,  10.5f,  4.0f}},
+            {0, formats::kHitGroupLeftArm,  { -9.5f,  10.5f,   0.0f}, { 9.5f,  16.0f, 20.0f}},
+            {0, formats::kHitGroupRightArm, { -9.5f, -16.0f,   0.0f}, { 9.5f, -10.5f, 20.0f}},
+            {0, formats::kHitGroupLeftLeg,  {-11.0f,   0.0f, -36.0f}, {11.0f,  14.5f,-10.0f}},
+            {0, formats::kHitGroupRightLeg, {-11.0f, -14.5f, -36.0f}, {11.0f,   0.0f,-10.0f}}
+        };
+        return m;
+    }();
+    static const formats::Mdl10Model kCrouchRig = [] {
+        formats::Mdl10Model m{};
+        formats::MdlBone root{};
+        root.name = "Bip01";
+        root.parent = -1;
+        m.bones.push_back(root);
+        // Crouched Hull-3 OBB hitboxes relative to canonical feet+36u bot origin (feet = -36, head = -12..+2)
+        m.hitboxes = {
+            {0, formats::kHitGroupHead,     {-10.5f, -10.5f, -12.0f}, {10.5f,  10.5f,   2.0f}},
+            {0, formats::kHitGroupChest,    {-10.5f, -10.5f, -21.0f}, {10.5f,  10.5f, -12.0f}},
+            {0, formats::kHitGroupStomach,  {-10.5f, -10.5f, -27.0f}, {10.5f,  10.5f, -21.0f}},
+            {0, formats::kHitGroupLeftArm,  { -9.5f,  10.5f, -22.0f}, { 9.5f,  16.0f, -12.0f}},
+            {0, formats::kHitGroupRightArm, { -9.5f, -16.0f, -22.0f}, { 9.5f, -10.5f, -12.0f}},
+            {0, formats::kHitGroupLeftLeg,  {-11.0f,   0.0f, -36.0f}, {11.0f,  14.5f, -27.0f}},
+            {0, formats::kHitGroupRightLeg, {-11.0f, -14.5f, -36.0f}, {11.0f,   0.0f, -27.0f}}
+        };
+        return m;
+    }();
+    return crouched ? kCrouchRig : kStandRig;
+}
+
+const std::array<formats::MdlBoneMatrix, 1>& identity_single_bone() noexcept {
+    static constexpr std::array<formats::MdlBoneMatrix, 1> kIdent = {{
+        {{{1.0f, 0.0f, 0.0f, 0.0f},
+          {0.0f, 1.0f, 0.0f, 0.0f},
+          {0.0f, 0.0f, 1.0f, 0.0f}}}
+    }};
+    return kIdent;
+}
+
+} // namespace
+
 CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
     Vec3 start_g,
     Vec3 end_g,
@@ -431,37 +485,27 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
     best.hit = false;
     best.fraction = 1.0f;
 
-    const auto test_humanoid = [&](Vec3 center_g, i32 id, bool is_hostage, bool crouched) {
-        // Test head hitbox first for clean headshot priority.
-        // center_g is canonical Hull-1 center (feet + 36u); when crouched (Hull-3: 36u total height),
-        // both head and body bounds drop cleanly to [feet, feet + 36u].
-        const f32 feet_z = center_g.z - kPlayerHalfHeight;
-        const f32 head_min_z = crouched ? (feet_z + 24.0f) : (center_g.z + kHeadMinZ);
-        const f32 head_max_z = crouched ? (feet_z + 38.0f) : (center_g.z + kHeadMaxZ);
-        const Vec3 head_min{center_g.x - kHeadRadius, center_g.y - kHeadRadius, head_min_z};
-        const Vec3 head_max{center_g.x + kHeadRadius, center_g.y + kHeadRadius, head_max_z};
-        f32 head_frac = 1.0f;
-        if (ray_intersects_aabb(start_g, end_g, head_min, head_max, head_frac) && head_frac < best.fraction) {
+    const auto& bones = identity_single_bone();
+    const auto test_humanoid = [&](Vec3 center_g, f32 yaw_rad, i32 id, bool is_hostage, bool crouched) {
+        const auto& rig = canonical_humanoid_hitbox_rig(crouched);
+        const auto hb_hit = formats::raycast_mdl10_hitboxes_goldsrc(
+            rig,
+            bones,
+            center_g,
+            yaw_rad,
+            start_g,
+            end_g
+        );
+        if (hb_hit.hit && hb_hit.fraction < best.fraction) {
             best.hit = true;
             best.is_hostage = is_hostage;
             best.target_id = id;
-            best.headshot = true;
-            best.fraction = head_frac;
-            best.hit_pos_g = vec_add(start_g, vec_scale(math::sub(end_g, start_g), head_frac));
-            return;
-        }
-
-        const f32 body_max_z = crouched ? (feet_z + 36.0f) : (center_g.z + kPlayerHalfHeight);
-        const Vec3 body_min{center_g.x - kPlayerRadius, center_g.y - kPlayerRadius, feet_z};
-        const Vec3 body_max{center_g.x + kPlayerRadius, center_g.y + kPlayerRadius, body_max_z};
-        f32 body_frac = 1.0f;
-        if (ray_intersects_aabb(start_g, end_g, body_min, body_max, body_frac) && body_frac < best.fraction) {
-            best.hit = true;
-            best.is_hostage = is_hostage;
-            best.target_id = id;
-            best.headshot = false;
-            best.fraction = body_frac;
-            best.hit_pos_g = vec_add(start_g, vec_scale(math::sub(end_g, start_g), body_frac));
+            best.hitgroup = hb_hit.hitgroup;
+            best.headshot = (hb_hit.hitgroup == formats::kHitGroupHead);
+            best.damage_multiplier = formats::hitgroup_damage_multiplier_goldsrc(hb_hit.hitgroup);
+            best.target_yaw_rad = yaw_rad;
+            best.fraction = hb_hit.fraction;
+            best.hit_pos_g = hb_hit.hit_point_goldsrc;
         }
     };
 
@@ -472,7 +516,7 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
         if (!friendly_fire && !deathmatch_ffa_ && shooter_team != kCsTeamNone && bot.team == shooter_team) {
             continue;
         }
-        test_humanoid(bot.pos_g, bot.id, false, bot.crouching);
+        test_humanoid(bot.pos_g, bot.yaw_rad, bot.id, false, bot.crouching);
     }
 
     for (std::size_t i = 0; i < hostages_.size(); ++i) {
@@ -489,11 +533,14 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
                 best.is_hostage = true;
                 best.target_id = static_cast<i32>(i);
                 best.headshot = false;
+                best.hitgroup = formats::kHitGroupGeneric;
+                best.damage_multiplier = 1.0f;
+                best.target_yaw_rad = h.yaw_rad;
                 best.fraction = frac;
                 best.hit_pos_g = vec_add(start_g, vec_scale(math::sub(end_g, start_g), frac));
             }
         } else {
-            test_humanoid(h.origin_g, static_cast<i32>(i), true, false);
+            test_humanoid(h.origin_g, h.yaw_rad, static_cast<i32>(i), true, false);
         }
     }
 

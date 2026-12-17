@@ -34,6 +34,17 @@ enum class ModAnimState : u8 {
     DetachSilencer = 6
 };
 
+// Authentic CS 1.6 CBasePlayerWeapon::KickBack 2D recoil pattern parameters (degrees)
+struct KickBackParams {
+    f32 up_base = 0.45f;
+    f32 lateral_base = 0.15f;
+    f32 up_modifier = 0.20f;
+    f32 lateral_modifier = 0.04f;
+    f32 up_max = 4.0f;
+    f32 lateral_max = 2.2f;
+    u8 direction_change = 4u;
+};
+
 struct DynamicWeaponDef {
     u32 id = 0;
     std::string classname;
@@ -65,9 +76,13 @@ struct DynamicWeaponDef {
     f32 base_spread = 0.01f;
     f32 move_spread = 0.04f;
     f32 air_spread = 0.12f;
+    f32 crouch_spread_scale = 0.65f;
     f32 recoil_kick = 0.03f;
     f32 range = 4096.0f;
     f32 max_speed = 250.0f; // Authentic CS 1.6 per-weapon ground max speed (ups)
+    u8 penetration_power = 1;      // CS 1.6 FireBullets3 max walls penetrated (0..3)
+    f32 penetration_distance = 32.0f; // Max solid brush thickness penetrated per wall (GoldSrc units)
+    KickBackParams kickback{};
     WeaponAltMode alt_mode = WeaponAltMode::None;
     f32 zoom_fov_1 = 40.0f;
     f32 zoom_fov_2 = 15.0f;
@@ -94,12 +109,15 @@ struct ModFireEvent {
     f32 spread = 0.0f;
     f32 range = 4096.0f;
     f32 recoil_kick = 0.0f;
+    u8 penetration_power = 0;
+    f32 penetration_distance = 0.0f;
+    Vec2 punch_angle_deg{}; // (pitch_up_deg, yaw_side_deg) at moment of shot
     std::string fire_sound;
     std::string hit_sound;
 };
 
 // Builds the authentic Counter-Strike 1.6 weapon catalog with stats, buy prices,
-// kill rewards, alt-fire modes, viewmodels, and sound paths.
+// kill rewards, alt-fire modes, KickBack spray patterns, FireBullets3 penetration, viewmodels, and sound paths.
 [[nodiscard]] std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog();
 
 // Auto-discovers playable weapons for Counter-Strike or any generic GoldSrc mod
@@ -112,7 +130,8 @@ struct ModFireEvent {
 );
 
 // Data-driven weapon runtime supporting CS 1.6 mechanics (burst, silencer, dual zoom,
-// knife slash/stab, dynamic spread/crosshair, buy economy) and generic GoldSrc mods.
+// knife slash/stab/backstab, 2D KickBack + punchangle spring, crouch spread, grenade pin-pull hold,
+// FireBullets3 wallbanging metadata, dynamic crosshair, buy economy) and generic GoldSrc mods.
 class ModArsenal {
 public:
     ModArsenal() = default;
@@ -137,7 +156,8 @@ public:
         bool on_ground,
         f32 dt,
         ModFireEvent& out_fire,
-        std::string& out_aux_sound
+        std::string& out_aux_sound,
+        bool crouching = false
     );
 
     // Counter-Strike economy helpers
@@ -164,8 +184,11 @@ public:
     [[nodiscard]] bool is_silenced() const noexcept;
     [[nodiscard]] bool is_burst_mode() const noexcept;
     [[nodiscard]] bool is_reloading() const noexcept { return reload_timer_ > 0.0f; }
+    [[nodiscard]] bool is_grenade_pin_pulled() const noexcept { return grenade_pin_pulled_; }
     [[nodiscard]] bool muzzle_flash_active() const noexcept { return muzzle_flash_timer_ > 0.0f; }
     [[nodiscard]] f32 recoil_offset() const noexcept { return recoil_kick_; }
+    [[nodiscard]] Vec2 punch_angle_deg() const noexcept { return punch_angle_deg_; }
+    [[nodiscard]] int shots_fired() const noexcept { return shots_fired_; }
     [[nodiscard]] f32 bob_phase() const noexcept { return bob_phase_; }
     [[nodiscard]] f32 bob_amplitude() const noexcept { return bob_amp_; }
     [[nodiscard]] ModAnimState anim_state() const noexcept { return anim_state_; }
@@ -183,8 +206,17 @@ private:
         const DynamicWeaponDef& def,
         const ModWeaponSlotState& slot,
         f32 move_speed_ups,
-        bool on_ground
+        bool on_ground,
+        bool crouching
     ) const noexcept;
+    void apply_kickback(
+        const DynamicWeaponDef& def,
+        bool silenced,
+        f32 move_speed_ups,
+        bool on_ground,
+        bool crouching
+    ) noexcept;
+    void drop_punch_angle(f32 dt) noexcept;
 
     ModProfile profile_ = ModProfile::HalfLife;
     std::vector<DynamicWeaponDef> catalog_;
@@ -198,6 +230,11 @@ private:
     bool silencer_target_state_ = false;
     f32 muzzle_flash_timer_ = 0.0f;
     f32 recoil_kick_ = 0.0f;
+    Vec2 punch_angle_deg_{0.0f, 0.0f}; // x = upward pitch kick (deg), y = lateral yaw sway (deg)
+    int shots_fired_ = 0;
+    int kick_dir_ = 1;
+    u32 kick_rng_ = 0xC516A47u;
+    bool grenade_pin_pulled_ = false;
     f32 bob_phase_ = 0.0f;
     f32 bob_amp_ = 0.0f;
     f32 anim_time_ = 0.0f;
@@ -221,6 +258,15 @@ enum class CsRoundPhase : u8 {
     RoundEnd = 3
 };
 
+enum class CsRoundEndReason : u8 {
+    Elimination = 0,
+    TargetBombed = 1,
+    BombDefused = 2,
+    AllHostagesRescued = 3,
+    TimeExpiredBombMap = 4,
+    TimeExpiredHostageMap = 5
+};
+
 struct CsRoundConfig {
     f32 freeze_time_s = 3.0f;
     f32 round_time_s = 115.0f;
@@ -234,6 +280,7 @@ struct CsRoundStepEvent {
     bool round_ended = false;
     bool new_round_started = false;
     bool ct_won = false;
+    CsRoundEndReason reason = CsRoundEndReason::Elimination;
     int ct_money_award = 0;
     int t_money_award = 0;
     std::string banner;
@@ -256,6 +303,9 @@ public:
     static constexpr f32 kBombDurationS = 45.0f;
     static constexpr f32 kRoundEndDurationS = 4.0f;
     static constexpr int kWinMoneyAward = 3250;
+    static constexpr int kBombWinMoneyAward = 3500;
+    static constexpr int kHostageWinMoneyAward = 3600;
+    static constexpr int kBombPlantedTeamBonus = 800;
     static constexpr int kLossBaseAward = 1400;
     static constexpr int kLossStreakStep = 500;
     static constexpr int kMaxLossStreak = 4; // $1400 -> $1900 -> $2400 -> $2900 -> $3400
@@ -273,17 +323,19 @@ public:
     bool step(f32 dt, bool ct_alive, bool t_alive, bool is_hostage_map = false);
     bool plant_bomb();
     bool defuse_bomb();
-    bool force_round_end(bool ct_won, std::string_view banner);
+    bool force_round_end(bool ct_won, std::string_view banner, CsRoundEndReason reason = CsRoundEndReason::Elimination);
 
     [[nodiscard]] const CsRoundState& state() const noexcept { return state_; }
     [[nodiscard]] const CsRoundStepEvent& last_event() const noexcept { return last_event_; }
+    [[nodiscard]] int ct_loss_streak() const noexcept { return ct_loss_streak_; }
+    [[nodiscard]] int t_loss_streak() const noexcept { return t_loss_streak_; }
     [[nodiscard]] bool is_freeze_time() const noexcept { return state_.phase == CsRoundPhase::FreezeTime; }
     [[nodiscard]] bool is_live() const noexcept { return state_.phase == CsRoundPhase::Live; }
     [[nodiscard]] bool is_bomb_planted() const noexcept { return state_.phase == CsRoundPhase::BombPlanted; }
     [[nodiscard]] bool is_round_end() const noexcept { return state_.phase == CsRoundPhase::RoundEnd; }
 
 private:
-    void end_round(bool ct_won, std::string_view banner);
+    void end_round(bool ct_won, std::string_view banner, CsRoundEndReason reason = CsRoundEndReason::Elimination);
     void start_next_round();
 
     CsRoundConfig config_{};

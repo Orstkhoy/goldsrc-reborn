@@ -234,6 +234,7 @@ gsr_apply_warnings(gsr_formats)
 add_library(gsr_physics STATIC
     engine/physics/src/bsp_collision.cpp
     engine/physics/src/player_move.cpp
+    engine/physics/src/sv_physics.cpp
 )
 target_include_directories(gsr_physics PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/physics/include
@@ -292,6 +293,7 @@ add_library(gsr_world STATIC
     engine/world/src/world_sim_load.cpp
     engine/world/src/world_sim_load_brushes.cpp
     engine/world/src/world_sim_triggers.cpp
+    engine/world/src/world_sim_vehicles.cpp
     engine/world/src/weapons.cpp
     engine/world/src/mod_weapons.cpp
     engine/world/src/mod_weapons_cstrike.cpp
@@ -452,6 +454,7 @@ add_library(gsr_runtime STATIC
     engine/runtime/src/engine_world_assets.cpp
     engine/runtime/src/engine_audio_ui.cpp
     engine/runtime/src/engine_combat.cpp
+    engine/runtime/src/engine_ballistics.cpp
     engine/runtime/src/engine_net_diag.cpp
     engine/runtime/src/engine_remote_models.cpp
     engine/runtime/src/engine_frame.cpp
@@ -576,6 +579,7 @@ if(GSR_BUILD_TESTS)
         tests/test_multiplayer_ui_v09.cpp
         tests/test_ai_bots.cpp
         tests/test_ai_bots_tactical.cpp
+        tests/test_v0104_batch3.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)
     if(GSR_BUILD_DESKTOP)
