@@ -215,6 +215,7 @@ add_library(gsr_formats STATIC
     engine/formats/src/mdl10.cpp
     engine/formats/src/spr.cpp
     engine/formats/src/tga.cpp
+    engine/formats/src/goldsrc_aux.cpp
     engine/formats/src/test_map_gen.cpp
 )
 target_include_directories(gsr_formats PUBLIC
