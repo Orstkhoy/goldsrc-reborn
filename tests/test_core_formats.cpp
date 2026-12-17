@@ -683,6 +683,228 @@ void test_v01023_vfs_pak_and_console() {
 
 } // namespace
 
+
+void test_v0103_mdl10_layered_blends_and_p_model_merge() {
+    using namespace gsr;
+
+    // 1. Verify third-person weapon candidate resolution prefers p_*.mdl over w_*.mdl (HL1 & CS 1.6)
+    {
+        const auto mp5_cands = runtime::Engine::resolve_held_weapon_model_candidates("weapon_9mmar", "models/w_9mmar.mdl");
+        expect(!mp5_cands.empty() && mp5_cands.front() == "models/p_9mmar.mdl",
+               "v0.10.3: HL1 weapon_9mmar prefers models/p_9mmar.mdl over w_9mmar.mdl");
+
+        const auto ak_cands = runtime::Engine::resolve_held_weapon_model_candidates("weapon_ak47", "models/w_ak47.mdl");
+        expect(!ak_cands.empty() && ak_cands.front() == "models/p_ak47.mdl",
+               "v0.10.3: CS weapon_ak47 prefers models/p_ak47.mdl over w_ak47.mdl");
+
+        const auto knife_cands = runtime::Engine::resolve_held_weapon_model_candidates("weapon_knife", "");
+        expect(!knife_cands.empty() && knife_cands.front() == "models/p_knife.mdl",
+               "v0.10.3: CS weapon_knife resolves models/p_knife.mdl");
+
+        const auto gren_cands = runtime::Engine::resolve_held_weapon_model_candidates("weapon_handgrenade", "models/w_grenade.mdl");
+        expect(!gren_cands.empty() && gren_cands.front() == "models/p_grenade.mdl",
+               "v0.10.3: HL1 weapon_handgrenade prefers models/p_grenade.mdl");
+    }
+
+    // 2. Build a 4-bone humanoid MDL v10 (Pelvis -> L Thigh, Pelvis -> Spine -> Bip01 R Hand)
+    //    Seq 0 ("run", looping, 1 blend, 2 frames @ 10 fps): moves L Thigh X from 0 -> 20
+    //    Seq 1 ("ref_shoot_mp5", non-looping, 2 blends, 2 frames @ 10 fps):
+    //      - Blend 0 (down): Spine Z = -10, R Hand X = 10 -> 18 (recoil)
+    //      - Blend 1 (up):   Spine Z = +10, R Hand X = 10 -> 18 (recoil)
+    std::vector<u8> mdl(244, 0);
+    write_le<u32>(mdl, 0, formats::kMdlMagicIdst);
+    write_le<i32>(mdl, 4, formats::kMdlVersionGoldSrc);
+    std::memcpy(mdl.data() + 8, "models/player.mdl", 17);
+
+    const i32 bone_ofs = static_cast<i32>(mdl.size());
+    mdl.resize(mdl.size() + 4 * 112, 0);
+    auto set_bone = [&](int idx, const char* name, i32 parent, f32 tx, f32 ty, f32 tz) {
+        const std::size_t bo = static_cast<std::size_t>(bone_ofs) + static_cast<std::size_t>(idx) * 112u;
+        std::memcpy(mdl.data() + bo, name, std::min<std::size_t>(std::strlen(name), 31u));
+        write_le<i32>(mdl, bo + 32, parent);
+        write_le<f32>(mdl, bo + 64 + 0, tx);
+        write_le<f32>(mdl, bo + 64 + 4, ty);
+        write_le<f32>(mdl, bo + 64 + 8, tz);
+        for (int c = 0; c < 6; ++c) {
+            write_le<f32>(mdl, bo + 88 + static_cast<std::size_t>(c) * 4u, 1.0f);
+        }
+    };
+    set_bone(0, "Bip01 Pelvis", -1, 0.0f, 0.0f, 0.0f);
+    set_bone(1, "Bip01 L Thigh", 0, 0.0f, 0.0f, -10.0f);
+    set_bone(2, "Bip01 Spine",   0, 0.0f, 0.0f, 12.0f);
+    set_bone(3, "Bip01 R Hand",  2, 10.0f, -6.0f, 0.0f);
+
+    // Seq 0 anim data (1 blend x 4 bones = 48 bytes header)
+    const i32 anim0_ofs = static_cast<i32>(mdl.size());
+    mdl.resize(mdl.size() + 4 * 12, 0);
+    // Bone 1 (L Thigh) channel 0 (tx): [0, 20]
+    const u16 b1_tx_rel = static_cast<u16>(mdl.size() - (static_cast<std::size_t>(anim0_ofs) + 1u * 12u));
+    write_le<u16>(mdl, static_cast<std::size_t>(anim0_ofs) + 1u * 12u + 0u, b1_tx_rel);
+    mdl.push_back(2u); mdl.push_back(2u);
+    append_le<i16>(mdl, 0); append_le<i16>(mdl, 20);
+
+    // Seq 1 anim data (2 blends x 4 bones = 96 bytes header)
+    const i32 anim1_ofs = static_cast<i32>(mdl.size());
+    mdl.resize(mdl.size() + 8 * 12, 0);
+    // Blend 0, Bone 2 (Spine) channel 2 (tz delta = -10 => 12 - 10 = 2)
+    {
+        const std::size_t entry = static_cast<std::size_t>(anim1_ofs) + (0u * 4u + 2u) * 12u;
+        write_le<u16>(mdl, entry + 4u, static_cast<u16>(mdl.size() - entry));
+        mdl.push_back(2u); mdl.push_back(2u);
+        append_le<i16>(mdl, -10); append_le<i16>(mdl, -10);
+    }
+    // Blend 0, Bone 3 (R Hand) channel 0 (tx delta = [0, +8] => 10 -> 18)
+    {
+        const std::size_t entry = static_cast<std::size_t>(anim1_ofs) + (0u * 4u + 3u) * 12u;
+        write_le<u16>(mdl, entry + 0u, static_cast<u16>(mdl.size() - entry));
+        mdl.push_back(2u); mdl.push_back(2u);
+        append_le<i16>(mdl, 0); append_le<i16>(mdl, 8);
+    }
+    // Blend 1, Bone 2 (Spine) channel 2 (tz delta = +10 => 12 + 10 = 22)
+    {
+        const std::size_t entry = static_cast<std::size_t>(anim1_ofs) + (1u * 4u + 2u) * 12u;
+        write_le<u16>(mdl, entry + 4u, static_cast<u16>(mdl.size() - entry));
+        mdl.push_back(2u); mdl.push_back(2u);
+        append_le<i16>(mdl, 10); append_le<i16>(mdl, 10);
+    }
+    // Blend 1, Bone 3 (R Hand) channel 0 (tx delta = [0, +8] => 10 -> 18)
+    {
+        const std::size_t entry = static_cast<std::size_t>(anim1_ofs) + (1u * 4u + 3u) * 12u;
+        write_le<u16>(mdl, entry + 0u, static_cast<u16>(mdl.size() - entry));
+        mdl.push_back(2u); mdl.push_back(2u);
+        append_le<i16>(mdl, 0); append_le<i16>(mdl, 8);
+    }
+
+    const i32 seq_ofs = static_cast<i32>(mdl.size());
+    mdl.resize(mdl.size() + 2 * 176, 0);
+    // Seq 0: "run"
+    std::memcpy(mdl.data() + seq_ofs, "run", 3);
+    write_le<f32>(mdl, static_cast<std::size_t>(seq_ofs) + 32, 10.0f);
+    write_le<i32>(mdl, static_cast<std::size_t>(seq_ofs) + 36, 1); // looping
+    write_le<i32>(mdl, static_cast<std::size_t>(seq_ofs) + 56, 2);
+    write_le<i32>(mdl, static_cast<std::size_t>(seq_ofs) + 120, 1); // numblends = 1
+    write_le<i32>(mdl, static_cast<std::size_t>(seq_ofs) + 124, anim0_ofs);
+    // Seq 1: "ref_shoot_mp5" (non-looping, 2 blends)
+    const std::size_t seq1 = static_cast<std::size_t>(seq_ofs) + 176u;
+    std::memcpy(mdl.data() + seq1, "ref_shoot_mp5", 13);
+    write_le<f32>(mdl, seq1 + 32, 10.0f);
+    write_le<i32>(mdl, seq1 + 36, 0); // non-looping
+    write_le<i32>(mdl, seq1 + 56, 2);
+    write_le<i32>(mdl, seq1 + 120, 2); // numblends = 2
+    write_le<i32>(mdl, seq1 + 124, anim1_ofs);
+
+    // 3 vertices: v0 skinned to bone 1 (L Thigh), v1 skinned to bone 2 (Spine), v2 skinned to bone 3 (R Hand)
+    const i32 vert_ofs = static_cast<i32>(mdl.size());
+    for (int i = 0; i < 3; ++i) {
+        append_le<f32>(mdl, 0.0f); append_le<f32>(mdl, 0.0f); append_le<f32>(mdl, 0.0f);
+    }
+    const i32 norm_ofs = static_cast<i32>(mdl.size());
+    for (int i = 0; i < 3; ++i) {
+        append_le<f32>(mdl, 0.0f); append_le<f32>(mdl, 0.0f); append_le<f32>(mdl, 1.0f);
+    }
+    const i32 vinfo_ofs = static_cast<i32>(mdl.size());
+    mdl.insert(mdl.end(), {1u, 2u, 3u});
+
+    const i32 tri_ofs = static_cast<i32>(mdl.size());
+    append_le<i16>(mdl, 3);
+    for (u16 i = 0; i < 3; ++i) {
+        append_le<u16>(mdl, i); append_le<u16>(mdl, i);
+        append_le<i16>(mdl, 0); append_le<i16>(mdl, 0);
+    }
+    append_le<i16>(mdl, 0);
+
+    const i32 mesh_ofs = static_cast<i32>(mdl.size());
+    append_le<i32>(mdl, 1); append_le<i32>(mdl, tri_ofs);
+    append_le<i32>(mdl, 0); append_le<i32>(mdl, 3); append_le<i32>(mdl, 0);
+
+    const i32 model_ofs = static_cast<i32>(mdl.size());
+    mdl.resize(mdl.size() + 112, 0);
+    write_le<i32>(mdl, static_cast<std::size_t>(model_ofs) + 72, 1);
+    write_le<i32>(mdl, static_cast<std::size_t>(model_ofs) + 76, mesh_ofs);
+    write_le<i32>(mdl, static_cast<std::size_t>(model_ofs) + 80, 3);
+    write_le<i32>(mdl, static_cast<std::size_t>(model_ofs) + 84, vinfo_ofs);
+    write_le<i32>(mdl, static_cast<std::size_t>(model_ofs) + 88, vert_ofs);
+    write_le<i32>(mdl, static_cast<std::size_t>(model_ofs) + 92, 3);
+    write_le<i32>(mdl, static_cast<std::size_t>(model_ofs) + 96, vinfo_ofs);
+    write_le<i32>(mdl, static_cast<std::size_t>(model_ofs) + 100, norm_ofs);
+
+    const i32 bp_ofs = static_cast<i32>(mdl.size());
+    mdl.resize(mdl.size() + 76, 0);
+    write_le<i32>(mdl, static_cast<std::size_t>(bp_ofs) + 64, 1);
+    write_le<i32>(mdl, static_cast<std::size_t>(bp_ofs) + 72, model_ofs);
+
+    write_le<i32>(mdl, 140, 4); write_le<i32>(mdl, 144, bone_ofs);
+    write_le<i32>(mdl, 164, 2); write_le<i32>(mdl, 168, seq_ofs);
+    write_le<i32>(mdl, 204, 1); write_le<i32>(mdl, 208, bp_ofs);
+
+    auto player_res = formats::parse_mdl10(mdl);
+    expect(player_res.ok() && player_res.value().sequences.size() == 2u &&
+           player_res.value().sequences[1].num_blends == 2u,
+           "v0.10.3: Multi-blend humanoid MDL parses num_blends == 2");
+    if (!player_res) return;
+
+    std::vector<formats::MdlVertex> posed_verts;
+    std::vector<formats::MdlBoneMatrix> parent_bones;
+    // Gait at t = 0.05s (mid-stride: L Thigh X == 10.0), Upper shoot at t = 0.0s (frame 0: R Hand X == 10.0, NOT clamped to 18.0!),
+    // Pitch blend = 0.5 (level: Spine Z == 0.5 * 2 + 0.5 * 22 = 12.0 -> Y-up pos[1] == 12.0, NOT stuck at blend 0 = 2.0!)
+    formats::evaluate_mdl10_layered_pose(
+        player_res.value(),
+        0u, 0.05f,
+        1u, 0.0f,
+        0.5f,
+        false,
+        posed_verts,
+        &parent_bones
+    );
+    expect(posed_verts.size() == 3u && parent_bones.size() == 4u,
+           "v0.10.3: evaluate_mdl10_layered_pose outputs posed vertices and bone matrices");
+    expect(std::fabs(posed_verts[0].pos[0] - 10.0f) < 1e-3f,
+           "v0.10.3: Lower-body gait layer drives L Thigh X to mid-stride 10.0");
+    expect(std::fabs(posed_verts[1].pos[1] - 12.0f) < 1e-3f,
+           "v0.10.3: Multi-blend pitch 0.5 interpolates Spine Y-up height to level 12.0 (instead of blend-0 2.0)");
+    expect(std::fabs(posed_verts[2].pos[0] - 10.0f) < 1e-3f,
+           "v0.10.3: Dedicated 0.0s upper action timer starts shoot sequence at frame 0 (X == 10.0)");
+
+    // Verify upward pitch (1.0 -> Spine Y == 22.0) and mid-shot recoil (upper_t = 0.05s -> R Hand X == 14.0)
+    formats::evaluate_mdl10_layered_pose(
+        player_res.value(), 0u, 0.05f, 1u, 0.05f, 1.0f, false, posed_verts, &parent_bones
+    );
+    expect(std::fabs(posed_verts[1].pos[1] - 22.0f) < 1e-3f &&
+           std::fabs(posed_verts[2].pos[0] - 14.0f) < 1e-3f,
+           "v0.10.3: Upper-body pitch 1.0 & recoil timer advance independently of gait");
+
+    // 3. Build a synthetic models/p_9mmar.mdl attachment with bone 0 = "Bip01 R Hand" and child bone 1 = "muzzle" (+12 X)
+    //    and verify STUDIO_MERGE places muzzle directly at parent R Hand (14, -6, 22 GoldSrc -> X=26, Y=22, Z=6 in Y-up)!
+    formats::Mdl10Model p_weapon{};
+    p_weapon.name = "models/p_9mmar.mdl";
+    p_weapon.bones.push_back(formats::MdlBone{"Bip01 R Hand", -1, {0, 0, 0, 0, 0, 0}, {1, 1, 1, 1, 1, 1}});
+    p_weapon.bones.push_back(formats::MdlBone{"gun_muzzle",    0, {12.0f, 0.0f, 0.0f, 0, 0, 0}, {1, 1, 1, 1, 1, 1}});
+    p_weapon.skinned_verts.push_back(formats::MdlSkinnedVertexRef{{0, 0, 0}, {0, 0, 1}, {0, 0}, 0u, 0u, false});
+    p_weapon.skinned_verts.push_back(formats::MdlSkinnedVertexRef{{0, 0, 0}, {0, 0, 1}, {0, 0}, 1u, 1u, false});
+
+    std::vector<formats::MdlVertex> merged_verts;
+    const bool merged_ok = formats::evaluate_mdl10_merged_pose(
+        p_weapon, player_res.value(), parent_bones, merged_verts
+    );
+    expect(merged_ok && merged_verts.size() == 2u,
+           "v0.10.3: evaluate_mdl10_merged_pose binds p_*.mdl Bip01 R Hand to player skeleton");
+    if (merged_ok) {
+        // Parent R Hand in GoldSrc space is (14, -6, 22) -> Y-up (14, 22, 6); muzzle adds +12 X -> (26, 22, 6)
+        expect(std::fabs(merged_verts[0].pos[0] - 14.0f) < 1e-3f &&
+               std::fabs(merged_verts[0].pos[1] - 22.0f) < 1e-3f &&
+               std::fabs(merged_verts[0].pos[2] - 6.0f) < 1e-3f,
+               "v0.10.3: Merged p_*.mdl grip vertex matches exact evaluated Bip01 R Hand coordinates");
+        expect(std::fabs(merged_verts[1].pos[0] - 26.0f) < 1e-3f &&
+               std::fabs(merged_verts[1].pos[1] - 22.0f) < 1e-3f,
+               "v0.10.3: Merged p_*.mdl child muzzle bone inherits parent hand transform + local offset");
+    }
+
+    Vec3 hand_yup{};
+    expect(formats::find_mdl10_hand_anchor_yup(player_res.value(), parent_bones, hand_yup) &&
+           std::fabs(hand_yup.x - 14.0f) < 1e-3f && std::fabs(hand_yup.y - 22.0f) < 1e-3f,
+           "v0.10.3: find_mdl10_hand_anchor_yup extracts right-hand fallback anchor");
+}
+
 void run_core_formats_tests() {
     test_job_system();
     test_cvar_and_console();
@@ -699,4 +921,5 @@ void run_core_formats_tests() {
     test_v090_multi_rhi_hud_and_resolution();
     test_v091_renderer_selector();
     test_v01023_vfs_pak_and_console();
+    test_v0103_mdl10_layered_blends_and_p_model_merge();
 }

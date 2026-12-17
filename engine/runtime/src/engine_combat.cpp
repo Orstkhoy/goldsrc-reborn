@@ -1102,7 +1102,10 @@ world::WeaponId Engine::active_net_weapon_id() const noexcept {
     const auto* d = mod_arsenal_.active_def();
     if (!d) return world::WeaponId::Handgun9mm;
     const std::string& cls = d->classname;
-    if (cls == "weapon_knife" || cls == "weapon_c4" || cls == "weapon_shield") {
+    if (cls == "weapon_c4") {
+        return world::WeaponId::Satchel;
+    }
+    if (cls == "weapon_knife" || cls == "weapon_shield") {
         return world::WeaponId::Crowbar;
     }
     if (cls == "weapon_hegrenade" || cls == "weapon_flashbang" || cls == "weapon_smokegrenade") {
@@ -1111,8 +1114,10 @@ world::WeaponId Engine::active_net_weapon_id() const noexcept {
     if (cls == "weapon_m3" || cls == "weapon_xm1014") {
         return world::WeaponId::Shotgun;
     }
-    if (cls == "weapon_awp" || cls == "weapon_scout" || cls == "weapon_deagle" ||
-        cls == "weapon_g3sg1" || cls == "weapon_sg550") {
+    if (cls == "weapon_awp" || cls == "weapon_scout" || cls == "weapon_g3sg1" || cls == "weapon_sg550") {
+        return world::WeaponId::Crossbow;
+    }
+    if (cls == "weapon_deagle") {
         return world::WeaponId::Magnum357;
     }
     if (d->automatic) {

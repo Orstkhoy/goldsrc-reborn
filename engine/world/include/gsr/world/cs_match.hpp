@@ -240,6 +240,10 @@ struct CsBot {
     f32 stuck_timer = 0.0f;
     Vec3 goal_g{};
     f32 anim_phase = 0.0f;
+    f32 upper_anim_time_s = 0.0f;
+    f32 shoot_pose_hold_s = 0.0f;
+    f32 aim_pitch_rad = 0.0f;
+    bool walking_gait = false;
     CsBotAnimState anim_state = CsBotAnimState::Idle;
     f32 death_timer = 0.0f;
 

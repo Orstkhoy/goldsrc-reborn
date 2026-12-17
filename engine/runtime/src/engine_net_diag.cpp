@@ -854,6 +854,175 @@ void Engine::ensure_remote_player_model_loaded() {
     remote_player_mdl_loaded_ = false;
 }
 
+Engine::MdlWeaponGrip Engine::classify_weapon_grip(
+    std::string_view weapon_classname, std::string_view weapon_worldmodel
+) noexcept {
+    const std::string cls = formats::to_lower_ascii(weapon_classname);
+    const std::string wm  = formats::to_lower_ascii(weapon_worldmodel);
+    if (cls.empty() && wm.empty()) {
+        return MdlWeaponGrip::Unarmed;
+    }
+    auto has_any = [&](std::initializer_list<std::string_view> tokens) -> bool {
+        for (const auto tok : tokens) {
+            if ((!cls.empty() && cls.find(tok) != std::string::npos) ||
+                (!wm.empty() && wm.find(tok) != std::string::npos)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (has_any({"crowbar", "knife", "wrench", "spanner"})) {
+        return MdlWeaponGrip::Melee;
+    }
+    if (has_any({"c4", "backpack", "grenade", "hegrenade", "flashbang", "smokegrenade", "satchel", "tripmine", "snark", "squeak"})) {
+        return MdlWeaponGrip::ThrowableOrC4;
+    }
+    if (has_any({"rpg", "gauss", "egon", "hornet", "hgun", "m249"})) {
+        return MdlWeaponGrip::HeavyOrRpg;
+    }
+    if (has_any({"shotgun", "_m3", "weapon_m3", "xm1014"})) {
+        return MdlWeaponGrip::Shotgun;
+    }
+    if (has_any({"crossbow", "awp", "scout", "g3sg1", "sg550"})) {
+        return MdlWeaponGrip::SniperOrCrossbow;
+    }
+    if (has_any({"9mmhandgun", "glock", "usp", "deagle", "p228", "fiveseven", "elite", "357", "python", "eagle"})) {
+        return MdlWeaponGrip::OneHanded;
+    }
+    return MdlWeaponGrip::RifleOrMp5;
+}
+
+std::vector<std::string> Engine::resolve_held_weapon_model_candidates(
+    std::string_view weapon_classname, std::string_view weapon_worldmodel
+) {
+    std::vector<std::string> out;
+    auto push_unique = [&](std::string path) {
+        if (path.empty()) return;
+        for (char& ch : path) {
+            if (ch == '\\') ch = '/';
+            else ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        }
+        for (const auto& existing : out) {
+            if (existing == path) return;
+        }
+        out.push_back(std::move(path));
+    };
+
+    const std::string cls = formats::to_lower_ascii(weapon_classname);
+    // 1. Canonical GoldSrc third-person bone-merged p_*.mdl mappings (Half-Life 1 & Counter-Strike 1.6)
+    if (cls == "weapon_crowbar") {
+        push_unique("models/p_crowbar.mdl");
+    } else if (cls == "weapon_knife") {
+        push_unique("models/p_knife.mdl");
+        push_unique("models/p_crowbar.mdl");
+    } else if (cls == "weapon_9mmhandgun" || cls == "weapon_glock") {
+        push_unique("models/p_9mmhandgun.mdl");
+        push_unique("models/p_glock.mdl");
+        push_unique("models/p_glock18.mdl");
+    } else if (cls == "weapon_glock18") {
+        push_unique("models/p_glock18.mdl");
+        push_unique("models/p_9mmhandgun.mdl");
+    } else if (cls == "weapon_usp") {
+        push_unique("models/p_usp.mdl");
+    } else if (cls == "weapon_deagle") {
+        push_unique("models/p_deagle.mdl");
+    } else if (cls == "weapon_p228") {
+        push_unique("models/p_p228.mdl");
+    } else if (cls == "weapon_fiveseven") {
+        push_unique("models/p_fiveseven.mdl");
+    } else if (cls == "weapon_elite") {
+        push_unique("models/p_elite.mdl");
+    } else if (cls == "weapon_357" || cls == "weapon_python") {
+        push_unique("models/p_357.mdl");
+    } else if (cls == "weapon_shotgun") {
+        push_unique("models/p_shotgun.mdl");
+    } else if (cls == "weapon_m3") {
+        push_unique("models/p_m3.mdl");
+    } else if (cls == "weapon_xm1014") {
+        push_unique("models/p_xm1014.mdl");
+    } else if (cls == "weapon_9mmar" || cls == "weapon_mp5") {
+        push_unique("models/p_9mmar.mdl");
+        push_unique("models/p_mp5.mdl");
+    } else if (cls == "weapon_mp5navy") {
+        push_unique("models/p_mp5.mdl");
+        push_unique("models/p_9mmar.mdl");
+    } else if (cls == "weapon_crossbow") {
+        push_unique("models/p_crossbow.mdl");
+    } else if (cls == "weapon_rpg") {
+        push_unique("models/p_rpg.mdl");
+    } else if (cls == "weapon_gauss") {
+        push_unique("models/p_gauss.mdl");
+    } else if (cls == "weapon_egon") {
+        push_unique("models/p_egon.mdl");
+    } else if (cls == "weapon_hornetgun") {
+        push_unique("models/p_hgun.mdl");
+    } else if (cls == "weapon_handgrenade") {
+        push_unique("models/p_grenade.mdl");
+    } else if (cls == "weapon_satchel") {
+        push_unique("models/p_satchel.mdl");
+    } else if (cls == "weapon_tripmine") {
+        push_unique("models/p_tripmine.mdl");
+    } else if (cls == "weapon_snark") {
+        push_unique("models/p_squeak.mdl");
+    } else if (cls == "weapon_c4") {
+        push_unique("models/p_c4.mdl");
+    } else if (cls.rfind("weapon_", 0) == 0 && cls.size() > 7u) {
+        push_unique("models/p_" + cls.substr(7u) + ".mdl");
+    }
+
+    // 2. Derive models/p_<stem>.mdl from models/w_<stem>.mdl
+    if (!weapon_worldmodel.empty()) {
+        std::string wm = formats::to_lower_ascii(weapon_worldmodel);
+        for (char& ch : wm) {
+            if (ch == '\\') ch = '/';
+        }
+        const auto pos = wm.find("/w_");
+        if (pos != std::string::npos) {
+            std::string p_cand = wm;
+            p_cand[pos + 1u] = 'p';
+            push_unique(std::move(p_cand));
+        } else if (wm.rfind("w_", 0) == 0) {
+            push_unique("models/p_" + wm.substr(2u));
+        }
+    }
+
+    // 3. Fallback to w_*.mdl worldmodels only when p_*.mdl is absent on disk
+    if (!weapon_worldmodel.empty()) {
+        push_unique(std::string(weapon_worldmodel));
+    }
+    if (cls == "weapon_crowbar") push_unique("models/w_crowbar.mdl");
+    else if (cls == "weapon_9mmhandgun" || cls == "weapon_glock") push_unique("models/w_9mmhandgun.mdl");
+    else if (cls == "weapon_357") push_unique("models/w_357.mdl");
+    else if (cls == "weapon_shotgun") push_unique("models/w_shotgun.mdl");
+    else if (cls == "weapon_9mmar") push_unique("models/w_9mmar.mdl");
+    else if (cls == "weapon_crossbow") push_unique("models/w_crossbow.mdl");
+    else if (cls == "weapon_rpg") push_unique("models/w_rpg.mdl");
+    else if (cls == "weapon_gauss") push_unique("models/w_gauss.mdl");
+    else if (cls == "weapon_egon") push_unique("models/w_egon.mdl");
+    else if (cls == "weapon_handgrenade") push_unique("models/w_grenade.mdl");
+    else if (cls == "weapon_satchel") push_unique("models/w_satchel.mdl");
+    else if (cls == "weapon_c4") push_unique("models/w_c4.mdl");
+    else if (cls.rfind("weapon_", 0) == 0 && cls.size() > 7u && cls != "weapon_knife") {
+        push_unique("models/w_" + cls.substr(7u) + ".mdl");
+    }
+
+    return out;
+}
+
+const Engine::CachedWorldMdl* Engine::resolve_held_weapon_mdl(
+    std::string_view weapon_classname, std::string_view weapon_worldmodel, bool& out_is_p_model
+) {
+    out_is_p_model = false;
+    const auto candidates = resolve_held_weapon_model_candidates(weapon_classname, weapon_worldmodel);
+    for (const auto& cand : candidates) {
+        if (const CachedWorldMdl* wm = get_or_load_world_mdl(cand)) {
+            out_is_p_model = (cand.find("/p_") != std::string::npos || cand.rfind("p_", 0) == 0);
+            return wm;
+        }
+    }
+    return nullptr;
+}
+
 const Engine::CachedWorldMdl* Engine::get_or_load_world_mdl(std::string_view rel_path) {
     if (rel_path.empty()) return nullptr;
     const std::string key = normalize_rel_key(rel_path);
@@ -863,13 +1032,28 @@ const Engine::CachedWorldMdl* Engine::get_or_load_world_mdl(std::string_view rel
     CachedWorldMdl entry{};
     if (auto bytes = read_registered_asset(key); bytes) {
         std::vector<u8> t_bytes;
+        std::vector<std::vector<u8>> seq_storage;
+        std::vector<std::span<const u8>> seq_spans;
         if (key.size() > 4) {
-            const std::string t_key = key.substr(0, key.size() - 4) + "t.mdl";
+            const std::string stem = key.substr(0, key.size() - 4);
+            const std::string t_key = stem + "t.mdl";
             if (auto tb = read_registered_asset(t_key); tb) {
                 t_bytes = std::move(*tb);
             }
+            for (int sg = 1; sg <= 8; ++sg) {
+                const std::string sg_key = stem + (sg < 10 ? "0" : "") + std::to_string(sg) + ".mdl";
+                if (auto sb = read_registered_asset(sg_key); sb) {
+                    seq_storage.push_back(std::move(*sb));
+                } else {
+                    break;
+                }
+            }
+            seq_spans.reserve(seq_storage.size());
+            for (const auto& buf : seq_storage) {
+                seq_spans.emplace_back(buf);
+            }
         }
-        if (auto parsed = formats::parse_mdl10(bytes.value(), t_bytes);
+        if (auto parsed = formats::parse_mdl10(bytes.value(), t_bytes, seq_spans);
             parsed && !parsed.value().indices.empty()) {
             entry.model = std::move(parsed).value();
             f32 min_y = 0.0f;
@@ -880,23 +1064,102 @@ const Engine::CachedWorldMdl* Engine::get_or_load_world_mdl(std::string_view rel
                 }
             }
             entry.rest_min_y = min_y;
-            auto find_cached_seq = [&](std::initializer_list<const char*> kws) -> u32 {
-                for (const char* kw : kws) {
-                    for (u32 i = 0; i < static_cast<u32>(entry.model.sequences.size()); ++i) {
-                        const std::string lower = formats::to_lower_ascii(entry.model.sequences[i].name);
-                        if (lower.find(kw) != std::string::npos) return i;
-                    }
-                }
-                return 0u;
+
+            auto find_seq = [&](std::initializer_list<std::string_view> hints, u32 fallback = 0u) -> u32 {
+                const i32 found = formats::find_mdl_sequence(entry.model, hints);
+                return (found >= 0) ? static_cast<u32>(found) : fallback;
             };
-            entry.seq_idle   = find_cached_seq({"idle1", "ref_aim_rifle", "ref_aim_onehanded", "idle"});
-            entry.seq_run    = find_cached_seq({"run", "walk", "ref_aim_rifle"});
-            entry.seq_walk   = find_cached_seq({"walk", "run", "idle1", "idle"});
-            entry.seq_crouch = find_cached_seq({"crouch_aim_rifle", "crouch_idle", "crouch_run", "crouch"});
-            entry.seq_shoot  = find_cached_seq({"ref_shoot_rifle", "ref_shoot_mp5", "ref_shoot_onehanded", "shoot", "run"});
-            entry.seq_reload = find_cached_seq({"ref_reload_rifle", "ref_reload_onehanded", "reload", "idle1", "idle"});
-            entry.seq_plant  = find_cached_seq({"crouch_aim_c4", "crouch_idle", "crouch"});
-            entry.seq_dead   = find_cached_seq({"death1", "death2", "death3", "head", "gutshot", "die"});
+
+            entry.seq_idle        = find_seq({"look_idle", "idle1", "idle", "deep_idle", "ref_aim_mp5", "ref_aim_rifle"});
+            entry.seq_walk        = find_seq({"walk", "walk2handed", "run", "idle1", "idle"}, entry.seq_idle);
+            entry.seq_run         = find_seq({"run", "run2", "walk", "idle1"}, entry.seq_walk);
+            entry.seq_crouch_idle = find_seq({"crouch_idle", "crouch_aim_mp5", "crouch_aim_rifle", "crouch_aim_onehanded", "crouch"}, entry.seq_idle);
+            entry.seq_crouch_walk = find_seq({"crouch", "crawl", "crouch_walk", "crouch_run", "crouch_idle"}, entry.seq_crouch_idle);
+            entry.seq_crouch      = entry.seq_crouch_idle;
+            entry.seq_shoot       = find_seq({"ref_shoot_rifle", "ref_shoot_mp5", "ref_shoot_ak47", "ref_shoot_carbine", "ref_shoot_onehanded"}, entry.seq_idle);
+            entry.seq_reload      = find_seq({"ref_reload_rifle", "ref_reload_mp5", "ref_reload_ak47", "ref_reload_carbine", "ref_reload_onehanded"}, entry.seq_idle);
+            entry.seq_plant       = find_seq({"crouch_aim_c4", "crouch_shoot_c4", "ref_aim_c4", "crouch_idle"}, entry.seq_crouch_idle);
+            entry.seq_dead        = find_seq({"die_simple", "die_backwards", "die_forwards", "death1", "death2", "death3", "head", "gutshot"}, entry.seq_idle);
+
+            auto build_grip = [&](
+                std::initializer_list<std::string_view> st_aim,
+                std::initializer_list<std::string_view> st_shoot,
+                std::initializer_list<std::string_view> st_reload,
+                std::initializer_list<std::string_view> cr_aim,
+                std::initializer_list<std::string_view> cr_shoot,
+                std::initializer_list<std::string_view> cr_reload
+            ) -> MdlGripSeqSet {
+                MdlGripSeqSet gs{};
+                gs.stand_aim     = find_seq(st_aim, entry.seq_idle);
+                gs.stand_shoot   = find_seq(st_shoot, gs.stand_aim);
+                gs.stand_reload  = find_seq(st_reload, gs.stand_aim);
+                gs.crouch_aim    = find_seq(cr_aim, entry.seq_crouch_idle);
+                gs.crouch_shoot  = find_seq(cr_shoot, gs.crouch_aim);
+                gs.crouch_reload = find_seq(cr_reload, gs.crouch_aim);
+                return gs;
+            };
+
+            entry.grip_seqs[static_cast<std::size_t>(MdlWeaponGrip::Unarmed)] = MdlGripSeqSet{
+                entry.seq_idle, entry.seq_idle, entry.seq_idle,
+                entry.seq_crouch_idle, entry.seq_crouch_idle, entry.seq_crouch_idle
+            };
+            entry.grip_seqs[static_cast<std::size_t>(MdlWeaponGrip::Melee)] = build_grip(
+                {"ref_aim_crowbar", "ref_aim_knife", "ref_aim_onehanded"},
+                {"ref_shoot_crowbar", "ref_shoot_knife", "ref_shoot_onehanded"},
+                {"ref_aim_crowbar", "ref_aim_knife"},
+                {"crouch_aim_crowbar", "crouch_aim_knife", "crouch_aim_onehanded"},
+                {"crouch_shoot_crowbar", "crouch_shoot_knife", "crouch_shoot_onehanded"},
+                {"crouch_aim_crowbar", "crouch_aim_knife"}
+            );
+            entry.grip_seqs[static_cast<std::size_t>(MdlWeaponGrip::OneHanded)] = build_grip(
+                {"ref_aim_onehanded", "ref_aim_python", "ref_aim_dualpistols"},
+                {"ref_shoot_onehanded", "ref_shoot_python", "ref_shoot_dualpistols"},
+                {"ref_reload_onehanded", "ref_reload_python", "ref_reload_dualpistols", "ref_reload_mp5", "ref_reload_rifle"},
+                {"crouch_aim_onehanded", "crouch_aim_python", "crouch_aim_dualpistols"},
+                {"crouch_shoot_onehanded", "crouch_shoot_python", "crouch_shoot_dualpistols"},
+                {"crouch_reload_onehanded", "ref_reload_onehanded", "crouch_aim_onehanded"}
+            );
+            entry.grip_seqs[static_cast<std::size_t>(MdlWeaponGrip::Shotgun)] = build_grip(
+                {"ref_aim_shotgun", "ref_aim_rifle", "ref_aim_mp5"},
+                {"ref_shoot_shotgun", "ref_shoot_rifle", "ref_shoot_mp5"},
+                {"ref_reload_shotgun", "ref_reload_rifle", "ref_reload_mp5"},
+                {"crouch_aim_shotgun", "crouch_aim_rifle", "crouch_aim_mp5"},
+                {"crouch_shoot_shotgun", "crouch_shoot_rifle", "crouch_shoot_mp5"},
+                {"crouch_reload_shotgun", "ref_reload_shotgun", "crouch_aim_shotgun"}
+            );
+            entry.grip_seqs[static_cast<std::size_t>(MdlWeaponGrip::RifleOrMp5)] = build_grip(
+                {"ref_aim_mp5", "ref_aim_rifle", "ref_aim_ak47", "ref_aim_carbine"},
+                {"ref_shoot_mp5", "ref_shoot_rifle", "ref_shoot_ak47", "ref_shoot_carbine"},
+                {"ref_reload_mp5", "ref_reload_rifle", "ref_reload_ak47", "ref_reload_carbine"},
+                {"crouch_aim_mp5", "crouch_aim_rifle", "crouch_aim_ak47", "crouch_aim_carbine"},
+                {"crouch_shoot_mp5", "crouch_shoot_rifle", "crouch_shoot_ak47", "crouch_shoot_carbine"},
+                {"crouch_reload_mp5", "crouch_reload_rifle", "ref_reload_mp5", "ref_reload_rifle"}
+            );
+            entry.grip_seqs[static_cast<std::size_t>(MdlWeaponGrip::SniperOrCrossbow)] = build_grip(
+                {"ref_aim_bow", "ref_aim_crossbow", "ref_aim_awp", "ref_aim_rifle", "ref_aim_mp5"},
+                {"ref_shoot_bow", "ref_shoot_crossbow", "ref_shoot_awp", "ref_shoot_rifle", "ref_shoot_mp5"},
+                {"ref_reload_bow", "ref_reload_crossbow", "ref_reload_awp", "ref_reload_rifle", "ref_reload_mp5"},
+                {"crouch_aim_bow", "crouch_aim_crossbow", "crouch_aim_awp", "crouch_aim_rifle", "crouch_aim_mp5"},
+                {"crouch_shoot_bow", "crouch_shoot_crossbow", "crouch_shoot_awp", "crouch_shoot_rifle", "crouch_shoot_mp5"},
+                {"crouch_reload_bow", "crouch_reload_awp", "ref_reload_rifle"}
+            );
+            entry.grip_seqs[static_cast<std::size_t>(MdlWeaponGrip::HeavyOrRpg)] = build_grip(
+                {"ref_aim_rpg", "ref_aim_gauss", "ref_aim_egon", "ref_aim_m249", "ref_aim_mp5", "ref_aim_rifle"},
+                {"ref_shoot_rpg", "ref_shoot_gauss", "ref_shoot_egon", "ref_shoot_m249", "ref_shoot_mp5", "ref_shoot_rifle"},
+                {"ref_reload_rpg", "ref_reload_m249", "ref_reload_mp5", "ref_reload_rifle"},
+                {"crouch_aim_rpg", "crouch_aim_gauss", "crouch_aim_egon", "crouch_aim_m249", "crouch_aim_mp5", "crouch_aim_rifle"},
+                {"crouch_shoot_rpg", "crouch_shoot_gauss", "crouch_shoot_egon", "crouch_shoot_m249", "crouch_shoot_mp5", "crouch_shoot_rifle"},
+                {"crouch_reload_rpg", "crouch_reload_m249", "ref_reload_rpg", "ref_reload_m249"}
+            );
+            entry.grip_seqs[static_cast<std::size_t>(MdlWeaponGrip::ThrowableOrC4)] = build_grip(
+                {"ref_aim_c4", "ref_aim_grenade", "ref_aim_squeak", "ref_aim_trip", "ref_aim_onehanded"},
+                {"ref_shoot_c4", "ref_shoot_grenade", "ref_shoot_squeak", "ref_shoot_trip", "ref_shoot_onehanded"},
+                {"ref_aim_c4", "ref_aim_grenade", "ref_aim_squeak"},
+                {"crouch_aim_c4", "crouch_aim_grenade", "crouch_aim_squeak", "crouch_aim_trip", "crouch_aim_onehanded"},
+                {"crouch_shoot_c4", "crouch_shoot_grenade", "crouch_shoot_squeak", "crouch_shoot_trip", "crouch_shoot_onehanded"},
+                {"crouch_aim_c4", "crouch_aim_grenade"}
+            );
+
             entry.valid = true;
             dyn_tex_atlas_dirty_ = true;
         }
@@ -1005,13 +1268,69 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         return nullptr;
     };
 
-    // Pre-load per-player MDLs (CS 1.6 team models or HL1 player models) before building the shared texture atlas
+    auto remote_weapon_classname = [&](const net::RemotePlayerRenderState& rp) -> const char* {
+        const auto wid = static_cast<world::WeaponId>(rp.weapon_id);
+        if (is_cs_mode) {
+            const bool is_ct = (rp.team == net::TeamId::Blue) || (rp.team == net::TeamId::None && (rp.slot % 2u == 0u));
+            switch (wid) {
+                case world::WeaponId::Crowbar:     return "weapon_knife";
+                case world::WeaponId::Handgun9mm:  return is_ct ? "weapon_usp" : "weapon_glock18";
+                case world::WeaponId::Magnum357:   return "weapon_deagle";
+                case world::WeaponId::Shotgun:     return "weapon_m3";
+                case world::WeaponId::Mp5:         return is_ct ? "weapon_m4a1" : "weapon_ak47";
+                case world::WeaponId::HandGrenade: return "weapon_hegrenade";
+                case world::WeaponId::Crossbow:    return "weapon_awp";
+                case world::WeaponId::Satchel:     return "weapon_c4";
+                default:                           return is_ct ? "weapon_m4a1" : "weapon_ak47";
+            }
+        }
+        switch (wid) {
+            case world::WeaponId::Crowbar:     return "weapon_crowbar";
+            case world::WeaponId::Handgun9mm:  return "weapon_9mmhandgun";
+            case world::WeaponId::Magnum357:   return "weapon_357";
+            case world::WeaponId::Shotgun:     return "weapon_shotgun";
+            case world::WeaponId::Mp5:         return "weapon_9mmar";
+            case world::WeaponId::HandGrenade: return "weapon_handgrenade";
+            case world::WeaponId::Crossbow:    return "weapon_crossbow";
+            case world::WeaponId::Rpg:         return "weapon_rpg";
+            case world::WeaponId::Gauss:       return "weapon_gauss";
+            case world::WeaponId::Egon:        return "weapon_egon";
+            case world::WeaponId::Satchel:     return "weapon_satchel";
+            case world::WeaponId::Count:       break;
+        }
+        return "weapon_9mmhandgun";
+    };
+
+    // Pre-load per-player MDLs & third-person p_*.mdl weapons before building the shared texture atlas
     for (const auto& rp : remotes) {
         if (!rp.alive || rp.spectating) continue;
         (void)resolve_remote_player_mdl(rp);
+        bool dummy_p = false;
+        (void)resolve_held_weapon_mdl(remote_weapon_classname(rp), {}, dummy_p);
     }
 
     auto resolve_bot_mdl = [&](const world::CsBot& bot) -> const CachedWorldMdl* {
+        if (!is_cs_mode) {
+            static constexpr std::array<const char*, 7> kHlBotModels = {
+                "models/player/gordon/gordon.mdl",
+                "models/player/helmet/helmet.mdl",
+                "models/player/gina/gina.mdl",
+                "models/player/hgrunt/hgrunt.mdl",
+                "models/player/robo/robo.mdl",
+                "models/player/barney/barney.mdl",
+                "models/player/zombie/zombie.mdl"
+            };
+            const std::size_t start_idx = static_cast<std::size_t>(
+                (static_cast<u32>(bot.id >= 0 ? bot.id : 0) + bot.model_variant) % kHlBotModels.size()
+            );
+            for (std::size_t k = 0; k < kHlBotModels.size(); ++k) {
+                if (const CachedWorldMdl* wm = get_or_load_world_mdl(kHlBotModels[(start_idx + k) % kHlBotModels.size()])) {
+                    return wm;
+                }
+            }
+            if (const CachedWorldMdl* wm = get_or_load_world_mdl("models/player.mdl")) return wm;
+            return nullptr;
+        }
         static constexpr std::array<const char*, 4> kCtModels = {
             "models/player/urban/urban.mdl",
             "models/player/gsg9/gsg9.mdl",
@@ -1044,13 +1363,14 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         return nullptr;
     };
 
-    // Pre-load all needed bot, hostage, weapon, C4, grenade, and projectile MDLs
+    // Pre-load all needed bot, hostage, third-person p_*.mdl weapon, C4, grenade, and projectile MDLs
     // BEFORE rebuilding the shared dynamic entity texture atlas once.
     for (const auto& bot : cs_match_.bots()) {
         if (!bot.alive && bot.death_timer >= 3.5f) continue;
         (void)resolve_bot_mdl(bot);
-        if (bot.alive && !bot.weapon_worldmodel.empty()) {
-            (void)get_or_load_world_mdl(bot.weapon_worldmodel);
+        if (bot.alive && (!bot.weapon_classname.empty() || !bot.weapon_worldmodel.empty())) {
+            bool dummy_p = false;
+            (void)resolve_held_weapon_mdl(bot.weapon_classname, bot.weapon_worldmodel, dummy_p);
         }
     }
     for (const auto& h : cs_match_.hostages()) {
@@ -1103,19 +1423,17 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         return true;
     };
 
-    auto emit_animated_mdl = [&](const CachedWorldMdl* wm, Vec3 feet_y, f32 yaw_goldsrc, u32 seq, f32 anim_time) -> bool {
-        if (!wm || !wm->valid || wm->model.batches.empty()) return false;
-        formats::evaluate_mdl10_pose(wm->model, seq, anim_time, scratch_remote_pose_);
-        if (scratch_remote_pose_.empty()) return false;
+    auto emit_posed_batches = [&](const CachedWorldMdl* wm, const std::vector<formats::MdlVertex>& posed_verts,
+                                  Vec3 feet_y, f32 base_y, f32 yaw_goldsrc) -> bool {
+        if (!wm || !wm->valid || wm->model.batches.empty() || posed_verts.empty()) return false;
         const f32 cy = std::cos(yaw_goldsrc);
         const f32 sy = std::sin(yaw_goldsrc);
-        const f32 base_y = feet_y.y - wm->rest_min_y;
         for (const auto& mb : wm->model.batches) {
             const u32 first_v = static_cast<u32>(scratch_remote_verts_.size());
             for (u32 k = 0; k < mb.index_count; ++k) {
                 const u32 idx = wm->model.indices[mb.first_index + k];
-                if (idx >= scratch_remote_pose_.size()) continue;
-                const auto& v = scratch_remote_pose_[idx];
+                if (idx >= posed_verts.size()) continue;
+                const auto& v = posed_verts[idx];
                 scratch_remote_verts_.push_back(rhi::WorldVertexData{
                     {v.pos[0] * cy + v.pos[2] * sy + feet_y.x,
                      v.pos[1] + base_y,
@@ -1138,6 +1456,39 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             }
         }
         return true;
+    };
+
+    auto emit_animated_mdl = [&](const CachedWorldMdl* wm, Vec3 feet_y, f32 yaw_goldsrc, u32 seq, f32 anim_time) -> bool {
+        if (!wm || !wm->valid || wm->model.batches.empty()) return false;
+        formats::evaluate_mdl10_pose(wm->model, seq, anim_time, scratch_remote_pose_, 0.5f);
+        return emit_posed_batches(wm, scratch_remote_pose_, feet_y, feet_y.y - wm->rest_min_y, yaw_goldsrc);
+    };
+
+    auto emit_layered_character_mdl = [&](
+        const CachedWorldMdl* wm,
+        Vec3 feet_y,
+        f32 yaw_goldsrc,
+        u32 gait_seq,
+        f32 gait_time_s,
+        u32 upper_seq,
+        f32 upper_time_s,
+        f32 pitch_blend_01,
+        bool prefer_upper_when_unsplit
+    ) -> bool {
+        scratch_remote_bones_.clear();
+        if (!wm || !wm->valid || wm->model.batches.empty()) return false;
+        formats::evaluate_mdl10_layered_pose(
+            wm->model,
+            gait_seq,
+            gait_time_s,
+            upper_seq,
+            upper_time_s,
+            pitch_blend_01,
+            prefer_upper_when_unsplit,
+            scratch_remote_pose_,
+            &scratch_remote_bones_
+        );
+        return emit_posed_batches(wm, scratch_remote_pose_, feet_y, feet_y.y - wm->rest_min_y, yaw_goldsrc);
     };
 
     auto emit_world_mdl = [&](const CachedWorldMdl* wm, Vec3 pos_y, f32 yaw, f32 pitch = 0.0f, bool goldsrc_plus_x_forward = false) -> bool {
@@ -1185,32 +1536,123 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         return true;
     };
 
-    // Render Multiplayer Remote Players (mod & team-appropriate MDLs via shared dynamic texture atlas)
+    auto emit_held_weapon_mdl = [&](
+        const CachedWorldMdl* char_mdl,
+        bool char_bones_valid,
+        Vec3 feet_y,
+        f32 yaw_goldsrc,
+        bool crouching,
+        std::string_view weapon_classname,
+        std::string_view weapon_worldmodel
+    ) {
+        bool is_p_model = false;
+        const CachedWorldMdl* wmdl = resolve_held_weapon_mdl(weapon_classname, weapon_worldmodel, is_p_model);
+        if (!wmdl || !wmdl->valid || wmdl->model.batches.empty()) return;
+
+        // 1. Authentic GoldSrc STUDIO_MERGE: skin p_*.mdl directly against the character's evaluated Bip01 R Hand matrices!
+        if (char_bones_valid && char_mdl != nullptr && !scratch_remote_bones_.empty()) {
+            if (formats::evaluate_mdl10_merged_pose(
+                    wmdl->model, char_mdl->model, scratch_remote_bones_, scratch_attachment_pose_)) {
+                (void)emit_posed_batches(
+                    wmdl, scratch_attachment_pose_, feet_y, feet_y.y - char_mdl->rest_min_y, yaw_goldsrc
+                );
+                return;
+            }
+            // 2. Fallback when only a non-rigged w_*.mdl exists: anchor directly to evaluated Bip01 R Hand bone!
+            Vec3 hand_model_yup{};
+            if (formats::find_mdl10_hand_anchor_yup(char_mdl->model, scratch_remote_bones_, hand_model_yup)) {
+                const f32 cy = std::cos(yaw_goldsrc);
+                const f32 sy = std::sin(yaw_goldsrc);
+                const f32 base_y = feet_y.y - char_mdl->rest_min_y;
+                const Vec3 hand_world_y{
+                    hand_model_yup.x * cy + hand_model_yup.z * sy + feet_y.x,
+                    hand_model_yup.y + base_y,
+                    -hand_model_yup.x * sy + hand_model_yup.z * cy + feet_y.z
+                };
+                (void)emit_world_mdl(wmdl, hand_world_y, yaw_goldsrc);
+                return;
+            }
+        }
+
+        // 3. Last-resort procedural anchor when no character MDL skeleton was available
+        const f32 cy = std::cos(yaw_goldsrc);
+        const f32 sy = std::sin(yaw_goldsrc);
+        const f32 hand_y = feet_y.y + (crouching ? 24.0f : 44.0f);
+        const Vec3 hand_pos{
+            feet_y.x + cy * 11.0f + sy * 6.5f,
+            hand_y,
+            feet_y.z - sy * 11.0f + cy * 6.5f
+        };
+        (void)emit_world_mdl(wmdl, hand_pos, yaw_goldsrc);
+    };
+
+    const f32 remote_dt = (last_remote_anim_clock_s_ > 0.0 && net_clock_s_ >= last_remote_anim_clock_s_)
+        ? static_cast<f32>(std::clamp(net_clock_s_ - last_remote_anim_clock_s_, 0.0, 0.1))
+        : 0.016f;
+    last_remote_anim_clock_s_ = net_clock_s_;
+
+    // Render Multiplayer Remote Players (two-layer gait + weapon-aim/shoot + STUDIO_MERGE p_*.mdl in hand)
     if (!remotes.empty()) {
         const auto active_players = net_client_.active_players();
         const u32 remote_fb_start = static_cast<u32>(scratch_remote_verts_.size());
         for (const auto& rp : remotes) {
             if (!rp.alive || rp.spectating) continue;
+            f32 horiz_speed = 0.0f;
+            bool is_reloading = false;
+            for (const auto& ap : active_players) {
+                if (ap.slot == rp.slot) {
+                    horiz_speed = std::hypot(ap.velocity_goldsrc.x, ap.velocity_goldsrc.y);
+                    is_reloading = (ap.flags & net::kStateReload) != 0u;
+                    break;
+                }
+            }
+
+            auto& trk = remote_anim_trackers_[rp.slot % net::kMaxPlayers];
+            trk.upper_time_s = std::min(trk.upper_time_s + remote_dt, 60.0f);
+            if (trk.shoot_hold_s > 0.0f) {
+                trk.shoot_hold_s = std::max(0.0f, trk.shoot_hold_s - remote_dt);
+            }
+            if (rp.firing && !trk.prev_firing) {
+                trk.upper_time_s = 0.0f;
+                trk.shoot_hold_s = 0.26f;
+            } else if (rp.firing && trk.shoot_hold_s <= 0.02f) {
+                trk.upper_time_s = 0.0f;
+                trk.shoot_hold_s = 0.14f;
+            }
+            trk.prev_firing = rp.firing;
+            if (horiz_speed > 12.0f) {
+                const f32 ref_spd = rp.crouching ? 85.0f : (horiz_speed < 145.0f ? 115.0f : 220.0f);
+                trk.gait_time_s = std::fmod(trk.gait_time_s + remote_dt * std::clamp(horiz_speed / ref_spd, 0.45f, 1.20f), 1000.0f);
+            } else {
+                trk.gait_time_s = std::fmod(trk.gait_time_s + remote_dt, 1000.0f);
+            }
+
             if (!is_sphere_visible(rp.origin_yup, 72.0f)) {
                 ++last_culled_entities_;
                 continue;
             }
             const f32 half_h = rp.crouching ? 18.0f : 36.0f;
             const Vec3 feet_yup{rp.origin_yup.x, rp.origin_yup.y - half_h, rp.origin_yup.z};
+            const char* rp_wcls = remote_weapon_classname(rp);
+            const f32 rp_pitch_01 = std::clamp(0.5f + rp.pitch / (math::kPi * 0.5f), 0.0f, 1.0f);
 
-            f32 horiz_speed_sq = 0.0f;
-            for (const auto& ap : active_players) {
-                if (ap.slot == rp.slot) {
-                    horiz_speed_sq = ap.velocity_goldsrc.x * ap.velocity_goldsrc.x +
-                                     ap.velocity_goldsrc.y * ap.velocity_goldsrc.y;
-                    break;
-                }
-            }
-            const bool is_moving = (horiz_speed_sq > 25.0f);
             if (const CachedWorldMdl* wm = resolve_remote_player_mdl(rp)) {
-                const u32 seq = rp.crouching ? wm->seq_crouch
-                              : (rp.firing ? wm->seq_shoot : (is_moving ? wm->seq_run : wm->seq_idle));
-                if (emit_animated_mdl(wm, feet_yup, rp.yaw, seq, static_cast<f32>(net_clock_s_))) {
+                const bool is_moving = (horiz_speed > 15.0f);
+                const bool is_walking = (is_moving && !rp.crouching && horiz_speed < 145.0f);
+                const u32 gait_seq = rp.crouching
+                    ? (is_moving ? wm->seq_crouch_walk : wm->seq_crouch_idle)
+                    : (is_walking ? wm->seq_walk : (is_moving ? wm->seq_run : wm->seq_idle));
+                const auto grip = classify_weapon_grip(rp_wcls);
+                const auto& gset = wm->grip_seqs[static_cast<std::size_t>(grip)];
+                const bool shooting_now = rp.firing || (trk.shoot_hold_s > 0.0f);
+                const u32 upper_seq = rp.crouching
+                    ? (is_reloading ? gset.crouch_reload : (shooting_now ? gset.crouch_shoot : gset.crouch_aim))
+                    : (is_reloading ? gset.stand_reload  : (shooting_now ? gset.stand_shoot  : gset.stand_aim));
+                const f32 upper_t = (shooting_now || is_reloading) ? trk.upper_time_s : trk.gait_time_s;
+                if (emit_layered_character_mdl(
+                        wm, feet_yup, rp.yaw, gait_seq, trk.gait_time_s, upper_seq, upper_t,
+                        rp_pitch_01, shooting_now || is_reloading)) {
+                    emit_held_weapon_mdl(wm, true, feet_yup, rp.yaw, rp.crouching, rp_wcls, {});
                     continue;
                 }
             }
@@ -1229,7 +1671,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         push_fallback_batch(remote_fb_start);
     }
 
-    // Render Offline Counter-Strike Bots (frustum-culled, cached sequences, real animated CS 1.6 CT/T .mdl + held w_*.mdl!)
+    // Render Bots (frustum-culled, two-layer gait + weapon-grip aim/shoot/reload + STUDIO_MERGE p_*.mdl in hand!)
     for (const auto& bot : cs_match_.bots()) {
         if (!bot.alive && bot.death_timer >= 3.5f) continue;
         const Vec3 center_y = physics::BspCollisionWorld::goldsrc_to_yup(bot.pos_g);
@@ -1240,47 +1682,50 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         const Vec3 feet_y{center_y.x, center_y.y - 36.0f, center_y.z};
         const CachedWorldMdl* bmdl = resolve_bot_mdl(bot);
         bool drew_mdl = false;
+        bool has_char_bones = false;
         if (bmdl && bmdl->valid && !bmdl->model.batches.empty()) {
-            u32 seq = bmdl->seq_idle;
-            f32 anim_t = bot.anim_phase;
-            switch (bot.anim_state) {
-                case world::CsBotAnimState::Dead:
-                    seq = bmdl->seq_dead;
-                    anim_t = bot.death_timer;
-                    break;
-                case world::CsBotAnimState::Plant:
-                case world::CsBotAnimState::Defuse:
-                    seq = bmdl->seq_plant;
-                    break;
-                case world::CsBotAnimState::Crouch:
-                    seq = bmdl->seq_crouch;
-                    break;
-                case world::CsBotAnimState::Shoot:
-                    seq = bmdl->seq_shoot;
-                    break;
-                case world::CsBotAnimState::Reload:
-                    seq = bmdl->seq_reload;
-                    break;
-                case world::CsBotAnimState::Run:
-                    seq = bmdl->seq_run;
-                    break;
-                case world::CsBotAnimState::Idle:
-                default:
-                    seq = bmdl->seq_idle;
-                    break;
+            if (!bot.alive || bot.anim_state == world::CsBotAnimState::Dead) {
+                drew_mdl = emit_animated_mdl(bmdl, feet_y, bot.yaw_rad, bmdl->seq_dead, bot.death_timer);
+            } else if (bot.anim_state == world::CsBotAnimState::Plant ||
+                       bot.anim_state == world::CsBotAnimState::Defuse) {
+                drew_mdl = emit_layered_character_mdl(
+                    bmdl, feet_y, bot.yaw_rad,
+                    bmdl->seq_crouch_idle, bot.anim_phase,
+                    bmdl->seq_plant, bot.anim_phase,
+                    0.35f, true
+                );
+                has_char_bones = drew_mdl;
+            } else {
+                const f32 horiz_spd = std::hypot(bot.vel_g.x, bot.vel_g.y);
+                const bool is_moving = (horiz_spd > 15.0f || bot.anim_state == world::CsBotAnimState::Run);
+                const u32 gait_seq = bot.crouching
+                    ? (is_moving ? bmdl->seq_crouch_walk : bmdl->seq_crouch_idle)
+                    : (bot.walking_gait ? bmdl->seq_walk : (is_moving ? bmdl->seq_run : bmdl->seq_idle));
+
+                const auto grip = classify_weapon_grip(bot.weapon_classname, bot.weapon_worldmodel);
+                const auto& gset = bmdl->grip_seqs[static_cast<std::size_t>(grip)];
+                const bool reloading = (bot.anim_state == world::CsBotAnimState::Reload || bot.reload_timer > 0.0f);
+                const bool shooting = (!reloading && (bot.anim_state == world::CsBotAnimState::Shoot || bot.shoot_pose_hold_s > 0.0f));
+                const u32 upper_seq = bot.crouching
+                    ? (reloading ? gset.crouch_reload : (shooting ? gset.crouch_shoot : gset.crouch_aim))
+                    : (reloading ? gset.stand_reload  : (shooting ? gset.stand_shoot  : gset.stand_aim));
+                const f32 upper_t = (reloading || shooting) ? bot.upper_anim_time_s : bot.anim_phase;
+                const f32 pitch_01 = std::clamp(0.5f + bot.aim_pitch_rad / (math::kPi * 0.5f), 0.0f, 1.0f);
+
+                drew_mdl = emit_layered_character_mdl(
+                    bmdl, feet_y, bot.yaw_rad,
+                    gait_seq, bot.anim_phase,
+                    upper_seq, upper_t,
+                    pitch_01, reloading || shooting
+                );
+                has_char_bones = drew_mdl;
             }
-            if (bot.crouching && bot.anim_state != world::CsBotAnimState::Dead &&
-                bot.anim_state != world::CsBotAnimState::Plant &&
-                bot.anim_state != world::CsBotAnimState::Defuse) {
-                seq = bmdl->seq_crouch;
-            }
-            drew_mdl = emit_animated_mdl(bmdl, feet_y, bot.yaw_rad, seq, anim_t);
         }
         if (!drew_mdl && bot.alive) {
             const u32 sv = static_cast<u32>(scratch_remote_verts_.size());
             const f32 yaw_box = bot.yaw_rad - (math::kPi * 0.5f);
-            const f32 body_u0 = (bot.team == world::kCsTeamCT) ? 0.54f : 0.04f;
-            const f32 body_u1 = (bot.team == world::kCsTeamCT) ? 0.72f : 0.22f;
+            const f32 body_u0 = (!is_cs_mode) ? 0.78f : ((bot.team == world::kCsTeamCT) ? 0.54f : 0.04f);
+            const f32 body_u1 = (!is_cs_mode) ? 0.96f : ((bot.team == world::kCsTeamCT) ? 0.72f : 0.22f);
             const f32 crouch_s = bot.crouching ? 0.52f : 1.0f;
             const f32 leg_sw = (bot.anim_state == world::CsBotAnimState::Run) ? std::sin(bot.anim_phase * 8.0f) * 3.0f : 0.0f;
             emit_box(feet_y, yaw_box, {-8.5f, 0.0f, -4.5f + leg_sw}, {-2.0f, 30.0f * crouch_s, 4.5f + leg_sw}, 0.28f, 0.46f);
@@ -1293,20 +1738,12 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             emit_box(feet_y, yaw_box, {-15.0f, 36.0f * crouch_s, -6.0f}, {-11.0f, 52.0f * crouch_s, 4.0f}, body_u0, body_u1);
             push_fallback_batch(sv);
         }
-        // Attach living bot's equipped w_*.mdl weapon in their right hand
-        if (bot.alive && !bot.weapon_worldmodel.empty()) {
-            if (const CachedWorldMdl* wmdl = get_or_load_world_mdl(bot.weapon_worldmodel)) {
-                const f32 cy = std::cos(bot.yaw_rad);
-                const f32 sy = std::sin(bot.yaw_rad);
-                // Forward in Y-up is (cy, 0, -sy); right is (sy, 0, cy)
-                const f32 hand_y = feet_y.y + (bot.crouching ? 22.0f : 44.0f);
-                const Vec3 hand_pos{
-                    feet_y.x + cy * 11.0f + sy * 6.5f,
-                    hand_y,
-                    feet_y.z - sy * 11.0f + cy * 6.5f
-                };
-                (void)emit_world_mdl(wmdl, hand_pos, bot.yaw_rad);
-            }
+        // Attach living bot's equipped p_*.mdl weapon bone-merged into Bip01 R Hand (with w_*.mdl hand-bone fallback)
+        if (bot.alive && (!bot.weapon_classname.empty() || !bot.weapon_worldmodel.empty())) {
+            const std::string_view active_cls =
+                (bot.anim_state == world::CsBotAnimState::Plant) ? std::string_view("weapon_c4")
+                                                                 : std::string_view(bot.weapon_classname);
+            emit_held_weapon_mdl(bmdl, has_char_bones, feet_y, bot.yaw_rad, bot.crouching, active_cls, bot.weapon_worldmodel);
         }
     }
 
