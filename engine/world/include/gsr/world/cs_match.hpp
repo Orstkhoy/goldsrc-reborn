@@ -291,7 +291,13 @@ struct CsBot {
     bool forced_crouch_ceiling = false;
     f32 crouch_jump_hold_timer = 0.0f;
     f32 ambush_timer = 0.0f;
+    f32 ambush_cooldown = 0.0f;
+    f32 last_ambush_sound_ts = -100.0f;
     Vec3 ambush_look_pos_g{};
+    f32 goal_commit_timer = 0.0f;
+    i32 last_failed_pickup_id = -1;
+    f32 failed_pickup_cooldown = 0.0f;
+    bool stuck_skipped_wp = false;
     i32 current_nav_node = -1;
     f32 local_exposure = 0.0f;
     f32 local_danger = 0.0f;
@@ -595,13 +601,7 @@ public:
     [[nodiscard]] static const char* dm_weapon_classname(WeaponId id) noexcept;
     [[nodiscard]] static WeaponId dm_weapon_id_from_classname(std::string_view cls) noexcept;
     [[nodiscard]] static f32 dm_weapon_tier_score(WeaponId id) noexcept;
-    void set_deathmatch_mode(bool enabled) noexcept {
-        deathmatch_ffa_ = enabled;
-        if (!deathmatch_ffa_) {
-            ai_squads_[0].clear_bounty();
-            ai_squads_[1].clear_bounty();
-        }
-    }
+    void set_deathmatch_mode(bool enabled) noexcept;
     [[nodiscard]] bool is_deathmatch_mode() const noexcept { return deathmatch_ffa_; }
     void set_bounty_coalition_enabled(bool enabled) noexcept {
         bounty_coalition_enabled_ = enabled;

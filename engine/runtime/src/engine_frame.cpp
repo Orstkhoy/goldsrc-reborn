@@ -547,27 +547,28 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
     // Emit local player movement sounds into the AI hearing bus so bots hear footsteps/jumps around corners (#42)
     if (!cs_match_.bots().empty() && !player_.is_noclip() && !player_dead_) {
         const Vec3 p_g = player_.origin_goldsrc();
+        const u8 snd_team = is_cs_mode ? cs_player_team_ : world::kCsTeamNone;
         const bool silent_move = player_.is_crouching() || player_.horizontal_speed_ups() < 150.0f;
         if (ev.landed) {
             const f32 rad = (ev.land_speed > 420.0f) ? 880.0f : 720.0f;
             cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
-                p_g, 0, cs_player_team_, ai::SoundKind::FootstepRun, rad, 0.0f
+                p_g, 0, snd_team, ai::SoundKind::FootstepRun, rad, 0.0f
             });
         } else if (ev.entered_water || ev.exited_water) {
             cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
-                p_g, 0, cs_player_team_, ai::SoundKind::FootstepRun, 840.0f, 0.0f
+                p_g, 0, snd_team, ai::SoundKind::FootstepRun, 840.0f, 0.0f
             });
         } else if (ev.jumped) {
             cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
-                p_g, 0, cs_player_team_, ai::SoundKind::FootstepRun, 700.0f, 0.0f
+                p_g, 0, snd_team, ai::SoundKind::FootstepRun, 700.0f, 0.0f
             });
         } else if (ev.ladder_step && !player_.is_crouching()) {
             cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
-                p_g, 0, cs_player_team_, ai::SoundKind::FootstepRun, 680.0f, 0.0f
+                p_g, 0, snd_team, ai::SoundKind::FootstepRun, 680.0f, 0.0f
             });
         } else if ((ev.footstep || ev.water_step) && !silent_move) {
             cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
-                p_g, 0, cs_player_team_, ai::SoundKind::FootstepRun, ev.water_step ? 780.0f : 760.0f, 0.0f
+                p_g, 0, snd_team, ai::SoundKind::FootstepRun, ev.water_step ? 780.0f : 760.0f, 0.0f
             });
         }
     }
@@ -615,9 +616,12 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                 console_.set_cvar("bot_quota", "0");
             }
         } else {
+            if (!cs_match_.is_deathmatch_mode()) {
+                cs_match_.set_deathmatch_mode(true);
+            }
             const int want_quota = std::clamp(static_cast<int>(console_.get_float("bot_quota", 0.0f)), 0, world::CsMatchSystem::kMaxBots);
             if (want_quota != cs_match_.bot_settings().bot_quota) {
-                cs_match_.set_bot_quota(want_quota, cs_player_team_);
+                cs_match_.set_bot_quota(want_quota, world::kCsTeamNone);
             }
             if (!cs_match_.bots().empty()) {
                 cs_match_.set_bot_difficulty(static_cast<int>(console_.get_float("bot_difficulty", 1.0f)));
@@ -667,7 +671,7 @@ void Engine::step_player(const physics::MoveCommand& cmd, f32 dt) {
                     cs_match_.set_dm_pickups(std::move(dm_pks));
                     cs_match_.set_player_match_stats(local_cs_kills_, local_kill_streak_, console_.get_string("name", "Player"));
                 }
-                cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, !player_dead_, false, dt, mev);
+                cs_match_.step_bots(collision_, p_g, p_eye_g, world::kCsTeamNone, !player_dead_, false, dt, mev);
                 for (std::size_t bi = 0; bi < cs_match_.bots().size(); ++bi) {
                     const auto& b = cs_match_.bots()[bi];
                     if (!b.alive) continue;
@@ -1786,18 +1790,32 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         const int hud_bot_dbg = static_cast<int>(console_.get_float("bot_debug", 0.0f));
         if (hud_bot_dbg > 0) {
             const auto& bots = cs_match_.bots();
-            int alive_t = 0, alive_ct = 0;
-            for (const auto& b : bots) {
-                if (!b.alive) continue;
-                if (b.team == world::kCsTeamT) ++alive_t; else ++alive_ct;
+            if (st.is_cstrike && !cs_match_.is_deathmatch_mode()) {
+                int alive_t = 0, alive_ct = 0;
+                for (const auto& b : bots) {
+                    if (!b.alive) continue;
+                    if (b.team == world::kCsTeamT) ++alive_t;
+                    else if (b.team == world::kCsTeamCT) ++alive_ct;
+                }
+                st.debug_lines.push_back(
+                    "CS BOT DEBUG (lvl=" + std::to_string(hud_bot_dbg) +
+                    ") | BOTS=" + std::to_string(bots.size()) +
+                    " (T:" + std::to_string(alive_t) + " CT:" + std::to_string(alive_ct) +
+                    ") | NAV_NODES=" + std::to_string(cs_match_.nav_node_count()) +
+                    " | DIFF=" + std::to_string(cs_match_.bot_settings().bot_difficulty)
+                );
+            } else {
+                int alive_ffa = 0;
+                for (const auto& b : bots) {
+                    if (b.alive) ++alive_ffa;
+                }
+                st.debug_lines.push_back(
+                    "HL1 DM BOT DEBUG (lvl=" + std::to_string(hud_bot_dbg) +
+                    ") | FFA BOTS=" + std::to_string(alive_ffa) + "/" + std::to_string(bots.size()) +
+                    " | NAV_NODES=" + std::to_string(cs_match_.nav_node_count()) +
+                    " | DIFF=" + std::to_string(cs_match_.bot_settings().bot_difficulty)
+                );
             }
-            st.debug_lines.push_back(
-                "BOT DEBUG (lvl=" + std::to_string(hud_bot_dbg) +
-                ") | BOTS=" + std::to_string(bots.size()) +
-                " (T:" + std::to_string(alive_t) + " CT:" + std::to_string(alive_ct) +
-                ") | NAV_NODES=" + std::to_string(cs_match_.nav_node_count()) +
-                " | DIFF=" + std::to_string(cs_match_.bot_settings().bot_difficulty)
-            );
             const bool coal_active = cs_match_.is_bounty_coalition_active();
             const i32 coal_target = coal_active ? cs_match_.ai_squad(0u).bounty().target_entity_id : -1;
             if (coal_active) {
@@ -1839,6 +1857,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 ++shown;
             }
         }
+        last_hud_debug_lines_ = st.debug_lines;
         st.show_fps_counter = console_.get_bool("cl_showfps", false);
         st.current_fps = smoothed_wall_fps_;
         const std::string_view backend_sv = rhi::to_string(device_->info().backend);

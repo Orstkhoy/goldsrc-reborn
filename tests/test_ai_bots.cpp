@@ -1841,6 +1841,115 @@ void test_v0103_ai_debug_studio() {
 
 } // namespace
 
+
+void test_v0103_hl1_cs_split_and_bot_traversal() {
+    using namespace gsr;
+
+    // 1. Half-Life DM mode assigns kCsTeamNone (never T/CT), HL1 DM roster names, zero CS cash,
+    //    and HL1 DM bot_debug HUD emits zero "T:" or "CT:" team strings!
+    {
+        runtime::Engine engine;
+        runtime::EngineConfig cfg{};
+        cfg.graphics_backend = rhi::BackendType::Null;
+        cfg.enable_audio = false;
+        expect(static_cast<bool>(engine.initialize(cfg)), "v0.10.3: Headless engine init for HL1/CS split test");
+
+        const auto bsp = formats::generate_testchamber_bsp30();
+        expect(static_cast<bool>(engine.load_bsp_memory(bsp, {}, "crossfire.bsp")),
+               "v0.10.3: Load HL1 DM map crossfire.bsp");
+        engine.execute_command("bot_quota 4");
+        engine.execute_command("bot_debug 1");
+
+        physics::MoveCommand cmd{};
+        engine.step_player(cmd, 0.05f);
+        rhi::FrameInput fi{};
+        fi.time_seconds = 0.10f;
+        expect(engine.render_frame(fi), "v0.10.3: render_frame with bot_debug 1 in HL1 DM");
+
+        expect(engine.cs_match().is_deathmatch_mode() && engine.cs_match().bots().size() == 4u,
+               "v0.10.3: HL1 DM spawns 4 FFA bots");
+        bool all_ffa_team = true;
+        for (const auto& b : engine.cs_match().bots()) {
+            if (b.team != world::kCsTeamNone || b.money != 0) {
+                all_ffa_team = false;
+            }
+        }
+        expect(all_ffa_team,
+               "v0.10.3: All Half-Life DM bots have team == kCsTeamNone and zero CS money");
+        expect(engine.cs_match().bots()[0].name == "Freeman",
+               "v0.10.3: Half-Life DM bots use authentic HL1 DM roster names instead of CS roster");
+
+        const auto dbg_lines = engine.cs_match().build_bot_debug_lines(1);
+        expect(!dbg_lines.empty() && dbg_lines[0].find("HL1_DM BOT_DEBUG") != std::string::npos,
+               "v0.10.3: build_bot_debug_lines tags HL1_DM mode cleanly");
+
+        const auto& hud_dbg = engine.last_hud_debug_lines();
+        bool saw_hl1_hdr = false;
+        bool saw_cs_leak = false;
+        for (const auto& ln : hud_dbg) {
+            if (ln.find("HL1 DM BOT DEBUG") != std::string::npos && ln.find("FFA BOTS=") != std::string::npos) {
+                saw_hl1_hdr = true;
+            }
+            if (ln.find("(T:") != std::string::npos || ln.find(" CT:") != std::string::npos) {
+                saw_cs_leak = true;
+            }
+        }
+        expect(saw_hl1_hdr && !saw_cs_leak,
+               "v0.10.3: Half-Life bot_debug HUD shows FFA BOTS and never leaks CS (T: / CT:) labels");
+        engine.shutdown();
+    }
+
+    // 2. Bot continuous arena traversal under repeated footstep sounds & multiple pickups (no small-radius oscillation or ambush freeze!)
+    {
+        const auto bsp_bytes = formats::generate_testchamber_bsp30();
+        physics::BspCollisionWorld col;
+        expect(col.load_from_bsp30(bsp_bytes).ok(), "v0.10.3: testchamber collision loads for traversal test");
+
+        formats::BspWorldMesh empty_mesh{};
+        std::vector<formats::BspEntityData> ents;
+        for (const char* org : {"-220 -256 36", "220 -256 36", "0 192 36", "-180 180 36"}) {
+            formats::BspEntityData e{};
+            e.classname = "info_player_deathmatch";
+            e.kv["origin"] = org;
+            ents.push_back(std::move(e));
+        }
+
+        world::CsMatchSystem match;
+        match.set_deathmatch_mode(true);
+        match.load_from_bsp_entities(ents, empty_mesh);
+        match.build_nav_graph(col);
+        expect(match.nav_node_count() >= 8u, "v0.10.3: NavGraph built across testchamber arena");
+
+        (void)match.add_bot(world::kCsTeamNone, world::kCsTeamNone, true);
+        match.teleport_bot(0u, {-200.0f, -240.0f, 36.0f}, 0.0f);
+        // Equip full gear so bot exercises full-arena patrol AND inject repeated close footsteps every 0.4s
+        (void)match.apply_dm_pickup_to_bot(0u, world::PickupKind::Weapon, world::WeaponId::Gauss, 60);
+        (void)match.apply_dm_pickup_to_bot(0u, world::PickupKind::Battery, world::WeaponId::Handgun9mm, 100);
+
+        const Vec3 start_pos = match.bots()[0].pos_g;
+        f32 max_disp_xy = 0.0f;
+        int moving_steps = 0;
+        for (int step = 0; step < 100; ++step) {
+            if ((step % 8) == 0) {
+                match.emit_ai_sound(&col, ai::SoundEvent{
+                    {200.0f, -240.0f, 36.0f}, 0, world::kCsTeamNone, ai::SoundKind::FootstepRun, 760.0f, 0.0f
+                });
+            }
+            world::CsMatchEvents ev{};
+            // Keep player out of direct sight so bot navigates & responds to audio without combat strafe
+            match.step_bots(col, {0.0f, 220.0f, 36.0f}, {0.0f, 220.0f, 64.0f}, world::kCsTeamNone, false, false, 0.05f, ev);
+            const Vec3 cur = match.bots()[0].pos_g;
+            const f32 disp = std::hypot(cur.x - start_pos.x, cur.y - start_pos.y);
+            max_disp_xy = std::max(max_disp_xy, disp);
+            if (std::hypot(match.bots()[0].vel_g.x, match.bots()[0].vel_g.y) > 40.0f) {
+                ++moving_steps;
+            }
+        }
+        expect(max_disp_xy > 150.0f && moving_steps >= 45,
+               "v0.10.3: Geared HL1 DM bot continuously traverses arena (>150u) without ambush-freezing or oscillating in place");
+    }
+}
+
 void run_ai_bots_tests() {
     test_v0100_shared_ai_core();
     test_v0100_phase3_bot_adapters();
@@ -1853,4 +1962,5 @@ void run_ai_bots_tests() {
     test_v0103_bot_scavenging_and_confidence();
     test_v0103_bot_crouching_and_vents();
     test_v0103_ai_debug_studio();
+    test_v0103_hl1_cs_split_and_bot_traversal();
 }

@@ -70,8 +70,10 @@ u32 Engine::set_game_folder(const std::filesystem::path& folder_path) {
     game_dir_ = resolved.filename().string();
 
     mod_manifest_ = formats::detect_mod_manifest(resolved);
-    cs_match_.set_deathmatch_mode(false);
-    cs_match_.set_bounty_coalition_enabled(mod_manifest_.kind == formats::ModKind::HalfLife);
+    const bool is_hl_ffa = (mod_manifest_.kind != formats::ModKind::CounterStrike) &&
+                           !is_hl1_campaign_map(world_info_.map_name);
+    cs_match_.set_deathmatch_mode(is_hl_ffa);
+    cs_match_.set_bounty_coalition_enabled(mod_manifest_.kind == formats::ModKind::HalfLife && is_hl_ffa);
 
     vfs_.clear_mounts();
     vfs_.mount_directory(resolved, 10);

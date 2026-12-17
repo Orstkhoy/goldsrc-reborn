@@ -236,6 +236,7 @@ public:
     void ai_debug_studio_cycle_bot(int delta) noexcept;
     void ai_debug_studio_cycle_cam() noexcept;
     [[nodiscard]] const ui::AiDebugStudioState& ai_debug_studio_state() const noexcept { return ai_studio_state_; }
+    [[nodiscard]] const std::vector<std::string>& last_hud_debug_lines() const noexcept { return last_hud_debug_lines_; }
     void send_chat_message(std::string_view text, bool team_only = false);
     void start_lan_scan(u16 port = net::kDefaultPort);
     void set_scoreboard_visible(bool visible) noexcept { scoreboard_open_ = visible; }
@@ -552,6 +553,7 @@ private:
     static constexpr f32 kKillFeedLifetimeS = 6.0f;
     static constexpr f32 kKillFeedFadeOutS = 1.2f;
     std::vector<std::string> chat_lines_;
+    std::vector<std::string> last_hud_debug_lines_;
     std::vector<std::string> kill_feed_;
     std::vector<TimedKillFeedEntry> kill_feed_entries_;
     std::vector<rhi::WorldVertexData> scratch_remote_verts_;
