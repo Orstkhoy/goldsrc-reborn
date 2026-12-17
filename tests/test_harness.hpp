@@ -8,6 +8,7 @@
 #include "gsr/core/math.hpp"
 #include "gsr/core/vfs.hpp"
 #include "gsr/formats/bsp30.hpp"
+#include "gsr/formats/goldsrc_aux.hpp"
 #include "gsr/formats/mdl10.hpp"
 #include "gsr/formats/spr.hpp"
 #include "gsr/formats/test_map_gen.hpp"

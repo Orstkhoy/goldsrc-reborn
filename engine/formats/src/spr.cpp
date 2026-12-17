@@ -1,5 +1,7 @@
 #include "gsr/formats/spr.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace gsr::formats {
@@ -14,6 +16,10 @@ T read_le(const u8* ptr) noexcept {
     T val{};
     std::memcpy(&val, ptr, sizeof(T));
     return val;
+}
+
+f32 sanitize_spr_f32(f32 v, f32 fallback = 0.0f) noexcept {
+    return std::isfinite(v) ? v : fallback;
 }
 
 } // namespace
@@ -35,15 +41,18 @@ Result<SprModel> parse_spr2(std::span<const u8> bytes) {
     if (raw_fmt < 0 || raw_fmt > 3) {
         return Error{"SPR texture format out of valid range"};
     }
-    out.tex_format  = static_cast<SprTexFormat>(raw_fmt);
+    out.tex_format      = static_cast<SprTexFormat>(raw_fmt);
+    out.bounding_radius = sanitize_spr_f32(read_le<f32>(bytes.data() + 16));
     const i32 raw_max_w = read_le<i32>(bytes.data() + 20);
     const i32 raw_max_h = read_le<i32>(bytes.data() + 24);
-    out.max_width   = static_cast<u32>(raw_max_w > 0 ? raw_max_w : 0);
-    out.max_height  = static_cast<u32>(raw_max_h > 0 ? raw_max_h : 0);
+    out.max_width       = static_cast<u32>(raw_max_w > 0 ? raw_max_w : 0);
+    out.max_height      = static_cast<u32>(raw_max_h > 0 ? raw_max_h : 0);
     const i32 num_frames = read_le<i32>(bytes.data() + 28);
     if (num_frames <= 0 || num_frames > 1024) {
         return Error{"SPR frame count out of valid range"};
     }
+    out.beam_length = sanitize_spr_f32(read_le<f32>(bytes.data() + 32));
+    out.sync_type   = read_le<i32>(bytes.data() + 36);
 
     std::size_t cursor = kSprHeaderSize;
     const u16 pal_count = read_le<u16>(bytes.data() + cursor);
@@ -118,6 +127,7 @@ Result<SprModel> parse_spr2(std::span<const u8> bytes) {
         return f;
     };
 
+    out.groups.reserve(static_cast<std::size_t>(num_frames));
     constexpr std::size_t kMaxTotalFrames = 1024u;
     for (i32 fi = 0; fi < num_frames; ++fi) {
         if (out.frames.size() >= kMaxTotalFrames) {
@@ -129,20 +139,24 @@ Result<SprModel> parse_spr2(std::span<const u8> bytes) {
         const i32 group = read_le<i32>(bytes.data() + cursor);
         cursor += 4;
         if (group == 0) {
+            const u32 first = static_cast<u32>(out.frames.size());
             auto fr = decode_single_frame();
             if (!fr) return fr.error();
             out.frames.push_back(std::move(fr).value());
+            out.groups.push_back(SprFrameGroup{SprGroupKind::Single, first, 1u, {}});
         } else if (group == 2) {
             // SPR_ANGLED: 8 directional frames immediately following the group type.
             constexpr std::size_t kAngledFrameCount = 8u;
             if (kAngledFrameCount > kMaxTotalFrames - out.frames.size()) {
                 return Error{"SPR total frame count exceeds limit"};
             }
+            const u32 first = static_cast<u32>(out.frames.size());
             for (std::size_t ai = 0; ai < kAngledFrameCount; ++ai) {
                 auto fr = decode_single_frame();
                 if (!fr) return fr.error();
                 out.frames.push_back(std::move(fr).value());
             }
+            out.groups.push_back(SprFrameGroup{SprGroupKind::Angled8, first, 8u, {}});
         } else if (group == 1) {
             if (4u > bytes.size() - cursor) {
                 return Error{"SPR group sub-frame count truncated"};
@@ -159,12 +173,29 @@ Result<SprModel> parse_spr2(std::span<const u8> bytes) {
             if (usub > kMaxTotalFrames - out.frames.size()) {
                 return Error{"SPR total frame count exceeds limit"};
             }
+            std::vector<f32> intervals(usub);
+            f32 prev_t = 0.0f;
+            for (std::size_t si = 0; si < usub; ++si) {
+                const f32 raw_iv = sanitize_spr_f32(read_le<f32>(bytes.data() + cursor + si * 4u));
+                // GoldSrc dspriteinterval_t stores cumulative end timestamps; ensure strictly increasing > 0
+                const f32 next_t = (raw_iv > prev_t + 1e-4f) ? raw_iv : (prev_t + 0.1f);
+                intervals[si] = next_t;
+                prev_t = next_t;
+            }
             cursor += usub * 4u;
+
+            const u32 first = static_cast<u32>(out.frames.size());
             for (i32 si = 0; si < sub_count; ++si) {
                 auto fr = decode_single_frame();
                 if (!fr) return fr.error();
                 out.frames.push_back(std::move(fr).value());
             }
+            out.groups.push_back(SprFrameGroup{
+                SprGroupKind::AnimatedGroup,
+                first,
+                static_cast<u32>(sub_count),
+                std::move(intervals)
+            });
         } else {
             return Error{"SPR unknown frame group type"};
         }
@@ -174,6 +205,45 @@ Result<SprModel> parse_spr2(std::span<const u8> bytes) {
         return Error{"SPR contained no decodable frames"};
     }
     return out;
+}
+
+u32 select_spr2_frame(
+    const SprModel& spr,
+    u32 group_index,
+    f32 time_seconds,
+    f32 relative_yaw_deg
+) noexcept {
+    if (spr.frames.empty()) {
+        return 0u;
+    }
+    if (spr.groups.empty()) {
+        return group_index % static_cast<u32>(spr.frames.size());
+    }
+    const SprFrameGroup& grp = spr.groups[group_index % static_cast<u32>(spr.groups.size())];
+    if (grp.frame_count <= 1u) {
+        return std::min<u32>(grp.first_frame, static_cast<u32>(spr.frames.size() - 1u));
+    }
+    if (grp.kind == SprGroupKind::Angled8) {
+        f32 deg = std::isfinite(relative_yaw_deg) ? std::fmod(relative_yaw_deg, 360.0f) : 0.0f;
+        if (deg < 0.0f) deg += 360.0f;
+        const u32 sector = static_cast<u32>(std::floor((deg + 22.5f) / 45.0f)) & 7u;
+        return std::min<u32>(grp.first_frame + sector, static_cast<u32>(spr.frames.size() - 1u));
+    }
+    if (grp.kind == SprGroupKind::AnimatedGroup && !grp.intervals.empty()) {
+        const f32 full_cycle = grp.intervals.back();
+        if (full_cycle > 1e-5f && std::isfinite(time_seconds)) {
+            f32 t = std::fmod(std::max(0.0f, time_seconds), full_cycle);
+            for (std::size_t i = 0; i < grp.intervals.size(); ++i) {
+                if (t < grp.intervals[i]) {
+                    return std::min<u32>(grp.first_frame + static_cast<u32>(i),
+                                         static_cast<u32>(spr.frames.size() - 1u));
+                }
+            }
+        }
+        return std::min<u32>(grp.first_frame + grp.frame_count - 1u,
+                             static_cast<u32>(spr.frames.size() - 1u));
+    }
+    return std::min<u32>(grp.first_frame, static_cast<u32>(spr.frames.size() - 1u));
 }
 
 } // namespace gsr::formats

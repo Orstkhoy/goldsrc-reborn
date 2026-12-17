@@ -318,6 +318,19 @@ bool is_liquid_texture(const std::string& lower_name) {
     return !lower_name.empty() && (lower_name[0] == '!' || lower_name[0] == '*');
 }
 
+u32 hash_face_tile_seed(Vec3 center_goldsrc, std::size_t face_idx) noexcept {
+    u32 h = 2166136261u;
+    auto mix = [&](u32 v) {
+        h ^= v;
+        h *= 16777619u;
+    };
+    mix(static_cast<u32>(static_cast<i32>(std::floor(center_goldsrc.x / 64.0f))));
+    mix(static_cast<u32>(static_cast<i32>(std::floor(center_goldsrc.y / 64.0f))));
+    mix(static_cast<u32>(static_cast<i32>(std::floor(center_goldsrc.z / 64.0f))));
+    mix(static_cast<u32>(face_idx));
+    return h;
+}
+
 DecodedTexture make_fallback_texture(const std::string& name, u32 width, u32 height) {
     DecodedTexture tex{};
     tex.name = name.empty() ? "missing" : name;
@@ -348,6 +361,44 @@ DecodedTexture make_fallback_texture(const std::string& name, u32 width, u32 hei
         }
     }
     return tex;
+}
+
+void write_padded_lightmap_block(
+    std::vector<u8>& atlas_rgba8,
+    u32 atlas_width,
+    u32 atlas_height,
+    u32 interior_x,
+    u32 interior_y,
+    u32 block_w,
+    u32 block_h,
+    const u8* rgb_src
+) noexcept {
+    if (block_w == 0u || block_h == 0u || rgb_src == nullptr || interior_x == 0u || interior_y == 0u) {
+        return;
+    }
+    const u32 px = interior_x - 1u;
+    const u32 py = interior_y - 1u;
+    const u32 padded_w = block_w + 2u;
+    const u32 padded_h = block_h + 2u;
+    if (px + padded_w > atlas_width || py + padded_h > atlas_height) {
+        return;
+    }
+    if (atlas_rgba8.size() < static_cast<std::size_t>(atlas_width) * atlas_height * 4u) {
+        return;
+    }
+
+    for (u32 y = 0; y < padded_h; ++y) {
+        const u32 sy = std::clamp<u32>(y > 0u ? y - 1u : 0u, 0u, block_h - 1u);
+        for (u32 x = 0; x < padded_w; ++x) {
+            const u32 sx = std::clamp<u32>(x > 0u ? x - 1u : 0u, 0u, block_w - 1u);
+            const std::size_t s_idx = (static_cast<std::size_t>(sy) * block_w + sx) * 3u;
+            const std::size_t d_idx = (static_cast<std::size_t>(py + y) * atlas_width + (px + x)) * 4u;
+            atlas_rgba8[d_idx + 0] = rgb_src[s_idx + 0];
+            atlas_rgba8[d_idx + 1] = rgb_src[s_idx + 1];
+            atlas_rgba8[d_idx + 2] = rgb_src[s_idx + 2];
+            atlas_rgba8[d_idx + 3] = 255u;
+        }
+    }
 }
 
 class LightmapAtlasPacker {
@@ -411,25 +462,9 @@ public:
         cursor_x_ += padded_w;
         shelf_h_ = std::max(shelf_h_, padded_h);
 
-        auto write_pixel = [&](u32 ax, u32 ay, u32 sx, u32 sy) {
-            const std::size_t s_idx = (static_cast<std::size_t>(sy) * block_w + sx) * 3u;
-            const std::size_t d_idx = (static_cast<std::size_t>(ay) * width_ + ax) * 4u;
-            rgba_[d_idx + 0] = rgb_src[s_idx + 0];
-            rgba_[d_idx + 1] = rgb_src[s_idx + 1];
-            rgba_[d_idx + 2] = rgb_src[s_idx + 2];
-            rgba_[d_idx + 3] = 255u;
-        };
-
-        for (u32 y = 0; y < padded_h; ++y) {
-            const u32 sy = std::clamp<u32>(y > 0u ? y - 1u : 0u, 0u, block_h - 1u);
-            for (u32 x = 0; x < padded_w; ++x) {
-                const u32 sx = std::clamp<u32>(x > 0u ? x - 1u : 0u, 0u, block_w - 1u);
-                write_pixel(px + x, py + y, sx, sy);
-            }
-        }
-
         out_x = px + 1u;
         out_y = py + 1u;
+        write_padded_lightmap_block(rgba_, width_, height_, out_x, out_y, block_w, block_h, rgb_src);
         return true;
     }
 
@@ -446,7 +481,290 @@ private:
     std::vector<u8> rgba_;
 };
 
+bool point_in_face_xy(const BspWorldMesh& world, u32 first_v, u16 count_v, f32 px, f32 py) noexcept {
+    if (count_v < 3u || static_cast<std::size_t>(first_v) + count_v > world.vertices.size()) {
+        return false;
+    }
+    bool inside = false;
+    for (u16 i = 0u, j = count_v - 1u; i < count_v; j = i++) {
+        const auto& vi = world.vertices[first_v + i];
+        const auto& vj = world.vertices[first_v + j];
+        const f32 xi = vi.pos[0];
+        const f32 yi = -vi.pos[2];
+        const f32 xj = vj.pos[0];
+        const f32 yj = -vj.pos[2];
+
+        const f32 ex = xj - xi;
+        const f32 ey = yj - yi;
+        const f32 len2 = ex * ex + ey * ey;
+        if (len2 > 1e-8f) {
+            const f32 t = std::clamp(((px - xi) * ex + (py - yi) * ey) / len2, 0.0f, 1.0f);
+            const f32 dx = px - (xi + t * ex);
+            const f32 dy = py - (yi + t * ey);
+            if (dx * dx + dy * dy <= 0.0625f) {
+                return true;
+            }
+        }
+        if (((yi > py) != (yj > py)) &&
+            (px < (xj - xi) * (py - yi) / (yj - yi) + xi)) {
+            inside = !inside;
+        }
+    }
+    return inside;
+}
+
 } // namespace
+
+std::string_view default_goldsrc_lightstyle_pattern(u32 style_index) noexcept {
+    static constexpr std::array<std::string_view, 12> kValveDefaultLightstyles = {
+        "m",                                                    // 0: normal
+        "mmnmmommommnonmmonqnmmo",                              // 1: FLICKER (first variety)
+        "abcdefghijklmnopqrstuvwxyzyxwvutsrqponmlkjihgfedcba",  // 2: SLOW STRONG PULSE
+        "mmmmmaaaaammmmmaaaaaabcdefgabcdefg",                   // 3: CANDLE (first variety)
+        "mamamamamama",                                         // 4: FAST STROBE
+        "jklmnopqrstuvwxyzyxwvutsrqponmlkj",                    // 5: GENTLE PULSE 1
+        "nmonqnmomnmomomno",                                    // 6: FLICKER (second variety)
+        "mmmaaaabcdefgmmmmaaaammmaamm",                         // 7: CANDLE (second variety)
+        "mmmaaammmaaammmabcdefaaaammmmabcdefmmmaaaa",           // 8: CANDLE (third variety)
+        "aaaaaaaazzzzzzzz",                                     // 9: SLOW STROBE (fourth variety)
+        "mmamammmmammamamaaamammma",                            // 10: FLUORESCENT FLICKER
+        "abcdefghijklmnopqrrqponmlkjihgfedcba"                  // 11: SLOW PULSE NOT FADE TO BLACK
+    };
+    if (style_index < kValveDefaultLightstyles.size()) {
+        return kValveDefaultLightstyles[style_index];
+    }
+    return "m";
+}
+
+f32 evaluate_goldsrc_lightstyle_scale(std::string_view pattern, f32 time_seconds) noexcept {
+    if (pattern.empty()) {
+        return 1.0f;
+    }
+    const f32 safe_t = std::isfinite(time_seconds) ? std::max(0.0f, time_seconds) : 0.0f;
+    const std::size_t frame = static_cast<std::size_t>(safe_t * 10.0f) % pattern.size();
+    char ch = pattern[frame];
+    if (ch >= 'A' && ch <= 'Z') {
+        ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    if (ch < 'a' || ch > 'z') {
+        return 1.0f;
+    }
+    return static_cast<f32>(ch - 'a') / 12.0f;
+}
+
+u32 resolve_bsp30_animated_texture(
+    std::span<const BspTextureAnimGroup> anims,
+    u32 base_texture_index,
+    f32 time_seconds,
+    u8 entity_frame_toggle,
+    u32 random_tile_seed
+) noexcept {
+    if (base_texture_index >= anims.size()) {
+        return base_texture_index;
+    }
+    const BspTextureAnimGroup& grp = anims[base_texture_index];
+    if (grp.is_random_tiled) {
+        if (!grp.primary_frames.empty()) {
+            return grp.primary_frames[random_tile_seed % grp.primary_frames.size()];
+        }
+        return base_texture_index;
+    }
+    const f32 safe_t = std::isfinite(time_seconds) ? std::max(0.0f, time_seconds) : 0.0f;
+    const std::size_t tick = static_cast<std::size_t>(safe_t * 5.0f); // GoldSrc 5 Hz brush texture clock
+    if ((entity_frame_toggle & 1u) != 0u && !grp.alt_frames.empty()) {
+        return grp.alt_frames[tick % grp.alt_frames.size()];
+    }
+    if (!grp.primary_frames.empty()) {
+        return grp.primary_frames[tick % grp.primary_frames.size()];
+    }
+    return base_texture_index;
+}
+
+u32 restage_bsp30_dynamic_lightmaps(
+    BspWorldMesh& world,
+    std::span<const f32> style_scales_64,
+    bool force_all_faces
+) {
+    if (world.lightmap_rgba8.empty() || world.raw_lighting_lump.empty() ||
+        world.lightmap_width == 0u || world.lightmap_height == 0u) {
+        return 0u;
+    }
+
+    auto style_scale = [&](u8 style) noexcept -> f32 {
+        if (style == 255u) return 0.0f;
+        if (style < style_scales_64.size()) {
+            const f32 s = style_scales_64[style];
+            return std::isfinite(s) ? std::max(0.0f, s) : 1.0f;
+        }
+        return 1.0f;
+    };
+
+    const bool style0_modified = (!style_scales_64.empty() && std::abs(style_scale(0u) - 1.0f) > 1e-4f);
+    std::vector<u8> scratch_rgb;
+    u32 updated_count = 0u;
+
+    for (const BspFaceLightRecord& rec : world.face_light_records) {
+        if (rec.active_layers == 0u || rec.lm_w == 0u || rec.lm_h == 0u || rec.is_special) {
+            continue;
+        }
+        if (!force_all_faces && !style0_modified && !rec.has_dynamic_style) {
+            continue;
+        }
+
+        const std::size_t lm_bytes = static_cast<std::size_t>(rec.lm_w) * static_cast<std::size_t>(rec.lm_h) * 3u;
+        const std::size_t total_needed = static_cast<std::size_t>(rec.raw_light_ofs)
+                                         + static_cast<std::size_t>(rec.active_layers) * lm_bytes;
+        if (total_needed > world.raw_lighting_lump.size()) {
+            continue;
+        }
+
+        scratch_rgb.assign(lm_bytes, 0u);
+        for (std::size_t px = 0; px < lm_bytes; ++px) {
+            f32 acc = 0.0f;
+            for (u8 layer = 0; layer < rec.active_layers; ++layer) {
+                const u8 raw_val = world.raw_lighting_lump[static_cast<std::size_t>(rec.raw_light_ofs)
+                                                           + static_cast<std::size_t>(layer) * lm_bytes + px];
+                acc += static_cast<f32>(raw_val) * style_scale(rec.styles[layer]);
+            }
+            scratch_rgb[px] = static_cast<u8>(std::clamp(std::lround(acc), 0l, 255l));
+        }
+
+        write_padded_lightmap_block(
+            world.lightmap_rgba8,
+            world.lightmap_width,
+            world.lightmap_height,
+            rec.atlas_x,
+            rec.atlas_y,
+            rec.lm_w,
+            rec.lm_h,
+            scratch_rgb.data()
+        );
+        ++updated_count;
+    }
+    return updated_count;
+}
+
+BspLightPointSample sample_bsp30_light_point_goldsrc(
+    const BspWorldMesh& world,
+    Vec3 point_goldsrc,
+    std::span<const f32> style_scales_64
+) noexcept {
+    BspLightPointSample result{};
+    if (!std::isfinite(point_goldsrc.x) || !std::isfinite(point_goldsrc.y) || !std::isfinite(point_goldsrc.z)) {
+        return result;
+    }
+
+    auto style_scale = [&](u8 style) noexcept -> f32 {
+        if (style == 255u) return 0.0f;
+        if (style < style_scales_64.size()) {
+            const f32 s = style_scales_64[style];
+            return std::isfinite(s) ? std::max(0.0f, s) : 1.0f;
+        }
+        return 1.0f;
+    };
+
+    const f32 px = point_goldsrc.x;
+    const f32 py = point_goldsrc.y;
+    const f32 z_top = point_goldsrc.z + 8.0f;
+    const f32 z_bot = point_goldsrc.z - 2048.0f;
+    f32 best_z = z_bot - 1.0f;
+    const BspFaceLightRecord* best_rec = nullptr;
+
+    for (const BspFaceLightRecord& rec : world.face_light_records) {
+        if (rec.submodel_index != 0u || rec.vertex_count < 3u) {
+            continue;
+        }
+        if (rec.plane_normal_goldsrc.z <= 0.05f) {
+            continue;
+        }
+        if (px < rec.mins_goldsrc.x - 0.5f || px > rec.maxs_goldsrc.x + 0.5f ||
+            py < rec.mins_goldsrc.y - 0.5f || py > rec.maxs_goldsrc.y + 0.5f ||
+            rec.mins_goldsrc.z > z_top) {
+            continue;
+        }
+        const f32 pz = (rec.plane_dist_goldsrc
+                        - rec.plane_normal_goldsrc.x * px
+                        - rec.plane_normal_goldsrc.y * py) / rec.plane_normal_goldsrc.z;
+        if (!std::isfinite(pz) || pz > z_top || pz < z_bot || pz <= best_z) {
+            continue;
+        }
+        if (!point_in_face_xy(world, rec.first_vertex, rec.vertex_count, px, py)) {
+            continue;
+        }
+        best_z = pz;
+        best_rec = &rec;
+    }
+
+    if (best_rec == nullptr) {
+        if (world.has_lighting_data) {
+            result.ambient_rgb = {0.35f, 0.35f, 0.35f};
+        }
+        return result;
+    }
+
+    result.hit_floor = true;
+    result.floor_z_goldsrc = best_z;
+    result.floor_normal_goldsrc = best_rec->plane_normal_goldsrc;
+    result.hit_face_index = static_cast<i32>(best_rec->face_index);
+
+    if (best_rec->is_special) {
+        result.ambient_rgb = {1.0f, 1.0f, 1.0f};
+        return result;
+    }
+    if (best_rec->active_layers == 0u || best_rec->lm_w == 0u || best_rec->lm_h == 0u ||
+        world.raw_lighting_lump.empty()) {
+        result.ambient_rgb = world.has_lighting_data ? Vec3{0.02f, 0.02f, 0.02f} : Vec3{1.0f, 1.0f, 1.0f};
+        return result;
+    }
+
+    const std::size_t lm_w = best_rec->lm_w;
+    const std::size_t lm_h = best_rec->lm_h;
+    const std::size_t lm_bytes = lm_w * lm_h * 3u;
+    if (static_cast<std::size_t>(best_rec->raw_light_ofs)
+        + static_cast<std::size_t>(best_rec->active_layers) * lm_bytes > world.raw_lighting_lump.size()) {
+        return result;
+    }
+
+    const f32 s = px * best_rec->s_vec[0] + py * best_rec->s_vec[1] + best_z * best_rec->s_vec[2] + best_rec->s_vec[3];
+    const f32 t = px * best_rec->t_vec[0] + py * best_rec->t_vec[1] + best_z * best_rec->t_vec[2] + best_rec->t_vec[3];
+    const f32 ls = std::clamp((s / 16.0f) - static_cast<f32>(best_rec->bmin_s), 0.0f, static_cast<f32>(lm_w - 1u));
+    const f32 lt = std::clamp((t / 16.0f) - static_cast<f32>(best_rec->bmin_t), 0.0f, static_cast<f32>(lm_h - 1u));
+
+    const std::size_t x0 = static_cast<std::size_t>(std::floor(ls));
+    const std::size_t y0 = static_cast<std::size_t>(std::floor(lt));
+    const std::size_t x1 = std::min(x0 + 1u, lm_w - 1u);
+    const std::size_t y1 = std::min(y0 + 1u, lm_h - 1u);
+    const f32 fx = std::clamp(ls - static_cast<f32>(x0), 0.0f, 1.0f);
+    const f32 fy = std::clamp(lt - static_cast<f32>(y0), 0.0f, 1.0f);
+    const f32 w00 = (1.0f - fx) * (1.0f - fy);
+    const f32 w10 = fx * (1.0f - fy);
+    const f32 w01 = (1.0f - fx) * fy;
+    const f32 w11 = fx * fy;
+
+    Vec3 rgb{0.0f, 0.0f, 0.0f};
+    for (u8 layer = 0; layer < best_rec->active_layers; ++layer) {
+        const f32 sc = style_scale(best_rec->styles[layer]) / 255.0f;
+        if (sc <= 0.0f) continue;
+        const u8* base = world.raw_lighting_lump.data()
+                         + static_cast<std::size_t>(best_rec->raw_light_ofs)
+                         + static_cast<std::size_t>(layer) * lm_bytes;
+        const u8* p00 = base + (y0 * lm_w + x0) * 3u;
+        const u8* p10 = base + (y0 * lm_w + x1) * 3u;
+        const u8* p01 = base + (y1 * lm_w + x0) * 3u;
+        const u8* p11 = base + (y1 * lm_w + x1) * 3u;
+
+        rgb.x += (w00 * p00[0] + w10 * p10[0] + w01 * p01[0] + w11 * p11[0]) * sc;
+        rgb.y += (w00 * p00[1] + w10 * p10[1] + w01 * p01[1] + w11 * p11[1]) * sc;
+        rgb.z += (w00 * p00[2] + w10 * p10[2] + w01 * p01[2] + w11 * p11[2]) * sc;
+    }
+
+    result.ambient_rgb = {
+        std::clamp(rgb.x, 0.0f, 2.0f),
+        std::clamp(rgb.y, 0.0f, 2.0f),
+        std::clamp(rgb.z, 0.0f, 2.0f)
+    };
+    return result;
+}
 
 Result<BspHeader> parse_bsp30_header(std::span<const u8> bytes) {
     constexpr std::size_t kHeaderSize = sizeof(i32) + kBspLumpCount * sizeof(i32) * 2;
@@ -606,7 +924,8 @@ Result<BspWorldMesh> build_bsp30_world(
                         cls == "func_bomb_target" ||
                         cls == "func_hostage_rescue" ||
                         cls == "func_escapezone" ||
-                        cls == "func_vip_safetyzone") {
+                        cls == "func_vip_safetyzone" ||
+                        cls == "func_traincontrols") {
                         submodel_hidden[mod_idx] = true;
                     }
                     if (const auto org_it = ent.kv.find("origin"); org_it != ent.kv.end()) {
@@ -714,9 +1033,6 @@ Result<BspWorldMesh> build_bsp30_world(
                                 : true;
                             sp.alpha = 1.0f;
 
-                            // For kRenderNormal (rendermode == 0) keep alpha = 1.0 even when Hammer writes renderamt = 0.
-                            // For non-normal rendermodes parse renderamt/255; named sprites with renderamt <= 0 stay
-                            // registered as start_on=false so env_render or triggers can reveal them later.
                             bool skip_sprite = false;
                             if (rendermode != 0) {
                                 if (const auto amt_it = ent.kv.find("renderamt"); amt_it != ent.kv.end()) {
@@ -839,7 +1155,7 @@ Result<BspWorldMesh> build_bsp30_world(
         models[i].numfaces = read_le<i32>(p + 60);
     }
 
-    // 2b. Parse PVS Visibility Lumps (Nodes, Leaves, MarkSurfaces, Visibility)
+    // 2b. Parse PVS Visibility Lumps (Nodes, Leaves + bounds + ambient_level[4], MarkSurfaces, Visibility)
     const auto nodes_raw = lump_span(BspLumpType::Nodes);
     const auto leaves_raw = lump_span(BspLumpType::Leaves);
     const auto mark_raw = lump_span(BspLumpType::MarkSurfaces);
@@ -861,10 +1177,18 @@ Result<BspWorldMesh> build_bsp30_world(
     world.pvs.leaves.resize(leaf_count);
     for (std::size_t i = 0; i < leaf_count; ++i) {
         const u8* p = leaves_raw.data() + i * kBspLeafDiskSize;
-        world.pvs.leaves[i].contents = read_le<i32>(p + 0);
-        world.pvs.leaves[i].vis_ofs = read_le<i32>(p + 4);
-        world.pvs.leaves[i].first_marksurface = read_le<u16>(p + 20);
-        world.pvs.leaves[i].num_marksurfaces = read_le<u16>(p + 22);
+        auto& leaf = world.pvs.leaves[i];
+        leaf.contents = read_le<i32>(p + 0);
+        leaf.vis_ofs = read_le<i32>(p + 4);
+        leaf.mins_goldsrc[0] = read_le<i16>(p + 8);
+        leaf.mins_goldsrc[1] = read_le<i16>(p + 10);
+        leaf.mins_goldsrc[2] = read_le<i16>(p + 12);
+        leaf.maxs_goldsrc[0] = read_le<i16>(p + 14);
+        leaf.maxs_goldsrc[1] = read_le<i16>(p + 16);
+        leaf.maxs_goldsrc[2] = read_le<i16>(p + 18);
+        leaf.first_marksurface = read_le<u16>(p + 20);
+        leaf.num_marksurfaces = read_le<u16>(p + 22);
+        std::memcpy(leaf.ambient_level, p + 24, 4);
     }
     const std::size_t mark_count = mark_raw.size() / sizeof(u16);
     world.pvs.marksurfaces.resize(mark_count);
@@ -970,10 +1294,10 @@ Result<BspWorldMesh> build_bsp30_world(
         texture_liquid.push_back(false);
     }
 
-    // Build canonical GoldSrc toggleable texture pair maps: frame 0 -> +0..+9, frame 1 -> +a..+j (#45, #48).
-    // Works identically whether Hammer saved +0... or +a... on the brush face!
+    // Build GoldSrc texture animation sequences (`+0..+9`, `+a..+j`, `-0..-9`, `scroll*`) and canonical toggle maps.
     world.frame0_texture_indices.assign(world.textures.size(), -1);
     world.alt_texture_indices.assign(world.textures.size(), -1);
+    world.texture_anims.resize(world.textures.size());
     {
         std::unordered_map<std::string, u32> tex_by_lower;
         tex_by_lower.reserve(world.textures.size());
@@ -982,18 +1306,43 @@ Result<BspWorldMesh> build_bsp30_world(
         }
         for (u32 ti = 0; ti < static_cast<u32>(world.textures.size()); ++ti) {
             const std::string low = to_lower_ascii(world.textures[ti].name);
+            BspTextureAnimGroup& anim = world.texture_anims[ti];
+            anim.is_scrolling = (low.rfind("scroll", 0) == 0);
+
             if (low.size() >= 3 && low[0] == '+') {
                 const char ch = low[1];
                 const std::string suffix = low.substr(2);
-                if (ch >= '0' && ch <= '9') {
-                    if (const auto ait = tex_by_lower.find("+a" + suffix); ait != tex_by_lower.end()) {
-                        world.frame0_texture_indices[ti] = static_cast<i32>(ti);
-                        world.alt_texture_indices[ti] = static_cast<i32>(ait->second);
+                if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'j')) {
+                    for (char d = '0'; d <= '9'; ++d) {
+                        std::string cand = "+";
+                        cand.push_back(d);
+                        cand += suffix;
+                        if (const auto pit = tex_by_lower.find(cand); pit != tex_by_lower.end()) {
+                            anim.primary_frames.push_back(pit->second);
+                        }
                     }
-                } else if (ch >= 'a' && ch <= 'j') {
-                    if (const auto z_it = tex_by_lower.find("+0" + suffix); z_it != tex_by_lower.end()) {
-                        world.frame0_texture_indices[ti] = static_cast<i32>(z_it->second);
-                        world.alt_texture_indices[ti] = static_cast<i32>(ti);
+                    for (char a = 'a'; a <= 'j'; ++a) {
+                        std::string cand = "+";
+                        cand.push_back(a);
+                        cand += suffix;
+                        if (const auto ait = tex_by_lower.find(cand); ait != tex_by_lower.end()) {
+                            anim.alt_frames.push_back(ait->second);
+                        }
+                    }
+                    if (!anim.primary_frames.empty() && !anim.alt_frames.empty()) {
+                        world.frame0_texture_indices[ti] = static_cast<i32>(anim.primary_frames[0]);
+                        world.alt_texture_indices[ti] = static_cast<i32>(anim.alt_frames[0]);
+                    }
+                }
+            } else if (low.size() >= 3 && low[0] == '-' && (low[1] >= '0' && low[1] <= '9')) {
+                anim.is_random_tiled = true;
+                const std::string suffix = low.substr(2);
+                for (char d = '0'; d <= '9'; ++d) {
+                    std::string cand = "-";
+                    cand.push_back(d);
+                    cand += suffix;
+                    if (const auto rit = tex_by_lower.find(cand); rit != tex_by_lower.end()) {
+                        anim.primary_frames.push_back(rit->second);
                     }
                 }
             }
@@ -1001,10 +1350,14 @@ Result<BspWorldMesh> build_bsp30_world(
     }
     world.pvs.frame0_texture_indices = world.frame0_texture_indices;
     world.pvs.alt_texture_indices = world.alt_texture_indices;
+    world.pvs.texture_anims = world.texture_anims;
 
     // 4. Pack Lightmaps & Triangulate Visible Surfaces Grouped by Texture
     const auto light_lump = lump_span(BspLumpType::Lighting);
     const bool map_has_lightdata = !light_lump.empty();
+    world.has_lighting_data = map_has_lightdata;
+    world.raw_lighting_lump.assign(light_lump.begin(), light_lump.end());
+    world.face_light_records.reserve(faces.size());
     LightmapAtlasPacker lm_packer(2048u, 512u);
     std::vector<u8> combined_lm_scratch;
 
@@ -1059,6 +1412,9 @@ Result<BspWorldMesh> build_bsp30_world(
             std::vector<Vec3> poly;
             local_poly.reserve(static_cast<std::size_t>(face.numedges));
             poly.reserve(static_cast<std::size_t>(face.numedges));
+            Vec3 face_mins{std::numeric_limits<f32>::max(), std::numeric_limits<f32>::max(), std::numeric_limits<f32>::max()};
+            Vec3 face_maxs{std::numeric_limits<f32>::lowest(), std::numeric_limits<f32>::lowest(), std::numeric_limits<f32>::lowest()};
+            Vec3 face_center_g{};
             bool face_ok = true;
             for (i32 ei = 0; ei < face.numedges; ++ei) {
                 const std::size_t se_idx = static_cast<std::size_t>(face.firstedge) + static_cast<std::size_t>(ei);
@@ -1086,15 +1442,27 @@ Result<BspWorldMesh> build_bsp30_world(
                 }
                 local_poly.push_back(v);
                 poly.push_back(p_world);
+                face_mins.x = std::min(face_mins.x, p_world.x);
+                face_mins.y = std::min(face_mins.y, p_world.y);
+                face_mins.z = std::min(face_mins.z, p_world.z);
+                face_maxs.x = std::max(face_maxs.x, p_world.x);
+                face_maxs.y = std::max(face_maxs.y, p_world.y);
+                face_maxs.z = std::max(face_maxs.z, p_world.z);
+                face_center_g.x += p_world.x;
+                face_center_g.y += p_world.y;
+                face_center_g.z += p_world.z;
             }
             if (!face_ok || poly.size() < 3) continue;
+            const f32 inv_poly_n = 1.0f / static_cast<f32>(poly.size());
+            face_center_g.x *= inv_poly_n;
+            face_center_g.y *= inv_poly_n;
+            face_center_g.z *= inv_poly_n;
 
             const DecodedTexture& tex = world.textures[tex_idx];
             const f32 inv_tw = 1.0f / static_cast<f32>(std::max<u32>(tex.width, 1u));
             const f32 inv_th = 1.0f / static_cast<f32>(std::max<u32>(tex.height, 1u));
 
             // Compute raw s,t texture coords and face extents in f64 on exact local BSP vertices
-            // (eliminates f32 (v + offset) - offset precision drift on brush submodels, #33).
             std::vector<f64> raw_s(poly.size());
             std::vector<f64> raw_t(poly.size());
             f64 min_s = std::numeric_limits<f64>::max();
@@ -1188,10 +1556,15 @@ Result<BspWorldMesh> build_bsp30_world(
                 }
             }
 
-            // Face plane normal converted to Y-up
+            // Face plane normal & signed distance in GoldSrc world space, plus normal converted to Y-up
             Vec3 gn = planes[face.planenum].normal;
+            f32 gdist = planes[face.planenum].dist;
             if (face.side != 0) {
                 gn = {-gn.x, -gn.y, -gn.z};
+                gdist = -gdist;
+            }
+            if (is_submodel) {
+                gdist += math::dot(gn, offset_goldsrc);
             }
             const Vec3 yn = sanitize_vec3(math::normalize(goldsrc_to_yup(gn)), {0.0f, 1.0f, 0.0f});
 
@@ -1204,9 +1577,6 @@ Result<BspWorldMesh> build_bsp30_world(
                 surface_flag = 10.0f + static_cast<f32>(face.styles[0]);
             }
 
-            // In lit GoldSrc maps, opaque non-special faces with lightofs < 0 or styles[0] == 255
-            // were optimized out by hlrad because they receive zero illumination -> sample black (8.5, 2.5),
-            // NEVER fullbright white (2.5, 2.5)! Unlit maps / translucent glass / special faces keep white (#33).
             const bool shadowed_unlit_face = map_has_lightdata && !is_special && (blend_mode == 0u) &&
                                              (face.lightofs < 0 || face.styles[0] == 255u);
             const f32 fallback_px_u = shadowed_unlit_face ? 8.5f : 2.5f;
@@ -1215,7 +1585,6 @@ Result<BspWorldMesh> build_bsp30_world(
             const u32 base_vert = static_cast<u32>(world.vertices.size());
             for (std::size_t k = 0; k < poly.size(); ++k) {
                 const Vec3 yp = goldsrc_to_yup(poly[k]);
-                // Store atlas texel coordinates; normalized to [0, 1] after dynamic atlas height finalizes.
                 f32 lm_px_u = fallback_px_u;
                 f32 lm_px_v = fallback_px_v;
                 if (has_lightmap) {
@@ -1242,9 +1611,40 @@ Result<BspWorldMesh> build_bsp30_world(
                 });
             }
 
-            // Determine triangle fan winding via full-polygon Newell normal so faces with colinear
-            // T-junction vertices along poly[0..2] never get mis-classified and back-face culled!
-            // Subtract local origin poly[0] to prevent catastrophic cancellation at ±4096.
+            // Record separated 4-layer dynamic lightstyle & R_LightPoint floor metadata
+            {
+                BspFaceLightRecord rec{};
+                rec.face_index = static_cast<u32>(fi);
+                rec.submodel_index = submodel_index;
+                rec.first_vertex = base_vert;
+                rec.vertex_count = static_cast<u16>(std::min<std::size_t>(poly.size(), 65535u));
+                rec.is_special = is_special;
+                rec.plane_normal_goldsrc = gn;
+                rec.plane_dist_goldsrc = gdist;
+                rec.mins_goldsrc = face_mins;
+                rec.maxs_goldsrc = face_maxs;
+                std::memcpy(rec.s_vec, ti.s_vec, sizeof(rec.s_vec));
+                std::memcpy(rec.t_vec, ti.t_vec, sizeof(rec.t_vec));
+                if (has_lightmap && active_style_layers > 0u) {
+                    rec.atlas_x = static_cast<u16>(atlas_x);
+                    rec.atlas_y = static_cast<u16>(atlas_y);
+                    rec.lm_w = static_cast<u16>(lm_w);
+                    rec.lm_h = static_cast<u16>(lm_h);
+                    rec.active_layers = static_cast<u8>(active_style_layers);
+                    rec.raw_light_ofs = static_cast<u32>(face.lightofs);
+                    rec.bmin_s = static_cast<i32>(bmin_s);
+                    rec.bmin_t = static_cast<i32>(bmin_t);
+                    std::memcpy(rec.styles, face.styles, 4);
+                    for (u32 s = 0u; s < active_style_layers; ++s) {
+                        if (face.styles[s] >= 1u && face.styles[s] < kMaxGoldSrcLightstyles) {
+                            rec.has_dynamic_style = true;
+                        }
+                    }
+                }
+                world.face_light_records.push_back(rec);
+            }
+
+            // Determine triangle fan winding via full-polygon Newell normal
             const Vec3 origin_y = goldsrc_to_yup(poly[0]);
             Vec3 poly_n{0.0f, 0.0f, 0.0f};
             for (std::size_t k = 0; k < poly.size(); ++k) {
@@ -1261,10 +1661,17 @@ Result<BspWorldMesh> build_bsp30_world(
             const bool is_toggleable_sub = (submodel_index > 0u &&
                                             tex_idx < world.alt_texture_indices.size() &&
                                             world.alt_texture_indices[tex_idx] >= 0);
-            const u32 eff_tex_idx = (is_toggleable_sub && tex_idx < world.frame0_texture_indices.size() &&
-                                     world.frame0_texture_indices[tex_idx] >= 0)
+            u32 eff_tex_idx = (is_toggleable_sub && tex_idx < world.frame0_texture_indices.size() &&
+                               world.frame0_texture_indices[tex_idx] >= 0)
                 ? static_cast<u32>(world.frame0_texture_indices[tex_idx])
                 : tex_idx;
+            if (!is_toggleable_sub && tex_idx < world.texture_anims.size() &&
+                world.texture_anims[tex_idx].is_random_tiled &&
+                !world.texture_anims[tex_idx].primary_frames.empty()) {
+                const u32 seed = hash_face_tile_seed(face_center_g, fi);
+                eff_tex_idx = resolve_bsp30_animated_texture(world.texture_anims, tex_idx, 0.0f, 0u, seed);
+            }
+
             std::vector<u32>* bucket_ptr = (blend_mode == 0u && force_alpha_cutout && !tex.alpha_masked)
                                                ? &alpha_cutout_indices_by_texture[eff_tex_idx]
                                                : &indices_by_texture[eff_tex_idx];
@@ -1327,10 +1734,10 @@ Result<BspWorldMesh> build_bsp30_world(
             }
             if (fi < world.pvs.face_spans.size()) {
                 world.pvs.face_spans[fi] = BspFaceDrawSpan{
-                    tex_idx,
+                    is_toggleable_sub ? tex_idx : eff_tex_idx,
                     pvs_first,
                     static_cast<u32>(world.pvs.face_indices.size()) - pvs_first,
-                    texture_sky[tex_idx],
+                    texture_sky[eff_tex_idx],
                     is_submodel || (blend_mode != 0u),
                     tex.alpha_masked || force_alpha_cutout,
                     blend_mode,
@@ -1346,7 +1753,7 @@ Result<BspWorldMesh> build_bsp30_world(
         // Model 0 is the main static worldspawn geometry
         process_face_range(models[0].firstface, models[0].numfaces, {0.0f, 0.0f, 0.0f}, false);
 
-        // Brush submodels (*1..*N): record vertex spans & bounds for WorldSimulation (doors/buttons/plats/ladders/triggers)
+        // Brush submodels (*1..*N): record vertex spans & bounds for WorldSimulation
         for (std::size_t m = 1; m < models.size(); ++m) {
             const u32 mid = static_cast<u32>(m);
             Vec3 org = models[m].origin;
@@ -1558,7 +1965,8 @@ std::vector<u8> BspPvsData::decompress_pvs(i32 leaf_index) const {
 bool BspPvsData::build_visible_geometry(
     i32 leaf_index,
     std::vector<u32>& out_indices,
-    std::vector<BspDrawBatch>& out_batches
+    std::vector<BspDrawBatch>& out_batches,
+    f32 anim_time_seconds
 ) const {
     if (!valid() || leaf_index <= 0 || static_cast<std::size_t>(leaf_index) >= leaves.size()) {
         return false;
@@ -1615,10 +2023,18 @@ bool BspPvsData::build_visible_geometry(
         const auto& span = face_spans[fi];
         if (span.index_count == 0 || span.texture_index >= texture_count) continue;
         u32 resolved_tex = span.texture_index;
+        u8 frame_toggle = 0u;
         if (span.submodel_index > 0u) {
             const auto fit = submodel_tex_frames.find(span.submodel_index);
-            const u8 frame = (fit != submodel_tex_frames.end()) ? fit->second : 0u;
-            if ((frame & 1u) != 0u) {
+            frame_toggle = (fit != submodel_tex_frames.end()) ? fit->second : 0u;
+        }
+        if (!texture_anims.empty() && resolved_tex < texture_anims.size() && !texture_anims[resolved_tex].is_random_tiled) {
+            const u32 anim_tex = resolve_bsp30_animated_texture(texture_anims, resolved_tex, anim_time_seconds, frame_toggle, 0u);
+            if (anim_tex < texture_count) {
+                resolved_tex = anim_tex;
+            }
+        } else if (span.submodel_index > 0u) {
+            if ((frame_toggle & 1u) != 0u) {
                 if (resolved_tex < alt_texture_indices.size() &&
                     alt_texture_indices[resolved_tex] >= 0 &&
                     static_cast<u32>(alt_texture_indices[resolved_tex]) < texture_count) {
