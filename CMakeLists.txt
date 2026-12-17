@@ -339,7 +339,6 @@ add_library(gsr_ui STATIC
     engine/ui/src/hud_renderer.cpp
     engine/ui/src/hud_menus.cpp
     engine/ui/src/multiplayer_dialogs.cpp
-    engine/ui/src/ai_debug_studio.cpp
 )
 target_include_directories(gsr_ui PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/ui/include

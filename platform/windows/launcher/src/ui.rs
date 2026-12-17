@@ -1,3 +1,4 @@
+use crate::ai_studio::AiStudioPanel;
 use crate::ffi::{self, LaunchOptions};
 use crate::profile::{BotProfileConfig, FavoriteServer, LauncherProfile};
 use crate::server_browser::{self, ServerEntry};
@@ -14,6 +15,7 @@ enum ActiveTab {
     PlayAndMods,
     Multiplayer,
     BotsAndAi,
+    AiStudio,
     GraphicsAndConfig,
     DiagnosticsAndLogs,
 }
@@ -45,10 +47,11 @@ pub struct LauncherApp {
     last_exit_code: Option<i32>,
     engine_rx: Option<Receiver<EngineTaskResult>>,
     browser_rx: Option<Receiver<Vec<ServerEntry>>>,
+    ai_studio: AiStudioPanel,
 }
 
 impl LauncherApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, start_in_ai_studio: bool) -> Self {
         theme::apply_theme(&cc.egui_ctx);
 
         let mut profile = LauncherProfile::load();
@@ -62,7 +65,11 @@ impl LauncherApp {
         let mut app = Self {
             profile,
             ffi_version,
-            active_tab: ActiveTab::PlayAndMods,
+            active_tab: if start_in_ai_studio {
+                ActiveTab::AiStudio
+            } else {
+                ActiveTab::PlayAndMods
+            },
             mods: Vec::new(),
             servers: Vec::new(),
             new_fav_name: String::new(),
@@ -73,6 +80,7 @@ impl LauncherApp {
             last_exit_code: None,
             engine_rx: None,
             browser_rx: None,
+            ai_studio: AiStudioPanel::new(),
         };
 
         app.rescan_mods();
@@ -427,6 +435,7 @@ impl LauncherApp {
                 (ActiveTab::PlayAndMods, "Play & Mods"),
                 (ActiveTab::Multiplayer, "Multiplayer"),
                 (ActiveTab::BotsAndAi, "Bots & AI"),
+                (ActiveTab::AiStudio, "AI Studio"),
                 (ActiveTab::GraphicsAndConfig, "Graphics & Config"),
                 (ActiveTab::DiagnosticsAndLogs, "Diagnostics & Logs"),
             ];
@@ -946,7 +955,20 @@ impl LauncherApp {
                             "Launching GoldSrc Reborn with Bots...",
                         );
                     }
+                    if ui.button("Launch & Inspect in AI Studio").clicked() {
+                        let opts = self.build_base_launch_options();
+                        self.spawn_engine_task(
+                            ctx,
+                            EngineTaskKind::DesktopLaunch,
+                            opts,
+                            "Launching GoldSrc Reborn + Rust AI Studio...",
+                        );
+                        self.active_tab = ActiveTab::AiStudio;
+                    }
                 });
+                if ui.button("Open AI Studio").clicked() {
+                    self.active_tab = ActiveTab::AiStudio;
+                }
 
                 if ui.button("Save Profile").clicked() {
                     match self.profile.save() {
@@ -1124,6 +1146,7 @@ impl LauncherApp {
 impl eframe::App for LauncherApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background_tasks();
+        self.ai_studio.render_detached_viewport_if_open(ctx);
 
         egui::TopBottomPanel::top("header_panel")
             .frame(
@@ -1180,6 +1203,24 @@ impl eframe::App for LauncherApp {
                 ActiveTab::PlayAndMods => self.render_play_and_mods(ui, ctx),
                 ActiveTab::Multiplayer => self.render_multiplayer(ui, ctx),
                 ActiveTab::BotsAndAi => self.render_bots_and_ai(ui, ctx),
+                ActiveTab::AiStudio => {
+                    if self.ai_studio.is_detached() {
+                        theme::card_frame(false).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.heading("Rust AI Debug Studio is Open in a Detached Window");
+                            ui.add_space(6.0);
+                            if ui.button("Dock AI Studio Back in Tab").clicked() {
+                                self.ai_studio.set_detached(false);
+                            }
+                        });
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("ai_studio_main_scroll")
+                            .show(ui, |ui| {
+                                self.ai_studio.render(ui, ctx, true);
+                            });
+                    }
+                }
                 ActiveTab::GraphicsAndConfig => self.render_graphics_and_config(ui, ctx),
                 ActiveTab::DiagnosticsAndLogs => self.render_diagnostics_and_logs(ui, ctx),
             });

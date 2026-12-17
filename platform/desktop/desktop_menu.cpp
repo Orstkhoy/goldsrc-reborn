@@ -1670,7 +1670,7 @@ std::string build_desktop_window_title(gsr::runtime::Engine& engine, int fps, bo
 
 bool is_gameplay_overlay_open(const gsr::runtime::Engine& engine) noexcept {
     return engine.is_buy_menu_open() || engine.is_team_menu_open() ||
-           engine.is_chat_input_open() || engine.is_ai_debug_studio_open();
+           engine.is_chat_input_open();
 }
 
 int team_menu_option_for_index(int idx) noexcept {

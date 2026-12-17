@@ -13,7 +13,7 @@
 #include "gsr/net/client.hpp"
 #include "gsr/net/friends.hpp"
 #include "gsr/net/server_list_store.hpp"
-#include "gsr/ui/ai_debug_studio.hpp"
+#include "gsr/runtime/engine_ffi.h"
 #include "gsr/ui/multiplayer_dialogs.hpp"
 #include "gsr/net/server.hpp"
 #include "gsr/physics/bsp_collision.hpp"
@@ -58,6 +58,13 @@ struct InstalledModInfo {
     std::string display_name;
     std::filesystem::path folder_path;
     std::size_t map_count = 0;
+};
+
+enum class AiStudioCamMode : u8 {
+    Player = 0,
+    BotFirstPerson = 1,
+    BotChase = 2,
+    FreeCam = 3
 };
 
 enum class SpectatorCamMode : u8 {
@@ -227,15 +234,24 @@ public:
     void cycle_spectator_cam_mode() noexcept;
     void cycle_spectator_target(int delta) noexcept;
 
-    // v0.10.3 Interactive AI Debug Studio (F4 / ai_debug_studio 1)
+    // v0.10.3 Rust AI Debug Studio C-ABI FFI & Loopback Telemetry Bridge (F4 / ai_debug_studio 1)
     void toggle_ai_debug_studio() noexcept;
     void set_ai_debug_studio_open(bool open) noexcept;
     [[nodiscard]] bool is_ai_debug_studio_open() const noexcept { return ai_studio_open_; }
-    void handle_ai_debug_studio_hover(f32 mx, f32 my) noexcept;
-    bool handle_ai_debug_studio_click(f32 mx, f32 my);
     void ai_debug_studio_cycle_bot(int delta) noexcept;
     void ai_debug_studio_cycle_cam() noexcept;
-    [[nodiscard]] const ui::AiDebugStudioState& ai_debug_studio_state() const noexcept { return ai_studio_state_; }
+    [[nodiscard]] AiStudioCamMode ai_debug_studio_cam_mode() const noexcept { return ai_studio_cam_mode_; }
+    [[nodiscard]] bool is_ai_debug_studio_paused() const noexcept { return ai_studio_paused_; }
+    [[nodiscard]] f32 ai_debug_studio_time_scale() const noexcept { return ai_studio_time_scale_; }
+    [[nodiscard]] u16 ai_debug_studio_udp_port() const noexcept { return ai_studio_udp_.local_port(); }
+    void export_ai_studio_snapshot(GsrAiStudioSnapshot& out_snap) const noexcept;
+    void read_cached_ai_studio_snapshot(GsrAiStudioSnapshot& out_snap) const noexcept;
+    void enqueue_ai_studio_command(const GsrAiStudioCommand& cmd);
+    void apply_ai_studio_command(const GsrAiStudioCommand& cmd);
+    static void register_active_ffi_instance(Engine* eng) noexcept;
+    static void unregister_active_ffi_instance(Engine* eng) noexcept;
+    [[nodiscard]] static int read_active_ai_studio_snapshot(GsrAiStudioSnapshot& out_snap) noexcept;
+    [[nodiscard]] static int dispatch_active_ai_studio_command(const GsrAiStudioCommand& cmd) noexcept;
     [[nodiscard]] const std::vector<std::string>& last_hud_debug_lines() const noexcept { return last_hud_debug_lines_; }
     void send_chat_message(std::string_view text, bool team_only = false);
     void start_lan_scan(u16 port = net::kDefaultPort);
@@ -355,7 +371,8 @@ private:
     void step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc);
     void step_sparks_and_decals(f32 dt);
     void update_ai_debug_studio_camera(const physics::MoveCommand& cmd, f32 raw_dt) noexcept;
-    void sync_ai_debug_studio_state();
+    void poll_ai_studio_bridge();
+    void refresh_ai_studio_cached_snapshot() noexcept;
     void trigger_screen_flash(f32 r, f32 g, f32 b, f32 a) noexcept;
     void apply_cs_match_events(const world::CsMatchEvents& ev);
     void tick_kill_feed(f32 dt) noexcept;
@@ -719,9 +736,11 @@ private:
 
     bool ai_studio_open_ = false;
     bool ai_studio_paused_ = false;
+    bool ai_studio_step_once_ = false;
     f32 ai_studio_time_scale_ = 1.0f;
+    f32 ai_studio_radar_range_u_ = 1024.0f;
     int ai_studio_bot_idx_ = 0;
-    ui::AiStudioCamMode ai_studio_cam_mode_ = ui::AiStudioCamMode::BotFirstPerson;
+    AiStudioCamMode ai_studio_cam_mode_ = AiStudioCamMode::Player;
     bool ai_studio_cam_active_ = false;
     Vec3 ai_studio_cam_eye_yup_{};
     f32 ai_studio_cam_yaw_ = 0.0f;
@@ -729,8 +748,10 @@ private:
     bool ai_studio_show_paths_ = true;
     bool ai_studio_show_nav_ = true;
     bool ai_studio_show_pickups_ = true;
-    bool ai_studio_show_radar_ = true;
-    ui::AiDebugStudioState ai_studio_state_{};
+    net::UdpSocket ai_studio_udp_;
+    mutable std::mutex ai_studio_ffi_mutex_;
+    GsrAiStudioSnapshot ai_studio_cached_snapshot_{};
+    std::vector<GsrAiStudioCommand> ai_studio_cmd_queue_;
 
     std::mutex asset_mutex_;
     std::unordered_map<std::string, formats::DecodedTexture> registered_wad_textures_;

@@ -15,6 +15,14 @@
 #include <system_error>
 #include <vector>
 
+static_assert(sizeof(GsrAiUtilityBar) == 40, "GsrAiUtilityBar ABI size drift");
+static_assert(sizeof(GsrAiWeaponSlot) == 44, "GsrAiWeaponSlot ABI size drift");
+static_assert(sizeof(GsrAiRadarEdge) == 20, "GsrAiRadarEdge ABI size drift");
+static_assert(sizeof(GsrAiRadarBlip) == 20, "GsrAiRadarBlip ABI size drift");
+static_assert(sizeof(GsrAiBotSummary) == 64, "GsrAiBotSummary ABI size drift");
+static_assert(sizeof(GsrAiStudioSnapshot) == 4592, "GsrAiStudioSnapshot ABI size drift");
+static_assert(sizeof(GsrAiStudioCommand) == 16, "GsrAiStudioCommand ABI size drift");
+
 #if !defined(__APPLE__)
 extern "C" int gsr_desktop_entry(int argc, char** argv);
 #endif
@@ -282,6 +290,20 @@ GSR_FFI_API int gsr_ffi_launch_desktop(const GsrLaunchOptions* opts, char* err_b
         return -2;
     }
 #endif
+}
+
+GSR_FFI_API int gsr_ffi_get_ai_studio_snapshot(GsrAiStudioSnapshot* out_snapshot) {
+    if (out_snapshot == nullptr) {
+        return -1;
+    }
+    return gsr::runtime::Engine::read_active_ai_studio_snapshot(*out_snapshot);
+}
+
+GSR_FFI_API int gsr_ffi_send_ai_studio_command(const GsrAiStudioCommand* cmd) {
+    if (cmd == nullptr) {
+        return -1;
+    }
+    return gsr::runtime::Engine::dispatch_active_ai_studio_command(*cmd);
 }
 
 } // extern "C"

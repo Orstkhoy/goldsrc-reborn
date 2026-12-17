@@ -2,6 +2,26 @@ use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
 use std::path::Path;
 
+pub const GSR_AI_STUDIO_SNAP_MAGIC: u32 = 0x4753_4153;
+pub const GSR_AI_STUDIO_CMD_MAGIC: u32 = 0x4753_4143;
+pub const GSR_AI_STUDIO_ABI_VERSION: u32 = 1;
+pub const GSR_AI_STUDIO_DEFAULT_PORT: u16 = 27099;
+
+pub const GSR_AI_CMD_POLL: u8 = 0;
+pub const GSR_AI_CMD_SET_STUDIO_ENABLED: u8 = 1;
+pub const GSR_AI_CMD_SELECT_BOT_SLOT: u8 = 2;
+pub const GSR_AI_CMD_CYCLE_BOT: u8 = 3;
+pub const GSR_AI_CMD_SET_CAM_MODE: u8 = 4;
+pub const GSR_AI_CMD_SET_SIM_PAUSED: u8 = 5;
+pub const GSR_AI_CMD_STEP_SINGLE_TICK: u8 = 6;
+pub const GSR_AI_CMD_SET_TIME_SCALE: u8 = 7;
+pub const GSR_AI_CMD_SET_BOTS_FROZEN: u8 = 8;
+pub const GSR_AI_CMD_SET_COALITION: u8 = 9;
+pub const GSR_AI_CMD_PING_SOUND: u8 = 10;
+pub const GSR_AI_CMD_SET_CONF_OVERRIDE: u8 = 11;
+pub const GSR_AI_CMD_SET_OVERLAY_FLAGS: u8 = 12;
+pub const GSR_AI_CMD_SET_RADAR_RANGE: u8 = 13;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct GsrLaunchOptions {
@@ -66,6 +86,280 @@ impl Default for GsrModInfo {
     }
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GsrAiUtilityBar {
+    pub score: f32,
+    pub active: u8,
+    pub reserved: [u8; 3],
+    pub label: [c_char; 32],
+}
+
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GsrAiWeaponSlot {
+    pub clip: i32,
+    pub reserve: i32,
+    pub active: u8,
+    pub reserved: [u8; 3],
+    pub name: [c_char; 32],
+}
+
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GsrAiRadarEdge {
+    pub ax: f32,
+    pub ay: f32,
+    pub bx: f32,
+    pub by: f32,
+    pub kind: u8,
+    pub reserved: [u8; 3],
+}
+
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GsrAiRadarBlip {
+    pub bot_slot: i32,
+    pub x: f32,
+    pub y: f32,
+    pub yaw_rad: f32,
+    pub kind: u8,
+    pub reserved: [u8; 3],
+}
+
+impl Default for GsrAiRadarBlip {
+    fn default() -> Self {
+        Self {
+            bot_slot: -1,
+            x: 0.0,
+            y: 0.0,
+            yaw_rad: 0.0,
+            kind: 0,
+            reserved: [0; 3],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GsrAiBotSummary {
+    pub bot_id: i32,
+    pub health: i32,
+    pub armor: i32,
+    pub confidence: f32,
+    pub team: u8,
+    pub alive: u8,
+    pub reserved: [u8; 2],
+    pub name: [c_char; 28],
+    pub intent: [c_char; 16],
+}
+
+impl Default for GsrAiBotSummary {
+    fn default() -> Self {
+        Self {
+            bot_id: -1,
+            health: 0,
+            armor: 0,
+            confidence: 0.0,
+            team: 0,
+            alive: 0,
+            reserved: [0; 2],
+            name: [0; 28],
+            intent: [0; 16],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GsrAiStudioSnapshot {
+    pub magic: u32,
+    pub abi_version: u32,
+    pub frame_index: u64,
+    pub engine_active: u8,
+    pub has_world: u8,
+    pub studio_enabled: u8,
+    pub game_mode: u8,
+    pub sim_paused: u8,
+    pub bots_frozen: u8,
+    pub coalition_active: u8,
+    pub cam_mode: u8,
+    pub show_3d_paths: u8,
+    pub show_3d_nav: u8,
+    pub show_3d_pickups: u8,
+    pub conf_override_active: u8,
+    pub enemy_visible: u8,
+    pub near_cover: u8,
+    pub crouch_ceiling: u8,
+    pub bot_alive: u8,
+    pub time_scale: f32,
+    pub radar_range_u: f32,
+    pub bounty_target_id: i32,
+    pub bot_count: i32,
+    pub selected_slot: i32,
+    pub bot_id: i32,
+    pub health: i32,
+    pub armor: i32,
+    pub speed_ups: f32,
+    pub yaw_deg: f32,
+    pub pitch_deg: f32,
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub pos_z: f32,
+    pub clip: i32,
+    pub reserve: i32,
+    pub conf_total: f32,
+    pub conf_vitals: f32,
+    pub conf_weapon: f32,
+    pub conf_allies: f32,
+    pub conf_terrain: f32,
+    pub conf_momentum: f32,
+    pub awareness_pct: f32,
+    pub nav_node_id: i32,
+    pub local_exposure: f32,
+    pub local_danger: f32,
+    pub path_wp_idx: i32,
+    pub path_wp_count: i32,
+    pub roster_count: u32,
+    pub inventory_count: u32,
+    pub utility_count: u32,
+    pub radar_edge_count: u32,
+    pub radar_blip_count: u32,
+    pub reserved_pad: u32,
+    pub map_name: [c_char; 64],
+    pub game_dir: [c_char; 32],
+    pub bot_name: [c_char; 32],
+    pub team_label: [c_char; 16],
+    pub intent_label: [c_char; 24],
+    pub stance_label: [c_char; 24],
+    pub active_weapon: [c_char; 32],
+    pub threat_summary: [c_char; 64],
+    pub hearing_summary: [c_char; 64],
+    pub coalition_summary: [c_char; 64],
+    pub pickup_goal_summary: [c_char; 64],
+    pub roster: [GsrAiBotSummary; 16],
+    pub inventory: [GsrAiWeaponSlot; 10],
+    pub utility_bars: [GsrAiUtilityBar; 6],
+    pub radar_edges: [GsrAiRadarEdge; 64],
+    pub radar_blips: [GsrAiRadarBlip; 48],
+}
+
+impl Default for GsrAiStudioSnapshot {
+    fn default() -> Self {
+        Self {
+            magic: 0,
+            abi_version: 0,
+            frame_index: 0,
+            engine_active: 0,
+            has_world: 0,
+            studio_enabled: 0,
+            game_mode: 0,
+            sim_paused: 0,
+            bots_frozen: 0,
+            coalition_active: 0,
+            cam_mode: 0,
+            show_3d_paths: 1,
+            show_3d_nav: 1,
+            show_3d_pickups: 1,
+            conf_override_active: 0,
+            enemy_visible: 0,
+            near_cover: 0,
+            crouch_ceiling: 0,
+            bot_alive: 0,
+            time_scale: 1.0,
+            radar_range_u: 1024.0,
+            bounty_target_id: -1,
+            bot_count: 0,
+            selected_slot: 0,
+            bot_id: -1,
+            health: 0,
+            armor: 0,
+            speed_ups: 0.0,
+            yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            pos_x: 0.0,
+            pos_y: 0.0,
+            pos_z: 0.0,
+            clip: 0,
+            reserve: 0,
+            conf_total: 0.0,
+            conf_vitals: 0.0,
+            conf_weapon: 0.0,
+            conf_allies: 0.0,
+            conf_terrain: 0.0,
+            conf_momentum: 0.0,
+            awareness_pct: 0.0,
+            nav_node_id: -1,
+            local_exposure: 0.0,
+            local_danger: 0.0,
+            path_wp_idx: 0,
+            path_wp_count: 0,
+            roster_count: 0,
+            inventory_count: 0,
+            utility_count: 0,
+            radar_edge_count: 0,
+            radar_blip_count: 0,
+            reserved_pad: 0,
+            map_name: [0; 64],
+            game_dir: [0; 32],
+            bot_name: [0; 32],
+            team_label: [0; 16],
+            intent_label: [0; 24],
+            stance_label: [0; 24],
+            active_weapon: [0; 32],
+            threat_summary: [0; 64],
+            hearing_summary: [0; 64],
+            coalition_summary: [0; 64],
+            pickup_goal_summary: [0; 64],
+            roster: [GsrAiBotSummary::default(); 16],
+            inventory: [GsrAiWeaponSlot::default(); 10],
+            utility_bars: [GsrAiUtilityBar::default(); 6],
+            radar_edges: [GsrAiRadarEdge::default(); 64],
+            radar_blips: [GsrAiRadarBlip::default(); 48],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GsrAiStudioCommand {
+    pub magic: u32,
+    pub kind: u8,
+    pub flag_val: u8,
+    pub reserved: u16,
+    pub int_arg: i32,
+    pub float_arg: f32,
+}
+
+impl Default for GsrAiStudioCommand {
+    fn default() -> Self {
+        Self {
+            magic: GSR_AI_STUDIO_CMD_MAGIC,
+            kind: GSR_AI_CMD_POLL,
+            flag_val: 0,
+            reserved: 0,
+            int_arg: 0,
+            float_arg: 0.0,
+        }
+    }
+}
+
+impl GsrAiStudioCommand {
+    pub fn new(kind: u8, flag_val: u8, int_arg: i32, float_arg: f32) -> Self {
+        Self {
+            magic: GSR_AI_STUDIO_CMD_MAGIC,
+            kind,
+            flag_val,
+            reserved: 0,
+            int_arg,
+            float_arg,
+        }
+    }
+}
+
 extern "C" {
     pub fn gsr_ffi_version() -> *const c_char;
     pub fn gsr_ffi_default_launch_options(out_opts: *mut GsrLaunchOptions);
@@ -80,6 +374,8 @@ extern "C" {
         err_buf: *mut c_char,
         err_cap: usize,
     ) -> c_int;
+    pub fn gsr_ffi_get_ai_studio_snapshot(out_snapshot: *mut GsrAiStudioSnapshot) -> c_int;
+    pub fn gsr_ffi_send_ai_studio_command(cmd: *const GsrAiStudioCommand) -> c_int;
 }
 
 #[derive(Debug, Clone)]
@@ -138,7 +434,7 @@ fn cstr_ptr_to_string(ptr: *const c_char) -> String {
         .into_owned()
 }
 
-fn fixed_buf_to_string(buf: &[c_char]) -> String {
+pub fn fixed_buf_to_string(buf: &[c_char]) -> String {
     let bytes: Vec<u8> = buf
         .iter()
         .take_while(|&&c| c != 0)
@@ -292,6 +588,14 @@ pub fn launch_desktop(options: &LaunchOptions) -> (i32, String) {
     (rc as i32, fixed_buf_to_string(&err_buf))
 }
 
+pub fn get_ai_studio_snapshot(out: &mut GsrAiStudioSnapshot) -> i32 {
+    unsafe { gsr_ffi_get_ai_studio_snapshot(out) as i32 }
+}
+
+pub fn send_ai_studio_command(cmd: &GsrAiStudioCommand) -> i32 {
+    unsafe { gsr_ffi_send_ai_studio_command(cmd) as i32 }
+}
+
 pub fn verify_abi_layout() -> Result<(), String> {
     let expected_opts_size = 8 * std::mem::size_of::<*const c_char>() + 8;
     let actual_opts_size = std::mem::size_of::<GsrLaunchOptions>();
@@ -306,6 +610,22 @@ pub fn verify_abi_layout() -> Result<(), String> {
         return Err(format!(
             "GsrModInfo size mismatch: got {actual_mod_size}, expected {expected_mod_size}"
         ));
+    }
+    let checks: &[(&str, usize, usize)] = &[
+        ("GsrAiUtilityBar", std::mem::size_of::<GsrAiUtilityBar>(), 40),
+        ("GsrAiWeaponSlot", std::mem::size_of::<GsrAiWeaponSlot>(), 44),
+        ("GsrAiRadarEdge", std::mem::size_of::<GsrAiRadarEdge>(), 20),
+        ("GsrAiRadarBlip", std::mem::size_of::<GsrAiRadarBlip>(), 20),
+        ("GsrAiBotSummary", std::mem::size_of::<GsrAiBotSummary>(), 64),
+        ("GsrAiStudioSnapshot", std::mem::size_of::<GsrAiStudioSnapshot>(), 4592),
+        ("GsrAiStudioCommand", std::mem::size_of::<GsrAiStudioCommand>(), 16),
+    ];
+    for &(name, actual, expected) in checks {
+        if actual != expected {
+            return Err(format!(
+                "{name} size mismatch: got {actual}, expected {expected}"
+            ));
+        }
     }
     Ok(())
 }

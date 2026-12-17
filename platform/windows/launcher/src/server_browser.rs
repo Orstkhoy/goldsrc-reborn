@@ -225,7 +225,7 @@ pub fn discover_lan_servers() -> Vec<ServerEntry> {
     }
 
     let mut servers: Vec<ServerEntry> = results.into_values().collect();
-    servers.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    servers.sort_by_key(|a| a.name.to_ascii_lowercase());
     servers
 }
 

@@ -267,6 +267,10 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     initialized_ = true;
     has_world_ = false;
     frame_index_ = 0;
+    if (!ai_studio_udp_.bind_loopback(static_cast<u16>(GSR_AI_STUDIO_DEFAULT_PORT))) {
+        (void)ai_studio_udp_.bind_loopback(0u);
+    }
+    register_active_ffi_instance(this);
 
     if (!config.server_library_path.empty()) {
         auto sr = load_server_library(config.server_library_path);
@@ -295,6 +299,7 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
         }
     }
 
+    refresh_ai_studio_cached_snapshot();
     return true;
 }
 
@@ -987,6 +992,13 @@ void Engine::shutdown() {
         return;
     }
 
+    unregister_active_ffi_instance(this);
+    ai_studio_udp_.close();
+    {
+        std::scoped_lock lock(ai_studio_ffi_mutex_);
+        std::memset(&ai_studio_cached_snapshot_, 0, sizeof(ai_studio_cached_snapshot_));
+        ai_studio_cmd_queue_.clear();
+    }
     lan_scanner_.stop();
     master_client_.stop();
     disconnect_multiplayer();
