@@ -1,10 +1,15 @@
 #pragma once
 
-#include "gsr/core/types.hpp"
+#include "gsr/world/world_simulation.hpp"
+#include "gsr/core/math.hpp"
 
+#include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 namespace gsr::world::sim_detail {
 
@@ -20,6 +25,105 @@ inline bool aabb_overlaps(Vec3 a_min, Vec3 a_max, Vec3 b_min, Vec3 b_max) noexce
     return a_min.x <= b_max.x && a_max.x >= b_min.x &&
            a_min.y <= b_max.y && a_max.y >= b_min.y &&
            a_min.z <= b_max.z && a_max.z >= b_min.z;
+}
+
+inline f32 get_kv_float(const std::unordered_map<std::string, std::string>& kv, const char* key, f32 fallback) {
+    const auto it = kv.find(key);
+    if (it == kv.end()) return fallback;
+    try {
+        return std::stof(it->second);
+    } catch (...) {
+        return fallback;
+    }
+}
+
+inline std::string get_kv_str(const std::unordered_map<std::string, std::string>& kv, const char* key) {
+    const auto it = kv.find(key);
+    return (it != kv.end()) ? it->second : std::string{};
+}
+
+inline bool parse_vec3(std::string_view s, Vec3& out) {
+    std::istringstream iss{std::string(s)};
+    return static_cast<bool>(iss >> out.x >> out.y >> out.z);
+}
+
+inline Vec3 movedir_from_angle(f32 angle_deg) noexcept {
+    if (std::abs(angle_deg - (-1.0f)) < 0.5f) return {0.0f, 0.0f, 1.0f};   // UP
+    if (std::abs(angle_deg - (-2.0f)) < 0.5f) return {0.0f, 0.0f, -1.0f};  // DOWN
+    const f32 rad = angle_deg * math::kPi / 180.0f;
+    return {std::cos(rad), std::sin(rad), 0.0f};
+}
+
+inline std::string strip_leading_bang(std::string s) {
+    if (!s.empty() && s[0] == '!') {
+        s.erase(0, 1);
+    }
+    return s;
+}
+
+inline Vec3 rot_axis_from_spawnflags(int flags) noexcept {
+    if ((flags & 64) != 0) return {1.0f, 0.0f, 0.0f};
+    if ((flags & 128) != 0) return {0.0f, 1.0f, 0.0f};
+    return {0.0f, 0.0f, 1.0f};
+}
+
+inline Vec3 parse_movedir_from_kv(const std::unordered_map<std::string, std::string>& kv) {
+    Vec3 ang_vec{};
+    const std::string angles_str = get_kv_str(kv, "angles");
+    const bool has_angles = !angles_str.empty() && parse_vec3(angles_str, ang_vec);
+    const bool angles_is_zero = has_angles &&
+        std::abs(ang_vec.x) < 1e-4f &&
+        std::abs(ang_vec.y) < 1e-4f &&
+        std::abs(ang_vec.z) < 1e-4f;
+    const bool has_angle_kv = (kv.find("angle") != kv.end());
+    if (has_angles && !(angles_is_zero && has_angle_kv)) {
+        const f32 pr = ang_vec.x * math::kPi / 180.0f;
+        const f32 yr = ang_vec.y * math::kPi / 180.0f;
+        const f32 cp = std::cos(pr);
+        return {cp * std::cos(yr), cp * std::sin(yr), -std::sin(pr)};
+    }
+    const f32 ang = get_kv_float(kv, "angle", 0.0f);
+    return movedir_from_angle(ang);
+}
+
+inline void parse_rendercolor(const std::unordered_map<std::string, std::string>& kv, u8& r, u8& g, u8& b) {
+    Vec3 col{};
+    if (parse_vec3(get_kv_str(kv, "rendercolor"), col)) {
+        r = static_cast<u8>(std::clamp(static_cast<int>(col.x), 0, 255));
+        g = static_cast<u8>(std::clamp(static_cast<int>(col.y), 0, 255));
+        b = static_cast<u8>(std::clamp(static_cast<int>(col.z), 0, 255));
+    }
+}
+
+inline bool try_map_pickup_classname(std::string_view cls, PickupEvent& out) {
+    if (cls == "item_healthkit") { out = {PickupKind::Health, WeaponId::Handgun9mm, 25}; return true; }
+    if (cls == "item_battery") { out = {PickupKind::Battery, WeaponId::Handgun9mm, 15}; return true; }
+    if (cls == "item_longjump") { out = {PickupKind::LongJump, WeaponId::Handgun9mm, 1}; return true; }
+    if (cls == "item_suit") { out = {PickupKind::Suit, WeaponId::Handgun9mm, 1}; return true; }
+    if (cls == "weapon_crowbar") { out = {PickupKind::Weapon, WeaponId::Crowbar, 0}; return true; }
+    if (cls == "weapon_9mmhandgun" || cls == "weapon_glock") { out = {PickupKind::Weapon, WeaponId::Handgun9mm, 17}; return true; }
+    if (cls == "weapon_357" || cls == "weapon_python") { out = {PickupKind::Weapon, WeaponId::Magnum357, 6}; return true; }
+    if (cls == "weapon_shotgun") { out = {PickupKind::Weapon, WeaponId::Shotgun, 8}; return true; }
+    if (cls == "weapon_9mmar" || cls == "weapon_mp5") { out = {PickupKind::Weapon, WeaponId::Mp5, 25}; return true; }
+    if (cls == "weapon_handgrenade") { out = {PickupKind::Weapon, WeaponId::HandGrenade, 5}; return true; }
+    if (cls == "weapon_satchel") { out = {PickupKind::Weapon, WeaponId::Satchel, 2}; return true; }
+    if (cls == "weapon_tripmine") { out = {PickupKind::Weapon, WeaponId::HandGrenade, 2}; return true; }
+    if (cls == "weapon_snark") { out = {PickupKind::Weapon, WeaponId::HandGrenade, 5}; return true; }
+    if (cls == "weapon_crossbow") { out = {PickupKind::Weapon, WeaponId::Crossbow, 5}; return true; }
+    if (cls == "weapon_rpg") { out = {PickupKind::Weapon, WeaponId::Rpg, 2}; return true; }
+    if (cls == "weapon_gauss") { out = {PickupKind::Weapon, WeaponId::Gauss, 20}; return true; }
+    if (cls == "weapon_egon") { out = {PickupKind::Weapon, WeaponId::Egon, 20}; return true; }
+    if (cls == "weapon_hornetgun") { out = {PickupKind::Weapon, WeaponId::Egon, 8}; return true; }
+    if (cls == "ammo_9mmclip" || cls == "ammo_glockclip") { out = {PickupKind::Ammo, WeaponId::Handgun9mm, 17}; return true; }
+    if (cls == "ammo_9mmbox" || cls == "ammo_9mmar" || cls == "ammo_mp5clip") { out = {PickupKind::Ammo, WeaponId::Mp5, 50}; return true; }
+    if (cls == "ammo_357") { out = {PickupKind::Ammo, WeaponId::Magnum357, 6}; return true; }
+    if (cls == "ammo_buckshot") { out = {PickupKind::Ammo, WeaponId::Shotgun, 12}; return true; }
+    if (cls == "ammo_argrenades" || cls == "ammo_mp5grenades") { out = {PickupKind::Mp5GrenadeAmmo, WeaponId::Mp5, 2}; return true; }
+    if (cls == "ammo_crossbow") { out = {PickupKind::Ammo, WeaponId::Crossbow, 5}; return true; }
+    if (cls == "ammo_rpgclip") { out = {PickupKind::Ammo, WeaponId::Rpg, 1}; return true; }
+    if (cls == "ammo_gaussclip") { out = {PickupKind::Ammo, WeaponId::Gauss, 20}; return true; }
+    if (cls == "ammo_egonclip") { out = {PickupKind::Ammo, WeaponId::Egon, 20}; return true; }
+    return false;
 }
 
 } // namespace gsr::world::sim_detail

@@ -618,6 +618,13 @@ private:
     [[nodiscard]] Vec3 entity_center_yup(const BrushEntity& ent) const noexcept;
     [[nodiscard]] i32 lookup_path_node(std::string_view name) const noexcept;
 
+    void load_brush_entity_from_world(
+        const formats::BspWorldMesh& mesh,
+        const formats::BspEntityData& ent,
+        const std::unordered_map<u32, const formats::BspSubmodelSpan*>& submodel_map,
+        i32& next_id
+    );
+
     struct ToggleSprite {
         std::string targetname;
         u32 sprite_index = 0;

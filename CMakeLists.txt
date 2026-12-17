@@ -211,8 +211,12 @@ endif()
 # ------------------------------------------------------------------------------
 add_library(gsr_formats STATIC
     engine/formats/src/bsp30.cpp
+    engine/formats/src/bsp30_parse.cpp
+    engine/formats/src/bsp30_lighting.cpp
+    engine/formats/src/bsp30_pvs.cpp
     engine/formats/src/wad3.cpp
     engine/formats/src/mdl10.cpp
+    engine/formats/src/mdl10_anim.cpp
     engine/formats/src/spr.cpp
     engine/formats/src/tga.cpp
     engine/formats/src/goldsrc_aux.cpp
@@ -264,6 +268,7 @@ gsr_apply_warnings(gsr_audio)
 add_library(gsr_ai STATIC
     engine/ai/src/personality.cpp
     engine/ai/src/nav_graph.cpp
+    engine/ai/src/nav_graph_query.cpp
     engine/ai/src/perception.cpp
     engine/ai/src/human_motor.cpp
     engine/ai/src/utility_ai.cpp
@@ -283,13 +288,21 @@ gsr_apply_warnings(gsr_ai)
 # ------------------------------------------------------------------------------
 add_library(gsr_world STATIC
     engine/world/src/world_simulation.cpp
+    engine/world/src/world_sim_state.cpp
     engine/world/src/world_sim_load.cpp
+    engine/world/src/world_sim_load_brushes.cpp
     engine/world/src/world_sim_triggers.cpp
     engine/world/src/weapons.cpp
     engine/world/src/mod_weapons.cpp
+    engine/world/src/mod_weapons_cstrike.cpp
+    engine/world/src/mod_weapons_discover.cpp
     engine/world/src/cs_match.cpp
+    engine/world/src/cs_match_nav.cpp
+    engine/world/src/cs_match_dm.cpp
     engine/world/src/cs_match_objectives.cpp
     engine/world/src/cs_match_bots.cpp
+    engine/world/src/cs_match_bot_combat.cpp
+    engine/world/src/cs_match_bot_locomotion.cpp
 )
 target_include_directories(gsr_world PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/world/include
@@ -304,6 +317,7 @@ add_library(gsr_net STATIC
     engine/net/src/udp_socket.cpp
     engine/net/src/netchan.cpp
     engine/net/src/server.cpp
+    engine/net/src/server_gameplay.cpp
     engine/net/src/client.cpp
     engine/net/src/server_list_store.cpp
     engine/net/src/friends.cpp
@@ -338,6 +352,7 @@ gsr_apply_warnings(gsr_compat)
 # ------------------------------------------------------------------------------
 add_library(gsr_ui STATIC
     engine/ui/src/hud_renderer.cpp
+    engine/ui/src/hud_goldsrc.cpp
     engine/ui/src/hud_menus.cpp
     engine/ui/src/multiplayer_dialogs.cpp
 )
@@ -354,10 +369,21 @@ set(GSR_RHI_SOURCES
     engine/rhi/src/rhi_factory.cpp
     engine/rhi/src/null/null_device.cpp
     engine/rhi/src/vulkan/vk_device.cpp
+    engine/rhi/src/vulkan/vk_scene_uploads.cpp
+    engine/rhi/src/vulkan/vk_resources.cpp
+    engine/rhi/src/vulkan/vk_pipelines.cpp
+    engine/rhi/src/vulkan/vk_frame_record.cpp
     engine/rhi/src/dx12/dx12_device.cpp
+    engine/rhi/src/dx12/dx12_pipelines.cpp
+    engine/rhi/src/dx12/dx12_resources.cpp
+    engine/rhi/src/dx12/dx12_frame_record.cpp
 )
 if(APPLE)
-    list(APPEND GSR_RHI_SOURCES engine/rhi/src/metal/metal_device.mm)
+    list(APPEND GSR_RHI_SOURCES
+        engine/rhi/src/metal/metal_device.mm
+        engine/rhi/src/metal/metal_pipelines.mm
+        engine/rhi/src/metal/metal_frame_record.mm
+    )
 else()
     list(APPEND GSR_RHI_SOURCES engine/rhi/src/metal/metal_stub.cpp)
 endif()
@@ -404,7 +430,12 @@ endif()
 
 if(APPLE)
     target_compile_definitions(gsr_rhi PUBLIC GSR_HAS_METAL=1)
-    set_source_files_properties(engine/rhi/src/metal/metal_device.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    set_source_files_properties(
+        engine/rhi/src/metal/metal_device.mm
+        engine/rhi/src/metal/metal_pipelines.mm
+        engine/rhi/src/metal/metal_frame_record.mm
+        PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
+    )
     target_link_libraries(gsr_rhi PRIVATE "-framework Metal" "-framework QuartzCore" "-framework Cocoa" "-framework Foundation")
 else()
     target_compile_definitions(gsr_rhi PUBLIC GSR_HAS_METAL=0)
@@ -416,11 +447,16 @@ endif()
 add_library(gsr_runtime STATIC
     engine/runtime/src/engine.cpp
     engine/runtime/src/engine_commands.cpp
+    engine/runtime/src/engine_keybinds.cpp
     engine/runtime/src/engine_world_load.cpp
+    engine/runtime/src/engine_world_assets.cpp
     engine/runtime/src/engine_audio_ui.cpp
     engine/runtime/src/engine_combat.cpp
     engine/runtime/src/engine_net_diag.cpp
+    engine/runtime/src/engine_remote_models.cpp
     engine/runtime/src/engine_frame.cpp
+    engine/runtime/src/engine_render.cpp
+    engine/runtime/src/engine_ai_studio.cpp
     engine/runtime/src/dialog_controller.cpp
 )
 target_include_directories(gsr_runtime PUBLIC
@@ -448,13 +484,19 @@ if(GSR_BUILD_DESKTOP)
     if(APPLE)
         add_executable(goldsrc_reborn
             platform/desktop/main_macos.mm
+            platform/desktop/macos_menu.mm
         )
-        set_source_files_properties(platform/desktop/main_macos.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        set_source_files_properties(
+            platform/desktop/main_macos.mm
+            platform/desktop/macos_menu.mm
+            PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
+        )
         target_link_libraries(goldsrc_reborn PRIVATE gsr_runtime "-framework Cocoa" "-framework QuartzCore" "-framework Metal" "-framework Foundation")
     else()
         set(GSR_DESKTOP_HOST_SOURCES
             platform/desktop/main.cpp
             platform/desktop/desktop_menu.cpp
+            platform/desktop/desktop_menu_actions.cpp
             platform/desktop/platform_win32.cpp
             platform/desktop/platform_x11.cpp
         )
@@ -527,9 +569,13 @@ if(GSR_BUILD_TESTS)
     add_executable(gsr_core_tests
         tests/test_main.cpp
         tests/test_core_formats.cpp
+        tests/test_core_formats_v010.cpp
         tests/test_world_physics.cpp
+        tests/test_world_physics_campaign.cpp
         tests/test_multiplayer_ui.cpp
+        tests/test_multiplayer_ui_v09.cpp
         tests/test_ai_bots.cpp
+        tests/test_ai_bots_tactical.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)
     if(GSR_BUILD_DESKTOP)
