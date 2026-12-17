@@ -648,9 +648,13 @@ void CsMatchSystem::step_hostages(
                 move_actor_with_collision(h.origin_g, h_vel, wish_xy, kHostageMoveSpeed, col, safe_dt);
                 h.vel_z = h_vel.z;
                 h.yaw_rad = std::atan2(wish_xy.y, wish_xy.x);
-                h.anim_phase = std::fmod(h.anim_phase + safe_dt * 3.0f, 1000.0f);
+                const f32 h_rate = std::clamp(kHostageMoveSpeed / 185.0f, 0.65f, 1.15f);
+                h.anim_phase = std::fmod(h.anim_phase + safe_dt * h_rate, 1000.0f);
                 moved_xy = true;
             }
+        }
+        if (!moved_xy) {
+            h.anim_phase = std::fmod(h.anim_phase + safe_dt, 1000.0f);
         }
         if (!moved_xy && col.valid()) {
             Vec3 h_vel{0.0f, 0.0f, h.vel_z};

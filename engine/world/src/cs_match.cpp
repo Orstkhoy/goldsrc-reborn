@@ -823,6 +823,8 @@ void CsMatchSystem::switch_bot_dm_weapon(CsBot& bot, WeaponId next_id) noexcept 
     bot.max_clip = static_cast<i32>(st.clip_size);
     bot.clip = bot.dm_inventory[idx].clip;
     bot.reload_timer = 0.0f;
+    bot.shoot_pose_hold_s = 0.0f;
+    bot.upper_anim_time_s = 0.0f;
     bot.burst_shots = 0;
     bot.burst_timer = 0.0f;
 }
@@ -1530,6 +1532,10 @@ void CsMatchSystem::reset_bots_for_new_round(
         b.health = 100.0f;
         b.crouching = false;
         b.anim_state = CsBotAnimState::Idle;
+        b.upper_anim_time_s = 0.0f;
+        b.shoot_pose_hold_s = 0.0f;
+        b.aim_pitch_rad = 0.0f;
+        b.walking_gait = false;
         b.death_timer = 0.0f;
         b.has_c4 = false;
         b.vel_g = {};

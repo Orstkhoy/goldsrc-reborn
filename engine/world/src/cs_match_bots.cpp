@@ -577,6 +577,10 @@ void CsMatchSystem::step_bots(
         if (bot.crouch_jump_hold_timer > 0.0f) {
             bot.crouch_jump_hold_timer = std::max(0.0f, bot.crouch_jump_hold_timer - safe_dt);
         }
+        bot.upper_anim_time_s = std::min(bot.upper_anim_time_s + safe_dt, 60.0f);
+        if (bot.shoot_pose_hold_s > 0.0f) {
+            bot.shoot_pose_hold_s = std::max(0.0f, bot.shoot_pose_hold_s - safe_dt);
+        }
         bot.stealth_walking = false;
         bot.forced_crouch_ceiling = false;
 
@@ -876,6 +880,7 @@ void CsMatchSystem::step_bots(
                 0.0f, 0.0f, safe_dt, bot.ai_agent.rng_state()
             );
             bot.yaw_rad = bot.ai_agent.motor().yaw_deg() * (math::kPi / 180.0f);
+            bot.aim_pitch_rad = std::clamp(-bot.ai_agent.motor().pitch_deg() * (math::kPi / 180.0f), -0.7854f, 0.7854f);
             bot.reaction_timer += safe_dt;
             const Vec3 to_enemy = math::sub(enemy_pos, bot.pos_g);
 
@@ -1007,6 +1012,8 @@ void CsMatchSystem::step_bots(
                             }
                         }
                         bot.reload_timer = kBotReloadDurationS;
+                        bot.upper_anim_time_s = 0.0f;
+                        bot.shoot_pose_hold_s = 0.0f;
                         bot.anim_state = CsBotAnimState::Reload;
                         push_sound(out_events, resolve_bot_sound("items/9mmclip1.wav"), bot.pos_g, 0.75f, true);
                         emit_ai_sound(&col, ai::SoundEvent{bot.pos_g, bot.id, bot.team, ai::SoundKind::Reload, 620.0f, ai_sim_time_s_});
@@ -1166,6 +1173,7 @@ void CsMatchSystem::step_bots(
             bot.reaction_timer = 0.0f;
             bot.burst_shots = 0;
             bot.burst_timer = 0.0f;
+            bot.aim_pitch_rad *= std::max(0.0f, 1.0f - safe_dt * 6.0f);
             if (!busy_with_objective) {
                 bot.crouching = false;
             }
@@ -1761,8 +1769,15 @@ void CsMatchSystem::step_bots(
             bot.pos_g, bot.vel_g, wish_xy, move_speed, col, safe_dt,
             nav_use_crouch_hull, nav_on_ladder, nav_ladder_vel_z
         );
-        if (move_speed > 1.0f) {
-            bot.anim_phase = std::fmod(bot.anim_phase + safe_dt * (move_speed / 65.0f), 1000.0f);
+        const f32 actual_horiz_speed = std::hypot(bot.vel_g.x, bot.vel_g.y);
+        bot.walking_gait = (actual_horiz_speed > 12.0f && !bot.crouching &&
+                            (bot.stealth_walking || actual_horiz_speed < 145.0f));
+        if (actual_horiz_speed > 12.0f) {
+            const f32 ref_speed = bot.crouching ? 85.0f : (bot.walking_gait ? 115.0f : 220.0f);
+            const f32 gait_rate = std::clamp(actual_horiz_speed / ref_speed, 0.45f, 1.20f);
+            bot.anim_phase = std::fmod(bot.anim_phase + safe_dt * gait_rate, 1000.0f);
+        } else {
+            bot.anim_phase = std::fmod(bot.anim_phase + safe_dt, 1000.0f);
         }
         // Emit running footstep audio into AI hearing bus when moving un-crouched & non-stealth above silent walk speed (#42)
         if (!bot.crouching && !bot.stealth_walking && !nav_on_ladder && move_speed >= 150.0f &&
@@ -1795,16 +1810,18 @@ void CsMatchSystem::step_bots(
         }
         bot.last_pos_g = bot.pos_g;
 
-        // 5. Update animation state for renderer
+        // 5. Update animation state & trigger non-looping shoot recoil from frame 0
+        if (fired_this_tick) {
+            bot.upper_anim_time_s = 0.0f;
+            bot.shoot_pose_hold_s = 0.28f;
+        }
         if (bot.reload_timer > 0.0f) {
             bot.anim_state = CsBotAnimState::Reload;
-        } else if (fired_this_tick ||
-                   (has_enemy && bot.reaction_timer >= reaction_base &&
-                    bot.burst_timer <= 0.0f && bot.fire_cooldown > 0.0f)) {
+        } else if (fired_this_tick || bot.shoot_pose_hold_s > 0.0f) {
             bot.anim_state = CsBotAnimState::Shoot;
         } else if (bot.crouching) {
             bot.anim_state = CsBotAnimState::Crouch;
-        } else if (moved > 0.25f || (std::abs(bot.vel_g.x) + std::abs(bot.vel_g.y) > 20.0f)) {
+        } else if (actual_horiz_speed > 15.0f || moved > 0.25f) {
             bot.anim_state = CsBotAnimState::Run;
         } else {
             bot.anim_state = CsBotAnimState::Idle;

@@ -219,6 +219,9 @@ public:
     // v0.9.6.2: Resolves ordered MDL candidate paths for a remote multiplayer player
     [[nodiscard]] static std::vector<std::string> resolve_remote_player_model_candidates(
         bool is_cs_mode, net::TeamId team, u8 slot, std::string_view requested_model);
+    // Resolves ordered third-person weapon MDL candidate paths (models/p_*.mdl first, models/w_*.mdl fallback)
+    [[nodiscard]] static std::vector<std::string> resolve_held_weapon_model_candidates(
+        std::string_view weapon_classname, std::string_view weapon_worldmodel = {});
     [[nodiscard]] std::string build_github_bug_url(std::string_view summary = {}, std::string_view version_label = "v0.10.3") const;
     [[nodiscard]] SpectatorCamMode spectator_cam_mode() const noexcept { return spec_cam_mode_; }
     void cycle_spectator_cam_mode() noexcept;
@@ -358,6 +361,25 @@ private:
     [[nodiscard]] bool should_mirror_viewmodel_x() const noexcept;
     [[nodiscard]] bool can_buy_now(std::string& out_reason) const;
     void spawn_explosion_fx(Vec3 pos_goldsrc, f32 radius, bool is_c4);
+    enum class MdlWeaponGrip : u8 {
+        Unarmed = 0,
+        Melee,
+        OneHanded,
+        Shotgun,
+        RifleOrMp5,
+        SniperOrCrossbow,
+        HeavyOrRpg,
+        ThrowableOrC4,
+        Count
+    };
+    struct MdlGripSeqSet {
+        u32 stand_aim = 0;
+        u32 stand_shoot = 0;
+        u32 stand_reload = 0;
+        u32 crouch_aim = 0;
+        u32 crouch_shoot = 0;
+        u32 crouch_reload = 0;
+    };
     struct CachedWorldMdl {
         formats::Mdl10Model model;
         u32 tex_base = 0;
@@ -366,13 +388,20 @@ private:
         u32 seq_run = 0;
         u32 seq_walk = 0;
         u32 seq_crouch = 0;
+        u32 seq_crouch_idle = 0;
+        u32 seq_crouch_walk = 0;
         u32 seq_shoot = 0;
         u32 seq_reload = 0;
         u32 seq_plant = 0;
         u32 seq_dead = 0;
+        std::array<MdlGripSeqSet, static_cast<std::size_t>(MdlWeaponGrip::Count)> grip_seqs{};
         bool valid = false;
     };
+    [[nodiscard]] static MdlWeaponGrip classify_weapon_grip(
+        std::string_view weapon_classname, std::string_view weapon_worldmodel = {}) noexcept;
     const CachedWorldMdl* get_or_load_world_mdl(std::string_view rel_path);
+    const CachedWorldMdl* resolve_held_weapon_mdl(
+        std::string_view weapon_classname, std::string_view weapon_worldmodel, bool& out_is_p_model);
     void rebuild_dynamic_entity_texture_atlas();
 
     bool initialized_ = false;
@@ -545,6 +574,16 @@ private:
     bool remote_player_mdl_loaded_ = false;
     bool remote_player_mdl_dirty_ = true;
     std::vector<formats::MdlVertex> scratch_remote_pose_;
+    std::vector<formats::MdlBoneMatrix> scratch_remote_bones_;
+    std::vector<formats::MdlVertex> scratch_attachment_pose_;
+    struct RemoteAnimTracker {
+        f32 gait_time_s = 0.0f;
+        f32 upper_time_s = 0.0f;
+        f32 shoot_hold_s = 0.0f;
+        bool prev_firing = false;
+    };
+    std::array<RemoteAnimTracker, net::kMaxPlayers> remote_anim_trackers_{};
+    f64 last_remote_anim_clock_s_ = 0.0;
 
     // Active Physical Projectiles & Energy Beams (HL1 M203, Hand Grenade, Crossbow Bolt, Guided RPG, Gauss/Egon)
     struct ActiveProjectile {

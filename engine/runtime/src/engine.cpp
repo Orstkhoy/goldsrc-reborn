@@ -575,7 +575,7 @@ void Engine::update_viewmodel_animation() {
         vm_t = weapons_.anim_time();
         i32 found = -1;
         if (state == 1) {
-            found = formats::find_mdl_sequence(active_vm_mdl_, {"shoot", "fire", "attack", "swing"});
+            found = formats::find_mdl_sequence(active_vm_mdl_, {"shoot1", "shoot", "fire1", "fire", "attack1hit", "attack1", "attack", "swing"});
             seq_idx = (found >= 0) ? static_cast<u32>(found) : (active_vm_mdl_.sequences.size() > 1 ? 1u : 0u);
         } else if (state == 2) {
             found = formats::find_mdl_sequence(active_vm_mdl_, {"reload"});
