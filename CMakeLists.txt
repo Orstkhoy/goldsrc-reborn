@@ -247,6 +247,8 @@ gsr_apply_warnings(gsr_physics)
 # ------------------------------------------------------------------------------
 add_library(gsr_audio STATIC
     engine/audio/src/wav.cpp
+    engine/audio/src/audio_dsp.cpp
+    engine/audio/src/mp3_decode.cpp
     engine/audio/src/audio_engine.cpp
 )
 target_include_directories(gsr_audio PUBLIC
@@ -257,7 +259,9 @@ if(ANDROID)
     find_library(ANDROID_AAUDIO_LIB aaudio)
     target_link_libraries(gsr_audio PRIVATE ${ANDROID_AAUDIO_LIB})
 elseif(WIN32)
-    target_link_libraries(gsr_audio PRIVATE winmm)
+    target_link_libraries(gsr_audio PRIVATE winmm msacm32)
+elseif(APPLE)
+    target_link_libraries(gsr_audio PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
 elseif(UNIX AND NOT APPLE)
     target_link_libraries(gsr_audio PRIVATE ${CMAKE_DL_LIBS})
 endif()

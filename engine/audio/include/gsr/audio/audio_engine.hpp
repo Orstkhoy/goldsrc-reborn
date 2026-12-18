@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gsr/audio/audio_dsp.hpp"
 #include "gsr/audio/wav.hpp"
 #include "gsr/core/types.hpp"
 
@@ -22,6 +23,26 @@ enum class AudioBackendType {
     Null
 };
 
+// Authentic GoldSrc entity sound channels (`CHAN_*`).
+enum SoundChannel : u8 {
+    kChanAuto   = 0,
+    kChanWeapon = 1,
+    kChanVoice  = 2,
+    kChanItem   = 3,
+    kChanBody   = 4,
+    kChanStream = 5,
+    kChanStatic = 6
+};
+
+// Authentic GoldSrc sound flags (`SND_*`).
+enum SoundFlags : u32 {
+    kSndNone        = 0u,
+    kSndChangeVol   = (1u << 0),
+    kSndChangePitch = (1u << 1),
+    kSndStop        = (1u << 2),
+    kSndSpawning    = (1u << 3)
+};
+
 struct SoundPlayDesc {
     std::string clip_name;
     Vec3 position_yup{};
@@ -33,13 +54,18 @@ struct SoundPlayDesc {
     // Must be true to loop; embedded WAV 'cue ' loop_start_sample is honored only when loop == true
     // so one-shot playback of cue-marked WAVs (e.g. bot/weapon SFX) never leaks an infinite voice.
     bool loop = false;
+    i32 entity_id = 0;
+    u8 channel = kChanAuto;
+    u32 flags = kSndNone;
+    f32 start_fraction = 0.0f;
+    f32 end_fraction = 1.0f;
 };
 
 using PlayDesc = SoundPlayDesc;
 
 // Cross-platform low-latency 3D spatial audio mixer & output engine.
-// Uses native AAudio on Android, WinMM waveOut on Windows, dynamic ALSA on Linux,
-// and an always-available headless Null mixer for deterministic CI verification.
+// Uses native AAudio on Android, WinMM waveOut on Windows, CoreAudio AudioQueue on macOS,
+// dynamic ALSA on Linux, and an always-available headless Null mixer for deterministic CI.
 class AudioEngine {
 public:
     static constexpr u32 kOutputSampleRate = 44100;
@@ -60,6 +86,7 @@ public:
     void register_builtin_clips();
     void register_clip(std::string key, SoundClip clip, bool is_builtin = false);
     bool load_wav_bytes(std::string key, std::span<const u8> wav_bytes);
+    bool load_audio_bytes(std::string key, std::span<const u8> audio_bytes);
     void clear_external_clips();
     [[nodiscard]] bool has_clip(std::string_view key) const;
     [[nodiscard]] f32 clip_duration_seconds(std::string_view key) const;
@@ -71,11 +98,29 @@ public:
     void set_voice_scale(f32 scale) noexcept;
     [[nodiscard]] f32 voice_scale() const noexcept { return voice_scale_.load(std::memory_order_relaxed); }
 
+    // GoldSrc `room_type` (0..28) environmental DSP reverb & underwater low-pass filter
+    void set_room_type(u8 room_type) noexcept;
+    [[nodiscard]] u8 room_type() const noexcept { return room_type_.load(std::memory_order_relaxed); }
+    void set_underwater_muffle(bool muffled) noexcept { underwater_muffle_.store(muffled, std::memory_order_relaxed); }
+    [[nodiscard]] bool is_underwater_muffled() const noexcept { return underwater_muffle_.load(std::memory_order_relaxed); }
+
+    // Dedicated Music / MP3 soundtrack bus (`MP3Volume`, `mp3` / `cd` commands)
+    void set_music_volume(f32 volume) noexcept;
+    [[nodiscard]] f32 music_volume() const noexcept { return music_volume_.load(std::memory_order_relaxed); }
+    bool play_music_bytes(std::span<const u8> audio_bytes, bool loop = false);
+    bool play_music_clip(std::string_view key, bool loop = false);
+    void stop_music();
+    void set_music_paused(bool paused) noexcept { music_paused_.store(paused, std::memory_order_relaxed); }
+    [[nodiscard]] bool is_music_paused() const noexcept { return music_paused_.load(std::memory_order_relaxed); }
+    [[nodiscard]] bool is_music_playing() const;
+
     void update_listener(Vec3 pos_yup, f32 yaw_rad, f32 pitch_rad);
 
-    // Plays a registered clip (or returns 0 if clip not found).
+    // Plays a registered clip (or stops/updates matching entity+channel when SND_* flags are set).
     u32 play(const SoundPlayDesc& desc);
     void set_voice_pitch(u32 handle, f32 pitch);
+    void set_voice_volume(u32 handle, f32 volume);
+    void stop_entity_channel(i32 entity_id, u8 channel);
     [[nodiscard]] bool is_voice_active(u32 handle) const;
     void stop_voice(u32 handle);
     void stop_all();
@@ -105,8 +150,12 @@ private:
     struct Voice {
         bool active = false;
         u32 handle = 0;
+        i32 entity_id = 0;
+        u8 channel = kChanAuto;
+        std::string clip_key;
         std::shared_ptr<const SoundClip> clip;
         f64 cursor = 0.0;
+        std::size_t end_frame = 0;
         f32 volume = 1.0f;
         f32 pitch = 1.0f;
         bool spatial = false;
@@ -114,6 +163,13 @@ private:
         Vec3 position_yup{};
         f32 min_distance = 72.0f;
         f32 max_distance = 1100.0f;
+    };
+
+    struct MusicStream {
+        bool active = false;
+        bool loop = false;
+        f64 cursor = 0.0;
+        std::shared_ptr<const SoundClip> clip;
     };
 
     struct VoiceRingBuffer {
@@ -178,10 +234,16 @@ private:
     std::atomic<f32> master_volume_{0.8f};
     std::atomic<bool> muted_{false};
     std::atomic<f32> voice_scale_{1.0f};
+    std::atomic<u8> room_type_{0u};
+    std::atomic<bool> underwater_muffle_{false};
+    std::atomic<f32> music_volume_{0.8f};
+    std::atomic<bool> music_paused_{false};
 
     mutable std::mutex mutex_;
     std::unordered_map<std::string, ClipEntry> clips_;
     std::vector<Voice> voices_;
+    MusicStream music_;
+    RoomReverbDsp reverb_dsp_;
     std::vector<std::shared_ptr<const SoundClip>> retired_clips_;
     u32 next_handle_ = 1;
 
