@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.10.3)](#latest-update--v0103-smart-bot-scavenging-dynamic-confidence-vent-crouching-ai-debug-studio--hazard-course-fixes) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Docs](docs/README.md) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.10.4)](#latest-update--v0104-goldsrc-engine-parity-overhaul-vehicles--turrets-dynamic-lighting-environmental-dspmp3-audio--vgui2-menus) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Docs](docs/README.md) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -27,12 +27,12 @@
 
 | Mode / Game | Status | Reality Check |
 | --- | --- | --- |
-| **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable** | Early intro maps (`c0a0`–`c1a0e`) now start authentically empty-handed (`#39`) and are actively being fixed, but scripted sequences, tram carry, and later chapters are incomplete — you cannot play through the campaign yet (`v0.10.3`). |
-| **Half-Life 1 Deathmatch (`crossfire`, `rapidcore`, etc.)** | 🟢 **Mostly Playable** | Retail `pak0.pak` & loose `/valve/` installs, vanilla Crowbar + 9mm Handgun spawn for both player & bots (`#50`), real bot weapon/ammo/health scavenging, Dynamic Confidence (`0–100%`), vent crouching, **Rust AI Debug Studio** (`F4` 3D bridge), 5-bucket HUD & Satchel Charges, Anti-Snowball Bounty Coalition, `TAB` scoreboard, `d_*` kill log, and `crossfire` nuke work (`v0.10.3`). |
-| **Counter-Strike 1.6 (Offline Bots / Surf)** | 🟢 **Mostly Playable (Alpha)** | Buy menu, C4/hostages, Smart Bots (`gsr_ai` economy, utility lineups, Dynamic Confidence, vent crouching, death memory, **Rust AI Debug Studio**), live bot-kill scoreboard & authentic `d_*` kill log, 100 Hz surf physics, spectator mode, and authentic HUD (`cl_hitmarker 0`) work (`v0.10.3`). |
-| **Multiplayer (LAN / Online / Friends)** | 🟡 **Partially Playable (Experimental)** | Create Server, Server Browser, Friends, `GSR-` invite codes, and UDP networking are implemented, but still need broader playtesting and bugfixes (`v0.10.3`). |
-| **Half-Life: Hazard Course (`t0a0`–`t0a0d`)** | 🟢 **Mostly Playable** | Empty-handed start (`#44`), obstacle progress wall lights (`#45`), spinning bridge wheel (`#46`), breakable pushable crates with wood debris (`#47`), firing range targets & gates (`#48`), elevator `trigger_changelevel` transitions (`#49`), long-jump, ladders, water, and hologram voice queue work (`v0.10.3`). |
-| **Custom GoldSrc Mods (`liblist.gam`)** | 🟡 **Experimental** | Auto-discovered by the Launcher; BSP/WAD/MDL/PAK assets load, mod-specific DLL logic varies (`v0.10.3`). |
+| **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable (Planned for `v0.11.0`)** | Early intro maps (`c0a0`–`c1a0e`) start authentically empty-handed (`#39`) with controllable trams/turrets, dynamic lighting, and rich `sentences.txt` VOX audio, while full monster schedules, `.nod` graphs, bosses, and multi-map `.sav` progression target **`v0.11.0`** (`v0.10.4`). |
+| **Half-Life 1 Deathmatch (`crossfire`, `subtransit`, `rapidcore`, etc.)** | 🟢 **Mostly Playable** | Retail `pak0.pak` & loose `/valve/` installs, controllable `func_tracktrain` trams & `func_tank*` turrets/mortars, dynamic `dlight_t` & 64-lightstyles, `room_type` DSP reverb & MP3/CD music, 7-hitgroup Studio OBB hitboxes, `hud_fastswitch 0/1`, bot scavenging, **Rust AI Debug Studio** (`F4`), and `crossfire` nuke work (`v0.10.4`). |
+| **Counter-Strike 1.6 (Offline Bots / Surf)** | 🟢 **Mostly Playable (Alpha)** | `FireBullets3` wallbangs, 2D `KickBack` recoil, `3.0x` knife backstabs, Team → Class selector, `Z`/`X`/`C` Radio menus + bot responses, MOTD briefings, VGUI2 4-tab Options, `cl_crosshair_*`, `cl_righthand 0`, Nightvision (`N`), Smart Bots, and 100 Hz surf physics work (`v0.10.4`). |
+| **Multiplayer (LAN / Online / Friends)** | 🟡 **Partially Playable (Experimental)** | Create Server, Server Browser, Friends, `GSR-` invite codes, and UDP networking are implemented, but still need broader playtesting and bugfixes (`v0.10.4`). |
+| **Half-Life: Hazard Course (`t0a0`–`t0a0d`)** | 🟢 **Mostly Playable** | Empty-handed start (`#44`), obstacle progress wall lights (`#45`), spinning bridge wheel (`#46`), breakable pushable crates (`#47`), firing range targets & gates (`#48`), elevator `trigger_changelevel` (`#49`), `env_sound` room reverb, and rich VOX hologram sentences work (`v0.10.4`). |
+| **Custom GoldSrc Mods (`liblist.gam`)** | 🟡 **Experimental** | Full GoldSrc VFS search chain (`_downloads`/`_addon`/`_hd`/mod/`fallback_dir`), BSP/WAD/MDL/SPR/PAK/ADPCM/MP3 assets load; native mod DLL logic varies (`v0.10.4`). |
 
 See the full breakdown in [**`docs/COMPATIBILITY.md`**](docs/COMPATIBILITY.md) or check open issues on [**GitHub Issues**](https://github.com/Orstkhoy/goldsrc-reborn/issues).
 
@@ -44,28 +44,29 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.10.3-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.10.3-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Graphics & Config** |
-| **Linux x64** | `goldsrc-reborn-v0.10.3-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.10.3-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.10.4-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.10.4-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan** in **Graphics & Config** |
+| **Linux x64** | `goldsrc-reborn-v0.10.4-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.10.4-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## Latest Update — `v0.10.3` (Smart Bot Scavenging, Dynamic Confidence, Vent Crouching, AI Debug Studio & Hazard Course Fixes)
-- **Authentic Bot Scavenging, HL1/CS Split & Smooth Traversal (`#50`):** HL1 DM bots spawn with the authentic Crowbar + 9mm Handgun (`17/68`), scavenge ground pickups, run strictly decoupled Half-Life FFA logic/rosters/models/HUD (zero CS `T`/`CT` leakage), and traverse maps smoothly without goal oscillation or ambush freezes alongside 5-factor **Dynamic Confidence (`0–100%`)** and Hull-3 vent crouching.
-- **Two-Layer MDL v10 Skeletal Animation & `STUDIO_MERGE` Weapons:** Added GoldSrc two-layer lower-gait + weapon-grip upper-body skeletal blending, multi-blend pitch aiming, velocity-matched foot speed, and `models/p_*.mdl` bone-merged hand weapons (`Bip01 R Hand`) for bots and multiplayer players.
-- **Native Rust `eframe`/`egui` AI Debug Studio (`AI Studio` Tab & `--ai-studio`):** Rebuilt AI Debug Studio natively in Rust via Direct C-ABI FFI + `127.0.0.1:27099` UDP loopback with detachable viewport support, Bot Camera (`1st POV` / `Chase` / `Free-Cam`), `Pause` + **`Step +1 Tick`**, continuous **`0.05x..2.0x` Time-Scale**, rolling telemetry sparklines, Dynamic Confidence override slider, IAUS Utility bars, and clickable **2D Tactical Radar** (with `F4` toggling non-intrusive 3D world overlays).
-- **Half-Life 1 Hazard Course & Campaign Fixes (`#39`, `#44`–`#49`):** Fixed crankwheel-only `t0a0a` spinning bridge rotation & rider carry (`#46`), empty-handed spawns & non-respawning SP pickups (`#39`, `#44`), canonical `+0`/`+a` obstacle wall lights & live `env_sprite` updates (`#45`), firing range latching & `multisource` gates (`#48`), bouncing crate debris (`#47`), and post-transition elevator `trigger_changelevel` solidity (`#49`).
+## Latest Update — `v0.10.4` (GoldSrc Engine Parity Overhaul, Vehicles & Turrets, Dynamic Lighting, Environmental DSP/MP3 Audio & VGUI2 Menus)
+- **GoldSrc Engine Spine & Asset Format Contracts (`#61`, `#66`, `#67`):** Authentic GoldSrc VFS priority chain (`_downloads`/`_addon`/`_hd`/mod/`valve` + `pak0..pakN`), flagged/bounded CVars + `Cbuf`/`wait` + live `bind`/`+/-` hold actions, StudioMDL v10 per-bone OBB hitboxes/controllers/attachments/bodygroups/skins, BSP30 64-lightstyles & `R_LightPoint`, WAD3 `QPIC`/fonts/decals, `materials.txt`/`titles.txt`/`skill.cfg`, and a 23-file modular codebase decomposition (`<= 1,350` lines per `.cpp`/`.mm`).
+- **Physics, 7-Hitgroup Studio OBB Combat, CS 1.6 `FireBullets3` & Controllable Vehicles/Turrets (`#68`):** `sv_physics` movetypes + 3-axis brush mover push/carry, authentic `PlayerMove` duck/stamina/fall/drown/hazard/material-footstep parity, CS 1.6 multi-wallbang `FireBullets3` + 2D `KickBack` recoil + `3.0x` knife backstabs + Nightvision (`N`) + loss-streak economy, drivable **`func_tracktrain` / `func_vehicle`** (`+use` gears & steering), and mountable **`func_tank*`** gun/laser/rocket/mortar turrets.
+- **Dynamic Point/Entity Lighting, Decals, Fog & Vulkan/DX12/Metal Parity (`#69`):** 16 GPU dynamic `dlight_t` lights + projected HEV flashlight, live 64-style lightmap restaging, `R_LightPoint` MDL ambient shading, all 6 `rendermode`s & `renderfx`, 5 sprite orientations, `TE_BEAM*` ribbons, surface-lit decals (`r_decals`), `STUDIO_NF_CHROME`, `env_fog`, `gamma`/`brightness`, camera roll, underwater warp, `cl_righthand 0`, and sRGB swapchain parity across Vulkan, DirectX 12, and Metal.
+- **`CHAN_*` Audio DSP, ADPCM/MP3 Music Bus, VGUI2 Options/MOTD/Class/Radio Menus & Console UX (`#70`):** Entity-tracked `CHAN_*` sound channels + `SND_*` flags, 29-preset `room_type` Schroeder-Moorer reverb + underwater LPF + `env_sound` zones, MS/IMA ADPCM WAV & MP3 soundtrack bus (`MP3Volume`, `mp3`/`cd`) + macOS CoreAudio `AudioQueue`, rich `sentences.txt` VOX modifiers, 4-tab VGUI2 **Options** dialog, **MOTD** window, CS **Class Select** & **`Z`/`X`/`C` Radio Menus**, `cl_crosshair_*`, `hud_fastswitch 0`, and Console scrollback + argument Tab-completion + `clear`/`condump`.
 
-> **Up Next:** **`v0.10.4`** (controllable map vehicles like `subtransit.bsp` & mounted map guns/turrets like `crossfire.bsp`) and **`v0.11.0 — Playable Half-Life 1 Campaign`** (`c0a0`–`c5a1`), including HECU Marines, Scientists, Barneys, and Xen monsters on the Shared AI Core! See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
+> **Up Next:** **`v0.11.0 — Playable Half-Life 1 Campaign`** (`c0a0`–`c5a1`), including `.nod` node graphs, `CBaseMonster` schedules/tasks, HECU Marines, Scientists, Barneys, Xen bosses, and multi-map campaign `.sav` progression! See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
 
 <details>
-<summary><strong>Previous Releases (v0.9.0 – v0.10.2.3)</strong> — click to expand</summary>
+<summary><strong>Previous Releases (v0.9.0 – v0.10.3)</strong> — click to expand</summary>
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v0.10.3`** | Authentic HL1 DM bot scavenging & Dynamic Confidence (`#50`), Two-Layer MDL skeletal blending & `STUDIO_MERGE` hand weapons, native Rust `eframe`/`egui` AI Debug Studio (`F4`), and Hazard Course fixes (`#39`, `#44`–`#49`) |
 | **`v0.10.2.3`** | Full-engine architecture hardening across Core/Formats/Physics/Audio/UI, 5-stage RHI/shader pass parity, Smart Bot perception & customization (`#42`), netcode/runtime stability, and Windows/Desktop/Android host fixes |
 | **`v0.10.2.2`** | Windows launcher in-process relaunch & `--game=valve` direct launch (`#36`), ceiling-aware indoor & walkable-glass `NavGraph` (`#40`), and tracked Tau Cannon / Gluon Gun loop teardown (`#41`) |
 | **`v0.10.2.1`** | Windows launcher Direct FFI ABI crash fix & `--self-test` + `check_ffi_abi.py`, CS coalition isolation & bot teardown (`#32`), DX12/BSP30 lightmap sliver fix (`#33`), authentic `sprites/hud.txt` `d_*` kill log (`#34`), and live bot-kill & HL1 DM `TAB` scoreboards (`#35`) |
