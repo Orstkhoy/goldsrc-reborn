@@ -51,6 +51,8 @@ constexpr unsigned short kMacKeyS         = 1;
 constexpr unsigned short kMacKeyD         = 2;
 constexpr unsigned short kMacKeyF         = 3;
 constexpr unsigned short kMacKeyG         = 5;
+constexpr unsigned short kMacKeyZ         = 6;
+constexpr unsigned short kMacKeyX         = 7;
 constexpr unsigned short kMacKeyC         = 8;
 constexpr unsigned short kMacKeyV         = 9;
 constexpr unsigned short kMacKeyB         = 11;
@@ -75,6 +77,7 @@ constexpr unsigned short kMacKeyLBracket  = 33;
 constexpr unsigned short kMacKeyP         = 35;
 constexpr unsigned short kMacKeyReturn    = 36;
 constexpr unsigned short kMacKeyK         = 40;
+constexpr unsigned short kMacKeyN         = 45;
 constexpr unsigned short kMacKeyM         = 46;
 constexpr unsigned short kMacKeyTab       = 48;
 constexpr unsigned short kMacKeySpace     = 49;
@@ -87,7 +90,11 @@ constexpr unsigned short kMacKeyF7        = 98;
 constexpr unsigned short kMacKeyF8        = 100;
 constexpr unsigned short kMacKeyF9        = 101;
 constexpr unsigned short kMacKeyF11       = 103;
+constexpr unsigned short kMacKeyPageUp    = 116;
 constexpr unsigned short kMacKeyF4        = 118;
+constexpr unsigned short kMacKeyF2        = 120;
+constexpr unsigned short kMacKeyPageDown  = 121;
+constexpr unsigned short kMacKeyF1        = 122;
 constexpr unsigned short kMacKeyLeft      = 123;
 constexpr unsigned short kMacKeyRight     = 124;
 constexpr unsigned short kMacKeyDown      = 125;
@@ -460,6 +467,8 @@ int run_macos_windowed(
                 case kMacKeyD: return "d";
                 case kMacKeyF: return "f";
                 case kMacKeyG: return "g";
+                case kMacKeyZ: return "z";
+                case kMacKeyX: return "x";
                 case kMacKeyC: return "c";
                 case kMacKeyV: return "v";
                 case kMacKeyB: return "b";
@@ -471,6 +480,7 @@ int run_macos_windowed(
                 case kMacKeyU: return "u";
                 case kMacKeyP: return "p";
                 case kMacKeyK: return "k";
+                case kMacKeyN: return "n";
                 case kMacKeyM: return "m";
                 case kMacKey1: return "1";
                 case kMacKey2: return "2";
@@ -577,6 +587,10 @@ int run_macos_windowed(
                                 engine.console_backspace();
                             } else if (kc == kMacKeyTab) {
                                 if (!is_repeat) engine.console_autocomplete_input();
+                            } else if (kc == kMacKeyPageUp) {
+                                engine.console_scroll(5);
+                            } else if (kc == kMacKeyPageDown) {
+                                engine.console_scroll(-5);
                             } else if (kc == kMacKeyUp) {
                                 engine.console_history_navigate(-1);
                             } else if (kc == kMacKeyDown) {
@@ -587,6 +601,27 @@ int run_macos_windowed(
                                     for (const unsigned char* p = reinterpret_cast<const unsigned char*>(utf8); *p != 0; ++p) {
                                         if (*p >= 32u && *p <= 126u && *p != '`' && *p != '~') {
                                             engine.console_append_char(static_cast<char>(*p));
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (engine.is_any_vgui_dialog_open() || engine.invite_toast().visible) {
+                            const bool is_esc = (kc == kMacKeyEscape);
+                            const bool is_ent = (kc == kMacKeyReturn || kc == kMacKeyKpEnter);
+                            const bool is_bs  = (kc == kMacKeyBackspace);
+                            const bool is_f1  = (kc == kMacKeyF1);
+                            const bool is_f2  = (kc == kMacKeyF2);
+                            if (is_esc || is_ent || is_bs || is_f1 || is_f2) {
+                                bool started = false;
+                                if (engine.handle_vgui_dialog_key(is_esc, is_ent, is_bs, is_f1, is_f2, started) && started) {
+                                    menu.open = false;
+                                }
+                            } else if (event.characters != nil) {
+                                const char* utf8 = [event.characters UTF8String];
+                                if (utf8 != nullptr) {
+                                    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(utf8); *p != 0; ++p) {
+                                        if (*p >= 32u && *p <= 126u) {
+                                            (void)engine.handle_vgui_dialog_char(static_cast<char>(*p));
                                         }
                                     }
                                 }
@@ -628,6 +663,33 @@ int run_macos_windowed(
                                 apply_team_opt(6);
                             } else if ((kc == kMacKeyReturn || kc == kMacKeyKpEnter) && !is_repeat) {
                                 apply_team_opt(team_menu_option_for_index(team_menu_selected));
+                            }
+                        } else if (engine.is_class_menu_open()) {
+                            const int dig = digit_for_keycode(kc);
+                            if (kc == kMacKeyEscape && !is_repeat) {
+                                engine.class_menu_close();
+                            } else if (kc == kMacKeyUp) {
+                                engine.class_menu_move(-1);
+                            } else if (kc == kMacKeyDown) {
+                                engine.class_menu_move(1);
+                            } else if ((kc == kMacKeyReturn || kc == kMacKeyKpEnter) && !is_repeat) {
+                                engine.class_menu_select(engine.active_class_menu_selection() + 1);
+                            } else if (dig >= 0 && dig <= 5 && !is_repeat) {
+                                if (dig == 0) engine.class_menu_close();
+                                else engine.class_menu_select(dig);
+                            }
+                        } else if (engine.is_radio_menu_open()) {
+                            const int dig = digit_for_keycode(kc);
+                            if ((kc == kMacKeyEscape || dig == 0) && !is_repeat) {
+                                engine.radio_menu_close();
+                            } else if (kc == kMacKeyUp) {
+                                engine.radio_menu_move(-1);
+                            } else if (kc == kMacKeyDown) {
+                                engine.radio_menu_move(1);
+                            } else if ((kc == kMacKeyReturn || kc == kMacKeyKpEnter) && !is_repeat) {
+                                (void)engine.radio_menu_select(engine.active_radio_menu_selection() + 1);
+                            } else if (dig >= 1 && dig <= 9 && !is_repeat) {
+                                (void)engine.radio_menu_select(dig);
                             }
                         } else if (engine.is_chat_input_open()) {
                             if (kc == kMacKeyEscape && !is_repeat) {
@@ -752,11 +814,19 @@ int run_macos_windowed(
                         continue;
                     } else if (type == NSEventTypeLeftMouseDown) {
                         if (!engine.is_console_overlay_open()) {
-                            if (menu.open) {
-                                const NSPoint loc = [view convertPoint:event.locationInWindow fromView:nil];
-                                const CGFloat sc = window.backingScaleFactor > 0.0 ? window.backingScaleFactor : 1.0;
-                                const gsr::f32 px = static_cast<gsr::f32>(loc.x * sc);
-                                const gsr::f32 py = static_cast<gsr::f32>((view.bounds.size.height - loc.y) * sc);
+                            const NSPoint loc = [view convertPoint:event.locationInWindow fromView:nil];
+                            const CGFloat sc = window.backingScaleFactor > 0.0 ? window.backingScaleFactor : 1.0;
+                            const gsr::f32 px = static_cast<gsr::f32>(loc.x * sc);
+                            const gsr::f32 py = static_cast<gsr::f32>((view.bounds.size.height - loc.y) * sc);
+                            bool started = false;
+                            std::string clip;
+                            if ((engine.is_any_vgui_dialog_open() || engine.invite_toast().visible) &&
+                                engine.handle_vgui_dialog_click(px, py, started, clip)) {
+                                if (started) {
+                                    menu.open = false;
+                                    save_desktop_settings(engine);
+                                }
+                            } else if (menu.open) {
                                 const int hit = engine.hud().hit_test_main_menu(engine.main_menu_state(), px, py);
                                 if (hit >= 0) {
                                     menu.selected = hit;
@@ -778,8 +848,11 @@ int run_macos_windowed(
                     } else if (type == NSEventTypeRightMouseUp) {
                         (void)engine.handle_key_event("mouse2", false);
                     } else if (type == NSEventTypeScrollWheel) {
-                        if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
-                            const CGFloat dy = event.scrollingDeltaY;
+                        const CGFloat dy = event.scrollingDeltaY;
+                        if (engine.is_console_overlay_open()) {
+                            if (dy > 0.1) engine.console_scroll(3);
+                            else if (dy < -0.1) engine.console_scroll(-3);
+                        } else if (!menu.open && !is_gameplay_overlay_open(engine)) {
                             if (dy > 0.1) (void)engine.handle_mouse_wheel(1);
                             else if (dy < -0.1) (void)engine.handle_mouse_wheel(-1);
                         }

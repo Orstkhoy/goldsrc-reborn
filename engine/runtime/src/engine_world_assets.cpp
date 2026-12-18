@@ -442,6 +442,9 @@ void Engine::refresh_mod_from_assets() {
     }
 
     if (mod_manifest_.kind == formats::ModKind::CounterStrike) {
+        if (get_key_binding("z").empty()) bind_key("z", "radio1");
+        if (get_key_binding("x").empty()) bind_key("x", "radio2");
+        if (const std::string cb = get_key_binding("c"); cb.empty() || cb == "+duck") bind_key("c", "radio3");
         auto catalog = world::discover_mod_weapons(world::ModProfile::CounterStrike, v_mdls, weapon_txts, wavs);
         mod_arsenal_.configure(world::ModProfile::CounterStrike, std::move(catalog));
         mod_arsenal_.reset_loadout(cs_player_team_);
@@ -459,6 +462,9 @@ void Engine::refresh_mod_from_assets() {
         mod_arsenal_.configure(world::ModProfile::GenericGoldSrc, std::move(catalog));
         mod_arsenal_.reset_loadout(cs_player_team_);
     } else {
+        if (get_key_binding("z") == "radio1") (void)unbind_key("z");
+        if (get_key_binding("x") == "radio2") (void)unbind_key("x");
+        if (get_key_binding("c") == "radio3") bind_key("c", "+duck");
         mod_arsenal_.configure(world::ModProfile::HalfLife, {});
     }
     uploaded_vm_path_.clear();
@@ -591,6 +597,10 @@ void Engine::unload_world() {
     }
     ambient_voices_.clear();
     audio_.stop_all();
+    audio_.stop_music();
+    audio_.set_room_type(0u);
+    audio_.set_underwater_muffle(false);
+    last_env_room_type_ = 0xFFu;
     sentence_queue_.clear();
     sentence_wait_timer_ = 0.0f;
     world_sim_.clear();
@@ -661,6 +671,12 @@ void Engine::unload_world() {
     last_auto_loaded_server_map_.clear();
     buy_menu_open_ = false;
     team_menu_open_ = false;
+    class_menu_open_ = false;
+    radio_menu_page_ = 0;
+    options_dialog_.visible = false;
+    motd_dialog_.visible = false;
+    motd_dialog_.lines.clear();
+    cancel_fastswitch_preview();
     player_dead_ = false;
     cs_spectating_ = false;
     flashlight_on_ = false;

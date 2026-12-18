@@ -275,7 +275,34 @@ void Engine::console_autocomplete_input() {
     }
     std::size_t first = 0;
     while (first < console_input_.size() && std::isspace(static_cast<unsigned char>(console_input_[first]))) ++first;
-    if (console_input_.find(' ', first) != std::string::npos) {
+    if (const std::size_t sp = console_input_.find(' ', first); sp != std::string::npos) {
+        const std::string cmd_l = formats::to_lower_ascii(std::string_view(console_input_).substr(first, sp - first));
+        std::size_t arg_start = sp + 1u;
+        while (arg_start < console_input_.size() && console_input_[arg_start] == ' ') ++arg_start;
+        const std::string arg_pref = console_input_.substr(arg_start);
+        const auto cands = collect_console_argument_candidates(cmd_l, arg_pref);
+        if (cands.empty()) return;
+        if (cands.size() == 1u) {
+            console_input_ = cmd_l + " " + cands.front();
+            return;
+        }
+        std::string lcp = cands.front();
+        for (std::size_t i = 1; i < cands.size(); ++i) {
+            std::size_t k = 0;
+            while (k < lcp.size() && k < cands[i].size() && lcp[k] == cands[i][k]) ++k;
+            lcp.resize(k);
+        }
+        if (lcp.size() > arg_pref.size()) {
+            console_input_ = cmd_l + " " + lcp;
+        }
+        std::string summary;
+        const std::size_t cap = std::min<std::size_t>(cands.size(), 12u);
+        for (std::size_t i = 0; i < cap; ++i) {
+            if (i > 0) summary += "  ";
+            summary += cands[i];
+        }
+        if (cands.size() > cap) summary += "  (+" + std::to_string(cands.size() - cap) + " more)";
+        console_.print("] " + cmd_l + " " + arg_pref + "* -> " + summary);
         return;
     }
     const std::string prefix = console_input_.substr(first);
@@ -334,6 +361,7 @@ void Engine::console_submit_input() {
     const std::string cmd = std::move(console_input_);
     console_input_.clear();
     console_history_cursor_ = -1;
+    console_scroll_offset_ = 0;
     console_.record_input_history(cmd);
     console_.print("] " + cmd);
     (void)execute_command(cmd);

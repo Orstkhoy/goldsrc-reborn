@@ -737,4 +737,52 @@ Vec3 CsMatchSystem::pick_bot_goal(const CsBot& bot) {
 }
 
 
+
+std::string CsMatchSystem::apply_player_radio_command(
+    u8 player_team,
+    Vec3 player_pos_g,
+    int radio_page,
+    int radio_slot
+) {
+    if (deathmatch_ffa_ || (player_team != kCsTeamT && player_team != kCsTeamCT)) {
+        return {};
+    }
+    std::string responder;
+    f32 best_d2 = 1e30f;
+    for (auto& b : bots_) {
+        if (!b.alive || b.team != player_team) continue;
+        const f32 dx = b.pos_g.x - player_pos_g.x;
+        const f32 dy = b.pos_g.y - player_pos_g.y;
+        const f32 dz = b.pos_g.z - player_pos_g.z;
+        const f32 d2 = dx * dx + dy * dy + dz * dz;
+        // Follow Me (1,5), Cover Me (1,1), Regroup (1,4), Stick Together (2,3), Need Backup (3,3), Taking Fire (1,6)
+        if ((radio_page == 1 && (radio_slot == 1 || radio_slot == 4 || radio_slot == 5 || radio_slot == 6)) ||
+            (radio_page == 2 && radio_slot == 3) ||
+            (radio_page == 3 && radio_slot == 3)) {
+            if (d2 <= 2200.0f * 2200.0f) {
+                b.investigate_pos_g = player_pos_g;
+                b.investigate_timer = 7.0f;
+                b.goal_g = player_pos_g;
+                b.force_repath_pending = true;
+                if (d2 < best_d2) { best_d2 = d2; responder = b.name; }
+            }
+        } else if (radio_page == 1 && radio_slot == 3) {
+            // Hold This Position
+            if (d2 <= 1600.0f * 1600.0f) {
+                b.investigate_pos_g = b.pos_g;
+                b.investigate_timer = 8.0f;
+                b.nav_path.clear();
+                b.nav_waypoints.clear();
+                if (d2 < best_d2) { best_d2 = d2; responder = b.name; }
+            }
+        } else if (radio_page == 2 && (radio_slot == 1 || radio_slot == 5)) {
+            // Go Go Go / Storm the Front: release holds and push immediately
+            b.investigate_timer = 0.0f;
+            b.force_repath_pending = true;
+            if (d2 < best_d2) { best_d2 = d2; responder = b.name; }
+        }
+    }
+    return responder;
+}
+
 } // namespace gsr::world

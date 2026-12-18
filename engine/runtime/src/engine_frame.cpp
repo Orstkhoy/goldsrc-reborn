@@ -152,6 +152,16 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
 
     audio_.set_master_volume(console_.get_float("volume", 0.8f));
     audio_.set_muted(console_.get_bool("snd_mute", false));
+    {
+        const f32 bgm = console_.get_float("bgmvolume", 1.0f);
+        audio_.set_music_volume(console_.get_float("MP3Volume", 0.80f) * ((bgm > 0.01f) ? bgm : 0.0f));
+    }
+    if (fastswitch_preview_open_) {
+        fastswitch_timer_ -= dt;
+        if (fastswitch_timer_ <= 0.0f) {
+            cancel_fastswitch_preview();
+        }
+    }
 
     const bool is_cs_mode = (mod_manifest_.kind == formats::ModKind::CounterStrike && mod_arsenal_.is_active());
     if (is_cs_mode) {
@@ -790,6 +800,17 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         }
     }
 
+    audio_.set_underwater_muffle(player_.water_level() >= 3);
+    if (world_sim_.has_active_room_type()) {
+        const u8 rt = world_sim_.active_room_type();
+        if (rt != last_env_room_type_) {
+            last_env_room_type_ = rt;
+            console_.set_cvar("room_type", std::to_string(rt));
+        }
+        audio_.set_room_type(rt);
+    } else {
+        audio_.set_room_type(static_cast<u8>(std::clamp(console_.get_int("room_type", 0), 0, 28)));
+    }
     step_world_sound_fx_and_sentences(dt);
 
     // Handle trigger_changelevel with seamless Half-Life landmark & tram preservation!

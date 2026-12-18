@@ -407,7 +407,21 @@ void Engine::execute_player_weapon_and_turret_fire(
         return;
     }
 
-    // 2. Step handheld weapons (ModArsenal for CS/mods, WeaponArsenal for Half-Life 1)
+    // 2. `hud_fastswitch 0` bucket preview: +attack confirms weapon selection without firing a shot
+    if (!cmd.fire) {
+        fastswitch_eat_fire_ = false;
+    }
+    if (fastswitch_preview_open_) {
+        if (cmd.fire) {
+            (void)confirm_fastswitch_preview();
+            fastswitch_eat_fire_ = true;
+        } else if (cmd.alt_fire) {
+            cancel_fastswitch_preview();
+        }
+    }
+    const bool allow_primary_fire = cmd.fire && !fastswitch_eat_fire_;
+
+    // 3. Step handheld weapons (ModArsenal for CS/mods, WeaponArsenal for Half-Life 1)
     world::WeaponFireEvent fire_ev{};
     u8 wallbang_power = 0u;
     f32 wallbang_dist = 0.0f;
@@ -421,10 +435,10 @@ void Engine::execute_player_weapon_and_turret_fire(
             pre_step_mod_cls = pre_d->classname;
         }
         world::ModFireEvent mev{};
-        const bool cs_block_weapons = buy_menu_open_ ||
+        const bool cs_block_weapons = buy_menu_open_ || class_menu_open_ || is_radio_menu_open() ||
             (is_cs_mode && (cs_round_.is_freeze_time() || cs_match_.planting_active() || cs_match_.defusing_active()));
         fired = mod_arsenal_.step(
-            cmd.fire && !cs_block_weapons,
+            allow_primary_fire && !cs_block_weapons,
             cmd.reload && !cs_block_weapons,
             cmd.alt_fire && !cs_block_weapons,
             player_.horizontal_speed_ups(),
@@ -455,7 +469,7 @@ void Engine::execute_player_weapon_and_turret_fire(
         }
     } else {
         fired = weapons_.step(
-            cmd.fire,
+            allow_primary_fire,
             cmd.reload,
             player_.horizontal_speed_ups(),
             player_.is_on_ground(),
@@ -853,6 +867,8 @@ void Engine::execute_player_weapon_and_turret_fire(
                    : fire_ev.fire_sound);
         audio::PlayDesc shot_desc{sfx, {}, false, 0.85f, 1.0f};
         shot_desc.loop = false;
+        shot_desc.entity_id = 1;
+        shot_desc.channel = audio::kChanWeapon;
         play_sound_auto(shot_desc);
     }
 }

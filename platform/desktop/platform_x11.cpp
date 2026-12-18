@@ -298,6 +298,10 @@ int run_x11_windowed(
                         engine.console_backspace();
                     } else if (sym == XK_Tab) {
                         if (!is_repeat) engine.console_autocomplete_input();
+                    } else if (sym == XK_Page_Up) {
+                        engine.console_scroll(5);
+                    } else if (sym == XK_Page_Down) {
+                        engine.console_scroll(-5);
                     } else if (sym == XK_Up) {
                         engine.console_history_navigate(-1);
                     } else if (sym == XK_Down) {
@@ -307,6 +311,30 @@ int run_x11_windowed(
                             const unsigned char uch = static_cast<unsigned char>(text_buf[i]);
                             if (uch >= 32u && uch <= 126u && uch != '`' && uch != '~') {
                                 engine.console_append_char(static_cast<char>(uch));
+                            }
+                        }
+                    }
+                } else if (engine.is_any_vgui_dialog_open() || engine.invite_toast().visible) {
+                    const bool is_esc = (sym == XK_Escape);
+                    const bool is_ent = (sym == XK_Return || sym == XK_KP_Enter);
+                    const bool is_bs  = (sym == XK_BackSpace);
+                    const bool is_f1  = (sym == XK_F1);
+                    const bool is_f2  = (sym == XK_F2);
+                    if (is_esc || is_ent || is_bs || is_f1 || is_f2) {
+                        bool started = false;
+                        if (engine.handle_vgui_dialog_key(is_esc, is_ent, is_bs, is_f1, is_f2, started) && started) {
+                            menu.open = false;
+                        }
+                    } else if (engine.options_dialog().visible && engine.options_dialog().focused_field == 0) {
+                        if (sym == XK_Up) engine.options_dialog().selected_row = std::max(0, engine.options_dialog().selected_row - 1);
+                        else if (sym == XK_Down) engine.options_dialog().selected_row = std::min(6, engine.options_dialog().selected_row + 1);
+                        else if (sym == XK_Left) engine.adjust_options_dialog_row(engine.options_dialog().selected_row, -1);
+                        else if (sym == XK_Right) engine.adjust_options_dialog_row(engine.options_dialog().selected_row, +1);
+                    } else {
+                        for (int i = 0; i < text_len; ++i) {
+                            const unsigned char uch = static_cast<unsigned char>(text_buf[i]);
+                            if (uch >= 32u && uch <= 126u) {
+                                (void)engine.handle_vgui_dialog_char(static_cast<char>(uch));
                             }
                         }
                     }
@@ -346,6 +374,31 @@ int run_x11_windowed(
                         apply_team_opt(6);
                     } else if ((sym == XK_Return || sym == XK_KP_Enter) && !is_repeat) {
                         apply_team_opt(team_menu_option_for_index(x11_team_menu_selected));
+                    }
+                } else if (engine.is_class_menu_open()) {
+                    if (sym == XK_Escape && !is_repeat) {
+                        engine.class_menu_close();
+                    } else if (sym == XK_Up) {
+                        engine.class_menu_move(-1);
+                    } else if (sym == XK_Down) {
+                        engine.class_menu_move(1);
+                    } else if ((sym == XK_Return || sym == XK_KP_Enter) && !is_repeat) {
+                        engine.class_menu_select(engine.active_class_menu_selection() + 1);
+                    } else if (sym >= XK_0 && sym <= XK_5 && !is_repeat) {
+                        if (sym == XK_0) engine.class_menu_close();
+                        else engine.class_menu_select(static_cast<int>(sym - XK_0));
+                    }
+                } else if (engine.is_radio_menu_open()) {
+                    if ((sym == XK_Escape || sym == XK_0) && !is_repeat) {
+                        engine.radio_menu_close();
+                    } else if (sym == XK_Up) {
+                        engine.radio_menu_move(-1);
+                    } else if (sym == XK_Down) {
+                        engine.radio_menu_move(1);
+                    } else if ((sym == XK_Return || sym == XK_KP_Enter) && !is_repeat) {
+                        (void)engine.radio_menu_select(engine.active_radio_menu_selection() + 1);
+                    } else if (sym >= XK_1 && sym <= XK_9 && !is_repeat) {
+                        (void)engine.radio_menu_select(static_cast<int>(sym - XK_0));
                     }
                 } else if (engine.is_chat_input_open()) {
                     if (sym == XK_Escape) {
@@ -490,11 +543,15 @@ int run_x11_windowed(
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button3) {
                 (void)engine.handle_key_event("mouse2", false);
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button4) {
-                if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
+                if (engine.is_console_overlay_open()) {
+                    engine.console_scroll(3);
+                } else if (!menu.open && !is_gameplay_overlay_open(engine)) {
                     (void)engine.handle_mouse_wheel(1);
                 }
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button5) {
-                if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
+                if (engine.is_console_overlay_open()) {
+                    engine.console_scroll(-3);
+                } else if (!menu.open && !is_gameplay_overlay_open(engine)) {
                     (void)engine.handle_mouse_wheel(-1);
                 }
             } else if (ev.type == MotionNotify && !engine.is_console_overlay_open()) {

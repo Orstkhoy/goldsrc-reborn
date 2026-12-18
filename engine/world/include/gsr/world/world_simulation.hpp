@@ -409,6 +409,8 @@ public:
     void evaluate_lightstyle_scales_64(f32 time_seconds, std::span<f32, 64> out_scales) const noexcept;
     [[nodiscard]] bool is_lightstyle_active(u8 style) const noexcept;
     [[nodiscard]] const MapFogState& map_fog() const noexcept { return map_fog_; }
+    [[nodiscard]] u8 active_room_type() const noexcept { return active_room_type_; }
+    [[nodiscard]] bool has_active_room_type() const noexcept { return has_active_room_type_; }
 
     // NPC / Monster simulation & combat queries (with per-bone Studio OBB hitgroup multipliers)
     [[nodiscard]] const std::vector<NpcEntity>& npcs() const noexcept { return npcs_; }
@@ -741,6 +743,12 @@ private:
         bool killed = false;
     };
 
+    struct EnvSoundZone {
+        Vec3 origin_goldsrc{};
+        f32 radius = 128.0f;
+        u8 room_type = 0u;
+    };
+
     struct SwitchableLight {
         std::string targetname;
         u8 style = 0u;
@@ -756,6 +764,9 @@ private:
     std::vector<SwitchableLight> switchable_lights_;
     MapFogState map_fog_{};
     MapFogState initial_map_fog_{};
+    std::vector<EnvSoundZone> env_sound_zones_;
+    u8 active_room_type_ = 0u;
+    bool has_active_room_type_ = false;
     std::vector<PickupItem> pickups_;
     std::vector<NpcEntity> npcs_;
     std::vector<TeleportDest> teleport_dests_;

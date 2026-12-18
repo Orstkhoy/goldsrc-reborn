@@ -784,14 +784,7 @@ void Engine::step_world_sound_fx_and_sentences(f32 dt) {
     }
 
     for (const auto& sv : world_sim_.take_sentence_events()) {
-        const std::string key = formats::to_lower_ascii(sv.sentence);
-        const auto it = sentences_map_.find(key);
-        if (it != sentences_map_.end()) {
-            for (const auto& clip : it->second) {
-                if (sentence_queue_.size() >= 64u) break;
-                sentence_queue_.push_back({clip, sv.position_yup, sv.volume, sv.spatial});
-            }
-        }
+        (void)enqueue_sentence_or_vox(sv.sentence, sv.position_yup, sv.volume, sv.spatial);
     }
     if (sentence_wait_timer_ > 0.0f) {
         sentence_wait_timer_ = std::max(0.0f, sentence_wait_timer_ - dt);
@@ -799,18 +792,30 @@ void Engine::step_world_sound_fx_and_sentences(f32 dt) {
     if (sentence_wait_timer_ <= 0.0f && !sentence_queue_.empty()) {
         const auto next_clip = std::move(sentence_queue_.front());
         sentence_queue_.pop_front();
-        if (ensure_sound_loaded(next_clip.clip_path)) {
+        if (next_clip.pause_only) {
+            sentence_wait_timer_ = std::max(0.05f, next_clip.pause_after_s);
+        } else if (ensure_sound_loaded(next_clip.clip_path)) {
             const std::string norm = normalize_sound_clip_path(next_clip.clip_path);
             audio::SoundPlayDesc desc{};
             desc.clip_name = norm;
             desc.position_yup = next_clip.position_yup;
             desc.spatial = next_clip.spatial;
             desc.volume = next_clip.volume;
+            desc.pitch = next_clip.pitch;
+            desc.start_fraction = next_clip.start_frac;
+            desc.end_fraction = next_clip.end_frac;
+            desc.entity_id = next_clip.entity_id;
+            desc.channel = (next_clip.entity_id != 0) ? audio::kChanVoice : audio::kChanAuto;
             desc.max_distance = 1400.0f;
             (void)play_sound_auto(desc);
             const f32 measured = audio_.clip_duration_seconds(norm);
-            const f32 dur_s = (measured > 0.0f) ? measured : 0.45f;
-            sentence_wait_timer_ = std::max(0.08f, dur_s + 0.04f);
+            const f32 base_dur = (measured > 0.0f) ? measured : 0.45f;
+            const f32 span = std::max(0.05f, next_clip.end_frac - next_clip.start_frac);
+            const f32 tcomp = std::clamp(1.0f - 0.35f * next_clip.time_compress, 0.55f, 1.0f);
+            const f32 dur_s = (base_dur * span / std::max(0.25f, next_clip.pitch)) * tcomp;
+            sentence_wait_timer_ = std::max(0.06f, dur_s + 0.03f + next_clip.pause_after_s);
+        } else if (next_clip.pause_after_s > 0.0f) {
+            sentence_wait_timer_ = next_clip.pause_after_s;
         }
     }
 

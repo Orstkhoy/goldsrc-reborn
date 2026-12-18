@@ -140,6 +140,29 @@ void WorldSimulation::step(
     }
 
     const Vec3 prev_p_origin = has_last_player_origin_ ? last_player_origin_goldsrc_ : player_origin_goldsrc;
+    if (!env_sound_zones_.empty()) {
+        const Vec3 p_eye_g = physics::BspCollisionWorld::yup_to_goldsrc(player_eye_yup);
+        f32 best_d2 = 1e30f;
+        int best_rt = -1;
+        for (const auto& z : env_sound_zones_) {
+            const f32 dx = p_eye_g.x - z.origin_goldsrc.x;
+            const f32 dy = p_eye_g.y - z.origin_goldsrc.y;
+            const f32 dz = p_eye_g.z - z.origin_goldsrc.z;
+            const f32 d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= z.radius * z.radius && d2 < best_d2) {
+                if (collision && collision->valid()) {
+                    const auto tr = collision->trace_hull(p_eye_g, z.origin_goldsrc, 0u);
+                    if (tr.fraction < 0.98f) continue;
+                }
+                best_d2 = d2;
+                best_rt = static_cast<int>(z.room_type);
+            }
+        }
+        if (best_rt >= 0) {
+            active_room_type_ = static_cast<u8>(best_rt);
+            has_active_room_type_ = true;
+        }
+    }
     last_player_origin_goldsrc_ = player_origin_goldsrc;
     has_last_player_origin_ = true;
     const f32 player_half_h = player_crouching ? 18.0f : 36.0f;

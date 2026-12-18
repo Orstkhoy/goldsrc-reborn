@@ -127,6 +127,7 @@ public:
     [[nodiscard]] std::vector<std::string> input_history() const;
 
     [[nodiscard]] std::vector<std::string> history() const;
+    void clear_output();
     void print(std::string line);
 
 private:

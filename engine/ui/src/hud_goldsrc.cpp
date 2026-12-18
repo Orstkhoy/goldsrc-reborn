@@ -1,4 +1,5 @@
 #include "gsr/ui/hud_renderer.hpp"
+#include "gsr/ui/vgui_options_menus.hpp"
 
 #include <algorithm>
 #include <array>
@@ -72,21 +73,23 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         }
         draw_rect(cx - 2.0f, cy - 2.0f, 4.0f, 4.0f, 1.0f, 0.20f, 0.12f, 0.95f);
     } else if (state.show_crosshair && !hide_alive_hud) {
-        if (state.crosshair_green || state.crosshair_gap_px > 4.5f) {
-            const f32 cr = state.crosshair_green ? 0.25f : kAmbR;
-            const f32 cg = state.crosshair_green ? 0.96f : kAmbG;
-            const f32 cb = state.crosshair_green ? 0.30f : kAmbB;
+        const f32 arm_scale = std::clamp(state.crosshair_arm_scale, 0.45f, 2.25f);
+        const f32 ca = std::clamp(state.crosshair_a, 0.15f, 1.0f);
+        if (state.has_custom_crosshair_color || state.crosshair_green || state.crosshair_gap_px > 4.5f || std::abs(arm_scale - 1.0f) > 0.05f) {
+            const f32 cr = state.has_custom_crosshair_color ? state.crosshair_r : (state.crosshair_green ? 0.25f : kAmbR);
+            const f32 cg = state.has_custom_crosshair_color ? state.crosshair_g : (state.crosshair_green ? 0.96f : kAmbG);
+            const f32 cb = state.has_custom_crosshair_color ? state.crosshair_b : (state.crosshair_green ? 0.30f : kAmbB);
             const f32 cx = screen_w_ * 0.5f;
             const f32 cy = screen_h_ * 0.5f;
             const f32 gap = std::clamp(state.crosshair_gap_px, 2.0f, 36.0f) * ui_s;
-            const f32 len = 8.0f * ui_s;
+            const f32 len = 8.0f * arm_scale * ui_s;
             const f32 th = std::max(2.0f, 2.0f * ui_s);
-            draw_rect(cx - gap - len, cy - th * 0.5f, len, th, cr, cg, cb, 0.90f);
-            draw_rect(cx + gap,       cy - th * 0.5f, len, th, cr, cg, cb, 0.90f);
-            draw_rect(cx - th * 0.5f, cy - gap - len, th, len, cr, cg, cb, 0.90f);
-            draw_rect(cx - th * 0.5f, cy + gap,       th, len, cr, cg, cb, 0.90f);
+            draw_rect(cx - gap - len, cy - th * 0.5f, len, th, cr, cg, cb, ca);
+            draw_rect(cx + gap,       cy - th * 0.5f, len, th, cr, cg, cb, ca);
+            draw_rect(cx - th * 0.5f, cy - gap - len, th, len, cr, cg, cb, ca);
+            draw_rect(cx - th * 0.5f, cy + gap,       th, len, cr, cg, cb, ca);
         } else {
-            draw_crosshair(kAmbR, kAmbG, kAmbB, 0.85f);
+            draw_crosshair(kAmbR, kAmbG, kAmbB, ca);
         }
     }
 
@@ -224,8 +227,11 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         const f32 compact_w = 38.0f * ui_s;
         const f32 gap_w = 6.0f * ui_s;
         f32 total_w = 0.0f;
+        const int display_bucket = (state.weapon_bucket_preview_open && state.preview_weapon_bucket >= 0 && state.preview_weapon_bucket < 5)
+            ? state.preview_weapon_bucket
+            : state.active_weapon_bucket;
         for (std::size_t b = 0; b < 5u; ++b) {
-            const bool is_act = (static_cast<int>(b) == state.active_weapon_bucket);
+            const bool is_act = (static_cast<int>(b) == display_bucket);
             total_w += (is_act ? active_w : compact_w) + (b + 1u < 5u ? gap_w : 0.0f);
         }
         f32 ix = (screen_w_ - total_w) * 0.5f;
@@ -233,7 +239,7 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         const f32 hdr_h = 22.0f * ui_s;
         for (std::size_t b = 0; b < 5u; ++b) {
             const auto& items = state.weapon_buckets[b];
-            const bool is_act = (static_cast<int>(b) == state.active_weapon_bucket);
+            const bool is_act = (static_cast<int>(b) == display_bucket);
             const bool has_any = !items.empty();
             const f32 bw = is_act ? active_w : compact_w;
             const std::string bucket_spr = "bucket" + std::to_string(b + 1u);
@@ -259,10 +265,14 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
             if (is_act && has_any) {
                 f32 card_y = sy + hdr_h + 3.0f * ui_s;
                 const f32 card_h = 44.0f * ui_s;
-                for (const auto& item : items) {
-                    const f32 bg_a = item.active ? 0.72f : 0.44f;
-                    const f32 bd_a = item.active ? 0.94f : 0.36f;
-                    const f32 fg_a = item.active ? 0.98f : 0.58f;
+                for (std::size_t ii = 0; ii < items.size(); ++ii) {
+                    const auto& item = items[ii];
+                    const bool hi = state.weapon_bucket_preview_open
+                        ? (static_cast<int>(ii) == state.preview_weapon_item)
+                        : item.active;
+                    const f32 bg_a = hi ? 0.78f : 0.44f;
+                    const f32 bd_a = hi ? 0.96f : 0.36f;
+                    const f32 fg_a = hi ? 0.99f : 0.58f;
                     draw_rect(ix, card_y, bw, card_h, 0.02f, 0.025f, 0.02f, bg_a);
                     draw_rect(ix, card_y, bw, 1.4f * ui_s, kAmbR, kAmbG, kAmbB, bd_a);
                     draw_rect(ix, card_y + card_h - 1.4f * ui_s, bw, 1.4f * ui_s, kAmbR, kAmbG, kAmbB, bd_a);
@@ -295,6 +305,11 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
                         draw_text(ix + 7.0f * ui_s, card_y + 17.0f * ui_s, ts, label, kAmbR, kAmbG, kAmbB, fg_a);
                     }
                     card_y += card_h + 3.0f * ui_s;
+                }
+                if (state.weapon_bucket_preview_open) {
+                    draw_text(ix + 6.0f * ui_s, card_y + 2.0f * ui_s, 0.54f * ui_s,
+                              "[ATTACK] EQUIP", kAmbR, kAmbG, kAmbB, 0.92f);
+                    card_y += 14.0f * ui_s;
                 }
                 weapon_hud_bottom_y = std::max(weapon_hud_bottom_y, card_y);
             } else {
@@ -898,11 +913,15 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
     const std::size_t prev_limit = current_vert_limit_;
     current_vert_limit_ = kMaxHudVerts;
 
-    // Authentic VGUI2 Overlays (mutually exclusive; priority: Buy / Team > Scoreboard)
+    // Authentic VGUI2 Overlays (mutually exclusive; priority: Buy / Team / Class / Radio > Scoreboard)
     if (state.buy_menu_open && !state.buy_menu_items.empty()) {
         draw_cs_buy_menu_vgui(state, ui_s);
     } else if (state.team_menu_open) {
         draw_cs_team_menu_vgui(state, ui_s);
+    } else if (state.class_menu_open) {
+        draw_cs_class_menu_vgui(*this, state.player_team, state.class_menu_selected);
+    } else if (state.radio_menu_page >= 1 && state.radio_menu_page <= 3) {
+        draw_cs_radio_menu_vgui(*this, state.radio_menu_page, state.radio_menu_selected);
     } else if (state.show_scoreboard && !state.scoreboard.empty()) {
         draw_scoreboard_vgui(state, ui_s);
     }

@@ -124,7 +124,10 @@ bool DesktopMenuController::activate_selected(
             page = Page::SaveLoad;
             selected = 0;
             status_notice.clear();
-        } else if (cmd == "OpenOptionsDialog" || choice == "OPTIONS & TOOLS..." || choice == "Options") {
+        } else if (cmd == "OpenOptionsDialog" || choice == "Options") {
+            engine.open_options_dialog(0);
+            status_notice.clear();
+        } else if (choice == "OPTIONS & TOOLS...") {
             page = Page::Settings;
             selected = 0;
             status_notice.clear();
@@ -753,6 +756,7 @@ std::string build_desktop_window_title(gsr::runtime::Engine& engine, int fps, bo
 
 bool is_gameplay_overlay_open(const gsr::runtime::Engine& engine) noexcept {
     return engine.is_buy_menu_open() || engine.is_team_menu_open() ||
+           engine.is_class_menu_open() || engine.is_radio_menu_open() ||
            engine.is_chat_input_open();
 }
 

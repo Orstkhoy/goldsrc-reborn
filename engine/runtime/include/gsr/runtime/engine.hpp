@@ -16,6 +16,7 @@
 #include "gsr/net/server_list_store.hpp"
 #include "gsr/runtime/engine_ffi.h"
 #include "gsr/ui/multiplayer_dialogs.hpp"
+#include "gsr/ui/vgui_options_menus.hpp"
 #include "gsr/net/server.hpp"
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
@@ -142,6 +143,57 @@ public:
     bool handle_vgui_dialog_char(char ch);
     bool handle_vgui_dialog_key(bool is_escape, bool is_enter, bool is_backspace,
                                 bool is_f1, bool is_f2, bool& out_started_game);
+
+    // v0.10.4 Batch 5: VGUI2 Multi-Tab Options, Server/Map MOTD, CS Class Select, CS Radio, FastSwitch & Sentences
+    [[nodiscard]] ui::OptionsDialogState& options_dialog() noexcept { return options_dialog_; }
+    [[nodiscard]] const ui::OptionsDialogState& options_dialog() const noexcept { return options_dialog_; }
+    [[nodiscard]] ui::MotdDialogState& motd_dialog() noexcept { return motd_dialog_; }
+    [[nodiscard]] const ui::MotdDialogState& motd_dialog() const noexcept { return motd_dialog_; }
+    void open_options_dialog(int initial_tab = 0);
+    void apply_options_dialog_to_cvars();
+    void adjust_options_dialog_row(int row_idx, int delta);
+    void open_motd_dialog();
+    void close_motd_dialog() noexcept { motd_dialog_.visible = false; }
+    void load_map_motd(std::string_view map_stem);
+    [[nodiscard]] bool is_class_menu_open() const noexcept { return class_menu_open_; }
+    [[nodiscard]] int active_class_menu_selection() const noexcept { return class_menu_selected_; }
+    [[nodiscard]] u8 cs_player_class() const noexcept { return cs_player_class_; }
+    void open_class_menu() noexcept;
+    void class_menu_move(int delta) noexcept;
+    void class_menu_select(int option);
+    void class_menu_close() noexcept { class_menu_open_ = false; }
+    [[nodiscard]] bool is_radio_menu_open() const noexcept { return radio_menu_page_ >= 1 && radio_menu_page_ <= 3; }
+    [[nodiscard]] int active_radio_menu_page() const noexcept { return radio_menu_page_; }
+    [[nodiscard]] int active_radio_menu_selection() const noexcept { return radio_menu_selected_; }
+    void toggle_radio_menu(int page) noexcept;
+    void radio_menu_move(int delta) noexcept;
+    bool radio_menu_select(int num);
+    void radio_menu_close() noexcept { radio_menu_page_ = 0; }
+    [[nodiscard]] bool is_fastswitch_preview_open() const noexcept { return fastswitch_preview_open_; }
+    [[nodiscard]] int fastswitch_preview_bucket() const noexcept { return fastswitch_bucket_; }
+    [[nodiscard]] int fastswitch_preview_item() const noexcept { return fastswitch_item_; }
+    void handle_fastswitch_slot_key(u8 slot_num);
+    void cycle_fastswitch_preview(int direction);
+    bool confirm_fastswitch_preview();
+    void cancel_fastswitch_preview() noexcept;
+    void console_scroll(int delta_lines) noexcept;
+    void console_reset_scroll() noexcept { console_scroll_offset_ = 0; }
+    [[nodiscard]] int console_scroll_offset() const noexcept { return console_scroll_offset_; }
+    [[nodiscard]] std::string compute_console_autocomplete_hint() const;
+
+    struct SentenceToken {
+        std::string clip_path;
+        f32 pitch = 1.0f;
+        f32 volume = 1.0f;
+        f32 start_frac = 0.0f;
+        f32 end_frac = 1.0f;
+        f32 time_compress = 0.0f;
+        f32 pause_after_s = 0.0f;
+        bool pause_only = false;
+    };
+    [[nodiscard]] static std::vector<SentenceToken> parse_goldsrc_sentence_tokens(std::string_view rhs);
+    void load_sentences_from_text(std::string_view text);
+    bool enqueue_sentence_or_vox(std::string_view phrase, Vec3 pos_yup, f32 volume, bool spatial, i32 entity_id = 0);
 
     // Registers external WAD3 or relative game assets (gfx/env/*.tga, models/*.mdl, sprites/*.spr)
     // e.g. from Android SAF Game Folder picker.
@@ -376,6 +428,10 @@ private:
     };
 
     void register_default_cvars_and_commands();
+    void register_batch5_cvars_and_commands();
+    void populate_crosshair_and_menu_hud(ui::HudStatusState& st) const;
+    [[nodiscard]] std::vector<u32> collect_bucket_entries(u8 slot_1_to_5) const;
+    [[nodiscard]] std::vector<std::string> collect_console_argument_candidates(std::string_view cmd_lower, std::string_view arg_prefix) const;
     bool load_and_upload_skybox(const std::string& skyname, const std::vector<std::filesystem::path>& dirs);
     u32 load_and_upload_sprites(
         const std::vector<formats::BspSpritePlacement>& placements,
@@ -481,6 +537,8 @@ private:
     ui::ServerBrowserDialogState server_browser_dialog_{};
     ui::FriendsDialogState friends_dialog_{};
     ui::InviteToastState invite_toast_{};
+    ui::OptionsDialogState options_dialog_{};
+    ui::MotdDialogState motd_dialog_{};
     std::string external_changelevel_request_;
 
     core::Console console_;
@@ -553,6 +611,18 @@ private:
     int buy_menu_category_ = 0; // 0=root categories, 1..5=weapon categories, 8=equipment
     bool team_menu_open_ = false;
     int team_menu_selected_ = 0;
+    bool class_menu_open_ = false;
+    int class_menu_selected_ = 0;
+    u8 cs_player_class_ = 1u;
+    int radio_menu_page_ = 0;
+    int radio_menu_selected_ = 0;
+    bool fastswitch_preview_open_ = false;
+    int fastswitch_bucket_ = -1;
+    int fastswitch_item_ = -1;
+    f32 fastswitch_timer_ = 0.0f;
+    bool fastswitch_eat_fire_ = false;
+    int console_scroll_offset_ = 0;
+    u8 last_env_room_type_ = 0xFFu;
     bool cs_has_helmet_ = false;
     bool cs_has_defuse_kit_ = false;
     bool cs_has_nightvision_ = false;
@@ -810,7 +880,14 @@ private:
         std::string clip_path;
         Vec3 position_yup{};
         f32 volume = 1.0f;
+        f32 pitch = 1.0f;
+        f32 start_frac = 0.0f;
+        f32 end_frac = 1.0f;
+        f32 time_compress = 0.0f;
+        f32 pause_after_s = 0.0f;
+        bool pause_only = false;
         bool spatial = true;
+        i32 entity_id = 0;
     };
     std::unordered_map<i32, u32> ambient_voices_;
     u32 gauss_charge_voice_ = 0u;
@@ -819,7 +896,7 @@ private:
     f32 shake_amplitude_ = 0.0f;
 
     bool sentences_loaded_ = false;
-    std::unordered_map<std::string, std::vector<std::string>> sentences_map_;
+    std::unordered_map<std::string, std::vector<SentenceToken>> sentences_map_;
     std::deque<QueuedVoiceClip> sentence_queue_;
     f32 sentence_wait_timer_ = 0.0f;
     bool has_suit_ = true;

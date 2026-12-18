@@ -211,10 +211,23 @@ struct HudStatusState {
     std::string buy_preview_caliber;
     std::string buy_preview_origin;
 
-    // CS 1.6 Team Select VGUI2 Menu (M)
+    // CS 1.6 Team Select VGUI2 Menu (M), Class Select, Radio (Z/X/C) & Crosshair/FastSwitch CVars
     bool team_menu_open = false;
     int team_menu_selected = 0;
     u8 player_team = 2; // 1=T, 2=CT, 3=Spec
+    bool class_menu_open = false;
+    int class_menu_selected = 0;
+    int radio_menu_page = 0; // 0=closed, 1..3=radio1..3
+    int radio_menu_selected = 0;
+    bool has_custom_crosshair_color = false;
+    f32 crosshair_r = 0.20f;
+    f32 crosshair_g = 0.98f;
+    f32 crosshair_b = 0.20f;
+    f32 crosshair_a = 0.85f;
+    f32 crosshair_arm_scale = 1.0f;
+    bool weapon_bucket_preview_open = false;
+    int preview_weapon_bucket = -1;
+    int preview_weapon_item = -1;
 };
 
 struct MainMenuState {
@@ -390,7 +403,12 @@ public:
     [[nodiscard]] int hit_test_main_menu(const MainMenuState& menu, f32 mouse_x, f32 mouse_y) const noexcept;
     void draw_launcher(const LauncherState& state);
     [[nodiscard]] LauncherHit hit_test_launcher(const LauncherState& state, f32 mouse_x, f32 mouse_y) const;
-    void draw_console_overlay(std::span<const std::string> history, std::string_view input_line);
+    void draw_console_overlay(
+        std::span<const std::string> history,
+        std::string_view input_line,
+        int scroll_offset = 0,
+        std::string_view autocomplete_hint = {}
+    );
 
     [[nodiscard]] const std::vector<HudVertex>& vertices() const noexcept { return vertices_; }
     [[nodiscard]] const std::vector<HudBatch>& batches() const noexcept { return batches_; }

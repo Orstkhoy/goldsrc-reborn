@@ -705,6 +705,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             );
             st.debug_lines.push_back(rbuf);
         }
+        populate_crosshair_and_menu_hud(st);
         hud_.draw_goldsrc_hud(st);
 
         if (client_bridge_.is_loaded()) {
@@ -725,12 +726,23 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     if (friends_dialog_.visible) {
         ui::draw_friends_dialog(hud_, friends_dialog_);
     }
+    if (options_dialog_.visible) {
+        ui::draw_options_dialog(hud_, options_dialog_);
+    }
+    if (motd_dialog_.visible) {
+        ui::draw_motd_dialog(hud_, motd_dialog_);
+    }
     if (invite_toast_.visible) {
         ui::draw_invite_toast(hud_, invite_toast_);
     }
     refresh_ai_studio_cached_snapshot();
     if (console_overlay_open_) {
-        hud_.draw_console_overlay(console_.history(), console_input_);
+        hud_.draw_console_overlay(
+            console_.history(),
+            console_input_,
+            console_scroll_offset_,
+            compute_console_autocomplete_hint()
+        );
     }
 
     const auto& hud_v = hud_.vertices();

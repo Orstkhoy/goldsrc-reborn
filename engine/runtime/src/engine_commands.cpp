@@ -907,28 +907,21 @@ void Engine::register_default_cvars_and_commands() {
 
     for (int s = 1; s <= 5; ++s) {
         console_.register_command("slot" + std::to_string(s), [this, s](const std::vector<std::string>&) {
-            if (buy_menu_open_) {
-                (void)buy_menu_select_number(s);
-                return;
-            }
-            if (team_menu_open_) {
-                team_menu_select(s);
-                return;
-            }
-            select_weapon_slot(static_cast<u8>(s));
+            if (buy_menu_open_) { (void)buy_menu_select_number(s); return; }
+            if (team_menu_open_) { team_menu_select(s); return; }
+            if (class_menu_open_) { class_menu_select(s); return; }
+            if (is_radio_menu_open()) { (void)radio_menu_select(s); return; }
+            handle_fastswitch_slot_key(static_cast<u8>(s));
         }, "Select HUD weapon slot " + std::to_string(s));
     }
     for (int s = 6; s <= 10; ++s) {
         console_.register_command("slot" + std::to_string(s), [this, s](const std::vector<std::string>&) {
             const int num = (s == 10) ? 0 : s;
-            if (buy_menu_open_) {
-                (void)buy_menu_select_number(num);
-                return;
-            }
-            if (team_menu_open_) {
-                team_menu_select(num);
-                return;
-            }
+            if (buy_menu_open_) { (void)buy_menu_select_number(num); return; }
+            if (team_menu_open_) { team_menu_select(num); return; }
+            if (class_menu_open_) { class_menu_select(num); return; }
+            if (is_radio_menu_open()) { (void)radio_menu_select(num); return; }
+            if (s == 10 && fastswitch_preview_open_) { cancel_fastswitch_preview(); return; }
             if (s == 10) {
                 select_weapon(world::WeaponId::Egon);
             } else {
@@ -938,11 +931,11 @@ void Engine::register_default_cvars_and_commands() {
     }
 
     console_.register_command("invnext", [this](const std::vector<std::string>&) {
-        cycle_weapon(1);
+        cycle_fastswitch_preview(1);
     }, "Select next weapon");
 
     console_.register_command("invprev", [this](const std::vector<std::string>&) {
-        cycle_weapon(-1);
+        cycle_fastswitch_preview(-1);
     }, "Select previous weapon");
 
     // v0.8.17 Offline CS 1.6 Bots, Buyzone & Multiplayer Voice Chat CVars / Commands
@@ -1300,6 +1293,8 @@ void Engine::register_default_cvars_and_commands() {
                        ", fallback=" + mod_manifest_.fallback_dir +
                        ", weapons=" + std::to_string(mod_arsenal_.catalog().size()) + ")");
     }, "Display detected GoldSrc mod manifest and discovered weapons");
+
+    register_batch5_cvars_and_commands();
 }
 
 

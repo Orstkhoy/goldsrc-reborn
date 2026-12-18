@@ -850,6 +850,11 @@ u32 Console::cbuf_execute() {
     return executed;
 }
 
+void Console::clear_output() {
+    std::scoped_lock lock(mutex_);
+    output_log_.clear();
+}
+
 void Console::cbuf_clear() {
     std::scoped_lock lock(mutex_);
     cbuf_queue_.clear();
