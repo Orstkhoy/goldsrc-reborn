@@ -315,6 +315,16 @@ void evaluate_mdl10_layered_pose(
 // Authentic GoldSrc / CS 1.6 hitgroup damage multiplier (HEAD=4.0x, CHEST=1.0x, STOMACH=1.25x, limbs=0.75x, SHIELD=0.0x).
 [[nodiscard]] f32 hitgroup_damage_multiplier_goldsrc(i32 hitgroup) noexcept;
 
+// Recomputes dynamic viewer-relative spherical environment reflection UVs (`STUDIO_NF_CHROME`, GoldSrc `StudioSetupChrome`)
+// for all vertices flagged `skinned_verts[i].chrome == true`, given `viewer_right_model_yup` and `viewer_up_model_yup`
+// expressed in the model's local Y-up coordinate space.
+void apply_mdl10_viewer_chrome_uvs(
+    const Mdl10Model& model,
+    Vec3 viewer_right_model_yup,
+    Vec3 viewer_up_model_yup,
+    std::span<MdlVertex> inout_vertices
+) noexcept;
+
 // Searches `model.sequences` case-insensitively: first exact match against any hint,
 // then substring match against any hint. Returns the sequence index or -1 if not found.
 [[nodiscard]] i32 find_mdl_sequence(

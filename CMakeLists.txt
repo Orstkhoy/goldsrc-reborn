@@ -452,6 +452,7 @@ add_library(gsr_runtime STATIC
     engine/runtime/src/engine_keybinds.cpp
     engine/runtime/src/engine_world_load.cpp
     engine/runtime/src/engine_world_assets.cpp
+    engine/runtime/src/engine_lighting_fx.cpp
     engine/runtime/src/engine_audio_ui.cpp
     engine/runtime/src/engine_combat.cpp
     engine/runtime/src/engine_ballistics.cpp
@@ -580,6 +581,7 @@ if(GSR_BUILD_TESTS)
         tests/test_ai_bots.cpp
         tests/test_ai_bots_tactical.cpp
         tests/test_v0104_batch3.cpp
+        tests/test_v0104_batch4.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)
     if(GSR_BUILD_DESKTOP)

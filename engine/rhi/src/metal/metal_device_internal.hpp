@@ -228,6 +228,7 @@ public:
     Result<bool> upload_world(const WorldUploadData& world) override;
     void update_world_indices(std::span<const u32> indices, std::span<const WorldBatchData> batches) override;
     void update_world_vertex_slice(u32 first_vertex, std::span<const WorldVertexData> vertices) override;
+    void update_world_lightmap(const WorldTextureData& lightmap_atlas) override;
     Result<bool> upload_skybox(const std::array<WorldTextureData, 6>& faces) override;
     Result<bool> upload_sprites(const SpriteUploadData& sprites) override;
     void update_sprite_vertices(std::span<const SpriteVertexData> vertices) override;

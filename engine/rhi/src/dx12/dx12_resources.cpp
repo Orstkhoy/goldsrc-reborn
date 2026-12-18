@@ -114,6 +114,17 @@ void Dx12Device::update_world_vertex_slice(
     }
 }
 
+void Dx12Device::update_world_lightmap(const WorldTextureData& lightmap_atlas) {
+    if (!has_world_ || lightmap_atlas.width == 0u ||
+        lightmap_atlas.height == 0u || lightmap_atlas.rgba8.empty()) {
+        return;
+    }
+    wait_idle();
+    if (upload_rgba8_texture(lightmap_atlas, kSrvWorldLightmap, world_lightmap_tex_)) {
+        has_world_lightmap_ = true;
+    }
+}
+
 Result<bool> Dx12Device::upload_skybox(const std::array<WorldTextureData, 6>& faces) {
     wait_idle();
     has_skybox_ = false;

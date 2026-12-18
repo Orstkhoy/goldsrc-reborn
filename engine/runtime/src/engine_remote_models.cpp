@@ -705,11 +705,23 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         return true;
     };
 
-    auto emit_posed_batches = [&](const CachedWorldMdl* wm, const std::vector<formats::MdlVertex>& posed_verts,
+    auto emit_posed_batches = [&](const CachedWorldMdl* wm, std::vector<formats::MdlVertex>& posed_verts,
                                   Vec3 feet_y, f32 base_y, f32 yaw_goldsrc) -> bool {
         if (!wm || !wm->valid || wm->model.batches.empty() || posed_verts.empty()) return false;
         const f32 cy = std::cos(yaw_goldsrc);
         const f32 sy = std::sin(yaw_goldsrc);
+        const Vec3 local_right{
+            cam_right.x * cy - cam_right.z * sy,
+            cam_right.y,
+            cam_right.x * sy + cam_right.z * cy
+        };
+        const Vec3 local_up{
+            cam_up.x * cy - cam_up.z * sy,
+            cam_up.y,
+            cam_up.x * sy + cam_up.z * cy
+        };
+        formats::apply_mdl10_viewer_chrome_uvs(wm->model, local_right, local_up, posed_verts);
+        const Vec2 lm_amb = sample_entity_ambient_packed(physics::BspCollisionWorld::yup_to_goldsrc(feet_y));
         for (const auto& mb : wm->model.batches) {
             const u32 first_v = static_cast<u32>(scratch_remote_verts_.size());
             for (u32 k = 0; k < mb.index_count; ++k) {
@@ -724,7 +736,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                      v.normal[1],
                      -v.normal[0] * sy + v.normal[2] * cy},
                     {v.uv[0], v.uv[1]},
-                    {0.0f, 0.0f},
+                    {lm_amb.x, lm_amb.y},
                     5.0f
                 });
             }
@@ -777,6 +789,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         if (!wm || !wm->valid || wm->model.batches.empty()) return false;
         const f32 cy = std::cos(yaw), sy = std::sin(yaw);
         const f32 cp = std::cos(pitch), sp = std::sin(pitch);
+        const Vec2 lm_amb = sample_entity_ambient_packed(physics::BspCollisionWorld::yup_to_goldsrc(pos_y));
         for (const auto& mb : wm->model.batches) {
             const u32 first_v = static_cast<u32>(scratch_remote_verts_.size());
             for (u32 k = 0; k < mb.index_count; ++k) {
@@ -802,7 +815,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                     {wx, wy, wz},
                     {lnx * cy + nz1 * sy, ny1, -lnx * sy + nz1 * cy},
                     {v.uv[0], v.uv[1]},
-                    {0.0f, 0.0f},
+                    {lm_amb.x, lm_amb.y},
                     5.0f
                 });
             }

@@ -115,8 +115,15 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         effective.overbright_scale = std::min(3.0f, effective.overbright_scale * 1.45f);
     }
 
-    update_pvs_if_needed(effective.camera_position);
-    update_animated_studios(effective.time_seconds);
+    const bool mod_wep_pre = mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr;
+    const bool mflash_pre = mod_wep_pre ? mod_arsenal_.muzzle_flash_active() : weapons_.muzzle_flash_active();
+    const bool dyn_lights_pre = console_.get_bool("r_dynamic", true);
+    effective.muzzle_flash = mflash_pre && dyn_lights_pre;
+    effective.flashlight_on = flashlight_on_ && !player_dead_ && dyn_lights_pre;
+    populate_frame_lighting_and_fx(effective);
+    update_world_sprites_and_lightmaps(effective);
+    update_pvs_if_needed(effective.camera_position, effective.time_seconds);
+    update_animated_studios(effective);
     update_remote_player_meshes(effective, aspect_pre);
     upload_active_viewmodel();
     update_viewmodel_animation();

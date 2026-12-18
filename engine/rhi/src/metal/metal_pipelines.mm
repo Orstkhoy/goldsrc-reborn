@@ -50,6 +50,7 @@ bool MetalDevice::rebuild_diffuse_sampler() {
 
 bool MetalDevice::create_pipelines_and_depth_states() {
     NSMutableString* msl = [NSMutableString stringWithUTF8String:kMslHeaderAndWorld];
+    [msl appendString:[NSString stringWithUTF8String:kMslFxHelpers]];
     [msl appendString:[NSString stringWithUTF8String:kMslWorldFrag]];
     [msl appendString:[NSString stringWithUTF8String:kMslWorldAlphaTestFrag]];
     [msl appendString:[NSString stringWithUTF8String:kMslTranslucentSkyboxSpriteHud]];
@@ -278,28 +279,10 @@ bool MetalDevice::create_static_resources() {
     dyn_sprite_glow_tex_ = create_rgba8_texture(WorldTextureData{kSz, kSz, spark}, false);
     if (!dyn_sprite_glow_tex_) return false;
 
-    // 5. Procedural charred bullet-hole decal texture (32x32)
-    std::vector<u8> decal(kSz * kSz * 4u, 0u);
-    for (u32 y = 0; y < kSz; ++y) {
-        for (u32 x = 0; x < kSz; ++x) {
-            const f32 nx = (static_cast<f32>(x) + 0.5f) / static_cast<f32>(kSz) * 2.0f - 1.0f;
-            const f32 ny = (static_cast<f32>(y) + 0.5f) / static_cast<f32>(kSz) * 2.0f - 1.0f;
-            const f32 r = std::sqrt(nx * nx + ny * ny);
-            const std::size_t o = (static_cast<std::size_t>(y) * kSz + x) * 4u;
-            if (r < 0.35f) {
-                decal[o + 0] = 14u; decal[o + 1] = 12u; decal[o + 2] = 10u; decal[o + 3] = 240u;
-            } else if (r < 0.85f) {
-                const f32 t = (r - 0.35f) / 0.50f;
-                const f32 shade = 24.0f + 40.0f * t;
-                const f32 alpha = (1.0f - t) * (1.0f - t) * 210.0f;
-                decal[o + 0] = static_cast<u8>(shade);
-                decal[o + 1] = static_cast<u8>(shade * 0.92f);
-                decal[o + 2] = static_cast<u8>(shade * 0.85f);
-                decal[o + 3] = static_cast<u8>(std::clamp(alpha, 0.0f, 255.0f));
-            }
-        }
-    }
-    decal_tex_ = create_rgba8_texture(WorldTextureData{kSz, kSz, decal}, false);
+    // 5. Procedural 64x64 2x2 multi-material decal atlas texture
+    u32 decal_w = 0u, decal_h = 0u;
+    const std::vector<u8> decal = build_procedural_decal_atlas_rgba8(decal_w, decal_h);
+    decal_tex_ = create_rgba8_texture(WorldTextureData{decal_w, decal_h, decal}, false);
     return static_cast<bool>(decal_tex_);
 }
 

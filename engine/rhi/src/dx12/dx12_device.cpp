@@ -325,6 +325,7 @@ void Dx12Device::shutdown() {
     unmap_buffer_array(dyn_ent_vb_, dyn_ent_vb_mapped_);
     unmap_buffer_array(dyn_sprite_vb_, dyn_sprite_vb_mapped_);
     unmap_buffer_array(decal_vb_, decal_vb_mapped_);
+    unmap_buffer_array(scene_fx_cb_, scene_fx_cb_mapped_);
     if (fence_event_ != nullptr) {
         CloseHandle(fence_event_);
         fence_event_ = nullptr;

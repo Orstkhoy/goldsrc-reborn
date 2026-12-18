@@ -222,6 +222,19 @@ void MetalDevice::update_world_vertex_slice(u32 first_vertex, std::span<const Wo
     world_vb_dirty_mask_ = kAllFrameSlotsMask;
 }
 
+void MetalDevice::update_world_lightmap(const WorldTextureData& lightmap_atlas) {
+    if (!has_world_ || lightmap_atlas.width == 0u ||
+        lightmap_atlas.height == 0u || lightmap_atlas.rgba8.empty()) {
+        return;
+    }
+    @autoreleasepool {
+        ObjCPtr<id<MTLTexture>> tex = create_rgba8_texture(lightmap_atlas, false);
+        if (tex) {
+            world_lightmap_tex_ = std::move(tex);
+        }
+    }
+}
+
 Result<bool> MetalDevice::upload_skybox(const std::array<WorldTextureData, 6>& faces) {
     @autoreleasepool {
         for (std::size_t i = 0; i < 6u; ++i) {

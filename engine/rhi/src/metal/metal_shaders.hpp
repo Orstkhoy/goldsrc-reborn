@@ -15,6 +15,15 @@ struct BspUniforms {
     float4 lightstyles[3];
 };
 
+struct SceneFxUniforms {
+    float4 dlight_pos_radius[6];
+    float4 dlight_color_min[6];
+    float4 fog_color_density;
+    float4 fog_range_gamma;
+    float4 camera_nvg;
+    float4 fx_params;
+};
+
 struct BspVertexIn {
     float3 pos    [[attribute(0)]];
     float3 normal [[attribute(1)]];
@@ -37,9 +46,9 @@ static inline float3 safe_normalize(float3 v) {
     return length(v) > 1e-5f ? normalize(v) : float3(0.0f, 1.0f, 0.0f);
 }
 
-static inline float sample_lightstyle(constant BspUniforms& u, float flags) {
+static inline float sample_lightstyle_bounded(constant BspUniforms& u, float flags, int max_ls) {
     if (flags >= 10.5f) {
-        int style_idx = clamp(int(floor(flags - 9.5f)), 0, 11);
+        int style_idx = clamp(int(floor(flags - 9.5f)), 0, max_ls);
         float4 vec = u.lightstyles[style_idx / 4];
         int comp = style_idx % 4;
         return (comp == 0) ? vec.x : ((comp == 1) ? vec.y : ((comp == 2) ? vec.z : vec.w));
@@ -59,13 +68,85 @@ static inline float3 eval_flashlight(constant BspUniforms& u, float4 clip_pos, f
     }
     return float3(0.0f);
 }
+)MSL";
+
+inline constexpr const char* kMslFxHelpers = R"MSL(
+static inline float3 unpack_studio_ambient(float2 lm_uv) {
+    if (lm_uv.x < 0.5f) {
+        return float3(1.0f);
+    }
+    float packed_rg = floor(lm_uv.x - 1.0f + 0.5f);
+    float rq = floor(packed_rg / 256.0f);
+    float gq = packed_rg - rq * 256.0f;
+    float bq = floor(lm_uv.y + 0.5f);
+    return float3(rq, gq, bq) * (2.0f / 254.0f);
+}
+
+static inline float3 eval_dlights(constant SceneFxUniforms& fx, float3 world_pos, float3 normal, float ndl_weight) {
+    if (fx.fx_params.y > 0.5f || fx.fx_params.x < 0.5f) {
+        return float3(0.0f);
+    }
+    int count = clamp(int(floor(fx.fx_params.x + 0.5f)), 0, 6);
+    float3 n = safe_normalize(normal);
+    float3 sum = float3(0.0f);
+    for (int i = 0; i < 6; ++i) {
+        if (i >= count) break;
+        float4 pr = fx.dlight_pos_radius[i];
+        if (pr.w <= 0.5f) continue;
+        float3 to_light = pr.xyz - world_pos;
+        float dist = length(to_light);
+        if (dist >= pr.w) continue;
+        float atten = 1.0f - (dist / pr.w);
+        atten *= atten;
+        float facing = 1.0f;
+        if (ndl_weight > 0.01f && dist > 1e-3f) {
+            float ndl = max(dot(n, to_light / dist), 0.0f);
+            facing = mix(1.0f, 0.35f + 0.65f * ndl, ndl_weight);
+        }
+        float4 cm = fx.dlight_color_min[i];
+        sum += cm.rgb * max(atten * facing, cm.w);
+    }
+    return sum;
+}
+
+static inline float3 finalize_scene_rgb(constant SceneFxUniforms& fx, float3 lit_rgb, float3 world_pos, bool is_additive) {
+    float3 c = max(lit_rgb, float3(0.0f));
+    if (fx.camera_nvg.w > 0.5f && !is_additive) {
+        float luma = dot(min(c, float3(1.5f)), float3(0.299f, 0.587f, 0.114f));
+        float nvg_gain = pow(clamp(luma * 1.8f + 0.14f, 0.0f, 1.0f), 0.62f);
+        c = mix(c, float3(0.10f, 0.96f, 0.22f) * nvg_gain + c * float3(0.08f, 0.45f, 0.10f), 0.88f);
+    }
+    float fog_d = fx.fog_color_density.w;
+    if (abs(fog_d) > 1e-6f && fx.fx_params.y < 0.5f) {
+        float cam_dist = length(world_pos - fx.camera_nvg.xyz);
+        float fog_start = fx.fog_range_gamma.x;
+        float fog_end = max(fx.fog_range_gamma.y, fog_start + 1.0f);
+        float linear_f = clamp((fog_end - cam_dist) / (fog_end - fog_start), 0.0f, 1.0f);
+        float exp_f = (fog_d > 0.0f) ? exp(-max(cam_dist - fog_start, 0.0f) * fog_d) : 1.0f;
+        float fog_factor = clamp((fog_d > 0.0f) ? min(linear_f, exp_f) : linear_f, 0.0f, 1.0f);
+        c = is_additive ? (c * fog_factor) : mix(fx.fog_color_density.rgb, c, fog_factor);
+    }
+    c = clamp(c, 0.0f, 1.0f);
+    float gamma_exp = fx.fog_range_gamma.z;
+    float bright_lift = fx.fog_range_gamma.w;
+    if (abs(gamma_exp - 1.0f) > 0.005f || bright_lift > 0.001f) {
+        c = clamp(pow(max(c + float3(bright_lift * (1.0f - c)), float3(0.0f)), float3(gamma_exp)), 0.0f, 1.0f);
+    }
+    return c;
+}
 
 vertex BspVsOut bsp_world_vert(
     BspVertexIn in [[stage_in]],
-    constant BspUniforms& u [[buffer(1)]]
+    constant BspUniforms& u [[buffer(1)]],
+    constant SceneFxUniforms& fx [[buffer(2)]]
 ) {
     BspVsOut out;
     float4 clip = u.view_proj * float4(in.pos, 1.0f);
+    if (fx.fx_params.z > 0.5f && fx.fx_params.y < 0.5f && clip.w > 0.1f) {
+        float wt = fx.fx_params.w;
+        clip.x += sin(in.pos.y * 0.045f + wt * 2.6f) * 0.018f * clip.w;
+        clip.y += cos(in.pos.x * 0.045f + in.pos.z * 0.045f + wt * 2.2f) * 0.018f * clip.w;
+    }
     out.position = clip;
     out.normal = in.normal;
     out.uv = in.uv;
@@ -81,12 +162,16 @@ inline constexpr const char* kMslWorldFrag = R"MSL(
 fragment float4 bsp_world_frag(
     BspVsOut in [[stage_in]],
     constant BspUniforms& u [[buffer(1)]],
+    constant SceneFxUniforms& fx [[buffer(2)]],
     texture2d<float> g_diffuse [[texture(0)]],
     texture2d<float> g_lightmap [[texture(1)]],
     sampler g_diffuse_sampler [[sampler(0)]],
     sampler g_lightmap_sampler [[sampler(1)]]
 ) {
-    // Flag 3: Sky surface (atmospheric Half-Life desert horizon gradient)
+    int flags_bits = int(floor(u.params.y + 0.5f));
+    bool is_fullbright = ((flags_bits & 1) != 0);
+    float flash_amt = max(u.params.w, 0.0f);
+
     if (in.flags > 2.5f && in.flags < 3.5f) {
         float3 dir = safe_normalize(in.world_pos);
         float h = clamp(dir.y * 0.5f + 0.5f, 0.0f, 1.0f);
@@ -95,7 +180,6 @@ fragment float4 bsp_world_frag(
         return float4(mix(horizon, zenith, pow(h, 0.68f)), 1.0f);
     }
 
-    // Flag 4: Animated GoldSrc !water / !slime sinusoidal UV warp
     if (in.flags > 3.5f && in.flags < 4.5f) {
         float t = u.params.z * 1.8f;
         float2 warped_uv = in.uv + float2(
@@ -104,37 +188,39 @@ fragment float4 bsp_world_frag(
         );
         float3 water_rgb = g_diffuse.sample(g_diffuse_sampler, warped_uv).rgb;
         float shimmer = 0.92f + 0.08f * sin(in.world_pos.x * 0.05f + in.world_pos.z * 0.05f + t * 1.6f);
-        float3 water_lit = water_rgb * shimmer * (float3(1.0f) + eval_flashlight(u, in.clip_pos, max(u.params.w, 0.0f)));
-        return float4(clamp(water_lit, 0.0f, 1.0f), 1.0f);
+        float3 water_lit = water_rgb * shimmer * (float3(1.0f) + eval_flashlight(u, in.clip_pos, flash_amt) + eval_dlights(fx, in.world_pos, in.normal, 0.35f));
+        return float4(finalize_scene_rgb(fx, water_lit, in.world_pos, false), 1.0f);
     }
 
-    // Flag 5: GoldSrc MDL v10 Studio Model (pure opaque — zero discard_fragment!)
     if (in.flags > 4.5f && in.flags < 6.0f) {
         float4 skin = g_diffuse.sample(g_diffuse_sampler, in.uv);
         float ndl = max(dot(safe_normalize(in.normal), normalize(float3(0.45f, 0.85f, 0.35f))), 0.0f);
         float muzzle = u.params.w < -0.01f ? abs(u.params.w) : 0.0f;
-        float3 studio_light = float3(0.38f, 0.40f, 0.44f) +
-                              float3(0.85f, 0.80f, 0.72f) * ndl +
+        float3 ambient = is_fullbright ? float3(1.0f) : unpack_studio_ambient(in.lm_uv);
+        if (fx.fx_params.y > 0.5f && !is_fullbright) {
+            ambient *= fx.fog_color_density.rgb;
+        }
+        float3 studio_light = ambient * (float3(0.42f, 0.43f, 0.46f) + float3(0.76f, 0.74f, 0.70f) * ndl) +
                               float3(1.10f, 0.78f, 0.35f) * muzzle;
-        studio_light += eval_flashlight(u, in.clip_pos, max(u.params.w, 0.0f));
-        return float4(clamp(skin.rgb * studio_light, 0.0f, 1.0f), 1.0f);
+        studio_light += eval_flashlight(u, in.clip_pos, flash_amt) + eval_dlights(fx, in.world_pos, in.normal, 0.70f);
+        return float4(finalize_scene_rgb(fx, skin.rgb * studio_light, in.world_pos, false), 1.0f);
     }
 
     float4 albedo = g_diffuse.sample(g_diffuse_sampler, in.uv);
 
     float3 light = float3(1.0f);
     bool is_lit_world = (in.flags < 0.5f) || (abs(in.flags - 2.0f) < 0.5f) || (in.flags >= 10.5f);
-    if (u.params.y < 0.5f && is_lit_world) {
+    if (!is_fullbright && is_lit_world) {
         float3 lm = g_lightmap.sample(g_lightmap_sampler, in.lm_uv, level(0.0f)).rgb;
-        float ls = sample_lightstyle(u, in.flags);
+        float ls = sample_lightstyle_bounded(u, in.flags, 11);
         light = lm * u.params.x * ls;
-    } else if (u.params.y >= 0.5f) {
+    } else if (is_fullbright) {
         float ndl = 0.75f + 0.25f * max(dot(safe_normalize(in.normal), normalize(float3(0.4f, 0.85f, 0.35f))), 0.0f);
         light = float3(ndl);
     }
 
-    light += eval_flashlight(u, in.clip_pos, max(u.params.w, 0.0f));
-    return float4(clamp(albedo.rgb * light, 0.0f, 1.0f), 1.0f);
+    light += eval_flashlight(u, in.clip_pos, flash_amt) + eval_dlights(fx, in.world_pos, in.normal, 0.65f);
+    return float4(finalize_scene_rgb(fx, albedo.rgb * light, in.world_pos, false), 1.0f);
 }
 )MSL";
 
@@ -142,11 +228,16 @@ inline constexpr const char* kMslWorldAlphaTestFrag = R"MSL(
 fragment float4 bsp_world_alphatest_frag(
     BspVsOut in [[stage_in]],
     constant BspUniforms& u [[buffer(1)]],
+    constant SceneFxUniforms& fx [[buffer(2)]],
     texture2d<float> g_diffuse [[texture(0)]],
     texture2d<float> g_lightmap [[texture(1)]],
     sampler g_diffuse_sampler [[sampler(0)]],
     sampler g_lightmap_sampler [[sampler(1)]]
 ) {
+    int flags_bits = int(floor(u.params.y + 0.5f));
+    bool is_fullbright = ((flags_bits & 1) != 0);
+    float flash_amt = max(u.params.w, 0.0f);
+
     if (in.flags > 4.5f && in.flags < 6.0f) {
         float4 skin = g_diffuse.sample(g_diffuse_sampler, in.uv);
         if (skin.a < 0.5f) {
@@ -154,11 +245,14 @@ fragment float4 bsp_world_alphatest_frag(
         }
         float ndl = max(dot(safe_normalize(in.normal), normalize(float3(0.45f, 0.85f, 0.35f))), 0.0f);
         float muzzle = u.params.w < -0.01f ? abs(u.params.w) : 0.0f;
-        float3 studio_light = float3(0.38f, 0.40f, 0.44f) +
-                              float3(0.85f, 0.80f, 0.72f) * ndl +
+        float3 ambient = is_fullbright ? float3(1.0f) : unpack_studio_ambient(in.lm_uv);
+        if (fx.fx_params.y > 0.5f && !is_fullbright) {
+            ambient *= fx.fog_color_density.rgb;
+        }
+        float3 studio_light = ambient * (float3(0.42f, 0.43f, 0.46f) + float3(0.76f, 0.74f, 0.70f) * ndl) +
                               float3(1.10f, 0.78f, 0.35f) * muzzle;
-        studio_light += eval_flashlight(u, in.clip_pos, max(u.params.w, 0.0f));
-        return float4(clamp(skin.rgb * studio_light, 0.0f, 1.0f), 1.0f);
+        studio_light += eval_flashlight(u, in.clip_pos, flash_amt) + eval_dlights(fx, in.world_pos, in.normal, 0.70f);
+        return float4(finalize_scene_rgb(fx, skin.rgb * studio_light, in.world_pos, false), 1.0f);
     }
 
     float4 albedo = g_diffuse.sample(g_diffuse_sampler, in.uv);
@@ -168,17 +262,17 @@ fragment float4 bsp_world_alphatest_frag(
 
     float3 light = float3(1.0f);
     bool is_lit_world = (in.flags < 0.5f) || (abs(in.flags - 2.0f) < 0.5f) || (in.flags >= 10.5f);
-    if (u.params.y < 0.5f && is_lit_world) {
+    if (!is_fullbright && is_lit_world) {
         float3 lm = g_lightmap.sample(g_lightmap_sampler, in.lm_uv, level(0.0f)).rgb;
-        float ls = sample_lightstyle(u, in.flags);
+        float ls = sample_lightstyle_bounded(u, in.flags, 11);
         light = lm * u.params.x * ls;
-    } else if (u.params.y >= 0.5f) {
+    } else if (is_fullbright) {
         float ndl = 0.75f + 0.25f * max(dot(safe_normalize(in.normal), normalize(float3(0.4f, 0.85f, 0.35f))), 0.0f);
         light = float3(ndl);
     }
 
-    light += eval_flashlight(u, in.clip_pos, max(u.params.w, 0.0f));
-    return float4(clamp(albedo.rgb * light, 0.0f, 1.0f), 1.0f);
+    light += eval_flashlight(u, in.clip_pos, flash_amt) + eval_dlights(fx, in.world_pos, in.normal, 0.65f);
+    return float4(finalize_scene_rgb(fx, albedo.rgb * light, in.world_pos, false), 1.0f);
 }
 )MSL";
 
@@ -186,11 +280,20 @@ inline constexpr const char* kMslTranslucentSkyboxSpriteHud = R"MSL(
 fragment float4 bsp_translucent_frag(
     BspVsOut in [[stage_in]],
     constant BspUniforms& u [[buffer(1)]],
+    constant SceneFxUniforms& fx [[buffer(2)]],
     texture2d<float> g_diffuse [[texture(0)]],
     texture2d<float> g_lightmap [[texture(1)]],
     sampler g_diffuse_sampler [[sampler(0)]],
     sampler g_lightmap_sampler [[sampler(1)]]
 ) {
+    int flags_bits = int(floor(u.params.y + 0.5f));
+    bool is_fullbright = ((flags_bits & 1) != 0);
+    float flashlight_amt = ((flags_bits & 2) != 0) ? 1.0f : 0.0f;
+    bool is_trans_color = ((flags_bits & 8) != 0);
+    bool has_render_color = ((flags_bits & 16) != 0);
+    bool is_additive = ((flags_bits & 32) != 0);
+    float3 render_color = has_render_color ? u.lightstyles[2].yzw : float3(1.0f);
+
     float2 sample_uv = in.uv;
     float shimmer = 1.0f;
 
@@ -203,21 +306,33 @@ fragment float4 bsp_translucent_frag(
         shimmer = 0.92f + 0.08f * sin(in.world_pos.x * 0.05f + in.world_pos.z * 0.05f + t * 1.6f);
     }
 
-    // Flag 5: GoldSrc MDL v10 Studio Model (translucent / additive submodels)
-    if (in.flags > 4.5f && in.flags < 6.0f) {
+    if (in.flags > 4.5f && in.flags < 5.5f) {
         float4 skin = g_diffuse.sample(g_diffuse_sampler, sample_uv);
         if (skin.a < 0.01f) {
             discard_fragment();
         }
+        float3 base_rgb = is_trans_color ? render_color : (skin.rgb * render_color);
         float ndl = max(dot(safe_normalize(in.normal), normalize(float3(0.45f, 0.85f, 0.35f))), 0.0f);
         float muzzle = u.params.w < -0.01f ? abs(u.params.w) : 0.0f;
-        float flashlight_amt = (u.params.y >= 1.5f) ? 1.0f : 0.0f;
-        float3 studio_light = float3(0.38f, 0.40f, 0.44f) +
-                              float3(0.85f, 0.80f, 0.72f) * ndl +
+        float3 ambient = is_fullbright ? float3(1.0f) : unpack_studio_ambient(in.lm_uv);
+        if (fx.fx_params.y > 0.5f && !is_fullbright) {
+            ambient *= fx.fog_color_density.rgb;
+        }
+        float3 studio_light = ambient * (float3(0.42f, 0.43f, 0.46f) + float3(0.76f, 0.74f, 0.70f) * ndl) +
                               float3(1.10f, 0.78f, 0.35f) * muzzle;
-        studio_light += eval_flashlight(u, in.clip_pos, flashlight_amt);
+        studio_light += eval_flashlight(u, in.clip_pos, flashlight_amt) + eval_dlights(fx, in.world_pos, in.normal, 0.70f);
         float out_alpha = (u.params.w < -0.01f) ? skin.a : (skin.a * u.params.w);
-        return float4(clamp(skin.rgb * studio_light, 0.0f, 1.0f), out_alpha);
+        return float4(finalize_scene_rgb(fx, base_rgb * studio_light, in.world_pos, is_additive), out_alpha);
+    }
+
+    if (in.flags > 5.5f && in.flags < 6.5f) {
+        float4 decal = g_diffuse.sample(g_diffuse_sampler, sample_uv);
+        if (decal.a < 0.01f) {
+            discard_fragment();
+        }
+        float3 decal_light = is_fullbright ? float3(1.0f) : unpack_studio_ambient(in.lm_uv);
+        decal_light += eval_flashlight(u, in.clip_pos, flashlight_amt) + eval_dlights(fx, in.world_pos, in.normal, 0.55f);
+        return float4(finalize_scene_rgb(fx, decal.rgb * decal_light, in.world_pos, false), decal.a * max(u.params.w, 0.0f));
     }
 
     float4 albedo = g_diffuse.sample(g_diffuse_sampler, sample_uv);
@@ -225,23 +340,21 @@ fragment float4 bsp_translucent_frag(
         discard_fragment();
     }
 
-    bool is_fullbright = (fmod(floor(u.params.y + 0.5f), 2.0f) >= 0.5f);
-    float flashlight_amt = (u.params.y >= 1.5f) ? 1.0f : 0.0f;
-
+    float3 base_rgb = is_trans_color ? render_color : (albedo.rgb * render_color);
     float3 light = float3(1.0f);
     bool is_lit_world = (in.flags < 0.5f) || (abs(in.flags - 2.0f) < 0.5f) || (in.flags >= 10.5f);
-    if (!is_fullbright && is_lit_world) {
+    if (!is_fullbright && is_lit_world && !is_trans_color) {
         float3 lm = g_lightmap.sample(g_lightmap_sampler, in.lm_uv, level(0.0f)).rgb;
-        float ls = sample_lightstyle(u, in.flags);
+        float ls = sample_lightstyle_bounded(u, in.flags, has_render_color ? 8 : 11);
         light = lm * u.params.x * ls;
     } else if (is_fullbright) {
         float ndl = 0.75f + 0.25f * max(dot(safe_normalize(in.normal), normalize(float3(0.4f, 0.85f, 0.35f))), 0.0f);
         light = float3(ndl);
     }
 
-    light += eval_flashlight(u, in.clip_pos, flashlight_amt);
-    float3 color = clamp(albedo.rgb * shimmer * light, 0.0f, 1.0f);
-    return float4(color, albedo.a * u.params.w);
+    light += eval_flashlight(u, in.clip_pos, flashlight_amt) + eval_dlights(fx, in.world_pos, in.normal, 0.65f);
+    float3 color = finalize_scene_rgb(fx, base_rgb * shimmer * light, in.world_pos, is_additive);
+    return float4(color, (is_trans_color ? 1.0f : albedo.a) * max(u.params.w, 0.0f));
 }
 )MSL";
 
@@ -361,7 +474,6 @@ fragment float4 hud_frag(
     return col;
 }
 )MSL";
-
 
 } // namespace gsr::rhi::metal_detail
 

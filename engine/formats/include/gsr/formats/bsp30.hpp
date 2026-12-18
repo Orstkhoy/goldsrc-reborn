@@ -65,7 +65,7 @@ struct BspRenderVertex {
     f32 normal[3];
     f32 uv[2];
     f32 lm_uv[2];
-    f32 flags; // 0 = lit world, 1 = fullbright/special, 2 = alpha-masked '{', 3 = sky, 4 = water, 5 = studio, 11..21 = dynamic lightstyles 1..11
+    f32 flags; // 0 = lit world, 1 = fullbright/special, 2 = alpha-masked '{', 3 = sky, 4 = water, 5 = studio, 6 = lightmapped decal, 11..21 = dynamic lightstyles 1..11
 };
 
 struct BspEntityData {
@@ -83,6 +83,9 @@ struct BspSubmodelSpan {
     u8 blend_mode = 0;          // 0 = opaque, 1 = alpha, 2 = additive
     f32 alpha = 1.0f;
     bool start_invisible = false; // True when rendermode != 0 && renderamt == 0 at map spawn
+    u8 render_mode = 0u;          // GoldSrc kRenderNormal(0)..kRenderTransAdd(5)
+    u8 render_fx = 0u;            // GoldSrc kRenderFxNone(0)..kRenderFxGlowShell(19)
+    Vec3 render_color{1.0f, 1.0f, 1.0f};
 };
 
 struct BspDrawBatch {
@@ -95,6 +98,9 @@ struct BspDrawBatch {
     f32 alpha = 1.0f;
     Vec3 center_yup{};          // Used for back-to-front alpha sorting
     u32 submodel_index = 0;     // Non-zero for brush submodel batches using toggleable +0/+a textures
+    u8 render_mode = 0u;
+    u8 render_fx = 0u;
+    Vec3 render_color{1.0f, 1.0f, 1.0f};
 };
 
 struct BspStudioProp {
@@ -112,6 +118,10 @@ struct BspSpritePlacement {
     bool start_on = true;    // False for named env_sprite without SF_SPRITE_STARTON (1) or renderamt == 0
     Vec3 color_rgb{1.0f, 1.0f, 1.0f};
     f32 alpha = 1.0f;
+    Vec3 angles_goldsrc{};   // Pitch, yaw, roll in GoldSrc degrees (for SPR_ORIENTED / SPR_VP_PARALLEL_ORIENTED)
+    f32 framerate = 10.0f;
+    u8 render_mode = 0u;
+    u8 render_fx = 0u;
 };
 
 // GoldSrc Animated / Random-Tiled / Conveyor-Scrolling Texture Metadata (`+0..+9`, `+a..+j`, `-0..-9`, `scroll*`)
@@ -186,6 +196,9 @@ struct BspFaceDrawSpan {
     f32 alpha = 1.0f;
     Vec3 center_yup{};
     u32 submodel_index = 0;      // Brush submodel index (*1..*N) or 0 for worldspawn
+    u8 render_mode = 0u;
+    u8 render_fx = 0u;
+    Vec3 render_color{1.0f, 1.0f, 1.0f};
 };
 
 // Complete GoldSrc BSP v30 Visibility (PVS) dataset for leaf-based room culling.

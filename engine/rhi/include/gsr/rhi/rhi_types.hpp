@@ -145,13 +145,43 @@ struct FrameStats {
     u32 triangles = 0;
 };
 
+inline constexpr u32 kMaxDynamicPointLights = 6u;
+
+struct DynamicPointLight {
+    Vec3 position_yup{};
+    f32 radius = 0.0f;
+    Vec3 color{1.0f, 1.0f, 1.0f};
+    f32 min_light = 0.0f;
+};
+
+struct FogParams {
+    bool enabled = false;
+    Vec3 color{0.50f, 0.55f, 0.60f};
+    f32 density = 0.0f;
+    f32 start_dist = 0.0f;
+    f32 end_dist = 4096.0f;
+};
+
+struct alignas(16) SceneFxUniforms {
+    f32 dlight_pos_radius[kMaxDynamicPointLights][4]{};
+    f32 dlight_color_min[kMaxDynamicPointLights][4]{};
+    f32 fog_color_density[4]{0.50f, 0.55f, 0.60f, 0.0f};
+    f32 fog_range_gamma[4]{0.0f, 4096.0f, 1.0f, 0.0f};
+    f32 camera_nvg[4]{0.0f, 64.0f, 0.0f, 0.0f};
+    f32 fx_params[4]{0.0f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(SceneFxUniforms) == 256, "SceneFxUniforms must remain 256 bytes across Vulkan, DX12, and Metal");
+
 struct FrameInput {
     f32 time_seconds = 0.0f;
     f32 camera_yaw = 0.65f;
     f32 camera_pitch = 0.38f;
+    f32 camera_roll = 0.0f;
     f32 camera_distance = 4.2f;
     f32 fov_degrees = 90.0f; // GoldSrc default_fov (4:3 horizontal Hor+ scaling)
     f32 overbright_scale = 1.85f;
+    f32 gamma = 2.5f;
+    f32 brightness = 0.0f;
     bool use_free_camera = false;
     Vec3 camera_position{0.0f, 64.0f, 0.0f};
     bool fullbright_mode = false;
@@ -159,12 +189,19 @@ struct FrameInput {
     bool draw_viewmodel = true;
     bool muzzle_flash = false;
     bool flashlight_on = false;
+    bool nightvision_on = false;
+    bool underwater_warp = false;
+    bool viewmodel_mirror_x = false;
+    Vec3 viewmodel_ambient_rgb{1.0f, 1.0f, 1.0f};
     Vec3 viewmodel_offset{0.0f, 0.0f, 0.0f};
     f32 viewmodel_pitch_kick = 0.0f;
     f32 viewmodel_fov_degrees = 74.0f;
     Vec3 viewmodel_euler_radians{0.0f, 0.0f, 0.0f}; // pitch (X), yaw (Y), roll (Z)
     f32 viewmodel_scale = 1.0f;
     std::array<f32, 12> lightstyles{1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+    FogParams fog{};
+    std::array<DynamicPointLight, kMaxDynamicPointLights> dynamic_lights{};
+    u32 dynamic_light_count = 0u;
 };
 
 struct WorldVertexData {
@@ -190,6 +227,9 @@ struct WorldBatchData {
     f32 alpha = 1.0f;
     Vec3 center_yup{};
     bool alpha_masked = false; // True for '{' / rendermode 4 cutouts & STUDIO_NF_MASKED MDLs
+    u8 render_mode = 0u;       // GoldSrc kRenderNormal(0)..kRenderTransAdd(5)
+    u8 render_fx = 0u;         // GoldSrc kRenderFxNone(0)..kRenderFxGlowShell(19)
+    Vec3 render_color{1.0f, 1.0f, 1.0f};
 };
 
 struct TranslucentDrawOrder {
@@ -201,6 +241,24 @@ struct TranslucentDrawOrder {
     Vec3 camera_yup,
     std::span<const WorldBatchData> batches
 );
+
+[[nodiscard]] SceneFxUniforms build_scene_fx_uniforms(const FrameInput& input, bool is_viewmodel) noexcept;
+[[nodiscard]] Vec2 pack_studio_ambient_rgb(Vec3 rgb) noexcept;
+[[nodiscard]] Vec3 unpack_studio_ambient_rgb(Vec2 lm_uv) noexcept;
+[[nodiscard]] f32 evaluate_goldsrc_renderfx_alpha(
+    u8 render_fx,
+    f32 base_alpha,
+    f32 time_seconds,
+    Vec3 pos_yup = {},
+    Vec3 camera_yup = {}
+) noexcept;
+[[nodiscard]] Vec3 compute_camera_up_with_roll(
+    Vec3 forward,
+    f32 roll_radians,
+    bool underwater_warp,
+    f32 time_seconds
+) noexcept;
+[[nodiscard]] std::vector<u8> build_procedural_decal_atlas_rgba8(u32& out_width, u32& out_height);
 
 struct WorldUploadData {
     std::span<const WorldVertexData> vertices;

@@ -310,6 +310,16 @@ void WorldSimulation::kill_target(std::string_view name) {
             }
         }
     }
+    for (auto& sl : switchable_lights_) {
+        if (!sl.killed && !sl.targetname.empty() && sl.targetname == t_low) {
+            sl.killed = true;
+            sl.active = false;
+        }
+    }
+    if (map_fog_.present && !map_fog_.killed && !map_fog_.targetname.empty() && map_fog_.targetname == t_low) {
+        map_fog_.killed = true;
+        map_fog_.active = false;
+    }
 }
 
 void WorldSimulation::break_entity(BrushEntity& ent) {
@@ -870,6 +880,18 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
             }
         }
     }
+    for (auto& sl : switchable_lights_) {
+        if (!sl.killed && !sl.targetname.empty() && sl.targetname == t_low) {
+            sl.active = (trigger_state == 0) ? false
+                      : (trigger_state == 1) ? true
+                      : !sl.active;
+        }
+    }
+    if (map_fog_.present && !map_fog_.killed && !map_fog_.targetname.empty() && map_fog_.targetname == t_low) {
+        map_fog_.active = (trigger_state == 0) ? false
+                        : (trigger_state == 1) ? true
+                        : !map_fog_.active;
+    }
     for (const auto& er : env_renders_) {
         if (!er.killed && er.targetname == t_low) {
             for (auto& npc : npcs_) {
@@ -877,6 +899,7 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
                     if ((er.spawnflags & 1) == 0) npc.renderfx = er.renderfx;
                     if ((er.spawnflags & 2) == 0) npc.renderamt = er.renderamt;
                     if ((er.spawnflags & 4) == 0) npc.rendermode = er.rendermode;
+                    if ((er.spawnflags & 8) == 0 && er.has_render_color) npc.render_color = er.render_color;
                     npc.visible = (npc.rendermode == 0 || npc.renderamt > 0);
                 }
             }

@@ -148,6 +148,18 @@ void WorldSimulation::reset_for_new_round() {
         tc.current_count = 0;
         tc.fired = false;
     }
+    for (auto& sl : switchable_lights_) {
+        sl.killed = false;
+        sl.active = sl.initial_active;
+    }
+    for (auto& ts : toggle_sprites_) {
+        ts.killed = false;
+        if (ts.active != ts.initial_active) {
+            ts.active = ts.initial_active;
+            sprite_toggle_events_.push_back({ts.sprite_index, ts.active});
+        }
+    }
+    map_fog_ = initial_map_fog_;
 }
 
 bool WorldSimulation::try_toggle_vehicle_or_turret_use(

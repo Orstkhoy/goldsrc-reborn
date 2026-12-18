@@ -226,117 +226,6 @@ bool Engine::load_and_upload_skybox(
     return loaded_all;
 }
 
-u32 Engine::load_and_upload_sprites(
-    const std::vector<formats::BspSpritePlacement>& placements,
-    const std::vector<std::filesystem::path>& dirs,
-    bool is_testchamber
-) {
-    std::unordered_map<std::string, std::vector<u8>> mem_assets;
-    {
-        std::scoped_lock lock(asset_mutex_);
-        mem_assets = registered_assets_;
-    }
-
-    std::vector<formats::DecodedTexture> sprite_textures;
-    std::vector<rhi::SpriteVertexData> sprite_base_verts;
-    std::vector<rhi::SpriteBatchData> sprite_batches;
-    std::vector<i32> placement_to_quad(placements.size(), -1);
-    std::vector<u8> quad_active;
-    std::unordered_map<std::string, u32> tex_map;
-
-    auto emit_quad = [&](Vec3 center, f32 half_w, f32 half_h, Vec3 col, f32 alpha) {
-        const f32 c[4] = {col.x, col.y, col.z, alpha};
-        const rhi::SpriteVertexData v0{{center.x, center.y, center.z}, {-half_w, -half_h}, {0, 1}, {c[0], c[1], c[2], c[3]}};
-        const rhi::SpriteVertexData v1{{center.x, center.y, center.z}, { half_w, -half_h}, {1, 1}, {c[0], c[1], c[2], c[3]}};
-        const rhi::SpriteVertexData v2{{center.x, center.y, center.z}, { half_w,  half_h}, {1, 0}, {c[0], c[1], c[2], c[3]}};
-        const rhi::SpriteVertexData v3{{center.x, center.y, center.z}, {-half_w,  half_h}, {0, 0}, {c[0], c[1], c[2], c[3]}};
-        sprite_base_verts.push_back(v0);
-        sprite_base_verts.push_back(v1);
-        sprite_base_verts.push_back(v2);
-        sprite_base_verts.push_back(v0);
-        sprite_base_verts.push_back(v2);
-        sprite_base_verts.push_back(v3);
-    };
-
-    u32 count = 0;
-    for (std::size_t pi = 0; pi < placements.size(); ++pi) {
-        const auto& sp = placements[pi];
-        const std::string key = normalize_rel_key(sp.sprite_path);
-        u32 tex_idx = 0;
-        if (const auto it = tex_map.find(key); it != tex_map.end()) {
-            tex_idx = it->second;
-        } else {
-            auto raw = load_asset_bytes(key, dirs, mem_assets, &vfs_);
-            if (!raw) continue;
-            auto parsed = formats::parse_spr2(raw.value());
-            if (!parsed || parsed.value().frames.empty()) continue;
-            const auto& f0 = parsed.value().frames[0];
-            formats::DecodedTexture dt{};
-            dt.name = key;
-            dt.width = f0.width;
-            dt.height = f0.height;
-            dt.rgba8 = f0.rgba8;
-            tex_idx = static_cast<u32>(sprite_textures.size());
-            sprite_textures.push_back(std::move(dt));
-            tex_map.emplace(key, tex_idx);
-        }
-
-        const auto& dt = sprite_textures[tex_idx];
-        const f32 hw = static_cast<f32>(dt.width) * 0.5f * sp.scale;
-        const f32 hh = static_cast<f32>(dt.height) * 0.5f * sp.scale;
-        const u32 first_v = static_cast<u32>(sprite_base_verts.size());
-        const Vec3 tint = (sp.color_rgb.x <= 0.0f && sp.color_rgb.y <= 0.0f && sp.color_rgb.z <= 0.0f)
-                              ? Vec3{1.0f, 1.0f, 1.0f}
-                              : sp.color_rgb;
-        const f32 alpha = std::isfinite(sp.alpha) ? std::clamp(sp.alpha, 0.0f, 1.0f) : 1.0f;
-        const i32 quad_idx = static_cast<i32>(quad_active.size());
-        emit_quad(sp.origin_yup, hw, hh, tint, alpha);
-        placement_to_quad[pi] = quad_idx;
-        quad_active.push_back(sp.start_on ? u8{1} : u8{0});
-        sprite_batches.push_back(rhi::SpriteBatchData{tex_idx, first_v, 6u, sp.additive});
-        ++count;
-    }
-
-    // Add warm overhead Black Mesa ceiling beacon halo sprites inside our bundled testchamber
-    if (is_testchamber && count == 0) {
-        sprite_textures.push_back(generate_glow_sprite_texture());
-        const u32 first_v = static_cast<u32>(sprite_base_verts.size());
-        emit_quad({0.0f, 128.0f, 0.0f}, 42.0f, 42.0f, {1.0f, 0.72f, 0.28f}, 0.85f);
-        quad_active.push_back(1u);
-        emit_quad({350.0f, 165.0f, -150.0f}, 36.0f, 36.0f, {0.45f, 0.85f, 1.0f}, 0.80f);
-        quad_active.push_back(1u);
-        sprite_batches.push_back(rhi::SpriteBatchData{0u, first_v, 12u, true});
-        count = 2;
-    }
-
-    world_sprite_textures_ = std::move(sprite_textures);
-    world_sprite_base_verts_ = std::move(sprite_base_verts);
-    world_sprite_batches_ = std::move(sprite_batches);
-    world_sprite_placement_to_quad_ = std::move(placement_to_quad);
-    world_sprite_quad_active_ = std::move(quad_active);
-
-    std::vector<rhi::SpriteVertexData> live_verts = world_sprite_base_verts_;
-    for (std::size_t q = 0; q < world_sprite_quad_active_.size(); ++q) {
-        if (world_sprite_quad_active_[q] == 0u && (q * 6u + 6u) <= live_verts.size()) {
-            for (std::size_t k = 0; k < 6u; ++k) {
-                live_verts[q * 6u + k].corner[0] = 0.0f;
-                live_verts[q * 6u + k].corner[1] = 0.0f;
-                live_verts[q * 6u + k].color[3] = 0.0f;
-            }
-        }
-    }
-
-    rhi::SpriteUploadData up{};
-    up.vertices = live_verts;
-    up.batches = world_sprite_batches_;
-    up.textures.reserve(world_sprite_textures_.size());
-    for (const auto& t : world_sprite_textures_) {
-        up.textures.push_back(rhi::WorldTextureData{t.width, t.height, t.rgba8});
-    }
-    (void)device_->upload_sprites(up);
-    return count;
-}
-
 Result<LoadedWorldInfo> Engine::load_bsp_memory(
     std::span<const u8> bsp_bytes,
     const std::vector<std::filesystem::path>& wad_search_dirs,
@@ -363,6 +252,30 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         return world_res.error();
     }
     formats::BspWorldMesh mesh = std::move(world_res).value();
+    std::array<f32, 64> initial_styles_64{};
+    for (u32 s = 0u; s < 64u; ++s) {
+        initial_styles_64[s] = formats::evaluate_goldsrc_lightstyle_scale(
+            formats::default_goldsrc_lightstyle_pattern(s), 0.0f
+        );
+    }
+    auto sample_mesh_lm_packed = [&](Vec3 pos_g) -> Vec2 {
+        if (!mesh.has_lighting_data || mesh.raw_lighting_lump.empty()) {
+            return {0.0f, 0.0f};
+        }
+        const auto smp = formats::sample_bsp30_light_point_goldsrc(
+            mesh,
+            {pos_g.x, pos_g.y, pos_g.z + 16.0f},
+            initial_styles_64
+        );
+        if (!smp.hit_floor) {
+            return rhi::pack_studio_ambient_rgb({0.82f, 0.82f, 0.82f});
+        }
+        return rhi::pack_studio_ambient_rgb({
+            std::clamp(std::max(smp.ambient_rgb.x, 0.10f), 0.0f, 1.0f),
+            std::clamp(std::max(smp.ambient_rgb.y, 0.10f), 0.0f, 1.0f),
+            std::clamp(std::max(smp.ambient_rgb.z, 0.10f), 0.0f, 1.0f)
+        });
+    };
 
     physics::BspCollisionWorld next_collision;
     auto col_res = next_collision.load_from_bsp30(bsp_bytes);
@@ -413,6 +326,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         inst.yaw_radians = prop.yaw_radians;
         inst.vertex_offset = static_cast<u32>(mesh.vertices.size());
 
+        const Vec2 prop_lm = sample_mesh_lm_packed(physics::BspCollisionWorld::yup_to_goldsrc(prop.origin_yup));
         const f32 cy = std::cos(prop.yaw_radians);
         const f32 sy = std::sin(prop.yaw_radians);
         for (const auto& v : mdl.vertices) {
@@ -424,7 +338,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             const f32 nz = -v.normal[0] * sy + v.normal[2] * cy;
 
             mesh.vertices.push_back(formats::BspRenderVertex{
-                {rx, ry, rz}, {nx, ny, nz}, {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, 5.0f
+                {rx, ry, rz}, {nx, ny, nz}, {v.uv[0], v.uv[1]}, {prop_lm.x, prop_lm.y}, 5.0f
             });
         }
 
@@ -606,6 +520,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                 }
             }
             const f32 base_y = (mdl_min_y < 0.0f) ? (org_yup.y - mdl_min_y) : org_yup.y;
+            const Vec2 pk_lm = sample_mesh_lm_packed(org_g);
             const f32 cy = std::cos(yaw_rad);
             const f32 sy = std::sin(yaw_rad);
             for (const auto& v : mdl.vertices) {
@@ -616,7 +531,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                 const f32 ny = v.normal[1];
                 const f32 nz = -v.normal[0] * sy + v.normal[2] * cy;
                 mesh.vertices.push_back(formats::BspRenderVertex{
-                    {rx, ry, rz}, {nx, ny, nz}, {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, 5.0f
+                    {rx, ry, rz}, {nx, ny, nz}, {v.uv[0], v.uv[1]}, {pk_lm.x, pk_lm.y}, 5.0f
                 });
             }
             for (const auto& batch : mdl.batches) {
@@ -655,6 +570,10 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     next_world_sim.load_from_world(mesh, is_dm_map, console_.get_bool("mp_allowmonsters", false));
     if (has_collision) {
         next_world_sim.ground_entities(next_collision);
+    }
+    next_world_sim.evaluate_lightstyle_scales_64(0.0f, initial_styles_64);
+    if (mesh.has_lighting_data && !mesh.face_light_records.empty()) {
+        (void)formats::restage_bsp30_dynamic_lightmaps(mesh, initial_styles_64, false);
     }
 
     // Append visible 3D NPC / Monster models (authentic /valve/models/*.mdl or procedural fallback)
@@ -752,8 +671,21 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                 const u32 t_idx = tex_base + mb.texture_index;
                 const bool masked = (mb.texture_index < inst.model.textures.size()) &&
                                     inst.model.textures[mb.texture_index].alpha_masked;
-                mesh.batches.push_back(formats::BspDrawBatch{t_idx, batch_first_world, mb.index_count, masked});
-                inst.batches.push_back(rhi::WorldBatchData{t_idx, batch_first_local, mb.index_count, false, 0u, 1.0f, org_yup, masked});
+                const u8 npc_blend = (npc.rendermode == 1u || npc.rendermode == 2u) ? 1u
+                                   : ((npc.rendermode == 3u || npc.rendermode == 5u) ? 2u
+                                      : ((npc.renderfx != 0u && npc.renderfx != 14u) ? 1u : 0u));
+                const f32 npc_alpha = (npc.rendermode != 0u || npc_blend != 0u)
+                    ? std::clamp(static_cast<f32>(npc.renderamt) / 255.0f, 0.0f, 1.0f)
+                    : 1.0f;
+                const bool eff_masked = masked || (npc.rendermode == 4u);
+                mesh.batches.push_back(formats::BspDrawBatch{
+                    t_idx, batch_first_world, mb.index_count, eff_masked, false,
+                    npc_blend, npc_alpha, org_yup, 0u, npc.rendermode, npc.renderfx, npc.render_color
+                });
+                inst.batches.push_back(rhi::WorldBatchData{
+                    t_idx, batch_first_local, mb.index_count, false,
+                    npc_blend, npc_alpha, org_yup, eff_masked, npc.rendermode, npc.renderfx, npc.render_color
+                });
             }
             loaded_mdl = true;
         }
@@ -831,7 +763,8 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     next_world_batch_base_tex.reserve(mesh.batches.size());
     for (const auto& b : mesh.batches) {
         next_world_batches.push_back(rhi::WorldBatchData{
-            b.texture_index, b.first_index, b.index_count, b.is_sky, b.blend_mode, b.alpha, b.center_yup, b.alpha_masked
+            b.texture_index, b.first_index, b.index_count, b.is_sky, b.blend_mode, b.alpha, b.center_yup,
+            b.alpha_masked, b.render_mode, b.render_fx, b.render_color
         });
         next_world_batch_submodels.push_back(b.submodel_index);
         next_world_batch_base_tex.push_back(b.texture_index);
@@ -871,10 +804,29 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     full_world_batch_base_tex_ = std::move(next_world_batch_base_tex);
     world_frame0_textures_ = std::move(mesh.frame0_texture_indices);
     world_alt_textures_ = std::move(mesh.alt_texture_indices);
+    world_texture_anims_ = mesh.texture_anims;
+    world_has_animated_textures_ = false;
+    for (const auto& ta : world_texture_anims_) {
+        if (!ta.is_random_tiled && (ta.primary_frames.size() > 1u || ta.alt_frames.size() > 1u)) {
+            world_has_animated_textures_ = true;
+            break;
+        }
+    }
+    active_world_light_mesh_ = {};
+    active_world_light_mesh_.lightmap_width = mesh.lightmap_width;
+    active_world_light_mesh_.lightmap_height = mesh.lightmap_height;
+    active_world_light_mesh_.lightmap_rgba8 = std::move(mesh.lightmap_rgba8);
+    active_world_light_mesh_.has_lighting_data = mesh.has_lighting_data;
+    active_world_light_mesh_.raw_lighting_lump = std::move(mesh.raw_lighting_lump);
+    active_world_light_mesh_.face_light_records = std::move(mesh.face_light_records);
+    active_lightstyles_64_ = initial_styles_64;
+    prev_lightstyles_64_ = initial_styles_64;
+    lightstyles_initialized_ = true;
     pending_changelevel_.clear();
 
     world_pvs_ = std::move(mesh.pvs);
     last_pvs_leaf_ = -1;
+    last_pvs_anim_tick_ = -1;
     last_pvs_enabled_ = console_.get_bool("r_pvs", true);
     if (!wad_search_dirs.empty()) {
         active_asset_dirs_ = wad_search_dirs;

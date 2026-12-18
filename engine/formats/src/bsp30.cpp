@@ -40,6 +40,9 @@ Result<BspWorldMesh> build_bsp30_world(
         f32 alpha = 1.0f;
         bool alpha_cutout = false; // rendermode 4 (Solid)
         bool start_invisible = false; // Named brush starting at renderamt == 0 (revealed later by env_render)
+        u8 render_mode = 0u;
+        u8 render_fx = 0u;
+        Vec3 render_color{1.0f, 1.0f, 1.0f};
     };
     std::unordered_map<u32, Vec3> submodel_origins;
     std::unordered_map<u32, bool> submodel_hidden;
@@ -122,10 +125,16 @@ Result<BspWorldMesh> build_bsp30_world(
                     }
                     if (cls == "func_wall" || cls == "func_illusionary" ||
                         cls == "func_door" || cls == "func_breakable" ||
-                        ent.kv.find("rendermode") != ent.kv.end()) {
+                        ent.kv.find("rendermode") != ent.kv.end() ||
+                        ent.kv.find("renderfx") != ent.kv.end() ||
+                        ent.kv.find("rendercolor") != ent.kv.end()) {
                         i32 rm = 0;
                         if (const auto rm_it = ent.kv.find("rendermode"); rm_it != ent.kv.end()) {
                             if (!parse_c_i32(rm_it->second, rm)) rm = 0;
+                        }
+                        i32 rfx = 0;
+                        if (const auto fx_it = ent.kv.find("renderfx"); fx_it != ent.kv.end()) {
+                            if (!parse_c_i32(fx_it->second, rfx)) rfx = 0;
                         }
                         f32 ramt = 255.0f;
                         bool has_ramt = false;
@@ -139,6 +148,20 @@ Result<BspWorldMesh> build_bsp30_world(
                         const auto tn_it = ent.kv.find("targetname");
                         const bool has_tn = (tn_it != ent.kv.end() && !tn_it->second.empty());
                         SubmodelRenderInfo sri{};
+                        sri.render_mode = static_cast<u8>(std::clamp(rm, 0, 5));
+                        sri.render_fx = static_cast<u8>(std::clamp(rfx, 0, 19));
+                        if (const auto col_it = ent.kv.find("rendercolor"); col_it != ent.kv.end()) {
+                            Vec3 rgb{};
+                            if (parse_vec3_string(col_it->second, rgb)) {
+                                if (rm == 1 || rgb.x > 0.0f || rgb.y > 0.0f || rgb.z > 0.0f) {
+                                    sri.render_color = {
+                                        std::clamp(rgb.x / 255.0f, 0.0f, 1.0f),
+                                        std::clamp(rgb.y / 255.0f, 0.0f, 1.0f),
+                                        std::clamp(rgb.z / 255.0f, 0.0f, 1.0f)
+                                    };
+                                }
+                            }
+                        }
                         if (rm == 1 || rm == 2) {
                             sri.blend_mode = 1u;
                             sri.alpha = std::clamp((has_ramt ? ramt : 128.0f) / 255.0f, 0.0f, 1.0f);
@@ -161,8 +184,12 @@ Result<BspWorldMesh> build_bsp30_world(
                                 sri.start_invisible = true;
                                 sri.alpha = 1.0f;
                             }
+                        } else if (sri.render_fx != 0u && sri.render_fx != 14u) {
+                            sri.blend_mode = 1u;
+                            sri.alpha = std::clamp((has_ramt ? ramt : 255.0f) / 255.0f, 0.0f, 1.0f);
                         }
-                        if (sri.blend_mode != 0u || sri.alpha_cutout || sri.start_invisible) {
+                        if (sri.blend_mode != 0u || sri.alpha_cutout || sri.start_invisible ||
+                            sri.render_mode != 0u || sri.render_fx != 0u) {
                             submodel_render[mod_idx] = sri;
                         }
                     }
@@ -212,6 +239,30 @@ Result<BspWorldMesh> build_bsp30_world(
                                 (void)parse_c_i32(sf_it->second, sp_flags);
                             }
                             sp.origin_yup = goldsrc_to_yup(g_org);
+                            sp.render_mode = static_cast<u8>(std::clamp(rendermode, 0, 5));
+                            if (const auto rfx_it = ent.kv.find("renderfx"); rfx_it != ent.kv.end()) {
+                                i32 rfx_val = 0;
+                                if (parse_c_i32(rfx_it->second, rfx_val)) {
+                                    sp.render_fx = static_cast<u8>(std::clamp(rfx_val, 0, 19));
+                                }
+                            }
+                            if (const auto fr_it = ent.kv.find("framerate"); fr_it != ent.kv.end()) {
+                                f32 fr_val = 10.0f;
+                                if (parse_c_f32(fr_it->second, fr_val) && fr_val > 0.0f) {
+                                    sp.framerate = std::clamp(fr_val, 0.1f, 120.0f);
+                                }
+                            }
+                            if (const auto angs_it = ent.kv.find("angles"); angs_it != ent.kv.end()) {
+                                Vec3 pyr{};
+                                if (parse_vec3_string(angs_it->second, pyr)) {
+                                    sp.angles_goldsrc = pyr;
+                                }
+                            } else if (const auto ang_it = ent.kv.find("angle"); ang_it != ent.kv.end()) {
+                                f32 yaw_deg = 0.0f;
+                                if (parse_c_f32(ang_it->second, yaw_deg)) {
+                                    sp.angles_goldsrc = {0.0f, yaw_deg, 0.0f};
+                                }
+                            }
                             sp.additive = (rendermode == 3 || rendermode == 5);
                             // GoldSrc env_sprite: named sprites start OFF unless SF_SPRITE_STARTON (1) is set (#45, #48)
                             sp.start_on = (cls == "env_sprite" && !sp.targetname.empty())
@@ -553,6 +604,9 @@ Result<BspWorldMesh> build_bsp30_world(
         f32 alpha = 1.0f;
         Vec3 center_yup{};
         u32 submodel_index = 0;
+        u8 render_mode = 0u;
+        u8 render_fx = 0u;
+        Vec3 render_color{1.0f, 1.0f, 1.0f};
         std::vector<u32> indices;
     };
     struct ToggleableSubmodelBucket {
@@ -569,7 +623,8 @@ Result<BspWorldMesh> build_bsp30_world(
 
     auto process_face_range = [&](i32 first_face, i32 num_faces, Vec3 offset_goldsrc, bool is_submodel,
                                   u8 blend_mode = 0u, f32 blend_alpha = 1.0f, bool force_alpha_cutout = false,
-                                  Vec3 entity_center_yup = {}, u32 submodel_index = 0u) {
+                                  Vec3 entity_center_yup = {}, u32 submodel_index = 0u,
+                                  u8 render_mode = 0u, u8 render_fx = 0u, Vec3 render_color = {1.0f, 1.0f, 1.0f}) {
         if (first_face < 0 || num_faces <= 0) return;
         const std::size_t start_face = static_cast<std::size_t>(first_face);
         if (start_face >= faces.size()) return;
@@ -868,7 +923,12 @@ Result<BspWorldMesh> build_bsp30_world(
                     if (tb.texture_index == eff_tex_idx &&
                         tb.blend_mode == blend_mode &&
                         tb.submodel_index == match_sub &&
+                        tb.render_mode == render_mode &&
+                        tb.render_fx == render_fx &&
                         std::abs(tb.alpha - blend_alpha) < 1e-3f &&
+                        std::abs(tb.render_color.x - render_color.x) < 1e-3f &&
+                        std::abs(tb.render_color.y - render_color.y) < 1e-3f &&
+                        std::abs(tb.render_color.z - render_color.z) < 1e-3f &&
                         std::abs(tb.center_yup.x - entity_center_yup.x) < 1e-2f &&
                         std::abs(tb.center_yup.y - entity_center_yup.y) < 1e-2f &&
                         std::abs(tb.center_yup.z - entity_center_yup.z) < 1e-2f) {
@@ -877,7 +937,10 @@ Result<BspWorldMesh> build_bsp30_world(
                     }
                 }
                 if (!found) {
-                    translucent_buckets.push_back(TranslucentBucket{eff_tex_idx, blend_mode, blend_alpha, entity_center_yup, match_sub, {}});
+                    translucent_buckets.push_back(TranslucentBucket{
+                        eff_tex_idx, blend_mode, blend_alpha, entity_center_yup, match_sub,
+                        render_mode, render_fx, render_color, {}
+                    });
                     found = &translucent_buckets.back();
                 }
                 bucket_ptr = &found->indices;
@@ -929,7 +992,10 @@ Result<BspWorldMesh> build_bsp30_world(
                     blend_mode,
                     blend_alpha,
                     entity_center_yup,
-                    submodel_index
+                    submodel_index,
+                    render_mode,
+                    render_fx,
+                    render_color
                 };
             }
         }
@@ -969,7 +1035,10 @@ Result<BspWorldMesh> build_bsp30_world(
                     sri.alpha,
                     sri.alpha_cutout,
                     center_y,
-                    mid
+                    mid,
+                    sri.render_mode,
+                    sri.render_fx,
+                    sri.render_color
                 );
             }
             const u32 v_count = static_cast<u32>(world.vertices.size()) - first_v;
@@ -982,7 +1051,10 @@ Result<BspWorldMesh> build_bsp30_world(
                 models[m].maxs,
                 sri.blend_mode,
                 sri.alpha,
-                sri.start_invisible
+                sri.start_invisible,
+                sri.render_mode,
+                sri.render_fx,
+                sri.render_color
             });
         }
 
@@ -1054,6 +1126,9 @@ Result<BspWorldMesh> build_bsp30_world(
         batch.alpha = tb.alpha;
         batch.center_yup = tb.center_yup;
         batch.submodel_index = tb.submodel_index;
+        batch.render_mode = tb.render_mode;
+        batch.render_fx = tb.render_fx;
+        batch.render_color = tb.render_color;
         world.indices.insert(world.indices.end(), tb.indices.begin(), tb.indices.end());
         world.batches.push_back(batch);
     }

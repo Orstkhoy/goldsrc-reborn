@@ -185,6 +185,7 @@ struct NpcEntity {
     u8 rendermode = 0;
     u8 renderamt = 255;
     u8 renderfx = 0;
+    Vec3 render_color{1.0f, 1.0f, 1.0f};
     bool visible = true;
     i32 body = 0;
     bool moving = false;
@@ -278,6 +279,17 @@ struct SubmodelTexFrameEvent {
 struct SpriteToggleEvent {
     u32 sprite_index = 0;
     bool active = true; // Visibility toggle for named env_sprite / env_glow (#45, #48)
+};
+
+struct MapFogState {
+    bool present = false;
+    bool active = false;
+    Vec3 color{0.50f, 0.55f, 0.60f};
+    f32 density = 0.0f;
+    f32 start_dist = 0.0f;
+    f32 end_dist = 4096.0f;
+    std::string targetname;
+    bool killed = false;
 };
 
 // Evaluates the 12 classic Quake/GoldSrc lightstyle animations (0..11) at 10 Hz.
@@ -394,6 +406,9 @@ public:
     [[nodiscard]] Vec3 entity_world_pivot(i32 entity_id) const noexcept;
     [[nodiscard]] u8 entity_tex_frame_by_targetname(std::string_view targetname) const noexcept;
     [[nodiscard]] bool sprite_active_by_targetname(std::string_view targetname) const noexcept;
+    void evaluate_lightstyle_scales_64(f32 time_seconds, std::span<f32, 64> out_scales) const noexcept;
+    [[nodiscard]] bool is_lightstyle_active(u8 style) const noexcept;
+    [[nodiscard]] const MapFogState& map_fog() const noexcept { return map_fog_; }
 
     // NPC / Monster simulation & combat queries (with per-bone Studio OBB hitgroup multipliers)
     [[nodiscard]] const std::vector<NpcEntity>& npcs() const noexcept { return npcs_; }
@@ -452,6 +467,8 @@ private:
         u8 rendermode = 0;
         u8 renderamt = 0;
         u8 renderfx = 0;
+        Vec3 render_color{1.0f, 1.0f, 1.0f};
+        bool has_render_color = false;
         i32 spawnflags = 0;
         bool killed = false;
     };
@@ -720,12 +737,25 @@ private:
         std::string targetname;
         u32 sprite_index = 0;
         bool active = true;
+        bool initial_active = true;
+        bool killed = false;
+    };
+
+    struct SwitchableLight {
+        std::string targetname;
+        u8 style = 0u;
+        std::string pattern;
+        bool active = true;
+        bool initial_active = true;
         bool killed = false;
     };
 
     std::vector<BrushEntity> entities_;
     std::vector<BrushEntity> initial_entities_;
     std::vector<ToggleSprite> toggle_sprites_;
+    std::vector<SwitchableLight> switchable_lights_;
+    MapFogState map_fog_{};
+    MapFogState initial_map_fog_{};
     std::vector<PickupItem> pickups_;
     std::vector<NpcEntity> npcs_;
     std::vector<TeleportDest> teleport_dests_;

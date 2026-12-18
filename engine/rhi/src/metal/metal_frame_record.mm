@@ -95,8 +95,12 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
             };
             const Vec3 eye = input.camera_position;
             const Vec3 target{eye.x + forward.x, eye.y + forward.y, eye.z + forward.z};
-            const math::Mat4 view = math::look_at(eye, target, {0.0f, 1.0f, 0.0f});
+            const Vec3 rolled_up = compute_camera_up_with_roll(
+                forward, input.camera_roll, input.underwater_warp, input.time_seconds
+            );
+            const math::Mat4 view = math::look_at(eye, target, rolled_up);
             const math::Mat4 vp = math::multiply(proj, view);
+            const SceneFxUniforms world_fx = build_scene_fx_uniforms(input, false);
 
             const bool draw_skybox = has_skybox_ && input.enable_skybox && static_cast<bool>(skybox_pso_);
 
@@ -115,6 +119,33 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
             [enc setVertexBuffer:world_vb_[slot].get() offset:0 atIndex:0];
             [enc setVertexBytes:&pc length:sizeof(pc) atIndex:1];
             [enc setFragmentBytes:&pc length:sizeof(pc) atIndex:1];
+            [enc setVertexBytes:&world_fx length:sizeof(world_fx) atIndex:2];
+            [enc setFragmentBytes:&world_fx length:sizeof(world_fx) atIndex:2];
+
+            const f32 base_trans_y = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
+            auto configure_mtl_trans_pc = [&](BspUniforms& dst_pc, const WorldBatchData& b, bool is_additive) {
+                const bool is_trans_col = (b.render_mode == 1u);
+                const bool has_rc = is_trans_col ||
+                    (std::abs(b.render_color.x - 1.0f) > 0.005f) ||
+                    (std::abs(b.render_color.y - 1.0f) > 0.005f) ||
+                    (std::abs(b.render_color.z - 1.0f) > 0.005f);
+                dst_pc.params[1] = base_trans_y +
+                    (is_trans_col ? 8.0f : 0.0f) +
+                    (has_rc ? 16.0f : 0.0f) +
+                    (is_additive ? 32.0f : 0.0f);
+                dst_pc.params[3] = evaluate_goldsrc_renderfx_alpha(
+                    b.render_fx, b.alpha, input.time_seconds, b.center_yup, eye
+                );
+                if (has_rc) {
+                    dst_pc.lightstyles[9]  = std::clamp(b.render_color.x, 0.0f, 1.0f);
+                    dst_pc.lightstyles[10] = std::clamp(b.render_color.y, 0.0f, 1.0f);
+                    dst_pc.lightstyles[11] = std::clamp(b.render_color.z, 0.0f, 1.0f);
+                } else {
+                    dst_pc.lightstyles[9]  = input.lightstyles[9];
+                    dst_pc.lightstyles[10] = input.lightstyles[10];
+                    dst_pc.lightstyles[11] = input.lightstyles[11];
+                }
+            };
             [enc setFragmentTexture:lm_tex atIndex:1];
             [enc setFragmentSamplerState:diffuse_sampler_.get() atIndex:0];
             [enc setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:1];
@@ -233,8 +264,8 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
                 const auto trans_order = sort_translucent_back_to_front(eye, world_batches_);
                 if (!trans_order.alpha_indices.empty() || !trans_order.additive_indices.empty()) {
                     BspUniforms trans_pc = pc;
-                    trans_pc.params[1] = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
-
+                    [enc setVertexBytes:&world_fx length:sizeof(world_fx) atIndex:2];
+                    [enc setFragmentBytes:&world_fx length:sizeof(world_fx) atIndex:2];
                     [enc setDepthStencilState:ds_less_nowrite_.get()];
                     [enc setCullMode:MTLCullModeNone];
                     [enc setVertexBuffer:world_vb_[slot].get() offset:0 atIndex:0];
@@ -252,7 +283,7 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
                                 batch.index_count > max_indices - batch.first_index) {
                                 continue;
                             }
-                            trans_pc.params[3] = batch.alpha;
+                            configure_mtl_trans_pc(trans_pc, batch, false);
                             [enc setVertexBytes:&trans_pc length:sizeof(trans_pc) atIndex:1];
                             [enc setFragmentBytes:&trans_pc length:sizeof(trans_pc) atIndex:1];
                             [enc setFragmentTexture:world_textures_[batch.texture_index].get() atIndex:0];
@@ -277,7 +308,7 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
                                 batch.index_count > max_indices - batch.first_index) {
                                 continue;
                             }
-                            trans_pc.params[3] = batch.alpha;
+                            configure_mtl_trans_pc(trans_pc, batch, true);
                             [enc setVertexBytes:&trans_pc length:sizeof(trans_pc) atIndex:1];
                             [enc setFragmentBytes:&trans_pc length:sizeof(trans_pc) atIndex:1];
                             [enc setFragmentTexture:world_textures_[batch.texture_index].get() atIndex:0];
@@ -297,7 +328,8 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
                     const auto dyn_trans = sort_translucent_back_to_front(eye, dyn_ent_batches_);
                     if (!dyn_trans.alpha_indices.empty() || !dyn_trans.additive_indices.empty()) {
                         BspUniforms dyn_pc = pc;
-                        dyn_pc.params[1] = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
+                        [enc setVertexBytes:&world_fx length:sizeof(world_fx) atIndex:2];
+                        [enc setFragmentBytes:&world_fx length:sizeof(world_fx) atIndex:2];
                         [enc setDepthStencilState:ds_less_nowrite_.get()];
                         [enc setCullMode:MTLCullModeNone];
                         [enc setVertexBuffer:dyn_ent_vb_[slot].get() offset:0 atIndex:0];
@@ -305,7 +337,7 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
                         [enc setFragmentSamplerState:diffuse_sampler_.get() atIndex:0];
                         [enc setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:1];
 
-                        auto draw_mtl_dyn_blended = [&](const std::vector<std::size_t>& order, id<MTLRenderPipelineState> pso) {
+                        auto draw_mtl_dyn_blended = [&](const std::vector<std::size_t>& order, id<MTLRenderPipelineState> pso, bool is_add) {
                             if (order.empty() || pso == nil) return;
                             [enc setRenderPipelineState:pso];
                             for (const std::size_t bi : order) {
@@ -323,7 +355,7 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
                                 } else {
                                     continue;
                                 }
-                                dyn_pc.params[3] = db.alpha;
+                                configure_mtl_trans_pc(dyn_pc, db, is_add);
                                 [enc setVertexBytes:&dyn_pc length:sizeof(dyn_pc) atIndex:1];
                                 [enc setFragmentBytes:&dyn_pc length:sizeof(dyn_pc) atIndex:1];
                                 [enc setFragmentTexture:tex atIndex:0];
@@ -335,8 +367,8 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
                                 stats.triangles += db.index_count / 3u;
                             }
                         };
-                        draw_mtl_dyn_blended(dyn_trans.alpha_indices, world_alpha_pso_.get());
-                        draw_mtl_dyn_blended(dyn_trans.additive_indices, world_additive_pso_.get());
+                        draw_mtl_dyn_blended(dyn_trans.alpha_indices, world_alpha_pso_.get(), false);
+                        draw_mtl_dyn_blended(dyn_trans.additive_indices, world_additive_pso_.get(), true);
                     }
                 }
             }
@@ -351,14 +383,18 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
                 [enc setRenderPipelineState:world_alpha_pso_.get()];
                 [enc setDepthStencilState:ds_less_nowrite_.get()];
                 [enc setCullMode:MTLCullModeNone];
+                [enc setDepthBias:-1.5f slopeScale:-1.5f clamp:0.0f];
                 [enc setVertexBuffer:decal_vb_[slot].get() offset:0 atIndex:0];
                 [enc setVertexBytes:&decal_pc length:sizeof(decal_pc) atIndex:1];
                 [enc setFragmentBytes:&decal_pc length:sizeof(decal_pc) atIndex:1];
+                [enc setVertexBytes:&world_fx length:sizeof(world_fx) atIndex:2];
+                [enc setFragmentBytes:&world_fx length:sizeof(world_fx) atIndex:2];
                 [enc setFragmentTexture:decal_tex_.get() atIndex:0];
                 [enc setFragmentTexture:fallback_white_tex_.get() atIndex:1];
                 [enc setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:0];
                 [enc setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:1];
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0u vertexCount:decal_vertex_count_];
+                [enc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
                 ++stats.draw_calls;
                 stats.triangles += decal_vertex_count_ / 3u;
             }
@@ -367,7 +403,7 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
             const bool has_static_sprites = !sprite_batches_.empty() && static_cast<bool>(sprite_vb_);
             const bool has_dyn_sprites = dyn_sprite_vertex_count_ > 0u && static_cast<bool>(dyn_sprite_vb_[slot]);
             if ((has_static_sprites || has_dyn_sprites) && sprite_additive_pso_ && sprite_alpha_pso_) {
-                const Vec3 cam_right = math::normalize(math::cross(forward, {0.0f, 1.0f, 0.0f}));
+                const Vec3 cam_right = math::normalize(math::cross(forward, rolled_up));
                 const Vec3 cam_up = math::normalize(math::cross(cam_right, forward));
 
                 SpriteUniforms spc{};
@@ -437,9 +473,13 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
 
             // Pass 3.5: First-Person 3D Weapon Viewmodel (Cleared Depth)
             if (want_viewmodel) {
+                const SceneFxUniforms vm_fx = build_scene_fx_uniforms(input, true);
                 const f32 clamped_fov = std::clamp(input.viewmodel_fov_degrees, 30.0f, 120.0f);
                 const f32 vm_fov_y = clamped_fov * math::kPi / 180.0f;
-                const math::Mat4 vm_proj = perspective_metal(vm_fov_y, aspect, 0.5f, 512.0f);
+                math::Mat4 vm_proj = perspective_metal(vm_fov_y, aspect, 0.5f, 512.0f);
+                if (input.viewmodel_mirror_x) {
+                    vm_proj.at(0, 0) = -vm_proj.at(0, 0);
+                }
                 const f32 sc = std::clamp(input.viewmodel_scale, 0.05f, 5.0f);
                 math::Mat4 vm_scale_m{};
                 vm_scale_m.at(0, 0) = sc;
@@ -468,6 +508,8 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
 
                 [enc2 setCullMode:MTLCullModeNone];
                 [enc2 setVertexBuffer:vm_vb_[slot].get() offset:0 atIndex:0];
+                [enc2 setVertexBytes:&vm_fx length:sizeof(vm_fx) atIndex:2];
+                [enc2 setFragmentBytes:&vm_fx length:sizeof(vm_fx) atIndex:2];
                 [enc2 setFragmentTexture:fallback_white_tex_.get() atIndex:1];
                 [enc2 setFragmentSamplerState:diffuse_sampler_.get() atIndex:0];
                 [enc2 setFragmentSamplerState:clamp_linear_sampler_.get() atIndex:1];

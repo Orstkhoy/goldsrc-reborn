@@ -55,6 +55,42 @@ std::array<f32, 12> evaluate_goldsrc_lightstyles(f32 time_seconds) noexcept {
     return out;
 }
 
+void WorldSimulation::evaluate_lightstyle_scales_64(f32 time_seconds, std::span<f32, 64> out_scales) const noexcept {
+    for (u32 s = 0u; s < 64u; ++s) {
+        out_scales[s] = formats::evaluate_goldsrc_lightstyle_scale(
+            formats::default_goldsrc_lightstyle_pattern(s),
+            time_seconds
+        );
+    }
+    for (const auto& sl : switchable_lights_) {
+        if (sl.style == 0u || sl.style >= 64u) continue;
+        if (sl.killed || !sl.active) {
+            out_scales[sl.style] = 0.0f;
+        } else if (!sl.pattern.empty()) {
+            out_scales[sl.style] = formats::evaluate_goldsrc_lightstyle_scale(sl.pattern, time_seconds);
+        } else {
+            out_scales[sl.style] = formats::evaluate_goldsrc_lightstyle_scale(
+                formats::default_goldsrc_lightstyle_pattern(sl.style),
+                time_seconds
+            );
+        }
+    }
+}
+
+bool WorldSimulation::is_lightstyle_active(u8 style) const noexcept {
+    if (style >= 64u) return false;
+    bool found = false;
+    for (const auto& sl : switchable_lights_) {
+        if (sl.style == style) {
+            found = true;
+            if (!sl.killed && sl.active) {
+                return true;
+            }
+        }
+    }
+    return found ? false : true;
+}
+
 void WorldSimulation::step(
     Vec3 player_origin_goldsrc,
     Vec3 player_eye_yup,

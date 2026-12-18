@@ -485,53 +485,21 @@ void Engine::spawn_debris_chunks(Vec3 center_goldsrc, f32 radius, f32 r, f32 g, 
 }
 
 void Engine::spawn_bullet_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc) {
-    Vec3 n_g = normal_goldsrc;
-    const f32 nlen = std::sqrt(n_g.x * n_g.x + n_g.y * n_g.y + n_g.z * n_g.z);
-    if (nlen < 1e-4f) return;
-    n_g = {n_g.x / nlen, n_g.y / nlen, n_g.z / nlen};
-
-    // Place oriented quad 0.1 units off the surface along plane_normal
-    const Vec3 center_g{
-        hit_pos_goldsrc.x + n_g.x * 0.1f,
-        hit_pos_goldsrc.y + n_g.y * 0.1f,
-        hit_pos_goldsrc.z + n_g.z * 0.1f
-    };
-    const Vec3 c_y = physics::BspCollisionWorld::goldsrc_to_yup(center_g);
-    const Vec3 n_y = math::normalize(physics::BspCollisionWorld::goldsrc_to_yup(n_g));
-
-    // Build orthonormal tangent basis (u, v) on the hit plane
-    const Vec3 ref_up = (std::abs(n_y.y) < 0.9f) ? Vec3{0.0f, 1.0f, 0.0f} : Vec3{1.0f, 0.0f, 0.0f};
-    const Vec3 u = math::normalize(math::cross(ref_up, n_y));
-    const Vec3 v = math::cross(n_y, u);
-
-    constexpr f32 kHalf = 3.5f;
-    auto make_vert = [&](f32 sx, f32 sy, f32 tu, f32 tv) -> rhi::WorldVertexData {
-        return rhi::WorldVertexData{
-            {
-                c_y.x + (u.x * sx + v.x * sy) * kHalf,
-                c_y.y + (u.y * sx + v.y * sy) * kHalf,
-                c_y.z + (u.z * sx + v.z * sy) * kHalf
-            },
-            {n_y.x, n_y.y, n_y.z},
-            {tu, tv},
-            {0.0f, 0.0f},
-            1.0f // Fullbright so the dark bullet-hole texture renders cleanly with alpha blend
-        };
-    };
-
-    const rhi::WorldVertexData v0 = make_vert(-1.0f, -1.0f, 0.0f, 1.0f);
-    const rhi::WorldVertexData v1 = make_vert( 1.0f, -1.0f, 1.0f, 1.0f);
-    const rhi::WorldVertexData v2 = make_vert( 1.0f,  1.0f, 1.0f, 0.0f);
-    const rhi::WorldVertexData v3 = make_vert(-1.0f,  1.0f, 0.0f, 0.0f);
-    const std::array<rhi::WorldVertexData, 6> quad = {v0, v1, v2, v0, v2, v3};
-
-    if (bullet_decals_.size() < kMaxBulletDecals) {
-        bullet_decals_.push_back(quad);
-    } else {
-        bullet_decals_[decal_write_idx_ % kMaxBulletDecals] = quad;
+    char mat_char = formats::kCharTexConcrete;
+    if (collision_.valid()) {
+        Vec3 n_g = normal_goldsrc;
+        const f32 nlen = std::sqrt(n_g.x * n_g.x + n_g.y * n_g.y + n_g.z * n_g.z);
+        if (nlen > 1e-4f) {
+            n_g = {n_g.x / nlen, n_g.y / nlen, n_g.z / nlen};
+            const Vec3 p0{hit_pos_goldsrc.x + n_g.x * 3.0f, hit_pos_goldsrc.y + n_g.y * 3.0f, hit_pos_goldsrc.z + n_g.z * 3.0f};
+            const Vec3 p1{hit_pos_goldsrc.x - n_g.x * 6.0f, hit_pos_goldsrc.y - n_g.y * 6.0f, hit_pos_goldsrc.z - n_g.z * 6.0f};
+            const std::string tex = collision_.trace_texture(p0, p1);
+            if (!tex.empty()) {
+                mat_char = surface_materials_.classify(tex);
+            }
+        }
     }
-    decal_write_idx_ = (decal_write_idx_ + 1u) % kMaxBulletDecals;
-    decals_dirty_ = true;
+    spawn_surface_decal(hit_pos_goldsrc, normal_goldsrc, mat_char, false);
 }
 
 void Engine::spawn_explosion_fx(Vec3 pos_goldsrc, f32 radius, bool is_c4) {
@@ -552,8 +520,25 @@ void Engine::spawn_explosion_fx(Vec3 pos_goldsrc, f32 radius, bool is_c4) {
 }
 
 void Engine::detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damage, f32 radius) {
-    (void)normal_goldsrc;
     spawn_explosion_fx(pos_goldsrc, std::max(96.0f, radius * 0.65f), false);
+    if (collision_.valid()) {
+        Vec3 scorch_pos = pos_goldsrc;
+        Vec3 scorch_n = normal_goldsrc;
+        if (math::length_sq(scorch_n) < 1e-4f) {
+            const auto tr = collision_.trace_hull(
+                {pos_goldsrc.x, pos_goldsrc.y, pos_goldsrc.z + 8.0f},
+                {pos_goldsrc.x, pos_goldsrc.y, pos_goldsrc.z - 48.0f},
+                0u
+            );
+            if (tr.fraction < 1.0f) {
+                scorch_pos = tr.end_pos;
+                scorch_n = tr.plane_normal;
+            }
+        }
+        if (math::length_sq(scorch_n) > 1e-4f) {
+            spawn_surface_decal(scorch_pos, scorch_n, formats::kCharTexConcrete, true);
+        }
+    }
     if (!cs_match_.bots().empty()) {
         cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
             pos_goldsrc, 0, cs_player_team_, ai::SoundKind::Explosion, 1400.0f, 0.0f
@@ -936,22 +921,29 @@ void Engine::step_sparks_and_decals(f32 dt) {
             emit_sprite(rpg_laser_dot_yup_, 4.2f, 1.0f, 0.08f, 0.05f, 0.98f);
         }
         if (!beam_trails_.empty()) {
+            const Vec3 cam_eye_y = (ai_studio_open_ && ai_studio_cam_active_)
+                ? ai_studio_cam_eye_yup_
+                : (spec_cam_active_ ? spec_cam_eye_yup_ : player_.eye_position_yup());
             std::size_t bw = 0;
             for (std::size_t i = 0; i < beam_trails_.size(); ++i) {
                 BeamTrail bt = beam_trails_[i];
                 bt.life -= dt;
                 if (bt.life <= 0.0f) continue;
                 const f32 frac = std::clamp(bt.life / std::max(bt.max_life, 1e-3f), 0.0f, 1.0f);
-                constexpr int kSegs = 12;
-                for (int s = 1; s <= kSegs; ++s) {
-                    const f32 u = static_cast<f32>(s) / static_cast<f32>(kSegs);
-                    const Vec3 p_y{
-                        bt.start_yup.x + (bt.end_yup.x - bt.start_yup.x) * u,
-                        bt.start_yup.y + (bt.end_yup.y - bt.start_yup.y) * u,
-                        bt.start_yup.z + (bt.end_yup.z - bt.start_yup.z) * u
-                    };
-                    emit_sprite(p_y, 3.0f + 2.5f * frac, bt.r, bt.g, bt.b, frac);
-                }
+                const bool is_energy = (bt.b > 0.65f && bt.r < 0.65f); // Egon / plasma jitter
+                append_beam_ribbon_quads(
+                    scratch_spark_verts_,
+                    bt.start_yup,
+                    bt.end_yup,
+                    cam_eye_y,
+                    2.6f + 2.2f * frac,
+                    bt.r,
+                    bt.g,
+                    bt.b,
+                    frac,
+                    last_frame_time_,
+                    is_energy ? 2.4f : 0.0f
+                );
                 beam_trails_[bw++] = bt;
             }
             beam_trails_.resize(bw);

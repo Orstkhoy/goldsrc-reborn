@@ -953,4 +953,26 @@ f32 hitgroup_damage_multiplier_goldsrc(i32 hitgroup) noexcept {
     }
 }
 
+void apply_mdl10_viewer_chrome_uvs(
+    const Mdl10Model& model,
+    Vec3 viewer_right_model_yup,
+    Vec3 viewer_up_model_yup,
+    std::span<MdlVertex> inout_vertices
+) noexcept {
+    if (inout_vertices.empty() || model.skinned_verts.size() != inout_vertices.size()) {
+        return;
+    }
+    const Vec3 r = sanitize_vec3(math::normalize(viewer_right_model_yup), {1.0f, 0.0f, 0.0f});
+    const Vec3 u = sanitize_vec3(math::normalize(viewer_up_model_yup), {0.0f, 1.0f, 0.0f});
+    for (std::size_t i = 0; i < inout_vertices.size(); ++i) {
+        if (!model.skinned_verts[i].chrome) {
+            continue;
+        }
+        auto& v = inout_vertices[i];
+        const Vec3 n = sanitize_vec3(math::normalize({v.normal[0], v.normal[1], v.normal[2]}), {0.0f, 1.0f, 0.0f});
+        v.uv[0] = std::clamp(0.5f * (1.0f + math::dot(n, r)), 0.0f, 1.0f);
+        v.uv[1] = std::clamp(0.5f * (1.0f - math::dot(n, u)), 0.0f, 1.0f);
+    }
+}
+
 } // namespace gsr::formats
