@@ -72,7 +72,7 @@ namespace gsr::rhi::dx12_detail {
     samp1_range.RegisterSpace = 0u;
     samp1_range.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
 
-    std::array<D3D12_ROOT_PARAMETER, 5> params{};
+    std::array<D3D12_ROOT_PARAMETER, 6> params{};
     UINT param_count = 0u;
 
     // Param 0: Root Constants (b0)
@@ -110,6 +110,13 @@ namespace gsr::rhi::dx12_detail {
         params[param_count].DescriptorTable.NumDescriptorRanges = 1u;
         params[param_count].DescriptorTable.pDescriptorRanges = &samp1_range;
         params[param_count].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        ++param_count;
+
+        // Param 5: Root CBV b1 (SceneFxConstants: 256B dynamic point lights, fog, NVG, gamma)
+        params[param_count].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        params[param_count].Descriptor.ShaderRegister = 1u;
+        params[param_count].Descriptor.RegisterSpace = 0u;
+        params[param_count].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         ++param_count;
     } else {
         // Param 2: Sampler s0
@@ -217,6 +224,14 @@ namespace gsr::rhi::dx12_detail {
 
     pso.BlendState = make_blend_desc(2u);
     if (FAILED(device_->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&pso_world_additive_)))) {
+        return false;
+    }
+
+    pso.BlendState = make_blend_desc(1u);
+    pso.RasterizerState = make_rasterizer_desc(D3D12_CULL_MODE_NONE);
+    pso.RasterizerState.DepthBias = -24;
+    pso.RasterizerState.SlopeScaledDepthBias = -1.5f;
+    if (FAILED(device_->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&pso_decal_)))) {
         return false;
     }
 
@@ -393,34 +408,20 @@ namespace gsr::rhi::dx12_detail {
         }
     }
 
-    // 3. 32x32 procedural charred bullet-hole decal texture
+    // 3. 64x64 2x2 multi-material procedural decal atlas + per-frame 512B SceneFxUniforms CBVs
     {
-        constexpr u32 kSz = 32u;
-        std::vector<u8> rgba(kSz * kSz * 4u, 0u);
-        for (u32 y = 0u; y < kSz; ++y) {
-            for (u32 x = 0u; x < kSz; ++x) {
-                const f32 nx = (static_cast<f32>(x) + 0.5f) / static_cast<f32>(kSz) * 2.0f - 1.0f;
-                const f32 ny = (static_cast<f32>(y) + 0.5f) / static_cast<f32>(kSz) * 2.0f - 1.0f;
-                const f32 r = std::sqrt(nx * nx + ny * ny);
-                const std::size_t o = (static_cast<std::size_t>(y) * kSz + x) * 4u;
-                if (r < 0.35f) {
-                    rgba[o + 0] = 14u;
-                    rgba[o + 1] = 12u;
-                    rgba[o + 2] = 10u;
-                    rgba[o + 3] = 240u;
-                } else if (r < 0.85f) {
-                    const f32 t = (r - 0.35f) / 0.50f;
-                    const f32 shade = 24.0f + 40.0f * t;
-                    const f32 alpha = (1.0f - t) * (1.0f - t) * 210.0f;
-                    rgba[o + 0] = static_cast<u8>(shade);
-                    rgba[o + 1] = static_cast<u8>(shade * 0.92f);
-                    rgba[o + 2] = static_cast<u8>(shade * 0.85f);
-                    rgba[o + 3] = static_cast<u8>(std::clamp(alpha, 0.0f, 255.0f));
-                }
-            }
-        }
-        if (!upload_rgba8_texture(WorldTextureData{kSz, kSz, rgba}, kSrvDecal, decal_tex_)) {
+        u32 decal_w = 0u, decal_h = 0u;
+        const std::vector<u8> rgba = build_procedural_decal_atlas_rgba8(decal_w, decal_h);
+        if (!upload_rgba8_texture(WorldTextureData{decal_w, decal_h, rgba}, kSrvDecal, decal_tex_)) {
             return false;
+        }
+        const SceneFxUniforms init_fx{};
+        for (u32 i = 0u; i < kFrameCount; ++i) {
+            if (!create_upload_buffer(sizeof(SceneFxUniforms) * 2u, scene_fx_cb_[i], &scene_fx_cb_mapped_[i])) {
+                return false;
+            }
+            std::memcpy(static_cast<u8*>(scene_fx_cb_mapped_[i]) + 0u, &init_fx, sizeof(SceneFxUniforms));
+            std::memcpy(static_cast<u8*>(scene_fx_cb_mapped_[i]) + sizeof(SceneFxUniforms), &init_fx, sizeof(SceneFxUniforms));
         }
     }
 

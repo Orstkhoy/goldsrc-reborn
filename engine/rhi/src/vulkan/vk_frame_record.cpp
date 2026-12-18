@@ -334,8 +334,17 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
         };
         const Vec3 eye = input.camera_position;
         const Vec3 target{eye.x + forward.x, eye.y + forward.y, eye.z + forward.z};
-        const math::Mat4 view = math::look_at(eye, target, {0.0f, 1.0f, 0.0f});
+        const Vec3 rolled_up = compute_camera_up_with_roll(
+            forward, input.camera_roll, input.underwater_warp, input.time_seconds
+        );
+        const math::Mat4 view = math::look_at(eye, target, rolled_up);
         const math::Mat4 vp = math::multiply(proj, view);
+
+        const u32 world_fx_slot = frame_slot * 2u + 0u;
+        if (scene_fx_ubo_mapped_[world_fx_slot] != nullptr) {
+            const SceneFxUniforms world_fx = build_scene_fx_uniforms(input, false);
+            std::memcpy(scene_fx_ubo_mapped_[world_fx_slot], &world_fx, sizeof(SceneFxUniforms));
+        }
 
         const bool draw_skybox = has_skybox_ && input.enable_skybox && skybox_pipeline_ != VK_NULL_HANDLE;
         const f32 srgb_bit = swapchain_is_srgb_ ? 4.0f : 0.0f;
@@ -354,11 +363,41 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
         pc.params[3] = input.flashlight_on ? 1.0f : 0.0f;
         std::memcpy(pc.lightstyles, input.lightstyles.data(), sizeof(pc.lightstyles));
 
+        if (scene_fx_desc_sets_[world_fx_slot] != VK_NULL_HANDLE) {
+            vkCmdBindDescriptorSets(
+                cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
+                1u, 1u, &scene_fx_desc_sets_[world_fx_slot], 0u, nullptr
+            );
+        }
         vkCmdPushConstants(
             cmd, world_pipeline_layout_,
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
             0, sizeof(BspPushConstants), &pc
         );
+
+        auto configure_translucent_pc = [&](BspPushConstants& dst_pc, const WorldBatchData& b, bool is_additive) {
+            const bool is_trans_col = (b.render_mode == 1u);
+            const bool has_rc = is_trans_col ||
+                (std::abs(b.render_color.x - 1.0f) > 0.005f) ||
+                (std::abs(b.render_color.y - 1.0f) > 0.005f) ||
+                (std::abs(b.render_color.z - 1.0f) > 0.005f);
+            dst_pc.params[1] = trans_flags_y +
+                (is_trans_col ? 8.0f : 0.0f) +
+                (has_rc ? 16.0f : 0.0f) +
+                (is_additive ? 32.0f : 0.0f);
+            dst_pc.params[3] = evaluate_goldsrc_renderfx_alpha(
+                b.render_fx, b.alpha, input.time_seconds, b.center_yup, eye
+            );
+            if (has_rc) {
+                dst_pc.lightstyles[9]  = std::clamp(b.render_color.x, 0.0f, 1.0f);
+                dst_pc.lightstyles[10] = std::clamp(b.render_color.y, 0.0f, 1.0f);
+                dst_pc.lightstyles[11] = std::clamp(b.render_color.z, 0.0f, 1.0f);
+            } else {
+                dst_pc.lightstyles[9]  = input.lightstyles[9];
+                dst_pc.lightstyles[10] = input.lightstyles[10];
+                dst_pc.lightstyles[11] = input.lightstyles[11];
+            }
+        };
 
         const std::size_t max_world_indices = world_ib_cpu_.empty()
             ? world_ib_capacity_
@@ -477,7 +516,12 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
             const auto trans_order = sort_translucent_back_to_front(eye, world_batches_);
             if (!trans_order.alpha_indices.empty() || !trans_order.additive_indices.empty()) {
                 BspPushConstants trans_pc = pc;
-                trans_pc.params[1] = trans_flags_y;
+                if (scene_fx_desc_sets_[world_fx_slot] != VK_NULL_HANDLE) {
+                    vkCmdBindDescriptorSets(
+                        cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
+                        1u, 1u, &scene_fx_desc_sets_[world_fx_slot], 0u, nullptr
+                    );
+                }
                 vkCmdBindVertexBuffers(cmd, 0, 1, &world_vb_[frame_slot], &offset);
                 vkCmdBindIndexBuffer(cmd, world_ib_[frame_slot], 0, VK_INDEX_TYPE_UINT32);
 
@@ -489,7 +533,7 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
                         if (batch.index_count == 0u ||
                             batch.first_index > max_world_indices ||
                             batch.index_count > max_world_indices - batch.first_index) continue;
-                        trans_pc.params[3] = batch.alpha;
+                        configure_translucent_pc(trans_pc, batch, false);
                         vkCmdPushConstants(
                             cmd, world_pipeline_layout_,
                             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -514,7 +558,7 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
                         if (batch.index_count == 0u ||
                             batch.first_index > max_world_indices ||
                             batch.index_count > max_world_indices - batch.first_index) continue;
-                        trans_pc.params[3] = batch.alpha;
+                        configure_translucent_pc(trans_pc, batch, true);
                         vkCmdPushConstants(
                             cmd, world_pipeline_layout_,
                             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -536,10 +580,15 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
                 const auto dyn_trans = sort_translucent_back_to_front(eye, dyn_ent_batches_);
                 if (!dyn_trans.alpha_indices.empty() || !dyn_trans.additive_indices.empty()) {
                     BspPushConstants dyn_pc = pc;
-                    dyn_pc.params[1] = trans_flags_y;
+                    if (scene_fx_desc_sets_[world_fx_slot] != VK_NULL_HANDLE) {
+                        vkCmdBindDescriptorSets(
+                            cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
+                            1u, 1u, &scene_fx_desc_sets_[world_fx_slot], 0u, nullptr
+                        );
+                    }
                     vkCmdBindVertexBuffers(cmd, 0, 1, &dyn_ent_vb_[frame_slot], &offset);
 
-                    auto draw_dyn_blended = [&](const std::vector<std::size_t>& order, VkPipeline pipe) {
+                    auto draw_dyn_blended = [&](const std::vector<std::size_t>& order, VkPipeline pipe, bool is_add) {
                         if (order.empty() || pipe == VK_NULL_HANDLE) return;
                         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
                         for (const std::size_t bi : order) {
@@ -555,7 +604,7 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
                             } else {
                                 continue;
                             }
-                            dyn_pc.params[3] = db.alpha;
+                            configure_translucent_pc(dyn_pc, db, is_add);
                             vkCmdPushConstants(
                                 cmd, world_pipeline_layout_,
                                 VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -571,15 +620,24 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
                             stats.triangles += db.index_count / 3u;
                         }
                     };
-                    draw_dyn_blended(dyn_trans.alpha_indices, world_pipeline_alpha_);
-                    draw_dyn_blended(dyn_trans.additive_indices, world_pipeline_additive_);
+                    draw_dyn_blended(dyn_trans.alpha_indices, world_pipeline_alpha_, false);
+                    draw_dyn_blended(dyn_trans.additive_indices, world_pipeline_additive_, true);
                 }
             }
         }
 
         if (decal_vertex_count_ > 0u && decal_vb_[frame_slot] != VK_NULL_HANDLE &&
             decal_desc_set_ != VK_NULL_HANDLE && world_pipeline_alpha_ != VK_NULL_HANDLE) {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_alpha_);
+            if (scene_fx_desc_sets_[world_fx_slot] != VK_NULL_HANDLE) {
+                vkCmdBindDescriptorSets(
+                    cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
+                    1u, 1u, &scene_fx_desc_sets_[world_fx_slot], 0u, nullptr
+                );
+            }
+            vkCmdBindPipeline(
+                cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                (decal_pipeline_ != VK_NULL_HANDLE) ? decal_pipeline_ : world_pipeline_alpha_
+            );
             vkCmdBindVertexBuffers(cmd, 0, 1, &decal_vb_[frame_slot], &offset);
             BspPushConstants decal_pc = pc;
             decal_pc.params[0] = 1.0f;
@@ -605,7 +663,7 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
                                      dyn_sprite_vb_[frame_slot] != VK_NULL_HANDLE &&
                                      dyn_sprite_desc_set_ != VK_NULL_HANDLE;
         if ((has_static_sprites || has_dyn_sprites) && sprite_pipeline_additive_ != VK_NULL_HANDLE) {
-            const Vec3 cam_right = math::normalize(math::cross(forward, {0.0f, 1.0f, 0.0f}));
+            const Vec3 cam_right = math::normalize(math::cross(forward, rolled_up));
             const Vec3 cam_up = math::normalize(math::cross(cam_right, forward));
 
             SpritePushConstants spc{};
@@ -667,9 +725,24 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
         clear_rect.layerCount = 1;
         vkCmdClearAttachments(cmd, 1, &depth_clear, 1, &clear_rect);
 
+        const u32 vm_fx_slot = frame_slot * 2u + 1u;
+        if (scene_fx_ubo_mapped_[vm_fx_slot] != nullptr) {
+            const SceneFxUniforms vm_fx = build_scene_fx_uniforms(input, true);
+            std::memcpy(scene_fx_ubo_mapped_[vm_fx_slot], &vm_fx, sizeof(SceneFxUniforms));
+        }
+        if (scene_fx_desc_sets_[vm_fx_slot] != VK_NULL_HANDLE) {
+            vkCmdBindDescriptorSets(
+                cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_,
+                1u, 1u, &scene_fx_desc_sets_[vm_fx_slot], 0u, nullptr
+            );
+        }
         const f32 clamped_fov = std::clamp(input.viewmodel_fov_degrees, 30.0f, 120.0f);
         const f32 vm_fov_y = clamped_fov * math::kPi / 180.0f;
-        const math::Mat4 vm_proj = math::multiply(pre_rot, math::perspective_vk(vm_fov_y, aspect, 0.5f, 512.0f));
+        math::Mat4 raw_vm_proj = math::perspective_vk(vm_fov_y, aspect, 0.5f, 512.0f);
+        if (input.viewmodel_mirror_x) {
+            raw_vm_proj.at(0, 0) = -raw_vm_proj.at(0, 0);
+        }
+        const math::Mat4 vm_proj = math::multiply(pre_rot, raw_vm_proj);
         const f32 sc = std::clamp(input.viewmodel_scale, 0.05f, 5.0f);
         math::Mat4 vm_scale_m{};
         vm_scale_m.at(0, 0) = sc;

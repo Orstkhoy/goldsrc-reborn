@@ -21,6 +21,7 @@ public:
     [[nodiscard]] virtual Result<bool> upload_world(const WorldUploadData& world) = 0;
     virtual void update_world_indices(std::span<const u32> indices, std::span<const WorldBatchData> batches) = 0;
     virtual void update_world_vertex_slice(u32 first_vertex, std::span<const WorldVertexData> vertices) = 0;
+    virtual void update_world_lightmap(const WorldTextureData& lightmap_atlas) { (void)lightmap_atlas; }
     [[nodiscard]] virtual Result<bool> upload_skybox(const std::array<WorldTextureData, 6>& faces) = 0;
     [[nodiscard]] virtual Result<bool> upload_sprites(const SpriteUploadData& sprites) = 0;
     virtual void update_sprite_vertices(std::span<const SpriteVertexData> vertices) { (void)vertices; }

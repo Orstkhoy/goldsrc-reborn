@@ -333,11 +333,20 @@ bool VulkanDevice::create_world_skybox_sprite_pipelines() {
     VkDescriptorSetLayoutCreateInfo w_dsl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 2, world_bindings.data()};
     if (vkCreateDescriptorSetLayout(device_, &w_dsl, nullptr, &world_desc_layout_) != VK_SUCCESS) return false;
 
+    // Set 1 UBO layout for SceneFxUniforms (256B dynamic point lights, fog, NightVision, gamma)
+    VkDescriptorSetLayoutBinding fx_binding{
+        0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
+        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr
+    };
+    VkDescriptorSetLayoutCreateInfo fx_dsl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 1, &fx_binding};
+    if (vkCreateDescriptorSetLayout(device_, &fx_dsl, nullptr, &scene_fx_desc_layout_) != VK_SUCCESS) return false;
+
     // 1-sampler layout shared by Skybox and Sprites
     VkDescriptorSetLayoutBinding single_binding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo s_dsl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 1, &single_binding};
     if (vkCreateDescriptorSetLayout(device_, &s_dsl, nullptr, &single_tex_desc_layout_) != VK_SUCCESS) return false;
 
+    if (!ensure_scene_fx_resources()) return false;
     return create_graphics_pipelines();
 }
 
@@ -395,7 +404,11 @@ bool VulkanDevice::create_graphics_pipelines() {
         cb.pAttachments = &cb_att;
 
         VkPushConstantRange pc_range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(BspPushConstants)};
-        VkPipelineLayoutCreateInfo lci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &world_desc_layout_, 1, &pc_range};
+        const std::array<VkDescriptorSetLayout, 2> world_set_layouts = {world_desc_layout_, scene_fx_desc_layout_};
+        VkPipelineLayoutCreateInfo lci{
+            VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0,
+            static_cast<u32>(world_set_layouts.size()), world_set_layouts.data(), 1, &pc_range
+        };
 
         bool ok = vkCreatePipelineLayout(device_, &lci, nullptr, &world_pipeline_layout_) == VK_SUCCESS;
         if (ok) {
@@ -487,6 +500,15 @@ bool VulkanDevice::create_graphics_pipelines() {
                     add_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
                     tcb.pAttachments = &add_att;
                     ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &tgp, nullptr, &world_pipeline_additive_) == VK_SUCCESS;
+                }
+                if (ok) {
+                    VkPipelineRasterizationStateCreateInfo drs = trs;
+                    drs.depthBiasEnable = VK_TRUE;
+                    drs.depthBiasConstantFactor = -1.5f;
+                    drs.depthBiasSlopeFactor = -1.5f;
+                    tgp.pRasterizationState = &drs;
+                    tcb.pAttachments = &alpha_att;
+                    ok = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &tgp, nullptr, &decal_pipeline_) == VK_SUCCESS;
                 }
                 vkDestroyShaderModule(device_, tfs_mod, nullptr);
             }

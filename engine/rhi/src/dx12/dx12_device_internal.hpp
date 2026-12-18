@@ -363,6 +363,7 @@ public:
         u32 first_vertex,
         std::span<const WorldVertexData> vertices
     ) override;
+    void update_world_lightmap(const WorldTextureData& lightmap_atlas) override;
     Result<bool> upload_skybox(const std::array<WorldTextureData, 6>& faces) override;
     Result<bool> upload_sprites(const SpriteUploadData& sprites) override;
     void update_sprite_vertices(std::span<const SpriteVertexData> vertices) override;
@@ -511,6 +512,7 @@ private:
     ComPtr<ID3D12PipelineState> pso_world_alphatest_nocull_;
     ComPtr<ID3D12PipelineState> pso_world_alpha_;
     ComPtr<ID3D12PipelineState> pso_world_additive_;
+    ComPtr<ID3D12PipelineState> pso_decal_;
     ComPtr<ID3D12PipelineState> pso_skybox_;
     ComPtr<ID3D12PipelineState> pso_sprite_alpha_;
     ComPtr<ID3D12PipelineState> pso_sprite_additive_;
@@ -589,6 +591,8 @@ private:
     u32 dyn_sprite_vertex_count_ = 0u;
     u32 dyn_sprite_vb_dirty_mask_ = 0u;
     std::vector<WorldVertexData> decal_cpu_vertices_;
+    std::array<ComPtr<ID3D12Resource>, kFrameCount> scene_fx_cb_;
+    std::array<void*, kFrameCount> scene_fx_cb_mapped_{};
     std::array<ComPtr<ID3D12Resource>, kFrameCount> decal_vb_;
     std::array<void*, kFrameCount> decal_vb_mapped_{};
     std::size_t decal_vb_capacity_ = 0u;

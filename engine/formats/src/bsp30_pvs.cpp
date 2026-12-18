@@ -127,6 +127,9 @@ bool BspPvsData::build_visible_geometry(
         u8 blend_mode = 1;
         f32 alpha = 1.0f;
         Vec3 center_yup{};
+        u8 render_mode = 0u;
+        u8 render_fx = 0u;
+        Vec3 render_color{1.0f, 1.0f, 1.0f};
         std::vector<u32> indices;
     };
     std::vector<std::vector<u32>> opaque_buckets(texture_count);
@@ -172,7 +175,12 @@ bool BspPvsData::build_visible_geometry(
             for (auto& tb : trans_buckets) {
                 if (tb.texture_index == resolved_tex &&
                     tb.blend_mode == span.blend_mode &&
+                    tb.render_mode == span.render_mode &&
+                    tb.render_fx == span.render_fx &&
                     std::abs(tb.alpha - span.alpha) < 1e-3f &&
+                    std::abs(tb.render_color.x - span.render_color.x) < 1e-3f &&
+                    std::abs(tb.render_color.y - span.render_color.y) < 1e-3f &&
+                    std::abs(tb.render_color.z - span.render_color.z) < 1e-3f &&
                     std::abs(tb.center_yup.x - span.center_yup.x) < 1e-2f &&
                     std::abs(tb.center_yup.y - span.center_yup.y) < 1e-2f &&
                     std::abs(tb.center_yup.z - span.center_yup.z) < 1e-2f) {
@@ -182,7 +190,14 @@ bool BspPvsData::build_visible_geometry(
             }
             if (!found) {
                 trans_buckets.push_back(PvsTransBucket{
-                    resolved_tex, span.blend_mode, span.alpha, span.center_yup, {}
+                    resolved_tex,
+                    span.blend_mode,
+                    span.alpha,
+                    span.center_yup,
+                    span.render_mode,
+                    span.render_fx,
+                    span.render_color,
+                    {}
                 });
                 found = &trans_buckets.back();
             }
@@ -243,6 +258,9 @@ bool BspPvsData::build_visible_geometry(
         batch.blend_mode = tb.blend_mode;
         batch.alpha = tb.alpha;
         batch.center_yup = tb.center_yup;
+        batch.render_mode = tb.render_mode;
+        batch.render_fx = tb.render_fx;
+        batch.render_color = tb.render_color;
         out_indices.insert(out_indices.end(), tb.indices.begin(), tb.indices.end());
         out_batches.push_back(batch);
     }

@@ -380,7 +380,7 @@ void VulkanDevice::update_decals(std::span<const WorldVertexData> vertices) {
         return;
     }
     if (decal_vb_[0] == VK_NULL_HANDLE) {
-        constexpr std::size_t kMaxDecalVerts = 256u * 6u;
+        constexpr std::size_t kMaxDecalVerts = 512u * 6u;
         const VkDeviceSize vb_size = static_cast<VkDeviceSize>(kMaxDecalVerts * sizeof(WorldVertexData));
         const VkMemoryPropertyFlags host_flags =
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -395,32 +395,10 @@ void VulkanDevice::update_decals(std::span<const WorldVertexData> vertices) {
         }
         decal_vb_capacity_ = kMaxDecalVerts;
 
-        // 32x32 procedural charred bullet-hole texture (dark center, soft radial alpha falloff)
-        constexpr u32 kSz = 32u;
-        std::vector<u8> rgba(kSz * kSz * 4u, 0u);
-        for (u32 y = 0; y < kSz; ++y) {
-            for (u32 x = 0; x < kSz; ++x) {
-                const f32 nx = (static_cast<f32>(x) + 0.5f) / static_cast<f32>(kSz) * 2.0f - 1.0f;
-                const f32 ny = (static_cast<f32>(y) + 0.5f) / static_cast<f32>(kSz) * 2.0f - 1.0f;
-                const f32 r = std::sqrt(nx * nx + ny * ny);
-                const std::size_t o = (static_cast<std::size_t>(y) * kSz + x) * 4u;
-                if (r < 0.35f) {
-                    rgba[o + 0] = 14u; rgba[o + 1] = 12u; rgba[o + 2] = 10u; rgba[o + 3] = 240u;
-                } else if (r < 0.85f) {
-                    const f32 t = (r - 0.35f) / 0.50f;
-                    const f32 shade = 24.0f + 40.0f * t;
-                    const f32 alpha = (1.0f - t) * (1.0f - t) * 210.0f;
-                    rgba[o + 0] = static_cast<u8>(shade);
-                    rgba[o + 1] = static_cast<u8>(shade * 0.92f);
-                    rgba[o + 2] = static_cast<u8>(shade * 0.85f);
-                    rgba[o + 3] = static_cast<u8>(std::clamp(alpha, 0.0f, 255.0f));
-                } else {
-                    rgba[o + 0] = 0u; rgba[o + 1] = 0u; rgba[o + 2] = 0u; rgba[o + 3] = 0u;
-                }
-            }
-        }
+        u32 decal_w = 0u, decal_h = 0u;
+        const std::vector<u8> rgba = build_procedural_decal_atlas_rgba8(decal_w, decal_h);
         const std::array<u8, 4> white = {255u, 255u, 255u, 255u};
-        if (!upload_rgba8_texture(WorldTextureData{kSz, kSz, rgba}, decal_tex_) ||
+        if (!upload_rgba8_texture(WorldTextureData{decal_w, decal_h, rgba}, decal_tex_) ||
             !upload_rgba8_texture(WorldTextureData{1u, 1u, white}, decal_white_tex_)) {
             wait_idle();
             destroy_decal_resources();
@@ -764,6 +742,30 @@ void VulkanDevice::update_world_vertex_slice(u32 first_vertex, std::span<const W
             queue.push_back(std::move(slice));
         }
     }
+}
+
+void VulkanDevice::update_world_lightmap(const WorldTextureData& lightmap_atlas) {
+    if (surface_ == VK_NULL_HANDLE || command_pool_ == VK_NULL_HANDLE || !has_world_ ||
+        world_desc_sets_.empty() || lightmap_atlas.width == 0u ||
+        lightmap_atlas.height == 0u || lightmap_atlas.rgba8.empty()) {
+        return;
+    }
+    wait_idle();
+    GpuTexture new_lm{};
+    if (!upload_rgba8_texture(lightmap_atlas, new_lm)) {
+        return;
+    }
+    destroy_gpu_texture(world_lightmap_);
+    world_lightmap_ = new_lm;
+    VkDescriptorImageInfo lm_info{lightmap_sampler_, world_lightmap_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    std::vector<VkWriteDescriptorSet> writes(world_desc_sets_.size());
+    for (std::size_t i = 0; i < world_desc_sets_.size(); ++i) {
+        writes[i] = {
+            VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, world_desc_sets_[i],
+            1u, 0u, 1u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &lm_info, nullptr, nullptr
+        };
+    }
+    vkUpdateDescriptorSets(device_, static_cast<u32>(writes.size()), writes.data(), 0u, nullptr);
 }
 
 Result<bool> VulkanDevice::upload_skybox(const std::array<WorldTextureData, 6>& faces) {

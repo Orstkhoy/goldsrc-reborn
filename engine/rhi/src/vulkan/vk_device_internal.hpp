@@ -426,6 +426,7 @@ public:
     Result<bool> upload_world(const WorldUploadData& world) override;
     void update_world_indices(std::span<const u32> indices, std::span<const WorldBatchData> batches) override;
     void update_world_vertex_slice(u32 first_vertex, std::span<const WorldVertexData> vertices) override;
+    void update_world_lightmap(const WorldTextureData& lightmap_atlas) override;
     Result<bool> upload_skybox(const std::array<WorldTextureData, 6>& faces) override;
     Result<bool> upload_sprites(const SpriteUploadData& sprites) override;
     void update_sprite_vertices(std::span<const SpriteVertexData> vertices) override;
@@ -476,6 +477,8 @@ private:
     void destroy_dynamic_entity_model_textures();
     void destroy_dynamic_entity_resources();
     void destroy_viewmodel_resources();
+    bool ensure_scene_fx_resources();
+    void destroy_scene_fx_resources();
     bool ensure_hud_base_resources();
     void destroy_hud_resources();
     void destroy_sprite_resources();
@@ -507,6 +510,7 @@ private:
     VkSampler diffuse_sampler_ = VK_NULL_HANDLE;
     VkSampler lightmap_sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout world_desc_layout_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout scene_fx_desc_layout_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout single_tex_desc_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout world_pipeline_layout_ = VK_NULL_HANDLE;
     VkPipeline world_pipeline_ = VK_NULL_HANDLE;
@@ -515,6 +519,12 @@ private:
     VkPipeline world_pipeline_alphatest_nocull_ = VK_NULL_HANDLE;
     VkPipeline world_pipeline_alpha_ = VK_NULL_HANDLE;
     VkPipeline world_pipeline_additive_ = VK_NULL_HANDLE;
+    VkPipeline decal_pipeline_ = VK_NULL_HANDLE;
+    VkDescriptorPool scene_fx_desc_pool_ = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, kMaxFramesInFlight * 2u> scene_fx_desc_sets_{};
+    std::array<VkBuffer, kMaxFramesInFlight * 2u> scene_fx_ubo_{};
+    std::array<VkDeviceMemory, kMaxFramesInFlight * 2u> scene_fx_ubo_mem_{};
+    std::array<void*, kMaxFramesInFlight * 2u> scene_fx_ubo_mapped_{};
     VkDescriptorPool world_desc_pool_ = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> world_desc_sets_;
     std::vector<GpuTexture> world_textures_;

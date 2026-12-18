@@ -22,6 +22,9 @@ void WorldSimulation::clear() {
     initial_path_nodes_.clear();
     turret_fire_events_.clear();
     toggle_sprites_.clear();
+    switchable_lights_.clear();
+    map_fog_ = MapFogState{};
+    initial_map_fog_ = MapFogState{};
     pickups_.clear();
     npcs_.clear();
     teleport_dests_.clear();
@@ -309,6 +312,41 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
             continue;
         }
 
+        if (cls == "light" || cls == "light_spot" || cls == "light_environment") {
+            const int style_i = std::clamp(static_cast<int>(get_kv_float(ent.kv, "style", 0.0f)), 0, 63);
+            const std::string l_tn = to_lower(get_kv_str(ent.kv, "targetname"));
+            const std::string l_pat = to_lower(get_kv_str(ent.kv, "pattern"));
+            const bool start_off = (ent_spawnflags & 1) != 0; // SF_LIGHT_START_OFF
+            if (style_i >= 1 && style_i < 64 && (!l_tn.empty() || !l_pat.empty() || start_off || style_i >= 32)) {
+                SwitchableLight sl{};
+                sl.targetname = l_tn;
+                sl.style = static_cast<u8>(style_i);
+                sl.pattern = l_pat;
+                sl.active = !start_off;
+                sl.initial_active = sl.active;
+                switchable_lights_.push_back(std::move(sl));
+            }
+            continue;
+        }
+        if (cls == "env_fog") {
+            map_fog_.present = true;
+            map_fog_.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
+            map_fog_.active = (ent_spawnflags & 1) == 0; // SF_FOG_NOT_ACTIVE = 1
+            map_fog_.density = std::max(0.0f, get_kv_float(ent.kv, "density", 0.0f));
+            map_fog_.start_dist = std::max(0.0f, get_kv_float(ent.kv, "startdist", 0.0f));
+            map_fog_.end_dist = std::max(map_fog_.start_dist + 1.0f, get_kv_float(ent.kv, "enddist", 4096.0f));
+            Vec3 fcol{};
+            std::string col_str = get_kv_str(ent.kv, "rendercolor");
+            if (col_str.empty()) col_str = get_kv_str(ent.kv, "fogcolor");
+            if (!col_str.empty() && parse_vec3(col_str, fcol)) {
+                map_fog_.color = {
+                    std::clamp(fcol.x / 255.0f, 0.0f, 1.0f),
+                    std::clamp(fcol.y / 255.0f, 0.0f, 1.0f),
+                    std::clamp(fcol.z / 255.0f, 0.0f, 1.0f)
+                };
+            }
+            continue;
+        }
         if (cls == "env_render") {
             EnvRender er{};
             er.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
@@ -316,6 +354,16 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
             er.rendermode = static_cast<u8>(std::clamp(static_cast<int>(get_kv_float(ent.kv, "rendermode", 0.0f)), 0, 255));
             er.renderamt = static_cast<u8>(std::clamp(static_cast<int>(get_kv_float(ent.kv, "renderamt", 0.0f)), 0, 255));
             er.renderfx = static_cast<u8>(std::clamp(static_cast<int>(get_kv_float(ent.kv, "renderfx", 0.0f)), 0, 255));
+            Vec3 rcol{};
+            const std::string rcol_str = get_kv_str(ent.kv, "rendercolor");
+            if (!rcol_str.empty() && parse_vec3(rcol_str, rcol)) {
+                er.render_color = {
+                    std::clamp(rcol.x / 255.0f, 0.0f, 1.0f),
+                    std::clamp(rcol.y / 255.0f, 0.0f, 1.0f),
+                    std::clamp(rcol.z / 255.0f, 0.0f, 1.0f)
+                };
+                er.has_render_color = true;
+            }
             er.spawnflags = static_cast<i32>(get_kv_float(ent.kv, "spawnflags", 0.0f));
             if (!er.targetname.empty() && !er.target.empty()) {
                 env_renders_.push_back(std::move(er));
@@ -633,6 +681,18 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
                     npc.rendermode = static_cast<u8>(std::clamp(static_cast<int>(get_kv_float(ent.kv, "rendermode", 0.0f)), 0, 255));
                     npc.renderamt = static_cast<u8>(std::clamp(static_cast<int>(get_kv_float(ent.kv, "renderamt", 255.0f)), 0, 255));
                     npc.renderfx = static_cast<u8>(std::clamp(static_cast<int>(get_kv_float(ent.kv, "renderfx", 0.0f)), 0, 255));
+                    {
+                        Vec3 ncol{};
+                        const std::string ncol_str = get_kv_str(ent.kv, "rendercolor");
+                        if (!ncol_str.empty() && parse_vec3(ncol_str, ncol) &&
+                            (npc.rendermode == 1 || ncol.x > 0.0f || ncol.y > 0.0f || ncol.z > 0.0f)) {
+                            npc.render_color = {
+                                std::clamp(ncol.x / 255.0f, 0.0f, 1.0f),
+                                std::clamp(ncol.y / 255.0f, 0.0f, 1.0f),
+                                std::clamp(ncol.z / 255.0f, 0.0f, 1.0f)
+                            };
+                        }
+                    }
                     if (npc.rendermode != 0 && npc.renderamt == 0) {
                         npc.visible = false;
                     }
@@ -720,7 +780,7 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
     for (u32 si = 0; si < static_cast<u32>(mesh.sprites.size()); ++si) {
         const auto& sp = mesh.sprites[si];
         if (!sp.targetname.empty()) {
-            toggle_sprites_.push_back(ToggleSprite{sp.targetname, si, sp.start_on, false});
+            toggle_sprites_.push_back(ToggleSprite{sp.targetname, si, sp.start_on, sp.start_on, false});
         }
     }
 
@@ -770,7 +830,7 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
             return ts != 0; // OFF-only relays reset a multisource rather than contributing an ON input
         }
         if (c == "func_wall" || c == "func_illusionary" || c == "func_wall_toggle" ||
-            c == "env_render" || c == "env_sprite" || c == "env_glow" ||
+            c == "env_render" || c == "env_sprite" || c == "env_glow" || c == "env_fog" ||
             c == "ambient_generic" || c == "multisource" || c == "speaker" ||
             c == "scripted_sentence" || c.rfind("light", 0) == 0 ||
             c.rfind("info_", 0) == 0 || c == "multi_manager" || c == "func_traincontrols" || c == "func_vehiclecontrols") {
@@ -826,6 +886,13 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
 
     initial_entities_ = entities_;
     initial_path_nodes_ = path_nodes_;
+    for (auto& sl : switchable_lights_) {
+        sl.initial_active = sl.active;
+    }
+    for (auto& ts : toggle_sprites_) {
+        ts.initial_active = ts.active;
+    }
+    initial_map_fog_ = map_fog_;
 
     if (!entities_.empty() || !water_volumes_.empty() || !ladder_volumes_.empty() || !ambients_.empty()) {
         core::log_info(

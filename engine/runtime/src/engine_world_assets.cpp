@@ -27,28 +27,71 @@ namespace gsr::runtime {
 
 using namespace engine_detail;
 
-void Engine::update_pvs_if_needed(Vec3 camera_yup) {
-    if (!has_world_ || !device_ || !world_pvs_.valid()) {
+void Engine::update_pvs_if_needed(Vec3 camera_yup, f32 time_seconds) {
+    if (!has_world_ || !device_) {
+        return;
+    }
+
+    const i32 anim_tick = world_has_animated_textures_
+        ? static_cast<i32>(std::floor(std::max(0.0f, std::isfinite(time_seconds) ? time_seconds : 0.0f) * 5.0f))
+        : 0;
+
+    if (!world_pvs_.valid()) {
+        if (world_has_animated_textures_ && anim_tick != last_pvs_anim_tick_) {
+            last_pvs_anim_tick_ = anim_tick;
+            for (std::size_t bi = 0; bi < full_world_batches_.size() && bi < full_world_batch_base_tex_.size(); ++bi) {
+                const u32 base_t = full_world_batch_base_tex_[bi];
+                const u32 sub_idx = (bi < full_world_batch_submodels_.size()) ? full_world_batch_submodels_[bi] : 0u;
+                u8 toggle = 0u;
+                if (sub_idx > 0u) {
+                    const auto fit = world_pvs_.submodel_tex_frames.find(sub_idx);
+                    if (fit != world_pvs_.submodel_tex_frames.end()) toggle = fit->second;
+                }
+                if (base_t < world_texture_anims_.size() && !world_texture_anims_[base_t].is_random_tiled) {
+                    full_world_batches_[bi].texture_index = formats::resolve_bsp30_animated_texture(
+                        world_texture_anims_, base_t, time_seconds, toggle, 0u
+                    );
+                }
+            }
+            device_->update_world_indices(full_world_indices_, full_world_batches_);
+        }
         return;
     }
 
     const bool pvs_on = console_.get_bool("r_pvs", true);
     const i32 leaf = pvs_on ? world_pvs_.find_leaf_yup(camera_yup) : 0;
 
-    if (pvs_on == last_pvs_enabled_ && leaf == last_pvs_leaf_) {
+    if (pvs_on == last_pvs_enabled_ && leaf == last_pvs_leaf_ && anim_tick == last_pvs_anim_tick_) {
         return;
     }
     last_pvs_enabled_ = pvs_on;
     last_pvs_leaf_ = leaf;
+    last_pvs_anim_tick_ = anim_tick;
 
     if (!pvs_on || leaf <= 0) {
+        if (world_has_animated_textures_) {
+            for (std::size_t bi = 0; bi < full_world_batches_.size() && bi < full_world_batch_base_tex_.size(); ++bi) {
+                const u32 base_t = full_world_batch_base_tex_[bi];
+                const u32 sub_idx = (bi < full_world_batch_submodels_.size()) ? full_world_batch_submodels_[bi] : 0u;
+                u8 toggle = 0u;
+                if (sub_idx > 0u) {
+                    const auto fit = world_pvs_.submodel_tex_frames.find(sub_idx);
+                    if (fit != world_pvs_.submodel_tex_frames.end()) toggle = fit->second;
+                }
+                if (base_t < world_texture_anims_.size() && !world_texture_anims_[base_t].is_random_tiled) {
+                    full_world_batches_[bi].texture_index = formats::resolve_bsp30_animated_texture(
+                        world_texture_anims_, base_t, time_seconds, toggle, 0u
+                    );
+                }
+            }
+        }
         device_->update_world_indices(full_world_indices_, full_world_batches_);
         return;
     }
 
     scratch_pvs_indices_.clear();
     scratch_pvs_bsp_batches_.clear();
-    if (!world_pvs_.build_visible_geometry(leaf, scratch_pvs_indices_, scratch_pvs_bsp_batches_)) {
+    if (!world_pvs_.build_visible_geometry(leaf, scratch_pvs_indices_, scratch_pvs_bsp_batches_, time_seconds)) {
         device_->update_world_indices(full_world_indices_, full_world_batches_);
         return;
     }
@@ -57,7 +100,8 @@ void Engine::update_pvs_if_needed(Vec3 camera_yup) {
     scratch_pvs_gpu_batches_.reserve(scratch_pvs_bsp_batches_.size() + animated_studios_.size() * 2u);
     for (const auto& b : scratch_pvs_bsp_batches_) {
         scratch_pvs_gpu_batches_.push_back(rhi::WorldBatchData{
-            b.texture_index, b.first_index, b.index_count, b.is_sky, b.blend_mode, b.alpha, b.center_yup, b.alpha_masked
+            b.texture_index, b.first_index, b.index_count, b.is_sky, b.blend_mode, b.alpha, b.center_yup,
+            b.alpha_masked, b.render_mode, b.render_fx, b.render_color
         });
     }
 
@@ -71,7 +115,8 @@ void Engine::update_pvs_if_needed(Vec3 camera_yup) {
                 inst.indices.begin() + sb.first_index + sb.index_count
             );
             scratch_pvs_gpu_batches_.push_back(rhi::WorldBatchData{
-                sb.texture_index, first, sb.index_count, false, sb.blend_mode, sb.alpha, sb.center_yup, sb.alpha_masked
+                sb.texture_index, first, sb.index_count, false, sb.blend_mode, sb.alpha, inst.origin_yup,
+                sb.alpha_masked, sb.render_mode, sb.render_fx, sb.render_color
             });
         }
     }
@@ -86,7 +131,8 @@ void Engine::update_pvs_if_needed(Vec3 camera_yup) {
                 pp.indices.begin() + sb.first_index + sb.index_count
             );
             scratch_pvs_gpu_batches_.push_back(rhi::WorldBatchData{
-                sb.texture_index, first, sb.index_count, false, sb.blend_mode, sb.alpha, sb.center_yup, sb.alpha_masked
+                sb.texture_index, first, sb.index_count, false, sb.blend_mode, sb.alpha, sb.center_yup,
+                sb.alpha_masked, sb.render_mode, sb.render_fx, sb.render_color
             });
         }
     }
@@ -94,10 +140,19 @@ void Engine::update_pvs_if_needed(Vec3 camera_yup) {
     device_->update_world_indices(scratch_pvs_indices_, scratch_pvs_gpu_batches_);
 }
 
-void Engine::update_animated_studios(f32 time_seconds) {
+void Engine::update_animated_studios(const rhi::FrameInput& cam) {
     if (!has_world_ || !device_ || animated_studios_.empty()) {
         return;
     }
+
+    const f32 time_seconds = cam.time_seconds;
+    const f32 cam_cy = std::cos(cam.camera_yaw);
+    const f32 cam_sy = std::sin(cam.camera_yaw);
+    const f32 cam_cp = std::cos(cam.camera_pitch);
+    const f32 cam_sp = std::sin(cam.camera_pitch);
+    const Vec3 cam_right_y{cam_cy, 0.0f, cam_sy};
+    const Vec3 cam_up_y{-cam_sy * cam_sp, cam_cp, cam_cy * cam_sp};
+    bool any_npc_render_dirty = false;
 
     const auto& npcs = world_sim_.npcs();
     auto find_seq = [](const formats::Mdl10Model& mdl, std::initializer_list<const char*> kws) -> std::optional<u32> {
@@ -128,6 +183,29 @@ void Engine::update_animated_studios(f32 time_seconds) {
                 npc_visible = npc.visible;
                 inst.origin_yup = physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc);
                 inst.yaw_radians = npc.yaw_radians;
+                const u8 want_blend = (npc.rendermode == 1u || npc.rendermode == 2u) ? 1u
+                                    : ((npc.rendermode == 3u || npc.rendermode == 5u) ? 2u
+                                       : ((npc.renderfx != 0u && npc.renderfx != 14u) ? 1u : 0u));
+                const f32 want_alpha = (npc.rendermode != 0u || want_blend != 0u)
+                    ? std::clamp(static_cast<f32>(npc.renderamt) / 255.0f, 0.0f, 1.0f)
+                    : 1.0f;
+                for (auto& sb : inst.batches) {
+                    if (sb.blend_mode != want_blend ||
+                        sb.render_mode != npc.rendermode ||
+                        sb.render_fx != npc.renderfx ||
+                        std::abs(sb.alpha - want_alpha) > 1e-3f ||
+                        std::abs(sb.render_color.x - npc.render_color.x) > 1e-3f ||
+                        std::abs(sb.render_color.y - npc.render_color.y) > 1e-3f ||
+                        std::abs(sb.render_color.z - npc.render_color.z) > 1e-3f) {
+                        sb.blend_mode = want_blend;
+                        sb.render_mode = npc.rendermode;
+                        sb.render_fx = npc.renderfx;
+                        sb.alpha = want_alpha;
+                        sb.render_color = npc.render_color;
+                        any_npc_render_dirty = true;
+                    }
+                    sb.center_yup = inst.origin_yup;
+                }
                 npc_dead = !npc.alive;
                 pose_time = npc.playing_script ? npc.sequence_time : npc.anim_time;
                 if (!inst.model.sequences.empty()) {
@@ -203,6 +281,20 @@ void Engine::update_animated_studios(f32 time_seconds) {
 
         const f32 cy = std::cos(inst.yaw_radians);
         const f32 sy = std::sin(inst.yaw_radians);
+        const Vec2 amb_packed = sample_entity_ambient_packed(
+            physics::BspCollisionWorld::yup_to_goldsrc(inst.origin_yup)
+        );
+        // Inverse-rotate camera right & up into model-local Y-up space for STUDIO_NF_CHROME UVs
+        const Vec3 local_right{
+            cam_right_y.x * cy - cam_right_y.z * sy,
+            cam_right_y.y,
+            cam_right_y.x * sy + cam_right_y.z * cy
+        };
+        const Vec3 local_up{
+            cam_up_y.x * cy - cam_up_y.z * sy,
+            cam_up_y.y,
+            cam_up_y.x * sy + cam_up_y.z * cy
+        };
 
         if (!inst.model.sequences.empty()) {
             if (!npc_dead && seq_idx < inst.model.sequences.size()) {
@@ -211,6 +303,7 @@ void Engine::update_animated_studios(f32 time_seconds) {
                 if (dur > 1e-3f) pose_time = std::fmod(std::max(0.0f, pose_time), dur);
             }
             formats::evaluate_mdl10_pose(inst.model, seq_idx, pose_time, scratch_pose_verts_);
+            formats::apply_mdl10_viewer_chrome_uvs(inst.model, local_right, local_up, scratch_pose_verts_);
             scratch_gpu_verts_.resize(scratch_pose_verts_.size());
             for (std::size_t i = 0; i < scratch_pose_verts_.size(); ++i) {
                 const auto& v = scratch_pose_verts_[i];
@@ -222,7 +315,7 @@ void Engine::update_animated_studios(f32 time_seconds) {
                      v.normal[1],
                      -v.normal[0] * sy + v.normal[2] * cy},
                     {v.uv[0], v.uv[1]},
-                    {0.0f, 0.0f},
+                    {amb_packed.x, amb_packed.y},
                     5.0f
                 };
             }
@@ -240,12 +333,17 @@ void Engine::update_animated_studios(f32 time_seconds) {
                      v.normal[1],
                      -v.normal[0] * sy + v.normal[2] * cy},
                     {v.uv[0], v.uv[1]},
-                    {0.0f, 0.0f},
+                    {amb_packed.x, amb_packed.y},
                     5.0f
                 };
             }
             device_->update_world_vertex_slice(inst.vertex_offset, scratch_gpu_verts_);
         }
+    }
+
+    if (any_npc_render_dirty && world_pvs_.valid() && last_pvs_enabled_ && last_pvs_leaf_ > 0) {
+        last_pvs_leaf_ = -999999;
+        update_pvs_if_needed(cam.camera_position, cam.time_seconds);
     }
 }
 
@@ -520,6 +618,12 @@ void Engine::unload_world() {
     world_sprite_batches_.clear();
     world_sprite_placement_to_quad_.clear();
     world_sprite_quad_active_.clear();
+    world_sprite_instances_.clear();
+    scratch_world_sprite_verts_.clear();
+    active_world_light_mesh_ = {};
+    world_texture_anims_.clear();
+    lightstyles_initialized_ = false;
+    world_has_animated_textures_ = false;
     world_pvs_ = {};
     sparks_.clear();
     bullet_decals_.clear();

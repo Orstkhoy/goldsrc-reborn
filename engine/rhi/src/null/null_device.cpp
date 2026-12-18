@@ -40,6 +40,11 @@ public:
     Result<bool> upload_world(const WorldUploadData&) override { return true; }
     void update_world_indices(std::span<const u32>, std::span<const WorldBatchData>) override {}
     void update_world_vertex_slice(u32, std::span<const WorldVertexData>) override {}
+    void update_world_lightmap(const WorldTextureData& lightmap_atlas) override {
+        if (lightmap_atlas.width > 0 && lightmap_atlas.height > 0 && !lightmap_atlas.rgba8.empty()) {
+            ++lightmap_updates_;
+        }
+    }
     Result<bool> upload_skybox(const std::array<WorldTextureData, 6>&) override { return true; }
     Result<bool> upload_sprites(const SpriteUploadData&) override { return true; }
     void update_sprite_vertices(std::span<const SpriteVertexData>) override {}
@@ -74,6 +79,7 @@ private:
     NullCommandList cmd_list_;
     Extent2D extent_{1280u, 720u};
     std::size_t hud_batch_count_ = 0;
+    std::size_t lightmap_updates_ = 0;
     bool vsync_enabled_ = false;
 };
 

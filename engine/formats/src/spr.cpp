@@ -1,4 +1,5 @@
 #include "gsr/formats/spr.hpp"
+#include "gsr/core/math.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -244,6 +245,95 @@ u32 select_spr2_frame(
                              static_cast<u32>(spr.frames.size() - 1u));
     }
     return std::min<u32>(grp.first_frame, static_cast<u32>(spr.frames.size() - 1u));
+}
+
+void compute_spr2_orientation_axes_yup(
+    SprOrientation orientation,
+    Vec3 sprite_pos_yup,
+    Vec3 angles_goldsrc_deg,
+    Vec3 cam_pos_yup,
+    Vec3 cam_right_yup,
+    Vec3 cam_up_yup,
+    Vec3& out_right_yup,
+    Vec3& out_up_yup
+) noexcept {
+    auto safe_norm = [](Vec3 v, Vec3 fallback) noexcept -> Vec3 {
+        if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) {
+            return fallback;
+        }
+        const f32 lsq = v.x * v.x + v.y * v.y + v.z * v.z;
+        if (lsq < 1e-8f) {
+            return fallback;
+        }
+        const f32 inv = 1.0f / std::sqrt(lsq);
+        return {v.x * inv, v.y * inv, v.z * inv};
+    };
+
+    const Vec3 r_cam = safe_norm(cam_right_yup, {1.0f, 0.0f, 0.0f});
+    const Vec3 u_cam = safe_norm(cam_up_yup, {0.0f, 1.0f, 0.0f});
+
+    switch (orientation) {
+        case SprOrientation::VpParallelUpright: {
+            out_up_yup = {0.0f, 1.0f, 0.0f};
+            out_right_yup = safe_norm({r_cam.x, 0.0f, r_cam.z}, {1.0f, 0.0f, 0.0f});
+            return;
+        }
+        case SprOrientation::FacingUpright: {
+            out_up_yup = {0.0f, 1.0f, 0.0f};
+            const Vec3 to_spr_xz{
+                sprite_pos_yup.x - cam_pos_yup.x,
+                0.0f,
+                sprite_pos_yup.z - cam_pos_yup.z
+            };
+            const Vec3 fwd_xz = safe_norm(to_spr_xz, {0.0f, 0.0f, -1.0f});
+            out_right_yup = safe_norm(math::cross(fwd_xz, out_up_yup), {1.0f, 0.0f, 0.0f});
+            return;
+        }
+        case SprOrientation::Oriented: {
+            const f32 p = (std::isfinite(angles_goldsrc_deg.x) ? angles_goldsrc_deg.x : 0.0f) * math::kDegToRad;
+            const f32 y = (std::isfinite(angles_goldsrc_deg.y) ? angles_goldsrc_deg.y : 0.0f) * math::kDegToRad;
+            const f32 r = (std::isfinite(angles_goldsrc_deg.z) ? angles_goldsrc_deg.z : 0.0f) * math::kDegToRad;
+            const f32 cp = std::cos(p), sp = std::sin(p);
+            const f32 cy = std::cos(y), sy = std::sin(y);
+            const f32 cr = std::cos(r), sr = std::sin(r);
+            // GoldSrc AngleVectors right & up in Z-up, mapped to Y-up ({gx, gz, -gy})
+            const Vec3 right_g{
+                -sr * sp * cy + cr * sy,
+                -sr * sp * sy - cr * cy,
+                -sr * cp
+            };
+            const Vec3 up_g{
+                 cr * sp * cy + sr * sy,
+                 cr * sp * sy - sr * cy,
+                 cr * cp
+            };
+            out_right_yup = safe_norm({right_g.x, right_g.z, -right_g.y}, {1.0f, 0.0f, 0.0f});
+            out_up_yup    = safe_norm({up_g.x,    up_g.z,    -up_g.y},    {0.0f, 1.0f, 0.0f});
+            return;
+        }
+        case SprOrientation::VpParallelOriented: {
+            const f32 roll_rad = (std::isfinite(angles_goldsrc_deg.z) ? angles_goldsrc_deg.z : 0.0f) * math::kDegToRad;
+            const f32 cr = std::cos(roll_rad);
+            const f32 sr = std::sin(roll_rad);
+            out_right_yup = safe_norm({
+                r_cam.x * cr + u_cam.x * sr,
+                r_cam.y * cr + u_cam.y * sr,
+                r_cam.z * cr + u_cam.z * sr
+            }, r_cam);
+            out_up_yup = safe_norm({
+                u_cam.x * cr - r_cam.x * sr,
+                u_cam.y * cr - r_cam.y * sr,
+                u_cam.z * cr - r_cam.z * sr
+            }, u_cam);
+            return;
+        }
+        case SprOrientation::VpParallel:
+        default: {
+            out_right_yup = r_cam;
+            out_up_yup = u_cam;
+            return;
+        }
+    }
 }
 
 } // namespace gsr::formats

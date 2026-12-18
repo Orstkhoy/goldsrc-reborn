@@ -64,6 +64,12 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("r_speeds", "0", "Show live renderer performance stats (CPU ms, draws, tris, culled) (0/1)", FCVAR_ARCHIVE);
     console_.register_cvar("r_fullbright", "0", "Disable lightmaps and render fullbright (0/1)", FCVAR_SPONLY);
     console_.register_cvar_bounded("r_overbright", "1.85", 0.5f, 4.0f, "GoldSrc lightmap overbright multiplier", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("gamma", "2.5", 1.8f, 3.2f, "GoldSrc display gamma exponent (1.8-3.2)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("brightness", "0.0", 0.0f, 2.0f, "GoldSrc black-level brightness boost (0.0-2.0)", FCVAR_ARCHIVE);
+    console_.register_cvar("gl_fog", "1", "Enable map env_fog distance fog rendering (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_decals", "256", 0.0f, 512.0f, "Maximum active surface bullet/scorch decals (0-512)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("sv_rollangle", "2.0", 0.0f, 15.0f, "Camera strafe roll banking angle in degrees", FCVAR_SERVER);
+    console_.register_cvar_bounded("sv_rollspeed", "200.0", 10.0f, 1000.0f, "Lateral speed for full camera strafe roll", FCVAR_SERVER);
     console_.register_cvar("r_pvs", "1", "Enable BSP PVS leaf visibility culling (0/1)");
     console_.register_cvar("r_skybox", "1", "Render 6-sided TGA/procedural skybox (0/1)");
     console_.register_cvar("gl_vsync", "0", "Enable VSync (0 = Uncapped FPS, 1 = Locked to display refresh)", FCVAR_ARCHIVE);
@@ -136,6 +142,21 @@ void Engine::register_default_cvars_and_commands() {
     });
     console_.set_cvar_change_callback("snd_mute", [this](const core::CVar& cv, std::string_view) {
         audio_.set_muted(cv.as_bool());
+    });
+    console_.set_cvar_change_callback("r_decals", [this](const core::CVar& cv, std::string_view) {
+        const int cap = std::clamp(static_cast<int>(cv.float_value), 0, static_cast<int>(kMaxBulletDecalsCap));
+        if (cap <= 0) {
+            if (!bullet_decals_.empty()) {
+                bullet_decals_.clear();
+                decal_write_idx_ = 0;
+                decals_dirty_ = true;
+                if (device_) device_->update_decals({});
+            }
+        } else if (bullet_decals_.size() > static_cast<std::size_t>(cap)) {
+            bullet_decals_.resize(static_cast<std::size_t>(cap));
+            decal_write_idx_ %= static_cast<std::size_t>(cap);
+            decals_dirty_ = true;
+        }
     });
 
     console_.register_command("noclip", [this](const std::vector<std::string>& args) {

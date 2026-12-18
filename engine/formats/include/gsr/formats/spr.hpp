@@ -74,4 +74,18 @@ struct SprModel {
     f32 relative_yaw_deg = 0.0f
 ) noexcept;
 
+// Computes orthonormal 3D quad basis vectors (`out_right_yup`, `out_up_yup`) in Y-up render space
+// for all 5 GoldSrc sprite orientation modes (`VP_PARALLEL_UPRIGHT`, `FACING_UPRIGHT`, `VP_PARALLEL`,
+// `ORIENTED`, and `VP_PARALLEL_ORIENTED`).
+void compute_spr2_orientation_axes_yup(
+    SprOrientation orientation,
+    Vec3 sprite_pos_yup,
+    Vec3 angles_goldsrc_deg,
+    Vec3 cam_pos_yup,
+    Vec3 cam_right_yup,
+    Vec3 cam_up_yup,
+    Vec3& out_right_yup,
+    Vec3& out_up_yup
+) noexcept;
+
 } // namespace gsr::formats

@@ -382,8 +382,27 @@ private:
         const std::vector<std::filesystem::path>& dirs,
         bool is_testchamber
     );
-    void update_pvs_if_needed(Vec3 camera_yup);
-    void update_animated_studios(f32 time_seconds);
+    void update_pvs_if_needed(Vec3 camera_yup, f32 time_seconds = 0.0f);
+    void update_animated_studios(const rhi::FrameInput& cam);
+    [[nodiscard]] Vec3 sample_entity_ambient_rgb(Vec3 pos_goldsrc) const noexcept;
+    [[nodiscard]] Vec2 sample_entity_ambient_packed(Vec3 pos_goldsrc) const noexcept;
+    void populate_frame_lighting_and_fx(rhi::FrameInput& effective);
+    void update_world_sprites_and_lightmaps(const rhi::FrameInput& cam);
+    void apply_world_sim_visual_events();
+    void spawn_surface_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, char mat_char, bool is_scorch);
+    static void append_beam_ribbon_quads(
+        std::vector<rhi::SpriteVertexData>& out_verts,
+        Vec3 start_yup,
+        Vec3 end_yup,
+        Vec3 cam_pos_yup,
+        f32 half_width,
+        f32 r,
+        f32 g,
+        f32 b,
+        f32 alpha,
+        f32 time_seconds = 0.0f,
+        f32 noise_amp = 0.0f
+    );
     void upload_active_viewmodel();
     void update_viewmodel_animation();
     void ensure_remote_player_model_loaded();
@@ -739,6 +758,7 @@ private:
         bool custom_color = false;
     };
     static constexpr std::size_t kMaxBulletDecals = 64u;
+    static constexpr std::size_t kMaxBulletDecalsCap = 512u;
     std::vector<SparkParticle> sparks_;
     std::vector<rhi::SpriteVertexData> scratch_spark_verts_;
     std::vector<std::array<rhi::WorldVertexData, 6>> bullet_decals_;
@@ -759,6 +779,25 @@ private:
     std::vector<rhi::SpriteBatchData> world_sprite_batches_;
     std::vector<i32> world_sprite_placement_to_quad_;
     std::vector<u8> world_sprite_quad_active_;
+    struct WorldSpriteInstance {
+        formats::SprModel model{};
+        formats::BspSpritePlacement placement{};
+        u32 tex_index = 0u;
+        u32 cell_w = 1u;
+        u32 cell_h = 1u;
+        u32 strip_frames = 1u;
+        u32 quad_index = 0u;
+        bool active = true;
+    };
+    std::vector<WorldSpriteInstance> world_sprite_instances_;
+    std::vector<rhi::SpriteVertexData> scratch_world_sprite_verts_;
+    formats::BspWorldMesh active_world_light_mesh_{};
+    std::array<f32, 64> active_lightstyles_64_{};
+    std::array<f32, 64> prev_lightstyles_64_{};
+    bool lightstyles_initialized_ = false;
+    bool world_has_animated_textures_ = false;
+    std::vector<formats::BspTextureAnimGroup> world_texture_anims_;
+    i32 last_pvs_anim_tick_ = -1;
     i32 last_pvs_leaf_ = -1;
     bool last_pvs_enabled_ = true;
     std::vector<AnimatedStudioInstance> animated_studios_;

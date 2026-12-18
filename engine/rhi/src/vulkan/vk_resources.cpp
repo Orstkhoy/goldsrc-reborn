@@ -787,6 +787,80 @@ void VulkanDevice::destroy_viewmodel_resources() {
     if (vm_ib_mem_ != VK_NULL_HANDLE) { vkFreeMemory(device_, vm_ib_mem_, nullptr); vm_ib_mem_ = VK_NULL_HANDLE; }
 }
 
+bool VulkanDevice::ensure_scene_fx_resources() {
+    if (scene_fx_desc_pool_ != VK_NULL_HANDLE && scene_fx_ubo_[0] != VK_NULL_HANDLE) {
+        return true;
+    }
+    if (scene_fx_desc_layout_ == VK_NULL_HANDLE) {
+        return false;
+    }
+    constexpr u32 kSetCount = kMaxFramesInFlight * 2u;
+    const VkMemoryPropertyFlags host_flags =
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const SceneFxUniforms init_fx{};
+    for (u32 i = 0u; i < kSetCount; ++i) {
+        if (!create_buffer(
+                sizeof(SceneFxUniforms),
+                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                host_flags,
+                scene_fx_ubo_[i],
+                scene_fx_ubo_mem_[i]) ||
+            vkMapMemory(device_, scene_fx_ubo_mem_[i], 0, sizeof(SceneFxUniforms), 0, &scene_fx_ubo_mapped_[i]) != VK_SUCCESS) {
+            destroy_scene_fx_resources();
+            return false;
+        }
+        std::memcpy(scene_fx_ubo_mapped_[i], &init_fx, sizeof(SceneFxUniforms));
+    }
+    VkDescriptorPoolSize pool_sz{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kSetCount};
+    VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, kSetCount, 1u, &pool_sz};
+    if (vkCreateDescriptorPool(device_, &pci, nullptr, &scene_fx_desc_pool_) != VK_SUCCESS) {
+        destroy_scene_fx_resources();
+        return false;
+    }
+    std::array<VkDescriptorSetLayout, kSetCount> layouts{};
+    layouts.fill(scene_fx_desc_layout_);
+    VkDescriptorSetAllocateInfo ai{
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, scene_fx_desc_pool_, kSetCount, layouts.data()
+    };
+    if (vkAllocateDescriptorSets(device_, &ai, scene_fx_desc_sets_.data()) != VK_SUCCESS) {
+        destroy_scene_fx_resources();
+        return false;
+    }
+    std::array<VkDescriptorBufferInfo, kSetCount> buf_infos{};
+    std::array<VkWriteDescriptorSet, kSetCount> writes{};
+    for (u32 i = 0u; i < kSetCount; ++i) {
+        buf_infos[i] = {scene_fx_ubo_[i], 0u, sizeof(SceneFxUniforms)};
+        writes[i] = {
+            VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, scene_fx_desc_sets_[i],
+            0u, 0u, 1u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &buf_infos[i], nullptr
+        };
+    }
+    vkUpdateDescriptorSets(device_, kSetCount, writes.data(), 0u, nullptr);
+    return true;
+}
+
+void VulkanDevice::destroy_scene_fx_resources() {
+    scene_fx_desc_sets_.fill(VK_NULL_HANDLE);
+    if (scene_fx_desc_pool_ != VK_NULL_HANDLE) {
+        vkDestroyDescriptorPool(device_, scene_fx_desc_pool_, nullptr);
+        scene_fx_desc_pool_ = VK_NULL_HANDLE;
+    }
+    for (u32 i = 0u; i < kMaxFramesInFlight * 2u; ++i) {
+        if (scene_fx_ubo_mapped_[i] != nullptr && scene_fx_ubo_mem_[i] != VK_NULL_HANDLE) {
+            vkUnmapMemory(device_, scene_fx_ubo_mem_[i]);
+            scene_fx_ubo_mapped_[i] = nullptr;
+        }
+        if (scene_fx_ubo_[i] != VK_NULL_HANDLE) {
+            vkDestroyBuffer(device_, scene_fx_ubo_[i], nullptr);
+            scene_fx_ubo_[i] = VK_NULL_HANDLE;
+        }
+        if (scene_fx_ubo_mem_[i] != VK_NULL_HANDLE) {
+            vkFreeMemory(device_, scene_fx_ubo_mem_[i], nullptr);
+            scene_fx_ubo_mem_[i] = VK_NULL_HANDLE;
+        }
+    }
+}
+
 bool VulkanDevice::ensure_hud_base_resources() {
     if (hud_desc_pool_ != VK_NULL_HANDLE && hud_vb_capacity_ > 0) {
         return true;
@@ -915,6 +989,7 @@ void VulkanDevice::destroy_graphics_pipelines() {
     if (sprite_pipeline_layout_ != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device_, sprite_pipeline_layout_, nullptr); sprite_pipeline_layout_ = VK_NULL_HANDLE; }
     if (skybox_pipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, skybox_pipeline_, nullptr); skybox_pipeline_ = VK_NULL_HANDLE; }
     if (skybox_pipeline_layout_ != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device_, skybox_pipeline_layout_, nullptr); skybox_pipeline_layout_ = VK_NULL_HANDLE; }
+    if (decal_pipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, decal_pipeline_, nullptr); decal_pipeline_ = VK_NULL_HANDLE; }
     if (world_pipeline_alpha_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, world_pipeline_alpha_, nullptr); world_pipeline_alpha_ = VK_NULL_HANDLE; }
     if (world_pipeline_additive_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, world_pipeline_additive_, nullptr); world_pipeline_additive_ = VK_NULL_HANDLE; }
     if (world_pipeline_alphatest_nocull_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, world_pipeline_alphatest_nocull_, nullptr); world_pipeline_alphatest_nocull_ = VK_NULL_HANDLE; }
@@ -926,9 +1001,11 @@ void VulkanDevice::destroy_graphics_pipelines() {
 
 void VulkanDevice::destroy_render_resources() {
     destroy_graphics_pipelines();
+    destroy_scene_fx_resources();
     if (skybox_vb_ != VK_NULL_HANDLE) { vkDestroyBuffer(device_, skybox_vb_, nullptr); skybox_vb_ = VK_NULL_HANDLE; }
     if (skybox_vb_mem_ != VK_NULL_HANDLE) { vkFreeMemory(device_, skybox_vb_mem_, nullptr); skybox_vb_mem_ = VK_NULL_HANDLE; }
     if (single_tex_desc_layout_ != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(device_, single_tex_desc_layout_, nullptr); single_tex_desc_layout_ = VK_NULL_HANDLE; }
+    if (scene_fx_desc_layout_ != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(device_, scene_fx_desc_layout_, nullptr); scene_fx_desc_layout_ = VK_NULL_HANDLE; }
     if (world_desc_layout_ != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(device_, world_desc_layout_, nullptr); world_desc_layout_ = VK_NULL_HANDLE; }
     if (diffuse_sampler_ != VK_NULL_HANDLE) { vkDestroySampler(device_, diffuse_sampler_, nullptr); diffuse_sampler_ = VK_NULL_HANDLE; }
     if (lightmap_sampler_ != VK_NULL_HANDLE) { vkDestroySampler(device_, lightmap_sampler_, nullptr); lightmap_sampler_ = VK_NULL_HANDLE; }

@@ -100,14 +100,24 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
         };
         const Vec3 eye = input.camera_position;
         const Vec3 target{eye.x + forward.x, eye.y + forward.y, eye.z + forward.z};
-        const math::Mat4 view = math::look_at(eye, target, {0.0f, 1.0f, 0.0f});
+        const Vec3 rolled_up = compute_camera_up_with_roll(
+            forward, input.camera_roll, input.underwater_warp, input.time_seconds
+        );
+        const math::Mat4 view = math::look_at(eye, target, rolled_up);
         const math::Mat4 vp = math::multiply(proj, view);
         cur_proj = proj;
         cur_vp = vp;
         cur_eye = eye;
         cur_fwd = math::normalize(forward);
-        cur_right = math::normalize(math::cross(cur_fwd, Vec3{0.0f, 1.0f, 0.0f}));
+        cur_right = math::normalize(math::cross(cur_fwd, rolled_up));
         cur_up = math::normalize(math::cross(cur_right, cur_fwd));
+
+        if (scene_fx_cb_mapped_[slot] != nullptr) {
+            const SceneFxUniforms world_fx = build_scene_fx_uniforms(input, false);
+            std::memcpy(static_cast<u8*>(scene_fx_cb_mapped_[slot]) + 0u, &world_fx, sizeof(SceneFxUniforms));
+        }
+        const D3D12_GPU_VIRTUAL_ADDRESS world_fx_va =
+            scene_fx_cb_[slot] ? scene_fx_cb_[slot]->GetGPUVirtualAddress() : 0u;
 
         const bool draw_skybox = has_skybox_ && input.enable_skybox && pso_skybox_;
 
@@ -133,12 +143,38 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
         const u32 lm_srv = has_world_lightmap_ ? kSrvWorldLightmap : kSrvWhite;
 
         cmd->SetGraphicsRootSignature(world_root_sig_.Get());
+        if (world_fx_va != 0u) cmd->SetGraphicsRootConstantBufferView(5u, world_fx_va);
         cmd->IASetVertexBuffers(0u, 1u, &world_vbv);
         cmd->IASetIndexBuffer(&world_ibv);
         cmd->SetGraphicsRoot32BitConstants(0u, 32u, &pc, 0u);
         cmd->SetGraphicsRootDescriptorTable(2u, get_srv_gpu_handle(lm_srv));
         cmd->SetGraphicsRootDescriptorTable(3u, get_sampler_gpu_handle(kSamplerWorldDiffuse));
         cmd->SetGraphicsRootDescriptorTable(4u, get_sampler_gpu_handle(kSamplerLightmap));
+
+        const f32 base_trans_y = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
+        auto configure_dx12_trans_pc = [&](BspRootConstants& dst_pc, const WorldBatchData& b, bool is_additive) {
+            const bool is_trans_col = (b.render_mode == 1u);
+            const bool has_rc = is_trans_col ||
+                (std::abs(b.render_color.x - 1.0f) > 0.005f) ||
+                (std::abs(b.render_color.y - 1.0f) > 0.005f) ||
+                (std::abs(b.render_color.z - 1.0f) > 0.005f);
+            dst_pc.params[1] = base_trans_y +
+                (is_trans_col ? 8.0f : 0.0f) +
+                (has_rc ? 16.0f : 0.0f) +
+                (is_additive ? 32.0f : 0.0f);
+            dst_pc.params[3] = evaluate_goldsrc_renderfx_alpha(
+                b.render_fx, b.alpha, input.time_seconds, b.center_yup, eye
+            );
+            if (has_rc) {
+                dst_pc.lightstyles[9]  = std::clamp(b.render_color.x, 0.0f, 1.0f);
+                dst_pc.lightstyles[10] = std::clamp(b.render_color.y, 0.0f, 1.0f);
+                dst_pc.lightstyles[11] = std::clamp(b.render_color.z, 0.0f, 1.0f);
+            } else {
+                dst_pc.lightstyles[9]  = input.lightstyles[9];
+                dst_pc.lightstyles[10] = input.lightstyles[10];
+                dst_pc.lightstyles[11] = input.lightstyles[11];
+            }
+        };
 
         auto draw_dx12_world = [&](bool want_masked, ID3D12PipelineState* pso) {
             if (!pso) return;
@@ -253,9 +289,9 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
             const auto trans_order = sort_translucent_back_to_front(eye, world_batches_);
             if (!trans_order.alpha_indices.empty() || !trans_order.additive_indices.empty()) {
                 BspRootConstants trans_pc = pc;
-                trans_pc.params[1] = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
 
                 cmd->SetGraphicsRootSignature(world_root_sig_.Get());
+                if (world_fx_va != 0u) cmd->SetGraphicsRootConstantBufferView(5u, world_fx_va);
                 cmd->IASetVertexBuffers(0u, 1u, &world_vbv);
                 cmd->IASetIndexBuffer(&world_ibv);
                 cmd->SetGraphicsRootDescriptorTable(2u, get_srv_gpu_handle(lm_srv));
@@ -272,7 +308,7 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
                             batch.index_count > world_ib_cpu_.size() - batch.first_index) {
                             continue;
                         }
-                        trans_pc.params[3] = batch.alpha;
+                        configure_dx12_trans_pc(trans_pc, batch, false);
                         cmd->SetGraphicsRoot32BitConstants(0u, 32u, &trans_pc, 0u);
                         cmd->SetGraphicsRootDescriptorTable(
                             1u, get_srv_gpu_handle(kSrvWorldTexBase + batch.texture_index)
@@ -294,7 +330,7 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
                             batch.index_count > world_ib_cpu_.size() - batch.first_index) {
                             continue;
                         }
-                        trans_pc.params[3] = batch.alpha;
+                        configure_dx12_trans_pc(trans_pc, batch, true);
                         cmd->SetGraphicsRoot32BitConstants(0u, 32u, &trans_pc, 0u);
                         cmd->SetGraphicsRootDescriptorTable(
                             1u, get_srv_gpu_handle(kSrvWorldTexBase + batch.texture_index)
@@ -316,14 +352,14 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
                         static_cast<UINT>(sizeof(WorldVertexData))
                     };
                     BspRootConstants dyn_pc = pc;
-                    dyn_pc.params[1] = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
                     cmd->SetGraphicsRootSignature(world_root_sig_.Get());
+                    if (world_fx_va != 0u) cmd->SetGraphicsRootConstantBufferView(5u, world_fx_va);
                     cmd->IASetVertexBuffers(0u, 1u, &dyn_vbv);
                     cmd->SetGraphicsRootDescriptorTable(2u, get_srv_gpu_handle(kSrvWhite));
                     cmd->SetGraphicsRootDescriptorTable(3u, get_sampler_gpu_handle(kSamplerWorldDiffuse));
                     cmd->SetGraphicsRootDescriptorTable(4u, get_sampler_gpu_handle(kSamplerLightmap));
 
-                    auto draw_dx12_dyn_blended = [&](const std::vector<std::size_t>& order, ID3D12PipelineState* pso) {
+                    auto draw_dx12_dyn_blended = [&](const std::vector<std::size_t>& order, ID3D12PipelineState* pso, bool is_add) {
                         if (order.empty() || !pso) return;
                         cmd->SetPipelineState(pso);
                         for (const std::size_t bi : order) {
@@ -341,7 +377,7 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
                             } else {
                                 continue;
                             }
-                            dyn_pc.params[3] = db.alpha;
+                            configure_dx12_trans_pc(dyn_pc, db, is_add);
                             cmd->SetGraphicsRoot32BitConstants(0u, 32u, &dyn_pc, 0u);
                             cmd->SetGraphicsRootDescriptorTable(1u, get_srv_gpu_handle(srv_idx));
                             cmd->DrawInstanced(db.index_count, 1u, db.first_index, 0u);
@@ -350,8 +386,8 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
                             stats.triangles += db.index_count / 3u;
                         }
                     };
-                    draw_dx12_dyn_blended(dyn_trans.alpha_indices, pso_world_alpha_.Get());
-                    draw_dx12_dyn_blended(dyn_trans.additive_indices, pso_world_additive_.Get());
+                    draw_dx12_dyn_blended(dyn_trans.alpha_indices, pso_world_alpha_.Get(), false);
+                    draw_dx12_dyn_blended(dyn_trans.additive_indices, pso_world_additive_.Get(), true);
                 }
             }
         }
@@ -369,7 +405,8 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
             decal_pc.params[3] = 1.0f;
 
             cmd->SetGraphicsRootSignature(world_root_sig_.Get());
-            cmd->SetPipelineState(pso_world_alpha_.Get());
+            if (world_fx_va != 0u) cmd->SetGraphicsRootConstantBufferView(5u, world_fx_va);
+            cmd->SetPipelineState(pso_decal_ ? pso_decal_.Get() : pso_world_alpha_.Get());
             cmd->IASetVertexBuffers(0u, 1u, &decal_vbv);
             cmd->SetGraphicsRoot32BitConstants(0u, 32u, &decal_pc, 0u);
             cmd->SetGraphicsRootDescriptorTable(1u, get_srv_gpu_handle(kSrvDecal));
@@ -385,8 +422,8 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
         const bool has_static_sprites = !sprite_batches_.empty() && sprite_vb_ && sprite_vertex_count_ > 0u;
         const bool has_dyn_sprites = dyn_sprite_vertex_count_ > 0u && dyn_sprite_vb_[slot];
         if (has_static_sprites || has_dyn_sprites) {
-            const Vec3 cam_right = math::normalize(math::cross(forward, {0.0f, 1.0f, 0.0f}));
-            const Vec3 cam_up = math::normalize(math::cross(cam_right, forward));
+            const Vec3 cam_right = cur_right;
+            const Vec3 cam_up = cur_up;
 
             SpriteRootConstants spc{};
             std::memcpy(spc.view_proj, vp.m.data(), sizeof(spc.view_proj));
@@ -449,9 +486,16 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
         cmd->OMSetRenderTargets(1u, &scene_rtv, FALSE, &vm_dsv);
         cmd->ClearDepthStencilView(vm_dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0u, 0u, nullptr);
 
+        if (scene_fx_cb_mapped_[slot] != nullptr) {
+            const SceneFxUniforms vm_fx = build_scene_fx_uniforms(input, true);
+            std::memcpy(static_cast<u8*>(scene_fx_cb_mapped_[slot]) + sizeof(SceneFxUniforms), &vm_fx, sizeof(SceneFxUniforms));
+        }
         const f32 clamped_fov = std::clamp(input.viewmodel_fov_degrees, 30.0f, 120.0f);
         const f32 vm_fov_y = clamped_fov * math::kPi / 180.0f;
-        const math::Mat4 vm_proj = perspective_dx12(vm_fov_y, aspect, 0.5f, 512.0f);
+        math::Mat4 vm_proj = perspective_dx12(vm_fov_y, aspect, 0.5f, 512.0f);
+        if (input.viewmodel_mirror_x) {
+            vm_proj.at(0, 0) = -vm_proj.at(0, 0);
+        }
         const f32 sc = std::clamp(input.viewmodel_scale, 0.05f, 5.0f);
         math::Mat4 vm_scale_m{};
         vm_scale_m.at(0, 0) = sc;
@@ -491,6 +535,11 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
         };
 
         cmd->SetGraphicsRootSignature(world_root_sig_.Get());
+        if (scene_fx_cb_[slot]) {
+            cmd->SetGraphicsRootConstantBufferView(
+                5u, scene_fx_cb_[slot]->GetGPUVirtualAddress() + sizeof(SceneFxUniforms)
+            );
+        }
         cmd->IASetVertexBuffers(0u, 1u, &vm_vbv);
         cmd->IASetIndexBuffer(&vm_ibv);
         cmd->SetGraphicsRootDescriptorTable(2u, get_srv_gpu_handle(kSrvWhite));
