@@ -23,6 +23,9 @@ void WorldSimulation::clear() {
     turret_fire_events_.clear();
     toggle_sprites_.clear();
     switchable_lights_.clear();
+    env_sound_zones_.clear();
+    active_room_type_ = 0u;
+    has_active_room_type_ = false;
     map_fog_ = MapFogState{};
     initial_map_fog_ = MapFogState{};
     pickups_.clear();
@@ -193,6 +196,15 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
             if (!gcs.targetname.empty() && !gcs.target.empty()) {
                 game_counter_sets_.push_back(std::move(gcs));
             }
+            continue;
+        }
+        if (cls == "env_sound") {
+            EnvSoundZone es{};
+            parse_vec3(get_kv_str(ent.kv, "origin"), es.origin_goldsrc);
+            es.radius = std::clamp(get_kv_float(ent.kv, "radius", 128.0f), 16.0f, 8192.0f);
+            const int rt = std::clamp(static_cast<int>(get_kv_float(ent.kv, "roomtype", 0.0f)), 0, 28);
+            es.room_type = static_cast<u8>(rt);
+            env_sound_zones_.push_back(es);
             continue;
         }
         if (cls == "player_weaponstrip") {

@@ -232,7 +232,12 @@ int HudRenderer::hit_test_main_menu(const MainMenuState& menu, f32 mouse_x, f32 
     return static_cast<int>(lo.first_idx + static_cast<std::size_t>(row));
 }
 
-void HudRenderer::draw_console_overlay(std::span<const std::string> history, std::string_view input_line) {
+void HudRenderer::draw_console_overlay(
+    std::span<const std::string> history,
+    std::string_view input_line,
+    int scroll_offset,
+    std::string_view autocomplete_hint
+) {
     const std::size_t prev_limit = current_vert_limit_;
     const auto& sc = scheme_;
     const f32 ui_s = std::clamp(std::min(screen_w_ / 1280.0f, screen_h_ / 720.0f), 0.50f, 1.75f);
@@ -240,10 +245,17 @@ void HudRenderer::draw_console_overlay(std::span<const std::string> history, std
     const f32 w = screen_w_ - pad * 2.0f;
     const f32 h = screen_h_ * 0.48f;
 
-    constexpr std::size_t kPromptReserveVerts = 600u;
+    constexpr std::size_t kPromptReserveVerts = 800u;
     current_vert_limit_ = kMaxHudVerts;
-    draw_vgui_window(pad, pad, w, h, ui_s, "CONSOLE  (" GSR_VERSION_LABEL ")");
-    draw_vgui_panel(pad + 10.0f * ui_s, pad + 38.0f * ui_s, w - 20.0f * ui_s, h - 82.0f * ui_s, true);
+    const std::string win_title = (scroll_offset > 0)
+        ? ("CONSOLE  (" GSR_VERSION_LABEL ")  [SCROLL -" + std::to_string(scroll_offset) + " | PGDN]")
+        : ("CONSOLE  (" GSR_VERSION_LABEL ")");
+    draw_vgui_window(pad, pad, w, h, ui_s, win_title);
+    const f32 panel_x = pad + 10.0f * ui_s;
+    const f32 panel_y = pad + 38.0f * ui_s;
+    const f32 panel_w = w - 20.0f * ui_s;
+    const f32 panel_h = h - 82.0f * ui_s;
+    draw_vgui_panel(panel_x, panel_y, panel_w, panel_h, true);
 
     current_vert_limit_ = (kMaxHudVerts > kPromptReserveVerts) ? (kMaxHudVerts - kPromptReserveVerts) : kMaxHudVerts;
     const f32 line_h = 17.0f * ui_s;
@@ -272,9 +284,14 @@ void HudRenderer::draw_console_overlay(std::span<const std::string> history, std
         }
     }
 
-    const std::size_t start_idx = (visual_lines.size() > max_lines) ? (visual_lines.size() - max_lines) : 0u;
+    const std::size_t max_scroll = (visual_lines.size() > max_lines) ? (visual_lines.size() - max_lines) : 0u;
+    const std::size_t clamped_scroll = std::min<std::size_t>(
+        static_cast<std::size_t>(std::max(0, scroll_offset)), max_scroll
+    );
+    const std::size_t start_idx = max_scroll - clamped_scroll;
+    const std::size_t end_idx = std::min<std::size_t>(visual_lines.size(), start_idx + max_lines);
     f32 y = pad + 44.0f * ui_s;
-    for (std::size_t i = start_idx; i < visual_lines.size(); ++i) {
+    for (std::size_t i = start_idx; i < end_idx; ++i) {
         if (vertices_.size() + 6u > current_vert_limit_) break;
         std::string line_str(visual_lines[i]);
         if (line_str.size() > max_hist_chars) {
@@ -303,6 +320,31 @@ void HudRenderer::draw_console_overlay(std::span<const std::string> history, std
     }
     draw_text(pad + 16.0f * ui_s, pad + h - 31.0f * ui_s, inp_text_s,
               prompt_str, sc.accent.r, sc.accent.g, sc.accent.b, 1.0f);
+    if (!autocomplete_hint.empty() && prompt_str.size() + 4u < max_inp_chars) {
+        const f32 hx = pad + 16.0f * ui_s + static_cast<f32>(prompt_str.size() + 1u) * inp_char_adv;
+        const std::size_t rem_chars = max_inp_chars - prompt_str.size() - 2u;
+        const std::string hint_clip = (autocomplete_hint.size() > rem_chars)
+            ? std::string(autocomplete_hint.substr(0, rem_chars))
+            : std::string(autocomplete_hint);
+        draw_text(hx, pad + h - 31.0f * ui_s, inp_text_s,
+                  hint_clip, sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.78f);
+    }
+    if (visual_lines.size() > max_lines) {
+        const f32 sb_w = 6.0f * ui_s;
+        const f32 sb_x = panel_x + panel_w - sb_w - 3.0f * ui_s;
+        const f32 sb_y = panel_y + 3.0f * ui_s;
+        const f32 sb_h = std::max(16.0f * ui_s, panel_h - 6.0f * ui_s);
+        draw_rect(sb_x, sb_y, sb_w, sb_h, 0.03f, 0.04f, 0.05f, 0.55f);
+        const f32 thumb_frac = std::clamp(
+            static_cast<f32>(max_lines) / static_cast<f32>(visual_lines.size()), 0.10f, 1.0f
+        );
+        const f32 thumb_h = std::max(10.0f * ui_s, sb_h * thumb_frac);
+        const f32 pos_frac = (max_scroll > 0u)
+            ? (static_cast<f32>(start_idx) / static_cast<f32>(max_scroll))
+            : 1.0f;
+        const f32 thumb_y = sb_y + (sb_h - thumb_h) * pos_frac;
+        draw_rect(sb_x, thumb_y, sb_w, thumb_h, sc.accent.r, sc.accent.g, sc.accent.b, 0.85f);
+    }
 
     current_vert_limit_ = prev_limit;
 }

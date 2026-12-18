@@ -89,7 +89,7 @@ bool Engine::ensure_sound_loaded(std::string_view clip_path) {
                 bytes = std::move(vb.value());
             }
         }
-        if (!bytes.empty() && audio_.load_wav_bytes(norm, bytes)) {
+        if (!bytes.empty() && audio_.load_audio_bytes(norm, bytes)) {
             return true;
         }
     }
@@ -115,6 +115,9 @@ u32 Engine::play_sound_auto(const audio::PlayDesc& desc) {
 void Engine::set_main_menu_state(ui::MainMenuState menu) {
     main_menu_state_ = std::move(menu);
     if (main_menu_state_.visible) {
+        class_menu_open_ = false;
+        radio_menu_page_ = 0;
+        cancel_fastswitch_preview();
         clear_held_key_binds();
         stop_weapon_loop_sounds(false);
     }
@@ -124,6 +127,8 @@ void Engine::toggle_console_overlay() {
     console_overlay_open_ = !console_overlay_open_;
     if (console_overlay_open_) {
         console_history_cursor_ = -1;
+        console_scroll_offset_ = 0;
+        cancel_fastswitch_preview();
         clear_held_key_binds();
         stop_weapon_loop_sounds(false);
     }
@@ -339,6 +344,9 @@ void Engine::toggle_buy_menu() noexcept {
         return;
     }
     team_menu_open_ = false;
+    class_menu_open_ = false;
+    radio_menu_page_ = 0;
+    cancel_fastswitch_preview();
     if (!buy_menu_open_) {
         std::string reason;
         if (!can_buy_now(reason)) {
@@ -543,6 +551,9 @@ void Engine::toggle_team_menu() noexcept {
         return;
     }
     buy_menu_open_ = false;
+    class_menu_open_ = false;
+    radio_menu_page_ = 0;
+    cancel_fastswitch_preview();
     team_menu_open_ = !team_menu_open_;
     team_menu_selected_ = (cs_player_team_ == 1) ? 0 : 1;
 }
@@ -573,6 +584,8 @@ void Engine::team_menu_select(int option) {
     cs_spectating_ = to_spec;
     if (!to_spec) {
         cs_player_team_ = next_team;
+        console_.set_cvar("cl_model", ui::cs_class_model_name(cs_player_team_, cs_player_class_));
+        remote_player_mdl_dirty_ = true;
     }
     if (net_client_.is_connected()) {
         const net::TeamId tid = to_spec
@@ -584,6 +597,7 @@ void Engine::team_menu_select(int option) {
             upload_active_viewmodel();
         }
         console_.print(to_spec ? "Joined Spectator." : (next_team == 2u ? "Joined Counter-Terrorists." : "Joined Terrorists."));
+        if (!to_spec) open_class_menu();
         play_ui_sound(true);
         return;
     }
@@ -604,10 +618,12 @@ void Engine::team_menu_select(int option) {
         apply_damage(10000.0f, true);
         god_mode_ = prev_god;
         console_.print(to_spec ? "Joined Spectator — you have been slain." : "Switched teams — you will respawn next round.");
+        if (!to_spec) open_class_menu();
         play_ui_sound(true);
         return;
     }
     if (to_spec) {
+        class_menu_open_ = false;
         play_ui_sound(true);
         return;
     }
@@ -617,6 +633,7 @@ void Engine::team_menu_select(int option) {
     cs_nightvision_on_ = false;
     mod_arsenal_.reset_loadout(cs_player_team_);
     upload_active_viewmodel();
+    open_class_menu();
     play_ui_sound(true);
 }
 

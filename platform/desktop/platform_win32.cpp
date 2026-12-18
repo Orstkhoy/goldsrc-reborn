@@ -374,6 +374,10 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                         state->engine->console_backspace();
                     } else if (wparam == VK_TAB) {
                         if (!is_repeat) state->engine->console_autocomplete_input();
+                    } else if (wparam == VK_PRIOR) {
+                        state->engine->console_scroll(5);
+                    } else if (wparam == VK_NEXT) {
+                        state->engine->console_scroll(-5);
                     } else if (wparam == VK_UP) {
                         state->engine->console_history_navigate(-1);
                     } else if (wparam == VK_DOWN) {
@@ -447,6 +451,35 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                         apply_team_opt(6);
                     } else if (wparam == VK_RETURN && !is_repeat) {
                         apply_team_opt(team_menu_option_for_index(state->team_menu_selected));
+                    }
+                    return 0;
+                }
+                if (state->engine->is_class_menu_open()) {
+                    if (wparam == VK_ESCAPE && !is_repeat) {
+                        state->engine->class_menu_close();
+                    } else if (wparam == VK_UP) {
+                        state->engine->class_menu_move(-1);
+                    } else if (wparam == VK_DOWN) {
+                        state->engine->class_menu_move(1);
+                    } else if (wparam == VK_RETURN && !is_repeat) {
+                        state->engine->class_menu_select(state->engine->active_class_menu_selection() + 1);
+                    } else if (wparam >= '0' && wparam <= '5' && !is_repeat) {
+                        if (wparam == '0') state->engine->class_menu_close();
+                        else state->engine->class_menu_select(static_cast<int>(wparam - '0'));
+                    }
+                    return 0;
+                }
+                if (state->engine->is_radio_menu_open()) {
+                    if ((wparam == VK_ESCAPE || wparam == '0') && !is_repeat) {
+                        state->engine->radio_menu_close();
+                    } else if (wparam == VK_UP) {
+                        state->engine->radio_menu_move(-1);
+                    } else if (wparam == VK_DOWN) {
+                        state->engine->radio_menu_move(1);
+                    } else if (wparam == VK_RETURN && !is_repeat) {
+                        (void)state->engine->radio_menu_select(state->engine->active_radio_menu_selection() + 1);
+                    } else if (wparam >= '1' && wparam <= '9' && !is_repeat) {
+                        (void)state->engine->radio_menu_select(static_cast<int>(wparam - '0'));
                     }
                     return 0;
                 }
@@ -607,11 +640,14 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         case WM_MOUSEWHEEL:
-            if (state && state->engine && !state->engine->is_console_overlay_open() &&
-                !state->menu.open && !is_gameplay_overlay_open(*state->engine)) {
+            if (state && state->engine) {
                 const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
                 if (delta != 0) {
-                    (void)state->engine->handle_mouse_wheel(delta > 0 ? 1 : -1);
+                    if (state->engine->is_console_overlay_open()) {
+                        state->engine->console_scroll(delta > 0 ? 3 : -3);
+                    } else if (!state->menu.open && !is_gameplay_overlay_open(*state->engine)) {
+                        (void)state->engine->handle_mouse_wheel(delta > 0 ? 1 : -1);
+                    }
                 }
             }
             return 0;

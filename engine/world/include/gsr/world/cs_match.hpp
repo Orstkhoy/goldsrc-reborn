@@ -586,6 +586,7 @@ public:
         std::vector<CsNavWaypoint>& out_waypoints
     ) const;
     void alert_sound(Vec3 pos_g, u8 source_team, f32 hear_radius = 900.0f);
+    std::string apply_player_radio_command(u8 player_team, Vec3 player_pos_g, int radio_page, int radio_slot);
     void emit_ai_sound(const physics::BspCollisionWorld* col, const ai::SoundEvent& evt);
 
     void set_bot_difficulty(int difficulty) noexcept;

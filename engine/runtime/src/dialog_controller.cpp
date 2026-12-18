@@ -25,12 +25,15 @@ void pop_text_char(std::string& s) {
 } // namespace
 
 bool Engine::is_any_vgui_dialog_open() const noexcept {
-    return create_server_dialog_.visible || server_browser_dialog_.visible || friends_dialog_.visible;
+    return create_server_dialog_.visible || server_browser_dialog_.visible ||
+           friends_dialog_.visible || options_dialog_.visible || motd_dialog_.visible;
 }
 
 void Engine::open_create_server_dialog() {
     server_browser_dialog_.visible = false;
     friends_dialog_.visible = false;
+    options_dialog_.visible = false;
+    motd_dialog_.visible = false;
 
     auto& d = create_server_dialog_;
     d.visible = true;
@@ -62,6 +65,8 @@ void Engine::open_create_server_dialog() {
 void Engine::open_server_browser_dialog(int initial_tab) {
     create_server_dialog_.visible = false;
     friends_dialog_.visible = false;
+    options_dialog_.visible = false;
+    motd_dialog_.visible = false;
 
     auto& sb = server_browser_dialog_;
     sb.visible = true;
@@ -188,6 +193,8 @@ void Engine::refresh_server_browser_rows() {
 void Engine::open_friends_dialog(int initial_tab) {
     create_server_dialog_.visible = false;
     server_browser_dialog_.visible = false;
+    options_dialog_.visible = false;
+    motd_dialog_.visible = false;
 
     auto& fd = friends_dialog_;
     fd.visible = true;
@@ -231,6 +238,8 @@ bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, st
                     create_server_dialog_.visible = false;
                     server_browser_dialog_.visible = false;
                     friends_dialog_.visible = false;
+                    options_dialog_.visible = false;
+                    motd_dialog_.visible = false;
                     out_started_game = true;
                 }
             }
@@ -590,6 +599,76 @@ bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, st
         }
     }
 
+    // 5. VGUI2 Multi-Tab Options Dialog
+    if (options_dialog_.visible) {
+        auto& od = options_dialog_;
+        const auto hit = ui::hit_test_options_dialog(
+            hud_.screen_width(), hud_.screen_height(), od, mx, my);
+        using K = ui::OptionsHitKind;
+        switch (hit.kind) {
+            case K::CloseButton:
+            case K::CancelButton:
+                od.visible = false;
+                od.focused_field = 0;
+                play_ui_sound(true);
+                return true;
+            case K::TabAudio:       od.active_tab = 0; od.selected_row = 0; od.focused_field = 0; play_ui_sound(true); return true;
+            case K::TabVideo:       od.active_tab = 1; od.selected_row = 0; od.focused_field = 0; play_ui_sound(true); return true;
+            case K::TabMouse:       od.active_tab = 2; od.selected_row = 0; od.focused_field = 0; play_ui_sound(true); return true;
+            case K::TabMultiplayer: od.active_tab = 3; od.selected_row = 0; od.focused_field = 0; play_ui_sound(true); return true;
+            case K::RowMinus:
+                if (hit.row_index >= 0) adjust_options_dialog_row(hit.row_index, -1);
+                return true;
+            case K::RowPlus:
+                if (hit.row_index >= 0) adjust_options_dialog_row(hit.row_index, +1);
+                return true;
+            case K::RowSelect:
+                if (hit.row_index >= 0) {
+                    od.selected_row = hit.row_index;
+                    od.focused_field = (od.active_tab == 3 && hit.row_index == 0) ? 1 : 0;
+                }
+                return true;
+            case K::ApplyButton:
+                apply_options_dialog_to_cvars();
+                play_ui_sound(true);
+                return true;
+            case K::OkButton:
+                apply_options_dialog_to_cvars();
+                od.visible = false;
+                od.focused_field = 0;
+                play_ui_sound(true);
+                return true;
+            default:
+                od.focused_field = 0;
+                return true;
+        }
+    }
+
+    // 6. Server / Map MOTD Briefing Dialog
+    if (motd_dialog_.visible) {
+        auto& md = motd_dialog_;
+        const auto hit = ui::hit_test_motd_dialog(
+            hud_.screen_width(), hud_.screen_height(), md, mx, my);
+        using K = ui::MotdHitKind;
+        switch (hit) {
+            case K::CloseButton:
+            case K::OkButton:
+                md.visible = false;
+                play_ui_sound(true);
+                return true;
+            case K::ScrollUp:
+                md.scroll_offset = std::max(0, md.scroll_offset - 3);
+                return true;
+            case K::ScrollDown: {
+                const int max_s = std::max(0, static_cast<int>(md.lines.size()) - 10);
+                md.scroll_offset = std::min(max_s, md.scroll_offset + 3);
+                return true;
+            }
+            default:
+                return true;
+        }
+    }
+
     return false;
 }
 
@@ -616,6 +695,14 @@ bool Engine::handle_vgui_dialog_char(char ch) {
         else if (fd.focused_field == 2) append_text_char(fd.join_code_input, ch, 48);
         return true;
     }
+    if (options_dialog_.visible) {
+        auto& od = options_dialog_;
+        if (od.focused_field == 1) append_text_char(od.player_name, ch, 32);
+        return true;
+    }
+    if (motd_dialog_.visible) {
+        return true;
+    }
     return false;
 }
 
@@ -635,6 +722,8 @@ bool Engine::handle_vgui_dialog_key(bool is_escape, bool is_enter, bool is_backs
                     create_server_dialog_.visible = false;
                     server_browser_dialog_.visible = false;
                     friends_dialog_.visible = false;
+                    options_dialog_.visible = false;
+                    motd_dialog_.visible = false;
                     out_started_game = true;
                 }
             }
@@ -657,6 +746,8 @@ bool Engine::handle_vgui_dialog_key(bool is_escape, bool is_enter, bool is_backs
         create_server_dialog_.visible = false;
         server_browser_dialog_.visible = false;
         friends_dialog_.visible = false;
+        options_dialog_.visible = false;
+        motd_dialog_.visible = false;
         return true;
     }
 
@@ -675,6 +766,9 @@ bool Engine::handle_vgui_dialog_key(bool is_escape, bool is_enter, bool is_backs
             auto& fd = friends_dialog_;
             if (fd.focused_field == 1) pop_text_char(fd.add_friend_input);
             else if (fd.focused_field == 2) pop_text_char(fd.join_code_input);
+        } else if (options_dialog_.visible) {
+            auto& od = options_dialog_;
+            if (od.focused_field == 1) pop_text_char(od.player_name);
         }
         return true;
     }
@@ -701,6 +795,18 @@ bool Engine::handle_vgui_dialog_key(bool is_escape, bool is_enter, bool is_backs
                     out_started_game = true;
                 }
             }
+            return true;
+        }
+        if (options_dialog_.visible) {
+            apply_options_dialog_to_cvars();
+            options_dialog_.visible = false;
+            options_dialog_.focused_field = 0;
+            play_ui_sound(true);
+            return true;
+        }
+        if (motd_dialog_.visible) {
+            motd_dialog_.visible = false;
+            play_ui_sound(true);
             return true;
         }
         (void)clip;

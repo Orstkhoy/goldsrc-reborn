@@ -247,6 +247,8 @@ gsr_apply_warnings(gsr_physics)
 # ------------------------------------------------------------------------------
 add_library(gsr_audio STATIC
     engine/audio/src/wav.cpp
+    engine/audio/src/audio_dsp.cpp
+    engine/audio/src/mp3_decode.cpp
     engine/audio/src/audio_engine.cpp
 )
 target_include_directories(gsr_audio PUBLIC
@@ -257,7 +259,9 @@ if(ANDROID)
     find_library(ANDROID_AAUDIO_LIB aaudio)
     target_link_libraries(gsr_audio PRIVATE ${ANDROID_AAUDIO_LIB})
 elseif(WIN32)
-    target_link_libraries(gsr_audio PRIVATE winmm)
+    target_link_libraries(gsr_audio PRIVATE winmm msacm32)
+elseif(APPLE)
+    target_link_libraries(gsr_audio PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
 elseif(UNIX AND NOT APPLE)
     target_link_libraries(gsr_audio PRIVATE ${CMAKE_DL_LIBS})
 endif()
@@ -357,6 +361,7 @@ add_library(gsr_ui STATIC
     engine/ui/src/hud_goldsrc.cpp
     engine/ui/src/hud_menus.cpp
     engine/ui/src/multiplayer_dialogs.cpp
+    engine/ui/src/vgui_options_menus.cpp
 )
 target_include_directories(gsr_ui PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/ui/include
@@ -461,6 +466,7 @@ add_library(gsr_runtime STATIC
     engine/runtime/src/engine_frame.cpp
     engine/runtime/src/engine_render.cpp
     engine/runtime/src/engine_ai_studio.cpp
+    engine/runtime/src/engine_vgui_menus.cpp
     engine/runtime/src/dialog_controller.cpp
 )
 target_include_directories(gsr_runtime PUBLIC
@@ -582,6 +588,7 @@ if(GSR_BUILD_TESTS)
         tests/test_ai_bots_tactical.cpp
         tests/test_v0104_batch3.cpp
         tests/test_v0104_batch4.cpp
+        tests/test_v0104_batch5.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)
     if(GSR_BUILD_DESKTOP)

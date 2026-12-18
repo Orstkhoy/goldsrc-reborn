@@ -980,64 +980,16 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         (void)deserialize_save_state(saved);
     }
 
-    // Load /valve/sound/sentences.txt (HL1 Hazard Course & Campaign voice sentences)
+    // Load /valve/sound/sentences.txt (rich GoldSrc VOX modifiers, pitch/vol/start/end & pauses)
     sentence_queue_.clear();
     sentence_wait_timer_ = 0.0f;
+    last_env_room_type_ = 0xFFu;
+    cancel_fastswitch_preview();
     if (!sentences_loaded_) {
         if (auto sraw = load_asset_bytes("sound/sentences.txt", wad_search_dirs, mem_assets, &vfs_); sraw) {
-            std::string sdata(reinterpret_cast<const char*>(sraw->data()), sraw->size());
-            std::istringstream sstream(sdata);
-            std::string sline;
-            while (std::getline(sstream, sline)) {
-                if (!sline.empty() && sline.back() == '\r') sline.pop_back();
-                const auto comment = sline.find("//");
-                if (comment != std::string::npos) sline.resize(comment);
-                {
-                    std::string cleaned;
-                    cleaned.reserve(sline.size());
-                    int paren_depth = 0;
-                    for (char ch : sline) {
-                        if (ch == '(') {
-                            ++paren_depth;
-                            cleaned.push_back(' ');
-                        } else if (ch == ')') {
-                            if (paren_depth > 0) --paren_depth;
-                            cleaned.push_back(' ');
-                        } else if (paren_depth == 0) {
-                            cleaned.push_back(ch);
-                        }
-                    }
-                    sline = std::move(cleaned);
-                }
-                std::istringstream ls(sline);
-                std::string key;
-                if (!(ls >> key) || key.empty()) continue;
-                std::string folder = "vox";
-                std::vector<std::string> clips;
-                std::string tok;
-                while (ls >> tok) {
-                    if (tok.empty()) continue;
-                    // Normalize slashes
-                    for (char& ch : tok) {
-                        if (ch == '\\') ch = '/';
-                    }
-                    const auto slash = tok.rfind('/');
-                    if (slash != std::string::npos) {
-                        folder = tok.substr(0, slash);
-                        tok = tok.substr(slash + 1);
-                    }
-                    if (tok.empty() || tok[0] == ',') continue;
-                    std::string clip_rel = folder + "/" + tok;
-                    if (!formats::to_lower_ascii(clip_rel).ends_with(".wav")) {
-                        clip_rel += ".wav";
-                    }
-                    clips.push_back(std::move(clip_rel));
-                }
-                if (!clips.empty()) {
-                    sentences_map_[formats::to_lower_ascii(key)] = std::move(clips);
-                }
-            }
-            sentences_loaded_ = !sentences_map_.empty();
+            load_sentences_from_text(
+                std::string_view(reinterpret_cast<const char*>(sraw->data()), sraw->size())
+            );
         }
     }
 
@@ -1234,6 +1186,13 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             cs_match_.set_bot_difficulty(static_cast<int>(console_.get_float("bot_difficulty", 1.0f)));
             cs_match_.set_bot_quota(quota, cs_player_team_);
             cs_match_.reset_bots_for_new_round(true, false);
+        }
+    }
+
+    if (!is_transition) {
+        load_map_motd(world_info_.map_name);
+        if (!motd_dialog_.lines.empty()) {
+            motd_dialog_.visible = true;
         }
     }
 
