@@ -15,16 +15,7 @@ This roadmap defines the forward-looking scope, tracked GitHub issues, and accep
 
 ## 1. Active & Upcoming Releases
 
-### `v0.10.4` — Controllable Map Vehicles & Mounted Weapons *(Active Milestone)*
-**Goal:** Add interactive controllable map vehicles and mounted turrets/mortars for maps such as `subtransit.bsp` and `crossfire.bsp`.
-
-- **Deliverables:**
-  - **Controllable Map Vehicles:** `func_tracktrain` + `func_traincontrols` player driving controls (throttle, reverse, speed tiers, rider carry, and dismount) for maps such as `subtransit.bsp` and custom CS `func_vehicle` maps.
-  - **Mounted Weapons & Turrets:** `func_tank`, `func_tankmortar`, `func_tanklaser`, and `func_tankrocket` (`+use` mount/dismount, yaw/pitch arc limits, fire rates, and airstrike/turret integration on `crossfire.bsp` and campaign maps).
-
----
-
-### `v0.11.0` — Playable Half-Life 1 Campaign *(Next Major Milestone)*
+### `v0.11.0` — Playable Half-Life 1 Campaign *(Active Milestone)*
 **Goal:** Playable end-to-end Half-Life 1 singleplayer campaign (`c0a0`–`c5a1`) built on the shared `gsr_ai` core, with reliable scripted sequences, chapter transitions, and authentic progression.
 
 - **Tracked Early-Chapter Fixes:**
@@ -63,6 +54,7 @@ Detailed per-release changelogs and fixed issue links are maintained in [**`../C
 
 | Version | Focus & Key Shipped Capabilities |
 | :--- | :--- |
+| **`v0.10.4`** | GoldSrc Engine Parity Overhaul (`#61`, `#66`–`#70`): GoldSrc VFS search chain + flagged CVars + `Cbuf`/`wait` + live `bind`s, StudioMDL OBB hitboxes/controllers/attachments + BSP30 64-lightstyles/`R_LightPoint` + WAD3 fonts/decals, 23-file modular decomposition (`<= 1,350L`), `sv_physics` + CS 1.6 `FireBullets3` wallbangs/recoil/backstab/NVG, controllable `func_tracktrain`/`func_vehicle` & `func_tank*` turrets, 16 GPU dynamic `dlight_t`s + surface-lit decals + `env_fog` + `cl_righthand 0` + Vulkan/DX12/Metal sRGB parity, `CHAN_*` audio + `room_type` DSP reverb + ADPCM/MP3 music bus + CoreAudio, VGUI2 4-tab Options + MOTD + CS Class/Radio menus + `hud_fastswitch 0`, and Console scrollback/Tab-completion |
 | **`v0.10.3`** | Authentic HL1 DM bot scavenging & Dynamic Confidence (`#50`), Hull-3 bot crouching & vent traversal, interactive **AI Debug Studio (`F4`)**, and Hazard Course / campaign fixes (`#39`, `#44`–`#49`: empty-handed spawn, `+0`/`+a` wall lights, spinning bridge wheel, breakable crate debris, firing range, elevator `trigger_changelevel`) |
 | **`v0.10.2.3`** | Full-engine architecture hardening across Core/Formats/Physics/Audio/UI, 5-stage RHI/shader pass parity, Smart Bot perception & customization (`#42`), netcode/runtime stability, and Windows/Desktop/Android host fixes |
 | **`v0.10.2.2`** | Windows launcher in-process relaunch & `--game=valve` direct launch (`#36`), ceiling-aware indoor & walkable-glass `NavGraph` (`#40`), and tracked Tau Cannon / Gluon Gun loop teardown (`#41`) |
