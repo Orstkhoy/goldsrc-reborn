@@ -308,8 +308,13 @@ bool Dx12Device::record_rt_scene_frame(
 
     const bool expect_ai_denoiser =
         sel.svgf_bypassed_for_ai_denoiser && (rt_config_.debug_view == RayTracingDebugView::Off);
+    const bool expect_dlss5 =
+        info_.rt_caps.dlss_nr_available &&
+        (neural_config_.enabled || sel.effective_upscaler == UpscalerBackend::DlssNeuralRender) &&
+        (rt_config_.debug_view == RayTracingDebugView::Off);
     const bool expect_upscaler =
-        (sel.effective_upscaler != UpscalerBackend::Off) && (rt_config_.debug_view == RayTracingDebugView::Off);
+        ((sel.effective_upscaler != UpscalerBackend::Off) || expect_dlss5) &&
+        (rt_config_.debug_view == RayTracingDebugView::Off);
 
     const bool lighting_ran = rt_ctx_.record_rt_passes_pre_upscale(
         command_list4_.Get(), dp, expect_ai_denoiser, expect_upscaler
@@ -357,9 +362,8 @@ bool Dx12Device::record_rt_scene_frame(
             eval_cfg.upscaler = UpscalerBackend::Off;
         }
         const auto eval_res = upscalers_.evaluate(eval_cfg, info_.rt_caps, ai_in);
-        dlss_nr_last_frame_active_ =
-            eval_res.upscaler_executed && sel.effective_upscaler == UpscalerBackend::DlssNeuralRender;
-        if (eval_res.ai_denoiser_executed || eval_res.upscaler_executed) {
+        dlss_nr_last_frame_active_ = eval_res.dlss_nr_executed;
+        if (eval_res.ai_denoiser_executed || eval_res.upscaler_executed || eval_res.dlss_nr_executed) {
             rt_ctx_.record_rt_post_upscaler_tonemap(command_list4_.Get(), dp);
         } else if (expect_ai_denoiser && lighting_ran) {
             rt_ctx_.record_rt_svgf_fallback(command_list4_.Get(), dp);

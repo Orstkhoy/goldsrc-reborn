@@ -208,7 +208,9 @@ Dx12Device::~Dx12Device() {
     }
     update_samplers();
 
-    // DLSS 5 / Streamline temporarily removed in v0.9.3; running pure native DirectX 12.
+    // Initialize runtime Streamline/FidelityFX upscaler probe BEFORE swapchain creation
+    // so Streamline hooks the DX12 device and can upgrade the DXGI swapchain.
+    upscalers_.initialize(BackendType::DirectX12, device_.Get(), chosen_adapter.Get(), info_.rt_caps);
 
     // Swapchain & Render Targets (when a Win32 HWND is provided)
     if (hwnd_ != nullptr) {
@@ -227,9 +229,8 @@ Dx12Device::~Dx12Device() {
         return Error{"Failed to create D3D12 static textures and skybox geometry"};
     }
 
-    // Initialize zero-VRAM-idle DX12 DXR 1.1 RT context & runtime Streamline/FidelityFX upscaler probe
+    // Initialize zero-VRAM-idle DX12 DXR 1.1 RT context
     (void)rt_ctx_.initialize(device5_.Get(), info_.rt_caps.inline_ray_query_supported);
-    upscalers_.initialize(BackendType::DirectX12, device_.Get(), chosen_adapter.Get(), info_.rt_caps);
 
     const char* dxr_label = (info_.rt_caps.dxr_tier >= 11u)
         ? " | DXR Tier 1.1 (Inline RayQuery)"
@@ -313,13 +314,13 @@ void Dx12Device::set_texture_filter(bool linear, f32 anisotropy) {
 }
 
 void Dx12Device::set_neural_render_config(const NeuralRenderConfig& cfg) {
-    if (neural_config_.enabled && !cfg.enabled) {
+    if (neural_config_.enabled != cfg.enabled) {
         wait_idle();
-    }
-    if (!neural_config_.enabled && cfg.enabled) {
+        upscalers_.free_viewport_resources();
         temporal_reset_pending_ = true;
     }
     neural_config_ = cfg;
+    upscalers_.set_neural_render_config(cfg);
 }
 
 NeuralRenderStatus Dx12Device::neural_render_status() const noexcept {
@@ -634,6 +635,14 @@ void Dx12Device::update_samplers() {
     factory_->MakeWindowAssociation(hwnd_, DXGI_MWA_NO_ALT_ENTER);
     if (FAILED(sc1.As(&swapchain_))) {
         return false;
+    }
+    // Upgrade DXGI swapchain to Streamline proxy when Streamline is active so
+    // sl.common::presentCommon() runs on Present / ResizeBuffers (enables DLSS 5 & DLSS-G).
+    IDXGISwapChain3* raw_sc = swapchain_.Get();
+    void* proxy_sc = static_cast<void*>(raw_sc);
+    if (upscalers_.upgrade_swapchain(&proxy_sc) && proxy_sc != nullptr && proxy_sc != raw_sc) {
+        swapchain_.Attach(static_cast<IDXGISwapChain3*>(proxy_sc));
+        core::log_info("RHI/DX12", "Upgraded DXGI swapchain for Streamline Present hooks (DLSS 5 / DLSS-G ready).");
     }
     frame_index_ = swapchain_->GetCurrentBackBufferIndex();
     swapchain_valid_ = create_render_target_views();

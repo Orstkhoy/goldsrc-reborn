@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -49,10 +50,13 @@ constexpr Feature kFeatureDLSS_G = 1000u, kFeatureDLSS_RR = 1001u, kFeatureDLSS_
 
 constexpr BufferType kBufferTypeDepth = 0u, kBufferTypeMotionVectors = 1u, kBufferTypeHUDLessColor = 2u;
 constexpr BufferType kBufferTypeScalingInputColor = 3u, kBufferTypeScalingOutputColor = 4u;
-constexpr BufferType kBufferTypeNormals = 5u, kBufferTypeAlbedo = 7u, kBufferTypeSpecularAlbedo = 8u;
-constexpr BufferType kBufferTypeSpecularHitDistance = 17u, kBufferTypeBiasCurrentColor = 28u;
-constexpr BufferType kBufferTypeTransparencyHint = 29u;
-constexpr BufferType kBufferTypeUpliftInputColor = 38u, kBufferTypeUpliftOutputColor = 39u;
+constexpr BufferType kBufferTypeNormals = 5u, kBufferTypeRoughness = 6u;
+constexpr BufferType kBufferTypeAlbedo = 7u, kBufferTypeSpecularAlbedo = 8u;
+constexpr BufferType kBufferTypeNormalRoughness = 14u;
+constexpr BufferType kBufferTypeTransparencyHint = 27u, kBufferTypeBiasCurrentColorHint = 29u;
+constexpr BufferType kBufferTypeReactiveMaskHint = 36u, kBufferTypeTransparencyAndCompositionMaskHint = 37u;
+constexpr BufferType kBufferTypeSpecularHitDistance = 42u, kBufferTypeLinearDepth = 49u;
+constexpr BufferType kBufferTypeUpliftInputColor = 70u, kBufferTypeUpliftOutputColor = 71u;
 
 constexpr uint32_t kDx12StateUav = 0x00000008u, kDx12StateNonPixelSrv = 0x00000040u;
 
@@ -253,15 +257,17 @@ static_assert(sizeof(DLSSGOptions) == 120u, "sl::DLSSGOptions v5 must be 120 byt
 static_assert(sizeof(ReflexOptions) == 48u, "sl::ReflexOptions must be 48 bytes");
 
 struct DLSSNROptions : BaseStructure {
-    static constexpr StructType kType{0x72d18e4au, 0x39b2u, 0x4d5bu, {0x9eu, 0x14u, 0x61u, 0x8au, 0xc3u, 0x27u, 0x50u, 0xb9u}};
-    DLSSNROptions() : BaseStructure(kType, kStructVersion1) {}
+    static constexpr StructType kType{0x29dfdfe0u, 0x273au, 0x4e72u, {0xb4u, 0x92u, 0x2du, 0xc8u, 0x23u, 0xd5u, 0xb1u, 0xadu}};
+    DLSSNROptions() : BaseStructure(kType, kStructVersion3) {}
     DLSSNRMode mode = DLSSNRMode::eOff;
     float intensity = 1.0f, localToneStrength = 1.0f, localStructureStrength = 1.0f, globalToneStrength = 1.0f;
     uint32_t style = 0u, preset = 0u;
     bool useAutoMask = false;
     float skinStructureStrength = 1.0f;
-    uint32_t performanceMode = 0u;
+    uint32_t performanceMode = 3u;
 };
+static_assert(sizeof(DLSSNROptions) == 0x48u, "sl::DLSSNROptions v3 must be 72 bytes (0x48)");
+static_assert(offsetof(DLSSNROptions, performanceMode) == 0x44u, "DLSSNROptions::performanceMode offset mismatch");
 
 using PfnSlInit                   = Result (*)(const Preferences&, uint64_t);
 using PfnSlShutdown               = Result (*)();
@@ -727,6 +733,7 @@ bool StreamlineAdapter::apply_low_latency(LowLatencyMode mode, u32 frame_index) 
 }
 
 bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrameInputs& in) {
+    last_dlss_nr_executed_ = false;
     if (!sl_initialized_ || !in.native_cmd_list || !in.color_input || !in.color_output ||
         !in.depth_hw || !in.motion_vectors) {
         return false;
@@ -734,7 +741,7 @@ bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrame
     const bool want_rr = (cfg.mode != RayTracingMode::Off && cfg.denoiser == RtDenoiserBackend::DlssRayReconstruction &&
                           caps_.ray_reconstruction && fn_dlssd_set_options_);
     const bool want_sr = (!want_rr && cfg.upscaler == UpscalerBackend::DlssSr && caps_.super_resolution && fn_dlss_set_options_);
-    const bool want_nr = (!want_rr && !want_sr && cfg.upscaler == UpscalerBackend::DlssNeuralRender &&
+    const bool want_nr = ((cfg.upscaler == UpscalerBackend::DlssNeuralRender || nr_config_.enabled) &&
                           caps_.neural_rendering && fn_dlss_nr_set_options_);
     // DLSS-G requires a Streamline-upgraded DXGI swapchain; never invoke slDLSSGSetOptions on an un-upgraded swapchain!
     const bool want_fg = (swapchain_upgraded_ && cfg.frame_gen == FrameGenMode::DlssG && caps_.frame_generation &&
@@ -772,7 +779,7 @@ bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrame
 
     const uint32_t srv_st = (active_backend_ == BackendType::DirectX12) ? sl_abi::kDx12StateNonPixelSrv : 0u;
     const uint32_t uav_st = (active_backend_ == BackendType::DirectX12) ? sl_abi::kDx12StateUav : 0u;
-    std::array<sl_abi::Resource, 11> res = {
+    std::array<sl_abi::Resource, 12> res = {
         sl_abi::Resource(sl_abi::ResourceType::eTex2d, in.depth_hw, srv_st),
         sl_abi::Resource(sl_abi::ResourceType::eTex2d, in.motion_vectors, srv_st),
         sl_abi::Resource(sl_abi::ResourceType::eTex2d, in.color_input, srv_st),
@@ -783,25 +790,28 @@ bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrame
         sl_abi::Resource(sl_abi::ResourceType::eTex2d, in.specular_hit_distance, srv_st),
         sl_abi::Resource(sl_abi::ResourceType::eTex2d, in.reactive_mask, srv_st),
         sl_abi::Resource(sl_abi::ResourceType::eTex2d, in.transparency_mask, srv_st),
-        sl_abi::Resource(sl_abi::ResourceType::eTex2d, in.hudless_color, srv_st)
+        sl_abi::Resource(sl_abi::ResourceType::eTex2d, in.hudless_color, srv_st),
+        sl_abi::Resource(sl_abi::ResourceType::eTex2d, in.linear_depth, srv_st)
     };
     std::vector<sl_abi::ResourceTag> tags;
-    tags.reserve(11u);
+    tags.reserve(12u);
     auto add_tag = [&](size_t i, sl_abi::BufferType t, const sl_abi::Extent& ext,
                        sl_abi::ResourceLifecycle lc = sl_abi::ResourceLifecycle::eValidUntilEvaluate) {
         if (res[i].native) tags.emplace_back(&res[i], t, lc, &ext);
     };
+    const bool run_scaling_first = (want_rr || want_sr);
     add_tag(0, sl_abi::kBufferTypeDepth, r_ext);
     add_tag(1, sl_abi::kBufferTypeMotionVectors, r_ext);
-    add_tag(2, want_nr ? sl_abi::kBufferTypeUpliftInputColor : sl_abi::kBufferTypeScalingInputColor, r_ext);
-    add_tag(3, want_nr ? sl_abi::kBufferTypeUpliftOutputColor : sl_abi::kBufferTypeScalingOutputColor, d_ext);
+    add_tag(2, run_scaling_first ? sl_abi::kBufferTypeScalingInputColor : sl_abi::kBufferTypeUpliftInputColor, r_ext);
+    add_tag(3, run_scaling_first ? sl_abi::kBufferTypeScalingOutputColor : sl_abi::kBufferTypeUpliftOutputColor, d_ext);
     if (want_rr) {
-        add_tag(4, sl_abi::kBufferTypeNormals, r_ext);
+        add_tag(4, sl_abi::kBufferTypeNormalRoughness, r_ext);
         add_tag(5, sl_abi::kBufferTypeAlbedo, r_ext);
         add_tag(6, sl_abi::kBufferTypeSpecularAlbedo, r_ext);
         add_tag(7, sl_abi::kBufferTypeSpecularHitDistance, r_ext);
+        if (in.linear_depth) add_tag(11, sl_abi::kBufferTypeLinearDepth, r_ext);
     }
-    add_tag(8, sl_abi::kBufferTypeBiasCurrentColor, r_ext);
+    add_tag(8, sl_abi::kBufferTypeBiasCurrentColorHint, r_ext);
     add_tag(9, sl_abi::kBufferTypeTransparencyHint, r_ext);
     if (want_fg) add_tag(10, sl_abi::kBufferTypeHUDLessColor, d_ext, sl_abi::ResourceLifecycle::eValidUntilPresent);
 
@@ -839,7 +849,9 @@ bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrame
         o.preExposure = pre_exp; o.colorBuffersHDR = hdr_b;
         executed = (reinterpret_cast<sl_abi::PfnSlDLSSSetOptions>(fn_dlss_set_options_)(vp, o) == sl_abi::Result::eOk &&
                     p_eval(sl_abi::kFeatureDLSS, *tok, eval_in, 1u, in.native_cmd_list) == sl_abi::Result::eOk);
-    } else if (want_nr) {
+    }
+
+    if (want_nr && (!run_scaling_first || executed)) {
         sl_abi::DLSSNROptions o{};
         o.mode = sl_abi::DLSSNRMode::eOn;
         o.intensity = std::clamp(nr_config_.intensity, 0.0f, 8.0f);
@@ -850,8 +862,28 @@ bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrame
         o.preset = std::min<u32>(nr_config_.preset, 2u);
         o.useAutoMask = nr_config_.use_auto_mask;
         o.skinStructureStrength = std::clamp(nr_config_.skin_structure_strength, 0.0f, 8.0f);
-        executed = (reinterpret_cast<sl_abi::PfnSlDLSSNRSetOptions>(fn_dlss_nr_set_options_)(vp, o) == sl_abi::Result::eOk &&
-                    p_eval(sl_abi::kFeatureDLSS_NR, *tok, eval_in, 1u, in.native_cmd_list) == sl_abi::Result::eOk);
+
+        bool nr_tags_ok = true;
+        if (run_scaling_first) {
+            const sl_abi::ResourceTag nr_tags[2] = {
+                sl_abi::ResourceTag(&res[3], sl_abi::kBufferTypeUpliftInputColor, sl_abi::ResourceLifecycle::eValidUntilEvaluate, &d_ext),
+                sl_abi::ResourceTag(&res[3], sl_abi::kBufferTypeUpliftOutputColor, sl_abi::ResourceLifecycle::eValidUntilEvaluate, &d_ext)
+            };
+            const auto nr_tag_res = (use_frame_based_tagging_ && fn_set_tag_for_frame_)
+                ? reinterpret_cast<sl_abi::PfnSlSetTagForFrame>(fn_set_tag_for_frame_)(*tok, vp, nr_tags, 2u, in.native_cmd_list)
+                : reinterpret_cast<sl_abi::PfnSlSetTag>(fn_set_tag_)(vp, nr_tags, 2u, in.native_cmd_list);
+            nr_tags_ok = (nr_tag_res == sl_abi::Result::eOk);
+            o.performanceMode = 6u; // eDLAA
+        } else {
+            o.performanceMode = static_cast<uint32_t>(dlss_mode);
+        }
+
+        if (nr_tags_ok &&
+            reinterpret_cast<sl_abi::PfnSlDLSSNRSetOptions>(fn_dlss_nr_set_options_)(vp, o) == sl_abi::Result::eOk &&
+            p_eval(sl_abi::kFeatureDLSS_NR, *tok, eval_in, 1u, in.native_cmd_list) == sl_abi::Result::eOk) {
+            last_dlss_nr_executed_ = true;
+            executed = true;
+        }
     }
 
     if (want_fg) {
@@ -896,7 +928,7 @@ void StreamlineAdapter::free_viewport_resources() {
 void StreamlineAdapter::shutdown() {
     free_viewport_resources();
     if (sl_initialized_ && fn_shutdown_) (void)reinterpret_cast<sl_abi::PfnSlShutdown>(fn_shutdown_)();
-    sl_initialized_ = sl_common_v214_ok_ = has_dlss_nr_plugin_ = use_frame_based_tagging_ = resources_allocated_ = swapchain_upgraded_ = false;
+    sl_initialized_ = sl_common_v214_ok_ = has_dlss_nr_plugin_ = use_frame_based_tagging_ = resources_allocated_ = swapchain_upgraded_ = last_dlss_nr_executed_ = false;
     eval_fail_log_count_ = 0u;
     last_reflex_mode_ = LowLatencyMode::Off;
     active_backend_ = BackendType::Null;

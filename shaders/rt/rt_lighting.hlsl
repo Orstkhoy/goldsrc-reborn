@@ -876,7 +876,10 @@ LightEval eval_light_unshadowed(RtLightData lt, float3 world_pos, float3 normal,
         atten *= emit_cos;
     }
 
-    float3 rad = sanitize_rgb(lt.color_linear * (lt.intensity * atten));
+    // Crisp 1.45x punch for dynamic muzzle flashes, rockets, and explosions
+    float light_punch = (lt.light_type == kRtLightDynamicPoint) ? 1.45 : 1.0;
+
+    float3 rad = sanitize_rgb(lt.color_linear * (lt.intensity * atten * light_punch));
     if (luminance_rgb(rad) <= 1e-5) {
         return ev;
     }
@@ -1001,7 +1004,10 @@ float3 shade_secondary_hit(
                 continue;
             }
             float3 l_contrib = ev.radiance * (ev.ndotl * kInvPi * float(stride));
-            diffuse_irrad_over_pi += clamp_firefly_rgb(l_contrib, 12.0);
+            if (lt.light_type == kRtLightDynamicPoint) {
+                l_contrib *= float3(1.22, 1.06, 0.88);
+            }
+            diffuse_irrad_over_pi += clamp_firefly_rgb(l_contrib, 14.0);
         }
     }
 
@@ -1197,19 +1203,23 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     // Detect primary water surface for animated wave normals, turquoise Beer-Lambert tint & caustics
     bool is_water = (transp > 0.15 && roughness <= 0.16 && metallic < 0.15 && abs(N.y) > 0.65);
+    bool is_glass = (transp > 0.25 && roughness <= 0.14 && !is_water);
     float3 N_shade = is_water ? perturb_water_normal(N, world_pos, g_sky_ambient_time.w) : N;
     if (is_water) {
         roughness = min(roughness, 0.05);
         spec_f0   = max(spec_f0, float3(0.025, 0.025, 0.025));
+    } else if (is_glass) {
+        roughness = min(roughness, 0.06);
+        spec_f0   = max(spec_f0, float3(0.06, 0.06, 0.06));
     }
 
     float  ray_bias      = max(0.35, linear_depth * 0.0012);
     float3 ray_origin    = world_pos + N * ray_bias;
     float3 shadow_origin = world_pos + N * max(1.25, ray_bias);
 
-    float ao_radius    = 64.0;
+    float ao_radius    = 46.0;
     float ao_strength  = 1.0;
-    float gi_intensity = 1.0;
+    float gi_intensity = 1.28;
     float refl_max_r   = 0.62;
 
     uint rng = rng_init(px, g_frame_counter, 0u);
@@ -1221,7 +1231,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float  refl_mask   = 0.0;
 
     // ========================================================================
-    // 1. Short-Range 1-SPP Cosine-Weighted RTAO (Blue-Noise Rotated)
+    // 1. Short-Range 1-SPP Cosine-Weighted RTAO (Contact-Hardening Curve)
     // ========================================================================
     if ((g_feature_flags & kRtFlagAo) != 0u) {
         float occ_sum = 0.0;
@@ -1235,7 +1245,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 occ_sum += (1.0 - smoothstep(0.0, ao_radius, hit_t));
             }
         }
-        rtao = saturate(1.0 - (occ_sum / float(kAoSamples)) * ao_strength);
+        rtao = pow(saturate(1.0 - (occ_sum / float(kAoSamples)) * ao_strength), 1.15);
     }
 
     // ========================================================================
@@ -1430,6 +1440,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         float3 env_fallback = has_directional_sun()
             ? eval_physical_sky(reflect(-V, N_shade), false, false)
             : max(g_sky_ambient_time.rgb, float3(0.03, 0.035, 0.042));
+        float  env_boost    = is_glass ? 0.32 : 0.16;
 
         if (roughness <= rough_cutoff) {
             float2 u_refl = blue_noise_2d(px, g_frame_counter, 11u);
@@ -1445,6 +1456,9 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
                 // Fresnel energy conservation at grazing angles for crisp glossy/mirror sheen
                 refl_weight = lerp(refl_weight, max(refl_weight, F_view * 0.85), saturate(1.0 - roughness * 1.15));
+                if (is_glass) {
+                    refl_weight = max(refl_weight, F_view * 1.25);
+                }
                 refl_weight *= rough_fade;
 
                 if (luminance_rgb(refl_weight) > 1e-4) {
@@ -1454,16 +1468,16 @@ void main(uint3 tid : SV_DispatchThreadID) {
                         spec_hit_t = refl_hit.t;
                         refl_rad   = shade_secondary_hit(refl_hit, light_count, max_ray_dist, rng, (g_rt_mode == 1u));
                     } else {
-                        spec_hit_t = 0.0;
+                        spec_hit_t = min(max_ray_dist, 4096.0);
                         refl_rad   = eval_physical_sky(refl_dir, true, true);
                     }
                     specular_rt += refl_rad * refl_weight;
                     refl_mask = saturate(rough_fade);
                 }
             }
-            specular_rt += env_fallback * F_view * (1.0 - roughness) * 0.16 * rtao * (1.0 - rough_fade);
+            specular_rt += env_fallback * F_view * (1.0 - roughness) * env_boost * rtao * (1.0 - rough_fade);
         } else {
-            specular_rt += env_fallback * F_view * (1.0 - roughness) * 0.16 * rtao;
+            specular_rt += env_fallback * F_view * (1.0 - roughness) * env_boost * rtao;
         }
     }
 

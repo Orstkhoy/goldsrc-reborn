@@ -47,7 +47,16 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     }
     {
         rhi::NeuralRenderConfig nr_cfg{};
-        nr_cfg.enabled = false;
+        const std::string upscaler_str = formats::to_lower_ascii(console_.get_string("r_upscaler", "off"));
+        nr_cfg.enabled = console_.get_bool("r_dlss5", false) || (upscaler_str == "dlss5");
+        nr_cfg.intensity = std::clamp(console_.get_float("r_dlss5_intensity", 0.5f), 0.0f, 1.0f);
+        nr_cfg.style = static_cast<decltype(nr_cfg.style)>(std::clamp(static_cast<int>(std::lround(console_.get_float("r_dlss5_style", 0.0f))), 0, 16));
+        nr_cfg.preset = static_cast<decltype(nr_cfg.preset)>(std::clamp(static_cast<int>(std::lround(console_.get_float("r_dlss5_preset", 0.0f))), 0, 16));
+        nr_cfg.local_tone_strength = std::clamp(console_.get_float("r_dlss5_local_tone", 0.0f), -1.0f, 1.0f);
+        nr_cfg.local_structure_strength = std::clamp(console_.get_float("r_dlss5_local_structure", 0.0f), -1.0f, 1.0f);
+        nr_cfg.global_tone_strength = std::clamp(console_.get_float("r_dlss5_global_tone", 0.0f), -1.0f, 1.0f);
+        nr_cfg.use_auto_mask = console_.get_bool("r_dlss5_auto_mask", true);
+        nr_cfg.skin_structure_strength = std::clamp(console_.get_float("r_dlss5_skin_structure", 0.0f), -1.0f, 1.0f);
         device_->set_neural_render_config(nr_cfg);
 
         rhi::RayTracingConfig rt_cfg{};
@@ -526,7 +535,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             if (ms.game_mode == net::GameMode::TeamDeathmatch) st.mp_mode_label = "TDM";
             else if (ms.game_mode == net::GameMode::Coop) st.mp_mode_label = "COOP";
             else st.mp_mode_label = "DM";
-            st.mp_time_remaining_s = ms.time_remaining_s;
+            st.mp_time_remaining_s = static_cast<int>(ms.time_remaining_s);
             st.mp_frag_limit = static_cast<int>(ms.frag_limit);
             st.mp_red_score = static_cast<int>(ms.red_score);
             st.mp_blue_score = static_cast<int>(ms.blue_score);

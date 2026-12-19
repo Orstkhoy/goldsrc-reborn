@@ -206,8 +206,10 @@ UpscalerEvaluateResult UpscalerRegistry::evaluate(
     const bool sl_handles_denoiser = (out.selection.denoiser_adapter == AdapterKind::NvidiaStreamline);
     const bool sl_handles_upscaler = (out.selection.upscaler_adapter == AdapterKind::NvidiaStreamline);
     const bool sl_handles_fg       = (out.selection.frame_gen_adapter == AdapterKind::NvidiaStreamline);
+    const bool sl_handles_nr       = streamline_.capabilities().neural_rendering &&
+        (out.selection.effective_upscaler == UpscalerBackend::DlssNeuralRender || streamline_.is_dlss_nr_requested());
 
-    if (sl_handles_denoiser || sl_handles_upscaler || sl_handles_fg) {
+    if (sl_handles_denoiser || sl_handles_upscaler || sl_handles_fg || sl_handles_nr) {
         RayTracingConfig sl_cfg = cfg;
         sl_cfg.denoiser  = sl_handles_denoiser ? out.selection.effective_denoiser : RtDenoiserBackend::Off;
         sl_cfg.upscaler  = sl_handles_upscaler ? out.selection.effective_upscaler : UpscalerBackend::Off;
@@ -215,11 +217,12 @@ UpscalerEvaluateResult UpscalerRegistry::evaluate(
 
         if (streamline_.evaluate(sl_cfg, inputs)) {
             out.any_vendor_pass_executed = true;
+            out.dlss_nr_executed = streamline_.last_dlss_nr_executed();
             if (sl_handles_denoiser) {
                 out.ai_denoiser_executed = true;
                 out.should_run_builtin_svgf = false;
             }
-            if (sl_handles_upscaler || sl_handles_denoiser) {
+            if (sl_handles_upscaler || sl_handles_denoiser || out.dlss_nr_executed) {
                 out.upscaler_executed = true;
             }
             if (sl_handles_fg && inputs.hudless_color != nullptr) {

@@ -26,6 +26,7 @@ struct UpscalerEvaluateResult {
     ActiveUpscalerSelection selection{};
     bool ai_denoiser_executed = false;
     bool upscaler_executed = false;
+    bool dlss_nr_executed = false;
     bool frame_gen_prepared = false;
     bool should_run_builtin_svgf = false; // Guaranteed false whenever ai_denoiser_executed is true
     bool any_vendor_pass_executed = false;

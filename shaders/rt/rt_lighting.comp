@@ -15,8 +15,9 @@
 //   3. 1-spp blue-noise rotated RTAO + 1-spp blue-noise rotated GI.
 //   4. Fast strided 16-light evaluation in shade_secondary_hit + O(1) emissive
 //      from g_tri_surfaces + direct sun shadow + hemisphere 2nd-bounce fill.
-//   5. Crisp hardware RT reflections for roughness <= 0.62 (0.78 for metals)
-//      and noise-free analytical Fresnel sky highlight for rough matte surfaces.
+//   5. Crisp hardware RT reflections for roughness <= 0.62 (0.78 for metals),
+//      crisp Fresnel glass reflections, and noise-free analytical Fresnel sky
+//      highlight for rough matte surfaces.
 // =============================================================================
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -663,7 +664,8 @@ bool eval_local_light_unshadowed(
     }
 
     float ls = eval_lightstyle(lt.lightstyle_index);
-    vec3 irr = lt.color_linear * (lt.intensity * ls * atten * ndl);
+    float dynamic_punch = (lt.light_type == RT_LIGHT_DYNAMIC_POINT) ? 1.45 : 1.0;
+    vec3 irr = lt.color_linear * (lt.intensity * ls * dynamic_punch * atten * ndl);
     if (luminance(irr) <= 1e-5) {
         return false;
     }
@@ -1079,9 +1081,10 @@ void main() {
     const float f0_max       = max(f0.r, max(f0.g, f0.b));
     const float time_sec     = u_frame.tone_nvg_params.z;
 
-    // Detect primary water surface on smooth dielectrics via short TLAS probe
+    // Detect primary water or glass surface on smooth dielectrics via short TLAS probe
     bool primary_is_water = false;
-    if (roughness <= 0.16 && f0_max <= 0.12 && mat_count > 0u) {
+    bool primary_is_glass = false;
+    if (roughness <= 0.22 && f0_max <= 0.18 && mat_count > 0u) {
         RtClosestHit probe = trace_closest_hit(world_pos + V * 1.5, -V, 0.01, 4.0);
         if (probe.hit && probe.inst_id == 0u && probe.prim_id < uint(g_tri_surfaces.items.length())) {
             uint mid = g_tri_surfaces.items[probe.prim_id].material_index;
@@ -1089,6 +1092,8 @@ void main() {
                 RtMaterialData pmat = b_materials.materials[mid];
                 primary_is_water = ((pmat.surface_flags & RT_MAT_FLAG_WATER) != 0u) ||
                                    (pmat.material_class == RT_MAT_CLASS_WATER);
+                primary_is_glass = ((pmat.surface_flags & RT_MAT_FLAG_GLASS) != 0u) ||
+                                   (pmat.material_class == RT_MAT_CLASS_GLASS);
             }
         }
     }
@@ -1281,21 +1286,22 @@ void main() {
     // -------------------------------------------------------------------------
     if ((flags & RT_FLAG_AO) != 0u) {
         const uint  kAoSamples = 1u;
-        const float ao_radius  = (u_frame.rt_tuning.x > 1.0) ? u_frame.rt_tuning.x : 48.0;
+        const float ao_radius  = (u_frame.rt_tuning.x > 1.0) ? u_frame.rt_tuning.x : 46.0;
         float ao_sum = 0.0;
         for (uint s = 0u; s < kAoSamples; ++s) {
             vec2 u = blue_noise_hemisphere_uv(tid, frame_idx, 1u + s);
             vec3 ao_dir = sample_cosine_hemisphere(u, N);
             ao_sum += trace_ao_ray(ray_origin, ao_dir, ray_tmin, ao_radius);
         }
-        ao_visibility = clamp(ao_sum / float(kAoSamples), 0.0, 1.0);
+        float rtao = clamp(ao_sum / float(kAoSamples), 0.0, 1.0);
+        ao_visibility = pow(rtao, 1.15);
     }
 
     // -------------------------------------------------------------------------
     // 3. 1-SPP Blue-Noise Rotated Colored Diffuse GI — Mode 2 Only
     // -------------------------------------------------------------------------
     if (rt_mode == RT_MODE_FULL_RELIGHT && (flags & RT_FLAG_GI) != 0u) {
-        const float gi_intensity = (u_frame.rt_tuning.z > 0.0) ? u_frame.rt_tuning.z : 1.0;
+        const float gi_intensity = ((u_frame.rt_tuning.z > 0.0) ? u_frame.rt_tuning.z : 1.0) * 1.28;
         const float gi_max_dist  = 2048.0;
         const uint  kGiSamples   = 1u;
 
@@ -1355,20 +1361,24 @@ void main() {
     }
 
     // -------------------------------------------------------------------------
-    // 5. Crisp Reflections: Hardware RT (<= 0.62 / 0.78 metals) + Analytical Rough
+    // 5. Crisp Reflections: Hardware RT (<= 0.62 / 0.78 metals / Glass) + Rough
     // -------------------------------------------------------------------------
     float refl_confidence = 0.0;
     if ((flags & RT_FLAG_REFLECTIONS) != 0u) {
         const bool  is_metal     = (f0_max > 0.25);
         const float rough_cutoff = is_metal ? 0.78 : 0.62;
-        const vec3  F_view       = fresnel_schlick_roughness(NdotV, f0, roughness);
+        const float eff_rough    = primary_is_glass ? min(roughness, 0.06) : roughness;
+        const vec3  eff_f0       = primary_is_glass ? max(f0, vec3(0.045)) : f0;
+        const vec3  F_view       = primary_is_glass
+            ? fresnel_schlick(NdotV, eff_f0)
+            : fresnel_schlick_roughness(NdotV, eff_f0, eff_rough);
 
-        if (roughness <= rough_cutoff) {
+        if (eff_rough <= rough_cutoff || primary_is_glass) {
             vec3 refl_dir;
-            if (roughness < 0.055) {
+            if (eff_rough < 0.055 || primary_is_glass) {
                 refl_dir = reflect(-V, N);
             } else {
-                vec3 H = sample_ggx_vndf(V, N, roughness, rng_next2(rng));
+                vec3 H = sample_ggx_vndf(V, N, eff_rough, rng_next2(rng));
                 refl_dir = reflect(-V, H);
                 if (dot(refl_dir, N) <= 1e-3) {
                     refl_dir = reflect(-V, N);
@@ -1380,10 +1390,11 @@ void main() {
                 refl_dir = safe_normalize(refl_dir + N * (0.06 - ndr), N);
             }
 
-            RtClosestHit refl_hit = trace_closest_hit(gi_refl_origin, refl_dir, gi_refl_tmin, z_far);
+            const float max_ray_dist = z_far;
+            RtClosestHit refl_hit = trace_closest_hit(gi_refl_origin, refl_dir, gi_refl_tmin, max_ray_dist);
             vec3 refl_rad = vec3(0.0);
             if (!refl_hit.hit) {
-                spec_hit_dist = 0.0;
+                spec_hit_dist = min(max_ray_dist, 4096.0);
                 refl_rad = eval_physical_sky(refl_dir, time_sec);
             } else {
                 spec_hit_dist = clamp(refl_hit.t, 0.0, FP16_MAX);
@@ -1401,16 +1412,19 @@ void main() {
                 );
             }
 
-            float rough_fade = 1.0 - smoothstep(rough_cutoff * 0.72, rough_cutoff, roughness);
+            float rough_fade = 1.0 - smoothstep(rough_cutoff * 0.72, rough_cutoff, eff_rough);
             if (is_metal) {
-                rough_fade = max(rough_fade, 0.55 * (1.0 - roughness * 0.85));
+                rough_fade = max(rough_fade, 0.55 * (1.0 - eff_rough * 0.85));
             }
-            if (primary_is_water) {
+            if (primary_is_water || primary_is_glass) {
                 rough_fade = 1.0;
             }
             vec3 weighted_refl = refl_rad * F_view * rough_fade;
+            if (primary_is_glass) {
+                weighted_refl *= 1.15;
+            }
 
-            float max_refl_lum = mix(36.0, 9.0, roughness);
+            float max_refl_lum = mix(36.0, 9.0, eff_rough);
             float refl_lum = luminance(weighted_refl);
             if (refl_lum > max_refl_lum) {
                 weighted_refl *= (max_refl_lum / refl_lum);
@@ -1418,13 +1432,13 @@ void main() {
 
             // Smooth analytical fill for the remaining (1 - rough_fade) blend tail
             vec3 refl_dir_ana = safe_normalize(reflect(-V, N), N);
-            vec3 ana_tail = eval_physical_sky(refl_dir_ana, time_sec) * F_view * (1.0 - roughness) * 0.16 * ao_visibility;
+            vec3 ana_tail = eval_physical_sky(refl_dir_ana, time_sec) * F_view * (1.0 - eff_rough) * 0.16 * ao_visibility;
             specular_rad += weighted_refl + ana_tail * (1.0 - rough_fade);
             refl_confidence = rough_fade;
         } else {
             // Rough matte surfaces (> rough_cutoff): zero-noise analytical Fresnel physical sky + ambient specular
             vec3 refl_dir_ana = safe_normalize(reflect(-V, N), N);
-            specular_rad += eval_physical_sky(refl_dir_ana, time_sec) * F_view * (1.0 - roughness) * 0.16 * ao_visibility;
+            specular_rad += eval_physical_sky(refl_dir_ana, time_sec) * F_view * (1.0 - eff_rough) * 0.16 * ao_visibility;
             refl_confidence = 0.0;
         }
     }

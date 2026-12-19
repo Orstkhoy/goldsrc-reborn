@@ -85,6 +85,15 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("r_upscaler_quality", "quality", "Upscaler quality preset (native|quality|balanced|performance|ultra_performance)", FCVAR_ARCHIVE);
     console_.register_cvar("r_frame_gen", "off", "Frame generation mode (off|auto|dlss_g|fsr_fg)", FCVAR_ARCHIVE);
     console_.register_cvar("r_reflex", "off", "NVIDIA Reflex low-latency mode (off|on|boost)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_dlss5", "0", "Enable DLSS 5 neural rendering (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_dlss5_intensity", "0.5", 0.0f, 1.0f, "DLSS 5 neural style intensity (0.0-1.0)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_dlss5_style", "0", 0.0f, 16.0f, "DLSS 5 neural style mode index", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_dlss5_preset", "0", 0.0f, 16.0f, "DLSS 5 neural preset index", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_dlss5_local_tone", "0.0", -1.0f, 1.0f, "DLSS 5 local tone adjustment (-1.0-1.0)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_dlss5_local_structure", "0.0", -1.0f, 1.0f, "DLSS 5 local structure adjustment (-1.0-1.0)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_dlss5_global_tone", "0.0", -1.0f, 1.0f, "DLSS 5 global tone adjustment (-1.0-1.0)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_dlss5_auto_mask", "1", "DLSS 5 automatic subject/skin masking (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_dlss5_skin_structure", "0.0", -1.0f, 1.0f, "DLSS 5 skin structure adjustment (-1.0-1.0)", FCVAR_ARCHIVE);
     console_.register_cvar("gl_vsync", "0", "Enable VSync (0 = Uncapped FPS, 1 = Locked to display refresh)", FCVAR_ARCHIVE);
     console_.register_cvar_bounded("fps_max", "0", 0.0f, 1000.0f, "Maximum framerate cap (0 = Uncapped, or >= 10 FPS)", FCVAR_ARCHIVE);
     console_.register_cvar("cl_showpos", "1", "Show live speed/FPS telemetry", FCVAR_ARCHIVE);

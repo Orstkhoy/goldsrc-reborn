@@ -439,6 +439,22 @@ PSOutput shade_gbuffer_common(VSOutput input, float4 tex_sample, bool is_viewmod
 )HLSL";
 
 inline constexpr const char* kRtGbufferHlslPart2 = R"HLSL(
+        // Per-pixel chroma-aware metallic/enamel masking: painted markings on industrial
+        // metal (red crosses, yellow hazard stripes, colored signage) become dielectric paint
+        // while neutral steel/aluminum stays true brushed metal.
+        float cmax = max(base_srgb.r, max(base_srgb.g, base_srgb.b));
+        float cmin = min(base_srgb.r, min(base_srgb.g, base_srgb.b));
+        float chroma_sat = (cmax > 1e-4) ? ((cmax - cmin) / cmax) : 0.0;
+        if (metallic > 0.15 && !is_viewmodel && !is_water && transp <= 0.05 && mat.material_class != 12u) {
+            if (chroma_sat > 0.18) {
+                float paint_w = smoothstep(0.18, 0.48, chroma_sat);
+                metallic *= (1.0 - 0.85 * paint_w);
+                roughness = lerp(roughness, 0.44, 0.65 * paint_w);
+                diffuse_albedo = (1.0 - metallic) * lin_albedo;
+                f0 = lerp(base_f0, lin_albedo, metallic);
+            }
+        }
+
         // Pack material class (0..13) or emissive intensity (16.0 + strength) losslessly in FP16 .w
         float packed_class_or_emissive = (mat.emissive_strength > 0.001)
             ? (16.0 + min(mat.emissive_strength, 2000.0))
