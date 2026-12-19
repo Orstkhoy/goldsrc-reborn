@@ -63,7 +63,19 @@ enum class MsgType : u8 {
     TeamSelect      = 12,
     Spectate        = 13,
     NpcSnapshot     = 14,
+    BotSnapshot     = 15,
     VoiceData       = 21
+};
+
+inline constexpr u8 kBotSlotBase = 16u; // Virtual slot IDs for replicated server bots (16..47)
+
+struct BotHitEvent {
+    i32 bot_id = -1;
+    u8 attacker_slot = 0;
+    f32 damage = 0.0f;
+    bool headshot = false;
+    u8 weapon_id = 0;
+    Vec3 hit_pos_g{};
 };
 
 using PacketType = MsgType;

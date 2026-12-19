@@ -33,7 +33,12 @@ void CsMatchSystem::step_bots(
     player_alive_ = player_alive;
 
     const f32 safe_dt = std::clamp(std::isfinite(dt) ? dt : 0.0f, 0.0f, 0.1f);
-    if (safe_dt <= 0.0f || bots_.empty()) {
+    if (safe_dt <= 0.0f) {
+        return;
+    }
+    step_dm_beams(safe_dt);
+    step_dm_projectiles(col, player_pos_g, player_alive, safe_dt, out_events);
+    if (bots_.empty()) {
         return;
     }
     const WorldSimulation* active_world_sim = (world_sim != nullptr) ? world_sim : world_sim_;
@@ -938,8 +943,10 @@ void CsMatchSystem::step_bots(
                                 if (clear) {
                                     if (deathmatch_ffa_) {
                                         bot.mp5_grenades = std::max(0, bot.mp5_grenades - 1);
+                                        spawn_dm_projectile(DmProjectileKind::M203Grenade, bot_eye, throw_dir, bot.id, bot.team, bot.name, &col);
+                                    } else {
+                                        throw_grenade(CsGrenade::Kind::HE, bot_eye, throw_dir, bot.team, bot.id, &col);
                                     }
-                                    throw_grenade(CsGrenade::Kind::HE, bot_eye, throw_dir, bot.team, bot.id, &col);
                                     bot.alt_fire_cooldown = 6.5f;
                                     bot.fire_cooldown = 0.75f;
                                     fired_this_tick = true;
@@ -1004,20 +1011,42 @@ void CsMatchSystem::step_bots(
                             }
                         }
 
-                        fire_bot_ballistic_shot(
-                            bot,
-                            bot_eye,
-                            cur_wstats,
-                            col,
-                            player_pos_g,
-                            player_team,
-                            player_alive,
-                            base_acc,
-                            alt_dmg_scale,
-                            alt_acc_scale,
-                            used_alt_fire,
-                            out_events
-                        );
+                        // HL1 DM physical projectiles: no frame-0 instant hitscan!
+                        const bool is_hl1_proj = deathmatch_ffa_ &&
+                            (bot.weapon_classname == "weapon_rpg" ||
+                             bot.weapon_classname == "weapon_crossbow" ||
+                             bot.weapon_classname == "weapon_handgrenade");
+                        if (is_hl1_proj) {
+                            const DmProjectileKind pk = (bot.weapon_classname == "weapon_rpg")
+                                ? DmProjectileKind::RpgRocket
+                                : ((bot.weapon_classname == "weapon_crossbow")
+                                       ? DmProjectileKind::CrossbowBolt
+                                       : DmProjectileKind::HandGrenade);
+                            const Vec3 fire_dir = math::normalize(to_enemy);
+                            spawn_dm_projectile(pk, bot_eye, fire_dir, bot.id, bot.team, bot.name, &col);
+                        } else {
+                            // HL1 DM visible Gauss/Egon energy beams
+                            const bool is_gauss = deathmatch_ffa_ && (bot.weapon_classname == "weapon_gauss");
+                            const bool is_egon = deathmatch_ffa_ && (bot.weapon_classname == "weapon_egon");
+                            if (is_gauss || is_egon) {
+                                emit_dm_beam(bot_eye, to_enemy, cur_wstats.max_range, is_egon,
+                                             is_gauss && used_alt_fire, bot.id, &col, out_events);
+                            }
+                            fire_bot_ballistic_shot(
+                                bot,
+                                bot_eye,
+                                cur_wstats,
+                                col,
+                                player_pos_g,
+                                player_team,
+                                player_alive,
+                                base_acc,
+                                alt_dmg_scale,
+                                alt_acc_scale,
+                                used_alt_fire,
+                                out_events
+                            );
+                        }
 
                         if (bot.clip <= 0) {
                             start_reload_or_fallback();
@@ -1193,7 +1222,8 @@ void CsMatchSystem::step_bots(
         // 3e. HL1 DM: Crossfire Bunker Rush & Blast-Door Button Priority, Item Timing & Satchel Traps
         if (deathmatch_ffa_) {
             step_bot_dm_tactics(
-                bot, has_enemy, coalition_member, best_scavenge_idx, best_scavenge_score,
+                bot, busy_with_objective, safe_dt, has_enemy, coalition_member,
+                best_scavenge_idx, best_scavenge_score,
                 chosen_utility_action_id, ai_targets, player_pos_g, player_alive, col, out_events
             );
         }

@@ -765,6 +765,8 @@ std::vector<std::string> CsMatchSystem::build_bot_debug_lines(int debug_level) c
 
 void CsMatchSystem::step_bot_dm_tactics(
     CsBot& bot,
+    bool& busy_with_objective,
+    f32 safe_dt,
     bool has_enemy,
     bool coalition_member,
     i32 best_scavenge_idx,
@@ -794,11 +796,30 @@ void CsMatchSystem::step_bot_dm_tactics(
         }
         if (br.should_press_button && vec_dist(bot.pos_g, br.target_pos_g) <= 84.0f) {
             dm_bunker_door_closed_ = true;
+            out_events.bot_use_positions_g.push_back(br.target_pos_g);
             push_sound(out_events, "buttons/button3.wav", br.target_pos_g, 0.9f, true);
         }
     } else {
+        // HL1 DM Wall Charger routing & +use channeling (func_healthcharger / func_recharge)
+        const i32 near_charger_idx = !has_enemy ? select_best_dm_charger_index(bot, 72.0f) : -1;
+        const i32 seek_charger_idx = (!has_enemy && near_charger_idx < 0)
+            ? select_best_dm_charger_index(bot, 768.0f)
+            : -1;
+        if (near_charger_idx >= 0 && step_bot_charger_use(bot, safe_dt, out_events)) {
+            bot.tactical_intent = BotTacticalIntent::Scavenging;
+            busy_with_objective = true;
+        } else if (seek_charger_idx >= 0 && !coalition_member) {
+            const auto& cst = dm_chargers_[static_cast<std::size_t>(seek_charger_idx)];
+            bot.tactical_intent = BotTacticalIntent::Scavenging;
+            if (vec_dist_xy(bot.goal_g, cst.use_pos_g) > 40.0f) {
+                assign_bot_goal(bot, cst.use_pos_g, false);
+                bot.goal_commit_timer = 2.0f;
+            }
+        } else {
+            bot.active_charger_entity_id = -1;
+        }
         // Live HL1 DM scavenging: actively route to needed ground weapons, ammo, medkits & HEV batteries
-        if (!has_enemy && best_scavenge_idx >= 0 && best_scavenge_score >= 0.28f &&
+        if (!has_enemy && !busy_with_objective && seek_charger_idx < 0 && best_scavenge_idx >= 0 && best_scavenge_score >= 0.28f &&
             (!coalition_member ||
              (dm_weapon_tier_score(select_best_dm_weapon(bot, 450.0f)) <= 0.36f &&
               vec_dist(bot.pos_g, dm_pickups_[static_cast<std::size_t>(best_scavenge_idx)].origin_g) <= 450.0f)) &&

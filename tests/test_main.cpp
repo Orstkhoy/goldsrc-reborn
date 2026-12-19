@@ -26,6 +26,7 @@ int main(int argc, char** argv) {
     }
     if (suite == "all" || suite == "ai_bots") {
         run_ai_bots_tests();
+        run_track4_tests();
     }
     if (suite != "all" && suite != "core_formats" && suite != "world_physics" &&
         suite != "multiplayer_ui" && suite != "ai_bots") {

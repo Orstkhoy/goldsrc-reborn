@@ -103,6 +103,7 @@ public:
     [[nodiscard]] std::vector<RemotePlayerRenderState> sample_remote_players(f64 now_seconds) const;
     // Full player list (including local player) for TAB Scoreboard
     [[nodiscard]] std::vector<PlayerNetState> active_players() const;
+    [[nodiscard]] const std::vector<PlayerNetState>& bot_states() const noexcept { return bot_states_; }
     [[nodiscard]] const PlayerNetState* local_player_state() const noexcept;
 
     [[nodiscard]] std::vector<ChatMessageEvent> take_chat_events();
@@ -183,6 +184,7 @@ private:
     std::vector<NetProjectileEvent> projectile_events_;
     std::vector<NpcNetState> npc_states_;
     bool has_npc_states_ = false;
+    std::vector<PlayerNetState> bot_states_;
     std::vector<std::string> rcon_replies_;
     std::vector<WorldEntityNetState> world_entity_states_;
     bool has_world_entity_states_ = false;

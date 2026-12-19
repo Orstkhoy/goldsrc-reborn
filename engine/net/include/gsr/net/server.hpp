@@ -88,6 +88,16 @@ public:
     void set_npc_states(std::vector<NpcNetState> states) {
         npc_states_ = std::move(states);
     }
+    void set_bot_states(std::vector<PlayerNetState> bots) {
+        bot_states_ = std::move(bots);
+        config_.bot_count = static_cast<u8>(std::min<std::size_t>(bot_states_.size(), 31u));
+    }
+    [[nodiscard]] const std::vector<PlayerNetState>& bot_states() const noexcept { return bot_states_; }
+    [[nodiscard]] std::vector<BotHitEvent> take_bot_hit_events() {
+        auto out = std::move(bot_hit_events_);
+        bot_hit_events_.clear();
+        return out;
+    }
     void set_voice_enabled(bool enabled) noexcept { config_.voice_enabled = enabled; }
     void set_alltalk(bool enabled) noexcept { config_.alltalk = enabled; }
     [[nodiscard]] bool voice_enabled() const noexcept { return config_.voice_enabled; }
@@ -220,6 +230,8 @@ private:
     u32 lan_window_count_ = 0;
     std::vector<WorldEntityNetState> world_entities_;
     std::vector<NpcNetState> npc_states_;
+    std::vector<PlayerNetState> bot_states_;
+    std::vector<BotHitEvent> bot_hit_events_;
 };
 
 } // namespace gsr::net
