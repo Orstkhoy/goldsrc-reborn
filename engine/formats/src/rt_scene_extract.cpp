@@ -227,38 +227,38 @@ PbrMaterialProfile classify_goldsrc_pbr_material(
 
     if (is_lava) {
         prof.material_class = PbrMaterialClass::Emissive;
-        prof.roughness = 0.22f;
+        prof.roughness = 0.28f;
         prof.metallic = 0.0f;
         prof.f0_rgb = {0.045f, 0.042f, 0.040f};
-        prof.emissive_rgb = {1.0f, 0.24f, 0.03f};
-        prof.emissive_strength = 12.5f;
+        prof.emissive_rgb = {1.0f, 0.26f, 0.04f};
+        prof.emissive_strength = 6.5f;
         prof.reactive_weight = std::max(prof.reactive_weight, 0.85f);
         prof.surface_flags |= kPbrFlagWater | kPbrFlagEmissive;
     } else if (is_water_tex || input.material_char == kCharTexSlosh) {
         prof.material_class = PbrMaterialClass::Water;
-        prof.roughness = 0.03f;
+        prof.roughness = 0.04f;
         prof.metallic = 0.0f;
         prof.f0_rgb = {0.03f, 0.035f, 0.04f};
         prof.reactive_weight = std::max(prof.reactive_weight, 0.75f);
         prof.transparency_weight = std::max(prof.transparency_weight, 0.65f);
         prof.surface_flags |= kPbrFlagWater | kPbrFlagTranslucent;
-        if (is_toxic_fluid) {
+        if (contains_any(low, {"slime", "nukage", "toxic", "radio", "ooze"})) {
             prof.emissive_rgb = contains_any(low, {"radio", "amber", "yel"})
-                ? Vec3{0.92f, 0.78f, 0.12f}
-                : Vec3{0.22f, 1.0f, 0.16f};
-            prof.emissive_strength = 6.5f;
+                ? Vec3{0.92f, 0.78f, 0.14f}
+                : Vec3{0.24f, 0.96f, 0.18f};
+            prof.emissive_strength = 3.6f;
             prof.reactive_weight = std::max(prof.reactive_weight, 0.82f);
             prof.surface_flags |= kPbrFlagEmissive;
         }
     } else if (is_chrome) {
         prof.material_class = PbrMaterialClass::Metal;
-        prof.roughness = 0.08f;
-        prof.metallic = 0.96f;
+        prof.roughness = 0.11f;
+        prof.metallic = 0.94f;
         prof.f0_rgb = {0.90f, 0.91f, 0.93f};
         prof.surface_flags |= kPbrFlagChrome | kPbrFlagMetal;
     } else if (is_glass_tex) {
         prof.material_class = PbrMaterialClass::Glass;
-        prof.roughness = 0.05f;
+        prof.roughness = 0.06f;
         prof.metallic = 0.0f;
         prof.f0_rgb = {0.06f, 0.065f, 0.07f};
         prof.surface_flags |= kPbrFlagGlass;
@@ -271,140 +271,138 @@ PbrMaterialProfile classify_goldsrc_pbr_material(
         }
     } else if (is_computer_kw) {
         prof.material_class = PbrMaterialClass::Computer;
-        prof.roughness = 0.18f;
-        prof.metallic = 0.25f;
-        prof.f0_rgb = {0.06f, 0.065f, 0.07f};
+        prof.roughness = 0.28f;
+        prof.metallic = 0.20f;
+        prof.f0_rgb = {0.055f, 0.058f, 0.062f};
     } else {
         switch (input.material_char) {
             case kCharTexMetal:
                 prof.material_class = PbrMaterialClass::Metal;
-                prof.roughness = 0.22f;
-                prof.metallic = 0.88f;
+                prof.roughness = contains_any(low, {"rust", "old", "worn", "dirty"}) ? 0.44f : 0.34f;
+                prof.metallic = contains_any(low, {"rust", "worn"}) ? 0.72f : 0.80f;
                 prof.f0_rgb = contains_any(low, {"brass", "copper", "bronze", "gold"})
-                    ? Vec3{0.88f, 0.68f, 0.42f}
-                    : Vec3{0.72f, 0.74f, 0.78f};
+                    ? Vec3{0.86f, 0.66f, 0.40f}
+                    : Vec3{0.70f, 0.72f, 0.76f};
                 prof.surface_flags |= kPbrFlagMetal;
                 break;
             case kCharTexVent:
                 prof.material_class = PbrMaterialClass::Vent;
-                prof.roughness = 0.26f;
-                prof.metallic = 0.85f;
-                prof.f0_rgb = {0.66f, 0.68f, 0.72f};
+                prof.roughness = 0.38f;
+                prof.metallic = 0.78f;
+                prof.f0_rgb = {0.64f, 0.66f, 0.70f};
                 prof.surface_flags |= kPbrFlagMetal;
                 break;
             case kCharTexGrate:
                 prof.material_class = PbrMaterialClass::Grate;
-                prof.roughness = 0.30f;
-                prof.metallic = 0.82f;
-                prof.f0_rgb = {0.62f, 0.64f, 0.68f};
+                prof.roughness = 0.42f;
+                prof.metallic = 0.76f;
+                prof.f0_rgb = {0.60f, 0.62f, 0.66f};
                 prof.surface_flags |= kPbrFlagMetal;
                 break;
             case kCharTexTile:
                 prof.material_class = PbrMaterialClass::Tile;
-                prof.roughness = 0.16f;
-                prof.metallic = 0.04f;
-                prof.f0_rgb = {0.055f, 0.055f, 0.055f};
+                prof.roughness = 0.34f;
+                prof.metallic = 0.02f;
+                prof.f0_rgb = {0.048f, 0.048f, 0.050f};
                 break;
             case kCharTexComputer:
                 prof.material_class = PbrMaterialClass::Computer;
-                prof.roughness = 0.18f;
-                prof.metallic = 0.25f;
-                prof.f0_rgb = {0.06f, 0.065f, 0.07f};
+                prof.roughness = 0.28f;
+                prof.metallic = 0.20f;
+                prof.f0_rgb = {0.055f, 0.058f, 0.062f};
                 break;
             case kCharTexWood:
                 prof.material_class = PbrMaterialClass::Wood;
-                prof.roughness = contains_any(low, {"polish", "varnish", "floor", "trim", "desk"}) ? 0.32f : 0.48f;
+                prof.roughness = contains_any(low, {"polish", "varnish", "desk"}) ? 0.46f : 0.62f;
                 prof.metallic = 0.0f;
-                prof.f0_rgb = {0.044f, 0.042f, 0.040f};
+                prof.f0_rgb = {0.042f, 0.040f, 0.038f};
                 break;
             case kCharTexDirt:
                 prof.material_class = PbrMaterialClass::Dirt;
-                prof.roughness = contains_any(low, {"mud", "wet", "swamp"}) ? 0.36f : 0.78f;
+                prof.roughness = contains_any(low, {"mud", "wet", "swamp"}) ? 0.44f : 0.86f;
                 prof.metallic = 0.0f;
-                prof.f0_rgb = {0.038f, 0.038f, 0.038f};
+                prof.f0_rgb = {0.036f, 0.036f, 0.036f};
                 break;
             case kCharTexSnow:
                 prof.material_class = PbrMaterialClass::Snow;
-                prof.roughness = contains_any(low, {"ice", "glacier", "slick"}) ? 0.12f : 0.32f;
+                prof.roughness = contains_any(low, {"ice", "glacier", "slick"}) ? 0.14f : 0.42f;
                 prof.metallic = 0.0f;
-                prof.f0_rgb = {0.048f, 0.050f, 0.054f};
+                prof.f0_rgb = {0.046f, 0.048f, 0.052f};
                 break;
             case kCharTexFlesh:
                 prof.material_class = PbrMaterialClass::Flesh;
-                prof.roughness = 0.52f;
+                prof.roughness = 0.56f;
                 prof.metallic = 0.0f;
-                prof.f0_rgb = {0.048f, 0.040f, 0.040f};
+                prof.f0_rgb = {0.046f, 0.038f, 0.038f};
                 break;
             case kCharTexConcrete:
             default: {
-                // Upgrade untyped GoldSrc textures via rich Black Mesa / Half-Life texture naming conventions
+                // Upgrade untyped GoldSrc textures via Half-Life texture naming conventions
                 if (contains_any(low, {"grate", "grid", "chainlink", "fence", "wiremesh"})) {
                     prof.material_class = PbrMaterialClass::Grate;
-                    prof.roughness = 0.30f;
-                    prof.metallic = 0.82f;
-                    prof.f0_rgb = {0.62f, 0.64f, 0.68f};
+                    prof.roughness = 0.42f;
+                    prof.metallic = 0.76f;
+                    prof.f0_rgb = {0.60f, 0.62f, 0.66f};
                     prof.surface_flags |= kPbrFlagMetal;
                 } else if (contains_any(low, {"vent", "duct", "louver", "shutter"})) {
                     prof.material_class = PbrMaterialClass::Vent;
-                    prof.roughness = 0.26f;
-                    prof.metallic = 0.85f;
-                    prof.f0_rgb = {0.66f, 0.68f, 0.72f};
+                    prof.roughness = 0.38f;
+                    prof.metallic = 0.78f;
+                    prof.f0_rgb = {0.64f, 0.66f, 0.70f};
                     prof.surface_flags |= kPbrFlagMetal;
                 } else if (contains_any(low, {"metal", "steel", "iron", "pipe", "door", "trim", "brass", "copper",
                                               "bronze", "alum", "plate", "girder", "beam", "barrel", "elev",
-                                              "hatch", "locker", "bolt", "rivet", "hull", " silo", "track"})) {
+                                              "hatch", "locker", "bolt", "rivet", "hull", "silo", "track"})) {
                     prof.material_class = PbrMaterialClass::Metal;
-                    prof.roughness = contains_any(low, {"rust", "old", "worn", "dirty"}) ? 0.34f : 0.22f;
-                    prof.metallic = contains_any(low, {"rust", "worn"}) ? 0.76f : 0.88f;
+                    prof.roughness = contains_any(low, {"rust", "old", "worn", "dirty"}) ? 0.44f : 0.34f;
+                    prof.metallic = contains_any(low, {"rust", "worn"}) ? 0.72f : 0.80f;
                     prof.f0_rgb = contains_any(low, {"brass", "copper", "bronze", "gold"})
-                        ? Vec3{0.88f, 0.68f, 0.42f}
-                        : Vec3{0.72f, 0.74f, 0.78f};
+                        ? Vec3{0.86f, 0.66f, 0.40f}
+                        : Vec3{0.70f, 0.72f, 0.76f};
                     prof.surface_flags |= kPbrFlagMetal;
-                } else if (contains_any(low, {"tile", "ceramic", "mosaic", "porcelain", "bath", "check"})) {
+                } else if (contains_any(low, {"tile", "ceramic", "mosaic", "porcelain", "bath", "check",
+                                              "marble", "granite", "terrazzo", "labfloor", "lab_flr", "linoleum"})) {
                     prof.material_class = PbrMaterialClass::Tile;
-                    prof.roughness = 0.16f;
-                    prof.metallic = 0.04f;
-                    prof.f0_rgb = {0.055f, 0.055f, 0.055f};
+                    prof.roughness = 0.34f;
+                    prof.metallic = 0.02f;
+                    prof.f0_rgb = {0.048f, 0.048f, 0.050f};
                 } else if (contains_any(low, {"wood", "plank", "crate", "board", "timber", "desk", "bench", "shelf", "cabinet"})) {
                     prof.material_class = PbrMaterialClass::Wood;
-                    prof.roughness = 0.48f;
+                    prof.roughness = 0.62f;
                     prof.metallic = 0.0f;
-                    prof.f0_rgb = {0.044f, 0.042f, 0.040f};
+                    prof.f0_rgb = {0.042f, 0.040f, 0.038f};
                 } else if (contains_any(low, {"dirt", "sand", "gravel", "grass", "mud", "soil", "earth", "moss", "turf"})) {
                     prof.material_class = PbrMaterialClass::Dirt;
-                    prof.roughness = contains_any(low, {"mud", "wet"}) ? 0.36f : 0.78f;
+                    prof.roughness = contains_any(low, {"mud", "wet"}) ? 0.44f : 0.86f;
                     prof.metallic = 0.0f;
-                    prof.f0_rgb = {0.038f, 0.038f, 0.038f};
+                    prof.f0_rgb = {0.036f, 0.036f, 0.036f};
                 } else if (contains_any(low, {"snow", "frost", "ice"})) {
                     prof.material_class = PbrMaterialClass::Snow;
-                    prof.roughness = contains_any(low, {"ice"}) ? 0.12f : 0.32f;
+                    prof.roughness = contains_any(low, {"ice"}) ? 0.14f : 0.42f;
                     prof.metallic = 0.0f;
-                    prof.f0_rgb = {0.048f, 0.050f, 0.054f};
+                    prof.f0_rgb = {0.046f, 0.048f, 0.052f};
                 } else if (contains_any(low, {"flesh", "meat", "gore", "organ", "blood"})) {
                     prof.material_class = PbrMaterialClass::Flesh;
-                    prof.roughness = 0.52f;
+                    prof.roughness = 0.56f;
                     prof.metallic = 0.0f;
-                    prof.f0_rgb = {0.048f, 0.040f, 0.040f};
+                    prof.f0_rgb = {0.046f, 0.038f, 0.038f};
                 } else if (is_window_kw) {
-                    // Opaque architectural brush windows / skylights get smooth glass specular + emissive interior/sky glow
+                    // Opaque architectural brush windows / skylights get smooth glass specular without false emissive bloom
                     prof.material_class = PbrMaterialClass::Glass;
-                    prof.roughness = 0.07f;
+                    prof.roughness = 0.08f;
                     prof.metallic = 0.0f;
-                    prof.f0_rgb = {0.06f, 0.065f, 0.07f};
+                    prof.f0_rgb = {0.055f, 0.060f, 0.065f};
                     prof.surface_flags |= kPbrFlagGlass;
+                } else if (contains_any(low, {"floor", "flr"})) {
+                    prof.material_class = PbrMaterialClass::Concrete;
+                    prof.metallic = 0.02f;
+                    prof.roughness = 0.36f;
+                    prof.f0_rgb = {0.048f, 0.048f, 0.050f};
                 } else {
                     prof.material_class = PbrMaterialClass::Concrete;
                     prof.metallic = 0.0f;
-                    if (contains_any(low, {"marble", "granite", "polish", "terrazzo", "epoxy", "gloss", "shiny", "lobby"})) {
-                        prof.roughness = 0.26f;
-                        prof.f0_rgb = {0.054f, 0.054f, 0.056f};
-                    } else if (contains_any(low, {"labfloor", "lab_flr", "linoleum", "hall", "floor", "flr", "smooth", "clean", "lab"})) {
-                        prof.roughness = 0.36f;
-                        prof.f0_rgb = {0.050f, 0.050f, 0.052f};
-                    } else {
-                        prof.roughness = 0.58f;
-                        prof.f0_rgb = {0.045f, 0.045f, 0.045f};
-                    }
+                    prof.roughness = 0.74f;
+                    prof.f0_rgb = {0.042f, 0.042f, 0.042f};
                 }
                 break;
             }
@@ -422,12 +420,11 @@ PbrMaterialProfile classify_goldsrc_pbr_material(
         prof.transparency_weight = std::max(prof.transparency_weight, 0.80f);
     }
 
-    // Emissive surface detection: explicit lights.rad first, then physical GoldSrc emissive heuristics
+    // Emissive surface detection: explicit lights.rad first, then strict physical emissive heuristics
     if (rad_table != nullptr) {
         if (const auto* rad = rad_table->find(low)) {
             prof.emissive_rgb = rad->color_linear;
-            // Boost lights.rad entries into SEUS-PTGI / RTX linear HDR range while preserving dim trims
-            prof.emissive_strength = std::clamp(rad->strength * 2.15f, 0.35f, 32.0f);
+            prof.emissive_strength = std::clamp(rad->strength * 2.1f, 0.35f, 6.0f);
             prof.reactive_weight = std::max(prof.reactive_weight, 0.80f);
             prof.surface_flags |= kPbrFlagEmissive;
         }
@@ -441,88 +438,66 @@ PbrMaterialProfile classify_goldsrc_pbr_material(
             (!low.empty() && low[0] == '~') ||
             (low.size() > 2u && low[0] == '+' && low[2] == '~');
 
-        auto pick_emissive_tint = [&](Vec3 default_tint) noexcept -> Vec3 {
+        auto pick_lamp_tint = [&](Vec3 default_tint) noexcept -> Vec3 {
             if (contains_any(low, {"red", "emer", "alarm", "warn_r", "stop", "danger", "laser"})) {
-                return {1.0f, 0.12f, 0.06f};
+                return {1.0f, 0.16f, 0.08f};
             }
-            if (contains_any(low, {"green", "grn", "rad", "bio", "safe", "go"})) {
-                return {0.18f, 1.0f, 0.30f};
+            if (contains_any(low, {"green", "grn", "bio", "safe", "go"})) {
+                return {0.22f, 0.94f, 0.32f};
             }
-            if (contains_any(low, {"blue", "blu", "cyan", "cool", "ice", "cryo"})) {
-                return {0.34f, 0.76f, 1.0f};
+            if (contains_any(low, {"amber", "orange", "yel", "gold", "warm", "sodium"})) {
+                return {1.0f, 0.78f, 0.42f};
             }
-            if (contains_any(low, {"amber", "orange", "yel", "gold", "warm", "sodium", "warn"})) {
-                return {1.0f, 0.72f, 0.26f};
-            }
-            if (contains_any(low, {"purple", "violet", "mag", "pink", "xen"})) {
-                return {0.86f, 0.32f, 1.0f};
-            }
-            if (contains_any(low, {"fluor", "day", "white", "clean", "lab"})) {
-                return {0.92f, 0.96f, 1.0f};
+            if (contains_any(low, {"fluor", "day", "white", "clean"})) {
+                return {0.96f, 0.97f, 0.98f};
             }
             return default_tint;
         };
 
-        if (contains_any(low, {"plasma", "reactor", "core", "portal", "teleport", "arc", "beam"})) {
-            prof.emissive_rgb = pick_emissive_tint({0.34f, 0.80f, 1.0f});
-            prof.emissive_strength = 13.5f;
-            prof.reactive_weight = std::max(prof.reactive_weight, 0.85f);
-            prof.surface_flags |= kPbrFlagEmissive;
-        } else if (contains_any(low, {"laser"})) {
-            prof.emissive_rgb = pick_emissive_tint({1.0f, 0.10f, 0.06f});
-            prof.emissive_strength = 13.0f;
+        if (contains_any(low, {"plasma", "laser"})) {
+            prof.emissive_rgb = contains_any(low, {"laser"})
+                ? Vec3{1.0f, 0.14f, 0.08f}
+                : Vec3{0.42f, 0.82f, 0.98f};
+            prof.emissive_strength = 5.4f;
             prof.reactive_weight = std::max(prof.reactive_weight, 0.85f);
             prof.surface_flags |= kPbrFlagEmissive;
         } else if (contains_any(low, {"neon"})) {
-            prof.emissive_rgb = pick_emissive_tint({0.30f, 0.82f, 1.0f});
-            prof.emissive_strength = 11.0f;
+            prof.emissive_rgb = pick_lamp_tint({0.92f, 0.94f, 0.98f});
+            prof.emissive_strength = 4.6f;
             prof.reactive_weight = std::max(prof.reactive_weight, 0.82f);
             prof.surface_flags |= kPbrFlagEmissive;
         } else if (tilde_emissive) {
-            prof.emissive_rgb = pick_emissive_tint({1.0f, 0.91f, 0.76f});
-            prof.emissive_strength = 9.2f;
+            prof.emissive_rgb = pick_lamp_tint({1.0f, 0.90f, 0.74f});
+            prof.emissive_strength = 4.4f;
             prof.reactive_weight = std::max(prof.reactive_weight, 0.82f);
             prof.surface_flags |= kPbrFlagEmissive;
-        } else if (starts_with_any(stem, {"light", "lamp", "fluor", "bulb", "lite", "beacon", "alarm", "exit", "led"}) ||
-                   contains_any(low, {"light", "lamp", "fluor", "bulb", "ceiling_l", "sconce", "lantern", "fixture"})) {
-            Vec3 default_lamp{1.0f, 0.92f, 0.78f};
-            f32 strength = 8.4f;
-            if (contains_any(low, {"alarm", "beacon", "siren", "strobe"})) {
-                default_lamp = {1.0f, 0.14f, 0.06f};
-                strength = 10.0f;
+        } else if (starts_with_any(stem, {"light", "lamp", "fluor", "exit", "alarm", "beacon"}) ||
+                   contains_any(low, {"light", "lamp", "fluor", "exit", "alarm", "beacon"})) {
+            Vec3 default_lamp{1.0f, 0.90f, 0.74f};
+            f32 strength = 4.2f;
+            if (contains_any(low, {"alarm", "beacon"})) {
+                default_lamp = {1.0f, 0.16f, 0.08f};
+                strength = 4.8f;
             } else if (contains_any(low, {"exit"})) {
-                default_lamp = contains_any(low, {"grn", "green"}) ? Vec3{0.18f, 1.0f, 0.30f} : Vec3{1.0f, 0.14f, 0.08f};
-                strength = 7.2f;
-            } else if (contains_any(low, {"led"})) {
-                default_lamp = {0.26f, 0.95f, 0.44f};
-                strength = 6.0f;
+                default_lamp = contains_any(low, {"grn", "green"}) ? Vec3{0.22f, 0.96f, 0.34f} : Vec3{1.0f, 0.18f, 0.10f};
+                strength = 3.6f;
             } else if (contains_any(low, {"fluor"})) {
-                default_lamp = {0.92f, 0.97f, 1.0f};
-                strength = 9.5f;
+                default_lamp = {0.95f, 0.97f, 1.0f};
+                strength = 4.6f;
             }
-            prof.emissive_rgb = pick_emissive_tint(default_lamp);
+            prof.emissive_rgb = pick_lamp_tint(default_lamp);
             prof.emissive_strength = strength;
             prof.reactive_weight = std::max(prof.reactive_weight, 0.80f);
             prof.surface_flags |= kPbrFlagEmissive;
-        } else if (is_window_kw) {
-            prof.emissive_rgb = contains_any(low, {"sky", "day", "cool", "blue"})
-                ? Vec3{0.80f, 0.90f, 1.0f}
-                : Vec3{1.0f, 0.88f, 0.68f};
-            prof.emissive_strength = 6.2f;
-            prof.surface_flags |= kPbrFlagEmissive;
-        } else if (starts_with_any(stem, {"sign"}) || contains_any(low, {"_sign", "sign_lit", "marquee"})) {
-            prof.emissive_rgb = pick_emissive_tint({1.0f, 0.92f, 0.76f});
-            prof.emissive_strength = 5.0f;
-            prof.surface_flags |= kPbrFlagEmissive;
-        } else if (prof.material_class == PbrMaterialClass::Computer || is_computer_kw) {
-            Vec3 crt_glow{0.28f, 0.82f, 1.0f};
+        } else if (contains_any(low, {"monitor", "screen", "crt"})) {
+            Vec3 crt_glow{0.46f, 0.78f, 0.88f};
             if (contains_any(low, {"amber", "orange", "yel", "warn"})) {
-                crt_glow = {1.0f, 0.68f, 0.18f};
+                crt_glow = {0.95f, 0.72f, 0.30f};
             } else if (contains_any(low, {"green", "grn", "oscil", "radar"})) {
-                crt_glow = {0.22f, 0.96f, 0.42f};
+                crt_glow = {0.30f, 0.88f, 0.44f};
             }
             prof.emissive_rgb = crt_glow;
-            prof.emissive_strength = 4.6f;
+            prof.emissive_strength = 1.65f;
             prof.reactive_weight = std::max(prof.reactive_weight, 0.75f);
             prof.surface_flags |= kPbrFlagEmissive;
         }
@@ -599,8 +574,8 @@ ExtractedBspLighting extract_bsp_rt_lighting(
                 to_sun_y = normalize_safe(to_sun_y, {0.35f, 0.85f, 0.38f});
             }
 
-            // Blazing golden HDR irradiance (~9.6..14.4 linear HDR for typical br=200..300)
-            const f32 sun_intensity = std::clamp(sun_br * 0.048f, 3.5f, 22.0f);
+            // Warm vivid outdoor sun HDR irradiance (~6.5..10.5 linear HDR for typical br=180..275)
+            const f32 sun_intensity = std::clamp(sun_br * 0.038f, 4.5f, 13.5f);
             out.has_sun_light = true;
             out.sun_direction_yup = to_sun_y;
             out.sun_color_linear = {
@@ -609,22 +584,22 @@ ExtractedBspLighting extract_bsp_rt_lighting(
                 sun_lin.z * sun_intensity
             };
 
-            const f32 sky_k = std::clamp(sun_intensity / 11.0f, 0.70f, 1.35f);
+            const f32 sky_k = std::clamp(sun_intensity / 8.5f, 0.75f, 1.25f);
             const Vec3 cool_sky_default{
-                std::clamp((0.18f + 0.08f * sun_lin.x) * sky_k, 0.20f, 0.40f),
-                std::clamp((0.27f + 0.10f * sun_lin.y) * sky_k, 0.28f, 0.52f),
-                std::clamp((0.44f + 0.12f * sun_lin.z) * sky_k, 0.42f, 0.72f)
+                std::clamp((0.15f + 0.06f * sun_lin.x) * sky_k, 0.14f, 0.28f),
+                std::clamp((0.23f + 0.07f * sun_lin.y) * sky_k, 0.20f, 0.38f),
+                std::clamp((0.36f + 0.08f * sun_lin.z) * sky_k, 0.30f, 0.54f)
             };
 
             if (const auto amb_it = ent.kv.find("_ambient"); amb_it != ent.kv.end()) {
                 Vec3 amb_lin{};
                 f32 amb_br = 60.0f;
                 if (parse_light_kv(amb_it->second, amb_lin, amb_br)) {
-                    const f32 amb_scale = std::clamp(amb_br / 120.0f, 0.18f, 1.20f);
+                    const f32 amb_scale = std::clamp(amb_br / 140.0f, 0.16f, 1.00f);
                     out.sky_ambient_linear = {
-                        std::clamp(0.55f * (amb_lin.x * amb_scale) + 0.45f * cool_sky_default.x, 0.18f, 0.55f),
-                        std::clamp(0.55f * (amb_lin.y * amb_scale) + 0.45f * cool_sky_default.y, 0.24f, 0.65f),
-                        std::clamp(0.55f * (amb_lin.z * amb_scale) + 0.45f * cool_sky_default.z, 0.34f, 0.80f)
+                        std::clamp(0.45f * (amb_lin.x * amb_scale) + 0.55f * cool_sky_default.x, 0.14f, 0.28f),
+                        std::clamp(0.45f * (amb_lin.y * amb_scale) + 0.55f * cool_sky_default.y, 0.20f, 0.38f),
+                        std::clamp(0.45f * (amb_lin.z * amb_scale) + 0.55f * cool_sky_default.z, 0.30f, 0.54f)
                     };
                 } else {
                     out.sky_ambient_linear = cool_sky_default;
@@ -683,7 +658,8 @@ ExtractedBspLighting extract_bsp_rt_lighting(
         ExtractedBspLight lt{};
         lt.position_yup = goldsrc_to_yup_vec(g_org);
         lt.color_linear = lin_rgb;
-        lt.intensity = std::clamp((brightness / 100.0f) * (is_spot ? 2.65f : 2.40f), 0.35f, 72.0f);
+        // Calibrated indoor intensity (~0.38x): natural realistic room illumination without blown-out white floors
+        lt.intensity = std::clamp((brightness / 100.0f) * (is_spot ? 1.00f : 0.88f), 0.14f, 24.0f);
         lt.range = is_spot
             ? std::clamp(180.0f + std::sqrt(brightness) * 28.0f, 300.0f, 820.0f)
             : std::clamp(120.0f + std::sqrt(brightness) * 22.0f, 220.0f, 680.0f);
@@ -747,7 +723,7 @@ ExtractedBspLighting extract_bsp_rt_lighting(
         explicit_lights.push_back(lt);
     }
 
-    // Sky fallback sun vs moody indoor ambient when map has no explicit light_environment
+    // Sky fallback sun vs neutral indoor ambient when map has no explicit light_environment
     if (!out.has_sun_light) {
         bool has_sky_batches = false;
         for (const auto& b : mesh.batches) {
@@ -760,21 +736,21 @@ ExtractedBspLighting extract_bsp_rt_lighting(
             const Vec3 fallback_dir = normalize_safe({0.42f, 0.78f, 0.46f}, {0.42f, 0.78f, 0.46f});
             out.has_sun_light = true;
             out.sun_direction_yup = fallback_dir;
-            out.sun_color_linear = {10.5f, 8.2f, 5.4f};
-            out.sky_ambient_linear = {0.22f, 0.34f, 0.56f};
+            out.sun_color_linear = {8.8f, 7.0f, 4.6f};
+            out.sky_ambient_linear = {0.18f, 0.28f, 0.44f};
 
             ExtractedBspLight sun{};
             sun.kind = ExtractedLightKind::DirectionalSun;
             sun.direction_yup = fallback_dir;
-            sun.color_linear = {1.0f, 8.2f / 10.5f, 5.4f / 10.5f};
-            sun.intensity = 10.5f;
+            sun.color_linear = {1.0f, 7.0f / 8.8f, 4.6f / 8.8f};
+            sun.intensity = 8.8f;
             sun.radius = 0.028f;
             sun.range = 0.0f;
             sun.lightstyle_index = 0u;
             explicit_lights.push_back(sun);
         } else {
-            // Purely indoor facility: deep moody slate ambient so physical lamps, emissives & flashlight pop
-            out.sky_ambient_linear = {0.055f, 0.072f, 0.10f};
+            // Purely indoor facility: neutral dark-slate ambient (zero blue/purple tint)
+            out.sky_ambient_linear = {0.035f, 0.040f, 0.046f};
         }
     }
 
@@ -899,8 +875,8 @@ ExtractedBspLighting extract_bsp_rt_lighting(
         lt.direction_yup = n;
         lt.radius = equiv_r;
         lt.color_linear = cl.color_linear;
-        lt.intensity = std::clamp(cl.max_strength * std::sqrt(cl.total_area) * 0.14f, 0.65f, 38.0f);
-        lt.range = std::clamp(equiv_r * 10.0f + cl.max_strength * 28.0f, 220.0f, 680.0f);
+        lt.intensity = std::clamp(cl.max_strength * std::sqrt(cl.total_area) * 0.053f, 0.25f, 14.0f);
+        lt.range = std::clamp(equiv_r * 10.0f + cl.max_strength * 24.0f, 220.0f, 640.0f);
         lt.cos_inner_cone = 0.10f; // Hemispherical emitter
         lt.cos_outer_cone = 0.0f;
         lt.lightstyle_index = 0u;

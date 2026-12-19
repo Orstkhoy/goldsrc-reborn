@@ -176,6 +176,10 @@ layout(set = 0, binding = 14, std430) readonly buffer RtTriangleSurfaceBuffer {
 // -----------------------------------------------------------------------------
 // Math, Unpacking, RNG & Sampling Utilities
 // -----------------------------------------------------------------------------
+bool has_directional_sun() {
+    return u_frame.sun_dir_intensity.w > 0.5;
+}
+
 float luminance(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
@@ -404,14 +408,15 @@ float cloud_fbm(vec2 p) {
 }
 
 // Physical Rayleigh + Mie atmospheric sky + blazing sun disk + animated clouds
+// Indoor/underground maps without a directional sun return neutral moody indoor ambient.
 vec3 eval_physical_sky(vec3 dir_yup, float time_sec) {
+    if (!has_directional_sun()) {
+        return max(u_frame.sky_ambient_exposure.rgb, vec3(0.0));
+    }
+
     vec3 d = safe_normalize(dir_yup, vec3(0.0, 1.0, 0.0));
-    vec3 sun_dir = (u_frame.sun_dir_intensity.w > 0.5)
-        ? safe_normalize(u_frame.sun_dir_intensity.xyz, vec3(0.35, 0.85, 0.38))
-        : vec3(0.35, 0.85, 0.38);
-    vec3 sun_col = (u_frame.sun_dir_intensity.w > 0.5)
-        ? max(u_frame.sun_color_angular.rgb, vec3(0.25))
-        : max(u_frame.sky_ambient_exposure.rgb * 2.5, vec3(0.45, 0.42, 0.38));
+    vec3 sun_dir = safe_normalize(u_frame.sun_dir_intensity.xyz, vec3(0.35, 0.85, 0.38));
+    vec3 sun_col = max(u_frame.sun_color_angular.rgb, vec3(0.25));
 
     float mu = dot(d, sun_dir);
     float elev = clamp(d.y, 0.0, 1.0);
@@ -459,13 +464,11 @@ vec3 eval_physical_sky(vec3 dir_yup, float time_sec) {
     }
 
     // Blazing HDR sun disk (limb-darkened)
-    if (u_frame.sun_dir_intensity.w > 0.5) {
-        float sun_ang = clamp(u_frame.sun_color_angular.w, 0.009, 0.075);
-        float cos_disk = cos(sun_ang);
-        float disk = smoothstep(cos_disk - 0.0018, cos_disk + 0.0004, mu);
-        float corona = pow(max(mu, 0.0), 192.0) * 2.2;
-        sky += sun_col * (disk * 42.0 + corona);
-    }
+    float sun_ang = clamp(u_frame.sun_color_angular.w, 0.009, 0.075);
+    float cos_disk = cos(sun_ang);
+    float disk = smoothstep(cos_disk - 0.0018, cos_disk + 0.0004, mu);
+    float corona = pow(max(mu, 0.0), 192.0) * 2.2;
+    sky += sun_col * (disk * 42.0 + corona);
 
     // Darken lower hemisphere for downward-pointing bounce/reflection rays
     if (d.y < 0.0) {
@@ -633,12 +636,13 @@ bool eval_local_light_unshadowed(
         return false;
     }
 
-    // GoldSrc-calibrated physically smooth distance attenuation
+    // GoldSrc-calibrated physically smooth distance attenuation (natural indoor falloff)
+    const float kGoldSrcLightRefDistSq = 9600.0;
     float norm_d = dist / range;
     float window_atten = max(0.0, 1.0 - norm_d * norm_d);
     window_atten *= window_atten;
     float r_soft = max(lt.radius, 6.0);
-    float inv_sq = (96.0 * 96.0) / (dist_sq + r_soft * r_soft + 2048.0);
+    float inv_sq = kGoldSrcLightRefDistSq / (dist_sq + r_soft * r_soft + 2048.0);
     float atten = inv_sq * window_atten;
 
     // Spotlight & AreaEmissive emitter hemisphere/cone weighting
@@ -784,15 +788,15 @@ vec3 eval_bounce_direct_lighting(
     vec3 sky_fill    = u_frame.sky_ambient_exposure.rgb * 1.00;
     vec3 direct_irr  = mix(ground_fill, sky_fill, clamp(hit_n.y * 0.5 + 0.5, 0.0, 1.0));
 
-    if (u_frame.sun_dir_intensity.w > 0.5) {
+    if (has_directional_sun()) {
         vec3 sun_dir = safe_normalize(u_frame.sun_dir_intensity.xyz, vec3(0.35, 0.85, 0.38));
         float ndl = max(dot(hit_n, sun_dir), 0.0);
         if (ndl > 0.0) {
             float vis = 1.0;
             if (trace_sun_shadow && (flags & RT_FLAG_SHADOWS) != 0u) {
-                vis = trace_visibility_ray(hit_pos + hit_n * 0.30, sun_dir, 0.05, 8192.0);
+                vis = trace_visibility_ray(hit_pos + hit_n * 0.35, sun_dir, 0.25, 8192.0);
             }
-            direct_irr += u_frame.sun_color_angular.rgb * (ndl * vis);
+            direct_irr += u_frame.sun_color_angular.rgb * (1.85 * ndl * vis);
         }
     }
 
@@ -852,6 +856,9 @@ vec3 shade_secondary_hit(
 ) {
     HitSurface surf = resolve_hit_surface(ray_origin, ray_dir, hit, rt_mode, flags);
     if (surf.is_sky) {
+        if (!has_directional_sun()) {
+            return max(u_frame.sky_ambient_exposure.rgb, vec3(0.0));
+        }
         return eval_physical_sky(ray_dir, time_sec);
     }
 
@@ -886,10 +893,14 @@ vec3 shade_secondary_hit(
     // Lightweight hemisphere 2nd-bounce sky/ground fill
     vec3 second_bounce_irr = vec3(0.0);
     if (allow_second_bounce) {
-        vec3 bounce2_dir = sample_cosine_hemisphere(rng_next2(rng), surf.normal);
-        vec3 sky_fill = eval_physical_sky(bounce2_dir, time_sec) * 0.25;
-        vec3 ground_fill = u_frame.sky_ambient_exposure.rgb * 0.20;
-        second_bounce_irr = mix(ground_fill, sky_fill, clamp(bounce2_dir.y * 0.5 + 0.5, 0.0, 1.0));
+        if (!has_directional_sun()) {
+            second_bounce_irr = max(u_frame.sky_ambient_exposure.rgb, vec3(0.0)) * 0.25;
+        } else {
+            vec3 bounce2_dir = sample_cosine_hemisphere(rng_next2(rng), surf.normal);
+            vec3 sky_fill = eval_physical_sky(bounce2_dir, time_sec) * 0.25;
+            vec3 ground_fill = u_frame.sky_ambient_exposure.rgb * 0.20;
+            second_bounce_irr = mix(ground_fill, sky_fill, clamp(bounce2_dir.y * 0.5 + 0.5, 0.0, 1.0));
+        }
     }
 
     vec3 radiance = surf.albedo * (direct_irr + second_bounce_irr) + surf.emissive;
@@ -921,7 +932,7 @@ vec3 eval_volumetric_shafts(
     }
 
     const bool shadows_enabled = (flags & RT_FLAG_SHADOWS) != 0u;
-    const bool has_sun = (u_frame.sun_dir_intensity.w > 0.5) && shadows_enabled;
+    const bool has_sun = has_directional_sun() && shadows_enabled;
 
     // On sky pixels, only run sun shafts (3 rays total, ZERO light reads!)
     uint fl_idx = 0xFFFFFFFFu;
@@ -948,6 +959,7 @@ vec3 eval_volumetric_shafts(
 
     const vec3 sun_dir = safe_normalize(u_frame.sun_dir_intensity.xyz, vec3(0.35, 0.85, 0.38));
     const float sun_phase = hg_phase(dot(march_dir, sun_dir), 0.72);
+    const float kGoldSrcLightRefDistSq = 9600.0;
 
     vec3 in_scatter = vec3(0.0);
     for (uint s = 0u; s < kVolSteps; ++s) {
@@ -978,7 +990,7 @@ vec3 eval_volumetric_shafts(
                 if (cone > 1e-3) {
                     float norm_d = dist / range;
                     float win = max(0.0, 1.0 - norm_d * norm_d);
-                    float atten = ((96.0 * 96.0) / (dist_sq + 2048.0)) * (win * win) * (cone * cone);
+                    float atten = (kGoldSrcLightRefDistSq / (dist_sq + 2048.0)) * (win * win) * (cone * cone);
                     float ls = eval_lightstyle(lt.lightstyle_index);
                     float phase = hg_phase(dot(march_dir, l_dir), 0.72);
 
@@ -1087,9 +1099,13 @@ void main() {
     const float NdotV = max(dot(N, V), 1e-4);
 
     // Scale-adaptive normal bias prevents self-intersection on large GoldSrc BSP brushes
-    const float origin_bias = max(0.08, linear_depth * 0.0005);
-    const vec3  ray_origin  = world_pos + N * origin_bias;
-    const float ray_tmin    = 0.02;
+    const float origin_bias    = max(0.08, linear_depth * 0.0005);
+    const vec3  ray_origin     = world_pos + N * origin_bias;
+    const float ray_tmin       = 0.02;
+
+    const float gi_refl_bias   = max(0.35, linear_depth * 0.0012);
+    const vec3  gi_refl_origin = world_pos + N * gi_refl_bias;
+    const float gi_refl_tmin   = 0.25;
 
     uint rng = rng_init(tid, frame_idx, 1u);
 
@@ -1134,7 +1150,7 @@ void main() {
     } else if (rt_mode == RT_MODE_FULL_RELIGHT) {
         // MODE 2 (FULL RELIGHT):
         // (a) Directional Sun (light_environment) — deterministic soft shadow ray
-        if (u_frame.sun_dir_intensity.w > 0.5) {
+        if (has_directional_sun()) {
             vec3 sun_dir = safe_normalize(u_frame.sun_dir_intensity.xyz, vec3(0.35, 0.85, 0.38));
             float ndl = dot(N, sun_dir);
             if (ndl > 1e-4) {
@@ -1145,7 +1161,7 @@ void main() {
                     vis = trace_visibility_ray(ray_origin, shadow_dir, ray_tmin, z_far);
                 }
                 if (vis > 0.0) {
-                    vec3 sun_irr = u_frame.sun_color_angular.rgb * (ndl * vis);
+                    vec3 sun_irr = u_frame.sun_color_angular.rgb * (1.85 * ndl * vis);
                     diffuse_irrad += sun_irr;
                     specular_rad  += sun_irr * eval_ggx_specular(N, V, sun_dir, f0, roughness);
                 }
@@ -1232,11 +1248,11 @@ void main() {
             }
         }
 
-        // Gentle unshadowed residual fill from 4th+ dim lights, capped at 0.15 * total_top
+        // Gentle unshadowed residual fill from 4th+ dim lights, capped at 0.06 * total_top
         float top_lum = luminance(top_irr[0] + top_irr[1] + top_irr[2]);
         float res_lum = luminance(residual_fill);
-        if (top_lum > 1e-6 && res_lum > 0.15 * top_lum) {
-            residual_fill *= (0.15 * top_lum) / res_lum;
+        if (top_lum > 1e-6 && res_lum > 0.06 * top_lum) {
+            residual_fill *= (0.06 * top_lum) / res_lum;
         }
         if (top_lum > 1e-6) {
             diffuse_irrad += residual_fill;
@@ -1288,13 +1304,13 @@ void main() {
             vec2 u = blue_noise_hemisphere_uv(tid, frame_idx, 7u + s);
             vec3 gi_dir = sample_cosine_hemisphere(u, N);
 
-            RtClosestHit gi_hit = trace_closest_hit(ray_origin, gi_dir, ray_tmin, gi_max_dist);
+            RtClosestHit gi_hit = trace_closest_hit(gi_refl_origin, gi_dir, gi_refl_tmin, gi_max_dist);
             vec3 bounce_rad = vec3(0.0);
             if (!gi_hit.hit) {
                 bounce_rad = eval_physical_sky(gi_dir, time_sec);
             } else {
                 bounce_rad = shade_secondary_hit(
-                    ray_origin, gi_dir, gi_hit, rt_mode, flags, light_count, true, time_sec, rng, true
+                    gi_refl_origin, gi_dir, gi_hit, rt_mode, flags, light_count, true, time_sec, rng, true
                 );
             }
 
@@ -1359,8 +1375,12 @@ void main() {
                 }
             }
             refl_dir = safe_normalize(refl_dir, N);
+            float ndr = dot(refl_dir, N);
+            if (ndr < 0.06) {
+                refl_dir = safe_normalize(refl_dir + N * (0.06 - ndr), N);
+            }
 
-            RtClosestHit refl_hit = trace_closest_hit(ray_origin, refl_dir, ray_tmin, z_far);
+            RtClosestHit refl_hit = trace_closest_hit(gi_refl_origin, refl_dir, gi_refl_tmin, z_far);
             vec3 refl_rad = vec3(0.0);
             if (!refl_hit.hit) {
                 spec_hit_dist = 0.0;
@@ -1368,7 +1388,7 @@ void main() {
             } else {
                 spec_hit_dist = clamp(refl_hit.t, 0.0, FP16_MAX);
                 refl_rad = shade_secondary_hit(
-                    ray_origin,
+                    gi_refl_origin,
                     refl_dir,
                     refl_hit,
                     rt_mode,
@@ -1397,13 +1417,14 @@ void main() {
             }
 
             // Smooth analytical fill for the remaining (1 - rough_fade) blend tail
-            vec3 ana_tail = eval_physical_sky(reflect(-V, N), time_sec) * F_view * (1.0 - roughness) * 0.45 * ao_visibility;
+            vec3 refl_dir_ana = safe_normalize(reflect(-V, N), N);
+            vec3 ana_tail = eval_physical_sky(refl_dir_ana, time_sec) * F_view * (1.0 - roughness) * 0.16 * ao_visibility;
             specular_rad += weighted_refl + ana_tail * (1.0 - rough_fade);
             refl_confidence = rough_fade;
         } else {
             // Rough matte surfaces (> rough_cutoff): zero-noise analytical Fresnel physical sky + ambient specular
             vec3 refl_dir_ana = safe_normalize(reflect(-V, N), N);
-            specular_rad += eval_physical_sky(refl_dir_ana, time_sec) * F_view * (1.0 - roughness) * 0.45 * ao_visibility;
+            specular_rad += eval_physical_sky(refl_dir_ana, time_sec) * F_view * (1.0 - roughness) * 0.16 * ao_visibility;
             refl_confidence = 0.0;
         }
     }

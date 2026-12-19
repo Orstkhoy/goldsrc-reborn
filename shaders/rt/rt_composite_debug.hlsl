@@ -27,7 +27,7 @@
 //                                 g_denoised_diffuse (t13 = upscaled_color_hdr_),
 //                                 applies 16-tap golden-angle dual-radius HDR
 //                                 Bloom + Cinematic SEUS/ACES Filmic tonemap +
-//                                 warm/cool grading + sRGB, writes ONLY
+//                                 neutral/warm grading + sRGB, writes ONLY
 //                                 outHudlessColor[px] (u2).
 //   - Default (SVGF / Native)   : Writes pure un-bloomed pre-exposed linear HDR
 //                                 into outSceneColorHDR[px] (if px < render dims)
@@ -153,7 +153,7 @@ SamplerState g_linear_clamp                : register(s0);
 SamplerState g_point_clamp                 : register(s1);
 
 // ----------------------------------------------------------------------------
-// Color Space, ACES Filmic, SEUS Grading, HDR Bloom & Debug Helpers
+// Color Space, ACES Filmic, Neutral/Warm Grading, HDR Bloom & Debug Helpers
 // ----------------------------------------------------------------------------
 
 float3 sanitize_rgb(float3 c) {
@@ -227,47 +227,51 @@ float3 aces_filmic_tonemap(float3 hdr_linear) {
     return saturate(c);
 }
 
-// Cinematic SEUS-PTGI / ACES Filmic tonemap + subtle warm-highlight / cool-shadow color grading
+// Cinematic ACES Filmic tonemap with neutral-clean shadows and naturally warm highlights
 float3 cinematic_seus_aces_tonemap(float3 hdr_linear) {
     float3 c = sanitize_rgb(hdr_linear);
     float luma = luminance_rec709(c);
 
-    // Gentle SEUS-style split-tone in linear domain: cool slate shadows, warm golden highlights
-    float shadow_w    = exp(-luma * 3.4);
-    float highlight_w = saturate((luma - 0.60) * 0.65);
-    float3 cool_tint  = float3(0.965, 0.990, 1.045);
-    float3 warm_tint  = float3(1.035, 1.002, 0.955);
-    c *= lerp(float3(1.0, 1.0, 1.0), cool_tint, shadow_w * 0.55);
-    c *= lerp(float3(1.0, 1.0, 1.0), warm_tint, highlight_w * 0.60);
+    // Keep shadows neutral-clean (zero cyan/blue push) and warm only high-intensity highlights
+    float highlight_w = saturate((luma - 0.75) * 0.50);
+    float3 warm_tint  = float3(1.030, 1.002, 0.962);
+    c *= lerp(float3(1.0, 1.0, 1.0), warm_tint, highlight_w * 0.55);
 
-    // Preserve natural vibrance without oversaturating bright emissives
+    // Preserve natural vibrance without oversaturating bright emissives or white surfaces
     float c_luma = luminance_rec709(c);
-    float sat_boost = lerp(1.06, 1.0, saturate(c_luma * 0.45));
+    float sat_boost = lerp(1.05, 1.0, saturate(c_luma * 0.45));
     c = max(lerp(float3(c_luma, c_luma, c_luma), c, sat_boost), float3(0.0, 0.0, 0.0));
 
     // Stephen Hill ACES Filmic curve
     float3 filmic = aces_filmic_tonemap(c);
 
-    // Subtle filmic contrast S-curve for rich shadow depth and crisp specular roll-off
+    // Gentle filmic contrast S-curve for rich dark shadows and crisp midtone separation
     float3 scurve = filmic * filmic * (3.0 - 2.0 * filmic);
-    filmic = lerp(filmic, scurve, 0.10);
+    filmic = lerp(filmic, scurve, 0.08);
 
     return saturate(filmic);
 }
 
-// Soft-knee HDR bloom threshold contribution (extracts pixels with luma > 0.90)
+// Soft-knee HDR bloom extraction (luma > 2.35, soft-knee 1.4) so ONLY genuine
+// glowing lights, screens, lava, muzzle flashes, and the sun bloom — never normal floors.
 float3 bloom_extract_hdr(float3 hdr_linear) {
     float3 c = sanitize_rgb(hdr_linear);
     float luma = luminance_rec709(c);
 
-    const float threshold = 0.90;
-    const float knee      = 0.45;
+    const float threshold = 2.35;
+    const float knee      = 1.40;
     float rq = clamp(luma - threshold + knee, 0.0, 2.0 * knee);
     rq = (rq * rq) / (4.0 * knee);
     float weight = max(rq, luma - threshold) / max(luma, 1e-5);
 
-    // Cap extreme single-pixel fireflies so bloom remains silky and halo-free
-    return min(c * weight, float3(14.0, 14.0, 14.0));
+    // Smoothly compress extreme HDR spikes so bloom remains silky and halo-free
+    float3 extracted = c * weight;
+    float ext_luma = luminance_rec709(extracted);
+    if (ext_luma > 6.0) {
+        float compressed_luma = 6.0 + (ext_luma - 6.0) / (1.0 + (ext_luma - 6.0) * 0.25);
+        extracted *= (compressed_luma / ext_luma);
+    }
+    return min(extracted, float3(10.0, 10.0, 10.0));
 }
 
 // Core pre-exposed linear HDR shading composition shared by 1:1 pixel & UV paths
@@ -365,7 +369,7 @@ float3 compose_scene_hdr_at_uv(float2 uv, float pre_exposure, float far_plane, b
 }
 
 // 16-tap golden-angle dual-radius HDR Bloom gather on pre-composited display buffer (t13)
-float3 gather_bloom_upscaled_t13(float2 uv, float2 inv_disp, float inv_pre_exp) {
+float3 gather_bloom_upscaled_t13(float2 uv, float2 inv_disp, float inv_pre_exp, float exposure_mul) {
     float2 uv_min = inv_disp * 0.5;
     float2 uv_max = 1.0 - uv_min;
 
@@ -379,28 +383,28 @@ float3 gather_bloom_upscaled_t13(float2 uv, float2 inv_disp, float inv_pre_exp) 
         float r_px = lerp(3.0, 6.0, t);
         float theta = (float(i) + 0.5) * kGoldenAngle;
         float2 tap_uv = clamp(uv + float2(cos(theta), sin(theta)) * r_px * inv_disp, uv_min, uv_max);
-        float3 tap_hdr = g_denoised_diffuse.SampleLevel(g_linear_clamp, tap_uv, 0.0).rgb * inv_pre_exp;
+        float3 tap_hdr = g_denoised_diffuse.SampleLevel(g_linear_clamp, tap_uv, 0.0).rgb * inv_pre_exp * exposure_mul;
         inner_accum += bloom_extract_hdr(tap_hdr);
     }
 
-    // Outer ring: 8 taps across 10.0..22.0 px for wide atmospheric SEUS halo
+    // Outer ring: 8 taps across 10.0..22.0 px for wide atmospheric halo
     [unroll]
     for (uint j = 0u; j < 8u; ++j) {
         float t = (float(j) + 0.5) / 8.0;
         float r_px = lerp(10.0, 22.0, t);
         float theta = (float(j + 8u) + 0.5) * kGoldenAngle;
         float2 tap_uv = clamp(uv + float2(cos(theta), sin(theta)) * r_px * inv_disp, uv_min, uv_max);
-        float3 tap_hdr = g_denoised_diffuse.SampleLevel(g_linear_clamp, tap_uv, 0.0).rgb * inv_pre_exp;
+        float3 tap_hdr = g_denoised_diffuse.SampleLevel(g_linear_clamp, tap_uv, 0.0).rgb * inv_pre_exp * exposure_mul;
         outer_accum += bloom_extract_hdr(tap_hdr);
     }
 
-    float3 bloom = (inner_accum * (0.65 / 8.0)) + (outer_accum * (0.35 / 8.0));
-    return bloom * 0.18;
+    float3 bloom = ((inner_accum * (0.65 / 8.0)) + (outer_accum * (0.35 / 8.0))) * 0.16;
+    return min(bloom, float3(1.5, 1.5, 1.5));
 }
 
 // 16-tap golden-angle dual-radius HDR Bloom gather on native/SVGF composite buffers
 float3 gather_bloom_native(float2 uv, float2 inv_disp, float pre_exposure, float inv_pre_exp,
-                           float far_plane, bool use_denoised) {
+                           float exposure_mul, float far_plane, bool use_denoised) {
     float2 uv_min = inv_disp * 0.5;
     float2 uv_max = 1.0 - uv_min;
 
@@ -414,7 +418,7 @@ float3 gather_bloom_native(float2 uv, float2 inv_disp, float pre_exposure, float
         float r_px = lerp(3.0, 6.0, t);
         float theta = (float(i) + 0.5) * kGoldenAngle;
         float2 tap_uv = clamp(uv + float2(cos(theta), sin(theta)) * r_px * inv_disp, uv_min, uv_max);
-        float3 tap_hdr = compose_scene_hdr_at_uv(tap_uv, pre_exposure, far_plane, use_denoised) * inv_pre_exp;
+        float3 tap_hdr = compose_scene_hdr_at_uv(tap_uv, pre_exposure, far_plane, use_denoised) * inv_pre_exp * exposure_mul;
         inner_accum += bloom_extract_hdr(tap_hdr);
     }
 
@@ -425,12 +429,12 @@ float3 gather_bloom_native(float2 uv, float2 inv_disp, float pre_exposure, float
         float r_px = lerp(10.0, 22.0, t);
         float theta = (float(j + 8u) + 0.5) * kGoldenAngle;
         float2 tap_uv = clamp(uv + float2(cos(theta), sin(theta)) * r_px * inv_disp, uv_min, uv_max);
-        float3 tap_hdr = compose_scene_hdr_at_uv(tap_uv, pre_exposure, far_plane, use_denoised) * inv_pre_exp;
+        float3 tap_hdr = compose_scene_hdr_at_uv(tap_uv, pre_exposure, far_plane, use_denoised) * inv_pre_exp * exposure_mul;
         outer_accum += bloom_extract_hdr(tap_hdr);
     }
 
-    float3 bloom = (inner_accum * (0.65 / 8.0)) + (outer_accum * (0.35 / 8.0));
-    return bloom * 0.18;
+    float3 bloom = ((inner_accum * (0.65 / 8.0)) + (outer_accum * (0.35 / 8.0))) * 0.16;
+    return min(bloom, float3(1.5, 1.5, 1.5));
 }
 
 float3 hsv_to_rgb(float3 hsv) {
@@ -485,6 +489,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     float pre_exposure = (g_pre_exposure > 1e-4) ? g_pre_exposure : max(g_sun_color_pre_exp.w, 1e-4);
     float inv_pre_exp  = 1.0 / pre_exposure;
+    float exposure_mul = (g_rt_mode == 2u) ? 0.82 : 1.0;
     float near_plane   = (g_camera_near > 0.01) ? g_camera_near : 4.0;
     float far_plane    = (g_camera_far > near_plane + 1.0) ? g_camera_far : 16384.0;
     bool  use_denoised = ((g_feature_flags & kRtFlagSvgfActive) != 0u);
@@ -502,7 +507,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         outSceneColorHDR[px] = float4(scene_hdr, 1.0);
 
         if (px.x < g_display_width && px.y < g_display_height) {
-            float3 fallback_srgb = linear_to_srgb(aces_filmic_tonemap(scene_hdr * inv_pre_exp));
+            float3 fallback_srgb = linear_to_srgb(aces_filmic_tonemap(scene_hdr * inv_pre_exp * exposure_mul));
             outHudlessColor[px] = float4(saturate(fallback_srgb), 1.0);
         }
         return;
@@ -588,12 +593,12 @@ void main(uint3 tid : SV_DispatchThreadID) {
             dbg_srgb = reactive_ramp(max(reactive, transp * 0.5));
         } else if (g_debug_view == kDebugRawNoisyRt) {
             dbg_srgb = is_sky
-                ? linear_to_srgb(aces_filmic_tonemap(raw_diff * inv_pre_exp))
-                : linear_to_srgb(aces_filmic_tonemap((raw_diff + raw_spec) * inv_pre_exp));
+                ? linear_to_srgb(aces_filmic_tonemap(raw_diff * inv_pre_exp * exposure_mul))
+                : linear_to_srgb(aces_filmic_tonemap((raw_diff + raw_spec) * inv_pre_exp * exposure_mul));
         } else if (g_debug_view == kDebugDenoisedRt) {
             dbg_srgb = is_sky
-                ? linear_to_srgb(aces_filmic_tonemap(den_diff * inv_pre_exp))
-                : linear_to_srgb(aces_filmic_tonemap((den_diff + den_spec) * inv_pre_exp));
+                ? linear_to_srgb(aces_filmic_tonemap(den_diff * inv_pre_exp * exposure_mul))
+                : linear_to_srgb(aces_filmic_tonemap((den_diff + den_spec) * inv_pre_exp * exposure_mul));
         }
 
         float4 dbg_hdr = float4(srgb_to_linear(dbg_srgb) * pre_exposure, 1.0);
@@ -610,8 +615,8 @@ void main(uint3 tid : SV_DispatchThreadID) {
     // ========================================================================
     if ((g_feature_flags & kRtFlagToneMapUpscaled) != 0u) {
         float3 upscaled_pre_exp = sanitize_rgb(g_denoised_diffuse.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
-        float3 hdr_linear       = upscaled_pre_exp * inv_pre_exp;
-        float3 bloom            = gather_bloom_upscaled_t13(uv, inv_disp, inv_pre_exp);
+        float3 hdr_linear       = upscaled_pre_exp * inv_pre_exp * exposure_mul;
+        float3 bloom            = gather_bloom_upscaled_t13(uv, inv_disp, inv_pre_exp, exposure_mul);
         float3 tonemapped       = cinematic_seus_aces_tonemap(hdr_linear + bloom);
         float3 hudless_srgb     = linear_to_srgb(tonemapped);
 
@@ -630,9 +635,9 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
     outUpscaledColorHDR[px] = float4(hdr_pre_exposed, 1.0);
 
-    // Apply 16-tap HDR Bloom gather -> Cinematic SEUS/ACES Filmic -> linear-to-sRGB
-    float3 hdr_linear   = hdr_pre_exposed * inv_pre_exp;
-    float3 bloom        = gather_bloom_native(uv, inv_disp, pre_exposure, inv_pre_exp, far_plane, use_denoised);
+    // Apply 16-tap HDR Bloom gather -> Cinematic ACES Filmic -> linear-to-sRGB
+    float3 hdr_linear   = hdr_pre_exposed * inv_pre_exp * exposure_mul;
+    float3 bloom        = gather_bloom_native(uv, inv_disp, pre_exposure, inv_pre_exp, exposure_mul, far_plane, use_denoised);
     float3 tonemapped   = cinematic_seus_aces_tonemap(hdr_linear + bloom);
     float3 hudless_srgb = linear_to_srgb(tonemapped);
 

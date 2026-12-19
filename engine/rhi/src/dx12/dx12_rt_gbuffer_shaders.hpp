@@ -200,16 +200,16 @@ RtMaterialGpu fetch_material() {
 }
 
 float get_micro_bump_scale(RtMaterialGpu mat, float transp) {
-    // Sky (class 12) and glass/translucent surfaces receive zero micro-bump
-    if (mat.material_class == 12u || transp > 0.05) {
+    // Sky (class 12), glass/translucent, and emissive surfaces receive zero micro-bump
+    if (mat.material_class == 12u || transp > 0.05 || mat.emissive_strength > 0.001) {
         return 0.0;
     }
     // Smooth architectural/tech surfaces (tile, computer, glossy non-metallic panels)
-    if ((mat.roughness < 0.45 && mat.metallic < 0.25) || mat.emissive_strength > 0.001) {
-        return 0.24;
+    if (mat.roughness < 0.45 && mat.metallic < 0.25) {
+        return 0.09;
     }
     // Concrete, brick, wood, metal, vent, grate
-    return 0.42;
+    return 0.16;
 }
 
 float3 perturb_micro_normal(
@@ -241,10 +241,10 @@ float3 perturb_micro_normal(
     float hD = calc_luma(g_diffuse.SampleGrad(g_diffuse_sampler, uv - float2(0.0, texel.y), duv_dx, duv_dy).rgb);
     float hU = calc_luma(g_diffuse.SampleGrad(g_diffuse_sampler, uv + float2(0.0, texel.y), duv_dx, duv_dy).rgb);
 
-    // Texture-driven micro-roughness modulation: crevices roughen (+0.16), raised highlights polish (-0.10)
+    // Texture-driven micro-roughness modulation: crevices roughen (+0.08), raised highlights polish (-0.05)
     float avg_neighbor = 0.25 * (hL + hR + hD + hU);
     float cavity = clamp((center_luma - avg_neighbor) * 4.0, -1.0, 1.0);
-    out_micro_r = (cavity < 0.0) ? (-cavity * 0.16) : (-cavity * 0.10);
+    out_micro_r = (cavity < 0.0) ? (-cavity * 0.08) : (-cavity * 0.05);
 
     float det = duv_dx.x * duv_dy.y - duv_dx.y * duv_dy.x;
     if (abs(det) < 1e-8) {
@@ -266,10 +266,21 @@ float3 perturb_micro_normal(
     T *= rsqrt(t_len2);
     B *= rsqrt(b_len2);
 
-    float dh_du = clamp((hR - hL) * 0.5, -0.5, 0.5);
-    float dh_dv = clamp((hU - hD) * 0.5, -0.5, 0.5);
+    float dh_du = clamp((hR - hL) * 0.5, -0.35, 0.35);
+    float dh_dv = clamp((hU - hD) * 0.5, -0.35, 0.35);
     float slope_scale = bump_scale * 2.5;
-    return safe_normalize(n - (T * (dh_du * slope_scale) + B * (dh_dv * slope_scale)));
+    float3 n_out = safe_normalize(n - (T * (dh_du * slope_scale) + B * (dh_dv * slope_scale)));
+    if (dot(n_out, n) < 0.90) {
+        n_out = safe_normalize(lerp(n, n_out, 0.65));
+        if (dot(n_out, n) < 0.90) {
+            float3 ortho = n_out - n * dot(n_out, n);
+            float o_len = length(ortho);
+            n_out = (o_len > 1e-5)
+                ? safe_normalize(n * 0.90 + (ortho / o_len) * 0.43588989)
+                : n;
+        }
+    }
+    return n_out;
 }
 
 float3 eval_water_ripple_normal(float3 base_n, float3 world_pos, float time_sec) {
@@ -397,7 +408,7 @@ PSOutput shade_gbuffer_common(VSOutput input, float4 tex_sample, bool is_viewmod
         if (is_viewmodel) {
             float micro_r = 0.0;
             n = perturb_micro_normal(n, input.uv, dp_dx, dp_dy, duv_dx, duv_dy,
-                                     calc_luma(base_srgb), 0.42, micro_r);
+                                     calc_luma(base_srgb), 0.16, micro_r);
             roughness = clamp(0.24 + micro_r, 0.16, 0.42);
             metallic  = 0.62;
             reactive  = 1.0;
@@ -407,10 +418,16 @@ PSOutput shade_gbuffer_common(VSOutput input, float4 tex_sample, bool is_viewmod
             roughness = 0.03;
             reactive  = max(reactive, 0.70);
         } else {
+            float3 geom_n = n;
             float bump_scale = get_micro_bump_scale(mat, transp);
             float micro_r = 0.0;
             n = perturb_micro_normal(n, input.uv, dp_dx, dp_dy, duv_dx, duv_dy,
                                      calc_luma(base_srgb), bump_scale, micro_r);
+            float3 view_dir = safe_normalize(camera_pos_near.xyz - input.world_pos);
+            if (dot(geom_n, view_dir) > 0.001 && dot(n, view_dir) < 0.05) {
+                float t_graz = saturate((0.05 - dot(n, view_dir)) / max(dot(geom_n, view_dir) - dot(n, view_dir), 1e-4));
+                n = safe_normalize(lerp(n, geom_n, t_graz));
+            }
             roughness = clamp(roughness + micro_r, 0.04, 0.94);
         }
 

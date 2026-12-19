@@ -68,8 +68,8 @@ static const uint kRtFlagHasSun       = 1u << 8u;
 // Maximum frame lights (matches gsr::rhi::kRtMaxFrameLights)
 static const uint kRtMaxLights = 512u;
 
-// GoldSrc unit reference distance for physically grounded inverse-square falloff (~3.6m)
-static const float kGoldSrcLightRefDistSq = 144.0 * 144.0;
+// Calibrated GoldSrc unit reference distance for natural indoor falloff without white clipping
+static const float kGoldSrcLightRefDistSq = 9600.0;
 
 // Exact 64-byte match with gsr::rhi::RtMaterialData
 struct RtMaterialData {
@@ -421,8 +421,10 @@ bool sample_ggx_reflection(
 
     float3 l = reflect(-v, h);
     float ndl = dot(n, l);
-    if (ndl <= 1e-4) {
-        return false;
+    // Lift grazing reflections safely above the surface plane so rays never dive into triangles
+    if (ndl < 0.06) {
+        l = safe_normalize(l + n * (0.08 - ndl), n);
+        ndl = max(dot(n, l), 0.06);
     }
 
     float vdh = saturate(dot(v, h));
@@ -493,13 +495,17 @@ bool has_directional_sun() {
 }
 
 float3 eval_physical_sky(float3 ray_dir, bool include_sun_disk, bool include_clouds) {
+    // Indoor maps without a directional sun use subtle neutral dark-slate ambient (zero electric blue bleed)
+    if (!has_directional_sun()) {
+        return sanitize_rgb(max(g_sky_ambient_time.rgb, float3(0.03, 0.035, 0.042)));
+    }
+
     float3 d = safe_normalize(ray_dir, float3(0.0, 1.0, 0.0));
     float elev = saturate(d.y);
     float time_sec = g_sky_ambient_time.w;
     float3 amb = max(g_sky_ambient_time.rgb, float3(0.03, 0.04, 0.05));
     float amb_scale = clamp(luminance_rgb(amb) * 2.6, 0.35, 1.6);
 
-    bool sun_active = has_directional_sun();
     float3 sun_dir = safe_normalize(g_sun_dir_has_sun.xyz, float3(0.35, 0.85, 0.38));
     float3 sun_col = sanitize_rgb(g_sun_color_pre_exp.rgb);
     if (luminance_rgb(sun_col) < 0.05) {
@@ -507,20 +513,10 @@ float3 eval_physical_sky(float3 ray_dir, bool include_sun_disk, bool include_clo
     }
 
     // 1. Rayleigh atmospheric gradient: deep azure zenith -> warm luminous horizon
-    float3 zenith_col;
-    float3 mid_col;
-    float3 horizon_col;
-    if (sun_active) {
-        float sun_elev = saturate(sun_dir.y);
-        zenith_col  = float3(0.055, 0.21, 0.68) * lerp(0.75, 1.25, sun_elev) * amb_scale;
-        mid_col     = float3(0.18, 0.48, 0.92) * amb_scale;
-        horizon_col = lerp(float3(0.68, 0.78, 0.90), sun_col * float3(0.95, 0.85, 0.72), 0.28) * amb_scale;
-    } else {
-        // Rich moody twilight/nocturnal sky modulated by map ambient mood
-        zenith_col  = amb * float3(0.55, 0.85, 1.55) + float3(0.012, 0.024, 0.065);
-        mid_col     = amb * float3(0.85, 1.05, 1.45) + float3(0.028, 0.045, 0.088);
-        horizon_col = amb * float3(1.35, 1.25, 1.30) + float3(0.065, 0.075, 0.110);
-    }
+    float sun_elev = saturate(sun_dir.y);
+    float3 zenith_col  = float3(0.055, 0.21, 0.68) * lerp(0.75, 1.25, sun_elev) * amb_scale;
+    float3 mid_col     = float3(0.18, 0.48, 0.92) * amb_scale;
+    float3 horizon_col = lerp(float3(0.68, 0.78, 0.90), sun_col * float3(0.95, 0.85, 0.72), 0.28) * amb_scale;
 
     float3 sky = lerp(horizon_col, mid_col, pow(elev, 0.38));
     sky = lerp(sky, zenith_col, pow(elev, 0.92));
@@ -532,20 +528,18 @@ float3 eval_physical_sky(float3 ray_dir, bool include_sun_disk, bool include_clo
     }
 
     // 2. Golden Mie sun halo (Henyey-Greenstein forward scattering) & blazing HDR solar disc
-    if (sun_active) {
-        float s_dot = dot(d, sun_dir);
-        float mie_wide = henyey_greenstein(s_dot, 0.58);
-        float mie_tight = henyey_greenstein(s_dot, 0.90);
-        float horizon_warmth = lerp(1.35, 0.65, elev);
-        sky += sun_col * ((mie_wide * 0.55 + mie_tight * 0.18) * horizon_warmth);
+    float s_dot = dot(d, sun_dir);
+    float mie_wide = henyey_greenstein(s_dot, 0.58);
+    float mie_tight = henyey_greenstein(s_dot, 0.90);
+    float horizon_warmth = lerp(1.35, 0.65, elev);
+    sky += sun_col * ((mie_wide * 0.55 + mie_tight * 0.18) * horizon_warmth);
 
-        if (include_sun_disk) {
-            float cos_outer = cos(0.026);
-            float cos_inner = cos(0.016);
-            float disk = smoothstep(cos_outer, cos_inner, s_dot);
-            float limb = smoothstep(cos_outer, 0.99995, s_dot);
-            sky += sun_col * (disk * lerp(6.0, 14.0, limb));
-        }
+    if (include_sun_disk) {
+        float cos_outer = cos(0.026);
+        float cos_inner = cos(0.016);
+        float disk = smoothstep(cos_outer, cos_inner, s_dot);
+        float limb = smoothstep(cos_outer, 0.99995, s_dot);
+        sky += sun_col * (disk * lerp(6.0, 14.0, limb));
     }
 
     // 3. Animated multi-octave fBm sunlit procedural clouds (golden rims + cool undersides)
@@ -560,20 +554,15 @@ float3 eval_physical_sky(float3 ray_dir, bool include_sun_disk, bool include_clo
         cloud_alpha *= horizon_fade * 0.88;
 
         if (cloud_alpha > 1e-3) {
-            float2 sun_step = sun_active ? (safe_normalize(float3(sun_dir.x, 0.0, sun_dir.z), float3(1.0, 0.0, 0.0)).xz * 0.065)
-                                         : float2(0.05, 0.03);
+            float2 sun_step = safe_normalize(float3(sun_dir.x, 0.0, sun_dir.z), float3(1.0, 0.0, 0.0)).xz * 0.065;
             float dens_sun = fbm4_clouds(cloud_uv + sun_step + warp * 0.42);
             float rim_lit = saturate(0.58 + (dens_raw - dens_sun) * 3.8);
 
             float3 cloud_dark = lerp(zenith_col, mid_col, 0.45) * 0.72 + amb * 0.35;
-            float3 cloud_lit  = sun_active
-                ? (sun_col * 1.65 + horizon_col * 0.55)
-                : (horizon_col * 1.35 + float3(0.08, 0.10, 0.16));
+            float3 cloud_lit  = sun_col * 1.65 + horizon_col * 0.55;
 
-            if (sun_active) {
-                float fwd = pow(saturate(dot(d, sun_dir)), 6.0);
-                cloud_lit += sun_col * (fwd * 1.25 * (1.0 - cloud_alpha * 0.4));
-            }
+            float fwd = pow(saturate(dot(d, sun_dir)), 6.0);
+            cloud_lit += sun_col * (fwd * 1.25 * (1.0 - cloud_alpha * 0.4));
 
             float3 cloud_col = lerp(cloud_dark, cloud_lit, rim_lit);
             sky = lerp(sky, cloud_col, cloud_alpha);
@@ -843,7 +832,7 @@ LightEval eval_light_unshadowed(RtLightData lt, float3 world_pos, float3 normal,
         ev.dir_to_light = L;
         ev.dist         = max_ray_dist;
         ev.ndotl        = ndl;
-        ev.radiance     = sanitize_rgb(lt.color_linear * (lt.intensity * 2.35));
+        ev.radiance     = sanitize_rgb(lt.color_linear * (lt.intensity * 1.85));
         return ev;
     }
 
@@ -961,12 +950,17 @@ float3 shade_secondary_hit(
     float3 hit_n = hs.normal;
     float3 hit_origin = hs.world_pos + hit_n * max(1.25, hs.t * 0.0008);
 
-    // 2nd-bounce hemisphere sky + colored ground bounce term
-    float3 sky_amb = eval_physical_sky(lerp(hit_n, float3(0.0, 1.0, 0.0), 0.35), false, false);
-    float3 amb_base = max(g_sky_ambient_time.rgb, float3(0.03, 0.035, 0.045));
-    float  sky_vis  = saturate(hit_n.y * 0.5 + 0.5);
-    float3 ground_bounce = amb_base * float3(0.45, 0.42, 0.38);
-    float3 diffuse_irrad_over_pi = lerp(ground_bounce, sky_amb, sky_vis) * (hybrid_mode ? 0.50 : 0.65);
+    // 2nd-bounce hemisphere sky + ground bounce (strictly neutral indoors when no sun)
+    float3 amb_base = max(g_sky_ambient_time.rgb, float3(0.03, 0.035, 0.042));
+    float3 diffuse_irrad_over_pi;
+    if (has_directional_sun()) {
+        float3 sky_amb = eval_physical_sky(lerp(hit_n, float3(0.0, 1.0, 0.0), 0.35), false, false);
+        float  sky_vis = saturate(hit_n.y * 0.5 + 0.5);
+        float3 ground_bounce = amb_base * float3(0.45, 0.42, 0.38);
+        diffuse_irrad_over_pi = lerp(ground_bounce, sky_amb, sky_vis) * (hybrid_mode ? 0.50 : 0.65);
+    } else {
+        diffuse_irrad_over_pi = amb_base * 0.45;
+    }
 
     // Direct Sun contribution at secondary hit with 1 jittered shadow ray
     if (has_directional_sun()) {
@@ -978,7 +972,7 @@ float3 shade_secondary_hit(
                 ? trace_shadow_ray(hit_origin, sun_ray_dir, 0.05, max_ray_dist)
                 : false;
             if (!blocked) {
-                diffuse_irrad_over_pi += sanitize_rgb(g_sun_color_pre_exp.rgb * (2.35 * ndl * kInvPi));
+                diffuse_irrad_over_pi += sanitize_rgb(g_sun_color_pre_exp.rgb * (1.85 * ndl * kInvPi));
             }
         }
     }
@@ -1209,7 +1203,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         spec_f0   = max(spec_f0, float3(0.025, 0.025, 0.025));
     }
 
-    float  ray_bias      = max(0.08, linear_depth * 0.0006);
+    float  ray_bias      = max(0.35, linear_depth * 0.0012);
     float3 ray_origin    = world_pos + N * ray_bias;
     float3 shadow_origin = world_pos + N * max(1.25, ray_bias);
 
@@ -1278,7 +1272,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         if ((g_feature_flags & kRtFlagGi) != 0u) {
             float2 u_gi   = blue_noise_2d(px, g_frame_counter, 8u);
             float3 gi_dir = sample_cosine_hemisphere(u_gi, N);
-            HitSurface gi_hit = trace_closest_hit(ray_origin, gi_dir, 0.05, max_ray_dist, inv_pre_exp);
+            HitSurface gi_hit = trace_closest_hit(ray_origin, gi_dir, 0.25, max_ray_dist, inv_pre_exp);
             float3 gi_rad = gi_hit.hit
                 ? shade_secondary_hit(gi_hit, light_count, max_ray_dist, rng, true)
                 : eval_physical_sky(gi_dir, false, false);
@@ -1392,10 +1386,10 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 }
             }
 
-            // Gentle unshadowed residual fill from 4th+ dim lights, capped at 0.15 * total_top
+            // Tightly capped unshadowed residual fill from 4th+ dim lights (max 0.06 * total_top)
             float res_luma = luminance_rgb(residual_fill);
             if (res_luma > 1e-6) {
-                float max_res = 0.15 * luminance_rgb(top_shadowed_diff);
+                float max_res = 0.06 * luminance_rgb(top_shadowed_diff);
                 if (res_luma > max_res) {
                     residual_fill *= (max_res / res_luma);
                 }
@@ -1413,7 +1407,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
             for (uint gs = 0u; gs < kGiSamples; ++gs) {
                 float2 u_gi   = blue_noise_2d(px, g_frame_counter, 8u + gs);
                 float3 gi_dir = sample_cosine_hemisphere(u_gi, N);
-                HitSurface gi_hit = trace_closest_hit(ray_origin, gi_dir, 0.05, max_ray_dist, inv_pre_exp);
+                HitSurface gi_hit = trace_closest_hit(ray_origin, gi_dir, 0.25, max_ray_dist, inv_pre_exp);
 
                 float3 gi_rad = gi_hit.hit
                     ? shade_secondary_hit(gi_hit, light_count, max_ray_dist, rng, false)
@@ -1422,7 +1416,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
             }
             diffuse_rt += (gi_accum * (1.0 / float(kGiSamples))) * (gi_intensity * lerp(0.45, 1.0, rtao));
         } else {
-            diffuse_rt += max(g_sky_ambient_time.rgb, float3(0.03, 0.035, 0.04)) * rtao;
+            diffuse_rt += max(g_sky_ambient_time.rgb, float3(0.03, 0.035, 0.042)) * rtao;
         }
     }
 
@@ -1433,6 +1427,9 @@ void main(uint3 tid : SV_DispatchThreadID) {
         float  max_f0       = max(spec_f0.r, max(spec_f0.g, spec_f0.b));
         float  rough_cutoff = (max_f0 > 0.15 || metallic > 0.35) ? 0.78 : refl_max_r;
         float3 F_view       = fresnel_schlick(saturate(dot(N_shade, V)), spec_f0);
+        float3 env_fallback = has_directional_sun()
+            ? eval_physical_sky(reflect(-V, N_shade), false, false)
+            : max(g_sky_ambient_time.rgb, float3(0.03, 0.035, 0.042));
 
         if (roughness <= rough_cutoff) {
             float2 u_refl = blue_noise_2d(px, g_frame_counter, 11u);
@@ -1440,12 +1437,18 @@ void main(uint3 tid : SV_DispatchThreadID) {
             float3 refl_weight;
             float  rough_fade = 1.0 - smoothstep(rough_cutoff * 0.70, rough_cutoff, roughness);
             if (sample_ggx_reflection(N_shade, V, roughness, spec_f0, u_refl, refl_dir, refl_weight)) {
+                // Ensure reflection rays also clear the geometric surface normal to prevent grazing black fringes
+                float ndr_geom = dot(refl_dir, N);
+                if (ndr_geom < 0.06) {
+                    refl_dir = safe_normalize(refl_dir + N * (0.08 - ndr_geom), N);
+                }
+
                 // Fresnel energy conservation at grazing angles for crisp glossy/mirror sheen
                 refl_weight = lerp(refl_weight, max(refl_weight, F_view * 0.85), saturate(1.0 - roughness * 1.15));
                 refl_weight *= rough_fade;
 
                 if (luminance_rgb(refl_weight) > 1e-4) {
-                    HitSurface refl_hit = trace_closest_hit(ray_origin, refl_dir, 0.05, max_ray_dist, inv_pre_exp);
+                    HitSurface refl_hit = trace_closest_hit(ray_origin, refl_dir, 0.25, max_ray_dist, inv_pre_exp);
                     float3 refl_rad;
                     if (refl_hit.hit) {
                         spec_hit_t = refl_hit.t;
@@ -1458,9 +1461,9 @@ void main(uint3 tid : SV_DispatchThreadID) {
                     refl_mask = saturate(rough_fade);
                 }
             }
-            specular_rt += eval_physical_sky(reflect(-V, N_shade), false, false) * F_view * (1.0 - roughness) * 0.45 * rtao * (1.0 - rough_fade);
+            specular_rt += env_fallback * F_view * (1.0 - roughness) * 0.16 * rtao * (1.0 - rough_fade);
         } else {
-            specular_rt += eval_physical_sky(reflect(-V, N_shade), false, false) * F_view * (1.0 - roughness) * 0.45 * rtao;
+            specular_rt += env_fallback * F_view * (1.0 - roughness) * 0.16 * rtao;
         }
     }
 
