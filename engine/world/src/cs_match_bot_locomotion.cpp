@@ -39,11 +39,16 @@ void CsMatchSystem::step_bot_locomotion(
     if (bot.strafe_timer <= 0.0f) {
         bot.strafe_dir = -bot.strafe_dir;
         bot.strafe_timer = rand_range(0.55f, 1.35f);
-        if (has_enemy && !is_melee_weapon && diff_idx >= 1u && best_enemy_dist > 200.0f) {
+        if (bot.forced_crouch_active) {
+            bot.crouching = bot.forced_crouch_value;
+        } else if (has_enemy && !is_melee_weapon && diff_idx >= 1u && best_enemy_dist > 200.0f) {
             bot.crouching = (rand_unit() < crouch_chance);
         } else {
             bot.crouching = false;
         }
+    }
+    if (bot.forced_crouch_active) {
+        bot.crouching = bot.forced_crouch_value;
     }
 
     // Clear sound investigation once reached
@@ -58,6 +63,7 @@ void CsMatchSystem::step_bot_locomotion(
         bot.coalition_goal_lock_timer = 0.0f;
     }
     const bool can_pick_new_roam =
+        bot.puppeteer_hold_timer <= 0.0f &&
         bot.investigate_timer <= 0.0f &&
         (reached_goal || (bot.roam_timer <= 0.0f && (!coalition_member || bot.coalition_goal_lock_timer <= 0.0f)));
     if (can_pick_new_roam) {
@@ -411,12 +417,17 @@ void CsMatchSystem::step_bot_locomotion(
     const f32 actual_horiz_speed = std::hypot(bot.vel_g.x, bot.vel_g.y);
     bot.walking_gait = (actual_horiz_speed > 12.0f && !bot.crouching &&
                         (bot.stealth_walking || actual_horiz_speed < 145.0f));
-    if (actual_horiz_speed > 12.0f) {
-        const f32 ref_speed = bot.crouching ? 85.0f : (bot.walking_gait ? 115.0f : 220.0f);
-        const f32 gait_rate = std::clamp(actual_horiz_speed / ref_speed, 0.45f, 1.20f);
-        bot.anim_phase = std::fmod(bot.anim_phase + safe_dt * gait_rate, 1000.0f);
-    } else {
-        bot.anim_phase = std::fmod(bot.anim_phase + safe_dt, 1000.0f);
+    if (!bot.forced_mdl_freeze_frame) {
+        if (actual_horiz_speed > 12.0f) {
+            const f32 ref_speed = bot.crouching ? 85.0f : (bot.walking_gait ? 115.0f : 220.0f);
+            const f32 gait_rate = std::clamp(actual_horiz_speed / ref_speed, 0.45f, 1.20f);
+            bot.anim_phase = std::fmod(bot.anim_phase + safe_dt * gait_rate, 1000.0f);
+        } else {
+            bot.anim_phase = std::fmod(bot.anim_phase + safe_dt, 1000.0f);
+        }
+        if (bot.forced_mdl_sequence >= 0) {
+            bot.forced_mdl_time_s = std::fmod(bot.forced_mdl_time_s + safe_dt, 1000.0f);
+        }
     }
     // Emit running footstep audio into AI hearing bus when moving un-crouched & non-stealth above silent walk speed (#42)
     if (!bot.crouching && !bot.stealth_walking && !nav_on_ladder && move_speed >= 150.0f &&

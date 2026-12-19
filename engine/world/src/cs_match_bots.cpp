@@ -95,9 +95,13 @@ void CsMatchSystem::step_bots(
         dm_item_tracker_.sync_from_pickups(dm_pickups_, ai_sim_time_s_);
     }
 
+    if (settings_.bot_pose_freeze) {
+        return;
+    }
+
     if (frozen || settings_.bot_stop) {
         for (auto& bot : bots_) {
-            if (bot.alive) {
+            if (bot.alive && !bot.pose_frozen) {
                 bot.vel_g = {};
                 bot.anim_state = CsBotAnimState::Idle;
             }
@@ -121,8 +125,16 @@ void CsMatchSystem::step_bots(
         pv.entity_id = 0; // Human player sentinel
         pv.team = player_team;
         pv.alive = player_alive;
-        pv.origin_g = player_pos_g;
-        pv.health = player_alive ? 100.0f : 0.0f;
+        pv.crouched = player_crouched_;
+        // Normalize crouched PlayerMove Hull-3 center (feet+18u) to canonical CsBot reference (feet+36u)
+        pv.origin_g = {
+            player_pos_g.x,
+            player_pos_g.y,
+            player_crouched_ ? (player_pos_g.z + 18.0f) : player_pos_g.z
+        };
+        pv.velocity_g = player_vel_g_;
+        pv.health = player_alive ? std::max(1.0f, player_health_) : 0.0f;
+        pv.armor = player_alive ? std::max(0.0f, player_armor_) : 0.0f;
         pv.weapon_threat = 1.25f;
         pv.frags = player_frags_;
         pv.kill_streak = player_kill_streak_;
@@ -178,25 +190,40 @@ void CsMatchSystem::step_bots(
     prev_bounty_active_ = (active_bounty_id >= 0);
     prev_bounty_target_id_ = active_bounty_id;
 
-    // bot_freeze: freeze movement while allowing human-like spring aim tracking!
+    // bot_freeze: freeze movement while allowing human-like spring aim tracking (yaw + torso pitch)!
     if (settings_.bot_freeze) {
         for (auto& bot : bots_) {
-            if (!bot.alive) continue;
+            if (!bot.alive || bot.pose_frozen) continue;
             bot.vel_g = {};
-            bot.anim_state = CsBotAnimState::Idle;
-            const Vec3 eye{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z + kEyeHeightOffset};
+            if (bot.forced_crouch_active) {
+                bot.crouching = bot.forced_crouch_value;
+            }
+            if (bot.reload_timer <= 0.0f && bot.shoot_pose_hold_s <= 0.0f) {
+                bot.anim_state = bot.crouching ? CsBotAnimState::Crouch : CsBotAnimState::Idle;
+            }
+            const f32 eye_off = bot.crouching ? 12.0f : kEyeHeightOffset;
+            const Vec3 eye{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z + eye_off};
             bot.ai_agent.perception().update_vision(
                 ai_world, bot.ai_agent.personality(), bot.id, bot.team, deathmatch_ffa_,
                 eye, bot.ai_agent.motor().yaw_deg(), bot.ai_agent.motor().pitch_deg(),
                 ai_targets, safe_dt, active_bounty_id, coalition_truce
             );
             if (const auto* tm = bot.ai_agent.perception().select_primary_target(ai_sim_time_s_)) {
+                bool tm_crouched = false;
+                for (const auto& tv : ai_targets) {
+                    if (tv.entity_id == tm->entity_id) {
+                        tm_crouched = tv.crouched;
+                        break;
+                    }
+                }
+                const f32 aim_z = tm_crouched ? -5.0f : 22.0f;
                 bot.ai_agent.motor().step_aim(
                     bot.ai_agent.personality(), eye,
-                    {tm->last_known_pos_g.x, tm->last_known_pos_g.y, tm->last_known_pos_g.z + 14.0f},
+                    {tm->last_known_pos_g.x, tm->last_known_pos_g.y, tm->last_known_pos_g.z + aim_z},
                     0.0f, 0.0f, safe_dt, bot.ai_agent.rng_state()
                 );
                 bot.yaw_rad = bot.ai_agent.motor().yaw_deg() * (math::kPi / 180.0f);
+                bot.aim_pitch_rad = std::clamp(-bot.ai_agent.motor().pitch_deg() * (math::kPi / 180.0f), -0.7854f, 0.7854f);
             }
         }
         return;
@@ -250,8 +277,18 @@ void CsMatchSystem::step_bots(
 
     for (std::size_t i = 0; i < bots_.size(); ++i) {
         CsBot& bot = bots_[i];
-        if (!bot.alive) {
+        if (!bot.alive || bot.pose_frozen) {
             continue;
+        }
+        if (bot.puppeteer_hold_timer > 0.0f) {
+            bot.puppeteer_hold_timer = std::max(0.0f, bot.puppeteer_hold_timer - safe_dt);
+        }
+        if (bot.forced_crouch_active) {
+            bot.crouching = bot.forced_crouch_value;
+        }
+        if (bot.puppeteer_use_once) {
+            bot.puppeteer_use_once = false;
+            out_events.bot_use_positions_g.push_back(bot.pos_g);
         }
 
         const auto wstats = weapon_stats_for(bot.weapon_classname);
@@ -624,7 +661,7 @@ void CsMatchSystem::step_bots(
         if (has_enemy) {
             const i32 target_id = enemy_is_player ? 0 : enemy_bot_id;
             ai_squads_[sq_slot].report_threat(bot.id, target_id, enemy_pos, {}, ai_sim_time_s_, 0.25f);
-            const f32 aim_z_off = enemy_crouched ? 6.0f : 14.0f;
+            const f32 aim_z_off = enemy_crouched ? -5.0f : ((diff_idx >= 2u) ? 23.0f : 16.0f);
             bot.ai_agent.motor().push_target_sample(
                 {enemy_pos.x, enemy_pos.y, enemy_pos.z + aim_z_off}, ai_sim_time_s_, target_id
             );
@@ -1182,6 +1219,15 @@ void CsMatchSystem::step_bots(
         }
 
         // 4-5. Navigation, waypoint locomotion, obstacle steering & animation state
+        if (bot.puppeteer_fire_once) {
+            bot.puppeteer_fire_once = false;
+            fired_this_tick = true;
+            push_sound(out_events, resolve_bot_sound(wstats.fire_sound), bot.pos_g, 0.92f, true);
+        }
+        if (bot.puppeteer_altfire_once) {
+            bot.puppeteer_altfire_once = false;
+            fired_this_tick = true;
+        }
         step_bot_locomotion(
             bot, col, safe_dt, out_events, busy_with_objective,
             has_enemy, cur_wstats.is_melee, diff_idx, crouch_chance,

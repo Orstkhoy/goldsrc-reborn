@@ -412,12 +412,13 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                 spec_target_name_ = target->name;
                 spec_target_hp_ = static_cast<int>(std::max(0.0f, target->health));
                 spec_target_team_ = target->team;
-                const Vec3 bot_eye_g{target->pos_g.x, target->pos_g.y, target->pos_g.z + 28.0f};
+                const f32 spec_eye_z = target->crouching ? 12.0f : 28.0f;
+                const Vec3 bot_eye_g{target->pos_g.x, target->pos_g.y, target->pos_g.z + spec_eye_z};
                 const Vec3 bot_eye_yup = physics::BspCollisionWorld::goldsrc_to_yup(bot_eye_g);
                 if (spec_cam_mode_ == SpectatorCamMode::FirstPerson) {
                     spec_cam_eye_yup_ = bot_eye_yup;
-                    spec_cam_yaw_ = target->yaw_rad;
-                    spec_cam_pitch_ = 0.0f;
+                    spec_cam_yaw_ = (math::kPi * 0.5f) - target->yaw_rad;
+                    spec_cam_pitch_ = std::clamp(-target->ai_agent.motor().pitch_deg() * (math::kPi / 180.0f), -1.2f, 1.2f);
                 } else {
                     // Third-Person Chase Cam (player mouse orbits around bot, wall-clamped via trace_hull)
                     const f32 cp = std::cos(cmd.pitch);
@@ -604,6 +605,8 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                 cs_match_.set_bot_difficulty(static_cast<int>(console_.get_float("bot_difficulty", 1.0f)));
                 cs_match_.set_bot_stop(console_.get_bool("bot_stop", false));
                 cs_match_.set_bot_freeze(console_.get_bool("bot_freeze", false));
+                cs_match_.set_bot_pose_freeze(console_.get_bool("bot_pose_freeze", false));
+                cs_match_.set_player_telemetry(player_.is_crouching(), player_.velocity_goldsrc(), health_f_, suit_f_);
                 const f32 raw_aggr = console_.get_float("bot_aggression", -1.0f);
                 const f32 want_aggr = (!std::isfinite(raw_aggr) || raw_aggr < 0.0f) ? -1.0f : std::clamp(raw_aggr, 0.0f, 1.0f);
                 if (std::abs(want_aggr - cs_match_.bot_settings().bot_aggression) > 1e-3f) {
@@ -686,6 +689,8 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         cs_match_.set_bot_difficulty(static_cast<int>(console_.get_float("bot_difficulty", 1.0f)));
         cs_match_.set_bot_stop(console_.get_bool("bot_stop", false));
         cs_match_.set_bot_freeze(console_.get_bool("bot_freeze", false));
+        cs_match_.set_bot_pose_freeze(console_.get_bool("bot_pose_freeze", false));
+        cs_match_.set_player_telemetry(player_.is_crouching(), player_.velocity_goldsrc(), health_f_, suit_f_);
         const f32 raw_aggr = console_.get_float("bot_aggression", -1.0f);
         const f32 want_aggr = (!std::isfinite(raw_aggr) || raw_aggr < 0.0f) ? -1.0f : std::clamp(raw_aggr, 0.0f, 1.0f);
         if (std::abs(want_aggr - cs_match_.bot_settings().bot_aggression) > 1e-3f) {

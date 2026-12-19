@@ -422,59 +422,6 @@ void CsMatchSystem::record_bot_kill_on_player(
     );
 }
 
-namespace {
-
-const formats::Mdl10Model& canonical_humanoid_hitbox_rig(bool crouched) {
-    static const formats::Mdl10Model kStandRig = [] {
-        formats::Mdl10Model m{};
-        formats::MdlBone root{};
-        root.name = "Bip01";
-        root.parent = -1;
-        m.bones.push_back(root);
-        // Canonical 72u GoldSrc humanoid OBB hitboxes around Hull-1 center (feet = -36, top = +36)
-        m.hitboxes = {
-            {0, formats::kHitGroupHead,     {-10.5f, -10.5f,  20.0f}, {10.5f,  10.5f, 36.0f}},
-            {0, formats::kHitGroupChest,    {-10.5f, -10.5f,   4.0f}, {10.5f,  10.5f, 20.0f}},
-            {0, formats::kHitGroupStomach,  {-10.5f, -10.5f, -10.0f}, {10.5f,  10.5f,  4.0f}},
-            {0, formats::kHitGroupLeftArm,  { -9.5f,  10.5f,   0.0f}, { 9.5f,  16.0f, 20.0f}},
-            {0, formats::kHitGroupRightArm, { -9.5f, -16.0f,   0.0f}, { 9.5f, -10.5f, 20.0f}},
-            {0, formats::kHitGroupLeftLeg,  {-11.0f,   0.0f, -36.0f}, {11.0f,  14.5f,-10.0f}},
-            {0, formats::kHitGroupRightLeg, {-11.0f, -14.5f, -36.0f}, {11.0f,   0.0f,-10.0f}}
-        };
-        return m;
-    }();
-    static const formats::Mdl10Model kCrouchRig = [] {
-        formats::Mdl10Model m{};
-        formats::MdlBone root{};
-        root.name = "Bip01";
-        root.parent = -1;
-        m.bones.push_back(root);
-        // Crouched Hull-3 OBB hitboxes relative to canonical feet+36u bot origin (feet = -36, head = -12..+2)
-        m.hitboxes = {
-            {0, formats::kHitGroupHead,     {-10.5f, -10.5f, -12.0f}, {10.5f,  10.5f,   2.0f}},
-            {0, formats::kHitGroupChest,    {-10.5f, -10.5f, -21.0f}, {10.5f,  10.5f, -12.0f}},
-            {0, formats::kHitGroupStomach,  {-10.5f, -10.5f, -27.0f}, {10.5f,  10.5f, -21.0f}},
-            {0, formats::kHitGroupLeftArm,  { -9.5f,  10.5f, -22.0f}, { 9.5f,  16.0f, -12.0f}},
-            {0, formats::kHitGroupRightArm, { -9.5f, -16.0f, -22.0f}, { 9.5f, -10.5f, -12.0f}},
-            {0, formats::kHitGroupLeftLeg,  {-11.0f,   0.0f, -36.0f}, {11.0f,  14.5f, -27.0f}},
-            {0, formats::kHitGroupRightLeg, {-11.0f, -14.5f, -36.0f}, {11.0f,   0.0f, -27.0f}}
-        };
-        return m;
-    }();
-    return crouched ? kCrouchRig : kStandRig;
-}
-
-const std::array<formats::MdlBoneMatrix, 1>& identity_single_bone() noexcept {
-    static constexpr std::array<formats::MdlBoneMatrix, 1> kIdent = {{
-        {{{1.0f, 0.0f, 0.0f, 0.0f},
-          {0.0f, 1.0f, 0.0f, 0.0f},
-          {0.0f, 0.0f, 1.0f, 0.0f}}}
-    }};
-    return kIdent;
-}
-
-} // namespace
-
 CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
     Vec3 start_g,
     Vec3 end_g,
@@ -485,17 +432,8 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
     best.hit = false;
     best.fraction = 1.0f;
 
-    const auto& bones = identity_single_bone();
-    const auto test_humanoid = [&](Vec3 center_g, f32 yaw_rad, i32 id, bool is_hostage, bool crouched) {
-        const auto& rig = canonical_humanoid_hitbox_rig(crouched);
-        const auto hb_hit = formats::raycast_mdl10_hitboxes_goldsrc(
-            rig,
-            bones,
-            center_g,
-            yaw_rad,
-            start_g,
-            end_g
-        );
+    const auto& ident_bones = identity_single_bone();
+    const auto commit_hit = [&](const formats::MdlHitboxRayHit& hb_hit, i32 id, bool is_hostage, f32 yaw_rad) {
         if (hb_hit.hit && hb_hit.fraction < best.fraction) {
             best.hit = true;
             best.is_hostage = is_hostage;
@@ -516,7 +454,35 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
         if (!friendly_fire && !deathmatch_ffa_ && shooter_team != kCsTeamNone && bot.team == shooter_team) {
             continue;
         }
-        test_humanoid(bot.pos_g, bot.yaw_rad, bot.id, false, bot.crouching);
+        if (bot.posed_mdl != nullptr && !bot.posed_mdl->hitboxes.empty() && !bot.posed_bones.empty()) {
+            const Vec3 mdl_origin_g{
+                bot.pos_g.x,
+                bot.pos_g.y,
+                (bot.pos_g.z - 36.0f) - bot.posed_rest_min_y
+            };
+            const auto hb_hit = formats::raycast_mdl10_hitboxes_goldsrc(
+                *bot.posed_mdl,
+                bot.posed_bones,
+                mdl_origin_g,
+                bot.yaw_rad,
+                start_g,
+                end_g
+            );
+            commit_hit(hb_hit, bot.id, false, bot.yaw_rad);
+        } else {
+            const CsBotAnimState eff_anim =
+                (bot.reload_timer > 0.0f) ? CsBotAnimState::Reload : bot.anim_state;
+            const auto& rig = canonical_humanoid_hitbox_rig(bot.crouching, eff_anim);
+            const auto hb_hit = formats::raycast_mdl10_hitboxes_goldsrc(
+                rig,
+                ident_bones,
+                bot.pos_g,
+                bot.yaw_rad,
+                start_g,
+                end_g
+            );
+            commit_hit(hb_hit, bot.id, false, bot.yaw_rad);
+        }
     }
 
     for (std::size_t i = 0; i < hostages_.size(); ++i) {
@@ -540,7 +506,16 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
                 best.hit_pos_g = vec_add(start_g, vec_scale(math::sub(end_g, start_g), frac));
             }
         } else {
-            test_humanoid(h.origin_g, h.yaw_rad, static_cast<i32>(i), true, false);
+            const auto& rig = canonical_humanoid_hitbox_rig(false, CsBotAnimState::Idle);
+            const auto hb_hit = formats::raycast_mdl10_hitboxes_goldsrc(
+                rig,
+                ident_bones,
+                h.origin_g,
+                h.yaw_rad,
+                start_g,
+                end_g
+            );
+            commit_hit(hb_hit, static_cast<i32>(i), true, h.yaw_rad);
         }
     }
 

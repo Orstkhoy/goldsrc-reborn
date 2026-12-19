@@ -21,6 +21,11 @@ pub const GSR_AI_CMD_PING_SOUND: u8 = 10;
 pub const GSR_AI_CMD_SET_CONF_OVERRIDE: u8 = 11;
 pub const GSR_AI_CMD_SET_OVERLAY_FLAGS: u8 = 12;
 pub const GSR_AI_CMD_SET_RADAR_RANGE: u8 = 13;
+pub const GSR_AI_CMD_SET_PIP_MODE: u8 = 14;
+pub const GSR_AI_CMD_SET_POSE_FROZEN: u8 = 15;
+pub const GSR_AI_CMD_SET_HITBOX_OVERLAY: u8 = 16;
+pub const GSR_AI_CMD_TELEPORT_BOT: u8 = 17;
+pub const GSR_AI_CMD_PUPPETEER_ACTION: u8 = 18;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -228,7 +233,10 @@ pub struct GsrAiStudioSnapshot {
     pub utility_count: u32,
     pub radar_edge_count: u32,
     pub radar_blip_count: u32,
-    pub reserved_pad: u32,
+    pub pip_mode: u8,
+    pub pose_frozen: u8,
+    pub show_hitboxes: u8,
+    pub reserved_b1: u8,
     pub map_name: [c_char; 64],
     pub game_dir: [c_char; 32],
     pub bot_name: [c_char; 32],
@@ -302,7 +310,10 @@ impl Default for GsrAiStudioSnapshot {
             utility_count: 0,
             radar_edge_count: 0,
             radar_blip_count: 0,
-            reserved_pad: 0,
+            pip_mode: 0,
+            pose_frozen: 0,
+            show_hitboxes: 0,
+            reserved_b1: 0,
             map_name: [0; 64],
             game_dir: [0; 32],
             bot_name: [0; 32],

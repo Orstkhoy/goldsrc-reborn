@@ -1295,6 +1295,7 @@ void Engine::register_default_cvars_and_commands() {
     }, "Display detected GoldSrc mod manifest and discovered weapons");
 
     register_batch5_cvars_and_commands();
+    register_bot_debug_cvars_and_commands();
 }
 
 

@@ -122,6 +122,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     effective.flashlight_on = flashlight_on_ && !player_dead_ && dyn_lights_pre;
     populate_frame_lighting_and_fx(effective);
     update_world_sprites_and_lightmaps(effective);
+    configure_bot_pip_camera(effective, disp_pre.width, disp_pre.height);
     update_pvs_if_needed(effective.camera_position, effective.time_seconds);
     update_animated_studios(effective);
     update_remote_player_meshes(effective, aspect_pre);
@@ -707,6 +708,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         }
         populate_crosshair_and_menu_hud(st);
         hud_.draw_goldsrc_hud(st);
+        draw_bot_pip_hud_overlay(disp.width, disp.height);
 
         if (client_bridge_.is_loaded()) {
             client_bridge_.redraw(effective.time_seconds);

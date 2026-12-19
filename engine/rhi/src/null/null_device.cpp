@@ -3,6 +3,7 @@
 #include "gsr/core/log.hpp"
 
 #include <cstddef>
+#include <vector>
 
 namespace gsr::rhi {
 
@@ -37,8 +38,13 @@ public:
     CommandList* begin_frame() override { return &cmd_list_; }
     void end_frame_and_present() override {}
     void resize(u32 width, u32 height) override { extent_ = {width, height}; }
-    Result<bool> upload_world(const WorldUploadData&) override { return true; }
-    void update_world_indices(std::span<const u32>, std::span<const WorldBatchData>) override {}
+    Result<bool> upload_world(const WorldUploadData& world) override {
+        world_batches_.assign(world.batches.begin(), world.batches.end());
+        return true;
+    }
+    void update_world_indices(std::span<const u32>, std::span<const WorldBatchData> batches) override {
+        world_batches_.assign(batches.begin(), batches.end());
+    }
     void update_world_vertex_slice(u32, std::span<const WorldVertexData>) override {}
     void update_world_lightmap(const WorldTextureData& lightmap_atlas) override {
         if (lightmap_atlas.width > 0 && lightmap_atlas.height > 0 && !lightmap_atlas.rgba8.empty()) {
@@ -65,11 +71,44 @@ public:
     Result<bool> upload_viewmodel(const ViewmodelUploadData&) override { return true; }
     void update_viewmodel_vertices(std::span<const WorldVertexData>) override {}
     Result<bool> upload_dynamic_entity_textures(std::span<const WorldTextureData>) override { return true; }
-    void update_dynamic_entities(std::span<const WorldVertexData>, std::span<const WorldBatchData>) override {}
+    void update_dynamic_entities(std::span<const WorldVertexData> verts, std::span<const WorldBatchData> batches) override {
+        dyn_vert_count_ = static_cast<u32>(verts.size());
+        dyn_batches_.assign(batches.begin(), batches.end());
+    }
     void update_dynamic_sprites(std::span<const SpriteVertexData>) override {}
     void update_decals(std::span<const WorldVertexData>) override {}
     Extent2D display_extent() const noexcept override { return extent_; }
-    bool render_demo_frame(const FrameInput&) override { return true; }
+    bool render_demo_frame(const FrameInput& input) override {
+        FrameStats st{};
+        auto count_pass = [&](u8 mask) {
+            for (const auto& wb : world_batches_) {
+                if ((wb.view_mask & mask) == 0u || wb.index_count == 0u) continue;
+                ++st.draw_calls;
+                ++st.world_batches;
+                st.triangles += wb.index_count / 3u;
+            }
+            if (!dyn_batches_.empty()) {
+                for (const auto& db : dyn_batches_) {
+                    if ((db.view_mask & mask) == 0u || db.index_count == 0u) continue;
+                    ++st.draw_calls;
+                    ++st.dyn_batches;
+                    st.triangles += db.index_count / 3u;
+                }
+            } else if (dyn_vert_count_ > 0u) {
+                ++st.draw_calls;
+                ++st.dyn_batches;
+                st.triangles += dyn_vert_count_ / 3u;
+            }
+        };
+        count_pass(kViewMaskMain);
+        if (input.pip_camera.enabled && input.pip_camera.rect_w >= 16u && input.pip_camera.rect_h >= 16u) {
+            count_pass(kViewMaskPip);
+        }
+        st.draw_calls += static_cast<u32>(hud_batch_count_);
+        last_stats_ = st;
+        return true;
+    }
+    FrameStats last_frame_stats() const noexcept override { return last_stats_; }
     void set_vsync(bool enabled) override { vsync_enabled_ = enabled; }
     bool vsync_enabled() const noexcept override { return vsync_enabled_; }
     void wait_idle() override {}
@@ -78,8 +117,12 @@ private:
     DeviceInfo info_;
     NullCommandList cmd_list_;
     Extent2D extent_{1280u, 720u};
+    std::vector<WorldBatchData> world_batches_;
+    std::vector<WorldBatchData> dyn_batches_;
+    u32 dyn_vert_count_ = 0u;
     std::size_t hud_batch_count_ = 0;
     std::size_t lightmap_updates_ = 0;
+    FrameStats last_stats_{};
     bool vsync_enabled_ = false;
 };
 

@@ -237,6 +237,52 @@ void Engine::apply_ai_studio_command(const GsrAiStudioCommand& cmd) {
                 ai_studio_radar_range_u_ = std::clamp(cmd.float_arg, 256.0f, 4096.0f);
             }
             break;
+        case GSR_AI_CMD_SET_PIP_MODE: {
+            const int pm = std::clamp(cmd.int_arg, 0, 2);
+            console_.set_cvar("bot_pip", std::to_string(pm));
+            break;
+        }
+        case GSR_AI_CMD_SET_POSE_FROZEN: {
+            const bool pf = (cmd.flag_val != 0u);
+            if (cmd.int_arg < 0) {
+                console_.set_cvar("bot_pose_freeze", pf ? "1" : "0");
+                cs_match_.set_bot_pose_freeze(pf);
+            } else if (sel_bot_id >= 0) {
+                (void)cs_match_.execute_bot_puppeteer_action(sel_bot_id, world::BotPuppeteerAction::TogglePoseFreeze);
+            }
+            break;
+        }
+        case GSR_AI_CMD_SET_HITBOX_OVERLAY: {
+            const int hm = std::clamp(cmd.int_arg, 0, 2);
+            console_.set_cvar("bot_debug_hitboxes", std::to_string(hm));
+            break;
+        }
+        case GSR_AI_CMD_TELEPORT_BOT: {
+            if (cmd.int_arg == 0) {
+                (void)execute_command("bot_tp");
+            } else if (cmd.int_arg == 1) {
+                (void)execute_command("bot_bring");
+            } else if (cmd.int_arg == 2) {
+                (void)execute_command("bot_goto");
+            }
+            break;
+        }
+        case GSR_AI_CMD_PUPPETEER_ACTION: {
+            if (sel_bot_id >= 0) {
+                const auto act = static_cast<world::BotPuppeteerAction>(std::clamp(cmd.int_arg, 0, 19));
+                Vec3 target_pt{};
+                if (act == world::BotPuppeteerAction::MoveTo) {
+                    target_pt = trace_player_crosshair_ground_goldsrc();
+                } else if (act == world::BotPuppeteerAction::LookAt) {
+                    target_pt = physics::BspCollisionWorld::yup_to_goldsrc(player_.eye_position_yup());
+                }
+                world::CsMatchEvents pev{};
+                if (cs_match_.execute_bot_puppeteer_action(sel_bot_id, act, target_pt, &collision_, &pev)) {
+                    apply_cs_match_events(pev);
+                }
+            }
+            break;
+        }
         default:
             break;
     }
@@ -338,7 +384,7 @@ void Engine::update_ai_debug_studio_camera(const physics::MoveCommand& cmd, f32 
     if (ai_studio_cam_mode_ == AiStudioCamMode::BotFirstPerson) {
         ai_studio_cam_eye_yup_ = bot_eye_yup;
         ai_studio_cam_yaw_ = bot_cam_yaw;
-        ai_studio_cam_pitch_ = std::clamp(bot.ai_agent.motor().pitch_deg() * (math::kPi / 180.0f), -1.2f, 1.2f);
+        ai_studio_cam_pitch_ = std::clamp(-bot.ai_agent.motor().pitch_deg() * (math::kPi / 180.0f), -1.2f, 1.2f);
     } else {
         // Wall-clamped 3rd-person Chase Cam behind the bot looking over its shoulder
         const Vec3 fwd_g{std::cos(bot.yaw_rad), std::sin(bot.yaw_rad), 0.0f};
@@ -381,6 +427,9 @@ void Engine::export_ai_studio_snapshot(GsrAiStudioSnapshot& out) const noexcept 
     out.show_3d_paths = ai_studio_show_paths_ ? 1u : 0u;
     out.show_3d_nav = ai_studio_show_nav_ ? 1u : 0u;
     out.show_3d_pickups = ai_studio_show_pickups_ ? 1u : 0u;
+    out.pip_mode = static_cast<u8>(std::clamp(console_.get_int("bot_pip", 0), 0, 2));
+    out.pose_frozen = cs_match_.is_bot_pose_frozen() ? 1u : 0u;
+    out.show_hitboxes = static_cast<u8>(std::clamp(console_.get_int("bot_debug_hitboxes", 0), 0, 2));
     out.time_scale = ai_studio_time_scale_;
     out.radar_range_u = std::clamp(ai_studio_radar_range_u_, 256.0f, 4096.0f);
     out.bounty_target_id = (out.coalition_active != 0u) ? cs_match_.ai_squad(0u).bounty().target_entity_id : -1;
@@ -418,6 +467,7 @@ void Engine::export_ai_studio_snapshot(GsrAiStudioSnapshot& out) const noexcept 
     out.selected_slot = sel_idx;
     out.bot_id = b.id;
     out.bot_alive = b.alive ? 1u : 0u;
+    if (b.pose_frozen) out.pose_frozen = 1u;
     copy_ai_cstr(out.bot_name, sizeof(out.bot_name), b.name);
     copy_ai_cstr(
         out.team_label,

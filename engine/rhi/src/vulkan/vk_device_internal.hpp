@@ -521,10 +521,10 @@ private:
     VkPipeline world_pipeline_additive_ = VK_NULL_HANDLE;
     VkPipeline decal_pipeline_ = VK_NULL_HANDLE;
     VkDescriptorPool scene_fx_desc_pool_ = VK_NULL_HANDLE;
-    std::array<VkDescriptorSet, kMaxFramesInFlight * 2u> scene_fx_desc_sets_{};
-    std::array<VkBuffer, kMaxFramesInFlight * 2u> scene_fx_ubo_{};
-    std::array<VkDeviceMemory, kMaxFramesInFlight * 2u> scene_fx_ubo_mem_{};
-    std::array<void*, kMaxFramesInFlight * 2u> scene_fx_ubo_mapped_{};
+    std::array<VkDescriptorSet, kMaxFramesInFlight * 3u> scene_fx_desc_sets_{};
+    std::array<VkBuffer, kMaxFramesInFlight * 3u> scene_fx_ubo_{};
+    std::array<VkDeviceMemory, kMaxFramesInFlight * 3u> scene_fx_ubo_mem_{};
+    std::array<void*, kMaxFramesInFlight * 3u> scene_fx_ubo_mapped_{};
     VkDescriptorPool world_desc_pool_ = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> world_desc_sets_;
     std::vector<GpuTexture> world_textures_;

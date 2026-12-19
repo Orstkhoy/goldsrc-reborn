@@ -80,46 +80,52 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
 
     FrameStats stats{};
 
-    const f32 hfov_43_rad = std::clamp(input.fov_degrees, 50.0f, 130.0f) * math::kPi / 180.0f;
-    const f32 fov_y_rad = 2.0f * std::atan(std::tan(hfov_43_rad * 0.5f) * 0.75f);
-
     math::Mat4 cur_proj = make_identity_mat4();
     math::Mat4 cur_vp = make_identity_mat4();
-    Vec3 cur_eye{};
-    Vec3 cur_fwd{0.0f, 0.0f, -1.0f};
-    Vec3 cur_right{1.0f, 0.0f, 0.0f};
-    Vec3 cur_up{0.0f, 1.0f, 0.0f};
 
-    if (has_world_ && pso_world_opaque_) {
-        const math::Mat4 proj = perspective_dx12(fov_y_rad, aspect, 4.0f, 16384.0f);
-        const f32 pitch = std::clamp(input.camera_pitch, -1.52f, 1.52f);
+    auto record_dx12_3d_scene = [&](
+        const FrameInput& pass_input,
+        f32 pass_aspect,
+        u32 fx_slot_index,
+        u8 active_view_mask,
+        bool save_main_matrices
+    ) {
+        if (!has_world_ || !pso_world_opaque_) {
+            return;
+        }
+        const f32 hfov_43_rad = std::clamp(pass_input.fov_degrees, 50.0f, 130.0f) * math::kPi / 180.0f;
+        const f32 fov_y_rad = 2.0f * std::atan(std::tan(hfov_43_rad * 0.5f) * 0.75f);
+        const math::Mat4 proj = perspective_dx12(fov_y_rad, pass_aspect, 4.0f, 16384.0f);
+        const f32 pitch = std::clamp(pass_input.camera_pitch, -1.52f, 1.52f);
         const Vec3 forward{
-            std::cos(pitch) * std::sin(input.camera_yaw),
+            std::cos(pitch) * std::sin(pass_input.camera_yaw),
             std::sin(pitch),
-            -std::cos(pitch) * std::cos(input.camera_yaw)
+            -std::cos(pitch) * std::cos(pass_input.camera_yaw)
         };
-        const Vec3 eye = input.camera_position;
+        const Vec3 eye = pass_input.camera_position;
         const Vec3 target{eye.x + forward.x, eye.y + forward.y, eye.z + forward.z};
         const Vec3 rolled_up = compute_camera_up_with_roll(
-            forward, input.camera_roll, input.underwater_warp, input.time_seconds
+            forward, pass_input.camera_roll, pass_input.underwater_warp, pass_input.time_seconds
         );
         const math::Mat4 view = math::look_at(eye, target, rolled_up);
         const math::Mat4 vp = math::multiply(proj, view);
-        cur_proj = proj;
-        cur_vp = vp;
-        cur_eye = eye;
-        cur_fwd = math::normalize(forward);
-        cur_right = math::normalize(math::cross(cur_fwd, rolled_up));
-        cur_up = math::normalize(math::cross(cur_right, cur_fwd));
+        const Vec3 pass_fwd = math::normalize(forward);
+        const Vec3 pass_right = math::normalize(math::cross(pass_fwd, rolled_up));
+        const Vec3 pass_up = math::normalize(math::cross(pass_right, pass_fwd));
+        if (save_main_matrices) {
+            cur_proj = proj;
+            cur_vp = vp;
+        }
 
+        const std::size_t fx_byte_offset = static_cast<std::size_t>(fx_slot_index) * sizeof(SceneFxUniforms);
         if (scene_fx_cb_mapped_[slot] != nullptr) {
-            const SceneFxUniforms world_fx = build_scene_fx_uniforms(input, false);
-            std::memcpy(static_cast<u8*>(scene_fx_cb_mapped_[slot]) + 0u, &world_fx, sizeof(SceneFxUniforms));
+            const SceneFxUniforms world_fx = build_scene_fx_uniforms(pass_input, false);
+            std::memcpy(static_cast<u8*>(scene_fx_cb_mapped_[slot]) + fx_byte_offset, &world_fx, sizeof(SceneFxUniforms));
         }
         const D3D12_GPU_VIRTUAL_ADDRESS world_fx_va =
-            scene_fx_cb_[slot] ? scene_fx_cb_[slot]->GetGPUVirtualAddress() : 0u;
+            scene_fx_cb_[slot] ? (scene_fx_cb_[slot]->GetGPUVirtualAddress() + fx_byte_offset) : 0u;
 
-        const bool draw_skybox = has_skybox_ && input.enable_skybox && pso_skybox_;
+        const bool draw_skybox = has_skybox_ && pass_input.enable_skybox && pso_skybox_;
 
         const D3D12_VERTEX_BUFFER_VIEW world_vbv{
             world_vb_[slot]->GetGPUVirtualAddress(),
@@ -134,11 +140,11 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
 
         BspRootConstants pc{};
         std::memcpy(pc.view_proj, vp.m.data(), sizeof(pc.view_proj));
-        pc.params[0] = input.overbright_scale;
-        pc.params[1] = input.fullbright_mode ? 1.0f : 0.0f;
-        pc.params[2] = input.time_seconds;
-        pc.params[3] = input.flashlight_on ? 1.0f : 0.0f;
-        std::memcpy(pc.lightstyles, input.lightstyles.data(), sizeof(pc.lightstyles));
+        pc.params[0] = pass_input.overbright_scale;
+        pc.params[1] = pass_input.fullbright_mode ? 1.0f : 0.0f;
+        pc.params[2] = pass_input.time_seconds;
+        pc.params[3] = pass_input.flashlight_on ? 1.0f : 0.0f;
+        std::memcpy(pc.lightstyles, pass_input.lightstyles.data(), sizeof(pc.lightstyles));
 
         const u32 lm_srv = has_world_lightmap_ ? kSrvWorldLightmap : kSrvWhite;
 
@@ -151,7 +157,7 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
         cmd->SetGraphicsRootDescriptorTable(3u, get_sampler_gpu_handle(kSamplerWorldDiffuse));
         cmd->SetGraphicsRootDescriptorTable(4u, get_sampler_gpu_handle(kSamplerLightmap));
 
-        const f32 base_trans_y = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
+        const f32 base_trans_y = (pass_input.fullbright_mode ? 1.0f : 0.0f) + (pass_input.flashlight_on ? 2.0f : 0.0f);
         auto configure_dx12_trans_pc = [&](BspRootConstants& dst_pc, const WorldBatchData& b, bool is_additive) {
             const bool is_trans_col = (b.render_mode == 1u);
             const bool has_rc = is_trans_col ||
@@ -163,16 +169,16 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
                 (has_rc ? 16.0f : 0.0f) +
                 (is_additive ? 32.0f : 0.0f);
             dst_pc.params[3] = evaluate_goldsrc_renderfx_alpha(
-                b.render_fx, b.alpha, input.time_seconds, b.center_yup, eye
+                b.render_fx, b.alpha, pass_input.time_seconds, b.center_yup, eye
             );
             if (has_rc) {
                 dst_pc.lightstyles[9]  = std::clamp(b.render_color.x, 0.0f, 1.0f);
                 dst_pc.lightstyles[10] = std::clamp(b.render_color.y, 0.0f, 1.0f);
                 dst_pc.lightstyles[11] = std::clamp(b.render_color.z, 0.0f, 1.0f);
             } else {
-                dst_pc.lightstyles[9]  = input.lightstyles[9];
-                dst_pc.lightstyles[10] = input.lightstyles[10];
-                dst_pc.lightstyles[11] = input.lightstyles[11];
+                dst_pc.lightstyles[9]  = pass_input.lightstyles[9];
+                dst_pc.lightstyles[10] = pass_input.lightstyles[10];
+                dst_pc.lightstyles[11] = pass_input.lightstyles[11];
             }
         };
 
@@ -180,6 +186,7 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
             if (!pso) return;
             bool bound = false;
             for (const auto& batch : world_batches_) {
+                if ((batch.view_mask & active_view_mask) == 0u) continue;
                 if (batch.blend_mode != 0u || batch.alpha_masked != want_masked) continue;
                 if (draw_skybox && batch.is_sky) continue;
                 if (batch.texture_index >= world_textures_.size() ||
@@ -217,6 +224,7 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
             if (!dyn_ent_batches_.empty()) {
                 ID3D12PipelineState* bound_pso = nullptr;
                 for (const auto& db : dyn_ent_batches_) {
+                    if ((db.view_mask & active_view_mask) == 0u) continue;
                     if (db.blend_mode != 0u) continue;
                     if (db.index_count == 0u ||
                         db.first_index > dyn_ent_vertex_count_ ||
@@ -286,7 +294,7 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
         }
 
         {
-            const auto trans_order = sort_translucent_back_to_front(eye, world_batches_);
+            const auto trans_order = sort_translucent_back_to_front(eye, world_batches_, active_view_mask);
             if (!trans_order.alpha_indices.empty() || !trans_order.additive_indices.empty()) {
                 BspRootConstants trans_pc = pc;
 
@@ -344,7 +352,7 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
             }
 
             if (has_dyn_ents && !dyn_ent_batches_.empty()) {
-                const auto dyn_trans = sort_translucent_back_to_front(eye, dyn_ent_batches_);
+                const auto dyn_trans = sort_translucent_back_to_front(eye, dyn_ent_batches_, active_view_mask);
                 if (!dyn_trans.alpha_indices.empty() || !dyn_trans.additive_indices.empty()) {
                     const D3D12_VERTEX_BUFFER_VIEW dyn_vbv{
                         dyn_ent_vb_[slot]->GetGPUVirtualAddress(),
@@ -401,7 +409,7 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
             };
             BspRootConstants decal_pc = pc;
             decal_pc.params[0] = 1.0f;
-            decal_pc.params[1] = (input.fullbright_mode ? 1.0f : 0.0f) + (input.flashlight_on ? 2.0f : 0.0f);
+            decal_pc.params[1] = (pass_input.fullbright_mode ? 1.0f : 0.0f) + (pass_input.flashlight_on ? 2.0f : 0.0f);
             decal_pc.params[3] = 1.0f;
 
             cmd->SetGraphicsRootSignature(world_root_sig_.Get());
@@ -422,17 +430,14 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
         const bool has_static_sprites = !sprite_batches_.empty() && sprite_vb_ && sprite_vertex_count_ > 0u;
         const bool has_dyn_sprites = dyn_sprite_vertex_count_ > 0u && dyn_sprite_vb_[slot];
         if (has_static_sprites || has_dyn_sprites) {
-            const Vec3 cam_right = cur_right;
-            const Vec3 cam_up = cur_up;
-
             SpriteRootConstants spc{};
             std::memcpy(spc.view_proj, vp.m.data(), sizeof(spc.view_proj));
-            spc.cam_right[0] = cam_right.x;
-            spc.cam_right[1] = cam_right.y;
-            spc.cam_right[2] = cam_right.z;
-            spc.cam_up[0] = cam_up.x;
-            spc.cam_up[1] = cam_up.y;
-            spc.cam_up[2] = cam_up.z;
+            spc.cam_right[0] = pass_right.x;
+            spc.cam_right[1] = pass_right.y;
+            spc.cam_right[2] = pass_right.z;
+            spc.cam_up[0] = pass_up.x;
+            spc.cam_up[1] = pass_up.y;
+            spc.cam_up[2] = pass_up.z;
 
             cmd->SetGraphicsRootSignature(sprite_root_sig_.Get());
             cmd->SetGraphicsRoot32BitConstants(0u, 24u, &spc, 0u);
@@ -475,7 +480,10 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
                 stats.triangles += dyn_sprite_vertex_count_ / 3u;
             }
         }
-    }
+    };
+
+    // Main 3D Gameplay Viewport (kViewMaskMain)
+    record_dx12_3d_scene(input, aspect, 0u, kViewMaskMain, true);
 
     // Pass 3.5: First-Person 3D Weapon Viewmodel (Dedicated Depth Buffer to Preserve World Depth)
     bool drew_viewmodel = false;
@@ -587,12 +595,10 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
         }
     }
 
-    // Pass 4: 2D Orthographic HUD & VGUI2 Overlay (Top-Left Origin -> DX12 NDC)
     if (use_dlss5) {
         const bool reset_hist = temporal_reset_pending_ || !has_prev_vp_;
         const math::Mat4 inv_cur_vp = invert_mat4(cur_vp);
         const math::Mat4 clip_to_prev = reset_hist ? make_identity_mat4() : math::multiply(prev_vp_, inv_cur_vp);
-        const math::Mat4 prev_to_clip = reset_hist ? make_identity_mat4() : invert_mat4(clip_to_prev);
 
         // 1. World & Viewmodel Depth -> SRV, Mvec & Merged DLSS Depth -> RT
         D3D12_RESOURCE_BARRIER pre_mvec[4] = {
@@ -695,6 +701,56 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
         has_prev_vp_ = true;
     }
 
+    // Pass 3.75: Live Picture-in-Picture (PiP) Bot Camera Sub-Viewport (kViewMaskPip)
+    if (has_world_ && pso_world_opaque_ && input.pip_camera.enabled) {
+        const u32 px = std::min(input.pip_camera.rect_x, extent_.width);
+        const u32 py = std::min(input.pip_camera.rect_y, extent_.height);
+        const u32 pw = std::min(input.pip_camera.rect_w, extent_.width - px);
+        const u32 ph = std::min(input.pip_camera.rect_h, extent_.height - py);
+        if (pw >= 16u && ph >= 16u) {
+            const D3D12_CPU_DESCRIPTOR_HANDLE pip_rtv = use_dlss5 ? bb_rtv : scene_rtv;
+            const D3D12_RECT pip_rect{
+                static_cast<LONG>(px),
+                static_cast<LONG>(py),
+                static_cast<LONG>(px + pw),
+                static_cast<LONG>(py + ph)
+            };
+            cmd->OMSetRenderTargets(1u, &pip_rtv, FALSE, &dsv);
+            cmd->ClearRenderTargetView(pip_rtv, clear_color, 1u, &pip_rect);
+            cmd->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0u, 1u, &pip_rect);
+
+            D3D12_VIEWPORT pip_vp{};
+            pip_vp.TopLeftX = static_cast<f32>(px);
+            pip_vp.TopLeftY = static_cast<f32>(py);
+            pip_vp.Width = static_cast<f32>(pw);
+            pip_vp.Height = static_cast<f32>(ph);
+            pip_vp.MinDepth = 0.0f;
+            pip_vp.MaxDepth = 1.0f;
+            cmd->RSSetViewports(1u, &pip_vp);
+            cmd->RSSetScissorRects(1u, &pip_rect);
+
+            FrameInput pip_in = input;
+            pip_in.camera_position = input.pip_camera.camera_position;
+            pip_in.camera_yaw = input.pip_camera.camera_yaw;
+            pip_in.camera_pitch = input.pip_camera.camera_pitch;
+            pip_in.camera_roll = input.pip_camera.camera_roll;
+            pip_in.fov_degrees = input.pip_camera.fov_degrees;
+            pip_in.flashlight_on = false;
+            pip_in.nightvision_on = false;
+            pip_in.underwater_warp = false;
+
+            const f32 pip_aspect = static_cast<f32>(pw) / static_cast<f32>(ph);
+            record_dx12_3d_scene(pip_in, pip_aspect, 2u, kViewMaskPip, false);
+
+            cmd->RSSetViewports(1u, &viewport);
+            cmd->RSSetScissorRects(1u, &scissor);
+            if (use_dlss5) {
+                cmd->OMSetRenderTargets(1u, &bb_rtv, FALSE, nullptr);
+            }
+        }
+    }
+
+    // Pass 4: 2D Orthographic HUD & VGUI2 Overlay (Top-Left Origin -> DX12 NDC)
     if (hud_vertex_count_ > 0u && hud_vb_[slot] && ui_texture_valid_[0]) {
         math::Mat4 ortho{};
         ortho.m.fill(0.0f);

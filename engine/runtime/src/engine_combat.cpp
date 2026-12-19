@@ -1055,6 +1055,10 @@ void Engine::step_sparks_and_decals(f32 dt) {
                 emit_sprite(mid_y, is_crouch ? 3.0f : 2.4f, r, g, b, 0.78f);
             }
         }
+        const Vec3 hb_cam_y = (ai_studio_open_ && ai_studio_cam_active_)
+            ? ai_studio_cam_eye_yup_
+            : (spec_cam_active_ ? spec_cam_eye_yup_ : player_.eye_position_yup());
+        append_bot_hitbox_debug_ribbons(hb_cam_y);
         device_->update_dynamic_sprites(scratch_spark_verts_);
 
         if (decals_dirty_) {

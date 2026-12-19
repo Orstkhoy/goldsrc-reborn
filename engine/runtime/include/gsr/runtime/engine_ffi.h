@@ -37,6 +37,11 @@
 #define GSR_AI_CMD_SET_CONF_OVERRIDE  11u
 #define GSR_AI_CMD_SET_OVERLAY_FLAGS  12u
 #define GSR_AI_CMD_SET_RADAR_RANGE    13u
+#define GSR_AI_CMD_SET_PIP_MODE       14u
+#define GSR_AI_CMD_SET_POSE_FROZEN    15u
+#define GSR_AI_CMD_SET_HITBOX_OVERLAY 16u
+#define GSR_AI_CMD_TELEPORT_BOT       17u
+#define GSR_AI_CMD_PUPPETEER_ACTION   18u
 
 #ifdef __cplusplus
 extern "C" {
@@ -166,7 +171,10 @@ typedef struct GsrAiStudioSnapshot {
     uint32_t utility_count;
     uint32_t radar_edge_count;
     uint32_t radar_blip_count;
-    uint32_t reserved_pad;
+    uint8_t pip_mode;
+    uint8_t pose_frozen;
+    uint8_t show_hitboxes;
+    uint8_t reserved_b1;
     char map_name[64];
     char game_dir[32];
     char bot_name[32];

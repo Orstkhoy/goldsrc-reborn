@@ -1,6 +1,8 @@
 use crate::ffi::{
     self, GsrAiStudioCommand, GsrAiStudioSnapshot, GSR_AI_CMD_CYCLE_BOT, GSR_AI_CMD_PING_SOUND,
-    GSR_AI_CMD_POLL, GSR_AI_CMD_SELECT_BOT_SLOT, GSR_AI_CMD_SET_BOTS_FROZEN,
+    GSR_AI_CMD_POLL, GSR_AI_CMD_PUPPETEER_ACTION, GSR_AI_CMD_SELECT_BOT_SLOT,
+    GSR_AI_CMD_SET_BOTS_FROZEN, GSR_AI_CMD_SET_HITBOX_OVERLAY, GSR_AI_CMD_SET_PIP_MODE,
+    GSR_AI_CMD_SET_POSE_FROZEN, GSR_AI_CMD_TELEPORT_BOT,
     GSR_AI_CMD_SET_CAM_MODE, GSR_AI_CMD_SET_COALITION, GSR_AI_CMD_SET_CONF_OVERRIDE,
     GSR_AI_CMD_SET_OVERLAY_FLAGS, GSR_AI_CMD_SET_RADAR_RANGE, GSR_AI_CMD_SET_SIM_PAUSED,
     GSR_AI_CMD_SET_STUDIO_ENABLED, GSR_AI_CMD_SET_TIME_SCALE, GSR_AI_CMD_STEP_SINGLE_TICK,
@@ -511,13 +513,58 @@ impl AiStudioPanel {
 
                 ui.separator();
                 let frozen = snap.bots_frozen != 0;
-                if ui.selectable_label(frozen, "Freeze Bots").clicked() {
+                if ui.selectable_label(frozen, "Freeze Move").clicked() {
                     self.send_command(GsrAiStudioCommand::new(
                         GSR_AI_CMD_SET_BOTS_FROZEN,
                         u8::from(!frozen),
                         0,
                         0.0,
                     ));
+                }
+                let pose_frz = snap.pose_frozen != 0;
+                if ui
+                    .selectable_label(pose_frz, "Lock Exact Pose")
+                    .on_hover_text("Freeze bots at their exact mid-reload / mid-doorframe animation frame & hitboxes")
+                    .clicked()
+                {
+                    self.send_command(GsrAiStudioCommand::new(
+                        GSR_AI_CMD_SET_POSE_FROZEN,
+                        u8::from(!pose_frz),
+                        -1,
+                        0.0,
+                    ));
+                }
+
+                ui.separator();
+                ui.label(RichText::new("PiP:").color(theme::TEXT_MUTED));
+                for (pm_id, pm_lbl) in [(0i32, "Off"), (1i32, "1st Eye"), (2i32, "Chase")] {
+                    if ui
+                        .selectable_label(snap.pip_mode as i32 == pm_id, pm_lbl)
+                        .clicked()
+                    {
+                        self.send_command(GsrAiStudioCommand::new(
+                            GSR_AI_CMD_SET_PIP_MODE,
+                            0,
+                            pm_id,
+                            0.0,
+                        ));
+                    }
+                }
+
+                ui.separator();
+                ui.label(RichText::new("Hitboxes:").color(theme::TEXT_MUTED));
+                for (hb_id, hb_lbl) in [(0i32, "Off"), (1i32, "All"), (2i32, "Sel")] {
+                    if ui
+                        .selectable_label(snap.show_hitboxes as i32 == hb_id, hb_lbl)
+                        .clicked()
+                    {
+                        self.send_command(GsrAiStudioCommand::new(
+                            GSR_AI_CMD_SET_HITBOX_OVERLAY,
+                            0,
+                            hb_id,
+                            0.0,
+                        ));
+                    }
                 }
 
                 if is_dm && !is_cs {
@@ -723,6 +770,51 @@ impl AiStudioPanel {
                     .fill(Color32::from_rgb(0x3B, 0x9E, 0xFF))
                     .text(format!("Armor: {} / 100", snap.armor)),
             );
+
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Teleport:").size(11.5).color(theme::TEXT_MUTED));
+                for (tp_id, tp_lbl) in [(0i32, "TP -> Crosshair"), (1i32, "Bring Here"), (2i32, "Goto Bot")] {
+                    if ui.small_button(tp_lbl).clicked() {
+                        self.send_command(GsrAiStudioCommand::new(GSR_AI_CMD_TELEPORT_BOT, 0, tp_id, 0.0));
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Puppeteer:").size(11.5).color(theme::TEXT_MUTED));
+                for (act_id, act_lbl) in [
+                    (1i32, "Reload"),
+                    (2i32, "Crouch"),
+                    (3i32, "Stand"),
+                    (4i32, "Jump"),
+                    (5i32, "DuckJump"),
+                    (6i32, "Shoot"),
+                    (8i32, "+Use"),
+                    (15i32, "Move -> Aim"),
+                    (16i32, "Look @ Me"),
+                    (17i32, "Pose Lock"),
+                    (18i32, "Hold"),
+                    (19i32, "Resume AI"),
+                ] {
+                    if ui.small_button(act_lbl).clicked() {
+                        self.send_command(GsrAiStudioCommand::new(GSR_AI_CMD_PUPPETEER_ACTION, 0, act_id, 0.0));
+                    }
+                }
+                if is_cs {
+                    for (cs_act, cs_lbl) in [
+                        (9i32, "HE"),
+                        (10i32, "Flash"),
+                        (11i32, "Smoke"),
+                        (12i32, "Plant"),
+                        (13i32, "Defuse"),
+                        (14i32, "FakeDef"),
+                    ] {
+                        if ui.small_button(cs_lbl).clicked() {
+                            self.send_command(GsrAiStudioCommand::new(GSR_AI_CMD_PUPPETEER_ACTION, 0, cs_act, 0.0));
+                        }
+                    }
+                }
+            });
 
             ui.horizontal_wrapped(|ui| {
                 ui.label(
