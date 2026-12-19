@@ -253,7 +253,8 @@ bool CsMatchSystem::find_nav_path_waypoints(
     Vec3 to_g,
     u8 team_slot,
     f32 aggression,
-    std::vector<CsNavWaypoint>& out_waypoints
+    std::vector<CsNavWaypoint>& out_waypoints,
+    bool avoid_no_hostage
 ) const {
     out_waypoints.clear();
     const physics::BspCollisionWorld* smooth_world =
@@ -268,7 +269,7 @@ bool CsMatchSystem::find_nav_path_waypoints(
             q.goal_node = goal_n;
             q.team_slot = (team_slot < 2u) ? team_slot : 0u;
             q.aggression = aggression;
-            q.is_hostage = false;
+            q.is_hostage = avoid_no_hostage;
             q.smooth_path = true;
             q.world_for_smoothing = smooth_world;
             if (ai_nav_graph_.find_path(q, node_ids)) {
@@ -506,7 +507,8 @@ void CsMatchSystem::execute_bot_repath(CsBot& bot) {
     bot.nav_path_idx = 0u;
     const u8 t_slot = (bot.team == kCsTeamCT && !deathmatch_ffa_) ? 1u : 0u;
     if (!ai_nav_graph_.empty()) {
-        if (find_nav_path_waypoints(bot.pos_g, bot.goal_g, t_slot, bot.ai_agent.personality().aggression, bot.nav_waypoints)) {
+        const bool escorting = (bot.team == kCsTeamCT) && is_bot_escorting_hostage(bot.id);
+        if (find_nav_path_waypoints(bot.pos_g, bot.goal_g, t_slot, bot.ai_agent.personality().aggression, bot.nav_waypoints, escorting)) {
             bot.nav_path.reserve(bot.nav_waypoints.size());
             for (const auto& wp : bot.nav_waypoints) {
                 bot.nav_path.push_back(wp.pos_g);
@@ -535,7 +537,7 @@ void CsMatchSystem::assign_bot_goal(CsBot& bot, Vec3 goal_g, bool force_repath) 
                 bot.nav_waypoints.clear();
                 bot.nav_path_idx = 0u;
             }
-            static constexpr u32 kMaxPathSolvesPerTick = 4u;
+            static constexpr u32 kMaxPathSolvesPerTick = 10u;
             if (in_step_bots_ && path_solves_this_tick_ >= kMaxPathSolvesPerTick) {
                 bot.repath_pending = true;
                 bot.force_repath_pending = bot.force_repath_pending || force_repath || goal_shifted;

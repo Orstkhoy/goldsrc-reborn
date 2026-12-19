@@ -75,7 +75,16 @@ void CsMatchSystem::equip_bot_for_round(CsBot& bot) {
         bot.weapon_worldmodel = st.worldmodel;
         bot.clip = static_cast<i32>(st.clip_size);
         bot.max_clip = static_cast<i32>(st.clip_size);
+        bot.reserve_ammo = static_cast<i32>(st.reserve_size);
     };
+
+    bot.secondary_classname = (bot.team == kCsTeamCT) ? "weapon_usp" : "weapon_glock18";
+    {
+        const auto sec_st = weapon_stats_for(bot.secondary_classname);
+        bot.secondary_clip = static_cast<i32>(sec_st.clip_size);
+        bot.secondary_reserve = static_cast<i32>(sec_st.reserve_size);
+    }
+    bot.on_ground = true;
 
     bot.saving_weapon = false;
     bot.fake_defuse_timer = 0.0f;

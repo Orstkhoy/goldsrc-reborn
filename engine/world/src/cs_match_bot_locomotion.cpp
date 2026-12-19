@@ -215,6 +215,7 @@ void CsMatchSystem::step_bot_locomotion(
         } else if (bot.investigate_timer > 0.0f) {
             target_pt = bot.investigate_pos_g;
         }
+        bot.active_target_pos_g = target_pt;
 
         const Vec3 to_g = math::sub(target_pt, bot.pos_g);
         const f32 len_xy = std::sqrt(to_g.x * to_g.x + to_g.y * to_g.y);
@@ -411,7 +412,7 @@ void CsMatchSystem::step_bot_locomotion(
     }
 
     // Wire HumanMotor teammate separation, skill-gated air-strafe, and stuck watchdog
-    if (!nav_on_ladder && !nav_use_crouch_hull && move_speed > 20.0f) {
+    if (!nav_on_ladder && bot.water_level < 2u && !nav_use_crouch_hull && move_speed > 20.0f) {
         std::array<Vec3, 16> mate_pos{};
         std::size_t mate_count = 0u;
         for (const auto& ob : bots_) {
@@ -467,10 +468,34 @@ void CsMatchSystem::step_bot_locomotion(
         }
     }
 
+    if (has_enemy && !is_melee_weapon) {
+        bot.active_target_pos_g = enemy_pos;
+    }
+    const bool was_airborne = !bot.on_ground && (bot.water_level == 0u) && !nav_on_ladder;
+    const f32 pre_step_fall_speed = std::max(bot.prev_fall_speed, -bot.vel_g.z);
+    bool new_on_ground = bot.on_ground;
     move_actor_with_collision(
         bot.pos_g, bot.vel_g, wish_xy, move_speed, col, safe_dt,
-        nav_use_crouch_hull, nav_on_ladder, nav_ladder_vel_z
+        nav_use_crouch_hull, nav_on_ladder, nav_ladder_vel_z,
+        bot.water_level, bot.active_target_pos_g.z, bot.underwater_time_s,
+        bot.base_vel_g, &new_on_ground
     );
+    if (bot.ground_entity_id > 0 && bot.vel_g.z <= 10.0f && bot.water_level < 2u) {
+        new_on_ground = true;
+    }
+    if (bot.water_level == 0u && !nav_on_ladder) {
+        if (!new_on_ground) {
+            bot.prev_fall_speed = std::max(pre_step_fall_speed, -bot.vel_g.z);
+        } else {
+            if (was_airborne || pre_step_fall_speed > 580.0f) {
+                apply_bot_fall_damage(bot, pre_step_fall_speed, col, out_events);
+            }
+            bot.prev_fall_speed = 0.0f;
+        }
+    } else {
+        bot.prev_fall_speed = 0.0f;
+    }
+    bot.on_ground = new_on_ground;
     const f32 actual_horiz_speed = std::hypot(bot.vel_g.x, bot.vel_g.y);
     bot.walking_gait = (actual_horiz_speed > 12.0f && !bot.crouching &&
                         (bot.stealth_walking || actual_horiz_speed < 145.0f));
