@@ -618,7 +618,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             if (coal_active) {
                 std::array<ai::ClearedSectorRecord, ai::SquadBlackboard::kMaxClearedSectors> clr{};
                 const std::size_t n_clr = cs_match_.ai_squad(0u).collect_cleared_sectors(
-                    static_cast<f32>(net_clock_s_), clr, 12.0f
+                    cs_match_.ai_sim_time_s(), clr, 12.0f
                 );
                 st.debug_lines.push_back(
                     "COALITION ACTIVE -> TARGET=" + std::to_string(coal_target) +
@@ -652,6 +652,14 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 );
                 st.debug_lines.emplace_back(line);
                 ++shown;
+            }
+            if (hud_bot_dbg >= 3) {
+                const auto brain_lines = cs_match_.build_bot_debug_lines(3);
+                for (const auto& bl : brain_lines) {
+                    if (bl.rfind("BRAIN ", 0) == 0) {
+                        st.debug_lines.push_back(bl);
+                    }
+                }
             }
         }
         last_hud_debug_lines_ = st.debug_lines;

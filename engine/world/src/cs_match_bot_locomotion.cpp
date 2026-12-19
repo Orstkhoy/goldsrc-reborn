@@ -410,6 +410,63 @@ void CsMatchSystem::step_bot_locomotion(
         }
     }
 
+    // Wire HumanMotor teammate separation, skill-gated air-strafe, and stuck watchdog
+    if (!nav_on_ladder && !nav_use_crouch_hull && move_speed > 20.0f) {
+        std::array<Vec3, 16> mate_pos{};
+        std::size_t mate_count = 0u;
+        for (const auto& ob : bots_) {
+            if (!ob.alive || ob.id == bot.id || mate_count >= mate_pos.size()) continue;
+            if (!deathmatch_ffa_ && ob.team == bot.team) {
+                if (vec_dist_xy(bot.pos_g, ob.pos_g) < 96.0f) {
+                    mate_pos[mate_count++] = ob.pos_g;
+                }
+            }
+        }
+        if (mate_count > 0u) {
+            const Vec3 sep = ai::HumanMotor::compute_separation(
+                bot.pos_g,
+                std::span<const Vec3>(mate_pos.data(), mate_count),
+                bot.forced_crouch_ceiling,
+                44.0f
+            );
+            if (std::abs(sep.x) + std::abs(sep.y) > 1e-3f) {
+                wish_xy.x += sep.x * 0.45f;
+                wish_xy.y += sep.y * 0.45f;
+                const f32 wlen = std::hypot(wish_xy.x, wish_xy.y);
+                if (wlen > 1e-3f) {
+                    wish_xy.x /= wlen;
+                    wish_xy.y /= wlen;
+                }
+            }
+        }
+
+        ai::MotorOutput motor_out{};
+        motor_out.forward_move = 1.0f;
+        const bool on_ground = (std::abs(bot.vel_g.z) < 5.0f);
+        bot.ai_agent.motor().air_strafe(
+            static_cast<ai::BotDifficulty>(std::clamp<u32>(diff_idx, 0u, 3u)),
+            on_ground,
+            !has_enemy && !bot.near_cover,
+            bot.forced_crouch_ceiling,
+            bot.vel_g,
+            bot.yaw_rad * (180.0f / math::kPi),
+            safe_dt,
+            motor_out
+        );
+        if (motor_out.air_strafing && !on_ground && std::abs(motor_out.side_move) > 0.05f) {
+            const f32 cy = std::cos(bot.yaw_rad);
+            const f32 sy = std::sin(bot.yaw_rad);
+            wish_xy.x = std::clamp(wish_xy.x - sy * motor_out.side_move * 0.35f, -1.0f, 1.0f);
+            wish_xy.y = std::clamp(wish_xy.y + cy * motor_out.side_move * 0.35f, -1.0f, 1.0f);
+        }
+        bot.ai_agent.motor().update_stuck_watchdog(bot.pos_g, move_speed > 20.0f, safe_dt, motor_out);
+        if (motor_out.buttons & ai::ButtonBits::kJump) {
+            if (on_ground) {
+                bot.vel_g.z = 275.0f;
+            }
+        }
+    }
+
     move_actor_with_collision(
         bot.pos_g, bot.vel_g, wish_xy, move_speed, col, safe_dt,
         nav_use_crouch_hull, nav_on_ladder, nav_ladder_vel_z

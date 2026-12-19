@@ -426,7 +426,8 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
     Vec3 start_g,
     Vec3 end_g,
     u8 shooter_team,
-    bool friendly_fire
+    bool friendly_fire,
+    i32 ignore_bot_id
 ) const noexcept {
     CsRaycastHit best{};
     best.hit = false;
@@ -448,7 +449,7 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
     };
 
     for (const auto& bot : bots_) {
-        if (!bot.alive) {
+        if (!bot.alive || bot.id == ignore_bot_id) {
             continue;
         }
         if (!friendly_fire && !deathmatch_ffa_ && shooter_team != kCsTeamNone && bot.team == shooter_team) {

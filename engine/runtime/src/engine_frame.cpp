@@ -606,7 +606,16 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                 cs_match_.set_bot_stop(console_.get_bool("bot_stop", false));
                 cs_match_.set_bot_freeze(console_.get_bool("bot_freeze", false));
                 cs_match_.set_bot_pose_freeze(console_.get_bool("bot_pose_freeze", false));
-                cs_match_.set_player_telemetry(player_.is_crouching(), player_.velocity_goldsrc(), health_f_, suit_f_);
+                const Vec3 p_amb = has_world_ ? sample_entity_ambient_rgb(player_.origin_goldsrc()) : Vec3{0.78f, 0.78f, 0.78f};
+                f32 p_light = std::clamp(0.2126f * p_amb.x + 0.7152f * p_amb.y + 0.0722f * p_amb.z, 0.0f, 1.0f);
+                const bool p_flashing = !player_dead_ && (cmd.fire || flashlight_on_);
+                if (p_flashing) p_light = std::max(p_light, 0.95f);
+                const world::WeaponId aw = weapons_.active_weapon();
+                const f32 p_threat = (aw == world::WeaponId::Rpg || aw == world::WeaponId::Gauss || aw == world::WeaponId::Egon || aw == world::WeaponId::Crossbow)
+                    ? 1.75f
+                    : (aw == world::WeaponId::Crowbar ? 0.35f : 1.15f);
+                cs_match_.set_friendly_fire(console_.get_bool("mp_friendlyfire", false));
+                cs_match_.set_player_telemetry(player_.is_crouching(), player_.velocity_goldsrc(), health_f_, suit_f_, p_light, p_flashing, p_threat);
                 const f32 raw_aggr = console_.get_float("bot_aggression", -1.0f);
                 const f32 want_aggr = (!std::isfinite(raw_aggr) || raw_aggr < 0.0f) ? -1.0f : std::clamp(raw_aggr, 0.0f, 1.0f);
                 if (std::abs(want_aggr - cs_match_.bot_settings().bot_aggression) > 1e-3f) {
@@ -690,7 +699,16 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         cs_match_.set_bot_stop(console_.get_bool("bot_stop", false));
         cs_match_.set_bot_freeze(console_.get_bool("bot_freeze", false));
         cs_match_.set_bot_pose_freeze(console_.get_bool("bot_pose_freeze", false));
-        cs_match_.set_player_telemetry(player_.is_crouching(), player_.velocity_goldsrc(), health_f_, suit_f_);
+        const Vec3 p_amb = has_world_ ? sample_entity_ambient_rgb(player_.origin_goldsrc()) : Vec3{0.78f, 0.78f, 0.78f};
+        f32 p_light = std::clamp(0.2126f * p_amb.x + 0.7152f * p_amb.y + 0.0722f * p_amb.z, 0.0f, 1.0f);
+        const bool p_flashing = !player_dead_ && (cmd.fire || flashlight_on_);
+        if (p_flashing) p_light = std::max(p_light, 0.95f);
+        const auto* active_d_tel = mod_arsenal_.is_active() ? mod_arsenal_.active_def() : nullptr;
+        const bool p_sniper = (active_d_tel != nullptr && (active_d_tel->classname == "weapon_awp" || active_d_tel->classname == "weapon_scout"));
+        const bool p_knife = (active_d_tel != nullptr && active_d_tel->classname == "weapon_knife");
+        const f32 p_threat = p_sniper ? 1.85f : (p_knife ? 0.35f : 1.25f);
+        cs_match_.set_friendly_fire(console_.get_bool("mp_friendlyfire", false));
+        cs_match_.set_player_telemetry(player_.is_crouching(), player_.velocity_goldsrc(), health_f_, suit_f_, p_light, p_flashing, p_threat);
         const f32 raw_aggr = console_.get_float("bot_aggression", -1.0f);
         const f32 want_aggr = (!std::isfinite(raw_aggr) || raw_aggr < 0.0f) ? -1.0f : std::clamp(raw_aggr, 0.0f, 1.0f);
         if (std::abs(want_aggr - cs_match_.bot_settings().bot_aggression) > 1e-3f) {
