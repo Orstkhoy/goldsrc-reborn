@@ -1099,6 +1099,139 @@ void test_v0105_batch1_pip_puppeteer_hitboxes() {
     }
 }
 
+void test_v0105_batch2_ballistics_stealth_brain() {
+    using namespace gsr;
+    // (a) Jiggle-peek behind solid wall: 0 behind-wall hits & emits BotBulletImpact wall decal event (c1)
+    {
+        physics::BspCollisionWorld col;
+        std::vector<physics::DynamicSolidBox> boxes;
+        physics::DynamicSolidBox wall{};
+        wall.entity_id = 42;
+        wall.mins_goldsrc = {64.0f, -120.0f, -64.0f};
+        wall.maxs_goldsrc = {140.0f, 120.0f, 128.0f}; // Thick 76u wall (blocks even AWP 48u wallbang)
+        boxes.push_back(wall);
+        col.set_dynamic_solids(std::move(boxes));
+
+        world::CsMatchSystem match;
+        match.set_deathmatch_mode(false);
+        const i32 t_id = match.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        expect(t_id > 0, "v0.10.5 B2 (c1): spawned T shooter bot");
+        match.teleport_bot(0u, {0.0f, 0.0f, 36.0f}, 0.0f);
+        expect(match.equip_bot_weapon(t_id, "weapon_ak47"), "v0.10.5 B2 (c1): equipped AK-47");
+        (void)match.execute_bot_puppeteer_action(t_id, world::BotPuppeteerAction::Shoot, {}, &col, nullptr);
+
+        world::CsMatchEvents ev{};
+        match.step_bots(col, {240.0f, 0.0f, 36.0f}, {240.0f, 0.0f, 64.0f}, world::kCsTeamCT, true, false, 0.016f, ev);
+        expect(!ev.player_damaged && ev.player_damage == 0.0f,
+               "v0.10.5 B2 (c1): thick solid wall blocks behind-wall player damage");
+        expect(!ev.bullet_impacts.empty(),
+               "v0.10.5 B2 (c1): wall-blocked shot emits BotBulletImpact decal event");
+        expect(ev.bullet_impacts[0].hit_entity_id == 42 && !ev.bullet_impacts[0].is_wallbang,
+               "v0.10.5 B2 (c1): impact records hit entity id and non-wallbang flag");
+        const auto drained = match.consume_bot_bullet_impacts();
+        expect(!drained.empty(),
+               "v0.10.5 B2 (c1): consume_bot_bullet_impacts drains queued world impact events");
+    }
+
+    // (b) Intermediate teammate blocks bullets & takes mp_friendlyfire damage (c3)
+    {
+        physics::BspCollisionWorld col;
+        world::CsMatchSystem match;
+        match.set_deathmatch_mode(false);
+        match.set_friendly_fire(true);
+        const i32 shooter_id = match.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        const i32 mate_id = match.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        expect(shooter_id > 0 && mate_id > 0, "v0.10.5 B2 (c3): spawned T shooter and T blocker");
+        match.teleport_bot(0u, {0.0f, 0.0f, 36.0f}, 0.0f);
+        match.teleport_bot(1u, {100.0f, 0.0f, 36.0f}, 0.0f);
+        expect(match.equip_bot_weapon(shooter_id, "weapon_awp"), "v0.10.5 B2 (c3): equipped AWP");
+        const f32 mate_hp_before = match.bots()[1].health;
+        (void)match.execute_bot_puppeteer_action(shooter_id, world::BotPuppeteerAction::Shoot, {}, &col, nullptr);
+
+        world::CsMatchEvents ev{};
+        match.step_bots(col, {260.0f, 0.0f, 36.0f}, {260.0f, 0.0f, 64.0f}, world::kCsTeamCT, true, false, 0.016f, ev);
+        expect(!ev.player_damaged && ev.player_damage == 0.0f,
+               "v0.10.5 B2 (c3): intermediate teammate stops shot from hitting player behind them");
+        expect(!match.bots()[1].alive || match.bots()[1].health < mate_hp_before,
+               "v0.10.5 B2 (c3): intermediate teammate takes mp_friendlyfire damage");
+    }
+
+    // (c) Sprinting human velocity LKP extrapolates past a corner (c5)
+    {
+        ai::ThreatMemory tm{};
+        tm.entity_id = 0;
+        tm.last_known_pos_g = {100.0f, 0.0f, 36.0f};
+        tm.last_known_vel_g = {250.0f, 0.0f, 0.0f};
+        tm.last_seen_time_s = 1.0f;
+        const Vec3 extrap = ai::PerceptionSystem::extrapolate_lkp(tm, 1.5f);
+        expect(extrap.x > 180.0f,
+               "v0.10.5 B2 (c5): sprinting human LKP extrapolates forward along velocity_g");
+    }
+
+    // (d) Dark light_level slows visual acquisition vs muzzle flash revealing immediately
+    {
+        struct ClearWorld final : ai::IAIWorldView {
+            f32 t = 0.0f;
+            f32 time_seconds() const noexcept override { return t; }
+            ai::RayTraceResult trace_line(Vec3, Vec3 end_g, i32) const noexcept override {
+                ai::RayTraceResult r{};
+                r.end_pos_g = end_g;
+                return r;
+            }
+            ai::RayTraceResult trace_hull(Vec3, Vec3 end_g, bool) const noexcept override {
+                ai::RayTraceResult r{};
+                r.end_pos_g = end_g;
+                return r;
+            }
+            i32 count_walls_between(Vec3, Vec3) const noexcept override { return 0; }
+            f32 sample_light_level(Vec3) const noexcept override { return 0.5f; }
+            std::span<const ai::SmokeVolume> smoke_volumes() const noexcept override { return {}; }
+            std::span<const ai::HazardVolume> hazard_volumes() const noexcept override { return {}; }
+        };
+
+        ClearWorld w;
+        ai::BotPersonality p = ai::generate_personality(ai::BotDifficulty::Normal, 123u);
+        ai::PerceptionSystem perc_dark, perc_flash;
+        ai::BotTargetView cand{};
+        cand.entity_id = 0;
+        cand.team = world::kCsTeamCT;
+        cand.alive = true;
+        cand.origin_g = {800.0f, 420.0f, 36.0f}; // Distant & peripheral
+        cand.light_level = 0.04f;
+        cand.muzzle_flashing = false;
+        perc_dark.update_vision(w, p, 1, world::kCsTeamT, false, {0.0f, 0.0f, 64.0f}, 0.0f, 0.0f, {&cand, 1}, 0.12f);
+
+        cand.muzzle_flashing = true;
+        perc_flash.update_vision(w, p, 1, world::kCsTeamT, false, {0.0f, 0.0f, 64.0f}, 0.0f, 0.0f, {&cand, 1}, 0.12f);
+
+        expect(!perc_dark.threats().empty() && !perc_flash.threats().empty(),
+               "v0.10.5 B2 (light): both dark and flashing targets enter threat memory");
+        expect(perc_flash.threats()[0].awareness > perc_dark.threats()[0].awareness * 2.0f,
+               "v0.10.5 B2 (light): muzzle flash acquires far faster than dark corner target");
+    }
+
+    // (e) UtilityBrain action sync & build_bot_debug_lines(3) BRAIN output (cs5 & hl4)
+    {
+        physics::BspCollisionWorld col;
+        world::CsMatchSystem match;
+        match.set_deathmatch_mode(false);
+        const i32 bot_id = match.add_bot(world::kCsTeamCT, world::kCsTeamT, true);
+        expect(bot_id > 0, "v0.10.5 B2 (cs5): spawned CT bot");
+        world::CsMatchEvents ev{};
+        match.step_bots(col, {1000.0f, 1000.0f, 36.0f}, {1000.0f, 1000.0f, 64.0f}, world::kCsTeamT, true, false, 0.05f, ev);
+        const auto lines = match.build_bot_debug_lines(3);
+        bool found_brain = false;
+        for (const auto& l : lines) {
+            if (l.rfind("BRAIN ", 0) == 0) {
+                found_brain = true;
+                break;
+            }
+        }
+        expect(found_brain, "v0.10.5 B2 (hl4): build_bot_debug_lines(3) emits BRAIN utility lines");
+        expect(match.ai_sim_time_s() > 0.0f, "v0.10.5 B2 (hl4): ai_sim_time_s advances cleanly with step_bots");
+    }
+}
+
 void run_ai_bots_tactical_tests() {
     test_v01022_multiplayer_bot_hotfix();
     test_v01023_bot_perception_audio_and_nav();
@@ -1107,4 +1240,5 @@ void run_ai_bots_tactical_tests() {
     test_v0103_ai_debug_studio();
     test_v0103_hl1_cs_split_and_bot_traversal();
     test_v0105_batch1_pip_puppeteer_hitboxes();
+    test_v0105_batch2_ballistics_stealth_brain();
 }

@@ -307,6 +307,7 @@ add_library(gsr_world STATIC
     engine/world/src/cs_match_dm.cpp
     engine/world/src/cs_match_objectives.cpp
     engine/world/src/cs_match_bots.cpp
+    engine/world/src/cs_match_bot_ballistics.cpp
     engine/world/src/cs_match_bot_combat.cpp
     engine/world/src/cs_match_bot_locomotion.cpp
     engine/world/src/cs_match_bot_puppeteer.cpp

@@ -337,6 +337,13 @@ void Engine::apply_cs_match_events(const world::CsMatchEvents& ev) {
             (void)world_sim_.damage_entity(hit.hit_entity_id, 35.0f);
         }
     }
+    for (const auto& imp : ev.bullet_impacts) {
+        spawn_bullet_decal(imp.pos_g, imp.normal_g);
+        spawn_impact_sparks(imp.pos_g, imp.normal_g, imp.is_wallbang ? 4 : 6);
+        if (imp.hit_entity_id >= 0 && imp.damage > 0.0f) {
+            (void)world_sim_.damage_entity(imp.hit_entity_id, imp.damage);
+        }
+    }
     if (ev.screen_shake > 0.0f) {
         shake_timer_ = std::max(shake_timer_, 0.85f);
         shake_amplitude_ = std::max(shake_amplitude_, ev.screen_shake * 10.0f);
