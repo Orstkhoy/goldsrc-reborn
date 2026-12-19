@@ -794,7 +794,7 @@ bool VulkanDevice::ensure_scene_fx_resources() {
     if (scene_fx_desc_layout_ == VK_NULL_HANDLE) {
         return false;
     }
-    constexpr u32 kSetCount = kMaxFramesInFlight * 2u;
+    constexpr u32 kSetCount = kMaxFramesInFlight * 3u;
     const VkMemoryPropertyFlags host_flags =
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     const SceneFxUniforms init_fx{};
@@ -845,7 +845,7 @@ void VulkanDevice::destroy_scene_fx_resources() {
         vkDestroyDescriptorPool(device_, scene_fx_desc_pool_, nullptr);
         scene_fx_desc_pool_ = VK_NULL_HANDLE;
     }
-    for (u32 i = 0u; i < kMaxFramesInFlight * 2u; ++i) {
+    for (u32 i = 0u; i < kMaxFramesInFlight * 3u; ++i) {
         if (scene_fx_ubo_mapped_[i] != nullptr && scene_fx_ubo_mem_[i] != VK_NULL_HANDLE) {
             vkUnmapMemory(device_, scene_fx_ubo_mem_[i]);
             scene_fx_ubo_mapped_[i] = nullptr;

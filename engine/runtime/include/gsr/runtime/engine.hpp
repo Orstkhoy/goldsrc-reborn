@@ -429,6 +429,13 @@ private:
 
     void register_default_cvars_and_commands();
     void register_batch5_cvars_and_commands();
+    void register_bot_debug_cvars_and_commands();
+    void configure_bot_pip_camera(rhi::FrameInput& effective, u32 disp_w, u32 disp_h) noexcept;
+    void draw_bot_pip_hud_overlay(u32 disp_w, u32 disp_h);
+    void append_bot_hitbox_debug_ribbons(Vec3 cam_pos_yup);
+    [[nodiscard]] int resolve_watched_bot_index() const noexcept;
+    void resolve_first_person_bot_ids(i32& out_main_fp_id, i32& out_pip_fp_id) const noexcept;
+    [[nodiscard]] Vec3 trace_player_crosshair_ground_goldsrc(f32 max_dist = 4096.0f) const noexcept;
     void populate_crosshair_and_menu_hud(ui::HudStatusState& st) const;
     [[nodiscard]] std::vector<u32> collect_bucket_entries(u8 slot_1_to_5) const;
     [[nodiscard]] std::vector<std::string> collect_console_argument_candidates(std::string_view cmd_lower, std::string_view arg_prefix) const;
@@ -757,6 +764,7 @@ private:
         bool prev_firing = false;
     };
     std::array<RemoteAnimTracker, net::kMaxPlayers> remote_anim_trackers_{};
+    RemoteAnimTracker local_player_anim_tracker_{};
     f64 last_remote_anim_clock_s_ = 0.0;
 
     // Active Physical Projectiles & Energy Beams (HL1 M203, Hand Grenade, Crossbow Bolt, Guided RPG, Gauss/Egon)
@@ -930,6 +938,10 @@ private:
     bool ai_studio_show_paths_ = true;
     bool ai_studio_show_nav_ = true;
     bool ai_studio_show_pickups_ = true;
+    int active_pip_mode_ = 0;
+    i32 active_pip_bot_id_ = -1;
+    i32 active_pip_fp_bot_id_ = -1;
+    rhi::PipCameraDesc last_pip_desc_{};
     net::UdpSocket ai_studio_udp_;
     mutable std::mutex ai_studio_ffi_mutex_;
     GsrAiStudioSnapshot ai_studio_cached_snapshot_{};

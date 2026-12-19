@@ -474,8 +474,15 @@ void Engine::rebuild_dynamic_entity_texture_atlas() {
 void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect) {
     last_culled_entities_ = 0u;
     if (!device_) return;
+    u8 local_player_mask = 0u;
+    if (!player_dead_ && !cs_spectating_) {
+        if (ai_studio_open_ && ai_studio_cam_active_ && ai_studio_cam_mode_ != AiStudioCamMode::Player) {
+            local_player_mask |= rhi::kViewMaskMain;
+        }
+        if (cam.pip_camera.enabled) local_player_mask |= rhi::kViewMaskPip;
+    }
     const bool has_cs_entities =
-        !cs_match_.bots().empty() || !cs_match_.hostages().empty() ||
+        (local_player_mask != 0u) || !cs_match_.bots().empty() || !cs_match_.hostages().empty() ||
         cs_match_.c4_planted() || !cs_match_.dropped_weapons().empty() ||
         !cs_match_.grenades().empty() || !projectiles_.empty();
     if (!net_client_.is_connected() && !has_cs_entities) {
@@ -532,11 +539,23 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
 
     scratch_remote_batches_.clear();
 
-    auto push_fallback_batch = [&](u32 start_v) {
+    auto push_fallback_batch = [&](u32 start_v, u8 vmask = rhi::kViewMaskAll) {
         const u32 cnt = static_cast<u32>(scratch_remote_verts_.size()) - start_v;
         if (cnt > 0u) {
-            scratch_remote_batches_.push_back(rhi::WorldBatchData{0xFFFFFFFFu, start_v, cnt, false});
+            rhi::WorldBatchData fb{0xFFFFFFFFu, start_v, cnt, false};
+            fb.view_mask = vmask;
+            scratch_remote_batches_.push_back(fb);
         }
+    };
+    auto emit_humanoid_fallback = [&](Vec3 fy, f32 ybox, f32 cs, f32 u0, f32 u1, f32 lsw) {
+        emit_box(fy, ybox, {-8.5f, 0.0f, -4.5f + lsw}, {-2.0f, 30.0f * cs, 4.5f + lsw}, 0.28f, 0.46f);
+        emit_box(fy, ybox, { 2.0f, 0.0f, -4.5f - lsw}, { 8.5f, 30.0f * cs, 4.5f - lsw}, 0.28f, 0.46f);
+        emit_box(fy, ybox, {-11.0f, 30.0f * cs, -6.5f}, {11.0f, 56.0f * cs, 6.5f}, u0, u1);
+        emit_box(fy, ybox, {-6.0f, 56.0f * cs, -6.0f}, {6.0f, 69.0f * cs, 6.0f}, u0, u1);
+        emit_box(fy, ybox, {-5.0f, 60.5f * cs, -7.0f}, {5.0f, 65.5f * cs, -5.5f}, 0.78f, 0.96f);
+        emit_box(fy, ybox, {11.0f, 38.0f * cs, -10.0f}, {15.0f, 52.0f * cs, 4.0f}, u0, u1);
+        emit_box(fy, ybox, {11.5f, 43.0f * cs, -25.0f}, {14.2f, 46.5f * cs, -5.0f}, 0.78f, 0.96f);
+        emit_box(fy, ybox, {-15.0f, 36.0f * cs, -6.0f}, {-11.0f, 52.0f * cs, 4.0f}, u0, u1);
     };
 
     const bool is_cs_mode = (mod_manifest_.kind == formats::ModKind::CounterStrike);
@@ -645,6 +664,23 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         return nullptr;
     };
 
+    auto resolve_local_player_mdl = [&]() -> const CachedWorldMdl* {
+        const auto nt = is_cs_mode ? ((cs_player_team_ == world::kCsTeamCT) ? net::TeamId::Blue : net::TeamId::Red) : net::TeamId::None;
+        for (const auto& p : resolve_remote_player_model_candidates(is_cs_mode, nt, 0u, console_.get_string("cl_model", "gordon"))) {
+            if (const CachedWorldMdl* wm = get_or_load_world_mdl(p)) return wm;
+        }
+        return nullptr;
+    };
+    auto resolve_local_weapon_cls = [&]() -> std::string_view {
+        if (mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr) return mod_arsenal_.active_def()->classname;
+        if (weapons_.has_active_weapon()) return world::CsMatchSystem::dm_weapon_classname(weapons_.active_weapon());
+        return is_cs_mode ? std::string_view("weapon_knife") : std::string_view("weapon_crowbar");
+    };
+    if (local_player_mask != 0u) {
+        (void)resolve_local_player_mdl();
+        bool dummy_p = false;
+        (void)resolve_held_weapon_mdl(resolve_local_weapon_cls(), {}, dummy_p);
+    }
     // Pre-load all needed bot, hostage, third-person p_*.mdl weapon, C4, grenade, and projectile MDLs
     // BEFORE rebuilding the shared dynamic entity texture atlas once.
     for (const auto& bot : cs_match_.bots()) {
@@ -690,36 +726,42 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
     const f32 half_fov_rad = std::clamp(cam.fov_degrees, 30.0f, 130.0f) * 0.5f * (math::kPi / 180.0f);
     const f32 tan_v = std::tan(half_fov_rad) * 1.18f; // generous +18% margin so weapons/limbs never pop
     const f32 tan_h = tan_v * std::max(0.5f, aspect);
-    auto is_sphere_visible = [&](Vec3 center_y, f32 radius) -> bool {
-        if (!cam.use_free_camera) return true;
-        const Vec3 d{center_y.x - cam.camera_position.x,
-                     center_y.y - cam.camera_position.y,
-                     center_y.z - cam.camera_position.z};
-        const f32 z = d.x * cam_fwd.x + d.y * cam_fwd.y + d.z * cam_fwd.z;
-        if (z < -radius || z > 6000.0f + radius) return false;
-        const f32 z_pos = std::max(1.0f, z);
-        const f32 x = d.x * cam_right.x + d.y * cam_right.y + d.z * cam_right.z;
-        if (std::abs(x) > z_pos * tan_h + radius * 1.45f) return false;
-        const f32 y = d.x * cam_up.x + d.y * cam_up.y + d.z * cam_up.z;
-        if (std::abs(y) > z_pos * tan_v + radius * 1.45f) return false;
+    const f32 pip_cy = std::cos(cam.pip_camera.camera_yaw), pip_sy = std::sin(cam.pip_camera.camera_yaw);
+    const f32 pip_cp = std::cos(cam.pip_camera.camera_pitch), pip_sp = std::sin(cam.pip_camera.camera_pitch);
+    const Vec3 pip_fwd{pip_sy * pip_cp, pip_sp, -pip_cy * pip_cp};
+    const Vec3 pip_right{pip_cy, 0.0f, pip_sy};
+    const Vec3 pip_up{-pip_sy * pip_sp, pip_cp, pip_cy * pip_sp};
+    const f32 pip_tan_v = std::tan(std::clamp(cam.pip_camera.fov_degrees, 30.0f, 130.0f) * 0.5f * (math::kPi / 180.0f)) * 1.20f;
+    const f32 pip_aspect = (cam.pip_camera.rect_h > 0u) ? (static_cast<f32>(cam.pip_camera.rect_w) / static_cast<f32>(cam.pip_camera.rect_h)) : 1.6f;
+    const f32 pip_tan_h = pip_tan_v * std::max(0.5f, pip_aspect);
+
+    auto sphere_in_frustum = [](Vec3 pos, Vec3 fwd, Vec3 right, Vec3 up, f32 th, f32 tv, Vec3 c, f32 r) -> bool {
+        const Vec3 d{c.x - pos.x, c.y - pos.y, c.z - pos.z};
+        const f32 z = d.x * fwd.x + d.y * fwd.y + d.z * fwd.z;
+        if (z < -r || z > 6000.0f + r) return false;
+        const f32 zp = std::max(1.0f, z);
+        if (std::abs(d.x * right.x + d.y * right.y + d.z * right.z) > zp * th + r * 1.45f) return false;
+        if (std::abs(d.x * up.x + d.y * up.y + d.z * up.z) > zp * tv + r * 1.45f) return false;
         return true;
+    };
+    auto is_sphere_visible_for_mask = [&](Vec3 center_y, f32 radius, u8 mask) -> bool {
+        if ((mask & rhi::kViewMaskMain) != 0u &&
+            (!cam.use_free_camera || sphere_in_frustum(cam.camera_position, cam_fwd, cam_right, cam_up, tan_h, tan_v, center_y, radius))) {
+            return true;
+        }
+        return cam.pip_camera.enabled && ((mask & rhi::kViewMaskPip) != 0u) &&
+               sphere_in_frustum(cam.pip_camera.camera_position, pip_fwd, pip_right, pip_up, pip_tan_h, pip_tan_v, center_y, radius);
+    };
+    auto is_sphere_visible = [&](Vec3 center_y, f32 radius) -> bool {
+        return is_sphere_visible_for_mask(center_y, radius, rhi::kViewMaskAll);
     };
 
     auto emit_posed_batches = [&](const CachedWorldMdl* wm, std::vector<formats::MdlVertex>& posed_verts,
-                                  Vec3 feet_y, f32 base_y, f32 yaw_goldsrc) -> bool {
-        if (!wm || !wm->valid || wm->model.batches.empty() || posed_verts.empty()) return false;
-        const f32 cy = std::cos(yaw_goldsrc);
-        const f32 sy = std::sin(yaw_goldsrc);
-        const Vec3 local_right{
-            cam_right.x * cy - cam_right.z * sy,
-            cam_right.y,
-            cam_right.x * sy + cam_right.z * cy
-        };
-        const Vec3 local_up{
-            cam_up.x * cy - cam_up.z * sy,
-            cam_up.y,
-            cam_up.x * sy + cam_up.z * cy
-        };
+                                  Vec3 feet_y, f32 base_y, f32 yaw_goldsrc, u8 vmask = rhi::kViewMaskAll) -> bool {
+        if (!wm || !wm->valid || wm->model.batches.empty() || posed_verts.empty() || vmask == 0u) return false;
+        const f32 cy = std::cos(yaw_goldsrc), sy = std::sin(yaw_goldsrc);
+        const Vec3 local_right{cam_right.x * cy - cam_right.z * sy, cam_right.y, cam_right.x * sy + cam_right.z * cy};
+        const Vec3 local_up{cam_up.x * cy - cam_up.z * sy, cam_up.y, cam_up.x * sy + cam_up.z * cy};
         formats::apply_mdl10_viewer_chrome_uvs(wm->model, local_right, local_up, posed_verts);
         const Vec2 lm_amb = sample_entity_ambient_packed(physics::BspCollisionWorld::yup_to_goldsrc(feet_y));
         for (const auto& mb : wm->model.batches) {
@@ -729,66 +771,47 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                 if (idx >= posed_verts.size()) continue;
                 const auto& v = posed_verts[idx];
                 scratch_remote_verts_.push_back(rhi::WorldVertexData{
-                    {v.pos[0] * cy + v.pos[2] * sy + feet_y.x,
-                     v.pos[1] + base_y,
-                     -v.pos[0] * sy + v.pos[2] * cy + feet_y.z},
-                    {v.normal[0] * cy + v.normal[2] * sy,
-                     v.normal[1],
-                     -v.normal[0] * sy + v.normal[2] * cy},
-                    {v.uv[0], v.uv[1]},
-                    {lm_amb.x, lm_amb.y},
-                    5.0f
+                    {v.pos[0] * cy + v.pos[2] * sy + feet_y.x, v.pos[1] + base_y, -v.pos[0] * sy + v.pos[2] * cy + feet_y.z},
+                    {v.normal[0] * cy + v.normal[2] * sy, v.normal[1], -v.normal[0] * sy + v.normal[2] * cy},
+                    {v.uv[0], v.uv[1]}, {lm_amb.x, lm_amb.y}, 5.0f
                 });
             }
             const u32 vcnt = static_cast<u32>(scratch_remote_verts_.size()) - first_v;
             if (vcnt > 0u) {
-                const bool masked = (mb.texture_index < wm->model.textures.size()) &&
-                                    wm->model.textures[mb.texture_index].alpha_masked;
-                scratch_remote_batches_.push_back(rhi::WorldBatchData{
-                    wm->tex_base + mb.texture_index, first_v, vcnt, false, 0u, 1.0f, feet_y, masked
-                });
+                const bool masked = (mb.texture_index < wm->model.textures.size()) && wm->model.textures[mb.texture_index].alpha_masked;
+                rhi::WorldBatchData wb{wm->tex_base + mb.texture_index, first_v, vcnt, false, 0u, 1.0f, feet_y, masked};
+                wb.view_mask = vmask;
+                scratch_remote_batches_.push_back(wb);
             }
         }
         return true;
     };
 
-    auto emit_animated_mdl = [&](const CachedWorldMdl* wm, Vec3 feet_y, f32 yaw_goldsrc, u32 seq, f32 anim_time) -> bool {
+    auto emit_animated_mdl = [&](const CachedWorldMdl* wm, Vec3 feet_y, f32 yaw_goldsrc, u32 seq, f32 anim_time,
+                                 u8 vmask = rhi::kViewMaskAll, bool capture_bones = false) -> bool {
         if (!wm || !wm->valid || wm->model.batches.empty()) return false;
-        formats::evaluate_mdl10_pose(wm->model, seq, anim_time, scratch_remote_pose_, 0.5f);
-        return emit_posed_batches(wm, scratch_remote_pose_, feet_y, feet_y.y - wm->rest_min_y, yaw_goldsrc);
+        if (capture_bones) scratch_remote_bones_.clear();
+        formats::evaluate_mdl10_pose(wm->model, seq, anim_time, scratch_remote_pose_, 0.5f, nullptr, capture_bones ? &scratch_remote_bones_ : nullptr);
+        return (vmask == 0u) || emit_posed_batches(wm, scratch_remote_pose_, feet_y, feet_y.y - wm->rest_min_y, yaw_goldsrc, vmask);
     };
 
     auto emit_layered_character_mdl = [&](
-        const CachedWorldMdl* wm,
-        Vec3 feet_y,
-        f32 yaw_goldsrc,
-        u32 gait_seq,
-        f32 gait_time_s,
-        u32 upper_seq,
-        f32 upper_time_s,
-        f32 pitch_blend_01,
-        bool prefer_upper_when_unsplit
+        const CachedWorldMdl* wm, Vec3 feet_y, f32 yaw_goldsrc, u32 gait_seq, f32 gait_time_s,
+        u32 upper_seq, f32 upper_time_s, f32 pitch_blend_01, bool prefer_upper_when_unsplit, u8 vmask = rhi::kViewMaskAll
     ) -> bool {
         scratch_remote_bones_.clear();
         if (!wm || !wm->valid || wm->model.batches.empty()) return false;
         formats::evaluate_mdl10_layered_pose(
-            wm->model,
-            gait_seq,
-            gait_time_s,
-            upper_seq,
-            upper_time_s,
-            pitch_blend_01,
-            prefer_upper_when_unsplit,
-            scratch_remote_pose_,
-            &scratch_remote_bones_
+            wm->model, gait_seq, gait_time_s, upper_seq, upper_time_s,
+            pitch_blend_01, prefer_upper_when_unsplit, scratch_remote_pose_, &scratch_remote_bones_
         );
-        return emit_posed_batches(wm, scratch_remote_pose_, feet_y, feet_y.y - wm->rest_min_y, yaw_goldsrc);
+        return (vmask == 0u) || emit_posed_batches(wm, scratch_remote_pose_, feet_y, feet_y.y - wm->rest_min_y, yaw_goldsrc, vmask);
     };
 
-    auto emit_world_mdl = [&](const CachedWorldMdl* wm, Vec3 pos_y, f32 yaw, f32 pitch = 0.0f, bool goldsrc_plus_x_forward = false) -> bool {
-        if (!wm || !wm->valid || wm->model.batches.empty()) return false;
-        const f32 cy = std::cos(yaw), sy = std::sin(yaw);
-        const f32 cp = std::cos(pitch), sp = std::sin(pitch);
+    auto emit_world_mdl = [&](const CachedWorldMdl* wm, Vec3 pos_y, f32 yaw, f32 pitch = 0.0f,
+                              bool goldsrc_plus_x_forward = false, u8 vmask = rhi::kViewMaskAll) -> bool {
+        if (!wm || !wm->valid || wm->model.batches.empty() || vmask == 0u) return false;
+        const f32 cy = std::cos(yaw), sy = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch);
         const Vec2 lm_amb = sample_entity_ambient_packed(physics::BspCollisionWorld::yup_to_goldsrc(pos_y));
         for (const auto& mb : wm->model.batches) {
             const u32 first_v = static_cast<u32>(scratch_remote_verts_.size());
@@ -796,89 +819,52 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                 const u32 idx = wm->model.indices[mb.first_index + k];
                 if (idx >= wm->model.vertices.size()) continue;
                 const auto& v = wm->model.vertices[idx];
-                // GoldSrc projectile MDLs (rpgrocket.mdl, crossbow_bolt.mdl) point along +X in Y-up space;
-                // pre-rotate -90 deg around Y (x' = z, z' = -x) so their nose aligns with -Z before pitch & yaw.
-                const f32 lx = goldsrc_plus_x_forward ? v.pos[2] : v.pos[0];
-                const f32 ly = v.pos[1];
-                const f32 lz = goldsrc_plus_x_forward ? -v.pos[0] : v.pos[2];
-                const f32 lnx = goldsrc_plus_x_forward ? v.normal[2] : v.normal[0];
-                const f32 lny = v.normal[1];
-                const f32 lnz = goldsrc_plus_x_forward ? -v.normal[0] : v.normal[2];
-                const f32 py1 = ly * cp - lz * sp;
-                const f32 pz1 = ly * sp + lz * cp;
-                const f32 wx = lx * cy + pz1 * sy + pos_y.x;
-                const f32 wy = py1 + pos_y.y;
-                const f32 wz = -lx * sy + pz1 * cy + pos_y.z;
-                const f32 ny1 = lny * cp - lnz * sp;
-                const f32 nz1 = lny * sp + lnz * cp;
+                const f32 lx = goldsrc_plus_x_forward ? v.pos[2] : v.pos[0], ly = v.pos[1], lz = goldsrc_plus_x_forward ? -v.pos[0] : v.pos[2];
+                const f32 lnx = goldsrc_plus_x_forward ? v.normal[2] : v.normal[0], lny = v.normal[1], lnz = goldsrc_plus_x_forward ? -v.normal[0] : v.normal[2];
+                const f32 py1 = ly * cp - lz * sp, pz1 = ly * sp + lz * cp;
+                const f32 ny1 = lny * cp - lnz * sp, nz1 = lny * sp + lnz * cp;
                 scratch_remote_verts_.push_back(rhi::WorldVertexData{
-                    {wx, wy, wz},
+                    {lx * cy + pz1 * sy + pos_y.x, py1 + pos_y.y, -lx * sy + pz1 * cy + pos_y.z},
                     {lnx * cy + nz1 * sy, ny1, -lnx * sy + nz1 * cy},
-                    {v.uv[0], v.uv[1]},
-                    {lm_amb.x, lm_amb.y},
-                    5.0f
+                    {v.uv[0], v.uv[1]}, {lm_amb.x, lm_amb.y}, 5.0f
                 });
             }
             const u32 vcnt = static_cast<u32>(scratch_remote_verts_.size()) - first_v;
             if (vcnt > 0u) {
-                const bool masked = (mb.texture_index < wm->model.textures.size()) &&
-                                    wm->model.textures[mb.texture_index].alpha_masked;
-                scratch_remote_batches_.push_back(rhi::WorldBatchData{
-                    wm->tex_base + mb.texture_index, first_v, vcnt, false, 0u, 1.0f, pos_y, masked
-                });
+                const bool masked = (mb.texture_index < wm->model.textures.size()) && wm->model.textures[mb.texture_index].alpha_masked;
+                rhi::WorldBatchData wb{wm->tex_base + mb.texture_index, first_v, vcnt, false, 0u, 1.0f, pos_y, masked};
+                wb.view_mask = vmask;
+                scratch_remote_batches_.push_back(wb);
             }
         }
         return true;
     };
 
     auto emit_held_weapon_mdl = [&](
-        const CachedWorldMdl* char_mdl,
-        bool char_bones_valid,
-        Vec3 feet_y,
-        f32 yaw_goldsrc,
-        bool crouching,
-        std::string_view weapon_classname,
-        std::string_view weapon_worldmodel
+        const CachedWorldMdl* char_mdl, bool char_bones_valid, Vec3 feet_y, f32 yaw_goldsrc,
+        bool crouching, std::string_view weapon_classname, std::string_view weapon_worldmodel, u8 vmask = rhi::kViewMaskAll
     ) {
+        if (vmask == 0u) return;
         bool is_p_model = false;
         const CachedWorldMdl* wmdl = resolve_held_weapon_mdl(weapon_classname, weapon_worldmodel, is_p_model);
         if (!wmdl || !wmdl->valid || wmdl->model.batches.empty()) return;
-
-        // 1. Authentic GoldSrc STUDIO_MERGE: skin p_*.mdl directly against the character's evaluated Bip01 R Hand matrices!
         if (char_bones_valid && char_mdl != nullptr && !scratch_remote_bones_.empty()) {
-            if (formats::evaluate_mdl10_merged_pose(
-                    wmdl->model, char_mdl->model, scratch_remote_bones_, scratch_attachment_pose_)) {
-                (void)emit_posed_batches(
-                    wmdl, scratch_attachment_pose_, feet_y, feet_y.y - char_mdl->rest_min_y, yaw_goldsrc
-                );
+            if (formats::evaluate_mdl10_merged_pose(wmdl->model, char_mdl->model, scratch_remote_bones_, scratch_attachment_pose_)) {
+                (void)emit_posed_batches(wmdl, scratch_attachment_pose_, feet_y, feet_y.y - char_mdl->rest_min_y, yaw_goldsrc, vmask);
                 return;
             }
-            // 2. Fallback when only a non-rigged w_*.mdl exists: anchor directly to evaluated Bip01 R Hand bone!
             Vec3 hand_model_yup{};
             if (formats::find_mdl10_hand_anchor_yup(char_mdl->model, scratch_remote_bones_, hand_model_yup)) {
-                const f32 cy = std::cos(yaw_goldsrc);
-                const f32 sy = std::sin(yaw_goldsrc);
-                const f32 base_y = feet_y.y - char_mdl->rest_min_y;
-                const Vec3 hand_world_y{
-                    hand_model_yup.x * cy + hand_model_yup.z * sy + feet_y.x,
-                    hand_model_yup.y + base_y,
-                    -hand_model_yup.x * sy + hand_model_yup.z * cy + feet_y.z
-                };
-                (void)emit_world_mdl(wmdl, hand_world_y, yaw_goldsrc);
+                const f32 cy = std::cos(yaw_goldsrc), sy = std::sin(yaw_goldsrc), base_y = feet_y.y - char_mdl->rest_min_y;
+                const Vec3 hw{hand_model_yup.x * cy + hand_model_yup.z * sy + feet_y.x, hand_model_yup.y + base_y,
+                              -hand_model_yup.x * sy + hand_model_yup.z * cy + feet_y.z};
+                (void)emit_world_mdl(wmdl, hw, yaw_goldsrc, 0.0f, false, vmask);
                 return;
             }
         }
-
-        // 3. Last-resort procedural anchor when no character MDL skeleton was available
-        const f32 cy = std::cos(yaw_goldsrc);
-        const f32 sy = std::sin(yaw_goldsrc);
-        const f32 hand_y = feet_y.y + (crouching ? 24.0f : 44.0f);
-        const Vec3 hand_pos{
-            feet_y.x + cy * 11.0f + sy * 6.5f,
-            hand_y,
-            feet_y.z - sy * 11.0f + cy * 6.5f
-        };
-        (void)emit_world_mdl(wmdl, hand_pos, yaw_goldsrc);
+        const f32 cy = std::cos(yaw_goldsrc), sy = std::sin(yaw_goldsrc);
+        const Vec3 hp{feet_y.x + cy * 11.0f + sy * 6.5f, feet_y.y + (crouching ? 24.0f : 44.0f), feet_y.z - sy * 11.0f + cy * 6.5f};
+        (void)emit_world_mdl(wmdl, hp, yaw_goldsrc, 0.0f, false, vmask);
     };
 
     const f32 remote_dt = (last_remote_anim_clock_s_ > 0.0 && net_clock_s_ >= last_remote_anim_clock_s_)
@@ -951,54 +937,99 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                     continue;
                 }
             }
-            // Procedural fallback if no player MDL was found on disk
-            const f32 sy = rp.crouching ? 0.62f : 1.0f;
-            emit_box(feet_yup, rp.yaw, {-9.0f, 0.0f, -5.0f}, {-2.0f, 30.0f * sy, 5.0f}, 0.28f, 0.46f);
-            emit_box(feet_yup, rp.yaw, { 2.0f, 0.0f, -5.0f}, { 9.0f, 30.0f * sy, 5.0f}, 0.28f, 0.46f);
-            emit_box(feet_yup, rp.yaw, {-11.0f, 30.0f * sy, -7.0f}, {11.0f, 56.0f * sy, 7.0f}, 0.04f, 0.22f);
-            emit_box(feet_yup, rp.yaw, {-4.0f, 40.0f * sy, -8.0f}, {4.0f, 49.0f * sy, -6.5f}, 0.54f, 0.72f);
-            emit_box(feet_yup, rp.yaw, {-6.5f, 56.0f * sy, -6.5f}, {6.5f, 70.0f * sy, 6.5f}, 0.04f, 0.22f);
-            emit_box(feet_yup, rp.yaw, {-5.5f, 61.0f * sy, -7.5f}, {5.5f, 66.5f * sy, -5.8f}, 0.54f, 0.72f);
-            emit_box(feet_yup, rp.yaw, {11.0f, 38.0f * sy, -10.0f}, {15.5f, 52.0f * sy, 4.0f}, 0.04f, 0.22f);
-            emit_box(feet_yup, rp.yaw, {11.5f, 43.0f * sy, -24.0f}, {14.5f, 47.0f * sy, -6.0f}, 0.78f, 0.96f);
-            emit_box(feet_yup, rp.yaw, {-15.5f, 34.0f * sy, -6.0f}, {-11.0f, 52.0f * sy, 4.0f}, 0.04f, 0.22f);
+            emit_humanoid_fallback(feet_yup, rp.yaw, rp.crouching ? 0.62f : 1.0f, 0.04f, 0.22f, 0.0f);
         }
         push_fallback_batch(remote_fb_start);
     }
 
-    // Render Bots (frustum-culled, two-layer gait + weapon-grip aim/shoot/reload + STUDIO_MERGE p_*.mdl in hand!)
+    // Render Local Human Player 3D Body + Bone-Merged p_*.mdl in External / Bot / PiP Views
+    if (local_player_mask != 0u) {
+        const Vec3 p_vel_g = player_.velocity_goldsrc();
+        const f32 p_hspd = std::hypot(p_vel_g.x, p_vel_g.y);
+        const bool p_crouch = player_.is_crouching();
+        const bool mod_w = mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr;
+        const bool p_rld = mod_w ? mod_arsenal_.is_reloading() : weapons_.is_reloading();
+        const bool p_fire = mod_w ? mod_arsenal_.muzzle_flash_active() : weapons_.muzzle_flash_active();
+        auto& ptrk = local_player_anim_tracker_;
+        if (!(ai_studio_open_ && ai_studio_paused_)) {
+            ptrk.upper_time_s = std::min(ptrk.upper_time_s + remote_dt, 60.0f);
+            if (ptrk.shoot_hold_s > 0.0f) ptrk.shoot_hold_s = std::max(0.0f, ptrk.shoot_hold_s - remote_dt);
+            if (p_fire && !ptrk.prev_firing) { ptrk.upper_time_s = 0.0f; ptrk.shoot_hold_s = 0.24f; }
+            ptrk.prev_firing = p_fire;
+            const f32 ref_s = p_crouch ? 85.0f : (p_hspd < 145.0f ? 115.0f : 220.0f);
+            ptrk.gait_time_s = std::fmod(ptrk.gait_time_s + remote_dt * ((p_hspd > 12.0f) ? std::clamp(p_hspd / ref_s, 0.45f, 1.20f) : 1.0f), 1000.0f);
+        }
+        const Vec3 p_orig_y = physics::BspCollisionWorld::goldsrc_to_yup(player_.origin_goldsrc());
+        if (is_sphere_visible_for_mask(p_orig_y, 72.0f, local_player_mask)) {
+            const Vec3 p_feet_y{p_orig_y.x, p_orig_y.y - (p_crouch ? 18.0f : 36.0f), p_orig_y.z};
+            const f32 p_yaw_g = (math::kPi * 0.5f) - last_view_yaw_;
+            const f32 p_pitch_01 = std::clamp(0.5f + last_view_pitch_ / (math::kPi * 0.5f), 0.0f, 1.0f);
+            const std::string_view p_wcls = resolve_local_weapon_cls();
+            const CachedWorldMdl* pmdl = resolve_local_player_mdl();
+            bool drew_local_mdl = false;
+            if (pmdl && pmdl->valid && !pmdl->model.batches.empty()) {
+                const bool p_mov = (p_hspd > 15.0f), p_sh = p_fire || (ptrk.shoot_hold_s > 0.0f);
+                const u32 g_seq = p_crouch ? (p_mov ? pmdl->seq_crouch_walk : pmdl->seq_crouch_idle)
+                                           : ((p_mov && p_hspd < 145.0f) ? pmdl->seq_walk : (p_mov ? pmdl->seq_run : pmdl->seq_idle));
+                const auto& gset = pmdl->grip_seqs[static_cast<std::size_t>(classify_weapon_grip(p_wcls))];
+                const u32 u_seq = p_crouch ? (p_rld ? gset.crouch_reload : (p_sh ? gset.crouch_shoot : gset.crouch_aim))
+                                           : (p_rld ? gset.stand_reload  : (p_sh ? gset.stand_shoot  : gset.stand_aim));
+                drew_local_mdl = emit_layered_character_mdl(
+                    pmdl, p_feet_y, p_yaw_g, g_seq, ptrk.gait_time_s, u_seq,
+                    (p_sh || p_rld) ? ptrk.upper_time_s : ptrk.gait_time_s, p_pitch_01, p_sh || p_rld, local_player_mask
+                );
+                if (drew_local_mdl) emit_held_weapon_mdl(pmdl, true, p_feet_y, p_yaw_g, p_crouch, p_wcls, {}, local_player_mask);
+            }
+            if (!drew_local_mdl) {
+                const u32 sv = static_cast<u32>(scratch_remote_verts_.size());
+                const f32 u0 = (!is_cs_mode || cs_player_team_ != world::kCsTeamCT) ? 0.04f : 0.54f;
+                const f32 u1 = (!is_cs_mode || cs_player_team_ != world::kCsTeamCT) ? 0.22f : 0.72f;
+                emit_humanoid_fallback(p_feet_y, -last_view_yaw_, p_crouch ? 0.52f : 1.0f, u0, u1, 0.0f);
+                push_fallback_batch(sv, local_player_mask);
+            }
+        }
+    }
+
+    i32 main_fp_bot_id = -1, pip_fp_bot_id = -1;
+    resolve_first_person_bot_ids(main_fp_bot_id, pip_fp_bot_id);
+
+    // Render Bots (1st-person self-culled per viewport, posed StudioMDL hitbox synced, two-layer gait + p_*.mdl!)
     for (const auto& bot : cs_match_.bots()) {
         if (!bot.alive && bot.death_timer >= 3.5f) continue;
+        u8 bot_mask = rhi::kViewMaskAll;
+        if (bot.id == main_fp_bot_id) bot_mask = static_cast<u8>(bot_mask & ~rhi::kViewMaskMain);
+        if (bot.id == pip_fp_bot_id)  bot_mask = static_cast<u8>(bot_mask & ~rhi::kViewMaskPip);
         const Vec3 center_y = physics::BspCollisionWorld::goldsrc_to_yup(bot.pos_g);
-        if (!is_sphere_visible(center_y, 72.0f)) {
+        const bool vis_in_view = (bot_mask != 0u) && is_sphere_visible_for_mask(center_y, 72.0f, bot_mask);
+        if (!vis_in_view) {
             ++last_culled_entities_;
-            continue;
+            if (!bot.alive) continue;
         }
+        const u8 emit_mask = vis_in_view ? bot_mask : 0u;
         const Vec3 feet_y{center_y.x, center_y.y - 36.0f, center_y.z};
         const CachedWorldMdl* bmdl = resolve_bot_mdl(bot);
         bool drew_mdl = false;
         bool has_char_bones = false;
         if (bmdl && bmdl->valid && !bmdl->model.batches.empty()) {
             if (!bot.alive || bot.anim_state == world::CsBotAnimState::Dead) {
-                drew_mdl = emit_animated_mdl(bmdl, feet_y, bot.yaw_rad, bmdl->seq_dead, bot.death_timer);
-            } else if (bot.anim_state == world::CsBotAnimState::Plant ||
-                       bot.anim_state == world::CsBotAnimState::Defuse) {
+                drew_mdl = emit_animated_mdl(bmdl, feet_y, bot.yaw_rad, bmdl->seq_dead, bot.death_timer, emit_mask, false);
+            } else if (bot.forced_mdl_sequence >= 0) {
+                const u32 fseq = static_cast<u32>(bot.forced_mdl_sequence) % std::max<u32>(1u, static_cast<u32>(bmdl->model.sequences.size()));
+                drew_mdl = emit_animated_mdl(bmdl, feet_y, bot.yaw_rad, fseq, bot.forced_mdl_time_s, emit_mask, true);
+                has_char_bones = !scratch_remote_bones_.empty();
+            } else if (bot.anim_state == world::CsBotAnimState::Plant || bot.anim_state == world::CsBotAnimState::Defuse) {
                 drew_mdl = emit_layered_character_mdl(
-                    bmdl, feet_y, bot.yaw_rad,
-                    bmdl->seq_crouch_idle, bot.anim_phase,
-                    bmdl->seq_plant, bot.anim_phase,
-                    0.35f, true
+                    bmdl, feet_y, bot.yaw_rad, bmdl->seq_crouch_idle, bot.anim_phase,
+                    bmdl->seq_plant, bot.anim_phase, 0.35f, true, emit_mask
                 );
-                has_char_bones = drew_mdl;
+                has_char_bones = !scratch_remote_bones_.empty();
             } else {
                 const f32 horiz_spd = std::hypot(bot.vel_g.x, bot.vel_g.y);
                 const bool is_moving = (horiz_spd > 15.0f || bot.anim_state == world::CsBotAnimState::Run);
                 const u32 gait_seq = bot.crouching
                     ? (is_moving ? bmdl->seq_crouch_walk : bmdl->seq_crouch_idle)
                     : (bot.walking_gait ? bmdl->seq_walk : (is_moving ? bmdl->seq_run : bmdl->seq_idle));
-
-                const auto grip = classify_weapon_grip(bot.weapon_classname, bot.weapon_worldmodel);
-                const auto& gset = bmdl->grip_seqs[static_cast<std::size_t>(grip)];
+                const auto& gset = bmdl->grip_seqs[static_cast<std::size_t>(classify_weapon_grip(bot.weapon_classname, bot.weapon_worldmodel))];
                 const bool reloading = (bot.anim_state == world::CsBotAnimState::Reload || bot.reload_timer > 0.0f);
                 const bool shooting = (!reloading && (bot.anim_state == world::CsBotAnimState::Shoot || bot.shoot_pose_hold_s > 0.0f));
                 const u32 upper_seq = bot.crouching
@@ -1006,39 +1037,29 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                     : (reloading ? gset.stand_reload  : (shooting ? gset.stand_shoot  : gset.stand_aim));
                 const f32 upper_t = (reloading || shooting) ? bot.upper_anim_time_s : bot.anim_phase;
                 const f32 pitch_01 = std::clamp(0.5f + bot.aim_pitch_rad / (math::kPi * 0.5f), 0.0f, 1.0f);
-
                 drew_mdl = emit_layered_character_mdl(
-                    bmdl, feet_y, bot.yaw_rad,
-                    gait_seq, bot.anim_phase,
-                    upper_seq, upper_t,
-                    pitch_01, reloading || shooting
+                    bmdl, feet_y, bot.yaw_rad, gait_seq, bot.anim_phase,
+                    upper_seq, upper_t, pitch_01, reloading || shooting, emit_mask
                 );
-                has_char_bones = drew_mdl;
+                has_char_bones = !scratch_remote_bones_.empty();
+            }
+            if (bot.alive && has_char_bones) {
+                cs_match_.sync_bot_posed_hitbox(bot.id, &bmdl->model, scratch_remote_bones_, bmdl->rest_min_y);
             }
         }
+        if (emit_mask == 0u) continue;
         if (!drew_mdl && bot.alive) {
             const u32 sv = static_cast<u32>(scratch_remote_verts_.size());
-            const f32 yaw_box = bot.yaw_rad - (math::kPi * 0.5f);
             const f32 body_u0 = (!is_cs_mode) ? 0.78f : ((bot.team == world::kCsTeamCT) ? 0.54f : 0.04f);
             const f32 body_u1 = (!is_cs_mode) ? 0.96f : ((bot.team == world::kCsTeamCT) ? 0.72f : 0.22f);
-            const f32 crouch_s = bot.crouching ? 0.52f : 1.0f;
             const f32 leg_sw = (bot.anim_state == world::CsBotAnimState::Run) ? std::sin(bot.anim_phase * 8.0f) * 3.0f : 0.0f;
-            emit_box(feet_y, yaw_box, {-8.5f, 0.0f, -4.5f + leg_sw}, {-2.0f, 30.0f * crouch_s, 4.5f + leg_sw}, 0.28f, 0.46f);
-            emit_box(feet_y, yaw_box, { 2.0f, 0.0f, -4.5f - leg_sw}, { 8.5f, 30.0f * crouch_s, 4.5f - leg_sw}, 0.28f, 0.46f);
-            emit_box(feet_y, yaw_box, {-11.0f, 30.0f * crouch_s, -6.5f}, {11.0f, 56.0f * crouch_s, 6.5f}, body_u0, body_u1);
-            emit_box(feet_y, yaw_box, {-6.0f, 56.0f * crouch_s, -6.0f}, {6.0f, 69.0f * crouch_s, 6.0f}, body_u0, body_u1);
-            emit_box(feet_y, yaw_box, {-5.0f, 60.5f * crouch_s, -7.0f}, {5.0f, 65.5f * crouch_s, -5.5f}, 0.78f, 0.96f);
-            emit_box(feet_y, yaw_box, {11.0f, 38.0f * crouch_s, -10.0f}, {15.0f, 52.0f * crouch_s, 4.0f}, body_u0, body_u1);
-            emit_box(feet_y, yaw_box, {11.5f, 43.0f * crouch_s, -25.0f}, {14.2f, 46.5f * crouch_s, -5.0f}, 0.78f, 0.96f);
-            emit_box(feet_y, yaw_box, {-15.0f, 36.0f * crouch_s, -6.0f}, {-11.0f, 52.0f * crouch_s, 4.0f}, body_u0, body_u1);
-            push_fallback_batch(sv);
+            emit_humanoid_fallback(feet_y, bot.yaw_rad - (math::kPi * 0.5f), bot.crouching ? 0.52f : 1.0f, body_u0, body_u1, leg_sw);
+            push_fallback_batch(sv, emit_mask);
         }
-        // Attach living bot's equipped p_*.mdl weapon bone-merged into Bip01 R Hand (with w_*.mdl hand-bone fallback)
         if (bot.alive && (!bot.weapon_classname.empty() || !bot.weapon_worldmodel.empty())) {
             const std::string_view active_cls =
-                (bot.anim_state == world::CsBotAnimState::Plant) ? std::string_view("weapon_c4")
-                                                                 : std::string_view(bot.weapon_classname);
-            emit_held_weapon_mdl(bmdl, has_char_bones, feet_y, bot.yaw_rad, bot.crouching, active_cls, bot.weapon_worldmodel);
+                (bot.anim_state == world::CsBotAnimState::Plant) ? std::string_view("weapon_c4") : std::string_view(bot.weapon_classname);
+            emit_held_weapon_mdl(bmdl, has_char_bones, feet_y, bot.yaw_rad, bot.crouching, active_cls, bot.weapon_worldmodel, emit_mask);
         }
     }
 
@@ -1160,10 +1181,12 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         if (scratch_remote_batches_[i].blend_mode != 0u) continue;
         const u32 ti = scratch_remote_batches_[i].texture_index;
         const bool am = scratch_remote_batches_[i].alpha_masked;
+        const u8 vm = scratch_remote_batches_[i].view_mask;
         for (std::size_t j = i + 1u; j < scratch_remote_batches_.size(); ++j) {
             if (scratch_remote_batches_[j].blend_mode == 0u &&
                 scratch_remote_batches_[j].texture_index == ti &&
-                scratch_remote_batches_[j].alpha_masked == am) {
+                scratch_remote_batches_[j].alpha_masked == am &&
+                scratch_remote_batches_[j].view_mask == vm) {
                 has_dup_tex = true;
                 break;
             }
@@ -1175,6 +1198,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             scratch_remote_batches_.end(),
             [](const rhi::WorldBatchData& a, const rhi::WorldBatchData& b) {
                 if (a.blend_mode != b.blend_mode) return a.blend_mode < b.blend_mode;
+                if (a.view_mask != b.view_mask) return a.view_mask < b.view_mask;
                 if (a.alpha_masked != b.alpha_masked) return !a.alpha_masked;
                 if (a.texture_index != b.texture_index) return a.texture_index < b.texture_index;
                 return a.first_index < b.first_index;
@@ -1194,6 +1218,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             if (!scratch_merged_batches_.empty() &&
                 b.blend_mode == 0u &&
                 scratch_merged_batches_.back().blend_mode == 0u &&
+                scratch_merged_batches_.back().view_mask == b.view_mask &&
                 scratch_merged_batches_.back().alpha_masked == b.alpha_masked &&
                 scratch_merged_batches_.back().texture_index == b.texture_index &&
                 scratch_merged_batches_.back().is_sky == b.is_sky) {

@@ -309,6 +309,7 @@ add_library(gsr_world STATIC
     engine/world/src/cs_match_bots.cpp
     engine/world/src/cs_match_bot_combat.cpp
     engine/world/src/cs_match_bot_locomotion.cpp
+    engine/world/src/cs_match_bot_puppeteer.cpp
 )
 target_include_directories(gsr_world PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/world/include
@@ -466,6 +467,7 @@ add_library(gsr_runtime STATIC
     engine/runtime/src/engine_frame.cpp
     engine/runtime/src/engine_render.cpp
     engine/runtime/src/engine_ai_studio.cpp
+    engine/runtime/src/engine_bot_debug.cpp
     engine/runtime/src/engine_vgui_menus.cpp
     engine/runtime/src/dialog_controller.cpp
 )

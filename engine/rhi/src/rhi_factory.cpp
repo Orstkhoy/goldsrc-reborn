@@ -78,7 +78,8 @@ Result<std::unique_ptr<Device>> create_device(const DeviceCreateDesc& desc) {
 
 TranslucentDrawOrder sort_translucent_back_to_front(
     Vec3 camera_yup,
-    std::span<const WorldBatchData> batches
+    std::span<const WorldBatchData> batches,
+    u8 view_mask_filter
 ) {
     TranslucentDrawOrder out{};
     struct AlphaEntry {
@@ -89,6 +90,9 @@ TranslucentDrawOrder sort_translucent_back_to_front(
     alphas.clear();
     for (std::size_t i = 0; i < batches.size(); ++i) {
         const auto& b = batches[i];
+        if ((b.view_mask & view_mask_filter) == 0u) {
+            continue;
+        }
         if (b.blend_mode == 1u) {
             const f32 dx = b.center_yup.x - camera_yup.x;
             const f32 dy = b.center_yup.y - camera_yup.y;

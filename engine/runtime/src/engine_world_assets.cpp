@@ -58,7 +58,7 @@ void Engine::update_pvs_if_needed(Vec3 camera_yup, f32 time_seconds) {
         return;
     }
 
-    const bool pvs_on = console_.get_bool("r_pvs", true);
+    const bool pvs_on = console_.get_bool("r_pvs", true) && (console_.get_int("bot_pip", 0) <= 0 || cs_match_.bots().empty());
     const i32 leaf = pvs_on ? world_pvs_.find_leaf_yup(camera_yup) : 0;
 
     if (pvs_on == last_pvs_enabled_ && leaf == last_pvs_leaf_ && anim_tick == last_pvs_anim_tick_) {
@@ -426,6 +426,7 @@ void Engine::refresh_mod_from_assets() {
     audio_.clear_external_clips();
     sentences_loaded_ = false;
     sentences_map_.clear();
+    cs_match_.clear_posed_hitboxes();
     world_mdl_cache_.clear();
     {
         std::scoped_lock lock(asset_mutex_);
@@ -614,6 +615,7 @@ void Engine::unload_world() {
     loaded_entities_.clear();
     animated_studios_.clear();
     static_pickup_props_.clear();
+    cs_match_.clear_posed_hitboxes();
     world_mdl_cache_.clear();
     dyn_tex_atlas_dirty_ = false;
     remote_player_mdl_loaded_ = false;

@@ -2,6 +2,8 @@
 
 #include "gsr/core/types.hpp"
 #include "gsr/formats/bsp30.hpp"
+#include "gsr/formats/mdl10.hpp"
+#include <span>
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/world/weapons.hpp"
 #include "gsr/world/world_simulation.hpp"
@@ -176,6 +178,35 @@ struct CsGrenade {
     i32 owner_bot_id = -1;
 };
 
+enum class BotPuppeteerAction : u8 {
+    NoOp = 0,
+    Reload = 1,
+    Crouch = 2,
+    Stand = 3,
+    Jump = 4,
+    CrouchJump = 5,
+    Shoot = 6,
+    AltFire = 7,
+    Use = 8,
+    ThrowHE = 9,
+    ThrowFlash = 10,
+    ThrowSmoke = 11,
+    Plant = 12,
+    Defuse = 13,
+    FakeDefuse = 14,
+    MoveTo = 15,
+    LookAt = 16,
+    TogglePoseFreeze = 17,
+    StopHold = 18,
+    ResumeAi = 19
+};
+
+struct BotHitboxDebugObb {
+    i32 bot_id = -1;
+    i32 hitgroup = 0;
+    std::array<Vec3, 8> corners_g{};
+};
+
 enum class CsBotAnimState : u8 {
     Idle = 0,
     Run,
@@ -305,6 +336,21 @@ struct CsBot {
     i32 claimed_pickup_id = -1;
     std::array<BotUtilityTop3Entry, 6> utility_scores{};
 
+    // v0.10.5 Batch 1: Pose-Preserving Freeze, Puppeteer Overrides & Synced Posed StudioMDL OBB Rig
+    bool pose_frozen = false;
+    bool forced_crouch_active = false;
+    bool forced_crouch_value = false;
+    i32 forced_mdl_sequence = -1;
+    f32 forced_mdl_time_s = 0.0f;
+    bool forced_mdl_freeze_frame = false;
+    f32 puppeteer_hold_timer = 0.0f;
+    bool puppeteer_fire_once = false;
+    bool puppeteer_altfire_once = false;
+    bool puppeteer_use_once = false;
+    const formats::Mdl10Model* posed_mdl = nullptr;
+    std::vector<formats::MdlBoneMatrix> posed_bones{};
+    f32 posed_rest_min_y = -36.0f;
+
     ai::AiAgent ai_agent{};
 };
 
@@ -315,6 +361,7 @@ struct CsBotSettings {
     bool bot_pistols_only = false;
     bool bot_stop = false;
     bool bot_freeze = false;
+    bool bot_pose_freeze = false;
     f32 bot_aggression = -1.0f;
     f32 bot_teamwork = -1.0f;
 };
@@ -594,6 +641,39 @@ public:
     void set_bot_pistols_only(bool enabled) noexcept { settings_.bot_pistols_only = enabled; }
     void set_bot_stop(bool enabled) noexcept { settings_.bot_stop = enabled; }
     void set_bot_freeze(bool enabled) noexcept { settings_.bot_freeze = enabled; }
+    void set_bot_pose_freeze(bool enabled) noexcept { settings_.bot_pose_freeze = enabled; }
+    [[nodiscard]] bool is_bot_pose_frozen() const noexcept { return settings_.bot_pose_freeze; }
+    void set_player_telemetry(bool crouched, Vec3 velocity_g, f32 health = 100.0f, f32 armor = 0.0f) noexcept {
+        player_crouched_ = crouched;
+        player_vel_g_ = velocity_g;
+        player_health_ = health;
+        player_armor_ = armor;
+    }
+
+    // v0.10.5 Batch 1: Bot Puppeteer, Grounded Teleport & Posed StudioMDL Hitbox Sync
+    bool execute_bot_puppeteer_action(
+        i32 bot_id,
+        BotPuppeteerAction action,
+        Vec3 target_pos_g = {},
+        const physics::BspCollisionWorld* col = nullptr,
+        CsMatchEvents* out_events = nullptr
+    );
+    bool teleport_bot_grounded(
+        i32 bot_id,
+        Vec3 dest_pos_g,
+        f32 dest_yaw_rad,
+        const physics::BspCollisionWorld* col = nullptr
+    ) noexcept;
+    bool equip_bot_weapon(i32 bot_id, std::string_view weapon_classname);
+    bool force_bot_mdl_sequence(i32 bot_id, i32 sequence_index, f32 time_seconds = 0.0f, bool freeze_frame = true) noexcept;
+    void sync_bot_posed_hitbox(
+        i32 bot_id,
+        const formats::Mdl10Model* mdl,
+        std::span<const formats::MdlBoneMatrix> bones,
+        f32 rest_min_y
+    );
+    void clear_posed_hitboxes() noexcept;
+    [[nodiscard]] std::vector<BotHitboxDebugObb> collect_bot_hitbox_obbs(i32 filter_bot_id = -1) const;
     void set_bot_aggression(f32 value) noexcept;
     void set_bot_teamwork(f32 value) noexcept;
     void set_bot_confidence_override(i32 bot_id, f32 value) noexcept;
@@ -802,6 +882,10 @@ private:
     i32 player_frags_ = 0;
     i32 player_kill_streak_ = 0;
     std::string player_name_ = "Player";
+    bool player_crouched_ = false;
+    Vec3 player_vel_g_{};
+    f32 player_health_ = 100.0f;
+    f32 player_armor_ = 0.0f;
     f32 ai_sim_time_s_ = 0.0f;
     u32 ai_tick_frame_ = 0u;
     i32 t_loss_streak_ = 0;
