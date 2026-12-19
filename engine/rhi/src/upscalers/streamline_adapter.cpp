@@ -699,7 +699,9 @@ bool StreamlineAdapter::initialize(BackendType backend, void* native_device, voi
 
 bool StreamlineAdapter::upgrade_swapchain(void** swapchain_iface) {
     if (!sl_initialized_ || !fn_upgrade_interface_ || !swapchain_iface || !*swapchain_iface) return false;
-    return reinterpret_cast<sl_abi::PfnSlUpgradeInterface>(fn_upgrade_interface_)(swapchain_iface) == sl_abi::Result::eOk;
+    const bool ok = (reinterpret_cast<sl_abi::PfnSlUpgradeInterface>(fn_upgrade_interface_)(swapchain_iface) == sl_abi::Result::eOk);
+    if (ok) swapchain_upgraded_ = true;
+    return ok;
 }
 
 bool StreamlineAdapter::apply_low_latency(LowLatencyMode mode, u32 frame_index) {
@@ -734,7 +736,8 @@ bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrame
     const bool want_sr = (!want_rr && cfg.upscaler == UpscalerBackend::DlssSr && caps_.super_resolution && fn_dlss_set_options_);
     const bool want_nr = (!want_rr && !want_sr && cfg.upscaler == UpscalerBackend::DlssNeuralRender &&
                           caps_.neural_rendering && fn_dlss_nr_set_options_);
-    const bool want_fg = (cfg.frame_gen == FrameGenMode::DlssG && caps_.frame_generation &&
+    // DLSS-G requires a Streamline-upgraded DXGI swapchain; never invoke slDLSSGSetOptions on an un-upgraded swapchain!
+    const bool want_fg = (swapchain_upgraded_ && cfg.frame_gen == FrameGenMode::DlssG && caps_.frame_generation &&
                           fn_dlssg_set_options_ && in.hudless_color);
     if (!want_rr && !want_sr && !want_nr && !want_fg) return false;
 
@@ -818,7 +821,16 @@ bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrame
     if (want_rr) {
         sl_abi::DLSSDOptions o{};
         o.mode = dlss_mode; o.outputWidth = dw; o.outputHeight = dh;
-        o.preExposure = pre_exp; o.colorBuffersHDR = hdr_b; o.worldToCameraView = to_sl_matrix(in.view);
+        o.preExposure = pre_exp; o.colorBuffersHDR = hdr_b;
+        o.worldToCameraView = to_sl_matrix(in.view);
+        // Populate exact rigid cameraViewToWorld so DLSS-RR normal reprojection & temporal stability work!
+        math::Mat4 cam_to_world{};
+        cam_to_world.at(0, 0) = in.camera_right.x; cam_to_world.at(0, 1) = in.camera_right.y; cam_to_world.at(0, 2) = in.camera_right.z;
+        cam_to_world.at(1, 0) = in.camera_up.x;    cam_to_world.at(1, 1) = in.camera_up.y;    cam_to_world.at(1, 2) = in.camera_up.z;
+        cam_to_world.at(2, 0) = -in.camera_fwd.x;  cam_to_world.at(2, 1) = -in.camera_fwd.y;  cam_to_world.at(2, 2) = -in.camera_fwd.z;
+        cam_to_world.at(3, 0) = in.camera_pos.x;   cam_to_world.at(3, 1) = in.camera_pos.y;   cam_to_world.at(3, 2) = in.camera_pos.z;
+        cam_to_world.at(3, 3) = 1.0f;
+        o.cameraViewToWorld = to_sl_matrix(cam_to_world);
         executed = (reinterpret_cast<sl_abi::PfnSlDLSSDSetOptions>(fn_dlssd_set_options_)(vp, o) == sl_abi::Result::eOk &&
                     p_eval(sl_abi::kFeatureDLSS_RR, *tok, eval_in, 1u, in.native_cmd_list) == sl_abi::Result::eOk);
     } else if (want_sr) {
@@ -844,8 +856,12 @@ bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrame
 
     if (want_fg) {
         sl_abi::DLSSGOptions fg{};
-        fg.mode = sl_abi::DLSSGMode::eOn; fg.numFramesToGenerate = 1u;
+        fg.mode = sl_abi::DLSSGMode::eOn; fg.numFramesToGenerate = 1u; fg.numBackBuffers = 3u;
         fg.colorWidth = dw; fg.colorHeight = dh; fg.mvecDepthWidth = rw; fg.mvecDepthHeight = rh;
+        fg.colorBufferFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+        fg.mvecBufferFormat = DXGI_FORMAT_R16G16_FLOAT;
+        fg.depthBufferFormat = DXGI_FORMAT_R32_TYPELESS;
+        fg.hudLessBufferFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
         if (reinterpret_cast<sl_abi::PfnSlDLSSGSetOptions>(fn_dlssg_set_options_)(vp, fg) == sl_abi::Result::eOk) {
             executed = true;
         }
@@ -865,7 +881,7 @@ void StreamlineAdapter::free_viewport_resources() {
     const sl_abi::ViewportHandle vp(0u);
     if (fn_dlssd_set_options_) (void)reinterpret_cast<sl_abi::PfnSlDLSSDSetOptions>(fn_dlssd_set_options_)(vp, sl_abi::DLSSDOptions{});
     if (fn_dlss_set_options_)  (void)reinterpret_cast<sl_abi::PfnSlDLSSSetOptions>(fn_dlss_set_options_)(vp, sl_abi::DLSSOptions{});
-    if (fn_dlssg_set_options_) (void)reinterpret_cast<sl_abi::PfnSlDLSSGSetOptions>(fn_dlssg_set_options_)(vp, sl_abi::DLSSGOptions{});
+    if (fn_dlssg_set_options_ && swapchain_upgraded_) (void)reinterpret_cast<sl_abi::PfnSlDLSSGSetOptions>(fn_dlssg_set_options_)(vp, sl_abi::DLSSGOptions{});
     if (fn_dlss_nr_set_options_) (void)reinterpret_cast<sl_abi::PfnSlDLSSNRSetOptions>(fn_dlss_nr_set_options_)(vp, sl_abi::DLSSNROptions{});
     if (fn_free_resources_) {
         auto p_free = reinterpret_cast<sl_abi::PfnSlFreeResources>(fn_free_resources_);
@@ -880,7 +896,7 @@ void StreamlineAdapter::free_viewport_resources() {
 void StreamlineAdapter::shutdown() {
     free_viewport_resources();
     if (sl_initialized_ && fn_shutdown_) (void)reinterpret_cast<sl_abi::PfnSlShutdown>(fn_shutdown_)();
-    sl_initialized_ = sl_common_v214_ok_ = has_dlss_nr_plugin_ = use_frame_based_tagging_ = resources_allocated_ = false;
+    sl_initialized_ = sl_common_v214_ok_ = has_dlss_nr_plugin_ = use_frame_based_tagging_ = resources_allocated_ = swapchain_upgraded_ = false;
     eval_fail_log_count_ = 0u;
     last_reflex_mode_ = LowLatencyMode::Off;
     active_backend_ = BackendType::Null;

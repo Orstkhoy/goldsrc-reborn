@@ -328,17 +328,24 @@ NeuralRenderStatus Dx12Device::neural_render_status() const noexcept {
 
 void Dx12Device::set_ray_tracing_config(const RayTracingConfig& cfg) {
     const bool mode_turned_off = (rt_config_.mode != RayTracingMode::Off && cfg.mode == RayTracingMode::Off);
-    if (rt_config_.mode != cfg.mode ||
-        rt_config_.debug_view != cfg.debug_view ||
-        rt_config_.denoiser != cfg.denoiser ||
-        rt_config_.upscaler != cfg.upscaler ||
-        rt_config_.upscaler_quality != cfg.upscaler_quality ||
-        rt_config_.frame_gen != cfg.frame_gen) {
+    const bool structural_change =
+        (rt_config_.mode != cfg.mode ||
+         rt_config_.debug_view != cfg.debug_view ||
+         rt_config_.denoiser != cfg.denoiser ||
+         rt_config_.upscaler != cfg.upscaler ||
+         rt_config_.upscaler_quality != cfg.upscaler_quality ||
+         rt_config_.frame_gen != cfg.frame_gen);
+    if (structural_change) {
         temporal_reset_pending_ = true;
+        // Drain all in-flight GPU frames BEFORE any target reallocation or Streamline/FSR viewport free!
+        // Prevents 0x0000087D (DXGI_ERROR_DEVICE_REMOVED) when toggling RT/denoiser/upscaler settings live.
+        if (rt_ctx_.targets_allocated() || rt_config_.mode != RayTracingMode::Off) {
+            wait_idle();
+            upscalers_.free_viewport_resources();
+        }
     }
     rt_config_ = cfg;
     if (mode_turned_off && rt_ctx_.targets_allocated()) {
-        wait_idle();
         rt_ctx_.release_targets();
         upscalers_.free_viewport_resources();
     } else if (cfg.mode != RayTracingMode::Off &&

@@ -176,11 +176,13 @@ void main(uint3 tid : SV_DispatchThreadID) {
     int2 px   = int2(u_px);
     int2 dims = int2(g_render_width, g_render_height);
 
-    static const float kMaxHistoryLen      = 16.0;
-    static const float kMinAlphaColor      = 0.085;
-    static const float kMinAlphaMoments    = 0.20;
-    static const float kDepthRejectThresh  = 0.10;
-    static const float kNormalRejectThresh = 0.90;
+    static const float kMaxHistoryLenDiff  = 28.0;
+    static const float kMaxHistoryLenSpec  = 16.0;
+    static const float kMinAlphaColorDiff  = 0.045;
+    static const float kMinAlphaColorSpec  = 0.08;
+    static const float kMinAlphaMoments    = 0.16;
+    static const float kDepthRejectThresh  = 0.12;
+    static const float kNormalRejectThresh = 0.85;
     static const float kReactiveReject     = 0.90;
 
     float far_plane     = (g_camera_far > 1.0) ? g_camera_far : 16384.0;
@@ -223,8 +225,9 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     // ------------------------------------------------------------------------
     // 1. 3x3 Bilateral Neighborhood Analysis
-    //    Drives soft firefly suppression, anti-ghosting discrepancy detection,
-    //    glossy specular history clamping, and low-history variance bootstrap.
+    //    Drives tight soft firefly suppression (mean + 2.2 * stddev),
+    //    anti-ghosting discrepancy detection, glossy specular history clamping,
+    //    and low-history spatial variance bootstrap.
     // ------------------------------------------------------------------------
     float z_denom = max(cur_grad_z * 3.0, cur_z * 0.025) + 1e-3;
 
@@ -269,7 +272,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
             float wz    = exp(-abs(cur_z - nz) / z_denom);
             float ndotn = saturate(dot(cur_n, nn));
-            float wn    = pow(ndotn, 48.0);
+            float wn    = pow(ndotn, 32.0);
             float w     = wz * wn;
 
             if (w > 1e-4) {
@@ -295,7 +298,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
                     nb_max_w_ls = w;
                 }
 
-                float wn_sp = pow(ndotn, 64.0);
+                float wn_sp = pow(ndotn, 48.0);
                 float w_sp  = wz * wn_sp;
                 if (w_sp > 1e-4) {
                     sp_dm1   += ld * w_sp;
@@ -308,9 +311,9 @@ void main(uint3 tid : SV_DispatchThreadID) {
         }
     }
 
-    // Soft 3x3 neighborhood luminance/variance firefly suppression
+    // Tight 3x3 neighborhood soft firefly suppression (mean + 2.2 * stddev soft knee)
     // Top-1 outlier trimming prevents adjacent 2-bounce/emissive firefly pairs
-    // from inflating neighborhood variance while preserving real sharp edges.
+    // from inflating neighborhood variance while preserving real sharp lighting edges.
     float nb_mean_ld = luminance_rgb(raw_diff);
     float nb_std_ld  = 0.0;
     float nb_mean_ls = luminance_rgb(raw_spec);
@@ -342,12 +345,14 @@ void main(uint3 tid : SV_DispatchThreadID) {
         nb_mean_ls     = tsum_s * inv_tw_s;
         nb_std_ls      = sqrt(max(0.0, tsum2_s * inv_tw_s - nb_mean_ls * nb_mean_ls));
 
-        float thresh_d = nb_mean_ld + max(3.5 * nb_std_ld, 1.5 * nb_mean_ld) + 0.25;
-        raw_diff       = soft_firefly_clamp_rgb(raw_diff, thresh_d, max(thresh_d * 0.65, 0.25));
+        float thresh_d = nb_mean_ld + max(2.2 * nb_std_ld, 0.65 * nb_mean_ld) + 0.12;
+        float knee_d   = max(nb_std_ld * 1.1, thresh_d * 0.45) + 0.10;
+        raw_diff       = soft_firefly_clamp_rgb(raw_diff, thresh_d, knee_d);
 
-        float spec_k_std = lerp(5.0, 3.5, cur_rough);
-        float thresh_s   = nb_mean_ls + max(spec_k_std * nb_std_ls, 2.0 * nb_mean_ls) + 0.35;
-        raw_spec         = soft_firefly_clamp_rgb(raw_spec, thresh_s, max(thresh_s * 0.75, 0.35));
+        float spec_k_std = lerp(3.2, 2.2, cur_rough);
+        float thresh_s   = nb_mean_ls + max(spec_k_std * nb_std_ls, 1.0 * nb_mean_ls) + 0.20;
+        float knee_s     = max(nb_std_ls * 1.25, thresh_s * 0.55) + 0.15;
+        raw_spec         = soft_firefly_clamp_rgb(raw_spec, thresh_s, knee_s);
     }
 
     // ------------------------------------------------------------------------
@@ -462,12 +467,14 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
 
     // ------------------------------------------------------------------------
-    // 3. Effective History Cap & Fast Anti-Ghosting Accumulation (6-10 frames)
+    // 3. Smooth Deep History Accumulation (28f Diffuse / 16f Specular)
     // ------------------------------------------------------------------------
-    float eff_max_hist = kMaxHistoryLen;
+    float eff_max_hist_diff = kMaxHistoryLenDiff;
+    float eff_max_hist_spec = kMaxHistoryLenSpec;
     if (reactive > 0.20) {
         float t_react = saturate((reactive - 0.20) / (kReactiveReject - 0.20));
-        eff_max_hist = lerp(kMaxHistoryLen, 2.0, t_react);
+        eff_max_hist_diff = lerp(kMaxHistoryLenDiff, 2.0, t_react);
+        eff_max_hist_spec = lerp(kMaxHistoryLenSpec, 2.0, t_react);
     }
 
     float l_diff = luminance_rgb(raw_diff);
@@ -484,7 +491,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     if (history_valid) {
         float prev_hist_len = prev_moments.z;
         float prev_ao       = saturate(prev_moments.w);
-        hist_len = clamp(prev_hist_len + 1.0, 1.0, eff_max_hist);
+        hist_len = clamp(prev_hist_len + 1.0, 1.0, eff_max_hist_diff);
 
         // Coherent 3x3 neighborhood shift vs history -> boost alpha to prevent
         // ghosting on moving shadows, dynamic emissives, and volumetric god-rays.
@@ -492,7 +499,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         if (has_nb) {
             float prev_l_diff     = luminance_rgb(prev_diff);
             float prev_diff_std   = sqrt(max(0.0, prev_moments.y - prev_moments.x * prev_moments.x));
-            float expected_spread = max(nb_std_ld * 2.0, prev_diff_std * 2.0) + max(nb_mean_ld, prev_l_diff) * 0.15 + 0.05;
+            float expected_spread = max(nb_std_ld * 2.2, prev_diff_std * 2.2) + max(nb_mean_ld, prev_l_diff) * 0.15 + 0.06;
             float discrepancy     = max(0.0, abs(prev_l_diff - nb_mean_ld) - expected_spread);
             ghost_factor          = saturate(discrepancy / (expected_spread + 0.10));
         }
@@ -503,11 +510,11 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
         // Specular converges faster on smooth/close-hit/reactive surfaces to minimize reflection lag
         float hit_relax     = (spec_hit_t > 0.001 && spec_hit_t < 64.0) ? 0.65 : 1.0;
-        float spec_hist_cap = lerp(min(eff_max_hist, 10.0 * hit_relax), eff_max_hist, smoothstep(0.05, 0.45, cur_rough));
+        float spec_hist_cap = lerp(min(eff_max_hist_spec, 10.0 * hit_relax), eff_max_hist_spec, smoothstep(0.05, 0.45, cur_rough));
         float spec_hist_eff = min(hist_len, max(spec_hist_cap, 1.0));
 
-        float alpha_diff    = max(1.0 / hist_len, kMinAlphaColor);
-        float alpha_spec    = max(1.0 / spec_hist_eff, max(kMinAlphaColor, lerp(0.16, 0.08, cur_rough)));
+        float alpha_diff    = max(1.0 / hist_len, kMinAlphaColorDiff);
+        float alpha_spec    = max(1.0 / spec_hist_eff, lerp(0.14, kMinAlphaColorSpec, smoothstep(0.05, 0.35, cur_rough)));
         float alpha_moments = max(1.0 / hist_len, kMinAlphaMoments);
 
         if (ghost_factor > 0.0) {

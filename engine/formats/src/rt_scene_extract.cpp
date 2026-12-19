@@ -684,7 +684,9 @@ ExtractedBspLighting extract_bsp_rt_lighting(
         lt.position_yup = goldsrc_to_yup_vec(g_org);
         lt.color_linear = lin_rgb;
         lt.intensity = std::clamp((brightness / 100.0f) * (is_spot ? 2.65f : 2.40f), 0.35f, 72.0f);
-        lt.range = std::clamp(220.0f + std::sqrt(brightness) * 44.0f, 420.0f, 1350.0f);
+        lt.range = is_spot
+            ? std::clamp(180.0f + std::sqrt(brightness) * 28.0f, 300.0f, 820.0f)
+            : std::clamp(120.0f + std::sqrt(brightness) * 22.0f, 220.0f, 680.0f);
         lt.radius = std::clamp(
             (is_spot ? 9.5f : 11.5f) + std::sqrt(brightness) * 0.34f,
             10.0f,
@@ -898,7 +900,7 @@ ExtractedBspLighting extract_bsp_rt_lighting(
         lt.radius = equiv_r;
         lt.color_linear = cl.color_linear;
         lt.intensity = std::clamp(cl.max_strength * std::sqrt(cl.total_area) * 0.14f, 0.65f, 38.0f);
-        lt.range = std::clamp(equiv_r * 22.0f + cl.max_strength * 78.0f, 280.0f, 1280.0f);
+        lt.range = std::clamp(equiv_r * 10.0f + cl.max_strength * 28.0f, 220.0f, 680.0f);
         lt.cos_inner_cone = 0.10f; // Hemispherical emitter
         lt.cos_outer_cone = 0.0f;
         lt.lightstyle_index = 0u;

@@ -6,7 +6,8 @@
 //          (dx12_rt_context.hpp & dx12_rt_gbuffer.cpp:
 //           kRtTableCompositeSvgf / kRtTableCompositeRaw / kRtTableCompositeUpscaled).
 //          Dispatched at display resolution (g_display_width x g_display_height),
-//          or render resolution during PreUpscalerCompose.
+//          or render resolution (g_render_width x g_render_height) during
+//          kRtFlagPreUpscalerCompose.
 //
 // Modes (g_rt_mode):
 //   1 (Hybrid)      : Re-modulates demodulated Hybrid diffuse (classic lightmap
@@ -16,21 +17,23 @@
 //                     + Specular + Emissive (unpacked from DiffuseAlbedo.w > 16).
 //
 // Production Paths (g_debug_view == 0):
+//   - kRtFlagPreUpscalerCompose : Dispatched at RENDER resolution. Reads 1:1
+//                                 render-res guide & RT buffers, composes pure
+//                                 un-bloomed pre-exposed linear HDR into
+//                                 outSceneColorHDR[px] (u0) for DLSS-RR/FSR-RR,
+//                                 plus basic ACES fallback into outHudlessColor[px]
+//                                 when px < display dims.
 //   - kRtFlagToneMapUpscaled    : Reads display-res pre-exposed linear HDR from
 //                                 g_denoised_diffuse (t13 = upscaled_color_hdr_),
 //                                 applies 16-tap golden-angle dual-radius HDR
 //                                 Bloom + Cinematic SEUS/ACES Filmic tonemap +
 //                                 warm/cool grading + sRGB, writes ONLY
 //                                 outHudlessColor[px] (u2).
-//   - kRtFlagPreUpscalerCompose : Composes pure un-bloomed pre-exposed linear
-//                                 HDR into outSceneColorHDR[px] (u0) for AI
-//                                 upscaler / denoiser input, plus basic ACES
-//                                 tonemapped fallback into outHudlessColor[px].
 //   - Default (SVGF / Native)   : Writes pure un-bloomed pre-exposed linear HDR
-//                                 into outSceneColorHDR[px] & outUpscaledColorHDR[px],
-//                                 and full 16-tap HDR Bloom + Cinematic SEUS/ACES
-//                                 Filmic tonemap + grading + sRGB into
-//                                 outHudlessColor[px].
+//                                 into outSceneColorHDR[px] (if px < render dims)
+//                                 & outUpscaledColorHDR[px], and full 16-tap HDR
+//                                 Bloom + Cinematic SEUS/ACES Filmic tonemap +
+//                                 grading + sRGB into outHudlessColor[px].
 //
 // Debug Views (g_debug_view, matches gsr::rhi::RayTracingDebugView 0..10):
 //   0 = Off (normal composite)       6 = SpecularAlbedo
@@ -267,25 +270,19 @@ float3 bloom_extract_hdr(float3 hdr_linear) {
     return min(c * weight, float3(14.0, 14.0, 14.0));
 }
 
-// Compose pre-exposed linear HDR from guide + RT buffers at arbitrary UV
-float3 compose_scene_hdr_at_uv(float2 uv, float pre_exposure, float far_plane, bool use_denoised) {
-    float  lin_depth  = sanitize_scalar(g_linear_depth.SampleLevel(g_point_clamp, uv, 0.0), far_plane);
-    float4 norm_rough = g_world_normal_roughness.SampleLevel(g_point_clamp, uv, 0.0);
-    float4 diff_a_lin = g_diffuse_albedo.SampleLevel(g_linear_clamp, uv, 0.0);
-    float  diff_a_w   = g_diffuse_albedo.SampleLevel(g_point_clamp, uv, 0.0).w;
-    float4 spec_a4    = g_specular_albedo.SampleLevel(g_linear_clamp, uv, 0.0);
-
-    float3 diff_alb = sanitize_rgb(diff_a_lin.rgb);
-    float3 spec_alb = sanitize_rgb(spec_a4.rgb);
-    float  metallic = saturate(sanitize_scalar(spec_a4.w, 0.0));
-
-    float3 active_diff = use_denoised
-        ? sanitize_rgb(g_denoised_diffuse.SampleLevel(g_linear_clamp, uv, 0.0).rgb)
-        : sanitize_rgb(g_raw_diffuse.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
-    float3 active_spec = use_denoised
-        ? sanitize_rgb(g_denoised_specular.SampleLevel(g_linear_clamp, uv, 0.0).rgb)
-        : sanitize_rgb(g_raw_specular.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
-
+// Core pre-exposed linear HDR shading composition shared by 1:1 pixel & UV paths
+float3 compose_scene_hdr_core(
+    float  lin_depth,
+    float4 norm_rough,
+    float3 diff_alb,
+    float  diff_a_w,
+    float3 spec_alb,
+    float  metallic,
+    float3 active_diff,
+    float3 active_spec,
+    float  pre_exposure,
+    float  far_plane)
+{
     bool is_sky = (lin_depth >= far_plane * 0.995) || (dot(norm_rough.xyz, norm_rough.xyz) < 0.01);
     float3 hdr_pre_exposed = float3(0.0, 0.0, 0.0);
 
@@ -317,6 +314,54 @@ float3 compose_scene_hdr_at_uv(float2 uv, float pre_exposure, float far_plane, b
     }
 
     return sanitize_rgb(hdr_pre_exposed);
+}
+
+// Compose pre-exposed linear HDR from render-res guide + RT buffers at exact pixel px (1:1)
+float3 compose_scene_hdr_at_px(uint2 px, float pre_exposure, float far_plane, bool use_denoised) {
+    int3 coord = int3(px, 0);
+    float  lin_depth  = sanitize_scalar(g_linear_depth.Load(coord), far_plane);
+    float4 norm_rough = g_world_normal_roughness.Load(coord);
+    float4 diff_a4    = g_diffuse_albedo.Load(coord);
+    float4 spec_a4    = g_specular_albedo.Load(coord);
+
+    float3 diff_alb = sanitize_rgb(diff_a4.rgb);
+    float3 spec_alb = sanitize_rgb(spec_a4.rgb);
+    float  metallic = saturate(sanitize_scalar(spec_a4.w, 0.0));
+
+    float3 active_diff = use_denoised
+        ? sanitize_rgb(g_denoised_diffuse.Load(coord).rgb)
+        : sanitize_rgb(g_raw_diffuse.Load(coord).rgb);
+    float3 active_spec = use_denoised
+        ? sanitize_rgb(g_denoised_specular.Load(coord).rgb)
+        : sanitize_rgb(g_raw_specular.Load(coord).rgb);
+
+    return compose_scene_hdr_core(
+        lin_depth, norm_rough, diff_alb, diff_a4.w, spec_alb, metallic,
+        active_diff, active_spec, pre_exposure, far_plane);
+}
+
+// Compose pre-exposed linear HDR from guide + RT buffers at arbitrary UV
+float3 compose_scene_hdr_at_uv(float2 uv, float pre_exposure, float far_plane, bool use_denoised) {
+    float  lin_depth  = sanitize_scalar(g_linear_depth.SampleLevel(g_point_clamp, uv, 0.0), far_plane);
+    float4 norm_rough = g_world_normal_roughness.SampleLevel(g_point_clamp, uv, 0.0);
+    float4 diff_a_lin = g_diffuse_albedo.SampleLevel(g_linear_clamp, uv, 0.0);
+    float  diff_a_w   = g_diffuse_albedo.SampleLevel(g_point_clamp, uv, 0.0).w;
+    float4 spec_a4    = g_specular_albedo.SampleLevel(g_linear_clamp, uv, 0.0);
+
+    float3 diff_alb = sanitize_rgb(diff_a_lin.rgb);
+    float3 spec_alb = sanitize_rgb(spec_a4.rgb);
+    float  metallic = saturate(sanitize_scalar(spec_a4.w, 0.0));
+
+    float3 active_diff = use_denoised
+        ? sanitize_rgb(g_denoised_diffuse.SampleLevel(g_linear_clamp, uv, 0.0).rgb)
+        : sanitize_rgb(g_raw_diffuse.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
+    float3 active_spec = use_denoised
+        ? sanitize_rgb(g_denoised_specular.SampleLevel(g_linear_clamp, uv, 0.0).rgb)
+        : sanitize_rgb(g_raw_specular.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
+
+    return compose_scene_hdr_core(
+        lin_depth, norm_rough, diff_alb, diff_a_w, spec_alb, metallic,
+        active_diff, active_spec, pre_exposure, far_plane);
 }
 
 // 16-tap golden-angle dual-radius HDR Bloom gather on pre-composited display buffer (t13)
@@ -436,18 +481,7 @@ float3 reactive_ramp(float r) {
 
 [numthreads(8, 8, 1)]
 void main(uint3 tid : SV_DispatchThreadID) {
-    uint2 u_px = tid.xy;
-    if (u_px.x >= g_display_width || u_px.y >= g_display_height) {
-        return;
-    }
-
-    float2 inv_disp = (g_display_dims_and_inv.z > 0.0 && g_display_dims_and_inv.w > 0.0)
-        ? g_display_dims_and_inv.zw
-        : (1.0 / max(float2(g_display_width, g_display_height), float2(1.0, 1.0)));
-    float2 inv_render = (g_dims_and_inv.z > 0.0 && g_dims_and_inv.w > 0.0)
-        ? g_dims_and_inv.zw
-        : (1.0 / max(float2(g_render_width, g_render_height), float2(1.0, 1.0)));
-    float2 uv = (float2(u_px) + 0.5) * inv_disp;
+    uint2 px = tid.xy;
 
     float pre_exposure = (g_pre_exposure > 1e-4) ? g_pre_exposure : max(g_sun_color_pre_exp.w, 1e-4);
     float inv_pre_exp  = 1.0 / pre_exposure;
@@ -456,7 +490,36 @@ void main(uint3 tid : SV_DispatchThreadID) {
     bool  use_denoised = ((g_feature_flags & kRtFlagSvgfActive) != 0u);
 
     // ========================================================================
-    // 1. Live Guide-Buffer & RT Stage Debug Views (r_rt_debug 1..10)
+    // 1. Pre-Upscaler Linear HDR Compose Path (kRtFlagPreUpscalerCompose)
+    //    Dispatched at RENDER resolution (g_render_width x g_render_height).
+    // ========================================================================
+    if ((g_feature_flags & kRtFlagPreUpscalerCompose) != 0u && g_debug_view == kDebugOff) {
+        if (px.x >= g_render_width || px.y >= g_render_height) {
+            return;
+        }
+
+        float3 scene_hdr = compose_scene_hdr_at_px(px, pre_exposure, far_plane, use_denoised);
+        outSceneColorHDR[px] = float4(scene_hdr, 1.0);
+
+        if (px.x < g_display_width && px.y < g_display_height) {
+            float3 fallback_srgb = linear_to_srgb(aces_filmic_tonemap(scene_hdr * inv_pre_exp));
+            outHudlessColor[px] = float4(saturate(fallback_srgb), 1.0);
+        }
+        return;
+    }
+
+    // All remaining paths are dispatched at DISPLAY resolution (g_display_width x g_display_height).
+    if (px.x >= g_display_width || px.y >= g_display_height) {
+        return;
+    }
+
+    float2 inv_disp = (g_display_dims_and_inv.z > 0.0 && g_display_dims_and_inv.w > 0.0)
+        ? g_display_dims_and_inv.zw
+        : (1.0 / max(float2(g_display_width, g_display_height), float2(1.0, 1.0)));
+    float2 uv = (float2(px) + 0.5) * inv_disp;
+
+    // ========================================================================
+    // 2. Live Guide-Buffer & RT Stage Debug Views (r_rt_debug 1..10)
     // ========================================================================
     if (g_debug_view != kDebugOff) {
         float  lin_depth  = sanitize_scalar(g_linear_depth.SampleLevel(g_point_clamp, uv, 0.0), far_plane);
@@ -476,12 +539,6 @@ void main(uint3 tid : SV_DispatchThreadID) {
         float3 den_spec   = sanitize_rgb(g_denoised_specular.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
 
         bool is_sky = (lin_depth >= far_plane * 0.995) || (dot(norm_rough.xyz, norm_rough.xyz) < 0.01);
-        bool can_write_scene_hdr =
-            (u_px.x < g_render_width) &&
-            (u_px.y < g_render_height) &&
-            (g_render_width == g_display_width) &&
-            (g_render_height == g_display_height);
-
         float3 dbg_srgb = float3(0.0, 0.0, 0.0);
 
         if (g_debug_view == kDebugLinearDepth) {
@@ -540,16 +597,16 @@ void main(uint3 tid : SV_DispatchThreadID) {
         }
 
         float4 dbg_hdr = float4(srgb_to_linear(dbg_srgb) * pre_exposure, 1.0);
-        if (can_write_scene_hdr) {
-            outSceneColorHDR[u_px] = dbg_hdr;
+        if (px.x < g_render_width && px.y < g_render_height) {
+            outSceneColorHDR[px] = dbg_hdr;
         }
-        outUpscaledColorHDR[u_px] = dbg_hdr;
-        outHudlessColor[u_px]     = float4(saturate(dbg_srgb), 1.0);
+        outUpscaledColorHDR[px] = dbg_hdr;
+        outHudlessColor[px]     = float4(saturate(dbg_srgb), 1.0);
         return;
     }
 
     // ========================================================================
-    // 2. Post-Upscaler Tonemap & Bloom Path (kRtFlagToneMapUpscaled)
+    // 3. Post-Upscaler Tonemap & Bloom Path (kRtFlagToneMapUpscaled)
     // ========================================================================
     if ((g_feature_flags & kRtFlagToneMapUpscaled) != 0u) {
         float3 upscaled_pre_exp = sanitize_rgb(g_denoised_diffuse.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
@@ -558,48 +615,20 @@ void main(uint3 tid : SV_DispatchThreadID) {
         float3 tonemapped       = cinematic_seus_aces_tonemap(hdr_linear + bloom);
         float3 hudless_srgb     = linear_to_srgb(tonemapped);
 
-        outHudlessColor[u_px] = float4(saturate(hudless_srgb), 1.0);
-        return;
-    }
-
-    // ========================================================================
-    // 3. Pre-Upscaler Linear HDR Compose Path (kRtFlagPreUpscalerCompose)
-    // ========================================================================
-    if ((g_feature_flags & kRtFlagPreUpscalerCompose) != 0u) {
-        float3 fallback_hdr_pre = float3(0.0, 0.0, 0.0);
-
-        if (u_px.x < g_render_width && u_px.y < g_render_height) {
-            float2 uv_render = (float2(u_px) + 0.5) * inv_render;
-            float3 scene_hdr = compose_scene_hdr_at_uv(uv_render, pre_exposure, far_plane, use_denoised);
-            outSceneColorHDR[u_px] = float4(scene_hdr, 1.0);
-            fallback_hdr_pre = scene_hdr;
-        }
-
-        if (g_render_width != g_display_width || g_render_height != g_display_height) {
-            fallback_hdr_pre = compose_scene_hdr_at_uv(uv, pre_exposure, far_plane, use_denoised);
-        }
-
-        float3 fallback_srgb = linear_to_srgb(aces_filmic_tonemap(fallback_hdr_pre * inv_pre_exp));
-        outHudlessColor[u_px] = float4(saturate(fallback_srgb), 1.0);
+        outHudlessColor[px] = float4(saturate(hudless_srgb), 1.0);
         return;
     }
 
     // ========================================================================
     // 4. Default SVGF / Native RT Production Composite + 16-Tap HDR Bloom
     // ========================================================================
-    bool can_write_scene_hdr =
-        (u_px.x < g_render_width) &&
-        (u_px.y < g_render_height) &&
-        (g_render_width == g_display_width) &&
-        (g_render_height == g_display_height);
-
     float3 hdr_pre_exposed = compose_scene_hdr_at_uv(uv, pre_exposure, far_plane, use_denoised);
 
-    // Write pure un-bloomed pre-exposed linear HDR outputs
-    if (can_write_scene_hdr) {
-        outSceneColorHDR[u_px] = float4(hdr_pre_exposed, 1.0);
+    // Write pure un-bloomed pre-exposed linear HDR outputs (render-bounds guarded)
+    if (px.x < g_render_width && px.y < g_render_height) {
+        outSceneColorHDR[px] = float4(hdr_pre_exposed, 1.0);
     }
-    outUpscaledColorHDR[u_px] = float4(hdr_pre_exposed, 1.0);
+    outUpscaledColorHDR[px] = float4(hdr_pre_exposed, 1.0);
 
     // Apply 16-tap HDR Bloom gather -> Cinematic SEUS/ACES Filmic -> linear-to-sRGB
     float3 hdr_linear   = hdr_pre_exposed * inv_pre_exp;
@@ -607,5 +636,5 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float3 tonemapped   = cinematic_seus_aces_tonemap(hdr_linear + bloom);
     float3 hudless_srgb = linear_to_srgb(tonemapped);
 
-    outHudlessColor[u_px] = float4(saturate(hudless_srgb), 1.0);
+    outHudlessColor[px] = float4(saturate(hudless_srgb), 1.0);
 }

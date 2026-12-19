@@ -114,7 +114,10 @@ bool Dx12Device::record_rt_scene_frame(
     gcb.camera_params[2] = input.overbright_scale;
     gcb.camera_params[3] = input.time_seconds;
     gcb.flags_params[0] = input.fullbright_mode ? 1.0f : 0.0f;
-    gcb.flags_params[1] = has_world_lightmap_ ? 1.0f : 0.0f;
+    // flags_params.y MUST be reset_hist (NOT has_world_lightmap_!) — dx12_rt_gbuffer_shaders.hpp
+    // zeroes motion vectors when flags_params.y > 0.5!
+    gcb.flags_params[1] = reset_hist ? 1.0f : 0.0f;
+    gcb.flags_params[2] = has_world_lightmap_ ? 1.0f : 0.0f;
     for (std::size_t i = 0u; i < 12u; ++i) {
         gcb.lightstyles[i] = input.lightstyles[i];
     }

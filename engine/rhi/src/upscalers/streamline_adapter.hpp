@@ -130,6 +130,7 @@ private:
     bool has_dlss_nr_plugin_ = false;
     bool use_frame_based_tagging_ = false;
     bool resources_allocated_ = false;
+    bool swapchain_upgraded_ = false;
     u32 eval_fail_log_count_ = 0u;
     LowLatencyMode last_reflex_mode_ = LowLatencyMode::Off;
 };

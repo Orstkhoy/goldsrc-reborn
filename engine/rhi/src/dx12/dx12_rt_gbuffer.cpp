@@ -973,15 +973,18 @@ void dispatch_svgf_and_composite(
         );
         b.flush(cmd);
 
+        // 5-Iteration Edge-Stopping A-Trous Spatial Filter (steps 1, 2, 4, 8, 16 -> output in atrous[0])
         cmd->SetPipelineState(t.pso_atrous);
-        const std::array<u32, 3> steps = {1u, 2u, 4u};
-        const std::array<u32, 3> tbls = {
+        const std::array<u32, 5> steps = {1u, 2u, 4u, 8u, 16u};
+        const std::array<u32, 5> tbls = {
             (w_idx == 0u) ? kRtTableSvgfAtrousIter0H0 : kRtTableSvgfAtrousIter0H1,
+            (w_idx == 0u) ? kRtTableSvgfAtrousIter1H0 : kRtTableSvgfAtrousIter1H1,
+            (w_idx == 0u) ? kRtTableSvgfAtrousIter2H0 : kRtTableSvgfAtrousIter2H1,
             (w_idx == 0u) ? kRtTableSvgfAtrousIter1H0 : kRtTableSvgfAtrousIter1H1,
             (w_idx == 0u) ? kRtTableSvgfAtrousIter2H0 : kRtTableSvgfAtrousIter2H1
         };
-        for (u32 iter = 0u; iter < 3u; ++iter) {
-            const u32 out_p = (iter == 1u) ? 1u : 0u;
+        for (u32 iter = 0u; iter < 5u; ++iter) {
+            const u32 out_p = (iter & 1u);
             const u32 in_p = 1u - out_p;
             if (iter > 0u) {
                 b.transition_many(
@@ -1037,7 +1040,7 @@ void dispatch_svgf_and_composite(
         cmd->SetPipelineState(t.pso_composite);
         cmd->SetComputeRoot32BitConstants(1u, sizeof(RtDispatchPushConstants) / 4u, &pc, 0u);
         bind_tbl(do_svgf ? kRtTableCompositeSvgf : kRtTableCompositeRaw);
-        cmd->Dispatch(dgx, dgy, 1u);
+        cmd->Dispatch(pre_upscaler_compose ? rgx : dgx, pre_upscaler_compose ? rgy : dgy, 1u);
 
         b.uav(t.scene_color_hdr->resource.Get());
         b.uav(t.upscaled_color_hdr->resource.Get());
