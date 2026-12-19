@@ -1,11 +1,12 @@
 // ============================================================================
-// GoldSrc Reborn - RT Linear HDR Composite, ACES Tonemap & Debug Views (SM 6.5)
+// GoldSrc Reborn - RT Linear HDR Composite, Bloom, SEUS/ACES Tonemap & Debug (SM 6.5)
 // ============================================================================
 // Target : cs_6_5, entry `main`, [numthreads(8, 8, 1)]
 // ABI    : 1:1 with Dx12RtContext unified compute root signature
 //          (dx12_rt_context.hpp & dx12_rt_gbuffer.cpp:
-//           kRtTableCompositeSvgf / kRtTableCompositeRaw).
-//          Dispatched at display resolution (g_display_width x g_display_height).
+//           kRtTableCompositeSvgf / kRtTableCompositeRaw / kRtTableCompositeUpscaled).
+//          Dispatched at display resolution (g_display_width x g_display_height),
+//          or render resolution during PreUpscalerCompose.
 //
 // Modes (g_rt_mode):
 //   1 (Hybrid)      : Re-modulates demodulated Hybrid diffuse (classic lightmap
@@ -14,12 +15,22 @@
 //   2 (FullRelight) : Linear HDR denoised (or raw) diffuse * DiffuseAlbedo
 //                     + Specular + Emissive (unpacked from DiffuseAlbedo.w > 16).
 //
-// Outputs:
-//   u0 : outSceneColorHDR    (RGBA16F, render res)  - Pre-exposed linear HDR
-//   u1 : outUpscaledColorHDR (RGBA16F, display res) - Pre-exposed linear HDR
-//   u2 : outHudlessColor     (RGBA8_UNORM, display) - Inverse pre-exposed ->
-//                                                     Stephen Hill ACES Filmic ->
-//                                                     IEC 61966-2-1 linear-to-sRGB
+// Production Paths (g_debug_view == 0):
+//   - kRtFlagToneMapUpscaled    : Reads display-res pre-exposed linear HDR from
+//                                 g_denoised_diffuse (t13 = upscaled_color_hdr_),
+//                                 applies 16-tap golden-angle dual-radius HDR
+//                                 Bloom + Cinematic SEUS/ACES Filmic tonemap +
+//                                 warm/cool grading + sRGB, writes ONLY
+//                                 outHudlessColor[px] (u2).
+//   - kRtFlagPreUpscalerCompose : Composes pure un-bloomed pre-exposed linear
+//                                 HDR into outSceneColorHDR[px] (u0) for AI
+//                                 upscaler / denoiser input, plus basic ACES
+//                                 tonemapped fallback into outHudlessColor[px].
+//   - Default (SVGF / Native)   : Writes pure un-bloomed pre-exposed linear HDR
+//                                 into outSceneColorHDR[px] & outUpscaledColorHDR[px],
+//                                 and full 16-tap HDR Bloom + Cinematic SEUS/ACES
+//                                 Filmic tonemap + grading + sRGB into
+//                                 outHudlessColor[px].
 //
 // Debug Views (g_debug_view, matches gsr::rhi::RayTracingDebugView 0..10):
 //   0 = Off (normal composite)       6 = SpecularAlbedo
@@ -29,7 +40,7 @@
 //   4 = Roughness                   10 = DenoisedRT
 //   5 = DiffuseAlbedo
 //
-// Unified Root Signature Binding Map (kRtTableCompositeSvgf / Raw):
+// Unified Root Signature Binding Map:
 //   b0  : RtFrameConstants        (512 bytes, Root CBV)
 //   b1  : RtDispatchPushConstants (64 bytes, 16 Root 32-bit Constants)
 //   t3  : Texture2D<float>  g_linear_depth           (LinearDepth)
@@ -42,7 +53,7 @@
 //   t10 : Texture2D<float>  g_transparency_mask      (TransparencyMask)
 //   t11 : Texture2D<float4> g_raw_diffuse            (RawNoisyDiffuseRT, .a=raw RTAO)
 //   t12 : Texture2D<float4> g_raw_specular           (RawNoisySpecularRT)
-//   t13 : Texture2D<float4> g_denoised_diffuse       (DenoisedDiffuse)
+//   t13 : Texture2D<float4> g_denoised_diffuse       (DenoisedDiffuse / UpscaledColorHDR)
 //   t14 : Texture2D<float4> g_denoised_specular      (DenoisedSpecular)
 //   u0  : RWTexture2D<float4> outSceneColorHDR       (RGBA16F, render res)
 //   u1  : RWTexture2D<float4> outUpscaledColorHDR    (RGBA16F, display res)
@@ -51,7 +62,8 @@
 //   s1  : SamplerState g_point_clamp
 // ============================================================================
 
-static const float kTwoPi = 6.28318530718;
+static const float kTwoPi       = 6.28318530718;
+static const float kGoldenAngle = 2.39996322973;
 
 // RayTracingDebugView (matches gsr::rhi::RayTracingDebugView in rhi_types.hpp)
 static const uint kDebugOff             = 0u;
@@ -67,15 +79,17 @@ static const uint kDebugRawNoisyRt      = 9u;
 static const uint kDebugDenoisedRt      = 10u;
 
 // Feature flags packed into g_feature_flags (matches dx12_rt_context.hpp)
-static const uint kRtFlagShadows      = 1u << 0u;
-static const uint kRtFlagReflections  = 1u << 1u;
-static const uint kRtFlagAo           = 1u << 2u;
-static const uint kRtFlagGi           = 1u << 3u;
-static const uint kRtFlagEmissive     = 1u << 4u;
-static const uint kRtFlagResetHistory = 1u << 5u;
-static const uint kRtFlagSvgfActive   = 1u << 6u;
-static const uint kRtFlagHasTlas      = 1u << 7u;
-static const uint kRtFlagHasSun       = 1u << 8u;
+static const uint kRtFlagShadows            = (1u << 0u);
+static const uint kRtFlagReflections        = (1u << 1u);
+static const uint kRtFlagAo                 = (1u << 2u);
+static const uint kRtFlagGi                 = (1u << 3u);
+static const uint kRtFlagEmissive           = (1u << 4u);
+static const uint kRtFlagResetHistory       = (1u << 5u);
+static const uint kRtFlagSvgfActive         = (1u << 6u);
+static const uint kRtFlagHasTlas            = (1u << 7u);
+static const uint kRtFlagHasSun             = (1u << 8u);
+static const uint kRtFlagToneMapUpscaled    = (1u << 9u);
+static const uint kRtFlagPreUpscalerCompose = (1u << 10u);
 
 // Exact 512-byte match with gsr::rhi::dx12::RtFrameConstants
 cbuffer RtFrameConstants : register(b0) {
@@ -136,7 +150,7 @@ SamplerState g_linear_clamp                : register(s0);
 SamplerState g_point_clamp                 : register(s1);
 
 // ----------------------------------------------------------------------------
-// Color Space, ACES Filmic Tonemapping & False-Color Visualization Helpers
+// Color Space, ACES Filmic, SEUS Grading, HDR Bloom & Debug Helpers
 // ----------------------------------------------------------------------------
 
 float3 sanitize_rgb(float3 c) {
@@ -158,6 +172,10 @@ float3 safe_normalize(float3 v, float3 fallback) {
         return fallback;
     }
     return v * rsqrt(len_sq);
+}
+
+float luminance_rec709(float3 c) {
+    return dot(c, float3(0.2126, 0.7152, 0.0722));
 }
 
 // Exact IEC 61966-2-1 sRGB -> Linear
@@ -204,6 +222,170 @@ float3 aces_filmic_tonemap(float3 hdr_linear) {
     c = rrt_and_odt_fit(c);
     c = mul(kAcesOutputMat, c);
     return saturate(c);
+}
+
+// Cinematic SEUS-PTGI / ACES Filmic tonemap + subtle warm-highlight / cool-shadow color grading
+float3 cinematic_seus_aces_tonemap(float3 hdr_linear) {
+    float3 c = sanitize_rgb(hdr_linear);
+    float luma = luminance_rec709(c);
+
+    // Gentle SEUS-style split-tone in linear domain: cool slate shadows, warm golden highlights
+    float shadow_w    = exp(-luma * 3.4);
+    float highlight_w = saturate((luma - 0.60) * 0.65);
+    float3 cool_tint  = float3(0.965, 0.990, 1.045);
+    float3 warm_tint  = float3(1.035, 1.002, 0.955);
+    c *= lerp(float3(1.0, 1.0, 1.0), cool_tint, shadow_w * 0.55);
+    c *= lerp(float3(1.0, 1.0, 1.0), warm_tint, highlight_w * 0.60);
+
+    // Preserve natural vibrance without oversaturating bright emissives
+    float c_luma = luminance_rec709(c);
+    float sat_boost = lerp(1.06, 1.0, saturate(c_luma * 0.45));
+    c = max(lerp(float3(c_luma, c_luma, c_luma), c, sat_boost), float3(0.0, 0.0, 0.0));
+
+    // Stephen Hill ACES Filmic curve
+    float3 filmic = aces_filmic_tonemap(c);
+
+    // Subtle filmic contrast S-curve for rich shadow depth and crisp specular roll-off
+    float3 scurve = filmic * filmic * (3.0 - 2.0 * filmic);
+    filmic = lerp(filmic, scurve, 0.10);
+
+    return saturate(filmic);
+}
+
+// Soft-knee HDR bloom threshold contribution (extracts pixels with luma > 0.90)
+float3 bloom_extract_hdr(float3 hdr_linear) {
+    float3 c = sanitize_rgb(hdr_linear);
+    float luma = luminance_rec709(c);
+
+    const float threshold = 0.90;
+    const float knee      = 0.45;
+    float rq = clamp(luma - threshold + knee, 0.0, 2.0 * knee);
+    rq = (rq * rq) / (4.0 * knee);
+    float weight = max(rq, luma - threshold) / max(luma, 1e-5);
+
+    // Cap extreme single-pixel fireflies so bloom remains silky and halo-free
+    return min(c * weight, float3(14.0, 14.0, 14.0));
+}
+
+// Compose pre-exposed linear HDR from guide + RT buffers at arbitrary UV
+float3 compose_scene_hdr_at_uv(float2 uv, float pre_exposure, float far_plane, bool use_denoised) {
+    float  lin_depth  = sanitize_scalar(g_linear_depth.SampleLevel(g_point_clamp, uv, 0.0), far_plane);
+    float4 norm_rough = g_world_normal_roughness.SampleLevel(g_point_clamp, uv, 0.0);
+    float4 diff_a_lin = g_diffuse_albedo.SampleLevel(g_linear_clamp, uv, 0.0);
+    float  diff_a_w   = g_diffuse_albedo.SampleLevel(g_point_clamp, uv, 0.0).w;
+    float4 spec_a4    = g_specular_albedo.SampleLevel(g_linear_clamp, uv, 0.0);
+
+    float3 diff_alb = sanitize_rgb(diff_a_lin.rgb);
+    float3 spec_alb = sanitize_rgb(spec_a4.rgb);
+    float  metallic = saturate(sanitize_scalar(spec_a4.w, 0.0));
+
+    float3 active_diff = use_denoised
+        ? sanitize_rgb(g_denoised_diffuse.SampleLevel(g_linear_clamp, uv, 0.0).rgb)
+        : sanitize_rgb(g_raw_diffuse.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
+    float3 active_spec = use_denoised
+        ? sanitize_rgb(g_denoised_specular.SampleLevel(g_linear_clamp, uv, 0.0).rgb)
+        : sanitize_rgb(g_raw_specular.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
+
+    bool is_sky = (lin_depth >= far_plane * 0.995) || (dot(norm_rough.xyz, norm_rough.xyz) < 0.01);
+    float3 hdr_pre_exposed = float3(0.0, 0.0, 0.0);
+
+    if (is_sky) {
+        hdr_pre_exposed = active_diff;
+        if (dot(hdr_pre_exposed, float3(1.0, 1.0, 1.0)) <= 1e-6) {
+            float3 amb = max(g_sky_ambient_time.rgb, float3(0.05, 0.07, 0.11));
+            hdr_pre_exposed = amb * pre_exposure;
+        }
+    } else if (g_rt_mode == 1u) {
+        float3 mod_alb = max(diff_alb + metallic * spec_alb, float3(0.04, 0.04, 0.04));
+        hdr_pre_exposed = active_diff * mod_alb + active_spec;
+    } else if (g_rt_mode == 2u) {
+        float3 emissive_pre = float3(0.0, 0.0, 0.0);
+        if ((g_feature_flags & kRtFlagEmissive) != 0u && isfinite(diff_a_w) && diff_a_w > 16.001) {
+            float  emissive_strength = diff_a_w - 16.0;
+            float3 emit_base         = max(diff_alb + metallic * spec_alb, float3(0.25, 0.25, 0.25));
+            emissive_pre             = emit_base * emissive_strength * pre_exposure;
+        }
+        hdr_pre_exposed = active_diff * diff_alb + active_spec + emissive_pre;
+    }
+
+    if (!is_sky && (g_rt_mode == 0u || ((g_feature_flags & kRtFlagHasTlas) == 0u &&
+        dot(active_diff + active_spec, float3(1.0, 1.0, 1.0)) <= 1e-5))) {
+        float3 n = safe_normalize(norm_rough.xyz, float3(0.0, 1.0, 0.0));
+        float3 sun_dir = safe_normalize(g_sun_dir_has_sun.xyz, float3(0.35, 0.85, 0.38));
+        float  ndl = 0.25 + 0.75 * max(dot(n, sun_dir), 0.0);
+        hdr_pre_exposed = (diff_alb * (ndl + max(g_sky_ambient_time.rgb, float3(0.08, 0.09, 0.11)))) * pre_exposure;
+    }
+
+    return sanitize_rgb(hdr_pre_exposed);
+}
+
+// 16-tap golden-angle dual-radius HDR Bloom gather on pre-composited display buffer (t13)
+float3 gather_bloom_upscaled_t13(float2 uv, float2 inv_disp, float inv_pre_exp) {
+    float2 uv_min = inv_disp * 0.5;
+    float2 uv_max = 1.0 - uv_min;
+
+    float3 inner_accum = float3(0.0, 0.0, 0.0);
+    float3 outer_accum = float3(0.0, 0.0, 0.0);
+
+    // Inner ring: 8 taps across 3.0..6.0 px for crisp filament / glint glow
+    [unroll]
+    for (uint i = 0u; i < 8u; ++i) {
+        float t = (float(i) + 0.5) / 8.0;
+        float r_px = lerp(3.0, 6.0, t);
+        float theta = (float(i) + 0.5) * kGoldenAngle;
+        float2 tap_uv = clamp(uv + float2(cos(theta), sin(theta)) * r_px * inv_disp, uv_min, uv_max);
+        float3 tap_hdr = g_denoised_diffuse.SampleLevel(g_linear_clamp, tap_uv, 0.0).rgb * inv_pre_exp;
+        inner_accum += bloom_extract_hdr(tap_hdr);
+    }
+
+    // Outer ring: 8 taps across 10.0..22.0 px for wide atmospheric SEUS halo
+    [unroll]
+    for (uint j = 0u; j < 8u; ++j) {
+        float t = (float(j) + 0.5) / 8.0;
+        float r_px = lerp(10.0, 22.0, t);
+        float theta = (float(j + 8u) + 0.5) * kGoldenAngle;
+        float2 tap_uv = clamp(uv + float2(cos(theta), sin(theta)) * r_px * inv_disp, uv_min, uv_max);
+        float3 tap_hdr = g_denoised_diffuse.SampleLevel(g_linear_clamp, tap_uv, 0.0).rgb * inv_pre_exp;
+        outer_accum += bloom_extract_hdr(tap_hdr);
+    }
+
+    float3 bloom = (inner_accum * (0.65 / 8.0)) + (outer_accum * (0.35 / 8.0));
+    return bloom * 0.18;
+}
+
+// 16-tap golden-angle dual-radius HDR Bloom gather on native/SVGF composite buffers
+float3 gather_bloom_native(float2 uv, float2 inv_disp, float pre_exposure, float inv_pre_exp,
+                           float far_plane, bool use_denoised) {
+    float2 uv_min = inv_disp * 0.5;
+    float2 uv_max = 1.0 - uv_min;
+
+    float3 inner_accum = float3(0.0, 0.0, 0.0);
+    float3 outer_accum = float3(0.0, 0.0, 0.0);
+
+    // Inner ring: 8 taps across 3.0..6.0 px
+    [unroll]
+    for (uint i = 0u; i < 8u; ++i) {
+        float t = (float(i) + 0.5) / 8.0;
+        float r_px = lerp(3.0, 6.0, t);
+        float theta = (float(i) + 0.5) * kGoldenAngle;
+        float2 tap_uv = clamp(uv + float2(cos(theta), sin(theta)) * r_px * inv_disp, uv_min, uv_max);
+        float3 tap_hdr = compose_scene_hdr_at_uv(tap_uv, pre_exposure, far_plane, use_denoised) * inv_pre_exp;
+        inner_accum += bloom_extract_hdr(tap_hdr);
+    }
+
+    // Outer ring: 8 taps across 10.0..22.0 px
+    [unroll]
+    for (uint j = 0u; j < 8u; ++j) {
+        float t = (float(j) + 0.5) / 8.0;
+        float r_px = lerp(10.0, 22.0, t);
+        float theta = (float(j + 8u) + 0.5) * kGoldenAngle;
+        float2 tap_uv = clamp(uv + float2(cos(theta), sin(theta)) * r_px * inv_disp, uv_min, uv_max);
+        float3 tap_hdr = compose_scene_hdr_at_uv(tap_uv, pre_exposure, far_plane, use_denoised) * inv_pre_exp;
+        outer_accum += bloom_extract_hdr(tap_hdr);
+    }
+
+    float3 bloom = (inner_accum * (0.65 / 8.0)) + (outer_accum * (0.35 / 8.0));
+    return bloom * 0.18;
 }
 
 float3 hsv_to_rgb(float3 hsv) {
@@ -262,46 +444,44 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float2 inv_disp = (g_display_dims_and_inv.z > 0.0 && g_display_dims_and_inv.w > 0.0)
         ? g_display_dims_and_inv.zw
         : (1.0 / max(float2(g_display_width, g_display_height), float2(1.0, 1.0)));
+    float2 inv_render = (g_dims_and_inv.z > 0.0 && g_dims_and_inv.w > 0.0)
+        ? g_dims_and_inv.zw
+        : (1.0 / max(float2(g_render_width, g_render_height), float2(1.0, 1.0)));
     float2 uv = (float2(u_px) + 0.5) * inv_disp;
 
     float pre_exposure = (g_pre_exposure > 1e-4) ? g_pre_exposure : max(g_sun_color_pre_exp.w, 1e-4);
     float inv_pre_exp  = 1.0 / pre_exposure;
     float near_plane   = (g_camera_near > 0.01) ? g_camera_near : 4.0;
     float far_plane    = (g_camera_far > near_plane + 1.0) ? g_camera_far : 16384.0;
-
-    float  lin_depth  = sanitize_scalar(g_linear_depth.SampleLevel(g_point_clamp, uv, 0.0), far_plane);
-    float2 mvec       = g_motion_vectors.SampleLevel(g_point_clamp, uv, 0.0);
-    float4 norm_rough = g_world_normal_roughness.SampleLevel(g_point_clamp, uv, 0.0);
-    float4 diff_a_lin = g_diffuse_albedo.SampleLevel(g_linear_clamp, uv, 0.0);
-    float  diff_a_w   = g_diffuse_albedo.SampleLevel(g_point_clamp, uv, 0.0).w;
-    float4 spec_a4    = g_specular_albedo.SampleLevel(g_linear_clamp, uv, 0.0);
-    float  hit_dist   = max(sanitize_scalar(g_spec_hit_dist.SampleLevel(g_point_clamp, uv, 0.0), 0.0), 0.0);
-    float  reactive   = saturate(sanitize_scalar(g_reactive_mask.SampleLevel(g_point_clamp, uv, 0.0), 0.0));
-    float  transp     = saturate(sanitize_scalar(g_transparency_mask.SampleLevel(g_point_clamp, uv, 0.0), 0.0));
-
-    float3 diff_alb   = sanitize_rgb(diff_a_lin.rgb);
-    float3 spec_alb   = sanitize_rgb(spec_a4.rgb);
-    float  metallic   = saturate(sanitize_scalar(spec_a4.w, 0.0));
-
-    float4 raw_diff_4 = g_raw_diffuse.SampleLevel(g_linear_clamp, uv, 0.0);
-    float3 raw_diff   = sanitize_rgb(raw_diff_4.rgb);
-    float3 raw_spec   = sanitize_rgb(g_raw_specular.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
-    float3 den_diff   = sanitize_rgb(g_denoised_diffuse.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
-    float3 den_spec   = sanitize_rgb(g_denoised_specular.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
-
-    bool is_sky = (lin_depth >= far_plane * 0.995) || (dot(norm_rough.xyz, norm_rough.xyz) < 0.01);
-    bool use_denoised = ((g_feature_flags & kRtFlagSvgfActive) != 0u);
-
-    bool can_write_scene_hdr =
-        (u_px.x < g_render_width) &&
-        (u_px.y < g_render_height) &&
-        (g_render_width == g_display_width) &&
-        (g_render_height == g_display_height);
+    bool  use_denoised = ((g_feature_flags & kRtFlagSvgfActive) != 0u);
 
     // ========================================================================
     // 1. Live Guide-Buffer & RT Stage Debug Views (r_rt_debug 1..10)
     // ========================================================================
     if (g_debug_view != kDebugOff) {
+        float  lin_depth  = sanitize_scalar(g_linear_depth.SampleLevel(g_point_clamp, uv, 0.0), far_plane);
+        float2 mvec       = g_motion_vectors.SampleLevel(g_point_clamp, uv, 0.0);
+        float4 norm_rough = g_world_normal_roughness.SampleLevel(g_point_clamp, uv, 0.0);
+        float4 diff_a_lin = g_diffuse_albedo.SampleLevel(g_linear_clamp, uv, 0.0);
+        float4 spec_a4    = g_specular_albedo.SampleLevel(g_linear_clamp, uv, 0.0);
+        float  hit_dist   = max(sanitize_scalar(g_spec_hit_dist.SampleLevel(g_point_clamp, uv, 0.0), 0.0), 0.0);
+        float  reactive   = saturate(sanitize_scalar(g_reactive_mask.SampleLevel(g_point_clamp, uv, 0.0), 0.0));
+        float  transp     = saturate(sanitize_scalar(g_transparency_mask.SampleLevel(g_point_clamp, uv, 0.0), 0.0));
+
+        float3 diff_alb   = sanitize_rgb(diff_a_lin.rgb);
+        float3 spec_alb   = sanitize_rgb(spec_a4.rgb);
+        float3 raw_diff   = sanitize_rgb(g_raw_diffuse.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
+        float3 raw_spec   = sanitize_rgb(g_raw_specular.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
+        float3 den_diff   = sanitize_rgb(g_denoised_diffuse.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
+        float3 den_spec   = sanitize_rgb(g_denoised_specular.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
+
+        bool is_sky = (lin_depth >= far_plane * 0.995) || (dot(norm_rough.xyz, norm_rough.xyz) < 0.01);
+        bool can_write_scene_hdr =
+            (u_px.x < g_render_width) &&
+            (u_px.y < g_render_height) &&
+            (g_render_width == g_display_width) &&
+            (g_render_height == g_display_height);
+
         float3 dbg_srgb = float3(0.0, 0.0, 0.0);
 
         if (g_debug_view == kDebugLinearDepth) {
@@ -369,56 +549,62 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
 
     // ========================================================================
-    // 2. Normal Production Composite (Mode 1 Hybrid & Mode 2 FullRelight)
+    // 2. Post-Upscaler Tonemap & Bloom Path (kRtFlagToneMapUpscaled)
     // ========================================================================
-    float3 active_diff = use_denoised ? den_diff : raw_diff;
-    float3 active_spec = use_denoised ? den_spec : raw_spec;
+    if ((g_feature_flags & kRtFlagToneMapUpscaled) != 0u) {
+        float3 upscaled_pre_exp = sanitize_rgb(g_denoised_diffuse.SampleLevel(g_linear_clamp, uv, 0.0).rgb);
+        float3 hdr_linear       = upscaled_pre_exp * inv_pre_exp;
+        float3 bloom            = gather_bloom_upscaled_t13(uv, inv_disp, inv_pre_exp);
+        float3 tonemapped       = cinematic_seus_aces_tonemap(hdr_linear + bloom);
+        float3 hudless_srgb     = linear_to_srgb(tonemapped);
 
-    float3 hdr_pre_exposed = float3(0.0, 0.0, 0.0);
-
-    if (is_sky) {
-        // Skybox radiance passed untouched through raw/denoised diffuse buffer
-        hdr_pre_exposed = active_diff;
-        if (dot(hdr_pre_exposed, float3(1.0, 1.0, 1.0)) <= 1e-6) {
-            float3 amb = max(g_sky_ambient_time.rgb, float3(0.05, 0.07, 0.11));
-            hdr_pre_exposed = amb * pre_exposure;
-        }
-    } else if (g_rt_mode == 1u) {
-        // Mode 1 (Hybrid): Re-modulate demodulated (baked lightmap * RTAO + RT dynamic light)
-        //                  by crisp full linear albedo, then add RT specular reflections.
-        float3 mod_alb = max(diff_alb + metallic * spec_alb, float3(0.04, 0.04, 0.04));
-        hdr_pre_exposed = active_diff * mod_alb + active_spec;
-    } else if (g_rt_mode == 2u) {
-        // Mode 2 (FullRelight): Full linear HDR diffuse * DiffuseAlbedo + Specular + Emissive
-        float3 emissive_pre = float3(0.0, 0.0, 0.0);
-        if ((g_feature_flags & kRtFlagEmissive) != 0u && isfinite(diff_a_w) && diff_a_w > 16.001) {
-            float  emissive_strength = diff_a_w - 16.0;
-            float3 emit_base         = max(diff_alb + metallic * spec_alb, float3(0.25, 0.25, 0.25));
-            emissive_pre             = emit_base * emissive_strength * pre_exposure;
-        }
-        hdr_pre_exposed = active_diff * diff_alb + active_spec + emissive_pre;
+        outHudlessColor[u_px] = float4(saturate(hudless_srgb), 1.0);
+        return;
     }
 
-    // Safe fallback if RT lighting pass has not populated buffers yet (e.g., no TLAS)
-    if (!is_sky && (g_rt_mode == 0u || ((g_feature_flags & kRtFlagHasTlas) == 0u &&
-        dot(active_diff + active_spec, float3(1.0, 1.0, 1.0)) <= 1e-5))) {
-        float3 n = safe_normalize(norm_rough.xyz, float3(0.0, 1.0, 0.0));
-        float3 sun_dir = safe_normalize(g_sun_dir_has_sun.xyz, float3(0.35, 0.85, 0.38));
-        float  ndl = 0.25 + 0.75 * max(dot(n, sun_dir), 0.0);
-        hdr_pre_exposed = (diff_alb * (ndl + max(g_sky_ambient_time.rgb, float3(0.08, 0.09, 0.11)))) * pre_exposure;
+    // ========================================================================
+    // 3. Pre-Upscaler Linear HDR Compose Path (kRtFlagPreUpscalerCompose)
+    // ========================================================================
+    if ((g_feature_flags & kRtFlagPreUpscalerCompose) != 0u) {
+        float3 fallback_hdr_pre = float3(0.0, 0.0, 0.0);
+
+        if (u_px.x < g_render_width && u_px.y < g_render_height) {
+            float2 uv_render = (float2(u_px) + 0.5) * inv_render;
+            float3 scene_hdr = compose_scene_hdr_at_uv(uv_render, pre_exposure, far_plane, use_denoised);
+            outSceneColorHDR[u_px] = float4(scene_hdr, 1.0);
+            fallback_hdr_pre = scene_hdr;
+        }
+
+        if (g_render_width != g_display_width || g_render_height != g_display_height) {
+            fallback_hdr_pre = compose_scene_hdr_at_uv(uv, pre_exposure, far_plane, use_denoised);
+        }
+
+        float3 fallback_srgb = linear_to_srgb(aces_filmic_tonemap(fallback_hdr_pre * inv_pre_exp));
+        outHudlessColor[u_px] = float4(saturate(fallback_srgb), 1.0);
+        return;
     }
 
-    hdr_pre_exposed = sanitize_rgb(hdr_pre_exposed);
+    // ========================================================================
+    // 4. Default SVGF / Native RT Production Composite + 16-Tap HDR Bloom
+    // ========================================================================
+    bool can_write_scene_hdr =
+        (u_px.x < g_render_width) &&
+        (u_px.y < g_render_height) &&
+        (g_render_width == g_display_width) &&
+        (g_render_height == g_display_height);
 
-    // Write pre-exposed linear HDR outputs (SceneColorHDR at native res + UpscaledColorHDR at display res)
+    float3 hdr_pre_exposed = compose_scene_hdr_at_uv(uv, pre_exposure, far_plane, use_denoised);
+
+    // Write pure un-bloomed pre-exposed linear HDR outputs
     if (can_write_scene_hdr) {
         outSceneColorHDR[u_px] = float4(hdr_pre_exposed, 1.0);
     }
     outUpscaledColorHDR[u_px] = float4(hdr_pre_exposed, 1.0);
 
-    // Apply inverse pre-exposure -> ACES Filmic -> linear-to-sRGB -> HudlessColor (pre-UI)
+    // Apply 16-tap HDR Bloom gather -> Cinematic SEUS/ACES Filmic -> linear-to-sRGB
     float3 hdr_linear   = hdr_pre_exposed * inv_pre_exp;
-    float3 tonemapped   = aces_filmic_tonemap(hdr_linear);
+    float3 bloom        = gather_bloom_native(uv, inv_disp, pre_exposure, inv_pre_exp, far_plane, use_denoised);
+    float3 tonemapped   = cinematic_seus_aces_tonemap(hdr_linear + bloom);
     float3 hudless_srgb = linear_to_srgb(tonemapped);
 
     outHudlessColor[u_px] = float4(saturate(hudless_srgb), 1.0);

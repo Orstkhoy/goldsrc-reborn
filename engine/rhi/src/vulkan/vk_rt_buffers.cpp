@@ -138,6 +138,7 @@ void VkRtContext::shutdown() {
     static_world_batches_.clear();
     static_lights_cpu_.clear();
     materials_cpu_.clear();
+    tri_surfaces_cpu_.clear();
     scene_stats_ = {};
     active_frame_light_count_ = 0u;
     allocated_vram_bytes_ = 0u;
@@ -392,6 +393,13 @@ bool VkRtContext::ensure_default_scene_buffers() {
         std::memcpy(material_ssbo_.mapped, &fallback_mat, sizeof(fallback_mat));
         recreated = true;
     }
+    if (tri_surfaces_ssbo_.buffer == VK_NULL_HANDLE) {
+        if (!ensure_host_ssbo(tri_surfaces_ssbo_, sizeof(RtTriangleSurface), ssbo_usage, 0u, false)) return false;
+        std::memset(tri_surfaces_ssbo_.mapped, 0, static_cast<std::size_t>(tri_surfaces_ssbo_.size));
+        const RtTriangleSurface fallback_surf{0u, 0xFFB8B8B8u, 0u, 0u};
+        std::memcpy(tri_surfaces_ssbo_.mapped, &fallback_surf, sizeof(fallback_surf));
+        recreated = true;
+    }
     if (static_index_ssbo_.buffer == VK_NULL_HANDLE) {
         if (!ensure_host_ssbo(static_index_ssbo_, 64u, index_ssbo_usage, 0u, false)) return false;
         std::memset(static_index_ssbo_.mapped, 0, 64u);
@@ -449,6 +457,7 @@ bool VkRtContext::ensure_default_scene_buffers() {
 
 void VkRtContext::destroy_scene_buffers() {
     destroy_rt_buffer(material_ssbo_);
+    destroy_rt_buffer(tri_surfaces_ssbo_);
     destroy_rt_buffer(static_index_ssbo_);
     destroy_rt_buffer(dynamic_index_ssbo_);
     static_index_count_ = 0u;
@@ -515,6 +524,10 @@ void VkRtContext::upload_rt_world_scene(const RtWorldSceneUpload& scene) {
     static_world_batches_.assign(scene.static_world_batches.begin(), scene.static_world_batches.end());
     static_lights_cpu_.assign(scene.static_lights.begin(), scene.static_lights.end());
     materials_cpu_.assign(scene.materials.begin(), scene.materials.end());
+    tri_surfaces_cpu_.assign(
+        scene.static_triangle_surfaces.begin(),
+        scene.static_triangle_surfaces.end()
+    );
     active_frame_light_count_ = scene_stats_.frame_light_count;
     temporal_reset_pending_ = true;
     history_valid_ = false;
@@ -546,6 +559,22 @@ void VkRtContext::upload_rt_world_scene(const RtWorldSceneUpload& scene) {
         const RtMaterialData fallback_mat{};
         std::memcpy(material_ssbo_.mapped, &fallback_mat, sizeof(fallback_mat));
     }
+
+    if (!tri_surfaces_cpu_.empty()) {
+        const VkDeviceSize surf_bytes =
+            static_cast<VkDeviceSize>(tri_surfaces_cpu_.size()) * sizeof(RtTriangleSurface);
+        if (ensure_host_ssbo(tri_surfaces_ssbo_, surf_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0u, false)) {
+            std::memcpy(tri_surfaces_ssbo_.mapped, tri_surfaces_cpu_.data(), static_cast<std::size_t>(surf_bytes));
+        }
+    } else {
+        const RtTriangleSurface fallback_surf{0u, 0xFFB8B8B8u, 0u, 0u};
+        if (ensure_host_ssbo(
+                tri_surfaces_ssbo_, sizeof(RtTriangleSurface), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0u, false)) {
+            std::memset(tri_surfaces_ssbo_.mapped, 0, static_cast<std::size_t>(tri_surfaces_ssbo_.size));
+            std::memcpy(tri_surfaces_ssbo_.mapped, &fallback_surf, sizeof(fallback_surf));
+        }
+    }
+    lighting_desc_dirty_mask_ = kAllRtFrameSlotsMask;
 
     VkBufferUsageFlags idx_usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 #if GSR_VK_HAS_RT_HEADERS

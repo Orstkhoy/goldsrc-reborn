@@ -383,6 +383,14 @@ struct alignas(16) RtLightData {
 };
 static_assert(sizeof(RtLightData) == 64, "RtLightData must remain 64 bytes across GPU backends");
 
+struct alignas(16) RtTriangleSurface {
+    u32 packed_normal_oct = 0u;     // lo16/hi16 snorm16 oct-encoded unit Y-up face normal
+    u32 packed_albedo_rgba8 = 0u;   // R8G8B8A8 unorm sRGB average texture albedo (a = 255)
+    u32 packed_emissive_rgba8 = 0u; // R8G8B8 = emissive color unorm8, A8 = clamp(emissive_strength / 16.0, 0..1)
+    u32 material_index = 0u;        // Index into RtMaterialData buffer
+};
+static_assert(sizeof(RtTriangleSurface) == 16, "RtTriangleSurface must remain 16 bytes across GPU backends");
+
 struct RtDynamicSubmodelSpan {
     u32 model_index = 0u;       // Brush submodel *1..*N (strictly > 0)
     u32 first_vertex = 0u;      // Offset inside world vertex buffer
@@ -597,6 +605,7 @@ struct RtWorldSceneUpload {
     Vec3 sun_direction_yup{0.35f, 0.85f, 0.38f};
     Vec3 sun_color_linear{0.0f, 0.0f, 0.0f};
     bool has_sun_light = false;
+    std::span<const RtTriangleSurface> static_triangle_surfaces;
 };
 
 struct RtFrameMotionData {

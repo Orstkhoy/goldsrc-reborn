@@ -337,7 +337,24 @@ Result<std::unique_ptr<Device>> create_device(const DeviceCreateDesc& desc) {
         return create_metal_device(desc);
     }
 
-    // BackendType::Auto -> Prefer native platform GPU backend (Metal on macOS, Vulkan then DX12 on Windows/Linux/Android)
+#if defined(_WIN32)
+    // BackendType::Auto -> On Windows, prefer DirectX 12 first, then Vulkan, then Null
+    if (is_dx12_compiled_in()) {
+        auto dx_res = create_dx12_device(desc);
+        if (dx_res) {
+            return dx_res;
+        }
+        core::log_warn("RHI", "DirectX 12 initialization failed (" + dx_res.error().message + "); trying fallback RHI.");
+    }
+    if (is_vulkan_compiled_in()) {
+        auto vk_res = create_vulkan_device(desc);
+        if (vk_res) {
+            return vk_res;
+        }
+        core::log_warn("RHI", "Vulkan initialization failed (" + vk_res.error().message + "); falling back to Null RHI.");
+    }
+#else
+    // BackendType::Auto -> Prefer native platform GPU backend (Metal on macOS, Vulkan on Linux/Android)
     if (is_metal_compiled_in()) {
         auto mtl_res = create_metal_device(desc);
         if (mtl_res) {
@@ -359,6 +376,7 @@ Result<std::unique_ptr<Device>> create_device(const DeviceCreateDesc& desc) {
         }
         core::log_warn("RHI", "DirectX 12 initialization failed (" + dx_res.error().message + "); falling back to Null RHI.");
     }
+#endif
 
     return create_null_device(desc);
 }

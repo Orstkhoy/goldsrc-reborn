@@ -7,9 +7,10 @@
 // parameterized step_size (1, 2, 4, 8, 16) passed via push constants (32 bytes,
 // strictly <= 128 bytes per AGENTS.md §3).
 //
-// Preserves geometric edges via linear-depth gradient weighting, world-normal
-// cosine power weighting, Gaussian-filtered variance-guided luminance
-// edge-stopping, and roughness/hit-distance aware specular weighting.
+// Preserves geometric silhouettes and micro-bump detail via signed plane-aware
+// linear-depth gradient prediction, crisp world-normal cosine-power edge
+// stopping, Gaussian-filtered variance-guided luminance edge stopping, and
+// roughness/hit-distance aware specular filtering.
 // Propagates filtered variance via exact SVGF squared-weight renormalization:
 //   var_out = sum(w_i^2 * var_i) / (sum(w_i)^2)
 // =============================================================================
@@ -147,24 +148,45 @@ void main() {
     const float c_diff_lum = luminance(c_diff_rgb);
     const float c_spec_lum = luminance(c_spec_rgb);
 
-    // Minimum-magnitude depth derivatives prevent silhouette bleed across edges
-    float dz_x = 0.0;
-    float dz_y = 0.0;
+    // Signed minimum-magnitude depth derivatives preserve grazing slopes while
+    // rejecting step discontinuities across silhouette edges and thin corners.
+    float signed_dz_x = 0.0;
+    float signed_dz_y = 0.0;
     if (pixel.x > 0 && pixel.x + 1 < dims.x) {
         float zl = texelFetch(g_linear_depth, pixel + ivec2(-1, 0), 0).r;
         float zr = texelFetch(g_linear_depth, pixel + ivec2( 1, 0), 0).r;
-        dz_x = min(abs(c_depth - zl), abs(zr - c_depth));
+        float dl = c_depth - zl;
+        float dr = zr - c_depth;
+        signed_dz_x = (abs(dl) < abs(dr)) ? dl : dr;
+    } else if (pixel.x > 0) {
+        signed_dz_x = c_depth - texelFetch(g_linear_depth, pixel + ivec2(-1, 0), 0).r;
+    } else if (pixel.x + 1 < dims.x) {
+        signed_dz_x = texelFetch(g_linear_depth, pixel + ivec2(1, 0), 0).r - c_depth;
     }
+
     if (pixel.y > 0 && pixel.y + 1 < dims.y) {
         float zd = texelFetch(g_linear_depth, pixel + ivec2(0, -1), 0).r;
         float zu = texelFetch(g_linear_depth, pixel + ivec2(0,  1), 0).r;
-        dz_y = min(abs(c_depth - zd), abs(zu - c_depth));
+        float dd = c_depth - zd;
+        float du = zu - c_depth;
+        signed_dz_y = (abs(dd) < abs(du)) ? dd : du;
+    } else if (pixel.y > 0) {
+        signed_dz_y = c_depth - texelFetch(g_linear_depth, pixel + ivec2(0, -1), 0).r;
+    } else if (pixel.y + 1 < dims.y) {
+        signed_dz_y = texelFetch(g_linear_depth, pixel + ivec2(0, 1), 0).r - c_depth;
     }
+
+    const float max_slope = c_depth * 0.15;
+    signed_dz_x = clamp(signed_dz_x, -max_slope, max_slope);
+    signed_dz_y = clamp(signed_dz_y, -max_slope, max_slope);
 
     float c_spec_var_filt = 0.0;
     const float c_diff_var_filt = compute_filtered_center_variance(pixel, dims, c_spec_var_filt);
     const float sigma_diff = phi_color * sqrt(max(c_diff_var_filt, 0.0)) + 1e-4;
     const float sigma_spec = phi_spec  * sqrt(max(c_spec_var_filt, 0.0)) + 1e-3;
+
+    // Sharper normal exponent on fine passes preserves micro-bump normal shading
+    const float eff_phi_normal = phi_normal * ((step_size <= 2) ? 1.15 : 1.0);
 
     // Preserve sharp mirror reflections on low-roughness water/chrome/glass
     const float spec_rough_lobe = smoothstep(0.04, 0.22, c_rough);
@@ -210,12 +232,17 @@ void main() {
             vec3  q_normal = safe_normalize(q_nr.xyz, c_normal);
             float q_rough  = clamp(q_nr.w, 0.04, 1.0);
 
-            // Geometric edge-stopping weights (depth + normal)
-            float expected_dz = abs(dz_x * float(dx * step_size)) + abs(dz_y * float(dy * step_size));
-            float depth_denom = phi_depth * max(expected_dz, c_depth * 0.004) + 1e-4;
-            float w_z = exp(-abs(c_depth - q_depth) / depth_denom);
-            float w_n = pow(max(dot(c_normal, q_normal), 0.0), phi_normal);
-            float w_geom = b3[abs(dx)] * b3[abs(dy)] * w_z * w_n;
+            // Plane-aware depth edge-stopping + crisp normal edge-stopping
+            float offset_dz   = signed_dz_x * float(dx * step_size) + signed_dz_y * float(dy * step_size);
+            float pred_depth  = c_depth + offset_dz;
+            float depth_err   = abs(q_depth - pred_depth);
+            float slope_tol   = 0.15 * (abs(signed_dz_x * float(dx)) + abs(signed_dz_y * float(dy))) * float(step_size);
+            float depth_denom = phi_depth * (c_depth * (0.0025 + 0.0012 * float(step_size)) + slope_tol + 0.05) + 1e-4;
+            float w_z         = exp(-depth_err / depth_denom);
+
+            float cos_n       = max(dot(c_normal, q_normal), 0.0);
+            float w_n         = (cos_n > 0.0) ? pow(cos_n, eff_phi_normal) : 0.0;
+            float w_geom      = b3[abs(dx)] * b3[abs(dy)] * w_z * w_n;
 
             if (w_geom <= 1e-6) {
                 continue;
@@ -235,12 +262,12 @@ void main() {
             sum_w_diff   += w_diff;
             sum_var_diff += (w_diff * w_diff) * q_var;
 
-            // Specular joint-bilateral weight (adds roughness edge-stopping)
+            // Specular joint-bilateral weight (adds crisp roughness edge-stopping)
             if (do_spec) {
                 vec4  q_spec     = texelFetch(g_in_specular, q, 0);
                 vec3  q_spec_rgb = sanitize_hdr(q_spec.rgb);
                 float q_spec_lum = luminance(q_spec_rgb);
-                float w_r  = exp(-abs(c_rough - q_rough) / 0.08);
+                float w_r  = exp(-abs(c_rough - q_rough) / 0.06);
                 float w_sl = exp(-abs(c_spec_lum - q_spec_lum) / sigma_spec);
                 float w_sp = w_geom * w_r * w_sl * spec_spatial_gain;
 

@@ -106,8 +106,8 @@ bool in_bounds(int2 p, int2 dims) {
     return (p.x >= 0 && p.y >= 0 && p.x < dims.x && p.y < dims.y);
 }
 
-// 3x3 Gaussian variance pre-filter (Schied et al. 2017) for noise-free edge-stopping
-void compute_filtered_variance(int2 px, int2 dims, out float out_var_diff, out float out_var_spec) {
+// 3x3 Gaussian variance pre-filter (Schied et al. 2017) excluding sky silhouettes
+void compute_filtered_variance(int2 px, int2 dims, float far_plane, out float out_var_diff, out float out_var_spec) {
     static const float kGauss[2] = { 0.5, 0.25 };
     float sum_d = 0.0;
     float sum_s = 0.0;
@@ -118,6 +118,10 @@ void compute_filtered_variance(int2 px, int2 dims, out float out_var_diff, out f
         [unroll]
         for (int xx = -1; xx <= 1; ++xx) {
             int2 p = clamp(px + int2(xx, yy), int2(0, 0), dims - int2(1, 1));
+            float tz = g_linear_depth.Load(int3(p, 0));
+            if (!isfinite(tz) || tz >= far_plane * 0.995) {
+                continue;
+            }
             float w = kGauss[abs(xx)] * kGauss[abs(yy)];
             float vd = max(sanitize_scalar(g_in_diffuse.Load(int3(p, 0)).w, 0.0), 0.0);
             float vs = max(sanitize_scalar(g_in_specular.Load(int3(p, 0)).w, 0.0), 0.0);
@@ -156,11 +160,16 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     int step_size = int(max(g_pass_param, 1u));
 
-    static const float kPhiDepth     = 1.0;
-    static const float kPhiNormal    = 128.0;
-    static const float kPhiLumaDiff  = 4.0;
-    static const float kPhiLumaSpec  = 2.0;
-    static const float kPhiRoughness = 0.15;
+    // Tight geometric edge-stopping keeps normal-mapped micro-bump detail and silhouettes razor sharp,
+    // while variance-guided diffuse luminance weight smoothly denoises 2-bounce GI and volumetric light shafts.
+    static const float kPhiDepth      = 0.65;
+    static const float kPhiNormalDiff = 176.0;
+    static const float kPhiNormalSpecMin = 128.0;
+    static const float kPhiNormalSpecMax = 320.0;
+    static const float kPhiLumaDiff   = 5.5;
+    static const float kPhiLumaSpec   = 2.25;
+    static const float kPhiRoughness  = 0.12;
+    static const float kPhiSpecAlbedo = 0.18;
 
     float far_plane = (g_camera_far > 1.0) ? g_camera_far : 16384.0;
 
@@ -185,45 +194,56 @@ void main(uint3 tid : SV_DispatchThreadID) {
         return;
     }
 
-    float3 center_n     = safe_normalize(center_nr.xyz, float3(0.0, 1.0, 0.0));
-    float  center_rough = clamp(center_nr.w, 0.04, 1.0);
-    float  center_hit_t = max(sanitize_scalar(g_spec_hit_dist.Load(int3(px, 0)), 0.0), 0.0);
-    float  center_react = saturate(sanitize_scalar(g_reactive_mask.Load(int3(px, 0)), 0.0));
-    float  center_hist  = max(sanitize_scalar(g_moments.Load(int3(px, 0)).z, 1.0), 1.0);
+    float3 center_n        = safe_normalize(center_nr.xyz, float3(0.0, 1.0, 0.0));
+    float  center_rough    = clamp(center_nr.w, 0.04, 1.0);
+    float3 center_spec_alb = sanitize_rgb(g_specular_albedo.Load(int3(px, 0)).rgb);
+    float  center_hit_t    = max(sanitize_scalar(g_spec_hit_dist.Load(int3(px, 0)), 0.0), 0.0);
+    float  center_react    = saturate(sanitize_scalar(g_reactive_mask.Load(int3(px, 0)), 0.0));
+    float  center_hist     = max(sanitize_scalar(g_moments.Load(int3(px, 0)).z, 1.0), 1.0);
 
-    // Local linear-depth slope via symmetric min-difference (avoids silhouette inflation)
+    // Directional linear-depth slope via symmetric min-difference (prevents silhouette inflation)
     int2 px_l = int2(max(px.x - 1, 0), px.y);
     int2 px_r = int2(min(px.x + 1, dims.x - 1), px.y);
     int2 px_u = int2(px.x, max(px.y - 1, 0));
     int2 px_d = int2(px.x, min(px.y + 1, dims.y - 1));
 
-    float dz_x = min(abs(g_linear_depth.Load(int3(px_r, 0)) - center_z),
-                     abs(center_z - g_linear_depth.Load(int3(px_l, 0))));
-    float dz_y = min(abs(g_linear_depth.Load(int3(px_d, 0)) - center_z),
-                     abs(center_z - g_linear_depth.Load(int3(px_u, 0))));
-    float grad_z = max(dz_x, dz_y);
+    float zl = sanitize_scalar(g_linear_depth.Load(int3(px_l, 0)), center_z);
+    float zr = sanitize_scalar(g_linear_depth.Load(int3(px_r, 0)), center_z);
+    float zu = sanitize_scalar(g_linear_depth.Load(int3(px_u, 0)), center_z);
+    float zd = sanitize_scalar(g_linear_depth.Load(int3(px_d, 0)), center_z);
+
+    float dz_xl = center_z - zl;
+    float dz_xr = zr - center_z;
+    float dz_dx = (abs(dz_xl) < abs(dz_xr)) ? dz_xl : dz_xr;
+
+    float dz_yu = center_z - zu;
+    float dz_yd = zd - center_z;
+    float dz_dy = (abs(dz_yu) < abs(dz_yd)) ? dz_yu : dz_yd;
 
     // Pre-filtered 3x3 Gaussian variance for stable luminance edge-stopping
     float filt_var_diff, filt_var_spec;
-    compute_filtered_variance(px, dims, filt_var_diff, filt_var_spec);
+    compute_filtered_variance(px, dims, far_plane, filt_var_diff, filt_var_spec);
 
     float c_luma_diff = luminance_rgb(c_diff_rgb);
     float c_luma_spec = luminance_rgb(c_spec_rgb);
 
-    // Relax luminance threshold slightly on fresh disocclusions (< 4 frames history)
-    float hist_relax   = lerp(1.5, 1.0, saturate((center_hist - 1.0) / 3.0));
-    float sigma_l_diff = (kPhiLumaDiff * hist_relax) * sqrt(max(filt_var_diff, 0.0)) + 1e-4;
-    float sigma_l_spec = (kPhiLumaSpec * hist_relax) * sqrt(max(filt_var_spec, 0.0)) + 1e-4;
+    // Relax luminance threshold on fresh disocclusions (< 4 frames history) to clear 1-spp GI/shaft noise
+    float hist_relax   = lerp(1.75, 1.0, saturate((center_hist - 1.0) / 3.0));
+    float sigma_l_diff = (kPhiLumaDiff * hist_relax) * sqrt(max(filt_var_diff, 0.0)) + c_luma_diff * 0.003 + 1e-4;
+    float sigma_l_spec = (kPhiLumaSpec * hist_relax) * sqrt(max(filt_var_spec, 0.0)) + c_luma_spec * 0.002 + 1e-4;
+
+    // Roughness-adaptive specular normal exponent keeps glossy micro-bump reflections razor sharp
+    float phi_n_spec = lerp(kPhiNormalSpecMax, kPhiNormalSpecMin, center_rough);
 
     // Specular hit-distance lobe footprint clamping:
     // Tightly restricts blur radius on smooth/mirror surfaces and close contact reflections,
     // while allowing full wavelet denoising on rougher or far-field glossy reflections.
     float hit_dist_norm    = (center_hit_t > 0.001)
-        ? saturate(center_hit_t / (center_z * 0.45 + 32.0))
-        : 0.65;
+        ? saturate(center_hit_t / (center_z * 0.40 + 28.0))
+        : 0.60;
     float spec_lobe_radius = lerp(0.75, 14.0, saturate(center_rough * center_rough * (0.20 + 0.80 * hit_dist_norm)));
     float spec_rad_sq      = max(spec_lobe_radius * spec_lobe_radius, 0.5);
-    float hit_dist_sigma   = max(center_hit_t, 16.0) * (0.25 + center_rough * 2.0);
+    float hit_dist_sigma   = max(center_hit_t, 14.0) * (0.22 + center_rough * 1.85);
 
     float k_center = atrous_kernel_1d(0) * atrous_kernel_1d(0);
 
@@ -264,44 +284,54 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
             float k_w = atrous_kernel_1d(xx) * ky;
 
-            // 1. Depth edge-stopping weight
-            float offset_len = length(float2(offset));
-            float z_sigma    = kPhiDepth * max(grad_z * offset_len * 1.25, center_z * 0.005) + 1e-4;
-            float w_z        = exp(-abs(center_z - tap_z) / z_sigma);
+            // 1. Tight directional depth edge-stopping weight
+            float planar_dz = abs(dz_dx * float(offset.x) + dz_dy * float(offset.y));
+            float z_sigma   = kPhiDepth * max(planar_dz * 1.15, center_z * 0.0022) + 1e-4;
+            float w_z       = exp(-abs(center_z - tap_z) / z_sigma);
 
-            // 2. Normal edge-stopping weight (preserves crisp 90-degree GoldSrc brush corners)
-            float w_n = pow(saturate(dot(center_n, tap_n)), kPhiNormal);
+            // 2. Crisp normal dot product for micro-bump and corner preservation
+            float n_dot     = saturate(dot(center_n, tap_n));
+            float w_n_diff  = pow(n_dot, kPhiNormalDiff);
 
             // 3. Reactive mask boundary stop (prevents viewmodel / sprite / water bleed)
             float tap_react = saturate(sanitize_scalar(g_reactive_mask.Load(int3(tap_px, 0)), 0.0));
-            float w_react   = (abs(center_react - tap_react) > 0.35) ? 0.15 : 1.0;
+            float w_react   = (abs(center_react - tap_react) > 0.35) ? 0.12 : 1.0;
 
-            float w_geom = k_w * w_z * w_n * w_react;
-            if (w_geom <= 1e-6) {
+            float w_geom_diff = k_w * w_z * w_n_diff * w_react;
+            if (w_geom_diff <= 1e-6) {
                 continue;
             }
 
-            // 4. Diffuse tap (luminance-variance edge-stopping)
+            // 4. Diffuse tap (variance-guided luminance edge-stopping for 2-bounce GI & volumetrics)
             float4 tap_diff     = g_in_diffuse.Load(int3(tap_px, 0));
             float3 tap_diff_rgb = sanitize_rgb(tap_diff.rgb);
             float  tap_diff_var = max(sanitize_scalar(tap_diff.w, 0.0), 0.0);
             float  w_l_diff     = exp(-abs(c_luma_diff - luminance_rgb(tap_diff_rgb)) / sigma_l_diff);
-            float  w_diff       = w_geom * w_l_diff;
+            float  w_diff       = w_geom_diff * w_l_diff;
 
             sum_diff     += tap_diff_rgb * w_diff;
             sum_var_diff += tap_diff_var * (w_diff * w_diff);
             sum_w_diff   += w_diff;
 
-            // 5. Specular tap (luminance-variance + roughness + SpecularHitDistance clamping)
+            // 5. Specular tap (crisp roughness-adaptive normal + F0 albedo + hit-dist clamping)
+            float w_n_spec    = pow(n_dot, phi_n_spec);
+            float w_geom_spec = k_w * w_z * w_n_spec * w_react;
+            if (w_geom_spec <= 1e-6) {
+                continue;
+            }
+
             float4 tap_spec     = g_in_specular.Load(int3(tap_px, 0));
             float3 tap_spec_rgb = sanitize_rgb(tap_spec.rgb);
             float  tap_spec_var = max(sanitize_scalar(tap_spec.w, 0.0), 0.0);
 
-            float w_l_spec = exp(-abs(c_luma_spec - luminance_rgb(tap_spec_rgb)) / sigma_l_spec);
-            float w_rough  = exp(-abs(center_rough - tap_rough) / kPhiRoughness);
+            float  w_l_spec     = exp(-abs(c_luma_spec - luminance_rgb(tap_spec_rgb)) / sigma_l_spec);
+            float  w_rough      = exp(-abs(center_rough - tap_rough) / kPhiRoughness);
 
-            float offset_sq    = dot(float2(offset), float2(offset));
-            float w_lobe_clamp = exp(-offset_sq / spec_rad_sq);
+            float3 tap_spec_alb = sanitize_rgb(g_specular_albedo.Load(int3(tap_px, 0)).rgb);
+            float  w_spec_alb   = exp(-length(center_spec_alb - tap_spec_alb) / kPhiSpecAlbedo);
+
+            float offset_sq     = dot(float2(offset), float2(offset));
+            float w_lobe_clamp  = exp(-offset_sq / spec_rad_sq);
 
             float tap_hit_t = max(sanitize_scalar(g_spec_hit_dist.Load(int3(tap_px, 0)), 0.0), 0.0);
             float w_hit     = 1.0;
@@ -311,7 +341,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 w_hit = 0.20;
             }
 
-            float w_spec = w_geom * w_l_spec * w_rough * w_lobe_clamp * w_hit;
+            float w_spec = w_geom_spec * w_l_spec * w_rough * w_spec_alb * w_lobe_clamp * w_hit;
             sum_spec     += tap_spec_rgb * w_spec;
             sum_var_spec += tap_spec_var * (w_spec * w_spec);
             sum_w_spec   += w_spec;

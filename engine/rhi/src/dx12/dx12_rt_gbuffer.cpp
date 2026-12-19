@@ -414,6 +414,24 @@ void Dx12RtContext::update_tlas_srv(u32 slot) {
     device_->CreateShaderResourceView(nullptr, &d, srv_uav_cpu(kRtSrvTlasBase + s));
 }
 
+void Dx12RtContext::update_tri_surfaces_srv() {
+    if (device_ == nullptr || !rt_srv_uav_heap_) return;
+    ID3D12Resource* res = (tri_surfaces_gpu_ready_ && tri_surfaces_gpu_)
+        ? tri_surfaces_gpu_.Get()
+        : tri_surfaces_staging_.Get();
+    if (res == nullptr) return;
+
+    D3D12_SHADER_RESOURCE_VIEW_DESC d{};
+    d.Format = DXGI_FORMAT_UNKNOWN;
+    d.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    d.Buffer.FirstElement = 0u;
+    d.Buffer.NumElements = std::max<u32>(tri_surface_count_, 1u);
+    d.Buffer.StructureByteStride = sizeof(RtTriangleSurface);
+    d.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_NONE;
+    device_->CreateShaderResourceView(res, &d, srv_uav_cpu(kRtTableLighting * kRtPassTableStride + 11u));
+}
+
 void Dx12RtContext::populate_all_descriptors() {
     D3D12_DEPTH_STENCIL_VIEW_DESC dsv_d{};
     dsv_d.Format = DXGI_FORMAT_D32_FLOAT;
@@ -452,6 +470,7 @@ void Dx12RtContext::populate_all_descriptors() {
         {&raw_noisy_diffuse_, &raw_noisy_specular_, &specular_hit_distance_, &specular_hit_distance_},
         DXGI_FORMAT_R32_FLOAT
     );
+    update_tri_surfaces_srv();
     for (u32 p = 0u; p < 2u; ++p) {
         const u32 w = 1u - p;
         write_table(
@@ -498,6 +517,13 @@ void Dx12RtContext::populate_all_descriptors() {
          &specular_albedo_, &specular_hit_distance_, &reactive_mask_, &transparency_mask_,
          &raw_noisy_diffuse_, &raw_noisy_specular_, &raw_noisy_diffuse_, &raw_noisy_specular_},
         {&scene_color_hdr_, &upscaled_color_hdr_, &hudless_color_, &hudless_color_}
+    );
+    write_table(
+        kRtTableCompositeUpscaled,
+        {&linear_depth_, &motion_vectors_, &world_normal_roughness_, &diffuse_albedo_,
+         &specular_albedo_, &specular_hit_distance_, &reactive_mask_, &transparency_mask_,
+         &raw_noisy_diffuse_, &raw_noisy_specular_, &upscaled_color_hdr_, &scene_color_hdr_},
+        {&hudless_color_, &hudless_color_, &hudless_color_, &hudless_color_}
     );
 
     const std::array<std::pair<u32, const RtTrackedTexture*>, 15> util_srvs = {{
@@ -553,16 +579,17 @@ bool Dx12RtContext::ensure_gbuffer_pipelines() {
         return false;
     }
 
+    const char* gbuf_hlsl = rt_gbuffer_hlsl_source().c_str();
     ComPtr<ID3DBlob> vs_st, vs_dy, vs_vm, vs_sky, ps_op, ps_at, ps_tr, ps_vm, ps_sky;
-    if (!compile_rt_hlsl(kRtGbufferHlslSource, "vs_gbuffer_static", "vs_5_0", vs_st) ||
-        !compile_rt_hlsl(kRtGbufferHlslSource, "vs_gbuffer_dynamic", "vs_5_0", vs_dy) ||
-        !compile_rt_hlsl(kRtGbufferHlslSource, "vs_gbuffer_viewmodel", "vs_5_0", vs_vm) ||
-        !compile_rt_hlsl(kRtGbufferHlslSource, "vs_gbuffer_skybox", "vs_5_0", vs_sky) ||
-        !compile_rt_hlsl(kRtGbufferHlslSource, "ps_gbuffer_opaque", "ps_5_0", ps_op) ||
-        !compile_rt_hlsl(kRtGbufferHlslSource, "ps_gbuffer_alphatest", "ps_5_0", ps_at) ||
-        !compile_rt_hlsl(kRtGbufferHlslSource, "ps_gbuffer_translucent", "ps_5_0", ps_tr) ||
-        !compile_rt_hlsl(kRtGbufferHlslSource, "ps_gbuffer_viewmodel", "ps_5_0", ps_vm) ||
-        !compile_rt_hlsl(kRtGbufferHlslSource, "ps_gbuffer_skybox", "ps_5_0", ps_sky)) {
+    if (!compile_rt_hlsl(gbuf_hlsl, "vs_gbuffer_static", "vs_5_0", vs_st) ||
+        !compile_rt_hlsl(gbuf_hlsl, "vs_gbuffer_dynamic", "vs_5_0", vs_dy) ||
+        !compile_rt_hlsl(gbuf_hlsl, "vs_gbuffer_viewmodel", "vs_5_0", vs_vm) ||
+        !compile_rt_hlsl(gbuf_hlsl, "vs_gbuffer_skybox", "vs_5_0", vs_sky) ||
+        !compile_rt_hlsl(gbuf_hlsl, "ps_gbuffer_opaque", "ps_5_0", ps_op) ||
+        !compile_rt_hlsl(gbuf_hlsl, "ps_gbuffer_alphatest", "ps_5_0", ps_at) ||
+        !compile_rt_hlsl(gbuf_hlsl, "ps_gbuffer_translucent", "ps_5_0", ps_tr) ||
+        !compile_rt_hlsl(gbuf_hlsl, "ps_gbuffer_viewmodel", "ps_5_0", ps_vm) ||
+        !compile_rt_hlsl(gbuf_hlsl, "ps_gbuffer_skybox", "ps_5_0", ps_sky)) {
         return false;
     }
 
@@ -814,8 +841,220 @@ void Dx12RtContext::end_gbuffer_pass(ID3D12GraphicsCommandList* cmd) {
     b.flush(cmd);
 }
 
-void Dx12RtContext::record_rt_passes(ID3D12GraphicsCommandList4* cmd, const RtPassDispatchParams& params) {
-    if (cmd == nullptr || !targets_ready_ || !rt_compute_root_sig_) return;
+namespace {
+
+[[nodiscard]] RtDispatchPushConstants make_rt_push_constants(
+    const RtPassDispatchParams& params,
+    u32 render_w,
+    u32 render_h,
+    u32 display_w,
+    u32 display_h,
+    u32 light_count,
+    u32 material_count,
+    u32 history_parity,
+    bool tlas_ready,
+    bool has_sun_light
+) noexcept {
+    RtDispatchPushConstants pc{};
+    pc.render_width = render_w;
+    pc.render_height = render_h;
+    pc.display_width = display_w;
+    pc.display_height = display_h;
+    pc.rt_mode = static_cast<u32>(params.config.mode);
+    pc.debug_view = static_cast<u32>(params.config.debug_view);
+    pc.frame_counter = params.frame_counter;
+    pc.light_count = light_count;
+    pc.material_count = material_count;
+    pc.history_parity = history_parity;
+    pc.pre_exposure = std::clamp(params.config.pre_exposure, 1e-4f, 65536.0f);
+    pc.camera_near = params.camera_near;
+    pc.camera_far = params.camera_far;
+    pc.mip_lod_bias = params.mip_lod_bias;
+    pc.feature_flags =
+        (params.config.shadows ? kRtFlagShadows : 0u) |
+        (params.config.reflections ? kRtFlagReflections : 0u) |
+        (params.config.ao ? kRtFlagAo : 0u) |
+        (params.config.gi ? kRtFlagGi : 0u) |
+        (params.config.emissive ? kRtFlagEmissive : 0u) |
+        (params.reset_history ? kRtFlagResetHistory : 0u) |
+        (tlas_ready ? kRtFlagHasTlas : 0u) |
+        (has_sun_light ? kRtFlagHasSun : 0u);
+    return pc;
+}
+
+struct RtSvgfCompositeTargets {
+    u32 render_w = 0u;
+    u32 render_h = 0u;
+    u32 display_w = 0u;
+    u32 display_h = 0u;
+    u32* svgf_history_parity = nullptr;
+    ID3D12PipelineState* pso_temporal = nullptr;
+    ID3D12PipelineState* pso_atrous = nullptr;
+    ID3D12PipelineState* pso_composite = nullptr;
+    D3D12_GPU_DESCRIPTOR_HANDLE heap_gpu_start{};
+    UINT srv_uav_inc = 0u;
+    RtTrackedTexture* linear_depth = nullptr;
+    RtTrackedTexture* motion_vectors = nullptr;
+    RtTrackedTexture* world_normal_roughness = nullptr;
+    RtTrackedTexture* diffuse_albedo = nullptr;
+    RtTrackedTexture* specular_albedo = nullptr;
+    RtTrackedTexture* specular_hit_distance = nullptr;
+    RtTrackedTexture* reactive_mask = nullptr;
+    RtTrackedTexture* transparency_mask = nullptr;
+    RtTrackedTexture* raw_noisy_diffuse = nullptr;
+    RtTrackedTexture* raw_noisy_specular = nullptr;
+    RtTrackedTexture* svgf_history_diffuse = nullptr;
+    RtTrackedTexture* svgf_history_specular = nullptr;
+    RtTrackedTexture* svgf_moments = nullptr;
+    RtTrackedTexture* svgf_atrous_diffuse = nullptr;
+    RtTrackedTexture* svgf_atrous_specular = nullptr;
+    RtTrackedTexture* scene_color_hdr = nullptr;
+    RtTrackedTexture* upscaled_color_hdr = nullptr;
+    RtTrackedTexture* hudless_color = nullptr;
+};
+
+void dispatch_svgf_and_composite(
+    ID3D12GraphicsCommandList4* cmd,
+    const RtPassDispatchParams& params,
+    u32 slot,
+    bool run_svgf,
+    bool pre_upscaler_compose,
+    bool lighting_ran,
+    RtDispatchPushConstants& pc,
+    const RtSvgfCompositeTargets& t
+) {
+    (void)params;
+    (void)slot;
+    const u32 rgx = div_round_up(t.render_w, 8u), rgy = div_round_up(t.render_h, 8u);
+    const u32 dgx = div_round_up(t.display_w, 8u), dgy = div_round_up(t.display_h, 8u);
+    auto bind_tbl = [&](u32 tbl) noexcept {
+        const UINT64 base = static_cast<UINT64>(tbl * kRtPassTableStride);
+        D3D12_GPU_DESCRIPTOR_HANDLE srv_h = t.heap_gpu_start;
+        srv_h.ptr += base * static_cast<UINT64>(t.srv_uav_inc);
+        D3D12_GPU_DESCRIPTOR_HANDLE uav_h = srv_h;
+        uav_h.ptr += static_cast<UINT64>(kRtPassSrvCount) * static_cast<UINT64>(t.srv_uav_inc);
+        cmd->SetComputeRootDescriptorTable(5u, srv_h);
+        cmd->SetComputeRootDescriptorTable(6u, uav_h);
+    };
+
+    BarrierBatch b;
+    const bool do_svgf = run_svgf && lighting_ran && (t.pso_temporal != nullptr) && (t.pso_atrous != nullptr);
+
+    if (do_svgf) {
+        const u32 r_idx = (*t.svgf_history_parity) & 1u;
+        const u32 w_idx = 1u - r_idx;
+
+        b.transition_many(
+            {t.raw_noisy_diffuse, t.raw_noisy_specular, t.specular_hit_distance,
+             &t.svgf_history_diffuse[r_idx], &t.svgf_history_specular[r_idx], &t.svgf_moments[r_idx]},
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+        );
+        b.transition_many(
+            {&t.svgf_history_diffuse[w_idx], &t.svgf_history_specular[w_idx],
+             &t.svgf_moments[w_idx], &t.svgf_atrous_diffuse[0]},
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+        );
+        b.flush(cmd);
+
+        pc.pass_param = 0u;
+        pc.history_parity = r_idx;
+        cmd->SetPipelineState(t.pso_temporal);
+        cmd->SetComputeRoot32BitConstants(1u, sizeof(RtDispatchPushConstants) / 4u, &pc, 0u);
+        bind_tbl((r_idx == 0u) ? kRtTableSvgfTemporalP0 : kRtTableSvgfTemporalP1);
+        cmd->Dispatch(rgx, rgy, 1u);
+
+        b.uav(t.svgf_history_diffuse[w_idx].resource.Get());
+        b.uav(t.svgf_history_specular[w_idx].resource.Get());
+        b.uav(t.svgf_moments[w_idx].resource.Get());
+        b.uav(t.svgf_atrous_diffuse[0].resource.Get());
+        b.transition_many(
+            {&t.svgf_history_diffuse[w_idx], &t.svgf_history_specular[w_idx], &t.svgf_moments[w_idx]},
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+        );
+        b.flush(cmd);
+
+        cmd->SetPipelineState(t.pso_atrous);
+        const std::array<u32, 3> steps = {1u, 2u, 4u};
+        const std::array<u32, 3> tbls = {
+            (w_idx == 0u) ? kRtTableSvgfAtrousIter0H0 : kRtTableSvgfAtrousIter0H1,
+            (w_idx == 0u) ? kRtTableSvgfAtrousIter1H0 : kRtTableSvgfAtrousIter1H1,
+            (w_idx == 0u) ? kRtTableSvgfAtrousIter2H0 : kRtTableSvgfAtrousIter2H1
+        };
+        for (u32 iter = 0u; iter < 3u; ++iter) {
+            const u32 out_p = (iter == 1u) ? 1u : 0u;
+            const u32 in_p = 1u - out_p;
+            if (iter > 0u) {
+                b.transition_many(
+                    {&t.svgf_atrous_diffuse[in_p], &t.svgf_atrous_specular[in_p]},
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                );
+            }
+            b.transition_many(
+                {&t.svgf_atrous_diffuse[out_p], &t.svgf_atrous_specular[out_p]},
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+            );
+            b.flush(cmd);
+
+            pc.pass_param = steps[iter];
+            cmd->SetComputeRoot32BitConstants(1u, sizeof(RtDispatchPushConstants) / 4u, &pc, 0u);
+            bind_tbl(tbls[iter]);
+            cmd->Dispatch(rgx, rgy, 1u);
+
+            b.uav(t.svgf_atrous_diffuse[out_p].resource.Get());
+            b.uav(t.svgf_atrous_specular[out_p].resource.Get());
+            b.flush(cmd);
+        }
+        b.transition_many(
+            {&t.svgf_atrous_diffuse[0], &t.svgf_atrous_specular[0]},
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+        );
+        b.flush(cmd);
+
+        *t.svgf_history_parity = w_idx;
+        pc.feature_flags |= kRtFlagSvgfActive;
+    }
+
+    if (t.pso_composite != nullptr) {
+        if (pre_upscaler_compose) {
+            pc.feature_flags |= kRtFlagPreUpscalerCompose;
+        } else {
+            pc.feature_flags &= ~kRtFlagPreUpscalerCompose;
+        }
+
+        b.transition_many(
+            {t.linear_depth, t.motion_vectors, t.world_normal_roughness, t.diffuse_albedo,
+             t.specular_albedo, t.specular_hit_distance, t.reactive_mask, t.transparency_mask,
+             t.raw_noisy_diffuse, t.raw_noisy_specular, &t.svgf_atrous_diffuse[0], &t.svgf_atrous_specular[0]},
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+        );
+        b.transition_many(
+            {t.scene_color_hdr, t.upscaled_color_hdr, t.hudless_color},
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+        );
+        b.flush(cmd);
+
+        pc.pass_param = 0u;
+        cmd->SetPipelineState(t.pso_composite);
+        cmd->SetComputeRoot32BitConstants(1u, sizeof(RtDispatchPushConstants) / 4u, &pc, 0u);
+        bind_tbl(do_svgf ? kRtTableCompositeSvgf : kRtTableCompositeRaw);
+        cmd->Dispatch(dgx, dgy, 1u);
+
+        b.uav(t.scene_color_hdr->resource.Get());
+        b.uav(t.upscaled_color_hdr->resource.Get());
+        b.uav(t.hudless_color->resource.Get());
+        b.flush(cmd);
+    }
+}
+
+} // namespace
+
+bool Dx12RtContext::record_rt_passes_pre_upscale(
+    ID3D12GraphicsCommandList4* cmd,
+    const RtPassDispatchParams& params,
+    bool expect_ai_denoiser,
+    bool expect_upscaler
+) {
+    if (cmd == nullptr || !targets_ready_ || !rt_compute_root_sig_) return false;
     const u32 slot = params.frame_idx % kRtMaxFramesInFlight;
     const bool tlas_ready = has_valid_tlas(slot);
     if (params.reset_history) ++stats_.temporal_reset_count;
@@ -842,28 +1081,10 @@ void Dx12RtContext::record_rt_passes(ID3D12GraphicsCommandList4* cmd, const RtPa
         std::memcpy(rt_frame_cb_mapped_[slot], &fc, sizeof(RtFrameConstants));
     }
 
-    RtDispatchPushConstants pc{};
-    pc.render_width = render_w_;   pc.render_height = render_h_;
-    pc.display_width = display_w_; pc.display_height = display_h_;
-    pc.rt_mode = static_cast<u32>(params.config.mode);
-    pc.debug_view = static_cast<u32>(params.config.debug_view);
-    pc.frame_counter = params.frame_counter;
-    pc.light_count = frame_lights_count_[slot];
-    pc.material_count = material_count_;
-    pc.history_parity = svgf_history_parity_;
-    pc.pre_exposure = pre_exp;
-    pc.camera_near = params.camera_near;
-    pc.camera_far = params.camera_far;
-    pc.mip_lod_bias = params.mip_lod_bias;
-    pc.feature_flags =
-        (params.config.shadows ? kRtFlagShadows : 0u) |
-        (params.config.reflections ? kRtFlagReflections : 0u) |
-        (params.config.ao ? kRtFlagAo : 0u) |
-        (params.config.gi ? kRtFlagGi : 0u) |
-        (params.config.emissive ? kRtFlagEmissive : 0u) |
-        (params.reset_history ? kRtFlagResetHistory : 0u) |
-        (tlas_ready ? kRtFlagHasTlas : 0u) |
-        (has_sun_light_ ? kRtFlagHasSun : 0u);
+    RtDispatchPushConstants pc = make_rt_push_constants(
+        params, render_w_, render_h_, display_w_, display_h_,
+        frame_lights_count_[slot], material_count_, svgf_history_parity_, tlas_ready, has_sun_light_
+    );
 
     ID3D12DescriptorHeap* heaps[1] = {rt_srv_uav_heap_.Get()};
     cmd->SetDescriptorHeaps(1u, heaps);
@@ -872,14 +1093,6 @@ void Dx12RtContext::record_rt_passes(ID3D12GraphicsCommandList4* cmd, const RtPa
     if (tlas_ready) cmd->SetComputeRootShaderResourceView(2u, tlas_[slot]->GetGPUVirtualAddress());
     if (const auto va = materials_gpu_va(); va != 0u) cmd->SetComputeRootShaderResourceView(3u, va);
     if (const auto va = frame_lights_gpu_va(slot); va != 0u) cmd->SetComputeRootShaderResourceView(4u, va);
-
-    const u32 rgx = div_round_up(render_w_, 8u), rgy = div_round_up(render_h_, 8u);
-    const u32 dgx = div_round_up(display_w_, 8u), dgy = div_round_up(display_h_, 8u);
-    auto bind_tbl = [&](u32 tbl) {
-        const u32 base = tbl * kRtPassTableStride;
-        cmd->SetComputeRootDescriptorTable(5u, srv_uav_gpu(base));
-        cmd->SetComputeRootDescriptorTable(6u, srv_uav_gpu(base + kRtPassSrvCount));
-    };
 
     BarrierBatch b;
 
@@ -898,10 +1111,13 @@ void Dx12RtContext::record_rt_passes(ID3D12GraphicsCommandList4* cmd, const RtPa
         );
         b.flush(cmd);
 
+        pc.pass_param = tri_surface_count_;
+        const u32 base = kRtTableLighting * kRtPassTableStride;
         cmd->SetPipelineState(pso_rt_lighting_.Get());
         cmd->SetComputeRoot32BitConstants(1u, sizeof(RtDispatchPushConstants) / 4u, &pc, 0u);
-        bind_tbl(kRtTableLighting);
-        cmd->Dispatch(rgx, rgy, 1u);
+        cmd->SetComputeRootDescriptorTable(5u, srv_uav_gpu(base));
+        cmd->SetComputeRootDescriptorTable(6u, srv_uav_gpu(base + kRtPassSrvCount));
+        cmd->Dispatch(div_round_up(render_w_, 8u), div_round_up(render_h_, 8u), 1u);
 
         b.uav(raw_noisy_diffuse_.resource.Get());
         b.uav(raw_noisy_specular_.resource.Get());
@@ -910,116 +1126,122 @@ void Dx12RtContext::record_rt_passes(ID3D12GraphicsCommandList4* cmd, const RtPa
         lighting_ran = true;
     }
 
-    // Pass 2 & 3: Built-In SVGF (STRICTLY SKIPPED when DLSS-RR or FSR Ray Regeneration is active!)
-    const bool ai_denoiser_active =
-        (params.active_denoiser == RtDenoiserBackend::DlssRayReconstruction) ||
-        (params.active_denoiser == RtDenoiserBackend::FsrRayRegeneration);
-    const bool run_svgf = !ai_denoiser_active &&
+    const bool run_svgf = !expect_ai_denoiser &&
         (params.active_denoiser == RtDenoiserBackend::Svgf) &&
         lighting_ran && pso_rt_svgf_temporal_ && pso_rt_svgf_atrous_;
+    const bool pre_upscaler_compose = expect_ai_denoiser &&
+        (params.config.debug_view == RayTracingDebugView::Off);
 
-    if (run_svgf) {
-        const u32 r_idx = svgf_history_parity_ & 1u;
-        const u32 w_idx = 1u - r_idx;
+    const RtSvgfCompositeTargets targets{
+        render_w_, render_h_, display_w_, display_h_, &svgf_history_parity_,
+        pso_rt_svgf_temporal_.Get(), pso_rt_svgf_atrous_.Get(), pso_rt_composite_debug_.Get(),
+        rt_srv_uav_heap_->GetGPUDescriptorHandleForHeapStart(), rt_srv_uav_inc_,
+        &linear_depth_, &motion_vectors_, &world_normal_roughness_, &diffuse_albedo_,
+        &specular_albedo_, &specular_hit_distance_, &reactive_mask_, &transparency_mask_,
+        &raw_noisy_diffuse_, &raw_noisy_specular_, svgf_history_diffuse_.data(), svgf_history_specular_.data(),
+        svgf_moments_.data(), svgf_atrous_diffuse_.data(), svgf_atrous_specular_.data(),
+        &scene_color_hdr_, &upscaled_color_hdr_, &hudless_color_
+    };
+    dispatch_svgf_and_composite(cmd, params, slot, run_svgf, pre_upscaler_compose, lighting_ran, pc, targets);
 
+    if (expect_ai_denoiser || expect_upscaler) {
         b.transition_many(
-            {&raw_noisy_diffuse_, &raw_noisy_specular_, &specular_hit_distance_,
-             &svgf_history_diffuse_[r_idx], &svgf_history_specular_[r_idx], &svgf_moments_[r_idx]},
+            {&depth_hw_, &linear_depth_, &motion_vectors_, &world_normal_roughness_,
+             &diffuse_albedo_, &specular_albedo_, &specular_hit_distance_,
+             &reactive_mask_, &transparency_mask_, &scene_color_hdr_, &hudless_color_},
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
         );
-        b.transition_many(
-            {&svgf_history_diffuse_[w_idx], &svgf_history_specular_[w_idx],
-             &svgf_moments_[w_idx], &svgf_atrous_diffuse_[0]},
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS
-        );
-        b.flush(cmd);
-
-        pc.pass_param = 0u;
-        pc.history_parity = r_idx;
-        cmd->SetPipelineState(pso_rt_svgf_temporal_.Get());
-        cmd->SetComputeRoot32BitConstants(1u, sizeof(RtDispatchPushConstants) / 4u, &pc, 0u);
-        bind_tbl((r_idx == 0u) ? kRtTableSvgfTemporalP0 : kRtTableSvgfTemporalP1);
-        cmd->Dispatch(rgx, rgy, 1u);
-
-        b.uav(svgf_history_diffuse_[w_idx].resource.Get());
-        b.uav(svgf_history_specular_[w_idx].resource.Get());
-        b.uav(svgf_moments_[w_idx].resource.Get());
-        b.uav(svgf_atrous_diffuse_[0].resource.Get());
-        b.transition_many(
-            {&svgf_history_diffuse_[w_idx], &svgf_history_specular_[w_idx], &svgf_moments_[w_idx]},
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-        );
-        b.flush(cmd);
-
-        // 3-Iteration Edge-Stopping A-Trous Spatial Filter (steps 1, 2, 4 -> output in atrous[0])
-        cmd->SetPipelineState(pso_rt_svgf_atrous_.Get());
-        const std::array<u32, 3> steps = {1u, 2u, 4u};
-        const std::array<u32, 3> tbls = {
-            (w_idx == 0u) ? kRtTableSvgfAtrousIter0H0 : kRtTableSvgfAtrousIter0H1,
-            (w_idx == 0u) ? kRtTableSvgfAtrousIter1H0 : kRtTableSvgfAtrousIter1H1,
-            (w_idx == 0u) ? kRtTableSvgfAtrousIter2H0 : kRtTableSvgfAtrousIter2H1
-        };
-        for (u32 iter = 0u; iter < 3u; ++iter) {
-            const u32 out_p = (iter == 1u) ? 1u : 0u;
-            const u32 in_p = 1u - out_p;
-            if (iter > 0u) {
-                b.transition_many(
-                    {&svgf_atrous_diffuse_[in_p], &svgf_atrous_specular_[in_p]},
-                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-                );
-            }
-            b.transition_many(
-                {&svgf_atrous_diffuse_[out_p], &svgf_atrous_specular_[out_p]},
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS
-            );
-            b.flush(cmd);
-
-            pc.pass_param = steps[iter];
-            cmd->SetComputeRoot32BitConstants(1u, sizeof(RtDispatchPushConstants) / 4u, &pc, 0u);
-            bind_tbl(tbls[iter]);
-            cmd->Dispatch(rgx, rgy, 1u);
-
-            b.uav(svgf_atrous_diffuse_[out_p].resource.Get());
-            b.uav(svgf_atrous_specular_[out_p].resource.Get());
-            b.flush(cmd);
-        }
-        b.transition_many(
-            {&svgf_atrous_diffuse_[0], &svgf_atrous_specular_[0]},
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-        );
-        b.flush(cmd);
-
-        svgf_history_parity_ = w_idx;
-        pc.feature_flags |= kRtFlagSvgfActive;
-    }
-
-    // Pass 4: Composite + Linear HDR Tonemap + Live r_rt_debug 1..10 Visualizer
-    if (pso_rt_composite_debug_) {
-        b.transition_many(
-            {&linear_depth_, &motion_vectors_, &world_normal_roughness_, &diffuse_albedo_,
-             &specular_albedo_, &specular_hit_distance_, &reactive_mask_, &transparency_mask_,
-             &raw_noisy_diffuse_, &raw_noisy_specular_, &svgf_atrous_diffuse_[0], &svgf_atrous_specular_[0]},
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-        );
-        b.transition_many(
-            {&scene_color_hdr_, &upscaled_color_hdr_, &hudless_color_},
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS
-        );
-        b.flush(cmd);
-
-        pc.pass_param = 0u;
-        cmd->SetPipelineState(pso_rt_composite_debug_.Get());
-        cmd->SetComputeRoot32BitConstants(1u, sizeof(RtDispatchPushConstants) / 4u, &pc, 0u);
-        bind_tbl(run_svgf ? kRtTableCompositeSvgf : kRtTableCompositeRaw);
-        cmd->Dispatch(dgx, dgy, 1u);
-
-        b.uav(scene_color_hdr_.resource.Get());
-        b.uav(upscaled_color_hdr_.resource.Get());
-        b.uav(hudless_color_.resource.Get());
+        b.transition(upscaled_color_hdr_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         b.flush(cmd);
     }
 
-    // Snapshot LinearDepth & WorldNormalRoughness for next frame's SVGF temporal disocclusion checks
+    return lighting_ran;
+}
+
+void Dx12RtContext::record_rt_post_upscaler_tonemap(
+    ID3D12GraphicsCommandList4* cmd,
+    const RtPassDispatchParams& params
+) {
+    if (cmd == nullptr || !targets_ready_ || !rt_compute_root_sig_ ||
+        !pso_rt_composite_debug_ || params.config.debug_view != RayTracingDebugView::Off) {
+        return;
+    }
+    const u32 slot = params.frame_idx % kRtMaxFramesInFlight;
+    const bool tlas_ready = has_valid_tlas(slot);
+
+    ID3D12DescriptorHeap* heaps[1] = {rt_srv_uav_heap_.Get()};
+    cmd->SetDescriptorHeaps(1u, heaps);
+    cmd->SetComputeRootSignature(rt_compute_root_sig_.Get());
+    cmd->SetComputeRootConstantBufferView(0u, rt_frame_cb_[slot]->GetGPUVirtualAddress());
+    if (tlas_ready) cmd->SetComputeRootShaderResourceView(2u, tlas_[slot]->GetGPUVirtualAddress());
+    if (const auto va = materials_gpu_va(); va != 0u) cmd->SetComputeRootShaderResourceView(3u, va);
+    if (const auto va = frame_lights_gpu_va(slot); va != 0u) cmd->SetComputeRootShaderResourceView(4u, va);
+
+    BarrierBatch b;
+    b.transition_many(
+        {&linear_depth_, &motion_vectors_, &world_normal_roughness_, &diffuse_albedo_,
+         &specular_albedo_, &specular_hit_distance_, &reactive_mask_, &transparency_mask_,
+         &raw_noisy_diffuse_, &raw_noisy_specular_, &upscaled_color_hdr_, &scene_color_hdr_},
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+    );
+    b.transition(hudless_color_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    b.flush(cmd);
+
+    RtDispatchPushConstants pc = make_rt_push_constants(
+        params, render_w_, render_h_, display_w_, display_h_,
+        frame_lights_count_[slot], material_count_, svgf_history_parity_, tlas_ready, has_sun_light_
+    );
+    pc.feature_flags |= kRtFlagToneMapUpscaled;
+    pc.pass_param = 0u;
+
+    const u32 base = kRtTableCompositeUpscaled * kRtPassTableStride;
+    cmd->SetPipelineState(pso_rt_composite_debug_.Get());
+    cmd->SetComputeRoot32BitConstants(1u, sizeof(RtDispatchPushConstants) / 4u, &pc, 0u);
+    cmd->SetComputeRootDescriptorTable(5u, srv_uav_gpu(base));
+    cmd->SetComputeRootDescriptorTable(6u, srv_uav_gpu(base + kRtPassSrvCount));
+    cmd->Dispatch(div_round_up(display_w_, 8u), div_round_up(display_h_, 8u), 1u);
+
+    b.uav(hudless_color_.resource.Get());
+    b.flush(cmd);
+}
+
+void Dx12RtContext::record_rt_svgf_fallback(
+    ID3D12GraphicsCommandList4* cmd,
+    const RtPassDispatchParams& params
+) {
+    if (cmd == nullptr || !targets_ready_ || !rt_compute_root_sig_) return;
+    const u32 slot = params.frame_idx % kRtMaxFramesInFlight;
+    const bool tlas_ready = has_valid_tlas(slot);
+
+    ID3D12DescriptorHeap* heaps[1] = {rt_srv_uav_heap_.Get()};
+    cmd->SetDescriptorHeaps(1u, heaps);
+    cmd->SetComputeRootSignature(rt_compute_root_sig_.Get());
+    cmd->SetComputeRootConstantBufferView(0u, rt_frame_cb_[slot]->GetGPUVirtualAddress());
+    if (tlas_ready) cmd->SetComputeRootShaderResourceView(2u, tlas_[slot]->GetGPUVirtualAddress());
+    if (const auto va = materials_gpu_va(); va != 0u) cmd->SetComputeRootShaderResourceView(3u, va);
+    if (const auto va = frame_lights_gpu_va(slot); va != 0u) cmd->SetComputeRootShaderResourceView(4u, va);
+
+    RtDispatchPushConstants pc = make_rt_push_constants(
+        params, render_w_, render_h_, display_w_, display_h_,
+        frame_lights_count_[slot], material_count_, svgf_history_parity_, tlas_ready, has_sun_light_
+    );
+
+    const RtSvgfCompositeTargets targets{
+        render_w_, render_h_, display_w_, display_h_, &svgf_history_parity_,
+        pso_rt_svgf_temporal_.Get(), pso_rt_svgf_atrous_.Get(), pso_rt_composite_debug_.Get(),
+        rt_srv_uav_heap_->GetGPUDescriptorHandleForHeapStart(), rt_srv_uav_inc_,
+        &linear_depth_, &motion_vectors_, &world_normal_roughness_, &diffuse_albedo_,
+        &specular_albedo_, &specular_hit_distance_, &reactive_mask_, &transparency_mask_,
+        &raw_noisy_diffuse_, &raw_noisy_specular_, svgf_history_diffuse_.data(), svgf_history_specular_.data(),
+        svgf_moments_.data(), svgf_atrous_diffuse_.data(), svgf_atrous_specular_.data(),
+        &scene_color_hdr_, &upscaled_color_hdr_, &hudless_color_
+    };
+    dispatch_svgf_and_composite(cmd, params, slot, true, false, true, pc, targets);
+}
+
+void Dx12RtContext::record_rt_history_snapshot(ID3D12GraphicsCommandList4* cmd) {
+    if (cmd == nullptr || !targets_ready_) return;
+    BarrierBatch b;
     b.transition_many({&linear_depth_, &world_normal_roughness_}, D3D12_RESOURCE_STATE_COPY_SOURCE);
     b.transition_many({&prev_linear_depth_, &prev_world_normal_roughness_}, D3D12_RESOURCE_STATE_COPY_DEST);
     b.flush(cmd);
@@ -1030,6 +1252,11 @@ void Dx12RtContext::record_rt_passes(ID3D12GraphicsCommandList4* cmd, const RtPa
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
     );
     b.flush(cmd);
+}
+
+void Dx12RtContext::record_rt_passes(ID3D12GraphicsCommandList4* cmd, const RtPassDispatchParams& params) {
+    (void)record_rt_passes_pre_upscale(cmd, params, false, false);
+    record_rt_history_snapshot(cmd);
 }
 
 void Dx12RtContext::copy_hudless_to_backbuffer(

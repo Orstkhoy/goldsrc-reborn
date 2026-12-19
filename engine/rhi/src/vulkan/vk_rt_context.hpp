@@ -607,8 +607,10 @@ private:
     std::vector<WorldBatchData> static_world_batches_;
     std::vector<RtLightData> static_lights_cpu_;
     std::vector<RtMaterialData> materials_cpu_;
+    std::vector<RtTriangleSurface> tri_surfaces_cpu_;
 
     VkRtBuffer material_ssbo_{};
+    VkRtBuffer tri_surfaces_ssbo_{};
     VkRtBuffer static_index_ssbo_{};
     VkRtBuffer dynamic_index_ssbo_{};
     u32 static_index_count_ = 0u;

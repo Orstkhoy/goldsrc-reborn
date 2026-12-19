@@ -68,6 +68,7 @@ inline constexpr u32 kRtTableSvgfAtrousIter2H0  = 7u;  // 112..127(reads atrous 
 inline constexpr u32 kRtTableSvgfAtrousIter2H1  = 8u;  // 128..143(reads atrous 1 + mom 1 -> writes atrous 0)
 inline constexpr u32 kRtTableCompositeSvgf      = 9u;  // 144..159(reads denoised atrous 0)
 inline constexpr u32 kRtTableCompositeRaw       = 10u; // 160..175(reads raw noisy RT)
+inline constexpr u32 kRtTableCompositeUpscaled  = 11u; // 176..191(reads upscaled linear HDR)
 
 // Standalone utility SRV slots inside rt_srv_uav_heap_
 inline constexpr u32 kRtSrvTlasBase             = 192u; // 192..194 (per-frame TLAS SRVs)
@@ -97,6 +98,8 @@ inline constexpr u32 kRtFlagResetHistory        = 1u << 5u;
 inline constexpr u32 kRtFlagSvgfActive          = 1u << 6u;
 inline constexpr u32 kRtFlagHasTlas             = 1u << 7u;
 inline constexpr u32 kRtFlagHasSun              = 1u << 8u;
+inline constexpr u32 kRtFlagToneMapUpscaled     = 1u << 9u;
+inline constexpr u32 kRtFlagPreUpscalerCompose  = 1u << 10u;
 
 // G-Buffer draw flags packed into RtGbufferDrawConstants::draw_flags
 inline constexpr u32 kRtGbufFlagHasMaterial     = 1u << 0u;
@@ -293,6 +296,23 @@ public:
         ID3D12GraphicsCommandList4* cmd,
         const RtPassDispatchParams& params
     );
+    bool record_rt_passes_pre_upscale(
+        ID3D12GraphicsCommandList4* cmd,
+        const RtPassDispatchParams& params,
+        bool expect_ai_denoiser,
+        bool expect_upscaler
+    );
+    void record_rt_post_upscaler_tonemap(
+        ID3D12GraphicsCommandList4* cmd,
+        const RtPassDispatchParams& params
+    );
+    void record_rt_svgf_fallback(
+        ID3D12GraphicsCommandList4* cmd,
+        const RtPassDispatchParams& params
+    );
+    void record_rt_history_snapshot(
+        ID3D12GraphicsCommandList4* cmd
+    );
 
     // Copies display-resolution HudlessColor to the swapchain backbuffer before Pass 4 (Hud2D).
     void copy_hudless_to_backbuffer(
@@ -405,6 +425,7 @@ private:
     );
     void populate_all_descriptors();
     void update_tlas_srv(u32 slot);
+    void update_tri_surfaces_srv();
     [[nodiscard]] bool create_compute_root_signature();
 
     // Owned device handle (non-owning raw pointer; lifetime strictly bounded by Dx12Device)
@@ -494,6 +515,12 @@ private:
     ComPtr<ID3D12Resource> materials_gpu_;
     UINT64 materials_bytes_ = 0u;
     bool materials_gpu_ready_ = false;
+
+    ComPtr<ID3D12Resource> tri_surfaces_staging_;
+    ComPtr<ID3D12Resource> tri_surfaces_gpu_;
+    UINT64 tri_surfaces_bytes_ = 0u;
+    u32 tri_surface_count_ = 0u;
+    bool tri_surfaces_gpu_ready_ = false;
 
     ComPtr<ID3D12Resource> static_ib_staging_;
     ComPtr<ID3D12Resource> static_ib_gpu_;

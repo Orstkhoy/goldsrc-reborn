@@ -2,6 +2,8 @@
 
 #if defined(_WIN32) && defined(GSR_HAS_DX12) && GSR_HAS_DX12
 
+#include <string>
+
 namespace gsr::rhi::dx12 {
 
 // ============================================================================
@@ -24,8 +26,10 @@ namespace gsr::rhi::dx12 {
 //   - Rotational-only skybox reprojection (vs_gbuffer_skybox / ps_gbuffer_skybox)
 //   - Viewmodel isolation with zero world motion vectors + reactive=1.0 (vs_gbuffer_viewmodel / ps_gbuffer_viewmodel)
 //   - Strict Early-Z preservation on opaque geometry (zero discard in ps_gbuffer_opaque)
+//   - Cotangent-frame Sobel micro-bump, micro-roughness cavity modulation, 4-octave Gerstner water ripples,
+//     and glossy gunmetal viewmodel PBR
 // ============================================================================
-inline constexpr const char* kRtGbufferHlslSource = R"HLSL(
+inline constexpr const char* kRtGbufferHlslPart1 = R"HLSL(
 cbuffer RtGbufferFrameCB : register(b0) {
     column_major float4x4 cur_vp_jittered;
     column_major float4x4 cur_vp_unjittered;
@@ -124,6 +128,10 @@ float3 safe_normalize(float3 v) {
     return (len > 1e-5) ? (v / len) : float3(0.0, 1.0, 0.0);
 }
 
+float calc_luma(float3 srgb) {
+    return dot(srgb, float3(0.299, 0.587, 0.114));
+}
+
 float3 srgb_to_linear(float3 c) {
     float3 sc = saturate(c);
     float3 lo = sc / 12.92;
@@ -191,6 +199,102 @@ RtMaterialGpu fetch_material() {
     return m;
 }
 
+float get_micro_bump_scale(RtMaterialGpu mat, float transp) {
+    // Sky (class 12) and glass/translucent surfaces receive zero micro-bump
+    if (mat.material_class == 12u || transp > 0.05) {
+        return 0.0;
+    }
+    // Smooth architectural/tech surfaces (tile, computer, glossy non-metallic panels)
+    if ((mat.roughness < 0.45 && mat.metallic < 0.25) || mat.emissive_strength > 0.001) {
+        return 0.24;
+    }
+    // Concrete, brick, wood, metal, vent, grate
+    return 0.42;
+}
+
+float3 perturb_micro_normal(
+    float3 n,
+    float2 uv,
+    float3 dp_dx,
+    float3 dp_dy,
+    float2 duv_dx,
+    float2 duv_dy,
+    float center_luma,
+    float bump_scale,
+    out float out_micro_r)
+{
+    out_micro_r = 0.0;
+    if (bump_scale <= 0.0001) {
+        return n;
+    }
+
+    uint tw = 1u;
+    uint th = 1u;
+    g_diffuse.GetDimensions(tw, th);
+    if (tw < 2u || th < 2u) {
+        return n;
+    }
+
+    float2 texel = float2(1.0 / (float)tw, 1.0 / (float)th);
+    float hL = calc_luma(g_diffuse.SampleGrad(g_diffuse_sampler, uv - float2(texel.x, 0.0), duv_dx, duv_dy).rgb);
+    float hR = calc_luma(g_diffuse.SampleGrad(g_diffuse_sampler, uv + float2(texel.x, 0.0), duv_dx, duv_dy).rgb);
+    float hD = calc_luma(g_diffuse.SampleGrad(g_diffuse_sampler, uv - float2(0.0, texel.y), duv_dx, duv_dy).rgb);
+    float hU = calc_luma(g_diffuse.SampleGrad(g_diffuse_sampler, uv + float2(0.0, texel.y), duv_dx, duv_dy).rgb);
+
+    // Texture-driven micro-roughness modulation: crevices roughen (+0.16), raised highlights polish (-0.10)
+    float avg_neighbor = 0.25 * (hL + hR + hD + hU);
+    float cavity = clamp((center_luma - avg_neighbor) * 4.0, -1.0, 1.0);
+    out_micro_r = (cavity < 0.0) ? (-cavity * 0.16) : (-cavity * 0.10);
+
+    float det = duv_dx.x * duv_dy.y - duv_dx.y * duv_dy.x;
+    if (abs(det) < 1e-8) {
+        return n;
+    }
+
+    float inv_det = 1.0 / det;
+    float3 T = (dp_dx * duv_dy.y - dp_dy * duv_dx.y) * inv_det;
+    float3 B = (dp_dy * duv_dx.x - dp_dx * duv_dy.x) * inv_det;
+
+    // Orthogonalize tangent & bitangent against geometric normal
+    T -= n * dot(T, n);
+    B -= n * dot(B, n);
+    float t_len2 = dot(T, T);
+    float b_len2 = dot(B, B);
+    if (t_len2 < 1e-10 || b_len2 < 1e-10) {
+        return n;
+    }
+    T *= rsqrt(t_len2);
+    B *= rsqrt(b_len2);
+
+    float dh_du = clamp((hR - hL) * 0.5, -0.5, 0.5);
+    float dh_dv = clamp((hU - hD) * 0.5, -0.5, 0.5);
+    float slope_scale = bump_scale * 2.5;
+    return safe_normalize(n - (T * (dh_du * slope_scale) + B * (dh_dv * slope_scale)));
+}
+
+float3 eval_water_ripple_normal(float3 base_n, float3 world_pos, float time_sec) {
+    float2 p = world_pos.xz;
+    float t = time_sec * 1.4;
+
+    float2 d1 = float2(0.840,  0.542);
+    float2 d2 = float2(-0.622, 0.783);
+    float2 d3 = float2(0.312, -0.950);
+    float2 d4 = float2(-0.912, -0.410);
+
+    float ph1 = dot(p, d1) * 0.045 + t * 1.65;
+    float ph2 = dot(p, d2) * 0.095 + t * 2.20;
+    float ph3 = dot(p, d3) * 0.195 - t * 3.10;
+    float ph4 = dot(p, d4) * 0.410 + t * 4.35;
+
+    float2 g1 = d1 * (cos(ph1) * (1.0 + 0.30 * sin(ph1)) * 0.048);
+    float2 g2 = d2 * (cos(ph2) * (1.0 + 0.30 * sin(ph2)) * 0.036);
+    float2 g3 = d3 * (cos(ph3) * (1.0 + 0.25 * sin(ph3)) * 0.024);
+    float2 g4 = d4 * (cos(ph4) * 0.015);
+
+    float2 grad = g1 + g2 + g3 + g4;
+    return safe_normalize(base_n + float3(-grad.x, 0.0, -grad.y));
+}
+
 VSOutput vs_gbuffer_static(VSStaticInput input) {
     VSOutput o;
     float4 world4 = float4(input.pos, 1.0);
@@ -249,6 +353,12 @@ VSSkyboxOutput vs_gbuffer_skybox(VSSkyboxInput input) {
 }
 
 PSOutput shade_gbuffer_common(VSOutput input, float4 tex_sample, bool is_viewmodel) {
+    // Evaluate screen-space derivatives in uniform control flow before branching
+    float3 dp_dx  = ddx(input.world_pos);
+    float3 dp_dy  = ddy(input.world_pos);
+    float2 duv_dx = ddx(input.uv);
+    float2 duv_dy = ddy(input.uv);
+
     PSOutput o = (PSOutput)0;
     float pre_exp = max(camera_params.y, 1e-4);
     float overbright = camera_params.z;
@@ -270,7 +380,7 @@ PSOutput shade_gbuffer_common(VSOutput input, float4 tex_sample, bool is_viewmod
         o.scene_color_hdr        = float4(srgb_to_linear(sky_srgb) * pre_exp, 1.0);
     } else {
         float3 n = safe_normalize(input.normal);
-        float roughness = clamp(mat.roughness, 0.04, 1.0);
+        float roughness = clamp(mat.roughness, 0.04, 0.94);
         float metallic  = saturate(mat.metallic);
         float reactive  = mat.reactive_weight;
         float transp    = mat.transparency_weight;
@@ -284,21 +394,34 @@ PSOutput shade_gbuffer_common(VSOutput input, float4 tex_sample, bool is_viewmod
 
         // Flag 4: Animated GoldSrc !water / !slime surface
         bool is_water = (input.flags > 3.5 && input.flags < 4.5);
-        if (is_water) {
-            float t = camera_params.w * 1.8;
-            float2 ripple = float2(
-                sin(input.world_pos.x * 0.06 + t * 1.5),
-                cos(input.world_pos.z * 0.06 + t * 1.3)
-            ) * 0.035;
-            n = safe_normalize(n + float3(ripple.x, 0.0, ripple.y));
-            roughness = min(roughness, 0.12);
-            reactive = max(reactive, 0.70);
+        if (is_viewmodel) {
+            float micro_r = 0.0;
+            n = perturb_micro_normal(n, input.uv, dp_dx, dp_dy, duv_dx, duv_dy,
+                                     calc_luma(base_srgb), 0.42, micro_r);
+            roughness = clamp(0.24 + micro_r, 0.16, 0.42);
+            metallic  = 0.62;
+            reactive  = 1.0;
+            transp    = 0.0;
+        } else if (is_water) {
+            n = eval_water_ripple_normal(n, input.world_pos, camera_params.w);
+            roughness = 0.03;
+            reactive  = max(reactive, 0.70);
+        } else {
+            float bump_scale = get_micro_bump_scale(mat, transp);
+            float micro_r = 0.0;
+            n = perturb_micro_normal(n, input.uv, dp_dx, dp_dy, duv_dx, duv_dy,
+                                     calc_luma(base_srgb), bump_scale, micro_r);
+            roughness = clamp(roughness + micro_r, 0.04, 0.94);
         }
 
         float3 lin_albedo = srgb_to_linear(base_srgb);
         float3 diffuse_albedo = (1.0 - metallic) * lin_albedo;
-        float3 f0 = lerp(max(mat.f0_rgb, float3(0.04, 0.04, 0.04)), lin_albedo, metallic);
+        float3 base_f0 = is_viewmodel ? float3(0.04, 0.04, 0.04) : max(mat.f0_rgb, float3(0.04, 0.04, 0.04));
+        float3 f0 = lerp(base_f0, lin_albedo, metallic);
 
+)HLSL";
+
+inline constexpr const char* kRtGbufferHlslPart2 = R"HLSL(
         // Pack material class (0..13) or emissive intensity (16.0 + strength) losslessly in FP16 .w
         float packed_class_or_emissive = (mat.emissive_strength > 0.001)
             ? (16.0 + min(mat.emissive_strength, 2000.0))
@@ -329,15 +452,13 @@ PSOutput shade_gbuffer_common(VSOutput input, float4 tex_sample, bool is_viewmod
         float3 emissive_lin = mat.emissive_rgb * mat.emissive_strength;
         float3 base_hdr = (lin_albedo * base_light_lin + emissive_lin) * pre_exp;
 
-        if (reactive_override >= 0.0) {
-            reactive = reactive_override;
-        }
-        if (transparency_override >= 0.0) {
-            transp = transparency_override;
-        }
-        if (is_viewmodel) {
-            reactive = 1.0;
-            transp = 0.0;
+        if (!is_viewmodel) {
+            if (reactive_override >= 0.0) {
+                reactive = reactive_override;
+            }
+            if (transparency_override >= 0.0) {
+                transp = transparency_override;
+            }
         }
 
         o.world_normal_roughness = float4(n, roughness);
@@ -413,6 +534,11 @@ PSOutput ps_gbuffer_skybox(VSSkyboxOutput input) {
     return o;
 }
 )HLSL";
+
+inline const std::string& rt_gbuffer_hlsl_source() {
+    static const std::string src = std::string(kRtGbufferHlslPart1) + std::string(kRtGbufferHlslPart2);
+    return src;
+}
 
 // ============================================================================
 // Embedded SM 5.0 Composite + Guide-Buffer Debug Visualizer Compute Shader
@@ -497,6 +623,16 @@ void main(uint3 tid : SV_DispatchThreadID) {
         return;
     }
 
+    float inv_pre_exp = 1.0 / max(pre_exposure, 1e-4);
+
+    // kRtFlagToneMapUpscaled (1u << 9u = 512u): post-upscaler HDR tonemap only
+    if ((feature_flags & 512u) != 0u && debug_view == 0u) {
+        float3 up_hdr = g_denoised_diffuse.Load(int3(tid.xy, 0)).rgb;
+        float3 ldr = linear_to_srgb(aces_tonemap(up_hdr * inv_pre_exp));
+        g_hudless_color[tid.xy] = float4(ldr, 1.0);
+        return;
+    }
+
     float2 uv = (float2(tid.xy) + 0.5) / max(float2(display_width, display_height), float2(1.0, 1.0));
     float  lin_d   = g_linear_depth.SampleLevel(g_point_clamp, uv, 0.0);
     float2 mvec    = g_motion_vectors.SampleLevel(g_point_clamp, uv, 0.0);
@@ -512,7 +648,6 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float4 den_s   = g_denoised_specular.SampleLevel(g_linear_clamp, uv, 0.0);
 
     bool is_sky = (length(nr.xyz) < 0.01) || (lin_d >= camera_far * 0.995);
-    float inv_pre_exp = 1.0 / max(pre_exposure, 1e-4);
 
     // Combine demodulated or direct RT radiance in linear HDR
     bool use_denoised = ((feature_flags & 64u) != 0u);
@@ -524,6 +659,29 @@ void main(uint3 tid : SV_DispatchThreadID) {
     if (dot(hdr_rgb, float3(1.0, 1.0, 1.0)) <= 1e-5 && !is_sky) {
         float ndl = 0.25 + 0.75 * max(dot(normalize(nr.xyz), normalize(sun_dir_has_sun.xyz)), 0.0);
         hdr_rgb = (diff_a.rgb * (ndl + sky_ambient_time.rgb)) * pre_exposure;
+    }
+
+    // kRtFlagPreUpscalerCompose (1u << 10u = 1024u): write pre-exposed render-res HDR + basic fallback
+    if ((feature_flags & 1024u) != 0u && debug_view == 0u) {
+        if (tid.x < render_width && tid.y < render_height) {
+            float2 r_uv = (float2(tid.xy) + 0.5) / max(float2(render_width, render_height), float2(1.0, 1.0));
+            float4 r_nr = g_normal_roughness.SampleLevel(g_point_clamp, r_uv, 0.0);
+            float  r_d  = g_linear_depth.SampleLevel(g_point_clamp, r_uv, 0.0);
+            float4 r_da = g_diffuse_albedo.SampleLevel(g_linear_clamp, r_uv, 0.0);
+            float3 r_dd = use_denoised ? g_denoised_diffuse.SampleLevel(g_linear_clamp, r_uv, 0.0).rgb
+                                       : g_raw_diffuse.SampleLevel(g_linear_clamp, r_uv, 0.0).rgb;
+            float3 r_ds = use_denoised ? g_denoised_specular.SampleLevel(g_linear_clamp, r_uv, 0.0).rgb
+                                       : g_raw_specular.SampleLevel(g_linear_clamp, r_uv, 0.0).rgb;
+            float3 r_hdr = r_dd + r_ds;
+            bool r_sky = (length(r_nr.xyz) < 0.01) || (r_d >= camera_far * 0.995);
+            if (dot(r_hdr, float3(1.0, 1.0, 1.0)) <= 1e-5 && !r_sky) {
+                float ndl = 0.25 + 0.75 * max(dot(normalize(r_nr.xyz), normalize(sun_dir_has_sun.xyz)), 0.0);
+                r_hdr = (r_da.rgb * (ndl + sky_ambient_time.rgb)) * pre_exposure;
+            }
+            g_scene_color_hdr[tid.xy] = float4(r_hdr, 1.0);
+        }
+        g_hudless_color[tid.xy] = float4(linear_to_srgb(aces_tonemap(hdr_rgb * inv_pre_exp)), 1.0);
+        return;
     }
 
     if (tid.x < render_width && tid.y < render_height && render_width == display_width && render_height == display_height) {

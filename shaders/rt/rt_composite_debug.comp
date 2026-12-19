@@ -1,20 +1,20 @@
 #version 460
 
 // =============================================================================
-// GoldSrc Reborn — Linear HDR RT Composite, ACES Filmic Tonemap & Debug Shader
+// GoldSrc Reborn — Linear HDR RT Composite, HDR Bloom, Cinematic ACES & Debug
 // =============================================================================
 // Composites hardware Ray Tracing illumination into:
 //   1) out_scene_color_hdr (rgba16f): Pre-exposed Linear HDR 3D scene radiance
-//                                     (ready for DLSS-SR / FSR 4 / upscalers)
-//   2) out_hudless_color   (rgba8)  : Post-tonemap pre-UI 3D frame (reserved
-//                                     for DLSS-G / FSR-FG -> Hud2D composite)
+//                                     (clean un-bloomed input for DLSS/FSR)
+//   2) out_hudless_color   (rgba8)  : 16-tap golden-angle dual-radius HDR
+//                                     Emissive+Sun Bloom + Cinematic SEUS/ACES
+//                                     Filmic tonemap + subtle warm/cool grading
 //
 // Supports:
 //   - r_rt_mode 1 (Hybrid): Classic baked BSP lightmap * RTAO + RT-shadowed
 //                           dynamic lights * DiffuseAlbedo + RT Reflections
 //   - r_rt_mode 2 (FullRelight): Full RT diffuse/GI/ambient * DiffuseAlbedo +
 //                                RT Reflections + Emissive surfaces
-//   - High-accuracy Stephen Hill ACES Filmic RRT+ODT tonemapping
 //   - ALL 10 r_rt_debug guide-buffer visualizations (RayTracingDebugView 1..10):
 //       1 = LinearDepth        6 = SpecularAlbedo
 //       2 = MotionVectors      7 = SpecularHitDist
@@ -26,6 +26,7 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 const float FP16_MAX = 65000.0;
+const float GOLDEN_ANGLE = 2.39996323;
 
 // RayTracingMode
 const uint RT_MODE_OFF          = 0u;
@@ -122,7 +123,7 @@ layout(set = 0, binding = 14, rgba16f) uniform writeonly image2D out_scene_color
 layout(set = 0, binding = 15, rgba8)   uniform writeonly image2D out_hudless_color;
 
 // -----------------------------------------------------------------------------
-// Color Space, ACES Filmic Tonemap & Visualization Helpers
+// Color Space, Cinematic SEUS/ACES Filmic Tonemap & Visualization Helpers
 // -----------------------------------------------------------------------------
 vec3 sanitize_hdr(vec3 c) {
     vec3 s = vec3(
@@ -136,6 +137,15 @@ vec3 sanitize_hdr(vec3 c) {
 vec3 safe_normalize(vec3 v, vec3 fallback) {
     float len_sq = dot(v, v);
     return (len_sq > 1e-10) ? (v * inversesqrt(len_sq)) : fallback;
+}
+
+float luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+// Screen-space Interleaved Gradient Noise (static, zero temporal shimmer)
+float interleaved_gradient_noise(vec2 px) {
+    return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
 }
 
 vec3 linear_to_srgb(vec3 lin) {
@@ -171,6 +181,25 @@ vec3 aces_filmic_tonemap(vec3 color_linear) {
     vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
     vec3 rrt = a / max(b, vec3(1e-6));
     return clamp(aces_output * rrt, 0.0, 1.0);
+}
+
+// Subtle SEUS-style warm sunlight / cool shadow split-tone + cinematic contrast
+vec3 apply_cinematic_color_grading(vec3 ldr) {
+    float luma = luminance(ldr);
+
+    // Subtle cool slate tint in deep shadows, warm golden-ivory tint in sunlit highlights
+    float shadow_w    = smoothstep(0.42, 0.02, luma);
+    float highlight_w = smoothstep(0.45, 0.96, luma);
+    vec3  graded      = ldr * mix(vec3(1.0), vec3(0.955, 0.985, 1.055), shadow_w * 0.45);
+    graded           *= mix(vec3(1.0), vec3(1.035, 1.005, 0.945), highlight_w * 0.45);
+
+    // Gentle S-curve toe/shoulder clarity + balanced vibrance
+    vec3 s_curve = graded * graded * (3.0 - 2.0 * graded);
+    graded = mix(graded, s_curve, 0.14);
+
+    float graded_luma = luminance(graded);
+    graded = mix(vec3(graded_luma), graded, 1.06);
+    return clamp(graded, 0.0, 1.0);
 }
 
 // Perceptual 4-stop heatmap for distance / mask debug inspection
@@ -227,20 +256,6 @@ vec3 apply_fog_and_nvg(vec3 hdr_linear, float linear_depth, bool is_sky) {
         c = mix(c, vec3(0.08, 1.05, 0.20) * gain + c * vec3(0.06, 0.42, 0.08), 0.88);
     }
     return c;
-}
-
-vec3 tonemap_and_encode(vec3 hdr_linear, float exposure, bool encode_srgb) {
-    vec3 exposed = sanitize_hdr(hdr_linear) * exposure;
-    vec3 ldr = aces_filmic_tonemap(exposed);
-
-    // Optional GoldSrc gamma / brightness lift
-    float gamma_exp   = u_frame.fog_range_gamma.z;
-    float bright_lift = u_frame.fog_range_gamma.w;
-    if (gamma_exp > 0.01 && (abs(gamma_exp - 1.0) > 0.005 || bright_lift > 0.001)) {
-        vec3 lifted = max(ldr + vec3(bright_lift * (1.0 - ldr)), vec3(0.0));
-        ldr = clamp(pow(lifted, vec3(gamma_exp)), 0.0, 1.0);
-    }
-    return encode_srgb ? linear_to_srgb(ldr) : ldr;
 }
 
 vec3 eval_scene_hdr_at(
@@ -300,6 +315,100 @@ vec3 eval_scene_hdr_at(
     return apply_fog_and_nvg(hdr_linear, linear_depth, out_is_sky);
 }
 
+// Soft-knee HDR luminance threshold for Emissive + Sun Bloom extraction
+vec3 extract_hdr_bloom_energy(vec3 exposed_hdr) {
+    float lum = luminance(exposed_hdr);
+    if (lum <= 0.40) {
+        return vec3(0.0);
+    }
+    const float threshold = 1.05;
+    const float knee      = 0.65;
+    float rq = clamp(lum - threshold + knee, 0.0, 2.0 * knee);
+    rq = (rq * rq) / (4.0 * knee + 1e-5);
+    float weight = max(rq, lum - threshold) / max(lum, 1e-5);
+    return min(exposed_hdr * weight, vec3(24.0));
+}
+
+// 16-tap Golden-Angle Dual-Radius HDR Emissive + Sun Bloom Gather
+vec3 gather_hdr_bloom(
+    ivec2 gbuf_px,
+    ivec2 render_dims,
+    ivec2 out_pixel,
+    uint  rt_mode,
+    uint  flags,
+    float z_far,
+    float inv_pre_exp,
+    float exposure
+) {
+    const float res_scale    = clamp(float(render_dims.y) / 1080.0, 0.5, 2.5);
+    const float inner_max_r  = 14.0 * res_scale;
+    const float outer_min_r  = 16.0 * res_scale;
+    const float outer_max_r  = 52.0 * res_scale;
+    const float base_angle   = interleaved_gradient_noise(vec2(out_pixel)) * 6.2831853;
+
+    vec3  inner_sum = vec3(0.0);
+    float inner_w   = 0.0;
+    vec3  outer_sum = vec3(0.0);
+    float outer_w   = 0.0;
+
+    for (int i = 0; i < 16; ++i) {
+        const bool  is_inner = (i < 8);
+        const float ring_t   = is_inner
+            ? ((float(i) + 0.5) / 8.0)
+            : ((float(i - 8) + 0.5) / 8.0);
+        const float radius = is_inner
+            ? mix(2.0 * res_scale, inner_max_r, sqrt(ring_t))
+            : mix(outer_min_r, outer_max_r, sqrt(ring_t));
+        const float angle  = base_angle + float(i) * GOLDEN_ANGLE;
+        const vec2  offset = vec2(cos(angle), sin(angle)) * radius;
+
+        const ivec2 tap_px = clamp(
+            gbuf_px + ivec2(round(offset)),
+            ivec2(0),
+            render_dims - ivec2(1)
+        );
+
+        bool tap_sky = false;
+        vec3 tap_hdr = eval_scene_hdr_at(tap_px, rt_mode, flags, z_far, inv_pre_exp, tap_sky);
+        vec3 tap_bloom = extract_hdr_bloom_energy(tap_hdr * exposure);
+
+        // Give subtle extra sun-glint weight on sky sun/bright emissives
+        float radial_falloff = is_inner
+            ? exp(-ring_t * 1.15)
+            : exp(-ring_t * 1.35);
+
+        if (is_inner) {
+            inner_sum += tap_bloom * radial_falloff;
+            inner_w   += radial_falloff;
+        } else {
+            outer_sum += tap_bloom * radial_falloff;
+            outer_w   += radial_falloff;
+        }
+    }
+
+    vec3 inner_bloom = inner_sum / max(inner_w, 1e-5);
+    vec3 outer_bloom = outer_sum / max(outer_w, 1e-5);
+    return inner_bloom * 0.075 + outer_bloom * 0.050;
+}
+
+vec3 tonemap_and_encode(vec3 hdr_linear, float exposure, vec3 bloom_exposed, bool apply_grading, bool encode_srgb) {
+    vec3 exposed = sanitize_hdr(hdr_linear) * exposure + sanitize_hdr(bloom_exposed);
+    vec3 ldr = aces_filmic_tonemap(exposed);
+
+    if (apply_grading) {
+        ldr = apply_cinematic_color_grading(ldr);
+    }
+
+    // Optional GoldSrc gamma / brightness lift
+    float gamma_exp   = u_frame.fog_range_gamma.z;
+    float bright_lift = u_frame.fog_range_gamma.w;
+    if (gamma_exp > 0.01 && (abs(gamma_exp - 1.0) > 0.005 || bright_lift > 0.001)) {
+        vec3 lifted = max(ldr + vec3(bright_lift * (1.0 - ldr)), vec3(0.0));
+        ldr = clamp(pow(lifted, vec3(gamma_exp)), 0.0, 1.0);
+    }
+    return encode_srgb ? linear_to_srgb(ldr) : ldr;
+}
+
 // -----------------------------------------------------------------------------
 // Main Compute Kernel
 // -----------------------------------------------------------------------------
@@ -349,7 +458,7 @@ void main() {
     }
 
     // -------------------------------------------------------------------------
-    // 2. Write HudlessColor (ACES Tonemap OR r_rt_debug 1..10 Visualization)
+    // 2. Write HudlessColor (Bloom + ACES/SEUS Tonemap OR r_rt_debug 1..10)
     // -------------------------------------------------------------------------
     if (pixel.x < hudless_dims.x && pixel.y < hudless_dims.y) {
         const ivec2 gbuf_px = clamp(
@@ -367,7 +476,11 @@ void main() {
             vec3 hdr_linear = same_extent
                 ? cached_hdr
                 : eval_scene_hdr_at(gbuf_px, rt_mode, flags, z_far, inv_pre_exp, hud_sky);
-            out_ldr = tonemap_and_encode(hdr_linear, exposure, encode_srgb);
+            vec3 bloom_exposed = gather_hdr_bloom(
+                gbuf_px, render_dims, pixel, rt_mode, flags, z_far, inv_pre_exp, exposure
+            );
+            const bool apply_grade = (u_frame.tone_nvg_params.y <= 0.5);
+            out_ldr = tonemap_and_encode(hdr_linear, exposure, bloom_exposed, apply_grade, encode_srgb);
         } else {
             vec3 classic_hdr = sanitize_hdr(texelFetch(g_classic_scene, gbuf_px, 0).rgb);
             if ((pc.output_flags & 4u) != 0u) {
@@ -445,20 +558,20 @@ void main() {
                     ? classic_hdr
                     : (sanitize_hdr(raw_diff.rgb) * inv_pre_exp * max(diff_albedo.rgb, vec3(0.0))
                      + sanitize_hdr(raw_spec.rgb) * inv_pre_exp);
-                out_ldr = tonemap_and_encode(raw_hdr, exposure, encode_srgb);
+                out_ldr = tonemap_and_encode(raw_hdr, exposure, vec3(0.0), false, encode_srgb);
             } else if (debug_view == RT_DEBUG_DENOISED_RT) {
                 // 10: DenoisedRt — post-SVGF / AI-denoised RT radiance (diffuse*albedo + specular)
                 vec3 den_hdr = is_sky
                     ? classic_hdr
                     : (sanitize_hdr(den_diff.rgb) * inv_pre_exp * max(diff_albedo.rgb, vec3(0.0))
                      + sanitize_hdr(den_spec.rgb) * inv_pre_exp);
-                out_ldr = tonemap_and_encode(den_hdr, exposure, encode_srgb);
+                out_ldr = tonemap_and_encode(den_hdr, exposure, vec3(0.0), false, encode_srgb);
             } else {
                 bool hud_sky = cached_sky;
                 vec3 hdr_linear = same_extent
                     ? cached_hdr
                     : eval_scene_hdr_at(gbuf_px, rt_mode, flags, z_far, inv_pre_exp, hud_sky);
-                out_ldr = tonemap_and_encode(hdr_linear, exposure, encode_srgb);
+                out_ldr = tonemap_and_encode(hdr_linear, exposure, vec3(0.0), false, encode_srgb);
             }
         }
 

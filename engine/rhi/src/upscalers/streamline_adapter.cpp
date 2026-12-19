@@ -811,17 +811,19 @@ bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrame
     const sl_abi::BaseStructure* eval_in[1] = {&vp};
     const f32 pre_exp = std::clamp(in.pre_exposure, 1e-4f, 65536.0f);
     const auto hdr_b = in.is_hdr_input ? sl_abi::Boolean::eTrue : sl_abi::Boolean::eFalse;
+    const sl_abi::DLSSMode dlss_mode =
+        (rw == dw && rh == dh) ? sl_abi::DLSSMode::eDLAA : to_sl_dlss_mode(cfg.upscaler_quality);
     bool executed = false;
 
     if (want_rr) {
         sl_abi::DLSSDOptions o{};
-        o.mode = to_sl_dlss_mode(cfg.upscaler_quality); o.outputWidth = dw; o.outputHeight = dh;
+        o.mode = dlss_mode; o.outputWidth = dw; o.outputHeight = dh;
         o.preExposure = pre_exp; o.colorBuffersHDR = hdr_b; o.worldToCameraView = to_sl_matrix(in.view);
         executed = (reinterpret_cast<sl_abi::PfnSlDLSSDSetOptions>(fn_dlssd_set_options_)(vp, o) == sl_abi::Result::eOk &&
                     p_eval(sl_abi::kFeatureDLSS_RR, *tok, eval_in, 1u, in.native_cmd_list) == sl_abi::Result::eOk);
     } else if (want_sr) {
         sl_abi::DLSSOptions o{};
-        o.mode = to_sl_dlss_mode(cfg.upscaler_quality); o.outputWidth = dw; o.outputHeight = dh;
+        o.mode = dlss_mode; o.outputWidth = dw; o.outputHeight = dh;
         o.preExposure = pre_exp; o.colorBuffersHDR = hdr_b;
         executed = (reinterpret_cast<sl_abi::PfnSlDLSSSetOptions>(fn_dlss_set_options_)(vp, o) == sl_abi::Result::eOk &&
                     p_eval(sl_abi::kFeatureDLSS, *tok, eval_in, 1u, in.native_cmd_list) == sl_abi::Result::eOk);

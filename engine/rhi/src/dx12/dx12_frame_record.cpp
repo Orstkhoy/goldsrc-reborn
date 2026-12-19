@@ -303,12 +303,17 @@ bool Dx12Device::record_rt_scene_frame(
     dp.jitter_pixels = jitter_px;
     dp.mip_lod_bias = compute_upscaler_mip_bias(render_ext.width, extent_.width);
 
-    rt_ctx_.record_rt_passes(command_list4_.Get(), dp);
+    const bool expect_ai_denoiser =
+        sel.svgf_bypassed_for_ai_denoiser && (rt_config_.debug_view == RayTracingDebugView::Off);
+    const bool expect_upscaler =
+        (sel.effective_upscaler != UpscalerBackend::Off) && (rt_config_.debug_view == RayTracingDebugView::Off);
+
+    const bool lighting_ran = rt_ctx_.record_rt_passes_pre_upscale(
+        command_list4_.Get(), dp, expect_ai_denoiser, expect_upscaler
+    );
 
     // 5. Optional Vendor AI Denoiser / Upscaler / Frame Gen pass (Streamline or FidelityFX SDK 2.4 when DLLs present)
-    if (sel.svgf_bypassed_for_ai_denoiser ||
-        sel.effective_upscaler != UpscalerBackend::Off ||
-        sel.effective_frame_gen != FrameGenMode::Off) {
+    if (expect_ai_denoiser || expect_upscaler || sel.effective_frame_gen != FrameGenMode::Off) {
         upscalers::AdapterFrameInputs ai_in{};
         ai_in.native_cmd_list = cmd;
         ai_in.frame_index = total_frame_counter_;
@@ -342,10 +347,23 @@ bool Dx12Device::record_rt_scene_frame(
         ai_in.color_input = rt_ctx_.scene_color_hdr();
         ai_in.color_output = rt_ctx_.upscaled_color_hdr();
         ai_in.hudless_color = rt_ctx_.hudless_color();
-        const auto eval_res = upscalers_.evaluate(rt_config_, info_.rt_caps, ai_in);
+
+        RayTracingConfig eval_cfg = rt_config_;
+        if (rt_config_.debug_view != RayTracingDebugView::Off) {
+            eval_cfg.denoiser = RtDenoiserBackend::Svgf;
+            eval_cfg.upscaler = UpscalerBackend::Off;
+        }
+        const auto eval_res = upscalers_.evaluate(eval_cfg, info_.rt_caps, ai_in);
         dlss_nr_last_frame_active_ =
             eval_res.upscaler_executed && sel.effective_upscaler == UpscalerBackend::DlssNeuralRender;
+        if (eval_res.ai_denoiser_executed || eval_res.upscaler_executed) {
+            rt_ctx_.record_rt_post_upscaler_tonemap(command_list4_.Get(), dp);
+        } else if (expect_ai_denoiser && lighting_ran) {
+            rt_ctx_.record_rt_svgf_fallback(command_list4_.Get(), dp);
+        }
     }
+
+    rt_ctx_.record_rt_history_snapshot(command_list4_.Get());
 
     // 6. Blit display-resolution HudlessColor to backbuffer & restore state for crisp Pass 4 (Hud2D)
     rt_ctx_.copy_hudless_to_backbuffer(

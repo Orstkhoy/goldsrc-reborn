@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 
@@ -16,6 +17,27 @@ namespace gsr::runtime {
 using namespace engine_detail;
 
 namespace {
+
+[[nodiscard]] constexpr u32 pack_rgba8(u8 r, u8 g, u8 b, u8 a) noexcept {
+    return static_cast<u32>(r) |
+           (static_cast<u32>(g) << 8u) |
+           (static_cast<u32>(b) << 16u) |
+           (static_cast<u32>(a) << 24u);
+}
+
+[[nodiscard]] u32 encode_oct_normal(Vec3 n) noexcept {
+    float inv_l1 = 1.0f / (std::abs(n.x) + std::abs(n.y) + std::abs(n.z) + 1e-8f);
+    float ox = n.x * inv_l1, oy = n.y * inv_l1;
+    if (n.z < 0.0f) {
+        float nx = (1.0f - std::abs(oy)) * (ox >= 0.0f ? 1.0f : -1.0f);
+        float ny = (1.0f - std::abs(ox)) * (oy >= 0.0f ? 1.0f : -1.0f);
+        ox = nx; oy = ny;
+    }
+    int16_t ix = static_cast<int16_t>(std::round(std::clamp(ox, -1.0f, 1.0f) * 32767.0f));
+    int16_t iy = static_cast<int16_t>(std::round(std::clamp(oy, -1.0f, 1.0f) * 32767.0f));
+    u32 packed = (static_cast<u32>(static_cast<uint16_t>(ix))) | (static_cast<u32>(static_cast<uint16_t>(iy)) << 16u);
+    return packed;
+}
 
 [[nodiscard]] f32 wrap_angle_delta_rad(f32 a, f32 b) noexcept {
     f32 d = a - b;
@@ -146,6 +168,152 @@ void Engine::build_and_upload_rt_world_scene(
         });
     }
 
+    // 4b. Precompute per-texture average sRGB RGBA8 albedo and build per-triangle RT surface metadata
+    struct AvgRgba8 {
+        u8 r = 180u;
+        u8 g = 180u;
+        u8 b = 180u;
+        u8 a = 255u;
+    };
+    std::vector<AvgRgba8> tex_avg_albedo(tex_cnt);
+    for (std::size_t ti = 0u; ti < tex_cnt; ++ti) {
+        const auto& tex = mesh.textures[ti];
+        const bool alpha_masked = tex_alpha_masked[ti] || tex.alpha_masked;
+        const std::size_t pixel_count = tex.rgba8.size() / 4u;
+        AvgRgba8 avg{};
+        if (pixel_count > 0u) {
+            const std::size_t stride = std::max<std::size_t>(1u, pixel_count / 1024u);
+            u64 sum_r = 0u;
+            u64 sum_g = 0u;
+            u64 sum_b = 0u;
+            u64 sample_cnt = 0u;
+            for (std::size_t p = 0u; p < pixel_count; p += stride) {
+                const std::size_t off = p * 4u;
+                const u8 pa = tex.rgba8[off + 3u];
+                if (alpha_masked && pa < 128u) {
+                    continue;
+                }
+                sum_r += tex.rgba8[off + 0u];
+                sum_g += tex.rgba8[off + 1u];
+                sum_b += tex.rgba8[off + 2u];
+                ++sample_cnt;
+            }
+            if (sample_cnt == 0u && stride > 1u && alpha_masked) {
+                for (std::size_t p = 0u; p < pixel_count; ++p) {
+                    const std::size_t off = p * 4u;
+                    if (tex.rgba8[off + 3u] < 128u) {
+                        continue;
+                    }
+                    sum_r += tex.rgba8[off + 0u];
+                    sum_g += tex.rgba8[off + 1u];
+                    sum_b += tex.rgba8[off + 2u];
+                    ++sample_cnt;
+                }
+            }
+            if (sample_cnt > 0u) {
+                avg.r = static_cast<u8>((sum_r + (sample_cnt / 2u)) / sample_cnt);
+                avg.g = static_cast<u8>((sum_g + (sample_cnt / 2u)) / sample_cnt);
+                avg.b = static_cast<u8>((sum_b + (sample_cnt / 2u)) / sample_cnt);
+                avg.a = 255u;
+            }
+        }
+        tex_avg_albedo[ti] = avg;
+    }
+
+    const std::size_t static_idx_count = rt_static_world_indices_.size();
+    const std::size_t static_tri_count = static_idx_count / 3u;
+    const std::size_t mesh_vert_count = mesh.vertices.size();
+    rt_static_triangle_surfaces_.assign(
+        static_tri_count,
+        rhi::RtTriangleSurface{0u, 0xFFB8B8B8u, 0u, 0u}
+    );
+
+    for (const auto& batch : rt_static_world_batches_) {
+        AvgRgba8 albedo{};
+        if (batch.texture_index < tex_avg_albedo.size()) {
+            albedo = tex_avg_albedo[batch.texture_index];
+        }
+        const Vec3 rc = batch.render_color;
+        const bool rc_nonzero = (rc.x > 1e-4f) || (rc.y > 1e-4f) || (rc.z > 1e-4f);
+        const bool rc_nonwhite = (std::abs(rc.x - 1.0f) > 1e-3f) ||
+                                 (std::abs(rc.y - 1.0f) > 1e-3f) ||
+                                 (std::abs(rc.z - 1.0f) > 1e-3f);
+        if (rc_nonzero && rc_nonwhite) {
+            albedo.r = static_cast<u8>(std::round(std::clamp(static_cast<f32>(albedo.r) * rc.x, 0.0f, 255.0f)));
+            albedo.g = static_cast<u8>(std::round(std::clamp(static_cast<f32>(albedo.g) * rc.y, 0.0f, 255.0f)));
+            albedo.b = static_cast<u8>(std::round(std::clamp(static_cast<f32>(albedo.b) * rc.z, 0.0f, 255.0f)));
+        }
+        const u32 batch_packed_albedo = pack_rgba8(albedo.r, albedo.g, albedo.b, 255u);
+
+        u32 batch_packed_emissive = 0u;
+        if (batch.texture_index < rt_materials_.size()) {
+            const auto& mat = rt_materials_[batch.texture_index];
+            const u8 er = static_cast<u8>(std::round(std::clamp(mat.emissive_rgb[0], 0.0f, 1.0f) * 255.0f));
+            const u8 eg = static_cast<u8>(std::round(std::clamp(mat.emissive_rgb[1], 0.0f, 1.0f) * 255.0f));
+            const u8 eb = static_cast<u8>(std::round(std::clamp(mat.emissive_rgb[2], 0.0f, 1.0f) * 255.0f));
+            const u8 ea = static_cast<u8>(std::round(std::clamp(mat.emissive_strength / 16.0f, 0.0f, 1.0f) * 255.0f));
+            batch_packed_emissive = pack_rgba8(er, eg, eb, ea);
+        }
+
+        const u32 batch_material_index = batch.texture_index;
+
+        for (u32 k = 0u; k + 2u < batch.index_count; k += 3u) {
+            const std::size_t base_idx = static_cast<std::size_t>(batch.first_index) + static_cast<std::size_t>(k);
+            if (base_idx + 2u >= static_idx_count) {
+                break;
+            }
+            const std::size_t tri_idx = base_idx / 3u;
+            if (tri_idx >= static_tri_count) {
+                break;
+            }
+
+            const u32 i0 = rt_static_world_indices_[base_idx + 0u];
+            const u32 i1 = rt_static_world_indices_[base_idx + 1u];
+            const u32 i2 = rt_static_world_indices_[base_idx + 2u];
+
+            Vec3 face_n{0.0f, 1.0f, 0.0f};
+            if (i0 < mesh_vert_count && i1 < mesh_vert_count && i2 < mesh_vert_count) {
+                const auto& v0 = mesh.vertices[i0];
+                const auto& v1 = mesh.vertices[i1];
+                const auto& v2 = mesh.vertices[i2];
+
+                const f32 e1x = v1.pos[0] - v0.pos[0];
+                const f32 e1y = v1.pos[1] - v0.pos[1];
+                const f32 e1z = v1.pos[2] - v0.pos[2];
+
+                const f32 e2x = v2.pos[0] - v0.pos[0];
+                const f32 e2y = v2.pos[1] - v0.pos[1];
+                const f32 e2z = v2.pos[2] - v0.pos[2];
+
+                const f32 cx = e1y * e2z - e1z * e2y;
+                const f32 cy = e1z * e2x - e1x * e2z;
+                const f32 cz = e1x * e2y - e1y * e2x;
+                const f32 clen_sq = cx * cx + cy * cy + cz * cz;
+
+                if (clen_sq > 1e-12f) {
+                    const f32 inv_len = 1.0f / std::sqrt(clen_sq);
+                    face_n = {cx * inv_len, cy * inv_len, cz * inv_len};
+                } else {
+                    const f32 sx = v0.normal[0] + v1.normal[0] + v2.normal[0];
+                    const f32 sy = v0.normal[1] + v1.normal[1] + v2.normal[1];
+                    const f32 sz = v0.normal[2] + v1.normal[2] + v2.normal[2];
+                    const f32 slen_sq = sx * sx + sy * sy + sz * sz;
+                    if (slen_sq > 1e-12f) {
+                        const f32 inv_len = 1.0f / std::sqrt(slen_sq);
+                        face_n = {sx * inv_len, sy * inv_len, sz * inv_len};
+                    }
+                }
+            }
+
+            rhi::RtTriangleSurface surf{};
+            surf.packed_normal_oct = encode_oct_normal(face_n);
+            surf.packed_albedo_rgba8 = batch_packed_albedo;
+            surf.packed_emissive_rgba8 = batch_packed_emissive;
+            surf.material_index = batch_material_index;
+            rt_static_triangle_surfaces_[tri_idx] = surf;
+        }
+    }
+
     rt_dynamic_submodel_indices_ = geom_part.dynamic_submodel_indices;
     rt_dynamic_submodels_.clear();
     rt_dynamic_submodels_.reserve(geom_part.dynamic_submodels.size());
@@ -231,6 +399,7 @@ void Engine::build_and_upload_rt_world_scene(
     rhi::RtWorldSceneUpload upload{};
     upload.static_world_indices = rt_static_world_indices_;
     upload.static_world_batches = rt_static_world_batches_;
+    upload.static_triangle_surfaces = rt_static_triangle_surfaces_;
     upload.dynamic_submodel_indices = rt_dynamic_submodel_indices_;
     upload.dynamic_submodels = rt_dynamic_submodels_;
     upload.materials = rt_materials_;

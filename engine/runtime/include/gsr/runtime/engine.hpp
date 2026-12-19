@@ -897,6 +897,7 @@ private:
 
     // PR 2 Ray Tracing Scene Partition, Materials, Lights & Previous-Frame Motion State
     std::vector<u32> rt_static_world_indices_;
+    std::vector<rhi::RtTriangleSurface> rt_static_triangle_surfaces_;
     std::vector<rhi::WorldBatchData> rt_static_world_batches_;
     std::vector<u32> rt_dynamic_submodel_indices_;
     std::vector<rhi::RtDynamicSubmodelSpan> rt_dynamic_submodels_;

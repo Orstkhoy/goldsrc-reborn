@@ -116,6 +116,16 @@ bool in_bounds(int2 p, int2 dims) {
     return (p.x >= 0 && p.y >= 0 && p.x < dims.x && p.y < dims.y);
 }
 
+float3 soft_firefly_clamp_rgb(float3 rgb, float thresh, float knee) {
+    float l = luminance_rgb(rgb);
+    if (l > thresh && l > 1e-5) {
+        float excess = l - thresh;
+        float soft_l = thresh + excess / (1.0 + excess / max(knee, 1e-3));
+        return rgb * (soft_l / l);
+    }
+    return rgb;
+}
+
 bool is_tap_consistent(
     int2   tap_px,
     int2   dims,
@@ -166,8 +176,8 @@ void main(uint3 tid : SV_DispatchThreadID) {
     int2 px   = int2(u_px);
     int2 dims = int2(g_render_width, g_render_height);
 
-    static const float kMaxHistoryLen      = 32.0;
-    static const float kMinAlphaColor      = 0.05;
+    static const float kMaxHistoryLen      = 16.0;
+    static const float kMinAlphaColor      = 0.085;
     static const float kMinAlphaMoments    = 0.20;
     static const float kDepthRejectThresh  = 0.10;
     static const float kNormalRejectThresh = 0.90;
@@ -212,7 +222,136 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float cur_grad_z = max(dz_x, dz_y);
 
     // ------------------------------------------------------------------------
-    // 1. Reprojection via Unjittered MotionVectors (render-pixel units)
+    // 1. 3x3 Bilateral Neighborhood Analysis
+    //    Drives soft firefly suppression, anti-ghosting discrepancy detection,
+    //    glossy specular history clamping, and low-history variance bootstrap.
+    // ------------------------------------------------------------------------
+    float z_denom = max(cur_grad_z * 3.0, cur_z * 0.025) + 1e-3;
+
+    float  nb_w_sum     = 0.0;
+    float  nb_ld_sum    = 0.0;
+    float  nb_ld2_sum   = 0.0;
+    float  nb_ls_sum    = 0.0;
+    float  nb_ls2_sum   = 0.0;
+    float  nb_max_ld    = -1.0;
+    float  nb_max_w_ld  = 0.0;
+    float  nb_max_ls    = -1.0;
+    float  nb_max_w_ls  = 0.0;
+    float3 nb_spec_sum  = float3(0.0, 0.0, 0.0);
+    float3 nb_spec2_sum = float3(0.0, 0.0, 0.0);
+
+    float  sp_w_sum     = 0.0;
+    float  sp_dm1       = 0.0;
+    float  sp_dm2       = 0.0;
+    float  sp_sm1       = 0.0;
+    float  sp_sm2       = 0.0;
+
+    [unroll]
+    for (int yy = -1; yy <= 1; ++yy) {
+        [unroll]
+        for (int xx = -1; xx <= 1; ++xx) {
+            if (xx == 0 && yy == 0) {
+                continue;
+            }
+            int2 np = px + int2(xx, yy);
+            if (!in_bounds(np, dims)) {
+                continue;
+            }
+            float nz = g_linear_depth.Load(int3(np, 0));
+            if (!isfinite(nz) || nz <= 0.0 || nz >= far_plane * 0.995) {
+                continue;
+            }
+            float3 nn_raw = g_world_normal_roughness.Load(int3(np, 0)).xyz;
+            if (dot(nn_raw, nn_raw) < 0.01) {
+                continue;
+            }
+            float3 nn = safe_normalize(nn_raw, cur_n);
+
+            float wz    = exp(-abs(cur_z - nz) / z_denom);
+            float ndotn = saturate(dot(cur_n, nn));
+            float wn    = pow(ndotn, 48.0);
+            float w     = wz * wn;
+
+            if (w > 1e-4) {
+                float3 nd_rgb = sanitize_rgb(g_raw_diffuse.Load(int3(np, 0)).rgb);
+                float3 ns_rgb = sanitize_rgb(g_raw_specular.Load(int3(np, 0)).rgb);
+                float  ld     = luminance_rgb(nd_rgb);
+                float  ls     = luminance_rgb(ns_rgb);
+
+                nb_w_sum     += w;
+                nb_ld_sum    += ld * w;
+                nb_ld2_sum   += (ld * ld) * w;
+                nb_ls_sum    += ls * w;
+                nb_ls2_sum   += (ls * ls) * w;
+                nb_spec_sum  += ns_rgb * w;
+                nb_spec2_sum += (ns_rgb * ns_rgb) * w;
+
+                if (ld > nb_max_ld) {
+                    nb_max_ld   = ld;
+                    nb_max_w_ld = w;
+                }
+                if (ls > nb_max_ls) {
+                    nb_max_ls   = ls;
+                    nb_max_w_ls = w;
+                }
+
+                float wn_sp = pow(ndotn, 64.0);
+                float w_sp  = wz * wn_sp;
+                if (w_sp > 1e-4) {
+                    sp_dm1   += ld * w_sp;
+                    sp_dm2   += (ld * ld) * w_sp;
+                    sp_sm1   += ls * w_sp;
+                    sp_sm2   += (ls * ls) * w_sp;
+                    sp_w_sum += w_sp;
+                }
+            }
+        }
+    }
+
+    // Soft 3x3 neighborhood luminance/variance firefly suppression
+    // Top-1 outlier trimming prevents adjacent 2-bounce/emissive firefly pairs
+    // from inflating neighborhood variance while preserving real sharp edges.
+    float nb_mean_ld = luminance_rgb(raw_diff);
+    float nb_std_ld  = 0.0;
+    float nb_mean_ls = luminance_rgb(raw_spec);
+    float nb_std_ls  = 0.0;
+    bool  has_nb     = (nb_w_sum > 0.15);
+
+    if (has_nb) {
+        float tw_d    = nb_w_sum;
+        float tsum_d  = nb_ld_sum;
+        float tsum2_d = nb_ld2_sum;
+        if (nb_max_ld >= 0.0 && (nb_w_sum - nb_max_w_ld) > 1.0) {
+            tw_d    -= nb_max_w_ld;
+            tsum_d   = max(0.0, tsum_d  - nb_max_ld * nb_max_w_ld);
+            tsum2_d  = max(0.0, tsum2_d - (nb_max_ld * nb_max_ld) * nb_max_w_ld);
+        }
+        float inv_tw_d = 1.0 / max(tw_d, 1e-4);
+        nb_mean_ld     = tsum_d * inv_tw_d;
+        nb_std_ld      = sqrt(max(0.0, tsum2_d * inv_tw_d - nb_mean_ld * nb_mean_ld));
+
+        float tw_s    = nb_w_sum;
+        float tsum_s  = nb_ls_sum;
+        float tsum2_s = nb_ls2_sum;
+        if (nb_max_ls >= 0.0 && (nb_w_sum - nb_max_w_ls) > 1.0) {
+            tw_s    -= nb_max_w_ls;
+            tsum_s   = max(0.0, tsum_s  - nb_max_ls * nb_max_w_ls);
+            tsum2_s  = max(0.0, tsum2_s - (nb_max_ls * nb_max_ls) * nb_max_w_ls);
+        }
+        float inv_tw_s = 1.0 / max(tw_s, 1e-4);
+        nb_mean_ls     = tsum_s * inv_tw_s;
+        nb_std_ls      = sqrt(max(0.0, tsum2_s * inv_tw_s - nb_mean_ls * nb_mean_ls));
+
+        float thresh_d = nb_mean_ld + max(3.5 * nb_std_ld, 1.5 * nb_mean_ld) + 0.25;
+        raw_diff       = soft_firefly_clamp_rgb(raw_diff, thresh_d, max(thresh_d * 0.65, 0.25));
+
+        float spec_k_std = lerp(5.0, 3.5, cur_rough);
+        float thresh_s   = nb_mean_ls + max(spec_k_std * nb_std_ls, 2.0 * nb_mean_ls) + 0.35;
+        raw_spec         = soft_firefly_clamp_rgb(raw_spec, thresh_s, max(thresh_s * 0.75, 0.35));
+    }
+
+    // ------------------------------------------------------------------------
+    // 2. Reprojection via Unjittered MotionVectors (render-pixel units)
     //    MotionVectors = (prev_uv - cur_uv) * render_extent
     //    prev_px       = (px + 0.5) + MotionVectors
     // ------------------------------------------------------------------------
@@ -323,7 +462,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
 
     // ------------------------------------------------------------------------
-    // 2. Effective History Cap (clamped 1..32, lowered when reactive > 0.2)
+    // 3. Effective History Cap & Fast Anti-Ghosting Accumulation (6-10 frames)
     // ------------------------------------------------------------------------
     float eff_max_hist = kMaxHistoryLen;
     if (reactive > 0.20) {
@@ -347,41 +486,49 @@ void main(uint3 tid : SV_DispatchThreadID) {
         float prev_ao       = saturate(prev_moments.w);
         hist_len = clamp(prev_hist_len + 1.0, 1.0, eff_max_hist);
 
+        // Coherent 3x3 neighborhood shift vs history -> boost alpha to prevent
+        // ghosting on moving shadows, dynamic emissives, and volumetric god-rays.
+        float ghost_factor = 0.0;
+        if (has_nb) {
+            float prev_l_diff     = luminance_rgb(prev_diff);
+            float prev_diff_std   = sqrt(max(0.0, prev_moments.y - prev_moments.x * prev_moments.x));
+            float expected_spread = max(nb_std_ld * 2.0, prev_diff_std * 2.0) + max(nb_mean_ld, prev_l_diff) * 0.15 + 0.05;
+            float discrepancy     = max(0.0, abs(prev_l_diff - nb_mean_ld) - expected_spread);
+            ghost_factor          = saturate(discrepancy / (expected_spread + 0.10));
+        }
+
+        if (ghost_factor > 0.0) {
+            hist_len = lerp(hist_len, min(hist_len, 4.0), ghost_factor * 0.75);
+        }
+
         // Specular converges faster on smooth/close-hit/reactive surfaces to minimize reflection lag
         float hit_relax     = (spec_hit_t > 0.001 && spec_hit_t < 64.0) ? 0.65 : 1.0;
-        float spec_hist_cap = lerp(min(eff_max_hist, 12.0 * hit_relax), eff_max_hist, smoothstep(0.05, 0.45, cur_rough));
+        float spec_hist_cap = lerp(min(eff_max_hist, 10.0 * hit_relax), eff_max_hist, smoothstep(0.05, 0.45, cur_rough));
         float spec_hist_eff = min(hist_len, max(spec_hist_cap, 1.0));
 
         float alpha_diff    = max(1.0 / hist_len, kMinAlphaColor);
-        float alpha_spec    = max(1.0 / spec_hist_eff, max(kMinAlphaColor, lerp(0.14, 0.05, cur_rough)));
+        float alpha_spec    = max(1.0 / spec_hist_eff, max(kMinAlphaColor, lerp(0.16, 0.08, cur_rough)));
         float alpha_moments = max(1.0 / hist_len, kMinAlphaMoments);
+
+        if (ghost_factor > 0.0) {
+            alpha_diff    = max(alpha_diff,    lerp(alpha_diff,    0.45, ghost_factor));
+            alpha_moments = max(alpha_moments, lerp(alpha_moments, 0.50, ghost_factor));
+        }
 
         if (reactive > 0.20) {
             float react_boost = saturate((reactive - 0.20) / (kReactiveReject - 0.20));
-            alpha_diff = lerp(alpha_diff, 0.50, react_boost);
-            alpha_spec = lerp(alpha_spec, 0.65, react_boost);
+            alpha_diff = lerp(alpha_diff, 0.55, react_boost);
+            alpha_spec = lerp(alpha_spec, 0.70, react_boost);
         }
 
-        // Soft 3x3 neighborhood clamping for specular history on glossy/reactive surfaces
-        if (cur_rough < 0.35 || reactive > 0.20) {
-            float3 spec_m1_c = float3(0.0, 0.0, 0.0);
-            float3 spec_m2_c = float3(0.0, 0.0, 0.0);
-            float  cnt_c     = 0.0;
-            [unroll]
-            for (int cy = -1; cy <= 1; ++cy) {
-                [unroll]
-                for (int cx = -1; cx <= 1; ++cx) {
-                    int2   sp = clamp(px + int2(cx, cy), int2(0, 0), dims - int2(1, 1));
-                    float3 sc = sanitize_rgb(g_raw_specular.Load(int3(sp, 0)).rgb);
-                    spec_m1_c += sc;
-                    spec_m2_c += sc * sc;
-                    cnt_c     += 1.0;
-                }
-            }
-            float3 mu    = spec_m1_c / cnt_c;
-            float3 sig   = sqrt(max(spec_m2_c / cnt_c - mu * mu, float3(0.0, 0.0, 0.0)));
-            float  k_box = lerp(2.5, 4.5, cur_rough);
-            prev_spec = clamp(prev_spec, max(mu - sig * k_box, float3(0.0, 0.0, 0.0)), mu + sig * k_box);
+        // Bilateral 3x3 neighborhood clamping for specular history on glossy/reactive surfaces
+        if ((cur_rough < 0.35 || reactive > 0.20) && (nb_w_sum > 1e-4)) {
+            float  spec_w_total = nb_w_sum + 1.0;
+            float3 mu_spec      = (nb_spec_sum + raw_spec) / spec_w_total;
+            float3 m2_spec      = (nb_spec2_sum + raw_spec * raw_spec) / spec_w_total;
+            float3 sig_spec     = sqrt(max(m2_spec - mu_spec * mu_spec, float3(0.0, 0.0, 0.0)));
+            float  k_box        = lerp(2.25, 4.0, cur_rough);
+            prev_spec = clamp(prev_spec, max(mu_spec - sig_spec * k_box, float3(0.0, 0.0, 0.0)), mu_spec + sig_spec * k_box);
         }
 
         float prev_l_spec = luminance_rgb(prev_spec);
@@ -401,66 +548,22 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float diff_var = max(0.0, diff_m2 - diff_m1 * diff_m1);
 
     // ------------------------------------------------------------------------
-    // 3. Spatial 3x3 Bilateral Variance Bootstrap for Low-History Pixels (< 4)
+    // 4. Spatial 3x3 Bilateral Variance Bootstrap for Low-History Pixels (< 4)
     // ------------------------------------------------------------------------
     if (hist_len < 4.0) {
-        float w_sum  = 0.0;
-        float sp_dm1 = 0.0;
-        float sp_dm2 = 0.0;
-        float sp_sm1 = 0.0;
-        float sp_sm2 = 0.0;
+        float sp_w_total = sp_w_sum + 1.0;
+        float sp_dm1_tot = (sp_dm1 + l_diff) / sp_w_total;
+        float sp_dm2_tot = (sp_dm2 + l_diff * l_diff) / sp_w_total;
+        float sp_sm1_tot = (sp_sm1 + l_spec) / sp_w_total;
+        float sp_sm2_tot = (sp_sm2 + l_spec * l_spec) / sp_w_total;
 
-        float z_denom = max(cur_grad_z * 3.0, cur_z * 0.02) + 1e-3;
+        float spatial_diff_var = max(0.0, sp_dm2_tot - sp_dm1_tot * sp_dm1_tot);
+        float spatial_spec_var = max(0.0, sp_sm2_tot - sp_sm1_tot * sp_sm1_tot);
 
-        [unroll]
-        for (int yy = -1; yy <= 1; ++yy) {
-            [unroll]
-            for (int xx = -1; xx <= 1; ++xx) {
-                int2 np = px + int2(xx, yy);
-                if (!in_bounds(np, dims)) {
-                    continue;
-                }
-                float nz = g_linear_depth.Load(int3(np, 0));
-                if (!isfinite(nz) || nz >= far_plane * 0.995) {
-                    continue;
-                }
-                float3 nn_raw = g_world_normal_roughness.Load(int3(np, 0)).xyz;
-                if (dot(nn_raw, nn_raw) < 0.01) {
-                    continue;
-                }
-                float3 nn = safe_normalize(nn_raw, cur_n);
-
-                float wz = exp(-abs(cur_z - nz) / z_denom);
-                float wn = pow(saturate(dot(cur_n, nn)), 64.0);
-                float w  = wz * wn;
-
-                if (w > 1e-4) {
-                    float ld = luminance_rgb(sanitize_rgb(g_raw_diffuse.Load(int3(np, 0)).rgb));
-                    float ls = luminance_rgb(sanitize_rgb(g_raw_specular.Load(int3(np, 0)).rgb));
-                    sp_dm1 += ld * w;
-                    sp_dm2 += (ld * ld) * w;
-                    sp_sm1 += ls * w;
-                    sp_sm2 += (ls * ls) * w;
-                    w_sum  += w;
-                }
-            }
-        }
-
-        if (w_sum > 1e-4) {
-            float inv_w = 1.0 / w_sum;
-            sp_dm1 *= inv_w;
-            sp_dm2 *= inv_w;
-            sp_sm1 *= inv_w;
-            sp_sm2 *= inv_w;
-
-            float spatial_diff_var = max(0.0, sp_dm2 - sp_dm1 * sp_dm1);
-            float spatial_spec_var = max(0.0, sp_sm2 - sp_sm1 * sp_sm1);
-
-            float blend_spatial = saturate((4.0 - hist_len) / 3.0);
-            float hist_boost    = 4.0 / max(hist_len, 1.0);
-            diff_var = lerp(diff_var, spatial_diff_var * hist_boost, blend_spatial);
-            spec_var = lerp(spec_var, spatial_spec_var * hist_boost, blend_spatial);
-        }
+        float blend_spatial = saturate((4.0 - hist_len) / 3.0);
+        float hist_boost    = 4.0 / max(hist_len, 1.0);
+        diff_var = lerp(diff_var, spatial_diff_var * hist_boost, blend_spatial);
+        spec_var = lerp(spec_var, spatial_spec_var * hist_boost, blend_spatial);
     }
 
     // Spatially-ready variance in .w; moments packs (diffM1, diffM2, history_len, accum_ao)

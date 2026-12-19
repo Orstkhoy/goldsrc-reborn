@@ -122,8 +122,8 @@ bool VkRtContext::ensure_descriptor_layouts_and_pool() {
         return true;
     };
 
-    // Pass 0: shaders/rt/rt_lighting.comp (set 0 bindings 0..13, 0B push constants).
-    const std::array<VkDescriptorSetLayoutBinding, 14> lighting_bindings = {{
+    // Pass 0: shaders/rt/rt_lighting.comp (set 0 bindings 0..14, 0B push constants).
+    const std::array<VkDescriptorSetLayoutBinding, 15> lighting_bindings = {{
         make_binding(0u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
         make_binding(1u, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR),
         make_binding(2u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
@@ -137,7 +137,8 @@ bool VkRtContext::ensure_descriptor_layouts_and_pool() {
         make_binding(10u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
         make_binding(11u, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
         make_binding(12u, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
-        make_binding(13u, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+        make_binding(13u, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+        make_binding(14u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
     }};
 
     // Pass 1: shaders/rt/rt_svgf_temporal.comp (set 0 bindings 0..15, 0B push constants).
@@ -213,7 +214,7 @@ bool VkRtContext::ensure_descriptor_layouts_and_pool() {
     const std::array<VkDescriptorPoolSize, 5> pool_sizes = {{
         {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, kMaxFramesInFlight * 1u},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, total_sets},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxFramesInFlight * (2u + 1u)},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxFramesInFlight * (3u + 1u)},
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
          kMaxFramesInFlight * (7u + (kRtSvgfHistoryCount * 12u) + (atrous_sets_per_slot * 6u) + 12u)},
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
@@ -397,6 +398,19 @@ void VkRtContext::refresh_lighting_descriptor_set(u32 frame_slot) {
     const VkDescriptorBufferInfo ubo_info{frame_ubo_[slot].buffer, 0u, sizeof(VkRtFrameUniforms)};
     const VkDescriptorBufferInfo light_info{light_ssbo_[slot].buffer, 0u, VK_WHOLE_SIZE};
     const VkDescriptorBufferInfo mat_info{material_ssbo_.buffer, 0u, VK_WHOLE_SIZE};
+    const bool has_tri_surfaces_buf = (tri_surfaces_ssbo_.buffer != VK_NULL_HANDLE);
+    const VkDeviceSize desired_tri_surf_bytes = !tri_surfaces_cpu_.empty()
+        ? (static_cast<VkDeviceSize>(tri_surfaces_cpu_.size()) * sizeof(RtTriangleSurface))
+        : static_cast<VkDeviceSize>(sizeof(RtTriangleSurface));
+    const VkDescriptorBufferInfo tri_surf_info{
+        has_tri_surfaces_buf ? tri_surfaces_ssbo_.buffer : material_ssbo_.buffer,
+        0u,
+        has_tri_surfaces_buf
+            ? std::min<VkDeviceSize>(
+                  desired_tri_surf_bytes,
+                  std::max<VkDeviceSize>(tri_surfaces_ssbo_.capacity, sizeof(RtTriangleSurface)))
+            : VK_WHOLE_SIZE
+    };
 
     const std::array<VkDescriptorImageInfo, 10> img_infos = {{
         make_sampled_image_info(samp, targets_.depth_hw),              // binding 4
@@ -411,7 +425,7 @@ void VkRtContext::refresh_lighting_descriptor_set(u32 frame_slot) {
         make_storage_image_info(targets_.specular_hit_distance)        // binding 13
     }};
 
-    const std::array<VkWriteDescriptorSet, 14> writes = {{
+    const std::array<VkWriteDescriptorSet, 15> writes = {{
         make_buffer_write(dst_set, 0u, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &ubo_info),
         tlas_desc,
         make_buffer_write(dst_set, 2u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &light_info),
@@ -425,7 +439,8 @@ void VkRtContext::refresh_lighting_descriptor_set(u32 frame_slot) {
         make_image_write(dst_set, 10u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &img_infos[6]),
         make_image_write(dst_set, 11u, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &img_infos[7]),
         make_image_write(dst_set, 12u, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &img_infos[8]),
-        make_image_write(dst_set, 13u, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &img_infos[9])
+        make_image_write(dst_set, 13u, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &img_infos[9]),
+        make_buffer_write(dst_set, 14u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &tri_surf_info)
     }};
 
     vkUpdateDescriptorSets(device_, static_cast<u32>(writes.size()), writes.data(), 0u, nullptr);

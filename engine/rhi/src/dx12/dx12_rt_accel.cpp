@@ -172,6 +172,11 @@ void Dx12RtContext::shutdown() {
     materials_gpu_.Reset();
     materials_bytes_ = 0u;
     materials_gpu_ready_ = false;
+    tri_surfaces_staging_.Reset();
+    tri_surfaces_gpu_.Reset();
+    tri_surfaces_bytes_ = 0u;
+    tri_surface_count_ = 0u;
+    tri_surfaces_gpu_ready_ = false;
     static_ib_staging_.Reset();
     static_ib_gpu_.Reset();
     static_ib_bytes_ = 0u;
@@ -348,6 +353,20 @@ bool Dx12RtContext::ensure_default_fallback_buffers() {
         materials_bytes_ = sizeof(RtMaterialData);
         materials_gpu_ready_ = false;
     }
+    if (!tri_surfaces_staging_) {
+        void* ptr = nullptr;
+        if (!create_upload_buffer(sizeof(RtTriangleSurface), tri_surfaces_staging_, &ptr)) {
+            return false;
+        }
+        const RtTriangleSurface def{0u, 0xFFB8B8B8u, 0u, 0u};
+        std::memcpy(ptr, &def, sizeof(RtTriangleSurface));
+        tri_surfaces_staging_->Unmap(0u, nullptr);
+        tri_surfaces_bytes_ = sizeof(RtTriangleSurface);
+        tri_surfaces_gpu_ready_ = false;
+        if (heaps_ready_) {
+            update_tri_surfaces_srv();
+        }
+    }
     for (u32 i = 0u; i < kRtMaxFramesInFlight; ++i) {
         if (!ensure_frame_lights_buffer(i, 1u)) {
             return false;
@@ -518,6 +537,22 @@ bool Dx12RtContext::upload_world_scene(
         return false;
     }
 
+    tri_surface_count_ = static_cast<u32>(scene.static_triangle_surfaces.size());
+    tri_surfaces_gpu_ready_ = false;
+    const RtTriangleSurface fallback_tri_surf{0u, 0xFFB8B8B8u, 0u, 0u};
+    const void* tri_surf_src = scene.static_triangle_surfaces.empty()
+        ? static_cast<const void*>(&fallback_tri_surf)
+        : scene.static_triangle_surfaces.data();
+    const UINT64 tri_surf_bytes =
+        static_cast<UINT64>(std::max<u32>(tri_surface_count_, 1u)) * sizeof(RtTriangleSurface);
+    if (!stage_static_buf(
+            tri_surf_src, tri_surf_bytes, tri_surfaces_staging_, tri_surfaces_gpu_, tri_surfaces_bytes_)) {
+        return false;
+    }
+    if (heaps_ready_) {
+        update_tri_surfaces_srv();
+    }
+
     if (!stage_static_buf(
             scene.static_world_indices.data(),
             static_cast<UINT64>(scene.static_world_indices.size()) * sizeof(u32),
@@ -642,7 +677,7 @@ void Dx12RtContext::record_accel_builds(
 
     // 1. Copy staged static buffers into fast DEFAULT VRAM
     if (static_buffers_copy_pending_) {
-        std::array<D3D12_RESOURCE_BARRIER, 3> post_copy{};
+        std::array<D3D12_RESOURCE_BARRIER, 4> post_copy{};
         UINT cnt = 0u;
         auto copy_one = [&](ID3D12Resource* src, ID3D12Resource* dst, UINT64 bytes, D3D12_RESOURCE_STATES after) {
             if (src != nullptr && dst != nullptr && bytes > 0u) {
@@ -653,6 +688,14 @@ void Dx12RtContext::record_accel_builds(
         copy_one(materials_staging_.Get(), materials_gpu_.Get(), materials_bytes_,
                  D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         if (materials_gpu_ && materials_bytes_ > 0u) materials_gpu_ready_ = true;
+        copy_one(tri_surfaces_staging_.Get(), tri_surfaces_gpu_.Get(), tri_surfaces_bytes_,
+                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        if (tri_surfaces_gpu_ && tri_surfaces_bytes_ > 0u) {
+            tri_surfaces_gpu_ready_ = true;
+            if (heaps_ready_) {
+                update_tri_surfaces_srv();
+            }
+        }
         copy_one(static_ib_staging_.Get(), static_ib_gpu_.Get(), static_ib_bytes_,
                  D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         copy_one(dyn_submodel_ib_staging_.Get(), dyn_submodel_ib_gpu_.Get(), dyn_submodel_ib_bytes_,
