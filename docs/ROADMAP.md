@@ -15,7 +15,14 @@ This roadmap defines the forward-looking scope, tracked GitHub issues, and accep
 
 ## 1. Active & Upcoming Releases
 
-### `v0.11.0` — Playable Half-Life 1 Campaign *(Active Milestone)*
+### `v0.11.0` — Modern Visual Enhancements & Upscalers (DLSS / FSR)
+**Goal:** Deliver optional modern visual upgrades and cross-vendor upscalingand flags while keeping default classic GoldSrc rendering authentic and fast.
+
+- **Deliverables:**
+  - **Cross-Vendor Upscaling & AA:** Optional DLSS Super Resolution and open-source AMD FSR / CAS sharpening built on the pre-UI offscreen + depth motion-vector pipeline.
+  - **Optional Enhanced Visual Mode:** Dynamic flashlight shadow mapping, optional PBR material overrides (`*_norm.png`, `*_rough.png`, `*_metal.png`), and MSAA.
+
+### `v0.12.0` — Playable Half-Life 1 Campaign *(Active Milestone)*
 **Goal:** Playable end-to-end Half-Life 1 singleplayer campaign (`c0a0`–`c5a1`) built on the shared `gsr_ai` core, with reliable scripted sequences, chapter transitions, and authentic progression.
 
 - **Tracked Early-Chapter Fixes:**
@@ -27,13 +34,7 @@ This roadmap defines the forward-looking scope, tracked GitHub issues, and accep
 
 ---
 
-### `v0.12.0` — Modern Visual Enhancements, Upscalers (DLSS / FSR) & Android Handheld Polish
-**Goal:** Deliver optional modern visual upgrades, cross-vendor upscaling, and flagship Android handheld ergonomics while keeping default classic GoldSrc rendering authentic and fast.
 
-- **Deliverables:**
-  - **Cross-Vendor Upscaling & AA:** Optional DLSS Super Resolution and open-source AMD FSR / CAS sharpening built on the pre-UI offscreen + depth motion-vector pipeline.
-  - **Optional Enhanced Visual Mode:** Dynamic flashlight shadow mapping, optional PBR material overrides (`*_norm.png`, `*_rough.png`, `*_metal.png`), and MSAA.
-  - **Android Handheld & Controller Polish:** Android Frame Pacing (**Swappy**) for locked 60/90/120 Hz displays, expanded Touch HUD Layout presets, and full DualSense / Xbox / Backbone haptics + gyro aiming.
 
 ---
 
