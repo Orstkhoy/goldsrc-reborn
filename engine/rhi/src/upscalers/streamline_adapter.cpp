@@ -40,12 +40,12 @@ namespace sl_abi {
 using Feature = uint32_t;
 using BufferType = uint32_t;
 
-constexpr uint64_t kSDKVersion = 2ULL;
-constexpr size_t kStructVersion1 = 1u, kStructVersion2 = 2u, kStructVersion3 = 3u;
+constexpr uint64_t kSDKVersion = (2ULL << 48u) | (14ULL << 32u) | (16ULL << 16u) | 0xfedcULL;
+constexpr size_t kStructVersion1 = 1u, kStructVersion2 = 2u, kStructVersion3 = 3u, kStructVersion5 = 5u;
 constexpr uint32_t kInvalidUint = 0xFFFFFFFFu;
 
-constexpr Feature kFeatureDLSS = 0u, kFeatureReflex = 3u;
-constexpr Feature kFeatureDLSS_G = 1000u, kFeatureDLSS_RR = 1002u, kFeatureDLSS_NR = 1004u;
+constexpr Feature kFeatureDLSS = 0u, kFeatureReflex = 3u, kFeaturePCL = 4u;
+constexpr Feature kFeatureDLSS_G = 1000u, kFeatureDLSS_RR = 1001u, kFeatureDLSS_NR = 1004u;
 
 constexpr BufferType kBufferTypeDepth = 0u, kBufferTypeMotionVectors = 1u, kBufferTypeHUDLessColor = 2u;
 constexpr BufferType kBufferTypeScalingInputColor = 3u, kBufferTypeScalingOutputColor = 4u;
@@ -74,7 +74,8 @@ constexpr uint64_t eDisableCLStateTracking       = 1ULL << 0u;
 constexpr uint64_t eUseManualHooking             = 1ULL << 2u;
 constexpr uint64_t eAllowOTA                     = 1ULL << 3u;
 constexpr uint64_t eLoadDownloadedPlugins        = 1ULL << 5u;
-constexpr uint64_t eUseFrameBasedResourceTagging = 1ULL << 6u;
+constexpr uint64_t eUseFrameBasedResourceTagging = 1ULL << 7u;
+constexpr uint64_t eDisableDebugText             = 1ULL << 8u;
 } // namespace PrefFlags
 
 struct StructType { uint32_t data1 = 0u; uint16_t data2 = 0u, data3 = 0u; uint8_t data4[8]{}; };
@@ -95,19 +96,21 @@ struct Version { uint32_t major = 0u, minor = 0u, build = 0u; };
 
 using PfnLogMessageCallback = void (*)(LogType type, const char* msg);
 
-struct Preferences {
+struct Preferences : BaseStructure {
+    static constexpr StructType kType{0x1ca10965u, 0xbf8eu, 0x432bu, {0x8du, 0xa1u, 0x67u, 0x16u, 0xd8u, 0x79u, 0xfbu, 0x14u}};
+    Preferences() : BaseStructure(kType, kStructVersion1) {}
     bool showConsole = false;
     LogLevel logLevel = LogLevel::eDefault;
     const wchar_t* const* pathsToPlugins = nullptr;
     uint32_t numPathsToPlugins = 0u;
     const wchar_t* pathToLogsAndData = nullptr;
-    PfnLogMessageCallback logMessageCallback = nullptr;
-    uint64_t flags = 0ULL;
-    uint32_t applicationId = 0u;
-    const Feature* featuresToLoad = nullptr;
-    uint32_t numFeaturesToLoad = 0u;
     void* allocateCallback = nullptr;
     void* releaseCallback = nullptr;
+    PfnLogMessageCallback logMessageCallback = nullptr;
+    uint64_t flags = 0ULL;
+    const Feature* featuresToLoad = nullptr;
+    uint32_t numFeaturesToLoad = 0u;
+    uint32_t applicationId = 0u;
     EngineType engine = EngineType::eCustom;
     const char* engineVersion = nullptr;
     const char* projectId = nullptr;
@@ -115,11 +118,11 @@ struct Preferences {
 };
 
 struct AdapterInfo : BaseStructure {
-    static constexpr StructType kType{0x6d5b51f0u, 0x076bu, 0x486du, {0x99u, 0x95u, 0x5au, 0x56u, 0x10u, 0x43u, 0xf5u, 0xc1u}};
+    static constexpr StructType kType{0x0677315fu, 0xa746u, 0x4492u, {0x9fu, 0x42u, 0xcbu, 0x61u, 0x42u, 0xc9u, 0xc3u, 0xd4u}};
     AdapterInfo() : BaseStructure(kType, kStructVersion1) {}
     uint8_t* deviceLUID = nullptr;
-    uint32_t deviceLUIDSizeInBytes = 0u, vkPhysicalDevice = 0u;
-    void* reserved = nullptr;
+    uint32_t deviceLUIDSizeInBytes = 0u;
+    void* vkPhysicalDevice = nullptr;
 };
 
 struct VulkanInfo : BaseStructure {
@@ -216,12 +219,17 @@ struct DLSSDOptions : BaseStructure {
 };
 
 struct DLSSGOptions : BaseStructure {
-    static constexpr StructType kType{0xfac5f1cbu, 0x2a80u, 0x4f36u, {0x9au, 0x15u, 0x2au, 0x76u, 0x1cu, 0x89u, 0x4cu, 0xa8u}};
-    DLSSGOptions() : BaseStructure(kType, kStructVersion2) {}
+    static constexpr StructType kType{0xfac5f1cbu, 0x2dfdu, 0x4f36u, {0xa1u, 0xe6u, 0x3au, 0x9eu, 0x86u, 0x52u, 0x56u, 0xc5u}};
+    DLSSGOptions() : BaseStructure(kType, kStructVersion5) {}
     DLSSGMode mode = DLSSGMode::eOff;
     uint32_t numFramesToGenerate = 1u, flags = 0u, dynamicResWidth = 0u, dynamicResHeight = 0u, numBackBuffers = 0u;
     uint32_t mvecDepthWidth = 0u, mvecDepthHeight = 0u, colorWidth = 0u, colorHeight = 0u;
     uint32_t colorBufferFormat = 0u, mvecBufferFormat = 0u, depthBufferFormat = 0u, hudLessBufferFormat = 0u, uiBufferFormat = 0u;
+    const void* onErrorCallback = nullptr;
+    uint8_t reserved15 = 0u;
+    uint32_t queueParallelismMode = 0u;
+    uint8_t enableUserInterfaceRecomposition = 0u;
+    float dynamicTargetFrameRate = 0.0f;
 };
 
 struct ReflexOptions : BaseStructure {
@@ -233,6 +241,16 @@ struct ReflexOptions : BaseStructure {
     uint16_t virtualKey = 0u;
     uint32_t idThread = 0u;
 };
+
+static_assert(sizeof(BaseStructure) == 32u, "sl::BaseStructure must be 32 bytes");
+static_assert(sizeof(Preferences) == 144u, "sl::Preferences must match Streamline 2.14.16 (144 bytes)");
+static_assert(sizeof(ViewportHandle) == 40u, "sl::ViewportHandle must be 40 bytes");
+static_assert(sizeof(AdapterInfo) == 56u, "sl::AdapterInfo must be 56 bytes");
+static_assert(sizeof(Resource) == 112u, "sl::Resource must be 112 bytes");
+static_assert(sizeof(ResourceTag) == 64u, "sl::ResourceTag must be 64 bytes");
+static_assert(sizeof(Constants) == 456u, "sl::Constants must be 456 bytes");
+static_assert(sizeof(DLSSGOptions) == 120u, "sl::DLSSGOptions v5 must be 120 bytes");
+static_assert(sizeof(ReflexOptions) == 48u, "sl::ReflexOptions must be 48 bytes");
 
 struct DLSSNROptions : BaseStructure {
     static constexpr StructType kType{0x72d18e4au, 0x39b2u, 0x4d5bu, {0x9eu, 0x14u, 0x61u, 0x8au, 0xc3u, 0x27u, 0x50u, 0xb9u}};
@@ -300,6 +318,51 @@ struct DllFileVersion { u16 major = 0u, minor = 0u, patch = 0u, build = 0u; };
     return (len > 0u && len < MAX_PATH) ? std::filesystem::path(buf).parent_path() : std::filesystem::current_path();
 }
 
+[[nodiscard]] std::optional<std::filesystem::path> get_env_path_w(const wchar_t* name) {
+    wchar_t buf[32768]{};
+    const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+    if (len == 0u || len >= std::size(buf)) return std::nullopt;
+    return std::filesystem::path(std::wstring(buf, len));
+}
+
+[[nodiscard]] std::vector<std::filesystem::path> collect_streamline_search_dirs() {
+    std::vector<std::filesystem::path> dirs;
+    auto push_unique = [&](const std::filesystem::path& p) {
+        if (p.empty()) return;
+        std::error_code ec;
+        if (!std::filesystem::exists(p, ec)) return;
+        for (const auto& existing : dirs) {
+            if (existing == p) return;
+        }
+        dirs.push_back(p);
+    };
+
+    // 1. Explicit env overrides (GoldSrc Reborn + Victory interoperability)
+    for (const wchar_t* var : {L"GSR_STREAMLINE_DIR", L"GSR_DLSS_PATH", L"VICTORY_STREAMLINE_DIR", L"VICTORY_DLSS_PATH"}) {
+        if (auto p = get_env_path_w(var)) push_unique(*p);
+    }
+
+    // 2. Executable-local folders
+    const auto exe_dir = get_executable_dir();
+    push_unique(exe_dir / L"streamline");
+    push_unique(exe_dir / L"nvidia-sdk" / L"Streamline" / L"bin" / L"x64");
+    push_unique(exe_dir / L"dlss");
+    push_unique(exe_dir);
+
+    // 3. Managed per-user runtime cache (%LOCALAPPDATA%\GoldSrcReborn\... and optional %LOCALAPPDATA%\victory\...)
+    if (auto custom_home = get_env_path_w(L"GSR_RUNTIME_HOME")) {
+        push_unique(*custom_home / L"nvidia-sdk" / L"Streamline" / L"bin" / L"x64");
+        push_unique(*custom_home / L"nvidia-sdk");
+    }
+    if (auto local_app = get_env_path_w(L"LOCALAPPDATA")) {
+        push_unique(*local_app / L"GoldSrcReborn" / L"nvidia-sdk" / L"Streamline" / L"bin" / L"x64");
+        push_unique(*local_app / L"GoldSrcReborn" / L"nvidia-sdk");
+        push_unique(*local_app / L"victory" / L"nvidia-sdk" / L"Streamline" / L"bin" / L"x64");
+        push_unique(*local_app / L"victory" / L"nvidia-sdk");
+    }
+    return dirs;
+}
+
 [[nodiscard]] std::optional<std::filesystem::path> find_file_in_dirs(
     const std::vector<std::filesystem::path>& dirs, const wchar_t* filename
 ) {
@@ -350,8 +413,6 @@ void sl_log_callback(sl_abi::LogType type, const char* msg) {
     }
     if (type == sl_abi::LogType::eError || type == sl_abi::LogType::eWarn) {
         core::log_warn("RHI/Streamline", text);
-    } else {
-        core::log_info("RHI/Streamline", text);
     }
 }
 
@@ -385,21 +446,18 @@ bool StreamlineAdapter::load_and_init_core(BackendType backend) {
     g_sl_dlssnr_sig_failed.store(false, std::memory_order_relaxed);
     eval_fail_log_count_ = 0u;
 
-    const auto exe_dir = get_executable_dir();
-    const auto sl_subdir = exe_dir / L"streamline";
-    const std::array<std::filesystem::path, 2> candidates = {
-        sl_subdir / L"sl.interposer.dll", exe_dir / L"sl.interposer.dll"
-    };
+    const auto candidate_dirs = collect_streamline_search_dirs();
 
     HMODULE mod = nullptr;
     std::filesystem::path primary_dir;
-    for (const auto& candidate : candidates) {
+    for (const auto& dir : candidate_dirs) {
+        const auto candidate = dir / L"sl.interposer.dll";
         std::error_code ec;
         if (!std::filesystem::exists(candidate, ec)) continue;
         mod = LoadLibraryExW(candidate.c_str(), nullptr,
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         if (mod == nullptr) mod = LoadLibraryW(candidate.c_str());
-        if (mod != nullptr) { primary_dir = candidate.parent_path(); break; }
+        if (mod != nullptr) { primary_dir = dir; break; }
     }
     if (mod == nullptr) {
         caps_.status_label = "ADD STREAMLINE DLLS";
@@ -435,9 +493,8 @@ bool StreamlineAdapter::load_and_init_core(BackendType backend) {
     }
 
     std::vector<std::filesystem::path> search_dirs = {primary_dir};
-    if (const auto alt = (primary_dir == sl_subdir) ? exe_dir : sl_subdir; alt != primary_dir) {
-        std::error_code ec;
-        if (std::filesystem::exists(alt, ec)) search_dirs.push_back(alt);
+    for (const auto& dir : candidate_dirs) {
+        if (dir != primary_dir) search_dirs.push_back(dir);
     }
 
     const auto sl_common_path = find_file_in_dirs(search_dirs, L"sl.common.dll");
@@ -474,7 +531,7 @@ bool StreamlineAdapter::load_and_init_core(BackendType backend) {
     for (const auto& w : dirs_w) plugin_paths.push_back(w.c_str());
 
     std::vector<sl_abi::Feature> features = {
-        sl_abi::kFeatureDLSS_RR, sl_abi::kFeatureDLSS, sl_abi::kFeatureDLSS_G, sl_abi::kFeatureReflex
+        sl_abi::kFeatureDLSS_RR, sl_abi::kFeatureDLSS, sl_abi::kFeatureDLSS_G, sl_abi::kFeatureReflex, sl_abi::kFeaturePCL
     };
     if (backend == BackendType::DirectX12 && has_dlss_nr_plugin_) {
         features.push_back(sl_abi::kFeatureDLSS_NR);
@@ -486,7 +543,7 @@ bool StreamlineAdapter::load_and_init_core(BackendType backend) {
     pref.numPathsToPlugins = static_cast<uint32_t>(plugin_paths.size());
     pref.logMessageCallback = &sl_log_callback;
     pref.flags = sl_abi::PrefFlags::eDisableCLStateTracking | sl_abi::PrefFlags::eUseManualHooking |
-                 sl_abi::PrefFlags::eAllowOTA | sl_abi::PrefFlags::eLoadDownloadedPlugins |
+                 sl_abi::PrefFlags::eDisableDebugText |
                  (use_frame_based_tagging_ ? sl_abi::PrefFlags::eUseFrameBasedResourceTagging : 0ULL);
     pref.featuresToLoad = features.data();
     pref.numFeaturesToLoad = static_cast<uint32_t>(features.size());
@@ -511,7 +568,11 @@ bool StreamlineAdapter::load_and_init_core(BackendType backend) {
     return true;
 }
 
-void StreamlineAdapter::probe_supported_features(const void* adapter_luid_8bytes, u32 vendor_id) {
+void StreamlineAdapter::probe_supported_features(
+    const void* adapter_luid_8bytes,
+    u32 vendor_id,
+    void* vk_physical_device
+) {
     caps_.ray_reconstruction = caps_.super_resolution = caps_.frame_generation = false;
     caps_.low_latency = caps_.neural_rendering = false;
 
@@ -522,6 +583,7 @@ void StreamlineAdapter::probe_supported_features(const void* adapter_luid_8bytes
         sl_adapter.deviceLUID = luid_copy;
         sl_adapter.deviceLUIDSizeInBytes = static_cast<uint32_t>(sizeof(luid_copy));
     }
+    sl_adapter.vkPhysicalDevice = vk_physical_device;
 
     auto p_sup = reinterpret_cast<sl_abi::PfnSlIsFeatureSupported>(fn_is_feature_supported_);
     auto p_fn = reinterpret_cast<sl_abi::PfnSlGetFeatureFunction>(fn_get_feature_function_);
@@ -605,7 +667,7 @@ bool StreamlineAdapter::attach_vulkan_device(const StreamlineVulkanBindings& b, 
         caps_.status_label = "VULKAN BIND FAILED";
         return false;
     }
-    probe_supported_features(adapter_luid, 0u);
+    probe_supported_features(adapter_luid, 0u, b.physical_device);
     return caps_.ray_reconstruction || caps_.super_resolution || caps_.frame_generation || caps_.low_latency;
 }
 

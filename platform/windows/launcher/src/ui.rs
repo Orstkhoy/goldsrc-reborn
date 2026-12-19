@@ -1,6 +1,7 @@
 use crate::ai_studio::AiStudioPanel;
 use crate::ffi::{self, LaunchOptions};
 use crate::profile::{BotProfileConfig, FavoriteServer, LauncherProfile};
+use crate::sdks::{self, RuntimeDllStatus};
 use crate::server_browser::{self, ServerEntry};
 use crate::steam_discovery::{self, DiscoveredMod};
 use crate::theme;
@@ -33,6 +34,20 @@ struct EngineTaskResult {
     log_tail: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RuntimeFetchKind {
+    All,
+    Nvidia,
+    AmdFsr,
+    Agility,
+}
+
+struct RuntimeFetchResult {
+    label: &'static str,
+    outcome: Result<String, String>,
+    status: RuntimeDllStatus,
+}
+
 pub struct LauncherApp {
     profile: LauncherProfile,
     ffi_version: String,
@@ -47,6 +62,9 @@ pub struct LauncherApp {
     last_exit_code: Option<i32>,
     engine_rx: Option<Receiver<EngineTaskResult>>,
     browser_rx: Option<Receiver<Vec<ServerEntry>>>,
+    runtime_rx: Option<Receiver<RuntimeFetchResult>>,
+    runtime_status: RuntimeDllStatus,
+    runtime_last_log: String,
     ai_studio: AiStudioPanel,
 }
 
@@ -62,6 +80,7 @@ impl LauncherApp {
         }
 
         let ffi_version = ffi::ffi_version();
+        let runtime_status = sdks::auto_wire_runtime_paths();
         let mut app = Self {
             profile,
             ffi_version,
@@ -80,6 +99,9 @@ impl LauncherApp {
             last_exit_code: None,
             engine_rx: None,
             browser_rx: None,
+            runtime_rx: None,
+            runtime_status,
+            runtime_last_log: String::new(),
             ai_studio: AiStudioPanel::new(),
         };
 
@@ -321,7 +343,9 @@ impl LauncherApp {
 
         let ctx_clone = ctx.clone();
         let base_path = opts.base_path.clone();
+        let auto_fetch = self.profile.rt.auto_fetch_runtimes && kind == EngineTaskKind::DesktopLaunch;
         thread::spawn(move || {
+            sdks::ensure_for_play(auto_fetch);
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match kind {
                 EngineTaskKind::DesktopLaunch => ffi::launch_desktop(&opts),
                 EngineTaskKind::HeadlessSmoke => ffi::run_headless_smoke(&opts.rhi_backend),
@@ -336,6 +360,39 @@ impl LauncherApp {
                 exit_code,
                 error_message,
                 log_tail,
+            });
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn spawn_runtime_fetch(&mut self, ctx: &egui::Context, kind: RuntimeFetchKind) {
+        if self.runtime_rx.is_some() {
+            self.set_status("Runtime DLL download is already running", true);
+            return;
+        }
+        let label = match kind {
+            RuntimeFetchKind::All => "All Runtimes (NVIDIA + AMD FSR 2.4 + D3D12 Agility)",
+            RuntimeFetchKind::Nvidia => "NVIDIA Streamline 2.14.16 (DLSS + RR + FG + Reflex)",
+            RuntimeFetchKind::AmdFsr => "AMD FidelityFX 2.4.0 (FSR 4/3 + FG + Ray Regen + VK)",
+            RuntimeFetchKind::Agility => "Microsoft DirectX 12 Agility SDK 1.620.2",
+        };
+        let (tx, rx) = mpsc::channel();
+        self.runtime_rx = Some(rx);
+        self.set_status(format!("Downloading & verifying {label}..."), false);
+
+        let ctx_clone = ctx.clone();
+        thread::spawn(move || {
+            let outcome = match kind {
+                RuntimeFetchKind::All => sdks::get_all_runtimes(true),
+                RuntimeFetchKind::Nvidia => sdks::get_dlss(true),
+                RuntimeFetchKind::AmdFsr => sdks::get_fsr(true),
+                RuntimeFetchKind::Agility => sdks::get_d3d12(true),
+            };
+            let status = sdks::auto_wire_runtime_paths();
+            let _ = tx.send(RuntimeFetchResult {
+                label,
+                outcome,
+                status,
             });
             ctx_clone.request_repaint();
         });
@@ -397,6 +454,23 @@ impl LauncherApp {
                 let count = servers.len();
                 self.servers = servers;
                 self.set_status(format!("Server browser updated ({count} server(s))"), false);
+            }
+        }
+
+        if let Some(rx) = &self.runtime_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.runtime_rx = None;
+                self.runtime_status = res.status;
+                match res.outcome {
+                    Ok(log) => {
+                        self.runtime_last_log = log;
+                        self.set_status(format!("Verified & installed {}", res.label), false);
+                    }
+                    Err(err) => {
+                        self.runtime_last_log = err.clone();
+                        self.set_status(format!("Runtime download failed: {err}"), true);
+                    }
+                }
             }
         }
     }
@@ -1233,7 +1307,105 @@ impl LauncherApp {
                         "Auto-load TrueColor 4x HD texture packs (r_hd_textures)",
                     );
                     ui.end_row();
+
+                    ui.label("Auto-Fetch Runtimes:");
+                    ui.checkbox(
+                        &mut self.profile.rt.auto_fetch_runtimes,
+                        "Automatically fetch missing official NVIDIA/AMD/D3D12 DLLs on Play",
+                    );
+                    ui.end_row();
                 });
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.label(RichText::new("Vendor Runtime DLLs (Signed Official Sources, Outside Git)").strong());
+            ui.label(
+                RichText::new(format!(
+                    "Cache root: {} (Authenticode + SHA-256 verified)",
+                    sdks::runtime_home().display()
+                ))
+                .small()
+                .color(theme::TEXT_MUTED),
+            );
+            ui.add_space(6.0);
+
+            egui::Grid::new("runtime_dll_status_grid")
+                .num_columns(2)
+                .spacing([16.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("NVIDIA Streamline 2.14.16:");
+                    if let Some(dir) = &self.runtime_status.nvidia_streamline_dir {
+                        let extras = match (self.runtime_status.nvidia_has_rr, self.runtime_status.nvidia_has_fg) {
+                            (true, true) => "READY (DLSS SR + Ray Reconstruction + FG + Reflex)",
+                            (false, true) => "READY (DLSS SR + FG — click Get NVIDIA to add Ray Reconstruction)",
+                            _ => "READY (Streamline)",
+                        };
+                        theme::status_badge(ui, extras, theme::STATUS_OK).on_hover_text(dir.display().to_string());
+                    } else {
+                        theme::status_badge(ui, "NOT INSTALLED", theme::STATUS_WARN);
+                    }
+                    ui.end_row();
+
+                    ui.label("AMD FidelityFX 2.4.0:");
+                    if let Some(dir) = &self.runtime_status.amd_fsr_dir {
+                        let extras = match (self.runtime_status.amd_has_denoiser, self.runtime_status.amd_has_vk) {
+                            (true, true) => "READY (DX12 + Vulkan FSR 4/3 + FG + Ray Regen)",
+                            _ => "READY (Partial — click Get AMD FSR to add VK + Ray Regen)",
+                        };
+                        theme::status_badge(ui, extras, theme::STATUS_OK).on_hover_text(dir.display().to_string());
+                    } else {
+                        theme::status_badge(ui, "NOT INSTALLED", theme::STATUS_WARN);
+                    }
+                    ui.end_row();
+
+                    ui.label("Microsoft Agility SDK 1.620.2:");
+                    if let Some(dir) = &self.runtime_status.agility_dir {
+                        theme::status_badge(ui, "READY (D3D12Core.dll)", theme::STATUS_OK)
+                            .on_hover_text(dir.display().to_string());
+                    } else {
+                        theme::status_badge(ui, "NOT INSTALLED", theme::STATUS_WARN);
+                    }
+                    ui.end_row();
+                });
+
+            ui.add_space(8.0);
+            let fetch_busy = self.runtime_rx.is_some();
+            ui.add_enabled_ui(!fetch_busy && !is_busy, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if theme::accent_button(ui, "Get All Runtimes").clicked() {
+                        self.spawn_runtime_fetch(ctx, RuntimeFetchKind::All);
+                    }
+                    if ui.button("Get NVIDIA DLSS + RR").clicked() {
+                        self.spawn_runtime_fetch(ctx, RuntimeFetchKind::Nvidia);
+                    }
+                    if ui.button("Get AMD FSR 2.4").clicked() {
+                        self.spawn_runtime_fetch(ctx, RuntimeFetchKind::AmdFsr);
+                    }
+                    if ui.button("Get D3D12 Agility").clicked() {
+                        self.spawn_runtime_fetch(ctx, RuntimeFetchKind::Agility);
+                    }
+                    if ui.button("Refresh").clicked() {
+                        self.runtime_status = sdks::auto_wire_runtime_paths();
+                        self.set_status("Refreshed runtime DLL status", false);
+                    }
+                });
+            });
+
+            if !self.runtime_last_log.is_empty() {
+                ui.add_space(6.0);
+                let tail: String = self
+                    .runtime_last_log
+                    .lines()
+                    .rev()
+                    .take(4)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                ui.label(RichText::new(tail).monospace().small().color(theme::TEXT_MUTED));
+            }
         });
     }
 

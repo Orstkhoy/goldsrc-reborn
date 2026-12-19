@@ -43,6 +43,7 @@ pub struct RayTracingProfileConfig {
     pub reflex: String,
     pub rt_debug: u8,
     pub hd_textures: bool,
+    pub auto_fetch_runtimes: bool,
 }
 
 impl Default for RayTracingProfileConfig {
@@ -56,6 +57,7 @@ impl Default for RayTracingProfileConfig {
             reflex: "auto".to_string(),
             rt_debug: 0,
             hd_textures: true,
+            auto_fetch_runtimes: true,
         }
     }
 }

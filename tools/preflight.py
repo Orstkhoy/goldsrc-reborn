@@ -164,11 +164,12 @@ def check_rust_launcher(use_clippy: bool) -> tuple[bool, str]:
     if not cargo:
         return True, "Skipped (cargo not found on PATH)."
     manifest = str(REPO_ROOT / "platform" / "windows" / "launcher" / "Cargo.toml")
+    launcher_cwd = REPO_ROOT / "platform" / "windows" / "launcher"
     if use_clippy:
         cmd = [cargo, "clippy", "--manifest-path", manifest, "--", "-D", "warnings"]
     else:
         cmd = [cargo, "check", "--manifest-path", manifest]
-    rc, out = run_cmd(cmd)
+    rc, out = run_cmd(cmd, cwd=launcher_cwd)
     if rc != 0:
         return False, out.strip()
     return True, f"Rust launcher {'clippy -D warnings' if use_clippy else 'cargo check'} passed."

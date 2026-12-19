@@ -159,6 +159,45 @@ constexpr u32 kWindows11MinBuild = 22000u;
     return (len > 0u && len < MAX_PATH) ? std::filesystem::path(buf).parent_path() : std::filesystem::current_path();
 }
 
+[[nodiscard]] std::vector<std::filesystem::path> collect_fidelityfx_search_dirs() {
+    std::vector<std::filesystem::path> dirs;
+    auto push_unique = [&](const std::filesystem::path& p) {
+        if (p.empty()) return;
+        std::error_code ec;
+        if (!std::filesystem::exists(p, ec)) return;
+        for (const auto& existing : dirs) {
+            if (existing == p) return;
+        }
+        dirs.push_back(p);
+    };
+    auto env_path = [](const wchar_t* name) -> std::filesystem::path {
+        wchar_t buf[32768]{};
+        const DWORD len = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+        return (len > 0u && len < std::size(buf)) ? std::filesystem::path(std::wstring(buf, len)) : std::filesystem::path{};
+    };
+
+    // 1. Explicit env overrides (GoldSrc Reborn + Victory interoperability)
+    push_unique(env_path(L"GSR_FSR_PATH"));
+    push_unique(env_path(L"VICTORY_FSR_PATH"));
+
+    // 2. Executable-local folders
+    const auto exe_dir = get_executable_dir();
+    push_unique(exe_dir / L"amd-fidelityfx");
+    push_unique(exe_dir / L"fidelityfx");
+    push_unique(exe_dir / L"fsr");
+    push_unique(exe_dir);
+
+    // 3. Managed per-user runtime cache (%LOCALAPPDATA%\GoldSrcReborn\... and optional %LOCALAPPDATA%\victory\...)
+    if (const auto custom_home = env_path(L"GSR_RUNTIME_HOME"); !custom_home.empty()) {
+        push_unique(custom_home / L"amd-fidelityfx");
+    }
+    if (const auto local_app = env_path(L"LOCALAPPDATA"); !local_app.empty()) {
+        push_unique(local_app / L"GoldSrcReborn" / L"amd-fidelityfx");
+        push_unique(local_app / L"victory" / L"amd-fidelityfx");
+    }
+    return dirs;
+}
+
 [[nodiscard]] std::string to_lower_ascii(std::string_view sv) {
     std::string out;
     out.reserve(sv.size());
@@ -334,11 +373,10 @@ bool FidelityFxAdapter::initialize(BackendType backend, void* native_device, voi
     }
     is_amd_rdna4_ = detect_amd_rdna4(adapter_vendor_id_, adapter_device_id_, adapter_name_lower);
 
-    const auto exe_dir = get_executable_dir();
-    const std::array<std::filesystem::path, 2> dirs = {exe_dir / L"fidelityfx", exe_dir};
+    const auto dirs = collect_fidelityfx_search_dirs();
     const std::array<const wchar_t*, 2> dlls = (backend == BackendType::DirectX12)
         ? std::array<const wchar_t*, 2>{L"amd_fidelityfx_loader_dx12.dll", L"amd_fidelityfx_dx12.dll"}
-        : std::array<const wchar_t*, 2>{L"amd_fidelityfx_vk.dll", L"amd_fidelityfx_loader_vk.dll"};
+        : std::array<const wchar_t*, 2>{L"amd_fidelityfx_loader_vk.dll", L"amd_fidelityfx_vk.dll"};
 
     HMODULE mod = nullptr;
     for (const wchar_t* dll : dlls) {

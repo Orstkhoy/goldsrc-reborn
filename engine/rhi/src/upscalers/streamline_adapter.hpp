@@ -94,7 +94,7 @@ public:
 
 private:
     bool load_and_init_core(BackendType backend);
-    void probe_supported_features(const void* adapter_luid_8bytes, u32 vendor_id);
+    void probe_supported_features(const void* adapter_luid_8bytes, u32 vendor_id, void* vk_physical_device = nullptr);
     void reset_function_pointers() noexcept;
 
     AdapterCapabilities caps_{};
