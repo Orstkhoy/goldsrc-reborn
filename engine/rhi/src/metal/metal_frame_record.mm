@@ -638,6 +638,9 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
         [cmd_buf presentDrawable:drawable];
         [cmd_buf commit];
 
+        if (temporal_reset_pending_) {
+            temporal_reset_pending_ = false;
+        }
         last_frame_stats_ = stats;
         return true;
     }

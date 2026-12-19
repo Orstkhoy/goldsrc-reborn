@@ -110,6 +110,9 @@ bool VulkanDevice::render_demo_frame(const FrameInput& input) {
         return false;
     }
 
+    if (temporal_reset_pending_) {
+        temporal_reset_pending_ = false;
+    }
     current_frame_ = (current_frame_ + 1) % kMaxFramesInFlight;
     return true;
 }

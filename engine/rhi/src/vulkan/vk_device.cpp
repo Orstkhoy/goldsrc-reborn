@@ -154,6 +154,36 @@ void VulkanDevice::resize(u32 width, u32 height) {
     requested_width_ = width;
     requested_height_ = height;
     needs_recreate_ = true;
+    temporal_reset_pending_ = true;
+}
+
+void VulkanDevice::set_ray_tracing_config(const RayTracingConfig& cfg) {
+    if (rt_config_.mode != cfg.mode ||
+        rt_config_.debug_view != cfg.debug_view ||
+        rt_config_.denoiser != cfg.denoiser ||
+        rt_config_.upscaler != cfg.upscaler ||
+        rt_config_.upscaler_quality != cfg.upscaler_quality ||
+        rt_config_.frame_gen != cfg.frame_gen) {
+        temporal_reset_pending_ = true;
+    }
+    rt_config_ = cfg;
+}
+
+RayTracingStatus VulkanDevice::ray_tracing_status() const noexcept {
+    // PR 1 foundation: Vulkan 1.2+ RT capability probe active; Vulkan RayQuery passes arrive in PR 5.
+    return build_ray_tracing_status(
+        rt_config_,
+        info_.rt_caps,
+        {display_extent_.width, display_extent_.height},
+        false,
+        info_.rt_caps.inline_ray_query_supported
+            ? "VK RAYQUERY READY (PR5)"
+            : "REQUIRES VULKAN 1.2 RAYQUERY"
+    );
+}
+
+void VulkanDevice::request_temporal_reset() noexcept {
+    temporal_reset_pending_ = true;
 }
 
 void VulkanDevice::wait_idle() {
@@ -314,9 +344,15 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
             }
         }
     }
-    app_info.apiVersion = (loader_api_version >= VK_API_VERSION_1_1)
-        ? VK_API_VERSION_1_1
-        : VK_API_VERSION_1_0;
+    if (loader_api_version >= VK_API_VERSION_1_3) {
+        app_info.apiVersion = VK_API_VERSION_1_3;
+    } else if (loader_api_version >= VK_API_VERSION_1_2) {
+        app_info.apiVersion = VK_API_VERSION_1_2;
+    } else if (loader_api_version >= VK_API_VERSION_1_1) {
+        app_info.apiVersion = VK_API_VERSION_1_1;
+    } else {
+        app_info.apiVersion = VK_API_VERSION_1_0;
+    }
 
     std::vector<const char*> enabled_layers;
     if (desc.enable_validation && has_instance_layer("VK_LAYER_KHRONOS_validation")) {
@@ -461,11 +497,63 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
     info.tile_based_gpu = desc.prefer_mobile_tile_optimizations || is_tile_based_vendor(props.vendorID);
     info.dynamic_rendering_supported = false;
 
+    // Non-invasive Vulkan 1.2+ inline RayQuery capability probe (safe on Android 8.0 Vulkan 1.0 drivers).
+    info.rt_caps.compiled_vk_rt_shaders = is_vk_rt_shaders_compiled_in();
+    info.rt_caps.compiled_dxil_rt_shaders = is_dxil_rt_shaders_compiled_in();
+    if (loader_api_version >= VK_API_VERSION_1_2 &&
+        props.apiVersion >= VK_API_VERSION_1_2 &&
+        vkGetPhysicalDeviceFeatures2 != nullptr &&
+        has_device_extension(chosen_gpu, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+        has_device_extension(chosen_gpu, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME)) {
+        const bool has_rq_ext = has_device_extension(chosen_gpu, VK_KHR_RAY_QUERY_EXTENSION_NAME);
+        const bool has_rtp_ext = has_device_extension(chosen_gpu, VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+        if (has_rq_ext || has_rtp_ext) {
+            VkPhysicalDeviceVulkan12Features vk12_feats{};
+            vk12_feats.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+
+            VkPhysicalDeviceAccelerationStructureFeaturesKHR as_feats{};
+            as_feats.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+            as_feats.pNext = &vk12_feats;
+
+            VkPhysicalDeviceRayQueryFeaturesKHR rq_feats{};
+            rq_feats.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+
+            VkPhysicalDeviceRayTracingPipelineFeaturesKHR rtp_feats{};
+            rtp_feats.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
+
+            void* head = &as_feats;
+            if (has_rq_ext) {
+                rq_feats.pNext = head;
+                head = &rq_feats;
+            }
+            if (has_rtp_ext) {
+                rtp_feats.pNext = head;
+                head = &rtp_feats;
+            }
+
+            VkPhysicalDeviceFeatures2 feats2{};
+            feats2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            feats2.pNext = head;
+            vkGetPhysicalDeviceFeatures2(chosen_gpu, &feats2);
+
+            const bool bda_ok = (vk12_feats.bufferDeviceAddress == VK_TRUE);
+            const bool as_ok = (as_feats.accelerationStructure == VK_TRUE);
+            const bool rq_ok = has_rq_ext && (rq_feats.rayQuery == VK_TRUE);
+            const bool rtp_ok = has_rtp_ext && (rtp_feats.rayTracingPipeline == VK_TRUE);
+            if (bda_ok && as_ok && (rq_ok || rtp_ok)) {
+                info.rt_caps.hardware_supported = true;
+                info.rt_caps.inline_ray_query_supported = rq_ok;
+                info.rt_caps.pipeline_rt_supported = rtp_ok;
+            }
+        }
+    }
+
     core::log_info(
         "RHI/Vulkan",
         "Initialized Vulkan " + std::to_string(info.api_major) + "." + std::to_string(info.api_minor) +
             " on GPU: " + info.adapter_name +
-            (info.tile_based_gpu ? " [Tile-GPU Optimizations Active]" : "")
+            (info.tile_based_gpu ? " [Tile-GPU Optimizations Active]" : "") +
+            (info.rt_caps.inline_ray_query_supported ? " [VK_KHR_ray_query Capable]" : "")
     );
 
     const f32 max_aniso = (enabled_features.samplerAnisotropy == VK_TRUE)

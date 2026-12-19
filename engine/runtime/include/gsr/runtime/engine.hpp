@@ -409,6 +409,12 @@ public:
     [[nodiscard]] rhi::NeuralRenderStatus neural_render_status() const noexcept {
         return device_ ? device_->neural_render_status() : rhi::NeuralRenderStatus{};
     }
+    [[nodiscard]] rhi::RayTracingCaps ray_tracing_caps() const noexcept {
+        return device_ ? device_->info().rt_caps : rhi::RayTracingCaps{};
+    }
+    [[nodiscard]] rhi::RayTracingStatus ray_tracing_status() const noexcept {
+        return device_ ? device_->ray_tracing_status() : rhi::RayTracingStatus{};
+    }
 
 private:
     struct AnimatedStudioInstance {

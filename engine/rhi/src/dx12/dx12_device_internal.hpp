@@ -389,6 +389,8 @@ public:
     FrameStats last_frame_stats() const noexcept override { return last_frame_stats_; }
     void set_neural_render_config(const NeuralRenderConfig& cfg) override;
     NeuralRenderStatus neural_render_status() const noexcept override;
+    void set_ray_tracing_config(const RayTracingConfig& cfg) override;
+    RayTracingStatus ray_tracing_status() const noexcept override;
     void request_temporal_reset() noexcept override;
     void wait_idle() override;
     bool render_demo_frame(const FrameInput& input) override;
@@ -480,6 +482,7 @@ private:
     FrameStats last_frame_stats_{};
     ComPtr<IDXGIFactory4> factory_;
     ComPtr<ID3D12Device> device_;
+    ComPtr<ID3D12Device5> device5_;
     ComPtr<ID3D12CommandQueue> command_queue_;
     ComPtr<IDXGISwapChain3> swapchain_;
     std::array<ComPtr<ID3D12Resource>, kFrameCount> back_buffers_;
@@ -521,6 +524,7 @@ private:
     ComPtr<ID3D12RootSignature> mvec_root_sig_;
     ComPtr<ID3D12PipelineState> pso_mvec_;
     NeuralRenderConfig neural_config_{};
+    RayTracingConfig rt_config_{};
     ComPtr<ID3D12Resource> scene_color_;
     ComPtr<ID3D12Resource> scene_uplift_out_;
     ComPtr<ID3D12Resource> mvec_buffer_;

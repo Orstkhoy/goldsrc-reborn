@@ -128,6 +128,28 @@ Dx12Device::~Dx12Device() {
     info_.dynamic_rendering_supported = true;
     info_.has_swapchain = (hwnd_ != nullptr);
 
+    // Probe DXR hardware support (ID3D12Device5 + D3D12_RAYTRACING_TIER_1_1 for Inline RayQuery).
+    info_.rt_caps = {};
+    info_.rt_caps.compiled_dxil_rt_shaders = is_dxil_rt_shaders_compiled_in();
+    info_.rt_caps.compiled_vk_rt_shaders = is_vk_rt_shaders_compiled_in();
+    if (SUCCEEDED(device_.As(&device5_))) {
+        D3D12_FEATURE_DATA_D3D12_OPTIONS5 opts5{};
+        if (SUCCEEDED(device_->CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS5, &opts5, sizeof(opts5)))) {
+            if (opts5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1) {
+                info_.rt_caps.hardware_supported = true;
+                info_.rt_caps.inline_ray_query_supported = true;
+                info_.rt_caps.pipeline_rt_supported = true;
+                info_.rt_caps.dxr_tier = 11u;
+            } else if (opts5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_0) {
+                info_.rt_caps.hardware_supported = true;
+                info_.rt_caps.inline_ray_query_supported = false;
+                info_.rt_caps.pipeline_rt_supported = true;
+                info_.rt_caps.dxr_tier = 10u;
+            }
+        }
+    }
+
     // Command Queue
     D3D12_COMMAND_QUEUE_DESC qd{};
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
@@ -198,11 +220,14 @@ Dx12Device::~Dx12Device() {
         return Error{"Failed to create D3D12 static textures and skybox geometry"};
     }
 
+    const char* dxr_label = (info_.rt_caps.dxr_tier >= 11u)
+        ? " | DXR Tier 1.1 (Inline RayQuery)"
+        : ((info_.rt_caps.dxr_tier >= 10u) ? " | DXR Tier 1.0 (No Inline RayQuery)" : " | No Hardware DXR");
     core::log_info(
         "RHI/DX12",
         "Initialized native DirectX 12 device on " + info_.adapter_name +
         (allow_tearing_ ? " (tearing enabled)" : " (standard flip)") +
-        " | Native DirectX 12"
+        " | Native DirectX 12" + dxr_label
     );
     return true;
 }
@@ -293,6 +318,31 @@ NeuralRenderStatus Dx12Device::neural_render_status() const noexcept {
     return st;
 }
 
+void Dx12Device::set_ray_tracing_config(const RayTracingConfig& cfg) {
+    if (rt_config_.mode != cfg.mode ||
+        rt_config_.debug_view != cfg.debug_view ||
+        rt_config_.denoiser != cfg.denoiser ||
+        rt_config_.upscaler != cfg.upscaler ||
+        rt_config_.upscaler_quality != cfg.upscaler_quality ||
+        rt_config_.frame_gen != cfg.frame_gen) {
+        temporal_reset_pending_ = true;
+    }
+    rt_config_ = cfg;
+}
+
+RayTracingStatus Dx12Device::ray_tracing_status() const noexcept {
+    // PR 1 foundation: hardware capability probing & contract ready; DX12 BLAS/TLAS/RT passes arrive in PR 3/4.
+    return build_ray_tracing_status(
+        rt_config_,
+        info_.rt_caps,
+        extent_,
+        false,
+        info_.rt_caps.inline_ray_query_supported
+            ? "DXR 1.1 READY (RT PASS PR3/4)"
+            : "REQUIRES DXR TIER 1.1 GPU"
+    );
+}
+
 void Dx12Device::request_temporal_reset() noexcept {
     temporal_reset_pending_ = true;
 }
@@ -330,6 +380,7 @@ void Dx12Device::shutdown() {
         CloseHandle(fence_event_);
         fence_event_ = nullptr;
     }
+    device5_.Reset();
 }
 
 void Dx12Device::unmap_buffer_array(

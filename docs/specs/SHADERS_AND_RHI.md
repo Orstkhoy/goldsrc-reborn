@@ -1,6 +1,6 @@
 # Cross-Backend Shaders & Multi-API RHI Specification
 
-> Back to [**Documentation Hub (`docs/README.md`)**](../README.md) · Applies to `engine/rhi/` (**Vulkan**, **DirectX 12**, **Apple Metal**, **Null**) and `shaders/`.
+> Back to [**Documentation Hub (`docs/README.md`)**](../README.md) · See [**`RAY_TRACING.md`**](RAY_TRACING.md) for the Hybrid Raster + Compute Inline `RayQuery` & G-buffer contract · Applies to `engine/rhi/` (**Vulkan**, **DirectX 12**, **Apple Metal**, **Null**) and `shaders/`.
 
 ## 1. Strict RHI Boundary & Invariants
 

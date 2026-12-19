@@ -110,6 +110,17 @@ Result<bool> MetalDevice::initialize(const DeviceCreateDesc& desc) {
         }
         info_.dynamic_rendering_supported = true;
         info_.has_swapchain = static_cast<bool>(metal_layer_);
+        info_.rt_caps = {};
+        info_.rt_caps.compiled_vk_rt_shaders = is_vk_rt_shaders_compiled_in();
+        info_.rt_caps.compiled_dxil_rt_shaders = is_dxil_rt_shaders_compiled_in();
+#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 110000
+        if (@available(macOS 11.0, iOS 14.0, *)) {
+            const bool mtl_rt = [device_.get() supportsRaytracing] ? true : false;
+            info_.rt_caps.hardware_supported = mtl_rt;
+            info_.rt_caps.inline_ray_query_supported = mtl_rt;
+            info_.rt_caps.pipeline_rt_supported = mtl_rt;
+        }
+#endif
 
         if (!create_samplers()) {
             return Error{"Failed to create Metal sampler states."};
@@ -128,6 +139,7 @@ Result<bool> MetalDevice::initialize(const DeviceCreateDesc& desc) {
             "RHI/Metal",
             "Initialized Metal RHI on " + info_.adapter_name +
             (info_.tile_based_gpu ? " (Apple Silicon TBDR)" : " (macOS GPU)") +
+            (info_.rt_caps.inline_ray_query_supported ? " [Metal RayTracing Capable]" : "") +
             " [" + std::to_string(display_extent_.width) + "x" + std::to_string(display_extent_.height) + "]"
         );
         return true;
@@ -142,6 +154,36 @@ void MetalDevice::resize(u32 width, u32 height) {
         metal_layer_.get().drawableSize = CGSizeMake(static_cast<CGFloat>(w), static_cast<CGFloat>(h));
     }
     depth_dirty_ = true;
+    temporal_reset_pending_ = true;
+}
+
+void MetalDevice::set_ray_tracing_config(const RayTracingConfig& cfg) {
+    if (rt_config_.mode != cfg.mode ||
+        rt_config_.debug_view != cfg.debug_view ||
+        rt_config_.denoiser != cfg.denoiser ||
+        rt_config_.upscaler != cfg.upscaler ||
+        rt_config_.upscaler_quality != cfg.upscaler_quality ||
+        rt_config_.frame_gen != cfg.frame_gen) {
+        temporal_reset_pending_ = true;
+    }
+    rt_config_ = cfg;
+}
+
+RayTracingStatus MetalDevice::ray_tracing_status() const noexcept {
+    // PR 1 foundation: Metal supportsRaytracing probe active; Metal intersector RT arrives in PR 5.
+    return build_ray_tracing_status(
+        rt_config_,
+        info_.rt_caps,
+        display_extent_,
+        false,
+        info_.rt_caps.inline_ray_query_supported
+            ? "METAL RT READY (PR5)"
+            : "NO METAL RAYTRACING HW"
+    );
+}
+
+void MetalDevice::request_temporal_reset() noexcept {
+    temporal_reset_pending_ = true;
 }
 
 Result<bool> MetalDevice::upload_world(const WorldUploadData& world) {

@@ -49,6 +49,23 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         rhi::NeuralRenderConfig nr_cfg{};
         nr_cfg.enabled = false;
         device_->set_neural_render_config(nr_cfg);
+
+        rhi::RayTracingConfig rt_cfg{};
+        const int rt_mode_i = std::clamp(static_cast<int>(std::lround(console_.get_float("r_rt_mode", 0.0f))), 0, 2);
+        const int rt_debug_i = std::clamp(static_cast<int>(std::lround(console_.get_float("r_rt_debug", 0.0f))), 0, 10);
+        rt_cfg.mode = static_cast<rhi::RayTracingMode>(rt_mode_i);
+        rt_cfg.debug_view = static_cast<rhi::RayTracingDebugView>(rt_debug_i);
+        rt_cfg.shadows = console_.get_bool("r_rt_shadows", true);
+        rt_cfg.reflections = console_.get_bool("r_rt_reflections", true);
+        rt_cfg.ao = console_.get_bool("r_rt_ao", true);
+        rt_cfg.gi = console_.get_bool("r_rt_gi", true);
+        rt_cfg.emissive = console_.get_bool("r_rt_emissive", true);
+        rt_cfg.denoiser = rhi::parse_rt_denoiser_backend(console_.get_string("r_rt_denoiser", "auto"));
+        rt_cfg.upscaler = rhi::parse_upscaler_backend(console_.get_string("r_upscaler", "off"));
+        rt_cfg.upscaler_quality = rhi::parse_upscaler_quality(console_.get_string("r_upscaler_quality", "quality"));
+        rt_cfg.frame_gen = rhi::parse_frame_gen_mode(console_.get_string("r_frame_gen", "off"));
+        rt_cfg.low_latency = rhi::parse_low_latency_mode(console_.get_string("r_reflex", "off"));
+        device_->set_ray_tracing_config(rt_cfg);
     }
 
     poll_async_dns_connect();

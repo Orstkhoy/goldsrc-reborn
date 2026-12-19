@@ -431,6 +431,9 @@ public:
     Result<bool> upload_sprites(const SpriteUploadData& sprites) override;
     void update_sprite_vertices(std::span<const SpriteVertexData> vertices) override;
     bool render_demo_frame(const FrameInput& input) override;
+    void set_ray_tracing_config(const RayTracingConfig& cfg) override;
+    RayTracingStatus ray_tracing_status() const noexcept override;
+    void request_temporal_reset() noexcept override;
     void wait_idle() override;
 private:
     struct FrameSync {
@@ -650,6 +653,8 @@ private:
     VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
     bool vsync_enabled_ = false;
     bool needs_recreate_ = false;
+    bool temporal_reset_pending_ = true;
+    RayTracingConfig rt_config_{};
     FrameStats last_frame_stats_{};
     DeviceInfo info_;
     VulkanCommandList cmd_list_;

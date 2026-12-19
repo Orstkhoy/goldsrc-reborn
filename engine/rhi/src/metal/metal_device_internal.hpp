@@ -252,6 +252,9 @@ public:
     bool texture_filter_linear() const noexcept override { return texture_filter_linear_; }
     f32 texture_anisotropy() const noexcept override { return texture_anisotropy_; }
     FrameStats last_frame_stats() const noexcept override { return last_frame_stats_; }
+    void set_ray_tracing_config(const RayTracingConfig& cfg) override;
+    RayTracingStatus ray_tracing_status() const noexcept override;
+    void request_temporal_reset() noexcept override;
     void wait_idle() override;
     bool render_demo_frame(const FrameInput& input) override;
 private:
@@ -280,6 +283,8 @@ private:
     MetalCommandList cmd_list_{};
     Extent2D display_extent_{1280u, 720u};
     bool vsync_enabled_ = false;
+    bool temporal_reset_pending_ = true;
+    RayTracingConfig rt_config_{};
     bool texture_filter_linear_ = true;
     f32 texture_anisotropy_ = 8.0f;
     FrameStats last_frame_stats_{};

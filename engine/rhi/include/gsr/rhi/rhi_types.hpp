@@ -138,6 +138,206 @@ struct NeuralRenderStatus {
     std::string status_label = "DX12 ONLY";
 };
 
+enum class RayTracingMode : u8 {
+    Off = 0,
+    Hybrid = 1,
+    FullRelight = 2
+};
+
+enum class RayTracingDebugView : u8 {
+    Off = 0,
+    LinearDepth = 1,
+    MotionVectors = 2,
+    WorldNormals = 3,
+    Roughness = 4,
+    DiffuseAlbedo = 5,
+    SpecularAlbedo = 6,
+    SpecularHitDist = 7,
+    ReactiveMask = 8,
+    RawNoisyRt = 9,
+    DenoisedRt = 10
+};
+
+enum class RtDenoiserBackend : u8 {
+    Auto = 0,
+    Off = 1,
+    Svgf = 2,
+    DlssRayReconstruction = 3,
+    FsrRayRegeneration = 4
+};
+
+enum class UpscalerBackend : u8 {
+    Off = 0,
+    Auto = 1,
+    DlssSr = 2,
+    Fsr = 3,
+    DlssNeuralRender = 4
+};
+
+enum class UpscalerQuality : u8 {
+    NativeAA = 0,
+    Quality = 1,
+    Balanced = 2,
+    Performance = 3,
+    UltraPerformance = 4
+};
+
+enum class FrameGenMode : u8 {
+    Off = 0,
+    Auto = 1,
+    DlssG = 2,
+    FsrFg = 3
+};
+
+enum class LowLatencyMode : u8 {
+    Off = 0,
+    On = 1,
+    OnBoost = 2
+};
+
+[[nodiscard]] constexpr std::string_view to_string(RayTracingMode mode) noexcept {
+    switch (mode) {
+        case RayTracingMode::Off:         return "off";
+        case RayTracingMode::Hybrid:      return "hybrid";
+        case RayTracingMode::FullRelight: return "full";
+    }
+    return "off";
+}
+
+[[nodiscard]] constexpr std::string_view to_string(RtDenoiserBackend denoiser) noexcept {
+    switch (denoiser) {
+        case RtDenoiserBackend::Auto:                  return "auto";
+        case RtDenoiserBackend::Off:                   return "off";
+        case RtDenoiserBackend::Svgf:                  return "svgf";
+        case RtDenoiserBackend::DlssRayReconstruction: return "dlss_rr";
+        case RtDenoiserBackend::FsrRayRegeneration:    return "fsr_rr";
+    }
+    return "auto";
+}
+
+[[nodiscard]] constexpr std::string_view to_string(UpscalerBackend upscaler) noexcept {
+    switch (upscaler) {
+        case UpscalerBackend::Off:              return "off";
+        case UpscalerBackend::Auto:             return "auto";
+        case UpscalerBackend::DlssSr:           return "dlss";
+        case UpscalerBackend::Fsr:              return "fsr";
+        case UpscalerBackend::DlssNeuralRender: return "dlss5";
+    }
+    return "off";
+}
+
+[[nodiscard]] constexpr std::string_view to_string(UpscalerQuality quality) noexcept {
+    switch (quality) {
+        case UpscalerQuality::NativeAA:         return "native";
+        case UpscalerQuality::Quality:          return "quality";
+        case UpscalerQuality::Balanced:         return "balanced";
+        case UpscalerQuality::Performance:      return "performance";
+        case UpscalerQuality::UltraPerformance: return "ultra_performance";
+    }
+    return "quality";
+}
+
+[[nodiscard]] constexpr std::string_view to_string(FrameGenMode fg) noexcept {
+    switch (fg) {
+        case FrameGenMode::Off:   return "off";
+        case FrameGenMode::Auto:  return "auto";
+        case FrameGenMode::DlssG: return "dlss_g";
+        case FrameGenMode::FsrFg: return "fsr_fg";
+    }
+    return "off";
+}
+
+[[nodiscard]] constexpr std::string_view to_string(LowLatencyMode mode) noexcept {
+    switch (mode) {
+        case LowLatencyMode::Off:     return "off";
+        case LowLatencyMode::On:      return "on";
+        case LowLatencyMode::OnBoost: return "boost";
+    }
+    return "off";
+}
+
+[[nodiscard]] RtDenoiserBackend parse_rt_denoiser_backend(std::string_view text) noexcept;
+[[nodiscard]] UpscalerBackend parse_upscaler_backend(std::string_view text) noexcept;
+[[nodiscard]] UpscalerQuality parse_upscaler_quality(std::string_view text) noexcept;
+[[nodiscard]] FrameGenMode parse_frame_gen_mode(std::string_view text) noexcept;
+[[nodiscard]] LowLatencyMode parse_low_latency_mode(std::string_view text) noexcept;
+
+struct RayTracingCaps {
+    bool hardware_supported = false;
+    bool inline_ray_query_supported = false;
+    bool pipeline_rt_supported = false;
+    u32 dxr_tier = 0u; // 0 = unsupported, 10 = DXR 1.0, 11 = DXR 1.1
+    bool dlss_rr_available = false;
+    bool dlss_sr_available = false;
+    bool dlss_g_available = false;
+    bool dlss_nr_available = false;
+    bool fsr_upscaler_available = false;
+    bool fsr_fg_available = false;
+    bool fsr_ray_regen_available = false;
+    bool compiled_vk_rt_shaders = false;
+    bool compiled_dxil_rt_shaders = false;
+};
+
+struct RayTracingConfig {
+    RayTracingMode mode = RayTracingMode::Off;
+    RayTracingDebugView debug_view = RayTracingDebugView::Off;
+    bool shadows = true;
+    bool reflections = true;
+    bool ao = true;
+    bool gi = true;
+    bool emissive = true;
+    RtDenoiserBackend denoiser = RtDenoiserBackend::Auto;
+    UpscalerBackend upscaler = UpscalerBackend::Off;
+    UpscalerQuality upscaler_quality = UpscalerQuality::Quality;
+    FrameGenMode frame_gen = FrameGenMode::Off;
+    LowLatencyMode low_latency = LowLatencyMode::Off;
+    f32 pre_exposure = 1.0f;
+};
+
+struct RayTracingStatus {
+    bool hardware_supported = false;
+    bool inline_ray_query_supported = false;
+    bool active = false;
+    RayTracingMode active_mode = RayTracingMode::Off;
+    RtDenoiserBackend active_denoiser = RtDenoiserBackend::Off;
+    UpscalerBackend active_upscaler = UpscalerBackend::Off;
+    FrameGenMode active_frame_gen = FrameGenMode::Off;
+    bool svgf_bypassed_for_ai_denoiser = false;
+    Extent2D render_extent{};
+    Extent2D display_extent{};
+    f32 mip_lod_bias = 0.0f;
+    std::string status_label = "OFF";
+};
+
+[[nodiscard]] RtDenoiserBackend resolve_effective_rt_denoiser(
+    const RayTracingConfig& cfg,
+    const RayTracingCaps& caps
+) noexcept;
+[[nodiscard]] UpscalerBackend resolve_effective_upscaler(
+    const RayTracingConfig& cfg,
+    const RayTracingCaps& caps
+) noexcept;
+[[nodiscard]] FrameGenMode resolve_effective_frame_gen(
+    const RayTracingConfig& cfg,
+    const RayTracingCaps& caps
+) noexcept;
+[[nodiscard]] Extent2D compute_upscaler_render_extent(
+    Extent2D display_extent,
+    UpscalerBackend active_upscaler,
+    UpscalerQuality quality
+) noexcept;
+[[nodiscard]] f32 compute_upscaler_mip_bias(u32 render_width, u32 display_width) noexcept;
+[[nodiscard]] u32 compute_jitter_phase_count(u32 render_width, u32 display_width) noexcept;
+[[nodiscard]] f32 halton_sequence(u32 index, u32 base) noexcept;
+[[nodiscard]] Vec2 halton_jitter_pixels(u32 frame_index, u32 phase_count) noexcept;
+[[nodiscard]] RayTracingStatus build_ray_tracing_status(
+    const RayTracingConfig& cfg,
+    const RayTracingCaps& caps,
+    Extent2D display_extent,
+    bool pipeline_ready,
+    std::string_view unavailable_reason = {}
+);
+
 struct FrameStats {
     u32 draw_calls = 0;
     u32 world_batches = 0;
@@ -339,6 +539,7 @@ struct DeviceInfo {
     bool tile_based_gpu = false;
     bool dynamic_rendering_supported = false;
     bool has_swapchain = false;
+    RayTracingCaps rt_caps{};
 };
 
 } // namespace gsr::rhi

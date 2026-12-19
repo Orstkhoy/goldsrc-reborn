@@ -114,7 +114,10 @@ set(GSR_SHADER_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated_shaders")
 file(MAKE_DIRECTORY "${GSR_SHADER_GEN_DIR}")
 
 set(GSR_HAS_COMPILED_SHADERS OFF)
+set(GSR_HAS_VK_RT_SHADERS OFF)
+set(GSR_HAS_DXIL_SHADERS OFF)
 set(GSR_SHADER_HEADERS "")
+set(GSR_DXIL_SHADER_HEADERS "")
 
 function(gsr_compile_shader SHADER_SRC VAR_NAME OUT_HEADER_NAME)
     set(SPV_OUT "${GSR_SHADER_GEN_DIR}/${OUT_HEADER_NAME}.spv")
@@ -153,6 +156,43 @@ function(gsr_compile_shader SHADER_SRC VAR_NAME OUT_HEADER_NAME)
     set(GSR_SHADER_HEADERS ${GSR_SHADER_HEADERS} "${HPP_OUT}" PARENT_SCOPE)
 endfunction()
 
+function(gsr_compile_vk_rt_shader SHADER_SRC VAR_NAME OUT_HEADER_NAME)
+    set(SPV_OUT "${GSR_SHADER_GEN_DIR}/${OUT_HEADER_NAME}.spv")
+    set(HPP_OUT "${GSR_SHADER_GEN_DIR}/${OUT_HEADER_NAME}.hpp")
+
+    if(GSR_GLSLANG_VALIDATOR)
+        add_custom_command(
+            OUTPUT "${SPV_OUT}"
+            COMMAND "${GSR_GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_SRC}" -o "${SPV_OUT}"
+            DEPENDS "${SHADER_SRC}"
+            COMMENT "Compiling GLSL RT shader -> SPIR-V 1.4 / Vulkan 1.2 (${OUT_HEADER_NAME})"
+            VERBATIM
+        )
+    elseif(GSR_GLSLC)
+        add_custom_command(
+            OUTPUT "${SPV_OUT}"
+            COMMAND "${GSR_GLSLC}" --target-env=vulkan1.2 -O "${SHADER_SRC}" -o "${SPV_OUT}"
+            DEPENDS "${SHADER_SRC}"
+            COMMENT "Compiling GLSL RT shader -> SPIR-V 1.4 / Vulkan 1.2 (${OUT_HEADER_NAME})"
+            VERBATIM
+        )
+    endif()
+
+    add_custom_command(
+        OUTPUT "${HPP_OUT}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DINPUT_SPV=${SPV_OUT}"
+            "-DOUTPUT_HPP=${HPP_OUT}"
+            "-DVAR_NAME=${VAR_NAME}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpv.cmake"
+        DEPENDS "${SPV_OUT}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpv.cmake"
+        COMMENT "Embedding Vulkan 1.2 RT SPIR-V into C++ header (${OUT_HEADER_NAME}.hpp)"
+        VERBATIM
+    )
+
+    set(GSR_SHADER_HEADERS ${GSR_SHADER_HEADERS} "${HPP_OUT}" PARENT_SCOPE)
+endfunction()
+
 if(GSR_GLSLANG_VALIDATOR OR GSR_GLSLC)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/bsp_world.vert"           kBspWorldVertSpv     bsp_world_vert_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/bsp_world.frag"           kBspWorldFragSpv     bsp_world_frag_spv)
@@ -164,8 +204,10 @@ if(GSR_GLSLANG_VALIDATOR OR GSR_GLSLC)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/sprite.frag"     kSpriteFragSpv    sprite_frag_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui/hud_2d.vert"        kHud2dVertSpv     hud_2d_vert_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui/hud_2d.frag"        kHud2dFragSpv     hud_2d_frag_spv)
+    gsr_compile_vk_rt_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_canary.comp" kRtCanaryCompSpv rt_canary_comp_spv)
     add_custom_target(gsr_shaders DEPENDS ${GSR_SHADER_HEADERS})
     set(GSR_HAS_COMPILED_SHADERS ON)
+    set(GSR_HAS_VK_RT_SHADERS ON)
 else()
     if(GSR_ENABLE_VULKAN)
         message(FATAL_ERROR "GSR_ENABLE_VULKAN=ON requires glslangValidator or glslc to compile SPIR-V shaders.")
@@ -174,9 +216,67 @@ else()
     endif()
 endif()
 
+# DirectX Shader Compiler (DXC) offline SM 6.5 DXIL pipeline (Windows DX12 RayQuery RT)
+set(GSR_DXC "" CACHE FILEPATH "Path to DirectX Shader Compiler (dxc.exe) for SM 6.5 DXR/RayQuery shaders")
+if(WIN32)
+    if(NOT GSR_DXC)
+        find_program(GSR_DXC_FOUND NAMES dxc NO_CMAKE_FIND_ROOT_PATH)
+        if(GSR_DXC_FOUND)
+            set(GSR_DXC "${GSR_DXC_FOUND}" CACHE FILEPATH "Path to DirectX Shader Compiler (dxc.exe)" FORCE)
+        else()
+            set(_gsr_winkit_dxc_candidates "")
+            if(DEFINED ENV{WindowsSdkDir} AND EXISTS "$ENV{WindowsSdkDir}/bin")
+                file(GLOB _gsr_env_dxc "$ENV{WindowsSdkDir}/bin/*/x64/dxc.exe")
+                list(APPEND _gsr_winkit_dxc_candidates ${_gsr_env_dxc})
+            endif()
+            file(GLOB _gsr_pf_dxc "C:/Program Files (x86)/Windows Kits/10/bin/*/x64/dxc.exe")
+            list(APPEND _gsr_winkit_dxc_candidates ${_gsr_pf_dxc})
+            if(_gsr_winkit_dxc_candidates)
+                list(SORT _gsr_winkit_dxc_candidates COMPARE NATURAL ORDER DESCENDING)
+                list(GET _gsr_winkit_dxc_candidates 0 _gsr_latest_dxc)
+                set(GSR_DXC "${_gsr_latest_dxc}" CACHE FILEPATH "Path to DirectX Shader Compiler (dxc.exe)" FORCE)
+            endif()
+        endif()
+    endif()
+
+    function(gsr_compile_dxil_shader SHADER_SRC ENTRY_POINT TARGET_PROFILE VAR_NAME OUT_HEADER_NAME)
+        set(DXIL_OUT "${GSR_SHADER_GEN_DIR}/${OUT_HEADER_NAME}.dxil")
+        set(HPP_OUT "${GSR_SHADER_GEN_DIR}/${OUT_HEADER_NAME}.hpp")
+
+        add_custom_command(
+            OUTPUT "${DXIL_OUT}"
+            COMMAND "${GSR_DXC}" -T "${TARGET_PROFILE}" -E "${ENTRY_POINT}" -O3 -WX "${SHADER_SRC}" -Fo "${DXIL_OUT}"
+            DEPENDS "${SHADER_SRC}"
+            COMMENT "Compiling HLSL ${TARGET_PROFILE} -> DXIL (${OUT_HEADER_NAME})"
+            VERBATIM
+        )
+        add_custom_command(
+            OUTPUT "${HPP_OUT}"
+            COMMAND "${CMAKE_COMMAND}"
+                "-DINPUT_DXIL=${DXIL_OUT}"
+                "-DOUTPUT_HPP=${HPP_OUT}"
+                "-DVAR_NAME=${VAR_NAME}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedDxil.cmake"
+            DEPENDS "${DXIL_OUT}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedDxil.cmake"
+            COMMENT "Embedding DXIL into C++ header (${OUT_HEADER_NAME}.hpp)"
+            VERBATIM
+        )
+        set(GSR_DXIL_SHADER_HEADERS ${GSR_DXIL_SHADER_HEADERS} "${HPP_OUT}" PARENT_SCOPE)
+    endfunction()
+
+    if(GSR_DXC AND EXISTS "${GSR_DXC}")
+        gsr_compile_dxil_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_canary.hlsl" main cs_6_5 kRtCanaryDxil rt_canary_dxil)
+        add_custom_target(gsr_dxil_shaders DEPENDS ${GSR_DXIL_SHADER_HEADERS})
+        set(GSR_HAS_DXIL_SHADERS ON)
+    else()
+        message(FATAL_ERROR "Windows DirectX 12 SM 6.5 RayQuery build requires Windows SDK dxc.exe (set GSR_DXC or install Windows 10/11 SDK).")
+    endif()
+endif()
+
 message(STATUS "GoldSrc Reborn Configuration:")
 message(STATUS "  Vulkan backend           : ${GSR_HAS_VULKAN_SDK} (via Vulkan-Headers + volk)")
-message(STATUS "  Compiled SPIR-V shaders  : ${GSR_HAS_COMPILED_SHADERS}")
+message(STATUS "  Compiled SPIR-V shaders  : ${GSR_HAS_COMPILED_SHADERS} (Vulkan 1.2 RT: ${GSR_HAS_VK_RT_SHADERS})")
+message(STATUS "  Compiled DXIL RT shaders : ${GSR_HAS_DXIL_SHADERS} (DXC: ${GSR_DXC})")
 message(STATUS "  Linux X11 windowing      : ${GSR_HAS_X11}")
 message(STATUS "  Target platform          : ${CMAKE_SYSTEM_NAME}")
 
@@ -411,6 +511,17 @@ if(GSR_HAS_COMPILED_SHADERS)
 else()
     target_compile_definitions(gsr_rhi PRIVATE GSR_HAS_SHADERS=0)
 endif()
+if(GSR_HAS_VK_RT_SHADERS)
+    target_compile_definitions(gsr_rhi PUBLIC GSR_HAS_VK_RT_SHADERS=1)
+else()
+    target_compile_definitions(gsr_rhi PUBLIC GSR_HAS_VK_RT_SHADERS=0)
+endif()
+if(GSR_HAS_DXIL_SHADERS)
+    add_dependencies(gsr_rhi gsr_dxil_shaders)
+    target_compile_definitions(gsr_rhi PUBLIC GSR_HAS_DXIL_SHADERS=1)
+else()
+    target_compile_definitions(gsr_rhi PUBLIC GSR_HAS_DXIL_SHADERS=0)
+endif()
 
 if(GSR_HAS_VULKAN_SDK)
     target_compile_definitions(gsr_rhi PUBLIC GSR_HAS_VULKAN=1)
@@ -589,6 +700,7 @@ if(GSR_BUILD_TESTS)
         tests/test_v0104_batch3.cpp
         tests/test_v0104_batch4.cpp
         tests/test_v0104_batch5.cpp
+        tests/test_rt_foundation.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)
     if(GSR_BUILD_DESKTOP)

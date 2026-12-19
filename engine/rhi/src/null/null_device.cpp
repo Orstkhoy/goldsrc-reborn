@@ -30,6 +30,9 @@ public:
         info_.tile_based_gpu = desc.prefer_mobile_tile_optimizations;
         info_.dynamic_rendering_supported = true;
         info_.has_swapchain = false;
+        info_.rt_caps = {};
+        info_.rt_caps.compiled_vk_rt_shaders = is_vk_rt_shaders_compiled_in();
+        info_.rt_caps.compiled_dxil_rt_shaders = is_dxil_rt_shaders_compiled_in();
         core::log_info("RHI/Null", "Initialized Null RHI device (headless / CI mode).");
     }
 
@@ -72,6 +75,21 @@ public:
     bool render_demo_frame(const FrameInput&) override { return true; }
     void set_vsync(bool enabled) override { vsync_enabled_ = enabled; }
     bool vsync_enabled() const noexcept override { return vsync_enabled_; }
+    void set_ray_tracing_config(const RayTracingConfig& cfg) override {
+        if (rt_config_.mode != cfg.mode ||
+            rt_config_.debug_view != cfg.debug_view ||
+            rt_config_.denoiser != cfg.denoiser ||
+            rt_config_.upscaler != cfg.upscaler ||
+            rt_config_.upscaler_quality != cfg.upscaler_quality ||
+            rt_config_.frame_gen != cfg.frame_gen) {
+            ++temporal_reset_count_;
+        }
+        rt_config_ = cfg;
+    }
+    RayTracingStatus ray_tracing_status() const noexcept override {
+        return build_ray_tracing_status(rt_config_, info_.rt_caps, extent_, false, "NULL RHI (NO HW RT)");
+    }
+    void request_temporal_reset() noexcept override { ++temporal_reset_count_; }
     void wait_idle() override {}
 
 private:
@@ -80,6 +98,8 @@ private:
     Extent2D extent_{1280u, 720u};
     std::size_t hud_batch_count_ = 0;
     std::size_t lightmap_updates_ = 0;
+    std::size_t temporal_reset_count_ = 0;
+    RayTracingConfig rt_config_{};
     bool vsync_enabled_ = false;
 };
 
