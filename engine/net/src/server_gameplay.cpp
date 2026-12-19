@@ -263,6 +263,25 @@ void NetServer::resolve_hitscan(
             }
         }
 
+        const PlayerNetState* bot_victim = nullptr;
+        for (const auto& bs : bot_states_) {
+            if (!bs.active || (bs.flags & kStateAlive) == 0u) continue;
+            const bool crouch = (bs.flags & kStateCrouch) != 0u;
+            const f32 hz = crouch ? 18.0f : 36.0f;
+            const Vec3 pos_g = bs.origin_goldsrc;
+            const Vec3 mn{pos_g.x - 18.0f, pos_g.y - 18.0f, pos_g.z - hz};
+            const Vec3 mx{pos_g.x + 18.0f, pos_g.y + 18.0f, pos_g.z + hz};
+            f32 hit_t = 1.0f;
+            if (ray_intersects_aabb(eye_g, end_g, mn, mx, hit_t) && hit_t < best_t) {
+                best_t = hit_t;
+                victim = nullptr;
+                bot_victim = &bs;
+                const f32 hit_z = eye_g.z + (end_g.z - eye_g.z) * hit_t;
+                const f32 head_thresh = pos_g.z + (crouch ? 8.0f : 20.0f);
+                best_headshot = (hit_z >= head_thresh);
+            }
+        }
+
         if (victim != nullptr) {
             u32 dmg = 0;
             bool killed = false;
@@ -272,6 +291,22 @@ void NetServer::resolve_hitscan(
                 killed_victim[victim->slot_index] = killed_victim[victim->slot_index] || killed;
                 headshot_victim[victim->slot_index] = headshot_victim[victim->slot_index] || best_headshot;
             }
+        } else if (bot_victim != nullptr) {
+            const f32 hit_dmg = fire_ev.damage_per_pellet * (best_headshot ? 2.5f : 1.0f);
+            const Vec3 hit_pos_g{
+                eye_g.x + (end_g.x - eye_g.x) * best_t,
+                eye_g.y + (end_g.y - eye_g.y) * best_t,
+                eye_g.z + (end_g.z - eye_g.z) * best_t
+            };
+            const i32 bot_id = (bot_victim->slot >= kBotSlotBase)
+                ? static_cast<i32>(bot_victim->slot - kBotSlotBase)
+                : static_cast<i32>(bot_victim->slot);
+            bot_hit_events_.push_back({bot_id, shooter.slot_index, hit_dmg, best_headshot,
+                                       static_cast<u8>(fire_ev.weapon), hit_pos_g});
+            const bool killed = (hit_dmg >= static_cast<f32>(bot_victim->health));
+            send_hit_confirm(shooter, bot_victim->slot,
+                             static_cast<u8>(std::min<u32>(static_cast<u32>(std::ceil(hit_dmg)), 255u)),
+                             killed, best_headshot);
         }
     }
 
@@ -592,6 +627,32 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
         }
     }
 
+    // Pre-serialize server bot snapshot (virtual slot IDs >= kBotSlotBase, zero collision with human slots 0..15)
+    BitWriter bot_pkt(128);
+    if (!bot_states_.empty()) {
+        const u8 bot_count = static_cast<u8>(std::min<std::size_t>(bot_states_.size(), 31u));
+        bot_pkt.write_u8(static_cast<u8>(MsgType::BotSnapshot));
+        bot_pkt.write_u8(bot_count);
+        for (u8 bi = 0; bi < bot_count; ++bi) {
+            const auto& bs = bot_states_[bi];
+            const u8 slot = (bs.slot >= kBotSlotBase) ? bs.slot : static_cast<u8>(kBotSlotBase + bi + 1u);
+            bot_pkt.write_u8(slot);
+            bot_pkt.write_u8(bs.active ? 1u : 0u);
+            bot_pkt.write_vec3_coord(bs.origin_goldsrc);
+            bot_pkt.write_angle16(bs.yaw);
+            bot_pkt.write_angle16(bs.pitch);
+            bot_pkt.write_u8(bs.health);
+            bot_pkt.write_u8(bs.armor);
+            bot_pkt.write_u8(bs.weapon_id);
+            bot_pkt.write_u8(bs.flags);
+            bot_pkt.write_i16(bs.frags);
+            bot_pkt.write_i16(bs.deaths);
+            bot_pkt.write_u8(static_cast<u8>(bs.team));
+            bot_pkt.write_string(bs.name, 24);
+            bot_pkt.write_string(bs.model_name, 24);
+        }
+    }
+
     for (u32 c = 0; c < config_.max_players; ++c) {
         auto& dst = clients_[c];
         if (!dst.active) continue;
@@ -688,6 +749,9 @@ void NetServer::broadcast_snapshots(f64 now_seconds) {
         dst.channel.queue_unreliable(snap.span());
         if (npc_pkt.size() > 0u) {
             dst.channel.queue_unreliable(npc_pkt.span());
+        }
+        if (bot_pkt.size() > 0u) {
+            dst.channel.queue_unreliable(bot_pkt.span());
         }
         dst.channel.transmit(socket_, now_seconds);
     }

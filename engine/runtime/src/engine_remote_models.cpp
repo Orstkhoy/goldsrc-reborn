@@ -1175,6 +1175,83 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         }
     }
 
+    // Render HL1 DM Bot Physical Projectiles (RPG Rocket, Crossbow Bolt, M203 Grenade, Hand Grenade)
+    for (const auto& pr : cs_match_.dm_projectiles()) {
+        if (!pr.active) continue;
+        const Vec3 py = physics::BspCollisionWorld::goldsrc_to_yup(pr.pos_g);
+        const Vec3 vy = physics::BspCollisionWorld::goldsrc_to_yup(pr.vel_g);
+        const f32 horiz = std::sqrt(vy.x * vy.x + vy.z * vy.z);
+        const f32 yaw = std::atan2(-vy.x, -vy.z);
+        const f32 pitch = std::atan2(vy.y, std::max(horiz, 1e-3f));
+        const bool plus_x_mdl = (pr.kind == world::DmProjectileKind::RpgRocket ||
+                                 pr.kind == world::DmProjectileKind::CrossbowBolt);
+        const char* pm = (pr.kind == world::DmProjectileKind::RpgRocket) ? "models/rpgrocket.mdl"
+                       : (pr.kind == world::DmProjectileKind::CrossbowBolt ? "models/crossbow_bolt.mdl"
+                                                                           : "models/w_grenade.mdl");
+        const CachedWorldMdl* wm = get_or_load_world_mdl(pm);
+        if (!emit_world_mdl(wm, py, yaw, pitch, plus_x_mdl)) {
+            const u32 sv = static_cast<u32>(scratch_remote_verts_.size());
+            if (pr.kind == world::DmProjectileKind::RpgRocket) {
+                emit_box(py, yaw, {-2.2f, -2.2f, -10.0f}, {2.2f, 2.2f, 8.0f}, 0.28f, 0.46f);
+                emit_box(py, yaw, {-1.5f, -1.5f, -15.0f}, {1.5f, 1.5f, -10.0f}, 0.04f, 0.22f);
+                emit_box(py, yaw, {-5.5f, -0.6f, 5.0f}, {5.5f, 0.6f, 10.0f}, 0.78f, 0.96f);
+                emit_box(py, yaw, {-0.6f, -5.5f, 5.0f}, {0.6f, 5.5f, 10.0f}, 0.78f, 0.96f);
+            } else if (pr.kind == world::DmProjectileKind::CrossbowBolt) {
+                emit_box(py, yaw, {-0.7f, -0.7f, -12.0f}, {0.7f, 0.7f, 12.0f}, 0.04f, 0.22f);
+            } else {
+                emit_box(py, pr.age_s * 7.0f, {-2.5f, -3.5f, -2.5f}, {2.5f, 3.5f, 2.5f}, 0.28f, 0.46f);
+                emit_box(py, pr.age_s * 7.0f, {-1.2f, 3.5f, -1.2f}, {1.2f, 5.2f, 1.2f}, 0.78f, 0.96f);
+            }
+            push_fallback_batch(sv);
+        }
+    }
+
+    // Render HL1 DM Gauss/Egon Energy Beams as oriented crossed 3D quads (Main & PiP viewports via kViewMaskAll)
+    for (const auto& bm : cs_match_.dm_beams()) {
+        if (bm.ttl_s <= 0.0f) continue;
+        const Vec3 a = physics::BspCollisionWorld::goldsrc_to_yup(bm.start_g);
+        const Vec3 b = physics::BspCollisionWorld::goldsrc_to_yup(bm.end_g);
+        const Vec3 delta{b.x - a.x, b.y - a.y, b.z - a.z};
+        const f32 len = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+        if (len < 1.0f) continue;
+        const Vec3 fwd{delta.x / len, delta.y / len, delta.z / len};
+        const Vec3 up_ref = (std::abs(fwd.y) < 0.92f) ? Vec3{0.0f, 1.0f, 0.0f} : Vec3{1.0f, 0.0f, 0.0f};
+        Vec3 side{
+            fwd.y * up_ref.z - fwd.z * up_ref.y,
+            fwd.z * up_ref.x - fwd.x * up_ref.z,
+            fwd.x * up_ref.y - fwd.y * up_ref.x
+        };
+        const f32 slen = std::sqrt(side.x * side.x + side.y * side.y + side.z * side.z);
+        if (slen > 1e-4f) side = {side.x / slen, side.y / slen, side.z / slen};
+        const Vec3 up2{
+            side.y * fwd.z - side.z * fwd.y,
+            side.z * fwd.x - side.x * fwd.z,
+            side.x * fwd.y - side.y * fwd.x
+        };
+        const f32 hw = std::max(0.8f, bm.thickness * 0.5f);
+        const f32 fade = std::clamp(bm.ttl_s / std::max(0.01f, bm.max_ttl_s), 0.0f, 1.0f);
+        const u32 sv = static_cast<u32>(scratch_remote_verts_.size());
+        const auto emit_ribbon = [&](const Vec3& axis) {
+            const Vec3 off{axis.x * hw, axis.y * hw, axis.z * hw};
+            const Vec3 v0{a.x - off.x, a.y - off.y, a.z - off.z};
+            const Vec3 v1{a.x + off.x, a.y + off.y, a.z + off.z};
+            const Vec3 v2{b.x + off.x, b.y + off.y, b.z + off.z};
+            const Vec3 v3{b.x - off.x, b.y - off.y, b.z - off.z};
+            const f32 u0 = bm.is_egon ? 0.54f : 0.04f;
+            const f32 u1 = bm.is_egon ? 0.72f : 0.22f;
+            const f32 l = 0.65f + 0.35f * fade;
+            scratch_remote_verts_.push_back({{v0.x, v0.y, v0.z}, {axis.x, axis.y, axis.z}, {u0, 0.2f}, {l, l}, 0.0f});
+            scratch_remote_verts_.push_back({{v1.x, v1.y, v1.z}, {axis.x, axis.y, axis.z}, {u1, 0.2f}, {l, l}, 0.0f});
+            scratch_remote_verts_.push_back({{v2.x, v2.y, v2.z}, {axis.x, axis.y, axis.z}, {u1, 0.8f}, {l, l}, 0.0f});
+            scratch_remote_verts_.push_back({{v0.x, v0.y, v0.z}, {axis.x, axis.y, axis.z}, {u0, 0.2f}, {l, l}, 0.0f});
+            scratch_remote_verts_.push_back({{v2.x, v2.y, v2.z}, {axis.x, axis.y, axis.z}, {u1, 0.8f}, {l, l}, 0.0f});
+            scratch_remote_verts_.push_back({{v3.x, v3.y, v3.z}, {axis.x, axis.y, axis.z}, {u0, 0.8f}, {l, l}, 0.0f});
+        };
+        emit_ribbon(side);
+        emit_ribbon(up2);
+        push_fallback_batch(sv);
+    }
+
     // Smart batch merging: only sort & compact when at least two batches share a texture_index
     bool has_dup_tex = false;
     for (std::size_t i = 0; !has_dup_tex && i < scratch_remote_batches_.size(); ++i) {

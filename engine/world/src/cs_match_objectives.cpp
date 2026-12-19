@@ -52,6 +52,9 @@ void CsMatchSystem::clear() {
     dm_item_tracker_.reset();
     dm_hazard_monitor_.reset();
     dm_satchel_traps_.clear();
+    dm_projectiles_.clear();
+    dm_beams_.clear();
+    dm_chargers_.clear();
     dm_bunker_door_closed_ = false;
     player_frags_ = 0;
     player_kill_streak_ = 0;

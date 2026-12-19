@@ -305,6 +305,7 @@ add_library(gsr_world STATIC
     engine/world/src/cs_match.cpp
     engine/world/src/cs_match_nav.cpp
     engine/world/src/cs_match_dm.cpp
+    engine/world/src/hl1_dm_bot_weapons.cpp
     engine/world/src/cs_match_objectives.cpp
     engine/world/src/cs_match_bots.cpp
     engine/world/src/cs_match_bot_ballistics.cpp
@@ -596,6 +597,7 @@ if(GSR_BUILD_TESTS)
         tests/test_v0104_batch3.cpp
         tests/test_v0104_batch4.cpp
         tests/test_v0104_batch5.cpp
+        tests/test_hl1_dm_track4.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)
     if(GSR_BUILD_DESKTOP)

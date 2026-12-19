@@ -181,6 +181,49 @@ struct CsGrenade {
     i32 owner_bot_id = -1;
 };
 
+enum class DmProjectileKind : u8 {
+    RpgRocket = 0,
+    CrossbowBolt,
+    M203Grenade,
+    HandGrenade
+};
+
+struct DmProjectile {
+    DmProjectileKind kind = DmProjectileKind::RpgRocket;
+    Vec3 pos_g{};
+    Vec3 vel_g{};
+    f32 damage = 120.0f;
+    f32 splash_radius = 250.0f;
+    f32 age_s = 0.0f;
+    f32 max_life_s = 4.0f;
+    f32 fuse_s = 3.0f;
+    i32 owner_bot_id = -1;
+    u8 owner_team = kCsTeamNone;
+    std::string owner_name;
+    std::string weapon_name;
+    std::string weapon_classname;
+    bool active = true;
+};
+
+struct DmBeamSegment {
+    Vec3 start_g{};
+    Vec3 end_g{};
+    std::array<f32, 3> rgb{1.0f, 0.72f, 0.22f}; // Gauss = orange/yellow, Egon = blue/violet
+    f32 thickness = 2.0f;
+    f32 ttl_s = 0.16f;
+    f32 max_ttl_s = 0.16f;
+    i32 owner_bot_id = -1;
+    bool is_egon = false;
+};
+
+struct DmChargerStation {
+    i32 entity_id = -1;
+    bool is_health = true; // true = func_healthcharger, false = func_recharge
+    Vec3 use_pos_g{};      // Stand position in front of wall brush (GoldSrc Z-up)
+    Vec3 center_g{};       // Brush center (GoldSrc Z-up)
+    f32 remaining_juice = 50.0f;
+};
+
 enum class BotPuppeteerAction : u8 {
     NoOp = 0,
     Reload = 1,
@@ -311,6 +354,8 @@ struct CsBot {
     bool has_satchel = false;
     i32 active_satchels = 0;
     f32 satchel_cooldown = 0.0f;
+    i32 active_charger_entity_id = -1;
+    f32 charger_accum = 0.0f;
     f32 last_damage_taken_s = -100.0f;
     i32 last_attacker_entity_id = -1;
     Vec3 last_attacker_pos_g{};
@@ -485,6 +530,11 @@ struct CsMatchEvents {
     std::vector<Vec3> bot_use_positions_g;
     std::vector<std::pair<Vec3, Vec3>> bot_breakable_rays_g;
     std::vector<BotBulletImpact> bullet_impacts;
+    struct BotChargerDrain {
+        i32 entity_id = -1;
+        f32 units = 0.0f;
+    };
+    std::vector<BotChargerDrain> bot_charger_drains;
 
     void clear() {
         bomb_planted = false;
@@ -518,6 +568,7 @@ struct CsMatchEvents {
         bot_use_positions_g.clear();
         bot_breakable_rays_g.clear();
         bullet_impacts.clear();
+        bot_charger_drains.clear();
     }
 };
 
@@ -646,6 +697,50 @@ public:
     [[nodiscard]] const ai::DmItemTimerTracker& dm_item_tracker() const noexcept { return dm_item_tracker_; }
     [[nodiscard]] const ai::HazardMonitor& dm_hazard_monitor() const noexcept { return dm_hazard_monitor_; }
     [[nodiscard]] const std::vector<ai::DmSatchelTrap>& dm_satchel_traps() const noexcept { return dm_satchel_traps_; }
+
+    // v0.10.5 Track 4: Physical HL1 DM Projectiles, Energy Beams & Wall Chargers
+    [[nodiscard]] const std::vector<DmProjectile>& dm_projectiles() const noexcept { return dm_projectiles_; }
+    [[nodiscard]] const std::vector<DmBeamSegment>& dm_beams() const noexcept { return dm_beams_; }
+    void set_dm_chargers(std::vector<DmChargerStation> chargers) { dm_chargers_ = std::move(chargers); }
+    [[nodiscard]] const std::vector<DmChargerStation>& dm_chargers() const noexcept { return dm_chargers_; }
+    void spawn_dm_projectile(
+        DmProjectileKind kind,
+        Vec3 start_g,
+        Vec3 dir_g,
+        i32 owner_bot_id,
+        u8 owner_team,
+        std::string_view owner_name,
+        const physics::BspCollisionWorld* col = nullptr
+    );
+    void emit_dm_beam(
+        Vec3 start_g,
+        Vec3 dir_g,
+        f32 max_range,
+        bool is_egon,
+        bool is_charged_gauss,
+        i32 owner_bot_id,
+        const physics::BspCollisionWorld* col,
+        CsMatchEvents& out_events,
+        Vec3* out_impact_g = nullptr,
+        bool* out_wallbanged = nullptr
+    );
+    void step_dm_projectiles(
+        const physics::BspCollisionWorld& col,
+        Vec3 player_pos_g,
+        bool player_alive,
+        f32 dt,
+        CsMatchEvents& out_events
+    );
+    void step_dm_beams(f32 dt) noexcept;
+    void detonate_dm_projectile(
+        const DmProjectile& proj,
+        const physics::BspCollisionWorld& col,
+        Vec3 player_pos_g,
+        bool player_alive,
+        CsMatchEvents& out_events
+    );
+    [[nodiscard]] i32 select_best_dm_charger_index(const CsBot& bot, f32 max_dist) const noexcept;
+    bool step_bot_charger_use(CsBot& bot, f32 dt, CsMatchEvents& out_events);
 
     // bot_debug 1/2/3 Telemetry, Map Learning, Sector Callouts & Per-Bot Brain Inspector
     [[nodiscard]] MapLearningStats map_learning_stats() const noexcept;
@@ -1025,6 +1120,9 @@ private:
     ai::DmItemTimerTracker dm_item_tracker_{};
     ai::HazardMonitor dm_hazard_monitor_{};
     std::vector<ai::DmSatchelTrap> dm_satchel_traps_{};
+    std::vector<DmProjectile> dm_projectiles_{};
+    std::vector<DmBeamSegment> dm_beams_{};
+    std::vector<DmChargerStation> dm_chargers_{};
     bool dm_bunker_door_closed_ = false;
     i32 player_frags_ = 0;
     i32 player_kill_streak_ = 0;
@@ -1111,6 +1209,8 @@ private:
     );
     void step_bot_dm_tactics(
         CsBot& bot,
+        bool& busy_with_objective,
+        f32 safe_dt,
         bool has_enemy,
         bool coalition_member,
         i32 best_scavenge_idx,

@@ -662,6 +662,18 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
                 kill_target(ent.killtarget);
             }
         }
+        {
+            const std::string t_lo = to_lower(ent.target);
+            const std::string n_lo = to_lower(ent.targetname);
+            if (t_lo.find("airstrike") != std::string::npos ||
+                t_lo.find("nuke") != std::string::npos ||
+                t_lo.find("bunker_siren") != std::string::npos ||
+                n_lo.find("airstrike") != std::string::npos ||
+                n_lo.find("nuke") != std::string::npos) {
+                pending_crossfire_siren_.triggered = true;
+                pending_crossfire_siren_.button_pos_g = physics::BspCollisionWorld::yup_to_goldsrc(entity_center_yup(ent));
+            }
+        }
         return;
     }
 
@@ -1265,6 +1277,52 @@ bool WorldSimulation::trigger_nearby_use(Vec3 actor_origin_goldsrc, f32 max_dist
         return true;
     }
     return false;
+}
+
+std::vector<WorldSimulation::ChargerStationInfo> WorldSimulation::export_charger_stations() const {
+    std::vector<ChargerStationInfo> out;
+    for (const auto& ent : entities_) {
+        if (ent.kind != BrushEntityKind::HealthCharger && ent.kind != BrushEntityKind::SuitCharger) {
+            continue;
+        }
+        if (ent.charger_pool <= 0.5f) {
+            continue;
+        }
+        Vec3 emin{}, emax{};
+        entity_world_aabb(ent, emin, emax);
+        const Vec3 center{(emin.x + emax.x) * 0.5f, (emin.y + emax.y) * 0.5f, (emin.z + emax.z) * 0.5f};
+        // Stand slightly in front of the thinner horizontal axis of the wall-mounted brush
+        const f32 sx = emax.x - emin.x;
+        const f32 sy = emax.y - emin.y;
+        Vec3 use_pos = center;
+        if (sx < sy) {
+            use_pos.x += (sx * 0.5f + 28.0f);
+        } else {
+            use_pos.y += (sy * 0.5f + 28.0f);
+        }
+        out.push_back({ent.id, ent.kind == BrushEntityKind::HealthCharger, use_pos, center, ent.charger_pool});
+    }
+    return out;
+}
+
+f32 WorldSimulation::drain_charger(i32 entity_id, f32 requested_units) {
+    if (requested_units <= 0.0f) return 0.0f;
+    for (auto& ent : entities_) {
+        if (ent.id != entity_id) continue;
+        if (ent.kind != BrushEntityKind::HealthCharger && ent.kind != BrushEntityKind::SuitCharger) {
+            return 0.0f;
+        }
+        const f32 drained = std::min(ent.charger_pool, requested_units);
+        ent.charger_pool = std::max(0.0f, ent.charger_pool - drained);
+        return drained;
+    }
+    return 0.0f;
+}
+
+WorldSimulation::CrossfireSirenEvent WorldSimulation::take_crossfire_siren_event() noexcept {
+    CrossfireSirenEvent ev = pending_crossfire_siren_;
+    pending_crossfire_siren_ = {};
+    return ev;
 }
 
 } // namespace gsr::world

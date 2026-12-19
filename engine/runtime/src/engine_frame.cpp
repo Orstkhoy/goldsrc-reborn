@@ -144,7 +144,51 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             net_ents.push_back(we);
         }
         net_server_.set_world_entity_states(std::move(net_ents));
+        {
+            std::vector<net::PlayerNetState> net_bots;
+            const auto& bots = cs_match_.bots();
+            net_bots.reserve(bots.size());
+            for (const auto& b : bots) {
+                net::PlayerNetState bs{};
+                bs.slot = static_cast<u8>(std::clamp(static_cast<i32>(net::kBotSlotBase) + b.id,
+                                                     static_cast<i32>(net::kBotSlotBase), 254));
+                bs.active = true;
+                bs.origin_goldsrc = b.pos_g;
+                bs.velocity_goldsrc = b.vel_g;
+                bs.yaw = b.yaw_rad;
+                bs.pitch = b.aim_pitch_rad;
+                bs.health = static_cast<u8>(std::clamp(std::ceil(b.health), 0.0f, 255.0f));
+                bs.armor = static_cast<u8>(std::clamp(std::ceil(b.armor), 0.0f, 255.0f));
+                bs.weapon_id = static_cast<u8>(b.active_dm_weapon);
+                bs.flags = 0u;
+                if (b.alive) bs.flags |= net::kStateAlive;
+                if (b.crouching) bs.flags |= net::kStateCrouch;
+                if (b.shoot_pose_hold_s > 0.0f) bs.flags |= net::kStateFiring;
+                if (b.reload_timer > 0.0f) bs.flags |= net::kStateReload;
+                bs.frags = static_cast<i16>(b.kills);
+                bs.deaths = static_cast<i16>(b.deaths);
+                bs.team = (b.team == world::kCsTeamT) ? net::TeamId::Red
+                        : ((b.team == world::kCsTeamCT) ? net::TeamId::Blue : net::TeamId::None);
+                bs.name = b.name;
+                bs.model_name = "gordon";
+                net_bots.push_back(std::move(bs));
+            }
+            net_server_.set_bot_states(std::move(net_bots));
+        }
         net_server_.tick(collision_, net_clock_s_, dt);
+        {
+            const auto bot_hits = net_server_.take_bot_hit_events();
+            if (!bot_hits.empty()) {
+                world::CsMatchEvents hit_ev{};
+                for (const auto& bh : bot_hits) {
+                    (void)cs_match_.damage_bot(
+                        bh.bot_id, bh.damage, bh.headshot, "Player", "Weapon",
+                        hit_ev, 0.75f, world::kCsTeamNone, &collision_, "",
+                        static_cast<i32>(bh.attacker_slot), bh.hit_pos_g
+                    );
+                }
+            }
+        }
         if (auto next_map = net_server_.take_pending_map_change()) {
             pending_changelevel_ = *next_map;
         }
