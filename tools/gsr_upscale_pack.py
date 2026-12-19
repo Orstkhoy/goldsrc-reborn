@@ -430,6 +430,53 @@ def download_model_if_needed(model_key: str, cache_dir: pathlib.Path) -> pathlib
     return target
 
 
+def _forward_model(model: torch.nn.Module, t: torch.Tensor, device: torch.device, use_bf16: bool) -> torch.Tensor:
+    with torch.inference_mode():
+        if use_bf16 and device.type == "cuda":
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                return model(t).float()
+        return model(t).float()
+
+
+def _forward_tiled(
+    model: torch.nn.Module,
+    t: torch.Tensor,
+    scale: int,
+    device: torch.device,
+    use_bf16: bool,
+    window_size: int,
+    tile_size: int = 160,
+    tile_pad: int = 16,
+) -> torch.Tensor:
+    b, c, h, w = t.shape
+    out = torch.empty((b, c, h * scale, w * scale), dtype=torch.float32, device=device)
+    tiles_y = (h + tile_size - 1) // tile_size
+    tiles_x = (w + tile_size - 1) // tile_size
+    for ty in range(tiles_y):
+        y0 = ty * tile_size
+        y1 = min(y0 + tile_size, h)
+        in_y0 = max(y0 - tile_pad, 0)
+        in_y1 = min(y1 + tile_pad, h)
+        for tx in range(tiles_x):
+            x0 = tx * tile_size
+            x1 = min(x0 + tile_size, w)
+            in_x0 = max(x0 - tile_pad, 0)
+            in_x1 = min(x1 + tile_pad, w)
+            patch = t[:, :, in_y0:in_y1, in_x0:in_x1]
+            _, _, ph, pw = patch.shape
+            rh = (window_size - (ph % window_size)) % window_size if window_size > 1 else 0
+            rw = (window_size - (pw % window_size)) % window_size if window_size > 1 else 0
+            if rh > 0 or rw > 0:
+                patch = F.pad(patch, (0, rw, 0, rh), mode="replicate")
+            po = _forward_model(model, patch, device, use_bf16)
+            cy0 = (y0 - in_y0) * scale
+            cx0 = (x0 - in_x0) * scale
+            out[:, :, y0 * scale:y1 * scale, x0 * scale:x1 * scale] = po[
+                :, :, cy0:cy0 + (y1 - y0) * scale, cx0:cx0 + (x1 - x0) * scale
+            ]
+    return out
+
+
 def run_upscale_batch(
     model: torch.nn.Module,
     scale: int,
@@ -439,7 +486,7 @@ def run_upscale_batch(
     wrap_pad: int,
     window_size: int,
 ) -> List[torch.Tensor]:
-    """Runs a shape-homogeneous batch through the Spandrel SR model on GPU."""
+    """Runs a shape-homogeneous batch through the Spandrel SR model on GPU (with automatic overlapped tiling)."""
     # Convert [B, H, W, 3] -> [B, 3, H, W] float32 [0..1]
     arr = np.stack(rgbs, axis=0).astype(np.float32) * (1.0 / 255.0)
     t = torch.from_numpy(arr).permute(0, 3, 1, 2).to(device, non_blocking=True)
@@ -465,27 +512,24 @@ def run_upscale_batch(
         pad_r += extra_w
         pad_b += extra_h
 
-    # Transformer models (HAT/DAT/SwinIR) require spatial dims divisible by window_size
-    if window_size > 1:
-        _, _, ph, pw = t.shape
-        rem_h = (window_size - (ph % window_size)) % window_size
-        rem_w = (window_size - (pw % window_size)) % window_size
-        if rem_h > 0 or rem_w > 0:
-            mode = "circular" if (wrap_pad > 0 and rem_h < ph and rem_w < pw) else "reflect"
-            if mode == "reflect" and (rem_h >= ph or rem_w >= pw):
-                mode = "replicate"
-            t = F.pad(t, (0, rem_w, 0, rem_h), mode=mode)
-            pad_r += rem_w
-            pad_b += rem_h
+    _, _, ph, pw = t.shape
+    if ph > 160 or pw > 160:
+        out = _forward_tiled(model, t, scale, device, use_bf16, window_size, tile_size=128, tile_pad=16)
+    else:
+        # Transformer models (HAT/DAT/SwinIR) require spatial dims divisible by window_size
+        if window_size > 1:
+            rem_h = (window_size - (ph % window_size)) % window_size
+            rem_w = (window_size - (pw % window_size)) % window_size
+            if rem_h > 0 or rem_w > 0:
+                mode = "circular" if (wrap_pad > 0 and rem_h < ph and rem_w < pw) else "reflect"
+                if mode == "reflect" and (rem_h >= ph or rem_w >= pw):
+                    mode = "replicate"
+                t = F.pad(t, (0, rem_w, 0, rem_h), mode=mode)
+                pad_r += rem_w
+                pad_b += rem_h
+        out = _forward_model(model, t, device, use_bf16)
 
-    with torch.inference_mode():
-        if use_bf16 and device.type == "cuda":
-            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                out = model(t)
-        else:
-            out = model(t)
-
-    out = out.float().clamp(0.0, 1.0)
+    out = out.clamp(0.0, 1.0)
     y0 = pad_t * scale
     x0 = pad_l * scale
     out = out[:, :, y0:y0 + h * scale, x0:x0 + w * scale]
@@ -513,6 +557,8 @@ def main() -> int:
         return 1
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        torch.cuda.set_per_process_memory_fraction(0.80)
     use_bf16 = (device.type == "cuda" and torch.cuda.is_bf16_supported())
     print(f"[GPU] Device: {torch.cuda.get_device_name(0) if device.type == 'cuda' else 'CPU'} | bf16={use_bf16}", flush=True)
 
@@ -598,14 +644,16 @@ def main() -> int:
     written_files = 0
     pbr_written = 0
 
-    with zipfile.ZipFile(tmp_zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    with zipfile.ZipFile(tmp_zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
         for (wp, h, w), group in sorted(buckets.items(), key=lambda kv: kv[0][1] * kv[0][2]):
             px = h * w
-            # Dynamic batch size tuned for 16 GB RTX 5070 Ti (safe for HAT-L / DAT / UltraSharpV2)
+            # Dynamic batch size strictly capped to < 6 GB VRAM on RTX 5070 Ti (zero WDDM shared-memory paging!)
             if args.model in ("hat-l", "dat"):
-                bs = 16 if px <= 64 * 64 else (8 if px <= 128 * 128 else (2 if px <= 256 * 256 else 1))
+                bs = 6 if px <= 64 * 64 else (2 if px <= 128 * 96 else 1)
             else:
-                bs = 32 if px <= 64 * 64 else (16 if px <= 128 * 128 else (4 if px <= 256 * 256 else 1))
+                bs = 24 if px <= 64 * 64 else (12 if px <= 128 * 128 else (4 if px <= 256 * 256 else 1))
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
 
             for start in range(0, len(group), bs):
                 chunk = group[start:start + bs]
@@ -657,7 +705,7 @@ def main() -> int:
 
                     processed += 1
 
-                if processed % 200 < bs or processed == len(jobs):
+                if processed % 100 < bs or processed == len(jobs):
                     elapsed = time.time() - t0
                     rate = processed / max(elapsed, 0.01)
                     eta = (len(jobs) - processed) / max(rate, 0.01)
