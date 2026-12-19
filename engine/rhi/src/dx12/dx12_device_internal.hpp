@@ -1,6 +1,8 @@
 #pragma once
 
 #include "dx12/dx12_device.hpp"
+#include "dx12/dx12_rt_context.hpp"
+#include "upscalers/upscaler_registry.hpp"
 
 #if defined(_WIN32) && defined(GSR_HAS_DX12) && GSR_HAS_DX12
 
@@ -391,6 +393,9 @@ public:
     NeuralRenderStatus neural_render_status() const noexcept override;
     void set_ray_tracing_config(const RayTracingConfig& cfg) override;
     RayTracingStatus ray_tracing_status() const noexcept override;
+    void upload_rt_world_scene(const RtWorldSceneUpload& scene) override;
+    void update_rt_frame_motion(const RtFrameMotionData& motion) override;
+    RtSceneStats rt_scene_stats() const noexcept override;
     void request_temporal_reset() noexcept override;
     void wait_idle() override;
     bool render_demo_frame(const FrameInput& input) override;
@@ -467,6 +472,13 @@ private:
         bool generate_mips = false
     );
     void flush_frame_buffers(u32 slot);
+    [[nodiscard]] bool record_rt_scene_frame(
+        ID3D12GraphicsCommandList* cmd,
+        ID3D12Resource* back_buffer,
+        u32 slot,
+        const FrameInput& input,
+        FrameStats& stats
+    );
     DeviceInfo info_{};
     Dx12CommandList cmd_list_{};
     Extent2D extent_{1280u, 720u};
@@ -490,6 +502,11 @@ private:
     ComPtr<ID3D12Resource> vm_depth_buffer_;
     std::array<ComPtr<ID3D12CommandAllocator>, kFrameCount> command_allocators_;
     ComPtr<ID3D12GraphicsCommandList> command_list_;
+    ComPtr<ID3D12GraphicsCommandList4> command_list4_;
+    dx12::Dx12RtContext rt_ctx_{};
+    upscalers::UpscalerRegistry upscalers_{};
+    bool rt_compute_psos_loaded_ = false;
+    math::Mat4 prev_vp_rot_unjittered_ = make_identity_mat4();
     ComPtr<ID3D12CommandAllocator> upload_allocator_;
     ComPtr<ID3D12GraphicsCommandList> upload_cmd_list_;
     ComPtr<ID3D12Fence> fence_;

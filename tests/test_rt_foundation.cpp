@@ -3,6 +3,7 @@
 #include "gsr/formats/rt_scene_extract.hpp"
 #include "gsr/rhi/rhi_device.hpp"
 #include "gsr/rhi/rhi_types.hpp"
+#include "gsr/ui/rt_options_model.hpp"
 
 #include <cmath>
 
@@ -372,10 +373,99 @@ void test_rt_pr2_scene_lights_materials_and_motion() {
     }
 }
 
+void test_rt_pr3_4_5_options_ui_and_hardware_pipeline() {
+    using namespace gsr;
+
+    // 1. Platform-neutral RT Options UI Model (all 12 CVars, gating, SVGF bypass badge, DLSS-G Reflex enforcement)
+    {
+        ui::RtUiCapabilities rtx_caps{};
+        rtx_caps.hardware_rt_supported = true;
+        rtx_caps.inline_ray_query_supported = true;
+        rtx_caps.rt_pipeline_ready = true;
+        rtx_caps.dxr_tier = 11u;
+        rtx_caps.dlss_rr_available = true;
+        rtx_caps.dlss_sr_available = true;
+        rtx_caps.dlss_g_available = true;
+        rtx_caps.reflex_available = true;
+        rtx_caps.backend_name = "DIRECTX 12";
+
+        ui::RtOptionsModel model;
+        model.mutable_state().rt_mode = 2;
+        model.mutable_state().rt_denoiser = "auto";
+        model.mutable_state().upscaler = "dlss";
+        model.mutable_state().frame_gen = "off";
+        model.mutable_state().reflex = "off";
+        // Cycle frame_gen -> auto -> dlss_g; must auto-promote Reflex out of "off"!
+        (void)model.cycle_rt_option_row(ui::RtOptionRowId::FrameGen, 1, rtx_caps);
+        (void)model.cycle_rt_option_row(ui::RtOptionRowId::FrameGen, 1, rtx_caps);
+
+        runtime::EngineConfig ecfg{};
+        ecfg.graphics_backend = rhi::BackendType::Null;
+        ecfg.enable_audio = false;
+        ecfg.enable_gpu_validation = false;
+        ecfg.load_default_testchamber = false;
+        runtime::Engine ui_eng;
+        expect(ui_eng.initialize(ecfg).ok(), "RT PR5 UI: Engine initializes for RtOptionsModel round-trip");
+        expect(model.apply_to_console(ui_eng.console()) == 12u,
+               "RT PR5 UI: RtOptionsModel applies all 12 RT CVars cleanly to Engine::console()");
+        expect(ui_eng.console().get_int("r_rt_mode", -1) == 2 &&
+               ui_eng.console().get_string("r_rt_denoiser", "") == "auto" &&
+               ui_eng.console().get_string("r_upscaler", "") == "dlss" &&
+               ui_eng.console().get_string("r_frame_gen", "") == "dlss_g" &&
+               ui_eng.console().get_string("r_reflex", "") != "off",
+               "RT PR5 UI: Cycling FrameGen to DLSS-G auto-enables Reflex and persists all CVar tokens");
+        ui_eng.shutdown();
+
+        const auto badge = model.format_rt_status_badge(rtx_caps);
+        expect(badge.rt_active && badge.svgf_bypassed_for_ai_denoiser &&
+               badge.headline.find("FULL") != std::string::npos,
+               "RT PR5 UI: Status badge reports active Full Relight with SVGF bypassed for DLSS-RR");
+    }
+
+    // 2. Live headless DX12 hardware RT + UpscalerRegistry probe on Windows GPUs
+#if defined(_WIN32) && defined(GSR_HAS_DX12) && GSR_HAS_DX12
+    {
+        rhi::DeviceCreateDesc ddesc{};
+        ddesc.backend = rhi::BackendType::DirectX12;
+        ddesc.enable_validation = false;
+        auto dev_res = rhi::create_device(ddesc);
+        if (dev_res) {
+            auto& dev = *dev_res.value();
+            const auto& info = dev.info();
+            expect(info.backend == rhi::BackendType::DirectX12 &&
+                   info.rt_caps.compiled_dxil_rt_shaders,
+                   "RT PR3/4: Live DX12 device initializes with embedded SM 6.5 DXIL RT shaders");
+
+            // Ensure classic mode 0 stays inactive & zero-RT-VRAM
+            rhi::RayTracingConfig off_cfg{};
+            off_cfg.mode = rhi::RayTracingMode::Off;
+            dev.set_ray_tracing_config(off_cfg);
+            expect(!dev.ray_tracing_status().active && dev.ray_tracing_status().status_label == "OFF",
+                   "RT PR3/4: Live DX12 device keeps classic raster untouched when r_rt_mode == 0");
+
+            if (info.rt_caps.inline_ray_query_supported) {
+                rhi::RayTracingConfig full_cfg{};
+                full_cfg.mode = rhi::RayTracingMode::FullRelight;
+                full_cfg.denoiser = rhi::RtDenoiserBackend::Auto;
+                dev.set_ray_tracing_config(full_cfg);
+                const auto st = dev.ray_tracing_status();
+                expect(st.active && st.active_mode == rhi::RayTracingMode::FullRelight &&
+                       (st.active_denoiser == rhi::RtDenoiserBackend::Svgf ||
+                        st.active_denoiser == rhi::RtDenoiserBackend::DlssRayReconstruction ||
+                        st.active_denoiser == rhi::RtDenoiserBackend::FsrRayRegeneration),
+                       "RT PR3/4: Live DXR 1.1 GPU activates FullRelight with mutually-exclusive denoiser");
+            }
+            dev.wait_idle();
+        }
+    }
+#endif
+}
+
 } // namespace
 
 void run_rt_foundation_tests() {
     test_rt_denoiser_mutual_exclusion_and_upscaler_contracts();
     test_rt_canary_shaders_and_engine_cvars();
     test_rt_pr2_scene_lights_materials_and_motion();
+    test_rt_pr3_4_5_options_ui_and_hardware_pipeline();
 }

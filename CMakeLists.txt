@@ -204,7 +204,11 @@ if(GSR_GLSLANG_VALIDATOR OR GSR_GLSLC)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/sprite.frag"     kSpriteFragSpv    sprite_frag_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui/hud_2d.vert"        kHud2dVertSpv     hud_2d_vert_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui/hud_2d.frag"        kHud2dFragSpv     hud_2d_frag_spv)
-    gsr_compile_vk_rt_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_canary.comp" kRtCanaryCompSpv rt_canary_comp_spv)
+    gsr_compile_vk_rt_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_canary.comp"          kRtCanaryCompSpv         rt_canary_comp_spv)
+    gsr_compile_vk_rt_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_lighting.comp"        kRtLightingCompSpv       rt_lighting_comp_spv)
+    gsr_compile_vk_rt_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_svgf_temporal.comp"   kRtSvgfTemporalCompSpv   rt_svgf_temporal_comp_spv)
+    gsr_compile_vk_rt_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_svgf_atrous.comp"     kRtSvgfAtrousCompSpv     rt_svgf_atrous_comp_spv)
+    gsr_compile_vk_rt_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_composite_debug.comp" kRtCompositeDebugCompSpv rt_composite_debug_comp_spv)
     add_custom_target(gsr_shaders DEPENDS ${GSR_SHADER_HEADERS})
     set(GSR_HAS_COMPILED_SHADERS ON)
     set(GSR_HAS_VK_RT_SHADERS ON)
@@ -265,7 +269,11 @@ if(WIN32)
     endfunction()
 
     if(GSR_DXC AND EXISTS "${GSR_DXC}")
-        gsr_compile_dxil_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_canary.hlsl" main cs_6_5 kRtCanaryDxil rt_canary_dxil)
+        gsr_compile_dxil_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_canary.hlsl"          main cs_6_5 kRtCanaryDxil         rt_canary_dxil)
+        gsr_compile_dxil_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_lighting.hlsl"        main cs_6_5 kRtLightingDxil       rt_lighting_dxil)
+        gsr_compile_dxil_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_svgf_temporal.hlsl"   main cs_6_5 kRtSvgfTemporalDxil   rt_svgf_temporal_dxil)
+        gsr_compile_dxil_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_svgf_atrous.hlsl"     main cs_6_5 kRtSvgfAtrousDxil     rt_svgf_atrous_dxil)
+        gsr_compile_dxil_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_composite_debug.hlsl" main cs_6_5 kRtCompositeDebugDxil rt_composite_debug_dxil)
         add_custom_target(gsr_dxil_shaders DEPENDS ${GSR_DXIL_SHADER_HEADERS})
         set(GSR_HAS_DXIL_SHADERS ON)
     else()
@@ -463,6 +471,7 @@ add_library(gsr_ui STATIC
     engine/ui/src/hud_menus.cpp
     engine/ui/src/multiplayer_dialogs.cpp
     engine/ui/src/vgui_options_menus.cpp
+    engine/ui/src/rt_options_model.cpp
 )
 target_include_directories(gsr_ui PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/ui/include
@@ -475,6 +484,9 @@ gsr_apply_warnings(gsr_ui)
 # ------------------------------------------------------------------------------
 set(GSR_RHI_SOURCES
     engine/rhi/src/rhi_factory.cpp
+    engine/rhi/src/upscalers/streamline_adapter.cpp
+    engine/rhi/src/upscalers/fidelityfx_adapter.cpp
+    engine/rhi/src/upscalers/upscaler_registry.cpp
     engine/rhi/src/null/null_device.cpp
     engine/rhi/src/vulkan/vk_device.cpp
     engine/rhi/src/vulkan/vk_scene_uploads.cpp
@@ -485,12 +497,15 @@ set(GSR_RHI_SOURCES
     engine/rhi/src/dx12/dx12_pipelines.cpp
     engine/rhi/src/dx12/dx12_resources.cpp
     engine/rhi/src/dx12/dx12_frame_record.cpp
+    engine/rhi/src/dx12/dx12_rt_accel.cpp
+    engine/rhi/src/dx12/dx12_rt_gbuffer.cpp
 )
 if(APPLE)
     list(APPEND GSR_RHI_SOURCES
         engine/rhi/src/metal/metal_device.mm
         engine/rhi/src/metal/metal_pipelines.mm
         engine/rhi/src/metal/metal_frame_record.mm
+        engine/rhi/src/metal/metal_rt_context.mm
     )
 else()
     list(APPEND GSR_RHI_SOURCES engine/rhi/src/metal/metal_stub.cpp)
@@ -553,6 +568,7 @@ if(APPLE)
         engine/rhi/src/metal/metal_device.mm
         engine/rhi/src/metal/metal_pipelines.mm
         engine/rhi/src/metal/metal_frame_record.mm
+        engine/rhi/src/metal/metal_rt_context.mm
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
     )
     target_link_libraries(gsr_rhi PRIVATE "-framework Metal" "-framework QuartzCore" "-framework Cocoa" "-framework Foundation")

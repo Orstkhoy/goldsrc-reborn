@@ -1,4 +1,10 @@
 #include "dx12/dx12_device_internal.hpp"
+#if defined(GSR_HAS_DXIL_SHADERS) && GSR_HAS_DXIL_SHADERS
+#include "rt_lighting_dxil.hpp"
+#include "rt_svgf_temporal_dxil.hpp"
+#include "rt_svgf_atrous_dxil.hpp"
+#include "rt_composite_debug_dxil.hpp"
+#endif
 
 #if !defined(_WIN32) || !defined(GSR_HAS_DX12) || !GSR_HAS_DX12
 
@@ -183,6 +189,7 @@ Dx12Device::~Dx12Device() {
             nullptr, IID_PPV_ARGS(&command_list_)))) {
         return Error{"Failed to create D3D12 graphics command list"};
     }
+    (void)command_list_.As(&command_list4_);
     command_list_->Close();
 
     // Dedicated synchronous upload command allocator & list
@@ -220,6 +227,10 @@ Dx12Device::~Dx12Device() {
         return Error{"Failed to create D3D12 static textures and skybox geometry"};
     }
 
+    // Initialize zero-VRAM-idle DX12 DXR 1.1 RT context & runtime Streamline/FidelityFX upscaler probe
+    (void)rt_ctx_.initialize(device5_.Get(), info_.rt_caps.inline_ray_query_supported);
+    upscalers_.initialize(BackendType::DirectX12, device_.Get(), chosen_adapter.Get(), info_.rt_caps);
+
     const char* dxr_label = (info_.rt_caps.dxr_tier >= 11u)
         ? " | DXR Tier 1.1 (Inline RayQuery)"
         : ((info_.rt_caps.dxr_tier >= 10u) ? " | DXR Tier 1.0 (No Inline RayQuery)" : " | No Hardware DXR");
@@ -227,7 +238,7 @@ Dx12Device::~Dx12Device() {
         "RHI/DX12",
         "Initialized native DirectX 12 device on " + info_.adapter_name +
         (allow_tearing_ ? " (tearing enabled)" : " (standard flip)") +
-        " | Native DirectX 12" + dxr_label
+        " | Native DirectX 12" + dxr_label + " | " + upscalers_.diagnostic_summary()
     );
     return true;
 }
@@ -257,6 +268,8 @@ void Dx12Device::resize(u32 width, u32 height) {
     scene_color_.Reset();
     scene_uplift_out_.Reset();
     mvec_buffer_.Reset();
+    rt_ctx_.release_targets();
+    upscalers_.free_viewport_resources();
     temporal_reset_pending_ = true;
 
     const UINT flags = allow_tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
@@ -310,15 +323,11 @@ void Dx12Device::set_neural_render_config(const NeuralRenderConfig& cfg) {
 }
 
 NeuralRenderStatus Dx12Device::neural_render_status() const noexcept {
-    NeuralRenderStatus st{};
-    st.streamline_loaded = false;
-    st.dlss_nr_supported = false;
-    st.dlss_nr_active = false;
-    st.status_label = "TEMPORARILY REMOVED";
-    return st;
+    return upscalers_.neural_render_status(dlss_nr_last_frame_active_);
 }
 
 void Dx12Device::set_ray_tracing_config(const RayTracingConfig& cfg) {
+    const bool mode_turned_off = (rt_config_.mode != RayTracingMode::Off && cfg.mode == RayTracingMode::Off);
     if (rt_config_.mode != cfg.mode ||
         rt_config_.debug_view != cfg.debug_view ||
         rt_config_.denoiser != cfg.denoiser ||
@@ -328,19 +337,79 @@ void Dx12Device::set_ray_tracing_config(const RayTracingConfig& cfg) {
         temporal_reset_pending_ = true;
     }
     rt_config_ = cfg;
+    if (mode_turned_off && rt_ctx_.targets_allocated()) {
+        wait_idle();
+        rt_ctx_.release_targets();
+        upscalers_.free_viewport_resources();
+    } else if (cfg.mode != RayTracingMode::Off &&
+               info_.rt_caps.inline_ray_query_supported &&
+               !rt_compute_psos_loaded_ &&
+               rt_ctx_.is_initialized()) {
+        const bool gbuf_ok = rt_ctx_.ensure_gbuffer_pipelines();
+#if defined(GSR_HAS_DXIL_SHADERS) && GSR_HAS_DXIL_SHADERS
+        const bool cs_ok = rt_ctx_.build_compute_pipelines(
+            std::span<const u8>(gsr::shaders::kRtLightingDxil.data(), gsr::shaders::kRtLightingDxil.size()),
+            std::span<const u8>(gsr::shaders::kRtSvgfTemporalDxil.data(), gsr::shaders::kRtSvgfTemporalDxil.size()),
+            std::span<const u8>(gsr::shaders::kRtSvgfAtrousDxil.data(), gsr::shaders::kRtSvgfAtrousDxil.size()),
+            std::span<const u8>(gsr::shaders::kRtCompositeDebugDxil.data(), gsr::shaders::kRtCompositeDebugDxil.size())
+        );
+#else
+        const bool cs_ok = rt_ctx_.build_compute_pipelines({}, {}, {}, {});
+#endif
+        rt_compute_psos_loaded_ = gbuf_ok && cs_ok;
+        if (rt_compute_psos_loaded_) {
+            core::log_info("RHI/DX12/RT", "Compiled DXR Tier 1.1 RT compute PSOs (lighting/SVGF/composite) + 10 MRT G-buffer PSOs.");
+        } else {
+            core::log_warn("RHI/DX12/RT", "Failed to compile one or more DX12 RT/G-buffer PSOs; staying in raster fallback.");
+        }
+    }
 }
 
 RayTracingStatus Dx12Device::ray_tracing_status() const noexcept {
-    // PR 1 foundation: hardware capability probing & contract ready; DX12 BLAS/TLAS/RT passes arrive in PR 3/4.
+    const bool ready = info_.rt_caps.inline_ray_query_supported &&
+                       command_list4_ != nullptr &&
+                       (rt_config_.mode == RayTracingMode::Off ||
+                        (rt_compute_psos_loaded_ &&
+                         rt_ctx_.lighting_pipeline_ready() &&
+                         rt_ctx_.svgf_pipelines_ready() &&
+                         rt_ctx_.compute_pipelines_ready() &&
+                         rt_ctx_.gbuffer_pipelines_ready()));
     return build_ray_tracing_status(
         rt_config_,
         info_.rt_caps,
         extent_,
-        false,
+        ready,
         info_.rt_caps.inline_ray_query_supported
-            ? "DXR 1.1 READY (RT PASS PR3/4)"
+            ? (ready ? "DXR 1.1 ACTIVE" : "DX12 RT PSO INIT FAILED")
             : "REQUIRES DXR TIER 1.1 GPU"
     );
+}
+
+void Dx12Device::upload_rt_world_scene(const RtWorldSceneUpload& scene) {
+    if (!rt_ctx_.is_initialized()) {
+        return;
+    }
+    (void)rt_ctx_.upload_world_scene(
+        scene,
+        world_vb_[0].Get(),
+        static_cast<u32>(sizeof(WorldVertexData)),
+        static_cast<u32>(world_vb_cpu_.size())
+    );
+    temporal_reset_pending_ = true;
+}
+
+void Dx12Device::update_rt_frame_motion(const RtFrameMotionData& motion) {
+    if (!rt_ctx_.is_initialized()) {
+        return;
+    }
+    rt_ctx_.update_frame_motion(motion, frame_index_);
+    if (motion.camera_discontinuity_reset) {
+        temporal_reset_pending_ = true;
+    }
+}
+
+RtSceneStats Dx12Device::rt_scene_stats() const noexcept {
+    return rt_ctx_.stats();
 }
 
 void Dx12Device::request_temporal_reset() noexcept {
@@ -363,11 +432,15 @@ void Dx12Device::wait_idle() {
 
 void Dx12Device::shutdown() {
     wait_idle();
+    rt_ctx_.shutdown();
+    rt_compute_psos_loaded_ = false;
     // Release swapchain (which may be a Streamline proxy) BEFORE slShutdown / FreeLibrary.
     for (u32 i = 0u; i < kFrameCount; ++i) {
         back_buffers_[i].Reset();
     }
     swapchain_.Reset();
+    upscalers_.shutdown();
+    command_list4_.Reset();
     unmap_buffer_array(world_vb_, world_vb_mapped_);
     unmap_buffer_array(world_ib_, world_ib_mapped_);
     unmap_buffer_array(hud_vb_, hud_vb_mapped_);

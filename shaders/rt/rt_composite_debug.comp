@@ -1,0 +1,467 @@
+#version 460
+
+// =============================================================================
+// GoldSrc Reborn — Linear HDR RT Composite, ACES Filmic Tonemap & Debug Shader
+// =============================================================================
+// Composites hardware Ray Tracing illumination into:
+//   1) out_scene_color_hdr (rgba16f): Pre-exposed Linear HDR 3D scene radiance
+//                                     (ready for DLSS-SR / FSR 4 / upscalers)
+//   2) out_hudless_color   (rgba8)  : Post-tonemap pre-UI 3D frame (reserved
+//                                     for DLSS-G / FSR-FG -> Hud2D composite)
+//
+// Supports:
+//   - r_rt_mode 1 (Hybrid): Classic baked BSP lightmap * RTAO + RT-shadowed
+//                           dynamic lights * DiffuseAlbedo + RT Reflections
+//   - r_rt_mode 2 (FullRelight): Full RT diffuse/GI/ambient * DiffuseAlbedo +
+//                                RT Reflections + Emissive surfaces
+//   - High-accuracy Stephen Hill ACES Filmic RRT+ODT tonemapping
+//   - ALL 10 r_rt_debug guide-buffer visualizations (RayTracingDebugView 1..10):
+//       1 = LinearDepth        6 = SpecularAlbedo
+//       2 = MotionVectors      7 = SpecularHitDist
+//       3 = WorldNormals       8 = ReactiveMask
+//       4 = Roughness          9 = RawNoisyRt
+//       5 = DiffuseAlbedo     10 = DenoisedRt
+// =============================================================================
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+const float FP16_MAX = 65000.0;
+
+// RayTracingMode
+const uint RT_MODE_OFF          = 0u;
+const uint RT_MODE_HYBRID       = 1u;
+const uint RT_MODE_FULL_RELIGHT = 2u;
+
+// RayTracingDebugView (engine/rhi/include/gsr/rhi/rhi_types.hpp)
+const uint RT_DEBUG_OFF               = 0u;
+const uint RT_DEBUG_LINEAR_DEPTH      = 1u;
+const uint RT_DEBUG_MOTION_VECTORS    = 2u;
+const uint RT_DEBUG_WORLD_NORMALS     = 3u;
+const uint RT_DEBUG_ROUGHNESS         = 4u;
+const uint RT_DEBUG_DIFFUSE_ALBEDO    = 5u;
+const uint RT_DEBUG_SPECULAR_ALBEDO   = 6u;
+const uint RT_DEBUG_SPECULAR_HIT_DIST = 7u;
+const uint RT_DEBUG_REACTIVE_MASK     = 8u;
+const uint RT_DEBUG_RAW_NOISY_RT      = 9u;
+const uint RT_DEBUG_DENOISED_RT       = 10u;
+
+// RtFrameConstants::rt_params.y feature flags
+const uint RT_FLAG_AO           = 1u << 2u;
+const uint RT_FLAG_EMISSIVE     = 1u << 4u;
+const uint RT_FLAG_USE_DENOISED = 1u << 6u;
+const uint RT_FLAG_SRGB_ENCODE  = 1u << 7u;
+
+// RtMaterialData::surface_flags
+const uint RT_MAT_FLAG_EMISSIVE = 1u << 7u;
+
+// Push constants: 16 bytes total (strictly <= 128 bytes per AGENTS.md §3)
+layout(push_constant) uniform CompositePushConstants {
+    uint  debug_override; // offset  0: 0 = use u_frame.debug_mat_params.x, 1..10 = override
+    uint  output_flags;   // offset  4: bit0 = force_srgb_encode, bit1 = force_linear_out, bit2 = classic_is_srgb
+    float exposure_scale; // offset  8: <=0.0 uses u_frame.tone_nvg_params.x (default 1.0)
+    float pad0;           // offset 12 -> total 16 bytes
+} pc;
+
+// Exact 64-byte std430 RtMaterialData lockstep with gsr::rhi::RtMaterialData
+struct RtMaterialData {
+    float roughness;
+    float metallic;
+    float reactive_weight;
+    float transparency_weight;
+    vec3  emissive_rgb;
+    float emissive_strength;
+    vec3  f0_rgb;
+    uint  surface_flags;
+    uint  material_class;
+    uint  pad0;
+    uint  pad1;
+    uint  pad2;
+};
+
+// -----------------------------------------------------------------------------
+// Descriptor Bindings (Set 0)
+// -----------------------------------------------------------------------------
+layout(set = 0, binding = 0, std140) uniform RtFrameConstants {
+    mat4  view_proj;
+    mat4  inv_view_proj;
+    mat4  prev_view_proj;
+    vec4  camera_pos_near;
+    vec4  camera_fwd_far;
+    vec4  sun_dir_intensity;
+    vec4  sun_color_angular;
+    vec4  sky_ambient_exposure;
+    uvec4 dims_frame;
+    vec4  inv_dims_jitter;
+    uvec4 rt_params;
+    uvec4 debug_mat_params;
+    vec4  rt_tuning;
+    vec4  fog_color_density;
+    vec4  fog_range_gamma;
+    vec4  tone_nvg_params;
+    vec4  lightstyles[3];
+} u_frame;
+
+layout(set = 0, binding = 1, std430) readonly buffer RtMaterialBuffer {
+    RtMaterialData materials[];
+} b_materials;
+
+layout(set = 0, binding = 2)  uniform sampler2D g_classic_scene;
+layout(set = 0, binding = 3)  uniform sampler2D g_raw_diffuse;
+layout(set = 0, binding = 4)  uniform sampler2D g_raw_specular;
+layout(set = 0, binding = 5)  uniform sampler2D g_denoised_diffuse;
+layout(set = 0, binding = 6)  uniform sampler2D g_denoised_specular;
+layout(set = 0, binding = 7)  uniform sampler2D g_linear_depth;
+layout(set = 0, binding = 8)  uniform sampler2D g_motion_vectors;
+layout(set = 0, binding = 9)  uniform sampler2D g_normal_roughness;
+layout(set = 0, binding = 10) uniform sampler2D g_diffuse_albedo;
+layout(set = 0, binding = 11) uniform sampler2D g_specular_albedo;
+layout(set = 0, binding = 12) uniform sampler2D g_spec_hit_dist;
+layout(set = 0, binding = 13) uniform sampler2D g_reactive_mask;
+
+layout(set = 0, binding = 14, rgba16f) uniform writeonly image2D out_scene_color_hdr;
+layout(set = 0, binding = 15, rgba8)   uniform writeonly image2D out_hudless_color;
+
+// -----------------------------------------------------------------------------
+// Color Space, ACES Filmic Tonemap & Visualization Helpers
+// -----------------------------------------------------------------------------
+vec3 sanitize_hdr(vec3 c) {
+    vec3 s = vec3(
+        (isnan(c.x) || isinf(c.x)) ? 0.0 : c.x,
+        (isnan(c.y) || isinf(c.y)) ? 0.0 : c.y,
+        (isnan(c.z) || isinf(c.z)) ? 0.0 : c.z
+    );
+    return max(s, vec3(0.0));
+}
+
+vec3 safe_normalize(vec3 v, vec3 fallback) {
+    float len_sq = dot(v, v);
+    return (len_sq > 1e-10) ? (v * inversesqrt(len_sq)) : fallback;
+}
+
+vec3 linear_to_srgb(vec3 lin) {
+    vec3 c = clamp(lin, 0.0, 1.0);
+    bvec3 cutoff = lessThanEqual(c, vec3(0.0031308));
+    vec3 low  = c * 12.92;
+    vec3 high = 1.055 * pow(max(c, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055;
+    return mix(high, low, cutoff);
+}
+
+vec3 srgb_to_linear(vec3 srgb) {
+    vec3 c = clamp(srgb, 0.0, 1.0);
+    bvec3 cutoff = lessThanEqual(c, vec3(0.04045));
+    vec3 low  = c / 12.92;
+    vec3 high = pow((c + 0.055) / 1.055, vec3(2.4));
+    return mix(high, low, cutoff);
+}
+
+// Stephen Hill's ACES Filmic RRT+ODT fit (GLSL column-major mat3)
+vec3 aces_filmic_tonemap(vec3 color_linear) {
+    const mat3 aces_input = mat3(
+        vec3(0.59719, 0.07600, 0.02840), // col 0
+        vec3(0.35458, 0.90834, 0.13383), // col 1
+        vec3(0.04823, 0.01566, 0.83777)  // col 2
+    );
+    const mat3 aces_output = mat3(
+        vec3( 1.60475, -0.10208, -0.00327), // col 0
+        vec3(-0.53108,  1.10813, -0.07276), // col 1
+        vec3(-0.07367, -0.00605,  1.07602)  // col 2
+    );
+    vec3 v = aces_input * max(color_linear, vec3(0.0));
+    vec3 a = v * (v + 0.0245786) - 0.000090537;
+    vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+    vec3 rrt = a / max(b, vec3(1e-6));
+    return clamp(aces_output * rrt, 0.0, 1.0);
+}
+
+// Perceptual 4-stop heatmap for distance / mask debug inspection
+vec3 heatmap_ramp(float t) {
+    float x = clamp(t, 0.0, 1.0);
+    vec3 c0 = vec3(0.05, 0.07, 0.16); // deep navy
+    vec3 c1 = vec3(0.06, 0.52, 0.72); // cyan-teal
+    vec3 c2 = vec3(0.95, 0.68, 0.12); // warm amber
+    vec3 c3 = vec3(0.98, 0.96, 0.88); // hot ivory
+    if (x < 0.333) {
+        return mix(c0, c1, x * 3.0);
+    } else if (x < 0.667) {
+        return mix(c1, c2, (x - 0.333) * 3.0);
+    }
+    return mix(c2, c3, (x - 0.667) * 3.0);
+}
+
+vec3 resolve_primary_emissive(vec4 diff_albedo, vec4 spec_albedo) {
+    uint mat_count = u_frame.debug_mat_params.y;
+    if (mat_count > 0u && spec_albedo.w >= 1.0) {
+        uint mat_idx = uint(floor(spec_albedo.w - 0.5));
+        if (mat_idx < mat_count) {
+            RtMaterialData mat = b_materials.materials[mat_idx];
+            if ((mat.surface_flags & RT_MAT_FLAG_EMISSIVE) != 0u && mat.emissive_strength > 0.0) {
+                return mat.emissive_rgb * mat.emissive_strength;
+            }
+            return vec3(0.0);
+        }
+    }
+    if (diff_albedo.w > 0.0) {
+        return max(diff_albedo.rgb, vec3(0.05)) * diff_albedo.w;
+    }
+    return vec3(0.0);
+}
+
+vec3 apply_fog_and_nvg(vec3 hdr_linear, float linear_depth, bool is_sky) {
+    vec3 c = sanitize_hdr(hdr_linear);
+
+    // Distance fog (matching bsp_world.frag linear + exponential blend)
+    float fog_d = u_frame.fog_color_density.w;
+    if (!is_sky && abs(fog_d) > 1e-6) {
+        float fog_start = u_frame.fog_range_gamma.x;
+        float fog_end   = max(u_frame.fog_range_gamma.y, fog_start + 1.0);
+        float linear_f  = clamp((fog_end - linear_depth) / (fog_end - fog_start), 0.0, 1.0);
+        float exp_f     = (fog_d > 0.0) ? exp(-max(linear_depth - fog_start, 0.0) * fog_d) : 1.0;
+        float fog_f     = clamp((fog_d > 0.0) ? min(linear_f, exp_f) : linear_f, 0.0, 1.0);
+        c = mix(u_frame.fog_color_density.rgb, c, fog_f);
+    }
+
+    // CS 1.6 Nightvision green phosphor boost
+    if (u_frame.tone_nvg_params.y > 0.5) {
+        float luma = dot(min(c, vec3(4.0)), vec3(0.2126, 0.7152, 0.0722));
+        float gain = pow(clamp(luma * 1.6 + 0.12, 0.0, 1.5), 0.65);
+        c = mix(c, vec3(0.08, 1.05, 0.20) * gain + c * vec3(0.06, 0.42, 0.08), 0.88);
+    }
+    return c;
+}
+
+vec3 tonemap_and_encode(vec3 hdr_linear, float exposure, bool encode_srgb) {
+    vec3 exposed = sanitize_hdr(hdr_linear) * exposure;
+    vec3 ldr = aces_filmic_tonemap(exposed);
+
+    // Optional GoldSrc gamma / brightness lift
+    float gamma_exp   = u_frame.fog_range_gamma.z;
+    float bright_lift = u_frame.fog_range_gamma.w;
+    if (gamma_exp > 0.01 && (abs(gamma_exp - 1.0) > 0.005 || bright_lift > 0.001)) {
+        vec3 lifted = max(ldr + vec3(bright_lift * (1.0 - ldr)), vec3(0.0));
+        ldr = clamp(pow(lifted, vec3(gamma_exp)), 0.0, 1.0);
+    }
+    return encode_srgb ? linear_to_srgb(ldr) : ldr;
+}
+
+vec3 eval_scene_hdr_at(
+    ivec2 gbuf_px,
+    uint  rt_mode,
+    uint  flags,
+    float z_far,
+    float inv_pre_exp,
+    out bool out_is_sky
+) {
+    vec3 classic_hdr = sanitize_hdr(texelFetch(g_classic_scene, gbuf_px, 0).rgb);
+    if ((pc.output_flags & 4u) != 0u) {
+        classic_hdr = srgb_to_linear(classic_hdr);
+    }
+    const float linear_depth = texelFetch(g_linear_depth, gbuf_px, 0).r;
+    const vec4  norm_rough   = texelFetch(g_normal_roughness, gbuf_px, 0);
+    const vec4  diff_albedo  = texelFetch(g_diffuse_albedo, gbuf_px, 0);
+    const vec4  spec_albedo  = texelFetch(g_specular_albedo, gbuf_px, 0);
+
+    const bool use_denoised  = ((flags & RT_FLAG_USE_DENOISED) != 0u);
+    const vec4 active_diff   = use_denoised
+        ? texelFetch(g_denoised_diffuse,  gbuf_px, 0)
+        : texelFetch(g_raw_diffuse,       gbuf_px, 0);
+    const vec4 active_spec   = use_denoised
+        ? texelFetch(g_denoised_specular, gbuf_px, 0)
+        : texelFetch(g_raw_specular,      gbuf_px, 0);
+
+    out_is_sky = (linear_depth >= z_far * 0.999) || (dot(norm_rough.xyz, norm_rough.xyz) < 1e-4);
+    const vec3  N          = safe_normalize(norm_rough.xyz, vec3(0.0, 1.0, 0.0));
+    const vec3  diff_irrad = sanitize_hdr(active_diff.rgb) * inv_pre_exp;
+    const float ao         = clamp(active_diff.a, 0.0, 1.0);
+    const vec3  spec_rad   = sanitize_hdr(active_spec.rgb) * inv_pre_exp;
+    const float ao_str     = (u_frame.rt_tuning.y > 0.0) ? clamp(u_frame.rt_tuning.y, 0.0, 1.0) : 0.85;
+    const float ao_factor  = ((flags & RT_FLAG_AO) != 0u) ? mix(1.0, ao, ao_str) : 1.0;
+
+    vec3 hdr_linear = classic_hdr;
+    if (!out_is_sky) {
+        if (rt_mode == RT_MODE_HYBRID) {
+            // Hybrid: classic lightmaps grounded by RTAO + RT-shadowed dynamic lights + RT reflections
+            hdr_linear = classic_hdr * ao_factor
+                       + diff_irrad * max(diff_albedo.rgb, vec3(0.0))
+                       + spec_rad;
+        } else if (rt_mode == RT_MODE_FULL_RELIGHT) {
+            // Full Relight: full RT diffuse + 1-bounce GI + ambient sky floor + RT reflections + emissives
+            vec3 sky_floor = u_frame.sky_ambient_exposure.rgb
+                           * (0.25 + 0.75 * clamp(N.y * 0.5 + 0.5, 0.0, 1.0))
+                           * ao_factor;
+            vec3 emissive  = ((flags & RT_FLAG_EMISSIVE) != 0u)
+                ? resolve_primary_emissive(diff_albedo, spec_albedo)
+                : vec3(0.0);
+            vec3 diffuse_lit = (diff_irrad * mix(1.0, ao_factor, 0.35) + sky_floor)
+                             * max(diff_albedo.rgb, vec3(0.0));
+            hdr_linear = diffuse_lit + spec_rad + emissive;
+        }
+    }
+
+    return apply_fog_and_nvg(hdr_linear, linear_depth, out_is_sky);
+}
+
+// -----------------------------------------------------------------------------
+// Main Compute Kernel
+// -----------------------------------------------------------------------------
+void main() {
+    const ivec2 hdr_dims     = imageSize(out_scene_color_hdr);
+    const ivec2 hudless_dims = imageSize(out_hudless_color);
+    const ivec2 max_dims     = max(hdr_dims, hudless_dims);
+    const ivec2 pixel        = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= max_dims.x || pixel.y >= max_dims.y) {
+        return;
+    }
+
+    const ivec2 render_dims  = max(ivec2(u_frame.dims_frame.xy), ivec2(1));
+    const uint  rt_mode      = u_frame.rt_params.x;
+    const uint  flags        = u_frame.rt_params.y;
+    const uint  debug_view   = (pc.debug_override > 0u) ? pc.debug_override : u_frame.debug_mat_params.x;
+    const float z_near       = max(u_frame.camera_pos_near.w, 0.1);
+    const float z_far        = max(u_frame.camera_fwd_far.w, z_near + 1.0);
+    const float pre_exposure = clamp(u_frame.sky_ambient_exposure.w, 1e-4, 65536.0);
+    const float inv_pre_exp  = 1.0 / pre_exposure;
+    const float exposure     = (pc.exposure_scale > 0.0)
+        ? pc.exposure_scale
+        : ((u_frame.tone_nvg_params.x > 0.0) ? u_frame.tone_nvg_params.x : 1.0);
+
+    bool encode_srgb = ((flags & RT_FLAG_SRGB_ENCODE) != 0u);
+    if ((pc.output_flags & 1u) != 0u) encode_srgb = true;
+    if ((pc.output_flags & 2u) != 0u) encode_srgb = false;
+
+    const bool same_extent = (hdr_dims == hudless_dims);
+    vec3 cached_hdr = vec3(0.0);
+    bool cached_sky = false;
+
+    // -------------------------------------------------------------------------
+    // 1. Write Pre-Exposed Linear HDR SceneColorHDR (Render Resolution)
+    // -------------------------------------------------------------------------
+    if (pixel.x < hdr_dims.x && pixel.y < hdr_dims.y) {
+        const ivec2 hdr_gbuf_px = clamp(
+            (hdr_dims == render_dims)
+                ? pixel
+                : ivec2(((vec2(pixel) + 0.5) / vec2(max(hdr_dims, ivec2(1)))) * vec2(render_dims)),
+            ivec2(0),
+            render_dims - ivec2(1)
+        );
+        cached_hdr = eval_scene_hdr_at(hdr_gbuf_px, rt_mode, flags, z_far, inv_pre_exp, cached_sky);
+        vec3 pre_exposed_hdr = clamp(cached_hdr * pre_exposure, vec3(0.0), vec3(FP16_MAX));
+        imageStore(out_scene_color_hdr, pixel, vec4(pre_exposed_hdr, 1.0));
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Write HudlessColor (ACES Tonemap OR r_rt_debug 1..10 Visualization)
+    // -------------------------------------------------------------------------
+    if (pixel.x < hudless_dims.x && pixel.y < hudless_dims.y) {
+        const ivec2 gbuf_px = clamp(
+            (hudless_dims == render_dims)
+                ? pixel
+                : ivec2(((vec2(pixel) + 0.5) / vec2(max(hudless_dims, ivec2(1)))) * vec2(render_dims)),
+            ivec2(0),
+            render_dims - ivec2(1)
+        );
+
+        vec3 out_ldr;
+
+        if (debug_view == RT_DEBUG_OFF) {
+            bool hud_sky = cached_sky;
+            vec3 hdr_linear = same_extent
+                ? cached_hdr
+                : eval_scene_hdr_at(gbuf_px, rt_mode, flags, z_far, inv_pre_exp, hud_sky);
+            out_ldr = tonemap_and_encode(hdr_linear, exposure, encode_srgb);
+        } else {
+            vec3 classic_hdr = sanitize_hdr(texelFetch(g_classic_scene, gbuf_px, 0).rgb);
+            if ((pc.output_flags & 4u) != 0u) {
+                classic_hdr = srgb_to_linear(classic_hdr);
+            }
+            const vec4  raw_diff      = texelFetch(g_raw_diffuse,       gbuf_px, 0);
+            const vec4  raw_spec      = texelFetch(g_raw_specular,      gbuf_px, 0);
+            const vec4  den_diff      = texelFetch(g_denoised_diffuse,  gbuf_px, 0);
+            const vec4  den_spec      = texelFetch(g_denoised_specular, gbuf_px, 0);
+            const float linear_depth  = texelFetch(g_linear_depth,      gbuf_px, 0).r;
+            const vec2  motion_px     = texelFetch(g_motion_vectors,    gbuf_px, 0).rg;
+            const vec4  norm_rough    = texelFetch(g_normal_roughness,  gbuf_px, 0);
+            const vec4  diff_albedo   = texelFetch(g_diffuse_albedo,    gbuf_px, 0);
+            const vec4  spec_albedo   = texelFetch(g_specular_albedo,   gbuf_px, 0);
+            const float spec_hit_dist = max(texelFetch(g_spec_hit_dist, gbuf_px, 0).r, 0.0);
+            const float reactive      = clamp(texelFetch(g_reactive_mask, gbuf_px, 0).r, 0.0, 1.0);
+
+            const bool  is_sky = (linear_depth >= z_far * 0.999) || (dot(norm_rough.xyz, norm_rough.xyz) < 1e-4);
+            const vec3  N      = safe_normalize(norm_rough.xyz, vec3(0.0, 1.0, 0.0));
+            const float rough  = clamp(norm_rough.w, 0.04, 1.0);
+
+            if (debug_view == RT_DEBUG_LINEAR_DEPTH) {
+                // 1: LinearDepth — logarithmic perceptual depth visualization
+                if (is_sky) {
+                    out_ldr = vec3(0.04, 0.06, 0.14);
+                } else {
+                    float log_d = log2(max(linear_depth, z_near) / z_near) / log2(z_far / z_near);
+                    float vis = 1.0 - clamp(log_d, 0.0, 1.0);
+                    out_ldr = vec3(vis);
+                }
+            } else if (debug_view == RT_DEBUG_MOTION_VECTORS) {
+                // 2: MotionVectors — render-pixel velocity (R=+X, G=+Y, B=speed magnitude)
+                vec2 scaled = motion_px * 0.05; // 20px/frame saturates channel
+                float mag   = clamp(length(motion_px) * 0.03, 0.0, 1.0);
+                vec3 mv_rgb = vec3(
+                    clamp(scaled.x * 0.5 + 0.5, 0.0, 1.0),
+                    clamp(scaled.y * 0.5 + 0.5, 0.0, 1.0),
+                    mag
+                );
+                float moving = smoothstep(0.05, 0.5, length(motion_px));
+                out_ldr = mix(vec3(0.08, 0.08, 0.10), mv_rgb, moving);
+            } else if (debug_view == RT_DEBUG_WORLD_NORMALS) {
+                // 3: WorldNormals — unit Y-up normals remapped [-1,1] -> [0,1]
+                out_ldr = is_sky ? vec3(0.0) : clamp(N * 0.5 + 0.5, 0.0, 1.0);
+            } else if (debug_view == RT_DEBUG_ROUGHNESS) {
+                // 4: Roughness — linear roughness [0.04, 1.0] (dark = glossy/mirror, bright = matte)
+                out_ldr = is_sky ? vec3(0.0) : vec3(rough);
+            } else if (debug_view == RT_DEBUG_DIFFUSE_ALBEDO) {
+                // 5: DiffuseAlbedo — linear diffuse reflectance displayed in sRGB
+                vec3 alb = clamp(diff_albedo.rgb, 0.0, 1.0);
+                out_ldr = encode_srgb ? linear_to_srgb(alb) : alb;
+            } else if (debug_view == RT_DEBUG_SPECULAR_ALBEDO) {
+                // 6: SpecularAlbedo — linear Fresnel F0 / specular reflectance displayed in sRGB
+                vec3 sp = clamp(spec_albedo.rgb, 0.0, 1.0);
+                out_ldr = encode_srgb ? linear_to_srgb(sp) : sp;
+            } else if (debug_view == RT_DEBUG_SPECULAR_HIT_DIST) {
+                // 7: SpecularHitDist — reflection CommittedRayT() heatmap (0 = miss/matte)
+                if (is_sky || spec_hit_dist <= 1e-4) {
+                    out_ldr = vec3(0.02, 0.02, 0.05);
+                } else {
+                    float norm_t = log2(1.0 + spec_hit_dist * 0.05) / log2(1.0 + 2048.0 * 0.05);
+                    out_ldr = heatmap_ramp(clamp(norm_t, 0.0, 1.0));
+                }
+            } else if (debug_view == RT_DEBUG_REACTIVE_MASK) {
+                // 8: ReactiveMask — 0.0 opaque = dark slate, 0.5-0.8 water/glass = amber, 1.0 FX = magenta-red
+                vec3 c_opaque = vec3(0.06, 0.08, 0.12);
+                vec3 c_mid    = vec3(0.95, 0.62, 0.08);
+                vec3 c_high   = vec3(1.00, 0.12, 0.36);
+                out_ldr = (reactive < 0.5)
+                    ? mix(c_opaque, c_mid, reactive * 2.0)
+                    : mix(c_mid, c_high, (reactive - 0.5) * 2.0);
+            } else if (debug_view == RT_DEBUG_RAW_NOISY_RT) {
+                // 9: RawNoisyRt — pre-denoiser 1-spp RT radiance (diffuse*albedo + specular)
+                vec3 raw_hdr = is_sky
+                    ? classic_hdr
+                    : (sanitize_hdr(raw_diff.rgb) * inv_pre_exp * max(diff_albedo.rgb, vec3(0.0))
+                     + sanitize_hdr(raw_spec.rgb) * inv_pre_exp);
+                out_ldr = tonemap_and_encode(raw_hdr, exposure, encode_srgb);
+            } else if (debug_view == RT_DEBUG_DENOISED_RT) {
+                // 10: DenoisedRt — post-SVGF / AI-denoised RT radiance (diffuse*albedo + specular)
+                vec3 den_hdr = is_sky
+                    ? classic_hdr
+                    : (sanitize_hdr(den_diff.rgb) * inv_pre_exp * max(diff_albedo.rgb, vec3(0.0))
+                     + sanitize_hdr(den_spec.rgb) * inv_pre_exp);
+                out_ldr = tonemap_and_encode(den_hdr, exposure, encode_srgb);
+            } else {
+                bool hud_sky = cached_sky;
+                vec3 hdr_linear = same_extent
+                    ? cached_hdr
+                    : eval_scene_hdr_at(gbuf_px, rt_mode, flags, z_far, inv_pre_exp, hud_sky);
+                out_ldr = tonemap_and_encode(hdr_linear, exposure, encode_srgb);
+            }
+        }
+
+        imageStore(out_hudless_color, pixel, vec4(clamp(out_ldr, 0.0, 1.0), 1.0));
+    }
+}

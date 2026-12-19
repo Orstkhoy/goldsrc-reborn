@@ -1,8 +1,381 @@
 #include "dx12/dx12_device_internal.hpp"
+#if defined(GSR_HAS_DXIL_SHADERS) && GSR_HAS_DXIL_SHADERS
+#include "rt_lighting_dxil.hpp"
+#include "rt_svgf_temporal_dxil.hpp"
+#include "rt_svgf_atrous_dxil.hpp"
+#include "rt_composite_debug_dxil.hpp"
+#endif
 
 #if defined(_WIN32) && defined(GSR_HAS_DX12) && GSR_HAS_DX12
 
 namespace gsr::rhi::dx12_detail {
+
+bool Dx12Device::record_rt_scene_frame(
+    ID3D12GraphicsCommandList* cmd,
+    ID3D12Resource* back_buffer,
+    u32 slot,
+    const FrameInput& input,
+    FrameStats& stats
+) {
+    if (!command_list4_ || !device5_ || !rt_ctx_.is_initialized() || !info_.rt_caps.inline_ray_query_supported) {
+        return false;
+    }
+
+    const auto sel = upscalers::UpscalerRegistry::resolve_selection(rt_config_, info_.rt_caps);
+    const Extent2D render_ext = compute_upscaler_render_extent(
+        extent_, sel.effective_upscaler, rt_config_.upscaler_quality
+    );
+    if (!rt_ctx_.ensure_targets(
+            device5_.Get(),
+            std::max<u32>(render_ext.width, 1u),
+            std::max<u32>(render_ext.height, 1u),
+            std::max<u32>(extent_.width, 1u),
+            std::max<u32>(extent_.height, 1u))) {
+        return false;
+    }
+    if (!rt_compute_psos_loaded_) {
+#if defined(GSR_HAS_DXIL_SHADERS) && GSR_HAS_DXIL_SHADERS
+        rt_compute_psos_loaded_ = rt_ctx_.build_compute_pipelines(
+            std::span<const u8>(gsr::shaders::kRtLightingDxil.data(), gsr::shaders::kRtLightingDxil.size()),
+            std::span<const u8>(gsr::shaders::kRtSvgfTemporalDxil.data(), gsr::shaders::kRtSvgfTemporalDxil.size()),
+            std::span<const u8>(gsr::shaders::kRtSvgfAtrousDxil.data(), gsr::shaders::kRtSvgfAtrousDxil.size()),
+            std::span<const u8>(gsr::shaders::kRtCompositeDebugDxil.data(), gsr::shaders::kRtCompositeDebugDxil.size())
+        );
+#else
+        rt_compute_psos_loaded_ = rt_ctx_.build_compute_pipelines({}, {}, {}, {});
+#endif
+        if (!rt_compute_psos_loaded_) {
+            return false;
+        }
+    }
+
+    // 1. Build BLAS/TLAS acceleration structures + upload RT scene/motion structured buffers
+    rt_ctx_.record_accel_builds(
+        command_list4_.Get(),
+        slot,
+        world_vb_[slot].Get(),
+        static_cast<u32>(sizeof(WorldVertexData)),
+        dyn_ent_vb_[slot].Get(),
+        dyn_ent_vertex_count_
+    );
+
+    // 2. Camera matrices: unjittered for exact MotionVectors, Halton (2, 3) jittered for primary G-buffer
+    const f32 rw = static_cast<f32>(std::max<u32>(render_ext.width, 1u));
+    const f32 rh = static_cast<f32>(std::max<u32>(render_ext.height, 1u));
+    const f32 aspect = rw / rh;
+    const f32 hfov_43_rad = std::clamp(input.fov_degrees, 50.0f, 130.0f) * math::kPi / 180.0f;
+    const f32 fov_y_rad = 2.0f * std::atan(std::tan(hfov_43_rad * 0.5f) * 0.75f);
+    constexpr f32 kNear = 4.0f;
+    constexpr f32 kFar = 16384.0f;
+
+    const math::Mat4 proj_unjittered = perspective_dx12(fov_y_rad, aspect, kNear, kFar);
+    const u32 jitter_phases = compute_jitter_phase_count(render_ext.width, extent_.width);
+    const Vec2 jitter_px = halton_jitter_pixels(total_frame_counter_, jitter_phases);
+    math::Mat4 proj_jittered = proj_unjittered;
+    proj_jittered.at(2, 0) += (2.0f * jitter_px.x) / rw;
+    proj_jittered.at(2, 1) -= (2.0f * jitter_px.y) / rh;
+
+    const f32 pitch = std::clamp(input.camera_pitch, -1.52f, 1.52f);
+    const Vec3 forward{
+        std::cos(pitch) * std::sin(input.camera_yaw),
+        std::sin(pitch),
+        -std::cos(pitch) * std::cos(input.camera_yaw)
+    };
+    const Vec3 eye = input.camera_position;
+    const Vec3 target{eye.x + forward.x, eye.y + forward.y, eye.z + forward.z};
+    const Vec3 rolled_up = compute_camera_up_with_roll(
+        forward, input.camera_roll, input.underwater_warp, input.time_seconds
+    );
+    const math::Mat4 view = math::look_at(eye, target, rolled_up);
+    const math::Mat4 view_rot = math::look_at({0.0f, 0.0f, 0.0f}, forward, rolled_up);
+    const math::Mat4 cur_vp = math::multiply(proj_unjittered, view);
+    const math::Mat4 cur_vp_jit = math::multiply(proj_jittered, view);
+    const math::Mat4 cur_vp_rot = math::multiply(proj_unjittered, view_rot);
+    const bool reset_hist = temporal_reset_pending_ || !has_prev_vp_;
+    const math::Mat4 prev_vp_use = reset_hist ? cur_vp : prev_vp_;
+    const math::Mat4 prev_vp_rot_use = reset_hist ? cur_vp_rot : prev_vp_rot_unjittered_;
+
+    const Vec3 cur_fwd = math::normalize(forward);
+    const Vec3 cur_right = math::normalize(math::cross(cur_fwd, rolled_up));
+    const Vec3 cur_up = math::normalize(math::cross(cur_right, cur_fwd));
+
+    // 3. MRT G-Buffer Raster Pass (World + Skybox + Dynamic Entities + Isolated Viewmodel)
+    dx12::RtGbufferFrameCB gcb{};
+    std::memcpy(gcb.cur_vp_jittered, cur_vp_jit.m.data(), sizeof(gcb.cur_vp_jittered));
+    std::memcpy(gcb.cur_vp_unjittered, cur_vp.m.data(), sizeof(gcb.cur_vp_unjittered));
+    std::memcpy(gcb.prev_vp_unjittered, prev_vp_use.m.data(), sizeof(gcb.prev_vp_unjittered));
+    std::memcpy(gcb.cur_vp_rot_unjittered, cur_vp_rot.m.data(), sizeof(gcb.cur_vp_rot_unjittered));
+    std::memcpy(gcb.prev_vp_rot_unjittered, prev_vp_rot_use.m.data(), sizeof(gcb.prev_vp_rot_unjittered));
+    gcb.render_size_inv[0] = rw; gcb.render_size_inv[1] = rh;
+    gcb.render_size_inv[2] = 1.0f / rw; gcb.render_size_inv[3] = 1.0f / rh;
+    gcb.camera_pos_near[0] = eye.x; gcb.camera_pos_near[1] = eye.y; gcb.camera_pos_near[2] = eye.z; gcb.camera_pos_near[3] = kNear;
+    gcb.camera_params[0] = kFar;
+    gcb.camera_params[1] = std::clamp(rt_config_.pre_exposure, 1e-4f, 65536.0f);
+    gcb.camera_params[2] = input.overbright_scale;
+    gcb.camera_params[3] = input.time_seconds;
+    gcb.flags_params[0] = input.fullbright_mode ? 1.0f : 0.0f;
+    gcb.flags_params[1] = has_world_lightmap_ ? 1.0f : 0.0f;
+    for (std::size_t i = 0u; i < 12u; ++i) {
+        gcb.lightstyles[i] = input.lightstyles[i];
+    }
+
+    ID3D12DescriptorHeap* main_heaps[2] = {srv_heap_.Get(), sampler_heap_.Get()};
+    cmd->SetDescriptorHeaps(2u, main_heaps);
+    cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    rt_ctx_.begin_gbuffer_pass(cmd, slot, gcb);
+    cmd->SetGraphicsRootDescriptorTable(3u, get_srv_gpu_handle(has_world_lightmap_ ? kSrvWorldLightmap : kSrvWhite));
+    cmd->SetGraphicsRootDescriptorTable(5u, get_sampler_gpu_handle(kSamplerWorldDiffuse));
+    cmd->SetGraphicsRootDescriptorTable(6u, get_sampler_gpu_handle(kSamplerLightmap));
+
+    // 3a. Skybox G-buffer (rotational-only motion vectors, linear depth = far)
+    if (input.enable_skybox && has_skybox_ && skybox_vb_ && rt_ctx_.pso_gbuffer_skybox()) {
+        cmd->SetPipelineState(rt_ctx_.pso_gbuffer_skybox());
+        const D3D12_VERTEX_BUFFER_VIEW sky_vbv{
+            skybox_vb_->GetGPUVirtualAddress(),
+            static_cast<UINT>(36u * sizeof(SkyboxVertex)),
+            static_cast<UINT>(sizeof(SkyboxVertex))
+        };
+        cmd->IASetVertexBuffers(0u, 1u, &sky_vbv);
+        dx12::RtGbufferDrawConstants sdc{};
+        cmd->SetGraphicsRoot32BitConstants(1u, sizeof(sdc) / 4u, &sdc, 0u);
+        for (u32 face = 0u; face < 6u; ++face) {
+            cmd->SetGraphicsRootDescriptorTable(2u, get_srv_gpu_handle(kSrvSkyboxBase + face));
+            cmd->DrawInstanced(6u, 1u, face * 6u, 0u);
+            ++stats.draw_calls;
+            stats.triangles += 2u;
+        }
+    }
+
+    // 3b. World Geometry G-buffer (opaque + alpha-tested + translucent/additive)
+    if (has_world_ && world_vb_[slot] && world_ib_[slot] && !world_batches_.empty()) {
+        const bool has_prev_stream = rt_ctx_.has_world_prev_pos_stream(slot);
+        D3D12_VERTEX_BUFFER_VIEW vbvs[2]{};
+        vbvs[0] = {
+            world_vb_[slot]->GetGPUVirtualAddress(),
+            static_cast<UINT>(world_vb_cpu_.size() * sizeof(WorldVertexData)),
+            static_cast<UINT>(sizeof(WorldVertexData))
+        };
+        if (has_prev_stream) {
+            vbvs[1] = rt_ctx_.world_prev_pos_vbv(slot);
+            cmd->IASetVertexBuffers(0u, 2u, vbvs);
+        } else {
+            cmd->IASetVertexBuffers(0u, 1u, vbvs);
+        }
+        const D3D12_INDEX_BUFFER_VIEW ibv{
+            world_ib_[slot]->GetGPUVirtualAddress(),
+            static_cast<UINT>(world_ib_cpu_.size() * sizeof(u32)),
+            DXGI_FORMAT_R32_UINT
+        };
+        cmd->IASetIndexBuffer(&ibv);
+
+        auto draw_world_batch = [&](const WorldBatchData& wb, ID3D12PipelineState* pso) {
+            if (pso == nullptr || wb.index_count == 0u || wb.is_sky) return;
+            const u32 tex_srv = (wb.texture_index < world_textures_.size())
+                ? (kSrvWorldTexBase + wb.texture_index)
+                : kSrvWhite;
+            dx12::RtGbufferDrawConstants dc{};
+            dc.material_index = wb.texture_index;
+            dc.draw_flags = dx12::kRtGbufFlagHasMaterial |
+                ((wb.blend_mode == 1u) ? dx12::kRtGbufFlagTranslucent : 0u) |
+                ((wb.blend_mode == 2u) ? (dx12::kRtGbufFlagTranslucent | dx12::kRtGbufFlagAdditive) : 0u);
+            dc.alpha_override = wb.alpha;
+            dc.render_color[0] = wb.render_color.x;
+            dc.render_color[1] = wb.render_color.y;
+            dc.render_color[2] = wb.render_color.z;
+            cmd->SetPipelineState(pso);
+            cmd->SetGraphicsRoot32BitConstants(1u, sizeof(dc) / 4u, &dc, 0u);
+            cmd->SetGraphicsRootDescriptorTable(2u, get_srv_gpu_handle(tex_srv));
+            cmd->DrawIndexedInstanced(wb.index_count, 1u, wb.first_index, 0, 0u);
+            ++stats.draw_calls;
+            ++stats.world_batches;
+            stats.triangles += wb.index_count / 3u;
+        };
+
+        ID3D12PipelineState* pso_op = has_prev_stream ? rt_ctx_.pso_gbuffer_opaque_dynamic() : rt_ctx_.pso_gbuffer_opaque_static();
+        ID3D12PipelineState* pso_at = has_prev_stream ? rt_ctx_.pso_gbuffer_alphatest_dynamic() : rt_ctx_.pso_gbuffer_alphatest_static();
+        for (const auto& wb : world_batches_) {
+            if (wb.blend_mode != 0u || wb.is_sky) continue;
+            draw_world_batch(wb, wb.alpha_masked ? pso_at : pso_op);
+        }
+        const auto trans_order = sort_translucent_back_to_front(eye, world_batches_);
+        for (std::size_t idx : trans_order.alpha_indices) {
+            draw_world_batch(world_batches_[idx], rt_ctx_.pso_gbuffer_translucent());
+        }
+        for (std::size_t idx : trans_order.additive_indices) {
+            draw_world_batch(world_batches_[idx], rt_ctx_.pso_gbuffer_additive());
+        }
+    }
+
+    // 3c. Dynamic Skinned Entities G-buffer (with real per-vertex previous-frame world positions!)
+    if (dyn_ent_vertex_count_ > 0u && dyn_ent_vb_[slot]) {
+        const bool has_dyn_prev = rt_ctx_.has_dyn_prev_pos_stream(slot);
+        D3D12_VERTEX_BUFFER_VIEW dvb[2]{};
+        dvb[0] = {
+            dyn_ent_vb_[slot]->GetGPUVirtualAddress(),
+            static_cast<UINT>(dyn_ent_vertex_count_ * sizeof(WorldVertexData)),
+            static_cast<UINT>(sizeof(WorldVertexData))
+        };
+        if (has_dyn_prev) {
+            dvb[1] = rt_ctx_.dyn_prev_pos_vbv(slot);
+            cmd->IASetVertexBuffers(0u, 2u, dvb);
+        } else {
+            cmd->IASetVertexBuffers(0u, 1u, dvb);
+        }
+        ID3D12PipelineState* pso_dyn_op = has_dyn_prev ? rt_ctx_.pso_gbuffer_nocull_dynamic() : rt_ctx_.pso_gbuffer_opaque_static();
+        ID3D12PipelineState* pso_dyn_at = has_dyn_prev ? rt_ctx_.pso_gbuffer_alphatest_nocull_dynamic() : rt_ctx_.pso_gbuffer_alphatest_static();
+        for (const auto& db : dyn_ent_batches_) {
+            if (db.index_count == 0u || db.first_index + db.index_count > dyn_ent_vertex_count_) continue;
+            const u32 tex_srv = (db.texture_index < dyn_ent_textures_.size())
+                ? (kSrvDynEntTexBase + db.texture_index)
+                : kSrvHevFallback;
+            dx12::RtGbufferDrawConstants dc{};
+            dc.draw_flags = dx12::kRtGbufFlagDynamicEntity;
+            dc.alpha_override = db.alpha;
+            cmd->SetPipelineState(db.alpha_masked ? pso_dyn_at : pso_dyn_op);
+            cmd->SetGraphicsRoot32BitConstants(1u, sizeof(dc) / 4u, &dc, 0u);
+            cmd->SetGraphicsRootDescriptorTable(2u, get_srv_gpu_handle(tex_srv));
+            cmd->DrawInstanced(db.index_count, 1u, db.first_index, 0u);
+            ++stats.draw_calls;
+            ++stats.dyn_batches;
+            stats.triangles += db.index_count / 3u;
+        }
+    }
+
+    // 3d. Isolated First-Person Viewmodel G-buffer (dedicated ViewmodelDepthHw, zero world motion vectors, reactive=1.0)
+    if (input.draw_viewmodel && has_viewmodel_ && vm_vb_[slot] && vm_ib_ && !vm_batches_.empty() &&
+        rt_ctx_.pso_gbuffer_viewmodel()) {
+        rt_ctx_.begin_viewmodel_gbuffer_pass(cmd, slot);
+        cmd->SetGraphicsRootDescriptorTable(3u, get_srv_gpu_handle(kSrvWhite));
+        cmd->SetGraphicsRootDescriptorTable(5u, get_sampler_gpu_handle(kSamplerWorldDiffuse));
+        cmd->SetGraphicsRootDescriptorTable(6u, get_sampler_gpu_handle(kSamplerClampLinear));
+        cmd->SetPipelineState(rt_ctx_.pso_gbuffer_viewmodel());
+
+        const D3D12_VERTEX_BUFFER_VIEW vm_vbv{
+            vm_vb_[slot]->GetGPUVirtualAddress(),
+            static_cast<UINT>(vm_cpu_vertices_.size() * sizeof(WorldVertexData)),
+            static_cast<UINT>(sizeof(WorldVertexData))
+        };
+        const D3D12_INDEX_BUFFER_VIEW vm_ibv{
+            vm_ib_->GetGPUVirtualAddress(),
+            static_cast<UINT>(vm_index_count_ * sizeof(u32)),
+            DXGI_FORMAT_R32_UINT
+        };
+        cmd->IASetVertexBuffers(0u, 1u, &vm_vbv);
+        cmd->IASetIndexBuffer(&vm_ibv);
+
+        for (const auto& vb : vm_batches_) {
+            if (vb.index_count == 0u) continue;
+            const u32 tex_srv = (vb.texture_index < vm_textures_.size())
+                ? (kSrvVmTexBase + vb.texture_index)
+                : kSrvWhite;
+            dx12::RtGbufferDrawConstants vdc{};
+            vdc.draw_flags = dx12::kRtGbufFlagViewmodel;
+            vdc.reactive_override = 1.0f;
+            cmd->SetGraphicsRoot32BitConstants(1u, sizeof(vdc) / 4u, &vdc, 0u);
+            cmd->SetGraphicsRootDescriptorTable(2u, get_srv_gpu_handle(tex_srv));
+            cmd->DrawIndexedInstanced(vb.index_count, 1u, vb.first_index, 0, 0u);
+            ++stats.draw_calls;
+            stats.triangles += vb.index_count / 3u;
+        }
+    }
+
+    rt_ctx_.end_gbuffer_pass(cmd);
+
+    // 4. Inline DXR 1.1 RayQuery Lighting + Built-in SVGF (mutually exclusive with DLSS-RR / FSR-RR) + Linear HDR Composite
+    dx12::RtPassDispatchParams dp{};
+    dp.frame_idx = slot;
+    dp.frame_counter = total_frame_counter_;
+    dp.config = rt_config_;
+    dp.active_denoiser = sel.effective_denoiser;
+    dp.reset_history = reset_hist;
+    dp.view_proj = cur_vp;
+    dp.inv_view_proj = invert_mat4(cur_vp);
+    dp.prev_view_proj = prev_vp_use;
+    dp.camera_pos = eye;
+    dp.camera_fwd = cur_fwd;
+    dp.camera_right = cur_right;
+    dp.camera_up = cur_up;
+    dp.camera_near = kNear;
+    dp.camera_far = kFar;
+    dp.camera_fov_y_rad = fov_y_rad;
+    dp.camera_aspect = aspect;
+    dp.time_seconds = input.time_seconds;
+    dp.jitter_pixels = jitter_px;
+    dp.mip_lod_bias = compute_upscaler_mip_bias(render_ext.width, extent_.width);
+
+    rt_ctx_.record_rt_passes(command_list4_.Get(), dp);
+
+    // 5. Optional Vendor AI Denoiser / Upscaler / Frame Gen pass (Streamline or FidelityFX SDK 2.4 when DLLs present)
+    if (sel.svgf_bypassed_for_ai_denoiser ||
+        sel.effective_upscaler != UpscalerBackend::Off ||
+        sel.effective_frame_gen != FrameGenMode::Off) {
+        upscalers::AdapterFrameInputs ai_in{};
+        ai_in.native_cmd_list = cmd;
+        ai_in.frame_index = total_frame_counter_;
+        ai_in.render_extent = render_ext;
+        ai_in.display_extent = extent_;
+        ai_in.jitter_pixels = jitter_px;
+        ai_in.pre_exposure = dp.config.pre_exposure;
+        ai_in.camera_near = kNear;
+        ai_in.camera_far = kFar;
+        ai_in.camera_fov_y_radians = fov_y_rad;
+        ai_in.camera_aspect = aspect;
+        ai_in.camera_pos = eye;
+        ai_in.camera_fwd = cur_fwd;
+        ai_in.camera_up = cur_up;
+        ai_in.camera_right = cur_right;
+        ai_in.view = view;
+        ai_in.proj = proj_unjittered;
+        ai_in.inv_proj = invert_mat4(proj_unjittered);
+        ai_in.clip_to_prev_clip = reset_hist ? make_identity_mat4() : math::multiply(prev_vp_use, dp.inv_view_proj);
+        ai_in.prev_clip_to_clip = reset_hist ? make_identity_mat4() : invert_mat4(ai_in.clip_to_prev_clip);
+        ai_in.reset_history = reset_hist;
+        ai_in.depth_hw = rt_ctx_.depth_hw();
+        ai_in.linear_depth = rt_ctx_.linear_depth();
+        ai_in.motion_vectors = rt_ctx_.motion_vectors();
+        ai_in.world_normal_roughness = rt_ctx_.world_normal_roughness();
+        ai_in.diffuse_albedo = rt_ctx_.diffuse_albedo();
+        ai_in.specular_albedo = rt_ctx_.specular_albedo();
+        ai_in.specular_hit_distance = rt_ctx_.specular_hit_distance();
+        ai_in.reactive_mask = rt_ctx_.reactive_mask();
+        ai_in.transparency_mask = rt_ctx_.transparency_mask();
+        ai_in.color_input = rt_ctx_.scene_color_hdr();
+        ai_in.color_output = rt_ctx_.upscaled_color_hdr();
+        ai_in.hudless_color = rt_ctx_.hudless_color();
+        const auto eval_res = upscalers_.evaluate(rt_config_, info_.rt_caps, ai_in);
+        dlss_nr_last_frame_active_ =
+            eval_res.upscaler_executed && sel.effective_upscaler == UpscalerBackend::DlssNeuralRender;
+    }
+
+    // 6. Blit display-resolution HudlessColor to backbuffer & restore state for crisp Pass 4 (Hud2D)
+    rt_ctx_.copy_hudless_to_backbuffer(
+        cmd,
+        back_buffer,
+        D3D12_RESOURCE_STATE_PRESENT,
+        D3D12_RESOURCE_STATE_RENDER_TARGET
+    );
+
+    const D3D12_CPU_DESCRIPTOR_HANDLE bb_rtv = get_rtv_handle(slot);
+    const D3D12_VIEWPORT disp_vp{
+        0.0f, 0.0f,
+        static_cast<f32>(std::max<u32>(extent_.width, 1u)),
+        static_cast<f32>(std::max<u32>(extent_.height, 1u)),
+        0.0f, 1.0f
+    };
+    const D3D12_RECT disp_sc{0, 0, static_cast<LONG>(extent_.width), static_cast<LONG>(extent_.height)};
+    cmd->SetDescriptorHeaps(2u, main_heaps);
+    cmd->RSSetViewports(1u, &disp_vp);
+    cmd->RSSetScissorRects(1u, &disp_sc);
+    cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    cmd->OMSetRenderTargets(1u, &bb_rtv, FALSE, nullptr);
+
+    prev_vp_ = cur_vp;
+    prev_vp_rot_unjittered_ = cur_vp_rot;
+    has_prev_vp_ = true;
+    temporal_reset_pending_ = false;
+    ++total_frame_counter_;
+    return true;
+}
 
 bool Dx12Device::render_demo_frame(const FrameInput& input) {
     if (device_removed_) {
@@ -38,6 +411,19 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
     dlss_nr_last_frame_active_ = false;
 
     const D3D12_CPU_DESCRIPTOR_HANDLE bb_rtv = get_rtv_handle(slot);
+    const f32 disp_w = static_cast<f32>(std::max<u32>(extent_.width, 1u));
+    const f32 disp_h = static_cast<f32>(std::max<u32>(extent_.height, 1u));
+    FrameStats stats{};
+
+    // Active Hardware Ray Tracing path (r_rt_mode 1/2 on DXR Tier 1.1 GPUs).
+    // When r_rt_mode == 0 (default), skips completely and runs untouched classic raster with zero RT VRAM.
+    const bool rt_frame_rendered =
+        (rt_config_.mode != RayTracingMode::Off &&
+         info_.rt_caps.inline_ray_query_supported &&
+         has_world_ &&
+         record_rt_scene_frame(cmd, back_buffer, slot, input, stats));
+
+    if (!rt_frame_rendered) {
     const D3D12_CPU_DESCRIPTOR_HANDLE scene_rtv = use_dlss5 ? get_rtv_handle(kRtvSceneColor) : bb_rtv;
     const D3D12_CPU_DESCRIPTOR_HANDLE dsv = get_dsv_handle(kDsvWorld);
 
@@ -58,8 +444,6 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
     cmd->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0u, 0u, nullptr);
     cmd->OMSetRenderTargets(1u, &scene_rtv, FALSE, &dsv);
 
-    const f32 disp_w = static_cast<f32>(std::max<u32>(extent_.width, 1u));
-    const f32 disp_h = static_cast<f32>(std::max<u32>(extent_.height, 1u));
     const f32 aspect = disp_w / disp_h;
 
     D3D12_VIEWPORT viewport{};
@@ -77,8 +461,6 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
     ID3D12DescriptorHeap* heaps[2] = {srv_heap_.Get(), sampler_heap_.Get()};
     cmd->SetDescriptorHeaps(2u, heaps);
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-    FrameStats stats{};
 
     const f32 hfov_43_rad = std::clamp(input.fov_degrees, 50.0f, 130.0f) * math::kPi / 180.0f;
     const f32 fov_y_rad = 2.0f * std::atan(std::tan(hfov_43_rad * 0.5f) * 0.75f);
@@ -694,6 +1076,7 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
         prev_vp_ = cur_vp;
         has_prev_vp_ = true;
     }
+    } // end if (!rt_frame_rendered)
 
     if (hud_vertex_count_ > 0u && hud_vb_[slot] && ui_texture_valid_[0]) {
         math::Mat4 ortho{};
