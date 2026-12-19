@@ -363,6 +363,19 @@ public:
     // Checks whether an entity AABB (e.g. CS bot) overlaps an active trigger_teleport
     [[nodiscard]] std::optional<std::pair<Vec3, f32>> check_teleport_overlap(
         Vec3 pos_g, f32 half_xy = 16.0f, f32 half_z = 36.0f) const;
+
+    struct ActorVolumeEffects {
+        f32 hurt_damage = 0.0f;
+        bool hurt_hit = false;
+        Vec3 push_velocity_g{};
+        bool push_once_impulse = false;
+    };
+    // Queries overlapping trigger_hurt, func_conveyor, and trigger_push volumes for an AI actor AABB.
+    [[nodiscard]] ActorVolumeEffects query_actor_volume_effects(
+        Vec3 pos_g, f32 half_xy = 16.0f, f32 half_z = 36.0f) const noexcept;
+    // Finds the highest solid moving brush platform/train/door beneath an actor's feet and returns its frame delta.
+    [[nodiscard]] bool query_actor_ground_mover(
+        Vec3 feet_g, f32 half_xy, i32& out_entity_id, Vec3& out_frame_delta_g, f32& out_top_z) const noexcept;
     [[nodiscard]] std::vector<WorldFxEvent> take_fx_events();
     [[nodiscard]] bool take_weapon_strip_event();
     [[nodiscard]] ChangeLevelRequest take_changelevel_request();

@@ -355,6 +355,101 @@ bool WorldSimulation::is_entity_moving(i32 entity_id) const noexcept {
     return false;
 }
 
+WorldSimulation::ActorVolumeEffects WorldSimulation::query_actor_volume_effects(
+    Vec3 pos_g,
+    f32 half_xy,
+    f32 half_z
+) const noexcept {
+    ActorVolumeEffects out{};
+    const Vec3 a_min{pos_g.x - half_xy, pos_g.y - half_xy, pos_g.z - half_z};
+    const Vec3 a_max{pos_g.x + half_xy, pos_g.y + half_xy, pos_g.z + half_z};
+    for (const auto& ent : entities_) {
+        if (ent.killed || ent.broken) continue;
+        if (ent.kind != BrushEntityKind::TriggerHurt &&
+            ent.kind != BrushEntityKind::Conveyor &&
+            ent.kind != BrushEntityKind::TriggerPush) {
+            continue;
+        }
+        Vec3 emin{}, emax{};
+        entity_world_aabb(ent, emin, emax);
+        if (ent.kind == BrushEntityKind::Conveyor) {
+            // Conveyors push actors standing on top of or overlapping the belt surface
+            if (a_min.x <= emax.x && a_max.x >= emin.x &&
+                a_min.y <= emax.y && a_max.y >= emin.y &&
+                a_min.z <= emax.z + 8.0f && a_max.z >= emin.z) {
+                out.push_velocity_g.x += ent.move_dir_goldsrc.x * ent.speed;
+                out.push_velocity_g.y += ent.move_dir_goldsrc.y * ent.speed;
+                out.push_velocity_g.z += ent.move_dir_goldsrc.z * ent.speed;
+            }
+            continue;
+        }
+        if (!aabb_overlaps(a_min, a_max, emin, emax)) {
+            continue;
+        }
+        if (ent.kind == BrushEntityKind::TriggerHurt) {
+            if (ent.active) {
+                out.hurt_damage += ent.hurt_damage;
+                out.hurt_hit = true;
+            }
+        } else if (ent.kind == BrushEntityKind::TriggerPush) {
+            if (ent.active && !ent.fired_once) {
+                out.push_velocity_g.x += ent.move_dir_goldsrc.x * ent.speed;
+                out.push_velocity_g.y += ent.move_dir_goldsrc.y * ent.speed;
+                out.push_velocity_g.z += ent.move_dir_goldsrc.z * ent.speed;
+                if ((ent.spawnflags & 1) != 0) {
+                    out.push_once_impulse = true;
+                }
+            }
+        }
+    }
+    return out;
+}
+
+bool WorldSimulation::query_actor_ground_mover(
+    Vec3 feet_g,
+    f32 half_xy,
+    i32& out_entity_id,
+    Vec3& out_frame_delta_g,
+    f32& out_top_z
+) const noexcept {
+    out_entity_id = -1;
+    out_frame_delta_g = {};
+    out_top_z = 0.0f;
+    bool found = false;
+    const f32 a_min_x = feet_g.x - half_xy;
+    const f32 a_max_x = feet_g.x + half_xy;
+    const f32 a_min_y = feet_g.y - half_xy;
+    const f32 a_max_y = feet_g.y + half_xy;
+
+    for (const auto& ent : entities_) {
+        if (ent.killed || ent.broken || !ent.solid) continue;
+        if (ent.kind != BrushEntityKind::Platform &&
+            ent.kind != BrushEntityKind::Train &&
+            ent.kind != BrushEntityKind::TrackTrain &&
+            ent.kind != BrushEntityKind::Vehicle &&
+            ent.kind != BrushEntityKind::Door) {
+            continue;
+        }
+        Vec3 emin{}, emax{};
+        entity_world_aabb(ent, emin, emax);
+        if (a_min_x > emax.x || a_max_x < emin.x ||
+            a_min_y > emax.y || a_max_y < emin.y) {
+            continue;
+        }
+        const f32 below_tol = std::max(24.0f, std::abs(ent.frame_delta.z) + 12.0f);
+        if (feet_g.z < emax.z - below_tol || feet_g.z > emax.z + 12.0f) {
+            continue;
+        }
+        if (!found || emax.z > out_top_z) {
+            found = true;
+            out_entity_id = ent.id;
+            out_frame_delta_g = ent.frame_delta;
+            out_top_z = emax.z;
+        }
+    }
+    return found;
+}
+
 
 f32 WorldSimulation::entity_yaw_by_targetname(std::string_view targetname) const noexcept {
     const std::string t = to_lower(targetname);

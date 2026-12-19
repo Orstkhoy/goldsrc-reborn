@@ -147,6 +147,9 @@ struct CsHostage {
     f32 vel_z = 0.0f;
     std::string model_path = "models/hostage.mdl";
     bool is_chicken = false;
+    std::vector<Vec3> nav_path;
+    std::size_t nav_path_idx = 0u;
+    f32 path_recalc_timer = 0.0f;
 };
 
 struct DroppedWeapon {
@@ -351,6 +354,24 @@ struct CsBot {
     std::vector<formats::MdlBoneMatrix> posed_bones{};
     f32 posed_rest_min_y = -36.0f;
 
+    // v0.10.5 Batch 3A (Track 2): Water/swimming/drowning, fall damage, hazards & mover carry
+    u8 water_level = 0u;              // 0 = dry, 1 = feet, 2 = waist, 3 = eyes submerged
+    f32 underwater_time_s = 0.0f;     // Seconds with water_level == 3
+    f32 drown_damage_timer = 0.0f;    // Cooldown between 10 HP drowning ticks
+    f32 hazard_damage_timer = 0.0f;   // Cooldown between lava/slime/trigger_hurt ticks
+    f32 prev_fall_speed = 0.0f;       // Peak downward speed (-vel_g.z) while airborne in dry air
+    bool on_ground = true;            // True when resting on BSP floor or solid mover
+    i32 ground_entity_id = -1;        // Dynamic brush mover carrying this bot (-1 = world)
+    Vec3 base_vel_g{};                // External velocity from trigger_push / func_conveyor
+    Vec3 active_target_pos_g{};       // Active 3D nav waypoint/goal/enemy position for swimming
+    // v0.10.5 Batch 3B: Finite CS reserve ammo, sidearm fallback & Tactical Shield
+    i32 reserve_ammo = 90;
+    std::string secondary_classname = "weapon_glock18";
+    i32 secondary_clip = 20;
+    i32 secondary_reserve = 100;
+    bool has_shield = false;
+    bool shield_closed = false;
+
     ai::AiAgent ai_agent{};
 };
 
@@ -376,6 +397,9 @@ struct CsBombState {
     f32 defuse_progress = 0.0f;  // 0..1 (10.0s no kit, 5.0s with kit)
     bool planting_active = false;
     bool defusing_active = false;
+    i32 active_defuser_bot_id = -1; // >=0 when a CT bot holds the single-defuser lock
+    bool defusing_by_player = false;
+    bool defusing_with_kit = false;
 };
 
 struct CsSoundEvent {
@@ -641,7 +665,8 @@ public:
         Vec3 to_g,
         u8 team_slot,
         f32 aggression,
-        std::vector<CsNavWaypoint>& out_waypoints
+        std::vector<CsNavWaypoint>& out_waypoints,
+        bool avoid_no_hostage = false
     ) const;
     void alert_sound(Vec3 pos_g, u8 source_team, f32 hear_radius = 900.0f);
     std::string apply_player_radio_command(u8 player_team, Vec3 player_pos_g, int radio_page, int radio_slot);
@@ -742,6 +767,17 @@ public:
         int ct_loss_streak = 0
     );
 
+    void set_world_simulation(const WorldSimulation* world_sim) noexcept { world_sim_ = world_sim; }
+
+    // v0.10.5 Batch 3A (Track 2): Solid 32x32 XY / 72u (standing) or 36u (crouched) Z hull collision
+    // between local human player and live bots/hostages (supports standing on crouched bot heads).
+    bool resolve_player_actor_collision(
+        Vec3& player_pos_g,
+        Vec3& player_vel_g,
+        bool crouched,
+        const physics::BspCollisionWorld* col = nullptr
+    ) const noexcept;
+
     void step_bots(
         const physics::BspCollisionWorld& col,
         Vec3 player_pos_g,
@@ -750,7 +786,8 @@ public:
         bool player_alive,
         bool frozen,
         f32 dt,
-        CsMatchEvents& out_events
+        CsMatchEvents& out_events,
+        const WorldSimulation* world_sim = nullptr
     );
 
     // Applies damage to a bot (armor absorbs a share unless unhelmeted headshot).
@@ -824,9 +861,53 @@ public:
     [[nodiscard]] f32 defuse_progress() const noexcept { return bomb_.defuse_progress; }
     [[nodiscard]] bool planting_active() const noexcept { return bomb_.planting_active; }
     [[nodiscard]] bool defusing_active() const noexcept { return bomb_.defusing_active; }
+    [[nodiscard]] bool defusing_with_kit() const noexcept { return bomb_.defusing_with_kit; }
+    [[nodiscard]] i32 active_defuser_bot_id() const noexcept { return bomb_.active_defuser_bot_id; }
+    [[nodiscard]] bool defusing_by_player() const noexcept { return bomb_.defusing_by_player; }
+
+    void set_player_status(u8 team, bool alive) noexcept {
+        player_team_ = team;
+        player_alive_ = alive;
+    }
 
     [[nodiscard]] int alive_ct_bots() const noexcept;
     [[nodiscard]] int alive_t_bots() const noexcept;
+    [[nodiscard]] int alive_ct_members() const noexcept;
+    [[nodiscard]] int alive_t_members() const noexcept;
+
+    [[nodiscard]] bool can_defuse_c4(
+        Vec3 pos_g,
+        bool on_ground,
+        const physics::BspCollisionWorld* col
+    ) const noexcept;
+    [[nodiscard]] bool is_another_defuser_active(i32 candidate_bot_id) const noexcept;
+    [[nodiscard]] bool is_bot_escorting_hostage(i32 bot_id) const noexcept;
+    bool find_hostage_nav_path(Vec3 from_g, Vec3 to_g, std::vector<Vec3>& out_path) const;
+
+    [[nodiscard]] static f32 cs_weapon_reload_duration(std::string_view classname) noexcept;
+    [[nodiscard]] static bool is_cs_shotgun_classname(std::string_view classname) noexcept;
+    [[nodiscard]] static int cs_weapon_tier(std::string_view classname) noexcept;
+    [[nodiscard]] static bool is_shield_deflecting(
+        const CsBot& bot,
+        Vec3 attacker_pos_g,
+        std::string_view weapon_classname
+    ) noexcept;
+    [[nodiscard]] static f32 apply_cs_hitgroup_and_backstab(
+        f32 base_dmg,
+        i32 hitgroup,
+        bool is_knife,
+        f32 target_yaw_rad,
+        Vec3 attacker_pos_g,
+        Vec3 target_pos_g
+    ) noexcept;
+
+    bool try_bot_scavenge_dropped_rifle(
+        CsBot& bot,
+        const physics::BspCollisionWorld* col,
+        CsMatchEvents& out_events,
+        Vec3& out_steer_goal
+    );
+
     [[nodiscard]] std::string resolve_bot_sound(std::string_view cs_sound) const;
 
 private:
@@ -881,8 +962,42 @@ private:
         f32 dt,
         bool use_crouch_hull = false,
         bool on_ladder = false,
-        f32 ladder_vel_z = 0.0f
+        f32 ladder_vel_z = 0.0f,
+        u8 water_level = 0u,
+        f32 swim_target_z = 0.0f,
+        f32 underwater_time_s = 0.0f,
+        Vec3 base_vel_g = {},
+        bool* out_on_ground = nullptr
     ) const noexcept;
+    [[nodiscard]] u8 compute_bot_water_level(
+        Vec3 pos_g,
+        bool crouched,
+        const physics::BspCollisionWorld& col,
+        i32& out_contents
+    ) const noexcept;
+    void step_bot_water_and_hazards(
+        CsBot& bot,
+        const physics::BspCollisionWorld& col,
+        const WorldSimulation* world_sim,
+        f32 dt,
+        CsMatchEvents& out_events
+    );
+    void step_bot_mover_carry(
+        CsBot& bot,
+        const physics::BspCollisionWorld& col,
+        const WorldSimulation* world_sim
+    ) noexcept;
+    void apply_bot_fall_damage(
+        CsBot& bot,
+        f32 prev_fall_speed,
+        const physics::BspCollisionWorld& col,
+        CsMatchEvents& out_events
+    );
+    void resolve_actor_collisions(
+        const physics::BspCollisionWorld& col,
+        Vec3 player_pos_g,
+        bool player_alive
+    ) noexcept;
     void detonate_c4(Vec3 player_pos_g, CsMatchEvents& out_events);
     void drop_bot_gear(CsBot& bot, const physics::BspCollisionWorld* col = nullptr);
     void disarm_bot_satchels(i32 bot_id) noexcept;
@@ -897,6 +1012,7 @@ private:
     std::vector<ai::NavTeleportLink> nav_teleports_;
     std::vector<ai::NavPlatformLink> nav_platforms_;
     const physics::BspCollisionWorld* last_nav_col_ = nullptr;
+    const WorldSimulation* world_sim_ = nullptr;
     std::vector<CsHostage> hostages_;
     std::vector<DroppedWeapon> dropped_weapons_;
     std::vector<CsGrenade> grenades_;
@@ -922,6 +1038,8 @@ private:
     f32 player_weapon_threat_ = 1.25f;
     bool friendly_fire_ = false;
     std::vector<BotBulletImpact> pending_bullet_impacts_{};
+    u8 player_team_ = kCsTeamNone;
+    bool player_alive_ = false;
     f32 ai_sim_time_s_ = 0.0f;
     u32 ai_tick_frame_ = 0u;
     i32 t_loss_streak_ = 0;
@@ -984,7 +1102,32 @@ private:
         bool bounty_just_activated,
         bool fired_this_tick
     );
-    bool step_bot_defuse(CsBot& bot, bool nearby_threat, f32 dt, CsMatchEvents& out_events);
+    bool step_bot_defuse(
+        CsBot& bot,
+        bool nearby_threat,
+        f32 dt,
+        CsMatchEvents& out_events,
+        const physics::BspCollisionWorld* col = nullptr
+    );
+    void step_bot_dm_tactics(
+        CsBot& bot,
+        bool has_enemy,
+        bool coalition_member,
+        i32 best_scavenge_idx,
+        f32 best_scavenge_score,
+        u16 chosen_utility_action_id,
+        std::span<const ai::BotTargetView> ai_targets,
+        Vec3 player_pos_g,
+        bool player_alive,
+        const physics::BspCollisionWorld& col,
+        CsMatchEvents& out_events
+    );
+    void step_hostage_navigation(
+        CsHostage& h,
+        Vec3 target_g,
+        const physics::BspCollisionWorld& col,
+        f32 dt
+    );
 };
 
 } // namespace gsr::world

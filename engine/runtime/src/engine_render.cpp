@@ -230,7 +230,8 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                     st.action_progress_label = "PLANTING C4...";
                 } else if (cs_match_.defusing_active()) {
                     st.action_progress = cs_match_.defuse_progress();
-                    st.action_progress_label = cs_has_defuse_kit_ ? "DEFUSING C4 (KIT)..." : "DEFUSING C4...";
+                    const bool with_kit = cs_match_.defusing_by_player() ? cs_has_defuse_kit_ : cs_match_.defusing_with_kit();
+                    st.action_progress_label = with_kit ? "DEFUSING C4 (KIT)..." : "DEFUSING C4...";
                 }
                 for (const auto& h : cs_match_.hostages()) {
                     if (h.rescued) {

@@ -63,38 +63,90 @@ CsMatchSystem::BotWeaponStats CsMatchSystem::weapon_stats_for(std::string_view c
     }
     if (classname == "weapon_ak47") {
         return {"weapon_ak47", "AK-47", "models/w_ak47.mdl", "weapons/ak47-1.wav",
-                2500, 30, 90, 34.0f, 0.775f, 0.105f, 2.5f, 2800.0f, true, false};
+                2500, 30, 90, 34.0f, 0.775f, 0.105f, 2.45f, 2800.0f, true, false};
     }
     if (classname == "weapon_m4a1") {
         return {"weapon_m4a1", "M4A1", "models/w_m4a1.mdl", "weapons/m4a1_unsil-1.wav",
-                3100, 30, 90, 31.0f, 0.70f, 0.095f, 2.6f, 2800.0f, true, false};
+                3100, 30, 90, 31.0f, 0.70f, 0.095f, 3.05f, 2800.0f, true, false};
     }
     if (classname == "weapon_awp") {
         return {"weapon_awp", "AWP", "models/w_awp.mdl", "weapons/awp1.wav",
-                4750, 10, 30, 105.0f, 0.975f, 1.45f, 3.6f, 3600.0f, true, false};
+                4750, 10, 30, 105.0f, 0.975f, 1.45f, 3.60f, 3600.0f, true, false};
+    }
+    if (classname == "weapon_scout") {
+        return {"weapon_scout", "Scout", "models/w_scout.mdl", "weapons/scout_fire-1.wav",
+                2750, 10, 90, 75.0f, 0.85f, 1.25f, 2.00f, 3400.0f, true, false};
+    }
+    if (classname == "weapon_aug") {
+        return {"weapon_aug", "AUG", "models/w_aug.mdl", "weapons/aug-1.wav",
+                3500, 30, 90, 32.0f, 0.70f, 0.095f, 3.30f, 2900.0f, true, false};
+    }
+    if (classname == "weapon_sg552") {
+        return {"weapon_sg552", "SG 552", "models/w_sg552.mdl", "weapons/sg552-1.wav",
+                3500, 30, 90, 33.0f, 0.70f, 0.095f, 3.00f, 2900.0f, true, false};
+    }
+    if (classname == "weapon_m249") {
+        return {"weapon_m249", "M249", "models/w_m249.mdl", "weapons/m249-1.wav",
+                5750, 100, 200, 32.0f, 0.80f, 0.10f, 4.70f, 2400.0f, true, false};
+    }
+    if (classname == "weapon_m3") {
+        return {"weapon_m3", "M3 Shotgun", "models/w_m3.mdl", "weapons/m3-1.wav",
+                1700, 8, 32, 60.0f, 0.55f, 0.88f, 0.50f, 950.0f, true, false};
+    }
+    if (classname == "weapon_xm1014") {
+        return {"weapon_xm1014", "XM1014", "models/w_xm1014.mdl", "weapons/xm1014-1.wav",
+                3000, 7, 32, 48.0f, 0.55f, 0.35f, 0.45f, 950.0f, true, false};
     }
     if (classname == "weapon_mp5navy") {
         return {"weapon_mp5navy", "MP5 Navy", "models/w_mp5.mdl", "weapons/mp5-1.wav",
-                1500, 30, 120, 22.0f, 0.55f, 0.085f, 2.4f, 1800.0f, true, false};
+                1500, 30, 120, 22.0f, 0.55f, 0.085f, 2.63f, 1800.0f, true, false};
+    }
+    if (classname == "weapon_p90") {
+        return {"weapon_p90", "P90", "models/w_p90.mdl", "weapons/p90-1.wav",
+                2350, 50, 100, 21.0f, 0.75f, 0.07f, 3.40f, 1750.0f, true, false};
+    }
+    if (classname == "weapon_ump45") {
+        return {"weapon_ump45", "UMP-45", "models/w_ump45.mdl", "weapons/ump45-1.wav",
+                1700, 25, 100, 26.0f, 0.55f, 0.11f, 3.50f, 1700.0f, true, false};
+    }
+    if (classname == "weapon_mac10") {
+        return {"weapon_mac10", "MAC-10", "models/w_mac10.mdl", "weapons/mac10-1.wav",
+                1400, 30, 100, 22.0f, 0.48f, 0.075f, 3.15f, 1500.0f, true, false};
+    }
+    if (classname == "weapon_tmp") {
+        return {"weapon_tmp", "TMP", "models/w_tmp.mdl", "weapons/tmp-1.wav",
+                1250, 30, 120, 19.0f, 0.48f, 0.07f, 2.12f, 1500.0f, true, false};
     }
     if (classname == "weapon_famas") {
         return {"weapon_famas", "FAMAS", "models/w_famas.mdl", "weapons/famas-1.wav",
-                2250, 25, 90, 28.0f, 0.70f, 0.095f, 2.8f, 2400.0f, true, false};
+                2250, 25, 90, 28.0f, 0.70f, 0.095f, 3.30f, 2400.0f, true, false};
     }
     if (classname == "weapon_galil") {
         return {"weapon_galil", "Galil", "models/w_galil.mdl", "weapons/galil-1.wav",
-                2000, 35, 90, 29.0f, 0.775f, 0.095f, 2.6f, 2400.0f, true, false};
+                2000, 35, 90, 29.0f, 0.775f, 0.095f, 2.45f, 2400.0f, true, false};
     }
     if (classname == "weapon_deagle") {
         return {"weapon_deagle", "Desert Eagle", "models/w_deagle.mdl", "weapons/deagle-1.wav",
-                650, 7, 35, 48.0f, 0.93f, 0.26f, 2.2f, 2000.0f, false, false};
+                650, 7, 35, 48.0f, 0.93f, 0.26f, 2.20f, 2000.0f, false, false};
+    }
+    if (classname == "weapon_p228") {
+        return {"weapon_p228", "P228", "models/w_p228.mdl", "weapons/p228-1.wav",
+                600, 13, 52, 28.0f, 0.70f, 0.16f, 2.70f, 1700.0f, false, false};
+    }
+    if (classname == "weapon_elite") {
+        return {"weapon_elite", "Dual Elites", "models/w_elite.mdl", "weapons/elite_fire.wav",
+                800, 30, 120, 26.0f, 0.52f, 0.12f, 4.50f, 1650.0f, false, false};
+    }
+    if (classname == "weapon_fiveseven") {
+        return {"weapon_fiveseven", "Five-SeveN", "models/w_fiveseven.mdl", "weapons/fiveseven-1.wav",
+                750, 20, 100, 20.0f, 0.75f, 0.15f, 3.20f, 1700.0f, false, false};
     }
     if (classname == "weapon_usp") {
         return {"weapon_usp", "USP .45", "models/w_usp.mdl", "weapons/usp_unsil-1.wav",
-                500, 12, 100, 26.0f, 0.52f, 0.16f, 2.3f, 1700.0f, false, false};
+                500, 12, 100, 26.0f, 0.52f, 0.16f, 2.70f, 1700.0f, false, false};
     }
     return {"weapon_glock18", "Glock 18", "models/w_glock18.mdl", "weapons/glock18-2.wav",
-            400, 20, 120, 21.0f, 0.48f, 0.15f, 2.2f, 1600.0f, false, false};
+            400, 20, 120, 21.0f, 0.48f, 0.15f, 2.20f, 1600.0f, false, false};
 }
 
 void CsMatchSystem::set_bot_difficulty(int difficulty) noexcept {
@@ -709,5 +761,142 @@ std::vector<std::string> CsMatchSystem::build_bot_debug_lines(int debug_level) c
     return lines;
 }
 
+
+
+void CsMatchSystem::step_bot_dm_tactics(
+    CsBot& bot,
+    bool has_enemy,
+    bool coalition_member,
+    i32 best_scavenge_idx,
+    f32 best_scavenge_score,
+    u16 chosen_utility_action_id,
+    std::span<const ai::BotTargetView> ai_targets,
+    Vec3 player_pos_g,
+    bool player_alive,
+    const physics::BspCollisionWorld& col,
+    CsMatchEvents& out_events
+) {
+    bool inside_bunker = false;
+    for (const auto& hv : dm_hazards_) {
+        if (hv.is_shelter && point_in_aabb(bot.pos_g, hv.mins_g, hv.maxs_g)) {
+            inside_bunker = true;
+            break;
+        }
+    }
+    const ai::BunkerRushDirective br = dm_hazard_monitor_.evaluate_bunker_rush(
+        dm_hazards_, bot.pos_g, inside_bunker, dm_bunker_door_closed_, ai_sim_time_s_
+    );
+    if (br.siren_active && (br.should_rush_bunker || br.should_press_button)) {
+        bot.tactical_intent = BotTacticalIntent::BunkerRush;
+        (void)ai_squads_[0].request_bark(ai::BarkEvent::BunkerRush, bot.id, -1, ai_sim_time_s_);
+        if (vec_dist_xy(bot.goal_g, br.target_pos_g) > 40.0f) {
+            assign_bot_goal(bot, br.target_pos_g, true);
+        }
+        if (br.should_press_button && vec_dist(bot.pos_g, br.target_pos_g) <= 84.0f) {
+            dm_bunker_door_closed_ = true;
+            push_sound(out_events, "buttons/button3.wav", br.target_pos_g, 0.9f, true);
+        }
+    } else {
+        // Live HL1 DM scavenging: actively route to needed ground weapons, ammo, medkits & HEV batteries
+        if (!has_enemy && best_scavenge_idx >= 0 && best_scavenge_score >= 0.28f &&
+            (!coalition_member ||
+             (dm_weapon_tier_score(select_best_dm_weapon(bot, 450.0f)) <= 0.36f &&
+              vec_dist(bot.pos_g, dm_pickups_[static_cast<std::size_t>(best_scavenge_idx)].origin_g) <= 450.0f)) &&
+            (chosen_utility_action_id == static_cast<u16>(ai::DmActionId::SeekPowerWeapon) ||
+             chosen_utility_action_id == static_cast<u16>(ai::DmActionId::SeekHealthArmor) ||
+             dm_weapon_tier_score(select_best_dm_weapon(bot, 450.0f)) <= 0.36f)) {
+            const auto& pk = dm_pickups_[static_cast<std::size_t>(best_scavenge_idx)];
+            bool allow_switch = (bot.claimed_pickup_id < 0 || bot.claimed_pickup_id == pk.entity_id || bot.goal_commit_timer <= 0.0f);
+            if (!allow_switch && bot.claimed_pickup_id >= 0) {
+                f32 cur_claimed_sc = 0.0f;
+                bool claimed_still_up = false;
+                for (const auto& cpk : dm_pickups_) {
+                    if (cpk.entity_id == bot.claimed_pickup_id && cpk.available) {
+                        cur_claimed_sc = score_dm_pickup_for_bot(bot, cpk);
+                        claimed_still_up = true;
+                        break;
+                    }
+                }
+                allow_switch = !claimed_still_up || (best_scavenge_score > cur_claimed_sc * 1.20f + 0.06f);
+            }
+            if (allow_switch) {
+                bot.claimed_pickup_id = pk.entity_id;
+                bot.tactical_intent = BotTacticalIntent::Scavenging;
+                if (vec_dist_xy(bot.goal_g, pk.origin_g) > 44.0f) {
+                    assign_bot_goal(bot, pk.origin_g, false);
+                    bot.goal_commit_timer = 2.0f;
+                }
+            }
+        } else {
+            bot.claimed_pickup_id = -1;
+        }
+
+        // Item respawn timing: pre-position for Gauss/Gluon/RPG/100-armor (never distract active coalition sweep #42!)
+        ai::DmTrackedItem imminent{};
+        if (!has_enemy && !coalition_member && bot.claimed_pickup_id < 0 &&
+            dm_item_tracker_.find_imminent_power_item(bot.pos_g, ai_sim_time_s_, 4.5f, imminent)) {
+            if (vec_dist_xy(bot.goal_g, imminent.origin_g) > 56.0f) {
+                assign_bot_goal(bot, imminent.origin_g, false);
+            }
+        }
+
+        // weapon_satchel chokepoint trap placement & remote detonation
+        i32 nearest_choke = -1;
+        f32 choke_dist = 9999.0f;
+        if (!ai_nav_graph_.empty()) {
+            const i32 bn = ai_nav_graph_.nearest_node(bot.pos_g, nullptr, 384.0f);
+            if (bn >= 0 && (ai_nav_graph_.node(bn).flags & ai::NavNodeFlags::kChokepoint) != 0u) {
+                nearest_choke = bn;
+                choke_dist = vec_dist(bot.pos_g, ai_nav_graph_.node(bn).origin_g);
+            }
+        }
+        const ai::DmSatchelAction sact = ai::evaluate_satchel_trap(
+            bot.id, bot.pos_g, bot.has_satchel, bot.active_satchels, choke_dist,
+            dm_satchel_traps_, ai_targets, ai_sim_time_s_
+        );
+        if (sact == ai::DmSatchelAction::PlaceTrap && bot.satchel_cooldown <= 0.0f) {
+            dm_satchel_traps_.push_back({bot.id, bot.pos_g, nearest_choke, ai_sim_time_s_, true});
+            bot.active_satchels += 1;
+            bot.satchel_cooldown = 4.0f;
+            push_sound(out_events, "weapons/g_bounce1.wav", bot.pos_g, 0.7f, true);
+        } else if (sact == ai::DmSatchelAction::DetonateTrap) {
+            for (auto it = dm_satchel_traps_.begin(); it != dm_satchel_traps_.end();) {
+                if (it->armed && it->owner_bot_id == bot.id) {
+                    const Vec3 tpos = it->pos_g;
+                    push_sound(out_events, "weapons/explode3.wav", tpos, 1.0f, true);
+                    out_events.he_explosion_positions_g.push_back(tpos);
+                    const f32 pdist = vec_dist(player_pos_g, tpos);
+                    if (player_alive && pdist < 240.0f) {
+                        out_events.player_damaged = true;
+                        out_events.player_damage += 135.0f * (1.0f - pdist / 240.0f);
+                        out_events.last_damage_source_g = tpos;
+                        out_events.player_attacker_bot_id = bot.id;
+                        out_events.player_attacker_team = bot.team;
+                        out_events.player_attacker_headshot = false;
+                        out_events.player_attacker_name = bot.name;
+                        out_events.player_attacker_weapon = "Satchel Charge";
+                        out_events.player_attacker_weapon_classname = "weapon_satchel";
+                    }
+                    for (auto& ob : bots_) {
+                        if (!ob.alive || ob.id == bot.id) continue;
+                        const f32 bdist = vec_dist(ob.pos_g, tpos);
+                        if (bdist < 240.0f) {
+                            const f32 sdmg = 135.0f * (1.0f - bdist / 240.0f);
+                            if (damage_bot(ob.id, sdmg, false, bot.name, "Satchel Charge", out_events, 0.75f, bot.team, &col, "weapon_satchel", bot.id, tpos)) {
+                                bot.kills += 1;
+                                bot.kill_streak += 1;
+                            }
+                        }
+                    }
+                    it = dm_satchel_traps_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            bot.active_satchels = 0;
+            bot.satchel_cooldown = 3.0f;
+        }
+    }
+}
 
 } // namespace gsr::world

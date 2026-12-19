@@ -309,7 +309,9 @@ add_library(gsr_world STATIC
     engine/world/src/cs_match_bots.cpp
     engine/world/src/cs_match_bot_ballistics.cpp
     engine/world/src/cs_match_bot_combat.cpp
+    engine/world/src/cs_match_tactical.cpp
     engine/world/src/cs_match_bot_locomotion.cpp
+    engine/world/src/cs_match_bot_physics.cpp
     engine/world/src/cs_match_bot_puppeteer.cpp
 )
 target_include_directories(gsr_world PUBLIC
@@ -589,6 +591,8 @@ if(GSR_BUILD_TESTS)
         tests/test_multiplayer_ui_v09.cpp
         tests/test_ai_bots.cpp
         tests/test_ai_bots_tactical.cpp
+        tests/test_ai_bots_physics.cpp
+        tests/test_cs_tactical_v0105.cpp
         tests/test_v0104_batch3.cpp
         tests/test_v0104_batch4.cpp
         tests/test_v0104_batch5.cpp

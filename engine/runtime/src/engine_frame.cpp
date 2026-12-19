@@ -242,7 +242,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             cs_match_.step_player_c4(p_g, cs_player_team_, false, false, false, dt, mev, &collision_, false);
             cs_match_.step_hostages(p_g, collision_, dt, mev, false, cs_player_team_);
             cs_match_.step_grenades(collision_, p_eye_g, {1.0f, 0.0f, 0.0f}, dt, mev, ff, cs_player_team_);
-            cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, false, cs_round_.is_freeze_time(), dt, mev);
+            cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, false, cs_round_.is_freeze_time(), dt, mev, &world_sim_);
             for (std::size_t bi = 0; bi < cs_match_.bots().size(); ++bi) {
                 const auto& b = cs_match_.bots()[bi];
                 if (!b.alive) continue;
@@ -286,7 +286,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                     }
                     cs_match_.set_dm_pickups(std::move(dm_pks));
                 }
-                cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, false, false, dt, mev);
+                cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, false, false, dt, mev, &world_sim_);
                 for (std::size_t bi = 0; bi < cs_match_.bots().size(); ++bi) {
                     const auto& b = cs_match_.bots()[bi];
                     if (!b.alive) continue;
@@ -568,6 +568,14 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
 
     player_.step(collision_, cmd, dt);
 
+    if (!player_.is_noclip() && !player_dead_) {
+        Vec3 p_org = player_.origin_goldsrc();
+        Vec3 p_vel = player_.velocity_goldsrc();
+        if (cs_match_.resolve_player_actor_collision(p_org, p_vel, player_.is_crouching(), &collision_)) {
+            player_.restore_state_goldsrc(p_org, p_vel, false, player_.is_crouching());
+        }
+    }
+
     step_player_hazards_and_footsteps(player_.last_events(), is_cs_mode, dt);
 
     // HEV Flashlight battery drain / recharge
@@ -660,7 +668,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                     cs_match_.set_dm_pickups(std::move(dm_pks));
                     cs_match_.set_player_match_stats(local_cs_kills_, local_kill_streak_, console_.get_string("name", "Player"));
                 }
-                cs_match_.step_bots(collision_, p_g, p_eye_g, world::kCsTeamNone, !player_dead_, false, dt, mev);
+                cs_match_.step_bots(collision_, p_g, p_eye_g, world::kCsTeamNone, !player_dead_, false, dt, mev, &world_sim_);
                 for (std::size_t bi = 0; bi < cs_match_.bots().size(); ++bi) {
                     const auto& b = cs_match_.bots()[bi];
                     if (!b.alive) continue;
@@ -749,7 +757,8 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             !player_dead_,
             cs_round_.is_freeze_time(),
             dt,
-            mev
+            mev,
+            &world_sim_
         );
         for (std::size_t bi = 0; bi < cs_match_.bots().size(); ++bi) {
             const auto& b = cs_match_.bots()[bi];
