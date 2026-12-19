@@ -1,4 +1,5 @@
 #include "metal/metal_device_internal.hpp"
+#include "metal/metal_rt_context.hpp"
 
 #if defined(__APPLE__) && defined(GSR_HAS_METAL) && GSR_HAS_METAL
 
@@ -61,6 +62,10 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
         const f32 hfov_43_rad = std::clamp(input.fov_degrees, 50.0f, 130.0f) * math::kPi / 180.0f;
         const f32 fov_y_rad = 2.0f * std::atan(std::tan(hfov_43_rad * 0.5f) * 0.75f);
 
+        bool has_frame_vp = false;
+        math::Mat4 frame_vp{};
+        Vec3 frame_forward{0.0f, 0.0f, -1.0f};
+
         // =========================================================================
         // Render Pass 1: 3D World, Dynamic Entities, Skybox, Translucent, Decals, Sprites
         // =========================================================================
@@ -100,6 +105,9 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
             );
             const math::Mat4 view = math::look_at(eye, target, rolled_up);
             const math::Mat4 vp = math::multiply(proj, view);
+            frame_vp = vp;
+            frame_forward = forward;
+            has_frame_vp = true;
             const SceneFxUniforms world_fx = build_scene_fx_uniforms(input, false);
 
             const bool draw_skybox = has_skybox_ && input.enable_skybox && static_cast<bool>(skybox_pso_);
@@ -445,6 +453,57 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
         }
 
         [enc endEncoding];
+
+        // =========================================================================
+        // Optional Compute Inline Ray Tracing + SVGF + HDR Composite (r_rt_mode > 0)
+        // Untouched classic raster path when r_rt_mode == 0 (zero RT VRAM / zero work).
+        // =========================================================================
+        if (rt_config_.mode != RayTracingMode::Off &&
+            has_frame_vp &&
+            has_world_ &&
+            world_vb_[slot] &&
+            rt_ctx_ &&
+            rt_ctx_->is_supported()) {
+            const bool rt_ready = rt_ctx_->is_pipeline_ready() ||
+                (!rt_pipeline_init_attempted_ &&
+                 (rt_pipeline_init_attempted_ = true, rt_ctx_->ensure_pipelines()));
+            if (rt_ready) {
+                if (temporal_reset_pending_) {
+                    rt_ctx_->request_temporal_reset();
+                }
+                const UpscalerBackend eff_upscaler = resolve_effective_upscaler(rt_config_, info_.rt_caps);
+                const Extent2D rt_render_extent = compute_upscaler_render_extent(
+                    display_extent_, eff_upscaler, rt_config_.upscaler_quality
+                );
+
+                MetalRtDispatchInputs rt_in{};
+                rt_in.command_buffer = cmd_buf;
+                rt_in.frame_slot = slot;
+                rt_in.render_extent = rt_render_extent;
+                rt_in.display_extent = display_extent_;
+                rt_in.config = rt_config_;
+                rt_in.caps = info_.rt_caps;
+                rt_in.frame_input = input;
+                rt_in.view_proj = frame_vp;
+                rt_in.inv_view_proj = invert_mat4(frame_vp);
+                rt_in.prev_view_proj = has_prev_view_proj_ ? prev_view_proj_ : frame_vp;
+                rt_in.camera_forward = frame_forward;
+                rt_in.camera_near = 4.0f;
+                rt_in.camera_far = 16384.0f;
+                rt_in.world_vb = world_vb_[slot].get();
+                rt_in.world_vertex_count = static_cast<u32>(world_cpu_vertices_.size());
+                rt_in.dyn_ent_vb = dyn_ent_vb_[slot] ? dyn_ent_vb_[slot].get() : nil;
+                rt_in.dyn_ent_vertex_count = dyn_ent_vertex_count_;
+                rt_in.raster_scene_input = nil; // Avoids reading framebufferOnly drawable directly.
+                rt_in.atrous_iterations = 4u;
+
+                (void)rt_ctx_->encode_rt_frame(rt_in);
+                prev_view_proj_ = frame_vp;
+                has_prev_view_proj_ = true;
+            }
+        } else {
+            has_prev_view_proj_ = false;
+        }
 
         // =========================================================================
         // Render Pass 2: Cleared-Depth 3D Viewmodels + 2D Multi-Texture HUD / VGUI2

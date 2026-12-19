@@ -205,6 +205,39 @@ inline std::array<SkyboxVertex, 36> build_skybox_vertices() {
 }
 
 
+inline math::Mat4 invert_mat4(const math::Mat4& m) noexcept {
+    const f32* a = m.m.data();
+    f32 inv[16]{};
+    inv[0]  =  a[5]*a[10]*a[15] - a[5]*a[11]*a[14] - a[9]*a[6]*a[15] + a[9]*a[7]*a[14] + a[13]*a[6]*a[11] - a[13]*a[7]*a[10];
+    inv[4]  = -a[4]*a[10]*a[15] + a[4]*a[11]*a[14] + a[8]*a[6]*a[15] - a[8]*a[7]*a[14] - a[12]*a[6]*a[11] + a[12]*a[7]*a[10];
+    inv[8]  =  a[4]*a[9]*a[15]  - a[4]*a[11]*a[13] - a[8]*a[5]*a[15] + a[8]*a[7]*a[13] + a[12]*a[5]*a[11] - a[12]*a[7]*a[9];
+    inv[12] = -a[4]*a[9]*a[14]  + a[4]*a[10]*a[13] + a[8]*a[5]*a[14] - a[8]*a[6]*a[13] - a[12]*a[5]*a[10] + a[12]*a[6]*a[9];
+    inv[1]  = -a[1]*a[10]*a[15] + a[1]*a[11]*a[14] + a[9]*a[2]*a[15] - a[9]*a[3]*a[14] - a[13]*a[2]*a[11] + a[13]*a[3]*a[10];
+    inv[5]  =  a[0]*a[10]*a[15] - a[0]*a[11]*a[14] - a[8]*a[2]*a[15] + a[8]*a[3]*a[14] + a[12]*a[2]*a[11] - a[12]*a[3]*a[10];
+    inv[9]  = -a[0]*a[9]*a[15]  + a[0]*a[11]*a[13] + a[8]*a[1]*a[15] - a[8]*a[3]*a[13] - a[12]*a[1]*a[11] + a[12]*a[3]*a[9];
+    inv[13] =  a[0]*a[9]*a[14]  - a[0]*a[10]*a[13] - a[8]*a[1]*a[14] + a[8]*a[2]*a[13] + a[12]*a[1]*a[10] - a[12]*a[2]*a[9];
+    inv[2]  =  a[1]*a[6]*a[15]  - a[1]*a[7]*a[14]  - a[5]*a[2]*a[15] + a[5]*a[3]*a[14] + a[13]*a[2]*a[7]  - a[13]*a[3]*a[6];
+    inv[6]  = -a[0]*a[6]*a[15]  + a[0]*a[7]*a[14]  + a[4]*a[2]*a[15] - a[4]*a[3]*a[14] - a[12]*a[2]*a[7]  + a[12]*a[3]*a[6];
+    inv[10] =  a[0]*a[5]*a[15]  - a[0]*a[7]*a[13]  - a[4]*a[1]*a[15] + a[4]*a[3]*a[13] + a[12]*a[1]*a[7]  - a[12]*a[3]*a[5];
+    inv[14] = -a[0]*a[5]*a[14]  + a[0]*a[6]*a[13]  + a[4]*a[1]*a[14] - a[4]*a[2]*a[13] - a[12]*a[1]*a[6]  + a[12]*a[2]*a[5];
+    inv[3]  = -a[1]*a[6]*a[11]  + a[1]*a[7]*a[10]  + a[5]*a[2]*a[11] - a[5]*a[3]*a[10] - a[9]*a[2]*a[7]   + a[9]*a[3]*a[6];
+    inv[7]  =  a[0]*a[6]*a[11]  - a[0]*a[7]*a[10]  - a[4]*a[2]*a[11] + a[4]*a[3]*a[10] + a[8]*a[2]*a[7]   - a[8]*a[3]*a[6];
+    inv[11] = -a[0]*a[5]*a[11]  + a[0]*a[7]*a[9]   + a[4]*a[1]*a[11] - a[4]*a[3]*a[9]  - a[8]*a[1]*a[7]   + a[8]*a[3]*a[5];
+    inv[15] =  a[0]*a[5]*a[10]  - a[0]*a[6]*a[9]   - a[4]*a[1]*a[10] + a[4]*a[2]*a[9]  + a[8]*a[1]*a[6]   - a[8]*a[2]*a[5];
+    const f32 det = a[0]*inv[0] + a[1]*inv[4] + a[2]*inv[8] + a[3]*inv[12];
+    math::Mat4 out{};
+    if (std::abs(det) < 1e-12f) {
+        return out;
+    }
+    const f32 inv_det = 1.0f / det;
+    for (std::size_t i = 0; i < 16u; ++i) {
+        out.m[i] = inv[i] * inv_det;
+    }
+    return out;
+}
+
+class MetalRtContext;
+
 class MetalCommandList final : public CommandList {
 public:
     void begin() override {}
@@ -254,6 +287,9 @@ public:
     FrameStats last_frame_stats() const noexcept override { return last_frame_stats_; }
     void set_ray_tracing_config(const RayTracingConfig& cfg) override;
     RayTracingStatus ray_tracing_status() const noexcept override;
+    void upload_rt_world_scene(const RtWorldSceneUpload& scene) override;
+    void update_rt_frame_motion(const RtFrameMotionData& motion) override;
+    RtSceneStats rt_scene_stats() const noexcept override;
     void request_temporal_reset() noexcept override;
     void wait_idle() override;
     bool render_demo_frame(const FrameInput& input) override;
@@ -285,6 +321,10 @@ private:
     bool vsync_enabled_ = false;
     bool temporal_reset_pending_ = true;
     RayTracingConfig rt_config_{};
+    std::unique_ptr<MetalRtContext> rt_ctx_;
+    bool rt_pipeline_init_attempted_ = false;
+    math::Mat4 prev_view_proj_{};
+    bool has_prev_view_proj_ = false;
     bool texture_filter_linear_ = true;
     f32 texture_anisotropy_ = 8.0f;
     FrameStats last_frame_stats_{};

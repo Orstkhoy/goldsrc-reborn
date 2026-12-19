@@ -1,4 +1,5 @@
 #include "metal/metal_device_internal.hpp"
+#include "metal/metal_rt_context.hpp"
 
 #if !defined(__APPLE__) || !defined(GSR_HAS_METAL) || !GSR_HAS_METAL
 
@@ -16,6 +17,10 @@ namespace gsr::rhi::metal_detail {
 
 MetalDevice::~MetalDevice() {
     wait_idle();
+    if (rt_ctx_) {
+        rt_ctx_->shutdown();
+        rt_ctx_.reset();
+    }
     if (frame_semaphore_ != nullptr) {
         for (u32 i = 0u; i < kMaxFramesInFlight; ++i) {
             dispatch_semaphore_wait(frame_semaphore_, DISPATCH_TIME_FOREVER);
@@ -135,6 +140,19 @@ Result<bool> MetalDevice::initialize(const DeviceCreateDesc& desc) {
             ensure_depth_texture(display_extent_.width, display_extent_.height);
         }
 
+        // Lazy Apple Metal RT context: allocates ZERO VRAM while r_rt_mode == 0.
+        rt_ctx_ = std::make_unique<MetalRtContext>();
+        if (!rt_ctx_->initialize(
+                device_.get(),
+                command_queue_.get(),
+                info_.rt_caps.inline_ray_query_supported,
+                info_.tile_based_gpu)) {
+            core::log_warn("RHI/Metal", "MetalRtContext initialization failed; ray tracing unavailable.");
+            rt_ctx_.reset();
+        }
+        rt_pipeline_init_attempted_ = false;
+        has_prev_view_proj_ = false;
+
         core::log_info(
             "RHI/Metal",
             "Initialized Metal RHI on " + info_.adapter_name +
@@ -155,35 +173,90 @@ void MetalDevice::resize(u32 width, u32 height) {
     }
     depth_dirty_ = true;
     temporal_reset_pending_ = true;
+    has_prev_view_proj_ = false;
+    if (rt_ctx_) {
+        rt_ctx_->release_targets();
+        rt_ctx_->request_temporal_reset();
+    }
 }
 
 void MetalDevice::set_ray_tracing_config(const RayTracingConfig& cfg) {
-    if (rt_config_.mode != cfg.mode ||
+    const bool pipeline_changed =
+        rt_config_.mode != cfg.mode ||
         rt_config_.debug_view != cfg.debug_view ||
         rt_config_.denoiser != cfg.denoiser ||
         rt_config_.upscaler != cfg.upscaler ||
         rt_config_.upscaler_quality != cfg.upscaler_quality ||
-        rt_config_.frame_gen != cfg.frame_gen) {
-        temporal_reset_pending_ = true;
-    }
+        rt_config_.frame_gen != cfg.frame_gen;
+    const bool turning_off =
+        (rt_config_.mode != RayTracingMode::Off && cfg.mode == RayTracingMode::Off);
+    const bool turning_on = (cfg.mode != RayTracingMode::Off);
+
     rt_config_ = cfg;
+
+    if (pipeline_changed) {
+        temporal_reset_pending_ = true;
+        has_prev_view_proj_ = false;
+        if (rt_ctx_) {
+            rt_ctx_->request_temporal_reset();
+        }
+    }
+
+    if (turning_off) {
+        wait_idle();
+        if (rt_ctx_) {
+            rt_ctx_->release_targets();
+        }
+    } else if (turning_on && info_.rt_caps.inline_ray_query_supported && rt_ctx_) {
+        if (!rt_ctx_->is_pipeline_ready() && !rt_pipeline_init_attempted_) {
+            rt_pipeline_init_attempted_ = true;
+            (void)rt_ctx_->ensure_pipelines();
+        }
+    }
 }
 
 RayTracingStatus MetalDevice::ray_tracing_status() const noexcept {
-    // PR 1 foundation: Metal supportsRaytracing probe active; Metal intersector RT arrives in PR 5.
+    const bool hw_ok = info_.rt_caps.inline_ray_query_supported;
+    const bool ready = hw_ok && static_cast<bool>(rt_ctx_) &&
+        (rt_config_.mode == RayTracingMode::Off || rt_ctx_->is_pipeline_ready());
+    const std::string_view label = hw_ok
+        ? (ready ? std::string_view("METAL RT ACTIVE") : std::string_view("METAL RT INIT FAILED"))
+        : std::string_view("NO METAL RAYTRACING HW");
     return build_ray_tracing_status(
         rt_config_,
         info_.rt_caps,
         display_extent_,
-        false,
-        info_.rt_caps.inline_ray_query_supported
-            ? "METAL RT READY (PR5)"
-            : "NO METAL RAYTRACING HW"
+        ready,
+        label
     );
+}
+
+void MetalDevice::upload_rt_world_scene(const RtWorldSceneUpload& scene) {
+    if (!rt_ctx_) return;
+    @autoreleasepool {
+        if ((world_vb_dirty_mask_ & 1u) != 0u && !world_cpu_vertices_.empty()) {
+            sync_frame_buffers(0u);
+        }
+        id<MTLBuffer> vb0 = world_vb_[0] ? world_vb_[0].get() : nil;
+        (void)rt_ctx_->upload_world_scene(scene, vb0, world_cpu_vertices_.size());
+    }
+}
+
+void MetalDevice::update_rt_frame_motion(const RtFrameMotionData& motion) {
+    if (!rt_ctx_) return;
+    rt_ctx_->update_frame_motion(motion);
+}
+
+RtSceneStats MetalDevice::rt_scene_stats() const noexcept {
+    return rt_ctx_ ? rt_ctx_->stats() : RtSceneStats{};
 }
 
 void MetalDevice::request_temporal_reset() noexcept {
     temporal_reset_pending_ = true;
+    has_prev_view_proj_ = false;
+    if (rt_ctx_) {
+        rt_ctx_->request_temporal_reset();
+    }
 }
 
 Result<bool> MetalDevice::upload_world(const WorldUploadData& world) {
@@ -239,6 +312,10 @@ Result<bool> MetalDevice::upload_world(const WorldUploadData& world) {
         }
 
         has_world_ = true;
+        has_prev_view_proj_ = false;
+        if (rt_ctx_) {
+            rt_ctx_->request_temporal_reset();
+        }
         return true;
     }
 }

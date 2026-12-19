@@ -616,6 +616,7 @@ bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, st
             case K::TabVideo:       od.active_tab = 1; od.selected_row = 0; od.focused_field = 0; play_ui_sound(true); return true;
             case K::TabMouse:       od.active_tab = 2; od.selected_row = 0; od.focused_field = 0; play_ui_sound(true); return true;
             case K::TabMultiplayer: od.active_tab = 3; od.selected_row = 0; od.focused_field = 0; play_ui_sound(true); return true;
+            case K::TabRayTracing:  od.active_tab = 4; od.selected_row = 0; od.focused_field = 0; play_ui_sound(true); return true;
             case K::RowMinus:
                 if (hit.row_index >= 0) adjust_options_dialog_row(hit.row_index, -1);
                 return true;

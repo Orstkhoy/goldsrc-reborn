@@ -1,6 +1,8 @@
 #pragma once
 
 #include "vulkan/vk_device.hpp"
+#include "vulkan/vk_rt_context.hpp"
+#include "upscalers/upscaler_registry.hpp"
 #include "gsr/core/log.hpp"
 #include "gsr/core/math.hpp"
 
@@ -24,6 +26,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include <memory>
 #include <span>
@@ -129,6 +132,78 @@ inline bool has_instance_layer(const char* layer_name) {
         }
     }
     return false;
+}
+
+inline bool has_instance_extension(const char* ext_name) {
+    if (ext_name == nullptr || vkEnumerateInstanceExtensionProperties == nullptr) {
+        return false;
+    }
+    u32 count = 0;
+    if (vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr) != VK_SUCCESS || count == 0) {
+        return false;
+    }
+    std::vector<VkExtensionProperties> exts(count);
+    if (vkEnumerateInstanceExtensionProperties(nullptr, &count, exts.data()) != VK_SUCCESS) {
+        return false;
+    }
+    for (const auto& ext : exts) {
+        if (std::strcmp(ext.extensionName, ext_name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline void push_unique_extension(std::vector<const char*>& list, const char* ext_name) {
+    if (ext_name == nullptr || ext_name[0] == '\0') {
+        return;
+    }
+    for (const char* existing : list) {
+        if (existing != nullptr && std::strcmp(existing, ext_name) == 0) {
+            return;
+        }
+    }
+    list.push_back(ext_name);
+}
+
+template <typename HandleT>
+[[nodiscard]] inline void* vk_handle_to_void_ptr(HandleT handle) noexcept {
+    if constexpr (std::is_pointer_v<HandleT>) {
+        return reinterpret_cast<void*>(handle);
+    } else {
+        return reinterpret_cast<void*>(static_cast<std::uintptr_t>(handle));
+    }
+}
+
+[[nodiscard]] inline math::Mat4 invert_mat4(const math::Mat4& m) noexcept {
+    const f32* a = m.m.data();
+    f32 inv[16]{};
+    inv[0]  =  a[5]*a[10]*a[15] - a[5]*a[11]*a[14] - a[9]*a[6]*a[15] + a[9]*a[7]*a[14] + a[13]*a[6]*a[11] - a[13]*a[7]*a[10];
+    inv[4]  = -a[4]*a[10]*a[15] + a[4]*a[11]*a[14] + a[8]*a[6]*a[15] - a[8]*a[7]*a[14] - a[12]*a[6]*a[11] + a[12]*a[7]*a[10];
+    inv[8]  =  a[4]*a[9]*a[15]  - a[4]*a[11]*a[13] - a[8]*a[5]*a[15] + a[8]*a[7]*a[13] + a[12]*a[5]*a[11] - a[12]*a[7]*a[9];
+    inv[12] = -a[4]*a[9]*a[14]  + a[4]*a[10]*a[13] + a[8]*a[5]*a[14] - a[8]*a[6]*a[13] - a[12]*a[5]*a[10] + a[12]*a[6]*a[9];
+    inv[1]  = -a[1]*a[10]*a[15] + a[1]*a[11]*a[14] + a[9]*a[2]*a[15] - a[9]*a[3]*a[14] - a[13]*a[2]*a[11] + a[13]*a[3]*a[10];
+    inv[5]  =  a[0]*a[10]*a[15] - a[0]*a[11]*a[14] - a[8]*a[2]*a[15] + a[8]*a[3]*a[14] + a[12]*a[2]*a[11] - a[12]*a[3]*a[10];
+    inv[9]  = -a[0]*a[9]*a[15]  + a[0]*a[11]*a[13] + a[8]*a[1]*a[15] - a[8]*a[3]*a[13] - a[12]*a[1]*a[11] + a[12]*a[3]*a[9];
+    inv[13] =  a[0]*a[9]*a[14]  - a[0]*a[10]*a[13] - a[8]*a[1]*a[14] + a[8]*a[2]*a[13] + a[12]*a[1]*a[10] - a[12]*a[2]*a[9];
+    inv[2]  =  a[1]*a[6]*a[15]  - a[1]*a[7]*a[14]  - a[5]*a[2]*a[15] + a[5]*a[3]*a[14] + a[13]*a[2]*a[7]  - a[13]*a[3]*a[6];
+    inv[6]  = -a[0]*a[6]*a[15]  + a[0]*a[7]*a[14]  + a[4]*a[2]*a[15] - a[4]*a[3]*a[14] - a[12]*a[2]*a[7]  + a[12]*a[3]*a[6];
+    inv[10] =  a[0]*a[5]*a[15]  - a[0]*a[7]*a[13]  - a[4]*a[1]*a[15] + a[4]*a[3]*a[13] + a[12]*a[1]*a[7]  - a[12]*a[3]*a[5];
+    inv[14] = -a[0]*a[5]*a[14]  + a[0]*a[6]*a[13]  + a[4]*a[1]*a[14] - a[4]*a[2]*a[13] - a[12]*a[1]*a[6]  + a[12]*a[2]*a[5];
+    inv[3]  = -a[1]*a[6]*a[11]  + a[1]*a[7]*a[10]  + a[5]*a[2]*a[11] - a[5]*a[3]*a[10] - a[9]*a[2]*a[7]   + a[9]*a[3]*a[6];
+    inv[7]  =  a[0]*a[6]*a[11]  - a[0]*a[7]*a[10]  - a[4]*a[2]*a[11] + a[4]*a[3]*a[10] + a[8]*a[2]*a[7]   - a[8]*a[3]*a[6];
+    inv[11] = -a[0]*a[5]*a[11]  + a[0]*a[7]*a[9]   + a[4]*a[1]*a[11] - a[4]*a[3]*a[9]  - a[8]*a[1]*a[7]   + a[8]*a[3]*a[5];
+    inv[15] =  a[0]*a[5]*a[10]  - a[0]*a[6]*a[9]   - a[4]*a[1]*a[10] + a[4]*a[2]*a[9]  + a[8]*a[1]*a[6]   - a[8]*a[2]*a[5];
+    const f32 det = a[0]*inv[0] + a[1]*inv[4] + a[2]*inv[8] + a[3]*inv[12];
+    math::Mat4 out{};
+    if (std::abs(det) < 1e-12f) {
+        return out;
+    }
+    const f32 inv_det = 1.0f / det;
+    for (std::size_t i = 0; i < 16u; ++i) {
+        out.m[i] = inv[i] * inv_det;
+    }
+    return out;
 }
 
 inline bool has_device_extension(VkPhysicalDevice gpu, const char* ext_name) {
@@ -372,6 +447,8 @@ public:
         f32 max_anisotropy,
         std::string pipeline_cache_path,
         bool vsync,
+        u32 effective_api_version,
+        std::unique_ptr<upscalers::UpscalerRegistry> upscalers,
         DeviceInfo info
     )
         : instance_(instance)
@@ -386,9 +463,12 @@ public:
         , max_anisotropy_(max_anisotropy)
         , pipeline_cache_path_(std::move(pipeline_cache_path))
         , vsync_enabled_(vsync)
+        , effective_api_version_(effective_api_version)
+        , upscalers_(std::move(upscalers))
         , info_(std::move(info)) {}
     ~VulkanDevice() override;
     Result<bool> initialize_presentation();
+    void initialize_ray_tracing_and_upscalers(u32 vendor_id, u32 device_id, const u8* device_luid_8bytes);
     const DeviceInfo& info() const noexcept override { return info_; }
     CommandList* begin_frame() override { return &cmd_list_; }
     void end_frame_and_present() override {}
@@ -431,8 +511,13 @@ public:
     Result<bool> upload_sprites(const SpriteUploadData& sprites) override;
     void update_sprite_vertices(std::span<const SpriteVertexData> vertices) override;
     bool render_demo_frame(const FrameInput& input) override;
+    void set_neural_render_config(const NeuralRenderConfig& cfg) override;
+    [[nodiscard]] NeuralRenderStatus neural_render_status() const noexcept override;
     void set_ray_tracing_config(const RayTracingConfig& cfg) override;
     RayTracingStatus ray_tracing_status() const noexcept override;
+    void upload_rt_world_scene(const RtWorldSceneUpload& scene) override;
+    void update_rt_frame_motion(const RtFrameMotionData& motion) override;
+    [[nodiscard]] RtSceneStats rt_scene_stats() const noexcept override;
     void request_temporal_reset() noexcept override;
     void wait_idle() override;
 private:
@@ -470,6 +555,22 @@ private:
     bool create_graphics_pipelines();
     void record_world_buffer_uploads(VkCommandBuffer cmd, u32 frame_slot);
     bool record_frame_commands(VkCommandBuffer cmd, u32 image_index, u32 frame_slot, const FrameInput& input);
+    bool ensure_rt_compute_pipelines();
+    void sync_pending_rt_vertices();
+    void record_rt_post_world_passes(
+        VkCommandBuffer cmd,
+        u32 frame_slot,
+        const FrameInput& input,
+        Extent2D render_extent,
+        Extent2D display_extent,
+        const math::Mat4& proj_unjittered,
+        const math::Mat4& view,
+        const Vec3& eye,
+        const Vec3& forward,
+        const Vec3& rolled_up,
+        f32 fov_y_rad,
+        f32 aspect
+    );
     bool recreate_swapchain();
     void destroy_gpu_texture(GpuTexture& tex);
     void destroy_world_resources();
@@ -654,6 +755,17 @@ private:
     bool vsync_enabled_ = false;
     bool needs_recreate_ = false;
     bool temporal_reset_pending_ = true;
+    u32 effective_api_version_ = VK_API_VERSION_1_0;
+    vk::VkRtContext rt_ctx_{};
+    std::unique_ptr<upscalers::UpscalerRegistry> upscalers_;
+    bool rt_world_verts_synced_ = false;
+    bool rt_dyn_ent_verts_synced_ = false;
+    std::vector<WorldVertexData> world_vb_cpu_;
+    NeuralRenderConfig neural_config_{};
+    bool dlss_nr_last_frame_active_ = false;
+    u32 total_frame_counter_ = 0u;
+    math::Mat4 prev_vp_unjittered_{};
+    bool has_prev_vp_ = false;
     RayTracingConfig rt_config_{};
     FrameStats last_frame_stats_{};
     DeviceInfo info_;

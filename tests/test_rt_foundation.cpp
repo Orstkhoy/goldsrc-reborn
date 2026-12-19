@@ -4,6 +4,7 @@
 #include "gsr/rhi/rhi_device.hpp"
 #include "gsr/rhi/rhi_types.hpp"
 #include "gsr/ui/rt_options_model.hpp"
+#include "gsr/ui/vgui_options_menus.hpp"
 
 #include <cmath>
 
@@ -420,6 +421,28 @@ void test_rt_pr3_4_5_options_ui_and_hardware_pipeline() {
         expect(badge.rt_active && badge.svgf_bypassed_for_ai_denoiser &&
                badge.headline.find("FULL") != std::string::npos,
                "RT PR5 UI: Status badge reports active Full Relight with SVGF bypassed for DLSS-RR");
+
+        // Verify VGUI2 5-tab Options Dialog renders Tab 4 (RAY TRACING) & hit-tests TabRayTracing
+        ui::OptionsDialogState od{};
+        od.visible = true;
+        od.active_tab = 4;
+        od.rt_options = model;
+        od.rt_caps = rtx_caps;
+        ui::HudRenderer hud;
+        hud.begin_frame(1280.0f, 720.0f);
+        ui::draw_options_dialog(hud, od);
+        expect(!hud.vertices().empty(),
+               "RT PR5 UI: VGUI2 Options Dialog Tab 4 (RAY TRACING) draws valid HUD geometry");
+        bool hit_rt_tab = false;
+        for (f32 mx = 800.0f; mx <= 1050.0f; mx += 16.0f) {
+            const auto h = ui::hit_test_options_dialog(1280.0f, 720.0f, od, mx, 152.0f);
+            if (h.kind == ui::OptionsHitKind::TabRayTracing) {
+                hit_rt_tab = true;
+                break;
+            }
+        }
+        expect(hit_rt_tab,
+               "RT PR5 UI: VGUI2 Options Dialog hit-tests 5th TabRayTracing cleanly");
     }
 
     // 2. Live headless DX12 hardware RT + UpscalerRegistry probe on Windows GPUs
@@ -456,6 +479,47 @@ void test_rt_pr3_4_5_options_ui_and_hardware_pipeline() {
                        "RT PR3/4: Live DXR 1.1 GPU activates FullRelight with mutually-exclusive denoiser");
             }
             dev.wait_idle();
+        }
+    }
+#endif
+
+    // 3. Live headless Vulkan 1.2+ VK_KHR_ray_query + SPIR-V 1.4 RT pipeline probe
+#if defined(GSR_HAS_VULKAN) && GSR_HAS_VULKAN
+    {
+        rhi::DeviceCreateDesc vdesc{};
+        vdesc.backend = rhi::BackendType::Vulkan;
+        vdesc.enable_validation = false;
+        auto vdev_res = rhi::create_device(vdesc);
+        if (vdev_res) {
+            auto& vdev = *vdev_res.value();
+            const auto& vinfo = vdev.info();
+            expect(vinfo.backend == rhi::BackendType::Vulkan &&
+                   vinfo.rt_caps.compiled_vk_rt_shaders,
+                   "RT PR5: Live Vulkan device initializes with embedded Vulkan 1.2 SPIR-V 1.4 RT shaders");
+
+            rhi::RayTracingConfig off_cfg{};
+            off_cfg.mode = rhi::RayTracingMode::Off;
+            vdev.set_ray_tracing_config(off_cfg);
+            expect(!vdev.ray_tracing_status().active && vdev.ray_tracing_status().status_label == "OFF",
+                   "RT PR5: Live Vulkan device keeps classic raster untouched when r_rt_mode == 0");
+
+            if (vinfo.rt_caps.inline_ray_query_supported) {
+                rhi::RayTracingConfig full_cfg{};
+                full_cfg.mode = rhi::RayTracingMode::FullRelight;
+                full_cfg.denoiser = rhi::RtDenoiserBackend::Auto;
+                vdev.set_ray_tracing_config(full_cfg);
+                const auto vst = vdev.ray_tracing_status();
+                expect(vst.active && vst.active_mode == rhi::RayTracingMode::FullRelight &&
+                       (vst.active_denoiser == rhi::RtDenoiserBackend::Svgf ||
+                        vst.active_denoiser == rhi::RtDenoiserBackend::DlssRayReconstruction ||
+                        vst.active_denoiser == rhi::RtDenoiserBackend::FsrRayRegeneration),
+                       "RT PR5: Live Vulkan 1.2+ VK_KHR_ray_query GPU compiles all 4 SPIR-V RT pipelines & activates FullRelight");
+                // Returning to mode 0 must cleanly deactivate and release RT targets.
+                vdev.set_ray_tracing_config(off_cfg);
+                expect(!vdev.ray_tracing_status().active,
+                       "RT PR5: Live Vulkan device cleanly returns to classic raster when r_rt_mode -> 0");
+            }
+            vdev.wait_idle();
         }
     }
 #endif

@@ -23,11 +23,12 @@ struct OptionsLayout {
     f32 s = 1.0f;
     Rect win{};
     Rect close_btn{};
-    std::array<Rect, 4> tabs{};
+    std::array<Rect, 5> tabs{};
     Rect body{};
-    std::array<Rect, 7> row_boxes{};
-    std::array<Rect, 7> minus_btns{};
-    std::array<Rect, 7> plus_btns{};
+    Rect rt_status_bar{};
+    std::array<Rect, 8> row_boxes{};
+    std::array<Rect, 8> minus_btns{};
+    std::array<Rect, 8> plus_btns{};
     int row_count = 6;
     Rect ok_btn{};
     Rect apply_btn{};
@@ -40,6 +41,7 @@ int options_row_count_for_tab(int tab) noexcept {
         case 1: return 7; // Video
         case 2: return 6; // Mouse & Crosshair
         case 3: return 6; // Multiplayer & HUD
+        case 4: return 8; // Ray Tracing & Upscaling
         default: return 6;
     }
 }
@@ -48,8 +50,8 @@ OptionsLayout compute_options_layout(const OptionsDialogState& st, f32 sw, f32 s
     OptionsLayout lo{};
     lo.s = std::clamp(std::min(sw / 1280.0f, sh / 720.0f), 0.55f, 1.80f);
     const f32 s = lo.s;
-    const f32 w = std::min(680.0f * s, sw * 0.90f);
-    const f32 h = std::min(468.0f * s, sh * 0.88f);
+    const f32 w = std::min(740.0f * s, sw * 0.92f);
+    const f32 h = std::min(516.0f * s, sh * 0.90f);
     const f32 x = (sw - w) * 0.5f;
     const f32 y = (sh - h) * 0.5f;
     lo.win = {x, y, w, h};
@@ -58,8 +60,8 @@ OptionsLayout compute_options_layout(const OptionsDialogState& st, f32 sw, f32 s
     const f32 tab_y = y + 36.0f * s;
     const f32 tab_h = 28.0f * s;
     const f32 tab_gap = 4.0f * s;
-    const f32 tab_w = (w - 32.0f * s - tab_gap * 3.0f) / 4.0f;
-    for (int i = 0; i < 4; ++i) {
+    const f32 tab_w = (w - 32.0f * s - tab_gap * 4.0f) / 5.0f;
+    for (int i = 0; i < 5; ++i) {
         lo.tabs[static_cast<std::size_t>(i)] = {
             x + 16.0f * s + static_cast<f32>(i) * (tab_w + tab_gap),
             tab_y, tab_w, tab_h
@@ -68,11 +70,25 @@ OptionsLayout compute_options_layout(const OptionsDialogState& st, f32 sw, f32 s
 
     lo.body = {x + 16.0f * s, tab_y + tab_h + 6.0f * s, w - 32.0f * s, h - 126.0f * s};
     lo.row_count = options_row_count_for_tab(st.active_tab);
-    const f32 row_step = std::min(44.0f * s, (lo.body.h - 18.0f * s) / static_cast<f32>(std::max(1, lo.row_count)));
-    const f32 row_h = row_step - 5.0f * s;
-    const f32 btn_w = 30.0f * s;
+
+    f32 rows_avail_h = lo.body.h - 18.0f * s;
+    if (st.active_tab == 4) {
+        const f32 status_h = 40.0f * s;
+        lo.rt_status_bar = {
+            lo.body.x + 10.0f * s,
+            lo.body.y + lo.body.h - status_h - 6.0f * s,
+            lo.body.w - 20.0f * s,
+            status_h
+        };
+        rows_avail_h = lo.body.h - status_h - 18.0f * s;
+    }
+
+    const f32 max_step = (st.active_tab == 4) ? (40.0f * s) : (44.0f * s);
+    const f32 row_step = std::min(max_step, rows_avail_h / static_cast<f32>(std::max(1, lo.row_count)));
+    const f32 row_h = std::max(22.0f * s, row_step - 4.0f * s);
+    const f32 btn_w = 28.0f * s;
     for (int r = 0; r < lo.row_count; ++r) {
-        const f32 ry = lo.body.y + 10.0f * s + static_cast<f32>(r) * row_step;
+        const f32 ry = lo.body.y + 8.0f * s + static_cast<f32>(r) * row_step;
         lo.row_boxes[static_cast<std::size_t>(r)] = {lo.body.x + 10.0f * s, ry, lo.body.w - 20.0f * s, row_h};
         lo.plus_btns[static_cast<std::size_t>(r)] = {
             lo.body.x + lo.body.w - 16.0f * s - btn_w, ry + 3.0f * s, btn_w, row_h - 6.0f * s
@@ -89,6 +105,47 @@ OptionsLayout compute_options_layout(const OptionsDialogState& st, f32 sw, f32 s
     lo.apply_btn  = {lo.cancel_btn.x - 10.0f * s - fb_w, fb_y, fb_w, fb_h};
     lo.ok_btn     = {lo.apply_btn.x - 10.0f * s - fb_w, fb_y, fb_w, fb_h};
     return lo;
+}
+
+struct RtFeaturesPreset {
+    const char* label;
+    bool shadows;
+    bool reflections;
+    bool ao;
+    bool gi;
+    bool emissive;
+};
+
+constexpr std::array<RtFeaturesPreset, 5> kRtFeaturePresets = {{
+    {"ALL EFFECTS",         true,  true,  true,  true,  true},
+    {"SHADOWS + REFL + AO", true,  true,  true,  false, true},
+    {"SHADOWS + REFL",      true,  true,  false, false, true},
+    {"REFLECTIONS ONLY",    false, true,  false, false, false},
+    {"SHADOWS ONLY",        true,  false, false, false, false}
+}};
+
+int match_rt_features_preset(const RtOptionsState& st) noexcept {
+    for (std::size_t i = 0u; i < kRtFeaturePresets.size(); ++i) {
+        const auto& p = kRtFeaturePresets[i];
+        if (st.rt_shadows == p.shadows &&
+            st.rt_reflections == p.reflections &&
+            st.rt_ao == p.ao &&
+            st.rt_gi == p.gi &&
+            st.rt_emissive == p.emissive) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+std::string clip_ui_text(std::string_view text, std::size_t max_chars) {
+    if (text.size() <= max_chars) {
+        return std::string(text);
+    }
+    if (max_chars <= 2u) {
+        return std::string(text.substr(0u, max_chars));
+    }
+    return std::string(text.substr(0u, max_chars - 2u)) + "..";
 }
 
 std::string fmt_pct(f32 v) {
@@ -174,6 +231,47 @@ constexpr std::array<CsRadioMenuItem, 9> kRadio3Items = {{
 
 } // namespace
 
+std::string format_rt_features_preset_label(const RtOptionsState& state) {
+    const int idx = match_rt_features_preset(state);
+    if (idx >= 0) {
+        return kRtFeaturePresets[static_cast<std::size_t>(idx)].label;
+    }
+    std::string tags;
+    auto push_tag = [&](const char* t) {
+        if (!tags.empty()) tags += "/";
+        tags += t;
+    };
+    if (state.rt_shadows)     push_tag("SHD");
+    if (state.rt_reflections) push_tag("RFL");
+    if (state.rt_ao)          push_tag("AO");
+    if (state.rt_gi)          push_tag("GI");
+    if (state.rt_emissive)    push_tag("EM");
+    if (tags.empty()) return "NONE";
+    return "CUSTOM (" + tags + ")";
+}
+
+bool cycle_rt_features_preset(RtOptionsState& state, i32 delta, const RtUiCapabilities& caps) noexcept {
+    if (delta == 0 || !rt_caps_can_trace(caps) || state.rt_mode <= 0) {
+        return false;
+    }
+    const int count = static_cast<int>(kRtFeaturePresets.size());
+    const int cur = match_rt_features_preset(state);
+    int next = 0;
+    if (cur < 0) {
+        next = (delta > 0) ? 0 : (count - 1);
+    } else {
+        const int rem = (cur + delta) % count;
+        next = (rem < 0) ? (rem + count) : rem;
+    }
+    const auto& p = kRtFeaturePresets[static_cast<std::size_t>(next)];
+    state.rt_shadows     = p.shadows;
+    state.rt_reflections = p.reflections;
+    state.rt_ao          = p.ao;
+    state.rt_gi          = p.gi;
+    state.rt_emissive    = p.emissive;
+    return true;
+}
+
 void draw_options_dialog(HudRenderer& hud, const OptionsDialogState& st) {
     if (!st.visible) return;
     const auto& sc = hud.vgui_scheme();
@@ -183,10 +281,10 @@ void draw_options_dialog(HudRenderer& hud, const OptionsDialogState& st) {
     hud.draw_vgui_window(lo.win.x, lo.win.y, lo.win.w, lo.win.h, s, "OPTIONS");
     hud.draw_vgui_button(lo.close_btn.x, lo.close_btn.y, lo.close_btn.w, lo.close_btn.h, s, "X", false);
 
-    constexpr std::array<std::string_view, 4> kTabLabels = {
-        "AUDIO", "VIDEO", "MOUSE", "MULTIPLAYER"
+    constexpr std::array<std::string_view, 5> kTabLabels = {
+        "AUDIO", "VIDEO", "MOUSE", "MULTIPLAYER", "RAY TRACING"
     };
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         const auto& tr = lo.tabs[static_cast<std::size_t>(i)];
         hud.draw_vgui_button(tr.x, tr.y, tr.w, tr.h, s, kTabLabels[static_cast<std::size_t>(i)], st.active_tab == i);
     }
@@ -197,39 +295,80 @@ void draw_options_dialog(HudRenderer& hud, const OptionsDialogState& st) {
         std::string label;
         std::string value;
         bool is_text_input = false;
+        bool interactive = true;
     };
     std::vector<RowDesc> rows;
-    rows.reserve(7);
+    rows.reserve(8);
 
     if (st.active_tab == 0) {
-        rows.push_back({"SOUND EFFECTS VOLUME", fmt_pct(st.master_volume), false});
-        rows.push_back({"MP3 MUSIC VOLUME", fmt_pct(st.mp3_volume), false});
-        rows.push_back({"ENVIRONMENTAL DSP (ROOM_TYPE)", std::to_string(st.room_type) + " - " + st.room_type_label, false});
-        rows.push_back({"MATERIAL FOOTSTEP AUDIO", st.footsteps_enabled ? "ENABLED" : "DISABLED", false});
-        rows.push_back({"VOICE CHAT PLAYBACK", st.voice_enabled ? "ENABLED" : "DISABLED", false});
-        rows.push_back({"MUTE ALL AUDIO", st.muted ? "MUTED" : "UNMUTED", false});
+        rows.push_back({"SOUND EFFECTS VOLUME", fmt_pct(st.master_volume), false, true});
+        rows.push_back({"MP3 MUSIC VOLUME", fmt_pct(st.mp3_volume), false, true});
+        rows.push_back({"ENVIRONMENTAL DSP (ROOM_TYPE)", std::to_string(st.room_type) + " - " + st.room_type_label, false, true});
+        rows.push_back({"MATERIAL FOOTSTEP AUDIO", st.footsteps_enabled ? "ENABLED" : "DISABLED", false, true});
+        rows.push_back({"VOICE CHAT PLAYBACK", st.voice_enabled ? "ENABLED" : "DISABLED", false, true});
+        rows.push_back({"MUTE ALL AUDIO", st.muted ? "MUTED" : "UNMUTED", false, true});
     } else if (st.active_tab == 1) {
-        rows.push_back({"GAMMA", fmt_f2(st.gamma), false});
-        rows.push_back({"BRIGHTNESS", fmt_f2(st.brightness), false});
-        rows.push_back({"FIELD OF VIEW (DEFAULT_FOV)", std::to_string(st.fov_deg) + " DEG", false});
-        rows.push_back({"VERTICAL SYNC (GL_VSYNC)", st.vsync ? "ON" : "OFF (UNCAPPED)", false});
-        rows.push_back({"TEXTURE FILTERING", st.linear_filter ? "BILINEAR + ANISO" : "RETRO NEAREST", false});
-        rows.push_back({"DYNAMIC LIGHTS (R_DYNAMIC)", st.dynamic_lights ? "ON" : "OFF", false});
-        rows.push_back({"ATMOSPHERIC FOG (GL_FOG)", st.map_fog ? "ON" : "OFF", false});
+        rows.push_back({"GAMMA", fmt_f2(st.gamma), false, true});
+        rows.push_back({"BRIGHTNESS", fmt_f2(st.brightness), false, true});
+        rows.push_back({"FIELD OF VIEW (DEFAULT_FOV)", std::to_string(st.fov_deg) + " DEG", false, true});
+        rows.push_back({"VERTICAL SYNC (GL_VSYNC)", st.vsync ? "ON" : "OFF (UNCAPPED)", false, true});
+        rows.push_back({"TEXTURE FILTERING", st.linear_filter ? "BILINEAR + ANISO" : "RETRO NEAREST", false, true});
+        rows.push_back({"DYNAMIC LIGHTS (R_DYNAMIC)", st.dynamic_lights ? "ON" : "OFF", false, true});
+        rows.push_back({"ATMOSPHERIC FOG (GL_FOG)", st.map_fog ? "ON" : "OFF", false, true});
     } else if (st.active_tab == 2) {
-        rows.push_back({"MOUSE SENSITIVITY", fmt_f2(st.sensitivity), false});
-        rows.push_back({"INVERT MOUSE PITCH", st.invert_mouse_y ? "INVERTED" : "NORMAL", false});
-        rows.push_back({"DYNAMIC CROSSHAIR", st.dynamic_crosshair ? "ON" : "OFF", false});
-        rows.push_back({"CROSSHAIR SIZE", st.crosshair_size, false});
-        rows.push_back({"CROSSHAIR COLOR", crosshair_color_label(st.crosshair_color), false});
-        rows.push_back({"TRANSLUCENT CROSSHAIR", st.crosshair_translucent ? "TRANSLUCENT" : "SOLID", false});
+        rows.push_back({"MOUSE SENSITIVITY", fmt_f2(st.sensitivity), false, true});
+        rows.push_back({"INVERT MOUSE PITCH", st.invert_mouse_y ? "INVERTED" : "NORMAL", false, true});
+        rows.push_back({"DYNAMIC CROSSHAIR", st.dynamic_crosshair ? "ON" : "OFF", false, true});
+        rows.push_back({"CROSSHAIR SIZE", st.crosshair_size, false, true});
+        rows.push_back({"CROSSHAIR COLOR", crosshair_color_label(st.crosshair_color), false, true});
+        rows.push_back({"TRANSLUCENT CROSSHAIR", st.crosshair_translucent ? "TRANSLUCENT" : "SOLID", false, true});
+    } else if (st.active_tab == 3) {
+        rows.push_back({"PLAYER NAME", st.player_name + (st.focused_field == 1 ? "_" : ""), true, true});
+        rows.push_back({"WEAPON ALIGNMENT", st.right_hand ? "RIGHT-HANDED" : "LEFT-HANDED", false, true});
+        rows.push_back({"FAST WEAPON SWITCH", st.fast_switch ? "ON (INSTANT)" : "OFF (BUCKET PREVIEW)", false, true});
+        rows.push_back({"SHOW FPS COUNTER", st.show_fps ? "ON" : "OFF", false, true});
+        rows.push_back({"NET_GRAPH TELEMETRY", st.net_graph == 0 ? "OFF" : ("MODE " + std::to_string(st.net_graph)), false, true});
+        rows.push_back({"MAX SURFACE DECALS", std::to_string(st.max_decals), false, true});
     } else {
-        rows.push_back({"PLAYER NAME", st.player_name + (st.focused_field == 1 ? "_" : ""), true});
-        rows.push_back({"WEAPON ALIGNMENT", st.right_hand ? "RIGHT-HANDED" : "LEFT-HANDED", false});
-        rows.push_back({"FAST WEAPON SWITCH", st.fast_switch ? "ON (INSTANT)" : "OFF (BUCKET PREVIEW)", false});
-        rows.push_back({"SHOW FPS COUNTER", st.show_fps ? "ON" : "OFF", false});
-        rows.push_back({"NET_GRAPH TELEMETRY", st.net_graph == 0 ? "OFF" : ("MODE " + std::to_string(st.net_graph)), false});
-        rows.push_back({"MAX SURFACE DECALS", std::to_string(st.max_decals), false});
+        auto push_rt_row = [&](RtOptionRowId id, std::string_view label_override = {}) {
+            const RtOptionRowView rv = st.rt_options.row_view(id, st.rt_caps);
+            std::string val = rv.value_label;
+            if (id == RtOptionRowId::RtDenoiser && rv.interactive) {
+                const std::string_view eff = resolve_effective_denoiser_token(st.rt_options.state(), st.rt_caps);
+                if (eff == "dlss_rr" || eff == "fsr_rr") {
+                    val += " [SVGF BYPASSED]";
+                } else if (rv.value_token == "auto") {
+                    val = "AUTO (SVGF)";
+                } else if (eff != rv.value_token) {
+                    val += " [FALLBACK: SVGF]";
+                }
+            } else if (id == RtOptionRowId::Reflex && rv.interactive &&
+                       resolve_effective_frame_gen_token(st.rt_options.state(), st.rt_caps) == "dlss_g") {
+                val += " [DLSS-G]";
+            }
+            rows.push_back({
+                label_override.empty() ? std::string(rv.label) : std::string(label_override),
+                std::move(val),
+                false,
+                rv.interactive
+            });
+        };
+
+        push_rt_row(RtOptionRowId::RtMode,          "RAY TRACING MODE");
+        push_rt_row(RtOptionRowId::RtDenoiser,      "RT DENOISER");
+        push_rt_row(RtOptionRowId::Upscaler,        "UPSCALER");
+        push_rt_row(RtOptionRowId::UpscalerQuality, "UPSCALER QUALITY");
+        push_rt_row(RtOptionRowId::FrameGen,        "FRAME GENERATION");
+        push_rt_row(RtOptionRowId::Reflex,          "LOW LATENCY (REFLEX)");
+
+        const bool rt_fx_on = rt_caps_can_trace(st.rt_caps) && st.rt_options.state().rt_mode > 0;
+        rows.push_back({
+            "RT FEATURES (SHD/RFL/AO/GI)",
+            format_rt_features_preset_label(st.rt_options.state()),
+            false,
+            rt_fx_on
+        });
+        push_rt_row(RtOptionRowId::RtDebugView,     "RT DEBUG VIEW");
     }
 
     for (int i = 0; i < lo.row_count && static_cast<std::size_t>(i) < rows.size(); ++i) {
@@ -240,11 +379,12 @@ void draw_options_dialog(HudRenderer& hud, const OptionsDialogState& st) {
             hud.draw_rect(rb.x, rb.y, rb.w, rb.h, sc.accent.r, sc.accent.g, sc.accent.b, 0.16f);
             hud.draw_rect(rb.x, rb.y, 3.0f * s, rb.h, sc.accent.r, sc.accent.g, sc.accent.b, 0.95f);
         }
+        const f32 label_scale = (st.active_tab == 4) ? (0.70f * s) : (0.74f * s);
         const f32 ty = rb.y + (rb.h - 13.0f * s) * 0.5f;
-        hud.draw_text(rb.x + 10.0f * s, ty, 0.74f * s, rd.label,
-                      sel ? sc.text_bright.r : sc.text_normal.r,
-                      sel ? sc.text_bright.g : sc.text_normal.g,
-                      sel ? sc.text_bright.b : sc.text_normal.b, 0.98f);
+        const f32 lr = !rd.interactive ? sc.text_dim.r : (sel ? sc.text_bright.r : sc.text_normal.r);
+        const f32 lg = !rd.interactive ? sc.text_dim.g : (sel ? sc.text_bright.g : sc.text_normal.g);
+        const f32 lb = !rd.interactive ? sc.text_dim.b : (sel ? sc.text_bright.b : sc.text_normal.b);
+        hud.draw_text(rb.x + 10.0f * s, ty, label_scale, rd.label, lr, lg, lb, rd.interactive ? 0.98f : 0.72f);
 
         if (rd.is_text_input) {
             const f32 bx = lo.minus_btns[static_cast<std::size_t>(i)].x - 160.0f * s;
@@ -255,13 +395,50 @@ void draw_options_dialog(HudRenderer& hud, const OptionsDialogState& st) {
         } else {
             const auto& mb = lo.minus_btns[static_cast<std::size_t>(i)];
             const auto& pb = lo.plus_btns[static_cast<std::size_t>(i)];
-            const f32 vs = 0.74f * s;
-            const f32 vw = static_cast<f32>(rd.value.size()) * 11.5f * vs;
-            hud.draw_text(mb.x - vw - 12.0f * s, ty, vs, rd.value,
-                          sc.accent.r, sc.accent.g, sc.accent.b, 0.98f);
+            const f32 vs = (st.active_tab == 4) ? (0.68f * s) : (0.74f * s);
+            const f32 max_val_w = std::max(60.0f * s, mb.x - (rb.x + 258.0f * s));
+            const std::size_t max_val_chars = std::max<std::size_t>(
+                8u, static_cast<std::size_t>(max_val_w / (11.2f * vs))
+            );
+            const std::string val_text = clip_ui_text(rd.value, max_val_chars);
+            const f32 vw = static_cast<f32>(val_text.size()) * 11.2f * vs;
+            const f32 vr = rd.interactive ? sc.accent.r : sc.text_dim.r;
+            const f32 vg = rd.interactive ? sc.accent.g : sc.text_dim.g;
+            const f32 vb = rd.interactive ? sc.accent.b : sc.text_dim.b;
+            hud.draw_text(mb.x - vw - 10.0f * s, ty, vs, val_text,
+                          vr, vg, vb, rd.interactive ? 0.98f : 0.70f);
             hud.draw_vgui_button(mb.x, mb.y, mb.w, mb.h, s, "<", false);
             hud.draw_vgui_button(pb.x, pb.y, pb.w, pb.h, s, ">", false);
         }
+    }
+
+    if (st.active_tab == 4) {
+        const RtStatusBadge badge = st.rt_options.format_rt_status_badge(st.rt_caps);
+        const auto& sb = lo.rt_status_bar;
+        hud.draw_vgui_panel(sb.x, sb.y, sb.w, sb.h, true);
+        f32 br = sc.text_dim.r, bg = sc.text_dim.g, bb = sc.text_dim.b;
+        if (badge.severity == RtBadgeSeverity::Active) {
+            br = 0.28f; bg = 0.92f; bb = 0.56f;
+        } else if (badge.severity == RtBadgeSeverity::Warning) {
+            br = 0.98f; bg = 0.74f; bb = 0.22f;
+        } else if (badge.severity == RtBadgeSeverity::Unavailable) {
+            br = 0.92f; bg = 0.36f; bb = 0.30f;
+        }
+        hud.draw_rect(sb.x, sb.y, 4.0f * s, sb.h, br, bg, bb, 0.95f);
+
+        const f32 head_s = 0.64f * s;
+        const f32 det_s  = 0.56f * s;
+        const std::size_t max_head = std::max<std::size_t>(
+            16u, static_cast<std::size_t>((sb.w - 20.0f * s) / (11.2f * head_s))
+        );
+        const std::size_t max_det = std::max<std::size_t>(
+            20u, static_cast<std::size_t>((sb.w - 20.0f * s) / (11.2f * det_s))
+        );
+        hud.draw_text(sb.x + 10.0f * s, sb.y + 5.0f * s, head_s,
+                      clip_ui_text(badge.headline, max_head), br, bg, bb, 0.98f);
+        hud.draw_text(sb.x + 10.0f * s, sb.y + 21.0f * s, det_s,
+                      clip_ui_text(badge.detail, max_det),
+                      sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.94f);
     }
 
     hud.draw_text(lo.win.x + 18.0f * s, lo.ok_btn.y + 8.0f * s, 0.66f * s,
@@ -286,6 +463,7 @@ OptionsDialogHit hit_test_options_dialog(
     if (lo.tabs[1].contains(mx, my)) return {OptionsHitKind::TabVideo, -1};
     if (lo.tabs[2].contains(mx, my)) return {OptionsHitKind::TabMouse, -1};
     if (lo.tabs[3].contains(mx, my)) return {OptionsHitKind::TabMultiplayer, -1};
+    if (lo.tabs[4].contains(mx, my)) return {OptionsHitKind::TabRayTracing, -1};
 
     for (int i = 0; i < lo.row_count; ++i) {
         const bool is_name_row = (st.active_tab == 3 && i == 0);

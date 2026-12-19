@@ -493,6 +493,10 @@ set(GSR_RHI_SOURCES
     engine/rhi/src/vulkan/vk_resources.cpp
     engine/rhi/src/vulkan/vk_pipelines.cpp
     engine/rhi/src/vulkan/vk_frame_record.cpp
+    engine/rhi/src/vulkan/vk_rt_accel.cpp
+    engine/rhi/src/vulkan/vk_rt_buffers.cpp
+    engine/rhi/src/vulkan/vk_rt_gbuffer.cpp
+    engine/rhi/src/vulkan/vk_rt_pipelines.cpp
     engine/rhi/src/dx12/dx12_device.cpp
     engine/rhi/src/dx12/dx12_pipelines.cpp
     engine/rhi/src/dx12/dx12_resources.cpp
