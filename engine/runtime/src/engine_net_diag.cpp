@@ -382,6 +382,10 @@ std::vector<InstalledModInfo> Engine::discover_installed_mods(const std::filesys
 void Engine::cycle_spectator_cam_mode() noexcept {
     const u8 next = static_cast<u8>((static_cast<u8>(spec_cam_mode_) + 1u) % 3u);
     spec_cam_mode_ = static_cast<SpectatorCamMode>(next);
+    if (device_) {
+        device_->request_temporal_reset();
+    }
+    rt_has_prev_camera_ = false;
 }
 
 void Engine::cycle_spectator_target(int delta) noexcept {
@@ -390,6 +394,10 @@ void Engine::cycle_spectator_target(int delta) noexcept {
         spec_target_idx_ = 0;
         return;
     }
+    if (device_) {
+        device_->request_temporal_reset();
+    }
+    rt_has_prev_camera_ = false;
     const int n = static_cast<int>(bots.size());
     const int step = (delta >= 0) ? 1 : -1;
     int cur = spec_target_idx_;

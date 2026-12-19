@@ -786,6 +786,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     }
     device_->update_hud_batches(scratch_hud_batches_);
 
+    submit_rt_frame_motion(effective);
     const bool ok = device_->render_demo_frame(effective);
     const f32 frame_ms = std::chrono::duration<f32, std::milli>(
         std::chrono::steady_clock::now() - cpu_frame_start

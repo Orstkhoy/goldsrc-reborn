@@ -50,6 +50,9 @@ public:
     [[nodiscard]] virtual NeuralRenderStatus neural_render_status() const noexcept { return {}; }
     virtual void set_ray_tracing_config(const RayTracingConfig& cfg) { (void)cfg; }
     [[nodiscard]] virtual RayTracingStatus ray_tracing_status() const noexcept { return {}; }
+    virtual void upload_rt_world_scene(const RtWorldSceneUpload& scene) { (void)scene; }
+    virtual void update_rt_frame_motion(const RtFrameMotionData& motion) { (void)motion; }
+    [[nodiscard]] virtual RtSceneStats rt_scene_stats() const noexcept { return {}; }
     virtual void request_temporal_reset() noexcept {}
     virtual void wait_idle() = 0;
 };

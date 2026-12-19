@@ -833,7 +833,7 @@ void Engine::step_world_sound_fx_and_sentences(f32 dt) {
                     v.flags
                 };
             }
-            device_->update_world_vertex_slice(slice.first_vertex, scratch_gpu_verts_);
+            upload_world_vertex_slice_tracked(slice.first_vertex, scratch_gpu_verts_);
         }
 
         apply_world_sim_visual_events();
@@ -1190,7 +1190,7 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
                     v.flags
                 });
             }
-            device_->update_world_vertex_slice(slice.first_vertex, gv);
+            upload_world_vertex_slice_tracked(slice.first_vertex, gv);
         }
     }
     trigger_screen_flash(0.25f, 0.72f, 0.95f, 0.25f);

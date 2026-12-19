@@ -89,6 +89,37 @@ public:
     RayTracingStatus ray_tracing_status() const noexcept override {
         return build_ray_tracing_status(rt_config_, info_.rt_caps, extent_, false, "NULL RHI (NO HW RT)");
     }
+    void upload_rt_world_scene(const RtWorldSceneUpload& scene) override {
+        rt_scene_stats_.static_world_triangles = static_cast<u32>(scene.static_world_indices.size() / 3u);
+        rt_scene_stats_.static_world_batches = static_cast<u32>(scene.static_world_batches.size());
+        rt_scene_stats_.dynamic_submodel_count = static_cast<u32>(scene.dynamic_submodels.size());
+        rt_scene_stats_.dynamic_submodel_triangles = static_cast<u32>(scene.dynamic_submodel_indices.size() / 3u);
+        rt_scene_stats_.material_count = static_cast<u32>(scene.materials.size());
+        u32 emissive_cnt = 0u;
+        for (const auto& m : scene.materials) {
+            if ((m.surface_flags & kRtMatFlagEmissive) != 0u || m.emissive_strength > 0.0f) {
+                ++emissive_cnt;
+            }
+        }
+        rt_scene_stats_.emissive_material_count = emissive_cnt;
+        rt_scene_stats_.static_light_count = static_cast<u32>(scene.static_lights.size());
+        rt_scene_stats_.has_sun_light = scene.has_sun_light;
+    }
+    void update_rt_frame_motion(const RtFrameMotionData& motion) override {
+        rt_scene_stats_.frame_light_count = static_cast<u32>(motion.frame_lights.size());
+        rt_scene_stats_.world_motion_slice_count = static_cast<u32>(motion.world_motion_slices.size());
+        rt_scene_stats_.world_motion_vertex_count = static_cast<u32>(motion.prev_world_slice_positions.size());
+        rt_scene_stats_.dynamic_entity_motion_vertex_count = static_cast<u32>(motion.prev_dynamic_entity_positions.size());
+        rt_scene_stats_.viewmodel_isolated =
+            motion.viewmodel_isolation.isolate_from_world_tlas &&
+            motion.viewmodel_isolation.isolate_depth_buffer &&
+            motion.viewmodel_isolation.zero_world_motion_vectors;
+    }
+    RtSceneStats rt_scene_stats() const noexcept override {
+        RtSceneStats out = rt_scene_stats_;
+        out.temporal_reset_count = static_cast<u32>(temporal_reset_count_);
+        return out;
+    }
     void request_temporal_reset() noexcept override { ++temporal_reset_count_; }
     void wait_idle() override {}
 
@@ -100,6 +131,7 @@ private:
     std::size_t lightmap_updates_ = 0;
     std::size_t temporal_reset_count_ = 0;
     RayTracingConfig rt_config_{};
+    RtSceneStats rt_scene_stats_{};
     bool vsync_enabled_ = false;
 };
 

@@ -798,6 +798,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     collision_ = std::move(next_collision);
     animated_studios_ = std::move(next_studios);
     static_pickup_props_ = std::move(next_pickup_props);
+    build_and_upload_rt_world_scene(mesh, wad_search_dirs, map_label);
     full_world_indices_ = std::move(next_world_indices);
     full_world_batches_ = std::move(next_world_batches);
     full_world_batch_submodels_ = std::move(next_world_batch_submodels);
@@ -962,7 +963,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                             v.flags
                         };
                     }
-                    device_->update_world_vertex_slice(slice.first_vertex, scratch_gpu_verts_);
+                    upload_world_vertex_slice_tracked(slice.first_vertex, scratch_gpu_verts_);
                 }
             }
             trigger_screen_flash(0.0f, 0.0f, 0.0f, 0.30f);

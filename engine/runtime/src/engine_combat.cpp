@@ -186,7 +186,7 @@ void Engine::reset_cs_round_spawn(bool reset_loadout) {
                     v.flags
                 };
             }
-            device_->update_world_vertex_slice(slice.first_vertex, scratch_gpu_verts_);
+            upload_world_vertex_slice_tracked(slice.first_vertex, scratch_gpu_verts_);
         }
     } else {
         (void)world_sim_.take_dirty_vertex_slices();
@@ -1188,6 +1188,10 @@ void Engine::apply_cs_damage(f32 amount, f32 armor_penetration, bool headshot) {
 }
 
 void Engine::respawn_player() {
+    if (device_) {
+        device_->request_temporal_reset();
+    }
+    rt_has_prev_camera_ = false;
     if (mod_manifest_.kind == formats::ModKind::CounterStrike) {
         reset_cs_round_spawn(false);
         play_sound_auto({"items/suitchargeok1.wav", {}, false, 0.7f, 1.0f});

@@ -105,6 +105,10 @@ void Engine::ai_debug_studio_cycle_bot(int delta) noexcept {
         return;
     }
     ai_studio_bot_idx_ = ((ai_studio_bot_idx_ + delta) % n + n) % n;
+    if (device_) {
+        device_->request_temporal_reset();
+    }
+    rt_has_prev_camera_ = false;
 }
 
 void Engine::ai_debug_studio_cycle_cam() noexcept {
@@ -114,6 +118,10 @@ void Engine::ai_debug_studio_cycle_cam() noexcept {
         set_ai_debug_studio_open(true);
         ai_studio_cam_mode_ = static_cast<AiStudioCamMode>(next);
     }
+    if (device_) {
+        device_->request_temporal_reset();
+    }
+    rt_has_prev_camera_ = false;
 }
 
 void Engine::enqueue_ai_studio_command(const GsrAiStudioCommand& cmd) {

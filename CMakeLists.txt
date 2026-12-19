@@ -320,6 +320,7 @@ add_library(gsr_formats STATIC
     engine/formats/src/spr.cpp
     engine/formats/src/tga.cpp
     engine/formats/src/goldsrc_aux.cpp
+    engine/formats/src/rt_scene_extract.cpp
     engine/formats/src/test_map_gen.cpp
 )
 target_include_directories(gsr_formats PUBLIC
@@ -576,6 +577,7 @@ add_library(gsr_runtime STATIC
     engine/runtime/src/engine_remote_models.cpp
     engine/runtime/src/engine_frame.cpp
     engine/runtime/src/engine_render.cpp
+    engine/runtime/src/engine_rt_scene.cpp
     engine/runtime/src/engine_ai_studio.cpp
     engine/runtime/src/engine_vgui_menus.cpp
     engine/runtime/src/dialog_controller.cpp

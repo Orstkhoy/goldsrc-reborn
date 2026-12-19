@@ -1,5 +1,6 @@
 #include "test_harness.hpp"
 
+#include "gsr/formats/rt_scene_extract.hpp"
 #include "gsr/rhi/rhi_device.hpp"
 #include "gsr/rhi/rhi_types.hpp"
 
@@ -216,9 +217,165 @@ void test_rt_canary_shaders_and_engine_cvars() {
     eng.shutdown();
 }
 
+void test_rt_pr2_scene_lights_materials_and_motion() {
+    using namespace gsr;
+
+    // 1. LightsRadTable parsing & PBR material + reactive mask classification
+    {
+        formats::LightsRadTable rad;
+        const std::size_t n = rad.parse(
+            "// Valve lights.rad sample\n"
+            "~LIGHT3A 255 240 200 400\n"
+            "LAB_NEON 80 180 255 250 // cyan strip\n"
+        );
+        expect(n == 2u && rad.find("+0~light3a") != nullptr && rad.find("lab_neon") != nullptr,
+               "RT PR2: LightsRadTable parses 4-component entries and matches +0 prefix");
+
+        const auto water = formats::classify_goldsrc_pbr_material({"!waterblue", 'S', false, true, false, 1u, 2u, false, false}, &rad);
+        expect(water.material_class == formats::PbrMaterialClass::Water &&
+               water.roughness < 0.15f && water.reactive_weight >= 0.70f && water.transparency_weight >= 0.55f,
+               "RT PR2: Water classifies as low-roughness translucent reactive surface");
+
+        const auto glass = formats::classify_goldsrc_pbr_material({"glass_blue", 'Y', false, false, false, 1u, 2u, false, false}, &rad);
+        expect(glass.material_class == formats::PbrMaterialClass::Glass &&
+               glass.roughness < 0.15f && glass.reactive_weight >= 0.65f && glass.transparency_weight >= 0.65f,
+               "RT PR2: Glass classifies as smooth dielectric with reactive & transparency masks");
+
+        const auto metal = formats::classify_goldsrc_pbr_material({"steel_chrome", 'M', false, false, false, 0u, 0u, false, false}, &rad);
+        expect(metal.metallic >= 0.90f && metal.roughness <= 0.15f && (metal.surface_flags & formats::kPbrFlagChrome) != 0u,
+               "RT PR2: Chrome/metal classifies with high metallic & low roughness");
+
+        const auto emit = formats::classify_goldsrc_pbr_material({"+0~light3a", 'C', false, false, false, 0u, 0u, true, false}, &rad);
+        expect((emit.surface_flags & formats::kPbrFlagEmissive) != 0u &&
+               emit.emissive_strength > 3.0f && emit.reactive_weight >= 0.80f,
+               "RT PR2: lights.rad animated emissive gets linear radiance and animated reactive mask");
+    }
+
+    // 2. BSP light / light_spot (target resolution) / light_environment / area emissive + static/dynamic geometry split
+    {
+        formats::BspWorldMesh mesh{};
+        formats::DecodedTexture concrete_tex{};
+        concrete_tex.name = "c1a0_wall";
+        formats::DecodedTexture sky_tex{};
+        sky_tex.name = "sky";
+        formats::DecodedTexture light_tex{};
+        light_tex.name = "~light_strip";
+        mesh.textures = {concrete_tex, sky_tex, light_tex};
+
+        // 3 triangles: static wall (0..2), sky face (3..5), emissive ceiling panel (6..8), dynamic door submodel *1 (9..11)
+        mesh.vertices.resize(12u);
+        auto set_v = [&](std::size_t idx, f32 x, f32 y, f32 z, f32 nx, f32 ny, f32 nz) {
+            mesh.vertices[idx].pos[0] = x; mesh.vertices[idx].pos[1] = y; mesh.vertices[idx].pos[2] = z;
+            mesh.vertices[idx].normal[0] = nx; mesh.vertices[idx].normal[1] = ny; mesh.vertices[idx].normal[2] = nz;
+        };
+        set_v(0, 0, 0, 0, 0, 1, 0); set_v(1, 64, 0, 0, 0, 1, 0); set_v(2, 0, 0, 64, 0, 1, 0);
+        set_v(3, 0, 256, 0, 0, -1, 0); set_v(4, 64, 256, 0, 0, -1, 0); set_v(5, 0, 256, 64, 0, -1, 0);
+        set_v(6, 0, 128, 0, 0, -1, 0); set_v(7, 32, 128, 0, 0, -1, 0); set_v(8, 0, 128, 32, 0, -1, 0);
+        set_v(9, 100, 0, 0, 1, 0, 0); set_v(10, 100, 64, 0, 1, 0, 0); set_v(11, 100, 64, 64, 1, 0, 0);
+        mesh.indices = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+        mesh.batches = {
+            formats::BspDrawBatch{0u, 0u, 3u, false, false, 0u, 1.0f, {}, 0u},
+            formats::BspDrawBatch{1u, 3u, 3u, false, true,  0u, 1.0f, {}, 0u},
+            formats::BspDrawBatch{2u, 6u, 3u, false, false, 0u, 1.0f, {}, 0u},
+            formats::BspDrawBatch{0u, 9u, 3u, false, false, 0u, 1.0f, {}, 1u},
+        };
+        formats::BspSubmodelSpan sm{};
+        sm.model_index = 1u;
+        sm.first_vertex = 9u;
+        sm.vertex_count = 3u;
+        mesh.submodels.push_back(sm);
+
+        formats::BspEntityData sun_e{"light_environment", {{"_light", "255 245 220 260"}, {"_ambient", "140 160 200 60"}, {"pitch", "-60"}, {"angle", "45"}}};
+        formats::BspEntityData pt_e{"light", {{"origin", "32 64 96"}, {"_light", "255 200 120 300"}, {"style", "0"}}};
+        formats::BspEntityData tgt_e{"info_null", {{"targetname", "spot_aim"}, {"origin", "0 0 0"}}};
+        formats::BspEntityData sp_e{"light_spot", {{"origin", "0 0 128"}, {"target", "spot_aim"}, {"_light", "200 220 255 400"}, {"_cone", "20"}, {"_cone2", "35"}}};
+        mesh.entities = {sun_e, pt_e, tgt_e, sp_e};
+
+        const auto part = formats::partition_bsp_rt_geometry(mesh);
+        expect(part.static_world_indices.size() == 6u && part.static_world_batches.size() == 2u,
+               "RT PR2: Static world BLAS partition excludes sky tool faces and dynamic submodels");
+        expect(part.dynamic_submodels.size() == 1u && part.dynamic_submodels[0].model_index == 1u &&
+               part.dynamic_submodels[0].first_vertex == 9u && part.dynamic_submodels[0].vertex_count == 3u &&
+               part.dynamic_submodel_indices.size() == 3u,
+               "RT PR2: Dynamic brush submodels (*1..*N) partition cleanly with vertex & index spans");
+
+        std::vector<formats::PbrMaterialProfile> mats{
+            formats::classify_goldsrc_pbr_material({"c1a0_wall", 'C'}),
+            formats::classify_goldsrc_pbr_material({"sky", 'C', true}),
+            formats::classify_goldsrc_pbr_material({"~light_strip", 'C'})
+        };
+        const auto lit = formats::extract_bsp_rt_lighting(mesh, mats, 64u);
+        expect(lit.has_sun_light && lit.sun_direction_yup.y > 0.5f,
+               "RT PR2: light_environment extracts upward Y-up sun direction and linear sky ambient");
+        bool found_spot = false;
+        bool found_area = false;
+        bool found_point = false;
+        for (const auto& l : lit.lights) {
+            if (l.kind == formats::ExtractedLightKind::Spot) {
+                found_spot = (l.direction_yup.y < -0.95f && l.cos_inner_cone > l.cos_outer_cone);
+            } else if (l.kind == formats::ExtractedLightKind::AreaEmissive) {
+                found_area = true;
+            } else if (l.kind == formats::ExtractedLightKind::Point) {
+                found_point = (std::abs(l.position_yup.x - 32.0f) < 1e-3f &&
+                               std::abs(l.position_yup.y - 96.0f) < 1e-3f &&
+                               std::abs(l.position_yup.z + 64.0f) < 1e-3f);
+            }
+        }
+        expect(found_point && found_spot && found_area,
+               "RT PR2: Extracts GoldSrc->Y-up point lights, target-aimed spots, and emissive surface area lights");
+    }
+
+    // 3. Engine live integration: testchamber RT scene upload, flashlight live light, camera jump & respawn temporal reset
+    {
+        runtime::EngineConfig cfg{};
+        cfg.graphics_backend = rhi::BackendType::Null;
+        cfg.enable_audio = false;
+        cfg.enable_gpu_validation = false;
+        cfg.load_default_testchamber = true;
+
+        runtime::Engine eng;
+        auto init_res = eng.initialize(cfg);
+        expect(init_res.ok(), "RT PR2: Engine initializes with bundled testchamber");
+        if (init_res) {
+            rhi::FrameInput f{};
+            f.camera_position = {0.0f, 64.0f, 0.0f};
+            f.draw_viewmodel = true;
+            expect(eng.render_frame(f), "RT PR2: First testchamber frame submits RT motion & lights");
+
+            const auto st1 = eng.rt_scene_stats();
+            expect(st1.static_world_triangles > 0u && st1.material_count > 0u && st1.viewmodel_isolated,
+                   "RT PR2: Loaded world uploads static BLAS geometry, PBR materials, and viewmodel isolation");
+
+            const u32 base_lights = st1.frame_light_count;
+            const u32 base_resets = st1.temporal_reset_count;
+
+            // Turning on flashlight must add a live FlashlightSpot light on the next frame
+            eng.toggle_flashlight();
+            expect(eng.render_frame(f), "RT PR2: Frame with flashlight on succeeds");
+            expect(eng.rt_scene_stats().frame_light_count == base_lights + 1u,
+                   "RT PR2: Active HEV flashlight injects live RtLightType::FlashlightSpot into frame lights");
+
+            // Large single-frame camera jump (> 128u) must automatically trigger temporal history reset
+            f.camera_position = {512.0f, 64.0f, 0.0f};
+            expect(eng.render_frame(f), "RT PR2: Frame with camera discontinuity succeeds");
+            const u32 after_jump_resets = eng.rt_scene_stats().temporal_reset_count;
+            expect(after_jump_resets > base_resets,
+                   "RT PR2: Camera jump > 128u automatically triggers Device::request_temporal_reset()");
+
+            // Respawn must trigger temporal history reset
+            eng.respawn_player();
+            expect(eng.rt_scene_stats().temporal_reset_count > after_jump_resets,
+                   "RT PR2: Engine::respawn_player() triggers mandatory temporal history reset");
+
+            eng.shutdown();
+        }
+    }
+}
+
 } // namespace
 
 void run_rt_foundation_tests() {
     test_rt_denoiser_mutual_exclusion_and_upscaler_contracts();
     test_rt_canary_shaders_and_engine_cvars();
+    test_rt_pr2_scene_lights_materials_and_motion();
 }

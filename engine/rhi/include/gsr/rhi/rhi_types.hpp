@@ -309,6 +309,124 @@ struct RayTracingStatus {
     std::string status_label = "OFF";
 };
 
+// -----------------------------------------------------------------------------
+// PR 2: Ray Tracing Scene Partition, Materials, Lights & Motion Vectors Contract
+// -----------------------------------------------------------------------------
+enum class RtMaterialClass : u32 {
+    Concrete = 0u,
+    Metal = 1u,
+    Dirt = 2u,
+    Vent = 3u,
+    Grate = 4u,
+    Tile = 5u,
+    Water = 6u,
+    Wood = 7u,
+    Computer = 8u,
+    Glass = 9u,
+    Flesh = 10u,
+    Snow = 11u,
+    Sky = 12u,
+    Emissive = 13u
+};
+
+inline constexpr u32 kRtMatFlagAlphaTested = 1u << 0u;
+inline constexpr u32 kRtMatFlagTranslucent = 1u << 1u;
+inline constexpr u32 kRtMatFlagAdditive    = 1u << 2u;
+inline constexpr u32 kRtMatFlagWater       = 1u << 3u;
+inline constexpr u32 kRtMatFlagGlass       = 1u << 4u;
+inline constexpr u32 kRtMatFlagChrome      = 1u << 5u;
+inline constexpr u32 kRtMatFlagMetal       = 1u << 6u;
+inline constexpr u32 kRtMatFlagEmissive    = 1u << 7u;
+inline constexpr u32 kRtMatFlagSky         = 1u << 8u;
+inline constexpr u32 kRtMatFlagAnimated    = 1u << 9u;
+inline constexpr u32 kRtMatFlagScrolling   = 1u << 10u;
+inline constexpr u32 kRtMatFlagDecal       = 1u << 11u;
+inline constexpr u32 kRtMatFlagViewmodel   = 1u << 12u;
+
+struct alignas(16) RtMaterialData {
+    f32 roughness = 0.85f;
+    f32 metallic = 0.0f;
+    f32 reactive_weight = 0.0f;
+    f32 transparency_weight = 0.0f;
+    f32 emissive_rgb[3]{0.0f, 0.0f, 0.0f};
+    f32 emissive_strength = 0.0f;
+    f32 f0_rgb[3]{0.04f, 0.04f, 0.04f};
+    u32 surface_flags = 0u;
+    u32 material_class = 0u;
+    u32 pad[3]{0u, 0u, 0u};
+};
+static_assert(sizeof(RtMaterialData) == 64, "RtMaterialData must remain 64 bytes across GPU backends");
+
+enum class RtLightType : u32 {
+    Point = 0u,
+    Spot = 1u,
+    DirectionalSun = 2u,
+    AreaEmissive = 3u,
+    DynamicPoint = 4u,
+    FlashlightSpot = 5u
+};
+
+inline constexpr u32 kRtLightStyleDynamic = 0xFFFFFFFFu;
+inline constexpr u32 kRtMaxFrameLights = 512u;
+
+struct alignas(16) RtLightData {
+    f32 position_yup[3]{0.0f, 0.0f, 0.0f};
+    f32 radius = 8.0f;
+    f32 direction_yup[3]{0.0f, -1.0f, 0.0f};
+    f32 range = 512.0f;
+    f32 color_linear[3]{1.0f, 1.0f, 1.0f};
+    f32 intensity = 1.0f;
+    f32 cos_inner_cone = 0.85f;
+    f32 cos_outer_cone = 0.70f;
+    u32 light_type = 0u;
+    u32 lightstyle_index = 0u;
+};
+static_assert(sizeof(RtLightData) == 64, "RtLightData must remain 64 bytes across GPU backends");
+
+struct RtDynamicSubmodelSpan {
+    u32 model_index = 0u;       // Brush submodel *1..*N (strictly > 0)
+    u32 first_vertex = 0u;      // Offset inside world vertex buffer
+    u32 vertex_count = 0u;      // Number of vertices in this submodel
+    u32 first_index = 0u;       // Offset inside dynamic_submodel_indices
+    u32 index_count = 0u;       // Number of indices in this submodel
+    u32 texture_index = 0u;     // Representative material index
+    bool alpha_masked = false;
+    u8 blend_mode = 0u;         // 0 = opaque, 1 = alpha, 2 = additive
+    f32 reactive_weight = 0.0f;
+    f32 transparency_weight = 0.0f;
+};
+
+struct RtVertexMotionSlice {
+    u32 first_vertex = 0u;      // Start vertex in world vertex buffer
+    u32 vertex_count = 0u;      // Number of vertices updated this frame
+    u32 prev_pos_offset = 0u;   // Start index inside RtFrameMotionData::prev_world_slice_positions
+};
+
+struct RtViewmodelIsolationInfo {
+    bool active_this_frame = false;
+    bool isolate_from_world_tlas = true;
+    bool isolate_depth_buffer = true;
+    bool zero_world_motion_vectors = true;
+    f32 reactive_mask_value = 1.0f;
+};
+
+struct RtFxReactiveSummary {
+    f32 sprite_reactive = 1.0f;
+    f32 beam_reactive = 1.0f;
+    f32 decal_reactive = 0.95f;
+    f32 water_reactive = 0.70f;
+    f32 glass_reactive = 0.65f;
+    f32 additive_reactive = 0.75f;
+    f32 animated_tex_reactive = 0.80f;
+    u32 active_dynamic_sprite_verts = 0u;
+    u32 active_decal_verts = 0u;
+    u32 active_translucent_world_batches = 0u;
+};
+
+struct RtWorldSceneUpload;
+struct RtFrameMotionData;
+struct RtSceneStats;
+
 [[nodiscard]] RtDenoiserBackend resolve_effective_rt_denoiser(
     const RayTracingConfig& cfg,
     const RayTracingCaps& caps
@@ -466,6 +584,46 @@ struct WorldUploadData {
     std::span<const WorldBatchData> batches;
     std::vector<WorldTextureData> textures;
     WorldTextureData lightmap_atlas;
+};
+
+struct RtWorldSceneUpload {
+    std::span<const u32> static_world_indices;
+    std::span<const WorldBatchData> static_world_batches;
+    std::span<const u32> dynamic_submodel_indices;
+    std::span<const RtDynamicSubmodelSpan> dynamic_submodels;
+    std::span<const RtMaterialData> materials;
+    std::span<const RtLightData> static_lights;
+    Vec3 sky_ambient_linear{0.08f, 0.09f, 0.11f};
+    Vec3 sun_direction_yup{0.35f, 0.85f, 0.38f};
+    Vec3 sun_color_linear{0.0f, 0.0f, 0.0f};
+    bool has_sun_light = false;
+};
+
+struct RtFrameMotionData {
+    std::span<const RtVertexMotionSlice> world_motion_slices;
+    std::span<const Vec3> prev_world_slice_positions;
+    std::span<const Vec3> prev_dynamic_entity_positions;
+    std::span<const RtLightData> frame_lights;
+    RtViewmodelIsolationInfo viewmodel_isolation{};
+    RtFxReactiveSummary fx_reactive{};
+    bool camera_discontinuity_reset = false;
+};
+
+struct RtSceneStats {
+    u32 static_world_triangles = 0u;
+    u32 static_world_batches = 0u;
+    u32 dynamic_submodel_count = 0u;
+    u32 dynamic_submodel_triangles = 0u;
+    u32 material_count = 0u;
+    u32 emissive_material_count = 0u;
+    u32 static_light_count = 0u;
+    u32 frame_light_count = 0u;
+    u32 world_motion_slice_count = 0u;
+    u32 world_motion_vertex_count = 0u;
+    u32 dynamic_entity_motion_vertex_count = 0u;
+    u32 temporal_reset_count = 0u;
+    bool has_sun_light = false;
+    bool viewmodel_isolated = false;
 };
 
 struct SpriteVertexData {
