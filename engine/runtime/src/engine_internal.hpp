@@ -358,4 +358,93 @@ inline int cs_weapon_buy_category(const world::DynamicWeaponDef& d) noexcept {
     return 8; // Equipment / Grenades
 }
 
+inline std::string sanitize_hd_texture_stem(std::string_view name) {
+    while (!name.empty() && std::isspace(static_cast<unsigned char>(name.front()))) name.remove_prefix(1);
+    while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) name.remove_suffix(1);
+    std::string out;
+    out.reserve(name.size());
+    for (char ch : name) {
+        const unsigned char uc = static_cast<unsigned char>(ch);
+        if (uc < 32u) continue;
+        if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' ||
+            ch == '"' || ch == '<' || ch == '>' || ch == '|') {
+            out.push_back('_');
+        } else {
+            out.push_back(static_cast<char>(std::tolower(uc)));
+        }
+    }
+    while (!out.empty() && out.front() == '.') out.erase(out.begin());
+    while (!out.empty() && out.back() == '.') out.pop_back();
+    return out;
+}
+
+inline u32 apply_hd_world_texture_overrides(
+    const core::Vfs& vfs,
+    std::vector<formats::DecodedTexture>& textures
+) {
+    u32 upgraded = 0u;
+    for (auto& tex : textures) {
+        const std::string stem = sanitize_hd_texture_stem(tex.name);
+        if (stem.empty()) continue;
+        const std::string vpath = "textures/" + stem + ".tga";
+        if (!vfs.exists(vpath)) continue;
+        auto raw = vfs.read_file(vpath);
+        if (!raw || raw.value().empty()) continue;
+        auto decoded = formats::decode_tga(raw.value());
+        if (!decoded || decoded.value().rgba8.empty()) continue;
+        auto& img = decoded.value();
+        tex.width = img.width;
+        tex.height = img.height;
+        tex.rgba8 = std::move(img.rgba8);
+        ++upgraded;
+    }
+    if (upgraded > 0u) {
+        core::log_info(
+            "HDPack",
+            "Upgraded " + std::to_string(upgraded) + " / " + std::to_string(textures.size()) +
+            " world textures from TrueColor HD pack"
+        );
+    }
+    return upgraded;
+}
+
+inline u32 apply_hd_mdl_texture_overrides(
+    const core::Vfs& vfs,
+    std::string_view model_rel_path,
+    formats::Mdl10Model& mdl
+) {
+    std::string mdl_stem = normalize_rel_key(model_rel_path);
+    if (mdl_stem.size() > 4u && mdl_stem.ends_with(".mdl")) {
+        mdl_stem.resize(mdl_stem.size() - 4u);
+    }
+    if (mdl_stem.empty()) return 0u;
+    u32 upgraded = 0u;
+    for (std::size_t i = 0u; i < mdl.textures.size(); ++i) {
+        auto& tex = mdl.textures[i];
+        std::string skin_name = tex.name;
+        if (const std::size_t slash = skin_name.find_last_of("/\\"); slash != std::string::npos) {
+            skin_name = skin_name.substr(slash + 1u);
+        }
+        if (const std::size_t dot = skin_name.find_last_of('.'); dot != std::string::npos) {
+            skin_name.resize(dot);
+        }
+        const std::string skin_stem = skin_name.empty()
+            ? ("skin_" + std::to_string(i))
+            : sanitize_hd_texture_stem(skin_name);
+        if (skin_stem.empty()) continue;
+        const std::string vpath = mdl_stem + "/" + skin_stem + ".tga";
+        if (!vfs.exists(vpath)) continue;
+        auto raw = vfs.read_file(vpath);
+        if (!raw || raw.value().empty()) continue;
+        auto decoded = formats::decode_tga(raw.value());
+        if (!decoded || decoded.value().rgba8.empty()) continue;
+        auto& img = decoded.value();
+        tex.width = img.width;
+        tex.height = img.height;
+        tex.rgba8 = std::move(img.rgba8);
+        ++upgraded;
+    }
+    return upgraded;
+}
+
 } // namespace gsr::runtime::engine_detail

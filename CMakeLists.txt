@@ -294,6 +294,7 @@ message(STATUS "  Target platform          : ${CMAKE_SYSTEM_NAME}")
 add_library(gsr_core STATIC
     engine/core/src/log.cpp
     engine/core/src/vfs.cpp
+    engine/core/src/zip_archive.cpp
     engine/core/src/job_system.cpp
     engine/core/src/cvar.cpp
 )

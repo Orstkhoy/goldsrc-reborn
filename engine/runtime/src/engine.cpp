@@ -441,6 +441,9 @@ void Engine::upload_active_viewmodel() {
         if (auto parsed = formats::parse_mdl10(mdl_bytes.value(), tex_mdl_bytes);
             parsed && !parsed.value().indices.empty()) {
             active_vm_mdl_ = std::move(parsed).value();
+            if (console_.get_bool("r_hd_textures", true)) {
+                (void)apply_hd_mdl_texture_overrides(vfs_, key, active_vm_mdl_);
+            }
             active_vm_is_mdl_ = true;
 
             const bool mirror_x = should_mirror_viewmodel_x();

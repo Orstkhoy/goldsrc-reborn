@@ -16,8 +16,11 @@ namespace gsr::core {
 
 struct PakEntryRef {
     std::filesystem::path pak_host_path;
-    u64 offset = 0;
-    u32 size = 0;
+    u64 offset = 0;            // Raw byte offset in PAK, or local file header offset in ZIP
+    u32 size = 0;              // Raw byte size (PAK) or compressed size (ZIP)
+    u32 uncompressed_size = 0; // Uncompressed byte size (ZIP)
+    u16 compression_method = 0;// 0 = stored/raw, 8 = RFC 1951 Deflate
+    bool is_zip = false;
 };
 
 struct PakMountIndex {
@@ -39,6 +42,8 @@ public:
     void mount_dir(std::filesystem::path host_path, i32 priority = 0) {
         mount_directory(std::move(host_path), priority);
     }
+    // Mounts a standalone .zip / .pk3 archive pack (Store + RFC 1951 Deflate, including ZIP64).
+    bool mount_zip(std::filesystem::path zip_path, i32 priority = 150);
 
     // Mounts the full Steam/GoldSrc directory search chain under `base_path`:
     //   <mod>_downloads > <mod>_addon > <mod>_hd > <mod>_<lang> > <mod> >

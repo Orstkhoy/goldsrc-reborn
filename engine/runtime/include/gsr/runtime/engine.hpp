@@ -111,6 +111,8 @@ public:
 
     // Mounts a Half-Life /valve/ (or parent Half-Life install) folder and scans maps/*.bsp.
     u32 set_game_folder(const std::filesystem::path& folder_path);
+    // Mounts an external .zip / .pk3 HD texture pack at high priority (persists across set_game_folder).
+    bool mount_hd_pack(const std::filesystem::path& zip_path);
     [[nodiscard]] const std::filesystem::path& game_folder_path() const noexcept { return game_folder_path_; }
     [[nodiscard]] const std::vector<std::filesystem::path>& discovered_maps() const noexcept { return discovered_maps_; }
     [[nodiscard]] Result<LoadedWorldInfo> start_new_game();
@@ -664,6 +666,7 @@ private:
     f32 hazard_damage_timer_ = 0.0f;
     bool was_drowning_ = false;
     formats::MaterialSurfaceMap surface_materials_{};
+    std::vector<std::filesystem::path> extra_hd_packs_;
     void load_surface_materials();
     void play_material_footstep(char mat_char, f32 volume, f32 pitch);
     void step_player_hazards_and_footsteps(const physics::MoveEvents& ev, bool is_cs_mode, f32 dt);
