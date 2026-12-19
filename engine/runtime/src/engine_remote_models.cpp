@@ -119,6 +119,9 @@ void Engine::ensure_remote_player_model_loaded() {
                 parsed && !parsed.value().vertices.empty() && !parsed.value().indices.empty() &&
                 !parsed.value().textures.empty()) {
                 remote_player_mdl_ = std::move(parsed).value();
+                if (console_.get_bool("r_hd_textures", true)) {
+                    (void)apply_hd_mdl_texture_overrides(vfs_, key, remote_player_mdl_);
+                }
                 std::vector<rhi::WorldTextureData> texs;
                 texs.reserve(remote_player_mdl_.textures.size());
                 for (const auto& t : remote_player_mdl_.textures) {
@@ -338,6 +341,9 @@ const Engine::CachedWorldMdl* Engine::get_or_load_world_mdl(std::string_view rel
         if (auto parsed = formats::parse_mdl10(bytes.value(), t_bytes, seq_spans);
             parsed && !parsed.value().indices.empty()) {
             entry.model = std::move(parsed).value();
+            if (console_.get_bool("r_hd_textures", true)) {
+                (void)apply_hd_mdl_texture_overrides(vfs_, key, entry.model);
+            }
             f32 min_y = 0.0f;
             if (!entry.model.vertices.empty()) {
                 min_y = entry.model.vertices[0].pos[1];
