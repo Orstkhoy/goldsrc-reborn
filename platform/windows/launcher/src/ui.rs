@@ -220,6 +220,35 @@ impl LauncherApp {
                 cmds.push(format!("bot_custom_names \"{safe_names}\""));
             }
         }
+        if self.profile.rt.rt_mode > 0 {
+            cmds.push(format!("r_rt_mode {}", self.profile.rt.rt_mode.min(2)));
+            if !self.profile.rt.rt_denoiser.is_empty() && self.profile.rt.rt_denoiser != "auto" {
+                cmds.push(format!("r_rt_denoiser {}", self.profile.rt.rt_denoiser));
+            }
+            if !self.profile.rt.upscaler.is_empty() && self.profile.rt.upscaler != "off" {
+                cmds.push(format!("r_upscaler {}", self.profile.rt.upscaler));
+                cmds.push(format!(
+                    "r_upscaler_quality {}",
+                    self.profile.rt.upscaler_quality
+                ));
+            }
+            if !self.profile.rt.frame_gen.is_empty() && self.profile.rt.frame_gen != "off" {
+                cmds.push(format!("r_frame_gen {}", self.profile.rt.frame_gen));
+                if self.profile.rt.frame_gen == "dlss_g" && self.profile.rt.reflex == "off" {
+                    cmds.push("r_reflex on".to_string());
+                } else {
+                    cmds.push(format!("r_reflex {}", self.profile.rt.reflex));
+                }
+            } else if !self.profile.rt.reflex.is_empty() && self.profile.rt.reflex != "auto" {
+                cmds.push(format!("r_reflex {}", self.profile.rt.reflex));
+            }
+            if self.profile.rt.rt_debug > 0 {
+                cmds.push(format!("r_rt_debug {}", self.profile.rt.rt_debug.min(10)));
+            }
+        }
+        if !self.profile.rt.hd_textures {
+            cmds.push("r_hd_textures 0".to_string());
+        }
         let user_cmd = self.profile.startup_cmd.trim();
         if !user_cmd.is_empty() {
             cmds.push(user_cmd.to_string());
@@ -1063,6 +1092,148 @@ impl LauncherApp {
                     }
                 }
             });
+        });
+
+        ui.add_space(12.0);
+        theme::card_frame(false).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.heading("Ray Tracing, Upscaling & HD Packs");
+            ui.label(
+                RichText::new(
+                    "DX12 DXR 1.1 / Vulkan 1.2 RayQuery inline RT. SVGF is automatically bypassed when DLSS-RR or FSR Ray Regeneration is active.",
+                )
+                .small()
+                .color(theme::TEXT_MUTED),
+            );
+            ui.add_space(6.0);
+
+            egui::Grid::new("rt_config_grid")
+                .num_columns(2)
+                .spacing([16.0, 10.0])
+                .show(ui, |ui| {
+                    ui.label("Ray Tracing Mode:");
+                    let rt_mode_label = match self.profile.rt.rt_mode {
+                        1 => "1 — Hybrid (RT Reflections + Dynamic Shadows/AO)",
+                        2 => "2 — Full RT Relight (BSP Lights + 1-Bounce GI)",
+                        _ => "0 — Off (Classic Raster, Zero RT VRAM)",
+                    };
+                    egui::ComboBox::from_id_salt("rt_mode_combo")
+                        .selected_text(rt_mode_label)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.profile.rt.rt_mode,
+                                0,
+                                "0 — Off (Classic Raster)",
+                            );
+                            ui.selectable_value(
+                                &mut self.profile.rt.rt_mode,
+                                1,
+                                "1 — Hybrid Enhancement",
+                            );
+                            ui.selectable_value(
+                                &mut self.profile.rt.rt_mode,
+                                2,
+                                "2 — Full RT Relight",
+                            );
+                        });
+                    ui.end_row();
+
+                    ui.label("RT Denoiser:");
+                    egui::ComboBox::from_id_salt("rt_denoiser_combo")
+                        .selected_text(&self.profile.rt.rt_denoiser)
+                        .show_ui(ui, |ui| {
+                            for (tok, lbl) in [
+                                ("auto", "auto (DLSS-RR -> FSR-RR -> SVGF)"),
+                                ("svgf", "svgf (Built-in Clean-Room SVGF)"),
+                                ("dlss_rr", "dlss_rr (NVIDIA Ray Reconstruction)"),
+                                ("fsr_rr", "fsr_rr (AMD FSR Ray Regeneration)"),
+                                ("off", "off (Raw 1-spp RT)"),
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.profile.rt.rt_denoiser,
+                                    tok.to_string(),
+                                    lbl,
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Upscaler:");
+                    egui::ComboBox::from_id_salt("rt_upscaler_combo")
+                        .selected_text(&self.profile.rt.upscaler)
+                        .show_ui(ui, |ui| {
+                            for tok in ["off", "auto", "dlss", "fsr", "native"] {
+                                ui.selectable_value(
+                                    &mut self.profile.rt.upscaler,
+                                    tok.to_string(),
+                                    tok,
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Upscaler Quality:");
+                    egui::ComboBox::from_id_salt("rt_upscaler_quality_combo")
+                        .selected_text(&self.profile.rt.upscaler_quality)
+                        .show_ui(ui, |ui| {
+                            for tok in [
+                                "native_aa",
+                                "quality",
+                                "balanced",
+                                "performance",
+                                "ultra_performance",
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.profile.rt.upscaler_quality,
+                                    tok.to_string(),
+                                    tok,
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Frame Generation:");
+                    egui::ComboBox::from_id_salt("rt_fg_combo")
+                        .selected_text(&self.profile.rt.frame_gen)
+                        .show_ui(ui, |ui| {
+                            for tok in ["off", "auto", "dlss_g", "fsr_fg"] {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.profile.rt.frame_gen,
+                                        tok.to_string(),
+                                        tok,
+                                    )
+                                    .clicked()
+                                    && tok == "dlss_g"
+                                    && self.profile.rt.reflex == "off"
+                                {
+                                    self.profile.rt.reflex = "on".to_string();
+                                }
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Low Latency (Reflex):");
+                    egui::ComboBox::from_id_salt("rt_reflex_combo")
+                        .selected_text(&self.profile.rt.reflex)
+                        .show_ui(ui, |ui| {
+                            for tok in ["auto", "off", "on", "boost"] {
+                                ui.selectable_value(
+                                    &mut self.profile.rt.reflex,
+                                    tok.to_string(),
+                                    tok,
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("HD Texture Packs (.zip):");
+                    ui.checkbox(
+                        &mut self.profile.rt.hd_textures,
+                        "Auto-load TrueColor 4x HD texture packs (r_hd_textures)",
+                    );
+                    ui.end_row();
+                });
         });
     }
 

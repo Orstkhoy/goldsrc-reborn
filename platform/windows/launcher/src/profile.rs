@@ -34,6 +34,34 @@ impl Default for BotProfileConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct RayTracingProfileConfig {
+    pub rt_mode: u8,
+    pub rt_denoiser: String,
+    pub upscaler: String,
+    pub upscaler_quality: String,
+    pub frame_gen: String,
+    pub reflex: String,
+    pub rt_debug: u8,
+    pub hd_textures: bool,
+}
+
+impl Default for RayTracingProfileConfig {
+    fn default() -> Self {
+        Self {
+            rt_mode: 0,
+            rt_denoiser: "auto".to_string(),
+            upscaler: "off".to_string(),
+            upscaler_quality: "quality".to_string(),
+            frame_gen: "off".to_string(),
+            reflex: "auto".to_string(),
+            rt_debug: 0,
+            hd_textures: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LauncherProfile {
     pub base_path: String,
     pub selected_mod: String,
@@ -47,6 +75,7 @@ pub struct LauncherProfile {
     pub port: u16,
     pub favorites: Vec<FavoriteServer>,
     pub bots: BotProfileConfig,
+    pub rt: RayTracingProfileConfig,
 }
 
 impl Default for LauncherProfile {
@@ -64,6 +93,7 @@ impl Default for LauncherProfile {
             port: 27015,
             favorites: Vec::new(),
             bots: BotProfileConfig::default(),
+            rt: RayTracingProfileConfig::default(),
         }
     }
 }
