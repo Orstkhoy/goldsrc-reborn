@@ -673,7 +673,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                                 state->want_mouse_lock = true;
                             }
                         } else {
-                            state->engine->save_multiplayer_stores(".");
+                            (void)save_desktop_settings(*state->engine);
                         }
                         return 0;
                     }

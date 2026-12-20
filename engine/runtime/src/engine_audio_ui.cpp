@@ -1,4 +1,5 @@
 #include "gsr/runtime/engine.hpp"
+#include "gsr/ui/hud_hl1_weapons.hpp"
 
 #include "engine_internal.hpp"
 
@@ -286,12 +287,30 @@ void Engine::load_original_ui_resources() {
     }
     hud_.set_has_background_texture(bg_loaded);
 
-    // 4. Original GoldSrc HUD Sprite Atlas (sprites/hud.txt + 640hud*.spr + radar640.spr)
+    // 4. Original GoldSrc HUD Sprite Atlas (sprites/hud.txt + sprites/weapon_*.txt + 640hud*.spr + crosshairs.spr + radar640.spr)
     hud_.set_hud_sprite_entries({});
     if (device_) {
         if (auto hud_bytes = read_ui_asset_bytes("sprites/hud.txt"); !hud_bytes.empty()) {
             const std::string_view htxt(reinterpret_cast<const char*>(hud_bytes.data()), hud_bytes.size());
-            const auto defs = formats::parse_hud_sprite_defs(htxt);
+            std::vector<formats::HudSpriteRect> defs = formats::parse_hud_sprite_defs(htxt);
+
+            static constexpr const char* kHl1WeaponScripts[] = {
+                "weapon_crowbar", "weapon_9mmhandgun", "weapon_357", "weapon_9mmar",
+                "weapon_shotgun", "weapon_crossbow", "weapon_rpg", "weapon_gauss",
+                "weapon_egon", "weapon_hornetgun", "weapon_handgrenade",
+                "weapon_satchel", "weapon_tripmine", "weapon_snark"
+            };
+            for (const char* wname : kHl1WeaponScripts) {
+                const std::string wpath = std::string("sprites/") + wname + ".txt";
+                if (auto wbytes = read_ui_asset_bytes(wpath); !wbytes.empty()) {
+                    const std::string_view wtxt(reinterpret_cast<const char*>(wbytes.data()), wbytes.size());
+                    auto wdefs = ui::parse_weapon_hud_sprite_defs(wname, wtxt);
+                    for (auto& wd : wdefs) {
+                        defs.push_back(std::move(wd));
+                    }
+                }
+            }
+
             if (!defs.empty()) {
                 auto atlas = formats::build_hud_sprite_atlas(defs, [&](std::string_view p) {
                     return read_ui_asset_bytes(p);

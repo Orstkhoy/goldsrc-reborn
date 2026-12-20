@@ -474,6 +474,7 @@ gsr_apply_warnings(gsr_compat)
 add_library(gsr_ui STATIC
     engine/ui/src/hud_renderer.cpp
     engine/ui/src/hud_goldsrc.cpp
+    engine/ui/src/hud_hl1_weapons.cpp
     engine/ui/src/hud_menus.cpp
     engine/ui/src/multiplayer_dialogs.cpp
     engine/ui/src/vgui_options_menus.cpp
@@ -733,6 +734,7 @@ if(GSR_BUILD_TESTS)
         tests/test_v0104_batch5.cpp
         tests/test_rt_foundation.cpp
         tests/test_hl1_dm_track4.cpp
+        tests/test_v01101_hud_vgui.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)
     if(GSR_BUILD_DESKTOP)

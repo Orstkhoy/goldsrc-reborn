@@ -1,4 +1,5 @@
 #include "gsr/ui/hud_renderer.hpp"
+#include "gsr/ui/hud_hl1_weapons.hpp"
 #include "gsr/ui/vgui_options_menus.hpp"
 
 #include <algorithm>
@@ -73,23 +74,27 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         }
         draw_rect(cx - 2.0f, cy - 2.0f, 4.0f, 4.0f, 1.0f, 0.20f, 0.12f, 0.95f);
     } else if (state.show_crosshair && !hide_alive_hud) {
-        const f32 arm_scale = std::clamp(state.crosshair_arm_scale, 0.45f, 2.25f);
-        const f32 ca = std::clamp(state.crosshair_a, 0.15f, 1.0f);
-        if (state.has_custom_crosshair_color || state.crosshair_green || state.crosshair_gap_px > 4.5f || std::abs(arm_scale - 1.0f) > 0.05f) {
-            const f32 cr = state.has_custom_crosshair_color ? state.crosshair_r : (state.crosshair_green ? 0.25f : kAmbR);
-            const f32 cg = state.has_custom_crosshair_color ? state.crosshair_g : (state.crosshair_green ? 0.96f : kAmbG);
-            const f32 cb = state.has_custom_crosshair_color ? state.crosshair_b : (state.crosshair_green ? 0.30f : kAmbB);
-            const f32 cx = screen_w_ * 0.5f;
-            const f32 cy = screen_h_ * 0.5f;
-            const f32 gap = std::clamp(state.crosshair_gap_px, 2.0f, 36.0f) * ui_s;
-            const f32 len = 8.0f * arm_scale * ui_s;
-            const f32 th = std::max(2.0f, 2.0f * ui_s);
-            draw_rect(cx - gap - len, cy - th * 0.5f, len, th, cr, cg, cb, ca);
-            draw_rect(cx + gap,       cy - th * 0.5f, len, th, cr, cg, cb, ca);
-            draw_rect(cx - th * 0.5f, cy - gap - len, th, len, cr, cg, cb, ca);
-            draw_rect(cx - th * 0.5f, cy + gap,       th, len, cr, cg, cb, ca);
+        if (!state.is_cstrike) {
+            draw_hl1_crosshair(*this, state, ui_s, kAmbR, kAmbG, kAmbB);
         } else {
-            draw_crosshair(kAmbR, kAmbG, kAmbB, ca);
+            const f32 arm_scale = std::clamp(state.crosshair_arm_scale, 0.45f, 2.25f);
+            const f32 ca = std::clamp(state.crosshair_a, 0.15f, 1.0f);
+            if (state.has_custom_crosshair_color || state.crosshair_green || state.crosshair_gap_px > 4.5f || std::abs(arm_scale - 1.0f) > 0.05f) {
+                const f32 cr = state.has_custom_crosshair_color ? state.crosshair_r : (state.crosshair_green ? 0.25f : kAmbR);
+                const f32 cg = state.has_custom_crosshair_color ? state.crosshair_g : (state.crosshair_green ? 0.96f : kAmbG);
+                const f32 cb = state.has_custom_crosshair_color ? state.crosshair_b : (state.crosshair_green ? 0.30f : kAmbB);
+                const f32 cx = screen_w_ * 0.5f;
+                const f32 cy = screen_h_ * 0.5f;
+                const f32 gap = std::clamp(state.crosshair_gap_px, 2.0f, 36.0f) * ui_s;
+                const f32 len = 8.0f * arm_scale * ui_s;
+                const f32 th = std::max(2.0f, 2.0f * ui_s);
+                draw_rect(cx - gap - len, cy - th * 0.5f, len, th, cr, cg, cb, ca);
+                draw_rect(cx + gap,       cy - th * 0.5f, len, th, cr, cg, cb, ca);
+                draw_rect(cx - th * 0.5f, cy - gap - len, th, len, cr, cg, cb, ca);
+                draw_rect(cx - th * 0.5f, cy + gap,       th, len, cr, cg, cb, ca);
+            } else {
+                draw_crosshair(kAmbR, kAmbG, kAmbB, ca);
+            }
         }
     }
 
@@ -102,11 +107,13 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
     }
 
     // Bottom HUD (Original Half-Life 1 & Counter-Strike 1.6 sprite-driven digits & icons!)
+    // Pre-HEV Suit Gate (#62): hide Health, Suit, and empty-handed ammo readout until item_suit is equipped.
+    const bool hide_pre_suit_hud = (!state.is_cstrike && !state.has_suit);
     const f32 pad = 22.0f * ui_s;
     const f32 hud_y = screen_h_ - pad - 34.0f * ui_s;
     const f32 spr_s = 1.15f * ui_s;
 
-    if (!hide_alive_hud) {
+    if (!hide_alive_hud && !hide_pre_suit_hud) {
         const bool low_hp = state.health <= 25;
         const f32 hp_r = low_hp ? kRedR : kAmbR;
         const f32 hp_g = low_hp ? kRedG : kAmbG;
@@ -222,7 +229,9 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
     for (const auto& bk : state.weapon_buckets) {
         if (!bk.empty()) { has_bucket_items = true; break; }
     }
-    if (!hide_alive_hud && has_bucket_items) {
+    if (!hide_alive_hud && has_bucket_items && !state.is_cstrike) {
+        weapon_hud_bottom_y = draw_hl1_weapon_buckets(*this, state, ui_s, kAmbR, kAmbG, kAmbB, kRedR, kRedG, kRedB);
+    } else if (!hide_alive_hud && has_bucket_items) {
         const f32 active_w = 156.0f * ui_s;
         const f32 compact_w = 38.0f * ui_s;
         const f32 gap_w = 6.0f * ui_s;

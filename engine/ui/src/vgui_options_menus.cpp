@@ -38,7 +38,7 @@ struct OptionsLayout {
 int options_row_count_for_tab(int tab) noexcept {
     switch (tab) {
         case 0: return 6; // Audio
-        case 1: return 7; // Video
+        case 1: return 8; // Video (incl. Graphics API RHI selector)
         case 2: return 6; // Mouse & Crosshair
         case 3: return 6; // Multiplayer & HUD
         case 4: return 8; // Ray Tracing & Upscaling
@@ -83,7 +83,7 @@ OptionsLayout compute_options_layout(const OptionsDialogState& st, f32 sw, f32 s
         rows_avail_h = lo.body.h - status_h - 18.0f * s;
     }
 
-    const f32 max_step = (st.active_tab == 4) ? (40.0f * s) : (44.0f * s);
+    const f32 max_step = (st.active_tab == 4 || st.active_tab == 1) ? (40.0f * s) : (44.0f * s);
     const f32 row_step = std::min(max_step, rows_avail_h / static_cast<f32>(std::max(1, lo.row_count)));
     const f32 row_h = std::max(22.0f * s, row_step - 4.0f * s);
     const f32 btn_w = 28.0f * s;
@@ -308,6 +308,15 @@ void draw_options_dialog(HudRenderer& hud, const OptionsDialogState& st) {
         rows.push_back({"VOICE CHAT PLAYBACK", st.voice_enabled ? "ENABLED" : "DISABLED", false, true});
         rows.push_back({"MUTE ALL AUDIO", st.muted ? "MUTED" : "UNMUTED", false, true});
     } else if (st.active_tab == 1) {
+        auto format_rhi_label = [&](std::string_view tok) -> std::string {
+            std::string label = "AUTO";
+            if (tok == "dx12" || tok == "d3d12") label = "DIRECTX 12";
+            else if (tok == "vulkan" || tok == "vk") label = "VULKAN";
+            else if (tok == "metal" || tok == "mtl") label = "METAL";
+            if (st.rhi_restart_pending) label += " (RESTART)";
+            return label;
+        };
+        rows.push_back({"GRAPHICS API (RHI)", format_rhi_label(st.rhi_backend), false, true});
         rows.push_back({"GAMMA", fmt_f2(st.gamma), false, true});
         rows.push_back({"BRIGHTNESS", fmt_f2(st.brightness), false, true});
         rows.push_back({"FIELD OF VIEW (DEFAULT_FOV)", std::to_string(st.fov_deg) + " DEG", false, true});

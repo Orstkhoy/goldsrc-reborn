@@ -359,6 +359,19 @@ void Engine::open_options_dialog(int initial_tab) {
     od.voice_enabled = console_.get_bool("voice_enable", true);
     od.muted = console_.get_bool("snd_mute", false);
 
+    od.rhi_backend = formats::to_lower_ascii(console_.get_string("r_backend", "auto"));
+#if defined(_WIN32)
+    od.available_rhi_backends = {"auto", "dx12", "vulkan"};
+#elif defined(__APPLE__)
+    od.available_rhi_backends = {"auto", "metal", "vulkan"};
+#else
+    od.available_rhi_backends = {"auto", "vulkan"};
+#endif
+    {
+        const auto parsed = rhi::parse_backend_type(od.rhi_backend);
+        const bool is_auto = (!parsed.has_value() || *parsed == rhi::BackendType::Auto || *parsed == rhi::BackendType::Null);
+        od.rhi_restart_pending = !is_auto && (*parsed != active_graphics_backend());
+    }
     od.gamma = std::clamp(console_.get_float("gamma", 2.5f), 1.8f, 3.2f);
     od.brightness = std::clamp(console_.get_float("brightness", 0.0f), 0.0f, 2.0f);
     od.fov_deg = std::clamp(static_cast<int>(std::lround(console_.get_float("default_fov", 90.0f))), 60, 130);
@@ -400,6 +413,12 @@ void Engine::apply_options_dialog_to_cvars() {
     console_.set_cvar("voice_enable", od.voice_enabled ? "1" : "0");
     console_.set_cvar("snd_mute", od.muted ? "1" : "0");
 
+    if (!od.rhi_backend.empty()) {
+        console_.set_cvar("r_backend", od.rhi_backend);
+        const auto parsed = rhi::parse_backend_type(od.rhi_backend);
+        const bool is_auto = (!parsed.has_value() || *parsed == rhi::BackendType::Auto || *parsed == rhi::BackendType::Null);
+        od.rhi_restart_pending = !is_auto && (*parsed != active_graphics_backend());
+    }
     set_f2("gamma", od.gamma);
     set_f2("brightness", od.brightness);
     console_.set_cvar("default_fov", std::to_string(od.fov_deg));
@@ -469,13 +488,31 @@ void Engine::adjust_options_dialog_row(int row_idx, int delta) {
         }
     } else if (od.active_tab == 1) {
         switch (row_idx) {
-            case 0: od.gamma = std::clamp(od.gamma + 0.10f * static_cast<f32>(delta), 1.8f, 3.2f); break;
-            case 1: od.brightness = std::clamp(od.brightness + 0.10f * static_cast<f32>(delta), 0.0f, 2.0f); break;
-            case 2: od.fov_deg = std::clamp(od.fov_deg + 5 * delta, 60, 130); break;
-            case 3: od.vsync = !od.vsync; break;
-            case 4: od.linear_filter = !od.linear_filter; break;
-            case 5: od.dynamic_lights = !od.dynamic_lights; break;
-            case 6: od.map_fog = !od.map_fog; break;
+            case 0: {
+                if (!od.available_rhi_backends.empty()) {
+                    const int count = static_cast<int>(od.available_rhi_backends.size());
+                    int cur = 0;
+                    for (int i = 0; i < count; ++i) {
+                        if (od.available_rhi_backends[static_cast<std::size_t>(i)] == od.rhi_backend) {
+                            cur = i;
+                            break;
+                        }
+                    }
+                    const int next = ((cur + delta) % count + count) % count;
+                    od.rhi_backend = od.available_rhi_backends[static_cast<std::size_t>(next)];
+                    const auto parsed = rhi::parse_backend_type(od.rhi_backend);
+                    const bool is_auto = (!parsed.has_value() || *parsed == rhi::BackendType::Auto || *parsed == rhi::BackendType::Null);
+                    od.rhi_restart_pending = !is_auto && (*parsed != active_graphics_backend());
+                }
+                break;
+            }
+            case 1: od.gamma = std::clamp(od.gamma + 0.10f * static_cast<f32>(delta), 1.8f, 3.2f); break;
+            case 2: od.brightness = std::clamp(od.brightness + 0.10f * static_cast<f32>(delta), 0.0f, 2.0f); break;
+            case 3: od.fov_deg = std::clamp(od.fov_deg + 5 * delta, 60, 130); break;
+            case 4: od.vsync = !od.vsync; break;
+            case 5: od.linear_filter = !od.linear_filter; break;
+            case 6: od.dynamic_lights = !od.dynamic_lights; break;
+            case 7: od.map_fog = !od.map_fog; break;
             default: break;
         }
     } else if (od.active_tab == 2) {
