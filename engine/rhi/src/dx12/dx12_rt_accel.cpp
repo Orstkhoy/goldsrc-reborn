@@ -782,17 +782,64 @@ void Dx12RtContext::record_accel_builds(
         const D3D12_GPU_VIRTUAL_ADDRESS vb_va = world_vb->GetGPUVirtualAddress();
         const D3D12_GPU_VIRTUAL_ADDRESS ib_va = static_ib_gpu_->GetGPUVirtualAddress();
         if (!static_world_batches_.empty()) {
-            static_geoms.reserve(static_world_batches_.size());
+            // Merge contiguous opaque (blend_mode == 0) static batches into ONE single OPAQUE
+            // geometry desc (GeometryIndex == 0) so CommittedPrimitiveIndex() matches g_tri_surfaces[prim_id] 1:1,
+            // and place translucent static batches (blend_mode != 0) into GeometryIndex == 1 (NON_OPAQUE).
+            u32 opaque_first = 0u;
+            u32 opaque_cnt = 0u;
+            bool opaque_contiguous = true;
+            u32 trans_first = 0u;
+            u32 trans_cnt = 0u;
+            bool trans_contiguous = true;
             for (const auto& b : static_world_batches_) {
                 if (b.is_sky || b.index_count < 3u || (b.index_count % 3u) != 0u ||
                     b.first_index > static_index_count_ || b.index_count > static_index_count_ - b.first_index) {
                     continue;
                 }
-                static_geoms.push_back(make_tri_geom(
-                    vb_va, stride, world_vertex_count_,
-                    ib_va + static_cast<UINT64>(b.first_index) * sizeof(u32), b.index_count,
-                    !b.alpha_masked && b.blend_mode == 0u
-                ));
+                if (b.blend_mode == 0u) {
+                    if (opaque_cnt == 0u) {
+                        opaque_first = b.first_index;
+                    } else if (b.first_index != opaque_first + opaque_cnt) {
+                        opaque_contiguous = false;
+                    }
+                    opaque_cnt += b.index_count;
+                } else {
+                    if (trans_cnt == 0u) {
+                        trans_first = b.first_index;
+                    } else if (b.first_index != trans_first + trans_cnt) {
+                        trans_contiguous = false;
+                    }
+                    trans_cnt += b.index_count;
+                }
+            }
+
+            if (opaque_contiguous && trans_contiguous && (opaque_cnt > 0u || trans_cnt > 0u)) {
+                static_geoms.reserve(2u);
+                if (opaque_cnt > 0u) {
+                    static_geoms.push_back(make_tri_geom(
+                        vb_va, stride, world_vertex_count_,
+                        ib_va + static_cast<UINT64>(opaque_first) * sizeof(u32), opaque_cnt, true
+                    ));
+                }
+                if (trans_cnt > 0u) {
+                    static_geoms.push_back(make_tri_geom(
+                        vb_va, stride, world_vertex_count_,
+                        ib_va + static_cast<UINT64>(trans_first) * sizeof(u32), trans_cnt, false
+                    ));
+                }
+            } else {
+                static_geoms.reserve(static_world_batches_.size());
+                for (const auto& b : static_world_batches_) {
+                    if (b.is_sky || b.index_count < 3u || (b.index_count % 3u) != 0u ||
+                        b.first_index > static_index_count_ || b.index_count > static_index_count_ - b.first_index) {
+                        continue;
+                    }
+                    static_geoms.push_back(make_tri_geom(
+                        vb_va, stride, world_vertex_count_,
+                        ib_va + static_cast<UINT64>(b.first_index) * sizeof(u32), b.index_count,
+                        b.blend_mode == 0u
+                    ));
+                }
             }
         } else {
             static_geoms.push_back(make_tri_geom(
@@ -833,7 +880,7 @@ void Dx12RtContext::record_accel_builds(
             brush_geoms.push_back(make_tri_geom(
                 vb_va, stride, world_vertex_count_,
                 ib_va + static_cast<UINT64>(sm.first_index) * sizeof(u32), sm.index_count,
-                !sm.alpha_masked && sm.blend_mode == 0u
+                sm.blend_mode == 0u
             ));
         }
         if (!brush_geoms.empty()) {

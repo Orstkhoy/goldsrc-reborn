@@ -79,6 +79,9 @@ public:
 
     // Applies NVIDIA Reflex low-latency pacing for the current frame when available.
     [[nodiscard]] bool apply_low_latency(LowLatencyMode mode, u32 frame_index);
+    // Emits official Streamline PCL/Reflex lifecycle marker (0=SimStart, 1=SimEnd, 2=SubmitStart,
+    // 3=SubmitEnd, 4=PresentStart, 5=PresentEnd) required by DLSS-G frame pacing.
+    void set_pcl_marker(u32 marker, u32 frame_index);
 
     // Updates optional DLSS 5 (kFeatureDLSS_NR) tuning parameters.
     void set_neural_render_config(const NeuralRenderConfig& cfg) noexcept {
@@ -135,6 +138,7 @@ private:
     void* fn_dlssg_set_options_ = nullptr;
     void* fn_reflex_set_options_ = nullptr;
     void* fn_reflex_sleep_ = nullptr;
+    void* fn_pcl_set_marker_ = nullptr;
     void* fn_dlss_nr_set_options_ = nullptr;
 
     bool sl_initialized_ = false;

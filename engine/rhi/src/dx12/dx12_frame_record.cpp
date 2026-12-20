@@ -434,6 +434,13 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
     const u32 slot = frame_index_;
     wait_for_fence_value(fence_values_[slot]);
 
+    // Capture the exact Streamline frame index for this frame so Reflex/PCL markers
+    // (SimStart..PresentEnd), slSetConstants, and slSetTagForFrame match 1:1.
+    const u32 sl_frame_idx = total_frame_counter_;
+    upscalers_.begin_frame_low_latency(rt_config_, info_.rt_caps, sl_frame_idx);
+    upscalers_.set_reflex_marker(0u /* eSimulationStart */, sl_frame_idx);
+    upscalers_.set_reflex_marker(1u /* eSimulationEnd */, sl_frame_idx);
+
     // Flush dirty CPU staging arrays into the current frame slot's upload buffers.
     flush_frame_buffers(slot);
 
@@ -1195,7 +1202,9 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
     }
 
     ID3D12CommandList* lists[1] = {cmd};
+    upscalers_.set_reflex_marker(2u /* eRenderSubmitStart */, sl_frame_idx);
     command_queue_->ExecuteCommandLists(1u, lists);
+    upscalers_.set_reflex_marker(3u /* eRenderSubmitEnd */, sl_frame_idx);
 
     const UINT64 signal_val = next_fence_value_++;
     command_queue_->Signal(fence_.Get(), signal_val);
@@ -1209,7 +1218,9 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
     const UINT present_flags = (!vsync_enabled_ && allow_tearing_ && fullscreen == FALSE)
         ? DXGI_PRESENT_ALLOW_TEARING
         : 0u;
+    upscalers_.set_reflex_marker(4u /* ePresentStart */, sl_frame_idx);
     const HRESULT present_hr = swapchain_->Present(sync_interval, present_flags);
+    upscalers_.set_reflex_marker(5u /* ePresentEnd */, sl_frame_idx);
     if (present_hr == DXGI_ERROR_DEVICE_REMOVED || present_hr == DXGI_ERROR_DEVICE_RESET) {
         device_removed_ = true;
         swapchain_valid_ = false;

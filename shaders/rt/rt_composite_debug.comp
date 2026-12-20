@@ -427,7 +427,7 @@ void main() {
         ? pc.exposure_scale
         : ((u_frame.tone_nvg_params.x > 0.0) ? u_frame.tone_nvg_params.x : 1.0);
     const float exposure     = (rt_mode == RT_MODE_FULL_RELIGHT)
-        ? (base_exposure * 0.82)
+        ? (base_exposure * 0.96)
         : base_exposure;
 
     bool encode_srgb = ((flags & RT_FLAG_SRGB_ENCODE) != 0u);

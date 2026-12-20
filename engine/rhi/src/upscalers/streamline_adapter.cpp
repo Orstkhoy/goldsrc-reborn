@@ -292,6 +292,7 @@ using PfnSlDLSSDSetOptions  = Result (*)(const ViewportHandle&, const DLSSDOptio
 using PfnSlDLSSGSetOptions  = Result (*)(const ViewportHandle&, const DLSSGOptions&);
 using PfnSlReflexSetOptions = Result (*)(const ReflexOptions&);
 using PfnSlReflexSleep      = Result (*)(const FrameToken&);
+using PfnSlPCLSetMarker     = Result (*)(uint32_t, const FrameToken&);
 using PfnSlDLSSNRSetOptions = Result (*)(const ViewportHandle&, const DLSSNROptions&);
 
 } // namespace sl_abi
@@ -441,7 +442,7 @@ void StreamlineAdapter::reset_function_pointers() noexcept {
     fn_get_feature_function_ = fn_get_new_frame_token_ = fn_set_constants_ = nullptr;
     fn_set_tag_ = fn_set_tag_for_frame_ = fn_evaluate_feature_ = fn_free_resources_ = nullptr;
     fn_dlss_set_options_ = fn_dlssd_set_options_ = fn_dlssg_set_options_ = nullptr;
-    fn_reflex_set_options_ = fn_reflex_sleep_ = fn_dlss_nr_set_options_ = nullptr;
+    fn_reflex_set_options_ = fn_reflex_sleep_ = fn_pcl_set_marker_ = fn_dlss_nr_set_options_ = nullptr;
 }
 
 bool StreamlineAdapter::load_and_init_core(BackendType backend) {
@@ -611,6 +612,7 @@ void StreamlineAdapter::probe_supported_features(
         (void)p_fn(sl_abi::kFeatureReflex, "slReflexSleep", fn_reflex_sleep_);
         caps_.low_latency = true;
     }
+    (void)p_fn(sl_abi::kFeaturePCL, "slPCLSetMarker", fn_pcl_set_marker_);
     if (active_backend_ == BackendType::DirectX12 && has_dlss_nr_plugin_ &&
         !g_sl_dlssnr_sig_failed.load(std::memory_order_relaxed)) {
         caps_.neural_rendering = probe(sl_abi::kFeatureDLSS_NR, "slDLSSNRSetOptions", fn_dlss_nr_set_options_);
@@ -720,6 +722,7 @@ bool StreamlineAdapter::apply_low_latency(LowLatencyMode mode, u32 frame_index) 
         opts.mode = (mode == LowLatencyMode::OnBoost) ? sl_abi::ReflexMode::eLowLatencyWithBoost
                   : (mode == LowLatencyMode::On)      ? sl_abi::ReflexMode::eLowLatency
                                                       : sl_abi::ReflexMode::eOff;
+        opts.useMarkersToOptimize = (mode != LowLatencyMode::Off);
         if (reinterpret_cast<sl_abi::PfnSlReflexSetOptions>(fn_reflex_set_options_)(opts) != sl_abi::Result::eOk) {
             return false;
         }
@@ -733,6 +736,15 @@ bool StreamlineAdapter::apply_low_latency(LowLatencyMode mode, u32 frame_index) 
         }
     }
     return true;
+}
+
+void StreamlineAdapter::set_pcl_marker(u32 marker, u32 frame_index) {
+    if (!sl_initialized_ || !fn_pcl_set_marker_ || !fn_get_new_frame_token_) return;
+    sl_abi::FrameToken* tok = nullptr;
+    const uint32_t idx = frame_index;
+    if (reinterpret_cast<sl_abi::PfnSlGetNewFrameToken>(fn_get_new_frame_token_)(tok, &idx) == sl_abi::Result::eOk && tok) {
+        (void)reinterpret_cast<sl_abi::PfnSlPCLSetMarker>(fn_pcl_set_marker_)(marker, *tok);
+    }
 }
 
 bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrameInputs& in) {
@@ -1019,6 +1031,7 @@ bool StreamlineAdapter::attach_vulkan_device(const StreamlineVulkanBindings&, co
 bool StreamlineAdapter::initialize(BackendType, void*, void*) { caps_.status_label = "WINDOWS ONLY"; return false; }
 bool StreamlineAdapter::upgrade_swapchain(void**) { return false; }
 bool StreamlineAdapter::apply_low_latency(LowLatencyMode, u32) { return false; }
+void StreamlineAdapter::set_pcl_marker(u32, u32) {}
 bool StreamlineAdapter::evaluate(const RayTracingConfig&, const AdapterFrameInputs&) { return false; }
 void StreamlineAdapter::tag_hudless_for_present(void*, void*, Extent2D, u32) {}
 void StreamlineAdapter::free_viewport_resources() {}

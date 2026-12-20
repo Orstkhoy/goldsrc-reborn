@@ -555,7 +555,7 @@ float trace_visibility_ray(vec3 origin, vec3 dir, float t_min, float t_max) {
     rayQueryInitializeEXT(
         rq,
         u_tlas,
-        gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT,
+        gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT,
         0xFFu,
         origin,
         t_min,
@@ -572,7 +572,7 @@ float trace_ao_ray(vec3 origin, vec3 dir, float t_min, float ao_radius) {
     rayQueryInitializeEXT(
         rq,
         u_tlas,
-        gl_RayFlagsOpaqueEXT,
+        gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT,
         0xFFu,
         origin,
         t_min,
@@ -612,7 +612,7 @@ RtClosestHit trace_closest_hit(vec3 origin, vec3 dir, float t_min, float t_max) 
     rayQueryInitializeEXT(
         rq,
         u_tlas,
-        gl_RayFlagsOpaqueEXT,
+        gl_RayFlagsCullNoOpaqueEXT,
         0xFFu,
         origin,
         t_min,
@@ -665,13 +665,13 @@ bool eval_local_light_unshadowed(
         return false;
     }
 
-    // GoldSrc-calibrated physically smooth distance attenuation (natural indoor falloff)
-    const float kGoldSrcLightRefDistSq = 9600.0;
+    // GoldSrc-calibrated physically smooth distance attenuation with soft area knee (4096)
+    const float kGoldSrcLightRefDistSq = 18500.0;
     float norm_d = dist / range;
     float window_atten = max(0.0, 1.0 - norm_d * norm_d);
     window_atten *= window_atten;
-    float r_soft = max(lt.radius, 6.0);
-    float inv_sq = kGoldSrcLightRefDistSq / (dist_sq + r_soft * r_soft + 2048.0);
+    float r_soft = max(lt.radius, 10.0);
+    float inv_sq = kGoldSrcLightRefDistSq / (dist_sq + r_soft * r_soft + 4096.0);
     float atten = inv_sq * window_atten;
 
     // Spotlight & AreaEmissive emitter hemisphere/cone weighting
@@ -683,8 +683,11 @@ bool eval_local_light_unshadowed(
         atten *= cone * cone;
     } else if (lt.light_type == RT_LIGHT_AREA_EMISSIVE) {
         vec3 emit_n = safe_normalize(lt.direction_yup, vec3(0.0, -1.0, 0.0));
-        float emit_facing = clamp(dot(-l_dir, emit_n), 0.0, 1.0);
-        atten *= smoothstep(0.0, 0.25, emit_facing);
+        float raw_cos = dot(-l_dir, emit_n);
+        if (raw_cos <= -0.08) {
+            return false;
+        }
+        atten *= clamp(raw_cos * 0.85 + 0.15, 0.0, 1.0);
     }
 
     if (atten <= 1e-5) {
@@ -700,7 +703,10 @@ bool eval_local_light_unshadowed(
 
     out_l_dir = l_dir;
     out_dist = dist;
-    out_sin_radius = clamp(max(lt.radius, 8.0) / max(dist, lt.radius + 1.0), 0.0, 0.45);
+    float eff_r = (lt.light_type == RT_LIGHT_AREA_EMISSIVE)
+        ? min(clamp(lt.radius * 0.35, 1.5, 6.5), dist * 0.10)
+        : min(clamp(lt.radius * 0.45, 2.0, 8.5), dist * 0.14);
+    out_sin_radius = clamp(eff_r / max(dist, eff_r + 1.0), 0.0, 0.20);
     out_irradiance = irr;
     return true;
 }
@@ -736,8 +742,8 @@ HitSurface resolve_hit_surface(
     const bool emissive_on = (flags & RT_FLAG_EMISSIVE) != 0u;
     uint mat_idx = hit.custom_index + hit.geometry_index;
 
-    // 1. True per-triangle surface lookup for static world geometry (inst_id == 0)
-    if (hit.inst_id == 0u && hit.prim_id < uint(g_tri_surfaces.items.length())) {
+    // 1. True per-triangle surface lookup for static opaque world geometry (inst_id == 0, geom == 0)
+    if (hit.inst_id == 0u && hit.geometry_index == 0u && hit.prim_id < uint(g_tri_surfaces.items.length())) {
         RtTriangleSurface tri = g_tri_surfaces.items[hit.prim_id];
         vec3 tri_n = unpack_oct_normal(tri.packed_normal_oct);
         if (!hit.front_face || dot(tri_n, -ray_dir) < 0.0) {
@@ -830,10 +836,12 @@ vec3 eval_bounce_direct_lighting(
         }
     }
 
-    // Deterministic distance-culled local light evaluation (zero random-stride fireflies)
+    // Shadowed Top-2 local light evaluation at secondary hit (zero wall light leaks!)
     if (light_count > 0u) {
         const bool allow_emissive = (flags & RT_FLAG_EMISSIVE) != 0u;
         const uint max_bounce_lights = min(light_count, 256u);
+        uint  sec_idx[2]   = uint[2](0xFFFFFFFFu, 0xFFFFFFFFu);
+        float sec_score[2] = float[2](0.0, 0.0);
 
         for (uint i = 0u; i < max_bounce_lights; ++i) {
             RtLightData lt = b_lights.lights[i];
@@ -843,21 +851,54 @@ vec3 eval_bounce_direct_lighting(
             if (lt.light_type == RT_LIGHT_AREA_EMISSIVE && !allow_emissive) {
                 continue;
             }
-
-            // Fast squared-distance reject before sqrt/trig
             vec3 to_light = lt.position_yup - hit_pos;
             float dist_sq = dot(to_light, to_light);
             float range = max(lt.range, 16.0);
             if (dist_sq >= range * range || dist_sq < 1e-4) {
                 continue;
             }
-
             vec3 l_dir; float dist; float sin_r; vec3 irr;
-            if (eval_local_light_unshadowed(lt, hit_pos, hit_n, l_dir, dist, sin_r, irr)) {
-                vec3 contrib = irr;
+            if (!eval_local_light_unshadowed(lt, hit_pos, hit_n, l_dir, dist, sin_r, irr)) {
+                continue;
+            }
+            float sc = luminance(irr);
+            if (sc > sec_score[0]) {
+                sec_score[1] = sec_score[0]; sec_idx[1] = sec_idx[0];
+                sec_score[0] = sc;           sec_idx[0] = i;
+            } else if (sc > sec_score[1]) {
+                sec_score[1] = sc;           sec_idx[1] = i;
+            }
+        }
+
+        const bool shadows_on = (flags & RT_FLAG_SHADOWS) != 0u;
+        for (uint k = 0u; k < 2u; ++k) {
+            if (sec_idx[k] == 0xFFFFFFFFu) {
+                continue;
+            }
+            RtLightData lt = b_lights.lights[sec_idx[k]];
+            vec3 l_dir; float dist; float sin_r; vec3 irr;
+            if (!eval_local_light_unshadowed(lt, hit_pos, hit_n, l_dir, dist, sin_r, irr)) {
+                continue;
+            }
+            float vis = 1.0;
+            if (shadows_on) {
+                vec3 tgt = (lt.light_type == RT_LIGHT_AREA_EMISSIVE)
+                    ? (lt.position_yup + safe_normalize(lt.direction_yup, -l_dir) * 3.0)
+                    : lt.position_yup;
+                vec3 to_tgt = tgt - (hit_pos + hit_n * 1.25);
+                float d_tgt = length(to_tgt);
+                if (d_tgt > 2.5) {
+                    float clearance = (lt.light_type == RT_LIGHT_AREA_EMISSIVE)
+                        ? min(d_tgt * 0.24, 18.0)
+                        : min(d_tgt * 0.18, max(lt.radius * 0.85, 10.0));
+                    vis = trace_visibility_ray(hit_pos + hit_n * 1.25, to_tgt / d_tgt, 0.05, max(d_tgt - clearance, 0.5));
+                }
+            }
+            if (vis > 0.0) {
+                vec3 contrib = irr * vis;
                 float contrib_lum = luminance(contrib);
-                if (contrib_lum > 8.0) {
-                    contrib *= (8.0 / contrib_lum);
+                if (contrib_lum > 6.0) {
+                    contrib *= (6.0 / contrib_lum);
                 }
                 direct_irr += contrib;
             }
@@ -931,7 +972,10 @@ vec3 shade_secondary_hit(
         }
     }
 
-    vec3 radiance = surf.albedo * (direct_irr + second_bounce_irr) + surf.emissive;
+    // NEE energy conservation: allow_second_bounce==true means diffuse GI ray (attenuate emissive to 6%
+    // to prevent double-counting & firefly noise); specular reflection rays keep full 100% emissive!
+    vec3 emit_term = allow_second_bounce ? (surf.emissive * 0.06) : surf.emissive;
+    vec3 radiance = surf.albedo * (direct_irr + second_bounce_irr) + emit_term;
 
     // Animated water turquoise Beer-Lambert absorption + caustics
     if (surf.is_water) {
@@ -1199,14 +1243,10 @@ void main() {
             }
         }
 
-        // (b) Dynamic lights (immediate) + Static local lights (Deterministic TOP-3)
-        uint  top_idx[3]   = uint[3](0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
-        float top_score[3] = float[3](0.0, 0.0, 0.0);
-        vec3  top_dir[3]   = vec3[3](vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0));
-        float top_dist[3]  = float[3](0.0, 0.0, 0.0);
-        float top_sinr[3]  = float[3](0.0, 0.0, 0.0);
-        vec3  top_irr[3]   = vec3[3](vec3(0.0), vec3(0.0), vec3(0.0));
-        vec3  residual_fill = vec3(0.0);
+        // (b) Dynamic lights (immediate) + Static local lights (Top-8 candidates -> up to 4 visible shadowed)
+        const uint kMaxCands = 8u;
+        uint  top_idx[8]   = uint[8](0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+        float top_score[8] = float[8](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 
         for (uint i = 0u; i < light_count; ++i) {
             RtLightData lt = b_lights.lights[i];
@@ -1231,9 +1271,10 @@ void main() {
                 float vis = 1.0;
                 if (shadows_enabled) {
                     vec3 shadow_dir = sample_cone(rng_next2(rng), l_dir, sin_r);
-                    float clearance = max(lt.radius * 1.85, 22.0);
-                    float t_max = max(dist - clearance, ray_tmin + 0.01);
-                    vis = trace_visibility_ray(ray_origin, shadow_dir, ray_tmin, t_max);
+                    float clearance = max(lt.radius * 0.65, 6.5);
+                    if (dist > clearance + 1.0) {
+                        vis = trace_visibility_ray(ray_origin, shadow_dir, ray_tmin, max(dist - clearance, 0.5));
+                    }
                 }
                 if (vis > 0.0) {
                     diffuse_irrad += irr * vis;
@@ -1242,77 +1283,62 @@ void main() {
                 continue;
             }
 
-            // Deterministic TOP-3 insertion sorted by luminance(irr) (= radiance * ndotl)
             float score = luminance(irr);
-            if (score > top_score[0]) {
-                if (top_idx[2] != 0xFFFFFFFFu) {
-                    residual_fill += top_irr[2];
+            if (score > top_score[kMaxCands - 1u]) {
+                uint ins = kMaxCands - 1u;
+                for (uint m = kMaxCands - 1u; m > 0u; --m) {
+                    if (score > top_score[m - 1u]) {
+                        top_score[m] = top_score[m - 1u];
+                        top_idx[m]   = top_idx[m - 1u];
+                        ins = m - 1u;
+                    }
                 }
-                top_idx[2]   = top_idx[1];   top_idx[1]   = top_idx[0];   top_idx[0]   = i;
-                top_score[2] = top_score[1]; top_score[1] = top_score[0]; top_score[0] = score;
-                top_dir[2]   = top_dir[1];   top_dir[1]   = top_dir[0];   top_dir[0]   = l_dir;
-                top_dist[2]  = top_dist[1];  top_dist[1]  = top_dist[0];  top_dist[0]  = dist;
-                top_sinr[2]  = top_sinr[1];  top_sinr[1]  = top_sinr[0];  top_sinr[0]  = sin_r;
-                top_irr[2]   = top_irr[1];   top_irr[1]   = top_irr[0];   top_irr[0]   = irr;
-            } else if (score > top_score[1]) {
-                if (top_idx[2] != 0xFFFFFFFFu) {
-                    residual_fill += top_irr[2];
-                }
-                top_idx[2]   = top_idx[1];   top_idx[1]   = i;
-                top_score[2] = top_score[1]; top_score[1] = score;
-                top_dir[2]   = top_dir[1];   top_dir[1]   = l_dir;
-                top_dist[2]  = top_dist[1];  top_dist[1]  = dist;
-                top_sinr[2]  = top_sinr[1];  top_sinr[1]  = sin_r;
-                top_irr[2]   = top_irr[1];   top_irr[1]   = irr;
-            } else if (score > top_score[2]) {
-                if (top_idx[2] != 0xFFFFFFFFu) {
-                    residual_fill += top_irr[2];
-                }
-                top_idx[2]   = i;
-                top_score[2] = score;
-                top_dir[2]   = l_dir;
-                top_dist[2]  = dist;
-                top_sinr[2]  = sin_r;
-                top_irr[2]   = irr;
-            } else {
-                residual_fill += irr;
+                top_score[ins] = score;
+                top_idx[ins]   = i;
             }
         }
 
-        // Gentle unshadowed residual fill from 4th+ dim lights, capped at 0.06 * total_top
-        float top_lum = luminance(top_irr[0] + top_irr[1] + top_irr[2]);
-        float res_lum = luminance(residual_fill);
-        if (top_lum > 1e-6 && res_lum > 0.06 * top_lum) {
-            residual_fill *= (0.06 * top_lum) / res_lum;
-        }
-        if (top_lum > 1e-6) {
-            diffuse_irrad += residual_fill;
-        }
-
-        // Deterministic soft area shadow rays for ALL top-3 strongest lights
-        for (uint k = 0u; k < 3u; ++k) {
+        uint visible_lit = 0u;
+        for (uint k = 0u; k < kMaxCands; ++k) {
             if (top_idx[k] == 0xFFFFFFFFu) {
                 break;
             }
             RtLightData lt_k = b_lights.lights[top_idx[k]];
-            vec3 shadow_dir = sample_cone(rng_next2(rng), top_dir[k], top_sinr[k]);
-            float clearance = max(lt_k.radius * 1.85, 22.0);
-            float t_max = max(top_dist[k] - clearance, ray_tmin + 0.01);
-            float vis = trace_visibility_ray(ray_origin, shadow_dir, ray_tmin, t_max);
+            vec3 l_dir; float dist; float sin_r; vec3 irr;
+            if (!eval_local_light_unshadowed(lt_k, world_pos, N, l_dir, dist, sin_r, irr)) {
+                continue;
+            }
+            float vis = 1.0;
+            vec3 tgt = (lt_k.light_type == RT_LIGHT_AREA_EMISSIVE)
+                ? (lt_k.position_yup + safe_normalize(lt_k.direction_yup, -l_dir) * 3.0)
+                : lt_k.position_yup;
+            vec3 to_tgt = tgt - ray_origin;
+            float d_tgt = length(to_tgt);
+            if (d_tgt > 2.5) {
+                float clearance = (lt_k.light_type == RT_LIGHT_AREA_EMISSIVE)
+                    ? min(d_tgt * 0.24, 18.0)
+                    : min(d_tgt * 0.18, max(lt_k.radius * 0.85, 10.0));
+                vec3 shadow_dir = sample_cone(rng_next2(rng), to_tgt / d_tgt, sin_r);
+                vis = trace_visibility_ray(ray_origin, shadow_dir, ray_tmin, max(d_tgt - clearance, 0.5));
+            }
             if (vis > 0.0) {
-                vec3 contrib = top_irr[k] * vis;
+                vec3 contrib = irr * vis;
                 diffuse_irrad += contrib;
-                specular_rad  += contrib * eval_ggx_specular(N, V, top_dir[k], f0, roughness);
+                specular_rad  += contrib * eval_ggx_specular(N, V, l_dir, f0, roughness);
+                ++visible_lit;
+                if (visible_lit >= 4u) {
+                    break;
+                }
             }
         }
     }
 
     // -------------------------------------------------------------------------
-    // 2. 1-SPP Blue-Noise Rotated Ray-Traced Ambient Occlusion (RTAO)
+    // 2. 2-SPP Blue-Noise Rotated Ray-Traced Ambient Occlusion (RTAO)
     // -------------------------------------------------------------------------
     if ((flags & RT_FLAG_AO) != 0u) {
-        const uint  kAoSamples = 1u;
-        const float ao_radius  = (u_frame.rt_tuning.x > 1.0) ? u_frame.rt_tuning.x : 46.0;
+        const uint  kAoSamples = 2u;
+        const float ao_radius  = (u_frame.rt_tuning.x > 1.0) ? u_frame.rt_tuning.x : 52.0;
         float ao_sum = 0.0;
         for (uint s = 0u; s < kAoSamples; ++s) {
             vec2 u = blue_noise_hemisphere_uv(tid, frame_idx, 1u + s);
@@ -1320,14 +1346,14 @@ void main() {
             ao_sum += trace_ao_ray(ray_origin, ao_dir, ray_tmin, ao_radius);
         }
         float rtao = clamp(ao_sum / float(kAoSamples), 0.0, 1.0);
-        ao_visibility = pow(rtao, 1.15);
+        ao_visibility = pow(rtao, 1.35);
     }
 
     // -------------------------------------------------------------------------
-    // 3. 1-SPP Blue-Noise Rotated Colored Diffuse GI — Mode 2 Only
+    // 3. 1-SPP Shadowed Colored Diffuse GI — Mode 2 Only
     // -------------------------------------------------------------------------
     if (rt_mode == RT_MODE_FULL_RELIGHT && (flags & RT_FLAG_GI) != 0u) {
-        const float gi_intensity = ((u_frame.rt_tuning.z > 0.0) ? u_frame.rt_tuning.z : 1.0) * 1.28;
+        const float gi_intensity = ((u_frame.rt_tuning.z > 0.0) ? u_frame.rt_tuning.z : 1.0) * 1.15;
         const float gi_max_dist  = 2048.0;
         const uint  kGiSamples   = 1u;
 
@@ -1348,14 +1374,14 @@ void main() {
 
             // Firefly clamp per sample to preserve crisp denoiser stability
             float bounce_lum = luminance(bounce_rad);
-            if (bounce_lum > 14.0) {
-                bounce_rad *= (14.0 / bounce_lum);
+            if (bounce_lum > 12.0) {
+                bounce_rad *= (12.0 / bounce_lum);
             }
             gi_accum += bounce_rad;
         }
 
-        diffuse_irrad += (gi_accum * (gi_intensity / float(kGiSamples)));
-        diffuse_irrad += max(u_frame.sky_ambient_exposure.rgb, vec3(0.055, 0.058, 0.065)) * (0.45 * ao_visibility);
+        diffuse_irrad += (gi_accum * (gi_intensity / float(kGiSamples))) * mix(0.42, 1.0, ao_visibility);
+        diffuse_irrad += max(u_frame.sky_ambient_exposure.rgb, vec3(0.032, 0.036, 0.042)) * (0.50 * ao_visibility);
     }
 
     // -------------------------------------------------------------------------

@@ -242,17 +242,43 @@ bool VkRtContext::build_static_world_blas(
     };
 
     if (!static_world_batches_.empty()) {
-        geometries.reserve(static_world_batches_.size());
-        ranges.reserve(static_world_batches_.size());
-        max_primitive_counts.reserve(static_world_batches_.size());
-
+        // Merge contiguous opaque static batches into Geometry 0 (OPAQUE) so prim_id matches
+        // g_tri_surfaces[prim_id] 1:1, and translucent static batches into Geometry 1 (NON_OPAQUE).
+        u32 opaque_first = 0u, opaque_cnt = 0u;
+        u32 trans_first = 0u, trans_cnt = 0u;
+        bool opaque_contiguous = true, trans_contiguous = true;
         for (const WorldBatchData& batch : static_world_batches_) {
             if (batch.is_sky || batch.index_count < 3u) continue;
             const u64 end_idx = static_cast<u64>(batch.first_index) + static_cast<u64>(batch.index_count);
             if (end_idx > static_cast<u64>(static_index_count_)) continue;
-            const u32 tri_count = batch.index_count / 3u;
-            if (tri_count > 0u) {
-                append_geom(batch.first_index, tri_count, !batch.alpha_masked && batch.blend_mode == 0u);
+            if (batch.blend_mode == 0u) {
+                if (opaque_cnt == 0u) opaque_first = batch.first_index;
+                else if (batch.first_index != opaque_first + opaque_cnt) opaque_contiguous = false;
+                opaque_cnt += batch.index_count;
+            } else {
+                if (trans_cnt == 0u) trans_first = batch.first_index;
+                else if (batch.first_index != trans_first + trans_cnt) trans_contiguous = false;
+                trans_cnt += batch.index_count;
+            }
+        }
+        if (opaque_contiguous && trans_contiguous && (opaque_cnt >= 3u || trans_cnt >= 3u)) {
+            geometries.reserve(2u);
+            ranges.reserve(2u);
+            max_primitive_counts.reserve(2u);
+            if (opaque_cnt >= 3u) append_geom(opaque_first, opaque_cnt / 3u, true);
+            if (trans_cnt >= 3u) append_geom(trans_first, trans_cnt / 3u, false);
+        } else {
+            geometries.reserve(static_world_batches_.size());
+            ranges.reserve(static_world_batches_.size());
+            max_primitive_counts.reserve(static_world_batches_.size());
+            for (const WorldBatchData& batch : static_world_batches_) {
+                if (batch.is_sky || batch.index_count < 3u) continue;
+                const u64 end_idx = static_cast<u64>(batch.first_index) + static_cast<u64>(batch.index_count);
+                if (end_idx > static_cast<u64>(static_index_count_)) continue;
+                const u32 tri_count = batch.index_count / 3u;
+                if (tri_count > 0u) {
+                    append_geom(batch.first_index, tri_count, batch.blend_mode == 0u);
+                }
             }
         }
     }
@@ -447,7 +473,7 @@ bool VkRtContext::build_or_refit_dynamic_submodel_blas(
         geom.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
         geom.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
         geom.geometry.triangles = tri;
-        geom.flags = (!entry.span.alpha_masked && entry.span.blend_mode == 0u)
+        geom.flags = (entry.span.blend_mode == 0u)
             ? VK_GEOMETRY_OPAQUE_BIT_KHR
             : 0u;
 

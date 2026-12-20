@@ -194,15 +194,6 @@ UpscalerEvaluateResult UpscalerRegistry::evaluate(
 
     release_stale_viewport_resources(out.selection);
 
-    // Apply NVIDIA Reflex low-latency pacing when requested or required by DLSS-G.
-    const LowLatencyMode effective_reflex =
-        (out.selection.effective_frame_gen == FrameGenMode::DlssG && cfg.low_latency == LowLatencyMode::Off)
-            ? LowLatencyMode::On
-            : cfg.low_latency;
-    if (streamline_.capabilities().low_latency) {
-        (void)streamline_.apply_low_latency(effective_reflex, inputs.frame_index);
-    }
-
     const bool sl_handles_denoiser = (out.selection.denoiser_adapter == AdapterKind::NvidiaStreamline);
     const bool sl_handles_upscaler = (out.selection.upscaler_adapter == AdapterKind::NvidiaStreamline);
     const bool sl_handles_fg       = (out.selection.frame_gen_adapter == AdapterKind::NvidiaStreamline);
@@ -283,6 +274,29 @@ void UpscalerRegistry::tag_hudless_for_present(
         return;
     }
     streamline_.tag_hudless_for_present(native_cmd_list, hudless_color, display_extent, frame_index);
+}
+
+void UpscalerRegistry::begin_frame_low_latency(
+    const RayTracingConfig& cfg,
+    const RayTracingCaps& caps,
+    u32 frame_index
+) {
+    if (!streamline_.capabilities().low_latency) {
+        return;
+    }
+    const auto sel = resolve_selection(cfg, caps);
+    const LowLatencyMode effective_reflex =
+        (sel.effective_frame_gen == FrameGenMode::DlssG && cfg.low_latency == LowLatencyMode::Off)
+            ? LowLatencyMode::On
+            : cfg.low_latency;
+    (void)streamline_.apply_low_latency(effective_reflex, frame_index);
+}
+
+void UpscalerRegistry::set_reflex_marker(u32 marker, u32 frame_index) {
+    if (!streamline_.is_initialized()) {
+        return;
+    }
+    streamline_.set_pcl_marker(marker, frame_index);
 }
 
 void UpscalerRegistry::set_neural_render_config(const NeuralRenderConfig& cfg) noexcept {

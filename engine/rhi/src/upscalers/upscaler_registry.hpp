@@ -95,6 +95,10 @@ public:
         Extent2D display_extent,
         u32 frame_index
     );
+    // Applies Reflex sleep / low-latency options at start-of-frame before recording GPU commands.
+    void begin_frame_low_latency(const RayTracingConfig& cfg, const RayTracingCaps& caps, u32 frame_index);
+    // Emits official Streamline PCL/Reflex lifecycle marker (0=SimStart..5=PresentEnd).
+    void set_reflex_marker(u32 marker, u32 frame_index);
 
     void set_neural_render_config(const NeuralRenderConfig& cfg) noexcept;
     [[nodiscard]] NeuralRenderStatus neural_render_status(bool active_this_frame) const;

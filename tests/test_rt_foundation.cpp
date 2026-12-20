@@ -830,6 +830,138 @@ void test_zip_vfs_and_hd_texture_pack_overrides() {
     std::filesystem::remove_all(tmp_root, ec);
 }
 
+void test_rt_blas_partition_and_emissive_stability() {
+    using namespace gsr;
+
+    // 1. partition_bsp_rt_geometry() must emit ALL opaque static world batches contiguously before
+    //    translucent static batches so BLAS Geometry 0 (OPAQUE) stays 1:1 with g_tri_surfaces[prim_id].
+    {
+        formats::BspWorldMesh mesh{};
+        formats::DecodedTexture wall_tex{};  wall_tex.name = "c1a0_wall";
+        formats::DecodedTexture glass_tex{}; glass_tex.name = "glass_blue";
+        formats::DecodedTexture sky_tex{};   sky_tex.name = "sky";
+        mesh.textures = {wall_tex, glass_tex, sky_tex};
+
+        mesh.vertices.resize(15u);
+        for (std::size_t i = 0u; i < 15u; ++i) {
+            mesh.vertices[i].pos[0] = static_cast<f32>((i % 3u) * 32u);
+            mesh.vertices[i].pos[1] = static_cast<f32>((i / 3u) * 32u);
+            mesh.vertices[i].pos[2] = 0.0f;
+            mesh.vertices[i].normal[1] = 1.0f;
+        }
+        mesh.indices = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
+        // Intentionally interleave translucent (blend_mode=2) and opaque (blend_mode=0) batches
+        mesh.batches = {
+            formats::BspDrawBatch{1u, 0u,  3u, false, false, 2u, 0.4f, {}, 0u}, // translucent #0
+            formats::BspDrawBatch{0u, 3u,  3u, false, false, 0u, 1.0f, {}, 0u}, // opaque #0
+            formats::BspDrawBatch{2u, 6u,  3u, false, true,  0u, 1.0f, {}, 0u}, // sky (excluded)
+            formats::BspDrawBatch{1u, 9u,  3u, false, false, 2u, 0.5f, {}, 0u}, // translucent #1
+            formats::BspDrawBatch{0u, 12u, 3u, false, false, 0u, 1.0f, {}, 0u}, // opaque #1
+        };
+
+        const auto part = formats::partition_bsp_rt_geometry(mesh);
+        expect(part.static_world_batches.size() == 4u && part.static_world_indices.size() == 12u,
+               "RT Regression: partition_bsp_rt_geometry keeps all non-sky static batches");
+        bool seen_translucent = false;
+        bool contiguous_ok = true;
+        u32 expected_first = 0u;
+        for (const auto& b : part.static_world_batches) {
+            if (b.first_index != expected_first) {
+                contiguous_ok = false;
+            }
+            expected_first += b.index_count;
+            if (b.blend_mode != 0u) {
+                seen_translucent = true;
+            } else if (seen_translucent) {
+                contiguous_ok = false;
+            }
+        }
+        expect(contiguous_ok && part.static_world_batches[0].blend_mode == 0u &&
+               part.static_world_batches[1].blend_mode == 0u &&
+               part.static_world_batches[2].blend_mode != 0u &&
+               part.static_world_batches[3].blend_mode != 0u,
+               "RT Regression: Static opaque batches are partitioned contiguously before translucent batches");
+    }
+
+    // 2. extract_bsp_rt_lighting(): aperture offset >= 8u along emitter normal, explicit light dedup,
+    //    and static func_wall fixture extraction while skipping movable func_door submodels.
+    {
+        formats::BspWorldMesh mesh{};
+        formats::DecodedTexture light_tex{}; light_tex.name = "~light3a";
+        mesh.textures = {light_tex};
+
+        auto add_panel = [&](f32 cx, f32 cy, f32 cz, u32 submodel_idx) {
+            const u32 base = static_cast<u32>(mesh.vertices.size());
+            mesh.vertices.resize(base + 3u);
+            auto sv = [&](u32 idx, f32 x, f32 y, f32 z) {
+                mesh.vertices[idx].pos[0] = x;
+                mesh.vertices[idx].pos[1] = y;
+                mesh.vertices[idx].pos[2] = z;
+                mesh.vertices[idx].normal[0] = 0.0f;
+                mesh.vertices[idx].normal[1] = -1.0f;
+                mesh.vertices[idx].normal[2] = 0.0f;
+            };
+            sv(base + 0u, cx,        cy, cz);
+            sv(base + 1u, cx + 32.0f, cy, cz);
+            sv(base + 2u, cx,        cy, cz + 32.0f);
+            const u32 first_idx = static_cast<u32>(mesh.indices.size());
+            mesh.indices.push_back(base + 0u);
+            mesh.indices.push_back(base + 1u);
+            mesh.indices.push_back(base + 2u);
+            mesh.batches.push_back(formats::BspDrawBatch{0u, first_idx, 3u, false, false, 0u, 1.0f, {}, submodel_idx});
+        };
+
+        // Panel A (worldspawn, isolated): x=0, y=128, z=0
+        add_panel(0.0f, 128.0f, 0.0f, 0u);
+        // Panel B (worldspawn, collocated with explicit BSP light): x=400, y=128, z=0
+        add_panel(400.0f, 128.0f, 0.0f, 0u);
+        // Panel C (func_wall hanging fixture *1): x=800, y=128, z=0
+        add_panel(800.0f, 128.0f, 0.0f, 1u);
+        // Panel D (movable func_door *2): x=1200, y=128, z=0 -> must be skipped
+        add_panel(1200.0f, 128.0f, 0.0f, 2u);
+
+        // Note: GoldSrc (408, -10, 112) converts via goldsrc_to_yup(x,z,-y) -> Y-up (408, 112, 10)
+        mesh.entities = {
+            formats::BspEntityData{"light", {{"origin", "408 -10 112"}, {"_light", "255 245 220 260"}}},
+            formats::BspEntityData{"func_wall", {{"model", "*1"}}},
+            formats::BspEntityData{"func_door", {{"model", "*2"}}},
+        };
+
+        std::vector<formats::PbrMaterialProfile> mats{
+            formats::classify_goldsrc_pbr_material({"~light3a", 'C'})
+        };
+        const auto lit = formats::extract_bsp_rt_lighting(mesh, mats, 64u);
+
+        f32 isolated_intensity = -1.0f;
+        f32 collocated_intensity = -1.0f;
+        bool isolated_offset_ok = false;
+        bool found_func_wall = false;
+        bool found_func_door = false;
+        for (const auto& l : lit.lights) {
+            if (l.kind != formats::ExtractedLightKind::AreaEmissive) {
+                continue;
+            }
+            if (l.position_yup.x < 200.0f) {
+                isolated_intensity = l.intensity;
+                isolated_offset_ok = (l.position_yup.y <= 128.0f - 8.0f);
+            } else if (l.position_yup.x < 600.0f) {
+                collocated_intensity = l.intensity;
+            } else if (l.position_yup.x < 1000.0f) {
+                found_func_wall = (l.position_yup.y <= 128.0f - 8.0f);
+            } else {
+                found_func_door = true;
+            }
+        }
+
+        expect(isolated_offset_ok && isolated_intensity > 0.0f,
+               "RT Regression: AreaEmissive clears recessed bezels via >= 8u aperture offset along emitter normal");
+        expect(collocated_intensity > 0.0f && collocated_intensity < isolated_intensity * 0.7f,
+               "RT Regression: AreaEmissive near an explicit BSP light is attenuated to prevent 2x overlighting");
+        expect(found_func_wall && !found_func_door,
+               "RT Regression: Static func_wall light fixtures cast RT light while movable func_door submodels stay excluded");
+    }
+}
+
 } // namespace
 
 void run_rt_foundation_tests() {
@@ -838,4 +970,5 @@ void run_rt_foundation_tests() {
     test_rt_pr2_scene_lights_materials_and_motion();
     test_rt_pr3_4_5_options_ui_and_hardware_pipeline();
     test_zip_vfs_and_hd_texture_pack_overrides();
+    test_rt_blas_partition_and_emissive_stability();
 }

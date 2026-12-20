@@ -246,10 +246,10 @@ float3 perturb_micro_normal(
     float hD = calc_luma(g_diffuse.SampleGrad(g_diffuse_sampler, uv - float2(0.0, step_uv.y), duv_dx, duv_dy).rgb);
     float hU = calc_luma(g_diffuse.SampleGrad(g_diffuse_sampler, uv + float2(0.0, step_uv.y), duv_dx, duv_dy).rgb);
 
-    // Texture-driven micro-roughness modulation: crevices roughen (+0.08), raised highlights polish (-0.05)
+    // Texture-driven micro-roughness modulation: dark crevices/grout roughen (+0.12), raised polished surfaces shine (-0.07)
     float avg_neighbor = 0.25 * (hL + hR + hD + hU);
-    float cavity = clamp((center_luma - avg_neighbor) * 4.0, -1.0, 1.0) * mip_fade;
-    out_micro_r = (cavity < 0.0) ? (-cavity * 0.08) : (-cavity * 0.05);
+    float cavity = clamp((center_luma - avg_neighbor) * 4.2, -1.0, 1.0) * mip_fade;
+    out_micro_r = (cavity < 0.0) ? (-cavity * 0.12) : (-cavity * 0.07);
 
     float det = duv_dx.x * duv_dy.y - duv_dx.y * duv_dy.x;
     if (abs(det) < 1e-8) {

@@ -68,8 +68,8 @@ static const uint kRtFlagHasSun       = 1u << 8u;
 // Maximum frame lights (matches gsr::rhi::kRtMaxFrameLights)
 static const uint kRtMaxLights = 512u;
 
-// Calibrated GoldSrc unit reference distance for natural indoor falloff without white clipping
-static const float kGoldSrcLightRefDistSq = 9600.0;
+// Calibrated GoldSrc unit reference distance with soft area knee (4096) for rich rooms & zero near-lamp white clipping
+static const float kGoldSrcLightRefDistSq = 18500.0;
 
 // Exact 64-byte match with gsr::rhi::RtMaterialData
 struct RtMaterialData {
@@ -632,13 +632,10 @@ bool trace_shadow_ray(float3 origin, float3 dir, float t_min, float t_max) {
     ray.TMin      = t_min;
     ray.TMax      = t_max;
 
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER> q;
+    // Hardware-skip NON_OPAQUE translucent glass/water so sunlight & room lights stream through windows!
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER | RAY_FLAG_CULL_NON_OPAQUE> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_NONE, 0xFFu, ray);
-    while (q.Proceed()) {
-        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
-            q.CommitNonOpaqueTriangleHit();
-        }
-    }
+    q.Proceed();
     return (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT);
 }
 
@@ -649,7 +646,27 @@ float trace_ao_ray(float3 origin, float3 dir, float t_min, float t_max) {
     ray.TMin      = t_min;
     ray.TMax      = t_max;
 
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER> q;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER | RAY_FLAG_CULL_NON_OPAQUE> q;
+    q.TraceRayInline(g_tlas, RAY_FLAG_NONE, 0xFFu, ray);
+    q.Proceed();
+    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+        return q.CommittedRayT();
+    }
+    return -1.0;
+}
+
+bool trace_translucent_pane(float3 origin, float3 dir, float t_min, float t_max, out float out_t) {
+    out_t = -1.0;
+    if (t_max <= t_min) {
+        return false;
+    }
+    RayDesc ray;
+    ray.Origin    = origin;
+    ray.Direction = dir;
+    ray.TMin      = t_min;
+    ray.TMax      = t_max;
+
+    RayQuery<RAY_FLAG_CULL_OPAQUE> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_NONE, 0xFFu, ray);
     while (q.Proceed()) {
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
@@ -657,9 +674,10 @@ float trace_ao_ray(float3 origin, float3 dir, float t_min, float t_max) {
         }
     }
     if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-        return q.CommittedRayT();
+        out_t = q.CommittedRayT();
+        return true;
     }
-    return -1.0;
+    return false;
 }
 
 struct HitSurface {
@@ -702,13 +720,9 @@ HitSurface trace_closest_hit(float3 origin, float3 dir, float t_min, float t_max
     ray.TMin      = t_min;
     ray.TMax      = t_max;
 
-    RayQuery<RAY_FLAG_NONE> q;
+    RayQuery<RAY_FLAG_CULL_NON_OPAQUE> q;
     q.TraceRayInline(g_tlas, RAY_FLAG_NONE, 0xFFu, ray);
-    while (q.Proceed()) {
-        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
-            q.CommitNonOpaqueTriangleHit();
-        }
-    }
+    q.Proceed();
 
     if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
         return hs;
@@ -719,8 +733,10 @@ HitSurface trace_closest_hit(float3 origin, float3 dir, float t_min, float t_max
     hs.world_pos = origin + dir * hs.t;
 
     uint inst_id = q.CommittedInstanceID();
+    uint geom_id = q.CommittedGeometryIndex();
     uint prim_id = q.CommittedPrimitiveIndex();
-    bool has_tri_surface = (inst_id == 0u && prim_id < g_pass_param);
+    // Static opaque worldspawn is merged into Geometry 0 -> 1:1 exact prim_id in g_tri_surfaces!
+    bool has_tri_surface = (inst_id == 0u && geom_id == 0u && prim_id < g_pass_param);
 
     // 1. Resolve true per-triangle surface attributes from g_tri_surfaces (t14)
     uint mat_idx = inst_id;
@@ -885,7 +901,8 @@ LightEval eval_light_unshadowed(RtLightData lt, float3 world_pos, float3 normal,
     window *= window;
 
     float eff_radius = max(lt.radius, 10.0);
-    float atten = window * kGoldSrcLightRefDistSq / (dist_sq + eff_radius * eff_radius + 1024.0);
+    // Soft area-light near-field knee (4096 = 64u^2) keeps mid-room bright without blowing out ceilings right beside lamps
+    float atten = window * kGoldSrcLightRefDistSq / (dist_sq + eff_radius * eff_radius + 4096.0);
 
     if (lt.light_type == kRtLightSpot || lt.light_type == kRtLightFlashlightSpot) {
         float3 spot_dir = safe_normalize(lt.direction_yup, float3(0.0, -1.0, 0.0));
@@ -897,10 +914,12 @@ LightEval eval_light_unshadowed(RtLightData lt, float3 world_pos, float3 normal,
         atten *= cone;
     } else if (lt.light_type == kRtLightAreaEmissive) {
         float3 emit_n = safe_normalize(lt.direction_yup, float3(0.0, -1.0, 0.0));
-        float emit_cos = dot(-L, emit_n);
-        if (emit_cos <= 1e-4) {
+        float raw_cos = dot(-L, emit_n);
+        if (raw_cos <= -0.08) {
             return ev;
         }
+        // Soft frosted-glass sconce wrap so wall/ceiling trims beside fixtures receive smooth natural light
+        float emit_cos = saturate(raw_cos * 0.85 + 0.15);
         atten *= emit_cos;
     }
 
@@ -930,40 +949,57 @@ bool is_light_occluded(RtLightData lt, LightEval ev, float3 shadow_origin, float
 
     if (lt.light_type == kRtLightDirectionalSun) {
         // Crisp-near / soft-far SEUS-PTGI solar disk angular radius
-        float ang_r = (lt.radius > 1e-4) ? lt.radius : 0.026;
+        float ang_r = (lt.radius > 1e-4) ? lt.radius : 0.024;
         shadow_dir  = sample_cone_direction(jitter_u, ev.dir_to_light, ang_r);
         shadow_tmax = ev.dist;
-    } else {
-        // Soft area disk shadow jitter + anti-self-occlusion fixture clearance
-        float clearance = max(lt.radius * 1.85, 22.0);
-        float src_r     = clamp(lt.radius, 6.0, 24.0);
-        src_r           = min(src_r, ev.dist * 0.35);
+    } else if (lt.light_type == kRtLightAreaEmissive) {
+        // Compact aperture-mouth disk jitter + proportional clearance (zero hard circles, zero recessed-bezel self-occlusion!)
+        float3 emit_n    = safe_normalize(lt.direction_yup, -ev.dir_to_light);
+        float  src_r     = min(clamp(lt.radius * 0.30, 1.5, 5.5), ev.dist * 0.08);
 
-        float3 sample_pos = lt.position_yup;
+        float3 sample_pos = lt.position_yup + emit_n * 3.0;
         if (src_r > 0.25) {
             float2 d = sample_disk_concentric(jitter_u) * src_r;
-            float3 axis = (lt.light_type == kRtLightAreaEmissive)
-                ? safe_normalize(lt.direction_yup, -ev.dir_to_light)
-                : ev.dir_to_light;
             float3 t, b;
-            build_onb(axis, t, b);
+            build_onb(emit_n, t, b);
             sample_pos += t * d.x + b * d.y;
         }
 
         float3 to_sample = sample_pos - shadow_origin;
         float d_len = length(to_sample);
-        if (d_len <= clearance + 1.5) {
+        if (d_len <= 2.5) {
             return false;
         }
+        float clearance = min(d_len * 0.24, 18.0);
         shadow_dir  = to_sample / d_len;
-        shadow_tmax = max(d_len - clearance, 1.5);
+        shadow_tmax = max(d_len - clearance, 0.5);
+    } else {
+        // Soft area disk shadow jitter for point/spot/dynamic lights with smooth proportional fixture clearance
+        float src_r = min(clamp(lt.radius * 0.40, 2.0, 7.5), ev.dist * 0.12);
+
+        float3 sample_pos = lt.position_yup;
+        if (src_r > 0.25) {
+            float2 d = sample_disk_concentric(jitter_u) * src_r;
+            float3 t, b;
+            build_onb(ev.dir_to_light, t, b);
+            sample_pos += t * d.x + b * d.y;
+        }
+
+        float3 to_sample = sample_pos - shadow_origin;
+        float d_len = length(to_sample);
+        if (d_len <= 2.5) {
+            return false;
+        }
+        float clearance = min(d_len * 0.18, max(lt.radius * 0.85, 10.0));
+        shadow_dir  = to_sample / d_len;
+        shadow_tmax = max(d_len - clearance, 0.5);
     }
 
     return trace_shadow_ray(shadow_origin, shadow_dir, 0.05, shadow_tmax);
 }
 
 // ----------------------------------------------------------------------------
-// Secondary Hit-Point Shading (Multi-Bounce Colored GI & RT Reflections)
+// Secondary Hit-Point Shading (Shadowed Colored GI & Crisp RT Reflections)
 // ----------------------------------------------------------------------------
 
 float3 shade_secondary_hit(
@@ -971,34 +1007,36 @@ float3 shade_secondary_hit(
     uint       light_count,
     float      max_ray_dist,
     inout uint rng,
-    bool       hybrid_mode
+    bool       hybrid_mode,
+    bool       is_specular_ray
 ) {
     // In Hybrid mode, on-screen hits directly reuse the pre-lit textured G-buffer radiance
     if (hybrid_mode && hs.has_screen_radiance) {
-        return clamp_firefly_rgb(hs.screen_radiance_lin + hs.emissive * 0.25, 28.0);
+        float em_w = is_specular_ray ? 0.50 : 0.08;
+        return clamp_firefly_rgb(hs.screen_radiance_lin + hs.emissive * em_w, 24.0);
     }
 
     float3 hit_n = hs.normal;
     float3 hit_origin = hs.world_pos + hit_n * max(1.25, hs.t * 0.0008);
 
-    // 2nd-bounce hemisphere sky + ground bounce (strictly neutral indoors when no sun)
-    float3 amb_base = max(g_sky_ambient_time.rgb, float3(0.03, 0.035, 0.042));
+    // 2nd-bounce hemisphere sky + ground bounce (neutral indoor floor when no sun)
+    float3 amb_base = max(g_sky_ambient_time.rgb, float3(0.028, 0.032, 0.038));
     float3 diffuse_irrad_over_pi;
     if (has_directional_sun()) {
         float3 sky_amb = eval_physical_sky(lerp(hit_n, float3(0.0, 1.0, 0.0), 0.35), false, false);
         float  sky_vis = saturate(hit_n.y * 0.5 + 0.5);
         float3 ground_bounce = amb_base * float3(0.45, 0.42, 0.38);
-        diffuse_irrad_over_pi = lerp(ground_bounce, sky_amb, sky_vis) * (hybrid_mode ? 0.50 : 0.65);
+        diffuse_irrad_over_pi = lerp(ground_bounce, sky_amb, sky_vis) * (hybrid_mode ? 0.45 : 0.56);
     } else {
-        diffuse_irrad_over_pi = amb_base * 0.45;
+        diffuse_irrad_over_pi = amb_base * 0.42;
     }
 
-    // Direct Sun contribution at secondary hit with 1 jittered shadow ray
+    // Direct Sun contribution at secondary hit with 1 shadow ray
     if (has_directional_sun()) {
         float3 sun_dir = safe_normalize(g_sun_dir_has_sun.xyz, float3(0.35, 0.85, 0.38));
         float ndl = dot(hit_n, sun_dir);
         if (ndl > 1e-3) {
-            float3 sun_ray_dir = sample_cone_direction(rng_next_float2(rng), sun_dir, 0.026);
+            float3 sun_ray_dir = sample_cone_direction(rng_next_float2(rng), sun_dir, 0.024);
             bool blocked = ((g_feature_flags & kRtFlagShadows) != 0u)
                 ? trace_shadow_ray(hit_origin, sun_ray_dir, 0.05, max_ray_dist)
                 : false;
@@ -1008,11 +1046,14 @@ float3 shade_secondary_hit(
         }
     }
 
-    // Deterministic distance-culled local light evaluation at secondary hit
-    // (eliminates 13x-29x random-stride firefly explosions while keeping 2-instruction sphere reject fast!)
+    // Shadowed Top-2 local light evaluation at secondary hit:
+    // eliminates multi-room wall light leaks while remaining fast and deterministic!
     if (light_count > 0u) {
-        uint max_bounce_lights = min(light_count, 256u);
-        for (uint i = 0u; i < max_bounce_lights; ++i) {
+        uint  sec_idx[2]   = { 0xFFFFFFFFu, 0xFFFFFFFFu };
+        float sec_score[2] = { 0.0, 0.0 };
+        uint  max_scan     = min(light_count, 256u);
+
+        for (uint i = 0u; i < max_scan; ++i) {
             RtLightData lt = g_lights[i];
             if (lt.light_type == kRtLightDirectionalSun || lt.intensity <= 1e-4) {
                 continue;
@@ -1026,16 +1067,49 @@ float3 shade_secondary_hit(
             if (d2 >= r_l * r_l || d2 < 1e-6) {
                 continue;
             }
-
             LightEval ev = eval_light_unshadowed(lt, hs.world_pos, hit_n, max_ray_dist);
             if (!ev.valid) {
                 continue;
             }
-            float3 l_contrib = ev.radiance * (ev.ndotl * kInvPi);
-            if (lt.light_type == kRtLightDynamicPoint) {
-                l_contrib *= float3(1.22, 1.06, 0.88);
+            float sc = luminance_rgb(ev.radiance) * ev.ndotl;
+            if (sc > sec_score[0]) {
+                sec_score[1] = sec_score[0]; sec_idx[1] = sec_idx[0];
+                sec_score[0] = sc;           sec_idx[0] = i;
+            } else if (sc > sec_score[1]) {
+                sec_score[1] = sc;           sec_idx[1] = i;
             }
-            diffuse_irrad_over_pi += clamp_firefly_rgb(l_contrib, 8.0);
+        }
+
+        [unroll]
+        for (uint k = 0u; k < 2u; ++k) {
+            if (sec_idx[k] == 0xFFFFFFFFu) {
+                continue;
+            }
+            RtLightData lt = g_lights[sec_idx[k]];
+            LightEval ev = eval_light_unshadowed(lt, hs.world_pos, hit_n, max_ray_dist);
+            if (!ev.valid) {
+                continue;
+            }
+            // Trace true hardware visibility ray at secondary hit (zero light leaking through walls!)
+            float3 tgt_pos  = (lt.light_type == kRtLightAreaEmissive)
+                ? (lt.position_yup + safe_normalize(lt.direction_yup, -ev.dir_to_light) * 3.0)
+                : lt.position_yup;
+            float3 to_tgt   = tgt_pos - hit_origin;
+            float  d_tgt    = length(to_tgt);
+            bool   occluded = false;
+            if ((g_feature_flags & kRtFlagShadows) != 0u && d_tgt > 2.5) {
+                float clearance = (lt.light_type == kRtLightAreaEmissive)
+                    ? min(d_tgt * 0.24, 18.0)
+                    : min(d_tgt * 0.18, max(lt.radius * 0.85, 10.0));
+                occluded = trace_shadow_ray(hit_origin, to_tgt / d_tgt, 0.05, max(d_tgt - clearance, 0.5));
+            }
+            if (!occluded) {
+                float3 l_contrib = ev.radiance * (ev.ndotl * kInvPi);
+                if (lt.light_type == kRtLightDynamicPoint) {
+                    l_contrib *= float3(1.22, 1.06, 0.88);
+                }
+                diffuse_irrad_over_pi += clamp_firefly_rgb(l_contrib, 8.0);
+            }
         }
     }
 
@@ -1047,8 +1121,12 @@ float3 shade_secondary_hit(
     }
 
     float3 diffuse_albedo = hit_albedo * (1.0 - hs.metallic);
-    float3 lit = hs.emissive + diffuse_albedo * diffuse_irrad_over_pi;
-    return clamp_firefly_rgb(lit, 32.0);
+    // NEE energy conservation: emissive fixtures are already explicitly sampled via AreaEmissive
+    // direct lighting; diffuse GI keeps only 6% emissive glow (kills 16x firefly noise & 2x washout),
+    // while specular reflection rays keep 100% emissive so lamps reflect crisply in glossy floors/glass!
+    float3 emit_term = is_specular_ray ? hs.emissive : (hs.emissive * 0.06);
+    float3 lit = emit_term + diffuse_albedo * diffuse_irrad_over_pi;
+    return clamp_firefly_rgb(lit, is_specular_ray ? 28.0 : 12.0);
 }
 
 // ----------------------------------------------------------------------------
@@ -1197,7 +1275,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
             float3 view_dir = reconstruct_view_ray_dir(px);
             float3 phys_sky = eval_physical_sky(view_dir, true, true);
             float3 classic_lin = classic_hdr * inv_pre_exp;
-            float  blend_w = has_directional_sun() ? 0.86 : 0.68;
+            float  blend_w = has_directional_sun() ? 0.97 : 0.72;
             sky_out = lerp(classic_lin, phys_sky, blend_w) * pre_exposure;
         }
         if (is_sky && g_rt_mode >= 1u && (g_feature_flags & kRtFlagHasTlas) != 0u) {
@@ -1245,10 +1323,10 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float3 ray_origin    = world_pos + N * ray_bias;
     float3 shadow_origin = world_pos + N * max(1.25, ray_bias);
 
-    float ao_radius    = 46.0;
+    float ao_radius    = 50.0;
     float ao_strength  = 1.0;
-    float gi_intensity = 1.28;
-    float refl_max_r   = 0.62;
+    float gi_intensity = 1.15;
+    float refl_max_r   = 0.60;
 
     uint rng = rng_init(px, g_frame_counter, 0u);
 
@@ -1259,7 +1337,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float  refl_mask   = 0.0;
 
     // ========================================================================
-    // 1. Short-Range 2-SPP Stratified Cosine-Weighted RTAO (Low-Variance Contact Curve)
+    // 1. Short-Range 2-SPP Stratified Cosine-Weighted RTAO (Crisp Contact Depth)
     // ========================================================================
     if ((g_feature_flags & kRtFlagAo) != 0u) {
         float occ_sum = 0.0;
@@ -1274,11 +1352,11 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 occ_sum += (1.0 - smoothstep(0.0, ao_radius, hit_t));
             }
         }
-        rtao = pow(saturate(1.0 - (occ_sum / float(kAoSamples)) * ao_strength), 1.15);
+        rtao = pow(saturate(1.0 - (occ_sum / float(kAoSamples)) * ao_strength), 1.35);
     }
 
     // ========================================================================
-    // 2. Direct Lighting + Deterministic Top-3 Strongest Static Lights (Mode 2)
+    // 2. Direct Lighting + Visibility-Aware Top-8 -> 4 Shadowed Static Lights (Mode 2)
     // ========================================================================
     if (g_rt_mode == 1u) {
         // Hybrid mode: strictly dynamic lights only (preserves baked BSP lightmaps)
@@ -1314,19 +1392,25 @@ void main(uint3 tid : SV_DispatchThreadID) {
             float3 gi_dir = sample_cosine_hemisphere(u_gi, N);
             HitSurface gi_hit = trace_closest_hit(ray_origin, gi_dir, 0.25, max_ray_dist, inv_pre_exp);
             float3 gi_rad = gi_hit.hit
-                ? shade_secondary_hit(gi_hit, light_count, max_ray_dist, rng, true)
+                ? shade_secondary_hit(gi_hit, light_count, max_ray_dist, rng, true, false)
                 : eval_physical_sky(gi_dir, false, false);
-            diffuse_rt += gi_rad * (0.20 * lerp(0.5, 1.0, rtao));
+            diffuse_rt += gi_rad * (0.18 * lerp(0.45, 1.0, rtao));
         }
     } else if (g_rt_mode == 2u) {
         bool evaluated_sun_in_list = false;
 
-        // Deterministic Top-3 brightest static local lights + gentle residual fill
-        uint   top_idx[3]    = { 0u, 0u, 0u };
-        float  top_score[3]  = { -1.0, -1.0, -1.0 };
-        float3 top_diff[3]   = { float3(0.0, 0.0, 0.0), float3(0.0, 0.0, 0.0), float3(0.0, 0.0, 0.0) };
-        uint   top_cnt       = 0u;
-        float3 residual_fill = float3(0.0, 0.0, 0.0);
+        // Maintain deterministic Top-8 static local light candidates, then trace shadow rays in
+        // descending score order until 4 VISIBLE unoccluded lights are shaded (prevents behind-wall
+        // lights from stealing slots & popping walls on/off as the player moves; zero residual leak!)
+        static const uint kMaxLightCands = 8u;
+        uint  top_idx[kMaxLightCands];
+        float top_score[kMaxLightCands];
+        [unroll]
+        for (uint c_i = 0u; c_i < kMaxLightCands; ++c_i) {
+            top_idx[c_i]   = 0xFFFFFFFFu;
+            top_score[c_i] = -1.0;
+        }
+        uint top_cnt = 0u;
 
         for (uint i = 0u; i < light_count; ++i) {
             RtLightData lt = g_lights[i];
@@ -1356,32 +1440,20 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 continue;
             }
 
-            float  score      = luminance_rgb(ev.radiance) * ev.ndotl;
-            float3 light_diff = ev.radiance * (ev.ndotl * kInvPi);
-
-            if (score > top_score[0]) {
-                if (top_cnt == 3u) {
-                    residual_fill += top_diff[2];
+            float score = luminance_rgb(ev.radiance) * ev.ndotl;
+            if (score > top_score[kMaxLightCands - 1u]) {
+                uint ins = kMaxLightCands - 1u;
+                [unroll]
+                for (uint m = kMaxLightCands - 1u; m > 0u; --m) {
+                    if (score > top_score[m - 1u]) {
+                        top_score[m] = top_score[m - 1u];
+                        top_idx[m]   = top_idx[m - 1u];
+                        ins = m - 1u;
+                    }
                 }
-                top_score[2] = top_score[1]; top_idx[2] = top_idx[1]; top_diff[2] = top_diff[1];
-                top_score[1] = top_score[0]; top_idx[1] = top_idx[0]; top_diff[1] = top_diff[0];
-                top_score[0] = score;        top_idx[0] = i;          top_diff[0] = light_diff;
-                top_cnt = min(top_cnt + 1u, 3u);
-            } else if (score > top_score[1]) {
-                if (top_cnt == 3u) {
-                    residual_fill += top_diff[2];
-                }
-                top_score[2] = top_score[1]; top_idx[2] = top_idx[1]; top_diff[2] = top_diff[1];
-                top_score[1] = score;        top_idx[1] = i;          top_diff[1] = light_diff;
-                top_cnt = min(top_cnt + 1u, 3u);
-            } else if (score > top_score[2]) {
-                if (top_cnt == 3u) {
-                    residual_fill += top_diff[2];
-                }
-                top_score[2] = score;        top_idx[2] = i;          top_diff[2] = light_diff;
-                top_cnt = min(top_cnt + 1u, 3u);
-            } else {
-                residual_fill += light_diff;
+                top_score[ins] = score;
+                top_idx[ins]   = i;
+                top_cnt        = min(top_cnt + 1u, kMaxLightCands);
             }
         }
 
@@ -1389,7 +1461,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
         if (!evaluated_sun_in_list && has_directional_sun() && luminance_rgb(g_sun_color_pre_exp.rgb) > 1e-5) {
             RtLightData sun_lt;
             sun_lt.position_yup     = float3(0.0, 0.0, 0.0);
-            sun_lt.radius           = 0.026;
+            sun_lt.radius           = 0.024;
             sun_lt.direction_yup    = safe_normalize(g_sun_dir_has_sun.xyz, float3(0.35, 0.85, 0.38));
             sun_lt.range            = 0.0;
             sun_lt.color_linear     = sanitize_rgb(g_sun_color_pre_exp.rgb);
@@ -1409,56 +1481,44 @@ void main(uint3 tid : SV_DispatchThreadID) {
             }
         }
 
-        // Trace deterministic soft area shadows for ALL top_cnt (up to 3) strongest lights
-        if (top_cnt > 0u) {
-            float3 top_shadowed_diff = float3(0.0, 0.0, 0.0);
-            for (uint k = 0u; k < top_cnt; ++k) {
-                RtLightData lt = g_lights[top_idx[k]];
-                LightEval ev = eval_light_unshadowed(lt, world_pos, N_shade, max_ray_dist);
-                if (ev.valid) {
-                    float2 j_u = blue_noise_2d(px, g_frame_counter, 5u + k);
-                    if (!is_light_occluded(lt, ev, shadow_origin, j_u)) {
-                        float3 d_term = ev.radiance * (ev.ndotl * kInvPi);
-                        top_shadowed_diff += d_term;
-                        diffuse_rt        += d_term;
-                        specular_rt       += eval_ggx_direct_specular(N_shade, V, ev.dir_to_light, roughness, spec_f0) * ev.radiance;
+        // Trace deterministic soft area shadows until 4 VISIBLE unoccluded lights are accumulated
+        uint visible_lit = 0u;
+        for (uint k = 0u; k < top_cnt; ++k) {
+            uint li = top_idx[k];
+            if (li == 0xFFFFFFFFu) {
+                break;
+            }
+            RtLightData lt = g_lights[li];
+            LightEval ev = eval_light_unshadowed(lt, world_pos, N_shade, max_ray_dist);
+            if (ev.valid) {
+                float2 j_u = blue_noise_2d(px, g_frame_counter, 5u + (k & 3u));
+                if (!is_light_occluded(lt, ev, shadow_origin, j_u)) {
+                    diffuse_rt  += ev.radiance * (ev.ndotl * kInvPi);
+                    specular_rt += eval_ggx_direct_specular(N_shade, V, ev.dir_to_light, roughness, spec_f0) * ev.radiance;
+                    ++visible_lit;
+                    if (visible_lit >= 4u) {
+                        break;
                     }
                 }
-            }
-
-            // Tightly capped unshadowed residual fill from 4th+ dim lights (max 0.06 * total_top)
-            float res_luma = luminance_rgb(residual_fill);
-            if (res_luma > 1e-6) {
-                float max_res = 0.06 * luminance_rgb(top_shadowed_diff);
-                if (res_luma > max_res) {
-                    residual_fill *= (max_res / res_luma);
-                }
-                diffuse_rt += residual_fill;
             }
         }
 
         // ====================================================================
-        // 3. 1-SPP Multi-Bounce Cosine-Weighted Diffuse GI (Blue-Noise Rotated)
+        // 3. 1-SPP Shadowed Colored Diffuse GI (Energy-Conserving Bounce)
         // ====================================================================
         if ((g_feature_flags & kRtFlagGi) != 0u) {
-            float3 gi_accum = float3(0.0, 0.0, 0.0);
-            static const uint kGiSamples = 1u;
-            [unroll]
-            for (uint gs = 0u; gs < kGiSamples; ++gs) {
-                float2 u_gi   = blue_noise_2d(px, g_frame_counter, 8u + gs);
-                float3 gi_dir = sample_cosine_hemisphere(u_gi, N);
-                HitSurface gi_hit = trace_closest_hit(ray_origin, gi_dir, 0.25, max_ray_dist, inv_pre_exp);
+            float2 u_gi   = blue_noise_2d(px, g_frame_counter, 8u);
+            float3 gi_dir = sample_cosine_hemisphere(u_gi, N);
+            HitSurface gi_hit = trace_closest_hit(ray_origin, gi_dir, 0.25, max_ray_dist, inv_pre_exp);
 
-                float3 gi_rad = gi_hit.hit
-                    ? shade_secondary_hit(gi_hit, light_count, max_ray_dist, rng, false)
-                    : eval_physical_sky(gi_dir, false, false);
-                gi_accum += gi_rad;
-            }
-            diffuse_rt += (gi_accum * (1.0 / float(kGiSamples))) * (gi_intensity * lerp(0.45, 1.0, rtao));
-            // Subtle AO-modulated multi-bounce fill so shadowed indoor corners and night maps stay readable
-            diffuse_rt += max(g_sky_ambient_time.rgb, float3(0.055, 0.058, 0.065)) * (0.45 * rtao);
+            float3 gi_rad = gi_hit.hit
+                ? shade_secondary_hit(gi_hit, light_count, max_ray_dist, rng, false, false)
+                : eval_physical_sky(gi_dir, false, false);
+            diffuse_rt += gi_rad * (gi_intensity * lerp(0.42, 1.0, rtao));
+            // Subtle RTAO-sculpted indoor multi-bounce floor so dim rooms stay readable while corners stay deep
+            diffuse_rt += max(g_sky_ambient_time.rgb, float3(0.032, 0.036, 0.042)) * (0.50 * rtao);
         } else {
-            diffuse_rt += max(g_sky_ambient_time.rgb, float3(0.055, 0.058, 0.065)) * rtao;
+            diffuse_rt += max(g_sky_ambient_time.rgb, float3(0.040, 0.044, 0.050)) * (0.85 * rtao);
         }
     }
 
@@ -1498,7 +1558,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
                     float3 refl_rad;
                     if (refl_hit.hit) {
                         spec_hit_t = refl_hit.t;
-                        refl_rad   = shade_secondary_hit(refl_hit, light_count, max_ray_dist, rng, (g_rt_mode == 1u));
+                        refl_rad   = shade_secondary_hit(refl_hit, light_count, max_ray_dist, rng, (g_rt_mode == 1u), true);
                     } else {
                         spec_hit_t = min(max_ray_dist, 4096.0);
                         refl_rad   = eval_physical_sky(refl_dir, true, true);
@@ -1510,6 +1570,46 @@ void main(uint3 tid : SV_DispatchThreadID) {
             specular_rt += env_fallback * F_view * (1.0 - roughness) * env_boost * rtao * (1.0 - rough_fade);
         } else {
             specular_rt += env_fallback * F_view * (1.0 - roughness) * env_boost * rtao;
+        }
+
+        // Translucent architectural glass pane RT reflection (keeps opaque G-buffer behind glass intact!)
+        if (transp > 0.08 && !is_water) {
+            float glass_t = -1.0;
+            float max_glass_t = max(length(view_vec) - 0.5, 1.0);
+            if (trace_translucent_pane(g_camera_pos_near.xyz, view_dir, 1.0, max_glass_t, glass_t)) {
+                float3 glass_pos = g_camera_pos_near.xyz + view_dir * glass_t;
+                // Reconstruct exact 3D glass plane normal via 2 adjacent screen-pixel non-opaque rays
+                uint2 px_r = uint2(min(px.x + 1u, g_render_width - 1u), px.y);
+                uint2 px_u = uint2(px.x, min(px.y + 1u, g_render_height - 1u));
+                float3 dir_r = reconstruct_view_ray_dir(px_r);
+                float3 dir_u = reconstruct_view_ray_dir(px_u);
+                float  tr = -1.0, tu = -1.0;
+                float3 glass_n = -view_dir;
+                if (trace_translucent_pane(g_camera_pos_near.xyz, dir_r, 1.0, max_glass_t + 32.0, tr) &&
+                    trace_translucent_pane(g_camera_pos_near.xyz, dir_u, 1.0, max_glass_t + 32.0, tu)) {
+                    float3 pr = g_camera_pos_near.xyz + dir_r * tr;
+                    float3 pu = g_camera_pos_near.xyz + dir_u * tu;
+                    glass_n = safe_normalize(cross(pr - glass_pos, pu - glass_pos), -view_dir);
+                    if (dot(glass_n, -view_dir) < 0.0) {
+                        glass_n = -glass_n;
+                    }
+                }
+                float ndv_g   = saturate(dot(glass_n, -view_dir));
+                float3 F_gl   = fresnel_schlick(ndv_g, float3(0.055, 0.062, 0.068));
+                float3 g_rdir = reflect(view_dir, glass_n);
+                HitSurface g_hit = trace_closest_hit(glass_pos + glass_n * 0.65, g_rdir, 0.25, max_ray_dist, inv_pre_exp);
+                float3 g_rad = g_hit.hit
+                    ? shade_secondary_hit(g_hit, light_count, max_ray_dist, rng, (g_rt_mode == 1u), true)
+                    : eval_physical_sky(g_rdir, true, true);
+                // Subtle architectural glass tint on transmitted interior + crisp Fresnel reflection
+                float3 glass_tint = lerp(float3(1.0, 1.0, 1.0), float3(0.84, 0.94, 0.96), saturate(transp * 0.55));
+                diffuse_rt  *= glass_tint;
+                specular_rt  = specular_rt * (1.0 - F_gl) + clamp_firefly_rgb(g_rad * (F_gl * 1.15), 24.0);
+                if (g_hit.hit) {
+                    spec_hit_t = g_hit.t;
+                }
+                refl_mask = max(refl_mask, 0.85);
+            }
         }
     }
 

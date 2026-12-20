@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace gsr::formats {
 
@@ -271,45 +272,45 @@ PbrMaterialProfile classify_goldsrc_pbr_material(
         }
     } else if (is_computer_kw) {
         prof.material_class = PbrMaterialClass::Computer;
-        prof.roughness = 0.28f;
-        prof.metallic = 0.20f;
-        prof.f0_rgb = {0.055f, 0.058f, 0.062f};
+        prof.roughness = 0.22f;
+        prof.metallic = 0.22f;
+        prof.f0_rgb = {0.058f, 0.060f, 0.064f};
     } else {
         switch (input.material_char) {
             case kCharTexMetal:
                 prof.material_class = PbrMaterialClass::Metal;
-                prof.roughness = contains_any(low, {"rust", "old", "worn", "dirty"}) ? 0.44f : 0.34f;
-                prof.metallic = contains_any(low, {"rust", "worn"}) ? 0.72f : 0.80f;
+                prof.roughness = contains_any(low, {"rust", "old", "worn", "dirty"}) ? 0.44f : 0.24f;
+                prof.metallic = contains_any(low, {"rust", "worn"}) ? 0.70f : 0.86f;
                 prof.f0_rgb = contains_any(low, {"brass", "copper", "bronze", "gold"})
-                    ? Vec3{0.86f, 0.66f, 0.40f}
-                    : Vec3{0.70f, 0.72f, 0.76f};
+                    ? Vec3{0.88f, 0.68f, 0.42f}
+                    : Vec3{0.76f, 0.78f, 0.82f};
                 prof.surface_flags |= kPbrFlagMetal;
                 break;
             case kCharTexVent:
                 prof.material_class = PbrMaterialClass::Vent;
-                prof.roughness = 0.38f;
-                prof.metallic = 0.78f;
-                prof.f0_rgb = {0.64f, 0.66f, 0.70f};
+                prof.roughness = 0.32f;
+                prof.metallic = 0.80f;
+                prof.f0_rgb = {0.66f, 0.68f, 0.72f};
                 prof.surface_flags |= kPbrFlagMetal;
                 break;
             case kCharTexGrate:
                 prof.material_class = PbrMaterialClass::Grate;
-                prof.roughness = 0.42f;
-                prof.metallic = 0.76f;
-                prof.f0_rgb = {0.60f, 0.62f, 0.66f};
+                prof.roughness = 0.36f;
+                prof.metallic = 0.78f;
+                prof.f0_rgb = {0.62f, 0.64f, 0.68f};
                 prof.surface_flags |= kPbrFlagMetal;
                 break;
             case kCharTexTile:
                 prof.material_class = PbrMaterialClass::Tile;
-                prof.roughness = 0.34f;
+                prof.roughness = 0.22f;
                 prof.metallic = 0.02f;
-                prof.f0_rgb = {0.048f, 0.048f, 0.050f};
+                prof.f0_rgb = {0.052f, 0.052f, 0.055f};
                 break;
             case kCharTexComputer:
                 prof.material_class = PbrMaterialClass::Computer;
-                prof.roughness = 0.28f;
-                prof.metallic = 0.20f;
-                prof.f0_rgb = {0.055f, 0.058f, 0.062f};
+                prof.roughness = 0.22f;
+                prof.metallic = 0.22f;
+                prof.f0_rgb = {0.058f, 0.060f, 0.064f};
                 break;
             case kCharTexWood:
                 prof.material_class = PbrMaterialClass::Wood;
@@ -354,18 +355,18 @@ PbrMaterialProfile classify_goldsrc_pbr_material(
                                               "bronze", "alum", "plate", "girder", "beam", "barrel", "elev",
                                               "hatch", "locker", "bolt", "rivet", "hull", "silo", "track"})) {
                     prof.material_class = PbrMaterialClass::Metal;
-                    prof.roughness = contains_any(low, {"rust", "old", "worn", "dirty"}) ? 0.44f : 0.34f;
-                    prof.metallic = contains_any(low, {"rust", "worn"}) ? 0.72f : 0.80f;
+                    prof.roughness = contains_any(low, {"rust", "old", "worn", "dirty"}) ? 0.44f : 0.24f;
+                    prof.metallic = contains_any(low, {"rust", "worn"}) ? 0.70f : 0.86f;
                     prof.f0_rgb = contains_any(low, {"brass", "copper", "bronze", "gold"})
-                        ? Vec3{0.86f, 0.66f, 0.40f}
-                        : Vec3{0.70f, 0.72f, 0.76f};
+                        ? Vec3{0.88f, 0.68f, 0.42f}
+                        : Vec3{0.76f, 0.78f, 0.82f};
                     prof.surface_flags |= kPbrFlagMetal;
                 } else if (contains_any(low, {"tile", "ceramic", "mosaic", "porcelain", "bath", "check",
-                                              "marble", "granite", "terrazzo", "labfloor", "lab_flr", "linoleum"})) {
+                                              "marble", "granite", "terrazzo", "labfloor", "lab_flr", "labflr", "linoleum", "lino"})) {
                     prof.material_class = PbrMaterialClass::Tile;
-                    prof.roughness = 0.34f;
+                    prof.roughness = 0.22f;
                     prof.metallic = 0.02f;
-                    prof.f0_rgb = {0.048f, 0.048f, 0.050f};
+                    prof.f0_rgb = {0.052f, 0.052f, 0.055f};
                 } else if (contains_any(low, {"wood", "plank", "crate", "board", "timber", "desk", "bench", "shelf", "cabinet"})) {
                     prof.material_class = PbrMaterialClass::Wood;
                     prof.roughness = 0.62f;
@@ -396,13 +397,13 @@ PbrMaterialProfile classify_goldsrc_pbr_material(
                 } else if (contains_any(low, {"floor", "flr"})) {
                     prof.material_class = PbrMaterialClass::Concrete;
                     prof.metallic = 0.02f;
-                    prof.roughness = 0.36f;
+                    prof.roughness = 0.28f;
                     prof.f0_rgb = {0.048f, 0.048f, 0.050f};
                 } else {
                     prof.material_class = PbrMaterialClass::Concrete;
                     prof.metallic = 0.0f;
-                    prof.roughness = 0.74f;
-                    prof.f0_rgb = {0.042f, 0.042f, 0.042f};
+                    prof.roughness = 0.80f;
+                    prof.f0_rgb = {0.040f, 0.040f, 0.040f};
                 }
                 break;
             }
@@ -424,7 +425,7 @@ PbrMaterialProfile classify_goldsrc_pbr_material(
     if (rad_table != nullptr) {
         if (const auto* rad = rad_table->find(low)) {
             prof.emissive_rgb = rad->color_linear;
-            prof.emissive_strength = std::clamp(rad->strength * 2.1f, 0.35f, 6.0f);
+            prof.emissive_strength = std::clamp(rad->strength * 1.65f, 0.35f, 4.8f);
             prof.reactive_weight = std::max(prof.reactive_weight, 0.80f);
             prof.surface_flags |= kPbrFlagEmissive;
         }
@@ -658,15 +659,15 @@ ExtractedBspLighting extract_bsp_rt_lighting(
         ExtractedBspLight lt{};
         lt.position_yup = goldsrc_to_yup_vec(g_org);
         lt.color_linear = lin_rgb;
-        // Calibrated indoor intensity (~0.38x): natural realistic room illumination without blown-out white floors
-        lt.intensity = std::clamp((brightness / 100.0f) * (is_spot ? 1.00f : 0.88f), 0.14f, 24.0f);
+        // Physically calibrated indoor intensity & falloff: rich sculptural light pools with dramatic shadow depth
+        lt.intensity = std::clamp((brightness / 100.0f) * (is_spot ? 1.15f : 0.92f), 0.20f, 16.0f);
         lt.range = is_spot
-            ? std::clamp(180.0f + std::sqrt(brightness) * 28.0f, 300.0f, 820.0f)
-            : std::clamp(120.0f + std::sqrt(brightness) * 22.0f, 220.0f, 680.0f);
+            ? std::clamp(200.0f + std::sqrt(brightness) * 28.0f, 320.0f, 820.0f)
+            : std::clamp(150.0f + std::sqrt(brightness) * 24.0f, 260.0f, 680.0f);
         lt.radius = std::clamp(
-            (is_spot ? 9.5f : 11.5f) + std::sqrt(brightness) * 0.34f,
-            10.0f,
-            20.0f
+            (is_spot ? 6.0f : 7.5f) + std::sqrt(brightness) * 0.22f,
+            6.0f,
+            14.0f
         );
         lt.lightstyle_index = style;
 
@@ -749,8 +750,8 @@ ExtractedBspLighting extract_bsp_rt_lighting(
             sun.lightstyle_index = 0u;
             explicit_lights.push_back(sun);
         } else {
-            // Purely indoor facility: neutral dark-slate ambient (zero blue/purple tint)
-            out.sky_ambient_linear = {0.035f, 0.040f, 0.046f};
+            // Purely indoor facility: deep neutral slate floor so shadows stay rich and readable
+            out.sky_ambient_linear = {0.032f, 0.036f, 0.042f};
         }
     }
 
@@ -782,9 +783,28 @@ ExtractedBspLighting extract_bsp_rt_lighting(
         }
     };
 
+    // Collect static architectural brush submodels (func_wall, func_illusionary, func_detail)
+    // so hanging ceiling fluorescent tubes & wall light fixtures cast direct RT light, while
+    // movable/breakable brush entities (func_door, func_breakable, func_train) remain excluded.
+    std::unordered_set<u32> static_fixture_submodels;
+    for (const auto& ent : mesh.entities) {
+        if (ent.classname != "func_wall" && ent.classname != "func_illusionary" &&
+            ent.classname != "func_detail") {
+            continue;
+        }
+        const auto m_it = ent.kv.find("model");
+        if (m_it != ent.kv.end() && m_it->second.size() > 1u && m_it->second[0] == '*') {
+            const int idx = std::atoi(m_it->second.c_str() + 1);
+            if (idx > 0) {
+                static_fixture_submodels.insert(static_cast<u32>(idx));
+            }
+        }
+    }
+
     std::unordered_map<CellKey, EmissiveCluster, CellHash> clusters;
     for (const auto& batch : mesh.batches) {
-        if (batch.is_sky || batch.submodel_index != 0u) {
+        if (batch.is_sky ||
+            (batch.submodel_index != 0u && static_fixture_submodels.count(batch.submodel_index) == 0u)) {
             continue;
         }
         if (batch.texture_index >= materials.size()) {
@@ -830,9 +850,9 @@ ExtractedBspLighting extract_bsp_rt_lighting(
             );
             const Vec3 c{(p0.x + p1.x + p2.x) / 3.0f, (p0.y + p1.y + p2.y) / 3.0f, (p0.z + p1.z + p2.z) / 3.0f};
             const CellKey key{
-                static_cast<i32>(std::floor(c.x / 96.0f)),
-                static_cast<i32>(std::floor(c.y / 96.0f)),
-                static_cast<i32>(std::floor(c.z / 96.0f)),
+                static_cast<i32>(std::floor(c.x / 112.0f)),
+                static_cast<i32>(std::floor(c.y / 112.0f)),
+                static_cast<i32>(std::floor(c.z / 112.0f)),
                 batch.texture_index,
                 static_cast<i8>(std::lround(n.x)),
                 static_cast<i8>(std::lround(n.y)),
@@ -862,12 +882,27 @@ ExtractedBspLighting extract_bsp_rt_lighting(
             continue;
         }
         const Vec3 n = normalize_safe(cl.weighted_normal, {0.0f, -1.0f, 0.0f});
+        // Offset 10.0 GoldSrc units along emitter normal so shadow rays cleanly clear recessed ceiling coffers & wall sconces
         const Vec3 center{
-            cl.weighted_pos.x / cl.total_area + n.x * 2.5f,
-            cl.weighted_pos.y / cl.total_area + n.y * 2.5f,
-            cl.weighted_pos.z / cl.total_area + n.z * 2.5f
+            cl.weighted_pos.x / cl.total_area + n.x * 10.0f,
+            cl.weighted_pos.y / cl.total_area + n.y * 10.0f,
+            cl.weighted_pos.z / cl.total_area + n.z * 10.0f
         };
-        const f32 equiv_r = std::clamp(std::sqrt(cl.total_area / math::kPi), 6.0f, 52.0f);
+        // Attenuate area lights that sit directly on top of an explicit BSP light/light_spot entity to avoid 2x overlighting
+        f32 dedup_scale = 1.0f;
+        for (const auto& ex : explicit_lights) {
+            if (ex.kind == ExtractedLightKind::DirectionalSun) {
+                continue;
+            }
+            const f32 dx = ex.position_yup.x - center.x;
+            const f32 dy = ex.position_yup.y - center.y;
+            const f32 dz = ex.position_yup.z - center.z;
+            if (dx * dx + dy * dy + dz * dz < 56.0f * 56.0f) {
+                dedup_scale = 0.45f;
+                break;
+            }
+        }
+        const f32 equiv_r = std::clamp(std::sqrt(cl.total_area / math::kPi), 4.0f, 15.0f);
         const f32 lum = 0.2126f * cl.color_linear.x + 0.7152f * cl.color_linear.y + 0.0722f * cl.color_linear.z;
         ExtractedBspLight lt{};
         lt.kind = ExtractedLightKind::AreaEmissive;
@@ -875,12 +910,12 @@ ExtractedBspLighting extract_bsp_rt_lighting(
         lt.direction_yup = n;
         lt.radius = equiv_r;
         lt.color_linear = cl.color_linear;
-        lt.intensity = std::clamp(cl.max_strength * std::sqrt(cl.total_area) * 0.053f, 0.25f, 14.0f);
-        lt.range = std::clamp(equiv_r * 10.0f + cl.max_strength * 24.0f, 220.0f, 640.0f);
+        lt.intensity = std::clamp(cl.max_strength * std::sqrt(cl.total_area) * 0.054f * dedup_scale, 0.30f, 9.5f);
+        lt.range = std::clamp(equiv_r * 13.0f + cl.max_strength * 28.0f, 240.0f, 640.0f);
         lt.cos_inner_cone = 0.10f; // Hemispherical emitter
         lt.cos_outer_cone = 0.0f;
         lt.lightstyle_index = 0u;
-        area_lights.push_back(RankedArea{lt, cl.total_area * cl.max_strength * std::max(lum, 0.1f)});
+        area_lights.push_back(RankedArea{lt, cl.total_area * cl.max_strength * dedup_scale * std::max(lum, 0.1f)});
     }
     std::sort(area_lights.begin(), area_lights.end(), [](const RankedArea& a, const RankedArea& b) {
         return a.flux > b.flux;
@@ -936,52 +971,60 @@ BspRtGeometryPartition partition_bsp_rt_geometry(const BspWorldMesh& mesh) {
     part.static_world_indices.reserve(mesh.indices.size());
     part.static_world_batches.reserve(mesh.batches.size());
 
-    for (const auto& b : mesh.batches) {
-        if (b.index_count == 0u || b.is_sky) {
-            // Sky tool faces are intentionally omitted from BLAS so rays miss cleanly to the skybox
-            continue;
-        }
-        const std::size_t end_i = std::min<std::size_t>(
-            static_cast<std::size_t>(b.first_index) + b.index_count,
-            mesh.indices.size()
-        );
-        if (end_i <= b.first_index) {
-            continue;
-        }
-        const u32 valid_cnt = static_cast<u32>(end_i - b.first_index);
-
-        if (b.submodel_index == 0u) {
-            BspDrawBatch sb = b;
-            sb.first_index = static_cast<u32>(part.static_world_indices.size());
-            sb.index_count = valid_cnt;
-            part.static_world_indices.insert(
-                part.static_world_indices.end(),
-                mesh.indices.begin() + b.first_index,
-                mesh.indices.begin() + static_cast<std::ptrdiff_t>(end_i)
-            );
-            part.static_world_batches.push_back(sb);
-        } else {
-            auto [it, inserted] = dyn_slot_by_model.emplace(b.submodel_index, dyn_accums.size());
-            if (inserted) {
-                DynAccum da{};
-                da.model_index = b.submodel_index;
-                da.texture_index = b.texture_index;
-                da.alpha_masked = b.alpha_masked;
-                da.blend_mode = b.blend_mode;
-                if (const auto sm_it = submodel_by_id.find(b.submodel_index); sm_it != submodel_by_id.end()) {
-                    da.first_vertex = sm_it->second->first_vertex;
-                    da.vertex_count = sm_it->second->vertex_count;
-                }
-                dyn_accums.push_back(std::move(da));
+    // Emit static worldspawn batches in two contiguous blocks:
+    //   Pass 0: Opaque (blend_mode == 0)     -> Geometry 0 (OPAQUE, 1:1 prim_id == g_tri_surfaces[prim_id])
+    //   Pass 1: Translucent (blend_mode > 0) -> Geometry 1 (NON_OPAQUE, skipped by shadow rays, hit by glass tracer)
+    for (u32 pass = 0u; pass < 2u; ++pass) {
+        const bool want_translucent = (pass == 1u);
+        for (const auto& b : mesh.batches) {
+            if (b.index_count == 0u || b.is_sky) {
+                continue;
             }
-            auto& da = dyn_accums[it->second];
-            da.alpha_masked = da.alpha_masked || b.alpha_masked;
-            da.blend_mode = std::max(da.blend_mode, b.blend_mode);
-            da.indices.insert(
-                da.indices.end(),
-                mesh.indices.begin() + b.first_index,
-                mesh.indices.begin() + static_cast<std::ptrdiff_t>(end_i)
+            const std::size_t end_i = std::min<std::size_t>(
+                static_cast<std::size_t>(b.first_index) + b.index_count,
+                mesh.indices.size()
             );
+            if (end_i <= b.first_index) {
+                continue;
+            }
+            const u32 valid_cnt = static_cast<u32>(end_i - b.first_index);
+
+            if (b.submodel_index == 0u) {
+                if ((b.blend_mode != 0u) != want_translucent) {
+                    continue;
+                }
+                BspDrawBatch sb = b;
+                sb.first_index = static_cast<u32>(part.static_world_indices.size());
+                sb.index_count = valid_cnt;
+                part.static_world_indices.insert(
+                    part.static_world_indices.end(),
+                    mesh.indices.begin() + b.first_index,
+                    mesh.indices.begin() + static_cast<std::ptrdiff_t>(end_i)
+                );
+                part.static_world_batches.push_back(sb);
+            } else if (!want_translucent) {
+                auto [it, inserted] = dyn_slot_by_model.emplace(b.submodel_index, dyn_accums.size());
+                if (inserted) {
+                    DynAccum da{};
+                    da.model_index = b.submodel_index;
+                    da.texture_index = b.texture_index;
+                    da.alpha_masked = b.alpha_masked;
+                    da.blend_mode = b.blend_mode;
+                    if (const auto sm_it = submodel_by_id.find(b.submodel_index); sm_it != submodel_by_id.end()) {
+                        da.first_vertex = sm_it->second->first_vertex;
+                        da.vertex_count = sm_it->second->vertex_count;
+                    }
+                    dyn_accums.push_back(std::move(da));
+                }
+                auto& da = dyn_accums[it->second];
+                da.alpha_masked = da.alpha_masked || b.alpha_masked;
+                da.blend_mode = std::max(da.blend_mode, b.blend_mode);
+                da.indices.insert(
+                    da.indices.end(),
+                    mesh.indices.begin() + b.first_index,
+                    mesh.indices.begin() + static_cast<std::ptrdiff_t>(end_i)
+                );
+            }
         }
     }
 

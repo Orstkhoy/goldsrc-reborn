@@ -247,7 +247,7 @@ float3 cinematic_seus_aces_tonemap(float3 hdr_linear) {
 
     // Gentle filmic contrast S-curve for rich dark shadows and crisp midtone separation
     float3 scurve = filmic * filmic * (3.0 - 2.0 * filmic);
-    filmic = lerp(filmic, scurve, 0.08);
+    filmic = lerp(filmic, scurve, 0.12);
 
     return saturate(filmic);
 }
@@ -489,7 +489,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     float pre_exposure = (g_pre_exposure > 1e-4) ? g_pre_exposure : max(g_sun_color_pre_exp.w, 1e-4);
     float inv_pre_exp  = 1.0 / pre_exposure;
-    float exposure_mul = (g_rt_mode == 2u) ? 0.82 : 1.0;
+    float exposure_mul = (g_rt_mode == 2u) ? 0.96 : 1.0;
     float near_plane   = (g_camera_near > 0.01) ? g_camera_near : 4.0;
     float far_plane    = (g_camera_far > near_plane + 1.0) ? g_camera_far : 16384.0;
     bool  use_denoised = ((g_feature_flags & kRtFlagSvgfActive) != 0u);
