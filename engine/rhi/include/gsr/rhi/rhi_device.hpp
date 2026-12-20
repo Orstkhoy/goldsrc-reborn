@@ -48,6 +48,11 @@ public:
     [[nodiscard]] virtual FrameStats last_frame_stats() const noexcept { return {}; }
     virtual void set_neural_render_config(const NeuralRenderConfig& cfg) { (void)cfg; }
     [[nodiscard]] virtual NeuralRenderStatus neural_render_status() const noexcept { return {}; }
+    virtual void set_ray_tracing_config(const RayTracingConfig& cfg) { (void)cfg; }
+    [[nodiscard]] virtual RayTracingStatus ray_tracing_status() const noexcept { return {}; }
+    virtual void upload_rt_world_scene(const RtWorldSceneUpload& scene) { (void)scene; }
+    virtual void update_rt_frame_motion(const RtFrameMotionData& motion) { (void)motion; }
+    [[nodiscard]] virtual RtSceneStats rt_scene_stats() const noexcept { return {}; }
     virtual void request_temporal_reset() noexcept {}
     virtual void wait_idle() = 0;
 };
@@ -55,6 +60,9 @@ public:
 [[nodiscard]] bool is_vulkan_compiled_in() noexcept;
 [[nodiscard]] bool is_dx12_compiled_in() noexcept;
 [[nodiscard]] bool is_metal_compiled_in() noexcept;
+[[nodiscard]] bool is_vk_rt_shaders_compiled_in() noexcept;
+[[nodiscard]] bool is_dxil_rt_shaders_compiled_in() noexcept;
+[[nodiscard]] bool validate_embedded_rt_canary_shaders() noexcept;
 [[nodiscard]] Result<std::unique_ptr<Device>> create_device(const DeviceCreateDesc& desc);
 [[nodiscard]] std::vector<u8> load_pipeline_cache_bytes(const std::string& path);
 bool save_pipeline_cache_bytes(const std::string& path, std::span<const u8> data);

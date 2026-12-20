@@ -222,8 +222,14 @@ void VulkanDevice::update_dynamic_entities(
         return;
     }
     if (vertices.empty()) {
+        dyn_ent_cpu_vertices_.clear();
         dyn_ent_vertex_count_ = 0;
         dyn_ent_batches_.clear();
+        rt_dyn_ent_verts_synced_ = false;
+        if (rt_config_.mode != RayTracingMode::Off && rt_ctx_.is_rt_supported()) {
+            rt_ctx_.upload_dynamic_entity_vertices({});
+            rt_dyn_ent_verts_synced_ = true;
+        }
         return;
     }
 
@@ -294,6 +300,11 @@ void VulkanDevice::update_dynamic_entities(
     dyn_ent_batches_.assign(batches.begin(), batches.end());
     dyn_ent_vertex_count_ = static_cast<u32>(n);
     dyn_ent_vb_dirty_mask_ = kAllFrameSlotsMask;
+    rt_dyn_ent_verts_synced_ = false;
+    if (rt_config_.mode != RayTracingMode::Off && rt_ctx_.is_rt_supported()) {
+        rt_ctx_.upload_dynamic_entity_vertices(dyn_ent_cpu_vertices_);
+        rt_dyn_ent_verts_synced_ = true;
+    }
 }
 
 void VulkanDevice::update_dynamic_sprites(std::span<const SpriteVertexData> vertices) {
@@ -432,6 +443,15 @@ void VulkanDevice::update_decals(std::span<const WorldVertexData> vertices) {
 }
 
 Result<bool> VulkanDevice::upload_world(const WorldUploadData& world) {
+    if (rt_ctx_.is_rt_supported() && !world.vertices.empty()) {
+        // Keep CPU mirror so r_rt_mode == 0 spends zero RT GPU VRAM; upload lazily when RT activates.
+        world_vb_cpu_.assign(world.vertices.begin(), world.vertices.end());
+        rt_world_verts_synced_ = false;
+        if (rt_config_.mode != RayTracingMode::Off) {
+            rt_ctx_.upload_world_vertices(world_vb_cpu_);
+            rt_world_verts_synced_ = true;
+        }
+    }
     if (surface_ == VK_NULL_HANDLE || command_pool_ == VK_NULL_HANDLE) {
         return true;
     }
@@ -711,6 +731,16 @@ void VulkanDevice::update_world_vertex_slice(u32 first_vertex, std::span<const W
     const std::size_t new_start = static_cast<std::size_t>(first_vertex);
     if (new_start > world_vb_capacity_ || vertices.size() > world_vb_capacity_ - new_start) {
         return;
+    }
+    if (new_start <= world_vb_cpu_.size() && vertices.size() <= world_vb_cpu_.size() - new_start) {
+        std::memcpy(
+            world_vb_cpu_.data() + new_start,
+            vertices.data(),
+            vertices.size() * sizeof(WorldVertexData)
+        );
+        if (rt_config_.mode != RayTracingMode::Off && rt_ctx_.is_rt_supported() && rt_world_verts_synced_) {
+            rt_ctx_.update_world_vertex_slice(first_vertex, vertices);
+        }
     }
     const std::size_t new_end = new_start + vertices.size();
 

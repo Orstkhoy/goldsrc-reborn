@@ -111,6 +111,8 @@ public:
 
     // Mounts a Half-Life /valve/ (or parent Half-Life install) folder and scans maps/*.bsp.
     u32 set_game_folder(const std::filesystem::path& folder_path);
+    // Mounts an external .zip / .pk3 HD texture pack at high priority (persists across set_game_folder).
+    bool mount_hd_pack(const std::filesystem::path& zip_path);
     [[nodiscard]] const std::filesystem::path& game_folder_path() const noexcept { return game_folder_path_; }
     [[nodiscard]] const std::vector<std::filesystem::path>& discovered_maps() const noexcept { return discovered_maps_; }
     [[nodiscard]] Result<LoadedWorldInfo> start_new_game();
@@ -409,6 +411,15 @@ public:
     [[nodiscard]] rhi::NeuralRenderStatus neural_render_status() const noexcept {
         return device_ ? device_->neural_render_status() : rhi::NeuralRenderStatus{};
     }
+    [[nodiscard]] rhi::RayTracingCaps ray_tracing_caps() const noexcept {
+        return device_ ? device_->info().rt_caps : rhi::RayTracingCaps{};
+    }
+    [[nodiscard]] rhi::RayTracingStatus ray_tracing_status() const noexcept {
+        return device_ ? device_->ray_tracing_status() : rhi::RayTracingStatus{};
+    }
+    [[nodiscard]] rhi::RtSceneStats rt_scene_stats() const noexcept {
+        return device_ ? device_->rt_scene_stats() : rhi::RtSceneStats{};
+    }
 
 private:
     struct AnimatedStudioInstance {
@@ -447,6 +458,14 @@ private:
     );
     void update_pvs_if_needed(Vec3 camera_yup, f32 time_seconds = 0.0f);
     void update_animated_studios(const rhi::FrameInput& cam);
+    void build_and_upload_rt_world_scene(
+        const formats::BspWorldMesh& mesh,
+        const std::vector<std::filesystem::path>& wad_search_dirs,
+        std::string_view map_label
+    );
+    void upload_world_vertex_slice_tracked(u32 first_vertex, std::span<const rhi::WorldVertexData> vertices);
+    void resolve_dynamic_entity_prev_positions(u64 entity_key, u32 first_vertex, u32 end_vertex);
+    void submit_rt_frame_motion(const rhi::FrameInput& effective);
     [[nodiscard]] Vec3 sample_entity_ambient_rgb(Vec3 pos_goldsrc) const noexcept;
     [[nodiscard]] Vec2 sample_entity_ambient_packed(Vec3 pos_goldsrc) const noexcept;
     void populate_frame_lighting_and_fx(rhi::FrameInput& effective);
@@ -654,6 +673,7 @@ private:
     f32 hazard_damage_timer_ = 0.0f;
     bool was_drowning_ = false;
     formats::MaterialSurfaceMap surface_materials_{};
+    std::vector<std::filesystem::path> extra_hd_packs_;
     void load_surface_materials();
     void play_material_footstep(char mat_char, f32 volume, f32 pitch);
     void step_player_hazards_and_footsteps(const physics::MoveEvents& ev, bool is_cs_mode, f32 dt);
@@ -882,6 +902,34 @@ private:
     std::vector<StaticPropRenderEntry> static_pickup_props_;
     std::vector<formats::MdlVertex> scratch_pose_verts_;
     std::vector<rhi::WorldVertexData> scratch_gpu_verts_;
+
+    // PR 2 Ray Tracing Scene Partition, Materials, Lights & Previous-Frame Motion State
+    std::vector<u32> rt_static_world_indices_;
+    std::vector<rhi::RtTriangleSurface> rt_static_triangle_surfaces_;
+    std::vector<rhi::WorldBatchData> rt_static_world_batches_;
+    std::vector<u32> rt_dynamic_submodel_indices_;
+    std::vector<rhi::RtDynamicSubmodelSpan> rt_dynamic_submodels_;
+    std::vector<rhi::RtMaterialData> rt_materials_;
+    std::vector<rhi::RtLightData> rt_static_lights_;
+    std::vector<rhi::RtLightData> rt_frame_lights_;
+    Vec3 rt_sky_ambient_linear_{0.08f, 0.09f, 0.11f};
+    Vec3 rt_sun_direction_yup_{0.35f, 0.85f, 0.38f};
+    Vec3 rt_sun_color_linear_{0.0f, 0.0f, 0.0f};
+    bool rt_has_sun_light_ = false;
+    u32 rt_translucent_world_batch_count_ = 0u;
+    std::unordered_map<u32, std::vector<Vec3>> rt_tracked_world_slices_;
+    std::unordered_map<u32, std::size_t> rt_dirty_world_slice_index_;
+    std::vector<rhi::RtVertexMotionSlice> rt_dirty_world_slices_;
+    std::vector<Vec3> rt_dirty_world_prev_pos_;
+    std::unordered_map<u64, std::vector<Vec3>> rt_prev_dyn_entity_verts_;
+    std::unordered_map<u64, std::vector<Vec3>> rt_cur_dyn_entity_verts_;
+    std::vector<Vec3> scratch_remote_prev_pos_;
+    std::vector<Vec3> scratch_merged_prev_pos_;
+    std::vector<Vec3> rt_frame_dyn_prev_pos_;
+    bool rt_has_prev_camera_ = false;
+    Vec3 rt_prev_cam_pos_yup_{};
+    f32 rt_prev_cam_yaw_ = 0.0f;
+    f32 rt_prev_cam_pitch_ = 0.0f;
 
     // Half-Life sentences.txt parser & sequential voice playback queue
     struct QueuedVoiceClip {

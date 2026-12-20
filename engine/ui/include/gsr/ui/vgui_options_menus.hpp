@@ -2,6 +2,7 @@
 
 #include "gsr/core/types.hpp"
 #include "gsr/ui/hud_renderer.hpp"
+#include "gsr/ui/rt_options_model.hpp"
 
 #include <string>
 #include <string_view>
@@ -10,13 +11,13 @@
 namespace gsr::ui {
 
 // =============================================================================
-// 1. Classic VGUI2 Multi-Tab Options Dialog (Audio / Video / Mouse / Multiplayer)
+// 1. Classic VGUI2 Multi-Tab Options Dialog (Audio / Video / Mouse / MP / RT)
 // =============================================================================
 
 struct OptionsDialogState {
     bool visible = false;
     bool is_cstrike = false;
-    int active_tab = 0;   // 0=Audio, 1=Video, 2=Mouse & Crosshair, 3=Multiplayer & HUD
+    int active_tab = 0;   // 0=Audio, 1=Video, 2=Mouse & Crosshair, 3=Multiplayer & HUD, 4=Ray Tracing
     int selected_row = 0; // Highlighted row for Up/Down/Left/Right keyboard control
     int focused_field = 0; // 0=none, 1=player_name text input
 
@@ -53,6 +54,10 @@ struct OptionsDialogState {
     bool show_fps = false;               // cl_showfps
     int net_graph = 0;                   // net_graph (0..3)
     int max_decals = 256;                // r_decals (0..512)
+
+    // Tab 4: Ray Tracing & Upscaling
+    RtOptionsModel rt_options{};
+    RtUiCapabilities rt_caps{};
 };
 
 enum class OptionsHitKind : u8 {
@@ -62,13 +67,18 @@ enum class OptionsHitKind : u8 {
     TabVideo,
     TabMouse,
     TabMultiplayer,
-    RowMinus,   // row_index = 0..6, decrements / toggles row
-    RowPlus,    // row_index = 0..6, increments / toggles row
-    RowSelect,  // row_index = 0..6, selects row (or focuses text box)
+    TabRayTracing,
+    RowMinus,   // row_index = 0..7, decrements / toggles row
+    RowPlus,    // row_index = 0..7, increments / toggles row
+    RowSelect,  // row_index = 0..7, selects row (or focuses text box)
     OkButton,
     ApplyButton,
     CancelButton
 };
+
+// Shared Tab 4 RT feature-bundle preset helpers (r_rt_shadows/reflections/ao/gi/emissive).
+[[nodiscard]] std::string format_rt_features_preset_label(const RtOptionsState& state);
+bool cycle_rt_features_preset(RtOptionsState& state, i32 delta, const RtUiCapabilities& caps) noexcept;
 
 struct OptionsDialogHit {
     OptionsHitKind kind = OptionsHitKind::None;

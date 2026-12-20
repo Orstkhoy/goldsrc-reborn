@@ -72,6 +72,28 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar_bounded("sv_rollspeed", "200.0", 10.0f, 1000.0f, "Lateral speed for full camera strafe roll", FCVAR_SERVER);
     console_.register_cvar("r_pvs", "1", "Enable BSP PVS leaf visibility culling (0/1)");
     console_.register_cvar("r_skybox", "1", "Render 6-sided TGA/procedural skybox (0/1)");
+    console_.register_cvar("r_hd_textures", "1", "Enable TrueColor HD texture & skin overrides from mounted .zip/_hd packs (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_rt_mode", "0", 0.0f, 2.0f, "Ray tracing mode (0=Off/Classic Raster, 1=Hybrid, 2=Full RT Relighting)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_rt_debug", "0", 0.0f, 10.0f, "RT guide-buffer debug view (0=Off, 1=Depth, 2=MVec, 3=Normals, 4=Roughness, 5=DiffAlbedo, 6=SpecAlbedo, 7=SpecHitDist, 8=Reactive, 9=RawRT, 10=DenoisedRT)");
+    console_.register_cvar("r_rt_shadows", "1", "Enable hardware RT shadows when r_rt_mode > 0 (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_rt_reflections", "1", "Enable hardware RT reflections when r_rt_mode > 0 (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_rt_ao", "1", "Enable hardware RTAO when r_rt_mode > 0 (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_rt_gi", "1", "Enable 1-bounce RT diffuse GI in r_rt_mode 2 (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_rt_emissive", "1", "Enable emissive brush surface lighting in RT modes (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_rt_denoiser", "auto", "RT denoiser backend (auto|off|svgf|dlss_rr|fsr_rr; never stacks SVGF with AI denoisers)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_upscaler", "off", "Upscaler / neural backend (off|auto|dlss|fsr|dlss5)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_upscaler_quality", "quality", "Upscaler quality preset (native|quality|balanced|performance|ultra_performance)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_frame_gen", "off", "Frame generation mode (off|auto|dlss_g|fsr_fg)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_reflex", "off", "NVIDIA Reflex low-latency mode (off|on|boost)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_dlss5", "0", "Enable DLSS 5 neural rendering (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_dlss5_intensity", "0.5", 0.0f, 1.0f, "DLSS 5 neural style intensity (0.0-1.0)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_dlss5_style", "0", 0.0f, 16.0f, "DLSS 5 neural style mode index", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_dlss5_preset", "0", 0.0f, 16.0f, "DLSS 5 neural preset index", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_dlss5_local_tone", "0.0", -1.0f, 1.0f, "DLSS 5 local tone adjustment (-1.0-1.0)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_dlss5_local_structure", "0.0", -1.0f, 1.0f, "DLSS 5 local structure adjustment (-1.0-1.0)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_dlss5_global_tone", "0.0", -1.0f, 1.0f, "DLSS 5 global tone adjustment (-1.0-1.0)", FCVAR_ARCHIVE);
+    console_.register_cvar("r_dlss5_auto_mask", "1", "DLSS 5 automatic subject/skin masking (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("r_dlss5_skin_structure", "0.0", -1.0f, 1.0f, "DLSS 5 skin structure adjustment (-1.0-1.0)", FCVAR_ARCHIVE);
     console_.register_cvar("gl_vsync", "0", "Enable VSync (0 = Uncapped FPS, 1 = Locked to display refresh)", FCVAR_ARCHIVE);
     console_.register_cvar_bounded("fps_max", "0", 0.0f, 1000.0f, "Maximum framerate cap (0 = Uncapped, or >= 10 FPS)", FCVAR_ARCHIVE);
     console_.register_cvar("cl_showpos", "1", "Show live speed/FPS telemetry", FCVAR_ARCHIVE);
@@ -158,6 +180,32 @@ void Engine::register_default_cvars_and_commands() {
             decals_dirty_ = true;
         }
     });
+
+    auto request_rt_temporal_reset = [this](const core::CVar&, std::string_view) {
+        if (device_) {
+            device_->request_temporal_reset();
+        }
+    };
+    console_.set_cvar_change_callback("r_rt_mode", request_rt_temporal_reset);
+    console_.set_cvar_change_callback("r_rt_debug", request_rt_temporal_reset);
+    console_.set_cvar_change_callback("r_rt_denoiser", request_rt_temporal_reset);
+    console_.set_cvar_change_callback("r_upscaler", request_rt_temporal_reset);
+    console_.set_cvar_change_callback("r_upscaler_quality", request_rt_temporal_reset);
+    console_.set_cvar_change_callback("r_frame_gen", request_rt_temporal_reset);
+
+    console_.register_command("hd_pack", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) {
+            console_.print("Usage: hd_pack <path/to/pack.zip> (reload map to apply)");
+            return;
+        }
+        std::string p = args[1];
+        for (std::size_t i = 2; i < args.size(); ++i) { p += " "; p += args[i]; }
+        if (mount_hd_pack(p)) {
+            console_.print("Mounted HD pack: " + p + " (reload map to apply)");
+        } else {
+            console_.print("Failed to mount HD pack: " + p);
+        }
+    }, "Mount a .zip / .pk3 TrueColor HD texture pack");
 
     console_.register_command("noclip", [this](const std::vector<std::string>& args) {
         const bool want_off = (args.size() >= 2 && (args[1] == "0" || args[1] == "false"));

@@ -47,8 +47,34 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     }
     {
         rhi::NeuralRenderConfig nr_cfg{};
-        nr_cfg.enabled = false;
+        const std::string upscaler_str = formats::to_lower_ascii(console_.get_string("r_upscaler", "off"));
+        nr_cfg.enabled = console_.get_bool("r_dlss5", false) || (upscaler_str == "dlss5");
+        nr_cfg.intensity = std::clamp(console_.get_float("r_dlss5_intensity", 0.5f), 0.0f, 1.0f);
+        nr_cfg.style = static_cast<decltype(nr_cfg.style)>(std::clamp(static_cast<int>(std::lround(console_.get_float("r_dlss5_style", 0.0f))), 0, 16));
+        nr_cfg.preset = static_cast<decltype(nr_cfg.preset)>(std::clamp(static_cast<int>(std::lround(console_.get_float("r_dlss5_preset", 0.0f))), 0, 16));
+        nr_cfg.local_tone_strength = std::clamp(console_.get_float("r_dlss5_local_tone", 0.0f), -1.0f, 1.0f);
+        nr_cfg.local_structure_strength = std::clamp(console_.get_float("r_dlss5_local_structure", 0.0f), -1.0f, 1.0f);
+        nr_cfg.global_tone_strength = std::clamp(console_.get_float("r_dlss5_global_tone", 0.0f), -1.0f, 1.0f);
+        nr_cfg.use_auto_mask = console_.get_bool("r_dlss5_auto_mask", true);
+        nr_cfg.skin_structure_strength = std::clamp(console_.get_float("r_dlss5_skin_structure", 0.0f), -1.0f, 1.0f);
         device_->set_neural_render_config(nr_cfg);
+
+        rhi::RayTracingConfig rt_cfg{};
+        const int rt_mode_i = std::clamp(static_cast<int>(std::lround(console_.get_float("r_rt_mode", 0.0f))), 0, 2);
+        const int rt_debug_i = std::clamp(static_cast<int>(std::lround(console_.get_float("r_rt_debug", 0.0f))), 0, 10);
+        rt_cfg.mode = static_cast<rhi::RayTracingMode>(rt_mode_i);
+        rt_cfg.debug_view = static_cast<rhi::RayTracingDebugView>(rt_debug_i);
+        rt_cfg.shadows = console_.get_bool("r_rt_shadows", true);
+        rt_cfg.reflections = console_.get_bool("r_rt_reflections", true);
+        rt_cfg.ao = console_.get_bool("r_rt_ao", true);
+        rt_cfg.gi = console_.get_bool("r_rt_gi", true);
+        rt_cfg.emissive = console_.get_bool("r_rt_emissive", true);
+        rt_cfg.denoiser = rhi::parse_rt_denoiser_backend(console_.get_string("r_rt_denoiser", "auto"));
+        rt_cfg.upscaler = rhi::parse_upscaler_backend(console_.get_string("r_upscaler", "off"));
+        rt_cfg.upscaler_quality = rhi::parse_upscaler_quality(console_.get_string("r_upscaler_quality", "quality"));
+        rt_cfg.frame_gen = rhi::parse_frame_gen_mode(console_.get_string("r_frame_gen", "off"));
+        rt_cfg.low_latency = rhi::parse_low_latency_mode(console_.get_string("r_reflex", "off"));
+        device_->set_ray_tracing_config(rt_cfg);
     }
 
     poll_async_dns_connect();
@@ -511,7 +537,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             if (ms.game_mode == net::GameMode::TeamDeathmatch) st.mp_mode_label = "TDM";
             else if (ms.game_mode == net::GameMode::Coop) st.mp_mode_label = "COOP";
             else st.mp_mode_label = "DM";
-            st.mp_time_remaining_s = ms.time_remaining_s;
+            st.mp_time_remaining_s = static_cast<int>(ms.time_remaining_s);
             st.mp_frag_limit = static_cast<int>(ms.frag_limit);
             st.mp_red_score = static_cast<int>(ms.red_score);
             st.mp_blue_score = static_cast<int>(ms.blue_score);
@@ -780,6 +806,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     }
     device_->update_hud_batches(scratch_hud_batches_);
 
+    submit_rt_frame_motion(effective);
     const bool ok = device_->render_demo_frame(effective);
     const f32 frame_ms = std::chrono::duration<f32, std::milli>(
         std::chrono::steady_clock::now() - cpu_frame_start

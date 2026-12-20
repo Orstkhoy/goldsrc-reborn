@@ -1,4 +1,5 @@
 #include "gsr/core/vfs.hpp"
+#include "zip_archive.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -320,6 +321,43 @@ constexpr std::uintmax_t kMaxPakDirEntries = 262144u; // 16 MiB directory table 
     return to_lower_ascii_vfs(filename).ends_with(".pak");
 }
 
+[[nodiscard]] bool is_any_zip_filename(std::string_view filename) noexcept {
+    if (filename.size() < 5u) return false;
+    const std::string lower = to_lower_ascii_vfs(filename);
+    return lower.ends_with(".zip") || lower.ends_with(".pk3");
+}
+
+void index_single_zip_archive(const std::filesystem::path& zip_file, PakMountIndex& out_idx) {
+    bool indexed_any = false;
+    const bool ok = zip_detail::index_zip_archive_file(
+        zip_file,
+        static_cast<u64>(kMaxVfsFileSize),
+        [&](std::string_view raw_name, const zip_detail::ZipEntryMeta& meta) {
+            std::filesystem::path norm_rel;
+            std::vector<std::string> norm_parts;
+            if (!normalize_virtual_path(raw_name, norm_rel, norm_parts)) {
+                return;
+            }
+            const std::string key = join_normalized_key(norm_parts);
+            if (key.empty()) {
+                return;
+            }
+            PakEntryRef ref{};
+            ref.pak_host_path = zip_file;
+            ref.offset = meta.local_header_offset;
+            ref.size = static_cast<u32>(std::min<u64>(meta.compressed_size, std::numeric_limits<u32>::max()));
+            ref.uncompressed_size = static_cast<u32>(std::min<u64>(meta.uncompressed_size, std::numeric_limits<u32>::max()));
+            ref.compression_method = meta.compression_method;
+            ref.is_zip = true;
+            out_idx.entries[key] = std::move(ref);
+            indexed_any = true;
+        }
+    );
+    if (ok && indexed_any) {
+        ++out_idx.archive_count;
+    }
+}
+
 [[nodiscard]] Result<std::vector<u8>> read_host_slice(
     const std::filesystem::path& host_file,
     u64 offset,
@@ -469,7 +507,7 @@ void index_single_pak_archive(const std::filesystem::path& pak_file, PakMountInd
     }
 
     struct CandidatePak {
-        bool is_numbered = false;
+        u8 tier = 0; // 0 = numbered pak0..pakN, 1 = custom *.pak, 2 = *.zip/*.pk3 packs
         u32 number = 0;
         std::string lower_name;
         std::filesystem::path canonical_file;
@@ -486,14 +524,19 @@ void index_single_pak_archive(const std::filesystem::path& pak_file, PakMountInd
             continue;
         }
         const std::string fname = it->path().filename().string();
-        if (!is_any_pak_filename(fname)) {
+        const bool is_pak = is_any_pak_filename(fname);
+        const bool is_zip = !is_pak && is_any_zip_filename(fname);
+        if (!is_pak && !is_zip) {
             continue;
         }
         u32 pak_num = 0;
-        const bool numbered = parse_pak_archive_number(fname, pak_num);
+        u8 tier = 2u;
+        if (is_pak) {
+            tier = parse_pak_archive_number(fname, pak_num) ? 0u : 1u;
+        }
         auto verified = verify_contained_regular_file(canon_root, it->path());
         if (!verified.empty()) {
-            paks.push_back(CandidatePak{numbered, pak_num, to_lower_ascii_vfs(fname), std::move(verified)});
+            paks.push_back(CandidatePak{tier, pak_num, to_lower_ascii_vfs(fname), std::move(verified)});
         }
     }
 
@@ -501,17 +544,21 @@ void index_single_pak_archive(const std::filesystem::path& pak_file, PakMountInd
         return nullptr;
     }
 
-    // Index pak0..pakN in ascending numerical order first, followed by custom *.pak archives alphabetically
-    // so custom add-on PAKs override base pak0.pak entries.
+    // Index pak0..pakN first, then custom *.pak, then *.zip/*.pk3 packs alphabetically
+    // so HD texture packs override base PAK archives cleanly.
     std::sort(paks.begin(), paks.end(), [](const CandidatePak& a, const CandidatePak& b) {
-        if (a.is_numbered != b.is_numbered) return a.is_numbered; // numbered first, custom overrides later
-        if (a.is_numbered && a.number != b.number) return a.number < b.number;
+        if (a.tier != b.tier) return a.tier < b.tier;
+        if (a.tier == 0u && a.number != b.number) return a.number < b.number;
         return a.lower_name < b.lower_name;
     });
 
     auto idx = std::make_shared<PakMountIndex>();
     for (const auto& pak : paks) {
-        index_single_pak_archive(pak.canonical_file, *idx);
+        if (pak.tier == 2u) {
+            index_single_zip_archive(pak.canonical_file, *idx);
+        } else {
+            index_single_pak_archive(pak.canonical_file, *idx);
+        }
     }
     if (idx->entries.empty() && idx->archive_count == 0u) {
         return nullptr;
@@ -571,6 +618,41 @@ void Vfs::mount_directory(std::filesystem::path host_path, i32 priority) {
     std::stable_sort(mounts_.begin(), mounts_.end(), [](const MountPoint& a, const MountPoint& b) {
         return a.priority > b.priority;
     });
+}
+
+bool Vfs::mount_zip(std::filesystem::path zip_path, i32 priority) {
+    std::error_code ec;
+    const auto sym_st = std::filesystem::symlink_status(zip_path, ec);
+    if (ec || std::filesystem::is_symlink(sym_st) || !std::filesystem::is_regular_file(sym_st)) {
+        return false;
+    }
+    const auto canon_zip = std::filesystem::canonical(zip_path, ec);
+    if (ec || canon_zip.empty()) {
+        return false;
+    }
+
+    auto idx = std::make_shared<PakMountIndex>();
+    index_single_zip_archive(canon_zip, *idx);
+    if (idx->entries.empty()) {
+        return false;
+    }
+    idx->sorted_paths.reserve(idx->entries.size());
+    for (const auto& [k, _] : idx->entries) {
+        idx->sorted_paths.push_back(k);
+    }
+    std::sort(idx->sorted_paths.begin(), idx->sorted_paths.end());
+
+    std::unique_lock lock(mutex_);
+    mounts_.push_back(MountPoint{
+        std::move(zip_path),
+        priority,
+        {},
+        std::move(idx)
+    });
+    std::stable_sort(mounts_.begin(), mounts_.end(), [](const MountPoint& a, const MountPoint& b) {
+        return a.priority > b.priority;
+    });
+    return true;
 }
 
 std::vector<std::filesystem::path> Vfs::mount_goldsrc_search_chain(
@@ -886,6 +968,18 @@ Result<std::vector<u8>> Vfs::read_file(std::string_view virtual_path) const {
         if (mount.pak_index) {
             if (const auto pit = mount.pak_index->entries.find(key);
                 pit != mount.pak_index->entries.end()) {
+                if (pit->second.is_zip) {
+                    zip_detail::ZipEntryMeta meta{};
+                    meta.local_header_offset = pit->second.offset;
+                    meta.compressed_size = pit->second.size;
+                    meta.uncompressed_size = pit->second.uncompressed_size;
+                    meta.compression_method = pit->second.compression_method;
+                    return zip_detail::read_zip_archive_entry(
+                        pit->second.pak_host_path,
+                        meta,
+                        static_cast<u64>(kMaxVfsFileSize)
+                    );
+                }
                 return read_host_slice(pit->second.pak_host_path, pit->second.offset, pit->second.size);
             }
         }
@@ -999,7 +1093,7 @@ std::vector<std::string> Vfs::list_files(
                     std::vector<std::string> p_parts;
                     if (normalize_virtual_path(rel_p.generic_string(), dummy_rel, p_parts)) {
                         const std::string key = join_normalized_key(p_parts);
-                        if (p_parts.size() == 1u && is_any_pak_filename(p_parts[0])) {
+                        if (p_parts.size() == 1u && (is_any_pak_filename(p_parts[0]) || is_any_zip_filename(p_parts[0]))) {
                             return;
                         }
                         try_accept(key);

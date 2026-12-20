@@ -3,6 +3,7 @@
 mod ai_studio;
 mod ffi;
 mod profile;
+mod sdks;
 mod server_browser;
 mod steam_discovery;
 mod theme;
@@ -233,6 +234,53 @@ fn main() {
         let _ = std::io::stderr().flush();
         std::process::exit(code);
     }
+
+    // Victory-style CLI runtime DLL fetchers (--get-dlss, --get-fsr, --get-d3d12, --get-runtimes).
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--get-dlss" | "--get-fsr" | "--get-d3d12" | "--get-runtimes"
+        )
+    }) {
+        let mut exit_code = 0;
+        let run_step = |label: &str, res: Result<String, String>| -> bool {
+            match res {
+                Ok(out) => {
+                    if !out.is_empty() {
+                        println!("{out}");
+                    }
+                    true
+                }
+                Err(err) => {
+                    eprintln!("[{label}] FAILED: {err}");
+                    false
+                }
+            }
+        };
+        if args.iter().any(|a| a == "--get-runtimes") {
+            if !run_step("get-runtimes", sdks::get_all_runtimes(false)) {
+                exit_code = 1;
+            }
+        } else {
+            if args.iter().any(|a| a == "--get-dlss") && !run_step("get-dlss", sdks::get_dlss(false)) {
+                exit_code = 1;
+            }
+            if args.iter().any(|a| a == "--get-fsr") && !run_step("get-fsr", sdks::get_fsr(false)) {
+                exit_code = 1;
+            }
+            if args.iter().any(|a| a == "--get-d3d12") && !run_step("get-d3d12", sdks::get_d3d12(false)) {
+                exit_code = 1;
+            }
+        }
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        std::process::exit(exit_code);
+    }
+
+    // Wire GSR_STREAMLINE_DIR / GSR_DLSS_PATH / GSR_FSR_PATH / GSR_AGILITY_DIR on main thread
+    // before UI or engine worker threads spawn.
+    let _ = sdks::auto_wire_runtime_paths();
 
     let start_ai_studio = std::env::args().any(|arg| arg == "--ai-studio");
     let win_title = if start_ai_studio {

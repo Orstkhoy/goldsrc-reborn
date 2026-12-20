@@ -110,6 +110,10 @@ bool VulkanDevice::render_demo_frame(const FrameInput& input) {
         return false;
     }
 
+    if (temporal_reset_pending_) {
+        temporal_reset_pending_ = false;
+    }
+    ++total_frame_counter_;
     current_frame_ = (current_frame_ + 1) % kMaxFramesInFlight;
     return true;
 }
@@ -283,6 +287,31 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
 
     record_world_buffer_uploads(cmd, frame_slot);
 
+    // Zero overhead when r_rt_mode == 0: classic raster path stays 100% untouched.
+    const bool rt_active =
+        (rt_config_.mode != RayTracingMode::Off) &&
+        rt_ctx_.is_rt_supported() &&
+        rt_ctx_.all_compute_pipelines_ready();
+    bool rt_targets_ready = false;
+    Extent2D rt_disp_ext{
+        std::max<u32>(display_extent_.width, 1u),
+        std::max<u32>(display_extent_.height, 1u)
+    };
+    Extent2D rt_render_ext = rt_disp_ext;
+    if (rt_active) {
+        rt_ctx_.begin_frame_slot(frame_slot);
+        sync_pending_rt_vertices();
+        const auto sel = upscalers::UpscalerRegistry::resolve_selection(rt_config_, info_.rt_caps);
+        rt_render_ext = compute_upscaler_render_extent(
+            rt_disp_ext, sel.effective_upscaler, rt_config_.upscaler_quality
+        );
+        rt_targets_ready = rt_ctx_.ensure_targets(rt_config_, rt_render_ext, rt_disp_ext);
+        if (rt_targets_ready) {
+            (void)rt_ctx_.record_acceleration_structure_builds(cmd, frame_slot);
+            (void)rt_ctx_.try_compact_static_blas(cmd, frame_slot, false);
+        }
+    }
+
     FrameStats stats{};
 
     std::array<VkClearValue, 2> clears{};
@@ -316,6 +345,16 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
     const f32 aspect = disp_w / disp_h;
     const math::Mat4 pre_rot = make_pre_transform_matrix(pre_transform_);
 
+    // GoldSrc Hor+ FOV: default_fov is 4:3 horizontal FOV (90 deg -> ~73.7 deg vertical FOV),
+    // giving natural widescreen vision on 16:9 / 21:9 displays without zooming in.
+    bool rt_world_rendered = false;
+    math::Mat4 rt_world_proj{};
+    math::Mat4 rt_world_view{};
+    Vec3 rt_world_eye{};
+    Vec3 rt_world_forward{0.0f, 0.0f, -1.0f};
+    Vec3 rt_world_up{0.0f, 1.0f, 0.0f};
+    f32 rt_world_fov_y_rad = 1.28f;
+
     auto record_3d_scene = [&](
         const FrameInput& pass_input,
         f32 pass_aspect,
@@ -344,6 +383,15 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
         );
         const math::Mat4 view = math::look_at(eye, target, rolled_up);
         const math::Mat4 vp = math::multiply(proj, view);
+        if ((active_view_mask & kViewMaskMain) != 0u) {
+            rt_world_proj = proj;
+            rt_world_view = view;
+            rt_world_eye = eye;
+            rt_world_forward = forward;
+            rt_world_up = rolled_up;
+            rt_world_fov_y_rad = fov_y_rad;
+            rt_world_rendered = true;
+        }
 
         if (scene_fx_ubo_mapped_[fx_slot] != nullptr) {
             const SceneFxUniforms world_fx = build_scene_fx_uniforms(pass_input, false);
@@ -979,11 +1027,134 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
     }
 
     vkCmdEndRenderPass(cmd);
+
+    if (rt_active && rt_targets_ready && rt_world_rendered) {
+        record_rt_post_world_passes(
+            cmd,
+            frame_slot,
+            input,
+            rt_render_ext,
+            rt_disp_ext,
+            rt_world_proj,
+            rt_world_view,
+            rt_world_eye,
+            rt_world_forward,
+            rt_world_up,
+            rt_world_fov_y_rad,
+            aspect
+        );
+    }
+
     if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
         return false;
     }
     last_frame_stats_ = stats;
     return true;
+}
+
+void VulkanDevice::record_rt_post_world_passes(
+    VkCommandBuffer cmd,
+    u32 frame_slot,
+    const FrameInput& input,
+    Extent2D render_extent,
+    Extent2D display_extent,
+    const math::Mat4& proj_unjittered,
+    const math::Mat4& view,
+    const Vec3& eye,
+    const Vec3& forward,
+    const Vec3& rolled_up,
+    f32 fov_y_rad,
+    f32 aspect
+) {
+    constexpr f32 kNear = 4.0f;
+    constexpr f32 kFar = 16384.0f;
+
+    const math::Mat4 cur_vp = math::multiply(proj_unjittered, view);
+    const math::Mat4 inv_vp = invert_mat4(cur_vp);
+    const bool reset_hist = temporal_reset_pending_ || !has_prev_vp_;
+    const math::Mat4 prev_vp_use = reset_hist ? cur_vp : prev_vp_unjittered_;
+    const u32 jitter_phases = compute_jitter_phase_count(render_extent.width, display_extent.width);
+    const Vec2 jitter_px = halton_jitter_pixels(total_frame_counter_, jitter_phases);
+
+    vk::VkRtDispatchParams dp{};
+    dp.view_proj = cur_vp;
+    dp.inv_view_proj = inv_vp;
+    dp.prev_view_proj = prev_vp_use;
+    dp.camera_pos_yup = eye;
+    dp.camera_fwd_yup = math::normalize(forward);
+    dp.camera_near = kNear;
+    dp.camera_far = kFar;
+    dp.jitter_pixels = jitter_px;
+    dp.time_seconds = input.time_seconds;
+    dp.pre_exposure = rt_config_.pre_exposure;
+    dp.overbright_scale = input.overbright_scale;
+    dp.gamma = input.gamma;
+    dp.brightness = input.brightness;
+    dp.fog = input.fog;
+    dp.nightvision_on = input.nightvision_on;
+    dp.lightstyles = input.lightstyles;
+    dp.frame_index = total_frame_counter_;
+    dp.output_srgb = !swapchain_is_srgb_;
+
+    const auto sel = upscalers::UpscalerRegistry::resolve_selection(rt_config_, info_.rt_caps);
+    const bool expect_ai_denoiser = sel.svgf_bypassed_for_ai_denoiser;
+    const bool expect_upscaler = (sel.effective_upscaler != UpscalerBackend::Off);
+
+    // 1. Dispatch inline RayQuery Lighting + Built-in SVGF (strictly bypassed when DLSS-RR / FSR-RR active)
+    //    + Linear HDR / HudlessColor Composite so all targets are populated & transitioned before vendor plugins.
+    (void)rt_ctx_.record_rt_passes(cmd, frame_slot, rt_config_, dp, expect_ai_denoiser, expect_upscaler);
+
+    // 2. Optional Vendor AI Denoiser / Upscaler / Frame Gen pass (Streamline / FidelityFX when DLLs present).
+    dlss_nr_last_frame_active_ = false;
+    if (upscalers_ &&
+        (expect_ai_denoiser || expect_upscaler || sel.effective_frame_gen != FrameGenMode::Off)) {
+        const Vec3 cur_fwd = math::normalize(forward);
+        const Vec3 cur_right = math::normalize(math::cross(cur_fwd, rolled_up));
+        const Vec3 cur_up = math::normalize(math::cross(cur_right, cur_fwd));
+        const vk::VkRtTargets& t = rt_ctx_.targets();
+
+        upscalers::AdapterFrameInputs ai_in{};
+        ai_in.render_extent = render_extent;
+        ai_in.display_extent = display_extent;
+        ai_in.frame_index = total_frame_counter_;
+        ai_in.pre_exposure = rt_config_.pre_exposure;
+        ai_in.jitter_pixels = jitter_px;
+        ai_in.reset_history = reset_hist;
+        ai_in.is_hdr_input = true;
+        ai_in.proj = proj_unjittered;
+        ai_in.inv_proj = invert_mat4(proj_unjittered);
+        ai_in.view = view;
+        ai_in.clip_to_prev_clip = reset_hist ? math::Mat4{} : math::multiply(prev_vp_use, inv_vp);
+        ai_in.prev_clip_to_clip = reset_hist ? math::Mat4{} : invert_mat4(ai_in.clip_to_prev_clip);
+        ai_in.camera_pos = eye;
+        ai_in.camera_fwd = cur_fwd;
+        ai_in.camera_right = cur_right;
+        ai_in.camera_up = cur_up;
+        ai_in.camera_near = kNear;
+        ai_in.camera_far = kFar;
+        ai_in.camera_fov_y_radians = fov_y_rad;
+        ai_in.camera_aspect = aspect;
+        ai_in.native_cmd_list = vk_handle_to_void_ptr(cmd);
+        ai_in.color_input = vk_handle_to_void_ptr(t.scene_color_hdr.image);
+        ai_in.color_output = vk_handle_to_void_ptr(t.upscaled_color_hdr.image);
+        ai_in.depth_hw = vk_handle_to_void_ptr(t.depth_hw.image);
+        ai_in.linear_depth = vk_handle_to_void_ptr(t.linear_depth.image);
+        ai_in.motion_vectors = vk_handle_to_void_ptr(t.motion_vectors.image);
+        ai_in.world_normal_roughness = vk_handle_to_void_ptr(t.world_normal_roughness.image);
+        ai_in.diffuse_albedo = vk_handle_to_void_ptr(t.diffuse_albedo.image);
+        ai_in.specular_albedo = vk_handle_to_void_ptr(t.specular_albedo.image);
+        ai_in.specular_hit_distance = vk_handle_to_void_ptr(t.specular_hit_distance.image);
+        ai_in.reactive_mask = vk_handle_to_void_ptr(t.reactive_mask.image);
+        ai_in.transparency_mask = vk_handle_to_void_ptr(t.transparency_mask.image);
+        ai_in.hudless_color = vk_handle_to_void_ptr(t.hudless_color.image);
+
+        const auto eval = upscalers_->evaluate(rt_config_, info_.rt_caps, ai_in);
+        dlss_nr_last_frame_active_ =
+            eval.upscaler_executed && sel.effective_upscaler == UpscalerBackend::DlssNeuralRender;
+    }
+
+    prev_vp_unjittered_ = cur_vp;
+    has_prev_vp_ = true;
 }
 
 } // namespace gsr::rhi::vk_detail

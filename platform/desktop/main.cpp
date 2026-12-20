@@ -130,6 +130,11 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
             explicit_game_arg = !config.game_dir.empty();
         } else if (arg.starts_with("--base=")) {
             config.base_path = std::string(arg.substr(7));
+        } else if (arg.starts_with("--pack=")) {
+            const std::string pack_path(arg.substr(7));
+            if (!pack_path.empty()) {
+                startup_cmds.push_back("hd_pack \"" + pack_path + "\"");
+            }
         } else if (arg == "--no-validation") {
             config.enable_gpu_validation = false;
         } else if (!arg.starts_with("-") && config.initial_map_path.empty()) {

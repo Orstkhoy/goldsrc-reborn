@@ -275,7 +275,7 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
             for (auto& gv : scratch_gpu_verts_) {
                 gv.pos[0] = 0.0f; gv.pos[1] = -99999.0f; gv.pos[2] = 0.0f;
             }
-            device_->update_world_vertex_slice(inst.vertex_offset, scratch_gpu_verts_);
+            upload_world_vertex_slice_tracked(inst.vertex_offset, scratch_gpu_verts_);
             continue;
         }
 
@@ -319,7 +319,7 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
                     5.0f
                 };
             }
-            device_->update_world_vertex_slice(inst.vertex_offset, scratch_gpu_verts_);
+            upload_world_vertex_slice_tracked(inst.vertex_offset, scratch_gpu_verts_);
         } else if (!inst.fallback_local_verts.empty()) {
             scratch_gpu_verts_.resize(inst.fallback_local_verts.size());
             const f32 scale_y = npc_dead ? 0.18f : 1.0f;
@@ -337,7 +337,7 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
                     5.0f
                 };
             }
-            device_->update_world_vertex_slice(inst.vertex_offset, scratch_gpu_verts_);
+            upload_world_vertex_slice_tracked(inst.vertex_offset, scratch_gpu_verts_);
         }
     }
 
@@ -587,6 +587,17 @@ std::vector<u8> Engine::read_ui_asset_bytes(std::string_view rel_path) {
 
 
 void Engine::unload_world() {
+    if (device_) {
+        device_->request_temporal_reset();
+    }
+    rt_tracked_world_slices_.clear();
+    rt_dirty_world_slice_index_.clear();
+    rt_dirty_world_slices_.clear();
+    rt_dirty_world_prev_pos_.clear();
+    rt_prev_dyn_entity_verts_.clear();
+    rt_cur_dyn_entity_verts_.clear();
+    rt_frame_dyn_prev_pos_.clear();
+    rt_has_prev_camera_ = false;
     clear_held_key_binds();
     console_.cbuf_clear();
     disconnect_multiplayer();

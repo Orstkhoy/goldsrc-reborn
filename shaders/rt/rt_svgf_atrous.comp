@@ -1,0 +1,354 @@
+#version 460
+
+// =============================================================================
+// GoldSrc Reborn — Clean-Room SVGF Edge-Stopping À-Trous Wavelet Denoiser
+// =============================================================================
+// Ping-pong 5x5 B3-spline edge-stopping À-Trous wavelet spatial filter with
+// parameterized step_size (1, 2, 4, 8, 16) passed via push constants (32 bytes,
+// strictly <= 128 bytes per AGENTS.md §3).
+//
+// Preserves geometric silhouettes and micro-bump detail via signed plane-aware
+// linear-depth gradient prediction, crisp world-normal cosine-power edge
+// stopping, Gaussian-filtered variance-guided luminance edge stopping, and
+// roughness/hit-distance aware specular filtering:
+//   - Smooth mirrors/water/glass (roughness < 0.14) with far hit distance:
+//     tightened specular normal/depth/luma rejection and skip wide blur steps
+//     (step_size >= 4) so mirror reflections stay 100% tack-sharp.
+//   - Satin tiles & brushed metal (roughness 0.25..0.55):
+//     smooth variance-guided specular filtering across all 5 steps (1,2,4,8,16)
+//     for glass-smooth reflections with zero sparkle.
+// Propagates filtered variance via exact SVGF squared-weight renormalization:
+//   var_out = sum(w_i^2 * var_i) / (sum(w_i)^2)
+// =============================================================================
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+const float FP16_MAX = 65000.0;
+
+// Push constants: 32 bytes total (strictly <= 128 bytes for mobile/desktop Vulkan)
+layout(push_constant) uniform AtrousPushConstants {
+    int   step_size;       // offset  0: wavelet stride (1, 2, 4, 8, 16)
+    int   iteration_index; // offset  4: pass index (0..4)
+    float phi_color;       // offset  8: diffuse luminance scale (<=0 -> 4.0)
+    float phi_normal;      // offset 12: normal power exponent   (<=0 -> 128.0)
+    float phi_depth;       // offset 16: depth gradient scale    (<=0 -> 1.0)
+    float phi_spec;        // offset 20: specular luminance scale(<=0 -> 2.5)
+    uint  flags;           // offset 24: bit1 = disable specular filtering
+    uint  pad0;            // offset 28 -> total 32 bytes
+} pc;
+
+// -----------------------------------------------------------------------------
+// Descriptor Bindings (Set 0)
+// -----------------------------------------------------------------------------
+layout(set = 0, binding = 0, std140) uniform RtFrameConstants {
+    mat4  view_proj;
+    mat4  inv_view_proj;
+    mat4  prev_view_proj;
+    vec4  camera_pos_near;
+    vec4  camera_fwd_far;
+    vec4  sun_dir_intensity;
+    vec4  sun_color_angular;
+    vec4  sky_ambient_exposure;
+    uvec4 dims_frame;
+    vec4  inv_dims_jitter;
+    uvec4 rt_params;
+    uvec4 debug_mat_params;
+    vec4  rt_tuning;
+    vec4  fog_color_density;
+    vec4  fog_range_gamma;
+    vec4  tone_nvg_params;
+    vec4  lightstyles[3];
+} u_frame;
+
+layout(set = 0, binding = 1) uniform sampler2D g_in_diffuse;
+layout(set = 0, binding = 2) uniform sampler2D g_in_specular;
+layout(set = 0, binding = 3) uniform sampler2D g_in_moments;
+layout(set = 0, binding = 4) uniform sampler2D g_linear_depth;
+layout(set = 0, binding = 5) uniform sampler2D g_normal_roughness;
+layout(set = 0, binding = 6) uniform sampler2D g_spec_hit_dist;
+
+layout(set = 0, binding = 7, rgba16f) uniform writeonly image2D out_diffuse;
+layout(set = 0, binding = 8, rgba16f) uniform writeonly image2D out_specular;
+layout(set = 0, binding = 9, rgba32f) uniform writeonly image2D out_moments;
+
+// -----------------------------------------------------------------------------
+// Helpers
+// -----------------------------------------------------------------------------
+float luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 safe_normalize(vec3 v, vec3 fallback) {
+    float len_sq = dot(v, v);
+    return (len_sq > 1e-10) ? (v * inversesqrt(len_sq)) : fallback;
+}
+
+vec3 sanitize_hdr(vec3 c) {
+    vec3 s = vec3(
+        (isnan(c.x) || isinf(c.x)) ? 0.0 : c.x,
+        (isnan(c.y) || isinf(c.y)) ? 0.0 : c.y,
+        (isnan(c.z) || isinf(c.z)) ? 0.0 : c.z
+    );
+    return clamp(s, vec3(0.0), vec3(FP16_MAX));
+}
+
+// 3x3 Gaussian-filtered center variance for stable luminance edge-stopping (SVGF §4.2)
+float compute_filtered_center_variance(ivec2 pixel, ivec2 dims, out float out_spec_var) {
+    const float k3[3] = float[3](0.25, 0.5, 0.25);
+    float sum_v = 0.0;
+    float sum_sv = 0.0;
+    float sum_w = 0.0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            ivec2 q = clamp(pixel + ivec2(dx, dy), ivec2(0), dims - ivec2(1));
+            float w = k3[dx + 1] * k3[dy + 1];
+            sum_v  += max(texelFetch(g_in_moments,  q, 0).z, 0.0) * w;
+            sum_sv += max(texelFetch(g_in_specular, q, 0).a, 0.0) * w;
+            sum_w  += w;
+        }
+    }
+    float inv_w = 1.0 / max(sum_w, 1e-6);
+    out_spec_var = sum_sv * inv_w;
+    return sum_v * inv_w;
+}
+
+// -----------------------------------------------------------------------------
+// Main Compute Kernel
+// -----------------------------------------------------------------------------
+void main() {
+    const ivec2 dims  = ivec2(u_frame.dims_frame.xy);
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= dims.x || pixel.y >= dims.y) {
+        return;
+    }
+
+    const float z_far   = max(u_frame.camera_fwd_far.w, 64.0);
+    const float c_depth = texelFetch(g_linear_depth, pixel, 0).r;
+    const vec4  c_nr    = texelFetch(g_normal_roughness, pixel, 0);
+    const vec4  c_diff  = texelFetch(g_in_diffuse,  pixel, 0);
+    const vec4  c_spec  = texelFetch(g_in_specular, pixel, 0);
+    const vec4  c_mom   = texelFetch(g_in_moments,  pixel, 0);
+
+    // Sky / empty background passthrough
+    if (c_depth >= z_far * 0.999 || dot(c_nr.xyz, c_nr.xyz) < 1e-4) {
+        imageStore(out_diffuse,  pixel, vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(out_specular, pixel, vec4(0.0, 0.0, 0.0, 0.0));
+        imageStore(out_moments,  pixel, c_mom);
+        return;
+    }
+
+    const int   step_size  = clamp(pc.step_size > 0 ? pc.step_size : 1, 1, 32);
+    const float phi_color  = (pc.phi_color  > 0.0) ? pc.phi_color  : 4.5;
+    const float phi_normal = (pc.phi_normal > 0.0) ? pc.phi_normal : 160.0;
+    const float phi_depth  = (pc.phi_depth  > 0.0) ? pc.phi_depth  : 1.0;
+    const float phi_spec   = (pc.phi_spec   > 0.0) ? pc.phi_spec   : 2.5;
+    const bool  do_spec    = ((pc.flags & 2u) == 0u);
+
+    const vec3  c_normal   = safe_normalize(c_nr.xyz, vec3(0.0, 1.0, 0.0));
+    const float c_rough    = clamp(c_nr.w, 0.04, 1.0);
+    const float c_hit_dist = max(texelFetch(g_spec_hit_dist, pixel, 0).r, 0.0);
+
+    const vec3  c_diff_rgb = sanitize_hdr(c_diff.rgb);
+    const float c_ao       = clamp(c_diff.a, 0.0, 1.0);
+    const vec3  c_spec_rgb = sanitize_hdr(c_spec.rgb);
+    const float c_diff_lum = luminance(c_diff_rgb);
+    const float c_spec_lum = luminance(c_spec_rgb);
+
+    // Signed minimum-magnitude depth derivatives preserve grazing slopes while
+    // rejecting step discontinuities across silhouette edges and thin corners.
+    float signed_dz_x = 0.0;
+    float signed_dz_y = 0.0;
+    if (pixel.x > 0 && pixel.x + 1 < dims.x) {
+        float zl = texelFetch(g_linear_depth, pixel + ivec2(-1, 0), 0).r;
+        float zr = texelFetch(g_linear_depth, pixel + ivec2( 1, 0), 0).r;
+        float dl = c_depth - zl;
+        float dr = zr - c_depth;
+        signed_dz_x = (abs(dl) < abs(dr)) ? dl : dr;
+    } else if (pixel.x > 0) {
+        signed_dz_x = c_depth - texelFetch(g_linear_depth, pixel + ivec2(-1, 0), 0).r;
+    } else if (pixel.x + 1 < dims.x) {
+        signed_dz_x = texelFetch(g_linear_depth, pixel + ivec2(1, 0), 0).r - c_depth;
+    }
+
+    if (pixel.y > 0 && pixel.y + 1 < dims.y) {
+        float zd = texelFetch(g_linear_depth, pixel + ivec2(0, -1), 0).r;
+        float zu = texelFetch(g_linear_depth, pixel + ivec2(0,  1), 0).r;
+        float dd = c_depth - zd;
+        float du = zu - c_depth;
+        signed_dz_y = (abs(dd) < abs(du)) ? dd : du;
+    } else if (pixel.y > 0) {
+        signed_dz_y = c_depth - texelFetch(g_linear_depth, pixel + ivec2(0, -1), 0).r;
+    } else if (pixel.y + 1 < dims.y) {
+        signed_dz_y = texelFetch(g_linear_depth, pixel + ivec2(0, 1), 0).r - c_depth;
+    }
+
+    const float max_slope = c_depth * 0.15;
+    signed_dz_x = clamp(signed_dz_x, -max_slope, max_slope);
+    signed_dz_y = clamp(signed_dz_y, -max_slope, max_slope);
+
+    float c_spec_var_filt = 0.0;
+    const float c_diff_var_filt = compute_filtered_center_variance(pixel, dims, c_spec_var_filt);
+
+    // Wide, silky variance-guided diffuse GI while respecting micro-bump normal edges
+    const float sigma_diff     = (phi_color * 1.25) * sqrt(max(c_diff_var_filt, 0.0)) + c_diff_lum * 0.003 + 1e-4;
+    const float eff_phi_normal = max(phi_normal, 128.0) * ((step_size <= 2) ? 1.25 : 1.0);
+
+    // -------------------------------------------------------------------------
+    // Roughness- & Hit-Distance-Aware Specular Parameters
+    // -------------------------------------------------------------------------
+    const float mirror_mask    = 1.0 - smoothstep(0.06, 0.16, c_rough);
+    const float satin_mask     = smoothstep(0.14, 0.28, c_rough);
+    const float far_hit_mask   = (c_hit_dist > 0.001) ? smoothstep(4.0, 48.0, c_hit_dist) : 1.0;
+
+    // On smooth mirrors/water/glass (< 0.14) with far hit distance, skip wide
+    // A-Trous steps (step_size >= 4) so mirror reflections stay 100% tack-sharp.
+    const bool  skip_spec_wide = (c_rough < 0.14) && (step_size >= 4) && (c_hit_dist > 4.0 || c_hit_dist <= 0.001);
+    const bool  filter_spec    = do_spec && !skip_spec_wide;
+
+    const float phi_n_spec = mix(
+        mix(320.0, 512.0, far_hit_mask),
+        max(phi_normal, 128.0),
+        smoothstep(0.12, 0.65, c_rough)
+    );
+
+    const float spec_depth_scale = mix(1.0, 0.35, mirror_mask * far_hit_mask);
+    const float phi_rough_spec   = mix(0.035, 0.14, satin_mask);
+
+    const float sigma_spec = phi_spec * mix(mix(0.60, 0.35, far_hit_mask), 1.70, satin_mask)
+                           * sqrt(max(c_spec_var_filt, 0.0))
+                           + c_spec_lum * mix(0.0008, 0.0045, satin_mask)
+                           + 1e-4;
+
+    const float hit_dist_norm = (c_hit_dist > 0.001)
+        ? clamp(c_hit_dist / (c_depth * 0.35 + 24.0), 0.0, 1.0)
+        : 0.65;
+
+    const float mirror_lobe_r = mix(2.25, 0.85, far_hit_mask);
+    const float satin_lobe_r  = mix(8.0, 44.0, smoothstep(0.14, 0.55, c_rough) * (0.35 + 0.65 * hit_dist_norm));
+    const float spec_lobe_r   = mix(mirror_lobe_r, satin_lobe_r, satin_mask);
+    const float spec_rad_sq   = max(spec_lobe_r * spec_lobe_r, 0.5);
+
+    const float hit_dist_sigma = mix(
+        max(c_hit_dist, 4.0) * 0.12,
+        max(c_hit_dist, 16.0) * (0.28 + c_rough * 2.15),
+        satin_mask
+    );
+
+    // 5x5 separable B3-spline wavelet weights: [1/16, 1/4, 3/8, 1/4, 1/16]
+    const float b3[3] = float[3](0.375, 0.25, 0.0625);
+
+    // Seed sums with center tap (dx = 0, dy = 0)
+    const float center_k = b3[0] * b3[0];
+    vec3  sum_diff_rgb = c_diff_rgb * center_k;
+    float sum_ao       = c_ao       * center_k;
+    float sum_w_diff   = center_k;
+    float sum_var_diff = (center_k * center_k) * max(c_mom.z, 0.0);
+
+    vec3  sum_spec_rgb = c_spec_rgb * center_k;
+    float sum_w_spec   = center_k;
+    float sum_var_spec = (center_k * center_k) * max(c_spec.a, 0.0);
+
+    for (int dy = -2; dy <= 2; ++dy) {
+        for (int dx = -2; dx <= 2; ++dx) {
+            if (dx == 0 && dy == 0) {
+                continue;
+            }
+            ivec2 offset = ivec2(dx, dy) * step_size;
+            ivec2 q      = pixel + offset;
+            if (q.x < 0 || q.y < 0 || q.x >= dims.x || q.y >= dims.y) {
+                continue;
+            }
+
+            float q_depth = texelFetch(g_linear_depth, q, 0).r;
+            if (q_depth >= z_far * 0.999) {
+                continue;
+            }
+
+            vec4  q_nr     = texelFetch(g_normal_roughness, q, 0);
+            if (dot(q_nr.xyz, q_nr.xyz) < 1e-4) {
+                continue;
+            }
+            vec3  q_normal = safe_normalize(q_nr.xyz, c_normal);
+            float q_rough  = clamp(q_nr.w, 0.04, 1.0);
+
+            // Plane-aware depth edge-stopping + crisp normal edge-stopping
+            float offset_dz   = signed_dz_x * float(offset.x) + signed_dz_y * float(offset.y);
+            float pred_depth  = c_depth + offset_dz;
+            float depth_err   = abs(q_depth - pred_depth);
+            float slope_tol   = 0.15 * (abs(signed_dz_x * float(dx)) + abs(signed_dz_y * float(dy))) * float(step_size);
+            float depth_denom = phi_depth * (c_depth * (0.0025 + 0.0012 * float(step_size)) + slope_tol + 0.05) + 1e-4;
+            float w_z         = exp(-depth_err / depth_denom);
+
+            float cos_n       = max(dot(c_normal, q_normal), 0.0);
+            float w_n         = (cos_n > 0.0) ? pow(cos_n, eff_phi_normal) : 0.0;
+            float k_w         = b3[abs(dx)] * b3[abs(dy)];
+            float w_geom      = k_w * w_z * w_n;
+
+            if (w_geom > 1e-6) {
+                // Diffuse luminance edge-stopping weight + variance propagation
+                vec4  q_diff     = texelFetch(g_in_diffuse, q, 0);
+                vec3  q_diff_rgb = sanitize_hdr(q_diff.rgb);
+                float q_diff_lum = luminance(q_diff_rgb);
+                float q_var      = max(texelFetch(g_in_moments, q, 0).z, 0.0);
+
+                float w_l    = exp(-abs(c_diff_lum - q_diff_lum) / sigma_diff);
+                float w_diff = w_geom * w_l;
+
+                sum_diff_rgb += q_diff_rgb * w_diff;
+                sum_ao       += clamp(q_diff.a, 0.0, 1.0) * w_diff;
+                sum_w_diff   += w_diff;
+                sum_var_diff += (w_diff * w_diff) * q_var;
+            }
+
+            // Specular joint-bilateral weight (roughness- & hit-distance-aware)
+            if (filter_spec) {
+                float w_z_spec    = exp(-depth_err / max(depth_denom * spec_depth_scale, 1e-4));
+                float w_n_spec    = (cos_n > 0.0) ? pow(cos_n, phi_n_spec) : 0.0;
+                float w_geom_spec = k_w * w_z_spec * w_n_spec;
+                if (w_geom_spec <= 1e-6) {
+                    continue;
+                }
+
+                vec4  q_spec     = texelFetch(g_in_specular, q, 0);
+                vec3  q_spec_rgb = sanitize_hdr(q_spec.rgb);
+                float q_spec_lum = luminance(q_spec_rgb);
+
+                float w_r   = exp(-abs(c_rough - q_rough) / phi_rough_spec);
+                float w_sl  = exp(-abs(c_spec_lum - q_spec_lum) / sigma_spec);
+
+                vec2  off_f        = vec2(offset);
+                float w_lobe_clamp = exp(-dot(off_f, off_f) / spec_rad_sq);
+
+                float q_hit_dist = max(texelFetch(g_spec_hit_dist, q, 0).r, 0.0);
+                float w_hit      = 1.0;
+                if (c_hit_dist > 0.001 && q_hit_dist > 0.001) {
+                    w_hit = exp(-abs(c_hit_dist - q_hit_dist) / max(hit_dist_sigma, 1.0));
+                } else if ((c_hit_dist > 0.001) != (q_hit_dist > 0.001)) {
+                    w_hit = mix(0.05, 0.45, satin_mask);
+                }
+
+                float w_sp = w_geom_spec * w_r * w_sl * w_lobe_clamp * w_hit;
+                sum_spec_rgb += q_spec_rgb * w_sp;
+                sum_w_spec   += w_sp;
+                sum_var_spec += (w_sp * w_sp) * max(q_spec.a, 0.0);
+            }
+        }
+    }
+
+    const float inv_w_diff  = 1.0 / max(sum_w_diff, 1e-6);
+    const vec3  out_diff    = sanitize_hdr(sum_diff_rgb * inv_w_diff);
+    const float out_ao      = clamp(sum_ao * inv_w_diff, 0.0, 1.0);
+    const float out_var     = clamp(sum_var_diff * (inv_w_diff * inv_w_diff), 0.0, 1e6);
+
+    vec3  out_spec     = c_spec_rgb;
+    float out_spec_var = max(c_spec.a, 0.0);
+    if (filter_spec) {
+        const float inv_w_spec = 1.0 / max(sum_w_spec, 1e-6);
+        out_spec     = sanitize_hdr(sum_spec_rgb * inv_w_spec);
+        out_spec_var = clamp(sum_var_spec * (inv_w_spec * inv_w_spec), 0.0, FP16_MAX);
+    }
+
+    imageStore(out_diffuse,  pixel, vec4(out_diff, out_ao));
+    imageStore(out_specular, pixel, vec4(out_spec, out_spec_var));
+    imageStore(out_moments,  pixel, vec4(c_mom.x, c_mom.y, out_var, c_mom.w));
+}

@@ -1,0 +1,1522 @@
+#version 460
+#extension GL_EXT_ray_query : require
+
+// =============================================================================
+// GoldSrc Reborn — Vulkan 1.2+ Inline RayQuery SEUS-PTGI Path-Tracing Shader
+// =============================================================================
+// 1:1 visual parity with DX12 SM 6.5 SEUS-PTGI in Right-Handed Y-Up GoldSrc
+// coordinates (goldsrc_to_yup(x, y, z) = (x, z, -y), near = 4.0u, far = 16384.0u).
+//
+// Performance & Noise-Elimination Architecture:
+//   1. Deterministic TOP-3 strongest static lights per pixel + gentle capped
+//      residual fill (zero RIS fireflies or salt-and-pepper noise on frame 1).
+//   2. 3-step blue-noise RayQuery volumetric shafts (Sun + at most 1 tail
+//      flashlight, zero 256-light loop, sky sun-shafts only).
+//   3. 1-spp blue-noise rotated RTAO + 1-spp blue-noise rotated GI.
+//   4. Fast strided 16-light evaluation in shade_secondary_hit + O(1) emissive
+//      from g_tri_surfaces + direct sun shadow + hemisphere 2nd-bounce fill.
+//   5. Crisp hardware RT reflections for roughness <= 0.62 (0.78 for metals),
+//      crisp Fresnel glass reflections, and noise-free analytical Fresnel sky
+//      highlight for rough matte surfaces.
+// =============================================================================
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// -----------------------------------------------------------------------------
+// Constants matching engine/rhi/include/gsr/rhi/rhi_types.hpp
+// -----------------------------------------------------------------------------
+const float PI       = 3.14159265358979323846;
+const float TWO_PI   = 6.28318530717958647692;
+const float INV_PI   = 0.31830988618379067154;
+const float FP16_MAX = 65000.0;
+
+// RayTracingMode
+const uint RT_MODE_OFF          = 0u;
+const uint RT_MODE_HYBRID       = 1u;
+const uint RT_MODE_FULL_RELIGHT = 2u;
+
+// RtFrameConstants::rt_params.y feature bitmask
+const uint RT_FLAG_SHADOWS       = 1u << 0u;
+const uint RT_FLAG_REFLECTIONS   = 1u << 1u;
+const uint RT_FLAG_AO            = 1u << 2u;
+const uint RT_FLAG_GI            = 1u << 3u;
+const uint RT_FLAG_EMISSIVE      = 1u << 4u;
+const uint RT_FLAG_RESET_HISTORY = 1u << 5u;
+const uint RT_FLAG_USE_DENOISED  = 1u << 6u;
+const uint RT_FLAG_SRGB_ENCODE   = 1u << 7u;
+
+// RtLightType (rhi_types.hpp)
+const uint RT_LIGHT_POINT           = 0u;
+const uint RT_LIGHT_SPOT            = 1u;
+const uint RT_LIGHT_DIRECTIONAL_SUN = 2u;
+const uint RT_LIGHT_AREA_EMISSIVE   = 3u;
+const uint RT_LIGHT_DYNAMIC_POINT   = 4u;
+const uint RT_LIGHT_FLASHLIGHT_SPOT = 5u;
+
+const uint RT_LIGHTSTYLE_DYNAMIC = 0xFFFFFFFFu;
+const uint RT_MAX_FRAME_LIGHTS   = 512u;
+
+// RtMaterialClass (rhi_types.hpp)
+const uint RT_MAT_CLASS_CONCRETE = 0u;
+const uint RT_MAT_CLASS_METAL    = 1u;
+const uint RT_MAT_CLASS_DIRT     = 2u;
+const uint RT_MAT_CLASS_VENT     = 3u;
+const uint RT_MAT_CLASS_GRATE    = 4u;
+const uint RT_MAT_CLASS_TILE     = 5u;
+const uint RT_MAT_CLASS_WATER    = 6u;
+const uint RT_MAT_CLASS_WOOD     = 7u;
+const uint RT_MAT_CLASS_COMPUTER = 8u;
+const uint RT_MAT_CLASS_GLASS    = 9u;
+const uint RT_MAT_CLASS_FLESH    = 10u;
+const uint RT_MAT_CLASS_SNOW     = 11u;
+const uint RT_MAT_CLASS_SKY      = 12u;
+const uint RT_MAT_CLASS_EMISSIVE = 13u;
+
+// RtMaterialData::surface_flags (rhi_types.hpp)
+const uint RT_MAT_FLAG_ALPHA_TESTED = 1u << 0u;
+const uint RT_MAT_FLAG_TRANSLUCENT  = 1u << 1u;
+const uint RT_MAT_FLAG_ADDITIVE     = 1u << 2u;
+const uint RT_MAT_FLAG_WATER        = 1u << 3u;
+const uint RT_MAT_FLAG_GLASS        = 1u << 4u;
+const uint RT_MAT_FLAG_CHROME       = 1u << 5u;
+const uint RT_MAT_FLAG_METAL        = 1u << 6u;
+const uint RT_MAT_FLAG_EMISSIVE     = 1u << 7u;
+const uint RT_MAT_FLAG_SKY          = 1u << 8u;
+const uint RT_MAT_FLAG_ANIMATED     = 1u << 9u;
+const uint RT_MAT_FLAG_SCROLLING    = 1u << 10u;
+const uint RT_MAT_FLAG_DECAL        = 1u << 11u;
+const uint RT_MAT_FLAG_VIEWMODEL    = 1u << 12u;
+
+// -----------------------------------------------------------------------------
+// GPU ABI Structs (exact lockstep with gsr::rhi C++ structs)
+// -----------------------------------------------------------------------------
+struct RtMaterialData {
+    float roughness;           // offset  0
+    float metallic;            // offset  4
+    float reactive_weight;     // offset  8
+    float transparency_weight; // offset 12
+    vec3  emissive_rgb;        // offset 16..27
+    float emissive_strength;   // offset 28
+    vec3  f0_rgb;              // offset 32..43
+    uint  surface_flags;       // offset 44
+    uint  material_class;      // offset 48
+    uint  pad0;                // offset 52
+    uint  pad1;                // offset 56
+    uint  pad2;                // offset 60 -> total 64 bytes
+};
+
+struct RtLightData {
+    vec3  position_yup;        // offset  0..11
+    float radius;              // offset 12
+    vec3  direction_yup;       // offset 16..27
+    float range;               // offset 28
+    vec3  color_linear;        // offset 32..43
+    float intensity;           // offset 44
+    float cos_inner_cone;      // offset 48
+    float cos_outer_cone;      // offset 52
+    uint  light_type;          // offset 56
+    uint  lightstyle_index;    // offset 60 -> total 64 bytes
+};
+
+struct RtTriangleSurface {
+    uint packed_normal_oct;     // lo16/hi16 snorm16 oct-encoded unit Y-up face normal
+    uint packed_albedo_rgba8;   // R8G8B8A8 unorm sRGB average texture albedo (a = 255)
+    uint packed_emissive_rgba8; // R8G8B8 = emissive color unorm8, A8 = clamp(emissive_strength / 16.0, 0..1)
+    uint material_index;        // Index into RtMaterialData buffer
+};
+
+// -----------------------------------------------------------------------------
+// Descriptor Bindings (Set 0) — Bindings 0..14
+// -----------------------------------------------------------------------------
+layout(set = 0, binding = 0, std140) uniform RtFrameConstants {
+    mat4  view_proj;            //   0.. 63: current unjittered VP (for reprojection)
+    mat4  inv_view_proj;        //  64..127: inverse current jittered VP (DepthHw -> world)
+    mat4  prev_view_proj;       // 128..191: previous frame unjittered VP
+    vec4  camera_pos_near;      // 192..207: .xyz = camera Y-up pos, .w = z_near (4.0)
+    vec4  camera_fwd_far;       // 208..223: .xyz = camera forward,  .w = z_far (16384.0)
+    vec4  sun_dir_intensity;    // 224..239: .xyz = unit dir toward sun (Y-up), .w = has_sun (>0.5)
+    vec4  sun_color_angular;    // 240..255: .rgb = linear sun color, .w = sun angular radius (rad)
+    vec4  sky_ambient_exposure; // 256..271: .rgb = sky_ambient_linear, .w = pre_exposure
+    uvec4 dims_frame;           // 272..287: .xy = render (w,h), .zw = display (w,h)
+    vec4  inv_dims_jitter;      // 288..303: .xy = 1/render (w,h), .zw = Halton jitter (px)
+    uvec4 rt_params;            // 304..319: .x = rt_mode, .y = feature_flags, .z = light_count, .w = frame_index
+    uvec4 debug_mat_params;     // 320..335: .x = debug_view, .y = material_count, .z = ao_samples, .w = gi_rays
+    vec4  rt_tuning;            // 336..351: .x = ao_radius, .y = ao_strength, .z = gi_intensity, .w = refl_max_rough
+    vec4  fog_color_density;    // 352..367: .rgb = linear fog color, .w = density
+    vec4  fog_range_gamma;      // 368..383: .x = start, .y = end, .z = gamma_exp, .w = brightness_lift
+    vec4  tone_nvg_params;      // 384..399: .x = exposure, .y = nvg_on, .z = time_sec, .w = overbright
+    vec4  lightstyles[3];       // 400..447: GoldSrc dynamic lightstyles 0..11
+} u_frame;
+
+layout(set = 0, binding = 1) uniform accelerationStructureEXT u_tlas;
+
+layout(set = 0, binding = 2, std430) readonly buffer RtLightBuffer {
+    RtLightData lights[];
+} b_lights;
+
+layout(set = 0, binding = 3, std430) readonly buffer RtMaterialBuffer {
+    RtMaterialData materials[];
+} b_materials;
+
+layout(set = 0, binding = 4)  uniform sampler2D g_depth_hw;
+layout(set = 0, binding = 5)  uniform sampler2D g_linear_depth;
+layout(set = 0, binding = 6)  uniform sampler2D g_normal_roughness;
+layout(set = 0, binding = 7)  uniform sampler2D g_diffuse_albedo;
+layout(set = 0, binding = 8)  uniform sampler2D g_specular_albedo;
+layout(set = 0, binding = 9)  uniform sampler2D g_reactive_mask;
+layout(set = 0, binding = 10) uniform sampler2D g_classic_scene;
+
+layout(set = 0, binding = 11, rgba16f) uniform writeonly image2D outRawDiffuseRT;
+layout(set = 0, binding = 12, rgba16f) uniform writeonly image2D outRawSpecularRT;
+layout(set = 0, binding = 13, r16f)    uniform writeonly image2D outSpecHitDist;
+
+layout(set = 0, binding = 14, std430) readonly buffer RtTriangleSurfaceBuffer {
+    RtTriangleSurface items[];
+} g_tri_surfaces;
+
+// -----------------------------------------------------------------------------
+// Math, Unpacking, RNG & Sampling Utilities
+// -----------------------------------------------------------------------------
+bool has_directional_sun() {
+    return u_frame.sun_dir_intensity.w > 0.5;
+}
+
+float luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 safe_normalize(vec3 v, vec3 fallback) {
+    float len_sq = dot(v, v);
+    return (len_sq > 1e-10) ? (v * inversesqrt(len_sq)) : fallback;
+}
+
+vec3 sanitize_hdr(vec3 c, float max_val) {
+    vec3 safe_c = vec3(
+        (isnan(c.x) || isinf(c.x)) ? 0.0 : c.x,
+        (isnan(c.y) || isinf(c.y)) ? 0.0 : c.y,
+        (isnan(c.z) || isinf(c.z)) ? 0.0 : c.z
+    );
+    return clamp(safe_c, vec3(0.0), vec3(max_val));
+}
+
+// Bit-for-bit locked octahedral normal decode
+vec3 unpack_oct_normal(uint p) {
+    int ix = int(p << 16u) >> 16;
+    int iy = int(p) >> 16;
+    vec2 e = clamp(vec2(float(ix), float(iy)) / 32767.0, -1.0, 1.0);
+    vec3 v = vec3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+    if (v.z < 0.0) {
+        vec2 s = vec2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
+        v.xy = (1.0 - abs(v.yx)) * s;
+    }
+    return normalize(v);
+}
+
+vec4 unpack_rgba8(uint p) {
+    return vec4(
+        float( p         & 0xFFu),
+        float((p >>  8u) & 0xFFu),
+        float((p >> 16u) & 0xFFu),
+        float((p >> 24u) & 0xFFu)
+    ) * (1.0 / 255.0);
+}
+
+// PCG-RXS-M-XS 32-bit hash for low-correlation spatiotemporal stratification
+uint pcg_hash(uint v) {
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+uint rng_init(uvec2 pixel, uint frame_idx, uint pass_salt) {
+    uint seed = pixel.x * 1973u ^ pixel.y * 9277u ^ (frame_idx * 26699u) ^ (pass_salt * 374761393u);
+    return pcg_hash(seed);
+}
+
+uint rng_next_uint(inout uint state) {
+    state = state * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float rng_next(inout uint state) {
+    return float(rng_next_uint(state) >> 8u) * (1.0 / 16777216.0);
+}
+
+vec2 rng_next2(inout uint state) {
+    return vec2(rng_next(state), rng_next(state));
+}
+
+// Spatiotemporal blue-noise-like Interleaved Gradient Noise
+float blue_noise_ign(uvec2 px, uint frame_idx) {
+    vec2 p = vec2(px) + 5.588238 * float(frame_idx & 63u);
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+// Burley 2020 Owen-Scrambled 2D Sobol low-discrepancy sequence (zero diagonal IGN moire stripes!)
+uint laine_karras_hash(uint x, uint seed) {
+    x += seed;
+    x ^= x * 0x6c50b47cu;
+    x ^= x * 0xb82f1e52u;
+    x ^= x * 0xc7afe638u;
+    x ^= x * 0x8d22f6e6u;
+    return x;
+}
+
+uint owen_scramble_u32(uint x, uint seed) {
+    return bitfieldReverse(laine_karras_hash(bitfieldReverse(x), seed));
+}
+
+uint sobol_y_u32(uint idx) {
+    uint r = 0u;
+    uint v = 0x80000000u;
+    for (uint b = 0u; b < 8u; ++b) {
+        if ((idx & (1u << b)) != 0u) {
+            r ^= v;
+        }
+        v ^= (v >> 1u);
+    }
+    return r;
+}
+
+vec2 blue_noise_hemisphere_uv(uvec2 px, uint frame_idx, uint stream_id) {
+    uint s_idx = frame_idx & 63u;
+    uint px_seed = pcg_hash(px.x * 1973u + pcg_hash(px.y * 9277u + stream_id * 26699u));
+    uint x_raw = bitfieldReverse(s_idx);
+    uint y_raw = sobol_y_u32(s_idx);
+    uint x_scr = owen_scramble_u32(x_raw, px_seed ^ 0x9e3779b9u);
+    uint y_scr = owen_scramble_u32(y_raw, px_seed ^ 0x85ebca6bu);
+    return vec2(float(x_scr >> 8u) * (1.0 / 16777216.0), float(y_scr >> 8u) * (1.0 / 16777216.0));
+}
+
+// Duff et al. (2017) branchless orthonormal basis
+void build_onb(vec3 n, out vec3 tangent, out vec3 bitangent) {
+    float s = (n.z >= 0.0) ? 1.0 : -1.0;
+    float a = -1.0 / (s + n.z);
+    float b = n.x * n.y * a;
+    tangent   = vec3(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+    bitangent = vec3(b, s + n.y * n.y * a, -n.y);
+}
+
+vec3 sample_cosine_hemisphere(vec2 u, vec3 n) {
+    float r = sqrt(clamp(u.x, 0.0, 1.0));
+    float phi = TWO_PI * u.y;
+    float x = r * cos(phi);
+    float y = r * sin(phi);
+    float z = sqrt(max(0.0, 1.0 - u.x));
+    vec3 t, b;
+    build_onb(n, t, b);
+    return safe_normalize(t * x + b * y + n * z, n);
+}
+
+vec3 sample_cone(vec2 u, vec3 axis, float sin_max_angle) {
+    float sin_clamped = clamp(sin_max_angle, 0.0, 0.75);
+    if (sin_clamped <= 1e-5) {
+        return axis;
+    }
+    float cos_max = sqrt(max(0.0, 1.0 - sin_clamped * sin_clamped));
+    float cos_theta = mix(cos_max, 1.0, u.x);
+    float sin_theta = sqrt(max(0.0, 1.0 - cos_theta * cos_theta));
+    float phi = TWO_PI * u.y;
+    vec3 t, b;
+    build_onb(axis, t, b);
+    return safe_normalize(
+        t * (sin_theta * cos(phi)) + b * (sin_theta * sin(phi)) + axis * cos_theta,
+        axis
+    );
+}
+
+// Heitz (2018) GGX Visible Normal Distribution Function (VNDF) sampling
+vec3 sample_ggx_vndf(vec3 v_world, vec3 n_world, float roughness, vec2 u) {
+    float alpha = max(roughness * roughness, 0.0016);
+    vec3 t, b;
+    build_onb(n_world, t, b);
+    vec3 ve = vec3(dot(v_world, t), dot(v_world, b), max(dot(v_world, n_world), 1e-4));
+
+    vec3 vh = normalize(vec3(alpha * ve.x, alpha * ve.y, ve.z));
+    float lensq = vh.x * vh.x + vh.y * vh.y;
+    vec3 t1 = (lensq > 1e-7) ? (vec3(-vh.y, vh.x, 0.0) * inversesqrt(lensq)) : vec3(1.0, 0.0, 0.0);
+    vec3 t2 = cross(vh, t1);
+
+    float r = sqrt(clamp(u.x, 0.0, 0.9999));
+    float phi = TWO_PI * u.y;
+    float p1 = r * cos(phi);
+    float p2 = r * sin(phi);
+    float s = 0.5 * (1.0 + vh.z);
+    p2 = (1.0 - s) * sqrt(max(0.0, 1.0 - p1 * p1)) + s * p2;
+
+    vec3 nh = p1 * t1 + p2 * t2 + sqrt(max(0.0, 1.0 - p1 * p1 - p2 * p2)) * vh;
+    vec3 ne = normalize(vec3(alpha * nh.x, alpha * nh.y, max(0.0, nh.z)));
+    return safe_normalize(t * ne.x + b * ne.y + n_world * ne.z, n_world);
+}
+
+// -----------------------------------------------------------------------------
+// PBR Microfacet BRDF & Phase Functions
+// -----------------------------------------------------------------------------
+vec3 fresnel_schlick(float cos_theta, vec3 f0) {
+    float x = clamp(1.0 - cos_theta, 0.0, 1.0);
+    float x2 = x * x;
+    return f0 + (vec3(1.0) - f0) * (x2 * x2 * x);
+}
+
+vec3 fresnel_schlick_roughness(float cos_theta, vec3 f0, float roughness) {
+    float x = clamp(1.0 - cos_theta, 0.0, 1.0);
+    float x2 = x * x;
+    vec3 f90 = max(vec3(1.0 - roughness), f0);
+    return f0 + (f90 - f0) * (x2 * x2 * x);
+}
+
+vec3 eval_ggx_specular(vec3 n, vec3 v, vec3 l, vec3 f0, float roughness) {
+    float ndl = max(dot(n, l), 0.0);
+    float ndv = max(dot(n, v), 1e-4);
+    if (ndl <= 0.0) {
+        return vec3(0.0);
+    }
+    vec3 h = safe_normalize(v + l, n);
+    float ndh = max(dot(n, h), 0.0);
+    float vdh = max(dot(v, h), 0.0);
+
+    float a = max(roughness * roughness, 0.002);
+    float a2 = a * a;
+    float denom_d = ndh * ndh * (a2 - 1.0) + 1.0;
+    float d = a2 / max(PI * denom_d * denom_d, 1e-6);
+
+    float k = (roughness + 1.0);
+    k = (k * k) * 0.125;
+    float gv = ndv / (ndv * (1.0 - k) + k);
+    float gl = ndl / (ndl * (1.0 - k) + k);
+    float g = gv * gl;
+
+    vec3 f = fresnel_schlick(vdh, f0);
+    return (d * g * f) / max(4.0 * ndv * ndl, 1e-4);
+}
+
+float hg_phase(float cos_theta, float g) {
+    float g2 = g * g;
+    float denom = max(1.0 + g2 - 2.0 * g * cos_theta, 1e-4);
+    return (1.0 - g2) / (4.0 * PI * denom * sqrt(denom));
+}
+
+float eval_lightstyle(uint style_idx) {
+    if (style_idx == RT_LIGHTSTYLE_DYNAMIC || style_idx >= 12u) {
+        return 1.0;
+    }
+    return clamp(u_frame.lightstyles[style_idx >> 2u][style_idx & 3u], 0.0, 4.0);
+}
+
+// -----------------------------------------------------------------------------
+// Procedural Value Noise, Volumetric Clouds & Water Ripples / Caustics
+// -----------------------------------------------------------------------------
+float hash21(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float value_noise2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float cloud_fbm(vec2 p) {
+    float sum = 0.0;
+    float amp = 0.52;
+    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    for (int i = 0; i < 4; ++i) {
+        sum += amp * value_noise2(p);
+        p = rot * p * 2.07 + vec2(13.7, 29.3);
+        amp *= 0.48;
+    }
+    return sum;
+}
+
+// Physical Rayleigh + Mie atmospheric sky + blazing sun disk + animated clouds
+// Indoor/underground maps without a directional sun return neutral moody indoor ambient.
+vec3 eval_physical_sky(vec3 dir_yup, float time_sec) {
+    if (!has_directional_sun()) {
+        return max(u_frame.sky_ambient_exposure.rgb, vec3(0.0));
+    }
+
+    vec3 d = safe_normalize(dir_yup, vec3(0.0, 1.0, 0.0));
+    vec3 sun_dir = safe_normalize(u_frame.sun_dir_intensity.xyz, vec3(0.35, 0.85, 0.38));
+    vec3 sun_col = max(u_frame.sun_color_angular.rgb, vec3(0.25));
+
+    float mu = dot(d, sun_dir);
+    float elev = clamp(d.y, 0.0, 1.0);
+    float horizon_factor = pow(1.0 - elev, 4.2);
+
+    // Rayleigh atmospheric scatter gradient harmonized with map sky ambient
+    vec3 amb_base = max(u_frame.sky_ambient_exposure.rgb, vec3(0.06, 0.10, 0.18));
+    vec3 zenith_col  = mix(vec3(0.06, 0.22, 0.62), amb_base * 1.9, 0.32);
+    vec3 horizon_col = mix(vec3(0.42, 0.62, 0.88), amb_base * 4.2, 0.38);
+
+    float rayleigh_phase = 0.75 * (1.0 + mu * mu);
+    float optical_depth = 1.0 / (elev + 0.14);
+    vec3 rayleigh_sky = mix(zenith_col, horizon_col, horizon_factor) * (0.65 + 0.35 * rayleigh_phase);
+    rayleigh_sky *= mix(1.0, 1.28, clamp((optical_depth - 1.0) * 0.18, 0.0, 1.0));
+
+    // Mie forward-scattering solar aureole
+    float mie_phase = hg_phase(mu, 0.76);
+    float sun_elev_fade = smoothstep(-0.12, 0.28, sun_dir.y);
+    vec3 mie_scatter = sun_col * (mie_phase * 0.26 * (0.35 + 0.65 * horizon_factor) * sun_elev_fade);
+
+    vec3 sky = rayleigh_sky + mie_scatter;
+
+    // Animated procedural volumetric clouds in upper hemisphere
+    if (d.y > 0.015) {
+        vec2 wind = vec2(time_sec * 0.014, time_sec * 0.007);
+        vec2 cloud_uv = (d.xz / max(d.y, 0.065)) * 1.15 + wind;
+        float base_density = cloud_fbm(cloud_uv);
+        float detail = value_noise2(cloud_uv * 3.8 - wind * 1.8);
+        float cloud_cov = smoothstep(0.46, 0.76, base_density * 0.84 + detail * 0.16);
+        float cloud_fade = smoothstep(0.015, 0.22, d.y);
+        cloud_cov *= cloud_fade;
+
+        if (cloud_cov > 1e-3) {
+            // Directional light march approximation for cloud self-shadow & silver lining
+            vec2 sun_step = sun_dir.xz / max(abs(sun_dir.y) + 0.35, 0.35) * 0.16;
+            float lit_density = cloud_fbm(cloud_uv + sun_step);
+            float self_shadow = exp(-max(lit_density - 0.38, 0.0) * 3.2);
+            float silver_lining = pow(max(mu, 0.0), 6.0) * 1.35 + 0.22;
+
+            vec3 cloud_lit = sun_col * (self_shadow * silver_lining * 0.85) + sky * 0.55;
+            vec3 cloud_dark = zenith_col * 0.55 + horizon_col * 0.35;
+            vec3 cloud_col = mix(cloud_dark, cloud_lit, clamp(self_shadow * 0.75 + 0.25, 0.0, 1.0));
+            sky = mix(sky, cloud_col, cloud_cov * 0.90);
+        }
+    }
+
+    // Blazing HDR sun disk (limb-darkened)
+    float sun_ang = clamp(u_frame.sun_color_angular.w, 0.009, 0.075);
+    float cos_disk = cos(sun_ang);
+    float disk = smoothstep(cos_disk - 0.0018, cos_disk + 0.0004, mu);
+    float corona = pow(max(mu, 0.0), 192.0) * 2.2;
+    sky += sun_col * (disk * 42.0 + corona);
+
+    // Darken lower hemisphere for downward-pointing bounce/reflection rays
+    if (d.y < 0.0) {
+        sky *= mix(1.0, 0.24, clamp(-d.y * 2.4, 0.0, 1.0));
+    }
+
+    return sky;
+}
+
+// Animated water ripple normal perturbation
+vec3 perturb_water_normal(vec3 n, vec3 pos_yup, float time_sec) {
+    vec2 p = pos_yup.xz * 0.055;
+    float w1 = sin(p.x * 2.3 + time_sec * 1.9 + cos(p.y * 1.7 - time_sec * 1.3));
+    float w2 = cos(p.y * 2.9 - time_sec * 2.2 + sin(p.x * 2.1 + time_sec * 1.5));
+    float dx = cos(p.x * 2.3 + time_sec * 1.9) * 0.042 + value_noise2(p * 3.1 + time_sec * 0.45) * 0.025 - 0.0125;
+    float dz = sin(p.y * 2.9 - time_sec * 2.2) * 0.042 + value_noise2(p * 3.1 - time_sec * 0.40) * 0.025 - 0.0125;
+    vec3 t, b;
+    build_onb(n, t, b);
+    return safe_normalize(n + t * (dx + w1 * 0.014) + b * (dz + w2 * 0.014), n);
+}
+
+// Animated underwater Voronoi/wave interference caustics
+float eval_water_caustics(vec3 pos_yup, float time_sec) {
+    vec2 p = pos_yup.xz * 0.045;
+    float c1 = sin(p.x * 3.1 + time_sec * 1.8 + sin(p.y * 2.7 - time_sec * 1.4));
+    float c2 = cos(p.y * 3.4 - time_sec * 2.1 + cos(p.x * 2.5 + time_sec * 1.7));
+    float ridge = 1.0 - abs(c1 + c2) * 0.5;
+    float caustic = pow(clamp(ridge, 0.0, 1.0), 4.0);
+    return 0.35 + caustic * 2.1;
+}
+
+vec3 material_class_base_albedo(uint mat_class, vec3 f0_rgb) {
+    if (mat_class == RT_MAT_CLASS_METAL || mat_class == RT_MAT_CLASS_VENT || mat_class == RT_MAT_CLASS_GRATE) {
+        return clamp(f0_rgb * 0.85, vec3(0.18), vec3(0.75));
+    }
+    if (mat_class == RT_MAT_CLASS_WOOD)     return vec3(0.26, 0.18, 0.11);
+    if (mat_class == RT_MAT_CLASS_DIRT)     return vec3(0.22, 0.18, 0.13);
+    if (mat_class == RT_MAT_CLASS_TILE)     return vec3(0.36, 0.35, 0.33);
+    if (mat_class == RT_MAT_CLASS_WATER)    return vec3(0.06, 0.22, 0.26);
+    if (mat_class == RT_MAT_CLASS_GLASS)    return vec3(0.14, 0.20, 0.22);
+    if (mat_class == RT_MAT_CLASS_SNOW)     return vec3(0.68, 0.72, 0.76);
+    if (mat_class == RT_MAT_CLASS_FLESH)    return vec3(0.34, 0.21, 0.16);
+    if (mat_class == RT_MAT_CLASS_COMPUTER) return vec3(0.16, 0.20, 0.22);
+    return vec3(0.32, 0.31, 0.29);
+}
+
+// -----------------------------------------------------------------------------
+// Inline RayQuery Helpers (GL_EXT_ray_query)
+// -----------------------------------------------------------------------------
+float trace_visibility_ray(vec3 origin, vec3 dir, float t_min, float t_max) {
+    if (t_max <= t_min) {
+        return 1.0;
+    }
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(
+        rq,
+        u_tlas,
+        gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT,
+        0xFFu,
+        origin,
+        t_min,
+        dir,
+        t_max
+    );
+    while (rayQueryProceedEXT(rq)) {
+    }
+    return (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) ? 1.0 : 0.0;
+}
+
+float trace_ao_ray(vec3 origin, vec3 dir, float t_min, float ao_radius) {
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(
+        rq,
+        u_tlas,
+        gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT,
+        0xFFu,
+        origin,
+        t_min,
+        dir,
+        ao_radius
+    );
+    while (rayQueryProceedEXT(rq)) {
+    }
+    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+        return 1.0;
+    }
+    float hit_t = rayQueryGetIntersectionTEXT(rq, true);
+    return smoothstep(0.0, ao_radius, hit_t);
+}
+
+struct RtClosestHit {
+    bool  hit;
+    float t;
+    uint  inst_id;
+    uint  custom_index;
+    uint  geometry_index;
+    uint  prim_id;
+    bool  front_face;
+};
+
+RtClosestHit trace_closest_hit(vec3 origin, vec3 dir, float t_min, float t_max) {
+    RtClosestHit res;
+    res.hit = false;
+    res.t = t_max;
+    res.inst_id = 0u;
+    res.custom_index = 0u;
+    res.geometry_index = 0u;
+    res.prim_id = 0u;
+    res.front_face = true;
+
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(
+        rq,
+        u_tlas,
+        gl_RayFlagsCullNoOpaqueEXT,
+        0xFFu,
+        origin,
+        t_min,
+        dir,
+        t_max
+    );
+    while (rayQueryProceedEXT(rq)) {
+    }
+
+    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
+        res.hit = true;
+        res.t = rayQueryGetIntersectionTEXT(rq, true);
+        res.inst_id = uint(rayQueryGetIntersectionInstanceIdEXT(rq, true));
+        res.custom_index = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true));
+        res.geometry_index = uint(rayQueryGetIntersectionGeometryIndexEXT(rq, true));
+        res.prim_id = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));
+        res.front_face = rayQueryGetIntersectionFrontFaceEXT(rq, true);
+    }
+    return res;
+}
+
+// -----------------------------------------------------------------------------
+// Analytical Local Light Evaluation (Unshadowed, Fast Squared-Distance Reject)
+// -----------------------------------------------------------------------------
+bool eval_local_light_unshadowed(
+    RtLightData lt,
+    vec3 world_pos,
+    vec3 n,
+    out vec3 out_l_dir,
+    out float out_dist,
+    out float out_sin_radius,
+    out vec3 out_irradiance
+) {
+    out_l_dir = vec3(0.0, 1.0, 0.0);
+    out_dist = 0.0;
+    out_sin_radius = 0.0;
+    out_irradiance = vec3(0.0);
+
+    vec3 to_light = lt.position_yup - world_pos;
+    float dist_sq = dot(to_light, to_light);
+    float range = max(lt.range, 16.0);
+    if (dist_sq >= range * range || dist_sq < 1e-4) {
+        return false;
+    }
+
+    float dist = sqrt(dist_sq);
+    vec3 l_dir = to_light / dist;
+    float ndl = dot(n, l_dir);
+    if (ndl <= 1e-4) {
+        return false;
+    }
+
+    // GoldSrc-calibrated physically smooth distance attenuation with soft area knee (4096)
+    const float kGoldSrcLightRefDistSq = 18500.0;
+    float norm_d = dist / range;
+    float window_atten = max(0.0, 1.0 - norm_d * norm_d);
+    window_atten *= window_atten;
+    float r_soft = max(lt.radius, 10.0);
+    float inv_sq = kGoldSrcLightRefDistSq / (dist_sq + r_soft * r_soft + 4096.0);
+    float atten = inv_sq * window_atten;
+
+    // Spotlight & AreaEmissive emitter hemisphere/cone weighting
+    if (lt.light_type == RT_LIGHT_SPOT || lt.light_type == RT_LIGHT_FLASHLIGHT_SPOT) {
+        vec3 spot_dir = safe_normalize(lt.direction_yup, vec3(0.0, -1.0, 0.0));
+        float cos_angle = dot(-l_dir, spot_dir);
+        float denom = max(lt.cos_inner_cone - lt.cos_outer_cone, 1e-4);
+        float cone = clamp((cos_angle - lt.cos_outer_cone) / denom, 0.0, 1.0);
+        atten *= cone * cone;
+    } else if (lt.light_type == RT_LIGHT_AREA_EMISSIVE) {
+        vec3 emit_n = safe_normalize(lt.direction_yup, vec3(0.0, -1.0, 0.0));
+        float raw_cos = dot(-l_dir, emit_n);
+        if (raw_cos <= -0.08) {
+            return false;
+        }
+        atten *= clamp(raw_cos * 0.85 + 0.15, 0.0, 1.0);
+    }
+
+    if (atten <= 1e-5) {
+        return false;
+    }
+
+    float ls = eval_lightstyle(lt.lightstyle_index);
+    float dynamic_punch = (lt.light_type == RT_LIGHT_DYNAMIC_POINT) ? 1.45 : 1.0;
+    vec3 irr = lt.color_linear * (lt.intensity * ls * dynamic_punch * atten * ndl);
+    if (luminance(irr) <= 1e-5) {
+        return false;
+    }
+
+    out_l_dir = l_dir;
+    out_dist = dist;
+    float eff_r = (lt.light_type == RT_LIGHT_AREA_EMISSIVE)
+        ? min(clamp(lt.radius * 0.35, 1.5, 6.5), dist * 0.10)
+        : min(clamp(lt.radius * 0.45, 2.0, 8.5), dist * 0.14);
+    out_sin_radius = clamp(eff_r / max(dist, eff_r + 1.0), 0.0, 0.20);
+    out_irradiance = irr;
+    return true;
+}
+
+// -----------------------------------------------------------------------------
+// Hit Surface Extraction: Per-Triangle g_tri_surfaces + Screen-Space Refine
+// -----------------------------------------------------------------------------
+struct HitSurface {
+    vec3  pos;
+    vec3  normal;
+    vec3  albedo;
+    vec3  emissive;
+    bool  is_sky;
+    bool  is_water;
+};
+
+HitSurface resolve_hit_surface(
+    vec3 ray_origin,
+    vec3 ray_dir,
+    RtClosestHit hit,
+    uint rt_mode,
+    uint flags
+) {
+    HitSurface surf;
+    surf.pos = ray_origin + ray_dir * hit.t;
+    surf.normal = safe_normalize(-ray_dir, vec3(0.0, 1.0, 0.0));
+    surf.albedo = vec3(0.32, 0.31, 0.29);
+    surf.emissive = vec3(0.0);
+    surf.is_sky = false;
+    surf.is_water = false;
+
+    const uint mat_count = u_frame.debug_mat_params.y;
+    const bool emissive_on = (flags & RT_FLAG_EMISSIVE) != 0u;
+    uint mat_idx = hit.custom_index + hit.geometry_index;
+
+    // 1. True per-triangle surface lookup for static opaque world geometry (inst_id == 0, geom == 0)
+    if (hit.inst_id == 0u && hit.geometry_index == 0u && hit.prim_id < uint(g_tri_surfaces.items.length())) {
+        RtTriangleSurface tri = g_tri_surfaces.items[hit.prim_id];
+        vec3 tri_n = unpack_oct_normal(tri.packed_normal_oct);
+        if (!hit.front_face || dot(tri_n, -ray_dir) < 0.0) {
+            tri_n = -tri_n;
+        }
+        surf.normal = tri_n;
+
+        vec3 srgb_alb = unpack_rgba8(tri.packed_albedo_rgba8).rgb;
+        surf.albedo = pow(max(srgb_alb, vec3(0.0)), vec3(2.2));
+
+        if (emissive_on) {
+            vec4 em = unpack_rgba8(tri.packed_emissive_rgba8);
+            surf.emissive = em.rgb * (em.a * 16.0);
+        }
+        mat_idx = tri.material_index;
+    }
+
+    // 2. Material table enrichment (sky, water, metallic, emissive fallback)
+    if (mat_count > 0u && mat_idx < mat_count) {
+        RtMaterialData mat = b_materials.materials[mat_idx];
+        if ((mat.surface_flags & RT_MAT_FLAG_SKY) != 0u || mat.material_class == RT_MAT_CLASS_SKY) {
+            surf.is_sky = true;
+            return surf;
+        }
+        if ((mat.surface_flags & RT_MAT_FLAG_WATER) != 0u || mat.material_class == RT_MAT_CLASS_WATER) {
+            surf.is_water = true;
+        }
+        if (!(hit.inst_id == 0u && hit.prim_id < uint(g_tri_surfaces.items.length()))) {
+            surf.albedo = material_class_base_albedo(mat.material_class, mat.f0_rgb);
+        }
+        if (emissive_on && (mat.surface_flags & RT_MAT_FLAG_EMISSIVE) != 0u && mat.emissive_strength > 0.0) {
+            surf.emissive = max(surf.emissive, mat.emissive_rgb * mat.emissive_strength);
+        }
+    }
+
+    // 3. Screen-space G-buffer refinement when the hit point is visible on screen
+    vec4 clip = u_frame.view_proj * vec4(surf.pos, 1.0);
+    if (clip.w > u_frame.camera_pos_near.w) {
+        vec2 ndc = clip.xy / clip.w;
+        vec2 uv = ndc * 0.5 + 0.5;
+        if (uv.x >= 0.0 && uv.x < 1.0 && uv.y >= 0.0 && uv.y < 1.0) {
+            ivec2 spx = clamp(
+                ivec2(uv * vec2(u_frame.dims_frame.xy)),
+                ivec2(0),
+                ivec2(u_frame.dims_frame.xy) - ivec2(1)
+            );
+            float gbuf_z = texelFetch(g_linear_depth, spx, 0).r;
+            float hit_cam_z = clip.w;
+            if (abs(gbuf_z - hit_cam_z) < max(hit_cam_z * 0.06, 10.0)) {
+                vec4 g_alb = texelFetch(g_diffuse_albedo, spx, 0);
+                vec3 g_n   = safe_normalize(texelFetch(g_normal_roughness, spx, 0).xyz, surf.normal);
+                if (dot(g_n, -ray_dir) < 0.0) {
+                    g_n = -g_n;
+                }
+                surf.normal = g_n;
+                surf.albedo = g_alb.rgb;
+                if (emissive_on && g_alb.w > 0.0 && luminance(surf.emissive) < 1e-4) {
+                    surf.emissive = max(g_alb.rgb, vec3(0.05)) * g_alb.w;
+                }
+            }
+        }
+    }
+
+    return surf;
+}
+
+// Fast strided 16-light direct illumination at a bounce hit + 1 sun shadow ray
+vec3 eval_bounce_direct_lighting(
+    vec3 hit_pos,
+    vec3 hit_n,
+    uint flags,
+    uint light_count,
+    bool trace_sun_shadow,
+    inout uint rng
+) {
+    // Hemisphere sky/ground ambient fill
+    vec3 ground_fill = u_frame.sky_ambient_exposure.rgb * 0.25;
+    vec3 sky_fill    = u_frame.sky_ambient_exposure.rgb * 1.00;
+    vec3 direct_irr  = mix(ground_fill, sky_fill, clamp(hit_n.y * 0.5 + 0.5, 0.0, 1.0));
+
+    if (has_directional_sun()) {
+        vec3 sun_dir = safe_normalize(u_frame.sun_dir_intensity.xyz, vec3(0.35, 0.85, 0.38));
+        float ndl = max(dot(hit_n, sun_dir), 0.0);
+        if (ndl > 0.0) {
+            float vis = 1.0;
+            if (trace_sun_shadow && (flags & RT_FLAG_SHADOWS) != 0u) {
+                vis = trace_visibility_ray(hit_pos + hit_n * 0.35, sun_dir, 0.25, 8192.0);
+            }
+            direct_irr += u_frame.sun_color_angular.rgb * (1.85 * ndl * vis);
+        }
+    }
+
+    // Shadowed Top-2 local light evaluation at secondary hit (zero wall light leaks!)
+    if (light_count > 0u) {
+        const bool allow_emissive = (flags & RT_FLAG_EMISSIVE) != 0u;
+        const uint max_bounce_lights = min(light_count, 256u);
+        uint  sec_idx[2]   = uint[2](0xFFFFFFFFu, 0xFFFFFFFFu);
+        float sec_score[2] = float[2](0.0, 0.0);
+
+        for (uint i = 0u; i < max_bounce_lights; ++i) {
+            RtLightData lt = b_lights.lights[i];
+            if (lt.light_type == RT_LIGHT_DIRECTIONAL_SUN) {
+                continue;
+            }
+            if (lt.light_type == RT_LIGHT_AREA_EMISSIVE && !allow_emissive) {
+                continue;
+            }
+            vec3 to_light = lt.position_yup - hit_pos;
+            float dist_sq = dot(to_light, to_light);
+            float range = max(lt.range, 16.0);
+            if (dist_sq >= range * range || dist_sq < 1e-4) {
+                continue;
+            }
+            vec3 l_dir; float dist; float sin_r; vec3 irr;
+            if (!eval_local_light_unshadowed(lt, hit_pos, hit_n, l_dir, dist, sin_r, irr)) {
+                continue;
+            }
+            float sc = luminance(irr);
+            if (sc > sec_score[0]) {
+                sec_score[1] = sec_score[0]; sec_idx[1] = sec_idx[0];
+                sec_score[0] = sc;           sec_idx[0] = i;
+            } else if (sc > sec_score[1]) {
+                sec_score[1] = sc;           sec_idx[1] = i;
+            }
+        }
+
+        const bool shadows_on = (flags & RT_FLAG_SHADOWS) != 0u;
+        for (uint k = 0u; k < 2u; ++k) {
+            if (sec_idx[k] == 0xFFFFFFFFu) {
+                continue;
+            }
+            RtLightData lt = b_lights.lights[sec_idx[k]];
+            vec3 l_dir; float dist; float sin_r; vec3 irr;
+            if (!eval_local_light_unshadowed(lt, hit_pos, hit_n, l_dir, dist, sin_r, irr)) {
+                continue;
+            }
+            float vis = 1.0;
+            if (shadows_on) {
+                vec3 tgt = (lt.light_type == RT_LIGHT_AREA_EMISSIVE)
+                    ? (lt.position_yup + safe_normalize(lt.direction_yup, -l_dir) * 3.0)
+                    : lt.position_yup;
+                vec3 to_tgt = tgt - (hit_pos + hit_n * 1.25);
+                float d_tgt = length(to_tgt);
+                if (d_tgt > 2.5) {
+                    float clearance = (lt.light_type == RT_LIGHT_AREA_EMISSIVE)
+                        ? min(d_tgt * 0.24, 18.0)
+                        : min(d_tgt * 0.18, max(lt.radius * 0.85, 10.0));
+                    vis = trace_visibility_ray(hit_pos + hit_n * 1.25, to_tgt / d_tgt, 0.05, max(d_tgt - clearance, 0.5));
+                }
+            }
+            if (vis > 0.0) {
+                vec3 contrib = irr * vis;
+                float contrib_lum = luminance(contrib);
+                if (contrib_lum > 6.0) {
+                    contrib *= (6.0 / contrib_lum);
+                }
+                direct_irr += contrib;
+            }
+        }
+    }
+
+    return direct_irr;
+}
+
+// -----------------------------------------------------------------------------
+// Secondary Hit Shading (Reflections & Multi-Bounce Colored Diffuse GI)
+// -----------------------------------------------------------------------------
+vec3 shade_secondary_hit(
+    vec3 ray_origin,
+    vec3 ray_dir,
+    RtClosestHit hit,
+    uint rt_mode,
+    uint flags,
+    uint light_count,
+    bool trace_sun_shadow,
+    float time_sec,
+    inout uint rng,
+    bool allow_second_bounce
+) {
+    HitSurface surf = resolve_hit_surface(ray_origin, ray_dir, hit, rt_mode, flags);
+    if (surf.is_sky) {
+        if (!has_directional_sun()) {
+            return max(u_frame.sky_ambient_exposure.rgb, vec3(0.0));
+        }
+        return eval_physical_sky(ray_dir, time_sec);
+    }
+
+    // Hybrid mode can directly reuse on-screen classic lighting when available
+    if (rt_mode == RT_MODE_HYBRID) {
+        vec4 clip = u_frame.view_proj * vec4(surf.pos, 1.0);
+        if (clip.w > u_frame.camera_pos_near.w) {
+            vec2 uv = (clip.xy / clip.w) * 0.5 + 0.5;
+            if (uv.x >= 0.0 && uv.x < 1.0 && uv.y >= 0.0 && uv.y < 1.0) {
+                ivec2 spx = clamp(
+                    ivec2(uv * vec2(u_frame.dims_frame.xy)),
+                    ivec2(0),
+                    ivec2(u_frame.dims_frame.xy) - ivec2(1)
+                );
+                float gbuf_z = texelFetch(g_linear_depth, spx, 0).r;
+                if (abs(gbuf_z - clip.w) < max(clip.w * 0.06, 10.0)) {
+                    vec3 classic_rad = max(texelFetch(g_classic_scene, spx, 0).rgb, vec3(0.0));
+                    if (surf.is_water) {
+                        vec3 beer = exp(-vec3(0.016, 0.0042, 0.0035) * 32.0);
+                        classic_rad *= beer * eval_water_caustics(surf.pos, time_sec);
+                    }
+                    return classic_rad + surf.emissive;
+                }
+            }
+        }
+    }
+
+    vec3 direct_irr = eval_bounce_direct_lighting(
+        surf.pos, surf.normal, flags, light_count, trace_sun_shadow, rng
+    );
+
+    // Lightweight hemisphere 2nd-bounce sky/ground fill
+    vec3 second_bounce_irr = vec3(0.0);
+    if (allow_second_bounce) {
+        if (!has_directional_sun()) {
+            second_bounce_irr = max(u_frame.sky_ambient_exposure.rgb, vec3(0.0)) * 0.25;
+        } else {
+            vec3 bounce2_dir = sample_cosine_hemisphere(rng_next2(rng), surf.normal);
+            vec3 sky_fill = eval_physical_sky(bounce2_dir, time_sec) * 0.25;
+            vec3 ground_fill = u_frame.sky_ambient_exposure.rgb * 0.20;
+            second_bounce_irr = mix(ground_fill, sky_fill, clamp(bounce2_dir.y * 0.5 + 0.5, 0.0, 1.0));
+        }
+    }
+
+    // NEE energy conservation: allow_second_bounce==true means diffuse GI ray (attenuate emissive to 6%
+    // to prevent double-counting & firefly noise); specular reflection rays keep full 100% emissive!
+    vec3 emit_term = allow_second_bounce ? (surf.emissive * 0.06) : surf.emissive;
+    vec3 radiance = surf.albedo * (direct_irr + second_bounce_irr) + emit_term;
+
+    // Animated water turquoise Beer-Lambert absorption + caustics
+    if (surf.is_water) {
+        vec3 water_beer = exp(-vec3(0.016, 0.0042, 0.0035) * 40.0);
+        radiance *= water_beer * eval_water_caustics(surf.pos, time_sec);
+    }
+
+    return radiance;
+}
+
+// -----------------------------------------------------------------------------
+// Fast 3-Step Blue-Noise Volumetric Shafts (Sun + <=1 Tail Flashlight Only)
+// -----------------------------------------------------------------------------
+vec3 eval_volumetric_shafts(
+    uvec2 pixel,
+    uint frame_idx,
+    vec3 cam_pos,
+    vec3 march_dir,
+    float linear_depth,
+    uint flags,
+    uint light_count,
+    bool is_sky_pixel
+) {
+    if (linear_depth < 40.0) {
+        return vec3(0.0);
+    }
+
+    const bool shadows_enabled = (flags & RT_FLAG_SHADOWS) != 0u;
+    const bool has_sun = has_directional_sun() && shadows_enabled;
+
+    // On sky pixels, only run sun shafts (3 rays total, ZERO light reads!)
+    uint fl_idx = 0xFFFFFFFFu;
+    if (!is_sky_pixel && light_count > 0u) {
+        const uint scan_start = (light_count > 16u) ? (light_count - 16u) : 0u;
+        for (uint i = light_count; i > scan_start; --i) {
+            uint idx = i - 1u;
+            if (b_lights.lights[idx].light_type == RT_LIGHT_FLASHLIGHT_SPOT) {
+                fl_idx = idx;
+                break;
+            }
+        }
+    }
+
+    if (!has_sun && fl_idx == 0xFFFFFFFFu) {
+        return vec3(0.0);
+    }
+
+    const float z_far = max(u_frame.camera_fwd_far.w, 64.0);
+    const float max_march = min(linear_depth, 2048.0);
+    const uint kVolSteps = 3u;
+    const float jitter = blue_noise_ign(pixel, frame_idx);
+    const float dt = max_march / float(kVolSteps);
+
+    const vec3 sun_dir = safe_normalize(u_frame.sun_dir_intensity.xyz, vec3(0.35, 0.85, 0.38));
+    const float sun_phase = hg_phase(dot(march_dir, sun_dir), 0.72);
+    const float kGoldSrcLightRefDistSq = 9600.0;
+
+    vec3 in_scatter = vec3(0.0);
+    for (uint s = 0u; s < kVolSteps; ++s) {
+        float t_s = (float(s) + jitter) * dt;
+        vec3 p_s = cam_pos + march_dir * t_s;
+
+        // Solar volumetric god-rays (ZERO light buffer reads)
+        if (has_sun) {
+            float vis = trace_visibility_ray(p_s, sun_dir, 0.5, z_far);
+            if (vis > 0.0) {
+                in_scatter += u_frame.sun_color_angular.rgb * (vis * sun_phase * 0.00042 * dt);
+            }
+        }
+
+        // At most 1 player flashlight volumetric cone
+        if (fl_idx != 0xFFFFFFFFu) {
+            RtLightData lt = b_lights.lights[fl_idx];
+            vec3 to_l = lt.position_yup - p_s;
+            float dist_sq = dot(to_l, to_l);
+            float range = max(lt.range, 16.0);
+            if (dist_sq < range * range && dist_sq >= 64.0) {
+                float dist = sqrt(dist_sq);
+                vec3 l_dir = to_l / dist;
+                vec3 spot_dir = safe_normalize(lt.direction_yup, vec3(0.0, -1.0, 0.0));
+                float cos_angle = dot(-l_dir, spot_dir);
+                float denom = max(lt.cos_inner_cone - lt.cos_outer_cone, 1e-4);
+                float cone = clamp((cos_angle - lt.cos_outer_cone) / denom, 0.0, 1.0);
+                if (cone > 1e-3) {
+                    float norm_d = dist / range;
+                    float win = max(0.0, 1.0 - norm_d * norm_d);
+                    float atten = (kGoldSrcLightRefDistSq / (dist_sq + 2048.0)) * (win * win) * (cone * cone);
+                    float ls = eval_lightstyle(lt.lightstyle_index);
+                    float phase = hg_phase(dot(march_dir, l_dir), 0.72);
+
+                    float vis = 1.0;
+                    if (shadows_enabled) {
+                        float clearance = max(lt.radius * 1.85, 22.0);
+                        float t_max = max(dist - clearance, 1.0);
+                        vis = trace_visibility_ray(p_s, l_dir, 0.5, t_max);
+                    }
+                    in_scatter += lt.color_linear * (lt.intensity * ls * atten * phase * vis * 0.0018 * dt);
+                }
+            }
+        }
+    }
+
+    return clamp(in_scatter, vec3(0.0), vec3(2.2));
+}
+
+// -----------------------------------------------------------------------------
+// Main Compute Kernel
+// -----------------------------------------------------------------------------
+void main() {
+    const uvec2 render_dims = u_frame.dims_frame.xy;
+    const uvec2 tid = gl_GlobalInvocationID.xy;
+    if (tid.x >= render_dims.x || tid.y >= render_dims.y) {
+        return;
+    }
+
+    const ivec2 pixel = ivec2(tid);
+    const uint rt_mode = u_frame.rt_params.x;
+    const uint flags   = u_frame.rt_params.y;
+
+    // Classic Raster (r_rt_mode 0) safeguard
+    if (rt_mode == RT_MODE_OFF) {
+        imageStore(outRawDiffuseRT,  pixel, vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(outRawSpecularRT, pixel, vec4(0.0, 0.0, 0.0, 0.0));
+        imageStore(outSpecHitDist,   pixel, vec4(0.0));
+        return;
+    }
+
+    // Fetch G-buffer attributes
+    const float depth_hw     = texelFetch(g_depth_hw, pixel, 0).r;
+    const float linear_depth = texelFetch(g_linear_depth, pixel, 0).r;
+    const vec4  norm_rough   = texelFetch(g_normal_roughness, pixel, 0);
+    const vec4  spec_albedo  = texelFetch(g_specular_albedo, pixel, 0);
+    const float z_far        = max(u_frame.camera_fwd_far.w, 64.0);
+    const float pre_exposure = clamp(u_frame.sky_ambient_exposure.w, 1e-4, 65536.0);
+    const uint  frame_idx    = u_frame.rt_params.w;
+    const uint  light_count  = min(u_frame.rt_params.z, RT_MAX_FRAME_LIGHTS);
+    const vec3  cam_pos      = u_frame.camera_pos_near.xyz;
+    const vec2  uv           = (vec2(pixel) + 0.5) * u_frame.inv_dims_jitter.xy;
+
+    // Sky / empty geometry pixels: run sun shafts only (3 rays, ZERO light reads)
+    if (depth_hw >= 0.99999 || linear_depth >= (z_far * 0.999) || dot(norm_rough.xyz, norm_rough.xyz) < 1e-4) {
+        vec3 sky_shafts = vec3(0.0);
+        if (rt_mode == RT_MODE_FULL_RELIGHT || (flags & RT_FLAG_SHADOWS) != 0u) {
+            vec4 far_clip = vec4(uv * 2.0 - 1.0, 0.95, 1.0);
+            vec4 far_h = u_frame.inv_view_proj * far_clip;
+            vec3 far_world = far_h.xyz / max(abs(far_h.w), 1e-6) * (far_h.w < 0.0 ? -1.0 : 1.0);
+            vec3 sky_dir = safe_normalize(far_world - cam_pos, u_frame.camera_fwd_far.xyz);
+            sky_shafts = eval_volumetric_shafts(
+                tid, frame_idx, cam_pos, sky_dir, z_far, flags, 0u, true
+            );
+            sky_shafts = sanitize_hdr(sky_shafts * pre_exposure, FP16_MAX);
+        }
+        imageStore(outRawDiffuseRT,  pixel, vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(outRawSpecularRT, pixel, vec4(sky_shafts, 0.0));
+        imageStore(outSpecHitDist,   pixel, vec4(0.0));
+        return;
+    }
+
+    // Reconstruct world-space position (Vulkan NDC: top-left = (-1,-1), Z in [0,1])
+    const vec4 clip_pos = vec4(uv * 2.0 - 1.0, depth_hw, 1.0);
+    const vec4 world_h  = u_frame.inv_view_proj * clip_pos;
+    const vec3 world_pos = world_h.xyz / max(abs(world_h.w), 1e-6) * (world_h.w < 0.0 ? -1.0 : 1.0);
+
+    vec3 N = safe_normalize(norm_rough.xyz, vec3(0.0, 1.0, 0.0));
+    const float roughness = clamp(norm_rough.w, 0.04, 1.0);
+    const vec3 V = safe_normalize(cam_pos - world_pos, vec3(0.0, 0.0, 1.0));
+    if (dot(N, V) < 0.0) {
+        N = -N;
+    }
+
+    const uint  mat_count    = u_frame.debug_mat_params.y;
+    const vec3  f0           = clamp(spec_albedo.rgb, vec3(0.02), vec3(1.0));
+    const float f0_max       = max(f0.r, max(f0.g, f0.b));
+    const float time_sec     = u_frame.tone_nvg_params.z;
+
+    // Detect primary water or glass surface on smooth dielectrics via short TLAS probe
+    bool primary_is_water = false;
+    bool primary_is_glass = false;
+    if (roughness <= 0.22 && f0_max <= 0.18 && mat_count > 0u) {
+        RtClosestHit probe = trace_closest_hit(world_pos + V * 1.5, -V, 0.01, 4.0);
+        if (probe.hit && probe.inst_id == 0u && probe.prim_id < uint(g_tri_surfaces.items.length())) {
+            uint mid = g_tri_surfaces.items[probe.prim_id].material_index;
+            if (mid < mat_count) {
+                RtMaterialData pmat = b_materials.materials[mid];
+                primary_is_water = ((pmat.surface_flags & RT_MAT_FLAG_WATER) != 0u) ||
+                                   (pmat.material_class == RT_MAT_CLASS_WATER);
+                primary_is_glass = ((pmat.surface_flags & RT_MAT_FLAG_GLASS) != 0u) ||
+                                   (pmat.material_class == RT_MAT_CLASS_GLASS);
+            }
+        }
+    }
+    if (primary_is_water) {
+        N = perturb_water_normal(N, world_pos, time_sec);
+    }
+
+    const float NdotV = max(dot(N, V), 1e-4);
+
+    // Scale-adaptive normal bias prevents self-intersection on large GoldSrc BSP brushes
+    const float origin_bias    = max(0.08, linear_depth * 0.0005);
+    const vec3  ray_origin     = world_pos + N * origin_bias;
+    const float ray_tmin       = 0.02;
+
+    const float gi_refl_bias   = max(0.35, linear_depth * 0.0012);
+    const vec3  gi_refl_origin = world_pos + N * gi_refl_bias;
+    const float gi_refl_tmin   = 0.25;
+
+    uint rng = rng_init(tid, frame_idx, 1u);
+
+    vec3 diffuse_irrad   = vec3(0.0);
+    vec3 specular_rad    = vec3(0.0);
+    float ao_visibility  = 1.0;
+    float spec_hit_dist  = 0.0;
+
+    // -------------------------------------------------------------------------
+    // 1. Direct Lighting & Hardware RT Soft Area Shadows (with Fixture Clearance)
+    // -------------------------------------------------------------------------
+    const bool shadows_enabled  = (flags & RT_FLAG_SHADOWS) != 0u;
+    const bool emissive_enabled = (flags & RT_FLAG_EMISSIVE) != 0u;
+
+    if (rt_mode == RT_MODE_HYBRID) {
+        // MODE 1 (HYBRID): Trace RT shadows strictly on dynamic lights ONLY
+        for (uint i = 0u; i < light_count; ++i) {
+            RtLightData lt = b_lights.lights[i];
+            const bool is_dynamic =
+                (lt.light_type == RT_LIGHT_DYNAMIC_POINT) ||
+                (lt.light_type == RT_LIGHT_FLASHLIGHT_SPOT) ||
+                (lt.lightstyle_index == RT_LIGHTSTYLE_DYNAMIC);
+            if (!is_dynamic) {
+                continue;
+            }
+            vec3 l_dir; float dist; float sin_r; vec3 irr;
+            if (!eval_local_light_unshadowed(lt, world_pos, N, l_dir, dist, sin_r, irr)) {
+                continue;
+            }
+            float vis = 1.0;
+            if (shadows_enabled) {
+                vec3 shadow_dir = sample_cone(rng_next2(rng), l_dir, sin_r);
+                float clearance = max(lt.radius * 1.85, 22.0);
+                float t_max = max(dist - clearance, ray_tmin + 0.01);
+                vis = trace_visibility_ray(ray_origin, shadow_dir, ray_tmin, t_max);
+            }
+            if (vis > 0.0) {
+                diffuse_irrad += irr * vis;
+                specular_rad  += irr * eval_ggx_specular(N, V, l_dir, f0, roughness) * vis;
+            }
+        }
+    } else if (rt_mode == RT_MODE_FULL_RELIGHT) {
+        // MODE 2 (FULL RELIGHT):
+        // (a) Directional Sun (light_environment) — deterministic soft shadow ray
+        if (has_directional_sun()) {
+            vec3 sun_dir = safe_normalize(u_frame.sun_dir_intensity.xyz, vec3(0.35, 0.85, 0.38));
+            float ndl = dot(N, sun_dir);
+            if (ndl > 1e-4) {
+                float vis = 1.0;
+                if (shadows_enabled) {
+                    float sun_ang = clamp(u_frame.sun_color_angular.w, 0.008, 0.12);
+                    vec3 shadow_dir = sample_cone(rng_next2(rng), sun_dir, sin(sun_ang));
+                    vis = trace_visibility_ray(ray_origin, shadow_dir, ray_tmin, z_far);
+                }
+                if (vis > 0.0) {
+                    vec3 sun_irr = u_frame.sun_color_angular.rgb * (1.85 * ndl * vis);
+                    diffuse_irrad += sun_irr;
+                    specular_rad  += sun_irr * eval_ggx_specular(N, V, sun_dir, f0, roughness);
+                }
+            }
+        }
+
+        // (b) Dynamic lights (immediate) + Static local lights (Top-8 candidates -> up to 4 visible shadowed)
+        const uint kMaxCands = 8u;
+        uint  top_idx[8]   = uint[8](0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+        float top_score[8] = float[8](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+        for (uint i = 0u; i < light_count; ++i) {
+            RtLightData lt = b_lights.lights[i];
+            if (lt.light_type == RT_LIGHT_DIRECTIONAL_SUN) {
+                continue;
+            }
+            if (lt.light_type == RT_LIGHT_AREA_EMISSIVE && !emissive_enabled) {
+                continue;
+            }
+
+            vec3 l_dir; float dist; float sin_r; vec3 irr;
+            if (!eval_local_light_unshadowed(lt, world_pos, N, l_dir, dist, sin_r, irr)) {
+                continue;
+            }
+
+            const bool is_dynamic =
+                (lt.light_type == RT_LIGHT_DYNAMIC_POINT) ||
+                (lt.light_type == RT_LIGHT_FLASHLIGHT_SPOT) ||
+                (lt.lightstyle_index == RT_LIGHTSTYLE_DYNAMIC);
+
+            if (is_dynamic || !shadows_enabled) {
+                float vis = 1.0;
+                if (shadows_enabled) {
+                    vec3 shadow_dir = sample_cone(rng_next2(rng), l_dir, sin_r);
+                    float clearance = max(lt.radius * 0.65, 6.5);
+                    if (dist > clearance + 1.0) {
+                        vis = trace_visibility_ray(ray_origin, shadow_dir, ray_tmin, max(dist - clearance, 0.5));
+                    }
+                }
+                if (vis > 0.0) {
+                    diffuse_irrad += irr * vis;
+                    specular_rad  += irr * eval_ggx_specular(N, V, l_dir, f0, roughness) * vis;
+                }
+                continue;
+            }
+
+            float score = luminance(irr);
+            if (score > top_score[kMaxCands - 1u]) {
+                uint ins = kMaxCands - 1u;
+                for (uint m = kMaxCands - 1u; m > 0u; --m) {
+                    if (score > top_score[m - 1u]) {
+                        top_score[m] = top_score[m - 1u];
+                        top_idx[m]   = top_idx[m - 1u];
+                        ins = m - 1u;
+                    }
+                }
+                top_score[ins] = score;
+                top_idx[ins]   = i;
+            }
+        }
+
+        uint visible_lit = 0u;
+        for (uint k = 0u; k < kMaxCands; ++k) {
+            if (top_idx[k] == 0xFFFFFFFFu) {
+                break;
+            }
+            RtLightData lt_k = b_lights.lights[top_idx[k]];
+            vec3 l_dir; float dist; float sin_r; vec3 irr;
+            if (!eval_local_light_unshadowed(lt_k, world_pos, N, l_dir, dist, sin_r, irr)) {
+                continue;
+            }
+            float vis = 1.0;
+            vec3 tgt = (lt_k.light_type == RT_LIGHT_AREA_EMISSIVE)
+                ? (lt_k.position_yup + safe_normalize(lt_k.direction_yup, -l_dir) * 3.0)
+                : lt_k.position_yup;
+            vec3 to_tgt = tgt - ray_origin;
+            float d_tgt = length(to_tgt);
+            if (d_tgt > 2.5) {
+                float clearance = (lt_k.light_type == RT_LIGHT_AREA_EMISSIVE)
+                    ? min(d_tgt * 0.24, 18.0)
+                    : min(d_tgt * 0.18, max(lt_k.radius * 0.85, 10.0));
+                vec3 shadow_dir = sample_cone(rng_next2(rng), to_tgt / d_tgt, sin_r);
+                vis = trace_visibility_ray(ray_origin, shadow_dir, ray_tmin, max(d_tgt - clearance, 0.5));
+            }
+            if (vis > 0.0) {
+                vec3 contrib = irr * vis;
+                diffuse_irrad += contrib;
+                specular_rad  += contrib * eval_ggx_specular(N, V, l_dir, f0, roughness);
+                ++visible_lit;
+                if (visible_lit >= 4u) {
+                    break;
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. 2-SPP Blue-Noise Rotated Ray-Traced Ambient Occlusion (RTAO)
+    // -------------------------------------------------------------------------
+    if ((flags & RT_FLAG_AO) != 0u) {
+        const uint  kAoSamples = 2u;
+        const float ao_radius  = (u_frame.rt_tuning.x > 1.0) ? u_frame.rt_tuning.x : 52.0;
+        float ao_sum = 0.0;
+        for (uint s = 0u; s < kAoSamples; ++s) {
+            vec2 u = blue_noise_hemisphere_uv(tid, frame_idx, 1u + s);
+            vec3 ao_dir = sample_cosine_hemisphere(u, N);
+            ao_sum += trace_ao_ray(ray_origin, ao_dir, ray_tmin, ao_radius);
+        }
+        float rtao = clamp(ao_sum / float(kAoSamples), 0.0, 1.0);
+        ao_visibility = pow(rtao, 1.35);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. 1-SPP Shadowed Colored Diffuse GI — Mode 2 Only
+    // -------------------------------------------------------------------------
+    if (rt_mode == RT_MODE_FULL_RELIGHT && (flags & RT_FLAG_GI) != 0u) {
+        const float gi_intensity = ((u_frame.rt_tuning.z > 0.0) ? u_frame.rt_tuning.z : 1.0) * 1.15;
+        const float gi_max_dist  = 2048.0;
+        const uint  kGiSamples   = 1u;
+
+        vec3 gi_accum = vec3(0.0);
+        for (uint s = 0u; s < kGiSamples; ++s) {
+            vec2 u = blue_noise_hemisphere_uv(tid, frame_idx, 7u + s);
+            vec3 gi_dir = sample_cosine_hemisphere(u, N);
+
+            RtClosestHit gi_hit = trace_closest_hit(gi_refl_origin, gi_dir, gi_refl_tmin, gi_max_dist);
+            vec3 bounce_rad = vec3(0.0);
+            if (!gi_hit.hit) {
+                bounce_rad = eval_physical_sky(gi_dir, time_sec);
+            } else {
+                bounce_rad = shade_secondary_hit(
+                    gi_refl_origin, gi_dir, gi_hit, rt_mode, flags, light_count, true, time_sec, rng, true
+                );
+            }
+
+            // Firefly clamp per sample to preserve crisp denoiser stability
+            float bounce_lum = luminance(bounce_rad);
+            if (bounce_lum > 12.0) {
+                bounce_rad *= (12.0 / bounce_lum);
+            }
+            gi_accum += bounce_rad;
+        }
+
+        diffuse_irrad += (gi_accum * (gi_intensity / float(kGiSamples))) * mix(0.42, 1.0, ao_visibility);
+        diffuse_irrad += max(u_frame.sky_ambient_exposure.rgb, vec3(0.032, 0.036, 0.042)) * (0.50 * ao_visibility);
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Water Refraction + Turquoise Beer-Lambert & Animated Caustics
+    // -------------------------------------------------------------------------
+    if (primary_is_water) {
+        vec3 refr_dir = refract(-V, N, 1.0 / 1.333);
+        if (dot(refr_dir, refr_dir) < 1e-4) {
+            refr_dir = -V;
+        }
+        refr_dir = safe_normalize(refr_dir, -V);
+        vec3 underwater_origin = world_pos - N * 0.75;
+        RtClosestHit uw_hit = trace_closest_hit(underwater_origin, refr_dir, 0.1, 1536.0);
+        vec3 uw_rad = vec3(0.0);
+        float uw_dist = 128.0;
+        if (!uw_hit.hit) {
+            uw_rad = eval_physical_sky(refr_dir, time_sec) * 0.35;
+        } else {
+            uw_dist = uw_hit.t;
+            uw_rad = shade_secondary_hit(
+                underwater_origin, refr_dir, uw_hit, rt_mode, flags, light_count, false, time_sec, rng, false
+            );
+            vec3 uw_pos = underwater_origin + refr_dir * uw_dist;
+            uw_rad *= eval_water_caustics(uw_pos, time_sec);
+        }
+        // Turquoise Beer-Lambert water volume absorption
+        vec3 water_beer = exp(-vec3(0.016, 0.0042, 0.0035) * max(uw_dist, 4.0));
+        vec3 F_water = fresnel_schlick(NdotV, vec3(0.02));
+        specular_rad += uw_rad * water_beer * (vec3(1.0) - F_water);
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Crisp Reflections: Hardware RT (<= 0.62 / 0.78 metals / Glass) + Rough
+    // -------------------------------------------------------------------------
+    float refl_confidence = 0.0;
+    if ((flags & RT_FLAG_REFLECTIONS) != 0u) {
+        const bool  is_metal     = (f0_max > 0.25);
+        const float rough_cutoff = is_metal ? 0.78 : 0.62;
+        const float eff_rough    = primary_is_glass ? min(roughness, 0.06) : roughness;
+        const vec3  eff_f0       = primary_is_glass ? max(f0, vec3(0.045)) : f0;
+        const vec3  F_view       = primary_is_glass
+            ? fresnel_schlick(NdotV, eff_f0)
+            : fresnel_schlick_roughness(NdotV, eff_f0, eff_rough);
+
+        if (eff_rough <= rough_cutoff || primary_is_glass) {
+            vec3 refl_dir;
+            if (eff_rough < 0.055 || primary_is_glass) {
+                refl_dir = reflect(-V, N);
+            } else {
+                vec3 H = sample_ggx_vndf(V, N, eff_rough, rng_next2(rng));
+                refl_dir = reflect(-V, H);
+                if (dot(refl_dir, N) <= 1e-3) {
+                    refl_dir = reflect(-V, N);
+                }
+            }
+            refl_dir = safe_normalize(refl_dir, N);
+            float ndr = dot(refl_dir, N);
+            if (ndr < 0.06) {
+                refl_dir = safe_normalize(refl_dir + N * (0.06 - ndr), N);
+            }
+
+            const float max_ray_dist = z_far;
+            RtClosestHit refl_hit = trace_closest_hit(gi_refl_origin, refl_dir, gi_refl_tmin, max_ray_dist);
+            vec3 refl_rad = vec3(0.0);
+            if (!refl_hit.hit) {
+                spec_hit_dist = min(max_ray_dist, 4096.0);
+                refl_rad = eval_physical_sky(refl_dir, time_sec);
+            } else {
+                spec_hit_dist = clamp(refl_hit.t, 0.0, FP16_MAX);
+                refl_rad = shade_secondary_hit(
+                    gi_refl_origin,
+                    refl_dir,
+                    refl_hit,
+                    rt_mode,
+                    flags,
+                    light_count,
+                    (rt_mode == RT_MODE_FULL_RELIGHT),
+                    time_sec,
+                    rng,
+                    false
+                );
+            }
+
+            float rough_fade = 1.0 - smoothstep(rough_cutoff * 0.72, rough_cutoff, eff_rough);
+            if (is_metal) {
+                rough_fade = max(rough_fade, 0.55 * (1.0 - eff_rough * 0.85));
+            }
+            if (primary_is_water || primary_is_glass) {
+                rough_fade = 1.0;
+            }
+            vec3 weighted_refl = refl_rad * F_view * rough_fade;
+            if (primary_is_glass) {
+                weighted_refl *= 1.15;
+            }
+
+            float max_refl_lum = mix(36.0, 9.0, eff_rough);
+            float refl_lum = luminance(weighted_refl);
+            if (refl_lum > max_refl_lum) {
+                weighted_refl *= (max_refl_lum / refl_lum);
+            }
+
+            // Smooth analytical fill for the remaining (1 - rough_fade) blend tail
+            vec3 refl_dir_ana = safe_normalize(reflect(-V, N), N);
+            vec3 ana_tail = eval_physical_sky(refl_dir_ana, time_sec) * F_view * (1.0 - eff_rough) * 0.16 * ao_visibility;
+            specular_rad += weighted_refl + ana_tail * (1.0 - rough_fade);
+            refl_confidence = rough_fade;
+        } else {
+            // Rough matte surfaces (> rough_cutoff): zero-noise analytical Fresnel physical sky + ambient specular
+            vec3 refl_dir_ana = safe_normalize(reflect(-V, N), N);
+            specular_rad += eval_physical_sky(refl_dir_ana, time_sec) * F_view * (1.0 - eff_rough) * 0.16 * ao_visibility;
+            refl_confidence = 0.0;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Fast 3-Step Blue-Noise Volumetric Shafts (Sun + <=1 Tail Flashlight)
+    // -------------------------------------------------------------------------
+    if (rt_mode == RT_MODE_FULL_RELIGHT || (flags & RT_FLAG_SHADOWS) != 0u) {
+        const vec3 view_march_dir = safe_normalize(world_pos - cam_pos, -V);
+        specular_rad += eval_volumetric_shafts(
+            tid, frame_idx, cam_pos, view_march_dir, linear_depth, flags, light_count, false
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Apply Pre-Exposure & Write Linear HDR RT Guide Targets
+    // -------------------------------------------------------------------------
+    vec3 out_diff = sanitize_hdr(diffuse_irrad * pre_exposure, FP16_MAX);
+    vec3 out_spec = sanitize_hdr(specular_rad  * pre_exposure, FP16_MAX);
+    float out_dist = (isnan(spec_hit_dist) || isinf(spec_hit_dist)) ? 0.0 : clamp(spec_hit_dist, 0.0, FP16_MAX);
+
+    float reactive_hint = texelFetch(g_reactive_mask, pixel, 0).r;
+    float spec_meta = clamp(max(refl_confidence, 0.15) * (1.0 - 0.5 * reactive_hint), 0.0, 1.0);
+
+    imageStore(outRawDiffuseRT,  pixel, vec4(out_diff, ao_visibility));
+    imageStore(outRawSpecularRT, pixel, vec4(out_spec, spec_meta));
+    imageStore(outSpecHitDist,   pixel, vec4(out_dist, 0.0, 0.0, 0.0));
+}

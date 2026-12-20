@@ -441,6 +441,9 @@ void Engine::upload_active_viewmodel() {
         if (auto parsed = formats::parse_mdl10(mdl_bytes.value(), tex_mdl_bytes);
             parsed && !parsed.value().indices.empty()) {
             active_vm_mdl_ = std::move(parsed).value();
+            if (console_.get_bool("r_hd_textures", true)) {
+                (void)apply_hd_mdl_texture_overrides(vfs_, key, active_vm_mdl_);
+            }
             active_vm_is_mdl_ = true;
 
             const bool mirror_x = should_mirror_viewmodel_x();
@@ -833,7 +836,7 @@ void Engine::step_world_sound_fx_and_sentences(f32 dt) {
                     v.flags
                 };
             }
-            device_->update_world_vertex_slice(slice.first_vertex, scratch_gpu_verts_);
+            upload_world_vertex_slice_tracked(slice.first_vertex, scratch_gpu_verts_);
         }
 
         apply_world_sim_visual_events();
@@ -1191,7 +1194,7 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
                     v.flags
                 });
             }
-            device_->update_world_vertex_slice(slice.first_vertex, gv);
+            upload_world_vertex_slice_tracked(slice.first_vertex, gv);
         }
     }
     trigger_screen_flash(0.25f, 0.72f, 0.95f, 0.25f);

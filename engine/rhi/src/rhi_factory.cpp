@@ -10,7 +10,37 @@
 #include "dx12/dx12_device.hpp"
 #include "metal/metal_device.hpp"
 
+#if defined(GSR_HAS_VK_RT_SHADERS) && GSR_HAS_VK_RT_SHADERS
+#include "rt_canary_comp_spv.hpp"
+#endif
+#if defined(GSR_HAS_DXIL_SHADERS) && GSR_HAS_DXIL_SHADERS
+#include "rt_canary_dxil.hpp"
+#endif
+
 namespace gsr::rhi {
+
+namespace {
+
+[[nodiscard]] std::string normalize_enum_token(std::string_view text) {
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) {
+        text.remove_suffix(1);
+    }
+    if (text.size() >= 2u && text.front() == '"' && text.back() == '"') {
+        text.remove_prefix(1);
+        text.remove_suffix(1);
+    }
+    std::string out;
+    out.reserve(text.size());
+    for (char c : text) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
+} // namespace
 
 bool is_vulkan_compiled_in() noexcept {
 #if defined(GSR_HAS_VULKAN) && GSR_HAS_VULKAN
@@ -36,6 +66,263 @@ bool is_metal_compiled_in() noexcept {
 #endif
 }
 
+bool is_vk_rt_shaders_compiled_in() noexcept {
+#if defined(GSR_HAS_VK_RT_SHADERS) && GSR_HAS_VK_RT_SHADERS
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool is_dxil_rt_shaders_compiled_in() noexcept {
+#if defined(GSR_HAS_DXIL_SHADERS) && GSR_HAS_DXIL_SHADERS
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool validate_embedded_rt_canary_shaders() noexcept {
+    bool ok = true;
+#if defined(GSR_HAS_VK_RT_SHADERS) && GSR_HAS_VK_RT_SHADERS
+    // SPIR-V magic (0x07230203) and SPIR-V version >= 1.4 (0x00010400) for GL_EXT_ray_query
+    if (shaders::kRtCanaryCompSpv.size() < 5u ||
+        shaders::kRtCanaryCompSpv[0] != 0x07230203u ||
+        shaders::kRtCanaryCompSpv[1] < 0x00010400u) {
+        ok = false;
+    }
+#endif
+#if defined(GSR_HAS_DXIL_SHADERS) && GSR_HAS_DXIL_SHADERS
+    // DXBC container header magic ('DXBC')
+    if (shaders::kRtCanaryDxil.size() < 32u ||
+        shaders::kRtCanaryDxil[0] != static_cast<u8>('D') ||
+        shaders::kRtCanaryDxil[1] != static_cast<u8>('X') ||
+        shaders::kRtCanaryDxil[2] != static_cast<u8>('B') ||
+        shaders::kRtCanaryDxil[3] != static_cast<u8>('C')) {
+        ok = false;
+    }
+#endif
+    return ok;
+}
+
+RtDenoiserBackend parse_rt_denoiser_backend(std::string_view text) noexcept {
+    const std::string t = normalize_enum_token(text);
+    if (t == "0" || t == "off" || t == "none" || t == "disabled") return RtDenoiserBackend::Off;
+    if (t == "svgf" || t == "builtin") return RtDenoiserBackend::Svgf;
+    if (t == "dlss_rr" || t == "dlss-rr" || t == "dlss_d" || t == "rr") {
+        return RtDenoiserBackend::DlssRayReconstruction;
+    }
+    if (t == "fsr_rr" || t == "fsr-rr" || t == "ray_regen" || t == "fsr_ray_regen") {
+        return RtDenoiserBackend::FsrRayRegeneration;
+    }
+    return RtDenoiserBackend::Auto;
+}
+
+UpscalerBackend parse_upscaler_backend(std::string_view text) noexcept {
+    const std::string t = normalize_enum_token(text);
+    if (t == "auto") return UpscalerBackend::Auto;
+    if (t == "dlss" || t == "dlss_sr" || t == "dlss-sr") return UpscalerBackend::DlssSr;
+    if (t == "fsr" || t == "fsr4" || t == "fsr3") return UpscalerBackend::Fsr;
+    if (t == "dlss5" || t == "dlss_nr" || t == "dlss-nr") return UpscalerBackend::DlssNeuralRender;
+    return UpscalerBackend::Off;
+}
+
+UpscalerQuality parse_upscaler_quality(std::string_view text) noexcept {
+    const std::string t = normalize_enum_token(text);
+    if (t == "0" || t == "native" || t == "dlaa" || t == "native_aa") return UpscalerQuality::NativeAA;
+    if (t == "2" || t == "balanced") return UpscalerQuality::Balanced;
+    if (t == "3" || t == "performance" || t == "perf") return UpscalerQuality::Performance;
+    if (t == "4" || t == "ultra_performance" || t == "ultra" || t == "ultraperf") {
+        return UpscalerQuality::UltraPerformance;
+    }
+    return UpscalerQuality::Quality;
+}
+
+FrameGenMode parse_frame_gen_mode(std::string_view text) noexcept {
+    const std::string t = normalize_enum_token(text);
+    if (t == "auto") return FrameGenMode::Auto;
+    if (t == "dlss_g" || t == "dlss-g" || t == "dlssg") return FrameGenMode::DlssG;
+    if (t == "fsr_fg" || t == "fsr-fg" || t == "fsrfg") return FrameGenMode::FsrFg;
+    return FrameGenMode::Off;
+}
+
+LowLatencyMode parse_low_latency_mode(std::string_view text) noexcept {
+    const std::string t = normalize_enum_token(text);
+    if (t == "1" || t == "on" || t == "enabled") return LowLatencyMode::On;
+    if (t == "2" || t == "boost" || t == "on_boost" || t == "on+boost") return LowLatencyMode::OnBoost;
+    return LowLatencyMode::Off;
+}
+
+RtDenoiserBackend resolve_effective_rt_denoiser(
+    const RayTracingConfig& cfg,
+    const RayTracingCaps& caps
+) noexcept {
+    if (cfg.mode == RayTracingMode::Off || cfg.denoiser == RtDenoiserBackend::Off) {
+        return RtDenoiserBackend::Off;
+    }
+    // Strict mutual exclusion: NEVER stack built-in SVGF with DLSS-RR or FSR Ray Regeneration.
+    switch (cfg.denoiser) {
+        case RtDenoiserBackend::DlssRayReconstruction:
+            return caps.dlss_rr_available ? RtDenoiserBackend::DlssRayReconstruction : RtDenoiserBackend::Svgf;
+        case RtDenoiserBackend::FsrRayRegeneration:
+            return caps.fsr_ray_regen_available ? RtDenoiserBackend::FsrRayRegeneration : RtDenoiserBackend::Svgf;
+        case RtDenoiserBackend::Svgf:
+            return RtDenoiserBackend::Svgf;
+        case RtDenoiserBackend::Auto:
+            if (caps.dlss_rr_available) return RtDenoiserBackend::DlssRayReconstruction;
+            if (caps.fsr_ray_regen_available) return RtDenoiserBackend::FsrRayRegeneration;
+            return RtDenoiserBackend::Svgf;
+        case RtDenoiserBackend::Off:
+            return RtDenoiserBackend::Off;
+    }
+    return RtDenoiserBackend::Svgf;
+}
+
+UpscalerBackend resolve_effective_upscaler(
+    const RayTracingConfig& cfg,
+    const RayTracingCaps& caps
+) noexcept {
+    switch (cfg.upscaler) {
+        case UpscalerBackend::Off:
+            return UpscalerBackend::Off;
+        case UpscalerBackend::DlssSr:
+            return caps.dlss_sr_available ? UpscalerBackend::DlssSr : UpscalerBackend::Off;
+        case UpscalerBackend::Fsr:
+            return caps.fsr_upscaler_available ? UpscalerBackend::Fsr : UpscalerBackend::Off;
+        case UpscalerBackend::DlssNeuralRender:
+            return caps.dlss_nr_available ? UpscalerBackend::DlssNeuralRender : UpscalerBackend::Off;
+        case UpscalerBackend::Auto:
+            if (caps.dlss_sr_available) return UpscalerBackend::DlssSr;
+            if (caps.fsr_upscaler_available) return UpscalerBackend::Fsr;
+            return UpscalerBackend::Off;
+    }
+    return UpscalerBackend::Off;
+}
+
+FrameGenMode resolve_effective_frame_gen(
+    const RayTracingConfig& cfg,
+    const RayTracingCaps& caps
+) noexcept {
+    switch (cfg.frame_gen) {
+        case FrameGenMode::Off:
+            return FrameGenMode::Off;
+        case FrameGenMode::DlssG:
+            return caps.dlss_g_available ? FrameGenMode::DlssG : FrameGenMode::Off;
+        case FrameGenMode::FsrFg:
+            return caps.fsr_fg_available ? FrameGenMode::FsrFg : FrameGenMode::Off;
+        case FrameGenMode::Auto:
+            if (caps.dlss_g_available) return FrameGenMode::DlssG;
+            if (caps.fsr_fg_available) return FrameGenMode::FsrFg;
+            return FrameGenMode::Off;
+    }
+    return FrameGenMode::Off;
+}
+
+Extent2D compute_upscaler_render_extent(
+    Extent2D display_extent,
+    UpscalerBackend active_upscaler,
+    UpscalerQuality quality
+) noexcept {
+    const u32 dw = std::max<u32>(display_extent.width, 1u);
+    const u32 dh = std::max<u32>(display_extent.height, 1u);
+    if (active_upscaler == UpscalerBackend::Off || quality == UpscalerQuality::NativeAA) {
+        return {dw, dh};
+    }
+    f32 divisor = 1.0f;
+    switch (quality) {
+        case UpscalerQuality::NativeAA:         divisor = 1.0f; break;
+        case UpscalerQuality::Quality:          divisor = 1.5f; break;
+        case UpscalerQuality::Balanced:         divisor = 1.7f; break;
+        case UpscalerQuality::Performance:      divisor = 2.0f; break;
+        case UpscalerQuality::UltraPerformance: divisor = 3.0f; break;
+    }
+    const u32 rw = std::max<u32>(1u, static_cast<u32>(std::round(static_cast<f32>(dw) / divisor)));
+    const u32 rh = std::max<u32>(1u, static_cast<u32>(std::round(static_cast<f32>(dh) / divisor)));
+    return {std::min(rw, dw), std::min(rh, dh)};
+}
+
+f32 compute_upscaler_mip_bias(u32 render_width, u32 display_width) noexcept {
+    if (render_width == 0u || display_width == 0u || render_width >= display_width) {
+        return 0.0f;
+    }
+    const f32 ratio = static_cast<f32>(display_width) / static_cast<f32>(render_width);
+    return std::clamp(-std::log2(ratio), -3.0f, 0.0f);
+}
+
+u32 compute_jitter_phase_count(u32 render_width, u32 display_width) noexcept {
+    if (render_width == 0u || display_width == 0u || render_width >= display_width) {
+        return 16u;
+    }
+    const f32 ratio = static_cast<f32>(display_width) / static_cast<f32>(render_width);
+    const u32 scaled = static_cast<u32>(std::ceil(8.0f * ratio * ratio));
+    return std::clamp(scaled, 8u, 32u);
+}
+
+f32 halton_sequence(u32 index, u32 base) noexcept {
+    if (base < 2u || index == 0u) {
+        return 0.0f;
+    }
+    f32 f = 1.0f;
+    f32 r = 0.0f;
+    const f32 inv_base = 1.0f / static_cast<f32>(base);
+    u32 i = index;
+    while (i > 0u) {
+        f *= inv_base;
+        r += f * static_cast<f32>(i % base);
+        i /= base;
+    }
+    return r;
+}
+
+Vec2 halton_jitter_pixels(u32 frame_index, u32 phase_count) noexcept {
+    const u32 phases = std::clamp(phase_count, 1u, 64u);
+    const u32 sample_idx = (frame_index % phases) + 1u;
+    return {
+        halton_sequence(sample_idx, 2u) - 0.5f,
+        halton_sequence(sample_idx, 3u) - 0.5f
+    };
+}
+
+RayTracingStatus build_ray_tracing_status(
+    const RayTracingConfig& cfg,
+    const RayTracingCaps& caps,
+    Extent2D display_extent,
+    bool pipeline_ready,
+    std::string_view unavailable_reason
+) {
+    RayTracingStatus st{};
+    st.hardware_supported = caps.hardware_supported;
+    st.inline_ray_query_supported = caps.inline_ray_query_supported;
+    st.display_extent = {
+        std::max<u32>(display_extent.width, 1u),
+        std::max<u32>(display_extent.height, 1u)
+    };
+
+    const bool rt_requested = (cfg.mode != RayTracingMode::Off);
+    st.active = rt_requested && caps.inline_ray_query_supported && pipeline_ready;
+    st.active_mode = st.active ? cfg.mode : RayTracingMode::Off;
+    st.active_denoiser = st.active ? resolve_effective_rt_denoiser(cfg, caps) : RtDenoiserBackend::Off;
+    st.svgf_bypassed_for_ai_denoiser =
+        (st.active_denoiser == RtDenoiserBackend::DlssRayReconstruction ||
+         st.active_denoiser == RtDenoiserBackend::FsrRayRegeneration);
+    st.active_upscaler = resolve_effective_upscaler(cfg, caps);
+    st.active_frame_gen = resolve_effective_frame_gen(cfg, caps);
+    st.render_extent = compute_upscaler_render_extent(st.display_extent, st.active_upscaler, cfg.upscaler_quality);
+    st.mip_lod_bias = compute_upscaler_mip_bias(st.render_extent.width, st.display_extent.width);
+
+    if (!rt_requested) {
+        st.status_label = "OFF";
+    } else if (!caps.inline_ray_query_supported) {
+        st.status_label = unavailable_reason.empty() ? "NO INLINE RAYQUERY HW" : std::string(unavailable_reason);
+    } else if (!pipeline_ready) {
+        st.status_label = unavailable_reason.empty() ? "HW READY (RT PIPELINE PENDING)" : std::string(unavailable_reason);
+    } else {
+        st.status_label = std::string(to_string(st.active_mode)) + " (" +
+            std::string(to_string(st.active_denoiser)) + ")";
+    }
+    return st;
+}
+
 Result<std::unique_ptr<Device>> create_device(const DeviceCreateDesc& desc) {
     if (desc.backend == BackendType::Null) {
         return create_null_device(desc);
@@ -50,7 +337,24 @@ Result<std::unique_ptr<Device>> create_device(const DeviceCreateDesc& desc) {
         return create_metal_device(desc);
     }
 
-    // BackendType::Auto -> Prefer native platform GPU backend (Metal on macOS, Vulkan then DX12 on Windows/Linux/Android)
+#if defined(_WIN32)
+    // BackendType::Auto -> On Windows, prefer DirectX 12 first, then Vulkan, then Null
+    if (is_dx12_compiled_in()) {
+        auto dx_res = create_dx12_device(desc);
+        if (dx_res) {
+            return dx_res;
+        }
+        core::log_warn("RHI", "DirectX 12 initialization failed (" + dx_res.error().message + "); trying fallback RHI.");
+    }
+    if (is_vulkan_compiled_in()) {
+        auto vk_res = create_vulkan_device(desc);
+        if (vk_res) {
+            return vk_res;
+        }
+        core::log_warn("RHI", "Vulkan initialization failed (" + vk_res.error().message + "); falling back to Null RHI.");
+    }
+#else
+    // BackendType::Auto -> Prefer native platform GPU backend (Metal on macOS, Vulkan on Linux/Android)
     if (is_metal_compiled_in()) {
         auto mtl_res = create_metal_device(desc);
         if (mtl_res) {
@@ -72,6 +376,7 @@ Result<std::unique_ptr<Device>> create_device(const DeviceCreateDesc& desc) {
         }
         core::log_warn("RHI", "DirectX 12 initialization failed (" + dx_res.error().message + "); falling back to Null RHI.");
     }
+#endif
 
     return create_null_device(desc);
 }

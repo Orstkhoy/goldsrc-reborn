@@ -138,6 +138,332 @@ struct NeuralRenderStatus {
     std::string status_label = "DX12 ONLY";
 };
 
+enum class RayTracingMode : u8 {
+    Off = 0,
+    Hybrid = 1,
+    FullRelight = 2
+};
+
+enum class RayTracingDebugView : u8 {
+    Off = 0,
+    LinearDepth = 1,
+    MotionVectors = 2,
+    WorldNormals = 3,
+    Roughness = 4,
+    DiffuseAlbedo = 5,
+    SpecularAlbedo = 6,
+    SpecularHitDist = 7,
+    ReactiveMask = 8,
+    RawNoisyRt = 9,
+    DenoisedRt = 10
+};
+
+enum class RtDenoiserBackend : u8 {
+    Auto = 0,
+    Off = 1,
+    Svgf = 2,
+    DlssRayReconstruction = 3,
+    FsrRayRegeneration = 4
+};
+
+enum class UpscalerBackend : u8 {
+    Off = 0,
+    Auto = 1,
+    DlssSr = 2,
+    Fsr = 3,
+    DlssNeuralRender = 4
+};
+
+enum class UpscalerQuality : u8 {
+    NativeAA = 0,
+    Quality = 1,
+    Balanced = 2,
+    Performance = 3,
+    UltraPerformance = 4
+};
+
+enum class FrameGenMode : u8 {
+    Off = 0,
+    Auto = 1,
+    DlssG = 2,
+    FsrFg = 3
+};
+
+enum class LowLatencyMode : u8 {
+    Off = 0,
+    On = 1,
+    OnBoost = 2
+};
+
+[[nodiscard]] constexpr std::string_view to_string(RayTracingMode mode) noexcept {
+    switch (mode) {
+        case RayTracingMode::Off:         return "off";
+        case RayTracingMode::Hybrid:      return "hybrid";
+        case RayTracingMode::FullRelight: return "full";
+    }
+    return "off";
+}
+
+[[nodiscard]] constexpr std::string_view to_string(RtDenoiserBackend denoiser) noexcept {
+    switch (denoiser) {
+        case RtDenoiserBackend::Auto:                  return "auto";
+        case RtDenoiserBackend::Off:                   return "off";
+        case RtDenoiserBackend::Svgf:                  return "svgf";
+        case RtDenoiserBackend::DlssRayReconstruction: return "dlss_rr";
+        case RtDenoiserBackend::FsrRayRegeneration:    return "fsr_rr";
+    }
+    return "auto";
+}
+
+[[nodiscard]] constexpr std::string_view to_string(UpscalerBackend upscaler) noexcept {
+    switch (upscaler) {
+        case UpscalerBackend::Off:              return "off";
+        case UpscalerBackend::Auto:             return "auto";
+        case UpscalerBackend::DlssSr:           return "dlss";
+        case UpscalerBackend::Fsr:              return "fsr";
+        case UpscalerBackend::DlssNeuralRender: return "dlss5";
+    }
+    return "off";
+}
+
+[[nodiscard]] constexpr std::string_view to_string(UpscalerQuality quality) noexcept {
+    switch (quality) {
+        case UpscalerQuality::NativeAA:         return "native";
+        case UpscalerQuality::Quality:          return "quality";
+        case UpscalerQuality::Balanced:         return "balanced";
+        case UpscalerQuality::Performance:      return "performance";
+        case UpscalerQuality::UltraPerformance: return "ultra_performance";
+    }
+    return "quality";
+}
+
+[[nodiscard]] constexpr std::string_view to_string(FrameGenMode fg) noexcept {
+    switch (fg) {
+        case FrameGenMode::Off:   return "off";
+        case FrameGenMode::Auto:  return "auto";
+        case FrameGenMode::DlssG: return "dlss_g";
+        case FrameGenMode::FsrFg: return "fsr_fg";
+    }
+    return "off";
+}
+
+[[nodiscard]] constexpr std::string_view to_string(LowLatencyMode mode) noexcept {
+    switch (mode) {
+        case LowLatencyMode::Off:     return "off";
+        case LowLatencyMode::On:      return "on";
+        case LowLatencyMode::OnBoost: return "boost";
+    }
+    return "off";
+}
+
+[[nodiscard]] RtDenoiserBackend parse_rt_denoiser_backend(std::string_view text) noexcept;
+[[nodiscard]] UpscalerBackend parse_upscaler_backend(std::string_view text) noexcept;
+[[nodiscard]] UpscalerQuality parse_upscaler_quality(std::string_view text) noexcept;
+[[nodiscard]] FrameGenMode parse_frame_gen_mode(std::string_view text) noexcept;
+[[nodiscard]] LowLatencyMode parse_low_latency_mode(std::string_view text) noexcept;
+
+struct RayTracingCaps {
+    bool hardware_supported = false;
+    bool inline_ray_query_supported = false;
+    bool pipeline_rt_supported = false;
+    u32 dxr_tier = 0u; // 0 = unsupported, 10 = DXR 1.0, 11 = DXR 1.1
+    bool dlss_rr_available = false;
+    bool dlss_sr_available = false;
+    bool dlss_g_available = false;
+    bool dlss_nr_available = false;
+    bool fsr_upscaler_available = false;
+    bool fsr_fg_available = false;
+    bool fsr_ray_regen_available = false;
+    bool compiled_vk_rt_shaders = false;
+    bool compiled_dxil_rt_shaders = false;
+};
+
+struct RayTracingConfig {
+    RayTracingMode mode = RayTracingMode::Off;
+    RayTracingDebugView debug_view = RayTracingDebugView::Off;
+    bool shadows = true;
+    bool reflections = true;
+    bool ao = true;
+    bool gi = true;
+    bool emissive = true;
+    RtDenoiserBackend denoiser = RtDenoiserBackend::Auto;
+    UpscalerBackend upscaler = UpscalerBackend::Off;
+    UpscalerQuality upscaler_quality = UpscalerQuality::Quality;
+    FrameGenMode frame_gen = FrameGenMode::Off;
+    LowLatencyMode low_latency = LowLatencyMode::Off;
+    f32 pre_exposure = 1.0f;
+};
+
+struct RayTracingStatus {
+    bool hardware_supported = false;
+    bool inline_ray_query_supported = false;
+    bool active = false;
+    RayTracingMode active_mode = RayTracingMode::Off;
+    RtDenoiserBackend active_denoiser = RtDenoiserBackend::Off;
+    UpscalerBackend active_upscaler = UpscalerBackend::Off;
+    FrameGenMode active_frame_gen = FrameGenMode::Off;
+    bool svgf_bypassed_for_ai_denoiser = false;
+    Extent2D render_extent{};
+    Extent2D display_extent{};
+    f32 mip_lod_bias = 0.0f;
+    std::string status_label = "OFF";
+};
+
+// -----------------------------------------------------------------------------
+// PR 2: Ray Tracing Scene Partition, Materials, Lights & Motion Vectors Contract
+// -----------------------------------------------------------------------------
+enum class RtMaterialClass : u32 {
+    Concrete = 0u,
+    Metal = 1u,
+    Dirt = 2u,
+    Vent = 3u,
+    Grate = 4u,
+    Tile = 5u,
+    Water = 6u,
+    Wood = 7u,
+    Computer = 8u,
+    Glass = 9u,
+    Flesh = 10u,
+    Snow = 11u,
+    Sky = 12u,
+    Emissive = 13u
+};
+
+inline constexpr u32 kRtMatFlagAlphaTested = 1u << 0u;
+inline constexpr u32 kRtMatFlagTranslucent = 1u << 1u;
+inline constexpr u32 kRtMatFlagAdditive    = 1u << 2u;
+inline constexpr u32 kRtMatFlagWater       = 1u << 3u;
+inline constexpr u32 kRtMatFlagGlass       = 1u << 4u;
+inline constexpr u32 kRtMatFlagChrome      = 1u << 5u;
+inline constexpr u32 kRtMatFlagMetal       = 1u << 6u;
+inline constexpr u32 kRtMatFlagEmissive    = 1u << 7u;
+inline constexpr u32 kRtMatFlagSky         = 1u << 8u;
+inline constexpr u32 kRtMatFlagAnimated    = 1u << 9u;
+inline constexpr u32 kRtMatFlagScrolling   = 1u << 10u;
+inline constexpr u32 kRtMatFlagDecal       = 1u << 11u;
+inline constexpr u32 kRtMatFlagViewmodel   = 1u << 12u;
+
+struct alignas(16) RtMaterialData {
+    f32 roughness = 0.85f;
+    f32 metallic = 0.0f;
+    f32 reactive_weight = 0.0f;
+    f32 transparency_weight = 0.0f;
+    f32 emissive_rgb[3]{0.0f, 0.0f, 0.0f};
+    f32 emissive_strength = 0.0f;
+    f32 f0_rgb[3]{0.04f, 0.04f, 0.04f};
+    u32 surface_flags = 0u;
+    u32 material_class = 0u;
+    u32 pad[3]{0u, 0u, 0u};
+};
+static_assert(sizeof(RtMaterialData) == 64, "RtMaterialData must remain 64 bytes across GPU backends");
+
+enum class RtLightType : u32 {
+    Point = 0u,
+    Spot = 1u,
+    DirectionalSun = 2u,
+    AreaEmissive = 3u,
+    DynamicPoint = 4u,
+    FlashlightSpot = 5u
+};
+
+inline constexpr u32 kRtLightStyleDynamic = 0xFFFFFFFFu;
+inline constexpr u32 kRtMaxFrameLights = 512u;
+
+struct alignas(16) RtLightData {
+    f32 position_yup[3]{0.0f, 0.0f, 0.0f};
+    f32 radius = 8.0f;
+    f32 direction_yup[3]{0.0f, -1.0f, 0.0f};
+    f32 range = 512.0f;
+    f32 color_linear[3]{1.0f, 1.0f, 1.0f};
+    f32 intensity = 1.0f;
+    f32 cos_inner_cone = 0.85f;
+    f32 cos_outer_cone = 0.70f;
+    u32 light_type = 0u;
+    u32 lightstyle_index = 0u;
+};
+static_assert(sizeof(RtLightData) == 64, "RtLightData must remain 64 bytes across GPU backends");
+
+struct alignas(16) RtTriangleSurface {
+    u32 packed_normal_oct = 0u;     // lo16/hi16 snorm16 oct-encoded unit Y-up face normal
+    u32 packed_albedo_rgba8 = 0u;   // R8G8B8A8 unorm sRGB average texture albedo (a = 255)
+    u32 packed_emissive_rgba8 = 0u; // R8G8B8 = emissive color unorm8, A8 = clamp(emissive_strength / 16.0, 0..1)
+    u32 material_index = 0u;        // Index into RtMaterialData buffer
+};
+static_assert(sizeof(RtTriangleSurface) == 16, "RtTriangleSurface must remain 16 bytes across GPU backends");
+
+struct RtDynamicSubmodelSpan {
+    u32 model_index = 0u;       // Brush submodel *1..*N (strictly > 0)
+    u32 first_vertex = 0u;      // Offset inside world vertex buffer
+    u32 vertex_count = 0u;      // Number of vertices in this submodel
+    u32 first_index = 0u;       // Offset inside dynamic_submodel_indices
+    u32 index_count = 0u;       // Number of indices in this submodel
+    u32 texture_index = 0u;     // Representative material index
+    bool alpha_masked = false;
+    u8 blend_mode = 0u;         // 0 = opaque, 1 = alpha, 2 = additive
+    f32 reactive_weight = 0.0f;
+    f32 transparency_weight = 0.0f;
+};
+
+struct RtVertexMotionSlice {
+    u32 first_vertex = 0u;      // Start vertex in world vertex buffer
+    u32 vertex_count = 0u;      // Number of vertices updated this frame
+    u32 prev_pos_offset = 0u;   // Start index inside RtFrameMotionData::prev_world_slice_positions
+};
+
+struct RtViewmodelIsolationInfo {
+    bool active_this_frame = false;
+    bool isolate_from_world_tlas = true;
+    bool isolate_depth_buffer = true;
+    bool zero_world_motion_vectors = true;
+    f32 reactive_mask_value = 1.0f;
+};
+
+struct RtFxReactiveSummary {
+    f32 sprite_reactive = 1.0f;
+    f32 beam_reactive = 1.0f;
+    f32 decal_reactive = 0.95f;
+    f32 water_reactive = 0.70f;
+    f32 glass_reactive = 0.65f;
+    f32 additive_reactive = 0.75f;
+    f32 animated_tex_reactive = 0.80f;
+    u32 active_dynamic_sprite_verts = 0u;
+    u32 active_decal_verts = 0u;
+    u32 active_translucent_world_batches = 0u;
+};
+
+struct RtWorldSceneUpload;
+struct RtFrameMotionData;
+struct RtSceneStats;
+
+[[nodiscard]] RtDenoiserBackend resolve_effective_rt_denoiser(
+    const RayTracingConfig& cfg,
+    const RayTracingCaps& caps
+) noexcept;
+[[nodiscard]] UpscalerBackend resolve_effective_upscaler(
+    const RayTracingConfig& cfg,
+    const RayTracingCaps& caps
+) noexcept;
+[[nodiscard]] FrameGenMode resolve_effective_frame_gen(
+    const RayTracingConfig& cfg,
+    const RayTracingCaps& caps
+) noexcept;
+[[nodiscard]] Extent2D compute_upscaler_render_extent(
+    Extent2D display_extent,
+    UpscalerBackend active_upscaler,
+    UpscalerQuality quality
+) noexcept;
+[[nodiscard]] f32 compute_upscaler_mip_bias(u32 render_width, u32 display_width) noexcept;
+[[nodiscard]] u32 compute_jitter_phase_count(u32 render_width, u32 display_width) noexcept;
+[[nodiscard]] f32 halton_sequence(u32 index, u32 base) noexcept;
+[[nodiscard]] Vec2 halton_jitter_pixels(u32 frame_index, u32 phase_count) noexcept;
+[[nodiscard]] RayTracingStatus build_ray_tracing_status(
+    const RayTracingConfig& cfg,
+    const RayTracingCaps& caps,
+    Extent2D display_extent,
+    bool pipeline_ready,
+    std::string_view unavailable_reason = {}
+);
+
 struct FrameStats {
     u32 draw_calls = 0;
     u32 world_batches = 0;
@@ -288,6 +614,47 @@ struct WorldUploadData {
     WorldTextureData lightmap_atlas;
 };
 
+struct RtWorldSceneUpload {
+    std::span<const u32> static_world_indices;
+    std::span<const WorldBatchData> static_world_batches;
+    std::span<const u32> dynamic_submodel_indices;
+    std::span<const RtDynamicSubmodelSpan> dynamic_submodels;
+    std::span<const RtMaterialData> materials;
+    std::span<const RtLightData> static_lights;
+    Vec3 sky_ambient_linear{0.08f, 0.09f, 0.11f};
+    Vec3 sun_direction_yup{0.35f, 0.85f, 0.38f};
+    Vec3 sun_color_linear{0.0f, 0.0f, 0.0f};
+    bool has_sun_light = false;
+    std::span<const RtTriangleSurface> static_triangle_surfaces;
+};
+
+struct RtFrameMotionData {
+    std::span<const RtVertexMotionSlice> world_motion_slices;
+    std::span<const Vec3> prev_world_slice_positions;
+    std::span<const Vec3> prev_dynamic_entity_positions;
+    std::span<const RtLightData> frame_lights;
+    RtViewmodelIsolationInfo viewmodel_isolation{};
+    RtFxReactiveSummary fx_reactive{};
+    bool camera_discontinuity_reset = false;
+};
+
+struct RtSceneStats {
+    u32 static_world_triangles = 0u;
+    u32 static_world_batches = 0u;
+    u32 dynamic_submodel_count = 0u;
+    u32 dynamic_submodel_triangles = 0u;
+    u32 material_count = 0u;
+    u32 emissive_material_count = 0u;
+    u32 static_light_count = 0u;
+    u32 frame_light_count = 0u;
+    u32 world_motion_slice_count = 0u;
+    u32 world_motion_vertex_count = 0u;
+    u32 dynamic_entity_motion_vertex_count = 0u;
+    u32 temporal_reset_count = 0u;
+    bool has_sun_light = false;
+    bool viewmodel_isolated = false;
+};
+
 struct SpriteVertexData {
     f32 center[3];
     f32 corner[2];
@@ -359,6 +726,7 @@ struct DeviceInfo {
     bool tile_based_gpu = false;
     bool dynamic_rendering_supported = false;
     bool has_swapchain = false;
+    RayTracingCaps rt_caps{};
 };
 
 } // namespace gsr::rhi

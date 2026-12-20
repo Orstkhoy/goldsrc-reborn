@@ -687,6 +687,7 @@ void test_v01023_vfs_pak_and_console() {
 void run_core_formats_v010_tests();
 void run_v0104_batch4_renderer_lighting_tests();
 void run_v0104_batch5_audio_tests();
+void run_rt_foundation_tests();
 void run_core_formats_tests() {
     test_job_system();
     test_cvar_and_console();
@@ -706,4 +707,5 @@ void run_core_formats_tests() {
     run_core_formats_v010_tests();
     run_v0104_batch4_renderer_lighting_tests();
     run_v0104_batch5_audio_tests();
+    run_rt_foundation_tests();
 }

@@ -119,6 +119,9 @@ void Engine::ensure_remote_player_model_loaded() {
                 parsed && !parsed.value().vertices.empty() && !parsed.value().indices.empty() &&
                 !parsed.value().textures.empty()) {
                 remote_player_mdl_ = std::move(parsed).value();
+                if (console_.get_bool("r_hd_textures", true)) {
+                    (void)apply_hd_mdl_texture_overrides(vfs_, key, remote_player_mdl_);
+                }
                 std::vector<rhi::WorldTextureData> texs;
                 texs.reserve(remote_player_mdl_.textures.size());
                 for (const auto& t : remote_player_mdl_.textures) {
@@ -338,6 +341,9 @@ const Engine::CachedWorldMdl* Engine::get_or_load_world_mdl(std::string_view rel
         if (auto parsed = formats::parse_mdl10(bytes.value(), t_bytes, seq_spans);
             parsed && !parsed.value().indices.empty()) {
             entry.model = std::move(parsed).value();
+            if (console_.get_bool("r_hd_textures", true)) {
+                (void)apply_hd_mdl_texture_overrides(vfs_, key, entry.model);
+            }
             f32 min_y = 0.0f;
             if (!entry.model.vertices.empty()) {
                 min_y = entry.model.vertices[0].pos[1];
@@ -490,6 +496,8 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             scratch_remote_verts_.clear();
             device_->update_dynamic_entities({});
         }
+        rt_frame_dyn_prev_pos_.clear();
+        rt_prev_dyn_entity_verts_.clear();
         return;
     }
 
@@ -497,8 +505,12 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         ? net_client_.sample_remote_players(net_clock_s_)
         : decltype(net_client_.sample_remote_players(0.0)){};
     scratch_remote_verts_.clear();
+    scratch_remote_prev_pos_.clear();
+    rt_cur_dyn_entity_verts_.clear();
     if (remotes.empty() && !has_cs_entities) {
         device_->update_dynamic_entities({});
+        rt_frame_dyn_prev_pos_.clear();
+        rt_prev_dyn_entity_verts_.clear();
         return;
     }
 
@@ -878,6 +890,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         const u32 remote_fb_start = static_cast<u32>(scratch_remote_verts_.size());
         for (const auto& rp : remotes) {
             if (!rp.alive || rp.spectating) continue;
+            const u32 rp_ent_start = static_cast<u32>(scratch_remote_verts_.size());
             f32 horiz_speed = 0.0f;
             bool is_reloading = false;
             for (const auto& ap : active_players) {
@@ -934,10 +947,20 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                         wm, feet_yup, rp.yaw, gait_seq, trk.gait_time_s, upper_seq, upper_t,
                         rp_pitch_01, shooting_now || is_reloading)) {
                     emit_held_weapon_mdl(wm, true, feet_yup, rp.yaw, rp.crouching, rp_wcls, {});
+                    resolve_dynamic_entity_prev_positions(
+                        (1ull << 32u) | static_cast<u64>(rp.slot),
+                        rp_ent_start,
+                        static_cast<u32>(scratch_remote_verts_.size())
+                    );
                     continue;
                 }
             }
             emit_humanoid_fallback(feet_yup, rp.yaw, rp.crouching ? 0.62f : 1.0f, 0.04f, 0.22f, 0.0f);
+            resolve_dynamic_entity_prev_positions(
+                (1ull << 32u) | static_cast<u64>(rp.slot),
+                rp_ent_start,
+                static_cast<u32>(scratch_remote_verts_.size())
+            );
         }
         push_fallback_batch(remote_fb_start);
     }
@@ -1005,6 +1028,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             ++last_culled_entities_;
             if (!bot.alive) continue;
         }
+        const u32 bot_ent_start = static_cast<u32>(scratch_remote_verts_.size());
         const u8 emit_mask = vis_in_view ? bot_mask : 0u;
         const Vec3 feet_y{center_y.x, center_y.y - 36.0f, center_y.z};
         const CachedWorldMdl* bmdl = resolve_bot_mdl(bot);
@@ -1061,6 +1085,11 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                 (bot.anim_state == world::CsBotAnimState::Plant) ? std::string_view("weapon_c4") : std::string_view(bot.weapon_classname);
             emit_held_weapon_mdl(bmdl, has_char_bones, feet_y, bot.yaw_rad, bot.crouching, active_cls, bot.weapon_worldmodel, emit_mask);
         }
+        resolve_dynamic_entity_prev_positions(
+            (2ull << 32u) | static_cast<u64>(static_cast<u32>(bot.id)),
+            bot_ent_start,
+            static_cast<u32>(scratch_remote_verts_.size())
+        );
     }
 
     // Render Hostages (frustum-culled, cached sequences, authentic models/hostage.mdl or models/scientist.mdl!)
@@ -1071,6 +1100,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             ++last_culled_entities_;
             continue;
         }
+        const u32 h_ent_start = static_cast<u32>(scratch_remote_verts_.size());
         const Vec3 feet_y{center_y.x, center_y.y - 36.0f, center_y.z};
         const CachedWorldMdl* hmdl = resolve_hostage_mdl(h);
         bool drew_mdl = false;
@@ -1088,10 +1118,16 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             emit_box(feet_y, yaw_box, {-5.5f, 54.0f, -5.5f}, {5.5f, 66.0f, 5.5f}, 0.04f, 0.22f);
             push_fallback_batch(sv);
         }
+        resolve_dynamic_entity_prev_positions(
+            (3ull << 32u) | static_cast<u64>(static_cast<u32>(h.id)),
+            h_ent_start,
+            static_cast<u32>(scratch_remote_verts_.size())
+        );
     }
 
     // Render Planted C4 Explosive (authentic models/w_c4.mdl or detailed C4 pack fallback)
     if (cs_match_.c4_planted()) {
+        const u32 c4_start = static_cast<u32>(scratch_remote_verts_.size());
         const Vec3 c4_y = physics::BspCollisionWorld::goldsrc_to_yup(cs_match_.c4_pos_g());
         if (!emit_world_mdl(c4_mdl, c4_y, 0.0f)) {
             const u32 sv = static_cast<u32>(scratch_remote_verts_.size());
@@ -1100,6 +1136,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             emit_box(c4_y, 0.0f, {-1.2f, 4.8f, -1.2f}, {1.2f, 5.6f, 1.2f}, 0.04f, 0.22f);
             push_fallback_batch(sv);
         }
+        resolve_dynamic_entity_prev_positions(4ull << 32u, c4_start, static_cast<u32>(scratch_remote_verts_.size()));
     }
 
     // Render Dropped Weapons & C4 (frustum-culled, authentic models/w_*.mdl or gun silhouette fallback)
@@ -1109,6 +1146,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             ++last_culled_entities_;
             continue;
         }
+        const u32 dw_start = static_cast<u32>(scratch_remote_verts_.size());
         const std::string wm_path = !dw.worldmodel_path.empty() ? dw.worldmodel_path : (dw.is_c4 ? "models/w_c4.mdl" : "");
         const CachedWorldMdl* wm = wm_path.empty() ? nullptr : get_or_load_world_mdl(wm_path);
         const f32 yaw = static_cast<f32>(dw.id) * 1.15f;
@@ -1125,11 +1163,19 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             }
             push_fallback_batch(sv);
         }
+        resolve_dynamic_entity_prev_positions(
+            (5ull << 32u) | static_cast<u64>(static_cast<u32>(dw.id)),
+            dw_start,
+            static_cast<u32>(scratch_remote_verts_.size())
+        );
     }
 
     // Render Flying CS Grenades (authentic models/w_*.mdl or cylindrical grenade fallback; smoke clouds render as translucent sprites!)
+    u32 g_idx = 0u;
     for (const auto& g : cs_match_.grenades()) {
+        ++g_idx;
         if (g.detonated) continue;
+        const u32 g_start = static_cast<u32>(scratch_remote_verts_.size());
         const Vec3 gy = physics::BspCollisionWorld::goldsrc_to_yup(g.pos_g);
         const char* gm = (g.kind == world::CsGrenade::Kind::Flashbang) ? "models/w_flashbang.mdl"
                        : (g.kind == world::CsGrenade::Kind::Smoke ? "models/w_smokegrenade.mdl" : "models/w_hegrenade.mdl");
@@ -1140,10 +1186,18 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             emit_box(gy, g.fuse_s * 6.0f, {-1.2f, 3.2f, -1.2f}, {1.2f, 4.8f, 1.2f}, 0.78f, 0.96f);
             push_fallback_batch(sv);
         }
+        resolve_dynamic_entity_prev_positions(
+            (6ull << 32u) | static_cast<u64>(g_idx),
+            g_start,
+            static_cast<u32>(scratch_remote_verts_.size())
+        );
     }
 
     // Render Flying Half-Life 1 Projectiles (3D RPG Rocket, M203 Grenade, Hand Grenade, Crossbow Bolt!)
+    u32 pr_idx = 0u;
     for (const auto& pr : projectiles_) {
+        ++pr_idx;
+        const u32 pr_start = static_cast<u32>(scratch_remote_verts_.size());
         const Vec3 py = physics::BspCollisionWorld::goldsrc_to_yup(pr.pos_g);
         const Vec3 vy = physics::BspCollisionWorld::goldsrc_to_yup(pr.vel_g);
         const f32 horiz = std::sqrt(vy.x * vy.x + vy.z * vy.z);
@@ -1173,6 +1227,11 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             }
             push_fallback_batch(sv);
         }
+        resolve_dynamic_entity_prev_positions(
+            (7ull << 32u) | static_cast<u64>(pr_idx),
+            pr_start,
+            static_cast<u32>(scratch_remote_verts_.size())
+        );
     }
 
     // Render HL1 DM Bot Physical Projectiles (RPG Rocket, Crossbow Bolt, M203 Grenade, Hand Grenade)
@@ -1252,6 +1311,18 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         push_fallback_batch(sv);
     }
 
+    // Ensure scratch_remote_prev_pos_ stays 1:1 with scratch_remote_verts_
+    if (scratch_remote_prev_pos_.size() < scratch_remote_verts_.size()) {
+        const std::size_t old_sz = scratch_remote_prev_pos_.size();
+        scratch_remote_prev_pos_.resize(scratch_remote_verts_.size());
+        for (std::size_t i = old_sz; i < scratch_remote_verts_.size(); ++i) {
+            const auto& v = scratch_remote_verts_[i];
+            scratch_remote_prev_pos_[i] = {v.pos[0], v.pos[1], v.pos[2]};
+        }
+    }
+    rt_prev_dyn_entity_verts_.swap(rt_cur_dyn_entity_verts_);
+    rt_cur_dyn_entity_verts_.clear();
+
     // Smart batch merging: only sort & compact when at least two batches share a texture_index
     bool has_dup_tex = false;
     for (std::size_t i = 0; !has_dup_tex && i < scratch_remote_batches_.size(); ++i) {
@@ -1283,6 +1354,8 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         );
         scratch_merged_verts_.clear();
         scratch_merged_verts_.reserve(scratch_remote_verts_.size());
+        scratch_merged_prev_pos_.clear();
+        scratch_merged_prev_pos_.reserve(scratch_remote_prev_pos_.size());
         scratch_merged_batches_.clear();
         for (const auto& b : scratch_remote_batches_) {
             if (b.index_count == 0u || b.first_index + b.index_count > scratch_remote_verts_.size()) continue;
@@ -1291,6 +1364,11 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                 scratch_merged_verts_.end(),
                 scratch_remote_verts_.begin() + b.first_index,
                 scratch_remote_verts_.begin() + b.first_index + b.index_count
+            );
+            scratch_merged_prev_pos_.insert(
+                scratch_merged_prev_pos_.end(),
+                scratch_remote_prev_pos_.begin() + b.first_index,
+                scratch_remote_prev_pos_.begin() + b.first_index + b.index_count
             );
             if (!scratch_merged_batches_.empty() &&
                 b.blend_mode == 0u &&
@@ -1306,8 +1384,10 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                 scratch_merged_batches_.push_back(mb);
             }
         }
+        rt_frame_dyn_prev_pos_ = scratch_merged_prev_pos_;
         device_->update_dynamic_entities(scratch_merged_verts_, scratch_merged_batches_);
     } else {
+        rt_frame_dyn_prev_pos_ = scratch_remote_prev_pos_;
         device_->update_dynamic_entities(scratch_remote_verts_, scratch_remote_batches_);
     }
 }

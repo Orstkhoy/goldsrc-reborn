@@ -69,7 +69,7 @@ pub fn card_frame(selected: bool) -> Frame {
         .inner_margin(Margin::same(12.0))
 }
 
-pub fn status_badge(ui: &mut egui::Ui, label: &str, color: Color32) {
+pub fn status_badge(ui: &mut egui::Ui, label: &str, color: Color32) -> egui::Response {
     let fill = Color32::from_rgba_premultiplied(color.r() / 5, color.g() / 5, color.b() / 5, 220);
     Frame::none()
         .fill(fill)
@@ -78,7 +78,8 @@ pub fn status_badge(ui: &mut egui::Ui, label: &str, color: Color32) {
         .inner_margin(Margin::symmetric(6.0, 2.0))
         .show(ui, |ui| {
             ui.label(RichText::new(label).size(11.0).strong().color(color));
-        });
+        })
+        .response
 }
 
 pub fn accent_button(ui: &mut egui::Ui, text: &str) -> egui::Response {

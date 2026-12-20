@@ -94,6 +94,9 @@ u32 Engine::set_game_folder(const std::filesystem::path& folder_path) {
     if (resolved.has_parent_path()) {
         active_asset_dirs_.push_back(resolved.parent_path());
     }
+    for (const auto& zp : extra_hd_packs_) {
+        (void)vfs_.mount_zip(zp, 200);
+    }
 
     discovered_maps_.clear();
     const auto vfs_maps = vfs_.list_files("maps", ".bsp", false);
@@ -125,6 +128,18 @@ u32 Engine::set_game_folder(const std::filesystem::path& folder_path) {
                                  ", maps=" + std::to_string(discovered_maps_.size()) +
                                  ", mod_weapons=" + std::to_string(mod_arsenal_.catalog().size()) + "]");
     return static_cast<u32>(discovered_maps_.size());
+}
+
+bool Engine::mount_hd_pack(const std::filesystem::path& zip_path) {
+    if (zip_path.empty()) return false;
+    if (!vfs_.mount_zip(zip_path, 200)) {
+        return false;
+    }
+    if (std::find(extra_hd_packs_.begin(), extra_hd_packs_.end(), zip_path) == extra_hd_packs_.end()) {
+        extra_hd_packs_.push_back(zip_path);
+    }
+    core::log_info("HDPack", "Mounted HD texture pack: " + zip_path.string());
+    return true;
 }
 
 Result<LoadedWorldInfo> Engine::start_new_game() {
@@ -253,6 +268,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         return world_res.error();
     }
     formats::BspWorldMesh mesh = std::move(world_res).value();
+    if (console_.get_bool("r_hd_textures", true)) {
+        (void)apply_hd_world_texture_overrides(vfs_, mesh.textures);
+    }
     std::array<f32, 64> initial_styles_64{};
     for (u32 s = 0u; s < 64u; ++s) {
         initial_styles_64[s] = formats::evaluate_goldsrc_lightstyle_scale(
@@ -315,6 +333,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
 
             auto parsed = formats::parse_mdl10(mdl_bytes.value(), tex_mdl_bytes);
             if (!parsed || parsed.value().indices.empty()) continue;
+            if (console_.get_bool("r_hd_textures", true)) {
+                (void)apply_hd_mdl_texture_overrides(vfs_, key, parsed.value());
+            }
             it = mdl_cache.emplace(key, std::move(parsed).value()).first;
         }
 
@@ -505,6 +526,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                 }
                 if (auto parsed = formats::parse_mdl10(mdl_bytes.value(), tex_mdl_bytes);
                     parsed && !parsed.value().indices.empty()) {
+                    if (console_.get_bool("r_hd_textures", true)) {
+                        (void)apply_hd_mdl_texture_overrides(vfs_, key, parsed.value());
+                    }
                     mit = mdl_cache.emplace(key, std::move(parsed).value()).first;
                 }
             }
@@ -640,6 +664,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                 }
                 if (auto parsed = formats::parse_mdl10(mdl_bytes.value(), tex_mdl_bytes, seq_spans, npc.body);
                     parsed && !parsed.value().vertices.empty() && !parsed.value().indices.empty()) {
+                    if (console_.get_bool("r_hd_textures", true)) {
+                        (void)apply_hd_mdl_texture_overrides(vfs_, mdl_key, parsed.value());
+                    }
                     npc_mit = mdl_cache.emplace(npc_cache_key, std::move(parsed).value()).first;
                 }
             }
@@ -799,6 +826,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     collision_ = std::move(next_collision);
     animated_studios_ = std::move(next_studios);
     static_pickup_props_ = std::move(next_pickup_props);
+    build_and_upload_rt_world_scene(mesh, wad_search_dirs, map_label);
     full_world_indices_ = std::move(next_world_indices);
     full_world_batches_ = std::move(next_world_batches);
     full_world_batch_submodels_ = std::move(next_world_batch_submodels);
@@ -964,7 +992,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                             v.flags
                         };
                     }
-                    device_->update_world_vertex_slice(slice.first_vertex, scratch_gpu_verts_);
+                    upload_world_vertex_slice_tracked(slice.first_vertex, scratch_gpu_verts_);
                 }
             }
             trigger_screen_flash(0.0f, 0.0f, 0.0f, 0.30f);

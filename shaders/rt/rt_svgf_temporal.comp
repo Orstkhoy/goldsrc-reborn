@@ -1,0 +1,426 @@
+#version 460
+
+// =============================================================================
+// GoldSrc Reborn — Clean-Room SVGF Temporal Accumulation & Variance Shader
+// =============================================================================
+// Implements Spatiotemporal Variance-Guided Filtering (SVGF) temporal
+// reprojection, disocclusion rejection, reactive-mask ghost suppression, soft
+// 3x3 neighborhood luminance firefly suppression for clean volumetric &
+// 2-bounce GI convergence, and 1st/2nd luminance moment (M1/M2) variance.
+//
+// Motion Vector Contract (docs/specs/RAY_TRACING.md §3):
+//   MotionVectors (RG16F) stores UNJITTERED 2D screen velocity in render-pixel
+//   units: mvec_px = (prev_uv - cur_uv) * vec2(render_w, render_h).
+//   Therefore previous pixel center = (vec2(pixel) + 0.5) + mvec_px.
+//
+// Outputs:
+//   out_accum_diffuse   (rgba16f): .rgb = temporally accumulated diffuse irrad,
+//                                  .a   = temporally accumulated RTAO [0,1]
+//   out_accum_specular  (rgba16f): .rgb = temporally accumulated specular rad,
+//                                  .a   = estimated specular variance
+//   out_moments_history (rgba32f): .x   = M1 (diffuse luma),
+//                                  .y   = M2 (diffuse luma^2),
+//                                  .z   = diffuse variance (spatial fallback <4),
+//                                  .w   = clamped history length [1, 32]
+// =============================================================================
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+const float FP16_MAX = 65000.0;
+const uint  RT_FLAG_RESET_HISTORY = 1u << 5u;
+
+// -----------------------------------------------------------------------------
+// Descriptor Bindings (Set 0)
+// -----------------------------------------------------------------------------
+layout(set = 0, binding = 0, std140) uniform RtFrameConstants {
+    mat4  view_proj;
+    mat4  inv_view_proj;
+    mat4  prev_view_proj;
+    vec4  camera_pos_near;
+    vec4  camera_fwd_far;
+    vec4  sun_dir_intensity;
+    vec4  sun_color_angular;
+    vec4  sky_ambient_exposure;
+    uvec4 dims_frame;
+    vec4  inv_dims_jitter;
+    uvec4 rt_params;
+    uvec4 debug_mat_params;
+    vec4  rt_tuning;
+    vec4  fog_color_density;
+    vec4  fog_range_gamma;
+    vec4  tone_nvg_params;
+    vec4  lightstyles[3];
+} u_frame;
+
+layout(set = 0, binding = 1)  uniform sampler2D g_raw_diffuse;
+layout(set = 0, binding = 2)  uniform sampler2D g_raw_specular;
+layout(set = 0, binding = 3)  uniform sampler2D g_linear_depth;
+layout(set = 0, binding = 4)  uniform sampler2D g_normal_roughness;
+layout(set = 0, binding = 5)  uniform sampler2D g_motion_vectors;
+layout(set = 0, binding = 6)  uniform sampler2D g_reactive_mask;
+layout(set = 0, binding = 7)  uniform sampler2D g_spec_hit_dist;
+layout(set = 0, binding = 8)  uniform sampler2D g_prev_linear_depth;
+layout(set = 0, binding = 9)  uniform sampler2D g_prev_normal_roughness;
+layout(set = 0, binding = 10) uniform sampler2D g_hist_diffuse;
+layout(set = 0, binding = 11) uniform sampler2D g_hist_specular;
+layout(set = 0, binding = 12) uniform sampler2D g_hist_moments;
+
+layout(set = 0, binding = 13, rgba16f) uniform writeonly image2D out_accum_diffuse;
+layout(set = 0, binding = 14, rgba16f) uniform writeonly image2D out_accum_specular;
+layout(set = 0, binding = 15, rgba32f) uniform writeonly image2D out_moments_history;
+
+// -----------------------------------------------------------------------------
+// Helpers
+// -----------------------------------------------------------------------------
+float luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 safe_normalize(vec3 v, vec3 fallback) {
+    float len_sq = dot(v, v);
+    return (len_sq > 1e-10) ? (v * inversesqrt(len_sq)) : fallback;
+}
+
+vec3 sanitize_hdr(vec3 c) {
+    vec3 s = vec3(
+        (isnan(c.x) || isinf(c.x)) ? 0.0 : c.x,
+        (isnan(c.y) || isinf(c.y)) ? 0.0 : c.y,
+        (isnan(c.z) || isinf(c.z)) ? 0.0 : c.z
+    );
+    return clamp(s, vec3(0.0), vec3(FP16_MAX));
+}
+
+bool is_in_bounds(ivec2 p, ivec2 dims) {
+    return p.x >= 0 && p.y >= 0 && p.x < dims.x && p.y < dims.y;
+}
+
+bool is_reprojection_consistent(
+    float cur_depth,
+    vec3  cur_normal,
+    float cur_roughness,
+    float depth_tol,
+    float prev_depth,
+    vec3  prev_normal,
+    float prev_roughness,
+    float z_far
+) {
+    if (prev_depth >= z_far * 0.999) {
+        return false;
+    }
+    if (abs(cur_depth - prev_depth) > depth_tol) {
+        return false;
+    }
+    if (dot(cur_normal, prev_normal) < 0.85) {
+        return false;
+    }
+    if (abs(cur_roughness - prev_roughness) > 0.25) {
+        return false;
+    }
+    return true;
+}
+
+vec3 soft_suppress_firefly_luma(vec3 color, float luma_threshold, float strength) {
+    if (strength <= 1e-4) {
+        return color;
+    }
+    float lum = luminance(color);
+    if (lum <= luma_threshold || lum <= 1e-6) {
+        return color;
+    }
+    float excess = lum - luma_threshold;
+    float compressed_lum = luma_threshold + excess / (1.0 + excess / max(luma_threshold, 0.5));
+    float target_lum = mix(lum, compressed_lum, clamp(strength, 0.0, 1.0));
+    return color * (target_lum / lum);
+}
+
+// -----------------------------------------------------------------------------
+// Main Compute Kernel
+// -----------------------------------------------------------------------------
+void main() {
+    const ivec2 dims = ivec2(u_frame.dims_frame.xy);
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= dims.x || pixel.y >= dims.y) {
+        return;
+    }
+
+    const float z_far = max(u_frame.camera_fwd_far.w, 64.0);
+    const float cur_depth = texelFetch(g_linear_depth, pixel, 0).r;
+    const vec4  cur_nr    = texelFetch(g_normal_roughness, pixel, 0);
+    const vec4  cur_diff_raw = texelFetch(g_raw_diffuse, pixel, 0);
+    const vec4  cur_spec_raw = texelFetch(g_raw_specular, pixel, 0);
+
+    const vec3  raw_diff = sanitize_hdr(cur_diff_raw.rgb);
+    const float cur_ao   = clamp(cur_diff_raw.a, 0.0, 1.0);
+    const vec3  raw_spec = sanitize_hdr(cur_spec_raw.rgb);
+
+    // Sky / empty background early-out
+    if (cur_depth >= z_far * 0.999 || dot(cur_nr.xyz, cur_nr.xyz) < 1e-4) {
+        imageStore(out_accum_diffuse,   pixel, vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(out_accum_specular,  pixel, vec4(0.0, 0.0, 0.0, 0.0));
+        imageStore(out_moments_history, pixel, vec4(0.0, 0.0, 0.0, 0.0));
+        return;
+    }
+
+    const vec3  cur_normal    = safe_normalize(cur_nr.xyz, vec3(0.0, 1.0, 0.0));
+    const float cur_roughness = clamp(cur_nr.w, 0.04, 1.0);
+    const float reactive      = clamp(texelFetch(g_reactive_mask, pixel, 0).r, 0.0, 1.0);
+    const float spec_hit_dist = max(texelFetch(g_spec_hit_dist, pixel, 0).r, 0.0);
+    const vec2  mvec_px       = texelFetch(g_motion_vectors, pixel, 0).rg;
+
+    // Estimate local screen-space depth gradient for grazing-angle disocclusion tolerance
+    float dz_x = 0.0;
+    float dz_y = 0.0;
+    if (pixel.x > 0 && pixel.x + 1 < dims.x) {
+        float zl = texelFetch(g_linear_depth, pixel + ivec2(-1, 0), 0).r;
+        float zr = texelFetch(g_linear_depth, pixel + ivec2( 1, 0), 0).r;
+        dz_x = min(abs(cur_depth - zl), abs(zr - cur_depth));
+    }
+    if (pixel.y > 0 && pixel.y + 1 < dims.y) {
+        float zd = texelFetch(g_linear_depth, pixel + ivec2(0, -1), 0).r;
+        float zu = texelFetch(g_linear_depth, pixel + ivec2(0,  1), 0).r;
+        dz_y = min(abs(cur_depth - zd), abs(zu - cur_depth));
+    }
+    const float depth_tol = max(cur_depth * 0.08, max(dz_x, dz_y) * 2.5 + 2.5);
+
+    const bool history_reset =
+        ((u_frame.rt_params.y & RT_FLAG_RESET_HISTORY) != 0u) ||
+        (u_frame.rt_params.w == 0u) ||
+        (reactive >= 0.99);
+
+    // -------------------------------------------------------------------------
+    // 1. 2x2 Manual Bilinear Reprojection + 3x3 Disocclusion Fallback
+    // -------------------------------------------------------------------------
+    bool  history_valid = false;
+    vec4  hist_diff_ao  = vec4(0.0);
+    vec3  hist_spec     = vec3(0.0);
+    vec4  hist_mom      = vec4(0.0);
+
+    if (!history_reset) {
+        // MotionVectors are in render-pixel units: prev_px = cur_px + mvec_px
+        const vec2 prev_center = (vec2(pixel) + 0.5) + mvec_px;
+        const vec2 prev_base   = prev_center - 0.5;
+        const ivec2 p00        = ivec2(floor(prev_base));
+        const vec2 frac        = fract(prev_base);
+
+        const float bw[4] = float[4](
+            (1.0 - frac.x) * (1.0 - frac.y),
+            frac.x         * (1.0 - frac.y),
+            (1.0 - frac.x) * frac.y,
+            frac.x         * frac.y
+        );
+        const ivec2 offsets[4] = ivec2[4](
+            ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1)
+        );
+
+        float w_sum = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            ivec2 tap = p00 + offsets[i];
+            if (!is_in_bounds(tap, dims)) {
+                continue;
+            }
+            float p_depth = texelFetch(g_prev_linear_depth, tap, 0).r;
+            vec4  p_nr    = texelFetch(g_prev_normal_roughness, tap, 0);
+            vec3  p_norm  = safe_normalize(p_nr.xyz, vec3(0.0, 1.0, 0.0));
+            float p_rough = clamp(p_nr.w, 0.04, 1.0);
+            if (!is_reprojection_consistent(cur_depth, cur_normal, cur_roughness, depth_tol,
+                                            p_depth, p_norm, p_rough, z_far)) {
+                continue;
+            }
+            float w = bw[i];
+            hist_diff_ao += texelFetch(g_hist_diffuse,  tap, 0) * w;
+            hist_spec    += texelFetch(g_hist_specular, tap, 0).rgb * w;
+            hist_mom     += texelFetch(g_hist_moments,  tap, 0) * w;
+            w_sum += w;
+        }
+
+        if (w_sum > 1e-4) {
+            float inv_w = 1.0 / w_sum;
+            hist_diff_ao *= inv_w;
+            hist_spec    *= inv_w;
+            hist_mom     *= inv_w;
+            history_valid = true;
+        } else {
+            // 3x3 cross/neighborhood fallback around nearest previous pixel
+            ivec2 nearest = ivec2(floor(prev_center));
+            float fb_w_sum = 0.0;
+            float relaxed_tol = depth_tol * 1.35;
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    ivec2 tap = nearest + ivec2(dx, dy);
+                    if (!is_in_bounds(tap, dims)) {
+                        continue;
+                    }
+                    float p_depth = texelFetch(g_prev_linear_depth, tap, 0).r;
+                    vec4  p_nr    = texelFetch(g_prev_normal_roughness, tap, 0);
+                    vec3  p_norm  = safe_normalize(p_nr.xyz, vec3(0.0, 1.0, 0.0));
+                    float p_rough = clamp(p_nr.w, 0.04, 1.0);
+                    if (!is_reprojection_consistent(cur_depth, cur_normal, cur_roughness, relaxed_tol,
+                                                    p_depth, p_norm, p_rough, z_far)) {
+                        continue;
+                    }
+                    hist_diff_ao += texelFetch(g_hist_diffuse,  tap, 0);
+                    hist_spec    += texelFetch(g_hist_specular, tap, 0).rgb;
+                    hist_mom     += texelFetch(g_hist_moments,  tap, 0);
+                    fb_w_sum += 1.0;
+                }
+            }
+            if (fb_w_sum > 0.5) {
+                float inv_w = 1.0 / fb_w_sum;
+                hist_diff_ao *= inv_w;
+                hist_spec    *= inv_w;
+                hist_mom     *= inv_w;
+                history_valid = true;
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. 3x3 Bilateral Neighbor Statistics & Soft Firefly Suppression
+    // -------------------------------------------------------------------------
+    vec3  nbr_spec_m1_sum = vec3(0.0);
+    vec3  nbr_spec_m2_sum = vec3(0.0);
+    float nbr_diff_l1_sum = 0.0;
+    float nbr_diff_l2_sum = 0.0;
+    float nbr_spec_l1_sum = 0.0;
+    float nbr_spec_l2_sum = 0.0;
+    float nbr_w_sum       = 0.0;
+
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx == 0 && dy == 0) {
+                continue;
+            }
+            ivec2 q = pixel + ivec2(dx, dy);
+            if (!is_in_bounds(q, dims)) {
+                continue;
+            }
+            float q_depth = texelFetch(g_linear_depth, q, 0).r;
+            if (q_depth >= z_far * 0.999) {
+                continue;
+            }
+            vec3  q_norm  = safe_normalize(texelFetch(g_normal_roughness, q, 0).xyz, cur_normal);
+            float w_z = exp(-abs(cur_depth - q_depth) / max(depth_tol, 1e-3));
+            float w_n = pow(max(dot(cur_normal, q_norm), 0.0), 16.0);
+            float w   = w_z * w_n;
+            if (w <= 1e-4) {
+                continue;
+            }
+            vec3  q_diff = sanitize_hdr(texelFetch(g_raw_diffuse,  q, 0).rgb);
+            vec3  q_spec = sanitize_hdr(texelFetch(g_raw_specular, q, 0).rgb);
+            float q_dlum = luminance(q_diff);
+            float q_slum = luminance(q_spec);
+
+            nbr_diff_l1_sum += q_dlum * w;
+            nbr_diff_l2_sum += (q_dlum * q_dlum) * w;
+            nbr_spec_l1_sum += q_slum * w;
+            nbr_spec_l2_sum += (q_slum * q_slum) * w;
+            nbr_spec_m1_sum += q_spec * w;
+            nbr_spec_m2_sum += (q_spec * q_spec) * w;
+            nbr_w_sum       += w;
+        }
+    }
+
+    vec3 cur_diff = raw_diff;
+    vec3 cur_spec = raw_spec;
+
+    // Soft 3x3 neighborhood luminance firefly compression:
+    // Suppresses isolated 1-spp 2-bounce GI / volumetric spikes while preserving
+    // true multi-pixel bright light pools and sharp low-roughness glints.
+    if (nbr_w_sum > 1e-4) {
+        const float inv_nbr_w    = 1.0 / nbr_w_sum;
+        const float nbr_diff_m1  = nbr_diff_l1_sum * inv_nbr_w;
+        const float nbr_diff_var = max(0.0, nbr_diff_l2_sum * inv_nbr_w - nbr_diff_m1 * nbr_diff_m1);
+        const float nbr_diff_sig = sqrt(nbr_diff_var);
+        const float diff_ff_cap  = max(nbr_diff_m1 + max(nbr_diff_sig * 3.25, nbr_diff_m1 * 1.25), 0.35);
+        cur_diff = soft_suppress_firefly_luma(raw_diff, diff_ff_cap, 1.0);
+
+        const float nbr_spec_m1  = nbr_spec_l1_sum * inv_nbr_w;
+        const float nbr_spec_var = max(0.0, nbr_spec_l2_sum * inv_nbr_w - nbr_spec_m1 * nbr_spec_m1);
+        const float nbr_spec_sig = sqrt(nbr_spec_var);
+        const float spec_ff_cap  = max(nbr_spec_m1 + max(nbr_spec_sig * 3.75, nbr_spec_m1 * 1.50), 0.65);
+        const float spec_ff_str  = smoothstep(0.06, 0.22, cur_roughness);
+        cur_spec = soft_suppress_firefly_luma(raw_spec, spec_ff_cap, spec_ff_str);
+    }
+
+    const float cur_lum = luminance(cur_diff);
+
+    // Combine suppressed center sample with bilateral neighbors for local variance stats
+    const float stat_w_sum  = nbr_w_sum + 1.0;
+    const float inv_stat_w  = 1.0 / stat_w_sum;
+    const float spatial_m1  = (nbr_diff_l1_sum + cur_lum) * inv_stat_w;
+    const float spatial_m2  = (nbr_diff_l2_sum + cur_lum * cur_lum) * inv_stat_w;
+    const float spatial_var = max(0.0, spatial_m2 - spatial_m1 * spatial_m1);
+
+    const vec3  spec_mean  = (nbr_spec_m1_sum + cur_spec) * inv_stat_w;
+    const vec3  spec_var_v = max(vec3(0.0), (nbr_spec_m2_sum + cur_spec * cur_spec) * inv_stat_w - spec_mean * spec_mean);
+    const vec3  spec_sigma = sqrt(spec_var_v);
+    const float spec_spatial_var = luminance(spec_var_v);
+
+    // -------------------------------------------------------------------------
+    // 3. Temporal Accumulation & Moment / Variance Update
+    // -------------------------------------------------------------------------
+    vec3  out_diff;
+    float out_ao;
+    vec3  out_spec;
+    float out_m1;
+    float out_m2;
+    float out_var;
+    float out_spec_var;
+    float out_hist_len;
+
+    if (history_valid) {
+        // Reactive mask caps effective history length so FX/water/glass stay crisp
+        const float max_hist = mix(32.0, 2.0, reactive);
+        out_hist_len = min(max(hist_mom.w, 1.0) + 1.0, max_hist);
+
+        const float alpha_diff_min = mix(0.05, 0.85, reactive);
+        const float alpha_mom_min  = mix(0.20, 0.90, reactive);
+        const float alpha_diff     = max(1.0 / out_hist_len, alpha_diff_min);
+        const float alpha_mom      = max(1.0 / out_hist_len, alpha_mom_min);
+
+        vec3 prev_diff = sanitize_hdr(hist_diff_ao.rgb);
+        float prev_ao  = clamp(hist_diff_ao.a, 0.0, 1.0);
+
+        out_diff = mix(prev_diff, cur_diff, alpha_diff);
+        out_ao   = mix(prev_ao,   cur_ao,   alpha_diff);
+
+        out_m1 = mix(max(hist_mom.x, 0.0), cur_lum,           alpha_mom);
+        out_m2 = mix(max(hist_mom.y, 0.0), cur_lum * cur_lum, alpha_mom);
+        float temporal_var = max(0.0, out_m2 - out_m1 * out_m1);
+
+        // Blend spatial variance estimate when history length < 4 frames
+        float spatial_blend = clamp((4.0 - out_hist_len) / 3.0, 0.0, 1.0);
+        out_var = mix(temporal_var, max(spatial_var, temporal_var), spatial_blend);
+
+        // Specular: neighborhood variance clamp + parallax/reactive agility
+        float parallax_agility = (spec_hit_dist > 0.0)
+            ? clamp(1.0 - smoothstep(16.0, 256.0, spec_hit_dist), 0.0, 0.5)
+            : 0.0;
+        float clamp_k = mix(2.5, 1.15, clamp(reactive + parallax_agility * 0.5, 0.0, 1.0));
+        vec3 clamped_hist_spec = clamp(
+            sanitize_hdr(hist_spec),
+            max(vec3(0.0), spec_mean - spec_sigma * clamp_k),
+            spec_mean + spec_sigma * clamp_k
+        );
+
+        float alpha_spec_min = mix(0.08, 0.92, clamp(reactive + parallax_agility * 0.35, 0.0, 1.0));
+        float alpha_spec = max(1.0 / out_hist_len, alpha_spec_min);
+        out_spec = mix(clamped_hist_spec, cur_spec, alpha_spec);
+
+        float spec_diff_l = luminance(abs(cur_spec - clamped_hist_spec));
+        out_spec_var = mix(spec_spatial_var, spec_diff_l * spec_diff_l, 0.35);
+    } else {
+        out_hist_len = 1.0;
+        out_diff     = cur_diff;
+        out_ao       = cur_ao;
+        out_spec     = cur_spec;
+        out_m1       = cur_lum;
+        out_m2       = cur_lum * cur_lum;
+        out_var      = max(spatial_var, 1e-4);
+        out_spec_var = max(spec_spatial_var, 1e-4);
+    }
+
+    imageStore(out_accum_diffuse,   pixel, vec4(sanitize_hdr(out_diff), clamp(out_ao, 0.0, 1.0)));
+    imageStore(out_accum_specular,  pixel, vec4(sanitize_hdr(out_spec), clamp(out_spec_var, 0.0, FP16_MAX)));
+    imageStore(out_moments_history, pixel, vec4(out_m1, out_m2, out_var, out_hist_len));
+}

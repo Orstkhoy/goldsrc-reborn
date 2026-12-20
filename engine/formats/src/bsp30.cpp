@@ -449,11 +449,17 @@ Result<BspWorldMesh> build_bsp30_world(
     world.pvs.face_spans.resize(face_count);
 
     // 3. Parse Textures Lump (embedded miptex -> external WAD -> procedural fallback)
+#if defined(__ANDROID__)
     constexpr std::size_t kMaxBspDecodedTextureBytes = 256ull * 1024ull * 1024ull;
+#else
+    constexpr std::size_t kMaxBspDecodedTextureBytes = 1024ull * 1024ull * 1024ull;
+#endif
     const auto tex_lump = lump_span(BspLumpType::Textures);
     std::vector<bool> texture_skip;
     std::vector<bool> texture_sky;
     std::vector<bool> texture_liquid;
+    std::vector<u32> texture_uv_width;
+    std::vector<u32> texture_uv_height;
     std::vector<u32> miptex_to_tex;
     std::size_t total_decoded_tex_bytes = 0;
 
@@ -478,6 +484,8 @@ Result<BspWorldMesh> build_bsp30_world(
                 bool skip = false;
                 bool sky = false;
                 bool liquid = false;
+                u32 orig_tw = 0u;
+                u32 orig_th = 0u;
 
                 if (ofs < 0 || static_cast<std::size_t>(ofs) > tex_lump.size() ||
                     (tex_lump.size() - static_cast<std::size_t>(ofs)) < 40u) {
@@ -491,6 +499,8 @@ Result<BspWorldMesh> build_bsp30_world(
                     const std::string lower = to_lower_ascii(name);
                     const u32 tw = read_le<u32>(sub.data() + 16);
                     const u32 th = read_le<u32>(sub.data() + 20);
+                    orig_tw = tw;
+                    orig_th = th;
 
                     skip = is_invisible_tool_texture(lower);
                     sky = is_sky_texture(lower);
@@ -507,15 +517,20 @@ Result<BspWorldMesh> build_bsp30_world(
                 }
 
                 if (tex.rgba8.size() > kMaxBspDecodedTextureBytes - total_decoded_tex_bytes) {
-                    return Error{"BSP decoded texture memory exceeds 256 MB limit"};
+                    return Error{"BSP decoded texture memory exceeds budget limit"};
                 }
                 total_decoded_tex_bytes += tex.rgba8.size();
+
+                const u32 uv_w = (orig_tw > 0u && orig_tw <= 4096u) ? orig_tw : std::max<u32>(tex.width, 1u);
+                const u32 uv_h = (orig_th > 0u && orig_th <= 4096u) ? orig_th : std::max<u32>(tex.height, 1u);
 
                 const u32 tex_idx = static_cast<u32>(world.textures.size());
                 world.textures.push_back(std::move(tex));
                 texture_skip.push_back(skip);
                 texture_sky.push_back(sky);
                 texture_liquid.push_back(liquid);
+                texture_uv_width.push_back(uv_w);
+                texture_uv_height.push_back(uv_h);
                 miptex_to_tex[i] = tex_idx;
                 if (ofs >= 0) {
                     ofs_to_tex_idx.emplace(ofs, tex_idx);
@@ -529,6 +544,8 @@ Result<BspWorldMesh> build_bsp30_world(
         texture_skip.push_back(false);
         texture_sky.push_back(false);
         texture_liquid.push_back(false);
+        texture_uv_width.push_back(64u);
+        texture_uv_height.push_back(64u);
     }
 
     // Build GoldSrc texture animation sequences (`+0..+9`, `+a..+j`, `-0..-9`, `scroll*`) and canonical toggle maps.
@@ -700,8 +717,11 @@ Result<BspWorldMesh> build_bsp30_world(
             face_center_g.z *= inv_poly_n;
 
             const DecodedTexture& tex = world.textures[tex_idx];
-            const f32 inv_tw = 1.0f / static_cast<f32>(std::max<u32>(tex.width, 1u));
-            const f32 inv_th = 1.0f / static_cast<f32>(std::max<u32>(tex.height, 1u));
+            // Normalize UVs against original BSP miptex header dimensions so 4x/8x HD overrides never stretch.
+            const u32 uv_w = (tex_idx < texture_uv_width.size()) ? texture_uv_width[tex_idx] : tex.width;
+            const u32 uv_h = (tex_idx < texture_uv_height.size()) ? texture_uv_height[tex_idx] : tex.height;
+            const f32 inv_tw = 1.0f / static_cast<f32>(std::max<u32>(uv_w, 1u));
+            const f32 inv_th = 1.0f / static_cast<f32>(std::max<u32>(uv_h, 1u));
 
             // Compute raw s,t texture coords and face extents in f64 on exact local BSP vertices
             std::vector<f64> raw_s(poly.size());

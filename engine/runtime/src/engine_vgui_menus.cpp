@@ -96,6 +96,45 @@ std::string strip_motd_html_to_text(std::string_view raw) {
     return out;
 }
 
+ui::RtUiCapabilities build_rt_ui_caps(const rhi::Device* device) {
+    ui::RtUiCapabilities caps{};
+    if (device == nullptr) {
+        caps.backend_name = "NONE";
+        return caps;
+    }
+    const rhi::DeviceInfo& info = device->info();
+    const rhi::RayTracingStatus st = device->ray_tracing_status();
+
+    caps.hardware_rt_supported      = info.rt_caps.hardware_supported;
+    caps.inline_ray_query_supported = info.rt_caps.inline_ray_query_supported;
+    caps.rt_pipeline_ready =
+        info.rt_caps.inline_ray_query_supported &&
+        (st.active ||
+         st.status_label == "OFF" ||
+         st.status_label.find("ACTIVE") != std::string::npos ||
+         st.status_label.find("READY") != std::string::npos);
+    caps.dxr_tier                   = info.rt_caps.dxr_tier;
+    caps.dlss_rr_available          = info.rt_caps.dlss_rr_available;
+    caps.dlss_sr_available          = info.rt_caps.dlss_sr_available;
+    caps.dlss_g_available           = info.rt_caps.dlss_g_available;
+    caps.dlss_nr_available          = info.rt_caps.dlss_nr_available;
+    caps.reflex_available           = info.rt_caps.dlss_g_available ||
+                                      info.rt_caps.dlss_sr_available ||
+                                      info.rt_caps.dlss_rr_available;
+    caps.fsr_upscaler_available     = info.rt_caps.fsr_upscaler_available;
+    caps.fsr_fg_available           = info.rt_caps.fsr_fg_available;
+    caps.fsr_ray_regen_available    = info.rt_caps.fsr_ray_regen_available;
+    caps.apple_metal_rt_available   = (info.backend == rhi::BackendType::Metal) &&
+                                      info.rt_caps.inline_ray_query_supported;
+    caps.render_width               = st.render_extent.width;
+    caps.render_height              = st.render_extent.height;
+    caps.display_width              = st.display_extent.width;
+    caps.display_height             = st.display_extent.height;
+    caps.backend_name               = std::string(rhi::backend_display_name(info.backend));
+    caps.adapter_name               = info.adapter_name;
+    return caps;
+}
+
 } // namespace
 
 // =============================================================================
@@ -308,7 +347,7 @@ void Engine::open_options_dialog(int initial_tab) {
     auto& od = options_dialog_;
     od.visible = true;
     od.is_cstrike = (mod_manifest_.kind == formats::ModKind::CounterStrike);
-    od.active_tab = std::clamp(initial_tab, 0, 3);
+    od.active_tab = std::clamp(initial_tab, 0, 4);
     od.selected_row = 0;
     od.focused_field = 0;
 
@@ -341,10 +380,13 @@ void Engine::open_options_dialog(int initial_tab) {
     od.show_fps = console_.get_bool("cl_showfps", false);
     od.net_graph = std::clamp(console_.get_int("net_graph", 0), 0, 3);
     od.max_decals = std::clamp(console_.get_int("r_decals", 256), 0, 512);
+
+    od.rt_options.load_from_console(console_);
+    od.rt_caps = build_rt_ui_caps(device_.get());
 }
 
 void Engine::apply_options_dialog_to_cvars() {
-    const auto& od = options_dialog_;
+    auto& od = options_dialog_;
     auto set_f2 = [&](std::string_view name, f32 v) {
         char b[32];
         std::snprintf(b, sizeof(b), "%.2f", v);
@@ -382,6 +424,26 @@ void Engine::apply_options_dialog_to_cvars() {
     console_.set_cvar("cl_showfps", od.show_fps ? "1" : "0");
     console_.set_cvar("net_graph", std::to_string(od.net_graph));
     console_.set_cvar("r_decals", std::to_string(od.max_decals));
+
+    (void)od.rt_options.apply_to_console(console_);
+    if (device_) {
+        const auto& rs = od.rt_options.state();
+        rhi::RayTracingConfig rt_cfg{};
+        rt_cfg.mode             = static_cast<rhi::RayTracingMode>(std::clamp(rs.rt_mode, 0, 2));
+        rt_cfg.debug_view       = static_cast<rhi::RayTracingDebugView>(std::clamp(rs.rt_debug, 0, 10));
+        rt_cfg.shadows          = rs.rt_shadows;
+        rt_cfg.reflections      = rs.rt_reflections;
+        rt_cfg.ao               = rs.rt_ao;
+        rt_cfg.gi               = rs.rt_gi;
+        rt_cfg.emissive         = rs.rt_emissive;
+        rt_cfg.denoiser         = rhi::parse_rt_denoiser_backend(rs.rt_denoiser);
+        rt_cfg.upscaler         = rhi::parse_upscaler_backend(rs.upscaler);
+        rt_cfg.upscaler_quality = rhi::parse_upscaler_quality(rs.upscaler_quality);
+        rt_cfg.frame_gen        = rhi::parse_frame_gen_mode(rs.frame_gen);
+        rt_cfg.low_latency      = rhi::parse_low_latency_mode(rs.reflex);
+        device_->set_ray_tracing_config(rt_cfg);
+        od.rt_caps = build_rt_ui_caps(device_.get());
+    }
 }
 
 void Engine::adjust_options_dialog_row(int row_idx, int delta) {
@@ -445,7 +507,7 @@ void Engine::adjust_options_dialog_row(int row_idx, int delta) {
             case 5: od.crosshair_translucent = !od.crosshair_translucent; break;
             default: break;
         }
-    } else {
+    } else if (od.active_tab == 3) {
         switch (row_idx) {
             case 0: od.focused_field = 1; break;
             case 1: od.right_hand = !od.right_hand; break;
@@ -455,6 +517,21 @@ void Engine::adjust_options_dialog_row(int row_idx, int delta) {
             case 5: od.max_decals = std::clamp(od.max_decals + 32 * delta, 0, 512); break;
             default: break;
         }
+    } else if (od.active_tab == 4) {
+        bool changed = false;
+        switch (row_idx) {
+            case 0: changed = od.rt_options.cycle_rt_option_row(ui::RtOptionRowId::RtMode, delta, od.rt_caps); break;
+            case 1: changed = od.rt_options.cycle_rt_option_row(ui::RtOptionRowId::RtDenoiser, delta, od.rt_caps); break;
+            case 2: changed = od.rt_options.cycle_rt_option_row(ui::RtOptionRowId::Upscaler, delta, od.rt_caps); break;
+            case 3: changed = od.rt_options.cycle_rt_option_row(ui::RtOptionRowId::UpscalerQuality, delta, od.rt_caps); break;
+            case 4: changed = od.rt_options.cycle_rt_option_row(ui::RtOptionRowId::FrameGen, delta, od.rt_caps); break;
+            case 5: changed = od.rt_options.cycle_rt_option_row(ui::RtOptionRowId::Reflex, delta, od.rt_caps); break;
+            case 6: changed = ui::cycle_rt_features_preset(od.rt_options.mutable_state(), delta, od.rt_caps); break;
+            case 7: changed = od.rt_options.cycle_rt_option_row(ui::RtOptionRowId::RtDebugView, delta, od.rt_caps); break;
+            default: break;
+        }
+        play_ui_sound(changed);
+        return;
     }
     play_ui_sound(true);
 }
