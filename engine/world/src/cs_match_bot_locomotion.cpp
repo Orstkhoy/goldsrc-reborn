@@ -30,8 +30,21 @@ void CsMatchSystem::step_bot_locomotion(
 ) {
     // 4. Navigation, A* waypoint following & tactical combat movement
     if (busy_with_objective) {
-        bot.vel_g.x = 0.0f;
-        bot.vel_g.y = 0.0f;
+        if (col.valid()) {
+            if (!bot.player_move_synced) {
+                sync_bot_to_player_move(bot);
+            }
+            configure_bot_move_params(bot, false);
+            physics::MoveCommand cmd{};
+            cmd.yaw = (math::kPi * 0.5f) - bot.yaw_rad;
+            cmd.crouch = bot.crouching || bot.forced_crouch_ceiling;
+            bot.player_move.set_base_velocity_goldsrc(bot.base_vel_g);
+            bot.player_move.step(col, cmd, safe_dt);
+            sync_bot_from_player_move(bot);
+        } else {
+            bot.vel_g.x = 0.0f;
+            bot.vel_g.y = 0.0f;
+        }
         return;
     }
 
@@ -109,6 +122,7 @@ void CsMatchSystem::step_bot_locomotion(
     }
     bool nav_on_ladder = false;
     f32 nav_ladder_vel_z = 0.0f;
+    bool want_jump = false;
     if (has_enemy && !is_melee_weapon) {
         const bool combat_crouch_hull = bot.crouching || nav_use_crouch_hull;
         const u32 side_hull = combat_crouch_hull ? 3u : 1u;
@@ -333,15 +347,18 @@ void CsMatchSystem::step_bot_locomotion(
             }
         }
 
-        // Jump / crouch-jump / long-jump over ledges & into raised wall vents when next waypoint is higher (#31)
+        // Jump / crouch-jump / long-jump over ledges & into raised wall vents when next waypoint is higher (#31, #77)
         if (!nav_on_ladder &&
             ((dz_target > 18.0f && dz_target <= 56.0f && len_xy < 120.0f) ||
              ((active_edge_flags & (ai::NavEdgeFlags::kJump | ai::NavEdgeFlags::kCrouchJump | ai::NavEdgeFlags::kLongJump)) != 0u && len_xy < 180.0f)) &&
-            std::abs(bot.vel_g.z) < 5.0f) {
+            bot.on_ground) {
             const bool need_crouch_tuck =
                 ((active_edge_flags & (ai::NavEdgeFlags::kCrouchJump | ai::NavEdgeFlags::kCrouch)) != 0u) ||
                 (dz_target > 34.0f);
-            bot.vel_g.z = need_crouch_tuck ? 295.0f : 275.0f;
+            want_jump = true;
+            if (!col.valid()) {
+                bot.vel_g.z = need_crouch_tuck ? 295.0f : 275.0f;
+            }
             if (need_crouch_tuck) {
                 bot.crouch_jump_hold_timer = 0.45f;
                 bot.crouching = true;
@@ -443,7 +460,7 @@ void CsMatchSystem::step_bot_locomotion(
 
         ai::MotorOutput motor_out{};
         motor_out.forward_move = 1.0f;
-        const bool on_ground = (std::abs(bot.vel_g.z) < 5.0f);
+        const bool on_ground = bot.on_ground;
         bot.ai_agent.motor().air_strafe(
             static_cast<ai::BotDifficulty>(std::clamp<u32>(diff_idx, 0u, 3u)),
             on_ground,
@@ -463,9 +480,23 @@ void CsMatchSystem::step_bot_locomotion(
         bot.ai_agent.motor().update_stuck_watchdog(bot.pos_g, move_speed > 20.0f, safe_dt, motor_out);
         if (motor_out.buttons & ai::ButtonBits::kJump) {
             if (on_ground) {
-                bot.vel_g.z = 275.0f;
+                want_jump = true;
+                if (!col.valid()) {
+                    bot.vel_g.z = 275.0f;
+                }
             }
         }
+    }
+
+    // Check stuck-recovery jump request before stepping PlayerMove so jump goes through PlayerMove::check_jump
+    if (!nav_on_ladder && bot.on_ground && bot.stuck_timer > 0.25f && bot.stuck_timer < 0.35f) {
+        want_jump = true;
+    }
+
+    if (bot.puppeteer_hold_timer > 0.0f) {
+        wish_xy = {};
+        move_speed = 0.0f;
+        want_jump = false;
     }
 
     if (has_enemy && !is_melee_weapon) {
@@ -474,12 +505,52 @@ void CsMatchSystem::step_bot_locomotion(
     const bool was_airborne = !bot.on_ground && (bot.water_level == 0u) && !nav_on_ladder;
     const f32 pre_step_fall_speed = std::max(bot.prev_fall_speed, -bot.vel_g.z);
     bool new_on_ground = bot.on_ground;
-    move_actor_with_collision(
-        bot.pos_g, bot.vel_g, wish_xy, move_speed, col, safe_dt,
-        nav_use_crouch_hull, nav_on_ladder, nav_ladder_vel_z,
-        bot.water_level, bot.active_target_pos_g.z, bot.underwater_time_s,
-        bot.base_vel_g, &new_on_ground
-    );
+    if (col.valid()) {
+        if (!bot.player_move_synced) {
+            sync_bot_to_player_move(bot);
+        }
+        configure_bot_move_params(bot, false);
+
+        physics::MoveCommand cmd{};
+        cmd.yaw = (math::kPi * 0.5f) - bot.yaw_rad;
+        const Vec3 fwd_g{std::sin(cmd.yaw), std::cos(cmd.yaw), 0.0f};
+        const Vec3 right_g{std::cos(cmd.yaw), -std::sin(cmd.yaw), 0.0f};
+        const f32 base_speed = deathmatch_ffa_ ? 320.0f : 250.0f;
+        const f32 speed_scale = std::clamp(move_speed / base_speed, 0.0f, 1.0f);
+        cmd.forward = std::clamp((wish_xy.x * fwd_g.x + wish_xy.y * fwd_g.y) * speed_scale, -1.0f, 1.0f);
+        cmd.right   = std::clamp((wish_xy.x * right_g.x + wish_xy.y * right_g.y) * speed_scale, -1.0f, 1.0f);
+        cmd.crouch  = bot.crouching || nav_use_crouch_hull || bot.forced_crouch_ceiling;
+        cmd.jump    = want_jump && bot.on_ground;
+        cmd.sprint  = bot.stealth_walking && !deathmatch_ffa_;
+
+        if (nav_on_ladder) {
+            cmd.jump = false;
+            cmd.pitch = (nav_ladder_vel_z >= 0.0f) ? 1.0f : -1.0f;
+            cmd.up = std::clamp(nav_ladder_vel_z / 140.0f, -1.0f, 1.0f);
+        } else if (bot.water_level >= 2u) {
+            if (bot.underwater_time_s > 7.0f || bot.active_target_pos_g.z > bot.pos_g.z + 12.0f) {
+                cmd.jump = true;
+                cmd.crouch = false;
+            } else if (bot.active_target_pos_g.z < bot.pos_g.z - 12.0f) {
+                cmd.crouch = true;
+                cmd.jump = false;
+            } else {
+                cmd.jump = false;
+            }
+        }
+
+        bot.player_move.set_base_velocity_goldsrc(bot.base_vel_g);
+        bot.player_move.step(col, cmd, safe_dt);
+        sync_bot_from_player_move(bot);
+        new_on_ground = bot.on_ground;
+    } else {
+        move_actor_with_collision(
+            bot.pos_g, bot.vel_g, wish_xy, move_speed, col, safe_dt,
+            nav_use_crouch_hull, nav_on_ladder, nav_ladder_vel_z,
+            bot.water_level, bot.active_target_pos_g.z, bot.underwater_time_s,
+            bot.base_vel_g, &new_on_ground
+        );
+    }
     if (bot.ground_entity_id > 0 && bot.vel_g.z <= 10.0f && bot.water_level < 2u) {
         new_on_ground = true;
     }
@@ -527,8 +598,9 @@ void CsMatchSystem::step_bot_locomotion(
     const f32 moved = vec_dist_xy(bot.pos_g, bot.last_pos_g);
     if (move_speed > 20.0f && moved < move_speed * safe_dt * 0.18f) {
         bot.stuck_timer += safe_dt;
-        if (bot.stuck_timer > 0.25f && bot.stuck_timer < 0.35f && std::abs(bot.vel_g.z) < 5.0f) {
+        if (bot.stuck_timer > 0.25f && bot.stuck_timer < 0.35f && bot.on_ground && !col.valid()) {
             bot.vel_g.z = 275.0f;
+            bot.on_ground = false;
         }
         if (bot.stuck_timer > 0.60f && !bot.stuck_skipped_wp) {
             bot.stuck_skipped_wp = true;

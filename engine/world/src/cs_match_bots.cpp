@@ -86,6 +86,7 @@ void CsMatchSystem::step_bots(
                 bot.on_ground = true;
                 bot.ground_entity_id = -1;
                 bot.base_vel_g = {};
+                bot.player_move_synced = false;
                 bot.active_satchels = 0;
                 disarm_bot_satchels(bot.id);
                 bot.pos_g = pick_dm_spawn(bot.pos_g, bot.yaw_rad);
