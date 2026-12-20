@@ -15,13 +15,6 @@ This roadmap defines the forward-looking scope, tracked GitHub issues, and accep
 
 ## 1. Active & Upcoming Releases
 
-### `v0.11.0` — Modern Visual Enhancements & Upscalers (DLSS / FSR)
-**Goal:** Deliver optional modern visual upgrades and cross-vendor upscalingand flags while keeping default classic GoldSrc rendering authentic and fast.
-
-- **Deliverables:**
-  - **Cross-Vendor Upscaling & AA:** Optional DLSS Super Resolution and open-source AMD FSR / CAS sharpening built on the pre-UI offscreen + depth motion-vector pipeline.
-  - **Optional Enhanced Visual Mode:** Dynamic flashlight shadow mapping, optional PBR material overrides (`*_norm.png`, `*_rough.png`, `*_metal.png`), and MSAA.
-
 ### `v0.12.0` — Playable Half-Life 1 Campaign *(Active Milestone)*
 **Goal:** Playable end-to-end Half-Life 1 singleplayer campaign (`c0a0`–`c5a1`) built on the shared `gsr_ai` core, with reliable scripted sequences, chapter transitions, and authentic progression.
 
@@ -55,6 +48,7 @@ Detailed per-release changelogs and fixed issue links are maintained in [**`../C
 
 | Version | Focus & Key Shipped Capabilities |
 | :--- | :--- |
+| **`v0.11.0`** | **Hardware Ray Tracing, AI Denoising/Upscalers & Native HD Texture Packs (`#83`):** Optional compute Inline RayQuery RT (`r_rt_mode 0/1/2`) across **DirectX 12** (DXR 1.1 / SM 6.5 DXIL), **Vulkan 1.2+** (`GL_EXT_ray_query` / SPIR-V 1.4), and **Apple Metal** (`MTLAccelerationStructure`); physical BSP light + `func_wall` emissive extraction, shadowed direct lighting & 1-bounce diffuse GI, glossy GGX + glass Fresnel RT reflections, volumetrics, ACES HDR bloom/composite, built-in clean-room **SVGF**, runtime-loaded **NVIDIA Streamline 2.14** (`DLSS-RR`, `DLSS-SR`, `DLSS-G` + `Reflex`/`PCL`, `DLSS 5` hook) and **AMD FidelityFX 2.4** (`FSR 4.1.2`/`3.1.6`, `FG`, `Ray Regeneration`) adapters, VGUI2 & Windows Rust Launcher RT/SDK UI, and native `.zip` HD texture pack VFS mounting (`r_hd_textures 0/1`) + offline GPU upscaler tool ([`specs/RAY_TRACING.md`](specs/RAY_TRACING.md)) |
 | **`v0.10.5`** | Smart Bot AI, Hitbox & Live PiP Debugger Overhaul (`#72`–`#75`): Multi-backend `bot_pip 0/1/2` sub-viewport, 1st-person bot self-culling + local player 3D model, posed per-bone StudioMDL OBB hitboxes + `bot_debug_hitboxes` + `bot_pose_freeze`, Bot Puppeteer (`bot_tp`/`bot_cmd` + Rust AI Studio), shot-time 3D raycast ballistics + wallbangs + `R_LightPoint` stealth + `UtilityBrain` execution, actor hull collision + water/drowning/fall/hazard/`func_plat` physics, CS 1.6 C4 LOS/1v1 fake-defuse/hostage A*/per-weapon reload/ammo/eco pickup/Tactical Shield, HL1 DM physical projectiles/beams + wall chargers + `crossfire` siren, and `NetServer`/`NetClient` bot snapshot replication |
 | **`v0.10.4`** | GoldSrc Engine Parity Overhaul (`#61`, `#66`–`#70`): GoldSrc VFS search chain + flagged CVars + `Cbuf`/`wait` + live `bind`s, StudioMDL OBB hitboxes/controllers/attachments + BSP30 64-lightstyles/`R_LightPoint` + WAD3 fonts/decals, 23-file modular decomposition (`<= 1,350L`), `sv_physics` + CS 1.6 `FireBullets3` wallbangs/recoil/backstab/NVG, controllable `func_tracktrain`/`func_vehicle` & `func_tank*` turrets, 16 GPU dynamic `dlight_t`s + surface-lit decals + `env_fog` + `cl_righthand 0` + Vulkan/DX12/Metal sRGB parity, `CHAN_*` audio + `room_type` DSP reverb + ADPCM/MP3 music bus + CoreAudio, VGUI2 4-tab Options + MOTD + CS Class/Radio menus + `hud_fastswitch 0`, and Console scrollback/Tab-completion |
 | **`v0.10.3`** | Authentic HL1 DM bot scavenging & Dynamic Confidence (`#50`), Hull-3 bot crouching & vent traversal, interactive **AI Debug Studio (`F4`)**, and Hazard Course / campaign fixes (`#39`, `#44`–`#49`: empty-handed spawn, `+0`/`+a` wall lights, spinning bridge wheel, breakable crate debris, firing range, elevator `trigger_changelevel`) |
