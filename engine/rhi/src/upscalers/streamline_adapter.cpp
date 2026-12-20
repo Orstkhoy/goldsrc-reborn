@@ -768,6 +768,11 @@ bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrame
     sl_abi::Constants c{};
     c.cameraViewToClip = to_sl_matrix(in.proj);
     c.clipToCameraView = to_sl_matrix(in.inv_proj);
+    // clipToLensClip must be Identity when no lens distortion is applied (never zero matrix!)
+    c.clipToLensClip.row[0] = {1.0f, 0.0f, 0.0f, 0.0f};
+    c.clipToLensClip.row[1] = {0.0f, 1.0f, 0.0f, 0.0f};
+    c.clipToLensClip.row[2] = {0.0f, 0.0f, 1.0f, 0.0f};
+    c.clipToLensClip.row[3] = {0.0f, 0.0f, 0.0f, 1.0f};
     c.clipToPrevClip = to_sl_matrix(in.clip_to_prev_clip);
     c.prevClipToClip = to_sl_matrix(in.prev_clip_to_clip);
     c.jitterOffset = {in.jitter_pixels.x, in.jitter_pixels.y};
@@ -806,8 +811,12 @@ bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrame
         if (res[i].native) tags.emplace_back(&res[i], t, lc, &ext);
     };
     const bool run_scaling_first = (want_rr || want_sr);
-    add_tag(0, sl_abi::kBufferTypeDepth, r_ext);
-    add_tag(1, sl_abi::kBufferTypeMotionVectors, r_ext);
+    // When DLSS-G is active, depth & motion vectors must stay valid until Present().
+    const auto geom_lc = want_fg
+        ? sl_abi::ResourceLifecycle::eValidUntilPresent
+        : sl_abi::ResourceLifecycle::eValidUntilEvaluate;
+    add_tag(0, sl_abi::kBufferTypeDepth, r_ext, geom_lc);
+    add_tag(1, sl_abi::kBufferTypeMotionVectors, r_ext, geom_lc);
     add_tag(2, run_scaling_first ? sl_abi::kBufferTypeScalingInputColor : sl_abi::kBufferTypeUpliftInputColor, r_ext);
     add_tag(3, run_scaling_first ? sl_abi::kBufferTypeScalingOutputColor : sl_abi::kBufferTypeUpliftOutputColor, d_ext);
     if (want_rr) {
@@ -815,11 +824,14 @@ bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrame
         add_tag(5, sl_abi::kBufferTypeAlbedo, r_ext);
         add_tag(6, sl_abi::kBufferTypeSpecularAlbedo, r_ext);
         add_tag(7, sl_abi::kBufferTypeSpecularHitDistance, r_ext);
-        if (in.linear_depth) add_tag(11, sl_abi::kBufferTypeLinearDepth, r_ext);
+        // NOTE: Do NOT double-tag kBufferTypeLinearDepth alongside kBufferTypeDepth:
+        // sl.dlss_d discards HW depth when LinearDepth is tagged, and our HW depth [0,1]
+        // matches cameraViewToClip/clipToPrevClip with depthInverted=eFalse.
     }
     add_tag(8, sl_abi::kBufferTypeBiasCurrentColorHint, r_ext);
     add_tag(9, sl_abi::kBufferTypeTransparencyHint, r_ext);
-    if (want_fg) add_tag(10, sl_abi::kBufferTypeHUDLessColor, d_ext, sl_abi::ResourceLifecycle::eValidUntilPresent);
+    // NOTE: kBufferTypeHUDLessColor is tagged AFTER post-upscaler tonemap via tag_hudless_for_present()
+    // so DLSS-G always receives the finalized current-frame display-resolution image.
 
     const auto tag_res = (use_frame_based_tagging_ && fn_set_tag_for_frame_)
         ? reinterpret_cast<sl_abi::PfnSlSetTagForFrame>(fn_set_tag_for_frame_)(*tok, vp, tags.data(), static_cast<uint32_t>(tags.size()), in.native_cmd_list)
@@ -838,6 +850,9 @@ bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrame
         sl_abi::DLSSDOptions o{};
         o.mode = dlss_mode; o.outputWidth = dw; o.outputHeight = dh;
         o.preExposure = pre_exp; o.colorBuffersHDR = hdr_b;
+        // Latest NVIDIA Transformer Ray Reconstruction model (DLSSDPreset::ePresetF = 6)
+        o.dlaaPreset = 6u; o.qualityPreset = 6u; o.balancedPreset = 6u;
+        o.performancePreset = 6u; o.ultraPerformancePreset = 6u; o.ultraQualityPreset = 6u;
         o.worldToCameraView = to_sl_matrix(in.view);
         // Populate exact rigid cameraViewToWorld so DLSS-RR normal reprojection & temporal stability work!
         math::Mat4 cam_to_world{};
@@ -932,6 +947,34 @@ bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrame
     return executed;
 }
 
+void StreamlineAdapter::tag_hudless_for_present(
+    void* native_cmd_list,
+    void* hudless_color,
+    Extent2D display_extent,
+    u32 frame_index
+) {
+    if (!sl_initialized_ || !last_dlss_g_executed_ || !native_cmd_list || !hudless_color || !fn_get_new_frame_token_) {
+        return;
+    }
+    sl_abi::FrameToken* tok = nullptr;
+    const uint32_t frame_idx = frame_index;
+    if (reinterpret_cast<sl_abi::PfnSlGetNewFrameToken>(fn_get_new_frame_token_)(tok, &frame_idx) != sl_abi::Result::eOk || !tok) {
+        return;
+    }
+    const uint32_t srv_st = (active_backend_ == BackendType::DirectX12) ? sl_abi::kDx12StateNonPixelSrv : 0u;
+    sl_abi::Resource hudless_res(sl_abi::ResourceType::eTex2d, hudless_color, srv_st);
+    const sl_abi::Extent d_ext{0u, 0u, std::max<u32>(display_extent.width, 1u), std::max<u32>(display_extent.height, 1u)};
+    const sl_abi::ResourceTag hudless_tag(
+        &hudless_res, sl_abi::kBufferTypeHUDLessColor, sl_abi::ResourceLifecycle::eValidUntilPresent, &d_ext
+    );
+    const sl_abi::ViewportHandle vp(0u);
+    if (use_frame_based_tagging_ && fn_set_tag_for_frame_) {
+        (void)reinterpret_cast<sl_abi::PfnSlSetTagForFrame>(fn_set_tag_for_frame_)(*tok, vp, &hudless_tag, 1u, native_cmd_list);
+    } else if (fn_set_tag_) {
+        (void)reinterpret_cast<sl_abi::PfnSlSetTag>(fn_set_tag_)(vp, &hudless_tag, 1u, native_cmd_list);
+    }
+}
+
 void StreamlineAdapter::free_viewport_resources() {
     if (!sl_initialized_ || !resources_allocated_) return;
     const sl_abi::ViewportHandle vp(0u);
@@ -977,6 +1020,7 @@ bool StreamlineAdapter::initialize(BackendType, void*, void*) { caps_.status_lab
 bool StreamlineAdapter::upgrade_swapchain(void**) { return false; }
 bool StreamlineAdapter::apply_low_latency(LowLatencyMode, u32) { return false; }
 bool StreamlineAdapter::evaluate(const RayTracingConfig&, const AdapterFrameInputs&) { return false; }
+void StreamlineAdapter::tag_hudless_for_present(void*, void*, Extent2D, u32) {}
 void StreamlineAdapter::free_viewport_resources() {}
 void StreamlineAdapter::shutdown() { sl_initialized_ = sl_common_v214_ok_ = false; caps_ = {}; caps_.status_label = "WINDOWS ONLY"; }
 

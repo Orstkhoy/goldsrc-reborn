@@ -253,12 +253,40 @@ float blue_noise_ign(uvec2 px, uint frame_idx) {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
-// Blue-noise + R2 quasirandom rotation across frames for 1-spp RTAO & GI
+// Burley 2020 Owen-Scrambled 2D Sobol low-discrepancy sequence (zero diagonal IGN moire stripes!)
+uint laine_karras_hash(uint x, uint seed) {
+    x += seed;
+    x ^= x * 0x6c50b47cu;
+    x ^= x * 0xb82f1e52u;
+    x ^= x * 0xc7afe638u;
+    x ^= x * 0x8d22f6e6u;
+    return x;
+}
+
+uint owen_scramble_u32(uint x, uint seed) {
+    return bitfieldReverse(laine_karras_hash(bitfieldReverse(x), seed));
+}
+
+uint sobol_y_u32(uint idx) {
+    uint r = 0u;
+    uint v = 0x80000000u;
+    for (uint b = 0u; b < 8u; ++b) {
+        if ((idx & (1u << b)) != 0u) {
+            r ^= v;
+        }
+        v ^= (v >> 1u);
+    }
+    return r;
+}
+
 vec2 blue_noise_hemisphere_uv(uvec2 px, uint frame_idx, uint stream_id) {
-    float bn_u = blue_noise_ign(px + uvec2(stream_id * 17u, stream_id * 31u), 0u);
-    float bn_v = blue_noise_ign(px + uvec2(stream_id * 43u + 11u, stream_id * 19u + 23u), 0u);
-    uint t = (frame_idx + stream_id * 13u) & 1023u;
-    return fract(vec2(bn_u, bn_v) + float(t) * vec2(0.7548776662, 0.5698402910));
+    uint s_idx = frame_idx & 63u;
+    uint px_seed = pcg_hash(px.x * 1973u + pcg_hash(px.y * 9277u + stream_id * 26699u));
+    uint x_raw = bitfieldReverse(s_idx);
+    uint y_raw = sobol_y_u32(s_idx);
+    uint x_scr = owen_scramble_u32(x_raw, px_seed ^ 0x9e3779b9u);
+    uint y_scr = owen_scramble_u32(y_raw, px_seed ^ 0x85ebca6bu);
+    return vec2(float(x_scr >> 8u) * (1.0 / 16777216.0), float(y_scr >> 8u) * (1.0 / 16777216.0));
 }
 
 // Duff et al. (2017) branchless orthonormal basis
@@ -802,14 +830,12 @@ vec3 eval_bounce_direct_lighting(
         }
     }
 
-    // Fast strided 16-light evaluation (at most 16 iterations instead of 192!)
+    // Deterministic distance-culled local light evaluation (zero random-stride fireflies)
     if (light_count > 0u) {
-        const uint stride = max(1u, (light_count + 15u) / 16u);
-        const uint start_i = rng_next_uint(rng) % stride;
         const bool allow_emissive = (flags & RT_FLAG_EMISSIVE) != 0u;
-        const float weight = float(stride);
+        const uint max_bounce_lights = min(light_count, 256u);
 
-        for (uint i = start_i; i < light_count; i += stride) {
+        for (uint i = 0u; i < max_bounce_lights; ++i) {
             RtLightData lt = b_lights.lights[i];
             if (lt.light_type == RT_LIGHT_DIRECTIONAL_SUN) {
                 continue;
@@ -828,7 +854,7 @@ vec3 eval_bounce_direct_lighting(
 
             vec3 l_dir; float dist; float sin_r; vec3 irr;
             if (eval_local_light_unshadowed(lt, hit_pos, hit_n, l_dir, dist, sin_r, irr)) {
-                vec3 contrib = irr * weight;
+                vec3 contrib = irr;
                 float contrib_lum = luminance(contrib);
                 if (contrib_lum > 8.0) {
                     contrib *= (8.0 / contrib_lum);

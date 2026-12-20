@@ -88,6 +88,13 @@ public:
 
     // Upgrades DXGI swapchain for Streamline Frame Gen / DLSS-NR Present hooks when available.
     [[nodiscard]] bool upgrade_swapchain(void** swapchain_iface);
+    // Tags finalized display-res HudlessColor after tonemap for Frame Gen Present hooks.
+    void tag_hudless_for_present(
+        void* native_cmd_list,
+        void* hudless_color,
+        Extent2D display_extent,
+        u32 frame_index
+    );
 
     void set_neural_render_config(const NeuralRenderConfig& cfg) noexcept;
     [[nodiscard]] NeuralRenderStatus neural_render_status(bool active_this_frame) const;

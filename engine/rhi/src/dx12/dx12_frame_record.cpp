@@ -69,11 +69,22 @@ bool Dx12Device::record_rt_scene_frame(
     constexpr f32 kFar = 16384.0f;
 
     const math::Mat4 proj_unjittered = perspective_dx12(fov_y_rad, aspect, kNear, kFar);
+    const bool use_temporal_jitter =
+        (sel.svgf_bypassed_for_ai_denoiser || sel.effective_upscaler != UpscalerBackend::Off) &&
+        (rt_config_.debug_view == RayTracingDebugView::Off);
     const u32 jitter_phases = compute_jitter_phase_count(render_ext.width, extent_.width);
-    const Vec2 jitter_px = halton_jitter_pixels(total_frame_counter_, jitter_phases);
+    const Vec2 jitter_px = use_temporal_jitter
+        ? halton_jitter_pixels(total_frame_counter_, jitter_phases)
+        : Vec2{0.0f, 0.0f};
     math::Mat4 proj_jittered = proj_unjittered;
-    proj_jittered.at(2, 0) += (2.0f * jitter_px.x) / rw;
-    proj_jittered.at(2, 1) -= (2.0f * jitter_px.y) / rh;
+    // Right-handed -Z projection (w_clip = -z_view):
+    //   x_ndc = x_clip/w - P[2,0],  y_ndc = y_clip/w - P[2,1]
+    //   px = (x_ndc*0.5 + 0.5)*rw,  py = (0.5 - y_ndc*0.5)*rh
+    // Shifting the rendered sample by (+jitter_px.x, +jitter_px.y) in screen-pixel space:
+    //   P[2,0] -= (2*jx)/rw  ->  delta_px = +jx
+    //   P[2,1] += (2*jy)/rh  ->  delta_py = +jy
+    proj_jittered.at(2, 0) -= (2.0f * jitter_px.x) / rw;
+    proj_jittered.at(2, 1) += (2.0f * jitter_px.y) / rh;
 
     const f32 pitch = std::clamp(input.camera_pitch, -1.52f, 1.52f);
     const Vec3 forward{
@@ -291,8 +302,11 @@ bool Dx12Device::record_rt_scene_frame(
     dp.config = rt_config_;
     dp.active_denoiser = sel.effective_denoiser;
     dp.reset_history = reset_hist;
-    dp.view_proj = cur_vp;
-    dp.inv_view_proj = invert_mat4(cur_vp);
+    // Use the exact jittered VP that rasterized depth_hw_ so RT primary ray origins lock 1:1
+    // to the G-buffer surface with zero sub-pixel wobble.
+    const math::Mat4 inv_cur_vp_unjit = invert_mat4(cur_vp);
+    dp.view_proj = cur_vp_jit;
+    dp.inv_view_proj = invert_mat4(cur_vp_jit);
     dp.prev_view_proj = prev_vp_use;
     dp.camera_pos = eye;
     dp.camera_fwd = cur_fwd;
@@ -340,7 +354,8 @@ bool Dx12Device::record_rt_scene_frame(
         ai_in.view = view;
         ai_in.proj = proj_unjittered;
         ai_in.inv_proj = invert_mat4(proj_unjittered);
-        ai_in.clip_to_prev_clip = reset_hist ? make_identity_mat4() : math::multiply(prev_vp_use, dp.inv_view_proj);
+        // Streamline matrices must stay strictly unjittered!
+        ai_in.clip_to_prev_clip = reset_hist ? make_identity_mat4() : math::multiply(prev_vp_use, inv_cur_vp_unjit);
         ai_in.prev_clip_to_clip = reset_hist ? make_identity_mat4() : invert_mat4(ai_in.clip_to_prev_clip);
         ai_in.reset_history = reset_hist;
         ai_in.depth_hw = rt_ctx_.depth_hw();
@@ -379,6 +394,10 @@ bool Dx12Device::record_rt_scene_frame(
         D3D12_RESOURCE_STATE_PRESENT,
         D3D12_RESOURCE_STATE_RENDER_TARGET
     );
+    // Tag finalized current-frame HudlessColor (now in NON_PIXEL_SHADER_RESOURCE) for DLSS-G Present()
+    if (sel.effective_frame_gen == FrameGenMode::DlssG && rt_config_.debug_view == RayTracingDebugView::Off) {
+        upscalers_.tag_hudless_for_present(cmd, rt_ctx_.hudless_color(), extent_, total_frame_counter_);
+    }
 
     const D3D12_CPU_DESCRIPTOR_HANDLE bb_rtv = get_rtv_handle(slot);
     const D3D12_VIEWPORT disp_vp{

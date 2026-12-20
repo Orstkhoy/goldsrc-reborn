@@ -235,15 +235,20 @@ float3 perturb_micro_normal(
         return n;
     }
 
+    // Use pixel-footprint-clamped finite difference so 1024px HD textures never sub-pixel alias at low/mid render res
     float2 texel = float2(1.0 / (float)tw, 1.0 / (float)th);
-    float hL = calc_luma(g_diffuse.SampleGrad(g_diffuse_sampler, uv - float2(texel.x, 0.0), duv_dx, duv_dy).rgb);
-    float hR = calc_luma(g_diffuse.SampleGrad(g_diffuse_sampler, uv + float2(texel.x, 0.0), duv_dx, duv_dy).rgb);
-    float hD = calc_luma(g_diffuse.SampleGrad(g_diffuse_sampler, uv - float2(0.0, texel.y), duv_dx, duv_dy).rgb);
-    float hU = calc_luma(g_diffuse.SampleGrad(g_diffuse_sampler, uv + float2(0.0, texel.y), duv_dx, duv_dy).rgb);
+    float2 footprint = max(abs(duv_dx), abs(duv_dy));
+    float2 step_uv = max(texel, footprint * 0.55);
+    float mip_fade = saturate(1.0 - max(footprint.x * (float)tw, footprint.y * (float)th) * 0.14);
+    float eff_bump = bump_scale * lerp(0.28, 1.0, mip_fade);
+    float hL = calc_luma(g_diffuse.SampleGrad(g_diffuse_sampler, uv - float2(step_uv.x, 0.0), duv_dx, duv_dy).rgb);
+    float hR = calc_luma(g_diffuse.SampleGrad(g_diffuse_sampler, uv + float2(step_uv.x, 0.0), duv_dx, duv_dy).rgb);
+    float hD = calc_luma(g_diffuse.SampleGrad(g_diffuse_sampler, uv - float2(0.0, step_uv.y), duv_dx, duv_dy).rgb);
+    float hU = calc_luma(g_diffuse.SampleGrad(g_diffuse_sampler, uv + float2(0.0, step_uv.y), duv_dx, duv_dy).rgb);
 
     // Texture-driven micro-roughness modulation: crevices roughen (+0.08), raised highlights polish (-0.05)
     float avg_neighbor = 0.25 * (hL + hR + hD + hU);
-    float cavity = clamp((center_luma - avg_neighbor) * 4.0, -1.0, 1.0);
+    float cavity = clamp((center_luma - avg_neighbor) * 4.0, -1.0, 1.0) * mip_fade;
     out_micro_r = (cavity < 0.0) ? (-cavity * 0.08) : (-cavity * 0.05);
 
     float det = duv_dx.x * duv_dy.y - duv_dx.y * duv_dy.x;
@@ -268,7 +273,7 @@ float3 perturb_micro_normal(
 
     float dh_du = clamp((hR - hL) * 0.5, -0.35, 0.35);
     float dh_dv = clamp((hU - hD) * 0.5, -0.35, 0.35);
-    float slope_scale = bump_scale * 2.5;
+    float slope_scale = eff_bump * 2.5;
     float3 n_out = safe_normalize(n - (T * (dh_du * slope_scale) + B * (dh_dv * slope_scale)));
     if (dot(n_out, n) < 0.90) {
         n_out = safe_normalize(lerp(n, n_out, 0.65));
@@ -281,6 +286,24 @@ float3 perturb_micro_normal(
         }
     }
     return n_out;
+}
+
+)HLSL";
+
+inline constexpr const char* kRtGbufferHlslPart1b = R"HLSL(
+// Official NVIDIA DLSS-RR EnvBRDFApprox2 [Ray Tracing Gems, Ch. 32 / ProgrammingGuideDLSS_RR.md §4.2.1]
+float3 env_brdf_approx2(float3 spec_f0, float alpha, float NoV) {
+    float nv = abs(NoV);
+    float4 X = float4(1.0, nv, nv * nv, nv * nv * nv);
+    float4 Y = float4(1.0, alpha, alpha * alpha, alpha * alpha * alpha);
+    float2x2 M1 = float2x2(0.99044, -1.28514, 1.29678, -0.755907);
+    float3x3 M2 = float3x3(1.0, 2.92338, 59.4188, 20.3225, -27.0302, 222.592, 121.563, 626.13, 316.627);
+    float2x2 M3 = float2x2(0.0365463, 3.32707, 9.0632, -9.04756);
+    float3x3 M4 = float3x3(1.0, 3.59685, -1.36772, 9.04401, -16.3174, 9.22949, 5.56589, 19.7886, -20.2123);
+    float bias  = dot(mul(M1, X.xy), Y.xy) / max(dot(mul(M2, X.xyw), Y.xyw), 1e-6);
+    float scale = dot(mul(M3, X.xy), Y.xy) / max(dot(mul(M4, X.xzw), Y.xyw), 1e-6);
+    bias *= saturate(spec_f0.g * 50.0);
+    return saturate(spec_f0 * max(0.0, scale) + max(0.0, bias));
 }
 
 float3 eval_water_ripple_normal(float3 base_n, float3 world_pos, float time_sec) {
@@ -494,9 +517,13 @@ inline constexpr const char* kRtGbufferHlslPart2 = R"HLSL(
             }
         }
 
+        float3 view_n_dir = safe_normalize(camera_pos_near.xyz - input.world_pos);
+        float  nov_brdf   = saturate(dot(n, view_n_dir));
+        float3 spec_alb_rr = env_brdf_approx2(f0, roughness * roughness, nov_brdf);
+
         o.world_normal_roughness = float4(n, roughness);
         o.diffuse_albedo         = float4(diffuse_albedo, packed_class_or_emissive);
-        o.specular_albedo        = float4(f0, metallic);
+        o.specular_albedo        = float4(spec_alb_rr, metallic);
         o.linear_depth           = compute_linear_depth(input.clip_pos.z);
         o.motion_vectors         = compute_motion_pixels(input.cur_clip_unjit, input.prev_clip_unjit, is_viewmodel);
         o.reactive_mask          = saturate(reactive);
@@ -569,7 +596,10 @@ PSOutput ps_gbuffer_skybox(VSSkyboxOutput input) {
 )HLSL";
 
 inline const std::string& rt_gbuffer_hlsl_source() {
-    static const std::string src = std::string(kRtGbufferHlslPart1) + std::string(kRtGbufferHlslPart2);
+    static const std::string src =
+        std::string(kRtGbufferHlslPart1) +
+        std::string(kRtGbufferHlslPart1b) +
+        std::string(kRtGbufferHlslPart2);
     return src;
 }
 

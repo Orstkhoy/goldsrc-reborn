@@ -86,6 +86,13 @@ public:
     }
 
     [[nodiscard]] bool evaluate(const RayTracingConfig& cfg, const AdapterFrameInputs& inputs) override;
+    // Tags finalized display-res HudlessColor AFTER tonemap so DLSS-G interpolates the current frame.
+    void tag_hudless_for_present(
+        void* native_cmd_list,
+        void* hudless_color,
+        Extent2D display_extent,
+        u32 frame_index
+    );
     void free_viewport_resources() override;
     void shutdown() override;
 

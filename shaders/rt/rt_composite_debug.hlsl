@@ -505,11 +505,6 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
         float3 scene_hdr = compose_scene_hdr_at_px(px, pre_exposure, far_plane, use_denoised);
         outSceneColorHDR[px] = float4(scene_hdr, 1.0);
-
-        if (px.x < g_display_width && px.y < g_display_height) {
-            float3 fallback_srgb = linear_to_srgb(aces_filmic_tonemap(scene_hdr * inv_pre_exp * exposure_mul));
-            outHudlessColor[px] = float4(saturate(fallback_srgb), 1.0);
-        }
         return;
     }
 

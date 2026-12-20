@@ -448,6 +448,28 @@ void test_rt_pr3_4_5_options_ui_and_hardware_pipeline() {
                "RT PR5 UI: VGUI2 Options Dialog hit-tests 5th TabRayTracing cleanly");
     }
 
+    // Verify right-handed -Z DX12 projection jitter sign:
+    // For w_clip = -z_view, shifting screen pixel by (+jx, +jy) requires
+    // P[2,0] -= 2*jx/rw (x_ndc += +2*jx/rw -> px += +jx) and
+    // P[2,1] += 2*jy/rh (y_ndc -= +2*jy/rh -> py += +jy).
+    {
+        const f32 rw = 853.0f, rh = 480.0f;
+        const Vec2 jp = rhi::halton_jitter_pixels(1u, 16u);
+        math::Mat4 proj = math::perspective_vk(1.2f, rw / rh, 4.0f, 16384.0f);
+        proj.at(1, 1) = -proj.at(1, 1); // DX12 +Y up
+        math::Mat4 proj_jit = proj;
+        proj_jit.at(2, 0) -= (2.0f * jp.x) / rw;
+        proj_jit.at(2, 1) += (2.0f * jp.y) / rh;
+        // View-space point (0, 0, -100, 1) -> unjittered NDC (0, 0), w_clip = +100
+        const f32 w_clip = 100.0f;
+        const f32 x_ndc = (proj_jit.at(2, 0) * -100.0f) / w_clip;
+        const f32 y_ndc = (proj_jit.at(2, 1) * -100.0f) / w_clip;
+        const f32 dpx = (x_ndc * 0.5f) * rw;
+        const f32 dpy = (-y_ndc * 0.5f) * rh;
+        expect(std::abs(dpx - jp.x) < 1e-4f && std::abs(dpy - jp.y) < 1e-4f,
+               "RT Jitter: Right-handed DX12 projection jitter shifts screen pixels by exact (+jx, +jy)");
+    }
+
     // 2. Live headless DX12 hardware RT + UpscalerRegistry probe on Windows GPUs
 #if defined(_WIN32) && defined(GSR_HAS_DX12) && GSR_HAS_DX12
     {

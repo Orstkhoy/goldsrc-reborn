@@ -273,6 +273,18 @@ bool UpscalerRegistry::upgrade_swapchain(void** swapchain_iface) {
     return streamline_.upgrade_swapchain(swapchain_iface);
 }
 
+void UpscalerRegistry::tag_hudless_for_present(
+    void* native_cmd_list,
+    void* hudless_color,
+    Extent2D display_extent,
+    u32 frame_index
+) {
+    if (backend_ != BackendType::DirectX12 || !streamline_.is_initialized()) {
+        return;
+    }
+    streamline_.tag_hudless_for_present(native_cmd_list, hudless_color, display_extent, frame_index);
+}
+
 void UpscalerRegistry::set_neural_render_config(const NeuralRenderConfig& cfg) noexcept {
     streamline_.set_neural_render_config(cfg);
 }
