@@ -1025,7 +1025,7 @@ void StreamlineAdapter::shutdown() {
 StreamlineAdapter::~StreamlineAdapter() { shutdown(); }
 void StreamlineAdapter::reset_function_pointers() noexcept {}
 bool StreamlineAdapter::load_and_init_core(BackendType) { return false; }
-void StreamlineAdapter::probe_supported_features(const void*, u32) {}
+void StreamlineAdapter::probe_supported_features(const void*, u32, void*) {}
 bool StreamlineAdapter::preload_for_vulkan(StreamlineVulkanRequirements& out) { out = {}; caps_.status_label = "WINDOWS ONLY"; return false; }
 bool StreamlineAdapter::attach_vulkan_device(const StreamlineVulkanBindings&, const void*) { caps_.status_label = "WINDOWS ONLY"; return false; }
 bool StreamlineAdapter::initialize(BackendType, void*, void*) { caps_.status_label = "WINDOWS ONLY"; return false; }
