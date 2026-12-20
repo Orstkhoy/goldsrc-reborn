@@ -125,7 +125,7 @@ GSR_FFI_API const char* gsr_ffi_version(void) {
 #ifdef GSR_VERSION_STRING
     return GSR_VERSION_STRING;
 #else
-    return "0.10.5";
+    return "0.11.0";
 #endif
 }
 
