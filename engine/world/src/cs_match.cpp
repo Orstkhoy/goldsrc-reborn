@@ -75,7 +75,16 @@ void CsMatchSystem::equip_bot_for_round(CsBot& bot) {
         bot.weapon_worldmodel = st.worldmodel;
         bot.clip = static_cast<i32>(st.clip_size);
         bot.max_clip = static_cast<i32>(st.clip_size);
+        bot.reserve_ammo = static_cast<i32>(st.reserve_size);
     };
+
+    bot.secondary_classname = (bot.team == kCsTeamCT) ? "weapon_usp" : "weapon_glock18";
+    {
+        const auto sec_st = weapon_stats_for(bot.secondary_classname);
+        bot.secondary_clip = static_cast<i32>(sec_st.clip_size);
+        bot.secondary_reserve = static_cast<i32>(sec_st.reserve_size);
+    }
+    bot.on_ground = true;
 
     bot.saving_weapon = false;
     bot.fake_defuse_timer = 0.0f;
@@ -429,6 +438,14 @@ void CsMatchSystem::reset_bots_for_new_round(
         b.alive = true;
         b.health = 100.0f;
         b.crouching = false;
+        b.pose_frozen = false;
+        b.forced_crouch_active = false;
+        b.forced_mdl_sequence = -1;
+        b.forced_mdl_freeze_frame = false;
+        b.puppeteer_hold_timer = 0.0f;
+        b.puppeteer_fire_once = false;
+        b.puppeteer_altfire_once = false;
+        b.puppeteer_use_once = false;
         b.anim_state = CsBotAnimState::Idle;
         b.upper_anim_time_s = 0.0f;
         b.shoot_pose_hold_s = 0.0f;

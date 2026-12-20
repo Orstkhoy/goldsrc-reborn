@@ -281,7 +281,7 @@ bool NavGraph::find_path(const NavPathQuery& query, std::vector<i32>& out_nodes)
             const std::size_t nxt_u = static_cast<std::size_t>(nxt);
             touch_node(nxt_u);
             if (closed[nxt_u]) continue;
-            if (query.is_hostage && (e.flags & NavEdgeFlags::kNoHostage) != 0u) continue;
+            if (query.is_hostage && (e.flags & (NavEdgeFlags::kNoHostage | NavEdgeFlags::kLadder)) != 0u) continue;
             if (nxt != query.goal_node && is_blacklisted(nxt)) continue;
 
             const NavNode& nxt_node = nodes_[nxt_u];

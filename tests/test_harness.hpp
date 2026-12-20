@@ -103,3 +103,4 @@ void run_core_formats_tests();
 void run_world_physics_tests();
 void run_multiplayer_ui_tests();
 void run_ai_bots_tests();
+void run_track4_tests();

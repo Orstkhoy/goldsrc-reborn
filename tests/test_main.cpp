@@ -26,6 +26,7 @@ int main(int argc, char** argv) {
     }
     if (suite == "all" || suite == "ai_bots") {
         run_ai_bots_tests();
+        run_track4_tests();
     }
     if (suite != "all" && suite != "core_formats" && suite != "world_physics" &&
         suite != "multiplayer_ui" && suite != "ai_bots") {
@@ -34,7 +35,7 @@ int main(int argc, char** argv) {
     }
 
     if (g_failures == 0) {
-        std::cout << "[PASS] goldsrc-reborn v0.10.4 tests passed (suite=" << suite << ").\n";
+        std::cout << "[PASS] goldsrc-reborn v0.10.5 tests passed (suite=" << suite << ").\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed (suite=" << suite << ").\n";

@@ -144,7 +144,51 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             net_ents.push_back(we);
         }
         net_server_.set_world_entity_states(std::move(net_ents));
+        {
+            std::vector<net::PlayerNetState> net_bots;
+            const auto& bots = cs_match_.bots();
+            net_bots.reserve(bots.size());
+            for (const auto& b : bots) {
+                net::PlayerNetState bs{};
+                bs.slot = static_cast<u8>(std::clamp(static_cast<i32>(net::kBotSlotBase) + b.id,
+                                                     static_cast<i32>(net::kBotSlotBase), 254));
+                bs.active = true;
+                bs.origin_goldsrc = b.pos_g;
+                bs.velocity_goldsrc = b.vel_g;
+                bs.yaw = b.yaw_rad;
+                bs.pitch = b.aim_pitch_rad;
+                bs.health = static_cast<u8>(std::clamp(std::ceil(b.health), 0.0f, 255.0f));
+                bs.armor = static_cast<u8>(std::clamp(std::ceil(b.armor), 0.0f, 255.0f));
+                bs.weapon_id = static_cast<u8>(b.active_dm_weapon);
+                bs.flags = 0u;
+                if (b.alive) bs.flags |= net::kStateAlive;
+                if (b.crouching) bs.flags |= net::kStateCrouch;
+                if (b.shoot_pose_hold_s > 0.0f) bs.flags |= net::kStateFiring;
+                if (b.reload_timer > 0.0f) bs.flags |= net::kStateReload;
+                bs.frags = static_cast<i16>(b.kills);
+                bs.deaths = static_cast<i16>(b.deaths);
+                bs.team = (b.team == world::kCsTeamT) ? net::TeamId::Red
+                        : ((b.team == world::kCsTeamCT) ? net::TeamId::Blue : net::TeamId::None);
+                bs.name = b.name;
+                bs.model_name = "gordon";
+                net_bots.push_back(std::move(bs));
+            }
+            net_server_.set_bot_states(std::move(net_bots));
+        }
         net_server_.tick(collision_, net_clock_s_, dt);
+        {
+            const auto bot_hits = net_server_.take_bot_hit_events();
+            if (!bot_hits.empty()) {
+                world::CsMatchEvents hit_ev{};
+                for (const auto& bh : bot_hits) {
+                    (void)cs_match_.damage_bot(
+                        bh.bot_id, bh.damage, bh.headshot, "Player", "Weapon",
+                        hit_ev, 0.75f, world::kCsTeamNone, &collision_, "",
+                        static_cast<i32>(bh.attacker_slot), bh.hit_pos_g
+                    );
+                }
+            }
+        }
         if (auto next_map = net_server_.take_pending_map_change()) {
             pending_changelevel_ = *next_map;
         }
@@ -242,7 +286,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             cs_match_.step_player_c4(p_g, cs_player_team_, false, false, false, dt, mev, &collision_, false);
             cs_match_.step_hostages(p_g, collision_, dt, mev, false, cs_player_team_);
             cs_match_.step_grenades(collision_, p_eye_g, {1.0f, 0.0f, 0.0f}, dt, mev, ff, cs_player_team_);
-            cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, false, cs_round_.is_freeze_time(), dt, mev);
+            cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, false, cs_round_.is_freeze_time(), dt, mev, &world_sim_);
             for (std::size_t bi = 0; bi < cs_match_.bots().size(); ++bi) {
                 const auto& b = cs_match_.bots()[bi];
                 if (!b.alive) continue;
@@ -286,7 +330,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                     }
                     cs_match_.set_dm_pickups(std::move(dm_pks));
                 }
-                cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, false, false, dt, mev);
+                cs_match_.step_bots(collision_, p_g, p_eye_g, cs_player_team_, false, false, dt, mev, &world_sim_);
                 for (std::size_t bi = 0; bi < cs_match_.bots().size(); ++bi) {
                     const auto& b = cs_match_.bots()[bi];
                     if (!b.alive) continue;
@@ -412,12 +456,13 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                 spec_target_name_ = target->name;
                 spec_target_hp_ = static_cast<int>(std::max(0.0f, target->health));
                 spec_target_team_ = target->team;
-                const Vec3 bot_eye_g{target->pos_g.x, target->pos_g.y, target->pos_g.z + 28.0f};
+                const f32 spec_eye_z = target->crouching ? 12.0f : 28.0f;
+                const Vec3 bot_eye_g{target->pos_g.x, target->pos_g.y, target->pos_g.z + spec_eye_z};
                 const Vec3 bot_eye_yup = physics::BspCollisionWorld::goldsrc_to_yup(bot_eye_g);
                 if (spec_cam_mode_ == SpectatorCamMode::FirstPerson) {
                     spec_cam_eye_yup_ = bot_eye_yup;
-                    spec_cam_yaw_ = target->yaw_rad;
-                    spec_cam_pitch_ = 0.0f;
+                    spec_cam_yaw_ = (math::kPi * 0.5f) - target->yaw_rad;
+                    spec_cam_pitch_ = std::clamp(-target->ai_agent.motor().pitch_deg() * (math::kPi / 180.0f), -1.2f, 1.2f);
                 } else {
                     // Third-Person Chase Cam (player mouse orbits around bot, wall-clamped via trace_hull)
                     const f32 cp = std::cos(cmd.pitch);
@@ -567,6 +612,14 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
 
     player_.step(collision_, cmd, dt);
 
+    if (!player_.is_noclip() && !player_dead_) {
+        Vec3 p_org = player_.origin_goldsrc();
+        Vec3 p_vel = player_.velocity_goldsrc();
+        if (cs_match_.resolve_player_actor_collision(p_org, p_vel, player_.is_crouching(), &collision_)) {
+            player_.restore_state_goldsrc(p_org, p_vel, false, player_.is_crouching());
+        }
+    }
+
     step_player_hazards_and_footsteps(player_.last_events(), is_cs_mode, dt);
 
     // HEV Flashlight battery drain / recharge
@@ -604,6 +657,17 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                 cs_match_.set_bot_difficulty(static_cast<int>(console_.get_float("bot_difficulty", 1.0f)));
                 cs_match_.set_bot_stop(console_.get_bool("bot_stop", false));
                 cs_match_.set_bot_freeze(console_.get_bool("bot_freeze", false));
+                cs_match_.set_bot_pose_freeze(console_.get_bool("bot_pose_freeze", false));
+                const Vec3 p_amb = has_world_ ? sample_entity_ambient_rgb(player_.origin_goldsrc()) : Vec3{0.78f, 0.78f, 0.78f};
+                f32 p_light = std::clamp(0.2126f * p_amb.x + 0.7152f * p_amb.y + 0.0722f * p_amb.z, 0.0f, 1.0f);
+                const bool p_flashing = !player_dead_ && (cmd.fire || flashlight_on_);
+                if (p_flashing) p_light = std::max(p_light, 0.95f);
+                const world::WeaponId aw = weapons_.active_weapon();
+                const f32 p_threat = (aw == world::WeaponId::Rpg || aw == world::WeaponId::Gauss || aw == world::WeaponId::Egon || aw == world::WeaponId::Crossbow)
+                    ? 1.75f
+                    : (aw == world::WeaponId::Crowbar ? 0.35f : 1.15f);
+                cs_match_.set_friendly_fire(console_.get_bool("mp_friendlyfire", false));
+                cs_match_.set_player_telemetry(player_.is_crouching(), player_.velocity_goldsrc(), health_f_, suit_f_, p_light, p_flashing, p_threat);
                 const f32 raw_aggr = console_.get_float("bot_aggression", -1.0f);
                 const f32 want_aggr = (!std::isfinite(raw_aggr) || raw_aggr < 0.0f) ? -1.0f : std::clamp(raw_aggr, 0.0f, 1.0f);
                 if (std::abs(want_aggr - cs_match_.bot_settings().bot_aggression) > 1e-3f) {
@@ -648,7 +712,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                     cs_match_.set_dm_pickups(std::move(dm_pks));
                     cs_match_.set_player_match_stats(local_cs_kills_, local_kill_streak_, console_.get_string("name", "Player"));
                 }
-                cs_match_.step_bots(collision_, p_g, p_eye_g, world::kCsTeamNone, !player_dead_, false, dt, mev);
+                cs_match_.step_bots(collision_, p_g, p_eye_g, world::kCsTeamNone, !player_dead_, false, dt, mev, &world_sim_);
                 for (std::size_t bi = 0; bi < cs_match_.bots().size(); ++bi) {
                     const auto& b = cs_match_.bots()[bi];
                     if (!b.alive) continue;
@@ -686,6 +750,17 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         cs_match_.set_bot_difficulty(static_cast<int>(console_.get_float("bot_difficulty", 1.0f)));
         cs_match_.set_bot_stop(console_.get_bool("bot_stop", false));
         cs_match_.set_bot_freeze(console_.get_bool("bot_freeze", false));
+        cs_match_.set_bot_pose_freeze(console_.get_bool("bot_pose_freeze", false));
+        const Vec3 p_amb = has_world_ ? sample_entity_ambient_rgb(player_.origin_goldsrc()) : Vec3{0.78f, 0.78f, 0.78f};
+        f32 p_light = std::clamp(0.2126f * p_amb.x + 0.7152f * p_amb.y + 0.0722f * p_amb.z, 0.0f, 1.0f);
+        const bool p_flashing = !player_dead_ && (cmd.fire || flashlight_on_);
+        if (p_flashing) p_light = std::max(p_light, 0.95f);
+        const auto* active_d_tel = mod_arsenal_.is_active() ? mod_arsenal_.active_def() : nullptr;
+        const bool p_sniper = (active_d_tel != nullptr && (active_d_tel->classname == "weapon_awp" || active_d_tel->classname == "weapon_scout"));
+        const bool p_knife = (active_d_tel != nullptr && active_d_tel->classname == "weapon_knife");
+        const f32 p_threat = p_sniper ? 1.85f : (p_knife ? 0.35f : 1.25f);
+        cs_match_.set_friendly_fire(console_.get_bool("mp_friendlyfire", false));
+        cs_match_.set_player_telemetry(player_.is_crouching(), player_.velocity_goldsrc(), health_f_, suit_f_, p_light, p_flashing, p_threat);
         const f32 raw_aggr = console_.get_float("bot_aggression", -1.0f);
         const f32 want_aggr = (!std::isfinite(raw_aggr) || raw_aggr < 0.0f) ? -1.0f : std::clamp(raw_aggr, 0.0f, 1.0f);
         if (std::abs(want_aggr - cs_match_.bot_settings().bot_aggression) > 1e-3f) {
@@ -726,7 +801,8 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             !player_dead_,
             cs_round_.is_freeze_time(),
             dt,
-            mev
+            mev,
+            &world_sim_
         );
         for (std::size_t bi = 0; bi < cs_match_.bots().size(); ++bi) {
             const auto& b = cs_match_.bots()[bi];

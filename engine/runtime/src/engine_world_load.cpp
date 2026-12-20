@@ -59,6 +59,7 @@ u32 Engine::set_game_folder(const std::filesystem::path& folder_path) {
     audio_.clear_external_clips();
     sentences_loaded_ = false;
     sentences_map_.clear();
+    cs_match_.clear_posed_hitboxes();
     world_mdl_cache_.clear();
     {
         std::scoped_lock lock(asset_mutex_);
@@ -869,6 +870,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     projectiles_.clear();
     beam_trails_.clear();
     explosions_.clear();
+    cs_match_.clear_posed_hitboxes();
     world_mdl_cache_.clear();
     dyn_tex_atlas_dirty_ = true;
     rpg_laser_dot_visible_ = false;

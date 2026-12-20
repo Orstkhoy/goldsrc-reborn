@@ -28,22 +28,54 @@ void CsMatchSystem::move_actor_with_collision(
     f32 dt,
     bool use_crouch_hull,
     bool on_ladder,
-    f32 ladder_vel_z
+    f32 ladder_vel_z,
+    u8 water_level,
+    f32 swim_target_z,
+    f32 underwater_time_s,
+    Vec3 base_vel_g,
+    bool* out_on_ground
 ) const noexcept {
-    vel_g.x = wish_dir_xy.x * speed;
-    vel_g.y = wish_dir_xy.y * speed;
-    if (on_ladder) {
-        vel_g.z = ladder_vel_z;
+    const bool in_deep_water = (water_level >= 2u);
+    if (in_deep_water) {
+        // GoldSrc viscous water drag + 3D swimming toward active target Z or surface for air
+        const f32 water_speed = speed * 0.72f;
+        const f32 wish_vx = wish_dir_xy.x * water_speed + base_vel_g.x;
+        const f32 wish_vy = wish_dir_xy.y * water_speed + base_vel_g.y;
+        const f32 drag = std::clamp(4.0f * dt, 0.0f, 1.0f);
+        vel_g.x += (wish_vx - vel_g.x) * drag;
+        vel_g.y += (wish_vy - vel_g.y) * drag;
+
+        f32 target_vz = 0.0f;
+        if (underwater_time_s > 7.0f) {
+            target_vz = 185.0f; // Swim toward surface before drowning
+        } else if (swim_target_z > pos_g.z + 12.0f) {
+            target_vz = 165.0f;
+        } else if (swim_target_z < pos_g.z - 12.0f) {
+            target_vz = -130.0f;
+        } else {
+            // Mild positive buoyancy near neutral hover
+            target_vz = 18.0f;
+        }
+        target_vz += base_vel_g.z;
+        vel_g.z += (target_vz - vel_g.z) * std::clamp(3.5f * dt, 0.0f, 1.0f);
     } else {
-        vel_g.z -= kGravityGoldSrc * dt;
+        vel_g.x = wish_dir_xy.x * speed + base_vel_g.x;
+        vel_g.y = wish_dir_xy.y * speed + base_vel_g.y;
+        if (on_ladder) {
+            vel_g.z = ladder_vel_z;
+        } else {
+            vel_g.z = vel_g.z - kGravityGoldSrc * dt + base_vel_g.z * dt;
+        }
     }
 
     if (!col.valid()) {
         pos_g.x += vel_g.x * dt;
         pos_g.y += vel_g.y * dt;
-        if (on_ladder) {
+        if (on_ladder || in_deep_water) {
             pos_g.z += vel_g.z * dt;
+            if (out_on_ground != nullptr) *out_on_ground = false;
         } else {
+            if (out_on_ground != nullptr) *out_on_ground = (vel_g.z <= 0.0f);
             vel_g.z = 0.0f;
         }
         return;
@@ -62,6 +94,7 @@ void CsMatchSystem::move_actor_with_collision(
             phys_p = ltr.end_pos;
         }
         pos_g = {phys_p.x, phys_p.y, phys_p.z - z_shift};
+        if (out_on_ground != nullptr) *out_on_ground = false;
         return;
     }
 
@@ -102,18 +135,23 @@ void CsMatchSystem::move_actor_with_collision(
         }
     }
 
-    const f32 snap_down = (vel_g.z > 10.0f) ? 0.0f : 2.0f;
+    const f32 snap_down = (in_deep_water || vel_g.z > 10.0f) ? 0.0f : 2.0f;
     const Vec3 vert_end{phys_p.x, phys_p.y, phys_p.z + vel_g.z * dt - snap_down};
     const physics::TraceResult floor_tr = col.trace_hull(phys_p, vert_end, hull);
+    bool grounded = false;
     if (!floor_tr.all_solid) {
         phys_p = floor_tr.end_pos;
         if (floor_tr.fraction < 1.0f) {
             if (vel_g.z <= 0.0f && floor_tr.plane_normal.z > 0.7f) {
                 vel_g.z = 0.0f;
+                grounded = true;
             } else if (vel_g.z > 0.0f && floor_tr.plane_normal.z < -0.5f) {
                 vel_g.z = 0.0f;
             }
         }
+    }
+    if (out_on_ground != nullptr) {
+        *out_on_ground = grounded;
     }
     pos_g = {phys_p.x, phys_p.y, phys_p.z - z_shift};
 }
@@ -206,27 +244,52 @@ bool CsMatchSystem::step_bot_defuse(
     CsBot& bot,
     bool nearby_threat,
     f32 dt,
-    CsMatchEvents& out_events
+    CsMatchEvents& out_events,
+    const physics::BspCollisionWorld* col
 ) {
+    const auto release_lock = [&]() {
+        if (bomb_.active_defuser_bot_id == bot.id) {
+            bomb_.active_defuser_bot_id = -1;
+            if (!bomb_.defusing_by_player) {
+                bomb_.defusing_active = false;
+                bomb_.defuse_progress = 0.0f;
+                bomb_.defusing_with_kit = false;
+            }
+        }
+    };
+
     if (bot.team == kCsTeamCT && bomb_.c4_planted && !nearby_threat &&
-        vec_dist(bot.pos_g, bomb_.c4_pos_g) <= (kC4DefuseRange + 24.0f)) {
+        can_defuse_c4(bot.pos_g, bot.on_ground, col)) {
+        if (is_another_defuser_active(bot.id)) {
+            bot.defuse_timer = 0.0f;
+            bot.fake_defuse_timer = 0.0f;
+            bot.crouching = false;
+            bot.tactical_intent = BotTacticalIntent::Ambushing;
+            return false;
+        }
         if (bot.fake_defuse_timer > 0.0f) {
             bot.fake_defuse_timer -= dt;
             if (bot.fake_defuse_timer <= 0.0f) {
                 bot.fake_defuse_timer = 0.0f;
                 bot.defuse_timer = 0.0f;
                 bot.crouching = false;
+                release_lock();
                 return false;
             }
             bot.crouching = true;
             bot.anim_state = CsBotAnimState::Defuse;
             bot.tactical_intent = BotTacticalIntent::Defusing;
+            bomb_.active_defuser_bot_id = bot.id;
+            bomb_.defusing_active = true;
+            bomb_.defusing_with_kit = bot.has_defuse_kit;
+            const f32 needed = bot.has_defuse_kit ? kC4DefuseKitS : kC4DefuseNoKitS;
+            bomb_.defuse_progress = std::clamp(bot.defuse_timer / needed, 0.0f, 1.0f);
             return true;
         }
 
         if (bot.defuse_timer <= 0.0f) {
-            const i32 alive_t = alive_t_bots();
-            const i32 alive_ct = alive_ct_bots();
+            const i32 alive_t = alive_t_members();
+            const i32 alive_ct = alive_ct_members();
             const ai::CsDefuseDecision dplan = ai::evaluate_cs_defuse_mindgame(
                 bomb_.c4_timer_s,
                 bot.has_defuse_kit,
@@ -239,6 +302,7 @@ bool CsMatchSystem::step_bot_defuse(
             if (dplan.plan == ai::CsDefusePlan::AbortNoTime) {
                 bot.saving_weapon = true;
                 bot.tactical_intent = BotTacticalIntent::Saving;
+                release_lock();
                 return false;
             }
             push_sound(out_events, "weapons/c4_disarm.wav", bomb_.c4_pos_g, 0.9f, true);
@@ -248,6 +312,10 @@ bool CsMatchSystem::step_bot_defuse(
                 bot.crouching = true;
                 bot.anim_state = CsBotAnimState::Defuse;
                 bot.tactical_intent = BotTacticalIntent::Defusing;
+                bomb_.active_defuser_bot_id = bot.id;
+                bomb_.defusing_active = true;
+                bomb_.defusing_with_kit = bot.has_defuse_kit;
+                bomb_.defuse_progress = 0.0f;
                 return true;
             }
         }
@@ -257,12 +325,19 @@ bool CsMatchSystem::step_bot_defuse(
         bot.tactical_intent = BotTacticalIntent::Defusing;
         bot.defuse_timer += dt;
         const f32 needed = bot.has_defuse_kit ? kC4DefuseKitS : kC4DefuseNoKitS;
+        bomb_.active_defuser_bot_id = bot.id;
+        bomb_.defusing_active = true;
+        bomb_.defusing_with_kit = bot.has_defuse_kit;
+        bomb_.defuse_progress = std::clamp(bot.defuse_timer / needed, 0.0f, 1.0f);
         if (bot.defuse_timer >= needed) {
             bot.defuse_timer = 0.0f;
             bot.crouching = false;
             bomb_.c4_planted = false;
             bomb_.defusing_active = false;
             bomb_.defuse_progress = 0.0f;
+            bomb_.active_defuser_bot_id = -1;
+            bomb_.defusing_by_player = false;
+            bomb_.defusing_with_kit = false;
             out_events.bomb_defused = true;
             push_sound(out_events, "radio/bombdef.wav", bomb_.c4_pos_g, 1.0f, false);
             out_events.hud_messages.push_back("The bomb has been defused!");
@@ -271,6 +346,7 @@ bool CsMatchSystem::step_bot_defuse(
     }
     bot.defuse_timer = 0.0f;
     bot.fake_defuse_timer = 0.0f;
+    release_lock();
     return false;
 }
 
@@ -290,6 +366,11 @@ bool CsMatchSystem::damage_bot(
 ) {
     CsBot* bot = find_bot(bot_id);
     if (bot == nullptr || !bot->alive || dmg <= 0.0f) {
+        return false;
+    }
+
+    if (is_shield_deflecting(*bot, attacker_pos_g, weapon_classname)) {
+        push_sound(out_events, "weapons/ric_metal-1.wav", bot->pos_g, 0.9f, true);
         return false;
     }
 
@@ -347,6 +428,14 @@ bool CsMatchSystem::damage_bot(
     bot->repath_pending = false;
     bot->force_repath_pending = false;
     bot->active_satchels = 0;
+    if (bomb_.active_defuser_bot_id == bot->id) {
+        bomb_.active_defuser_bot_id = -1;
+        if (!bomb_.defusing_by_player) {
+            bomb_.defusing_active = false;
+            bomb_.defuse_progress = 0.0f;
+            bomb_.defusing_with_kit = false;
+        }
+    }
     disarm_bot_satchels(bot->id);
     bot->deaths += 1;
     bot->kill_streak = 0;
@@ -422,80 +511,19 @@ void CsMatchSystem::record_bot_kill_on_player(
     );
 }
 
-namespace {
-
-const formats::Mdl10Model& canonical_humanoid_hitbox_rig(bool crouched) {
-    static const formats::Mdl10Model kStandRig = [] {
-        formats::Mdl10Model m{};
-        formats::MdlBone root{};
-        root.name = "Bip01";
-        root.parent = -1;
-        m.bones.push_back(root);
-        // Canonical 72u GoldSrc humanoid OBB hitboxes around Hull-1 center (feet = -36, top = +36)
-        m.hitboxes = {
-            {0, formats::kHitGroupHead,     {-10.5f, -10.5f,  20.0f}, {10.5f,  10.5f, 36.0f}},
-            {0, formats::kHitGroupChest,    {-10.5f, -10.5f,   4.0f}, {10.5f,  10.5f, 20.0f}},
-            {0, formats::kHitGroupStomach,  {-10.5f, -10.5f, -10.0f}, {10.5f,  10.5f,  4.0f}},
-            {0, formats::kHitGroupLeftArm,  { -9.5f,  10.5f,   0.0f}, { 9.5f,  16.0f, 20.0f}},
-            {0, formats::kHitGroupRightArm, { -9.5f, -16.0f,   0.0f}, { 9.5f, -10.5f, 20.0f}},
-            {0, formats::kHitGroupLeftLeg,  {-11.0f,   0.0f, -36.0f}, {11.0f,  14.5f,-10.0f}},
-            {0, formats::kHitGroupRightLeg, {-11.0f, -14.5f, -36.0f}, {11.0f,   0.0f,-10.0f}}
-        };
-        return m;
-    }();
-    static const formats::Mdl10Model kCrouchRig = [] {
-        formats::Mdl10Model m{};
-        formats::MdlBone root{};
-        root.name = "Bip01";
-        root.parent = -1;
-        m.bones.push_back(root);
-        // Crouched Hull-3 OBB hitboxes relative to canonical feet+36u bot origin (feet = -36, head = -12..+2)
-        m.hitboxes = {
-            {0, formats::kHitGroupHead,     {-10.5f, -10.5f, -12.0f}, {10.5f,  10.5f,   2.0f}},
-            {0, formats::kHitGroupChest,    {-10.5f, -10.5f, -21.0f}, {10.5f,  10.5f, -12.0f}},
-            {0, formats::kHitGroupStomach,  {-10.5f, -10.5f, -27.0f}, {10.5f,  10.5f, -21.0f}},
-            {0, formats::kHitGroupLeftArm,  { -9.5f,  10.5f, -22.0f}, { 9.5f,  16.0f, -12.0f}},
-            {0, formats::kHitGroupRightArm, { -9.5f, -16.0f, -22.0f}, { 9.5f, -10.5f, -12.0f}},
-            {0, formats::kHitGroupLeftLeg,  {-11.0f,   0.0f, -36.0f}, {11.0f,  14.5f, -27.0f}},
-            {0, formats::kHitGroupRightLeg, {-11.0f, -14.5f, -36.0f}, {11.0f,   0.0f, -27.0f}}
-        };
-        return m;
-    }();
-    return crouched ? kCrouchRig : kStandRig;
-}
-
-const std::array<formats::MdlBoneMatrix, 1>& identity_single_bone() noexcept {
-    static constexpr std::array<formats::MdlBoneMatrix, 1> kIdent = {{
-        {{{1.0f, 0.0f, 0.0f, 0.0f},
-          {0.0f, 1.0f, 0.0f, 0.0f},
-          {0.0f, 0.0f, 1.0f, 0.0f}}}
-    }};
-    return kIdent;
-}
-
-} // namespace
-
 CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
     Vec3 start_g,
     Vec3 end_g,
     u8 shooter_team,
-    bool friendly_fire
+    bool friendly_fire,
+    i32 ignore_bot_id
 ) const noexcept {
     CsRaycastHit best{};
     best.hit = false;
     best.fraction = 1.0f;
 
-    const auto& bones = identity_single_bone();
-    const auto test_humanoid = [&](Vec3 center_g, f32 yaw_rad, i32 id, bool is_hostage, bool crouched) {
-        const auto& rig = canonical_humanoid_hitbox_rig(crouched);
-        const auto hb_hit = formats::raycast_mdl10_hitboxes_goldsrc(
-            rig,
-            bones,
-            center_g,
-            yaw_rad,
-            start_g,
-            end_g
-        );
+    const auto& ident_bones = identity_single_bone();
+    const auto commit_hit = [&](const formats::MdlHitboxRayHit& hb_hit, i32 id, bool is_hostage, f32 yaw_rad) {
         if (hb_hit.hit && hb_hit.fraction < best.fraction) {
             best.hit = true;
             best.is_hostage = is_hostage;
@@ -510,13 +538,41 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
     };
 
     for (const auto& bot : bots_) {
-        if (!bot.alive) {
+        if (!bot.alive || bot.id == ignore_bot_id) {
             continue;
         }
         if (!friendly_fire && !deathmatch_ffa_ && shooter_team != kCsTeamNone && bot.team == shooter_team) {
             continue;
         }
-        test_humanoid(bot.pos_g, bot.yaw_rad, bot.id, false, bot.crouching);
+        if (bot.posed_mdl != nullptr && !bot.posed_mdl->hitboxes.empty() && !bot.posed_bones.empty()) {
+            const Vec3 mdl_origin_g{
+                bot.pos_g.x,
+                bot.pos_g.y,
+                (bot.pos_g.z - 36.0f) - bot.posed_rest_min_y
+            };
+            const auto hb_hit = formats::raycast_mdl10_hitboxes_goldsrc(
+                *bot.posed_mdl,
+                bot.posed_bones,
+                mdl_origin_g,
+                bot.yaw_rad,
+                start_g,
+                end_g
+            );
+            commit_hit(hb_hit, bot.id, false, bot.yaw_rad);
+        } else {
+            const CsBotAnimState eff_anim =
+                (bot.reload_timer > 0.0f) ? CsBotAnimState::Reload : bot.anim_state;
+            const auto& rig = canonical_humanoid_hitbox_rig(bot.crouching, eff_anim);
+            const auto hb_hit = formats::raycast_mdl10_hitboxes_goldsrc(
+                rig,
+                ident_bones,
+                bot.pos_g,
+                bot.yaw_rad,
+                start_g,
+                end_g
+            );
+            commit_hit(hb_hit, bot.id, false, bot.yaw_rad);
+        }
     }
 
     for (std::size_t i = 0; i < hostages_.size(); ++i) {
@@ -540,7 +596,16 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
                 best.hit_pos_g = vec_add(start_g, vec_scale(math::sub(end_g, start_g), frac));
             }
         } else {
-            test_humanoid(h.origin_g, h.yaw_rad, static_cast<i32>(i), true, false);
+            const auto& rig = canonical_humanoid_hitbox_rig(false, CsBotAnimState::Idle);
+            const auto hb_hit = formats::raycast_mdl10_hitboxes_goldsrc(
+                rig,
+                ident_bones,
+                h.origin_g,
+                h.yaw_rad,
+                start_g,
+                end_g
+            );
+            commit_hit(hb_hit, static_cast<i32>(i), true, h.yaw_rad);
         }
     }
 

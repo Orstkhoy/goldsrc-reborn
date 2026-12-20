@@ -344,6 +344,21 @@ public:
     // Triggers a nearby closed door, button, or elevator platform for an AI actor (bot +use).
     bool trigger_nearby_use(Vec3 actor_origin_goldsrc, f32 max_dist = 112.0f);
 
+    struct ChargerStationInfo {
+        i32 entity_id = -1;
+        bool is_health = true; // true = func_healthcharger, false = func_recharge
+        Vec3 use_pos_g{};      // Stand position in front of wall brush
+        Vec3 center_g{};       // Brush center
+        f32 remaining_juice = 0.0f;
+    };
+    struct CrossfireSirenEvent {
+        bool triggered = false;
+        Vec3 button_pos_g{};
+    };
+    [[nodiscard]] std::vector<ChargerStationInfo> export_charger_stations() const;
+    f32 drain_charger(i32 entity_id, f32 requested_units);
+    [[nodiscard]] CrossfireSirenEvent take_crossfire_siren_event() noexcept;
+
     [[nodiscard]] std::vector<physics::DynamicSolidBox> collect_solid_boxes() const;
     [[nodiscard]] const std::vector<physics::VolumeBox>& water_volumes() const noexcept { return water_volumes_; }
     [[nodiscard]] const std::vector<physics::VolumeBox>& ladder_volumes() const noexcept { return ladder_volumes_; }
@@ -363,6 +378,19 @@ public:
     // Checks whether an entity AABB (e.g. CS bot) overlaps an active trigger_teleport
     [[nodiscard]] std::optional<std::pair<Vec3, f32>> check_teleport_overlap(
         Vec3 pos_g, f32 half_xy = 16.0f, f32 half_z = 36.0f) const;
+
+    struct ActorVolumeEffects {
+        f32 hurt_damage = 0.0f;
+        bool hurt_hit = false;
+        Vec3 push_velocity_g{};
+        bool push_once_impulse = false;
+    };
+    // Queries overlapping trigger_hurt, func_conveyor, and trigger_push volumes for an AI actor AABB.
+    [[nodiscard]] ActorVolumeEffects query_actor_volume_effects(
+        Vec3 pos_g, f32 half_xy = 16.0f, f32 half_z = 36.0f) const noexcept;
+    // Finds the highest solid moving brush platform/train/door beneath an actor's feet and returns its frame delta.
+    [[nodiscard]] bool query_actor_ground_mover(
+        Vec3 feet_g, f32 half_xy, i32& out_entity_id, Vec3& out_frame_delta_g, f32& out_top_z) const noexcept;
     [[nodiscard]] std::vector<WorldFxEvent> take_fx_events();
     [[nodiscard]] bool take_weapon_strip_event();
     [[nodiscard]] ChangeLevelRequest take_changelevel_request();
@@ -805,6 +833,7 @@ private:
     std::unordered_map<std::string, Vec3> landmarks_;
     std::unordered_map<std::string, int> global_states_;
     ChangeLevelRequest pending_changelevel_{};
+    CrossfireSirenEvent pending_crossfire_siren_{};
     VehicleControlInput vehicle_input_{};
     i32 controlled_vehicle_id_ = -1;
     i32 controlled_controls_id_ = -1;

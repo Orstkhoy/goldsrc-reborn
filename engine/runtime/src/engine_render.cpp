@@ -148,6 +148,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     effective.flashlight_on = flashlight_on_ && !player_dead_ && dyn_lights_pre;
     populate_frame_lighting_and_fx(effective);
     update_world_sprites_and_lightmaps(effective);
+    configure_bot_pip_camera(effective, disp_pre.width, disp_pre.height);
     update_pvs_if_needed(effective.camera_position, effective.time_seconds);
     update_animated_studios(effective);
     update_remote_player_meshes(effective, aspect_pre);
@@ -255,7 +256,8 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                     st.action_progress_label = "PLANTING C4...";
                 } else if (cs_match_.defusing_active()) {
                     st.action_progress = cs_match_.defuse_progress();
-                    st.action_progress_label = cs_has_defuse_kit_ ? "DEFUSING C4 (KIT)..." : "DEFUSING C4...";
+                    const bool with_kit = cs_match_.defusing_by_player() ? cs_has_defuse_kit_ : cs_match_.defusing_with_kit();
+                    st.action_progress_label = with_kit ? "DEFUSING C4 (KIT)..." : "DEFUSING C4...";
                 }
                 for (const auto& h : cs_match_.hostages()) {
                     if (h.rescued) {
@@ -643,7 +645,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             if (coal_active) {
                 std::array<ai::ClearedSectorRecord, ai::SquadBlackboard::kMaxClearedSectors> clr{};
                 const std::size_t n_clr = cs_match_.ai_squad(0u).collect_cleared_sectors(
-                    static_cast<f32>(net_clock_s_), clr, 12.0f
+                    cs_match_.ai_sim_time_s(), clr, 12.0f
                 );
                 st.debug_lines.push_back(
                     "COALITION ACTIVE -> TARGET=" + std::to_string(coal_target) +
@@ -677,6 +679,14 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 );
                 st.debug_lines.emplace_back(line);
                 ++shown;
+            }
+            if (hud_bot_dbg >= 3) {
+                const auto brain_lines = cs_match_.build_bot_debug_lines(3);
+                for (const auto& bl : brain_lines) {
+                    if (bl.rfind("BRAIN ", 0) == 0) {
+                        st.debug_lines.push_back(bl);
+                    }
+                }
             }
         }
         last_hud_debug_lines_ = st.debug_lines;
@@ -733,6 +743,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         }
         populate_crosshair_and_menu_hud(st);
         hud_.draw_goldsrc_hud(st);
+        draw_bot_pip_hud_overlay(disp.width, disp.height);
 
         if (client_bridge_.is_loaded()) {
             client_bridge_.redraw(effective.time_seconds);

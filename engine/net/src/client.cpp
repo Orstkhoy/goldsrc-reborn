@@ -607,6 +607,33 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                 has_npc_states_ = true;
                 break;
             }
+            case MsgType::BotSnapshot: {
+                const u8 count = r.read_u8();
+                if (!r.ok() || count > 31u) return;
+                std::vector<PlayerNetState> next_bots;
+                next_bots.reserve(count);
+                for (u8 i = 0; i < count; ++i) {
+                    PlayerNetState bs{};
+                    bs.slot = r.read_u8();
+                    bs.active = (r.read_u8() != 0u);
+                    bs.origin_goldsrc = r.read_vec3_coord();
+                    bs.yaw = r.read_angle16();
+                    bs.pitch = r.read_angle16();
+                    bs.health = r.read_u8();
+                    bs.armor = r.read_u8();
+                    bs.weapon_id = r.read_u8();
+                    bs.flags = r.read_u8();
+                    bs.frags = r.read_i16();
+                    bs.deaths = r.read_i16();
+                    bs.team = static_cast<TeamId>(r.read_u8());
+                    bs.name = r.read_string();
+                    bs.model_name = r.read_string();
+                    if (!r.ok()) return;
+                    next_bots.push_back(std::move(bs));
+                }
+                bot_states_ = std::move(next_bots);
+                break;
+            }
             case MsgType::VoiceData: {
                 const u8 sender_slot = r.read_u8();
                 const u16 sequence = r.read_u16();
@@ -954,6 +981,25 @@ std::vector<RemotePlayerRenderState> NetClient::sample_remote_players(f64 now_se
         r.spectating = (curr.flags & kStateSpectating) != 0u;
         out.push_back(std::move(r));
     }
+    for (const auto& bs : bot_states_) {
+        if (!bs.active) continue;
+        RemotePlayerRenderState r{};
+        r.slot = bs.slot;
+        r.origin_goldsrc = bs.origin_goldsrc;
+        r.origin_yup = physics::BspCollisionWorld::goldsrc_to_yup(bs.origin_goldsrc);
+        r.yaw = bs.yaw;
+        r.pitch = bs.pitch;
+        r.health = bs.health;
+        r.weapon_id = bs.weapon_id;
+        r.alive = (bs.flags & kStateAlive) != 0u;
+        r.crouching = (bs.flags & kStateCrouch) != 0u;
+        r.firing = (bs.flags & kStateFiring) != 0u;
+        r.name = bs.name;
+        r.team = bs.team;
+        r.model_name = bs.model_name;
+        r.spectating = false;
+        out.push_back(std::move(r));
+    }
     return out;
 }
 
@@ -962,6 +1008,9 @@ std::vector<PlayerNetState> NetClient::active_players() const {
     if (state_ != ClientConnState::Connected) return out;
     for (const auto& p : curr_players_) {
         if (p.active) out.push_back(p);
+    }
+    for (const auto& b : bot_states_) {
+        if (b.active) out.push_back(b);
     }
     std::sort(out.begin(), out.end(), [](const PlayerNetState& a, const PlayerNetState& b) {
         if (a.frags != b.frags) return a.frags > b.frags;

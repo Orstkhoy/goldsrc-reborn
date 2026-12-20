@@ -67,6 +67,7 @@ struct BotTargetView {
     f32 health = 100.0f;
     f32 armor = 0.0f;
     f32 weapon_threat = 1.0f; // 0.3 melee .. 2.0 AWP/RPG
+    f32 light_level = -1.0f;  // 0..1 from R_LightPoint when >= 0; negative falls back to world.sample_light_level()
     i32 frags = 0;
     i32 kill_streak = 0;
 };

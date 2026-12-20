@@ -180,11 +180,19 @@ void PerceptionSystem::update_vision(
             0.22f,
             1.0f
         );
-        const f32 light_raw = std::clamp(world.sample_light_level(cand.origin_g), 0.0f, 1.0f);
-        const f32 light_factor = cand.muzzle_flashing
-            ? 0.95f
-            : (0.25f + 0.75f * std::pow(light_raw, 0.6f));
+        const f32 light_raw = (cand.light_level >= 0.0f)
+            ? std::clamp(cand.light_level, 0.0f, 1.0f)
+            : std::clamp(world.sample_light_level(cand.origin_g), 0.0f, 1.0f);
         const bool in_fovea = (dyaw <= cfg.fovea_half_angle_deg && dpitch <= cfg.fovea_half_angle_deg);
+        const f32 base_light_factor = cand.muzzle_flashing
+            ? 1.0f
+            : (0.20f + 0.80f * std::pow(light_raw, 0.65f));
+        // Dark corners slow peripheral and distant visual acquisition; muzzle flash reveals immediately.
+        const f32 dark_penalty = cand.muzzle_flashing
+            ? 1.0f
+            : ((in_fovea ? 1.0f : (0.55f + 0.45f * light_raw)) *
+               (dist_factor < 0.75f ? (0.60f + 0.40f * light_raw) : 1.0f));
+        const f32 light_factor = base_light_factor * dark_penalty;
         const f32 cone_factor = in_fovea ? 1.45f : 0.72f;
         const f32 vis_rate = (static_cast<f32>(visible_pts) / 3.0f) * dist_factor * light_factor * best_smoke * cone_factor;
 

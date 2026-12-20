@@ -417,11 +417,12 @@ namespace gsr::rhi::dx12_detail {
         }
         const SceneFxUniforms init_fx{};
         for (u32 i = 0u; i < kFrameCount; ++i) {
-            if (!create_upload_buffer(sizeof(SceneFxUniforms) * 2u, scene_fx_cb_[i], &scene_fx_cb_mapped_[i])) {
+            if (!create_upload_buffer(sizeof(SceneFxUniforms) * 3u, scene_fx_cb_[i], &scene_fx_cb_mapped_[i])) {
                 return false;
             }
             std::memcpy(static_cast<u8*>(scene_fx_cb_mapped_[i]) + 0u, &init_fx, sizeof(SceneFxUniforms));
             std::memcpy(static_cast<u8*>(scene_fx_cb_mapped_[i]) + sizeof(SceneFxUniforms), &init_fx, sizeof(SceneFxUniforms));
+            std::memcpy(static_cast<u8*>(scene_fx_cb_mapped_[i]) + sizeof(SceneFxUniforms) * 2u, &init_fx, sizeof(SceneFxUniforms));
         }
     }
 

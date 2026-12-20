@@ -52,6 +52,9 @@ void CsMatchSystem::clear() {
     dm_item_tracker_.reset();
     dm_hazard_monitor_.reset();
     dm_satchel_traps_.clear();
+    dm_projectiles_.clear();
+    dm_beams_.clear();
+    dm_chargers_.clear();
     dm_bunker_door_closed_ = false;
     player_frags_ = 0;
     player_kill_streak_ = 0;
@@ -503,40 +506,42 @@ void CsMatchSystem::step_player_c4(
         bomb_.plant_progress = 0.0f;
     }
 
-    // 2. Counter-Terrorist defusal logic (requires ground footing, <= 96u range, and unobstructed Hull-0 LOS to C4)
-    bool has_c4_los = true;
-    if (bomb_.c4_planted && col != nullptr && col->valid()) {
-        const Vec3 defuser_eye{player_pos_g.x, player_pos_g.y, player_pos_g.z + 16.0f};
-        const Vec3 c4_target{bomb_.c4_pos_g.x, bomb_.c4_pos_g.y, bomb_.c4_pos_g.z + 4.0f};
-        const auto los_tr = col->trace_hull(defuser_eye, c4_target, 0u);
-        has_c4_los = (!los_tr.all_solid && los_tr.fraction >= 0.97f);
-    }
-    const bool can_defuse = (player_team == kCsTeamCT) &&
-                            bomb_.c4_planted &&
-                            holding_use &&
-                            on_ground &&
-                            (vec_dist(player_pos_g, bomb_.c4_pos_g) <= kC4DefuseRange) &&
-                            has_c4_los;
-    if (can_defuse) {
-        if (!bomb_.defusing_active) {
+    // 2. Counter-Terrorist defusal logic (requires ground footing, <= 96u range, unobstructed Hull-0 LOS, and single-defuser lock)
+    const bool player_can_defuse = (player_team == kCsTeamCT) &&
+                                   holding_use &&
+                                   !is_another_defuser_active(-1) &&
+                                   can_defuse_c4(player_pos_g, on_ground, col);
+    if (player_can_defuse) {
+        if (!bomb_.defusing_by_player) {
+            bomb_.defusing_by_player = true;
             bomb_.defusing_active = true;
+            bomb_.active_defuser_bot_id = -1;
+            bomb_.defusing_with_kit = has_defuse_kit;
             bomb_.defuse_progress = 0.0f;
             push_sound(out_events, "weapons/c4_disarm.wav", bomb_.c4_pos_g, 0.9f, true);
         }
         const f32 duration = has_defuse_kit ? kC4DefuseKitS : kC4DefuseNoKitS;
+        bomb_.defusing_with_kit = has_defuse_kit;
         bomb_.defuse_progress += safe_dt / duration;
         if (bomb_.defuse_progress >= 1.0f) {
             bomb_.c4_planted = false;
             bomb_.defusing_active = false;
+            bomb_.defusing_by_player = false;
+            bomb_.active_defuser_bot_id = -1;
+            bomb_.defusing_with_kit = false;
             bomb_.defuse_progress = 0.0f;
             out_events.bomb_defused = true;
             push_sound(out_events, "radio/bombdef.wav", bomb_.c4_pos_g, 1.0f, false);
             out_events.hud_messages.push_back("The bomb has been defused!");
             return;
         }
-    } else {
-        bomb_.defusing_active = false;
-        bomb_.defuse_progress = 0.0f;
+    } else if (bomb_.defusing_by_player) {
+        bomb_.defusing_by_player = false;
+        if (bomb_.active_defuser_bot_id < 0) {
+            bomb_.defusing_active = false;
+            bomb_.defuse_progress = 0.0f;
+            bomb_.defusing_with_kit = false;
+        }
     }
 
     // 3. Planted C4 countdown & escalating beep cadence
@@ -621,6 +626,9 @@ void CsMatchSystem::step_hostages(
         return;
     }
 
+    player_team_ = player_team;
+    player_alive_ = player_alive;
+
     bool rescued_any_this_tick = false;
 
     for (auto& h : hostages_) {
@@ -633,6 +641,8 @@ void CsMatchSystem::step_hostages(
         if (h.following_player) {
             if (!player_alive) {
                 h.following_player = false;
+                h.nav_path.clear();
+                h.nav_path_idx = 0u;
             } else {
                 has_target = true;
                 target_g = player_pos_g;
@@ -644,31 +654,22 @@ void CsMatchSystem::step_hostages(
                 target_g = b->pos_g;
             } else {
                 h.following_bot_id = -1;
+                h.nav_path.clear();
+                h.nav_path_idx = 0u;
             }
         }
 
-        bool moved_xy = false;
         if (has_target) {
-            const Vec3 diff = math::sub(target_g, h.origin_g);
-            const f32 dist_xy = std::sqrt(diff.x * diff.x + diff.y * diff.y);
-            if (dist_xy > kHostageFollowDist && dist_xy < 1400.0f) {
-                const Vec3 wish_xy{diff.x / dist_xy, diff.y / dist_xy, 0.0f};
-                Vec3 h_vel{0.0f, 0.0f, h.vel_z};
-                move_actor_with_collision(h.origin_g, h_vel, wish_xy, kHostageMoveSpeed, col, safe_dt);
-                h.vel_z = h_vel.z;
-                h.yaw_rad = std::atan2(wish_xy.y, wish_xy.x);
-                const f32 h_rate = std::clamp(kHostageMoveSpeed / 185.0f, 0.65f, 1.15f);
-                h.anim_phase = std::fmod(h.anim_phase + safe_dt * h_rate, 1000.0f);
-                moved_xy = true;
-            }
-        }
-        if (!moved_xy) {
+            step_hostage_navigation(h, target_g, col, safe_dt);
+        } else {
+            h.nav_path.clear();
+            h.nav_path_idx = 0u;
             h.anim_phase = std::fmod(h.anim_phase + safe_dt, 1000.0f);
-        }
-        if (!moved_xy && col.valid()) {
-            Vec3 h_vel{0.0f, 0.0f, h.vel_z};
-            move_actor_with_collision(h.origin_g, h_vel, {0.0f, 0.0f, 0.0f}, 0.0f, col, safe_dt);
-            h.vel_z = h_vel.z;
+            if (col.valid()) {
+                Vec3 h_vel{0.0f, 0.0f, h.vel_z};
+                move_actor_with_collision(h.origin_g, h_vel, {0.0f, 0.0f, 0.0f}, 0.0f, col, safe_dt);
+                h.vel_z = h_vel.z;
+            }
         }
 
         if (is_in_rescue_zone(h.origin_g)) {

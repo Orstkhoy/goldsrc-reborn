@@ -393,4 +393,97 @@ inline void push_kill_feed(
     return (ux << 42u) | (uy << 21u) | uz;
 }
 
+[[nodiscard]] inline const std::array<formats::MdlBoneMatrix, 1>& identity_single_bone() noexcept {
+    static constexpr std::array<formats::MdlBoneMatrix, 1> kIdent = {{
+        {{{1.0f, 0.0f, 0.0f, 0.0f},
+          {0.0f, 1.0f, 0.0f, 0.0f},
+          {0.0f, 0.0f, 1.0f, 0.0f}}}
+    }};
+    return kIdent;
+}
+
+[[nodiscard]] inline const formats::Mdl10Model& canonical_humanoid_hitbox_rig(
+    bool crouched,
+    CsBotAnimState anim_state = CsBotAnimState::Idle
+) {
+    const bool hunched = (anim_state == CsBotAnimState::Reload ||
+                          anim_state == CsBotAnimState::Plant ||
+                          anim_state == CsBotAnimState::Defuse);
+    static const formats::Mdl10Model kStandRig = [] {
+        formats::Mdl10Model m{};
+        formats::MdlBone root{};
+        root.name = "Bip01";
+        root.parent = -1;
+        m.bones.push_back(root);
+        // Tightened authentic GoldSrc humanoid OBB hitboxes matching actual character MDL mesh width
+        m.hitboxes = {
+            {0, formats::kHitGroupHead,     {-5.6f,  -5.6f,  20.5f}, { 5.6f,   5.6f, 33.5f}},
+            {0, formats::kHitGroupChest,    {-6.8f,  -9.2f,   4.0f}, { 6.8f,   9.2f, 20.5f}},
+            {0, formats::kHitGroupStomach,  {-6.2f,  -8.2f, -10.0f}, { 6.2f,   8.2f,  4.0f}},
+            {0, formats::kHitGroupLeftArm,  {-5.2f,   9.2f,   0.0f}, { 6.5f,  14.2f, 19.5f}},
+            {0, formats::kHitGroupRightArm, {-5.2f, -14.2f,   0.0f}, { 6.5f,  -9.2f, 19.5f}},
+            {0, formats::kHitGroupLeftLeg,  {-6.5f,   0.5f, -36.0f}, { 6.5f,   8.2f,-10.0f}},
+            {0, formats::kHitGroupRightLeg, {-6.5f,  -8.2f, -36.0f}, { 6.5f,  -0.5f,-10.0f}}
+        };
+        return m;
+    }();
+    static const formats::Mdl10Model kStandReloadRig = [] {
+        formats::Mdl10Model m{};
+        formats::MdlBone root{};
+        root.name = "Bip01";
+        root.parent = -1;
+        m.bones.push_back(root);
+        // Reloading hunched upper-body pose: head pitches forward (+X) & down (-Z), forearms tuck forward
+        m.hitboxes = {
+            {0, formats::kHitGroupHead,     {-1.8f,  -5.6f,  18.0f}, { 9.4f,   5.6f, 31.0f}},
+            {0, formats::kHitGroupChest,    {-5.8f,  -9.2f,   3.5f}, { 7.8f,   9.2f, 19.5f}},
+            {0, formats::kHitGroupStomach,  {-6.2f,  -8.2f, -10.0f}, { 6.2f,   8.2f,  3.5f}},
+            {0, formats::kHitGroupLeftArm,  { 1.0f,   4.0f,   2.0f}, {13.5f,  12.0f, 16.5f}},
+            {0, formats::kHitGroupRightArm, { 1.0f, -12.0f,   2.0f}, {13.5f,  -4.0f, 16.5f}},
+            {0, formats::kHitGroupLeftLeg,  {-6.5f,   0.5f, -36.0f}, { 6.5f,   8.2f,-10.0f}},
+            {0, formats::kHitGroupRightLeg, {-6.5f,  -8.2f, -36.0f}, { 6.5f,  -0.5f,-10.0f}}
+        };
+        return m;
+    }();
+    static const formats::Mdl10Model kCrouchRig = [] {
+        formats::Mdl10Model m{};
+        formats::MdlBone root{};
+        root.name = "Bip01";
+        root.parent = -1;
+        m.bones.push_back(root);
+        // Tightened crouched Hull-3 OBB hitboxes relative to canonical feet+36u origin (feet = -36, head = -11..+2)
+        m.hitboxes = {
+            {0, formats::kHitGroupHead,     {-5.0f,  -5.6f, -11.0f}, { 6.2f,   5.6f,   2.0f}},
+            {0, formats::kHitGroupChest,    {-6.8f,  -9.2f, -21.0f}, { 6.8f,   9.2f, -11.0f}},
+            {0, formats::kHitGroupStomach,  {-6.2f,  -8.2f, -27.5f}, { 6.2f,   8.2f, -21.0f}},
+            {0, formats::kHitGroupLeftArm,  {-4.8f,   9.2f, -22.0f}, { 6.8f,  14.2f, -11.5f}},
+            {0, formats::kHitGroupRightArm, {-4.8f, -14.2f, -22.0f}, { 6.8f,  -9.2f, -11.5f}},
+            {0, formats::kHitGroupLeftLeg,  {-7.5f,   0.5f, -36.0f}, { 7.5f,   8.5f, -27.5f}},
+            {0, formats::kHitGroupRightLeg, {-7.5f,  -8.5f, -36.0f}, { 7.5f,  -0.5f, -27.5f}}
+        };
+        return m;
+    }();
+    static const formats::Mdl10Model kCrouchReloadRig = [] {
+        formats::Mdl10Model m{};
+        formats::MdlBone root{};
+        root.name = "Bip01";
+        root.parent = -1;
+        m.bones.push_back(root);
+        m.hitboxes = {
+            {0, formats::kHitGroupHead,     {-1.5f,  -5.6f, -13.5f}, { 9.7f,   5.6f,  -0.5f}},
+            {0, formats::kHitGroupChest,    {-5.8f,  -9.2f, -21.5f}, { 7.8f,   9.2f, -12.0f}},
+            {0, formats::kHitGroupStomach,  {-6.2f,  -8.2f, -27.5f}, { 6.2f,   8.2f, -21.5f}},
+            {0, formats::kHitGroupLeftArm,  { 1.0f,   4.0f, -21.0f}, {13.5f,  12.0f, -12.5f}},
+            {0, formats::kHitGroupRightArm, { 1.0f, -12.0f, -21.0f}, {13.5f,  -4.0f, -12.5f}},
+            {0, formats::kHitGroupLeftLeg,  {-7.5f,   0.5f, -36.0f}, { 7.5f,   8.5f, -27.5f}},
+            {0, formats::kHitGroupRightLeg, {-7.5f,  -8.5f, -36.0f}, { 7.5f,  -0.5f, -27.5f}}
+        };
+        return m;
+    }();
+    if (crouched) {
+        return hunched ? kCrouchReloadRig : kCrouchRig;
+    }
+    return hunched ? kStandReloadRig : kStandRig;
+}
+
 } // namespace gsr::world::cs_detail

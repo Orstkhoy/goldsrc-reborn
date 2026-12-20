@@ -331,10 +331,41 @@ void Engine::apply_cs_match_events(const world::CsMatchEvents& ev) {
     for (const auto& use_pos_g : ev.bot_use_positions_g) {
         (void)world_sim_.trigger_nearby_use(use_pos_g, 112.0f);
     }
+    for (const auto& ch : ev.bot_charger_drains) {
+        (void)world_sim_.drain_charger(ch.entity_id, ch.units);
+    }
+    if (cs_match_.is_deathmatch_mode()) {
+        const auto raw_ch = world_sim_.export_charger_stations();
+        std::vector<world::DmChargerStation> sync_ch;
+        sync_ch.reserve(raw_ch.size());
+        for (const auto& c : raw_ch) {
+            sync_ch.push_back({c.entity_id, c.is_health, c.use_pos_g, c.center_g, c.remaining_juice});
+        }
+        cs_match_.set_dm_chargers(std::move(sync_ch));
+        const auto siren_ev = world_sim_.take_crossfire_siren_event();
+        if (siren_ev.triggered) {
+            Vec3 bunker_pos = siren_ev.button_pos_g;
+            const auto& callouts = cs_match_.sector_callouts(16u);
+            for (const auto& sc : callouts) {
+                if (sc.kind == world::SectorCalloutKind::Bunker) {
+                    bunker_pos = sc.pos_g;
+                    break;
+                }
+            }
+            cs_match_.trigger_dm_crossfire_siren(bunker_pos, siren_ev.button_pos_g, 14.0f);
+        }
+    }
     for (const auto& ray : ev.bot_breakable_rays_g) {
         const auto hit = collision_.trace_hull(ray.first, ray.second, 0u);
         if (hit.fraction < 1.0f && hit.hit_entity_id >= 0) {
             (void)world_sim_.damage_entity(hit.hit_entity_id, 35.0f);
+        }
+    }
+    for (const auto& imp : ev.bullet_impacts) {
+        spawn_bullet_decal(imp.pos_g, imp.normal_g);
+        spawn_impact_sparks(imp.pos_g, imp.normal_g, imp.is_wallbang ? 4 : 6);
+        if (imp.hit_entity_id >= 0 && imp.damage > 0.0f) {
+            (void)world_sim_.damage_entity(imp.hit_entity_id, imp.damage);
         }
     }
     if (ev.screen_shake > 0.0f) {
@@ -1055,6 +1086,10 @@ void Engine::step_sparks_and_decals(f32 dt) {
                 emit_sprite(mid_y, is_crouch ? 3.0f : 2.4f, r, g, b, 0.78f);
             }
         }
+        const Vec3 hb_cam_y = (ai_studio_open_ && ai_studio_cam_active_)
+            ? ai_studio_cam_eye_yup_
+            : (spec_cam_active_ ? spec_cam_eye_yup_ : player_.eye_position_yup());
+        append_bot_hitbox_debug_ribbons(hb_cam_y);
         device_->update_dynamic_sprites(scratch_spark_verts_);
 
         if (decals_dirty_) {

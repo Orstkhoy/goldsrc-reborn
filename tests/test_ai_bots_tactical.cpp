@@ -901,6 +901,339 @@ void test_v0103_hl1_cs_split_and_bot_traversal() {
     }
 }
 
+void test_v0105_batch1_pip_puppeteer_hitboxes() {
+    using namespace gsr;
+
+    // 1. Tightened & reload-deforming hitboxes + synced posed StudioMDL bone OBB raycast & wireframe export
+    {
+        world::CsMatchSystem match;
+        const i32 bid = match.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        expect(bid > 0, "v0.10.5 B1: Spawned Terrorist bot for hitbox & pose-freeze test");
+        match.teleport_bot(0u, {100.0f, 0.0f, 36.0f}, 0.0f);
+
+        // Off-axis ray at y = +8.5u (outside real 11.2u head width, inside old oversized 21u cube) MUST miss!
+        const auto off_ear_miss = match.raycast_hit_bot_or_hostage(
+            {0.0f, 8.5f, 62.0f}, {200.0f, 8.5f, 62.0f}, world::kCsTeamCT, false
+        );
+        expect(!off_ear_miss.hit,
+               "v0.10.5 B1: Off-ear shot (y=+8.5u) cleanly misses tightened head OBB instead of phantom-hitting 21u cube");
+
+        // Center head shot at y = 0, z = 62 (36 + 26) MUST headshot!
+        const auto center_hs = match.raycast_hit_bot_or_hostage(
+            {0.0f, 0.0f, 62.0f}, {200.0f, 0.0f, 62.0f}, world::kCsTeamCT, false
+        );
+        expect(center_hs.hit && center_hs.headshot && center_hs.target_id == bid,
+               "v0.10.5 B1: Center head raycast hits tightened kHitGroupHead");
+
+        // Trigger Reload via BotPuppeteerAction: head hunches forward (+X) & down (-Z), shifting top of head below z=68.5
+        expect(match.execute_bot_puppeteer_action(bid, world::BotPuppeteerAction::Reload),
+               "v0.10.5 B1: BotPuppeteerAction::Reload starts reload from full clip");
+        expect(match.bots()[0].anim_state == world::CsBotAnimState::Reload && match.bots()[0].reload_timer > 0.5f,
+               "v0.10.5 B1: Bot enters CsBotAnimState::Reload with active reload_timer");
+        const auto reload_top_miss = match.raycast_hit_bot_or_hostage(
+            {0.0f, 0.0f, 68.5f}, {200.0f, 0.0f, 68.5f}, world::kCsTeamCT, false
+        );
+        const auto reload_fwd_hs = match.raycast_hit_bot_or_hostage(
+            {108.0f, -20.0f, 60.0f}, {108.0f, 20.0f, 60.0f}, world::kCsTeamCT, false
+        );
+        expect(!reload_top_miss.hit && reload_fwd_hs.hit && reload_fwd_hs.headshot,
+               "v0.10.5 B1: Reloading bot head hitbox hunches forward (+8u) and down (-2.5u) instead of staying frozen");
+
+        // Sync an explicit posed 2-bone StudioMDL skeleton where bone 1 translates head +14u along +X during reload
+        formats::Mdl10Model synth_mdl{};
+        synth_mdl.bones.push_back(formats::MdlBone{"Bip01", -1, {}, {}});
+        synth_mdl.bones.push_back(formats::MdlBone{"Bip01 Head", 0, {}, {}});
+        synth_mdl.hitboxes.push_back(formats::MdlHitbox{0, formats::kHitGroupChest, {-6.0f, -8.0f, 0.0f}, {6.0f, 8.0f, 18.0f}});
+        synth_mdl.hitboxes.push_back(formats::MdlHitbox{1, formats::kHitGroupHead,  {-5.0f, -5.0f, -5.0f}, {5.0f, 5.0f, 5.0f}});
+        std::array<formats::MdlBoneMatrix, 2> posed_bones{};
+        posed_bones[0] = {{{1.0f, 0.0f, 0.0f, 0.0f},  {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 0.0f}}};
+        posed_bones[1] = {{{1.0f, 0.0f, 0.0f, 14.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 22.0f}}};
+        match.sync_bot_posed_hitbox(bid, &synth_mdl, posed_bones, -36.0f);
+
+        const auto posed_obbs = match.collect_bot_hitbox_obbs(bid);
+        expect(posed_obbs.size() == 2u && posed_obbs[1].hitgroup == formats::kHitGroupHead,
+               "v0.10.5 B1: collect_bot_hitbox_obbs exports exact posed per-bone 3D OBB corners");
+        const auto posed_hs = match.raycast_hit_bot_or_hostage(
+            {114.0f, -30.0f, 58.0f}, {114.0f, 30.0f, 58.0f}, world::kCsTeamCT, false
+        );
+        const auto unposed_back_miss = match.raycast_hit_bot_or_hostage(
+            {100.0f, -30.0f, 58.0f}, {100.0f, 30.0f, 58.0f}, world::kCsTeamCT, false
+        );
+        expect(posed_hs.hit && posed_hs.headshot && !unposed_back_miss.hit,
+               "v0.10.5 B1: raycast_hit_bot_or_hostage traces directly against posed StudioMDL bone matrices");
+
+        // 2. Pose-Preserving Freeze (bot_pose_freeze 1): preserves mid-reload state, reload_timer, anim_phase & upper_anim_time_s!
+        physics::BspCollisionWorld empty_col;
+        world::CsMatchEvents ev{};
+        match.set_bot_pose_freeze(true);
+        const auto snap_anim = match.bots()[0].anim_state;
+        const f32 snap_rld   = match.bots()[0].reload_timer;
+        const f32 snap_phase = match.bots()[0].anim_phase;
+        const f32 snap_upper = match.bots()[0].upper_anim_time_s;
+        for (int k = 0; k < 25; ++k) {
+            match.step_bots(empty_col, {0.0f, 0.0f, 36.0f}, {0.0f, 0.0f, 64.0f}, world::kCsTeamCT, true, false, 0.02f, ev);
+        }
+        expect(match.bots()[0].anim_state == snap_anim &&
+               std::abs(match.bots()[0].reload_timer - snap_rld) < 1e-6f &&
+               std::abs(match.bots()[0].anim_phase - snap_phase) < 1e-6f &&
+               std::abs(match.bots()[0].upper_anim_time_s - snap_upper) < 1e-6f,
+               "v0.10.5 B1: bot_pose_freeze preserves exact mid-reload anim_state, reload_timer, anim_phase & upper_anim_time_s");
+        match.set_bot_pose_freeze(false);
+    }
+
+    // 3. Crouched Player Aim-Overshoot Fix + bot_freeze Torso Pitch Update
+    {
+        const auto bsp_bytes = formats::generate_testchamber_bsp30();
+        physics::BspCollisionWorld col;
+        expect(col.load_from_bsp30(bsp_bytes).ok(), "v0.10.5 B1: Build testchamber collision for crouched aim test");
+
+        world::CsMatchSystem match;
+        match.set_bot_difficulty(3); // Expert
+        const i32 bid = match.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        expect(bid > 0, "v0.10.5 B1: Added Expert bot");
+        match.teleport_bot(0u, {0.0f, 0.0f, 36.0f}, 0.0f);
+
+        // Human player is CROUCHED 140u directly ahead (+X): PlayerMove crouched origin.z = 18u (feet=0, head center=31u)
+        match.set_player_telemetry(true, {0.0f, 0.0f, 0.0f}, 100.0f, 0.0f);
+        match.set_bot_freeze(true);
+        world::CsMatchEvents ev{};
+        for (int step = 0; step < 45; ++step) {
+            match.step_bots(col, {140.0f, 0.0f, 18.0f}, {140.0f, 0.0f, 30.0f}, world::kCsTeamCT, true, false, 0.02f, ev);
+        }
+        const f32 motor_pitch_deg = match.bots()[0].ai_agent.motor().pitch_deg();
+        // Bot eye is at z=64u, crouched player head is at z=31u (dz = -33u over 140u -> ~+13.3 deg downward pitch in GoldSrc!)
+        expect(motor_pitch_deg > 9.0f && motor_pitch_deg < 18.5f,
+               "v0.10.5 B1: Standing bot aims accurately DOWN (+13.3 deg GoldSrc pitch) at crouched player's head instead of overshooting");
+        expect(match.bots()[0].aim_pitch_rad < -0.14f,
+               "v0.10.5 B1: bot_freeze updates bot.aim_pitch_rad so torso pitches down toward crouched target");
+    }
+
+    // 4. Full Engine Live PiP Bot Camera (bot_pip 1/2), 1st-Person Self-Culling, Local Human Self-Model, Wireframe Hitboxes & Puppeteer CLI/FFI
+    {
+        runtime::Engine engine;
+        runtime::EngineConfig cfg{};
+        cfg.app_name = "GSR Batch1 PiP & Puppeteer Test";
+        cfg.game_dir = "valve";
+        cfg.load_default_testchamber = true;
+        cfg.graphics_backend = rhi::BackendType::Null;
+        cfg.enable_gpu_validation = false;
+        cfg.enable_audio = false;
+        expect(static_cast<bool>(engine.initialize(cfg)), "v0.10.5 B1: Initialize headless Null RHI Engine");
+
+        expect(engine.execute_command("bot_quota 1"), "v0.10.5 B1: Spawn 1 DM bot via bot_quota 1");
+        physics::MoveCommand mcmd{};
+        for (int i = 0; i < 4; ++i) {
+            engine.step_player(mcmd, 0.05f);
+        }
+        expect(engine.cs_match().bots().size() == 1u, "v0.10.5 B1: 1 active bot present");
+
+        // Place bot directly in front of player and make bot look directly at player (`bot_bring` + `bot_cmd look_me`)
+        expect(engine.execute_command("bot_bring"), "v0.10.5 B1: bot_bring teleports bot in front of player");
+        expect(engine.execute_command("bot_cmd look_me"), "v0.10.5 B1: bot_cmd look_me aims bot at player's eyes");
+
+        // Case A: bot_pip 0 (normal 1st-person play) -> 1 dynamic batch (the bot in kViewMaskMain; local player hidden in kViewMaskMain)
+        rhi::FrameInput fi{};
+        fi.time_seconds = 0.50f;
+        expect(engine.render_frame(fi), "v0.10.5 B1: render_frame with bot_pip 0");
+        const u32 dyn_pip0 = engine.gpu_device()->last_frame_stats().dyn_batches;
+        expect(dyn_pip0 == 1u, "v0.10.5 B1: bot_pip 0 renders bot in main view and hides local player in 1st-person main view");
+
+        // Case B: bot_pip 1 (live 1st-person Bot Eye PiP while playing!)
+        // Main pass draws bot (1 batch, local player hidden); PiP pass self-culls watched bot (0 batches) and draws local player 3D body (1 batch) -> total 2!
+        expect(engine.execute_command("bot_pip 1"), "v0.10.5 B1: Enable live 1st-person Bot Eye PiP");
+        expect(engine.render_frame(fi), "v0.10.5 B1: render_frame with bot_pip 1");
+        const u32 dyn_pip1 = engine.gpu_device()->last_frame_stats().dyn_batches;
+        expect(dyn_pip1 == 2u,
+               "v0.10.5 B1: bot_pip 1 culls watched bot in its own 1st-person PiP view while rendering local player's 3D model in PiP!");
+
+        // Case C: bot_pip 2 (live 3rd-person Bot Chase PiP) -> Main draws bot (1), PiP draws bot + local player (2) -> total 3!
+        expect(engine.execute_command("bot_pip 2"), "v0.10.5 B1: Enable live 3rd-person Bot Chase PiP");
+        expect(engine.render_frame(fi), "v0.10.5 B1: render_frame with bot_pip 2");
+        const u32 dyn_pip2 = engine.gpu_device()->last_frame_stats().dyn_batches;
+        expect(dyn_pip2 == 3u,
+               "v0.10.5 B1: bot_pip 2 renders both watched bot and local player 3D model in 3rd-person Chase PiP");
+
+        // Case D: Full-screen BotFirstPerson pitch sign check when player crouches in front of bot
+        mcmd.crouch = true;
+        for (int i = 0; i < 20; ++i) {
+            engine.step_player(mcmd, 0.02f);
+        }
+        expect(engine.execute_command("bot_cmd look_me"), "v0.10.5 B1: Bot aims down at crouched local player");
+        GsrAiStudioCommand cam_cmd{};
+        cam_cmd.magic = GSR_AI_STUDIO_CMD_MAGIC;
+        cam_cmd.kind = GSR_AI_CMD_SET_CAM_MODE;
+        cam_cmd.int_arg = 1; // BotFirstPerson
+        engine.apply_ai_studio_command(cam_cmd);
+        engine.step_player(mcmd, 0.02f);
+        expect(engine.render_frame(fi), "v0.10.5 B1: render_frame in full-screen BotFirstPerson");
+        // In full-screen BotFirstPerson + bot_pip 2:
+        // Main pass self-culls watched bot (0) and renders local player (1); PiP Chase renders bot + local player (2) -> total 3!
+        expect(engine.gpu_device()->last_frame_stats().dyn_batches == 3u,
+               "v0.10.5 B1: Full-screen BotFirstPerson self-culls bot's own head mesh and renders local player's 3D crouched model");
+
+        // Case E: Puppeteer commands (crouch, reload, weapon, pose freeze, 3D hitbox wireframe) & FFI snapshot parity
+        expect(engine.execute_command("bot_cmd weapon shotgun"), "v0.10.5 B1: bot_cmd weapon shotgun equips Shotgun");
+        expect(engine.cs_match().bots()[0].weapon_classname == "weapon_shotgun",
+               "v0.10.5 B1: Bot equipped weapon_shotgun via bot_cmd");
+        expect(engine.execute_command("bot_cmd crouch"), "v0.10.5 B1: bot_cmd crouch locks crouch stance");
+        expect(engine.cs_match().bots()[0].crouching && engine.cs_match().bots()[0].forced_crouch_active,
+               "v0.10.5 B1: Bot locked into crouch stance");
+        expect(engine.execute_command("bot_cmd reload"), "v0.10.5 B1: bot_cmd reload triggers reload animation");
+        expect(engine.execute_command("bot_debug_hitboxes 1"), "v0.10.5 B1: Enable 3D OBB wireframe hitboxes");
+
+        GsrAiStudioCommand pose_cmd{};
+        pose_cmd.magic = GSR_AI_STUDIO_CMD_MAGIC;
+        pose_cmd.kind = GSR_AI_CMD_SET_POSE_FROZEN;
+        pose_cmd.flag_val = 1u;
+        pose_cmd.int_arg = -1;
+        engine.apply_ai_studio_command(pose_cmd);
+        engine.step_player(mcmd, 0.02f);
+        expect(engine.render_frame(fi), "v0.10.5 B1: render_frame with 3D wireframe hitboxes + pose freeze active");
+
+        GsrAiStudioSnapshot snap{};
+        engine.read_cached_ai_studio_snapshot(snap);
+        expect(snap.pip_mode == 2u && snap.pose_frozen == 1u && snap.show_hitboxes == 1u,
+               "v0.10.5 B1: GsrAiStudioSnapshot exports pip_mode, pose_frozen & show_hitboxes over C-ABI FFI");
+
+        engine.shutdown();
+    }
+}
+
+void test_v0105_batch2_ballistics_stealth_brain() {
+    using namespace gsr;
+    // (a) Jiggle-peek behind solid wall: 0 behind-wall hits & emits BotBulletImpact wall decal event (c1)
+    {
+        physics::BspCollisionWorld col;
+        std::vector<physics::DynamicSolidBox> boxes;
+        physics::DynamicSolidBox wall{};
+        wall.entity_id = 42;
+        wall.mins_goldsrc = {64.0f, -120.0f, -64.0f};
+        wall.maxs_goldsrc = {140.0f, 120.0f, 128.0f}; // Thick 76u wall (blocks even AWP 48u wallbang)
+        boxes.push_back(wall);
+        col.set_dynamic_solids(std::move(boxes));
+
+        world::CsMatchSystem match;
+        match.set_deathmatch_mode(false);
+        const i32 t_id = match.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        expect(t_id > 0, "v0.10.5 B2 (c1): spawned T shooter bot");
+        match.teleport_bot(0u, {0.0f, 0.0f, 36.0f}, 0.0f);
+        expect(match.equip_bot_weapon(t_id, "weapon_ak47"), "v0.10.5 B2 (c1): equipped AK-47");
+        (void)match.execute_bot_puppeteer_action(t_id, world::BotPuppeteerAction::Shoot, {}, &col, nullptr);
+
+        world::CsMatchEvents ev{};
+        match.step_bots(col, {240.0f, 0.0f, 36.0f}, {240.0f, 0.0f, 64.0f}, world::kCsTeamCT, true, false, 0.016f, ev);
+        expect(!ev.player_damaged && ev.player_damage == 0.0f,
+               "v0.10.5 B2 (c1): thick solid wall blocks behind-wall player damage");
+        expect(!ev.bullet_impacts.empty(),
+               "v0.10.5 B2 (c1): wall-blocked shot emits BotBulletImpact decal event");
+        expect(ev.bullet_impacts[0].hit_entity_id == 42 && !ev.bullet_impacts[0].is_wallbang,
+               "v0.10.5 B2 (c1): impact records hit entity id and non-wallbang flag");
+        const auto drained = match.consume_bot_bullet_impacts();
+        expect(!drained.empty(),
+               "v0.10.5 B2 (c1): consume_bot_bullet_impacts drains queued world impact events");
+    }
+
+    // (b) Intermediate teammate blocks bullets & takes mp_friendlyfire damage (c3)
+    {
+        physics::BspCollisionWorld col;
+        world::CsMatchSystem match;
+        match.set_deathmatch_mode(false);
+        match.set_friendly_fire(true);
+        const i32 shooter_id = match.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        const i32 mate_id = match.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        expect(shooter_id > 0 && mate_id > 0, "v0.10.5 B2 (c3): spawned T shooter and T blocker");
+        match.teleport_bot(0u, {0.0f, 0.0f, 36.0f}, 0.0f);
+        match.teleport_bot(1u, {100.0f, 0.0f, 36.0f}, 0.0f);
+        expect(match.equip_bot_weapon(shooter_id, "weapon_awp"), "v0.10.5 B2 (c3): equipped AWP");
+        const f32 mate_hp_before = match.bots()[1].health;
+        (void)match.execute_bot_puppeteer_action(shooter_id, world::BotPuppeteerAction::Shoot, {}, &col, nullptr);
+
+        world::CsMatchEvents ev{};
+        match.step_bots(col, {260.0f, 0.0f, 36.0f}, {260.0f, 0.0f, 64.0f}, world::kCsTeamCT, true, false, 0.016f, ev);
+        expect(!ev.player_damaged && ev.player_damage == 0.0f,
+               "v0.10.5 B2 (c3): intermediate teammate stops shot from hitting player behind them");
+        expect(!match.bots()[1].alive || match.bots()[1].health < mate_hp_before,
+               "v0.10.5 B2 (c3): intermediate teammate takes mp_friendlyfire damage");
+    }
+
+    // (c) Sprinting human velocity LKP extrapolates past a corner (c5)
+    {
+        ai::ThreatMemory tm{};
+        tm.entity_id = 0;
+        tm.last_known_pos_g = {100.0f, 0.0f, 36.0f};
+        tm.last_known_vel_g = {250.0f, 0.0f, 0.0f};
+        tm.last_seen_time_s = 1.0f;
+        const Vec3 extrap = ai::PerceptionSystem::extrapolate_lkp(tm, 1.5f);
+        expect(extrap.x > 180.0f,
+               "v0.10.5 B2 (c5): sprinting human LKP extrapolates forward along velocity_g");
+    }
+
+    // (d) Dark light_level slows visual acquisition vs muzzle flash revealing immediately
+    {
+        struct ClearWorld final : ai::IAIWorldView {
+            f32 t = 0.0f;
+            f32 time_seconds() const noexcept override { return t; }
+            ai::RayTraceResult trace_line(Vec3, Vec3 end_g, i32) const noexcept override {
+                ai::RayTraceResult r{};
+                r.end_pos_g = end_g;
+                return r;
+            }
+            ai::RayTraceResult trace_hull(Vec3, Vec3 end_g, bool) const noexcept override {
+                ai::RayTraceResult r{};
+                r.end_pos_g = end_g;
+                return r;
+            }
+            i32 count_walls_between(Vec3, Vec3) const noexcept override { return 0; }
+            f32 sample_light_level(Vec3) const noexcept override { return 0.5f; }
+            std::span<const ai::SmokeVolume> smoke_volumes() const noexcept override { return {}; }
+            std::span<const ai::HazardVolume> hazard_volumes() const noexcept override { return {}; }
+        };
+
+        ClearWorld w;
+        ai::BotPersonality p = ai::generate_personality(ai::BotDifficulty::Normal, 123u);
+        ai::PerceptionSystem perc_dark, perc_flash;
+        ai::BotTargetView cand{};
+        cand.entity_id = 0;
+        cand.team = world::kCsTeamCT;
+        cand.alive = true;
+        cand.origin_g = {800.0f, 420.0f, 36.0f}; // Distant & peripheral
+        cand.light_level = 0.04f;
+        cand.muzzle_flashing = false;
+        perc_dark.update_vision(w, p, 1, world::kCsTeamT, false, {0.0f, 0.0f, 64.0f}, 0.0f, 0.0f, {&cand, 1}, 0.12f);
+
+        cand.muzzle_flashing = true;
+        perc_flash.update_vision(w, p, 1, world::kCsTeamT, false, {0.0f, 0.0f, 64.0f}, 0.0f, 0.0f, {&cand, 1}, 0.12f);
+
+        expect(!perc_dark.threats().empty() && !perc_flash.threats().empty(),
+               "v0.10.5 B2 (light): both dark and flashing targets enter threat memory");
+        expect(perc_flash.threats()[0].awareness > perc_dark.threats()[0].awareness * 2.0f,
+               "v0.10.5 B2 (light): muzzle flash acquires far faster than dark corner target");
+    }
+
+    // (e) UtilityBrain action sync & build_bot_debug_lines(3) BRAIN output (cs5 & hl4)
+    {
+        physics::BspCollisionWorld col;
+        world::CsMatchSystem match;
+        match.set_deathmatch_mode(false);
+        const i32 bot_id = match.add_bot(world::kCsTeamCT, world::kCsTeamT, true);
+        expect(bot_id > 0, "v0.10.5 B2 (cs5): spawned CT bot");
+        world::CsMatchEvents ev{};
+        match.step_bots(col, {1000.0f, 1000.0f, 36.0f}, {1000.0f, 1000.0f, 64.0f}, world::kCsTeamT, true, false, 0.05f, ev);
+        const auto lines = match.build_bot_debug_lines(3);
+        bool found_brain = false;
+        for (const auto& l : lines) {
+            if (l.rfind("BRAIN ", 0) == 0) {
+                found_brain = true;
+                break;
+            }
+        }
+        expect(found_brain, "v0.10.5 B2 (hl4): build_bot_debug_lines(3) emits BRAIN utility lines");
+        expect(match.ai_sim_time_s() > 0.0f, "v0.10.5 B2 (hl4): ai_sim_time_s advances cleanly with step_bots");
+    }
+}
+void run_ai_bots_physics_tests();
+void run_cs_tactical_v0105_tests();
+
 void run_ai_bots_tactical_tests() {
     test_v01022_multiplayer_bot_hotfix();
     test_v01023_bot_perception_audio_and_nav();
@@ -908,4 +1241,8 @@ void run_ai_bots_tactical_tests() {
     test_v0103_bot_crouching_and_vents();
     test_v0103_ai_debug_studio();
     test_v0103_hl1_cs_split_and_bot_traversal();
+    test_v0105_batch1_pip_puppeteer_hitboxes();
+    test_v0105_batch2_ballistics_stealth_brain();
+    run_ai_bots_physics_tests();
+    run_cs_tactical_v0105_tests();
 }

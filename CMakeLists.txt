@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(goldsrc_reborn
-    VERSION 0.10.4
+    VERSION 0.10.5
     DESCRIPTION "Modern C++20 GoldSrc-compatible engine built on Vulkan for Android and Desktop"
     LANGUAGES CXX C
 )
@@ -415,10 +415,15 @@ add_library(gsr_world STATIC
     engine/world/src/cs_match.cpp
     engine/world/src/cs_match_nav.cpp
     engine/world/src/cs_match_dm.cpp
+    engine/world/src/hl1_dm_bot_weapons.cpp
     engine/world/src/cs_match_objectives.cpp
     engine/world/src/cs_match_bots.cpp
+    engine/world/src/cs_match_bot_ballistics.cpp
     engine/world/src/cs_match_bot_combat.cpp
+    engine/world/src/cs_match_tactical.cpp
     engine/world/src/cs_match_bot_locomotion.cpp
+    engine/world/src/cs_match_bot_physics.cpp
+    engine/world/src/cs_match_bot_puppeteer.cpp
 )
 target_include_directories(gsr_world PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/world/include
@@ -600,6 +605,7 @@ add_library(gsr_runtime STATIC
     engine/runtime/src/engine_render.cpp
     engine/runtime/src/engine_rt_scene.cpp
     engine/runtime/src/engine_ai_studio.cpp
+    engine/runtime/src/engine_bot_debug.cpp
     engine/runtime/src/engine_vgui_menus.cpp
     engine/runtime/src/dialog_controller.cpp
 )
@@ -720,10 +726,13 @@ if(GSR_BUILD_TESTS)
         tests/test_multiplayer_ui_v09.cpp
         tests/test_ai_bots.cpp
         tests/test_ai_bots_tactical.cpp
+        tests/test_ai_bots_physics.cpp
+        tests/test_cs_tactical_v0105.cpp
         tests/test_v0104_batch3.cpp
         tests/test_v0104_batch4.cpp
         tests/test_v0104_batch5.cpp
         tests/test_rt_foundation.cpp
+        tests/test_hl1_dm_track4.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)
     if(GSR_BUILD_DESKTOP)

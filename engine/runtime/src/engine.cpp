@@ -1022,6 +1022,7 @@ void Engine::shutdown() {
         uploaded_vm_path_.clear();
         remote_player_mdl_dirty_ = true;
     }
+    cs_match_.clear_posed_hitboxes();
     world_mdl_cache_.clear();
     explosions_.clear();
     flash_blind_timer_ = 0.0f;

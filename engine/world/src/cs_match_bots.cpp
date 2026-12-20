@@ -26,12 +26,22 @@ void CsMatchSystem::step_bots(
     bool player_alive,
     bool frozen,
     f32 dt,
-    CsMatchEvents& out_events
+    CsMatchEvents& out_events,
+    const WorldSimulation* world_sim
 ) {
+    player_team_ = player_team;
+    player_alive_ = player_alive;
+
     const f32 safe_dt = std::clamp(std::isfinite(dt) ? dt : 0.0f, 0.0f, 0.1f);
-    if (safe_dt <= 0.0f || bots_.empty()) {
+    if (safe_dt <= 0.0f) {
         return;
     }
+    step_dm_beams(safe_dt);
+    step_dm_projectiles(col, player_pos_g, player_alive, safe_dt, out_events);
+    if (bots_.empty()) {
+        return;
+    }
+    const WorldSimulation* active_world_sim = (world_sim != nullptr) ? world_sim : world_sim_;
 
     for (f32& cd : radio_cooldown_s_) {
         if (cd > 0.0f) {
@@ -68,6 +78,14 @@ void CsMatchSystem::step_bots(
                 bot.repath_pending = false;
                 bot.force_repath_pending = false;
                 bot.coalition_goal_lock_timer = 0.0f;
+                bot.water_level = 0u;
+                bot.underwater_time_s = 0.0f;
+                bot.drown_damage_timer = 0.0f;
+                bot.hazard_damage_timer = 0.0f;
+                bot.prev_fall_speed = 0.0f;
+                bot.on_ground = true;
+                bot.ground_entity_id = -1;
+                bot.base_vel_g = {};
                 bot.active_satchels = 0;
                 disarm_bot_satchels(bot.id);
                 bot.pos_g = pick_dm_spawn(bot.pos_g, bot.yaw_rad);
@@ -95,9 +113,13 @@ void CsMatchSystem::step_bots(
         dm_item_tracker_.sync_from_pickups(dm_pickups_, ai_sim_time_s_);
     }
 
+    if (settings_.bot_pose_freeze) {
+        return;
+    }
+
     if (frozen || settings_.bot_stop) {
         for (auto& bot : bots_) {
-            if (bot.alive) {
+            if (bot.alive && !bot.pose_frozen) {
                 bot.vel_g = {};
                 bot.anim_state = CsBotAnimState::Idle;
             }
@@ -121,9 +143,19 @@ void CsMatchSystem::step_bots(
         pv.entity_id = 0; // Human player sentinel
         pv.team = player_team;
         pv.alive = player_alive;
-        pv.origin_g = player_pos_g;
-        pv.health = player_alive ? 100.0f : 0.0f;
-        pv.weapon_threat = 1.25f;
+        pv.crouched = player_crouched_;
+        // Normalize crouched PlayerMove Hull-3 center (feet+18u) to canonical CsBot reference (feet+36u)
+        pv.origin_g = {
+            player_pos_g.x,
+            player_pos_g.y,
+            player_crouched_ ? (player_pos_g.z + 18.0f) : player_pos_g.z
+        };
+        pv.velocity_g = player_vel_g_;
+        pv.health = player_alive ? std::max(1.0f, player_health_) : 0.0f;
+        pv.armor = player_alive ? std::max(0.0f, player_armor_) : 0.0f;
+        pv.weapon_threat = std::max(0.25f, player_weapon_threat_);
+        pv.light_level = std::clamp(player_light_level_, 0.0f, 1.0f);
+        pv.muzzle_flashing = player_muzzle_flashing_;
         pv.frags = player_frags_;
         pv.kill_streak = player_kill_streak_;
         ai_targets.push_back(pv);
@@ -134,6 +166,7 @@ void CsMatchSystem::step_bots(
         bv.team = ob.team;
         bv.alive = ob.alive;
         bv.crouched = ob.crouching;
+        bv.muzzle_flashing = (ob.shoot_pose_hold_s > 0.12f);
         bv.origin_g = ob.pos_g;
         bv.velocity_g = ob.vel_g;
         bv.health = ob.health;
@@ -178,25 +211,40 @@ void CsMatchSystem::step_bots(
     prev_bounty_active_ = (active_bounty_id >= 0);
     prev_bounty_target_id_ = active_bounty_id;
 
-    // bot_freeze: freeze movement while allowing human-like spring aim tracking!
+    // bot_freeze: freeze movement while allowing human-like spring aim tracking (yaw + torso pitch)!
     if (settings_.bot_freeze) {
         for (auto& bot : bots_) {
-            if (!bot.alive) continue;
+            if (!bot.alive || bot.pose_frozen) continue;
             bot.vel_g = {};
-            bot.anim_state = CsBotAnimState::Idle;
-            const Vec3 eye{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z + kEyeHeightOffset};
+            if (bot.forced_crouch_active) {
+                bot.crouching = bot.forced_crouch_value;
+            }
+            if (bot.reload_timer <= 0.0f && bot.shoot_pose_hold_s <= 0.0f) {
+                bot.anim_state = bot.crouching ? CsBotAnimState::Crouch : CsBotAnimState::Idle;
+            }
+            const f32 eye_off = bot.crouching ? 12.0f : kEyeHeightOffset;
+            const Vec3 eye{bot.pos_g.x, bot.pos_g.y, bot.pos_g.z + eye_off};
             bot.ai_agent.perception().update_vision(
                 ai_world, bot.ai_agent.personality(), bot.id, bot.team, deathmatch_ffa_,
                 eye, bot.ai_agent.motor().yaw_deg(), bot.ai_agent.motor().pitch_deg(),
                 ai_targets, safe_dt, active_bounty_id, coalition_truce
             );
             if (const auto* tm = bot.ai_agent.perception().select_primary_target(ai_sim_time_s_)) {
+                bool tm_crouched = false;
+                for (const auto& tv : ai_targets) {
+                    if (tv.entity_id == tm->entity_id) {
+                        tm_crouched = tv.crouched;
+                        break;
+                    }
+                }
+                const f32 aim_z = tm_crouched ? -5.0f : 22.0f;
                 bot.ai_agent.motor().step_aim(
                     bot.ai_agent.personality(), eye,
-                    {tm->last_known_pos_g.x, tm->last_known_pos_g.y, tm->last_known_pos_g.z + 14.0f},
+                    {tm->last_known_pos_g.x, tm->last_known_pos_g.y, tm->last_known_pos_g.z + aim_z},
                     0.0f, 0.0f, safe_dt, bot.ai_agent.rng_state()
                 );
                 bot.yaw_rad = bot.ai_agent.motor().yaw_deg() * (math::kPi / 180.0f);
+                bot.aim_pitch_rad = std::clamp(-bot.ai_agent.motor().pitch_deg() * (math::kPi / 180.0f), -0.7854f, 0.7854f);
             }
         }
         return;
@@ -224,7 +272,7 @@ void CsMatchSystem::step_bots(
     const std::size_t diff_idx = static_cast<std::size_t>(std::clamp(settings_.bot_difficulty, 0, 3));
     const f32 reaction_base = kReactionTimes[diff_idx];
     const f32 base_acc = kBaseAccuracy[diff_idx];
-    const f32 hs_rate = kHeadshotRate[diff_idx];
+    (void)kHeadshotRate;
     const f32 rof_scale = kFireRateScale[diff_idx];
     const f32 crouch_chance = kCrouchChance[diff_idx];
 
@@ -236,9 +284,9 @@ void CsMatchSystem::step_bots(
     in_step_bots_ = true;
     path_solves_this_tick_ = 0u;
 
-    // Drain up to 3 deferred A* path solves round-robin before stepping movement (Top-10 Opt #3)
+    // Drain up to 8 deferred A* path solves round-robin before stepping movement
     if (!bots_.empty()) {
-        for (std::size_t k = 0; k < bots_.size() && path_solves_this_tick_ < 3u; ++k) {
+        for (std::size_t k = 0; k < bots_.size() && path_solves_this_tick_ < 8u; ++k) {
             const std::size_t rri = (path_solve_rr_cursor_ + k) % bots_.size();
             if (bots_[rri].alive && bots_[rri].repath_pending) {
                 ++path_solves_this_tick_;
@@ -250,8 +298,18 @@ void CsMatchSystem::step_bots(
 
     for (std::size_t i = 0; i < bots_.size(); ++i) {
         CsBot& bot = bots_[i];
-        if (!bot.alive) {
+        if (!bot.alive || bot.pose_frozen) {
             continue;
+        }
+        if (bot.puppeteer_hold_timer > 0.0f) {
+            bot.puppeteer_hold_timer = std::max(0.0f, bot.puppeteer_hold_timer - safe_dt);
+        }
+        if (bot.forced_crouch_active) {
+            bot.crouching = bot.forced_crouch_value;
+        }
+        if (bot.puppeteer_use_once) {
+            bot.puppeteer_use_once = false;
+            out_events.bot_use_positions_g.push_back(bot.pos_g);
         }
 
         const auto wstats = weapon_stats_for(bot.weapon_classname);
@@ -311,8 +369,19 @@ void CsMatchSystem::step_bots(
                         bot.clip = std::max(0, bot.clip) + take;
                         slot.clip = bot.clip;
                     }
+                } else if (is_cs_shotgun_classname(bot.weapon_classname)) {
+                    if (bot.clip < target_clip && bot.reserve_ammo > 0) {
+                        bot.clip += 1;
+                        bot.reserve_ammo -= 1;
+                        if (bot.clip < target_clip && bot.reserve_ammo > 0) {
+                            bot.reload_timer = cs_weapon_reload_duration(bot.weapon_classname);
+                        }
+                    }
                 } else {
-                    bot.clip = target_clip;
+                    const i32 need = std::max(0, target_clip - std::max(0, bot.clip));
+                    const i32 take = std::min(need, std::max(0, bot.reserve_ammo));
+                    bot.reserve_ammo -= take;
+                    bot.clip = std::max(0, bot.clip) + take;
                 }
             }
         }
@@ -592,12 +661,21 @@ void CsMatchSystem::step_bots(
             }
         }
 
+        bot.shield_closed = bot.has_shield && (bot.reload_timer <= 0.0f) && (bot.fire_cooldown <= 0.0f);
+
         const bool nearby_threat = has_enemy && (best_enemy_dist < 420.0f);
         if (step_bot_plant(bot, col, nearby_threat, safe_dt, out_events)) {
             busy_with_objective = true;
         }
-        if (step_bot_defuse(bot, nearby_threat, safe_dt, out_events)) {
+        if (step_bot_defuse(bot, nearby_threat, safe_dt, out_events, &col)) {
             busy_with_objective = true;
+        }
+        if (!busy_with_objective && !deathmatch_ffa_) {
+            Vec3 scavenge_goal{};
+            if (try_bot_scavenge_dropped_rifle(bot, &col, out_events, scavenge_goal) &&
+                vec_dist_xy(bot.goal_g, scavenge_goal) > 24.0f) {
+                assign_bot_goal(bot, scavenge_goal);
+            }
         }
 
         // CT bot tagging nearby unrescued hostage
@@ -624,13 +702,25 @@ void CsMatchSystem::step_bots(
         if (has_enemy) {
             const i32 target_id = enemy_is_player ? 0 : enemy_bot_id;
             ai_squads_[sq_slot].report_threat(bot.id, target_id, enemy_pos, {}, ai_sim_time_s_, 0.25f);
-            const f32 aim_z_off = enemy_crouched ? 6.0f : 14.0f;
-            bot.ai_agent.motor().push_target_sample(
-                {enemy_pos.x, enemy_pos.y, enemy_pos.z + aim_z_off}, ai_sim_time_s_, target_id
-            );
+            const f32 aim_z_off = enemy_crouched ? -5.0f : ((diff_idx >= 2u) ? 23.0f : 16.0f);
+            const Vec3 enemy_vel = enemy_is_player
+                ? player_vel_g_
+                : ((enemy_bot_id >= 0 && find_bot(enemy_bot_id) != nullptr) ? find_bot(enemy_bot_id)->vel_g : Vec3{});
+            ai::LeadAimRequest lead_req{};
+            lead_req.shooter_eye_g = bot_eye;
+            lead_req.target_pos_g = {enemy_pos.x, enemy_pos.y, enemy_pos.z + aim_z_off};
+            lead_req.target_vel_g = enemy_vel;
+            if (bot.weapon_classname == "weapon_rpg") {
+                lead_req.projectile_speed = 1200.0f;
+                lead_req.blast_radius = 220.0f;
+            } else if (bot.weapon_classname == "weapon_crossbow") {
+                lead_req.projectile_speed = 2000.0f;
+                lead_req.gravity = 120.0f;
+            }
+            const Vec3 lead_pt = ai::HumanMotor::compute_lead_aim(lead_req, &ai_world, bot.id).aim_point_g;
+            bot.ai_agent.motor().push_target_sample(lead_pt, ai_sim_time_s_, target_id);
             const Vec3 lagged = bot.ai_agent.motor().sample_lagged_target(
-                ai_sim_time_s_, bot.ai_agent.personality().tracking_lag_s,
-                {enemy_pos.x, enemy_pos.y, enemy_pos.z + aim_z_off}
+                ai_sim_time_s_, bot.ai_agent.personality().tracking_lag_s, lead_pt
             );
             bot.ai_agent.motor().step_aim(
                 bot.ai_agent.personality(), bot_eye, lagged,
@@ -767,8 +857,30 @@ void CsMatchSystem::step_bots(
                                     return;
                                 }
                             }
+                        } else if (bot.reserve_ammo <= 0) {
+                            if (is_primary_classname(bot.weapon_classname) &&
+                                (bot.secondary_clip > 0 || bot.secondary_reserve > 0)) {
+                                const auto sst = weapon_stats_for(bot.secondary_classname);
+                                bot.weapon_classname = sst.classname;
+                                bot.weapon_name = sst.display_name;
+                                bot.weapon_worldmodel = sst.worldmodel;
+                                bot.max_clip = static_cast<i32>(sst.clip_size);
+                                bot.clip = bot.secondary_clip;
+                                bot.reserve_ammo = bot.secondary_reserve;
+                                return;
+                            }
+                            const auto kst = weapon_stats_for("weapon_knife");
+                            bot.weapon_classname = kst.classname;
+                            bot.weapon_name = kst.display_name;
+                            bot.weapon_worldmodel = kst.worldmodel;
+                            bot.clip = 0;
+                            bot.max_clip = 0;
+                            bot.reserve_ammo = 0;
+                            return;
                         }
-                        bot.reload_timer = kBotReloadDurationS;
+                        bot.reload_timer = deathmatch_ffa_
+                            ? kBotReloadDurationS
+                            : cs_weapon_reload_duration(bot.weapon_classname);
                         bot.upper_anim_time_s = 0.0f;
                         bot.shoot_pose_hold_s = 0.0f;
                         bot.anim_state = CsBotAnimState::Reload;
@@ -831,8 +943,10 @@ void CsMatchSystem::step_bots(
                                 if (clear) {
                                     if (deathmatch_ffa_) {
                                         bot.mp5_grenades = std::max(0, bot.mp5_grenades - 1);
+                                        spawn_dm_projectile(DmProjectileKind::M203Grenade, bot_eye, throw_dir, bot.id, bot.team, bot.name, &col);
+                                    } else {
+                                        throw_grenade(CsGrenade::Kind::HE, bot_eye, throw_dir, bot.team, bot.id, &col);
                                     }
-                                    throw_grenade(CsGrenade::Kind::HE, bot_eye, throw_dir, bot.team, bot.id, &col);
                                     bot.alt_fire_cooldown = 6.5f;
                                     bot.fire_cooldown = 0.75f;
                                     fired_this_tick = true;
@@ -897,31 +1011,41 @@ void CsMatchSystem::step_bots(
                             }
                         }
 
-                        const f32 dist_factor = std::clamp(1.0f - (best_enemy_dist / (cur_wstats.max_range * 1.15f)), 0.15f, 1.0f);
-                        const f32 crouch_bonus = bot.crouching ? 1.18f : 1.0f;
-                        const f32 hit_prob = std::clamp(base_acc * dist_factor * crouch_bonus * alt_acc_scale, 0.06f, 0.94f);
-                        if (rand_unit() < hit_prob) {
-                            const bool is_hs = (rand_unit() < hs_rate);
-                            const f32 raw_dmg = cur_wstats.damage * alt_dmg_scale * (is_hs ? 2.5f : 1.0f);
-                            if (enemy_is_player) {
-                                out_events.player_damaged = true;
-                                out_events.player_damage += raw_dmg;
-                                out_events.player_armor_penetration = cur_wstats.armor_pen;
-                                out_events.last_damage_source_g = bot.pos_g;
-                                out_events.player_attacker_bot_id = bot.id;
-                                out_events.player_attacker_team = bot.team;
-                                out_events.player_attacker_headshot = is_hs;
-                                out_events.player_attacker_name = bot.name;
-                                out_events.player_attacker_weapon = cur_wstats.display_name;
-                                out_events.player_attacker_weapon_classname = bot.weapon_classname;
-                            } else if (enemy_bot_id >= 0) {
-                                if (damage_bot(enemy_bot_id, raw_dmg, is_hs, bot.name, cur_wstats.display_name, out_events, cur_wstats.armor_pen, bot.team, &col, bot.weapon_classname, bot.id, bot.pos_g)) {
-                                    bot.kills += 1;
-                                    bot.kill_streak += 1;
-                                    ai::adjust_morale(bot.ai_agent.personality(), 1);
-                                    bot.money = std::min(16000, bot.money + 300);
-                                }
+                        // HL1 DM physical projectiles: no frame-0 instant hitscan!
+                        const bool is_hl1_proj = deathmatch_ffa_ &&
+                            (bot.weapon_classname == "weapon_rpg" ||
+                             bot.weapon_classname == "weapon_crossbow" ||
+                             bot.weapon_classname == "weapon_handgrenade");
+                        if (is_hl1_proj) {
+                            const DmProjectileKind pk = (bot.weapon_classname == "weapon_rpg")
+                                ? DmProjectileKind::RpgRocket
+                                : ((bot.weapon_classname == "weapon_crossbow")
+                                       ? DmProjectileKind::CrossbowBolt
+                                       : DmProjectileKind::HandGrenade);
+                            const Vec3 fire_dir = math::normalize(to_enemy);
+                            spawn_dm_projectile(pk, bot_eye, fire_dir, bot.id, bot.team, bot.name, &col);
+                        } else {
+                            // HL1 DM visible Gauss/Egon energy beams
+                            const bool is_gauss = deathmatch_ffa_ && (bot.weapon_classname == "weapon_gauss");
+                            const bool is_egon = deathmatch_ffa_ && (bot.weapon_classname == "weapon_egon");
+                            if (is_gauss || is_egon) {
+                                emit_dm_beam(bot_eye, to_enemy, cur_wstats.max_range, is_egon,
+                                             is_gauss && used_alt_fire, bot.id, &col, out_events);
                             }
+                            fire_bot_ballistic_shot(
+                                bot,
+                                bot_eye,
+                                cur_wstats,
+                                col,
+                                player_pos_g,
+                                player_team,
+                                player_alive,
+                                base_acc,
+                                alt_dmg_scale,
+                                alt_acc_scale,
+                                used_alt_fire,
+                                out_events
+                            );
                         }
 
                         if (bot.clip <= 0) {
@@ -999,13 +1123,52 @@ void CsMatchSystem::step_bots(
             }
             bot.utility_scores = top6;
             bot.top3_utility = {top6[0], top6[1], top6[2]};
+
+            // Sync winning UtilityBrain action into live bot tactical_intent & steering
+            if (!busy_with_objective && bot.puppeteer_hold_timer <= 0.0f && !bot.saving_weapon) {
+                if (!deathmatch_ffa_) {
+                    const auto cs_act = static_cast<ai::CsActionId>(chosen_utility_action_id);
+                    if (cs_act == ai::CsActionId::RetreatFlashed) {
+                        bot.tactical_intent = BotTacticalIntent::Retreating;
+                    } else if (cs_act == ai::CsActionId::EngageEnemy) {
+                        bot.tactical_intent = BotTacticalIntent::Engaging;
+                    } else if (cs_act == ai::CsActionId::TradeTeammate) {
+                        bot.tactical_intent = BotTacticalIntent::Trading;
+                    } else if (cs_act == ai::CsActionId::FlankEnemy) {
+                        bot.tactical_intent = BotTacticalIntent::Flanking;
+                    } else if (cs_act == ai::CsActionId::InvestigateSound) {
+                        bot.tactical_intent = BotTacticalIntent::Rotating;
+                        if (const auto* hs = bot.ai_agent.perception().strongest_recent_sound(ai_sim_time_s_, 3.0f);
+                            hs != nullptr && vec_dist_xy(bot.goal_g, hs->estimated_pos_g) > 64.0f) {
+                            bot.investigate_pos_g = hs->estimated_pos_g;
+                            bot.investigate_timer = std::max(bot.investigate_timer, 2.0f);
+                            assign_bot_goal(bot, hs->estimated_pos_g, false);
+                        }
+                    } else if (cs_act == ai::CsActionId::ObjectivePlantDefuse && bomb_.c4_planted) {
+                        bot.tactical_intent = (bot.team == kCsTeamCT) ? BotTacticalIntent::Defusing : BotTacticalIntent::Planting;
+                    }
+                } else {
+                    const auto dm_act = static_cast<ai::DmActionId>(chosen_utility_action_id);
+                    if (dm_act == ai::DmActionId::FightingRetreat) {
+                        bot.tactical_intent = BotTacticalIntent::Retreating;
+                    } else if (dm_act == ai::DmActionId::EngageTarget) {
+                        bot.tactical_intent = BotTacticalIntent::Engaging;
+                    } else if (dm_act == ai::DmActionId::HuntBountyLeader) {
+                        bot.tactical_intent = BotTacticalIntent::HuntingBounty;
+                    } else if (dm_act == ai::DmActionId::ShelterFromHazard) {
+                        bot.tactical_intent = BotTacticalIntent::BunkerRush;
+                    } else if (dm_act == ai::DmActionId::SeekHealthArmor || dm_act == ai::DmActionId::SeekPowerWeapon) {
+                        bot.tactical_intent = BotTacticalIntent::Scavenging;
+                    }
+                }
+            }
         }
 
         // 3c. CS 1.6 Save-Weapon evaluation when retake is unwinnable
         if (!deathmatch_ffa_ && bot.team == kCsTeamCT && bomb_.c4_planted && !busy_with_objective) {
             const f32 dist_to_c4 = vec_dist(bot.pos_g, bomb_.c4_pos_g);
-            const i32 alive_t = alive_t_bots();
-            const i32 alive_ct = alive_ct_bots();
+            const i32 alive_t = alive_t_members();
+            const i32 alive_ct = alive_ct_members();
             const bool valuable = is_primary_classname(bot.weapon_classname);
             if (ai::should_save_weapon(bot.team, bomb_.c4_planted, bomb_.c4_timer_s, bot.has_defuse_kit,
                                        dist_to_c4, alive_ct, alive_t, valuable, bot.ai_agent.personality())) {
@@ -1058,130 +1221,32 @@ void CsMatchSystem::step_bots(
 
         // 3e. HL1 DM: Crossfire Bunker Rush & Blast-Door Button Priority, Item Timing & Satchel Traps
         if (deathmatch_ffa_) {
-            bool inside_bunker = false;
-            for (const auto& hv : dm_hazards_) {
-                if (hv.is_shelter && point_in_aabb(bot.pos_g, hv.mins_g, hv.maxs_g)) {
-                    inside_bunker = true;
-                    break;
-                }
-            }
-            const ai::BunkerRushDirective br = dm_hazard_monitor_.evaluate_bunker_rush(
-                dm_hazards_, bot.pos_g, inside_bunker, dm_bunker_door_closed_, ai_sim_time_s_
+            step_bot_dm_tactics(
+                bot, busy_with_objective, safe_dt, has_enemy, coalition_member,
+                best_scavenge_idx, best_scavenge_score,
+                chosen_utility_action_id, ai_targets, player_pos_g, player_alive, col, out_events
             );
-            if (br.siren_active && (br.should_rush_bunker || br.should_press_button)) {
-                bot.tactical_intent = BotTacticalIntent::BunkerRush;
-                (void)ai_squads_[0].request_bark(ai::BarkEvent::BunkerRush, bot.id, -1, ai_sim_time_s_);
-                if (vec_dist_xy(bot.goal_g, br.target_pos_g) > 40.0f) {
-                    assign_bot_goal(bot, br.target_pos_g, true);
-                }
-                if (br.should_press_button && vec_dist(bot.pos_g, br.target_pos_g) <= 84.0f) {
-                    dm_bunker_door_closed_ = true;
-                    push_sound(out_events, "buttons/button3.wav", br.target_pos_g, 0.9f, true);
-                }
-            } else {
-                // Live HL1 DM scavenging: actively route to needed ground weapons, ammo, medkits & HEV batteries
-                if (!has_enemy && best_scavenge_idx >= 0 && best_scavenge_score >= 0.28f &&
-                    (!coalition_member ||
-                     (dm_weapon_tier_score(select_best_dm_weapon(bot, 450.0f)) <= 0.36f &&
-                      vec_dist(bot.pos_g, dm_pickups_[static_cast<std::size_t>(best_scavenge_idx)].origin_g) <= 450.0f)) &&
-                    (chosen_utility_action_id == static_cast<u16>(ai::DmActionId::SeekPowerWeapon) ||
-                     chosen_utility_action_id == static_cast<u16>(ai::DmActionId::SeekHealthArmor) ||
-                     dm_weapon_tier_score(select_best_dm_weapon(bot, 450.0f)) <= 0.36f)) {
-                    const auto& pk = dm_pickups_[static_cast<std::size_t>(best_scavenge_idx)];
-                    bool allow_switch = (bot.claimed_pickup_id < 0 || bot.claimed_pickup_id == pk.entity_id || bot.goal_commit_timer <= 0.0f);
-                    if (!allow_switch && bot.claimed_pickup_id >= 0) {
-                        f32 cur_claimed_sc = 0.0f;
-                        bool claimed_still_up = false;
-                        for (const auto& cpk : dm_pickups_) {
-                            if (cpk.entity_id == bot.claimed_pickup_id && cpk.available) {
-                                cur_claimed_sc = score_dm_pickup_for_bot(bot, cpk);
-                                claimed_still_up = true;
-                                break;
-                            }
-                        }
-                        allow_switch = !claimed_still_up || (best_scavenge_score > cur_claimed_sc * 1.20f + 0.06f);
-                    }
-                    if (allow_switch) {
-                        bot.claimed_pickup_id = pk.entity_id;
-                        bot.tactical_intent = BotTacticalIntent::Scavenging;
-                        if (vec_dist_xy(bot.goal_g, pk.origin_g) > 44.0f) {
-                            assign_bot_goal(bot, pk.origin_g, false);
-                            bot.goal_commit_timer = 2.0f;
-                        }
-                    }
-                } else {
-                    bot.claimed_pickup_id = -1;
-                }
-
-                // Item respawn timing: pre-position for Gauss/Gluon/RPG/100-armor (never distract active coalition sweep #42!)
-                ai::DmTrackedItem imminent{};
-                if (!has_enemy && !coalition_member && bot.claimed_pickup_id < 0 &&
-                    dm_item_tracker_.find_imminent_power_item(bot.pos_g, ai_sim_time_s_, 4.5f, imminent)) {
-                    if (vec_dist_xy(bot.goal_g, imminent.origin_g) > 56.0f) {
-                        assign_bot_goal(bot, imminent.origin_g, false);
-                    }
-                }
-
-                // weapon_satchel chokepoint trap placement & remote detonation
-                i32 nearest_choke = -1;
-                f32 choke_dist = 9999.0f;
-                if (!ai_nav_graph_.empty()) {
-                    const i32 bn = ai_nav_graph_.nearest_node(bot.pos_g, nullptr, 384.0f);
-                    if (bn >= 0 && (ai_nav_graph_.node(bn).flags & ai::NavNodeFlags::kChokepoint) != 0u) {
-                        nearest_choke = bn;
-                        choke_dist = vec_dist(bot.pos_g, ai_nav_graph_.node(bn).origin_g);
-                    }
-                }
-                const ai::DmSatchelAction sact = ai::evaluate_satchel_trap(
-                    bot.id, bot.pos_g, bot.has_satchel, bot.active_satchels, choke_dist,
-                    dm_satchel_traps_, ai_targets, ai_sim_time_s_
-                );
-                if (sact == ai::DmSatchelAction::PlaceTrap && bot.satchel_cooldown <= 0.0f) {
-                    dm_satchel_traps_.push_back({bot.id, bot.pos_g, nearest_choke, ai_sim_time_s_, true});
-                    bot.active_satchels += 1;
-                    bot.satchel_cooldown = 4.0f;
-                    push_sound(out_events, "weapons/g_bounce1.wav", bot.pos_g, 0.7f, true);
-                } else if (sact == ai::DmSatchelAction::DetonateTrap) {
-                    for (auto it = dm_satchel_traps_.begin(); it != dm_satchel_traps_.end();) {
-                        if (it->armed && it->owner_bot_id == bot.id) {
-                            const Vec3 tpos = it->pos_g;
-                            push_sound(out_events, "weapons/explode3.wav", tpos, 1.0f, true);
-                            out_events.he_explosion_positions_g.push_back(tpos);
-                            const f32 pdist = vec_dist(player_pos_g, tpos);
-                            if (player_alive && pdist < 240.0f) {
-                                out_events.player_damaged = true;
-                                out_events.player_damage += 135.0f * (1.0f - pdist / 240.0f);
-                                out_events.last_damage_source_g = tpos;
-                                out_events.player_attacker_bot_id = bot.id;
-                                out_events.player_attacker_team = bot.team;
-                                out_events.player_attacker_headshot = false;
-                                out_events.player_attacker_name = bot.name;
-                                out_events.player_attacker_weapon = "Satchel Charge";
-                                out_events.player_attacker_weapon_classname = "weapon_satchel";
-                            }
-                            for (auto& ob : bots_) {
-                                if (!ob.alive || ob.id == bot.id) continue;
-                                const f32 bdist = vec_dist(ob.pos_g, tpos);
-                                if (bdist < 240.0f) {
-                                    const f32 sdmg = 135.0f * (1.0f - bdist / 240.0f);
-                                    if (damage_bot(ob.id, sdmg, false, bot.name, "Satchel Charge", out_events, 0.75f, bot.team, &col, "weapon_satchel", bot.id, tpos)) {
-                                        bot.kills += 1;
-                                        bot.kill_streak += 1;
-                                    }
-                                }
-                            }
-                            it = dm_satchel_traps_.erase(it);
-                        } else {
-                            ++it;
-                        }
-                    }
-                    bot.active_satchels = 0;
-                    bot.satchel_cooldown = 3.0f;
-                }
-            }
         }
 
         // 4-5. Navigation, waypoint locomotion, obstacle steering & animation state
+        if (bot.puppeteer_fire_once) {
+            bot.puppeteer_fire_once = false;
+            fired_this_tick = true;
+            push_sound(out_events, resolve_bot_sound(wstats.fire_sound), bot.pos_g, 0.92f, true);
+            fire_bot_ballistic_shot(
+                bot, bot_eye, cur_wstats, col, player_pos_g, player_team, player_alive,
+                base_acc, 1.0f, 1.0f, false, out_events
+            );
+        }
+        if (bot.puppeteer_altfire_once) {
+            bot.puppeteer_altfire_once = false;
+            fired_this_tick = true;
+        }
+        step_bot_mover_carry(bot, col, active_world_sim);
+        step_bot_water_and_hazards(bot, col, active_world_sim, safe_dt, out_events);
+        if (!bot.alive) {
+            continue;
+        }
         step_bot_locomotion(
             bot, col, safe_dt, out_events, busy_with_objective,
             has_enemy, cur_wstats.is_melee, diff_idx, crouch_chance,
@@ -1189,6 +1254,8 @@ void CsMatchSystem::step_bots(
             coalition_member, bounty_just_activated, fired_this_tick
         );
     }
+
+    resolve_actor_collisions(col, player_pos_g, player_alive);
 }
 
 } // namespace gsr::world

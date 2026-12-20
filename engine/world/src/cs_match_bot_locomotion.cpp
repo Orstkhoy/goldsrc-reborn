@@ -39,11 +39,16 @@ void CsMatchSystem::step_bot_locomotion(
     if (bot.strafe_timer <= 0.0f) {
         bot.strafe_dir = -bot.strafe_dir;
         bot.strafe_timer = rand_range(0.55f, 1.35f);
-        if (has_enemy && !is_melee_weapon && diff_idx >= 1u && best_enemy_dist > 200.0f) {
+        if (bot.forced_crouch_active) {
+            bot.crouching = bot.forced_crouch_value;
+        } else if (has_enemy && !is_melee_weapon && diff_idx >= 1u && best_enemy_dist > 200.0f) {
             bot.crouching = (rand_unit() < crouch_chance);
         } else {
             bot.crouching = false;
         }
+    }
+    if (bot.forced_crouch_active) {
+        bot.crouching = bot.forced_crouch_value;
     }
 
     // Clear sound investigation once reached
@@ -58,6 +63,7 @@ void CsMatchSystem::step_bot_locomotion(
         bot.coalition_goal_lock_timer = 0.0f;
     }
     const bool can_pick_new_roam =
+        bot.puppeteer_hold_timer <= 0.0f &&
         bot.investigate_timer <= 0.0f &&
         (reached_goal || (bot.roam_timer <= 0.0f && (!coalition_member || bot.coalition_goal_lock_timer <= 0.0f)));
     if (can_pick_new_roam) {
@@ -209,6 +215,7 @@ void CsMatchSystem::step_bot_locomotion(
         } else if (bot.investigate_timer > 0.0f) {
             target_pt = bot.investigate_pos_g;
         }
+        bot.active_target_pos_g = target_pt;
 
         const Vec3 to_g = math::sub(target_pt, bot.pos_g);
         const f32 len_xy = std::sqrt(to_g.x * to_g.x + to_g.y * to_g.y);
@@ -404,19 +411,105 @@ void CsMatchSystem::step_bot_locomotion(
         }
     }
 
+    // Wire HumanMotor teammate separation, skill-gated air-strafe, and stuck watchdog
+    if (!nav_on_ladder && bot.water_level < 2u && !nav_use_crouch_hull && move_speed > 20.0f) {
+        std::array<Vec3, 16> mate_pos{};
+        std::size_t mate_count = 0u;
+        for (const auto& ob : bots_) {
+            if (!ob.alive || ob.id == bot.id || mate_count >= mate_pos.size()) continue;
+            if (!deathmatch_ffa_ && ob.team == bot.team) {
+                if (vec_dist_xy(bot.pos_g, ob.pos_g) < 96.0f) {
+                    mate_pos[mate_count++] = ob.pos_g;
+                }
+            }
+        }
+        if (mate_count > 0u) {
+            const Vec3 sep = ai::HumanMotor::compute_separation(
+                bot.pos_g,
+                std::span<const Vec3>(mate_pos.data(), mate_count),
+                bot.forced_crouch_ceiling,
+                44.0f
+            );
+            if (std::abs(sep.x) + std::abs(sep.y) > 1e-3f) {
+                wish_xy.x += sep.x * 0.45f;
+                wish_xy.y += sep.y * 0.45f;
+                const f32 wlen = std::hypot(wish_xy.x, wish_xy.y);
+                if (wlen > 1e-3f) {
+                    wish_xy.x /= wlen;
+                    wish_xy.y /= wlen;
+                }
+            }
+        }
+
+        ai::MotorOutput motor_out{};
+        motor_out.forward_move = 1.0f;
+        const bool on_ground = (std::abs(bot.vel_g.z) < 5.0f);
+        bot.ai_agent.motor().air_strafe(
+            static_cast<ai::BotDifficulty>(std::clamp<u32>(diff_idx, 0u, 3u)),
+            on_ground,
+            !has_enemy && !bot.near_cover,
+            bot.forced_crouch_ceiling,
+            bot.vel_g,
+            bot.yaw_rad * (180.0f / math::kPi),
+            safe_dt,
+            motor_out
+        );
+        if (motor_out.air_strafing && !on_ground && std::abs(motor_out.side_move) > 0.05f) {
+            const f32 cy = std::cos(bot.yaw_rad);
+            const f32 sy = std::sin(bot.yaw_rad);
+            wish_xy.x = std::clamp(wish_xy.x - sy * motor_out.side_move * 0.35f, -1.0f, 1.0f);
+            wish_xy.y = std::clamp(wish_xy.y + cy * motor_out.side_move * 0.35f, -1.0f, 1.0f);
+        }
+        bot.ai_agent.motor().update_stuck_watchdog(bot.pos_g, move_speed > 20.0f, safe_dt, motor_out);
+        if (motor_out.buttons & ai::ButtonBits::kJump) {
+            if (on_ground) {
+                bot.vel_g.z = 275.0f;
+            }
+        }
+    }
+
+    if (has_enemy && !is_melee_weapon) {
+        bot.active_target_pos_g = enemy_pos;
+    }
+    const bool was_airborne = !bot.on_ground && (bot.water_level == 0u) && !nav_on_ladder;
+    const f32 pre_step_fall_speed = std::max(bot.prev_fall_speed, -bot.vel_g.z);
+    bool new_on_ground = bot.on_ground;
     move_actor_with_collision(
         bot.pos_g, bot.vel_g, wish_xy, move_speed, col, safe_dt,
-        nav_use_crouch_hull, nav_on_ladder, nav_ladder_vel_z
+        nav_use_crouch_hull, nav_on_ladder, nav_ladder_vel_z,
+        bot.water_level, bot.active_target_pos_g.z, bot.underwater_time_s,
+        bot.base_vel_g, &new_on_ground
     );
+    if (bot.ground_entity_id > 0 && bot.vel_g.z <= 10.0f && bot.water_level < 2u) {
+        new_on_ground = true;
+    }
+    if (bot.water_level == 0u && !nav_on_ladder) {
+        if (!new_on_ground) {
+            bot.prev_fall_speed = std::max(pre_step_fall_speed, -bot.vel_g.z);
+        } else {
+            if (was_airborne || pre_step_fall_speed > 580.0f) {
+                apply_bot_fall_damage(bot, pre_step_fall_speed, col, out_events);
+            }
+            bot.prev_fall_speed = 0.0f;
+        }
+    } else {
+        bot.prev_fall_speed = 0.0f;
+    }
+    bot.on_ground = new_on_ground;
     const f32 actual_horiz_speed = std::hypot(bot.vel_g.x, bot.vel_g.y);
     bot.walking_gait = (actual_horiz_speed > 12.0f && !bot.crouching &&
                         (bot.stealth_walking || actual_horiz_speed < 145.0f));
-    if (actual_horiz_speed > 12.0f) {
-        const f32 ref_speed = bot.crouching ? 85.0f : (bot.walking_gait ? 115.0f : 220.0f);
-        const f32 gait_rate = std::clamp(actual_horiz_speed / ref_speed, 0.45f, 1.20f);
-        bot.anim_phase = std::fmod(bot.anim_phase + safe_dt * gait_rate, 1000.0f);
-    } else {
-        bot.anim_phase = std::fmod(bot.anim_phase + safe_dt, 1000.0f);
+    if (!bot.forced_mdl_freeze_frame) {
+        if (actual_horiz_speed > 12.0f) {
+            const f32 ref_speed = bot.crouching ? 85.0f : (bot.walking_gait ? 115.0f : 220.0f);
+            const f32 gait_rate = std::clamp(actual_horiz_speed / ref_speed, 0.45f, 1.20f);
+            bot.anim_phase = std::fmod(bot.anim_phase + safe_dt * gait_rate, 1000.0f);
+        } else {
+            bot.anim_phase = std::fmod(bot.anim_phase + safe_dt, 1000.0f);
+        }
+        if (bot.forced_mdl_sequence >= 0) {
+            bot.forced_mdl_time_s = std::fmod(bot.forced_mdl_time_s + safe_dt, 1000.0f);
+        }
     }
     // Emit running footstep audio into AI hearing bus when moving un-crouched & non-stealth above silent walk speed (#42)
     if (!bot.crouching && !bot.stealth_walking && !nav_on_ladder && move_speed >= 150.0f &&

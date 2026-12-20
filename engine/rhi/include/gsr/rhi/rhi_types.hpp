@@ -473,6 +473,10 @@ struct FrameStats {
 
 inline constexpr u32 kMaxDynamicPointLights = 6u;
 
+inline constexpr u8 kViewMaskMain = 0x01u;
+inline constexpr u8 kViewMaskPip  = 0x02u;
+inline constexpr u8 kViewMaskAll  = 0x03u;
+
 struct DynamicPointLight {
     Vec3 position_yup{};
     f32 radius = 0.0f;
@@ -486,6 +490,19 @@ struct FogParams {
     f32 density = 0.0f;
     f32 start_dist = 0.0f;
     f32 end_dist = 4096.0f;
+};
+
+struct PipCameraDesc {
+    bool enabled = false;
+    u32 rect_x = 0u;
+    u32 rect_y = 0u;
+    u32 rect_w = 0u;
+    u32 rect_h = 0u;
+    Vec3 camera_position{0.0f, 64.0f, 0.0f};
+    f32 camera_yaw = 0.0f;
+    f32 camera_pitch = 0.0f;
+    f32 camera_roll = 0.0f;
+    f32 fov_degrees = 90.0f;
 };
 
 struct alignas(16) SceneFxUniforms {
@@ -528,6 +545,7 @@ struct FrameInput {
     FogParams fog{};
     std::array<DynamicPointLight, kMaxDynamicPointLights> dynamic_lights{};
     u32 dynamic_light_count = 0u;
+    PipCameraDesc pip_camera{};
 };
 
 struct WorldVertexData {
@@ -556,6 +574,7 @@ struct WorldBatchData {
     u8 render_mode = 0u;       // GoldSrc kRenderNormal(0)..kRenderTransAdd(5)
     u8 render_fx = 0u;         // GoldSrc kRenderFxNone(0)..kRenderFxGlowShell(19)
     Vec3 render_color{1.0f, 1.0f, 1.0f};
+    u8 view_mask = kViewMaskAll;
 };
 
 struct TranslucentDrawOrder {
@@ -565,7 +584,8 @@ struct TranslucentDrawOrder {
 
 [[nodiscard]] TranslucentDrawOrder sort_translucent_back_to_front(
     Vec3 camera_yup,
-    std::span<const WorldBatchData> batches
+    std::span<const WorldBatchData> batches,
+    u8 view_mask_filter = kViewMaskAll
 );
 
 [[nodiscard]] SceneFxUniforms build_scene_fx_uniforms(const FrameInput& input, bool is_viewmodel) noexcept;
