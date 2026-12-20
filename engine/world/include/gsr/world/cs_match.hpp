@@ -5,6 +5,7 @@
 #include "gsr/formats/mdl10.hpp"
 #include <span>
 #include "gsr/physics/bsp_collision.hpp"
+#include "gsr/physics/player_move.hpp"
 #include "gsr/world/weapons.hpp"
 #include "gsr/world/world_simulation.hpp"
 #include "gsr/ai/ai_agent.hpp"
@@ -416,6 +417,10 @@ struct CsBot {
     i32 secondary_reserve = 100;
     bool has_shield = false;
     bool shield_closed = false;
+
+    // v0.11.0.1 Track 1 (Issue #77): Embedded PlayerMove for 1:1 player physics parity
+    physics::PlayerMove player_move{};
+    bool player_move_synced = false;
 
     ai::AiAgent ai_agent{};
 };
@@ -942,6 +947,7 @@ public:
         b.nav_path.clear();
         b.nav_waypoints.clear();
         b.nav_path_idx = 0u;
+        b.player_move_synced = false;
     }
     [[nodiscard]] const CsBombState& bomb_state() const noexcept { return bomb_; }
     [[nodiscard]] const CsBotSettings& bot_settings() const noexcept { return settings_; }
@@ -1064,6 +1070,9 @@ private:
         Vec3 base_vel_g = {},
         bool* out_on_ground = nullptr
     ) const noexcept;
+    void sync_bot_to_player_move(CsBot& bot) const noexcept;
+    void sync_bot_from_player_move(CsBot& bot) const noexcept;
+    void configure_bot_move_params(CsBot& bot, bool frozen) const noexcept;
     [[nodiscard]] u8 compute_bot_water_level(
         Vec3 pos_g,
         bool crouched,

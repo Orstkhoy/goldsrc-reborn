@@ -95,6 +95,7 @@ bool CsMatchSystem::teleport_bot_grounded(
     bot->nav_waypoints.clear();
     bot->nav_path_idx = 0u;
     bot->repath_pending = false;
+    bot->player_move_synced = false;
     return true;
 }
 
@@ -234,17 +235,25 @@ bool CsMatchSystem::execute_bot_puppeteer_action(
 
         case BotPuppeteerAction::Jump:
             bot->pose_frozen = false;
-            bot->forced_crouch_active = false;
-            bot->crouching = false;
-            bot->vel_g.z = 275.0f;
+            if (bot->on_ground) {
+                bot->forced_crouch_active = false;
+                bot->crouching = false;
+                bot->vel_g.z = 268.328f;
+                bot->on_ground = false;
+                bot->player_move_synced = false;
+            }
             return true;
 
         case BotPuppeteerAction::CrouchJump:
             bot->pose_frozen = false;
-            bot->crouching = true;
-            bot->crouch_jump_hold_timer = 0.55f;
-            bot->vel_g.z = 295.0f;
-            bot->anim_state = CsBotAnimState::Crouch;
+            if (bot->on_ground) {
+                bot->crouching = true;
+                bot->crouch_jump_hold_timer = 0.55f;
+                bot->vel_g.z = 268.328f;
+                bot->on_ground = false;
+                bot->player_move_synced = false;
+                bot->anim_state = CsBotAnimState::Crouch;
+            }
             return true;
 
         case BotPuppeteerAction::Shoot:
@@ -398,6 +407,7 @@ bool CsMatchSystem::execute_bot_puppeteer_action(
             bot->investigate_timer = 0.0f;
             bot->puppeteer_hold_timer = 30.0f;
             bot->roam_timer = 30.0f;
+            bot->player_move_synced = false;
             return true;
 
         case BotPuppeteerAction::ResumeAi:

@@ -137,8 +137,26 @@ void CsMatchSystem::move_actor_with_collision(
 
     const f32 snap_down = (in_deep_water || vel_g.z > 10.0f) ? 0.0f : 2.0f;
     const Vec3 vert_end{phys_p.x, phys_p.y, phys_p.z + vel_g.z * dt - snap_down};
-    const physics::TraceResult floor_tr = col.trace_hull(phys_p, vert_end, hull);
+    physics::TraceResult floor_tr = col.trace_hull(phys_p, vert_end, hull);
     bool grounded = false;
+    if (floor_tr.all_solid) {
+        constexpr std::array<Vec3, 12> kNudgeOffsets = {{
+            {0.0f, 0.0f, 1.0f},  {0.0f, 0.0f, 2.0f},  {0.0f, 0.0f, 4.0f},
+            {1.0f, 0.0f, 0.0f},  {-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f},  {0.0f, -1.0f, 0.0f},
+            {2.0f, 0.0f, 0.0f},  {-2.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 0.0f},  {0.0f, -2.0f, 0.0f},
+            {0.0f, 0.0f, -2.0f}
+        }};
+        for (const Vec3& off : kNudgeOffsets) {
+            const Vec3 cand{phys_p.x + off.x, phys_p.y + off.y, phys_p.z + off.z};
+            const physics::TraceResult ntr = col.trace_hull(cand, cand, hull);
+            if (!ntr.all_solid && !ntr.start_solid) {
+                phys_p = cand;
+                const Vec3 retry_end{phys_p.x, phys_p.y, phys_p.z + vel_g.z * dt - snap_down};
+                floor_tr = col.trace_hull(phys_p, retry_end, hull);
+                break;
+            }
+        }
+    }
     if (!floor_tr.all_solid) {
         phys_p = floor_tr.end_pos;
         if (floor_tr.fraction < 1.0f) {
@@ -148,6 +166,19 @@ void CsMatchSystem::move_actor_with_collision(
             } else if (vel_g.z > 0.0f && floor_tr.plane_normal.z < -0.5f) {
                 vel_g.z = 0.0f;
             }
+        }
+    } else if (vel_g.z < 0.0f) {
+        // Fallback: never leave an actor suspended in mid-air when trapped inside a clipnode
+        const physics::TraceResult pt_tr = col.trace_hull(phys_p, vert_end, 0u);
+        if (!pt_tr.all_solid) {
+            phys_p = pt_tr.end_pos;
+            if (pt_tr.fraction < 1.0f && pt_tr.plane_normal.z > 0.7f) {
+                vel_g.z = 0.0f;
+                grounded = true;
+            }
+        } else {
+            vel_g.z = 0.0f;
+            grounded = true;
         }
     }
     if (out_on_ground != nullptr) {

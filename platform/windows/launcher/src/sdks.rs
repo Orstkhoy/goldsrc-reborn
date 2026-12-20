@@ -204,6 +204,8 @@ pub fn auto_wire_runtime_paths() -> RuntimeDllStatus {
 }
 
 fn run_embedded_ps1(name: &str, script: &str, args: &[(&str, &str)], hidden: bool) -> Result<String, String> {
+    #[cfg(not(windows))]
+    let _ = hidden;
     if !cfg!(windows) {
         return Err(format!("{name} is only supported on Windows."));
     }

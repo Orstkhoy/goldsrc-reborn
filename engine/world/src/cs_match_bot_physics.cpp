@@ -93,6 +93,55 @@ inline constexpr f32 kHazardTickIntervalS   = 0.50f;
 
 } // namespace
 
+void CsMatchSystem::sync_bot_to_player_move(CsBot& bot) const noexcept {
+    // CsBot::pos_g is always canonical Hull-1 center (feet_z + 36u).
+    // PlayerMove::origin_goldsrc() is Hull-1 center when standing and Hull-3 center (feet_z + 18u) when crouching.
+    const bool pm_crouched = bot.crouching;
+    const Vec3 org{
+        bot.pos_g.x,
+        bot.pos_g.y,
+        bot.pos_g.z - (pm_crouched ? 18.0f : 0.0f)
+    };
+    bot.player_move.restore_state_goldsrc(org, bot.vel_g, false, pm_crouched);
+    bot.player_move.set_base_velocity_goldsrc(bot.base_vel_g);
+    bot.player_move_synced = true;
+}
+
+void CsMatchSystem::sync_bot_from_player_move(CsBot& bot) const noexcept {
+    const Vec3 org = bot.player_move.origin_goldsrc();
+    bot.crouching = bot.player_move.is_crouching();
+    bot.pos_g = {
+        org.x,
+        org.y,
+        org.z + (bot.crouching ? 18.0f : 0.0f)
+    };
+    bot.vel_g = bot.player_move.velocity_goldsrc();
+    bot.on_ground = bot.player_move.is_on_ground();
+    bot.player_move_synced = true;
+}
+
+void CsMatchSystem::configure_bot_move_params(CsBot& bot, bool frozen) const noexcept {
+    physics::MoveParams p{};
+    p.gravity = kGravityGoldSrc;
+    p.sv_gravity = kGravityGoldSrc;
+    p.sv_stepsize = kStepHeight;
+    p.friction = 4.0f;
+    p.sv_friction = 4.0f;
+    p.accelerate = 10.0f;
+    p.sv_accelerate = 10.0f;
+    p.air_accelerate = 10.0f;
+    p.sv_airaccelerate = 10.0f;
+    p.sv_stopspeed = 100.0f;
+    p.cs_movement = !deathmatch_ffa_;
+    p.frozen = frozen;
+    p.auto_bhop = false;
+    p.max_speed = deathmatch_ffa_ ? 320.0f : 250.0f;
+    p.weapon_max_speed = deathmatch_ffa_ ? 320.0f : 250.0f;
+    p.walk_speed_ratio = 0.52f;
+    p.crouch_speed_ratio = 0.34f;
+    bot.player_move.set_params(p);
+}
+
 u8 CsMatchSystem::compute_bot_water_level(
     Vec3 pos_g,
     bool crouched,
@@ -189,8 +238,10 @@ void CsMatchSystem::step_bot_water_and_hazards(
             bot.vel_g.x += fx.push_velocity_g.x;
             bot.vel_g.y += fx.push_velocity_g.y;
             bot.vel_g.z += fx.push_velocity_g.z;
+            bot.player_move_synced = false;
         }
     }
+    bot.player_move.set_base_velocity_goldsrc(bot.base_vel_g);
 
     if (pending_hazard_dmg > 0.0f && bot.hazard_damage_timer <= 0.0f) {
         bot.hazard_damage_timer = kHazardTickIntervalS;
@@ -225,8 +276,9 @@ void CsMatchSystem::step_bot_mover_carry(
     bot.on_ground = true;
 
     // Apply horizontal mover carry validated against BSP walls
+    bool mover_mutated = false;
     if (std::abs(delta_g.x) > 1e-5f || std::abs(delta_g.y) > 1e-5f) {
-        (void)try_push_actor_hull(bot.pos_g, {delta_g.x, delta_g.y, 0.0f}, bot.crouching, col);
+        mover_mutated |= try_push_actor_hull(bot.pos_g, {delta_g.x, delta_g.y, 0.0f}, bot.crouching, col);
     }
 
     // Apply vertical mover carry cleanly so rising/lowering elevators never jitter or clip feet
@@ -234,10 +286,15 @@ void CsMatchSystem::step_bot_mover_carry(
         const f32 target_z = top_z + kPlayerHalfHeight;
         if (std::abs(delta_g.z) > 1e-5f || std::abs(bot.pos_g.z - target_z) <= 12.0f) {
             bot.pos_g.z = target_z;
+            mover_mutated = true;
         }
         if (bot.vel_g.z < 0.0f) {
             bot.vel_g.z = 0.0f;
+            mover_mutated = true;
         }
+    }
+    if (mover_mutated) {
+        bot.player_move_synced = false;
     }
 }
 
@@ -280,6 +337,12 @@ void CsMatchSystem::resolve_actor_collisions(
             const Vec3 neg_half{-half.x, -half.y, 0.0f};
             const bool a_moved = try_push_actor_hull(bots_[i].pos_g, half, bots_[i].crouching, col);
             const bool b_moved = try_push_actor_hull(bots_[j].pos_g, neg_half, bots_[j].crouching, col);
+            if (a_moved) {
+                bots_[i].player_move_synced = false;
+            }
+            if (b_moved) {
+                bots_[j].player_move_synced = false;
+            }
             if (a_moved && !b_moved) {
                 (void)try_push_actor_hull(bots_[i].pos_g, half, bots_[i].crouching, col);
             } else if (!a_moved && b_moved) {
@@ -301,6 +364,9 @@ void CsMatchSystem::resolve_actor_collisions(
             const Vec3 neg_half{-half.x, -half.y, 0.0f};
             const bool b_moved = try_push_actor_hull(bot.pos_g, half, bot.crouching, col);
             const bool h_moved = try_push_actor_hull(h.origin_g, neg_half, false, col);
+            if (b_moved) {
+                bot.player_move_synced = false;
+            }
             if (b_moved && !h_moved) {
                 (void)try_push_actor_hull(bot.pos_g, half, bot.crouching, col);
             } else if (!b_moved && h_moved) {
@@ -322,7 +388,9 @@ void CsMatchSystem::resolve_actor_collisions(
                 bot.pos_g, p_canon, bot.crouching, player_crouched_
             );
             if (std::abs(sep.x) < 1e-4f && std::abs(sep.y) < 1e-4f) continue;
-            (void)try_push_actor_hull(bot.pos_g, sep, bot.crouching, col);
+            if (try_push_actor_hull(bot.pos_g, sep, bot.crouching, col)) {
+                bot.player_move_synced = false;
+            }
         }
     }
 }
