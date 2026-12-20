@@ -91,7 +91,10 @@ public:
 
     [[nodiscard]] bool is_initialized() const noexcept { return sl_initialized_; }
     [[nodiscard]] bool sl_common_version_valid() const noexcept { return sl_common_v214_ok_; }
+    [[nodiscard]] bool last_dlss_rr_executed() const noexcept { return last_dlss_rr_executed_; }
+    [[nodiscard]] bool last_dlss_sr_executed() const noexcept { return last_dlss_sr_executed_; }
     [[nodiscard]] bool last_dlss_nr_executed() const noexcept { return last_dlss_nr_executed_; }
+    [[nodiscard]] bool last_dlss_g_executed() const noexcept { return last_dlss_g_executed_; }
     [[nodiscard]] bool is_dlss_nr_requested() const noexcept { return nr_config_.enabled; }
 
 private:
@@ -133,7 +136,11 @@ private:
     bool use_frame_based_tagging_ = false;
     bool resources_allocated_ = false;
     bool swapchain_upgraded_ = false;
+    bool last_dlss_rr_executed_ = false;
+    bool last_dlss_sr_executed_ = false;
     bool last_dlss_nr_executed_ = false;
+    bool last_dlss_g_executed_ = false;
+    u64 last_fg_options_key_ = 0u;
     u32 eval_fail_log_count_ = 0u;
     LowLatencyMode last_reflex_mode_ = LowLatencyMode::Off;
 };

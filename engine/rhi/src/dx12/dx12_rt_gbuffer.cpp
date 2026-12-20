@@ -1132,7 +1132,7 @@ bool Dx12RtContext::record_rt_passes_pre_upscale(
     const bool run_svgf = !expect_ai_denoiser &&
         (params.active_denoiser == RtDenoiserBackend::Svgf) &&
         lighting_ran && pso_rt_svgf_temporal_ && pso_rt_svgf_atrous_;
-    const bool pre_upscaler_compose = expect_ai_denoiser &&
+    const bool pre_upscaler_compose = (expect_ai_denoiser || expect_upscaler) &&
         (params.config.debug_view == RayTracingDebugView::Off);
 
     const RtSvgfCompositeTargets targets{

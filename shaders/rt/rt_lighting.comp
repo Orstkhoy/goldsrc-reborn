@@ -1329,6 +1329,7 @@ void main() {
         }
 
         diffuse_irrad += (gi_accum * (gi_intensity / float(kGiSamples)));
+        diffuse_irrad += max(u_frame.sky_ambient_exposure.rgb, vec3(0.055, 0.058, 0.065)) * (0.45 * ao_visibility);
     }
 
     // -------------------------------------------------------------------------

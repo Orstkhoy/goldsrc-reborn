@@ -210,8 +210,9 @@ struct DLSSOptions : BaseStructure {
 };
 
 struct DLSSDOptions : BaseStructure {
-    static constexpr StructType kType{0x919529d1u, 0x181au, 0x4307u, {0x88u, 0x9du, 0x4bu, 0x8eu, 0xa2u, 0x28u, 0x12u, 0x9fu}};
-    DLSSDOptions() : BaseStructure(kType, kStructVersion2) {}
+    // Official NVIDIA Streamline sl_dlss_d.h GUID: {0AD87504-774E-4BF3-9633-A44D1F7F9CB8}, kStructVersion3
+    static constexpr StructType kType{0x0ad87504u, 0x774eu, 0x4bf3u, {0x96u, 0x33u, 0xa4u, 0x4du, 0x1fu, 0x7fu, 0x9cu, 0xb8u}};
+    DLSSDOptions() : BaseStructure(kType, kStructVersion3) {}
     DLSSMode mode = DLSSMode::eOff;
     uint32_t outputWidth = kInvalidUint, outputHeight = kInvalidUint;
     float sharpness = 0.0f, preExposure = 1.0f, exposureScale = 1.0f;
@@ -230,7 +231,7 @@ struct DLSSGOptions : BaseStructure {
     uint32_t mvecDepthWidth = 0u, mvecDepthHeight = 0u, colorWidth = 0u, colorHeight = 0u;
     uint32_t colorBufferFormat = 0u, mvecBufferFormat = 0u, depthBufferFormat = 0u, hudLessBufferFormat = 0u, uiBufferFormat = 0u;
     const void* onErrorCallback = nullptr;
-    uint8_t reserved15 = 0u;
+    uint8_t reserved15 = 2u; // sl::Boolean::eInvalid
     uint32_t queueParallelismMode = 0u;
     uint8_t enableUserInterfaceRecomposition = 0u;
     float dynamicTargetFrameRate = 0.0f;
@@ -255,6 +256,8 @@ static_assert(sizeof(ResourceTag) == 64u, "sl::ResourceTag must be 64 bytes");
 static_assert(sizeof(Constants) == 456u, "sl::Constants must be 456 bytes");
 static_assert(sizeof(DLSSGOptions) == 120u, "sl::DLSSGOptions v5 must be 120 bytes");
 static_assert(sizeof(ReflexOptions) == 48u, "sl::ReflexOptions must be 48 bytes");
+static_assert(DLSSDOptions::kType.data1 == 0x0ad87504u && sizeof(DLSSDOptions) == 224u,
+              "sl::DLSSDOptions v3 must match official sl_dlss_d.h GUID and 224-byte layout");
 
 struct DLSSNROptions : BaseStructure {
     static constexpr StructType kType{0x29dfdfe0u, 0x273au, 0x4e72u, {0xb4u, 0x92u, 0x2du, 0xc8u, 0x23u, 0xd5u, 0xb1u, 0xadu}};
@@ -733,7 +736,10 @@ bool StreamlineAdapter::apply_low_latency(LowLatencyMode mode, u32 frame_index) 
 }
 
 bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrameInputs& in) {
+    last_dlss_rr_executed_ = false;
+    last_dlss_sr_executed_ = false;
     last_dlss_nr_executed_ = false;
+    last_dlss_g_executed_ = false;
     if (!sl_initialized_ || !in.native_cmd_list || !in.color_input || !in.color_output ||
         !in.depth_hw || !in.motion_vectors) {
         return false;
@@ -841,17 +847,23 @@ bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrame
         cam_to_world.at(3, 0) = in.camera_pos.x;   cam_to_world.at(3, 1) = in.camera_pos.y;   cam_to_world.at(3, 2) = in.camera_pos.z;
         cam_to_world.at(3, 3) = 1.0f;
         o.cameraViewToWorld = to_sl_matrix(cam_to_world);
-        executed = (reinterpret_cast<sl_abi::PfnSlDLSSDSetOptions>(fn_dlssd_set_options_)(vp, o) == sl_abi::Result::eOk &&
-                    p_eval(sl_abi::kFeatureDLSS_RR, *tok, eval_in, 1u, in.native_cmd_list) == sl_abi::Result::eOk);
+        if (reinterpret_cast<sl_abi::PfnSlDLSSDSetOptions>(fn_dlssd_set_options_)(vp, o) == sl_abi::Result::eOk &&
+            p_eval(sl_abi::kFeatureDLSS_RR, *tok, eval_in, 1u, in.native_cmd_list) == sl_abi::Result::eOk) {
+            last_dlss_rr_executed_ = true;
+            executed = true;
+        }
     } else if (want_sr) {
         sl_abi::DLSSOptions o{};
         o.mode = dlss_mode; o.outputWidth = dw; o.outputHeight = dh;
         o.preExposure = pre_exp; o.colorBuffersHDR = hdr_b;
-        executed = (reinterpret_cast<sl_abi::PfnSlDLSSSetOptions>(fn_dlss_set_options_)(vp, o) == sl_abi::Result::eOk &&
-                    p_eval(sl_abi::kFeatureDLSS, *tok, eval_in, 1u, in.native_cmd_list) == sl_abi::Result::eOk);
+        if (reinterpret_cast<sl_abi::PfnSlDLSSSetOptions>(fn_dlss_set_options_)(vp, o) == sl_abi::Result::eOk &&
+            p_eval(sl_abi::kFeatureDLSS, *tok, eval_in, 1u, in.native_cmd_list) == sl_abi::Result::eOk) {
+            last_dlss_sr_executed_ = true;
+            executed = true;
+        }
     }
 
-    if (want_nr && (!run_scaling_first || executed)) {
+    if (want_nr && (!run_scaling_first || last_dlss_rr_executed_ || last_dlss_sr_executed_)) {
         sl_abi::DLSSNROptions o{};
         o.mode = sl_abi::DLSSNRMode::eOn;
         o.intensity = std::clamp(nr_config_.intensity, 0.0f, 8.0f);
@@ -887,16 +899,28 @@ bool StreamlineAdapter::evaluate(const RayTracingConfig& cfg, const AdapterFrame
     }
 
     if (want_fg) {
-        sl_abi::DLSSGOptions fg{};
-        fg.mode = sl_abi::DLSSGMode::eOn; fg.numFramesToGenerate = 1u; fg.numBackBuffers = 3u;
-        fg.colorWidth = dw; fg.colorHeight = dh; fg.mvecDepthWidth = rw; fg.mvecDepthHeight = rh;
-        fg.colorBufferFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
-        fg.mvecBufferFormat = DXGI_FORMAT_R16G16_FLOAT;
-        fg.depthBufferFormat = DXGI_FORMAT_R32_TYPELESS;
-        fg.hudLessBufferFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
-        if (reinterpret_cast<sl_abi::PfnSlDLSSGSetOptions>(fn_dlssg_set_options_)(vp, fg) == sl_abi::Result::eOk) {
+        const u64 fg_key = (static_cast<u64>(dw) << 48u) ^ (static_cast<u64>(dh) << 32u) ^
+                           (static_cast<u64>(rw) << 16u) ^ static_cast<u64>(rh) ^ 0x47u;
+        if (last_fg_options_key_ == fg_key) {
+            last_dlss_g_executed_ = true;
             executed = true;
+        } else {
+            sl_abi::DLSSGOptions fg{};
+            fg.mode = sl_abi::DLSSGMode::eOn; fg.numFramesToGenerate = 1u; fg.numBackBuffers = 3u;
+            fg.colorWidth = dw; fg.colorHeight = dh; fg.mvecDepthWidth = rw; fg.mvecDepthHeight = rh;
+            fg.colorBufferFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+            fg.mvecBufferFormat = DXGI_FORMAT_R16G16_FLOAT;
+            fg.depthBufferFormat = DXGI_FORMAT_R32_TYPELESS;
+            fg.hudLessBufferFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+            if (reinterpret_cast<sl_abi::PfnSlDLSSGSetOptions>(fn_dlssg_set_options_)(vp, fg) == sl_abi::Result::eOk) {
+                last_fg_options_key_ = fg_key;
+                last_dlss_g_executed_ = true;
+                executed = true;
+            }
         }
+    } else if (last_fg_options_key_ != 0u && fn_dlssg_set_options_ && swapchain_upgraded_) {
+        (void)reinterpret_cast<sl_abi::PfnSlDLSSGSetOptions>(fn_dlssg_set_options_)(vp, sl_abi::DLSSGOptions{});
+        last_fg_options_key_ = 0u;
     }
 
     if (executed) {
@@ -923,12 +947,15 @@ void StreamlineAdapter::free_viewport_resources() {
         if (has_dlss_nr_plugin_) (void)p_free(sl_abi::kFeatureDLSS_NR, vp);
     }
     resources_allocated_ = false;
+    last_fg_options_key_ = 0u;
 }
 
 void StreamlineAdapter::shutdown() {
     free_viewport_resources();
     if (sl_initialized_ && fn_shutdown_) (void)reinterpret_cast<sl_abi::PfnSlShutdown>(fn_shutdown_)();
-    sl_initialized_ = sl_common_v214_ok_ = has_dlss_nr_plugin_ = use_frame_based_tagging_ = resources_allocated_ = swapchain_upgraded_ = last_dlss_nr_executed_ = false;
+    sl_initialized_ = sl_common_v214_ok_ = has_dlss_nr_plugin_ = use_frame_based_tagging_ = resources_allocated_ = swapchain_upgraded_ = false;
+    last_dlss_rr_executed_ = last_dlss_sr_executed_ = last_dlss_nr_executed_ = last_dlss_g_executed_ = false;
+    last_fg_options_key_ = 0u;
     eval_fail_log_count_ = 0u;
     last_reflex_mode_ = LowLatencyMode::Off;
     active_backend_ = BackendType::Null;

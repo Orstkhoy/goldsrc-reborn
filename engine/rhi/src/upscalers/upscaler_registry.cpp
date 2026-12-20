@@ -217,15 +217,16 @@ UpscalerEvaluateResult UpscalerRegistry::evaluate(
 
         if (streamline_.evaluate(sl_cfg, inputs)) {
             out.any_vendor_pass_executed = true;
+            out.ai_denoiser_executed = streamline_.last_dlss_rr_executed();
             out.dlss_nr_executed = streamline_.last_dlss_nr_executed();
-            if (sl_handles_denoiser) {
-                out.ai_denoiser_executed = true;
+            out.upscaler_executed =
+                streamline_.last_dlss_rr_executed() ||
+                streamline_.last_dlss_sr_executed() ||
+                streamline_.last_dlss_nr_executed();
+            if (out.ai_denoiser_executed) {
                 out.should_run_builtin_svgf = false;
             }
-            if (sl_handles_upscaler || sl_handles_denoiser || out.dlss_nr_executed) {
-                out.upscaler_executed = true;
-            }
-            if (sl_handles_fg && inputs.hudless_color != nullptr) {
+            if (streamline_.last_dlss_g_executed() && inputs.hudless_color != nullptr) {
                 out.frame_gen_prepared = true;
             }
         }

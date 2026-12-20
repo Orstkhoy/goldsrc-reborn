@@ -480,6 +480,20 @@ void test_rt_pr3_4_5_options_ui_and_hardware_pipeline() {
                         st.active_denoiser == rhi::RtDenoiserBackend::DlssRayReconstruction ||
                         st.active_denoiser == rhi::RtDenoiserBackend::FsrRayRegeneration),
                        "RT PR3/4: Live DXR 1.1 GPU activates FullRelight with mutually-exclusive denoiser");
+
+                // Regression: toggling DLSS-RR + DLSS-SR + FrameGen Auto -> SVGF -> Off must stay clean
+                rhi::RayTracingConfig rr_fg_cfg = full_cfg;
+                rr_fg_cfg.denoiser = rhi::RtDenoiserBackend::DlssRayReconstruction;
+                rr_fg_cfg.upscaler = rhi::UpscalerBackend::DlssSr;
+                rr_fg_cfg.frame_gen = rhi::FrameGenMode::Auto;
+                rr_fg_cfg.low_latency = rhi::LowLatencyMode::OnBoost;
+                dev.set_ray_tracing_config(rr_fg_cfg);
+                const auto st_rr = dev.ray_tracing_status();
+                expect(st_rr.active && st_rr.active_mode == rhi::RayTracingMode::FullRelight,
+                       "RT PR4: Live DX12 DLSS-RR + FrameGen Auto activates cleanly");
+                dev.set_ray_tracing_config(off_cfg);
+                expect(!dev.ray_tracing_status().active,
+                       "RT PR4: Live DX12 returns cleanly to classic raster after DLSS-RR + FrameGen");
             }
             dev.wait_idle();
         }

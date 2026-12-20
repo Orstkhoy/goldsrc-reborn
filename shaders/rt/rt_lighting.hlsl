@@ -1425,8 +1425,10 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 gi_accum += gi_rad;
             }
             diffuse_rt += (gi_accum * (1.0 / float(kGiSamples))) * (gi_intensity * lerp(0.45, 1.0, rtao));
+            // Subtle AO-modulated multi-bounce fill so shadowed indoor corners and night maps stay readable
+            diffuse_rt += max(g_sky_ambient_time.rgb, float3(0.055, 0.058, 0.065)) * (0.45 * rtao);
         } else {
-            diffuse_rt += max(g_sky_ambient_time.rgb, float3(0.03, 0.035, 0.042)) * rtao;
+            diffuse_rt += max(g_sky_ambient_time.rgb, float3(0.055, 0.058, 0.065)) * rtao;
         }
     }
 

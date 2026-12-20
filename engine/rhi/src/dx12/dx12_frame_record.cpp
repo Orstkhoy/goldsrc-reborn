@@ -365,7 +365,7 @@ bool Dx12Device::record_rt_scene_frame(
         dlss_nr_last_frame_active_ = eval_res.dlss_nr_executed;
         if (eval_res.ai_denoiser_executed || eval_res.upscaler_executed || eval_res.dlss_nr_executed) {
             rt_ctx_.record_rt_post_upscaler_tonemap(command_list4_.Get(), dp);
-        } else if (expect_ai_denoiser && lighting_ran) {
+        } else if ((expect_ai_denoiser || expect_upscaler) && lighting_ran) {
             rt_ctx_.record_rt_svgf_fallback(command_list4_.Get(), dp);
         }
     }
