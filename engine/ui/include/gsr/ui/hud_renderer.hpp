@@ -162,6 +162,7 @@ struct HudStatusState {
 
     // v0.8.14 / v0.8.15 Original Half-Life 1 & Counter-Strike 1.6 HUD state
     bool is_cstrike = false;
+    bool has_suit = true;
     bool has_helmet = false;
     bool has_defuse_kit = false;
     f32 crosshair_gap_px = 4.0f;
@@ -169,11 +170,14 @@ struct HudStatusState {
     bool show_money = false;
     int money_amount = 800;
     std::string weapon_mode_tag; // e.g. "SILENCED", "BURST", "2X", "6X"
+    std::string weapon_sprite_name; // e.g. "weapon_crowbar", "weapon_9mmar" for weapon_*.txt lookup
     struct WeaponBucketItem {
         std::string label;
         std::string sprite;
         f32 ammo_ratio = 1.0f;
         bool active = false;
+        f32 secondary_ammo_ratio = -1.0f;
+        bool out_of_ammo = false;
     };
     std::vector<std::string> weapon_slots_bar;
     std::vector<std::string> weapon_slots_sprites;

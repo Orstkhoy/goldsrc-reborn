@@ -212,6 +212,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             st.spectator_target_hp = spec_target_hp_;
             st.spectator_target_team = spec_target_team_;
         }
+        st.has_suit = (mod_manifest_.kind == formats::ModKind::CounterStrike) || has_suit_;
         if (mod_wep) {
             const auto* mdef = mod_arsenal_.active_def();
             const auto* mslot = mod_arsenal_.active_slot_state();
@@ -224,6 +225,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             st.is_reloading = mod_arsenal_.is_reloading();
             st.muzzle_flash = mod_arsenal_.muzzle_flash_active();
             st.weapon_name = mdef->display_name;
+            st.weapon_sprite_name = mdef->classname;
             if (console_.get_bool("cl_dynamiccrosshair", true)) {
                 st.crosshair_gap_px = mod_arsenal_.crosshair_gap();
             }
@@ -383,12 +385,14 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                         std::string spr = d.classname;
                         if (spr.rfind("weapon_", 0) == 0) spr = spr.substr(7);
                         f32 ratio = 1.0f;
+                        bool empty = false;
                         if (!d.melee && d.clip_size > 0) {
                             const auto* sl = mod_arsenal_.slot_state(idx);
                             if (sl) {
                                 const int tot = sl->clip + sl->reserve;
                                 const int cap = std::max(1, d.clip_size + d.max_reserve);
                                 ratio = std::clamp(static_cast<f32>(tot) / static_cast<f32>(cap), 0.0f, 1.0f);
+                                empty = (tot <= 0);
                             }
                         }
                         const bool is_act = (idx == mod_arsenal_.active_index());
@@ -396,7 +400,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                             st.active_weapon_bucket = static_cast<int>(s - 1u);
                         }
                         st.weapon_buckets[static_cast<std::size_t>(s - 1u)].push_back(
-                            ui::HudStatusState::WeaponBucketItem{d.display_name.substr(0, 12), spr, ratio, is_act}
+                            ui::HudStatusState::WeaponBucketItem{d.display_name.substr(0, 12), spr, ratio, is_act, -1.0f, empty}
                         );
                         if (!added_flat) {
                             if (is_act) {
@@ -420,6 +424,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             st.is_reloading = false;
             st.muzzle_flash = false;
             st.weapon_name.clear();
+            st.weapon_sprite_name.clear();
         } else {
             const auto& spec = weapons_.active_spec();
             const auto& slot = weapons_.slot(weapons_.active_weapon());
@@ -452,21 +457,27 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 if (!wsl.owned) continue;
                 const auto& wsp = world::weapon_spec(wid);
                 f32 ratio = 1.0f;
+                bool empty = false;
                 if (!wsp.melee && (wsp.clip_size > 0 || wsp.max_reserve > 0)) {
                     const int tot = std::max(0, wsl.clip) + std::max(0, wsl.reserve);
                     const int cap = std::max(1, wsp.clip_size + wsp.max_reserve);
                     ratio = std::clamp(static_cast<f32>(tot) / static_cast<f32>(cap), 0.0f, 1.0f);
+                    empty = (tot <= 0);
                 }
+                const f32 sec_ratio = (wid == world::WeaponId::Mp5)
+                    ? std::clamp(static_cast<f32>(weapons_.mp5_grenades()) / 10.0f, 0.0f, 1.0f)
+                    : -1.0f;
                 const bool is_act = (wid == weapons_.active_weapon());
                 const std::size_t b_idx = (wsp.hud_slot >= 1u && wsp.hud_slot <= 5u)
                                               ? static_cast<std::size_t>(wsp.hud_slot - 1u)
                                               : 0u;
                 if (is_act) {
+                    st.weapon_sprite_name = spr_name;
                     st.active_weapon_bucket = static_cast<int>(b_idx);
                     st.active_slot_bar_index = static_cast<int>(st.weapon_slots_bar.size());
                 }
                 st.weapon_buckets[b_idx].push_back(
-                    ui::HudStatusState::WeaponBucketItem{std::string(wsp.display_name).substr(0, 12), spr_name, ratio, is_act}
+                    ui::HudStatusState::WeaponBucketItem{std::string(wsp.display_name).substr(0, 12), spr_name, ratio, is_act, sec_ratio, empty}
                 );
                 st.weapon_slots_bar.push_back(std::string(wsp.display_name).substr(0, 12));
                 st.weapon_slots_sprites.push_back(spr_name);

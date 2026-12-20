@@ -505,7 +505,7 @@ int run_x11_windowed(
                             menu.open = false;
                             save_desktop_settings(engine);
                         } else {
-                            engine.save_multiplayer_stores(".");
+                            (void)save_desktop_settings(engine);
                         }
                     } else if (menu.open && menu.page == DesktopMenuController::Page::Launcher) {
                         if (menu.handle_launcher_click(engine, cam, nullptr, mx, my)) {

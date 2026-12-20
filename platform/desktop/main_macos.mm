@@ -824,8 +824,8 @@ int run_macos_windowed(
                                 engine.handle_vgui_dialog_click(px, py, started, clip)) {
                                 if (started) {
                                     menu.open = false;
-                                    save_desktop_settings(engine);
                                 }
+                                (void)save_desktop_settings(engine);
                             } else if (menu.open) {
                                 const int hit = engine.hud().hit_test_main_menu(engine.main_menu_state(), px, py);
                                 if (hit >= 0) {

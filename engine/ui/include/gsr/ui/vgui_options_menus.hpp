@@ -31,6 +31,9 @@ struct OptionsDialogState {
     bool muted = false;             // snd_mute
 
     // Tab 1: Video
+    std::string rhi_backend = "auto";                // r_backend (auto|dx12|vulkan|metal)
+    std::vector<std::string> available_rhi_backends; // Platform-supported backend tokens
+    bool rhi_restart_pending = false;                // True when selected backend differs from active
     f32 gamma = 2.50f;              // gamma (1.8..3.2)
     f32 brightness = 0.00f;         // brightness (0.0..2.0)
     int fov_deg = 90;               // default_fov (60..130)
