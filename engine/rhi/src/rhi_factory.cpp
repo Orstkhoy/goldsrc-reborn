@@ -572,24 +572,25 @@ Vec3 compute_camera_up_with_roll(
 }
 
 std::vector<u8> build_procedural_decal_atlas_rgba8(u32& out_width, u32& out_height) {
-    constexpr u32 kHalf = 32u;
-    constexpr u32 kFull = 64u;
-    out_width = kFull;
-    out_height = kFull;
-    std::vector<u8> rgba(kFull * kFull * 4u, 0u);
+    constexpr u32 kTile = 32u;
+    constexpr u32 kW = 128u;
+    constexpr u32 kH = 64u;
+    out_width = kW;
+    out_height = kH;
+    std::vector<u8> rgba(kW * kH * 4u, 0u);
 
     for (u32 qy = 0u; qy < 2u; ++qy) {
-        for (u32 qx = 0u; qx < 2u; ++qx) {
-            const u32 quad = qy * 2u + qx;
-            for (u32 ly = 0u; ly < kHalf; ++ly) {
-                for (u32 lx = 0u; lx < kHalf; ++lx) {
-                    const f32 nx = (static_cast<f32>(lx) + 0.5f) / static_cast<f32>(kHalf) * 2.0f - 1.0f;
-                    const f32 ny = (static_cast<f32>(ly) + 0.5f) / static_cast<f32>(kHalf) * 2.0f - 1.0f;
+        for (u32 qx = 0u; qx < 4u; ++qx) {
+            const u32 quad = qy * 4u + qx;
+            for (u32 ly = 0u; ly < kTile; ++ly) {
+                for (u32 lx = 0u; lx < kTile; ++lx) {
+                    const f32 nx = (static_cast<f32>(lx) + 0.5f) / static_cast<f32>(kTile) * 2.0f - 1.0f;
+                    const f32 ny = (static_cast<f32>(ly) + 0.5f) / static_cast<f32>(kTile) * 2.0f - 1.0f;
                     const f32 r = std::sqrt(nx * nx + ny * ny);
                     const f32 ang = std::atan2(ny, nx);
-                    const u32 gx = qx * kHalf + lx;
-                    const u32 gy = qy * kHalf + ly;
-                    const std::size_t o = (static_cast<std::size_t>(gy) * kFull + gx) * 4u;
+                    const u32 gx = qx * kTile + lx;
+                    const u32 gy = qy * kTile + ly;
+                    const std::size_t o = (static_cast<std::size_t>(gy) * kW + gx) * 4u;
 
                     if (quad == 0u) {
                         // Q0 (Concrete/Stone): dark crater core + dusty chipped spall ring
@@ -621,8 +622,8 @@ std::vector<u8> build_procedural_decal_atlas_rgba8(u32& out_width, u32& out_heig
                             rgba[o + 0] = 52u; rgba[o + 1] = 58u; rgba[o + 2] = 66u;
                             rgba[o + 3] = static_cast<u8>(std::clamp((1.0f - t) * 140.0f, 0.0f, 255.0f));
                         }
-                    } else if (quad == 2u) {
-                        // Q2 (Wood/Tile): elongated splinter streaks + warm dark bark core
+                    } else if (quad == 4u) {
+                        // Q4 (Wood/Tile): elongated splinter streaks + warm dark bark core
                         const f32 streak = 0.14f * std::abs(std::cos(ang * 2.0f));
                         const f32 rw = r - streak;
                         if (rw < 0.30f) {
@@ -634,8 +635,8 @@ std::vector<u8> build_procedural_decal_atlas_rgba8(u32& out_width, u32& out_heig
                             rgba[o + 2] = static_cast<u8>(32.0f + 16.0f * t);
                             rgba[o + 3] = static_cast<u8>(std::clamp((1.0f - t) * (1.0f - t) * 210.0f, 0.0f, 255.0f));
                         }
-                    } else {
-                        // Q3 (Explosion Scorch): radial soot starburst crater
+                    } else if (quad == 5u) {
+                        // Q5 (Explosion Scorch): radial soot starburst crater
                         const f32 rays = 0.12f * std::sin(ang * 9.0f) + 0.07f * std::cos(ang * 15.0f);
                         const f32 rs = r + rays;
                         if (rs < 0.92f) {
@@ -646,6 +647,31 @@ std::vector<u8> build_procedural_decal_atlas_rgba8(u32& out_width, u32& out_heig
                             rgba[o + 1] = static_cast<u8>(soot * 0.95f);
                             rgba[o + 2] = static_cast<u8>(soot * 0.84f);
                             rgba[o + 3] = static_cast<u8>(std::clamp(a, 0.0f, 255.0f));
+                        }
+                    } else {
+                        // Q2/Q3/Q6/Q7 (Blood Splatter & Arterial Headshot Spray — GoldSrc {blood1..6 style):
+                        const f32 phase = static_cast<f32>(quad) * 1.37f;
+                        const f32 lobes = 0.16f * std::sin(ang * 5.0f + phase)
+                                        + 0.11f * std::cos(ang * 9.0f - phase * 0.7f)
+                                        + 0.06f * std::sin(ang * 14.0f + phase * 1.9f);
+                        const f32 rb = r + lobes;
+                        const bool is_heavy = (quad == 3u || quad == 7u);
+                        const f32 max_r = is_heavy ? 0.90f : 0.78f;
+                        // Satellite droplets around main crimson pool
+                        const f32 drop_ang = std::fmod(ang + 3.14159265f + phase, 1.0471975f) - 0.5235987f;
+                        const f32 drop_d = std::hypot(r - (max_r * 0.92f), drop_ang * 0.55f);
+                        if (rb < max_r || drop_d < 0.11f) {
+                            const f32 t = (rb < max_r) ? std::clamp(rb / max_r, 0.0f, 1.0f) : 0.65f;
+                            const f32 red = (is_heavy ? 148.0f : 132.0f) - 52.0f * t;
+                            const f32 grn = 8.0f + 8.0f * (1.0f - t);
+                            const f32 blu = 8.0f + 6.0f * (1.0f - t);
+                            const f32 alpha = (rb < max_r * 0.62f)
+                                ? 238.0f
+                                : std::clamp((1.0f - (t - 0.62f) / 0.38f) * 228.0f, 45.0f, 238.0f);
+                            rgba[o + 0] = static_cast<u8>(std::clamp(red, 45.0f, 175.0f));
+                            rgba[o + 1] = static_cast<u8>(grn);
+                            rgba[o + 2] = static_cast<u8>(blu);
+                            rgba[o + 3] = static_cast<u8>(alpha);
                         }
                     }
                 }

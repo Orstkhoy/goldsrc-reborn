@@ -519,9 +519,12 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             if (auto mdl_bytes = load_asset_bytes(key, wad_search_dirs, mem_assets, &vfs_); mdl_bytes) {
                 std::vector<u8> tex_mdl_bytes;
                 if (key.size() > 4) {
-                    const std::string t_key = key.substr(0, key.size() - 4) + "t.mdl";
-                    if (auto tb = load_asset_bytes(t_key, wad_search_dirs, mem_assets, &vfs_); tb) {
-                        tex_mdl_bytes = std::move(*tb);
+                    for (const char* t_suf : {"t.mdl", "T.mdl", "01.mdl"}) {
+                        const std::string t_key = key.substr(0, key.size() - 4) + t_suf;
+                        if (auto tb = load_asset_bytes(t_key, wad_search_dirs, mem_assets, &vfs_); tb) {
+                            tex_mdl_bytes = std::move(*tb);
+                            break;
+                        }
                     }
                 }
                 if (auto parsed = formats::parse_mdl10(mdl_bytes.value(), tex_mdl_bytes);
@@ -1184,9 +1187,15 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         // Issues #39 & #44: Authentic HL1 Campaign & Hazard Course start empty-handed (zero free weapons!)
         if (!is_transition) {
             weapons_.reset_empty_loadout();
-            const std::string map_l = formats::to_lower_ascii(world_info_.map_name);
-            if (map_l == "t0a0.bsp" || map_l.rfind("c0a0", 0) == 0 ||
-                map_l == "c1a0.bsp" || map_l == "c1a0a.bsp" || map_l == "c1a0b.bsp" || map_l == "c1a0d.bsp") {
+            std::string map_l = formats::to_lower_ascii(world_info_.map_name);
+            if (const auto slash = map_l.find_last_of("/\\"); slash != std::string::npos) {
+                map_l = map_l.substr(slash + 1u);
+            }
+            if (map_l.size() > 4u && map_l.substr(map_l.size() - 4u) == ".bsp") {
+                map_l.resize(map_l.size() - 4u);
+            }
+            if (map_l == "t0a0" || map_l.rfind("c0a0", 0) == 0 ||
+                map_l == "c1a0" || map_l == "c1a0a" || map_l == "c1a0b" || map_l == "c1a0d") {
                 has_suit_ = false;
                 suit_f_ = 0.0f;
                 hud_suit_ = 0;
@@ -1215,7 +1224,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         if (quota > 0) {
             cs_match_.set_bot_difficulty(static_cast<int>(console_.get_float("bot_difficulty", 1.0f)));
             cs_match_.set_bot_quota(quota, cs_player_team_);
-            cs_match_.reset_bots_for_new_round(true, false);
+            cs_match_.reset_bots_for_new_round(true, 800);
         }
     }
 

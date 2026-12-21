@@ -1024,6 +1024,7 @@ void CsRoundManager::reset() {
     state_.winner_banner.clear();
     ct_loss_streak_ = 0;
     t_loss_streak_ = 0;
+    last_winning_team_ = 0u;
     last_event_ = CsRoundStepEvent{};
 }
 
@@ -1062,6 +1063,7 @@ void CsRoundManager::end_round(bool ct_won, std::string_view banner, CsRoundEndR
     last_event_ = CsRoundStepEvent{};
     last_event_.phase_changed = true;
     last_event_.round_ended = true;
+    last_winning_team_ = ct_won ? 2u : 1u;
     last_event_.ct_won = ct_won;
     last_event_.reason = reason;
     last_event_.ct_money_award = ct_award;
@@ -1079,6 +1081,9 @@ void CsRoundManager::start_next_round() {
     last_event_ = CsRoundStepEvent{};
     last_event_.phase_changed = true;
     last_event_.new_round_started = true;
+    if (last_winning_team_ != 0u) {
+        last_event_.ct_won = (last_winning_team_ == 2u);
+    }
 }
 
 bool CsRoundManager::step(f32 dt, bool ct_alive, bool t_alive, bool is_hostage_map) {

@@ -57,7 +57,7 @@ Vec3 WorldSimulation::current_offset_goldsrc(const BrushEntity& ent) const noexc
         ent.kind == BrushEntityKind::TrainControls ||
         ent.kind == BrushEntityKind::VehicleControls ||
         ent.kind == BrushEntityKind::Tank) {
-        return {0.0f, 0.0f, 0.0f};
+        return ent.offset_g;
     }
     if (ent.kind == BrushEntityKind::Train ||
         ent.kind == BrushEntityKind::TrackTrain ||
@@ -1096,6 +1096,7 @@ void WorldSimulation::emit_dirty_slice(const BrushEntity& ent) {
         const f32 c = std::cos(rad);
         const f32 s = std::sin(rad);
         const Vec3 pivot_y = physics::BspCollisionWorld::goldsrc_to_yup(ent.pivot_goldsrc);
+        const Vec3 ofs_y = physics::BspCollisionWorld::goldsrc_to_yup(current_offset_goldsrc(ent));
         const bool rot_x = std::abs(ent.rot_axis.x) > 0.5f;
         const bool rot_y = std::abs(ent.rot_axis.y) > 0.5f;
         for (auto& v : slice.vertices) {
@@ -1122,6 +1123,9 @@ void WorldSimulation::emit_dirty_slice(const BrushEntity& ent) {
                 v.normal[0] = nx * c + nz * s;
                 v.normal[2] = -nx * s + nz * c;
             }
+            v.pos[0] += ofs_y.x;
+            v.pos[1] += ofs_y.y;
+            v.pos[2] += ofs_y.z;
         }
     } else if (ent.kind == BrushEntityKind::Tank &&
                (std::abs(ent.cur_yaw_radians) > 1e-4f || std::abs(ent.tank_pitch_radians) > 1e-4f)) {

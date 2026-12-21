@@ -329,6 +329,7 @@ add_library(gsr_formats STATIC
     engine/formats/src/spr.cpp
     engine/formats/src/tga.cpp
     engine/formats/src/goldsrc_aux.cpp
+    engine/formats/src/vgui_resources.cpp
     engine/formats/src/rt_scene_extract.cpp
     engine/formats/src/test_map_gen.cpp
 )
@@ -596,6 +597,7 @@ endif()
 add_library(gsr_runtime STATIC
     engine/runtime/src/engine.cpp
     engine/runtime/src/engine_commands.cpp
+    engine/runtime/src/engine_cs_commands.cpp
     engine/runtime/src/engine_keybinds.cpp
     engine/runtime/src/engine_world_load.cpp
     engine/runtime/src/engine_world_assets.cpp
@@ -604,6 +606,7 @@ add_library(gsr_runtime STATIC
     engine/runtime/src/engine_combat.cpp
     engine/runtime/src/engine_ballistics.cpp
     engine/runtime/src/engine_net_diag.cpp
+    engine/runtime/src/engine_remote_mdl_cache.cpp
     engine/runtime/src/engine_remote_models.cpp
     engine/runtime/src/engine_frame.cpp
     engine/runtime/src/engine_render.cpp
@@ -738,6 +741,7 @@ if(GSR_BUILD_TESTS)
         tests/test_rt_foundation.cpp
         tests/test_hl1_dm_track4.cpp
         tests/test_v01101_hud_vgui.cpp
+        tests/test_v0112_gameplay_ai_ui.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)
     if(GSR_BUILD_DESKTOP)

@@ -71,8 +71,8 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
                 f32 mn_x = 1e9f, mn_y = 1e9f, mx_x = -1e9f, mx_y = -1e9f;
                 for (f32 rx : xs) {
                     for (f32 ry : ys) {
-                        const f32 wx = ent.pivot_goldsrc.x + rx * c - ry * s;
-                        const f32 wy = ent.pivot_goldsrc.y + rx * s + ry * c;
+                        const f32 wx = ent.pivot_goldsrc.x + rx * c - ry * s + ofs.x;
+                        const f32 wy = ent.pivot_goldsrc.y + rx * s + ry * c + ofs.y;
                         mn_x = std::min(mn_x, wx); mx_x = std::max(mx_x, wx);
                         mn_y = std::min(mn_y, wy); mx_y = std::max(mx_y, wy);
                     }

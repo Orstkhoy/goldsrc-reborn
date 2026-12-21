@@ -690,28 +690,34 @@ void Engine::spawn_surface_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, char
     const Vec3 u = safe_norm3(math::cross(ref_up, n_y), {1.0f, 0.0f, 0.0f});
     const Vec3 v = math::cross(n_y, u);
 
-    // Select 2x2 procedural decal atlas quadrant (with 0.5-texel inset against 64x64 bilinear bleeding):
-    // Q0 [0.0..0.5, 0.0..0.5]: Concrete/Dirt, Q1 [0.5..1.0, 0.0..0.5]: Metal/Glass,
-    // Q2 [0.0..0.5, 0.5..1.0]: Wood/Tile,     Q3 [0.5..1.0, 0.5..1.0]: Explosion Scorch
-    constexpr f32 kInset = 0.75f / 64.0f;
-    f32 u0 = kInset, u1 = 0.5f - kInset;
-    f32 v0 = kInset, v1 = 0.5f - kInset;
+    // Select 4x2 procedural decal atlas tile (128x64, 32x32 per tile):
+    // Row 0 (v 0.0..0.5): Col 0 Concrete, Col 1 Metal/Glass, Col 2 Blood, Col 3 Heavy Blood
+    // Row 1 (v 0.5..1.0): Col 0 Wood/Tile, Col 1 Explosion Scorch, Col 2 Blood2, Col 3 Heavy Blood2
+    constexpr f32 kInsetU = 0.75f / 128.0f;
+    constexpr f32 kInsetV = 0.75f / 64.0f;
+    u32 col = 0u, row = 0u;
     f32 half_ext = 3.5f;
     if (is_scorch) {
-        u0 = 0.5f + kInset; u1 = 1.0f - kInset;
-        v0 = 0.5f + kInset; v1 = 1.0f - kInset;
+        col = 1u; row = 1u;
         half_ext = 19.0f;
+    } else if (mat_char == 'B' || mat_char == 'H') {
+        const u32 variant = static_cast<u32>(decal_write_idx_ & 1u);
+        col = (mat_char == 'H') ? 3u : 2u;
+        row = variant;
+        half_ext = (mat_char == 'H') ? 13.5f : 9.2f;
     } else if (mat_char == formats::kCharTexMetal || mat_char == formats::kCharTexGrate ||
                mat_char == formats::kCharTexComputer || mat_char == formats::kCharTexVent ||
                mat_char == formats::kCharTexGlass) {
-        u0 = 0.5f + kInset; u1 = 1.0f - kInset;
-        v0 = kInset;        v1 = 0.5f - kInset;
+        col = 1u; row = 0u;
         half_ext = 2.9f;
     } else if (mat_char == formats::kCharTexWood || mat_char == formats::kCharTexTile) {
-        u0 = kInset;        u1 = 0.5f - kInset;
-        v0 = 0.5f + kInset; v1 = 1.0f - kInset;
+        col = 0u; row = 1u;
         half_ext = 3.7f;
     }
+    const f32 u0 = static_cast<f32>(col) * 0.25f + kInsetU;
+    const f32 u1 = static_cast<f32>(col + 1u) * 0.25f - kInsetU;
+    const f32 v0 = static_cast<f32>(row) * 0.50f + kInsetV;
+    const f32 v1 = static_cast<f32>(row + 1u) * 0.50f - kInsetV;
 
     // Sample local GoldSrc lightmap ambient so decals sit naturally inside dark corridors AND light up under flashlight/dlights
     const Vec2 lm_packed = sample_entity_ambient_packed({
@@ -747,6 +753,82 @@ void Engine::spawn_surface_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, char
     }
     decal_write_idx_ = (decal_write_idx_ + 1u) % cap;
     decals_dirty_ = true;
+}
+
+
+void Engine::spawn_blood_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, bool heavy_splatter) {
+    spawn_surface_decal(hit_pos_goldsrc, normal_goldsrc, heavy_splatter ? 'H' : 'B', false);
+}
+
+void Engine::spawn_blood_fx(Vec3 hit_pos_goldsrc, Vec3 shot_dir_goldsrc, bool headshot, bool killed) {
+    const Vec3 pos_y = physics::BspCollisionWorld::goldsrc_to_yup(hit_pos_goldsrc);
+    const Vec3 dir_g = safe_norm3(shot_dir_goldsrc, {1.0f, 0.0f, 0.0f});
+    const Vec3 dir_y = safe_norm3(physics::BspCollisionWorld::goldsrc_to_yup(dir_g), {0.0f, 0.0f, -1.0f});
+
+    auto next_rand = [&]() -> f32 {
+        spread_rng_ = spread_rng_ * 1664525u + 1013904223u;
+        return (static_cast<f32>((spread_rng_ >> 8) & 0xFFFFu) / 32767.5f) - 1.0f;
+    };
+
+    // 1. Immediate crimson blood mist + arterial droplet spray (GoldSrc TE_BLOODSPRITE / TE_BLOODSTREAM style)
+    const int droplet_count = headshot ? 18 : (killed ? 14 : 10);
+    for (int i = 0; i < droplet_count; ++i) {
+        if (sparks_.size() >= 256u) {
+            sparks_.erase(sparks_.begin());
+        }
+        const bool is_mist = (i < (headshot ? 4 : 2));
+        const f32 speed = is_mist
+            ? (18.0f + std::abs(next_rand()) * 32.0f)
+            : (65.0f + std::abs(next_rand()) * (headshot ? 175.0f : 125.0f));
+        const f32 dir_sign = (i % 3 == 0) ? -0.45f : 0.85f; // entry puff + exit spray
+        SparkParticle sp{};
+        sp.pos_yup = {
+            pos_y.x + next_rand() * 2.2f,
+            pos_y.y + next_rand() * 2.2f,
+            pos_y.z + next_rand() * 2.2f
+        };
+        sp.vel_yup = {
+            (dir_y.x * dir_sign + next_rand() * 0.72f) * speed,
+            (dir_y.y * dir_sign + 0.30f + std::abs(next_rand()) * 0.60f) * speed,
+            (dir_y.z * dir_sign + next_rand() * 0.72f) * speed
+        };
+        const f32 life = is_mist ? (0.24f + std::abs(next_rand()) * 0.14f)
+                                 : (0.34f + std::abs(next_rand()) * 0.28f);
+        sp.life = life;
+        sp.max_life = life;
+        const f32 bright = 0.72f + std::abs(next_rand()) * 0.28f;
+        sp.r = (headshot ? 0.86f : 0.74f) * bright;
+        sp.g = 0.04f * bright;
+        sp.b = 0.04f * bright;
+        sp.base_size = is_mist ? (headshot ? 8.5f : 6.2f) : (2.6f + std::abs(next_rand()) * (headshot ? 3.2f : 2.2f));
+        sp.custom_color = true;
+        sparks_.push_back(sp);
+    }
+
+    // 2. Project blood splatter decal onto wall behind target & floor beneath target (GoldSrc TraceBleed)
+    if (collision_.valid()) {
+        const f32 bleed_dist = headshot ? 172.0f : 128.0f;
+        const Vec3 behind_end{
+            hit_pos_goldsrc.x + dir_g.x * bleed_dist,
+            hit_pos_goldsrc.y + dir_g.y * bleed_dist,
+            hit_pos_goldsrc.z + dir_g.z * bleed_dist - 22.0f
+        };
+        const auto tr_back = collision_.trace_hull(hit_pos_goldsrc, behind_end, 0u);
+        if (!tr_back.start_solid && !tr_back.all_solid && tr_back.fraction < 1.0f) {
+            spawn_blood_decal(tr_back.end_pos, tr_back.plane_normal, headshot || killed);
+        }
+        if (headshot || killed || ((spread_rng_ & 1u) != 0u)) {
+            const Vec3 floor_end{
+                hit_pos_goldsrc.x + dir_g.x * 24.0f,
+                hit_pos_goldsrc.y + dir_g.y * 24.0f,
+                hit_pos_goldsrc.z - 96.0f
+            };
+            const auto tr_floor = collision_.trace_hull(hit_pos_goldsrc, floor_end, 0u);
+            if (!tr_floor.start_solid && !tr_floor.all_solid && tr_floor.fraction < 1.0f) {
+                spawn_blood_decal(tr_floor.end_pos, tr_floor.plane_normal, killed);
+            }
+        }
+    }
 }
 
 void Engine::append_beam_ribbon_quads(

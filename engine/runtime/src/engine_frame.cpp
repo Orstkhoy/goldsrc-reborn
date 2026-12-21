@@ -576,9 +576,13 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         const Vec3 carry = physics::compute_3axis_rider_carry_goldsrc(player_.origin_goldsrc(), mover_delta);
         last_carry = carry;
         if (std::abs(carry.x) > 1e-6f || std::abs(carry.y) > 1e-6f || std::abs(carry.z) > 1e-6f) {
+            // Translate 1:1 with the mover's exact frame delta; only seed base_velocity for jump-off inertia
+            // when the player initiates a jump off the platform, NEVER simultaneously on ground (which moved 2x!).
             player_.translate_goldsrc(carry);
-            if (dt > 1e-4f) {
+            if (cmd.jump && dt > 1e-4f) {
                 player_.set_base_velocity_goldsrc({carry.x / dt, carry.y / dt, carry.z / dt});
+            } else {
+                player_.clear_base_velocity();
             }
         } else {
             player_.clear_base_velocity();

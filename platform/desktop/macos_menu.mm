@@ -109,9 +109,7 @@ void load_desktop_settings(gsr::runtime::Engine& engine, gsr::u32 init_w, gsr::u
 }
 
 bool is_gameplay_overlay_open(const gsr::runtime::Engine& engine) noexcept {
-    return engine.is_buy_menu_open() || engine.is_team_menu_open() ||
-           engine.is_class_menu_open() || engine.is_radio_menu_open() ||
-           engine.is_chat_input_open();
+    return engine.is_gameplay_overlay_open();
 }
 
 int team_menu_option_for_index(int idx) noexcept {

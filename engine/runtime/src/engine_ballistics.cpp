@@ -360,11 +360,11 @@ void Engine::execute_player_weapon_and_turret_fire(
                 );
             }
             apply_cs_match_events(bev);
-            spawn_impact_sparks(hit_g, {0.0f, 0.0f, 1.0f}, 6);
+            spawn_blood_fx(hit_g, tfe.aim_dir_goldsrc, cs_hit.headshot, false);
         } else if (npc_hit.hit && npc_hit.fraction <= tr.fraction) {
             hit_g = npc_hit.hit_pos_goldsrc;
             (void)world_sim_.damage_npc(npc_hit.npc_id, tfe.damage * npc_hit.damage_multiplier);
-            spawn_impact_sparks(hit_g, npc_hit.hit_normal_goldsrc, 6);
+            spawn_blood_fx(hit_g, tfe.aim_dir_goldsrc, npc_hit.hitgroup == formats::kHitGroupHead, false);
         } else if (!tfe.player_controlled && !player_dead_) {
             // Check if autonomous AI turret shot hits the local player
             const Vec3 p_org = player_.origin_goldsrc();
@@ -674,8 +674,9 @@ void Engine::execute_player_weapon_and_turret_fire(
                         first_impact_pos_g = cs_hit.hit_pos_g;
                     }
                     world::CsMatchEvents hit_ev{};
+                    bool hit_killed_target = false;
                     if (cs_hit.is_hostage) {
-                        (void)cs_match_.damage_hostage(cs_hit.target_id, cur_damage * cs_hit.damage_multiplier, hit_ev);
+                        hit_killed_target = cs_match_.damage_hostage(cs_hit.target_id, cur_damage * cs_hit.damage_multiplier, hit_ev);
                     } else {
                         const std::string wname = (mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr)
                             ? mod_arsenal_.active_def()->display_name
@@ -706,7 +707,7 @@ void Engine::execute_player_weapon_and_turret_fire(
                             hit_dmg = cur_damage * cs_hit.damage_multiplier;
                         }
 
-                        const bool killed = cs_match_.damage_bot(
+                        const bool killed = hit_killed_target = cs_match_.damage_bot(
                             cs_hit.target_id,
                             hit_dmg,
                             is_headshot,
@@ -741,7 +742,7 @@ void Engine::execute_player_weapon_and_turret_fire(
                         }
                     }
                     apply_cs_match_events(hit_ev);
-                    spawn_impact_sparks(cs_hit.hit_pos_g, {0.0f, 0.0f, 1.0f}, cs_hit.headshot ? 9 : 5);
+                    spawn_blood_fx(cs_hit.hit_pos_g, dir_g, cs_hit.headshot, hit_killed_target);
                     break;
                 }
 
@@ -753,9 +754,9 @@ void Engine::execute_player_weapon_and_turret_fire(
                     }
                     direct_npc_hit_id = npc_hit.npc_id;
                     const f32 mult = fire_ev.melee ? 1.0f : npc_hit.damage_multiplier;
-                    (void)world_sim_.damage_npc(npc_hit.npc_id, cur_damage * mult);
-                    spawn_impact_sparks(npc_hit.hit_pos_goldsrc, npc_hit.hit_normal_goldsrc,
-                                        npc_hit.hitgroup == formats::kHitGroupHead ? 9 : 5);
+                    const bool npc_killed = world_sim_.damage_npc(npc_hit.npc_id, cur_damage * mult);
+                    spawn_blood_fx(npc_hit.hit_pos_goldsrc, dir_g,
+                                   npc_hit.hitgroup == formats::kHitGroupHead, npc_killed);
                     break;
                 }
 

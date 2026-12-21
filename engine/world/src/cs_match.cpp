@@ -364,7 +364,9 @@ void CsMatchSystem::reset_bots_for_new_round(
     int start_money,
     u8 winning_team,
     int t_loss_streak,
-    int ct_loss_streak
+    int ct_loss_streak,
+    std::size_t reserved_ct_slot,
+    std::size_t reserved_t_slot
 ) {
     t_loss_streak_ = std::max(0, t_loss_streak);
     ct_loss_streak_ = std::max(0, ct_loss_streak);
@@ -377,9 +379,10 @@ void CsMatchSystem::reset_bots_for_new_round(
     prev_bounty_target_id_ = -1;
     radio_cooldown_s_ = {{0.0f, 0.0f, 0.0f}};
 
-    // Reset hostages back to their home positions
+    // Reset hostages back to their home positions, calm fear, and force PlayerMove re-sync
     for (auto& h : hostages_) {
         h.origin_g = h.home_origin_g;
+        h.vel_g = {};
         h.health = h.is_chicken ? 15.0f : 100.0f;
         h.alive = true;
         h.rescued = false;
@@ -387,14 +390,42 @@ void CsMatchSystem::reset_bots_for_new_round(
         h.following_bot_id = -1;
         h.anim_phase = 0.0f;
         h.vel_z = 0.0f;
+        h.crouching = false;
+        h.moving = false;
+        h.player_move_synced = false;
+        h.state = CsHostageState::Idle;
+        h.fear = 0.0f;
+        h.fear_quiet_timer = 0.0f;
+        h.stuck_timer = 0.0f;
+        h.door_use_cooldown = 0.0f;
+        h.nav_path.clear();
+        h.nav_path_idx = 0u;
     }
 
     const bool keep_player_c4 = bomb_.player_has_c4;
     reset_bomb_state(keep_player_c4);
 
-    // Reserve spawn slot 0 on each team for the local player so teammates never spawn inside you
-    std::size_t t_idx = (t_spawns_.size() > 1u) ? 1u : 0u;
-    std::size_t ct_idx = (ct_spawns_.size() > 1u) ? 1u : 0u;
+    // Reserve the exact spawn slot chosen for the local player on each team so bots never overlap you (#89)
+    std::size_t t_cursor = 0u;
+    std::size_t ct_cursor = 0u;
+    auto next_team_spawn_slot = [&](u8 team) -> std::size_t {
+        if (team == kCsTeamCT) {
+            const std::size_t n = ct_spawns_.size();
+            if (n <= 1u) return 0u;
+            std::size_t slot = ct_cursor++ % n;
+            if (slot == (reserved_ct_slot % n)) {
+                slot = ct_cursor++ % n;
+            }
+            return slot;
+        }
+        const std::size_t n = t_spawns_.size();
+        if (n <= 1u) return 0u;
+        std::size_t slot = t_cursor++ % n;
+        if (slot == (reserved_t_slot % n)) {
+            slot = t_cursor++ % n;
+        }
+        return slot;
+    };
     std::vector<std::size_t> t_bot_indices;
 
     for (std::size_t i = 0; i < bots_.size(); ++i) {
@@ -450,10 +481,23 @@ void CsMatchSystem::reset_bots_for_new_round(
         b.upper_anim_time_s = 0.0f;
         b.shoot_pose_hold_s = 0.0f;
         b.aim_pitch_rad = 0.0f;
+        b.recoil_pitch_deg = 0.0f;
+        b.recoil_yaw_deg = 0.0f;
+        b.aim_at_head_roll = false;
         b.walking_gait = false;
         b.death_timer = 0.0f;
         b.has_c4 = false;
         b.vel_g = {};
+        b.base_vel_g = {};
+        b.water_level = 0u;
+        b.underwater_time_s = 0.0f;
+        b.drown_damage_timer = 0.0f;
+        b.hazard_damage_timer = 0.0f;
+        b.prev_fall_speed = 0.0f;
+        b.on_ground = true;
+        b.ground_entity_id = -1;
+        b.player_move_synced = false;
+        disarm_bot_satchels(b.id);
         b.fire_cooldown = 0.0f;
         b.reload_timer = 0.0f;
         b.reaction_timer = 0.0f;
@@ -489,8 +533,15 @@ void CsMatchSystem::reset_bots_for_new_round(
         if (deathmatch_ffa_) {
             b.pos_g = pick_dm_spawn(b.pos_g, b.yaw_rad);
         } else {
-            const std::size_t sp_idx = (b.team == kCsTeamCT) ? ct_idx++ : t_idx++;
+            const std::size_t sp_idx = next_team_spawn_slot(b.team);
             b.pos_g = pick_spawn_for_team(b.team, sp_idx, b.yaw_rad);
+            // Offset gently in a small ring if map has fewer spawn entities than team members
+            const std::size_t pool_sz = (b.team == kCsTeamCT) ? ct_spawns_.size() : t_spawns_.size();
+            if (pool_sz > 0u && ((b.team == kCsTeamCT ? ct_cursor : t_cursor) > pool_sz)) {
+                const f32 ring_ang = static_cast<f32>(i) * 1.0471975f;
+                b.pos_g.x += std::cos(ring_ang) * 38.0f;
+                b.pos_g.y += std::sin(ring_ang) * 38.0f;
+            }
         }
         b.last_pos_g = b.pos_g;
         {

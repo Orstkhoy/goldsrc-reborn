@@ -851,7 +851,9 @@ int run_macos_windowed(
                                     }
                                 }
 
-                            } else if (!is_gameplay_overlay_open(engine)) {
+                            } else if (engine.is_gameplay_overlay_open()) {
+                                (void)engine.handle_cs_overlay_click(px, py);
+                            } else {
                                 (void)engine.handle_key_event("mouse1", true);
                             }
                         }
@@ -861,7 +863,9 @@ int run_macos_windowed(
                     } else if (type == NSEventTypeRightMouseDown) {
                         if (engine.options_dialog().visible && engine.options_dialog().capturing_bind_row >= 0) {
                             (void)engine.handle_vgui_dialog_bind_capture("mouse2");
-                        } else if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
+                        } else if (engine.is_buy_menu_open()) {
+                            (void)engine.buy_menu_select_number(0);
+                        } else if (!engine.is_console_overlay_open() && !menu.open && !engine.is_gameplay_overlay_open()) {
                             (void)engine.handle_key_event("mouse2", true);
                         }
                     } else if (type == NSEventTypeRightMouseUp) {
@@ -881,13 +885,17 @@ int run_macos_windowed(
                                type == NSEventTypeLeftMouseDragged ||
                                type == NSEventTypeRightMouseDragged) {
                         if (!engine.is_console_overlay_open()) {
-                            if (engine.is_any_vgui_dialog_open() || menu.open) {
+                            if (engine.is_any_vgui_dialog_open() || engine.is_gameplay_overlay_open() || menu.open) {
                                 const NSPoint loc = [view convertPoint:event.locationInWindow fromView:nil];
                                 const CGFloat sc = window.backingScaleFactor > 0.0 ? window.backingScaleFactor : 1.0;
                                 const gsr::f32 px = static_cast<gsr::f32>(loc.x * sc);
                                 const gsr::f32 py = static_cast<gsr::f32>((view.bounds.size.height - loc.y) * sc);
                                 if (engine.is_any_vgui_dialog_open()) {
                                     (void)engine.handle_vgui_dialog_mouse_move(px, py);
+                                    continue;
+                                }
+                                if (engine.is_gameplay_overlay_open()) {
+                                    (void)engine.handle_cs_overlay_mouse_move(px, py);
                                     continue;
                                 }
                                 const int hit = engine.hud().hit_test_main_menu(engine.main_menu_state(), px, py);

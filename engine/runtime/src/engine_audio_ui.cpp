@@ -376,6 +376,11 @@ void Engine::load_original_ui_resources() {
     hud_.set_has_preview_texture(false);
 }
 
+void Engine::clear_buy_preview_texture() noexcept {
+    uploaded_preview_path_.clear();
+    hud_.set_has_preview_texture(false);
+}
+
 void Engine::update_buy_preview_texture(std::string_view weapon_classname) {
     if (!device_) return;
     std::string short_name(weapon_classname);
@@ -415,6 +420,7 @@ void Engine::toggle_buy_menu() noexcept {
     buy_menu_open_ = !buy_menu_open_;
     buy_menu_category_ = 0;
     buy_menu_selected_ = 0;
+    buy_menu_quick_hover_ = -1;
 }
 
 void Engine::buy_menu_move(int delta) noexcept {
@@ -703,5 +709,133 @@ void Engine::team_menu_select(int option) {
     play_ui_sound(true);
 }
 
+
+
+ui::HudStatusState build_cs_overlay_hit_state(
+    bool buy_open, int buy_cat, int buy_sel, u8 team, const world::ModArsenal& arsenal
+) {
+    ui::HudStatusState st{};
+    st.buy_menu_open = buy_open;
+    st.buy_menu_category = buy_cat;
+    st.buy_menu_selected = buy_sel;
+    if (buy_open) {
+        if (buy_cat == 0) {
+            st.buy_menu_items = {"1", "2", "3", "4", "5", "6", "7", "8", "0. CANCEL"};
+        } else if (buy_cat == 8) {
+            const int n = (team == 2u) ? 8 : 6;
+            for (int i = 0; i < n; ++i) st.buy_menu_items.push_back(std::to_string(i + 1));
+            st.buy_menu_items.push_back("0. BACK");
+        } else {
+            const auto all = arsenal.buy_catalog(team);
+            int cnt = 0;
+            for (const auto* d : all) {
+                if (engine_detail::cs_weapon_buy_category(*d) == buy_cat) {
+                    ++cnt;
+                    st.buy_menu_items.push_back(std::to_string(cnt));
+                }
+            }
+            st.buy_menu_items.push_back("0. BACK");
+        }
+    }
+    return st;
+}
+
+bool Engine::handle_cs_overlay_mouse_move(f32 mx, f32 my) noexcept {
+    if (buy_menu_open_) {
+        const auto st = build_cs_overlay_hit_state(true, buy_menu_category_, buy_menu_selected_, cs_player_team_, mod_arsenal_);
+        const int hit = hud_.hit_test_cs_buy_menu(st, mx, my);
+        if (hit >= 100 && hit <= 103) {
+            buy_menu_quick_hover_ = hit - 100;
+        } else {
+            buy_menu_quick_hover_ = -1;
+            if (hit >= 0) {
+                buy_menu_selected_ = hit;
+            }
+        }
+        return true;
+    }
+    if (team_menu_open_) {
+        ui::HudStatusState st{};
+        st.team_menu_open = true;
+        const int hit = hud_.hit_test_cs_team_menu(st, mx, my);
+        if (hit >= 0) {
+            team_menu_selected_ = hit;
+        }
+        return true;
+    }
+    if (class_menu_open_) {
+        const int hit = ui::hit_test_cs_class_menu(hud_.screen_width(), hud_.screen_height(), mx, my);
+        if (hit >= 0) {
+            class_menu_selected_ = hit;
+        }
+        return true;
+    }
+    if (radio_menu_page_ > 0) {
+        const int hit = ui::hit_test_cs_radio_menu(hud_.screen_width(), hud_.screen_height(), radio_menu_page_, mx, my);
+        if (hit >= 1) {
+            radio_menu_selected_ = hit - 1;
+        }
+        return true;
+    }
+    return false;
+}
+
+bool Engine::handle_cs_overlay_click(f32 mx, f32 my) {
+    if (buy_menu_open_) {
+        const auto st = build_cs_overlay_hit_state(true, buy_menu_category_, buy_menu_selected_, cs_player_team_, mod_arsenal_);
+        const int hit = hud_.hit_test_cs_buy_menu(st, mx, my);
+        if (hit == 100) {
+            console_.execute_line("autobuy");
+            buy_menu_open_ = false;
+            return true;
+        }
+        if (hit == 101) {
+            console_.execute_line("rebuy");
+            buy_menu_open_ = false;
+            return true;
+        }
+        if (hit == 102) {
+            console_.execute_line("buyammo1");
+            return true;
+        }
+        if (hit == 103) {
+            console_.execute_line("buyammo2");
+            return true;
+        }
+        if (hit >= 0) {
+            buy_menu_selected_ = hit;
+            (void)buy_menu_confirm();
+            return true;
+        }
+        return true;
+    }
+    if (team_menu_open_) {
+        ui::HudStatusState st{};
+        st.team_menu_open = true;
+        const int hit = hud_.hit_test_cs_team_menu(st, mx, my);
+        if (hit >= 0 && hit < 4) {
+            static constexpr int kTeamOpts[4] = {1, 2, 5, 6};
+            team_menu_selected_ = hit;
+            team_menu_select(kTeamOpts[hit]);
+        }
+        return true;
+    }
+    if (class_menu_open_) {
+        const int hit = ui::hit_test_cs_class_menu(hud_.screen_width(), hud_.screen_height(), mx, my);
+        if (hit >= 0 && hit < 5) {
+            class_menu_selected_ = hit;
+            class_menu_select(hit + 1);
+        }
+        return true;
+    }
+    if (radio_menu_page_ > 0) {
+        const int hit = ui::hit_test_cs_radio_menu(hud_.screen_width(), hud_.screen_height(), radio_menu_page_, mx, my);
+        if (hit >= 0) {
+            (void)radio_menu_select(hit);
+        }
+        return true;
+    }
+    return false;
+}
 
 } // namespace gsr::runtime

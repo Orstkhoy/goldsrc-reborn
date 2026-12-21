@@ -134,10 +134,20 @@ struct CsSpawnPoint {
     f32 yaw_rad = 0.0f;
 };
 
+enum class CsHostageState : u8 {
+    Idle = 0,
+    Following = 1,
+    Hesitant = 2,
+    Cowering = 3,
+    Rescued = 4,
+    Dead = 5
+};
+
 struct CsHostage {
     i32 id = 0;
     Vec3 origin_g{};
     Vec3 home_origin_g{};
+    Vec3 vel_g{};
     f32 yaw_rad = 0.0f;
     f32 health = 100.0f;
     bool alive = true;
@@ -147,7 +157,21 @@ struct CsHostage {
     f32 anim_phase = 0.0f;
     f32 vel_z = 0.0f;
     std::string model_path = "models/hostage.mdl";
+    i32 body = 0;
+    i32 skin = 0;
     bool is_chicken = false;
+    bool crouching = false;
+    bool moving = false;
+    bool origin_normalized = false;
+    bool player_move_synced = false;
+    physics::PlayerMove player_move{};
+    CsHostageState state = CsHostageState::Idle;
+    f32 fear = 0.0f;
+    f32 fear_quiet_timer = 0.0f;
+    Vec3 threat_pos_g{};
+    f32 stuck_timer = 0.0f;
+    Vec3 last_progress_pos_g{};
+    f32 door_use_cooldown = 0.0f;
     std::vector<Vec3> nav_path;
     std::size_t nav_path_idx = 0u;
     f32 path_recalc_timer = 0.0f;
@@ -321,6 +345,9 @@ struct CsBot {
     f32 upper_anim_time_s = 0.0f;
     f32 shoot_pose_hold_s = 0.0f;
     f32 aim_pitch_rad = 0.0f;
+    f32 recoil_pitch_deg = 0.0f;
+    f32 recoil_yaw_deg = 0.0f;
+    bool aim_at_head_roll = false;
     bool walking_gait = false;
     CsBotAnimState anim_state = CsBotAnimState::Idle;
     f32 death_timer = 0.0f;
@@ -495,6 +522,9 @@ struct BotBulletImpact {
     Vec3 normal_g{};
     f32 damage = 0.0f;
     bool is_wallbang = false;
+    bool is_flesh = false;
+    bool is_headshot = false;
+    Vec3 shot_dir_g{1.0f, 0.0f, 0.0f};
     i32 shooter_bot_id = -1;
     i32 hit_entity_id = -1;
 };
@@ -625,6 +655,9 @@ public:
     );
 
     // 3. Hostage Rescue
+    void alert_hostages_threat(Vec3 threat_pos_g, f32 radius_g, f32 fear_delta, const physics::BspCollisionWorld* col = nullptr) noexcept {
+        notify_hostages_threat(threat_pos_g, radius_g, fear_delta, col);
+    }
     bool try_use_hostage(Vec3 player_pos_g, u8 player_team, CsMatchEvents& out_events);
     void step_hostages(
         Vec3 player_pos_g,
@@ -864,7 +897,9 @@ public:
         int start_money = 800,
         u8 winning_team = kCsTeamNone,
         int t_loss_streak = 0,
-        int ct_loss_streak = 0
+        int ct_loss_streak = 0,
+        std::size_t reserved_ct_slot = 0u,
+        std::size_t reserved_t_slot = 0u
     );
 
     void set_world_simulation(const WorldSimulation* world_sim) noexcept { world_sim_ = world_sim; }
@@ -1235,8 +1270,15 @@ private:
         CsHostage& h,
         Vec3 target_g,
         const physics::BspCollisionWorld& col,
-        f32 dt
+        f32 dt,
+        CsMatchEvents& out_events
     );
+    void notify_hostages_threat(
+        Vec3 threat_pos_g,
+        f32 radius_g,
+        f32 fear_delta,
+        const physics::BspCollisionWorld* col = nullptr
+    ) noexcept;
 };
 
 } // namespace gsr::world

@@ -238,7 +238,7 @@ void CsMatchSystem::step_bots(
                         break;
                     }
                 }
-                const f32 aim_z = tm_crouched ? -5.0f : 22.0f;
+                const f32 aim_z = tm_crouched ? (bot.aim_at_head_roll ? -6.0f : -17.5f) : (bot.aim_at_head_roll ? 25.0f : 12.0f);
                 bot.ai_agent.motor().step_aim(
                     bot.ai_agent.personality(), eye,
                     {tm->last_known_pos_g.x, tm->last_known_pos_g.y, tm->last_known_pos_g.z + aim_z},
@@ -263,17 +263,15 @@ void CsMatchSystem::step_bots(
         }
     }
 
-    // Difficulty parameters: Easy(0), Normal(1), Hard(2), Expert(3)
-    constexpr std::array<f32, 4> kReactionTimes = {{0.45f, 0.28f, 0.16f, 0.08f}};
-    constexpr std::array<f32, 4> kBaseAccuracy  = {{0.24f, 0.40f, 0.58f, 0.76f}};
-    constexpr std::array<f32, 4> kHeadshotRate  = {{0.06f, 0.13f, 0.22f, 0.34f}};
-    constexpr std::array<f32, 4> kFireRateScale = {{1.55f, 1.25f, 1.05f, 0.92f}};
-    constexpr std::array<f32, 4> kCrouchChance  = {{0.00f, 0.25f, 0.40f, 0.55f}};
+    // Condition-Zero calibrated difficulty curves: Easy(0), Normal(1), Hard(2), Expert(3)
+    constexpr std::array<f32, 4> kReactionTimes = {{0.85f, 0.48f, 0.26f, 0.16f}};
+    constexpr std::array<f32, 4> kBaseAccuracy  = {{0.11f, 0.36f, 0.60f, 0.80f}};
+    constexpr std::array<f32, 4> kFireRateScale = {{1.85f, 1.35f, 1.08f, 0.94f}};
+    constexpr std::array<f32, 4> kCrouchChance  = {{0.00f, 0.18f, 0.38f, 0.55f}};
 
     const std::size_t diff_idx = static_cast<std::size_t>(std::clamp(settings_.bot_difficulty, 0, 3));
-    const f32 reaction_base = kReactionTimes[diff_idx];
+    const f32 reaction_floor = kReactionTimes[diff_idx];
     const f32 base_acc = kBaseAccuracy[diff_idx];
-    (void)kHeadshotRate;
     const f32 rof_scale = kFireRateScale[diff_idx];
     const f32 crouch_chance = kCrouchChance[diff_idx];
 
@@ -479,8 +477,14 @@ void CsMatchSystem::step_bots(
                         if (d <= max_sight_range) {
                             has_enemy = true;
                             enemy_is_player = true;
+                            enemy_crouched = player_crouched_;
                             enemy_bot_id = -1;
-                            enemy_pos = player_pos_g;
+                            // Normalize crouched PlayerMove Hull-3 center (feet+18u) to canonical feet+36u reference
+                            enemy_pos = {
+                                player_pos_g.x,
+                                player_pos_g.y,
+                                player_crouched_ ? (player_pos_g.z + 18.0f) : player_pos_g.z
+                            };
                             best_enemy_dist = d;
                         }
                     }
@@ -516,10 +520,16 @@ void CsMatchSystem::step_bots(
 
         const bool had_target = bot.has_active_target;
         bot.has_active_target = has_enemy;
+        const f32 reaction_base = std::max(reaction_floor, bot.ai_agent.personality().reaction_s);
+        bot.recoil_pitch_deg = std::max(0.0f, bot.recoil_pitch_deg - 15.0f * safe_dt);
+        bot.recoil_yaw_deg *= std::max(0.0f, 1.0f - 10.0f * safe_dt);
         if (has_enemy) {
             bot.investigate_timer = 0.0f;
             bot.ambush_timer = 0.0f;
             if (!had_target) {
+                bot.reaction_timer = 0.0f;
+                const f32 hs_roll = static_cast<f32>(next_rand() % 1000u) / 1000.0f;
+                bot.aim_at_head_roll = (hs_roll < bot.ai_agent.personality().head_aim_prob);
                 try_play_radio(bot.team, "radio/enemys.wav", bot.pos_g, out_events);
             }
         }
@@ -703,7 +713,11 @@ void CsMatchSystem::step_bots(
         if (has_enemy) {
             const i32 target_id = enemy_is_player ? 0 : enemy_bot_id;
             ai_squads_[sq_slot].report_threat(bot.id, target_id, enemy_pos, {}, ai_sim_time_s_, 0.25f);
-            const f32 aim_z_off = enemy_crouched ? -5.0f : ((diff_idx >= 2u) ? 23.0f : 16.0f);
+            // enemy_pos is normalized to feet+36u: aim chest by default (-17.5u crouched = feet+18.5u, +12u standing = feet+48u)
+            // and only aim head (-6u crouched = feet+30u, +25u standing = feet+61u) when personality head_aim_prob triggers!
+            const f32 aim_z_off = enemy_crouched
+                ? (bot.aim_at_head_roll ? -6.0f : -17.5f)
+                : (bot.aim_at_head_roll ? 25.0f : 12.0f);
             const Vec3 enemy_vel = enemy_is_player
                 ? player_vel_g_
                 : ((enemy_bot_id >= 0 && find_bot(enemy_bot_id) != nullptr) ? find_bot(enemy_bot_id)->vel_g : Vec3{});
@@ -725,10 +739,13 @@ void CsMatchSystem::step_bots(
             );
             bot.ai_agent.motor().step_aim(
                 bot.ai_agent.personality(), bot_eye, lagged,
-                0.0f, 0.0f, safe_dt, bot.ai_agent.rng_state()
+                -bot.recoil_pitch_deg, -bot.recoil_yaw_deg, safe_dt, bot.ai_agent.rng_state()
             );
-            bot.yaw_rad = bot.ai_agent.motor().yaw_deg() * (math::kPi / 180.0f);
-            bot.aim_pitch_rad = std::clamp(-bot.ai_agent.motor().pitch_deg() * (math::kPi / 180.0f), -0.7854f, 0.7854f);
+            bot.yaw_rad = (bot.ai_agent.motor().yaw_deg() + bot.recoil_yaw_deg) * (math::kPi / 180.0f);
+            bot.aim_pitch_rad = std::clamp(
+                (-bot.ai_agent.motor().pitch_deg() + bot.recoil_pitch_deg) * (math::kPi / 180.0f),
+                -0.7854f, 0.7854f
+            );
             bot.reaction_timer += safe_dt;
             const Vec3 to_enemy = math::sub(enemy_pos, bot.pos_g);
 
@@ -932,22 +949,20 @@ void CsMatchSystem::step_bots(
                         if (bot.alt_fire_cooldown <= 0.0f) {
                             if (bot.weapon_classname == "weapon_9mmar" &&
                                 (!deathmatch_ffa_ || bot.mp5_grenades > 0) &&
-                                best_enemy_dist >= 240.0f && best_enemy_dist <= 780.0f) {
+                                best_enemy_dist >= 220.0f && best_enemy_dist <= 820.0f) {
                                 const Vec3 throw_dir = math::normalize({
                                     to_enemy.x, to_enemy.y, to_enemy.z + best_enemy_dist * 0.14f
                                 });
                                 bool clear = true;
                                 if (col.valid()) {
-                                    const auto gtr = col.trace_hull(bot_eye, vec_add(bot_eye, vec_scale(throw_dir, 140.0f)), 0u);
+                                    const auto gtr = col.trace_hull(bot_eye, vec_add(bot_eye, vec_scale(throw_dir, 72.0f)), 0u);
                                     clear = (!gtr.all_solid && !gtr.start_solid && gtr.fraction >= 0.98f);
                                 }
                                 if (clear) {
                                     if (deathmatch_ffa_) {
                                         bot.mp5_grenades = std::max(0, bot.mp5_grenades - 1);
-                                        spawn_dm_projectile(DmProjectileKind::M203Grenade, bot_eye, throw_dir, bot.id, bot.team, bot.name, &col);
-                                    } else {
-                                        throw_grenade(CsGrenade::Kind::HE, bot_eye, throw_dir, bot.team, bot.id, &col);
                                     }
+                                    spawn_dm_projectile(DmProjectileKind::M203Grenade, bot_eye, throw_dir, bot.id, bot.team, bot.name, &col);
                                     bot.alt_fire_cooldown = 6.5f;
                                     bot.fire_cooldown = 0.75f;
                                     fired_this_tick = true;
@@ -1000,6 +1015,12 @@ void CsMatchSystem::step_bots(
                         }
                         if (!(used_alt_fire && bot.weapon_classname == "weapon_9mmar")) {
                             fired_this_tick = true;
+                            if (!deathmatch_ffa_) {
+                                const f32 rec_kick = cur_wstats.is_primary ? 1.55f : 0.95f;
+                                bot.recoil_pitch_deg = std::min(8.5f, bot.recoil_pitch_deg + rec_kick);
+                                const f32 yaw_jolt = (static_cast<f32>(next_rand() % 200u) / 100.0f - 1.0f) * 0.55f;
+                                bot.recoil_yaw_deg = std::clamp(bot.recoil_yaw_deg + yaw_jolt, -4.0f, 4.0f);
+                            }
                             push_sound(out_events, resolve_bot_sound(fire_snd), bot.pos_g, 0.88f, true);
                             emit_ai_sound(&col, ai::SoundEvent{bot.pos_g, bot.id, bot.team, ai::SoundKind::GunshotRifle, 1150.0f, ai_sim_time_s_});
 

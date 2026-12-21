@@ -195,8 +195,7 @@ void NetServer::spawn_player(ClientSlot& cl) {
     if (!spawn_points_.empty()) {
         std::vector<const SpawnPoint*> candidates;
         candidates.reserve(spawn_points_.size());
-        if (config_.game_mode == GameMode::TeamDeathmatch &&
-            (cl.team == TeamId::Red || cl.team == TeamId::Blue)) {
+        if (cl.team == TeamId::Red || cl.team == TeamId::Blue) {
             for (const auto& sp : spawn_points_) {
                 if (sp.team == cl.team) {
                     candidates.push_back(&sp);

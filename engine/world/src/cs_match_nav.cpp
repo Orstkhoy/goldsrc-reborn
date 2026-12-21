@@ -556,6 +556,12 @@ void CsMatchSystem::assign_bot_goal(CsBot& bot, Vec3 goal_g, bool force_repath) 
 }
 
 void CsMatchSystem::emit_ai_sound(const physics::BspCollisionWorld* col, const ai::SoundEvent& evt) {
+    if (evt.base_radius > 0.0f && !deathmatch_ffa_ && !hostages_.empty() &&
+        (evt.kind == ai::SoundKind::GunshotRifle || evt.kind == ai::SoundKind::GunshotSniper ||
+         evt.kind == ai::SoundKind::Explosion)) {
+        const f32 f_delta = (evt.kind == ai::SoundKind::Explosion) ? 0.78f : 0.24f;
+        notify_hostages_threat(evt.origin_g, 380.0f, f_delta, col);
+    }
     if (evt.base_radius <= 0.0f || bots_.empty()) {
         return;
     }
