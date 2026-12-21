@@ -1,7 +1,7 @@
 #include "desktop_common.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.11.0"
+#define GSR_VERSION_LABEL "v0.11.0.1"
 #endif
 
 #include <algorithm>
