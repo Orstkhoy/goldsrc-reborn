@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
     }
 
     if (g_failures == 0) {
-        std::cout << "[PASS] goldsrc-reborn v0.11.0 tests passed (suite=" << suite << ").\n";
+        std::cout << "[PASS] goldsrc-reborn v0.11.0.1 tests passed (suite=" << suite << ").\n";
         return 0;
     }
     std::cerr << "[FAIL] " << g_failures << " test assertion(s) failed (suite=" << suite << ").\n";

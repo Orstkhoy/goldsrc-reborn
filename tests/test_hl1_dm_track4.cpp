@@ -1,5 +1,8 @@
 #include "test_harness.hpp"
 
+#include <chrono>
+#include <thread>
+
 void run_track4_tests() {
     using namespace gsr;
 
@@ -154,9 +157,11 @@ void run_track4_tests() {
         expect(static_cast<bool>(conn_res) && conn_res.value(), "track4: NetClient initiated connect");
 
         physics::BspCollisionWorld empty_col;
-        for (int i = 0; i < 40; ++i) {
+        for (int i = 0; i < 80; ++i) {
             now += 1.0 / 60.0;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
             server.tick(empty_col, now, 1.0f / 60.0f);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
             client.poll(now);
             if (client.state() == net::ClientConnState::Connected && client.bot_states().size() == 4u) {
                 break;
@@ -175,10 +180,12 @@ void run_track4_tests() {
         fire_cmd.fire = true;
 
         bool got_bot_hit = false;
-        for (int i = 0; i < 40; ++i) {
+        for (int i = 0; i < 80; ++i) {
             now += 1.0 / 60.0;
             client.send_user_cmd(fire_cmd, static_cast<u8>(world::WeaponId::Handgun9mm), 1.0f / 60.0f, now);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
             server.tick(empty_col, now, 1.0f / 60.0f);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
             client.poll(now);
             const auto hits = server.take_bot_hit_events();
             for (const auto& h : hits) {

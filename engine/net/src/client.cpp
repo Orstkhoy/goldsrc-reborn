@@ -256,10 +256,6 @@ void NetClient::send_user_cmd(const physics::MoveCommand& cmd, u8 weapon_id, f32
                 send_connect_handshake(now_seconds);
             } else {
                 send_challenge_request(now_seconds);
-                // Fallback direct C2S_Connect for legacy servers that don't handle C2S_GetChallenge
-                if (connect_retries_ >= 1u) {
-                    send_connect_handshake(now_seconds);
-                }
             }
         }
         return;
@@ -776,9 +772,6 @@ void NetClient::poll(f64 now_seconds) {
             send_connect_handshake(now_seconds);
         } else {
             send_challenge_request(now_seconds);
-            if (connect_retries_ >= 1u) {
-                send_connect_handshake(now_seconds);
-            }
         }
     }
 }
