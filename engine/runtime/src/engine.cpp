@@ -1011,6 +1011,8 @@ void Engine::shutdown() {
     pending_save_map_.clear();
     chat_lines_.clear();
     clear_kill_feed();
+    pickup_notices_.clear();
+    weapon_hud_flash_timer_ = 0.0f;
     external_changelevel_request_.clear();
     last_auto_loaded_server_map_.clear();
     flashlight_on_ = false;

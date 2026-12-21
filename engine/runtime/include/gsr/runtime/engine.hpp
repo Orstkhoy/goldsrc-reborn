@@ -142,6 +142,10 @@ public:
     void sync_friends_dialog_state();
     [[nodiscard]] bool is_any_vgui_dialog_open() const noexcept;
     bool handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, std::string& out_clipboard_text);
+    bool handle_vgui_dialog_mouse_move(f32 mx, f32 my) noexcept;
+    bool handle_vgui_dialog_mouse_up() noexcept;
+    bool handle_vgui_dialog_wheel(int delta) noexcept;
+    bool handle_vgui_dialog_bind_capture(std::string_view key_name);
     bool handle_vgui_dialog_char(char ch);
     bool handle_vgui_dialog_key(bool is_escape, bool is_enter, bool is_backspace,
                                 bool is_f1, bool is_f2, bool& out_started_game);
@@ -154,6 +158,9 @@ public:
     void open_options_dialog(int initial_tab = 0);
     void apply_options_dialog_to_cvars();
     void adjust_options_dialog_row(int row_idx, int delta);
+    void set_options_dialog_slider(int row_idx, f32 norm) noexcept;
+    void select_options_dialog_dropdown_item(int row_idx, int option_idx);
+    void sync_options_keybinds();
     void open_motd_dialog();
     void close_motd_dialog() noexcept { motd_dialog_.visible = false; }
     void load_map_motd(std::string_view map_stem);
@@ -647,6 +654,13 @@ private:
     int fastswitch_item_ = -1;
     f32 fastswitch_timer_ = 0.0f;
     bool fastswitch_eat_fire_ = false;
+    f32 weapon_hud_flash_timer_ = 0.0f;
+    struct TimedPickupNotice {
+        ui::HudPickupNotice notice{};
+        f32 timer_s = 3.5f;
+    };
+    std::vector<TimedPickupNotice> pickup_notices_;
+    void push_pickup_notice(std::string sprite_name, int count = -1);
     int console_scroll_offset_ = 0;
     u8 last_env_room_type_ = 0xFFu;
     bool cs_has_helmet_ = false;

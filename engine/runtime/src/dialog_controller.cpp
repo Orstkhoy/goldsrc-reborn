@@ -602,24 +602,93 @@ bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, st
         }
     }
 
-    // 5. VGUI2 Multi-Tab Options Dialog
+    // 5. Modern Multi-Tab Settings / Options Dialog
     if (options_dialog_.visible) {
         auto& od = options_dialog_;
+        od.hover_mx = mx;
+        od.hover_my = my;
+
+        // If waiting for a keybind capture and user clicked Mouse1, bind mouse1 unless clicking Close/Cancel!
+        if (od.capturing_bind_row >= 0) {
+            const auto pre = ui::hit_test_options_dialog(hud_.screen_width(), hud_.screen_height(), od, mx, my);
+            if (pre.kind != ui::OptionsHitKind::CloseButton && pre.kind != ui::OptionsHitKind::CancelButton) {
+                (void)handle_vgui_dialog_bind_capture("mouse1");
+                return true;
+            }
+            od.capturing_bind_row = -1;
+        }
+
         const auto hit = ui::hit_test_options_dialog(
             hud_.screen_width(), hud_.screen_height(), od, mx, my);
         using K = ui::OptionsHitKind;
+        auto switch_tab = [&](int tab_id) {
+            od.active_tab = tab_id;
+            od.selected_row = 0;
+            od.focused_field = 0;
+            od.scroll_offset = 0;
+            od.open_dropdown_row = -1;
+            od.dragging_slider_row = -1;
+            od.capturing_bind_row = -1;
+            if (tab_id == 5) sync_options_keybinds();
+            play_ui_sound(true);
+        };
         switch (hit.kind) {
             case K::CloseButton:
             case K::CancelButton:
                 od.visible = false;
                 od.focused_field = 0;
+                od.open_dropdown_row = -1;
+                od.dragging_slider_row = -1;
+                od.capturing_bind_row = -1;
                 play_ui_sound(true);
                 return true;
-            case K::TabAudio:       od.active_tab = 0; od.selected_row = 0; od.focused_field = 0; play_ui_sound(true); return true;
-            case K::TabVideo:       od.active_tab = 1; od.selected_row = 0; od.focused_field = 0; play_ui_sound(true); return true;
-            case K::TabMouse:       od.active_tab = 2; od.selected_row = 0; od.focused_field = 0; play_ui_sound(true); return true;
-            case K::TabMultiplayer: od.active_tab = 3; od.selected_row = 0; od.focused_field = 0; play_ui_sound(true); return true;
-            case K::TabRayTracing:  od.active_tab = 4; od.selected_row = 0; od.focused_field = 0; play_ui_sound(true); return true;
+            case K::TabAudio:       switch_tab(0); return true;
+            case K::TabVideo:       switch_tab(1); return true;
+            case K::TabMouse:       switch_tab(2); return true;
+            case K::TabMultiplayer: switch_tab(3); return true;
+            case K::TabRayTracing:  switch_tab(4); return true;
+            case K::TabControls:    switch_tab(5); return true;
+            case K::RowSlider:
+                if (hit.row_index >= 0) {
+                    od.open_dropdown_row = -1;
+                    od.dragging_slider_row = hit.row_index;
+                    set_options_dialog_slider(hit.row_index, hit.slider_norm);
+                }
+                return true;
+            case K::RowToggle:
+                if (hit.row_index >= 0) {
+                    od.open_dropdown_row = -1;
+                    adjust_options_dialog_row(hit.row_index, +1);
+                }
+                return true;
+            case K::RowDropdown:
+                if (hit.row_index >= 0) {
+                    od.selected_row = hit.row_index;
+                    od.focused_field = 0;
+                    od.open_dropdown_row = (od.open_dropdown_row == hit.row_index) ? -1 : hit.row_index;
+                    play_ui_sound(true);
+                }
+                return true;
+            case K::DropdownItem:
+                select_options_dialog_dropdown_item(hit.row_index, hit.option_index);
+                od.open_dropdown_row = -1;
+                return true;
+            case K::DropdownDismiss:
+                od.open_dropdown_row = -1;
+                return true;
+            case K::RowKeybind:
+                if (hit.row_index >= 0) {
+                    od.selected_row = hit.row_index;
+                    od.capturing_bind_row = hit.row_index;
+                    play_ui_sound(true);
+                }
+                return true;
+            case K::ResetDefaultsButton:
+                reset_default_key_binds();
+                sync_options_keybinds();
+                od.capturing_bind_row = -1;
+                play_ui_sound(true);
+                return true;
             case K::RowMinus:
                 if (hit.row_index >= 0) adjust_options_dialog_row(hit.row_index, -1);
                 return true;
@@ -629,14 +698,17 @@ bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, st
             case K::RowSelect:
                 if (hit.row_index >= 0) {
                     od.selected_row = hit.row_index;
+                    od.open_dropdown_row = -1;
                     od.focused_field = (od.active_tab == 3 && hit.row_index == 0) ? 1 : 0;
                 }
                 return true;
             case K::ApplyButton:
+                od.open_dropdown_row = -1;
                 apply_options_dialog_to_cvars();
                 play_ui_sound(true);
                 return true;
             case K::OkButton:
+                od.open_dropdown_row = -1;
                 apply_options_dialog_to_cvars();
                 od.visible = false;
                 od.focused_field = 0;
@@ -644,6 +716,7 @@ bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, st
                 return true;
             default:
                 od.focused_field = 0;
+                od.open_dropdown_row = -1;
                 return true;
         }
     }
@@ -741,6 +814,17 @@ bool Engine::handle_vgui_dialog_key(bool is_escape, bool is_enter, bool is_backs
     if (!is_any_vgui_dialog_open()) return false;
 
     if (is_escape) {
+        if (options_dialog_.visible) {
+            if (options_dialog_.capturing_bind_row >= 0) {
+                options_dialog_.capturing_bind_row = -1;
+                play_ui_sound(false);
+                return true;
+            }
+            if (options_dialog_.open_dropdown_row >= 0) {
+                options_dialog_.open_dropdown_row = -1;
+                return true;
+            }
+        }
         if (server_browser_dialog_.visible &&
             (server_browser_dialog_.add_ip_popup_open || server_browser_dialog_.password_popup_open)) {
             server_browser_dialog_.add_ip_popup_open = false;
@@ -817,6 +901,87 @@ bool Engine::handle_vgui_dialog_key(bool is_escape, bool is_enter, bool is_backs
         return true;
     }
 
+    return true;
+}
+
+bool Engine::handle_vgui_dialog_mouse_move(f32 mx, f32 my) noexcept {
+    if (!is_any_vgui_dialog_open()) return false;
+    if (options_dialog_.visible) {
+        auto& od = options_dialog_;
+        od.hover_mx = mx;
+        od.hover_my = my;
+        if (od.dragging_slider_row >= 0) {
+            const f32 norm = ui::compute_options_slider_drag_norm(
+                hud_.screen_width(), hud_.screen_height(), od, od.dragging_slider_row, mx);
+            set_options_dialog_slider(od.dragging_slider_row, norm);
+        }
+        return true;
+    }
+    return false;
+}
+
+bool Engine::handle_vgui_dialog_mouse_up() noexcept {
+    if (options_dialog_.visible && options_dialog_.dragging_slider_row >= 0) {
+        options_dialog_.dragging_slider_row = -1;
+        return true;
+    }
+    return false;
+}
+
+bool Engine::handle_vgui_dialog_wheel(int delta) noexcept {
+    if (delta == 0 || !is_any_vgui_dialog_open()) return false;
+    const int step = (delta > 0) ? -1 : 1; // wheel up scrolls toward 0
+    if (options_dialog_.visible) {
+        auto& od = options_dialog_;
+        if (od.capturing_bind_row >= 0) {
+            (void)handle_vgui_dialog_bind_capture(delta > 0 ? "mwheelup" : "mwheeldown");
+            return true;
+        }
+        od.open_dropdown_row = -1;
+        const int total = ui::options_tab_row_count(od, od.active_tab);
+        const int max_vis = (od.active_tab == 2) ? 7 : 8;
+        const int max_scroll = std::max(0, total - max_vis);
+        od.scroll_offset = std::clamp(od.scroll_offset + step * 2, 0, max_scroll);
+        return true;
+    }
+    if (server_browser_dialog_.visible) {
+        auto& sb = server_browser_dialog_;
+        const int max_scroll = std::max(0, static_cast<int>(sb.rows.size()) - 8);
+        sb.scroll_offset = std::clamp(sb.scroll_offset + step * 2, 0, max_scroll);
+        return true;
+    }
+    if (motd_dialog_.visible) {
+        auto& md = motd_dialog_;
+        const int max_scroll = std::max(0, static_cast<int>(md.lines.size()) - 10);
+        md.scroll_offset = std::clamp(md.scroll_offset + step * 3, 0, max_scroll);
+        return true;
+    }
+    return false;
+}
+
+bool Engine::handle_vgui_dialog_bind_capture(std::string_view key_name) {
+    if (!options_dialog_.visible || options_dialog_.capturing_bind_row < 0) return false;
+    auto& od = options_dialog_;
+    const int row = od.capturing_bind_row;
+    od.capturing_bind_row = -1;
+    if (key_name.empty() || key_name == "esc" || key_name == "escape" || key_name == "`" || key_name == "~") {
+        play_ui_sound(false);
+        return true;
+    }
+    if (row >= 0 && static_cast<std::size_t>(row) < od.keybinds.size()) {
+        const std::string cmd = od.keybinds[static_cast<std::size_t>(row)].command;
+        // Remove previous keys bound to this exact command so the new primary key displays cleanly
+        std::vector<std::string> to_unbind;
+        for (const auto& [k, existing_cmd] : key_binds_) {
+            if (existing_cmd == cmd) to_unbind.push_back(k);
+        }
+        for (const auto& k : to_unbind) {
+            (void)unbind_key(k);
+        }
+        bind_key(key_name, cmd);
+        sync_options_keybinds();
+        play_ui_sound(true);
+    }
     return true;
 }
 

@@ -2,7 +2,7 @@
 
 layout(push_constant) uniform HudPushConstants {
     mat4 ortho_pre_rot;
-    vec4 params; // x = swapchain_is_srgb
+    vec4 params; // x = swapchain_is_srgb, y = is_additive
 } pc;
 
 layout(set = 0, binding = 0) uniform sampler2D g_font_atlas;
@@ -27,7 +27,14 @@ void main() {
         discard;
     }
     if (pc.params.x >= 0.5) {
-        col.rgb = srgb_to_linear(col.rgb);
+        if (pc.params.y >= 0.5) {
+            // GoldSrc SPR_ADDITIVE: convert full gamma-space contribution (RGB * A) together
+            // so mid-tone scanlines and amber (255,160,0) hue never blow out or shift red.
+            col.rgb = srgb_to_linear(col.rgb * col.a);
+            col.a = 1.0;
+        } else {
+            col.rgb = srgb_to_linear(col.rgb);
+        }
     }
     out_frag_color = col;
 }

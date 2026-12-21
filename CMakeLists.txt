@@ -473,6 +473,8 @@ gsr_apply_warnings(gsr_compat)
 # 2D Orthographic HUD, Bitmap Font & GoldSrc hud.txt Renderer
 # ------------------------------------------------------------------------------
 add_library(gsr_ui STATIC
+    engine/ui/src/ui_font.cpp
+    engine/ui/src/ui_widgets.cpp
     engine/ui/src/hud_renderer.cpp
     engine/ui/src/hud_goldsrc.cpp
     engine/ui/src/hud_hl1_weapons.cpp

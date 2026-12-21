@@ -321,6 +321,7 @@ void Engine::apply_cs_match_events(const world::CsMatchEvents& ev) {
     for (const auto& pk : ev.picked_up_weapons) {
         if (mod_arsenal_.is_active()) {
             mod_arsenal_.give_weapon_with_ammo(pk.classname, pk.clip, pk.reserve, false);
+            push_pickup_notice(pk.classname + "_weapon");
             upload_active_viewmodel();
         }
         play_sound_auto({"items/gunpickup2.wav", {}, false, 0.72f, 1.0f});

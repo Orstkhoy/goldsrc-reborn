@@ -694,6 +694,11 @@ struct HudDrawBatch {
     u32 vertex_count = 0;
     UiTextureSlot texture = UiTextureSlot::Font;
     bool additive = false;
+    bool has_clip = false;
+    u32 clip_x = 0;
+    u32 clip_y = 0;
+    u32 clip_w = 0;
+    u32 clip_h = 0;
 };
 
 struct ViewmodelUploadData {

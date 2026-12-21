@@ -990,6 +990,12 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
         } else {
             VkPipeline bound_pipeline = VK_NULL_HANDLE;
             VkDescriptorSet bound_desc = VK_NULL_HANDLE;
+            int bound_additive = -1;
+            bool active_clip = false;
+            u32 last_cx = 0u, last_cy = 0u, last_cw = 0u, last_ch = 0u;
+            const u32 disp_wu = static_cast<u32>(std::max(1.0f, disp_w));
+            const u32 disp_hu = static_cast<u32>(std::max(1.0f, disp_h));
+
             for (const auto& batch : hud_batches_) {
                 if (batch.first_vertex >= hud_vertex_count_ || batch.vertex_count == 0u) {
                     continue;
@@ -1000,13 +1006,59 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
                     continue;
                 }
 
-                const VkPipeline target_pipeline =
-                    (batch.additive && hud_additive_pipeline_ != VK_NULL_HANDLE)
-                        ? hud_additive_pipeline_
-                        : hud_pipeline_;
+                if (batch.has_clip) {
+                    const u32 lx = std::min(batch.clip_x, disp_wu);
+                    const u32 ly = std::min(batch.clip_y, disp_hu);
+                    const u32 lw = std::min(batch.clip_w, disp_wu - lx);
+                    const u32 lh = std::min(batch.clip_h, disp_hu - ly);
+                    if (lw == 0u || lh == 0u) {
+                        continue;
+                    }
+                    if (!active_clip || lx != last_cx || ly != last_cy || lw != last_cw || lh != last_ch) {
+                        u32 px = lx, py = ly, pw = lw, ph = lh;
+                        if (pre_transform_ == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR) {
+                            px = swapchain_extent_.width - std::min(swapchain_extent_.width, ly + lh);
+                            py = lx; pw = lh; ph = lw;
+                        } else if (pre_transform_ == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR) {
+                            px = swapchain_extent_.width - std::min(swapchain_extent_.width, lx + lw);
+                            py = swapchain_extent_.height - std::min(swapchain_extent_.height, ly + lh);
+                        } else if (pre_transform_ == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) {
+                            px = ly;
+                            py = swapchain_extent_.height - std::min(swapchain_extent_.height, lx + lw);
+                            pw = lh; ph = lw;
+                        }
+                        px = std::min(px, swapchain_extent_.width);
+                        py = std::min(py, swapchain_extent_.height);
+                        pw = std::min(pw, swapchain_extent_.width - px);
+                        ph = std::min(ph, swapchain_extent_.height - py);
+                        if (pw == 0u || ph == 0u) {
+                            continue;
+                        }
+                        const VkRect2D clip_sc{{static_cast<i32>(px), static_cast<i32>(py)}, {pw, ph}};
+                        vkCmdSetScissor(cmd, 0u, 1u, &clip_sc);
+                        active_clip = true;
+                        last_cx = lx; last_cy = ly; last_cw = lw; last_ch = lh;
+                    }
+                } else if (active_clip) {
+                    vkCmdSetScissor(cmd, 0u, 1u, &scissor);
+                    active_clip = false;
+                }
+
+                const bool use_add = (batch.additive && hud_additive_pipeline_ != VK_NULL_HANDLE);
+                const VkPipeline target_pipeline = use_add ? hud_additive_pipeline_ : hud_pipeline_;
                 if (target_pipeline != bound_pipeline) {
                     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target_pipeline);
                     bound_pipeline = target_pipeline;
+                }
+                const int want_add_flag = use_add ? 1 : 0;
+                if (want_add_flag != bound_additive) {
+                    hpc.params[1] = use_add ? 1.0f : 0.0f;
+                    vkCmdPushConstants(
+                        cmd, hud_pipeline_layout_,
+                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                        0, sizeof(hpc), &hpc
+                    );
+                    bound_additive = want_add_flag;
                 }
 
                 const std::size_t raw_slot = static_cast<std::size_t>(batch.texture);
@@ -1022,6 +1074,9 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
                 vkCmdDraw(cmd, count, 1, batch.first_vertex, 0);
                 ++stats.draw_calls;
                 stats.triangles += count / 3u;
+            }
+            if (active_clip) {
+                vkCmdSetScissor(cmd, 0u, 1u, &scissor);
             }
         }
     }

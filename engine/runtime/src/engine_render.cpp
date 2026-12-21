@@ -213,6 +213,13 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             st.spectator_target_team = spec_target_team_;
         }
         st.has_suit = (mod_manifest_.kind == formats::ModKind::CounterStrike) || has_suit_;
+        st.show_flashlight = (!player_dead_) && ((mod_manifest_.kind != formats::ModKind::CounterStrike && has_suit_) || flashlight_on_ || flashlight_battery_ < 99.5f);
+        st.flashlight_on = flashlight_on_ && !player_dead_;
+        st.flashlight_battery = std::clamp(static_cast<int>(std::lround(flashlight_battery_)), 0, 100);
+        st.pickup_history.reserve(pickup_notices_.size());
+        for (const auto& pn : pickup_notices_) {
+            st.pickup_history.push_back(pn.notice);
+        }
         if (mod_wep) {
             const auto* mdef = mod_arsenal_.active_def();
             const auto* mslot = mod_arsenal_.active_slot_state();
@@ -382,14 +389,14 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 for (u32 idx : owned) {
                     const auto& d = mod_arsenal_.catalog()[idx];
                     if (d.hud_slot == s) {
-                        std::string spr = d.classname;
-                        if (spr.rfind("weapon_", 0) == 0) spr = spr.substr(7);
-                        f32 ratio = 1.0f;
+                        const std::string spr = d.classname;
+                        f32 ratio = -1.0f;
                         bool empty = false;
-                        if (!d.melee && d.clip_size > 0) {
+                        if (!d.melee && (d.clip_size > 0 || d.max_reserve > 0) && d.classname != "weapon_c4") {
+                            ratio = 1.0f;
                             const auto* sl = mod_arsenal_.slot_state(idx);
                             if (sl) {
-                                const int tot = sl->clip + sl->reserve;
+                                const int tot = std::max(0, sl->clip) + std::max(0, sl->reserve);
                                 const int cap = std::max(1, d.clip_size + d.max_reserve);
                                 ratio = std::clamp(static_cast<f32>(tot) / static_cast<f32>(cap), 0.0f, 1.0f);
                                 empty = (tot <= 0);
@@ -456,7 +463,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 const auto& wsl = weapons_.slot(wid);
                 if (!wsl.owned) continue;
                 const auto& wsp = world::weapon_spec(wid);
-                f32 ratio = 1.0f;
+                f32 ratio = -1.0f;
                 bool empty = false;
                 if (!wsp.melee && (wsp.clip_size > 0 || wsp.max_reserve > 0)) {
                     const int tot = std::max(0, wsl.clip) + std::max(0, wsl.reserve);
@@ -812,7 +819,12 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             b.first_vertex,
             b.vertex_count,
             static_cast<rhi::UiTextureSlot>(b.texture),
-            b.additive
+            b.additive,
+            b.has_clip,
+            b.clip_x,
+            b.clip_y,
+            b.clip_w,
+            b.clip_h
         });
     }
     device_->update_hud_batches(scratch_hud_batches_);

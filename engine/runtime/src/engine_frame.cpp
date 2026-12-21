@@ -206,6 +206,18 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             cancel_fastswitch_preview();
         }
     }
+    if (weapon_hud_flash_timer_ > 0.0f) {
+        weapon_hud_flash_timer_ = std::max(0.0f, weapon_hud_flash_timer_ - dt);
+    }
+    for (auto it = pickup_notices_.begin(); it != pickup_notices_.end();) {
+        it->timer_s -= dt;
+        if (it->timer_s <= 0.0f) {
+            it = pickup_notices_.erase(it);
+        } else {
+            it->notice.alpha = std::clamp(it->timer_s / 0.85f, 0.0f, 1.0f);
+            ++it;
+        }
+    }
 
     const bool is_cs_mode = (mod_manifest_.kind == formats::ModKind::CounterStrike && mod_arsenal_.is_active());
     if (is_cs_mode) {
@@ -843,30 +855,55 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         apply_damage(dmg.amount, dmg.bypass_armor);
     }
 
+    auto hl1_weapon_script_name = [](world::WeaponId wid) noexcept -> const char* {
+        switch (wid) {
+            case world::WeaponId::Crowbar:     return "weapon_crowbar";
+            case world::WeaponId::Handgun9mm:  return "weapon_9mmhandgun";
+            case world::WeaponId::Magnum357:   return "weapon_357";
+            case world::WeaponId::Mp5:         return "weapon_9mmar";
+            case world::WeaponId::Shotgun:     return "weapon_shotgun";
+            case world::WeaponId::Crossbow:    return "weapon_crossbow";
+            case world::WeaponId::Rpg:         return "weapon_rpg";
+            case world::WeaponId::Gauss:       return "weapon_gauss";
+            case world::WeaponId::Egon:        return "weapon_egon";
+            case world::WeaponId::HandGrenade: return "weapon_handgrenade";
+            case world::WeaponId::Satchel:     return "weapon_satchel";
+            default:                           return "";
+        }
+    };
     // Apply pickup & wall-charger events (healthkits, HEV batteries, weapons, ammo)
     for (const auto& pk : world_sim_.take_pickup_events()) {
         if (pk.kind == world::PickupKind::Health) {
             if (health_f_ < 100.0f) {
                 health_f_ = std::min(100.0f, health_f_ + static_cast<f32>(pk.amount));
                 hud_health_ = static_cast<int>(std::ceil(health_f_));
+                push_pickup_notice("cross", pk.amount);
                 trigger_screen_flash(0.18f, 0.90f, 0.35f, 0.24f);
             }
         } else if (pk.kind == world::PickupKind::Battery) {
             if (suit_f_ < 100.0f) {
                 suit_f_ = std::min(100.0f, suit_f_ + static_cast<f32>(pk.amount));
                 hud_suit_ = static_cast<int>(std::ceil(suit_f_));
+                push_pickup_notice("suit_full", pk.amount);
                 trigger_screen_flash(0.95f, 0.72f, 0.16f, 0.24f);
             }
         } else if (pk.kind == world::PickupKind::Weapon) {
             if (weapons_.give_weapon(pk.weapon, pk.amount)) {
+                if (const char* ws = hl1_weapon_script_name(pk.weapon); *ws) {
+                    push_pickup_notice(std::string(ws) + "_weapon");
+                }
                 trigger_screen_flash(0.95f, 0.76f, 0.22f, 0.22f);
             }
         } else if (pk.kind == world::PickupKind::Ammo) {
             if (weapons_.give_ammo(pk.weapon, pk.amount)) {
+                if (const char* ws = hl1_weapon_script_name(pk.weapon); *ws) {
+                    push_pickup_notice(std::string(ws) + "_ammo", pk.amount);
+                }
                 trigger_screen_flash(0.95f, 0.76f, 0.22f, 0.18f);
             }
         } else if (pk.kind == world::PickupKind::Mp5GrenadeAmmo) {
             if (weapons_.give_mp5_grenades(pk.amount)) {
+                push_pickup_notice("weapon_9mmar_ammo2", pk.amount);
                 trigger_screen_flash(0.95f, 0.76f, 0.22f, 0.18f);
             }
         } else if (pk.kind == world::PickupKind::LongJump) {

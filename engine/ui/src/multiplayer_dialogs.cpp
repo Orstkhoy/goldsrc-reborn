@@ -1,4 +1,5 @@
 #include "gsr/ui/multiplayer_dialogs.hpp"
+#include "gsr/ui/ui_widgets.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -57,60 +58,54 @@ void draw_close_x(HudRenderer& hud, const Rect& r, f32 ui_s) {
 }
 
 void draw_vgui_tab(HudRenderer& hud, const Rect& r, f32 ui_s, std::string_view label, bool active) {
-    const auto& sc = hud.vgui_scheme();
-    const f32 b = 1.0f;
-    const f32 extra_h = active ? 2.0f : 0.0f;
-    const auto& bg = active ? sc.window_bg : sc.button_bg;
-    hud.draw_rect(r.x, r.y, r.w, r.h + extra_h, bg.r, bg.g, bg.b, 0.98f);
-    // Top, left, right bevels (omit bottom border on active tab so it merges into body)
-    hud.draw_rect(r.x, r.y, r.w, b, sc.border_bright.r, sc.border_bright.g, sc.border_bright.b, 1.0f);
-    hud.draw_rect(r.x, r.y, b, r.h + extra_h, sc.border_bright.r, sc.border_bright.g, sc.border_bright.b, 1.0f);
-    hud.draw_rect(r.x + r.w - b, r.y, b, r.h, sc.border_dark.r, sc.border_dark.g, sc.border_dark.b, 1.0f);
-    if (!active) {
-        hud.draw_rect(r.x, r.y + r.h - b, r.w, b, sc.border_dark.r, sc.border_dark.g, sc.border_dark.b, 1.0f);
-    }
-    const auto& tc = active ? sc.accent : sc.text_bright;
-    hud.draw_text(r.x + 10.0f * ui_s, r.y + 6.0f * ui_s, 0.78f * ui_s, label, tc.r, tc.g, tc.b, 1.0f);
+    draw_modern_tab(hud, r.x, r.y, r.w, r.h, ui_s, label, active, false);
 }
 
 void draw_vgui_checkbox(HudRenderer& hud, const Rect& box, f32 ui_s, std::string_view label, bool checked, bool enabled = true) {
-    const auto& sc = hud.vgui_scheme();
-    hud.draw_vgui_panel(box.x, box.y, box.w, box.h, true);
+    const auto th = modern_ui_theme();
+    hud.draw_rect(box.x, box.y, box.w, box.h,
+                  checked ? th.accent_soft.r : th.surface_sunken.r,
+                  checked ? th.accent_soft.g : th.surface_sunken.g,
+                  checked ? th.accent_soft.b : th.surface_sunken.b, 0.98f);
+    const auto& bc = checked ? th.accent : th.border_outer;
+    draw_modern_outline(hud, box.x, box.y, box.w, box.h, 1.0f, bc.r, bc.g, bc.b, enabled ? 0.95f : 0.45f);
     if (checked) {
-        const f32 pad = std::max(3.0f, 3.5f * ui_s);
+        const f32 pad = std::max(3.0f, std::floor(3.5f * ui_s));
         hud.draw_rect(box.x + pad, box.y + pad, box.w - pad * 2.0f, box.h - pad * 2.0f,
-                      sc.accent.r, sc.accent.g, sc.accent.b, enabled ? 1.0f : 0.45f);
+                      th.accent.r, th.accent.g, th.accent.b, enabled ? 1.0f : 0.45f);
     }
-    const auto& tc = enabled ? sc.text_bright : sc.text_dim;
-    hud.draw_text(box.x + box.w + 9.0f * ui_s, box.y + 1.0f * ui_s, 0.76f * ui_s, label,
-                  tc.r, tc.g, tc.b, enabled ? 1.0f : 0.65f);
+    const auto& tc = enabled ? th.text_primary : th.text_muted;
+    hud.draw_text(box.x + box.w + 9.0f * ui_s, std::floor(box.y + 1.0f * ui_s + 0.5f), 0.74f * ui_s, label,
+                  tc.r, tc.g, tc.b, enabled ? 1.0f : 0.60f);
 }
 
 void draw_vgui_radio(HudRenderer& hud, const Rect& dot, f32 ui_s, std::string_view label, bool selected, bool enabled = true) {
-    const auto& sc = hud.vgui_scheme();
-    hud.draw_vgui_panel(dot.x, dot.y, dot.w, dot.h, true);
+    const auto th = modern_ui_theme();
+    hud.draw_rect(dot.x, dot.y, dot.w, dot.h, th.surface_sunken.r, th.surface_sunken.g, th.surface_sunken.b, 0.98f);
+    const auto& bc = selected ? th.accent : th.border_outer;
+    draw_modern_outline(hud, dot.x, dot.y, dot.w, dot.h, 1.0f, bc.r, bc.g, bc.b, enabled ? 0.95f : 0.45f);
     if (selected) {
-        const f32 pad = std::max(3.0f, 4.0f * ui_s);
+        const f32 pad = std::max(3.0f, std::floor(3.5f * ui_s));
         hud.draw_rect(dot.x + pad, dot.y + pad, dot.w - pad * 2.0f, dot.h - pad * 2.0f,
-                      sc.accent.r, sc.accent.g, sc.accent.b, enabled ? 1.0f : 0.45f);
+                      th.accent.r, th.accent.g, th.accent.b, enabled ? 1.0f : 0.45f);
     }
-    const auto& tc = enabled ? (selected ? sc.accent : sc.text_bright) : sc.text_dim;
-    hud.draw_text(dot.x + dot.w + 9.0f * ui_s, dot.y, 0.76f * ui_s, label,
-                  tc.r, tc.g, tc.b, enabled ? 1.0f : 0.65f);
+    const auto& tc = enabled ? (selected ? th.accent : th.text_primary) : th.text_muted;
+    hud.draw_text(dot.x + dot.w + 9.0f * ui_s, std::floor(dot.y + 0.5f), 0.74f * ui_s, label,
+                  tc.r, tc.g, tc.b, enabled ? 1.0f : 0.60f);
 }
 
 void draw_vgui_textbox(HudRenderer& hud, const Rect& r, f32 ui_s, std::string_view value, bool focused, bool masked = false) {
-    const auto& sc = hud.vgui_scheme();
-    hud.draw_vgui_panel(r.x, r.y, r.w, r.h, true);
-    if (focused) {
-        hud.draw_rect(r.x, r.y, r.w, 1.5f, sc.accent.r, sc.accent.g, sc.accent.b, 0.95f);
-        hud.draw_rect(r.x, r.y + r.h - 1.5f, r.w, 1.5f, sc.accent.r, sc.accent.g, sc.accent.b, 0.95f);
-    }
+    const auto th = modern_ui_theme();
+    hud.draw_rect(r.x, r.y, r.w, r.h, th.surface_sunken.r, th.surface_sunken.g, th.surface_sunken.b, 0.98f);
+    const auto& bc = focused ? th.accent : th.border_subtle;
+    draw_modern_outline(hud, r.x, r.y, r.w, r.h, 1.0f, bc.r, bc.g, bc.b, 0.96f);
     std::string disp = masked ? std::string(value.size(), '*') : std::string(value);
-    if (focused) disp.push_back('_');
-    hud.draw_text(r.x + 8.0f * ui_s, r.y + 5.0f * ui_s, 0.78f * ui_s,
-                  truncate_str(disp, static_cast<std::size_t>(std::max(8.0f, r.w / (8.2f * ui_s)))),
-                  sc.text_bright.r, sc.text_bright.g, sc.text_bright.b, 1.0f);
+    if (focused) disp.push_back('|');
+    const f32 ts = 0.74f * ui_s;
+    const f32 ty = std::floor(r.y + (r.h - hud.line_height(ts)) * 0.5f + 0.5f);
+    hud.draw_text(r.x + 8.0f * ui_s, ty, ts,
+                  hud.clip_text(disp, std::max(24.0f, r.w - 16.0f * ui_s), ts),
+                  th.text_primary.r, th.text_primary.g, th.text_primary.b, 1.0f);
 }
 
 // =============================================================================
@@ -709,6 +704,7 @@ void draw_server_browser_dialog(HudRenderer& hud, const ServerBrowserDialogState
         hud.draw_text(L.table_area.x + 14.0f * s, L.table_area.y + 18.0f * s, 0.78f * s,
                       empty_msg, sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
     } else {
+        hud.push_clip_rect(L.table_area.x + 1.0f, L.table_area.y + 1.0f, L.table_area.w - 2.0f, L.table_area.h - 2.0f);
         const int base_scroll = std::max(0, state.scroll_offset);
         for (int r = 0; r < L.max_visible_rows; ++r) {
             const int idx = base_scroll + r;
@@ -746,6 +742,7 @@ void draw_server_browser_dialog(HudRenderer& hud, const ServerBrowserDialogState
             else if (row.ping_ms >= 60) { pr = 0.96f; pg = 0.80f; pb = 0.24f; }
             hud.draw_text(L.col_hdr[5].x + 8.0f * s, ty, ts, std::to_string(row.ping_ms), pr, pg, pb, 1.0f);
         }
+        hud.pop_clip_rect();
     }
 
     // Filter strip

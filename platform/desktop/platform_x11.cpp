@@ -316,6 +316,14 @@ int run_x11_windowed(
                     }
                 } else if (engine.is_any_vgui_dialog_open() || engine.invite_toast().visible) {
                     const bool is_esc = (sym == XK_Escape);
+                    if (engine.options_dialog().visible && engine.options_dialog().capturing_bind_row >= 0 && !is_esc) {
+                        const std::string gkey = x11_sym_to_goldsrc_key(sym);
+                        if (!gkey.empty() && !is_repeat) {
+                            (void)engine.handle_vgui_dialog_bind_capture(gkey);
+                            (void)save_desktop_settings(engine);
+                        }
+                        continue;
+                    }
                     const bool is_ent = (sym == XK_Return || sym == XK_KP_Enter);
                     const bool is_bs  = (sym == XK_BackSpace);
                     const bool is_f1  = (sym == XK_F1);
@@ -326,10 +334,17 @@ int run_x11_windowed(
                             menu.open = false;
                         }
                     } else if (engine.options_dialog().visible && engine.options_dialog().focused_field == 0) {
-                        if (sym == XK_Up) engine.options_dialog().selected_row = std::max(0, engine.options_dialog().selected_row - 1);
-                        else if (sym == XK_Down) engine.options_dialog().selected_row = std::min(6, engine.options_dialog().selected_row + 1);
-                        else if (sym == XK_Left) engine.adjust_options_dialog_row(engine.options_dialog().selected_row, -1);
-                        else if (sym == XK_Right) engine.adjust_options_dialog_row(engine.options_dialog().selected_row, +1);
+                        auto& od = engine.options_dialog();
+                        const int max_r = std::max(0, gsr::ui::options_tab_row_count(od, od.active_tab) - 1);
+                        if (sym == XK_Up) {
+                            od.selected_row = std::max(0, od.selected_row - 1);
+                            if (od.selected_row < od.scroll_offset) od.scroll_offset = od.selected_row;
+                        } else if (sym == XK_Down) {
+                            od.selected_row = std::min(max_r, od.selected_row + 1);
+                            const int vis = (od.active_tab == 2) ? 7 : 8;
+                            if (od.selected_row >= od.scroll_offset + vis) od.scroll_offset = od.selected_row - vis + 1;
+                        } else if (sym == XK_Left) engine.adjust_options_dialog_row(od.selected_row, -1);
+                        else if (sym == XK_Right) engine.adjust_options_dialog_row(od.selected_row, +1);
                     } else {
                         for (int i = 0; i < text_len; ++i) {
                             const unsigned char uch = static_cast<unsigned char>(text_buf[i]);
@@ -529,15 +544,22 @@ int run_x11_windowed(
                     }
                 }
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button1) {
+                if (engine.handle_vgui_dialog_mouse_up()) {
+                    (void)save_desktop_settings(engine);
+                }
                 (void)engine.handle_key_event("mouse1", false);
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button2) {
-                if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
+                if (engine.options_dialog().visible && engine.options_dialog().capturing_bind_row >= 0) {
+                    (void)engine.handle_vgui_dialog_bind_capture("mouse3");
+                } else if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
                     (void)engine.handle_key_event("mouse3", true);
                 }
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button2) {
                 (void)engine.handle_key_event("mouse3", false);
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button3) {
-                if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
+                if (engine.options_dialog().visible && engine.options_dialog().capturing_bind_row >= 0) {
+                    (void)engine.handle_vgui_dialog_bind_capture("mouse2");
+                } else if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
                     (void)engine.handle_key_event("mouse2", true);
                 }
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button3) {
@@ -545,23 +567,31 @@ int run_x11_windowed(
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button4) {
                 if (engine.is_console_overlay_open()) {
                     engine.console_scroll(3);
+                } else if (engine.is_any_vgui_dialog_open() && engine.handle_vgui_dialog_wheel(1)) {
+                    // handled by dialog scroll / bind capture
                 } else if (!menu.open && !is_gameplay_overlay_open(engine)) {
                     (void)engine.handle_mouse_wheel(1);
                 }
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button5) {
                 if (engine.is_console_overlay_open()) {
                     engine.console_scroll(-3);
+                } else if (engine.is_any_vgui_dialog_open() && engine.handle_vgui_dialog_wheel(-1)) {
+                    // handled by dialog scroll / bind capture
                 } else if (!menu.open && !is_gameplay_overlay_open(engine)) {
                     (void)engine.handle_mouse_wheel(-1);
                 }
             } else if (ev.type == MotionNotify && !engine.is_console_overlay_open()) {
-                if (menu.open) {
+                if (engine.is_any_vgui_dialog_open() || menu.open) {
                     XWindowAttributes wa{};
                     XGetWindowAttributes(dpy, win, &wa);
                     const gsr::f32 xw = static_cast<gsr::f32>(std::max(1, wa.width));
                     const gsr::f32 xh = static_cast<gsr::f32>(std::max(1, wa.height));
                     const gsr::f32 mx = static_cast<gsr::f32>(ev.xmotion.x) * (std::max(1.0f, engine.hud().screen_width()) / xw);
                     const gsr::f32 my = static_cast<gsr::f32>(ev.xmotion.y) * (std::max(1.0f, engine.hud().screen_height()) / xh);
+                    if (engine.is_any_vgui_dialog_open()) {
+                        (void)engine.handle_vgui_dialog_mouse_move(mx, my);
+                        continue;
+                    }
                     if (menu.page == DesktopMenuController::Page::Launcher) {
                         menu.handle_launcher_hover(engine, mx, my);
                         continue;
