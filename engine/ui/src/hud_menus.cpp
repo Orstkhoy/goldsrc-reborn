@@ -1,4 +1,5 @@
 #include "gsr/ui/hud_renderer.hpp"
+#include "gsr/ui/ui_widgets.hpp"
 
 #include <algorithm>
 #include <array>
@@ -10,8 +11,6 @@
 namespace gsr::ui {
 
 namespace {
-
-constexpr u32 kCellSize = 16;
 
 struct MenuLayout {
     f32 item_x = 0.0f;
@@ -174,19 +173,33 @@ void HudRenderer::draw_main_menu(const MainMenuState& menu) {
                       sc.text_normal.r, sc.text_normal.g, sc.text_normal.b, 0.92f);
         }
 
-        // Bottom-left menu items (crisp drop-shadowed VGUI2 GameMenu text)
-        const f32 text_s = (menu.items.size() > 8u ? 1.05f : 1.22f) * ui_s;
+        // Modern dark-glass bottom-left menu card with subtle left amber accent bar on hovered/selected item
+        const auto th = modern_ui_theme();
+        const f32 card_pad_x = 18.0f * ui_s;
+        const f32 card_pad_y = 12.0f * ui_s;
+        const f32 list_h = static_cast<f32>(lo.vis_count) * lo.row_h;
+        draw_rect(lo.item_x - card_pad_x, lo.start_y - card_pad_y,
+                  lo.item_w + card_pad_x * 2.0f, list_h + card_pad_y * 2.0f,
+                  th.win_bg.r, th.win_bg.g, th.win_bg.b, menu.in_game ? 0.88f : 0.72f);
+        draw_modern_outline(*this, lo.item_x - card_pad_x, lo.start_y - card_pad_y,
+                            lo.item_w + card_pad_x * 2.0f, list_h + card_pad_y * 2.0f,
+                            1.0f, th.border_subtle.r, th.border_subtle.g, th.border_subtle.b, 0.78f);
+
+        const f32 text_s = (menu.items.size() > 8u ? 0.96f : 1.08f) * ui_s;
         for (std::size_t row = 0; row < lo.vis_count; ++row) {
             const std::size_t i = lo.first_idx + row;
             const bool sel = (static_cast<int>(i) == menu.selected_index);
             const f32 y = lo.start_y + static_cast<f32>(row) * lo.row_h;
-            // Drop shadow
-            draw_text(lo.item_x + 2.0f * ui_s, y + 6.0f * ui_s, text_s, menu.items[i], 0.0f, 0.0f, 0.0f, 0.85f);
-            // Foreground (classic bright gold/white highlight on hover, clean warm off-white idle)
-            const f32 r = sel ? sc.accent.r : sc.text_bright.r;
-            const f32 g = sel ? sc.accent.g : sc.text_bright.g;
-            const f32 b = sel ? sc.accent.b : sc.text_bright.b;
-            draw_text(lo.item_x, y + 4.0f * ui_s, text_s, menu.items[i], r, g, b, sel ? 1.0f : 0.90f);
+            if (sel) {
+                draw_rect(lo.item_x - 10.0f * ui_s, y + 1.0f * ui_s, lo.item_w + 20.0f * ui_s, lo.row_h - 2.0f * ui_s,
+                          th.accent.r, th.accent.g, th.accent.b, 0.16f);
+                draw_rect(lo.item_x - 10.0f * ui_s, y + 4.0f * ui_s, std::max(2.0f, std::floor(3.0f * ui_s)), lo.row_h - 8.0f * ui_s,
+                          th.accent.r, th.accent.g, th.accent.b, 1.0f);
+            }
+            const f32 ty = std::floor(y + (lo.row_h - line_height(text_s)) * 0.5f + 0.5f);
+            draw_text(lo.item_x + 1.5f * ui_s, ty + 1.5f * ui_s, text_s, menu.items[i], 0.0f, 0.0f, 0.0f, 0.75f);
+            const auto& tc = sel ? th.accent : th.text_primary;
+            draw_text(lo.item_x, ty, text_s, menu.items[i], tc.r, tc.g, tc.b, sel ? 1.0f : 0.92f);
         }
 
         if (!menu.hint_line.empty()) {
@@ -257,16 +270,13 @@ void HudRenderer::draw_console_overlay(
     const f32 panel_h = h - 82.0f * ui_s;
     draw_vgui_panel(panel_x, panel_y, panel_w, panel_h, true);
 
+    const auto th = modern_ui_theme();
     current_vert_limit_ = (kMaxHudVerts > kPromptReserveVerts) ? (kMaxHudVerts - kPromptReserveVerts) : kMaxHudVerts;
-    const f32 line_h = 17.0f * ui_s;
-    const f32 hist_text_s = 0.80f * ui_s;
-    const f32 hist_char_adv = 11.5f * hist_text_s;
-    const f32 hist_cell_extra = (static_cast<f32>(kCellSize) - 11.5f) * hist_text_s;
-    const f32 hist_avail_w = std::max(hist_char_adv, (w - 32.0f * ui_s) - hist_cell_extra);
-    const std::size_t max_hist_chars = std::max<std::size_t>(1u, static_cast<std::size_t>(hist_avail_w / hist_char_adv));
-    const std::size_t max_lines = static_cast<std::size_t>(std::max(1, static_cast<int>((h - 94.0f * ui_s) / line_h)));
+    const f32 line_h = 18.0f * ui_s;
+    const f32 hist_text_s = 0.78f * ui_s;
+    const f32 hist_avail_w = std::max(40.0f, panel_w - 26.0f * ui_s);
+    const std::size_t max_lines = static_cast<std::size_t>(std::max(1, static_cast<int>((panel_h - 12.0f * ui_s) / line_h)));
 
-    // Split embedded newlines into distinct single-line views so console entries never overlap
     std::vector<std::string_view> visual_lines;
     visual_lines.reserve(history.size());
     for (const auto& entry : history) {
@@ -275,9 +285,7 @@ void HudRenderer::draw_console_overlay(
             const std::size_t nl = entry.find('\n', pos);
             const std::size_t end = (nl == std::string::npos) ? entry.size() : nl;
             std::string_view seg(entry.data() + pos, end - pos);
-            if (!seg.empty() && seg.back() == '\r') {
-                seg.remove_suffix(1u);
-            }
+            if (!seg.empty() && seg.back() == '\r') seg.remove_suffix(1u);
             visual_lines.push_back(seg);
             if (nl == std::string::npos) break;
             pos = nl + 1u;
@@ -290,44 +298,43 @@ void HudRenderer::draw_console_overlay(
     );
     const std::size_t start_idx = max_scroll - clamped_scroll;
     const std::size_t end_idx = std::min<std::size_t>(visual_lines.size(), start_idx + max_lines);
-    f32 y = pad + 44.0f * ui_s;
+
+    push_clip_rect(panel_x + 2.0f, panel_y + 2.0f, panel_w - 4.0f, panel_h - 4.0f);
+    f32 y = panel_y + 6.0f * ui_s;
     for (std::size_t i = start_idx; i < end_idx; ++i) {
         if (vertices_.size() + 6u > current_vert_limit_) break;
-        std::string line_str(visual_lines[i]);
-        if (line_str.size() > max_hist_chars) {
-            if (max_hist_chars >= 4u) {
-                line_str = line_str.substr(0, max_hist_chars - 2u) + "..";
-            } else {
-                line_str.resize(max_hist_chars);
-            }
-        }
-        draw_text(pad + 16.0f * ui_s, y, hist_text_s, line_str,
-                  sc.text_normal.r, sc.text_normal.g, sc.text_normal.b, 0.94f);
+        const std::string line_str = clip_text(visual_lines[i], hist_avail_w, hist_text_s);
+        const bool is_cmd = !line_str.empty() && line_str[0] == ']';
+        const auto& lc = is_cmd ? th.accent : th.text_primary;
+        draw_text(panel_x + 10.0f * ui_s, std::floor(y + 0.5f), hist_text_s, line_str,
+                  lc.r, lc.g, lc.b, is_cmd ? 0.98f : 0.90f);
         y += line_h;
     }
+    pop_clip_rect();
 
     current_vert_limit_ = kMaxHudVerts;
-    draw_vgui_panel(pad + 10.0f * ui_s, pad + h - 36.0f * ui_s, w - 20.0f * ui_s, 26.0f * ui_s, true);
-    const f32 inp_text_s = 0.88f * ui_s;
-    const f32 inp_char_adv = 11.5f * inp_text_s;
-    const f32 inp_cell_extra = (static_cast<f32>(kCellSize) - 11.5f) * inp_text_s;
-    const f32 inp_avail_w = std::max(inp_char_adv, (w - 32.0f * ui_s) - inp_cell_extra);
-    const std::size_t max_inp_chars = std::max<std::size_t>(4u, static_cast<std::size_t>(inp_avail_w / inp_char_adv));
-    std::string prompt_str = "] " + std::string(input_line) + "_";
-    if (prompt_str.size() > max_inp_chars) {
-        const std::size_t tail_len = max_inp_chars - 2u;
-        prompt_str = "] " + prompt_str.substr(prompt_str.size() - tail_len);
+    const f32 inp_box_x = pad + 10.0f * ui_s;
+    const f32 inp_box_y = pad + h - 36.0f * ui_s;
+    const f32 inp_box_w = w - 20.0f * ui_s;
+    const f32 inp_box_h = 26.0f * ui_s;
+    draw_vgui_panel(inp_box_x, inp_box_y, inp_box_w, inp_box_h, true);
+    draw_modern_outline(*this, inp_box_x, inp_box_y, inp_box_w, inp_box_h, 1.0f,
+                        th.accent.r, th.accent.g, th.accent.b, 0.55f);
+
+    const f32 inp_text_s = 0.82f * ui_s;
+    const f32 inp_avail_w = std::max(60.0f, inp_box_w - 20.0f * ui_s);
+    std::string prompt_str = "] " + std::string(input_line) + "|";
+    while (prompt_str.size() > 5u && measure_text(prompt_str, inp_text_s) > inp_avail_w) {
+        prompt_str.erase(2u, 1u);
     }
-    draw_text(pad + 16.0f * ui_s, pad + h - 31.0f * ui_s, inp_text_s,
-              prompt_str, sc.accent.r, sc.accent.g, sc.accent.b, 1.0f);
-    if (!autocomplete_hint.empty() && prompt_str.size() + 4u < max_inp_chars) {
-        const f32 hx = pad + 16.0f * ui_s + static_cast<f32>(prompt_str.size() + 1u) * inp_char_adv;
-        const std::size_t rem_chars = max_inp_chars - prompt_str.size() - 2u;
-        const std::string hint_clip = (autocomplete_hint.size() > rem_chars)
-            ? std::string(autocomplete_hint.substr(0, rem_chars))
-            : std::string(autocomplete_hint);
-        draw_text(hx, pad + h - 31.0f * ui_s, inp_text_s,
-                  hint_clip, sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.78f);
+    const f32 inp_ty = std::floor(inp_box_y + (inp_box_h - line_height(inp_text_s)) * 0.5f + 0.5f);
+    draw_text(inp_box_x + 8.0f * ui_s, inp_ty, inp_text_s,
+              prompt_str, th.accent.r, th.accent.g, th.accent.b, 1.0f);
+    const f32 pw = measure_text(prompt_str, inp_text_s);
+    if (!autocomplete_hint.empty() && pw + 24.0f * ui_s < inp_avail_w) {
+        const f32 hx = inp_box_x + 16.0f * ui_s + pw;
+        const std::string hint_clip = clip_text(autocomplete_hint, inp_avail_w - pw - 12.0f * ui_s, inp_text_s);
+        draw_text(hx, inp_ty, inp_text_s, hint_clip, th.text_muted.r, th.text_muted.g, th.text_muted.b, 0.88f);
     }
     if (visual_lines.size() > max_lines) {
         const f32 sb_w = 6.0f * ui_s;
@@ -567,14 +574,7 @@ LauncherLayoutMetrics compute_launcher_layout(const LauncherState& st, f32 sw, f
     return m;
 }
 
-std::string clip_text_to_width(std::string_view text, f32 max_w, f32 scale) {
-    const f32 adv = 11.5f * scale;
-    if (adv <= 1e-3f) return {};
-    const std::size_t max_chars = static_cast<std::size_t>(std::max(1.0f, max_w / adv));
-    if (text.size() <= max_chars) return std::string(text);
-    if (max_chars <= 3u) return std::string(text.substr(0, max_chars));
-    return std::string(text.substr(0, max_chars - 3u)) + "...";
-}
+
 
 } // namespace
 
@@ -605,10 +605,10 @@ void HudRenderer::draw_launcher(const LauncherState& st) {
             draw_card_border(r, hovered ? 0.34f : 0.20f, hovered ? 0.44f : 0.27f, hovered ? 0.60f : 0.38f, 0.95f);
         }
         const f32 ts = 0.78f * s;
-        const std::string lbl = clip_text_to_width(label, r.w - 16.0f * s, ts);
-        const f32 tw = static_cast<f32>(lbl.size()) * 11.5f * ts;
-        const f32 tx = r.x + std::max(8.0f * s, (r.w - tw) * 0.5f);
-        const f32 ty = r.y + (r.h - 15.0f * ts) * 0.5f;
+        const std::string lbl = clip_text(label, r.w - 16.0f * s, ts);
+        const f32 tw = measure_text(lbl, ts);
+        const f32 tx = std::floor(r.x + std::max(8.0f * s, (r.w - tw) * 0.5f) + 0.5f);
+        const f32 ty = std::floor(r.y + (r.h - line_height(ts)) * 0.5f + 0.5f);
         draw_text(tx, ty, ts, lbl, primary ? 1.0f : 0.92f, primary ? 1.0f : 0.94f, primary ? 1.0f : 0.98f, 1.0f);
     };
 
@@ -627,7 +627,7 @@ void HudRenderer::draw_launcher(const LauncherState& st) {
     // Version + live backend badge
     const std::string badge = st.version_label + "  |  " + st.backend_name;
     draw_rect(14.0f * s, 74.0f * s, lo.sidebar_w - 28.0f * s, 22.0f * s, 0.10f, 0.14f, 0.21f, 1.0f);
-    draw_text(22.0f * s, 78.0f * s, 0.62f * s, clip_text_to_width(badge, lo.sidebar_w - 40.0f * s, 0.62f * s),
+    draw_text(22.0f * s, 78.0f * s, 0.62f * s, clip_text(badge, lo.sidebar_w - 40.0f * s, 0.62f * s),
               0.56f, 0.78f, 0.98f, 0.95f);
 
     // 4 Navigation Tabs
@@ -676,12 +676,12 @@ void HudRenderer::draw_launcher(const LauncherState& st) {
             const auto& g = st.games[static_cast<std::size_t>(sel)];
             draw_text(hc.x + 26.0f * s, hc.y + 22.0f * s, 0.66f * s, "READY TO LAUNCH", 0.96f, 0.68f, 0.22f, 0.95f);
             draw_text(hc.x + 26.0f * s, hc.y + 46.0f * s, 1.65f * s,
-                      clip_text_to_width(g.display_name, hc.w - 52.0f * s, 1.65f * s), 0.98f, 0.99f, 1.0f, 1.0f);
+                      clip_text(g.display_name, hc.w - 52.0f * s, 1.65f * s), 0.98f, 0.99f, 1.0f, 1.0f);
             const std::string meta = "MOD: " + g.dir_name + "   |   " + std::to_string(g.map_count) + " MAPS   |   NATIVE GAME UI";
             draw_text(hc.x + 26.0f * s, hc.y + 94.0f * s, 0.74f * s,
-                      clip_text_to_width(meta, hc.w - 52.0f * s, 0.74f * s), 0.68f, 0.78f, 0.90f, 0.95f);
+                      clip_text(meta, hc.w - 52.0f * s, 0.74f * s), 0.68f, 0.78f, 0.90f, 0.95f);
             draw_text(hc.x + 26.0f * s, hc.y + 118.0f * s, 0.62f * s,
-                      clip_text_to_width(g.folder_path, hc.w - 52.0f * s, 0.62f * s), 0.48f, 0.57f, 0.68f, 0.92f);
+                      clip_text(g.folder_path, hc.w - 52.0f * s, 0.62f * s), 0.48f, 0.57f, 0.68f, 0.92f);
 
             draw_pill_btn(lo.play_btn, "PLAY " + g.display_name, true,
                           lo.play_btn.contains(st.mouse_x, st.mouse_y), 0.14f, 0.58f, 0.32f);
@@ -722,7 +722,7 @@ void HudRenderer::draw_launcher(const LauncherState& st) {
             draw_card_border(r, sel ? ar : 0.18f, sel ? ag : 0.24f, sel ? ab : 0.34f, sel ? 0.95f : 0.85f);
 
             draw_text(r.x + 16.0f * s, r.y + 18.0f * s, 0.92f * s,
-                      clip_text_to_width(g.display_name, r.w - 32.0f * s, 0.92f * s), 0.98f, 0.99f, 1.0f, 1.0f);
+                      clip_text(g.display_name, r.w - 32.0f * s, 0.92f * s), 0.98f, 0.99f, 1.0f, 1.0f);
             draw_text(r.x + 16.0f * s, r.y + 48.0f * s, 0.68f * s,
                       "MOD: " + g.dir_name, 0.62f, 0.72f, 0.84f, 0.92f);
             draw_text(r.x + 16.0f * s, r.y + 74.0f * s, 0.66f * s,
@@ -765,7 +765,7 @@ void HudRenderer::draw_launcher(const LauncherState& st) {
                     : "TYPE NAME#1234 OR GSR-XXXX-XXXX-XXXXX INVITE CODE...")
                 : (st.add_friend_input + "_");
             draw_text(lo.add_input_box.x + 14.0f * s, lo.add_input_box.y + 15.0f * s, 0.78f * s,
-                      clip_text_to_width(prompt, lo.add_input_box.w - 24.0f * s, 0.78f * s),
+                      clip_text(prompt, lo.add_input_box.w - 24.0f * s, 0.78f * s),
                       st.add_friend_input.empty() ? 0.45f : 0.98f,
                       st.add_friend_input.empty() ? 0.54f : 0.99f,
                       st.add_friend_input.empty() ? 0.66f : 1.0f, 1.0f);
@@ -820,10 +820,10 @@ void HudRenderer::draw_launcher(const LauncherState& st) {
                 draw_rect(r.x + 18.0f * s, r.y + (r.h - 10.0f * s) * 0.5f, 10.0f * s, 10.0f * s, dr, dg, db, 1.0f);
                 const f32 text_max_w = std::max(120.0f, lo.friend_join_btns[i].x - (r.x + 42.0f * s) - 12.0f * s);
                 draw_text(r.x + 40.0f * s, r.y + 13.0f * s, 0.84f * s,
-                          clip_text_to_width(fr.display_name + "  [" + fr.account_id + "]", text_max_w, 0.84f * s),
+                          clip_text(fr.display_name + "  [" + fr.account_id + "]", text_max_w, 0.84f * s),
                           0.97f, 0.98f, 1.0f, 1.0f);
                 draw_text(r.x + 40.0f * s, r.y + 37.0f * s, 0.64f * s,
-                          clip_text_to_width(fr.status_text, text_max_w, 0.64f * s), dr, dg, db, 0.95f);
+                          clip_text(fr.status_text, text_max_w, 0.64f * s), dr, dg, db, 0.95f);
 
                 if (!fr.join_address.empty()) {
                     draw_pill_btn(lo.friend_join_btns[i], "JOIN", true, lo.friend_join_btns[i].contains(st.mouse_x, st.mouse_y), 0.14f, 0.58f, 0.32f);
@@ -851,9 +851,9 @@ void HudRenderer::draw_launcher(const LauncherState& st) {
                 const f32 ty = r.y + (r.h - 13.0f * s) * 0.5f;
                 draw_text(r.x + 12.0f * s, ty, 0.72f * s, rows[i].label, 0.76f, 0.83f, 0.92f, 1.0f);
                 const f32 vs = 0.74f * s;
-                const std::string val = clip_text_to_width(rows[i].value, r.w * 0.48f, vs);
-                const f32 vw = static_cast<f32>(val.size()) * 11.5f * vs;
-                draw_text(r.x + r.w - vw - 12.0f * s, ty, vs, val,
+                const std::string val = clip_text(rows[i].value, r.w * 0.48f, vs);
+                const f32 vw = measure_text(val, vs);
+                draw_text(std::floor(r.x + r.w - vw - 12.0f * s + 0.5f), ty, vs, val,
                           rows[i].highlight ? 0.98f : 0.42f,
                           rows[i].highlight ? 0.72f : 0.84f,
                           rows[i].highlight ? 0.22f : 1.0f, 1.0f);
@@ -888,7 +888,7 @@ void HudRenderer::draw_launcher(const LauncherState& st) {
         for (const auto& [k, v] : rows) {
             draw_text(ic.x + 20.0f * s, ry, 0.72f * s, k, 0.56f, 0.66f, 0.78f, 0.95f);
             draw_text(ic.x + 190.0f * s, ry, 0.74f * s,
-                      clip_text_to_width(v, ic.w - 210.0f * s, 0.74f * s), 0.94f, 0.96f, 1.0f, 1.0f);
+                      clip_text(v, ic.w - 210.0f * s, 0.74f * s), 0.94f, 0.96f, 1.0f, 1.0f);
             ry += 34.0f * s;
         }
 
@@ -909,12 +909,12 @@ void HudRenderer::draw_launcher(const LauncherState& st) {
         ? st.status_notice
         : (st.backend_name + "  |  " + st.resolution_label + "  |  " + st.display_mode_label);
     draw_text(16.0f * s, sb_y + 10.0f * s, 0.64f * s,
-              clip_text_to_width(left_st, screen_w_ * 0.62f, 0.64f * s),
+              clip_text(left_st, screen_w_ * 0.62f, 0.64f * s),
               !st.status_notice.empty() ? 0.42f : 0.64f,
               !st.status_notice.empty() ? 0.92f : 0.74f,
               !st.status_notice.empty() ? 0.62f : 0.86f, 0.98f);
-    const std::string right_st = "F10: QUICK BUG REPORT";
-    const f32 rw = static_cast<f32>(right_st.size()) * 11.5f * 0.62f * s;
+    const std::string right_st = "F10: Quick Bug Report";
+    const f32 rw = measure_text(right_st, 0.62f * s);
     draw_text(screen_w_ - rw - 16.0f * s, sb_y + 10.0f * s, 0.62f * s, right_st, 0.50f, 0.60f, 0.74f, 0.90f);
 
     current_vert_limit_ = prev_limit;

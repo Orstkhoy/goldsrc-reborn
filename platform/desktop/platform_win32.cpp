@@ -282,6 +282,17 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             if (state && state->engine) {
                 if (state->engine->is_any_vgui_dialog_open() || state->engine->invite_toast().visible) {
                     const bool is_esc = (wparam == VK_ESCAPE);
+                    if (state->engine->options_dialog().visible && state->engine->options_dialog().capturing_bind_row >= 0 && !is_esc) {
+                        std::string bk;
+                        if (wparam >= 'A' && wparam <= 'Z') bk.assign(1, static_cast<char>(wparam - 'A' + 'a'));
+                        else if (wparam >= '0' && wparam <= '9') bk.assign(1, static_cast<char>(wparam));
+                        else if (wparam == VK_SPACE) bk = "space";
+                        else if (wparam == VK_SHIFT || wparam == VK_LSHIFT || wparam == VK_RSHIFT) bk = "shift";
+                        else if (wparam == VK_CONTROL || wparam == VK_LCONTROL || wparam == VK_RCONTROL) bk = "ctrl";
+                        else if (wparam == VK_TAB) bk = "tab";
+                        if (!bk.empty()) { (void)state->engine->handle_vgui_dialog_bind_capture(bk); (void)save_desktop_settings(*state->engine); }
+                        return 0;
+                    }
                     const bool is_ent = (wparam == VK_RETURN);
                     const bool is_bs  = (wparam == VK_BACK);
                     const bool is_f1  = (wparam == VK_F1);
@@ -295,6 +306,13 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                             }
                             return 0;
                         }
+                    } else if (state->engine->options_dialog().visible && state->engine->options_dialog().focused_field == 0) {
+                        auto& od = state->engine->options_dialog();
+                        const int max_r = std::max(0, gsr::ui::options_tab_row_count(od, od.active_tab) - 1);
+                        if (wparam == VK_UP) { od.selected_row = std::max(0, od.selected_row - 1); return 0; }
+                        if (wparam == VK_DOWN) { od.selected_row = std::min(max_r, od.selected_row + 1); return 0; }
+                        if (wparam == VK_LEFT) { state->engine->adjust_options_dialog_row(od.selected_row, -1); return 0; }
+                        if (wparam == VK_RIGHT) { state->engine->adjust_options_dialog_row(od.selected_row, +1); return 0; }
                     }
                 }
                 const bool is_repeat = (lparam & 0x40000000L) != 0;
@@ -645,6 +663,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 if (delta != 0) {
                     if (state->engine->is_console_overlay_open()) {
                         state->engine->console_scroll(delta > 0 ? 3 : -3);
+                    } else if (state->engine->is_any_vgui_dialog_open() && state->engine->handle_vgui_dialog_wheel(delta > 0 ? 1 : -1)) {
                     } else if (!state->menu.open && !is_gameplay_overlay_open(*state->engine)) {
                         (void)state->engine->handle_mouse_wheel(delta > 0 ? 1 : -1);
                     }
@@ -677,6 +696,10 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                         }
                         return 0;
                     }
+                }
+                if (state->engine->is_any_vgui_dialog_open()) {
+                    (void)state->engine->handle_vgui_dialog_mouse_move(mx, my);
+                    return 0;
                 }
                 if (state->menu.open && state->menu.page == DesktopMenuController::Page::Launcher) {
                     if (state->menu.handle_launcher_click(*state->engine, state->cam, [hwnd]() { return browse_win32_folder(hwnd); }, mx, my)) {
@@ -716,6 +739,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             return 0;
         case WM_LBUTTONUP:
             if (state && state->engine) {
+                if (state->engine->handle_vgui_dialog_mouse_up()) (void)save_desktop_settings(*state->engine);
                 state->suppress_next_fire = false;
                 (void)state->engine->handle_key_event("mouse1", false);
             }

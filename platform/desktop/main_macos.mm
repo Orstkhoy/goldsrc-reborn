@@ -607,6 +607,14 @@ int run_macos_windowed(
                             }
                         } else if (engine.is_any_vgui_dialog_open() || engine.invite_toast().visible) {
                             const bool is_esc = (kc == kMacKeyEscape);
+                            if (engine.options_dialog().visible && engine.options_dialog().capturing_bind_row >= 0 && !is_esc) {
+                                const std::string gkey = mac_keycode_to_goldsrc_key(kc);
+                                if (!gkey.empty() && !is_repeat) {
+                                    (void)engine.handle_vgui_dialog_bind_capture(gkey);
+                                    (void)save_desktop_settings(engine);
+                                }
+                                continue;
+                            }
                             const bool is_ent = (kc == kMacKeyReturn || kc == kMacKeyKpEnter);
                             const bool is_bs  = (kc == kMacKeyBackspace);
                             const bool is_f1  = (kc == kMacKeyF1);
@@ -616,6 +624,14 @@ int run_macos_windowed(
                                 if (engine.handle_vgui_dialog_key(is_esc, is_ent, is_bs, is_f1, is_f2, started) && started) {
                                     menu.open = false;
                                 }
+                            } else if (engine.options_dialog().visible && engine.options_dialog().focused_field == 0 &&
+                                       (kc == kMacKeyUp || kc == kMacKeyDown || kc == kMacKeyLeft || kc == kMacKeyRight)) {
+                                auto& od = engine.options_dialog();
+                                const int max_r = std::max(0, gsr::ui::options_tab_row_count(od, od.active_tab) - 1);
+                                if (kc == kMacKeyUp) od.selected_row = std::max(0, od.selected_row - 1);
+                                else if (kc == kMacKeyDown) od.selected_row = std::min(max_r, od.selected_row + 1);
+                                else if (kc == kMacKeyLeft) engine.adjust_options_dialog_row(od.selected_row, -1);
+                                else if (kc == kMacKeyRight) engine.adjust_options_dialog_row(od.selected_row, +1);
                             } else if (event.characters != nil) {
                                 const char* utf8 = [event.characters UTF8String];
                                 if (utf8 != nullptr) {
@@ -840,9 +856,12 @@ int run_macos_windowed(
                             }
                         }
                     } else if (type == NSEventTypeLeftMouseUp) {
+                        if (engine.handle_vgui_dialog_mouse_up()) (void)save_desktop_settings(engine);
                         (void)engine.handle_key_event("mouse1", false);
                     } else if (type == NSEventTypeRightMouseDown) {
-                        if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
+                        if (engine.options_dialog().visible && engine.options_dialog().capturing_bind_row >= 0) {
+                            (void)engine.handle_vgui_dialog_bind_capture("mouse2");
+                        } else if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
                             (void)engine.handle_key_event("mouse2", true);
                         }
                     } else if (type == NSEventTypeRightMouseUp) {
@@ -852,6 +871,8 @@ int run_macos_windowed(
                         if (engine.is_console_overlay_open()) {
                             if (dy > 0.1) engine.console_scroll(3);
                             else if (dy < -0.1) engine.console_scroll(-3);
+                        } else if (engine.is_any_vgui_dialog_open() && std::abs(dy) > 0.1 &&
+                                   engine.handle_vgui_dialog_wheel(dy > 0.0 ? 1 : -1)) {
                         } else if (!menu.open && !is_gameplay_overlay_open(engine)) {
                             if (dy > 0.1) (void)engine.handle_mouse_wheel(1);
                             else if (dy < -0.1) (void)engine.handle_mouse_wheel(-1);
@@ -860,11 +881,15 @@ int run_macos_windowed(
                                type == NSEventTypeLeftMouseDragged ||
                                type == NSEventTypeRightMouseDragged) {
                         if (!engine.is_console_overlay_open()) {
-                            if (menu.open) {
+                            if (engine.is_any_vgui_dialog_open() || menu.open) {
                                 const NSPoint loc = [view convertPoint:event.locationInWindow fromView:nil];
                                 const CGFloat sc = window.backingScaleFactor > 0.0 ? window.backingScaleFactor : 1.0;
                                 const gsr::f32 px = static_cast<gsr::f32>(loc.x * sc);
                                 const gsr::f32 py = static_cast<gsr::f32>((view.bounds.size.height - loc.y) * sc);
+                                if (engine.is_any_vgui_dialog_open()) {
+                                    (void)engine.handle_vgui_dialog_mouse_move(px, py);
+                                    continue;
+                                }
                                 const int hit = engine.hud().hit_test_main_menu(engine.main_menu_state(), px, py);
                                 if (hit >= 0 && hit != menu.selected) {
                                     menu.selected = hit;

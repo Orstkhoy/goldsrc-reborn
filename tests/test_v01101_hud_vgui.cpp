@@ -275,6 +275,164 @@ void test_issue62_pre_hev_suit_hud_gate() {
     CHECK(!hud.vertices().empty());
 }
 
+
+void test_v0111_authentic_hud_and_modern_settings() {
+    // 1. Canonical 640x480 clean quantized HUD scale (avoids fractional scanline moire)
+    CHECK(std::abs(gsr::ui::compute_goldsrc_hud_scale(640.0f, 480.0f) - 1.0f) < 1e-4f);
+    CHECK(std::abs(gsr::ui::compute_goldsrc_hud_scale(1280.0f, 720.0f) - 1.5f) < 1e-4f);
+    CHECK(std::abs(gsr::ui::compute_goldsrc_hud_scale(1920.0f, 1080.0f) - 2.0f) < 1e-4f);
+    CHECK(std::abs(gsr::ui::compute_goldsrc_hud_scale(2560.0f, 1440.0f) - 3.0f) < 1e-4f);
+    CHECK(std::abs(gsr::ui::compute_goldsrc_hud_scale(3840.0f, 2160.0f) - 4.0f) < 1e-4f);
+    CHECK(std::abs(gsr::ui::compute_goldsrc_hud_scale(1280.0f, 720.0f, 2.25f) - 2.25f) < 1e-4f);
+
+    // 2. Hardware 2D scissor clip stack propagates to HudBatch
+    {
+        gsr::ui::HudRenderer hud;
+        hud.begin_frame(1280.0f, 720.0f);
+        hud.draw_rect(10.0f, 10.0f, 50.0f, 50.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+        hud.push_clip_rect(100.0f, 120.0f, 400.0f, 250.0f);
+        hud.draw_rect(110.0f, 130.0f, 80.0f, 30.0f, 1.0f, 0.5f, 0.1f, 1.0f);
+        hud.push_clip_rect(200.0f, 200.0f, 500.0f, 300.0f);
+        hud.draw_rect(210.0f, 210.0f, 40.0f, 20.0f, 0.2f, 1.0f, 0.3f, 1.0f);
+        hud.pop_clip_rect();
+        hud.pop_clip_rect();
+
+        const auto& batches = hud.batches();
+        CHECK(batches.size() == 3u);
+        CHECK(!batches[0].has_clip);
+        CHECK(batches[1].has_clip && batches[1].clip_x == 100u && batches[1].clip_y == 120u &&
+              batches[1].clip_w == 400u && batches[1].clip_h == 250u);
+        CHECK(batches[2].has_clip && batches[2].clip_x == 200u && batches[2].clip_y == 200u &&
+              batches[2].clip_w == 300u && batches[2].clip_h == 170u);
+    }
+
+    // 3. Exact 1:1 HL1/CS top-left (10*hs, 10*hs) weapon bucket anchor, two-part green/amber ammo bar,
+    //    transient show_weapon_buckets gate, flashlight HUD, and right-edge pickup history
+    {
+        const auto hud_defs = gsr::formats::parse_hud_sprite_defs(
+            "bucket1 640 640hud7 0 0 20 20\n"
+            "bucket2 640 640hud7 20 0 20 20\n"
+            "bucket3 640 640hud7 40 0 20 20\n"
+            "bucket4 640 640hud7 60 0 20 20\n"
+            "bucket5 640 640hud7 80 0 20 20\n"
+            "bucket0 640 640hud7 100 0 20 20\n"
+            "selection 640 640hud7 0 30 170 45\n"
+            "flash_empty 640 640hud7 0 80 32 16\n"
+            "flash_full 640 640hud7 32 80 32 16\n"
+            "flash_beam 640 640hud7 64 80 16 16\n"
+            "suit_empty 640 640hud7 90 80 24 24\n"
+            "suit_full 640 640hud7 114 80 24 24\n"
+            "cross 640 640hud7 138 80 24 24\n"
+        );
+        const auto ak_defs = gsr::ui::parse_weapon_hud_sprite_defs(
+            "weapon_ak47",
+            "weapon 640 640hud1 0 0 170 45\n"
+            "weapon_s 640 640hud1 0 45 170 45\n"
+            "ammo 640 640hud7 164 80 24 24\n"
+        );
+        std::vector<gsr::formats::HudSpriteRect> all_defs = hud_defs;
+        all_defs.insert(all_defs.end(), ak_defs.begin(), ak_defs.end());
+
+        const auto spr1 = make_synthetic_spr2(256u, 256u, 1u);
+        const auto spr7 = make_synthetic_spr2(256u, 256u, 1u);
+        auto atlas_res = gsr::formats::build_hud_sprite_atlas(all_defs, [&](std::string_view p) -> std::vector<gsr::u8> {
+            if (p == "sprites/640hud1.spr") return spr1;
+            if (p == "sprites/640hud7.spr") return spr7;
+            return {};
+        });
+        CHECK(atlas_res.ok());
+
+        gsr::ui::HudRenderer hud;
+        hud.set_hud_sprite_entries(atlas_res.value().entries);
+
+        gsr::ui::HudStatusState st{};
+        st.is_cstrike = true;
+        st.has_suit = true;
+        st.suit = 50;
+        st.show_crosshair = false;
+        st.show_flashlight = true;
+        st.flashlight_on = true;
+        st.flashlight_battery = 75;
+        st.active_weapon_bucket = 0;
+        st.weapon_sprite_name = "weapon_ak47";
+        st.weapon_buckets[0].push_back({"AK-47", "weapon_ak47", 0.50f, true, -1.0f, false});
+        st.pickup_history.push_back({"weapon_ak47_ammo", 30, 1.0f});
+
+        hud.begin_frame(640.0f, 480.0f);
+        hud.draw_goldsrc_hud(st);
+        bool found_top_left_bucket1 = false;
+        bool found_green_ammo_bar = false;
+        for (const auto& v : hud.vertices()) {
+            if (std::abs(v.pos[0] - 10.0f) < 0.01f && std::abs(v.pos[1] - 10.0f) < 0.01f) {
+                found_top_left_bucket1 = true;
+            }
+            if (v.color[1] > 0.95f && v.color[0] < 0.15f && v.pos[1] >= 30.0f && v.pos[1] <= 45.0f) {
+                found_green_ammo_bar = true;
+            }
+        }
+        CHECK(found_top_left_bucket1);
+        CHECK(found_green_ammo_bar);
+
+        const std::size_t verts_with_buckets = hud.vertices().size();
+        st.show_weapon_buckets = false;
+        hud.begin_frame(640.0f, 480.0f);
+        hud.draw_goldsrc_hud(st);
+        CHECK(hud.vertices().size() < verts_with_buckets);
+    }
+
+    // 4. Fixed Settings UI: Tab 2 (Mouse) 7th row (HL1 Shift Key Mode) hit-tests, dropdowns open,
+    //    sliders drag smoothly, and Tab 5 (Controls) captures custom keybinds + resets defaults!
+    {
+        gsr::runtime::Engine engine;
+        gsr::runtime::EngineConfig cfg{};
+        cfg.graphics_backend = gsr::rhi::BackendType::Null;
+        cfg.enable_gpu_validation = false;
+        cfg.enable_audio = false;
+        CHECK(engine.initialize(cfg).ok());
+        engine.hud().begin_frame(1280.0f, 720.0f);
+        engine.open_options_dialog(2); // Tab 2: Mouse & Crosshair
+        CHECK(gsr::ui::options_tab_row_count(engine.options_dialog(), 2) == 7);
+
+        bool hit_row6_dd = false;
+        gsr::f32 dd_x = 880.0f, dd_y = 0.0f;
+        for (gsr::f32 my = 360.0f; my <= 490.0f; my += 4.0f) {
+            const auto h = gsr::ui::hit_test_options_dialog(1280.0f, 720.0f, engine.options_dialog(), dd_x, my);
+            if (h.kind == gsr::ui::OptionsHitKind::RowDropdown && h.row_index == 6) {
+                hit_row6_dd = true;
+                dd_y = my;
+                break;
+            }
+        }
+        CHECK(hit_row6_dd);
+
+        bool started = false;
+        std::string clip;
+        CHECK(engine.handle_vgui_dialog_click(dd_x, dd_y, started, clip));
+        CHECK(engine.options_dialog().open_dropdown_row == 6);
+
+        engine.select_options_dialog_dropdown_item(6, 2);
+        engine.apply_options_dialog_to_cvars();
+        CHECK(engine.console().get_int("cl_hl1_shift_mode", 0) == 2);
+
+        engine.set_options_dialog_slider(0, 0.50f);
+        CHECK(engine.options_dialog().sensitivity > 9.5f && engine.options_dialog().sensitivity < 10.6f);
+
+        engine.open_options_dialog(5);
+        CHECK(engine.options_dialog().keybinds.size() >= 15u);
+        CHECK(engine.handle_vgui_dialog_wheel(-1));
+        CHECK(engine.options_dialog().scroll_offset > 0);
+
+        engine.options_dialog().capturing_bind_row = 0;
+        CHECK(engine.handle_vgui_dialog_bind_capture("i"));
+        CHECK(engine.get_key_binding("i") == "+forward");
+        CHECK(engine.options_dialog().keybinds[0].bound_key == "I");
+
+        engine.reset_default_key_binds();
+        engine.sync_options_keybinds();
+        CHECK(engine.options_dialog().keybinds[0].bound_key == "W");
+    }
+}
+
 } // namespace
 
 void run_v01101_hud_vgui_tests() {
@@ -282,4 +440,5 @@ void run_v01101_hud_vgui_tests() {
     test_issue80_hl1_weapon_crosshairs();
     test_issue81_hl1_weapon_bucket_ui();
     test_issue62_pre_hev_suit_hud_gate();
+    test_v0111_authentic_hud_and_modern_settings();
 }

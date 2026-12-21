@@ -2,12 +2,13 @@
 
 #include "gsr/core/types.hpp"
 #include "gsr/formats/vgui_resources.hpp"
+#include "gsr/ui/ui_font.hpp"
 
 #include <array>
 #include <chrono>
+#include <functional>
 #include <span>
 #include <string>
-#include <functional>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -33,6 +34,11 @@ struct HudBatch {
     u32 vertex_count = 0;
     HudTexSlot texture = HudTexSlot::Font;
     bool additive = false;
+    bool has_clip = false;
+    u32 clip_x = 0;
+    u32 clip_y = 0;
+    u32 clip_w = 0;
+    u32 clip_h = 0;
 };
 
 struct HudSpriteDef {
@@ -75,6 +81,12 @@ struct HudKillFeedEntry {
     f32 alpha = 1.0f;             // 0..1 smooth fade-out near expiry
 };
 
+struct HudPickupNotice {
+    std::string sprite_name; // e.g. "weapon_9mmar_weapon", "weapon_9mmar_ammo", "cross", "suit_full"
+    int count = -1;          // >= 0 draws ammo count alongside sprite
+    f32 alpha = 1.0f;        // 0..1 fade-out
+};
+
 struct DeathNoticeWeaponInfo {
     std::string sprite_name;
     std::string alt_sprite;
@@ -90,6 +102,9 @@ struct DeathNoticeWeaponInfo {
 
 // Sorts scoreboard rows by frags descending, deaths ascending, local player first on ties, then name.
 void sort_scoreboard_entries(std::vector<HudScoreEntry>& entries) noexcept;
+
+// Computes clean canonical GoldSrc 640x480 HUD scale factor (avoids fractional scanline moire).
+[[nodiscard]] f32 compute_goldsrc_hud_scale(f32 screen_w, f32 screen_h, f32 override_scale = 0.0f) noexcept;
 
 struct HudRadarBlip {
     f32 rel_x = 0.0f;
@@ -160,7 +175,7 @@ struct HudStatusState {
     std::array<f32, 64> net_graph_frametimes_ms{};
     u32 net_graph_sample_count = 0;
 
-    // v0.8.14 / v0.8.15 Original Half-Life 1 & Counter-Strike 1.6 HUD state
+    // Original Half-Life 1 & Counter-Strike 1.6 HUD state
     bool is_cstrike = false;
     bool has_suit = true;
     bool has_helmet = false;
@@ -185,6 +200,14 @@ struct HudStatusState {
     int active_slot_bar_index = -1;
     std::array<std::vector<WeaponBucketItem>, 5> weapon_buckets{};
     int active_weapon_bucket = -1; // 0..4
+    bool show_weapon_buckets = true; // True for standalone HUD structs; transient during live Engine weapon selection
+    f32 weapon_buckets_alpha = 1.0f;
+    bool show_flashlight = false;
+    bool flashlight_on = false;
+    int flashlight_battery = 100; // 0..100
+    f32 hud_scale_override = 0.0f;
+    std::vector<HudPickupNotice> pickup_history;
+
     std::string cs_round_banner;
     int cs_round_time_s = 115;
     int cs_ct_score = 0;
@@ -192,7 +215,7 @@ struct HudStatusState {
     bool cs_bomb_planted = false;
     f32 player_yaw_rad = 0.0f;
 
-    // v0.8.17 CS 1.6 objective icons, plant/defuse bar, live radar blips & voice chat indicators
+    // CS 1.6 objective icons, plant/defuse bar, live radar blips & voice chat indicators
     bool in_buyzone = false;
     bool in_bomb_site = false;
     bool has_c4 = false;
@@ -204,7 +227,7 @@ struct HudStatusState {
     int hostages_remaining = 0;
     int hostages_rescued = 0;
 
-    // Categorized VGUI2 Buy Menu (B + 1..8)
+    // Categorized Buy Menu (B + 1..8)
     bool buy_menu_open = false;
     std::string buy_menu_title;
     std::vector<std::string> buy_menu_items;
@@ -215,7 +238,7 @@ struct HudStatusState {
     std::string buy_preview_caliber;
     std::string buy_preview_origin;
 
-    // CS 1.6 Team Select VGUI2 Menu (M), Class Select, Radio (Z/X/C) & Crosshair/FastSwitch CVars
+    // CS 1.6 Team Select Menu (M), Class Select, Radio (Z/X/C) & Crosshair/FastSwitch CVars
     bool team_menu_open = false;
     int team_menu_selected = 0;
     u8 player_team = 2; // 1=T, 2=CT, 3=Spec
@@ -238,7 +261,7 @@ struct MainMenuState {
     bool visible = false;
     bool in_game = false;
     bool is_cstrike = false;
-    bool is_dialog = false; // false = bottom-left original GameMenu.res over TGA background; true = centered VGUI2 dialog
+    bool is_dialog = false; // false = bottom-left original GameMenu.res over TGA background; true = centered dialog
     bool is_launcher = false; // Neutral GoldSrc Reborn game launcher UI (not CS/HL1 themed)
     std::string title = "HALF-LIFE";
     std::string subtitle = "GOLDSRC REBORN";
@@ -311,7 +334,7 @@ struct LauncherState {
     std::vector<LauncherFriendEntry> friends;
     std::vector<LauncherRequestEntry> incoming_requests;
 
-    // Graphics tab (two clean dark-slate columns inside the launcher)
+    // Graphics tab
     std::vector<LauncherGraphicRow> gfx_left;
     std::vector<LauncherGraphicRow> gfx_right;
 
@@ -357,10 +380,7 @@ struct LauncherHit {
 // Parses classic GoldSrc `sprites/hud.txt` sprite atlas definitions.
 [[nodiscard]] std::vector<HudSpriteDef> parse_hud_txt(std::string_view text);
 
-// Clean-room 2D orthographic HUD, VGUI2 window, and GoldSrc sprite batcher.
-// Renders all 2D quads (stitched TGA menu background, original 640hud*.spr digits/icons,
-// VGUI2 ClientScheme.res beveled dialogs, CS 1.6 radar/buy/team menus, and crisp text)
-// inside a single Vulkan render pass via multi-texture batches!
+// Clean-room 2D orthographic GoldSrc HUD & Modern Dark-Glass UI batcher.
 class HudRenderer {
 public:
     static constexpr std::size_t kMaxHudVerts = 32768u;
@@ -369,8 +389,19 @@ public:
     HudRenderer();
 
     [[nodiscard]] const HudFontAtlas& font_atlas() const noexcept { return atlas_; }
+    [[nodiscard]] const UiFontAtlasData& ui_font() const noexcept { return font_data_; }
 
-    // Authentic VGUI2 scheme & loaded original asset state
+    // Proportional mixed-case text measurement & pixel-width clipping
+    [[nodiscard]] f32 measure_text(std::string_view text, f32 scale) const noexcept;
+    [[nodiscard]] static constexpr f32 line_height(f32 scale) noexcept { return 16.0f * scale; }
+    [[nodiscard]] std::string clip_text(std::string_view text, f32 max_width_px, f32 scale) const;
+
+    // Hardware 2D scissor clipping stack
+    void push_clip_rect(f32 x, f32 y, f32 w, f32 h);
+    void pop_clip_rect() noexcept;
+    void clear_clip_rects() noexcept;
+
+    // Scheme & loaded original asset state
     void set_vgui_scheme(const formats::VguiScheme& scheme) noexcept { scheme_ = scheme; }
     [[nodiscard]] const formats::VguiScheme& vgui_scheme() const noexcept { return scheme_; }
     void set_has_background_texture(bool loaded) noexcept { has_bg_tex_ = loaded; }
@@ -383,6 +414,7 @@ public:
 
     void begin_frame(f32 screen_w, f32 screen_h) noexcept;
     void draw_rect(f32 x, f32 y, f32 w, f32 h, f32 r, f32 g, f32 b, f32 a);
+    void draw_outline_rect(f32 x, f32 y, f32 w, f32 h, f32 thickness, f32 r, f32 g, f32 b, f32 a);
     void draw_textured_rect(
         HudTexSlot slot,
         f32 x, f32 y, f32 w, f32 h,
@@ -392,7 +424,7 @@ public:
     );
     void draw_text(f32 x, f32 y, f32 scale, std::string_view text, f32 r, f32 g, f32 b, f32 a);
 
-    // Authentic VGUI2 beveled widgets (styled from ClientScheme.res)
+    // Modern dark-glass dialog/window widgets (used by non-HUD menus & modals)
     void draw_vgui_window(f32 x, f32 y, f32 w, f32 h, f32 ui_s, std::string_view title);
     void draw_vgui_panel(f32 x, f32 y, f32 w, f32 h, bool sunken = true);
     void draw_vgui_button(f32 x, f32 y, f32 w, f32 h, f32 ui_s, std::string_view label, bool selected);
@@ -421,6 +453,13 @@ public:
     [[nodiscard]] f32 screen_height() const noexcept { return screen_h_; }
 
 private:
+    struct ClipRectEntry {
+        u32 x = 0;
+        u32 y = 0;
+        u32 w = 0;
+        u32 h = 0;
+    };
+
     void build_bitmap_font_atlas();
     void push_quad(
         HudTexSlot slot, bool additive,
@@ -428,15 +467,17 @@ private:
         f32 u0, f32 v0, f32 u1, f32 v1,
         f32 r, f32 g, f32 b, f32 a
     );
-    void draw_cs_radar(const HudStatusState& state, f32 ui_s);
-    void draw_cs_objective_icons(const HudStatusState& state, f32 ui_s);
-    void draw_action_progress_bar(const HudStatusState& state, f32 ui_s);
+    void draw_cs_radar(const HudStatusState& state, f32 hs);
+    void draw_cs_objective_icons(const HudStatusState& state, f32 hs);
+    void draw_action_progress_bar(const HudStatusState& state, f32 hs);
     void draw_voice_indicators(const HudStatusState& state, f32 ui_s, f32 hud_y);
     void draw_cs_buy_menu_vgui(const HudStatusState& state, f32 ui_s);
     void draw_cs_team_menu_vgui(const HudStatusState& state, f32 ui_s);
     void draw_scoreboard_vgui(const HudStatusState& state, f32 ui_s);
 
     HudFontAtlas atlas_{};
+    UiFontAtlasData font_data_{};
+    std::vector<ClipRectEntry> clip_stack_;
     formats::VguiScheme scheme_{formats::default_vgui_scheme(false)};
     struct TransparentStringHash {
         using is_transparent = void;

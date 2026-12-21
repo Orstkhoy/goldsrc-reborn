@@ -415,8 +415,10 @@ void test_v096_launcher_friends_and_bug_report() {
     // 1. Upgraded smooth 512x256 anti-aliased font atlas + modern 4-tab Launcher rendering & hit-testing
     {
         gsr::ui::HudRenderer hud;
-        expect(hud.font_atlas().width == 512u && hud.font_atlas().height == 256u,
-               "v0.9.6: HudRenderer builds 512x256 smooth anti-aliased font atlas");
+        expect(hud.font_atlas().width == 1024u && hud.font_atlas().height == 512u,
+               "v0.9.6+: HudRenderer builds 1024x512 proportional anti-aliased font atlas");
+        expect(hud.measure_text("Settings", 1.0f) < hud.measure_text("SETTINGS", 1.0f),
+               "v0.11.1: Proportional mixed-case lowercase glyphs measure narrower than all-caps");
 
         gsr::ui::LauncherState st{};
         st.visible = true;

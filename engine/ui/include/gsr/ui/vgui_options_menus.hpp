@@ -11,15 +11,30 @@
 namespace gsr::ui {
 
 // =============================================================================
-// 1. Classic VGUI2 Multi-Tab Options Dialog (Audio / Video / Mouse / MP / RT)
+// 1. Modern Multi-Tab Settings / Options Dialog
+//    (Audio / Video / Mouse / Multiplayer / Controls / Ray Tracing)
 // =============================================================================
+
+struct KeybindEntry {
+    std::string action_label; // e.g. "Move Forward"
+    std::string command;      // e.g. "+forward"
+    std::string bound_key;    // e.g. "W"
+};
 
 struct OptionsDialogState {
     bool visible = false;
     bool is_cstrike = false;
-    int active_tab = 0;   // 0=Audio, 1=Video, 2=Mouse & Crosshair, 3=Multiplayer & HUD, 4=Ray Tracing
+    int active_tab = 0;   // 0=Audio, 1=Video, 2=Mouse & Crosshair, 3=Multiplayer & HUD, 4=Ray Tracing, 5=Controls
     int selected_row = 0; // Highlighted row for Up/Down/Left/Right keyboard control
     int focused_field = 0; // 0=none, 1=player_name text input
+
+    // Modern interactive widget state
+    int scroll_offset = 0;       // First visible row index when a tab has > visible_rows
+    int open_dropdown_row = -1;  // >= 0 when a row's top-Z dropdown menu is expanded
+    int dragging_slider_row = -1;// >= 0 while dragging a horizontal slider with LMB
+    int capturing_bind_row = -1; // >= 0 while waiting for next keypress on Tab 5 (Controls)
+    f32 hover_mx = -1.0f;
+    f32 hover_my = -1.0f;
 
     // Tab 0: Audio
     f32 master_volume = 0.80f;      // volume (0.0..1.0)
@@ -62,6 +77,9 @@ struct OptionsDialogState {
     // Tab 4: Ray Tracing & Upscaling
     RtOptionsModel rt_options{};
     RtUiCapabilities rt_caps{};
+
+    // Tab 5: Controls & Keybinds
+    std::vector<KeybindEntry> keybinds;
 };
 
 enum class OptionsHitKind : u8 {
@@ -72,9 +90,17 @@ enum class OptionsHitKind : u8 {
     TabMouse,
     TabMultiplayer,
     TabRayTracing,
-    RowMinus,   // row_index = 0..7, decrements / toggles row
-    RowPlus,    // row_index = 0..7, increments / toggles row
-    RowSelect,  // row_index = 0..7, selects row (or focuses text box)
+    TabControls,
+    RowMinus,       // decrements / toggles row
+    RowPlus,        // increments / toggles row
+    RowSelect,      // selects row (or focuses text box)
+    RowSlider,      // slider track clicked/dragged (`slider_norm` in [0, 1])
+    RowToggle,      // boolean pill toggle switch clicked
+    RowDropdown,    // dropdown box clicked (opens/closes top-Z dropdown)
+    DropdownItem,   // item inside open dropdown clicked (`option_index` >= 0)
+    DropdownDismiss,// clicked outside open dropdown
+    RowKeybind,     // keybind capture badge clicked on Controls tab
+    ResetDefaultsButton,
     OkButton,
     ApplyButton,
     CancelButton
@@ -84,22 +110,31 @@ enum class OptionsHitKind : u8 {
 [[nodiscard]] std::string format_rt_features_preset_label(const RtOptionsState& state);
 bool cycle_rt_features_preset(RtOptionsState& state, i32 delta, const RtUiCapabilities& caps) noexcept;
 
+// Returns total logical row count for a given Options tab (0..5).
+[[nodiscard]] int options_tab_row_count(const OptionsDialogState& state, int tab) noexcept;
+
 struct OptionsDialogHit {
     OptionsHitKind kind = OptionsHitKind::None;
     int row_index = -1;
+    int option_index = -1;
+    f32 slider_norm = 0.0f;
 };
 
 void draw_options_dialog(HudRenderer& hud, const OptionsDialogState& state);
 [[nodiscard]] OptionsDialogHit hit_test_options_dialog(
     f32 screen_w, f32 screen_h, const OptionsDialogState& state, f32 mx, f32 my) noexcept;
 
+// Computes normalized [0, 1] slider value when dragging `dragging_slider_row` horizontally at `mx`.
+[[nodiscard]] f32 compute_options_slider_drag_norm(
+    f32 screen_w, f32 screen_h, const OptionsDialogState& state, int row_index, f32 mx) noexcept;
+
 // =============================================================================
-// 2. Classic Server / Map MOTD Briefing Window (`maps/<map>.txt` / `motd.txt`)
+// 2. Modern Server / Map MOTD Briefing Window (`maps/<map>.txt` / `motd.txt`)
 // =============================================================================
 
 struct MotdDialogState {
     bool visible = false;
-    std::string title = "SERVER BRIEFING";
+    std::string title = "Server Briefing";
     std::vector<std::string> lines;
     int scroll_offset = 0;
 };
@@ -126,12 +161,9 @@ struct CsRadioMenuItem {
     std::string_view wav_path;
 };
 
-// Returns the items on CS 1.6 radio page 1 (`radio1` = Z, 6 items),
-// page 2 (`radio2` = X, 6 items), or page 3 (`radio3` = C, 9 items).
 [[nodiscard]] std::span<const CsRadioMenuItem> cs_radio_menu_items(int radio_page) noexcept;
 [[nodiscard]] std::string_view cs_radio_menu_title(int radio_page) noexcept;
 
-// Returns the 5 CS 1.6 player model options for team 1 (Terrorist) or team 2 (CT).
 [[nodiscard]] std::string_view cs_class_model_name(u8 team, int slot_1_to_4) noexcept;
 [[nodiscard]] std::string_view cs_class_display_label(u8 team, int index_0_to_4) noexcept;
 

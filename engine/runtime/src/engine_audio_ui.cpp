@@ -227,6 +227,19 @@ void Engine::update_weapon_loop_sounds() {
     }
 }
 
+void Engine::push_pickup_notice(std::string sprite_name, int count) {
+    if (sprite_name.empty()) return;
+    if (pickup_notices_.size() >= 6u) {
+        pickup_notices_.erase(pickup_notices_.begin());
+    }
+    TimedPickupNotice item{};
+    item.notice.sprite_name = std::move(sprite_name);
+    item.notice.count = count;
+    item.notice.alpha = 1.0f;
+    item.timer_s = 3.5f;
+    pickup_notices_.push_back(std::move(item));
+}
+
 void Engine::play_ui_sound(bool click) {
     if (click) {
         if (ensure_sound_loaded("ui/buttonclick.wav")) {
@@ -294,14 +307,37 @@ void Engine::load_original_ui_resources() {
             const std::string_view htxt(reinterpret_cast<const char*>(hud_bytes.data()), hud_bytes.size());
             std::vector<formats::HudSpriteRect> defs = formats::parse_hud_sprite_defs(htxt);
 
-            static constexpr const char* kHl1WeaponScripts[] = {
+            static constexpr const char* kGoldSrcWeaponScripts[] = {
+                // Half-Life 1
                 "weapon_crowbar", "weapon_9mmhandgun", "weapon_357", "weapon_9mmar",
                 "weapon_shotgun", "weapon_crossbow", "weapon_rpg", "weapon_gauss",
                 "weapon_egon", "weapon_hornetgun", "weapon_handgrenade",
-                "weapon_satchel", "weapon_tripmine", "weapon_snark"
+                "weapon_satchel", "weapon_tripmine", "weapon_snark",
+                // Counter-Strike 1.6
+                "weapon_knife", "weapon_glock18", "weapon_usp", "weapon_p228",
+                "weapon_deagle", "weapon_elite", "weapon_fiveseven",
+                "weapon_m3", "weapon_xm1014",
+                "weapon_mac10", "weapon_tmp", "weapon_mp5navy", "weapon_ump45", "weapon_p90",
+                "weapon_galil", "weapon_famas", "weapon_ak47", "weapon_m4a1", "weapon_sg552", "weapon_aug",
+                "weapon_scout", "weapon_awp", "weapon_g3sg1", "weapon_sg550",
+                "weapon_m249",
+                "weapon_hegrenade", "weapon_flashbang", "weapon_smokegrenade", "weapon_c4",
+                "weapon_shieldgun", "weapon_shield"
             };
-            for (const char* wname : kHl1WeaponScripts) {
-                const std::string wpath = std::string("sprites/") + wname + ".txt";
+            std::vector<std::string> script_names;
+            script_names.reserve(48u);
+            auto add_script = [&](std::string_view nm) {
+                if (nm.empty()) return;
+                const std::string low = formats::to_lower_ascii(nm);
+                if (std::find(script_names.begin(), script_names.end(), low) == script_names.end()) {
+                    script_names.push_back(low);
+                }
+            };
+            for (const char* wname : kGoldSrcWeaponScripts) add_script(wname);
+            for (const auto& d : mod_arsenal_.catalog()) add_script(d.classname);
+
+            for (const std::string& wname : script_names) {
+                const std::string wpath = "sprites/" + wname + ".txt";
                 if (auto wbytes = read_ui_asset_bytes(wpath); !wbytes.empty()) {
                     const std::string_view wtxt(reinterpret_cast<const char*>(wbytes.data()), wbytes.size());
                     auto wdefs = ui::parse_weapon_hud_sprite_defs(wname, wtxt);
@@ -309,6 +345,9 @@ void Engine::load_original_ui_resources() {
                         defs.push_back(std::move(wd));
                     }
                 }
+            }
+            if (!read_ui_asset_bytes("sprites/sniper_scope.spr").empty()) {
+                defs.push_back(formats::HudSpriteRect{"sniper_scope", 640, "sniper_scope", 0, 0, 256, 256});
             }
 
             if (!defs.empty()) {
@@ -449,6 +488,13 @@ bool Engine::buy_menu_select_number(int num) {
             const u8 slot = (num == 6) ? 1u : 2u;
             if (mod_arsenal_.money() >= cost && mod_arsenal_.refill_slot_ammo(slot)) {
                 mod_arsenal_.set_money(mod_arsenal_.money() - cost);
+                for (u32 idx : mod_arsenal_.owned_weapons()) {
+                    const auto& d = mod_arsenal_.catalog()[idx];
+                    if (d.hud_slot == slot) {
+                        push_pickup_notice(d.classname + "_ammo");
+                        break;
+                    }
+                }
                 play_sound_auto({"items/9mmclip1.wav", {}, false, 0.70f, 1.0f});
                 return true;
             }
@@ -531,6 +577,7 @@ bool Engine::buy_menu_select_number(int num) {
             if (ok) {
                 if (d->hud_slot == 1u) last_bought_primary_ = d->classname;
                 else if (d->hud_slot == 2u) last_bought_secondary_ = d->classname;
+                push_pickup_notice(d->classname + "_weapon");
                 buy_menu_open_ = false;
                 buy_menu_category_ = 0;
                 upload_active_viewmodel();

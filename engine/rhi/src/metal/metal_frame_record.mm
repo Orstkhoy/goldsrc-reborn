@@ -566,12 +566,27 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
             } else {
                 int bound_additive = -1;
                 id<MTLTexture> bound_tex = nil;
+                bool active_clip = false;
                 for (const auto& batch : hud_batches_) {
                     if (batch.first_vertex >= hud_vertex_count_ || batch.vertex_count == 0u) {
                         continue;
                     }
                     const u32 count = std::min(batch.vertex_count, hud_vertex_count_ - batch.first_vertex);
                     if (count == 0u) continue;
+
+                    if (batch.has_clip) {
+                        const u32 cx = std::min(batch.clip_x, fb_w);
+                        const u32 cy = std::min(batch.clip_y, fb_h);
+                        const u32 cw = std::min(batch.clip_w, fb_w - cx);
+                        const u32 ch = std::min(batch.clip_h, fb_h - cy);
+                        if (cw == 0u || ch == 0u) continue;
+                        const MTLScissorRect csc{cx, cy, cw, ch};
+                        [hud_enc setScissorRect:csc];
+                        active_clip = true;
+                    } else if (active_clip) {
+                        [hud_enc setScissorRect:scissor];
+                        active_clip = false;
+                    }
 
                     const int want_add = (batch.additive && static_cast<bool>(hud_additive_pso_)) ? 1 : 0;
                     if (want_add != bound_additive) {
@@ -593,6 +608,9 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
                              vertexCount:count];
                     ++stats.draw_calls;
                     stats.triangles += count / 3u;
+                }
+                if (active_clip) {
+                    [hud_enc setScissorRect:scissor];
                 }
             }
         };

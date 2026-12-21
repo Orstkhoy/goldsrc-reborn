@@ -1218,25 +1218,33 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
         } else {
             ID3D12PipelineState* bound_hud_pso = nullptr;
             u32 bound_srv = std::numeric_limits<u32>::max();
+            bool active_clip = false;
             for (const auto& batch : hud_batches_) {
-                if (batch.first_vertex >= hud_vertex_count_ || batch.vertex_count == 0u) {
-                    continue;
-                }
+                if (batch.first_vertex >= hud_vertex_count_ || batch.vertex_count == 0u) continue;
                 const u32 count = std::min(batch.vertex_count, hud_vertex_count_ - batch.first_vertex);
-                if (count == 0u) {
-                    continue;
+                if (count == 0u) continue;
+                if (batch.has_clip) {
+                    const u32 cx = std::min(batch.clip_x, extent_.width);
+                    const u32 cy = std::min(batch.clip_y, extent_.height);
+                    const u32 cw = std::min(batch.clip_w, extent_.width - cx);
+                    const u32 ch = std::min(batch.clip_h, extent_.height - cy);
+                    if (cw == 0u || ch == 0u) continue;
+                    const D3D12_RECT csc{static_cast<LONG>(cx), static_cast<LONG>(cy),
+                                         static_cast<LONG>(cx + cw), static_cast<LONG>(cy + ch)};
+                    cmd->RSSetScissorRects(1u, &csc);
+                    active_clip = true;
+                } else if (active_clip) {
+                    cmd->RSSetScissorRects(1u, &scissor);
+                    active_clip = false;
                 }
-                ID3D12PipelineState* target_pso =
-                    batch.additive ? pso_hud_additive_.Get() : pso_hud_alpha_.Get();
+                ID3D12PipelineState* target_pso = batch.additive ? pso_hud_additive_.Get() : pso_hud_alpha_.Get();
                 if (target_pso != bound_hud_pso) {
                     cmd->SetPipelineState(target_pso);
                     bound_hud_pso = target_pso;
                 }
                 const std::size_t raw_slot = static_cast<std::size_t>(batch.texture);
-                const u32 target_srv =
-                    (raw_slot < kUiTextureSlotCount && ui_texture_valid_[raw_slot])
-                        ? (kSrvUiTexBase + static_cast<u32>(raw_slot))
-                        : kSrvUiTexBase;
+                const u32 target_srv = (raw_slot < kUiTextureSlotCount && ui_texture_valid_[raw_slot])
+                    ? (kSrvUiTexBase + static_cast<u32>(raw_slot)) : kSrvUiTexBase;
                 if (target_srv != bound_srv) {
                     cmd->SetGraphicsRootDescriptorTable(1u, get_srv_gpu_handle(target_srv));
                     bound_srv = target_srv;
@@ -1245,6 +1253,7 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
                 ++stats.draw_calls;
                 stats.triangles += count / 3u;
             }
+            if (active_clip) cmd->RSSetScissorRects(1u, &scissor);
         }
     }
 

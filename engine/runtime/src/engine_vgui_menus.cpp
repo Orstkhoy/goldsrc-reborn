@@ -347,9 +347,13 @@ void Engine::open_options_dialog(int initial_tab) {
     auto& od = options_dialog_;
     od.visible = true;
     od.is_cstrike = (mod_manifest_.kind == formats::ModKind::CounterStrike);
-    od.active_tab = std::clamp(initial_tab, 0, 4);
+    od.active_tab = std::clamp(initial_tab, 0, 5);
     od.selected_row = 0;
     od.focused_field = 0;
+    od.scroll_offset = 0;
+    od.open_dropdown_row = -1;
+    od.dragging_slider_row = -1;
+    od.capturing_bind_row = -1;
 
     od.master_volume = std::clamp(console_.get_float("volume", 0.80f), 0.0f, 1.0f);
     od.mp3_volume = std::clamp(console_.get_float("MP3Volume", 0.80f), 0.0f, 1.0f);
@@ -397,6 +401,138 @@ void Engine::open_options_dialog(int initial_tab) {
 
     od.rt_options.load_from_console(console_);
     od.rt_caps = build_rt_ui_caps(device_.get());
+    sync_options_keybinds();
+}
+
+void Engine::sync_options_keybinds() {
+    struct ActionDef { const char* label; const char* cmd; };
+    static constexpr std::array<ActionDef, 19> kActions = {{
+        {"Move Forward",            "+forward"},
+        {"Move Backward",           "+back"},
+        {"Strafe Left",             "+moveleft"},
+        {"Strafe Right",            "+moveright"},
+        {"Jump",                    "+jump"},
+        {"Crouch / Duck",           "+duck"},
+        {"Walk / Sprint Modifier",  "+speed"},
+        {"Primary Fire",            "+attack"},
+        {"Secondary Fire / Zoom",   "+attack2"},
+        {"Reload Weapon",           "+reload"},
+        {"Use / Interact",          "+use"},
+        {"Flashlight",              "impulse 100"},
+        {"Previous Weapon",         "invprev"},
+        {"Next Weapon",             "invnext"},
+        {"Last Used Weapon",        "lastinv"},
+        {"Drop Active Weapon",      "drop"},
+        {"Buy Menu (CS 1.6)",       "buy"},
+        {"Choose Team (CS 1.6)",    "chooseteam"},
+        {"Scoreboard",              "+showscores"}
+    }};
+    auto format_key_cap = [](std::string_view k) -> std::string {
+        if (k.empty()) return "Unbound";
+        if (k == "mouse1") return "Mouse 1";
+        if (k == "mouse2") return "Mouse 2";
+        if (k == "mouse3") return "Mouse 3";
+        if (k == "mouse4") return "Mouse 4";
+        if (k == "mouse5") return "Mouse 5";
+        if (k == "mwheelup") return "Wheel Up";
+        if (k == "mwheeldown") return "Wheel Down";
+        if (k == "space") return "Space";
+        if (k == "ctrl") return "Ctrl";
+        if (k == "shift") return "Shift";
+        if (k == "alt") return "Alt";
+        if (k == "tab") return "Tab";
+        if (k == "enter") return "Enter";
+        if (k == "uparrow") return "Up Arrow";
+        if (k == "downarrow") return "Down Arrow";
+        if (k == "leftarrow") return "Left Arrow";
+        if (k == "rightarrow") return "Right Arrow";
+        std::string up(k);
+        for (char& c : up) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        return up;
+    };
+
+    auto& out = options_dialog_.keybinds;
+    out.clear();
+    out.reserve(kActions.size());
+    for (const auto& act : kActions) {
+        std::string best_key;
+        for (const auto& [k, cmd] : key_binds_) {
+            if (cmd == act.cmd) {
+                // Prefer primary WASD/Mouse1 over secondary arrow/Enter aliases
+                if (best_key.empty() ||
+                    (best_key.find("arrow") != std::string::npos && k.find("arrow") == std::string::npos) ||
+                    (best_key == "enter" && k == "mouse1") ||
+                    (best_key == "c" && k == "ctrl")) {
+                    best_key = k;
+                }
+            }
+        }
+        out.push_back(ui::KeybindEntry{act.label, act.cmd, format_key_cap(best_key)});
+    }
+}
+
+void Engine::set_options_dialog_slider(int row_idx, f32 norm) noexcept {
+    auto& od = options_dialog_;
+    const f32 t = std::clamp(norm, 0.0f, 1.0f);
+    od.selected_row = row_idx;
+    od.focused_field = 0;
+    if (od.active_tab == 0) {
+        if (row_idx == 0) od.master_volume = std::round(t * 100.0f) * 0.01f;
+        else if (row_idx == 1) od.mp3_volume = std::round(t * 100.0f) * 0.01f;
+    } else if (od.active_tab == 1) {
+        if (row_idx == 1) od.gamma = std::round((1.8f + t * 1.4f) * 20.0f) / 20.0f;
+        else if (row_idx == 2) od.brightness = std::round((t * 2.0f) * 20.0f) / 20.0f;
+        else if (row_idx == 3) od.fov_deg = std::clamp(static_cast<int>(std::lround(60.0f + t * 70.0f)), 60, 130);
+    } else if (od.active_tab == 2) {
+        if (row_idx == 0) od.sensitivity = std::round((0.1f + t * 19.9f) * 20.0f) / 20.0f;
+    } else if (od.active_tab == 3) {
+        if (row_idx == 5) od.max_decals = std::clamp(static_cast<int>(std::lround(t * 512.0f / 16.0f)) * 16, 0, 512);
+    }
+}
+
+void Engine::select_options_dialog_dropdown_item(int row_idx, int option_idx) {
+    auto& od = options_dialog_;
+    if (option_idx < 0) return;
+    od.selected_row = row_idx;
+    if (od.active_tab == 0 && row_idx == 2) {
+        static constexpr std::array<u8, 8> kPresetRoomIds = {0, 2, 5, 8, 14, 17, 20, 23};
+        if (static_cast<std::size_t>(option_idx) < kPresetRoomIds.size()) {
+            od.room_type = kPresetRoomIds[static_cast<std::size_t>(option_idx)];
+            od.room_type_label = std::string(audio::goldsrc_room_type_name(od.room_type));
+        }
+    } else if (od.active_tab == 1 && row_idx == 0) {
+        if (static_cast<std::size_t>(option_idx) < od.available_rhi_backends.size()) {
+            od.rhi_backend = od.available_rhi_backends[static_cast<std::size_t>(option_idx)];
+            const auto parsed = rhi::parse_backend_type(od.rhi_backend);
+            const bool is_auto = (!parsed.has_value() || *parsed == rhi::BackendType::Auto || *parsed == rhi::BackendType::Null);
+            od.rhi_restart_pending = !is_auto && (*parsed != active_graphics_backend());
+        }
+    } else if (od.active_tab == 2) {
+        if (row_idx == 3) {
+            static constexpr std::array<const char*, 4> kSizes = {"auto", "small", "medium", "large"};
+            if (option_idx < 4) od.crosshair_size = kSizes[static_cast<std::size_t>(option_idx)];
+        } else if (row_idx == 4) {
+            static constexpr std::array<const char*, 5> kColors = {
+                "50 250 50", "250 50 50", "50 180 250", "250 250 50", "250 250 250"
+            };
+            if (option_idx < 5) od.crosshair_color = kColors[static_cast<std::size_t>(option_idx)];
+        } else if (row_idx == 6 && option_idx < 3) {
+            od.hl1_shift_mode = option_idx;
+        }
+    } else if (od.active_tab == 3 && row_idx == 4 && option_idx < 4) {
+        od.net_graph = option_idx;
+    } else if (od.active_tab == 4 && row_idx == 6) {
+        // Select RT effects bundle preset directly
+        if (rt_caps_can_trace(od.rt_caps) && od.rt_options.state().rt_mode > 0 && option_idx < 5) {
+            auto& st = od.rt_options.mutable_state();
+            // Reset to preset 0 then step to option_idx
+            st.rt_shadows = st.rt_reflections = st.rt_ao = st.rt_gi = st.rt_emissive = true;
+            if (option_idx > 0) {
+                (void)ui::cycle_rt_features_preset(st, option_idx, od.rt_caps);
+            }
+        }
+    }
+    play_ui_sound(true);
 }
 
 void Engine::apply_options_dialog_to_cvars() {
@@ -776,13 +912,20 @@ std::vector<u32> Engine::collect_bucket_entries(u8 slot_1_to_5) const {
 
 void Engine::handle_fastswitch_slot_key(u8 slot_num) {
     if (slot_num < 1u || slot_num > 5u) return;
+    const auto entries = collect_bucket_entries(slot_num);
     if (console_.get_bool("hud_fastswitch", true)) {
         cancel_fastswitch_preview();
+        // Original GoldSrc hud_fastswitch 1: single-item bucket switches immediately with no HUD popup;
+        // multi-weapon bucket (e.g. HL1 slot 3 MP5/Shotgun/Crossbow or CS multiple grenades) cycles & flashes HUD.
+        if (entries.size() > 1u) {
+            weapon_hud_flash_timer_ = 1.65f;
+        } else {
+            weapon_hud_flash_timer_ = 0.0f;
+        }
         select_weapon_slot(slot_num);
         return;
     }
 
-    const auto entries = collect_bucket_entries(slot_num);
     if (entries.empty()) return;
 
     const int b = static_cast<int>(slot_num - 1u);
@@ -803,6 +946,7 @@ void Engine::cycle_fastswitch_preview(int direction) {
     if (direction == 0) return;
     if (console_.get_bool("hud_fastswitch", true)) {
         cancel_fastswitch_preview();
+        weapon_hud_flash_timer_ = 1.45f;
         cycle_weapon(direction);
         return;
     }
@@ -881,6 +1025,15 @@ void Engine::populate_crosshair_and_menu_hud(ui::HudStatusState& st) const {
     st.weapon_bucket_preview_open = fastswitch_preview_open_;
     st.preview_weapon_bucket = fastswitch_bucket_;
     st.preview_weapon_item = fastswitch_item_;
+    st.show_weapon_buckets = fastswitch_preview_open_ || (weapon_hud_flash_timer_ > 0.0f);
+    if (fastswitch_preview_open_) {
+        st.weapon_buckets_alpha = std::clamp(fastswitch_timer_ / 0.45f, 0.0f, 1.0f);
+    } else if (weapon_hud_flash_timer_ > 0.0f) {
+        st.weapon_buckets_alpha = std::clamp(weapon_hud_flash_timer_ / 0.40f, 0.0f, 1.0f);
+    } else {
+        st.weapon_buckets_alpha = 0.0f;
+    }
+    st.hud_scale_override = console_.get_float("hud_scale", 0.0f);
 
     st.crosshair_a = console_.get_bool("cl_crosshair_translucent", true) ? 0.72f : 0.98f;
     const std::string sz = formats::to_lower_ascii(console_.get_string("cl_crosshair_size", "auto"));

@@ -159,7 +159,7 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("cl_crosshair_color", "50 250 50", "CS crosshair RGB color", FCVAR_ARCHIVE);
     console_.register_cvar("cl_crosshair_size", "auto", "CS crosshair size (auto/small/medium/large)", FCVAR_ARCHIVE);
     console_.register_cvar("cl_crosshair_translucent", "1", "Translucent CS crosshair (0/1)", FCVAR_ARCHIVE);
-    console_.register_cvar("hud_fastswitch", "1", "Immediately switch weapons when pressing slot keys (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar("hud_fastswitch", "1", "Immediately switch weapons when pressing slot keys (0/1)", FCVAR_ARCHIVE); console_.register_cvar("hud_scale", "0", "GoldSrc 640x480 HUD scale override (0 = auto clean multiple)", FCVAR_ARCHIVE);
 
     console_.set_cvar_change_callback("volume", [this](const core::CVar& cv, std::string_view) {
         audio_.set_master_volume(cv.float_value);
