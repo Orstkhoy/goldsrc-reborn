@@ -316,7 +316,7 @@ struct LauncherGraphicRow {
 struct LauncherState {
     bool visible = false;
     LauncherTab active_tab = LauncherTab::Library;
-    std::string version_label = "v0.11.1";
+    std::string version_label = "v0.11.2";
     std::string backend_name = "DirectX 12";
     std::string resolution_label = "1280x720";
     std::string display_mode_label = "Windowed";
