@@ -774,7 +774,16 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
             max_spd = base_spd;
         }
     } else {
-        max_spd = duck_slow ? kCrouchSpeed : (cmd.sprint ? params_.max_speed * 1.25f : params_.max_speed);
+        if (duck_slow) {
+            max_spd = kCrouchSpeed;
+        } else if (cmd.sprint && params_.hl1_shift_mode == 1) {
+            max_spd = params_.max_speed * std::clamp(params_.walk_speed_ratio, 0.20f, 1.0f);
+            silent_walk = true;
+        } else if (cmd.sprint && params_.hl1_shift_mode == 2 && params_.sv_allow_sprint) {
+            max_spd = params_.max_speed * 1.35f;
+        } else {
+            max_spd = params_.max_speed;
+        }
     }
 
     Vec3 wish_dir{0.0f, 0.0f, 0.0f};

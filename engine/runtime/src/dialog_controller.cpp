@@ -54,6 +54,7 @@ void Engine::open_create_server_dialog() {
     d.hostname = console_.get_string("hostname", d.is_cstrike ? "Counter-Strike 1.6 Reborn" : "GoldSrc Reborn Server");
     d.password = console_.get_string("sv_password", "");
     d.lan_only = console_.get_bool("sv_lan", true);
+    d.allow_sprint = console_.get_bool("sv_allow_sprint", false);
     d.time_limit_min = std::clamp(static_cast<int>(std::lround(console_.get_float("mp_timelimit", 20.0f))), 0, 120);
     d.win_limit = std::clamp(static_cast<int>(std::lround(console_.get_float("mp_winlimit", 16.0f))), 0, 100);
     d.round_time_min = std::clamp(console_.get_float("mp_roundtime", 2.0f), 1.0f, 9.0f);
@@ -306,6 +307,7 @@ bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, st
             }
             case K::FriendlyFireCheckbox: d.friendly_fire = !d.friendly_fire; return true;
             case K::LanOnlyCheckbox: d.lan_only = !d.lan_only; return true;
+            case K::AllowSprintCheckbox: d.allow_sprint = !d.allow_sprint; return true;
             case K::BotWeaponsAll:    d.bot_weapon_mode = 0; return true;
             case K::BotWeaponsKnives: d.bot_weapon_mode = 1; return true;
             case K::BotWeaponsPistols: d.bot_weapon_mode = 2; return true;
@@ -319,6 +321,7 @@ bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, st
                 console_.set_cvar("hostname", d.hostname.empty() ? "GoldSrc Reborn Server" : d.hostname);
                 console_.set_cvar("sv_password", d.password);
                 console_.set_cvar("sv_lan", d.lan_only ? "1" : "0");
+                console_.set_cvar("sv_allow_sprint", d.allow_sprint ? "1" : "0");
                 console_.set_cvar("mp_timelimit", std::to_string(d.time_limit_min));
                 console_.set_cvar("mp_winlimit", std::to_string(d.win_limit));
                 console_.set_cvar("mp_fraglimit", std::to_string(d.win_limit));

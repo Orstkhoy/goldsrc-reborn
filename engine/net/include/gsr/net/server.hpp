@@ -37,6 +37,7 @@ struct ServerConfig {
     std::string game_dir = "valve";
     u8 bot_count = 0;
     bool lan_only = true;
+    bool allow_sprint = false;
     NetAddress master_address{};
 };
 
@@ -100,8 +101,10 @@ public:
     }
     void set_voice_enabled(bool enabled) noexcept { config_.voice_enabled = enabled; }
     void set_alltalk(bool enabled) noexcept { config_.alltalk = enabled; }
+    void set_allow_sprint(bool enabled);
     [[nodiscard]] bool voice_enabled() const noexcept { return config_.voice_enabled; }
     [[nodiscard]] bool alltalk() const noexcept { return config_.alltalk; }
+    [[nodiscard]] bool allow_sprint() const noexcept { return config_.allow_sprint; }
 
     // Direct host admin APIs
     bool kick_player(u8 slot, std::string_view reason = "Kicked by server");

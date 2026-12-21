@@ -42,6 +42,8 @@ void Engine::register_default_cvars_and_commands() {
 
     console_.register_cvar("sv_gravity", "800", "World gravity (units/s^2)", FCVAR_SERVER);
     console_.register_cvar("sv_maxspeed", "320", "Maximum player ground speed", FCVAR_SERVER);
+    console_.register_cvar("sv_allow_sprint", "0", "Allow HL1 Shift sprint boost (0/1)", FCVAR_SERVER);
+    console_.register_cvar_bounded("cl_hl1_shift_mode", "0", 0.0f, 2.0f, "HL1 Shift mode (0=Off, 1=Walk, 2=Sprint)", FCVAR_ARCHIVE);
     console_.register_cvar("sv_friction", "4", "Ground friction factor", FCVAR_SERVER);
     console_.register_cvar("sv_accelerate", "10", "Ground acceleration", FCVAR_SERVER);
     console_.register_cvar("sv_airaccelerate", "10", "Air-strafing acceleration", FCVAR_SERVER);
@@ -1345,6 +1347,4 @@ void Engine::register_default_cvars_and_commands() {
     register_batch5_cvars_and_commands();
     register_bot_debug_cvars_and_commands();
 }
-
-
 } // namespace gsr::runtime

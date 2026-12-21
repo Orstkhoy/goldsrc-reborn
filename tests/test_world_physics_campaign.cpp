@@ -896,6 +896,170 @@ void test_v0103_hazard_course_bridge_lights_range() {
     }
 }
 
+void test_v01101_track3_shift_pushables_elevator_button() {
+    using namespace gsr;
+
+    // 1. Issue #82: HL1 Shift-Run Switch & Server Setting (CS 1.6 untouched)
+    {
+        physics::BspCollisionWorld col;
+        const auto test_bsp = formats::generate_testchamber_bsp30();
+        const auto parsed = formats::build_bsp30_world(test_bsp);
+        const auto col_res = col.load_from_bsp30(test_bsp);
+        expect(parsed.ok() && col_res.ok() && col_res.value(),
+               "v0.11.0.1 (#82): Testchamber loaded for shift-mode tests");
+
+        auto measure_ground_speed = [&](bool cs_mode, int shift_mode, bool allow_sprint, bool sprint_held) -> f32 {
+            physics::PlayerMove pm;
+            physics::MoveParams mp{};
+            mp.cs_movement = cs_mode;
+            mp.max_speed = 320.0f;
+            mp.walk_speed_ratio = 0.52f;
+            mp.hl1_shift_mode = shift_mode;
+            mp.sv_allow_sprint = allow_sprint;
+            pm.set_params(mp);
+            pm.spawn_at_yup(parsed.value().spawn_position, parsed.value().spawn_yaw_radians);
+            pm.set_noclip(false);
+            physics::MoveCommand settle{};
+            for (int i = 0; i < 60; ++i) pm.step(col, settle, 1.0f / 60.0f);
+
+            physics::MoveCommand run{};
+            run.forward = 1.0f;
+            run.sprint = sprint_held;
+            run.yaw = parsed.value().spawn_yaw_radians;
+            f32 peak = 0.0f;
+            for (int i = 0; i < 30; ++i) {
+                pm.step(col, run, 1.0f / 60.0f);
+                const Vec3 v = pm.velocity_goldsrc();
+                peak = std::max(peak, std::sqrt(v.x * v.x + v.y * v.y));
+            }
+            return peak;
+        };
+
+        const f32 hl1_vanilla_no_shift = measure_ground_speed(false, 0, false, false);
+        const f32 hl1_vanilla_shift = measure_ground_speed(false, 0, false, true);
+        expect(std::abs(hl1_vanilla_shift - hl1_vanilla_no_shift) < 1.0f && hl1_vanilla_no_shift > 300.0f,
+               "v0.11.0.1 (#82): HL1 cl_hl1_shift_mode=0 keeps vanilla always-run speed when Shift held");
+
+        const f32 hl1_walk_shift = measure_ground_speed(false, 1, false, true);
+        expect(hl1_walk_shift > 150.0f && hl1_walk_shift < 180.0f,
+               "v0.11.0.1 (#82): HL1 cl_hl1_shift_mode=1 slows to ~0.52x quiet walk when Shift held");
+
+        const f32 hl1_sprint_blocked = measure_ground_speed(false, 2, false, true);
+        expect(std::abs(hl1_sprint_blocked - hl1_vanilla_no_shift) < 1.0f,
+               "v0.11.0.1 (#82): HL1 cl_hl1_shift_mode=2 is clamped to vanilla 1.0x when sv_allow_sprint=0");
+
+        const f32 hl1_sprint_allowed = measure_ground_speed(false, 2, true, true);
+        expect(hl1_sprint_allowed > 410.0f,
+               "v0.11.0.1 (#82): HL1 cl_hl1_shift_mode=2 sprints at ~1.35x when sv_allow_sprint=1");
+
+        const f32 cs_walk_shift = measure_ground_speed(true, 0, true, true);
+        expect(cs_walk_shift > 120.0f && cs_walk_shift < 180.0f,
+               "v0.11.0.1 (#82): CS 1.6 Shift silent-walk remains untouched regardless of HL1 settings");
+    }
+
+    // 2. Issue #63: func_pushable +use pulling & player/solid separation
+    {
+        formats::BspWorldMesh mesh;
+        formats::BspSubmodelSpan sm{};
+        sm.model_index = 1;
+        sm.first_vertex = 0;
+        sm.vertex_count = 3;
+        sm.mins_goldsrc = {32.0f, -16.0f, 0.0f};
+        sm.maxs_goldsrc = {64.0f, 16.0f, 36.0f};
+        mesh.submodels.push_back(sm);
+        mesh.vertices.resize(3);
+        mesh.entities.push_back({"func_pushable", {
+            {"classname", "func_pushable"},
+            {"targetname", "crate1"},
+            {"model", "*1"},
+            {"health", "100"}
+        }});
+
+        world::WorldSimulation sim;
+        sim.load_from_world(mesh);
+
+        const auto initial_boxes = sim.collect_solid_boxes();
+        expect(initial_boxes.size() == 1u, "v0.11.0.1 (#63): func_pushable exports solid box");
+        const f32 start_min_x = initial_boxes[0].mins_goldsrc.x;
+
+        const Vec3 eye0 = physics::BspCollisionWorld::goldsrc_to_yup({0.0f, 0.0f, 64.0f});
+        const Vec3 look_plus_x = physics::BspCollisionWorld::goldsrc_to_yup({1.0f, 0.0f, 0.0f});
+        sim.step({0.0f, 0.0f, 36.0f}, eye0, look_plus_x, false, 1.0f / 60.0f, nullptr, false);
+
+        // Move backward while holding +use and facing the crate -> crate pulls backward (-X)
+        const Vec3 eye1 = physics::BspCollisionWorld::goldsrc_to_yup({-12.0f, 0.0f, 64.0f});
+        sim.step({-12.0f, 0.0f, 36.0f}, eye1, look_plus_x, true, 1.0f / 60.0f, nullptr, false);
+        const auto pulled_boxes = sim.collect_solid_boxes();
+        expect(!pulled_boxes.empty() && pulled_boxes[0].mins_goldsrc.x < start_min_x - 5.0f,
+               "v0.11.0.1 (#63): Holding +use while backing up pulls func_pushable toward player");
+
+        // Player overlapping crate AABB is cleanly pushed out by resolve_player_pushable_separation
+        Vec3 player_pos{pulled_boxes[0].mins_goldsrc.x + 2.0f, 0.0f, 36.0f};
+        const bool pushed = sim.resolve_player_pushable_separation(player_pos, false);
+        expect(pushed && player_pos.x + 16.0f <= pulled_boxes[0].mins_goldsrc.x + 0.01f,
+               "v0.11.0.1 (#63): Player hull is separated outside func_pushable AABB (zero overlap)");
+    }
+
+    // 3. Issue #64: Elevator button +use priority over nearby hologram/scientist & SF_CHANGELEVEL_USEONLY
+    {
+        formats::BspWorldMesh mesh;
+        for (u32 m = 1; m <= 2; ++m) {
+            formats::BspSubmodelSpan sm{};
+            sm.model_index = m;
+            sm.first_vertex = (m - 1) * 3;
+            sm.vertex_count = 3;
+            if (m == 1) {
+                sm.mins_goldsrc = {40.0f, -8.0f, 40.0f};
+                sm.maxs_goldsrc = {48.0f, 8.0f, 56.0f};
+            } else {
+                sm.mins_goldsrc = {-64.0f, -64.0f, 0.0f};
+                sm.maxs_goldsrc = {64.0f, 64.0f, 96.0f};
+            }
+            mesh.submodels.push_back(sm);
+        }
+        mesh.vertices.resize(6);
+
+        mesh.entities.push_back({"func_button", {
+            {"classname", "func_button"},
+            {"targetname", "elev_btn"},
+            {"model", "*1"},
+            {"target", "next_map_chg"},
+            {"wait", "1"}
+        }});
+        mesh.entities.push_back({"trigger_changelevel", {
+            {"classname", "trigger_changelevel"},
+            {"targetname", "next_map_chg"},
+            {"model", "*2"},
+            {"map", "c0a0"},
+            {"spawnflags", "2"}
+        }});
+        mesh.entities.push_back({"monster_generic", {
+            {"classname", "monster_generic"},
+            {"targetname", "holo_guide"},
+            {"model", "models/holo.mdl"},
+            {"origin", "28 24 0"}
+        }});
+        mesh.entities.push_back({"monster_scientist", {
+            {"classname", "monster_scientist"},
+            {"targetname", "sci1"},
+            {"origin", "24 -24 0"}
+        }});
+
+        world::WorldSimulation sim;
+        sim.load_from_world(mesh);
+
+        const Vec3 eye = physics::BspCollisionWorld::goldsrc_to_yup({0.0f, 0.0f, 48.0f});
+        const Vec3 look_btn = physics::BspCollisionWorld::goldsrc_to_yup({1.0f, 0.0f, 0.0f});
+        sim.step({0.0f, 0.0f, 36.0f}, eye, look_btn, true, 1.0f / 60.0f, nullptr, false);
+
+        const auto chg = sim.take_changelevel_request();
+        expect(chg.map_name == "c0a0",
+               "v0.11.0.1 (#64): Aiming at func_button fires SF_CHANGELEVEL_USEONLY trigger_changelevel without NPC hijack");
+        expect(!sim.npcs().empty() && !sim.npcs()[0].following && !sim.npcs()[1].following,
+               "v0.11.0.1 (#64): Nearby monster_generic/monster_scientist does not hijack aimed elevator button +use");
+    }
+}
+
 } // namespace
 void run_world_physics_campaign_tests() {
     test_v089_hl1_weapons_and_tram_transitions();
@@ -904,4 +1068,5 @@ void run_world_physics_campaign_tests() {
     test_v0812_campaign_and_hazard_course_fixes();
     test_v0103_hazard_course_weapons_changelevel_crates();
     test_v0103_hazard_course_bridge_lights_range();
+    test_v01101_track3_shift_pushables_elevator_button();
 }

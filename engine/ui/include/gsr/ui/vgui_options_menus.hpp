@@ -49,6 +49,7 @@ struct OptionsDialogState {
     std::string crosshair_size = "auto";         // cl_crosshair_size (auto/small/medium/large)
     std::string crosshair_color = "50 250 50";   // cl_crosshair_color ("R G B")
     bool crosshair_translucent = true;           // cl_crosshair_translucent
+    int hl1_shift_mode = 0;                      // cl_hl1_shift_mode (0=Off/Vanilla, 1=Walk, 2=Sprint)
 
     // Tab 3: Multiplayer & HUD
     std::string player_name = "Freeman"; // name

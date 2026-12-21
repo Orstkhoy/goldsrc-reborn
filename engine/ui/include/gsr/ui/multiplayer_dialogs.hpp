@@ -40,6 +40,7 @@ struct CreateServerDialogState {
     int start_money = 800;   // mp_startmoney
     bool friendly_fire = false;
     bool lan_only = true;    // sv_lan
+    bool allow_sprint = false; // sv_allow_sprint
 
     // CPU Player Options tab
     int bot_weapon_mode = 0; // 0=All Weapons, 1=Knives Only, 2=Pistols Only
@@ -85,6 +86,7 @@ enum class CreateServerHitKind : u8 {
     StartMoneyCycle,
     FriendlyFireCheckbox,
     LanOnlyCheckbox,
+    AllowSprintCheckbox,
     BotWeaponsAll,
     BotWeaponsKnives,
     BotWeaponsPistols,

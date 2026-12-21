@@ -148,6 +148,7 @@ struct CreateServerLayout {
     Rect startmoney_btn{};
     Rect chk_ff{};
     Rect chk_lan{};
+    Rect chk_allow_sprint{};
 
     // CPU Options tab
     Rect rad_wep[3]{};
@@ -219,6 +220,7 @@ CreateServerLayout compute_create_server_layout(f32 screen_w, f32 screen_h) noex
     L.startmoney_btn  = {val_x, gy + row_h * 8, 112.0f * s, 24.0f * s};
     L.chk_ff          = {gx, gy + row_h * 9 + 6.0f * s, 16.0f * s, 16.0f * s};
     L.chk_lan         = {gx + 190.0f * s, gy + row_h * 9 + 6.0f * s, 16.0f * s, 16.0f * s};
+    L.chk_allow_sprint= {gx, gy + row_h * 10 + 6.0f * s, 16.0f * s, 16.0f * s};
 
     // CPU Player Options tab controls
     for (int i = 0; i < 3; ++i) {
@@ -369,6 +371,7 @@ void draw_create_server_dialog(HudRenderer& hud, const CreateServerDialogState& 
 
         draw_vgui_checkbox(hud, L.chk_ff, s, "Friendly Fire", state.friendly_fire);
         draw_vgui_checkbox(hud, L.chk_lan, s, "LAN Only (sv_lan)", state.lan_only);
+        draw_vgui_checkbox(hud, L.chk_allow_sprint, s, "Allow Shift Sprint (sv_allow_sprint)", state.allow_sprint);
     } else {
         const f32 bx = L.body.x + 18.0f * s;
         const f32 by = L.body.y + 22.0f * s;
@@ -447,6 +450,8 @@ CreateServerHit hit_test_create_server_dialog(
         if (ff_row.contains(mx, my)) return {CreateServerHitKind::FriendlyFireCheckbox};
         Rect lan_row = {L.chk_lan.x, L.chk_lan.y - 2.0f, 200.0f * L.ui_s, L.chk_lan.h + 6.0f};
         if (lan_row.contains(mx, my)) return {CreateServerHitKind::LanOnlyCheckbox};
+        Rect sprint_row = {L.chk_allow_sprint.x, L.chk_allow_sprint.y - 2.0f, 320.0f * L.ui_s, L.chk_allow_sprint.h + 6.0f};
+        if (sprint_row.contains(mx, my)) return {CreateServerHitKind::AllowSprintCheckbox};
     } else {
         for (int i = 0; i < 3; ++i) {
             Rect rr = {L.rad_wep[i].x, L.rad_wep[i].y - 2.0f, 260.0f * L.ui_s, L.rad_wep[i].h + 6.0f};

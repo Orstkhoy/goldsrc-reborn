@@ -309,6 +309,7 @@ void WorldSimulation::step(
     // 1. Check Use / Touch interaction
     BrushEntity* best_usable = nullptr;
     f32 best_use_score = 1e9f;
+    f32 best_use_facing = -1.0f;
 
     for (auto& ent : entities_) {
         if (ent.killed) continue;
@@ -400,48 +401,89 @@ void WorldSimulation::step(
                 center_y.y - player_eye_yup.y,
                 center_y.z - player_eye_yup.z
             };
-            const f32 dist = std::sqrt(to_ent.x * to_ent.x + to_ent.y * to_ent.y + to_ent.z * to_ent.z);
+            f32 dist = std::sqrt(to_ent.x * to_ent.x + to_ent.y * to_ent.y + to_ent.z * to_ent.z);
+            f32 facing = -1.0f;
+            bool ray_hit_button = false;
             if (dist <= 118.0f) {
                 const f32 inv = (dist > 1e-4f) ? (1.0f / dist) : 1.0f;
-                const f32 facing = math::dot({to_ent.x * inv, to_ent.y * inv, to_ent.z * inv}, look_dir_yup);
-                if (facing > 0.25f || dist < 56.0f) {
-                    if (ent.kind == BrushEntityKind::HealthCharger || ent.kind == BrushEntityKind::SuitCharger) {
-                        if (ent.charger_pool > 0.5f) {
-                            has_nearby_usable_ = true;
-                            if (use_pressed) {
-                                const f32 rate = 22.0f * dt;
-                                ent.charger_accum += rate;
-                                if (ent.charger_accum >= 1.0f) {
-                                    const int units = std::min(static_cast<int>(ent.charger_accum), static_cast<int>(ent.charger_pool));
-                                    if (units > 0) {
-                                        ent.charger_accum -= static_cast<f32>(units);
-                                        ent.charger_pool -= static_cast<f32>(units);
-                                        pickup_events_.push_back({
-                                            ent.kind == BrushEntityKind::HealthCharger ? PickupKind::Health : PickupKind::Battery,
-                                            WeaponId::Handgun9mm,
-                                            units
-                                        });
-                                        if (ent.cooldown <= 0.0f) {
-                                            ent.cooldown = 0.45f;
-                                            sound_events_.push_back({"items/suitchargeok1.wav", center_y, 0.7f, 1.0f, true});
-                                        }
+                facing = math::dot({to_ent.x * inv, to_ent.y * inv, to_ent.z * inv}, look_dir_yup);
+            }
+            if (ent.kind == BrushEntityKind::Button ||
+                ent.kind == BrushEntityKind::RotButton ||
+                (ent.kind == BrushEntityKind::ButtonTarget && (ent.spawnflags & 1) != 0)) {
+                const Vec3 eye_g = physics::BspCollisionWorld::yup_to_goldsrc(player_eye_yup);
+                const Vec3 dir_g = physics::BspCollisionWorld::yup_to_goldsrc(look_dir_yup);
+                const f32 pad = 5.0f;
+                const f32 bmin[3]{emin.x - pad, emin.y - pad, emin.z - pad};
+                const f32 bmax[3]{emax.x + pad, emax.y + pad, emax.z + pad};
+                const f32 orig[3]{eye_g.x, eye_g.y, eye_g.z};
+                const f32 dir[3]{dir_g.x, dir_g.y, dir_g.z};
+                f32 tmin = 0.0f;
+                f32 tmax = 96.0f;
+                bool hit = true;
+                for (int a = 0; a < 3; ++a) {
+                    if (std::abs(dir[a]) < 1e-6f) {
+                        if (orig[a] < bmin[a] || orig[a] > bmax[a]) {
+                            hit = false;
+                            break;
+                        }
+                    } else {
+                        const f32 inv_d = 1.0f / dir[a];
+                        f32 t0 = (bmin[a] - orig[a]) * inv_d;
+                        f32 t1 = (bmax[a] - orig[a]) * inv_d;
+                        if (t0 > t1) std::swap(t0, t1);
+                        tmin = std::max(tmin, t0);
+                        tmax = std::min(tmax, t1);
+                        if (tmin > tmax) {
+                            hit = false;
+                            break;
+                        }
+                    }
+                }
+                if (hit) {
+                    ray_hit_button = true;
+                    dist = std::min(dist, tmin);
+                    facing = std::max(facing, 0.95f);
+                }
+            }
+            if (dist <= 118.0f && (ray_hit_button || facing > 0.25f || dist < 56.0f)) {
+                if (ent.kind == BrushEntityKind::HealthCharger || ent.kind == BrushEntityKind::SuitCharger) {
+                    if (ent.charger_pool > 0.5f) {
+                        has_nearby_usable_ = true;
+                        if (use_pressed) {
+                            const f32 rate = 22.0f * dt;
+                            ent.charger_accum += rate;
+                            if (ent.charger_accum >= 1.0f) {
+                                const int units = std::min(static_cast<int>(ent.charger_accum), static_cast<int>(ent.charger_pool));
+                                if (units > 0) {
+                                    ent.charger_accum -= static_cast<f32>(units);
+                                    ent.charger_pool -= static_cast<f32>(units);
+                                    pickup_events_.push_back({
+                                        ent.kind == BrushEntityKind::HealthCharger ? PickupKind::Health : PickupKind::Battery,
+                                        WeaponId::Handgun9mm,
+                                        units
+                                    });
+                                    if (ent.cooldown <= 0.0f) {
+                                        ent.cooldown = 0.45f;
+                                        sound_events_.push_back({"items/suitchargeok1.wav", center_y, 0.7f, 1.0f, true});
                                     }
                                 }
                             }
                         }
-                    } else if (!ent.momentary_driven &&
-                               (ent.kind == BrushEntityKind::Button ||
-                                ent.kind == BrushEntityKind::RotButton ||
-                                (ent.kind == BrushEntityKind::ButtonTarget && ent.use_activatable) ||
-                                (ent.kind == BrushEntityKind::Tank && !ent.tank_controllable) ||
-                                ent.use_activatable ||
-                                ent.touch_activatable)) {
-                        has_nearby_usable_ = true;
-                        const f32 score = dist - facing * 40.0f;
-                        if (score < best_use_score) {
-                            best_use_score = score;
-                            best_usable = &ent;
-                        }
+                    }
+                } else if (!ent.momentary_driven &&
+                           (ent.kind == BrushEntityKind::Button ||
+                            ent.kind == BrushEntityKind::RotButton ||
+                            (ent.kind == BrushEntityKind::ButtonTarget && ent.use_activatable) ||
+                            (ent.kind == BrushEntityKind::Tank && !ent.tank_controllable) ||
+                            ent.use_activatable ||
+                            ent.touch_activatable)) {
+                    has_nearby_usable_ = true;
+                    const f32 score = dist - facing * 40.0f - (ray_hit_button ? 24.0f : 0.0f);
+                    if (score < best_use_score) {
+                        best_use_score = score;
+                        best_use_facing = facing;
+                        best_usable = &ent;
                     }
                 }
             }
@@ -513,67 +555,6 @@ void WorldSimulation::step(
         }
 
         if (ent.kind == BrushEntityKind::Pushable) {
-            // Issue #47: Broken func_pushable crates stay collapsed, non-solid, and unpushable!
-            if (ent.broken) {
-                continue;
-            }
-            const Vec3 old_ofs = ent.offset_g;
-            const bool horiz_near = (p_min.x <= emax.x + 6.0f && p_max.x >= emin.x - 6.0f &&
-                                     p_min.y <= emax.y + 6.0f && p_max.y >= emin.y - 6.0f);
-            const bool vert_overlap = (p_min.z < emax.z - 4.0f && p_max.z > emin.z + 4.0f);
-            const f32 cx = (emin.x + emax.x) * 0.5f;
-            const f32 cy = (emin.y + emax.y) * 0.5f;
-            const f32 cz = (emin.z + emax.z) * 0.5f;
-            f32 move_x = 0.0f;
-            f32 move_y = 0.0f;
-            if (horiz_near && vert_overlap && dt > 0.0f) {
-                f32 dx = cx - player_origin_goldsrc.x;
-                f32 dy = cy - player_origin_goldsrc.y;
-                const f32 len = std::sqrt(dx * dx + dy * dy);
-                if (len > 1e-4f) {
-                    dx /= len;
-                    dy /= len;
-                    const f32 push_dist = 120.0f * dt;
-                    move_x = dx * push_dist;
-                    move_y = dy * push_dist;
-                    if (collision != nullptr && collision->valid()) {
-                        const f32 hx = (emax.x - emin.x) * 0.5f;
-                        const f32 hy = (emax.y - emin.y) * 0.5f;
-                        const f32 edge_ofs = std::abs(dx) * hx + std::abs(dy) * hy + 1.0f;
-                        const Vec3 lead_start{cx + dx * edge_ofs, cy + dy * edge_ofs, cz};
-                        const Vec3 lead_end{lead_start.x + move_x, lead_start.y + move_y, cz};
-                        const auto tr = collision->trace_hull(lead_start, lead_end, 0u);
-                        if (tr.all_solid || tr.start_solid) {
-                            move_x = 0.0f;
-                            move_y = 0.0f;
-                        } else {
-                            move_x *= tr.fraction;
-                            move_y *= tr.fraction;
-                        }
-                    }
-                    ent.offset_g.x += move_x;
-                    ent.offset_g.y += move_y;
-                }
-            }
-            if (collision != nullptr && collision->valid() && dt > 0.0f) {
-                const f32 drop = 320.0f * dt;
-                const Vec3 foot_start{cx + move_x, cy + move_y, emin.z - 0.5f};
-                const Vec3 foot_end{cx + move_x, cy + move_y, emin.z - 0.5f - drop};
-                const auto ftr = collision->trace_hull(foot_start, foot_end, 0u);
-                if (!ftr.all_solid && !ftr.start_solid && ftr.fraction > 1e-4f) {
-                    ent.offset_g.z -= drop * ftr.fraction;
-                }
-            }
-            ent.frame_delta = {
-                ent.offset_g.x - old_ofs.x,
-                ent.offset_g.y - old_ofs.y,
-                ent.offset_g.z - old_ofs.z
-            };
-            if (std::abs(ent.frame_delta.x) > 1e-5f ||
-                std::abs(ent.frame_delta.y) > 1e-5f ||
-                std::abs(ent.frame_delta.z) > 1e-5f) {
-                emit_dirty_slice(ent);
-            }
             continue;
         }
 
@@ -660,11 +641,24 @@ void WorldSimulation::step(
         }
     }
 
-    // 1a. Check Friendly NPCs within [E] USE reach (<= 118 units)
+    step_pushables(
+        player_origin_goldsrc,
+        prev_p_origin,
+        player_eye_yup,
+        look_dir_yup,
+        p_min,
+        p_max,
+        use_pressed,
+        dt,
+        collision
+    );
+
+    // 1a. Check Friendly followable NPCs within [E] USE reach (<= 118 units)
     NpcEntity* best_usable_npc = nullptr;
     f32 best_npc_score = 1e9f;
     for (auto& npc : npcs_) {
         if (!npc.alive || !npc.visible || npc.faction != NpcFaction::Friendly) continue;
+        if (npc.classname != "monster_scientist" && npc.classname != "monster_barney") continue;
         const Vec3 npc_center_y = physics::BspCollisionWorld::goldsrc_to_yup(
             {npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + npc.height * 0.6f}
         );
@@ -689,9 +683,10 @@ void WorldSimulation::step(
     }
 
     if (use_just_pressed) {
+        const bool button_wins_aim = (best_usable != nullptr && best_use_facing > 0.72f);
         if (try_toggle_vehicle_or_turret_use(player_origin_goldsrc, player_eye_yup, look_dir_yup, player_crouching)) {
             // Mounted or dismounted a controllable vehicle/turret cleanly
-        } else if (best_usable_npc != nullptr && (best_usable == nullptr || best_npc_score < best_use_score)) {
+        } else if (best_usable_npc != nullptr && !button_wins_aim && (best_usable == nullptr || best_npc_score < best_use_score)) {
             best_usable_npc->following = !best_usable_npc->following;
             const std::string& snd = best_usable_npc->following
                 ? (!best_usable_npc->sound_follow.empty() ? best_usable_npc->sound_follow : best_usable_npc->sound_use)
@@ -1101,6 +1096,26 @@ void WorldSimulation::step(
                     kill_target(ent.killtarget);
                 }
             }
+        }
+    }
+
+    // Issue #64: Carry buttons attached to moving elevators/platforms with their parent mover.
+    for (auto& btn : entities_) {
+        if (btn.killed || btn.parent_mover_id <= 0) continue;
+        for (const auto& mover : entities_) {
+            if (mover.id != btn.parent_mover_id || mover.killed) continue;
+            if (std::abs(mover.frame_delta.x) > 1e-5f ||
+                std::abs(mover.frame_delta.y) > 1e-5f ||
+                std::abs(mover.frame_delta.z) > 1e-5f) {
+                btn.offset_g.x += mover.frame_delta.x;
+                btn.offset_g.y += mover.frame_delta.y;
+                btn.offset_g.z += mover.frame_delta.z;
+                btn.frame_delta.x += mover.frame_delta.x;
+                btn.frame_delta.y += mover.frame_delta.y;
+                btn.frame_delta.z += mover.frame_delta.z;
+                emit_dirty_slice(btn);
+            }
+            break;
         }
     }
 

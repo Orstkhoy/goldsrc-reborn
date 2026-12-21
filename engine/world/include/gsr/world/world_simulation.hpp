@@ -344,6 +344,9 @@ public:
     // Triggers a nearby closed door, button, or elevator platform for an AI actor (bot +use).
     bool trigger_nearby_use(Vec3 actor_origin_goldsrc, f32 max_dist = 112.0f);
 
+    // Pushes the player hull cleanly outside any overlapping solid func_pushable crate.
+    bool resolve_player_pushable_separation(Vec3& player_origin_goldsrc, bool player_crouching) const noexcept;
+
     struct ChargerStationInfo {
         i32 entity_id = -1;
         bool is_health = true; // true = func_healthcharger, false = func_recharge
@@ -707,6 +710,7 @@ private:
         f32 frame_yaw_delta = 0.0f;
         Vec3 frame_angle_delta_deg{};
         Vec3 frame_delta{};
+        i32 parent_mover_id = -1; // Elevator/platform carrying an interior func_button
 
         // Mounted Turret (`CFuncTank`: func_tank / func_tankmortar / func_tanklaser / func_tankrocket)
         TankWeaponKind tank_kind = TankWeaponKind::Bullet;
@@ -754,6 +758,17 @@ private:
         f32 dt,
         const physics::BspCollisionWorld* collision,
         bool player_crouching
+    );
+    void step_pushables(
+        Vec3 player_origin_goldsrc,
+        Vec3 prev_player_origin_goldsrc,
+        Vec3 player_eye_yup,
+        Vec3 look_dir_yup,
+        Vec3 p_min,
+        Vec3 p_max,
+        bool use_pressed,
+        f32 dt,
+        const physics::BspCollisionWorld* collision
     );
 
     void load_brush_entity_from_world(

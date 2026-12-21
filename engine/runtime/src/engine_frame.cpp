@@ -510,6 +510,14 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     mp.sv_stopspeed     = console_.get_float("sv_stopspeed", 100.0f);
     mp.sv_stepsize      = console_.get_float("sv_stepsize", 18.0f);
     mp.cs_movement      = is_cs_mode;
+    mp.hl1_shift_mode   = std::clamp(console_.get_int("cl_hl1_shift_mode", 0), 0, 2);
+    const bool net_remote_client = net_client_.is_connected() && !net_server_.is_running();
+    mp.sv_allow_sprint  = net_remote_client
+        ? net_client_.match_state().allow_sprint
+        : console_.get_bool("sv_allow_sprint", false);
+    if (net_server_.is_running()) {
+        net_server_.set_allow_sprint(console_.get_bool("sv_allow_sprint", false));
+    }
     const f32 cp = std::cos(cmd.pitch);
     const Vec3 look_dir_yup{cp * std::sin(cmd.yaw), std::sin(cmd.pitch), -cp * std::cos(cmd.yaw)};
 
@@ -584,6 +592,14 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
 
     const auto dynamic_solids = world_sim_.collect_solid_boxes();
     collision_.set_dynamic_solids(dynamic_solids);
+
+    // Ensure player hull never clips inside a func_pushable crate pinned against a wall
+    if (!player_.is_noclip()) {
+        Vec3 p_sep = player_.origin_goldsrc();
+        if (world_sim_.resolve_player_pushable_separation(p_sep, player_.is_crouching())) {
+            player_.translate_goldsrc(math::sub(p_sep, player_.origin_goldsrc()));
+        }
+    }
 
     // SV_PushMove / SV_PushRotate: resolve standing or airborne player overlapped by 3-axis moving/rotating brushes
     if (!player_.is_noclip()) {

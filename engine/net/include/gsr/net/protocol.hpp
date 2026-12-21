@@ -211,6 +211,7 @@ struct MatchNetState {
     i16 red_score = 0;
     i16 blue_score = 0;
     bool intermission = false;
+    bool allow_sprint = false;
     std::string winner_name;
 };
 

@@ -406,6 +406,7 @@ add_library(gsr_world STATIC
     engine/world/src/world_sim_state.cpp
     engine/world/src/world_sim_load.cpp
     engine/world/src/world_sim_load_brushes.cpp
+    engine/world/src/world_sim_pushables.cpp
     engine/world/src/world_sim_triggers.cpp
     engine/world/src/world_sim_vehicles.cpp
     engine/world/src/weapons.cpp
