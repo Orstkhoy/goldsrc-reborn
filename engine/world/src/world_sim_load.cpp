@@ -738,6 +738,35 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
         load_brush_entity_from_world(mesh, ent, submodel_map, next_id);
     }
 
+    // Link interior elevator buttons (func_button / func_rot_button / button_target)
+    // to any enclosing func_plat / func_tracktrain / vertical func_door cabin so they move together.
+    for (auto& btn : entities_) {
+        if (btn.kind != BrushEntityKind::Button &&
+            btn.kind != BrushEntityKind::RotButton &&
+            btn.kind != BrushEntityKind::ButtonTarget) {
+            continue;
+        }
+        const Vec3 bc{
+            (btn.base_mins_goldsrc.x + btn.base_maxs_goldsrc.x) * 0.5f,
+            (btn.base_mins_goldsrc.y + btn.base_maxs_goldsrc.y) * 0.5f,
+            (btn.base_mins_goldsrc.z + btn.base_maxs_goldsrc.z) * 0.5f
+        };
+        for (const auto& mover : entities_) {
+            if (mover.id == btn.id) continue;
+            const bool is_elevator_mover =
+                mover.kind == BrushEntityKind::Platform ||
+                mover.kind == BrushEntityKind::TrackTrain ||
+                (mover.kind == BrushEntityKind::Door && std::abs(mover.move_dir_goldsrc.z) > 0.7f);
+            if (!is_elevator_mover) continue;
+            if (bc.x >= mover.base_mins_goldsrc.x - 16.0f && bc.x <= mover.base_maxs_goldsrc.x + 16.0f &&
+                bc.y >= mover.base_mins_goldsrc.y - 16.0f && bc.y <= mover.base_maxs_goldsrc.y + 16.0f &&
+                bc.z >= mover.base_mins_goldsrc.z - 16.0f && bc.z <= mover.base_maxs_goldsrc.z + 96.0f) {
+                btn.parent_mover_id = mover.id;
+                break;
+            }
+        }
+    }
+
     // Apply idle sequences from scripted_sequence to matching NPCs on spawn
     for (const auto& sq : scripted_sequences_) {
         if (sq.idle_sequence.empty()) continue;

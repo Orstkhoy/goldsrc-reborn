@@ -43,6 +43,10 @@ struct MoveParams {
     f32 sv_stopspeed = 100.0f;
     f32 sv_gravity = 800.0f;
     f32 sv_stepsize = 18.0f;
+    // HL1 Shift key mode (ignored in CS 1.6 where Shift is always silent walk):
+    // 0 = Off / Vanilla Always-Run, 1 = Shift to Walk (0.52x), 2 = Shift to Sprint (1.35x if sv_allow_sprint)
+    int hl1_shift_mode = 0;
+    bool sv_allow_sprint = false;
 };
 
 using PlayerMoveParams = MoveParams;

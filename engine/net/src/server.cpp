@@ -44,6 +44,8 @@ Result<bool> NetServer::start(const ServerConfig& cfg) {
     match_state_.time_remaining_s = std::max(0.0f, config_.time_limit_seconds);
     intermission_timer_ = 0.0f;
     last_match_state_broadcast_ = -10.0;
+    match_state_.allow_sprint = config_.allow_sprint;
+    move_params_.sv_allow_sprint = config_.allow_sprint;
 
     running_ = true;
     snapshot_seq_ = 0;
@@ -299,7 +301,8 @@ void NetServer::send_match_state_to(ClientSlot& cl) {
     w.write_i16(match_state_.frag_limit);
     w.write_i16(match_state_.red_score);
     w.write_i16(match_state_.blue_score);
-    w.write_u8(match_state_.intermission ? 1u : 0u);
+    const u8 flags = (match_state_.intermission ? 1u : 0u) | (match_state_.allow_sprint ? 2u : 0u);
+    w.write_u8(flags);
     w.write_string(match_state_.winner_name, 32);
     cl.channel.queue_reliable(w.span());
 }
@@ -312,9 +315,26 @@ void NetServer::broadcast_match_state() {
     w.write_i16(match_state_.frag_limit);
     w.write_i16(match_state_.red_score);
     w.write_i16(match_state_.blue_score);
-    w.write_u8(match_state_.intermission ? 1u : 0u);
+    const u8 flags = (match_state_.intermission ? 1u : 0u) | (match_state_.allow_sprint ? 2u : 0u);
+    w.write_u8(flags);
     w.write_string(match_state_.winner_name, 32);
     send_reliable_to_all(w.span());
+}
+
+void NetServer::set_allow_sprint(bool enabled) {
+    config_.allow_sprint = enabled;
+    move_params_.sv_allow_sprint = enabled;
+    for (auto& cl : clients_) {
+        if (cl.active) {
+            cl.move.set_params(move_params_);
+        }
+    }
+    if (match_state_.allow_sprint != enabled) {
+        match_state_.allow_sprint = enabled;
+        if (running_) {
+            broadcast_match_state();
+        }
+    }
 }
 
 bool NetServer::kick_player(u8 slot, std::string_view reason) {

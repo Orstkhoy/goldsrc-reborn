@@ -70,9 +70,9 @@ Vec3 WorldSimulation::current_offset_goldsrc(const BrushEntity& ent) const noexc
         : ent.progress;
     const f32 d = ent.travel_distance * factor;
     return {
-        ent.move_dir_goldsrc.x * d,
-        ent.move_dir_goldsrc.y * d,
-        ent.move_dir_goldsrc.z * d
+        ent.move_dir_goldsrc.x * d + ent.offset_g.x,
+        ent.move_dir_goldsrc.y * d + ent.offset_g.y,
+        ent.move_dir_goldsrc.z * d + ent.offset_g.z
     };
 }
 

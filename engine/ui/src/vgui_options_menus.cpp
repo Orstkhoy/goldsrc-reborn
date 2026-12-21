@@ -331,6 +331,10 @@ void draw_options_dialog(HudRenderer& hud, const OptionsDialogState& st) {
         rows.push_back({"CROSSHAIR SIZE", st.crosshair_size, false, true});
         rows.push_back({"CROSSHAIR COLOR", crosshair_color_label(st.crosshair_color), false, true});
         rows.push_back({"TRANSLUCENT CROSSHAIR", st.crosshair_translucent ? "TRANSLUCENT" : "SOLID", false, true});
+        const char* shift_lbl = (st.hl1_shift_mode == 1) ? "SHIFT TO WALK"
+                              : (st.hl1_shift_mode == 2) ? "SHIFT TO SPRINT"
+                              : "OFF (VANILLA)";
+        rows.push_back({"HL1 SHIFT KEY MODE", shift_lbl, false, true});
     } else if (st.active_tab == 3) {
         rows.push_back({"PLAYER NAME", st.player_name + (st.focused_field == 1 ? "_" : ""), true, true});
         rows.push_back({"WEAPON ALIGNMENT", st.right_hand ? "RIGHT-HANDED" : "LEFT-HANDED", false, true});

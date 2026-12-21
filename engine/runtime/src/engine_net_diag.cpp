@@ -70,6 +70,7 @@ Result<bool> Engine::host_lan_server(u16 port, u32 max_players, std::string host
     scfg.game_dir = (mod_manifest_.kind == formats::ModKind::CounterStrike) ? "cstrike" : "valve";
     scfg.bot_count = static_cast<u8>(std::clamp<std::size_t>(cs_match_.bots().size(), 0u, 31u));
     scfg.lan_only = console_.get_bool("sv_lan", true);
+    scfg.allow_sprint = console_.get_bool("sv_allow_sprint", false);
     if (auto ma = net::NetAddress::parse(console_.get_string("sv_master", ""), net::kDefaultRelayPort); ma) {
         scfg.master_address = *ma;
     }

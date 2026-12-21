@@ -386,6 +386,7 @@ void Engine::open_options_dialog(int initial_tab) {
     od.crosshair_size = console_.get_string("cl_crosshair_size", "auto");
     od.crosshair_color = console_.get_string("cl_crosshair_color", "50 250 50");
     od.crosshair_translucent = console_.get_bool("cl_crosshair_translucent", true);
+    od.hl1_shift_mode = std::clamp(console_.get_int("cl_hl1_shift_mode", 0), 0, 2);
 
     od.player_name = console_.get_string("name", "Freeman");
     od.right_hand = console_.get_bool("cl_righthand", true);
@@ -433,6 +434,7 @@ void Engine::apply_options_dialog_to_cvars() {
     console_.set_cvar("cl_crosshair_size", od.crosshair_size);
     console_.set_cvar("cl_crosshair_color", od.crosshair_color);
     console_.set_cvar("cl_crosshair_translucent", od.crosshair_translucent ? "1" : "0");
+    console_.set_cvar("cl_hl1_shift_mode", std::to_string(std::clamp(od.hl1_shift_mode, 0, 2)));
 
     if (!od.player_name.empty()) {
         console_.set_cvar("name", od.player_name);
@@ -542,6 +544,7 @@ void Engine::adjust_options_dialog_row(int row_idx, int delta) {
                 break;
             }
             case 5: od.crosshair_translucent = !od.crosshair_translucent; break;
+            case 6: od.hl1_shift_mode = (od.hl1_shift_mode + delta + 3) % 3; break;
             default: break;
         }
     } else if (od.active_tab == 3) {

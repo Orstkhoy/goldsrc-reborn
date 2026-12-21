@@ -555,7 +555,9 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                 ms.frag_limit = r.read_i16();
                 ms.red_score = r.read_i16();
                 ms.blue_score = r.read_i16();
-                ms.intermission = (r.read_u8() != 0u);
+                const u8 ms_flags = r.read_u8();
+                ms.intermission = (ms_flags & 1u) != 0u;
+                ms.allow_sprint = (ms_flags & 2u) != 0u;
                 ms.winner_name = r.read_string();
                 if (r.ok()) {
                     match_state_ = std::move(ms);
