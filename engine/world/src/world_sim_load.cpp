@@ -738,30 +738,56 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
         load_brush_entity_from_world(mesh, ent, submodel_map, next_id);
     }
 
-    // Link interior elevator buttons (func_button / func_rot_button / button_target)
-    // to any enclosing func_plat / func_tracktrain / vertical func_door cabin so they move together.
-    for (auto& btn : entities_) {
-        if (btn.kind != BrushEntityKind::Button &&
-            btn.kind != BrushEntityKind::RotButton &&
-            btn.kind != BrushEntityKind::ButtonTarget) {
+    // Link interior buttons AND cabin doors/wall_toggles (e.g. c0a0e tram door!)
+    // to any enclosing func_plat / func_tracktrain / vertical func_door cabin so they travel & transition together (#64, #38).
+    for (auto& child : entities_) {
+        const bool is_button_child =
+            child.kind == BrushEntityKind::Button ||
+            child.kind == BrushEntityKind::RotButton ||
+            child.kind == BrushEntityKind::ButtonTarget;
+        const bool is_cabin_door_child =
+            child.kind == BrushEntityKind::Door ||
+            child.kind == BrushEntityKind::DoorRotating ||
+            child.kind == BrushEntityKind::WallToggle;
+        if (!is_button_child && !is_cabin_door_child) {
             continue;
         }
         const Vec3 bc{
-            (btn.base_mins_goldsrc.x + btn.base_maxs_goldsrc.x) * 0.5f,
-            (btn.base_mins_goldsrc.y + btn.base_maxs_goldsrc.y) * 0.5f,
-            (btn.base_mins_goldsrc.z + btn.base_maxs_goldsrc.z) * 0.5f
+            (child.base_mins_goldsrc.x + child.base_maxs_goldsrc.x) * 0.5f,
+            (child.base_mins_goldsrc.y + child.base_maxs_goldsrc.y) * 0.5f,
+            (child.base_mins_goldsrc.z + child.base_maxs_goldsrc.z) * 0.5f
+        };
+        const Vec3 cspan{
+            child.base_maxs_goldsrc.x - child.base_mins_goldsrc.x,
+            child.base_maxs_goldsrc.y - child.base_mins_goldsrc.y,
+            child.base_maxs_goldsrc.z - child.base_mins_goldsrc.z
         };
         for (const auto& mover : entities_) {
-            if (mover.id == btn.id) continue;
+            if (mover.id == child.id) continue;
             const bool is_elevator_mover =
                 mover.kind == BrushEntityKind::Platform ||
                 mover.kind == BrushEntityKind::TrackTrain ||
-                (mover.kind == BrushEntityKind::Door && std::abs(mover.move_dir_goldsrc.z) > 0.7f);
+                (!is_cabin_door_child && mover.kind == BrushEntityKind::Door && std::abs(mover.move_dir_goldsrc.z) > 0.7f);
             if (!is_elevator_mover) continue;
-            if (bc.x >= mover.base_mins_goldsrc.x - 16.0f && bc.x <= mover.base_maxs_goldsrc.x + 16.0f &&
-                bc.y >= mover.base_mins_goldsrc.y - 16.0f && bc.y <= mover.base_maxs_goldsrc.y + 16.0f &&
-                bc.z >= mover.base_mins_goldsrc.z - 16.0f && bc.z <= mover.base_maxs_goldsrc.z + 96.0f) {
-                btn.parent_mover_id = mover.id;
+            if (is_cabin_door_child && mover.kind != BrushEntityKind::TrackTrain) continue;
+            const Vec3 mspan{
+                mover.base_maxs_goldsrc.x - mover.base_mins_goldsrc.x,
+                mover.base_maxs_goldsrc.y - mover.base_mins_goldsrc.y,
+                mover.base_maxs_goldsrc.z - mover.base_mins_goldsrc.z
+            };
+            // Cabin doors are smaller than the enclosing tram hull (never parent outer station blast doors)
+            if (is_cabin_door_child && (cspan.x > mspan.x * 0.95f || cspan.y > mspan.y * 0.95f)) continue;
+            if (bc.x >= mover.base_mins_goldsrc.x - 24.0f && bc.x <= mover.base_maxs_goldsrc.x + 24.0f &&
+                bc.y >= mover.base_mins_goldsrc.y - 24.0f && bc.y <= mover.base_maxs_goldsrc.y + 24.0f &&
+                bc.z >= mover.base_mins_goldsrc.z - 24.0f && bc.z <= mover.base_maxs_goldsrc.z + 112.0f) {
+                child.parent_mover_id = mover.id;
+                if (mover.kind == BrushEntityKind::TrackTrain &&
+                    (std::abs(mover.offset_g.x) > 1e-4f || std::abs(mover.offset_g.y) > 1e-4f || std::abs(mover.offset_g.z) > 1e-4f)) {
+                    child.offset_g.x += mover.offset_g.x;
+                    child.offset_g.y += mover.offset_g.y;
+                    child.offset_g.z += mover.offset_g.z;
+                    emit_dirty_slice(child);
+                }
                 break;
             }
         }
@@ -1090,10 +1116,49 @@ bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, V
                     best_idx = i;
                 }
             }
+            // Walk the tram's own authored path_track chain first so unrelated tracks never hijack c0a0e arrival triggers (#38)
+            if (tram->next_node >= 0 && static_cast<std::size_t>(tram->next_node) < path_nodes_.size()) {
+                i32 chain_best = -1;
+                f32 chain_best_score = 1e18f;
+                i32 cur = tram->next_node;
+                for (int hop = 0; hop < 64 && cur >= 0 && static_cast<std::size_t>(cur) < path_nodes_.size(); ++hop) {
+                    const auto& pn = path_nodes_[static_cast<std::size_t>(cur)];
+                    const f32 dx = pn.origin.x - desired_pos.x;
+                    const f32 dy = pn.origin.y - desired_pos.y;
+                    const f32 dz = (pn.origin.z + tram->height_offset) - desired_pos.z;
+                    const f32 dist2 = dx * dx + dy * dy + dz * dz;
+                    const f32 fwd = dx * fx + dy * fy;
+                    const f32 score = (fwd > 4.0f) ? dist2 : (dist2 + 1e9f);
+                    if (score < chain_best_score) {
+                        chain_best_score = score;
+                        chain_best = cur;
+                    }
+                    if (pn.target.empty()) break;
+                    i32 nxt = -1;
+                    for (i32 k = 0; k < static_cast<i32>(path_nodes_.size()); ++k) {
+                        if (path_nodes_[static_cast<std::size_t>(k)].targetname == pn.target) { nxt = k; break; }
+                    }
+                    if (nxt < 0 || nxt == cur) break;
+                    cur = nxt;
+                }
+                if (chain_best >= 0 && chain_best_score < 1e9f) {
+                    best_idx = chain_best;
+                }
+            }
             if (best_idx >= 0) {
                 tram->next_node = best_idx;
             }
             emit_dirty_slice(*tram);
+            // Carry all parented tram doors, buttons, and wall toggles across the landmark with the tram (#38)
+            for (auto& child : entities_) {
+                if (child.parent_mover_id == tram->id) {
+                    child.offset_g.x += tram->offset_g.x;
+                    child.offset_g.y += tram->offset_g.y;
+                    child.offset_g.z += tram->offset_g.z;
+                    child.cur_yaw_radians = tram->cur_yaw_radians;
+                    emit_dirty_slice(child);
+                }
+            }
         }
     }
     if (!req.changetarget.empty()) {

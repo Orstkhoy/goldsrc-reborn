@@ -106,6 +106,11 @@ void Engine::reset_default_key_binds() {
     key_binds_["k"]          = "+voicerecord";
     key_binds_["f"]          = "impulse 100";
     key_binds_["b"]          = "buy";
+    key_binds_["o"]          = "buyequip";
+    key_binds_[","]          = "buyammo1";
+    key_binds_["."]          = "buyammo2";
+    key_binds_["f1"]         = "autobuy";
+    key_binds_["f2"]         = "rebuy";
     key_binds_["m"]          = "chooseteam";
     key_binds_["g"]          = "drop";
     key_binds_["q"]          = "lastinv";

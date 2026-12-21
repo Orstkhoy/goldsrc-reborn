@@ -66,7 +66,7 @@ namespace {
     else cone = 2.0f;
 
     // Lower-skill bots have slightly wider dispersion; crouch tightens cone.
-    const f32 skill_scale = std::clamp(1.45f - base_acc * 0.90f, 0.55f, 1.45f);
+    const f32 skill_scale = std::clamp(2.95f - base_acc * 2.85f, 0.65f, 2.75f);
     cone *= skill_scale;
     if (crouching) cone *= 0.78f;
     if (!is_dm && horiz_speed > 95.0f) {
@@ -167,12 +167,16 @@ void CsMatchSystem::fire_bot_ballistic_shot(
     const bool player_targetable = player_alive &&
         (friendly_fire_ || deathmatch_ffa_ || (player_team != kCsTeamNone && player_team != bot.team));
 
-    const auto record_impact = [&](Vec3 pos_g, Vec3 normal_g, f32 dmg, bool is_wb, i32 hit_ent_id) {
+    const auto record_impact = [&](Vec3 pos_g, Vec3 normal_g, f32 dmg, bool is_wb, i32 hit_ent_id,
+                                   bool is_flesh = false, bool is_hs = false, Vec3 sdir = {1.0f, 0.0f, 0.0f}) {
         BotBulletImpact imp{};
         imp.pos_g = pos_g;
         imp.normal_g = normal_g;
         imp.damage = dmg;
         imp.is_wallbang = is_wb;
+        imp.is_flesh = is_flesh;
+        imp.is_headshot = is_hs;
+        imp.shot_dir_g = sdir;
         imp.shooter_bot_id = bot.id;
         imp.hit_entity_id = hit_ent_id;
         out_events.bullet_impacts.push_back(imp);
@@ -229,6 +233,8 @@ void CsMatchSystem::fire_bot_ballistic_shot(
 
         // 4. Resolve closest hit along segment (actor_hit.fraction and p_frac are relative to [seg_start, actor_end])
         if (actor_hit.hit && (!p_hit || actor_hit.fraction <= p_frac)) {
+            const Vec3 sdir = math::normalize(math::sub(actor_end, seg_start));
+            record_impact(actor_hit.hit_pos_g, {-sdir.x, -sdir.y, -sdir.z}, per_pellet_base_dmg * dmg_scale, is_wb, -1, true, actor_hit.headshot, sdir);
             const f32 raw_dmg = per_pellet_base_dmg * dmg_scale * actor_hit.damage_multiplier;
             if (actor_hit.is_hostage) {
                 (void)damage_hostage(actor_hit.target_id, raw_dmg, out_events, false);

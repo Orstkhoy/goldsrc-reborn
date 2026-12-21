@@ -1007,4 +1007,47 @@ void draw_cs_radio_menu_vgui(HudRenderer& hud, int radio_page, int selected_inde
                   th.text_muted.r, th.text_muted.g, th.text_muted.b, 0.92f);
 }
 
+
+int hit_test_cs_class_menu(f32 sw, f32 sh, f32 mx, f32 my) noexcept {
+    if (sw <= 0.0f || sh <= 0.0f) return -1;
+    const f32 ui_s = std::clamp(std::min(sw / 1280.0f, sh / 720.0f), 0.50f, 2.0f);
+    const f32 win_w = std::min(520.0f * ui_s, sw * 0.80f);
+    const f32 win_h = 334.0f * ui_s;
+    const f32 wx = snap_px((sw - win_w) * 0.5f);
+    const f32 wy = snap_px((sh - win_h) * 0.5f);
+    const f32 bx = wx + 20.0f * ui_s;
+    const f32 bw = win_w - 40.0f * ui_s;
+    const f32 bh = 36.0f * ui_s;
+    if (mx < bx || mx > bx + bw) return -1;
+    for (int i = 0; i < 5; ++i) {
+        const f32 by = wy + 50.0f * ui_s + static_cast<f32>(i) * 44.0f * ui_s;
+        if (my >= by && my <= by + bh) return i;
+    }
+    return -1;
+}
+
+int hit_test_cs_radio_menu(f32 sw, f32 sh, int radio_page, f32 mx, f32 my) noexcept {
+    const auto items = cs_radio_menu_items(radio_page);
+    if (items.empty() || sw <= 0.0f || sh <= 0.0f) return -1;
+    const f32 ui_s = std::clamp(std::min(sw / 1280.0f, sh / 720.0f), 0.50f, 2.0f);
+    const f32 row_h = 23.0f * ui_s;
+    const f32 box_w = std::min(320.0f * ui_s, sw * 0.46f);
+    const f32 box_h = 44.0f * ui_s + static_cast<f32>(items.size() + 1u) * row_h + 12.0f * ui_s;
+    const f32 bx = snap_px(20.0f * ui_s);
+    const f32 by = snap_px(std::max(150.0f * ui_s, (sh - box_h) * 0.46f));
+    if (mx < bx || mx > bx + box_w) return -1;
+    f32 ry = by + 36.0f * ui_s;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (my >= ry - 2.0f * ui_s && my <= ry + row_h - 2.0f * ui_s) {
+            return static_cast<int>(i + 1u);
+        }
+        ry += row_h;
+    }
+    ry += 4.0f * ui_s;
+    if (my >= ry - 2.0f * ui_s && my <= ry + row_h) {
+        return 0; // 0. Exit
+    }
+    return -1;
+}
+
 } // namespace gsr::ui

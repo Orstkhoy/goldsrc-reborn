@@ -664,90 +664,248 @@ void HudRenderer::draw_voice_indicators(const HudStatusState& state, f32 ui_s, f
     }
 }
 
-void HudRenderer::draw_cs_buy_menu_vgui(const HudStatusState& state, f32 ui_s) {
-    const auto th = modern_ui_theme();
-    const f32 win_w = std::min(760.0f * ui_s, screen_w_ * 0.88f);
-    const f32 win_h = std::min(486.0f * ui_s, screen_h_ * 0.82f);
+namespace {
+struct CsBuyMenuGeom {
+    f32 ui_s = 1.0f;
+    f32 wx = 0.0f, wy = 0.0f, win_w = 0.0f, win_h = 0.0f;
+    f32 left_x = 0.0f, left_y = 0.0f, left_w = 0.0f;
+    f32 row_h = 0.0f, row_step = 0.0f;
+    f32 cancel_y = 0.0f;
+    f32 right_x = 0.0f, right_w = 0.0f, right_h = 0.0f;
+    f32 quick_y = 0.0f, quick_h = 0.0f, quick_w = 0.0f, quick_gap = 0.0f;
+};
+
+CsBuyMenuGeom compute_cs_buy_menu_geom(f32 sw, f32 sh) noexcept {
+    CsBuyMenuGeom g{};
+    g.ui_s = std::clamp(std::min(sw / 1280.0f, sh / 720.0f), 0.50f, 2.0f);
+    g.win_w = std::min(784.0f * g.ui_s, sw * 0.90f);
+    g.win_h = std::min(532.0f * g.ui_s, sh * 0.86f);
+    g.wx = snap_px((sw - g.win_w) * 0.5f);
+    g.wy = snap_px((sh - g.win_h) * 0.5f);
+    g.left_x = g.wx + 20.0f * g.ui_s;
+    g.left_y = g.wy + 52.0f * g.ui_s;
+    g.left_w = g.win_w * 0.44f;
+    g.row_h = 33.0f * g.ui_s;
+    g.row_step = 38.0f * g.ui_s;
+    g.cancel_y = g.wy + g.win_h - 84.0f * g.ui_s;
+    g.right_x = g.left_x + g.left_w + 18.0f * g.ui_s;
+    g.right_w = g.win_w - (g.right_x - g.wx) - 20.0f * g.ui_s;
+    g.right_h = g.cancel_y + g.row_h - g.left_y;
+    g.quick_h = 28.0f * g.ui_s;
+    g.quick_y = g.wy + g.win_h - 38.0f * g.ui_s;
+    g.quick_gap = 8.0f * g.ui_s;
+    g.quick_w = (g.win_w - 40.0f * g.ui_s - 3.0f * g.quick_gap) * 0.25f;
+    return g;
+}
+} // namespace
+
+int HudRenderer::hit_test_cs_buy_menu(const HudStatusState& state, f32 mouse_x, f32 mouse_y) const noexcept {
+    if (!state.buy_menu_open || screen_w_ <= 0.0f || screen_h_ <= 0.0f) return -1;
+    const CsBuyMenuGeom g = compute_cs_buy_menu_geom(screen_w_, screen_h_);
+    const std::size_t max_rows = std::min<std::size_t>(state.buy_menu_items.size(), 10u);
+    if (mouse_x >= g.left_x && mouse_x <= g.left_x + g.left_w && max_rows > 0u) {
+        for (std::size_t i = 0; i < max_rows; ++i) {
+            const bool is_back_row = (i + 1u == max_rows && state.buy_menu_items[i].rfind("0.", 0) == 0);
+            const f32 ry = is_back_row ? g.cancel_y : (g.left_y + static_cast<f32>(i) * g.row_step);
+            if (mouse_y >= ry && mouse_y <= ry + g.row_h) {
+                return static_cast<int>(i);
+            }
+        }
+    }
+    if (mouse_y >= g.quick_y && mouse_y <= g.quick_y + g.quick_h) {
+        for (int q = 0; q < 4; ++q) {
+            const f32 qx = g.left_x + static_cast<f32>(q) * (g.quick_w + g.quick_gap);
+            if (mouse_x >= qx && mouse_x <= qx + g.quick_w) {
+                return 100 + q; // 100=Auto-Buy(F1), 101=Re-Buy(F2), 102=PriAmmo(,), 103=SecAmmo(.)
+            }
+        }
+    }
+    return -1;
+}
+
+int HudRenderer::hit_test_cs_team_menu(const HudStatusState& state, f32 mouse_x, f32 mouse_y) const noexcept {
+    if (!state.team_menu_open || screen_w_ <= 0.0f || screen_h_ <= 0.0f) return -1;
+    const f32 ui_s = std::clamp(std::min(screen_w_ / 1280.0f, screen_h_ / 720.0f), 0.50f, 2.0f);
+    const f32 win_w = std::min(500.0f * ui_s, screen_w_ * 0.78f);
+    const f32 win_h = 288.0f * ui_s;
     const f32 wx = snap_px((screen_w_ - win_w) * 0.5f);
     const f32 wy = snap_px((screen_h_ - win_h) * 0.5f);
+    const f32 bx = wx + 20.0f * ui_s;
+    const f32 bw = win_w - 40.0f * ui_s;
+    const f32 bh = 36.0f * ui_s;
+    if (mouse_x < bx || mouse_x > bx + bw) return -1;
+    for (int i = 0; i < 4; ++i) {
+        const f32 by = wy + 52.0f * ui_s + static_cast<f32>(i) * 44.0f * ui_s;
+        if (mouse_y >= by && mouse_y <= by + bh) return i;
+    }
+    return -1;
+}
 
-    const std::string title = state.buy_menu_title.empty() ? "Buy Equipment" : state.buy_menu_title;
-    draw_modern_window(*this, wx, wy, win_w, win_h, ui_s, title);
+void HudRenderer::draw_cs_buy_menu_vgui(const HudStatusState& state, f32 /*ui_s_in*/) {
+    // Authentic Counter-Strike 1.6 VGUI2 Olive/Charcoal Buy Menu (BuyMenu.res + BuySubMenu.res)
+    const CsBuyMenuGeom g = compute_cs_buy_menu_geom(screen_w_, screen_h_);
+    const f32 ui_s = g.ui_s;
 
-    const f32 left_x = wx + 18.0f * ui_s;
-    const f32 left_y = wy + 48.0f * ui_s;
-    const f32 left_w = win_w * 0.45f;
-    const f32 row_h = 34.0f * ui_s;
+    // Classic CS 1.6 VGUI2 Steam Olive-Charcoal palette (ClientScheme.res)
+    constexpr f32 kWinR = 0.23f, kWinG = 0.27f, kWinB = 0.21f;     // #3B4536 translucent olive-slate
+    constexpr f32 kHdrR = 0.17f, kHdrG = 0.20f, kHdrB = 0.15f;     // #2B3327 header bar
+    constexpr f32 kPanR = 0.14f, kPanG = 0.16f, kPanB = 0.12f;     // #23291F sunken spec well
+    constexpr f32 kBdrHiR = 0.52f, kBdrHiG = 0.57f, kBdrHiB = 0.48f; // #85917A VGUI top/left bevel
+    constexpr f32 kBdrLoR = 0.10f, kBdrLoG = 0.12f, kBdrLoB = 0.09f; // #191E16 VGUI bottom/right bevel
+    constexpr f32 kAccR = 0.96f, kAccG = 0.72f, kAccB = 0.18f;     // #F5B82E CS 1.6 gold/amber text
+
+    auto draw_vgui_bevel = [&](f32 x, f32 y, f32 w, f32 h, bool sunken) {
+        const f32 tl_r = sunken ? kBdrLoR : kBdrHiR;
+        const f32 tl_g = sunken ? kBdrLoG : kBdrHiG;
+        const f32 tl_b = sunken ? kBdrLoB : kBdrHiB;
+        const f32 br_r = sunken ? kBdrHiR : kBdrLoR;
+        const f32 br_g = sunken ? kBdrHiG : kBdrLoG;
+        const f32 br_b = sunken ? kBdrHiB : kBdrLoB;
+        draw_rect(x, y, w, 1.0f, tl_r, tl_g, tl_b, 0.95f);
+        draw_rect(x, y, 1.0f, h, tl_r, tl_g, tl_b, 0.95f);
+        draw_rect(x, y + h - 1.0f, w, 1.0f, br_r, br_g, br_b, 0.95f);
+        draw_rect(x + w - 1.0f, y, 1.0f, h, br_r, br_g, br_b, 0.95f);
+    };
+
+    // Window frame + header
+    draw_rect(g.wx + 4.0f * ui_s, g.wy + 5.0f * ui_s, g.win_w, g.win_h, 0.0f, 0.0f, 0.0f, 0.42f);
+    draw_rect(g.wx, g.wy, g.win_w, g.win_h, kWinR, kWinG, kWinB, 0.94f);
+    draw_rect(g.wx + 2.0f, g.wy + 2.0f, g.win_w - 4.0f, 38.0f * ui_s, kHdrR, kHdrG, kHdrB, 0.98f);
+    draw_vgui_bevel(g.wx, g.wy, g.win_w, g.win_h, false);
+
+    const std::string title = state.buy_menu_title.empty() ? "Buy Item" : state.buy_menu_title;
+    draw_text(g.wx + 18.0f * ui_s, snap_px(g.wy + 11.0f * ui_s), 0.92f * ui_s, title, kAccR, kAccG, kAccB, 1.0f);
+    const std::string cash_badge = "Cash: $" + std::to_string(state.money_amount);
+    const f32 c_scale = 0.86f * ui_s;
+    const f32 c_w = measure_text(cash_badge, c_scale);
+    draw_text(snap_px(g.wx + g.win_w - c_w - 20.0f * ui_s), snap_px(g.wy + 12.0f * ui_s), c_scale,
+              cash_badge, 0.45f, 0.94f, 0.45f, 1.0f);
+
+    // Left column: numbered VGUI2 buttons (with 0. Cancel / Back pinned at bottom of column like CS 1.6!)
     const std::size_t max_rows = std::min<std::size_t>(state.buy_menu_items.size(), 10u);
     for (std::size_t i = 0; i < max_rows; ++i) {
+        const bool is_back_row = (i + 1u == max_rows && state.buy_menu_items[i].rfind("0.", 0) == 0);
+        const f32 ry = is_back_row ? g.cancel_y : (g.left_y + static_cast<f32>(i) * g.row_step);
         const bool sel = (static_cast<int>(i) == state.buy_menu_selected);
-        draw_modern_button(*this, left_x, left_y + static_cast<f32>(i) * (row_h + 4.0f * ui_s),
-                           left_w, row_h, ui_s, state.buy_menu_items[i], sel, false);
+        const bool afford = (i >= state.buy_menu_affordable.size()) || state.buy_menu_affordable[i];
+
+        if (sel) {
+            draw_rect(g.left_x, ry, g.left_w, g.row_h, 0.36f, 0.43f, 0.30f, 0.98f);
+            draw_rect(g.left_x, ry, 3.0f * ui_s, g.row_h, kAccR, kAccG, kAccB, 1.0f);
+        } else {
+            draw_rect(g.left_x, ry, g.left_w, g.row_h, 0.20f, 0.24f, 0.18f, 0.95f);
+        }
+        draw_vgui_bevel(g.left_x, ry, g.left_w, g.row_h, false);
+
+        // Split item label & right-aligned "$price" if present
+        std::string_view full_lbl = state.buy_menu_items[i];
+        std::string_view main_lbl = full_lbl;
+        std::string_view price_lbl{};
+        if (const auto dpos = full_lbl.rfind("($"); dpos != std::string_view::npos && full_lbl.back() == ')') {
+            main_lbl = full_lbl.substr(0, dpos);
+            while (!main_lbl.empty() && main_lbl.back() == ' ') main_lbl.remove_suffix(1);
+            price_lbl = full_lbl.substr(dpos + 1, full_lbl.size() - dpos - 2);
+        }
+
+        const f32 ts = 0.80f * ui_s;
+        const f32 ty = snap_px(ry + (g.row_h - line_height(ts)) * 0.5f);
+        const f32 tr = !afford ? 0.82f : (sel ? 1.00f : 0.90f);
+        const f32 tg = !afford ? 0.34f : (sel ? 0.86f : 0.88f);
+        const f32 tb = !afford ? 0.30f : (sel ? 0.42f : 0.80f);
+        draw_text(g.left_x + 11.0f * ui_s, ty, ts,
+                  clip_text(main_lbl, g.left_w - (price_lbl.empty() ? 22.0f : 86.0f) * ui_s, ts),
+                  tr, tg, tb, 1.0f);
+        if (!price_lbl.empty()) {
+            const f32 pw = measure_text(price_lbl, ts);
+            draw_text(snap_px(g.left_x + g.left_w - pw - 10.0f * ui_s), ty, ts, price_lbl,
+                      afford ? 0.52f : 0.92f, afford ? 0.92f : 0.34f, afford ? 0.52f : 0.30f, 0.98f);
+        }
     }
 
-    const f32 right_x = left_x + left_w + 18.0f * ui_s;
-    const f32 right_w = win_w - (right_x - wx) - 18.0f * ui_s;
-    const f32 right_h = win_h - 94.0f * ui_s;
-    draw_modern_panel(*this, right_x, left_y, right_w, right_h, true);
+    // Right column: authentic CS 1.6 sunken weapon photo card + 6-row specification table
+    draw_rect(g.right_x, g.left_y, g.right_w, g.right_h, kPanR, kPanG, kPanB, 0.96f);
+    draw_vgui_bevel(g.right_x, g.left_y, g.right_w, g.right_h, true);
 
-    const f32 img_h = right_h * 0.48f;
+    const f32 img_pad = 12.0f * ui_s;
+    const f32 img_w = g.right_w - img_pad * 2.0f;
+    const f32 img_h = std::min(g.right_h * 0.42f, img_w * 0.48f);
+    const f32 img_x = g.right_x + img_pad;
+    const f32 img_y = g.left_y + img_pad;
+    draw_rect(img_x, img_y, img_w, img_h, 0.08f, 0.10f, 0.08f, 0.98f);
+    draw_vgui_bevel(img_x, img_y, img_w, img_h, true);
+
     if (has_preview_tex_) {
         draw_textured_rect(
             HudTexSlot::Preview,
-            right_x + 12.0f * ui_s, left_y + 12.0f * ui_s,
-            right_w - 24.0f * ui_s, img_h - 12.0f * ui_s,
+            img_x + 4.0f * ui_s, img_y + 4.0f * ui_s,
+            img_w - 8.0f * ui_s, img_h - 8.0f * ui_s,
             0.0f, 0.0f, 1.0f, 1.0f,
             1.0f, 1.0f, 1.0f, 1.0f,
             false
         );
     } else {
-        draw_rect(right_x + 12.0f * ui_s, left_y + 12.0f * ui_s,
-                  right_w - 24.0f * ui_s, img_h - 12.0f * ui_s,
-                  0.07f, 0.09f, 0.12f, 0.92f);
-        draw_outline_rect(right_x + 12.0f * ui_s, left_y + 12.0f * ui_s,
-                          right_w - 24.0f * ui_s, img_h - 12.0f * ui_s,
-                          1.0f, th.border_subtle.r, th.border_subtle.g, th.border_subtle.b, 0.85f);
         const std::string_view ptxt = state.buy_preview_name.empty()
             ? std::string_view("Counter-Strike 1.6")
             : std::string_view(state.buy_preview_name);
-        const f32 pts = 1.02f * ui_s;
-        const std::string pclip = clip_text(ptxt, right_w - 40.0f * ui_s, pts);
+        const f32 pts = 0.98f * ui_s;
+        const std::string pclip = clip_text(ptxt, img_w - 24.0f * ui_s, pts);
         const f32 ptw = measure_text(pclip, pts);
-        draw_text(right_x + (right_w - ptw) * 0.5f, left_y + img_h * 0.45f, pts,
-                  pclip, th.accent.r, th.accent.g, th.accent.b, 0.96f);
+        draw_text(snap_px(img_x + (img_w - ptw) * 0.5f), snap_px(img_y + (img_h - line_height(pts)) * 0.5f), pts,
+                  pclip, kAccR, kAccG, kAccB, 0.95f);
     }
 
-    f32 sy = left_y + img_h + 16.0f * ui_s;
-    const f32 lh = 23.0f * ui_s;
+    f32 sy = img_y + img_h + 14.0f * ui_s;
+    const f32 lh = 22.0f * ui_s;
     if (!state.buy_preview_name.empty()) {
-        draw_text(right_x + 14.0f * ui_s, sy, 0.96f * ui_s,
-                  clip_text(state.buy_preview_name, right_w - 28.0f * ui_s, 0.96f * ui_s),
-                  th.text_primary.r, th.text_primary.g, th.text_primary.b, 1.0f);
+        draw_text(img_x, snap_px(sy), 0.92f * ui_s,
+                  clip_text(state.buy_preview_name, img_w, 0.92f * ui_s),
+                  kAccR, kAccG, kAccB, 1.0f);
         sy += lh + 4.0f * ui_s;
-    }
-    if (!state.buy_preview_price.empty()) {
-        draw_text(right_x + 14.0f * ui_s, sy, 0.84f * ui_s, "Price:   " + state.buy_preview_price,
-                  th.success.r, th.success.g, th.success.b, 0.98f);
-        sy += lh;
-    }
-    if (!state.buy_preview_clip.empty()) {
-        draw_text(right_x + 14.0f * ui_s, sy, 0.82f * ui_s, "Ammo:    " + state.buy_preview_clip,
-                  th.text_secondary.r, th.text_secondary.g, th.text_secondary.b, 0.95f);
-        sy += lh;
-    }
-    if (!state.buy_preview_caliber.empty()) {
-        draw_text(right_x + 14.0f * ui_s, sy, 0.82f * ui_s, "Power:   " + state.buy_preview_caliber,
-                  th.text_secondary.r, th.text_secondary.g, th.text_secondary.b, 0.95f);
-        sy += lh;
-    }
-    if (!state.buy_preview_origin.empty()) {
-        draw_text(right_x + 14.0f * ui_s, sy, 0.80f * ui_s, "Feature: " + state.buy_preview_origin,
-                  th.text_muted.r, th.text_muted.g, th.text_muted.b, 0.92f);
+        draw_rect(img_x, sy - 3.0f * ui_s, img_w, 1.0f, kBdrHiR, kBdrHiG, kBdrHiB, 0.45f);
     }
 
-    draw_text(wx + 18.0f * ui_s, wy + win_h - 28.0f * ui_s, 0.74f * ui_s,
-              "Press 1-8 to buy  |  Up/Down + Enter  |  0 / B / Esc to close",
-              th.text_muted.r, th.text_muted.g, th.text_muted.b, 0.95f);
+    auto draw_spec_row = [&](std::string_view key, std::string_view val, bool highlight_val = false) {
+        if (val.empty() || sy + lh > g.left_y + g.right_h - 6.0f * ui_s) return;
+        const f32 rs = 0.74f * ui_s;
+        draw_text(img_x, snap_px(sy), rs, key, 0.68f, 0.73f, 0.64f, 0.95f);
+        const f32 val_x = img_x + img_w * 0.46f;
+        draw_text(snap_px(val_x), snap_px(sy), rs,
+                  clip_text(val, img_w * 0.54f, rs),
+                  highlight_val ? 0.52f : 0.93f,
+                  highlight_val ? 0.95f : 0.94f,
+                  highlight_val ? 0.52f : 0.88f,
+                  0.98f);
+        sy += lh;
+    };
+
+    draw_spec_row("PRICE:", state.buy_preview_price, true);
+    draw_spec_row("COUNTRY OF ORIGIN:", state.buy_preview_origin);
+    draw_spec_row("CALIBER:", state.buy_preview_caliber);
+    draw_spec_row("CLIP CAPACITY:", state.buy_preview_clip);
+    draw_spec_row("RATE OF FIRE:", state.buy_preview_rof);
+    draw_spec_row("WEIGHT (LOADED):", state.buy_preview_weight);
+    draw_spec_row("SPECIAL FUNCTION:", state.buy_preview_special);
+
+    // Clickable CS 1.6 Quick-Buy Footer Bar: Auto-Buy (F1), Re-Buy Previous (F2), Primary Ammo (,), Secondary Ammo (.)
+    static constexpr std::array<std::string_view, 4> kQuickLabels = {
+        "Auto-Buy (F1)",
+        "Re-Buy (F2)",
+        "Primary Ammo (,)",
+        "Pistol Ammo (.)"
+    };
+    for (int q = 0; q < 4; ++q) {
+        const f32 qx = g.left_x + static_cast<f32>(q) * (g.quick_w + g.quick_gap);
+        const bool qhov = (state.buy_menu_quick_hover == q);
+        draw_rect(qx, g.quick_y, g.quick_w, g.quick_h,
+                  qhov ? 0.36f : 0.19f, qhov ? 0.43f : 0.23f, qhov ? 0.30f : 0.17f, 0.96f);
+        draw_vgui_bevel(qx, g.quick_y, g.quick_w, g.quick_h, false);
+        const f32 qts = 0.72f * ui_s;
+        const f32 qtw = measure_text(kQuickLabels[static_cast<std::size_t>(q)], qts);
+        draw_text(snap_px(qx + (g.quick_w - qtw) * 0.5f),
+                  snap_px(g.quick_y + (g.quick_h - line_height(qts)) * 0.5f),
+                  qts, kQuickLabels[static_cast<std::size_t>(q)],
+                  qhov ? kAccR : 0.88f, qhov ? kAccG : 0.90f, qhov ? kAccB : 0.84f, 1.0f);
+    }
 }
 
 void HudRenderer::draw_cs_team_menu_vgui(const HudStatusState& state, f32 ui_s) {
@@ -771,7 +929,7 @@ void HudRenderer::draw_cs_team_menu_vgui(const HudStatusState& state, f32 ui_s) 
                            win_w - 40.0f * ui_s, 36.0f * ui_s, ui_s, kTeams[i], sel, false);
     }
     draw_text(wx + 20.0f * ui_s, wy + win_h - 28.0f * ui_s, 0.74f * ui_s,
-              "Press 1, 2, 5, 6 or Enter  |  M / Esc to cancel",
+              "Click or Press 1, 2, 5, 6 / Enter  |  M / Esc to cancel",
               th.text_muted.r, th.text_muted.g, th.text_muted.b, 0.95f);
 }
 

@@ -343,6 +343,7 @@ private:
     CsRoundStepEvent last_event_{};
     int ct_loss_streak_ = 0;
     int t_loss_streak_ = 0;
+    u8 last_winning_team_ = 0; // 1=T, 2=CT
 };
 
 } // namespace gsr::world

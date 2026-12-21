@@ -310,52 +310,112 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 st.team_menu_open = team_menu_open_;
                 st.team_menu_selected = team_menu_selected_;
                 if (buy_menu_open_) {
+                    struct CsWeaponSpecMeta {
+                        const char* cls;
+                        const char* origin;
+                        const char* caliber;
+                        const char* weight;
+                    };
+                    static constexpr std::array<CsWeaponSpecMeta, 25> kCsSpecs = {{
+                        {"weapon_glock18", "Austria", "9mm Parabellum", "0.9 kg"},
+                        {"weapon_usp", "Germany", ".45 ACP", "1.0 kg"},
+                        {"weapon_p228", "Switzerland / Germany", ".357 SIG", "1.03 kg"},
+                        {"weapon_deagle", "Israel", ".50 Action Express", "1.8 kg"},
+                        {"weapon_fiveseven", "Belgium", "5.7x28mm", "0.74 kg"},
+                        {"weapon_elite", "Italy", "9mm Parabellum", "2.1 kg"},
+                        {"weapon_m3", "Italy", "12 Gauge", "3.5 kg"},
+                        {"weapon_xm1014", "Italy", "12 Gauge", "4.0 kg"},
+                        {"weapon_mac10", "United States", ".45 ACP", "3.82 kg"},
+                        {"weapon_tmp", "Austria", "9mm Parabellum", "1.3 kg"},
+                        {"weapon_mp5navy", "Germany", "9mm Parabellum", "3.42 kg"},
+                        {"weapon_ump45", "Germany", ".45 ACP", "2.27 kg"},
+                        {"weapon_p90", "Belgium", "5.7x28mm", "3.0 kg"},
+                        {"weapon_galil", "Israel", "5.56mm NATO", "4.35 kg"},
+                        {"weapon_famas", "France", "5.56mm NATO", "3.61 kg"},
+                        {"weapon_ak47", "Russia", "7.62x39mm", "4.79 kg"},
+                        {"weapon_m4a1", "United States", "5.56mm NATO", "3.22 kg"},
+                        {"weapon_sg552", "Switzerland", "5.56mm NATO", "3.1 kg"},
+                        {"weapon_aug", "Austria", "5.56mm NATO", "4.09 kg"},
+                        {"weapon_scout", "Austria", "7.62mm NATO", "3.3 kg"},
+                        {"weapon_awp", "United Kingdom", ".338 Lapua Magnum", "6.0 kg"},
+                        {"weapon_g3sg1", "Germany", "7.62mm NATO", "4.41 kg"},
+                        {"weapon_sg550", "Switzerland", "5.56mm NATO", "7.02 kg"},
+                        {"weapon_m249", "Belgium", "5.56mm Parabellum", "6.0 kg"},
+                        {"weapon_shield", "Germany / USA", "Ballistic Composite", "7.5 kg"}
+                    }};
+                    const int cash = mod_arsenal_.money();
                     st.buy_menu_open = true;
+                    st.buy_menu_category = buy_menu_category_;
                     st.buy_menu_selected = buy_menu_selected_;
-                    const std::string team_tag = (cs_player_team_ == 1) ? "TERRORIST" : "COUNTER-TERRORIST";
+                    st.buy_menu_quick_hover = buy_menu_quick_hover_;
+                    const std::string team_tag = (cs_player_team_ == 1) ? "Terrorist" : "Counter-Terrorist";
                     if (buy_menu_category_ == 0) {
-                        st.buy_menu_title = "BUY MENU  ($" + std::to_string(mod_arsenal_.money()) + " - " + team_tag + ")";
+                        st.buy_menu_title = "Buy Item — " + team_tag;
                         st.buy_menu_items = {
-                            "1. PISTOLS",
-                            "2. SHOTGUNS",
-                            "3. SMG",
-                            "4. RIFLES",
-                            "5. MACHINE GUNS",
-                            "6. PRIMARY AMMO  ($60)",
-                            "7. SECONDARY AMMO  ($60)",
-                            "8. EQUIPMENT",
-                            "0. EXIT"
+                            "1. Handguns (Secondary)",
+                            "2. Shotguns (Primary)",
+                            "3. Sub-Machine Guns (Primary)",
+                            "4. Rifles (Primary)",
+                            "5. Machine Guns (Primary)",
+                            "6. Primary Weapon Ammo ($60)",
+                            "7. Secondary Weapon Ammo ($60)",
+                            "8. Equipment",
+                            "0. Cancel"
                         };
-                        st.buy_preview_name = "SELECT CATEGORY";
-                        st.buy_preview_price = "$" + std::to_string(mod_arsenal_.money()) + " AVAILABLE";
-                        st.buy_preview_clip = "PRESS 1-8 TO BUY";
-                        hud_.set_has_preview_texture(false);
+                        st.buy_menu_affordable = {true, true, true, true, true, cash >= 60, cash >= 60, true, true};
+                        static constexpr std::array<const char*, 9> kCatPreview = {
+                            "Handguns — Pistols & Sidearms",
+                            "Shotguns — Close-Quarters 12-Gauge",
+                            "Sub-Machine Guns — High Mobility",
+                            "Assault & Sniper Rifles",
+                            "FN M249 Para Light Machine Gun",
+                            "Refill Primary Weapon Reserve ($60)",
+                            "Refill Pistol Reserve ($60)",
+                            "Armor, Grenades, Defuse Kit & NVG",
+                            "Close Buy Menu"
+                        };
+                        const int csel = std::clamp(buy_menu_selected_, 0, 8);
+                        st.buy_preview_name = kCatPreview[static_cast<std::size_t>(csel)];
+                        st.buy_preview_price = "$" + std::to_string(cash) + " Available";
+                        st.buy_preview_special = "Click with Mouse or press 1-8";
+                        clear_buy_preview_texture();
                     } else if (buy_menu_category_ == 8) {
-                        st.buy_menu_title = "EQUIPMENT  ($" + std::to_string(mod_arsenal_.money()) + ")";
-                        st.buy_menu_items = {
-                            "1. KEVLAR VEST  ($650)",
-                            "2. KEVLAR + HELMET  ($1000)",
-                            "3. FLASHBANG  ($200)",
-                            "4. HE GRENADE  ($300)",
-                            "5. SMOKE GRENADE  ($300)"
+                        struct EqEntry { const char* label; int cost; const char* tga; const char* desc; };
+                        const int helm_cost = (hud_suit_ >= 100 && !cs_has_helmet_) ? 350 : 1000;
+                        std::vector<EqEntry> eqs = {
+                            {"1. Kevlar Vest", 650, "kevlar", "Protects torso & stomach against gunfire"},
+                            {"2. Kevlar + Helmet", helm_cost, "kevlar_helmet", "Full body & ballistic head protection"},
+                            {"3. Flashbang", 200, "flashbang", "Temporarily blinds & deafens nearby players"},
+                            {"4. HE Grenade", 300, "hegrenade", "High-explosive fragmentation grenade"},
+                            {"5. Smoke Grenade", 300, "smokegrenade", "Deploys vision-blocking tactical smoke screen"}
                         };
                         if (cs_player_team_ == 2) {
-                            st.buy_menu_items.push_back("6. DEFUSAL KIT  ($200)");
-                            st.buy_menu_items.push_back("7. TACTICAL SHIELD  ($2200)");
-                            st.buy_menu_items.push_back("8. NIGHTVISION GOGGLES  ($1250)");
+                            eqs.push_back({"6. Defusal Kit", 200, "defuser", "Halves C4 bomb defusal time from 10s to 5s"});
+                            eqs.push_back({"7. Tactical Shield", 2200, "shield", "Ballistic riot shield paired with sidearm"});
+                            eqs.push_back({"8. NightVision Goggles", 1250, "nvgs", "Press N to toggle low-light amplification"});
                         } else {
-                            st.buy_menu_items.push_back("6. NIGHTVISION GOGGLES  ($1250)");
+                            eqs.push_back({"6. NightVision Goggles", 1250, "nvgs", "Press N to toggle low-light amplification"});
                         }
-                        st.buy_menu_items.push_back("0. BACK");
-                        const int eq_count = (cs_player_team_ == 2) ? 8 : 6;
-                        st.buy_preview_name = (buy_menu_selected_ >= 0 && buy_menu_selected_ < eq_count)
-                            ? st.buy_menu_items[static_cast<std::size_t>(buy_menu_selected_)]
-                            : "BACK TO CATEGORIES";
-                        st.buy_preview_price = "$" + std::to_string(mod_arsenal_.money()) + " AVAILABLE";
-                        hud_.set_has_preview_texture(false);
+                        st.buy_menu_title = "Buy Equipment — " + team_tag;
+                        for (const auto& e : eqs) {
+                            st.buy_menu_items.push_back(std::string(e.label) + " ($" + std::to_string(e.cost) + ")");
+                            st.buy_menu_affordable.push_back(cash >= e.cost);
+                        }
+                        st.buy_menu_items.push_back("0. Back");
+                        st.buy_menu_affordable.push_back(true);
+                        if (buy_menu_selected_ >= 0 && static_cast<std::size_t>(buy_menu_selected_) < eqs.size()) {
+                            const auto& e = eqs[static_cast<std::size_t>(buy_menu_selected_)];
+                            st.buy_preview_name = std::string(e.label).substr(3);
+                            st.buy_preview_price = "$" + std::to_string(e.cost);
+                            st.buy_preview_special = e.desc;
+                            update_buy_preview_texture(e.tga);
+                        } else {
+                            st.buy_preview_name = "Return to Categories";
+                            clear_buy_preview_texture();
+                        }
                     } else {
-                        static constexpr const char* kCatNames[] = {"", "PISTOLS", "SHOTGUNS", "SMG", "RIFLES", "MACHINE GUNS"};
-                        st.buy_menu_title = std::string(kCatNames[buy_menu_category_]) + "  ($" + std::to_string(mod_arsenal_.money()) + ")";
+                        static constexpr const char* kCatNames[] = {"", "Buy Handgun", "Buy Shotgun", "Buy Sub-Machine Gun", "Buy Rifle", "Buy Machine Gun"};
+                        st.buy_menu_title = std::string(kCatNames[buy_menu_category_]) + " — " + team_tag;
                         const auto bcat = mod_arsenal_.buy_catalog(cs_player_team_);
                         std::vector<const world::DynamicWeaponDef*> filtered;
                         for (const auto* d : bcat) {
@@ -364,20 +424,37 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                         for (std::size_t i = 0; i < filtered.size(); ++i) {
                             st.buy_menu_items.push_back(
                                 std::to_string(i + 1) + ". " + filtered[i]->display_name +
-                                "  ($" + std::to_string(filtered[i]->price) + ")"
+                                " ($" + std::to_string(filtered[i]->price) + ")"
                             );
+                            st.buy_menu_affordable.push_back(cash >= filtered[i]->price);
                         }
-                        st.buy_menu_items.push_back("0. BACK");
+                        st.buy_menu_items.push_back("0. Back");
+                        st.buy_menu_affordable.push_back(true);
                         if (buy_menu_selected_ >= 0 && static_cast<std::size_t>(buy_menu_selected_) < filtered.size()) {
                             const auto* sel = filtered[static_cast<std::size_t>(buy_menu_selected_)];
                             st.buy_preview_name = sel->display_name;
                             st.buy_preview_price = "$" + std::to_string(sel->price);
-                            st.buy_preview_clip = std::to_string(sel->clip_size) + " / " + std::to_string(sel->max_reserve);
-                            st.buy_preview_caliber = std::to_string(static_cast<int>(sel->damage)) + " DMG";
-                            st.buy_preview_origin = (sel->alt_mode == world::WeaponAltMode::SilencerToggle ? "SUPPRESSOR" : (sel->alt_mode == world::WeaponAltMode::BurstToggle ? "3-ROUND BURST" : ((sel->alt_mode == world::WeaponAltMode::SingleZoom || sel->alt_mode == world::WeaponAltMode::DualZoom) ? "OPTICAL SCOPE" : "STANDARD")));
+                            st.buy_preview_clip = std::to_string(sel->clip_size) + " / " + std::to_string(sel->max_reserve) + " rounds";
+                            const int rpm = (sel->fire_interval > 0.01f) ? static_cast<int>(std::round(60.0f / sel->fire_interval)) : 600;
+                            st.buy_preview_rof = std::to_string(rpm) + " rpm";
+                            st.buy_preview_origin = "Military Issue";
+                            st.buy_preview_caliber = std::to_string(static_cast<int>(sel->damage)) + " base dmg";
+                            st.buy_preview_weight = "3.2 kg";
+                            for (const auto& m : kCsSpecs) {
+                                if (sel->classname == m.cls) {
+                                    st.buy_preview_origin = m.origin;
+                                    st.buy_preview_caliber = m.caliber;
+                                    st.buy_preview_weight = m.weight;
+                                    break;
+                                }
+                            }
+                            st.buy_preview_special = (sel->alt_mode == world::WeaponAltMode::SilencerToggle) ? "Detachable Silencer (RMB)"
+                                : ((sel->alt_mode == world::WeaponAltMode::BurstToggle) ? "3-Round Burst Mode (RMB)"
+                                : ((sel->alt_mode == world::WeaponAltMode::SingleZoom || sel->alt_mode == world::WeaponAltMode::DualZoom) ? "Optical Scope Zoom (RMB)" : "Semi / Full-Auto"));
                             update_buy_preview_texture(sel->classname);
                         } else {
-                            hud_.set_has_preview_texture(false);
+                            st.buy_preview_name = "Return to Categories";
+                            clear_buy_preview_texture();
                         }
                     }
                 }

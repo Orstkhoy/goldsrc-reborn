@@ -231,7 +231,7 @@ void CsMatchSystem::load_from_bsp_entities(
                 vol.center_g = vec_scale(vec_add(mins, maxs), 0.5f);
                 buy_zones_.push_back(std::move(vol));
             }
-        } else if (cls == "hostage_entity") {
+        } else if (cls == "hostage_entity" || cls == "monster_scientist") {
             Vec3 org{};
             if (parse_vec3(get_kv_str(ent.kv, "origin"), org)) {
                 CsHostage h{};
@@ -245,8 +245,11 @@ void CsMatchSystem::load_from_bsp_entities(
                 h.following_player = false;
                 h.following_bot_id = -1;
                 h.anim_phase = 0.0f;
+                h.body = get_kv_int(ent.kv, "body", (h.id - 1) % 4);
+                h.skin = get_kv_int(ent.kv, "skin", (h.id - 1) % 4);
                 const std::string mdl = get_kv_str(ent.kv, "model");
-                h.model_path = (!mdl.empty() && mdl[0] != '*') ? mdl : std::string("models/hostage.mdl");
+                const char* default_mdl = (cls == "monster_scientist") ? "models/scientist.mdl" : "models/hostage.mdl";
+                h.model_path = (!mdl.empty() && mdl[0] != '*') ? mdl : std::string(default_mdl);
                 {
                     std::string low_m = h.model_path;
                     for (char& c : low_m) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -604,9 +607,22 @@ bool CsMatchSystem::try_use_hostage(Vec3 player_pos_g, u8 player_team, CsMatchEv
     }
 
     auto& h = hostages_[static_cast<std::size_t>(best_idx)];
-    h.following_player = !h.following_player;
-    if (h.following_player) {
-        h.following_bot_id = -1;
+    if (h.following_player && h.state == CsHostageState::Cowering) {
+        h.fear = std::min(h.fear, 0.25f);
+        h.fear_quiet_timer = 1.6f;
+        h.crouching = false;
+        h.state = CsHostageState::Following;
+    } else {
+        h.following_player = !h.following_player;
+        if (h.following_player) {
+            h.following_bot_id = -1;
+            h.fear = std::min(h.fear, 0.25f);
+            h.fear_quiet_timer = 1.6f;
+            h.crouching = false;
+            h.state = CsHostageState::Following;
+        } else {
+            h.state = (h.fear >= 0.72f) ? CsHostageState::Cowering : CsHostageState::Idle;
+        }
     }
     const char* snd = kHostageSounds[next_rand() % kHostageSounds.size()];
     push_sound(out_events, snd, h.origin_g, 0.9f, true);
@@ -632,8 +648,42 @@ void CsMatchSystem::step_hostages(
     bool rescued_any_this_tick = false;
 
     for (auto& h : hostages_) {
-        if (!h.alive || h.rescued || h.is_chicken) {
+        if (!h.alive) {
+            h.state = CsHostageState::Dead;
+            h.moving = false;
             continue;
+        }
+        if (h.rescued || h.is_chicken) {
+            continue;
+        }
+
+        // Normalize floor-authored vs Hull-1 center-authored BSP hostage origins once on first valid collision tick (#95)
+        if (!h.origin_normalized && col.valid()) {
+            h.origin_normalized = true;
+            const auto test_tr = col.trace_hull(h.origin_g, h.origin_g, 1u);
+            if (test_tr.start_solid || test_tr.all_solid) {
+                const Vec3 lifted{h.origin_g.x, h.origin_g.y, h.origin_g.z + 38.0f};
+                const auto fl_tr = col.trace_hull(lifted, {lifted.x, lifted.y, lifted.z - 64.0f}, 1u);
+                if (!fl_tr.start_solid && !fl_tr.all_solid) {
+                    h.origin_g = fl_tr.end_pos;
+                    h.home_origin_g = h.origin_g;
+                }
+            } else {
+                const auto fl_tr = col.trace_hull(h.origin_g, {h.origin_g.x, h.origin_g.y, h.origin_g.z - 72.0f}, 1u);
+                if (!fl_tr.start_solid && !fl_tr.all_solid && fl_tr.fraction < 1.0f) {
+                    h.origin_g = fl_tr.end_pos;
+                    h.home_origin_g = h.origin_g;
+                }
+            }
+            h.player_move_synced = false;
+        }
+
+        h.fear_quiet_timer += safe_dt;
+        if (h.fear > 0.0f && h.fear_quiet_timer >= 1.30f) {
+            h.fear = std::max(0.0f, h.fear - 0.16f * safe_dt);
+        }
+        if (h.door_use_cooldown > 0.0f) {
+            h.door_use_cooldown = std::max(0.0f, h.door_use_cooldown - safe_dt);
         }
 
         bool has_target = false;
@@ -659,31 +709,51 @@ void CsMatchSystem::step_hostages(
             }
         }
 
-        if (has_target) {
-            step_hostage_navigation(h, target_g, col, safe_dt);
+        if (h.fear >= 0.72f) {
+            h.state = CsHostageState::Cowering;
+            h.crouching = true;
+            h.moving = false;
+            const Vec3 away = math::sub(h.origin_g, h.threat_pos_g);
+            if (std::abs(away.x) + std::abs(away.y) > 1.0f) {
+                h.yaw_rad = std::atan2(away.y, away.x);
+            }
+            h.anim_phase = std::fmod(h.anim_phase + safe_dt * 0.85f, 1000.0f);
+            if (col.valid()) {
+                step_hostage_navigation(h, h.origin_g, col, safe_dt, out_events);
+            }
+        } else if (has_target) {
+            h.state = (h.fear >= 0.38f) ? CsHostageState::Hesitant : CsHostageState::Following;
+            step_hostage_navigation(h, target_g, col, safe_dt, out_events);
         } else {
+            h.state = CsHostageState::Idle;
+            h.crouching = false;
+            h.moving = false;
             h.nav_path.clear();
             h.nav_path_idx = 0u;
             h.anim_phase = std::fmod(h.anim_phase + safe_dt, 1000.0f);
             if (col.valid()) {
-                Vec3 h_vel{0.0f, 0.0f, h.vel_z};
-                move_actor_with_collision(h.origin_g, h_vel, {0.0f, 0.0f, 0.0f}, 0.0f, col, safe_dt);
-                h.vel_z = h_vel.z;
+                step_hostage_navigation(h, h.origin_g, col, safe_dt, out_events);
             }
         }
 
         if (is_in_rescue_zone(h.origin_g)) {
             h.rescued = true;
+            h.state = CsHostageState::Rescued;
+            h.moving = false;
             h.following_player = false;
             h.following_bot_id = -1;
             rescued_any_this_tick = true;
             out_events.hostage_rescued_count += 1;
-            out_events.hostage_rescued_reward += 1000;
             if (player_team == kCsTeamCT) {
-                out_events.cash_delta += 1000;
+                out_events.hostage_rescued_reward += 1000;
                 out_events.hud_messages.push_back("Hostage has been rescued! +$1000");
             } else {
                 out_events.hud_messages.push_back("Hostage has been rescued!");
+            }
+            for (auto& b : bots_) {
+                if (b.alive && b.team == kCsTeamCT) {
+                    b.money = std::min(16000, b.money + 1000);
+                }
             }
             push_sound(out_events, "radio/rescued.wav", h.origin_g, 1.0f, false);
         }
@@ -716,6 +786,11 @@ bool CsMatchSystem::damage_hostage(i32 hostage_idx, f32 dmg, CsMatchEvents& out_
     }
 
     h.health -= dmg;
+    if (!h.is_chicken) {
+        h.fear = std::min(1.0f, h.fear + 0.85f);
+        h.fear_quiet_timer = 0.0f;
+        h.threat_pos_g = h.origin_g;
+    }
     const char* pain_snd = kHostageSounds[next_rand() % kHostageSounds.size()];
     push_sound(out_events, pain_snd, h.origin_g, 0.9f, true);
 
@@ -951,6 +1026,7 @@ void CsMatchSystem::step_grenades(
         if (g.kind == CsGrenade::Kind::HE) {
             push_sound(out_events, "weapons/explode3.wav", g.pos_g, 1.0f, true);
             out_events.he_explosion_positions_g.push_back(g.pos_g);
+            notify_hostages_threat(g.pos_g, 480.0f, 0.82f, &col);
             emit_ai_sound(&col, ai::SoundEvent{
                 g.pos_g, g.owner_bot_id >= 0 ? g.owner_bot_id : 0, g.owner_team,
                 ai::SoundKind::Explosion, 1400.0f, ai_sim_time_s_
@@ -1059,6 +1135,7 @@ void CsMatchSystem::step_grenades(
 
             it = grenades_.erase(it);
         } else if (g.kind == CsGrenade::Kind::Flashbang) {
+            notify_hostages_threat(g.pos_g, 420.0f, 0.65f, &col);
             push_sound(out_events, "weapons/flashbang-1.wav", g.pos_g, 1.0f, true);
             out_events.flash_explosion_positions_g.push_back(g.pos_g);
 

@@ -543,7 +543,7 @@ void WorldSimulation::step(
             }
         }
         if ((ent.kind == BrushEntityKind::Door || ent.kind == BrushEntityKind::DoorRotating) &&
-            ent.state == MoverState::Closed && !train_boxes.empty()) {
+            ent.parent_mover_id < 0 && ent.state == MoverState::Closed && !train_boxes.empty()) {
             const Vec3 tr_pad_min{emin.x - 160.0f, emin.y - 160.0f, emin.z - 32.0f};
             const Vec3 tr_pad_max{emax.x + 160.0f, emax.y + 160.0f, emax.z + 32.0f};
             for (const auto& [tmin, tmax] : train_boxes) {
@@ -715,7 +715,14 @@ void WorldSimulation::step(
         const f32 dx = player_origin_goldsrc.x - pk.origin_goldsrc.x;
         const f32 dy = player_origin_goldsrc.y - pk.origin_goldsrc.y;
         const f32 dz = player_origin_goldsrc.z - pk.origin_goldsrc.z;
-        if (dx * dx + dy * dy + dz * dz <= 48.0f * 48.0f) {
+        const f32 reach = (pk.kind == PickupKind::Suit) ? 38.0f : 48.0f;
+        bool pickup_blocked = false;
+        if (pk.kind == PickupKind::Suit && collision != nullptr && collision->valid()) {
+            const Vec3 suit_probe{pk.origin_goldsrc.x, pk.origin_goldsrc.y, pk.origin_goldsrc.z + 24.0f};
+            const auto los_tr = collision->trace_hull(player_origin_goldsrc, suit_probe, 0u);
+            pickup_blocked = (los_tr.fraction < 0.92f && !los_tr.start_solid);
+        }
+        if (!pickup_blocked && (dx * dx + dy * dy + dz * dz <= reach * reach)) {
             // Single-player Campaign & Hazard Course (!is_deathmatch_) consume pickups permanently!
             pk.respawn_timer = (!is_deathmatch_ || pk.kind == PickupKind::LongJump || pk.kind == PickupKind::Suit)
                 ? 1e9f
@@ -733,17 +740,20 @@ void WorldSimulation::step(
             }
             pickup_events_.push_back({pk.kind, pk.weapon, pk.amount});
             sound_events_.push_back({
-                (pk.kind == PickupKind::Health || pk.kind == PickupKind::Battery)
-                    ? "items/smallmedkit1.wav"
-                    : "items/gunpickup2.wav",
+                (pk.kind == PickupKind::Suit)
+                    ? "fvox/bell.wav"
+                    : ((pk.kind == PickupKind::Health || pk.kind == PickupKind::Battery)
+                           ? "items/smallmedkit1.wav"
+                           : "items/gunpickup2.wav"),
                 physics::BspCollisionWorld::goldsrc_to_yup(pk.origin_goldsrc),
-                0.85f,
+                (pk.kind == PickupKind::Suit) ? 0.95f : 0.85f,
                 1.0f,
                 false
             });
             if (pk.kind == PickupKind::Suit) {
                 player_has_suit_ = true;
                 global_states_["suit_equipped"] = 1;
+                sentence_events_.push_back({"HEV_AAx", physics::BspCollisionWorld::goldsrc_to_yup(pk.origin_goldsrc), 0.95f, false});
             }
             if (!pk.target.empty()) {
                 fire_target(pk.target);
@@ -1101,18 +1111,23 @@ void WorldSimulation::step(
 
     // Issue #64: Carry buttons attached to moving elevators/platforms with their parent mover.
     for (auto& btn : entities_) {
-        if (btn.killed || btn.parent_mover_id <= 0) continue;
+        if (btn.killed || btn.parent_mover_id < 0) continue;
         for (const auto& mover : entities_) {
             if (mover.id != btn.parent_mover_id || mover.killed) continue;
             if (std::abs(mover.frame_delta.x) > 1e-5f ||
                 std::abs(mover.frame_delta.y) > 1e-5f ||
-                std::abs(mover.frame_delta.z) > 1e-5f) {
+                std::abs(mover.frame_delta.z) > 1e-5f ||
+                std::abs(mover.frame_yaw_delta) > 1e-6f) {
                 btn.offset_g.x += mover.frame_delta.x;
                 btn.offset_g.y += mover.frame_delta.y;
                 btn.offset_g.z += mover.frame_delta.z;
                 btn.frame_delta.x += mover.frame_delta.x;
                 btn.frame_delta.y += mover.frame_delta.y;
                 btn.frame_delta.z += mover.frame_delta.z;
+                if (mover.kind == BrushEntityKind::TrackTrain && btn.kind != BrushEntityKind::DoorRotating) {
+                    btn.cur_yaw_radians = mover.cur_yaw_radians;
+                    btn.frame_yaw_delta = mover.frame_yaw_delta;
+                }
                 emit_dirty_slice(btn);
             }
             break;

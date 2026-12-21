@@ -169,5 +169,7 @@ struct CsRadioMenuItem {
 
 void draw_cs_class_menu_vgui(HudRenderer& hud, u8 player_team, int selected_index);
 void draw_cs_radio_menu_vgui(HudRenderer& hud, int radio_page, int selected_index);
+[[nodiscard]] int hit_test_cs_class_menu(f32 screen_w, f32 screen_h, f32 mx, f32 my) noexcept;
+[[nodiscard]] int hit_test_cs_radio_menu(f32 screen_w, f32 screen_h, int radio_page, f32 mx, f32 my) noexcept;
 
 } // namespace gsr::ui

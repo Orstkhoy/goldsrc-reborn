@@ -142,12 +142,16 @@ bool Engine::switch_last_weapon() {
 void Engine::reset_cs_round_spawn(bool reset_loadout) {
     Vec3 spawn_eye = world_info_.spawn_position;
     f32 spawn_yaw = world_info_.spawn_yaw_radians;
+    std::size_t used_ct_slot = 0u;
+    std::size_t used_t_slot = 0u;
     if (cs_player_team_ == 2u && !ct_spawns_.empty()) {
-        const auto& sp = ct_spawns_[ct_spawn_cursor_++ % ct_spawns_.size()];
+        used_ct_slot = ct_spawn_cursor_++ % ct_spawns_.size();
+        const auto& sp = ct_spawns_[used_ct_slot];
         spawn_eye = sp.eye_yup;
         spawn_yaw = sp.yaw_rad;
     } else if (cs_player_team_ == 1u && !t_spawns_.empty()) {
-        const auto& sp = t_spawns_[t_spawn_cursor_++ % t_spawns_.size()];
+        used_t_slot = t_spawn_cursor_++ % t_spawns_.size();
+        const auto& sp = t_spawns_[used_t_slot];
         spawn_eye = sp.eye_yup;
         spawn_yaw = sp.yaw_rad;
     }
@@ -229,8 +233,19 @@ void Engine::reset_cs_round_spawn(bool reset_loadout) {
         local_kill_streak_ = 0;
     }
     const auto& last_rev = cs_round_.last_event();
-    const u8 win_team = last_rev.round_ended ? (last_rev.ct_won ? world::kCsTeamCT : world::kCsTeamT) : world::kCsTeamNone;
-    cs_match_.reset_bots_for_new_round(reset_loadout, static_cast<int>(console_.get_float("mp_startmoney", 800.0f)), win_team, cs_round_.t_loss_streak(), cs_round_.ct_loss_streak());
+    const u8 win_team = (!reset_loadout && (last_rev.round_ended || last_rev.new_round_started) &&
+                         (cs_round_.state().ct_score + cs_round_.state().t_score) > 0)
+        ? (last_rev.ct_won ? world::kCsTeamCT : world::kCsTeamT)
+        : world::kCsTeamNone;
+    cs_match_.reset_bots_for_new_round(
+        reset_loadout,
+        static_cast<int>(console_.get_float("mp_startmoney", 800.0f)),
+        win_team,
+        cs_round_.t_loss_streak(),
+        cs_round_.ct_loss_streak(),
+        used_ct_slot,
+        used_t_slot
+    );
 }
 
 
@@ -363,8 +378,12 @@ void Engine::apply_cs_match_events(const world::CsMatchEvents& ev) {
         }
     }
     for (const auto& imp : ev.bullet_impacts) {
-        spawn_bullet_decal(imp.pos_g, imp.normal_g);
-        spawn_impact_sparks(imp.pos_g, imp.normal_g, imp.is_wallbang ? 4 : 6);
+        if (imp.is_flesh) {
+            spawn_blood_fx(imp.pos_g, imp.shot_dir_g, imp.is_headshot, false);
+        } else {
+            spawn_bullet_decal(imp.pos_g, imp.normal_g);
+            spawn_impact_sparks(imp.pos_g, imp.normal_g, imp.is_wallbang ? 4 : 6);
+        }
         if (imp.hit_entity_id >= 0 && imp.damage > 0.0f) {
             (void)world_sim_.damage_entity(imp.hit_entity_id, imp.damage);
         }
@@ -732,8 +751,8 @@ void Engine::step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc) {
         bool dead = false;
         if (hit_npc >= 0 && npc_frac <= tr.fraction) {
             if (pr.kind == world::ProjectileKind::CrossbowBolt) {
-                (void)world_sim_.damage_npc(hit_npc, pr.damage);
-                spawn_impact_sparks(npc_hit_pos, {0.0f, 0.0f, 1.0f}, 6);
+                const bool bolt_kill = world_sim_.damage_npc(hit_npc, pr.damage);
+                spawn_blood_fx(npc_hit_pos, pr.vel_g, false, bolt_kill);
                 play_sound_auto({"weapons/xbow_hitbod1.wav", physics::BspCollisionWorld::goldsrc_to_yup(npc_hit_pos), true, 0.85f, 1.0f});
                 dead = true;
             } else if (pr.kind == world::ProjectileKind::HandGrenade ||

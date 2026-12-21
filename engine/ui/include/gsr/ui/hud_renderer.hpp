@@ -227,16 +227,22 @@ struct HudStatusState {
     int hostages_remaining = 0;
     int hostages_rescued = 0;
 
-    // Categorized Buy Menu (B + 1..8)
+    // Categorized CS 1.6 VGUI Buy Menu (B + Mouse / 1..8)
     bool buy_menu_open = false;
+    int buy_menu_category = 0;
     std::string buy_menu_title;
     std::vector<std::string> buy_menu_items;
+    std::vector<bool> buy_menu_affordable;
     int buy_menu_selected = 0;
+    int buy_menu_quick_hover = -1; // 0=AutoBuy, 1=ReBuy, 2=PriAmmo, 3=SecAmmo
     std::string buy_preview_name;
     std::string buy_preview_price;
     std::string buy_preview_clip;
     std::string buy_preview_caliber;
     std::string buy_preview_origin;
+    std::string buy_preview_rof;
+    std::string buy_preview_weight;
+    std::string buy_preview_special;
 
     // CS 1.6 Team Select Menu (M), Class Select, Radio (Z/X/C) & Crosshair/FastSwitch CVars
     bool team_menu_open = false;
@@ -437,6 +443,9 @@ public:
     void draw_goldsrc_hud(const HudStatusState& state);
     void draw_main_menu(const MainMenuState& menu);
     [[nodiscard]] int hit_test_main_menu(const MainMenuState& menu, f32 mouse_x, f32 mouse_y) const noexcept;
+    // CS 1.6 Buy/Team modal hit-testing: returns 0..N-1 for rows, 100..103 for quick-buy footer buttons, -1 if none.
+    [[nodiscard]] int hit_test_cs_buy_menu(const HudStatusState& state, f32 mouse_x, f32 mouse_y) const noexcept;
+    [[nodiscard]] int hit_test_cs_team_menu(const HudStatusState& state, f32 mouse_x, f32 mouse_y) const noexcept;
     void draw_launcher(const LauncherState& state);
     [[nodiscard]] LauncherHit hit_test_launcher(const LauncherState& state, f32 mouse_x, f32 mouse_y) const;
     void draw_console_overlay(

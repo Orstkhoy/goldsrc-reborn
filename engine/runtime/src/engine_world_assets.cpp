@@ -221,9 +221,20 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
                             }
                         }
                         if (!matched_script) {
+                            auto strip_underscores = [](std::string_view s) {
+                                std::string r;
+                                r.reserve(s.size());
+                                for (char c : s) {
+                                    if (c != '_' && c != '-') r.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+                                }
+                                return r;
+                            };
+                            const std::string want_norm = strip_underscores(want);
                             for (u32 si = 0; si < static_cast<u32>(inst.model.sequences.size()); ++si) {
                                 if (!inst.model.sequences[si].has_anim_data) continue;
-                                if (formats::to_lower_ascii(inst.model.sequences[si].name).find(want) != std::string::npos) {
+                                const std::string cand_norm = strip_underscores(inst.model.sequences[si].name);
+                                if (!want_norm.empty() &&
+                                    (cand_norm.find(want_norm) != std::string::npos || want_norm.find(cand_norm) != std::string::npos)) {
                                     seq_idx = si;
                                     matched_script = true;
                                     break;

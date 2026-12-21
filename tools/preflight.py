@@ -125,6 +125,40 @@ def to_cargo_semver(ver: str) -> str:
     return ver
 
 
+
+MAX_SOURCE_LINES = 1350
+LINE_GATE_EXTS = {
+    ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx",
+    ".m", ".mm", ".rs", ".kt", ".java",
+}
+
+
+def check_max_file_lines(limit: int = MAX_SOURCE_LINES) -> tuple[bool, str]:
+    over: list[str] = []
+    scanned = 0
+    for base_name in ("engine", "platform", "tools"):
+        base = REPO_ROOT / base_name
+        if not base.exists():
+            continue
+        for path in sorted(base.rglob("*")):
+            if not path.is_file() or path.suffix.lower() not in LINE_GATE_EXTS:
+                continue
+            rel = path.relative_to(REPO_ROOT)
+            parts = rel.parts
+            if any(p in ("target", "build", ".gradle", "third_party") for p in parts):
+                continue
+            scanned += 1
+            try:
+                count = sum(1 for _ in path.open("r", encoding="utf-8", errors="replace"))
+            except OSError:
+                continue
+            if count > limit:
+                over.append(f"  {rel.as_posix()}: {count} lines (limit {limit})")
+    if over:
+        return False, f"Source file(s) exceed {limit}-line limit:\n" + "\n".join(over)
+    return True, f"All {scanned} source files in engine/, platform/, and tools/ are <= {limit} lines."
+
+
 def check_version_parity() -> tuple[bool, str]:
     cmake_txt = (REPO_ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
     m = re.search(r"project\(\s*goldsrc_reborn\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)", cmake_txt)
@@ -226,6 +260,7 @@ def main() -> int:
         ("RHI Symbol Isolation", check_rhi_isolation),
         ("Proprietary Asset Hygiene", check_proprietary_assets),
         ("Version Lockstep", check_version_parity),
+        ("Source File Line Cap (<= 1350)", check_max_file_lines),
     ]
     if not args.ci and not args.skip_cargo:
         gates.append(("Rust Launcher Check", lambda: check_rust_launcher(args.clippy)))

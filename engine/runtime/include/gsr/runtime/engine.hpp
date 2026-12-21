@@ -379,6 +379,11 @@ public:
     void refresh_mod_from_assets();
     void toggle_buy_menu() noexcept;
     [[nodiscard]] bool is_buy_menu_open() const noexcept { return buy_menu_open_; }
+    [[nodiscard]] bool is_gameplay_overlay_open() const noexcept {
+        return buy_menu_open_ || team_menu_open_ || class_menu_open_ || (radio_menu_page_ > 0) || chat_input_open_;
+    }
+    bool handle_cs_overlay_mouse_move(f32 mx, f32 my) noexcept;
+    bool handle_cs_overlay_click(f32 mx, f32 my);
     void buy_menu_move(int delta) noexcept;
     bool buy_menu_confirm();
     void buy_menu_close() noexcept { buy_menu_open_ = false; }
@@ -448,6 +453,7 @@ private:
     void register_default_cvars_and_commands();
     void register_batch5_cvars_and_commands();
     void register_bot_debug_cvars_and_commands();
+    void register_cs_gameplay_commands();
     void configure_bot_pip_camera(rhi::FrameInput& effective, u32 disp_w, u32 disp_h) noexcept;
     void draw_bot_pip_hud_overlay(u32 disp_w, u32 disp_h);
     void append_bot_hitbox_debug_ribbons(Vec3 cam_pos_yup);
@@ -498,6 +504,8 @@ private:
     void poll_async_dns_connect();
     void update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect);
     void spawn_impact_sparks(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, int count);
+    void spawn_blood_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, bool heavy_splatter = false);
+    void spawn_blood_fx(Vec3 hit_pos_goldsrc, Vec3 shot_dir_goldsrc, bool headshot = false, bool killed = false);
     void spawn_debris_chunks(Vec3 center_goldsrc, f32 radius, f32 r, f32 g, f32 b, int count);
     void spawn_bullet_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc);
     void detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damage, f32 radius);
@@ -545,6 +553,7 @@ private:
         u32 seq_reload = 0;
         u32 seq_plant = 0;
         u32 seq_dead = 0;
+        u32 seq_cower = 0;
         std::array<MdlGripSeqSet, static_cast<std::size_t>(MdlWeaponGrip::Count)> grip_seqs{};
         bool valid = false;
     };
@@ -641,6 +650,7 @@ private:
     u8 net_cmd_pending_buttons_ = 0u;
     bool buy_menu_open_ = false;
     int buy_menu_selected_ = 0;
+    int buy_menu_quick_hover_ = -1;
     int buy_menu_category_ = 0; // 0=root categories, 1..5=weapon categories, 8=equipment
     bool team_menu_open_ = false;
     int team_menu_selected_ = 0;
@@ -737,6 +747,7 @@ private:
     bool step_compat_bridges_and_changelevel(const physics::MoveCommand& cmd, f32 dt);
     void drain_net_client_events();
     void update_buy_preview_texture(std::string_view weapon_classname);
+    void clear_buy_preview_texture() noexcept;
     bool active_vm_is_mdl_ = false;
     int active_vm_rot_mode_ = 0;
     formats::Mdl10Model active_vm_mdl_;

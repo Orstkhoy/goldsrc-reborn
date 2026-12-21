@@ -537,7 +537,9 @@ int run_x11_windowed(
                             }
                         }
 
-                    } else if (!is_gameplay_overlay_open(engine)) {
+                    } else if (engine.is_gameplay_overlay_open()) {
+                        (void)engine.handle_cs_overlay_click(mx, my);
+                    } else {
                         if (x11_cursor_hidden) {
                             (void)engine.handle_key_event("mouse1", true);
                         }
@@ -559,7 +561,9 @@ int run_x11_windowed(
             } else if (ev.type == ButtonPress && ev.xbutton.button == Button3) {
                 if (engine.options_dialog().visible && engine.options_dialog().capturing_bind_row >= 0) {
                     (void)engine.handle_vgui_dialog_bind_capture("mouse2");
-                } else if (!engine.is_console_overlay_open() && !menu.open && !is_gameplay_overlay_open(engine)) {
+                } else if (engine.is_buy_menu_open()) {
+                    (void)engine.buy_menu_select_number(0);
+                } else if (!engine.is_console_overlay_open() && !menu.open && !engine.is_gameplay_overlay_open()) {
                     (void)engine.handle_key_event("mouse2", true);
                 }
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button3) {
@@ -581,7 +585,7 @@ int run_x11_windowed(
                     (void)engine.handle_mouse_wheel(-1);
                 }
             } else if (ev.type == MotionNotify && !engine.is_console_overlay_open()) {
-                if (engine.is_any_vgui_dialog_open() || menu.open) {
+                if (engine.is_any_vgui_dialog_open() || engine.is_gameplay_overlay_open() || menu.open) {
                     XWindowAttributes wa{};
                     XGetWindowAttributes(dpy, win, &wa);
                     const gsr::f32 xw = static_cast<gsr::f32>(std::max(1, wa.width));
@@ -590,6 +594,10 @@ int run_x11_windowed(
                     const gsr::f32 my = static_cast<gsr::f32>(ev.xmotion.y) * (std::max(1.0f, engine.hud().screen_height()) / xh);
                     if (engine.is_any_vgui_dialog_open()) {
                         (void)engine.handle_vgui_dialog_mouse_move(mx, my);
+                        continue;
+                    }
+                    if (engine.is_gameplay_overlay_open()) {
+                        (void)engine.handle_cs_overlay_mouse_move(mx, my);
                         continue;
                     }
                     if (menu.page == DesktopMenuController::Page::Launcher) {

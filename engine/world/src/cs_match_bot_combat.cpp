@@ -405,8 +405,9 @@ bool CsMatchSystem::damage_bot(
         return false;
     }
 
+    const bool absorbed_by_armor = (bot->armor > 0.0f && (!headshot || bot->has_helmet));
     f32 effective_dmg = dmg;
-    if (bot->armor > 0.0f && (!headshot || bot->has_helmet)) {
+    if (absorbed_by_armor) {
         const f32 pen = std::clamp(std::isfinite(armor_penetration) ? armor_penetration : 0.75f, 0.0f, 1.0f);
         f32 hp_dmg = dmg * pen;
         f32 armor_dmg = (dmg - hp_dmg) * 0.5f;
@@ -439,7 +440,33 @@ bool CsMatchSystem::damage_bot(
         ai_squads_[d_slot].report_engage1_damaged(bot->id, attacker_entity_id, bot->pos_g, threat_p, ai_sim_time_s_);
     }
     if (bot->health > 0.0f) {
-        push_sound(out_events, deathmatch_ffa_ ? "player/pl_pain2.wav" : "player/bhit_flesh-1.wav", bot->pos_g, 0.85f, true);
+        // CS 1.6 horizontal bullet tagging slowdown (synced directly to embedded PlayerMove)
+        if (!deathmatch_ffa_) {
+            const f32 tag_scale = std::clamp(0.62f - effective_dmg * 0.006f, 0.38f, 0.62f);
+            bot->vel_g.x *= tag_scale;
+            bot->vel_g.y *= tag_scale;
+            if (bot->player_move_synced) {
+                const Vec3 pm_v = bot->player_move.velocity_goldsrc();
+                bot->player_move.add_velocity_goldsrc({pm_v.x * (tag_scale - 1.0f), pm_v.y * (tag_scale - 1.0f), 0.0f});
+            }
+        }
+        const char* hit_snd = "player/bhit_flesh-1.wav";
+        if (deathmatch_ffa_) {
+            hit_snd = "player/pl_pain2.wav";
+        } else if (headshot) {
+            static constexpr std::array<const char*, 3> kHeadshotSnds = {
+                "player/headshot1.wav", "player/headshot2.wav", "player/headshot3.wav"
+            };
+            hit_snd = absorbed_by_armor ? "player/bhit_helmet-1.wav" : kHeadshotSnds[next_rand() % 3u];
+        } else if (absorbed_by_armor) {
+            hit_snd = "player/bhit_kevlar-1.wav";
+        } else {
+            static constexpr std::array<const char*, 3> kFleshSnds = {
+                "player/bhit_flesh-1.wav", "player/bhit_flesh-2.wav", "player/bhit_flesh-3.wav"
+            };
+            hit_snd = kFleshSnds[next_rand() % 3u];
+        }
+        push_sound(out_events, hit_snd, bot->pos_g, headshot ? 0.96f : 0.86f, true);
         return false;
     }
 
@@ -627,7 +654,7 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
                 best.hit_pos_g = vec_add(start_g, vec_scale(math::sub(end_g, start_g), frac));
             }
         } else {
-            const auto& rig = canonical_humanoid_hitbox_rig(false, CsBotAnimState::Idle);
+            const auto& rig = canonical_humanoid_hitbox_rig(h.crouching || h.state == CsHostageState::Cowering, CsBotAnimState::Idle);
             const auto hb_hit = formats::raycast_mdl10_hitboxes_goldsrc(
                 rig,
                 ident_bones,

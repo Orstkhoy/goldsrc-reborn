@@ -725,7 +725,12 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     }
                     return 0;
                 }
-                if (is_gameplay_overlay_open(*state->engine)) {
+                if (state->engine->is_gameplay_overlay_open()) {
+                    (void)state->engine->handle_cs_overlay_click(static_cast<gsr::f32>(mx), static_cast<gsr::f32>(my));
+                    if (!state->engine->is_gameplay_overlay_open() && state->engine->has_loaded_world()) {
+                        state->want_mouse_lock = true;
+                        state->suppress_next_fire = true;
+                    }
                     return 0;
                 }
                 if (!state->mouse_locked && state->engine->has_loaded_world()) {
@@ -745,9 +750,15 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             }
             return 0;
         case WM_RBUTTONDOWN:
-            if (state && state->engine && state->mouse_locked && !state->engine->is_console_overlay_open() &&
-                !state->menu.open && !is_gameplay_overlay_open(*state->engine)) {
-                (void)state->engine->handle_key_event("mouse2", true);
+            if (state && state->engine) {
+                if (state->engine->is_buy_menu_open()) {
+                    (void)state->engine->buy_menu_select_number(0);
+                    return 0;
+                }
+                if (state->mouse_locked && !state->engine->is_console_overlay_open() &&
+                    !state->menu.open && !state->engine->is_gameplay_overlay_open()) {
+                    (void)state->engine->handle_key_event("mouse2", true);
+                }
             }
             return 0;
         case WM_RBUTTONUP:
@@ -799,6 +810,14 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 const gsr::f32 ch = static_cast<gsr::f32>(std::max<LONG>(1, crc.bottom - crc.top));
                 const gsr::f32 mx = static_cast<gsr::f32>(GET_X_LPARAM(lparam)) * (std::max(1.0f, state->engine->hud().screen_width()) / cw);
                 const gsr::f32 my = static_cast<gsr::f32>(GET_Y_LPARAM(lparam)) * (std::max(1.0f, state->engine->hud().screen_height()) / ch);
+                if (state->engine->is_any_vgui_dialog_open()) {
+                    (void)state->engine->handle_vgui_dialog_mouse_move(mx, my);
+                    return 0;
+                }
+                if (state->engine->is_gameplay_overlay_open()) {
+                    (void)state->engine->handle_cs_overlay_mouse_move(mx, my);
+                    return 0;
+                }
                 if (state->menu.open && state->menu.page == DesktopMenuController::Page::Launcher) {
                     state->menu.handle_launcher_hover(*state->engine, mx, my);
                     return 0;
@@ -1143,15 +1162,19 @@ int run_win32_windowed(
         cmd.yaw = state.cam.yaw;
         cmd.pitch = state.cam.pitch;
 
-        const bool can_lock = (GetForegroundWindow() == hwnd) &&
+        const bool window_focused = (GetForegroundWindow() == hwnd);
+        if (!window_focused || state.menu.open || !engine.has_loaded_world()) {
+            state.want_mouse_lock = false;
+            if (!window_focused) {
+                engine.set_scoreboard_visible(false);
+            }
+        }
+        const bool can_lock = window_focused &&
                               !engine.is_console_overlay_open() &&
                               !state.menu.open &&
-                              !is_gameplay_overlay_open(engine) &&
+                              !engine.is_gameplay_overlay_open() &&
+                              !engine.is_any_vgui_dialog_open() &&
                               engine.has_loaded_world();
-        if (!can_lock) {
-            state.want_mouse_lock = false;
-            engine.set_scoreboard_visible(false);
-        }
         set_win32_mouse_lock(state, state.want_mouse_lock && can_lock);
         if (state.mouse_locked) {
             if (state.raw_input_active) {
