@@ -287,32 +287,89 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
 
     record_world_buffer_uploads(cmd, frame_slot);
 
+    FrameStats stats{};
+
+    // Use true display orientation aspect ratio (e.g. 2400/1080 on landscape phones)
+    // combined with clip-space pre-rotation so pixels remain exactly 1:1 square!
+    const f32 disp_w = static_cast<f32>(std::max<u32>(display_extent_.width, 1u));
+    const f32 disp_h = static_cast<f32>(std::max<u32>(display_extent_.height, 1u));
+    const f32 aspect = disp_w / disp_h;
+    const math::Mat4 pre_rot = make_pre_transform_matrix(pre_transform_);
+
     // Zero overhead when r_rt_mode == 0: classic raster path stays 100% untouched.
     const bool rt_active =
         (rt_config_.mode != RayTracingMode::Off) &&
         rt_ctx_.is_rt_supported() &&
         rt_ctx_.all_compute_pipelines_ready();
-    bool rt_targets_ready = false;
+    bool rt_world_rendered = false;
+    math::Mat4 rt_world_proj{};
+    math::Mat4 rt_world_view{};
+    Vec3 rt_world_eye{};
+    Vec3 rt_world_forward{0.0f, 0.0f, -1.0f};
+    Vec3 rt_world_up{0.0f, 1.0f, 0.0f};
+    f32 rt_world_fov_y_rad = 1.28f;
+
     Extent2D rt_disp_ext{
         std::max<u32>(display_extent_.width, 1u),
         std::max<u32>(display_extent_.height, 1u)
     };
     Extent2D rt_render_ext = rt_disp_ext;
-    if (rt_active) {
+    if (rt_active && has_world_) {
         rt_ctx_.begin_frame_slot(frame_slot);
         sync_pending_rt_vertices();
-        const auto sel = upscalers::UpscalerRegistry::resolve_selection(rt_config_, info_.rt_caps);
-        rt_render_ext = compute_upscaler_render_extent(
-            rt_disp_ext, sel.effective_upscaler, rt_config_.upscaler_quality
-        );
-        rt_targets_ready = rt_ctx_.ensure_targets(rt_config_, rt_render_ext, rt_disp_ext);
-        if (rt_targets_ready) {
+        rt_render_ext = resolve_rt_render_extent(rt_disp_ext);
+        if (rt_ctx_.has_targets()) {
+            const auto& cur_t = rt_ctx_.targets();
+            if (cur_t.render_extent.width != rt_render_ext.width ||
+                cur_t.render_extent.height != rt_render_ext.height ||
+                cur_t.display_extent.width != rt_disp_ext.width ||
+                cur_t.display_extent.height != rt_disp_ext.height) {
+                destroy_rt_gbuffer_framebuffers();
+            }
+        }
+        if (rt_ctx_.ensure_targets(rt_config_, rt_render_ext, rt_disp_ext)) {
             (void)rt_ctx_.record_acceleration_structure_builds(cmd, frame_slot);
-            (void)rt_ctx_.try_compact_static_blas(cmd, frame_slot, false);
+            rt_world_rendered = record_rt_gbuffer_passes(
+                cmd,
+                frame_slot,
+                input,
+                rt_render_ext,
+                aspect,
+                rt_world_proj,
+                rt_world_view,
+                rt_world_eye,
+                rt_world_forward,
+                rt_world_up,
+                rt_world_fov_y_rad,
+                stats
+            );
+            if (rt_world_rendered) {
+                record_rt_post_world_passes(
+                    cmd,
+                    frame_slot,
+                    input,
+                    rt_render_ext,
+                    rt_disp_ext,
+                    rt_world_proj,
+                    rt_world_view,
+                    rt_world_eye,
+                    rt_world_forward,
+                    rt_world_up,
+                    rt_world_fov_y_rad,
+                    aspect
+                );
+                rt_ctx_.record_image_layout_transition(
+                    cmd,
+                    rt_ctx_.mutable_targets().hudless_color,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT
+                );
+            }
         }
     }
-
-    FrameStats stats{};
 
     std::array<VkClearValue, 2> clears{};
     const std::array<f32, 3> raw_clear = has_world_
@@ -337,23 +394,6 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     VkRect2D scissor{{0, 0}, swapchain_extent_};
     vkCmdSetScissor(cmd, 0, 1, &scissor);
-
-    // Use true display orientation aspect ratio (e.g. 2400/1080 on landscape phones)
-    // combined with clip-space pre-rotation so pixels remain exactly 1:1 square!
-    const f32 disp_w = static_cast<f32>(std::max<u32>(display_extent_.width, 1u));
-    const f32 disp_h = static_cast<f32>(std::max<u32>(display_extent_.height, 1u));
-    const f32 aspect = disp_w / disp_h;
-    const math::Mat4 pre_rot = make_pre_transform_matrix(pre_transform_);
-
-    // GoldSrc Hor+ FOV: default_fov is 4:3 horizontal FOV (90 deg -> ~73.7 deg vertical FOV),
-    // giving natural widescreen vision on 16:9 / 21:9 displays without zooming in.
-    bool rt_world_rendered = false;
-    math::Mat4 rt_world_proj{};
-    math::Mat4 rt_world_view{};
-    Vec3 rt_world_eye{};
-    Vec3 rt_world_forward{0.0f, 0.0f, -1.0f};
-    Vec3 rt_world_up{0.0f, 1.0f, 0.0f};
-    f32 rt_world_fov_y_rad = 1.28f;
 
     auto record_3d_scene = [&](
         const FrameInput& pass_input,
@@ -383,15 +423,7 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
         );
         const math::Mat4 view = math::look_at(eye, target, rolled_up);
         const math::Mat4 vp = math::multiply(proj, view);
-        if ((active_view_mask & kViewMaskMain) != 0u) {
-            rt_world_proj = proj;
-            rt_world_view = view;
-            rt_world_eye = eye;
-            rt_world_forward = forward;
-            rt_world_up = rolled_up;
-            rt_world_fov_y_rad = fov_y_rad;
-            rt_world_rendered = true;
-        }
+
 
         if (scene_fx_ubo_mapped_[fx_slot] != nullptr) {
             const SceneFxUniforms world_fx = build_scene_fx_uniforms(pass_input, false);
@@ -768,8 +800,12 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
         }
     };
 
-    // Main 3D Gameplay Viewport (kViewMaskMain)
-    record_3d_scene(input, aspect, frame_slot * 3u + 0u, kViewMaskMain);
+    // Main 3D Gameplay Viewport: pre-rotated RT HudlessColor quad when RT rendered, else classic raster
+    if (rt_world_rendered) {
+        record_rt_hudless_swapchain_quad(cmd, pre_rot, stats);
+    } else {
+        record_3d_scene(input, aspect, frame_slot * 3u + 0u, kViewMaskMain);
+    }
 
     // Pass 3.5: First-Person 3D Weapon Viewmodel (Cleared Tile Depth so gun never clips walls!)
     if (has_world_ && input.draw_viewmodel && has_viewmodel_ && world_pipeline_ != VK_NULL_HANDLE && !vm_batches_.empty()) {
@@ -1083,23 +1119,6 @@ bool VulkanDevice::record_frame_commands(VkCommandBuffer cmd, u32 image_index, u
 
     vkCmdEndRenderPass(cmd);
 
-    if (rt_active && rt_targets_ready && rt_world_rendered) {
-        record_rt_post_world_passes(
-            cmd,
-            frame_slot,
-            input,
-            rt_render_ext,
-            rt_disp_ext,
-            rt_world_proj,
-            rt_world_view,
-            rt_world_eye,
-            rt_world_forward,
-            rt_world_up,
-            rt_world_fov_y_rad,
-            aspect
-        );
-    }
-
     if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
         return false;
     }
@@ -1149,7 +1168,7 @@ void VulkanDevice::record_rt_post_world_passes(
     dp.nightvision_on = input.nightvision_on;
     dp.lightstyles = input.lightstyles;
     dp.frame_index = total_frame_counter_;
-    dp.output_srgb = !swapchain_is_srgb_;
+    dp.output_srgb = true;
 
     const auto sel = upscalers::UpscalerRegistry::resolve_selection(rt_config_, info_.rt_caps);
     const bool expect_ai_denoiser = sel.svgf_bypassed_for_ai_denoiser;

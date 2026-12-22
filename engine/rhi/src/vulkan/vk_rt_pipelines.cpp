@@ -553,21 +553,22 @@ void VkRtContext::refresh_svgf_and_composite_descriptor_sets(u32 frame_slot) {
         // 3. rt_composite_debug.comp (bindings 0..15).
         const VkDescriptorSet dst_set = composite_desc_sets_[slot];
         const VkDescriptorBufferInfo mat_info{material_ssbo_.buffer, 0u, VK_WHOLE_SIZE};
+        const VkSampler lin_samp = (clamp_linear_sampler_ != VK_NULL_HANDLE) ? clamp_linear_sampler_ : samp;
         const std::array<VkDescriptorImageInfo, 14> img_infos = {{
-            make_sampled_image_info(samp, targets_.classic_scene_color),    // binding 2
-            make_sampled_image_info(samp, targets_.raw_noisy_diffuse_rt),   // binding 3
-            make_sampled_image_info(samp, targets_.raw_noisy_specular_rt),  // binding 4
-            make_sampled_image_info(samp, targets_.svgf_atrous_diffuse[0]), // binding 5
-            make_sampled_image_info(samp, targets_.svgf_atrous_specular[0]),// binding 6
-            make_sampled_image_info(samp, targets_.linear_depth),           // binding 7
-            make_sampled_image_info(samp, targets_.motion_vectors),         // binding 8
-            make_sampled_image_info(samp, targets_.world_normal_roughness), // binding 9
-            make_sampled_image_info(samp, targets_.diffuse_albedo),         // binding 10
-            make_sampled_image_info(samp, targets_.specular_albedo),        // binding 11
-            make_sampled_image_info(samp, targets_.specular_hit_distance),  // binding 12
-            make_sampled_image_info(samp, targets_.reactive_mask),          // binding 13
-            make_storage_image_info(targets_.scene_color_hdr),              // binding 14
-            make_storage_image_info(targets_.hudless_color)                 // binding 15
+            make_sampled_image_info(lin_samp, targets_.classic_scene_color),    // binding 2 (RGBA16F)
+            make_sampled_image_info(lin_samp, targets_.raw_noisy_diffuse_rt),   // binding 3 (RGBA16F)
+            make_sampled_image_info(lin_samp, targets_.raw_noisy_specular_rt),  // binding 4 (RGBA16F)
+            make_sampled_image_info(lin_samp, targets_.svgf_atrous_diffuse[0]), // binding 5 (RGBA16F)
+            make_sampled_image_info(lin_samp, targets_.svgf_atrous_specular[0]),// binding 6 (RGBA16F)
+            make_sampled_image_info(samp,     targets_.linear_depth),           // binding 7 (R32F -> point)
+            make_sampled_image_info(lin_samp, targets_.motion_vectors),         // binding 8 (RG16F)
+            make_sampled_image_info(lin_samp, targets_.world_normal_roughness), // binding 9 (RGBA16F)
+            make_sampled_image_info(lin_samp, targets_.diffuse_albedo),         // binding 10 (RGBA16F)
+            make_sampled_image_info(lin_samp, targets_.specular_albedo),        // binding 11 (RGBA16F)
+            make_sampled_image_info(samp,     targets_.specular_hit_distance),  // binding 12 (R32F -> point)
+            make_sampled_image_info(lin_samp, targets_.reactive_mask),          // binding 13 (R8_UNORM)
+            make_storage_image_info(targets_.scene_color_hdr),                  // binding 14
+            make_storage_image_info(targets_.hudless_color)                     // binding 15
         }};
 
         std::array<VkWriteDescriptorSet, 16> writes{};
@@ -709,18 +710,28 @@ bool VkRtContext::record_rt_lighting_pass(
     update_frame_uniforms(slot, cfg, params, use_denoised);
     refresh_lighting_descriptor_set(slot);
 
+    constexpr VkPipelineStageFlags kRtWriteStages =
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+        VK_PIPELINE_STAGE_TRANSFER_BIT;
+    constexpr VkAccessFlags kRtWriteAccess =
+        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+        VK_ACCESS_SHADER_WRITE_BIT |
+        VK_ACCESS_TRANSFER_WRITE_BIT;
     auto to_sampled = [&](VkRtImage& img) {
         record_image_layout_transition(
             cmd, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT
+            kRtWriteStages, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            kRtWriteAccess, VK_ACCESS_SHADER_READ_BIT
         );
     };
     auto to_storage = [&](VkRtImage& img) {
         record_image_layout_transition(
             cmd, img, VK_IMAGE_LAYOUT_GENERAL,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT
+            kRtWriteStages | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            kRtWriteAccess | VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT
         );
     };
 
@@ -780,18 +791,28 @@ bool VkRtContext::record_svgf_denoise_passes(
     const u32 slot = frame_slot % kMaxFramesInFlight;
     refresh_svgf_and_composite_descriptor_sets(slot);
 
+    constexpr VkPipelineStageFlags kRtWriteStages =
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+        VK_PIPELINE_STAGE_TRANSFER_BIT;
+    constexpr VkAccessFlags kRtWriteAccess =
+        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+        VK_ACCESS_SHADER_WRITE_BIT |
+        VK_ACCESS_TRANSFER_WRITE_BIT;
     auto to_sampled = [&](VkRtImage& img) {
         record_image_layout_transition(
             cmd, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT
+            kRtWriteStages, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            kRtWriteAccess, VK_ACCESS_SHADER_READ_BIT
         );
     };
     auto to_storage = [&](VkRtImage& img) {
         record_image_layout_transition(
             cmd, img, VK_IMAGE_LAYOUT_GENERAL,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT
+            kRtWriteStages | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            kRtWriteAccess | VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT
         );
     };
 
@@ -922,18 +943,28 @@ bool VkRtContext::record_composite_debug_pass(
     update_frame_uniforms(slot, cfg, params, use_denoised);
     refresh_svgf_and_composite_descriptor_sets(slot);
 
+    constexpr VkPipelineStageFlags kRtWriteStages =
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+        VK_PIPELINE_STAGE_TRANSFER_BIT;
+    constexpr VkAccessFlags kRtWriteAccess =
+        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+        VK_ACCESS_SHADER_WRITE_BIT |
+        VK_ACCESS_TRANSFER_WRITE_BIT;
     auto to_sampled = [&](VkRtImage& img) {
         record_image_layout_transition(
             cmd, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT
+            kRtWriteStages, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            kRtWriteAccess, VK_ACCESS_SHADER_READ_BIT
         );
     };
     auto to_storage = [&](VkRtImage& img) {
         record_image_layout_transition(
             cmd, img, VK_IMAGE_LAYOUT_GENERAL,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT
+            kRtWriteStages | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            kRtWriteAccess | VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT
         );
     };
 

@@ -24,7 +24,7 @@
 
 namespace gsr::rhi::vk {
 
-inline constexpr u32 kMaxFramesInFlight = 3u;
+inline constexpr u32 kMaxFramesInFlight = 2u;
 inline constexpr u32 kAllRtFrameSlotsMask = (1u << kMaxFramesInFlight) - 1u;
 inline constexpr u32 kRtSvgfHistoryCount = 2u;
 inline constexpr u32 kRtAtrousPingPongCount = 2u;
@@ -152,7 +152,7 @@ struct VkRtTargets {
     VkRtImage world_normal_roughness{};       // VK_FORMAT_R16G16B16A16_SFLOAT
     VkRtImage diffuse_albedo{};               // VK_FORMAT_R16G16B16A16_SFLOAT
     VkRtImage specular_albedo{};              // VK_FORMAT_R16G16B16A16_SFLOAT
-    VkRtImage specular_hit_distance{};        // VK_FORMAT_R16_SFLOAT
+    VkRtImage specular_hit_distance{};        // VK_FORMAT_R32_SFLOAT
     VkRtImage reactive_mask{};                // VK_FORMAT_R8_UNORM
     VkRtImage transparency_mask{};            // VK_FORMAT_R8_UNORM
 
@@ -353,6 +353,8 @@ public:
     void destroy_targets();
     [[nodiscard]] bool has_targets() const noexcept { return targets_allocated_; }
     [[nodiscard]] const VkRtTargets& targets() const noexcept { return targets_; }
+    [[nodiscard]] VkRtTargets& mutable_targets() noexcept { return targets_; }
+    [[nodiscard]] f32 packed_material_hint(u32 texture_index, bool& out_valid) const noexcept;
     [[nodiscard]] u64 allocated_vram_bytes() const noexcept { return allocated_vram_bytes_; }
     [[nodiscard]] VkSampler clamp_linear_sampler() const noexcept { return clamp_linear_sampler_; }
     [[nodiscard]] VkSampler clamp_point_sampler() const noexcept { return clamp_point_sampler_; }

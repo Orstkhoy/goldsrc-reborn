@@ -168,7 +168,7 @@ layout(set = 0, binding = 10) uniform sampler2D g_classic_scene;
 
 layout(set = 0, binding = 11, rgba16f) uniform writeonly image2D outRawDiffuseRT;
 layout(set = 0, binding = 12, rgba16f) uniform writeonly image2D outRawSpecularRT;
-layout(set = 0, binding = 13, r16f)    uniform writeonly image2D outSpecHitDist;
+layout(set = 0, binding = 13, r32f)    uniform writeonly image2D outSpecHitDist;
 
 layout(set = 0, binding = 14, std430) readonly buffer RtTriangleSurfaceBuffer {
     RtTriangleSurface items[];
@@ -449,7 +449,7 @@ vec3 eval_physical_sky(vec3 dir_yup, float time_sec) {
 
     float mu = dot(d, sun_dir);
     float elev = clamp(d.y, 0.0, 1.0);
-    float horizon_factor = pow(1.0 - elev, 4.2);
+    float horizon_factor = pow(max(1.0 - elev, 1e-6), 4.2);
 
     // Rayleigh atmospheric scatter gradient harmonized with map sky ambient
     vec3 amb_base = max(u_frame.sky_ambient_exposure.rgb, vec3(0.06, 0.10, 0.18));
@@ -483,7 +483,7 @@ vec3 eval_physical_sky(vec3 dir_yup, float time_sec) {
             vec2 sun_step = sun_dir.xz / max(abs(sun_dir.y) + 0.35, 0.35) * 0.16;
             float lit_density = cloud_fbm(cloud_uv + sun_step);
             float self_shadow = exp(-max(lit_density - 0.38, 0.0) * 3.2);
-            float silver_lining = pow(max(mu, 0.0), 6.0) * 1.35 + 0.22;
+            float silver_lining = ((mu > 1e-5) ? pow(max(mu, 1e-5), 6.0) : 0.0) * 1.35 + 0.22;
 
             vec3 cloud_lit = sun_col * (self_shadow * silver_lining * 0.85) + sky * 0.55;
             vec3 cloud_dark = zenith_col * 0.55 + horizon_col * 0.35;
@@ -496,7 +496,7 @@ vec3 eval_physical_sky(vec3 dir_yup, float time_sec) {
     float sun_ang = clamp(u_frame.sun_color_angular.w, 0.009, 0.075);
     float cos_disk = cos(sun_ang);
     float disk = smoothstep(cos_disk - 0.0018, cos_disk + 0.0004, mu);
-    float corona = pow(max(mu, 0.0), 192.0) * 2.2;
+    float corona = (mu > 1e-4) ? (pow(max(mu, 1e-4), 192.0) * 2.2) : 0.0;
     sky += sun_col * (disk * 42.0 + corona);
 
     // Darken lower hemisphere for downward-pointing bounce/reflection rays
@@ -525,7 +525,7 @@ float eval_water_caustics(vec3 pos_yup, float time_sec) {
     float c1 = sin(p.x * 3.1 + time_sec * 1.8 + sin(p.y * 2.7 - time_sec * 1.4));
     float c2 = cos(p.y * 3.4 - time_sec * 2.1 + cos(p.x * 2.5 + time_sec * 1.7));
     float ridge = 1.0 - abs(c1 + c2) * 0.5;
-    float caustic = pow(clamp(ridge, 0.0, 1.0), 4.0);
+    float caustic = pow(max(clamp(ridge, 0.0, 1.0), 1e-6), 4.0);
     return 0.35 + caustic * 2.1;
 }
 
@@ -752,7 +752,7 @@ HitSurface resolve_hit_surface(
         surf.normal = tri_n;
 
         vec3 srgb_alb = unpack_rgba8(tri.packed_albedo_rgba8).rgb;
-        surf.albedo = pow(max(srgb_alb, vec3(0.0)), vec3(2.2));
+        surf.albedo = pow(max(srgb_alb, vec3(1e-6)), vec3(2.2));
 
         if (emissive_on) {
             vec4 em = unpack_rgba8(tri.packed_emissive_rgba8);
@@ -1346,7 +1346,7 @@ void main() {
             ao_sum += trace_ao_ray(ray_origin, ao_dir, ray_tmin, ao_radius);
         }
         float rtao = clamp(ao_sum / float(kAoSamples), 0.0, 1.0);
-        ao_visibility = pow(rtao, 1.35);
+        ao_visibility = (rtao > 1e-5) ? pow(max(rtao, 1e-5), 1.35) : 0.0;
     }
 
     // -------------------------------------------------------------------------

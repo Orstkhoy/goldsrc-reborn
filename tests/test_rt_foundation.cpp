@@ -962,6 +962,51 @@ void test_rt_blas_partition_and_emissive_stability() {
     }
 }
 
+
+void test_android_tbdr_rt_scaling_and_embedded_shaders() {
+    using namespace gsr;
+
+    // 1. Validate all 6 TBDR 4-MRT G-buffer/Finalize SPIR-V 1.0 shaders + 4 RT SPIR-V 1.4 shaders
+    expect(rhi::validate_embedded_rt_canary_shaders(),
+           "Android TBDR RT: All 6 G-buffer/Finalize SPIR-V 1.0 and 4 RT compute SPIR-V 1.4 shaders validate");
+
+    // 2. Built-in spatial render-scale extent resolution for mobile TBDR GPUs (2400x1080 landscape phone)
+    const rhi::Extent2D phone_disp{2400u, 1080u};
+    const auto native_ext = rhi::compute_upscaler_render_extent(
+        phone_disp, rhi::UpscalerBackend::DlssSr, rhi::UpscalerQuality::NativeAA);
+    const auto qual_ext = rhi::compute_upscaler_render_extent(
+        phone_disp, rhi::UpscalerBackend::DlssSr, rhi::UpscalerQuality::Quality);
+    const auto bal_ext = rhi::compute_upscaler_render_extent(
+        phone_disp, rhi::UpscalerBackend::DlssSr, rhi::UpscalerQuality::Balanced);
+    const auto perf_ext = rhi::compute_upscaler_render_extent(
+        phone_disp, rhi::UpscalerBackend::DlssSr, rhi::UpscalerQuality::Performance);
+
+    expect(native_ext.width == 2400u && native_ext.height == 1080u &&
+           qual_ext.width == 1600u && qual_ext.height == 720u &&
+           bal_ext.width < qual_ext.width && bal_ext.width > perf_ext.width &&
+           perf_ext.width == 1200u && perf_ext.height == 540u,
+           "Android TBDR RT: Spatial render scale resolves Native (2400x1080), Quality (1600x720), Balanced, and Performance (1200x540)");
+
+    // 3. Engine CVar roundtrip for mobile RT presets (Hybrid / FullRelight + spatial upscale quality)
+    runtime::EngineConfig cfg{};
+    cfg.graphics_backend = rhi::BackendType::Null;
+    cfg.enable_audio = false;
+    cfg.enable_gpu_validation = false;
+    cfg.load_default_testchamber = false;
+
+    runtime::Engine eng;
+    if (eng.initialize(cfg)) {
+        (void)eng.execute_command("r_rt_mode 1");
+        (void)eng.execute_command("r_upscaler_quality balanced");
+        (void)eng.execute_command("r_rt_denoiser svgf");
+        expect(eng.console().get_int("r_rt_mode", 0) == 1 &&
+               eng.console().get_string("r_upscaler_quality", "") == "balanced" &&
+               eng.console().get_string("r_rt_denoiser", "") == "svgf",
+               "Android TBDR RT: Engine CVars accept Hybrid RT + Balanced spatial scale + SVGF denoiser");
+        eng.shutdown();
+    }
+}
+
 } // namespace
 
 void run_rt_foundation_tests() {
@@ -971,4 +1016,5 @@ void run_rt_foundation_tests() {
     test_rt_pr3_4_5_options_ui_and_hardware_pipeline();
     test_zip_vfs_and_hd_texture_pack_overrides();
     test_rt_blas_partition_and_emissive_stability();
+    test_android_tbdr_rt_scaling_and_embedded_shaders();
 }

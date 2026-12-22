@@ -267,18 +267,31 @@ bool VkRtContext::build_static_world_blas(
             max_primitive_counts.reserve(2u);
             if (opaque_cnt >= 3u) append_geom(opaque_first, opaque_cnt / 3u, true);
             if (trans_cnt >= 3u) append_geom(trans_first, trans_cnt / 3u, false);
-        } else {
-            geometries.reserve(static_world_batches_.size());
-            ranges.reserve(static_world_batches_.size());
-            max_primitive_counts.reserve(static_world_batches_.size());
+        } else if (static_index_ssbo_.mapped != nullptr && (opaque_cnt >= 3u || trans_cnt >= 3u)) {
+            const auto* src_idx = static_cast<const u32*>(static_index_ssbo_.mapped);
+            std::vector<u32> gathered;
+            gathered.reserve(static_cast<std::size_t>(opaque_cnt) + static_cast<std::size_t>(trans_cnt));
             for (const WorldBatchData& batch : static_world_batches_) {
-                if (batch.is_sky || batch.index_count < 3u) continue;
+                if (batch.is_sky || batch.index_count < 3u || batch.blend_mode != 0u) continue;
                 const u64 end_idx = static_cast<u64>(batch.first_index) + static_cast<u64>(batch.index_count);
                 if (end_idx > static_cast<u64>(static_index_count_)) continue;
-                const u32 tri_count = batch.index_count / 3u;
-                if (tri_count > 0u) {
-                    append_geom(batch.first_index, tri_count, batch.blend_mode == 0u);
-                }
+                const u32 aligned_cnt = (batch.index_count / 3u) * 3u;
+                gathered.insert(gathered.end(), src_idx + batch.first_index, src_idx + batch.first_index + aligned_cnt);
+            }
+            const u32 gathered_opaque = static_cast<u32>(gathered.size());
+            for (const WorldBatchData& batch : static_world_batches_) {
+                if (batch.is_sky || batch.index_count < 3u || batch.blend_mode == 0u) continue;
+                const u64 end_idx = static_cast<u64>(batch.first_index) + static_cast<u64>(batch.index_count);
+                if (end_idx > static_cast<u64>(static_index_count_)) continue;
+                const u32 aligned_cnt = (batch.index_count / 3u) * 3u;
+                gathered.insert(gathered.end(), src_idx + batch.first_index, src_idx + batch.first_index + aligned_cnt);
+            }
+            const u32 gathered_trans = static_cast<u32>(gathered.size()) - gathered_opaque;
+            if (!gathered.empty() && static_index_ssbo_.capacity >= gathered.size() * sizeof(u32)) {
+                std::memcpy(static_index_ssbo_.mapped, gathered.data(), gathered.size() * sizeof(u32));
+                static_index_count_ = static_cast<u32>(gathered.size());
+                if (gathered_opaque >= 3u) append_geom(0u, gathered_opaque / 3u, true);
+                if (gathered_trans >= 3u) append_geom(gathered_opaque, gathered_trans / 3u, false);
             }
         }
     }
