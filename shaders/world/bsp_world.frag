@@ -98,7 +98,7 @@ vec3 finalize_scene_rgb(vec3 lit_rgb, vec3 world_pos, bool is_srgb) {
     float gamma_exp = fx.fog_range_gamma.z;
     float bright_lift = fx.fog_range_gamma.w;
     if (abs(gamma_exp - 1.0) > 0.005 || bright_lift > 0.001) {
-        c = clamp(pow(max(c + vec3(bright_lift * (1.0 - c)), vec3(0.0)), vec3(gamma_exp)), 0.0, 1.0);
+        c = clamp(pow(max(c + vec3(bright_lift * (1.0 - c)), vec3(1e-6)), vec3(gamma_exp)), 0.0, 1.0);
     }
     return is_srgb ? srgb_to_linear(c) : c;
 }
@@ -128,7 +128,7 @@ void main() {
         float h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
         vec3 horizon = vec3(0.78, 0.62, 0.45);
         vec3 zenith  = vec3(0.20, 0.34, 0.58);
-        vec3 sky_rgb = clamp(mix(horizon, zenith, pow(h, 0.68)), 0.0, 1.0);
+        vec3 sky_rgb = clamp(mix(horizon, zenith, pow(max(h, 1e-6), 0.68)), 0.0, 1.0);
         out_frag_color = vec4(is_srgb ? srgb_to_linear(sky_rgb) : sky_rgb, 1.0);
         return;
     }

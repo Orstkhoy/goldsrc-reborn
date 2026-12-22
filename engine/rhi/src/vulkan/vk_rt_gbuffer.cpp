@@ -211,7 +211,6 @@ bool VkRtContext::ensure_targets(
     const VkImageUsageFlags gbuf_color_usage =
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
         VK_IMAGE_USAGE_SAMPLED_BIT |
-        VK_IMAGE_USAGE_STORAGE_BIT |
         VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
         VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     const VkImageUsageFlags storage_only_usage =
@@ -241,7 +240,7 @@ bool VkRtContext::ensure_targets(
     ok = ok && create_rt_image(render_extent, VK_FORMAT_R16G16B16A16_SFLOAT, gbuf_color_usage, VK_IMAGE_ASPECT_COLOR_BIT, targets_.world_normal_roughness);
     ok = ok && create_rt_image(render_extent, VK_FORMAT_R16G16B16A16_SFLOAT, gbuf_color_usage, VK_IMAGE_ASPECT_COLOR_BIT, targets_.diffuse_albedo);
     ok = ok && create_rt_image(render_extent, VK_FORMAT_R16G16B16A16_SFLOAT, gbuf_color_usage, VK_IMAGE_ASPECT_COLOR_BIT, targets_.specular_albedo);
-    ok = ok && create_rt_image(render_extent, VK_FORMAT_R16_SFLOAT, storage_only_usage, VK_IMAGE_ASPECT_COLOR_BIT, targets_.specular_hit_distance);
+    ok = ok && create_rt_image(render_extent, VK_FORMAT_R32_SFLOAT, storage_only_usage, VK_IMAGE_ASPECT_COLOR_BIT, targets_.specular_hit_distance);
     ok = ok && create_rt_image(render_extent, VK_FORMAT_R8_UNORM, gbuf_color_usage, VK_IMAGE_ASPECT_COLOR_BIT, targets_.reactive_mask);
     ok = ok && create_rt_image(render_extent, VK_FORMAT_R8_UNORM, gbuf_color_usage, VK_IMAGE_ASPECT_COLOR_BIT, targets_.transparency_mask);
 
@@ -366,13 +365,13 @@ void VkRtContext::record_copy_image(VkCommandBuffer cmd, VkRtImage& src, VkRtIma
 
     record_image_layout_transition(
         cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT
     );
     record_image_layout_transition(
         cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT
     );
 
     VkImageCopy region{};

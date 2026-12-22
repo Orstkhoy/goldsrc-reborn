@@ -448,6 +448,7 @@ public:
         std::string pipeline_cache_path,
         bool vsync,
         u32 effective_api_version,
+        bool independent_blend_supported,
         std::unique_ptr<upscalers::UpscalerRegistry> upscalers,
         DeviceInfo info
     )
@@ -463,6 +464,7 @@ public:
         , max_anisotropy_(max_anisotropy)
         , pipeline_cache_path_(std::move(pipeline_cache_path))
         , vsync_enabled_(vsync)
+        , independent_blend_supported_(independent_blend_supported)
         , effective_api_version_(effective_api_version)
         , upscalers_(std::move(upscalers))
         , info_(std::move(info)) {}
@@ -555,7 +557,60 @@ private:
     bool create_graphics_pipelines();
     void record_world_buffer_uploads(VkCommandBuffer cmd, u32 frame_slot);
     bool record_frame_commands(VkCommandBuffer cmd, u32 image_index, u32 frame_slot, const FrameInput& input);
+    struct RtGbufferPassResources {
+        VkRenderPass geom_render_pass = VK_NULL_HANDLE;
+        VkRenderPass finalize_render_pass = VK_NULL_HANDLE;
+        VkFramebuffer geom_framebuffer = VK_NULL_HANDLE;
+        VkFramebuffer finalize_framebuffer = VK_NULL_HANDLE;
+        Extent2D fb_extent{};
+        VkImageView bound_depth_view = VK_NULL_HANDLE;
+        VkImageView bound_classic_view = VK_NULL_HANDLE;
+        VkImageView bound_hudless_view = VK_NULL_HANDLE;
+
+        VkPipeline world_opaque = VK_NULL_HANDLE;
+        VkPipeline world_opaque_nocull = VK_NULL_HANDLE;
+        VkPipeline world_alphatest = VK_NULL_HANDLE;
+        VkPipeline world_alphatest_nocull = VK_NULL_HANDLE;
+        VkPipeline world_alpha = VK_NULL_HANDLE;
+        VkPipeline world_additive = VK_NULL_HANDLE;
+        VkPipeline decal = VK_NULL_HANDLE;
+        VkPipeline skybox = VK_NULL_HANDLE;
+        VkPipeline sprite_additive = VK_NULL_HANDLE;
+        VkPipeline sprite_alpha = VK_NULL_HANDLE;
+
+        VkDescriptorSetLayout finalize_desc_layout = VK_NULL_HANDLE;
+        VkPipelineLayout finalize_pipeline_layout = VK_NULL_HANDLE;
+        VkPipeline finalize_pipeline = VK_NULL_HANDLE;
+        VkDescriptorPool desc_pool = VK_NULL_HANDLE;
+        VkDescriptorSet finalize_desc_set = VK_NULL_HANDLE;
+        VkDescriptorSet hudless_quad_desc_set = VK_NULL_HANDLE;
+        VkBuffer hudless_quad_vb = VK_NULL_HANDLE;
+        VkDeviceMemory hudless_quad_vb_mem = VK_NULL_HANDLE;
+    };
+    [[nodiscard]] Extent2D resolve_rt_render_extent(Extent2D disp_ext) const noexcept;
     bool ensure_rt_compute_pipelines();
+    bool ensure_rt_gbuffer_pass_resources();
+    void destroy_rt_gbuffer_framebuffers();
+    void destroy_rt_gbuffer_pass_resources();
+    bool record_rt_gbuffer_passes(
+        VkCommandBuffer cmd,
+        u32 frame_slot,
+        const FrameInput& input,
+        Extent2D render_extent,
+        f32 aspect,
+        math::Mat4& out_proj_unrotated,
+        math::Mat4& out_view,
+        Vec3& out_eye,
+        Vec3& out_forward,
+        Vec3& out_up,
+        f32& out_fov_y_rad,
+        FrameStats& stats
+    );
+    void record_rt_hudless_swapchain_quad(
+        VkCommandBuffer cmd,
+        const math::Mat4& pre_rot,
+        FrameStats& stats
+    );
     void sync_pending_rt_vertices();
     void record_rt_post_world_passes(
         VkCommandBuffer cmd,
@@ -753,9 +808,11 @@ private:
     std::string pipeline_cache_path_;
     VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
     bool vsync_enabled_ = false;
+    bool independent_blend_supported_ = false;
     bool needs_recreate_ = false;
     bool temporal_reset_pending_ = true;
     u32 effective_api_version_ = VK_API_VERSION_1_0;
+    RtGbufferPassResources rt_gbuf_{};
     vk::VkRtContext rt_ctx_{};
     std::unique_ptr<upscalers::UpscalerRegistry> upscalers_;
     bool rt_world_verts_synced_ = false;

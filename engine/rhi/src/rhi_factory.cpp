@@ -10,8 +10,19 @@
 #include "dx12/dx12_device.hpp"
 #include "metal/metal_device.hpp"
 
+#if defined(GSR_HAS_SHADERS) && GSR_HAS_SHADERS
+#include "rt_gbuffer_alphatest_frag_spv.hpp"
+#include "rt_gbuffer_finalize_frag_spv.hpp"
+#include "rt_gbuffer_finalize_vert_spv.hpp"
+#include "rt_gbuffer_skybox_frag_spv.hpp"
+#include "rt_gbuffer_trans_frag_spv.hpp"
+#include "rt_gbuffer_world_frag_spv.hpp"
+#endif
 #if defined(GSR_HAS_VK_RT_SHADERS) && GSR_HAS_VK_RT_SHADERS
 #include "rt_canary_comp_spv.hpp"
+#include "rt_composite_debug_comp_spv.hpp"
+#include "rt_lighting_comp_spv.hpp"
+#include "rt_svgf_temporal_comp_spv.hpp"
 #endif
 #if defined(GSR_HAS_DXIL_SHADERS) && GSR_HAS_DXIL_SHADERS
 #include "rt_canary_dxil.hpp"
@@ -84,11 +95,27 @@ bool is_dxil_rt_shaders_compiled_in() noexcept {
 
 bool validate_embedded_rt_canary_shaders() noexcept {
     bool ok = true;
+#if defined(GSR_HAS_SHADERS) && GSR_HAS_SHADERS
+    auto check_spv10 = [](const auto& spv) noexcept {
+        return spv.size() >= 5u && spv[0] == 0x07230203u && spv[1] >= 0x00010000u;
+    };
+    if (!check_spv10(shaders::kRtGbufferWorldFragSpv) ||
+        !check_spv10(shaders::kRtGbufferAlphaTestFragSpv) ||
+        !check_spv10(shaders::kRtGbufferTransFragSpv) ||
+        !check_spv10(shaders::kRtGbufferSkyboxFragSpv) ||
+        !check_spv10(shaders::kRtGbufferFinalizeVertSpv) ||
+        !check_spv10(shaders::kRtGbufferFinalizeFragSpv)) {
+        ok = false;
+    }
+#endif
 #if defined(GSR_HAS_VK_RT_SHADERS) && GSR_HAS_VK_RT_SHADERS
-    // SPIR-V magic (0x07230203) and SPIR-V version >= 1.4 (0x00010400) for GL_EXT_ray_query
-    if (shaders::kRtCanaryCompSpv.size() < 5u ||
-        shaders::kRtCanaryCompSpv[0] != 0x07230203u ||
-        shaders::kRtCanaryCompSpv[1] < 0x00010400u) {
+    auto check_spv14 = [](const auto& spv) noexcept {
+        return spv.size() >= 5u && spv[0] == 0x07230203u && spv[1] >= 0x00010400u;
+    };
+    if (!check_spv14(shaders::kRtCanaryCompSpv) ||
+        !check_spv14(shaders::kRtLightingCompSpv) ||
+        !check_spv14(shaders::kRtSvgfTemporalCompSpv) ||
+        !check_spv14(shaders::kRtCompositeDebugCompSpv)) {
         ok = false;
     }
 #endif

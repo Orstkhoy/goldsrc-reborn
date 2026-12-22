@@ -3,6 +3,7 @@ package com.goldsrcreborn.app
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -24,6 +25,7 @@ import androidx.lifecycle.lifecycleScope
 import com.goldsrcreborn.app.audio.VoiceCaptureManager
 import com.goldsrcreborn.app.data.NativeEngineBridge
 import com.goldsrcreborn.app.input.GamepadHandler
+import com.goldsrcreborn.app.input.GyroAimManager
 import com.goldsrcreborn.app.ui.ingame.GameHostScreen
 import com.goldsrcreborn.app.ui.launcher.LauncherHub
 import com.goldsrcreborn.app.ui.theme.GoldSrcTheme
@@ -37,6 +39,7 @@ class MainActivity : ComponentActivity(), NativeEngineBridge {
     private val viewModel: LauncherViewModel by viewModels()
     private lateinit var voiceManager: VoiceCaptureManager
     private lateinit var gamepadHandler: GamepadHandler
+    private lateinit var gyroManager: GyroAimManager
 
     @Volatile
     private var surfaceReadyFlag = false
@@ -74,6 +77,14 @@ class MainActivity : ComponentActivity(), NativeEngineBridge {
         }
     }
 
+    private val hdPackPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.importHdPackUri(uri)
+        }
+    }
+
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -94,11 +105,26 @@ class MainActivity : ComponentActivity(), NativeEngineBridge {
             onToggleMenu = {
                 val state = viewModel.uiState.value
                 if (state.activeMapUri != null) {
-                    viewModel.setMenuVisible(!state.menuOpen)
+                    if (state.telemetry.engineUiOpen) {
+                        handleKeyEvent("ESCAPE", true)
+                        handleKeyEvent("ESCAPE", false)
+                    } else {
+                        viewModel.setMenuVisible(!state.menuOpen)
+                    }
                 }
             },
             onToggleCrouch = { viewModel.toggleCrouch() },
             onToggleSprint = { viewModel.toggleSprint() }
+        )
+        gyroManager = GyroAimManager(
+            context = this,
+            rotationProvider = { GyroAimManager.currentDisplayRotation(this) },
+            onAimDelta = { dx, dy ->
+                val st = viewModel.uiState.value
+                if (surfaceReadyFlag && !st.menuOpen && !st.telemetry.engineUiOpen) {
+                    onTouchDrag(dx, dy)
+                }
+            }
         )
 
         viewModel.attachEngine(this, voiceManager.hasRecordPermission())
@@ -107,7 +133,7 @@ class MainActivity : ComponentActivity(), NativeEngineBridge {
         lifecycleScope.launch {
             while (isActive) {
                 val state = viewModel.uiState.value
-                if (surfaceReadyFlag && !state.menuOpen) {
+                if (surfaceReadyFlag && !state.menuOpen && !state.telemetry.engineUiOpen) {
                     val rx = gamepadHandler.rightStickX
                     val ry = gamepadHandler.rightStickY
                     if (rx != 0f || ry != 0f) {
@@ -122,6 +148,11 @@ class MainActivity : ComponentActivity(), NativeEngineBridge {
         setContent {
             val state by viewModel.uiState.collectAsState()
 
+            LaunchedEffect(state.touchConfig.gyroEnabled, state.touchConfig.gyroSensitivity, state.menuOpen) {
+                gyroManager.sensitivity = state.touchConfig.gyroSensitivity
+                gyroManager.enabled = state.touchConfig.gyroEnabled && !state.menuOpen
+            }
+
             LaunchedEffect(state.statusMessage) {
                 val msg = state.statusMessage
                 if (msg != null) {
@@ -131,7 +162,12 @@ class MainActivity : ComponentActivity(), NativeEngineBridge {
             }
 
             BackHandler(enabled = state.activeMapUri != null) {
-                viewModel.setMenuVisible(!state.menuOpen)
+                if (!state.menuOpen && state.telemetry.engineUiOpen) {
+                    handleKeyEvent("ESCAPE", true)
+                    handleKeyEvent("ESCAPE", false)
+                } else {
+                    viewModel.setMenuVisible(!state.menuOpen)
+                }
             }
 
             GoldSrcTheme {
@@ -153,9 +189,12 @@ class MainActivity : ComponentActivity(), NativeEngineBridge {
                         voiceManager.stop()
                         viewModel.setMenuVisible(true)
                     },
+                    onOpenInEngineOptions = { viewModel.openInEngineOptions(1) },
                     onToggleNoclip = { viewModel.toggleNoclip() },
                     onToggleSprint = { viewModel.toggleSprint() },
+                    onSetSprintDirect = { viewModel.setSprintDirect(it) },
                     onToggleCrouch = { viewModel.toggleCrouch() },
+                    onSetCrouchDirect = { viewModel.setCrouchDirect(it) },
                     onToggleFullbright = { viewModel.toggleFullbright() },
                     onQuickSave = { viewModel.quickSave() },
                     onQuickLoad = { viewModel.quickLoad() },
@@ -164,9 +203,11 @@ class MainActivity : ComponentActivity(), NativeEngineBridge {
                     launcherOverlay = {
                         LauncherHub(
                             state = state,
+                            gyroHardwareAvailable = gyroManager.isHardwareAvailable,
                             onSelectTab = viewModel::selectTab,
                             onPickGameFolder = { folderPickerLauncher.launch(null) },
                             onPickBspFile = { bspPickerLauncher.launch(arrayOf("*/*")) },
+                            onPickHdPack = { hdPackPickerLauncher.launch(arrayOf("application/zip", "*/*")) },
                             onRescanFolder = viewModel::rescanGameFolder,
                             onSelectMod = viewModel::selectMod,
                             onResumeGame = viewModel::resumeGame,
@@ -176,6 +217,7 @@ class MainActivity : ComponentActivity(), NativeEngineBridge {
                             onHazardCourse = {
                                 viewModel.startHazardCourse { folderPickerLauncher.launch(null) }
                             },
+                            onOpenInEngineOptions = { viewModel.openInEngineOptions(1) },
                             onLoadMap = { map -> viewModel.loadMap(map) },
                             onMapSearchChange = viewModel::setMapSearchQuery,
                             onScanLan = viewModel::scanLanServers,
@@ -195,17 +237,11 @@ class MainActivity : ComponentActivity(), NativeEngineBridge {
                                 }
                             },
                             onUpdateTouchConfig = viewModel::updateTouchConfig,
-                            onToggleShowPos = { v -> viewModel.updateGameOptions { it.copy(showPos = v) } },
+                            onUpdateGameOptions = viewModel::updateGameOptions,
                             onToggleNoclip = viewModel::toggleNoclip,
                             onToggleFullbright = viewModel::toggleFullbright,
-                            onToggleVsync = { v -> viewModel.updateGameOptions { it.copy(vsync = v) } },
-                            onToggleCrosshair = { v -> viewModel.updateGameOptions { it.copy(crosshair = v) } },
-                            onToggleViewmodel = { v -> viewModel.updateGameOptions { it.copy(drawViewmodel = v) } },
-                            onToggleMute = { v -> viewModel.updateGameOptions { it.copy(mute = v) } },
-                            onFovChange = { v -> viewModel.updateGameOptions { it.copy(fov = v) } },
-                            onSensitivityChange = { v -> viewModel.updateGameOptions { it.copy(sensitivity = v) } },
-                            onVolumeChange = { v -> viewModel.updateGameOptions { it.copy(volume = v) } },
-                            onOverbrightChange = { v -> viewModel.updateGameOptions { it.copy(overbright = v) } },
+                            onSaveSlot = viewModel::saveSlot,
+                            onLoadSlot = viewModel::loadSlot,
                             onRunConsoleCommand = viewModel::runConsoleCommand
                         )
                     }
@@ -253,7 +289,14 @@ class MainActivity : ComponentActivity(), NativeEngineBridge {
         if (hasFocus) enableImmersiveMode()
     }
 
+    override fun onResume() {
+        super.onResume()
+        enableImmersiveMode()
+        gyroManager.onResume()
+    }
+
     override fun onPause() {
+        gyroManager.onPause()
         voiceManager.stop()
         if (surfaceReadyFlag) {
             nativeSetVoicePtt(false)
@@ -263,6 +306,7 @@ class MainActivity : ComponentActivity(), NativeEngineBridge {
     }
 
     override fun onDestroy() {
+        gyroManager.onPause()
         voiceManager.stop()
         gamepadHandler.reset()
         viewModel.detachEngine(this)
@@ -270,6 +314,14 @@ class MainActivity : ComponentActivity(), NativeEngineBridge {
     }
 
     private fun enableImmersiveMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val lp = window.attributes
+            if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                window.attributes = lp
+            }
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.hide(WindowInsetsCompat.Type.systemBars())
@@ -302,6 +354,38 @@ class MainActivity : ComponentActivity(), NativeEngineBridge {
     override fun onTouchDrag(dx: Float, dy: Float) {
         if (surfaceReadyFlag) nativeOnTouchDrag(dx, dy)
     }
+
+    override fun onPointerEvent(action: Int, normX: Float, normY: Float) {
+        if (surfaceReadyFlag) nativeOnPointerEvent(action, normX, normY)
+    }
+
+    override fun onMouseWheel(delta: Int) {
+        if (surfaceReadyFlag) nativeOnMouseWheel(delta)
+    }
+
+    override fun handleKeyEvent(keyName: String, down: Boolean) {
+        if (surfaceReadyFlag) nativeHandleKeyEvent(keyName, down)
+    }
+
+    override fun openOptionsDialog(tab: Int) {
+        if (surfaceReadyFlag) nativeOpenOptionsDialog(tab)
+    }
+
+    override fun selectWeaponSlot(slot: Int) {
+        if (surfaceReadyFlag) nativeSelectWeaponSlot(slot)
+    }
+
+    override fun isEngineUiOpen(): Boolean =
+        if (surfaceReadyFlag) nativeIsEngineUiOpen() else false
+
+    override fun isRayTracingSupported(): Boolean =
+        if (surfaceReadyFlag) nativeIsRayTracingSupported() else false
+
+    override fun getGpuName(): String =
+        if (surfaceReadyFlag) nativeGetGpuName() else "Mobile GPU"
+
+    override fun mountArchivePath(path: String, isZip: Boolean) =
+        nativeMountArchivePath(path, isZip)
 
     override fun setMoveInput(forward: Float, strafe: Float) {
         if (surfaceReadyFlag) nativeSetMoveInput(forward, strafe)
@@ -394,10 +478,19 @@ class MainActivity : ComponentActivity(), NativeEngineBridge {
     override fun getMpStatus(): String = if (surfaceReadyFlag) nativeGetMpStatus() else "Offline"
     override fun getLanServers(): String = if (surfaceReadyFlag) nativeGetLanServers() else ""
 
-    // --- Exact 38 JNI External Declarations matching android_main.cpp ---
+    // --- Exact 47 JNI External Declarations matching android_main.cpp ---
     private external fun nativeStart(surface: Surface, basePath: String, gameDir: String, width: Int, height: Int): Boolean
     private external fun nativeResize(width: Int, height: Int)
     private external fun nativeOnTouchDrag(dx: Float, dy: Float)
+    private external fun nativeOnPointerEvent(action: Int, normX: Float, normY: Float)
+    private external fun nativeOnMouseWheel(delta: Int)
+    private external fun nativeHandleKeyEvent(keyName: String, down: Boolean)
+    private external fun nativeOpenOptionsDialog(tab: Int)
+    private external fun nativeSelectWeaponSlot(slot: Int)
+    private external fun nativeIsEngineUiOpen(): Boolean
+    private external fun nativeIsRayTracingSupported(): Boolean
+    private external fun nativeGetGpuName(): String
+    private external fun nativeMountArchivePath(path: String, isZip: Boolean)
     private external fun nativeSetMoveInput(forward: Float, strafe: Float)
     private external fun nativeSetJump(pressed: Boolean)
     private external fun nativeSetUse(pressed: Boolean)

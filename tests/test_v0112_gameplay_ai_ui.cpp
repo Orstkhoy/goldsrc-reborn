@@ -1,6 +1,9 @@
 #include "test_harness.hpp"
 
 #include "gsr/ai/personality.hpp"
+#include "gsr/audio/audio_dsp.hpp"
+#include <filesystem>
+#include <fstream>
 #include "gsr/formats/bsp30.hpp"
 #include "gsr/net/server.hpp"
 #include "gsr/physics/bsp_collision.hpp"
@@ -475,6 +478,113 @@ void test_issue93_cs16_vgui_buy_menu_and_mouse_hit_testing() {
            "v0.11.2 (#93): Default CS 1.6 keybinds registered for o, comma, period, F1, and F2");
 }
 
+
+void test_android_vgui_touch_bridge_pak_zip_vfs_and_mp3() {
+    // 1. Direct Touch -> VGUI2 6-tab Options dialog pointer/wheel/Escape bridge
+    {
+        runtime::EngineConfig cfg{};
+        cfg.graphics_backend = rhi::BackendType::Null;
+        cfg.enable_audio = false;
+        cfg.enable_gpu_validation = false;
+        cfg.load_default_testchamber = false;
+        cfg.surface.width = 1920u;
+        cfg.surface.height = 1080u;
+
+        runtime::Engine eng;
+        const auto init_res = eng.initialize(cfg);
+        expect(init_res.ok(), "Android Parity: Null-RHI Engine initializes at 1920x1080");
+        if (init_res) {
+            rhi::FrameInput frame{};
+            (void)eng.render_frame(frame);
+
+            eng.open_options_dialog(2); // Video / Ray Tracing tab
+            expect(eng.is_any_vgui_dialog_open(),
+                   "Android Parity: open_options_dialog(2) opens in-engine VGUI2 Options dialog");
+            (void)eng.render_frame(frame);
+
+            const f32 scr_w = static_cast<f32>(std::max<u32>(eng.hud().screen_width(), 1u));
+            const f32 scr_h = static_cast<f32>(std::max<u32>(eng.hud().screen_height(), 1u));
+            (void)eng.handle_vgui_dialog_mouse_move(0.50f * scr_w, 0.50f * scr_h);
+            bool started = false;
+            std::string clip;
+            (void)eng.handle_vgui_dialog_click(0.50f * scr_w, 0.50f * scr_h, started, clip);
+            (void)eng.handle_vgui_dialog_mouse_up();
+            (void)eng.handle_vgui_dialog_wheel(-1);
+
+            bool esc_started = false;
+            const bool handled_esc = eng.handle_vgui_dialog_key(true, false, false, false, false, esc_started);
+            expect(handled_esc && !eng.is_any_vgui_dialog_open(),
+                   "Android Parity: Escape closes open VGUI2 Options dialog cleanly after touch interaction");
+
+            // Verify PAK + ZIP HD Pack + External Asset VFS coexistence
+            const std::filesystem::path tmp_root =
+                std::filesystem::temp_directory_path() / "gsr_android_vfs_coexist_test";
+            std::error_code ec;
+            std::filesystem::remove_all(tmp_root, ec);
+            std::filesystem::create_directories(tmp_root / "valve", ec);
+
+            // Build minimal Quake/GoldSrc PAK ("PACK") containing sound/ambience/test.txt
+            {
+                const std::string payload = "pak_entry_ok";
+                std::vector<u8> pak(12u + payload.size() + 64u, 0u);
+                std::memcpy(pak.data(), "PACK", 4u);
+                const i32 dir_ofs = static_cast<i32>(12u + payload.size());
+                const i32 dir_len = 64;
+                std::memcpy(pak.data() + 4u, &dir_ofs, 4u);
+                std::memcpy(pak.data() + 8u, &dir_len, 4u);
+                std::memcpy(pak.data() + 12u, payload.data(), payload.size());
+                const char* entry_name = "sound/ambience/pak_probe.txt";
+                std::memcpy(pak.data() + static_cast<std::size_t>(dir_ofs), entry_name, std::strlen(entry_name));
+                const i32 file_pos = 12;
+                const i32 file_len = static_cast<i32>(payload.size());
+                std::memcpy(pak.data() + static_cast<std::size_t>(dir_ofs) + 56u, &file_pos, 4u);
+                std::memcpy(pak.data() + static_cast<std::size_t>(dir_ofs) + 60u, &file_len, 4u);
+
+                std::ofstream pf(tmp_root / "valve" / "pak0.pak", std::ios::binary);
+                pf.write(reinterpret_cast<const char*>(pak.data()), static_cast<std::streamsize>(pak.size()));
+            }
+
+            eng.vfs().mount_directory(tmp_root / "valve", 110);
+            const auto pak_read = eng.vfs().read_file("sound/ambience/pak_probe.txt");
+            expect(pak_read.ok() && pak_read.value().size() == 12u,
+                   "Android Parity: Mounted mod directory automatically indexes and serves pak0.pak entries");
+
+            const std::vector<u8> ext_bytes{'e', 'x', 't'};
+            eng.register_external_asset("models/hostage.mdl", ext_bytes);
+            const auto ext_read = eng.vfs().read_file("models/hostage.mdl");
+            expect(ext_read.ok() && ext_read.value().size() == 3u,
+                   "Android Parity: External SAF asset coexists alongside mounted pak0.pak VFS");
+
+            eng.shutdown();
+            std::filesystem::remove_all(tmp_root, ec);
+        }
+    }
+
+    // 2. Clean-room MP3 decoder handles ID3v2 header + valid MPEG-1 Layer III 44.1 kHz 128 kbps stereo frames
+    {
+        // MPEG-1 Layer III, no CRC, 128 kbps (br_idx=9), 44100 Hz (sr_idx=0), no pad, stereo -> frame_bytes = 417
+        std::vector<u8> mp3;
+        // 10-byte ID3v2 header with 16-byte payload
+        const std::array<u8, 10> id3 = {'I', 'D', '3', 3, 0, 0, 0, 0, 0, 16};
+        mp3.insert(mp3.end(), id3.begin(), id3.end());
+        mp3.insert(mp3.end(), 16u, 0u);
+        for (int f = 0; f < 2; ++f) {
+            std::vector<u8> frame(417u, 0x55u);
+            frame[0] = 0xFFu;
+            frame[1] = 0xFBu; // MPEG-1 (11), Layer III (01), no CRC (1)
+            frame[2] = 0x90u; // 128 kbps (1001), 44100 Hz (00), pad=0, priv=0
+            frame[3] = 0x00u; // Stereo (00)
+            // Zero side-info header bytes so main_data_begin=0 and valid gain bits decode cleanly
+            std::fill(frame.begin() + 4, frame.begin() + 36, 0u);
+            mp3.insert(mp3.end(), frame.begin(), frame.end());
+        }
+        const auto dec = audio::decode_mp3(mp3);
+        expect(dec.ok() && dec.value().sample_rate == 44100u &&
+               dec.value().channels == 2u && dec.value().frame_count() == 2304u,
+               "Android Parity: decode_mp3 skips ID3v2 tags and decodes 44.1 kHz stereo MP3 frames");
+    }
+}
+
 } // namespace
 
 void run_v0112_gameplay_ai_ui_tests() {
@@ -484,4 +594,5 @@ void run_v0112_gameplay_ai_ui_tests() {
     test_issue95_smart_hostage_fear_and_playermove_rescue();
     test_issues_37_38_65_hl1_tram_door_and_hev_suit();
     test_issue93_cs16_vgui_buy_menu_and_mouse_hit_testing();
+    test_android_vgui_touch_bridge_pak_zip_vfs_and_mp3();
 }

@@ -15,7 +15,26 @@ This roadmap defines the forward-looking scope, tracked GitHub issues, and accep
 
 ## 1. Active & Upcoming Releases
 
-### `v0.12.0` — Playable Half-Life 1 Campaign *(Active Milestone)*
+### `v0.11.3` — Android Mobile Ray Tracing, Desktop Parity & Comfortable Touch UI *(Active Milestone)*
+**Goal:** Bring the Android (`arm64-v8a`) experience into full visual, audio, asset, and menu parity with Desktop while making mobile Vulkan Ray Tracing work end-to-end and touch controls genuinely comfortable.
+
+- **Deliverables:**
+  - **Working Mobile & Desktop Vulkan Ray Tracing:** TBDR-safe `<= 4`-attachment MRT G-buffer pass + compute guide finalizer, pre-transform-aware (`ROTATE_90`/`ROTATE_270`) `hudless_color` swapchain composite prior to crisp native-res 3D viewmodels & 2D HUD, narrow storage-format fallbacks, Adreno/Mali `pow` NaN guards, `O(1)` HDR bloom, and built-in spatial RT render scaling (`50%`–`100%`).
+  - **Android Engine, Audio & VFS Parity:** Native NDK `AMediaExtractor`/`AMediaCodec` MP3 decoding, SAF staging & VFS mounting for unextracted `.pak` (`pak0.pak`) and `.zip` HD texture packs, CS 1.6 `hostage_entity` asset preloading, `gsr_engine.cfg` / `gsr_config.cfg` persistence, and direct touch pointer/key forwarding into all in-engine Desktop VGUI2 & 6-tab `#11151B` dark-glass menus.
+  - **Comfortable Touch HUD & Launcher Overhaul:** `shortEdges` edge-to-edge display-cutout layout, zero overlap with the `v0.11.1` 1:1 HL1/CS 1.6 HUD, pinned multi-touch `PointerId` tracking, `dp`-scaled thumbstick with auto-sprint, 1–5 direct weapon slot strip, hardware `SensorManager` gyroscope aiming, and full RT/Graphics/HUD/Crosshair/Audio/Save settings parity.
+
+---
+
+### `v0.11.4` — Multiplayer Overhaul & Friends System Removal *(Queued Next After Android)*
+**Goal:** Upgrade Multiplayer from experimental to daily-driver HL1 DM & CS 1.6 parity across Desktop and Android while stripping out the custom Friends social layer.
+
+- **Deliverables:**
+  - **Delete Friends Social Layer:** Remove `RelayFriendService` / `LocalFriendService`, `FriendsDialogState`, `gsr_identity.json` / `gsr_friends.json`, launcher Friends tabs/buttons, invite toasts, and unauthenticated friend/presence packets in `gsr_relay`.
+  - **Authoritative CS 1.6 & HL1 Netcode Parity:** Unified 28-weapon CS + 14-weapon HL1 network replication, server-authoritative CS round lifecycle/economy/buy/C4/hostage sync on both `--host` and `--dedicated`, `(0.5 * RTT) + cl_interp` lag compensation with linear pose interpolation, server-authoritative projectiles & pickups, human spectator cycling, `.bsp` CRC32 + FastDL/chunked map downloads, and same-socket STUN + `RelayForward` NAT fallback in `gsr_relay`.
+
+---
+
+### `v0.12.0` — Playable Half-Life 1 Campaign
 **Goal:** Playable end-to-end Half-Life 1 singleplayer campaign (`c0a0`–`c5a1`) built on the shared `gsr_ai` core, with reliable scripted sequences, chapter transitions, and authentic progression.
 
 - **Completed Early-Chapter Foundation (`v0.11.2`):**
@@ -23,10 +42,6 @@ This roadmap defines the forward-looking scope, tracked GitHub issues, and accep
 - **Deliverables:**
   - Full `scripted_sequence`, `multisource`, `trigger_changelevel`, `info_landmark`, and cross-chapter `GSR_SAVE_V1` Save/Load parity across `c0a0`–`c5a1`.
   - **Campaign Squad & Monster AI (`gsr_ai`):** Squad-coordinated HECU Marine flanking, grenade flush, and cover use (`HG_*` barks); Scientist and Barney ally follow/wait/combat; and Xen monster behaviors (`monster_headcrab`, `monster_zombie`, `monster_houndeye`, `monster_bullchicken`, `monster_alien_slave`, `monster_alien_grunt`, `monster_gargantua`, `monster_nihilanth`).
-
----
-
-
 
 ---
 

@@ -161,7 +161,7 @@ vec3 srgb_to_linear(vec3 srgb) {
     vec3 c = clamp(srgb, 0.0, 1.0);
     bvec3 cutoff = lessThanEqual(c, vec3(0.04045));
     vec3 low  = c / 12.92;
-    vec3 high = pow((c + 0.055) / 1.055, vec3(2.4));
+    vec3 high = pow(max((c + 0.055) / 1.055, vec3(1e-6)), vec3(2.4));
     return mix(high, low, cutoff);
 }
 
@@ -251,10 +251,59 @@ vec3 apply_fog_and_nvg(vec3 hdr_linear, float linear_depth, bool is_sky) {
     // CS 1.6 Nightvision green phosphor boost
     if (u_frame.tone_nvg_params.y > 0.5) {
         float luma = dot(min(c, vec3(4.0)), vec3(0.2126, 0.7152, 0.0722));
-        float gain = pow(clamp(luma * 1.6 + 0.12, 0.0, 1.5), 0.65);
+        float gain = pow(max(clamp(luma * 1.6 + 0.12, 0.0, 1.5), 1e-6), 0.65);
         c = mix(c, vec3(0.08, 1.05, 0.20) * gain + c * vec3(0.06, 0.42, 0.08), 0.88);
     }
     return c;
+}
+
+vec3 combine_scene_hdr(
+    vec4  classic_rgba,
+    float linear_depth,
+    vec4  norm_rough,
+    vec4  diff_albedo,
+    vec4  spec_albedo,
+    vec4  active_diff,
+    vec4  active_spec,
+    uint  rt_mode,
+    uint  flags,
+    float z_far,
+    float inv_pre_exp,
+    out bool out_is_sky
+) {
+    out_is_sky = (linear_depth >= z_far * 0.999) || (dot(norm_rough.xyz, norm_rough.xyz) < 1e-4);
+    const vec3  N          = safe_normalize(norm_rough.xyz, vec3(0.0, 1.0, 0.0));
+    const vec3  diff_irrad = sanitize_hdr(active_diff.rgb) * inv_pre_exp;
+    const float ao         = clamp(active_diff.a, 0.0, 1.0);
+    const vec3  spec_rad   = sanitize_hdr(active_spec.rgb) * inv_pre_exp;
+    const float ao_str     = (u_frame.rt_tuning.y > 0.0) ? clamp(u_frame.rt_tuning.y, 0.0, 1.0) : 0.85;
+    const float ao_factor  = ((flags & RT_FLAG_AO) != 0u) ? mix(1.0, ao, ao_str) : 1.0;
+
+    vec3 classic_hdr = classic_rgba.rgb;
+    float trans_cov  = clamp(classic_rgba.a, 0.0, 1.0);
+    vec3 hdr_linear  = classic_hdr;
+    if (!out_is_sky) {
+        if (rt_mode == RT_MODE_HYBRID) {
+            hdr_linear = classic_hdr * ao_factor
+                       + diff_irrad * max(diff_albedo.rgb, vec3(0.0))
+                       + spec_rad;
+        } else if (rt_mode == RT_MODE_FULL_RELIGHT) {
+            vec3 sky_floor = u_frame.sky_ambient_exposure.rgb
+                           * (0.25 + 0.75 * clamp(N.y * 0.5 + 0.5, 0.0, 1.0))
+                           * ao_factor;
+            vec3 emissive  = ((flags & RT_FLAG_EMISSIVE) != 0u)
+                ? resolve_primary_emissive(diff_albedo, spec_albedo)
+                : vec3(0.0);
+            vec3 diffuse_lit = (diff_irrad * mix(1.0, ao_factor, 0.35) + sky_floor)
+                             * max(diff_albedo.rgb, vec3(0.0));
+            hdr_linear = diffuse_lit + spec_rad + emissive;
+            if (trans_cov > 0.01) {
+                hdr_linear = mix(hdr_linear, classic_hdr + spec_rad, clamp(trans_cov * 0.78, 0.0, 0.88));
+            }
+        }
+    }
+
+    return apply_fog_and_nvg(hdr_linear, linear_depth, out_is_sky);
 }
 
 vec3 eval_scene_hdr_at(
@@ -265,53 +314,61 @@ vec3 eval_scene_hdr_at(
     float inv_pre_exp,
     out bool out_is_sky
 ) {
-    vec3 classic_hdr = sanitize_hdr(texelFetch(g_classic_scene, gbuf_px, 0).rgb);
+    vec4 classic_raw = texelFetch(g_classic_scene, gbuf_px, 0);
+    vec3 classic_hdr = sanitize_hdr(classic_raw.rgb);
     if ((pc.output_flags & 4u) != 0u) {
         classic_hdr = srgb_to_linear(classic_hdr);
     }
+    vec4 classic_rgba = vec4(classic_hdr, classic_raw.a);
     const float linear_depth = texelFetch(g_linear_depth, gbuf_px, 0).r;
     const vec4  norm_rough   = texelFetch(g_normal_roughness, gbuf_px, 0);
     const vec4  diff_albedo  = texelFetch(g_diffuse_albedo, gbuf_px, 0);
     const vec4  spec_albedo  = texelFetch(g_specular_albedo, gbuf_px, 0);
-
-    const bool use_denoised  = ((flags & RT_FLAG_USE_DENOISED) != 0u);
-    const vec4 active_diff   = use_denoised
+    const bool  use_denoised = ((flags & RT_FLAG_USE_DENOISED) != 0u);
+    const vec4  active_diff  = use_denoised
         ? texelFetch(g_denoised_diffuse,  gbuf_px, 0)
         : texelFetch(g_raw_diffuse,       gbuf_px, 0);
-    const vec4 active_spec   = use_denoised
+    const vec4  active_spec  = use_denoised
         ? texelFetch(g_denoised_specular, gbuf_px, 0)
         : texelFetch(g_raw_specular,      gbuf_px, 0);
 
-    out_is_sky = (linear_depth >= z_far * 0.999) || (dot(norm_rough.xyz, norm_rough.xyz) < 1e-4);
-    const vec3  N          = safe_normalize(norm_rough.xyz, vec3(0.0, 1.0, 0.0));
-    const vec3  diff_irrad = sanitize_hdr(active_diff.rgb) * inv_pre_exp;
-    const float ao         = clamp(active_diff.a, 0.0, 1.0);
-    const vec3  spec_rad   = sanitize_hdr(active_spec.rgb) * inv_pre_exp;
-    const float ao_str     = (u_frame.rt_tuning.y > 0.0) ? clamp(u_frame.rt_tuning.y, 0.0, 1.0) : 0.85;
-    const float ao_factor  = ((flags & RT_FLAG_AO) != 0u) ? mix(1.0, ao, ao_str) : 1.0;
+    return combine_scene_hdr(
+        classic_rgba, linear_depth, norm_rough, diff_albedo, spec_albedo,
+        active_diff, active_spec, rt_mode, flags, z_far, inv_pre_exp, out_is_sky
+    );
+}
 
-    vec3 hdr_linear = classic_hdr;
-    if (!out_is_sky) {
-        if (rt_mode == RT_MODE_HYBRID) {
-            // Hybrid: classic lightmaps grounded by RTAO + RT-shadowed dynamic lights + RT reflections
-            hdr_linear = classic_hdr * ao_factor
-                       + diff_irrad * max(diff_albedo.rgb, vec3(0.0))
-                       + spec_rad;
-        } else if (rt_mode == RT_MODE_FULL_RELIGHT) {
-            // Full Relight: full RT diffuse + 1-bounce GI + ambient sky floor + RT reflections + emissives
-            vec3 sky_floor = u_frame.sky_ambient_exposure.rgb
-                           * (0.25 + 0.75 * clamp(N.y * 0.5 + 0.5, 0.0, 1.0))
-                           * ao_factor;
-            vec3 emissive  = ((flags & RT_FLAG_EMISSIVE) != 0u)
-                ? resolve_primary_emissive(diff_albedo, spec_albedo)
-                : vec3(0.0);
-            vec3 diffuse_lit = (diff_irrad * mix(1.0, ao_factor, 0.35) + sky_floor)
-                             * max(diff_albedo.rgb, vec3(0.0));
-            hdr_linear = diffuse_lit + spec_rad + emissive;
-        }
+vec3 eval_scene_hdr_bilinear(
+    vec2  gbuf_uv,
+    ivec2 gbuf_px,
+    uint  rt_mode,
+    uint  flags,
+    float z_far,
+    float inv_pre_exp,
+    out bool out_is_sky
+) {
+    vec4 classic_raw = textureLod(g_classic_scene, gbuf_uv, 0.0);
+    vec3 classic_hdr = sanitize_hdr(classic_raw.rgb);
+    if ((pc.output_flags & 4u) != 0u) {
+        classic_hdr = srgb_to_linear(classic_hdr);
     }
+    vec4 classic_rgba = vec4(classic_hdr, classic_raw.a);
+    const float linear_depth = texelFetch(g_linear_depth, gbuf_px, 0).r;
+    const vec4  norm_rough   = textureLod(g_normal_roughness, gbuf_uv, 0.0);
+    const vec4  diff_albedo  = textureLod(g_diffuse_albedo, gbuf_uv, 0.0);
+    const vec4  spec_albedo  = textureLod(g_specular_albedo, gbuf_uv, 0.0);
+    const bool  use_denoised = ((flags & RT_FLAG_USE_DENOISED) != 0u);
+    const vec4  active_diff  = use_denoised
+        ? textureLod(g_denoised_diffuse,  gbuf_uv, 0.0)
+        : textureLod(g_raw_diffuse,       gbuf_uv, 0.0);
+    const vec4  active_spec  = use_denoised
+        ? textureLod(g_denoised_specular, gbuf_uv, 0.0)
+        : textureLod(g_raw_specular,      gbuf_uv, 0.0);
 
-    return apply_fog_and_nvg(hdr_linear, linear_depth, out_is_sky);
+    return combine_scene_hdr(
+        classic_rgba, linear_depth, norm_rough, diff_albedo, spec_albedo,
+        active_diff, active_spec, rt_mode, flags, z_far, inv_pre_exp, out_is_sky
+    );
 }
 
 // Clean HDR luminance threshold for Emissive + Sun Bloom extraction (luma > 2.35)
@@ -324,7 +381,7 @@ vec3 extract_hdr_bloom_energy(vec3 exposed_hdr) {
     return min(exposed_hdr * weight, vec3(24.0));
 }
 
-// 16-tap Golden-Angle Dual-Radius HDR Emissive + Sun Bloom Gather (weight = 0.16)
+// Mobile-friendly 8-tap Golden-Angle Dual-Radius HDR Emissive + Sun Bloom Gather (weight = 0.16)
 vec3 gather_hdr_bloom(
     ivec2 gbuf_px,
     ivec2 render_dims,
@@ -346,11 +403,11 @@ vec3 gather_hdr_bloom(
     vec3  outer_sum = vec3(0.0);
     float outer_w   = 0.0;
 
-    for (int i = 0; i < 16; ++i) {
-        const bool  is_inner = (i < 8);
+    for (int i = 0; i < 8; ++i) {
+        const bool  is_inner = (i < 4);
         const float ring_t   = is_inner
-            ? ((float(i) + 0.5) / 8.0)
-            : ((float(i - 8) + 0.5) / 8.0);
+            ? ((float(i) + 0.5) / 4.0)
+            : ((float(i - 4) + 0.5) / 4.0);
         const float radius = is_inner
             ? mix(2.0 * res_scale, inner_max_r, sqrt(ring_t))
             : mix(outer_min_r, outer_max_r, sqrt(ring_t));
@@ -398,7 +455,7 @@ vec3 tonemap_and_encode(vec3 hdr_linear, float exposure, vec3 bloom_exposed, boo
     float bright_lift = u_frame.fog_range_gamma.w;
     if (gamma_exp > 0.01 && (abs(gamma_exp - 1.0) > 0.005 || bright_lift > 0.001)) {
         vec3 lifted = max(ldr + vec3(bright_lift * (1.0 - ldr)), vec3(0.0));
-        ldr = clamp(pow(lifted, vec3(gamma_exp)), 0.0, 1.0);
+        ldr = clamp(pow(max(lifted, vec3(1e-6)), vec3(gamma_exp)), 0.0, 1.0);
     }
     return encode_srgb ? linear_to_srgb(ldr) : ldr;
 }
@@ -470,9 +527,16 @@ void main() {
 
         if (debug_view == RT_DEBUG_OFF) {
             bool hud_sky = cached_sky;
+            const vec2 hud_uv = clamp(
+                (vec2(pixel) + 0.5) / vec2(max(hudless_dims, ivec2(1))),
+                vec2(0.5) / vec2(render_dims),
+                vec2(1.0) - vec2(0.5) / vec2(render_dims)
+            );
             vec3 hdr_linear = same_extent
                 ? cached_hdr
-                : eval_scene_hdr_at(gbuf_px, rt_mode, flags, z_far, inv_pre_exp, hud_sky);
+                : ((hudless_dims == render_dims)
+                    ? eval_scene_hdr_at(gbuf_px, rt_mode, flags, z_far, inv_pre_exp, hud_sky)
+                    : eval_scene_hdr_bilinear(hud_uv, gbuf_px, rt_mode, flags, z_far, inv_pre_exp, hud_sky));
             vec3 bloom_exposed = gather_hdr_bloom(
                 gbuf_px, render_dims, pixel, rt_mode, flags, z_far, inv_pre_exp, exposure
             );

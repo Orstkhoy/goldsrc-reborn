@@ -300,7 +300,8 @@ void main() {
             }
             vec3  q_norm  = safe_normalize(texelFetch(g_normal_roughness, q, 0).xyz, cur_normal);
             float w_z = exp(-abs(cur_depth - q_depth) / max(depth_tol, 1e-3));
-            float w_n = pow(max(dot(cur_normal, q_norm), 0.0), 16.0);
+            float ndotq = dot(cur_normal, q_norm);
+            float w_n = (ndotq > 1e-4) ? pow(max(ndotq, 1e-4), 16.0) : 0.0;
             float w   = w_z * w_n;
             if (w <= 1e-4) {
                 continue;

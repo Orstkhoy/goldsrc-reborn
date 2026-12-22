@@ -20,6 +20,14 @@
 #include <mmsystem.h>
 #include <mmreg.h>
 #include <msacm.h>
+#elif defined(__ANDROID__)
+#include <cstdlib>
+#include <fcntl.h>
+#include <media/NdkMediaCodec.h>
+#include <media/NdkMediaExtractor.h>
+#include <media/NdkMediaFormat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #elif defined(__linux__) && !defined(__ANDROID__)
 #include <dlfcn.h>
 #endif
@@ -599,6 +607,262 @@ Result<SoundClip> decode_mp3_portable_fallback(
     return clip;
 }
 
+
+#if defined(__ANDROID__)
+int create_seekable_mp3_fd_android(std::span<const u8> bytes) noexcept {
+    int fd = -1;
+#if defined(__NR_memfd_create)
+    fd = static_cast<int>(::syscall(__NR_memfd_create, "gsr_mp3", 1 /* MFD_CLOEXEC */));
+#endif
+    if (fd < 0) {
+        const char* tmp_dir = std::getenv("TMPDIR");
+        if (tmp_dir != nullptr && tmp_dir[0] != '\0') {
+            std::string tmpl = std::string(tmp_dir) + "/gsr_mp3_XXXXXX";
+            fd = ::mkstemp(tmpl.data());
+            if (fd >= 0) {
+                ::unlink(tmpl.c_str());
+            }
+        }
+    }
+    if (fd < 0) {
+        return -1;
+    }
+    std::size_t written = 0u;
+    while (written < bytes.size()) {
+        const ssize_t n = ::write(fd, bytes.data() + written, bytes.size() - written);
+        if (n <= 0) {
+            ::close(fd);
+            return -1;
+        }
+        written += static_cast<std::size_t>(n);
+    }
+    ::lseek(fd, 0, SEEK_SET);
+    return fd;
+}
+
+bool try_decode_mp3_android_ndk(
+    std::span<const u8> bytes,
+    const MpegFrameHeader& first_hdr,
+    SoundClip& out_clip
+) noexcept {
+    const int fd = create_seekable_mp3_fd_android(bytes);
+    if (fd < 0) {
+        return false;
+    }
+
+    AMediaExtractor* extractor = AMediaExtractor_new();
+    if (extractor == nullptr) {
+        ::close(fd);
+        return false;
+    }
+    if (AMediaExtractor_setDataSourceFd(extractor, fd, 0, static_cast<off64_t>(bytes.size())) != AMEDIA_OK) {
+        AMediaExtractor_delete(extractor);
+        ::close(fd);
+        return false;
+    }
+
+    AMediaFormat* track_fmt = nullptr;
+    const char* mime = nullptr;
+    const std::size_t track_count = AMediaExtractor_getTrackCount(extractor);
+    for (std::size_t i = 0u; i < track_count; ++i) {
+        AMediaFormat* fmt = AMediaExtractor_getTrackFormat(extractor, i);
+        if (fmt == nullptr) continue;
+        const char* cand_mime = nullptr;
+        if (AMediaFormat_getString(fmt, AMEDIAFORMAT_KEY_MIME, &cand_mime) &&
+            cand_mime != nullptr &&
+            std::strncmp(cand_mime, "audio/", 6) == 0) {
+            if (AMediaExtractor_selectTrack(extractor, i) == AMEDIA_OK) {
+                track_fmt = fmt;
+                mime = cand_mime;
+                break;
+            }
+        }
+        AMediaFormat_delete(fmt);
+    }
+
+    if (track_fmt == nullptr || mime == nullptr) {
+        if (track_fmt != nullptr) AMediaFormat_delete(track_fmt);
+        AMediaExtractor_delete(extractor);
+        ::close(fd);
+        return false;
+    }
+
+    int32_t sample_rate = static_cast<int32_t>(first_hdr.sample_rate);
+    int32_t channel_count = static_cast<int32_t>(first_hdr.channels);
+    int32_t pcm_encoding = 2; // ENCODING_PCM_16BIT
+    (void)AMediaFormat_getInt32(track_fmt, AMEDIAFORMAT_KEY_SAMPLE_RATE, &sample_rate);
+    (void)AMediaFormat_getInt32(track_fmt, AMEDIAFORMAT_KEY_CHANNEL_COUNT, &channel_count);
+
+    AMediaCodec* codec = AMediaCodec_createDecoderByType(mime);
+    if (codec == nullptr) {
+        AMediaFormat_delete(track_fmt);
+        AMediaExtractor_delete(extractor);
+        ::close(fd);
+        return false;
+    }
+    if (AMediaCodec_configure(codec, track_fmt, nullptr, nullptr, 0) != AMEDIA_OK ||
+        AMediaCodec_start(codec) != AMEDIA_OK) {
+        AMediaCodec_delete(codec);
+        AMediaFormat_delete(track_fmt);
+        AMediaExtractor_delete(extractor);
+        ::close(fd);
+        return false;
+    }
+
+    out_clip = SoundClip{};
+    out_clip.sample_rate = static_cast<u32>(std::clamp<int32_t>(sample_rate, 8000, 96000));
+    out_clip.channels = static_cast<u16>((channel_count <= 1) ? 1u : 2u);
+    out_clip.samples.reserve(std::min<std::size_t>(bytes.size() * 8u, 262144u));
+
+    bool input_eos = false;
+    bool output_eos = false;
+    u32 idle_spins = 0u;
+    constexpr u32 kMaxIdleSpins = 1500u;
+
+    while (!output_eos && idle_spins < kMaxIdleSpins) {
+        bool progressed = false;
+
+        if (!input_eos) {
+            const ssize_t in_idx = AMediaCodec_dequeueInputBuffer(codec, 2000);
+            if (in_idx >= 0) {
+                progressed = true;
+                std::size_t in_cap = 0u;
+                uint8_t* in_buf = AMediaCodec_getInputBuffer(codec, static_cast<std::size_t>(in_idx), &in_cap);
+                const ssize_t read_bytes = (in_buf != nullptr && in_cap > 0u)
+                    ? AMediaExtractor_readSampleData(extractor, in_buf, in_cap)
+                    : -1;
+                if (read_bytes < 0) {
+                    (void)AMediaCodec_queueInputBuffer(
+                        codec, static_cast<std::size_t>(in_idx), 0u, 0u, 0u,
+                        AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM
+                    );
+                    input_eos = true;
+                } else {
+                    const int64_t pts_us = std::max<int64_t>(0, AMediaExtractor_getSampleTime(extractor));
+                    (void)AMediaCodec_queueInputBuffer(
+                        codec,
+                        static_cast<std::size_t>(in_idx),
+                        0u,
+                        static_cast<std::size_t>(read_bytes),
+                        static_cast<uint64_t>(pts_us),
+                        0u
+                    );
+                    (void)AMediaExtractor_advance(extractor);
+                }
+            }
+        }
+
+        AMediaCodecBufferInfo info{};
+        const ssize_t out_idx = AMediaCodec_dequeueOutputBuffer(codec, &info, 2000);
+        if (out_idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
+            progressed = true;
+            AMediaFormat* out_fmt = AMediaCodec_getOutputFormat(codec);
+            if (out_fmt != nullptr) {
+                int32_t new_sr = sample_rate;
+                int32_t new_ch = channel_count;
+                int32_t new_enc = pcm_encoding;
+                if (AMediaFormat_getInt32(out_fmt, AMEDIAFORMAT_KEY_SAMPLE_RATE, &new_sr) && new_sr > 0) {
+                    sample_rate = new_sr;
+                    out_clip.sample_rate = static_cast<u32>(std::clamp<int32_t>(new_sr, 8000, 96000));
+                }
+                if (AMediaFormat_getInt32(out_fmt, AMEDIAFORMAT_KEY_CHANNEL_COUNT, &new_ch) && new_ch > 0) {
+                    channel_count = new_ch;
+                    if (out_clip.samples.empty()) {
+                        out_clip.channels = static_cast<u16>((new_ch <= 1) ? 1u : 2u);
+                    }
+                }
+                if (AMediaFormat_getInt32(out_fmt, "pcm-encoding", &new_enc)) {
+                    pcm_encoding = new_enc;
+                }
+                AMediaFormat_delete(out_fmt);
+            }
+        } else if (out_idx >= 0) {
+            progressed = true;
+            std::size_t out_cap = 0u;
+            const uint8_t* out_buf = AMediaCodec_getOutputBuffer(codec, static_cast<std::size_t>(out_idx), &out_cap);
+            if (out_buf != nullptr && info.size > 0 && info.offset >= 0 &&
+                static_cast<std::size_t>(info.offset) + static_cast<std::size_t>(info.size) <= out_cap) {
+                const uint8_t* src = out_buf + info.offset;
+                const std::size_t byte_len = static_cast<std::size_t>(info.size);
+                const std::size_t src_ch = static_cast<std::size_t>(std::max<int32_t>(1, channel_count));
+
+                if (pcm_encoding == 4) { // ENCODING_PCM_FLOAT
+                    const std::size_t total_floats = byte_len / sizeof(f32);
+                    const std::size_t frames = total_floats / src_ch;
+                    for (std::size_t f = 0u; f < frames; ++f) {
+                        if (out_clip.samples.size() + out_clip.channels > kMaxDecodedMp3Samples) {
+                            output_eos = true;
+                            break;
+                        }
+                        f32 s0 = 0.0f;
+                        std::memcpy(&s0, src + (f * src_ch) * sizeof(f32), sizeof(f32));
+                        const i16 l16 = static_cast<i16>(std::clamp(s0, -1.0f, 1.0f) * 32767.0f);
+                        out_clip.samples.push_back(l16);
+                        if (out_clip.channels == 2u) {
+                            f32 s1 = s0;
+                            if (src_ch >= 2u) {
+                                std::memcpy(&s1, src + (f * src_ch + 1u) * sizeof(f32), sizeof(f32));
+                            }
+                            const i16 r16 = static_cast<i16>(std::clamp(s1, -1.0f, 1.0f) * 32767.0f);
+                            out_clip.samples.push_back(r16);
+                        }
+                    }
+                } else { // ENCODING_PCM_16BIT
+                    const std::size_t total_i16 = byte_len / sizeof(i16);
+                    const std::size_t frames = total_i16 / src_ch;
+                    if (src_ch == out_clip.channels) {
+                        const std::size_t copy_samples = std::min(
+                            frames * src_ch,
+                            kMaxDecodedMp3Samples - std::min(out_clip.samples.size(), kMaxDecodedMp3Samples)
+                        );
+                        if (copy_samples > 0u) {
+                            const std::size_t old_sz = out_clip.samples.size();
+                            out_clip.samples.resize(old_sz + copy_samples);
+                            std::memcpy(out_clip.samples.data() + old_sz, src, copy_samples * sizeof(i16));
+                        }
+                        if (out_clip.samples.size() >= kMaxDecodedMp3Samples) {
+                            output_eos = true;
+                        }
+                    } else {
+                        for (std::size_t f = 0u; f < frames; ++f) {
+                            if (out_clip.samples.size() + out_clip.channels > kMaxDecodedMp3Samples) {
+                                output_eos = true;
+                                break;
+                            }
+                            i16 l16 = 0;
+                            std::memcpy(&l16, src + (f * src_ch) * sizeof(i16), sizeof(i16));
+                            out_clip.samples.push_back(l16);
+                            if (out_clip.channels == 2u) {
+                                i16 r16 = l16;
+                                if (src_ch >= 2u) {
+                                    std::memcpy(&r16, src + (f * src_ch + 1u) * sizeof(i16), sizeof(i16));
+                                }
+                                out_clip.samples.push_back(r16);
+                            }
+                        }
+                    }
+                }
+            }
+            (void)AMediaCodec_releaseOutputBuffer(codec, static_cast<std::size_t>(out_idx), false);
+            if ((info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0) {
+                output_eos = true;
+            }
+        } else if (out_idx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) {
+            progressed = true;
+        }
+
+        idle_spins = progressed ? 0u : (idle_spins + 1u);
+    }
+
+    (void)AMediaCodec_stop(codec);
+    (void)AMediaCodec_delete(codec);
+    AMediaFormat_delete(track_fmt);
+    AMediaExtractor_delete(extractor);
+    ::close(fd);
+    return out_clip.valid();
+}
+#endif
+
 } // namespace
 
 Result<SoundClip> decode_mp3(std::span<const u8> bytes) {
@@ -647,6 +911,10 @@ Result<SoundClip> decode_mp3(std::span<const u8> bytes) {
     }
 #elif defined(_WIN32)
     if (try_decode_mp3_platform(bytes, platform_clip, first_hdr, ofs)) {
+        return platform_clip;
+    }
+#elif defined(__ANDROID__)
+    if (try_decode_mp3_android_ndk(bytes, first_hdr, platform_clip)) {
         return platform_clip;
     }
 #elif defined(__linux__) && !defined(__ANDROID__)

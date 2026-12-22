@@ -3,6 +3,7 @@ package com.goldsrcreborn.app.ui.ingame
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,9 +11,11 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,12 +29,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
@@ -51,6 +55,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,9 +67,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -76,6 +83,7 @@ import com.goldsrcreborn.app.ui.theme.GoldSrcColors
 import com.goldsrcreborn.app.viewmodel.LauncherUiState
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.hypot
 
 @Composable
 fun GameHostScreen(
@@ -85,9 +93,12 @@ fun GameHostScreen(
     onSurfaceChanged: (Int, Int) -> Unit,
     onSurfaceDestroyed: () -> Unit,
     onOpenMenu: () -> Unit,
+    onOpenInEngineOptions: () -> Unit,
     onToggleNoclip: () -> Unit,
     onToggleSprint: () -> Unit,
+    onSetSprintDirect: (Boolean) -> Unit,
     onToggleCrouch: () -> Unit,
+    onSetCrouchDirect: (Boolean) -> Unit,
     onToggleFullbright: () -> Unit,
     onQuickSave: () -> Unit,
     onQuickLoad: () -> Unit,
@@ -105,7 +116,9 @@ fun GameHostScreen(
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = GoldSrcColors.Surface,
-                modifier = Modifier.width(320.dp)
+                modifier = Modifier
+                    .width(336.dp)
+                    .border(1.dp, GoldSrcColors.Outline)
             ) {
                 Column(
                     modifier = Modifier
@@ -119,7 +132,7 @@ fun GameHostScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Quick Console & Menu",
+                            text = "Tactical Actions & Console",
                             style = MaterialTheme.typography.titleMedium,
                             color = GoldSrcColors.Amber
                         )
@@ -136,6 +149,44 @@ fun GameHostScreen(
                         }
                         OutlinedButton(onClick = onQuickLoad, modifier = Modifier.weight(1f)) {
                             Text("Quick Load")
+                        }
+                    }
+
+                    // Quick Tactical Actions (keeps in-game HUD completely uncluttered!)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                engine.handleKeyEvent("g", true)
+                                engine.handleKeyEvent("g", false)
+                                scope.launch { drawerState.close() }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Drop", fontSize = 11.sp) }
+                        if (state.isCounterStrike) {
+                            OutlinedButton(
+                                onClick = {
+                                    engine.handleKeyEvent("n", true)
+                                    engine.handleKeyEvent("n", false)
+                                    scope.launch { drawerState.close() }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("NVG", fontSize = 11.sp) }
+                            OutlinedButton(
+                                onClick = {
+                                    engine.handleKeyEvent("z", true)
+                                    engine.handleKeyEvent("z", false)
+                                    scope.launch { drawerState.close() }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Radio", fontSize = 11.sp) }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    onOpenInEngineOptions()
+                                    scope.launch { drawerState.close() }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("VGUI Opts", fontSize = 11.sp) }
                         }
                     }
 
@@ -187,6 +238,7 @@ fun GameHostScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
                             .background(GoldSrcColors.Background)
+                            .border(1.dp, GoldSrcColors.Outline, RoundedCornerShape(8.dp))
                             .padding(8.dp)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -201,22 +253,33 @@ fun GameHostScreen(
                         }
                     }
 
-                    Button(
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            onOpenMenu()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = GoldSrcColors.Amber)
-                    ) {
-                        Text("Open Full Launcher")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                onOpenInEngineOptions()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("VGUI Options")
+                        }
+                        Button(
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                onOpenMenu()
+                            },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = GoldSrcColors.Amber)
+                        ) {
+                            Text("Launcher", color = Color(0xFF181104), fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
         }
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // 1. Native Vulkan SurfaceView
+            // 1. Native Vulkan SurfaceView (edge-to-edge fullscreen)
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -244,20 +307,24 @@ fun GameHostScreen(
                 }
             )
 
-            // 2. In-Game Touch & HUD Overlay
+            // 2. In-Game Touch & HUD Overlay (or Direct Touch-to-Engine VGUI2 Layer)
             if (!state.menuOpen) {
-                InGameHudOverlay(
-                    state = state,
-                    engine = engine,
-                    onOpenMenu = onOpenMenu,
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onToggleNoclip = onToggleNoclip,
-                    onToggleSprint = onToggleSprint,
-                    onToggleCrouch = onToggleCrouch,
-                    onQuickSave = onQuickSave,
-                    onQuickLoad = onQuickLoad,
-                    onVoicePttPress = onVoicePttPress
-                )
+                if (state.telemetry.engineUiOpen) {
+                    EngineVguiTouchBridgeLayer(engine = engine)
+                } else {
+                    InGameHudOverlay(
+                        state = state,
+                        engine = engine,
+                        onOpenMenu = onOpenMenu,
+                        onOpenInEngineOptions = onOpenInEngineOptions,
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onToggleSprint = onToggleSprint,
+                        onSetSprintDirect = onSetSprintDirect,
+                        onToggleCrouch = onToggleCrouch,
+                        onSetCrouchDirect = onSetCrouchDirect,
+                        onVoicePttPress = onVoicePttPress
+                    )
+                }
             }
 
             // 3. Full Launcher / Pause Overlay
@@ -268,41 +335,174 @@ fun GameHostScreen(
     }
 }
 
+// Forwards direct touch taps, slider drags, and two-finger/scroll gestures straight into
+// the in-engine v0.11.1/v0.11.2 #11151B VGUI2 dialogs (6-tab Options, CS Buy/Team/Class/Radio menus).
+@Composable
+private fun EngineVguiTouchBridgeLayer(engine: NativeEngineBridge) {
+    var viewW by remember { mutableFloatStateOf(1f) }
+    var viewH by remember { mutableFloatStateOf(1f) }
+    val cutoutPadding = WindowInsets.displayCutout.asPaddingValues()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged {
+                viewW = it.width.toFloat().coerceAtLeast(1f)
+                viewH = it.height.toFloat().coerceAtLeast(1f)
+            }
+            .pointerInput(Unit) {
+                var primaryId: PointerId? = null
+                var scrollAccumY = 0f
+
+                awaitEachGesture {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        var anyPressed = false
+
+                        // Two-finger vertical scroll -> VGUI2 wheel scroll
+                        val pressedChanges = event.changes.filter { it.pressed }
+                        if (pressedChanges.size >= 2) {
+                            anyPressed = true
+                            val avgDy = pressedChanges.map { it.position.y - it.previousPosition.y }.average().toFloat()
+                            scrollAccumY += avgDy
+                            val stepPx = 36f
+                            while (abs(scrollAccumY) >= stepPx) {
+                                val dir = if (scrollAccumY > 0f) 1 else -1
+                                engine.onMouseWheel(dir)
+                                scrollAccumY -= dir * stepPx
+                            }
+                            pressedChanges.forEach { it.consume() }
+                            continue
+                        }
+
+                        for (change in event.changes) {
+                            if (change.pressed) anyPressed = true
+                            val normX = (change.position.x / viewW).coerceIn(0f, 1f)
+                            val normY = (change.position.y / viewH).coerceIn(0f, 1f)
+
+                            if (change.pressed && !change.previousPressed) {
+                                if (primaryId == null) {
+                                    primaryId = change.id
+                                    scrollAccumY = 0f
+                                    engine.onPointerEvent(0, normX, normY)
+                                    change.consume()
+                                }
+                            } else if (!change.pressed && change.previousPressed) {
+                                if (change.id == primaryId) {
+                                    engine.onPointerEvent(1, normX, normY)
+                                    engine.onPointerEvent(2, normX, normY)
+                                    primaryId = null
+                                    change.consume()
+                                }
+                            } else if (change.pressed && change.id == primaryId) {
+                                val d = change.position - change.previousPosition
+                                if (d.x != 0f || d.y != 0f) {
+                                    engine.onPointerEvent(1, normX, normY)
+                                }
+                                change.consume()
+                            }
+                        }
+
+                        if (!anyPressed) {
+                            primaryId = null
+                            break
+                        }
+                    }
+                }
+            }
+    ) {
+        // Minimal floating Close/ESC pill at top-right safe area so any VGUI2 menu can always be closed cleanly by touch
+        Surface(
+            onClick = {
+                engine.handleKeyEvent("ESCAPE", true)
+                engine.handleKeyEvent("ESCAPE", false)
+            },
+            color = GoldSrcColors.GlassHUD,
+            border = BorderStroke(1.dp, GoldSrcColors.Amber.copy(alpha = 0.7f)),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(cutoutPadding)
+                .padding(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close Menu",
+                    tint = GoldSrcColors.Amber,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "CLOSE (ESC)",
+                    color = GoldSrcColors.TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun InGameHudOverlay(
     state: LauncherUiState,
     engine: NativeEngineBridge,
     onOpenMenu: () -> Unit,
+    onOpenInEngineOptions: () -> Unit,
     onOpenDrawer: () -> Unit,
-    onToggleNoclip: () -> Unit,
     onToggleSprint: () -> Unit,
+    onSetSprintDirect: (Boolean) -> Unit,
     onToggleCrouch: () -> Unit,
-    onQuickSave: () -> Unit,
-    onQuickLoad: () -> Unit,
+    onSetCrouchDirect: (Boolean) -> Unit,
     onVoicePttPress: (Boolean) -> Unit
 ) {
     val touchCfg = state.touchConfig
     val scale = touchCfg.controlScale
     val opacity = touchCfg.controlOpacity
+    val density = LocalDensity.current
+    val cutoutPadding = WindowInsets.displayCutout.asPaddingValues()
+
+    // Density-independent thumbstick radii (comfortable across 320dpi..560dpi screens!)
+    val maxStickRadiusPx = with(density) { (78.dp * scale).toPx() }
+    val visualStickRadiusPx = with(density) { (56.dp * scale).toPx() }
+    val bottomSafeHeightPx = with(density) { 64.dp.toPx() }
 
     var playfieldWidth by remember { mutableFloatStateOf(1f) }
+    var playfieldHeight by remember { mutableFloatStateOf(1f) }
     var stickActive by remember { mutableStateOf(false) }
+    var stickAutoSprintActive by remember { mutableStateOf(false) }
     var stickOrigin by remember { mutableStateOf(Offset.Zero) }
     var stickKnob by remember { mutableStateOf(Offset.Zero) }
+    var selectedSlot by remember { mutableIntStateOf(0) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .onSizeChanged { playfieldWidth = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(touchCfg.leftHanded, touchCfg.stickDeadzone, touchCfg.lookSensitivity) {
+            .onSizeChanged {
+                playfieldWidth = it.width.toFloat().coerceAtLeast(1f)
+                playfieldHeight = it.height.toFloat().coerceAtLeast(1f)
+            }
+            .pointerInput(
+                touchCfg.leftHanded,
+                touchCfg.stickDeadzone,
+                touchCfg.lookSensitivity,
+                touchCfg.autoSprint,
+                maxStickRadiusPx,
+                visualStickRadiusPx
+            ) {
                 var movePointerId: PointerId? = null
                 var lookPointerId: PointerId? = null
                 var origin = Offset.Zero
+                var autoSprinting = false
 
                 awaitEachGesture {
                     while (true) {
                         val event = awaitPointerEvent()
-                        val halfW = playfieldWidth * 0.5f
+                        val splitX = if (touchCfg.leftHanded) playfieldWidth * 0.56f else playfieldWidth * 0.44f
                         var anyPressed = false
 
                         for (change in event.changes) {
@@ -312,16 +512,21 @@ private fun InGameHudOverlay(
 
                             if (isNewlyPressed) {
                                 val inMoveZone = if (touchCfg.leftHanded) {
-                                    change.position.x >= halfW
+                                    change.position.x >= splitX
                                 } else {
-                                    change.position.x < halfW
+                                    change.position.x < splitX
                                 }
                                 if (inMoveZone && movePointerId == null) {
                                     movePointerId = change.id
-                                    origin = change.position
+                                    // Keep floating thumbstick origin slightly above bottom edge so thumb never hits gesture bar
+                                    val clampedY = change.position.y.coerceAtMost(
+                                        (playfieldHeight - bottomSafeHeightPx).coerceAtLeast(80f)
+                                    )
+                                    origin = Offset(change.position.x, clampedY)
                                     stickOrigin = origin
                                     stickKnob = origin
                                     stickActive = true
+                                    stickAutoSprintActive = false
                                     change.consume()
                                 } else if (lookPointerId == null) {
                                     lookPointerId = change.id
@@ -331,7 +536,12 @@ private fun InGameHudOverlay(
                                 if (change.id == movePointerId) {
                                     movePointerId = null
                                     stickActive = false
+                                    stickAutoSprintActive = false
                                     engine.setMoveInput(0f, 0f)
+                                    if (autoSprinting) {
+                                        autoSprinting = false
+                                        onSetSprintDirect(false)
+                                    }
                                     change.consume()
                                 } else if (change.id == lookPointerId) {
                                     lookPointerId = null
@@ -339,17 +549,28 @@ private fun InGameHudOverlay(
                                 }
                             } else if (change.pressed) {
                                 if (change.id == movePointerId) {
-                                    val maxRadius = 130f * scale
-                                    val rawStrafe = ((change.position.x - origin.x) / maxRadius).coerceIn(-1f, 1f)
-                                    val rawForward = ((origin.y - change.position.y) / maxRadius).coerceIn(-1f, 1f)
+                                    val dx = change.position.x - origin.x
+                                    val dy = origin.y - change.position.y
+                                    val rawStrafe = (dx / maxStickRadiusPx).coerceIn(-1f, 1f)
+                                    val rawForward = (dy / maxStickRadiusPx).coerceIn(-1f, 1f)
                                     val dz = touchCfg.stickDeadzone
                                     val strafe = if (abs(rawStrafe) < dz) 0f else rawStrafe
                                     val forward = if (abs(rawForward) < dz) 0f else rawForward
                                     engine.setMoveInput(forward, strafe)
-                                    val visualRadius = 90f * scale
+
+                                    val distNorm = (hypot(dx, dy) / maxStickRadiusPx).coerceIn(0f, 1.35f)
+                                    val wantAutoSprint = touchCfg.autoSprint && forward > 0.72f && distNorm > 0.92f
+                                    if (wantAutoSprint != autoSprinting) {
+                                        autoSprinting = wantAutoSprint
+                                        stickAutoSprintActive = wantAutoSprint
+                                        onSetSprintDirect(wantAutoSprint)
+                                    }
+
+                                    val clampedDist = distNorm.coerceAtMost(1f)
+                                    val rawLen = hypot(dx, dy).coerceAtLeast(1e-4f)
                                     stickKnob = Offset(
-                                        origin.x + rawStrafe * visualRadius,
-                                        origin.y - rawForward * visualRadius
+                                        origin.x + (dx / rawLen) * clampedDist * visualStickRadiusPx,
+                                        origin.y - (dy / rawLen) * clampedDist * visualStickRadiusPx
                                     )
                                     change.consume()
                                 } else if (change.id == lookPointerId) {
@@ -368,197 +589,238 @@ private fun InGameHudOverlay(
                             movePointerId = null
                             lookPointerId = null
                             stickActive = false
+                            stickAutoSprintActive = false
                             engine.setMoveInput(0f, 0f)
+                            if (autoSprinting) {
+                                autoSprinting = false
+                                onSetSprintDirect(false)
+                            }
                             break
                         }
                     }
                 }
             }
     ) {
-        // Virtual Thumbstick Canvas
+        // 1. Virtual Thumbstick Canvas (leaves bottom-left v0.11.1 Health/Armor HUD completely unobstructed!)
         if (stickActive) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val ringRadius = 62.dp.toPx() * scale
-                val knobRadius = 26.dp.toPx() * scale
+                val ringRadius = visualStickRadiusPx
+                val knobRadius = (24.dp * scale).toPx()
+                val ringColor = if (stickAutoSprintActive) GoldSrcColors.GreenReady else GoldSrcColors.Amber
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.10f * opacity),
+                    color = Color(0xFF11151B).copy(alpha = 0.42f * opacity),
                     radius = ringRadius,
                     center = stickOrigin
                 )
                 drawCircle(
-                    color = GoldSrcColors.Amber.copy(alpha = 0.55f * opacity),
+                    color = ringColor.copy(alpha = 0.65f * opacity),
                     radius = ringRadius,
                     center = stickOrigin,
                     style = Stroke(width = 2.dp.toPx())
                 )
                 drawCircle(
-                    color = GoldSrcColors.Amber.copy(alpha = 0.85f * opacity),
+                    color = ringColor.copy(alpha = 0.90f * opacity),
                     radius = knobRadius,
                     center = stickKnob
                 )
             }
         }
 
-        // Top-Right Telemetry & Menu/Console Bar
-        Row(
+        // 2. Top-Center Compact #11151B Dark-Glass Pill Bar
+        // Keeps Top-Left (CS Radar & HL1 Weapon Buckets) and Top-Right (CS Kill Feed) 100% clear!
+        Surface(
+            color = GoldSrcColors.GlassHUD.copy(alpha = 0.84f * opacity),
+            border = BorderStroke(1.dp, GoldSrcColors.Outline.copy(alpha = 0.75f)),
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .align(Alignment.TopCenter)
+                .padding(top = 8.dp)
         ) {
-            if (state.gameOptions.showPos) {
-                val mode = if (state.noclip) "NOCLIP" else "WALK"
-                val label = if (state.activeMapName.isNotBlank()) {
-                    "${state.activeMapName} • $mode • ${state.telemetry.fps} FPS • ${state.telemetry.speedUps} ups"
-                } else {
-                    "${state.currentModTitle} • ${state.telemetry.fps} FPS"
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HudTapChip("MENU", Icons.Rounded.Menu, GoldSrcColors.Amber.copy(alpha = 0.92f), darkText = true) {
+                    onOpenMenu()
                 }
-                Surface(
-                    color = Color(0xAA0C0E12),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
+                HudTapChip("OPTS", Icons.Rounded.Tune, GoldSrcColors.SurfaceElevated) {
+                    onOpenInEngineOptions()
+                }
+                if (state.isCounterStrike) {
+                    HudTapChip("BUY", Icons.Rounded.ShoppingCart, GoldSrcColors.SurfaceElevated) {
+                        engine.toggleBuyMenu()
+                    }
+                    HudTapChip("TEAM", null, GoldSrcColors.SurfaceElevated) {
+                        engine.toggleTeamMenu()
+                    }
+                } else {
+                    HudTapChip("LIGHT", Icons.Rounded.FlashlightOn, GoldSrcColors.SurfaceElevated) {
+                        engine.handleKeyEvent("f", true)
+                        engine.handleKeyEvent("f", false)
+                    }
+                }
+                HudHoldChip(
+                    label = "TAB",
+                    bgColor = GoldSrcColors.SurfaceElevated,
+                    onHoldChange = { held -> engine.handleKeyEvent("TAB", held) }
+                )
+                HudTapChip("CMD", Icons.Rounded.Terminal, GoldSrcColors.SurfaceElevated) {
+                    onOpenDrawer()
+                }
+                if (state.gameOptions.showPos) {
                     Text(
-                        text = label,
+                        text = "${state.telemetry.fps} FPS • ${state.telemetry.speedUps} ups",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        color = GoldSrcColors.Amber,
+                        modifier = Modifier.padding(horizontal = 4.dp)
                     )
                 }
             }
+        }
 
-            if (state.isCounterStrike) {
-                HudTapChip("BUY", Icons.Rounded.ShoppingCart, Color(0xCC2C3A48)) {
-                    engine.toggleBuyMenu()
-                }
-                HudTapChip("TEAM", null, Color(0xCC2C3A48)) {
-                    engine.toggleTeamMenu()
-                }
-            }
-
+        // 3. Bottom-Center Compact 1–5 Weapon Slot Strip (sits cleanly between Health/Armor on left
+        //    and Timer/Ammo on right, with 54dp bottom clearance above CS Round Timer!)
+        if (touchCfg.showWeaponStrip) {
             Surface(
-                onClick = onOpenDrawer,
-                color = Color(0xCC1E242D),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Terminal,
-                    contentDescription = "Quick Console",
-                    tint = GoldSrcColors.Amber,
-                    modifier = Modifier.padding(8.dp).size(18.dp)
-                )
-            }
-
-            Surface(
-                onClick = onOpenMenu,
-                color = GoldSrcColors.Amber.copy(alpha = 0.90f),
-                shape = RoundedCornerShape(8.dp)
+                color = GoldSrcColors.GlassHUD.copy(alpha = 0.76f * opacity),
+                border = BorderStroke(1.dp, GoldSrcColors.Outline.copy(alpha = 0.65f)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 52.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Menu,
-                        contentDescription = null,
-                        tint = Color(0xFF1A1205),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "MENU",
-                        color = Color(0xFF1A1205),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
-                    )
+                    val slotLabels = if (state.isCounterStrike) {
+                        listOf(1 to "1 PRI", 2 to "2 SEC", 3 to "3 KNF", 4 to "4 GRN", 5 to "5 C4")
+                    } else {
+                        listOf(1 to "1", 2 to "2", 3 to "3", 4 to "4", 5 to "5")
+                    }
+                    slotLabels.forEach { (slot, label) ->
+                        val isSel = (selectedSlot == slot)
+                        Surface(
+                            onClick = {
+                                selectedSlot = slot
+                                engine.selectWeaponSlot(slot)
+                            },
+                            color = if (isSel) GoldSrcColors.AmberMuted else GoldSrcColors.SurfaceElevated.copy(alpha = 0.85f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSel) GoldSrcColors.Amber else GoldSrcColors.Outline.copy(alpha = 0.55f)
+                            ),
+                            shape = RoundedCornerShape(7.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (isSel) GoldSrcColors.Amber else GoldSrcColors.TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // Top-Left Quick Save / Load & Voice PTT
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(12.dp)
-                .alpha(opacity),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            HudTapChip("QSAVE", null, Color(0xAA26303D), onClick = onQuickSave)
-            HudTapChip("QLOAD", null, Color(0xAA26303D), onClick = onQuickLoad)
-            if (state.voicePttEnabled) {
-                HudHoldButton(
-                    label = if (state.voicePttActive) "PTT ON" else "PTT",
-                    bgColor = if (state.voicePttActive) GoldSrcColors.GreenReady else Color(0xAA26303D),
-                    size = (44 * scale).dp,
-                    showLabel = touchCfg.showActionLabels,
-                    onHoldChange = onVoicePttPress
-                )
-            }
-        }
-
-        // Customizable Action Cluster
+        // 4. Elevated Ergonomic Thumb-Arc Combat Cluster
+        // Bottom padding = 76dp keeps the bottom-right v0.11.1 1:1 HL1/CS Ammo + $Money HUD 100% unobstructed!
         val clusterAlign = if (touchCfg.leftHanded) Alignment.BottomStart else Alignment.BottomEnd
         Column(
             modifier = Modifier
                 .align(clusterAlign)
-                .padding(16.dp)
+                .padding(cutoutPadding)
+                .padding(start = 18.dp, end = 18.dp, bottom = 76.dp)
                 .alpha(opacity),
             horizontalAlignment = if (touchCfg.leftHanded) Alignment.Start else Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Secondary toggles & weapon actions
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                HudTapChip(
-                    label = if (state.noclip) "NOCLIP" else "FLY",
-                    icon = null,
-                    bgColor = if (state.noclip) GoldSrcColors.GreenReady.copy(alpha = 0.85f) else Color(0xB82A5C3E),
-                    onClick = onToggleNoclip
-                )
-                HudTapChip(
-                    label = "SPRINT",
-                    icon = null,
-                    bgColor = if (state.sprint) GoldSrcColors.Amber.copy(alpha = 0.85f) else Color(0xB8384456),
-                    onClick = onToggleSprint
-                )
-                HudTapChip(
-                    label = "CROUCH",
-                    icon = null,
-                    bgColor = if (state.crouching) GoldSrcColors.Amber.copy(alpha = 0.85f) else Color(0xB8383C48),
-                    onClick = onToggleCrouch
-                )
-                HudTapChip("RLD", null, Color(0xB8384252)) { engine.triggerReload() }
-                HudTapChip("WEAP", null, Color(0xB8384252)) { engine.cycleWeapon() }
-            }
-
-            // Primary Combat / Movement Cluster
+            // Upper utility row (Reload, Alt-Fire/Zoom, Sprint/Walk, Optional Voice PTT)
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.Bottom
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                if (state.voicePttEnabled) {
+                    HudHoldButton(
+                        label = if (state.voicePttActive) "MIC" else "PTT",
+                        bgColor = if (state.voicePttActive) GoldSrcColors.GreenReady else GoldSrcColors.GlassHUD,
+                        size = (44 * scale).dp,
+                        showLabel = touchCfg.showActionLabels,
+                        onHoldChange = onVoicePttPress
+                    )
+                }
+                if (!touchCfg.autoSprint) {
+                    HudTapRoundButton(
+                        label = "RUN",
+                        active = state.sprint,
+                        size = (44 * scale).dp,
+                        showLabel = touchCfg.showActionLabels,
+                        onClick = onToggleSprint
+                    )
+                }
+                HudTapRoundButton(
+                    label = "RLD",
+                    active = false,
+                    size = (46 * scale).dp,
+                    showLabel = touchCfg.showActionLabels,
+                    onClick = { engine.triggerReload() }
+                )
                 HudHoldButton(
-                    label = "ALT",
-                    bgColor = Color(0xCC3C4654),
+                    label = if (state.isCounterStrike) "ZOOM" else "ALT",
+                    bgColor = GoldSrcColors.SurfaceElevated,
                     size = (50 * scale).dp,
                     showLabel = touchCfg.showActionLabels,
                     onHoldChange = { engine.setAltFire(it) }
                 )
+            }
+
+            // Primary Combat Arc: Crouch + Contextual Use + Jump + Large Fire-Drag Button
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                if (touchCfg.crouchHoldMode) {
+                    HudHoldButton(
+                        label = "DUCK",
+                        bgColor = if (state.crouching) GoldSrcColors.AmberDark else GoldSrcColors.SurfaceElevated,
+                        size = (50 * scale).dp,
+                        showLabel = touchCfg.showActionLabels,
+                        onHoldChange = onSetCrouchDirect
+                    )
+                } else {
+                    HudTapRoundButton(
+                        label = "DUCK",
+                        active = state.crouching,
+                        size = (50 * scale).dp,
+                        showLabel = touchCfg.showActionLabels,
+                        onClick = onToggleCrouch
+                    )
+                }
+
                 HudHoldButton(
                     label = "USE",
-                    bgColor = if (state.telemetry.hasNearbyUsable) GoldSrcColors.GreenReady else Color(0xCC384252),
-                    size = (54 * scale).dp,
+                    bgColor = if (state.telemetry.hasNearbyUsable) GoldSrcColors.GreenReady else GoldSrcColors.SurfaceElevated,
+                    borderColor = if (state.telemetry.hasNearbyUsable) Color.White else GoldSrcColors.Outline,
+                    size = (52 * scale).dp,
                     showLabel = touchCfg.showActionLabels,
                     onHoldChange = { engine.setUse(it) }
                 )
+
                 HudHoldButton(
                     label = "JUMP",
-                    bgColor = GoldSrcColors.AmberDark,
+                    bgColor = GoldSrcColors.AmberDark.copy(alpha = 0.88f),
+                    borderColor = GoldSrcColors.Amber,
                     size = (58 * scale).dp,
                     showLabel = touchCfg.showActionLabels,
                     onHoldChange = { engine.setJump(it) }
                 )
+
                 FireDragButton(
-                    size = (68 * scale).dp,
+                    size = (72 * scale).dp,
                     lookSensitivity = touchCfg.lookSensitivity,
                     showLabel = touchCfg.showActionLabels,
                     onFireChange = { engine.setFire(it) },
@@ -566,27 +828,10 @@ private fun InGameHudOverlay(
                 )
             }
         }
-
-        // CS Buy Menu & Team Selection Overlays
-        val csAlign = if (touchCfg.leftHanded) Alignment.BottomEnd else Alignment.BottomStart
-        if (state.isCounterStrike && state.telemetry.buyMenuOpen) {
-            CsBuyOverlay(
-                modifier = Modifier
-                    .align(csAlign)
-                    .padding(18.dp),
-                onNumber = { engine.buyMenuNumber(it) }
-            )
-        } else if (state.isCounterStrike && state.telemetry.teamMenuOpen) {
-            CsTeamOverlay(
-                modifier = Modifier
-                    .align(csAlign)
-                    .padding(18.dp),
-                onSelect = { engine.teamMenuSelect(it) }
-            )
-        }
     }
 }
 
+// Multi-touch safe Fire + Aim-Drag button (pins its exact PointerId so left-thumb movement never drops fire!)
 @Composable
 private fun FireDragButton(
     size: Dp,
@@ -601,28 +846,34 @@ private fun FireDragButton(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .background(if (pressed) GoldSrcColors.RedAlert else Color(0xD9C84232))
-            .border(2.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+            .background(if (pressed) GoldSrcColors.RedAlert else Color(0xD9B93B30))
+            .border(2.dp, if (pressed) Color.White else GoldSrcColors.Amber.copy(alpha = 0.70f), CircleShape)
             .pointerInput(lookSensitivity) {
                 awaitEachGesture {
+                    var activePointerId: PointerId? = null
                     while (true) {
                         val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull() ?: break
-                        if (change.pressed && !change.previousPressed) {
+                        if (activePointerId == null) {
+                            val down = event.changes.firstOrNull { it.pressed && !it.previousPressed }
+                                ?: event.changes.firstOrNull { it.pressed }
+                            if (down == null) break
+                            activePointerId = down.id
                             pressed = true
                             onFireChange(true)
-                            change.consume()
-                        } else if (!change.pressed && change.previousPressed) {
-                            pressed = false
-                            onFireChange(false)
-                            change.consume()
-                            break
-                        } else if (change.pressed) {
-                            val d = change.position - change.previousPosition
+                            down.consume()
+                        } else {
+                            val tracked = event.changes.firstOrNull { it.id == activePointerId }
+                            if (tracked == null || !tracked.pressed) {
+                                pressed = false
+                                onFireChange(false)
+                                tracked?.consume()
+                                break
+                            }
+                            val d = tracked.position - tracked.previousPosition
                             if (d.x != 0f || d.y != 0f) {
                                 onDragLook(d.x * lookSensitivity, d.y * lookSensitivity)
                             }
-                            change.consume()
+                            tracked.consume()
                         }
                     }
                 }
@@ -640,12 +891,14 @@ private fun FireDragButton(
     }
 }
 
+// Multi-touch safe Hold button (pins its exact PointerId!)
 @Composable
 private fun HudHoldButton(
     label: String,
     bgColor: Color,
     size: Dp,
     showLabel: Boolean,
+    borderColor: Color = GoldSrcColors.Outline,
     onHoldChange: (Boolean) -> Unit
 ) {
     var pressed by remember { mutableStateOf(false) }
@@ -654,24 +907,30 @@ private fun HudHoldButton(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .background(if (pressed) GoldSrcColors.Amber else bgColor)
-            .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+            .background(if (pressed) GoldSrcColors.Amber else bgColor.copy(alpha = 0.86f))
+            .border(1.5.dp, if (pressed) Color.White else borderColor, CircleShape)
             .pointerInput(Unit) {
                 awaitEachGesture {
+                    var activePointerId: PointerId? = null
                     while (true) {
                         val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull() ?: break
-                        if (change.pressed && !change.previousPressed) {
+                        if (activePointerId == null) {
+                            val down = event.changes.firstOrNull { it.pressed && !it.previousPressed }
+                                ?: event.changes.firstOrNull { it.pressed }
+                            if (down == null) break
+                            activePointerId = down.id
                             pressed = true
                             onHoldChange(true)
-                            change.consume()
-                        } else if (!change.pressed && change.previousPressed) {
-                            pressed = false
-                            onHoldChange(false)
-                            change.consume()
-                            break
-                        } else if (change.pressed) {
-                            change.consume()
+                            down.consume()
+                        } else {
+                            val tracked = event.changes.firstOrNull { it.id == activePointerId }
+                            if (tracked == null || !tracked.pressed) {
+                                pressed = false
+                                onHoldChange(false)
+                                tracked?.consume()
+                                break
+                            }
+                            tracked.consume()
                         }
                     }
                 }
@@ -681,10 +940,38 @@ private fun HudHoldButton(
         if (showLabel) {
             Text(
                 text = label,
-                color = Color.White,
+                color = if (pressed) Color(0xFF181104) else GoldSrcColors.TextPrimary,
                 fontWeight = FontWeight.Bold,
                 fontSize = 11.sp
             )
+        }
+    }
+}
+
+@Composable
+private fun HudTapRoundButton(
+    label: String,
+    active: Boolean,
+    size: Dp,
+    showLabel: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        color = if (active) GoldSrcColors.Amber.copy(alpha = 0.90f) else GoldSrcColors.SurfaceElevated.copy(alpha = 0.86f),
+        border = BorderStroke(1.5.dp, if (active) Color.White else GoldSrcColors.Outline),
+        shape = CircleShape,
+        modifier = Modifier.size(size)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (showLabel) {
+                Text(
+                    text = label,
+                    color = if (active) Color(0xFF181104) else GoldSrcColors.TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp
+                )
+            }
         }
     }
 }
@@ -692,27 +979,30 @@ private fun HudHoldButton(
 @Composable
 private fun HudTapChip(
     label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector?,
+    icon: ImageVector?,
     bgColor: Color,
+    darkText: Boolean = false,
     onClick: () -> Unit
 ) {
+    val fg = if (darkText) Color(0xFF181104) else GoldSrcColors.TextPrimary
     Surface(
         onClick = onClick,
         color = bgColor,
+        border = if (darkText) null else BorderStroke(1.dp, GoldSrcColors.Outline.copy(alpha = 0.7f)),
         shape = RoundedCornerShape(8.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
             }
             Text(
                 text = label,
-                color = Color.White,
-                fontWeight = FontWeight.SemiBold,
+                color = fg,
+                fontWeight = FontWeight.Bold,
                 fontSize = 11.sp
             )
         }
@@ -720,90 +1010,51 @@ private fun HudTapChip(
 }
 
 @Composable
-private fun CsBuyOverlay(
-    modifier: Modifier = Modifier,
-    onNumber: (Int) -> Unit
+private fun HudHoldChip(
+    label: String,
+    bgColor: Color,
+    onHoldChange: (Boolean) -> Unit
 ) {
-    Surface(
-        modifier = modifier,
-        color = Color(0xD8101418),
-        shape = RoundedCornerShape(10.dp)
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = "BUY MENU (1–8, 0 BACK/CLOSE)",
-                color = GoldSrcColors.Amber,
-                fontWeight = FontWeight.Bold,
-                fontSize = 11.sp
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                (1..5).forEach { n ->
-                    Button(
-                        onClick = { onNumber(n) },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = GoldSrcColors.SurfaceVariant)
-                    ) {
-                        Text("$n", fontWeight = FontWeight.Bold)
+    var pressed by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (pressed) GoldSrcColors.Amber else bgColor)
+            .border(1.dp, GoldSrcColors.Outline.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    var activePointerId: PointerId? = null
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (activePointerId == null) {
+                            val down = event.changes.firstOrNull { it.pressed && !it.previousPressed }
+                                ?: event.changes.firstOrNull { it.pressed }
+                            if (down == null) break
+                            activePointerId = down.id
+                            pressed = true
+                            onHoldChange(true)
+                            down.consume()
+                        } else {
+                            val tracked = event.changes.firstOrNull { it.id == activePointerId }
+                            if (tracked == null || !tracked.pressed) {
+                                pressed = false
+                                onHoldChange(false)
+                                tracked?.consume()
+                                break
+                            }
+                            tracked.consume()
+                        }
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                (6..8).forEach { n ->
-                    Button(
-                        onClick = { onNumber(n) },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = GoldSrcColors.SurfaceVariant)
-                    ) {
-                        Text("$n", fontWeight = FontWeight.Bold)
-                    }
-                }
-                Button(
-                    onClick = { onNumber(0) },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF783830))
-                ) {
-                    Text("0 Back", fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CsTeamOverlay(
-    modifier: Modifier = Modifier,
-    onSelect: (Int) -> Unit
-) {
-    Surface(
-        modifier = modifier,
-        color = Color(0xD8101418),
-        shape = RoundedCornerShape(10.dp)
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = "CHOOSE TEAM",
-                color = GoldSrcColors.Amber,
-                fontWeight = FontWeight.Bold,
-                fontSize = 11.sp
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(
-                    onClick = { onSelect(1) },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFA43A2C))
-                ) { Text("1: T") }
-                Button(
-                    onClick = { onSelect(2) },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E62A8))
-                ) { Text("2: CT") }
-                Button(
-                    onClick = { onSelect(5) },
-                    colors = ButtonDefaults.buttonColors(containerColor = GoldSrcColors.SurfaceVariant)
-                ) { Text("5: Auto") }
-                Button(
-                    onClick = { onSelect(6) },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF523838))
-                ) { Text("6: Close") }
-            }
-        }
+        Text(
+            text = label,
+            color = if (pressed) Color(0xFF181104) else GoldSrcColors.TextPrimary,
+            fontWeight = FontWeight.Bold,
+            fontSize = 11.sp
+        )
     }
 }

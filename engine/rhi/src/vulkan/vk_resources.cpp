@@ -981,6 +981,7 @@ void VulkanDevice::destroy_swapchain_resources() {
 }
 
 void VulkanDevice::destroy_graphics_pipelines() {
+    destroy_rt_gbuffer_pass_resources();
     if (hud_additive_pipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, hud_additive_pipeline_, nullptr); hud_additive_pipeline_ = VK_NULL_HANDLE; }
     if (hud_pipeline_ != VK_NULL_HANDLE) { vkDestroyPipeline(device_, hud_pipeline_, nullptr); hud_pipeline_ = VK_NULL_HANDLE; }
     if (hud_pipeline_layout_ != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device_, hud_pipeline_layout_, nullptr); hud_pipeline_layout_ = VK_NULL_HANDLE; }

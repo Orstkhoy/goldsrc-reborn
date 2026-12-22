@@ -16,7 +16,6 @@ import com.goldsrcreborn.app.data.ModFolderEntry
 import com.goldsrcreborn.app.data.NativeEngineBridge
 import com.goldsrcreborn.app.data.PreferencesRepository
 import com.goldsrcreborn.app.data.SafRepository
-import com.goldsrcreborn.app.data.ScanPhase
 import com.goldsrcreborn.app.data.ScanProgress
 import com.goldsrcreborn.app.data.TouchLayoutConfig
 import kotlinx.coroutines.Job
@@ -98,7 +97,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        _uiState.update { it.copy(hasMicPermission = hasMicPerm) }
         appendLog("GoldSrc Reborn Vulkan Launcher initialized.")
 
         viewModelScope.launch {
@@ -107,7 +105,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
-        // Auto-restore persisted SAF game folder
         val savedUriStr = _uiState.value.savedValveTreeUri
         if (!savedUriStr.isNullOrBlank()) {
             try {
@@ -155,6 +152,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun openInEngineOptions(initialTab: Int = 1) {
+        val eng = engine ?: return
+        if (!_uiState.value.surfaceReady) {
+            showStatus("Load a map first to open in-engine VGUI2 Options")
+            return
+        }
+        setMenuVisible(false)
+        eng.openOptionsDialog(initialTab)
+    }
+
     fun onSurfaceCreated(surface: Surface, basePath: String, width: Int, height: Int) {
         val eng = engine ?: return
         val modDir = _uiState.value.selectedModSubdir ?: "valve"
@@ -167,7 +174,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             eng.setNoclip(_uiState.value.noclip)
             eng.setCrouch(_uiState.value.crouching)
             eng.setSprint(_uiState.value.sprint)
-            appendLog("Vulkan surface ready (${width}x${height}, mod=$modDir).")
+            val gpu = eng.getGpuName()
+            val rtSup = eng.isRayTracingSupported()
+            appendLog("Vulkan surface ready (${width}x${height}, GPU=$gpu, RayQuery=${if (rtSup) "Supported" else "Unavailable"}).")
 
             val savedUri = _uiState.value.activeMapUri
             if (mapReloadNeededOnSurface && mapLoadJob?.isActive != true && savedUri != null) {
@@ -216,6 +225,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     val usable = eng.hasNearbyUsable()
                     val buyOpen = if (nativeCs) eng.isBuyMenuOpen() else false
                     val teamOpen = if (nativeCs) eng.isTeamMenuOpen() else false
+                    val engineUi = eng.isEngineUiOpen()
+                    val rtSup = eng.isRayTracingSupported()
+                    val gpu = eng.getGpuName().ifBlank { "Mobile GPU" }
                     val mpStatus = eng.getMpStatus()
 
                     _uiState.update { state ->
@@ -228,6 +240,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                                 hasNearbyUsable = usable,
                                 buyMenuOpen = buyOpen,
                                 teamMenuOpen = teamOpen,
+                                engineUiOpen = engineUi,
+                                rtSupported = rtSup,
+                                gpuName = gpu,
                                 mpStatus = mpStatus
                             )
                         )
@@ -238,7 +253,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         loadMapByName(nextMap)
                     }
                 }
-                delay(300L)
+                delay(120L)
             }
         }
     }
@@ -256,6 +271,21 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             )
         }
         scanFolder(uri)
+    }
+
+    fun importHdPackUri(uri: Uri) {
+        val repo = safRepo ?: return
+        viewModelScope.launch {
+            showStatus("Importing HD Texture Pack...")
+            val res = repo.importHdPackFromUri(uri)
+            res.onSuccess { packName ->
+                appendLog("Mounted HD Texture Pack: $packName")
+                showStatus("Mounted HD Pack: $packName")
+            }.onFailure { err ->
+                appendLog("HD Pack error: ${err.message}")
+                showStatus(err.message ?: "Failed mounting HD Pack")
+            }
+        }
     }
 
     fun rescanGameFolder() {
@@ -409,33 +439,73 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val eng = engine ?: return
         if (!_uiState.value.surfaceReady) return
         val safeName = options.playerName.replace("\"", "").trim().ifEmpty { "Freeman" }
-        val cmd = String.format(
+        val safeXhColor = options.crosshairColor.replace("\"", "").trim().ifEmpty { "green" }
+        val safeXhSize = options.crosshairSize.replace("\"", "").trim().ifEmpty { "auto" }
+        val safeUpQual = options.rtUpscaleQuality.replace("\"", "").trim().ifEmpty { "balanced" }
+        val denoiserStr = if (options.rtSvgfDenoiser) "svgf" else "off"
+
+        val cmdBase = String.format(
             Locale.US,
-            "gl_vsync %d; fps_max %d; default_fov %d; r_texture_filter %d; r_anisotropy %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d; volume %.2f; snd_mute %d; snd_footsteps %d; hud_draw %d; crosshair %d; r_drawviewmodel %d; cl_righthand %d; name \"%s\"",
+            "gl_vsync %d; fps_max %d; default_fov %d; vm_fov %d; r_texture_filter %d; r_anisotropy %d; r_hd_textures %d; r_detailtextures %d; sensitivity %.2f; m_invert_y %d; r_overbright %.2f; gamma %.2f; brightness %.2f; r_dynamic %d; sv_gravity %d; sv_maxspeed %d; r_fullbright %d; r_pvs %d; r_skybox %d; cl_showpos %d; cl_showfps %d; net_graph %d; name \"%s\"",
             if (options.vsync) 1 else 0,
             options.fpsMax,
             options.fov,
+            options.viewmodelFov,
             options.textureFilter,
             options.anisotropy,
+            if (options.hdTextures) 1 else 0,
+            if (options.detailTextures) 1 else 0,
             options.sensitivity,
             if (options.invertY) 1 else 0,
             options.overbright,
+            options.gamma,
+            options.brightness,
+            if (options.dynamicLights) 1 else 0,
             options.gravity,
             options.maxSpeed,
             if (options.fullbright) 1 else 0,
             if (options.pvs) 1 else 0,
             if (options.skybox) 1 else 0,
             if (options.showPos) 1 else 0,
+            if (options.showEngineFps) 1 else 0,
+            options.netGraph,
+            safeName
+        )
+        val cmdAudioHud = String.format(
+            Locale.US,
+            "volume %.2f; MP3Volume %.2f; room_off %d; snd_mute %d; snd_footsteps %d; hud_draw %d; hud_scale %.2f; hud_fastswitch %d; crosshair %d; cl_crosshair_color %s; cl_crosshair_size %s; cl_crosshair_translucent %d; cl_dynamiccrosshair %d; r_drawviewmodel %d; cl_righthand %d; sv_autobunnyhopping %d",
             options.volume,
+            options.mp3Volume,
+            if (options.roomDsp) 0 else 1,
             if (options.mute) 1 else 0,
             if (options.footsteps) 1 else 0,
             if (options.hudDraw) 1 else 0,
+            options.hudScale,
+            if (options.fastSwitch) 1 else 0,
             if (options.crosshair) 1 else 0,
+            safeXhColor,
+            safeXhSize,
+            if (options.crosshairTranslucent) 1 else 0,
+            if (options.dynamicCrosshair) 1 else 0,
             if (options.drawViewmodel) 1 else 0,
             if (options.rightHand) 1 else 0,
-            safeName
+            if (options.autoBunnyHop) 1 else 0
         )
-        eng.executeCommand(cmd)
+        val cmdRt = String.format(
+            Locale.US,
+            "r_rt_mode %d; r_rt_shadows %d; r_rt_reflections %d; r_rt_ao %d; r_rt_gi %d; r_rt_emissive %d; r_rt_denoiser %s; r_upscaler auto; r_upscaler_quality %s",
+            options.rtMode.coerceIn(0, 2),
+            if (options.rtShadows) 1 else 0,
+            if (options.rtReflections) 1 else 0,
+            if (options.rtAo) 1 else 0,
+            if (options.rtGi) 1 else 0,
+            if (options.rtEmissive) 1 else 0,
+            denoiserStr,
+            safeUpQual
+        )
+        eng.executeCommand(cmdBase)
+        eng.executeCommand(cmdAudioHud)
+        eng.executeCommand(cmdRt)
     }
 
     fun updateBotConfig(transform: (BotConfig) -> BotConfig) {
@@ -443,9 +513,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             cfg.copy(
                 botQuota = cfg.botQuota.coerceIn(0, 32),
                 botDifficulty = cfg.botDifficulty.coerceIn(0, 3),
-                botDebug = cfg.botDebug.coerceIn(0, 3),
-                botAggression = cfg.botAggression.coerceIn(0f, 1f),
-                botTeamwork = cfg.botTeamwork.coerceIn(0f, 1f)
+                botDebug = cfg.botDebug.coerceIn(0, 3)
             )
         }
         prefsRepo.saveBotConfig(updated)
@@ -459,17 +527,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             return
         }
         pushBotConfigToEngine(cfg)
-        appendLog(
-            String.format(
-                Locale.US,
-                "Applied bot config: bot_quota %d; bot_difficulty %d; bot_debug %d (aggression=%.2f, teamwork=%.2f)",
-                cfg.botQuota,
-                cfg.botDifficulty,
-                cfg.botDebug,
-                cfg.botAggression,
-                cfg.botTeamwork
-            )
-        )
+        appendLog("Applied bot config: bot_quota ${cfg.botQuota}; bot_difficulty ${cfg.botDifficulty}; bot_debug ${cfg.botDebug}")
         showStatus("Bot settings applied (${cfg.botQuota} bots)")
     }
 
@@ -514,10 +572,24 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         engine?.setSprint(next)
     }
 
+    fun setSprintDirect(active: Boolean) {
+        if (_uiState.value.sprint != active) {
+            _uiState.update { it.copy(sprint = active) }
+        }
+        engine?.setSprint(active)
+    }
+
     fun toggleCrouch() {
         val next = !_uiState.value.crouching
         _uiState.update { it.copy(crouching = next) }
         engine?.setCrouch(next)
+    }
+
+    fun setCrouchDirect(active: Boolean) {
+        if (_uiState.value.crouching != active) {
+            _uiState.update { it.copy(crouching = active) }
+        }
+        engine?.setCrouch(active)
     }
 
     fun toggleFullbright() {
@@ -526,15 +598,22 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         engine?.setFullbright(next)
     }
 
-    fun quickSave() {
-        runConsoleCommand("save quick")
-        showStatus("Quick saved")
+    fun saveSlot(slotName: String = "quick") {
+        val clean = slotName.replace(Regex("[^A-Za-z0-9_-]"), "").ifEmpty { "quick" }
+        runConsoleCommand("save $clean")
+        showStatus("Saved game ($clean)")
     }
 
-    fun quickLoad() {
-        runConsoleCommand("load quick")
-        showStatus("Quick loaded")
+    fun loadSlot(slotName: String = "quick") {
+        val clean = slotName.replace(Regex("[^A-Za-z0-9_-]"), "").ifEmpty { "quick" }
+        runConsoleCommand("load $clean")
+        setMenuVisible(false)
+        showStatus("Loaded save ($clean)")
     }
+
+    fun quickSave() = saveSlot("quick")
+
+    fun quickLoad() = loadSlot("quick")
 
     fun runConsoleCommand(command: String) {
         val trimmed = command.trim()
@@ -621,34 +700,21 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             return
         }
         runConsoleCommand("connect $addr")
+        setMenuVisible(false)
         showStatus("Connecting to $addr...")
-        if (_uiState.value.activeMapUri != null) {
-            setMenuVisible(false)
-        }
     }
 
     fun disconnectMultiplayer() {
         runConsoleCommand("disconnect")
-        showStatus("Disconnected")
-    }
-
-    fun sendChatMessage(message: String) {
-        val clean = message
-            .replace(';', ' ')
-            .replace('\r', ' ')
-            .replace('\n', ' ')
-            .trim()
-        if (clean.isNotEmpty()) {
-            runConsoleCommand("say $clean")
-        }
-    }
-
-    fun showStatus(msg: String) {
-        _uiState.update { it.copy(statusMessage = msg) }
+        showStatus("Disconnected from server")
     }
 
     fun clearStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    private fun showStatus(msg: String) {
+        _uiState.update { it.copy(statusMessage = msg) }
     }
 
     private fun appendLog(text: String, isCommand: Boolean = false) {
@@ -663,27 +729,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun isScanBusy(): Boolean {
-        val phase = _uiState.value.scanProgress.phase
-        return phase == ScanPhase.SCANNING || phase == ScanPhase.REGISTERING_ASSETS
-    }
-
     companion object {
         fun isValidServerAddress(addr: String): Boolean {
-            if (addr.isEmpty() || addr.length > 260) return false
-            if (addr.any { it.isWhitespace() || it == ';' || it == '"' || it == '\'' || it == '|' }) return false
-            val colonIdx = addr.lastIndexOf(':')
-            val host: String
-            if (colonIdx >= 0) {
-                host = addr.substring(0, colonIdx)
-                val portStr = addr.substring(colonIdx + 1)
-                val port = portStr.toIntOrNull() ?: return false
-                if (port < 1 || port > 65535) return false
-            } else {
-                host = addr
+            if (addr.isEmpty() || addr.length > 128) return false
+            val validChars = addr.all {
+                it.isLetterOrDigit() || it == '.' || it == ':' || it == '-' || it == '[' || it == ']'
             }
-            if (host.isEmpty() || host.length > 253 || host.startsWith('.') || host.endsWith('.')) return false
-            return host.all { it.isLetterOrDigit() || it == '.' || it == '-' }
+            if (!validChars) return false
+            if (addr.contains(':') && !addr.startsWith('[')) {
+                val portStr = addr.substringAfterLast(':')
+                val port = portStr.toIntOrNull() ?: return false
+                if (port !in 1..65535) return false
+            }
+            return true
         }
     }
 }

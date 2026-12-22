@@ -202,8 +202,14 @@ if(GSR_GLSLANG_VALIDATOR OR GSR_GLSLC)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/skybox.frag"     kSkyboxFragSpv    skybox_frag_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/sprite.vert"     kSpriteVertSpv    sprite_vert_spv)
     gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/world/sprite.frag"     kSpriteFragSpv    sprite_frag_spv)
-    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui/hud_2d.vert"        kHud2dVertSpv     hud_2d_vert_spv)
-    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui/hud_2d.frag"        kHud2dFragSpv     hud_2d_frag_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui/hud_2d.vert"                  kHud2dVertSpv              hud_2d_vert_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/ui/hud_2d.frag"                  kHud2dFragSpv              hud_2d_frag_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_gbuffer_world.frag"        kRtGbufferWorldFragSpv     rt_gbuffer_world_frag_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_gbuffer_alphatest.frag"    kRtGbufferAlphaTestFragSpv rt_gbuffer_alphatest_frag_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_gbuffer_trans.frag"        kRtGbufferTransFragSpv     rt_gbuffer_trans_frag_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_gbuffer_skybox.frag"       kRtGbufferSkyboxFragSpv    rt_gbuffer_skybox_frag_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_gbuffer_finalize.vert"     kRtGbufferFinalizeVertSpv  rt_gbuffer_finalize_vert_spv)
+    gsr_compile_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_gbuffer_finalize.frag"     kRtGbufferFinalizeFragSpv  rt_gbuffer_finalize_frag_spv)
     gsr_compile_vk_rt_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_canary.comp"          kRtCanaryCompSpv         rt_canary_comp_spv)
     gsr_compile_vk_rt_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_lighting.comp"        kRtLightingCompSpv       rt_lighting_comp_spv)
     gsr_compile_vk_rt_shader("${CMAKE_CURRENT_SOURCE_DIR}/shaders/rt/rt_svgf_temporal.comp"   kRtSvgfTemporalCompSpv   rt_svgf_temporal_comp_spv)
@@ -368,7 +374,8 @@ target_include_directories(gsr_audio PUBLIC
 target_link_libraries(gsr_audio PUBLIC gsr_core)
 if(ANDROID)
     find_library(ANDROID_AAUDIO_LIB aaudio)
-    target_link_libraries(gsr_audio PRIVATE ${ANDROID_AAUDIO_LIB})
+    find_library(ANDROID_MEDIANDK_LIB mediandk)
+    target_link_libraries(gsr_audio PRIVATE ${ANDROID_AAUDIO_LIB} ${ANDROID_MEDIANDK_LIB})
 elseif(WIN32)
     target_link_libraries(gsr_audio PRIVATE winmm msacm32)
 elseif(APPLE)
@@ -507,6 +514,7 @@ set(GSR_RHI_SOURCES
     engine/rhi/src/vulkan/vk_rt_accel.cpp
     engine/rhi/src/vulkan/vk_rt_buffers.cpp
     engine/rhi/src/vulkan/vk_rt_gbuffer.cpp
+    engine/rhi/src/vulkan/vk_rt_gbuffer_pass.cpp
     engine/rhi/src/vulkan/vk_rt_pipelines.cpp
     engine/rhi/src/dx12/dx12_device.cpp
     engine/rhi/src/dx12/dx12_pipelines.cpp

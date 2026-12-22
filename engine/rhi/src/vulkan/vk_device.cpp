@@ -13,6 +13,7 @@ namespace gsr::rhi::vk_detail {
 
 VulkanDevice::~VulkanDevice() {
     wait_idle();
+    destroy_rt_gbuffer_pass_resources();
     rt_ctx_.shutdown();
     if (upscalers_) {
         upscalers_->shutdown();
@@ -270,6 +271,7 @@ void VulkanDevice::resize(u32 width, u32 height) {
         display_extent_ = {width, height};
         if (rt_ctx_.has_targets()) {
             wait_idle();
+            destroy_rt_gbuffer_framebuffers();
             rt_ctx_.destroy_targets();
         }
         if (upscalers_) {
@@ -316,6 +318,7 @@ void VulkanDevice::set_ray_tracing_config(const RayTracingConfig& cfg) {
 
     if (mode_turned_off) {
         wait_idle();
+        destroy_rt_gbuffer_framebuffers();
         rt_ctx_.destroy_targets();
         if (upscalers_) {
             upscalers_->free_viewport_resources();
@@ -331,20 +334,37 @@ void VulkanDevice::set_ray_tracing_config(const RayTracingConfig& cfg) {
     }
 }
 
+Extent2D VulkanDevice::resolve_rt_render_extent(Extent2D disp_ext) const noexcept {
+    const auto sel = upscalers::UpscalerRegistry::resolve_selection(rt_config_, info_.rt_caps);
+    if (sel.effective_upscaler != UpscalerBackend::Off) {
+        return compute_upscaler_render_extent(disp_ext, sel.effective_upscaler, rt_config_.upscaler_quality);
+    }
+    if (rt_config_.upscaler == UpscalerBackend::Auto &&
+        rt_config_.upscaler_quality != UpscalerQuality::NativeAA) {
+        return compute_upscaler_render_extent(disp_ext, UpscalerBackend::Fsr, rt_config_.upscaler_quality);
+    }
+    return disp_ext;
+}
+
 RayTracingStatus VulkanDevice::ray_tracing_status() const noexcept {
     const bool ready =
         info_.rt_caps.inline_ray_query_supported &&
         rt_ctx_.is_rt_supported() &&
         (rt_config_.mode == RayTracingMode::Off || rt_ctx_.all_compute_pipelines_ready());
-    return build_ray_tracing_status(
+    const Extent2D disp{display_extent_.width, display_extent_.height};
+    RayTracingStatus st = build_ray_tracing_status(
         rt_config_,
         info_.rt_caps,
-        {display_extent_.width, display_extent_.height},
+        disp,
         ready,
         info_.rt_caps.inline_ray_query_supported
             ? (ready ? "VK RAYQUERY ACTIVE" : "VK RT PIPELINE INIT FAILED")
             : "REQUIRES VULKAN 1.2 RAYQUERY"
     );
+    if (rt_config_.mode != RayTracingMode::Off) {
+        st.render_extent = resolve_rt_render_extent(disp);
+    }
+    return st;
 }
 
 void VulkanDevice::upload_rt_world_scene(const RtWorldSceneUpload& scene) {
@@ -760,6 +780,9 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
     if (supported_features.samplerAnisotropy == VK_TRUE) {
         enabled_features.samplerAnisotropy = VK_TRUE;
     }
+    if (supported_features.independentBlend == VK_TRUE) {
+        enabled_features.independentBlend = VK_TRUE;
+    }
 
     VkDeviceCreateInfo device_ci{};
     device_ci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -826,7 +849,9 @@ Result<std::unique_ptr<Device>> create_vulkan_device(const DeviceCreateDesc& des
     auto vk_dev = std::make_unique<VulkanDevice>(
         instance, surface, chosen_gpu, logical_device, graphics_queue, present_queue,
         chosen_queues, desc.surface.width, desc.surface.height, max_aniso,
-        desc.pipeline_cache_path, desc.vsync, effective_api_version, std::move(upscalers), std::move(info)
+        desc.pipeline_cache_path, desc.vsync, effective_api_version,
+        enabled_features.independentBlend == VK_TRUE,
+        std::move(upscalers), std::move(info)
     );
 
     auto pres_res = vk_dev->initialize_presentation();

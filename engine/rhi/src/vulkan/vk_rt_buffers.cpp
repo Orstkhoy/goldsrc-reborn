@@ -552,7 +552,7 @@ void VkRtContext::upload_rt_world_scene(const RtWorldSceneUpload& scene) {
     if (!materials_cpu_.empty()) {
         const VkDeviceSize mat_bytes =
             static_cast<VkDeviceSize>(materials_cpu_.size()) * sizeof(RtMaterialData);
-        if (ensure_host_ssbo(material_ssbo_, mat_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0u, false)) {
+        if (ensure_host_ssbo(material_ssbo_, mat_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, current_frame_slot_, true)) {
             std::memcpy(material_ssbo_.mapped, materials_cpu_.data(), static_cast<std::size_t>(mat_bytes));
         }
     } else if (material_ssbo_.mapped != nullptr) {
@@ -563,13 +563,13 @@ void VkRtContext::upload_rt_world_scene(const RtWorldSceneUpload& scene) {
     if (!tri_surfaces_cpu_.empty()) {
         const VkDeviceSize surf_bytes =
             static_cast<VkDeviceSize>(tri_surfaces_cpu_.size()) * sizeof(RtTriangleSurface);
-        if (ensure_host_ssbo(tri_surfaces_ssbo_, surf_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0u, false)) {
+        if (ensure_host_ssbo(tri_surfaces_ssbo_, surf_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, current_frame_slot_, true)) {
             std::memcpy(tri_surfaces_ssbo_.mapped, tri_surfaces_cpu_.data(), static_cast<std::size_t>(surf_bytes));
         }
     } else {
         const RtTriangleSurface fallback_surf{0u, 0xFFB8B8B8u, 0u, 0u};
         if (ensure_host_ssbo(
-                tri_surfaces_ssbo_, sizeof(RtTriangleSurface), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0u, false)) {
+                tri_surfaces_ssbo_, sizeof(RtTriangleSurface), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, current_frame_slot_, true)) {
             std::memset(tri_surfaces_ssbo_.mapped, 0, static_cast<std::size_t>(tri_surfaces_ssbo_.size));
             std::memcpy(tri_surfaces_ssbo_.mapped, &fallback_surf, sizeof(fallback_surf));
         }
@@ -586,7 +586,7 @@ void VkRtContext::upload_rt_world_scene(const RtWorldSceneUpload& scene) {
     static_index_count_ = static_cast<u32>(scene.static_world_indices.size());
     if (!scene.static_world_indices.empty()) {
         const VkDeviceSize idx_bytes = static_cast<VkDeviceSize>(static_index_count_) * sizeof(u32);
-        if (ensure_host_ssbo(static_index_ssbo_, idx_bytes, idx_usage, 0u, false)) {
+        if (ensure_host_ssbo(static_index_ssbo_, idx_bytes, idx_usage, current_frame_slot_, true)) {
             std::memcpy(static_index_ssbo_.mapped, scene.static_world_indices.data(), static_cast<std::size_t>(idx_bytes));
         }
     }
@@ -594,7 +594,7 @@ void VkRtContext::upload_rt_world_scene(const RtWorldSceneUpload& scene) {
     dynamic_index_count_ = static_cast<u32>(scene.dynamic_submodel_indices.size());
     if (!scene.dynamic_submodel_indices.empty()) {
         const VkDeviceSize idx_bytes = static_cast<VkDeviceSize>(dynamic_index_count_) * sizeof(u32);
-        if (ensure_host_ssbo(dynamic_index_ssbo_, idx_bytes, idx_usage, 0u, false)) {
+        if (ensure_host_ssbo(dynamic_index_ssbo_, idx_bytes, idx_usage, current_frame_slot_, true)) {
             std::memcpy(dynamic_index_ssbo_.mapped, scene.dynamic_submodel_indices.data(), static_cast<std::size_t>(idx_bytes));
         }
     }
@@ -643,7 +643,7 @@ void VkRtContext::upload_world_vertices(std::span<const WorldVertexData> vertice
     if (owned_world_vb_.buffer != VK_NULL_HANDLE && owned_world_vb_.capacity < byte_size) {
         vkDeviceWaitIdle(device_);
     }
-    if (!ensure_host_ssbo(owned_world_vb_, byte_size, vb_usage, 0u, false)) {
+    if (!ensure_host_ssbo(owned_world_vb_, byte_size, vb_usage, current_frame_slot_, true)) {
         core::log_warn("RHI/VulkanRT", "Failed to allocate RT world vertex buffer.");
         return;
     }
@@ -795,6 +795,28 @@ void VkRtContext::update_rt_frame_motion(u32 frame_slot, const RtFrameMotionData
             }
         }
     }
+}
+
+
+f32 VkRtContext::packed_material_hint(u32 texture_index, bool& out_valid) const noexcept {
+    if (texture_index >= materials_cpu_.size()) {
+        out_valid = false;
+        return 0.0f;
+    }
+    out_valid = true;
+    const RtMaterialData& m = materials_cpu_[texture_index];
+    const u32 r_q = static_cast<u32>(std::clamp(m.roughness, 0.04f, 1.0f) * 255.0f + 0.5f) & 0xFFu;
+    const u32 m_q = static_cast<u32>(std::clamp(m.metallic, 0.0f, 1.0f) * 255.0f + 0.5f) & 0xFFu;
+    const u32 w_q = static_cast<u32>(std::clamp(m.reactive_weight, 0.0f, 1.0f) * 255.0f + 0.5f) & 0xFFu;
+    u32 e_flags = 0u;
+    if ((m.surface_flags & kRtMatFlagEmissive) != 0u && m.emissive_strength > 0.01f) {
+        const u32 e_q = std::clamp<u32>(static_cast<u32>(m.emissive_strength * 4.0f + 0.5f), 1u, 127u);
+        e_flags = 1u | (e_q << 1u);
+    }
+    const u32 packed = r_q | (m_q << 8u) | (w_q << 16u) | (e_flags << 24u);
+    f32 as_float = 0.0f;
+    std::memcpy(&as_float, &packed, sizeof(f32));
+    return as_float;
 }
 
 VkRtAccelStats VkRtContext::accel_stats() const noexcept {
