@@ -113,3 +113,7 @@ Follow the full step-by-step runbook in [**`docs/operations/RELEASE_PLAYBOOK.md`
 - **Keep `README.md` Focused:** Preserve the visual storefront layout; list only the **latest release** (3–5 bullets) directly in `README.md` plus the collapsible `<details>` table. Put full historical release notes in `CHANGELOG.md`.
 - **Pre-Release Smoke Test:** Review [`docs/operations/PLAYTEST_CHECKLIST.md`](docs/operations/PLAYTEST_CHECKLIST.md) before tagging any release.
 - **GitHub Issue Hygiene:** Assign every open issue a descriptive title, area label(s) (`multiplayer`, `cs1.6`, `hl1-dm`, `campaign`, `map-compat`, `launcher`, `physics`, `rhi`, `friends`, `audio`, `android`), and a target Milestone (`v0.10.3`, `v0.11.0`, etc.).
+
+
+## For Orstkhoy's Agents
+- **Always audit in the GoldSrc Reborn Notes Repository:** Ensure that all changes and future updates are audited and noted in the private repository that you can directly access.
