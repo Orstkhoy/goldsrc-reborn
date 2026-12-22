@@ -34,6 +34,22 @@ namespace gsr::net {
 
 namespace server_detail {
 
+inline constexpr i32 kNetHitGroupGeneric  = 0;
+inline constexpr i32 kNetHitGroupHead     = 1;
+inline constexpr i32 kNetHitGroupChest    = 2;
+inline constexpr i32 kNetHitGroupStomach  = 3;
+inline constexpr i32 kNetHitGroupLeftArm  = 4;
+inline constexpr i32 kNetHitGroupRightArm = 5;
+inline constexpr i32 kNetHitGroupLeftLeg  = 6;
+inline constexpr i32 kNetHitGroupRightLeg = 7;
+inline constexpr i32 kNetHitGroupShield   = 8;
+
+inline f32 lerp_angle_rad(f32 a, f32 b, f32 t) noexcept {
+    constexpr f32 kTwoPi = 6.28318530717958647692f;
+    const f32 diff = std::remainder(b - a, kTwoPi);
+    return a + diff * t;
+}
+
 inline bool ray_intersects_aabb(Vec3 start, Vec3 end, Vec3 mn, Vec3 mx, f32& out_t) noexcept {
     const Vec3 d{end.x - start.x, end.y - start.y, end.z - start.z};
     f32 tmin = 0.0f;
@@ -59,6 +75,132 @@ inline bool ray_intersects_aabb(Vec3 start, Vec3 end, Vec3 mn, Vec3 mx, f32& out
     }
     out_t = tmin;
     return true;
+}
+
+// Yaw-oriented GoldSrc multi-hitgroup ray test in player-local space:
+// Evaluates Head, Chest, Stomach, Left/Right Arms (with CS 1.6 forearm-to-torso re-trace),
+// Left/Right Legs, and Tactical Shield (strictly gated behind `allow_shield`).
+inline bool trace_player_hitgroups_goldsrc(
+    Vec3 start_g,
+    Vec3 end_g,
+    Vec3 pos_g,
+    f32 yaw_yup_rad,
+    bool crouching,
+    bool allow_shield,
+    f32& out_t,
+    i32& out_hitgroup
+) noexcept {
+    // Broadphase against padded player hull first
+    const f32 hz = crouching ? 18.0f : 36.0f;
+    f32 broad_t = 1.0f;
+    if (!ray_intersects_aabb(start_g, end_g,
+                             {pos_g.x - 20.0f, pos_g.y - 20.0f, pos_g.z - hz},
+                             {pos_g.x + 20.0f, pos_g.y + 20.0f, pos_g.z + hz}, broad_t)) {
+        return false;
+    }
+
+    // Transform ray into yaw-aligned local space (+X forward, +Y right, +Z up in GoldSrc units)
+    // In Y-up view space, forward_y = (sin(yaw), 0, -cos(yaw)) -> GoldSrc (+X = -Z_y, +Y = -X_y):
+    // fwd_g = (cos(yaw), -sin(yaw), 0), right_g = (sin(yaw), cos(yaw), 0)
+    const f32 c = std::cos(yaw_yup_rad);
+    const f32 s = std::sin(yaw_yup_rad);
+    auto to_local = [&](Vec3 p) noexcept -> Vec3 {
+        const f32 dx = p.x - pos_g.x;
+        const f32 dy = p.y - pos_g.y;
+        const f32 dz = p.z - pos_g.z;
+        return {dx * c - dy * s, dx * s + dy * c, dz};
+    };
+
+    const Vec3 ls = to_local(start_g);
+    const Vec3 le = to_local(end_g);
+
+    struct SubBox {
+        Vec3 mn;
+        Vec3 mx;
+        i32 hitgroup;
+    };
+
+    // Authentic GoldSrc standing (72u tall, [-36..+36]) and crouched (36u tall, [-18..+18]) proportions
+    std::array<SubBox, 8> boxes{};
+    std::size_t box_count = 0;
+    if (crouching) {
+        boxes[box_count++] = {{-6.5f, -6.5f,   7.5f}, { 7.5f,  6.5f,  18.0f}, kNetHitGroupHead};
+        boxes[box_count++] = {{-9.5f, -9.5f,  -2.0f}, { 9.5f,  9.5f,   7.5f}, kNetHitGroupChest};
+        boxes[box_count++] = {{-9.0f, -9.0f, -10.0f}, { 9.0f,  9.0f,  -2.0f}, kNetHitGroupStomach};
+        boxes[box_count++] = {{-7.0f, -15.5f, -4.0f}, { 9.0f, -9.5f,   7.5f}, kNetHitGroupLeftArm};
+        boxes[box_count++] = {{-7.0f,   9.5f, -4.0f}, { 9.0f, 15.5f,   7.5f}, kNetHitGroupRightArm};
+        boxes[box_count++] = {{-9.0f, -10.0f,-18.0f}, { 9.0f, -1.0f, -10.0f}, kNetHitGroupLeftLeg};
+        boxes[box_count++] = {{-9.0f,   1.0f,-18.0f}, { 9.0f, 10.0f, -10.0f}, kNetHitGroupRightLeg};
+        if (allow_shield) {
+            boxes[box_count++] = {{10.5f, -12.0f, -14.0f}, {15.0f, 12.0f, 14.0f}, kNetHitGroupShield};
+        }
+    } else {
+        boxes[box_count++] = {{-6.5f, -6.5f,  20.0f}, { 7.5f,  6.5f,  34.0f}, kNetHitGroupHead};
+        boxes[box_count++] = {{-9.5f, -9.5f,   4.0f}, { 9.5f,  9.5f,  20.0f}, kNetHitGroupChest};
+        boxes[box_count++] = {{-9.0f, -9.0f,  -8.0f}, { 9.0f,  9.0f,   4.0f}, kNetHitGroupStomach};
+        boxes[box_count++] = {{-7.0f, -15.5f,  0.0f}, {10.0f, -9.5f,  19.0f}, kNetHitGroupLeftArm};
+        boxes[box_count++] = {{-7.0f,   9.5f,  0.0f}, {10.0f, 15.5f,  19.0f}, kNetHitGroupRightArm};
+        boxes[box_count++] = {{-8.5f, -10.0f,-36.0f}, { 8.5f, -1.0f,  -8.0f}, kNetHitGroupLeftLeg};
+        boxes[box_count++] = {{-8.5f,   1.0f,-36.0f}, { 8.5f, 10.0f,  -8.0f}, kNetHitGroupRightLeg};
+        if (allow_shield) {
+            boxes[box_count++] = {{11.0f, -12.0f, -18.0f}, {15.5f, 12.0f, 24.0f}, kNetHitGroupShield};
+        }
+    }
+
+    f32 best_t = 1.0f;
+    i32 best_hg = -1;
+    f32 best_vital_t = 1.0f;
+    i32 best_vital_hg = -1;
+
+    for (std::size_t i = 0; i < box_count; ++i) {
+        f32 t = 1.0f;
+        if (ray_intersects_aabb(ls, le, boxes[i].mn, boxes[i].mx, t)) {
+            if (t < best_t) {
+                best_t = t;
+                best_hg = boxes[i].hitgroup;
+            }
+            if ((boxes[i].hitgroup == kNetHitGroupHead ||
+                 boxes[i].hitgroup == kNetHitGroupChest ||
+                 boxes[i].hitgroup == kNetHitGroupStomach) &&
+                t < best_vital_t) {
+                best_vital_t = t;
+                best_vital_hg = boxes[i].hitgroup;
+            }
+        }
+    }
+
+    if (best_hg < 0) {
+        // Fallback to generous hull hit so edge grazes never ghost through the player box
+        out_t = broad_t;
+        const f32 hit_z = ls.z + (le.z - ls.z) * broad_t;
+        out_hitgroup = (hit_z >= (crouching ? 8.0f : 20.0f)) ? kNetHitGroupHead : kNetHitGroupChest;
+        return true;
+    }
+
+    // CS 1.6 forearm-to-torso penetration (#99): if the ray enters an arm first and continues directly
+    // into Head/Chest/Stomach right behind it, promote the hit to the vital torso/head hitgroup!
+    if ((best_hg == kNetHitGroupLeftArm || best_hg == kNetHitGroupRightArm) && best_vital_hg >= 0) {
+        best_t = best_vital_t;
+        best_hg = best_vital_hg;
+    }
+
+    out_t = best_t;
+    out_hitgroup = best_hg;
+    return true;
+}
+
+inline f32 hitgroup_damage_multiplier(i32 hitgroup, bool cs_mode) noexcept {
+    switch (hitgroup) {
+        case kNetHitGroupHead:     return cs_mode ? 4.0f : 2.5f;
+        case kNetHitGroupStomach:  return 1.25f;
+        case kNetHitGroupLeftLeg:
+        case kNetHitGroupRightLeg: return 0.75f;
+        case kNetHitGroupShield:   return 0.0f;
+        case kNetHitGroupChest:
+        case kNetHitGroupLeftArm:
+        case kNetHitGroupRightArm:
+        default:                   return 1.0f;
+    }
 }
 
 inline bool player_state_differs(const PlayerNetState& a, const PlayerNetState& b) noexcept {

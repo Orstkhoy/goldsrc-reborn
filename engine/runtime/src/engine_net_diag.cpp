@@ -71,6 +71,13 @@ Result<bool> Engine::host_lan_server(u16 port, u32 max_players, std::string host
     scfg.bot_count = static_cast<u8>(std::clamp<std::size_t>(cs_match_.bots().size(), 0u, 31u));
     scfg.lan_only = console_.get_bool("sv_lan", true);
     scfg.allow_sprint = console_.get_bool("sv_allow_sprint", false);
+    scfg.allow_download = console_.get_bool("sv_allowdownload", true);
+    scfg.download_url = console_.get_string("sv_downloadurl", "");
+    scfg.cs_freezetime_s = std::clamp(console_.get_float("mp_freezetime", 3.0f), 0.0f, 30.0f);
+    scfg.cs_roundtime_s = std::clamp(console_.get_float("mp_roundtime", 1.75f), 0.25f, 9.0f) * 60.0f;
+    scfg.cs_buytime_s = std::clamp(console_.get_float("mp_buytime", 1.5f), 0.1f, 9.0f) * 60.0f;
+    scfg.cs_c4timer_s = std::clamp(console_.get_float("mp_c4timer", 45.0f), 10.0f, 90.0f);
+    scfg.cs_startmoney = std::clamp(static_cast<int>(console_.get_float("mp_startmoney", 800.0f)), 800, 16000);
     if (auto ma = net::NetAddress::parse(console_.get_string("sv_master", ""), net::kDefaultRelayPort); ma) {
         scfg.master_address = *ma;
     }
@@ -93,6 +100,14 @@ Result<bool> Engine::host_lan_server(u16 port, u32 max_players, std::string host
     if (!sres) {
         return sres.error();
     }
+    if (!loaded_map_bsp_bytes_.empty()) {
+        net_server_.set_map_binary(loaded_map_bsp_bytes_);
+    }
+    {
+        std::vector<Vec3> sites_g;
+        for (const auto& bs : cs_match_.bomb_sites()) sites_g.push_back(bs.center_g);
+        net_server_.set_bombsite_centers(std::move(sites_g));
+    }
     if (!mp_spawn_points_.empty()) {
         net_server_.set_spawn_points(mp_spawn_points_);
     }
@@ -100,6 +115,7 @@ Result<bool> Engine::host_lan_server(u16 port, u32 max_players, std::string host
 
     const u16 actual_port = net_server_.bound_port();
     net_client_.set_interp_delay(console_.get_float("cl_interp", 0.05f));
+    net_client_.configure_relay(net::NetAddress{}, false);
     std::string connect_model = console_.get_string("cl_model", "gordon");
     if (mod_manifest_.kind == formats::ModKind::CounterStrike &&
         (connect_model.empty() || formats::to_lower_ascii(connect_model) == "gordon")) {
@@ -156,6 +172,17 @@ void Engine::poll_async_dns_connect() {
         return;
     }
     net_client_.set_interp_delay(console_.get_float("cl_interp", 0.05f));
+    {
+        std::string rstr = console_.get_string("cl_relay_addr", "");
+        if (rstr.empty() && !console_.get_bool("sv_lan", true)) {
+            rstr = console_.get_string("sv_master", "");
+        }
+        if (auto ra = net::NetAddress::parse(rstr, net::kDefaultRelayPort); ra) {
+            net_client_.configure_relay(*ra, console_.get_bool("cl_use_relay", false));
+        } else {
+            net_client_.configure_relay(net::NetAddress{}, false);
+        }
+    }
     std::string connect_model = console_.get_string("cl_model", "gordon");
     if (mod_manifest_.kind == formats::ModKind::CounterStrike &&
         (connect_model.empty() || formats::to_lower_ascii(connect_model) == "gordon")) {
@@ -216,6 +243,17 @@ Result<bool> Engine::connect_to_server(std::string_view address_text, std::strin
         return Error{"Could not parse server address: " + std::string(address_text)};
     }
     net_client_.set_interp_delay(console_.get_float("cl_interp", 0.05f));
+    {
+        std::string rstr = console_.get_string("cl_relay_addr", "");
+        if (rstr.empty() && !console_.get_bool("sv_lan", true)) {
+            rstr = console_.get_string("sv_master", "");
+        }
+        if (auto ra = net::NetAddress::parse(rstr, net::kDefaultRelayPort); ra) {
+            net_client_.configure_relay(*ra, console_.get_bool("cl_use_relay", false));
+        } else {
+            net_client_.configure_relay(net::NetAddress{}, false);
+        }
+    }
     std::string connect_model = console_.get_string("cl_model", "gordon");
     if (mod_manifest_.kind == formats::ModKind::CounterStrike &&
         (connect_model.empty() || formats::to_lower_ascii(connect_model) == "gordon")) {
@@ -712,7 +750,9 @@ std::string Engine::generate_active_invite_code() {
     }
     const u16 port = net_server_.bound_port();
     net::NetAddress host_addr{};
-    if (auto local = net::NetAddress::parse(net::detect_local_ipv4(), port); local) {
+    if (!net_server_.config().lan_only && net_server_.stun_reflexive_address().has_value()) {
+        host_addr = *net_server_.stun_reflexive_address();
+    } else if (auto local = net::NetAddress::parse(net::detect_local_ipv4(), port); local) {
         host_addr = *local;
     } else {
         host_addr = net::NetAddress::loopback(port);
@@ -766,16 +806,52 @@ void Engine::drain_net_client_events() {
         if (chat_lines_.size() > 16u) chat_lines_.erase(chat_lines_.begin());
         console_.print("[CHAT] " + line);
     }
+    {
+        std::string dl_name;
+        std::vector<u8> dl_bytes;
+        if (!net_server_.is_running() && net_client_.take_completed_map_download(dl_name, dl_bytes)) {
+            std::error_code ec;
+            const std::filesystem::path dl_dir = (!game_folder_path_.empty() ? game_folder_path_ : std::filesystem::temp_directory_path()) / "downloads" / "maps";
+            std::filesystem::create_directories(dl_dir, ec);
+            const std::filesystem::path dst_path = dl_dir / dl_name;
+            std::ofstream out(dst_path, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(dl_bytes.data()), static_cast<std::streamsize>(dl_bytes.size()));
+            out.close();
+            if (load_bsp_file(dst_path)) {
+                last_auto_loaded_server_map_ = dl_name;
+                chat_lines_.push_back("DOWNLOADED & LOADED " + dl_name);
+            }
+        }
+    }
+    if (auto ls = net_client_.take_loadout_sync(); ls && !net_server_.is_running()) {
+        hud_suit_ = static_cast<int>(ls->armor);
+        suit_f_ = static_cast<f32>(ls->armor);
+        cs_has_helmet_ = (ls->equip_flags & net::kEquipHelmet) != 0u;
+        cs_has_defuse_kit_ = (ls->equip_flags & net::kEquipDefuser) != 0u;
+        if (mod_arsenal_.is_active()) {
+            mod_arsenal_.set_money(static_cast<int>(ls->money));
+            const auto& cat = mod_arsenal_.catalog();
+            for (const auto& d : cat) {
+                (void)mod_arsenal_.remove_weapon(d.classname);
+            }
+            for (const auto& sl : ls->weapons) {
+                const char* cls = net::net_weapon_classname(sl.net_weapon_id);
+                (void)mod_arsenal_.give_weapon_with_ammo(cls, sl.clip, sl.reserve, sl.net_weapon_id == ls->active_weapon_id);
+                mod_arsenal_.set_weapon_alt_flags(cls, (sl.alt_flags & 1u) != 0u, (sl.alt_flags & 2u) != 0u);
+            }
+            upload_active_viewmodel();
+        }
+    }
     for (const auto& kf : net_client_.take_kill_events()) {
-        const auto& sp = world::weapon_spec(static_cast<world::WeaponId>(kf.weapon_id));
+        const auto& wm = net::net_weapon_meta(kf.weapon_id);
         const std::string hs = kf.headshot ? " [HS]" : "";
         world::CsKillFeedEntry entry{};
         entry.killer = kf.killer_name;
         entry.victim = kf.victim_name;
-        entry.weapon = sp.display_name;
-        entry.weapon_classname = sp.classname;
+        entry.weapon = wm.display_name;
+        entry.weapon_classname = wm.classname;
         entry.headshot = kf.headshot;
-        entry.formatted = kf.killer_name + " [" + sp.display_name + "]" + hs + " " + kf.victim_name;
+        entry.formatted = kf.killer_name + " [" + std::string(wm.display_name) + "]" + hs + " " + kf.victim_name;
         push_kill_feed_entry(entry);
     }
     for (const auto& hc : net_client_.take_hit_confirm_events()) {
@@ -801,8 +877,8 @@ void Engine::drain_net_client_events() {
         console_.print("[RCON] " + rr);
     }
     for (const auto& wf : net_client_.take_weapon_fire_events()) {
-        const auto& sp = world::weapon_spec(static_cast<world::WeaponId>(wf.weapon_id));
-        audio::PlayDesc desc{sp.fire_sound, wf.origin_yup, true, 0.80f, 1.0f};
+        const char* snd = net::net_weapon_fire_sound(wf.weapon_id, wf.silenced);
+        audio::PlayDesc desc{snd, wf.origin_yup, true, 0.80f, 1.0f};
         desc.loop = false;
         play_sound_auto(desc);
     }

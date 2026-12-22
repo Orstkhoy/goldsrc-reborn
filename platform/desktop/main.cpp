@@ -208,6 +208,20 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
         scfg.max_players = static_cast<gsr::u32>(
             std::clamp<int>(static_cast<int>(std::lround(engine.console().get_float("maxplayers", 8.0f))), 1, static_cast<int>(gsr::net::kMaxPlayers))
         );
+        scfg.tickrate = std::clamp(engine.console().get_float("sv_tickrate", 60.0f), 10.0f, 128.0f);
+        scfg.updaterate = std::clamp(engine.console().get_float("sv_updaterate", scfg.tickrate), 10.0f, scfg.tickrate);
+        scfg.game_dir = (engine.mod_manifest().kind == gsr::formats::ModKind::CounterStrike) ? "cstrike" : "valve";
+        scfg.lan_only = engine.console().get_bool("sv_lan", true);
+        scfg.allow_download = engine.console().get_bool("sv_allowdownload", true);
+        scfg.download_url = engine.console().get_string("sv_downloadurl", "");
+        scfg.cs_freezetime_s = std::clamp(engine.console().get_float("mp_freezetime", 3.0f), 0.0f, 30.0f);
+        scfg.cs_roundtime_s = std::clamp(engine.console().get_float("mp_roundtime", 1.75f), 0.25f, 9.0f) * 60.0f;
+        scfg.cs_buytime_s = std::clamp(engine.console().get_float("mp_buytime", 1.5f), 0.1f, 9.0f) * 60.0f;
+        scfg.cs_c4timer_s = std::clamp(engine.console().get_float("mp_c4timer", 45.0f), 10.0f, 90.0f);
+        scfg.cs_startmoney = std::clamp(static_cast<int>(engine.console().get_float("mp_startmoney", 800.0f)), 800, 16000);
+        if (auto ma = gsr::net::NetAddress::parse(engine.console().get_string("sv_master", ""), gsr::net::kDefaultRelayPort); ma) {
+            scfg.master_address = *ma;
+        }
         scfg.password = engine.console().get_string("sv_password", "");
         scfg.rcon_password = engine.console().get_string("rcon_password", "");
         scfg.voice_enabled = engine.console().get_bool("sv_voiceenable", true);
@@ -218,15 +232,23 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
             engine.shutdown();
             return 1;
         }
+        engine.net_server().set_map_binary(engine.loaded_map_bsp_bytes());
         g_dedicated_stop.store(false, std::memory_order_relaxed);
         std::signal(SIGINT, handle_dedicated_signal);
         std::signal(SIGTERM, handle_dedicated_signal);
         gsr::core::log_info("Dedicated", "Running headless dedicated server on UDP " +
-                                             std::to_string(engine.net_server().bound_port()) + " (Ctrl+C to stop)...");
-        const auto t0 = std::chrono::steady_clock::now();
+                                             std::to_string(engine.net_server().bound_port()) +
+                                             " @ " + std::to_string(static_cast<int>(scfg.tickrate)) + " Hz (Ctrl+C to stop)...");
+        using clock = std::chrono::steady_clock;
+        const auto t0 = clock::now();
         auto prev_t = t0;
+        auto next_tick = t0;
         while (engine.net_server().is_running() && !g_dedicated_stop.load(std::memory_order_relaxed)) {
-            const auto now = std::chrono::steady_clock::now();
+            const float target_hz = std::clamp(engine.console().get_float("sv_tickrate", scfg.tickrate), 10.0f, 128.0f);
+            const auto tick_dur = std::chrono::duration_cast<clock::duration>(
+                std::chrono::duration<double>(1.0 / static_cast<double>(target_hz))
+            );
+            const auto now = clock::now();
             const double now_s = std::chrono::duration<double>(now - t0).count();
             const float dt = std::clamp(std::chrono::duration<float>(now - prev_t).count(), 0.001f, 0.05f);
             prev_t = now;
@@ -256,13 +278,20 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
                     gsr::core::log_info("Dedicated", "Changing map to: " + *next_map);
                     engine.execute_command("map " + *next_map);
                     const auto& wi = engine.loaded_world_info();
+                    engine.net_server().set_map_binary(engine.loaded_map_bsp_bytes());
                     engine.net_server().set_map_info(wi.map_name, wi.spawn_position, wi.spawn_yaw_radians);
                     engine.net_server().restart_match();
                 } else {
                     gsr::core::log_warn("Dedicated", "Rejected unsafe pending map change: " + *next_map);
                 }
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            next_tick += tick_dur;
+            const auto after_work = clock::now();
+            if (next_tick > after_work) {
+                std::this_thread::sleep_until(next_tick);
+            } else if ((after_work - next_tick) > std::chrono::milliseconds(250)) {
+                next_tick = after_work;
+            }
         }
         engine.net_server().stop();
         engine.shutdown();

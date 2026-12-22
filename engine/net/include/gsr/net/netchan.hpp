@@ -20,11 +20,27 @@ struct NetChannelStats {
     u64 bytes_received = 0;
 };
 
+// Sends a UDP datagram directly to `target`, or wraps it in a `RelayForward (24)` envelope via `relay_addr`
+// when `use_relay` is enabled (symmetric-NAT fallback).
+[[nodiscard]] bool send_via_optional_relay(
+    const UdpSocket& sock,
+    const NetAddress& target,
+    const NetAddress& relay_addr,
+    bool use_relay,
+    std::span<const u8> payload
+);
+
 // Quake/GoldSrc-inspired dual-channel (reliable + unreliable) UDP transport with
-// 32-bit ACK history, RTT tracking, and transparent multi-fragment reassembly.
+// 32-bit ACK history, RTT tracking, transparent multi-fragment reassembly, and optional RelayForward tunneling.
 class NetChannel {
 public:
     void reset(NetAddress remote, f64 now_seconds);
+    void set_relay_tunnel(NetAddress relay_addr, bool enabled) noexcept {
+        relay_addr_ = relay_addr;
+        use_relay_ = enabled && relay_addr.valid();
+    }
+    [[nodiscard]] bool uses_relay_tunnel() const noexcept { return use_relay_; }
+    [[nodiscard]] const NetAddress& relay_address() const noexcept { return relay_addr_; }
 
     void queue_reliable(std::span<const u8> message_bytes);
     void queue_unreliable(std::span<const u8> message_bytes);
@@ -48,6 +64,8 @@ private:
     };
 
     NetAddress remote_{};
+    NetAddress relay_addr_{};
+    bool use_relay_ = false;
     u32 out_seq_ = 1;
     u32 in_seq_ = 0;
     u32 in_ack_bits_ = 0;
