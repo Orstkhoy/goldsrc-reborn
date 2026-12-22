@@ -224,18 +224,18 @@ void test_v0813_upgraded_multiplayer() {
         bad.back() = (bad.back() == '0') ? '1' : '0';
         expect(!gsr::net::decode_invite_code(bad, decoded, token), "InviteCode rejects tampered parity");
 
-        gsr::net::LocalFriendService fs("acc-1", "Gordon", "gordon");
-        gsr::net::FriendProfile fp{"acc-2", "Barney", "barney", gsr::net::FriendPresence::Online, "", ""};
-        expect(fs.add_friend(fp), "LocalFriendService adds friend");
-        expect(fs.friends().size() == 1u, "LocalFriendService stores friend");
-        gsr::net::LobbyInvite inv{};
-        inv.invite_code = code;
-        inv.map_name = "crossfire.bsp";
-        expect(fs.send_invite("acc-2", inv), "LocalFriendService sends invite to known friend");
-        expect(!fs.sent_invites().empty(), "LocalFriendService tracks sent invite");
-        fs.receive_invite(inv);
-        expect(!fs.pending_invites().empty(), "LocalFriendService tracks inbound pending invite");
-        expect(fs.remove_friend("acc-2"), "LocalFriendService removes friend");
+        const std::string s1 = gsr::net::generate_ephemeral_room_secret();
+        const std::string s2 = gsr::net::generate_ephemeral_room_secret();
+        expect(s1.size() == 64u && s2.size() == 64u && s1 != s2,
+               "Stateless ephemeral room secret generates 256-bit distinct hex secrets");
+        const gsr::u16 derived = gsr::net::derive_invite_token(s1, parsed->port, 7u);
+        expect(derived != 0u, "Stateless derive_invite_token produces non-zero 16-bit token");
+        const std::string deep_link = gsr::net::format_invite_link(code);
+        gsr::net::NetAddress link_addr{};
+        gsr::u16 link_tok = 0;
+        expect(gsr::net::parse_invite_link(deep_link, link_addr, link_tok) &&
+               link_addr.ipv4_host == parsed->ipv4_host && link_tok == 0x0813u,
+               "Stateless parse_invite_link decodes goldsrc-reborn://join/ link");
     }
 
     // 2. Upgraded NetServer & NetClient: Challenge-response, sv_password, TDM teams, anti-telefrag spawns, RCON, MapChange, NetGraph

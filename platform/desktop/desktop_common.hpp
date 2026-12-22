@@ -73,9 +73,9 @@ struct DesktopMenuController {
     bool launcher_mods_dirty_ = true;
     gsr::ui::LauncherTab launcher_tab = gsr::ui::LauncherTab::Library;
     int launcher_selected_game = 0;
-    bool launcher_add_friend_active = false;
+    bool launcher_join_code_active = false;
     bool launcher_edit_name_active = false;
-    std::string launcher_add_friend_input;
+    std::string launcher_join_code_input;
     gsr::f32 launcher_mouse_x = -1.0f;
     gsr::f32 launcher_mouse_y = -1.0f;
 
@@ -94,7 +94,7 @@ struct DesktopMenuController {
     void handle_launcher_hover(gsr::runtime::Engine& engine, gsr::f32 mx, gsr::f32 my);
     bool handle_launcher_char(gsr::runtime::Engine& engine, char ch);
     bool handle_launcher_backspace(gsr::runtime::Engine& engine);
-    void submit_launcher_add_friend(gsr::runtime::Engine& engine);
+    void submit_launcher_join_code(gsr::runtime::Engine& engine);
     bool handle_launcher_click(
         gsr::runtime::Engine& engine,
         CameraInputState& cam,

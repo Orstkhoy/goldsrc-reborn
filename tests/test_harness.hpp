@@ -19,7 +19,7 @@
 #include "gsr/net/netchan.hpp"
 #include "gsr/formats/mod_manifest.hpp"
 #include "gsr/formats/vgui_resources.hpp"
-#include "gsr/net/friends.hpp"
+#include "gsr/net/invite_code.hpp"
 #include "gsr/world/cs_match.hpp"
 #include "gsr/ai/ai_agent.hpp"
 #include "gsr/world/mod_weapons.hpp"

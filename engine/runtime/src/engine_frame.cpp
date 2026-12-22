@@ -108,27 +108,16 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     net_clock_s_ += static_cast<f64>(std::clamp(dt, 0.001f, 0.05f));
     lan_scanner_.poll(net_clock_s_);
     master_client_.poll(net_clock_s_);
-    friends_.poll(net_clock_s_);
     if (net_server_.is_running()) {
         net_server_.set_bot_count(static_cast<u8>(std::clamp<std::size_t>(cs_match_.bots().size(), 0u, 31u)));
-    }
-    if (invite_toast_.visible) {
-        invite_toast_.remaining_seconds -= dt;
-        if (invite_toast_.remaining_seconds <= 0.0f) {
-            invite_toast_.visible = false;
+        if (server_browser_dialog_.visible) {
+            if (active_invite_code_.empty()) {
+                (void)generate_active_invite_code();
+            }
+            server_browser_dialog_.active_room_code = active_invite_code_;
         }
-    } else {
-        const auto invs = friends_.pending_invites();
-        if (!invs.empty()) {
-            const auto& inv = invs.front();
-            invite_toast_.visible = true;
-            invite_toast_.invite_id = inv.invite_id;
-            invite_toast_.from_name = inv.from_name.empty() ? inv.from_account_id : inv.from_name;
-            invite_toast_.map_name = inv.map_name.empty() ? "Lobby" : inv.map_name;
-            invite_toast_.server_address = inv.server_address;
-            invite_toast_.invite_code = inv.invite_code;
-            invite_toast_.remaining_seconds = 15.0f;
-        }
+    } else if (server_browser_dialog_.visible) {
+        server_browser_dialog_.active_room_code.clear();
     }
     poll_async_dns_connect();
     if (net_server_.is_running()) {

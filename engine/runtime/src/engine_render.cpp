@@ -858,17 +858,11 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     if (server_browser_dialog_.visible) {
         ui::draw_server_browser_dialog(hud_, server_browser_dialog_);
     }
-    if (friends_dialog_.visible) {
-        ui::draw_friends_dialog(hud_, friends_dialog_);
-    }
     if (options_dialog_.visible) {
         ui::draw_options_dialog(hud_, options_dialog_);
     }
     if (motd_dialog_.visible) {
         ui::draw_motd_dialog(hud_, motd_dialog_);
-    }
-    if (invite_toast_.visible) {
-        ui::draw_invite_toast(hud_, invite_toast_);
     }
     refresh_ai_studio_cached_snapshot();
     if (console_overlay_open_) {

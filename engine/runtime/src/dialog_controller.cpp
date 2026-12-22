@@ -26,12 +26,11 @@ void pop_text_char(std::string& s) {
 
 bool Engine::is_any_vgui_dialog_open() const noexcept {
     return create_server_dialog_.visible || server_browser_dialog_.visible ||
-           friends_dialog_.visible || options_dialog_.visible || motd_dialog_.visible;
+           options_dialog_.visible || motd_dialog_.visible;
 }
 
 void Engine::open_create_server_dialog() {
     server_browser_dialog_.visible = false;
-    friends_dialog_.visible = false;
     options_dialog_.visible = false;
     motd_dialog_.visible = false;
 
@@ -65,18 +64,19 @@ void Engine::open_create_server_dialog() {
 
 void Engine::open_server_browser_dialog(int initial_tab) {
     create_server_dialog_.visible = false;
-    friends_dialog_.visible = false;
     options_dialog_.visible = false;
     motd_dialog_.visible = false;
 
     auto& sb = server_browser_dialog_;
     sb.visible = true;
-    sb.active_tab = std::clamp(initial_tab, 0, 4);
+    sb.active_tab = std::clamp(initial_tab, 0, 3);
     sb.selected_row = -1;
     sb.scroll_offset = 0;
     sb.add_ip_popup_open = false;
+    sb.join_code_popup_open = false;
     sb.password_popup_open = false;
     sb.focused_field = 0;
+    sb.active_room_code = net_server_.is_running() ? generate_active_invite_code() : std::string{};
 
     if (sb.active_tab == 0) {
         scan_internet_servers((mod_manifest_.kind == formats::ModKind::CounterStrike) ? "cstrike" : "");
@@ -94,19 +94,16 @@ void Engine::open_server_browser_dialog(int initial_tab) {
         }
         probe_server_addresses(addrs);
         sb.status_text = "Pinging saved servers...";
-    } else if (sb.active_tab == 4) {
-        std::vector<net::NetAddress> addrs;
-        for (const auto& fr : friends_.friends()) {
-            if (!fr.join_address.empty()) {
-                if (auto a = net::NetAddress::parse(fr.join_address, net::kDefaultPort); a) {
-                    addrs.push_back(*a);
-                }
-            }
-        }
-        probe_server_addresses(addrs);
-        sb.status_text = "Checking friends' servers...";
     }
     refresh_server_browser_rows();
+}
+
+void Engine::open_join_room_code_dialog() {
+    open_server_browser_dialog(3);
+    auto& sb = server_browser_dialog_;
+    sb.join_code_popup_open = true;
+    sb.join_code_input.clear();
+    sb.focused_field = 4;
 }
 
 void Engine::refresh_server_browser_rows() {
@@ -116,7 +113,7 @@ void Engine::refresh_server_browser_rows() {
     sb.rows.clear();
     sb.refreshing = master_client_.is_querying();
 
-    auto to_row = [&](const net::ServerBrowserEntry& e, std::string friend_name = {}) {
+    auto to_row = [&](const net::ServerBrowserEntry& e) {
         ui::ServerBrowserRow r{};
         r.address = e.address.to_string();
         r.hostname = e.hostname.empty() ? r.address : e.hostname;
@@ -128,7 +125,6 @@ void Engine::refresh_server_browser_rows() {
         r.ping_ms = e.ping_ms;
         r.password_protected = e.password_protected;
         r.is_favorite = server_list_store_.is_favorite(r.address);
-        r.friend_name = std::move(friend_name);
         return r;
     };
 
@@ -165,93 +161,12 @@ void Engine::refresh_server_browser_rows() {
                 sb.rows.push_back(std::move(r));
             }
         }
-    } else if (sb.active_tab == 4) {
-        // Friends tab
-        const auto live = master_client_.results();
-        for (const auto& fr : friends_.friends()) {
-            if (fr.join_address.empty()) continue;
-            auto it = std::find_if(live.begin(), live.end(), [&](const net::ServerBrowserEntry& e) {
-                return e.address.to_string() == fr.join_address;
-            });
-            if (it != live.end()) {
-                sb.rows.push_back(to_row(*it, fr.display_name));
-            } else {
-                ui::ServerBrowserRow r{};
-                r.address = fr.join_address;
-                r.hostname = fr.display_name + "'s Server";
-                r.game_dir = (mod_manifest_.kind == formats::ModKind::CounterStrike) ? "cstrike" : "valve";
-                r.map_name = fr.current_map.empty() ? "-" : fr.current_map;
-                r.players = 1;
-                r.max_players = 16;
-                r.ping_ms = 50;
-                r.friend_name = fr.display_name;
-                sb.rows.push_back(std::move(r));
-            }
-        }
-    }
-}
-
-void Engine::open_friends_dialog(int initial_tab) {
-    create_server_dialog_.visible = false;
-    server_browser_dialog_.visible = false;
-    options_dialog_.visible = false;
-    motd_dialog_.visible = false;
-
-    auto& fd = friends_dialog_;
-    fd.visible = true;
-    fd.active_tab = std::clamp(initial_tab, 0, 2);
-    fd.focused_field = 0;
-    sync_friends_dialog_state();
-}
-
-void Engine::sync_friends_dialog_state() {
-    auto& fd = friends_dialog_;
-    fd.local_handle = friends_.identity().account_id;
-    fd.relay_connected = friends_.is_relay_connected();
-    fd.friends = friends_.friends();
-    fd.incoming_requests = friends_.incoming_requests();
-    if (net_server_.is_running()) {
-        if (active_invite_code_.empty()) {
-            (void)generate_active_invite_code();
-        }
-        fd.active_invite_code = active_invite_code_;
-    } else {
-        fd.active_invite_code.clear();
     }
 }
 
 bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, std::string& out_clipboard_text) {
     out_started_game = false;
     out_clipboard_text.clear();
-
-    // 1. Incoming Invite Toast (highest priority)
-    if (invite_toast_.visible) {
-        const auto thit = ui::hit_test_invite_toast(
-            hud_.screen_width(), hud_.screen_height(), invite_toast_, mx, my);
-        if (thit == ui::InviteToastHit::Accept) {
-            const auto accepted = friends_.accept_invite(invite_toast_.invite_id);
-            invite_toast_.visible = false;
-            if (accepted) {
-                Result<bool> r = !accepted->invite_code.empty()
-                    ? join_by_invite_code(accepted->invite_code)
-                    : connect_to_server(accepted->server_address);
-                if (r) {
-                    create_server_dialog_.visible = false;
-                    server_browser_dialog_.visible = false;
-                    friends_dialog_.visible = false;
-                    options_dialog_.visible = false;
-                    motd_dialog_.visible = false;
-                    out_started_game = true;
-                }
-            }
-            return true;
-        }
-        if (thit == ui::InviteToastHit::Decline) {
-            (void)friends_.decline_invite(invite_toast_.invite_id);
-            invite_toast_.visible = false;
-            return true;
-        }
-    }
 
     // 2. Create Server Dialog
     if (create_server_dialog_.visible) {
@@ -400,7 +315,16 @@ bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, st
             case K::TabFavorites: open_server_browser_dialog(1); return true;
             case K::TabHistory:   open_server_browser_dialog(2); return true;
             case K::TabLan:       open_server_browser_dialog(3); return true;
-            case K::TabFriends:   open_server_browser_dialog(4); return true;
+            case K::CopyRoomCodeButton:
+                if (net_server_.is_running()) {
+                    const std::string code = generate_active_invite_code();
+                    sb.active_room_code = code;
+                    out_clipboard_text = code;
+                    sb.status_text = "Copied Room Code: " + code;
+                } else {
+                    sb.status_text = "Host a server first (Create Server) to generate a Room Code.";
+                }
+                return true;
             case K::SortColLock:
             case K::SortColName:
             case K::SortColGame:
@@ -437,8 +361,17 @@ bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, st
                 return true;
             case K::AddServerButton:
                 sb.add_ip_popup_open = true;
+                sb.join_code_popup_open = false;
+                sb.password_popup_open = false;
                 sb.add_ip_input.clear();
                 sb.focused_field = 2;
+                return true;
+            case K::JoinByCodeButton:
+                sb.join_code_popup_open = true;
+                sb.add_ip_popup_open = false;
+                sb.password_popup_open = false;
+                sb.join_code_input.clear();
+                sb.focused_field = 4;
                 return true;
             case K::ToggleFavoriteButton:
                 if (sb.selected_row >= 0 && sb.selected_row < static_cast<int>(filtered.size())) {
@@ -473,12 +406,32 @@ bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, st
                 return true;
             case K::PopupCancelButton:
                 sb.add_ip_popup_open = false;
+                sb.join_code_popup_open = false;
                 sb.password_popup_open = false;
                 sb.focused_field = 0;
                 return true;
             case K::PopupOkButton:
-                if (sb.add_ip_popup_open) {
-                    if (auto a = net::NetAddress::parse(sb.add_ip_input, net::kDefaultPort); a) {
+                if (sb.join_code_popup_open) {
+                    auto r = connect_to_server(sb.join_code_input);
+                    if (r) {
+                        sb.join_code_popup_open = false;
+                        sb.visible = false;
+                        out_started_game = true;
+                    } else {
+                        sb.status_text = "Join failed: " + r.error().message;
+                    }
+                } else if (sb.add_ip_popup_open) {
+                    net::NetAddress inv_a{};
+                    u16 inv_t = 0;
+                    if (net::parse_invite_link(sb.add_ip_input, inv_a, inv_t)) {
+                        net::SavedServerEntry se{};
+                        se.address = inv_a.to_string();
+                        se.hostname = se.address;
+                        (void)server_list_store_.add_favorite(se);
+                        sb.add_ip_popup_open = false;
+                        open_server_browser_dialog(1);
+                        sb.status_text = "Added " + se.address + " from Room Code.";
+                    } else if (auto a = net::NetAddress::parse(sb.add_ip_input, net::kDefaultPort); a) {
                         net::SavedServerEntry se{};
                         se.address = a->to_string();
                         se.hostname = se.address;
@@ -487,7 +440,7 @@ bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, st
                         open_server_browser_dialog(1);
                         sb.status_text = "Added " + se.address + " to Favorites.";
                     } else {
-                        sb.status_text = "Invalid IP:Port format.";
+                        sb.status_text = "Invalid IP:Port or Room Code.";
                     }
                 } else if (sb.password_popup_open) {
                     ui::ServerBrowserRow tmp{};
@@ -500,107 +453,7 @@ bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, st
         }
     }
 
-    // 4. Friends Dialog
-    if (friends_dialog_.visible) {
-        auto& fd = friends_dialog_;
-        const auto hit = ui::hit_test_friends_dialog(
-            hud_.screen_width(), hud_.screen_height(), fd, mx, my);
-        using K = ui::FriendsHitKind;
-        switch (hit.kind) {
-            case K::CloseButton: fd.visible = false; return true;
-            case K::TabFriends:  fd.active_tab = 0; fd.focused_field = 0; return true;
-            case K::TabRequests: fd.active_tab = 1; fd.focused_field = 0; return true;
-            case K::TabJoinCode: fd.active_tab = 2; fd.focused_field = 2; return true;
-            case K::CopyInviteCodeButton:
-                if (!fd.active_invite_code.empty()) {
-                    out_clipboard_text = fd.active_invite_code;
-                    fd.status_text = "Copied invite code: " + fd.active_invite_code;
-                }
-                return true;
-            case K::FriendRow:
-                fd.selected_index = hit.index;
-                return true;
-            case K::AddFriendField: fd.focused_field = 1; return true;
-            case K::AddFriendButton:
-                if (!fd.add_friend_input.empty()) {
-                    if (friends_.send_friend_request(fd.add_friend_input)) {
-                        fd.status_text = "Added / sent request to " + fd.add_friend_input;
-                        fd.add_friend_input.clear();
-                        sync_friends_dialog_state();
-                    }
-                }
-                return true;
-            case K::InviteFriendButton:
-                if (fd.selected_index >= 0 && fd.selected_index < static_cast<int>(fd.friends.size())) {
-                    if (!net_server_.is_running()) {
-                        fd.status_text = "Start a server first (Create Server) to invite friends.";
-                    } else {
-                        const auto& fr = fd.friends[static_cast<std::size_t>(fd.selected_index)];
-                        net::LobbyInvite inv{};
-                        inv.invite_code = generate_active_invite_code();
-                        inv.server_address = net::detect_local_ipv4() + ":" + std::to_string(net_server_.bound_port());
-                        inv.map_name = world_info_.map_name;
-                        (void)friends_.send_invite(fr.account_id, inv);
-                        out_clipboard_text = inv.invite_code;
-                        fd.status_text = "Invited " + fr.display_name + " (code copied: " + inv.invite_code + ")";
-                    }
-                }
-                return true;
-            case K::JoinFriendButton:
-                if (fd.selected_index >= 0 && fd.selected_index < static_cast<int>(fd.friends.size())) {
-                    const auto& fr = fd.friends[static_cast<std::size_t>(fd.selected_index)];
-                    if (!fr.join_address.empty()) {
-                        auto r = connect_to_server(fr.join_address);
-                        if (r) {
-                            fd.visible = false;
-                            out_started_game = true;
-                        } else {
-                            fd.status_text = "Join failed: " + r.error().message;
-                        }
-                    } else {
-                        fd.status_text = fr.display_name + " is not in a joinable match.";
-                    }
-                }
-                return true;
-            case K::RemoveFriendButton:
-                if (fd.selected_index >= 0 && fd.selected_index < static_cast<int>(fd.friends.size())) {
-                    const std::string aid = fd.friends[static_cast<std::size_t>(fd.selected_index)].account_id;
-                    (void)friends_.remove_friend(aid);
-                    fd.selected_index = -1;
-                    fd.status_text = "Removed " + aid;
-                    sync_friends_dialog_state();
-                }
-                return true;
-            case K::AcceptRequestButton:
-                if (hit.index >= 0 && hit.index < static_cast<int>(fd.incoming_requests.size())) {
-                    const std::string from = fd.incoming_requests[static_cast<std::size_t>(hit.index)].from_account_id;
-                    (void)friends_.accept_friend_request(from);
-                    fd.status_text = "Accepted friend request from " + from;
-                    sync_friends_dialog_state();
-                }
-                return true;
-            case K::DeclineRequestButton:
-                if (hit.index >= 0 && hit.index < static_cast<int>(fd.incoming_requests.size())) {
-                    const std::string from = fd.incoming_requests[static_cast<std::size_t>(hit.index)].from_account_id;
-                    (void)friends_.decline_friend_request(from);
-                    sync_friends_dialog_state();
-                }
-                return true;
-            case K::JoinCodeField: fd.focused_field = 2; return true;
-            case K::JoinByCodeButton: {
-                auto r = join_by_invite_code(fd.join_code_input);
-                if (r) {
-                    fd.visible = false;
-                    out_started_game = true;
-                } else {
-                    fd.status_text = r.error().message;
-                }
-                return true;
-            }
-            default:
-                return true;
-        }
-    }
+
 
     // 5. Modern Multi-Tab Settings / Options Dialog
     if (options_dialog_.visible) {
@@ -761,15 +614,10 @@ bool Engine::handle_vgui_dialog_char(char ch) {
     }
     if (server_browser_dialog_.visible) {
         auto& sb = server_browser_dialog_;
-        if (sb.add_ip_popup_open) append_text_char(sb.add_ip_input, ch, 32);
+        if (sb.join_code_popup_open) append_text_char(sb.join_code_input, ch, 48);
+        else if (sb.add_ip_popup_open) append_text_char(sb.add_ip_input, ch, 48);
         else if (sb.password_popup_open) append_text_char(sb.password_input, ch, 24);
         else if (sb.focused_field == 1) append_text_char(sb.map_filter, ch, 24);
-        return true;
-    }
-    if (friends_dialog_.visible) {
-        auto& fd = friends_dialog_;
-        if (fd.focused_field == 1) append_text_char(fd.add_friend_input, ch, 40);
-        else if (fd.focused_field == 2) append_text_char(fd.join_code_input, ch, 48);
         return true;
     }
     if (options_dialog_.visible) {
@@ -787,29 +635,8 @@ bool Engine::handle_vgui_dialog_key(bool is_escape, bool is_enter, bool is_backs
                                     bool is_f1, bool is_f2, bool& out_started_game) {
     out_started_game = false;
 
-    if (invite_toast_.visible && (is_f1 || is_f2)) {
-        if (is_f1) {
-            const auto accepted = friends_.accept_invite(invite_toast_.invite_id);
-            invite_toast_.visible = false;
-            if (accepted) {
-                Result<bool> r = !accepted->invite_code.empty()
-                    ? join_by_invite_code(accepted->invite_code)
-                    : connect_to_server(accepted->server_address);
-                if (r) {
-                    create_server_dialog_.visible = false;
-                    server_browser_dialog_.visible = false;
-                    friends_dialog_.visible = false;
-                    options_dialog_.visible = false;
-                    motd_dialog_.visible = false;
-                    out_started_game = true;
-                }
-            }
-        } else {
-            (void)friends_.decline_invite(invite_toast_.invite_id);
-            invite_toast_.visible = false;
-        }
-        return true;
-    }
+    (void)is_f1;
+    (void)is_f2;
 
     if (!is_any_vgui_dialog_open()) return false;
 
@@ -826,14 +653,15 @@ bool Engine::handle_vgui_dialog_key(bool is_escape, bool is_enter, bool is_backs
             }
         }
         if (server_browser_dialog_.visible &&
-            (server_browser_dialog_.add_ip_popup_open || server_browser_dialog_.password_popup_open)) {
+            (server_browser_dialog_.add_ip_popup_open || server_browser_dialog_.join_code_popup_open ||
+             server_browser_dialog_.password_popup_open)) {
             server_browser_dialog_.add_ip_popup_open = false;
+            server_browser_dialog_.join_code_popup_open = false;
             server_browser_dialog_.password_popup_open = false;
             return true;
         }
         create_server_dialog_.visible = false;
         server_browser_dialog_.visible = false;
-        friends_dialog_.visible = false;
         options_dialog_.visible = false;
         motd_dialog_.visible = false;
         return true;
@@ -847,13 +675,10 @@ bool Engine::handle_vgui_dialog_key(bool is_escape, bool is_enter, bool is_backs
             else if (d.focused_field == 3) d.bot_count /= 10;
         } else if (server_browser_dialog_.visible) {
             auto& sb = server_browser_dialog_;
-            if (sb.add_ip_popup_open) pop_text_char(sb.add_ip_input);
+            if (sb.join_code_popup_open) pop_text_char(sb.join_code_input);
+            else if (sb.add_ip_popup_open) pop_text_char(sb.add_ip_input);
             else if (sb.password_popup_open) pop_text_char(sb.password_input);
             else if (sb.focused_field == 1) pop_text_char(sb.map_filter);
-        } else if (friends_dialog_.visible) {
-            auto& fd = friends_dialog_;
-            if (fd.focused_field == 1) pop_text_char(fd.add_friend_input);
-            else if (fd.focused_field == 2) pop_text_char(fd.join_code_input);
         } else if (options_dialog_.visible) {
             auto& od = options_dialog_;
             if (od.focused_field == 1) pop_text_char(od.player_name);
@@ -864,10 +689,18 @@ bool Engine::handle_vgui_dialog_key(bool is_escape, bool is_enter, bool is_backs
     if (is_enter) {
         std::string clip;
         if (server_browser_dialog_.visible &&
-            (server_browser_dialog_.add_ip_popup_open || server_browser_dialog_.password_popup_open)) {
-            // Confirm popup via synthetic click? Handle directly:
+            (server_browser_dialog_.add_ip_popup_open || server_browser_dialog_.join_code_popup_open ||
+             server_browser_dialog_.password_popup_open)) {
             auto& sb = server_browser_dialog_;
-            if (sb.add_ip_popup_open) {
+            if (sb.join_code_popup_open) {
+                if (auto r = connect_to_server(sb.join_code_input); r) {
+                    sb.join_code_popup_open = false;
+                    sb.visible = false;
+                    out_started_game = true;
+                } else {
+                    sb.status_text = "Join failed: " + r.error().message;
+                }
+            } else if (sb.add_ip_popup_open) {
                 if (auto a = net::NetAddress::parse(sb.add_ip_input, net::kDefaultPort); a) {
                     net::SavedServerEntry se{};
                     se.address = a->to_string();

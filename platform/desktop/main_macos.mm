@@ -605,7 +605,7 @@ int run_macos_windowed(
                                     }
                                 }
                             }
-                        } else if (engine.is_any_vgui_dialog_open() || engine.invite_toast().visible) {
+                        } else if (engine.is_any_vgui_dialog_open()) {
                             const bool is_esc = (kc == kMacKeyEscape);
                             if (engine.options_dialog().visible && engine.options_dialog().capturing_bind_row >= 0 && !is_esc) {
                                 const std::string gkey = mac_keycode_to_goldsrc_key(kc);
@@ -836,8 +836,13 @@ int run_macos_windowed(
                             const gsr::f32 py = static_cast<gsr::f32>((view.bounds.size.height - loc.y) * sc);
                             bool started = false;
                             std::string clip;
-                            if ((engine.is_any_vgui_dialog_open() || engine.invite_toast().visible) &&
+                            if (engine.is_any_vgui_dialog_open() &&
                                 engine.handle_vgui_dialog_click(px, py, started, clip)) {
+                                if (!clip.empty()) {
+                                    NSPasteboard* pb = [NSPasteboard generalPasteboard];
+                                    [pb clearContents];
+                                    [pb setString:[NSString stringWithUTF8String:clip.c_str()] forType:NSPasteboardTypeString];
+                                }
                                 if (started) {
                                     menu.open = false;
                                 }

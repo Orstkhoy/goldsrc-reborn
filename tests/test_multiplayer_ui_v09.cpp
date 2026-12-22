@@ -137,37 +137,63 @@ void test_v093_cs16_multiplayer_browser_and_friends() {
         }
     }
 
-    // 3. RelayFriendService identity, friends persistence & deep-link invite parsing
+    // 3. Stateless Room Code codec, deep-link parsing & password-bypassing loopback room-code join
     {
-        net::RelayFriendService fs("Lecha");
-        const std::string orig_id = fs.identity().account_id;
-        expect(fs.send_friend_request("Alyx#2004"), "v0.9.3: send_friend_request adds friend");
-        expect(fs.save_to_disk(tmp_dir), "v0.9.3: RelayFriendService saves identity & friends");
-
-        net::RelayFriendService fs2("Other");
-        expect(fs2.load_from_disk(tmp_dir), "v0.9.3: RelayFriendService reloads from disk");
-        expect(fs2.identity().account_id == orig_id, "v0.9.3: persisted account_id matches");
-        expect(fs2.friends().size() == 1u && fs2.friends()[0].account_id == "Alyx#2004",
-               "v0.9.3: persisted friend graph matches");
-
-        const u16 tok = net::derive_invite_token("secret", 27015u, 42u);
+        const std::string secret = net::generate_ephemeral_room_secret();
+        const u16 tok = net::derive_invite_token(secret, 27015u, 42u);
         const std::string code = net::encode_invite_code(0xC0A80132u, 27015u, tok);
         const std::string link = net::format_invite_link(code);
         net::NetAddress decoded_addr{};
         u16 decoded_tok = 0;
-        expect(net::parse_invite_link(link, decoded_addr, decoded_tok),
-               "v0.9.3: goldsrc-reborn://join/ deep link parses cleanly");
-        expect(decoded_addr.port == 27015u && decoded_tok == tok,
-               "v0.9.3: deep link port and signed token round-trip");
+        expect(net::parse_invite_link(code, decoded_addr, decoded_tok) &&
+               decoded_addr.port == 27015u && decoded_tok == tok,
+               "v0.11.4: bare GSR-XXXX-XXXX-XXXXX room code parses cleanly");
+        expect(net::parse_invite_link(link, decoded_addr, decoded_tok) &&
+               decoded_addr.port == 27015u && decoded_tok == tok,
+               "v0.11.4: goldsrc-reborn://join/ deep link parses cleanly");
+
+        // Verify a password-protected NetServer accepts a client joining with a registered stateless room token
+        physics::BspCollisionWorld empty_world{};
+        net::NetServer srv;
+        net::ServerConfig scfg{};
+        scfg.port = 0;
+        scfg.max_players = 4;
+        scfg.hostname = "Room Code Test";
+        scfg.map_name = "testchamber.bsp";
+        scfg.password = "top_secret_pw";
+        expect(static_cast<bool>(srv.start(scfg)), "v0.11.4: password-protected server starts for room code test");
+        const u16 room_tok = net::derive_invite_token(secret, srv.bound_port(), 0u);
+        srv.register_invite_token(room_tok, 300.0);
+
+        const auto lo = net::NetAddress::loopback(srv.bound_port());
+        const std::string room_code = net::encode_invite_code(lo.ipv4_host, lo.port, room_tok);
+        net::NetAddress join_addr{};
+        u16 join_tok = 0;
+        expect(net::parse_invite_link(room_code, join_addr, join_tok), "v0.11.4: loopback room code decodes");
+
+        net::NetClient cli;
+        expect(static_cast<bool>(cli.connect(join_addr, "RoomJoiner", 1.0, "#GSRTOK:" + std::to_string(join_tok), "gordon")),
+               "v0.11.4: NetClient initiates room-token join");
+        double sim_t = 1.0;
+        for (int step = 0; step < 30 && !cli.is_connected(); ++step) {
+            sim_t += 0.02;
+            srv.tick(empty_world, 0.02f, sim_t);
+            cli.poll(sim_t);
+            srv.tick(empty_world, 0.02f, sim_t + 0.005);
+            cli.poll(sim_t + 0.01);
+        }
+        expect(cli.is_connected(), "v0.11.4: stateless room code bypasses sv_password cleanly");
+        cli.disconnect();
+        srv.stop();
     }
 
     // 4. Server browser filtering & sorting
     {
         ui::ServerBrowserDialogState sb{};
         sb.rows = {
-            {"1.1.1.1:27015", "Alpha", "cstrike", "de_dust2", 12, 16, 4, 85, false, false, ""},
-            {"2.2.2.2:27015", "Beta",  "cstrike", "de_inferno", 16, 16, 0, 25, true, false, ""},
-            {"3.3.3.3:27015", "Gamma", "cstrike", "de_dust2", 4, 16, 2, 30, false, false, ""},
+            {"1.1.1.1:27015", "Alpha", "cstrike", "de_dust2", 12, 16, 4, 85, false, false},
+            {"2.2.2.2:27015", "Beta",  "cstrike", "de_inferno", 16, 16, 0, 25, true, false},
+            {"3.3.3.3:27015", "Gamma", "cstrike", "de_dust2", 4, 16, 2, 30, false, false},
         };
         sb.map_filter = "dust2";
         sb.filter_not_full = true;
@@ -199,12 +225,12 @@ void test_v093_cs16_multiplayer_browser_and_friends() {
             expect(engine.render_frame(fi), "v0.9.3: render_frame succeeds with Create Server dialog");
 
             engine.open_server_browser_dialog(3);
-            expect(engine.server_browser_dialog().visible, "v0.9.3: Server Browser dialog opens");
-            expect(engine.render_frame(fi), "v0.9.3: render_frame succeeds with Server Browser dialog");
-
-            engine.open_friends_dialog(0);
-            expect(engine.friends_dialog().visible, "v0.9.3: Friends dialog opens");
-            expect(engine.render_frame(fi), "v0.9.3: render_frame succeeds with Friends dialog");
+            expect(engine.server_browser_dialog().visible, "v0.9.3: 4-tab Server Browser dialog opens");
+            engine.server_browser_dialog().active_room_code = "GSR-ABCD-EFGH-JKLMN";
+            engine.server_browser_dialog().join_code_popup_open = true;
+            engine.server_browser_dialog().join_code_input = "GSR-ABCD-EFGH-JKLMN";
+            expect(engine.render_frame(fi), "v0.11.4: render_frame succeeds with Server Browser Room Code popup");
+            engine.server_browser_dialog().join_code_popup_open = false;
 
             bool started = false;
             expect(engine.handle_vgui_dialog_key(true, false, false, false, false, started),
@@ -429,9 +455,9 @@ void test_v096_launcher_friends_and_bug_report() {
             {"valve", "Half-Life", "/games/valve", 125},
             {"cstrike", "Counter-Strike 1.6", "/games/cstrike", 42},
         };
-        st.friends = {
-            {"Alex#4821", "Alex", "IN GAME | de_dust2", "de_dust2", "127.0.0.1:27015", 3},
-        };
+        st.local_display_name = "Lecha";
+        st.mp_status_summary = "Hosting 192.168.1.10:27015 (1/16 players)";
+        st.active_room_code = "GSR-ABCD-EFGH-JKLMN";
         st.gfx_left = {{"RENDERER", "DIRECTX 12", true}, {"RESOLUTION", "1920x1080", false}};
         st.gfx_right = {{"TEXTURE FILTER", "LINEAR", false}, {"SHOW FPS", "ON", false}};
 
@@ -439,21 +465,21 @@ void test_v096_launcher_friends_and_bug_report() {
         hud.draw_launcher(st);
         expect(!hud.vertices().empty(), "v0.9.6: Modern Launcher Library tab emits vertices");
 
-        // Hit-test sidebar tabs (Library, Friends, Graphics, Bug Report)
+        // Hit-test sidebar tabs (Library, Multiplayer, Graphics, Bug Report)
         expect(hud.hit_test_launcher(st, 80.0f, 130.0f).kind == gsr::ui::LauncherHitKind::TabLibrary,
                "v0.9.6: Launcher Library sidebar tab hit-tests cleanly");
-        expect(hud.hit_test_launcher(st, 80.0f, 178.0f).kind == gsr::ui::LauncherHitKind::TabFriends,
-               "v0.9.6: Launcher Friends sidebar tab hit-tests cleanly");
+        expect(hud.hit_test_launcher(st, 80.0f, 178.0f).kind == gsr::ui::LauncherHitKind::TabMultiplayer,
+               "v0.11.4: Launcher Multiplayer sidebar tab hit-tests cleanly");
         expect(hud.hit_test_launcher(st, 80.0f, 226.0f).kind == gsr::ui::LauncherHitKind::TabGraphics,
                "v0.9.6: Launcher Graphics sidebar tab hit-tests cleanly");
         expect(hud.hit_test_launcher(st, 80.0f, 274.0f).kind == gsr::ui::LauncherHitKind::TabBugReport,
                "v0.9.6: Launcher Bug Report sidebar tab hit-tests cleanly");
 
-        // Render Friends, Graphics, and Bug Report tabs cleanly
-        st.active_tab = gsr::ui::LauncherTab::Friends;
+        // Render Multiplayer, Graphics, and Bug Report tabs cleanly
+        st.active_tab = gsr::ui::LauncherTab::Multiplayer;
         hud.begin_frame(1280.0f, 720.0f);
         hud.draw_launcher(st);
-        expect(!hud.vertices().empty(), "v0.9.6: Modern Launcher Friends tab renders cleanly");
+        expect(!hud.vertices().empty(), "v0.11.4: Modern Launcher Multiplayer & Room Codes tab renders cleanly");
 
         st.active_tab = gsr::ui::LauncherTab::Graphics;
         hud.begin_frame(1280.0f, 720.0f);

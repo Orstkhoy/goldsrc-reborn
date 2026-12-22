@@ -120,12 +120,8 @@ Result<bool> Engine::host_lan_server(u16 port, u32 max_players, std::string host
     }
 
     const std::string local_ip = net::detect_local_ipv4();
-    friends_.set_presence(
-        scfg.game_mode == net::GameMode::Coop ? net::FriendPresence::InCoop : net::FriendPresence::InMatch,
-        scfg.map_name,
-        local_ip + ":" + std::to_string(actual_port)
-    );
-    chat_lines_.push_back("HOSTING LAN ON " + local_ip + ":" + std::to_string(actual_port));
+    (void)generate_active_invite_code();
+    chat_lines_.push_back("HOSTING LAN ON " + local_ip + ":" + std::to_string(actual_port) + " (ROOM CODE: " + active_invite_code_ + ")");
     return true;
 }
 
@@ -178,7 +174,6 @@ void Engine::poll_async_dns_connect() {
         console_.print("Connect failed: " + res.error().message);
         return;
     }
-    friends_.set_presence(net::FriendPresence::InMatch, world_info_.map_name, resolved->to_string());
     net::SavedServerEntry hist{};
     hist.address = resolved->to_string();
     hist.hostname = addr_text;
@@ -189,6 +184,17 @@ void Engine::poll_async_dns_connect() {
 }
 
 Result<bool> Engine::connect_to_server(std::string_view address_text, std::string_view password) {
+    // Seamlessly accept stateless GSR-XXXX-XXXX-XXXXX room codes and goldsrc-reborn://join/ links anywhere!
+    {
+        net::NetAddress invite_addr{};
+        u16 invite_tok = 0;
+        if (net::parse_invite_link(address_text, invite_addr, invite_tok)) {
+            const std::string tok_pw = password.empty()
+                ? ("#GSRTOK:" + std::to_string(invite_tok))
+                : std::string(password);
+            return connect_to_server(invite_addr.to_string(), tok_pw);
+        }
+    }
     disconnect_multiplayer();
     std::string pw = password.empty() ? console_.get_string("sv_password", "") : std::string(password);
     if (!is_numeric_ipv4_host(address_text)) {
@@ -225,7 +231,6 @@ Result<bool> Engine::connect_to_server(std::string_view address_text, std::strin
         std::move(connect_model)
     );
     if (!res) return res.error();
-    friends_.set_presence(net::FriendPresence::InMatch, world_info_.map_name, parsed->to_string());
     net::SavedServerEntry hist{};
     hist.address = parsed->to_string();
     hist.hostname = parsed->to_string();
@@ -252,7 +257,7 @@ void Engine::disconnect_multiplayer() {
     flash_blind_timer_ = 0.0f;
     flash_blind_max_ = 0.0f;
     clear_kill_feed();
-    friends_.set_presence(net::FriendPresence::InMenu);
+    active_invite_code_.clear();
     if (device_) {
         device_->update_dynamic_entities({});
     }
@@ -694,38 +699,26 @@ void Engine::probe_server_addresses(const std::vector<net::NetAddress>& addrs) {
 
 void Engine::load_multiplayer_stores(const std::filesystem::path& config_dir) {
     (void)server_list_store_.load(config_dir);
-    (void)friends_.load_from_disk(config_dir);
-    const std::string pname = console_.get_string("name", "");
-    if (!pname.empty() && friends_.identity().display_name == "Player") {
-        friends_.set_display_name(pname);
-    }
-    const std::string relay_str = console_.get_string("sv_relay", "");
-    if (!relay_str.empty()) {
-        if (auto ra = net::NetAddress::parse(relay_str, net::kDefaultRelayPort); ra) {
-            friends_.set_relay_address(*ra);
-        }
-    }
 }
 
 void Engine::save_multiplayer_stores(const std::filesystem::path& config_dir) const {
     (void)server_list_store_.save(config_dir);
-    (void)friends_.save_to_disk(config_dir);
 }
 
 std::string Engine::generate_active_invite_code() {
     if (!net_server_.is_running()) return {};
+    if (ephemeral_room_secret_.empty()) {
+        ephemeral_room_secret_ = net::generate_ephemeral_room_secret();
+    }
     const u16 port = net_server_.bound_port();
     net::NetAddress host_addr{};
-    if (friends_.reflexive_address().ipv4_host != 0u) {
-        host_addr = friends_.reflexive_address();
-        host_addr.port = port;
-    } else if (auto local = net::NetAddress::parse(net::detect_local_ipv4(), port); local) {
+    if (auto local = net::NetAddress::parse(net::detect_local_ipv4(), port); local) {
         host_addr = *local;
     } else {
         host_addr = net::NetAddress::loopback(port);
     }
     const u64 bucket = static_cast<u64>(std::max(0.0, net_clock_s_) / 300.0);
-    const u16 token = net::derive_invite_token(friends_.identity().secret_key_hex, port, bucket);
+    const u16 token = net::derive_invite_token(ephemeral_room_secret_, port, bucket);
     net_server_.register_invite_token(token, net_clock_s_ + 300.0);
     active_invite_code_ = net::encode_invite_code(host_addr.ipv4_host, host_addr.port, token);
     return active_invite_code_;
@@ -742,9 +735,13 @@ Result<bool> Engine::join_by_invite_code(std::string_view code_or_link) {
 
 std::string Engine::multiplayer_status_summary() const {
     if (net_server_.is_running()) {
-        return "Hosting " + net::detect_local_ipv4() + ":" + std::to_string(net_server_.bound_port()) +
-               " (" + std::to_string(net_server_.connected_player_count()) + "/" +
-               std::to_string(net_server_.config().max_players) + " players)";
+        std::string out = "Hosting " + net::detect_local_ipv4() + ":" + std::to_string(net_server_.bound_port()) +
+                          " (" + std::to_string(net_server_.connected_player_count()) + "/" +
+                          std::to_string(net_server_.config().max_players) + " players)";
+        if (!active_invite_code_.empty()) {
+            out += " | Code: " + active_invite_code_;
+        }
+        return out;
     }
     if (net_client_.is_connected()) {
         return "Connected to " + net_client_.server_hostname() + " (" +

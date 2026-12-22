@@ -59,6 +59,7 @@ pub struct LauncherApp {
     servers: Vec<ServerEntry>,
     new_fav_name: String,
     new_fav_addr: String,
+    room_code_input: String,
     log_contents: String,
     status_message: String,
     status_is_error: bool,
@@ -96,6 +97,7 @@ impl LauncherApp {
             servers: Vec::new(),
             new_fav_name: String::new(),
             new_fav_addr: String::new(),
+            room_code_input: String::new(),
             log_contents: String::new(),
             status_message: "Ready".to_string(),
             status_is_error: false,
@@ -771,13 +773,13 @@ impl LauncherApp {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.profile.connect_addr)
                         .desired_width(220.0)
-                        .hint_text("127.0.0.1:27015"),
+                        .hint_text("127.0.0.1:27015 or GSR-..."),
                 );
                 ui.add_enabled_ui(!is_busy, |ui| {
                     if theme::accent_button(ui, "Connect").clicked() {
                         let addr = self.profile.connect_addr.trim().to_string();
                         if addr.is_empty() {
-                            self.set_status("Enter a server address (ip:port)", true);
+                            self.set_status("Enter a server address or room code", true);
                         } else {
                             let mut opts = self.build_base_launch_options();
                             opts.connect_addr = Some(addr.clone());
@@ -819,6 +821,38 @@ impl LauncherApp {
                         );
                     }
                 });
+            });
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Room Code:").strong());
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.room_code_input)
+                        .desired_width(220.0)
+                        .hint_text("GSR-XXXX-XXXX-XXXXX"),
+                );
+                ui.add_enabled_ui(!is_busy, |ui| {
+                    if theme::accent_button(ui, "Join by Code").clicked() {
+                        let code = self.room_code_input.trim().to_string();
+                        if code.is_empty() {
+                            self.set_status("Enter a GSR-XXXX-XXXX-XXXXX room code", true);
+                        } else {
+                            let mut opts = self.build_base_launch_options();
+                            opts.connect_addr = Some(code.clone());
+                            self.spawn_engine_task(
+                                ctx,
+                                EngineTaskKind::DesktopLaunch,
+                                opts,
+                                &format!("Joining room {code}..."),
+                            );
+                        }
+                    }
+                });
+                ui.label(
+                    RichText::new("Tip: While hosting in-game, click [Copy Room Code] in Find Servers or run room_code in console.")
+                        .small()
+                        .color(theme::TEXT_MUTED),
+                );
             });
         });
 

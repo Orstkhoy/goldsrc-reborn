@@ -450,7 +450,6 @@ add_library(gsr_net STATIC
     engine/net/src/server_gameplay.cpp
     engine/net/src/client.cpp
     engine/net/src/server_list_store.cpp
-    engine/net/src/friends.cpp
 )
 target_include_directories(gsr_net PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/net/include

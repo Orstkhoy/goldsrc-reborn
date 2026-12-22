@@ -387,21 +387,17 @@ struct LauncherLayoutMetrics {
     Rect2D steam_btn{};
     std::vector<Rect2D> game_cards;
 
-    // Friends tab
+    // Multiplayer & Stateless Room Codes tab
     Rect2D profile_card{};
-    f32 friends_hdr_y = 0.0f;
-    Rect2D copy_tag_btn{};
+    Rect2D copy_code_btn{};
     Rect2D edit_name_btn{};
-    Rect2D add_friend_btn{};
-    Rect2D add_input_box{};
-    Rect2D add_submit_btn{};
-    Rect2D add_cancel_btn{};
-    std::vector<Rect2D> req_accept_btns;
-    std::vector<Rect2D> req_decline_btns;
-    std::vector<Rect2D> friend_cards;
-    std::vector<Rect2D> friend_join_btns;
-    std::vector<Rect2D> friend_invite_btns;
-    std::vector<Rect2D> friend_remove_btns;
+    Rect2D join_code_btn{};
+    Rect2D join_input_box{};
+    Rect2D join_submit_btn{};
+    Rect2D join_cancel_btn{};
+    Rect2D mp_action_card{};
+    Rect2D find_servers_btn{};
+    Rect2D create_server_btn{};
 
     // Graphics tab
     Rect2D gfx_left_card{};
@@ -473,7 +469,7 @@ LauncherLayoutMetrics compute_launcher_layout(const LauncherState& st, f32 sw, f
             if (gy + card_h > m.content_h - 12.0f * s) break;
             m.game_cards.push_back({gx, gy, card_w, card_h});
         }
-    } else if (st.active_tab == LauncherTab::Friends) {
+    } else if (st.active_tab == LauncherTab::Multiplayer) {
         const bool narrow_profile = (cw < 740.0f * s);
         m.profile_card = {cx, pad, cw, narrow_profile ? 128.0f * s : 88.0f * s};
         const f32 pbtn_h = 34.0f * s;
@@ -482,61 +478,32 @@ LauncherLayoutMetrics compute_launcher_layout(const LauncherState& st, f32 sw, f
             : (m.profile_card.y + (m.profile_card.h - pbtn_h) * 0.5f);
         const f32 gap_b = 8.0f * s;
         const f32 avail_w = narrow_profile ? (cw - 32.0f * s) : std::max(180.0f * s, cw - 300.0f * s);
-        const f32 raw_total_w = (184.0f + 122.0f + 122.0f) * s + gap_b * 2.0f;
+        const f32 raw_total_w = (176.0f + 152.0f + 122.0f) * s + gap_b * 2.0f;
         const f32 bscale = std::min(1.0f, avail_w / raw_total_w);
-        const f32 add_w = 184.0f * s * bscale;
-        const f32 copy_w = 122.0f * s * bscale;
+        const f32 join_w = 176.0f * s * bscale;
+        const f32 copy_w = 152.0f * s * bscale;
         const f32 edit_w = 122.0f * s * bscale;
-        m.add_friend_btn = {cx + cw - add_w - 16.0f * s, pbtn_y, add_w, pbtn_h};
-        m.copy_tag_btn = {m.add_friend_btn.x - copy_w - gap_b, pbtn_y, copy_w, pbtn_h};
-        m.edit_name_btn = {m.copy_tag_btn.x - edit_w - gap_b, pbtn_y, edit_w, pbtn_h};
+        m.join_code_btn = {cx + cw - join_w - 16.0f * s, pbtn_y, join_w, pbtn_h};
+        m.copy_code_btn = {m.join_code_btn.x - copy_w - gap_b, pbtn_y, copy_w, pbtn_h};
+        m.edit_name_btn = {m.copy_code_btn.x - edit_w - gap_b, pbtn_y, edit_w, pbtn_h};
 
         f32 cur_y = m.profile_card.y + m.profile_card.h + 16.0f * s;
-        if (st.add_friend_input_active || st.edit_name_input_active) {
+        if (st.join_code_input_active || st.edit_name_input_active) {
             const f32 bar_h = 46.0f * s;
-            const f32 sub_w = 108.0f * s;
+            const f32 sub_w = 112.0f * s;
             const f32 can_w = 96.0f * s;
-            m.add_cancel_btn = {cx + cw - can_w, cur_y + 4.0f * s, can_w, bar_h - 8.0f * s};
-            m.add_submit_btn = {m.add_cancel_btn.x - sub_w - 8.0f * s, cur_y + 4.0f * s, sub_w, bar_h - 8.0f * s};
-            m.add_input_box = {cx, cur_y, std::max(140.0f, m.add_submit_btn.x - cx - 10.0f * s), bar_h};
+            m.join_cancel_btn = {cx + cw - can_w, cur_y + 4.0f * s, can_w, bar_h - 8.0f * s};
+            m.join_submit_btn = {m.join_cancel_btn.x - sub_w - 8.0f * s, cur_y + 4.0f * s, sub_w, bar_h - 8.0f * s};
+            m.join_input_box = {cx, cur_y, std::max(140.0f, m.join_submit_btn.x - cx - 10.0f * s), bar_h};
             cur_y += bar_h + 16.0f * s;
         }
 
-        if (!st.incoming_requests.empty()) {
-            cur_y += 24.0f * s;
-            const f32 rh = 52.0f * s;
-            for (std::size_t i = 0; i < std::min<std::size_t>(st.incoming_requests.size(), 3u); ++i) {
-                const f32 bw = 96.0f * s;
-                const f32 bh = 32.0f * s;
-                const f32 by = cur_y + (rh - bh) * 0.5f;
-                m.req_decline_btns.push_back({cx + cw - bw - 14.0f * s, by, bw, bh});
-                m.req_accept_btns.push_back({cx + cw - bw * 2.0f - 24.0f * s, by, bw, bh});
-                cur_y += rh + 8.0f * s;
-            }
-            cur_y += 10.0f * s;
-        }
-
-        m.friends_hdr_y = cur_y;
-        cur_y += 26.0f * s; // "FRIENDS" section title
-        const f32 card_h = 64.0f * s;
-        const f32 f_avail = std::max(140.0f * s, cw - 190.0f * s);
-        const f32 f_scale = std::min(1.0f, f_avail / ((88.0f + 88.0f + 84.0f + 16.0f) * s));
-        for (std::size_t i = 0; i < st.friends.size(); ++i) {
-            if (cur_y + card_h > m.content_h - 14.0f * s) break;
-            m.friend_cards.push_back({cx, cur_y, cw, card_h});
-            const f32 bh = 32.0f * s;
-            const f32 by = cur_y + (card_h - bh) * 0.5f;
-            const f32 rem_w = 88.0f * s * f_scale;
-            const f32 inv_w = 88.0f * s * f_scale;
-            const f32 join_w = 84.0f * s * f_scale;
-            const Rect2D rem_r{cx + cw - rem_w - 16.0f * s, by, rem_w, bh};
-            const Rect2D inv_r{rem_r.x - inv_w - 8.0f * s, by, inv_w, bh};
-            const Rect2D join_r{inv_r.x - join_w - 8.0f * s, by, join_w, bh};
-            m.friend_remove_btns.push_back(rem_r);
-            m.friend_invite_btns.push_back(inv_r);
-            m.friend_join_btns.push_back(join_r);
-            cur_y += card_h + 10.0f * s;
-        }
+        m.mp_action_card = {cx, cur_y + 8.0f * s, cw, 170.0f * s};
+        const f32 abtn_h = 44.0f * s;
+        const f32 abtn_w = std::min(220.0f * s, (cw - 64.0f * s) * 0.48f);
+        const f32 abtn_y = m.mp_action_card.y + m.mp_action_card.h - abtn_h - 22.0f * s;
+        m.find_servers_btn = {cx + 24.0f * s, abtn_y, abtn_w, abtn_h};
+        m.create_server_btn = {m.find_servers_btn.x + abtn_w + 14.0f * s, abtn_y, abtn_w, abtn_h};
     } else if (st.active_tab == LauncherTab::Graphics) {
         const f32 top_y = pad + 40.0f * s;
         const f32 foot_h_g = 46.0f * s;
@@ -631,7 +598,7 @@ void HudRenderer::draw_launcher(const LauncherState& st) {
               0.56f, 0.78f, 0.98f, 0.95f);
 
     // 4 Navigation Tabs
-    const char* tab_names[4] = {"LIBRARY", "FRIENDS", "GRAPHICS", "BUG REPORT"};
+    const char* tab_names[4] = {"LIBRARY", "MULTIPLAYER", "GRAPHICS", "BUG REPORT"};
     for (int i = 0; i < 4; ++i) {
         const Rect2D& r = lo.tab_rects[i];
         const bool active = (static_cast<int>(st.active_tab) == i);
@@ -642,10 +609,7 @@ void HudRenderer::draw_launcher(const LauncherState& st) {
         } else if (hover) {
             draw_rect(r.x, r.y, r.w, r.h, 0.11f, 0.15f, 0.22f, 0.95f);
         }
-        std::string label = tab_names[i];
-        if (i == 1 && (!st.friends.empty() || !st.incoming_requests.empty())) {
-            label += " (" + std::to_string(st.friends.size()) + ")";
-        }
+        const std::string label = tab_names[i];
         draw_text(r.x + 16.0f * s, r.y + (r.h - 13.0f * s) * 0.5f, 0.80f * s, label,
                   active ? 1.0f : (hover ? 0.94f : 0.74f),
                   active ? 1.0f : (hover ? 0.96f : 0.79f),
@@ -729,109 +693,67 @@ void HudRenderer::draw_launcher(const LauncherState& st) {
                       std::to_string(g.map_count) + " MAPS  |  " + (sel ? "SELECTED" : "CLICK TO SELECT"),
                       sel ? ar : 0.50f, sel ? ag : 0.60f, sel ? ab : 0.72f, 0.95f);
         }
-    } else if (st.active_tab == LauncherTab::Friends) {
-        // Profile Header Card
+    } else if (st.active_tab == LauncherTab::Multiplayer) {
         const Rect2D& pc = lo.profile_card;
         draw_rect(pc.x, pc.y, pc.w, pc.h, 0.095f, 0.125f, 0.180f, 1.0f);
         draw_card_border(pc, 0.19f, 0.25f, 0.35f, 0.95f);
 
-        // Avatar badge
         const f32 av = 50.0f * s;
         const f32 av_x = pc.x + 18.0f * s;
         const f32 av_y = pc.y + 19.0f * s;
         draw_rect(av_x, av_y, av, av, 0.18f, 0.36f, 0.68f, 1.0f);
         draw_card_border({av_x, av_y, av, av}, 0.38f, 0.62f, 0.98f, 0.95f);
-        std::string init = st.local_display_name.empty() ? "P" : st.local_display_name.substr(0, 2);
+        const std::string init = st.local_display_name.empty() ? "P" : st.local_display_name.substr(0, 2);
         draw_text(av_x + 12.0f * s, av_y + 15.0f * s, 1.15f * s, init, 1.0f, 1.0f, 1.0f, 1.0f);
 
-        // Presence dot + name + relay status
         draw_rect(av_x + av + 16.0f * s, pc.y + 24.0f * s, 9.0f * s, 9.0f * s, 0.20f, 0.82f, 0.48f, 1.0f);
-        draw_text(av_x + av + 32.0f * s, pc.y + 20.0f * s, 0.96f * s, st.local_account_id, 0.98f, 0.99f, 1.0f, 1.0f);
+        draw_text(av_x + av + 32.0f * s, pc.y + 20.0f * s, 0.96f * s,
+                  st.local_display_name.empty() ? "Player" : st.local_display_name, 0.98f, 0.99f, 1.0f, 1.0f);
+        const std::string sub = !st.active_room_code.empty()
+            ? ("ROOM CODE: " + st.active_room_code)
+            : st.mp_status_summary;
         draw_text(av_x + av + 16.0f * s, pc.y + 50.0f * s, 0.66f * s,
-                  st.relay_connected ? "ONLINE  |  RELAY CONNECTED" : "ONLINE  |  LOCAL & LAN FRIENDS",
+                  clip_text(sub, std::max(140.0f, lo.edit_name_btn.x - (av_x + av + 28.0f * s)), 0.66f * s),
                   0.56f, 0.72f, 0.86f, 0.92f);
 
         draw_pill_btn(lo.edit_name_btn, "EDIT NAME", st.edit_name_input_active, lo.edit_name_btn.contains(st.mouse_x, st.mouse_y));
-        draw_pill_btn(lo.copy_tag_btn, "COPY TAG", false, lo.copy_tag_btn.contains(st.mouse_x, st.mouse_y));
-        draw_pill_btn(lo.add_friend_btn, "+ ADD FRIEND / CODE", true, lo.add_friend_btn.contains(st.mouse_x, st.mouse_y));
+        draw_pill_btn(lo.copy_code_btn, "COPY ROOM CODE", !st.active_room_code.empty(), lo.copy_code_btn.contains(st.mouse_x, st.mouse_y));
+        draw_pill_btn(lo.join_code_btn, "JOIN BY CODE / IP", true, lo.join_code_btn.contains(st.mouse_x, st.mouse_y));
 
-        // Inline Add Friend / Join Code bar
-        if (st.add_friend_input_active || st.edit_name_input_active) {
-            draw_rect(lo.add_input_box.x, lo.add_input_box.y, lo.add_input_box.w, lo.add_input_box.h, 0.06f, 0.08f, 0.12f, 1.0f);
-            draw_card_border(lo.add_input_box, 0.28f, 0.56f, 0.96f, 1.0f);
-            const std::string prompt = st.add_friend_input.empty()
+        if (st.join_code_input_active || st.edit_name_input_active) {
+            draw_rect(lo.join_input_box.x, lo.join_input_box.y, lo.join_input_box.w, lo.join_input_box.h, 0.06f, 0.08f, 0.12f, 1.0f);
+            draw_card_border(lo.join_input_box, 0.28f, 0.56f, 0.96f, 1.0f);
+            const std::string prompt = st.join_code_input.empty()
                 ? (st.edit_name_input_active
                     ? "TYPE NEW NICKNAME AND PRESS ENTER..."
-                    : "TYPE NAME#1234 OR GSR-XXXX-XXXX-XXXXX INVITE CODE...")
-                : (st.add_friend_input + "_");
-            draw_text(lo.add_input_box.x + 14.0f * s, lo.add_input_box.y + 15.0f * s, 0.78f * s,
-                      clip_text(prompt, lo.add_input_box.w - 24.0f * s, 0.78f * s),
-                      st.add_friend_input.empty() ? 0.45f : 0.98f,
-                      st.add_friend_input.empty() ? 0.54f : 0.99f,
-                      st.add_friend_input.empty() ? 0.66f : 1.0f, 1.0f);
-            draw_pill_btn(lo.add_submit_btn, "ADD / JOIN", true, lo.add_submit_btn.contains(st.mouse_x, st.mouse_y), 0.14f, 0.58f, 0.32f);
-            draw_pill_btn(lo.add_cancel_btn, "CANCEL", false, lo.add_cancel_btn.contains(st.mouse_x, st.mouse_y));
+                    : "PASTE GSR-XXXX-XXXX-XXXXX ROOM CODE OR IP:PORT...")
+                : (st.join_code_input + "_");
+            draw_text(lo.join_input_box.x + 14.0f * s, lo.join_input_box.y + 15.0f * s, 0.78f * s,
+                      clip_text(prompt, lo.join_input_box.w - 24.0f * s, 0.78f * s),
+                      st.join_code_input.empty() ? 0.45f : 0.98f,
+                      st.join_code_input.empty() ? 0.54f : 0.99f,
+                      st.join_code_input.empty() ? 0.66f : 1.0f, 1.0f);
+            draw_pill_btn(lo.join_submit_btn, st.edit_name_input_active ? "SAVE" : "JOIN", true,
+                          lo.join_submit_btn.contains(st.mouse_x, st.mouse_y), 0.14f, 0.58f, 0.32f);
+            draw_pill_btn(lo.join_cancel_btn, "CANCEL", false, lo.join_cancel_btn.contains(st.mouse_x, st.mouse_y));
         }
 
-        // Incoming Friend Requests
-        if (!st.incoming_requests.empty() && !lo.req_accept_btns.empty()) {
-            const f32 ry_hdr = lo.req_accept_btns[0].y - 30.0f * s;
-            draw_text(cx, ry_hdr, 0.72f * s, "INCOMING REQUESTS", 0.96f, 0.72f, 0.24f, 0.95f);
-            for (std::size_t i = 0; i < lo.req_accept_btns.size(); ++i) {
-                const auto& req = st.incoming_requests[i];
-                const f32 row_y = lo.req_accept_btns[i].y - 10.0f * s;
-                const Rect2D row_r{cx, row_y, pc.w, 52.0f * s};
-                draw_rect(row_r.x, row_r.y, row_r.w, row_r.h, 0.11f, 0.14f, 0.20f, 1.0f);
-                draw_card_border(row_r, 0.36f, 0.30f, 0.18f, 0.90f);
-                draw_text(row_r.x + 16.0f * s, row_r.y + 18.0f * s, 0.80f * s,
-                          req.from_name + " (" + req.from_account_id + ")", 0.96f, 0.97f, 1.0f, 1.0f);
-                draw_pill_btn(lo.req_accept_btns[i], "ACCEPT", true, lo.req_accept_btns[i].contains(st.mouse_x, st.mouse_y), 0.14f, 0.58f, 0.32f);
-                draw_pill_btn(lo.req_decline_btns[i], "DECLINE", false, lo.req_decline_btns[i].contains(st.mouse_x, st.mouse_y));
-            }
-        }
+        const Rect2D& mc = lo.mp_action_card;
+        draw_rect(mc.x, mc.y, mc.w, mc.h, 0.090f, 0.118f, 0.168f, 1.0f);
+        draw_rect(mc.x, mc.y, mc.w, 3.0f * s, 0.22f, 0.68f, 0.96f, 0.95f);
+        draw_card_border(mc, 0.18f, 0.24f, 0.34f, 0.95f);
+        draw_text(mc.x + 24.0f * s, mc.y + 20.0f * s, 0.92f * s, "STATELESS ROOM CODES & SERVER BROWSER", 0.96f, 0.98f, 1.0f, 1.0f);
+        draw_text(mc.x + 24.0f * s, mc.y + 52.0f * s, 0.68f * s,
+                  "ZERO ACCOUNTS OR LOGIN REQUIRED. HOST A SERVER TO COPY A SIGNED GSR-XXXX-XXXX-XXXXX ROOM CODE,",
+                  0.62f, 0.72f, 0.84f, 0.95f);
+        draw_text(mc.x + 24.0f * s, mc.y + 74.0f * s, 0.68f * s,
+                  "OR BROWSE LAN, INTERNET, FAVORITES & HISTORY DIRECTLY IN THE VGUI2 SERVER BROWSER.",
+                  0.62f, 0.72f, 0.84f, 0.95f);
 
-        // Friends List Cards
-        const f32 list_hdr_y = lo.friends_hdr_y;
-        draw_text(cx, list_hdr_y, 0.74f * s,
-                  "FRIENDS (" + std::to_string(st.friends.size()) + ")", 0.72f, 0.80f, 0.90f, 0.95f);
-
-        if (st.friends.empty()) {
-            const Rect2D emp{cx, list_hdr_y + 26.0f * s, pc.w, 120.0f * s};
-            draw_rect(emp.x, emp.y, emp.w, emp.h, 0.085f, 0.112f, 0.160f, 1.0f);
-            draw_card_border(emp, 0.17f, 0.23f, 0.32f, 0.90f);
-            draw_text(emp.x + 24.0f * s, emp.y + 30.0f * s, 0.88f * s, "NO FRIENDS ADDED YET", 0.90f, 0.93f, 0.98f, 1.0f);
-            draw_text(emp.x + 24.0f * s, emp.y + 62.0f * s, 0.68f * s,
-                      "CLICK + ADD FRIEND / CODE TO ADD A PLAYER#XXXX OR JOIN VIA GSR- INVITE CODE.",
-                      0.56f, 0.66f, 0.78f, 0.95f);
-        } else {
-            for (std::size_t i = 0; i < lo.friend_cards.size(); ++i) {
-                const Rect2D& r = lo.friend_cards[i];
-                const auto& fr = st.friends[i];
-                const bool hov = r.contains(st.mouse_x, st.mouse_y);
-                draw_rect(r.x, r.y, r.w, r.h, hov ? 0.115f : 0.090f, hov ? 0.150f : 0.118f, hov ? 0.215f : 0.168f, 1.0f);
-                draw_card_border(r, hov ? 0.28f : 0.17f, hov ? 0.37f : 0.23f, hov ? 0.52f : 0.33f, 0.95f);
-
-                // Presence dot color
-                f32 dr = 0.45f, dg = 0.52f, db = 0.62f;
-                if (fr.presence == 3u || fr.presence == 4u) { dr = 0.20f; dg = 0.84f; db = 0.48f; }
-                else if (fr.presence == 1u) { dr = 0.28f; dg = 0.74f; db = 0.98f; }
-                else if (fr.presence == 2u) { dr = 0.96f; dg = 0.70f; db = 0.20f; }
-
-                draw_rect(r.x + 18.0f * s, r.y + (r.h - 10.0f * s) * 0.5f, 10.0f * s, 10.0f * s, dr, dg, db, 1.0f);
-                const f32 text_max_w = std::max(120.0f, lo.friend_join_btns[i].x - (r.x + 42.0f * s) - 12.0f * s);
-                draw_text(r.x + 40.0f * s, r.y + 13.0f * s, 0.84f * s,
-                          clip_text(fr.display_name + "  [" + fr.account_id + "]", text_max_w, 0.84f * s),
-                          0.97f, 0.98f, 1.0f, 1.0f);
-                draw_text(r.x + 40.0f * s, r.y + 37.0f * s, 0.64f * s,
-                          clip_text(fr.status_text, text_max_w, 0.64f * s), dr, dg, db, 0.95f);
-
-                if (!fr.join_address.empty()) {
-                    draw_pill_btn(lo.friend_join_btns[i], "JOIN", true, lo.friend_join_btns[i].contains(st.mouse_x, st.mouse_y), 0.14f, 0.58f, 0.32f);
-                }
-                draw_pill_btn(lo.friend_invite_btns[i], "INVITE", false, lo.friend_invite_btns[i].contains(st.mouse_x, st.mouse_y));
-                draw_pill_btn(lo.friend_remove_btns[i], "REMOVE", false, lo.friend_remove_btns[i].contains(st.mouse_x, st.mouse_y));
-            }
-        }
+        draw_pill_btn(lo.find_servers_btn, "FIND SERVERS", true,
+                      lo.find_servers_btn.contains(st.mouse_x, st.mouse_y), 0.14f, 0.58f, 0.32f);
+        draw_pill_btn(lo.create_server_btn, "CREATE SERVER", false,
+                      lo.create_server_btn.contains(st.mouse_x, st.mouse_y));
     } else if (st.active_tab == LauncherTab::Graphics) {
         draw_text(cx, pad, 1.12f * s, "ENGINE GRAPHICS & DISPLAY", 0.98f, 0.99f, 1.0f, 1.0f);
 
@@ -925,7 +847,7 @@ LauncherHit HudRenderer::hit_test_launcher(const LauncherState& st, f32 mouse_x,
     const LauncherLayoutMetrics lo = compute_launcher_layout(st, screen_w_, screen_h_);
 
     if (lo.tab_rects[0].contains(mouse_x, mouse_y)) return {LauncherHitKind::TabLibrary, 0};
-    if (lo.tab_rects[1].contains(mouse_x, mouse_y)) return {LauncherHitKind::TabFriends, 1};
+    if (lo.tab_rects[1].contains(mouse_x, mouse_y)) return {LauncherHitKind::TabMultiplayer, 1};
     if (lo.tab_rects[2].contains(mouse_x, mouse_y)) return {LauncherHitKind::TabGraphics, 2};
     if (lo.tab_rects[3].contains(mouse_x, mouse_y)) return {LauncherHitKind::TabBugReport, 3};
     if (lo.browse_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::SidebarBrowseFolder, 0};
@@ -943,25 +865,16 @@ LauncherHit HudRenderer::hit_test_launcher(const LauncherState& st, f32 mouse_x,
                 return {LauncherHitKind::SelectGameCard, static_cast<int>(i)};
             }
         }
-    } else if (st.active_tab == LauncherTab::Friends) {
+    } else if (st.active_tab == LauncherTab::Multiplayer) {
         if (lo.edit_name_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::ToggleEditName, 0};
-        if (lo.copy_tag_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::CopyFriendTag, 0};
-        if (lo.add_friend_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::ToggleAddFriend, 0};
-        if (st.add_friend_input_active || st.edit_name_input_active) {
-            if (lo.add_submit_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::SubmitAddFriend, 0};
-            if (lo.add_cancel_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::CancelAddFriend, 0};
+        if (lo.copy_code_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::CopyRoomCode, 0};
+        if (lo.join_code_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::ToggleJoinCode, 0};
+        if (st.join_code_input_active || st.edit_name_input_active) {
+            if (lo.join_submit_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::SubmitJoinCode, 0};
+            if (lo.join_cancel_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::CancelJoinCode, 0};
         }
-        for (std::size_t i = 0; i < lo.req_accept_btns.size(); ++i) {
-            if (lo.req_accept_btns[i].contains(mouse_x, mouse_y)) return {LauncherHitKind::AcceptFriendRequest, static_cast<int>(i)};
-            if (lo.req_decline_btns[i].contains(mouse_x, mouse_y)) return {LauncherHitKind::DeclineFriendRequest, static_cast<int>(i)};
-        }
-        for (std::size_t i = 0; i < lo.friend_cards.size(); ++i) {
-            if (i < st.friends.size() && !st.friends[i].join_address.empty() && lo.friend_join_btns[i].contains(mouse_x, mouse_y)) {
-                return {LauncherHitKind::FriendJoin, static_cast<int>(i)};
-            }
-            if (lo.friend_invite_btns[i].contains(mouse_x, mouse_y)) return {LauncherHitKind::FriendInvite, static_cast<int>(i)};
-            if (lo.friend_remove_btns[i].contains(mouse_x, mouse_y)) return {LauncherHitKind::FriendRemove, static_cast<int>(i)};
-        }
+        if (lo.find_servers_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::OpenServerBrowser, 0};
+        if (lo.create_server_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::OpenCreateServer, 0};
     } else if (st.active_tab == LauncherTab::Graphics) {
         if (lo.gfx_reset_btn.contains(mouse_x, mouse_y)) return {LauncherHitKind::GfxResetEngine, 0};
         for (std::size_t i = 0; i < lo.gfx_left_rows.size(); ++i) {
