@@ -173,13 +173,17 @@ Result<LoadedWorldInfo> Engine::start_hazard_course() {
 Result<LoadedWorldInfo> Engine::load_bsp_file(const std::filesystem::path& bsp_path) {
     auto bytes_res = read_host_file(bsp_path);
     if (!bytes_res) {
-        // Fallback: check case-insensitive VFS / pak0.pak for "maps/<filename>"
-        const std::string vkey = "maps/" + formats::to_lower_ascii(bsp_path.filename().string());
+        // Fallback: check case-insensitive VFS / pak0.pak for "maps/<filename>[.bsp]"
+        std::string fname = formats::to_lower_ascii(bsp_path.filename().string());
+        if (!fname.empty() && !fname.ends_with(".bsp")) {
+            fname += ".bsp";
+        }
+        const std::string vkey = "maps/" + fname;
         auto vres = vfs_.read_file(vkey);
         if (!vres) {
             return bytes_res.error();
         }
-        return load_bsp_memory(vres.value(), active_asset_dirs_, bsp_path.filename().string());
+        return load_bsp_memory(vres.value(), active_asset_dirs_, fname);
     }
 
     std::vector<std::filesystem::path> wad_dirs;

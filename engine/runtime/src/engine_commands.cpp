@@ -210,7 +210,10 @@ void Engine::register_default_cvars_and_commands() {
         }
         std::string p = args[1];
         for (std::size_t i = 2; i < args.size(); ++i) { p += " "; p += args[i]; }
-        if (mount_hd_pack(p)) {
+        const std::filesystem::path pack_path(
+            std::u8string_view(reinterpret_cast<const char8_t*>(p.data()), p.size())
+        );
+        if (mount_hd_pack(pack_path)) {
             console_.print("Mounted HD pack: " + p + " (reload map to apply)");
         } else {
             console_.print("Failed to mount HD pack: " + p);

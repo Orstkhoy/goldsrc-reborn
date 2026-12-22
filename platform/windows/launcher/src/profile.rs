@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -43,6 +44,9 @@ pub struct RayTracingProfileConfig {
     pub reflex: String,
     pub rt_debug: u8,
     pub hd_textures: bool,
+    /// Per-mod HD texture pack selection: "" = Auto (*_addon / *_hd), "off" = Classic 1998,
+    /// or absolute path to an explicit .zip/.pk3 pack mounted at highest VFS priority.
+    pub hd_pack_by_mod: BTreeMap<String, String>,
     pub auto_fetch_runtimes: bool,
 }
 
@@ -57,8 +61,36 @@ impl Default for RayTracingProfileConfig {
             reflex: "auto".to_string(),
             rt_debug: 0,
             hd_textures: true,
+            hd_pack_by_mod: BTreeMap::new(),
             auto_fetch_runtimes: true,
         }
+    }
+}
+
+impl RayTracingProfileConfig {
+    pub fn active_hd_pack_for(&self, mod_dir: &str) -> &str {
+        let key = if mod_dir.trim().is_empty() {
+            "valve".to_string()
+        } else {
+            mod_dir.trim().to_ascii_lowercase()
+        };
+        if let Some(val) = self.hd_pack_by_mod.get(&key) {
+            return val.as_str();
+        }
+        if self.hd_textures {
+            ""
+        } else {
+            "off"
+        }
+    }
+
+    pub fn set_hd_pack_for(&mut self, mod_dir: &str, value: String) {
+        let key = if mod_dir.trim().is_empty() {
+            "valve".to_string()
+        } else {
+            mod_dir.trim().to_ascii_lowercase()
+        };
+        self.hd_pack_by_mod.insert(key, value);
     }
 }
 

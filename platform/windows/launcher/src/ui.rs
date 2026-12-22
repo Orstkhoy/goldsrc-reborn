@@ -3,6 +3,7 @@ mod ui_tabs;
 
 use crate::ai_studio::AiStudioPanel;
 use crate::ffi::{self, LaunchOptions};
+use crate::hd_packs::{self, DiscoveredHdPack, PACK_AUTO, PACK_OFF};
 use crate::profile::{FavoriteServer, LauncherProfile};
 use crate::sdks::{self, RuntimeDllStatus};
 use crate::server_browser::{self, ServerEntry};
@@ -56,6 +57,7 @@ pub struct LauncherApp {
     ffi_version: String,
     active_tab: ActiveTab,
     mods: Vec<DiscoveredMod>,
+    hd_packs: Vec<DiscoveredHdPack>,
     servers: Vec<ServerEntry>,
     new_fav_name: String,
     new_fav_addr: String,
@@ -94,6 +96,7 @@ impl LauncherApp {
                 ActiveTab::PlayAndMods
             },
             mods: Vec::new(),
+            hd_packs: Vec::new(),
             servers: Vec::new(),
             new_fav_name: String::new(),
             new_fav_addr: String::new(),
@@ -115,15 +118,228 @@ impl LauncherApp {
         app
     }
 
+    fn active_mod_key(&self) -> String {
+        let trimmed = self.profile.selected_mod.trim();
+        if trimmed.is_empty() {
+            "valve".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
+    pub(super) fn rescan_hd_packs(&mut self) {
+        let base = self.profile.base_path.trim();
+        if base.is_empty() {
+            self.hd_packs.clear();
+            return;
+        }
+        let path = Path::new(base);
+        if !path.is_dir() {
+            self.hd_packs.clear();
+            return;
+        }
+        let mod_key = self.active_mod_key();
+        let known_mods: Vec<String> = self
+            .mods
+            .iter()
+            .map(|m| m.info.dir_name.clone())
+            .collect();
+        self.hd_packs = hd_packs::scan_hd_packs(path, &mod_key, &known_mods);
+    }
+
+    pub(super) fn render_hd_pack_selector(
+        &mut self,
+        ui: &mut egui::Ui,
+        combo_id: &str,
+        combo_width: f32,
+    ) {
+        let mod_key = self.active_mod_key();
+        let current_sel = self.profile.rt.active_hd_pack_for(&mod_key).to_string();
+        let current_label = hd_packs::selection_short_label(&current_sel, &self.hd_packs);
+
+        let mut next_sel: Option<String> = None;
+        let mut did_browse = false;
+        let mut did_refresh = false;
+
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt(combo_id)
+                .selected_text(&current_label)
+                .width(combo_width.max(180.0))
+                .show_ui(ui, |ui| {
+                    let is_off = current_sel.eq_ignore_ascii_case(PACK_OFF);
+                    if ui.selectable_label(is_off, "Off (Classic 1998)").clicked() {
+                        next_sel = Some(PACK_OFF.to_string());
+                    }
+
+                    let is_auto = current_sel.is_empty();
+                    if ui
+                        .selectable_label(is_auto, "Auto (Mod *_addon / *_hd)")
+                        .clicked()
+                    {
+                        next_sel = Some(PACK_AUTO.to_string());
+                    }
+
+                    let matching: Vec<&DiscoveredHdPack> = self
+                        .hd_packs
+                        .iter()
+                        .filter(|p| p.matches_selected_mod)
+                        .collect();
+                    let others: Vec<&DiscoveredHdPack> = self
+                        .hd_packs
+                        .iter()
+                        .filter(|p| !p.matches_selected_mod)
+                        .collect();
+
+                    if !matching.is_empty() {
+                        ui.separator();
+                        for pack in &matching {
+                            let sel = hd_packs::paths_equal_ci(&current_sel, &pack.path_str);
+                            if ui
+                                .selectable_label(sel, pack.dropdown_label())
+                                .on_hover_text(&pack.path_str)
+                                .clicked()
+                            {
+                                next_sel = Some(pack.path_str.clone());
+                            }
+                        }
+                    }
+
+                    if !others.is_empty() {
+                        ui.separator();
+                        ui.label(
+                            RichText::new("Other mods (hd_packs/)")
+                                .small()
+                                .color(theme::TEXT_MUTED),
+                        );
+                        for pack in &others {
+                            let sel = hd_packs::paths_equal_ci(&current_sel, &pack.path_str);
+                            if ui
+                                .selectable_label(sel, pack.dropdown_label())
+                                .on_hover_text(&pack.path_str)
+                                .clicked()
+                            {
+                                next_sel = Some(pack.path_str.clone());
+                            }
+                        }
+                    }
+
+                    let is_custom = !current_sel.is_empty()
+                        && !current_sel.eq_ignore_ascii_case(PACK_OFF)
+                        && !self
+                            .hd_packs
+                            .iter()
+                            .any(|p| hd_packs::paths_equal_ci(&current_sel, &p.path_str));
+                    if is_custom {
+                        ui.separator();
+                        let _ = ui.selectable_label(true, &current_label).on_hover_text(&current_sel);
+                    }
+                });
+
+            if ui
+                .button("Browse .zip...")
+                .on_hover_text("Select any custom .zip / .pk3 texture pack")
+                .clicked()
+            {
+                did_browse = true;
+            }
+            if ui
+                .button("Refresh")
+                .on_hover_text("Rescan hd_packs/, *_addon/, and *_hd/ folders")
+                .clicked()
+            {
+                did_refresh = true;
+            }
+        });
+
+        if did_browse {
+            let base = Path::new(self.profile.base_path.trim());
+            let hd_dir = base.join("hd_packs");
+            let initial = if hd_dir.is_dir() {
+                Some(hd_dir.as_path())
+            } else if base.is_dir() {
+                Some(base)
+            } else {
+                None
+            };
+            if let Some(picked) = hd_packs::pick_hd_pack_file(initial) {
+                next_sel = Some(picked.to_string_lossy().into_owned());
+            }
+        }
+
+        if did_refresh {
+            self.rescan_hd_packs();
+            self.set_status(
+                format!(
+                    "Found {} texture pack(s) for '{}'",
+                    self.hd_packs.len(),
+                    mod_key
+                ),
+                false,
+            );
+        }
+
+        if let Some(chosen) = next_sel {
+            self.profile.rt.set_hd_pack_for(&mod_key, chosen.clone());
+            let _ = self.profile.save();
+            let chosen_label = hd_packs::selection_short_label(&chosen, &self.hd_packs);
+            self.set_status(
+                format!("Texture pack for '{mod_key}' set to: {chosen_label}"),
+                false,
+            );
+        }
+
+        let active_now = self.profile.rt.active_hd_pack_for(&mod_key);
+        if !active_now.is_empty() && !active_now.eq_ignore_ascii_case(PACK_OFF) {
+            let p = Path::new(active_now);
+            if !p.is_file() {
+                ui.label(
+                    RichText::new("Selected pack file not found on disk — pick another pack or Auto.")
+                        .small()
+                        .color(theme::STATUS_WARN),
+                );
+            } else if let Some(companion) = hd_packs::find_companion_valve_pack(p, &mod_key) {
+                let comp_name = companion
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("valve pack");
+                ui.label(
+                    RichText::new(format!(
+                        "Auto-paired base pack: {comp_name} (for shared Half-Life textures)"
+                    ))
+                    .small()
+                    .color(theme::TEXT_MUTED),
+                );
+            }
+        } else if active_now.is_empty() {
+            let addon_dir = format!("{mod_key}_addon");
+            if let Some(auto_pack) = self
+                .hd_packs
+                .iter()
+                .find(|p| p.source_dir.eq_ignore_ascii_case(&addon_dir))
+            {
+                ui.label(
+                    RichText::new(format!(
+                        "Auto loads {} from {}/",
+                        auto_pack.file_name, auto_pack.source_dir
+                    ))
+                    .small()
+                    .color(theme::TEXT_MUTED),
+                );
+            }
+        }
+    }
+
     fn rescan_mods(&mut self) {
         let base = self.profile.base_path.trim();
         if base.is_empty() {
             self.mods.clear();
+            self.hd_packs.clear();
             return;
         }
         let path = Path::new(base);
         if !path.is_dir() {
             self.mods.clear();
+            self.hd_packs.clear();
             self.set_status("Base path does not exist on disk", true);
             return;
         }
@@ -138,8 +354,13 @@ impl LauncherApp {
             self.profile.selected_mod = self.mods[0].info.dir_name.clone();
             self.profile.selected_map.clear();
         }
+        self.rescan_hd_packs();
         self.set_status(
-            format!("Discovered {} mod(s)", self.mods.len()),
+            format!(
+                "Discovered {} mod(s), {} texture pack(s)",
+                self.mods.len(),
+                self.hd_packs.len()
+            ),
             false,
         );
     }
@@ -273,9 +494,9 @@ impl LauncherApp {
                 cmds.push(format!("r_rt_debug {}", self.profile.rt.rt_debug.min(10)));
             }
         }
-        if !self.profile.rt.hd_textures {
-            cmds.push("r_hd_textures 0".to_string());
-        }
+        let mod_key = self.active_mod_key();
+        let active_pack = self.profile.rt.active_hd_pack_for(&mod_key);
+        cmds.extend(hd_packs::build_hd_pack_startup_cmds(active_pack, &mod_key));
         let user_cmd = self.profile.startup_cmd.trim();
         if !user_cmd.is_empty() {
             cmds.push(user_cmd.to_string());
@@ -646,6 +867,7 @@ impl LauncherApp {
                     if self.profile.selected_mod != dir {
                         self.profile.selected_mod = dir;
                         self.profile.selected_map.clear();
+                        self.rescan_hd_packs();
                     }
                 }
             }
@@ -698,6 +920,11 @@ impl LauncherApp {
                                 );
                             }
                         });
+
+                    ui.add_space(10.0);
+                    ui.label(format!("Texture Pack ({}):", m.info.dir_name));
+                    let pack_combo_w = (ui.available_width() - 165.0).max(180.0);
+                    self.render_hd_pack_selector(ui, "play_hd_pack_combo", pack_combo_w);
 
                     ui.add_space(14.0);
 

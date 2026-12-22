@@ -25,6 +25,57 @@ void handle_dedicated_signal(int) {
     g_dedicated_stop.store(true, std::memory_order_relaxed);
 }
 
+// Route HD texture / pack startup commands before Engine::initialize loads initial_map_path,
+// while preserving all other startup commands for post-config execution.
+void split_pre_world_startup_cmd(
+    std::string_view cmd_line,
+    std::vector<std::string>& pre_world_cmds,
+    std::vector<std::string>& post_world_cmds
+) {
+    std::vector<std::string> stmts;
+    std::string cur;
+    bool in_quotes = false;
+    for (std::size_t i = 0; i < cmd_line.size(); ++i) {
+        const char c = cmd_line[i];
+        if (c == '"') {
+            in_quotes = !in_quotes;
+            cur.push_back(c);
+        } else if (!in_quotes && c == ';') {
+            if (!cur.empty()) {
+                stmts.push_back(std::move(cur));
+                cur.clear();
+            }
+        } else {
+            cur.push_back(c);
+        }
+    }
+    if (!cur.empty()) {
+        stmts.push_back(std::move(cur));
+    }
+    if (in_quotes) {
+        post_world_cmds.emplace_back(cmd_line);
+        return;
+    }
+
+    for (std::string& stmt : stmts) {
+        std::size_t s = 0;
+        while (s < stmt.size() && std::isspace(static_cast<unsigned char>(stmt[s]))) ++s;
+        if (s >= stmt.size()) continue;
+        std::size_t e = s;
+        while (e < stmt.size() && !std::isspace(static_cast<unsigned char>(stmt[e])) && stmt[e] != '"') ++e;
+        std::string head;
+        head.reserve(e - s);
+        for (std::size_t k = s; k < e; ++k) {
+            head.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(stmt[k]))));
+        }
+        if (head == "hd_pack" || head == "r_hd_textures") {
+            pre_world_cmds.push_back(std::move(stmt));
+        } else {
+            post_world_cmds.push_back(std::move(stmt));
+        }
+    }
+}
+
 void print_usage() {
     std::cout
         << "GoldSrc Reborn " GSR_VERSION_LABEL " - Half-Life PC Launcher & Vulkan GoldSrc Engine\n"
@@ -117,7 +168,7 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
         } else if (arg.starts_with("--client-dll=")) {
             config.client_library_path = std::string(arg.substr(13));
         } else if (arg.starts_with("--cmd=")) {
-            startup_cmds.emplace_back(arg.substr(6));
+            split_pre_world_startup_cmd(arg.substr(6), config.pre_world_commands, startup_cmds);
         } else if (arg.starts_with("--exec=")) {
             const std::string_view val = arg.substr(7);
             if (is_safe_cli_exec(val)) {
@@ -131,9 +182,14 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
         } else if (arg.starts_with("--base=")) {
             config.base_path = std::string(arg.substr(7));
         } else if (arg.starts_with("--pack=")) {
-            const std::string pack_path(arg.substr(7));
+            std::string pack_path;
+            for (char c : arg.substr(7)) {
+                if (c != '"' && c != ';' && c != '\r' && c != '\n') {
+                    pack_path.push_back(c);
+                }
+            }
             if (!pack_path.empty()) {
-                startup_cmds.push_back("hd_pack \"" + pack_path + "\"");
+                config.pre_world_commands.push_back("hd_pack \"" + pack_path + "\"");
             }
         } else if (arg == "--no-validation") {
             config.enable_gpu_validation = false;

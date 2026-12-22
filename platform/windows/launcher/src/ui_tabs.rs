@@ -338,11 +338,10 @@ impl LauncherApp {
                         });
                     ui.end_row();
 
-                    ui.label("HD Texture Packs (.zip):");
-                    ui.checkbox(
-                        &mut self.profile.rt.hd_textures,
-                        "Auto-load TrueColor 4x HD texture packs (r_hd_textures)",
-                    );
+                    ui.label(format!("Texture Pack ({}):", self.active_mod_key()));
+                    ui.vertical(|ui| {
+                        self.render_hd_pack_selector(ui, "cfg_hd_pack_combo", 340.0);
+                    });
                     ui.end_row();
 
                     ui.label("Auto-Fetch Runtimes:");
