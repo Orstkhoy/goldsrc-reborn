@@ -976,6 +976,15 @@ void Engine::apply_damage(f32 amount, bool bypass_armor) {
     }
 }
 
+u8 Engine::active_net_weapon_code() const noexcept {
+    if (!mod_arsenal_.is_active()) {
+        return static_cast<u8>(weapons_.active_weapon());
+    }
+    const auto* d = mod_arsenal_.active_def();
+    if (!d) return 15u;
+    return net::net_weapon_id_from_classname(d->classname, true);
+}
+
 world::WeaponId Engine::active_net_weapon_id() const noexcept {
     if (!mod_arsenal_.is_active()) {
         return weapons_.active_weapon();

@@ -1106,6 +1106,195 @@ void test_v0971_deathmatch_multiplayer_and_spectator_hotfix() {
     }
 }
 
+
+void test_v0114_authoritative_mp_relay_and_fastdl() {
+    using namespace gsr;
+
+    // 1. Unified 44-weapon NetWeaponId catalog, IEEE CRC32, and path-traversal-proof map sanitizer
+    {
+        expect(net::net_weapon_id_from_classname("weapon_crowbar", false) == 0u &&
+               net::net_weapon_id_from_classname("weapon_hornetgun", false) == 11u &&
+               net::net_weapon_id_from_classname("weapon_tripmine", false) == 12u &&
+               net::net_weapon_id_from_classname("weapon_snark", false) == 13u,
+               "v0.11.4: All 14 HL1 weapons map 1:1 in NetWeaponId (0..13)");
+        expect(net::net_weapon_id_from_classname("weapon_knife", true) == 14u &&
+               net::net_weapon_id_from_classname("weapon_ak47", true) == 30u &&
+               net::net_weapon_id_from_classname("weapon_m4a1", true) == 31u &&
+               net::net_weapon_id_from_classname("weapon_awp", true) == 35u &&
+               net::net_weapon_id_from_classname("weapon_shield", true) == 42u &&
+               net::net_weapon_id_from_classname("weapon_c4", true) == 43u,
+               "v0.11.4: All 30 CS 1.6 weapons map uniquely in NetWeaponId (14..43)");
+        expect(std::string_view(net::net_weapon_classname(30u)) == "weapon_ak47" &&
+               std::string_view(net::net_weapon_classname(12u)) == "weapon_tripmine",
+               "v0.11.4: net_weapon_classname round-trips cleanly");
+
+        const std::string_view check_vec = "123456789";
+        const u32 crc = net::crc32_ieee(std::span<const u8>(
+            reinterpret_cast<const u8*>(check_vec.data()), check_vec.size()));
+        expect(crc == 0xCBF43926u, "v0.11.4: crc32_ieee matches standard IEEE 802.3 vector 0xCBF43926");
+
+        expect(net::sanitize_download_map_basename("../etc/passwd").empty(),
+               "v0.11.4: map sanitizer rejects ../ traversal");
+        expect(net::sanitize_download_map_basename("maps/de_dust2.bsp").empty(),
+               "v0.11.4: map sanitizer rejects subdirectory slashes");
+        expect(net::sanitize_download_map_basename("C:\\evil.bsp").empty(),
+               "v0.11.4: map sanitizer rejects Windows drive/backslash paths");
+        expect(net::sanitize_download_map_basename("De_Dust2_2026.BSP") == "de_dust2_2026.bsp",
+               "v0.11.4: map sanitizer normalizes valid map basename cleanly");
+    }
+
+    // 2. Authoritative CS 1.6 Server Rounds, Economy, BuyRequest -> LoadoutSync & Chunked Map Download
+    {
+        physics::BspCollisionWorld empty_col;
+        net::NetServer srv;
+        net::ServerConfig cfg{};
+        cfg.port = 0;
+        cfg.max_players = 4;
+        cfg.game_dir = "cstrike";
+        cfg.cs_round_mode = true;
+        cfg.cs_freezetime_s = 0.5f;
+        cfg.cs_roundtime_s = 90.0f;
+        cfg.cs_buytime_s = 60.0f;
+        cfg.cs_startmoney = 3500;
+        cfg.allow_download = true;
+        cfg.map_name = "de_dust2_custom.bsp";
+        expect(static_cast<bool>(srv.start(cfg)), "v0.11.4: CS 1.6 authoritative NetServer starts");
+
+        std::vector<u8> fake_bsp(3500u);
+        for (std::size_t i = 0; i < fake_bsp.size(); ++i) {
+            fake_bsp[i] = static_cast<u8>((i * 37u + 13u) & 0xFFu);
+        }
+        const u32 expected_crc = net::crc32_ieee(fake_bsp);
+        srv.set_map_binary(fake_bsp);
+        srv.set_spawn_points({
+            {{-512.0f, 40.0f, 0.0f}, 0.0f, net::TeamId::Red},
+            {{ 512.0f, 40.0f, 0.0f}, 3.14f, net::TeamId::Blue},
+        });
+
+        // Set up an in-process UDP RelayForward tunnel socket to verify symmetric-NAT RelayForward (24) end-to-end!
+        net::UdpSocket relay_sock;
+        expect(static_cast<bool>(relay_sock.bind(0, true)), "v0.11.4: in-test RelayForward UDP socket binds");
+        const auto srv_addr = net::NetAddress::loopback(srv.bound_port());
+        const auto relay_addr = net::NetAddress::loopback(relay_sock.local_port());
+
+        auto pump_relay = [&]() {
+            std::array<u8, 2048> rbuf{};
+            for (int k = 0; k < 32; ++k) {
+                net::NetAddress rsrc{};
+                const auto rn = relay_sock.try_recv_from(rsrc, rbuf);
+                if (!rn) break;
+                net::BitReader rr(std::span<const u8>(rbuf.data(), *rn));
+                const u32 magic = rr.read_u32();
+                const u8 rtype = rr.read_u8();
+                if (!rr.ok() || magic != net::kGsrRelayMagic) continue;
+                if (static_cast<net::RelayMsgType>(rtype) == net::RelayMsgType::StunPing) {
+                    net::BitWriter pong(16);
+                    pong.write_u32(net::kGsrRelayMagic);
+                    pong.write_u8(static_cast<u8>(net::RelayMsgType::StunPong));
+                    pong.write_u32(rsrc.ipv4_host);
+                    pong.write_u16(rsrc.port);
+                    (void)relay_sock.send_to(rsrc, pong.span());
+                } else if (static_cast<net::RelayMsgType>(rtype) == net::RelayMsgType::RelayForward) {
+                    const u32 dst_ip = rr.read_u32();
+                    const u16 dst_port = rr.read_u16();
+                    const u16 ilen = rr.read_u16();
+                    if (!rr.ok() || ilen == 0u || ilen > 1350u) continue;
+                    const auto inner = rr.read_bytes(ilen);
+                    if (!rr.ok()) continue;
+                    net::BitWriter fwd(ilen + 16u);
+                    fwd.write_u32(net::kGsrRelayMagic);
+                    fwd.write_u8(static_cast<u8>(net::RelayMsgType::RelayForward));
+                    fwd.write_u32(rsrc.ipv4_host);
+                    fwd.write_u16(rsrc.port);
+                    fwd.write_u16(ilen);
+                    fwd.write_bytes(inner);
+                    (void)relay_sock.send_to(net::NetAddress{dst_ip, dst_port}, fwd.span());
+                }
+            }
+        };
+
+        net::NetClient c_t, c_ct;
+        c_t.configure_relay(relay_addr, /*force_tunnel=*/true); // Client 1 tunnels 100% through RelayForward!
+        expect(static_cast<bool>(c_t.connect(srv_addr, "T_Buyer", 1.0, "", "leet")), "v0.11.4: Relayed T client connects");
+        expect(static_cast<bool>(c_ct.connect(srv_addr, "CT_Buyer", 1.0, "", "urban")), "v0.11.4: Direct CT client connects");
+
+        physics::MoveCommand idle{};
+        f64 sim_t = 1.0;
+        for (int step = 0; step < 40; ++step) {
+            sim_t += 0.02;
+            pump_relay();
+            srv.tick(empty_col, sim_t, 0.02f);
+            pump_relay();
+            c_t.poll(sim_t);
+            c_ct.poll(sim_t);
+            if (c_t.is_connected()) c_t.send_user_cmd(idle, 15u, 0.02f, sim_t);
+            if (c_ct.is_connected()) c_ct.send_user_cmd(idle, 16u, 0.02f, sim_t);
+            pump_relay();
+            if (c_t.is_connected() && c_ct.is_connected()) break;
+        }
+        expect(c_t.is_connected() && c_t.is_using_relay_tunnel(),
+               "v0.11.4: T client completes challenge-response handshake over RelayForward UDP tunnel");
+        expect(c_ct.is_connected(), "v0.11.4: CT client connects to CS 1.6 server");
+        expect(c_t.server_map_crc32() == expected_crc && c_t.server_map_size_bytes() == 3500u && c_t.server_allows_download(),
+               "v0.11.4: S2C_Accept delivers map CRC32 and byte size");
+
+        // Ensure T is Red and CT is Blue, then test authoritative CS 1.6 BuyRequest -> LoadoutSync
+        c_t.send_team_select(net::TeamId::Red);
+        c_ct.send_team_select(net::TeamId::Blue);
+        for (int step = 0; step < 20; ++step) {
+            sim_t += 0.02;
+            pump_relay();
+            srv.tick(empty_col, sim_t, 0.02f);
+            pump_relay();
+            c_t.poll(sim_t);
+            c_ct.poll(sim_t);
+        }
+        (void)c_t.take_loadout_sync();
+        c_t.send_buy_request(net::BuyActionKind::WeaponByClassname, "weapon_ak47");
+        c_t.send_buy_request(net::BuyActionKind::Kevlar);
+        c_ct.send_buy_request(net::BuyActionKind::DefuseKit);
+
+        // Also test multi-chunk in-band map download over the relayed NetChannel!
+        expect(c_t.begin_inband_map_download("de_dust2_custom.bsp", 3500u, expected_crc),
+               "v0.11.4: begin_inband_map_download starts 4-chunk transfer");
+
+        std::optional<net::NetLoadoutSync> got_t_loadout;
+        std::string dl_filename;
+        std::vector<u8> dl_bytes;
+        for (int step = 0; step < 60; ++step) {
+            sim_t += 0.02;
+            c_t.send_user_cmd(idle, 30u, 0.02f, sim_t);
+            c_ct.send_user_cmd(idle, 16u, 0.02f, sim_t);
+            pump_relay();
+            srv.tick(empty_col, sim_t, 0.02f);
+            pump_relay();
+            c_t.poll(sim_t);
+            c_ct.poll(sim_t);
+            pump_relay();
+            if (auto ls = c_t.take_loadout_sync()) got_t_loadout = std::move(ls);
+            if (dl_bytes.empty()) {
+                (void)c_t.take_completed_map_download(dl_filename, dl_bytes);
+            }
+            if (got_t_loadout.has_value() && got_t_loadout->armor == 100u && !dl_bytes.empty()) {
+                break;
+            }
+        }
+        expect(got_t_loadout.has_value() && got_t_loadout->money == 350u && got_t_loadout->armor == 100u &&
+               got_t_loadout->active_weapon_id == 30u,
+               "v0.11.4: Authoritative CS 1.6 buy deducts $2500 AK-47 + $650 Kevlar ($3500 -> $350) and syncs weapon ID 30");
+        expect(dl_filename == "de_dust2_custom.bsp" && dl_bytes == fake_bsp,
+               "v0.11.4: Multi-chunk UDP map download completes and passes CRC32 byte-for-byte over RelayForward");
+        expect(c_t.cs_round_state().phase == net::CsNetRoundPhase::Live ||
+               c_t.cs_round_state().phase == net::CsNetRoundPhase::Freeze,
+               "v0.11.4: Client receives authoritative CsRoundNetState");
+
+        c_t.disconnect();
+        c_ct.disconnect();
+        relay_sock.close();
+        srv.stop();
+    }
+}
+
 } // namespace
 void run_multiplayer_ui_v09_tests() {
     test_v0820_bots_and_graphics();
@@ -1118,4 +1307,5 @@ void run_multiplayer_ui_v09_tests() {
     test_v0963_physics_and_map_hotfix();
     test_v097_multiplayer_and_cs_overhaul();
     test_v0971_deathmatch_multiplayer_and_spectator_hotfix();
+    test_v0114_authoritative_mp_relay_and_fastdl();
 }

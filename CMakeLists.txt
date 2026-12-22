@@ -448,7 +448,10 @@ add_library(gsr_net STATIC
     engine/net/src/netchan.cpp
     engine/net/src/server.cpp
     engine/net/src/server_gameplay.cpp
+    engine/net/src/server_cs_rules.cpp
+    engine/net/src/server_projectiles.cpp
     engine/net/src/client.cpp
+    engine/net/src/client_transfer_relay.cpp
     engine/net/src/server_list_store.cpp
 )
 target_include_directories(gsr_net PUBLIC

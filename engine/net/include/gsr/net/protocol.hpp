@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gsr/core/types.hpp"
+#include "gsr/net/net_weapons.hpp"
 #include "gsr/net/udp_socket.hpp"
 #include "gsr/world/weapons.hpp"
 
@@ -16,6 +17,8 @@ inline constexpr u8 kGsrProtocolVersion = 48u; // Aligned with GoldSrc protocol 
 inline constexpr u32 kMaxPlayers = 16u;
 inline constexpr std::size_t kMaxDatagramBytes = 1400u;
 inline constexpr std::size_t kMaxFragmentPayload = 1152u;
+inline constexpr std::size_t kMapDownloadChunkBytes = 1024u;
+inline constexpr std::size_t kMaxMapDownloadBytes = 32u * 1024u * 1024u; // 32 MiB cap
 
 enum class GameMode : u8 {
     Deathmatch = 0,
@@ -64,7 +67,13 @@ enum class MsgType : u8 {
     Spectate        = 13,
     NpcSnapshot     = 14,
     BotSnapshot     = 15,
-    VoiceData       = 21
+    BuyRequest      = 16,
+    LoadoutSync     = 17,
+    CsRoundState    = 18,
+    PickupState     = 19,
+    VoiceData       = 21,
+    MapChunkReq     = 22,
+    MapChunkData    = 23
 };
 
 inline constexpr u8 kBotSlotBase = 16u; // Virtual slot IDs for replicated server bots (16..47)
@@ -76,6 +85,7 @@ struct BotHitEvent {
     bool headshot = false;
     u8 weapon_id = 0;
     Vec3 hit_pos_g{};
+    i32 hitgroup = 2; // GoldSrc hitgroup (1=Head, 2=Chest, 3=Stomach, 4/5=Arms, 6/7=Legs)
 };
 
 using PacketType = MsgType;
@@ -99,6 +109,78 @@ enum PlayerStateFlags : u8 {
     kStateSpectating = 1u << 5u
 };
 
+enum class BuyActionKind : u8 {
+    WeaponByClassname = 0,
+    PrimaryAmmo       = 1,
+    SecondaryAmmo     = 2,
+    Kevlar            = 3,
+    AssaultSuit       = 4,
+    DefuseKit         = 5,
+    DropActive        = 6
+};
+
+enum EquipSyncFlags : u8 {
+    kEquipHelmet    = 1u << 0u,
+    kEquipDefuser   = 1u << 1u,
+    kEquipHasC4     = 1u << 2u,
+    kEquipInBuyZone = 1u << 3u
+};
+
+struct NetOwnedWeaponSlot {
+    u8 net_weapon_id = 1;
+    i16 clip = 0;
+    i16 reserve = 0;
+    u8 alt_flags = 0; // bit 0 = silenced, bit 1 = burst_mode
+};
+
+struct NetLoadoutSync {
+    u16 money = 800;
+    u8 armor = 0;
+    u8 equip_flags = 0;
+    u8 active_weapon_id = 1;
+    std::vector<NetOwnedWeaponSlot> weapons;
+};
+
+enum class CsNetRoundPhase : u8 {
+    Disabled = 0,
+    Freeze   = 1,
+    Live     = 2,
+    RoundEnd = 3
+};
+
+struct CsRoundNetState {
+    CsNetRoundPhase phase = CsNetRoundPhase::Disabled;
+    f32 phase_timer_s = 0.0f;
+    u16 t_wins = 0;
+    u16 ct_wins = 0;
+    bool bomb_planted = false;
+    f32 bomb_timer_s = 0.0f;
+    u8 winner_team = 0; // 0=None/Draw, 1=Terrorists (Red), 2=CTs (Blue)
+    Vec3 bomb_pos_goldsrc{};
+};
+
+struct ServerPickupDef {
+    std::string classname;
+    Vec3 origin_goldsrc{};
+    f32 respawn_seconds = 20.0f;
+};
+
+struct ServerPickupNetEvent {
+    u16 pickup_index = 0;
+    bool available = true;
+};
+
+struct MapTransferStatus {
+    bool active = false;
+    bool completed = false;
+    bool failed = false;
+    std::string map_name;
+    u32 received_bytes = 0;
+    u32 total_bytes = 0;
+    u32 expected_crc32 = 0;
+    std::string error_message;
+};
+
 struct NetUserCmd {
     u32 seq = 0;
     u32 ack_snapshot = 0;
@@ -110,6 +192,7 @@ struct NetUserCmd {
     u8 buttons = 0;
     u8 weapon_id = 1;
     u16 dt_ms = 16;
+    u8 interp_ms = 50;
 };
 
 struct PlayerNetState {
@@ -145,7 +228,7 @@ struct NetSnapshot {
     std::vector<PlayerNetState> players;
 };
 
-constexpr u32 kGsrRelayMagic = 0x52534731u; // "1GSR" lightweight master/presence/STUN relay header
+constexpr u32 kGsrRelayMagic = 0x52534731u; // "1GSR" lightweight master/STUN/tunnel relay header
 constexpr u16 kDefaultRelayPort = 27011u;
 
 enum class RelayMsgType : u8 {
@@ -195,6 +278,7 @@ struct RemoteWeaponFireEvent {
     u8 weapon_id = 1;
     Vec3 origin_yup{};
     bool alt_fire = false;
+    bool silenced = false;
     Vec3 dir_goldsrc{};
     u8 projectile_kind = 0;
 };
@@ -219,6 +303,10 @@ struct HitConfirmEvent {
 
 struct MapChangeEvent {
     std::string map_name;
+    u32 map_crc32 = 0;
+    u32 map_size_bytes = 0;
+    bool allow_download = false;
+    std::string download_url;
 };
 
 struct NpcNetState {

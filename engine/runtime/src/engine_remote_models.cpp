@@ -135,6 +135,9 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
     };
 
     auto remote_weapon_classname = [&](const net::RemotePlayerRenderState& rp) -> const char* {
+        if (rp.weapon_id >= net::kCs16NetWeaponBase && rp.weapon_id < net::kNetWeaponCount) {
+            return net::net_weapon_classname(rp.weapon_id);
+        }
         const auto wid = static_cast<world::WeaponId>(rp.weapon_id);
         if (is_cs_mode) {
             const bool is_ct = (rp.team == net::TeamId::Blue) || (rp.team == net::TeamId::None && (rp.slot % 2u == 0u));

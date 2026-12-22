@@ -6,9 +6,12 @@
 #include "gsr/net/udp_socket.hpp"
 #include "gsr/physics/bsp_collision.hpp"
 #include "gsr/physics/player_move.hpp"
+#include "gsr/world/mod_weapons.hpp"
 #include "gsr/world/weapons.hpp"
 
+#include <array>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -39,6 +42,18 @@ struct ServerConfig {
     bool lan_only = true;
     bool allow_sprint = false;
     NetAddress master_address{};
+
+    // CS 1.6 Authoritative Round & Economy Director
+    bool cs_round_mode = false; // Auto-enabled when game_dir == "cstrike" or set true
+    f32 cs_freezetime_s = 3.0f;
+    f32 cs_roundtime_s = 105.0f;
+    f32 cs_buytime_s = 90.0f;
+    f32 cs_c4timer_s = 45.0f;
+    int cs_startmoney = 800;
+
+    // Map Integrity, In-Band Chunked Transfer (sv_allowdownload) & HTTP FastDL (sv_downloadurl)
+    bool allow_download = true;
+    std::string download_url;
 };
 
 struct SpawnPoint {
@@ -47,9 +62,10 @@ struct SpawnPoint {
     TeamId team = TeamId::None;
 };
 
-// Authoritative 60 Hz GoldSrc multiplayer server (listen or dedicated) with
-// delta-compressed snapshots, lag-compensated hitscan/explosive combat, DM/TDM/Co-op rules,
-// challenge-response & password auth, RCON, LAN beacons, and A2S_INFO replies.
+// Authoritative GoldSrc multiplayer server (listen or dedicated) with delta-compressed snapshots,
+// lerped (0.5*RTT + cl_interp) multi-hitgroup lag compensation (players + bots), authoritative CS 1.6
+// round/economy rules, in-flight projectiles & DM pickup respawns, same-socket STUN / RelayForward tunneling,
+// and CRC32-verified chunked map downloads + FastDL metadata.
 class NetServer {
 public:
     NetServer();
@@ -61,25 +77,38 @@ public:
     [[nodiscard]] Result<bool> start(const ServerConfig& cfg);
     void stop();
 
-    // Update map metadata & spawn points whenever host changes maps
+    // Update map metadata, binary payload (for CRC32 + sv_allowdownload), pickups, bombsites & spawns
     void set_map_info(std::string map_name, Vec3 spawn_eye_yup, f32 spawn_yaw);
+    void set_map_binary(std::span<const u8> bsp_bytes);
+    void set_allow_download(bool allow) noexcept { config_.allow_download = allow; }
+    void set_download_url(std::string url) { config_.download_url = std::move(url); }
+    [[nodiscard]] u32 map_crc32() const noexcept { return map_crc32_; }
+    [[nodiscard]] u32 map_size_bytes() const noexcept { return static_cast<u32>(map_bsp_bytes_.size()); }
+    void set_map_pickups(std::vector<ServerPickupDef> pickups);
+    void set_bombsite_centers(std::vector<Vec3> sites_goldsrc);
+
     void set_bot_count(u8 count) noexcept { config_.bot_count = count; }
-    void set_game_dir(std::string dir) { if (!dir.empty()) config_.game_dir = std::move(dir); }
+    void set_game_dir(std::string dir);
     void register_invite_token(u16 token, f64 expires_at);
     [[nodiscard]] bool validate_invite_token(u16 token, f64 now_seconds) const noexcept;
     void set_spawn_points(std::vector<SpawnPoint> spawns);
     void set_move_params(const physics::PlayerMoveParams& params) noexcept;
     void apply_external_damage(u8 slot, f32 hp_loss);
 
-    // Advances incoming UDP packets, simulates players against `collision`, and broadcasts delta snapshots.
+    // Advances incoming UDP packets, simulates players/projectiles/pickups/CS rounds, and broadcasts snapshots.
     void tick(const physics::BspCollisionWorld& collision, f64 now_seconds, f32 dt);
 
     [[nodiscard]] bool is_running() const noexcept { return running_; }
     [[nodiscard]] u16 bound_port() const noexcept { return socket_.local_port(); }
+    [[nodiscard]] std::optional<NetAddress> stun_reflexive_address() const noexcept {
+        return has_stun_reflexive_ ? std::optional<NetAddress>(stun_reflexive_addr_) : std::nullopt;
+    }
     [[nodiscard]] u32 connected_player_count() const noexcept;
     [[nodiscard]] const ServerConfig& config() const noexcept { return config_; }
     [[nodiscard]] u32 snapshot_sequence() const noexcept { return snapshot_seq_; }
     [[nodiscard]] const MatchNetState& match_state() const noexcept { return match_state_; }
+    [[nodiscard]] const CsRoundNetState& cs_round_state() const noexcept { return cs_round_; }
+    [[nodiscard]] bool is_cs_mode() const noexcept { return cs_mode_active_; }
 
     void broadcast_chat(u8 sender_slot, std::string_view sender_name, std::string_view text,
                         bool team_only = false, TeamId sender_team = TeamId::None);
@@ -89,10 +118,7 @@ public:
     void set_npc_states(std::vector<NpcNetState> states) {
         npc_states_ = std::move(states);
     }
-    void set_bot_states(std::vector<PlayerNetState> bots) {
-        bot_states_ = std::move(bots);
-        config_.bot_count = static_cast<u8>(std::min<std::size_t>(bot_states_.size(), 31u));
-    }
+    void set_bot_states(std::vector<PlayerNetState> bots, f64 now_seconds = -1.0);
     [[nodiscard]] const std::vector<PlayerNetState>& bot_states() const noexcept { return bot_states_; }
     [[nodiscard]] std::vector<BotHitEvent> take_bot_hit_events() {
         auto out = std::move(bot_hit_events_);
@@ -116,9 +142,13 @@ public:
     [[nodiscard]] std::optional<std::string> take_pending_map_change();
 
 private:
+    static constexpr std::size_t kHistorySize = 64;
+    static constexpr std::size_t kMaxBotHistorySlots = 32;
+
     struct PosSample {
         f64 time = 0.0;
         Vec3 origin_goldsrc{};
+        f32 yaw = 0.0f;
         bool crouching = false;
     };
 
@@ -128,10 +158,35 @@ private:
         f64 issued_at = 0.0;
     };
 
+    struct ServerProjectile {
+        u8 owner_slot = 0;
+        u8 weapon_net_id = 5;
+        world::ProjectileKind kind = world::ProjectileKind::HandGrenade;
+        Vec3 pos_g{};
+        Vec3 vel_g{};
+        Vec3 wall_normal_g{};
+        f32 damage = 100.0f;
+        f32 splash_radius = 200.0f;
+        f32 fuse_s = 2.5f;
+        f32 arm_timer_s = 0.0f;
+        bool armed = false;
+        bool uses_gravity = true;
+        bool bounce = true;
+        bool detonate_on_touch = false;
+    };
+
+    struct ServerPickupRuntime {
+        ServerPickupDef def{};
+        bool available = true;
+        f32 respawn_timer_s = 0.0f;
+    };
+
     struct ClientSlot {
         bool active = false;
         u8 slot_index = 0;
         NetAddress address{};
+        NetAddress relay_via{};
+        bool uses_relay = false;
         NetChannel channel;
         std::string name;
         std::string model_name = "gordon";
@@ -140,6 +195,14 @@ private:
 
         physics::PlayerMove move;
         world::WeaponArsenal weapons;
+        world::ModArsenal cs_weapons;
+        u8 active_net_wid = 1;
+        bool has_helmet = false;
+        bool has_defuser = false;
+        bool has_c4 = false;
+        bool loadout_dirty = true;
+        f32 c4_action_progress_s = 0.0f;
+
         f32 yaw = 0.0f;
         f32 pitch = 0.0f;
         f32 health = 100.0f;
@@ -149,6 +212,7 @@ private:
         i16 frags = 0;
         i16 deaths = 0;
         u8 last_buttons = 0;
+        u8 client_interp_ms = 50;
         u32 last_cmd_seq = 0;
         u32 last_acked_snap = 0;
         u32 session_token = 0;
@@ -159,7 +223,6 @@ private:
             std::vector<PlayerNetState> states;
         };
         static constexpr std::size_t kSentSnapRingSize = 32;
-        static constexpr std::size_t kHistorySize = 32;
 
         std::vector<PosSample> history;
         u32 history_cursor = 0;
@@ -181,44 +244,91 @@ private:
         f64 locked_until = 0.0;
     };
 
+    bool send_raw_to(const NetAddress& dst, std::span<const u8> bytes, const NetAddress& relay_via = {}, bool via_relay = false);
     void process_incoming(const physics::BspCollisionWorld& collision, f64 now_seconds);
-    void handle_oob_packet(const NetAddress& src, std::span<const u8> data, f64 now_seconds);
-    void handle_rcon_packet(const NetAddress& src, std::span<const u8> body, f64 now_seconds);
+    void handle_oob_packet(const NetAddress& src, std::span<const u8> data, f64 now_seconds,
+                           const NetAddress& relay_via = {}, bool via_relay = false);
+    void handle_rcon_packet(const NetAddress& src, std::span<const u8> body, f64 now_seconds,
+                            const NetAddress& relay_via = {}, bool via_relay = false);
     void handle_client_payload(ClientSlot& cl, const physics::BspCollisionWorld& collision, std::span<const u8> payload, f64 now_seconds);
-    void spawn_player(ClientSlot& cl);
+    void spawn_player(ClientSlot& cl, bool preserve_cs_loadout = false);
     [[nodiscard]] TeamId pick_balanced_team() const noexcept;
     [[nodiscard]] bool is_ip_banned(u32 ipv4_host) const noexcept;
     [[nodiscard]] u32 issue_challenge(const NetAddress& addr, f64 now_seconds);
     [[nodiscard]] bool verify_challenge(const NetAddress& addr, u32 token, f64 now_seconds) noexcept;
+
     void apply_damage(ClientSlot& shooter, ClientSlot& victim, f32 raw_damage,
-                      world::WeaponId weapon, bool headshot,
+                      u8 net_weapon_id, bool headshot, i32 hitgroup, f32 armor_penetration,
                       u32& out_total_damage, bool& out_killed);
     void send_hit_confirm(ClientSlot& shooter, u8 victim_slot, u8 damage, bool killed, bool headshot);
-    void resolve_hitscan(ClientSlot& shooter, const physics::BspCollisionWorld& collision, const world::WeaponFireEvent& fire_ev, f64 now_seconds);
+    void resolve_hitscan(ClientSlot& shooter, const physics::BspCollisionWorld& collision,
+                         const world::WeaponFireEvent& fire_ev, u8 net_weapon_id,
+                         f32 armor_penetration, f32 range_modifier, bool silenced, f64 now_seconds);
+    void resolve_cs_fire(ClientSlot& shooter, const physics::BspCollisionWorld& collision,
+                         const world::ModFireEvent& cs_ev, f64 now_seconds);
+
+    // Authoritative CS 1.6 round/buy/C4 director (server_cs_rules.cpp)
+    void init_cs_round_director();
+    void start_new_cs_round(bool full_reset);
+    void end_cs_round(u8 winner_team, std::string_view reason);
+    void step_cs_round_director(const physics::BspCollisionWorld& collision, f32 dt, f64 now_seconds);
+    [[nodiscard]] bool is_client_in_buy_zone(const ClientSlot& cl) const noexcept;
+    void handle_buy_request(ClientSlot& cl, BuyActionKind kind, std::string_view classname);
+    void send_loadout_sync(ClientSlot& cl);
+    void broadcast_cs_round_state();
+    void send_cs_round_state_to(ClientSlot& cl);
+
+    // Authoritative server projectiles, DM pickup respawns & chunked map transfer (server_projectiles.cpp)
+    void spawn_server_projectile(ClientSlot& shooter, u8 net_weapon_id, world::ProjectileKind kind,
+                                 Vec3 eye_g, Vec3 dir_g, f32 speed, f32 damage, f32 splash_r, f32 fuse_s);
+    void detonate_client_satchels(ClientSlot& shooter);
+    void step_server_projectiles(const physics::BspCollisionWorld& collision, f32 dt);
+    void step_server_pickups(f32 dt);
+    void send_all_pickup_states_to(ClientSlot& cl);
+    void handle_map_chunk_request(ClientSlot& cl, u32 chunk_index);
+
     void broadcast_snapshots(f64 now_seconds);
     void broadcast_match_state();
     void send_match_state_to(ClientSlot& cl);
     void check_match_rules(f32 dt, f64 now_seconds);
     void send_reliable_to_all(std::span<const u8> bytes);
     [[nodiscard]] PlayerNetState build_player_state(const ClientSlot& cl) const;
+    [[nodiscard]] static PosSample lerp_history_ring(const std::vector<PosSample>& ring, PosSample fallback, f64 query_time) noexcept;
     [[nodiscard]] PosSample sample_lag_comp_origin(const ClientSlot& target, f64 query_time) const noexcept;
+    [[nodiscard]] PosSample sample_bot_lag_comp_origin(std::size_t bot_idx, const PlayerNetState& fallback, f64 query_time) const noexcept;
     [[nodiscard]] std::string execute_rcon_command(std::string_view cmd);
 
     bool running_ = false;
+    bool cs_mode_active_ = false;
     ServerConfig config_{};
     UdpSocket socket_;
+    NetAddress stun_reflexive_addr_{};
+    bool has_stun_reflexive_ = false;
     std::vector<ClientSlot> clients_;
     std::vector<SpawnPoint> spawn_points_;
+    std::vector<Vec3> bombsite_centers_g_;
     physics::PlayerMoveParams move_params_{};
     std::vector<u32> banned_ips_;
     std::vector<ChallengeEntry> challenges_;
     u32 challenge_rng_ = 0xA5A55A5Au;
 
     MatchNetState match_state_{};
+    CsRoundNetState cs_round_{};
+    f32 buy_timer_remaining_s_ = 0.0f;
+    u8 t_loss_streak_ = 0;
+    u8 ct_loss_streak_ = 0;
+    u8 planted_by_slot_ = 255;
+
     f32 intermission_timer_ = 0.0f;
     f64 last_match_state_broadcast_ = -10.0;
+    f64 last_tick_now_s_ = 0.0;
     std::size_t map_cycle_index_ = 0;
     std::optional<std::string> pending_map_change_;
+
+    std::vector<u8> map_bsp_bytes_;
+    u32 map_crc32_ = 0;
+    std::vector<ServerProjectile> active_projectiles_;
+    std::vector<ServerPickupRuntime> server_pickups_;
 
     u32 snapshot_seq_ = 0;
     f64 start_time_ = 0.0;
@@ -234,6 +344,8 @@ private:
     std::vector<WorldEntityNetState> world_entities_;
     std::vector<NpcNetState> npc_states_;
     std::vector<PlayerNetState> bot_states_;
+    std::array<std::vector<PosSample>, kMaxBotHistorySlots> bot_history_{};
+    std::array<u32, kMaxBotHistorySlots> bot_history_cursor_{};
     std::vector<BotHitEvent> bot_hit_events_;
 };
 

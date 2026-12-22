@@ -1,11 +1,17 @@
 #include "server_internal.hpp"
 namespace gsr::net {
 using namespace server_detail;
+
 NetServer::NetServer() {
     clients_.resize(kMaxPlayers);
     for (u8 i = 0; i < kMaxPlayers; ++i) {
         clients_[i].slot_index = i;
     }
+}
+
+bool NetServer::send_raw_to(const NetAddress& dst, std::span<const u8> bytes,
+                            const NetAddress& relay_via, bool via_relay) {
+    return send_via_optional_relay(socket_, dst, relay_via, via_relay, bytes);
 }
 
 Result<bool> NetServer::start(const ServerConfig& cfg) {
@@ -28,6 +34,11 @@ Result<bool> NetServer::start(const ServerConfig& cfg) {
 
     challenges_.clear();
     rcon_rate_limits_.clear();
+    active_projectiles_.clear();
+    for (auto& bh : bot_history_) bh.clear();
+    bot_history_cursor_.fill(0u);
+    has_stun_reflexive_ = false;
+    stun_reflexive_addr_ = {};
     challenge_rng_ = csprng_u32();
     pending_map_change_.reset();
     map_cycle_index_ = 0;
@@ -44,13 +55,17 @@ Result<bool> NetServer::start(const ServerConfig& cfg) {
     match_state_.time_remaining_s = std::max(0.0f, config_.time_limit_seconds);
     intermission_timer_ = 0.0f;
     last_match_state_broadcast_ = -10.0;
+    last_tick_now_s_ = 0.0;
     match_state_.allow_sprint = config_.allow_sprint;
     move_params_.sv_allow_sprint = config_.allow_sprint;
+
+    init_cs_round_director();
 
     running_ = true;
     snapshot_seq_ = 0;
     start_time_ = 0.0;
     last_snapshot_time_ = 0.0;
+    last_master_heartbeat_ = -100.0;
     a2s_window_start_ = -1.0;
     a2s_window_count_ = 0;
     lan_window_start_ = -1.0;
@@ -61,6 +76,7 @@ Result<bool> NetServer::start(const ServerConfig& cfg) {
         "Listening on UDP port " + std::to_string(socket_.local_port()) +
             " (" + config_.hostname + ", map=" + config_.map_name +
             ", mode=" + game_mode_str(config_.game_mode) +
+            (cs_mode_active_ ? " [CS 1.6 Rounds]" : "") +
             ", maxplayers=" + std::to_string(config_.max_players) + ")"
     );
     return true;
@@ -79,19 +95,51 @@ void NetServer::stop() {
             cl.active = false;
         }
     }
+    active_projectiles_.clear();
     socket_.close();
     running_ = false;
     core::log_info("NetServer", "Server stopped.");
+}
+
+void NetServer::set_game_dir(std::string dir) {
+    if (!dir.empty()) {
+        config_.game_dir = std::move(dir);
+        init_cs_round_director();
+    }
+}
+
+void NetServer::set_bot_states(std::vector<PlayerNetState> bots, f64 now_seconds) {
+    bot_states_ = std::move(bots);
+    config_.bot_count = static_cast<u8>(std::min<std::size_t>(bot_states_.size(), 31u));
+    const f64 sample_t = (now_seconds >= 0.0) ? now_seconds : last_tick_now_s_;
+    if (sample_t > 0.0) {
+        const std::size_t limit = std::min<std::size_t>(bot_states_.size(), kMaxBotHistorySlots);
+        for (std::size_t i = 0; i < limit; ++i) {
+            auto& ring = bot_history_[i];
+            if (ring.size() != kHistorySize) {
+                ring.assign(kHistorySize, PosSample{});
+            }
+            const auto& bs = bot_states_[i];
+            ring[bot_history_cursor_[i] % kHistorySize] = PosSample{
+                sample_t, bs.origin_goldsrc, bs.yaw, (bs.flags & kStateCrouch) != 0u
+            };
+            ++bot_history_cursor_[i];
+        }
+    }
 }
 
 void NetServer::set_map_info(std::string map_name, Vec3 spawn_eye_yup, f32 spawn_yaw) {
     config_.map_name = std::move(map_name);
     config_.spawn_eye_yup = spawn_eye_yup;
     config_.spawn_yaw = spawn_yaw;
+    active_projectiles_.clear();
+    if (cs_mode_active_) {
+        start_new_cs_round(true);
+    }
     for (auto& cl : clients_) {
         if (cl.active) {
-            if (!cl.spectating) {
-                spawn_player(cl);
+            if (!cl.spectating && !cs_mode_active_) {
+                spawn_player(cl, false);
             }
             cl.has_baseline = false;
             cl.sent_snaps.clear();
@@ -115,8 +163,19 @@ void NetServer::apply_external_damage(u8 slot, f32 hp_loss) {
     cl.health = std::max(0.0f, cl.health - hp_loss);
     if (cl.health <= 0.0f) {
         cl.dead = true;
-        cl.respawn_timer = 3.0f;
+        cl.respawn_timer = cs_mode_active_ ? 9999.0f : 3.0f;
         ++cl.deaths;
+        if (cs_mode_active_) {
+            const u8 cs_team = (cl.team == TeamId::Blue) ? 2u : 1u;
+            const int money = cl.cs_weapons.money();
+            cl.cs_weapons.reset_loadout(cs_team);
+            cl.cs_weapons.set_money(money);
+            cl.armor = 0.0f;
+            cl.has_helmet = false;
+            cl.has_defuser = false;
+            cl.has_c4 = false;
+            send_loadout_sync(cl);
+        }
     }
 }
 
@@ -133,7 +192,7 @@ u32 NetServer::connected_player_count() const noexcept {
 }
 
 TeamId NetServer::pick_balanced_team() const noexcept {
-    if (config_.game_mode != GameMode::TeamDeathmatch) {
+    if (config_.game_mode != GameMode::TeamDeathmatch && !cs_mode_active_) {
         return TeamId::None;
     }
     u32 red_count = 0;
@@ -181,14 +240,14 @@ bool NetServer::verify_challenge(const NetAddress& addr, u32 token, f64 now_seco
     for (auto it = challenges_.begin(); it != challenges_.end(); ++it) {
         if (it->address == addr && it->token == token) {
             const bool valid = (now_seconds - it->issued_at) <= 30.0;
-            challenges_.erase(it); // Consume challenge token on use
+            challenges_.erase(it);
             return valid;
         }
     }
     return false;
 }
 
-void NetServer::spawn_player(ClientSlot& cl) {
+void NetServer::spawn_player(ClientSlot& cl, bool preserve_cs_loadout) {
     Vec3 chosen_eye = config_.spawn_eye_yup;
     f32 chosen_yaw = config_.spawn_yaw;
 
@@ -229,7 +288,6 @@ void NetServer::spawn_player(ClientSlot& cl) {
                 }
             }
             if (!any_other) {
-                // Deterministic spread across available spawns by slot index when arena is empty
                 best = candidates[cl.slot_index % candidates.size()];
                 break;
             }
@@ -241,7 +299,6 @@ void NetServer::spawn_player(ClientSlot& cl) {
         chosen_eye = best->eye_yup;
         chosen_yaw = best->yaw;
     } else {
-        // Spread players slightly in a circle around spawn_eye_yup so players don't overlap on spawn
         const f32 angle = static_cast<f32>(cl.slot_index) * (2.0f * math::kPi / 8.0f);
         const f32 radius = (cl.slot_index == 0) ? 0.0f : 44.0f;
         chosen_eye = {
@@ -254,13 +311,42 @@ void NetServer::spawn_player(ClientSlot& cl) {
     cl.move.set_params(move_params_);
     cl.move.spawn_at_yup(chosen_eye, chosen_yaw);
     cl.move.set_noclip(cl.spectating);
-    cl.weapons.reset_default_loadout();
     cl.yaw = chosen_yaw;
     cl.pitch = 0.0f;
     cl.health = 100.0f;
-    cl.armor = 25.0f;
     cl.dead = false;
     cl.respawn_timer = 0.0f;
+    cl.c4_action_progress_s = 0.0f;
+
+    if (cs_mode_active_) {
+        if (!cl.cs_weapons.is_active()) {
+            cl.cs_weapons.configure(world::ModProfile::CounterStrike, world::build_cstrike_weapon_catalog());
+            const u8 cs_team = (cl.team == TeamId::Blue) ? 2u : 1u;
+            cl.cs_weapons.reset_loadout(cs_team);
+            cl.cs_weapons.set_money(std::clamp(config_.cs_startmoney, 800, 16000));
+            cl.armor = 0.0f;
+            cl.has_helmet = false;
+            cl.has_defuser = false;
+        } else if (!preserve_cs_loadout) {
+            const u8 cs_team = (cl.team == TeamId::Blue) ? 2u : 1u;
+            const int money = cl.cs_weapons.money();
+            cl.cs_weapons.reset_loadout(cs_team);
+            cl.cs_weapons.set_money(money);
+            cl.armor = 0.0f;
+            cl.has_helmet = false;
+            cl.has_defuser = false;
+        }
+        if (const auto* ad = cl.cs_weapons.active_def()) {
+            cl.active_net_wid = net_weapon_id_from_classname(ad->classname, true);
+        } else {
+            cl.active_net_wid = (cl.team == TeamId::Blue) ? 16u : 15u;
+        }
+    } else {
+        cl.weapons.reset_default_loadout();
+        cl.armor = 25.0f;
+        cl.active_net_wid = static_cast<u8>(cl.weapons.active_weapon());
+    }
+    cl.loadout_dirty = true;
 }
 
 void NetServer::send_reliable_to_all(std::span<const u8> bytes) {
@@ -343,12 +429,11 @@ bool NetServer::kick_player(u8 slot, std::string_view reason) {
     auto& cl = clients_[slot];
     const std::string name = cl.name;
 
-    // Send a reliable Disconnect + OOB Reject reason so client displays kick message cleanly
     BitWriter rej(96);
     rej.write_u32(kOobMagic);
     rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
     rej.write_string(reason, 96);
-    (void)socket_.send_to(cl.address, rej.span());
+    (void)send_raw_to(cl.address, rej.span(), cl.relay_via, cl.uses_relay);
 
     BitWriter bye(8);
     bye.write_u8(static_cast<u8>(MsgType::Disconnect));
@@ -381,8 +466,8 @@ void NetServer::unban_all() {
 std::string NetServer::status_report() const {
     std::ostringstream oss;
     oss << "hostname: " << config_.hostname << "\n"
-        << "map     : " << config_.map_name << "\n"
-        << "mode    : " << game_mode_str(match_state_.game_mode) << "\n"
+        << "map     : " << config_.map_name << " (crc32=0x" << std::hex << map_crc32_ << std::dec << ")\n"
+        << "mode    : " << game_mode_str(match_state_.game_mode) << (cs_mode_active_ ? " [CS Rounds]" : "") << "\n"
         << "players : " << connected_player_count() << "/" << config_.max_players << "\n";
     if (match_state_.game_mode == GameMode::TeamDeathmatch) {
         oss << "score   : Red " << match_state_.red_score << " - Blue " << match_state_.blue_score << "\n";
@@ -395,7 +480,8 @@ std::string NetServer::status_report() const {
             << " frags=" << cl.frags
             << " deaths=" << cl.deaths
             << " ping=" << cl.channel.ping_ms() << "ms"
-            << " addr=" << cl.address.to_string() << "\n";
+            << " addr=" << cl.address.to_string()
+            << (cl.uses_relay ? " [relayed]" : "") << "\n";
     }
     return oss.str();
 }
@@ -409,14 +495,19 @@ void NetServer::restart_match() {
     match_state_.intermission = false;
     match_state_.winner_name.clear();
     intermission_timer_ = 0.0f;
+    active_projectiles_.clear();
 
     for (auto& cl : clients_) {
         if (!cl.active) continue;
         cl.frags = 0;
         cl.deaths = 0;
-        if (!cl.spectating) {
-            spawn_player(cl);
+        if (!cl.spectating && !cs_mode_active_) {
+            spawn_player(cl, false);
+            send_loadout_sync(cl);
         }
+    }
+    if (cs_mode_active_) {
+        start_new_cs_round(true);
     }
     broadcast_match_state();
     broadcast_chat(255u, "SERVER", "Match restarted!");
@@ -426,8 +517,10 @@ void NetServer::trigger_map_change(std::string_view map_name) {
     if (map_name.empty()) return;
     config_.map_name.assign(map_name);
     pending_map_change_ = config_.map_name;
+    active_projectiles_.clear();
+    map_bsp_bytes_.clear();
+    map_crc32_ = 0;
 
-    // Reset match state for the incoming map
     match_state_.time_remaining_s = std::max(0.0f, config_.time_limit_seconds);
     match_state_.red_score = 0;
     match_state_.blue_score = 0;
@@ -435,9 +528,13 @@ void NetServer::trigger_map_change(std::string_view map_name) {
     match_state_.winner_name.clear();
     intermission_timer_ = 0.0f;
 
-    BitWriter mc(64);
+    BitWriter mc(160);
     mc.write_u8(static_cast<u8>(MsgType::MapChange));
     mc.write_string(config_.map_name, 48);
+    mc.write_u32(map_crc32_);
+    mc.write_u32(map_size_bytes());
+    mc.write_u8(config_.allow_download ? 1u : 0u);
+    mc.write_string(config_.download_url, 128);
     send_reliable_to_all(mc.span());
     broadcast_match_state();
     core::log_info("NetServer", "Changing map to '" + config_.map_name + "'");
@@ -461,7 +558,7 @@ std::string NetServer::execute_rcon_command(std::string_view raw_cmd) {
     if (iequals(verb, "status")) {
         return status_report();
     }
-    if (iequals(verb, "restart")) {
+    if (iequals(verb, "restart") || iequals(verb, "sv_restart") || iequals(verb, "mp_restartgame")) {
         restart_match();
         return "Match restarted.";
     }
@@ -506,7 +603,8 @@ std::string NetServer::execute_rcon_command(std::string_view raw_cmd) {
     return "Unknown RCON command: " + std::string(verb);
 }
 
-void NetServer::handle_rcon_packet(const NetAddress& src, std::span<const u8> body, f64 now_seconds) {
+void NetServer::handle_rcon_packet(const NetAddress& src, std::span<const u8> body, f64 now_seconds,
+                                   const NetAddress& relay_via, bool via_relay) {
     if (is_ip_banned(src.ipv4_host)) {
         return;
     }
@@ -527,7 +625,7 @@ void NetServer::handle_rcon_packet(const NetAddress& src, std::span<const u8> bo
         out.write_u32(kOobMagic);
         out.write_u8(static_cast<u8>(OobType::S2C_RconReply));
         out.write_string("RCON temporarily locked due to failed attempts.", 255);
-        (void)socket_.send_to(src, out.span());
+        (void)send_raw_to(src, out.span(), relay_via, via_relay);
         return;
     }
 
@@ -569,17 +667,17 @@ void NetServer::handle_rcon_packet(const NetAddress& src, std::span<const u8> bo
     out.write_u32(kOobMagic);
     out.write_u8(static_cast<u8>(OobType::S2C_RconReply));
     out.write_string(reply, 255);
-    (void)socket_.send_to(src, out.span());
+    (void)send_raw_to(src, out.span(), relay_via, via_relay);
 }
 
-void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> data, f64 now_seconds) {
+void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> data, f64 now_seconds,
+                                  const NetAddress& relay_via, bool via_relay) {
     if (data.size() < 5u) return;
     const u8 type = data[4];
 
-    // Standard Valve/GoldSrc A2S_INFO query: FF FF FF FF 'T' "Source Engine Query\0"
     if (type == static_cast<u8>(OobType::A2S_InfoQuery)) {
         static constexpr char kExpectedA2sPayload[] = "Source Engine Query";
-        constexpr std::size_t kExpectedA2sLen = sizeof(kExpectedA2sPayload); // includes trailing '\0'
+        constexpr std::size_t kExpectedA2sLen = sizeof(kExpectedA2sPayload);
         if (data.size() < 5u + kExpectedA2sLen ||
             std::memcmp(data.data() + 5u, kExpectedA2sPayload, kExpectedA2sLen) != 0) {
             return;
@@ -612,9 +710,9 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
         rep.write_u8('l');
 #endif
         rep.write_u8(config_.password.empty() ? 0u : 1u);
-        rep.write_u8(0u); // non-VAC (transparent!)
+        rep.write_u8(0u);
         rep.write_cstr(GSR_VERSION_STRING);
-        (void)socket_.send_to(src, rep.span());
+        (void)send_raw_to(src, rep.span(), relay_via, via_relay);
         return;
     }
 
@@ -639,7 +737,7 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
         rep.write_string(config_.map_name, 48);
         rep.write_u8(static_cast<u8>(config_.game_mode));
         rep.write_u8(config_.password.empty() ? 0u : 1u);
-        (void)socket_.send_to(src, rep.span());
+        (void)send_raw_to(src, rep.span(), relay_via, via_relay);
         return;
     }
 
@@ -647,7 +745,7 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
         if (is_ip_banned(src.ipv4_host)) {
             return;
         }
-        handle_rcon_packet(src, data.subspan(5), now_seconds);
+        handle_rcon_packet(src, data.subspan(5), now_seconds, relay_via, via_relay);
         return;
     }
 
@@ -657,7 +755,7 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             rej.write_u32(kOobMagic);
             rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
             rej.write_string("You are banned from this server");
-            (void)socket_.send_to(src, rej.span());
+            (void)send_raw_to(src, rej.span(), relay_via, via_relay);
             return;
         }
         const u32 token = issue_challenge(src, now_seconds);
@@ -665,7 +763,7 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
         rep.write_u32(kOobMagic);
         rep.write_u8(static_cast<u8>(OobType::S2C_Challenge));
         rep.write_u32(token);
-        (void)socket_.send_to(src, rep.span());
+        (void)send_raw_to(src, rep.span(), relay_via, via_relay);
         return;
     }
 
@@ -675,7 +773,7 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             rej.write_u32(kOobMagic);
             rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
             rej.write_string("You are banned from this server");
-            (void)socket_.send_to(src, rej.span());
+            (void)send_raw_to(src, rej.span(), relay_via, via_relay);
             return;
         }
 
@@ -687,7 +785,7 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             rej.write_u32(kOobMagic);
             rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
             rej.write_string("Protocol mismatch (need GoldSrc Reborn " GSR_VERSION_LABEL ")");
-            (void)socket_.send_to(src, rej.span());
+            (void)send_raw_to(src, rej.span(), relay_via, via_relay);
             return;
         }
 
@@ -707,17 +805,15 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             }
         }
 
-        // Always require a valid, unconsumed challenge token
         if (!verify_challenge(src, challenge, now_seconds)) {
             BitWriter rej(64);
             rej.write_u32(kOobMagic);
             rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
             rej.write_string("Invalid or expired challenge token");
-            (void)socket_.send_to(src, rej.span());
+            (void)send_raw_to(src, rej.span(), relay_via, via_relay);
             return;
         }
 
-        // Enforce sv_password when configured (valid #GSRTOK:<u16> invite tokens bypass password)
         if (!config_.password.empty()) {
             bool auth_ok = constant_time_equals(client_password, config_.password);
             if (!auth_ok && client_password.starts_with("#GSRTOK:")) {
@@ -734,7 +830,7 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
                 rej.write_u32(kOobMagic);
                 rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
                 rej.write_string("Invalid server password");
-                (void)socket_.send_to(src, rej.span());
+                (void)send_raw_to(src, rej.span(), relay_via, via_relay);
                 return;
             }
         }
@@ -746,7 +842,6 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             player_model = "gordon";
         }
 
-        // Check if already connected from this address (idempotent retry!)
         ClientSlot* target = nullptr;
         for (u32 i = 0; i < config_.max_players; ++i) {
             if (clients_[i].active && clients_[i].address == src) {
@@ -769,13 +864,15 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             rej.write_u32(kOobMagic);
             rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
             rej.write_string("Server is full");
-            (void)socket_.send_to(src, rej.span());
+            (void)send_raw_to(src, rej.span(), relay_via, via_relay);
             return;
         }
 
         if (is_new) {
             target->active = true;
             target->address = src;
+            target->relay_via = relay_via;
+            target->uses_relay = via_relay;
             target->name = player_name;
             target->model_name = player_model;
             target->team = pick_balanced_team();
@@ -783,23 +880,34 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             target->frags = 0;
             target->deaths = 0;
             target->last_buttons = 0;
+            target->client_interp_ms = 50;
             target->last_cmd_seq = 0;
             target->last_acked_snap = 0;
             target->session_token = challenge;
             target->spread_rng = 0x1337BEEFu;
-            target->history.assign(ClientSlot::kHistorySize, PosSample{});
+            target->history.assign(kHistorySize, PosSample{});
             target->history_cursor = 0;
             target->sent_snaps.clear();
             target->has_baseline = false;
             target->cmds_this_tick = 0;
             target->cmd_dt_this_tick = 0.0f;
+            target->has_helmet = false;
+            target->has_defuser = false;
+            target->has_c4 = false;
+            target->cs_weapons = world::ModArsenal{};
             target->channel.reset(src, now_seconds);
-            spawn_player(*target);
+            target->channel.set_relay_tunnel(relay_via, via_relay);
+            spawn_player(*target, false);
             core::log_info("NetServer", "Player '" + player_name + "' connected in slot " +
-                                            std::to_string(target->slot_index) + " (" + src.to_string() + ")");
+                                            std::to_string(target->slot_index) + " (" + src.to_string() +
+                                            (via_relay ? " via relay" : "") + ")");
+        } else {
+            target->relay_via = relay_via;
+            target->uses_relay = via_relay;
+            target->channel.set_relay_tunnel(relay_via, via_relay);
         }
 
-        BitWriter acc(144);
+        BitWriter acc(256);
         acc.write_u32(kOobMagic);
         acc.write_u8(static_cast<u8>(OobType::S2C_Accept));
         acc.write_u8(target->slot_index);
@@ -809,10 +917,19 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
         acc.write_string(config_.hostname, 48);
         acc.write_u8(static_cast<u8>(config_.game_mode));
         acc.write_u8(static_cast<u8>(target->team));
-        (void)socket_.send_to(src, acc.span());
+        acc.write_u32(map_crc32_);
+        acc.write_u32(map_size_bytes());
+        acc.write_u8(config_.allow_download ? 1u : 0u);
+        acc.write_string(config_.download_url, 128);
+        (void)send_raw_to(src, acc.span(), relay_via, via_relay);
 
         if (is_new) {
             send_match_state_to(*target);
+            send_loadout_sync(*target);
+            send_all_pickup_states_to(*target);
+            if (cs_mode_active_) {
+                send_cs_round_state_to(*target);
+            }
             broadcast_chat(255u, "SERVER", player_name + " joined the game");
         }
         return;

@@ -23,7 +23,7 @@ enum class ClientConnState {
     Connected
 };
 
-// Interpolated remote player pose for smooth 120 FPS rendering
+// Interpolated remote player pose for smooth 120+ FPS rendering
 struct RemotePlayerRenderState {
     u8 slot = 0;
     Vec3 origin_goldsrc{};
@@ -47,8 +47,18 @@ struct ReceivedVoicePacket {
     std::vector<i16> pcm_16k;
 };
 
+// HTTP/1.1 FastDL helper (`sv_downloadurl`) with 32 MiB cap and mandatory IEEE CRC32 verification.
+[[nodiscard]] bool fetch_fastdl_map_http(
+    std::string_view base_url,
+    std::string_view clean_map_basename,
+    u32 expected_crc32,
+    std::vector<u8>& out_bytes,
+    std::string& out_error
+);
+
 // GoldSrc multiplayer UDP client with client-side movement prediction/smooth reconciliation,
-// 16-entry timestamped snapshot ring interpolation, challenge-response auth, and NetGraph telemetry.
+// timestamped snapshot ring interpolation, challenge-response auth, same-socket STUN / Hole-Punch /
+// RelayForward symmetric-NAT tunneling, CRC32-verified map downloads, and NetGraph telemetry.
 class NetClient {
 public:
     NetClient();
@@ -56,6 +66,12 @@ public:
 
     NetClient(const NetClient&) = delete;
     NetClient& operator=(const NetClient&) = delete;
+
+    void configure_relay(NetAddress relay_addr, bool force_tunnel = false) noexcept;
+    [[nodiscard]] bool is_using_relay_tunnel() const noexcept { return using_relay_tunnel_; }
+    [[nodiscard]] std::optional<NetAddress> stun_reflexive_address() const noexcept {
+        return has_stun_reflexive_ ? std::optional<NetAddress>(stun_reflexive_addr_) : std::nullopt;
+    }
 
     [[nodiscard]] Result<bool> connect(
         const NetAddress& server_addr,
@@ -83,9 +99,20 @@ public:
     void send_chat(std::string_view text, bool team_only = false);
     void send_team_select(TeamId team);
     void send_spectate(bool enabled);
+    void send_buy_request(BuyActionKind kind, std::string_view classname = {});
     void send_rcon(std::string_view password, std::string_view cmd);
     void send_voice_pcm(std::span<const i16> pcm_16k);
     void tick(f32 dt) noexcept;
+
+    // Map CRC32 / FastDL / Chunked In-Band UDP Download APIs
+    [[nodiscard]] u32 server_map_crc32() const noexcept { return server_map_crc32_; }
+    [[nodiscard]] u32 server_map_size_bytes() const noexcept { return server_map_size_; }
+    [[nodiscard]] bool server_allows_download() const noexcept { return server_allow_download_; }
+    [[nodiscard]] const std::string& server_download_url() const noexcept { return server_download_url_; }
+    bool begin_inband_map_download(std::string_view map_name, u32 expected_size, u32 expected_crc32);
+    void cancel_map_download() noexcept;
+    [[nodiscard]] const MapTransferStatus& map_transfer_status() const noexcept { return map_dl_status_; }
+    [[nodiscard]] bool take_completed_map_download(std::string& out_clean_filename, std::vector<u8>& out_bytes);
 
     [[nodiscard]] ClientConnState state() const noexcept { return state_; }
     [[nodiscard]] bool is_connected() const noexcept { return state_ == ClientConnState::Connected; }
@@ -97,6 +124,7 @@ public:
     [[nodiscard]] const std::string& reject_reason() const noexcept { return reject_reason_; }
     [[nodiscard]] const NetAddress& server_address() const noexcept { return server_addr_; }
     [[nodiscard]] const MatchNetState& match_state() const noexcept { return match_state_; }
+    [[nodiscard]] const CsRoundNetState& cs_round_state() const noexcept { return cs_round_state_; }
     [[nodiscard]] NetGraphStats net_graph_stats() const noexcept;
 
     // Smoothly interpolated remote players (excluding local slot)
@@ -114,6 +142,8 @@ public:
     [[nodiscard]] std::vector<HitConfirmEvent> take_hit_confirm_events();
     [[nodiscard]] std::vector<NetProjectileEvent> take_projectile_events();
     [[nodiscard]] std::vector<NpcNetState> take_npc_states();
+    [[nodiscard]] std::optional<NetLoadoutSync> take_loadout_sync();
+    [[nodiscard]] std::vector<ServerPickupNetEvent> take_pickup_events();
     [[nodiscard]] std::vector<std::string> take_rcon_replies();
     [[nodiscard]] std::vector<ReceivedVoicePacket> consume_voice_packets();
     [[nodiscard]] std::vector<std::string> active_voice_speakers() const;
@@ -137,15 +167,25 @@ private:
     static constexpr std::size_t kSnapRingSize = 32;
     static constexpr std::size_t kPredRingSize = 64;
 
+    bool send_raw_to_server(std::span<const u8> bytes);
+    void send_stun_and_hole_punch();
+    bool unwrap_relay_datagram(const NetAddress& raw_src, std::span<const u8>& inout_datagram);
     void send_challenge_request(f64 now_seconds);
     void send_connect_handshake(f64 now_seconds);
     void handle_oob(std::span<const u8> data, f64 now_seconds);
     void handle_payload(std::span<const u8> payload, f64 now_seconds);
+    void handle_map_chunk_data(u32 chunk_idx, u32 total_bytes, u32 crc32, std::span<const u8> chunk);
+    void pump_map_download_requests(f64 now_seconds);
     void update_bandwidth_stats(f64 now_seconds) noexcept;
 
     ClientConnState state_ = ClientConnState::Disconnected;
     UdpSocket socket_;
     NetAddress server_addr_{};
+    NetAddress relay_addr_{};
+    bool force_relay_tunnel_ = false;
+    bool using_relay_tunnel_ = false;
+    NetAddress stun_reflexive_addr_{};
+    bool has_stun_reflexive_ = false;
     NetChannel channel_;
     std::string player_name_ = "Freeman";
     std::string player_password_;
@@ -153,6 +193,21 @@ private:
     std::string server_map_;
     std::string server_hostname_;
     std::string reject_reason_;
+
+    u32 server_map_crc32_ = 0;
+    u32 server_map_size_ = 0;
+    bool server_allow_download_ = false;
+    std::string server_download_url_;
+
+    // Chunked UDP map transfer state
+    MapTransferStatus map_dl_status_{};
+    std::string map_dl_clean_name_;
+    std::vector<u8> map_dl_buffer_;
+    std::vector<u8> map_dl_chunk_received_;
+    u32 map_dl_total_chunks_ = 0;
+    u32 map_dl_next_req_chunk_ = 0;
+    f64 map_dl_last_req_time_ = 0.0;
+    bool map_dl_ready_to_consume_ = false;
 
     u32 challenge_token_ = 0;
     bool challenge_received_ = false;
@@ -176,6 +231,9 @@ private:
     std::vector<PredictedCmd> pred_ring_;
 
     MatchNetState match_state_{};
+    CsRoundNetState cs_round_state_{};
+    std::optional<NetLoadoutSync> latest_loadout_sync_;
+    std::vector<ServerPickupNetEvent> pickup_events_;
     std::optional<MapChangeEvent> map_change_event_;
     std::vector<ChatMessageEvent> chat_events_;
     std::vector<KillFeedEvent> kill_events_;

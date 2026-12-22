@@ -1235,7 +1235,18 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         }
     }
 
+    if (bsp_bytes.size() <= net::kMaxMapDownloadBytes) {
+        loaded_map_bsp_bytes_.assign(bsp_bytes.begin(), bsp_bytes.end());
+    } else {
+        loaded_map_bsp_bytes_.clear();
+    }
     if (net_server_.is_running()) {
+        net_server_.set_map_binary(loaded_map_bsp_bytes_);
+        net_server_.set_allow_download(console_.get_bool("sv_allowdownload", true));
+        net_server_.set_download_url(console_.get_string("sv_downloadurl", ""));
+        std::vector<Vec3> sites_g;
+        for (const auto& bs : cs_match_.bomb_sites()) sites_g.push_back(bs.center_g);
+        net_server_.set_bombsite_centers(std::move(sites_g));
         net_server_.set_map_info(world_info_.map_name, world_info_.spawn_position, world_info_.spawn_yaw_radians);
         net_server_.set_spawn_points(mp_spawn_points_);
     }

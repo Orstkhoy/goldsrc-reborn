@@ -261,6 +261,8 @@ public:
     bool ensure_sound_loaded(std::string_view clip_path);
     void apply_damage(f32 amount, bool bypass_armor = false);
     [[nodiscard]] world::WeaponId active_net_weapon_id() const noexcept;
+    [[nodiscard]] u8 active_net_weapon_code() const noexcept;
+    [[nodiscard]] std::span<const u8> loaded_map_bsp_bytes() const noexcept { return loaded_map_bsp_bytes_; }
     void apply_cs_damage(f32 amount, f32 armor_penetration, bool headshot = false, i32 hitgroup = 0);
     void respawn_player();
     [[nodiscard]] std::size_t active_projectile_count() const noexcept { return projectiles_.size(); }
@@ -1021,6 +1023,7 @@ private:
     std::mutex asset_mutex_;
     std::unordered_map<std::string, formats::DecodedTexture> registered_wad_textures_;
     std::unordered_map<std::string, std::vector<u8>> registered_assets_;
+    std::vector<u8> loaded_map_bsp_bytes_;
     std::unique_ptr<rhi::Device> device_;
 };
 

@@ -46,6 +46,37 @@ void Engine::register_cs_gameplay_commands() {
             return;
         }
         std::string item = formats::to_lower_ascii(args[1]);
+        const bool is_remote_mp = net_client_.is_connected() && !net_server_.is_running();
+        if (is_remote_mp) {
+            if (item == "vest") {
+                net_client_.send_buy_request(net::BuyActionKind::Kevlar);
+                return;
+            }
+            if (item == "vesthelm") {
+                net_client_.send_buy_request(net::BuyActionKind::AssaultSuit);
+                return;
+            }
+            if (item == "defuser") {
+                net_client_.send_buy_request(net::BuyActionKind::DefuseKit);
+                return;
+            }
+            if (item == "primammo") {
+                net_client_.send_buy_request(net::BuyActionKind::PrimaryAmmo);
+                return;
+            }
+            if (item == "secammo") {
+                net_client_.send_buy_request(net::BuyActionKind::SecondaryAmmo);
+                return;
+            }
+            std::string cls = item;
+            if (cls == "mp5") cls = "weapon_mp5navy";
+            else if (cls == "hegren") cls = "weapon_hegrenade";
+            else if (cls == "flash") cls = "weapon_flashbang";
+            else if (cls == "sgren") cls = "weapon_smokegrenade";
+            else if (cls.rfind("weapon_", 0) != 0) cls = "weapon_" + cls;
+            net_client_.send_buy_request(net::BuyActionKind::WeaponByClassname, cls);
+            return;
+        }
         if (item == "vest") {
             if (hud_suit_ < 100 && mod_arsenal_.money() >= 650) {
                 mod_arsenal_.add_money(-650);
@@ -302,6 +333,7 @@ void Engine::register_cs_gameplay_commands() {
     }, "Join a Counter-Strike team (1=T, 2=CT, 5=Auto, 6=Spectator)");
 
     console_.register_command("drop", [this](const std::vector<std::string>&) {
+        if (net_client_.is_connected() && !net_server_.is_running()) { net_client_.send_buy_request(net::BuyActionKind::DropActive); return; }
         (void)drop_active_weapon();
     }, "Drop the currently equipped weapon");
 

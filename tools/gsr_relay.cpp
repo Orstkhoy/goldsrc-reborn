@@ -1,4 +1,4 @@
-// GoldSrc Reborn — Lightweight Self-Hostable Master Server & STUN/UDP Relay
+// GoldSrc Reborn — Lightweight Self-Hostable Master Server, STUN & Rate-Limited UDP Tunnel Relay
 // Zero external dependencies. Runs on Windows, Linux, and macOS.
 // Usage: gsr_relay [--port 27011]
 
@@ -40,13 +40,17 @@ struct RegisteredServer {
 
 struct IpRateState {
     double window_start = 0.0;
-    gsr::u32 packet_count = 0;
+    gsr::u32 control_packets = 0;
+    gsr::u32 relay_packets = 0;
+    gsr::u32 relay_bytes = 0;
     gsr::u32 legacy_master_count = 0;
 };
 
 constexpr std::size_t kMaxMasterServers = 2048u;
 constexpr std::size_t kMaxRateEntries = 4096u;
-constexpr gsr::u32 kMaxPacketsPerIpPerSec = 60u;
+constexpr gsr::u32 kMaxControlPacketsPerIpPerSec = 60u;
+constexpr gsr::u32 kMaxRelayPacketsPerIpPerSec = 360u;
+constexpr gsr::u32 kMaxRelayBytesPerIpPerSec = 262144u; // 256 KiB/s per IP
 constexpr gsr::u32 kMaxLegacyMasterPerIpPerSec = 2u;
 
 gsr::u64 addr_key(const gsr::net::NetAddress& a) {
@@ -101,7 +105,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::printf("[gsr_relay] Listening on UDP %u (Master Server + STUN / Hole-Punch Relay)\n",
+    std::printf("[gsr_relay] Listening on UDP %u (Master Server + STUN + Hole-Punch + RelayForward)\n",
                 static_cast<unsigned>(port));
     std::fflush(stdout);
 
@@ -137,25 +141,26 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        // Per-IP rate limiting
         auto rate_it = rate_limits.find(src.ipv4_host);
         if (rate_it == rate_limits.end()) {
             if (rate_limits.size() >= kMaxRateEntries) {
                 continue;
             }
-            rate_it = rate_limits.emplace(src.ipv4_host, IpRateState{t, 0u, 0u}).first;
+            rate_it = rate_limits.emplace(src.ipv4_host, IpRateState{t, 0u, 0u, 0u, 0u}).first;
         }
         if (t - rate_it->second.window_start >= 1.0) {
             rate_it->second.window_start = t;
-            rate_it->second.packet_count = 0u;
+            rate_it->second.control_packets = 0u;
+            rate_it->second.relay_packets = 0u;
+            rate_it->second.relay_bytes = 0u;
             rate_it->second.legacy_master_count = 0u;
-        }
-        if (++rate_it->second.packet_count > kMaxPacketsPerIpPerSec) {
-            continue;
         }
 
         // Classic Valve/GoldSrc Master Server query ('1' 0x31)
         if (n >= 4u && buf[0] == 0x31u) {
+            if (++rate_it->second.control_packets > kMaxControlPacketsPerIpPerSec) {
+                continue;
+            }
             if (!is_valid_legacy_master_query(std::span<const gsr::u8>(buf.data(), n))) {
                 continue;
             }
@@ -195,7 +200,47 @@ int main(int argc, char** argv) {
         const gsr::u8 type = r.read_u8();
         if (!r.ok() || magic != gsr::net::kGsrRelayMagic) continue;
 
-        switch (static_cast<gsr::net::RelayMsgType>(type)) {
+        const auto msg_type = static_cast<gsr::net::RelayMsgType>(type);
+        if (msg_type == gsr::net::RelayMsgType::RelayForward) {
+            if (++rate_it->second.relay_packets > kMaxRelayPacketsPerIpPerSec) {
+                continue;
+            }
+            const gsr::u32 dst_ip = r.read_u32();
+            const gsr::u16 dst_port = r.read_u16();
+            const gsr::u16 inner_len = r.read_u16();
+            if (!r.ok() || dst_ip == 0u || dst_port == 0u || inner_len == 0u || inner_len > 1350u) {
+                continue;
+            }
+            const auto inner = r.read_bytes(inner_len);
+            if (!r.ok() || (rate_it->second.relay_bytes + inner_len) > kMaxRelayBytesPerIpPerSec) {
+                continue;
+            }
+            const gsr::net::NetAddress dst{dst_ip, dst_port};
+            // Security invariant: only forward traffic to or from an actively registered game server
+            // so gsr_relay can never be abused as an open internet UDP proxy/amplifier.
+            const bool src_is_host = (master_servers.find(addr_key(src)) != master_servers.end());
+            const bool dst_is_host = (master_servers.find(addr_key(dst)) != master_servers.end());
+            if (!src_is_host && !dst_is_host) {
+                continue;
+            }
+            rate_it->second.relay_bytes += inner_len;
+
+            gsr::net::BitWriter fwd(inner_len + 16u);
+            fwd.write_u32(gsr::net::kGsrRelayMagic);
+            fwd.write_u8(static_cast<gsr::u8>(gsr::net::RelayMsgType::RelayForward));
+            fwd.write_u32(src.ipv4_host);
+            fwd.write_u16(src.port);
+            fwd.write_u16(inner_len);
+            fwd.write_bytes(inner);
+            (void)sock.send_to(dst, fwd.span());
+            continue;
+        }
+
+        if (++rate_it->second.control_packets > kMaxControlPacketsPerIpPerSec) {
+            continue;
+        }
+
+        switch (msg_type) {
             case gsr::net::RelayMsgType::MasterHeartbeat: {
                 const gsr::u16 srv_port = r.read_u16();
                 const std::string gdir = r.read_string();

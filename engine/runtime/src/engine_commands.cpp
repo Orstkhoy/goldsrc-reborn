@@ -55,6 +55,11 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("r_backend", "auto", "Preferred graphics API on next launch (auto|dx12|vulkan|metal)", FCVAR_ARCHIVE);
     console_.register_cvar("sv_lan", "1", "LAN-only server mode (1 = LAN only, 0 = register with master server)", FCVAR_SERVER);
     console_.register_cvar("sv_master", "127.0.0.1:27011", "Master server address (host:port) for Internet server browser & heartbeats", FCVAR_ARCHIVE);
+    console_.register_cvar("sv_allowdownload", "1", "Allow clients to download custom .bsp maps over UDP (0/1)", FCVAR_SERVER | FCVAR_ARCHIVE);
+    console_.register_cvar("sv_downloadurl", "", "Optional HTTP FastDL base URL serving /maps/<map>.bsp", FCVAR_SERVER | FCVAR_ARCHIVE);
+    console_.register_cvar("cl_allowdownload", "1", "Automatically download missing server .bsp maps via FastDL or UDP (0/1)", FCVAR_ARCHIVE);
+    console_.register_cvar("cl_relay_addr", "", "Optional STUN/UDP relay address (host:port) for symmetric-NAT traversal", FCVAR_ARCHIVE);
+    console_.register_cvar("cl_use_relay", "0", "Force UDP tunnel via cl_relay_addr / sv_master when behind symmetric NAT (0/1)", FCVAR_ARCHIVE);
     console_.register_cvar("sv_relay", "", "Optional gsr_relay address (host:port) for online Friends presence & invites", FCVAR_ARCHIVE);
     console_.register_cvar("r_fullscreen", "0", "Desktop fullscreen mode (0 = Windowed, 1 = Borderless Fullscreen)", FCVAR_ARCHIVE);
     console_.register_cvar_bounded("r_width", "1280", 320.0f, 7680.0f, "Desktop window width in pixels", FCVAR_ARCHIVE);

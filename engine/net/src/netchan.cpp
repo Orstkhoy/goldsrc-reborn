@@ -29,6 +29,32 @@ i32 seq31_diff(u32 a, u32 b) noexcept {
 
 } // namespace
 
+bool send_via_optional_relay(
+    const UdpSocket& sock,
+    const NetAddress& target,
+    const NetAddress& relay_addr,
+    bool use_relay,
+    std::span<const u8> payload
+) {
+    if (!sock.is_open() || !target.valid() || payload.empty()) {
+        return false;
+    }
+    if (!use_relay || !relay_addr.valid()) {
+        return sock.send_to(target, payload);
+    }
+    if (payload.size() > 1350u) {
+        return false;
+    }
+    BitWriter env(payload.size() + 16u);
+    env.write_u32(kGsrRelayMagic);
+    env.write_u8(static_cast<u8>(RelayMsgType::RelayForward));
+    env.write_u32(target.ipv4_host);
+    env.write_u16(target.port);
+    env.write_u16(static_cast<u16>(payload.size()));
+    env.write_bytes(payload);
+    return sock.send_to(relay_addr, env.span());
+}
+
 void NetChannel::reset(NetAddress remote, f64 now_seconds) {
     remote_ = remote;
     out_seq_ = 1;
@@ -66,7 +92,6 @@ void NetChannel::queue_reliable(std::span<const u8> message_bytes) {
 
 void NetChannel::queue_unreliable(std::span<const u8> message_bytes) {
     if (message_bytes.empty()) return;
-    // Keep unreliable buffer bounded to a reasonable size
     if (unreliable_buf_.size() + message_bytes.size() <= kMaxFragmentPayload * 6u) {
         unreliable_buf_.insert(unreliable_buf_.end(), message_bytes.begin(), message_bytes.end());
     }
@@ -77,7 +102,6 @@ void NetChannel::transmit(const UdpSocket& sock, f64 now_seconds) {
         return;
     }
 
-    // Promote next reliable batch if no batch is currently in-flight
     if (inflight_reliable_.empty() && !pending_reliable_.empty()) {
         while (!pending_reliable_.empty() && pending_reliable_.front().size() > kMaxReliableBatchBytes) {
             pending_reliable_.pop_front();
@@ -90,7 +114,7 @@ void NetChannel::transmit(const UdpSocket& sock, f64 now_seconds) {
                 inflight_reliable_.insert(inflight_reliable_.end(), msg.begin(), msg.end());
                 pending_reliable_.pop_front();
             }
-            reliable_send_time_ = 0.0; // Send immediately
+            reliable_send_time_ = 0.0;
         }
     }
 
@@ -103,7 +127,6 @@ void NetChannel::transmit(const UdpSocket& sock, f64 now_seconds) {
     }
     needs_ack_ = false;
 
-    // Assemble logical payload: [u32 reliable_seq][u16 rel_len][rel_bytes...][unreliable_bytes...]
     BitWriter logical(inflight_reliable_.size() + unreliable_buf_.size() + 16u);
     const bool carry_reliable = need_resend_reliable;
     if (carry_reliable) {
@@ -139,7 +162,7 @@ void NetChannel::transmit(const UdpSocket& sock, f64 now_seconds) {
         pkt.write_u8(total_frags);
         pkt.write_bytes(payload.subspan(offset, chunk_len));
 
-        if (sock.send_to(remote_, pkt.span())) {
+        if (send_via_optional_relay(sock, remote_, relay_addr_, use_relay_, pkt.span())) {
             ++stats_.packets_sent;
             stats_.bytes_sent += pkt.size();
         }
@@ -172,7 +195,6 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
         return false;
     }
 
-    // Reject wildly out-of-window spoofed seq or impossible remote_rel_ack > reliable_seq_
     const i32 seq_delta = seq31_diff(seq, in_seq_);
     if (seq_delta > kMaxSeqWindow) {
         return false;
@@ -182,12 +204,10 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
     }
 
     if (total_frags == 1u) {
-        // Drop stale or duplicate single-fragment packets
         if (seq_delta <= 0) {
             return false;
         }
     } else {
-        // Prevent post-completion replay of duplicate fragments with seq == in_seq_
         if (has_reasm_completed_ && seq == reasm_completed_seq_) {
             return false;
         }
@@ -210,7 +230,7 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
         if (reasm_total_ == 0u || seq != reasm_seq_) {
             if (reasm_total_ > 0u && seq31_diff(seq, reasm_seq_) <= 0 &&
                 (now_seconds - reasm_start_time_) <= 1.0) {
-                return false; // Ignore older/interleaved fragment while active reassembly is in flight
+                return false;
             }
             reasm_seq_ = seq;
             reasm_total_ = total_frags;
@@ -228,7 +248,7 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
             reasm_pkt_bytes_ += datagram.size();
         }
         if (reasm_received_ < reasm_total_) {
-            return false; // Waiting for remaining fragments; do not update in_seq_ or stats yet
+            return false;
         }
         for (const auto& part : reasm_parts_) {
             assembled.insert(assembled.end(), part.begin(), part.end());
@@ -245,7 +265,6 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
         reasm_pkt_bytes_ = 0;
     }
 
-    // Extract reliable section (requiring strict in-order rel_seq == in_reliable_seq_ + 1) + unreliable section
     BitReader ar(assembled);
     if (has_reliable) {
         const u32 rel_seq = ar.read_u32();
@@ -259,10 +278,8 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
             needs_ack_ = true;
             out_payload.insert(out_payload.end(), rel_bytes.begin(), rel_bytes.end());
         } else if (seq_gt(rel_seq, in_reliable_seq_)) {
-            // Out-of-order future reliable batch: drop without advancing in_seq_ or in_reliable_seq_
             return false;
         } else {
-            // Duplicate retransmission (rel_seq <= in_reliable_seq_): schedule ACK so sender stops resending
             needs_ack_ = true;
         }
     }
@@ -273,7 +290,6 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
     stats_.packets_received += completed_pkt_count;
     stats_.bytes_received += completed_pkt_bytes;
 
-    // Update RTT estimate from ACKed sequence using 31-bit wraparound-safe comparison
     const u32 remote_ack_masked = remote_ack & kSeqMask;
     if (seq31_diff(remote_ack_masked, last_remote_ack_) > 0 &&
         seq31_diff(remote_ack_masked, (out_seq_ - 1u) & kSeqMask) <= 0) {
@@ -289,13 +305,11 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
         }
     }
 
-    // Clear in-flight reliable batch once remote acknowledges our reliable_seq_
     if (!inflight_reliable_.empty() && seq_ge(remote_rel_ack, reliable_seq_)) {
         last_acked_reliable_seq_ = remote_rel_ack;
         inflight_reliable_.clear();
     }
 
-    // Update incoming ACK bitmask after full reassembly
     if (seq_delta > 0) {
         const u32 delta = static_cast<u32>(seq_delta);
         if (delta > 1u && delta < 1000u) {
