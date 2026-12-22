@@ -242,7 +242,7 @@ bool is_allowed_http_url(std::string_view url) noexcept {
 bool is_safe_cli_connect(std::string_view s) noexcept {
     if (s.empty() || s.size() > 128u) return false;
     for (unsigned char c : s) {
-        if (!std::isalnum(c) && c != '.' && c != ':' && c != '-' && c != '_') {
+        if (!std::isalnum(c) && c != '.' && c != ':' && c != '-' && c != '_' && c != '/') {
             return false;
         }
     }
@@ -519,34 +519,12 @@ void DesktopMenuController::sync_to_engine(gsr::runtime::Engine& engine) {
         }
         ls.selected_game = launcher_selected_game;
 
-        const auto& ident = engine.friends().identity();
-        ls.local_account_id = ident.account_id;
-        ls.local_display_name = ident.display_name;
-        ls.relay_connected = engine.friends().is_relay_connected();
-        ls.add_friend_input_active = launcher_add_friend_active;
+        ls.local_display_name = engine.console().get_string("name", "Player");
+        ls.mp_status_summary = engine.multiplayer_status_summary();
+        ls.active_room_code = engine.is_hosting_server() ? engine.active_invite_code() : std::string{};
+        ls.join_code_input_active = launcher_join_code_active;
         ls.edit_name_input_active = launcher_edit_name_active;
-        ls.add_friend_input = launcher_add_friend_input;
-        for (const auto& req : engine.friends().incoming_requests()) {
-            ls.incoming_requests.push_back({req.from_account_id, req.from_name});
-        }
-        for (const auto& fr : engine.friends().friends()) {
-            gsr::ui::LauncherFriendEntry e{};
-            e.account_id = fr.account_id;
-            e.display_name = fr.display_name;
-            e.current_map = fr.current_map;
-            e.join_address = fr.join_address;
-            e.presence = static_cast<gsr::u8>(fr.presence);
-            if (fr.presence == gsr::net::FriendPresence::InMatch || fr.presence == gsr::net::FriendPresence::InCoop) {
-                e.status_text = fr.current_map.empty() ? "IN GAME" : ("IN GAME  |  " + fr.current_map);
-            } else if (fr.presence == gsr::net::FriendPresence::Online) {
-                e.status_text = "ONLINE";
-            } else if (fr.presence == gsr::net::FriendPresence::InMenu) {
-                e.status_text = "IN MENU";
-            } else {
-                e.status_text = "OFFLINE";
-            }
-            ls.friends.push_back(std::move(e));
-        }
+        ls.join_code_input = launcher_join_code_input;
 
         const std::string want_be = engine.console().get_string("r_backend", "auto");
         std::string be_val = engine.active_backend_display_name();
@@ -614,8 +592,8 @@ void DesktopMenuController::sync_to_engine(gsr::runtime::Engine& engine) {
             m.items.push_back("Change Game / Folder");
             m.commands.push_back("OpenChangeGameDialog");
         }
-        m.items.push_back("Friends");
-        m.commands.push_back("OpenFriendsDialog");
+        m.items.push_back("Join Room Code");
+        m.commands.push_back("OpenJoinRoomCodeDialog");
         if (m.in_game) {
             m.items.push_back("Report a Bug (F10)");
             m.commands.push_back("CaptureBugReport");

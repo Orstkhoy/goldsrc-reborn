@@ -516,7 +516,8 @@ struct ServerBrowserLayout {
     f32 ui_s = 1.0f;
     Rect win{};
     Rect close_btn{};
-    Rect tabs[5]{};
+    Rect tabs[4]{};
+    Rect btn_copy_code{};
     Rect body{};
     Rect col_hdr[6]{};
     Rect table_area{};
@@ -535,6 +536,7 @@ struct ServerBrowserLayout {
     Rect btn_quick_refresh{};
     Rect btn_add_server{};
     Rect btn_favorite{};
+    Rect btn_join_code{};
     Rect btn_connect{};
 
     // Popup modal
@@ -558,12 +560,13 @@ ServerBrowserLayout compute_server_browser_layout(f32 screen_w, f32 screen_h) no
 
     const f32 tab_y = L.win.y + 38.0f * s;
     const f32 tab_h = 26.0f * s;
-    static constexpr f32 kTabWidths[5] = {88.0f, 94.0f, 84.0f, 64.0f, 84.0f};
+    static constexpr f32 kTabWidths[4] = {88.0f, 94.0f, 84.0f, 68.0f};
     f32 tx = L.win.x + 14.0f * s;
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 4; ++i) {
         L.tabs[i] = {tx, tab_y, kTabWidths[i] * s, tab_h};
         tx += L.tabs[i].w + 2.0f * s;
     }
+    L.btn_copy_code = {L.win.x + L.win.w - 14.0f * s - 156.0f * s, tab_y, 156.0f * s, tab_h - 2.0f * s};
 
     L.body = {L.win.x + 14.0f * s, tab_y + tab_h, L.win.w - 28.0f * s, L.win.h - 122.0f * s};
 
@@ -594,10 +597,11 @@ ServerBrowserLayout compute_server_browser_layout(f32 screen_w, f32 screen_h) no
 
     const f32 by = L.win.y + L.win.h - 40.0f * s;
     const f32 bh = 28.0f * s;
-    L.btn_refresh_all   = {L.win.x + 14.0f * s, by, 108.0f * s, bh};
-    L.btn_quick_refresh = {L.btn_refresh_all.x + 114.0f * s, by, 118.0f * s, bh};
-    L.btn_add_server    = {L.btn_quick_refresh.x + 124.0f * s, by, 104.0f * s, bh};
-    L.btn_favorite      = {L.btn_add_server.x + 110.0f * s, by, 96.0f * s, bh};
+    L.btn_refresh_all   = {L.win.x + 14.0f * s, by, 104.0f * s, bh};
+    L.btn_quick_refresh = {L.btn_refresh_all.x + 110.0f * s, by, 114.0f * s, bh};
+    L.btn_add_server    = {L.btn_quick_refresh.x + 120.0f * s, by, 102.0f * s, bh};
+    L.btn_favorite      = {L.btn_add_server.x + 108.0f * s, by, 92.0f * s, bh};
+    L.btn_join_code     = {L.btn_favorite.x + 98.0f * s, by, 116.0f * s, bh};
     L.btn_connect       = {L.win.x + L.win.w - 14.0f * s - 108.0f * s, by, 108.0f * s, bh};
 
     L.popup.w = 380.0f * s;
@@ -625,10 +629,13 @@ void draw_server_browser_dialog(HudRenderer& hud, const ServerBrowserDialogState
     draw_close_x(hud, L.close_btn, s);
 
     hud.draw_vgui_panel(L.body.x, L.body.y, L.body.w, L.body.h, false);
-    static constexpr const char* kTabNames[5] = {"Internet", "Favorites", "History", "LAN", "Friends"};
-    for (int i = 0; i < 5; ++i) {
+    static constexpr const char* kTabNames[4] = {"Internet", "Favorites", "History", "LAN"};
+    for (int i = 0; i < 4; ++i) {
         draw_vgui_tab(hud, L.tabs[i], s, kTabNames[i], state.active_tab == i);
     }
+    const std::string copy_lbl = state.active_room_code.empty() ? "Copy Room Code" : "Copy Active Code";
+    hud.draw_vgui_button(L.btn_copy_code.x, L.btn_copy_code.y, L.btn_copy_code.w, L.btn_copy_code.h,
+                         s, copy_lbl, !state.active_room_code.empty());
 
     // Column headers
     static constexpr const char* kColNames[6] = {"PW", "Servers", "Game", "Players", "Map", "Latency"};
@@ -661,8 +668,7 @@ void draw_server_browser_dialog(HudRenderer& hud, const ServerBrowserDialogState
                 a[i].max_players != b[i].max_players || a[i].bot_count != b[i].bot_count ||
                 a[i].ping_ms != b[i].ping_ms || a[i].password_protected != b[i].password_protected ||
                 a[i].is_favorite != b[i].is_favorite || a[i].map_name != b[i].map_name ||
-                a[i].hostname != b[i].hostname || a[i].game_dir != b[i].game_dir ||
-                a[i].friend_name != b[i].friend_name) {
+                a[i].hostname != b[i].hostname || a[i].game_dir != b[i].game_dir) {
                 return false;
             }
         }
@@ -698,9 +704,7 @@ void draw_server_browser_dialog(HudRenderer& hud, const ServerBrowserDialogState
                 ? "No Internet servers found. Configure sv_master or host gsr_relay."
                 : (state.active_tab == 3
                     ? "There are no servers running on your local network."
-                    : (state.active_tab == 4
-                        ? "None of your friends are currently playing on a server."
-                        : "No servers in this list. Click 'Add Server' to add one by IP:Port.")));
+                    : "No servers in this list. Click 'Add Server' or 'Join by Code' below."));
         hud.draw_text(L.table_area.x + 14.0f * s, L.table_area.y + 18.0f * s, 0.78f * s,
                       empty_msg, sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
     } else {
@@ -727,7 +731,6 @@ void draw_server_browser_dialog(HudRenderer& hud, const ServerBrowserDialogState
                 hud.draw_text(L.col_hdr[0].x + 8.0f * s, ty, ts, "LOCK", 0.95f, 0.75f, 0.25f, 1.0f);
             }
             std::string name_col = row.hostname.empty() ? row.address : row.hostname;
-            if (!row.friend_name.empty()) name_col = "[" + row.friend_name + "] " + name_col;
             hud.draw_text(L.col_hdr[1].x + 6.0f * s, ty, ts, truncate_str(name_col, 34), tc.r, tc.g, tc.b, 1.0f);
             hud.draw_text(L.col_hdr[2].x + 6.0f * s, ty, ts, truncate_str(row.game_dir, 10), tc.r, tc.g, tc.b, 1.0f);
 
@@ -769,25 +772,32 @@ void draw_server_browser_dialog(HudRenderer& hud, const ServerBrowserDialogState
     hud.draw_vgui_button(L.btn_quick_refresh.x, L.btn_quick_refresh.y, L.btn_quick_refresh.w, L.btn_quick_refresh.h, s, "Quick Refresh", false);
     hud.draw_vgui_button(L.btn_add_server.x, L.btn_add_server.y, L.btn_add_server.w, L.btn_add_server.h, s, "Add Server", false);
     hud.draw_vgui_button(L.btn_favorite.x, L.btn_favorite.y, L.btn_favorite.w, L.btn_favorite.h, s, "Favorite", false);
+    hud.draw_vgui_button(L.btn_join_code.x, L.btn_join_code.y, L.btn_join_code.w, L.btn_join_code.h, s, "Join by Code", false);
     hud.draw_vgui_button(L.btn_connect.x, L.btn_connect.y, L.btn_connect.w, L.btn_connect.h, s, "Connect", true);
 
-    // Optional modal popups (Add Server by IP or Enter Password)
-    if (state.add_ip_popup_open || state.password_popup_open) {
+    // Optional modal popups (Add Server by IP, Join by Room Code, or Enter Password)
+    if (state.add_ip_popup_open || state.join_code_popup_open || state.password_popup_open) {
         hud.draw_rect(0.0f, 0.0f, hud.screen_width(), hud.screen_height(), 0.0f, 0.0f, 0.0f, 0.35f);
-        const std::string title = state.add_ip_popup_open ? "Add Server by IP" : "Server Password Required";
-        const std::string prompt = state.add_ip_popup_open
-            ? "Enter IP:Port (e.g. 192.168.1.50:27015):"
-            : ("Password for " + state.pending_connect_address + ":");
+        const std::string title = state.join_code_popup_open
+            ? "Join by Room Code"
+            : (state.add_ip_popup_open ? "Add Server by IP" : "Server Password Required");
+        const std::string prompt = state.join_code_popup_open
+            ? "Enter Room Code (GSR-XXXX-XXXX-XXXXX) or IP:Port:"
+            : (state.add_ip_popup_open
+                ? "Enter IP:Port (e.g. 192.168.1.50:27015):"
+                : ("Password for " + state.pending_connect_address + ":"));
         hud.draw_vgui_window(L.popup.x, L.popup.y, L.popup.w, L.popup.h, s, title);
         hud.draw_text(L.popup.x + 16.0f * s, L.popup.y + 40.0f * s, 0.72f * s, prompt,
                       sc.text_bright.r, sc.text_bright.g, sc.text_bright.b, 1.0f);
-        if (state.add_ip_popup_open) {
+        if (state.join_code_popup_open) {
+            draw_vgui_textbox(hud, L.popup_input, s, state.join_code_input, true, false);
+        } else if (state.add_ip_popup_open) {
             draw_vgui_textbox(hud, L.popup_input, s, state.add_ip_input, true, false);
         } else {
             draw_vgui_textbox(hud, L.popup_input, s, state.password_input, true, true);
         }
-        hud.draw_vgui_button(L.popup_ok.x, L.popup_ok.y, L.popup_ok.w, L.popup_ok.h, s,
-                             state.add_ip_popup_open ? "Add" : "Connect", true);
+        const char* ok_lbl = state.join_code_popup_open ? "Join" : (state.add_ip_popup_open ? "Add" : "Connect");
+        hud.draw_vgui_button(L.popup_ok.x, L.popup_ok.y, L.popup_ok.w, L.popup_ok.h, s, ok_lbl, true);
         hud.draw_vgui_button(L.popup_cancel.x, L.popup_cancel.y, L.popup_cancel.w, L.popup_cancel.h, s, "Cancel", false);
     }
 }
@@ -797,7 +807,7 @@ ServerBrowserHit hit_test_server_browser_dialog(
     if (!state.visible) return {};
     const auto L = compute_server_browser_layout(screen_w, screen_h);
 
-    if (state.add_ip_popup_open || state.password_popup_open) {
+    if (state.add_ip_popup_open || state.join_code_popup_open || state.password_popup_open) {
         if (L.popup_ok.contains(mx, my)) return {ServerBrowserHitKind::PopupOkButton};
         if (L.popup_cancel.contains(mx, my)) return {ServerBrowserHitKind::PopupCancelButton};
         if (L.popup_input.contains(mx, my)) return {ServerBrowserHitKind::PopupInputField};
@@ -805,7 +815,8 @@ ServerBrowserHit hit_test_server_browser_dialog(
     }
 
     if (L.close_btn.contains(mx, my)) return {ServerBrowserHitKind::CloseButton};
-    for (int i = 0; i < 5; ++i) {
+    if (L.btn_copy_code.contains(mx, my)) return {ServerBrowserHitKind::CopyRoomCodeButton};
+    for (int i = 0; i < 4; ++i) {
         if (L.tabs[i].contains(mx, my)) {
             return {static_cast<ServerBrowserHitKind>(static_cast<u8>(ServerBrowserHitKind::TabInternet) + i)};
         }
@@ -846,281 +857,9 @@ ServerBrowserHit hit_test_server_browser_dialog(
     if (L.btn_quick_refresh.contains(mx, my)) return {ServerBrowserHitKind::QuickRefreshButton};
     if (L.btn_add_server.contains(mx, my)) return {ServerBrowserHitKind::AddServerButton};
     if (L.btn_favorite.contains(mx, my)) return {ServerBrowserHitKind::ToggleFavoriteButton};
+    if (L.btn_join_code.contains(mx, my)) return {ServerBrowserHitKind::JoinByCodeButton};
     if (L.btn_connect.contains(mx, my)) return {ServerBrowserHitKind::ConnectButton};
     return {};
-}
-
-// =============================================================================
-// 3. Friends, Presence & Invite VGUI2 Dialog + Live Invite Toast
-// =============================================================================
-
-namespace {
-
-struct FriendsLayout {
-    f32 ui_s = 1.0f;
-    Rect win{};
-    Rect close_btn{};
-    Rect copy_code_btn{};
-    Rect tabs[3]{};
-    Rect body{};
-    Rect list_area{};
-    f32 row_h = 30.0f;
-
-    // Friends tab actions
-    Rect add_field{};
-    Rect add_btn{};
-    Rect btn_invite{};
-    Rect btn_join{};
-    Rect btn_remove{};
-
-    // Join code tab
-    Rect code_field{};
-    Rect code_join_btn{};
-};
-
-FriendsLayout compute_friends_layout(f32 screen_w, f32 screen_h) noexcept {
-    FriendsLayout L{};
-    L.ui_s = compute_ui_scale(screen_w, screen_h);
-    const f32 s = L.ui_s;
-
-    L.win.w = std::min(screen_w - 40.0f, 560.0f * s);
-    L.win.h = std::min(screen_h - 40.0f, 470.0f * s);
-    L.win.x = (screen_w - L.win.w) * 0.5f;
-    L.win.y = (screen_h - L.win.h) * 0.5f;
-
-    L.close_btn = {L.win.x + L.win.w - 28.0f * s, L.win.y + 5.0f * s, 22.0f * s, 22.0f * s};
-    L.copy_code_btn = {L.win.x + L.win.w - 160.0f * s, L.win.y + 38.0f * s, 146.0f * s, 24.0f * s};
-
-    const f32 tab_y = L.win.y + 72.0f * s;
-    const f32 tab_h = 26.0f * s;
-    L.tabs[0] = {L.win.x + 14.0f * s, tab_y, 92.0f * s, tab_h};
-    L.tabs[1] = {L.tabs[0].x + L.tabs[0].w + 2.0f * s, tab_y, 118.0f * s, tab_h};
-    L.tabs[2] = {L.tabs[1].x + L.tabs[1].w + 2.0f * s, tab_y, 110.0f * s, tab_h};
-
-    L.body = {L.win.x + 14.0f * s, tab_y + tab_h, L.win.w - 28.0f * s, L.win.h - 114.0f * s};
-    L.list_area = {L.body.x + 10.0f * s, L.body.y + 10.0f * s, L.body.w - 20.0f * s, L.body.h - 92.0f * s};
-    L.row_h = 30.0f * s;
-
-    const f32 add_y = L.list_area.y + L.list_area.h + 10.0f * s;
-    L.add_field = {L.list_area.x, add_y, L.list_area.w - 112.0f * s, 26.0f * s};
-    L.add_btn   = {L.add_field.x + L.add_field.w + 8.0f * s, add_y, 104.0f * s, 26.0f * s};
-
-    const f32 act_y = add_y + 34.0f * s;
-    L.btn_invite = {L.list_area.x, act_y, 118.0f * s, 26.0f * s};
-    L.btn_join   = {L.btn_invite.x + 126.0f * s, act_y, 118.0f * s, 26.0f * s};
-    L.btn_remove = {L.list_area.x + L.list_area.w - 94.0f * s, act_y, 94.0f * s, 26.0f * s};
-
-    L.code_field    = {L.body.x + 16.0f * s, L.body.y + 68.0f * s, L.body.w - 32.0f * s, 28.0f * s};
-    L.code_join_btn = {L.body.x + 16.0f * s, L.body.y + 108.0f * s, 148.0f * s, 28.0f * s};
-
-    return L;
-}
-
-const char* presence_label(net::FriendPresence p) noexcept {
-    switch (p) {
-        case net::FriendPresence::Offline: return "Offline";
-        case net::FriendPresence::Online:  return "Online";
-        case net::FriendPresence::InMenu:  return "In Menu";
-        case net::FriendPresence::InMatch: return "In Match";
-        case net::FriendPresence::InCoop:  return "In Co-op";
-    }
-    return "Offline";
-}
-
-} // namespace
-
-void draw_friends_dialog(HudRenderer& hud, const FriendsDialogState& state) {
-    if (!state.visible) return;
-    const auto L = compute_friends_layout(hud.screen_width(), hud.screen_height());
-    const f32 s = L.ui_s;
-    const auto& sc = hud.vgui_scheme();
-
-    hud.draw_rect(0.0f, 0.0f, hud.screen_width(), hud.screen_height(), 0.0f, 0.0f, 0.0f, 0.45f);
-    hud.draw_vgui_window(L.win.x, L.win.y, L.win.w, L.win.h, s, "Friends");
-    draw_close_x(hud, L.close_btn, s);
-
-    // Local identity header bar
-    hud.draw_text(L.win.x + 16.0f * s, L.win.y + 42.0f * s, 0.78f * s,
-                  "You: " + state.local_handle, sc.accent.r, sc.accent.g, sc.accent.b, 1.0f);
-    hud.draw_text(L.win.x + 225.0f * s, L.win.y + 43.0f * s, 0.68f * s,
-                  state.relay_connected ? "[RELAY ONLINE]" : "[LAN / DIRECT]",
-                  state.relay_connected ? 0.35f : 0.78f,
-                  state.relay_connected ? 0.92f : 0.78f,
-                  state.relay_connected ? 0.42f : 0.72f, 1.0f);
-    if (!state.active_invite_code.empty()) {
-        hud.draw_vgui_button(L.copy_code_btn.x, L.copy_code_btn.y, L.copy_code_btn.w, L.copy_code_btn.h,
-                             s, "Copy Invite Code", true);
-    }
-
-    hud.draw_vgui_panel(L.body.x, L.body.y, L.body.w, L.body.h, false);
-    const std::string req_tab = "Requests (" + std::to_string(state.incoming_requests.size()) + ")";
-    draw_vgui_tab(hud, L.tabs[0], s, "Friends", state.active_tab == 0);
-    draw_vgui_tab(hud, L.tabs[1], s, req_tab, state.active_tab == 1);
-    draw_vgui_tab(hud, L.tabs[2], s, "Join Code", state.active_tab == 2);
-
-    if (state.active_tab == 0) {
-        hud.draw_vgui_panel(L.list_area.x, L.list_area.y, L.list_area.w, L.list_area.h, true);
-        if (state.friends.empty()) {
-            hud.draw_text(L.list_area.x + 12.0f * s, L.list_area.y + 14.0f * s, 0.74f * s,
-                          "No friends yet. Add a friend by handle (e.g. Player#1234) below.",
-                          sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
-        } else {
-            const int max_rows = std::max(1, static_cast<int>(L.list_area.h / L.row_h));
-            for (int i = 0; i < std::min<int>(static_cast<int>(state.friends.size()), max_rows); ++i) {
-                const auto& fr = state.friends[static_cast<std::size_t>(i)];
-                const f32 ry = L.list_area.y + 2.0f + static_cast<f32>(i) * L.row_h;
-                const bool sel = (i == state.selected_index);
-                if (sel) {
-                    hud.draw_rect(L.list_area.x + 2.0f, ry, L.list_area.w - 4.0f, L.row_h - 2.0f,
-                                  sc.button_hover.r, sc.button_hover.g, sc.button_hover.b, 0.92f);
-                }
-                // Presence dot
-                f32 dr = 0.50f, dg = 0.50f, db = 0.50f;
-                if (fr.presence == net::FriendPresence::InMatch || fr.presence == net::FriendPresence::InCoop) {
-                    dr = 0.30f; dg = 0.92f; db = 0.40f;
-                } else if (fr.presence != net::FriendPresence::Offline) {
-                    dr = 0.96f; dg = 0.80f; db = 0.24f;
-                }
-                hud.draw_rect(L.list_area.x + 10.0f * s, ry + 10.0f * s, 8.0f * s, 8.0f * s, dr, dg, db, 1.0f);
-                hud.draw_text(L.list_area.x + 26.0f * s, ry + 7.0f * s, 0.76f * s,
-                              truncate_str(fr.account_id, 24), sc.text_bright.r, sc.text_bright.g, sc.text_bright.b, 1.0f);
-                std::string st = presence_label(fr.presence);
-                if (!fr.current_map.empty()) st += " - " + fr.current_map;
-                hud.draw_text(L.list_area.x + 240.0f * s, ry + 7.0f * s, 0.72f * s,
-                              truncate_str(st, 28), dr, dg, db, 1.0f);
-            }
-        }
-        draw_vgui_textbox(hud, L.add_field, s, state.add_friend_input.empty() && state.focused_field != 1
-                                                   ? "Enter Name#1234..."
-                                                   : state.add_friend_input,
-                          state.focused_field == 1, false);
-        hud.draw_vgui_button(L.add_btn.x, L.add_btn.y, L.add_btn.w, L.add_btn.h, s, "Add Friend", false);
-        hud.draw_vgui_button(L.btn_invite.x, L.btn_invite.y, L.btn_invite.w, L.btn_invite.h, s, "Invite to Game", true);
-        hud.draw_vgui_button(L.btn_join.x, L.btn_join.y, L.btn_join.w, L.btn_join.h, s, "Join Game", false);
-        hud.draw_vgui_button(L.btn_remove.x, L.btn_remove.y, L.btn_remove.w, L.btn_remove.h, s, "Remove", false);
-    } else if (state.active_tab == 1) {
-        hud.draw_vgui_panel(L.list_area.x, L.list_area.y, L.list_area.w, L.list_area.h, true);
-        if (state.incoming_requests.empty()) {
-            hud.draw_text(L.list_area.x + 12.0f * s, L.list_area.y + 14.0f * s, 0.74f * s,
-                          "No pending friend requests.", sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
-        } else {
-            for (int i = 0; i < std::min<int>(static_cast<int>(state.incoming_requests.size()), 7); ++i) {
-                const auto& req = state.incoming_requests[static_cast<std::size_t>(i)];
-                const f32 ry = L.list_area.y + 4.0f + static_cast<f32>(i) * (L.row_h + 4.0f);
-                hud.draw_text(L.list_area.x + 10.0f * s, ry + 6.0f * s, 0.76f * s,
-                              req.from_account_id, sc.text_bright.r, sc.text_bright.g, sc.text_bright.b, 1.0f);
-                hud.draw_vgui_button(L.list_area.x + L.list_area.w - 178.0f * s, ry + 2.0f, 82.0f * s, 24.0f * s, s, "Accept", true);
-                hud.draw_vgui_button(L.list_area.x + L.list_area.w - 88.0f * s, ry + 2.0f, 82.0f * s, 24.0f * s, s, "Decline", false);
-            }
-        }
-    } else {
-        hud.draw_text(L.body.x + 16.0f * s, L.body.y + 22.0f * s, 0.78f * s,
-                      "Join a Friend's Lobby via Invite Code", sc.accent.r, sc.accent.g, sc.accent.b, 1.0f);
-        hud.draw_text(L.body.x + 16.0f * s, L.body.y + 44.0f * s, 0.70f * s,
-                      "Paste GSR-XXXX-XXXX-XXXXX or goldsrc-reborn://join/GSR-...",
-                      sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 1.0f);
-        draw_vgui_textbox(hud, L.code_field, s, state.join_code_input, state.focused_field == 2, false);
-        hud.draw_vgui_button(L.code_join_btn.x, L.code_join_btn.y, L.code_join_btn.w, L.code_join_btn.h,
-                             s, "Join Lobby", true);
-        if (!state.active_invite_code.empty()) {
-            hud.draw_text(L.body.x + 16.0f * s, L.body.y + 158.0f * s, 0.74f * s,
-                          "Your Active Lobby Code: " + state.active_invite_code,
-                          sc.accent.r, sc.accent.g, sc.accent.b, 1.0f);
-        }
-    }
-
-    if (!state.status_text.empty()) {
-        hud.draw_text(L.win.x + 16.0f * s, L.win.y + L.win.h - 14.0f * s, 0.68f * s,
-                      truncate_str(state.status_text, 64), sc.accent.r, sc.accent.g, sc.accent.b, 0.95f);
-    }
-}
-
-FriendsHit hit_test_friends_dialog(
-    f32 screen_w, f32 screen_h, const FriendsDialogState& state, f32 mx, f32 my) noexcept {
-    if (!state.visible) return {};
-    const auto L = compute_friends_layout(screen_w, screen_h);
-
-    if (L.close_btn.contains(mx, my)) return {FriendsHitKind::CloseButton};
-    if (!state.active_invite_code.empty() && L.copy_code_btn.contains(mx, my)) {
-        return {FriendsHitKind::CopyInviteCodeButton};
-    }
-    for (int i = 0; i < 3; ++i) {
-        if (L.tabs[i].contains(mx, my)) {
-            return {static_cast<FriendsHitKind>(static_cast<u8>(FriendsHitKind::TabFriends) + i)};
-        }
-    }
-
-    if (state.active_tab == 0) {
-        if (L.list_area.contains(mx, my)) {
-            const int r = static_cast<int>((my - L.list_area.y - 2.0f) / L.row_h);
-            if (r >= 0 && r < static_cast<int>(state.friends.size())) {
-                return {FriendsHitKind::FriendRow, r};
-            }
-        }
-        if (L.add_field.contains(mx, my)) return {FriendsHitKind::AddFriendField};
-        if (L.add_btn.contains(mx, my)) return {FriendsHitKind::AddFriendButton};
-        if (L.btn_invite.contains(mx, my)) return {FriendsHitKind::InviteFriendButton};
-        if (L.btn_join.contains(mx, my)) return {FriendsHitKind::JoinFriendButton};
-        if (L.btn_remove.contains(mx, my)) return {FriendsHitKind::RemoveFriendButton};
-    } else if (state.active_tab == 1) {
-        const f32 s = L.ui_s;
-        for (int i = 0; i < std::min<int>(static_cast<int>(state.incoming_requests.size()), 7); ++i) {
-            const f32 ry = L.list_area.y + 4.0f + static_cast<f32>(i) * (L.row_h + 4.0f);
-            Rect acc = {L.list_area.x + L.list_area.w - 178.0f * s, ry + 2.0f, 82.0f * s, 24.0f * s};
-            Rect dec = {L.list_area.x + L.list_area.w - 88.0f * s, ry + 2.0f, 82.0f * s, 24.0f * s};
-            if (acc.contains(mx, my)) return {FriendsHitKind::AcceptRequestButton, i};
-            if (dec.contains(mx, my)) return {FriendsHitKind::DeclineRequestButton, i};
-        }
-    } else {
-        if (L.code_field.contains(mx, my)) return {FriendsHitKind::JoinCodeField};
-        if (L.code_join_btn.contains(mx, my)) return {FriendsHitKind::JoinByCodeButton};
-    }
-    return {};
-}
-
-// =============================================================================
-// 4. Incoming Friend Invite Toast Banner
-// =============================================================================
-
-namespace {
-
-void compute_toast_rects(f32 screen_w, f32 screen_h, Rect& box, Rect& btn_acc, Rect& btn_dec, f32& ui_s) noexcept {
-    ui_s = compute_ui_scale(screen_w, screen_h);
-    const f32 s = ui_s;
-    box.w = 340.0f * s;
-    box.h = 84.0f * s;
-    box.x = screen_w - box.w - 18.0f * s;
-    box.y = 18.0f * s;
-    btn_acc = {box.x + 12.0f * s, box.y + box.h - 32.0f * s, 148.0f * s, 24.0f * s};
-    btn_dec = {btn_acc.x + btn_acc.w + 14.0f * s, btn_acc.y, 148.0f * s, 24.0f * s};
-}
-
-} // namespace
-
-void draw_invite_toast(HudRenderer& hud, const InviteToastState& toast) {
-    if (!toast.visible) return;
-    Rect box{}, btn_acc{}, btn_dec{};
-    f32 s = 1.0f;
-    compute_toast_rects(hud.screen_width(), hud.screen_height(), box, btn_acc, btn_dec, s);
-    const auto& sc = hud.vgui_scheme();
-
-    hud.draw_vgui_window(box.x, box.y, box.w, box.h, s, "Lobby Invite");
-    const std::string line = toast.from_name + " invited you (" + toast.map_name + ")";
-    hud.draw_text(box.x + 12.0f * s, box.y + 34.0f * s, 0.72f * s,
-                  truncate_str(line, 40), sc.accent.r, sc.accent.g, sc.accent.b, 1.0f);
-    hud.draw_vgui_button(btn_acc.x, btn_acc.y, btn_acc.w, btn_acc.h, s, "[F1] Accept", true);
-    hud.draw_vgui_button(btn_dec.x, btn_dec.y, btn_dec.w, btn_dec.h, s, "[F2] Decline", false);
-}
-
-InviteToastHit hit_test_invite_toast(
-    f32 screen_w, f32 screen_h, const InviteToastState& toast, f32 mx, f32 my) noexcept {
-    if (!toast.visible) return InviteToastHit::None;
-    Rect box{}, btn_acc{}, btn_dec{};
-    f32 s = 1.0f;
-    compute_toast_rects(screen_w, screen_h, box, btn_acc, btn_dec, s);
-    if (btn_acc.contains(mx, my)) return InviteToastHit::Accept;
-    if (btn_dec.contains(mx, my)) return InviteToastHit::Decline;
-    return InviteToastHit::None;
 }
 
 } // namespace gsr::ui

@@ -341,7 +341,6 @@ bool Engine::enqueue_sentence_or_vox(
 void Engine::open_options_dialog(int initial_tab) {
     create_server_dialog_.visible = false;
     server_browser_dialog_.visible = false;
-    friends_dialog_.visible = false;
     motd_dialog_.visible = false;
 
     auto& od = options_dialog_;
@@ -760,7 +759,6 @@ void Engine::load_map_motd(std::string_view map_stem) {
 void Engine::open_motd_dialog() {
     create_server_dialog_.visible = false;
     server_browser_dialog_.visible = false;
-    friends_dialog_.visible = false;
     options_dialog_.visible = false;
 
     if (motd_dialog_.lines.empty() && has_world_) {

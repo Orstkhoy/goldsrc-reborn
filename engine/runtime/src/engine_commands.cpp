@@ -640,32 +640,26 @@ void Engine::register_default_cvars_and_commands() {
         console_.print("Match restarted.");
     }, "Restart the active multiplayer match (host only)");
 
-    console_.register_command("invite_code", [this](const std::vector<std::string>&) {
+    auto print_room_code = [this](const std::vector<std::string>&) {
         if (!net_server_.is_running()) {
-            console_.print("Host a server first to generate a lobby invite code.");
+            console_.print("Host a server first to generate a room code.");
             return;
         }
-        auto ip_parsed = net::NetAddress::parse(net::detect_local_ipv4(), net_server_.bound_port());
-        const u32 ip_host = ip_parsed ? ip_parsed->ipv4_host : 0x7F000001u;
-        const std::string code = net::encode_invite_code(ip_host, net_server_.bound_port(), 0x0813u);
-        console_.print("Lobby Invite Code: " + code + "  (share with friends: join_code " + code + ")");
-    }, "Generate a shareable GSR invite code for the hosted lobby");
+        const std::string code = generate_active_invite_code();
+        console_.print("Room Code: " + code + "  (join via: join_code " + code + " or connect " + code + ")");
+    };
+    console_.register_command("invite_code", print_room_code, "Generate a shareable stateless GSR room code for the hosted server");
+    console_.register_command("room_code", print_room_code, "Generate a shareable stateless GSR room code for the hosted server");
 
     console_.register_command("join_code", [this](const std::vector<std::string>& args) {
         if (args.size() < 2) {
             console_.print("Usage: join_code <GSR-XXXX-XXXX-XXXXX>");
             return;
         }
-        net::NetAddress target{};
-        u16 token = 0;
-        if (!net::decode_invite_code(args[1], target, token)) {
-            console_.print("Invalid invite code.");
-            return;
-        }
-        auto r = connect_to_server(target.to_string());
-        console_.print(r ? ("Joining invite " + target.to_string() + "...")
+        auto r = join_by_invite_code(args[1]);
+        console_.print(r ? ("Joining room code " + args[1] + "...")
                          : ("Join failed: " + r.error().message));
-    }, "Join a server using a GSR invite code");
+    }, "Join a server using a stateless GSR room code");
 
     console_.register_command("lan_scan", [this](const std::vector<std::string>&) {
         start_lan_scan(net::kDefaultPort);

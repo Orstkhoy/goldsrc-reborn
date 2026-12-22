@@ -281,7 +281,7 @@ struct MainMenuState {
 
 enum class LauncherTab : u8 {
     Library = 0,
-    Friends = 1,
+    Multiplayer = 1,
     Graphics = 2,
     BugReport = 3
 };
@@ -291,20 +291,6 @@ struct LauncherGameCard {
     std::string display_name;
     std::string folder_path;
     std::size_t map_count = 0;
-};
-
-struct LauncherFriendEntry {
-    std::string account_id;
-    std::string display_name;
-    std::string status_text;
-    std::string current_map;
-    std::string join_address;
-    u8 presence = 0; // 0=Offline, 1=Online, 2=InMenu, 3=InMatch, 4=InCoop
-};
-
-struct LauncherRequestEntry {
-    std::string from_account_id;
-    std::string from_name;
 };
 
 struct LauncherGraphicRow {
@@ -330,15 +316,13 @@ struct LauncherState {
     std::vector<LauncherGameCard> games;
     int selected_game = 0;
 
-    // Friends tab
-    std::string local_account_id = "Player#0000";
+    // Multiplayer & Stateless Room Codes tab
     std::string local_display_name = "Player";
-    bool relay_connected = false;
-    bool add_friend_input_active = false;
+    std::string mp_status_summary = "Offline";
+    std::string active_room_code;
+    bool join_code_input_active = false;
     bool edit_name_input_active = false;
-    std::string add_friend_input;
-    std::vector<LauncherFriendEntry> friends;
-    std::vector<LauncherRequestEntry> incoming_requests;
+    std::string join_code_input;
 
     // Graphics tab
     std::vector<LauncherGraphicRow> gfx_left;
@@ -352,7 +336,7 @@ struct LauncherState {
 enum class LauncherHitKind : u8 {
     Nothing = 0,
     TabLibrary,
-    TabFriends,
+    TabMultiplayer,
     TabGraphics,
     TabBugReport,
     SidebarBrowseFolder,
@@ -360,16 +344,13 @@ enum class LauncherHitKind : u8 {
     PlaySelectedGame,
     SelectGameCard,       // index = game index
     AutoDetectSteam,
-    CopyFriendTag,
+    CopyRoomCode,
     ToggleEditName,
-    ToggleAddFriend,
-    SubmitAddFriend,
-    CancelAddFriend,
-    AcceptFriendRequest,  // index = request index
-    DeclineFriendRequest, // index = request index
-    FriendJoin,           // index = friend index
-    FriendInvite,         // index = friend index
-    FriendRemove,         // index = friend index
+    ToggleJoinCode,
+    SubmitJoinCode,
+    CancelJoinCode,
+    OpenServerBrowser,
+    OpenCreateServer,
     GfxLeftRow,           // index = row index
     GfxRightRow,          // index = row index
     GfxResetEngine,

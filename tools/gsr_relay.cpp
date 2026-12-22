@@ -1,4 +1,4 @@
-// GoldSrc Reborn — Lightweight Self-Hostable Master Server, Friends Presence & STUN/UDP Relay (v0.9.3)
+// GoldSrc Reborn — Lightweight Self-Hostable Master Server & STUN/UDP Relay
 // Zero external dependencies. Runs on Windows, Linux, and macOS.
 // Usage: gsr_relay [--port 27011]
 
@@ -38,16 +38,6 @@ struct RegisteredServer {
     double last_seen = 0.0;
 };
 
-struct PresenceRecord {
-    std::string account_id;
-    std::string display_name;
-    gsr::net::NetAddress endpoint{};
-    gsr::u8 presence = 0;
-    std::string current_map;
-    std::string join_address;
-    double last_seen = 0.0;
-};
-
 struct IpRateState {
     double window_start = 0.0;
     gsr::u32 packet_count = 0;
@@ -55,9 +45,8 @@ struct IpRateState {
 };
 
 constexpr std::size_t kMaxMasterServers = 2048u;
-constexpr std::size_t kMaxUsers = 4096u;
 constexpr std::size_t kMaxRateEntries = 4096u;
-constexpr gsr::u32 kMaxPacketsPerIpPerSec = 30u;
+constexpr gsr::u32 kMaxPacketsPerIpPerSec = 60u;
 constexpr gsr::u32 kMaxLegacyMasterPerIpPerSec = 2u;
 
 gsr::u64 addr_key(const gsr::net::NetAddress& a) {
@@ -112,12 +101,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::printf("[gsr_relay] Listening on UDP %u (Master Server + Friends Presence + STUN/Relay)\n",
+    std::printf("[gsr_relay] Listening on UDP %u (Master Server + STUN / Hole-Punch Relay)\n",
                 static_cast<unsigned>(port));
     std::fflush(stdout);
 
     std::unordered_map<gsr::u64, RegisteredServer> master_servers;
-    std::unordered_map<std::string, PresenceRecord> users;
     std::unordered_map<gsr::u32, IpRateState> rate_limits;
 
     std::array<gsr::u8, 2048> buf{};
@@ -133,10 +121,6 @@ int main(int argc, char** argv) {
                 last_prune = t;
                 for (auto it = master_servers.begin(); it != master_servers.end();) {
                     if (t - it->second.last_seen > 90.0) it = master_servers.erase(it);
-                    else ++it;
-                }
-                for (auto it = users.begin(); it != users.end();) {
-                    if (t - it->second.last_seen > 30.0) it = users.erase(it);
                     else ++it;
                 }
                 for (auto it = rate_limits.begin(); it != rate_limits.end();) {
@@ -200,7 +184,6 @@ int main(int argc, char** argv) {
                 rep.push_back(static_cast<gsr::u8>(srv.addr.port & 0xFFu));
                 if (rep.size() >= 1380u) break;
             }
-            // Sentinel 0.0.0.0:0
             for (int i = 0; i < 6; ++i) rep.push_back(0u);
             (void)sock.send_to(src, rep);
             continue;
@@ -244,100 +227,6 @@ int main(int argc, char** argv) {
                 (void)sock.send_to(src, out.span());
                 break;
             }
-            case gsr::net::RelayMsgType::PresenceUpdate: {
-                PresenceRecord rec{};
-                rec.account_id = r.read_string();
-                rec.display_name = r.read_string();
-                rec.presence = r.read_u8();
-                rec.current_map = r.read_string();
-                rec.join_address = r.read_string();
-                rec.endpoint = src;
-                rec.last_seen = t;
-                if (r.ok() && !rec.account_id.empty()) {
-                    if (users.find(rec.account_id) != users.end() || users.size() < kMaxUsers) {
-                        users[rec.account_id] = std::move(rec);
-                    }
-                }
-                break;
-            }
-            case gsr::net::RelayMsgType::FriendsQuery: {
-                const gsr::u8 raw_count = r.read_u8();
-                const gsr::u8 count = static_cast<gsr::u8>(std::min<gsr::u8>(raw_count, 32u));
-                std::vector<std::string> ids;
-                ids.reserve(count);
-                for (gsr::u8 i = 0; i < count && r.ok(); ++i) {
-                    ids.push_back(r.read_string());
-                }
-                if (!r.ok()) break;
-
-                // Serialize entries bounded to MTU (<= 1380 bytes)
-                gsr::net::BitWriter entries_buf(1380);
-                gsr::u8 written_count = 0;
-                for (const auto& id : ids) {
-                    gsr::net::BitWriter one(200);
-                    one.write_string(id, 64);
-                    if (auto it = users.find(id); it != users.end() && (t - it->second.last_seen) <= 30.0) {
-                        one.write_u8(it->second.presence);
-                        one.write_string(it->second.current_map, 48);
-                        one.write_string(it->second.join_address, 48);
-                    } else {
-                        one.write_u8(0u); // Offline
-                        one.write_string("", 48);
-                        one.write_string("", 48);
-                    }
-                    if (6u + entries_buf.size() + one.size() > 1380u) {
-                        break;
-                    }
-                    entries_buf.write_bytes(one.span());
-                    ++written_count;
-                }
-
-                gsr::net::BitWriter out(6u + entries_buf.size());
-                out.write_u32(gsr::net::kGsrRelayMagic);
-                out.write_u8(static_cast<gsr::u8>(gsr::net::RelayMsgType::FriendsStatus));
-                out.write_u8(written_count);
-                out.write_bytes(entries_buf.span());
-                (void)sock.send_to(src, out.span());
-                break;
-            }
-            case gsr::net::RelayMsgType::FriendRequest: {
-                const std::string from_id = r.read_string();
-                const std::string from_name = r.read_string();
-                const std::string target_id = r.read_string();
-                if (!r.ok()) break;
-                if (auto it = users.find(target_id); it != users.end()) {
-                    gsr::net::BitWriter fwd(192);
-                    fwd.write_u32(gsr::net::kGsrRelayMagic);
-                    fwd.write_u8(static_cast<gsr::u8>(gsr::net::RelayMsgType::FriendRequest));
-                    fwd.write_string(from_id, 64);
-                    fwd.write_string(from_name, 32);
-                    (void)sock.send_to(it->second.endpoint, fwd.span());
-                }
-                break;
-            }
-            case gsr::net::RelayMsgType::LobbyInvite: {
-                const std::string from_id = r.read_string();
-                const std::string from_name = r.read_string();
-                const std::string target_id = r.read_string();
-                const std::string inv_code = r.read_string();
-                const std::string srv_addr = r.read_string();
-                const std::string map_name = r.read_string();
-                const gsr::u8 gmode = r.read_u8();
-                if (!r.ok()) break;
-                if (auto it = users.find(target_id); it != users.end()) {
-                    gsr::net::BitWriter fwd(256);
-                    fwd.write_u32(gsr::net::kGsrRelayMagic);
-                    fwd.write_u8(static_cast<gsr::u8>(gsr::net::RelayMsgType::LobbyInvite));
-                    fwd.write_string(from_id, 64);
-                    fwd.write_string(from_name, 32);
-                    fwd.write_string(inv_code, 32);
-                    fwd.write_string(srv_addr, 48);
-                    fwd.write_string(map_name, 48);
-                    fwd.write_u8(gmode);
-                    (void)sock.send_to(it->second.endpoint, fwd.span());
-                }
-                break;
-            }
             case gsr::net::RelayMsgType::StunPing: {
                 gsr::net::BitWriter pong(16);
                 pong.write_u32(gsr::net::kGsrRelayMagic);
@@ -348,15 +237,16 @@ int main(int argc, char** argv) {
                 break;
             }
             case gsr::net::RelayMsgType::HolePunchRequest: {
-                const std::string target_id = r.read_string();
-                if (!r.ok()) break;
-                if (auto it = users.find(target_id); it != users.end()) {
-                    // Send each peer the other's reflexive endpoint
+                const gsr::u32 target_ip = r.read_u32();
+                const gsr::u16 target_port = r.read_u16();
+                if (!r.ok() || target_ip == 0u || target_port == 0u) break;
+                const gsr::net::NetAddress target_addr{target_ip, target_port};
+                if (auto it = master_servers.find(addr_key(target_addr)); it != master_servers.end()) {
                     gsr::net::BitWriter to_src(16);
                     to_src.write_u32(gsr::net::kGsrRelayMagic);
                     to_src.write_u8(static_cast<gsr::u8>(gsr::net::RelayMsgType::HolePunchPeer));
-                    to_src.write_u32(it->second.endpoint.ipv4_host);
-                    to_src.write_u16(it->second.endpoint.port);
+                    to_src.write_u32(it->second.addr.ipv4_host);
+                    to_src.write_u16(it->second.addr.port);
                     (void)sock.send_to(src, to_src.span());
 
                     gsr::net::BitWriter to_dst(16);
@@ -364,7 +254,7 @@ int main(int argc, char** argv) {
                     to_dst.write_u8(static_cast<gsr::u8>(gsr::net::RelayMsgType::HolePunchPeer));
                     to_dst.write_u32(src.ipv4_host);
                     to_dst.write_u16(src.port);
-                    (void)sock.send_to(it->second.endpoint, to_dst.span());
+                    (void)sock.send_to(it->second.addr, to_dst.span());
                 }
                 break;
             }

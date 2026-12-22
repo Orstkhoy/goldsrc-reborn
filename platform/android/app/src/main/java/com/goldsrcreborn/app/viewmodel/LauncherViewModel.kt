@@ -696,12 +696,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun connectToServer(address: String) {
         val addr = address.trim()
         if (!isValidServerAddress(addr)) {
-            showStatus("Invalid server address (use host or host:port)")
+            showStatus("Invalid server address or GSR room code")
             return
         }
         runConsoleCommand("connect $addr")
         setMenuVisible(false)
         showStatus("Connecting to $addr...")
+    }
+
+    fun generateRoomCode() {
+        runConsoleCommand("room_code")
+        showStatus("Room code generated (shown in status above & console)")
     }
 
     fun disconnectMultiplayer() {
@@ -732,6 +737,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     companion object {
         fun isValidServerAddress(addr: String): Boolean {
             if (addr.isEmpty() || addr.length > 128) return false
+            val joinPrefix = "goldsrc-reborn://join/"
+            if (addr.startsWith(joinPrefix, ignoreCase = true)) {
+                val codePart = addr.substring(joinPrefix.length)
+                return codePart.isNotEmpty() && codePart.all { it.isLetterOrDigit() || it == '-' }
+            }
             val validChars = addr.all {
                 it.isLetterOrDigit() || it == '.' || it == ':' || it == '-' || it == '[' || it == ']'
             }

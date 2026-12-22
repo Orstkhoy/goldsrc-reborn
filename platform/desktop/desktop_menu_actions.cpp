@@ -143,8 +143,8 @@ bool DesktopMenuController::activate_selected(
         } else if (cmd == "OpenCreateMultiplayerGameDialog" || choice == "HOST SERVER LOBBY..." || choice == "Create Server") {
             engine.open_create_server_dialog();
             status_notice.clear();
-        } else if (cmd == "OpenFriendsDialog" || choice == "Friends") {
-            engine.open_friends_dialog(0);
+        } else if (cmd == "OpenJoinRoomCodeDialog" || choice == "Join Room Code") {
+            engine.open_join_room_code_dialog();
             status_notice.clear();
         } else if (cmd == "CaptureBugReport") {
             const auto path = engine.capture_bug_report({}, GSR_VERSION_LABEL);
@@ -382,63 +382,54 @@ void DesktopMenuController::handle_launcher_hover(gsr::runtime::Engine& engine, 
 }
 
 bool DesktopMenuController::handle_launcher_char(gsr::runtime::Engine& engine, char ch) {
-    if (page != Page::Launcher || !open || (!launcher_add_friend_active && !launcher_edit_name_active)) return false;
-    if (ch >= 32 && ch <= 126 && launcher_add_friend_input.size() < 48u) {
-        launcher_add_friend_input.push_back(ch);
+    if (page != Page::Launcher || !open || (!launcher_join_code_active && !launcher_edit_name_active)) return false;
+    if (ch >= 32 && ch <= 126 && launcher_join_code_input.size() < 48u) {
+        launcher_join_code_input.push_back(ch);
         sync_to_engine(engine);
     }
     return true;
 }
 
 bool DesktopMenuController::handle_launcher_backspace(gsr::runtime::Engine& engine) {
-    if (page != Page::Launcher || !open || (!launcher_add_friend_active && !launcher_edit_name_active)) return false;
-    if (!launcher_add_friend_input.empty()) {
-        launcher_add_friend_input.pop_back();
+    if (page != Page::Launcher || !open || (!launcher_join_code_active && !launcher_edit_name_active)) return false;
+    if (!launcher_join_code_input.empty()) {
+        launcher_join_code_input.pop_back();
         sync_to_engine(engine);
     }
     return true;
 }
 
-void DesktopMenuController::submit_launcher_add_friend(gsr::runtime::Engine& engine) {
-    std::string raw = launcher_add_friend_input;
+void DesktopMenuController::submit_launcher_join_code(gsr::runtime::Engine& engine) {
+    std::string raw = launcher_join_code_input;
     while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.front()))) raw.erase(raw.begin());
     while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.back()))) raw.pop_back();
     if (raw.empty()) {
-        launcher_add_friend_active = false;
+        launcher_join_code_active = false;
         launcher_edit_name_active = false;
         sync_to_engine(engine);
         return;
     }
     if (launcher_edit_name_active) {
         if (raw.size() > 24u) raw.resize(24u);
-        engine.friends().set_display_name(raw);
         engine.console().set_cvar("name", raw);
         engine.save_multiplayer_stores(".");
         save_per_game_settings(engine);
-        status_notice = "NICKNAME UPDATED: " + engine.friends().identity().account_id;
-        launcher_add_friend_input.clear();
+        status_notice = "NICKNAME UPDATED: " + raw;
+        launcher_join_code_input.clear();
         launcher_edit_name_active = false;
         sync_to_engine(engine);
         return;
     }
-    gsr::net::NetAddress addr{};
-    gsr::u16 tok = 0;
-    if (gsr::net::parse_invite_link(raw, addr, tok) || gsr::net::decode_invite_code(raw, addr, tok)) {
-        auto jres = engine.join_by_invite_code(raw);
-        if (jres) {
-            page = Page::Main;
-            open = false;
-            status_notice = "JOINING INVITE " + addr.to_string();
-        } else {
-            status_notice = "JOIN FAILED: " + jres.error().message;
-        }
+    auto jres = engine.connect_to_server(raw);
+    if (jres) {
+        page = Page::Main;
+        open = false;
+        status_notice = "CONNECTING TO " + raw;
     } else {
-        (void)engine.friends().send_friend_request(raw);
-        engine.save_multiplayer_stores(".");
-        status_notice = "ADDED FRIEND: " + raw;
+        status_notice = "JOIN FAILED: " + jres.error().message;
     }
-    launcher_add_friend_input.clear();
-    launcher_add_friend_active = false;
+    launcher_join_code_input.clear();
+    launcher_join_code_active = false;
     sync_to_engine(engine);
 }
 
@@ -453,20 +444,20 @@ bool DesktopMenuController::handle_launcher_click(gsr::runtime::Engine& engine, 
             return false;
         case K::TabLibrary:
             launcher_tab = gsr::ui::LauncherTab::Library;
-            launcher_add_friend_active = false;
+            launcher_join_code_active = false;
             launcher_edit_name_active = false;
             break;
-        case K::TabFriends:
-            launcher_tab = gsr::ui::LauncherTab::Friends;
+        case K::TabMultiplayer:
+            launcher_tab = gsr::ui::LauncherTab::Multiplayer;
             break;
         case K::TabGraphics:
             launcher_tab = gsr::ui::LauncherTab::Graphics;
-            launcher_add_friend_active = false;
+            launcher_join_code_active = false;
             launcher_edit_name_active = false;
             break;
         case K::TabBugReport:
             launcher_tab = gsr::ui::LauncherTab::BugReport;
-            launcher_add_friend_active = false;
+            launcher_join_code_active = false;
             launcher_edit_name_active = false;
             break;
         case K::SidebarQuit:
@@ -518,87 +509,49 @@ bool DesktopMenuController::handle_launcher_click(gsr::runtime::Engine& engine, 
                 status_notice.clear();
             }
             break;
-        case K::CopyFriendTag:
-            copy_text_to_clipboard(engine.friends().identity().account_id);
-            status_notice = "COPIED FRIEND TAG: " + engine.friends().identity().account_id;
+        case K::CopyRoomCode:
+            if (engine.is_hosting_server()) {
+                const std::string code = engine.generate_active_invite_code();
+                copy_text_to_clipboard(code);
+                status_notice = "COPIED ROOM CODE: " + code;
+            } else {
+                status_notice = "HOST A SERVER FIRST TO GENERATE A ROOM CODE";
+            }
             break;
         case K::ToggleEditName:
             launcher_edit_name_active = !launcher_edit_name_active;
-            launcher_add_friend_active = false;
-            launcher_add_friend_input = launcher_edit_name_active ? engine.friends().identity().display_name : std::string{};
+            launcher_join_code_active = false;
+            launcher_join_code_input = launcher_edit_name_active ? engine.console().get_string("name", "Player") : std::string{};
             break;
-        case K::ToggleAddFriend:
-            launcher_add_friend_active = !launcher_add_friend_active;
+        case K::ToggleJoinCode:
+            launcher_join_code_active = !launcher_join_code_active;
             launcher_edit_name_active = false;
-            if (launcher_add_friend_active) launcher_add_friend_input.clear();
+            if (launcher_join_code_active) launcher_join_code_input.clear();
             break;
-        case K::SubmitAddFriend:
-            submit_launcher_add_friend(engine);
+        case K::SubmitJoinCode:
+            submit_launcher_join_code(engine);
             return false;
-        case K::CancelAddFriend:
-            launcher_add_friend_active = false;
+        case K::CancelJoinCode:
+            launcher_join_code_active = false;
             launcher_edit_name_active = false;
-            launcher_add_friend_input.clear();
+            launcher_join_code_input.clear();
             break;
-        case K::AcceptFriendRequest: {
-            const auto reqs = engine.friends().incoming_requests();
-            if (hit.index >= 0 && static_cast<std::size_t>(hit.index) < reqs.size()) {
-                (void)engine.friends().accept_friend_request(reqs[static_cast<std::size_t>(hit.index)].from_account_id);
-                engine.save_multiplayer_stores(".");
-                status_notice = "ACCEPTED FRIEND REQUEST";
+        case K::OpenServerBrowser:
+            if (launcher_selected_game >= 0 && static_cast<std::size_t>(launcher_selected_game) < launcher_mods.size()) {
+                (void)engine.set_game_folder(launcher_mods[static_cast<std::size_t>(launcher_selected_game)].folder_path);
             }
+            page = Page::Main;
+            engine.open_server_browser_dialog(3);
+            status_notice.clear();
             break;
-        }
-        case K::DeclineFriendRequest: {
-            const auto reqs = engine.friends().incoming_requests();
-            if (hit.index >= 0 && static_cast<std::size_t>(hit.index) < reqs.size()) {
-                (void)engine.friends().decline_friend_request(reqs[static_cast<std::size_t>(hit.index)].from_account_id);
-                engine.save_multiplayer_stores(".");
-                status_notice = "DECLINED FRIEND REQUEST";
+        case K::OpenCreateServer:
+            if (launcher_selected_game >= 0 && static_cast<std::size_t>(launcher_selected_game) < launcher_mods.size()) {
+                (void)engine.set_game_folder(launcher_mods[static_cast<std::size_t>(launcher_selected_game)].folder_path);
             }
+            page = Page::Main;
+            engine.open_create_server_dialog();
+            status_notice.clear();
             break;
-        }
-        case K::FriendJoin: {
-            const auto frs = engine.friends().friends();
-            if (hit.index >= 0 && static_cast<std::size_t>(hit.index) < frs.size() && !frs[static_cast<std::size_t>(hit.index)].join_address.empty()) {
-                const std::string& addr = frs[static_cast<std::size_t>(hit.index)].join_address;
-                engine.execute_command("connect " + addr);
-                page = Page::Main;
-                open = false;
-                status_notice = "CONNECTING TO " + addr;
-            }
-            break;
-        }
-        case K::FriendInvite: {
-            const auto frs = engine.friends().friends();
-            if (hit.index >= 0 && static_cast<std::size_t>(hit.index) < frs.size()) {
-                if (!engine.is_hosting_server()) {
-                    status_notice = "HOST A SERVER FIRST TO INVITE " + frs[static_cast<std::size_t>(hit.index)].display_name;
-                    break;
-                }
-                const std::string code = engine.generate_active_invite_code();
-                gsr::net::NetAddress host_addr{};
-                gsr::u16 tok = 0;
-                (void)gsr::net::decode_invite_code(code, host_addr, tok);
-                gsr::net::LobbyInvite inv{};
-                inv.map_name = engine.has_loaded_world() ? engine.loaded_world_info().map_name : "de_dust2";
-                inv.server_address = host_addr.to_string();
-                inv.invite_code = code;
-                (void)engine.friends().send_invite(frs[static_cast<std::size_t>(hit.index)].account_id, inv);
-                copy_text_to_clipboard(code);
-                status_notice = "INVITED " + frs[static_cast<std::size_t>(hit.index)].display_name + " (CODE COPIED: " + code + ")";
-            }
-            break;
-        }
-        case K::FriendRemove: {
-            const auto frs = engine.friends().friends();
-            if (hit.index >= 0 && static_cast<std::size_t>(hit.index) < frs.size()) {
-                (void)engine.friends().remove_friend(frs[static_cast<std::size_t>(hit.index)].account_id);
-                engine.save_multiplayer_stores(".");
-                status_notice = "REMOVED " + frs[static_cast<std::size_t>(hit.index)].display_name;
-            }
-            break;
-        }
         case K::GfxLeftRow: {
             auto& con = engine.console();
             if (hit.index == 0) {

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "gsr/core/types.hpp"
-#include "gsr/net/friends.hpp"
+#include "gsr/net/invite_code.hpp"
 #include "gsr/net/protocol.hpp"
 #include "gsr/ui/hud_renderer.hpp"
 
@@ -105,7 +105,7 @@ struct CreateServerHit {
 };
 
 // =============================================================================
-// 2. Classic CS 1.6 Tabbed "Find Servers" Server Browser
+// 2. Classic CS 1.6 4-Tab "Find Servers" Server Browser + Stateless Room Codes
 // =============================================================================
 
 struct ServerBrowserRow {
@@ -119,7 +119,6 @@ struct ServerBrowserRow {
     u16 ping_ms = 0;
     bool password_protected = false;
     bool is_favorite = false;
-    std::string friend_name; // Populated on Friends tab
 };
 
 enum class ServerSortColumn : u8 {
@@ -133,7 +132,7 @@ enum class ServerSortColumn : u8 {
 
 struct ServerBrowserDialogState {
     bool visible = false;
-    int active_tab = 3; // 0=Internet, 1=Favorites, 2=History, 3=LAN, 4=Friends
+    int active_tab = 3; // 0=Internet, 1=Favorites, 2=History, 3=LAN
     ServerSortColumn sort_column = ServerSortColumn::Latency;
     bool sort_ascending = true;
 
@@ -150,14 +149,19 @@ struct ServerBrowserDialogState {
     std::string status_text;
     bool refreshing = false;
 
+    // Stateless Room Code ("GSR-XXXX-XXXX-XXXXX") when hosting a server
+    std::string active_room_code;
+
     // Popups
     bool add_ip_popup_open = false;
     std::string add_ip_input;
+    bool join_code_popup_open = false;
+    std::string join_code_input;
     bool password_popup_open = false;
     std::string password_input;
     std::string pending_connect_address;
 
-    // Focused text input: 0=none, 1=map_filter, 2=add_ip_input, 3=password_input
+    // Focused text input: 0=none, 1=map_filter, 2=add_ip_input, 3=password_input, 4=join_code_input
     int focused_field = 0;
 };
 
@@ -168,7 +172,6 @@ enum class ServerBrowserHitKind : u8 {
     TabFavorites,
     TabHistory,
     TabLan,
-    TabFriends,
     SortColLock,
     SortColName,
     SortColGame,
@@ -185,6 +188,8 @@ enum class ServerBrowserHitKind : u8 {
     QuickRefreshButton,
     AddServerButton,
     ToggleFavoriteButton,
+    JoinByCodeButton,
+    CopyRoomCodeButton,
     ConnectButton,
     PopupInputField,
     PopupOkButton,
@@ -194,70 +199,6 @@ enum class ServerBrowserHitKind : u8 {
 struct ServerBrowserHit {
     ServerBrowserHitKind kind = ServerBrowserHitKind::None;
     int row_index = -1;
-};
-
-// =============================================================================
-// 3. Friends, Presence & Invite VGUI2 Dialog + Live Invite Toast
-// =============================================================================
-
-struct FriendsDialogState {
-    bool visible = false;
-    int active_tab = 0; // 0=Friends, 1=Requests, 2=Join Code
-
-    std::string local_handle;
-    bool relay_connected = false;
-    std::string active_invite_code; // Non-empty when hosting a server
-
-    std::vector<net::FriendProfile> friends;
-    std::vector<net::FriendRequest> incoming_requests;
-    int selected_index = -1;
-
-    std::string add_friend_input;
-    std::string join_code_input;
-    std::string status_text;
-
-    // Focused text input: 0=none, 1=add_friend_input, 2=join_code_input
-    int focused_field = 0;
-};
-
-enum class FriendsHitKind : u8 {
-    None = 0,
-    CloseButton,
-    TabFriends,
-    TabRequests,
-    TabJoinCode,
-    CopyInviteCodeButton,
-    FriendRow,
-    InviteFriendButton,
-    JoinFriendButton,
-    RemoveFriendButton,
-    AddFriendField,
-    AddFriendButton,
-    AcceptRequestButton,
-    DeclineRequestButton,
-    JoinCodeField,
-    JoinByCodeButton,
-};
-
-struct FriendsHit {
-    FriendsHitKind kind = FriendsHitKind::None;
-    int index = -1;
-};
-
-struct InviteToastState {
-    bool visible = false;
-    std::string invite_id;
-    std::string from_name;
-    std::string map_name;
-    std::string server_address;
-    std::string invite_code;
-    f32 remaining_seconds = 0.0f;
-};
-
-enum class InviteToastHit : u8 {
-    None = 0,
-    Accept,
-    Decline,
 };
 
 // =============================================================================
@@ -274,13 +215,5 @@ void draw_create_server_dialog(HudRenderer& hud, const CreateServerDialogState& 
 void draw_server_browser_dialog(HudRenderer& hud, const ServerBrowserDialogState& state);
 [[nodiscard]] ServerBrowserHit hit_test_server_browser_dialog(
     f32 screen_w, f32 screen_h, const ServerBrowserDialogState& state, f32 mx, f32 my) noexcept;
-
-void draw_friends_dialog(HudRenderer& hud, const FriendsDialogState& state);
-[[nodiscard]] FriendsHit hit_test_friends_dialog(
-    f32 screen_w, f32 screen_h, const FriendsDialogState& state, f32 mx, f32 my) noexcept;
-
-void draw_invite_toast(HudRenderer& hud, const InviteToastState& toast);
-[[nodiscard]] InviteToastHit hit_test_invite_toast(
-    f32 screen_w, f32 screen_h, const InviteToastState& toast, f32 mx, f32 my) noexcept;
 
 } // namespace gsr::ui

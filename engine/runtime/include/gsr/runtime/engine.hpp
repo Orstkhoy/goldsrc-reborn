@@ -12,7 +12,7 @@
 #include "gsr/formats/mdl10.hpp"
 #include "gsr/formats/wad3.hpp"
 #include "gsr/net/client.hpp"
-#include "gsr/net/friends.hpp"
+#include "gsr/net/invite_code.hpp"
 #include "gsr/net/server_list_store.hpp"
 #include "gsr/runtime/engine_ffi.h"
 #include "gsr/ui/multiplayer_dialogs.hpp"
@@ -126,20 +126,15 @@ public:
     }
     [[nodiscard]] const ui::MainMenuState& main_menu_state() const noexcept { return main_menu_state_; }
 
-    // v0.9.3 Classic CS 1.6 VGUI2 Dialogs & Invite Toast
+    // Classic CS 1.6 VGUI2 Create Server & Server Browser Dialogs (with Stateless Room Codes)
     [[nodiscard]] ui::CreateServerDialogState& create_server_dialog() noexcept { return create_server_dialog_; }
     [[nodiscard]] const ui::CreateServerDialogState& create_server_dialog() const noexcept { return create_server_dialog_; }
     [[nodiscard]] ui::ServerBrowserDialogState& server_browser_dialog() noexcept { return server_browser_dialog_; }
     [[nodiscard]] const ui::ServerBrowserDialogState& server_browser_dialog() const noexcept { return server_browser_dialog_; }
-    [[nodiscard]] ui::FriendsDialogState& friends_dialog() noexcept { return friends_dialog_; }
-    [[nodiscard]] const ui::FriendsDialogState& friends_dialog() const noexcept { return friends_dialog_; }
-    [[nodiscard]] ui::InviteToastState& invite_toast() noexcept { return invite_toast_; }
-    [[nodiscard]] const ui::InviteToastState& invite_toast() const noexcept { return invite_toast_; }
     void open_create_server_dialog();
     void open_server_browser_dialog(int initial_tab = 3);
-    void open_friends_dialog(int initial_tab = 0);
+    void open_join_room_code_dialog();
     void refresh_server_browser_rows();
-    void sync_friends_dialog_state();
     [[nodiscard]] bool is_any_vgui_dialog_open() const noexcept;
     bool handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, std::string& out_clipboard_text);
     bool handle_vgui_dialog_mouse_move(f32 mx, f32 my) noexcept;
@@ -359,11 +354,10 @@ public:
     void load_multiplayer_stores(const std::filesystem::path& config_dir);
     void save_multiplayer_stores(const std::filesystem::path& config_dir) const;
     [[nodiscard]] std::string generate_active_invite_code();
+    [[nodiscard]] const std::string& active_invite_code() const noexcept { return active_invite_code_; }
     [[nodiscard]] Result<bool> join_by_invite_code(std::string_view code_or_link);
     [[nodiscard]] net::NetServer& net_server() noexcept { return net_server_; }
     [[nodiscard]] net::NetClient& net_client() noexcept { return net_client_; }
-    [[nodiscard]] net::RelayFriendService& friends() noexcept { return friends_; }
-    [[nodiscard]] const net::RelayFriendService& friends() const noexcept { return friends_; }
 
     // Universal GoldSrc Mod Auto-Loader, Data-Driven Arsenal & CS 1.6 Buy Menu (v0.8.14)
     [[nodiscard]] const formats::ModManifest& mod_manifest() const noexcept { return mod_manifest_; }
@@ -579,8 +573,6 @@ private:
     ui::LauncherState launcher_state_{};
     ui::CreateServerDialogState create_server_dialog_{};
     ui::ServerBrowserDialogState server_browser_dialog_{};
-    ui::FriendsDialogState friends_dialog_{};
-    ui::InviteToastState invite_toast_{};
     ui::OptionsDialogState options_dialog_{};
     ui::MotdDialogState motd_dialog_{};
     std::string external_changelevel_request_;
@@ -762,7 +754,7 @@ private:
     net::LanScanner lan_scanner_;
     net::MasterServerClient master_client_;
     net::ServerListStore server_list_store_;
-    net::RelayFriendService friends_;
+    std::string ephemeral_room_secret_;
     std::string active_invite_code_;
     std::vector<net::SpawnPoint> mp_spawn_points_;
     f64 net_clock_s_ = 0.0;

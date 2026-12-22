@@ -314,7 +314,7 @@ int run_x11_windowed(
                             }
                         }
                     }
-                } else if (engine.is_any_vgui_dialog_open() || engine.invite_toast().visible) {
+                } else if (engine.is_any_vgui_dialog_open()) {
                     const bool is_esc = (sym == XK_Escape);
                     if (engine.options_dialog().visible && engine.options_dialog().capturing_bind_row >= 0 && !is_esc) {
                         const std::string gkey = x11_sym_to_goldsrc_key(sym);
@@ -514,8 +514,11 @@ int run_x11_windowed(
                     const gsr::f32 my = static_cast<gsr::f32>(ev.xbutton.y) * (std::max(1.0f, engine.hud().screen_height()) / xh);
                     bool started = false;
                     std::string clip;
-                    if ((engine.is_any_vgui_dialog_open() || engine.invite_toast().visible) &&
+                    if (engine.is_any_vgui_dialog_open() &&
                         engine.handle_vgui_dialog_click(mx, my, started, clip)) {
+                        if (!clip.empty()) {
+                            copy_text_to_clipboard(clip);
+                        }
                         if (started) {
                             menu.open = false;
                             save_desktop_settings(engine);

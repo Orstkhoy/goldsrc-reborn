@@ -2,7 +2,7 @@
 
 #include "gsr/core/log.hpp"
 #include "gsr/net/bitbuf.hpp"
-#include "gsr/net/friends.hpp"
+#include "gsr/net/invite_code.hpp"
 
 #include <algorithm>
 #include <array>

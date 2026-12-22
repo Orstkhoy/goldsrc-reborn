@@ -280,7 +280,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         case WM_KEYDOWN:
             if (state && state->engine) {
-                if (state->engine->is_any_vgui_dialog_open() || state->engine->invite_toast().visible) {
+                if (state->engine->is_any_vgui_dialog_open()) {
                     const bool is_esc = (wparam == VK_ESCAPE);
                     if (state->engine->options_dialog().visible && state->engine->options_dialog().capturing_bind_row >= 0 && !is_esc) {
                         std::string bk;
@@ -608,9 +608,9 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             }
             return 0;
         case WM_CHAR:
-            if (state && state->engine && state->menu.open && state->menu.page == DesktopMenuController::Page::Launcher && (state->menu.launcher_add_friend_active || state->menu.launcher_edit_name_active)) {
+            if (state && state->engine && state->menu.open && state->menu.page == DesktopMenuController::Page::Launcher && (state->menu.launcher_join_code_active || state->menu.launcher_edit_name_active)) {
                 if (wparam == '\r') {
-                    state->menu.submit_launcher_add_friend(*state->engine);
+                    state->menu.submit_launcher_join_code(*state->engine);
                 } else if (wparam == '\b') {
                     (void)state->menu.handle_launcher_backspace(*state->engine);
                 } else if (wparam >= 32u && wparam <= 126u) {
@@ -678,7 +678,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 const gsr::f32 ch = static_cast<gsr::f32>(std::max<LONG>(1, crc.bottom - crc.top));
                 const gsr::f32 mx = static_cast<gsr::f32>(GET_X_LPARAM(lparam)) * (std::max(1.0f, state->engine->hud().screen_width()) / cw);
                 const gsr::f32 my = static_cast<gsr::f32>(GET_Y_LPARAM(lparam)) * (std::max(1.0f, state->engine->hud().screen_height()) / ch);
-                if (state->engine->is_any_vgui_dialog_open() || state->engine->invite_toast().visible) {
+                if (state->engine->is_any_vgui_dialog_open()) {
                     bool started = false;
                     std::string clip;
                     if (state->engine->handle_vgui_dialog_click(mx, my, started, clip)) {

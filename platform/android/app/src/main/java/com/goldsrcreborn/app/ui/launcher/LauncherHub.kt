@@ -70,6 +70,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -117,11 +119,13 @@ fun LauncherHub(
     onRunConsoleCommand: (String) -> Unit,
     onUpdateBotConfig: (((BotConfig) -> BotConfig) -> Unit)? = null,
     onApplyBotConfig: (() -> Unit)? = null,
+    onGenerateRoomCode: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val launcherViewModel: LauncherViewModel = viewModel()
     val effectiveUpdateBotConfig = onUpdateBotConfig ?: launcherViewModel::updateBotConfig
     val effectiveApplyBotConfig = onApplyBotConfig ?: launcherViewModel::applyBotConfigToEngine
+    val effectiveGenerateRoomCode = onGenerateRoomCode ?: launcherViewModel::generateRoomCode
     val cutoutPadding = WindowInsets.displayCutout.asPaddingValues()
 
     Surface(
@@ -169,6 +173,7 @@ fun LauncherHub(
                         state = state,
                         onScanLan = onScanLan,
                         onHostMatch = onHostMatch,
+                        onGenerateRoomCode = effectiveGenerateRoomCode,
                         onDirectConnectChange = onDirectConnectChange,
                         onDirectConnect = onDirectConnect,
                         onDisconnectMp = onDisconnectMp,
@@ -581,6 +586,7 @@ private fun MultiplayerTab(
     state: LauncherUiState,
     onScanLan: () -> Unit,
     onHostMatch: () -> Unit,
+    onGenerateRoomCode: () -> Unit,
     onDirectConnectChange: (String) -> Unit,
     onDirectConnect: (String) -> Unit,
     onDisconnectMp: () -> Unit,
@@ -588,6 +594,7 @@ private fun MultiplayerTab(
     onToggleVoicePttPermission: (Boolean) -> Unit
 ) {
     var nameInput by remember(state.gameOptions.playerName) { mutableStateOf(state.gameOptions.playerName) }
+    val clipboard = LocalClipboardManager.current
 
     Column(
         modifier = Modifier
@@ -618,6 +625,19 @@ private fun MultiplayerTab(
                         )
                     ) {
                         Text("Host LAN (27015)", fontWeight = FontWeight.Bold)
+                    }
+                    FilledTonalButton(onClick = {
+                        onGenerateRoomCode()
+                        val marker = "Code: "
+                        val idx = state.telemetry.mpStatus.indexOf(marker)
+                        if (idx >= 0) {
+                            val code = state.telemetry.mpStatus.substring(idx + marker.length).trim()
+                            if (code.startsWith("GSR-")) {
+                                clipboard.setText(AnnotatedString(code))
+                            }
+                        }
+                    }) {
+                        Text("Room Code")
                     }
                     OutlinedButton(onClick = onDisconnectMp) {
                         Text("Disconnect")
@@ -700,11 +720,19 @@ private fun MultiplayerTab(
                 OutlinedTextField(
                     value = state.directConnectAddress,
                     onValueChange = onDirectConnectChange,
-                    label = { Text("Direct Connect (IP:Port)") },
-                    placeholder = { Text("192.168.1.42:27015") },
+                    label = { Text("Direct Connect or Room Code") },
+                    placeholder = { Text("192.168.1.42:27015 or GSR-XXXX-XXXX-XXXXX") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
+                OutlinedButton(onClick = {
+                    val clip = clipboard.getText()?.text?.trim().orEmpty()
+                    if (clip.isNotEmpty()) {
+                        onDirectConnectChange(clip)
+                    }
+                }) {
+                    Text("Paste")
+                }
                 Button(
                     onClick = { onDirectConnect(state.directConnectAddress) },
                     enabled = LauncherViewModel.isValidServerAddress(state.directConnectAddress.trim()),
