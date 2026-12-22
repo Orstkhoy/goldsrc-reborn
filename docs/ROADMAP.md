@@ -15,17 +15,7 @@ This roadmap defines the forward-looking scope, tracked GitHub issues, and accep
 
 ## 1. Active & Upcoming Releases
 
-### `v0.11.3` — Android Mobile Ray Tracing, Desktop Parity & Comfortable Touch UI *(Active Milestone)*
-**Goal:** Bring the Android (`arm64-v8a`) experience into full visual, audio, asset, and menu parity with Desktop while making mobile Vulkan Ray Tracing work end-to-end and touch controls genuinely comfortable.
-
-- **Deliverables:**
-  - **Working Mobile & Desktop Vulkan Ray Tracing:** TBDR-safe `<= 4`-attachment MRT G-buffer pass + compute guide finalizer, pre-transform-aware (`ROTATE_90`/`ROTATE_270`) `hudless_color` swapchain composite prior to crisp native-res 3D viewmodels & 2D HUD, narrow storage-format fallbacks, Adreno/Mali `pow` NaN guards, `O(1)` HDR bloom, and built-in spatial RT render scaling (`50%`–`100%`).
-  - **Android Engine, Audio & VFS Parity:** Native NDK `AMediaExtractor`/`AMediaCodec` MP3 decoding, SAF staging & VFS mounting for unextracted `.pak` (`pak0.pak`) and `.zip` HD texture packs, CS 1.6 `hostage_entity` asset preloading, `gsr_engine.cfg` / `gsr_config.cfg` persistence, and direct touch pointer/key forwarding into all in-engine Desktop VGUI2 & 6-tab `#11151B` dark-glass menus.
-  - **Comfortable Touch HUD & Launcher Overhaul:** `shortEdges` edge-to-edge display-cutout layout, zero overlap with the `v0.11.1` 1:1 HL1/CS 1.6 HUD, pinned multi-touch `PointerId` tracking, `dp`-scaled thumbstick with auto-sprint, 1–5 direct weapon slot strip, hardware `SensorManager` gyroscope aiming, and full RT/Graphics/HUD/Crosshair/Audio/Save settings parity.
-
----
-
-### `v0.11.4` — Multiplayer Overhaul & Friends System Removal *(Queued Next After Android)*
+### `v0.11.4` — Multiplayer Overhaul & Friends System Removal *(Active Milestone)*
 **Goal:** Upgrade Multiplayer from experimental to daily-driver HL1 DM & CS 1.6 parity across Desktop and Android while stripping out the custom Friends social layer.
 
 - **Deliverables:**
@@ -62,6 +52,7 @@ Detailed per-release changelogs and fixed issue links are maintained in [**`../C
 
 | Version | Focus & Key Shipped Capabilities |
 | :--- | :--- |
+| **`v0.11.3`** | **Android Mobile TBDR Vulkan Ray Tracing, Desktop Engine/VFS/MP3 Parity & Comfortable `#11151B` Touch UI (`#101`):** 2x `<= 4`-MRT mobile TBDR G-buffer + `rt_gbuffer_finalize` RenderPasses, pre-rotated `hudless_color` swapchain composite before native-res 3D viewmodels & 2D HUD, Adreno/Mali `pow` NaN guards, `R32_SFLOAT` point/linear sampler split, built-in spatial RT scaling + `O(1)` 8-tap HDR bloom, NDK `AMediaCodec` `.mp3` decoding, SAF `pak0.pak` (`gsrpak://`) & `.zip`/`.pk3` HD pack VFS mounting, `gsr_engine.cfg` / `gsr_config.cfg` persistence, `#11151B` dark-glass Compose theme + `shortEdges` cutout fullscreen, direct touch VGUI2 Options & CS 1.6 Buy/Team/Class/Radio bridge, unobstructed 1:1 HUD corners, pinned `PointerId` multi-touch, `dp` auto-sprint thumbstick, 1–5 weapon strip, and hardware gyroscope aiming |
 | **`v0.11.2`** | **CS 1.6 Blood/Shooting Feel, Round Respawn/Spawns, Bot Difficulty, Smart Hostage AI, Mouse VGUI2 Buy Menu & HL1 Tram/HEV Fixes (`#37`, `#38`, `#65`, `#78`, `#89`, `#92`–`#96`):** Procedural `128x64` crimson/arterial blood decals + `TraceBleed` projection + bullet tagging + torso flinch + kevlar/headshot audio (`#96`), round-end `PlayerMove` respawn reset & win-streak economy (`#92`), strict T/CT team spawn separation (`#89`), `bots_difficulty` aliases + Condition-Zero difficulty curves + crouched chest-aim fix (`#94`), `monster_scientist` submodels + fear/cower/`PlayerMove` hostage AI (`#95`), mouse-driven CS 1.6 VGUI2 Buy Menu + Quick-Buy footer + Win32 cursor relock (`#93`), nose-forward `models/grenade.mdl` MP5 M203 40mm shells (`#78`), 1:1 `c0a0d` tram carry (`#37`), `c0a0e` parented tram cabin doors (`#38`), `c1a0d` glass-gated HEV Suit pedestal (`#65`), and `<= 1,350`-line preflight gate |
 | **`v0.11.1`** | **Exact 1:1 Original HL1/CS 1.6 Player HUD & Modern Dark-Glass Menus / Settings Overhaul (`#90`):** Gamma-accurate sRGB `SPR_ADDITIVE` HUD composition, canonical `640x480` quantized scale (`hud_scale`), top-left `(10, 10)` transient weapon buckets unified across HL1 & 28 CS 1.6 `weapon_*.txt` scripts with HLSDK green/amber inline ammo bars, flashlight & pickup-history HUD, `1024x512` 4x4-supersampled proportional mixed-case font, Vulkan/DX12/Metal 2D scissor clipping, modern `#11151B` dark-glass widget kit (sliders, pill toggles, top-Z dropdowns), fixed 7-row `Mouse` tab + Live Crosshair Preview, and 19-action click-to-rebind `Controls` tab |
 | **`v0.11.0.1`** | **Bot `PlayerMove` Physics, Original HL1 HUD/Crosshair/Shift & Hazard Course Hotfix (`#85`–`#87`):** Complete 1:1 bot `physics::PlayerMove` migration (`#77`), in-game VGUI2 `OPTIONS -> VIDEO` `GRAPHICS API (RHI)` selector + config persistence (`#79`), authentic `sprites/weapon_*.txt` + `crosshairs.spr` reticles (`#80`), original Half-Life `640hud1..7.spr` 5-bucket weapon selection UI (`#81`), pre-`item_suit` HEV HUD gating (`#62`), vanilla HL1 Always-Run default + `cl_hl1_shift_mode 0/1/2` & server `sv_allow_sprint` (`#82`), `func_pushable` `+use` pulling & swept player/crate collision (`#63`), and `t0a0d` hologram-safe recessed/moving elevator button activation (`#64`) |
