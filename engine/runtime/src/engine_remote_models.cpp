@@ -161,7 +161,10 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             case world::WeaponId::Rpg:         return "weapon_rpg";
             case world::WeaponId::Gauss:       return "weapon_gauss";
             case world::WeaponId::Egon:        return "weapon_egon";
+            case world::WeaponId::Hornetgun:   return "weapon_hornetgun";
             case world::WeaponId::Satchel:     return "weapon_satchel";
+            case world::WeaponId::Tripmine:    return "weapon_tripmine";
+            case world::WeaponId::Snark:       return "weapon_snark";
             case world::WeaponId::Count:       break;
         }
         return "weapon_9mmhandgun";
@@ -274,6 +277,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
     const CachedWorldMdl* c4_mdl = cs_match_.c4_planted() ? get_or_load_world_mdl("models/w_c4.mdl") : nullptr;
     for (const auto& dw : cs_match_.dropped_weapons()) {
         if (!dw.worldmodel_path.empty()) (void)get_or_load_world_mdl(dw.worldmodel_path);
+        else if (dw.is_defuse_kit) (void)get_or_load_world_mdl("models/w_thighpack.mdl");
         else if (dw.is_c4) (void)get_or_load_world_mdl("models/w_c4.mdl");
     }
     for (const auto& g : cs_match_.grenades()) {
@@ -301,6 +305,9 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         else if (pr.kind == world::ProjectileKind::HandGrenade) (void)get_or_load_world_mdl("models/w_grenade.mdl");
         else if (pr.kind == world::ProjectileKind::CrossbowBolt) (void)get_or_load_world_mdl("models/crossbow_bolt.mdl");
         else if (pr.kind == world::ProjectileKind::SatchelCharge) (void)get_or_load_world_mdl("models/w_satchel.mdl");
+        else if (pr.kind == world::ProjectileKind::Hornet) (void)get_or_load_world_mdl("models/hornet.mdl");
+        else if (pr.kind == world::ProjectileKind::Tripmine) (void)get_or_load_world_mdl("models/w_tripmine.mdl");
+        else if (pr.kind == world::ProjectileKind::Snark) (void)get_or_load_world_mdl("models/w_squeak.mdl");
     }
     for (const auto& pr : cs_match_.dm_projectiles()) {
         if (!pr.active) continue;
@@ -753,12 +760,17 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             continue;
         }
         const u32 dw_start = static_cast<u32>(scratch_remote_verts_.size());
-        const std::string wm_path = !dw.worldmodel_path.empty() ? dw.worldmodel_path : (dw.is_c4 ? "models/w_c4.mdl" : "");
+        const std::string wm_path = !dw.worldmodel_path.empty()
+            ? dw.worldmodel_path
+            : (dw.is_defuse_kit ? "models/w_thighpack.mdl" : (dw.is_c4 ? "models/w_c4.mdl" : ""));
         const CachedWorldMdl* wm = wm_path.empty() ? nullptr : get_or_load_world_mdl(wm_path);
         const f32 yaw = static_cast<f32>(dw.id) * 1.15f;
         if (!emit_world_mdl(wm, dw_y, yaw)) {
             const u32 sv = static_cast<u32>(scratch_remote_verts_.size());
-            if (dw.is_c4) {
+            if (dw.is_defuse_kit) {
+                emit_box(dw_y, yaw, {-5.5f, 0.0f, -4.0f}, {5.5f, 3.6f, 4.0f}, 0.54f, 0.72f);
+                emit_box(dw_y, yaw, {-2.5f, 3.6f, -1.5f}, {2.5f, 4.4f, 1.5f}, 0.78f, 0.96f);
+            } else if (dw.is_c4) {
                 emit_box(dw_y, yaw, {-7.0f, 0.0f, -4.5f}, {7.0f, 3.8f, 4.5f}, 0.04f, 0.22f);
             } else {
                 // Rifle/Pistol silhouette: receiver + barrel + magazine + stock
@@ -799,14 +811,14 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         );
     }
 
-    auto emit_hl1_projectile = [&](Vec3 pos_g, Vec3 vel_g, f32 age_s, int kind_code) {
-        // kind_code: 0=RpgRocket, 1=CrossbowBolt, 2=M203Grenade, 3=HandGrenade, 4=SatchelCharge
+    auto emit_hl1_projectile = [&](Vec3 pos_g, Vec3 orient_g, f32 age_s, int kind_code) {
+        // kind_code: 0=RpgRocket, 1=CrossbowBolt, 2=M203Grenade, 3=HandGrenade, 4=SatchelCharge, 5=Hornet, 6=Tripmine, 7=Snark
         const Vec3 py = physics::BspCollisionWorld::goldsrc_to_yup(pos_g);
-        const Vec3 vy = physics::BspCollisionWorld::goldsrc_to_yup(vel_g);
+        const Vec3 vy = physics::BspCollisionWorld::goldsrc_to_yup(orient_g);
         const f32 horiz = std::sqrt(vy.x * vy.x + vy.z * vy.z);
-        const f32 yaw = std::atan2(-vy.x, -vy.z);
+        const f32 yaw = (horiz > 1e-4f) ? std::atan2(-vy.x, -vy.z) : 0.0f;
         const f32 pitch = std::atan2(vy.y, std::max(horiz, 1e-3f));
-        bool plus_x_mdl = (kind_code == 0 || kind_code == 1);
+        bool plus_x_mdl = (kind_code == 0 || kind_code == 1 || kind_code == 5 || kind_code == 6 || kind_code == 7);
         const CachedWorldMdl* wm = nullptr;
         if (kind_code == 2) {
             wm = resolve_m203_mdl(plus_x_mdl);
@@ -814,11 +826,14 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             const char* pm = (kind_code == 0) ? "models/rpgrocket.mdl"
                            : (kind_code == 1) ? "models/crossbow_bolt.mdl"
                            : (kind_code == 4) ? "models/w_satchel.mdl"
+                           : (kind_code == 5) ? "models/hornet.mdl"
+                           : (kind_code == 6) ? "models/w_tripmine.mdl"
+                           : (kind_code == 7) ? "models/w_squeak.mdl"
                                               : "models/w_grenade.mdl";
             wm = get_or_load_world_mdl(pm);
         }
         const f32 mdl_yaw = (kind_code == 3) ? (age_s * 7.0f) : yaw;
-        const f32 mdl_pitch = (kind_code == 3 || kind_code == 4) ? 0.0f : pitch;
+        const f32 mdl_pitch = (kind_code == 3 || kind_code == 4 || kind_code == 7) ? 0.0f : pitch;
         if (!emit_world_mdl(wm, py, mdl_yaw, mdl_pitch, plus_x_mdl)) {
             const u32 sv = static_cast<u32>(scratch_remote_verts_.size());
             if (kind_code == 0) {
@@ -829,9 +844,20 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
             } else if (kind_code == 1) {
                 emit_box(py, yaw, {-0.7f, -0.7f, -12.0f}, {0.7f, 0.7f, 12.0f}, 0.04f, 0.22f);
             } else if (kind_code == 2) {
-                // Sleek nose-forward 40mm M203 AR grenade shell (distinct from tumbling hand grenade!)
                 emit_box(py, yaw, {-1.7f, -1.7f, -4.5f}, {1.7f, 1.7f, 4.2f}, 0.28f, 0.46f);
                 emit_box(py, yaw, {-1.3f, -1.3f, -7.2f}, {1.3f, 1.3f, -4.5f}, 0.78f, 0.96f);
+            } else if (kind_code == 5) {
+                // Organic amber/gold Alien Hornet dart
+                emit_box(py, yaw, {-1.1f, -1.1f, -5.2f}, {1.1f, 1.1f, 4.2f}, 0.78f, 0.96f);
+                emit_box(py, yaw, {-2.6f, 0.2f, -1.2f}, {2.6f, 0.7f, 1.8f}, 0.04f, 0.22f);
+            } else if (kind_code == 6) {
+                // Wall-mounted Laser Tripmine chassis + cyan emitter lens
+                emit_box(py, yaw, {-4.8f, -2.6f, -2.4f}, {4.8f, 2.6f, 2.4f}, 0.28f, 0.46f);
+                emit_box(py, yaw, {-1.6f, -1.6f, -3.8f}, {1.6f, 1.6f, -2.4f}, 0.54f, 0.72f);
+            } else if (kind_code == 7) {
+                // Live crimson-backed Snark critter
+                emit_box(py, yaw, {-3.2f, -1.8f, -4.6f}, {3.2f, 2.8f, 4.2f}, 0.04f, 0.22f);
+                emit_box(py, yaw, {-1.4f, 1.2f, -5.8f}, {1.4f, 3.0f, -3.8f}, 0.78f, 0.96f);
             } else {
                 emit_box(py, age_s * 7.0f, {-2.5f, -3.5f, -2.5f}, {2.5f, 3.5f, 2.5f}, 0.28f, 0.46f);
                 emit_box(py, age_s * 7.0f, {-1.2f, 3.5f, -1.2f}, {1.2f, 5.2f, 1.2f}, 0.78f, 0.96f);
@@ -840,7 +866,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         }
     };
 
-    // Render Flying Half-Life 1 Player Projectiles (RPG Rocket, 40mm M203 AR Grenade, Hand Grenade, Crossbow Bolt)
+    // Render Flying & Planted Half-Life 1 Player Projectiles (all 8 projectile archetypes)
     u32 pr_idx = 0u;
     for (const auto& pr : projectiles_) {
         ++pr_idx;
@@ -848,8 +874,12 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         const int kc = (pr.kind == world::ProjectileKind::RpgRocket) ? 0
                      : (pr.kind == world::ProjectileKind::CrossbowBolt) ? 1
                      : (pr.kind == world::ProjectileKind::Mp5Grenade) ? 2
-                     : (pr.kind == world::ProjectileKind::SatchelCharge) ? 4 : 3;
-        emit_hl1_projectile(pr.pos_g, pr.vel_g, pr.age, kc);
+                     : (pr.kind == world::ProjectileKind::SatchelCharge) ? 4
+                     : (pr.kind == world::ProjectileKind::Hornet) ? 5
+                     : (pr.kind == world::ProjectileKind::Tripmine) ? 6
+                     : (pr.kind == world::ProjectileKind::Snark) ? 7 : 3;
+        const Vec3 orient_g = (pr.kind == world::ProjectileKind::Tripmine) ? pr.wall_normal_g : pr.vel_g;
+        emit_hl1_projectile(pr.pos_g, orient_g, pr.age, kc);
         resolve_dynamic_entity_prev_positions(
             (7ull << 32u) | static_cast<u64>(pr_idx),
             pr_start,

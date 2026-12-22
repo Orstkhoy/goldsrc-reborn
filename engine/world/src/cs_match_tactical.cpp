@@ -180,7 +180,9 @@ void CsMatchSystem::step_hostage_navigation(
 
     const Vec3 diff = math::sub(target_g, h.origin_g);
     const f32 dist_xy = std::sqrt(diff.x * diff.x + diff.y * diff.y);
-    const bool want_hold = (h.state == CsHostageState::Cowering || h.state == CsHostageState::Idle || dist_xy <= kHostageFollowDist);
+    const bool leader_at_rescue = is_in_rescue_zone(target_g);
+    const f32 hold_dist = leader_at_rescue ? 18.0f : kHostageFollowDist;
+    const bool want_hold = (h.state == CsHostageState::Cowering || h.state == CsHostageState::Idle || dist_xy <= hold_dist);
 
     Vec3 wish_xy{0.0f, 0.0f, 0.0f};
     bool want_crouch = (h.state == CsHostageState::Cowering);

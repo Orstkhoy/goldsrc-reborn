@@ -824,7 +824,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                 else if (sl == 2u) has_pistol = true;
             }
         }
-        (void)cs_match_.try_pickup_weapons(p_g, cs_player_team_, has_primary, has_pistol, dt, mev);
+        (void)cs_match_.try_pickup_weapons(p_g, cs_player_team_, has_primary, has_pistol, dt, mev, cs_has_defuse_kit_);
         cs_match_.step_bots(
             collision_,
             p_g,
@@ -870,8 +870,11 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             case world::WeaponId::Rpg:         return "weapon_rpg";
             case world::WeaponId::Gauss:       return "weapon_gauss";
             case world::WeaponId::Egon:        return "weapon_egon";
+            case world::WeaponId::Hornetgun:   return "weapon_hornetgun";
             case world::WeaponId::HandGrenade: return "weapon_handgrenade";
             case world::WeaponId::Satchel:     return "weapon_satchel";
+            case world::WeaponId::Tripmine:    return "weapon_tripmine";
+            case world::WeaponId::Snark:       return "weapon_snark";
             default:                           return "";
         }
     };

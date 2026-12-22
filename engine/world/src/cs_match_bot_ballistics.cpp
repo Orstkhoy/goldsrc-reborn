@@ -251,7 +251,8 @@ void CsMatchSystem::fire_bot_ballistic_shot(
                     &col,
                     bot.weapon_classname,
                     bot.id,
-                    bot.pos_g
+                    bot.pos_g,
+                    actor_hit.hitgroup
                 );
                 if (killed) {
                     const CsBot* victim = find_bot(actor_hit.target_id);
@@ -281,6 +282,7 @@ void CsMatchSystem::fire_bot_ballistic_shot(
             out_events.player_attacker_bot_id = bot.id;
             out_events.player_attacker_team = bot.team;
             out_events.player_attacker_headshot = out_events.player_attacker_headshot || (p_hg == formats::kHitGroupHead);
+            out_events.player_hitgroup = p_hg;
             out_events.player_attacker_name = bot.name;
             out_events.player_attacker_weapon = wstats.display_name;
             out_events.player_attacker_weapon_classname = bot.weapon_classname;

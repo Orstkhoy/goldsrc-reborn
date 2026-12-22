@@ -266,8 +266,10 @@ public:
     bool ensure_sound_loaded(std::string_view clip_path);
     void apply_damage(f32 amount, bool bypass_armor = false);
     [[nodiscard]] world::WeaponId active_net_weapon_id() const noexcept;
-    void apply_cs_damage(f32 amount, f32 armor_penetration, bool headshot = false);
+    void apply_cs_damage(f32 amount, f32 armor_penetration, bool headshot = false, i32 hitgroup = 0);
     void respawn_player();
+    [[nodiscard]] std::size_t active_projectile_count() const noexcept { return projectiles_.size(); }
+    [[nodiscard]] bool has_cs_defuse_kit() const noexcept { return cs_has_defuse_kit_; }
     [[nodiscard]] int player_health() const noexcept { return hud_health_; }
     [[nodiscard]] int player_armor() const noexcept { return hud_suit_; }
     [[nodiscard]] bool is_player_dead() const noexcept { return player_dead_; }
@@ -817,10 +819,14 @@ private:
         world::ProjectileKind kind = world::ProjectileKind::Mp5Grenade;
         Vec3 pos_g{};
         Vec3 vel_g{};
+        Vec3 wall_normal_g{0.0f, 0.0f, 1.0f};
         f32 fuse = 3.0f;
         f32 age = 0.0f;
         f32 damage = 100.0f;
         f32 splash_radius = 200.0f;
+        f32 aux_timer = 0.0f;
+        bool homing = false;
+        bool armed = false;
     };
     struct BeamTrail {
         Vec3 start_yup{};

@@ -211,6 +211,9 @@ const char* CsMatchSystem::dm_weapon_classname(WeaponId id) noexcept {
         case WeaponId::Gauss:       return "weapon_gauss";
         case WeaponId::Egon:        return "weapon_egon";
         case WeaponId::Satchel:     return "weapon_satchel";
+        case WeaponId::Hornetgun:   return "weapon_hornetgun";
+        case WeaponId::Tripmine:    return "weapon_tripmine";
+        case WeaponId::Snark:       return "weapon_snark";
         case WeaponId::Count:       break;
     }
     return "weapon_9mmhandgun";
@@ -228,6 +231,9 @@ WeaponId CsMatchSystem::dm_weapon_id_from_classname(std::string_view cls) noexce
     if (cls == "weapon_gauss") return WeaponId::Gauss;
     if (cls == "weapon_egon") return WeaponId::Egon;
     if (cls == "weapon_satchel") return WeaponId::Satchel;
+    if (cls == "weapon_hornetgun") return WeaponId::Hornetgun;
+    if (cls == "weapon_tripmine") return WeaponId::Tripmine;
+    if (cls == "weapon_snark" || cls == "weapon_squeak") return WeaponId::Snark;
     return WeaponId::Handgun9mm;
 }
 
@@ -236,7 +242,10 @@ f32 CsMatchSystem::dm_weapon_tier_score(WeaponId id) noexcept {
         case WeaponId::Crowbar:     return 0.12f;
         case WeaponId::Handgun9mm:  return 0.34f;
         case WeaponId::HandGrenade: return 0.42f;
+        case WeaponId::Tripmine:    return 0.40f;
         case WeaponId::Satchel:     return 0.45f;
+        case WeaponId::Snark:       return 0.52f;
+        case WeaponId::Hornetgun:   return 0.62f;
         case WeaponId::Shotgun:     return 0.64f;
         case WeaponId::Mp5:         return 0.68f;
         case WeaponId::Magnum357:   return 0.78f;
@@ -289,7 +298,7 @@ WeaponId CsMatchSystem::select_best_dm_weapon(const CsBot& bot, f32 target_dist)
 
     for (std::size_t s = 0; s < bot.dm_inventory.size(); ++s) {
         const auto id = static_cast<WeaponId>(s);
-        if (id == WeaponId::Satchel || id == WeaponId::HandGrenade) {
+        if (id == WeaponId::Satchel || id == WeaponId::HandGrenade || id == WeaponId::Tripmine || id == WeaponId::Snark) {
             continue;
         }
         const auto& slot = bot.dm_inventory[s];

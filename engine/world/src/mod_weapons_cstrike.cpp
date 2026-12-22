@@ -20,6 +20,24 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
             return;
         }
         if (d.classname == "weapon_awp") {
+            d.range_modifier = 0.99f;
+        } else if (d.classname == "weapon_ak47" || d.classname == "weapon_g3sg1" ||
+                   d.classname == "weapon_sg550" || d.classname == "weapon_scout" ||
+                   d.classname == "weapon_aug" || d.classname == "weapon_sg552") {
+            d.range_modifier = 0.98f;
+        } else if (d.classname == "weapon_m4a1" || d.classname == "weapon_famas" ||
+                   d.classname == "weapon_galil" || d.classname == "weapon_m249") {
+            d.range_modifier = 0.97f;
+        } else if (d.classname == "weapon_deagle") {
+            d.range_modifier = 0.81f;
+        } else if (d.classname == "weapon_m3" || d.classname == "weapon_xm1014") {
+            d.range_modifier = 0.90f;
+        } else if (d.hud_slot == 1u) {
+            d.range_modifier = 0.84f;
+        } else {
+            d.range_modifier = 0.79f;
+        }
+        if (d.classname == "weapon_awp") {
             d.penetration_power = 3u;
             d.penetration_distance = 96.0f;
             d.crouch_spread_scale = 0.55f;

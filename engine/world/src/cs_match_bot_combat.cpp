@@ -216,6 +216,23 @@ void CsMatchSystem::drop_bot_gear(CsBot& bot, const physics::BspCollisionWorld* 
             col
         );
     }
+    if (bot.team == kCsTeamCT && bot.has_defuse_kit) {
+        bot.has_defuse_kit = false;
+        (void)drop_weapon(
+            "item_thighpack",
+            "Defuse Kit",
+            "models/w_thighpack.mdl",
+            {bot.pos_g.x - 8.0f, bot.pos_g.y, bot.pos_g.z - 24.0f},
+            0,
+            0,
+            false,
+            0.35f,
+            col,
+            false,
+            false,
+            true
+        );
+    }
 }
 
 
@@ -393,19 +410,26 @@ bool CsMatchSystem::damage_bot(
     const physics::BspCollisionWorld* col,
     std::string_view weapon_classname,
     i32 attacker_entity_id,
-    Vec3 attacker_pos_g
+    Vec3 attacker_pos_g,
+    i32 hitgroup
 ) {
     CsBot* bot = find_bot(bot_id);
     if (bot == nullptr || !bot->alive || dmg <= 0.0f) {
         return false;
     }
 
-    if (is_shield_deflecting(*bot, attacker_pos_g, weapon_classname)) {
+    const bool shield_active = bot->has_shield && bot->shield_closed && bot->reload_timer <= 0.0f;
+    if ((hitgroup == formats::kHitGroupShield && shield_active) ||
+        is_shield_deflecting(*bot, attacker_pos_g, weapon_classname)) {
         push_sound(out_events, "weapons/ric_metal-1.wav", bot->pos_g, 0.9f, true);
         return false;
     }
 
-    const bool absorbed_by_armor = (bot->armor > 0.0f && (!headshot || bot->has_helmet));
+    // CS 1.6 (#99): Legs (LeftLeg/RightLeg) are never protected by Kevlar!
+    const bool is_leg_hit =
+        (hitgroup == formats::kHitGroupLeftLeg || hitgroup == formats::kHitGroupRightLeg);
+    const bool absorbed_by_armor =
+        (!is_leg_hit && bot->armor > 0.0f && (!headshot || bot->has_helmet));
     f32 effective_dmg = dmg;
     if (absorbed_by_armor) {
         const f32 pen = std::clamp(std::isfinite(armor_penetration) ? armor_penetration : 0.75f, 0.0f, 1.0f);
@@ -608,13 +632,16 @@ CsRaycastHit CsMatchSystem::raycast_hit_bot_or_hostage(
                 bot.pos_g.y,
                 (bot.pos_g.z - 36.0f) - bot.posed_rest_min_y
             };
+            const bool shield_active = bot.has_shield && bot.shield_closed && bot.reload_timer <= 0.0f;
             const auto hb_hit = formats::raycast_mdl10_hitboxes_goldsrc(
                 *bot.posed_mdl,
                 bot.posed_bones,
                 mdl_origin_g,
                 bot.yaw_rad,
                 start_g,
-                end_g
+                end_g,
+                0.0f,
+                shield_active
             );
             commit_hit(hb_hit, bot.id, false, bot.yaw_rad);
         } else {

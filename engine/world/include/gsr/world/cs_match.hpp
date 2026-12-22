@@ -186,6 +186,9 @@ struct DroppedWeapon {
     int clip = 0;
     int reserve = 0;
     bool is_c4 = false;
+    bool is_defuse_kit = false;
+    bool silenced = false;
+    bool burst_mode = false;
     f32 pickup_cooldown_s = 0.0f;
 };
 
@@ -503,6 +506,9 @@ struct CsPickupResult {
     int clip = 0;
     int reserve = 0;
     bool is_c4 = false;
+    bool is_defuse_kit = false;
+    bool silenced = false;
+    bool burst_mode = false;
 };
 
 struct CsRaycastHit {
@@ -548,6 +554,7 @@ struct CsMatchEvents {
     i32 player_attacker_bot_id = -1;
     u8 player_attacker_team = kCsTeamNone;
     bool player_attacker_headshot = false;
+    i32 player_hitgroup = 0;
     std::string player_attacker_name;
     std::string player_attacker_weapon;
     std::string player_attacker_weapon_classname;
@@ -588,6 +595,7 @@ struct CsMatchEvents {
         player_attacker_bot_id = -1;
         player_attacker_team = kCsTeamNone;
         player_attacker_headshot = false;
+        player_hitgroup = 0;
         player_attacker_name.clear();
         player_attacker_weapon.clear();
         player_attacker_weapon_classname.clear();
@@ -679,7 +687,10 @@ public:
         int reserve,
         bool is_c4 = false,
         f32 pickup_cooldown_s = 0.75f,
-        const physics::BspCollisionWorld* col = nullptr
+        const physics::BspCollisionWorld* col = nullptr,
+        bool silenced = false,
+        bool burst_mode = false,
+        bool is_defuse_kit = false
     );
 
     std::vector<CsPickupResult> try_pickup_weapons(
@@ -688,7 +699,8 @@ public:
         bool has_primary,
         bool has_pistol,
         f32 dt,
-        CsMatchEvents& out_events
+        CsMatchEvents& out_events,
+        bool has_defuse_kit = false
     );
 
     void throw_grenade(
@@ -939,7 +951,8 @@ public:
         const physics::BspCollisionWorld* col = nullptr,
         std::string_view weapon_classname = {},
         i32 attacker_entity_id = -1,
-        Vec3 attacker_pos_g = {}
+        Vec3 attacker_pos_g = {},
+        i32 hitgroup = 0
     );
 
     // Records a confirmed bot kill on the local player: updates bot frags/streak/money/morale

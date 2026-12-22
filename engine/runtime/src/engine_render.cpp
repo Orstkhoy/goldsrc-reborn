@@ -533,8 +533,11 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
                 {world::WeaponId::Rpg, "weapon_rpg"},
                 {world::WeaponId::Gauss, "weapon_gauss"},
                 {world::WeaponId::Egon, "weapon_egon"},
+                {world::WeaponId::Hornetgun, "weapon_hornetgun"},
                 {world::WeaponId::HandGrenade, "weapon_handgrenade"},
                 {world::WeaponId::Satchel, "weapon_satchel"},
+                {world::WeaponId::Tripmine, "weapon_tripmine"},
+                {world::WeaponId::Snark, "weapon_snark"},
             };
             for (const auto& [wid, spr_name] : kHl1Buckets) {
                 const auto& wsl = weapons_.slot(wid);

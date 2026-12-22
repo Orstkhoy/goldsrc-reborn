@@ -107,13 +107,13 @@ inline bool try_map_pickup_classname(std::string_view cls, PickupEvent& out) {
     if (cls == "weapon_9mmar" || cls == "weapon_mp5") { out = {PickupKind::Weapon, WeaponId::Mp5, 25}; return true; }
     if (cls == "weapon_handgrenade") { out = {PickupKind::Weapon, WeaponId::HandGrenade, 5}; return true; }
     if (cls == "weapon_satchel") { out = {PickupKind::Weapon, WeaponId::Satchel, 2}; return true; }
-    if (cls == "weapon_tripmine") { out = {PickupKind::Weapon, WeaponId::HandGrenade, 2}; return true; }
-    if (cls == "weapon_snark") { out = {PickupKind::Weapon, WeaponId::HandGrenade, 5}; return true; }
+    if (cls == "weapon_tripmine") { out = {PickupKind::Weapon, WeaponId::Tripmine, 1}; return true; }
+    if (cls == "weapon_snark" || cls == "weapon_squeak") { out = {PickupKind::Weapon, WeaponId::Snark, 5}; return true; }
     if (cls == "weapon_crossbow") { out = {PickupKind::Weapon, WeaponId::Crossbow, 5}; return true; }
     if (cls == "weapon_rpg") { out = {PickupKind::Weapon, WeaponId::Rpg, 2}; return true; }
     if (cls == "weapon_gauss") { out = {PickupKind::Weapon, WeaponId::Gauss, 20}; return true; }
     if (cls == "weapon_egon") { out = {PickupKind::Weapon, WeaponId::Egon, 20}; return true; }
-    if (cls == "weapon_hornetgun") { out = {PickupKind::Weapon, WeaponId::Egon, 8}; return true; }
+    if (cls == "weapon_hornetgun") { out = {PickupKind::Weapon, WeaponId::Hornetgun, 8}; return true; }
     if (cls == "ammo_9mmclip" || cls == "ammo_glockclip") { out = {PickupKind::Ammo, WeaponId::Handgun9mm, 17}; return true; }
     if (cls == "ammo_9mmbox" || cls == "ammo_9mmar" || cls == "ammo_mp5clip") { out = {PickupKind::Ammo, WeaponId::Mp5, 50}; return true; }
     if (cls == "ammo_357") { out = {PickupKind::Ammo, WeaponId::Magnum357, 6}; return true; }
