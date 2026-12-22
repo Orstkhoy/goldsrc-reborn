@@ -64,6 +64,21 @@ constexpr std::array<WeaponSpec, static_cast<std::size_t>(WeaponId::Count)> kWea
         WeaponId::Satchel, "weapon_satchel", "SATCHEL CHARGE", "models/v_satchel.mdl",
         "weapons/g_bounce1.wav", "weapons/explode3.wav", "weapons/reload1.wav",
         false, false, 0, 5, 1, 150.0f, 0.55f, 0.0f, 0.0f, 512.0f, 0.040f, 5u, 1u
+    },
+    {
+        WeaponId::Hornetgun, "weapon_hornetgun", "HIVEHAND", "models/v_hgun.mdl",
+        "agrunt/ag_fire1.wav", "hornet/ag_hornethit1.wav", "weapons/reload1.wav",
+        false, true, 0, 8, 1, 10.0f, 0.25f, 0.0f, 0.015f, 2048.0f, 0.018f, 4u, 3u
+    },
+    {
+        WeaponId::Tripmine, "weapon_tripmine", "TRIPMINE", "models/v_tripmine.mdl",
+        "weapons/mine_deploy.wav", "weapons/explode3.wav", "weapons/reload1.wav",
+        false, false, 0, 5, 1, 150.0f, 0.55f, 0.0f, 0.0f, 128.0f, 0.030f, 5u, 2u
+    },
+    {
+        WeaponId::Snark, "weapon_snark", "SNARK", "models/v_squeak.mdl",
+        "squeek/sqk_deploy1.wav", "squeek/sqk_blast1.wav", "weapons/reload1.wav",
+        false, false, 0, 15, 1, 10.0f, 0.35f, 0.0f, 0.010f, 512.0f, 0.025f, 5u, 3u
     }
 }};
 
@@ -173,6 +188,18 @@ ProceduralViewmodelMesh build_procedural_viewmodel(WeaponId id) {
             append_vm_box(mesh, {3.6f, -5.6f, -25.0f}, {6.6f, -2.9f, -6.0f}, 0.28f, 0.46f);
             append_vm_box(mesh, {4.4f, -4.8f, -27.5f}, {5.8f, -3.6f, -24.0f}, 0.54f, 0.72f);
             break;
+        case WeaponId::Hornetgun:
+            append_vm_box(mesh, {-0.07f, -0.10f, -0.58f}, {0.07f, 0.05f, -0.16f}, 0.50f, 0.75f);
+            append_vm_box(mesh, {-0.03f, -0.05f, -0.72f}, {0.03f, 0.02f, -0.56f}, 0.75f, 1.00f);
+            break;
+        case WeaponId::Tripmine:
+            append_vm_box(mesh, {-0.09f, -0.08f, -0.46f}, {0.09f, 0.04f, -0.34f}, 0.00f, 0.25f);
+            append_vm_box(mesh, {-0.03f,  0.04f, -0.42f}, {0.03f, 0.07f, -0.38f}, 0.50f, 0.75f);
+            break;
+        case WeaponId::Snark:
+            append_vm_box(mesh, {-0.05f, -0.08f, -0.48f}, {0.05f, 0.03f, -0.30f}, 0.50f, 0.75f);
+            append_vm_box(mesh, {-0.02f,  0.02f, -0.52f}, {0.02f, 0.05f, -0.46f}, 0.75f, 1.00f);
+            break;
         case WeaponId::Satchel:
             append_vm_box(mesh, {3.4f, -6.4f, -15.5f}, {6.8f, -2.8f, -9.5f}, 0.04f, 0.22f);
             append_vm_box(mesh, {4.6f, -2.8f, -13.4f}, {5.6f, -2.1f, -11.6f}, 0.54f, 0.72f);
@@ -196,9 +223,11 @@ WeaponArsenal::WeaponArsenal() {
 void WeaponArsenal::reset_default_loadout() {
     for (std::size_t i = 0; i < slots_.size(); ++i) {
         const auto& sp = kWeaponSpecs[i];
-        slots_[i].owned = true; // All 5 classic Half-Life weapons ready to test immediately!
+        slots_[i].owned = true; // All 14 classic Half-Life 1 weapons ready to test immediately!
         slots_[i].clip = sp.clip_size;
-        slots_[i].reserve = sp.max_reserve / 2;
+        slots_[i].reserve = (sp.id == WeaponId::Hornetgun)
+            ? sp.max_reserve
+            : ((sp.max_reserve > 0) ? std::max(1, sp.max_reserve / 2) : 0);
     }
     active_ = WeaponId::Handgun9mm;
     fire_cooldown_ = 0.0f;
@@ -223,6 +252,7 @@ void WeaponArsenal::reset_default_loadout() {
     grenade_fuse_ = 3.0f;
     egon_firing_ = false;
     active_satchels_ = 0;
+    hornet_regen_accum_ = 0.0f;
 }
 
 void WeaponArsenal::reset_empty_loadout() {
@@ -254,6 +284,7 @@ void WeaponArsenal::reset_empty_loadout() {
     grenade_fuse_ = 3.0f;
     egon_firing_ = false;
     active_satchels_ = 0;
+    hornet_regen_accum_ = 0.0f;
 }
 
 bool WeaponArsenal::has_any_weapon() const noexcept {
@@ -298,6 +329,7 @@ void WeaponArsenal::reset_deathmatch_loadout() {
     grenade_fuse_ = 3.0f;
     egon_firing_ = false;
     active_satchels_ = 0;
+    hornet_regen_accum_ = 0.0f;
 }
 
 void WeaponArsenal::select_weapon(WeaponId id) {
@@ -399,6 +431,12 @@ bool WeaponArsenal::give_weapon(WeaponId id, int bonus_ammo) {
     int default_add = sp.clip_size;
     if (default_add == 0 && !sp.melee) {
         if (id == WeaponId::HandGrenade) {
+            default_add = 5;
+        } else if (id == WeaponId::Hornetgun) {
+            default_add = 8;
+        } else if (id == WeaponId::Tripmine) {
+            default_add = 1;
+        } else if (id == WeaponId::Snark) {
             default_add = 5;
         } else if (id == WeaponId::Satchel) {
             default_add = 2;
@@ -515,6 +553,100 @@ bool WeaponArsenal::step(
     prev_fire_ = fire_pressed;
     prev_alt_fire_ = alt_fire_pressed;
     egon_firing_ = false;
+
+    // Regenerate Hivehand hornets automatically (+1 every 0.5s up to max_reserve = 8 whenever owned)
+    {
+        auto& hg_slot = slots_[static_cast<std::size_t>(WeaponId::Hornetgun)];
+        const int hg_max = kWeaponSpecs[static_cast<std::size_t>(WeaponId::Hornetgun)].max_reserve;
+        if (hg_slot.owned && hg_slot.reserve < hg_max && !(active_ == WeaponId::Hornetgun && (fire_pressed || alt_fire_pressed))) {
+            hornet_regen_accum_ += dt;
+            while (hornet_regen_accum_ >= 0.50f && hg_slot.reserve < hg_max) {
+                hornet_regen_accum_ -= 0.50f;
+                ++hg_slot.reserve;
+            }
+        } else {
+            hornet_regen_accum_ = 0.0f;
+        }
+    }
+
+    // 0a. HIVEHAND / HORNETGUN (LMB = homing hornet 0.25s; RMB = rapid unguided hornet stream 0.10s)
+    if (active_ == WeaponId::Hornetgun) {
+        const bool want_alt = alt_fire_pressed && !fire_pressed;
+        if ((fire_pressed || alt_fire_pressed) && fire_cooldown_ <= 0.0f && slot.reserve > 0) {
+            --slot.reserve;
+            hornet_regen_accum_ = 0.0f;
+            muzzle_flash_timer_ = 0.045f;
+            fire_cooldown_ = want_alt ? 0.10f : spec.fire_interval;
+            recoil_kick_ = std::min(0.08f, recoil_kick_ + (want_alt ? 0.014f : spec.recoil_kick));
+            anim_state_ = 1;
+            anim_time_ = 0.0f;
+
+            out_fire.weapon = WeaponId::Hornetgun;
+            out_fire.projectile = ProjectileKind::Hornet;
+            out_fire.is_alt_fire = want_alt;
+            out_fire.projectile_speed = want_alt ? 920.0f : 640.0f;
+            out_fire.fuse_seconds = 4.5f;
+            out_fire.pellets = 1;
+            out_fire.damage_per_pellet = want_alt ? 12.0f : 10.0f;
+            out_fire.spread = want_alt ? 0.035f : 0.012f;
+            out_fire.range = spec.range;
+            out_fire.recoil_kick = spec.recoil_kick;
+            out_fire.fire_sound = spec.fire_sound;
+            out_fire.hit_sound = spec.hit_sound;
+            return true;
+        }
+        return false;
+    }
+
+    // 0b. LASER TRIPMINE (LMB places wall-mounted mine within 128u; Engine refunds ammo if no wall within reach)
+    if (active_ == WeaponId::Tripmine) {
+        if (fire_just_pressed && fire_cooldown_ <= 0.0f && slot.reserve > 0) {
+            --slot.reserve;
+            fire_cooldown_ = spec.fire_interval;
+            recoil_kick_ = 0.025f;
+            anim_state_ = 1;
+            anim_time_ = 0.0f;
+
+            out_fire.weapon = WeaponId::Tripmine;
+            out_fire.projectile = ProjectileKind::Tripmine;
+            out_fire.explosive = true;
+            out_fire.splash_radius = 260.0f;
+            out_fire.projectile_speed = 0.0f;
+            out_fire.fuse_seconds = 99999.0f;
+            out_fire.pellets = 1;
+            out_fire.damage_per_pellet = 150.0f;
+            out_fire.range = 128.0f;
+            out_fire.fire_sound = spec.fire_sound;
+            out_fire.hit_sound = spec.hit_sound;
+            return true;
+        }
+        return false;
+    }
+
+    // 0c. SNARK (LMB deploys live hopping/chasing monster_snark critter with 15s acid-pop fuse)
+    if (active_ == WeaponId::Snark) {
+        if (fire_just_pressed && fire_cooldown_ <= 0.0f && slot.reserve > 0) {
+            --slot.reserve;
+            fire_cooldown_ = spec.fire_interval;
+            recoil_kick_ = 0.025f;
+            anim_state_ = 1;
+            anim_time_ = 0.0f;
+
+            out_fire.weapon = WeaponId::Snark;
+            out_fire.projectile = ProjectileKind::Snark;
+            out_fire.explosive = true;
+            out_fire.splash_radius = 110.0f;
+            out_fire.projectile_speed = 280.0f;
+            out_fire.fuse_seconds = 15.0f;
+            out_fire.pellets = 1;
+            out_fire.damage_per_pellet = 10.0f;
+            out_fire.range = 512.0f;
+            out_fire.fire_sound = spec.fire_sound;
+            out_fire.hit_sound = spec.hit_sound;
+            return true;
+        }
+        return false;
+    }
 
     // 0. SATCHEL CHARGE (HL1 exact: LMB places charge or detonates placed charges; RMB places additional charges)
     if (active_ == WeaponId::Satchel) {

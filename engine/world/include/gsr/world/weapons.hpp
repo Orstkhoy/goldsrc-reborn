@@ -23,7 +23,10 @@ enum class WeaponId : u32 {
     Gauss = 8,
     Egon = 9,
     Satchel = 10,
-    Count = 11
+    Hornetgun = 11,
+    Tripmine = 12,
+    Snark = 13,
+    Count = 14
 };
 
 struct WeaponSpec {
@@ -61,7 +64,10 @@ enum class ProjectileKind : u8 {
     HandGrenade = 2,
     CrossbowBolt = 3,
     RpgRocket = 4,
-    SatchelCharge = 5
+    SatchelCharge = 5,
+    Hornet = 6,
+    Tripmine = 7,
+    Snark = 8
 };
 
 struct WeaponFireEvent {
@@ -192,6 +198,7 @@ private:
     f32 grenade_fuse_ = 3.0f;
     bool egon_firing_ = false;
     int active_satchels_ = 0;
+    f32 hornet_regen_accum_ = 0.0f;
 };
 
 } // namespace gsr::world

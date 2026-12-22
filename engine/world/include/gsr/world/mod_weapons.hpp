@@ -79,6 +79,7 @@ struct DynamicWeaponDef {
     f32 crouch_spread_scale = 0.65f;
     f32 recoil_kick = 0.03f;
     f32 range = 4096.0f;
+    f32 range_modifier = 0.98f; // CS 1.6 flRangeModifier per 500 GoldSrc units
     f32 max_speed = 250.0f; // Authentic CS 1.6 per-weapon ground max speed (ups)
     u8 penetration_power = 1;      // CS 1.6 FireBullets3 max walls penetrated (0..3)
     f32 penetration_distance = 32.0f; // Max solid brush thickness penetrated per wall (GoldSrc units)
@@ -108,6 +109,7 @@ struct ModFireEvent {
     f32 armor_penetration = 0.75f;
     f32 spread = 0.0f;
     f32 range = 4096.0f;
+    f32 range_modifier = 0.98f;
     f32 recoil_kick = 0.0f;
     u8 penetration_power = 0;
     f32 penetration_distance = 0.0f;
@@ -141,6 +143,7 @@ public:
 
     bool give_weapon(std::string_view classname, bool select_now = true);
     bool give_weapon_with_ammo(std::string_view classname, i32 clip, i32 reserve, bool auto_select = false);
+    void set_weapon_alt_flags(std::string_view classname, bool silenced, bool burst_mode) noexcept;
     bool select_by_index(u32 idx);
     bool select_slot(u8 hud_slot);
     void cycle_weapon(int dir);

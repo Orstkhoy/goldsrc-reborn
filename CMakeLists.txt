@@ -612,6 +612,7 @@ add_library(gsr_runtime STATIC
     engine/runtime/src/engine_lighting_fx.cpp
     engine/runtime/src/engine_audio_ui.cpp
     engine/runtime/src/engine_combat.cpp
+    engine/runtime/src/engine_combat_damage.cpp
     engine/runtime/src/engine_ballistics.cpp
     engine/runtime/src/engine_net_diag.cpp
     engine/runtime/src/engine_remote_mdl_cache.cpp

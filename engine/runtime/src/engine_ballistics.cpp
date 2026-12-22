@@ -423,6 +423,7 @@ void Engine::execute_player_weapon_and_turret_fire(
 
     // 3. Step handheld weapons (ModArsenal for CS/mods, WeaponArsenal for Half-Life 1)
     world::WeaponFireEvent fire_ev{};
+    f32 cs_range_modifier = 1.0f;
     u8 wallbang_power = 0u;
     f32 wallbang_dist = 0.0f;
     Vec2 shot_punch_deg{0.0f, 0.0f};
@@ -463,6 +464,7 @@ void Engine::execute_player_weapon_and_turret_fire(
             fire_ev.recoil_kick = mev.recoil_kick;
             fire_ev.fire_sound = mev.fire_sound;
             fire_ev.hit_sound = mev.hit_sound;
+            cs_range_modifier = mev.range_modifier;
             wallbang_power = mev.penetration_power;
             wallbang_dist = mev.penetration_distance;
             shot_punch_deg = mev.punch_angle_deg;
@@ -571,19 +573,63 @@ void Engine::execute_player_weapon_and_turret_fire(
         if (active_mod_cls == "weapon_flashbang") gkind = world::CsGrenade::Kind::Flashbang;
         else if (active_mod_cls == "weapon_smokegrenade") gkind = world::CsGrenade::Kind::Smoke;
         cs_match_.throw_grenade(gkind, eye_g, look_g, cs_player_team_, -1, &collision_);
+    } else if (fire_ev.projectile == world::ProjectileKind::Tripmine) {
+        const Vec3 reach_end_g{
+            eye_g.x + look_g.x * 128.0f,
+            eye_g.y + look_g.y * 128.0f,
+            eye_g.z + look_g.z * 128.0f
+        };
+        const auto wall_tr = collision_.trace_hull(eye_g, reach_end_g, 0u);
+        if (wall_tr.fraction < 1.0f && !wall_tr.all_solid && math::length_sq(wall_tr.plane_normal) > 0.25f) {
+            const Vec3 wn = math::normalize(wall_tr.plane_normal);
+            ActiveProjectile pr{};
+            pr.kind = world::ProjectileKind::Tripmine;
+            pr.pos_g = {
+                wall_tr.end_pos.x + wn.x * 2.5f,
+                wall_tr.end_pos.y + wn.y * 2.5f,
+                wall_tr.end_pos.z + wn.z * 2.5f
+            };
+            pr.vel_g = {0.0f, 0.0f, 0.0f};
+            pr.wall_normal_g = wn;
+            pr.fuse = 99999.0f;
+            pr.age = 0.0f;
+            pr.damage = fire_ev.damage_per_pellet;
+            pr.splash_radius = fire_ev.splash_radius;
+            pr.armed = false;
+            projectiles_.push_back(pr);
+        } else {
+            // HL1 exact: Tripmine cannot be thrown in mid-air; refund ammo when out of wall reach
+            (void)weapons_.give_ammo(world::WeaponId::Tripmine, 1);
+            return;
+        }
     } else if (fire_ev.projectile != world::ProjectileKind::Hitscan) {
         ActiveProjectile pr{};
         pr.kind = fire_ev.projectile;
         pr.pos_g = {eye_g.x + look_g.x * 20.0f, eye_g.y + look_g.y * 20.0f, eye_g.z + look_g.z * 20.0f};
-        const f32 lob_z = (pr.kind == world::ProjectileKind::HandGrenade || pr.kind == world::ProjectileKind::Mp5Grenade) ? 110.0f : 0.0f;
+        Vec3 launch_dir_g = look_g;
+        if (fire_ev.spread > 0.0f) {
+            const f32 sx = next_spread() * fire_ev.spread;
+            const f32 sy = next_spread() * fire_ev.spread;
+            const Vec3 j_y = math::normalize({
+                punched_look_yup.x + right_yup.x * sx + up_yup.x * sy,
+                punched_look_yup.y + right_yup.y * sx + up_yup.y * sy,
+                punched_look_yup.z + right_yup.z * sx + up_yup.z * sy
+            });
+            launch_dir_g = physics::BspCollisionWorld::yup_to_goldsrc(j_y);
+        }
+        const f32 lob_z = (pr.kind == world::ProjectileKind::HandGrenade || pr.kind == world::ProjectileKind::Mp5Grenade)
+            ? 110.0f
+            : (pr.kind == world::ProjectileKind::Snark ? 65.0f : 0.0f);
         pr.vel_g = {
-            look_g.x * fire_ev.projectile_speed,
-            look_g.y * fire_ev.projectile_speed,
-            look_g.z * fire_ev.projectile_speed + lob_z
+            launch_dir_g.x * fire_ev.projectile_speed,
+            launch_dir_g.y * fire_ev.projectile_speed,
+            launch_dir_g.z * fire_ev.projectile_speed + lob_z
         };
         pr.fuse = fire_ev.fuse_seconds;
         pr.damage = fire_ev.damage_per_pellet;
         pr.splash_radius = fire_ev.splash_radius;
+        pr.homing = (pr.kind == world::ProjectileKind::Hornet && !fire_ev.is_alt_fire);
+        pr.aux_timer = (pr.kind == world::ProjectileKind::Snark) ? 0.12f : 0.0f;
         projectiles_.push_back(pr);
     } else {
         // Helper to raycast HL1 NPCs using real loaded Studio MDL OBB hitboxes when mounted,
@@ -661,6 +707,48 @@ void Engine::execute_player_weapon_and_turret_fire(
                 };
 
                 const auto tr = collision_.trace_hull(cur_start_g, seg_end_g, 0u);
+                // Check shootable planted Tripmines & live Snarks along segment
+                {
+                    f32 best_proj_t = tr.fraction;
+                    std::size_t hit_proj_idx = projectiles_.size();
+                    const Vec3 seg_d = math::sub(seg_end_g, cur_start_g);
+                    const f32 seg_len2 = math::length_sq(seg_d);
+                    if (seg_len2 > 1e-4f) {
+                        for (std::size_t pi = 0; pi < projectiles_.size(); ++pi) {
+                            const auto& pr = projectiles_[pi];
+                            if (pr.kind != world::ProjectileKind::Tripmine &&
+                                pr.kind != world::ProjectileKind::Snark) {
+                                continue;
+                            }
+                            const Vec3 to_p = math::sub(pr.pos_g, cur_start_g);
+                            const f32 t_p = std::clamp(math::dot(to_p, seg_d) / seg_len2, 0.0f, 1.0f);
+                            if (t_p > best_proj_t) continue;
+                            const Vec3 closest{
+                                cur_start_g.x + seg_d.x * t_p,
+                                cur_start_g.y + seg_d.y * t_p,
+                                cur_start_g.z + seg_d.z * t_p
+                            };
+                            const f32 hit_r = (pr.kind == world::ProjectileKind::Tripmine) ? 14.0f : 11.0f;
+                            if (math::length_sq(math::sub(pr.pos_g, closest)) <= hit_r * hit_r) {
+                                best_proj_t = t_p;
+                                hit_proj_idx = pi;
+                            }
+                        }
+                    }
+                    if (hit_proj_idx < projectiles_.size()) {
+                        const ActiveProjectile shot_pr = projectiles_[hit_proj_idx];
+                        projectiles_.erase(projectiles_.begin() + static_cast<std::ptrdiff_t>(hit_proj_idx));
+                        hit_anything = true;
+                        did_impact = true;
+                        first_impact_pos_g = shot_pr.pos_g;
+                        if (shot_pr.kind == world::ProjectileKind::Tripmine) {
+                            detonate_explosion(shot_pr.pos_g, shot_pr.wall_normal_g, shot_pr.damage, shot_pr.splash_radius);
+                        } else {
+                            spawn_debris_chunks(shot_pr.pos_g, 16.0f, 0.45f, 0.95f, 0.18f, 8);
+                        }
+                        break;
+                    }
+                }
                 const world::NpcRaycastHit npc_hit = trace_npc_studio_or_obb(cur_start_g, seg_end_g);
                 const bool allow_bot_ff = is_cs_mode ? console_.get_bool("mp_friendlyfire", false) : true;
                 const world::CsRaycastHit cs_hit = (is_cs_mode || !cs_match_.bots().empty())
@@ -675,8 +763,13 @@ void Engine::execute_player_weapon_and_turret_fire(
                     }
                     world::CsMatchEvents hit_ev{};
                     bool hit_killed_target = false;
+                    const f32 dist_to_hit_g = math::length(math::sub(cs_hit.hit_pos_g, eye_g));
+                    const f32 range_atten = (!fire_ev.melee && cs_range_modifier < 0.9999f)
+                        ? std::pow(std::clamp(cs_range_modifier, 0.50f, 1.0f), dist_to_hit_g / 500.0f)
+                        : 1.0f;
+                    const f32 dist_scaled_dmg = cur_damage * range_atten;
                     if (cs_hit.is_hostage) {
-                        hit_killed_target = cs_match_.damage_hostage(cs_hit.target_id, cur_damage * cs_hit.damage_multiplier, hit_ev);
+                        hit_killed_target = cs_match_.damage_hostage(cs_hit.target_id, dist_scaled_dmg * cs_hit.damage_multiplier, hit_ev);
                     } else {
                         const std::string wname = (mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr)
                             ? mod_arsenal_.active_def()->display_name
@@ -695,7 +788,7 @@ void Engine::execute_player_weapon_and_turret_fire(
                         }
 
                         // CS 1.6 Knife Backstab (`3.0x` damage when striking from behind target's facing vector!)
-                        f32 hit_dmg = cur_damage;
+                        f32 hit_dmg = dist_scaled_dmg;
                         bool is_headshot = cs_hit.headshot;
                         if (fire_ev.melee && wcls == "weapon_knife") {
                             is_headshot = false;
@@ -704,7 +797,7 @@ void Engine::execute_player_weapon_and_turret_fire(
                                 hit_backstab = true;
                             }
                         } else {
-                            hit_dmg = cur_damage * cs_hit.damage_multiplier;
+                            hit_dmg = dist_scaled_dmg * cs_hit.damage_multiplier;
                         }
 
                         const bool killed = hit_killed_target = cs_match_.damage_bot(
@@ -719,7 +812,8 @@ void Engine::execute_player_weapon_and_turret_fire(
                             &collision_,
                             wcls,
                             0,
-                            eye_g
+                            eye_g,
+                            cs_hit.hitgroup
                         );
                         if (console_.get_bool("cl_hitmarker", false)) {
                             hitmarker_timer_ = killed ? 0.32f : 0.18f;

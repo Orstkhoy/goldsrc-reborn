@@ -158,6 +158,14 @@ bool ModArsenal::give_weapon(std::string_view classname, bool select_now) {
     return true;
 }
 
+void ModArsenal::set_weapon_alt_flags(std::string_view classname, bool silenced, bool burst_mode) noexcept {
+    const u32 idx = find_by_classname(classname);
+    if (idx != kInvalidIndex && idx < slots_.size()) {
+        slots_[idx].silenced = silenced;
+        slots_[idx].burst_mode = burst_mode;
+    }
+}
+
 bool ModArsenal::give_weapon_with_ammo(
     std::string_view classname,
     i32 clip,
@@ -554,6 +562,7 @@ bool ModArsenal::step(
                 out_fire.armor_penetration = def.armor_penetration;
                 out_fire.spread = compute_spread(def, slot, move_speed_ups, on_ground, crouching) * 1.25f;
                 out_fire.range = def.range;
+    out_fire.range_modifier = def.range_modifier;
                 out_fire.recoil_kick = def.recoil_kick * 1.15f;
                 out_fire.penetration_power = def.penetration_power;
                 out_fire.penetration_distance = def.penetration_distance;

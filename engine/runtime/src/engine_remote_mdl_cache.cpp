@@ -284,8 +284,11 @@ std::vector<std::string> Engine::resolve_held_weapon_model_candidates(
     else if (cls == "weapon_rpg") push_unique("models/w_rpg.mdl");
     else if (cls == "weapon_gauss") push_unique("models/w_gauss.mdl");
     else if (cls == "weapon_egon") push_unique("models/w_egon.mdl");
+    else if (cls == "weapon_hornetgun") push_unique("models/w_hgun.mdl");
     else if (cls == "weapon_handgrenade") push_unique("models/w_grenade.mdl");
     else if (cls == "weapon_satchel") push_unique("models/w_satchel.mdl");
+    else if (cls == "weapon_tripmine") push_unique("models/w_tripmine.mdl");
+    else if (cls == "weapon_snark") push_unique("models/w_sqknest.mdl");
     else if (cls == "weapon_c4") push_unique("models/w_c4.mdl");
     else if (cls.rfind("weapon_", 0) == 0 && cls.size() > 7u && cls != "weapon_knife") {
         push_unique("models/w_" + cls.substr(7u) + ".mdl");

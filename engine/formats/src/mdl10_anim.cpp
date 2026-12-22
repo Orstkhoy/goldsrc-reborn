@@ -809,9 +809,11 @@ MdlHitboxRayHit raycast_mdl10_hitboxes_goldsrc(
     const math::Mat3x4& entity_world_from_model_goldsrc,
     Vec3 ray_start_goldsrc,
     Vec3 ray_end_goldsrc,
-    f32 extra_inflate_units
+    f32 extra_inflate_units,
+    bool allow_shield_hitbox
 ) noexcept {
     MdlHitboxRayHit best{};
+    MdlHitboxRayHit best_core{};
     if (model.hitboxes.empty() || bone_matrices.empty()) {
         return best;
     }
@@ -828,6 +830,9 @@ MdlHitboxRayHit raycast_mdl10_hitboxes_goldsrc(
 
     for (std::size_t hi = 0; hi < model.hitboxes.size(); ++hi) {
         const MdlHitbox& hb = model.hitboxes[hi];
+        if (!allow_shield_hitbox && hb.group == kHitGroupShield) {
+            continue;
+        }
         if (hb.bone < 0 || static_cast<std::size_t>(hb.bone) >= bone_matrices.size()) {
             continue;
         }
@@ -896,22 +901,47 @@ MdlHitboxRayHit raycast_mdl10_hitboxes_goldsrc(
         const bool is_tie_better = best.hit &&
                                    (std::abs(t_hit - best.fraction) <= 1e-4f) &&
                                    (hitgroup_priority(hb.group) > hitgroup_priority(best.hitgroup));
-        if (is_closer || is_tie_better) {
-            best.hit = true;
-            best.fraction = t_hit;
-            best.distance = t_hit * total_len;
-            best.hitbox_index = static_cast<i32>(hi);
-            best.bone = hb.bone;
-            best.hitgroup = hb.group;
-            best.hit_point_goldsrc = lerp_vec3(ray_start_goldsrc, ray_end_goldsrc, t_hit);
+        auto populate_hit = [&](MdlHitboxRayHit& dst) {
+            dst.hit = true;
+            dst.fraction = t_hit;
+            dst.distance = t_hit * total_len;
+            dst.hitbox_index = static_cast<i32>(hi);
+            dst.bone = hb.bone;
+            dst.hitgroup = hb.group;
+            dst.hit_point_goldsrc = lerp_vec3(ray_start_goldsrc, ray_end_goldsrc, t_hit);
             if (started_outside) {
                 const Vec3 model_n = math::mat3x4_transform_vector(bone_mat, enter_normal_local);
                 const Vec3 world_n = math::mat3x4_transform_vector(entity_world_from_model_goldsrc, model_n);
-                best.hit_normal_goldsrc = sanitize_vec3(math::normalize(world_n), {0.0f, 0.0f, 1.0f});
+                dst.hit_normal_goldsrc = sanitize_vec3(math::normalize(world_n), {0.0f, 0.0f, 1.0f});
             } else if (total_len > 1e-5f) {
-                best.hit_normal_goldsrc = sanitize_vec3(math::scale(seg_world, -1.0f / total_len), {0.0f, 0.0f, 1.0f});
+                dst.hit_normal_goldsrc = sanitize_vec3(math::scale(seg_world, -1.0f / total_len), {0.0f, 0.0f, 1.0f});
+            }
+        };
+
+        if (is_closer || is_tie_better) {
+            populate_hit(best);
+        }
+        const bool is_core_group =
+            (hb.group == kHitGroupHead || hb.group == kHitGroupChest || hb.group == kHitGroupStomach);
+        if (is_core_group) {
+            const bool core_closer = !best_core.hit || (t_hit + 1e-4f < best_core.fraction);
+            const bool core_tie = best_core.hit &&
+                                  (std::abs(t_hit - best_core.fraction) <= 1e-4f) &&
+                                  (hitgroup_priority(hb.group) > hitgroup_priority(best_core.hitgroup));
+            if (core_closer || core_tie) {
+                populate_hit(best_core);
             }
         }
+    }
+
+    // CS 1.6 single-actor forearm penetration: if a rifle-holding arm is in front of the chest/stomach/head
+    // along the exact same ray (within 22 GoldSrc units), promote the hitgroup to the core torso/head hit.
+    if (best.hit && best_core.hit &&
+        (best.hitgroup == kHitGroupLeftArm || best.hitgroup == kHitGroupRightArm) &&
+        (best_core.distance - best.distance) <= 22.0f) {
+        best.hitbox_index = best_core.hitbox_index;
+        best.bone = best_core.bone;
+        best.hitgroup = best_core.hitgroup;
     }
     return best;
 }
@@ -923,7 +953,8 @@ MdlHitboxRayHit raycast_mdl10_hitboxes_goldsrc(
     f32 entity_yaw_radians,
     Vec3 ray_start_goldsrc,
     Vec3 ray_end_goldsrc,
-    f32 extra_inflate_units
+    f32 extra_inflate_units,
+    bool allow_shield_hitbox
 ) noexcept {
     const f32 yaw = std::isfinite(entity_yaw_radians) ? entity_yaw_radians : 0.0f;
     const math::Quaternion q = math::quat_from_euler_rad(0.0f, 0.0f, yaw);
@@ -934,7 +965,8 @@ MdlHitboxRayHit raycast_mdl10_hitboxes_goldsrc(
         world_from_model,
         ray_start_goldsrc,
         ray_end_goldsrc,
-        extra_inflate_units
+        extra_inflate_units,
+        allow_shield_hitbox
     );
 }
 

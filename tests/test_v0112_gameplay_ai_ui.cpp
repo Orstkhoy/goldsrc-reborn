@@ -585,6 +585,229 @@ void test_android_vgui_touch_bridge_pak_zip_vfs_and_mp3() {
     }
 }
 
+
+void test_v0114_issue99_issue100_and_all_14_hl1_weapons() {
+    // 1. Issue #99: CS 1.6 MDL baked kHitGroupShield (group == 8) & Forearm-to-Torso penetration
+    {
+        formats::Mdl10Model mdl{};
+        mdl.bones.resize(1);
+        std::vector<formats::MdlBoneMatrix> bones(1);
+        bones[0].mat[0][0] = 1.0f;
+        bones[0].mat[1][1] = 1.0f;
+        bones[0].mat[2][2] = 1.0f;
+        // Outer baked CS 1.6 tactical shield OBB (group 8) in front of chest, plus forearm (group 4) 10u in front of stomach (group 3)
+        mdl.hitboxes.push_back({0, formats::kHitGroupShield,   {-22.0f, -14.0f, -18.0f}, {-16.0f, 14.0f, 26.0f}});
+        mdl.hitboxes.push_back({0, formats::kHitGroupLeftArm,  {-13.0f,  -8.0f,  -6.0f}, { -9.0f,  8.0f, 10.0f}});
+        mdl.hitboxes.push_back({0, formats::kHitGroupStomach,  { -5.0f, -10.0f, -10.0f}, {  6.0f, 10.0f, 10.0f}});
+        mdl.hitboxes.push_back({0, formats::kHitGroupChest,    { -5.0f, -10.0f,  10.0f}, {  6.0f, 10.0f, 24.0f}});
+
+        // Unshielded bot (allow_shield_hitbox = false): ray ignores baked group 8 and promotes forearm (10u ahead) to Stomach (1.25x)!
+        const auto hit_unshielded = formats::raycast_mdl10_hitboxes_goldsrc(
+            mdl, bones, {0.0f, 0.0f, 0.0f}, 0.0f, {-50.0f, 0.0f, 2.0f}, {50.0f, 0.0f, 2.0f}, 0.0f, false
+        );
+        expect(hit_unshielded.hit && hit_unshielded.hitgroup == formats::kHitGroupStomach,
+               "v0.11.4 (#99): unshielded MDL raycast skips baked kHitGroupShield and promotes forearm-in-front-of-stomach");
+
+        // Active tactical shield (allow_shield_hitbox = true): ray strikes group 8 first (0.0x shield block)
+        const auto hit_shielded = formats::raycast_mdl10_hitboxes_goldsrc(
+            mdl, bones, {0.0f, 0.0f, 0.0f}, 0.0f, {-50.0f, 0.0f, 2.0f}, {50.0f, 0.0f, 2.0f}, 0.0f, true
+        );
+        expect(hit_shielded.hit && hit_shielded.hitgroup == formats::kHitGroupShield &&
+               formats::hitgroup_damage_multiplier_goldsrc(hit_shielded.hitgroup) == 0.0f,
+               "v0.11.4 (#99): active tactical shield engages kHitGroupShield 0.0x block");
+    }
+
+    // 2. Issue #99: Unarmored leg Kevlar exemption, CS 1.6 range_modifier falloff, dropped silencer/burst & CT item_thighpack
+    {
+        const auto cat = world::build_cstrike_weapon_catalog();
+        f32 ak_rm = 0.0f, deagle_rm = 0.0f, awp_rm = 0.0f;
+        for (const auto& w : cat) {
+            if (w.classname == "weapon_ak47") ak_rm = w.range_modifier;
+            else if (w.classname == "weapon_deagle") deagle_rm = w.range_modifier;
+            else if (w.classname == "weapon_awp") awp_rm = w.range_modifier;
+        }
+        expect(std::abs(awp_rm - 0.99f) < 1e-4f && std::abs(ak_rm - 0.98f) < 1e-4f && std::abs(deagle_rm - 0.81f) < 1e-4f,
+               "v0.11.4 (#99): CS 1.6 catalog populates per-weapon flRangeModifier (AWP 0.99, AK-47 0.98, Deagle 0.81)");
+
+        world::CsMatchSystem match;
+        const i32 ct_id = match.add_bot(world::kCsTeamCT, world::kCsTeamT, true);
+        expect(ct_id >= 0 && !match.bots().empty(), "v0.11.4 (#99): spawn CT bot");
+        // Reset bots with high start money so CT bot buys Kevlar + Defuse Kit
+        match.reset_bots_for_new_round(true, 16000);
+        // Verify leg hit bypasses bot Kevlar (armor unchanged, full leg damage applied)
+        const f32 armor_before = match.bots()[0].armor;
+        const f32 hp_before = match.bots()[0].health;
+        world::CsMatchEvents dev{};
+        (void)match.damage_bot(
+            match.bots()[0].id, 27.0f, false, "Player", "AK-47", dev,
+            0.775f, world::kCsTeamT, nullptr, "weapon_ak47", 0, {}, formats::kHitGroupLeftLeg
+        );
+        expect(std::abs(match.bots()[0].armor - armor_before) < 1e-3f &&
+               std::abs(match.bots()[0].health - (hp_before - 27.0f)) < 1e-3f,
+               "v0.11.4 (#99): leg hitgroup (LeftLeg) completely bypasses Kevlar armor");
+
+        // Kill CT bot with defuse kit and verify item_thighpack + silenced M4A1 persistence
+        match.drop_weapon("weapon_m4a1", "M4A1", "models/w_m4a1.mdl", {120.0f, 0.0f, 0.0f}, 24, 60, false, 0.0f, nullptr, true, false, false);
+        match.drop_weapon("item_thighpack", "Defuse Kit", "models/w_thighpack.mdl", {120.0f, 0.0f, 0.0f}, 0, 0, false, 0.0f, nullptr, false, false, true);
+        world::CsMatchEvents pev{};
+        const auto picked = match.try_pickup_weapons({120.0f, 0.0f, 0.0f}, world::kCsTeamCT, false, true, 0.1f, pev, false);
+        bool got_silenced_m4 = false;
+        bool got_kit = false;
+        for (const auto& pk : picked) {
+            if (pk.classname == "weapon_m4a1" && pk.silenced) got_silenced_m4 = true;
+            if (pk.is_defuse_kit) got_kit = true;
+        }
+        expect(got_silenced_m4 && got_kit,
+               "v0.11.4 (#99): dropped silenced M4A1 preserves silencer flag and CT picks up dropped item_thighpack");
+    }
+
+    // 3. Issue #100: Hostage rescue zone hull padding, CT-spawn fallback, escort pull-in & hostage-death win re-check
+    {
+        const auto map_bytes = make_floor_and_optional_wall_bsp30(false);
+        const auto world_res = formats::build_bsp30_world(map_bytes);
+        expect(world_res.ok(), "v0.11.4 (#100): build floor BSP");
+        physics::BspCollisionWorld col;
+        expect(col.load_from_bsp30(map_bytes).ok(), "v0.11.4 (#100): build collision");
+
+        // Map with NO func_hostage_rescue brush — only info_player_start (CT spawn) + 2 hostage_entity entries!
+        std::vector<formats::BspEntityData> ents;
+        {
+            formats::BspEntityData ct_sp{};
+            ct_sp.classname = "info_player_start";
+            ct_sp.kv["origin"] = "0 0 36";
+            ents.push_back(ct_sp);
+
+            formats::BspEntityData h1{};
+            h1.classname = "hostage_entity";
+            h1.kv["origin"] = "0 110 36";
+            ents.push_back(h1);
+
+            formats::BspEntityData h2{};
+            h2.classname = "hostage_entity";
+            h2.kv["origin"] = "220 220 36";
+            ents.push_back(h2);
+        }
+
+        world::CsMatchSystem match;
+        match.load_from_bsp_entities(ents, world_res.value());
+        expect(match.is_in_rescue_zone({180.0f, 0.0f, 36.0f}),
+               "v0.11.4 (#100): CT spawn 260u fallback rescue zone activates when func_hostage_rescue is absent");
+
+        // Escort hostage 1 via +USE and step in CT spawn rescue zone -> hostage 1 rescued!
+        world::CsMatchEvents hev{};
+        expect(match.try_use_hostage({0.0f, 80.0f, 36.0f}, world::kCsTeamCT, hev),
+               "v0.11.4 (#100): CT player escorts hostage 1");
+        match.step_hostages({0.0f, 0.0f, 36.0f}, col, 0.1f, hev, true, world::kCsTeamCT);
+        expect(hev.hostage_rescued_count == 1 && !hev.all_hostages_rescued,
+               "v0.11.4 (#100): hostage 1 rescued via escort pull-in while hostage 2 remains unrescued");
+
+        // If hostage 2 dies after hostage 1 was already rescued, all remaining alive hostages are rescued -> CT wins!
+        world::CsMatchEvents kev{};
+        expect(match.damage_hostage(1, 500.0f, kev, false), "v0.11.4 (#100): hostage 2 killed");
+        expect(kev.all_hostages_rescued,
+               "v0.11.4 (#100): killing last unrescued hostage after >=1 rescue triggers all_hostages_rescued");
+    }
+
+    // 4. All 14 Half-Life 1 Weapons: Hornetgun (Hivehand), Laser Tripmine & Snark
+    {
+        static_assert(static_cast<u32>(world::WeaponId::Count) == 14u);
+        world::WeaponArsenal ars;
+        ars.reset_default_loadout();
+        expect(ars.slot(world::WeaponId::Hornetgun).owned &&
+               ars.slot(world::WeaponId::Tripmine).owned &&
+               ars.slot(world::WeaponId::Snark).owned,
+               "v0.11.4 (HL1 Weapons): default loadout owns Hornetgun, Tripmine, and Snark (all 14 HL1 weapons)");
+
+        // Procedural viewmodels exist and generate valid geometry for all 3 new weapons
+        for (const auto wid : {world::WeaponId::Hornetgun, world::WeaponId::Tripmine, world::WeaponId::Snark}) {
+            const auto vm = world::build_procedural_viewmodel(wid);
+            expect(!vm.vertices.empty() && !vm.indices.empty(),
+                   "v0.11.4 (HL1 Weapons): non-empty procedural viewmodel mesh");
+        }
+
+        // Hivehand primary homing fire + +1 / 0.5s ammo regeneration
+        ars.select_weapon(world::WeaponId::Hornetgun);
+        world::WeaponFireEvent fev{};
+        std::string aux;
+        for (int k = 0; k < 6; ++k) {
+            (void)ars.step(false, false, 0.0f, true, 0.05f, fev, aux, false);
+        }
+        expect(ars.step(true, false, 0.0f, true, 0.05f, fev, aux, false) &&
+               fev.projectile == world::ProjectileKind::Hornet && !fev.is_alt_fire,
+               "v0.11.4 (HL1 Weapons): Hornetgun primary fire emits homing Hornet projectile");
+        const int after_shot = ars.slot(world::WeaponId::Hornetgun).reserve;
+        expect(after_shot == 7, "v0.11.4 (HL1 Weapons): Hornetgun consumes 1 hornet from 8");
+        for (int k = 0; k < 12; ++k) {
+            (void)ars.step(false, false, 0.0f, true, 0.05f, fev, aux, false);
+        }
+        expect(ars.slot(world::WeaponId::Hornetgun).reserve == 8,
+               "v0.11.4 (HL1 Weapons): Hornetgun regenerates +1 hornet after 0.5s idle");
+
+        // Engine-level Tripmine wall placement, 2.0s arming, shootable detonation & Snark deployment
+        runtime::Engine eng;
+        runtime::EngineConfig cfg{};
+        cfg.graphics_backend = rhi::BackendType::Null;
+        cfg.enable_audio = false;
+        cfg.load_default_testchamber = true;
+        expect(eng.initialize(cfg).ok(), "v0.11.4 (HL1 Weapons): headless engine init");
+
+        // Aim straight up at high ceiling/sky > 128u away -> Tripmine placement must refund ammo!
+        eng.select_weapon(world::WeaponId::Tripmine);
+        const int mines_before = eng.weapons().slot(world::WeaponId::Tripmine).reserve;
+        physics::MoveCommand cmd{};
+        for (int k = 0; k < 12; ++k) {
+            eng.step_player(cmd, 0.05f); // settle player to floor & clear weapon draw cooldown
+        }
+        cmd.pitch = 1.50f; // straight up (ceiling > 128u above eye)
+        cmd.fire = true;
+        eng.step_player(cmd, 0.05f);
+        cmd.fire = false;
+        for (int k = 0; k < 12; ++k) {
+            eng.step_player(cmd, 0.05f);
+        }
+        expect(eng.weapons().slot(world::WeaponId::Tripmine).reserve == mines_before &&
+               eng.active_projectile_count() == 0u,
+               "v0.11.4 (HL1 Weapons): Tripmine refunds ammo when no surface is within 128u reach");
+
+        // Aim straight down at floor (~64u below eye <= 128u) -> Tripmine plants on floor!
+        cmd.pitch = -1.50f;
+        cmd.fire = true;
+        eng.step_player(cmd, 0.05f);
+        cmd.fire = false;
+        expect(eng.weapons().slot(world::WeaponId::Tripmine).reserve == mines_before - 1 &&
+               eng.active_projectile_count() == 1u,
+               "v0.11.4 (HL1 Weapons): Tripmine plants onto surface within 128u");
+
+        // Shoot the planted tripmine with 9mm Handgun -> detonates and clears planted mine!
+        eng.select_weapon(world::WeaponId::Handgun9mm);
+        for (int k = 0; k < 8; ++k) {
+            eng.step_player(cmd, 0.05f);
+        }
+        cmd.fire = true;
+        eng.step_player(cmd, 0.05f);
+        cmd.fire = false;
+        expect(eng.active_projectile_count() == 0u,
+               "v0.11.4 (HL1 Weapons): shooting a planted Tripmine detonates and removes it");
+
+        // Throw a live Snark and step 0.5s -> active hopping Snark critter!
+        eng.select_weapon(world::WeaponId::Snark);
+        for (int k = 0; k < 8; ++k) {
+            eng.step_player(cmd, 0.05f);
+        }
+        cmd.pitch = -0.20f;
+        cmd.fire = true;
+        eng.step_player(cmd, 0.05f);
+        cmd.fire = false;
+        for (int k = 0; k < 10; ++k) {
+            eng.step_player(cmd, 0.05f);
+        }
+        expect(eng.active_projectile_count() == 1u,
+               "v0.11.4 (HL1 Weapons): Snark deploys and hops across BSP floor");
+
+        eng.shutdown();
+    }
+}
+
 } // namespace
 
 void run_v0112_gameplay_ai_ui_tests() {
@@ -595,4 +818,5 @@ void run_v0112_gameplay_ai_ui_tests() {
     test_issues_37_38_65_hl1_tram_door_and_hev_suit();
     test_issue93_cs16_vgui_buy_menu_and_mouse_hit_testing();
     test_android_vgui_touch_bridge_pak_zip_vfs_and_mp3();
+    test_v0114_issue99_issue100_and_all_14_hl1_weapons();
 }

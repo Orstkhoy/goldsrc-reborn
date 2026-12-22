@@ -391,8 +391,25 @@ bool CsMatchSystem::is_in_buyzone(Vec3 pos_g, u8 team) const noexcept {
 }
 
 bool CsMatchSystem::is_in_rescue_zone(Vec3 pos_g) const noexcept {
-    for (const auto& vol : rescue_zones_) {
-        if (point_in_aabb(pos_g, vol.mins_g, vol.maxs_g)) {
+    // Expand rescue AABB by hostage Hull-1 radius + step margin so hostages touching the brush edge
+    // or standing on slightly uneven ground next to cs_assault's APC/van trigger reliably (#100).
+    constexpr f32 kRescuePadXY = 32.0f;
+    constexpr f32 kRescuePadZ  = 46.0f;
+    if (!rescue_zones_.empty()) {
+        for (const auto& vol : rescue_zones_) {
+            const Vec3 mn{vol.mins_g.x - kRescuePadXY, vol.mins_g.y - kRescuePadXY, vol.mins_g.z - kRescuePadZ};
+            const Vec3 mx{vol.maxs_g.x + kRescuePadXY, vol.maxs_g.y + kRescuePadXY, vol.maxs_g.z + kRescuePadZ};
+            if (point_in_aabb(pos_g, mn, mx)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Classic CS 1.6 fallback when map omits func_hostage_rescue / info_hostage_rescue:
+    // treat every CT spawn point (`info_player_start`) within 260u as a rescue zone (#100).
+    for (const auto& sp : ct_spawns_) {
+        if (vec_dist(pos_g, sp.origin_g) <= kBuyzoneFallbackRad) {
             return true;
         }
     }
@@ -736,7 +753,18 @@ void CsMatchSystem::step_hostages(
             }
         }
 
-        if (is_in_rescue_zone(h.origin_g)) {
+        bool escort_in_zone_close = false;
+        if (h.following_player && player_alive && player_team == kCsTeamCT &&
+            is_in_rescue_zone(player_pos_g) && vec_dist(h.origin_g, player_pos_g) <= 148.0f) {
+            escort_in_zone_close = true;
+        } else if (h.following_bot_id >= 0) {
+            if (const CsBot* leader = find_bot(h.following_bot_id);
+                leader != nullptr && leader->alive && leader->team == kCsTeamCT &&
+                is_in_rescue_zone(leader->pos_g) && vec_dist(h.origin_g, leader->pos_g) <= 148.0f) {
+                escort_in_zone_close = true;
+            }
+        }
+        if (is_in_rescue_zone(h.origin_g) || escort_in_zone_close) {
             h.rescued = true;
             h.state = CsHostageState::Rescued;
             h.moving = false;
@@ -809,6 +837,16 @@ bool CsMatchSystem::damage_hostage(i32 hostage_idx, f32 dmg, CsMatchEvents& out_
         } else {
             out_events.hud_messages.push_back("A hostage has been killed!");
         }
+        int rescued_total = 0;
+        int unrescued_alive = 0;
+        for (const auto& oh : hostages_) {
+            if (oh.is_chicken) continue;
+            if (oh.rescued) ++rescued_total;
+            else if (oh.alive) ++unrescued_alive;
+        }
+        if (rescued_total > 0 && unrescued_alive == 0) {
+            out_events.all_hostages_rescued = true;
+        }
         return true;
     }
     return false;
@@ -827,7 +865,10 @@ u32 CsMatchSystem::drop_weapon(
     int reserve,
     bool is_c4,
     f32 pickup_cooldown_s,
-    const physics::BspCollisionWorld* col
+    const physics::BspCollisionWorld* col,
+    bool silenced,
+    bool burst_mode,
+    bool is_defuse_kit
 ) {
     DroppedWeapon dw{};
     dw.id = next_dropped_id_++;
@@ -848,6 +889,9 @@ u32 CsMatchSystem::drop_weapon(
     dw.clip = std::max(0, clip);
     dw.reserve = std::max(0, reserve);
     dw.is_c4 = is_c4;
+    dw.is_defuse_kit = is_defuse_kit || (classname == "item_thighpack");
+    dw.silenced = silenced;
+    dw.burst_mode = burst_mode;
     dw.pickup_cooldown_s = std::max(0.0f, pickup_cooldown_s);
     dropped_weapons_.push_back(std::move(dw));
     return dropped_weapons_.back().id;
@@ -859,13 +903,15 @@ std::vector<CsPickupResult> CsMatchSystem::try_pickup_weapons(
     bool has_primary,
     bool has_pistol,
     f32 dt,
-    CsMatchEvents& out_events
+    CsMatchEvents& out_events,
+    bool has_defuse_kit
 ) {
     const f32 safe_dt = std::clamp(std::isfinite(dt) ? dt : 0.0f, 0.0f, 0.1f);
     std::vector<CsPickupResult> picked;
 
     bool cur_has_primary = has_primary;
     bool cur_has_pistol = has_pistol;
+    bool cur_has_kit = has_defuse_kit;
 
     for (auto it = dropped_weapons_.begin(); it != dropped_weapons_.end();) {
         if (it->pickup_cooldown_s > 0.0f) {
@@ -884,6 +930,11 @@ std::vector<CsPickupResult> CsMatchSystem::try_pickup_weapons(
             if (player_team == kCsTeamT && !bomb_.player_has_c4 && !bomb_.c4_planted) {
                 can_take = true;
                 bomb_.player_has_c4 = true;
+            }
+        } else if (it->is_defuse_kit || it->classname == "item_thighpack") {
+            if (player_team == kCsTeamCT && !cur_has_kit) {
+                can_take = true;
+                cur_has_kit = true;
             }
         } else if (is_primary_classname(it->classname)) {
             if (!cur_has_primary) {
@@ -906,6 +957,9 @@ std::vector<CsPickupResult> CsMatchSystem::try_pickup_weapons(
             res.clip = it->clip;
             res.reserve = it->reserve;
             res.is_c4 = it->is_c4;
+            res.is_defuse_kit = it->is_defuse_kit || (it->classname == "item_thighpack");
+            res.silenced = it->silenced;
+            res.burst_mode = it->burst_mode;
             picked.push_back(res);
             out_events.picked_up_weapons.push_back(std::move(res));
             push_sound(out_events, "items/gunpickup2.wav", it->pos_g, 0.85f, true);

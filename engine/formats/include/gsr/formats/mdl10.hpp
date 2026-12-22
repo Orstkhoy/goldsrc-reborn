@@ -297,7 +297,8 @@ void evaluate_mdl10_layered_pose(
     const math::Mat3x4& entity_world_from_model_goldsrc,
     Vec3 ray_start_goldsrc,
     Vec3 ray_end_goldsrc,
-    f32 extra_inflate_units = 0.0f
+    f32 extra_inflate_units = 0.0f,
+    bool allow_shield_hitbox = false
 ) noexcept;
 
 // Convenience overload for yaw-oriented players, NPCs, and bots positioned at `entity_origin_goldsrc`
@@ -309,7 +310,8 @@ void evaluate_mdl10_layered_pose(
     f32 entity_yaw_radians,
     Vec3 ray_start_goldsrc,
     Vec3 ray_end_goldsrc,
-    f32 extra_inflate_units = 0.0f
+    f32 extra_inflate_units = 0.0f,
+    bool allow_shield_hitbox = false
 ) noexcept;
 
 // Authentic GoldSrc / CS 1.6 hitgroup damage multiplier (HEAD=4.0x, CHEST=1.0x, STOMACH=1.25x, limbs=0.75x, SHIELD=0.0x).
