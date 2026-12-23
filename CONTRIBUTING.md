@@ -3,22 +3,23 @@
 Thanks for contributing to **`goldsrc-reborn`**! Browse the [**Documentation Hub (`docs/README.md`)**](docs/README.md) for architecture overviews, subsystem specs, and release runbooks.
 
 ## Core Rules
-1. **Zero Proprietary Assets:** Never commit Valve or third-party mod `.bsp`, `.wad`, `.mdl`, `.wav`, `.spr`, `.pak`, or proprietary `.dll`/`.so` files. Build synthetic fixtures in `tests/` or `engine/formats/src/test_map_gen.cpp`.
-2. **Strict RHI Isolation:** Keep all `Vk*`, `ID3D12*`, and `MTL*` symbols inside `engine/rhi/src/`, and keep push-constant blocks `<= 128 bytes`.
+1. **Zero Proprietary Assets:** Never commit Valve or third-party mod `.bsp`, `.wad`, `.mdl`, `.wav`, `.mp3`, `.spr`, `.pak`, or proprietary `.dll`/`.so`/`.dylib` files. Build synthetic fixtures in `tests/` or `engine/formats/src/test_map_gen.cpp`.
+2. **Strict RHI Isolation:** Keep all `Vk*`, `ID3D12*`, `D3D12_*`, `MTL*`, and vendor upscaler SDK symbols inside `engine/rhi/src/`, and keep push-constant blocks `<= 128 bytes`.
 3. **C++/Rust FFI ABI Lockstep:** Whenever touching `engine/runtime/include/gsr/runtime/engine_ffi.h` or `platform/windows/launcher/src/ffi.rs`, verify exact struct/signature parity with `python3 tools/check_ffi_abi.py`.
-4. **100% Passing Tests & Sanitizers:** Add regression tests to the matching modular suite under `tests/`:
-   - `tests/test_core_formats.cpp` (`--suite=core_formats`: VFS, `.pak`, WAD3, BSP30, MDL10, SPR, TGA, WAV, CVar/Console)
-   - `tests/test_world_physics.cpp` (`--suite=world_physics`: BSP hull collision, `PlayerMove`, entities, triggers, weapons, Save/Load)
-   - `tests/test_multiplayer_ui.cpp` (`--suite=multiplayer_ui`: UDP `NetChannel`, client/server, Friends/Relay, HUD/VGUI2, `F10` diagnostics, Direct FFI)
-   - `tests/test_ai_bots.cpp` (`--suite=ai_bots`: `NavGraph`, perception, `HumanMotor`, IAUS Utility AI, `SquadBlackboard`, CS 1.6 & HL1 DM bot adapters)
+4. **Modular Source File Cap (`<= 1,350` Lines):** Every source/header file under `engine/`, `platform/`, `tools/`, and `tests/` must stay `<= 1,350` lines (checked automatically by `python3 tools/preflight.py --clippy`).
+5. **100% Passing Tests & Sanitizers:** Add regression tests to the matching modular suite under `tests/`:
+   - `tests/test_core_formats*.cpp` & `test_rt_foundation.cpp` (`--suite=core_formats`: VFS, `.pak`, `.zip` HD packs, WAD3, BSP30, MDL10, SPR, TGA, WAV/MP3, CVar/Console, RT G-buffer/BLAS/denoiser rules)
+   - `tests/test_world_physics*.cpp` (`--suite=world_physics`: BSP hull collision, `PlayerMove`, entities, triggers, vehicles/turrets, 14 HL1 & 30 CS 1.6 weapons, Save/Load)
+   - `tests/test_multiplayer_ui*.cpp` & `test_v01101_hud_vgui.cpp` (`--suite=multiplayer_ui`: UDP `NetChannel`, authoritative CS/HL1 server, lag comp, stateless Room Codes, `gsr_relay` STUN/`RelayForward`, FastDL/chunked `.bsp` transfer, 1:1 GoldSrc HUD/VGUI2, Direct FFI)
+   - `tests/test_ai_bots*.cpp`, `test_cs_tactical_v0105.cpp`, `test_hl1_dm_track4.cpp`, & `test_v0112_gameplay_ai_ui.cpp` (`--suite=ai_bots`: `NavGraph`, perception, `HumanMotor`, IAUS Utility AI, `SquadBlackboard`, posed OBB hitboxes, Hostage AI, CS 1.6 & HL1 DM bot adapters)
    - `tests/test_game_dll.cpp` (`gsr_test_game` shared library fixture verifying `engine/compat` C-ABI server/client bridges)
-5. **PR-Branch Workflow & Tight Scope:** Never push unverified commits directly to `main`. Branch off `main` (`fix/...`, `feat/...`, `chore/...`), keep each PR focused on 1 subsystem or 1–2 related issues, run `python3 tools/preflight.py`, and **Squash & Merge** only after all **5** CI jobs pass (**Linux x64 Vulkan + X11**, **Linux x64 Debug ASan/UBSan**, **Windows x64 MSVC + DX12/Vulkan + Rust Launcher `--self-test`**, **macOS `arm64` Metal**, and **Android `arm64-v8a` APK**).
+6. **PR-Branch Workflow & Tight Scope:** Never push unverified commits directly to `main`. Branch off `main` (`fix/...`, `feat/...`, `docs/...`), keep each PR focused on 1 subsystem or 1–2 related issues, run `python3 tools/preflight.py --clippy`, and **Squash & Merge** only after all **5** CI jobs pass (**Linux x64 Vulkan + X11**, **Linux x64 Debug ASan/UBSan**, **Windows x64 MSVC + DX12/Vulkan + Rust Launcher `--self-test`**, **macOS `arm64` Metal**, and **Android `arm64-v8a` APK**).
 
 ## Building & Testing Locally
 
 ### One-Command Preflight (Run Before Every Push)
 ```bash
-python3 tools/preflight.py
+python3 tools/preflight.py --clippy
 ```
 
 ### Desktop Engine & Unit Tests (CMake + Ninja)
@@ -47,9 +48,9 @@ ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
 
 ## Versioning & Releases
 GoldSrc Reborn follows a predictable release naming system (see [AGENTS.md](AGENTS.md) and [`docs/operations/RELEASE_PLAYBOOK.md`](docs/operations/RELEASE_PLAYBOOK.md)):
-- **Hotfix (`v0.10.x.y`, e.g. `v0.10.2.2 — Multiplayer, Bot NavGraph, Audio & Launcher Hotfix`):** Bugfixes, stability hardening, and performance optimizations shipped promptly.
-- **Feature Update (`v0.10.x`, e.g. `v0.10.3 — Map Vehicles & Mounted Weapons`):** New gameplay or platform features within the current milestone.
-- **Milestone Update (`v0.10.0`, `v0.11.0`):** Major playability milestones (such as Smart Bots Overhaul or Playable HL1 Campaign).
+- **Hotfix (`v0.11.x.y`, e.g. `v0.11.0.1`):** Bugfixes, stability hardening, and performance optimizations shipped promptly.
+- **Feature Update (`v0.11.x`, e.g. `v0.11.3`, `v0.11.4`):** New gameplay, renderer, multiplayer, or platform features within the current milestone.
+- **Milestone Update (`v0.11.0`, `v0.12.0`):** Major playability milestones (such as Hardware Ray Tracing or Playable HL1 Campaign).
 - **Full Release (`v1.0.0`):** Campaign, Deathmatch, CS 1.6, and Multiplayer all solidly playable.
 
 Reference `Fixes #N` in commit messages and PRs so resolved GitHub issues close automatically.

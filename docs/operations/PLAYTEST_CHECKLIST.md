@@ -2,34 +2,34 @@
 
 > Back to [**Documentation Hub (`docs/README.md`)**](../README.md) · Paired with [**Release Playbook (`RELEASE_PLAYBOOK.md`)**](RELEASE_PLAYBOOK.md).
 
-Run this 6-part smoke checklist before cutting any `v0.10.x` or `v0.10.x.y` release tag.
+Run this 6-part smoke checklist before cutting any `v0.11.x` or `v0.12.x` release tag.
 
-## 1. Windows Rust Launcher & Desktop Host Startup
+## 1. Windows Rust Launcher, Desktop Host & Renderer/RT Switching
 - [ ] `goldsrc_launcher.exe --self-test` exits `0` cleanly (FFI version match, headless Null RHI smoke, and 2-launch re-entry check).
-- [ ] Steam Half-Life (`valve`, including unextracted `pak0.pak` installs) and Counter-Strike 1.6 (`cstrike`) auto-discover in **Library** without UI stalls on mouse movement.
-- [ ] Launching Half-Life (`--game=valve`), exiting to Desktop/Launcher, and relaunching CS 1.6 (`--game=cstrike`) opens each game's native title screen directly and switches **DirectX 12 / Vulkan / Metal** cleanly.
-- [ ] **Server Browser** LAN discovery probes localhost/LAN without aborting on Windows `WSAECONNRESET` (`10054`), and **Bots & AI** settings (`bot_quota`, `bot_difficulty`, `bot_debug`) apply on launch.
+- [ ] Steam Half-Life (`valve`, including unextracted `pak0.pak` installs) and Counter-Strike 1.6 (`cstrike`) auto-discover in **Library**, non-destructively importing classic `config.cfg`/`userconfig.cfg` binds & sensitivity when `gsr_config.cfg` is not yet present.
+- [ ] Launching Half-Life (`--game=valve`), exiting to Desktop/Launcher, and relaunching CS 1.6 (`--game=cstrike`) switches **DirectX 12 / Vulkan / Metal**, **Ray Tracing (`r_rt_mode 0/1/2`)**, **SVGF / DLSS / FSR**, and `.zip` HD texture packs (`r_hd_textures 0/1`) cleanly.
+- [ ] **Server Browser** LAN/Internet discovery probes servers without aborting on Windows `WSAECONNRESET` (`10054`), `MOUSE4`/`MOUSE5` capture cleanly in VGUI2 **Controls** across Windows, Linux X11, and macOS Cocoa, and **Bots & AI** settings apply on launch.
 
 ## 2. Half-Life 1 Deathmatch (`valve` — `crossfire.bsp` & `rapidcore.bsp`)
-- [ ] Player spawns with vanilla **Crowbar + 9mm Handgun (`17/68`)** across rotating `info_player_deathmatch` points; no stray campaign NPCs (`monster_barney`) appear; `1`–`5` multi-weapon bucket HUD and `TAB` scoreboard (`BOT` / `[BOUNTY]`) render properly.
+- [ ] Player spawns with vanilla **Crowbar + 9mm Handgun (`17/68`)** across rotating `info_player_deathmatch` points; all **14 HL1 weapons** (including **Hornet Gun**, **Laser Tripmine**, and **Snark**), 1:1 `640hud` weapon buckets, `T` (`impulse 201`) spraypaint decals, and `TAB` scoreboard (`BOT` / `[BOUNTY]`) work.
 - [ ] Tau Cannon ALT-charge and Gluon Gun beam loops stop immediately on fire release, weapon switch, ammo depletion, death, console/menu open, or map unload (`#41`).
-- [ ] Bots respect forward FOV (cannot see players silently behind them), react and turn toward unsilenced footsteps/gunfire around corners, traverse indoor corridors/walkable glass/doors/ladders, and execute calm cooperative sector sweeps when Bounty Coalition activates (`#40`, `#42`).
-- [ ] `rapidcore.bsp` `matUnbreakableGlass` stays intact, Satchel Charges place (`RMB`/`LMB`) and detonate cleanly, and `crossfire.bsp` airstrike button triggers bunker rush and shuts off post-blast `trigger_hurt`.
+- [ ] Bots respect forward FOV, react to unsilenced footsteps/gunfire around corners, traverse indoor corridors/walkable glass/doors/ladders on 1:1 `PlayerMove`, scavenge weapons/chargers, and coordinate calm sector sweeps under Bounty Coalition (`#40`, `#42`, `#50`, `#77`).
+- [ ] `rapidcore.bsp` `matUnbreakableGlass` stays intact, Satchel Charges and Tripmines place and detonate cleanly, and `crossfire.bsp` airstrike button triggers bunker rush and shuts off post-blast `trigger_hurt`.
 
-## 3. Counter-Strike 1.6 Offline & Surf (`cstrike` — `de_dust2.bsp` & `surf_ski_2.bsp`)
-- [ ] `Shift` silent-walks (`52%` speed, silent footsteps), `cl_hitmarker` defaults to `0`, `B` Buy Menu and `M` Team Select accept both keyboard (`1`–`8`, `0`) and mouse/touch clicks, and `d_*` `sprites/hud.txt` kill feed icons right-align without overlapping spectator banners.
-- [ ] `bot_debug 1`, `bot_debug 2` (nearest-first indoor edges + Sector Callouts), and `bot_debug 3` (per-bot AI Brain Inspector) render across Vulkan, DX12, and Metal without frame spikes at 16–32 bots.
-- [ ] Surf air-acceleration (`sv_accelerate 5.0`), booster ramps, and swept `trigger_teleport` jails behave identically at 60 FPS and 240+ FPS.
+## 3. Counter-Strike 1.6 Offline & Surf (`cstrike` — `de_dust2.bsp`, `cs_office.bsp` & `surf_ski_2.bsp`)
+- [ ] Unshielded enemies never trigger phantom shield blocks, forearm rays penetrate into torso hitgroups, Kevlar never reduces leg damage, pistol/SMG/rifle range falloff applies smoothly, and dropped USP/M4A1/FAMAS/Glock preserve silencer/burst state + CT `item_thighpack` (`#99`).
+- [ ] Hostages follow CTs via `PlayerMove`, cower under nearby gunfire (`#95`), and rescue reliably inside hull-padded `func_hostage_rescue` zones or within `260u` of CT spawns when no zone entity exists (`#100`).
+- [ ] `Shift` silent-walks (`52%` speed), `B` VGUI2 Buy Menu and `M` Team Select accept both keyboard (`1`–`8`, `0`, `F1`/`F2`/`,`/`.` quick-buy) and mouse/touch clicks (`#93`), and 100 Hz surf physics behave identically at 60 FPS and 240+ FPS.
 
 ## 4. Half-Life 1 Campaign & Hazard Course Smoke (`t0a0`, `c0a0`–`c1a0e`)
-- [ ] `t0a0` Hazard Course: Gina hologram `sentences.txt` voice queue, crouch/long-jump module, ladders, water swimming, crank bridge (`t0a0a`), and range targets (`t0a0b2`) work.
-- [ ] `c0a0`–`c1a0e`: Tram tracks smoothly with `wheels` lookahead and blast doors, Quicksave (`F6`) / Quickload (`F9`) validates and restores state cleanly, and no bots auto-spawn on campaign chapters.
+- [ ] `t0a0` Hazard Course: Pre-suit HEV HUD stays hidden (`#62`), `+use`-pullable `func_pushable` crates (`#63`), Gina hologram `sentences.txt` VOX queue, `t0a0d` elevator button (`#64`), crouch/long-jump module, ladders, and range targets work.
+- [ ] `c0a0`–`c1a0e`: `c0a0d` 1:1 tram rider carry (`#37`), `c0a0e` parented tram cabin door & Barney sequence (`#38`), `c1a0d` glass-gated HEV Suit pedestal (`#65`), and Quicksave (`F6`) / Quickload (`F9`) work cleanly.
 
-## 5. Multiplayer, Friends/Relay & `F10` Diagnostics
-- [ ] Listen server + remote `NetClient` session maintains smooth local movement prediction (zero camera hard-snaps or 2x listen-server speedhack budget), syncs CS team models/damage, and exchanges `K` Push-to-Talk voice chat.
-- [ ] Friends tab edits nickname, copies `Name#XXXX`, and joins a passworded lobby via signed `GSR-XXXX-XXXX-XXXXX` invite token.
-- [ ] Pressing **`F10`** writes `bug_reports/gsr_bug_<map>_<timestamp>.txt` and opens `.github/ISSUE_TEMPLATE/bug_report.yml` with `game`, `platform`, `backend`, `version`, `map`, and `diagnostics` pre-populated.
+## 5. Authoritative Multiplayer, Stateless Room Codes & `F10` Diagnostics
+- [ ] Hosting (`--host` / **Create Server**) or running `--dedicated` generates a 1-click **`GSR-XXXX-XXXX-XXXXX` Room Code** (`Copy Room Code` / `Join by Code` in Server Browser, Windows Rust Launcher, and Android Network tab) and syncs authoritative CS 1.6 rounds/economy/buy/C4, lag-compensated hitgroups, `impulse 201` sprays, `mapcycle.txt` + `rtv`/`nominate`, `*DEAD*`/`(Terrorist)` chat prefixes, and human+bot spectator cycling.
+- [ ] Native Desktop (`K` `+voicerecord` via Win32/ALSA/CoreAudio) and Android (`MIC`) 16 kHz Push-to-Talk voice chat transmit clearly with HUD speaker nameplates, `net_graph 1..3` shows rolling 3-second packet loss, and missing custom `.bsp` maps download + verify `CRC32` via FastDL or chunked UDP.
+- [ ] Pressing **`F10`** writes `bug_reports/gsr_bug_<map>_<timestamp>.txt` and opens `.github/ISSUE_TEMPLATE/bug_report.yml` with pre-populated diagnostics.
 
-## 6. Android (`arm64-v8a` Compose Launcher + NDK Vulkan)
-- [ ] Jetpack Compose 5-tab landscape hub scans `/valve/` & `/cstrike/` via SAF with live progress, survives device rotation / `Activity` recreation without losing touch input or leaking `MainActivity`, and pauses 3D rendering behind opaque menus.
-- [ ] Tapping HUD buttons (`FIRE`, `ALT`, `JMP`, `CRCH`, `USE`, `BUY`) does not drag camera look unless dragging intentionally on `FIRE`/look zone, and hardware controllers map LT/RT and right-stick sensitivity cleanly.
+## 6. Android (`arm64-v8a` `#11151B` Compose Launcher + Direct VGUI2 Touch + TBDR RT)
+- [ ] `#11151B` dark-glass Compose hub scans `/valve/` & `/cstrike/` via SAF (mounting `pak0.pak` `gsrpak://` maps, `.zip` HD texture packs, and NDK `AMediaCodec` `.mp3` tracks) and persists `gsr_engine.cfg` / `gsr_config.cfg`.
+- [ ] Direct VGUI2 touch taps/drags/two-finger wheel operate the 6-tab VGUI2 Options and CS 1.6 Buy/Team/Class/Radio menus cleanly, all 4 HUD corners remain unobstructed, pinned `PointerId` multi-touch + hardware Gyroscope aiming feel responsive, and Vulkan 1.2+ devices toggle Mobile TBDR Ray Tracing (`r_rt_mode 0/1/2`) without artifacts.
