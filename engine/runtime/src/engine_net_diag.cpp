@@ -82,19 +82,8 @@ Result<bool> Engine::host_lan_server(u16 port, u32 max_players, std::string host
         scfg.master_address = *ma;
     }
 
-    const std::string cycle_str = console_.get_string("mp_mapcycle", "");
-    if (!cycle_str.empty()) {
-        std::size_t pos = 0;
-        while (pos < cycle_str.size()) {
-            const std::size_t comma = cycle_str.find(',', pos);
-            std::string entry = (comma == std::string::npos) ? cycle_str.substr(pos) : cycle_str.substr(pos, comma - pos);
-            while (!entry.empty() && entry.front() == ' ') entry.erase(entry.begin());
-            while (!entry.empty() && entry.back() == ' ') entry.pop_back();
-            if (!entry.empty()) scfg.map_cycle.push_back(std::move(entry));
-            if (comma == std::string::npos) break;
-            pos = comma + 1;
-        }
-    }
+    scfg.map_cycle = load_active_mapcycle_entries();
+    scfg.decal_frequency_s = std::max(0.0f, console_.get_float("decalfrequency", 30.0f));
 
     auto sres = net_server_.start(scfg);
     if (!sres) {
@@ -280,6 +269,7 @@ Result<bool> Engine::connect_to_server(std::string_view address_text, std::strin
 }
 
 void Engine::disconnect_multiplayer() {
+    set_voice_push_to_talk(false);
     stop_weapon_loop_sounds(false);
     weapons_.cancel_active_actions();
     net_client_.disconnect();
@@ -432,29 +422,7 @@ void Engine::cycle_spectator_cam_mode() noexcept {
     rt_has_prev_camera_ = false;
 }
 
-void Engine::cycle_spectator_target(int delta) noexcept {
-    const auto& bots = cs_match_.bots();
-    if (bots.empty()) {
-        spec_target_idx_ = 0;
-        return;
-    }
-    if (device_) {
-        device_->request_temporal_reset();
-    }
-    rt_has_prev_camera_ = false;
-    const int n = static_cast<int>(bots.size());
-    const int step = (delta >= 0) ? 1 : -1;
-    int cur = spec_target_idx_;
-    if (cur < 0 || cur >= n) cur = 0;
-    for (int i = 0; i < n; ++i) {
-        cur = (cur + step + n) % n;
-        if (bots[static_cast<std::size_t>(cur)].alive) {
-            spec_target_idx_ = cur;
-            return;
-        }
-    }
-    spec_target_idx_ = (spec_target_idx_ + step + n) % n;
-}
+// cycle_spectator_target moved to engine_qol_v0114.cpp (supports both remote humans & bots)
 
 
 std::filesystem::path Engine::discover_steam_halflife_root() {
@@ -800,11 +768,17 @@ void Engine::drain_net_client_events() {
         external_changelevel_request_ = mc->map_name;
     }
     for (const auto& ch : net_client_.take_chat_events()) {
-        const std::string prefix = ch.team_only ? "[TEAM] " : "";
-        const std::string line = prefix + ch.sender_name + ": " + ch.text;
+        const std::string line = net::format_hud_chat_line(ch);
         chat_lines_.push_back(line);
         if (chat_lines_.size() > 16u) chat_lines_.erase(chat_lines_.begin());
         console_.print("[CHAT] " + line);
+    }
+    for (const auto& se : net_client_.take_spray_events()) {
+        spawn_spray_decal(se.pos_goldsrc, se.normal_goldsrc, se.logo_id);
+        const Vec3 hit_yup = physics::BspCollisionWorld::goldsrc_to_yup(se.pos_goldsrc);
+        if (!play_sound_auto({"player/sprayer.wav", hit_yup, true, 0.80f, 1.0f})) {
+            (void)play_sound_auto({"weapons/cbar_miss1.wav", hit_yup, true, 0.45f, 1.45f});
+        }
     }
     {
         std::string dl_name;

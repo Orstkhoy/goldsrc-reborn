@@ -367,6 +367,7 @@ add_library(gsr_audio STATIC
     engine/audio/src/audio_dsp.cpp
     engine/audio/src/mp3_decode.cpp
     engine/audio/src/audio_engine.cpp
+    engine/audio/src/audio_capture_desktop.cpp
 )
 target_include_directories(gsr_audio PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/audio/include
@@ -626,6 +627,7 @@ add_library(gsr_runtime STATIC
     engine/runtime/src/engine_bot_debug.cpp
     engine/runtime/src/engine_vgui_menus.cpp
     engine/runtime/src/dialog_controller.cpp
+    engine/runtime/src/engine_qol_v0114.cpp
 )
 target_include_directories(gsr_runtime PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime/include

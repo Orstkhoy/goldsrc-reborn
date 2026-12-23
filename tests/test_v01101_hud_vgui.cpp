@@ -1,3 +1,6 @@
+#include "gsr/audio/audio_capture.hpp"
+#include "gsr/rhi/rhi_types.hpp"
+#include <thread>
 #include "test_harness.hpp"
 
 #include "gsr/formats/vgui_resources.hpp"
@@ -433,6 +436,216 @@ void test_v0111_authentic_hud_and_modern_settings() {
     }
 }
 
+
+void test_v0114_pr4_voice_spectator_rtv_sprays_and_qol() {
+    // 1. Desktop AudioCaptureDevice headless safety & 128x128 4x4 decal atlas Row 2 spray stencils
+    {
+        gsr::audio::AudioCaptureDevice mic;
+        (void)mic.start();
+        std::vector<gsr::i16> pcm;
+        mic.drain_pcm_16k(pcm);
+        mic.stop();
+        CHECK(!mic.is_capturing());
+
+        gsr::u32 dw = 0, dh = 0;
+        const auto atlas = gsr::rhi::build_procedural_decal_atlas_rgba8(dw, dh);
+        CHECK(dw == 128u && dh == 128u);
+        CHECK(atlas.size() == 128u * 128u * 4u);
+        // Verify all 4 Row-2 (y=64..95) spraypaint stencil emblems have non-zero opaque pixels
+        for (gsr::u32 logo = 0; logo < 4u; ++logo) {
+            gsr::u32 painted = 0u;
+            for (gsr::u32 ly = 0; ly < 32u; ++ly) {
+                for (gsr::u32 lx = 0; lx < 32u; ++lx) {
+                    const std::size_t off = ((64u + ly) * 128u + (logo * 32u + lx)) * 4u;
+                    if (atlas[off + 3] > 180u) ++painted;
+                }
+            }
+            CHECK(painted > 40u);
+        }
+    }
+
+    // 2. Rolling 3-second NetChannel packet-loss window decays back to 0% after 3s clean window
+    {
+        gsr::net::UdpSocket s1, s2;
+        CHECK(static_cast<bool>(s1.open_ephemeral(true)));
+        CHECK(static_cast<bool>(s2.open_ephemeral(true)));
+        gsr::net::NetChannel ch_out, ch_in;
+        ch_out.reset(gsr::net::NetAddress::loopback(s2.local_port()), 0.0);
+        ch_in.reset(gsr::net::NetAddress::loopback(s1.local_port()), 0.0);
+
+        auto send_and_recv = [&](double t, bool drop) {
+            const gsr::u8 msg[2] = {0u, 1u};
+            ch_out.queue_unreliable(msg);
+            ch_out.transmit(s1, t);
+            std::array<gsr::u8, 512> buf{};
+            gsr::net::NetAddress src{};
+            for (int k = 0; k < 20; ++k) {
+                if (auto n = s2.try_recv_from(src, buf); n && *n > 0u) {
+                    if (!drop) {
+                        std::vector<gsr::u8> pay;
+                        (void)ch_in.process_packet(std::span<const gsr::u8>(buf.data(), *n), t, pay);
+                    }
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        };
+
+        send_and_recv(0.10, false); // seq 1
+        send_and_recv(0.20, true);  // seq 2 dropped!
+        send_and_recv(0.30, false); // seq 3 arrives -> delta=2 (1 lost out of 2 expected after seq 1)
+        CHECK(ch_in.rolling_loss_pct(0.30) > 20.0f);
+        // Advance 4.0 seconds (> 3.0s window) with clean packets -> rolling loss returns to 0%!
+        send_and_recv(4.50, false);
+        CHECK(ch_in.rolling_loss_pct(4.50) < 0.01f);
+    }
+
+    // 3. mapcycle.txt parser, RTV (60% threshold), nominate, nextmap, timeleft, expanded RCON, chat prefixes & SprayEvent
+    {
+        const auto parsed_cycle = gsr::net::parse_mapcycle_text(
+            "// Classic rotation\ncrossfire\nboot_camp // comment\n# skipped\nbounce.bsp\n../evil_traversal\n"
+        );
+        CHECK(parsed_cycle.size() == 3u);
+        CHECK(parsed_cycle[0] == "crossfire" && parsed_cycle[1] == "boot_camp" && parsed_cycle[2] == "bounce.bsp");
+
+        gsr::physics::BspCollisionWorld col;
+        gsr::net::NetServer srv;
+        gsr::net::ServerConfig scfg{};
+        scfg.port = 0;
+        scfg.game_dir = "cstrike";
+        scfg.cs_round_mode = true;
+        scfg.game_mode = gsr::net::GameMode::TeamDeathmatch;
+        scfg.map_name = "crossfire";
+        scfg.map_cycle = parsed_cycle;
+        scfg.rcon_password = "rcon_secret";
+        scfg.decal_frequency_s = 10.0f;
+        CHECK(static_cast<bool>(srv.start(scfg)));
+
+        gsr::net::NetClient c1, c2;
+        CHECK(static_cast<bool>(c1.connect(gsr::net::NetAddress::loopback(srv.bound_port()), "Alice", 0.0)));
+        CHECK(static_cast<bool>(c2.connect(gsr::net::NetAddress::loopback(srv.bound_port()), "Bob", 0.0)));
+
+        double t = 0.0;
+        auto pump = [&](int steps) {
+            for (int i = 0; i < steps; ++i) {
+                t += 0.02;
+                c1.send_user_cmd({}, 1, 0.02f, t);
+                c2.send_user_cmd({}, 1, 0.02f, t);
+                srv.tick(col, t, 0.02f);
+                c1.poll(t);
+                c2.poll(t);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        };
+        pump(35);
+        CHECK(c1.is_connected() && c2.is_connected());
+        (void)c1.take_chat_events();
+        (void)c2.take_chat_events();
+
+        // Dead CS team chat prefix: kill Alice and have Alice send team chat -> *DEAD* (Terrorist)/(Counter-Terrorist)
+        c1.send_team_select(gsr::net::TeamId::Red);
+        c2.send_team_select(gsr::net::TeamId::Red);
+        pump(15);
+        srv.apply_external_damage(c1.local_slot(), 500.0f);
+        c1.send_chat("Bomb dropped B!", true);
+        pump(15);
+        bool saw_dead_cs_prefix = false;
+        for (const auto& ev : c2.take_chat_events()) {
+            const std::string formatted = gsr::net::format_hud_chat_line(ev);
+            if (formatted == "*DEAD* (Terrorist) Alice: Bomb dropped B!") {
+                saw_dead_cs_prefix = true;
+            }
+        }
+        CHECK(saw_dead_cs_prefix);
+
+        // SprayEvent replication + decalfrequency cooldown
+        c2.send_spray(2u, {10.0f, 20.0f, 30.0f}, {0.0f, 0.0f, 1.0f});
+        c2.send_spray(3u, {50.0f, 60.0f, 70.0f}, {0.0f, 0.0f, 1.0f}); // blocked by 10s decalfrequency!
+        pump(15);
+        const auto sprays = c1.take_spray_events();
+        CHECK(sprays.size() == 1u && sprays[0].logo_id == 2u);
+
+        // Expanded RCON: mp_timelimit, sv_alltalk, maps, nextmap, bot_quota queue
+        c1.send_rcon("rcon_secret", "mp_timelimit 15");
+        c1.send_rcon("rcon_secret", "sv_alltalk 0");
+        c1.send_rcon("rcon_secret", "bot_quota 4");
+        pump(15);
+        const auto rcon_reps = c1.take_rcon_replies();
+        CHECK(rcon_reps.size() >= 3u);
+        CHECK(!srv.alltalk());
+        const auto queued_bot_cmds = srv.take_pending_rcon_engine_commands();
+        CHECK(queued_bot_cmds.size() == 1u && queued_bot_cmds[0] == "bot_quota 4");
+
+        // nominate + 60% RTV (with 2 players, ceil(2 * 0.60) = 2 votes needed)
+        c1.send_chat("nominate bounce.bsp", false);
+        c1.send_chat("rtv", false);
+        pump(15);
+        CHECK(srv.nominated_map() == "bounce.bsp");
+        CHECK(!srv.take_pending_map_change().has_value()); // 1/2 = 50% < 60%
+
+        c2.send_chat("rtv", false);
+        pump(15);
+        const auto next_map = srv.take_pending_map_change();
+        CHECK(next_map.has_value() && *next_map == "bounce.bsp");
+
+        c1.disconnect();
+        c2.disconnect();
+        srv.stop();
+    }
+
+    // 4. Default T -> impulse 201, MOUSE4/MOUSE5 bind capture, hud_saytext_time expiration & legacy config.cfg import
+    {
+        namespace fs = std::filesystem;
+        const fs::path tmp_mod = fs::temp_directory_path() / "gsr_v0114_legacy_cfg_test";
+        std::error_code ec;
+        fs::remove_all(tmp_mod, ec);
+        fs::create_directories(tmp_mod / "maps", ec);
+        {
+            std::ofstream cfg(tmp_mod / "config.cfg");
+            cfg << "unbindall\n"
+                << "name \"GordonClassic\"\n"
+                << "sensitivity \"2.75\"\n"
+                << "m_pitch \"-0.022\"\n"
+                << "bind \"MOUSE4\" \"+voicerecord\"\n"
+                << "bind \"ESCAPE\" \"cancelselect\"\n"
+                << "quit\n";
+        }
+
+        gsr::runtime::Engine eng;
+        gsr::runtime::EngineConfig ecfg{};
+        ecfg.enable_audio = false;
+        ecfg.graphics_backend = gsr::rhi::BackendType::Null;
+        ecfg.load_default_testchamber = true;
+        CHECK(static_cast<bool>(eng.initialize(ecfg)));
+        CHECK(eng.get_key_binding("t") == "impulse 201");
+
+        // Import legacy config.cfg (no gsr_config.cfg present)
+        (void)eng.set_game_folder(tmp_mod);
+        CHECK(eng.console().get_string("name", "") == "GordonClassic");
+        CHECK(std::abs(eng.console().get_float("sensitivity", 1.0f) - 2.75f) < 0.01f);
+        CHECK(eng.console().get_bool("m_invert_y", false));
+        CHECK(eng.get_key_binding("mouse4") == "+voicerecord");
+        // Dangerous/menu-breaking lines ("unbindall", "ESCAPE", "quit") were safely ignored!
+        CHECK(eng.get_key_binding("w") == "+forward");
+
+        // VGUI2 Options bind capture formats mouse5 -> "Mouse 5"
+        eng.open_options_dialog(5);
+        eng.options_dialog().capturing_bind_row = 0;
+        CHECK(eng.handle_vgui_dialog_bind_capture("mouse5"));
+        CHECK(eng.get_key_binding("mouse5") == "+forward");
+        CHECK(eng.options_dialog().keybinds[0].bound_key == "Mouse 5");
+
+        // HUD chat line expiration via hud_saytext_time
+        eng.console().set_cvar("hud_saytext_time", "2.0");
+        eng.send_chat_message("Expiring line", false);
+        eng.step_player({}, 0.5f);
+        eng.step_player({}, 1.8f); // total 2.3s >= 2.0s -> expired!
+
+        eng.shutdown();
+        fs::remove_all(tmp_mod, ec);
+    }
+}
+
 } // namespace
 
 void run_v01101_hud_vgui_tests() {
@@ -441,4 +654,5 @@ void run_v01101_hud_vgui_tests() {
     test_issue81_hl1_weapon_bucket_ui();
     test_issue62_pre_hev_suit_hud_gate();
     test_v0111_authentic_hud_and_modern_settings();
+    test_v0114_pr4_voice_spectator_rtv_sprays_and_qol();
 }

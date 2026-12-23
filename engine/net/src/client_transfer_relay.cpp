@@ -28,6 +28,23 @@
 
 namespace gsr::net {
 
+void NetClient::send_spray(u8 logo_id, Vec3 pos_goldsrc, Vec3 normal_goldsrc) {
+    if (state_ != ClientConnState::Connected) return;
+    BitWriter w(32);
+    w.write_u8(static_cast<u8>(MsgType::SprayEvent));
+    w.write_u8(local_slot_);
+    w.write_u8(logo_id & 3u);
+    w.write_vec3_coord(pos_goldsrc);
+    w.write_vec3_coord(normal_goldsrc);
+    channel_.queue_reliable(w.span());
+}
+
+std::vector<SprayNetEvent> NetClient::take_spray_events() {
+    std::vector<SprayNetEvent> out;
+    out.swap(spray_events_);
+    return out;
+}
+
 void NetClient::configure_relay(NetAddress relay_addr, bool force_tunnel) noexcept {
     relay_addr_ = relay_addr;
     force_relay_tunnel_ = force_tunnel && relay_addr.valid();

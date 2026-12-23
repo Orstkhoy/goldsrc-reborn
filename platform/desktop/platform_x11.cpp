@@ -587,6 +587,16 @@ int run_x11_windowed(
                 } else if (!menu.open && !is_gameplay_overlay_open(engine)) {
                     (void)engine.handle_mouse_wheel(-1);
                 }
+            } else if (ev.type == ButtonPress && (ev.xbutton.button == 8u || ev.xbutton.button == 9u)) {
+                const char* mbtn = (ev.xbutton.button == 8u) ? "mouse4" : "mouse5";
+                if (engine.options_dialog().visible && engine.options_dialog().capturing_bind_row >= 0) {
+                    (void)engine.handle_vgui_dialog_bind_capture(mbtn);
+                } else if (!engine.is_console_overlay_open() && !menu.open && !engine.is_gameplay_overlay_open()) {
+                    (void)engine.handle_key_event(mbtn, true);
+                }
+            } else if (ev.type == ButtonRelease && (ev.xbutton.button == 8u || ev.xbutton.button == 9u)) {
+                const char* mbtn = (ev.xbutton.button == 8u) ? "mouse4" : "mouse5";
+                (void)engine.handle_key_event(mbtn, false);
             } else if (ev.type == MotionNotify && !engine.is_console_overlay_open()) {
                 if (engine.is_any_vgui_dialog_open() || engine.is_gameplay_overlay_open() || menu.open) {
                     XWindowAttributes wa{};

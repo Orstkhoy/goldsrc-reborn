@@ -122,6 +122,7 @@ u32 Engine::set_game_folder(const std::filesystem::path& folder_path) {
     });
 
     refresh_mod_from_assets();
+    import_legacy_goldsrc_cfg_if_needed();
 
     core::log_info("Engine", "Mounted game folder: " + resolved.string() +
                                  " [Mod=" + mod_manifest_.game_title +

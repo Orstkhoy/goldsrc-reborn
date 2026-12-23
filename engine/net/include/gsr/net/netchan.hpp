@@ -16,6 +16,7 @@ struct NetChannelStats {
     u32 packets_received = 0;
     u32 packets_dropped = 0;
     f32 rtt_ms = 0.0f;
+    f32 rolling_packet_loss_pct = 0.0f;
     u64 bytes_sent = 0;
     u64 bytes_received = 0;
 };
@@ -31,7 +32,8 @@ struct NetChannelStats {
 );
 
 // Quake/GoldSrc-inspired dual-channel (reliable + unreliable) UDP transport with
-// 32-bit ACK history, RTT tracking, transparent multi-fragment reassembly, and optional RelayForward tunneling.
+// 32-bit ACK history, rolling 3-second packet-loss window, RTT tracking, transparent
+// multi-fragment reassembly, and optional RelayForward tunneling.
 class NetChannel {
 public:
     void reset(NetAddress remote, f64 now_seconds);
@@ -55,13 +57,23 @@ public:
     [[nodiscard]] const NetAddress& remote() const noexcept { return remote_; }
     [[nodiscard]] f64 last_received_time() const noexcept { return last_recv_time_; }
     [[nodiscard]] u32 ping_ms() const noexcept { return static_cast<u32>(stats_.rtt_ms + 0.5f); }
+    [[nodiscard]] f32 rolling_loss_pct(f64 now_seconds) const noexcept;
     [[nodiscard]] const NetChannelStats& stats() const noexcept { return stats_; }
 
 private:
     struct SentRecord {
         u32 seq = 0;
         f64 sent_time = 0.0;
+        bool acked = false;
     };
+
+    struct LossBucket {
+        i64 bucket_id = -1;
+        u32 expected = 0;
+        u32 lost = 0;
+    };
+
+    void record_loss_sample(f64 now_seconds, u32 expected_add, u32 lost_add) noexcept;
 
     NetAddress remote_{};
     NetAddress relay_addr_{};
@@ -95,6 +107,7 @@ private:
     std::vector<std::vector<u8>> reasm_parts_;
 
     std::array<SentRecord, 64> sent_history_{};
+    std::array<LossBucket, 6> loss_ring_{}; // 6 x 0.5s = rolling 3.0s NetGraph loss window
     NetChannelStats stats_{};
 };
 

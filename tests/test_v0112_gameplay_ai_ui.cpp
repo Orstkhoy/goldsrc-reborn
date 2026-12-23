@@ -107,8 +107,8 @@ std::vector<u8> make_floor_and_optional_wall_bsp30(bool has_wall = false, f32 wa
 void test_issue96_blood_atlas_tagging_and_hit_audio() {
     u32 dw = 0u, dh = 0u;
     const auto rgba = rhi::build_procedural_decal_atlas_rgba8(dw, dh);
-    expect(dw == 128u && dh == 64u && rgba.size() == 128u * 64u * 4u,
-           "v0.11.2 (#96): Procedural decal atlas expanded to 128x64 RGBA8 (4x2 tiles)");
+    expect(dw == 128u && dh == 128u && rgba.size() == 128u * 128u * 4u,
+           "v0.11.4 (#96): Procedural decal atlas expanded to 128x128 RGBA8 (4x4 tiles)");
 
     auto pixel = [&](u32 x, u32 y) {
         const std::size_t idx = (static_cast<std::size_t>(y) * dw + x) * 4u;

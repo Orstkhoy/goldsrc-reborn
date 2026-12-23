@@ -105,6 +105,7 @@ void Engine::reset_default_key_binds() {
     key_binds_["tab"]        = "+showscores";
     key_binds_["k"]          = "+voicerecord";
     key_binds_["f"]          = "impulse 100";
+    key_binds_["t"]          = "impulse 201";
     key_binds_["b"]          = "buy";
     key_binds_["o"]          = "buyequip";
     key_binds_[","]          = "buyammo1";

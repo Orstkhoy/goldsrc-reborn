@@ -2,6 +2,31 @@
 namespace gsr::net {
 using namespace server_detail;
 
+std::vector<std::string> parse_mapcycle_text(std::string_view content) {
+    std::vector<std::string> maps;
+    std::size_t pos = 0;
+    while (pos < content.size()) {
+        std::size_t end = content.find('\n', pos);
+        if (end == std::string_view::npos) end = content.size();
+        std::string_view line = content.substr(pos, end - pos);
+        pos = end + 1u;
+        if (const auto c1 = line.find("//"); c1 != std::string_view::npos) line = line.substr(0, c1);
+        if (const auto c2 = line.find('#'); c2 != std::string_view::npos) line = line.substr(0, c2);
+        if (const auto c3 = line.find(';'); c3 != std::string_view::npos) line = line.substr(0, c3);
+        line = trim_sv(line);
+        if (!line.empty() && line.front() == '"' && line.back() == '"' && line.size() >= 2u) {
+            line = trim_sv(line.substr(1u, line.size() - 2u));
+        }
+        if (const auto sp = line.find_first_of(" \t"); sp != std::string_view::npos) {
+            line = line.substr(0, sp);
+        }
+        if (is_valid_map_name(line)) {
+            maps.emplace_back(line);
+        }
+    }
+    return maps;
+}
+
 NetServer::NetServer() {
     clients_.resize(kMaxPlayers);
     for (u8 i = 0; i < kMaxPlayers; ++i) {
@@ -41,13 +66,9 @@ Result<bool> NetServer::start(const ServerConfig& cfg) {
     stun_reflexive_addr_ = {};
     challenge_rng_ = csprng_u32();
     pending_map_change_.reset();
-    map_cycle_index_ = 0;
-    for (std::size_t i = 0; i < config_.map_cycle.size(); ++i) {
-        if (config_.map_cycle[i] == config_.map_name) {
-            map_cycle_index_ = i;
-            break;
-        }
-    }
+    nominated_map_.clear();
+    pending_rcon_engine_commands_.clear();
+    set_map_cycle(std::move(config_.map_cycle));
 
     match_state_ = MatchNetState{};
     match_state_.game_mode = config_.game_mode;
@@ -99,6 +120,47 @@ void NetServer::stop() {
     socket_.close();
     running_ = false;
     core::log_info("NetServer", "Server stopped.");
+}
+
+void NetServer::set_map_cycle(std::vector<std::string> cycle) {
+    config_.map_cycle.clear();
+    for (auto& m : cycle) {
+        if (is_valid_map_name(m)) {
+            config_.map_cycle.push_back(std::move(m));
+        }
+    }
+    map_cycle_index_ = 0;
+    auto strip_bsp = [](std::string_view s) noexcept {
+        if (s.size() > 4u && iequals(s.substr(s.size() - 4u), ".bsp")) s.remove_suffix(4u);
+        return s;
+    };
+    const std::string_view cur_stem = strip_bsp(config_.map_name);
+    for (std::size_t i = 0; i < config_.map_cycle.size(); ++i) {
+        if (iequals(strip_bsp(config_.map_cycle[i]), cur_stem)) {
+            map_cycle_index_ = i;
+            break;
+        }
+    }
+}
+
+std::string NetServer::next_map_name() const {
+    if (!nominated_map_.empty()) return nominated_map_;
+    if (!config_.map_cycle.empty()) {
+        return config_.map_cycle[(map_cycle_index_ + 1u) % config_.map_cycle.size()];
+    }
+    return config_.map_name;
+}
+
+std::string NetServer::format_timeleft_str() const {
+    if (config_.time_limit_seconds <= 0.0f) {
+        return "No time limit";
+    }
+    const int total_s = std::max(0, static_cast<int>(std::ceil(match_state_.time_remaining_s)));
+    const int mins = total_s / 60;
+    const int secs = total_s % 60;
+    char buf[32]{};
+    std::snprintf(buf, sizeof(buf), "%02d:%02d", mins, secs);
+    return std::string(buf);
 }
 
 void NetServer::set_game_dir(std::string dir) {
@@ -358,13 +420,15 @@ void NetServer::send_reliable_to_all(std::span<const u8> bytes) {
 }
 
 void NetServer::broadcast_chat(u8 sender_slot, std::string_view sender_name, std::string_view text,
-                               bool team_only, TeamId sender_team) {
+                               bool team_only, TeamId sender_team, u8 extra_chat_flags) {
+    u8 wire_flags = static_cast<u8>((team_only ? static_cast<u8>(kChatFlagTeamOnly) : 0u) | (extra_chat_flags & ~static_cast<u8>(kChatFlagTeamOnly)));
+    if (cs_mode_active_) wire_flags |= kChatFlagCsMode;
     BitWriter w(160);
     w.write_u8(static_cast<u8>(MsgType::Chat));
     w.write_u8(sender_slot);
     w.write_string(sender_name, 32);
     w.write_string(text, 160);
-    w.write_u8(team_only ? 1u : 0u);
+    w.write_u8(wire_flags);
     w.write_u8(static_cast<u8>(sender_team));
 
     if (team_only && sender_team != TeamId::None) {
@@ -442,8 +506,10 @@ bool NetServer::kick_player(u8 slot, std::string_view reason) {
     cl.channel.transmit(socket_, last_snapshot_time_ + 0.01);
 
     cl.active = false;
+    cl.rtv_voted = false;
     broadcast_chat(255u, "SERVER", name + " was kicked (" + std::string(reason) + ")");
     core::log_info("NetServer", "Kicked player '" + name + "' (slot " + std::to_string(slot) + "): " + std::string(reason));
+    evaluate_rtv_threshold();
     return true;
 }
 
@@ -457,6 +523,13 @@ void NetServer::ban_ip(u32 ipv4_be) {
             (void)kick_player(i, "Banned from server");
         }
     }
+}
+
+bool NetServer::unban_ip(u32 ipv4_be) {
+    const auto it = std::find(banned_ips_.begin(), banned_ips_.end(), ipv4_be);
+    if (it == banned_ips_.end()) return false;
+    banned_ips_.erase(it);
+    return true;
 }
 
 void NetServer::unban_all() {
@@ -517,6 +590,22 @@ void NetServer::trigger_map_change(std::string_view map_name) {
     if (map_name.empty()) return;
     config_.map_name.assign(map_name);
     pending_map_change_ = config_.map_name;
+    nominated_map_.clear();
+    for (auto& cl : clients_) {
+        cl.rtv_voted = false;
+        cl.last_spray_time = -100.0;
+    }
+    auto strip_bsp = [](std::string_view s) noexcept {
+        if (s.size() > 4u && iequals(s.substr(s.size() - 4u), ".bsp")) s.remove_suffix(4u);
+        return s;
+    };
+    const std::string_view target_stem = strip_bsp(config_.map_name);
+    for (std::size_t i = 0; i < config_.map_cycle.size(); ++i) {
+        if (iequals(strip_bsp(config_.map_cycle[i]), target_stem)) {
+            map_cycle_index_ = i;
+            break;
+        }
+    }
     active_projectiles_.clear();
     map_bsp_bytes_.clear();
     map_crc32_ = 0;
@@ -544,6 +633,97 @@ std::optional<std::string> NetServer::take_pending_map_change() {
     std::optional<std::string> out = std::move(pending_map_change_);
     pending_map_change_.reset();
     return out;
+}
+
+std::vector<std::string> NetServer::take_pending_rcon_engine_commands() {
+    std::vector<std::string> out;
+    out.swap(pending_rcon_engine_commands_);
+    return out;
+}
+
+void NetServer::evaluate_rtv_threshold() {
+    if (match_state_.intermission) return;
+    u32 total_active = 0u;
+    u32 total_voted = 0u;
+    for (const auto& c : clients_) {
+        if (!c.active) continue;
+        ++total_active;
+        if (c.rtv_voted) ++total_voted;
+    }
+    if (total_active == 0u || total_voted == 0u) return;
+    const u32 needed = std::max<u32>(1u, static_cast<u32>(std::ceil(static_cast<double>(total_active) * 0.60)));
+    if (total_voted >= needed) {
+        const std::string target = next_map_name();
+        if (!target.empty()) {
+            broadcast_chat(255u, "SERVER", "Rock the Vote passed! Changing map to " + target + "...");
+            trigger_map_change(target);
+        }
+    }
+}
+
+void NetServer::handle_chat_command(ClientSlot& cl, std::string_view raw_text) {
+    std::string_view line = trim_sv(raw_text);
+    if (!line.empty() && (line.front() == '/' || line.front() == '!')) {
+        line = trim_sv(line.substr(1u));
+    }
+    if (line.empty()) return;
+
+    std::size_t sp = 0;
+    while (sp < line.size() && !std::isspace(static_cast<unsigned char>(line[sp]))) ++sp;
+    const std::string_view verb = line.substr(0, sp);
+    const std::string_view arg = (sp < line.size()) ? trim_sv(line.substr(sp)) : std::string_view{};
+
+    if (iequals(verb, "timeleft")) {
+        broadcast_chat(255u, "SERVER", "Time Remaining: " + format_timeleft_str());
+        return;
+    }
+    if (iequals(verb, "nextmap")) {
+        broadcast_chat(255u, "SERVER", "Next Map: " + next_map_name());
+        return;
+    }
+    if (iequals(verb, "nominate")) {
+        if (arg.empty() || !is_valid_map_name(arg)) {
+            broadcast_chat(255u, "SERVER", "Usage: nominate <mapname>");
+            return;
+        }
+        auto strip_bsp = [](std::string_view s) noexcept {
+            if (s.size() > 4u && iequals(s.substr(s.size() - 4u), ".bsp")) s.remove_suffix(4u);
+            return s;
+        };
+        std::string chosen(arg);
+        if (!config_.map_cycle.empty()) {
+            bool found = false;
+            const std::string_view stem = strip_bsp(arg);
+            for (const auto& entry : config_.map_cycle) {
+                if (iequals(strip_bsp(entry), stem)) {
+                    chosen = entry;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                broadcast_chat(255u, "SERVER", "Map '" + std::string(arg) + "' is not in mapcycle.txt.");
+                return;
+            }
+        }
+        nominated_map_ = chosen;
+        broadcast_chat(255u, "SERVER", cl.name + " nominated " + nominated_map_ + " for next map.");
+        return;
+    }
+    if (iequals(verb, "rtv") || iequals(verb, "rockthevote")) {
+        cl.rtv_voted = true;
+        u32 total_active = 0u;
+        u32 total_voted = 0u;
+        for (const auto& c : clients_) {
+            if (!c.active) continue;
+            ++total_active;
+            if (c.rtv_voted) ++total_voted;
+        }
+        const u32 needed = std::max<u32>(1u, static_cast<u32>(std::ceil(static_cast<double>(total_active) * 0.60)));
+        broadcast_chat(255u, "SERVER", cl.name + " wants to Rock the Vote (" +
+                                           std::to_string(total_voted) + "/" + std::to_string(needed) + " votes)");
+        evaluate_rtv_threshold();
+    }
 }
 
 std::string NetServer::execute_rcon_command(std::string_view raw_cmd) {
@@ -599,6 +779,104 @@ std::string NetServer::execute_rcon_command(std::string_view raw_cmd) {
         }
         ban_ip(parsed->ipv4_host);
         return "Banned IP " + std::string(arg);
+    }
+    if (iequals(verb, "unban")) {
+        if (arg.empty()) return "Usage: unban <ip|all>";
+        if (iequals(arg, "all")) {
+            unban_all();
+            return "Cleared all IP bans.";
+        }
+        auto parsed = NetAddress::parse(arg, 1u);
+        if (!parsed) return "Invalid IPv4 address: " + std::string(arg);
+        return unban_ip(parsed->ipv4_host)
+                   ? ("Unbanned IP " + std::string(arg))
+                   : ("IP was not banned: " + std::string(arg));
+    }
+    if (iequals(verb, "mp_timelimit")) {
+        if (arg.empty()) {
+            return "mp_timelimit is " + std::to_string(static_cast<int>(std::lround(config_.time_limit_seconds / 60.0f))) + " min";
+        }
+        char* endp = nullptr;
+        const std::string s(arg);
+        const float mins = std::strtof(s.c_str(), &endp);
+        if (endp == s.c_str() || !std::isfinite(mins) || mins < 0.0f || mins > 1440.0f) {
+            return "Invalid mp_timelimit value.";
+        }
+        config_.time_limit_seconds = mins * 60.0f;
+        match_state_.time_remaining_s = config_.time_limit_seconds;
+        broadcast_match_state();
+        return "mp_timelimit set to " + std::to_string(mins) + " min";
+    }
+    if (iequals(verb, "mp_fraglimit")) {
+        if (arg.empty()) return "mp_fraglimit is " + std::to_string(config_.frag_limit);
+        int lim = 0;
+        const auto [ptr, ec] = std::from_chars(arg.data(), arg.data() + arg.size(), lim);
+        if (ec != std::errc{} || ptr != arg.data() + arg.size() || lim < 0 || lim > 1000) {
+            return "Invalid mp_fraglimit value.";
+        }
+        config_.frag_limit = static_cast<i16>(lim);
+        match_state_.frag_limit = config_.frag_limit;
+        broadcast_match_state();
+        return "mp_fraglimit set to " + std::to_string(config_.frag_limit);
+    }
+    if (iequals(verb, "mp_friendlyfire")) {
+        if (arg.empty()) return std::string("mp_friendlyfire is ") + (config_.friendly_fire ? "1" : "0");
+        config_.friendly_fire = (arg != "0" && !iequals(arg, "false") && !iequals(arg, "off"));
+        return std::string("mp_friendlyfire set to ") + (config_.friendly_fire ? "1" : "0");
+    }
+    if (iequals(verb, "sv_alltalk")) {
+        if (arg.empty()) return std::string("sv_alltalk is ") + (config_.alltalk ? "1" : "0");
+        config_.alltalk = (arg != "0" && !iequals(arg, "false") && !iequals(arg, "off"));
+        return std::string("sv_alltalk set to ") + (config_.alltalk ? "1" : "0");
+    }
+    if (iequals(verb, "sv_password")) {
+        if (arg.empty() || iequals(arg, "none") || arg == "\"\"") {
+            config_.password.clear();
+            return "sv_password cleared.";
+        }
+        config_.password.assign(arg);
+        return "sv_password updated.";
+    }
+    if (iequals(verb, "decalfrequency")) {
+        if (arg.empty()) return "decalfrequency is " + std::to_string(static_cast<int>(config_.decal_frequency_s));
+        char* endp = nullptr;
+        const std::string s(arg);
+        const float sec = std::strtof(s.c_str(), &endp);
+        if (endp == s.c_str() || !std::isfinite(sec) || sec < 0.0f || sec > 600.0f) {
+            return "Invalid decalfrequency value.";
+        }
+        set_decal_frequency(sec);
+        return "decalfrequency set to " + std::to_string(static_cast<int>(config_.decal_frequency_s));
+    }
+    if (iequals(verb, "maps")) {
+        if (config_.map_cycle.empty()) return "Active map: " + config_.map_name + " (no mapcycle configured)";
+        std::string out = "Map cycle (" + std::to_string(config_.map_cycle.size()) + "): ";
+        for (std::size_t i = 0; i < config_.map_cycle.size(); ++i) {
+            if (i > 0u) out += ", ";
+            out += config_.map_cycle[i];
+        }
+        return out;
+    }
+    if (iequals(verb, "nextmap")) {
+        return "Next map: " + next_map_name();
+    }
+    if (iequals(verb, "timeleft")) {
+        return "Time remaining: " + format_timeleft_str();
+    }
+    if (iequals(verb, "bot_quota") || iequals(verb, "bot_add") ||
+        iequals(verb, "bot_add_t") || iequals(verb, "bot_add_ct") || iequals(verb, "bot_kick")) {
+        for (char ch : arg) {
+            if (ch == ';' || ch == '\n' || ch == '\r') return "Rejected unsafe argument.";
+        }
+        std::string qcmd(verb);
+        if (!arg.empty()) {
+            if (iequals(verb, "bot_quota")) qcmd = "bot_quota " + std::string(arg);
+            else qcmd += " " + std::string(arg);
+        }
+        if (pending_rcon_engine_commands_.size() < 16u) {
+            pending_rcon_engine_commands_.push_back(qcmd);
+        }
+        return "Queued bot command: " + qcmd;
     }
     return "Unknown RCON command: " + std::string(verb);
 }
@@ -894,6 +1172,8 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
             target->has_helmet = false;
             target->has_defuser = false;
             target->has_c4 = false;
+            target->rtv_voted = false;
+            target->last_spray_time = -100.0;
             target->cs_weapons = world::ModArsenal{};
             target->channel.reset(src, now_seconds);
             target->channel.set_relay_tunnel(relay_via, via_relay);
@@ -946,8 +1226,10 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
                 }
                 const std::string name = clients_[i].name;
                 clients_[i].active = false;
+                clients_[i].rtv_voted = false;
                 broadcast_chat(255u, "SERVER", name + " left the game");
                 core::log_info("NetServer", "Player '" + name + "' disconnected.");
+                evaluate_rtv_threshold();
                 break;
             }
         }

@@ -604,6 +604,9 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         if (net_client_.is_connected()) {
             st.voice_speakers = net_client_.active_voice_speakers();
         }
+        if (st.voice_transmitting) {
+            st.voice_speakers.push_back(console_.get_string("name", "Freeman") + " (MIC)");
+        }
         if (st.show_scoreboard && !net_client_.is_connected()) {
             st.scoreboard.push_back(ui::HudScoreEntry{
                 console_.get_string("name", "Player"),

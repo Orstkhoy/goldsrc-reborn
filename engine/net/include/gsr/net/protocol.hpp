@@ -71,6 +71,7 @@ enum class MsgType : u8 {
     LoadoutSync     = 17,
     CsRoundState    = 18,
     PickupState     = 19,
+    SprayEvent      = 20,
     VoiceData       = 21,
     MapChunkReq     = 22,
     MapChunkData    = 23
@@ -170,6 +171,13 @@ struct ServerPickupNetEvent {
     bool available = true;
 };
 
+struct SprayNetEvent {
+    u8 sender_slot = 0;
+    u8 logo_id = 0;
+    Vec3 pos_goldsrc{};
+    Vec3 normal_goldsrc{};
+};
+
 struct MapTransferStatus {
     bool active = false;
     bool completed = false;
@@ -256,13 +264,48 @@ struct ServerBrowserEntry {
     bool password_protected = false;
 };
 
+enum ChatWireFlags : u8 {
+    kChatFlagTeamOnly   = 1u << 0u,
+    kChatFlagSenderDead = 1u << 1u,
+    kChatFlagSenderSpec = 1u << 2u,
+    kChatFlagCsMode     = 1u << 3u
+};
+
 struct ChatMessageEvent {
     u8 sender_slot = 255;
     std::string sender_name;
     std::string text;
     bool team_only = false;
     TeamId sender_team = TeamId::None;
+    bool sender_dead = false;
+    bool sender_spectating = false;
+    bool is_cs_mode = false;
 };
+
+[[nodiscard]] inline std::string format_hud_chat_line(const ChatMessageEvent& ch) {
+    std::string out;
+    if (ch.sender_slot < kMaxPlayers) {
+        if (ch.sender_spectating || ch.sender_team == TeamId::Spectator) {
+            out += "*SPEC* ";
+        } else if (ch.sender_dead) {
+            out += "*DEAD* ";
+        }
+    }
+    if (ch.team_only) {
+        if (ch.is_cs_mode) {
+            if (ch.sender_team == TeamId::Red) out += "(Terrorist) ";
+            else if (ch.sender_team == TeamId::Blue) out += "(Counter-Terrorist) ";
+            else if (ch.sender_team == TeamId::Spectator) out += "(Spectator) ";
+            else out += "(TEAM) ";
+        } else {
+            out += "(TEAM) ";
+        }
+    }
+    out += ch.sender_name;
+    out += ": ";
+    out += ch.text;
+    return out;
+}
 
 struct KillFeedEvent {
     u8 killer_slot = 255;

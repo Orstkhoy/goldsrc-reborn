@@ -100,6 +100,7 @@ public:
     void send_team_select(TeamId team);
     void send_spectate(bool enabled);
     void send_buy_request(BuyActionKind kind, std::string_view classname = {});
+    void send_spray(u8 logo_id, Vec3 pos_goldsrc, Vec3 normal_goldsrc);
     void send_rcon(std::string_view password, std::string_view cmd);
     void send_voice_pcm(std::span<const i16> pcm_16k);
     void tick(f32 dt) noexcept;
@@ -144,6 +145,7 @@ public:
     [[nodiscard]] std::vector<NpcNetState> take_npc_states();
     [[nodiscard]] std::optional<NetLoadoutSync> take_loadout_sync();
     [[nodiscard]] std::vector<ServerPickupNetEvent> take_pickup_events();
+    [[nodiscard]] std::vector<SprayNetEvent> take_spray_events();
     [[nodiscard]] std::vector<std::string> take_rcon_replies();
     [[nodiscard]] std::vector<ReceivedVoicePacket> consume_voice_packets();
     [[nodiscard]] std::vector<std::string> active_voice_speakers() const;
@@ -234,6 +236,7 @@ private:
     CsRoundNetState cs_round_state_{};
     std::optional<NetLoadoutSync> latest_loadout_sync_;
     std::vector<ServerPickupNetEvent> pickup_events_;
+    std::vector<SprayNetEvent> spray_events_;
     std::optional<MapChangeEvent> map_change_event_;
     std::vector<ChatMessageEvent> chat_events_;
     std::vector<KillFeedEvent> kill_events_;

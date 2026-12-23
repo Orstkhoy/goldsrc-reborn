@@ -226,6 +226,8 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
         scfg.rcon_password = engine.console().get_string("rcon_password", "");
         scfg.voice_enabled = engine.console().get_bool("sv_voiceenable", true);
         scfg.alltalk = engine.console().get_bool("sv_alltalk", true);
+        scfg.map_cycle = engine.load_active_mapcycle_entries();
+        scfg.decal_frequency_s = std::max(0.0f, engine.console().get_float("decalfrequency", 30.0f));
         auto sres = engine.net_server().start(scfg);
         if (!sres) {
             gsr::core::log_error("Dedicated", sres.error().message);
@@ -273,6 +275,9 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
             }
             engine.net_server().set_world_entity_states(std::move(net_ents));
             engine.net_server().tick(engine.collision(), now_s, dt);
+            for (const auto& rcmd : engine.net_server().take_pending_rcon_engine_commands()) {
+                engine.execute_command(rcmd);
+            }
             if (auto next_map = engine.net_server().take_pending_map_change()) {
                 if (is_safe_map_ident(*next_map)) {
                     gsr::core::log_info("Dedicated", "Changing map to: " + *next_map);

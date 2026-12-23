@@ -165,6 +165,9 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("cl_crosshair_size", "auto", "CS crosshair size (auto/small/medium/large)", FCVAR_ARCHIVE);
     console_.register_cvar("cl_crosshair_translucent", "1", "Translucent CS crosshair (0/1)", FCVAR_ARCHIVE);
     console_.register_cvar("hud_fastswitch", "1", "Immediately switch weapons when pressing slot keys (0/1)", FCVAR_ARCHIVE); console_.register_cvar("hud_scale", "0", "GoldSrc 640x480 HUD scale override (0 = auto clean multiple)", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("hud_saytext_time", "6.0", 1.0f, 60.0f, "HUD chat message lifetime in seconds", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("decalfrequency", "30", 0.0f, 600.0f, "Seconds between player spraypaint decals", FCVAR_SERVER);
+    console_.register_cvar_bounded("cl_logo", "0", 0.0f, 3.0f, "Player spraypaint stencil emblem (0=Lambda, 1=CT Crest, 2=Star, 3=Smiley)", FCVAR_ARCHIVE);
 
     console_.set_cvar_change_callback("volume", [this](const core::CVar& cv, std::string_view) {
         audio_.set_master_volume(cv.float_value);
@@ -456,7 +459,7 @@ void Engine::register_default_cvars_and_commands() {
 
     console_.register_command("impulse", [this](const std::vector<std::string>& args) {
         if (args.size() < 2) {
-            console_.print("Usage: impulse <100 | 101>");
+            console_.print("Usage: impulse <100 | 101 | 201>");
             return;
         }
         if (args[1] == "100") {
@@ -487,9 +490,15 @@ void Engine::register_default_cvars_and_commands() {
             }
             play_sound_auto({"items/gunpickup2.wav", {}, false, 0.85f, 1.0f});
             trigger_screen_flash(1.0f, 0.72f, 0.16f, 0.32f);
-            console_.print("impulse 101: Full 10-weapon arsenal, ammo, 100 HP & 100 HEV granted!");
+            console_.print("impulse 101: Full 14-weapon arsenal, ammo, 100 HP & 100 HEV granted!");
+        } else if (args[1] == "201") {
+            (void)try_spray_decal();
         }
-    }, "GoldSrc impulse (100 = flashlight, 101 = full arsenal + HEV)");
+    }, "GoldSrc impulse (100 = flashlight, 101 = full arsenal + HEV, 201 = spraypaint)");
+
+    console_.register_command("spray", [this](const std::vector<std::string>&) {
+        (void)try_spray_decal();
+    }, "Spray player logo decal onto nearby surface (alias for impulse 201)");
 
     console_.register_command("god", [this](const std::vector<std::string>&) {
         god_mode_ = !god_mode_;
@@ -571,6 +580,28 @@ void Engine::register_default_cvars_and_commands() {
         }
         send_chat_message(msg, true);
     }, "Send a team-only multiplayer chat message");
+
+    console_.register_command("rtv", [this](const std::vector<std::string>&) {
+        if (net_client_.is_connected()) send_chat_message("rtv", false);
+        else console_.print("rtv is available when connected to a multiplayer server.");
+    }, "Vote to Rock the Vote and rotate to the next map");
+
+    console_.register_command("nominate", [this](const std::vector<std::string>& args) {
+        if (args.size() < 2) { console_.print("Usage: nominate <mapname>"); return; }
+        if (net_client_.is_connected()) send_chat_message("nominate " + args[1], false);
+        else console_.print("nominate is available when connected to a multiplayer server.");
+    }, "Nominate a map from mapcycle.txt for the next rotation");
+
+    console_.register_command("nextmap", [this](const std::vector<std::string>&) {
+        if (net_client_.is_connected()) send_chat_message("nextmap", false);
+        else if (net_server_.is_running()) console_.print("Next Map: " + net_server_.next_map_name());
+        else console_.print("No active multiplayer map rotation.");
+    }, "Query the next scheduled map in the server rotation");
+
+    console_.register_command("timeleft", [this](const std::vector<std::string>&) {
+        if (net_client_.is_connected()) send_chat_message("timeleft", false);
+        else console_.print("No active multiplayer match timer.");
+    }, "Query remaining match time on the server");
 
     console_.register_command("team", [this](const std::vector<std::string>& args) {
         if (!net_client_.is_connected()) {

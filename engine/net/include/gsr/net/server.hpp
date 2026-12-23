@@ -54,7 +54,13 @@ struct ServerConfig {
     // Map Integrity, In-Band Chunked Transfer (sv_allowdownload) & HTTP FastDL (sv_downloadurl)
     bool allow_download = true;
     std::string download_url;
+
+    // Spraypaint cooldown (decalfrequency)
+    f32 decal_frequency_s = 30.0f;
 };
+
+// Parses classic GoldSrc mapcycle.txt text (1 map per line; ignores //, #, ; comments & blank lines).
+[[nodiscard]] std::vector<std::string> parse_mapcycle_text(std::string_view content);
 
 struct SpawnPoint {
     Vec3 eye_yup{};
@@ -82,6 +88,10 @@ public:
     void set_map_binary(std::span<const u8> bsp_bytes);
     void set_allow_download(bool allow) noexcept { config_.allow_download = allow; }
     void set_download_url(std::string url) { config_.download_url = std::move(url); }
+    void set_decal_frequency(f32 sec) noexcept { config_.decal_frequency_s = (sec >= 0.0f) ? sec : 0.0f; }
+    void set_map_cycle(std::vector<std::string> cycle);
+    [[nodiscard]] std::string next_map_name() const;
+    [[nodiscard]] const std::string& nominated_map() const noexcept { return nominated_map_; }
     [[nodiscard]] u32 map_crc32() const noexcept { return map_crc32_; }
     [[nodiscard]] u32 map_size_bytes() const noexcept { return static_cast<u32>(map_bsp_bytes_.size()); }
     void set_map_pickups(std::vector<ServerPickupDef> pickups);
@@ -111,7 +121,8 @@ public:
     [[nodiscard]] bool is_cs_mode() const noexcept { return cs_mode_active_; }
 
     void broadcast_chat(u8 sender_slot, std::string_view sender_name, std::string_view text,
-                        bool team_only = false, TeamId sender_team = TeamId::None);
+                        bool team_only = false, TeamId sender_team = TeamId::None,
+                        u8 extra_chat_flags = 0u);
     void set_world_entity_states(std::vector<WorldEntityNetState> states) {
         world_entities_ = std::move(states);
     }
@@ -135,11 +146,13 @@ public:
     // Direct host admin APIs
     bool kick_player(u8 slot, std::string_view reason = "Kicked by server");
     void ban_ip(u32 ipv4_be);
+    bool unban_ip(u32 ipv4_be);
     void unban_all();
     [[nodiscard]] std::string status_report() const;
     void restart_match();
     void trigger_map_change(std::string_view map_name);
     [[nodiscard]] std::optional<std::string> take_pending_map_change();
+    [[nodiscard]] std::vector<std::string> take_pending_rcon_engine_commands();
 
 private:
     static constexpr std::size_t kHistorySize = 64;
@@ -235,6 +248,8 @@ private:
         f64 voice_window_start = -1.0;
         u32 voice_window_samples = 0;
         f64 last_team_change_time = -10.0;
+        f64 last_spray_time = -100.0;
+        bool rtv_voted = false;
     };
 
     struct RconRateEntry {
@@ -296,6 +311,9 @@ private:
     [[nodiscard]] static PosSample lerp_history_ring(const std::vector<PosSample>& ring, PosSample fallback, f64 query_time) noexcept;
     [[nodiscard]] PosSample sample_lag_comp_origin(const ClientSlot& target, f64 query_time) const noexcept;
     [[nodiscard]] PosSample sample_bot_lag_comp_origin(std::size_t bot_idx, const PlayerNetState& fallback, f64 query_time) const noexcept;
+    void handle_chat_command(ClientSlot& cl, std::string_view raw_text);
+    void evaluate_rtv_threshold();
+    [[nodiscard]] std::string format_timeleft_str() const;
     [[nodiscard]] std::string execute_rcon_command(std::string_view cmd);
 
     bool running_ = false;
@@ -323,7 +341,9 @@ private:
     f64 last_match_state_broadcast_ = -10.0;
     f64 last_tick_now_s_ = 0.0;
     std::size_t map_cycle_index_ = 0;
+    std::string nominated_map_;
     std::optional<std::string> pending_map_change_;
+    std::vector<std::string> pending_rcon_engine_commands_;
 
     std::vector<u8> map_bsp_bytes_;
     u32 map_crc32_ = 0;

@@ -875,6 +875,22 @@ int run_macos_windowed(
                         }
                     } else if (type == NSEventTypeRightMouseUp) {
                         (void)engine.handle_key_event("mouse2", false);
+                    } else if (type == NSEventTypeOtherMouseDown) {
+                        const NSInteger bn = event.buttonNumber;
+                        const char* mbtn = (bn == 2) ? "mouse3" : ((bn == 3) ? "mouse4" : ((bn == 4) ? "mouse5" : nullptr));
+                        if (mbtn != nullptr) {
+                            if (engine.options_dialog().visible && engine.options_dialog().capturing_bind_row >= 0) {
+                                (void)engine.handle_vgui_dialog_bind_capture(mbtn);
+                            } else if (!engine.is_console_overlay_open() && !menu.open && !engine.is_gameplay_overlay_open()) {
+                                (void)engine.handle_key_event(mbtn, true);
+                            }
+                        }
+                    } else if (type == NSEventTypeOtherMouseUp) {
+                        const NSInteger bn = event.buttonNumber;
+                        const char* mbtn = (bn == 2) ? "mouse3" : ((bn == 3) ? "mouse4" : ((bn == 4) ? "mouse5" : nullptr));
+                        if (mbtn != nullptr) {
+                            (void)engine.handle_key_event(mbtn, false);
+                        }
                     } else if (type == NSEventTypeScrollWheel) {
                         const CGFloat dy = event.scrollingDeltaY;
                         if (engine.is_console_overlay_open()) {
@@ -888,7 +904,8 @@ int run_macos_windowed(
                         }
                     } else if (type == NSEventTypeMouseMoved ||
                                type == NSEventTypeLeftMouseDragged ||
-                               type == NSEventTypeRightMouseDragged) {
+                               type == NSEventTypeRightMouseDragged ||
+                               type == NSEventTypeOtherMouseDragged) {
                         if (!engine.is_console_overlay_open()) {
                             if (engine.is_any_vgui_dialog_open() || engine.is_gameplay_overlay_open() || menu.open) {
                                 const NSPoint loc = [view convertPoint:event.locationInWindow fromView:nil];

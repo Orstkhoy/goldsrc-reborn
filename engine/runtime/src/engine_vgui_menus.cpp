@@ -405,7 +405,7 @@ void Engine::open_options_dialog(int initial_tab) {
 
 void Engine::sync_options_keybinds() {
     struct ActionDef { const char* label; const char* cmd; };
-    static constexpr std::array<ActionDef, 19> kActions = {{
+    static constexpr std::array<ActionDef, 21> kActions = {{
         {"Move Forward",            "+forward"},
         {"Move Backward",           "+back"},
         {"Strafe Left",             "+moveleft"},
@@ -418,6 +418,8 @@ void Engine::sync_options_keybinds() {
         {"Reload Weapon",           "+reload"},
         {"Use / Interact",          "+use"},
         {"Flashlight",              "impulse 100"},
+        {"Spraypaint Logo",         "impulse 201"},
+        {"Push-to-Talk Voice",      "+voicerecord"},
         {"Previous Weapon",         "invprev"},
         {"Next Weapon",             "invnext"},
         {"Last Used Weapon",        "lastinv"},
