@@ -1,8 +1,8 @@
-> **Archived Historical Document:** The `v0.8.14`–`v0.11.3` account/social Friends layer (`IFriendService`, `RelayFriendService`, `gsr_identity.json`, `gsr_friends.json`, `RelayMsgType 10..14`, VGUI2 Friends dialog/tabs, and invite toasts) was retired in `v0.11.4` and replaced by zero-account stateless **Room Codes** (`GSR-XXXX-XXXX-XXXXX` in `engine/net/include/gsr/net/invite_code.hpp`) across the Server Browser, Windows Rust Launcher, and Android Network tab. See [`../ROADMAP.md`](../ROADMAP.md), [`../../CHANGELOG.md`](../../CHANGELOG.md), and [`../../AGENTS.md`](../../AGENTS.md) for current architecture and workflow.
+> **Archived Historical Document:** The `v0.8.14`–`v0.11.3` account/social Friends layer (`IFriendService`, `RelayFriendService`, `gsr_identity.json`, `gsr_friends.json`, `RelayMsgType 10..14`, VGUI2 Friends dialog/tabs, and invite toasts) was retired in `v0.11.4` and replaced by zero-account stateless **Room Codes** (`GSR-XXXX-XXXX-XXXXX` in `engine/net/include/gsr/net/invite_code.hpp`) across the Server Browser, Windows Rust Launcher, and Android Network tab. For the active multiplayer, stateless Room Code, FastDL, and `gsr_relay` specification, see [**`../specs/MULTIPLAYER_AND_RELAY.md`**](../specs/MULTIPLAYER_AND_RELAY.md), [`../ROADMAP.md`](../ROADMAP.md), and [`../../CHANGELOG.md`](../../CHANGELOG.md).
 
 # Friends, Presence & Invite System Architecture (Historical `v0.8.14`–`v0.11.3`)
 
-> Back to [**Documentation Hub (`docs/README.md`)**](../README.md) · Status: **Archived in `v0.11.4`** (stateless `InviteCode` codec retained in `engine/net/include/gsr/net/invite_code.hpp`).
+> Back to [**Documentation Hub (`docs/README.md`)**](../README.md) · Status: **Archived in `v0.11.4`** (stateless `InviteCode` codec retained in `engine/net/include/gsr/net/invite_code.hpp` — see [`../specs/MULTIPLAYER_AND_RELAY.md`](../specs/MULTIPLAYER_AND_RELAY.md)).
 
 ## 1. Goals
 

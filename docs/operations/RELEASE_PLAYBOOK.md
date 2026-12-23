@@ -2,7 +2,7 @@
 
 > Back to [**Documentation Hub (`docs/README.md`)**](../README.md) · Paired with [**Playtest Checklist (`PLAYTEST_CHECKLIST.md`)**](PLAYTEST_CHECKLIST.md).
 
-Use this exact sequence whenever cutting a hotfix (`v0.X.Y.Z`), feature update (`v0.X.Y`), or milestone (`v0.X.0`) so all 4 platform artifacts, C++/Rust FFI bindings, and Markdown docs stay 100% synchronized.
+Use this exact sequence whenever cutting a hotfix (`v0.X.Y.Z`), feature update (`v0.X.Y`), or milestone (`v0.X.0`) so all 4 platform artifacts, C++/Rust FFI bindings, and all 19 Markdown docs stay 100% synchronized.
 
 ## 1. Pre-Flight Sync & Local Verification
 
@@ -13,8 +13,8 @@ git checkout main
 git pull --ff-only origin main
 git checkout -b release/v<VER>
 
-# 2. Run unified static, ABI, RHI isolation, asset hygiene, Rust & local CTest preflight
-python3 tools/preflight.py
+# 2. Run unified static, <= 1,350-line cap, ABI, RHI isolation, asset hygiene & Rust clippy preflight
+python3 tools/preflight.py --clippy
 
 # 3. Build Release + Vulkan & run all 4 parallel CTest suites + headless smoke test
 cmake -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON
@@ -40,15 +40,14 @@ Never hand-edit version strings across individual files. Run `bump_version.py`, 
 python3 tools/bump_version.py <VER> --dry-run
 python3 tools/bump_version.py <VER>
 
-# Re-verify FFI ABI & rebuild Release tests with new version string
-python3 tools/check_ffi_abi.py
+# Sync Cargo.lock, re-verify preflight & rebuild Release tests with new version string
+cargo check --manifest-path platform/windows/launcher/Cargo.toml
+python3 tools/preflight.py --clippy
 cmake --build build-rel --parallel
 ctest --test-dir build-rel --output-on-failure --parallel
 ```
 
-*(If `platform/windows/launcher/Cargo.toml` version changed and Cargo is available, run `cargo generate-lockfile` / `cargo check --manifest-path platform/windows/launcher/Cargo.toml` or sync `Cargo.lock`'s `goldsrc_launcher` package entry so `Cargo.lock` stays current.)*
-
-## 3. "One Fact, One File" Documentation Sync
+## 3. "One Fact, One File" Full Markdown Documentation & Audit Sync
 
 1. **`CHANGELOG.md`:** Add a new `## v<VER> — <Release Theme> (fixes #<issues>)` section at the top. `.github/workflows/release.yml` extracts this exact section automatically when publishing the GitHub Release.
 2. **`README.md`:**
@@ -56,13 +55,14 @@ ctest --test-dir build-rel --output-on-failure --parallel
    - Move the prior `## Latest Update` summary into the top row of `<details> Previous Releases` and write 3–5 concise bullets for `v<VER>` (plus update the quick-nav anchor at the top).
    - Update the Early Alpha Playability table tags if playability changed.
 3. **`docs/COMPATIBILITY.md` & `docs/ROADMAP.md`:** Update baseline version references, add `v<VER>` to the newest-first **Shipped Milestones Index** in `docs/ROADMAP.md`, and advance upcoming deliverables if a milestone item shipped.
+4. **Full `.md` Drift Audit (`git ls-files "*.md"`):** Confirm `AGENTS.md`, `SECURITY.md`, `CONTRIBUTING.md`, `.github/pull_request_template.md`, `docs/README.md`, `docs/ARCHITECTURE.md`, `docs/operations/*`, `docs/specs/*`, and `shaders/README.md` have zero stale links or outdated baselines, and record the engineering audit in the private notes repository per `AGENTS.md`.
 
 ## 4. Open PR, Pass 5-Job CI & Squash-Merge to `main`
 
 Do **not** push directly to `main` or push a `v<VER>` git tag until all 5 CI jobs pass on the PR:
 
 ```bash
-python3 tools/preflight.py
+python3 tools/preflight.py --clippy
 git add -A
 git status   # Confirm zero build-*/, *.log, bug_reports/*, or proprietary assets are staged
 git commit -m "v<VER>: <concise summary> (fixes #<issue_numbers>)"
@@ -83,7 +83,7 @@ git checkout main
 git pull --ff-only origin main
 ```
 
-## 5. Tag & Verify 4-Platform GitHub Release
+## 5. Tag & Verify 4-Platform GitHub Release (On Explicit Release Cut)
 
 ```bash
 git tag -a "v<VER>" -m "v<VER> — <Release Theme>"

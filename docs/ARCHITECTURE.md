@@ -1,6 +1,6 @@
 # GoldSrc Reborn — Technical Architecture
 
-> See the [**Documentation Hub (`docs/README.md`)**](README.md) for subsystem specifications ([`specs/BOT_AI_DESIGN.md`](specs/BOT_AI_DESIGN.md), [`specs/SHADERS_AND_RHI.md`](specs/SHADERS_AND_RHI.md), [`specs/FRIENDS_AND_INVITES.md`](specs/FRIENDS_AND_INVITES.md)).
+> See the [**Documentation Hub (`docs/README.md`)**](README.md) for subsystem specifications ([`specs/BOT_AI_DESIGN.md`](specs/BOT_AI_DESIGN.md), [`specs/SHADERS_AND_RHI.md`](specs/SHADERS_AND_RHI.md), [`specs/RAY_TRACING.md`](specs/RAY_TRACING.md), [`specs/MULTIPLAYER_AND_RELAY.md`](specs/MULTIPLAYER_AND_RELAY.md)).
 
 ## 1. Why Rewrite Instead of Patching Xash3D-FWGS?
 
@@ -8,27 +8,29 @@ Xash3D-FWGS is an extraordinary preservation project, but its core inherits a 19
 
 | Area | Classic Xash3D-FWGS | GoldSrc Reborn |
 | --- | --- | --- |
-| **Graphics API** | OpenGL / GLES2 / GL4ES | Thin `gsr::rhi` with native **Vulkan 1.1+** (1.0 fallback), **DirectX 12**, **Apple Metal**, and **Null** backends |
-| **Shaders** | Fixed-function / legacy GLSL | GLSL 450 → embedded SPIR-V (Vulkan), HLSL (DX12), and MSL (Metal) ([`specs/SHADERS_AND_RHI.md`](specs/SHADERS_AND_RHI.md)) |
-| **Threading** | Mostly single-threaded main loop | Deterministic Game Thread + **Job System** (`gsr_core`) & real-time lock-free audio mixing |
-| **BSP Drawing** | Per-texture/lightmap CPU state sorting | `(texture, rendermode)`-batched world geometry + Early-Z opaque / `{` alpha-test split + PVS culling + lightmap atlas |
-| **AI & Bots** | External metamod/bot DLLs | Native zero-allocation C++20 **Shared AI Core (`gsr_ai`)** ([`specs/BOT_AI_DESIGN.md`](specs/BOT_AI_DESIGN.md)) |
-| **Android** | GLES wrapper + legacy JNI glue | Jetpack Compose Material 3 Launcher + Native **Vulkan + Pre-Rotation + SAF VFS** |
+| **Graphics API** | OpenGL / GLES2 / GL4ES | Thin `gsr::rhi` with native **Vulkan 1.1/1.2+** (1.0 fallback), **DirectX 12**, **Apple Metal**, and **Null** backends |
+| **Ray Tracing & Upscaling** | None | Optional Compute Inline `RayQuery` RT (`r_rt_mode 1/2`), clean-room **SVGF**, and runtime-loaded **NVIDIA Streamline DLSS** & **AMD FidelityFX FSR** adapters ([`specs/RAY_TRACING.md`](specs/RAY_TRACING.md)) |
+| **Shaders** | Fixed-function / legacy GLSL | GLSL 450/460 → embedded SPIR-V (Vulkan), HLSL/DXIL (DX12), and MSL (Metal) ([`specs/SHADERS_AND_RHI.md`](specs/SHADERS_AND_RHI.md)) |
+| **Threading** | Mostly single-threaded main loop | Deterministic Game Thread + **Job System** (`gsr_core`) & real-time lock-free audio mixing / 16 kHz mic capture |
+| **BSP Drawing** | Per-texture/lightmap CPU state sorting | `(texture, rendermode)`-batched world geometry + Early-Z opaque / `{` alpha-test split + PVS culling + 64-lightstyle atlas + `.zip` HD texture packs |
+| **AI & Bots** | External metamod/bot DLLs | Native zero-allocation C++20 **Shared AI Core (`gsr_ai`)** + 1:1 `PlayerMove` physics & posed OBB hitboxes ([`specs/BOT_AI_DESIGN.md`](specs/BOT_AI_DESIGN.md)) |
+| **Multiplayer** | Legacy Quakeworld/Netchan C globals | Modular C++20 `NetChannel` + authoritative CS 1.6/HL1 `NetServer`, lerped multi-hitgroup lag comp, stateless `GSR-` Room Codes, FastDL, and `gsr_relay` NAT tunneling ([`specs/MULTIPLAYER_AND_RELAY.md`](specs/MULTIPLAYER_AND_RELAY.md)) |
+| **Android** | GLES wrapper + legacy JNI glue | `#11151B` Dark-Glass Compose Launcher + Direct VGUI2 Touch + Gyro + Native **Vulkan TBDR RT + SAF `.pak`/`.zip` VFS + NDK `AMediaCodec` MP3** |
 | **Game DLLs** | Tightly coupled global pointers | Strictly isolated **C-ABI Compatibility Layer** (`engine/compat`) |
 
 ---
 
-## 2. Multi-Backend RHI (`gsr::rhi`)
+## 2. Multi-Backend RHI (`gsr::rhi`) & Hardware Ray Tracing
 
-All GPU calls stay strictly behind `gsr::rhi::Device` (`engine/rhi/include/gsr/rhi/`), isolating backend implementations cleanly inside `engine/rhi/src/` (see [`specs/SHADERS_AND_RHI.md`](specs/SHADERS_AND_RHI.md) for the full pipeline contract):
-- **Vulkan (`engine/rhi/src/vulkan/`)**: Loaded dynamically via `volk` (`KhronosGroup/Vulkan-Headers` `v1.3.296`) with zero LunarG SDK requirement — powers **Linux**, **Android** (with runtime `vkEnumerateInstanceVersion` query for Android 8.0+ compatibility), and optional **Windows** / **macOS (MoltenVK)**.
-- **DirectX 12 (`engine/rhi/src/dx12/`)**: Native Windows x64 default backend with `D3D12_HEAP_TYPE_DEFAULT` static VRAM geometry and runtime renderer switching in the Launcher and Graphics Settings.
-- **Apple Metal (`engine/rhi/src/metal/`)**: Native macOS `arm64` default backend with `MTLStorageModeMemoryless` tile depth and Cocoa integration.
-- **Null (`engine/rhi/src/null/`)**: Headless backend enabling fast automated CI tests (`gsr_core_tests` under Release and Linux Debug `ASan/UBSan`) and dedicated server/relay tooling without a GPU.
+All GPU calls stay strictly behind `gsr::rhi::Device` (`engine/rhi/include/gsr/rhi/`), isolating backend implementations and optional vendor upscaler adapters cleanly inside `engine/rhi/src/` (see [`specs/SHADERS_AND_RHI.md`](specs/SHADERS_AND_RHI.md) and [`specs/RAY_TRACING.md`](specs/RAY_TRACING.md)):
+- **Vulkan (`engine/rhi/src/vulkan/`)**: Loaded dynamically via `volk` (`KhronosGroup/Vulkan-Headers` `v1.3.296`) with zero LunarG SDK requirement — powers **Linux**, **Android** (`minSdk 26`, including 2x `<= 4`-MRT Table-50-compliant Mobile TBDR Ray Tracing G-buffer passes), and optional **Windows** / **macOS (MoltenVK)**.
+- **DirectX 12 (`engine/rhi/src/dx12/`)**: Native Windows x64 default backend with `D3D12_HEAP_TYPE_DEFAULT` static VRAM geometry, DXR Tier 1.1 `RayQuery` RT (offline-compiled SM 6.5 DXIL), and runtime renderer switching in the Launcher and VGUI2 Video Options.
+- **Apple Metal (`engine/rhi/src/metal/`)**: Native macOS `arm64` default backend with `MTLStorageModeMemoryless` tile depth, `MTLAccelerationStructure` / `metal::raytracing::intersector` RT, and Cocoa integration.
+- **Null (`engine/rhi/src/null/`)**: Headless backend enabling fast automated CI tests (`gsr_core_tests` under Release and Linux Debug `ASan/UBSan`) and `--dedicated` server/relay tooling without a GPU.
 
 ### Key `gsr::rhi` Design Principles
 - **Explicit Render Passes & Hardware Early-Z**: Every color and depth attachment declares explicit `LoadOp` and `StoreOp`. Opaque BSP geometry contains zero fragment `discard` instructions (separating `{` alpha cutouts into a dedicated alpha-test pipeline), preserving hardware Early-Z and mobile TBDR Hidden Surface Removal while `StoreOp::DontCare` keeps transient depth in tile SRAM.
-- **Canonical Skybox-Before-Translucents Order**: Opaque world, alpha-tested cutouts, and opaque dynamic models render before the skybox (`depth = 1.0`), followed by back-to-front translucent/additive world brushes and translucent/additive dynamic entities/sprites so sky pixels never overwrite alpha-blended geometry.
+- **Canonical Skybox-Before-Translucents & Pre-UI RT Composite Order**: Opaque world, alpha-tested cutouts, and opaque dynamic models render before the skybox (`depth = 1.0`), followed by back-to-front translucent/additive world brushes and sprites. When `r_rt_mode > 0`, linear-HDR RT lighting/denoising composites into `hudless_color` *before* crisp native-resolution 3D weapon viewmodels (`v_*.mdl`), Live PiP Bot Cameras, and hardware-scissored 2D GoldSrc/VGUI2 UI.
 - **Push Constants `<= 128 bytes`**: Enforced via `static_assert` for universal compatibility with Android Mali and Adreno GPUs.
 - **Persistent Pipeline Cache**: Saves `VkPipelineCache` to disk to eliminate gameplay shader-compilation stutter.
 
@@ -36,20 +38,20 @@ All GPU calls stay strictly behind `gsr::rhi::Device` (`engine/rhi/include/gsr/r
 
 ## 3. Android & Mobile Performance Strategy
 
-1. **Native Vulkan (`minSdk 26`):** Queries `vkEnumerateInstanceVersion` dynamically (using Vulkan 1.1+ features where supported and gracefully initializing Vulkan 1.0 on older Android 8.0–8.1 drivers), skipping GLES translation layers.
-2. **Pre-Rotation Awareness:** Passes display rotation matrices in the projection matrix to avoid Android compositor rotation blits.
-3. **100 Hz Fixed-Step GoldSrc Physics (`gsr_physics`):** Decouples `PlayerMove` from display refresh rate with smooth visual eye interpolation so jumping, air acceleration, and surfing feel identical at 30, 100, 120, or 1000+ FPS.
-4. **Layered VFS (Loose Directories + `.pak` Archives + Android SAF):** Mounts retail Half-Life `pak0.pak`/`pak1.pak` archives, `<mod>/` overrides (`liblist.gam`), and Android Storage Access Framework trees transparently through `gsr::core::Vfs`.
+1. **Native Vulkan (`minSdk 26`) & Mobile TBDR Ray Tracing:** Queries `vkEnumerateInstanceVersion` dynamically (gracefully running Vulkan 1.0/1.1 raster on older drivers and enabling `VK_KHR_ray_query` inline RT with 2x `<= 4`-attachment TBDR G-buffer passes and spatial RT scaling on Vulkan 1.2+ mobile GPUs).
+2. **Pre-Rotation Awareness:** Applies display pre-rotation (`ROTATE_90` / `ROTATE_270` / `ROTATE_180`) in swapchain projection and RT `hudless_color` composition to avoid Android SurfaceFlinger rotation blits.
+3. **100 Hz Fixed-Step GoldSrc Physics (`gsr_physics`):** Decouples `PlayerMove` from display refresh rate with smooth visual eye interpolation so jumping, air acceleration, and surfing feel identical at 30, 100, 120, or 1000+ FPS across human players, bots, and hostages.
+4. **Layered VFS (Loose Directories + `.pak` + `.zip`/`.pk3` HD Packs + Android SAF):** Mounts retail Half-Life `pak0.pak` archives (`gsrpak://` O(1) map loading), `<mod>_downloads`/`_addon`/`_hd` search chains, `.zip` TrueColor HD texture packs, and Android Storage Access Framework trees transparently through `gsr::core::Vfs`.
 
 ---
 
 ## 4. Platform Launchers & C-ABI Direct FFI (`gsr_engine_ffi`)
 
 GoldSrc Reborn ships dedicated native platform hosts alongside its shared C++20 engine core:
-- **C-ABI Direct FFI (`engine/runtime/include/gsr/runtime/engine_ffi.h`, `engine_ffi.cpp`):** Exports a stable `extern "C"` boundary (`gsr_ffi_version`, `gsr_ffi_default_launch_options`, `gsr_ffi_probe_mod`, `gsr_ffi_run_headless_smoke`, `gsr_ffi_launch_desktop`) compiled into `gsr_engine_ffi` (`.dll`/`.so`/`.dylib`) and verified in CI by `python3 tools/check_ffi_abi.py`.
-- **Windows Rust Launcher (`platform/windows/launcher/`, `goldsrc_launcher.exe`):** Standalone `eframe`/`egui` desktop hub linking `gsr_engine_ffi.dll` for Steam Registry/`libraryfolders.vdf` mod discovery, RHI selection, bot profile setup, `A2S_INFO` server browsing, headless RHI smoke checks, and `--self-test` CI validation.
-- **Desktop Native Hosts (`platform/desktop/`):** Shared menu/CLI controller backing Win32 (`platform_win32.cpp`), Linux X11 (`platform_x11.cpp`), and macOS Cocoa/Metal (`main_macos.mm`).
-- **Android Jetpack Compose Host (`platform/android/`):** Material 3 Compose 5-tab landscape launcher (`LauncherHub`, `LauncherViewModel`, `SafRepository`, `GameHostScreen`, `GamepadHandler`, `VoiceCaptureManager`) bridging to `android_main.cpp` via JNI.
+- **C-ABI Direct FFI (`engine/runtime/include/gsr/runtime/engine_ffi.h`, `engine_ffi.cpp`):** Exports a stable 7-function, 9-struct `extern "C"` boundary (`gsr_ffi_version`, `gsr_ffi_default_launch_options`, `gsr_ffi_probe_mod`, `gsr_ffi_run_headless_smoke`, `gsr_ffi_launch_desktop`, `gsr_ffi_read_ai_studio_snapshot`, `gsr_ffi_send_ai_studio_command`) compiled into `gsr_engine_ffi` (`.dll`/`.so`/`.dylib`) and verified on every build by `python3 tools/check_ffi_abi.py`.
+- **Windows Rust Launcher (`platform/windows/launcher/`, `goldsrc_launcher.exe`):** Standalone `eframe`/`egui` desktop hub (plus `F4` interactive **AI Debug Studio** & Bot Puppeteer) linking `gsr_engine_ffi.dll` for Steam Registry/`libraryfolders.vdf` mod discovery, RHI/RT/Upscaler/HD Pack configuration, bot profile setup, `A2S_INFO` server browsing + stateless `GSR-` Room Code joining, headless RHI smoke checks, and `--self-test` CI validation.
+- **Desktop Native Hosts (`platform/desktop/`):** Shared menu/CLI/dedicated controller backing Win32 (`platform_win32.cpp`), Linux X11 (`platform_x11.cpp`), and macOS Cocoa/Metal (`main_macos.mm`) with full `MOUSE1..MOUSE5` & wheel parity and native 16 kHz microphone voice capture (`audio_capture_desktop.cpp`).
+- **Android Jetpack Compose Host (`platform/android/`):** `#11151B` dark-glass Compose landscape launcher (`LauncherHub`, `LauncherViewModel`, `SafRepository`, `GameHostScreen`, `EngineVguiTouchBridgeLayer`, `GyroAimManager`, `GamepadHandler`, `VoiceCaptureManager`) bridging directly into in-engine VGUI2 menus and `android_main.cpp` via JNI.
 
 ---
 
@@ -59,11 +61,11 @@ Classic GoldSrc mods expect C function pointer tables (`enginefuncs_t`, `cl_engi
 
 ---
 
-## 6. Source File Organization & Modularity
+## 6. Source File Organization & `<= 1,350`-Line Modularity Invariant
 
-Large subsystems are intentionally split by responsibility into focused translation units (keeping every runtime/world/UI/desktop/test `.cpp` cohesive and fast to compile in parallel across our 5 CI jobs, including Linux Debug `ASan/UBSan`):
-- **Runtime (`engine/runtime/src/`):** `engine.cpp` (lifecycle, assets, viewmodel, compat, save/load), `engine_commands.cpp` (CVars & console), `engine_world_load.cpp` (BSP/skybox/sprites/PVS/unload), `engine_audio_ui.cpp` (auto sound loader, weapon audio loops, UI resources & CS menus), `engine_combat.cpp` (weapons, kill feed, FX, projectiles, damage/respawn), `engine_net_diag.cpp` (multiplayer, spectator, mod discovery, diagnostics, remote meshes), `engine_frame.cpp` (`step_player` & `render_frame`), `dialog_controller.cpp`, `engine_ffi.cpp`, and shared `engine_internal.hpp`.
-- **World Simulation & Bots (`engine/world/src/`, `engine/ai/src/`):** `world_simulation.cpp` (tick, solids, NPCs, save/load, replication), `world_sim_load.cpp` (entity parsing & transitions), `world_sim_triggers.cpp` (triggers, breakables, scripted sequences), `cs_match.cpp` (nav/spawns/roster/`bot_debug`), `cs_match_objectives.cpp` (C4, hostages, grenades, dropped weapons), `cs_match_bots.cpp` (bot AI step, combat & raycasts), `weapons.cpp`, and `mod_weapons.cpp`, backed by `engine/ai/src/` (`nav_graph.cpp`, `perception.cpp`, `human_motor.cpp`, `utility_ai.cpp`, `squad_blackboard.cpp`, `personality.cpp`, `cs_tactical_adapter.cpp`, `dm_arena_adapter.cpp`).
-- **UI (`engine/ui/src/`):** `hud_renderer.cpp` (primitives, bitmap font, VGUI widgets, HUD/radar/scoreboard), `hud_menus.cpp` (main menu, console overlay, built-in launcher), and `multiplayer_dialogs.cpp`.
-- **Desktop Host (`platform/desktop/`):** `main.cpp` (CLI/headless/dedicated entry & `gsr_desktop_entry`), `desktop_common.hpp`, `desktop_menu.cpp` (menu controller, settings, URL/clipboard), `platform_win32.cpp`, `platform_x11.cpp`, and `main_macos.mm`.
-- **Automated Tests (`tests/`):** Shared `test_harness.hpp` + `test_main.cpp` (`--suite=...`) running 4 parallel CTest domain suites (`test_core_formats.cpp`, `test_world_physics.cpp`, `test_multiplayer_ui.cpp`, `test_ai_bots.cpp`) alongside the `gsr_test_game` shared library fixture (`test_game_dll.cpp`).
+Every source/header file across `engine/`, `platform/`, `tools/`, and `tests/` is capped at **`<= 1,350` lines** (`python3 tools/preflight.py --clippy`), keeping subsystems modular, easy to navigate, and fast to compile in parallel across all 5 CI jobs:
+- **Runtime (`engine/runtime/src/`):** `engine.cpp`, `engine_commands.cpp`, `engine_cs_commands.cpp`, `engine_keybinds.cpp`, `engine_world_load.cpp`, `engine_world_assets.cpp`, `engine_lighting_fx.cpp`, `engine_audio_ui.cpp`, `engine_combat.cpp`, `engine_combat_damage.cpp`, `engine_ballistics.cpp`, `engine_net_diag.cpp`, `engine_remote_mdl_cache.cpp`, `engine_remote_models.cpp`, `engine_frame.cpp`, `engine_render.cpp`, `engine_rt_scene.cpp`, `engine_ai_studio.cpp`, `engine_bot_debug.cpp`, `engine_vgui_menus.cpp`, `dialog_controller.cpp`, `engine_qol_v0114.cpp`, and `engine_ffi.cpp`.
+- **World Simulation, Arsenal & Bots (`engine/world/src/`, `engine/ai/src/`):** `world_simulation.cpp`, `world_sim_state.cpp`, `world_sim_load.cpp`, `world_sim_load_brushes.cpp`, `world_sim_pushables.cpp`, `world_sim_triggers.cpp`, `world_sim_vehicles.cpp`, `weapons.cpp` (all 14 HL1 weapons), `mod_weapons*.cpp` (30 CS 1.6 weapons/equipment), `hl1_dm_bot_weapons.cpp`, and `cs_match*.cpp` (11 modular files for nav, DM, objectives, locomotion, physics, ballistics, tactical, and puppeteer), backed by `engine/ai/src/`.
+- **Networking & Audio (`engine/net/src/`, `engine/audio/src/`):** `udp_socket.cpp`, `netchan.cpp`, `server.cpp`, `server_gameplay.cpp`, `server_cs_rules.cpp`, `server_projectiles.cpp`, `client.cpp`, `client_transfer_relay.cpp`, `server_list_store.cpp`, plus header-only `invite_code.hpp`, `net_weapons.hpp`, and `voice.hpp`; `audio_engine.cpp`, `audio_dsp.cpp`, `audio_capture_desktop.cpp`, `wav.cpp`, and `mp3_decode.cpp`.
+- **UI (`engine/ui/src/`):** `ui_font.cpp`, `ui_widgets.cpp`, `hud_renderer.cpp`, `hud_goldsrc.cpp`, `hud_hl1_weapons.cpp`, `hud_menus.cpp`, `multiplayer_dialogs.cpp`, `vgui_options_menus.cpp`, and `rt_options_model.cpp`.
+- **Desktop Host (`platform/desktop/`):** `main.cpp`, `desktop_common.hpp`, `desktop_menu.cpp`, `desktop_menu_actions.cpp`, `platform_win32.cpp`, `platform_x11.cpp`, `main_macos.mm`, and `macos_menu.mm`.

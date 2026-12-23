@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.11.3)](#latest-update--v0113-android-mobile-tbdr-vulkan-ray-tracing-desktop-enginevfsmp3-parity--comfortable-11151b-touch-ui) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Docs](docs/README.md) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.11.4)](#latest-update--v0114-combat--hostage-fixes-all-14-hl1-weapons-authoritative-cs-16--hl1-multiplayer-stateless-room-codes--desktop-mic-voice) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Docs](docs/README.md) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -27,12 +27,12 @@
 
 | Mode / Game | Status | Reality Check |
 | --- | --- | --- |
-| **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable (Planned for `v0.12.0`)** | Early intro maps (`c0a0`–`c1a0e`) start authentically empty-handed (`#39`) with controllable trams/turrets, optional Hardware RT lighting, and rich `sentences.txt` VOX audio, while full monster schedules, `.nod` graphs, bosses, and multi-map `.sav` progression target **`v0.12.0`** (`v0.11.3`). |
-| **Half-Life 1 Deathmatch (`crossfire`, `subtransit`, `rapidcore`, etc.)** | 🟢 **Mostly Playable** | Retail `pak0.pak` & loose `/valve/` installs, optional **Hardware Ray Tracing + DLSS-RR / FSR + `.zip` HD Texture Packs**, controllable `func_tracktrain` trams & `func_tank*` turrets/mortars, dynamic `dlight_t` & 64-lightstyles, `room_type` DSP reverb & MP3/CD music, 7-hitgroup Studio OBB hitboxes, `hud_fastswitch 0/1`, bot scavenging, **Rust AI Debug Studio** (`F4`) + Live PiP Bot Camera, and `crossfire` nuke work (`v0.11.3`). |
-| **Counter-Strike 1.6 (Offline Bots / Surf)** | 🟢 **Mostly Playable (Alpha)** | Optional **Hardware Ray Tracing + DLSS / FSR + `.zip` HD Texture Packs**, `FireBullets3` wallbangs, 2D `KickBack` recoil, `3.0x` knife backstabs, Team → Class selector, `Z`/`X`/`C` Radio menus + bot responses, MOTD briefings, modern 6-tab Options (including Controls & Ray Tracing) (including Ray Tracing), `cl_crosshair_*`, `cl_righthand 0`, Nightvision (`N`), Smart Bots, and 100 Hz surf physics work (`v0.11.3`). |
-| **Multiplayer (LAN / Online / Friends)** | 🟡 **Partially Playable (Experimental)** | Create Server, Server Browser, Friends, `GSR-` invite codes, UDP networking, and server bot snapshot replication are implemented, but still need broader playtesting and bugfixes (`v0.11.3`). |
-| **Half-Life: Hazard Course (`t0a0`–`t0a0d`)** | 🟢 **Mostly Playable** | Empty-handed start (`#44`), obstacle progress wall lights (`#45`), spinning bridge wheel (`#46`), breakable pushable crates (`#47`), firing range targets & gates (`#48`), elevator `trigger_changelevel` (`#49`), `env_sound` room reverb, and rich VOX hologram sentences work (`v0.11.3`). |
-| **Custom GoldSrc Mods (`liblist.gam`)** | 🟡 **Experimental** | Full GoldSrc VFS search chain (`_downloads`/`_addon`/`_hd`/mod/`fallback_dir`) + native `.zip` HD texture packs, BSP/WAD/MDL/SPR/PAK/ADPCM/MP3 assets load; native mod DLL logic varies (`v0.11.3`). |
+| **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable (Planned for `v0.12.0`)** | Early intro maps (`c0a0`–`c1a0e`) start authentically empty-handed (`#39`) with controllable trams/turrets, all 14 HL1 weapons, optional Hardware RT lighting, and rich `sentences.txt` VOX audio, while full monster schedules, `.nod` graphs, bosses, and multi-map `.sav` progression target **`v0.12.0`** (`v0.11.4`). |
+| **Half-Life 1 Deathmatch (`crossfire`, `subtransit`, `rapidcore`, etc.)** | 🟢 **Mostly Playable** | Complete **14-weapon HL1 arsenal** (including Hornet Gun, Laser Tripmine & Snark), retail `pak0.pak` & loose `/valve/` installs, optional **Hardware Ray Tracing + DLSS-RR / FSR + `.zip` HD Texture Packs**, controllable `func_tracktrain` trams & `func_tank*` turrets/mortars, `room_type` DSP reverb & MP3 music, 7-hitgroup Studio OBB hitboxes, `impulse 201` (`T`) sprays, **Rust AI Debug Studio** (`F4`) + Live PiP Bot Camera, and `crossfire` nuke work (`v0.11.4`). |
+| **Counter-Strike 1.6 (Bots / Surf / Multiplayer)** | 🟢 **Mostly Playable (Alpha)** | Fixed `#99` combat hitboxes/distance falloff/unarmored legs/dropped silencer & `#100` hull-padded/CT-spawn hostage rescue zones, optional **Hardware Ray Tracing + DLSS / FSR + `.zip` HD Texture Packs**, `FireBullets3` wallbangs, 2D `KickBack` recoil, `3.0x` knife backstabs, VGUI2 Buy/Team/Class/Radio menus, 6-tab Options, Nightvision (`N`), Smart Bots, and 100 Hz surf physics work (`v0.11.4`). |
+| **Multiplayer (LAN / Internet / `gsr_relay`)** | 🟢 **Mostly Playable (Alpha)** | Authoritative CS 1.6 round/economy/buy/C4 director & HL1 DM/Co-op (`--host` & `--dedicated`), unified 44-weapon sync, lerped `(0.5*RTT)+cl_interp` multi-hitgroup lag comp (players + bots), zero-account **`GSR-` Room Codes**, Desktop + Android 16 kHz Push-to-Talk voice chat, HTTP FastDL / UDP `.bsp` downloads, `gsr_relay` STUN + `RelayForward` NAT traversal, `mapcycle.txt` + `rtv`/`nominate`, `impulse 201` sprays, and human+bot spectator cycling work (`v0.11.4`). |
+| **Half-Life: Hazard Course (`t0a0`–`t0a0d`)** | 🟢 **Mostly Playable** | Empty-handed start (`#44`), obstacle progress wall lights (`#45`), spinning bridge wheel (`#46`), breakable & `+use`-pullable pushable crates (`#47`, `#63`), firing range targets & gates (`#48`), elevator `trigger_changelevel` (`#49`, `#64`), `env_sound` room reverb, and rich VOX hologram sentences work (`v0.11.4`). |
+| **Custom GoldSrc Mods (`liblist.gam`)** | 🟡 **Experimental** | Full GoldSrc VFS search chain (`_downloads`/`_addon`/`_hd`/mod/`fallback_dir`) + native `.zip` HD texture packs, fallback `config.cfg`/`userconfig.cfg` bind import, BSP/WAD/MDL/SPR/PAK/ADPCM/MP3 assets load; native mod DLL logic varies (`v0.11.4`). |
 
 See the full breakdown in [**`docs/COMPATIBILITY.md`**](docs/COMPATIBILITY.md) or check open issues on [**GitHub Issues**](https://github.com/Orstkhoy/goldsrc-reborn/issues).
 
@@ -44,26 +44,27 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.11.3-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.11.3-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan**, **Ray Tracing**, and **DLSS / FSR** in **Graphics & Config** |
-| **Linux x64** | `goldsrc-reborn-v0.11.3-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.11.3-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.11.4-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.11.4-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan**, **Ray Tracing**, and **DLSS / FSR** in **Graphics & Config** |
+| **Linux x64** | `goldsrc-reborn-v0.11.4-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.11.4-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## Latest Update — `v0.11.3` (Android Mobile TBDR Vulkan Ray Tracing, Desktop Engine/VFS/MP3 Parity & Comfortable `#11151B` Touch UI)
-- **End-to-End Mobile TBDR & Linux Vulkan Ray Tracing (`#101`):** Populated G-buffer & guide targets via two Table-50-compliant `<= 4`-attachment RenderPasses (`4x RGBA16F` + `rt_gbuffer_finalize`), composited pre-rotated sRGB `hudless_color` inside the swapchain RenderPass *before* crisp native-res 3D viewmodels & 2D HUD, hardened Adreno/Mali `pow` NaNs & `R32_SFLOAT` point/linear samplers, and added built-in spatial RT scaling (`Native` / `Quality` / `Balanced` / `Performance`) + `O(1)` 8-tap HDR bloom.
-- **Android Hardware MP3, SAF `.pak` / `.zip` HD Packs & Config Persistence (`#101`):** Added NDK `AMediaExtractor`/`AMediaCodec` `.mp3` decoding (`mediandk`), SAF streaming & VFS mounting for `pak0.pak` (`gsrpak://` O(1) BSP loading) and `.zip`/`.pk3` HD texture packs, CS 1.6 `hostage_entity` preloading, `16 MB` asset limits, and `gsr_engine.cfg` / per-mod `gsr_config.cfg` persistence.
-- **Comfortable `#11151B` Dark-Glass UI, Direct VGUI2 Touch & Gyro Aiming (`#101`):** Aligned Compose 1:1 with Desktop `#11151B` dark-glass theme + `shortEdges` cutout fullscreen, routed touch taps/drags/two-finger wheel directly into the in-engine 6-tab VGUI2 Options and CS 1.6 VGUI2 Buy/Team/Class/Radio menus, cleared all 4 corners for the `v0.11.1` 1:1 HL1/CS HUD, pinned multi-touch `PointerId`s, added `dp` thumbstick auto-sprint + 1–5 weapon strip + hardware `Sensor.TYPE_GYROSCOPE` aiming, and exposed full RT/Graphics/HUD/Audio/Save settings.
-> **Up Next:** **`v0.11.4 — Multiplayer Overhaul & Friends System Removal`**, followed by **`v0.12.0 — Playable Half-Life 1 Campaign`** (`c0a0`–`c5a1`)! See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
+## Latest Update — `v0.11.4` (Combat & Hostage Fixes, All 14 HL1 Weapons, Authoritative CS 1.6 & HL1 Multiplayer, Stateless Room Codes & Desktop Mic Voice)
+- **CS 1.6 Combat & Hostage Rescue Fixes (`#99`, `#100`) + Complete 14-Weapon HL1 Arsenal (`#103`):** Fixed phantom `kHitGroupShield` blocks on unshielded targets, forearm-to-torso bullet penetration, unarmored leg Kevlar exemption, CS 1.6 `pow(flRangeModifier, dist / 500)` distance falloff, and dropped weapon silencer/burst + CT `item_thighpack` persistence (`#99`); fixed hull-padded `func_hostage_rescue` zones, `260u` CT-spawn fallback, `148u` escort pull-in, and hostage-death win re-checks (`#100`); and implemented **`weapon_hornetgun` (Hivehand)**, **`weapon_tripmine`**, and **`weapon_snark`** to complete all **14 Half-Life 1 weapons**.
+- **Stateless 1-Click Room Codes & Authoritative CS 1.6 / HL1 Netcode (`#104`, `#105`):** Retired the runtime Friends social layer (`docs/archive/FRIENDS_AND_INVITES.md`, `-1,532` net lines) in favor of zero-account CSPRNG **`GSR-XXXX-XXXX-XXXXX` Room Codes** across VGUI2 Server Browser, Windows Rust Launcher, and Android Network tab; shipped a unified 44-weapon `NetWeaponId`, authoritative CS 1.6 round/economy/buy/C4 director on `--host` & drift-compensated `--dedicated`, lerped `(0.5 * RTT) + cl_interp` multi-hitgroup lag compensation (players + bots), server projectiles/pickups, same-socket STUN + `RelayForward` symmetric-NAT tunneling, and `.bsp` `CRC32` + HTTP FastDL / chunked UDP map downloads ([`docs/specs/MULTIPLAYER_AND_RELAY.md`](docs/specs/MULTIPLAYER_AND_RELAY.md)).
+- **Native Desktop Mic Voice, Human+Bot Spectator, `RTV`/Admin, `impulse 201` Sprays & QoL (`#106`):** Added zero-dependency 16 kHz desktop microphone capture (Win32 `waveIn`, Linux dynamic ALSA, macOS CoreAudio) + HUD speaker indicator, unified human + bot spectator camera cycling, rolling 3-second `NetGraph` packet-loss window, `mapcycle.txt` + `rtv`/`nominate`/`nextmap`/`timeleft`, `*DEAD*`/`*SPEC*`/`(Terrorist)` chat prefixes + `hud_saytext_time`, expanded RCON, `impulse 201` (`T`) stencil spraypaints, Linux X11 & macOS `MOUSE4`/`MOUSE5` parity, and non-destructive `config.cfg`/`userconfig.cfg` fallback bind import.
+> **Up Next:** **`v0.11.5 — Demo Recording/Playback (`.dem`) & Server Admin Polish`** and **`v0.12.0 — Playable Half-Life 1 Campaign`** (`c0a0`–`c5a1`)! See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
 
 <details>
-<summary><strong>Previous Releases (v0.9.0 – v0.11.2)</strong> — click to expand</summary>
+<summary><strong>Previous Releases (v0.9.0 – v0.11.3)</strong> — click to expand</summary>
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v0.11.3`** | Android Mobile TBDR Vulkan Ray Tracing (`2x <= 4`-MRT G-buffer + `rt_gbuffer_finalize`, pre-rotated `hudless_color` swapchain composite before native-res viewmodels & 2D HUD, spatial RT scaling + `O(1)` 8-tap bloom), NDK `AMediaCodec` MP3, SAF `pak0.pak` (`gsrpak://`) & `.zip` HD packs, `#11151B` dark-glass Compose UI, direct VGUI2 touch bridge, and hardware Gyroscope aiming (`#101`) |
 | **`v0.11.2`** | CS 1.6 blood splatter decals, `TraceBleed` projection, bullet tagging slowdown & kevlar/headshot hit audio (`#96`), round-end `PlayerMove` respawn reset (`#92`), strict T/CT team spawns (`#89`), Condition-Zero bot difficulty curves (`#94`), fear/`PlayerMove` hostage AI (`#95`), mouse-driven CS 1.6 VGUI2 Buy Menu (`#93`), and HL1 `c0a0d`/`c0a0e`/`c1a0d` tram & HEV pedestal fixes (`#37`, `#38`, `#65`, `#78`) |
 | **`v0.11.1`** | Exact 1:1 Original HL1 & CS 1.6 Player HUD (sRGB `SPR_ADDITIVE`, `640x480` quantized `hud_scale`, transient 28-weapon `640hud` buckets with green/amber inline ammo bars, flashlight & pickup history), `1024x512` proportional font + Vulkan/DX12/Metal 2D scissor clipping, and modern 6-tab dark-glass Options (`#90`) |
 | **`v0.11.0.1`** | 1:1 Bot `physics::PlayerMove` migration (`#77`), in-game VGUI2 Graphics API switcher (`#79`), original Half-Life `crosshairs.spr` reticles & `640hud1..7.spr` weapon bar + pre-suit HEV gate (`#80`, `#81`, `#62`), vanilla HL1 Always-Run & `cl_hl1_shift_mode` / `sv_allow_sprint` (`#82`), `func_pushable` `+use` pulling (`#63`), and `t0a0d` elevator button fix (`#64`) |
@@ -80,14 +81,14 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 | **`v0.10.0.1`** | Smart Bots, Coalition, Weapon Buckets & Satchel Hotfix: 5-bucket HL1 HUD & Satchel Charges (`#26`, `#28`), HL1 bot sounds & ALT-fire (`#27`), strict DM Coalition truce/search (`#30`), game-switch bot cleanup & `bot_debug` (`#31`) |
 | **`v0.10.0`** | **Next-Gen Smart Bots Overhaul:** Shared C++20 AI Core (`gsr_ai`, BSP `NavGraph`, 3-point LOS/FOV/hearing, spring aim, IAUS Utility AI, `SquadBlackboard`), CS 1.6 economy & fire-discipline adapter, HL1 DM pickup routing + **Anti-Snowball Bounty Coalition**, and live `bot_debug` overlay ([`docs/specs/BOT_AI_DESIGN.md`](docs/specs/BOT_AI_DESIGN.md)) |
 | **`v0.9.7.1`** | Multiplayer, Deathmatch & Spectator Hotfix: HL1 DM vanilla loadout & HL1 bot weapons (`#21`), `matUnbreakableGlass` (`#22`), CS command isolation (`#23`), spectator 3rd-person PVS (`#24`), MP `host` team spawns & combat (`#25`) |
-| **`v0.9.7`** | Multiplayer, Friends & CS 1.6 Overhaul: CS MP physics & T/CT teams (`#8`), Launcher Edit Name & real Friend Invite codes, CS grenade models + CT Tactical Shield (`#18`), hide `[E] USE` in CS (`#17`), bot C4 plant/defuse (`#19`), walkable slope adhesion (`#20`) |
+| **`v0.9.7`** | Multiplayer, Friends & CS 1.6 Overhaul: CS MP physics & T/CT teams (`#8`), Launcher Edit Name & Invite codes, CS grenade models + CT Tactical Shield (`#18`), hide `[E] USE` in CS (`#17`), bot C4 plant/defuse (`#19`), walkable slope adhesion (`#20`) |
 | **`v0.9.6.3`** | Physics & Map Hotfix: high-res Win32 frame limiter (`#14`), surf boosters (`#11`, `#16`), `sv_stepsize` (`#12`), drop-gate collision (`#13`), `crossfire` nuke (`#7`), `cs_italy` chickens (`#9`), spawn overlap (`#10`), bot jail teleports (`#15`) |
 | **`v0.9.6.2`** | Multiplayer Hotfix: 100 Hz high-FPS multiplayer `UserCmd` physics parity & authentic CS 1.6/HL1 remote player models (`#6`) |
 | **`v0.9.6.1`** | Gameplay Hotfix: HL1 DM bot hitscan/audio (`#1`), spawn rotation (`#2`), DM monster filtering (`#3`), MP5 grenades (`#4`), vanilla CS HUD `cl_hitmarker 0` (`#5`) |
 | **`v0.9.6`** | Modern 4-tab dark-slate Launcher (`Library`, `Friends`, `Graphics`, `Bug Report`), crisp stroke font atlas, Steam auto-detect, `F10` bug capture |
 | **`v0.9.5`** | Neutral multi-game launcher, split engine/mod configs, fullscreen mouse coordinate scaling fix, 100 Hz fixed-step physics, 16 HL1/CS 1.6 fixes |
 | **`v0.9.4`** | Major QA pass: CS 1.6 surf teleporters, MDL chrome UVs, `c0a0` tram doors, clean `Disconnect`, fullscreen resolution switching |
-| **`v0.9.3`** | Classic CS 1.6 Create Server, 5-tab Server Browser, Friends & `gsr_relay` UDP presence server (DLSS 5 temporarily removed) |
+| **`v0.9.3`** | Classic CS 1.6 Create Server, 5-tab Server Browser, historical Friends & `gsr_relay` UDP server |
 | **`v0.9.0`–`v0.9.2`** | Native DirectX 12 & Apple Metal backends, in-settings renderer switcher, `cl_showfps`, `net_graph 0..3`, 4-platform automated CI/Release |
 
 See **[CHANGELOG.md](CHANGELOG.md)** for the complete version history from `v0.1.0` onward.
@@ -98,13 +99,13 @@ See **[CHANGELOG.md](CHANGELOG.md)** for the complete version history from `v0.1
 
 | Subsystem | Capabilities |
 | --- | --- |
-| **Multi-API RHI Renderer** | Native **Vulkan 1.1+**, **DirectX 12**, and **Apple Metal** backends switchable in-game (`r_backend`); BSP v30 geometry, overbright lightmaps, animated lightstyles, 6-sided TGA skyboxes, PVS + frustum culling, GPU mipmaps, `DEVICE_LOCAL` VRAM & unified-memory fast paths, live resolution & fullscreen switching, `cl_showfps`, `net_graph 0..3`, and `r_speeds 1` |
-| **Models & Animation** | Native MDL v10 loader with RLE bone animation, SLERP interpolation, external `*t.mdl` texture models, and `*01.mdl`–`*08.mdl` sequence groups for first-person viewmodels (`v_*.mdl`), 3D world pickups (`w_*.mdl`), player models, and NPCs |
-| **World & Physics** | GoldSrc `pm_shared`-style player movement (18u step-up, crouch Hull 3, water, ladders, Long Jump, tram base-velocity inheritance), exact BSP world & submodel clip hulls, `func_tracktrain` with HLSDK `wheels` lookahead, `func_train`, `func_plat`, `func_door`/`func_door_rotating`, `momentary_*`, `func_pushable`, `func_conveyor`, triggers, and `GSR_SAVE_V1` Save/Load |
-| **Arsenal & Combat** | Full 11-weapon HL1 arsenal (Crowbar, 9mm, .357, SPAS-12, MP5, Hand Grenade, Satchel Charge, Crossbow, RPG, Tau Cannon/Gauss, Gluon Gun/Egon) with authentic 5-bucket HUD & alt-fire, CS 1.6 28-weapon arsenal + Tactical Shield, and toggleable HEV flashlight cone |
-| **Smart Bots (`gsr_ai`)** | Zero-allocation C++20 AI core with spatial-hashed BSP `NavGraph` (danger heatmaps, Sector Callouts, CSR A*), 3-point LOS/FOV/hearing, spring-damper aim, IAUS Utility AI, `SquadBlackboard` death memory & `Trade` peeks, CS 1.6 economy & utility lineups, HL1 DM item timing + Anti-Snowball Bounty Coalition, bot ALT-fire, and live `bot_debug 0..3` Brain Inspector |
-| **Audio & UI** | 3D spatial WAV audio mixer (AAudio / WinMM / ALSA / Null), `sentences.txt` voice queue, authentic VGUI2 & GoldSrc UI loader (`BackgroundLayout.txt` TGA backgrounds, `GameMenu.res`, `ClientScheme.res`, `sprites/hud.txt` + `640hud*.spr` additive HUD digits & `d_*` kill icons, CS 1.6 Radar, Buy Menu `B`, Team Select `M`, CT/T & HL1 DM Scoreboard `TAB`, and beveled Console `~`) |
-| **Multiplayer & Compat** | Authoritative UDP client/server with delta snapshots, IMA-ADPCM voice chat, reliable chat, `A2S_INFO` LAN discovery, `gsr_relay` Friends/Invites, and an isolated C-ABI compatibility bridge (`engine/compat`) |
+| **Multi-API RHI & Hardware RT** | Native **Vulkan 1.1/1.2+**, **DirectX 12**, and **Apple Metal** backends switchable in-game (`r_backend`); optional Compute Inline `RayQuery` **Hardware Ray Tracing (`r_rt_mode 0/1/2`)** on Desktop & Android TBDR + built-in **SVGF**, runtime **NVIDIA DLSS-RR/SR/G + Reflex** & **AMD FSR 4.1.2 / 2.4** adapters, and native `.zip` HD texture packs (`r_hd_textures`) |
+| **Models & Animation** | Native MDL v10 loader with two-layer RLE skeletal blending, posed per-bone OBB hitboxes, `STUDIO_MERGE` held `p_*.mdl` weapons, external `*t.mdl` texture models, and `*01.mdl`–`*08.mdl` sequence groups |
+| **World & Physics** | 100 Hz GoldSrc `pm_shared`-style `PlayerMove` (shared 1:1 across human players, bots, and hostages), exact BSP world & rotated submodel clip hulls, controllable `func_tracktrain`/`func_vehicle` & `func_tank*` turrets/mortars, `+use`-pullable `func_pushable` crates, and `GSR_SAVE_V1` Save/Load |
+| **Arsenal & Combat** | Complete **14-weapon HL1 arsenal** (Crowbar, 9mm, .357, SPAS-12, MP5+M203, Hand Grenade, Satchel Charge, Laser Tripmine, Crossbow, RPG, Tau Cannon/Gauss, Gluon Gun/Egon, Hivehand/Hornet Gun, Snark) + **30-item CS 1.6 arsenal** (`FireBullets3` wallbangs, distance falloff, tagging, Tactical Shield), and `impulse 201` (`T`) spraypaints |
+| **Smart Bots (`gsr_ai`)** | Zero-allocation C++20 AI core with spatial-hashed BSP `NavGraph`, 10 Hz perception + `R_LightPoint` stealth, spring-damper aim, IAUS Utility AI, `SquadBlackboard` death memory & `Trade` peeks, Fear/`PlayerMove` Hostage AI, HL1 DM Bounty Coalition, Live PiP Bot Camera (`bot_pip`), and Rust **AI Debug Studio (`F4`)** |
+| **Audio & UI** | 3D spatial WAV/ADPCM/MP3 mixer + 29-preset `room_type` Schroeder-Moorer reverb DSP, native 16 kHz microphone voice capture (Win32/ALSA/CoreAudio/Android), exact 1:1 `640x480` GoldSrc `640hud` sprites, and `#11151B` dark-glass VGUI2 menus with hardware scissor clipping |
+| **Multiplayer & Compat** | Authoritative CS 1.6 & HL1 UDP client/server (`--host` & `--dedicated`), unified 44-weapon sync, lerped `(0.5*RTT)+cl_interp` multi-hitgroup lag comp, stateless `GSR-` Room Codes, HTTP FastDL & chunked UDP `.bsp` downloads, `mapcycle.txt` + `rtv`/`nominate`, `gsr_relay` STUN/`RelayForward` NAT traversal, and isolated C-ABI compat (`engine/compat`) |
 
 ---
 
@@ -115,27 +116,27 @@ See **[CHANGELOG.md](CHANGELOG.md)** for the complete version history from `v0.1
 
 | Input | Action |
 | --- | --- |
-| `W` `A` `S` `D` + Mouse | Move & locked-cursor FPS look |
-| `Space` / `Ctrl` / `Shift` | Jump (Long Jump when crouching + moving with module) / Crouch / Sprint (Silent Walk in CS 1.6) |
+| `W` `A` `S` `D` + Mouse (`MOUSE1..5`) | Move & locked-cursor FPS look (full `MOUSE4`/`MOUSE5` side-button bind support on Win32, X11 & macOS) |
+| `Space` / `Ctrl` / `Shift` | Jump (Long Jump when crouching + moving with module) / Crouch / Walk-or-Sprint (`cl_hl1_shift_mode`, Silent Walk in CS 1.6) |
 | `LMB` / `RMB` / `R` | Primary Fire / Alt-Fire / Reload |
-| `1`–`5` / Mouse Wheel | Select / Cycle Weapons (authentic 5-bucket slots in HL1) |
-| `E` | Use (buttons, cranks, chargers, doors, hostages, friendly NPCs) |
-| `F` | Toggle HEV Flashlight |
+| `1`–`5` / Mouse Wheel | Select / Cycle Weapons (authentic 5-bucket `640hud` slots in HL1 & CS 1.6) |
+| `E` / `F` / `T` | Use (buttons, vehicles, turrets, chargers, doors, hostages) / HEV Flashlight (`impulse 100`) / Spraypaint Logo (`impulse 201`, `cl_logo 0..3`) |
 | `F6` / `F9` | Quick Save / Quick Load |
-| `B` / `M` / `Q` / `G` | CS 1.6 Buy Menu (`1`–`8`, `0` back, or click) / Team Select / Quick-Switch (`lastinv`) / Drop Weapon |
-| `K` | Push-To-Talk Multiplayer Voice Chat (`+voicerecord`) |
-| `F11` / `Alt+Enter` | Toggle Borderless Fullscreen (Windows & Linux) |
-| `TAB` / `ESC` / `~` / `F10` | Scoreboard (CT/T split in CS 1.6; BOT/Bounty in HL1 DM) / Main Menu / Developer Console / Bug Report Capture |
+| `B` / `O` / `,` / `.` / `F1` / `F2` | CS 1.6 VGUI2 Buy Menu / Equipment / Primary & Pistol Ammo / Auto-Buy / Re-Buy |
+| `M` / `Q` / `G` / `N` | Team Select / Quick-Switch (`lastinv`) / Drop Weapon / Nightvision |
+| `K` / `Y` / `U` | Push-To-Talk Multiplayer Voice Chat (`+voicerecord`) / Global Chat / Team Chat |
+| `F11` / `Alt+Enter` / `F4` | Toggle Borderless Fullscreen / Interactive AI Debug Studio |
+| `TAB` / `ESC` / `~` / `F10` | Scoreboard / Main Menu / Developer Console / Bug Report Capture |
 
-**Useful Console Commands:** `map <name>`, `maps`, `r_backend auto|dx12|vulkan|metal`, `r_width <px>`, `r_height <px>`, `r_fullscreen 0|1`, `cl_showfps 0|1`, `net_graph 0..3`, `r_speeds 0|1`, `bot_quota <n>`, `bot_difficulty 0..3`, `bot_add`, `bot_kick`, `bot_freeze 0|1`, `bot_stop 0|1`, `bot_debug 0..3`, `sv_restart 1`, `sv_alltalk 0|1`, `voice_scale <f>`, `sv_cheats 0|1`, `noclip`, `god`, `impulse 101`, `gl_vsync 0|1`, `fps_max <n>`, `fov <deg>`, `save <slot>`, `load <slot>`, `connect <ip:port>`
+**Useful Console Commands:** `map <name>`, `r_backend auto|dx12|vulkan|metal`, `r_rt_mode 0..2`, `r_upscaler_quality native|quality|balanced|performance`, `hd_pack <pack.zip>`, `cl_showfps 0|1`, `net_graph 0..3`, `bot_quota <n>`, `bot_difficulty 0..3`, `bot_pip 0..2`, `host [port]`, `room_code`, `join_code <GSR-...>`, `connect <ip:port|GSR-...>`, `rtv`, `nominate <map>`, `nextmap`, `timeleft`, `spray`, `cl_logo 0..3`, `rcon <cmd>`
 
 </details>
 
 <details>
-<summary><strong>Android Touch & Controller Controls</strong></summary>
+<summary><strong>Android Touch, Gyroscope & Controller Controls</strong></summary>
 
-- Left visual thumbstick for movement, right-side swipe (and drag-to-aim directly on `FIRE`) for camera look, plus customizable Touch Layout Editor and hardware Gamepad support.
-- Dedicated `FIRE`, `ALT`, `JMP`, `CRCH`, `USE`, `RLD`, `MIC` (Push-to-Talk), `FLSH`, `WEP`, and `MENU` buttons, plus auto-toggled CS 1.6 controls (`BUY` + `1`–`8`, `TEAM`, `DROP`, `Q`, `BOTS`) with automatic SAF mod detection.
+- Left `dp` thumbstick (with push-to-edge auto-sprint) for movement, right-side swipe + optional hardware **Gyroscope (`Sensor.TYPE_GYROSCOPE`)** aiming, direct touch operation of in-engine 6-tab VGUI2 Options and CS 1.6 VGUI2 Buy/Team/Class/Radio menus, customizable Touch Layout Editor, and hardware Gamepad support.
+- Unobstructed 4-corner 1:1 GoldSrc HUD, 1–5 quick weapon strip, dedicated `FIRE`, `ALT`, `JMP`, `CRCH`, `USE`, `RLD`, `MIC` (Push-to-Talk), `FLSH`, `BUY`, `TEAM`, `DROP`, and `MENU` controls, plus 1-click `GSR-` Room Codes in the **Network** tab.
 
 </details>
 
@@ -153,22 +154,22 @@ flowchart TB
 
     subgraph Runtime["Engine Runtime & Core (C++20)"]
         Engine["Engine Orchestrator & gsr_engine_ffi (gsr_runtime)"]
-        Core["Job System · Layered VFS (Dir/PAK/WAD3/SAF) · CVar & Log"]
+        Core["Job System · Layered VFS (Dir/PAK/ZIP/WAD3/SAF) · CVar & Log"]
     end
 
     subgraph Subsystems["Game & Asset Subsystems"]
-        World["World Simulation, CS 1.6 & HL1 Weapons (gsr_world)"]
-        AI["Shared Smart Bots & NPC AI Core (gsr_ai)"]
+        World["World Simulation, 14 HL1 & 30 CS 1.6 Weapons (gsr_world)"]
+        AI["Shared Smart Bots & Hostage AI Core (gsr_ai)"]
         Physics["BSP Clip-Hull Collision & 100 Hz PlayerMove (gsr_physics)"]
-        Formats["Parsers: BSP30 · WAD3 · MDL10 · SPR2 · TGA · WAV"]
-        AudioUI["3D Audio · 2D HUD/Menu · UDP Net & Relay · C-ABI Compat"]
+        Formats["Parsers: BSP30 · WAD3 · MDL10 · SPR2 · TGA · WAV · MP3"]
+        AudioUI["3D Audio + 16 kHz Mic · 1:1 640hud/VGUI2 · Authoritative Net/Relay · Compat"]
     end
 
-    subgraph RHI["Thin Modern RHI (gsr_rhi)"]
-        Vulkan["Vulkan 1.1+ (SPIR-V · volk)"]
-        DX12["DirectX 12 (HLSL · DXGI 1.6)"]
-        Metal["Apple Metal (MSL · CAMetalLayer)"]
-        Null["Null Backend (Headless CI & Dedicated)"]
+    subgraph RHI["Thin Modern RHI & Hardware RT (gsr_rhi)"]
+        Vulkan["Vulkan 1.1/1.2+ (SPIR-V · volk · Desktop & Mobile TBDR RT)"]
+        DX12["DirectX 12 (HLSL/DXIL · DXR 1.1 · DLSS/FSR)"]
+        Metal["Apple Metal (MSL · CAMetalLayer · Metal RT)"]
+        Null["Null Backend (Headless CI & --dedicated)"]
     end
 
     WinRust & Desktop & Android --> Engine
@@ -184,23 +185,23 @@ See the [**Documentation Hub (`docs/README.md`)**](docs/README.md), [docs/ARCHIT
 
 | Path | Description |
 | --- | --- |
-| `engine/core/` | Multithreaded job system, logging (stdout + Android logcat), CVar/console, and layered Virtual File System (loose dirs, `.pak`, SAF) |
-| `engine/rhi/` | Backend-agnostic RHI plus native **Vulkan**, **DirectX 12**, **Apple Metal**, and **Null** backends |
-| `engine/formats/` | Clean C++20 binary loaders for GoldSrc formats (`BSP v30`, `WAD3`, `MDL v10`, `SPR v2`, `TGA`, `liblist.gam`) |
-| `engine/physics/` | BSP v30 clip-hull collision (world + rotated submodel hulls) and 100 Hz GoldSrc `PlayerMove` |
+| `engine/core/` | Multithreaded job system, logging (stdout + Android logcat), flagged CVar/console, and layered VFS (loose dirs, `.pak`, `.zip`/`.pk3`, SAF) |
+| `engine/rhi/` | Backend-agnostic RHI + **Vulkan**, **DirectX 12**, **Apple Metal**, and **Null** backends, Inline `RayQuery` RT, SVGF, and runtime DLSS/FSR adapters |
+| `engine/formats/` | Clean C++20 binary loaders for GoldSrc formats (`BSP v30`, `WAD3`, `MDL v10`, `SPR v2`, `TGA`, `liblist.gam`, VGUI `.res`) |
+| `engine/physics/` | BSP v30 clip-hull collision (world + rotated submodel hulls), `sv_physics`, and 100 Hz GoldSrc `PlayerMove` |
 | `engine/ai/` | Shared C++20 AI core (`gsr_ai`): BSP `NavGraph`, 10 Hz perception, spring aim, IAUS Utility AI, `SquadBlackboard`, and CS/DM adapters |
-| `engine/world/` | Modular brush entities, triggers, HL1/CS 1.6 weapons, pickups, NPCs, bots, FX, `env_global`, and Save/Load |
-| `engine/audio/` | Real-time 3D spatial WAV audio mixer (AAudio / WinMM / ALSA / Null) and `sentences.txt` playback |
-| `engine/ui/` | Modular 2D orthographic GoldSrc HUD, VGUI2 menus, multiplayer dialogs, scoreboard, and console overlay |
-| `engine/net/` | Authoritative UDP client/server multiplayer, delta snapshots, IMA-ADPCM voice, Friends, and `A2S_INFO` scanner |
+| `engine/world/` | Modular brush entities, vehicles/turrets, triggers, all 14 HL1 & 30 CS 1.6 weapons, pickups, hostages, bots, FX, and Save/Load |
+| `engine/audio/` | Real-time 3D spatial WAV/ADPCM/MP3 mixer, 29-preset `room_type` reverb DSP, `sentences.txt` VOX, and 16 kHz desktop mic capture |
+| `engine/ui/` | Exact 1:1 `640x480` GoldSrc `640hud` renderer, `1024x512` proportional font, scissored `#11151B` VGUI2 menus, Server Browser, and scoreboard |
+| `engine/net/` | Authoritative CS 1.6 & HL1 UDP client/server, 44-weapon sync, lerped lag comp, stateless `GSR-` Room Codes, FastDL/UDP map transfer, and `A2S_INFO` |
 | `engine/compat/` | Isolated C-ABI compatibility bridge for classic GoldSrc game shared libraries |
-| `engine/runtime/` | Modular `Engine` orchestrator + `gsr_engine_ffi` C-ABI library wiring all subsystems |
-| `shaders/` | GLSL 450 shaders compiled to SPIR-V for Vulkan (paired with DX12 HLSL and Metal MSL; see [`docs/specs/SHADERS_AND_RHI.md`](docs/specs/SHADERS_AND_RHI.md)) |
-| `platform/desktop/` | Modular Windows (Win32), macOS (Cocoa/Metal), & Linux (X11) desktop hosts |
-| `platform/windows/launcher/` | Standalone Rust `eframe`/`egui` Windows launcher (`goldsrc_launcher.exe`) using `gsr_engine_ffi` |
-| `platform/android/` | Android Gradle + Kotlin Jetpack Compose + NDK project targeting `arm64-v8a` with Vulkan and SAF |
-| `tools/` | Self-hostable `gsr_relay` UDP server, `export_testmap`, `check_ffi_abi.py` ABI gate, and `bump_version.py` |
-| `docs/` | Central [Documentation Hub](docs/README.md), compatibility matrix, roadmap, subsystem specs, and release playbooks |
+| `engine/runtime/` | Modular `Engine` orchestrator (`<= 1,350` lines/file) + `gsr_engine_ffi` C-ABI library wiring all subsystems |
+| `shaders/` | GLSL 450/460 SPIR-V shaders (world, UI, mobile TBDR G-buffer, and `RayQuery` RT) paired with DX12 HLSL/DXIL and Metal MSL |
+| `platform/desktop/` | Modular Windows (Win32), macOS (Cocoa/Metal), & Linux (X11) desktop hosts and `--dedicated` headless server runner |
+| `platform/windows/launcher/` | Standalone Rust `eframe`/`egui` Windows launcher (`goldsrc_launcher.exe`) + `F4` AI Debug Studio using `gsr_engine_ffi` |
+| `platform/android/` | Android Gradle + `#11151B` Jetpack Compose + Direct VGUI2 Touch + Gyro + NDK `arm64-v8a` Vulkan & SAF project |
+| `tools/` | Self-hostable `gsr_relay` Master/STUN/`RelayForward` UDP daemon, `preflight.py`, `check_ffi_abi.py`, `bump_version.py`, and `gsr_upscale_pack.py` |
+| `docs/` | Central [Documentation Hub](docs/README.md), compatibility matrix, roadmap, subsystem specs, historical archive, and release playbooks |
 | `tests/` | Parallel CTest domain suites (`core_formats`, `world_physics`, `multiplayer_ui`, `ai_bots` + `gsr_test_game`) verified under Release & `ASan/UBSan` |
 
 ---
@@ -218,8 +219,8 @@ See the [**Documentation Hub (`docs/README.md`)**](docs/README.md), [docs/ARCHIT
 ### Quick Start (Desktop)
 
 ```bash
-# Verify C++/Rust FFI ABI & configure Release build
-python3 tools/check_ffi_abi.py
+# Run static preflight (FFI ABI, RHI isolation, <= 1,350-line cap) & configure Release build
+python3 tools/preflight.py --clippy
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON
 
 # Build engine, FFI library, relay & unit tests
