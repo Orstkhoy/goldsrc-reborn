@@ -106,6 +106,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     }
     tick_kill_feed(dt);
     net_clock_s_ += static_cast<f64>(std::clamp(dt, 0.001f, 0.05f));
+    step_qol_v0114(dt);
     lan_scanner_.poll(net_clock_s_);
     master_client_.poll(net_clock_s_);
     if (net_server_.is_running()) {
@@ -406,92 +407,8 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             return;
         }
 
-        // CS 1.6 Spectator Camera Controller (Space: cycle mode, LMB/RMB: cycle target, WASD in Free Look)
-        spec_cam_active_ = (is_cs_mode && (cs_spectating_ || !cs_match_.bots().empty()));
-        if (spec_cam_active_) {
-            if (cmd.jump && !spec_prev_jump_) {
-                cycle_spectator_cam_mode();
-            }
-            if (cmd.fire && !spec_prev_fire_) {
-                cycle_spectator_target(+1);
-            }
-            if (cmd.alt_fire && !spec_prev_alt_fire_) {
-                cycle_spectator_target(-1);
-            }
-            spec_prev_jump_ = cmd.jump;
-            spec_prev_fire_ = cmd.fire;
-            spec_prev_alt_fire_ = cmd.alt_fire;
-
-            const auto& bots = cs_match_.bots();
-            const world::CsBot* target = nullptr;
-            if (!bots.empty()) {
-                if (spec_target_idx_ < 0 || spec_target_idx_ >= static_cast<int>(bots.size()) ||
-                    !bots[static_cast<std::size_t>(spec_target_idx_)].alive) {
-                    for (std::size_t bi = 0; bi < bots.size(); ++bi) {
-                        if (bots[bi].alive) {
-                            spec_target_idx_ = static_cast<int>(bi);
-                            break;
-                        }
-                    }
-                }
-                if (spec_target_idx_ >= 0 && spec_target_idx_ < static_cast<int>(bots.size())) {
-                    target = &bots[static_cast<std::size_t>(spec_target_idx_)];
-                }
-            }
-
-            if (spec_cam_mode_ == SpectatorCamMode::FreeLook || target == nullptr) {
-                const f32 speed = cmd.crouch ? 240.0f : 560.0f;
-                const f32 cp = std::cos(cmd.pitch);
-                const Vec3 fwd{cp * std::sin(cmd.yaw), std::sin(cmd.pitch), -cp * std::cos(cmd.yaw)};
-                const Vec3 right{std::cos(cmd.yaw), 0.0f, std::sin(cmd.yaw)};
-                if (spec_cam_eye_yup_.x == 0.0f && spec_cam_eye_yup_.y == 0.0f && spec_cam_eye_yup_.z == 0.0f) {
-                    spec_cam_eye_yup_ = player_.eye_position_yup();
-                }
-                spec_cam_eye_yup_.x += (fwd.x * cmd.forward + right.x * cmd.right) * speed * dt;
-                spec_cam_eye_yup_.y += (fwd.y * cmd.forward + right.y * cmd.right) * speed * dt;
-                spec_cam_eye_yup_.z += (fwd.z * cmd.forward + right.z * cmd.right) * speed * dt;
-                spec_cam_yaw_ = cmd.yaw;
-                spec_cam_pitch_ = cmd.pitch;
-                spec_target_name_.clear();
-                spec_target_hp_ = 0;
-                spec_target_team_ = 0;
-            } else {
-                spec_target_name_ = target->name;
-                spec_target_hp_ = static_cast<int>(std::max(0.0f, target->health));
-                spec_target_team_ = target->team;
-                const f32 spec_eye_z = target->crouching ? 12.0f : 28.0f;
-                const Vec3 bot_eye_g{target->pos_g.x, target->pos_g.y, target->pos_g.z + spec_eye_z};
-                const Vec3 bot_eye_yup = physics::BspCollisionWorld::goldsrc_to_yup(bot_eye_g);
-                if (spec_cam_mode_ == SpectatorCamMode::FirstPerson) {
-                    spec_cam_eye_yup_ = bot_eye_yup;
-                    spec_cam_yaw_ = (math::kPi * 0.5f) - target->yaw_rad;
-                    spec_cam_pitch_ = std::clamp(-target->ai_agent.motor().pitch_deg() * (math::kPi / 180.0f), -1.2f, 1.2f);
-                } else {
-                    // Third-Person Chase Cam (player mouse orbits around bot, wall-clamped via trace_hull)
-                    const f32 cp = std::cos(cmd.pitch);
-                    const Vec3 look_yup{cp * std::sin(cmd.yaw), std::sin(cmd.pitch), -cp * std::cos(cmd.yaw)};
-                    const f32 chase_dist = 92.0f;
-                    const Vec3 desired_yup{
-                        bot_eye_yup.x - look_yup.x * chase_dist,
-                        bot_eye_yup.y - look_yup.y * chase_dist + 12.0f,
-                        bot_eye_yup.z - look_yup.z * chase_dist
-                    };
-                    const Vec3 desired_g = physics::BspCollisionWorld::yup_to_goldsrc(desired_yup);
-                    const auto tr = collision_.trace_hull(bot_eye_g, desired_g, 0u);
-                    const Vec3 clamped_g = (tr.fraction < 1.0f && !tr.all_solid)
-                        ? Vec3{
-                            bot_eye_g.x + (desired_g.x - bot_eye_g.x) * std::max(0.15f, tr.fraction - 0.08f),
-                            bot_eye_g.y + (desired_g.y - bot_eye_g.y) * std::max(0.15f, tr.fraction - 0.08f),
-                            bot_eye_g.z + (desired_g.z - bot_eye_g.z) * std::max(0.15f, tr.fraction - 0.08f)
-                          }
-                        : desired_g;
-                    spec_cam_eye_yup_ = physics::BspCollisionWorld::goldsrc_to_yup(clamped_g);
-                    spec_cam_yaw_ = cmd.yaw;
-                    spec_cam_pitch_ = cmd.pitch;
-                }
-            }
-            audio_.update_listener(spec_cam_eye_yup_, spec_cam_yaw_, spec_cam_pitch_);
-        } else {
+        // Unified Spectator Camera Controller across live remote human players and bots
+        if (!update_spectator_camera(cmd, is_cs_mode, dt)) {
             audio_.update_listener(player_.eye_position_yup(), cmd.yaw, cmd.pitch);
         }
         return;
@@ -974,6 +891,9 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         net_server_.set_alltalk(console_.get_bool("sv_alltalk", false));
     }
     if (net_client_.is_connected()) {
+        if (const auto* ls = net_client_.local_player_state(); ls && (ls->flags & net::kStateSpectating) != 0u) {
+            (void)update_spectator_camera(cmd, is_cs_mode, dt);
+        }
         net_client_.tick(dt);
         if (console_.get_bool("voice_enable", true)) {
             for (const auto& vp : net_client_.consume_voice_packets()) {

@@ -95,6 +95,7 @@ Result<bool> NetClient::connect(
     cs_round_state_ = CsRoundNetState{};
     latest_loadout_sync_.reset();
     pickup_events_.clear();
+    spray_events_.clear();
     map_change_event_.reset();
     chat_events_.clear();
     kill_events_.clear();
@@ -523,7 +524,11 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                 ev.sender_slot = r.read_u8();
                 ev.sender_name = r.read_string();
                 ev.text = r.read_string();
-                ev.team_only = (r.read_u8() != 0u);
+                const u8 cflags = r.read_u8();
+                ev.team_only = (cflags & kChatFlagTeamOnly) != 0u;
+                ev.sender_dead = (cflags & kChatFlagSenderDead) != 0u;
+                ev.sender_spectating = (cflags & kChatFlagSenderSpec) != 0u;
+                ev.is_cs_mode = (cflags & kChatFlagCsMode) != 0u;
                 ev.sender_team = static_cast<TeamId>(r.read_u8());
                 if (r.ok()) chat_events_.push_back(std::move(ev));
                 break;
@@ -635,6 +640,16 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
                     if (!r.ok()) return;
                     pickup_events_.push_back(pe);
                 }
+                break;
+            }
+            case MsgType::SprayEvent: {
+                SprayNetEvent se{};
+                se.sender_slot = r.read_u8();
+                se.logo_id = static_cast<u8>(r.read_u8() & 3u);
+                se.pos_goldsrc = r.read_vec3_coord();
+                se.normal_goldsrc = r.read_vec3_coord();
+                if (!r.ok()) return;
+                spray_events_.push_back(se);
                 break;
             }
             case MsgType::MapChunkData: {
@@ -801,12 +816,8 @@ void NetClient::update_bandwidth_stats(f64 now_seconds) noexcept {
 
 NetGraphStats NetClient::net_graph_stats() const noexcept {
     NetGraphStats g{};
-    const auto& st = channel_.stats();
     g.ping_ms = channel_.ping_ms();
-    const u32 total_expected = st.packets_received + st.packets_dropped;
-    g.packet_loss_pct = (total_expected > 0u)
-                            ? (100.0f * static_cast<f32>(st.packets_dropped) / static_cast<f32>(total_expected))
-                            : 0.0f;
+    g.packet_loss_pct = channel_.rolling_loss_pct(last_poll_time_);
     g.in_kbps = in_kbps_;
     g.out_kbps = out_kbps_;
     g.interp_ms = interp_delay_ * 1000.0f;

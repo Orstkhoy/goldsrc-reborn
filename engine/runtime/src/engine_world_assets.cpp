@@ -668,6 +668,8 @@ void Engine::unload_world() {
     explosions_.clear();
     weapons_.clear_active_satchels();
     chat_lines_.clear();
+    chat_line_ages_.clear();
+    last_local_spray_time_s_ = -100.0;
     clear_kill_feed();
     ct_spawns_.clear();
     t_spawns_.clear();

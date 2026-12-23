@@ -588,9 +588,41 @@ void NetServer::handle_client_payload(
                     }
                     if (cl.chat_window_count < 5u) {
                         ++cl.chat_window_count;
-                        broadcast_chat(cl.slot_index, cl.name, text, team_only, cl.team);
+                        u8 extra_flags = 0u;
+                        if (cl.spectating || cl.team == TeamId::Spectator) extra_flags |= kChatFlagSenderSpec;
+                        else if (cl.dead) extra_flags |= kChatFlagSenderDead;
+                        broadcast_chat(cl.slot_index, cl.name, text, team_only, cl.team, extra_flags);
+                        if (!team_only) {
+                            handle_chat_command(cl, text);
+                        }
                     }
                 }
+                break;
+            }
+            case MsgType::SprayEvent: {
+                const u8 sender_hint = r.read_u8();
+                (void)sender_hint;
+                const u8 logo_id = r.read_u8();
+                const Vec3 pos_g = r.read_vec3_coord();
+                const Vec3 norm_g = r.read_vec3_coord();
+                if (!r.ok()) return;
+                if (cl.spectating) break;
+                if (!std::isfinite(pos_g.x) || !std::isfinite(pos_g.y) || !std::isfinite(pos_g.z) ||
+                    !std::isfinite(norm_g.x) || !std::isfinite(norm_g.y) || !std::isfinite(norm_g.z)) {
+                    break;
+                }
+                const f64 cooldown = static_cast<f64>(std::max(0.0f, config_.decal_frequency_s));
+                if ((now_seconds - cl.last_spray_time) < cooldown) {
+                    break;
+                }
+                cl.last_spray_time = now_seconds;
+                BitWriter sw(32);
+                sw.write_u8(static_cast<u8>(MsgType::SprayEvent));
+                sw.write_u8(cl.slot_index);
+                sw.write_u8(logo_id & 3u);
+                sw.write_vec3_coord(pos_g);
+                sw.write_vec3_coord(norm_g);
+                send_reliable_to_all(sw.span());
                 break;
             }
             case MsgType::TeamSelect: {
@@ -691,7 +723,9 @@ void NetServer::handle_client_payload(
             case MsgType::Disconnect: {
                 const std::string name = cl.name;
                 cl.active = false;
+                cl.rtv_voted = false;
                 broadcast_chat(255u, "SERVER", name + " disconnected");
+                evaluate_rtv_threshold();
                 return;
             }
             default:
@@ -979,7 +1013,10 @@ void NetServer::check_match_rules(f32 dt, f64 now_seconds) {
     if (match_state_.intermission) {
         intermission_timer_ -= dt;
         if (intermission_timer_ <= 0.0f) {
-            if (!config_.map_cycle.empty()) {
+            if (!nominated_map_.empty()) {
+                const std::string next = nominated_map_;
+                trigger_map_change(next);
+            } else if (!config_.map_cycle.empty()) {
                 map_cycle_index_ = (map_cycle_index_ + 1u) % config_.map_cycle.size();
                 trigger_map_change(config_.map_cycle[map_cycle_index_]);
             } else {
@@ -1124,7 +1161,9 @@ void NetServer::tick(const physics::BspCollisionWorld& collision, f64 now_second
         if ((now_seconds - cl.channel.last_received_time()) > 15.0) {
             const std::string name = cl.name;
             cl.active = false;
+            cl.rtv_voted = false;
             broadcast_chat(255u, "SERVER", name + " timed out");
+            evaluate_rtv_threshold();
         }
     }
 

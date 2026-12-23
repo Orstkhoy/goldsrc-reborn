@@ -690,14 +690,19 @@ void Engine::spawn_surface_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, char
     const Vec3 u = safe_norm3(math::cross(ref_up, n_y), {1.0f, 0.0f, 0.0f});
     const Vec3 v = math::cross(n_y, u);
 
-    // Select 4x2 procedural decal atlas tile (128x64, 32x32 per tile):
-    // Row 0 (v 0.0..0.5): Col 0 Concrete, Col 1 Metal/Glass, Col 2 Blood, Col 3 Heavy Blood
-    // Row 1 (v 0.5..1.0): Col 0 Wood/Tile, Col 1 Explosion Scorch, Col 2 Blood2, Col 3 Heavy Blood2
+    // Select 4x4 procedural decal atlas tile (128x128, 32x32 per tile):
+    // Row 0 (v 0.00..0.25): Col 0 Concrete, Col 1 Metal/Glass, Col 2 Blood, Col 3 Heavy Blood
+    // Row 1 (v 0.25..0.50): Col 0 Wood/Tile, Col 1 Explosion Scorch, Col 2 Blood2, Col 3 Heavy Blood2
+    // Row 2 (v 0.50..0.75): Col 0..3 Classic GoldSrc Spraypaint Stencils (cl_logo 0..3)
     constexpr f32 kInsetU = 0.75f / 128.0f;
-    constexpr f32 kInsetV = 0.75f / 64.0f;
+    constexpr f32 kInsetV = 0.75f / 128.0f;
     u32 col = 0u, row = 0u;
     f32 half_ext = 3.5f;
-    if (is_scorch) {
+    if (mat_char >= '0' && mat_char <= '3') {
+        col = static_cast<u32>(mat_char - '0') & 3u;
+        row = 2u;
+        half_ext = 18.0f;
+    } else if (is_scorch) {
         col = 1u; row = 1u;
         half_ext = 19.0f;
     } else if (mat_char == 'B' || mat_char == 'H') {
@@ -716,8 +721,8 @@ void Engine::spawn_surface_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, char
     }
     const f32 u0 = static_cast<f32>(col) * 0.25f + kInsetU;
     const f32 u1 = static_cast<f32>(col + 1u) * 0.25f - kInsetU;
-    const f32 v0 = static_cast<f32>(row) * 0.50f + kInsetV;
-    const f32 v1 = static_cast<f32>(row + 1u) * 0.50f - kInsetV;
+    const f32 v0 = static_cast<f32>(row) * 0.25f + kInsetV;
+    const f32 v1 = static_cast<f32>(row + 1u) * 0.25f - kInsetV;
 
     // Sample local GoldSrc lightmap ambient so decals sit naturally inside dark corridors AND light up under flashlight/dlights
     const Vec2 lm_packed = sample_entity_ambient_packed({
@@ -758,6 +763,10 @@ void Engine::spawn_surface_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, char
 
 void Engine::spawn_blood_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, bool heavy_splatter) {
     spawn_surface_decal(hit_pos_goldsrc, normal_goldsrc, heavy_splatter ? 'H' : 'B', false);
+}
+
+void Engine::spawn_spray_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, u8 logo_id) {
+    spawn_surface_decal(hit_pos_goldsrc, normal_goldsrc, static_cast<char>('0' + (logo_id & 3u)), false);
 }
 
 void Engine::spawn_blood_fx(Vec3 hit_pos_goldsrc, Vec3 shot_dir_goldsrc, bool headshot, bool killed) {

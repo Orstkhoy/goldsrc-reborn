@@ -1009,7 +1009,9 @@ void Engine::shutdown() {
     pending_transition_ = {};
     pending_save_state_.clear();
     pending_save_map_.clear();
+    set_voice_push_to_talk(false);
     chat_lines_.clear();
+    chat_line_ages_.clear();
     clear_kill_feed();
     pickup_notices_.clear();
     weapon_hud_flash_timer_ = 0.0f;

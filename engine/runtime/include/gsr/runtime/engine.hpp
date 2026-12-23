@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gsr/audio/audio_capture.hpp"
 #include "gsr/audio/audio_engine.hpp"
 #include "gsr/compat/client_bridge.hpp"
 #include "gsr/compat/server_bridge.hpp"
@@ -371,9 +372,11 @@ public:
     [[nodiscard]] std::size_t kill_feed_count() const noexcept { return kill_feed_entries_.size(); }
     void push_kill_feed_entry(const world::CsKillFeedEntry& kf);
     void clear_kill_feed() noexcept;
-    void set_voice_push_to_talk(bool active) noexcept { voice_ptt_active_ = active; }
+    void set_voice_push_to_talk(bool active) noexcept;
     [[nodiscard]] bool is_voice_push_to_talk() const noexcept { return voice_ptt_active_; }
     void push_local_voice_pcm(std::span<const i16> pcm_16k);
+    bool try_spray_decal();
+    [[nodiscard]] std::vector<std::string> load_active_mapcycle_entries() const;
     void refresh_mod_from_assets();
     void toggle_buy_menu() noexcept;
     [[nodiscard]] bool is_buy_menu_open() const noexcept { return buy_menu_open_; }
@@ -503,6 +506,7 @@ private:
     void update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect);
     void spawn_impact_sparks(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, int count);
     void spawn_blood_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, bool heavy_splatter = false);
+    void spawn_spray_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, u8 logo_id = 0u);
     void spawn_blood_fx(Vec3 hit_pos_goldsrc, Vec3 shot_dir_goldsrc, bool headshot = false, bool killed = false);
     void spawn_debris_chunks(Vec3 center_goldsrc, f32 radius, f32 r, f32 g, f32 b, int count);
     void spawn_bullet_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc);
@@ -583,6 +587,8 @@ private:
     core::Vfs vfs_;
     core::JobSystem jobs_;
     audio::AudioEngine audio_;
+    audio::AudioCaptureDevice desktop_mic_;
+    std::vector<i16> scratch_mic_pcm_;
     physics::BspCollisionWorld collision_;
     physics::PlayerMove player_;
     world::WorldSimulation world_sim_;
@@ -741,6 +747,18 @@ private:
     void update_weapon_loop_sounds();
     void stop_weapon_loop_sounds(bool play_egon_off_sfx = false);
     bool step_compat_bridges_and_changelevel(const physics::MoveCommand& cmd, f32 dt);
+    struct SpectatorTargetView {
+        std::string name;
+        Vec3 eye_g{};
+        f32 yaw_yup_rad = 0.0f;
+        f32 pitch_rad = 0.0f;
+        int hp = 100;
+        u8 team = 0;
+    };
+    [[nodiscard]] std::vector<SpectatorTargetView> collect_spectator_targets() const;
+    bool update_spectator_camera(const physics::MoveCommand& cmd, bool is_cs_mode, f32 dt);
+    void step_qol_v0114(f32 dt);
+    void import_legacy_goldsrc_cfg_if_needed();
     void drain_net_client_events();
     void update_buy_preview_texture(std::string_view weapon_classname);
     void clear_buy_preview_texture() noexcept;
@@ -773,6 +791,10 @@ private:
     static constexpr f32 kKillFeedLifetimeS = 6.0f;
     static constexpr f32 kKillFeedFadeOutS = 1.2f;
     std::vector<std::string> chat_lines_;
+    std::vector<f32> chat_line_ages_;
+    f64 last_local_spray_time_s_ = -100.0;
+    bool checked_tempdecal_wad_ = false;
+    bool has_custom_tempdecal_logo_ = false;
     std::vector<std::string> last_hud_debug_lines_;
     std::vector<std::string> kill_feed_;
     std::vector<TimedKillFeedEntry> kill_feed_entries_;

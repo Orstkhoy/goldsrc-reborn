@@ -300,8 +300,8 @@ void test_v0104_rhi_fx_uniforms_renderfx_and_decal_atlas() {
     // 4. 64x64 2x2 procedural decal atlas (Concrete, Metal, Wood, Explosion Scorch)
     u32 dw = 0u, dh = 0u;
     const auto decal_rgba = rhi::build_procedural_decal_atlas_rgba8(dw, dh);
-    expect(dw == 128u && dh == 64u && decal_rgba.size() == 128u * 64u * 4u,
-           "v0.11.2: Procedural 4x2 decal atlas has 128x64 RGBA8 dimensions (surfaces + crimson blood)");
+    expect(dw == 128u && dh == 128u && decal_rgba.size() == 128u * 128u * 4u,
+           "v0.11.4: Procedural 4x4 decal atlas has 128x128 RGBA8 dimensions (surfaces + blood + spraypaint stencils)");
     auto alpha_at = [&](u32 x, u32 y) -> u8 {
         return decal_rgba[(static_cast<std::size_t>(y) * dw + x) * 4u + 3u];
     };

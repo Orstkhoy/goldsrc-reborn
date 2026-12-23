@@ -27,6 +27,11 @@ i32 seq31_diff(u32 a, u32 b) noexcept {
     return static_cast<i32>((a - b) << 1u) >> 1;
 }
 
+i64 loss_bucket_for_time(f64 now_seconds) noexcept {
+    const f64 clamped = std::isfinite(now_seconds) ? std::max(0.0, now_seconds) : 0.0;
+    return static_cast<i64>(std::floor(clamped * 2.0));
+}
+
 } // namespace
 
 bool send_via_optional_relay(
@@ -81,7 +86,43 @@ void NetChannel::reset(NetAddress remote, f64 now_seconds) {
     reasm_start_time_ = 0.0;
     reasm_parts_.clear();
     sent_history_.fill({});
+    loss_ring_.fill({});
     stats_ = {};
+}
+
+void NetChannel::record_loss_sample(f64 now_seconds, u32 expected_add, u32 lost_add) noexcept {
+    if (expected_add == 0u) return;
+    const i64 bid = loss_bucket_for_time(now_seconds);
+    auto& slot = loss_ring_[static_cast<std::size_t>(bid % static_cast<i64>(loss_ring_.size()))];
+    if (slot.bucket_id != bid) {
+        slot.bucket_id = bid;
+        slot.expected = 0u;
+        slot.lost = 0u;
+    }
+    slot.expected += expected_add;
+    slot.lost += std::min(lost_add, expected_add);
+    stats_.rolling_packet_loss_pct = rolling_loss_pct(now_seconds);
+}
+
+f32 NetChannel::rolling_loss_pct(f64 now_seconds) const noexcept {
+    const i64 now_bid = loss_bucket_for_time(now_seconds);
+    const i64 window_len = static_cast<i64>(loss_ring_.size());
+    u64 total_expected = 0u;
+    u64 total_lost = 0u;
+    for (const auto& b : loss_ring_) {
+        if (b.bucket_id >= 0 && b.bucket_id <= now_bid && (now_bid - b.bucket_id) < window_len) {
+            total_expected += b.expected;
+            total_lost += b.lost;
+        }
+    }
+    if (total_expected == 0u) {
+        return 0.0f;
+    }
+    return std::clamp(
+        100.0f * static_cast<f32>(total_lost) / static_cast<f32>(total_expected),
+        0.0f,
+        100.0f
+    );
 }
 
 void NetChannel::queue_reliable(std::span<const u8> message_bytes) {
@@ -101,6 +142,7 @@ void NetChannel::transmit(const UdpSocket& sock, f64 now_seconds) {
     if (!sock.is_open() || !remote_.valid()) {
         return;
     }
+    stats_.rolling_packet_loss_pct = rolling_loss_pct(now_seconds);
 
     if (inflight_reliable_.empty() && !pending_reliable_.empty()) {
         while (!pending_reliable_.empty() && pending_reliable_.front().size() > kMaxReliableBatchBytes) {
@@ -147,7 +189,11 @@ void NetChannel::transmit(const UdpSocket& sock, f64 now_seconds) {
         std::max<std::size_t>(1u, (payload.size() + kMaxFragmentPayload - 1u) / kMaxFragmentPayload)
     );
 
-    sent_history_[seq % sent_history_.size()] = SentRecord{seq, now_seconds};
+    auto& prev_rec = sent_history_[seq % sent_history_.size()];
+    if (prev_rec.seq != 0u && prev_rec.seq != seq && seq31_diff(last_remote_ack_, prev_rec.seq) > 32) {
+        record_loss_sample(now_seconds, 1u, prev_rec.acked ? 0u : 1u);
+    }
+    prev_rec = SentRecord{seq, now_seconds, false};
 
     for (u8 frag_idx = 0; frag_idx < total_frags; ++frag_idx) {
         const std::size_t offset = static_cast<std::size_t>(frag_idx) * kMaxFragmentPayload;
@@ -188,7 +234,6 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
 
     const bool has_reliable = (wire_seq & kFlagHasReliable) != 0u;
     const u32 seq = wire_seq & kSeqMask;
-    (void)remote_ack_bits;
 
     const auto chunk = r.read_bytes(r.remaining());
     if (total_frags > 1u && chunk.empty()) {
@@ -291,16 +336,48 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
     stats_.bytes_received += completed_pkt_bytes;
 
     const u32 remote_ack_masked = remote_ack & kSeqMask;
-    if (seq31_diff(remote_ack_masked, last_remote_ack_) > 0 &&
-        seq31_diff(remote_ack_masked, (out_seq_ - 1u) & kSeqMask) <= 0) {
-        last_remote_ack_ = remote_ack_masked;
-        const auto& rec = sent_history_[remote_ack_masked % sent_history_.size()];
-        if (rec.seq == remote_ack_masked && rec.sent_time > 0.0) {
-            const f32 sample_ms = static_cast<f32>((now_seconds - rec.sent_time) * 1000.0);
-            if (sample_ms >= 0.0f && sample_ms < 5000.0f) {
-                stats_.rtt_ms = (stats_.rtt_ms <= 0.01f)
-                                    ? sample_ms
-                                    : (stats_.rtt_ms * 0.80f + sample_ms * 0.20f);
+    if (remote_ack_masked != 0u && seq31_diff(remote_ack_masked, (out_seq_ - 1u) & kSeqMask) <= 0) {
+        // Mark newly acknowledged outbound packets from remote_ack + 32-bit remote_ack_bits
+        auto mark_acked = [&](u32 s) noexcept {
+            if (s == 0u) return;
+            auto& rec = sent_history_[s % sent_history_.size()];
+            if (rec.seq == s) {
+                rec.acked = true;
+            }
+        };
+        mark_acked(remote_ack_masked);
+        for (u32 b = 0u; b < 32u; ++b) {
+            if ((remote_ack_bits & (1u << b)) != 0u && remote_ack_masked > (b + 1u)) {
+                mark_acked((remote_ack_masked - 1u - b) & kSeqMask);
+            }
+        }
+
+        const i32 ack_adv = seq31_diff(remote_ack_masked, last_remote_ack_);
+        if (ack_adv > 0) {
+            // Retire outbound sequences that just slid past the 32-packet ACK bitfield horizon
+            if (remote_ack_masked > 32u) {
+                const u32 retire_end = (remote_ack_masked - 32u) & kSeqMask;
+                const u32 span = static_cast<u32>(std::min<i32>(ack_adv, static_cast<i32>(sent_history_.size())));
+                for (u32 step = 0u; step < span; ++step) {
+                    if (retire_end <= step) break;
+                    const u32 retired_seq = (retire_end - step) & kSeqMask;
+                    auto& rec = sent_history_[retired_seq % sent_history_.size()];
+                    if (rec.seq == retired_seq) {
+                        record_loss_sample(now_seconds, 1u, rec.acked ? 0u : 1u);
+                        rec.seq = 0u;
+                    }
+                }
+            }
+
+            last_remote_ack_ = remote_ack_masked;
+            const auto& rec = sent_history_[remote_ack_masked % sent_history_.size()];
+            if (rec.seq == remote_ack_masked && rec.sent_time > 0.0) {
+                const f32 sample_ms = static_cast<f32>((now_seconds - rec.sent_time) * 1000.0);
+                if (sample_ms >= 0.0f && sample_ms < 5000.0f) {
+                    stats_.rtt_ms = (stats_.rtt_ms <= 0.01f)
+                                        ? sample_ms
+                                        : (stats_.rtt_ms * 0.80f + sample_ms * 0.20f);
+                }
             }
         }
     }
@@ -312,8 +389,13 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
 
     if (seq_delta > 0) {
         const u32 delta = static_cast<u32>(seq_delta);
-        if (delta > 1u && delta < 1000u) {
-            stats_.packets_dropped += (delta - 1u);
+        const bool had_prior_packet = (in_seq_ > 0u);
+        if (had_prior_packet && delta < 1000u) {
+            const u32 dropped = delta - 1u;
+            stats_.packets_dropped += dropped;
+            record_loss_sample(now_seconds, delta, dropped);
+        } else {
+            record_loss_sample(now_seconds, 1u, 0u);
         }
         if (delta >= 32u) {
             in_ack_bits_ = 0u;
@@ -323,6 +405,7 @@ bool NetChannel::process_packet(std::span<const u8> datagram, f64 now_seconds, s
         in_seq_ = seq;
     }
 
+    stats_.rolling_packet_loss_pct = rolling_loss_pct(now_seconds);
     return !out_payload.empty();
 }
 

@@ -601,12 +601,12 @@ Vec3 compute_camera_up_with_roll(
 std::vector<u8> build_procedural_decal_atlas_rgba8(u32& out_width, u32& out_height) {
     constexpr u32 kTile = 32u;
     constexpr u32 kW = 128u;
-    constexpr u32 kH = 64u;
+    constexpr u32 kH = 128u;
     out_width = kW;
     out_height = kH;
     std::vector<u8> rgba(kW * kH * 4u, 0u);
 
-    for (u32 qy = 0u; qy < 2u; ++qy) {
+    for (u32 qy = 0u; qy < 3u; ++qy) {
         for (u32 qx = 0u; qx < 4u; ++qx) {
             const u32 quad = qy * 4u + qx;
             for (u32 ly = 0u; ly < kTile; ++ly) {
@@ -699,6 +699,56 @@ std::vector<u8> build_procedural_decal_atlas_rgba8(u32& out_width, u32& out_heig
                             rgba[o + 1] = static_cast<u8>(grn);
                             rgba[o + 2] = static_cast<u8>(blu);
                             rgba[o + 3] = static_cast<u8>(alpha);
+                        }
+                    }
+                    if (qy == 2u) {
+                        // Row 2 (Q8..Q11): Classic GoldSrc impulse 201 spraypaint stencil emblems (cl_logo 0..3)
+                        rgba[o + 0] = 0u; rgba[o + 1] = 0u; rgba[o + 2] = 0u; rgba[o + 3] = 0u;
+                        auto seg_dist = [](f32 px, f32 py, f32 ax, f32 ay, f32 bx, f32 by) noexcept {
+                            const f32 vx = bx - ax, vy = by - ay;
+                            const f32 wx = px - ax, wy = py - ay;
+                            const f32 len2 = vx * vx + vy * vy;
+                            const f32 t = (len2 > 1e-6f) ? std::clamp((wx * vx + wy * vy) / len2, 0.0f, 1.0f) : 0.0f;
+                            return std::hypot(px - (ax + vx * t), py - (ay + vy * t));
+                        };
+                        bool paint = false;
+                        u8 pr = 251u, pg = 126u, pb = 20u;
+                        if (qx == 0u) {
+                            // cl_logo 0: Amber Half-Life Lambda Circle
+                            const bool ring = (r >= 0.72f && r <= 0.88f);
+                            const f32 d1 = seg_dist(nx, ny, -0.26f, -0.46f,  0.04f,  0.46f);
+                            const f32 d2 = seg_dist(nx, ny, -0.04f,  0.12f,  0.32f, -0.46f);
+                            const f32 d3 = seg_dist(nx, ny, -0.20f,  0.46f,  0.04f,  0.46f);
+                            paint = ring || (std::min({d1, d2, d3}) < 0.105f);
+                            pr = 251u; pg = 126u; pb = 20u;
+                        } else if (qx == 1u) {
+                            // cl_logo 1: CT Tactical Crest & Reticle
+                            const bool ring = (r >= 0.68f && r <= 0.84f);
+                            const bool cross = (std::abs(nx) < 0.085f && std::abs(ny) < 0.62f) ||
+                                               (std::abs(ny) < 0.085f && std::abs(nx) < 0.62f);
+                            const bool core_gap = (r < 0.18f);
+                            paint = ring || (cross && !core_gap);
+                            pr = 56u; pg = 152u; pb = 244u;
+                        } else if (qx == 2u) {
+                            // cl_logo 2: Crimson 5-Point Star Stencil
+                            const f32 star_r = 0.44f + 0.36f * std::cos(ang * 5.0f - 1.5707963f);
+                            paint = (r < star_r) || (r >= 0.80f && r <= 0.90f);
+                            pr = 232u; pg = 48u; pb = 40u;
+                        } else {
+                            // cl_logo 3: Classic 90s GoldSrc Acid-Yellow Smiley Stencil
+                            const bool face = (r < 0.82f);
+                            const bool eye_l = (std::hypot(nx + 0.28f, ny + 0.22f) < 0.13f);
+                            const bool eye_r = (std::hypot(nx - 0.28f, ny + 0.22f) < 0.13f);
+                            const bool smile = (ny > 0.05f && r >= 0.40f && r <= 0.56f && std::abs(nx) < 0.48f);
+                            paint = face && !eye_l && !eye_r && !smile;
+                            pr = 245u; pg = 212u; pb = 32u;
+                        }
+                        if (paint) {
+                            const f32 grain = 0.92f + 0.08f * std::sin(nx * 19.0f + ny * 23.0f);
+                            rgba[o + 0] = static_cast<u8>(std::clamp(static_cast<f32>(pr) * grain, 0.0f, 255.0f));
+                            rgba[o + 1] = static_cast<u8>(std::clamp(static_cast<f32>(pg) * grain, 0.0f, 255.0f));
+                            rgba[o + 2] = static_cast<u8>(std::clamp(static_cast<f32>(pb) * grain, 0.0f, 255.0f));
+                            rgba[o + 3] = 232u;
                         }
                     }
                 }
