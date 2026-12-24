@@ -652,6 +652,18 @@ if(GSR_BUILD_DESKTOP)
     target_link_libraries(gsr_relay PRIVATE gsr_net)
     gsr_apply_warnings(gsr_relay)
 
+    # Plays the engine for goldsrc-gym through shared memory
+    add_library(gsr_qa_session STATIC tools/qa_worker/qa_session.cpp)
+    target_include_directories(gsr_qa_session PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tools/qa_worker)
+    target_link_libraries(gsr_qa_session PUBLIC gsr_runtime)
+    gsr_apply_warnings(gsr_qa_session)
+    add_executable(gsr_qa_worker tools/qa_worker/main.cpp)
+    target_link_libraries(gsr_qa_worker PRIVATE gsr_qa_session)
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(gsr_qa_worker PRIVATE rt)
+    endif()
+    gsr_apply_warnings(gsr_qa_worker)
+
     if(APPLE)
         add_executable(goldsrc_reborn
             platform/desktop/main_macos.mm
@@ -785,6 +797,12 @@ if(GSR_BUILD_TESTS)
         GSR_TEST_GAME_LIB_PATH="$<TARGET_FILE:gsr_test_game>"
     )
     gsr_apply_warnings(gsr_core_tests)
+    if(GSR_BUILD_DESKTOP)
+        add_executable(gsr_qa_tests tests/test_qa_session.cpp)
+        target_link_libraries(gsr_qa_tests PRIVATE gsr_qa_session)
+        gsr_apply_warnings(gsr_qa_tests)
+        add_test(NAME gsr_tests_qa_session COMMAND gsr_qa_tests)
+    endif()
     add_test(NAME gsr_tests_core_formats   COMMAND gsr_core_tests --suite=core_formats)
     add_test(NAME gsr_tests_world_physics  COMMAND gsr_core_tests --suite=world_physics)
     add_test(NAME gsr_tests_multiplayer_ui COMMAND gsr_core_tests --suite=multiplayer_ui)
