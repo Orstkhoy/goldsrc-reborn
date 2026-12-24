@@ -30,4 +30,4 @@ Instead, report vulnerabilities privately through [**GitHub Security Advisories*
 2. Minimal reproduction steps, proof-of-concept packet/asset fixture (clean-room synthetic data only — never attach proprietary game files), or stack trace (`ASan`/`UBSan` output welcome).
 3. Impact assessment (crash/DoS, OOB read/write, auth bypass, path escape, etc.).
 
-We aim to acknowledge reports within **72 hours** and ship a tested hotfix across all 4 platforms (**Windows x64**, **Linux x64**, **macOS arm64**, and **Android arm64-v8a**) promptly.
+We aim to acknowledge reports within **72 hours** and ship a tested hotfix across all 3 supported platforms (**Windows x64**, **Linux x64**, and **Android arm64-v8a**) promptly.

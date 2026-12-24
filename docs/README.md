@@ -20,7 +20,7 @@ Welcome to the **`goldsrc-reborn`** technical documentation hub. GoldSrc Reborn 
 | [**`../CONTRIBUTING.md`**](../CONTRIBUTING.md) | Local build & CTest domain suite commands, `preflight.py --clippy`, `check_ffi_abi.py`, Cargo/Gradle notes, PR expectations, and `F10` bug reporting |
 | [**`../SECURITY.md`**](../SECURITY.md) | Supported alpha versions (`v0.11.x` & `main`), security scope (`engine/net`, `gsr_relay`, FastDL, parsers, VFS), and private GitHub Security Advisory disclosure |
 | [**`operations/PLAYTEST_CHECKLIST.md`**](operations/PLAYTEST_CHECKLIST.md) | 6-part pre-release smoke checklist covering Windows Rust Launcher, HL1 DM, CS 1.6, HL1 Campaign intro, Multiplayer/Room Codes/`F10`, and Android Compose/SAF/TBDR RT |
-| [**`operations/RELEASE_PLAYBOOK.md`**](operations/RELEASE_PLAYBOOK.md) | End-to-end 4-platform release runbook (`preflight.py --clippy`, Release + `ASan/UBSan` CTest, `bump_version.py`, full 19-MD doc sync, 5-job CI gate, tag & `SHA256SUMS.txt` verification) |
+| [**`operations/RELEASE_PLAYBOOK.md`**](operations/RELEASE_PLAYBOOK.md) | End-to-end 3-platform release runbook (`preflight.py --clippy`, Release + `ASan/UBSan` CTest, `bump_version.py`, full 19-MD doc sync, 4-job CI gate, tag & `SHA256SUMS.txt` verification) |
 
 ## 3. Subsystem Design Specifications
 

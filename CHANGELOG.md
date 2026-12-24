@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to **GoldSrc Reborn** are documented here.
-See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for downloadable builds across Windows x64, macOS arm64, Linux x64, and Android arm64-v8a.
+See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for downloadable builds across Windows x64, Linux x64, and Android arm64-v8a. macOS packages are paused until `v1.0.0`; the last one is in `v0.11.4`.
 
 ---
 
@@ -12,6 +12,7 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 - **Legacy Built-In Launcher Removed (`#112`, `#116`):** `goldsrc_reborn` starts in the game's own main menu. **Change Game** is a normal menu page that lists installed games, detects Steam and picks a folder. The Windows Rust launcher (`goldsrc_launcher.exe`) is unchanged.
 - **Working `gsr_relay` & Stricter Network Checks (`#117`):** The v0.11.4 relay ignored its own packets, so heartbeats, STUN, hole punching and `RelayForward` never worked. **Relay operators need to update.** Relay, server and client also check more strictly whom they accept relay messages from, and repeated failed join attempts are locked out for a minute.
 - **Map Downloads No Longer Freeze the Game (`#118`):** HTTP map downloads (`sv_downloadurl`) run in the background with a 120 s limit, validate the server's URL, and fall back to the in-game transfer.
+- **macOS Paused Until `v1.0.0`:** This release has no macOS package, and macOS is no longer built or tested in CI, because GitHub rarely has free Apple Silicon runners. The Metal source stays in the repository.
 - **Developer Tooling (`#113`):** Test suites no longer load a local Steam install, and `preflight.py` also rejects `.mp3` files and applies the line cap to `tests/`. Android `versionCode = 62`.
 
 ## v0.11.4 — Combat & Hostage Fixes, All 14 HL1 Weapons, Authoritative CS 1.6 & HL1 Multiplayer, Stateless Room Codes & Desktop Mic Voice (fixes #99, #100)

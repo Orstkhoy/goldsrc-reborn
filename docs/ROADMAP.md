@@ -10,7 +10,7 @@ This roadmap defines the forward-looking scope, tracked GitHub issues, and accep
 > - **Modular Source Cap (`<= 1,350` Lines):** Every source/header file in `engine/`, `platform/`, `tools/`, and `tests/` stays `<= 1,350` lines (`python3 tools/preflight.py --clippy`).
 > - **C++/Rust FFI Lockstep:** `python3 tools/check_ffi_abi.py` must pass on every change.
 > - **Zero Proprietary Assets:** Never commit Valve, third-party mod, or vendor `.bsp`, `.wad`, `.mdl`, `.wav`, `.mp3`, `.spr`, `.pak`, `.dll`, `.so`, or `.dylib` files.
-> - **Green 5-Job CI Before Every Tag:** Linux Release (Vulkan + X11), Linux Debug (`ASan/UBSan`), Windows (MSVC + DX12/Vulkan + Rust Launcher `--self-test`), macOS (`arm64` Metal), and Android (`arm64-v8a` APK) + all parallel `ctest` suites must pass.
+> - **Green 4-Job CI Before Every Tag:** Linux Release (Vulkan + X11), Linux Debug (`ASan/UBSan`), Windows (MSVC + DX12/Vulkan + Rust Launcher `--self-test`), and Android (`arm64-v8a` APK) + all parallel `ctest` suites must pass.
 
 ---
 
@@ -42,7 +42,7 @@ This roadmap defines the forward-looking scope, tracked GitHub issues, and accep
 
 - **Deliverables:**
   - End-to-end Half-Life 1 campaign parity, Counter-Strike 1.6 LAN/Internet stability, and retail `.pak` + mod compatibility.
-  - Signed Android release APK / AAB pipeline, portable Windows x64 bundle, Linux tarball/AppImage, and macOS Apple Silicon app bundle with automated `SHA256SUMS.txt` verification.
+  - Signed Android release APK / AAB pipeline, portable Windows x64 bundle, Linux tarball/AppImage, and the return of macOS (paused since `v0.11.4.1`) as an Apple Silicon app bundle with automated `SHA256SUMS.txt` verification.
   - Sandboxed **WebAssembly (WASM) Mod API** enabling cross-platform custom mod logic across Desktop and Android `arm64-v8a` without per-OS `.dll`/`.so` recompilation.
   - Published 120+ FPS desktop & mobile benchmark suite and complete modder documentation.
 
