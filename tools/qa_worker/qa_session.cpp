@@ -17,6 +17,13 @@ constexpr f32 kFovX = 90.0f / kRadToDeg;
 constexpr f32 kFovY = 60.0f / kRadToDeg;
 constexpr f32 kCellSize = 128.0f;
 constexpr u32 kMaxTicksPerStep = 100u;
+constexpr f32 kInteractionRange = 128.0f;
+constexpr u32 kFirstPickupKey = 0x10000u; // see `WorldSimulation::append_interaction_keys`
+
+static_assert(runtime::ScriptedInput::kAttack1 == GSR_QA_BTN_ATTACK1 && runtime::ScriptedInput::kJump == GSR_QA_BTN_JUMP &&
+              runtime::ScriptedInput::kDuck == GSR_QA_BTN_DUCK && runtime::ScriptedInput::kUse == GSR_QA_BTN_USE &&
+              runtime::ScriptedInput::kAttack2 == GSR_QA_BTN_ATTACK2 && runtime::ScriptedInput::kReload == GSR_QA_BTN_RELOAD &&
+              runtime::ScriptedInput::kSprint == GSR_QA_BTN_SPRINT);
 
 // Low nibble of `ray_mat_entity`. The high nibble (surface class) is not provided yet.
 constexpr u8 kHitWorld = 1u;
@@ -74,15 +81,34 @@ Result<bool> QaSession::reset(GsrQaShmSlot& slot) {
 
     map_name_ = engine_->loaded_world_info().map_name;
     map_crc32_ = crc32(engine_->loaded_map_bsp_bytes());
-    yaw_rad_ = engine_->loaded_world_info().spawn_yaw_radians;
-    pitch_rad_ = 0.0f;
+    input_.start(*engine_);
     total_ticks_ = 0;
     level_transitions_ = 0;
     all_solid_ticks_ = 0;
     nan_events_ = 0;
     last_health_ = engine_->player_health();
+    done_.clear();
+    interactions_ = 0;
+    items_taken_ = 0;
+    ignore_initial_state();
     observe(slot);
     return true;
+}
+
+void QaSession::ignore_initial_state() {
+    // Doors that start open and similar are not the player's work. A map is reloaded on every visit.
+    keys_.clear();
+    engine_->world_sim().append_interaction_keys({}, 1e9f, keys_);
+    for (const u32 key : keys_) done_.insert((static_cast<u64>(map_crc32_) << 32u) | key);
+}
+
+void QaSession::track_interactions() {
+    keys_.clear();
+    engine_->world_sim().append_interaction_keys(engine_->player().origin_goldsrc(), kInteractionRange, keys_);
+    for (const u32 key : keys_) {
+        if (!done_.insert((static_cast<u64>(map_crc32_) << 32u) | key).second) continue;
+        (key >= kFirstPickupKey ? items_taken_ : interactions_) += 1u;
+    }
 }
 
 void QaSession::track_map_change() {
@@ -91,30 +117,19 @@ void QaSession::track_map_change() {
     map_name_ = info.map_name;
     map_crc32_ = crc32(engine_->loaded_map_bsp_bytes());
     level_transitions_ += 1u;
+    ignore_initial_state();
 }
 
 void QaSession::step(GsrQaShmSlot& slot) {
-    const u32 buttons = slot.button_mask;
-    const auto held = [buttons](u32 bit) { return (buttons & bit) != 0u; };
-
-    // The slot uses GoldSrc angles: counter-clockwise yaw, and positive pitch looks down.
-    yaw_rad_ = std::remainder(yaw_rad_ - finite_or_zero(slot.delta_yaw_deg) / kRadToDeg, 2.0f * kPi);
-    pitch_rad_ = std::clamp(pitch_rad_ - finite_or_zero(slot.delta_pitch_deg) / kRadToDeg, -1.5f, 1.5f);
-
-    physics::MoveCommand cmd{};
-    cmd.forward = std::clamp(finite_or_zero(slot.forward_move), -1.0f, 1.0f);
-    cmd.right = std::clamp(finite_or_zero(slot.side_move), -1.0f, 1.0f);
-    cmd.up = std::clamp(finite_or_zero(slot.up_move), -1.0f, 1.0f);
-    cmd.yaw = yaw_rad_;
-    cmd.pitch = pitch_rad_;
-    cmd.jump = held(GSR_QA_BTN_JUMP);
-    cmd.crouch = held(GSR_QA_BTN_DUCK);
-    cmd.sprint = held(GSR_QA_BTN_SPRINT);
-    cmd.use = held(GSR_QA_BTN_USE);
-    cmd.fire = held(GSR_QA_BTN_ATTACK1);
-    cmd.alt_fire = held(GSR_QA_BTN_ATTACK2);
-    cmd.reload = held(GSR_QA_BTN_RELOAD);
-    if (slot.weapon_select != 0u) engine_->select_weapon_slot(slot.weapon_select);
+    runtime::ScriptedInput input{};
+    input.forward = slot.forward_move;
+    input.side = slot.side_move;
+    input.up = slot.up_move;
+    input.delta_yaw_deg = slot.delta_yaw_deg;
+    input.delta_pitch_deg = slot.delta_pitch_deg;
+    input.buttons = slot.button_mask;
+    input.weapon_slot = slot.weapon_select;
+    const physics::MoveCommand cmd = input_.begin(*engine_, input);
 
     const f32 dt = std::isfinite(slot.fixed_dt) && slot.fixed_dt > 0.0f ? std::min(slot.fixed_dt, 0.05f) : 0.01f;
     const u32 ticks = std::clamp(slot.step_ticks, 1u, kMaxTicksPerStep);
@@ -132,6 +147,7 @@ void QaSession::step(GsrQaShmSlot& slot) {
         const bool wedged = engine_->collision().trace_hull(origin, origin, player.is_crouching() ? 3u : 1u).all_solid;
         all_solid_ticks_ = wedged ? all_solid_ticks_ + 1u : 0u;
     }
+    track_interactions();
     observe(slot);
 }
 
@@ -147,8 +163,8 @@ void QaSession::observe(GsrQaShmSlot& slot) {
     const f32 velocity_g[3] = {velocity.x, velocity.y, velocity.z};
     std::memcpy(slot.origin_g, origin_g, sizeof(origin_g));
     std::memcpy(slot.velocity_g, velocity_g, sizeof(velocity_g));
-    slot.view_angles_deg[0] = std::remainder(90.0f - yaw_rad_ * kRadToDeg, 360.0f);
-    slot.view_angles_deg[1] = -pitch_rad_ * kRadToDeg;
+    slot.view_angles_deg[0] = std::remainder(90.0f - input_.yaw() * kRadToDeg, 360.0f);
+    slot.view_angles_deg[1] = -input_.pitch() * kRadToDeg;
     slot.health = health;
     slot.armor = engine_->player_armor();
     slot.active_weapon_id = 0u; // 0 = none, otherwise WeaponId + 1
@@ -189,11 +205,13 @@ void QaSession::observe(GsrQaShmSlot& slot) {
     slot.level_transition_count = level_transitions_;
     slot.all_solid_ticks = all_solid_ticks_;
     slot.nan_or_inf_events = nan_events_;
+    slot.interaction_count = interactions_;
+    slot.items_taken_count = items_taken_;
     slot.hud_scope_quads_drawn = 1u; // nothing is rendered, so render checks must stay quiet
 
     slot.slot_flags = GSR_QA_SLOT_HAS_RAYGRID | GSR_QA_SLOT_WORKER_READY;
     if (engine_->is_player_dead() || nan_events_ > 0u) slot.slot_flags |= GSR_QA_SLOT_EPISODE_DONE;
-    if (nan_events_ == 0u) cast_rays(slot);
+    if (nan_events_ == 0u && slot.skip_view == 0u) cast_rays(slot);
 }
 
 void QaSession::cast_rays(GsrQaShmSlot& slot) const {
@@ -205,11 +223,11 @@ void QaSession::cast_rays(GsrQaShmSlot& slot) const {
     for (u32 y = 0; y < GSR_QA_RAY_H; y += stride) {
         const u32 y_end = std::min(y + stride, GSR_QA_RAY_H);
         const f32 v = (static_cast<f32>(y + y_end) * 0.5f) / static_cast<f32>(GSR_QA_RAY_H) - 0.5f;
-        const f32 pitch = pitch_rad_ - v * kFovY; // row 0 is the top
+        const f32 pitch = input_.pitch() - v * kFovY; // row 0 is the top
         for (u32 x = 0; x < GSR_QA_RAY_W; x += stride) {
             const u32 x_end = std::min(x + stride, GSR_QA_RAY_W);
             const f32 u = (static_cast<f32>(x + x_end) * 0.5f) / static_cast<f32>(GSR_QA_RAY_W) - 0.5f;
-            const f32 yaw = yaw_rad_ + u * kFovX; // column 0 is the left
+            const f32 yaw = input_.yaw() + u * kFovX; // column 0 is the left
             const Vec3 dir{std::cos(pitch) * std::sin(yaw), std::cos(pitch) * std::cos(yaw), std::sin(pitch)};
             const Vec3 end{eye.x + dir.x * kRayRange, eye.y + dir.y * kRayRange, eye.z + dir.z * kRayRange};
 

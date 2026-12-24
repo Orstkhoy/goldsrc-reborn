@@ -452,6 +452,10 @@ public:
     bool damage_npc(i32 npc_id, f32 damage);
     void notify_npc_script_finished(i32 npc_id);
 
+    // Appends a stable key for everything the player may have set in motion within `radius` of `player_g`:
+    // moved doors, pressed buttons, broken brushes, touched triggers, and items taken anywhere.
+    void append_interaction_keys(Vec3 player_g, f32 radius, std::vector<u32>& out) const;
+
     // Save / Load state serialization (key=value lines)
     void serialize_state(std::string& out) const;
     void deserialize_state(std::string_view data);

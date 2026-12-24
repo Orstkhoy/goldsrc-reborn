@@ -2,7 +2,7 @@
 #define GSR_QA_SHM_ABI_H
 
 /*
- * GoldSrc Gym <-> GoldSrc Reborn Shared-Memory QA & RL Harness ABI (v0.1.0)
+ * GoldSrc Gym <-> GoldSrc Reborn Shared-Memory QA & RL Harness ABI (v2)
  *
  * Single-header C11 / C++20 wire layout for zero-copy vectorized RL training
  * and deterministic automated campaign bug detection.
@@ -19,7 +19,7 @@
 
 #define GSR_QA_PACKAGE_VERSION "0.1.1"
 #define GSR_QA_SHM_MAGIC       0x4753514153484D31ULL /* "GSQASHM1" */
-#define GSR_QA_SHM_ABI_VERSION 1u
+#define GSR_QA_SHM_ABI_VERSION 2u
 
 #define GSR_QA_RAY_H 36u
 #define GSR_QA_RAY_W 64u
@@ -93,7 +93,7 @@ typedef struct GsrQaShmSlot {
     uint8_t  weapon_select;
     uint8_t  reset_requested;
     uint8_t  strict_scripts;
-    uint8_t  reserved_cmd;
+    uint8_t  skip_view; /* 1 = do not refresh the sensory tensors, used while replaying */
     uint32_t reserved_act[3];
 
     /* 3. Fair Policy Proprioception & Audio Tokens: offsets [96 .. 223] (128 bytes) */
@@ -129,7 +129,9 @@ typedef struct GsrQaShmSlot {
     uint32_t unexpected_vanished_weapons;
     uint32_t premature_culled_corpses;
     uint32_t map_crc32;
-    uint32_t reserved_oracle[10];
+    uint32_t interaction_count; /* different doors, buttons, breakables and triggers used by the player */
+    uint32_t items_taken_count;
+    uint32_t reserved_oracle[8];
 
     /* 5. Cache-Aligned Sensory Tensors: offsets [320 .. 67135] (66,816 bytes) */
     uint16_t ray_depth_q16[GSR_QA_RAY_H][GSR_QA_RAY_W];       /* [320 .. 4927]  (4,608 B) */

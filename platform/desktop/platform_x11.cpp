@@ -1,4 +1,5 @@
 #include "desktop_common.hpp"
+#include "replay_playback.hpp"
 
 #if defined(GSR_HAS_X11) && GSR_HAS_X11
 
@@ -58,7 +59,8 @@ void apply_x11_resolution(Display* dpy, Window win, int w, int h) {
 
 int run_x11_windowed(
     gsr::runtime::EngineConfig config,
-    const std::vector<std::string>& startup_cmds
+    const std::vector<std::string>& startup_cmds,
+    ReplayPlayback* replay
 ) {
     Display* dpy = XOpenDisplay(nullptr);
     if (!dpy) {
@@ -702,8 +704,16 @@ int run_x11_windowed(
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
             continue;
         }
+        // The menu can save settings, so give the player's own ones back first
+        if (replay != nullptr && !replay->finished() && menu.open) replay->release(engine);
         if (!menu.open && engine.has_loaded_world()) {
-            engine.step_player(cmd, dt);
+            if (replay != nullptr && !replay->finished()) {
+                replay->advance(engine, dt);
+                cam.yaw = replay->yaw();
+                cam.pitch = replay->pitch();
+            } else {
+                engine.step_player(cmd, dt);
+            }
             gsr::f32 bdy = 0.0f, bdp = 0.0f;
             if (engine.take_bound_view_angle_delta(bdy, bdp)) {
                 cam.yaw += bdy;
@@ -742,6 +752,7 @@ int run_x11_windowed(
     }
 
     XFreeCursor(dpy, blank_cursor);
+    if (replay != nullptr) replay->release(engine);
     engine.shutdown();
     XDestroyWindow(dpy, win);
     XCloseDisplay(dpy);

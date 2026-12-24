@@ -1,10 +1,13 @@
 #pragma once
 
 #include "gsr/runtime/engine.hpp"
+#include "gsr/runtime/scripted_input.hpp"
 #include "qa_shm_abi.h"
 
 #include <memory>
 #include <string>
+#include <unordered_set>
+#include <vector>
 
 namespace gsr::qa {
 
@@ -36,18 +39,23 @@ private:
     void observe(GsrQaShmSlot& slot);
     void cast_rays(GsrQaShmSlot& slot) const;
     void track_map_change();
+    void track_interactions();
+    void ignore_initial_state();
 
     QaSessionConfig config_;
     std::unique_ptr<runtime::Engine> engine_;
     std::string map_name_;
     u32 map_crc32_ = 0;
-    f32 yaw_rad_ = 0.0f;   // engine convention: clockwise, 0 = +Y
-    f32 pitch_rad_ = 0.0f; // engine convention: up is positive
+    runtime::ScriptedInputDriver input_;
     u64 total_ticks_ = 0;
     u32 level_transitions_ = 0;
     u32 all_solid_ticks_ = 0;
     u32 nan_events_ = 0;
     int last_health_ = 0;
+    std::unordered_set<u64> done_; // map checksum and interaction key, so each one counts once
+    std::vector<u32> keys_;
+    u32 interactions_ = 0;
+    u32 items_taken_ = 0;
 };
 
 } // namespace gsr::qa
