@@ -732,7 +732,8 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                 else if (sl == 2u) has_pistol = true;
             }
         }
-        (void)cs_match_.try_pickup_weapons(p_g, cs_player_team_, has_primary, has_pistol, dt, mev, cs_has_defuse_kit_);
+        (void)cs_match_.try_pickup_weapons(p_g, cs_player_team_, has_primary, has_pistol, dt, mev, cs_has_defuse_kit_,
+                                            !player_dead_ && !cs_spectating_);
         cs_match_.step_bots(
             collision_,
             p_g,

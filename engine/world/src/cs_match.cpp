@@ -349,9 +349,7 @@ int CsMatchSystem::kill_all_bots() {
             b.nav_path_idx = 0u;
             b.active_satchels = 0;
             disarm_bot_satchels(b.id);
-            if (b.has_c4 && !bomb_.c4_planted) {
-                drop_bot_gear(b);
-            }
+            drop_bot_gear(b);
             b.has_c4 = false;
             ++killed;
         }

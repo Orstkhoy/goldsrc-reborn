@@ -29,6 +29,9 @@ namespace gsr::runtime {
 
 using namespace engine_detail;
 
+// CS bot corpses fade from the round after this long; dropped guns stay until the round resets (#111)
+static constexpr f32 kBotCorpseVisibleS = 10.0f;
+
 void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect) {
     last_culled_entities_ = 0u;
     if (!device_) return;
@@ -266,7 +269,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
     // Pre-load all needed bot, hostage, third-person p_*.mdl weapon, C4, grenade, and projectile MDLs
     // BEFORE rebuilding the shared dynamic entity texture atlas once.
     for (const auto& bot : cs_match_.bots()) {
-        if (!bot.alive && bot.death_timer >= 3.5f) continue;
+        if (!bot.alive && bot.death_timer >= kBotCorpseVisibleS) continue;
         (void)resolve_bot_mdl(bot);
         if (bot.alive && (!bot.weapon_classname.empty() || !bot.weapon_worldmodel.empty())) {
             bool dummy_p = false;
@@ -623,7 +626,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
 
     // Render Bots (1st-person self-culled per viewport, posed StudioMDL hitbox synced, two-layer gait + p_*.mdl!)
     for (const auto& bot : cs_match_.bots()) {
-        if (!bot.alive && bot.death_timer >= 3.5f) continue;
+        if (!bot.alive && bot.death_timer >= kBotCorpseVisibleS) continue;
         u8 bot_mask = rhi::kViewMaskAll;
         if (bot.id == main_fp_bot_id) bot_mask = static_cast<u8>(bot_mask & ~rhi::kViewMaskMain);
         if (bot.id == pip_fp_bot_id)  bot_mask = static_cast<u8>(bot_mask & ~rhi::kViewMaskPip);
