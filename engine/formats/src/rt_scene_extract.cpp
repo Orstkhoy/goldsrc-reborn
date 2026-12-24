@@ -223,8 +223,15 @@ PbrMaterialProfile classify_goldsrc_pbr_material(
     const bool is_glass_tex = (input.material_char == kCharTexGlass) ||
                               contains_any(low, {"glass", "glss", "pane"}) ||
                               (is_window_kw && is_translucent_render);
-    const bool is_computer_kw = (input.material_char == kCharTexComputer) ||
-                                contains_any(low, {"comp", "screen", "monitor", "console", "crt", "panel", "tv", "display", "oscil", "radar", "term"});
+    // "crt" is ambiguous in GoldSrc WADs (#109): real CRT monitors carry the `~` glow prefix (`~lab_crt4`) or
+    // start with "crt", while `SandCrtLrgSd`, `MltryCrteSd`, `sge_out_crt` etc. abbreviate "crate".
+    const bool has_tilde_prefix = (!low.empty() && low[0] == '~') ||
+                                  (low.size() > 2u && low[0] == '+' && low[2] == '~');
+    const bool has_crt = contains_any(low, {"crt"});
+    const bool is_crt_monitor = has_crt && (has_tilde_prefix || stem.rfind("crt", 0u) == 0u);
+    const bool is_crate_abbrev = has_crt && !is_crt_monitor;
+    const bool is_computer_kw = (input.material_char == kCharTexComputer) || is_crt_monitor ||
+                                contains_any(low, {"comp", "screen", "monitor", "console", "panel", "tv", "display", "oscil", "radar", "term"});
 
     if (is_lava) {
         prof.material_class = PbrMaterialClass::Emissive;
@@ -367,7 +374,7 @@ PbrMaterialProfile classify_goldsrc_pbr_material(
                     prof.roughness = 0.22f;
                     prof.metallic = 0.02f;
                     prof.f0_rgb = {0.052f, 0.052f, 0.055f};
-                } else if (contains_any(low, {"wood", "plank", "crate", "board", "timber", "desk", "bench", "shelf", "cabinet"})) {
+                } else if (is_crate_abbrev || contains_any(low, {"wood", "plank", "crate", "board", "timber", "desk", "bench", "shelf", "cabinet"})) {
                     prof.material_class = PbrMaterialClass::Wood;
                     prof.roughness = 0.62f;
                     prof.metallic = 0.0f;
@@ -435,10 +442,6 @@ PbrMaterialProfile classify_goldsrc_pbr_material(
         (prof.material_class == PbrMaterialClass::Glass) && is_translucent_render;
 
     if ((prof.surface_flags & kPbrFlagEmissive) == 0u && !is_see_through_glass) {
-        const bool tilde_emissive =
-            (!low.empty() && low[0] == '~') ||
-            (low.size() > 2u && low[0] == '+' && low[2] == '~');
-
         auto pick_lamp_tint = [&](Vec3 default_tint) noexcept -> Vec3 {
             if (contains_any(low, {"red", "emer", "alarm", "warn_r", "stop", "danger", "laser"})) {
                 return {1.0f, 0.16f, 0.08f};
@@ -467,7 +470,7 @@ PbrMaterialProfile classify_goldsrc_pbr_material(
             prof.emissive_strength = 4.6f;
             prof.reactive_weight = std::max(prof.reactive_weight, 0.82f);
             prof.surface_flags |= kPbrFlagEmissive;
-        } else if (tilde_emissive) {
+        } else if (has_tilde_prefix) {
             prof.emissive_rgb = pick_lamp_tint({1.0f, 0.90f, 0.74f});
             prof.emissive_strength = 4.4f;
             prof.reactive_weight = std::max(prof.reactive_weight, 0.82f);
@@ -490,7 +493,7 @@ PbrMaterialProfile classify_goldsrc_pbr_material(
             prof.emissive_strength = strength;
             prof.reactive_weight = std::max(prof.reactive_weight, 0.80f);
             prof.surface_flags |= kPbrFlagEmissive;
-        } else if (contains_any(low, {"monitor", "screen", "crt"})) {
+        } else if (is_crt_monitor || contains_any(low, {"monitor", "screen"})) {
             Vec3 crt_glow{0.46f, 0.78f, 0.88f};
             if (contains_any(low, {"amber", "orange", "yel", "warn"})) {
                 crt_glow = {0.95f, 0.72f, 0.30f};

@@ -904,7 +904,8 @@ std::vector<CsPickupResult> CsMatchSystem::try_pickup_weapons(
     bool has_pistol,
     f32 dt,
     CsMatchEvents& out_events,
-    bool has_defuse_kit
+    bool has_defuse_kit,
+    bool player_can_pickup
 ) {
     const f32 safe_dt = std::clamp(std::isfinite(dt) ? dt : 0.0f, 0.0f, 0.1f);
     std::vector<CsPickupResult> picked;
@@ -918,7 +919,7 @@ std::vector<CsPickupResult> CsMatchSystem::try_pickup_weapons(
             it->pickup_cooldown_s = std::max(0.0f, it->pickup_cooldown_s - safe_dt);
         }
 
-        const bool in_range = (it->pickup_cooldown_s <= 0.0f) &&
+        const bool in_range = player_can_pickup && (it->pickup_cooldown_s <= 0.0f) &&
                               (vec_dist(player_pos_g, it->pos_g) <= kPickupRadius);
         if (!in_range) {
             ++it;

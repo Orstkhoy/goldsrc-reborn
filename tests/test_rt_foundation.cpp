@@ -254,6 +254,20 @@ void test_rt_pr2_scene_lights_materials_and_motion() {
         expect((emit.surface_flags & formats::kPbrFlagEmissive) != 0u &&
                emit.emissive_strength > 3.0f && emit.reactive_weight >= 0.80f,
                "RT PR2: lights.rad animated emissive gets linear radiance and animated reactive mask");
+
+        // #109: "crt" abbreviates "crate" in cs_dust.wad & friends; only `~`-prefixed / crt* names are glowing monitors
+        for (const char* crate : {"SandCrtLrgSd", "SandCrtLrgTp", "SandCrtSmSd", "SandCrtSmTp", "MltryCrteSd", "TsCrteTp"}) {
+            const auto c = formats::classify_goldsrc_pbr_material({crate, 'C'});
+            expect((c.surface_flags & formats::kPbrFlagEmissive) == 0u && c.emissive_strength <= 0.0f &&
+                   c.material_class == formats::PbrMaterialClass::Wood,
+                   "#109: crate textures containing 'crt' are non-emissive wood");
+        }
+        for (const char* monitor : {"~lab_crt4", "+0~lab_crt1", "crt_screen", "c_viewscreen1"}) {
+            const auto m = formats::classify_goldsrc_pbr_material({monitor, 'C'});
+            expect((m.surface_flags & formats::kPbrFlagEmissive) != 0u &&
+                   m.material_class == formats::PbrMaterialClass::Computer,
+                   "#109: genuine CRT monitor textures stay emissive");
+        }
     }
 
     // 2. BSP light / light_spot (target resolution) / light_environment / area emissive + static/dynamic geometry split

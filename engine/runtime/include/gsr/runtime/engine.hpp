@@ -261,6 +261,7 @@ public:
     u32 play_sound_auto(const audio::PlayDesc& desc);
     bool ensure_sound_loaded(std::string_view clip_path);
     void apply_damage(f32 amount, bool bypass_armor = false);
+    void drop_cs_death_gear();
     [[nodiscard]] world::WeaponId active_net_weapon_id() const noexcept;
     [[nodiscard]] u8 active_net_weapon_code() const noexcept;
     [[nodiscard]] std::span<const u8> loaded_map_bsp_bytes() const noexcept { return loaded_map_bsp_bytes_; }

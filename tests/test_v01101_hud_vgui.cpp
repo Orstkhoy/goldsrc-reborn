@@ -212,6 +212,48 @@ void test_issue80_hl1_weapon_crosshairs() {
     CHECK(count_hud_sprite_verts(hud) == 6u); // 1 textured quad = 6 verts
 }
 
+void test_issue110_sniper_scope_reticle() {
+    // Retail layout: `zoom` is one complete 256x256 mil-dot reticle (640 = sniper_scope.spr, 320 = ch_sniper.spr)
+    const auto awp_defs = gsr::ui::parse_weapon_hud_sprite_defs(
+        "weapon_awp",
+        "zoom 320 ch_sniper 0 0 256 256\n"
+        "zoom 640 sniper_scope 0 0 256 256\n"
+    );
+    const auto spr = make_synthetic_spr2(256u, 256u, 3u); // SPR_ALPHTEST
+    for (const std::string sheet : {"sprites/sniper_scope.spr", "sprites/ch_sniper.spr"}) {
+        auto atlas = gsr::formats::build_hud_sprite_atlas(awp_defs, [&](std::string_view p) -> std::vector<gsr::u8> {
+            return (p == sheet) ? spr : std::vector<gsr::u8>{};
+        });
+        CHECK(atlas.ok());
+        gsr::ui::HudRenderer hud;
+        hud.set_hud_sprite_entries(atlas.value().entries);
+
+        gsr::ui::HudStatusState st{};
+        st.is_cstrike = true;
+        st.is_scoped = true;
+        st.weapon_name = "AWP";
+        st.weapon_sprite_name = "weapon_awp";
+        hud.begin_frame(1920.0f, 1080.0f);
+        hud.draw_goldsrc_hud(st);
+
+        // Exactly one centered reticle quad (never four mirrored copies), at 1:1 aspect and 2x HUD scale.
+        gsr::f32 min_x = 1e9f, max_x = -1e9f, min_y = 1e9f, max_y = -1e9f;
+        gsr::u32 reticle_verts = 0u;
+        for (const auto& b : hud.batches()) {
+            if (b.texture != gsr::ui::HudTexSlot::HudSprites) continue;
+            for (gsr::u32 v = b.first_vertex; v < b.first_vertex + b.vertex_count; ++v) {
+                const auto& vert = hud.vertices()[v];
+                min_x = std::min(min_x, vert.pos[0]); max_x = std::max(max_x, vert.pos[0]);
+                min_y = std::min(min_y, vert.pos[1]); max_y = std::max(max_y, vert.pos[1]);
+                ++reticle_verts;
+            }
+        }
+        CHECK(reticle_verts == 6u);
+        CHECK(std::abs((max_x - min_x) - 512.0f) < 1.5f && std::abs((max_y - min_y) - 512.0f) < 1.5f);
+        CHECK(std::abs((min_x + max_x) * 0.5f - 960.0f) < 1.5f && std::abs((min_y + max_y) * 0.5f - 540.0f) < 1.5f);
+    }
+}
+
 void test_issue81_hl1_weapon_bucket_ui() {
     const auto hud_defs = gsr::formats::parse_hud_sprite_defs(
         "bucket1 640 640hud7 168 72 20 20\n"
@@ -651,6 +693,7 @@ void test_v0114_pr4_voice_spectator_rtv_sprays_and_qol() {
 void run_v01101_hud_vgui_tests() {
     test_issue79_video_tab_rhi_switcher();
     test_issue80_hl1_weapon_crosshairs();
+    test_issue110_sniper_scope_reticle();
     test_issue81_hl1_weapon_bucket_ui();
     test_issue62_pre_hev_suit_hud_gate();
     test_v0111_authentic_hud_and_modern_settings();

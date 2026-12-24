@@ -661,6 +661,47 @@ void test_v0114_issue99_issue100_and_all_14_hl1_weapons() {
                "v0.11.4 (#99): dropped silenced M4A1 preserves silencer flag and CT picks up dropped item_thighpack");
     }
 
+    // 2b. Issue #111: dropped guns stay in the world for the whole round
+    {
+        const auto map_bytes = make_floor_and_optional_wall_bsp30(false);
+        physics::BspCollisionWorld col;
+        expect(col.load_from_bsp30(map_bytes).ok(), "#111: build collision");
+        auto count_guns = [](const world::CsMatchSystem& m, std::string_view cls) {
+            return std::count_if(m.dropped_weapons().begin(), m.dropped_weapons().end(),
+                                 [&](const world::DroppedWeapon& d) { return d.classname == cls; });
+        };
+
+        // Pistol-round deaths leave the pistol behind
+        world::CsMatchSystem pistol_match;
+        const i32 victim = pistol_match.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        expect(pistol_match.equip_bot_weapon(victim, "weapon_deagle"), "#111: arm bot with a pistol");
+        world::CsMatchEvents ev{};
+        expect(pistol_match.damage_bot(victim, 500.0f, true, "Player", "AK-47", ev, 1.0f, world::kCsTeamCT, &col, "weapon_ak47"),
+               "#111: kill pistol bot");
+        expect(count_guns(pistol_match, "weapon_deagle") == 1, "#111: bot killed with a pistol drops it");
+
+        // Upgrading to a rifle swaps guns instead of deleting the old primary
+        world::CsMatchSystem swap_match;
+        const i32 bot = swap_match.add_bot(world::kCsTeamT, world::kCsTeamCT, true);
+        swap_match.teleport_bot(0u, {0.0f, 0.0f, 36.0f}, 0.0f);
+        expect(swap_match.equip_bot_weapon(bot, "weapon_mp5navy"), "#111: arm bot with an SMG");
+        swap_match.drop_weapon("weapon_ak47", "AK-47", "models/w_ak47.mdl", {8.0f, 0.0f, 12.0f}, 30, 60, false, 0.0f, &col);
+        for (int i = 0; i < 20 && swap_match.bots()[0].weapon_classname != "weapon_ak47"; ++i) {
+            swap_match.step_bots(col, {900.0f, 900.0f, 36.0f}, {900.0f, 900.0f, 64.0f}, world::kCsTeamCT, false, false, 0.02f, ev);
+        }
+        expect(swap_match.bots()[0].weapon_classname == "weapon_ak47", "#111: bot scavenges the dropped AK-47");
+        expect(count_guns(swap_match, "weapon_ak47") == 0 && count_guns(swap_match, "weapon_mp5navy") == 1,
+               "#111: scavenging bot leaves its replaced SMG on the floor");
+
+        // Dead or spectating players never collect guns, but the drop cooldown keeps ticking
+        swap_match.drop_weapon("weapon_awp", "AWP", "models/w_awp.mdl", {300.0f, 0.0f, 0.0f}, 10, 30, false, 0.05f, nullptr);
+        const Vec3 on_gun{300.0f, 0.0f, 0.0f};
+        expect(swap_match.try_pickup_weapons(on_gun, world::kCsTeamT, false, false, 0.1f, ev, false, false).empty() &&
+               count_guns(swap_match, "weapon_awp") == 1, "#111: spectator does not pick up guns");
+        expect(swap_match.try_pickup_weapons(on_gun, world::kCsTeamT, false, false, 0.1f, ev).size() == 1u,
+               "#111: living player still picks up the gun");
+    }
+
     // 3. Issue #100: Hostage rescue zone hull padding, CT-spawn fallback, escort pull-in & hostage-death win re-check
     {
         const auto map_bytes = make_floor_and_optional_wall_bsp30(false);
