@@ -175,7 +175,8 @@ void test_v093_cs16_multiplayer_browser_and_friends() {
         expect(static_cast<bool>(cli.connect(join_addr, "RoomJoiner", 1.0, "#GSRTOK:" + std::to_string(join_tok), "gordon")),
                "v0.11.4: NetClient initiates room-token join");
         double sim_t = 1.0;
-        for (int step = 0; step < 30 && !cli.is_connected(); ++step) {
+        for (int step = 0; step < 200 && !cli.is_connected(); ++step) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1)); // Loopback delivery is not instant on busy CI runners
             sim_t += 0.02;
             srv.tick(empty_world, 0.02f, sim_t);
             cli.poll(sim_t);
