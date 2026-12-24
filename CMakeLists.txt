@@ -745,6 +745,7 @@ if(GSR_BUILD_TESTS)
         tests/test_world_physics_campaign.cpp
         tests/test_multiplayer_ui.cpp
         tests/test_multiplayer_ui_v09.cpp
+        tests/test_net_hardening.cpp
         tests/test_ai_bots.cpp
         tests/test_ai_bots_tactical.cpp
         tests/test_ai_bots_physics.cpp
@@ -756,7 +757,6 @@ if(GSR_BUILD_TESTS)
         tests/test_hl1_dm_track4.cpp
         tests/test_v01101_hud_vgui.cpp
         tests/test_v0112_gameplay_ai_ui.cpp
-        tests/test_net_hardening.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)
     if(GSR_BUILD_DESKTOP)
