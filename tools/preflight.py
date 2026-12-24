@@ -10,7 +10,7 @@ Run before opening a PR or pushing commits:
 Checks performed:
   1. C++/Rust Direct FFI ABI lockstep (`tools/check_ffi_abi.py`).
   2. Strict RHI backend symbol isolation (`Vk*`, `vk*`, `ID3D12*`, `D3D12_*`, `MTL*` outside `engine/rhi/`).
-  3. Zero proprietary game assets (`.bsp`, `.wad`, `.mdl`, `.wav`, `.spr`, `.pak`, `.dll`, `.so`, `.dylib`).
+  3. Zero proprietary game assets (`.bsp`, `.wad`, `.mdl`, `.wav`, `.mp3`, `.spr`, `.pak`, `.dll`, `.so`, `.dylib`).
   4. Cross-file version string parity across CMake, Android, Rust Cargo, C++ runtime/UI/desktop headers.
   5. Optional Rust launcher `cargo check` (auto-run locally if `cargo` is installed; skipped under `--ci`).
   6. Optional local CMake build + `ctest` (auto-run locally when a build dir exists and `cmake` is installed).
@@ -36,6 +36,7 @@ FORBIDDEN_ASSET_EXTS = {
     ".wad",
     ".mdl",
     ".wav",
+    ".mp3",
     ".spr",
     ".pak",
     ".dll",
@@ -136,7 +137,7 @@ LINE_GATE_EXTS = {
 def check_max_file_lines(limit: int = MAX_SOURCE_LINES) -> tuple[bool, str]:
     over: list[str] = []
     scanned = 0
-    for base_name in ("engine", "platform", "tools"):
+    for base_name in ("engine", "platform", "tools", "tests"):
         base = REPO_ROOT / base_name
         if not base.exists():
             continue
@@ -156,7 +157,7 @@ def check_max_file_lines(limit: int = MAX_SOURCE_LINES) -> tuple[bool, str]:
                 over.append(f"  {rel.as_posix()}: {count} lines (limit {limit})")
     if over:
         return False, f"Source file(s) exceed {limit}-line limit:\n" + "\n".join(over)
-    return True, f"All {scanned} source files in engine/, platform/, and tools/ are <= {limit} lines."
+    return True, f"All {scanned} source files in engine/, platform/, tools/, and tests/ are <= {limit} lines."
 
 
 def check_version_parity() -> tuple[bool, str]:

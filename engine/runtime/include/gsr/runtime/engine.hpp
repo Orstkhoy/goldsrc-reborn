@@ -306,6 +306,8 @@ public:
     void unload_world();
     [[nodiscard]] static bool is_hl1_campaign_map(std::string_view map_name) noexcept;
     [[nodiscard]] static std::vector<InstalledModInfo> discover_installed_mods(const std::filesystem::path& root_or_mod_dir);
+    // False when `GSR_NO_STEAM_AUTODETECT` is set, so test suites never mount the developer's own game files.
+    [[nodiscard]] static bool steam_autodetect_enabled() noexcept;
     [[nodiscard]] static std::filesystem::path discover_steam_halflife_root();
     [[nodiscard]] std::string active_backend_display_name() const;
     [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.11.4") const;

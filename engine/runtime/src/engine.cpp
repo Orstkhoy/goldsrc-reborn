@@ -225,8 +225,10 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
             config.base_path
         };
 #if defined(_WIN32)
-        candidates.emplace_back("C:/Program Files (x86)/Steam/steamapps/common/Half-Life/valve");
-        candidates.emplace_back("C:/Program Files/Steam/steamapps/common/Half-Life/valve");
+        if (steam_autodetect_enabled()) {
+            candidates.emplace_back("C:/Program Files (x86)/Steam/steamapps/common/Half-Life/valve");
+            candidates.emplace_back("C:/Program Files/Steam/steamapps/common/Half-Life/valve");
+        }
 #endif
         for (const auto& cand : candidates) {
             if (std::filesystem::is_directory(cand / "maps", ec) && !ec) {
