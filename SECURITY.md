@@ -6,8 +6,8 @@ GoldSrc Reborn is currently in **active Early Alpha**. Security fixes ship on th
 
 | Version | Supported |
 | :--- | :--- |
-| `v0.11.x` (`v0.11.4` & `main`) | Yes |
-| `<= v0.11.3` | No — please upgrade to `v0.11.4` or latest `main` |
+| `v0.11.x` (`v0.11.4.1` & `main`) | Yes |
+| `<= v0.11.4` | No — please upgrade to `v0.11.4.1` or latest `main` |
 
 ## Security Scope
 

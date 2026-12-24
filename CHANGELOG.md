@@ -6,6 +6,14 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 ---
 
 
+## v0.11.4.1 — Sniper Scope, Dropped Guns, Relay & Map Download Hotfix (fixes #109, #110, #111, #112)
+- **Sniper Scope & Glowing Crates (`#109`, `#110`, `#114`):** The Scout, AWP, G3SG1 and SG550 show the original CS 1.6 mil-dot reticle once, centered in a full-height round scope, instead of four small mirrored copies. Crate textures such as `SandCrtLrgSd` no longer glow like CRT monitors when ray tracing is on.
+- **Dropped Guns Stay for the Whole Round (`#111`, `#115`):** Bots drop pistols when killed and swap guns instead of deleting their old one. The local player's best gun, C4 and defuse kit drop on any death. Dead and spectating players no longer pick guns up. Bot bodies stay for 10 s instead of 3.5 s. Guns dropped by other online players are not replicated yet.
+- **Legacy Built-In Launcher Removed (`#112`, `#116`):** `goldsrc_reborn` starts in the game's own main menu. **Change Game** is a normal menu page that lists installed games, detects Steam and picks a folder. The Windows Rust launcher (`goldsrc_launcher.exe`) is unchanged.
+- **Working `gsr_relay` & Stricter Network Checks (`#117`):** The v0.11.4 relay ignored its own packets, so heartbeats, STUN, hole punching and `RelayForward` never worked. **Relay operators need to update.** Relay, server and client also check more strictly whom they accept relay messages from, and repeated failed join attempts are locked out for a minute.
+- **Map Downloads No Longer Freeze the Game (`#118`):** HTTP map downloads (`sv_downloadurl`) run in the background with a 120 s limit, validate the server's URL, and fall back to the in-game transfer.
+- **Developer Tooling (`#113`):** Test suites no longer load a local Steam install, and `preflight.py` also rejects `.mp3` files and applies the line cap to `tests/`. Android `versionCode = 62`.
+
 ## v0.11.4 — Combat & Hostage Fixes, All 14 HL1 Weapons, Authoritative CS 1.6 & HL1 Multiplayer, Stateless Room Codes & Desktop Mic Voice (fixes #99, #100)
 - **CS 1.6 Combat Ballistics, Hostage Rescue Zones & Complete 14-Weapon HL1 Arsenal (`#99`, `#100`, `#103` — `engine/world/`, `engine/runtime/`, `engine/formats/`):**
   - **Hitbox, Armor, Falloff & Dropped Weapon Fixes (`#99`):** Gated `kHitGroupShield` (`group == 8`) strictly behind active shield carriers (`allow_shield_hitbox`) so unshielded CS models with embedded shield sub-meshes never trigger phantom `0x` deflections; added forearm-to-torso ray re-trace penetration (`LeftArm`/`RightArm` → `Chest`/`Stomach`/`Head`); exempted `LeftLeg`/`RightLeg` from Kevlar damage absorption; implemented authentic CS 1.6 exponential distance falloff (`pow(flRangeModifier, dist_units / 500.0f)`); and persisted `silenced` / `burst_mode` flags on dropped USP/M4A1/Glock/FAMAS pickups plus CT `item_thighpack` defuse kit drops on death.

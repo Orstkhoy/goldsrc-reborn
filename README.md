@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.11.4)](#latest-update--v0114-combat--hostage-fixes-all-14-hl1-weapons-authoritative-cs-16--hl1-multiplayer-stateless-room-codes--desktop-mic-voice) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Docs](docs/README.md) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.11.4.1)](#latest-update--v01141-sniper-scope-dropped-guns-relay--map-download-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Docs](docs/README.md) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -44,26 +44,32 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.11.4-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.11.4-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan**, **Ray Tracing**, and **DLSS / FSR** in **Graphics & Config** |
-| **Linux x64** | `goldsrc-reborn-v0.11.4-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
-| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.11.4-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.11.4.1-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.11.4.1-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan**, **Ray Tracing**, and **DLSS / FSR** in **Graphics & Config** |
+| **Linux x64** | `goldsrc-reborn-v0.11.4.1-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **macOS (`arm64` Metal)** | `goldsrc-reborn-v0.11.4.1-macos-arm64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` (Metal default; switchable in Graphics Settings) |
 
 *(Original Half-Life / GoldSrc game assets are proprietary to Valve Corporation and are not bundled. Bring your own `/valve/` folder.)*
 
 ---
 
-## Latest Update — `v0.11.4` (Combat & Hostage Fixes, All 14 HL1 Weapons, Authoritative CS 1.6 & HL1 Multiplayer, Stateless Room Codes & Desktop Mic Voice)
-- **CS 1.6 Combat & Hostage Rescue Fixes (`#99`, `#100`) + Complete 14-Weapon HL1 Arsenal (`#103`):** Fixed phantom `kHitGroupShield` blocks on unshielded targets, forearm-to-torso bullet penetration, unarmored leg Kevlar exemption, CS 1.6 `pow(flRangeModifier, dist / 500)` distance falloff, and dropped weapon silencer/burst + CT `item_thighpack` persistence (`#99`); fixed hull-padded `func_hostage_rescue` zones, `260u` CT-spawn fallback, `148u` escort pull-in, and hostage-death win re-checks (`#100`); and implemented **`weapon_hornetgun` (Hivehand)**, **`weapon_tripmine`**, and **`weapon_snark`** to complete all **14 Half-Life 1 weapons**.
-- **Stateless 1-Click Room Codes & Authoritative CS 1.6 / HL1 Netcode (`#104`, `#105`):** Retired the runtime Friends social layer (`docs/archive/FRIENDS_AND_INVITES.md`, `-1,532` net lines) in favor of zero-account CSPRNG **`GSR-XXXX-XXXX-XXXXX` Room Codes** across VGUI2 Server Browser, Windows Rust Launcher, and Android Network tab; shipped a unified 44-weapon `NetWeaponId`, authoritative CS 1.6 round/economy/buy/C4 director on `--host` & drift-compensated `--dedicated`, lerped `(0.5 * RTT) + cl_interp` multi-hitgroup lag compensation (players + bots), server projectiles/pickups, same-socket STUN + `RelayForward` symmetric-NAT tunneling, and `.bsp` `CRC32` + HTTP FastDL / chunked UDP map downloads ([`docs/specs/MULTIPLAYER_AND_RELAY.md`](docs/specs/MULTIPLAYER_AND_RELAY.md)).
-- **Native Desktop Mic Voice, Human+Bot Spectator, `RTV`/Admin, `impulse 201` Sprays & QoL (`#106`):** Added zero-dependency 16 kHz desktop microphone capture (Win32 `waveIn`, Linux dynamic ALSA, macOS CoreAudio) + HUD speaker indicator, unified human + bot spectator camera cycling, rolling 3-second `NetGraph` packet-loss window, `mapcycle.txt` + `rtv`/`nominate`/`nextmap`/`timeleft`, `*DEAD*`/`*SPEC*`/`(Terrorist)` chat prefixes + `hud_saytext_time`, expanded RCON, `impulse 201` (`T`) stencil spraypaints, Linux X11 & macOS `MOUSE4`/`MOUSE5` parity, and non-destructive `config.cfg`/`userconfig.cfg` fallback bind import.
+## Latest Update — `v0.11.4.1` (Sniper Scope, Dropped Guns, Relay & Map Download Hotfix)
+- **Original Sniper Scope & No More Glowing Crates (`#109`, `#110`):** One centered CS 1.6 mil-dot reticle in a round scope, and crates no longer light up under ray tracing.
+- **Dropped Guns Stay for the Whole Round (`#111`):** Bots and the local player leave their guns behind when they die or swap, and dead or spectating players no longer pick them up.
+- **Old Built-In Launcher Removed (`#112`):** The engine starts in the game's own main menu, with **Change Game** as a normal menu page.
+- **Working `gsr_relay` (`#117`):** The relay shipped with `v0.11.4` ignored its own packets. Relay operators need to update.
+- **Smooth Map Downloads (`#118`):** HTTP map downloads run in the background and can no longer freeze the game.
+
+See the full notes in [**`CHANGELOG.md`**](CHANGELOG.md).
+
 > **Up Next:** **`v0.11.5 — Demo Recording/Playback (`.dem`) & Server Admin Polish`** and **`v0.12.0 — Playable Half-Life 1 Campaign`** (`c0a0`–`c5a1`)! See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
 
 <details>
-<summary><strong>Previous Releases (v0.9.0 – v0.11.3)</strong> — click to expand</summary>
+<summary><strong>Previous Releases (v0.9.0 – v0.11.4)</strong> — click to expand</summary>
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v0.11.4`** | CS 1.6 combat & hostage rescue fixes (`#99`, `#100`), all 14 HL1 weapons, authoritative CS 1.6 / HL1 multiplayer with lag compensation, stateless `GSR-` Room Codes, CRC32-verified map downloads, desktop mic voice, `rtv`/`nominate` and `impulse 201` sprays (`#103`–`#107`) |
 | **`v0.11.3`** | Android Mobile TBDR Vulkan Ray Tracing (`2x <= 4`-MRT G-buffer + `rt_gbuffer_finalize`, pre-rotated `hudless_color` swapchain composite before native-res viewmodels & 2D HUD, spatial RT scaling + `O(1)` 8-tap bloom), NDK `AMediaCodec` MP3, SAF `pak0.pak` (`gsrpak://`) & `.zip` HD packs, `#11151B` dark-glass Compose UI, direct VGUI2 touch bridge, and hardware Gyroscope aiming (`#101`) |
 | **`v0.11.2`** | CS 1.6 blood splatter decals, `TraceBleed` projection, bullet tagging slowdown & kevlar/headshot hit audio (`#96`), round-end `PlayerMove` respawn reset (`#92`), strict T/CT team spawns (`#89`), Condition-Zero bot difficulty curves (`#94`), fear/`PlayerMove` hostage AI (`#95`), mouse-driven CS 1.6 VGUI2 Buy Menu (`#93`), and HL1 `c0a0d`/`c0a0e`/`c1a0d` tram & HEV pedestal fixes (`#37`, `#38`, `#65`, `#78`) |
 | **`v0.11.1`** | Exact 1:1 Original HL1 & CS 1.6 Player HUD (sRGB `SPR_ADDITIVE`, `640x480` quantized `hud_scale`, transient 28-weapon `640hud` buckets with green/amber inline ammo bars, flashlight & pickup history), `1024x512` proportional font + Vulkan/DX12/Metal 2D scissor clipping, and modern 6-tab dark-glass Options (`#90`) |
