@@ -20,6 +20,7 @@ Run this 6-part smoke checklist before cutting any `v0.11.x` or `v0.12.x` releas
 - [ ] Unshielded enemies never trigger phantom shield blocks, forearm rays penetrate into torso hitgroups, Kevlar never reduces leg damage, pistol/SMG/rifle range falloff applies smoothly, and dropped USP/M4A1/FAMAS/Glock preserve silencer/burst state + CT `item_thighpack` (`#99`).
 - [ ] Hostages follow CTs via `PlayerMove`, cower under nearby gunfire (`#95`), and rescue reliably inside hull-padded `func_hostage_rescue` zones or within `260u` of CT spawns when no zone entity exists (`#100`).
 - [ ] `Shift` silent-walks (`52%` speed), `B` VGUI2 Buy Menu and `M` Team Select accept both keyboard (`1`–`8`, `0`, `F1`/`F2`/`,`/`.` quick-buy) and mouse/touch clicks (`#93`), and 100 Hz surf physics behave identically at 60 FPS and 240+ FPS.
+- [ ] Scoped AWP/Scout shows one centered mil-dot reticle in a round lens (`#110`), `de_dust2` crates do not glow with `r_rt_mode 1/2` (`#109`), and guns dropped by killed bots stay until the round ends (`#111`).
 
 ## 4. Half-Life 1 Campaign & Hazard Course Smoke (`t0a0`, `c0a0`–`c1a0e`)
 - [ ] `t0a0` Hazard Course: Pre-suit HEV HUD stays hidden (`#62`), `+use`-pullable `func_pushable` crates (`#63`), Gina hologram `sentences.txt` VOX queue, `t0a0d` elevator button (`#64`), crouch/long-jump module, ladders, and range targets work.
