@@ -100,54 +100,45 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
     if (state.is_scoped && !hide_alive_hud) {
         const f32 cx = screen_w_ * 0.5f;
         const f32 cy = screen_h_ * 0.5f;
-        const f32 scope_r = std::min(screen_w_, screen_h_) * 0.45f;
+        // CS 1.6 `scope_arc_*` quadrants span the full screen height, so the lens radius is half of it.
+        const f32 scope_r = std::min(screen_w_, screen_h_) * 0.5f;
 
-        if (const auto* sc_spr = find_hud_sprite("sniper_scope"); sc_spr && sc_spr->width > 0 && sc_spr->height > 0) {
-            const f32 box_r = scope_r;
-            // Solid black outer bars surrounding the 4 mirrored circular scope quadrants
-            if (cx > box_r) {
-                draw_rect(0.0f, 0.0f, cx - box_r, screen_h_, 0.0f, 0.0f, 0.0f, 1.0f);
-                draw_rect(cx + box_r, 0.0f, screen_w_ - (cx + box_r), screen_h_, 0.0f, 0.0f, 0.0f, 1.0f);
+        // Circular lens mask, resolution independent (2px bands keep the rim smooth at any height)
+        if (cy > scope_r) {
+            draw_rect(0.0f, 0.0f, screen_w_, cy - scope_r, 0.0f, 0.0f, 0.0f, 1.0f);
+            draw_rect(0.0f, cy + scope_r, screen_w_, screen_h_ - (cy + scope_r), 0.0f, 0.0f, 0.0f, 1.0f);
+        }
+        const int bands = std::clamp(static_cast<int>(std::ceil(scope_r)), 64, 1080);
+        const f32 band_h = (scope_r * 2.0f) / static_cast<f32>(bands);
+        for (int b = 0; b < bands; ++b) {
+            const f32 by = (cy - scope_r) + static_cast<f32>(b) * band_h;
+            const f32 norm_y = std::clamp((by + band_h * 0.5f - cy) / scope_r, -1.0f, 1.0f);
+            const f32 half_chord = scope_r * std::sqrt(std::max(0.0f, 1.0f - norm_y * norm_y));
+            const f32 left_w = std::max(0.0f, cx - half_chord);
+            const f32 right_x = cx + half_chord;
+            if (left_w > 0.0f) {
+                draw_rect(0.0f, by, left_w, band_h, 0.0f, 0.0f, 0.0f, 1.0f);
             }
-            if (cy > box_r) {
-                draw_rect(cx - box_r, 0.0f, box_r * 2.0f, cy - box_r, 0.0f, 0.0f, 0.0f, 1.0f);
-                draw_rect(cx - box_r, cy + box_r, box_r * 2.0f, screen_h_ - (cy + box_r), 0.0f, 0.0f, 0.0f, 1.0f);
-            }
-            // Top-left, top-right, bottom-left, bottom-right mirrored quadrants
-            draw_textured_rect(HudTexSlot::HudSprites, cx - box_r, cy - box_r, box_r, box_r,
-                               sc_spr->u0, sc_spr->v0, sc_spr->u1, sc_spr->v1, 1.0f, 1.0f, 1.0f, 1.0f, false);
-            draw_textured_rect(HudTexSlot::HudSprites, cx, cy - box_r, box_r, box_r,
-                               sc_spr->u1, sc_spr->v0, sc_spr->u0, sc_spr->v1, 1.0f, 1.0f, 1.0f, 1.0f, false);
-            draw_textured_rect(HudTexSlot::HudSprites, cx - box_r, cy, box_r, box_r,
-                               sc_spr->u0, sc_spr->v1, sc_spr->u1, sc_spr->v0, 1.0f, 1.0f, 1.0f, 1.0f, false);
-            draw_textured_rect(HudTexSlot::HudSprites, cx, cy, box_r, box_r,
-                               sc_spr->u1, sc_spr->v1, sc_spr->u0, sc_spr->v0, 1.0f, 1.0f, 1.0f, 1.0f, false);
-        } else {
-            // Smooth 64-band circular lens mask (true round scope aperture, never a square box)
-            if (cy > scope_r) {
-                draw_rect(0.0f, 0.0f, screen_w_, cy - scope_r, 0.0f, 0.0f, 0.0f, 1.0f);
-                draw_rect(0.0f, cy + scope_r, screen_w_, screen_h_ - (cy + scope_r), 0.0f, 0.0f, 0.0f, 1.0f);
-            }
-            constexpr int kBands = 64;
-            const f32 band_h = (scope_r * 2.0f) / static_cast<f32>(kBands);
-            for (int b = 0; b < kBands; ++b) {
-                const f32 by = (cy - scope_r) + static_cast<f32>(b) * band_h;
-                const f32 mid_dy = (by + band_h * 0.5f) - cy;
-                const f32 norm_y = std::clamp(mid_dy / scope_r, -1.0f, 1.0f);
-                const f32 half_chord = scope_r * std::sqrt(std::max(0.0f, 1.0f - norm_y * norm_y));
-                const f32 left_w = std::max(0.0f, cx - half_chord);
-                if (left_w > 0.0f) {
-                    draw_rect(0.0f, by, left_w, band_h + 0.8f, 0.0f, 0.0f, 0.0f, 1.0f);
-                }
-                const f32 right_x = cx + half_chord;
-                if (right_x < screen_w_) {
-                    draw_rect(right_x, by, screen_w_ - right_x, band_h + 0.8f, 0.0f, 0.0f, 0.0f, 1.0f);
-                }
+            if (right_x < screen_w_) {
+                draw_rect(right_x, by, screen_w_ - right_x, band_h, 0.0f, 0.0f, 0.0f, 1.0f);
             }
         }
         // Hairline 1px black sniper crosswires
         draw_rect(0.0f, snap_px(cy), screen_w_, 1.0f, 0.0f, 0.0f, 0.0f, 0.96f);
         draw_rect(snap_px(cx), 0.0f, 1.0f, screen_h_, 0.0f, 0.0f, 0.0f, 0.96f);
+
+        // Original reticle (#110): the `zoom` entry of `sprites/weapon_*.txt` is one complete mil-dot crosshair
+        // (`sniper_scope.spr`, or `ch_sniper.spr` at 320), so draw it once, centered, at HUD scale.
+        const auto* reticle = find_weapon_aux_sprite(*this, state.weapon_sprite_name, "_zoom");
+        if (reticle == nullptr) reticle = find_hud_sprite("sniper_scope");
+        if (reticle != nullptr && reticle->width > 0 && reticle->height > 0) {
+            const f32 rw = snap_px(static_cast<f32>(reticle->width) * hs);
+            const f32 rh = snap_px(static_cast<f32>(reticle->height) * hs);
+            const bool add = reticle->additive;
+            draw_textured_rect(HudTexSlot::HudSprites, snap_px(cx - rw * 0.5f), snap_px(cy - rh * 0.5f), rw, rh,
+                               reticle->u0, reticle->v0, reticle->u1, reticle->v1,
+                               add ? kAmbR : 1.0f, add ? kAmbG : 1.0f, add ? kAmbB : 1.0f, 1.0f, add);
+        }
     } else if (state.show_crosshair && !hide_alive_hud) {
         if (!state.is_cstrike) {
             draw_hl1_crosshair(*this, state, hs, kAmbR, kAmbG, kAmbB);
