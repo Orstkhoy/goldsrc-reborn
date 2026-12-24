@@ -7,7 +7,9 @@
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cstring>
+#include <thread>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -261,10 +263,16 @@ bool fetch_fastdl_map_http(
     std::string_view clean_map_basename,
     u32 expected_crc32,
     std::vector<u8>& out_bytes,
-    std::string& out_error
+    std::string& out_error,
+    f64 max_seconds,
+    const std::atomic<bool>* cancel
 ) {
     out_bytes.clear();
     out_error.clear();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<f64>(max_seconds);
+    const auto expired = [&]() {
+        return (cancel != nullptr && cancel->load(std::memory_order_relaxed)) || std::chrono::steady_clock::now() >= deadline;
+    };
 
     const std::string clean = sanitize_download_map_basename(clean_map_basename);
     if (clean.empty()) {
@@ -306,11 +314,19 @@ bool fetch_fastdl_map_http(
         out_error = "Empty FastDL hostname.";
         return false;
     }
-    for (char c : host) {
-        if (c < 0x21 || c == '\r' || c == '\n' || c == ' ') {
-            out_error = "Unsafe character in FastDL hostname.";
-            return false;
-        }
+    // The URL is server-supplied and is copied into the request, so allow only printable, space-free ASCII
+    const auto is_url_safe = [](std::string_view sv) {
+        return std::all_of(sv.begin(), sv.end(), [](char c) { return c > 0x20 && c < 0x7F; });
+    };
+    if (!is_url_safe(host) || !is_url_safe(base_path)) {
+        out_error = "Unsafe character in FastDL URL.";
+        return false;
+    }
+    u32 port_num = 0u;
+    const auto [port_end, port_ec] = std::from_chars(port_str.data(), port_str.data() + port_str.size(), port_num);
+    if (port_ec != std::errc{} || port_end != port_str.data() + port_str.size() || port_num == 0u || port_num > 65535u) {
+        out_error = "Invalid FastDL port.";
+        return false;
     }
 
     const std::string req_path = base_path + "/maps/" + clean;
@@ -342,13 +358,26 @@ bool fetch_fastdl_map_http(
     }
 
 #if defined(_WIN32)
-    DWORD timeout_ms = 4000;
+    DWORD timeout_ms = static_cast<DWORD>(std::clamp(max_seconds, 0.05, 4.0) * 1000.0);
     ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
     ::setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
 #else
-    timeval tv{4, 0};
+    const auto timeout_us = static_cast<long>(std::clamp(max_seconds, 0.05, 4.0) * 1e6);
+    timeval tv{};
+    tv.tv_sec = timeout_us / 1000000;
+    tv.tv_usec = static_cast<decltype(tv.tv_usec)>(timeout_us % 1000000);
     ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     ::setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
+    // A server that hangs up early must fail the download, not raise SIGPIPE
+#if defined(MSG_NOSIGNAL)
+    constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+    constexpr int kSendFlags = 0;
+#endif
+#if defined(SO_NOSIGPIPE)
+    const int no_sigpipe = 1;
+    ::setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe));
 #endif
 
     if (::connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen)) != 0) {
@@ -362,12 +391,12 @@ bool fetch_fastdl_map_http(
     const std::string req =
         "GET " + req_path + " HTTP/1.0\r\n"
         "Host: " + host + "\r\n"
-        "User-Agent: GoldSrcReborn/0.11.4\r\n"
+        "User-Agent: GoldSrcReborn/" GSR_VERSION_STRING "\r\n"
         "Connection: close\r\n\r\n";
 
     std::size_t total_sent = 0;
     while (total_sent < req.size()) {
-        const auto n = ::send(s, req.data() + total_sent, static_cast<int>(req.size() - total_sent), 0);
+        const auto n = ::send(s, req.data() + total_sent, static_cast<int>(req.size() - total_sent), kSendFlags);
         if (n <= 0) {
             close_sock(s);
             out_error = "Failed sending HTTP GET to FastDL.";
@@ -380,6 +409,11 @@ bool fetch_fastdl_map_http(
     raw.reserve(65536);
     std::array<char, 8192> buf{};
     while (true) {
+        if (expired()) {
+            close_sock(s);
+            out_error = "FastDL download timed out or was cancelled.";
+            return false;
+        }
         const auto n = ::recv(s, buf.data(), static_cast<int>(buf.size()), 0);
         if (n <= 0) break;
         if (raw.size() + static_cast<std::size_t>(n) > kMaxMapDownloadBytes + 16384u) {
@@ -419,6 +453,41 @@ bool fetch_fastdl_map_http(
 
     out_bytes.assign(body_span.begin(), body_span.end());
     return true;
+}
+
+struct FastDlTask::Shared {
+    std::atomic<bool> cancel{false};
+    std::atomic<bool> done{false};
+    // Written by the worker before `done` is released, read by the owner after it is acquired
+    bool ok = false;
+    std::vector<u8> bytes;
+    std::string error;
+};
+
+FastDlTask::FastDlTask(std::string base_url, std::string clean_map_basename, u32 expected_crc32, f64 max_seconds)
+    : shared_(std::make_shared<Shared>()), map_name_(clean_map_basename) {
+    // Detached: DNS and connect cannot be interrupted, and leaving a server must not wait for them.
+    // The worker only touches `Shared`, which it co-owns.
+    std::thread([shared = shared_, url = std::move(base_url), map = std::move(clean_map_basename), expected_crc32, max_seconds] {
+        UdpSocket winsock_guard; // Keeps Winsock initialized for this thread's lifetime
+        shared->ok = fetch_fastdl_map_http(url, map, expected_crc32, shared->bytes, shared->error, max_seconds, &shared->cancel);
+        shared->done.store(true, std::memory_order_release);
+    }).detach();
+}
+
+FastDlTask::~FastDlTask() {
+    shared_->cancel.store(true, std::memory_order_relaxed);
+}
+
+bool FastDlTask::finished() const noexcept {
+    return shared_->done.load(std::memory_order_acquire);
+}
+
+bool FastDlTask::take_result(std::vector<u8>& out_bytes, std::string& out_error) {
+    if (!finished()) return false;
+    out_bytes = std::move(shared_->bytes);
+    out_error = std::move(shared_->error);
+    return shared_->ok;
 }
 
 } // namespace gsr::net

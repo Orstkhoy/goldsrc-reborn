@@ -755,6 +755,7 @@ if(GSR_BUILD_TESTS)
         tests/test_hl1_dm_track4.cpp
         tests/test_v01101_hud_vgui.cpp
         tests/test_v0112_gameplay_ai_ui.cpp
+        tests/test_fastdl.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)
     if(GSR_BUILD_DESKTOP)

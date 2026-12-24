@@ -947,44 +947,14 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                         break;
                     }
                 }
-                if (!loaded_local && !net_server_.is_running() && console_.get_bool("cl_allowdownload", true)) {
-                    const std::string clean_dl = net::sanitize_download_map_basename(srv_map);
-                    const std::filesystem::path dl_dir = (!game_folder_path_.empty() ? game_folder_path_ : std::filesystem::temp_directory_path()) / "downloads" / "maps";
-                    if (!clean_dl.empty()) {
-                        const std::filesystem::path cached_path = dl_dir / clean_dl;
-                        std::error_code ec;
-                        if (std::filesystem::exists(cached_path, ec)) {
-                            std::ifstream cf(cached_path, std::ios::binary);
-                            std::vector<u8> cbytes((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
-                            if (!cbytes.empty() && (net_client_.server_map_crc32() == 0u ||
-                                net::crc32_ieee(cbytes) == net_client_.server_map_crc32())) {
-                                loaded_local = static_cast<bool>(load_bsp_file(cached_path));
-                            }
-                        }
-                        if (!loaded_local && !net_client_.server_download_url().empty()) {
-                            std::vector<u8> fast_bytes;
-                            std::string fast_err;
-                            if (net::fetch_fastdl_map_http(net_client_.server_download_url(), clean_dl,
-                                                           net_client_.server_map_crc32(), fast_bytes, fast_err)) {
-                                std::filesystem::create_directories(dl_dir, ec);
-                                std::ofstream out(cached_path, std::ios::binary | std::ios::trunc);
-                                out.write(reinterpret_cast<const char*>(fast_bytes.data()), static_cast<std::streamsize>(fast_bytes.size()));
-                                out.close();
-                                loaded_local = static_cast<bool>(load_bsp_file(cached_path));
-                            }
-                        }
-                        if (!loaded_local && net_client_.server_allows_download() && net_client_.server_map_size_bytes() > 0u) {
-                            (void)net_client_.begin_inband_map_download(clean_dl, net_client_.server_map_size_bytes(),
-                                                                        net_client_.server_map_crc32());
-                            chat_lines_.push_back("DOWNLOADING MAP " + clean_dl + "...");
-                        }
-                    }
-                }
-                if (!loaded_local && !net_client_.map_transfer_status().active) {
-                    external_changelevel_request_ = srv_map;
+                fastdl_task_.reset();
+                if (!loaded_local) {
+                    begin_server_map_download(srv_map);
                 }
             }
+            step_server_map_download();
         } else if (!net_client_.is_connected()) {
+            fastdl_task_.reset();
             last_auto_loaded_server_map_.clear();
         }
 

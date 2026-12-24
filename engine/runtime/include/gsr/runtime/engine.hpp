@@ -262,6 +262,11 @@ public:
     bool ensure_sound_loaded(std::string_view clip_path);
     void apply_damage(f32 amount, bool bypass_armor = false);
     void drop_cs_death_gear();
+    [[nodiscard]] std::filesystem::path downloaded_maps_dir() const;
+    bool save_and_load_downloaded_map(const std::string& clean_name, std::span<const u8> bytes);
+    void begin_server_map_download(const std::string& server_map);
+    void begin_inband_map_download(const std::string& clean_name);
+    void step_server_map_download();
     [[nodiscard]] world::WeaponId active_net_weapon_id() const noexcept;
     [[nodiscard]] u8 active_net_weapon_code() const noexcept;
     [[nodiscard]] std::span<const u8> loaded_map_bsp_bytes() const noexcept { return loaded_map_bsp_bytes_; }
@@ -628,6 +633,7 @@ private:
     u32 spread_rng_ = 0x5A17C319u;
     std::string pending_changelevel_;
     std::string last_auto_loaded_server_map_;
+    std::unique_ptr<net::FastDlTask> fastdl_task_;
 
     // 3D First-Person Viewmodel State (MDL v10 or clean-room procedural fallback)
     world::WeaponId uploaded_vm_weapon_ = world::WeaponId::Count;
