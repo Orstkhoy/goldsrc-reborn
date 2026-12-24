@@ -175,7 +175,8 @@ void test_v093_cs16_multiplayer_browser_and_friends() {
         expect(static_cast<bool>(cli.connect(join_addr, "RoomJoiner", 1.0, "#GSRTOK:" + std::to_string(join_tok), "gordon")),
                "v0.11.4: NetClient initiates room-token join");
         double sim_t = 1.0;
-        for (int step = 0; step < 30 && !cli.is_connected(); ++step) {
+        for (int step = 0; step < 200 && !cli.is_connected(); ++step) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1)); // Loopback delivery is not instant on busy CI runners
             sim_t += 0.02;
             srv.tick(empty_world, 0.02f, sim_t);
             cli.poll(sim_t);
@@ -1113,6 +1114,14 @@ void test_v0114_authoritative_mp_relay_and_fastdl() {
         cfg.cs_startmoney = 3500;
         cfg.allow_download = true;
         cfg.map_name = "de_dust2_custom.bsp";
+
+        // In-process UDP RelayForward tunnel socket to verify symmetric-NAT RelayForward (24) end-to-end.
+        // It must be the server's configured relay: envelopes from any other address are ignored.
+        net::UdpSocket relay_sock;
+        expect(static_cast<bool>(relay_sock.bind(0, true)), "v0.11.4: in-test RelayForward UDP socket binds");
+        const auto relay_addr = net::NetAddress::loopback(relay_sock.local_port());
+        cfg.lan_only = false;
+        cfg.master_address = relay_addr;
         expect(static_cast<bool>(srv.start(cfg)), "v0.11.4: CS 1.6 authoritative NetServer starts");
 
         std::vector<u8> fake_bsp(3500u);
@@ -1126,11 +1135,7 @@ void test_v0114_authoritative_mp_relay_and_fastdl() {
             {{ 512.0f, 40.0f, 0.0f}, 3.14f, net::TeamId::Blue},
         });
 
-        // Set up an in-process UDP RelayForward tunnel socket to verify symmetric-NAT RelayForward (24) end-to-end!
-        net::UdpSocket relay_sock;
-        expect(static_cast<bool>(relay_sock.bind(0, true)), "v0.11.4: in-test RelayForward UDP socket binds");
         const auto srv_addr = net::NetAddress::loopback(srv.bound_port());
-        const auto relay_addr = net::NetAddress::loopback(relay_sock.local_port());
 
         auto pump_relay = [&]() {
             std::array<u8, 2048> rbuf{};

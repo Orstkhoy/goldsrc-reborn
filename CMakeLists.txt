@@ -447,6 +447,7 @@ gsr_apply_warnings(gsr_world)
 add_library(gsr_net STATIC
     engine/net/src/udp_socket.cpp
     engine/net/src/netchan.cpp
+    engine/net/src/relay_server.cpp
     engine/net/src/server.cpp
     engine/net/src/server_gameplay.cpp
     engine/net/src/server_cs_rules.cpp
@@ -744,6 +745,7 @@ if(GSR_BUILD_TESTS)
         tests/test_world_physics_campaign.cpp
         tests/test_multiplayer_ui.cpp
         tests/test_multiplayer_ui_v09.cpp
+        tests/test_net_hardening.cpp
         tests/test_ai_bots.cpp
         tests/test_ai_bots_tactical.cpp
         tests/test_ai_bots_physics.cpp

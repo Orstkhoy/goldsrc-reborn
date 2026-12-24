@@ -86,12 +86,12 @@ This specification defines GoldSrc Reborn's clean-room C++20 UDP multiplayer arc
 
 ## 7. Self-Hostable Master, STUN & Tunnel Relay (`tools/gsr_relay.cpp`)
 
-`gsr_relay` is a standalone, single-binary C++20 UDP daemon (default port `27011`, magic `0x52534731` `"1GSR"`) with zero database dependencies:
+`gsr_relay` (core logic in `engine/net/src/relay_server.cpp`) is a standalone, single-binary C++20 UDP daemon (default port `27011`, magic `0x52534731` `"1GSR"`) with zero database dependencies:
 
 | `RelayMsgType` | ID | Direction | Purpose & Hardening |
 | :--- | :---: | :--- | :--- |
-| `MasterHeartbeat` | `1` | Server → Relay | Registers/refreshes a public game server (`sv_lan 0`, `90s` TTL, `4,096`-server table cap). |
+| `MasterHeartbeat` | `1` | Server → Relay | Registers/refreshes a public game server at the endpoint the heartbeat came from (`sv_lan 0`, `90s` TTL, `2,048` servers, `16` per IP). |
 | `MasterQuery` / `MasterList` | `2` / `3` | Client ↔ Relay | Queries active servers filtered by `game_dir` (amplification-capped, per-IP token-bucket rate-limited). |
 | `StunPing` / `StunPong` | `20` / `21` | Peer ↔ Relay | Echoes the caller's reflexive public `IPv4:port` on the **exact bound game UDP socket**. |
 | `HolePunchRequest` / `HolePunchPeer` | `22` / `23` | Client → Relay → Host | Triggers simultaneous outbound UDP hole-punch probes from the registered host's game socket. |
-| `RelayForward` | `24` | Peer ↔ Relay ↔ Peer | Symmetric-NAT fallback UDP tunnel (`<= 1,350 B` inner datagram), strictly gated so at least one endpoint is an active registered host and rate-limited (`480 pkt/s` per IP) against open-relay abuse. |
+| `RelayForward` | `24` | Peer ↔ Relay ↔ Peer | Symmetric-NAT fallback UDP tunnel (`<= 1,350 B` inner datagram), limited to peers contacting a registered host and that host answering them within `60s`, and rate-limited (`360 pkt/s`, `256 KiB/s` per IP). Servers and clients accept relay messages only from their own configured relay. |

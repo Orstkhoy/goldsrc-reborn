@@ -59,6 +59,7 @@ Result<bool> NetServer::start(const ServerConfig& cfg) {
 
     challenges_.clear();
     rcon_rate_limits_.clear();
+    join_rate_limits_.clear();
     active_projectiles_.clear();
     for (auto& bh : bot_history_) bh.clear();
     bot_history_cursor_.fill(0u);
@@ -881,6 +882,37 @@ std::string NetServer::execute_rcon_command(std::string_view raw_cmd) {
     return "Unknown RCON command: " + std::string(verb);
 }
 
+bool NetServer::auth_locked(const AuthRateTable& table, u32 ipv4_host, f64 now_seconds) noexcept {
+    return std::any_of(table.begin(), table.end(), [&](const AuthRateEntry& e) {
+        return e.ipv4_host == ipv4_host && now_seconds < e.locked_until;
+    });
+}
+
+void NetServer::record_auth_failure(AuthRateTable& table, u32 ipv4_host, f64 now_seconds, u32 max_failures) {
+    auto it = std::find_if(table.begin(), table.end(), [&](const AuthRateEntry& e) { return e.ipv4_host == ipv4_host; });
+    if (it == table.end()) {
+        if (table.size() < 256u) {
+            it = table.insert(table.end(), AuthRateEntry{});
+        } else {
+            it = std::min_element(table.begin(), table.end(), [](const AuthRateEntry& a, const AuthRateEntry& b) {
+                return std::max(a.window_start, a.locked_until) < std::max(b.window_start, b.locked_until);
+            });
+        }
+        *it = AuthRateEntry{ipv4_host, 0u, now_seconds, 0.0};
+    }
+    if ((now_seconds - it->window_start) >= 60.0) {
+        it->window_start = now_seconds;
+        it->failures = 0u;
+    }
+    if (++it->failures >= max_failures) {
+        it->locked_until = now_seconds + 60.0;
+    }
+}
+
+void NetServer::clear_auth_failures(AuthRateTable& table, u32 ipv4_host) noexcept {
+    std::erase_if(table, [&](const AuthRateEntry& e) { return e.ipv4_host == ipv4_host; });
+}
+
 void NetServer::handle_rcon_packet(const NetAddress& src, std::span<const u8> body, f64 now_seconds,
                                    const NetAddress& relay_via, bool via_relay) {
     if (is_ip_banned(src.ipv4_host)) {
@@ -891,14 +923,7 @@ void NetServer::handle_rcon_packet(const NetAddress& src, std::span<const u8> bo
     const std::string cmd = r.read_string();
     if (!r.ok()) return;
 
-    RconRateEntry* rate = nullptr;
-    for (auto& e : rcon_rate_limits_) {
-        if (e.ipv4_host == src.ipv4_host) {
-            rate = &e;
-            break;
-        }
-    }
-    if (rate != nullptr && now_seconds < rate->locked_until) {
+    if (auth_locked(rcon_rate_limits_, src.ipv4_host, now_seconds)) {
         BitWriter out(128);
         out.write_u32(kOobMagic);
         out.write_u8(static_cast<u8>(OobType::S2C_RconReply));
@@ -911,33 +936,10 @@ void NetServer::handle_rcon_packet(const NetAddress& src, std::span<const u8> bo
     if (config_.rcon_password.empty()) {
         reply = "RCON is disabled on this server.";
     } else if (!constant_time_equals(pass, config_.rcon_password)) {
-        if (rate == nullptr) {
-            if (rcon_rate_limits_.size() >= 64u) {
-                auto oldest = std::min_element(rcon_rate_limits_.begin(), rcon_rate_limits_.end(),
-                                               [](const RconRateEntry& a, const RconRateEntry& b) {
-                                                   return a.window_start < b.window_start;
-                                               });
-                *oldest = RconRateEntry{src.ipv4_host, 0u, now_seconds, 0.0};
-                rate = &(*oldest);
-            } else {
-                rcon_rate_limits_.push_back(RconRateEntry{src.ipv4_host, 0u, now_seconds, 0.0});
-                rate = &rcon_rate_limits_.back();
-            }
-        }
-        if ((now_seconds - rate->window_start) >= 60.0) {
-            rate->window_start = now_seconds;
-            rate->failures = 0u;
-        }
-        ++rate->failures;
-        if (rate->failures >= 5u) {
-            rate->locked_until = now_seconds + 60.0;
-        }
+        record_auth_failure(rcon_rate_limits_, src.ipv4_host, now_seconds, 5u);
         reply = "Bad rcon_password.";
     } else {
-        if (rate != nullptr) {
-            rate->failures = 0u;
-            rate->locked_until = 0.0;
-        }
+        clear_auth_failures(rcon_rate_limits_, src.ipv4_host);
         reply = execute_rcon_command(cmd);
     }
 
@@ -1093,8 +1095,9 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
         }
 
         if (!config_.password.empty()) {
-            bool auth_ok = constant_time_equals(client_password, config_.password);
-            if (!auth_ok && client_password.starts_with("#GSRTOK:")) {
+            const bool locked = auth_locked(join_rate_limits_, src.ipv4_host, now_seconds);
+            bool auth_ok = !locked && constant_time_equals(client_password, config_.password);
+            if (!locked && !auth_ok && client_password.starts_with("#GSRTOK:")) {
                 u16 tok = 0u;
                 const char* p0 = client_password.data() + 8;
                 const char* p1 = client_password.data() + client_password.size();
@@ -1103,11 +1106,14 @@ void NetServer::handle_oob_packet(const NetAddress& src, std::span<const u8> dat
                     auth_ok = true;
                 }
             }
-            if (!auth_ok) {
+            if (auth_ok) {
+                clear_auth_failures(join_rate_limits_, src.ipv4_host);
+            } else {
+                if (!locked) record_auth_failure(join_rate_limits_, src.ipv4_host, now_seconds, 8u);
                 BitWriter rej(64);
                 rej.write_u32(kOobMagic);
                 rej.write_u8(static_cast<u8>(OobType::S2C_Reject));
-                rej.write_string("Invalid server password");
+                rej.write_string(locked ? "Too many failed attempts, try again in a minute" : "Invalid server password");
                 (void)send_raw_to(src, rej.span(), relay_via, via_relay);
                 return;
             }
