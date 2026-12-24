@@ -447,6 +447,7 @@ gsr_apply_warnings(gsr_world)
 add_library(gsr_net STATIC
     engine/net/src/udp_socket.cpp
     engine/net/src/netchan.cpp
+    engine/net/src/relay_server.cpp
     engine/net/src/server.cpp
     engine/net/src/server_gameplay.cpp
     engine/net/src/server_cs_rules.cpp
@@ -755,6 +756,7 @@ if(GSR_BUILD_TESTS)
         tests/test_hl1_dm_track4.cpp
         tests/test_v01101_hud_vgui.cpp
         tests/test_v0112_gameplay_ai_ui.cpp
+        tests/test_net_hardening.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)
     if(GSR_BUILD_DESKTOP)

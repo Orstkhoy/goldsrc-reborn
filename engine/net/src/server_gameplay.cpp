@@ -756,6 +756,8 @@ void NetServer::process_incoming(const physics::BspCollisionWorld& collision, f6
             const u32 rmagic = rr.read_u32();
             const u8 rtype = rr.read_u8();
             if (rr.ok() && rmagic == kGsrRelayMagic) {
+                // Relay envelopes carry a claimed sender, so accept them only from this server's own relay
+                if (config_.lan_only || !config_.master_address.valid() || raw_src != config_.master_address) continue;
                 const auto rmsg = static_cast<RelayMsgType>(rtype);
                 if (rmsg == RelayMsgType::StunPong) {
                     const u32 pub_ip = rr.read_u32();

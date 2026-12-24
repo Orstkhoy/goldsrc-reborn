@@ -252,7 +252,7 @@ private:
         bool rtv_voted = false;
     };
 
-    struct RconRateEntry {
+    struct AuthRateEntry {
         u32 ipv4_host = 0;
         u32 failures = 0;
         f64 window_start = 0.0;
@@ -358,7 +358,12 @@ private:
     f64 last_master_heartbeat_ = -100.0;
     struct ActiveInviteToken { u16 token = 0; f64 expires_at = 0.0; };
     std::vector<ActiveInviteToken> invite_tokens_;
-    std::vector<RconRateEntry> rcon_rate_limits_;
+    using AuthRateTable = std::vector<AuthRateEntry>;
+    [[nodiscard]] static bool auth_locked(const AuthRateTable& table, u32 ipv4_host, f64 now_seconds) noexcept;
+    static void record_auth_failure(AuthRateTable& table, u32 ipv4_host, f64 now_seconds, u32 max_failures);
+    static void clear_auth_failures(AuthRateTable& table, u32 ipv4_host) noexcept;
+    AuthRateTable rcon_rate_limits_;
+    AuthRateTable join_rate_limits_; // Wrong passwords and Room Code tokens
     u32 a2s_window_count_ = 0;
     u32 lan_window_count_ = 0;
     std::vector<WorldEntityNetState> world_entities_;

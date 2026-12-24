@@ -78,6 +78,8 @@ bool NetClient::unwrap_relay_datagram(const NetAddress& raw_src, std::span<const
         const u32 rmagic = rr.read_u32();
         const u8 rtype = rr.read_u8();
         if (rr.ok() && rmagic == kGsrRelayMagic) {
+            // Relay envelopes carry a claimed sender, so accept them only from the relay this client configured
+            if (!relay_addr_.valid() || raw_src != relay_addr_) return false;
             const auto rmsg = static_cast<RelayMsgType>(rtype);
             if (rmsg == RelayMsgType::StunPong) {
                 const u32 pub_ip = rr.read_u32();
@@ -112,7 +114,6 @@ bool NetClient::unwrap_relay_datagram(const NetAddress& raw_src, std::span<const
                 }
                 if (!using_relay_tunnel_) {
                     using_relay_tunnel_ = true;
-                    relay_addr_ = raw_src;
                     channel_.set_relay_tunnel(relay_addr_, true);
                 }
                 inout_datagram = inner;
