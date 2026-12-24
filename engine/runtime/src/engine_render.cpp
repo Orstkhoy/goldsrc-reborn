@@ -850,9 +850,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             client_bridge_.redraw(effective.time_seconds);
         }
     }
-    if (launcher_state_.visible) {
-        hud_.draw_launcher(launcher_state_);
-    } else if (main_menu_state_.visible) {
+    if (main_menu_state_.visible) {
         hud_.draw_main_menu(main_menu_state_);
     }
     if (create_server_dialog_.visible) {

@@ -60,24 +60,15 @@ void open_url_in_browser(const std::string& url);
 void copy_text_to_clipboard(const std::string& text);
 
 struct DesktopMenuController {
-    enum class Page { Launcher, Main, Maps, SaveLoad, Settings, Graphics, HostServer, JoinServer };
+    enum class Page { Main, ChangeGame, Maps, SaveLoad, Settings, Graphics, HostServer, JoinServer };
 
     bool open = true;
     int selected = 0;
-    Page page = Page::Launcher;
+    Page page = Page::Main;
     Page graphics_return_page = Page::Settings;
     int map_page = 0;
     std::string status_notice;
-    std::vector<gsr::runtime::InstalledModInfo> launcher_mods;
-    std::filesystem::path launcher_mods_cached_root_;
-    bool launcher_mods_dirty_ = true;
-    gsr::ui::LauncherTab launcher_tab = gsr::ui::LauncherTab::Library;
-    int launcher_selected_game = 0;
-    bool launcher_join_code_active = false;
-    bool launcher_edit_name_active = false;
-    std::string launcher_join_code_input;
-    gsr::f32 launcher_mouse_x = -1.0f;
-    gsr::f32 launcher_mouse_y = -1.0f;
+    std::vector<gsr::runtime::InstalledModInfo> installed_games; // Refreshed whenever ChangeGame opens
 
     void load_saved_valve_folder(gsr::runtime::Engine& engine);
     static void save_valve_folder(const std::filesystem::path& path);
@@ -91,17 +82,8 @@ struct DesktopMenuController {
         CameraInputState& cam,
         const std::function<std::filesystem::path()>& pick_folder_cb
     );
-    void handle_launcher_hover(gsr::runtime::Engine& engine, gsr::f32 mx, gsr::f32 my);
-    bool handle_launcher_char(gsr::runtime::Engine& engine, char ch);
-    bool handle_launcher_backspace(gsr::runtime::Engine& engine);
-    void submit_launcher_join_code(gsr::runtime::Engine& engine);
-    bool handle_launcher_click(
-        gsr::runtime::Engine& engine,
-        CameraInputState& cam,
-        const std::function<std::filesystem::path()>& pick_folder_cb,
-        gsr::f32 mx,
-        gsr::f32 my
-    );
+    void open_change_game_page(gsr::runtime::Engine& engine);
+    bool switch_game_folder(gsr::runtime::Engine& engine, const std::filesystem::path& folder);
 };
 
 #if defined(_WIN32) || (defined(GSR_HAS_X11) && GSR_HAS_X11)
@@ -113,14 +95,12 @@ int team_menu_option_for_index(int idx) noexcept;
 #if defined(_WIN32)
 int run_win32_windowed(
     gsr::runtime::EngineConfig config,
-    const std::vector<std::string>& startup_cmds,
-    bool explicit_game_arg
+    const std::vector<std::string>& startup_cmds
 );
 #elif defined(GSR_HAS_X11) && GSR_HAS_X11
 int run_x11_windowed(
     gsr::runtime::EngineConfig config,
-    const std::vector<std::string>& startup_cmds,
-    bool explicit_game_arg
+    const std::vector<std::string>& startup_cmds
 );
 #endif
 

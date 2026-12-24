@@ -39,7 +39,7 @@ This specification defines GoldSrc Reborn's clean-room C++20 UDP multiplayer arc
    - Header-only `engine/net/include/gsr/net/invite_code.hpp` packs `(IPv4 host u32, UDP port u16, 16-bit invite token u16)` into 64 bits and encodes it as 13 Crockford Base32 characters (`4-4-5`).
    - Hosted servers generate a 256-bit OS CSPRNG ephemeral secret (`BCryptGenRandom`, `getrandom`, or `arc4random_buf`) in RAM only, derive a 5-minute time-bucketed 16-bit token (`derive_invite_token`), and register it via `NetServer::register_invite_token()`.
    - When `sv_lan 0` and `gsr_relay` STUN succeeds, Room Codes automatically encode the server's reflexive public `IPv4:port`; otherwise they encode the detected LAN `IPv4:port`.
-   - Supported natively across VGUI2 **Server Browser** (`Copy Room Code` / `Join by Code`), Desktop Built-in Launcher, Windows Rust Launcher (`goldsrc_launcher.exe`), Android Compose **Network** tab, and console (`room_code`, `invite_code`, `join_code <code>`, `connect <code>`).
+   - Supported natively across VGUI2 **Server Browser** (`Copy Room Code` / `Join by Code`), Windows Rust Launcher (`goldsrc_launcher.exe`), Android Compose **Network** tab, and console (`room_code`, `invite_code`, `join_code <code>`, `connect <code>`).
 
 ---
 

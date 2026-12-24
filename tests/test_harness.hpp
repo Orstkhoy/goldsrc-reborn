@@ -106,4 +106,5 @@ void run_net_hardening_tests();
 void run_ai_bots_tests();
 void run_track4_tests();
 void run_v01101_hud_vgui_tests();
+void run_desktop_menu_tests();
 void run_v0112_gameplay_ai_ui_tests();

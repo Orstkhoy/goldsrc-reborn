@@ -120,11 +120,6 @@ public:
     [[nodiscard]] Result<LoadedWorldInfo> start_hazard_course();
     [[nodiscard]] std::string consume_external_changelevel();
     void set_main_menu_state(ui::MainMenuState menu);
-    void set_launcher_state(ui::LauncherState st) { launcher_state_ = std::move(st); }
-    [[nodiscard]] const ui::LauncherState& launcher_state() const noexcept { return launcher_state_; }
-    [[nodiscard]] ui::LauncherHit hit_test_launcher(f32 mouse_x, f32 mouse_y) const noexcept {
-        return hud_.hit_test_launcher(launcher_state_, mouse_x, mouse_y);
-    }
     [[nodiscard]] const ui::MainMenuState& main_menu_state() const noexcept { return main_menu_state_; }
 
     // Classic CS 1.6 VGUI2 Create Server & Server Browser Dialogs (with Stateless Room Codes)
@@ -306,6 +301,8 @@ public:
     void unload_world();
     [[nodiscard]] static bool is_hl1_campaign_map(std::string_view map_name) noexcept;
     [[nodiscard]] static std::vector<InstalledModInfo> discover_installed_mods(const std::filesystem::path& root_or_mod_dir);
+    // False when `GSR_NO_STEAM_AUTODETECT` is set, so test suites never mount the developer's own game files.
+    [[nodiscard]] static bool steam_autodetect_enabled() noexcept;
     [[nodiscard]] static std::filesystem::path discover_steam_halflife_root();
     [[nodiscard]] std::string active_backend_display_name() const;
     [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.11.4") const;
@@ -577,7 +574,6 @@ private:
     std::vector<std::filesystem::path> active_asset_dirs_;
     LoadedWorldInfo world_info_{};
     ui::MainMenuState main_menu_state_{};
-    ui::LauncherState launcher_state_{};
     ui::CreateServerDialogState create_server_dialog_{};
     ui::ServerBrowserDialogState server_browser_dialog_{};
     ui::OptionsDialogState options_dialog_{};

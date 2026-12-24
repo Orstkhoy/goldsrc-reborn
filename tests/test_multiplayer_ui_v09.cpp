@@ -437,59 +437,14 @@ void test_v095_launcher_physics_and_hl1_fixes() {
     }
 }
 
-void test_v096_launcher_friends_and_bug_report() {
-    // 1. Upgraded smooth 512x256 anti-aliased font atlas + modern 4-tab Launcher rendering & hit-testing
+void test_v096_font_atlas_and_bug_report() {
+    // 1. Upgraded smooth 512x256 anti-aliased font atlas
     {
         gsr::ui::HudRenderer hud;
         expect(hud.font_atlas().width == 1024u && hud.font_atlas().height == 512u,
                "v0.9.6+: HudRenderer builds 1024x512 proportional anti-aliased font atlas");
         expect(hud.measure_text("Settings", 1.0f) < hud.measure_text("SETTINGS", 1.0f),
                "v0.11.1: Proportional mixed-case lowercase glyphs measure narrower than all-caps");
-
-        gsr::ui::LauncherState st{};
-        st.visible = true;
-        st.active_tab = gsr::ui::LauncherTab::Library;
-        st.version_label = "v0.9.6";
-        st.backend_name = "DirectX 12";
-        st.games = {
-            {"valve", "Half-Life", "/games/valve", 125},
-            {"cstrike", "Counter-Strike 1.6", "/games/cstrike", 42},
-        };
-        st.local_display_name = "Lecha";
-        st.mp_status_summary = "Hosting 192.168.1.10:27015 (1/16 players)";
-        st.active_room_code = "GSR-ABCD-EFGH-JKLMN";
-        st.gfx_left = {{"RENDERER", "DIRECTX 12", true}, {"RESOLUTION", "1920x1080", false}};
-        st.gfx_right = {{"TEXTURE FILTER", "LINEAR", false}, {"SHOW FPS", "ON", false}};
-
-        hud.begin_frame(1280.0f, 720.0f);
-        hud.draw_launcher(st);
-        expect(!hud.vertices().empty(), "v0.9.6: Modern Launcher Library tab emits vertices");
-
-        // Hit-test sidebar tabs (Library, Multiplayer, Graphics, Bug Report)
-        expect(hud.hit_test_launcher(st, 80.0f, 130.0f).kind == gsr::ui::LauncherHitKind::TabLibrary,
-               "v0.9.6: Launcher Library sidebar tab hit-tests cleanly");
-        expect(hud.hit_test_launcher(st, 80.0f, 178.0f).kind == gsr::ui::LauncherHitKind::TabMultiplayer,
-               "v0.11.4: Launcher Multiplayer sidebar tab hit-tests cleanly");
-        expect(hud.hit_test_launcher(st, 80.0f, 226.0f).kind == gsr::ui::LauncherHitKind::TabGraphics,
-               "v0.9.6: Launcher Graphics sidebar tab hit-tests cleanly");
-        expect(hud.hit_test_launcher(st, 80.0f, 274.0f).kind == gsr::ui::LauncherHitKind::TabBugReport,
-               "v0.9.6: Launcher Bug Report sidebar tab hit-tests cleanly");
-
-        // Render Multiplayer, Graphics, and Bug Report tabs cleanly
-        st.active_tab = gsr::ui::LauncherTab::Multiplayer;
-        hud.begin_frame(1280.0f, 720.0f);
-        hud.draw_launcher(st);
-        expect(!hud.vertices().empty(), "v0.11.4: Modern Launcher Multiplayer & Room Codes tab renders cleanly");
-
-        st.active_tab = gsr::ui::LauncherTab::Graphics;
-        hud.begin_frame(1280.0f, 720.0f);
-        hud.draw_launcher(st);
-        expect(!hud.vertices().empty(), "v0.9.6: Modern Launcher Graphics tab renders cleanly");
-
-        st.active_tab = gsr::ui::LauncherTab::BugReport;
-        hud.begin_frame(1280.0f, 720.0f);
-        hud.draw_launcher(st);
-        expect(!hud.vertices().empty(), "v0.9.6: Modern Launcher Bug Report tab renders cleanly");
     }
 
     // 2. Engine diagnostics, pre-filled GitHub Bug URL, and capture_bug_report
@@ -1305,7 +1260,7 @@ void run_multiplayer_ui_v09_tests() {
     test_v093_cs16_multiplayer_browser_and_friends();
     test_v094_bugfix_regressions();
     test_v095_launcher_physics_and_hl1_fixes();
-    test_v096_launcher_friends_and_bug_report();
+    test_v096_font_atlas_and_bug_report();
     test_v0961_gameplay_hotfix();
     test_v0962_multiplayer_hotfix();
     test_v0963_physics_and_map_hotfix();

@@ -58,8 +58,7 @@ void apply_x11_resolution(Display* dpy, Window win, int w, int h) {
 
 int run_x11_windowed(
     gsr::runtime::EngineConfig config,
-    const std::vector<std::string>& startup_cmds,
-    bool explicit_game_arg
+    const std::vector<std::string>& startup_cmds
 ) {
     Display* dpy = XOpenDisplay(nullptr);
     if (!dpy) {
@@ -84,7 +83,7 @@ int run_x11_windowed(
         BlackPixel(dpy, screen), BlackPixel(dpy, screen)
     );
 
-    XStoreName(dpy, win, "GoldSrc Reborn " GSR_VERSION_LABEL " - Launcher");
+    XStoreName(dpy, win, "GoldSrc Reborn " GSR_VERSION_LABEL);
     Atom wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(dpy, win, &wm_delete, 1);
     XSelectInput(
@@ -110,9 +109,6 @@ int run_x11_windowed(
     }
     DesktopMenuController menu{};
     load_desktop_settings(engine);
-    if (!config.initial_map_path.empty() || explicit_game_arg || (!config.game_dir.empty() && config.game_dir != "valve")) {
-        menu.page = DesktopMenuController::Page::Main;
-    }
     menu.load_saved_valve_folder(engine);
     for (const auto& cmd : startup_cmds) engine.execute_command(cmd);
 
@@ -525,10 +521,6 @@ int run_x11_windowed(
                         } else {
                             (void)save_desktop_settings(engine);
                         }
-                    } else if (menu.open && menu.page == DesktopMenuController::Page::Launcher) {
-                        if (menu.handle_launcher_click(engine, cam, nullptr, mx, my)) {
-                            running = false;
-                        }
                     } else if (menu.open) {
                         const int hit = engine.hud().hit_test_main_menu(
                             engine.main_menu_state(), mx, my
@@ -611,10 +603,6 @@ int run_x11_windowed(
                     }
                     if (engine.is_gameplay_overlay_open()) {
                         (void)engine.handle_cs_overlay_mouse_move(mx, my);
-                        continue;
-                    }
-                    if (menu.page == DesktopMenuController::Page::Launcher) {
-                        menu.handle_launcher_hover(engine, mx, my);
                         continue;
                     }
                     const int hit = engine.hud().hit_test_main_menu(

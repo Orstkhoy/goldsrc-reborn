@@ -229,7 +229,7 @@ cmake --build build --parallel
 # Run all 4 parallel CTest domain suites
 ctest --test-dir build --output-on-failure --parallel
 
-# Run desktop launcher (point to your Half-Life /valve/ folder via Main Menu or --base)
+# Run the desktop engine (point to your Half-Life /valve/ folder via Main Menu or --base)
 ./build/goldsrc_reborn --base=/path/to/Half-Life/valve
 ```
 

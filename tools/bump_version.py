@@ -10,7 +10,6 @@ Updates:
 - platform/desktop/main_macos.mm (`GSR_VERSION_LABEL`)
 - engine/runtime/include/gsr/runtime/engine.hpp (default `version_label`)
 - engine/runtime/src/engine_ffi.cpp (fallback version string)
-- engine/ui/include/gsr/ui/hud_renderer.hpp (default `LauncherState::version_label`)
 
 Usage:
   python3 tools/bump_version.py 0.10.2.1 --version-code 50
@@ -134,12 +133,6 @@ def main() -> int:
             ROOT / "engine" / "runtime" / "src" / "engine_ffi.cpp",
             r'(return\s+")\d+\.\d+\.\d+(?:\.\d+)?(";)',
             rf"\g<1>{version}\g<2>",
-            1,
-        ),
-        (
-            ROOT / "engine" / "ui" / "include" / "gsr" / "ui" / "hud_renderer.hpp",
-            r'(std::string\s+version_label\s*=\s*")v\d+\.\d+\.\d+(?:\.\d+)?(")',
-            rf"\g<1>{v_label}\g<2>",
             1,
         ),
     ]

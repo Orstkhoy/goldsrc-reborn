@@ -27,7 +27,7 @@ void handle_dedicated_signal(int) {
 
 void print_usage() {
     std::cout
-        << "GoldSrc Reborn " GSR_VERSION_LABEL " - Half-Life PC Launcher & Vulkan GoldSrc Engine\n"
+        << "GoldSrc Reborn " GSR_VERSION_LABEL " - GoldSrc-compatible Engine\n"
         << "Usage: goldsrc_reborn [map.bsp] [options]\n"
         << "  --map=<path/to/map.bsp>        Launch directly into a GoldSrc BSP v30 map\n"
         << "  --host                         Host a LAN listen server on startup (UDP 27015)\n"
@@ -56,7 +56,6 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
     bool headless = false;
     bool dedicated = false;
     bool cli_backend_override = false;
-    bool explicit_game_arg = false;
     gsr::u16 listen_port = gsr::net::kDefaultPort;
 
     for (int i = 1; i < argc; ++i) {
@@ -127,7 +126,6 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
             }
         } else if (arg.starts_with("--game=")) {
             config.game_dir = std::string(arg.substr(7));
-            explicit_game_arg = !config.game_dir.empty();
         } else if (arg.starts_with("--base=")) {
             config.base_path = std::string(arg.substr(7));
         } else if (arg.starts_with("--pack=")) {
@@ -153,12 +151,11 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
 
     if (!headless) {
 #if defined(_WIN32)
-        return run_win32_windowed(std::move(config), startup_cmds, explicit_game_arg);
+        return run_win32_windowed(std::move(config), startup_cmds);
 #elif defined(GSR_HAS_X11) && GSR_HAS_X11
-        return run_x11_windowed(std::move(config), startup_cmds, explicit_game_arg);
+        return run_x11_windowed(std::move(config), startup_cmds);
 #endif
     }
-    (void)explicit_game_arg;
 
     if (dedicated && config.initial_map_path.empty()) {
         config.load_default_testchamber = true;
