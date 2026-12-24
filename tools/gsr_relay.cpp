@@ -2,8 +2,8 @@
 // Zero external dependencies. Runs on Windows, Linux, and macOS.
 // Usage: gsr_relay [--port 27011]
 
-#include "gsr/net/bitbuf.hpp"
 #include "gsr/net/protocol.hpp"
+#include "gsr/net/relay_server.hpp"
 #include "gsr/net/udp_socket.hpp"
 
 #include <array>
@@ -12,11 +12,9 @@
 #include <csignal>
 #include <cstdio>
 #include <cstring>
-#include <string>
+#include <span>
 #include <string_view>
 #include <thread>
-#include <unordered_map>
-#include <vector>
 
 namespace {
 
@@ -30,49 +28,6 @@ double now_sec() {
     using clock = std::chrono::steady_clock;
     static const auto t0 = clock::now();
     return std::chrono::duration<double>(clock::now() - t0).count();
-}
-
-struct RegisteredServer {
-    gsr::net::NetAddress addr{};
-    std::string game_dir = "valve";
-    double last_seen = 0.0;
-};
-
-struct IpRateState {
-    double window_start = 0.0;
-    gsr::u32 control_packets = 0;
-    gsr::u32 relay_packets = 0;
-    gsr::u32 relay_bytes = 0;
-    gsr::u32 legacy_master_count = 0;
-};
-
-constexpr std::size_t kMaxMasterServers = 2048u;
-constexpr std::size_t kMaxRateEntries = 4096u;
-constexpr gsr::u32 kMaxControlPacketsPerIpPerSec = 60u;
-constexpr gsr::u32 kMaxRelayPacketsPerIpPerSec = 360u;
-constexpr gsr::u32 kMaxRelayBytesPerIpPerSec = 262144u; // 256 KiB/s per IP
-constexpr gsr::u32 kMaxLegacyMasterPerIpPerSec = 2u;
-
-gsr::u64 addr_key(const gsr::net::NetAddress& a) {
-    return (static_cast<gsr::u64>(a.ipv4_host) << 16u) | static_cast<gsr::u64>(a.port);
-}
-
-bool is_valid_legacy_master_query(std::span<const gsr::u8> pkt) noexcept {
-    // Classic query: 0x31 | region (1B) | "ip:port\0" | "filter\0"
-    if (pkt.size() < 12u || pkt.size() > 256u || pkt[0] != 0x31u) {
-        return false;
-    }
-    const char* data = reinterpret_cast<const char*>(pkt.data());
-    const void* seed_end = std::memchr(data + 2, '\0', pkt.size() - 2u);
-    if (seed_end == nullptr) {
-        return false;
-    }
-    const std::size_t seed_end_idx = static_cast<const char*>(seed_end) - data;
-    if (seed_end_idx + 1u >= pkt.size()) {
-        return false;
-    }
-    const void* filter_end = std::memchr(data + seed_end_idx + 1u, '\0', pkt.size() - (seed_end_idx + 1u));
-    return filter_end != nullptr;
 }
 
 } // namespace
@@ -109,203 +64,21 @@ int main(int argc, char** argv) {
                 static_cast<unsigned>(port));
     std::fflush(stdout);
 
-    std::unordered_map<gsr::u64, RegisteredServer> master_servers;
-    std::unordered_map<gsr::u32, IpRateState> rate_limits;
-
+    gsr::net::RelayServer relay([&](const gsr::net::NetAddress& dst, std::span<const gsr::u8> payload) {
+        (void)sock.send_to(dst, payload);
+    });
     std::array<gsr::u8, 2048> buf{};
-    double last_prune = 0.0;
 
     while (g_running) {
         gsr::net::NetAddress src{};
-        const auto n_opt = sock.try_recv_from(src, buf);
+        const auto n = sock.try_recv_from(src, buf);
         const double t = now_sec();
-
-        if (!n_opt) {
-            if (t - last_prune >= 10.0) {
-                last_prune = t;
-                for (auto it = master_servers.begin(); it != master_servers.end();) {
-                    if (t - it->second.last_seen > 90.0) it = master_servers.erase(it);
-                    else ++it;
-                }
-                for (auto it = rate_limits.begin(); it != rate_limits.end();) {
-                    if (t - it->second.window_start > 10.0) it = rate_limits.erase(it);
-                    else ++it;
-                }
-            }
+        relay.prune(t);
+        if (!n) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
         }
-
-        const std::size_t n = *n_opt;
-        if (n == 0u) {
-            continue;
-        }
-
-        auto rate_it = rate_limits.find(src.ipv4_host);
-        if (rate_it == rate_limits.end()) {
-            if (rate_limits.size() >= kMaxRateEntries) {
-                continue;
-            }
-            rate_it = rate_limits.emplace(src.ipv4_host, IpRateState{t, 0u, 0u, 0u, 0u}).first;
-        }
-        if (t - rate_it->second.window_start >= 1.0) {
-            rate_it->second.window_start = t;
-            rate_it->second.control_packets = 0u;
-            rate_it->second.relay_packets = 0u;
-            rate_it->second.relay_bytes = 0u;
-            rate_it->second.legacy_master_count = 0u;
-        }
-
-        // Classic Valve/GoldSrc Master Server query ('1' 0x31)
-        if (n >= 4u && buf[0] == 0x31u) {
-            if (++rate_it->second.control_packets > kMaxControlPacketsPerIpPerSec) {
-                continue;
-            }
-            if (!is_valid_legacy_master_query(std::span<const gsr::u8>(buf.data(), n))) {
-                continue;
-            }
-            if (++rate_it->second.legacy_master_count > kMaxLegacyMasterPerIpPerSec) {
-                continue;
-            }
-
-            std::string filter_game;
-            const std::string_view raw(reinterpret_cast<const char*>(buf.data()), n);
-            const auto pos = raw.find("\\gamedir\\");
-            if (pos != std::string_view::npos) {
-                const auto start = pos + 9u;
-                auto end = raw.find_first_of("\\\0", start);
-                if (end == std::string_view::npos) end = raw.size();
-                filter_game = std::string(raw.substr(start, end - start));
-            }
-
-            std::vector<gsr::u8> rep = {0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x66u, 0x0Au};
-            for (const auto& [k, srv] : master_servers) {
-                if (!filter_game.empty() && srv.game_dir != filter_game) continue;
-                rep.push_back(static_cast<gsr::u8>((srv.addr.ipv4_host >> 24u) & 0xFFu));
-                rep.push_back(static_cast<gsr::u8>((srv.addr.ipv4_host >> 16u) & 0xFFu));
-                rep.push_back(static_cast<gsr::u8>((srv.addr.ipv4_host >> 8u) & 0xFFu));
-                rep.push_back(static_cast<gsr::u8>(srv.addr.ipv4_host & 0xFFu));
-                rep.push_back(static_cast<gsr::u8>((srv.addr.port >> 8u) & 0xFFu));
-                rep.push_back(static_cast<gsr::u8>(srv.addr.port & 0xFFu));
-                if (rep.size() >= 1380u) break;
-            }
-            for (int i = 0; i < 6; ++i) rep.push_back(0u);
-            (void)sock.send_to(src, rep);
-            continue;
-        }
-
-        if (n < 5u) continue;
-        gsr::net::BitReader r(std::span<const gsr::u8>(buf.data(), n));
-        const gsr::u32 magic = r.read_u32();
-        const gsr::u8 type = r.read_u8();
-        if (!r.ok() || magic != gsr::net::kGsrRelayMagic) continue;
-
-        const auto msg_type = static_cast<gsr::net::RelayMsgType>(type);
-        if (msg_type == gsr::net::RelayMsgType::RelayForward) {
-            if (++rate_it->second.relay_packets > kMaxRelayPacketsPerIpPerSec) {
-                continue;
-            }
-            const gsr::u32 dst_ip = r.read_u32();
-            const gsr::u16 dst_port = r.read_u16();
-            const gsr::u16 inner_len = r.read_u16();
-            if (!r.ok() || dst_ip == 0u || dst_port == 0u || inner_len == 0u || inner_len > 1350u) {
-                continue;
-            }
-            const auto inner = r.read_bytes(inner_len);
-            if (!r.ok() || (rate_it->second.relay_bytes + inner_len) > kMaxRelayBytesPerIpPerSec) {
-                continue;
-            }
-            const gsr::net::NetAddress dst{dst_ip, dst_port};
-            // Security invariant: only forward traffic to or from an actively registered game server
-            // so gsr_relay can never be abused as an open internet UDP proxy/amplifier.
-            const bool src_is_host = (master_servers.find(addr_key(src)) != master_servers.end());
-            const bool dst_is_host = (master_servers.find(addr_key(dst)) != master_servers.end());
-            if (!src_is_host && !dst_is_host) {
-                continue;
-            }
-            rate_it->second.relay_bytes += inner_len;
-
-            gsr::net::BitWriter fwd(inner_len + 16u);
-            fwd.write_u32(gsr::net::kGsrRelayMagic);
-            fwd.write_u8(static_cast<gsr::u8>(gsr::net::RelayMsgType::RelayForward));
-            fwd.write_u32(src.ipv4_host);
-            fwd.write_u16(src.port);
-            fwd.write_u16(inner_len);
-            fwd.write_bytes(inner);
-            (void)sock.send_to(dst, fwd.span());
-            continue;
-        }
-
-        if (++rate_it->second.control_packets > kMaxControlPacketsPerIpPerSec) {
-            continue;
-        }
-
-        switch (msg_type) {
-            case gsr::net::RelayMsgType::MasterHeartbeat: {
-                const gsr::u16 srv_port = r.read_u16();
-                const std::string gdir = r.read_string();
-                if (!r.ok()) break;
-                gsr::net::NetAddress saddr = src;
-                if (srv_port != 0u) saddr.port = srv_port;
-                const gsr::u64 key = addr_key(saddr);
-                if (master_servers.find(key) != master_servers.end() || master_servers.size() < kMaxMasterServers) {
-                    master_servers[key] = RegisteredServer{saddr, gdir.empty() ? "valve" : gdir, t};
-                }
-                break;
-            }
-            case gsr::net::RelayMsgType::MasterQuery: {
-                const std::string filter_game = r.read_string();
-                std::vector<gsr::net::NetAddress> list;
-                for (const auto& [k, srv] : master_servers) {
-                    if (!filter_game.empty() && srv.game_dir != filter_game) continue;
-                    list.push_back(srv.addr);
-                    if (list.size() >= 200u) break;
-                }
-                gsr::net::BitWriter out(1400);
-                out.write_u32(gsr::net::kGsrRelayMagic);
-                out.write_u8(static_cast<gsr::u8>(gsr::net::RelayMsgType::MasterList));
-                out.write_u16(static_cast<gsr::u16>(list.size()));
-                for (const auto& a : list) {
-                    out.write_u32(a.ipv4_host);
-                    out.write_u16(a.port);
-                }
-                (void)sock.send_to(src, out.span());
-                break;
-            }
-            case gsr::net::RelayMsgType::StunPing: {
-                gsr::net::BitWriter pong(16);
-                pong.write_u32(gsr::net::kGsrRelayMagic);
-                pong.write_u8(static_cast<gsr::u8>(gsr::net::RelayMsgType::StunPong));
-                pong.write_u32(src.ipv4_host);
-                pong.write_u16(src.port);
-                (void)sock.send_to(src, pong.span());
-                break;
-            }
-            case gsr::net::RelayMsgType::HolePunchRequest: {
-                const gsr::u32 target_ip = r.read_u32();
-                const gsr::u16 target_port = r.read_u16();
-                if (!r.ok() || target_ip == 0u || target_port == 0u) break;
-                const gsr::net::NetAddress target_addr{target_ip, target_port};
-                if (auto it = master_servers.find(addr_key(target_addr)); it != master_servers.end()) {
-                    gsr::net::BitWriter to_src(16);
-                    to_src.write_u32(gsr::net::kGsrRelayMagic);
-                    to_src.write_u8(static_cast<gsr::u8>(gsr::net::RelayMsgType::HolePunchPeer));
-                    to_src.write_u32(it->second.addr.ipv4_host);
-                    to_src.write_u16(it->second.addr.port);
-                    (void)sock.send_to(src, to_src.span());
-
-                    gsr::net::BitWriter to_dst(16);
-                    to_dst.write_u32(gsr::net::kGsrRelayMagic);
-                    to_dst.write_u8(static_cast<gsr::u8>(gsr::net::RelayMsgType::HolePunchPeer));
-                    to_dst.write_u32(src.ipv4_host);
-                    to_dst.write_u16(src.port);
-                    (void)sock.send_to(it->second.addr, to_dst.span());
-                }
-                break;
-            }
-            default:
-                break;
-        }
+        relay.handle_packet(src, std::span<const gsr::u8>(buf.data(), *n), t);
     }
 
     std::printf("[gsr_relay] Shutting down.\n");

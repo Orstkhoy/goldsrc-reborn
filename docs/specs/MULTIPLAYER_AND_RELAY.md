@@ -39,7 +39,7 @@ This specification defines GoldSrc Reborn's clean-room C++20 UDP multiplayer arc
    - Header-only `engine/net/include/gsr/net/invite_code.hpp` packs `(IPv4 host u32, UDP port u16, 16-bit invite token u16)` into 64 bits and encodes it as 13 Crockford Base32 characters (`4-4-5`).
    - Hosted servers generate a 256-bit OS CSPRNG ephemeral secret (`BCryptGenRandom`, `getrandom`, or `arc4random_buf`) in RAM only, derive a 5-minute time-bucketed 16-bit token (`derive_invite_token`), and register it via `NetServer::register_invite_token()`.
    - When `sv_lan 0` and `gsr_relay` STUN succeeds, Room Codes automatically encode the server's reflexive public `IPv4:port`; otherwise they encode the detected LAN `IPv4:port`.
-   - Supported natively across VGUI2 **Server Browser** (`Copy Room Code` / `Join by Code`), Desktop Built-in Launcher, Windows Rust Launcher (`goldsrc_launcher.exe`), Android Compose **Network** tab, and console (`room_code`, `invite_code`, `join_code <code>`, `connect <code>`).
+   - Supported natively across VGUI2 **Server Browser** (`Copy Room Code` / `Join by Code`), Windows Rust Launcher (`goldsrc_launcher.exe`), Android Compose **Network** tab, and console (`room_code`, `invite_code`, `join_code <code>`, `connect <code>`).
 
 ---
 
@@ -86,12 +86,12 @@ This specification defines GoldSrc Reborn's clean-room C++20 UDP multiplayer arc
 
 ## 7. Self-Hostable Master, STUN & Tunnel Relay (`tools/gsr_relay.cpp`)
 
-`gsr_relay` is a standalone, single-binary C++20 UDP daemon (default port `27011`, magic `0x52534731` `"1GSR"`) with zero database dependencies:
+`gsr_relay` (core logic in `engine/net/src/relay_server.cpp`) is a standalone, single-binary C++20 UDP daemon (default port `27011`, magic `0x52534731` `"1GSR"`) with zero database dependencies:
 
 | `RelayMsgType` | ID | Direction | Purpose & Hardening |
 | :--- | :---: | :--- | :--- |
-| `MasterHeartbeat` | `1` | Server → Relay | Registers/refreshes a public game server (`sv_lan 0`, `90s` TTL, `4,096`-server table cap). |
+| `MasterHeartbeat` | `1` | Server → Relay | Registers/refreshes a public game server at the endpoint the heartbeat came from (`sv_lan 0`, `90s` TTL, `2,048` servers, `16` per IP). |
 | `MasterQuery` / `MasterList` | `2` / `3` | Client ↔ Relay | Queries active servers filtered by `game_dir` (amplification-capped, per-IP token-bucket rate-limited). |
 | `StunPing` / `StunPong` | `20` / `21` | Peer ↔ Relay | Echoes the caller's reflexive public `IPv4:port` on the **exact bound game UDP socket**. |
 | `HolePunchRequest` / `HolePunchPeer` | `22` / `23` | Client → Relay → Host | Triggers simultaneous outbound UDP hole-punch probes from the registered host's game socket. |
-| `RelayForward` | `24` | Peer ↔ Relay ↔ Peer | Symmetric-NAT fallback UDP tunnel (`<= 1,350 B` inner datagram), strictly gated so at least one endpoint is an active registered host and rate-limited (`480 pkt/s` per IP) against open-relay abuse. |
+| `RelayForward` | `24` | Peer ↔ Relay ↔ Peer | Symmetric-NAT fallback UDP tunnel (`<= 1,350 B` inner datagram), limited to peers contacting a registered host and that host answering them within `60s`, and rate-limited (`360 pkt/s`, `256 KiB/s` per IP). Servers and clients accept relay messages only from their own configured relay. |

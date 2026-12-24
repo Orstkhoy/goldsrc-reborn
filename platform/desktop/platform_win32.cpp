@@ -608,16 +608,6 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             }
             return 0;
         case WM_CHAR:
-            if (state && state->engine && state->menu.open && state->menu.page == DesktopMenuController::Page::Launcher && (state->menu.launcher_join_code_active || state->menu.launcher_edit_name_active)) {
-                if (wparam == '\r') {
-                    state->menu.submit_launcher_join_code(*state->engine);
-                } else if (wparam == '\b') {
-                    (void)state->menu.handle_launcher_backspace(*state->engine);
-                } else if (wparam >= 32u && wparam <= 126u) {
-                    (void)state->menu.handle_launcher_char(*state->engine, static_cast<char>(wparam));
-                }
-                return 0;
-            }
             if (state && state->engine && state->engine->is_any_vgui_dialog_open()) {
                 if (wparam >= 32u && wparam <= 126u) {
                     (void)state->engine->handle_vgui_dialog_char(static_cast<char>(wparam));
@@ -699,12 +689,6 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 }
                 if (state->engine->is_any_vgui_dialog_open()) {
                     (void)state->engine->handle_vgui_dialog_mouse_move(mx, my);
-                    return 0;
-                }
-                if (state->menu.open && state->menu.page == DesktopMenuController::Page::Launcher) {
-                    if (state->menu.handle_launcher_click(*state->engine, state->cam, [hwnd]() { return browse_win32_folder(hwnd); }, mx, my)) {
-                        state->running = false;
-                    }
                     return 0;
                 }
                 if (state->menu.open) {
@@ -818,10 +802,6 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     (void)state->engine->handle_cs_overlay_mouse_move(mx, my);
                     return 0;
                 }
-                if (state->menu.open && state->menu.page == DesktopMenuController::Page::Launcher) {
-                    state->menu.handle_launcher_hover(*state->engine, mx, my);
-                    return 0;
-                }
                 if (state->menu.open) {
                     const int hit = state->engine->hud().hit_test_main_menu(
                         state->engine->main_menu_state(),
@@ -918,8 +898,7 @@ struct Win32MicCapture {
 
 int run_win32_windowed(
     gsr::runtime::EngineConfig config,
-    const std::vector<std::string>& startup_cmds,
-    bool explicit_game_arg
+    const std::vector<std::string>& startup_cmds
 ) {
     HINSTANCE hinst = GetModuleHandleW(nullptr);
     const wchar_t* kClassName = L"GoldSrcRebornWindowClass";
@@ -966,7 +945,7 @@ int run_win32_windowed(
     HWND hwnd = CreateWindowExW(
         0,
         kClassName,
-        L"GoldSrc Reborn " GSR_WIDEN(GSR_VERSION_LABEL) L" - Launcher",
+        L"GoldSrc Reborn " GSR_WIDEN(GSR_VERSION_LABEL),
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -1047,9 +1026,6 @@ int run_win32_windowed(
     }
     state.engine = &engine;
     load_desktop_settings(engine);
-    if (!config.initial_map_path.empty() || explicit_game_arg || (!config.game_dir.empty() && config.game_dir != "valve")) {
-        state.menu.page = DesktopMenuController::Page::Main;
-    }
     state.menu.load_saved_valve_folder(engine);
 
     for (const auto& cmd : startup_cmds) {

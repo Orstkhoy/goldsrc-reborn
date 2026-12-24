@@ -268,7 +268,6 @@ struct MainMenuState {
     bool in_game = false;
     bool is_cstrike = false;
     bool is_dialog = false; // false = bottom-left original GameMenu.res over TGA background; true = centered dialog
-    bool is_launcher = false; // Neutral GoldSrc Reborn game launcher UI (not CS/HL1 themed)
     std::string title = "HALF-LIFE";
     std::string subtitle = "GOLDSRC REBORN";
     std::string dialog_title;
@@ -277,91 +276,6 @@ struct MainMenuState {
     std::vector<std::string> items;
     std::vector<std::string> commands; // Optional parallel GameMenu.res commands
     int selected_index = 0;
-};
-
-enum class LauncherTab : u8 {
-    Library = 0,
-    Multiplayer = 1,
-    Graphics = 2,
-    BugReport = 3
-};
-
-struct LauncherGameCard {
-    std::string dir_name;
-    std::string display_name;
-    std::string folder_path;
-    std::size_t map_count = 0;
-};
-
-struct LauncherGraphicRow {
-    std::string label;
-    std::string value;
-    bool highlight = false;
-};
-
-struct LauncherState {
-    bool visible = false;
-    LauncherTab active_tab = LauncherTab::Library;
-    std::string version_label = "v0.11.4";
-    std::string backend_name = "DirectX 12";
-    std::string resolution_label = "1280x720";
-    std::string display_mode_label = "Windowed";
-    std::string platform_label = "Windows x64";
-    std::string root_folder_label;
-    std::string status_notice;
-    std::string last_map_label;
-    std::string last_pos_label;
-
-    // Library tab
-    std::vector<LauncherGameCard> games;
-    int selected_game = 0;
-
-    // Multiplayer & Stateless Room Codes tab
-    std::string local_display_name = "Player";
-    std::string mp_status_summary = "Offline";
-    std::string active_room_code;
-    bool join_code_input_active = false;
-    bool edit_name_input_active = false;
-    std::string join_code_input;
-
-    // Graphics tab
-    std::vector<LauncherGraphicRow> gfx_left;
-    std::vector<LauncherGraphicRow> gfx_right;
-
-    // Hover state updated on mouse move for crisp visual feedback
-    f32 mouse_x = -1.0f;
-    f32 mouse_y = -1.0f;
-};
-
-enum class LauncherHitKind : u8 {
-    Nothing = 0,
-    TabLibrary,
-    TabMultiplayer,
-    TabGraphics,
-    TabBugReport,
-    SidebarBrowseFolder,
-    SidebarQuit,
-    PlaySelectedGame,
-    SelectGameCard,       // index = game index
-    AutoDetectSteam,
-    CopyRoomCode,
-    ToggleEditName,
-    ToggleJoinCode,
-    SubmitJoinCode,
-    CancelJoinCode,
-    OpenServerBrowser,
-    OpenCreateServer,
-    GfxLeftRow,           // index = row index
-    GfxRightRow,          // index = row index
-    GfxResetEngine,
-    BugSaveReport,
-    BugOpenGitHub,
-    BugCopySysInfo
-};
-
-struct LauncherHit {
-    LauncherHitKind kind = LauncherHitKind::Nothing;
-    int index = -1;
 };
 
 // Parses classic GoldSrc `sprites/hud.txt` sprite atlas definitions.
@@ -427,8 +341,6 @@ public:
     // CS 1.6 Buy/Team modal hit-testing: returns 0..N-1 for rows, 100..103 for quick-buy footer buttons, -1 if none.
     [[nodiscard]] int hit_test_cs_buy_menu(const HudStatusState& state, f32 mouse_x, f32 mouse_y) const noexcept;
     [[nodiscard]] int hit_test_cs_team_menu(const HudStatusState& state, f32 mouse_x, f32 mouse_y) const noexcept;
-    void draw_launcher(const LauncherState& state);
-    [[nodiscard]] LauncherHit hit_test_launcher(const LauncherState& state, f32 mouse_x, f32 mouse_y) const;
     void draw_console_overlay(
         std::span<const std::string> history,
         std::string_view input_line,

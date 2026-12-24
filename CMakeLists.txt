@@ -447,6 +447,7 @@ gsr_apply_warnings(gsr_world)
 add_library(gsr_net STATIC
     engine/net/src/udp_socket.cpp
     engine/net/src/netchan.cpp
+    engine/net/src/relay_server.cpp
     engine/net/src/server.cpp
     engine/net/src/server_gameplay.cpp
     engine/net/src/server_cs_rules.cpp
@@ -745,6 +746,7 @@ if(GSR_BUILD_TESTS)
         tests/test_world_physics_campaign.cpp
         tests/test_multiplayer_ui.cpp
         tests/test_multiplayer_ui_v09.cpp
+        tests/test_net_hardening.cpp
         tests/test_ai_bots.cpp
         tests/test_ai_bots_tactical.cpp
         tests/test_ai_bots_physics.cpp
@@ -756,8 +758,24 @@ if(GSR_BUILD_TESTS)
         tests/test_hl1_dm_track4.cpp
         tests/test_v01101_hud_vgui.cpp
         tests/test_v0112_gameplay_ai_ui.cpp
+        tests/test_desktop_menu.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)
+    if(GSR_BUILD_DESKTOP AND NOT APPLE)
+        # Drive the real Windows/Linux in-game menu controller headlessly
+        target_sources(gsr_core_tests PRIVATE
+            platform/desktop/desktop_menu.cpp
+            platform/desktop/desktop_menu_actions.cpp
+        )
+        target_include_directories(gsr_core_tests PRIVATE platform/desktop)
+        target_compile_definitions(gsr_core_tests PRIVATE GSR_TEST_DESKTOP_MENU=1)
+        if(WIN32)
+            target_compile_definitions(gsr_core_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+            target_link_libraries(gsr_core_tests PRIVATE user32 shell32)
+        elseif(GSR_HAS_X11)
+            target_compile_definitions(gsr_core_tests PRIVATE GSR_HAS_X11=1)
+        endif()
+    endif()
     if(GSR_BUILD_DESKTOP)
         target_link_libraries(gsr_core_tests PRIVATE gsr_engine_ffi)
         target_compile_definitions(gsr_core_tests PRIVATE GSR_HAS_ENGINE_FFI=1)

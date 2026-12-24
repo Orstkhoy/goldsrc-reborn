@@ -175,7 +175,8 @@ void test_v093_cs16_multiplayer_browser_and_friends() {
         expect(static_cast<bool>(cli.connect(join_addr, "RoomJoiner", 1.0, "#GSRTOK:" + std::to_string(join_tok), "gordon")),
                "v0.11.4: NetClient initiates room-token join");
         double sim_t = 1.0;
-        for (int step = 0; step < 30 && !cli.is_connected(); ++step) {
+        for (int step = 0; step < 200 && !cli.is_connected(); ++step) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1)); // Loopback delivery is not instant on busy CI runners
             sim_t += 0.02;
             srv.tick(empty_world, 0.02f, sim_t);
             cli.poll(sim_t);
@@ -437,59 +438,14 @@ void test_v095_launcher_physics_and_hl1_fixes() {
     }
 }
 
-void test_v096_launcher_friends_and_bug_report() {
-    // 1. Upgraded smooth 512x256 anti-aliased font atlas + modern 4-tab Launcher rendering & hit-testing
+void test_v096_font_atlas_and_bug_report() {
+    // 1. Upgraded smooth 512x256 anti-aliased font atlas
     {
         gsr::ui::HudRenderer hud;
         expect(hud.font_atlas().width == 1024u && hud.font_atlas().height == 512u,
                "v0.9.6+: HudRenderer builds 1024x512 proportional anti-aliased font atlas");
         expect(hud.measure_text("Settings", 1.0f) < hud.measure_text("SETTINGS", 1.0f),
                "v0.11.1: Proportional mixed-case lowercase glyphs measure narrower than all-caps");
-
-        gsr::ui::LauncherState st{};
-        st.visible = true;
-        st.active_tab = gsr::ui::LauncherTab::Library;
-        st.version_label = "v0.9.6";
-        st.backend_name = "DirectX 12";
-        st.games = {
-            {"valve", "Half-Life", "/games/valve", 125},
-            {"cstrike", "Counter-Strike 1.6", "/games/cstrike", 42},
-        };
-        st.local_display_name = "Lecha";
-        st.mp_status_summary = "Hosting 192.168.1.10:27015 (1/16 players)";
-        st.active_room_code = "GSR-ABCD-EFGH-JKLMN";
-        st.gfx_left = {{"RENDERER", "DIRECTX 12", true}, {"RESOLUTION", "1920x1080", false}};
-        st.gfx_right = {{"TEXTURE FILTER", "LINEAR", false}, {"SHOW FPS", "ON", false}};
-
-        hud.begin_frame(1280.0f, 720.0f);
-        hud.draw_launcher(st);
-        expect(!hud.vertices().empty(), "v0.9.6: Modern Launcher Library tab emits vertices");
-
-        // Hit-test sidebar tabs (Library, Multiplayer, Graphics, Bug Report)
-        expect(hud.hit_test_launcher(st, 80.0f, 130.0f).kind == gsr::ui::LauncherHitKind::TabLibrary,
-               "v0.9.6: Launcher Library sidebar tab hit-tests cleanly");
-        expect(hud.hit_test_launcher(st, 80.0f, 178.0f).kind == gsr::ui::LauncherHitKind::TabMultiplayer,
-               "v0.11.4: Launcher Multiplayer sidebar tab hit-tests cleanly");
-        expect(hud.hit_test_launcher(st, 80.0f, 226.0f).kind == gsr::ui::LauncherHitKind::TabGraphics,
-               "v0.9.6: Launcher Graphics sidebar tab hit-tests cleanly");
-        expect(hud.hit_test_launcher(st, 80.0f, 274.0f).kind == gsr::ui::LauncherHitKind::TabBugReport,
-               "v0.9.6: Launcher Bug Report sidebar tab hit-tests cleanly");
-
-        // Render Multiplayer, Graphics, and Bug Report tabs cleanly
-        st.active_tab = gsr::ui::LauncherTab::Multiplayer;
-        hud.begin_frame(1280.0f, 720.0f);
-        hud.draw_launcher(st);
-        expect(!hud.vertices().empty(), "v0.11.4: Modern Launcher Multiplayer & Room Codes tab renders cleanly");
-
-        st.active_tab = gsr::ui::LauncherTab::Graphics;
-        hud.begin_frame(1280.0f, 720.0f);
-        hud.draw_launcher(st);
-        expect(!hud.vertices().empty(), "v0.9.6: Modern Launcher Graphics tab renders cleanly");
-
-        st.active_tab = gsr::ui::LauncherTab::BugReport;
-        hud.begin_frame(1280.0f, 720.0f);
-        hud.draw_launcher(st);
-        expect(!hud.vertices().empty(), "v0.9.6: Modern Launcher Bug Report tab renders cleanly");
     }
 
     // 2. Engine diagnostics, pre-filled GitHub Bug URL, and capture_bug_report
@@ -1158,6 +1114,14 @@ void test_v0114_authoritative_mp_relay_and_fastdl() {
         cfg.cs_startmoney = 3500;
         cfg.allow_download = true;
         cfg.map_name = "de_dust2_custom.bsp";
+
+        // In-process UDP RelayForward tunnel socket to verify symmetric-NAT RelayForward (24) end-to-end.
+        // It must be the server's configured relay: envelopes from any other address are ignored.
+        net::UdpSocket relay_sock;
+        expect(static_cast<bool>(relay_sock.bind(0, true)), "v0.11.4: in-test RelayForward UDP socket binds");
+        const auto relay_addr = net::NetAddress::loopback(relay_sock.local_port());
+        cfg.lan_only = false;
+        cfg.master_address = relay_addr;
         expect(static_cast<bool>(srv.start(cfg)), "v0.11.4: CS 1.6 authoritative NetServer starts");
 
         std::vector<u8> fake_bsp(3500u);
@@ -1171,11 +1135,7 @@ void test_v0114_authoritative_mp_relay_and_fastdl() {
             {{ 512.0f, 40.0f, 0.0f}, 3.14f, net::TeamId::Blue},
         });
 
-        // Set up an in-process UDP RelayForward tunnel socket to verify symmetric-NAT RelayForward (24) end-to-end!
-        net::UdpSocket relay_sock;
-        expect(static_cast<bool>(relay_sock.bind(0, true)), "v0.11.4: in-test RelayForward UDP socket binds");
         const auto srv_addr = net::NetAddress::loopback(srv.bound_port());
-        const auto relay_addr = net::NetAddress::loopback(relay_sock.local_port());
 
         auto pump_relay = [&]() {
             std::array<u8, 2048> rbuf{};
@@ -1301,7 +1261,7 @@ void run_multiplayer_ui_v09_tests() {
     test_v093_cs16_multiplayer_browser_and_friends();
     test_v094_bugfix_regressions();
     test_v095_launcher_physics_and_hl1_fixes();
-    test_v096_launcher_friends_and_bug_report();
+    test_v096_font_atlas_and_bug_report();
     test_v0961_gameplay_hotfix();
     test_v0962_multiplayer_hotfix();
     test_v0963_physics_and_map_hotfix();

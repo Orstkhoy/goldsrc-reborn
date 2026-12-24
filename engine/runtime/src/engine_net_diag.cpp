@@ -25,6 +25,16 @@
 #include <thread>
 #include <unordered_map>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace gsr::runtime {
 
 using namespace engine_detail;
@@ -425,7 +435,18 @@ void Engine::cycle_spectator_cam_mode() noexcept {
 // cycle_spectator_target moved to engine_qol_v0114.cpp (supports both remote humans & bots)
 
 
+bool Engine::steam_autodetect_enabled() noexcept {
+#if defined(_WIN32)
+    // Read the live process block: gsr_engine_ffi.dll owns a separate static CRT with its own getenv() snapshot.
+    return ::GetEnvironmentVariableA("GSR_NO_STEAM_AUTODETECT", nullptr, 0u) == 0u;
+#else
+    const char* v = std::getenv("GSR_NO_STEAM_AUTODETECT");
+    return v == nullptr || *v == '\0';
+#endif
+}
+
 std::filesystem::path Engine::discover_steam_halflife_root() {
+    if (!steam_autodetect_enabled()) return {};
     std::error_code ec;
     std::vector<std::filesystem::path> candidates;
 #if defined(_WIN32)

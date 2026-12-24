@@ -1,11 +1,21 @@
 #include "test_harness.hpp"
 
+#include <cstdlib>
 #include <string_view>
 
 int g_failures = 0;
 
 int main(int argc, char** argv) {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
+
+    // Hermetic suites: results must not depend on a local Steam Half-Life / CS 1.6 install
+#if defined(_WIN32)
+    (void)_putenv_s("GSR_NO_STEAM_AUTODETECT", "1");
+#else
+    (void)setenv("GSR_NO_STEAM_AUTODETECT", "1", 1);
+#endif
+    expect(!gsr::runtime::Engine::steam_autodetect_enabled(), "Test suites run with Steam auto-detection disabled");
+    expect(gsr::runtime::Engine::discover_steam_halflife_root().empty(), "Test suites never discover a local Steam install");
 
     std::string_view suite = "all";
     for (int i = 1; i < argc; ++i) {
@@ -24,7 +34,9 @@ int main(int argc, char** argv) {
     }
     if (suite == "all" || suite == "multiplayer_ui") {
         run_multiplayer_ui_tests();
+        run_net_hardening_tests();
         run_v01101_hud_vgui_tests();
+        run_desktop_menu_tests();
     }
     if (suite == "all" || suite == "ai_bots") {
         run_ai_bots_tests();
