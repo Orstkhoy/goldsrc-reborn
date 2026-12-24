@@ -9,6 +9,8 @@
 #include "gsr/physics/player_move.hpp"
 
 #include <array>
+#include <atomic>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -47,14 +49,36 @@ struct ReceivedVoicePacket {
     std::vector<i16> pcm_16k;
 };
 
-// HTTP/1.1 FastDL helper (`sv_downloadurl`) with 32 MiB cap and mandatory IEEE CRC32 verification.
+// Blocking HTTP FastDL helper (`sv_downloadurl`) with 32 MiB cap, overall deadline and IEEE CRC32 verification.
+// The URL comes from the remote server: use `FastDlTask` on the game thread, which never blocks a frame.
 [[nodiscard]] bool fetch_fastdl_map_http(
     std::string_view base_url,
     std::string_view clean_map_basename,
     u32 expected_crc32,
     std::vector<u8>& out_bytes,
-    std::string& out_error
+    std::string& out_error,
+    f64 max_seconds = 120.0,
+    const std::atomic<bool>* cancel = nullptr
 );
+
+// Runs one FastDL request on a background thread. Destroying the task abandons the request without waiting for it.
+class FastDlTask {
+public:
+    FastDlTask(std::string base_url, std::string clean_map_basename, u32 expected_crc32, f64 max_seconds = 120.0);
+    ~FastDlTask();
+    FastDlTask(const FastDlTask&) = delete;
+    FastDlTask& operator=(const FastDlTask&) = delete;
+
+    [[nodiscard]] bool finished() const noexcept;
+    // Valid once finished(): true and the verified bytes, or false and a reason.
+    [[nodiscard]] bool take_result(std::vector<u8>& out_bytes, std::string& out_error);
+    [[nodiscard]] const std::string& map_name() const noexcept { return map_name_; }
+
+private:
+    struct Shared;
+    std::shared_ptr<Shared> shared_;
+    std::string map_name_;
+};
 
 // GoldSrc multiplayer UDP client with client-side movement prediction/smooth reconciliation,
 // timestamped snapshot ring interpolation, challenge-response auth, same-socket STUN / Hole-Punch /

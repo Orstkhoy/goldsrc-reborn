@@ -741,6 +741,7 @@ if(GSR_BUILD_TESTS)
         tests/test_main.cpp
         tests/test_core_formats.cpp
         tests/test_core_formats_v010.cpp
+        tests/test_fastdl.cpp
         tests/test_world_physics.cpp
         tests/test_world_physics_campaign.cpp
         tests/test_multiplayer_ui.cpp

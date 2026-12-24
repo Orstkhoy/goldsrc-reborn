@@ -27,6 +27,7 @@ int main(int argc, char** argv) {
 
     if (suite == "all" || suite == "core_formats") {
         run_core_formats_tests();
+        run_fastdl_tests();
     }
     if (suite == "all" || suite == "world_physics") {
         run_world_physics_tests();

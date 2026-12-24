@@ -782,6 +782,68 @@ std::string Engine::multiplayer_status_summary() const {
     return "Offline (LAN IP: " + net::detect_local_ipv4() + ")";
 }
 
+std::filesystem::path Engine::downloaded_maps_dir() const {
+    const std::filesystem::path root = !game_folder_path_.empty() ? game_folder_path_ : std::filesystem::temp_directory_path();
+    return root / "downloads" / "maps";
+}
+
+bool Engine::save_and_load_downloaded_map(const std::string& clean_name, std::span<const u8> bytes) {
+    std::error_code ec;
+    std::filesystem::create_directories(downloaded_maps_dir(), ec);
+    const std::filesystem::path path = downloaded_maps_dir() / clean_name;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    out.close();
+    if (!out || !load_bsp_file(path)) return false;
+    last_auto_loaded_server_map_ = net_client_.server_map();
+    chat_lines_.push_back("DOWNLOADED & LOADED " + clean_name);
+    return true;
+}
+
+// The current server map is missing locally: try the verified cache, then FastDL, then in-band UDP.
+void Engine::begin_server_map_download(const std::string& server_map) {
+    const std::string clean = net::sanitize_download_map_basename(server_map);
+    if (clean.empty() || net_server_.is_running() || !console_.get_bool("cl_allowdownload", true)) {
+        external_changelevel_request_ = server_map;
+        return;
+    }
+    const std::filesystem::path cached = downloaded_maps_dir() / clean;
+    std::error_code ec;
+    if (std::filesystem::exists(cached, ec)) {
+        std::ifstream cf(cached, std::ios::binary);
+        const std::vector<u8> bytes((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
+        if (!bytes.empty() && (net_client_.server_map_crc32() == 0u || net::crc32_ieee(bytes) == net_client_.server_map_crc32()) &&
+            load_bsp_file(cached)) {
+            return;
+        }
+    }
+    if (!net_client_.server_download_url().empty()) {
+        fastdl_task_ = std::make_unique<net::FastDlTask>(net_client_.server_download_url(), clean, net_client_.server_map_crc32());
+        chat_lines_.push_back("DOWNLOADING MAP " + clean + "...");
+        return;
+    }
+    begin_inband_map_download(clean);
+}
+
+void Engine::begin_inband_map_download(const std::string& clean_name) {
+    if (net_client_.server_allows_download() && net_client_.server_map_size_bytes() > 0u &&
+        net_client_.begin_inband_map_download(clean_name, net_client_.server_map_size_bytes(), net_client_.server_map_crc32())) {
+        chat_lines_.push_back("DOWNLOADING MAP " + clean_name + "...");
+        return;
+    }
+    external_changelevel_request_ = net_client_.server_map();
+}
+
+void Engine::step_server_map_download() {
+    if (!fastdl_task_ || !fastdl_task_->finished()) return;
+    const auto task = std::move(fastdl_task_);
+    std::vector<u8> bytes;
+    std::string error;
+    if (task->take_result(bytes, error) && save_and_load_downloaded_map(task->map_name(), bytes)) return;
+    core::log_warn("NetClient", "FastDL failed (" + (error.empty() ? std::string("map did not load") : error) + "), trying the game server.");
+    begin_inband_map_download(task->map_name());
+}
+
 void Engine::drain_net_client_events() {
     net_client_.set_interp_delay(console_.get_float("cl_interp", 0.05f));
     if (auto mc = net_client_.take_map_change_event(); mc && !net_server_.is_running()) {
@@ -805,17 +867,7 @@ void Engine::drain_net_client_events() {
         std::string dl_name;
         std::vector<u8> dl_bytes;
         if (!net_server_.is_running() && net_client_.take_completed_map_download(dl_name, dl_bytes)) {
-            std::error_code ec;
-            const std::filesystem::path dl_dir = (!game_folder_path_.empty() ? game_folder_path_ : std::filesystem::temp_directory_path()) / "downloads" / "maps";
-            std::filesystem::create_directories(dl_dir, ec);
-            const std::filesystem::path dst_path = dl_dir / dl_name;
-            std::ofstream out(dst_path, std::ios::binary | std::ios::trunc);
-            out.write(reinterpret_cast<const char*>(dl_bytes.data()), static_cast<std::streamsize>(dl_bytes.size()));
-            out.close();
-            if (load_bsp_file(dst_path)) {
-                last_auto_loaded_server_map_ = dl_name;
-                chat_lines_.push_back("DOWNLOADED & LOADED " + dl_name);
-            }
+            (void)save_and_load_downloaded_map(dl_name, dl_bytes);
         }
     }
     if (auto ls = net_client_.take_loadout_sync(); ls && !net_server_.is_running()) {
