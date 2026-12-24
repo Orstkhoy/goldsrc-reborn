@@ -55,6 +55,7 @@ platform/      (desktop Win32/X11/macOS host, Windows Rust launcher, Android Kot
 - Keep `engine/runtime/include/gsr/runtime/engine_ffi.h` and `platform/windows/launcher/src/ffi.rs` in strict ABI lockstep (`python3 tools/check_ffi_abi.py`).
 - **Source File Line Cap (`<= 1,350` lines):** Every source/header file under `engine/`, `platform/`, `tools/`, and `tests/` must remain **`<= 1,350` lines** (enforced automatically by `python3 tools/preflight.py --clippy`). Split growing subsystems into cohesive companion `.cpp` files proactively.
 - Never name any enum enumerator `None` in headers included alongside X11 (`#define None 0L`).
+- **macOS is paused until `v1.0.0`:** no CI job, release package, or playtest. Keep the macOS and Metal sources in the tree and mirror shared changes into them where practical, but treat them as unbuilt and untested.
 
 ---
 
@@ -104,7 +105,7 @@ Follow the full step-by-step runbook in [**`docs/operations/RELEASE_PLAYBOOK.md`
 
 1. **Short PR Branches — Never Push Unverified Code Straight to `main`:**
    - Branch off `main` using a descriptive name (`fix/v0114-combat-hostages`, `feat/v0114-authoritative-mp`, `docs/...`).
-   - Open a PR into `main`, wait for all **5** CI checks (`Linux`, `Linux ASan/UBSan`, `Windows MSVC + Rust`, `macOS Metal`, `Android APK`) to pass, and **Squash & Merge** once green so `main` stays 100% releasable at all times.
+   - Open a PR into `main`, wait for all **4** CI checks (`Linux`, `Linux ASan/UBSan`, `Windows MSVC + Rust`, `Android APK`) to pass, and **Squash & Merge** once green so `main` stays 100% releasable at all times.
 2. **Keep PR Scope Tight (No Mega-Patches):**
    - Target **1 subsystem or 1–2 tightly related issues per PR**. Split cross-cutting work (e.g., VFS vs. RHI shaders vs. Bot AI vs. Netcode vs. Docs) into separate sequential PRs so regressions are easy to review and bisect.
    - Confirm target `#issue` numbers (using `Fixes #N` in PR body/commits) and never alter field `id:` keys or dropdown values in `.github/ISSUE_TEMPLATE/bug_report.yml` (coupled to `Engine::build_github_bug_url()`).
@@ -113,8 +114,8 @@ Follow the full step-by-step runbook in [**`docs/operations/RELEASE_PLAYBOOK.md`
    - Run **`python3 tools/preflight.py --clippy`** before pushing (verifies C++/Rust FFI ABI parity, RHI symbol isolation, zero proprietary assets, version lockstep, `<= 1,350`-line per-file cap, Rust launcher `cargo clippy -D warnings`, and local `cmake --build` + `ctest` when configured).
 4. **Decoupled Release PR & Tagging:**
    - Merge feature/fix PRs into `main` first.
-   - Cut a dedicated **Release / Docs Sync PR** (`release/v<VER>` or `docs/v<VER>-...`): run `python3 tools/bump_version.py <VER>`, sync all Markdown docs (`CHANGELOG.md`, `README.md`, `docs/*`), pass all 5 CI jobs, and squash-merge into `main`.
-   - Only when explicitly cutting a release after `main` CI is 100% green, push an annotated tag (`git tag -a v<VER> -m "..." && git push origin v<VER>`) and confirm `.github/workflows/release.yml` publishes all 4 platform packages + `SHA256SUMS.txt`.
+   - Cut a dedicated **Release / Docs Sync PR** (`release/v<VER>` or `docs/v<VER>-...`): run `python3 tools/bump_version.py <VER>`, sync all Markdown docs (`CHANGELOG.md`, `README.md`, `docs/*`), pass all 4 CI jobs, and squash-merge into `main`.
+   - Only when explicitly cutting a release after `main` CI is 100% green, push an annotated tag (`git tag -a v<VER> -m "..." && git push origin v<VER>`) and confirm `.github/workflows/release.yml` publishes all 3 platform packages + `SHA256SUMS.txt`.
 
 ## 8. Repository Hygiene & Organization Rules
 - **Keep `README.md` Focused:** Preserve the visual storefront layout; list only the **latest release** (3–5 bullets) directly in `README.md` plus the collapsible `<details>` table. Put full historical release notes in `CHANGELOG.md`.

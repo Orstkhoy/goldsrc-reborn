@@ -2,7 +2,7 @@
 
 > Back to [**Documentation Hub (`docs/README.md`)**](../README.md) · Paired with [**Playtest Checklist (`PLAYTEST_CHECKLIST.md`)**](PLAYTEST_CHECKLIST.md).
 
-Use this exact sequence whenever cutting a hotfix (`v0.X.Y.Z`), feature update (`v0.X.Y`), or milestone (`v0.X.0`) so all 4 platform artifacts, C++/Rust FFI bindings, and all 19 Markdown docs stay 100% synchronized.
+Use this exact sequence whenever cutting a hotfix (`v0.X.Y.Z`), feature update (`v0.X.Y`), or milestone (`v0.X.0`) so all 3 platform artifacts, C++/Rust FFI bindings, and all 19 Markdown docs stay 100% synchronized.
 
 ## 1. Pre-Flight Sync & Local Verification
 
@@ -57,9 +57,9 @@ ctest --test-dir build-rel --output-on-failure --parallel
 3. **`docs/COMPATIBILITY.md` & `docs/ROADMAP.md`:** Update baseline version references, add `v<VER>` to the newest-first **Shipped Milestones Index** in `docs/ROADMAP.md`, and advance upcoming deliverables if a milestone item shipped.
 4. **Full `.md` Drift Audit (`git ls-files "*.md"`):** Confirm `AGENTS.md`, `SECURITY.md`, `CONTRIBUTING.md`, `.github/pull_request_template.md`, `docs/README.md`, `docs/ARCHITECTURE.md`, `docs/operations/*`, `docs/specs/*`, and `shaders/README.md` have zero stale links or outdated baselines, and record the engineering audit in the private notes repository per `AGENTS.md`.
 
-## 4. Open PR, Pass 5-Job CI & Squash-Merge to `main`
+## 4. Open PR, Pass 4-Job CI & Squash-Merge to `main`
 
-Do **not** push directly to `main` or push a `v<VER>` git tag until all 5 CI jobs pass on the PR:
+Do **not** push directly to `main` or push a `v<VER>` git tag until all 4 CI jobs pass on the PR:
 
 ```bash
 python3 tools/preflight.py --clippy
@@ -70,12 +70,11 @@ git push -u origin release/v<VER>
 gh pr create --base main --title "v<VER>: <concise summary>" --fill
 ```
 
-Wait for all **5** `.github/workflows/ci.yml` jobs to succeed on the PR, then **Squash & Merge** into `main`:
+Wait for all **4** `.github/workflows/ci.yml` jobs to succeed on the PR, then **Squash & Merge** into `main`:
 1. `Linux (GCC + Vulkan + X11)`
 2. `Linux (Debug + ASan/UBSan)`
 3. `Windows (MSVC + Vulkan + DX12 + Win32)`
 4. `Android APK (arm64-v8a + Vulkan)`
-5. `macOS (Clang + Metal + Cocoa)`
 
 ```bash
 gh pr merge --squash --delete-branch
@@ -83,7 +82,7 @@ git checkout main
 git pull --ff-only origin main
 ```
 
-## 5. Tag & Verify 4-Platform GitHub Release (On Explicit Release Cut)
+## 5. Tag & Verify 3-Platform GitHub Release (On Explicit Release Cut)
 
 ```bash
 git tag -a "v<VER>" -m "v<VER> — <Release Theme>"
@@ -92,10 +91,9 @@ git push origin "v<VER>"
 
 Monitor `.github/workflows/release.yml` to completion and verify on `https://github.com/Orstkhoy/goldsrc-reborn/releases/tag/v<VER>` that:
 - `release.yml` validated `${TAG#v} == CMakeLists.txt VERSION`.
-- All 5 release assets are attached and non-empty:
+- All 4 release assets are attached and non-empty:
   1. `goldsrc-reborn-v<VER>-android-arm64-v8a.apk`
   2. `goldsrc-reborn-v<VER>-windows-x64.zip` (`goldsrc_launcher.exe`, `gsr_engine_ffi.dll`, `goldsrc_reborn.exe`, `README.md`, `LICENSE`)
   3. `goldsrc-reborn-v<VER>-linux-x64.tar.gz`
-  4. `goldsrc-reborn-v<VER>-macos-arm64.tar.gz`
-  5. `SHA256SUMS.txt`
+  4. `SHA256SUMS.txt`
 - Curated `CHANGELOG.md` notes appear above the `### Downloads` section.

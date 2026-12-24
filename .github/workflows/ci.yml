@@ -154,19 +154,3 @@ jobs:
         run: gradle -p platform/android assembleDebug --no-daemon
       - name: Verify APK output
         run: ls -lh platform/android/app/build/outputs/apk/debug/app-debug.apk
-
-  macos-metal:
-    name: macOS (Clang + Metal + Cocoa)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Verify C++/Rust FFI ABI Parity
-        run: python3 tools/check_ffi_abi.py
-      - name: Configure
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=OFF
-      - name: Build
-        run: cmake --build build --parallel
-      - name: Run Unit Tests
-        run: ctest --test-dir build --output-on-failure --parallel
-      - name: Smoke Test Launcher (Headless Null RHI)
-        run: ./build/goldsrc_reborn --rhi=null --headless
