@@ -19,8 +19,8 @@ Found something broken? Press **`F10`** in-game or use the Launcher's **Bug Repo
 | Platform | Launcher / Host | Default Backend | Optional Backend | Status |
 | --- | --- | --- | --- | --- |
 | **Windows x64** | `goldsrc_launcher.exe` (Rust `egui` + `gsr_engine_ffi.dll`) & `goldsrc_reborn.exe` (Win32 + `waveIn` mic) | DirectX 12 (DXR 1.1 RT + DLSS/FSR) | Vulkan 1.2+ (RayQuery) | Supported (CI + Release) |
-| **macOS (`arm64`)** | `goldsrc_reborn` (Cocoa + Built-in Launcher + CoreAudio mic + `MOUSE3..5`) | Apple Metal (Metal RT) | Vulkan (MoltenVK) | Supported (CI + Release) |
-| **Linux x64** | `goldsrc_reborn` (X11 + Built-in Launcher + dynamic ALSA mic + `MOUSE3..5`) | Vulkan 1.2+ (RayQuery) | Headless Null (`--headless` / `--dedicated`) | Supported (CI + Release + `ASan/UBSan`) |
+| **macOS (`arm64`)** | `goldsrc_reborn` (Cocoa + in-game menu + CoreAudio mic + `MOUSE3..5`) | Apple Metal (Metal RT) | Vulkan (MoltenVK) | Supported (CI + Release) |
+| **Linux x64** | `goldsrc_reborn` (X11 + in-game menu + dynamic ALSA mic + `MOUSE3..5`) | Vulkan 1.2+ (RayQuery) | Headless Null (`--headless` / `--dedicated`) | Supported (CI + Release + `ASan/UBSan`) |
 | **Android (`arm64-v8a`)** | `#11151B` Dark-Glass Compose Launcher + Direct VGUI2 Touch + Gyro + SAF `.pak`/`.zip` | Vulkan 1.1/1.2 (`minSdk 26`, TBDR RayQuery RT) | — | Supported (CI + APK Release) |
 
 ## Half-Life 1 (`valve`) Detailed Breakdown

@@ -24,6 +24,7 @@ int main(int argc, char** argv) {
     if (suite == "all" || suite == "multiplayer_ui") {
         run_multiplayer_ui_tests();
         run_v01101_hud_vgui_tests();
+        run_desktop_menu_tests();
     }
     if (suite == "all" || suite == "ai_bots") {
         run_ai_bots_tests();
