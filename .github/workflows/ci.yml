@@ -13,7 +13,35 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  CCACHE_COMPRESS: 'true'
+  CCACHE_MAXSIZE: 400M
+
 jobs:
+  # Documentation-only pull requests skip the four platform builds. A job skipped by `if` still satisfies
+  # its required status check. The Linux job always runs, because it also runs the preflight gate.
+  changes:
+    name: Detect code changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          code=true
+          if [ "$EVENT" = pull_request ]; then
+            # HEAD is GitHub's merge commit: its first parent is the base branch
+            files=$(git diff --name-only HEAD^1 HEAD)
+            echo "$files"
+            if [ -n "$files" ] && ! grep -qvE '\.md$|^LICENSE$|^\.github/ISSUE_TEMPLATE/' <<< "$files"; then code=false; fi
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   linux-vulkan:
     name: Linux (GCC + Vulkan + X11)
     runs-on: ubuntu-latest
@@ -24,13 +52,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build ccache glslang-tools libx11-dev libasound2-dev
           glslangValidator --version
-      - name: Cache C/C++ build objects
-        uses: actions/cache@v4
+      - name: Restore C/C++ build objects
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ccache
-          key: ccache-linux-rel-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'shaders/**') }}
-          restore-keys: |
-            ccache-linux-rel-${{ runner.os }}-
+          key: ccache2-linux-rel-${{ github.sha }}
+          restore-keys: ccache2-linux-rel-
       - name: Run Unified Preflight Gate (FFI ABI, RHI Isolation, Asset Hygiene, Version Lockstep)
         run: python3 tools/preflight.py --ci
       - name: Configure
@@ -41,9 +68,17 @@ jobs:
         run: ctest --test-dir build --output-on-failure --parallel
       - name: Smoke Test Launcher (Headless Null RHI)
         run: ./build/goldsrc_reborn --backend=null --headless
+      - name: Save build objects (main only, so pull requests cannot fill the 10 GB cache quota)
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache2-linux-rel-${{ github.sha }}
 
   linux-asan-ubsan:
     name: Linux (Debug + ASan/UBSan)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }} # Unknown means build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,13 +86,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build ccache libasound2-dev
-      - name: Cache ASan/UBSan build objects
-        uses: actions/cache@v4
+      - name: Restore ASan/UBSan build objects
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ccache
-          key: ccache-linux-san-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
-          restore-keys: |
-            ccache-linux-san-${{ runner.os }}-
+          key: ccache2-linux-san-${{ github.sha }}
+          restore-keys: ccache2-linux-san-
       - name: Configure (ASan + UBSan)
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGSR_ENABLE_VULKAN=OFF -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
       - name: Build
@@ -67,10 +101,20 @@ jobs:
           ASAN_OPTIONS: detect_leaks=0
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: ctest --test-dir build --output-on-failure --parallel
+      - name: Save build objects (main only, so pull requests cannot fill the 10 GB cache quota)
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache2-linux-san-${{ github.sha }}
 
   windows-msvc-vulkan:
     name: Windows (MSVC + Vulkan + DX12 + Win32)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }} # Unknown means build
     runs-on: windows-latest
+    env:
+      CCACHE_DIR: ${{ github.workspace }}\.ccache
     steps:
       - uses: actions/checkout@v4
       - name: Install Khronos glslang shader compiler & verify Windows SDK DXC
@@ -92,14 +136,44 @@ jobs:
           & $dxc.FullName --version
       - name: Verify C++/Rust FFI ABI Parity
         run: python tools/check_ffi_abi.py
+      - name: Install ccache & set up the MSVC environment for Ninja
+        shell: pwsh
+        run: |
+          $ver = "4.14.4"
+          $sha = "e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e"
+          $zip = "$env:RUNNER_TEMP\ccache.zip"
+          Invoke-WebRequest -Uri "https://github.com/ccache/ccache/releases/download/v$ver/ccache-$ver-windows-x86_64.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $sha) { throw "ccache download failed its SHA-256 check" }
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\ccache" -Force
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\ccache" -Recurse -Filter ccache.exe | Select-Object -First 1
+          $exe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            $name, $value = $_ -split '=', 2
+            if ($name -and [Environment]::GetEnvironmentVariable($name) -ne $value) { "$name=$value" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append }
+          }
+      - name: Restore C/C++ build objects
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache2-windows-rel-${{ github.sha }}
+          restore-keys: ccache2-windows-rel-
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: |
+          cmake --build build --parallel
+          ccache --show-stats
       - name: Run Unit Tests
-        run: ctest --test-dir build -C Release --output-on-failure --parallel
+        run: ctest --test-dir build --output-on-failure --parallel
       - name: Smoke Test Launcher (Headless Null RHI)
-        run: .\build\Release\goldsrc_reborn.exe --backend=null --headless
+        run: .\build\goldsrc_reborn.exe --backend=null --headless
+      - name: Save build objects (main only, so pull requests cannot fill the 10 GB cache quota)
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache2-windows-rel-${{ github.sha }}
       - name: Set up Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -112,10 +186,10 @@ jobs:
       - name: Lint & Build Windows Rust Launcher (Direct FFI)
         shell: pwsh
         run: |
-          $env:GSR_FFI_LIB_DIR = "$PWD\build\Release"
+          $env:GSR_FFI_LIB_DIR = "$PWD\build"
           cargo clippy --manifest-path platform/windows/launcher/Cargo.toml -- -D warnings
           cargo build --release --manifest-path platform/windows/launcher/Cargo.toml
-          Copy-Item build/Release/gsr_engine_ffi.dll platform/windows/launcher/target/release/
+          Copy-Item build/gsr_engine_ffi.dll platform/windows/launcher/target/release/
           if (-not (Test-Path platform/windows/launcher/target/release/goldsrc_launcher.exe)) {
             throw "goldsrc_launcher.exe was not built"
           }
@@ -126,6 +200,8 @@ jobs:
 
   android-apk-vulkan:
     name: Android APK (arm64-v8a + Vulkan)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }} # Unknown means build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

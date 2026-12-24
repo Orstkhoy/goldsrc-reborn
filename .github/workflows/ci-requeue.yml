@@ -1,0 +1,33 @@
+name: Re-queue CI jobs without a runner
+
+# GitHub cancels a job that waits 15 minutes for a runner (this mostly hit macOS). Run such jobs again automatically.
+# This never checks out or runs repository code.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  requeue:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN/jobs?per_page=100")
+          real=$(jq '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and (.steps | length) > 0)] | length' <<< "$jobs")
+          starved=$(jq '[.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0)] | length' <<< "$jobs")
+          # A newer push cancels older runs on purpose: re-running one of those would cancel the newer run
+          newest=$(gh api -X GET "repos/$REPO/actions/workflows/ci.yml/runs" -f branch="$BRANCH" -f event="$EVENT" -f per_page=1 --jq '.workflow_runs[0].id')
+          echo "real failures: $real, jobs without a runner: $starved, newest run: $newest"
+          if [ "$real" = 0 ] && [ "$starved" != 0 ] && [ "$newest" = "$RUN" ]; then
+            gh api -X POST "repos/$REPO/actions/runs/$RUN/rerun-failed-jobs"
+          fi
