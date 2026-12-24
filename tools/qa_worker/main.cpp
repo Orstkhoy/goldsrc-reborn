@@ -1,6 +1,7 @@
 // GoldSrc Reborn: QA worker. Plays the engine without a window, controlled through shared memory.
 // Started by goldsrc-gym (https://github.com/Orstkhoy/goldsrc-gym), which owns the memory segment.
 // Usage: gsr_qa_worker --qa-shm=<segment> [--base=<Half-Life folder>] [--game=<mod>] [--map=<name>]
+//                      [--ray-stride=<1..4>] [--parent-pid=<pid>]
 // Without --map it plays the bundled test chamber, which needs no game files.
 
 #include "qa_session.hpp"
@@ -25,6 +26,8 @@
 #endif
 #include <windows.h>
 #else
+#include <cerrno>
+#include <csignal>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -77,6 +80,38 @@ private:
     void* view_ = nullptr;
 };
 
+// Watches the trainer, so no engine is left running when it is killed. Always alive without a pid.
+class ParentWatch {
+public:
+    explicit ParentWatch(int pid) : pid_(pid) {
+#if defined(_WIN32)
+        if (pid_ > 0) handle_ = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid_));
+#endif
+    }
+    ~ParentWatch() {
+#if defined(_WIN32)
+        if (handle_ != nullptr) CloseHandle(handle_);
+#endif
+    }
+    ParentWatch(const ParentWatch&) = delete;
+    ParentWatch& operator=(const ParentWatch&) = delete;
+
+    [[nodiscard]] bool alive() const {
+        if (pid_ <= 0) return true;
+#if defined(_WIN32)
+        return handle_ != nullptr && WaitForSingleObject(handle_, 0) == WAIT_TIMEOUT;
+#else
+        return kill(static_cast<pid_t>(pid_), 0) == 0 || errno == EPERM;
+#endif
+    }
+
+private:
+    int pid_ = 0;
+#if defined(_WIN32)
+    HANDLE handle_ = nullptr;
+#endif
+};
+
 int fail(const std::string& message) {
     std::fprintf(stderr, "[gsr_qa_worker] %s\n", message.c_str());
     return 1;
@@ -91,7 +126,7 @@ int main(int argc, char** argv) {
     config.engine.enable_gpu_validation = false;
     std::string segment;
     std::string map;
-    int idle_timeout_s = 600;
+    int parent_pid = 0;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
@@ -113,8 +148,8 @@ int main(int argc, char** argv) {
             int stride = 0;
             if (!number("--ray-stride=", stride) || stride > 4) return fail("--ray-stride must be 1 to 4");
             config.ray_stride = static_cast<gsr::u32>(stride);
-        } else if (arg.starts_with("--idle-timeout=")) {
-            if (!number("--idle-timeout=", idle_timeout_s)) return fail("--idle-timeout must be a number of seconds");
+        } else if (arg.starts_with("--parent-pid=")) {
+            if (!number("--parent-pid=", parent_pid)) return fail("--parent-pid must be a process id");
         } else if (arg.starts_with("--qa-rpc=") || arg == "--backend=null") {
             // Sent by goldsrc-gym. The control channel is not needed yet, and rendering is always off.
         } else {
@@ -144,16 +179,21 @@ int main(int argc, char** argv) {
     using clock = std::chrono::steady_clock;
     std::atomic_ref<std::uint64_t> request(slot->req_seq);
     std::atomic_ref<std::uint64_t> answer(slot->ack_seq);
+    const ParentWatch parent(parent_pid);
     bool fresh = true;
     auto last_request = clock::now();
+    auto next_parent_check = last_request;
     for (;;) {
         const std::uint64_t seq = request.load(std::memory_order_acquire);
         if (seq == answer.load(std::memory_order_relaxed)) {
             // Requests normally follow within milliseconds. Sleep only when the trainer is busy for longer,
             // because even a short sleep can take 15 ms on Windows.
-            const auto idle = clock::now() - last_request;
-            if (idle > std::chrono::seconds(idle_timeout_s)) return fail("No request for too long, exiting");
-            if (idle > std::chrono::milliseconds(50)) {
+            const auto now = clock::now();
+            if (now >= next_parent_check) {
+                if (!parent.alive()) return fail("The trainer is gone, exiting");
+                next_parent_check = now + std::chrono::seconds(1);
+            }
+            if (now - last_request > std::chrono::milliseconds(50)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             } else {
                 std::this_thread::yield();
