@@ -411,9 +411,6 @@ bool DesktopMenuController::handle_escape(gsr::runtime::Engine& engine) {
         sync_to_engine(engine);
         return false;
     }
-    if (page == Page::Launcher) {
-        return false;
-    }
     if (page != Page::Main) {
         page = Page::Main;
         selected = 0;
@@ -433,16 +430,14 @@ void DesktopMenuController::sync_to_engine(gsr::runtime::Engine& engine) {
     m.visible = open;
     m.in_game = engine.has_loaded_world();
     m.is_cstrike = (engine.mod_manifest().kind == gsr::formats::ModKind::CounterStrike);
-    m.is_launcher = (page == Page::Launcher);
     m.is_dialog = (page != Page::Main);
     m.title = engine.mod_manifest().game_title.empty() ? "HALF-LIFE" : engine.mod_manifest().game_title;
     for (char& c : m.title) {
         if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
     }
-    if (page == Page::Launcher) {
-        m.subtitle = std::string("LAUNCHER " GSR_VERSION_LABEL "  |  BACKEND: ") +
-                     std::string(gsr::rhi::backend_display_name(engine.active_graphics_backend()));
-        m.dialog_title = "SELECT GAME TO LAUNCH";
+    if (page == Page::ChangeGame) {
+        m.subtitle = "GOLDSRC REBORN " GSR_VERSION_LABEL "  -  CHANGE GAME";
+        m.dialog_title = "CHANGE GAME";
     } else if (page == Page::Maps) {
         m.subtitle = "GOLDSRC REBORN " GSR_VERSION_LABEL "  -  MAP BROWSER";
         m.dialog_title = "CHAPTERS / MAPS";
@@ -472,103 +467,9 @@ void DesktopMenuController::sync_to_engine(gsr::runtime::Engine& engine) {
         m.folder_status = "VALVE FOLDER: " + engine.game_folder_path().filename().string() +
                           "  (" + std::to_string(engine.discovered_maps().size()) + " MAPS READY)";
     } else {
-        m.folder_status = "NO /VALVE/ FOLDER SELECTED - CLICK SELECT /VALVE/ FOLDER BELOW";
+        m.folder_status = "NO HALF-LIFE FOLDER SELECTED - OPEN CHANGE GAME BELOW";
     }
     m.hint_line = "UP/DOWN OR MOUSE  |  ENTER/CLICK SELECT  |  ESC BACK/RESUME  |  F6/F9 SAVE/LOAD  |  F7/F8 VM DEBUG  |  ~ CONSOLE";
-
-    if (page == Page::Launcher && open) {
-        if (launcher_mods_dirty_ || launcher_mods_cached_root_ != engine.game_folder_path()) {
-            launcher_mods = gsr::runtime::Engine::discover_installed_mods(engine.game_folder_path());
-            launcher_mods_cached_root_ = engine.game_folder_path();
-            launcher_mods_dirty_ = false;
-        }
-        gsr::ui::LauncherState ls{};
-        ls.visible = true;
-        ls.active_tab = launcher_tab;
-        ls.version_label = GSR_VERSION_LABEL;
-        ls.backend_name = engine.active_backend_display_name();
-        const int rw = std::max(640, engine.console().get_int("r_width", 1280));
-        const int rh = std::max(480, engine.console().get_int("r_height", 720));
-        ls.resolution_label = std::to_string(rw) + "x" + std::to_string(rh);
-        ls.display_mode_label = engine.console().get_bool("r_fullscreen", false) ? "FULLSCREEN" : "WINDOWED";
-#if defined(_WIN32)
-        ls.platform_label = "WINDOWS X64";
-#elif defined(__APPLE__)
-        ls.platform_label = "MACOS ARM64";
-#else
-        ls.platform_label = "LINUX X64";
-#endif
-        ls.root_folder_label = engine.game_folder_path().empty()
-            ? std::string{}
-            : engine.game_folder_path().string();
-        ls.status_notice = status_notice;
-        if (engine.has_loaded_world()) {
-            ls.last_map_label = engine.loaded_world_info().map_name;
-            const auto p = engine.player().origin_goldsrc();
-            ls.last_pos_label = "SETPOS " + std::to_string(static_cast<int>(p.x)) + " " +
-                                std::to_string(static_cast<int>(p.y)) + " " +
-                                std::to_string(static_cast<int>(p.z));
-        }
-        for (const auto& mod : launcher_mods) {
-            ls.games.push_back({mod.dir_name, mod.display_name, mod.folder_path.string(), mod.map_count});
-        }
-        if (!ls.games.empty()) {
-            launcher_selected_game = std::clamp(launcher_selected_game, 0, static_cast<int>(ls.games.size()) - 1);
-        } else {
-            launcher_selected_game = 0;
-        }
-        ls.selected_game = launcher_selected_game;
-
-        ls.local_display_name = engine.console().get_string("name", "Player");
-        ls.mp_status_summary = engine.multiplayer_status_summary();
-        ls.active_room_code = engine.is_hosting_server() ? engine.active_invite_code() : std::string{};
-        ls.join_code_input_active = launcher_join_code_active;
-        ls.edit_name_input_active = launcher_edit_name_active;
-        ls.join_code_input = launcher_join_code_input;
-
-        const std::string want_be = engine.console().get_string("r_backend", "auto");
-        std::string be_val = engine.active_backend_display_name();
-        if (want_be != "auto") {
-            std::string up = want_be;
-            for (char& ch : up) if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
-            if (up == "DX12") up = "DIRECTX 12";
-            if (up != be_val && !(up == "DIRECTX 12" && be_val == "DirectX 12") &&
-                !(up == "VULKAN" && be_val == "Vulkan") && !(up == "METAL" && be_val == "Metal")) {
-                be_val = up + " (RESTART)";
-            }
-        }
-        const int fps_cap = engine.console().get_int("fps_max", 0);
-        const int fov = static_cast<int>(std::round(engine.console().get_float("default_fov", 90.0f)));
-        ls.gfx_left = {
-            {"RENDERER", be_val, true},
-            {"RESOLUTION", ls.resolution_label, false},
-            {"DISPLAY MODE", ls.display_mode_label, false},
-            {"VSYNC", engine.console().get_bool("gl_vsync", false) ? "ON" : "OFF (UNCAPPED)", false},
-            {"FPS MAX", fps_cap <= 0 ? "UNCAPPED" : std::to_string(fps_cap), false},
-            {"FIELD OF VIEW", std::to_string(fov) + " DEG", false},
-        };
-        const int aniso = static_cast<int>(std::round(engine.console().get_float("r_anisotropy", 8.0f)));
-        const int ng = engine.console().get_int("net_graph", 0);
-        ls.gfx_right = {
-            {"TEXTURE FILTER", engine.console().get_bool("r_texture_filter", true) ? "LINEAR (SMOOTH)" : "NEAREST (RETRO)", false},
-            {"ANISOTROPY", std::to_string(aniso) + "X", false},
-            {"LIGHTMAP BRIGHT", fmt_num(engine.console().get_float("r_lightmap_overbright", 1.85f)) + "X", false},
-            {"DYNAMIC LIGHTS", engine.console().get_bool("r_dynamic", true) ? "ON" : "OFF", false},
-            {"SHOW FPS", engine.console().get_bool("cl_showfps", false) ? "ON" : "OFF", false},
-            {"NET GRAPH", ng <= 0 ? "OFF" : ("MODE " + std::to_string(ng)), false},
-        };
-        ls.mouse_x = launcher_mouse_x;
-        ls.mouse_y = launcher_mouse_y;
-
-        engine.set_launcher_state(std::move(ls));
-        m.visible = false;
-        engine.set_main_menu_state(std::move(m));
-        return;
-    } else {
-        gsr::ui::LauncherState hidden{};
-        hidden.visible = false;
-        engine.set_launcher_state(std::move(hidden));
-    }
 
     if (page == Page::Main) {
         const auto& gm = engine.game_menu_entries();
@@ -598,6 +499,14 @@ void DesktopMenuController::sync_to_engine(gsr::runtime::Engine& engine) {
             m.items.push_back("Report a Bug (F10)");
             m.commands.push_back("CaptureBugReport");
         }
+    } else if (page == Page::ChangeGame) {
+        for (const auto& game : installed_games) {
+            m.items.push_back("PLAY: " + game.display_name + "  (" + std::to_string(game.map_count) + " MAPS)");
+        }
+        m.items.push_back("AUTO-DETECT STEAM");
+        m.items.push_back("SELECT HALF-LIFE FOLDER...");
+        m.items.push_back("BUNDLED TEST CHAMBER");
+        m.items.push_back("BACK");
     } else if (page == Page::Maps) {
         const auto& maps = engine.discovered_maps();
         constexpr int kPerPage = 8;

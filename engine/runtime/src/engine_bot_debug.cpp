@@ -123,7 +123,7 @@ void Engine::configure_bot_pip_camera(rhi::FrameInput& effective, u32 disp_w, u3
     active_pip_fp_bot_id_ = -1;
     last_pip_desc_ = {};
 
-    if (!has_world_ || main_menu_state_.visible || launcher_state_.visible) {
+    if (!has_world_ || main_menu_state_.visible) {
         return;
     }
     const int pip_mode = std::clamp(console_.get_int("bot_pip", 0), 0, 2);

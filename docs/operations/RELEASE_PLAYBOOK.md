@@ -34,7 +34,7 @@ ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
 
 ## 2. Atomic Version Bump (`tools/bump_version.py`)
 
-Never hand-edit version strings across individual files. Run `bump_version.py`, which updates `CMakeLists.txt`, Android `build.gradle.kts` (`versionCode + 1` and `versionName`), Windows Rust `Cargo.toml` (SemVer-safe `X.Y.Z+W` for 4-part hotfixes), desktop/macOS `GSR_VERSION_LABEL`, `engine.hpp`, `engine_ffi.cpp`, `hud_renderer.hpp`, and `test_main.cpp` in one pass:
+Never hand-edit version strings across individual files. Run `bump_version.py`, which updates `CMakeLists.txt`, Android `build.gradle.kts` (`versionCode + 1` and `versionName`), Windows Rust `Cargo.toml` (SemVer-safe `X.Y.Z+W` for 4-part hotfixes), desktop/macOS `GSR_VERSION_LABEL`, `engine.hpp`, `engine_ffi.cpp`, and `test_main.cpp` in one pass:
 
 ```bash
 python3 tools/bump_version.py <VER> --dry-run

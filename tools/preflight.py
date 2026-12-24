@@ -174,7 +174,6 @@ def check_version_parity() -> tuple[bool, str]:
         ("platform/windows/launcher/Cargo.toml", f'version = "{cargo_ver}"'),
         ("engine/runtime/src/engine_ffi.cpp", f'return "{ver}";'),
         ("engine/runtime/include/gsr/runtime/engine.hpp", f'version_label = "{v_label}"'),
-        ("engine/ui/include/gsr/ui/hud_renderer.hpp", f'version_label = "{v_label}"'),
         ("platform/desktop/desktop_common.hpp", f'#define GSR_VERSION_LABEL "{v_label}"'),
         ("platform/desktop/main.cpp", f'#define GSR_VERSION_LABEL "{v_label}"'),
         ("platform/desktop/main_macos.mm", f'#define GSR_VERSION_LABEL "{v_label}"'),
@@ -191,7 +190,7 @@ def check_version_parity() -> tuple[bool, str]:
 
     if mismatches:
         return False, f"Version parity mismatch against CMakeLists.txt ({ver}):\n" + "\n".join(mismatches)
-    return True, f"All 9 version files match CMakeLists.txt ({ver} / Cargo {cargo_ver})."
+    return True, f"All {len(expected_checks) + 1} version files match CMakeLists.txt ({ver} / Cargo {cargo_ver})."
 
 
 def check_rust_launcher(use_clippy: bool) -> tuple[bool, str]:
