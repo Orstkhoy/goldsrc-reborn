@@ -100,10 +100,10 @@ inline std::vector<gsr::u8> make_synthetic_miptex(const char* name, gsr::u32 w, 
 }
 
 void run_core_formats_tests();
+void run_fastdl_tests();
 void run_world_physics_tests();
 void run_multiplayer_ui_tests();
 void run_ai_bots_tests();
 void run_track4_tests();
 void run_v01101_hud_vgui_tests();
-void run_fastdl_tests();
 void run_v0112_gameplay_ai_ui_tests();
