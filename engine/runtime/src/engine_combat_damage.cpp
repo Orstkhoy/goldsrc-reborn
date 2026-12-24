@@ -972,6 +972,7 @@ void Engine::apply_damage(f32 amount, bool bypass_armor) {
             ++local_cs_deaths_;
         }
         local_kill_streak_ = 0;
+        drop_cs_death_gear();
         console_.print("Player died — press Jump or Fire to respawn.");
     }
 }
@@ -1054,31 +1055,49 @@ void Engine::apply_cs_damage(f32 amount, f32 armor_penetration, bool headshot, i
         weapons_.cancel_active_actions();
         ++local_cs_deaths_;
         local_kill_streak_ = 0;
-        if (mod_manifest_.kind == formats::ModKind::CounterStrike && !cs_match_.is_deathmatch_mode()) {
-            const Vec3 p_g = player_.origin_goldsrc();
-            if (cs_has_defuse_kit_) {
-                cs_match_.drop_weapon(
-                    "item_thighpack", "Defuse Kit", "models/w_thighpack.mdl",
-                    {p_g.x + 14.0f, p_g.y - 10.0f, p_g.z - 16.0f},
-                    0, 0, false, 0.45f, &collision_, false, false, true
-                );
-                cs_has_defuse_kit_ = false;
-            }
-            if (mod_arsenal_.is_active()) {
-                for (u32 idx : mod_arsenal_.owned_weapons()) {
-                    const auto& def = mod_arsenal_.catalog()[idx];
-                    if (def.classname == "weapon_c4") {
-                        cs_match_.drop_weapon(
-                            "weapon_c4", def.display_name, def.worldmodel_path,
-                            {p_g.x - 12.0f, p_g.y + 10.0f, p_g.z - 16.0f},
-                            1, 0, true, 0.45f, &collision_
-                        );
-                        cs_match_.set_player_has_c4(false);
-                        break;
-                    }
-                }
-            }
+        drop_cs_death_gear();
+    }
+}
+
+void Engine::drop_cs_death_gear() {
+    if (mod_manifest_.kind != formats::ModKind::CounterStrike || cs_match_.is_deathmatch_mode()) return;
+    const Vec3 p_g = player_.origin_goldsrc();
+    if (cs_has_defuse_kit_) {
+        cs_match_.drop_weapon(
+            "item_thighpack", "Defuse Kit", "models/w_thighpack.mdl",
+            {p_g.x + 14.0f, p_g.y - 10.0f, p_g.z - 16.0f},
+            0, 0, false, 0.45f, &collision_, false, false, true
+        );
+        cs_has_defuse_kit_ = false;
+    }
+    if (!mod_arsenal_.is_active()) return;
+
+    const world::DynamicWeaponDef* best_gun = nullptr;
+    const world::ModWeaponSlotState* best_slot = nullptr;
+    for (u32 idx : mod_arsenal_.owned_weapons()) {
+        const auto& def = mod_arsenal_.catalog()[idx];
+        if (def.classname == "weapon_c4") {
+            cs_match_.drop_weapon(
+                "weapon_c4", def.display_name, def.worldmodel_path,
+                {p_g.x - 12.0f, p_g.y + 10.0f, p_g.z - 16.0f},
+                1, 0, true, 0.45f, &collision_
+            );
+            cs_match_.set_player_has_c4(false);
+        } else if ((def.hud_slot == 1u || def.hud_slot == 2u) &&
+                   (best_gun == nullptr || def.hud_slot < best_gun->hud_slot)) {
+            best_gun = &def;
+            best_slot = mod_arsenal_.slot_state(idx);
         }
+    }
+    // Like CS 1.6, leave the best gun (primary, else pistol) on the floor (#111). Online matches are
+    // server-authoritative, so a local-only gun would be a ghost pickup there.
+    if (best_gun != nullptr && best_slot != nullptr && !net_client_.is_connected()) {
+        cs_match_.drop_weapon(
+            best_gun->classname, best_gun->display_name, best_gun->worldmodel_path,
+            {p_g.x, p_g.y, p_g.z - 16.0f},
+            best_slot->clip, best_slot->reserve, false, 0.45f, &collision_,
+            best_slot->silenced, best_slot->burst_mode, false
+        );
     }
 }
 

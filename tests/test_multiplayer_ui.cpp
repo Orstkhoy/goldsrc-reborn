@@ -810,6 +810,11 @@ void test_v0816_core_engine_upgrades() {
         const int money_before_death = engine.mod_arsenal().money();
         engine.execute_command("kill");
         expect(engine.is_player_dead(), "v0.8.16: kill command kills player");
+        const auto death_guns = engine.cs_match().dropped_weapons().size();
+        expect(death_guns >= 1u, "#111: player death drops the best held gun");
+        for (int i = 0; i < 20; ++i) engine.step_player(idle, 0.05f);
+        expect(engine.cs_match().dropped_weapons().size() == death_guns,
+               "#111: dead player standing on dropped guns never picks them up");
         // Advance past RoundEnd (4s) -> new round starts & resets spawn/health/alive!
         for (int i = 0; i < 120; ++i) engine.step_player(idle, 0.05f);
         expect(!engine.is_player_dead() && engine.player_health() == 100,

@@ -700,7 +700,8 @@ public:
         bool has_pistol,
         f32 dt,
         CsMatchEvents& out_events,
-        bool has_defuse_kit = false
+        bool has_defuse_kit = false,
+        bool player_can_pickup = true // false while dead/spectating: drop cooldowns still tick
     );
 
     void throw_grenade(

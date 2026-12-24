@@ -437,9 +437,25 @@ bool CsMatchSystem::try_bot_scavenge_dropped_rifle(
         return false;
     }
 
-    const auto& target = dropped_weapons_[static_cast<std::size_t>(best_idx)];
+    // Copy: dropping the replaced gun below may reallocate `dropped_weapons_`
+    const DroppedWeapon target = dropped_weapons_[static_cast<std::size_t>(best_idx)];
     const f32 dist = vec_dist(bot.pos_g, target.pos_g);
     if (dist <= kPickupRadius) {
+        dropped_weapons_.erase(dropped_weapons_.begin() + best_idx);
+        // Swap instead of deleting the primary being replaced (#111)
+        if (const auto old_st = weapon_stats_for(bot.weapon_classname); old_st.is_primary) {
+            (void)drop_weapon(
+                old_st.classname,
+                old_st.display_name,
+                old_st.worldmodel,
+                {bot.pos_g.x, bot.pos_g.y, bot.pos_g.z - 24.0f},
+                static_cast<int>(bot.clip),
+                static_cast<int>(bot.reserve_ammo),
+                false,
+                0.75f,
+                col
+            );
+        }
         const auto st = weapon_stats_for(target.classname);
         bot.weapon_classname = st.classname;
         bot.weapon_name = st.display_name;
@@ -449,7 +465,6 @@ bool CsMatchSystem::try_bot_scavenge_dropped_rifle(
         bot.reserve_ammo = std::clamp<i32>(target.reserve, 0, static_cast<i32>(st.reserve_size));
         bot.reload_timer = 0.0f;
         push_sound(out_events, "items/gunpickup2.wav", target.pos_g, 0.85f, true);
-        dropped_weapons_.erase(dropped_weapons_.begin() + best_idx);
         out_steer_goal = bot.pos_g;
         return true;
     }

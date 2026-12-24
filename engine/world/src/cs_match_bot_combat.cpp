@@ -189,7 +189,8 @@ void CsMatchSystem::move_actor_with_collision(
 
 void CsMatchSystem::drop_bot_gear(CsBot& bot, const physics::BspCollisionWorld* col) {
     const auto st = weapon_stats_for(bot.weapon_classname);
-    if (st.is_primary) {
+    // CS 1.6 drops the best held gun on death, so pistol rounds leave pistols behind too (#111)
+    if (st.is_primary || (!deathmatch_ffa_ && is_pistol_classname(st.classname))) {
         (void)drop_weapon(
             st.classname,
             st.display_name,
