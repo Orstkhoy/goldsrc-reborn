@@ -136,7 +136,8 @@ void WorldSimulation::step(
         }
         pending_fires_ = std::move(remaining);
         for (const auto& pf : due) {
-            fire_target_impl(pf.target, 0, pf.trigger_state, pf.caller_key);
+            if (!pf.target.empty()) fire_target_impl(pf.target, 0, pf.trigger_state, pf.caller_key);
+            if (!pf.killtarget.empty()) kill_target(pf.killtarget);
         }
     }
 

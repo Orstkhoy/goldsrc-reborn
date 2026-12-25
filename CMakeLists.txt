@@ -762,6 +762,7 @@ if(GSR_BUILD_TESTS)
         tests/test_world_physics_campaign.cpp
         tests/test_blocked_doors.cpp
         tests/test_crates.cpp
+        tests/test_campaign_triggers.cpp
         tests/test_weapon_anim.cpp
         tests/test_multiplayer_ui.cpp
         tests/test_multiplayer_ui_v09.cpp

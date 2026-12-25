@@ -33,6 +33,7 @@ int main(int argc, char** argv) {
         run_world_physics_tests();
         run_blocked_door_tests();
         run_crate_tests();
+        run_campaign_trigger_tests();
         run_weapon_anim_tests();
     }
     if (suite == "all" || suite == "multiplayer_ui") {

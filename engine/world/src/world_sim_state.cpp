@@ -634,16 +634,24 @@ void WorldSimulation::serialize_state(std::string& out) const {
     }
     for (std::size_t i = 0; i < multisources_.size(); ++i) {
         const auto& ms = multisources_[i];
-        oss << "ms " << i << ' ' << ms.active_count << ' ' << (ms.active ? 1 : 0) << '\n';
+        oss << "ms " << i << ' ' << ms.active_count << ' ' << (ms.active ? 1 : 0)
+            << ' ' << (ms.killed ? 1 : 0) << ' ' << ms.active_callers.size();
+        for (const auto& ck : ms.active_callers) {
+            oss << ' ' << std::quoted(ck);
+        }
+        oss << '\n';
+    }
+    for (std::size_t i = 0; i < auto_triggers_.size(); ++i) {
+        oss << "auto " << i << ' ' << (auto_triggers_[i].removed ? 1 : 0) << '\n';
     }
     for (std::size_t i = 0; i < scripted_sequences_.size(); ++i) {
         const auto& sq = scripted_sequences_[i];
         oss << "seq " << i << ' ' << (sq.fired ? 1 : 0) << ' ' << (sq.killed ? 1 : 0) << '\n';
     }
     for (const auto& pf : pending_fires_) {
-        if (!pf.target.empty()) {
+        if (!pf.target.empty() || !pf.killtarget.empty()) {
             oss << "pfire " << std::quoted(pf.target) << ' ' << pf.timer << ' ' << pf.trigger_state
-                << ' ' << std::quoted(pf.caller_key) << '\n';
+                << ' ' << std::quoted(pf.caller_key) << ' ' << std::quoted(pf.killtarget) << '\n';
         }
     }
     oss << "suit " << (player_has_suit_ ? 1 : 0) << '\n';
@@ -798,8 +806,30 @@ void WorldSimulation::deserialize_state(std::string_view data) {
             i32 ac = 0;
             int act_v = 0;
             if (ls >> idx >> ac >> act_v && idx < multisources_.size()) {
-                multisources_[idx].active_count = std::max(0, ac);
-                multisources_[idx].active = (act_v != 0);
+                auto& ms = multisources_[idx];
+                ms.active_count = std::max(0, ac);
+                ms.active = (act_v != 0);
+                ms.active_callers.clear();
+                int killed_v = 0;
+                if (ls >> killed_v) {
+                    ms.killed = (killed_v != 0);
+                    std::size_t n_callers = 0;
+                    if (ls >> n_callers) {
+                        const std::size_t cap = std::min<std::size_t>(n_callers, 256u);
+                        for (std::size_t ci = 0; ci < cap; ++ci) {
+                            std::string ck;
+                            if (!(ls >> std::quoted(ck))) break;
+                            ms.active_callers.push_back(std::move(ck));
+                        }
+                    }
+                }
+            }
+        } else if (tag == "auto") {
+            std::size_t idx = 0;
+            int removed_v = 0;
+            if (ls >> idx >> removed_v && idx < auto_triggers_.size()) {
+                auto_triggers_[idx].removed = (removed_v != 0);
+                auto_triggers_[idx].fired_this_load = auto_triggers_[idx].removed;
             }
         } else if (tag == "npcscript") {
             std::size_t idx = 0;
@@ -838,9 +868,13 @@ void WorldSimulation::deserialize_state(std::string_view data) {
             f32 tmr = 0.0f;
             int tstate = 2;
             std::string ckey;
-            if (ls >> std::quoted(tgt) >> tmr >> tstate && std::isfinite(tmr) && !tgt.empty()) {
+            std::string ktgt;
+            if (ls >> std::quoted(tgt) >> tmr >> tstate && std::isfinite(tmr)) {
                 ls >> std::quoted(ckey);
-                pending_fires_.push_back({std::move(tgt), std::max(0.0f, tmr), std::clamp(tstate, 0, 2), std::move(ckey)});
+                ls >> std::quoted(ktgt);
+                if (!tgt.empty() || !ktgt.empty()) {
+                    pending_fires_.push_back({std::move(tgt), std::max(0.0f, tmr), std::clamp(tstate, 0, 2), std::move(ckey), std::move(ktgt)});
+                }
             }
         } else if (tag == "suit") {
             int has_suit_v = 0;
@@ -849,6 +883,8 @@ void WorldSimulation::deserialize_state(std::string_view data) {
             }
         }
     }
+    // Re-fire any non-SF_AUTO_FIREONCE trigger_auto entities on restore (HL1 CAutoTrigger::Restore -> Precache).
+    fire_auto_triggers(/*only_unfired=*/false);
 }
 
 bool WorldSimulation::try_collect_pickup_for_actor(

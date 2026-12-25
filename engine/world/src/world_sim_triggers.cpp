@@ -20,25 +20,26 @@ i32 WorldSimulation::lookup_path_node(std::string_view name) const noexcept {
     return (it != path_by_name_.end()) ? it->second : -1;
 }
 
+bool WorldSimulation::is_multisource_ready(const Multisource& ms) const noexcept {
+    if (ms.killed) return false;
+    if (ms.active_count < ms.expected_inputs) return false;
+    if (!ms.globalstate.empty()) {
+        const auto it = global_states_.find(ms.globalstate);
+        if (it == global_states_.end() || it->second != 1) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool WorldSimulation::is_master_triggered(std::string_view master) const noexcept {
     if (master.empty()) return true;
     const std::string m_low = to_lower(master);
     for (const auto& ms : multisources_) {
-        if (ms.killed) continue;
-        if (ms.targetname == m_low) {
-            if (player_has_suit_ &&
-                (ms.targetname.find("suit") != std::string::npos ||
-                 ms.globalstate.find("suit") != std::string::npos)) {
-                return true;
-            }
-            bool gs_on = false;
-            if (!ms.globalstate.empty()) {
-                const auto it = global_states_.find(ms.globalstate);
-                gs_on = (it != global_states_.end() && it->second == 1);
-            }
-            return ms.active || ms.active_count >= ms.expected_inputs || gs_on;
-        }
+        if (ms.killed || ms.targetname != m_low) continue;
+        return is_multisource_ready(ms);
     }
+    // Matches HL1 UTIL_IsMasterTriggered (dlls/util.cpp): missing or removed master returns true.
     return true;
 }
 
@@ -219,6 +220,11 @@ void WorldSimulation::kill_target(std::string_view name) {
         if (relay.targetname == t_low) {
             relay.fired = true;
             relay.remove_on_fire = true;
+        }
+    }
+    for (auto& at : auto_triggers_) {
+        if (!at.targetname.empty() && at.targetname == t_low) {
+            at.removed = true;
         }
     }
     for (auto& tc : trigger_counters_) {
@@ -938,7 +944,7 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
     for (std::size_t ms_idx = 0; ms_idx < multisources_.size(); ++ms_idx) {
         auto& ms = multisources_[ms_idx];
         if (!ms.killed && ms.targetname == t_low) {
-            const bool was_active = ms.active || (ms.active_count >= ms.expected_inputs);
+            const bool was_ready = is_multisource_ready(ms);
             if (!caller_key.empty()) {
                 auto it = std::find(ms.active_callers.begin(), ms.active_callers.end(), caller_key);
                 if (trigger_state == 0) {
@@ -968,7 +974,7 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
                         ++ms.active_count;
                     }
                 } else {
-                    if (was_active) {
+                    if (ms.active_count >= ms.expected_inputs && ms.expected_inputs > 0) {
                         ms.active_count = std::max(0, ms.active_count - 1);
                     } else if (ms.active_count < ms.expected_inputs) {
                         ++ms.active_count;
@@ -976,10 +982,11 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
                 }
             }
             ms.active = (ms.active_count >= ms.expected_inputs);
-            if (ms.active && !was_active) {
+            if (is_multisource_ready(ms) && !was_ready) {
                 const std::string ms_ckey = "ms:" + std::to_string(ms_idx);
+                const int ms_ts = ms.globalstate.empty() ? 2 : 1;
                 if (!ms.target.empty()) {
-                    fire_target_impl(ms.target, depth + 1, 2, ms_ckey);
+                    fire_target_impl(ms.target, depth + 1, ms_ts, ms_ckey);
                 }
                 if (!ms.killtarget.empty()) {
                     kill_target(ms.killtarget);

@@ -313,7 +313,12 @@ struct MapFogState {
 class WorldSimulation {
 public:
     void clear();
-    void load_from_world(const formats::BspWorldMesh& mesh, bool is_deathmatch = false, bool allow_monsters = false);
+    void load_from_world(
+        const formats::BspWorldMesh& mesh,
+        bool is_deathmatch = false,
+        bool allow_monsters = false,
+        bool defer_auto_triggers = false
+    );
     // Restores broken breakables, doors, buttons, pushables, vehicles, turrets, and chargers for a new CS round.
     void reset_for_new_round();
     // Snaps ground pickups and standing NPCs downward to the BSP floor (GoldSrc DROP_TO_FLOOR).
@@ -519,6 +524,19 @@ private:
         f32 timer = 0.0f;
         int trigger_state = 2;
         std::string caller_key;
+        std::string killtarget;
+    };
+
+    struct AutoTrigger {
+        std::string targetname;
+        std::string target;
+        std::string killtarget;
+        std::string globalstate;
+        f32 delay = 0.0f;
+        int trigger_state = 1; // GoldSrc CAutoTrigger: 0=Off, 1=On (default), 2=Toggle
+        bool remove_on_fire = false; // SF_AUTO_FIREONCE (spawnflags & 1)
+        bool fired_this_load = false;
+        bool removed = false;
     };
 
     struct EnvRender {
@@ -774,6 +792,8 @@ private:
     void undo_door_step(BrushEntity& door);
     void turn_door_around(BrushEntity& door);
     void emit_collapsed_slice(const BrushEntity& ent);
+    void fire_auto_triggers(bool only_unfired);
+    [[nodiscard]] bool is_multisource_ready(const Multisource& ms) const noexcept;
     [[nodiscard]] bool is_master_triggered(std::string_view master) const noexcept;
     [[nodiscard]] Vec3 current_offset_goldsrc(const BrushEntity& ent) const noexcept;
     void entity_world_aabb(const BrushEntity& ent, Vec3& out_mins, Vec3& out_maxs) const noexcept;
@@ -850,6 +870,7 @@ private:
     std::vector<NpcEntity> npcs_;
     std::vector<TeleportDest> teleport_dests_;
     std::vector<TriggerRelay> trigger_relays_;
+    std::vector<AutoTrigger> auto_triggers_;
     std::vector<MultiManager> multi_managers_;
     std::vector<PendingTargetFire> pending_fires_;
     std::vector<EnvRender> env_renders_;
