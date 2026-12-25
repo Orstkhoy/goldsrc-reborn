@@ -1108,6 +1108,112 @@ void test_v088_pre090_gate() {
     }
 }
 
+void test_pre_world_hd_pack_and_map_stem() {
+    const auto tmp_root = std::filesystem::temp_directory_path() / "gsr_pre_world_hd_pack_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_root, ec);
+    const auto pack_dir = tmp_root / "my hd packs";
+    std::filesystem::create_directories(tmp_root / "valve" / "maps", ec);
+    std::filesystem::create_directories(pack_dir, ec);
+
+    // Write bundled testchamber as valve/maps/c0a0.bsp
+    const auto bsp = gsr::formats::generate_testchamber_bsp30();
+    {
+        std::ofstream mf(tmp_root / "valve" / "maps" / "c0a0.bsp", std::ios::binary);
+        mf.write(reinterpret_cast<const char*>(bsp.data()), static_cast<std::streamsize>(bsp.size()));
+    }
+
+    // Build a valid minimal uncompressed ZIP containing 1 tiny 1x1 TGA under textures/test_override.tga
+    const auto zip_path = pack_dir / "valve_modern_2026.zip";
+    {
+        const std::string entry_name = "textures/test_override.tga";
+        std::vector<gsr::u8> payload(22u, 0u);
+        payload[2] = 2u;  // uncompressed true-color TGA
+        payload[12] = 1u; // width = 1
+        payload[14] = 1u; // height = 1
+        payload[16] = 32u;
+        payload[18] = 10u; payload[19] = 20u; payload[20] = 30u; payload[21] = 255u;
+
+        std::vector<gsr::u8> zip;
+        // Local file header (30 bytes + name + payload)
+        append_le<gsr::u32>(zip, 0x04034B50u);
+        append_le<gsr::u16>(zip, 20u);
+        append_le<gsr::u16>(zip, 0u);
+        append_le<gsr::u16>(zip, 0u); // stored
+        append_le<gsr::u16>(zip, 0u);
+        append_le<gsr::u16>(zip, 0u);
+        append_le<gsr::u32>(zip, 0u); // crc32 (unused by VFS stored reader)
+        append_le<gsr::u32>(zip, static_cast<gsr::u32>(payload.size()));
+        append_le<gsr::u32>(zip, static_cast<gsr::u32>(payload.size()));
+        append_le<gsr::u16>(zip, static_cast<gsr::u16>(entry_name.size()));
+        append_le<gsr::u16>(zip, 0u);
+        zip.insert(zip.end(), entry_name.begin(), entry_name.end());
+        zip.insert(zip.end(), payload.begin(), payload.end());
+
+        const gsr::u32 cd_offset = static_cast<gsr::u32>(zip.size());
+        // Central directory header (46 bytes + name)
+        append_le<gsr::u32>(zip, 0x02014B50u);
+        append_le<gsr::u16>(zip, 20u);
+        append_le<gsr::u16>(zip, 20u);
+        append_le<gsr::u16>(zip, 0u);
+        append_le<gsr::u16>(zip, 0u);
+        append_le<gsr::u16>(zip, 0u);
+        append_le<gsr::u16>(zip, 0u);
+        append_le<gsr::u32>(zip, 0u);
+        append_le<gsr::u32>(zip, static_cast<gsr::u32>(payload.size()));
+        append_le<gsr::u32>(zip, static_cast<gsr::u32>(payload.size()));
+        append_le<gsr::u16>(zip, static_cast<gsr::u16>(entry_name.size()));
+        append_le<gsr::u16>(zip, 0u);
+        append_le<gsr::u16>(zip, 0u);
+        append_le<gsr::u16>(zip, 0u);
+        append_le<gsr::u16>(zip, 0u);
+        append_le<gsr::u32>(zip, 0u);
+        append_le<gsr::u32>(zip, 0u); // local header offset
+        zip.insert(zip.end(), entry_name.begin(), entry_name.end());
+        const gsr::u32 cd_size = static_cast<gsr::u32>(zip.size()) - cd_offset;
+
+        // End of central directory (22 bytes)
+        append_le<gsr::u32>(zip, 0x06054B50u);
+        append_le<gsr::u16>(zip, 0u);
+        append_le<gsr::u16>(zip, 0u);
+        append_le<gsr::u16>(zip, 1u);
+        append_le<gsr::u16>(zip, 1u);
+        append_le<gsr::u32>(zip, cd_size);
+        append_le<gsr::u32>(zip, cd_offset);
+        append_le<gsr::u16>(zip, 0u);
+
+        std::ofstream zf(zip_path, std::ios::binary);
+        zf.write(reinterpret_cast<const char*>(zip.data()), static_cast<std::streamsize>(zip.size()));
+    }
+
+    gsr::runtime::Engine engine;
+    gsr::runtime::EngineConfig cfg{};
+    cfg.graphics_backend = gsr::rhi::BackendType::Null;
+    cfg.enable_audio = false;
+    cfg.base_path = tmp_root;
+    cfg.game_dir = "valve";
+    cfg.initial_map_path = "c0a0"; // bare stem without .bsp (sent by launcher)
+    cfg.pre_world_commands = {
+        "r_hd_textures 0",
+        "hd_pack \"" + zip_path.generic_string() + "\""
+    };
+    expect(engine.initialize(cfg).ok(), "Engine initializes with pre_world_commands and bare map stem");
+    expect(engine.has_loaded_world() && engine.loaded_world_info().map_name == "c0a0.bsp",
+           "Engine resolves bare map stem 'c0a0' via VFS maps/c0a0.bsp");
+    expect(!engine.console().get_bool("r_hd_textures", true),
+           "pre_world_commands applies r_hd_textures 0 before initial map load");
+    bool saw_mounted = false;
+    for (const auto& line : engine.console().history()) {
+        if (line.find("Mounted HD pack:") != std::string::npos) {
+            saw_mounted = true;
+            break;
+        }
+    }
+    expect(saw_mounted, "pre_world_commands mounts quoted hd_pack path containing spaces");
+    engine.shutdown();
+    std::filesystem::remove_all(tmp_root, ec);
+}
+
 } // namespace
 void run_world_physics_campaign_tests();
 void run_v0104_batch3_physics_vehicles_tests();
@@ -1126,6 +1232,7 @@ void run_world_physics_tests() {
     test_v083_tram_yaw_npcs_and_saveload();
     test_v084_fences_plats_tram_wheels_and_npc_use();
     test_v088_pre090_gate();
+    test_pre_world_hd_pack_and_map_stem();
     run_world_physics_campaign_tests();
     run_v0104_batch3_physics_vehicles_tests();
 }

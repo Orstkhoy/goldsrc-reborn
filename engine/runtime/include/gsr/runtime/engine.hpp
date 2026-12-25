@@ -51,6 +51,7 @@ struct EngineConfig {
     std::filesystem::path initial_map_path;
     std::filesystem::path server_library_path;
     std::filesystem::path client_library_path;
+    std::vector<std::string> pre_world_commands; // Applied before initial_map_path loads (e.g. r_hd_textures, hd_pack)
     bool load_default_testchamber = false;
     rhi::BackendType graphics_backend = rhi::BackendType::Auto;
     bool enable_gpu_validation = true;

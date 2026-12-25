@@ -2,6 +2,7 @@
 
 mod ai_studio;
 mod ffi;
+mod hd_packs;
 mod profile;
 mod sdks;
 mod server_browser;
@@ -189,6 +190,46 @@ fn run_self_test() -> Result<(), String> {
         std::mem::size_of::<ffi::GsrAiStudioSnapshot>(),
         std::mem::size_of::<ffi::GsrAiStudioCommand>()
     );
+
+    let pack_root = std::env::temp_dir().join(format!(
+        "gsr_launcher_pack_selftest_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&pack_root);
+    fs::create_dir_all(pack_root.join("hd_packs"))
+        .and_then(|_| fs::create_dir_all(pack_root.join("cstrike_addon")))
+        .map_err(|e| format!("Failed to create HD pack self-test dir: {e}"))?;
+    let cs_modern = pack_root.join("hd_packs").join("cstrike_modern_2026.zip");
+    let valve_modern = pack_root.join("hd_packs").join("valve_modern_2026.zip");
+    let cs_classic = pack_root
+        .join("cstrike_addon")
+        .join("cstrike_nano_banana3_hero.zip");
+    fs::write(&cs_modern, b"PK\x05\x06").map_err(|e| e.to_string())?;
+    fs::write(&valve_modern, b"PK\x05\x06").map_err(|e| e.to_string())?;
+    fs::write(&cs_classic, b"PK\x05\x06").map_err(|e| e.to_string())?;
+
+    let known_mods = vec!["valve".to_string(), "cstrike".to_string()];
+    let found_cs = hd_packs::scan_hd_packs(&pack_root, "cstrike", &known_mods);
+    let cs_cmds = hd_packs::build_hd_pack_startup_cmds(&cs_modern.to_string_lossy(), "cstrike");
+    let off_cmds = hd_packs::build_hd_pack_startup_cmds(hd_packs::PACK_OFF, "cstrike");
+    let _ = fs::remove_dir_all(&pack_root);
+
+    if found_cs.len() != 3 || !found_cs[0].matches_selected_mod || found_cs[0].display_name != "Modern 2026" {
+        return Err(format!("hd_packs::scan_hd_packs unexpected result: {found_cs:?}"));
+    }
+    if cs_cmds.len() != 3
+        || cs_cmds[0] != "r_hd_textures 1"
+        || !cs_cmds[1].contains("cstrike_modern_2026.zip")
+        || !cs_cmds[2].contains("valve_modern_2026.zip")
+    {
+        return Err(format!(
+            "hd_packs::build_hd_pack_startup_cmds companion pairing mismatch: {cs_cmds:?}"
+        ));
+    }
+    if off_cmds != vec!["r_hd_textures 0".to_string()] {
+        return Err(format!("hd_packs off command mismatch: {off_cmds:?}"));
+    }
+    println!("[self-test] hd_packs discovery & companion pairing OK");
 
     println!("[self-test] ALL DIRECT FFI ABI CHECKS PASSED");
     Ok(())

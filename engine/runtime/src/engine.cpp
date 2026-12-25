@@ -290,6 +290,10 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
             " (" + device_->info().adapter_name + ")"
     );
 
+    for (const auto& cmd : config.pre_world_commands) {
+        (void)console_.execute_line(cmd);
+    }
+
     if (!config.initial_map_path.empty()) {
         auto map_res = load_bsp_file(config.initial_map_path);
         if (!map_res) {
