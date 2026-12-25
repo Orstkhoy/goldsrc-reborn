@@ -108,6 +108,7 @@ void run_campaign_trigger_tests();
 void run_campaign_mover_tests();
 void run_campaign_hazard_tests();
 void run_campaign_train_tests();
+void run_campaign_turret_tests();
 void run_weapon_anim_tests();
 void run_multiplayer_ui_tests();
 void run_net_hardening_tests();

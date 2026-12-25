@@ -30,6 +30,7 @@ enum class BrushEntityKind {
     TrainControls,
     Vehicle,
     VehicleControls,
+    TankControls,
     Breakable,
     Pushable,
     HealthCharger,

@@ -253,7 +253,27 @@ bool WorldSimulation::try_toggle_vehicle_or_turret_use(
         }
     }
 
-    // 2. Check controllable mounted weapons/turrets (`func_tank`, `func_tankmortar`, `func_tanklaser`, `func_tankrocket`)
+    // 2. Check `func_tankcontrols` brush volumes overlapping the player (HL1 CFuncTankControls)
+    for (const auto& ctrl : entities_) {
+        if (ctrl.killed || ctrl.kind != BrushEntityKind::TankControls) continue;
+        if (!is_master_triggered(ctrl.master)) continue;
+        BrushEntity* tank = find_vehicle_by_target(ctrl.target, BrushEntityKind::Tank);
+        if (tank == nullptr || tank->tank_kind == TankWeaponKind::MortarField) continue;
+        if (!is_master_triggered(tank->master)) continue;
+
+        Vec3 cmin{}, cmax{};
+        entity_world_aabb(ctrl, cmin, cmax);
+        const Vec3 pad_min{cmin.x - 12.0f, cmin.y - 12.0f, cmin.z - 16.0f};
+        const Vec3 pad_max{cmax.x + 12.0f, cmax.y + 12.0f, cmax.z + 24.0f};
+        if (aabb_overlaps(p_min, p_max, pad_min, pad_max)) {
+            controlled_turret_id_ = tank->id;
+            controlled_controls_id_ = ctrl.id;
+            sound_events_.push_back({"weapons/mine_deploy.wav", entity_center_yup(*tank), 0.78f, 1.0f, true});
+            return true;
+        }
+    }
+
+    // 2b. Check directly controllable mounted weapons/turrets (`SF_TANK_CANCONTROL`, flag 32)
     BrushEntity* best_turret = nullptr;
     f32 best_score = 1e9f;
     for (auto& ent : entities_) {
@@ -285,6 +305,7 @@ bool WorldSimulation::try_toggle_vehicle_or_turret_use(
 
     if (best_turret != nullptr) {
         controlled_turret_id_ = best_turret->id;
+        controlled_controls_id_ = -1;
         sound_events_.push_back({"weapons/mine_deploy.wav", entity_center_yup(*best_turret), 0.78f, 1.0f, true});
         return true;
     }
@@ -333,6 +354,14 @@ void WorldSimulation::step_vehicles_and_turrets(
                         cmax = math::add(cmax, parent_veh->offset_g);
                     }
                 }
+                if (aabb_overlaps(p_min, p_max, {cmin.x - 12.0f, cmin.y - 12.0f, cmin.z - 16.0f},
+                                                {cmax.x + 12.0f, cmax.y + 12.0f, cmax.z + 24.0f})) {
+                    has_nearby_usable_ = true;
+                    break;
+                }
+            } else if (e.kind == BrushEntityKind::TankControls) {
+                Vec3 cmin{}, cmax{};
+                entity_world_aabb(e, cmin, cmax);
                 if (aabb_overlaps(p_min, p_max, {cmin.x - 12.0f, cmin.y - 12.0f, cmin.z - 16.0f},
                                                 {cmax.x + 12.0f, cmax.y + 12.0f, cmax.z + 24.0f})) {
                     has_nearby_usable_ = true;
@@ -540,8 +569,26 @@ void WorldSimulation::step_vehicles_and_turrets(
 
         const bool player_mounted = (controlled_turret_id_ == ent.id);
         if (player_mounted) {
+            bool in_controls = false;
+            if (controlled_controls_id_ > 0) {
+                for (const auto& ctrl : entities_) {
+                    if (!ctrl.killed && ctrl.id == controlled_controls_id_ && ctrl.kind == BrushEntityKind::TankControls) {
+                        Vec3 cmin{}, cmax{};
+                        entity_world_aabb(ctrl, cmin, cmax);
+                        const f32 half_h = player_crouching ? 18.0f : 36.0f;
+                        const Vec3 p_min{player_origin_goldsrc.x - 18.0f, player_origin_goldsrc.y - 18.0f, player_origin_goldsrc.z - half_h};
+                        const Vec3 p_max{player_origin_goldsrc.x + 18.0f, player_origin_goldsrc.y + 18.0f, player_origin_goldsrc.z + half_h};
+                        in_controls = aabb_overlaps(
+                            p_min, p_max,
+                            {cmin.x - 48.0f, cmin.y - 48.0f, cmin.z - 48.0f},
+                            {cmax.x + 48.0f, cmax.y + 48.0f, cmax.z + 48.0f}
+                        );
+                        break;
+                    }
+                }
+            }
             const Vec3 to_player = math::sub(player_origin_goldsrc, ent.pivot_goldsrc);
-            if (vehicle_input_.jump_pressed || math::length(to_player) > 128.0f) {
+            if (vehicle_input_.jump_pressed || (!in_controls && math::length(to_player) > 128.0f)) {
                 dismount_vehicle_and_turret();
                 continue;
             }
@@ -592,11 +639,15 @@ void WorldSimulation::step_vehicles_and_turrets(
         const f32 desired_world_yaw = std::atan2(to_aim.y, to_aim.x);
         const f32 desired_pitch = std::atan2(to_aim.z, std::max(1e-3f, horiz_d)); // +pitch = aim UP in GoldSrc +Z
 
-        const f32 max_yaw_rel = ent.tank_yaw_range_deg * (math::kPi / 180.0f);
+        // HL1 func_tank.cpp:106: yawrange == 0 means unlimited 360-degree rotation.
+        const bool unlimited_yaw = (ent.tank_yaw_range_deg <= 0.0f || ent.tank_yaw_range_deg >= 180.0f);
+        const f32 max_yaw_rel = unlimited_yaw ? math::kPi : (ent.tank_yaw_range_deg * (math::kPi / 180.0f));
         const f32 max_pitch = ent.tank_pitch_range_deg * (math::kPi / 180.0f);
 
         const f32 rel_desired_yaw = wrap_angle_pi(desired_world_yaw - ent.base_yaw_radians);
-        const f32 clamped_rel_yaw = std::clamp(rel_desired_yaw, -max_yaw_rel, max_yaw_rel);
+        const f32 clamped_rel_yaw = unlimited_yaw
+            ? rel_desired_yaw
+            : std::clamp(rel_desired_yaw, -max_yaw_rel, max_yaw_rel);
         const f32 clamped_pitch = std::clamp(desired_pitch, -max_pitch, max_pitch);
 
         const f32 cur_rel_yaw = ent.cur_yaw_radians;
@@ -624,7 +675,7 @@ void WorldSimulation::step_vehicles_and_turrets(
         }
 
         // Fire turret weapon when aligned (or player-mounted) and cooldown is ready!
-        const bool in_arc = (std::abs(rel_desired_yaw) <= max_yaw_rel + 0.15f);
+        const bool in_arc = unlimited_yaw || (std::abs(rel_desired_yaw) <= max_yaw_rel + 0.15f);
         if (wants_fire && ent.tank_fire_cooldown <= 0.0f && (player_mounted || in_arc)) {
             const f32 rate = std::clamp(ent.tank_fire_rate, 0.25f, 30.0f);
             ent.tank_fire_cooldown = 1.0f / rate;

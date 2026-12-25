@@ -70,6 +70,7 @@ Vec3 WorldSimulation::current_offset_goldsrc(const BrushEntity& ent) const noexc
         ent.kind == BrushEntityKind::Pendulum ||
         ent.kind == BrushEntityKind::TrainControls ||
         ent.kind == BrushEntityKind::VehicleControls ||
+        ent.kind == BrushEntityKind::TankControls ||
         ent.kind == BrushEntityKind::Tank ||
         ent.kind == BrushEntityKind::Train ||
         ent.kind == BrushEntityKind::TrackTrain ||
