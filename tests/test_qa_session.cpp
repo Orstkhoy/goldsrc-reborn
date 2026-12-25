@@ -1,6 +1,7 @@
 // Tests for the QA worker's engine session, on the bundled test chamber (no game files needed).
 
 #include "qa_session.hpp"
+#include "replay_playback.hpp"
 
 #include "gsr/core/log.hpp"
 
@@ -8,6 +9,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <vector>
 
@@ -120,6 +123,66 @@ int main() {
         moved_left += std::abs(s.ray_depth_q16[17][x] - row[static_cast<std::size_t>(x + 16)]);
     }
     expect(moved_right < moved_left, "turning left shifts the view to the right");
+
+    // Replaying without the view leaves the picture alone but gives the same state.
+    {
+        expect(static_cast<bool>(session.reset(s)), "reset");
+        for (int i = 0; i < 40; ++i) {
+            set_action(s, 1.0f, static_cast<float>(i % 9 - 4), 0u);
+            session.step(s);
+        }
+        const float x = s.origin_g[0];
+        const float y = s.origin_g[1];
+        const auto depth = s.ray_depth_q16[17][32];
+        expect(static_cast<bool>(session.reset(s)), "reset");
+        s.skip_view = 1u;
+        for (int i = 0; i < 40; ++i) {
+            if (i == 39) s.skip_view = 0u;
+            set_action(s, 1.0f, static_cast<float>(i % 9 - 4), 0u);
+            session.step(s);
+        }
+        expect(s.origin_g[0] == x && s.origin_g[1] == y && s.ray_depth_q16[17][32] == depth, "replay without view is exact");
+        expect(s.interaction_count == 0u && s.items_taken_count == 0u, "nothing to interact with in the test chamber");
+    }
+
+    // A recording ends at the same place in the game window, whatever the player's own settings are,
+    // and at any frame rate. The settings come back afterwards.
+    {
+        const auto file = std::filesystem::temp_directory_path() / "gsr_test_recording.replay";
+        std::ofstream rec(file, std::ios::trunc);
+        rec << "GSR_QA_REPLAY 1\nmap gsr_testchamber\n";
+        expect(static_cast<bool>(session.reset(s)), "reset");
+        for (int i = 0; i < 80; ++i) {
+            const float yaw = static_cast<float>((i * 29) % 31 - 15);
+            const unsigned buttons = i % 5 == 0 ? GSR_QA_BTN_JUMP : 0u;
+            set_action(s, 1.0f, yaw, buttons);
+            session.step(s);
+            rec << "in 4 1 0 0 " << yaw << " 0 " << buttons << " 0\n";
+        }
+        rec.close();
+        for (const float frame_s : {0.004f, 0.016f, 0.05f}) {
+            std::string error;
+            auto replay = gsr::desktop::ReplayPlayback::load(file, error);
+            expect(replay.has_value(), "recording loads");
+            if (!replay) break;
+            gsr::runtime::Engine engine;
+            expect(static_cast<bool>(engine.initialize(test_config().engine)), "engine starts");
+            engine.console().set_cvar("sv_maxspeed", "270");
+            engine.console().set_cvar("sv_autobunnyhopping", "1");
+            for (int i = 0; i < 5000 && !replay->finished(); ++i) replay->advance(engine, frame_s);
+            const auto p = engine.player().origin_goldsrc();
+            expect(replay->finished() && p.x == s.origin_g[0] && p.y == s.origin_g[1] && p.z == s.origin_g[2],
+                   "playback ends exactly where the recording did");
+            expect(engine.console().get_string("sv_maxspeed", "") == "270" &&
+                   engine.console().get_string("sv_autobunnyhopping", "") == "1", "own settings are restored");
+            engine.shutdown();
+        }
+        std::ofstream(file, std::ios::trunc) << "GSR_QA_REPLAY 1\nmap ../secret\nin 4 1 0 0 0 0 0 0\n";
+        std::string error;
+        expect(!gsr::desktop::ReplayPlayback::load(file, error) && !error.empty(), "map names cannot leave the maps folder");
+        std::error_code ec;
+        std::filesystem::remove(file, ec);
+    }
 
     // Garbage input must not break the engine.
     expect(static_cast<bool>(session.reset(s)), "reset");
