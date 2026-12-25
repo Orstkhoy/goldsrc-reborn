@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -232,5 +233,11 @@ inline bool try_map_weaponbox_kv(std::string_view key_lower, int qty, PickupEven
     }
     return false;
 }
+
+// `entity_id` of the solid box around an NPC
+[[nodiscard]] constexpr i32 npc_solid_id(i32 npc_id) noexcept { return -10000 - npc_id; }
+
+// The NPC that a monster_* entity describes. Empty when the class is unknown or the entity has no origin.
+[[nodiscard]] std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id);
 
 } // namespace gsr::world::sim_detail

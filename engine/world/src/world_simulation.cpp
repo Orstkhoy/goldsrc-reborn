@@ -261,19 +261,6 @@ void WorldSimulation::step_movers(f32 dt) {
     }
 }
 
-// Auto-trigger unnamed scripted_sequence when player enters m_flRadius
-void WorldSimulation::trigger_nearby_sequences(Vec3 player_origin_goldsrc) {
-    for (auto& sq : scripted_sequences_) {
-        if (sq.killed || sq.fired || !sq.targetname.empty() || !sq.has_origin || sq.radius <= 0.0f) continue;
-        const f32 dx = player_origin_goldsrc.x - sq.origin_goldsrc.x;
-        const f32 dy = player_origin_goldsrc.y - sq.origin_goldsrc.y;
-        const f32 dz = player_origin_goldsrc.z - sq.origin_goldsrc.z;
-        if (dx * dx + dy * dy + dz * dz <= sq.radius * sq.radius) {
-            trigger_scripted_sequence(sq);
-        }
-    }
-}
-
 void WorldSimulation::step(
     Vec3 player_origin_goldsrc,
     Vec3 player_eye_yup,
@@ -345,7 +332,8 @@ void WorldSimulation::step(
         collision
     );
 
-    trigger_nearby_sequences(player_origin_goldsrc);
+    step_scripted_sequences(player_origin_goldsrc, dt);
+    step_monster_makers(frame.p_min, frame.p_max, dt, collision);
     step_npcs(frame);
 }
 
