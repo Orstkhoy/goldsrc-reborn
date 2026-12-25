@@ -79,9 +79,11 @@ f32 sweep_aabb_vs_aabb_axis(
     return delta;
 }
 
-// Sweeps a box's leading face (center + 4 corners inset slightly) against static BSP geometry.
+// Sweeps a box's leading face (center + 4 corners inset slightly) against the map and its solid brushes.
+// The samples start inside the box, and the box is one of those brushes, so it has to leave out itself.
 f32 sweep_aabb_vs_bsp_axis(
     const physics::BspCollisionWorld* collision,
+    i32 self_id,
     int axis,
     f32 delta,
     Vec3 cur_min,
@@ -135,7 +137,7 @@ f32 sweep_aabb_vs_bsp_axis(
         if (axis == 0) e.x += sweep_len;
         else if (axis == 1) e.y += sweep_len;
         else e.z += sweep_len;
-        const auto tr = collision->trace_hull(s, e, 0u);
+        const auto tr = collision->trace_hull_ignoring(s, e, 0u, self_id);
         if (tr.all_solid || tr.start_solid) {
             return 0.0f;
         }
@@ -171,7 +173,7 @@ void WorldSimulation::step_pushables(
     const Vec3 eye_g = physics::BspCollisionWorld::yup_to_goldsrc(player_eye_yup);
 
     auto sweep_against_world_and_solids = [&](const BrushEntity& self, int axis, f32 delta, Vec3 cur_min, Vec3 cur_max) -> f32 {
-        f32 clamped = sweep_aabb_vs_bsp_axis(collision, axis, delta, cur_min, cur_max, kSkin);
+        f32 clamped = sweep_aabb_vs_bsp_axis(collision, self.id, axis, delta, cur_min, cur_max, kSkin);
         if (std::abs(clamped) < 1e-6f) {
             return 0.0f;
         }
@@ -285,11 +287,23 @@ void WorldSimulation::step_pushables(
         ent.offset_g.x += move_x;
         ent.offset_g.y += move_y;
 
-        // 4. Swept vertical gravity drop against static BSP floor and lower solid crates
+        // 4. Swept vertical gravity drop against static BSP floor and lower solid crates, or floating in water
         if (dt > 0.0f) {
-            const f32 drop = -320.0f * dt;
-            const f32 move_z = sweep_against_world_and_solids(ent, 2, drop, cur_min, cur_max);
-            if (move_z < -1e-4f) {
+            const auto in_water = [&](f32 z) {
+                return collision != nullptr &&
+                       collision->is_in_water({(cur_min.x + cur_max.x) * 0.5f, (cur_min.y + cur_max.y) * 0.5f, z});
+            };
+            f32 want_z = -320.0f * dt;
+            if (in_water(cur_min.z + 1.0f)) {
+                constexpr f32 kCalm = 1.0f; // Within one unit of its waterline, a crate rests
+                const f32 waterline = cur_min.z + ent.float_depth;
+                const bool floats = ent.float_depth < cur_max.z - cur_min.z;
+                const bool too_deep = floats && in_water(waterline + kCalm);
+                const bool too_high = !floats || !in_water(waterline - kCalm);
+                want_z = too_deep ? 60.0f * dt : too_high ? -60.0f * dt : 0.0f;
+            }
+            const f32 move_z = sweep_against_world_and_solids(ent, 2, want_z, cur_min, cur_max);
+            if (std::abs(move_z) > 1e-4f) {
                 ent.offset_g.z += move_z;
             }
         }

@@ -296,6 +296,13 @@ void WorldSimulation::load_brush_entity_from_world(
         const int pmat = std::clamp(static_cast<int>(get_kv_float(ent.kv, "material", 1.0f)), 0, 8);
         be.break_material = static_cast<u8>(pmat);
         be.is_glass = (pmat == 0 || pmat == 7);
+        // In Half-Life, every unit of a crate that is under water lifts it by `buoyancy` * area * 0.0005.
+        // It floats where that carries the normal gravity of 800. The original counts a crate one unit wider on each
+        // side, and two units deeper. That decides whether small barrels float (c1a4g).
+        const f32 lift = get_kv_float(ent.kv, "buoyancy", 0.0f) * 0.0005f *
+                         (be.base_maxs_goldsrc.x - be.base_mins_goldsrc.x + 2.0f) *
+                         (be.base_maxs_goldsrc.y - be.base_mins_goldsrc.y + 2.0f);
+        if (lift > 0.0f) be.float_depth = 800.0f / lift - 2.0f;
         entities_.push_back(std::move(be));
     } else if (cls == "func_wall" || (cls == "func_illusionary" && !be.targetname.empty())) {
         be.kind = BrushEntityKind::StaticSolid;

@@ -671,7 +671,8 @@ void BspCollisionWorld::trace_dynamic_solids(
     Vec3 start_g,
     Vec3 end_g,
     u32 hull_index,
-    TraceResult& trace
+    TraceResult& trace,
+    i32 ignored_entity_id
 ) const noexcept {
     if (trace.all_solid || solids.empty()) return;
 
@@ -696,6 +697,7 @@ void BspCollisionWorld::trace_dynamic_solids(
     };
 
     for (const auto& box : solids) {
+        if (box.entity_id == ignored_entity_id) continue;
         if (sweep_max.x < box.mins_goldsrc.x || sweep_min.x > box.maxs_goldsrc.x ||
             sweep_max.y < box.mins_goldsrc.y || sweep_min.y > box.maxs_goldsrc.y ||
             sweep_max.z < box.mins_goldsrc.z || sweep_min.z > box.maxs_goldsrc.z) {
@@ -880,6 +882,12 @@ void BspCollisionWorld::trace_dynamic_solids(
 }
 
 TraceResult BspCollisionWorld::trace_hull(Vec3 start_goldsrc, Vec3 end_goldsrc, u32 hull_index) const noexcept {
+    return trace_hull_ignoring(start_goldsrc, end_goldsrc, hull_index, kIgnoreNothing);
+}
+
+TraceResult BspCollisionWorld::trace_hull_ignoring(
+    Vec3 start_goldsrc, Vec3 end_goldsrc, u32 hull_index, i32 ignored_entity_id
+) const noexcept {
     TraceResult trace{};
     if (!is_finite_vec3(start_goldsrc) || !is_finite_vec3(end_goldsrc)) {
         trace.all_solid = true;
@@ -896,7 +904,7 @@ TraceResult BspCollisionWorld::trace_hull(Vec3 start_goldsrc, Vec3 end_goldsrc, 
     if (!valid_) {
         trace.all_solid = false;
         trace.in_open = true;
-        trace_dynamic_solids(dynamic_solids_, start_goldsrc, end_goldsrc, hull_index, trace);
+        trace_dynamic_solids(dynamic_solids_, start_goldsrc, end_goldsrc, hull_index, trace, ignored_entity_id);
         return trace;
     }
 
@@ -922,7 +930,7 @@ TraceResult BspCollisionWorld::trace_hull(Vec3 start_goldsrc, Vec3 end_goldsrc, 
         trace.end_pos = end_goldsrc;
     }
 
-    trace_dynamic_solids(dynamic_solids_, start_goldsrc, end_goldsrc, hull_index, trace);
+    trace_dynamic_solids(dynamic_solids_, start_goldsrc, end_goldsrc, hull_index, trace, ignored_entity_id);
     return trace;
 }
 

@@ -2,6 +2,7 @@
 
 #include "gsr/core/types.hpp"
 
+#include <limits>
 #include <array>
 #include <span>
 #include <string>
@@ -75,6 +76,10 @@ public:
     [[nodiscard]] bool is_touching_ladder(Vec3 origin_goldsrc, u32 hull_index = 1) const noexcept;
     [[nodiscard]] bool find_ladder_normal(Vec3 origin_goldsrc, u32 hull_index, Vec3& out_normal) const noexcept;
     [[nodiscard]] TraceResult trace_hull(Vec3 start_goldsrc, Vec3 end_goldsrc, u32 hull_index = 1) const noexcept;
+    // The same for something that is a dynamic solid itself, so it does not get in its own way.
+    [[nodiscard]] TraceResult trace_hull_ignoring(
+        Vec3 start_goldsrc, Vec3 end_goldsrc, u32 hull_index, i32 ignored_entity_id
+    ) const noexcept;
     // Is a hull at `origin_goldsrc` inside this one solid? Ignores the map and all other solids.
     [[nodiscard]] bool hull_inside_solid(Vec3 origin_goldsrc, u32 hull_index, const DynamicSolidBox& solid) const noexcept;
 
@@ -138,9 +143,12 @@ private:
         bool sky_is_solid = false
     ) const noexcept;
     void trace_dynamic_solids(
-        std::span<const DynamicSolidBox> solids, Vec3 start_g, Vec3 end_g, u32 hull_index, TraceResult& trace
+        std::span<const DynamicSolidBox> solids, Vec3 start_g, Vec3 end_g, u32 hull_index, TraceResult& trace,
+        i32 ignored_entity_id = kIgnoreNothing
     ) const noexcept;
     [[nodiscard]] i32 raycast_model_faces(u32 model_index, Vec3 local_start_g, Vec3 local_end_g, f32& io_best_t) const noexcept;
+
+    static constexpr i32 kIgnoreNothing = std::numeric_limits<i32>::min();
 
     bool valid_ = false;
     i32 head_nodes_[4] = {0, 0, 0, 0};
