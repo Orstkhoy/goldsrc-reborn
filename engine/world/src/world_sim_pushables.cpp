@@ -5,6 +5,7 @@
 #include "gsr/core/math.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace gsr::world {
@@ -166,6 +167,7 @@ void WorldSimulation::step_pushables(
 ) {
     constexpr f32 kSkin = 0.5f;
     constexpr f32 kPlayerSep = 1.0f;
+    constexpr f32 kPlayerGap = 0.03125f; // The player keeps the same distance from walls. Zero fails by rounding.
     constexpr f32 kUseReach = 64.0f;
 
     const f32 player_dx = player_origin_goldsrc.x - prev_player_origin_goldsrc.x;
@@ -202,6 +204,48 @@ void WorldSimulation::step_pushables(
             }
         }
         return clamped;
+    };
+
+    // For a crate, the player is solid, as in Half-Life. What moves the player moves them this frame as well.
+    const u32 player_hull = (p_max.z - p_min.z < 60.0f) ? 3u : 1u;
+    Vec3 player_at = player_origin_goldsrc;
+    i32 stands_on = -1;
+    if (collision != nullptr) {
+        const auto below = collision->trace_hull(player_at, {player_at.x, player_at.y, player_at.z - 2.0f}, player_hull);
+        if (below.fraction < 1.0f && !below.start_solid && !below.all_solid) stands_on = below.hit_entity_id;
+        player_at = math::add(player_at, entity_frame_delta(stands_on));
+    }
+    // Moves a crate along one axis, but not into the player. Returns how far it went.
+    const auto move_crate = [&](BrushEntity& crate, f32 Vec3::*axis, f32 delta) -> f32 {
+        const f32 from = crate.offset_g.*axis;
+        crate.offset_g.*axis = from + delta;
+        if (collision == nullptr || !crate.solid || std::abs(delta) < 1e-6f) return delta;
+        if (crate.id == stands_on) {
+            if (axis != &Vec3::z || delta < 0.0f) return delta;
+            // Going up, a crate lifts the player who stands on it until their head meets something.
+            const Vec3 up{player_at.x, player_at.y, player_at.z + delta};
+            const auto tr = collision->trace_hull_ignoring(player_at, up, player_hull, crate.id);
+            const f32 lift = (tr.start_solid || tr.all_solid) ? 0.0f : std::clamp(tr.end_pos.z - player_at.z, 0.0f, delta);
+            crate.offset_g.*axis = from + lift;
+            return lift;
+        }
+        const auto meets_player = [&](f32 way) {
+            crate.offset_g.*axis = from + way + std::copysign(kPlayerGap, delta);
+            const bool meets = crate_holds_hull(crate, player_at, player_hull, *collision);
+            crate.offset_g.*axis = from + way;
+            return meets;
+        };
+        if (!meets_player(delta)) return delta;
+        crate.offset_g.*axis = from;
+        if (crate_holds_hull(crate, player_at, player_hull, *collision)) { // It is around them already and may leave
+            crate.offset_g.*axis = from + delta;
+            return delta;
+        }
+        for (const f32 part : {0.5f, 0.25f, 0.125f}) {
+            if (!meets_player(delta * part)) return delta * part;
+        }
+        crate.offset_g.*axis = from;
+        return 0.0f;
     };
 
     for (auto& ent : entities_) {
@@ -243,7 +287,8 @@ void WorldSimulation::step_pushables(
             const f32 facing_dot = math::dot({to_ent.x * inv, to_ent.y * inv, to_ent.z * inv}, look_dir_yup);
             if (facing_dot > 0.30f) {
                 has_nearby_usable_ = true;
-                if (use_pressed && dt > 0.0f) {
+                // Nobody can move the crate they stand on. It would carry them along, faster and faster.
+                if (use_pressed && dt > 0.0f && ent.id != stands_on) {
                     use_pulling = true;
                     want_x = player_dx;
                     want_y = player_dy;
@@ -326,10 +371,10 @@ void WorldSimulation::step_pushables(
 
         // Lift with rising supporting mover before horizontal sweep so the mover deck never clips into the crate
         if (support_mover_id > 0 && support_delta.z > 0.0f) {
-            const f32 lift_z = sweep_against_world_and_solids(ent, 2, support_delta.z, cur_min, cur_max, support_mover_id);
+            const f32 lift_z = move_crate(
+                ent, &Vec3::z, sweep_against_world_and_solids(ent, 2, support_delta.z, cur_min, cur_max, support_mover_id));
             cur_min.z += lift_z;
             cur_max.z += lift_z;
-            ent.offset_g.z += lift_z;
         }
         want_x += support_delta.x + carry_x;
         want_y += support_delta.y + carry_y;
@@ -339,6 +384,7 @@ void WorldSimulation::step_pushables(
         if (use_pulling) {
             move_x = sweep_aabb_vs_aabb_axis(0, move_x, cur_min, cur_max, p_min, p_max, kPlayerSep);
         }
+        move_x = move_crate(ent, &Vec3::x, move_x);
         cur_min.x += move_x;
         cur_max.x += move_x;
 
@@ -346,11 +392,9 @@ void WorldSimulation::step_pushables(
         if (use_pulling) {
             move_y = sweep_aabb_vs_aabb_axis(1, move_y, cur_min, cur_max, p_min, p_max, kPlayerSep);
         }
+        move_y = move_crate(ent, &Vec3::y, move_y);
         cur_min.y += move_y;
         cur_max.y += move_y;
-
-        ent.offset_g.x += move_x;
-        ent.offset_g.y += move_y;
 
         // 4. Swept vertical gravity drop against static BSP floor and lower solid crates, or floating in water
         if (dt > 0.0f) {
@@ -373,7 +417,7 @@ void WorldSimulation::step_pushables(
                 }
                 const f32 move_z = sweep_against_world_and_solids(ent, 2, want_z, cur_min, cur_max);
                 if (std::abs(move_z) > 1e-4f) {
-                    ent.offset_g.z += move_z;
+                    (void)move_crate(ent, &Vec3::z, move_z);
                 }
             }
         }
@@ -383,6 +427,7 @@ void WorldSimulation::step_pushables(
             ent.offset_g.y - old_ofs.y,
             ent.offset_g.z - old_ofs.z
         };
+        if (ent.id == stands_on) player_at = math::add(player_at, ent.frame_delta);
 
         const f32 horiz_moved = std::sqrt(move_x * move_x + move_y * move_y);
         if (horiz_moved > 0.05f && ent.cooldown <= 0.0f) {
@@ -401,45 +446,76 @@ void WorldSimulation::step_pushables(
     }
 }
 
-bool WorldSimulation::resolve_player_pushable_separation(
-    Vec3& player_origin_goldsrc,
-    bool player_crouching
+bool WorldSimulation::crate_holds_hull(
+    const BrushEntity& crate,
+    Vec3 origin_goldsrc,
+    u32 hull_index,
+    const physics::BspCollisionWorld& collision
 ) const noexcept {
-    constexpr f32 kPlayerHalfXY = 16.0f;
-    constexpr f32 kSepMargin = 1.0f;
+    // Move the player into the space of the crate at rest, as `door_holds_hull` does. A barrel is rounder than its box.
+    physics::DynamicSolidBox rest{};
+    rest.mins_goldsrc = math::sub(crate.base_mins_goldsrc, crate.pivot_goldsrc);
+    rest.maxs_goldsrc = math::sub(crate.base_maxs_goldsrc, crate.pivot_goldsrc);
+    rest.model_index = crate.submodel_index;
+    const Vec3 moved = math::add(crate.pivot_goldsrc, current_offset_goldsrc(crate));
+    return collision.hull_inside_solid(math::sub(origin_goldsrc, moved), hull_index, rest);
+}
+
+bool WorldSimulation::free_player_from_crates(
+    Vec3& player_origin_goldsrc,
+    Vec3 origin_before_goldsrc,
+    i32 ground_entity_id,
+    bool player_crouching,
+    const physics::BspCollisionWorld& collision
+) const noexcept {
+    constexpr f32 kMargin = 1.0f;
+    const u32 hull = player_crouching ? 3u : 1u;
     const f32 half_h = player_crouching ? 18.0f : 36.0f;
-    bool separated = false;
+    const auto is_free = [&](Vec3 p) {
+        const auto tr = collision.trace_hull(p, p, hull);
+        return !tr.start_solid && !tr.all_solid;
+    };
+    Vec3& p = player_origin_goldsrc;
+    bool moved = false;
 
     for (const auto& ent : entities_) {
         if (ent.killed || ent.kind != BrushEntityKind::Pushable || ent.broken || !ent.solid) {
             continue;
         }
-        Vec3 emin{}, emax{};
-        entity_world_aabb(ent, emin, emax);
-        const Vec3 p_min{player_origin_goldsrc.x - kPlayerHalfXY, player_origin_goldsrc.y - kPlayerHalfXY, player_origin_goldsrc.z - half_h};
-        const Vec3 p_max{player_origin_goldsrc.x + kPlayerHalfXY, player_origin_goldsrc.y + kPlayerHalfXY, player_origin_goldsrc.z + half_h};
-        if (p_min.z >= emax.z - 2.0f || p_max.z <= emin.z + 2.0f) {
+        // The crate under the player carried them into something: they stop there, and the crate goes on without them.
+        if (ent.id == ground_entity_id && !is_free(p)) {
+            const auto way = collision.trace_hull_ignoring(origin_before_goldsrc, p, hull, ent.id);
+            if (!way.start_solid && !way.all_solid && is_free(way.end_pos)) {
+                p = way.end_pos;
+                moved = true;
+            }
+        }
+        if (!crate_holds_hull(ent, p, hull, collision)) {
             continue;
         }
-        if (p_max.x > emin.x && p_min.x < emax.x && p_max.y > emin.y && p_min.y < emax.y) {
-            const f32 push_left  = p_max.x - emin.x;
-            const f32 push_right = emax.x - p_min.x;
-            const f32 push_down  = p_max.y - emin.y;
-            const f32 push_up    = emax.y - p_min.y;
-            const f32 min_push = std::min({push_left, push_right, push_down, push_up});
-            if (min_push == push_left) {
-                player_origin_goldsrc.x -= (push_left + kSepMargin);
-            } else if (min_push == push_right) {
-                player_origin_goldsrc.x += (push_right + kSepMargin);
-            } else if (min_push == push_down) {
-                player_origin_goldsrc.y -= (push_down + kSepMargin);
-            } else {
-                player_origin_goldsrc.y += (push_up + kSepMargin);
+        // Out of the crate on the shortest way that is free all along.
+        Vec3 emin{}, emax{};
+        entity_world_aabb(ent, emin, emax);
+        std::array<Vec3, 6> ways{{
+            {emin.x - 16.0f - kMargin - p.x, 0.0f, 0.0f},
+            {emax.x + 16.0f + kMargin - p.x, 0.0f, 0.0f},
+            {0.0f, emin.y - 16.0f - kMargin - p.y, 0.0f},
+            {0.0f, emax.y + 16.0f + kMargin - p.y, 0.0f},
+            {0.0f, 0.0f, emin.z - half_h - kMargin - p.z},
+            {0.0f, 0.0f, emax.z + half_h + kMargin - p.z},
+        }};
+        std::stable_sort(ways.begin(), ways.end(), [](Vec3 a, Vec3 b) { return math::dot(a, a) < math::dot(b, b); });
+        for (const Vec3& way : ways) {
+            const Vec3 out = math::add(p, way);
+            const auto tr = collision.trace_hull_ignoring(p, out, hull, ent.id);
+            if (!tr.start_solid && !tr.all_solid && tr.fraction >= 1.0f) {
+                p = out;
+                moved = true;
+                break;
             }
-            separated = true;
         }
     }
-    return separated;
+    return moved;
 }
 
 } // namespace gsr::world

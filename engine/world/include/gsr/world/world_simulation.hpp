@@ -372,8 +372,15 @@ public:
     // Triggers a nearby closed door, button, or elevator platform for an AI actor (bot +use).
     bool trigger_nearby_use(Vec3 actor_origin_goldsrc, f32 max_dist = 112.0f);
 
-    // Pushes the player hull cleanly outside any overlapping solid func_pushable crate.
-    bool resolve_player_pushable_separation(Vec3& player_origin_goldsrc, bool player_crouching) const noexcept;
+    // Call after `step`, with the solids it left behind. A player whom a func_pushable crate carried into a wall stays
+    // in front of it, and one inside a crate gets out, but only on a way that is free. Returns true if they moved.
+    bool free_player_from_crates(
+        Vec3& player_origin_goldsrc,
+        Vec3 origin_before_goldsrc, // before the crates and other movers moved
+        i32 ground_entity_id,
+        bool player_crouching,
+        const physics::BspCollisionWorld& collision
+    ) const noexcept;
 
     // GoldSrc `CBaseDoor::Blocked`. Call after `step` for a player who could not be pushed out of the way.
     // Each func_door / func_door_rotating that moved into the player goes back to where it was, deals its `dmg`,
@@ -865,6 +872,13 @@ private:
         const physics::BspCollisionWorld* collision,
         bool player_crouching
     );
+    // Is the player inside the real shape of this crate?
+    [[nodiscard]] bool crate_holds_hull(
+        const BrushEntity& crate,
+        Vec3 origin_goldsrc,
+        u32 hull_index,
+        const physics::BspCollisionWorld& collision
+    ) const noexcept;
     void step_pushables(
         Vec3 player_origin_goldsrc,
         Vec3 prev_player_origin_goldsrc,

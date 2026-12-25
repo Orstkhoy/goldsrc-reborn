@@ -525,10 +525,10 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     const auto dynamic_solids = world_sim_.collect_solid_boxes();
     collision_.set_dynamic_solids(dynamic_solids);
 
-    // Ensure player hull never clips inside a func_pushable crate pinned against a wall
+    // A crate must not leave the player inside a wall or inside itself
     if (!player_.is_noclip()) {
         Vec3 p_sep = player_.origin_goldsrc();
-        if (world_sim_.resolve_player_pushable_separation(p_sep, player_.is_crouching())) {
+        if (world_sim_.free_player_from_crates(p_sep, origin_before_movers, ground_entity_id, player_.is_crouching(), collision_)) {
             player_.translate_goldsrc(math::sub(p_sep, player_.origin_goldsrc()));
         }
     }
