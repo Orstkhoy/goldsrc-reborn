@@ -63,6 +63,8 @@ void PlayerMove::spawn_at_yup(Vec3 eye_pos_yup, f32 /*yaw_rad*/) noexcept {
     stamina_timer_ = 0.0f;
     fuser2_ms_ = 0.0f;
     fall_velocity_ = 0.0f;
+    gravity_scale_ = 1.0f;
+    friction_scale_ = 1.0f;
     last_events_ = {};
 }
 
@@ -142,7 +144,7 @@ void PlayerMove::apply_friction(f32 dt) noexcept {
 
     const f32 stop_speed = std::max(1.0f, params_.sv_stopspeed);
     const f32 control = (speed < stop_speed) ? stop_speed : speed;
-    const f32 drop = control * effective_friction() * dt;
+    const f32 drop = control * effective_friction() * friction_scale_ * dt;
     const f32 new_speed = std::max(0.0f, speed - drop);
     const f32 scale = new_speed / speed;
     velocity_.x *= scale;

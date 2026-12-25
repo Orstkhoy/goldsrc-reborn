@@ -176,4 +176,58 @@ inline bool try_map_pickup_classname(std::string_view cls, PickupEvent& out) {
     return false;
 }
 
+// HL1 CBreakable::pSpawnObjects (dlls/func_break.cpp:39-61), 1-indexed (0 = nothing).
+inline const char* breakable_spawn_object_classname(int spawn_object) noexcept {
+    static constexpr const char* kSpawnObjects[22] = {
+        nullptr,               // 0: nothing
+        "item_battery",        // 1
+        "item_healthkit",      // 2
+        "weapon_9mmhandgun",   // 3
+        "ammo_9mmclip",        // 4
+        "weapon_9mmar",        // 5
+        "ammo_9mmar",          // 6
+        "ammo_argrenades",     // 7
+        "weapon_shotgun",      // 8
+        "ammo_buckshot",       // 9
+        "weapon_crossbow",     // 10
+        "ammo_crossbow",       // 11
+        "weapon_357",          // 12
+        "ammo_357",            // 13
+        "weapon_rpg",          // 14
+        "ammo_rpgclip",        // 15
+        "ammo_gaussclip",      // 16
+        "weapon_handgrenade",  // 17
+        "weapon_tripmine",     // 18
+        "weapon_satchel",      // 19
+        "weapon_snark",        // 20
+        "weapon_hornetgun"     // 21
+    };
+    if (spawn_object <= 0 || spawn_object >= 22) return nullptr;
+    return kSpawnObjects[spawn_object];
+}
+
+// Maps a `weaponbox` key/value pair (HL1 ammo-name keys from weapons.cpp:1246-1395 or weapon_*/ammo_* names).
+inline bool try_map_weaponbox_kv(std::string_view key_lower, int qty, PickupEvent& out) {
+    if (qty <= 0) return false;
+    if (key_lower == "9mm") { out = {PickupKind::Ammo, WeaponId::Handgun9mm, qty}; return true; }
+    if (key_lower == "357") { out = {PickupKind::Ammo, WeaponId::Magnum357, qty}; return true; }
+    if (key_lower == "buckshot") { out = {PickupKind::Ammo, WeaponId::Shotgun, qty}; return true; }
+    if (key_lower == "bolts") { out = {PickupKind::Ammo, WeaponId::Crossbow, qty}; return true; }
+    if (key_lower == "rockets") { out = {PickupKind::Ammo, WeaponId::Rpg, qty}; return true; }
+    if (key_lower == "uranium") { out = {PickupKind::Ammo, WeaponId::Gauss, qty}; return true; }
+    if (key_lower == "argrenades") { out = {PickupKind::Mp5GrenadeAmmo, WeaponId::Mp5, qty}; return true; }
+    if (key_lower == "hornets") { out = {PickupKind::Ammo, WeaponId::Hornetgun, qty}; return true; }
+    if (key_lower == "hand grenade") { out = {PickupKind::Weapon, WeaponId::HandGrenade, qty}; return true; }
+    if (key_lower == "satchel charge") { out = {PickupKind::Weapon, WeaponId::Satchel, qty}; return true; }
+    if (key_lower == "trip mine") { out = {PickupKind::Weapon, WeaponId::Tripmine, qty}; return true; }
+    if (key_lower == "snarks") { out = {PickupKind::Weapon, WeaponId::Snark, qty}; return true; }
+    if (try_map_pickup_classname(key_lower, out)) {
+        if (out.kind == PickupKind::Ammo || out.kind == PickupKind::Mp5GrenadeAmmo) {
+            out.amount = qty;
+        }
+        return true;
+    }
+    return false;
+}
+
 } // namespace gsr::world::sim_detail

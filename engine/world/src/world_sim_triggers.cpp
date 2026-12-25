@@ -260,12 +260,28 @@ void WorldSimulation::break_entity(BrushEntity& ent) {
         });
     }
     const f32 mag = ent.explode_magnitude;
+    const i32 spawn_obj = ent.spawn_object;
     const Vec3 ofs = current_offset_goldsrc(ent);
     const Vec3 center_g{
         (ent.base_mins_goldsrc.x + ent.base_maxs_goldsrc.x) * 0.5f + ofs.x,
         (ent.base_mins_goldsrc.y + ent.base_maxs_goldsrc.y) * 0.5f + ofs.y,
         (ent.base_mins_goldsrc.z + ent.base_maxs_goldsrc.z) * 0.5f + ofs.z
     };
+    const f32 drop_z = ent.base_mins_goldsrc.z + ofs.z + 4.0f;
+    // HL1 CBreakable::Die (func_break.cpp:748-749): spawn pickup from `spawnobject` (1..21) at crate center.
+    if (spawn_obj > 0) {
+        if (const char* obj_cls = breakable_spawn_object_classname(spawn_obj)) {
+            PickupEvent pe{};
+            if (try_map_pickup_classname(obj_cls, pe)) {
+                PickupItem dropped{};
+                dropped.kind = pe.kind;
+                dropped.weapon = pe.weapon;
+                dropped.amount = pe.amount;
+                dropped.origin_goldsrc = {center_g.x, center_g.y, drop_z};
+                pickups_.push_back(std::move(dropped));
+            }
+        }
+    }
     const std::string tgt = ent.target;
     const std::string ktgt = ent.killtarget;
     const f32 ent_delay = ent.delay;

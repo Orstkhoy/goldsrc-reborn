@@ -39,6 +39,7 @@ int main(int argc, char** argv) {
         run_campaign_train_tests();
         run_campaign_turret_tests();
         run_campaign_delay_tests();
+        run_campaign_item_tests();
         run_weapon_anim_tests();
     }
     if (suite == "all" || suite == "multiplayer_ui") {

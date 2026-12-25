@@ -115,7 +115,8 @@ Result<BspWorldMesh> build_bsp30_world(
                         cls == "func_escapezone" ||
                         cls == "func_vip_safetyzone" ||
                         cls == "func_traincontrols" ||
-                        cls == "func_tankcontrols") {
+                        cls == "func_tankcontrols" ||
+                        cls == "func_friction") {
                         submodel_hidden[mod_idx] = true;
                     }
                     if (const auto org_it = ent.kv.find("origin"); org_it != ent.kv.end()) {

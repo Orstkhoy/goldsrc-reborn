@@ -130,6 +130,7 @@ public:
         prev_jump_ = false;
         base_velocity_ = {0.0f, 0.0f, 0.0f};
         gravity_scale_ = 1.0f;
+        friction_scale_ = 1.0f;
     }
     void set_base_velocity_goldsrc(Vec3 v) noexcept {
         if (std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z)) {
@@ -142,6 +143,10 @@ public:
         gravity_scale_ = (std::isfinite(scale) && scale >= 0.05f && scale <= 4.0f) ? scale : 1.0f;
     }
     [[nodiscard]] f32 gravity_scale() const noexcept { return gravity_scale_; }
+    void set_friction_scale(f32 scale) noexcept {
+        friction_scale_ = (std::isfinite(scale) && scale >= 0.0f && scale <= 4.0f) ? scale : 1.0f;
+    }
+    [[nodiscard]] f32 friction_scale() const noexcept { return friction_scale_; }
     bool resolve_moving_solid_push(const BspCollisionWorld& world, Vec3 mover_delta_goldsrc) noexcept;
     void set_params(const MoveParams& params) noexcept { params_ = params; }
     [[nodiscard]] const MoveParams& params() const noexcept { return params_; }
@@ -213,6 +218,7 @@ private:
     Vec3 velocity_{0.0f, 0.0f, 0.0f};
     Vec3 base_velocity_{0.0f, 0.0f, 0.0f};
     f32 gravity_scale_ = 1.0f;
+    f32 friction_scale_ = 1.0f;
     f32 eye_height_ = 28.0f;
     f32 step_distance_ = 0.0f;
     f32 ladder_detach_timer_ = 0.0f;

@@ -68,6 +68,7 @@ void WorldSimulation::clear() {
     changelevel_cooldown_ = 0.0f;
     has_last_player_origin_ = false;
     player_gravity_scale_ = 1.0f;
+    player_friction_scale_ = 1.0f;
     weapon_strip_pending_ = false;
     prev_use_pressed_ = false;
     has_nearby_usable_ = false;
@@ -732,13 +733,50 @@ void WorldSimulation::load_from_world(
             continue;
         }
 
-        // 2b. Point pickups (healthkits, HEV batteries, suit, longjump, weapons, ammo)
+        // 2b. Point pickups (healthkits, HEV batteries, suit, longjump, weapons, ammo, weaponbox)
+        if (cls == "weaponbox") {
+            Vec3 org_g{};
+            if (parse_vec3(get_kv_str(ent.kv, "origin"), org_g)) {
+                const std::string pk_target = to_lower(get_kv_str(ent.kv, "target"));
+                std::vector<PickupEvent> packed;
+                for (const auto& [k, v] : ent.kv) {
+                    const std::string kl = to_lower(k);
+                    if (kl == "classname" || kl == "origin" || kl == "angle" || kl == "angles" ||
+                        kl == "targetname" || kl == "target" || kl == "spawnflags") {
+                        continue;
+                    }
+                    int qty = 0;
+                    try { qty = std::stoi(v); } catch (...) { qty = 0; }
+                    PickupEvent pe{};
+                    if (try_map_weaponbox_kv(kl, qty, pe)) {
+                        packed.push_back(pe);
+                    }
+                }
+                PickupItem item{};
+                item.origin_goldsrc = org_g;
+                item.target = pk_target;
+                if (!packed.empty()) {
+                    item.kind = packed[0].kind;
+                    item.weapon = packed[0].weapon;
+                    item.amount = packed[0].amount;
+                    for (std::size_t pi = 1; pi < packed.size(); ++pi) {
+                        item.extra_items.push_back(packed[pi]);
+                    }
+                } else {
+                    item.kind = PickupKind::Ammo;
+                    item.weapon = WeaponId::Handgun9mm;
+                    item.amount = 0;
+                }
+                pickups_.push_back(std::move(item));
+            }
+            continue;
+        }
         {
             Vec3 org_g{};
             PickupEvent pe{};
             if (try_map_pickup_classname(cls, pe) && parse_vec3(get_kv_str(ent.kv, "origin"), org_g)) {
                 const std::string pk_target = to_lower(get_kv_str(ent.kv, "target"));
-                pickups_.push_back({pe.kind, pe.weapon, pe.amount, org_g, 0.0f, 0u, 0u, {}, pk_target});
+                pickups_.push_back({pe.kind, pe.weapon, pe.amount, org_g, 0.0f, 0u, 0u, {}, pk_target, {}});
                 continue;
             }
         }
@@ -930,7 +968,7 @@ void WorldSimulation::load_from_world(
             c == "ambient_generic" || c == "multisource" || c == "speaker" ||
             c == "scripted_sentence" || c.rfind("light", 0) == 0 ||
             c.rfind("info_", 0) == 0 || c == "multi_manager" || c == "func_traincontrols" ||
-            c == "func_vehiclecontrols" || c == "func_tankcontrols") {
+            c == "func_vehiclecontrols" || c == "func_tankcontrols" || c == "func_friction") {
             return false;
         }
         return true;

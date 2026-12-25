@@ -492,6 +492,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         else if (cls == "ammo_crossbow") { mdl_rel = "models/w_crossbow_clip.mdl"; fallback_cat = 3; }
         else if (cls == "ammo_rpgclip") { mdl_rel = "models/w_rpgammo.mdl"; fallback_cat = 3; }
         else if (cls == "ammo_gaussclip" || cls == "ammo_egonclip") { mdl_rel = "models/w_gaussammo.mdl"; fallback_cat = 3; }
+        else if (cls == "weaponbox") { mdl_rel = "models/w_weaponbox.mdl"; fallback_cat = 3; }
         if (mdl_rel == nullptr) continue;
 
         const auto org_it = ent.kv.find("origin");
