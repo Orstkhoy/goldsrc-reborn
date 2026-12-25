@@ -27,6 +27,32 @@ inline bool aabb_overlaps(Vec3 a_min, Vec3 a_max, Vec3 b_min, Vec3 b_max) noexce
            a_min.z <= b_max.z && a_max.z >= b_min.z;
 }
 
+inline void rotate_aabb_xy(
+    Vec3 base_mins,
+    Vec3 base_maxs,
+    Vec3 pivot,
+    f32 yaw_rad,
+    Vec3 ofs,
+    Vec3& out_mins,
+    Vec3& out_maxs
+) noexcept {
+    const f32 c = std::cos(yaw_rad);
+    const f32 s = std::sin(yaw_rad);
+    const f32 xs[2] = {base_mins.x - pivot.x, base_maxs.x - pivot.x};
+    const f32 ys[2] = {base_mins.y - pivot.y, base_maxs.y - pivot.y};
+    f32 mn_x = 1e9f, mn_y = 1e9f, mx_x = -1e9f, mx_y = -1e9f;
+    for (f32 rx : xs) {
+        for (f32 ry : ys) {
+            const f32 wx = pivot.x + rx * c - ry * s + ofs.x;
+            const f32 wy = pivot.y + rx * s + ry * c + ofs.y;
+            mn_x = std::min(mn_x, wx); mx_x = std::max(mx_x, wx);
+            mn_y = std::min(mn_y, wy); mx_y = std::max(mx_y, wy);
+        }
+    }
+    out_mins = {mn_x, mn_y, base_mins.z + ofs.z};
+    out_maxs = {mx_x, mx_y, base_maxs.z + ofs.z};
+}
+
 inline f32 get_kv_float(const std::unordered_map<std::string, std::string>& kv, const char* key, f32 fallback) {
     const auto it = kv.find(key);
     if (it == kv.end()) return fallback;

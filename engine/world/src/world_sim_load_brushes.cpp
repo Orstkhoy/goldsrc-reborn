@@ -347,9 +347,12 @@ void WorldSimulation::load_brush_entity_from_world(
         entities_.push_back(std::move(be));
     } else if (cls == "func_trackchange" || cls == "func_trackautochange") {
         be.kind = BrushEntityKind::TrackChange;
+        be.is_track_autochange = (cls == "func_trackautochange");
         const f32 raw_h = get_kv_float(ent.kv, "height", size.z);
         be.move_dir_goldsrc = {0.0f, 0.0f, (raw_h < 0.0f) ? -1.0f : 1.0f};
-        be.travel_distance = std::max(1.0f, std::abs(raw_h));
+        be.travel_distance = ((be.spawnflags & 16) != 0) ? 0.0f : std::max(1.0f, std::abs(raw_h)); // SF_TRACK_DONT_MOVE
+        be.plat_rotation_deg = ((be.spawnflags & 16) != 0) ? 0.0f : get_kv_float(ent.kv, "rotation", 0.0f);
+        be.rot_axis = rot_axis_from_spawnflags(be.spawnflags);
         be.speed = std::max(1.0f, get_kv_float(ent.kv, "speed", 64.0f));
         be.track_train_name = to_lower(get_kv_str(ent.kv, "train"));
         be.top_track = to_lower(get_kv_str(ent.kv, "toptrack"));

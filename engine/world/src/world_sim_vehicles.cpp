@@ -202,10 +202,13 @@ bool WorldSimulation::try_toggle_vehicle_or_turret_use(
         if (veh == nullptr) continue;
 
         // Controls brush follows the parent train/vehicle offset & yaw!
-        Vec3 cmin = ctrl.base_mins_goldsrc;
-        Vec3 cmax = ctrl.base_maxs_goldsrc;
-        cmin = math::add(cmin, veh->offset_g);
-        cmax = math::add(cmax, veh->offset_g);
+        Vec3 cmin = math::add(ctrl.base_mins_goldsrc, veh->offset_g);
+        Vec3 cmax = math::add(ctrl.base_maxs_goldsrc, veh->offset_g);
+        if (veh->yaw_follow && std::abs(veh->cur_yaw_radians) > 1e-4f) {
+            rotate_aabb_xy(
+                ctrl.base_mins_goldsrc, ctrl.base_maxs_goldsrc, veh->ref_point, veh->cur_yaw_radians, veh->offset_g, cmin, cmax
+            );
+        }
         const Vec3 pad_min{cmin.x - 12.0f, cmin.y - 12.0f, cmin.z - 16.0f};
         const Vec3 pad_max{cmax.x + 12.0f, cmax.y + 12.0f, cmax.z + 24.0f};
         if (aabb_overlaps(p_min, p_max, pad_min, pad_max)) {
@@ -309,16 +312,27 @@ void WorldSimulation::step_vehicles_and_turrets(
         for (const auto& e : entities_) {
             if (e.killed) continue;
             if (e.kind == BrushEntityKind::TrainControls || e.kind == BrushEntityKind::VehicleControls) {
-                Vec3 v_ofs{};
+                const BrushEntity* parent_veh = nullptr;
                 for (const auto& v : entities_) {
                     if (!v.killed && v.targetname == e.target &&
                         (v.kind == BrushEntityKind::TrackTrain || v.kind == BrushEntityKind::Vehicle)) {
-                        v_ofs = v.offset_g;
+                        parent_veh = &v;
                         break;
                     }
                 }
-                const Vec3 cmin = math::add(e.base_mins_goldsrc, v_ofs);
-                const Vec3 cmax = math::add(e.base_maxs_goldsrc, v_ofs);
+                Vec3 cmin = e.base_mins_goldsrc;
+                Vec3 cmax = e.base_maxs_goldsrc;
+                if (parent_veh != nullptr) {
+                    if (parent_veh->yaw_follow && std::abs(parent_veh->cur_yaw_radians) > 1e-4f) {
+                        rotate_aabb_xy(
+                            e.base_mins_goldsrc, e.base_maxs_goldsrc,
+                            parent_veh->ref_point, parent_veh->cur_yaw_radians, parent_veh->offset_g, cmin, cmax
+                        );
+                    } else {
+                        cmin = math::add(cmin, parent_veh->offset_g);
+                        cmax = math::add(cmax, parent_veh->offset_g);
+                    }
+                }
                 if (aabb_overlaps(p_min, p_max, {cmin.x - 12.0f, cmin.y - 12.0f, cmin.z - 16.0f},
                                                 {cmax.x + 12.0f, cmax.y + 12.0f, cmax.z + 24.0f})) {
                     has_nearby_usable_ = true;
