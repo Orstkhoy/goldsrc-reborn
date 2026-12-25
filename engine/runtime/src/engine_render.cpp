@@ -165,7 +165,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     const bool mflash = mod_wep ? mod_arsenal_.muzzle_flash_active() : weapons_.muzzle_flash_active();
     const f32 bob_x = std::cos(bob_ph) * bob_am * 0.42f;
     const f32 bob_y = -std::abs(std::sin(bob_ph)) * bob_am * 0.34f;
-    const f32 reload_dip = is_rld ? -1.4f : 0.0f;
+    const f32 reload_dip = (is_rld && !active_vm_is_mdl_) ? -1.4f : 0.0f; // Real models animate the reload
     const f32 recoil_z = rec_off * 26.0f;
     const f32 zoom_fov = mod_wep ? mod_arsenal_.zoom_fov() : weapons_.zoom_fov();
     if (zoom_fov > 1.0f && zoom_fov < 89.0f && !player_dead_) {

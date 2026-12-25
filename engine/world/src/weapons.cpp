@@ -47,7 +47,7 @@ constexpr std::array<WeaponSpec, static_cast<std::size_t>(WeaponId::Count)> kWea
     },
     {
         WeaponId::Rpg, "weapon_rpg", "RPG LAUNCHER", "models/v_rpg.mdl",
-        "weapons/rocketfire1.wav", "weapons/explode3.wav", "weapons/reload1.wav",
+        "weapons/rocketfire1.wav", "weapons/explode3.wav", "", // v_rpg reloads silently
         false, false, 1, 5, 1, 120.0f, 1.50f, 2.00f, 0.002f, 4096.0f, 0.110f, 4u, 0u
     },
     {
@@ -77,10 +77,15 @@ constexpr std::array<WeaponSpec, static_cast<std::size_t>(WeaponId::Count)> kWea
     },
     {
         WeaponId::Snark, "weapon_snark", "SNARK", "models/v_squeak.mdl",
-        "squeek/sqk_deploy1.wav", "squeek/sqk_blast1.wav", "weapons/reload1.wav",
+        "squeek/sqk_hunt2.wav", "squeek/sqk_blast1.wav", "weapons/reload1.wav",
         false, false, 0, 15, 1, 10.0f, 0.35f, 0.0f, 0.010f, 512.0f, 0.025f, 5u, 3u
     }
 }};
+
+constexpr f32 kShellStartS = 0.60f;
+constexpr f32 kShellInsertS = 0.50f;
+constexpr f32 kThrowableUseS = 0.60f;
+constexpr f32 kSatchelRadioS = 0.50f;
 
 void append_vm_box(
     ProceduralViewmodelMesh& mesh,
@@ -216,6 +221,64 @@ ProceduralViewmodelMesh build_procedural_viewmodel(WeaponId id) {
     return mesh;
 }
 
+void WeaponArsenal::set_anim(ModAnimState state) noexcept {
+    anim_state_ = state;
+    anim_time_ = 0.0f;
+    ++anim_serial_;
+    if (state == ModAnimState::Attack || state == ModAnimState::AttackAlt) {
+        ++attack_serial_;
+    }
+}
+
+void WeaponArsenal::reset_action_timers() noexcept {
+    shell_phase_ = 0u;
+    pump_timer_ = 0.0f;
+    throwable_timer_ = 0.0f;
+    satchel_radio_timer_ = 0.0f;
+}
+
+void WeaponArsenal::advance_shell_reload(WeaponSlotState& slot, std::string& out_aux_sound) {
+    const auto& spec = weapon_spec(active_);
+    if (shell_phase_ == 2u && slot.reserve > 0 && slot.clip < spec.clip_size) {
+        ++slot.clip;
+        --slot.reserve;
+    }
+    if (slot.clip >= spec.clip_size || slot.reserve <= 0) {
+        reload_timer_ = 0.0f;
+        shell_phase_ = 0u;
+        set_anim(ModAnimState::ReloadFinish);
+        out_aux_sound = "weapons/scock1.wav";
+        return;
+    }
+    shell_phase_ = 2u;
+    reload_timer_ = kShellInsertS;
+    set_anim(ModAnimState::ReloadInsert);
+    out_aux_sound = spec.reload_sound;
+}
+
+void WeaponArsenal::finish_throwable_use() {
+    throwable_timer_ = 0.0f;
+    WeaponSlotState& slot = slots_[static_cast<std::size_t>(active_)];
+    if (slot.reserve > 0) {
+        // Take out the next one (a tripmine already showed its draw while the mine was placed)
+        if (active_ != WeaponId::Tripmine) set_anim(ModAnimState::Draw);
+        return;
+    }
+    // Used the last one: switch to the best weapon that still has ammo
+    static constexpr std::array<WeaponId, 10> kPreference = {
+        WeaponId::Mp5, WeaponId::Shotgun, WeaponId::Magnum357, WeaponId::Crossbow, WeaponId::Gauss,
+        WeaponId::Egon, WeaponId::Hornetgun, WeaponId::Handgun9mm, WeaponId::Rpg, WeaponId::Crowbar
+    };
+    for (const WeaponId id : kPreference) {
+        const auto& cand = slots_[static_cast<std::size_t>(id)];
+        if (cand.owned && (cand.clip > 0 || cand.reserve > 0 || id == WeaponId::Crowbar)) {
+            slot.owned = false;
+            select_weapon(id);
+            return;
+        }
+    }
+}
+
 WeaponArsenal::WeaponArsenal() {
     reset_default_loadout();
 }
@@ -236,8 +299,7 @@ void WeaponArsenal::reset_default_loadout() {
     recoil_kick_ = 0.0f;
     bob_phase_ = 0.0f;
     bob_amp_ = 0.0f;
-    anim_time_ = 0.0f;
-    anim_state_ = 3; // Draw
+    set_anim(ModAnimState::Draw);
     prev_fire_ = false;
     prev_alt_fire_ = false;
     mp5_grenades_ = 4;
@@ -253,6 +315,7 @@ void WeaponArsenal::reset_default_loadout() {
     egon_firing_ = false;
     active_satchels_ = 0;
     hornet_regen_accum_ = 0.0f;
+    reset_action_timers();
 }
 
 void WeaponArsenal::reset_empty_loadout() {
@@ -268,8 +331,7 @@ void WeaponArsenal::reset_empty_loadout() {
     recoil_kick_ = 0.0f;
     bob_phase_ = 0.0f;
     bob_amp_ = 0.0f;
-    anim_time_ = 0.0f;
-    anim_state_ = 0;
+    set_anim(ModAnimState::Idle);
     prev_fire_ = false;
     prev_alt_fire_ = false;
     mp5_grenades_ = 0;
@@ -285,6 +347,7 @@ void WeaponArsenal::reset_empty_loadout() {
     egon_firing_ = false;
     active_satchels_ = 0;
     hornet_regen_accum_ = 0.0f;
+    reset_action_timers();
 }
 
 bool WeaponArsenal::has_any_weapon() const noexcept {
@@ -313,8 +376,7 @@ void WeaponArsenal::reset_deathmatch_loadout() {
     recoil_kick_ = 0.0f;
     bob_phase_ = 0.0f;
     bob_amp_ = 0.0f;
-    anim_time_ = 0.0f;
-    anim_state_ = 3; // Draw
+    set_anim(ModAnimState::Draw);
     prev_fire_ = false;
     prev_alt_fire_ = false;
     mp5_grenades_ = 0;
@@ -330,6 +392,7 @@ void WeaponArsenal::reset_deathmatch_loadout() {
     egon_firing_ = false;
     active_satchels_ = 0;
     hornet_regen_accum_ = 0.0f;
+    reset_action_timers();
 }
 
 void WeaponArsenal::select_weapon(WeaponId id) {
@@ -344,13 +407,18 @@ void WeaponArsenal::select_weapon(WeaponId id) {
             hg.owned = false;
         }
     }
+    if (throwable_timer_ > 0.0f) {
+        // Switched away before the last throw finished
+        auto& used = slots_[static_cast<std::size_t>(active_)];
+        used.owned = used.owned && used.reserve > 0;
+    }
+    reset_action_timers();
     active_ = id;
     reload_timer_ = 0.0f;
     fire_cooldown_ = 0.22f;
     muzzle_flash_timer_ = 0.0f;
     recoil_kick_ = 0.0f;
-    anim_time_ = 0.0f;
-    anim_state_ = 3; // Draw
+    set_anim(ModAnimState::Draw);
     zoom_fov_ = 0.0f;
     gauss_charging_ = false;
     gauss_charge_ = 0.0f;
@@ -424,8 +492,7 @@ bool WeaponArsenal::give_weapon(WeaponId id, int bonus_ammo) {
         gave = true;
         if (!had_active) {
             active_ = id;
-            anim_time_ = 0.0f;
-            anim_state_ = 3; // Draw newly picked-up weapon when empty-handed
+            set_anim(ModAnimState::Draw);
         }
     }
     int default_add = sp.clip_size;
@@ -506,17 +573,42 @@ bool WeaponArsenal::step(
     const auto& spec = weapon_spec(active_);
     const bool uses_clip = (!spec.melee && spec.clip_size > 0);
 
-    // Finish reload if timer elapsed
+    if (pump_timer_ > 0.0f) {
+        pump_timer_ -= dt;
+        if (pump_timer_ <= 0.0f) out_aux_sound = "weapons/scock1.wav";
+    }
+    if (satchel_radio_timer_ > 0.0f) {
+        satchel_radio_timer_ -= dt;
+        if (satchel_radio_timer_ <= 0.0f) {
+            satchel_radio_timer_ = 0.0f;
+            if (active_ == WeaponId::Satchel) set_anim(ModAnimState::Draw);
+        }
+    }
+    if (throwable_timer_ > 0.0f) {
+        throwable_timer_ -= dt;
+        prev_fire_ = fire_pressed;
+        prev_alt_fire_ = alt_fire_pressed;
+        if (throwable_timer_ <= 0.0f) finish_throwable_use();
+        return false;
+    }
+
+    // Finish reload if timer elapsed (a loaded shotgun can fire in the middle of loading shells)
+    if (reload_timer_ > 0.0f && shell_phase_ != 0u && slot.clip > 0 &&
+        ((fire_pressed && !prev_fire_) || (alt_fire_pressed && !prev_alt_fire_))) {
+        reload_timer_ = 0.0f;
+        shell_phase_ = 0u;
+    }
     if (reload_timer_ > 0.0f) {
         reload_timer_ -= dt;
-        if (reload_timer_ <= 0.0f) {
+        if (reload_timer_ <= 0.0f && shell_phase_ != 0u) {
+            advance_shell_reload(slot, out_aux_sound);
+        } else if (reload_timer_ <= 0.0f) {
             reload_timer_ = 0.0f;
             const int need = spec.clip_size - slot.clip;
             const int take = std::min(need, slot.reserve);
             slot.clip += take;
             slot.reserve -= take;
-            anim_state_ = 0;
-            anim_time_ = 0.0f;
+            set_anim(ModAnimState::Idle);
         }
         prev_fire_ = fire_pressed;
         prev_alt_fire_ = alt_fire_pressed;
@@ -529,11 +621,17 @@ bool WeaponArsenal::step(
                               (uses_clip && (fire_pressed || (alt_fire_pressed && (active_ == WeaponId::Handgun9mm || active_ == WeaponId::Shotgun))) &&
                                slot.clip == 0 && slot.reserve > 0 && fire_cooldown_ <= 0.0f);
     if (wants_reload && uses_clip && slot.clip < spec.clip_size && slot.reserve > 0) {
-        reload_timer_ = spec.reload_time;
         zoom_fov_ = 0.0f;
-        anim_state_ = 2; // Reload
-        anim_time_ = 0.0f;
-        out_aux_sound = spec.reload_sound;
+        if (active_ == WeaponId::Shotgun) {
+            shell_phase_ = 1u;
+            reload_timer_ = kShellStartS;
+            set_anim(ModAnimState::ReloadStart);
+        } else {
+            shell_phase_ = 0u;
+            reload_timer_ = spec.reload_time;
+            set_anim(ModAnimState::Reload);
+            out_aux_sound = spec.reload_sound;
+        }
         prev_fire_ = fire_pressed;
         prev_alt_fire_ = alt_fire_pressed;
         egon_firing_ = false;
@@ -541,9 +639,11 @@ bool WeaponArsenal::step(
     }
 
     // Return attack/draw animation back to idle once cooldown settles
-    if ((anim_state_ == 1 || anim_state_ == 3) && fire_cooldown_ <= 0.0f && anim_time_ > 0.35f && !gauss_charging_ && !grenade_primed_) {
-        anim_state_ = 0;
-        anim_time_ = 0.0f;
+    const bool egon_held = active_ == WeaponId::Egon && fire_pressed && slot.reserve > 0;
+    if ((anim_state_ == ModAnimState::Attack || anim_state_ == ModAnimState::AttackAlt ||
+         anim_state_ == ModAnimState::ReloadFinish || anim_state_ == ModAnimState::Draw) &&
+        fire_cooldown_ <= 0.0f && anim_time_ > 0.35f && !egon_held) {
+        set_anim(ModAnimState::Idle);
     }
 
     const bool fire_just_pressed = fire_pressed && !prev_fire_;
@@ -578,8 +678,7 @@ bool WeaponArsenal::step(
             muzzle_flash_timer_ = 0.045f;
             fire_cooldown_ = want_alt ? 0.10f : spec.fire_interval;
             recoil_kick_ = std::min(0.08f, recoil_kick_ + (want_alt ? 0.014f : spec.recoil_kick));
-            anim_state_ = 1;
-            anim_time_ = 0.0f;
+            set_anim(ModAnimState::Attack);
 
             out_fire.weapon = WeaponId::Hornetgun;
             out_fire.projectile = ProjectileKind::Hornet;
@@ -604,8 +703,8 @@ bool WeaponArsenal::step(
             --slot.reserve;
             fire_cooldown_ = spec.fire_interval;
             recoil_kick_ = 0.025f;
-            anim_state_ = 1;
-            anim_time_ = 0.0f;
+            set_anim(ModAnimState::Draw);
+            throwable_timer_ = kThrowableUseS;
 
             out_fire.weapon = WeaponId::Tripmine;
             out_fire.projectile = ProjectileKind::Tripmine;
@@ -629,8 +728,8 @@ bool WeaponArsenal::step(
             --slot.reserve;
             fire_cooldown_ = spec.fire_interval;
             recoil_kick_ = 0.025f;
-            anim_state_ = 1;
-            anim_time_ = 0.0f;
+            set_anim(ModAnimState::Throw);
+            throwable_timer_ = kThrowableUseS;
 
             out_fire.weapon = WeaponId::Snark;
             out_fire.projectile = ProjectileKind::Snark;
@@ -657,8 +756,8 @@ bool WeaponArsenal::step(
             active_satchels_ = 0;
             fire_cooldown_ = 0.45f;
             recoil_kick_ = 0.03f;
-            anim_state_ = 1;
-            anim_time_ = 0.0f;
+            set_anim(ModAnimState::Attack);
+            satchel_radio_timer_ = kSatchelRadioS;
 
             out_fire.weapon = WeaponId::Satchel;
             out_fire.projectile = ProjectileKind::Hitscan;
@@ -667,7 +766,6 @@ bool WeaponArsenal::step(
             out_fire.splash_radius = 260.0f;
             out_fire.damage_per_pellet = 150.0f;
             out_fire.pellets = 1;
-            out_fire.fire_sound = "weapons/mine_activate.wav";
             out_fire.hit_sound = "weapons/explode3.wav";
             return true;
         }
@@ -677,8 +775,7 @@ bool WeaponArsenal::step(
             ++active_satchels_;
             fire_cooldown_ = spec.fire_interval;
             recoil_kick_ = 0.04f;
-            anim_state_ = 1;
-            anim_time_ = 0.0f;
+            set_anim(ModAnimState::Draw); // The detonator comes up
 
             out_fire.weapon = WeaponId::Satchel;
             out_fire.projectile = ProjectileKind::SatchelCharge;
@@ -691,7 +788,6 @@ bool WeaponArsenal::step(
             out_fire.pellets = 1;
             out_fire.spread = 0.0f;
             out_fire.range = 512.0f;
-            out_fire.fire_sound = "weapons/g_bounce1.wav";
             out_fire.hit_sound = "weapons/explode3.wav";
             return true;
         }
@@ -704,9 +800,7 @@ bool WeaponArsenal::step(
             if (fire_just_pressed && fire_cooldown_ <= 0.0f && slot.reserve > 0) {
                 grenade_primed_ = true;
                 grenade_fuse_ = 3.0f;
-                anim_state_ = 1;
-                anim_time_ = 0.0f;
-                out_aux_sound = "weapons/reload1.wav";
+                set_anim(ModAnimState::PinPull);
             }
             return false;
         }
@@ -716,8 +810,8 @@ bool WeaponArsenal::step(
             if (slot.reserve > 0) --slot.reserve;
             fire_cooldown_ = spec.fire_interval;
             recoil_kick_ = 0.05f;
-            anim_state_ = 1;
-            anim_time_ = 0.0f;
+            set_anim(ModAnimState::Throw);
+            throwable_timer_ = kThrowableUseS;
 
             out_fire.weapon = WeaponId::HandGrenade;
             out_fire.projectile = ProjectileKind::HandGrenade;
@@ -729,7 +823,6 @@ bool WeaponArsenal::step(
             out_fire.pellets = 1;
             out_fire.spread = 0.0f;
             out_fire.range = 1024.0f;
-            out_fire.fire_sound = "weapons/cbar_miss1.wav";
             out_fire.hit_sound = "weapons/explode3.wav";
             return true;
         }
@@ -760,8 +853,7 @@ bool WeaponArsenal::step(
                 muzzle_flash_timer_ = 0.095f;
                 fire_cooldown_ = 0.65f;
                 recoil_kick_ = std::min(0.18f, 0.05f + 0.013f * static_cast<f32>(cells));
-                anim_state_ = 1;
-                anim_time_ = 0.0f;
+                set_anim(ModAnimState::Attack);
 
                 out_fire.weapon = WeaponId::Gauss;
                 out_fire.projectile = ProjectileKind::Hitscan;
@@ -804,8 +896,7 @@ bool WeaponArsenal::step(
             --slot.reserve;
             gauss_cells_loaded_ = 1;
             gauss_charge_ = 0.1f;
-            anim_state_ = 1;
-            anim_time_ = 0.0f;
+            set_anim(ModAnimState::Charge);
             // Charge hum is managed as a tracked looping voice in Engine::update_weapon_loop_sounds().
             return false;
         }
@@ -815,8 +906,7 @@ bool WeaponArsenal::step(
             muzzle_flash_timer_ = 0.06f;
             fire_cooldown_ = spec.fire_interval;
             recoil_kick_ = std::min(0.14f, recoil_kick_ + spec.recoil_kick);
-            anim_state_ = 1;
-            anim_time_ = 0.0f;
+            set_anim(ModAnimState::Attack);
 
             out_fire.weapon = WeaponId::Gauss;
             out_fire.projectile = ProjectileKind::Hitscan;
@@ -844,7 +934,7 @@ bool WeaponArsenal::step(
                 muzzle_flash_timer_ = 0.11f;
                 fire_cooldown_ = spec.fire_interval;
                 recoil_kick_ = 0.015f;
-                anim_state_ = 1;
+                if (anim_state_ != ModAnimState::Attack) set_anim(ModAnimState::Attack);
 
                 out_fire.weapon = WeaponId::Egon;
                 out_fire.projectile = ProjectileKind::Hitscan;
@@ -868,17 +958,14 @@ bool WeaponArsenal::step(
     if (alt_just_pressed) {
         if (active_ == WeaponId::Crossbow) {
             zoom_fov_ = (zoom_fov_ > 1.0f) ? 0.0f : 20.0f;
-            out_aux_sound = "buttons/blip1.wav";
             return false;
         }
         if (active_ == WeaponId::Magnum357) {
             zoom_fov_ = (zoom_fov_ > 1.0f) ? 0.0f : 40.0f;
-            out_aux_sound = "buttons/blip1.wav";
             return false;
         }
         if (active_ == WeaponId::Rpg) {
             rpg_laser_on_ = !rpg_laser_on_;
-            out_aux_sound = "buttons/blip1.wav";
             return false;
         }
     }
@@ -893,8 +980,7 @@ bool WeaponArsenal::step(
         muzzle_flash_timer_ = 0.055f;
         fire_cooldown_ = 0.20f;
         recoil_kick_ = std::min(0.14f, recoil_kick_ + 0.032f);
-        anim_state_ = 1;
-        anim_time_ = 0.0f;
+        set_anim(ModAnimState::Attack);
 
         out_fire.weapon = WeaponId::Handgun9mm;
         out_fire.projectile = ProjectileKind::Hitscan;
@@ -916,8 +1002,8 @@ bool WeaponArsenal::step(
             muzzle_flash_timer_ = 0.085f;
             fire_cooldown_ = (shells == 2) ? 1.50f : 0.76f;
             recoil_kick_ = std::min(0.18f, recoil_kick_ + 0.12f);
-            anim_state_ = 1;
-            anim_time_ = 0.0f;
+            set_anim(shells == 2 ? ModAnimState::AttackAlt : ModAnimState::Attack);
+            pump_timer_ = (slot.clip > 0) ? (shells == 2 ? 0.95f : 0.50f) : 0.0f;
 
             out_fire.weapon = WeaponId::Shotgun;
             out_fire.projectile = ProjectileKind::Hitscan;
@@ -936,8 +1022,7 @@ bool WeaponArsenal::step(
             muzzle_flash_timer_ = 0.075f;
             fire_cooldown_ = 1.00f;
             recoil_kick_ = std::min(0.18f, recoil_kick_ + 0.09f);
-            anim_state_ = 1;
-            anim_time_ = 0.0f;
+            set_anim(ModAnimState::AttackAlt);
 
             out_fire.weapon = WeaponId::Mp5;
             out_fire.projectile = ProjectileKind::Mp5Grenade;
@@ -963,6 +1048,7 @@ bool WeaponArsenal::step(
         return false;
     }
     if (uses_clip && slot.clip <= 0) {
+        if (fire_just_pressed) out_aux_sound = "weapons/357_cock1.wav"; // Empty click, shared by all guns
         return false;
     }
 
@@ -972,8 +1058,8 @@ bool WeaponArsenal::step(
     }
     fire_cooldown_ = spec.fire_interval;
     recoil_kick_ = std::min(0.14f, recoil_kick_ + spec.recoil_kick);
-    anim_state_ = 1;
-    anim_time_ = 0.0f;
+    set_anim(ModAnimState::Attack);
+    if (active_ == WeaponId::Shotgun && slot.clip > 0) pump_timer_ = 0.50f;
 
     out_fire.weapon = active_;
     out_fire.melee = spec.melee;

@@ -422,6 +422,7 @@ add_library(gsr_world STATIC
     engine/world/src/mod_weapons.cpp
     engine/world/src/mod_weapons_cstrike.cpp
     engine/world/src/mod_weapons_discover.cpp
+    engine/world/src/weapon_anim.cpp
     engine/world/src/cs_match.cpp
     engine/world/src/cs_match_nav.cpp
     engine/world/src/cs_match_dm.cpp
@@ -627,6 +628,7 @@ add_library(gsr_runtime STATIC
     engine/runtime/src/engine_ai_studio.cpp
     engine/runtime/src/engine_bot_debug.cpp
     engine/runtime/src/engine_vgui_menus.cpp
+    engine/runtime/src/engine_viewmodel.cpp
     engine/runtime/src/dialog_controller.cpp
     engine/runtime/src/engine_qol_v0114.cpp
 )
@@ -757,6 +759,7 @@ if(GSR_BUILD_TESTS)
         tests/test_fastdl.cpp
         tests/test_world_physics.cpp
         tests/test_world_physics_campaign.cpp
+        tests/test_weapon_anim.cpp
         tests/test_multiplayer_ui.cpp
         tests/test_multiplayer_ui_v09.cpp
         tests/test_net_hardening.cpp

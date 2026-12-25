@@ -380,6 +380,11 @@ std::vector<DynamicWeaponDef> discover_mod_weapons(
             if (matched_stems.count(item.stem) > 0u) {
                 continue;
             }
+            // v_knife_r.mdl is the right-handed copy of v_knife.mdl, not another weapon
+            if (item.stem.size() > 2u && item.stem.compare(item.stem.size() - 2u, 2u, "_r") == 0 &&
+                matched_stems.count(item.stem.substr(0u, item.stem.size() - 2u)) > 0u) {
+                continue;
+            }
             // Skip known non-weapon hand/shield helper viewmodels
             if (contains_any(item.stem, {"shield", "hands", "sleeve"})) {
                 continue;

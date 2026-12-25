@@ -336,6 +336,8 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.fire_sound = "sound/weapons/m3-1.wav";
         d.reload_sound = "sound/weapons/m3_insertshell.wav";
         d.draw_sound = "sound/weapons/m3_pump.wav";
+        d.shell_reload = true;
+        d.shell_insert_time = 0.45f;
         d.hud_slot = 1u;
         d.bucket_pos = 0u;
         d.price = 1700;
@@ -365,8 +367,10 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.worldmodel_path = "models/w_xm1014.mdl";
         d.playermodel_path = "models/p_xm1014.mdl";
         d.fire_sound = "sound/weapons/xm1014-1.wav";
-        d.reload_sound = "sound/weapons/m3_insertshell.wav";
+        d.reload_sound = "sound/weapons/reload1.wav"; // v_xm1014 has no shell sound of its own
         d.draw_sound = "sound/weapons/m3_pump.wav";
+        d.shell_reload = true;
+        d.shell_insert_time = 0.30f;
         d.hud_slot = 1u;
         d.bucket_pos = 1u;
         d.price = 3000;
@@ -901,7 +905,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.viewmodel_path = "models/v_hegrenade.mdl";
         d.worldmodel_path = "models/w_hegrenade.mdl";
         d.playermodel_path = "models/p_hegrenade.mdl";
-        d.fire_sound = "sound/weapons/pinpull.wav";
+        d.fire_sound = "sound/radio/ct_fireinhole.wav";
         d.hit_sound = "sound/weapons/explode3.wav";
         d.hud_slot = 4u;
         d.bucket_pos = 0u;
@@ -930,7 +934,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.viewmodel_path = "models/v_flashbang.mdl";
         d.worldmodel_path = "models/w_flashbang.mdl";
         d.playermodel_path = "models/p_flashbang.mdl";
-        d.fire_sound = "sound/weapons/pinpull.wav";
+        d.fire_sound = "sound/radio/ct_fireinhole.wav";
         d.hit_sound = "sound/weapons/flashbang-1.wav";
         d.hud_slot = 4u;
         d.bucket_pos = 1u;
@@ -959,7 +963,7 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.viewmodel_path = "models/v_smokegrenade.mdl";
         d.worldmodel_path = "models/w_smokegrenade.mdl";
         d.playermodel_path = "models/p_smokegrenade.mdl";
-        d.fire_sound = "sound/weapons/pinpull.wav";
+        d.fire_sound = "sound/radio/ct_fireinhole.wav";
         d.hit_sound = "sound/weapons/sg_explode.wav";
         d.hud_slot = 4u;
         d.bucket_pos = 2u;

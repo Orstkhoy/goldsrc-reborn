@@ -3,6 +3,7 @@
 #include "gsr/core/types.hpp"
 #include "gsr/formats/bsp30.hpp"
 #include "gsr/formats/wad3.hpp"
+#include "gsr/world/weapon_anim.hpp"
 
 #include <array>
 #include <string>
@@ -171,9 +172,18 @@ public:
     [[nodiscard]] f32 bob_phase() const noexcept { return bob_phase_; }
     [[nodiscard]] f32 bob_amplitude() const noexcept { return bob_amp_; }
     [[nodiscard]] f32 anim_time() const noexcept { return anim_time_; }
-    [[nodiscard]] int anim_state() const noexcept { return anim_state_; } // 0=idle, 1=attack, 2=reload, 3=draw
+    [[nodiscard]] ModAnimState anim_state() const noexcept { return anim_state_; }
+    [[nodiscard]] u32 anim_serial() const noexcept { return anim_serial_; }
+    [[nodiscard]] u32 attack_serial() const noexcept { return attack_serial_; }
+    // The detonator (v_satchel_radio) replaces the charge in hand while satchels are out
+    [[nodiscard]] bool satchel_radio_out() const noexcept { return active_satchels_ > 0 || satchel_radio_timer_ > 0.0f; }
 
 private:
+    void set_anim(ModAnimState state) noexcept;
+    void advance_shell_reload(WeaponSlotState& slot, std::string& out_aux_sound);
+    void finish_throwable_use();
+    void reset_action_timers() noexcept;
+
     std::array<WeaponSlotState, static_cast<std::size_t>(WeaponId::Count)> slots_{};
     WeaponId active_ = WeaponId::Handgun9mm;
     f32 fire_cooldown_ = 0.0f;
@@ -183,7 +193,13 @@ private:
     f32 bob_phase_ = 0.0f;
     f32 bob_amp_ = 0.0f;
     f32 anim_time_ = 0.0f;
-    int anim_state_ = 0;
+    ModAnimState anim_state_ = ModAnimState::Idle;
+    u32 anim_serial_ = 0;
+    u32 attack_serial_ = 0;
+    u8 shell_phase_ = 0;              // 0 = magazine reload, 1 = opening, 2 = inserting a shell
+    f32 pump_timer_ = 0.0f;           // Shotgun pump sound that follows a shot
+    f32 throwable_timer_ = 0.0f;      // Lets a throw finish before the next grenade, mine or snark comes up
+    f32 satchel_radio_timer_ = 0.0f;  // Keeps the detonator up for its "fire" animation
     bool prev_fire_ = false;
     bool prev_alt_fire_ = false;
     int mp5_grenades_ = 4;
