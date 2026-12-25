@@ -406,8 +406,10 @@ void WorldSimulation::load_brush_entity_from_world(
         be.rot_axis = rot_axis_from_spawnflags(be.spawnflags);
         be.touch_activatable = false;
         entities_.push_back(std::move(be));
-    } else if (cls == "func_traincontrols" || cls == "func_vehiclecontrols") {
-        be.kind = (cls == "func_traincontrols") ? BrushEntityKind::TrainControls : BrushEntityKind::VehicleControls;
+    } else if (cls == "func_traincontrols" || cls == "func_vehiclecontrols" || cls == "func_tankcontrols") {
+        be.kind = (cls == "func_traincontrols")
+            ? BrushEntityKind::TrainControls
+            : (cls == "func_vehiclecontrols" ? BrushEntityKind::VehicleControls : BrushEntityKind::TankControls);
         be.solid = false;
         be.touch_activatable = false;
         entities_.push_back(std::move(be));
@@ -491,9 +493,10 @@ void WorldSimulation::load_brush_entity_from_world(
         } else {
             be.base_yaw_radians = get_kv_float(ent.kv, "angle", 0.0f) * (math::kPi / 180.0f);
         }
+        // HL1 func_tank.cpp:25-32: bit 16 = SF_TANK_LINEOFSIGHT (AI LOS check), bit 32 = SF_TANK_CANCONTROL,
+        // bit 0x8000 = SF_TANK_SOUNDON (internal sound state). Only CANCONTROL marks direct player controllability.
         be.tank_controllable = (cls != "func_mortar_field") &&
-            ((be.spawnflags & 0x8000) != 0 || (be.spawnflags & 32) != 0 || (be.spawnflags & 16) != 0 ||
-             get_kv_float(ent.kv, "controllable", 0.0f) > 0.5f);
+            ((be.spawnflags & 32) != 0 || get_kv_float(ent.kv, "controllable", 0.0f) > 0.5f);
         be.active = (cls == "func_mortar_field") || ((be.spawnflags & 1) != 0); // SF_TANK_ACTIVE
         be.tank_yaw_rate_deg = std::max(10.0f, get_kv_float(ent.kv, "yawrate", 150.0f));
         be.tank_yaw_range_deg = std::clamp(get_kv_float(ent.kv, "yawrange", 180.0f), 0.0f, 360.0f);

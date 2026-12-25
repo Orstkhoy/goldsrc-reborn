@@ -927,7 +927,8 @@ void WorldSimulation::load_from_world(
             c == "env_render" || c == "env_sprite" || c == "env_glow" || c == "env_fog" ||
             c == "ambient_generic" || c == "multisource" || c == "speaker" ||
             c == "scripted_sentence" || c.rfind("light", 0) == 0 ||
-            c.rfind("info_", 0) == 0 || c == "multi_manager" || c == "func_traincontrols" || c == "func_vehiclecontrols") {
+            c.rfind("info_", 0) == 0 || c == "multi_manager" || c == "func_traincontrols" ||
+            c == "func_vehiclecontrols" || c == "func_tankcontrols") {
             return false;
         }
         return true;

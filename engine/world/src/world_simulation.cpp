@@ -478,7 +478,7 @@ void WorldSimulation::step(
                            (ent.kind == BrushEntityKind::Button ||
                             ent.kind == BrushEntityKind::RotButton ||
                             (ent.kind == BrushEntityKind::ButtonTarget && ent.use_activatable) ||
-                            (ent.kind == BrushEntityKind::Tank && !ent.tank_controllable) ||
+                            (ent.kind == BrushEntityKind::Tank && ent.tank_kind == TankWeaponKind::MortarField) ||
                             ent.use_activatable ||
                             ent.touch_activatable)) {
                     has_nearby_usable_ = true;
