@@ -138,8 +138,8 @@ void test_float() {
         expect(std::abs(start_z + c.moved(t).z - z) < 0.01f, "crates: a crate comes to rest in water");
         return z;
     };
-    // 48 x 48 units and a buoyancy of 30 lift 34.6 per unit, so 23.1 units are under water.
-    const f32 floats = 44.0f - 800.0f / (30.0f * 48.0f * 48.0f * 0.0005f);
+    // 50 x 50 units and a buoyancy of 30 lift 37.5 per unit, so 21.3 units are under water, 2 of them below the crate.
+    const f32 floats = 44.0f - (800.0f / (30.0f * 50.0f * 50.0f * 0.0005f) - 2.0f);
     expect(std::abs(bottom_after("\"buoyancy\" \"30\"\n", 120.0f) - floats) < 1.7f, "crates: a crate that falls into water floats");
     expect(std::abs(bottom_after("\"buoyancy\" \"30\"\n", 0.5f) - floats) < 1.7f, "crates: a crate under water comes up");
     expect(bottom_after("", 120.0f) < 1.7f, "crates: without buoyancy, a crate sinks to the ground");
