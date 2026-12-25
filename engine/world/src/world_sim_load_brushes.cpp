@@ -111,6 +111,8 @@ void WorldSimulation::load_brush_entity_from_world(
         be.travel_distance = std::max(8.0f, axis_extent - lip);
         be.speed = std::max(20.0f, get_kv_float(ent.kv, "speed", 100.0f));
         be.wait_seconds = get_kv_float(ent.kv, "wait", 4.0f);
+        be.reverses_when_blocked = be.wait_seconds >= 0.0f;
+        be.hurt_damage = get_kv_float(ent.kv, "dmg", 0.0f);
         const int dflags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
         be.toggle_door = (dflags & 32) != 0;
         if (be.toggle_door) {
@@ -136,6 +138,8 @@ void WorldSimulation::load_brush_entity_from_world(
         }
         be.speed = std::max(20.0f, get_kv_float(ent.kv, "speed", 100.0f));
         be.wait_seconds = get_kv_float(ent.kv, "wait", 4.0f);
+        be.reverses_when_blocked = be.wait_seconds >= 0.0f;
+        be.hurt_damage = get_kv_float(ent.kv, "dmg", 0.0f);
         be.rot_axis = rot_axis_from_spawnflags(rflags);
         be.toggle_door = (rflags & 32) != 0;
         if (be.toggle_door) {

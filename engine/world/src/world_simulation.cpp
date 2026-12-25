@@ -113,6 +113,7 @@ void WorldSimulation::step(
         ent.frame_delta = {0.0f, 0.0f, 0.0f};
         ent.frame_yaw_delta = 0.0f;
         ent.frame_angle_delta_deg = {0.0f, 0.0f, 0.0f};
+        ent.prev_progress = ent.progress;
     }
 
     // 0. Advance delayed target fires (multi_manager, trigger_relay, delayed trigger_auto)
