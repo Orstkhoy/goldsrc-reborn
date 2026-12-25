@@ -144,6 +144,7 @@ struct WorldFxEvent {
     u8 color_g = 255;
     u8 color_b = 255;
     u8 color_a = 255;
+    i32 spawnflags = 0;
 };
 
 struct PlayerPushEvent {
@@ -359,6 +360,13 @@ public:
     // Deals weapon/melee damage to a brush entity (shatters func_breakable, presses shootable func_button).
     // Returns true if an interactive entity was hit.
     bool damage_entity(i32 entity_id, f32 damage);
+    // Applies radial explosion damage (with optional world LOS check) to intact breakables/breakable pushables.
+    u32 damage_breakables_in_radius(
+        Vec3 origin_goldsrc,
+        f32 radius,
+        f32 max_damage,
+        const physics::BspCollisionWorld* collision = nullptr
+    );
 
     // Triggers a nearby closed door, button, or elevator platform for an AI actor (bot +use).
     bool trigger_nearby_use(Vec3 actor_origin_goldsrc, f32 max_dist = 112.0f);
@@ -604,6 +612,8 @@ private:
         u8 color_b = 255;
         u8 color_a = 255;
         i32 spawnflags = 0;
+        f32 active_timer = 0.0f;
+        f32 beam_damage_cooldown = 0.0f;
         bool active = false;
         bool killed = false;
     };
@@ -704,6 +714,8 @@ private:
         f32 return_speed = 0.0f;
         bool auto_return = false;
         f32 wait_seconds = 3.5f;
+        f32 delay = 0.0f;
+        bool stay_pushed = false; // wait < 0 on func_button / func_rot_button (stays pushed even with TOGGLE)
         bool solid = true;
         bool touch_activatable = true;
         bool use_activatable = false;
@@ -794,11 +806,13 @@ private:
     };
 
     void fire_target_impl(std::string_view target, int depth, int trigger_state = 2, std::string_view caller_key = {});
+    void fire_entity_targets(const BrushEntity& ent, int trigger_state = 2);
     void kill_target(std::string_view name);
     void activate_entity(BrushEntity& ent, int trigger_state = 2);
     void break_entity(BrushEntity& ent);
     void trigger_scripted_sequence(ScriptedSequence& sq);
     void emit_env_fx(const EnvFxEntity& fx);
+    void step_env_beams(Vec3 p_min, Vec3 p_max, f32 dt, const physics::BspCollisionWorld* collision);
     void queue_changelevel(BrushEntity& ent);
     void emit_dirty_slice(const BrushEntity& ent);
     [[nodiscard]] f32 mover_rotation_deg(const BrushEntity& ent, f32 progress) const noexcept;

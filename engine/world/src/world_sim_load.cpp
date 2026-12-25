@@ -277,9 +277,11 @@ void WorldSimulation::load_from_world(
                 if (fx.target.empty()) fx.target = to_lower(get_kv_str(ent.kv, "LightningEnd"));
                 if (fx.target.empty()) fx.target = to_lower(get_kv_str(ent.kv, "lightningend"));
                 if (fx.target.empty()) fx.target = to_lower(get_kv_str(ent.kv, "target"));
-                fx.duration = get_kv_float(ent.kv, "life", 1.0f);
-                fx.magnitude = get_kv_float(ent.kv, "damage", 10.0f);
+                // HL1 effects.cpp: env_laser defaults to persistent (life=0); life=0 stays active until toggled off.
+                fx.duration = std::max(0.0f, get_kv_float(ent.kv, "life", (cls == "env_laser") ? 0.0f : 1.0f));
+                fx.magnitude = std::max(0.0f, get_kv_float(ent.kv, "damage", 0.0f));
                 fx.active = (fx.spawnflags & 1) != 0;
+                fx.active_timer = (fx.active && fx.duration > 0.0f) ? fx.duration : 0.0f;
             } else {
                 fx.kind = WorldFxKind::Spark;
                 fx.duration = get_kv_float(ent.kv, "MaxDelay", get_kv_float(ent.kv, "maxdelay", 0.5f));

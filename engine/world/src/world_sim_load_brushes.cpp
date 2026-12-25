@@ -65,6 +65,7 @@ void WorldSimulation::load_brush_entity_from_world(
     be.killtarget = to_lower(get_kv_str(ent.kv, "killtarget"));
     be.netname = to_lower(get_kv_str(ent.kv, "netname"));
     be.master = to_lower(get_kv_str(ent.kv, "master"));
+    be.delay = std::max(0.0f, get_kv_float(ent.kv, "delay", 0.0f));
     be.spawnflags = static_cast<i32>(get_kv_float(ent.kv, "spawnflags", 0.0f));
     be.base_mins_goldsrc = world_mins;
     be.base_maxs_goldsrc = world_maxs;
@@ -204,12 +205,15 @@ void WorldSimulation::load_brush_entity_from_world(
             be.travel_distance = -be.travel_distance;
         }
         be.speed = std::max(1.0f, get_kv_float(ent.kv, "speed", 50.0f));
-        be.wait_seconds = get_kv_float(ent.kv, "wait", 1.0f);
+        const f32 raw_wait = get_kv_float(ent.kv, "wait", 1.0f);
+        be.stay_pushed = (raw_wait < 0.0f);
+        be.wait_seconds = (raw_wait < 0.0f) ? -1.0f : std::max(0.1f, raw_wait);
         const int rflags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
         be.toggle_door = (rflags & 32) != 0;
         if (be.toggle_door) {
             be.wait_seconds = -1.0f;
         }
+        be.health = get_kv_float(ent.kv, "health", 0.0f);
         be.rot_axis = rot_axis_from_spawnflags(rflags);
         be.solid = true;
         be.touch_activatable = false;
@@ -228,6 +232,7 @@ void WorldSimulation::load_brush_entity_from_world(
         be.travel_distance = ((bflags & 1) != 0) ? 0.0f : std::max(1.0f, axis_extent - lip); // DONTMOVE
         be.speed = std::max(10.0f, get_kv_float(ent.kv, "speed", 40.0f));
         const f32 raw_wait = get_kv_float(ent.kv, "wait", 2.0f);
+        be.stay_pushed = (raw_wait < 0.0f);
         be.wait_seconds = (raw_wait < 0.0f) ? -1.0f : std::max(0.1f, raw_wait);
         be.toggle_door = (bflags & 32) != 0; // TOGGLE
         if (be.toggle_door) {
@@ -595,7 +600,8 @@ void WorldSimulation::load_brush_entity_from_world(
     } else if (cls == "trigger_once" || cls == "trigger_multiple") {
         be.kind = (cls == "trigger_once") ? BrushEntityKind::TriggerOnce : BrushEntityKind::TriggerMultiple;
         be.solid = false;
-        be.wait_seconds = std::max(0.5f, get_kv_float(ent.kv, "wait", 1.5f));
+        // HL1 CTriggerMultiple::Spawn (triggers.cpp:1135): default wait = 0.2s; wait <= 0 disables repeat firing.
+        be.wait_seconds = get_kv_float(ent.kv, "wait", 0.2f);
         entities_.push_back(std::move(be));
     } else if (cls == "trigger_teleport") {
         be.kind = BrushEntityKind::TriggerTeleport;
