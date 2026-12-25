@@ -59,6 +59,19 @@ enum class TankWeaponKind : u8 {
     MortarField = 4  // func_mortar_field
 };
 
+// What a crate (`func_pushable`) or breakable brush should do by the map, and what it does. For tests and tools.
+struct BrushProbe {
+    i32 id = 0;
+    bool crate = false;
+    bool unbreakable = false;  // material 7 in the map, which nothing may break
+    bool trigger_only = false; // breaks when triggered, or is a crate that is not breakable
+    bool broken = false;
+    bool blocks = false;       // still in the list of solid boxes
+    f32 health = 0.0f;
+    Vec3 mins{};
+    Vec3 maxs{};
+};
+
 struct VehicleControlInput {
     f32 forward = 0.0f;      // [-1, +1] W/S throttle gear step
     f32 right = 0.0f;        // [-1, +1] A/D lateral steering (func_vehicle)
@@ -462,6 +475,9 @@ public:
     // Appends a stable key for everything the player may have set in motion within `radius` of `player_g`:
     // moved doors, pressed buttons, broken brushes, touched triggers, and items taken anywhere.
     void append_interaction_keys(Vec3 player_g, f32 radius, std::vector<u32>& out) const;
+
+    // Appends every crate and breakable within `radius` of `player_g`, and every broken one.
+    void probe_brushes(Vec3 player_g, f32 radius, std::vector<BrushProbe>& out) const;
 
     // Save / Load state serialization (key=value lines)
     void serialize_state(std::string& out) const;

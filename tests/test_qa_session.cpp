@@ -138,6 +138,124 @@ void test_ride_watch() {
     expect(about_200(jump({0.0f, 30.0f, 0.0f}, {0.0f, 0.3f, 0.0f})), "a jump that loses the speed of the platform");
 }
 
+// A crate of 64 units east of the player, who touches it.
+using gsr::qa::BrushWatch;
+using gsr::world::BrushProbe;
+
+struct CrateScene {
+    BrushWatch watch;
+    BrushProbe crate{};
+    BrushWatch::Player player{};
+    bool room = true;
+
+    CrateScene() {
+        crate.id = 5;
+        crate.crate = true;
+        crate.health = 25.0f;
+        crate.mins = {17.0f, -32.0f, -36.0f};
+        crate.maxs = {81.0f, 32.0f, 28.0f};
+        player.eye = {0.0f, 0.0f, 28.0f};
+        player.look = {1.0f, 0.0f, 0.0f};
+        player.wish = {1.0f, 0.0f, 0.0f};
+        player.dt = kTick;
+    }
+    // Per tick, the crate moves by `crate_x` and the player by `player_x`.
+    BrushWatch::Counts run(int ticks, float crate_x = 0.0f, float player_x = 0.0f) {
+        for (int i = 0; i < ticks; ++i) {
+            player.from = player.to;
+            player.to.x += player_x;
+            player.eye.x = player.to.x;
+            crate.mins.x += crate_x;
+            crate.maxs.x += crate_x;
+            watch.tick(player, {&crate, 1u}, [this](const BrushProbe&, int, float) { return room; });
+        }
+        return watch.counts();
+    }
+};
+
+void test_brush_watch() {
+    // Crates, must stay quiet.
+    expect(CrateScene{}.run(300, 1.2f, 1.2f).stuck_crates == 0u, "a crate that moves is fine");
+    expect(CrateScene{}.run(90).stuck_crates == 0u, "less than a second of pushing says nothing");
+    {
+        CrateScene s;
+        s.room = false;
+        expect(s.run(300).stuck_crates == 0u, "a crate at a wall cannot move");
+        s = {};
+        s.player.wish = {0.0f, 1.0f, 0.0f};
+        expect(s.run(300).stuck_crates == 0u, "walking along a crate does not push it");
+        s = {};
+        s.crate.maxs.z = -24.0f;
+        expect(s.run(300).stuck_crates == 0u, "a low thing is walked onto");
+        s = {};
+        s.crate.mins.z = 36.0f;
+        s.crate.maxs.z = 100.0f;
+        expect(s.run(300).stuck_crates == 0u, "a crate above the head is not pushed");
+        s = {};
+        s.player.on_ground = false;
+        expect(s.run(300).stuck_crates == 0u, "a flying player does not push");
+        s = {};
+        s.player.wish = {-1.0f, 0.0f, 0.0f};
+        s.player.use = true;
+        expect(s.run(60, -1.0f, -1.0f).stuck_crates == 0u, "a crate that follows the pull is fine");
+        s = {};
+        s.player.wish = {-1.0f, 0.0f, 0.0f};
+        expect(s.run(60, 0.0f, -1.0f).stuck_crates == 0u, "walking away without the use key is no pull");
+        s = {};
+        s.player.wish = {-1.0f, 0.0f, 0.0f};
+        s.player.use = true;
+        s.player.look = {-1.0f, 0.0f, 0.0f};
+        expect(s.run(60, 0.0f, -1.0f).stuck_crates == 0u, "a player who looks away does not pull");
+    }
+    // Crates, must be noticed.
+    expect(CrateScene{}.run(300).stuck_crates == 1u, "a crate that cannot be pushed is counted once");
+    {
+        CrateScene s;
+        s.player.wish = {-1.0f, 0.0f, 0.0f};
+        s.player.use = true;
+        expect(s.run(60, 0.0f, -1.0f).stuck_crates == 1u, "a crate that cannot be pulled");
+    }
+
+    // Broken things.
+    {
+        CrateScene s;
+        s.crate.broken = true;
+        s.crate.blocks = true;
+        expect(s.run(5).broken_but_there == 0u, "the collision world may be a moment late");
+        s.crate.blocks = false;
+        expect(s.run(300).broken_but_there == 0u, "a broken crate that is gone is fine");
+        expect(s.run(5, 1.2f).broken_but_there == 1u, "a broken crate that still moves");
+        s = {};
+        s.crate.broken = true;
+        s.crate.blocks = true;
+        const auto counts = s.run(300);
+        expect(counts.broken_but_there == 1u && counts.broke_wrongly == 0u, "a broken crate that still blocks");
+        s = {};
+        s.crate.crate = false;
+        s.crate.unbreakable = true;
+        expect(s.run(50).broke_wrongly == 0u, "unbreakable glass that holds is fine");
+        s.crate.broken = true;
+        expect(s.run(50).broke_wrongly == 1u, "unbreakable glass that breaks is counted once");
+    }
+
+    // Hits.
+    for (const int kind : {0, 1, 2, 3}) {
+        CrateScene s;
+        s.crate.crate = false;
+        s.crate.unbreakable = kind == 1;
+        s.crate.trigger_only = kind == 2;
+        s.player.hit_id = 5;
+        s.player.hits = 1.0f;
+        for (int i = 0; i < 20; ++i) {
+            if (kind == 3) s.crate.health -= 1.0f;
+            (void)s.run(1);
+        }
+        expect(s.watch.counts().did_not_break == (kind == 0 ? 1u : 0u), "only glass that ignores hits is counted");
+        s.watch.reset();
+        expect(s.watch.counts().did_not_break == 0u, "a new map starts from zero");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -149,6 +267,7 @@ int main() {
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
 
     test_ride_watch();
+    test_brush_watch();
 
     const auto slot = std::make_unique<GsrQaShmSlot>();
     GsrQaShmSlot& s = *slot;
@@ -226,6 +345,7 @@ int main() {
             session.step(s);
         }
         expect(s.origin_g[0] == x && s.origin_g[1] == y && s.ray_depth_q16[17][32] == depth, "replay without view is exact");
+        expect(s.stuck_crate_count + s.broken_but_there_count + s.broke_wrongly_count + s.did_not_break_count == 0u, "no crates or glass");
         expect(s.interaction_count == 0u && s.items_taken_count == 0u, "nothing to interact with in the test chamber");
         expect(s.platform_drift_speed_ups == 0.0f && s.platform_jump_loss_ups == 0.0f && (s.locomotion_flags & GSR_QA_LOCO_ON_MOVING_PLATFORM) == 0u,
                "solid ground is not a moving platform");
