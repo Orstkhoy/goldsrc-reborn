@@ -768,6 +768,7 @@ if(GSR_BUILD_TESTS)
         tests/test_campaign_hazards.cpp
         tests/test_campaign_trains.cpp
         tests/test_tram_ride.cpp
+        tests/test_original_movement.cpp
         tests/test_campaign_turrets.cpp
         tests/test_campaign_delays.cpp
         tests/test_campaign_items.cpp
