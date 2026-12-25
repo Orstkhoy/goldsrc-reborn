@@ -453,6 +453,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     }
 
     // Feed live player vehicle/turret input & step world movers/vehicles/turrets BEFORE player_.step
+    const Vec3 origin_before_movers = player_.origin_goldsrc();
     world_sim_.set_vehicle_control_input({cmd.forward, cmd.right, cmd.fire, cmd.jump});
     world_sim_.step(player_.origin_goldsrc(), player_.eye_position_yup(), look_dir_yup, cmd.use, dt, &collision_, player_.is_crouching());
     if (ground_entity_id <= 0 && world_sim_.is_controlling_vehicle()) {
@@ -547,6 +548,23 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                     }
                 }
             }
+        }
+
+        // Still inside something: a door that caused it is blocked (`CBaseDoor::Blocked`). The second test finds
+        // a door that lifts its rider into a ceiling. On a remote server, the server moves the doors.
+        const auto is_stuck = [&](Vec3 p) {
+            const auto tr = collision_.trace_hull(p, p, p_hull);
+            return tr.start_solid || tr.all_solid;
+        };
+        Vec3 p_now = player_.origin_goldsrc();
+        if (!net_remote_client && is_stuck(p_now)) {
+            Vec3 p_before = origin_before_movers;
+            if (world_sim_.block_doors(p_now, player_.is_crouching(), collision_) ||
+                (is_stuck(p_now) && world_sim_.block_doors(p_before, player_.is_crouching(), collision_))) {
+                collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
+                if (is_stuck(p_now)) p_now = origin_before_movers;
+            }
+            player_.translate_goldsrc(math::sub(p_now, player_.origin_goldsrc()));
         }
     }
 

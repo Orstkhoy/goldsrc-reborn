@@ -360,6 +360,13 @@ public:
     // Pushes the player hull cleanly outside any overlapping solid func_pushable crate.
     bool resolve_player_pushable_separation(Vec3& player_origin_goldsrc, bool player_crouching) const noexcept;
 
+    // GoldSrc `CBaseDoor::Blocked`. Call after `step` for a player who could not be pushed out of the way.
+    // Each func_door / func_door_rotating that moved into the player goes back to where it was, deals its `dmg`,
+    // and turns around together with its paired doors, unless `wait` is negative. Doors that turn around the X or
+    // Y axis only deal their `dmg`. Returns true if a door was blocked, so the solid boxes have to be collected
+    // again. Moves the player only to undo a rounding error.
+    bool block_doors(Vec3& player_origin_goldsrc, bool player_crouching, const physics::BspCollisionWorld& collision);
+
     struct ChargerStationInfo {
         i32 entity_id = -1;
         bool is_health = true; // true = func_healthcharger, false = func_recharge
@@ -679,12 +686,13 @@ private:
         // Runtime state
         MoverState state = MoverState::Closed;
         f32 progress = 0.0f; // 0 = closed, 1 = open
+        f32 prev_progress = 0.0f; // Before this frame's movement
         f32 wait_timer = 0.0f;
         f32 cooldown = 0.0f;
         f32 health = 25.0f;
         f32 charger_pool = 50.0f;
         f32 charger_accum = 0.0f;
-        f32 hurt_damage = 15.0f;
+        f32 hurt_damage = 15.0f; // `dmg` of a trigger_hurt, or of a door that is blocked
         f32 explode_magnitude = 0.0f;
         f32 gravity_scale = 1.0f;
         f32 cur_angle_deg = 0.0f;
@@ -718,6 +726,7 @@ private:
         bool yaw_follow = false;
         bool plat_starts_bottom = false;
         bool toggle_door = false;
+        bool reverses_when_blocked = true; // The map's own `wait` is 0 or more (toggle doors overwrite wait_seconds)
         bool changelevel_use_only = false;
         std::string landmark_name;
         std::string changetarget;
@@ -757,6 +766,12 @@ private:
     void emit_env_fx(const EnvFxEntity& fx);
     void queue_changelevel(BrushEntity& ent);
     void emit_dirty_slice(const BrushEntity& ent);
+    [[nodiscard]] bool door_holds_hull(
+        const BrushEntity& door, f32 progress, Vec3 origin_goldsrc, u32 hull_index,
+        const physics::BspCollisionWorld& collision
+    ) const noexcept;
+    void undo_door_step(BrushEntity& door);
+    void turn_door_around(BrushEntity& door);
     void emit_collapsed_slice(const BrushEntity& ent);
     [[nodiscard]] bool is_master_triggered(std::string_view master) const noexcept;
     [[nodiscard]] Vec3 current_offset_goldsrc(const BrushEntity& ent) const noexcept;
