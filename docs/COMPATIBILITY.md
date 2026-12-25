@@ -1,6 +1,6 @@
 # GoldSrc Reborn — Compatibility & Playability Matrix
 
-Current honest playability status for **Half-Life 1**, **Counter-Strike 1.6**, **Multiplayer**, and classic GoldSrc mods on **`v0.11.4.1` (Early Alpha)**.
+Current honest playability status for **Half-Life 1**, **Counter-Strike 1.6**, **Multiplayer**, and classic GoldSrc mods on **`v0.11.4.2` (Early Alpha)**.
 Found something broken? Press **`F10`** in-game or use the Launcher's **Bug Report** tab to submit a pre-filled report!
 
 ## Overall Playability Summary

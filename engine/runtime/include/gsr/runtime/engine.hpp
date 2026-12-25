@@ -311,15 +311,15 @@ public:
     [[nodiscard]] static bool steam_autodetect_enabled() noexcept;
     [[nodiscard]] static std::filesystem::path discover_steam_halflife_root();
     [[nodiscard]] std::string active_backend_display_name() const;
-    [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.11.4.1") const;
-    [[nodiscard]] std::filesystem::path capture_bug_report(std::string_view summary = {}, std::string_view version_label = "v0.11.4.1") const;
+    [[nodiscard]] std::string format_system_diagnostics(std::string_view version_label = "v0.11.4.2") const;
+    [[nodiscard]] std::filesystem::path capture_bug_report(std::string_view summary = {}, std::string_view version_label = "v0.11.4.2") const;
     // v0.9.6.2: Resolves ordered MDL candidate paths for a remote multiplayer player
     [[nodiscard]] static std::vector<std::string> resolve_remote_player_model_candidates(
         bool is_cs_mode, net::TeamId team, u8 slot, std::string_view requested_model);
     // Resolves ordered third-person weapon MDL candidate paths (models/p_*.mdl first, models/w_*.mdl fallback)
     [[nodiscard]] static std::vector<std::string> resolve_held_weapon_model_candidates(
         std::string_view weapon_classname, std::string_view weapon_worldmodel = {});
-    [[nodiscard]] std::string build_github_bug_url(std::string_view summary = {}, std::string_view version_label = "v0.11.4.1") const;
+    [[nodiscard]] std::string build_github_bug_url(std::string_view summary = {}, std::string_view version_label = "v0.11.4.2") const;
     [[nodiscard]] SpectatorCamMode spectator_cam_mode() const noexcept { return spec_cam_mode_; }
     void cycle_spectator_cam_mode() noexcept;
     void cycle_spectator_target(int delta) noexcept;

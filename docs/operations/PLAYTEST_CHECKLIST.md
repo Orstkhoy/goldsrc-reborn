@@ -21,6 +21,7 @@ Run this 6-part smoke checklist before cutting any `v0.11.x` or `v0.12.x` releas
 - [ ] Hostages follow CTs via `PlayerMove`, cower under nearby gunfire (`#95`), and rescue reliably inside hull-padded `func_hostage_rescue` zones or within `260u` of CT spawns when no zone entity exists (`#100`).
 - [ ] `Shift` silent-walks (`52%` speed), `B` VGUI2 Buy Menu and `M` Team Select accept both keyboard (`1`–`8`, `0`, `F1`/`F2`/`,`/`.` quick-buy) and mouse/touch clicks (`#93`), and 100 Hz surf physics behave identically at 60 FPS and 240+ FPS.
 - [ ] Scoped AWP/Scout shows one centered mil-dot reticle in a round lens (`#110`), `de_dust2` crates do not glow with `r_rt_mode 1/2` (`#109`), and guns dropped by killed bots stay until the round ends (`#111`).
+- [ ] Every CS 1.6 and HL1 weapon draws, fires and reloads with its own animation and sound, grenades pull their pin, shotguns load shell by shell (`#124`), and bots hold each gun in its own pose (`#125`).
 
 ## 4. Half-Life 1 Campaign & Hazard Course Smoke (`t0a0`, `c0a0`–`c1a0e`)
 - [ ] `t0a0` Hazard Course: Pre-suit HEV HUD stays hidden (`#62`), `+use`-pullable `func_pushable` crates (`#63`), Gina hologram `sentences.txt` VOX queue, `t0a0d` elevator button (`#64`), crouch/long-jump module, ladders, and range targets work.

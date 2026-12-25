@@ -2,7 +2,7 @@
 #include "gsr/runtime/engine.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.11.4.1"
+#define GSR_VERSION_LABEL "v0.11.4.2"
 #endif
 
 #include "macos_menu.hpp"
