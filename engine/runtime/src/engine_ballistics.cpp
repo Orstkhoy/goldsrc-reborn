@@ -652,9 +652,11 @@ void Engine::execute_player_weapon_and_turret_fire(
                     }
                 }
                 if (target_npc == nullptr) continue;
+                Vec3 model_origin_g = target_npc->origin_goldsrc;
+                model_origin_g.z += target_npc->model_offset_z;
                 formats::evaluate_mdl10_pose(*inst.model, 0u, target_npc->anim_time, scratch_pose_verts_, 0.5f, nullptr, &bones);
                 const auto hb = formats::raycast_mdl10_hitboxes_goldsrc(
-                    *inst.model, bones, target_npc->origin_goldsrc, target_npc->yaw_radians, seg_start_g, seg_end_g
+                    *inst.model, bones, model_origin_g, target_npc->yaw_radians, seg_start_g, seg_end_g
                 );
                 if (hb.hit && hb.fraction <= best.fraction) {
                     best.hit = true;

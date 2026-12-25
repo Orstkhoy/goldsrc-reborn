@@ -771,6 +771,7 @@ if(GSR_BUILD_TESTS)
         tests/test_world_physics.cpp
         tests/test_world_physics_campaign.cpp
         tests/test_blocked_doors.cpp
+        tests/test_campaign_monsters.cpp
         tests/test_campaign_scripts.cpp
         tests/test_crates.cpp
         tests/test_campaign_triggers.cpp

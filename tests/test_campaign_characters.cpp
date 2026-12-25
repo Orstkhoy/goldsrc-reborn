@@ -82,7 +82,7 @@ void test_characters_stop_at_the_player() {
 }
 
 void test_characters_stay_on_the_edge() {
-    Scene scene("monster_zombie", "0 0 400", {150.0f, 0.0f, 36.0f});
+    Scene scene("monster_zombie", "0 0 400", {400.0f, 0.0f, 36.0f}); // Far enough away to be seen over the edge
     physics::DynamicSolidBox ledge{};
     ledge.mins_goldsrc = {-100.0f, -100.0f, 300.0f};
     ledge.maxs_goldsrc = {40.0f, 100.0f, 399.9f};

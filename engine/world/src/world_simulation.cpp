@@ -334,7 +334,16 @@ void WorldSimulation::step(
 
     step_scripted_sequences(player_origin_goldsrc, dt);
     step_monster_makers(frame.p_min, frame.p_max, dt, collision);
-    step_npcs(frame);
+
+    NpcFrame npc_frame{};
+    npc_frame.player = player_origin_goldsrc;
+    npc_frame.player_eye = physics::BspCollisionWorld::yup_to_goldsrc(player_eye_yup);
+    npc_frame.player_look = physics::BspCollisionWorld::yup_to_goldsrc(look_dir_yup);
+    npc_frame.player_min = frame.p_min;
+    npc_frame.player_max = frame.p_max;
+    npc_frame.dt = dt;
+    npc_frame.collision = (collision != nullptr && collision->valid()) ? collision : nullptr;
+    step_npcs(npc_frame);
 }
 
 } // namespace gsr::world

@@ -182,6 +182,7 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
                 if (npc.id != inst.npc_id) continue;
                 npc_visible = npc.visible;
                 inst.origin_yup = physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc);
+                if (inst.fallback_local_verts.empty()) inst.origin_yup.y += npc.model_offset_z;
                 inst.yaw_radians = npc.yaw_radians;
                 const u8 want_blend = (npc.rendermode == 1u || npc.rendermode == 2u) ? 1u
                                     : ((npc.rendermode == 3u || npc.rendermode == 5u) ? 2u

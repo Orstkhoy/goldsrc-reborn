@@ -32,6 +32,7 @@ int main(int argc, char** argv) {
     if (suite == "all" || suite == "world_physics") {
         run_world_physics_tests();
         run_blocked_door_tests();
+        run_campaign_monster_tests();
         run_campaign_script_tests();
         run_crate_tests();
         run_weapon_spread_tests();

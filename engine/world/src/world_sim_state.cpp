@@ -503,6 +503,16 @@ bool WorldSimulation::damage_npc(i32 npc_id, f32 damage) {
     if (damage <= 0.0f) return false;
     for (auto& npc : npcs_) {
         if (npc.id != npc_id || !npc.alive || !npc.visible || npc.invulnerable) continue;
+        npc.ai_flags &= kNpcPrisoner; // Pain ends all waiting
+        if (npc.kind == NpcKind::Turret && !npc.active) {
+            if (npc.classname == "monster_sentry") npc.active = true;
+            else damage *= 0.1f; // Folded into its armor
+        }
+        if (npc.faction == NpcFaction::Hostile && npc.enemy_id < 0 && has_last_player_origin_) {
+            npc.enemy_id = kNpcEnemyPlayer; // Hurt out of nowhere: goes and looks where the player is
+            npc.enemy_last_seen = last_player_origin_goldsrc_;
+            npc.enemy_memory = 6.0f;
+        }
         npc.health -= damage;
         if (npc.health <= 0.0f) {
             npc.health = 0.0f;
@@ -510,6 +520,7 @@ bool WorldSimulation::damage_npc(i32 npc_id, f32 damage) {
             npc.state = NpcState::Dead;
             npc.anim_time = 0.0f;
             release_npc_script(npc);
+            if (npc.kind == NpcKind::Tripmine) explode_tripmine(npc);
             sound_events_.push_back({
                 npc.sound_die.empty() ? "player/pl_pain2.wav" : npc.sound_die,
                 physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc),
@@ -615,6 +626,7 @@ void WorldSimulation::serialize_state(std::string& out) const {
         oss << "auto " << i << ' ' << (auto_triggers_[i].removed ? 1 : 0) << '\n';
     }
     serialize_scripts(oss);
+    serialize_npc_ai(oss);
     for (const auto& pf : pending_fires_) {
         if (!pf.target.empty() || !pf.killtarget.empty()) {
             oss << "pfire " << std::quoted(pf.target) << ' ' << pf.timer << ' ' << pf.trigger_state
@@ -847,6 +859,8 @@ void WorldSimulation::deserialize_state(std::string_view data) {
             if (ls >> has_suit_v) {
                 player_has_suit_ = (has_suit_v != 0);
             }
+        } else if (tag == "npcai") {
+            deserialize_npc_ai_line(ls);
         } else {
             (void)deserialize_script_line(tag, ls);
         }

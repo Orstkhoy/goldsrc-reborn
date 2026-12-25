@@ -646,10 +646,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     for (const auto& npc : next_world_sim.npcs()) {
         if (npc.model_path.empty()) continue;
         const std::string mdl_key = normalize_rel_key(npc.model_path);
-        const Vec3 org_yup = physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc);
+        Vec3 org_yup = physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc);
 
         AnimatedStudioInstance inst{};
-        inst.origin_yup = org_yup;
         inst.yaw_radians = npc.yaw_radians;
         inst.npc_id = npc.id;
         inst.vertex_offset = static_cast<u32>(mesh.vertices.size());
@@ -688,12 +687,14 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                     if (console_.get_bool("r_hd_textures", true)) {
                         (void)apply_hd_mdl_texture_overrides(vfs_, mdl_key, parsed.value());
                     }
+                    if (npc.kind == world::NpcKind::Tripmine) (void)world::make_tripmine_world_model(parsed.value(), "world");
                     npc_mit = mdl_cache.emplace(npc_cache_key, std::make_shared<const formats::Mdl10Model>(std::move(parsed).value())).first;
                 }
             }
         }
         if (npc_mit != mdl_cache.end()) {
             inst.model = npc_mit->second;
+            org_yup.y += npc.model_offset_z;
             const u32 tex_base = get_mdl_tex_base(mdl_key, *inst.model);
             const f32 cy = std::cos(inst.yaw_radians);
             const f32 sy = std::sin(inst.yaw_radians);
@@ -787,6 +788,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         }
 
         if (!inst.indices.empty()) {
+            inst.origin_yup = org_yup;
             next_studios.push_back(std::move(inst));
         }
     }
@@ -1098,6 +1100,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         preload_clip(clip);
     }
     for (const auto& npc : world_sim_.npcs()) {
+        if (npc.classname == "monster_scientist") preload_clip("scientist/heal1.wav");
         preload_clip(npc.sound_use);
         preload_clip(npc.sound_follow);
         preload_clip(npc.sound_attack);

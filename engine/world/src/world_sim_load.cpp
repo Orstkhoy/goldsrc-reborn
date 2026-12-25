@@ -48,6 +48,7 @@ void WorldSimulation::clear() {
     scripted_sequences_.clear();
     monster_makers_.clear();
     monster_clip_volumes_.clear();
+    npc_shots_.clear();
     path_nodes_.clear();
     path_by_name_.clear();
     named_origins_.clear();
@@ -76,6 +77,7 @@ void WorldSimulation::clear() {
     prev_use_pressed_ = false;
     has_nearby_usable_ = false;
     player_has_suit_ = false;
+    player_health_ = 100.0f;
     is_deathmatch_ = false;
 }
 
@@ -860,7 +862,7 @@ void WorldSimulation::ground_entities(const physics::BspCollisionWorld& collisio
 
     // 2. Drop standing NPCs to floor (preserve sitting / scripted-idle NPCs at authored chair/desk heights)
     for (auto& npc : npcs_) {
-        if (!npc.alive || npc.invulnerable) continue;
+        if (!npc.alive || npc.invulnerable || npc.airborne) continue;
         if (npc.classname == "monster_sitting_scientist") continue;
         if (!npc.active_sequence_name.empty()) continue;
         const u32 hull = (npc.height <= 40.0f) ? 3u : 1u;

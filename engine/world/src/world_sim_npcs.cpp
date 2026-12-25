@@ -15,31 +15,31 @@ using namespace sim_detail;
 
 // Would the character get into the player's way at `origin`? The player is not in the list of solid boxes, and a player
 // who shares space with a solid character cannot move any more. Getting out again is always allowed.
-bool WorldSimulation::npc_runs_into_player(const NpcEntity& npc, Vec3 origin, const StepFrame& frame) {
+bool WorldSimulation::npc_runs_into_player(const NpcEntity& npc, Vec3 origin, const NpcFrame& f) {
     const f32 r = npc_solid_radius(npc);
     const f32 h = npc_solid_height(npc);
     const auto touches = [&](Vec3 at) {
-        return at.x - r < frame.p_max.x && at.x + r > frame.p_min.x && at.y - r < frame.p_max.y && at.y + r > frame.p_min.y &&
-               at.z < frame.p_max.z && at.z + h > frame.p_min.z;
+        return at.x - r < f.player_max.x && at.x + r > f.player_min.x && at.y - r < f.player_max.y && at.y + r > f.player_min.y &&
+               at.z < f.player_max.z && at.z + h > f.player_min.z;
     };
     if (!touches(origin)) return false;
     if (!touches(npc.origin_goldsrc)) return true;
     const auto distance_sq = [&](Vec3 at) {
-        const f32 dx = at.x - frame.player_origin_goldsrc.x;
-        const f32 dy = at.y - frame.player_origin_goldsrc.y;
+        const f32 dx = at.x - f.player.x;
+        const f32 dy = at.y - f.player.y;
         return dx * dx + dy * dy;
     };
     return distance_sq(origin) < distance_sq(npc.origin_goldsrc);
 }
 
 // Walks a character, up stairs and along walls, and keeps it on the floor. It stops in front of the player.
-void WorldSimulation::move_npc_clamped(NpcEntity& npc, f32 step_x, f32 step_y, const StepFrame& frame) const {
+void WorldSimulation::move_npc(NpcEntity& npc, f32 step_x, f32 step_y, const NpcFrame& f) {
     const Vec3 before = npc.origin_goldsrc;
     const auto place = [&](Vec3 feet) {
         const bool blocked = npc.hits_monsterclip && in_monster_clip(npc, feet) && !in_monster_clip(npc, before);
         npc.origin_goldsrc = blocked ? before : feet;
     };
-    if (frame.collision == nullptr || !frame.collision->valid()) {
+    if (f.collision == nullptr) {
         place({before.x + step_x, before.y + step_y, before.z});
         return;
     }
@@ -47,7 +47,7 @@ void WorldSimulation::move_npc_clamped(NpcEntity& npc, f32 step_x, f32 step_y, c
     const f32 half_h = (hull == 3u) ? 18.0f : 36.0f;
     // The character is in the list of solid boxes itself, so without this it would stand in its own way.
     const auto trace = [&](Vec3 from, Vec3 to) {
-        return frame.collision->trace_hull_ignoring(from, to, hull, npc_solid_id(npc));
+        return f.collision->trace_hull_ignoring(from, to, hull, npc_solid_id(npc));
     };
     const Vec3 start_c{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + half_h};
     Vec3 pos_c = start_c;
@@ -95,11 +95,11 @@ void WorldSimulation::move_npc_clamped(NpcEntity& npc, f32 step_x, f32 step_y, c
         }
     }
     // Floor gravity clamp so ground NPCs do not float off ledges
-    const f32 drop = std::max(18.0f, 320.0f * frame.dt);
+    const f32 drop = std::max(18.0f, 320.0f * f.dt);
     const auto down = [&](Vec3 from) { return trace(from, {from.x, from.y, from.z - drop}); };
     auto floor_tr = down(pos_c);
     const bool leaves_floor = floor_tr.fraction >= 1.0f && down(start_c).fraction < 1.0f; // `SV_movestep` stays on the edge
-    if (leaves_floor || npc_runs_into_player(npc, {pos_c.x, pos_c.y, floor_tr.end_pos.z - half_h}, frame)) {
+    if (leaves_floor || npc_runs_into_player(npc, {pos_c.x, pos_c.y, floor_tr.end_pos.z - half_h}, f)) {
         pos_c = start_c;
         floor_tr = down(pos_c);
     }
@@ -107,147 +107,113 @@ void WorldSimulation::move_npc_clamped(NpcEntity& npc, f32 step_x, f32 step_y, c
         pos_c = floor_tr.end_pos;
     }
     const Vec3 origin{pos_c.x, pos_c.y, pos_c.z - half_h};
-    if (!npc_runs_into_player(npc, origin, frame)) place(origin);
+    if (!npc_runs_into_player(npc, origin, f)) place(origin);
 }
 
-// Walks to the place a scripted sequence asks for, then plays the sequence.
-void WorldSimulation::step_npc_script_move(NpcEntity& npc, const StepFrame& frame) {
-    const f32 sdx = npc.script_move_target.x - npc.origin_goldsrc.x;
-    const f32 sdy = npc.script_move_target.y - npc.origin_goldsrc.y;
-    const f32 sdist = std::sqrt(sdx * sdx + sdy * sdy);
-    const Vec3 mark{npc.script_move_target.x, npc.script_move_target.y, npc.origin_goldsrc.z};
-    if (sdist <= 2.0f && !npc_runs_into_player(npc, mark, frame)) {
-        npc.origin_goldsrc = mark;
-        if (npc.has_script_target_yaw) {
-            npc.yaw_radians = npc.script_target_yaw;
-        }
-        play_npc_script(npc, npc.pending_play_sequence, 0);
-    } else {
-        const Vec3 before_pos = npc.origin_goldsrc;
-        npc.yaw_radians = std::atan2(sdy, sdx);
-        npc.state = NpcState::Chase;
-        npc.active_sequence_name.clear();
-        const f32 step_dist = std::min(npc.script_move_speed * frame.dt, sdist);
-        if (step_dist > 0.0f) {
-            move_npc_clamped(npc, (sdx / sdist) * step_dist, (sdy / sdist) * step_dist, frame);
-            npc.moving = true;
-        }
-        const f32 moved_sq = (npc.origin_goldsrc.x - before_pos.x) * (npc.origin_goldsrc.x - before_pos.x) +
-                             (npc.origin_goldsrc.y - before_pos.y) * (npc.origin_goldsrc.y - before_pos.y);
-        if (moved_sq < 0.25f * frame.dt * frame.dt * 60.0f) {
-            npc.script_stuck_timer += frame.dt;
-            // Only the player may keep an actor from its mark
-            if (npc.script_stuck_timer >= 1.5f && !npc_runs_into_player(npc, npc.script_move_target, frame)) {
-                npc.origin_goldsrc = npc.script_move_target;
-                npc.script_stuck_timer = 0.0f;
-            }
-        } else {
-            npc.script_stuck_timer = 0.0f;
-        }
+// One step through air or water, along walls. It stops in front of the player too.
+void WorldSimulation::fly_npc(NpcEntity& npc, Vec3 delta, const NpcFrame& f) {
+    if (f.collision == nullptr) {
+        npc.origin_goldsrc = math::add(npc.origin_goldsrc, delta);
+        return;
     }
+    const u32 hull = (npc.height <= 12.0f) ? 0u : (npc.height <= 40.0f ? 3u : 1u);
+    const f32 half_h = (hull == 0u) ? npc.height * 0.5f : (hull == 3u ? 18.0f : 36.0f);
+    Vec3 at{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + half_h};
+    for (int i = 0; i < 2; ++i) {
+        const auto tr = f.collision->trace_hull_ignoring(at, math::add(at, delta), hull, npc_solid_id(npc.id));
+        if (tr.start_solid || tr.all_solid) break;
+        at = tr.end_pos;
+        if (tr.fraction >= 1.0f) break;
+        delta = scaled(delta, 1.0f - tr.fraction);
+        delta = math::sub(delta, scaled(tr.plane_normal, math::dot(delta, tr.plane_normal)));
+    }
+    const Vec3 origin{at.x, at.y, at.z - half_h};
+    if (!npc_runs_into_player(npc, origin, f)) npc.origin_goldsrc = origin;
 }
 
-// Step NPCs / Monsters (AI aggro, chase, melee/ranged attack)
-void WorldSimulation::step_npcs(const StepFrame& frame) {
-    const bool has_col = (frame.collision != nullptr && frame.collision->valid());
+bool WorldSimulation::in_monster_clip(const NpcEntity& npc, Vec3 feet) const noexcept {
+    const Vec3 mins{feet.x - npc.radius, feet.y - npc.radius, feet.z};
+    const Vec3 maxs{feet.x + npc.radius, feet.y + npc.radius, feet.z + npc.height};
+    return std::any_of(monster_clip_volumes_.begin(), monster_clip_volumes_.end(), [&](const physics::VolumeBox& clip) {
+        return aabb_overlaps(mins, maxs, clip.mins_goldsrc, clip.maxs_goldsrc);
+    });
+}
+
+// Returns false if the NPC is in no script.
+bool WorldSimulation::step_npc_script(NpcEntity& npc, const NpcFrame& f) {
+    if (npc.playing_script) {
+        if (npc.sequence_time >= 15.0f) finish_npc_script(npc, 0);
+        else npc.state = NpcState::Idle; // The script comes before everything else the NPC wants
+        return true;
+    }
+    if (!npc.has_script_move_target) return false;
+    const f32 dx = npc.script_move_target.x - npc.origin_goldsrc.x;
+    const f32 dy = npc.script_move_target.y - npc.origin_goldsrc.y;
+    const f32 dist = std::sqrt(dx * dx + dy * dy);
+    const Vec3 mark{npc.script_move_target.x, npc.script_move_target.y, npc.origin_goldsrc.z};
+    if (dist <= 2.0f && !npc_runs_into_player(npc, mark, f)) {
+        npc.origin_goldsrc = mark;
+        if (npc.has_script_target_yaw) npc.yaw_radians = npc.script_target_yaw;
+        play_npc_script(npc, npc.pending_play_sequence, 0);
+        return true;
+    }
+    const Vec3 before = npc.origin_goldsrc;
+    npc.yaw_radians = std::atan2(dy, dx);
+    npc.state = NpcState::Chase;
+    npc.active_sequence_name.clear();
+    npc.moving = true;
+    const f32 step = std::min(npc.script_move_speed * f.dt, dist) / std::max(dist, 0.001f);
+    if (npc.airborne) fly_npc(npc, scaled(math::sub(npc.script_move_target, npc.origin_goldsrc), step), f);
+    else move_npc(npc, dx * step, dy * step, f);
+
+    const f32 mx = npc.origin_goldsrc.x - before.x, my = npc.origin_goldsrc.y - before.y;
+    const bool stuck = mx * mx + my * my < 15.0f * f.dt * f.dt;
+    npc.script_stuck_timer = stuck ? npc.script_stuck_timer + f.dt : 0.0f;
+    // Only the player may keep an actor from its mark
+    if (npc.script_stuck_timer >= 1.5f && !npc_runs_into_player(npc, npc.script_move_target, f)) {
+        npc.origin_goldsrc = npc.script_move_target;
+        npc.script_stuck_timer = 0.0f;
+    }
+    return true;
+}
+
+// Every NPC takes its turn.
+void WorldSimulation::step_npcs(const NpcFrame& f) {
+    for (auto& npc : npcs_) npc.held = false;
+    for (auto& npc : npcs_) { // First, because the others must know whether they are held
+        if (npc.kind == NpcKind::Barnacle && npc.alive && npc.visible) step_barnacle(npc, f);
+    }
     for (auto& npc : npcs_) {
-        npc.anim_time += frame.dt;
-        if (npc.playing_script) {
-            npc.sequence_time += frame.dt;
-        }
+        npc.anim_time += f.dt;
+        if (npc.playing_script) npc.sequence_time += f.dt;
         if (!npc.alive) {
             npc.state = NpcState::Dead;
             continue;
         }
-        if (!npc.visible && npc.script_index < 0) {
-            continue;
-        }
-        if (npc.attack_cooldown > 0.0f) {
-            npc.attack_cooldown = std::max(0.0f, npc.attack_cooldown - frame.dt);
-        }
-        const f32 dx = frame.player_origin_goldsrc.x - npc.origin_goldsrc.x;
-        const f32 dy = frame.player_origin_goldsrc.y - npc.origin_goldsrc.y;
-        const f32 dz = frame.player_origin_goldsrc.z - (npc.origin_goldsrc.z + npc.height * 0.5f);
-        const f32 dist_xy = std::sqrt(dx * dx + dy * dy);
-        const f32 dist3d = std::sqrt(dx * dx + dy * dy + dz * dz);
-        bool moved_this_frame = false;
+        if (!npc.visible && npc.script_index < 0) continue;
+        npc.attack_cooldown = std::max(0.0f, npc.attack_cooldown - f.dt);
         npc.moving = false;
-
-        if (npc.playing_script && npc.sequence_time >= 15.0f) {
-            finish_npc_script(npc, 0);
-            continue;
-        }
-        if (npc.has_script_move_target) {
-            step_npc_script_move(npc, frame);
-            continue;
-        }
-        if (npc.playing_script) {
-            npc.state = NpcState::Idle; // The script comes before everything else the NPC wants
-            continue;
-        }
-
-        if (npc.faction == NpcFaction::Hostile && dist3d <= npc.aggro_range) {
-            if (dist_xy > 1.0f) {
-                npc.yaw_radians = std::atan2(dy, dx);
-            }
-            bool has_los = true;
-            if (dist3d <= npc.attack_range && has_col) {
-                const Vec3 npc_eye{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + npc.height * 0.75f};
-                const auto los_tr = frame.collision->trace_hull_ignoring(npc_eye, frame.player_origin_goldsrc, 0u, npc_solid_id(npc));
-                has_los = (!los_tr.all_solid && !los_tr.start_solid && los_tr.fraction >= 0.999f);
-            }
-            if (dist3d <= npc.attack_range && has_los) {
-                npc.state = NpcState::Attack;
-                if (npc.attack_cooldown <= 0.0f) {
-                    npc.attack_cooldown = 1.15f;
-                    damage_events_.push_back({npc.attack_damage, false});
-                    sound_events_.push_back({
-                        npc.sound_attack.empty() ? "player/pl_pain2.wav" : npc.sound_attack,
-                        physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc),
-                        0.85f, 1.0f, true
-                    });
-                }
-            } else if (npc.move_speed > 0.0f && dist_xy > npc.radius + 22.0f) {
-                npc.state = NpcState::Chase;
-                const f32 step_dist = std::min(npc.move_speed * frame.dt, dist_xy - (npc.radius + 20.0f));
-                if (step_dist > 0.0f) {
-                    move_npc_clamped(npc, (dx / dist_xy) * step_dist, (dy / dist_xy) * step_dist, frame);
-                    moved_this_frame = true;
-                    npc.moving = true;
-                }
-            } else {
-                npc.state = NpcState::Idle;
-            }
-        } else if (npc.faction == NpcFaction::Friendly) {
-            if (npc.following && dist_xy > 4.0f) {
-                npc.yaw_radians = std::atan2(dy, dx);
-                if (npc.move_speed > 0.0f && dist_xy > 72.0f && dist_xy < 640.0f) {
-                    npc.state = NpcState::Chase;
-                    const f32 step_dist = std::min(npc.move_speed * frame.dt, dist_xy - 64.0f);
-                    if (step_dist > 0.0f) {
-                        move_npc_clamped(npc, (dx / dist_xy) * step_dist, (dy / dist_xy) * step_dist, frame);
-                        moved_this_frame = true;
-                    }
-                } else {
-                    npc.state = NpcState::Idle;
-                }
-            } else {
-                npc.state = NpcState::Idle;
-                if (!npc.playing_script && npc.active_sequence_name.empty() &&
-                    npc.classname != "monster_sitting_scientist" &&
-                    dist3d <= 256.0f && dist_xy > 4.0f) {
-                    npc.yaw_radians = std::atan2(dy, dx);
-                }
-            }
-        } else {
+        if (npc.held) {
             npc.state = NpcState::Idle;
+            continue;
         }
+        if (step_npc_script(npc, f)) continue;
+        switch (npc.kind) {
+            case NpcKind::Tripmine: step_tripmine(npc, f); continue;
+            case NpcKind::Leech: step_leech(npc, f); continue;
+            case NpcKind::Controller: step_controller(npc, f); continue;
+            case NpcKind::Barnacle: continue;
+            case NpcKind::Turret:
+            case NpcKind::Walker: break;
+        }
+        if (npc.faction == NpcFaction::Hostile) step_npc_combat(npc, f);
+        else step_npc_friend(npc, f);
         // NPCs that sit or pose stay where the map puts them, like in `ground_entities`
-        const bool stands = !npc.invulnerable && npc.active_sequence_name.empty() && npc.classname != "monster_sitting_scientist";
-        if (has_col && !moved_this_frame && npc.move_speed > 0.0f && stands) {
-            move_npc_clamped(npc, 0.0f, 0.0f, frame);
-        }
+        const bool stands = !npc.invulnerable && !npc.airborne && npc.move_speed > 0.0f &&
+                            npc.active_sequence_name.empty() && npc.classname != "monster_sitting_scientist";
+        if (f.collision != nullptr && !npc.moving && stands) move_npc(npc, 0.0f, 0.0f, f);
     }
+    step_npc_shots(f);
 }
 
 } // namespace gsr::world

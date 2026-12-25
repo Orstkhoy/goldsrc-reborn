@@ -34,6 +34,10 @@ struct Sim {
     Vec3 player = kFarAway;
     std::unordered_map<std::string, int> heard;
     int hits = 0; // Attacks on the player
+    f32 damage = 0.0f;
+    int healed = 0;
+    int explosions = 0;
+    Vec3 look{0.0f, 1.0f, 0.0f}; // Where the player looks, in GoldSrc coordinates
 
     explicit Sim(std::initializer_list<formats::BspEntityData> entities, bool deathmatch = false) {
         mesh.entities.assign(entities.begin(), entities.end());
@@ -51,7 +55,7 @@ struct Sim {
         const int frames = static_cast<int>(std::lround(seconds / kDt));
         for (int i = 0; i < frames; ++i) {
             sim.step(player, physics::BspCollisionWorld::goldsrc_to_yup({player.x, player.y, player.z + 28.0f}),
-                     {0.0f, 0.0f, 1.0f}, false, kDt);
+                     physics::BspCollisionWorld::goldsrc_to_yup(look), false, kDt);
             listen();
         }
     }
@@ -61,7 +65,12 @@ struct Sim {
     }
     void listen() {
         for (const auto& s : sim.take_sentence_events()) ++heard[s.sentence];
-        hits += static_cast<int>(sim.take_damage_events().size());
+        for (const auto& d : sim.take_damage_events()) {
+            ++hits;
+            damage += d.amount;
+        }
+        for (const auto& p : sim.take_pickup_events()) healed += p.kind == world::PickupKind::Health ? p.amount : 0;
+        for (const auto& fx : sim.take_fx_events()) explosions += fx.kind == world::WorldFxKind::Explosion ? 1 : 0;
     }
     // The model code reports the end of an animation, and there are no models here.
     void end_animation(const world::NpcEntity& npc) {

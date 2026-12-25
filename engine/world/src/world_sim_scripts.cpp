@@ -74,7 +74,7 @@ void WorldSimulation::load_scripted_sequence(const formats::BspEntityData& ent) 
 // A monster that is busy with another sequence cannot be taken, so `sq` has to wait for it.
 NpcEntity* WorldSimulation::find_script_actor(const ScriptedSequence& sq) {
     const auto is_free = [](const NpcEntity& npc) {
-        return npc.alive && !npc.dormant && npc.script_index < 0 && !npc.playing_script && !npc.has_script_move_target;
+        return npc.alive && !npc.dormant && !npc.held && npc.script_index < 0 && !npc.playing_script && !npc.has_script_move_target;
     };
     bool name_exists = false;
     for (auto& npc : npcs_) {
@@ -166,6 +166,7 @@ void WorldSimulation::finish_npc_script(NpcEntity& npc, int depth) {
     const i32 index = npc.script_index;
     const std::string old_save_target = npc.script_finish_target;
     release_npc_script(npc);
+    npc.ai_flags &= ~kNpcWaitForScript;
     if (index < 0 || static_cast<std::size_t>(index) >= scripted_sequences_.size()) {
         if (!old_save_target.empty()) fire_target_impl(old_save_target, depth + 1);
         return;
@@ -338,11 +339,18 @@ void WorldSimulation::make_monster(
     body->visible = (body->rendermode == 0 || body->renderamt > 0);
     body->state = NpcState::Idle;
     body->health = body->max_health;
-    body->origin_goldsrc = body->move_speed > 0.0f ? at : Vec3{at.x, at.y, floor_z}; // Walkers fall by themselves
+    if (body->airborne) body->origin_goldsrc = body->spawn_origin_goldsrc;
+    else body->origin_goldsrc = body->move_speed > 0.0f ? at : Vec3{at.x, at.y, floor_z}; // Walkers fall by themselves
     body->yaw_radians = mk.yaw_degrees * math::kPi / 180.0f;
     body->anim_time = 0.0f;
     body->attack_cooldown = 0.0f;
     body->following = false;
+    body->enemy_id = -1;
+    body->sees_enemy = false;
+    body->enemy_memory = 0.0f;
+    body->ai_timer = 0.0f;
+    body->ai_phase = 0;
+    body->prey_id = -1;
     if (mk.remaining > 0) --mk.remaining;
     if (!mk.target.empty()) fire_target(mk.target);
 }
@@ -358,6 +366,7 @@ void WorldSimulation::fire_script_entities(const std::string& name, int depth, i
     for (auto& mk : monster_makers_) {
         if (mk.targetname == name) trigger_monster_maker(mk, trigger_state);
     }
+    trigger_npcs(name, trigger_state);
 }
 
 void WorldSimulation::kill_script_entities(const std::string& name) {

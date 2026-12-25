@@ -113,7 +113,8 @@ inline std::string strip_leading_bang(std::string s) {
 }
 
 // The solid box of a character, and its id in the list of solid boxes.
-inline i32 npc_solid_id(const NpcEntity& npc) noexcept { return -10000 - npc.id; }
+constexpr i32 npc_solid_id(i32 npc_id) noexcept { return -10000 - npc_id; }
+inline i32 npc_solid_id(const NpcEntity& npc) noexcept { return npc_solid_id(npc.id); }
 inline f32 npc_solid_radius(const NpcEntity& npc) noexcept { return std::max(12.0f, npc.radius); }
 inline f32 npc_solid_height(const NpcEntity& npc) noexcept { return std::max(24.0f, npc.height); }
 
@@ -241,5 +242,7 @@ inline bool try_map_weaponbox_kv(std::string_view key_lower, int qty, PickupEven
 
 // The NPC that a monster_* entity describes. Empty when the class is unknown or the entity has no origin.
 [[nodiscard]] std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id);
+
+[[nodiscard]] inline Vec3 scaled(Vec3 v, f32 k) noexcept { return {v.x * k, v.y * k, v.z * k}; }
 
 } // namespace gsr::world::sim_detail
