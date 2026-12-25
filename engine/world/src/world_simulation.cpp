@@ -545,17 +545,6 @@ void WorldSimulation::step(
                 ent.suppressed_until_exit = false;
             }
         }
-        if ((ent.kind == BrushEntityKind::Door || ent.kind == BrushEntityKind::DoorRotating) &&
-            ent.parent_mover_id < 0 && ent.state == MoverState::Closed && !train_boxes.empty()) {
-            const Vec3 tr_pad_min{emin.x - 160.0f, emin.y - 160.0f, emin.z - 32.0f};
-            const Vec3 tr_pad_max{emax.x + 160.0f, emax.y + 160.0f, emax.z + 32.0f};
-            for (const auto& [tmin, tmax] : train_boxes) {
-                if (aabb_overlaps(tmin, tmax, tr_pad_min, tr_pad_max)) {
-                    activate_entity(ent);
-                    break;
-                }
-            }
-        }
 
         if (ent.kind == BrushEntityKind::Pushable) {
             continue;
@@ -885,197 +874,14 @@ void WorldSimulation::step(
         }
 
         if (ent.kind == BrushEntityKind::Train || ent.kind == BrushEntityKind::TrackTrain) {
-            if (!ent.moving || ent.next_node < 0 || ent.cur_speed <= 0.0f) {
-                continue;
-            }
-            if (ent.wait_timer > 0.0f) {
-                ent.wait_timer = std::max(0.0f, ent.wait_timer - dt);
-                continue;
-            }
-            const Vec3 old_offset = ent.offset_g;
-            const f32 old_yaw = ent.cur_yaw_radians;
-            f32 budget = ent.cur_speed * dt;
-            int guard = 0;
-            while (budget > 1e-5f && ent.next_node >= 0 && ++guard <= 64) {
-                PathNode& n = path_nodes_[static_cast<std::size_t>(ent.next_node)];
-                if (n.is_path_track && (n.spawnflags & 1) != 0) {
-                    break;
-                }
-                const Vec3 target_pos{n.origin.x, n.origin.y, n.origin.z + ent.height_offset};
-                const Vec3 cur_pos{
-                    ent.ref_point.x + ent.offset_g.x,
-                    ent.ref_point.y + ent.offset_g.y,
-                    ent.ref_point.z + ent.offset_g.z
-                };
-                const Vec3 to{target_pos.x - cur_pos.x, target_pos.y - cur_pos.y, target_pos.z - cur_pos.z};
-                const f32 d = std::sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
-                if (d > 1e-5f && budget < d) {
-                    const f32 scale = budget / d;
-                    ent.offset_g.x += to.x * scale;
-                    ent.offset_g.y += to.y * scale;
-                    ent.offset_g.z += to.z * scale;
-                    break;
-                }
-                ent.offset_g.x += to.x;
-                ent.offset_g.y += to.y;
-                ent.offset_g.z += to.z;
-                budget -= d;
-                if (n.speed != 0.0f) {
-                    ent.cur_speed = std::abs(n.speed);
-                }
-                ent.cur_node = ent.next_node;
-                const std::string& next_name = (n.use_altpath && !n.altpath.empty()) ? n.altpath : n.target;
-                const i32 resolved_next = ent.reverse_gear
-                    ? lookup_prev_path_node(ent.next_node)
-                    : lookup_path_node(next_name);
-
-                const bool fire_once = n.is_path_track ? ((n.spawnflags & 2) != 0) : ((n.spawnflags & 4) != 0);
-                if (!fire_once || !n.fired_once) {
-                    bool fired_any = false;
-                    if (n.is_path_track) {
-                        // HLSDK CPathTrack: `message` = Fire on Pass (always fires); `netname` = Fire on Dead End
-                        if (!n.message.empty()) {
-                            fire_target(n.message);
-                            fired_any = true;
-                        }
-                        if (!n.netname.empty() && (resolved_next < 0 || n.netname != n.message)) {
-                            fire_target(n.netname);
-                            fired_any = true;
-                        }
-                    } else {
-                        if (!n.netname.empty()) {
-                            fire_target(n.netname);
-                            fired_any = true;
-                        }
-                        if (!n.message.empty()) {
-                            fire_target(n.message);
-                            fired_any = true;
-                        }
-                    }
-                    if (fired_any) {
-                        n.fired_once = true;
-                    }
-                }
-                if (n.is_path_track) {
-                    if ((n.spawnflags & 8) != 0) {
-                        ent.moving = false;
-                    }
-                } else {
-                    if ((n.spawnflags & 1) != 0) {
-                        ent.moving = false;
-                    }
-                    if ((n.spawnflags & 2) != 0 && resolved_next >= 0) {
-                        const PathNode& tele = path_nodes_[static_cast<std::size_t>(resolved_next)];
-                        ent.offset_g = {
-                            tele.origin.x - ent.ref_point.x,
-                            tele.origin.y - ent.ref_point.y,
-                            (tele.origin.z + ent.height_offset) - ent.ref_point.z
-                        };
-                    }
-                }
-                ent.wait_timer = std::max(0.0f, n.wait);
-                ent.next_node = resolved_next;
-                if (ent.next_node < 0) {
-                    ent.moving = false;
-                    break;
-                }
-                if (ent.wait_timer > 0.0f || !ent.moving) {
-                    break;
-                }
-            }
-            ent.frame_delta = {
-                ent.offset_g.x - old_offset.x,
-                ent.offset_g.y - old_offset.y,
-                ent.offset_g.z - old_offset.z
-            };
-            if (ent.yaw_follow) {
-                // HLSDK two-wheel lookahead along path_track chain for smooth corner anticipation
-                const Vec3 cur_pos{
-                    ent.ref_point.x + ent.offset_g.x,
-                    ent.ref_point.y + ent.offset_g.y,
-                    ent.ref_point.z + ent.offset_g.z
-                };
-                Vec3 probe = cur_pos;
-                f32 rem = std::max(8.0f, ent.wheels);
-                i32 node_i = ent.next_node;
-                int steps = 0;
-                while (rem > 1e-3f && node_i >= 0 && ++steps <= 16) {
-                    const PathNode& n = path_nodes_[static_cast<std::size_t>(node_i)];
-                    if ((n.spawnflags & 1) != 0) {
-                        break;
-                    }
-                    const Vec3 np{n.origin.x, n.origin.y, n.origin.z + ent.height_offset};
-                    const Vec3 seg{np.x - probe.x, np.y - probe.y, np.z - probe.z};
-                    const f32 sd = std::sqrt(seg.x * seg.x + seg.y * seg.y + seg.z * seg.z);
-                    if (sd > 1e-4f && rem < sd) {
-                        const f32 s = rem / sd;
-                        probe = {probe.x + seg.x * s, probe.y + seg.y * s, probe.z + seg.z * s};
-                        rem = 0.0f;
-                        break;
-                    }
-                    probe = np;
-                    rem -= sd;
-                    const std::string& next_name = (n.use_altpath && !n.altpath.empty()) ? n.altpath : n.target;
-                    node_i = lookup_path_node(next_name);
-                }
-                f32 dir_x = probe.x - cur_pos.x;
-                f32 dir_y = probe.y - cur_pos.y;
-                if (dir_x * dir_x + dir_y * dir_y < 1e-4f) {
-                    dir_x = ent.frame_delta.x;
-                    dir_y = ent.frame_delta.y;
-                }
-                if (dir_x * dir_x + dir_y * dir_y > 1e-4f) {
-                    f32 target_yaw = std::atan2(dir_y, dir_x) + math::kPi;
-                    if (target_yaw > math::kPi) target_yaw -= 2.0f * math::kPi;
-                    f32 diff = target_yaw - ent.cur_yaw_radians;
-                    while (diff > math::kPi) diff -= 2.0f * math::kPi;
-                    while (diff < -math::kPi) diff += 2.0f * math::kPi;
-                    const f32 alpha = 1.0f - std::exp(-6.0f * dt);
-                    ent.cur_yaw_radians += diff * alpha;
-                }
-            }
-            {
-                f32 dyaw = ent.cur_yaw_radians - old_yaw;
-                while (dyaw > math::kPi) dyaw -= 2.0f * math::kPi;
-                while (dyaw < -math::kPi) dyaw += 2.0f * math::kPi;
-                ent.frame_yaw_delta = dyaw;
-            }
-            if (std::abs(ent.frame_delta.x) > 1e-5f ||
-                std::abs(ent.frame_delta.y) > 1e-5f ||
-                std::abs(ent.frame_delta.z) > 1e-5f ||
-                std::abs(ent.cur_yaw_radians - old_yaw) > 1e-5f) {
-                emit_dirty_slice(ent);
-            }
+            step_train(ent, dt);
             continue;
         }
 
         step_mover_state(ent, dt);
     }
 
-    // Issue #64: Carry buttons attached to moving elevators/platforms with their parent mover.
-    for (auto& btn : entities_) {
-        if (btn.killed || btn.parent_mover_id < 0) continue;
-        for (const auto& mover : entities_) {
-            if (mover.id != btn.parent_mover_id || mover.killed) continue;
-            if (std::abs(mover.frame_delta.x) > 1e-5f ||
-                std::abs(mover.frame_delta.y) > 1e-5f ||
-                std::abs(mover.frame_delta.z) > 1e-5f ||
-                std::abs(mover.frame_yaw_delta) > 1e-6f) {
-                btn.offset_g.x += mover.frame_delta.x;
-                btn.offset_g.y += mover.frame_delta.y;
-                btn.offset_g.z += mover.frame_delta.z;
-                btn.frame_delta.x += mover.frame_delta.x;
-                btn.frame_delta.y += mover.frame_delta.y;
-                btn.frame_delta.z += mover.frame_delta.z;
-                if (mover.kind == BrushEntityKind::TrackTrain && btn.kind != BrushEntityKind::DoorRotating) {
-                    btn.cur_yaw_radians = mover.cur_yaw_radians;
-                    btn.frame_yaw_delta = mover.frame_yaw_delta;
-                }
-                emit_dirty_slice(btn);
-            }
-            break;
-        }
-    }
+    sync_parented_children();
 
     // Auto-trigger unnamed scripted_sequence when player enters m_flRadius
     for (auto& sq : scripted_sequences_) {

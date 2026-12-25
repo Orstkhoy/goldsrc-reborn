@@ -43,110 +43,6 @@ bool WorldSimulation::is_master_triggered(std::string_view master) const noexcep
     return true;
 }
 
-Vec3 WorldSimulation::current_offset_goldsrc(const BrushEntity& ent) const noexcept {
-    if (ent.kind == BrushEntityKind::DoorRotating ||
-        ent.kind == BrushEntityKind::MomentaryRotButton ||
-        ent.kind == BrushEntityKind::RotButton ||
-        ent.kind == BrushEntityKind::StaticSolid ||
-        ent.kind == BrushEntityKind::WallToggle ||
-        ent.kind == BrushEntityKind::ButtonTarget ||
-        ent.kind == BrushEntityKind::Conveyor ||
-        ent.kind == BrushEntityKind::TriggerPush ||
-        ent.kind == BrushEntityKind::TriggerGravity ||
-        ent.kind == BrushEntityKind::Rotating ||
-        ent.kind == BrushEntityKind::Pendulum ||
-        ent.kind == BrushEntityKind::TrainControls ||
-        ent.kind == BrushEntityKind::VehicleControls ||
-        ent.kind == BrushEntityKind::Tank) {
-        return ent.offset_g;
-    }
-    if (ent.kind == BrushEntityKind::Train ||
-        ent.kind == BrushEntityKind::TrackTrain ||
-        ent.kind == BrushEntityKind::Vehicle ||
-        ent.kind == BrushEntityKind::Pushable) {
-        return ent.offset_g;
-    }
-    const f32 factor = ((ent.kind == BrushEntityKind::Platform || ent.kind == BrushEntityKind::TrackChange) && ent.plat_starts_bottom)
-        ? (ent.progress - 1.0f)
-        : ent.progress;
-    const f32 d = ent.travel_distance * factor;
-    return {
-        ent.move_dir_goldsrc.x * d + ent.offset_g.x,
-        ent.move_dir_goldsrc.y * d + ent.offset_g.y,
-        ent.move_dir_goldsrc.z * d + ent.offset_g.z
-    };
-}
-
-void WorldSimulation::entity_world_aabb(const BrushEntity& ent, Vec3& out_mins, Vec3& out_maxs) const noexcept {
-    const Vec3 ofs = current_offset_goldsrc(ent);
-    out_mins = {ent.base_mins_goldsrc.x + ofs.x, ent.base_mins_goldsrc.y + ofs.y, ent.base_mins_goldsrc.z + ofs.z};
-    out_maxs = {ent.base_maxs_goldsrc.x + ofs.x, ent.base_maxs_goldsrc.y + ofs.y, ent.base_maxs_goldsrc.z + ofs.z};
-    if ((ent.kind == BrushEntityKind::TrackTrain || ent.kind == BrushEntityKind::Vehicle) && ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) {
-        const f32 c = std::cos(ent.cur_yaw_radians);
-        const f32 s = std::sin(ent.cur_yaw_radians);
-        const f32 xs[2] = {ent.base_mins_goldsrc.x - ent.ref_point.x, ent.base_maxs_goldsrc.x - ent.ref_point.x};
-        const f32 ys[2] = {ent.base_mins_goldsrc.y - ent.ref_point.y, ent.base_maxs_goldsrc.y - ent.ref_point.y};
-        f32 mn_x = 1e9f, mn_y = 1e9f, mx_x = -1e9f, mx_y = -1e9f;
-        for (f32 rx : xs) {
-            for (f32 ry : ys) {
-                const f32 wx = ent.ref_point.x + rx * c - ry * s + ofs.x;
-                const f32 wy = ent.ref_point.y + rx * s + ry * c + ofs.y;
-                mn_x = std::min(mn_x, wx); mx_x = std::max(mx_x, wx);
-                mn_y = std::min(mn_y, wy); mx_y = std::max(mx_y, wy);
-            }
-        }
-        out_mins.x = mn_x; out_maxs.x = mx_x;
-        out_mins.y = mn_y; out_maxs.y = mx_y;
-    } else if (has_axis_rotation(ent)) {
-        const f32 rad = mover_rotation_deg(ent, ent.progress) * math::kPi / 180.0f;
-        if (std::abs(rad) > 1e-4f) {
-            const f32 c = std::cos(rad);
-            const f32 s = std::sin(rad);
-            const f32 xs[2] = {ent.base_mins_goldsrc.x - ent.pivot_goldsrc.x, ent.base_maxs_goldsrc.x - ent.pivot_goldsrc.x};
-            const f32 ys[2] = {ent.base_mins_goldsrc.y - ent.pivot_goldsrc.y, ent.base_maxs_goldsrc.y - ent.pivot_goldsrc.y};
-            const f32 zs[2] = {ent.base_mins_goldsrc.z - ent.pivot_goldsrc.z, ent.base_maxs_goldsrc.z - ent.pivot_goldsrc.z};
-            const bool rot_x = std::abs(ent.rot_axis.x) > 0.5f;
-            const bool rot_y = std::abs(ent.rot_axis.y) > 0.5f;
-            f32 mn_x = 1e9f, mn_y = 1e9f, mn_z = 1e9f;
-            f32 mx_x = -1e9f, mx_y = -1e9f, mx_z = -1e9f;
-            for (f32 rx : xs) {
-                for (f32 ry : ys) {
-                    for (f32 rz : zs) {
-                        f32 wx = ent.pivot_goldsrc.x + rx + ofs.x;
-                        f32 wy = ent.pivot_goldsrc.y + ry + ofs.y;
-                        f32 wz = ent.pivot_goldsrc.z + rz + ofs.z;
-                        if (rot_x) {
-                            wy = ent.pivot_goldsrc.y + ry * c - rz * s + ofs.y;
-                            wz = ent.pivot_goldsrc.z + ry * s + rz * c + ofs.z;
-                        } else if (rot_y) {
-                            wx = ent.pivot_goldsrc.x + rx * c + rz * s + ofs.x;
-                            wz = ent.pivot_goldsrc.z - rx * s + rz * c + ofs.z;
-                        } else {
-                            wx = ent.pivot_goldsrc.x + rx * c - ry * s + ofs.x;
-                            wy = ent.pivot_goldsrc.y + rx * s + ry * c + ofs.y;
-                        }
-                        mn_x = std::min(mn_x, wx); mx_x = std::max(mx_x, wx);
-                        mn_y = std::min(mn_y, wy); mx_y = std::max(mx_y, wy);
-                        mn_z = std::min(mn_z, wz); mx_z = std::max(mx_z, wz);
-                    }
-                }
-            }
-            out_mins = {mn_x, mn_y, mn_z};
-            out_maxs = {mx_x, mx_y, mx_z};
-        }
-    }
-}
-
-Vec3 WorldSimulation::entity_center_yup(const BrushEntity& ent) const noexcept {
-    const Vec3 ofs = current_offset_goldsrc(ent);
-    const Vec3 center_g{
-        (ent.base_mins_goldsrc.x + ent.base_maxs_goldsrc.x) * 0.5f + ofs.x,
-        (ent.base_mins_goldsrc.y + ent.base_maxs_goldsrc.y) * 0.5f + ofs.y,
-        (ent.base_mins_goldsrc.z + ent.base_maxs_goldsrc.z) * 0.5f + ofs.z
-    };
-    return physics::BspCollisionWorld::goldsrc_to_yup(center_g);
-}
-
 void WorldSimulation::queue_changelevel(BrushEntity& ent) {
     if (ent.fired_once || ent.target.empty()) return;
     ent.fired_once = true;
@@ -736,10 +632,14 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
         return;
     }
 
+    if (ent.kind == BrushEntityKind::TrackChange) {
+        activate_trackchange(ent);
+        return;
+    }
+
     if (ent.kind == BrushEntityKind::Door ||
         ent.kind == BrushEntityKind::DoorRotating ||
-        ent.kind == BrushEntityKind::Platform ||
-        ent.kind == BrushEntityKind::TrackChange) {
+        ent.kind == BrushEntityKind::Platform) {
         if (ent.state == MoverState::Closed || ent.state == MoverState::Closing) {
             if (ent.start_open && !ent.toggle_door && ent.wait_seconds < 0.0f && ent.state == MoverState::Closed) {
                 return; // wait=-1 START_OPEN door stays closed once shut
@@ -748,13 +648,11 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
             if (!ent.sound_open.empty()) {
                 sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.85f, 1.0f, true});
             }
-            if (ent.kind != BrushEntityKind::TrackChange) {
-                if (!ent.target.empty()) {
-                    fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
-                }
-                if (!ent.killtarget.empty()) {
-                    kill_target(ent.killtarget);
-                }
+            if (!ent.target.empty()) {
+                fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
+            }
+            if (!ent.killtarget.empty()) {
+                kill_target(ent.killtarget);
             }
         } else if (ent.state == MoverState::Open) {
             if (ent.toggle_door || ent.start_open_waiting ||
@@ -768,7 +666,7 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
                 if (!ent.sound_close.empty()) {
                     sound_events_.push_back({ent.sound_close, entity_center_yup(ent), 0.8f, 0.92f, true});
                 }
-                if (ent.start_open && ent.kind != BrushEntityKind::TrackChange) {
+                if (ent.start_open) {
                     if (!ent.target.empty()) {
                         fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
                     }
@@ -784,13 +682,7 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
     }
 
     if (ent.kind == BrushEntityKind::Train || ent.kind == BrushEntityKind::TrackTrain) {
-        if (ent.next_node >= 0) {
-            ent.moving = true;
-            ent.wait_timer = 0.0f;
-            if (ent.cur_speed <= 0.0f) {
-                ent.cur_speed = (ent.start_speed > 0.0f) ? ent.start_speed : ent.speed;
-            }
-        }
+        activate_train(ent, trigger_state);
     }
 }
 
@@ -1098,115 +990,6 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
             }
         }
     }
-}
-
-void WorldSimulation::emit_dirty_slice(const BrushEntity& ent) {
-    if (ent.base_vertices.empty()) return;
-
-    DirtyVertexSlice slice{};
-    slice.first_vertex = ent.first_vertex;
-    slice.vertices = ent.base_vertices;
-
-    if (has_axis_rotation(ent)) {
-        const f32 rad = mover_rotation_deg(ent, ent.progress) * math::kPi / 180.0f;
-        const f32 c = std::cos(rad);
-        const f32 s = std::sin(rad);
-        const Vec3 pivot_y = physics::BspCollisionWorld::goldsrc_to_yup(ent.pivot_goldsrc);
-        const Vec3 ofs_y = physics::BspCollisionWorld::goldsrc_to_yup(current_offset_goldsrc(ent));
-        const bool rot_x = std::abs(ent.rot_axis.x) > 0.5f;
-        const bool rot_y = std::abs(ent.rot_axis.y) > 0.5f;
-        for (auto& v : slice.vertices) {
-            const f32 rx = v.pos[0] - pivot_y.x;
-            const f32 ry = v.pos[1] - pivot_y.y;
-            const f32 rz = v.pos[2] - pivot_y.z;
-            const f32 nx = v.normal[0];
-            const f32 ny = v.normal[1];
-            const f32 nz = v.normal[2];
-            if (rot_x) {
-                v.pos[1] = pivot_y.y + ry * c - rz * s;
-                v.pos[2] = pivot_y.z + ry * s + rz * c;
-                v.normal[1] = ny * c - nz * s;
-                v.normal[2] = ny * s + nz * c;
-            } else if (rot_y) {
-                v.pos[0] = pivot_y.x + rx * c + ry * s;
-                v.pos[1] = pivot_y.y - rx * s + ry * c;
-                v.normal[0] = nx * c + ny * s;
-                v.normal[1] = -nx * s + ny * c;
-            } else {
-                // GoldSrc Z-axis yaw rotation corresponds to Y-axis rotation in Vulkan Y-up
-                v.pos[0] = pivot_y.x + rx * c + rz * s;
-                v.pos[2] = pivot_y.z - rx * s + rz * c;
-                v.normal[0] = nx * c + nz * s;
-                v.normal[2] = -nx * s + nz * c;
-            }
-            v.pos[0] += ofs_y.x;
-            v.pos[1] += ofs_y.y;
-            v.pos[2] += ofs_y.z;
-        }
-    } else if (ent.kind == BrushEntityKind::Tank &&
-               (std::abs(ent.cur_yaw_radians) > 1e-4f || std::abs(ent.tank_pitch_radians) > 1e-4f)) {
-        const f32 cy = std::cos(ent.cur_yaw_radians);
-        const f32 sy = std::sin(ent.cur_yaw_radians);
-        const f32 cp = std::cos(ent.tank_pitch_radians);
-        const f32 sp = std::sin(ent.tank_pitch_radians);
-        const Vec3 pivot_y = physics::BspCollisionWorld::goldsrc_to_yup(ent.pivot_goldsrc);
-        for (auto& v : slice.vertices) {
-            // Pitch in local GoldSrc XY->Z, then yaw around Y-up
-            const f32 rx = v.pos[0] - pivot_y.x;
-            const f32 ry = v.pos[1] - pivot_y.y;
-            const f32 rz = v.pos[2] - pivot_y.z;
-            const f32 px = rx * cp - ry * sp;
-            const f32 py = rx * sp + ry * cp;
-            v.pos[0] = pivot_y.x + px * cy + rz * sy;
-            v.pos[1] = pivot_y.y + py;
-            v.pos[2] = pivot_y.z - px * sy + rz * cy;
-            const f32 nx = v.normal[0] * cp - v.normal[1] * sp;
-            const f32 ny = v.normal[0] * sp + v.normal[1] * cp;
-            const f32 nz = v.normal[2];
-            v.normal[0] = nx * cy + nz * sy;
-            v.normal[1] = ny;
-            v.normal[2] = -nx * sy + nz * cy;
-        }
-    } else if ((ent.kind == BrushEntityKind::TrackTrain || ent.kind == BrushEntityKind::Vehicle) &&
-               ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) {
-        const f32 c = std::cos(ent.cur_yaw_radians);
-        const f32 s = std::sin(ent.cur_yaw_radians);
-        const Vec3 pivot_y = physics::BspCollisionWorld::goldsrc_to_yup(ent.ref_point);
-        const Vec3 ofs_y = physics::BspCollisionWorld::goldsrc_to_yup(current_offset_goldsrc(ent));
-        for (auto& v : slice.vertices) {
-            const f32 rx = v.pos[0] - pivot_y.x;
-            const f32 rz = v.pos[2] - pivot_y.z;
-            v.pos[0] = pivot_y.x + rx * c + rz * s + ofs_y.x;
-            v.pos[1] = v.pos[1] + ofs_y.y;
-            v.pos[2] = pivot_y.z - rx * s + rz * c + ofs_y.z;
-            const f32 nx = v.normal[0];
-            const f32 nz = v.normal[2];
-            v.normal[0] = nx * c + nz * s;
-            v.normal[2] = -nx * s + nz * c;
-        }
-    } else {
-        const Vec3 ofs_y = physics::BspCollisionWorld::goldsrc_to_yup(current_offset_goldsrc(ent));
-        for (auto& v : slice.vertices) {
-            v.pos[0] += ofs_y.x;
-            v.pos[1] += ofs_y.y;
-            v.pos[2] += ofs_y.z;
-        }
-    }
-
-    dirty_slices_.push_back(std::move(slice));
-}
-
-void WorldSimulation::emit_collapsed_slice(const BrushEntity& ent) {
-    if (ent.base_vertices.empty()) return;
-    DirtyVertexSlice slice{};
-    slice.first_vertex = ent.first_vertex;
-    slice.vertices = ent.base_vertices;
-    for (auto& v : slice.vertices) {
-        v.pos[0] = 0.0f;
-        v.pos[1] = -99999.0f;
-        v.pos[2] = 0.0f;
-    }
-    dirty_slices_.push_back(std::move(slice));
 }
 
 bool WorldSimulation::damage_entity(i32 entity_id, f32 damage) {

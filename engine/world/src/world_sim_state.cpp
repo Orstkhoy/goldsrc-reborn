@@ -28,33 +28,30 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
             ent.pivot_goldsrc.y + ofs.y,
             ent.pivot_goldsrc.z + ofs.z
         };
+        const bool yaw_child = is_yaw_parented_child(ent);
         const Vec3 hull_pivot = (ent.kind == BrushEntityKind::TrackTrain || ent.kind == BrushEntityKind::Vehicle)
             ? Vec3{
                   ent.ref_point.x - ent.pivot_goldsrc.x,
                   ent.ref_point.y - ent.pivot_goldsrc.y,
                   ent.ref_point.z - ent.pivot_goldsrc.z
               }
-            : Vec3{0.0f, 0.0f, 0.0f};
+            : (yaw_child
+                ? Vec3{
+                      ent.parent_pivot_goldsrc.x - ent.pivot_goldsrc.x,
+                      ent.parent_pivot_goldsrc.y - ent.pivot_goldsrc.y,
+                      ent.parent_pivot_goldsrc.z - ent.pivot_goldsrc.z
+                  }
+                : Vec3{0.0f, 0.0f, 0.0f});
         Vec3 box_mins{ent.base_mins_goldsrc.x + ofs.x, ent.base_mins_goldsrc.y + ofs.y, ent.base_mins_goldsrc.z + ofs.z};
         Vec3 box_maxs{ent.base_maxs_goldsrc.x + ofs.x, ent.base_maxs_goldsrc.y + ofs.y, ent.base_maxs_goldsrc.z + ofs.z};
         f32 box_yaw = 0.0f;
-        if ((ent.kind == BrushEntityKind::TrackTrain || ent.kind == BrushEntityKind::Vehicle) && ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) {
+        if ((ent.kind == BrushEntityKind::TrackTrain || ent.kind == BrushEntityKind::Vehicle) &&
+            ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) {
             box_yaw = ent.cur_yaw_radians;
-            const f32 c = std::cos(box_yaw);
-            const f32 s = std::sin(box_yaw);
-            const f32 xs[2] = {ent.base_mins_goldsrc.x - ent.ref_point.x, ent.base_maxs_goldsrc.x - ent.ref_point.x};
-            const f32 ys[2] = {ent.base_mins_goldsrc.y - ent.ref_point.y, ent.base_maxs_goldsrc.y - ent.ref_point.y};
-            f32 mn_x = 1e9f, mn_y = 1e9f, mx_x = -1e9f, mx_y = -1e9f;
-            for (f32 rx : xs) {
-                for (f32 ry : ys) {
-                    const f32 wx = ent.ref_point.x + rx * c - ry * s + ofs.x;
-                    const f32 wy = ent.ref_point.y + rx * s + ry * c + ofs.y;
-                    mn_x = std::min(mn_x, wx); mx_x = std::max(mx_x, wx);
-                    mn_y = std::min(mn_y, wy); mx_y = std::max(mx_y, wy);
-                }
-            }
-            box_mins.x = mn_x; box_maxs.x = mx_x;
-            box_mins.y = mn_y; box_maxs.y = mx_y;
+            rotate_aabb_xy(ent.base_mins_goldsrc, ent.base_maxs_goldsrc, ent.ref_point, box_yaw, ofs, box_mins, box_maxs);
+        } else if (yaw_child) {
+            box_yaw = ent.cur_yaw_radians;
+            rotate_aabb_xy(ent.base_mins_goldsrc, ent.base_maxs_goldsrc, ent.parent_pivot_goldsrc, box_yaw, ofs, box_mins, box_maxs);
         } else if (has_axis_rotation(ent) && std::abs(ent.rot_axis.z) > 0.5f) {
             const f32 rot_yaw = mover_rotation_deg(ent, ent.progress) * math::kPi / 180.0f;
             if (std::abs(rot_yaw) > 1e-4f) {

@@ -788,12 +788,28 @@ void WorldSimulation::load_from_world(
                 bc.y >= mover.base_mins_goldsrc.y - 24.0f && bc.y <= mover.base_maxs_goldsrc.y + 24.0f &&
                 bc.z >= mover.base_mins_goldsrc.z - 24.0f && bc.z <= mover.base_maxs_goldsrc.z + 112.0f) {
                 child.parent_mover_id = mover.id;
-                if (mover.kind == BrushEntityKind::TrackTrain &&
-                    (std::abs(mover.offset_g.x) > 1e-4f || std::abs(mover.offset_g.y) > 1e-4f || std::abs(mover.offset_g.z) > 1e-4f)) {
-                    child.offset_g.x += mover.offset_g.x;
-                    child.offset_g.y += mover.offset_g.y;
-                    child.offset_g.z += mover.offset_g.z;
-                    emit_dirty_slice(child);
+                if (mover.kind == BrushEntityKind::TrackTrain) {
+                    child.parent_pivot_goldsrc = mover.ref_point;
+                    child.parent_yaw_follow = mover.yaw_follow;
+                    const bool has_ofs =
+                        std::abs(mover.offset_g.x) > 1e-4f ||
+                        std::abs(mover.offset_g.y) > 1e-4f ||
+                        std::abs(mover.offset_g.z) > 1e-4f;
+                    const bool has_yaw =
+                        mover.yaw_follow &&
+                        child.kind != BrushEntityKind::DoorRotating &&
+                        std::abs(mover.cur_yaw_radians) > 1e-4f;
+                    if (has_ofs) {
+                        child.offset_g.x += mover.offset_g.x;
+                        child.offset_g.y += mover.offset_g.y;
+                        child.offset_g.z += mover.offset_g.z;
+                    }
+                    if (has_yaw) {
+                        child.cur_yaw_radians = mover.cur_yaw_radians;
+                    }
+                    if (has_ofs || has_yaw) {
+                        emit_dirty_slice(child);
+                    }
                 }
                 break;
             }
@@ -1118,6 +1134,7 @@ bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, V
             if (!tram) tram = &ent;
         }
         if (tram) {
+            const Vec3 old_tram_offset = tram->offset_g;
             const Vec3 desired_pos{
                 lm.x + req.tram_offset_goldsrc.x,
                 lm.y + req.tram_offset_goldsrc.y,
@@ -1128,6 +1145,7 @@ bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, V
                 desired_pos.y - tram->ref_point.y,
                 desired_pos.z - tram->ref_point.z
             };
+            const Vec3 tram_delta = math::sub(tram->offset_g, old_tram_offset);
             tram->cur_yaw_radians = req.tram_yaw;
             tram->cur_speed = (std::isfinite(req.tram_speed) && req.tram_speed > 0.0f) ? req.tram_speed : 0.0f;
             tram->moving = (tram->cur_speed > 0.0f);
@@ -1185,13 +1203,18 @@ bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, V
                 tram->next_node = best_idx;
             }
             emit_dirty_slice(*tram);
-            // Carry all parented tram doors, buttons, and wall toggles across the landmark with the tram (#38)
+            // Carry all parented tram doors, buttons, and wall toggles across the landmark by the delta from
+            // the tram's initial spawn offset (children already received initial offset_g during load_from_world).
             for (auto& child : entities_) {
                 if (child.parent_mover_id == tram->id) {
-                    child.offset_g.x += tram->offset_g.x;
-                    child.offset_g.y += tram->offset_g.y;
-                    child.offset_g.z += tram->offset_g.z;
-                    child.cur_yaw_radians = tram->cur_yaw_radians;
+                    child.offset_g.x += tram_delta.x;
+                    child.offset_g.y += tram_delta.y;
+                    child.offset_g.z += tram_delta.z;
+                    child.parent_pivot_goldsrc = tram->ref_point;
+                    child.parent_yaw_follow = tram->yaw_follow;
+                    if (child.kind != BrushEntityKind::DoorRotating) {
+                        child.cur_yaw_radians = tram->cur_yaw_radians;
+                    }
                     emit_dirty_slice(child);
                 }
             }

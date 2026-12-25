@@ -769,7 +769,11 @@ private:
         f32 frame_yaw_delta = 0.0f;
         Vec3 frame_angle_delta_deg{};
         Vec3 frame_delta{};
-        i32 parent_mover_id = -1; // Elevator/platform carrying an interior func_button
+        i32 parent_mover_id = -1; // Elevator/platform/tram carrying an interior func_button or cabin door
+        Vec3 parent_pivot_goldsrc{};
+        bool parent_yaw_follow = false;
+        bool is_track_autochange = false;
+        bool trackchange_carrying_train = false;
 
         // Mounted Turret (`CFuncTank`: func_tank / func_tankmortar / func_tanklaser / func_tankrocket)
         TankWeaponKind tank_kind = TankWeaponKind::Bullet;
@@ -798,7 +802,15 @@ private:
     void emit_dirty_slice(const BrushEntity& ent);
     [[nodiscard]] f32 mover_rotation_deg(const BrushEntity& ent, f32 progress) const noexcept;
     [[nodiscard]] bool has_axis_rotation(const BrushEntity& ent) const noexcept;
+    [[nodiscard]] bool is_yaw_parented_child(const BrushEntity& ent) const noexcept;
     void step_mover_state(BrushEntity& ent, f32 dt);
+    void step_train(BrushEntity& ent, f32 dt);
+    void sync_parented_children();
+    [[nodiscard]] bool train_on_trackchange(const BrushEntity& tc, const BrushEntity& train) const noexcept;
+    void activate_trackchange(BrushEntity& ent);
+    void activate_train(BrushEntity& ent, int trigger_state);
+    void step_trackchange_carry(BrushEntity& ent);
+    void finish_trackchange(BrushEntity& ent, bool finished_open);
     [[nodiscard]] bool door_holds_hull(
         const BrushEntity& door, f32 progress, Vec3 origin_goldsrc, u32 hull_index,
         const physics::BspCollisionWorld& collision
