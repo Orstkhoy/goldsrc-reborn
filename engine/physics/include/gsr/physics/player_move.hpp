@@ -129,6 +129,7 @@ public:
         fall_velocity_ = 0.0f;
         prev_jump_ = false;
         base_velocity_ = {0.0f, 0.0f, 0.0f};
+        ride(0, {});
         gravity_scale_ = 1.0f;
         friction_scale_ = 1.0f;
     }
@@ -138,7 +139,14 @@ public:
         }
     }
     [[nodiscard]] Vec3 base_velocity_goldsrc() const noexcept { return base_velocity_; }
-    void clear_base_velocity() noexcept { base_velocity_ = {0.0f, 0.0f, 0.0f}; }
+
+    // The brush that carries the player, 0 without one. The engine moves them along with it while they stand on it, and
+    // also in the air until they land or leave it. So a jump in a driving tram is the same as a jump on solid ground.
+    [[nodiscard]] i32 ride_entity() const noexcept { return ride_entity_; }
+    void ride(i32 entity_id, Vec3 velocity_goldsrc) noexcept;
+    // The player is not above the brush any more. After a jump, they take its speed along.
+    void leave_ride() noexcept;
+
     void set_gravity_scale(f32 scale) noexcept {
         gravity_scale_ = (std::isfinite(scale) && scale >= 0.05f && scale <= 4.0f) ? scale : 1.0f;
     }
@@ -188,6 +196,7 @@ private:
     void step_water_move(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept;
     void step_duck(const BspCollisionWorld& world, const MoveCommand& cmd) noexcept;
     void check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept;
+    [[nodiscard]] Vec3 take_base_velocity() noexcept;
     void apply_friction(f32 dt) noexcept;
     void accelerate(Vec3 wish_dir, f32 wish_speed, f32 accel, f32 dt) noexcept;
     void air_accelerate(Vec3 wish_dir, f32 wish_speed, f32 accel, f32 dt) noexcept;
@@ -217,6 +226,9 @@ private:
     bool pending_jump_ = false;
     Vec3 velocity_{0.0f, 0.0f, 0.0f};
     Vec3 base_velocity_{0.0f, 0.0f, 0.0f};
+    i32 ride_entity_ = 0;
+    Vec3 ride_velocity_{0.0f, 0.0f, 0.0f};
+    bool jumped_on_ride_ = false;
     f32 gravity_scale_ = 1.0f;
     f32 friction_scale_ = 1.0f;
     f32 eye_height_ = 28.0f;

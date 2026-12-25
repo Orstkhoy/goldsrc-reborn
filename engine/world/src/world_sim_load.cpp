@@ -1192,56 +1192,8 @@ bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, V
             tram->moving = (tram->cur_speed > 0.0f);
             tram->wait_timer = 0.0f;
 
-            const f32 travel_yaw = req.tram_yaw - math::kPi;
-            const f32 fx = std::cos(travel_yaw);
-            const f32 fy = std::sin(travel_yaw);
-            i32 best_idx = -1;
-            f32 best_score = 1e18f;
-            for (i32 i = 0; i < static_cast<i32>(path_nodes_.size()); ++i) {
-                const auto& pn = path_nodes_[static_cast<std::size_t>(i)];
-                if (!pn.is_path_track) continue;
-                const f32 dx = pn.origin.x - desired_pos.x;
-                const f32 dy = pn.origin.y - desired_pos.y;
-                const f32 dz = (pn.origin.z + tram->height_offset) - desired_pos.z;
-                const f32 dist2 = dx * dx + dy * dy + dz * dz;
-                const f32 fwd = dx * fx + dy * fy;
-                const f32 score = (fwd > 8.0f) ? dist2 : (dist2 + 1e9f);
-                if (score < best_score) {
-                    best_score = score;
-                    best_idx = i;
-                }
-            }
-            // Walk the tram's own authored path_track chain first so unrelated tracks never hijack c0a0e arrival triggers (#38)
-            if (tram->next_node >= 0 && static_cast<std::size_t>(tram->next_node) < path_nodes_.size()) {
-                i32 chain_best = -1;
-                f32 chain_best_score = 1e18f;
-                i32 cur = tram->next_node;
-                for (int hop = 0; hop < 64 && cur >= 0 && static_cast<std::size_t>(cur) < path_nodes_.size(); ++hop) {
-                    const auto& pn = path_nodes_[static_cast<std::size_t>(cur)];
-                    const f32 dx = pn.origin.x - desired_pos.x;
-                    const f32 dy = pn.origin.y - desired_pos.y;
-                    const f32 dz = (pn.origin.z + tram->height_offset) - desired_pos.z;
-                    const f32 dist2 = dx * dx + dy * dy + dz * dz;
-                    const f32 fwd = dx * fx + dy * fy;
-                    const f32 score = (fwd > 4.0f) ? dist2 : (dist2 + 1e9f);
-                    if (score < chain_best_score) {
-                        chain_best_score = score;
-                        chain_best = cur;
-                    }
-                    if (pn.target.empty()) break;
-                    i32 nxt = -1;
-                    for (i32 k = 0; k < static_cast<i32>(path_nodes_.size()); ++k) {
-                        if (path_nodes_[static_cast<std::size_t>(k)].targetname == pn.target) { nxt = k; break; }
-                    }
-                    if (nxt < 0 || nxt == cur) break;
-                    cur = nxt;
-                }
-                if (chain_best >= 0 && chain_best_score < 1e9f) {
-                    best_idx = chain_best;
-                }
-            }
-            if (best_idx >= 0) {
-                tram->next_node = best_idx;
+            if (const i32 track = next_track_after_level_change(*tram); track >= 0) {
+                tram->next_node = track;
             }
             emit_dirty_slice(*tram);
             // Carry all parented tram doors, buttons, and wall toggles across the landmark by the delta from

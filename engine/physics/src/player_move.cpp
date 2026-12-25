@@ -63,6 +63,7 @@ void PlayerMove::spawn_at_yup(Vec3 eye_pos_yup, f32 /*yaw_rad*/) noexcept {
     stamina_timer_ = 0.0f;
     fuser2_ms_ = 0.0f;
     fall_velocity_ = 0.0f;
+    ride(0, {});
     gravity_scale_ = 1.0f;
     friction_scale_ = 1.0f;
     last_events_ = {};
@@ -73,6 +74,7 @@ void PlayerMove::teleport_to_yup(Vec3 eye_pos_yup) noexcept {
     origin_ = {eye_g.x, eye_g.y, eye_g.z - eye_height_};
     prev_origin_ = origin_;
     prev_eye_height_ = eye_height_;
+    ride(0, {});
     step_accum_ = 0.0f;
     pending_jump_ = false;
     velocity_ = {0.0f, 0.0f, 0.0f};
@@ -575,10 +577,35 @@ void PlayerMove::step_water_move(const BspCollisionWorld& world, const MoveComma
     }
 }
 
+void PlayerMove::ride(i32 entity_id, Vec3 velocity_goldsrc) noexcept {
+    ride_entity_ = std::max(0, entity_id);
+    ride_velocity_ = velocity_goldsrc;
+    if (on_ground_ || ride_entity_ == 0) jumped_on_ride_ = false;
+}
+
+void PlayerMove::leave_ride() noexcept {
+    if (jumped_on_ride_ && std::isfinite(math::length(ride_velocity_))) {
+        velocity_.x += ride_velocity_.x;
+        velocity_.y += ride_velocity_.y;
+        velocity_.z += std::max(0.0f, ride_velocity_.z);
+    }
+    ride(0, {});
+}
+
+// A jump turns the base velocity into the player's own. The rest of the tick must not add it a second time, and take it
+// away again after a wall has stopped the player.
+Vec3 PlayerMove::take_base_velocity() noexcept {
+    const Vec3 v{base_velocity_.x, base_velocity_.y, std::max(0.0f, base_velocity_.z)};
+    base_velocity_ = {0.0f, 0.0f, 0.0f};
+    return v;
+}
+
 void PlayerMove::check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept {
     if (!cmd.jump || !on_ground_) return;
     if (prev_jump_ && !params_.auto_bhop) return;
 
+    jumped_on_ride_ = true;
+    const Vec3 base = take_base_velocity();
     const bool can_longjump = !params_.cs_movement && has_longjump_ && on_ground_ &&
                               (crouching_ || in_duck_) && longjump_cooldown_ <= 0.0f &&
                               (cmd.forward > 0.1f || horizontal_speed_ups() >= 50.0f);
@@ -586,9 +613,9 @@ void PlayerMove::check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept {
         const f32 flen = std::sqrt(fwd_g.x * fwd_g.x + fwd_g.y * fwd_g.y);
         const f32 fx = (flen > 1e-4f) ? (fwd_g.x / flen) : 0.0f;
         const f32 fy = (flen > 1e-4f) ? (fwd_g.y / flen) : 1.0f;
-        velocity_.x = fx * 560.0f + base_velocity_.x;
-        velocity_.y = fy * 560.0f + base_velocity_.y;
-        velocity_.z = 299.33f + std::max(0.0f, base_velocity_.z);
+        velocity_.x = fx * 560.0f + base.x;
+        velocity_.y = fy * 560.0f + base.y;
+        velocity_.z = 299.33f + base.z;
         on_ground_ = false;
         longjump_cooldown_ = 1.0f;
         last_events_.long_jumped = true;
@@ -608,9 +635,9 @@ void PlayerMove::check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept {
         fuser2_ms_ = kFuser2MaxMs;
     }
 
-    velocity_.x += base_velocity_.x;
-    velocity_.y += base_velocity_.y;
-    velocity_.z = jump_vel + std::max(0.0f, base_velocity_.z);
+    velocity_.x += base.x;
+    velocity_.y += base.y;
+    velocity_.z = jump_vel + base.z;
     on_ground_ = false;
     last_events_.jumped = true;
 }
