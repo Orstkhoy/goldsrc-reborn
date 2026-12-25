@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 
 namespace gsr::qa {
 
@@ -38,7 +39,7 @@ public:
         if (carry_ups < kMinRideSpeed) return off();
         if (t.jumped) {
             off();
-            if (!t.held && length(t.velocity_before) + carry_ups < kMaxJumpSpeed) worst_ = std::max(worst_, lost_in_jump(t, carry_ups));
+            if (!t.held && length(t.velocity_before) + carry_ups < kMaxJumpSpeed) jump_loss_ = std::max(jump_loss_, lost_in_jump(t, carry_ups));
             return;
         }
         const Vec3 slip{
@@ -61,15 +62,14 @@ public:
             sum.y += slips_[i].y;
             time += times_[i];
         }
-        worst_ = std::max(worst_, length(sum) / time);
+        slide_ = std::max(slide_, length(sum) / time);
     }
 
-    // The highest unexplained speed since the last call, in units per second.
-    [[nodiscard]] f32 take_worst() noexcept {
-        const f32 w = worst_;
-        worst_ = 0.0f;
-        return w;
-    }
+    // The fastest slide since the last call, in units per second.
+    [[nodiscard]] f32 take_slide() noexcept { return std::exchange(slide_, 0.0f); }
+
+    // The most speed a jump has lost since the last call, in units per second.
+    [[nodiscard]] f32 take_jump_loss() noexcept { return std::exchange(jump_loss_, 0.0f); }
 
 private:
     static constexpr u32 kWindow = 25u; // a quarter of a second at 100 ticks
@@ -88,7 +88,8 @@ private:
     std::array<f32, kWindow> times_{};
     u32 next_ = 0u;
     u32 filled_ = 0u;
-    f32 worst_ = 0.0f;
+    f32 slide_ = 0.0f;
+    f32 jump_loss_ = 0.0f;
 };
 
 } // namespace gsr::qa

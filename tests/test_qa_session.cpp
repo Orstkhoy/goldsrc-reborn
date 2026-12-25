@@ -66,12 +66,23 @@ gsr::qa::RideWatch::Tick ride_tick() {
     return t;
 }
 
-float ride(const gsr::qa::RideWatch::Tick& tick, int ticks = 50) {
+float ride(const gsr::qa::RideWatch::Tick& tick) {
     gsr::qa::RideWatch watch;
-    for (int i = 0; i < ticks; ++i) watch.add(tick);
-    const float worst = watch.take_worst();
-    expect(watch.take_worst() == 0.0f, "each slide is reported once");
-    return worst;
+    for (int i = 0; i < 50; ++i) watch.add(tick);
+    const float slide = watch.take_slide();
+    expect(watch.take_slide() == 0.0f, "each slide is reported once");
+    expect(watch.take_jump_loss() == 0.0f, "standing is not a jump");
+    return slide;
+}
+
+float jump_off(const gsr::qa::RideWatch::Tick& tick) {
+    gsr::qa::RideWatch watch;
+    for (int i = 0; i < 50; ++i) watch.add(ride_tick());
+    watch.add(tick);
+    const float lost = watch.take_jump_loss();
+    expect(watch.take_jump_loss() == 0.0f, "each jump is reported once");
+    expect(watch.take_slide() < 0.1f, "a jump is not a slide");
+    return lost;
 }
 
 void test_ride_watch() {
@@ -109,10 +120,10 @@ void test_ride_watch() {
         jump.on_ground = false;
         jump.velocity_before = {50.0f, 0.0f, 0.0f};
         jump.velocity_after = {250.0f, 0.0f, 268.0f};
-        expect(ride(jump, 1) < 0.1f, "a jump that keeps the speed of the platform is fine");
+        expect(jump_off(jump) < 0.1f, "a jump that keeps the speed of the platform is fine");
         jump.velocity_after = {50.0f, 0.0f, 268.0f};
         jump.held = true;
-        expect(ride(jump, 1) == 0.0f, "a jump against a wall may lose speed");
+        expect(jump_off(jump) == 0.0f, "a jump against a wall may lose speed");
     }
     {
         Watch watch;
@@ -120,13 +131,13 @@ void test_ride_watch() {
         bump.to = {8.0f, 0.0f, 0.0f};
         watch.add(bump);
         for (int i = 0; i < 24; ++i) watch.add(ride_tick());
-        expect(watch.take_worst() < 30.0f, "one bump is not a steady slide");
+        expect(watch.take_slide() < 30.0f, "one bump is not a steady slide");
         watch.off();
         for (int i = 0; i < 10; ++i) {
             for (int k = 0; k < 20; ++k) watch.add(bump);
             watch.off();
         }
-        expect(watch.take_worst() == 0.0f, "leaving the platform starts the measurement again");
+        expect(watch.take_slide() == 0.0f, "leaving the platform starts the measurement again");
     }
     {
         auto broken = ride_tick();
@@ -149,7 +160,7 @@ void test_ride_watch() {
         jump.on_ground = false;
         jump.velocity_before = {50.0f, 30.0f, 0.0f};
         jump.velocity_after = {50.0f, 30.0f, 268.0f};
-        const float lost = ride(jump, 1);
+        const float lost = jump_off(jump);
         expect(lost > 195.0f && lost < 205.0f, "a jump that loses the speed of the platform is noticed at once");
     }
 }
@@ -243,7 +254,7 @@ int main() {
         }
         expect(s.origin_g[0] == x && s.origin_g[1] == y && s.ray_depth_q16[17][32] == depth, "replay without view is exact");
         expect(s.interaction_count == 0u && s.items_taken_count == 0u, "nothing to interact with in the test chamber");
-        expect(s.platform_drift_speed_ups == 0.0f && (s.locomotion_flags & GSR_QA_LOCO_ON_MOVING_PLATFORM) == 0u,
+        expect(s.platform_drift_speed_ups == 0.0f && s.platform_jump_loss_ups == 0.0f && (s.locomotion_flags & GSR_QA_LOCO_ON_MOVING_PLATFORM) == 0u,
                "solid ground is not a moving platform");
     }
 

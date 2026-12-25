@@ -258,7 +258,8 @@ void QaSession::observe(GsrQaShmSlot& slot) {
     slot.level_transition_count = level_transitions_;
     slot.all_solid_ticks = all_solid_ticks_;
     slot.nan_or_inf_events = nan_events_;
-    slot.platform_drift_speed_ups = ride_.take_worst();
+    slot.platform_drift_speed_ups = ride_.take_slide();
+    slot.platform_jump_loss_ups = ride_.take_jump_loss();
     slot.interaction_count = interactions_;
     slot.items_taken_count = items_taken_;
     slot.hud_scope_quads_drawn = 1u; // nothing is rendered, so render checks must stay quiet

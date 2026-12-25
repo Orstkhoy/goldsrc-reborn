@@ -131,7 +131,8 @@ typedef struct GsrQaShmSlot {
     uint32_t map_crc32;
     uint32_t interaction_count; /* different doors, buttons, breakables and triggers used by the player */
     uint32_t items_taken_count;
-    uint32_t reserved_oracle[8];
+    float    platform_jump_loss_ups; /* speed of a moving platform that a jumping player lost at take-off */
+    uint32_t reserved_oracle[7];
 
     /* 5. Cache-Aligned Sensory Tensors: offsets [320 .. 67135] (66,816 bytes) */
     uint16_t ray_depth_q16[GSR_QA_RAY_H][GSR_QA_RAY_W];       /* [320 .. 4927]  (4,608 B) */
