@@ -18,6 +18,7 @@ struct Thing {
     Vec3 mins; // Lowest corner in the map file
     Vec3 at;   // Lowest corner in this test
     std::string classname = "func_pushable";
+    std::string keys{};
 
     [[nodiscard]] Vec3 origin() const { return math::sub(at, mins); }
 };
@@ -34,7 +35,7 @@ struct Chamber {
                            text(kSpot) + "\"\n\"angle\" \"90\"\n}\n"; // The player looks along +Y
         for (const auto& t : things) {
             ents += "{\n\"classname\" \"" + t.classname + "\"\n\"model\" \"*" + std::to_string(t.model) + "\"\n\"origin\" \"" +
-                    text(t.origin()) + "\"\n}\n";
+                    text(t.origin()) + "\"\n" + t.keys + "}\n";
         }
         ents.push_back('\0');
         auto bsp = formats::generate_testchamber_bsp30();
@@ -124,6 +125,27 @@ void test_fall() {
     expect(top > 47.9f && top < 50.0f, "crates: a crate lands on another crate");
 }
 
+void test_float() {
+    // Water from the floor up to 44 units, 240 x 360 wide.
+    const Thing water{4u, {-460.0f, -180.0f, 0.0f}, {60.0f, -480.0f, 0.0f}, "func_water", "\"skin\" \"-3\"\n"};
+    const auto bottom_after = [&](const std::string& keys, f32 start_z) {
+        Thing t = crate({150.0f, -330.0f, start_z});
+        t.keys = keys;
+        Chamber c({water, t});
+        c.run(400);
+        const f32 z = start_z + c.moved(t).z;
+        c.run(100);
+        expect(std::abs(start_z + c.moved(t).z - z) < 0.01f, "crates: a crate comes to rest in water");
+        return z;
+    };
+    // 48 x 48 units and a buoyancy of 30 lift 34.6 per unit, so 23.1 units are under water.
+    const f32 floats = 44.0f - 800.0f / (30.0f * 48.0f * 48.0f * 0.0005f);
+    expect(std::abs(bottom_after("\"buoyancy\" \"30\"\n", 120.0f) - floats) < 1.7f, "crates: a crate that falls into water floats");
+    expect(std::abs(bottom_after("\"buoyancy\" \"30\"\n", 0.5f) - floats) < 1.7f, "crates: a crate under water comes up");
+    expect(bottom_after("", 120.0f) < 1.7f, "crates: without buoyancy, a crate sinks to the ground");
+    expect(bottom_after("\"buoyancy\" \"10\"\n", 120.0f) < 1.7f, "crates: with too little buoyancy as well");
+}
+
 } // namespace
 
 void run_crate_tests() {
@@ -131,4 +153,5 @@ void run_crate_tests() {
     test_pull();
     test_things_in_the_way();
     test_fall();
+    test_float();
 }

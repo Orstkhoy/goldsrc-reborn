@@ -697,6 +697,7 @@ private:
 
         // Train / TrackTrain / Vehicle / TrackChange / Pushable / ChangeLevel state
         Vec3 offset_g{};
+        f32 float_depth = 1e9f; // How deep a crate sits in water. More than its height = it sinks
         Vec3 ref_point{};
         i32 cur_node = -1;
         i32 next_node = -1;
