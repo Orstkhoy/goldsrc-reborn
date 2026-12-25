@@ -27,12 +27,12 @@
 
 | Mode / Game | Status | Reality Check |
 | --- | --- | --- |
-| **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable (Planned for `v0.12.0`)** | Early intro maps (`c0a0`–`c1a0e`) start authentically empty-handed (`#39`) with controllable trams/turrets, all 14 HL1 weapons, optional Hardware RT lighting, and rich `sentences.txt` VOX audio, while full monster schedules, `.nod` graphs, bosses, and multi-map `.sav` progression target **`v0.12.0`** (`v0.11.4`). |
-| **Half-Life 1 Deathmatch (`crossfire`, `subtransit`, `rapidcore`, etc.)** | 🟢 **Mostly Playable** | Complete **14-weapon HL1 arsenal** (including Hornet Gun, Laser Tripmine & Snark), retail `pak0.pak` & loose `/valve/` installs, optional **Hardware Ray Tracing + DLSS-RR / FSR + `.zip` HD Texture Packs**, controllable `func_tracktrain` trams & `func_tank*` turrets/mortars, `room_type` DSP reverb & MP3 music, 7-hitgroup Studio OBB hitboxes, `impulse 201` (`T`) sprays, **Rust AI Debug Studio** (`F4`) + Live PiP Bot Camera, and `crossfire` nuke work (`v0.11.4`). |
-| **Counter-Strike 1.6 (Bots / Surf / Multiplayer)** | 🟢 **Mostly Playable (Alpha)** | Fixed `#99` combat hitboxes/distance falloff/unarmored legs/dropped silencer & `#100` hull-padded/CT-spawn hostage rescue zones, optional **Hardware Ray Tracing + DLSS / FSR + `.zip` HD Texture Packs**, `FireBullets3` wallbangs, 2D `KickBack` recoil, `3.0x` knife backstabs, VGUI2 Buy/Team/Class/Radio menus, 6-tab Options, Nightvision (`N`), Smart Bots, and 100 Hz surf physics work (`v0.11.4`). |
-| **Multiplayer (LAN / Internet / `gsr_relay`)** | 🟢 **Mostly Playable (Alpha)** | Authoritative CS 1.6 round/economy/buy/C4 director & HL1 DM/Co-op (`--host` & `--dedicated`), unified 44-weapon sync, lerped `(0.5*RTT)+cl_interp` multi-hitgroup lag comp (players + bots), zero-account **`GSR-` Room Codes**, Desktop + Android 16 kHz Push-to-Talk voice chat, HTTP FastDL / UDP `.bsp` downloads, `gsr_relay` STUN + `RelayForward` NAT traversal, `mapcycle.txt` + `rtv`/`nominate`, `impulse 201` sprays, and human+bot spectator cycling work (`v0.11.4`). |
-| **Half-Life: Hazard Course (`t0a0`–`t0a0d`)** | 🟢 **Mostly Playable** | Empty-handed start (`#44`), obstacle progress wall lights (`#45`), spinning bridge wheel (`#46`), breakable & `+use`-pullable pushable crates (`#47`, `#63`), firing range targets & gates (`#48`), elevator `trigger_changelevel` (`#49`, `#64`), `env_sound` room reverb, and rich VOX hologram sentences work (`v0.11.4`). |
-| **Custom GoldSrc Mods (`liblist.gam`)** | 🟡 **Experimental** | Full GoldSrc VFS search chain (`_downloads`/`_addon`/`_hd`/mod/`fallback_dir`) + native `.zip` HD texture packs, fallback `config.cfg`/`userconfig.cfg` bind import, BSP/WAD/MDL/SPR/PAK/ADPCM/MP3 assets load; native mod DLL logic varies (`v0.11.4`). |
+| **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable (Planned for `v0.12.0`)** | Early intro maps (`c0a0`–`c1a0e`) start authentically empty-handed (`#39`) with controllable trams/turrets, all 14 HL1 weapons, optional Hardware RT lighting, and rich `sentences.txt` VOX audio, while full monster schedules, `.nod` graphs, bosses, and multi-map `.sav` progression target **`v0.12.0`**. |
+| **Half-Life 1 Deathmatch (`crossfire`, `subtransit`, `rapidcore`, etc.)** | 🟢 **Mostly Playable** | Complete **14-weapon HL1 arsenal** (including Hornet Gun, Laser Tripmine & Snark), retail `pak0.pak` & loose `/valve/` installs, optional **Hardware Ray Tracing + DLSS-RR / FSR + `.zip` HD Texture Packs**, controllable `func_tracktrain` trams & `func_tank*` turrets/mortars, `room_type` DSP reverb & MP3 music, 7-hitgroup Studio OBB hitboxes, `impulse 201` (`T`) sprays, **Rust AI Debug Studio** (`F4`) + Live PiP Bot Camera, and `crossfire` nuke work. |
+| **Counter-Strike 1.6 (Bots / Surf / Multiplayer)** | 🟢 **Mostly Playable (Alpha)** | Fixed `#99` combat hitboxes/distance falloff/unarmored legs/dropped silencer & `#100` hull-padded/CT-spawn hostage rescue zones, optional **Hardware Ray Tracing + DLSS / FSR + `.zip` HD Texture Packs**, `FireBullets3` wallbangs, 2D `KickBack` recoil, `3.0x` knife backstabs, VGUI2 Buy/Team/Class/Radio menus, 6-tab Options, Nightvision (`N`), Smart Bots, and 100 Hz surf physics work. |
+| **Multiplayer (LAN / Internet / `gsr_relay`)** | 🟢 **Mostly Playable (Alpha)** | Authoritative CS 1.6 round/economy/buy/C4 director & HL1 DM/Co-op (`--host` & `--dedicated`), unified 44-weapon sync, lerped `(0.5*RTT)+cl_interp` multi-hitgroup lag comp (players + bots), zero-account **`GSR-` Room Codes**, Desktop + Android 16 kHz Push-to-Talk voice chat, HTTP FastDL / UDP `.bsp` downloads, `gsr_relay` STUN + `RelayForward` NAT traversal, `mapcycle.txt` + `rtv`/`nominate`, `impulse 201` sprays, and human+bot spectator cycling work. |
+| **Half-Life: Hazard Course (`t0a0`–`t0a0d`)** | 🟢 **Mostly Playable** | Empty-handed start (`#44`), obstacle progress wall lights (`#45`), spinning bridge wheel (`#46`), breakable & `+use`-pullable pushable crates (`#47`, `#63`), firing range targets & gates (`#48`), elevator `trigger_changelevel` (`#49`, `#64`), `env_sound` room reverb, and rich VOX hologram sentences work. |
+| **Custom GoldSrc Mods (`liblist.gam`)** | 🟡 **Experimental** | Full GoldSrc VFS search chain (`_downloads`/`_addon`/`_hd`/mod/`fallback_dir`) + native `.zip` HD texture packs, fallback `config.cfg`/`userconfig.cfg` bind import, BSP/WAD/MDL/SPR/PAK/ADPCM/MP3 assets load; native mod DLL logic varies. |
 
 See the full breakdown in [**`docs/COMPATIBILITY.md`**](docs/COMPATIBILITY.md) or check open issues on [**GitHub Issues**](https://github.com/Orstkhoy/goldsrc-reborn/issues).
 
@@ -208,9 +208,9 @@ See the [**Documentation Hub (`docs/README.md`)**](docs/README.md), [docs/ARCHIT
 | `platform/desktop/` | Modular Windows (Win32), macOS (Cocoa/Metal), & Linux (X11) desktop hosts and `--dedicated` headless server runner |
 | `platform/windows/launcher/` | Standalone Rust `eframe`/`egui` Windows launcher (`goldsrc_launcher.exe`) + `F4` AI Debug Studio using `gsr_engine_ffi` |
 | `platform/android/` | Android Gradle + `#11151B` Jetpack Compose + Direct VGUI2 Touch + Gyro + NDK `arm64-v8a` Vulkan & SAF project |
-| `tools/` | Self-hostable `gsr_relay` Master/STUN/`RelayForward` UDP daemon, `preflight.py`, `check_ffi_abi.py`, `bump_version.py`, and `gsr_upscale_pack.py` |
+| `tools/` | Self-hostable `gsr_relay` Master/STUN/`RelayForward` UDP daemon, `preflight.py`, `check_ffi_abi.py`, `bump_version.py`, `gsr_upscale_pack.py`, and the `gsr_qa_worker` engine for `goldsrc-gym` |
 | `docs/` | Central [Documentation Hub](docs/README.md), compatibility matrix, roadmap, subsystem specs, historical archive, and release playbooks |
-| `tests/` | Parallel CTest domain suites (`core_formats`, `world_physics`, `multiplayer_ui`, `ai_bots` + `gsr_test_game`) verified under Release & `ASan/UBSan` |
+| `tests/` | Parallel CTest domain suites (`core_formats`, `world_physics`, `multiplayer_ui`, `ai_bots`, `qa_session` + `gsr_test_game`) verified under Release & `ASan/UBSan` |
 
 ---
 
@@ -234,7 +234,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON
 # Build engine, FFI library, relay & unit tests
 cmake --build build --parallel
 
-# Run all 4 parallel CTest domain suites
+# Run all 5 parallel CTest suites
 ctest --test-dir build --output-on-failure --parallel
 
 # Run the desktop engine (point to your Half-Life /valve/ folder via Main Menu or --base)

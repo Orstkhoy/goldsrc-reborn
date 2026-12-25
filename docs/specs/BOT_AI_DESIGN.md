@@ -1,6 +1,6 @@
 # GoldSrc Reborn — Next-Gen Smart Bots & Shared AI Core Design
 
-> Back to [**Documentation Hub (`docs/README.md`)**](../README.md) · Baseline: **`v0.11.4`** (powering CS 1.6, HL1 Deathmatch, Hostage AI, Multiplayer Replicated Bots, and upcoming **`v0.12.0`** HL1 Campaign NPCs).
+> Back to [**Documentation Hub (`docs/README.md`)**](../README.md) · Baseline: **`v0.11.x`** (powering CS 1.6, HL1 Deathmatch, Hostage AI, Multiplayer Replicated Bots, and upcoming **`v0.12.0`** HL1 Campaign NPCs).
 
 This specification defines the architecture of **`engine/ai/`** (`gsr_ai`) and its `engine/world/` integration, GoldSrc Reborn's shared, zero-allocation C++20 AI core powering Counter-Strike 1.6 tactical bots, Fear-driven Hostage AI, Half-Life 1 Deathmatch arena bots, and future Half-Life 1 Campaign squad/monster AI (HECU Marines, Scientists, Barneys, and Xen creatures).
 
@@ -41,10 +41,12 @@ Even **Expert (3)** bots require `300–400 ms` on dry peeks due to awareness ac
 
 | Tier | FOV | Base Reaction | Max Turn Speed | Tracking Lag | Micro-Sway | Burst Size | Head-Aim | Counter-Strafe |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Easy (0)** | 90° | 460–620 ms | 200–245 °/s | 145–175 ms | 1.5–1.9° | 5–9 | 8% | 15% |
-| **Normal (1)** | 102° | 330–430 ms | 290–340 °/s | 105–130 ms | 0.85–1.15° | 4–7 | 25% | 45% |
-| **Hard (2)** | 114° | 240–310 ms | 390–440 °/s | 80–105 ms | 0.45–0.65° | 3–5 | 50% | 75% |
-| **Expert (3)** | 125° | 180–230 ms | 480–540 °/s | 60–85 ms | 0.25–0.38° | 2–4 | 75% | 95% |
+| **Easy (0)** | 84° | 850–1200 ms | 125–165 °/s | 230–300 ms | 2.5–3.3° | 2–4 | 3% | 10% |
+| **Normal (1)** | 100° | 480–680 ms | 215–270 °/s | 145–195 ms | 1.35–1.85° | 3–6 | 14% | 42% |
+| **Hard (2)** | 114° | 260–380 ms | 335–405 °/s | 85–125 ms | 0.62–0.92° | 3–5 | 34% | 75% |
+| **Expert (3)** | 125° | 160–230 ms | 470–540 °/s | 55–85 ms | 0.25–0.42° | 2–4 | 58% | 95% |
+
+These are the values in `engine/ai/src/personality.cpp`. Update this table when you change them there.
 
 ## 4. HL1 Deathmatch — Anti-Snowball Bounty Coalition
 
@@ -54,4 +56,4 @@ Strictly gated to Free-For-All Half-Life 1 Deathmatch (`valve`, never active in 
 
 - **`bot_debug 0..3`:** `1` = HUD bot table + 3D paths/LKP; `2` = nearest-first `NavGraph` edges + danger heatmaps + 3D **Sector Callouts**; `3` = per-bot **AI Brain Inspector** (top-3 IAUS scores, `TacticalSlot`, awareness %, death-memory avoidance); plus `bot_debug_hitboxes 1/2` 12-edge posed OBB wireframes and `bot_pose_freeze 1`.
 - **Live PiP Bot Camera (`bot_pip 0/1/2`):** Multi-backend secondary 3D sub-viewport (`PipCameraDesc`) with 1st-person self-culling and local player 3D `.mdl` rendering.
-- **Interactive AI Debug Studio (`F4` / `bot_tp` / `bot_cmd`):** Full **Bot Puppeteer** suite (`reload`, `crouch`, `jump`, `shoot`, `altfire`, `use`, `weapon`, `throw`, `plant`, `defuse`, `fake_defuse`, `move_here`, `look_me`, `freeze_pose`) bridged across C-ABI FFI (`gsr_ffi_read_ai_studio_snapshot` / `gsr_ffi_send_ai_studio_command`) and `goldsrc_launcher.exe`.
+- **Interactive AI Debug Studio (`F4` / `bot_tp` / `bot_cmd`):** Full **Bot Puppeteer** suite (`reload`, `crouch`, `jump`, `shoot`, `altfire`, `use`, `weapon`, `throw`, `plant`, `defuse`, `fake_defuse`, `move_here`, `look_me`, `freeze_pose`) bridged across C-ABI FFI (`gsr_ffi_get_ai_studio_snapshot` / `gsr_ffi_send_ai_studio_command`) and `goldsrc_launcher.exe`.

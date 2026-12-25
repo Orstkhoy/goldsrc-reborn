@@ -1,6 +1,6 @@
 # GoldSrc Reborn — Authoritative Multiplayer, Stateless Room Codes & `gsr_relay` Architecture
 
-> Back to [**Documentation Hub (`docs/README.md`)**](../README.md) · Baseline: **`v0.11.4`** · Applies to `engine/net/`, `engine/audio/`, `engine/runtime/`, and `tools/gsr_relay.cpp` · Historical background: [**`../archive/FRIENDS_AND_INVITES.md`**](../archive/FRIENDS_AND_INVITES.md).
+> Back to [**Documentation Hub (`docs/README.md`)**](../README.md) · Baseline: **`v0.11.x`** · Applies to `engine/net/`, `engine/audio/`, `engine/runtime/`, and `tools/gsr_relay.cpp` · Historical background: [**`../archive/FRIENDS_AND_INVITES.md`**](../archive/FRIENDS_AND_INVITES.md).
 
 This specification defines GoldSrc Reborn's clean-room C++20 UDP multiplayer architecture across **Half-Life 1 Deathmatch / Co-op** and **Counter-Strike 1.6** on **Windows**, **Linux**, **macOS**, and **Android**.
 
@@ -46,7 +46,7 @@ This specification defines GoldSrc Reborn's clean-room C++20 UDP multiplayer arc
 ## 4. Authoritative Simulation, Unified 44-Weapon Registry & Lag Compensation
 
 - **Unified 44-Weapon Registry (`net_weapons.hpp`):**
-  - Assigns every weapon a deterministic wire ID: **`0..13`** for all **14 Half-Life 1 weapons** (`Crowbar`, `9mm Handgun`, `.357`, `MP5`, `Shotgun`, `Crossbow`, `RPG`, `Gauss`, `Egon`, `Hornet Gun`, `Hand Grenade`, `Satchel`, `Tripmine`, `Snark`) and **`14..43`** for all **30 Counter-Strike 1.6 weapons & equipment** (including `C4` and `CT Tactical Shield`).
+  - Assigns every weapon a deterministic wire ID: **`0..13`** for all **14 Half-Life 1 weapons** (in wire order: `Crowbar`, `9mm Handgun`, `.357`, `Shotgun`, `MP5`, `Hand Grenade`, `Crossbow`, `RPG`, `Gauss`, `Egon`, `Satchel`, `Hornet Gun`, `Tripmine`, `Snark`) and **`14..43`** for all **30 Counter-Strike 1.6 weapons & equipment** (including `C4` and `CT Tactical Shield`).
   - Powers 3rd-person bone-merged `p_*.mdl` remote weapon models, `sprites/hud.txt` `d_*` kill-feed icons, silenced/unsilenced 3D gunfire audio, and `LoadoutSync` inventory replication.
 - **100 Hz Client Prediction & Smooth Reconciliation:**
   - Clients step `physics::PlayerMove` locally at 100 Hz (`10 ms` `UserCmd` slices), ring-buffer 64 predicted commands, replay unacknowledged moves on snapshot drift (`> 4u`), and exponentially decay visual step offsets over `~80 ms` (`sample_reconcile_offset_goldsrc`). Remote players interpolate via Hermite cubic splines at `now - cl_interp`.
