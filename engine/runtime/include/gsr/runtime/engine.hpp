@@ -468,11 +468,13 @@ public:
 
 private:
     struct AnimatedStudioInstance {
-        formats::Mdl10Model model;
+        // Never null. All instances of a model share it, because a monstermaker alone can have twelve
+        std::shared_ptr<const formats::Mdl10Model> model = std::make_shared<const formats::Mdl10Model>();
         Vec3 origin_yup{};
         f32 yaw_radians = 0.0f;
         u32 vertex_offset = 0;
         i32 npc_id = -1;
+        bool hidden = false; // Its vertices are already collapsed on the GPU
         std::vector<formats::BspRenderVertex> fallback_local_verts;
         std::vector<u32> indices;
         std::vector<rhi::WorldBatchData> batches;

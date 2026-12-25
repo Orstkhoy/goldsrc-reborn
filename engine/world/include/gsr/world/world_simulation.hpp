@@ -10,6 +10,7 @@
 
 #include <array>
 #include <functional>
+#include <iosfwd>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -216,6 +217,10 @@ struct NpcEntity {
     f32 script_target_yaw = 0.0f;
     bool has_script_target_yaw = false;
     f32 script_stuck_timer = 0.0f;
+    i32 script_index = -1;         // The scripted_sequence that this NPC plays now
+    i32 maker_index = -1;          // The monstermaker that this NPC belongs to
+    bool dormant = false;          // Waits, unseen, until its monstermaker needs it
+    bool hits_monsterclip = false; // func_monsterclip stops this NPC
     std::string sound_use;
     std::string sound_follow;
     std::string sound_attack;
@@ -693,7 +698,31 @@ private:
         std::string target;
         std::string killtarget;
         i32 spawnflags = 0;
+        f32 repeat_seconds = 0.0f; // More than 0 = play again this long after the end
+        f32 delay = 0.0f;          // From the end until the targets fire
+        f32 timer = 0.0f;
         bool fired = false;
+        bool killed = false;
+        bool running = false;   // An NPC is on its way to the mark, or plays
+        bool waiting = false;   // Triggered, but its NPC is not there or busy with another sequence
+        bool completed = false; // Played to the end at least once
+    };
+
+    struct MonsterMaker {
+        std::string targetname;
+        std::string target;        // Fires each time a monster appears
+        std::string monster_class;
+        std::string child_name;    // Targetname of the monsters
+        Vec3 origin_goldsrc{};
+        f32 yaw_degrees = 0.0f;
+        i32 remaining = 0;         // Monsters still to come. -1 = no limit
+        i32 max_live = 0;          // Living at the same time. 0 = no limit
+        f32 delay = 0.0f;
+        f32 timer = 0.0f;
+        i32 spawnflags = 0;
+        bool corpses_fade = false;
+        bool active = false;
+        bool make_one = false;     // Triggered, and has to make one monster
         bool killed = false;
     };
 
@@ -877,7 +906,6 @@ private:
     void emit_pickup_slice(const PickupItem& pk, bool visible);
     void drop_crate_item(const BrushEntity& crate);
     void step_movers(f32 dt);
-    void trigger_nearby_sequences(Vec3 player_origin_goldsrc);
     [[nodiscard]] static bool npc_runs_into_player(const NpcEntity& npc, Vec3 origin, const StepFrame& frame);
     void move_npc_clamped(NpcEntity& npc, f32 step_x, f32 step_y, const StepFrame& frame) const;
     void step_npc_script_move(NpcEntity& npc, const StepFrame& frame);
@@ -888,7 +916,26 @@ private:
     void kill_target(std::string_view name);
     void activate_entity(BrushEntity& ent, int trigger_state = 2);
     void break_entity(BrushEntity& ent);
-    void trigger_scripted_sequence(ScriptedSequence& sq);
+    // Scripted sequences and monstermakers (world_sim_scripts.cpp)
+    void load_scripted_sequence(const formats::BspEntityData& ent);
+    [[nodiscard]] NpcEntity* find_script_actor(const ScriptedSequence& sq);
+    void trigger_scripted_sequence(ScriptedSequence& sq, int depth);
+    void play_npc_script(NpcEntity& npc, std::string animation, int depth);
+    void release_npc_script(NpcEntity& npc);
+    void finish_npc_script(NpcEntity& npc, int depth);
+    void step_scripted_sequences(Vec3 player_origin_goldsrc, f32 dt);
+    void load_monster_maker(const formats::BspEntityData& ent);
+    void create_monster_maker_pools();
+    void trigger_monster_maker(MonsterMaker& mk, int trigger_state);
+    void step_monster_makers(Vec3 player_min, Vec3 player_max, f32 dt, const physics::BspCollisionWorld* collision);
+    void make_monster(
+        std::size_t maker_index, Vec3 player_min, Vec3 player_max, const physics::BspCollisionWorld* collision
+    );
+    void fire_script_entities(const std::string& name, int depth, int trigger_state);
+    void kill_script_entities(const std::string& name);
+    void serialize_scripts(std::ostream& out) const;
+    bool deserialize_script_line(const std::string& tag, std::istream& in);
+    [[nodiscard]] bool in_monster_clip(const NpcEntity& npc, Vec3 feet_goldsrc) const noexcept;
     void emit_env_fx(const EnvFxEntity& fx);
     void step_env_beams(Vec3 p_min, Vec3 p_max, f32 dt, const physics::BspCollisionWorld* collision);
     void queue_changelevel(BrushEntity& ent);
@@ -1010,6 +1057,8 @@ private:
     std::vector<Multisource> multisources_;
     std::vector<ScriptedSentence> scripted_sentences_;
     std::vector<ScriptedSequence> scripted_sequences_;
+    std::vector<MonsterMaker> monster_makers_;
+    std::vector<physics::VolumeBox> monster_clip_volumes_;
     std::vector<PathNode> path_nodes_;
     std::vector<PathNode> initial_path_nodes_;
     std::unordered_map<std::string, i32> path_by_name_;

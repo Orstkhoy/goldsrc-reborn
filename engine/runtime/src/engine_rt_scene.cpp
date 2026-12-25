@@ -390,8 +390,8 @@ void Engine::build_and_upload_rt_world_scene(
         snapshot_world_slice(sm.first_vertex, sm.vertex_count);
     }
     for (const auto& st : animated_studios_) {
-        const u32 cnt = !st.model.vertices.empty()
-            ? static_cast<u32>(st.model.vertices.size())
+        const u32 cnt = !st.model->vertices.empty()
+            ? static_cast<u32>(st.model->vertices.size())
             : static_cast<u32>(st.fallback_local_verts.size());
         snapshot_world_slice(st.vertex_offset, cnt);
     }
