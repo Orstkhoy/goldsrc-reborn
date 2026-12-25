@@ -108,6 +108,7 @@ void run_campaign_trigger_tests();
 void run_campaign_mover_tests();
 void run_campaign_hazard_tests();
 void run_campaign_train_tests();
+void run_tram_ride_tests();
 void run_campaign_turret_tests();
 void run_campaign_delay_tests();
 void run_campaign_item_tests();

@@ -19,6 +19,10 @@ bool WorldSimulation::train_on_trackchange(const BrushEntity& tc, const BrushEnt
     Vec3 tc_min{}, tc_max{}, tr_min{}, tr_max{};
     entity_world_aabb(tc, tc_min, tc_max);
     entity_world_aabb(train, tr_min, tr_max);
+    // Some track elevators are far away from their track, the one on c0a0d hangs 237 units above it. So the track point
+    // that the train stands on counts, not only the height of the elevator.
+    const bool on_its_track = train.cur_node >= 0 && (train.cur_node == lookup_path_node(tc.top_track) ||
+                                                      train.cur_node == lookup_path_node(tc.bottom_track));
     const Vec3 tr_center{
         (tr_min.x + tr_max.x) * 0.5f,
         (tr_min.y + tr_max.y) * 0.5f,
@@ -26,7 +30,7 @@ bool WorldSimulation::train_on_trackchange(const BrushEntity& tc, const BrushEnt
     };
     return tr_center.x >= tc_min.x - 48.0f && tr_center.x <= tc_max.x + 48.0f &&
            tr_center.y >= tc_min.y - 48.0f && tr_center.y <= tc_max.y + 48.0f &&
-           tr_center.z >= tc_min.z - 64.0f && tr_center.z <= tc_max.z + 128.0f;
+           (on_its_track || (tr_center.z >= tc_min.z - 64.0f && tr_center.z <= tc_max.z + 128.0f));
 }
 
 void WorldSimulation::activate_trackchange(BrushEntity& ent) {
@@ -217,6 +221,7 @@ void WorldSimulation::step_train(BrushEntity& ent, f32 dt) {
             ? lookup_prev_path_node(ent.next_node)
             : lookup_path_node(next_name);
 
+        std::string end_target;
         const bool fire_once = n.is_path_track ? ((n.spawnflags & 2) != 0) : ((n.spawnflags & 4) != 0);
         if (!fire_once || !n.fired_once) {
             bool fired_any = false;
@@ -226,7 +231,10 @@ void WorldSimulation::step_train(BrushEntity& ent, f32 dt) {
                     fire_target(n.message);
                     fired_any = true;
                 }
-                if (!n.netname.empty() && (resolved_next < 0 || n.netname != n.message)) {
+                if (!n.netname.empty() && resolved_next < 0) {
+                    end_target = n.netname;
+                    fired_any = true;
+                } else if (!n.netname.empty() && n.netname != n.message) {
                     fire_target(n.netname);
                     fired_any = true;
                 }
@@ -250,7 +258,10 @@ void WorldSimulation::step_train(BrushEntity& ent, f32 dt) {
         ent.wait_timer = std::max(0.0f, n.wait);
         ent.next_node = resolved_next;
         if (ent.next_node < 0) {
+            // As in HL1 CFuncTrackTrain::DeadEnd, the train stands still before the end of its track fires its target.
+            // The target can be the track elevator under it, which refuses a moving train (c0a0b, c0a0d).
             ent.moving = false;
+            if (!end_target.empty()) fire_target(end_target);
             break;
         }
         if (ent.wait_timer > 0.0f || !ent.moving || corner_teleport) {
@@ -320,6 +331,69 @@ void WorldSimulation::step_train(BrushEntity& ent, f32 dt) {
         std::abs(ent.cur_yaw_radians - old_yaw) > 1e-5f) {
         emit_dirty_slice(ent);
     }
+}
+
+i32 WorldSimulation::next_track_after_level_change(const BrushEntity& tram) const noexcept {
+    // Both maps share the piece of track around their landmark, so the tram is already on it. Where the tram would start
+    // on this map is no help: on c0a0a, that point lies far ahead and the straight way to it leads through the walls.
+    const Vec3 at = math::add(tram.ref_point, tram.offset_g);
+    const f32 heading = tram.cur_yaw_radians - math::kPi;
+    i32 best = -1;
+    f32 best_score = 1e18f;
+    for (i32 i = 0; i < static_cast<i32>(path_nodes_.size()); ++i) {
+        const PathNode& from = path_nodes_[static_cast<std::size_t>(i)];
+        if (!from.is_path_track) continue;
+        const i32 next = lookup_path_node((from.use_altpath && !from.altpath.empty()) ? from.altpath : from.target);
+        const Vec3 a{from.origin.x, from.origin.y, from.origin.z + tram.height_offset};
+        const Vec3 to_tram = math::sub(at, a);
+        Vec3 dir{0.0f, 0.0f, 0.0f};
+        f32 len = 0.0f;
+        if (next >= 0) {
+            const Vec3& end = path_nodes_[static_cast<std::size_t>(next)].origin;
+            dir = math::sub({end.x, end.y, end.z + tram.height_offset}, a);
+            len = math::length(dir);
+            if (len > 1e-3f) dir = {dir.x / len, dir.y / len, dir.z / len};
+        }
+        const f32 on = std::clamp(math::dot(to_tram, dir), 0.0f, len);
+        const f32 away = math::length({to_tram.x - dir.x * on, to_tram.y - dir.y * on, to_tram.z - dir.z * on});
+        // A tram that stands on a track point has already passed it, so the section that starts there wins.
+        constexpr f32 kOnPoint = 0.1f;
+        const f32 score = away + ((len > 1e-3f) ? kOnPoint * on / len : kOnPoint);
+        if (score >= best_score) continue;
+        best_score = score;
+        const bool against = tram.yaw_follow && dir.x * std::cos(heading) + dir.y * std::sin(heading) < -0.5f;
+        const bool not_there_yet = on <= 0.0f && away > kOnPoint;
+        best = (next < 0 || not_there_yet || against) ? i : next;
+    }
+    return best;
+}
+
+i32 WorldSimulation::entity_id_by_targetname(std::string_view targetname) const noexcept {
+    const std::string t = to_lower(targetname);
+    for (const auto& ent : entities_) {
+        if (!t.empty() && ent.targetname == t) return ent.id;
+    }
+    return 0;
+}
+
+bool WorldSimulation::is_inside_or_above(i32 entity_id, Vec3 origin_goldsrc) const noexcept {
+    for (const auto& ent : entities_) {
+        if (ent.id != entity_id) continue;
+        if (ent.killed || ent.broken || !ent.solid ||
+            (ent.kind != BrushEntityKind::TrackTrain && ent.kind != BrushEntityKind::Train &&
+             ent.kind != BrushEntityKind::Vehicle && ent.kind != BrushEntityKind::Platform &&
+             ent.kind != BrushEntityKind::TrackChange && ent.kind != BrushEntityKind::Door)) {
+            return false;
+        }
+        constexpr f32 kHalfWidth = 16.0f;
+        constexpr f32 kReach = 128.0f; // a player's center is up to 100 units above the brush in a crouched jump
+        Vec3 mins{}, maxs{};
+        entity_world_aabb(ent, mins, maxs);
+        return origin_goldsrc.x > mins.x - kHalfWidth && origin_goldsrc.x < maxs.x + kHalfWidth &&
+               origin_goldsrc.y > mins.y - kHalfWidth && origin_goldsrc.y < maxs.y + kHalfWidth &&
+               origin_goldsrc.z > mins.z && origin_goldsrc.z < maxs.z + kReach;
+    }
+    return false;
 }
 
 void WorldSimulation::sync_parented_children() {

@@ -995,6 +995,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                 }
             }
             player_.restore_state_goldsrc(new_player_origin_g, tr.player_vel_g, tr.noclip, tr.crouching);
+            if (tr.req.has_tram) player_.ride(world_sim_.entity_id_by_targetname(tr.req.tram_targetname), {});
             world_info_.spawn_position = player_.eye_position_yup();
             world_info_.spawn_yaw_radians = tr.yaw_rad;
             trigger_screen_flash(0.0f, 0.0f, 0.0f, 0.30f);

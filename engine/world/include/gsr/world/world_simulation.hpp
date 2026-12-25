@@ -476,6 +476,9 @@ public:
     [[nodiscard]] Vec3 entity_frame_delta(i32 entity_id) const noexcept;
     [[nodiscard]] Vec3 entity_angle_delta_deg(i32 entity_id) const noexcept;
     [[nodiscard]] bool is_entity_moving(i32 entity_id) const noexcept;
+    [[nodiscard]] i32 entity_id_by_targetname(std::string_view targetname) const noexcept;
+    // Whether a jumping player is still inside this brush, like in the tram, or above it. Never for brushes that only turn.
+    [[nodiscard]] bool is_inside_or_above(i32 entity_id, Vec3 origin_goldsrc) const noexcept;
     [[nodiscard]] f32 entity_yaw_by_targetname(std::string_view targetname) const noexcept;
     [[nodiscard]] f32 entity_yaw_delta(i32 entity_id) const noexcept;
     [[nodiscard]] Vec3 entity_world_pivot(i32 entity_id) const noexcept;
@@ -846,6 +849,7 @@ private:
     [[nodiscard]] Vec3 entity_center_yup(const BrushEntity& ent) const noexcept;
     [[nodiscard]] i32 lookup_path_node(std::string_view name) const noexcept;
     [[nodiscard]] i32 lookup_prev_path_node(i32 node_index) const noexcept;
+    [[nodiscard]] i32 next_track_after_level_change(const BrushEntity& tram) const noexcept;
 
     bool try_toggle_vehicle_or_turret_use(
         Vec3 player_origin_goldsrc,

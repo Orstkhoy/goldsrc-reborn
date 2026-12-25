@@ -373,11 +373,11 @@ void WorldSimulation::load_brush_entity_from_world(
         if ((be.spawnflags & 8) != 0) { // START_BOTTOM
             be.progress = 0.0f;
             be.state = MoverState::Closed;
-            emit_dirty_slice(be);
         } else {
             be.progress = 1.0f;
             be.state = MoverState::Open;
         }
+        emit_dirty_slice(be);
         entities_.push_back(std::move(be));
     } else if (cls == "trigger_push") {
         be.kind = BrushEntityKind::TriggerPush;

@@ -451,6 +451,18 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             ground_entity_id = ground_tr.hit_entity_id;
         }
     }
+    // A player in the air stays with the brush they jumped off as long as they are inside or above it
+    bool rides_in_air = false;
+    if (!player_.is_on_ground() && player_.ride_entity() > 0) {
+        if (player_.is_noclip() || player_.is_on_ladder() || player_.water_level() >= 2) {
+            player_.ride(0, {});
+        } else if (world_sim_.is_inside_or_above(player_.ride_entity(), player_.origin_goldsrc())) {
+            ground_entity_id = player_.ride_entity();
+            rides_in_air = true;
+        } else {
+            player_.leave_ride();
+        }
+    }
 
     // Feed live player vehicle/turret input & step world movers/vehicles/turrets BEFORE player_.step
     const Vec3 origin_before_movers = player_.origin_goldsrc();
@@ -469,7 +481,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
 
     // Carry the standing/driving player smoothly with coupled 3-axis (translation + pitch/yaw/roll) mover kinematics
     Vec3 last_carry{0.0f, 0.0f, 0.0f};
-    if (ground_entity_id > 0 && !player_.is_noclip() && (player_.is_on_ground() || world_sim_.is_controlling_vehicle())) {
+    if (ground_entity_id > 0 && !player_.is_noclip()) {
         const Vec3 trans = world_sim_.entity_frame_delta(ground_entity_id);
         Vec3 ang_deg = world_sim_.entity_angle_delta_deg(ground_entity_id);
         const f32 dyaw = world_sim_.entity_yaw_delta(ground_entity_id);
@@ -485,19 +497,13 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         const Vec3 carry = physics::compute_3axis_rider_carry_goldsrc(player_.origin_goldsrc(), mover_delta);
         last_carry = carry;
         if (std::abs(carry.x) > 1e-6f || std::abs(carry.y) > 1e-6f || std::abs(carry.z) > 1e-6f) {
-            // Translate 1:1 with the mover's exact frame delta; only seed base_velocity for jump-off inertia
-            // when the player initiates a jump off the platform, NEVER simultaneously on ground (which moved 2x!).
+            // Translate 1:1 with the mover's exact frame delta, and never give its speed to the player as well (which moved 2x!)
             player_.translate_goldsrc(carry);
-            if (cmd.jump && dt > 1e-4f) {
-                player_.set_base_velocity_goldsrc({carry.x / dt, carry.y / dt, carry.z / dt});
-            } else {
-                player_.clear_base_velocity();
-            }
-        } else {
-            player_.clear_base_velocity();
         }
-    } else if (player_.is_on_ground()) {
-        player_.clear_base_velocity();
+        const f32 inv_dt = (dt > 1e-4f) ? 1.0f / dt : 0.0f;
+        player_.ride(ground_entity_id, {carry.x * inv_dt, carry.y * inv_dt, carry.z * inv_dt});
+    } else {
+        player_.ride(0, {});
     }
 
     // Apply trigger_gravity, func_friction, and trigger_push / func_conveyor forces
@@ -532,6 +538,13 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         const u32 p_hull = player_.is_crouching() ? 3u : 1u;
         if (std::abs(last_carry.x) > 1e-6f || std::abs(last_carry.y) > 1e-6f || std::abs(last_carry.z) > 1e-6f) {
             (void)player_.resolve_moving_solid_push(collision_, last_carry);
+            const Vec3 p_org = player_.origin_goldsrc();
+            if (rides_in_air && collision_.trace_hull_ignoring(p_org, p_org, p_hull, player_.ride_entity()).start_solid) {
+                // Something is in the way, for example a beam above the track, so the brush drives on without the player.
+                // The brush itself does not count, because a player who touches its ceiling can be inside it by rounding.
+                player_.translate_goldsrc({-last_carry.x, -last_carry.y, -last_carry.z});
+                player_.ride(0, {});
+            }
         } else {
             for (const auto& box : dynamic_solids) {
                 const Vec3 fd = world_sim_.entity_frame_delta(box.entity_id);

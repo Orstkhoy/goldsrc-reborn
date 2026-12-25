@@ -32,7 +32,10 @@ bool step_out_of_rounding_error(const physics::BspCollisionWorld& collision, Vec
 } // namespace
 
 f32 WorldSimulation::mover_rotation_deg(const BrushEntity& ent, f32 progress) const noexcept {
-    if (ent.kind == BrushEntityKind::Platform || ent.kind == BrushEntityKind::TrackChange) {
+    if (ent.kind == BrushEntityKind::TrackChange) {
+        return ent.plat_rotation_deg * progress; // a track elevator is turned at the top and straight at the bottom
+    }
+    if (ent.kind == BrushEntityKind::Platform) {
         return ent.plat_rotation_deg * (1.0f - progress);
     }
     return ent.travel_distance * progress;
