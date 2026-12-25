@@ -906,6 +906,37 @@ bool WorldSimulation::try_collect_pickup_for_actor(
     return false;
 }
 
+void WorldSimulation::append_interaction_keys(Vec3 player_g, f32 radius, std::vector<u32>& out) const {
+    constexpr u32 kPickupBase = 0x10000u;
+    for (std::size_t i = 0; i < entities_.size(); ++i) {
+        const auto& ent = entities_[i];
+        switch (ent.kind) {
+            case BrushEntityKind::Door:
+            case BrushEntityKind::DoorRotating:
+            case BrushEntityKind::Button:
+            case BrushEntityKind::RotButton:
+            case BrushEntityKind::MomentaryRotButton:
+            case BrushEntityKind::Breakable:
+            case BrushEntityKind::TriggerOnce:
+            case BrushEntityKind::TriggerMultiple:
+                break;
+            default:
+                continue;
+        }
+        if (ent.state == MoverState::Closed && !ent.broken && !ent.fired_once) continue;
+        Vec3 lo{};
+        Vec3 hi{};
+        entity_world_aabb(ent, lo, hi);
+        const f32 dx = std::max({lo.x - player_g.x, 0.0f, player_g.x - hi.x});
+        const f32 dy = std::max({lo.y - player_g.y, 0.0f, player_g.y - hi.y});
+        const f32 dz = std::max({lo.z - player_g.z, 0.0f, player_g.z - hi.z});
+        if (dx * dx + dy * dy + dz * dz <= radius * radius) out.push_back(static_cast<u32>(i));
+    }
+    for (std::size_t i = 0; i < pickups_.size(); ++i) {
+        if (pickups_[i].respawn_timer > 0.0f) out.push_back(kPickupBase + static_cast<u32>(i));
+    }
+}
+
 std::vector<ReplicatedBrushState> WorldSimulation::export_replicated_states() const {
     std::vector<ReplicatedBrushState> out;
     out.reserve(entities_.size());

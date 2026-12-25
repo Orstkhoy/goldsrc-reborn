@@ -1,4 +1,5 @@
 #include "desktop_common.hpp"
+#include "replay_playback.hpp"
 
 #ifndef GSR_VERSION_LABEL
 #define GSR_VERSION_LABEL "v0.11.4.1"
@@ -41,6 +42,7 @@ void print_usage() {
         << "  --backend=<auto|vulkan|dx12|metal|null> Alias for --rhi\n"
         << "  --game=<mod_dir>               Game/mod directory (default: valve)\n"
         << "  --base=<path>                  Base Half-Life installation path (contains valve/)\n"
+        << "  --replay=<file>                Play a goldsrc-gym recording in the window, then hand over control\n"
         << "  --headless                     Run single-frame headless smoke test (no window)\n"
         << "  --no-validation                Disable Vulkan validation layers\n"
         << "  --help                         Show this message\n";
@@ -56,6 +58,7 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
     bool headless = false;
     bool dedicated = false;
     bool cli_backend_override = false;
+    std::string replay_path;
     gsr::u16 listen_port = gsr::net::kDefaultPort;
 
     for (int i = 1; i < argc; ++i) {
@@ -133,6 +136,8 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
             if (!pack_path.empty()) {
                 startup_cmds.push_back("hd_pack \"" + pack_path + "\"");
             }
+        } else if (arg.starts_with("--replay=")) {
+            replay_path = std::string(arg.substr(9));
         } else if (arg == "--no-validation") {
             config.enable_gpu_validation = false;
         } else if (!arg.starts_with("-") && config.initial_map_path.empty()) {
@@ -149,11 +154,22 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
         }
     }
 
+    std::optional<ReplayPlayback> replay;
+    if (!replay_path.empty() && !headless) {
+        std::string error;
+        replay = ReplayPlayback::load(replay_path, error);
+        if (!replay) {
+            gsr::core::log_error("Replay", error);
+            return 1;
+        }
+        config.initial_map_path = config.base_path / config.game_dir / "maps" / (replay->map_name() + ".bsp");
+    }
+
     if (!headless) {
 #if defined(_WIN32)
-        return run_win32_windowed(std::move(config), startup_cmds);
+        return run_win32_windowed(std::move(config), startup_cmds, replay ? &*replay : nullptr);
 #elif defined(GSR_HAS_X11) && GSR_HAS_X11
-        return run_x11_windowed(std::move(config), startup_cmds);
+        return run_x11_windowed(std::move(config), startup_cmds, replay ? &*replay : nullptr);
 #endif
     }
 

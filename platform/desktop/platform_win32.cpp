@@ -1,4 +1,5 @@
 #include "desktop_common.hpp"
+#include "replay_playback.hpp"
 
 #if defined(_WIN32)
 
@@ -898,7 +899,8 @@ struct Win32MicCapture {
 
 int run_win32_windowed(
     gsr::runtime::EngineConfig config,
-    const std::vector<std::string>& startup_cmds
+    const std::vector<std::string>& startup_cmds,
+    ReplayPlayback* replay
 ) {
     HINSTANCE hinst = GetModuleHandleW(nullptr);
     const wchar_t* kClassName = L"GoldSrcRebornWindowClass";
@@ -1212,8 +1214,16 @@ int run_win32_windowed(
             engine.set_voice_push_to_talk(false);
         }
 
+        // The menu can save settings, so give the player's own ones back first
+        if (replay != nullptr && !replay->finished() && state.menu.open) replay->release(engine);
         if (!state.menu.open && engine.has_loaded_world()) {
-            engine.step_player(cmd, dt);
+            if (replay != nullptr && !replay->finished()) {
+                replay->advance(engine, dt);
+                state.cam.yaw = replay->yaw();
+                state.cam.pitch = replay->pitch();
+            } else {
+                engine.step_player(cmd, dt);
+            }
             gsr::f32 bdy = 0.0f, bdp = 0.0f;
             if (engine.take_bound_view_angle_delta(bdy, bdp)) {
                 state.cam.yaw += bdy;
@@ -1256,6 +1266,7 @@ int run_win32_windowed(
 
     win_mic.stop();
     set_win32_mouse_lock(state, false);
+    if (replay != nullptr) replay->release(engine);
     state.engine = nullptr;
     engine.shutdown();
     teardown_win32_window();
