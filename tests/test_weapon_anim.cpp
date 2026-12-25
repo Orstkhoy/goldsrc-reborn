@@ -285,6 +285,55 @@ void test_hl1_arsenal() {
     expect(a.anim_state() == ModAnimState::Charge, "guns: the Tau Cannon shows its charge");
 }
 
+void test_player_poses() {
+    auto pose = [](const char* cls) {
+        const i32 i = world::player_pose_index(cls);
+        return (i >= 0) ? std::string(world::kPlayerPoses[static_cast<std::size_t>(i)]) : std::string("-");
+    };
+    expect(pose("weapon_flashbang") == "grenade" && pose("weapon_c4") == "c4", "guns: grenades are not held like the C4");
+    expect(pose("weapon_elite") == "dualpistols" && pose("weapon_mac10") == "onehanded" &&
+           pose("weapon_ak47") == "ak47" && pose("weapon_m4a1") == "rifle", "guns: CS weapons use their own poses");
+    for (const auto& d : world::build_cstrike_weapon_catalog()) {
+        if (d.classname == "weapon_shield") continue; // Uses separate shield poses
+        expect(world::player_pose_index(d.classname) >= 0, ("guns: " + d.classname + " has a third-person pose").c_str());
+    }
+    for (u32 i = 0; i < static_cast<u32>(world::WeaponId::Count); ++i) {
+        const char* cls = world::weapon_spec(static_cast<world::WeaponId>(i)).classname;
+        expect(world::player_pose_index(cls) >= 0, (std::string("guns: ") + cls + " has a third-person pose").c_str());
+    }
+    expect(pose("weapon_customlaser") == "-", "guns: mod weapons fall back to the closest grip");
+}
+
+void test_tripmine_world_model() {
+    // Body parts as in v_tripmine: hands on / off, then the mine in hand / on a wall
+    auto m = make_rig({"idle1", "world", "ground"});
+    formats::Mdl10Model other = m;
+    expect(!world::make_tripmine_world_model(other, "world"), "guns: models without the mine body stay as they are");
+    m.bones.emplace_back();
+    m.bones[0].parent = -1;
+    m.skinned_verts.emplace_back();
+    m.vertices.emplace_back();
+    for (u32 part = 0; part < 2u; ++part) {
+        formats::MdlBodypart bp;
+        bp.base = (part == 0u) ? 1 : 2;
+        for (u32 sub = 0; sub < 2u; ++sub) {
+            formats::MdlMeshBatch b{};
+            b.first_index = part * 6u + sub * 3u;
+            b.index_count = 3u;
+            formats::MdlSubmodelBatchSpan span{};
+            span.first_batch = static_cast<u32>(m.all_submodel_batches.size());
+            span.batch_count = 1u;
+            bp.submodels.push_back(span);
+            m.all_submodel_batches.push_back(b);
+        }
+        m.bodyparts.push_back(std::move(bp));
+    }
+    expect(world::make_tripmine_world_model(m, "world") && m.batches.size() == 2u &&
+           m.batches[0].first_index == 3u && m.batches[1].first_index == 9u,
+           "guns: a placed tripmine shows the wall mine without the hands");
+    expect(!world::make_tripmine_world_model(m, "missing"), "guns: unknown tripmine sequence is refused");
+}
+
 void test_sound_variants() {
     std::set<std::string> ak;
     for (u32 i = 0; i < 4u; ++i) ak.insert(world::pick_weapon_sound_variant("sound/weapons/ak47-1.wav", i));
@@ -303,5 +352,7 @@ void run_weapon_anim_tests() {
     test_animator_finishes_one_shots();
     test_cs_arsenal();
     test_hl1_arsenal();
+    test_player_poses();
+    test_tripmine_world_model();
     test_sound_variants();
 }

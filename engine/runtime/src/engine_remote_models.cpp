@@ -544,8 +544,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                 const u32 gait_seq = rp.crouching
                     ? (is_moving ? wm->seq_crouch_walk : wm->seq_crouch_idle)
                     : (is_walking ? wm->seq_walk : (is_moving ? wm->seq_run : wm->seq_idle));
-                const auto grip = classify_weapon_grip(rp_wcls);
-                const auto& gset = wm->grip_seqs[static_cast<std::size_t>(grip)];
+                const auto& gset = weapon_pose(*wm, rp_wcls);
                 const bool shooting_now = rp.firing || (trk.shoot_hold_s > 0.0f);
                 const u32 upper_seq = rp.crouching
                     ? (is_reloading ? gset.crouch_reload : (shooting_now ? gset.crouch_shoot : gset.crouch_aim))
@@ -602,7 +601,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                 const bool p_mov = (p_hspd > 15.0f), p_sh = p_fire || (ptrk.shoot_hold_s > 0.0f);
                 const u32 g_seq = p_crouch ? (p_mov ? pmdl->seq_crouch_walk : pmdl->seq_crouch_idle)
                                            : ((p_mov && p_hspd < 145.0f) ? pmdl->seq_walk : (p_mov ? pmdl->seq_run : pmdl->seq_idle));
-                const auto& gset = pmdl->grip_seqs[static_cast<std::size_t>(classify_weapon_grip(p_wcls))];
+                const auto& gset = weapon_pose(*pmdl, p_wcls);
                 const u32 u_seq = p_crouch ? (p_rld ? gset.crouch_reload : (p_sh ? gset.crouch_shoot : gset.crouch_aim))
                                            : (p_rld ? gset.stand_reload  : (p_sh ? gset.stand_shoot  : gset.stand_aim));
                 drew_local_mdl = emit_layered_character_mdl(
@@ -661,7 +660,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                 const u32 gait_seq = bot.crouching
                     ? (is_moving ? bmdl->seq_crouch_walk : bmdl->seq_crouch_idle)
                     : (bot.walking_gait ? bmdl->seq_walk : (is_moving ? bmdl->seq_run : bmdl->seq_idle));
-                const auto& gset = bmdl->grip_seqs[static_cast<std::size_t>(classify_weapon_grip(bot.weapon_classname, bot.weapon_worldmodel))];
+                const auto& gset = weapon_pose(*bmdl, bot.weapon_classname, bot.weapon_worldmodel);
                 const bool reloading = (bot.anim_state == world::CsBotAnimState::Reload || bot.reload_timer > 0.0f);
                 const bool shooting = (!reloading && (bot.anim_state == world::CsBotAnimState::Shoot || bot.shoot_pose_hold_s > 0.0f));
                 const u32 upper_seq = bot.crouching
