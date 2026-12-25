@@ -32,6 +32,7 @@ void WorldSimulation::clear() {
     npcs_.clear();
     teleport_dests_.clear();
     trigger_relays_.clear();
+    auto_triggers_.clear();
     multi_managers_.clear();
     pending_fires_.clear();
     env_renders_.clear();
@@ -74,7 +75,12 @@ void WorldSimulation::clear() {
     is_deathmatch_ = false;
 }
 
-void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is_deathmatch, bool allow_monsters) {
+void WorldSimulation::load_from_world(
+    const formats::BspWorldMesh& mesh,
+    bool is_deathmatch,
+    bool allow_monsters,
+    bool defer_auto_triggers
+) {
     clear();
     is_deathmatch_ = is_deathmatch;
 
@@ -120,13 +126,8 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
         }
     }
 
-    struct AutoTriggerEntry {
-        std::string target;
-        std::string globalstate;
-        f32 delay = 0.0f;
-    };
     i32 next_id = 1;
-    std::vector<AutoTriggerEntry> auto_triggers;
+    std::vector<std::string> startup_sentence_targets;
 
     auto is_standard_mm_key = [](std::string_view k) -> bool {
         return k == "classname" || k == "targetname" || k == "origin" ||
@@ -145,11 +146,17 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
 
         // 0. Logic / trigger point entities (trigger_auto, trigger_relay, multi_manager, env_global, counters)
         if (cls == "trigger_auto") {
-            const std::string tgt = to_lower(get_kv_str(ent.kv, "target"));
-            const std::string gs = to_lower(get_kv_str(ent.kv, "globalstate"));
-            if (!tgt.empty()) {
-                const f32 delay = std::max(0.0f, get_kv_float(ent.kv, "delay", 0.0f));
-                auto_triggers.push_back({tgt, gs, delay});
+            AutoTrigger at{};
+            at.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
+            at.target = to_lower(get_kv_str(ent.kv, "target"));
+            at.killtarget = to_lower(get_kv_str(ent.kv, "killtarget"));
+            at.globalstate = to_lower(get_kv_str(ent.kv, "globalstate"));
+            at.delay = std::max(0.0f, get_kv_float(ent.kv, "delay", 0.0f));
+            const int raw_ts = static_cast<int>(get_kv_float(ent.kv, "triggerstate", 1.0f));
+            at.trigger_state = (raw_ts == 0) ? 0 : ((raw_ts == 2) ? 2 : 1);
+            at.remove_on_fire = (ent_spawnflags & 1) != 0; // SF_AUTO_FIREONCE
+            if (!at.target.empty() || !at.killtarget.empty()) {
+                auto_triggers_.push_back(std::move(at));
             }
             continue;
         }
@@ -839,7 +846,7 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
         sentence_events_.push_back({ss.sentence, pos_y, ss.volume, ss.spatial});
         ss.fired = true;
         if (!ss.target.empty()) {
-            auto_triggers.push_back({ss.target, {}, 0.0f});
+            startup_sentence_targets.push_back(ss.target);
         }
     }
 
@@ -896,6 +903,10 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
             const int ts = static_cast<int>(get_kv_float(ent.kv, "triggerstate", 2.0f));
             return ts != 0; // OFF-only relays reset a multisource rather than contributing an ON input
         }
+        if (c == "trigger_auto") {
+            const int ts = static_cast<int>(get_kv_float(ent.kv, "triggerstate", 1.0f));
+            return ts != 0;
+        }
         if (c == "func_wall" || c == "func_illusionary" || c == "func_wall_toggle" ||
             c == "env_render" || c == "env_sprite" || c == "env_glow" || c == "env_fog" ||
             c == "ambient_generic" || c == "multisource" || c == "speaker" ||
@@ -926,7 +937,7 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
                 ++count;
             }
         }
-        ms.expected_inputs = std::max(1, count);
+        ms.expected_inputs = count;
     }
 
     // Emit initial env_beam / env_laser FX if StartOn (spawnflags & 1)
@@ -936,19 +947,13 @@ void WorldSimulation::load_from_world(const formats::BspWorldMesh& mesh, bool is
         }
     }
 
-    // Fire trigger_auto entities after all map entities have been loaded (honoring globalstate)
-    for (const auto& at : auto_triggers) {
-        if (!at.globalstate.empty()) {
-            const auto gs_it = global_states_.find(at.globalstate);
-            if (gs_it == global_states_.end() || gs_it->second != 1) {
-                continue;
-            }
-        }
-        if (at.delay <= 0.0f) {
-            fire_target(at.target);
-        } else {
-            pending_fires_.push_back({at.target, at.delay, 2, {}});
-        }
+    for (const auto& tgt : startup_sentence_targets) {
+        fire_target(tgt);
+    }
+
+    // Fire trigger_auto entities after all map entities load, unless deferred until transition globals arrive.
+    if (!defer_auto_triggers) {
+        fire_auto_triggers(/*only_unfired=*/false);
     }
 
     initial_entities_ = entities_;
@@ -1023,6 +1028,35 @@ void WorldSimulation::bind_pickup_mesh(
     }
 }
 
+void WorldSimulation::fire_auto_triggers(bool only_unfired) {
+    for (std::size_t idx = 0; idx < auto_triggers_.size(); ++idx) {
+        auto& at = auto_triggers_[idx];
+        if (at.removed) continue;
+        if (only_unfired && at.fired_this_load) continue;
+        if (!at.globalstate.empty()) {
+            const auto gs_it = global_states_.find(at.globalstate);
+            if (gs_it == global_states_.end() || gs_it->second != 1) {
+                continue;
+            }
+        }
+        at.fired_this_load = true;
+        if (at.remove_on_fire) {
+            at.removed = true;
+        }
+        const std::string ckey = "auto:" + std::to_string(idx);
+        if (at.delay <= 0.0f) {
+            if (!at.target.empty()) {
+                fire_target_impl(at.target, 0, at.trigger_state, ckey);
+            }
+            if (!at.killtarget.empty()) {
+                kill_target(at.killtarget);
+            }
+        } else {
+            pending_fires_.push_back({at.target, at.delay, at.trigger_state, ckey, at.killtarget});
+        }
+    }
+}
+
 bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, Vec3& out_player_origin_goldsrc) {
     for (const auto& [k, v] : req.global_states) {
         if (!k.empty()) {
@@ -1030,18 +1064,20 @@ bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, V
         }
     }
     changelevel_cooldown_ = 2.5f;
-    if (!req.has_landmark || req.landmark_name.empty()) {
+    auto finish_transition = [&]() {
         if (!req.changetarget.empty()) {
             fire_target(req.changetarget);
         }
+        fire_auto_triggers(/*only_unfired=*/true);
+    };
+    if (!req.has_landmark || req.landmark_name.empty()) {
+        finish_transition();
         return false;
     }
     const std::string lm_low = to_lower(req.landmark_name);
     auto lm_it = landmarks_.find(lm_low);
     if (lm_it == landmarks_.end()) {
-        if (!req.changetarget.empty()) {
-            fire_target(req.changetarget);
-        }
+        finish_transition();
         return false;
     }
     const Vec3 lm = lm_it->second;
@@ -1161,9 +1197,7 @@ bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, V
             }
         }
     }
-    if (!req.changetarget.empty()) {
-        fire_target(req.changetarget);
-    }
+    finish_transition();
     return true;
 }
 

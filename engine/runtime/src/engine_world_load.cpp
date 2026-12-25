@@ -600,7 +600,12 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                            (!is_hl1_campaign_map(map_label) && dm_spawn_ent_count >= 2u);
     world::WorldSimulation next_world_sim;
     load_surface_materials();
-    next_world_sim.load_from_world(mesh, is_dm_map, console_.get_bool("mp_allowmonsters", false));
+    next_world_sim.load_from_world(
+        mesh,
+        is_dm_map,
+        console_.get_bool("mp_allowmonsters", false),
+        /*defer_auto_triggers=*/pending_transition_.active
+    );
     if (has_collision) {
         next_world_sim.ground_entities(next_collision);
     }
@@ -986,24 +991,25 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             player_.restore_state_goldsrc(new_player_origin_g, tr.player_vel_g, tr.noclip, tr.crouching);
             world_info_.spawn_position = player_.eye_position_yup();
             world_info_.spawn_yaw_radians = tr.yaw_rad;
-            collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
-            if (device_) {
-                for (const auto& slice : world_sim_.take_dirty_vertex_slices()) {
-                    scratch_gpu_verts_.resize(slice.vertices.size());
-                    for (std::size_t i = 0; i < slice.vertices.size(); ++i) {
-                        const auto& v = slice.vertices[i];
-                        scratch_gpu_verts_[i] = rhi::WorldVertexData{
-                            {v.pos[0], v.pos[1], v.pos[2]},
-                            {v.normal[0], v.normal[1], v.normal[2]},
-                            {v.uv[0], v.uv[1]},
-                            {v.lm_uv[0], v.lm_uv[1]},
-                            v.flags
-                        };
-                    }
-                    upload_world_vertex_slice_tracked(slice.first_vertex, scratch_gpu_verts_);
-                }
-            }
             trigger_screen_flash(0.0f, 0.0f, 0.0f, 0.30f);
+        }
+        // Always refresh solids and dirty brush slices after transition globals + deferred trigger_auto run.
+        collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
+        if (device_) {
+            for (const auto& slice : world_sim_.take_dirty_vertex_slices()) {
+                scratch_gpu_verts_.resize(slice.vertices.size());
+                for (std::size_t i = 0; i < slice.vertices.size(); ++i) {
+                    const auto& v = slice.vertices[i];
+                    scratch_gpu_verts_[i] = rhi::WorldVertexData{
+                        {v.pos[0], v.pos[1], v.pos[2]},
+                        {v.normal[0], v.normal[1], v.normal[2]},
+                        {v.uv[0], v.uv[1]},
+                        {v.lm_uv[0], v.lm_uv[1]},
+                        v.flags
+                    };
+                }
+                upload_world_vertex_slice_tracked(slice.first_vertex, scratch_gpu_verts_);
+            }
         }
     }
 
