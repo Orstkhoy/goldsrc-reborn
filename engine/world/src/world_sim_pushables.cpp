@@ -79,9 +79,11 @@ f32 sweep_aabb_vs_aabb_axis(
     return delta;
 }
 
-// Sweeps a box's leading face (center + 4 corners inset slightly) against static BSP geometry.
+// Sweeps a box's leading face (center + 4 corners inset slightly) against the map and its solid brushes.
+// The samples start inside the box, and the box is one of those brushes, so it has to leave out itself.
 f32 sweep_aabb_vs_bsp_axis(
     const physics::BspCollisionWorld* collision,
+    i32 self_id,
     int axis,
     f32 delta,
     Vec3 cur_min,
@@ -135,7 +137,7 @@ f32 sweep_aabb_vs_bsp_axis(
         if (axis == 0) e.x += sweep_len;
         else if (axis == 1) e.y += sweep_len;
         else e.z += sweep_len;
-        const auto tr = collision->trace_hull(s, e, 0u);
+        const auto tr = collision->trace_hull_ignoring(s, e, 0u, self_id);
         if (tr.all_solid || tr.start_solid) {
             return 0.0f;
         }
@@ -171,7 +173,7 @@ void WorldSimulation::step_pushables(
     const Vec3 eye_g = physics::BspCollisionWorld::yup_to_goldsrc(player_eye_yup);
 
     auto sweep_against_world_and_solids = [&](const BrushEntity& self, int axis, f32 delta, Vec3 cur_min, Vec3 cur_max) -> f32 {
-        f32 clamped = sweep_aabb_vs_bsp_axis(collision, axis, delta, cur_min, cur_max, kSkin);
+        f32 clamped = sweep_aabb_vs_bsp_axis(collision, self.id, axis, delta, cur_min, cur_max, kSkin);
         if (std::abs(clamped) < 1e-6f) {
             return 0.0f;
         }
