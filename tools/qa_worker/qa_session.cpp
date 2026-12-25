@@ -90,6 +90,7 @@ Result<bool> QaSession::reset(GsrQaShmSlot& slot) {
     level_transitions_ = 0;
     all_solid_ticks_ = 0;
     nan_events_ = 0;
+    placed_ = false;
     last_health_ = engine_->player_health();
     done_.clear();
     interactions_ = 0;
@@ -100,6 +101,27 @@ Result<bool> QaSession::reset(GsrQaShmSlot& slot) {
     ignore_initial_state();
     observe(slot);
     return true;
+}
+
+bool QaSession::place(GsrQaShmSlot& slot) {
+    const Vec3 origin{slot.origin_g[0], slot.origin_g[1], slot.origin_g[2]};
+    const Vec3 velocity{slot.velocity_g[0], slot.velocity_g[1], slot.velocity_g[2]};
+    const f32 yaw = slot.view_angles_deg[0];
+    const f32 pitch = slot.view_angles_deg[1];
+    const bool usable = finite(origin) && finite(velocity) && std::isfinite(yaw) && std::isfinite(pitch);
+    if (usable) {
+        engine_->place_player_goldsrc(origin, velocity, (slot.button_mask & GSR_QA_BTN_DUCK) != 0u);
+        input_.look((90.0f - yaw) / kRadToDeg, -pitch / kRadToDeg);
+        last_health_ = engine_->player_health();
+        placed_ = true;
+        // What the player did before has nothing to do with the new place.
+        all_solid_ticks_ = 0;
+        ride_ = {};
+        riding_ = false;
+        brushes_.reset();
+    }
+    observe(slot);
+    return usable;
 }
 
 void QaSession::ignore_initial_state() {
@@ -345,6 +367,7 @@ void QaSession::observe(GsrQaShmSlot& slot) {
     slot.map_crc32 = map_crc32_;
 
     slot.taint_flags = nan_events_ > 0u ? GSR_QA_TAINT_NAN_OR_INF_STATE : GSR_QA_TAINT_NONE;
+    if (placed_) slot.taint_flags |= GSR_QA_TAINT_FORCED_NOCLIP_OR_CHEAT;
     slot.level_transition_count = level_transitions_;
     slot.all_solid_ticks = all_solid_ticks_;
     slot.nan_or_inf_events = nan_events_;
@@ -358,7 +381,7 @@ void QaSession::observe(GsrQaShmSlot& slot) {
     slot.items_taken_count = items_taken_;
     slot.hud_scope_quads_drawn = 1u; // nothing is rendered, so render checks must stay quiet
 
-    slot.slot_flags = GSR_QA_SLOT_HAS_RAYGRID | GSR_QA_SLOT_WORKER_READY;
+    slot.slot_flags = GSR_QA_SLOT_HAS_RAYGRID | GSR_QA_SLOT_WORKER_READY | GSR_QA_SLOT_CAN_PLACE;
     if (engine_->is_player_dead() || nan_events_ > 0u) slot.slot_flags |= GSR_QA_SLOT_EPISODE_DONE;
     if (nan_events_ == 0u && slot.skip_view == 0u) cast_rays(slot);
 }

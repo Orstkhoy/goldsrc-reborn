@@ -241,6 +241,14 @@ public:
     void set_noclip(bool enabled) noexcept { player_.set_noclip(enabled); }
     [[nodiscard]] bool is_noclip() const noexcept { return player_.is_noclip(); }
     [[nodiscard]] const physics::PlayerMove& player() const noexcept { return player_; }
+    // For test tools: puts a healthy player at an exact place.
+    void place_player_goldsrc(Vec3 origin, Vec3 velocity, bool crouching) noexcept {
+        player_.restore_state_goldsrc(origin, velocity, false, crouching);
+        player_dead_ = false;
+        health_f_ = 100.0f;
+        hud_health_ = 100;
+        drown_timer_ = 0.0f;
+    }
     [[nodiscard]] const physics::BspCollisionWorld& collision() const noexcept { return collision_; }
     [[nodiscard]] audio::AudioEngine& audio() noexcept { return audio_; }
     [[nodiscard]] const audio::AudioEngine& audio() const noexcept { return audio_; }

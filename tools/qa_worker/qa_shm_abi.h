@@ -33,6 +33,14 @@
 #define GSR_QA_SLOT_EPISODE_DONE      (1u << 2)
 #define GSR_QA_SLOT_MILESTONE_REACHED (1u << 3)
 #define GSR_QA_SLOT_WORKER_READY      (1u << 4)
+#define GSR_QA_SLOT_CAN_PLACE         (1u << 5) /* this worker knows GSR_QA_REQUEST_PLACE */
+
+/* reset_requested values */
+#define GSR_QA_REQUEST_NONE  0u
+#define GSR_QA_REQUEST_RESET 1u /* cold start of the map */
+#define GSR_QA_REQUEST_PLACE 2u /* put the player at origin_g with velocity_g and view_angles_deg, ducking if
+                                   button_mask says so, at full health. The world goes on as it is. Sets
+                                   GSR_QA_TAINT_FORCED_NOCLIP_OR_CHEAT until the next reset */
 
 /* button_mask bits (GoldSrc IN_* compatible subset) */
 #define GSR_QA_BTN_ATTACK1    (1u << 0)
@@ -91,7 +99,7 @@ typedef struct GsrQaShmSlot {
     float    delta_pitch_deg;
     uint32_t button_mask;
     uint8_t  weapon_select;
-    uint8_t  reset_requested;
+    uint8_t  reset_requested; /* GSR_QA_REQUEST_* */
     uint8_t  strict_scripts;
     uint8_t  skip_view; /* 1 = do not refresh the sensory tensors, used while replaying */
     uint32_t reserved_act[3];

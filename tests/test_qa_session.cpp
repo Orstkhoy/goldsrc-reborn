@@ -390,6 +390,45 @@ int main() {
         std::filesystem::remove(file, ec);
     }
 
+    // A player who is put back to an earlier moment walks on exactly as before.
+    {
+        expect(static_cast<bool>(session.reset(s)), "reset");
+        expect((s.slot_flags & GSR_QA_SLOT_CAN_PLACE) != 0u, "the worker says that it can place the player");
+        expect((s.taint_flags & GSR_QA_TAINT_FORCED_NOCLIP_OR_CHEAT) == 0u, "a fresh start is not marked");
+        const auto walk = [&](int from, int to) {
+            for (int i = from; i < to; ++i) {
+                set_action(s, 1.0f, static_cast<float>((i * 17) % 23 - 11), i % 10 == 5 ? GSR_QA_BTN_JUMP : 0u);
+                session.step(s);
+            }
+        };
+        walk(0, 33);
+        const GsrQaShmSlot moment = s;
+        walk(33, 60);
+        const GsrQaShmSlot later = s;
+        expect(std::hypot(later.origin_g[0] - moment.origin_g[0], later.origin_g[1] - moment.origin_g[1]) > 20.0f, "the player moved on");
+
+        std::memcpy(s.origin_g, moment.origin_g, sizeof(s.origin_g));
+        std::memcpy(s.velocity_g, moment.velocity_g, sizeof(s.velocity_g));
+        std::memcpy(s.view_angles_deg, moment.view_angles_deg, sizeof(s.view_angles_deg));
+        s.button_mask = 0u;
+        expect(session.place(s), "a usable place is accepted");
+        expect(s.origin_g[0] == moment.origin_g[0] && s.origin_g[2] == moment.origin_g[2] && s.velocity_g[1] == moment.velocity_g[1],
+               "the player is exactly there");
+        expect(std::abs(s.view_angles_deg[0] - moment.view_angles_deg[0]) < 0.01f && s.health == 100, "looks the same way, healthy");
+        expect((s.taint_flags & GSR_QA_TAINT_FORCED_NOCLIP_OR_CHEAT) != 0u, "a placed player is marked");
+        walk(33, 60);
+        float off = 0.0f;
+        for (int k = 0; k < 3; ++k) off = std::max(off, std::abs(s.origin_g[k] - later.origin_g[k]));
+        expect(off < 0.5f, "the same keys lead to the same place");
+
+        s.button_mask = GSR_QA_BTN_DUCK;
+        expect(session.place(s) && (s.locomotion_flags & GSR_QA_LOCO_DUCKING) != 0u, "can be placed ducking");
+        const float x = s.origin_g[0];
+        s.origin_g[0] = std::nanf("");
+        expect(!session.place(s) && s.origin_g[0] == x, "a place that is no number changes nothing");
+        expect(static_cast<bool>(session.reset(s)) && (s.taint_flags & GSR_QA_TAINT_FORCED_NOCLIP_OR_CHEAT) == 0u, "a reset clears the mark");
+    }
+
     // Garbage input must not break the engine.
     expect(static_cast<bool>(session.reset(s)), "reset");
     set_action(s, std::nanf(""), std::nanf(""), 0xFFFFFFFFu);

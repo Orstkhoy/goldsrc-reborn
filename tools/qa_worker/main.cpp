@@ -200,7 +200,10 @@ int main(int argc, char** argv) {
             }
             continue;
         }
-        if (slot->reset_requested != 0u) {
+        if (slot->reset_requested == GSR_QA_REQUEST_PLACE) {
+            (void)session.place(*slot);
+            fresh = false;
+        } else if (slot->reset_requested != GSR_QA_REQUEST_NONE) {
             // The engine that was just started has not played yet, so the first reset is free.
             if (!fresh) {
                 if (auto res = session.reset(*slot); !res) return fail(res.error().message);
