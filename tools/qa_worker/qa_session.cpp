@@ -18,6 +18,8 @@ constexpr f32 kFovY = 60.0f / kRadToDeg;
 constexpr f32 kCellSize = 128.0f;
 constexpr u32 kMaxTicksPerStep = 100u;
 constexpr f32 kInteractionRange = 128.0f;
+constexpr f32 kJumpRoom = 16.0f;
+constexpr f32 kHeldRange = 2.0f;
 constexpr u32 kFirstPickupKey = 0x10000u; // see `WorldSimulation::append_interaction_keys`
 
 static_assert(runtime::ScriptedInput::kAttack1 == GSR_QA_BTN_ATTACK1 && runtime::ScriptedInput::kJump == GSR_QA_BTN_JUMP &&
@@ -90,6 +92,8 @@ Result<bool> QaSession::reset(GsrQaShmSlot& slot) {
     done_.clear();
     interactions_ = 0;
     items_taken_ = 0;
+    ride_ = {};
+    riding_ = false;
     ignore_initial_state();
     observe(slot);
     return true;
@@ -120,6 +124,49 @@ void QaSession::track_map_change() {
     ignore_initial_state();
 }
 
+i32 QaSession::platform_under_player() const {
+    const auto& player = engine_->player();
+    if (!player.is_on_ground() || player.is_noclip()) return 0;
+    const Vec3 at = player.origin_goldsrc();
+    const auto below = engine_->collision().trace_hull(at, {at.x, at.y, at.z - 2.0f}, player.is_crouching() ? 3u : 1u);
+    return below.fraction < 1.0f ? std::max(0, below.hit_entity_id) : 0;
+}
+
+void QaSession::track_ride(i32 platform, Vec3 from, Vec3 velocity_before, f32 dt) {
+    riding_ = false;
+    if (platform <= 0) return ride_.off();
+    const auto& sim = engine_->world_sim();
+    const Vec3 shift = sim.entity_frame_delta(platform);
+    Vec3 turn = sim.entity_angle_delta_deg(platform);
+    if (std::abs(turn.y) < 1e-5f) turn.y = sim.entity_yaw_delta(platform) * kRadToDeg;
+    const Vec3 pivot = sim.entity_world_pivot(platform);
+    const Vec3 carry = physics::compute_3axis_rider_carry_goldsrc(
+        from, {{pivot.x - shift.x, pivot.y - shift.y, pivot.z - shift.z}, shift, turn});
+    riding_ = std::abs(carry.x) + std::abs(carry.y) + std::abs(carry.z) > 1e-5f;
+    const f32 ahead = std::sqrt(carry.x * carry.x + carry.y * carry.y);
+    if (ahead < 1e-5f) return ride_.off();
+
+    const auto& player = engine_->player();
+    RideWatch::Tick tick{};
+    tick.from = from;
+    tick.to = player.origin_goldsrc();
+    tick.velocity_before = velocity_before;
+    tick.velocity_after = player.velocity_goldsrc();
+    tick.carry = carry;
+    tick.dt = dt;
+    tick.on_ground = player.is_on_ground();
+    tick.jumped = player.last_events().jumped;
+
+    // Look a little ahead in the platform's direction. A jumping player must have room to fly on. A standing one may
+    // only be held back by the map itself or by a character (ids of 0 and below), never by a door or barrier.
+    const f32 look = (tick.jumped ? kJumpRoom : kHeldRange) / ahead;
+    const Vec3 at = tick.jumped ? Vec3{from.x + carry.x, from.y + carry.y, from.z + carry.z} : tick.to;
+    const auto hit = engine_->collision().trace_hull(
+        at, {at.x + carry.x * look, at.y + carry.y * look, at.z}, player.is_crouching() ? 3u : 1u);
+    tick.held = (hit.fraction < 1.0f || hit.start_solid) && (tick.jumped || hit.hit_entity_id <= 0);
+    ride_.add(tick);
+}
+
 void QaSession::step(GsrQaShmSlot& slot) {
     runtime::ScriptedInput input{};
     input.forward = slot.forward_move;
@@ -134,6 +181,10 @@ void QaSession::step(GsrQaShmSlot& slot) {
     const f32 dt = std::isfinite(slot.fixed_dt) && slot.fixed_dt > 0.0f ? std::min(slot.fixed_dt, 0.05f) : 0.01f;
     const u32 ticks = std::clamp(slot.step_ticks, 1u, kMaxTicksPerStep);
     for (u32 i = 0; i < ticks && !engine_->is_player_dead(); ++i) {
+        const i32 platform = platform_under_player();
+        const Vec3 from = engine_->player().origin_goldsrc();
+        const Vec3 velocity_before = engine_->player().velocity_goldsrc();
+        const u32 maps_before = level_transitions_;
         engine_->step_player(cmd, dt);
         total_ticks_ += 1u;
         track_map_change();
@@ -146,6 +197,7 @@ void QaSession::step(GsrQaShmSlot& slot) {
         }
         const bool wedged = engine_->collision().trace_hull(origin, origin, player.is_crouching() ? 3u : 1u).all_solid;
         all_solid_ticks_ = wedged ? all_solid_ticks_ + 1u : 0u;
+        track_ride(level_transitions_ == maps_before ? platform : 0, from, velocity_before, dt);
     }
     track_interactions();
     observe(slot);
@@ -187,6 +239,7 @@ void QaSession::observe(GsrQaShmSlot& slot) {
     if (player.is_on_ladder()) loco |= GSR_QA_LOCO_ON_LADDER;
     if (player.water_level() > 0) loco |= GSR_QA_LOCO_IN_WATER;
     if (engine_->world_sim().player_has_suit()) loco |= GSR_QA_LOCO_HAS_SUIT;
+    if (riding_) loco |= GSR_QA_LOCO_ON_MOVING_PLATFORM;
     slot.locomotion_flags = loco;
 
     slot.step_extrinsic_reward = 0.0f; // rewards are defined by the trainer
@@ -205,6 +258,8 @@ void QaSession::observe(GsrQaShmSlot& slot) {
     slot.level_transition_count = level_transitions_;
     slot.all_solid_ticks = all_solid_ticks_;
     slot.nan_or_inf_events = nan_events_;
+    slot.platform_drift_speed_ups = ride_.take_slide();
+    slot.platform_jump_loss_ups = ride_.take_jump_loss();
     slot.interaction_count = interactions_;
     slot.items_taken_count = items_taken_;
     slot.hud_scope_quads_drawn = 1u; // nothing is rendered, so render checks must stay quiet
