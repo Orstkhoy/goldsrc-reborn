@@ -56,6 +56,104 @@ std::vector<unsigned char> play(gsr::qa::QaSession& session, GsrQaShmSlot& s) {
     return seen;
 }
 
+// A platform that drives east at 200 units per second, and the player on it.
+gsr::qa::RideWatch::Tick ride_tick() {
+    gsr::qa::RideWatch::Tick t{};
+    t.dt = 0.01f;
+    t.carry = {2.0f, 0.0f, 0.0f};
+    t.to = t.carry;
+    t.on_ground = true;
+    return t;
+}
+
+float ride(const gsr::qa::RideWatch::Tick& tick, int ticks = 50) {
+    gsr::qa::RideWatch watch;
+    for (int i = 0; i < ticks; ++i) watch.add(tick);
+    const float worst = watch.take_worst();
+    expect(watch.take_worst() == 0.0f, "each slide is reported once");
+    return worst;
+}
+
+void test_ride_watch() {
+    using Watch = gsr::qa::RideWatch;
+
+    // Must stay quiet.
+    expect(ride(ride_tick()) < 0.1f, "standing still on a platform is no slide");
+    {
+        auto walk = ride_tick();
+        walk.velocity_before = walk.velocity_after = {-120.0f, 250.0f, 0.0f};
+        walk.to = {0.8f, 2.5f, 0.0f};
+        expect(ride(walk) < 0.1f, "walking on a platform is no slide");
+
+        auto held = ride_tick();
+        held.to = {};
+        held.held = true;
+        expect(ride(held) == 0.0f, "being held back by a wall of the map is no slide");
+
+        auto slow = ride_tick();
+        slow.carry = {0.1f, 0.0f, 0.0f};
+        slow.to = {};
+        expect(ride(slow) == 0.0f, "a platform that hardly moves is ignored");
+
+        auto lift = ride_tick();
+        lift.carry = {0.0f, 0.0f, 3.0f};
+        lift.to = {0.0f, 0.0f, 0.0f};
+        expect(ride(lift) == 0.0f, "only sideways movement counts");
+
+        auto teleport = ride_tick();
+        teleport.to = {900.0f, 0.0f, 0.0f};
+        expect(ride(teleport) == 0.0f, "a teleport is no slide");
+
+        auto jump = ride_tick();
+        jump.jumped = true;
+        jump.on_ground = false;
+        jump.velocity_before = {50.0f, 0.0f, 0.0f};
+        jump.velocity_after = {250.0f, 0.0f, 268.0f};
+        expect(ride(jump, 1) < 0.1f, "a jump that keeps the speed of the platform is fine");
+        jump.velocity_after = {50.0f, 0.0f, 268.0f};
+        jump.held = true;
+        expect(ride(jump, 1) == 0.0f, "a jump against a wall may lose speed");
+    }
+    {
+        Watch watch;
+        auto bump = ride_tick();
+        bump.to = {8.0f, 0.0f, 0.0f};
+        watch.add(bump);
+        for (int i = 0; i < 24; ++i) watch.add(ride_tick());
+        expect(watch.take_worst() < 30.0f, "one bump is not a steady slide");
+        watch.off();
+        for (int i = 0; i < 10; ++i) {
+            for (int k = 0; k < 20; ++k) watch.add(bump);
+            watch.off();
+        }
+        expect(watch.take_worst() == 0.0f, "leaving the platform starts the measurement again");
+    }
+    {
+        auto broken = ride_tick();
+        broken.dt = 0.0f;
+        expect(ride(broken) == 0.0f, "a tick without time is ignored");
+    }
+
+    // Must be noticed.
+    {
+        auto forward = ride_tick();
+        forward.to = {4.0f, 0.0f, 0.0f};
+        const float ups = ride(forward);
+        expect(ups > 195.0f && ups < 205.0f, "being pushed to the front is measured in units per second");
+        auto left_behind = ride_tick();
+        left_behind.to = {};
+        const float behind = ride(left_behind);
+        expect(behind > 195.0f && behind < 205.0f, "being left behind is a slide too");
+        auto jump = ride_tick();
+        jump.jumped = true;
+        jump.on_ground = false;
+        jump.velocity_before = {50.0f, 30.0f, 0.0f};
+        jump.velocity_after = {50.0f, 30.0f, 268.0f};
+        const float lost = ride(jump, 1);
+        expect(lost > 195.0f && lost < 205.0f, "a jump that loses the speed of the platform is noticed at once");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -65,6 +163,8 @@ int main() {
     (void)setenv("GSR_NO_STEAM_AUTODETECT", "1", 1);
 #endif
     gsr::core::set_min_log_level(gsr::core::LogLevel::Warn);
+
+    test_ride_watch();
 
     const auto slot = std::make_unique<GsrQaShmSlot>();
     GsrQaShmSlot& s = *slot;
@@ -143,6 +243,8 @@ int main() {
         }
         expect(s.origin_g[0] == x && s.origin_g[1] == y && s.ray_depth_q16[17][32] == depth, "replay without view is exact");
         expect(s.interaction_count == 0u && s.items_taken_count == 0u, "nothing to interact with in the test chamber");
+        expect(s.platform_drift_speed_ups == 0.0f && (s.locomotion_flags & GSR_QA_LOCO_ON_MOVING_PLATFORM) == 0u,
+               "solid ground is not a moving platform");
     }
 
     // A recording ends at the same place in the game window, whatever the player's own settings are,
