@@ -221,13 +221,9 @@ void WorldSimulation::step(
                     const f32 target_prog = start_open ? (1.0f - crank.progress) : crank.progress;
                     if (std::abs(dst.progress - target_prog) > 1e-5f) {
                         const Vec3 old_ofs = current_offset_goldsrc(dst);
-                        const bool is_z_rot =
-                            (dst.kind == BrushEntityKind::MomentaryRotButton ||
-                             dst.kind == BrushEntityKind::DoorRotating ||
-                             dst.kind == BrushEntityKind::Rotating) &&
-                            std::abs(dst.rot_axis.z) > 0.5f;
+                        const bool is_z_rot = has_axis_rotation(dst) && std::abs(dst.rot_axis.z) > 0.5f;
                         const f32 old_yaw = is_z_rot
-                            ? (dst.travel_distance * dst.progress * math::kPi / 180.0f)
+                            ? (mover_rotation_deg(dst, dst.progress) * math::kPi / 180.0f)
                             : 0.0f;
                         const f32 prev_dst_prog = dst.progress;
                         dst.progress = target_prog;
@@ -244,7 +240,7 @@ void WorldSimulation::step(
                             new_ofs.z - old_ofs.z
                         };
                         if (is_z_rot) {
-                            const f32 new_yaw = (dst.travel_distance * dst.progress * math::kPi / 180.0f);
+                            const f32 new_yaw = mover_rotation_deg(dst, dst.progress) * math::kPi / 180.0f;
                             dst.frame_yaw_delta = new_yaw - old_yaw;
                         }
                         emit_dirty_slice(dst);
@@ -1005,110 +1001,7 @@ void WorldSimulation::step(
             continue;
         }
 
-        const Vec3 old_offset = current_offset_goldsrc(ent);
-        const f32 prev_progress = ent.progress;
-        const f32 rate = ent.speed / std::max(1.0f, std::abs(ent.travel_distance));
-
-        bool finished_open = false;
-        bool finished_close = false;
-        switch (ent.state) {
-            case MoverState::Closed:
-                break;
-            case MoverState::Opening:
-                ent.progress = std::min(1.0f, ent.progress + rate * dt);
-                if (ent.progress >= 1.0f) {
-                    ent.state = MoverState::Open;
-                    ent.wait_timer = ent.wait_seconds;
-                    finished_open = true;
-                }
-                break;
-            case MoverState::Open:
-                if (ent.wait_seconds >= 0.0f) {
-                    ent.wait_timer -= dt;
-                    if (ent.wait_timer <= 0.0f) {
-                        ent.state = MoverState::Closing;
-                        if (!ent.sound_close.empty()) {
-                            sound_events_.push_back({ent.sound_close, entity_center_yup(ent), 0.8f, 0.92f, true});
-                        }
-                    }
-                }
-                break;
-            case MoverState::Closing:
-                ent.progress = std::max(0.0f, ent.progress - rate * dt);
-                if (ent.progress <= 0.0f) {
-                    ent.state = MoverState::Closed;
-                    finished_close = true;
-                }
-                break;
-        }
-
-        if (std::abs(ent.progress - prev_progress) > 1e-5f) {
-            const Vec3 new_offset = current_offset_goldsrc(ent);
-            ent.frame_delta = {
-                new_offset.x - old_offset.x,
-                new_offset.y - old_offset.y,
-                new_offset.z - old_offset.z
-            };
-            if (ent.kind == BrushEntityKind::DoorRotating || ent.kind == BrushEntityKind::RotButton) {
-                const f32 ddeg = ent.travel_distance * (ent.progress - prev_progress);
-                ent.frame_angle_delta_deg = {
-                    ent.rot_axis.y * ddeg,
-                    ent.rot_axis.z * ddeg,
-                    ent.rot_axis.x * ddeg
-                };
-                if (std::abs(ent.rot_axis.z) > 0.5f) {
-                    ent.frame_yaw_delta = ddeg * math::kPi / 180.0f;
-                }
-            }
-            emit_dirty_slice(ent);
-            if (ent.kind == BrushEntityKind::TrackChange && !ent.track_train_name.empty()) {
-                for (auto& dst : entities_) {
-                    if (!dst.killed && dst.kind == BrushEntityKind::TrackTrain && dst.targetname == ent.track_train_name) {
-                        dst.offset_g.x += ent.frame_delta.x;
-                        dst.offset_g.y += ent.frame_delta.y;
-                        dst.offset_g.z += ent.frame_delta.z;
-                        dst.frame_delta.x += ent.frame_delta.x;
-                        dst.frame_delta.y += ent.frame_delta.y;
-                        dst.frame_delta.z += ent.frame_delta.z;
-                        emit_dirty_slice(dst);
-                    }
-                }
-            }
-        }
-
-        if (finished_open || finished_close) {
-            if (finished_close &&
-                (ent.kind == BrushEntityKind::Button || ent.kind == BrushEntityKind::RotButton) &&
-                ent.tex_frame != 0u) {
-                ent.tex_frame = 0u;
-                submodel_tex_frame_events_.push_back({ent.submodel_index, 0u});
-            }
-            if ((ent.kind == BrushEntityKind::Door || ent.kind == BrushEntityKind::DoorRotating) && !ent.netname.empty()) {
-                fire_target(ent.netname);
-            }
-            if (ent.kind == BrushEntityKind::TrackChange) {
-                const std::string& dest_track = finished_open ? ent.top_track : ent.bottom_track;
-                const i32 dest_node = lookup_path_node(dest_track);
-                if (!ent.track_train_name.empty() && dest_node >= 0) {
-                    for (auto& dst : entities_) {
-                        if (!dst.killed && dst.kind == BrushEntityKind::TrackTrain && dst.targetname == ent.track_train_name) {
-                            dst.next_node = dest_node;
-                            dst.moving = true;
-                            dst.wait_timer = 0.0f;
-                            if (dst.cur_speed <= 0.0f) {
-                                dst.cur_speed = (dst.start_speed > 0.0f) ? dst.start_speed : dst.speed;
-                            }
-                        }
-                    }
-                }
-                if (!ent.target.empty()) {
-                    fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
-                }
-                if (!ent.killtarget.empty()) {
-                    kill_target(ent.killtarget);
-                }
-            }
-        }
+        step_mover_state(ent, dt);
     }
 
     // Issue #64: Carry buttons attached to moving elevators/platforms with their parent mover.

@@ -55,13 +55,8 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
             }
             box_mins.x = mn_x; box_maxs.x = mx_x;
             box_mins.y = mn_y; box_maxs.y = mx_y;
-        } else if ((ent.kind == BrushEntityKind::DoorRotating ||
-                    ent.kind == BrushEntityKind::MomentaryRotButton ||
-                    ent.kind == BrushEntityKind::RotButton ||
-                    ent.kind == BrushEntityKind::Rotating ||
-                    ent.kind == BrushEntityKind::Pendulum) &&
-                   std::abs(ent.rot_axis.z) > 0.5f) {
-            const f32 rot_yaw = (ent.travel_distance * ent.progress) * math::kPi / 180.0f;
+        } else if (has_axis_rotation(ent) && std::abs(ent.rot_axis.z) > 0.5f) {
+            const f32 rot_yaw = mover_rotation_deg(ent, ent.progress) * math::kPi / 180.0f;
             if (std::abs(rot_yaw) > 1e-4f) {
                 box_yaw = rot_yaw;
                 const f32 c = std::cos(box_yaw);
@@ -80,13 +75,9 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
                 box_mins.x = mn_x; box_maxs.x = mx_x;
                 box_mins.y = mn_y; box_maxs.y = mx_y;
             }
-        } else if ((ent.kind == BrushEntityKind::DoorRotating ||
-                    ent.kind == BrushEntityKind::MomentaryRotButton ||
-                    ent.kind == BrushEntityKind::RotButton ||
-                    ent.kind == BrushEntityKind::Rotating ||
-                    ent.kind == BrushEntityKind::Pendulum) &&
+        } else if (has_axis_rotation(ent) &&
                    (std::abs(ent.rot_axis.x) > 0.5f || std::abs(ent.rot_axis.y) > 0.5f)) {
-            const f32 ang = (ent.travel_distance * ent.progress) * math::kPi / 180.0f;
+            const f32 ang = mover_rotation_deg(ent, ent.progress) * math::kPi / 180.0f;
             if (std::abs(ang) > 1e-4f) {
                 const f32 c = std::cos(ang);
                 const f32 s = std::sin(ang);
@@ -121,13 +112,9 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
             }
         }
         const bool non_z_rotated =
-            (ent.kind == BrushEntityKind::DoorRotating ||
-             ent.kind == BrushEntityKind::MomentaryRotButton ||
-             ent.kind == BrushEntityKind::RotButton ||
-             ent.kind == BrushEntityKind::Rotating ||
-             ent.kind == BrushEntityKind::Pendulum) &&
+            has_axis_rotation(ent) &&
             (std::abs(ent.rot_axis.x) > 0.5f || std::abs(ent.rot_axis.y) > 0.5f) &&
-            std::abs(ent.travel_distance * ent.progress) > 0.5f;
+            std::abs(mover_rotation_deg(ent, ent.progress)) > 0.5f;
         u8 nav_flags = physics::NavSolidFlags::kStatic;
         if (ent.kind == BrushEntityKind::Door ||
             ent.kind == BrushEntityKind::DoorRotating ||
@@ -455,13 +442,8 @@ f32 WorldSimulation::entity_yaw_by_targetname(std::string_view targetname) const
     const std::string t = to_lower(targetname);
     for (const auto& ent : entities_) {
         if (ent.targetname == t) {
-            if ((ent.kind == BrushEntityKind::DoorRotating ||
-                 ent.kind == BrushEntityKind::MomentaryRotButton ||
-                 ent.kind == BrushEntityKind::RotButton ||
-                 ent.kind == BrushEntityKind::Rotating ||
-                 ent.kind == BrushEntityKind::Pendulum) &&
-                std::abs(ent.rot_axis.z) > 0.5f) {
-                return (ent.travel_distance * ent.progress) * math::kPi / 180.0f;
+            if (has_axis_rotation(ent) && std::abs(ent.rot_axis.z) > 0.5f) {
+                return mover_rotation_deg(ent, ent.progress) * math::kPi / 180.0f;
             }
             return ent.cur_yaw_radians;
         }
@@ -704,6 +686,13 @@ void WorldSimulation::deserialize_state(std::string_view data) {
                     ent.next_node = next_node;
                     ent.cur_speed = std::max(0.0f, spd);
                     ent.wait_timer = std::max(0.0f, wt);
+                    if (ent.start_open && ent.state != MoverState::Open) {
+                        ent.start_open_waiting = false;
+                    }
+                    if (ent.kind == BrushEntityKind::Platform && ent.state != MoverState::Open) {
+                        ent.plat_waiting_at_top = false;
+                        if (!ent.toggle_door) ent.touch_activatable = true;
+                    }
                     ent.health = hp;
                     if (has_fired_once) {
                         ent.fired_once = (fired_once_v != 0);

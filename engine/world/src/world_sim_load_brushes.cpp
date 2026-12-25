@@ -123,7 +123,9 @@ void WorldSimulation::load_brush_entity_from_world(
         be.use_activatable = ((dflags & 256) != 0) || be.touch_activatable;
         be.sound_open = "doors/doormove1.wav";
         be.sound_close = "doors/doormove1.wav";
-        if ((dflags & 1) != 0) {
+        if ((dflags & 1) != 0) { // SF_DOOR_START_OPEN: rests at Open until triggered
+            be.start_open = true;
+            be.start_open_waiting = true;
             be.state = MoverState::Open;
             be.progress = 1.0f;
             emit_dirty_slice(be);
@@ -150,7 +152,9 @@ void WorldSimulation::load_brush_entity_from_world(
         be.use_activatable = ((rflags & 256) != 0) || be.touch_activatable;
         be.sound_open = "doors/doormove1.wav";
         be.sound_close = "doors/doormove1.wav";
-        if ((rflags & 1) != 0) { // SF_DOOR_START_OPEN
+        if ((rflags & 1) != 0) { // SF_DOOR_START_OPEN: rests at Open until triggered
+            be.start_open = true;
+            be.start_open_waiting = true;
             be.state = MoverState::Open;
             be.progress = 1.0f;
             emit_dirty_slice(be);
@@ -281,12 +285,25 @@ void WorldSimulation::load_brush_entity_from_world(
             be.toggle_door = true;
             be.wait_seconds = -1.0f;
         }
+        if (cls == "func_platrot") {
+            be.plat_rotation_deg = get_kv_float(ent.kv, "rotation", 0.0f);
+            be.rot_axis = rot_axis_from_spawnflags(pflags);
+        }
         be.solid = true;
         be.plat_starts_bottom = true;
-        be.touch_activatable = be.targetname.empty();
+        // HL1 CFuncPlat::Spawn (plats.cpp): named platforms start at TOP waiting to be called down;
+        // unnamed platforms start at BOTTOM (-travel_distance) with an automatic touch trigger.
+        if (!be.targetname.empty()) {
+            be.state = MoverState::Open;
+            be.progress = 1.0f;
+            be.plat_waiting_at_top = !be.toggle_door;
+            be.touch_activatable = false;
+        } else {
+            be.touch_activatable = true;
+            emit_dirty_slice(be);
+        }
         be.sound_open = "plats/platmove1.wav";
         be.sound_close = "plats/platmove1.wav";
-        emit_dirty_slice(be);
         entities_.push_back(std::move(be));
     } else if (cls == "func_pushable") {
         be.kind = BrushEntityKind::Pushable;

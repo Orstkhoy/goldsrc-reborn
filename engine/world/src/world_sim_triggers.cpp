@@ -97,12 +97,8 @@ void WorldSimulation::entity_world_aabb(const BrushEntity& ent, Vec3& out_mins, 
         }
         out_mins.x = mn_x; out_maxs.x = mx_x;
         out_mins.y = mn_y; out_maxs.y = mx_y;
-    } else if (ent.kind == BrushEntityKind::DoorRotating ||
-               ent.kind == BrushEntityKind::MomentaryRotButton ||
-               ent.kind == BrushEntityKind::RotButton ||
-               ent.kind == BrushEntityKind::Rotating ||
-               ent.kind == BrushEntityKind::Pendulum) {
-        const f32 rad = (ent.travel_distance * ent.progress) * math::kPi / 180.0f;
+    } else if (has_axis_rotation(ent)) {
+        const f32 rad = mover_rotation_deg(ent, ent.progress) * math::kPi / 180.0f;
         if (std::abs(rad) > 1e-4f) {
             const f32 c = std::cos(rad);
             const f32 s = std::sin(rad);
@@ -745,6 +741,9 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
         ent.kind == BrushEntityKind::Platform ||
         ent.kind == BrushEntityKind::TrackChange) {
         if (ent.state == MoverState::Closed || ent.state == MoverState::Closing) {
+            if (ent.start_open && !ent.toggle_door && ent.wait_seconds < 0.0f && ent.state == MoverState::Closed) {
+                return; // wait=-1 START_OPEN door stays closed once shut
+            }
             ent.state = MoverState::Opening;
             if (!ent.sound_open.empty()) {
                 sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.85f, 1.0f, true});
@@ -758,10 +757,24 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
                 }
             }
         } else if (ent.state == MoverState::Open) {
-            if (ent.toggle_door) {
+            if (ent.toggle_door || ent.start_open_waiting ||
+                (ent.kind == BrushEntityKind::Platform && ent.plat_waiting_at_top)) {
+                ent.start_open_waiting = false;
+                if (ent.kind == BrushEntityKind::Platform && ent.plat_waiting_at_top) {
+                    ent.plat_waiting_at_top = false;
+                    ent.touch_activatable = true;
+                }
                 ent.state = MoverState::Closing;
                 if (!ent.sound_close.empty()) {
                     sound_events_.push_back({ent.sound_close, entity_center_yup(ent), 0.8f, 0.92f, true});
+                }
+                if (ent.start_open && ent.kind != BrushEntityKind::TrackChange) {
+                    if (!ent.target.empty()) {
+                        fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
+                    }
+                    if (!ent.killtarget.empty()) {
+                        kill_target(ent.killtarget);
+                    }
                 }
             } else {
                 ent.wait_timer = ent.wait_seconds;
@@ -1094,12 +1107,8 @@ void WorldSimulation::emit_dirty_slice(const BrushEntity& ent) {
     slice.first_vertex = ent.first_vertex;
     slice.vertices = ent.base_vertices;
 
-    if (ent.kind == BrushEntityKind::DoorRotating ||
-        ent.kind == BrushEntityKind::MomentaryRotButton ||
-        ent.kind == BrushEntityKind::RotButton ||
-        ent.kind == BrushEntityKind::Rotating ||
-        ent.kind == BrushEntityKind::Pendulum) {
-        const f32 rad = (ent.travel_distance * ent.progress) * math::kPi / 180.0f;
+    if (has_axis_rotation(ent)) {
+        const f32 rad = mover_rotation_deg(ent, ent.progress) * math::kPi / 180.0f;
         const f32 c = std::cos(rad);
         const f32 s = std::sin(rad);
         const Vec3 pivot_y = physics::BspCollisionWorld::goldsrc_to_yup(ent.pivot_goldsrc);
