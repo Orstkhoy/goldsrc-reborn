@@ -434,14 +434,18 @@ void Engine::step_world_sound_fx_and_sentences(f32 dt) {
     for (const auto& fx : world_sim_.take_fx_events()) {
         const Vec3 pos_g = physics::BspCollisionWorld::yup_to_goldsrc(fx.position_yup);
         if (fx.kind == world::WorldFxKind::Explosion) {
-            spawn_impact_sparks(pos_g, {0.0f, 0.0f, 1.0f}, 16);
+            if ((fx.spawnflags & 32) == 0) { // SF_ENVEXPLOSION_NOSPARKS
+                spawn_impact_sparks(pos_g, {0.0f, 0.0f, 1.0f}, 16);
+            }
             const std::string exp_sfx = ensure_sound_loaded("weapons/explode3.wav")
                 ? "weapons/explode3.wav"
                 : "weapons/cbar_hit1.wav";
             play_sound_auto({exp_sfx, fx.position_yup, true, 0.95f, 0.95f});
             shake_timer_ = std::max(shake_timer_, 0.65f);
             shake_amplitude_ = std::max(shake_amplitude_, std::clamp(fx.magnitude * 0.08f, 2.0f, 12.0f));
-            if (fx.radius > 1.0f && fx.magnitude > 0.0f) {
+            // HL1 explode.h: bit 1 = SF_ENVEXPLOSION_NODAMAGE.
+            if ((fx.spawnflags & 1) == 0 && fx.radius > 1.0f && fx.magnitude > 0.0f) {
+                const bool has_col = collision_.valid();
                 const Vec3 p_g = player_.origin_goldsrc();
                 const f32 pd = std::sqrt(
                     (p_g.x - pos_g.x) * (p_g.x - pos_g.x) +
@@ -449,19 +453,37 @@ void Engine::step_world_sound_fx_and_sentences(f32 dt) {
                     (p_g.z - pos_g.z) * (p_g.z - pos_g.z)
                 );
                 if (pd < fx.radius) {
-                    apply_damage(fx.magnitude * (1.0f - pd / fx.radius), false);
+                    bool p_clear = true;
+                    if (has_col) {
+                        const auto los = collision_.trace_hull(pos_g, p_g, 0u);
+                        p_clear = (!los.all_solid && los.fraction >= 0.96f);
+                    }
+                    if (p_clear) {
+                        apply_damage(fx.magnitude * (1.0f - pd / fx.radius), false);
+                    }
                 }
                 for (const auto& npc : world_sim_.npcs()) {
                     if (!npc.alive) continue;
+                    const Vec3 n_mid{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + npc.height * 0.5f};
                     const f32 nd = std::sqrt(
-                        (npc.origin_goldsrc.x - pos_g.x) * (npc.origin_goldsrc.x - pos_g.x) +
-                        (npc.origin_goldsrc.y - pos_g.y) * (npc.origin_goldsrc.y - pos_g.y) +
-                        (npc.origin_goldsrc.z - pos_g.z) * (npc.origin_goldsrc.z - pos_g.z)
+                        (n_mid.x - pos_g.x) * (n_mid.x - pos_g.x) +
+                        (n_mid.y - pos_g.y) * (n_mid.y - pos_g.y) +
+                        (n_mid.z - pos_g.z) * (n_mid.z - pos_g.z)
                     );
                     if (nd < fx.radius) {
-                        (void)world_sim_.damage_npc(npc.id, fx.magnitude * (1.0f - nd / fx.radius));
+                        bool n_clear = true;
+                        if (has_col) {
+                            const auto los = collision_.trace_hull(pos_g, n_mid, 0u);
+                            n_clear = (!los.all_solid && los.fraction >= 0.96f);
+                        }
+                        if (n_clear) {
+                            (void)world_sim_.damage_npc(npc.id, fx.magnitude * (1.0f - nd / fx.radius));
+                        }
                     }
                 }
+                (void)world_sim_.damage_breakables_in_radius(
+                    pos_g, fx.radius, fx.magnitude, has_col ? &collision_ : nullptr
+                );
             }
         } else if (fx.kind == world::WorldFxKind::Shake) {
             shake_timer_ = std::max(shake_timer_, std::max(0.25f, fx.duration));

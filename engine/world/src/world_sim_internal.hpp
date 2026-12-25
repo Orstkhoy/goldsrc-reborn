@@ -27,6 +27,30 @@ inline bool aabb_overlaps(Vec3 a_min, Vec3 a_max, Vec3 b_min, Vec3 b_max) noexce
            a_min.z <= b_max.z && a_max.z >= b_min.z;
 }
 
+inline bool segment_intersects_aabb(Vec3 p0, Vec3 p1, Vec3 mn, Vec3 mx, f32& out_t) noexcept {
+    f32 tmin = 0.0f;
+    f32 tmax = 1.0f;
+    const f32 d[3] = {p1.x - p0.x, p1.y - p0.y, p1.z - p0.z};
+    const f32 s[3] = {p0.x, p0.y, p0.z};
+    const f32 bmin[3] = {mn.x, mn.y, mn.z};
+    const f32 bmax[3] = {mx.x, mx.y, mx.z};
+    for (int i = 0; i < 3; ++i) {
+        if (std::abs(d[i]) < 1e-6f) {
+            if (s[i] < bmin[i] || s[i] > bmax[i]) return false;
+        } else {
+            const f32 inv = 1.0f / d[i];
+            f32 t1 = (bmin[i] - s[i]) * inv;
+            f32 t2 = (bmax[i] - s[i]) * inv;
+            if (t1 > t2) std::swap(t1, t2);
+            tmin = std::max(tmin, t1);
+            tmax = std::min(tmax, t2);
+            if (tmin > tmax) return false;
+        }
+    }
+    out_t = tmin;
+    return true;
+}
+
 inline void rotate_aabb_xy(
     Vec3 base_mins,
     Vec3 base_maxs,

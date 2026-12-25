@@ -268,6 +268,7 @@ void WorldSimulation::break_entity(BrushEntity& ent) {
     };
     const std::string tgt = ent.target;
     const std::string ktgt = ent.killtarget;
+    const f32 ent_delay = ent.delay;
     const i32 self_id = ent.id;
     if (mag > 0.0f) {
         const f32 radius = mag * 2.5f;
@@ -306,11 +307,18 @@ void WorldSimulation::break_entity(BrushEntity& ent) {
             damage_entity(nid, mag);
         }
     }
-    if (!tgt.empty()) {
-        fire_target_impl(tgt, 0, 1, "ent:" + std::to_string(self_id));
-    }
-    if (!ktgt.empty()) {
-        kill_target(ktgt);
+    if (!tgt.empty() || !ktgt.empty()) {
+        const std::string ckey = "ent:" + std::to_string(self_id);
+        if (ent_delay <= 0.0f) {
+            if (!tgt.empty()) {
+                fire_target_impl(tgt, 0, 1, ckey);
+            }
+            if (!ktgt.empty()) {
+                kill_target(ktgt);
+            }
+        } else {
+            pending_fires_.push_back({tgt, ent_delay, 1, ckey, ktgt});
+        }
     }
 }
 
@@ -366,6 +374,23 @@ void WorldSimulation::trigger_scripted_sequence(ScriptedSequence& sq) {
     }
 }
 
+void WorldSimulation::fire_entity_targets(const BrushEntity& ent, int trigger_state) {
+    if (ent.target.empty() && ent.killtarget.empty()) return;
+    const std::string ckey = "ent:" + std::to_string(ent.id);
+    if (ent.delay <= 0.0f) {
+        const std::string tgt = ent.target;
+        const std::string ktgt = ent.killtarget;
+        if (!tgt.empty()) {
+            fire_target_impl(tgt, 0, trigger_state, ckey);
+        }
+        if (!ktgt.empty()) {
+            kill_target(ktgt);
+        }
+    } else {
+        pending_fires_.push_back({ent.target, ent.delay, trigger_state, ckey, ent.killtarget});
+    }
+}
+
 void WorldSimulation::emit_env_fx(const EnvFxEntity& fx) {
     const Vec3 pos_y = physics::BspCollisionWorld::goldsrc_to_yup(fx.origin_goldsrc);
     Vec3 end_y = pos_y;
@@ -373,6 +398,13 @@ void WorldSimulation::emit_env_fx(const EnvFxEntity& fx) {
         const auto it = named_origins_.find(fx.target);
         if (it != named_origins_.end()) {
             end_y = physics::BspCollisionWorld::goldsrc_to_yup(it->second);
+        } else {
+            for (const auto& e : entities_) {
+                if (!e.killed && e.targetname == fx.target) {
+                    end_y = entity_center_yup(e);
+                    break;
+                }
+            }
         }
     }
     fx_events_.push_back({
@@ -386,13 +418,166 @@ void WorldSimulation::emit_env_fx(const EnvFxEntity& fx) {
         fx.color_r,
         fx.color_g,
         fx.color_b,
-        fx.color_a
+        fx.color_a,
+        fx.spawnflags
     });
-    if (fx.kind == WorldFxKind::Explosion && (fx.spawnflags & 16) == 0) {
+    // HL1 explode.h:19-24: bit 16 is SF_ENVEXPLOSION_NODECAL (never suppresses sound).
+    if (fx.kind == WorldFxKind::Explosion) {
         sound_events_.push_back({"weapons/explode3.wav", pos_y, 1.0f, 1.0f, true});
     } else if (fx.kind == WorldFxKind::Spark) {
         sound_events_.push_back({"buttons/spark1.wav", pos_y, 0.85f, 1.0f, true});
     }
+}
+
+void WorldSimulation::step_env_beams(
+    Vec3 p_min,
+    Vec3 p_max,
+    f32 dt,
+    const physics::BspCollisionWorld* collision
+) {
+    if (dt <= 0.0f) return;
+    for (auto& fx : env_fx_) {
+        if (fx.killed || fx.kind != WorldFxKind::Beam || !fx.active) continue;
+        if (fx.duration > 0.0f) {
+            fx.active_timer -= dt;
+            if (fx.active_timer <= 0.0f) {
+                fx.active = false;
+                fx.active_timer = 0.0f;
+                continue;
+            }
+        }
+        Vec3 end_g = fx.origin_goldsrc;
+        bool has_end = false;
+        if (!fx.target.empty()) {
+            const auto it = named_origins_.find(fx.target);
+            if (it != named_origins_.end()) {
+                end_g = it->second;
+                has_end = true;
+            } else {
+                for (const auto& e : entities_) {
+                    if (!e.killed && e.targetname == fx.target) {
+                        Vec3 mn{}, mx{};
+                        entity_world_aabb(e, mn, mx);
+                        end_g = {(mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, (mn.z + mx.z) * 0.5f};
+                        has_end = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!has_end) continue;
+
+        i32 hit_ent_id = -1;
+        if (collision != nullptr && collision->valid()) {
+            const auto tr = collision->trace_hull(fx.origin_goldsrc, end_g, 0u);
+            if (tr.fraction < 1.0f) {
+                end_g = tr.end_pos;
+                hit_ent_id = tr.hit_entity_id;
+            }
+        }
+
+        // Persistent (life == 0) env_laser / env_beam refreshes its beam visual continuously while active.
+        if (fx.duration <= 0.0f) {
+            fx_events_.push_back({
+                WorldFxKind::Beam,
+                physics::BspCollisionWorld::goldsrc_to_yup(fx.origin_goldsrc),
+                physics::BspCollisionWorld::goldsrc_to_yup(end_g),
+                fx.magnitude,
+                fx.radius,
+                std::max(dt * 2.0f, 0.08f),
+                fx.frequency,
+                fx.color_r,
+                fx.color_g,
+                fx.color_b,
+                fx.color_a,
+                fx.spawnflags
+            });
+        }
+
+        if (fx.magnitude <= 0.0f) continue;
+        if (fx.beam_damage_cooldown > 0.0f) {
+            fx.beam_damage_cooldown = std::max(0.0f, fx.beam_damage_cooldown - dt);
+        }
+        if (fx.beam_damage_cooldown > 0.0f) continue;
+
+        const f32 tick_dmg = fx.magnitude * 0.10f;
+        bool hit_any = false;
+        f32 hit_t = 1.0f;
+        if (segment_intersects_aabb(fx.origin_goldsrc, end_g, p_min, p_max, hit_t)) {
+            damage_events_.push_back({tick_dmg, false});
+            hit_any = true;
+        }
+        for (auto& npc : npcs_) {
+            if (!npc.alive || !npc.visible || npc.invulnerable) continue;
+            const Vec3 nmin{npc.origin_goldsrc.x - npc.radius, npc.origin_goldsrc.y - npc.radius, npc.origin_goldsrc.z};
+            const Vec3 nmax{npc.origin_goldsrc.x + npc.radius, npc.origin_goldsrc.y + npc.radius, npc.origin_goldsrc.z + npc.height};
+            if (segment_intersects_aabb(fx.origin_goldsrc, end_g, nmin, nmax, hit_t)) {
+                (void)damage_npc(npc.id, tick_dmg);
+                hit_any = true;
+            }
+        }
+        if (hit_ent_id > 0) {
+            if (damage_entity(hit_ent_id, tick_dmg)) {
+                hit_any = true;
+            }
+        } else {
+            for (const auto& e : entities_) {
+                if (e.killed || e.broken || !e.solid) continue;
+                if (e.kind != BrushEntityKind::Breakable &&
+                    !(e.kind == BrushEntityKind::Pushable && (e.spawnflags & 128) != 0)) {
+                    continue;
+                }
+                Vec3 mn{}, mx{};
+                entity_world_aabb(e, mn, mx);
+                if (segment_intersects_aabb(fx.origin_goldsrc, end_g, mn, mx, hit_t)) {
+                    (void)damage_entity(e.id, tick_dmg);
+                    hit_any = true;
+                }
+            }
+        }
+        if (hit_any) {
+            fx.beam_damage_cooldown = 0.10f;
+        }
+    }
+}
+
+u32 WorldSimulation::damage_breakables_in_radius(
+    Vec3 origin_goldsrc,
+    f32 radius,
+    f32 max_damage,
+    const physics::BspCollisionWorld* collision
+) {
+    if (radius <= 1.0f || max_damage <= 0.0f) return 0u;
+    std::vector<std::pair<i32, f32>> hits;
+    for (const auto& other : entities_) {
+        if (other.broken || other.killed) continue;
+        if (other.kind != BrushEntityKind::Breakable &&
+            !(other.kind == BrushEntityKind::Pushable && (other.spawnflags & 128) != 0)) {
+            continue;
+        }
+        Vec3 mn{}, mx{};
+        entity_world_aabb(other, mn, mx);
+        const Vec3 oc{(mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, (mn.z + mx.z) * 0.5f};
+        const f32 dx = oc.x - origin_goldsrc.x;
+        const f32 dy = oc.y - origin_goldsrc.y;
+        const f32 dz = oc.z - origin_goldsrc.z;
+        const f32 dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist >= radius) continue;
+        if (collision != nullptr && collision->valid()) {
+            const auto los = collision->trace_hull(origin_goldsrc, oc, 0u);
+            if (los.fraction < 0.96f && los.hit_entity_id != other.id) {
+                continue;
+            }
+        }
+        hits.emplace_back(other.id, max_damage * (1.0f - dist / radius));
+    }
+    u32 damaged = 0u;
+    for (const auto& [eid, dmg] : hits) {
+        if (dmg > 0.0f && damage_entity(eid, dmg)) {
+            ++damaged;
+        }
+    }
+    return damaged;
 }
 
 void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
@@ -472,13 +657,7 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
             submodel_tex_frame_events_.push_back({ent.submodel_index, ent.tex_frame});
         }
         sound_events_.push_back({"buttons/blip1.wav", entity_center_yup(ent), 0.9f, 1.0f, true});
-        if (!ent.target.empty()) {
-            const int ts = (ent.state == MoverState::Open) ? 1 : 0;
-            fire_target_impl(ent.target, 0, ts, "ent:" + std::to_string(ent.id));
-        }
-        if (!ent.killtarget.empty()) {
-            kill_target(ent.killtarget);
-        }
+        fire_entity_targets(ent, (ent.state == MoverState::Open) ? 1 : 0);
         return;
     }
 
@@ -497,17 +676,13 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
             fx_events_.push_back({WorldFxKind::Explosion, center_y, {}, 100.0f, 250.0f, 0.5f, 0.0f, 255, 200, 100, 255});
             sound_events_.push_back({"weapons/explode3.wav", center_y, 0.95f, 1.0f, true});
         }
-        if (!ent.target.empty()) {
-            fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
-        }
-        if (!ent.killtarget.empty()) {
-            kill_target(ent.killtarget);
-        }
+        fire_entity_targets(ent, 2);
         return;
     }
 
-    if (ent.kind == BrushEntityKind::Button) {
-        if (ent.toggle_door) {
+    if (ent.kind == BrushEntityKind::Button || ent.kind == BrushEntityKind::RotButton) {
+        // HL1 buttons.cpp:593: wait == -1 sets m_fStayPushed = TRUE even if SF_BUTTON_TOGGLE (32) is set.
+        if (ent.toggle_door && !ent.stay_pushed) {
             if (ent.state == MoverState::Closed || ent.state == MoverState::Closing) {
                 ent.state = MoverState::Opening;
                 ent.cooldown = 0.35f;
@@ -518,12 +693,7 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
                 if (!ent.sound_open.empty()) {
                     sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.9f, 1.0f, true});
                 }
-                if (!ent.target.empty()) {
-                    fire_target_impl(ent.target, 0, 1, "ent:" + std::to_string(ent.id));
-                }
-                if (!ent.killtarget.empty()) {
-                    kill_target(ent.killtarget);
-                }
+                fire_entity_targets(ent, 1);
             } else if (ent.state == MoverState::Open) {
                 ent.state = MoverState::Closing;
                 ent.cooldown = 0.35f;
@@ -534,12 +704,7 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
                 if (!ent.sound_close.empty()) {
                     sound_events_.push_back({ent.sound_close, entity_center_yup(ent), 0.85f, 0.95f, true});
                 }
-                if (!ent.target.empty()) {
-                    fire_target_impl(ent.target, 0, 0, "ent:" + std::to_string(ent.id));
-                }
-                if (!ent.killtarget.empty()) {
-                    kill_target(ent.killtarget);
-                }
+                fire_entity_targets(ent, 0);
             }
         } else {
             if (ent.state != MoverState::Closed) return;
@@ -552,15 +717,10 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
             if (!ent.sound_open.empty()) {
                 sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.9f, 1.0f, true});
             }
-            if (!ent.target.empty()) {
-                const int ts = (ent.health > 0.0f || ent.wait_seconds < 0.0f) ? 1 : 2;
-                fire_target_impl(ent.target, 0, ts, "ent:" + std::to_string(ent.id));
-            }
-            if (!ent.killtarget.empty()) {
-                kill_target(ent.killtarget);
-            }
+            const int ts = ((ent.kind == BrushEntityKind::Button && ent.health > 0.0f) || ent.wait_seconds < 0.0f) ? 1 : 2;
+            fire_entity_targets(ent, ts);
         }
-        {
+        if (ent.kind == BrushEntityKind::Button) {
             const std::string t_lo = to_lower(ent.target);
             const std::string n_lo = to_lower(ent.targetname);
             if (t_lo.find("airstrike") != std::string::npos ||
@@ -570,63 +730,6 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
                 n_lo.find("nuke") != std::string::npos) {
                 pending_crossfire_siren_.triggered = true;
                 pending_crossfire_siren_.button_pos_g = physics::BspCollisionWorld::yup_to_goldsrc(entity_center_yup(ent));
-            }
-        }
-        return;
-    }
-
-    if (ent.kind == BrushEntityKind::RotButton) {
-        if (ent.toggle_door) {
-            if (ent.state == MoverState::Closed || ent.state == MoverState::Closing) {
-                ent.state = MoverState::Opening;
-                ent.cooldown = 0.35f;
-                if (ent.tex_frame != 1u) {
-                    ent.tex_frame = 1u;
-                    submodel_tex_frame_events_.push_back({ent.submodel_index, 1u});
-                }
-                if (!ent.sound_open.empty()) {
-                    sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.9f, 1.0f, true});
-                }
-                if (!ent.target.empty()) {
-                    fire_target_impl(ent.target, 0, 1, "ent:" + std::to_string(ent.id));
-                }
-                if (!ent.killtarget.empty()) {
-                    kill_target(ent.killtarget);
-                }
-            } else if (ent.state == MoverState::Open) {
-                ent.state = MoverState::Closing;
-                ent.cooldown = 0.35f;
-                if (ent.tex_frame != 0u) {
-                    ent.tex_frame = 0u;
-                    submodel_tex_frame_events_.push_back({ent.submodel_index, 0u});
-                }
-                if (!ent.sound_close.empty()) {
-                    sound_events_.push_back({ent.sound_close, entity_center_yup(ent), 0.85f, 0.95f, true});
-                }
-                if (!ent.target.empty()) {
-                    fire_target_impl(ent.target, 0, 0, "ent:" + std::to_string(ent.id));
-                }
-                if (!ent.killtarget.empty()) {
-                    kill_target(ent.killtarget);
-                }
-            }
-        } else {
-            if (ent.state != MoverState::Closed) return;
-            ent.state = MoverState::Opening;
-            ent.cooldown = 0.35f;
-            if (ent.tex_frame != 1u) {
-                ent.tex_frame = 1u;
-                submodel_tex_frame_events_.push_back({ent.submodel_index, 1u});
-            }
-            if (!ent.sound_open.empty()) {
-                sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.9f, 1.0f, true});
-            }
-            if (!ent.target.empty()) {
-                const int ts = (ent.wait_seconds < 0.0f) ? 1 : 2;
-                fire_target_impl(ent.target, 0, ts, "ent:" + std::to_string(ent.id));
-            }
-            if (!ent.killtarget.empty()) {
-                kill_target(ent.killtarget);
             }
         }
         return;
@@ -648,12 +751,7 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
             if (!ent.sound_open.empty()) {
                 sound_events_.push_back({ent.sound_open, entity_center_yup(ent), 0.85f, 1.0f, true});
             }
-            if (!ent.target.empty()) {
-                fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
-            }
-            if (!ent.killtarget.empty()) {
-                kill_target(ent.killtarget);
-            }
+            fire_entity_targets(ent, 2);
         } else if (ent.state == MoverState::Open) {
             if (ent.toggle_door || ent.start_open_waiting ||
                 (ent.kind == BrushEntityKind::Platform && ent.plat_waiting_at_top)) {
@@ -667,12 +765,7 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
                     sound_events_.push_back({ent.sound_close, entity_center_yup(ent), 0.8f, 0.92f, true});
                 }
                 if (ent.start_open) {
-                    if (!ent.target.empty()) {
-                        fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
-                    }
-                    if (!ent.killtarget.empty()) {
-                        kill_target(ent.killtarget);
-                    }
+                    fire_entity_targets(ent, 2);
                 }
             } else {
                 ent.wait_timer = ent.wait_seconds;
@@ -775,12 +868,21 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
     for (auto& fx : env_fx_) {
         if (fx.killed || fx.targetname != t_low) continue;
         if (fx.kind == WorldFxKind::Beam) {
-            fx.active = !fx.active;
+            const bool next_active = (trigger_state == 0) ? false
+                                   : (trigger_state == 1) ? true
+                                   : !fx.active;
+            fx.active = next_active;
             if (fx.active) {
+                fx.active_timer = (fx.duration > 0.0f) ? fx.duration : 0.0f;
+                fx.beam_damage_cooldown = 0.0f;
                 emit_env_fx(fx);
             }
         } else {
             emit_env_fx(fx);
+            // HL1 explode.cpp: non-repeatable env_explosion (bit 2 unset) removes itself after firing.
+            if (fx.kind == WorldFxKind::Explosion && (fx.spawnflags & 2) == 0) {
+                fx.killed = true;
+            }
         }
     }
     for (auto& pn : path_nodes_) {
@@ -1037,7 +1139,8 @@ bool WorldSimulation::damage_entity(i32 entity_id, f32 damage) {
             return true;
         }
         if (ent.kind == BrushEntityKind::Button || ent.kind == BrushEntityKind::RotButton) {
-            if (ent.cooldown <= 0.0f) {
+            // HL1 buttons.cpp:473-476: only buttons with health > 0 (DAMAGE_YES) react to gunfire.
+            if (ent.health > 0.0f && ent.cooldown <= 0.0f) {
                 activate_entity(ent);
             }
             return true;

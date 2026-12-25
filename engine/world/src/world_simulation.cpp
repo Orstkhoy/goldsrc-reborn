@@ -504,11 +504,18 @@ void WorldSimulation::step(
                                     (ent.spawnflags & 2) != 0);
         bool overlapping = !noclient_trig &&
             aabb_overlaps(use_swept ? swept_p_min : p_min, use_swept ? swept_p_max : p_max, pad_min, pad_max);
+        // HL1 CBaseTrigger::PassesTriggerFilters (triggers.cpp):
+        //   bit 1 = SF_TRIGGER_ALLOWMONSTERS, bit 2 = SF_TRIGGER_NOCLIENTS, bit 4 = SF_TRIGGER_PUSHABLES.
+        // Moving trains do NOT unconditionally fire trigger_once/trigger_multiple.
         if (!overlapping &&
             (ent.kind == BrushEntityKind::TriggerOnce ||
-             ent.kind == BrushEntityKind::TriggerMultiple)) {
-            for (const auto& [tmin, tmax] : train_boxes) {
-                if (aabb_overlaps(tmin, tmax, pad_min, pad_max)) {
+             ent.kind == BrushEntityKind::TriggerMultiple) &&
+            (ent.spawnflags & 1) != 0) { // SF_TRIGGER_ALLOWMONSTERS
+            for (const auto& npc : npcs_) {
+                if (!npc.alive || !npc.visible) continue;
+                const Vec3 nmin{npc.origin_goldsrc.x - npc.radius, npc.origin_goldsrc.y - npc.radius, npc.origin_goldsrc.z};
+                const Vec3 nmax{npc.origin_goldsrc.x + npc.radius, npc.origin_goldsrc.y + npc.radius, npc.origin_goldsrc.z + npc.height};
+                if (aabb_overlaps(nmin, nmax, pad_min, pad_max)) {
                     overlapping = true;
                     break;
                 }
@@ -530,7 +537,7 @@ void WorldSimulation::step(
         if (!overlapping &&
             (ent.kind == BrushEntityKind::TriggerOnce ||
              ent.kind == BrushEntityKind::TriggerMultiple) &&
-            ((ent.spawnflags & 4) != 0 || (ent.spawnflags & 2) != 0)) { // SF_TRIGGER_PUSHABLES / NOCLIENTS (c1a0c crystal cart)
+            (ent.spawnflags & 4) != 0) { // SF_TRIGGER_PUSHABLES
             for (const auto& [pbmin, pbmax] : pushable_boxes) {
                 if (aabb_overlaps(pbmin, pbmax, pad_min, pad_max)) {
                     overlapping = true;
@@ -583,8 +590,7 @@ void WorldSimulation::step(
                 const bool target_once = (ent.spawnflags & 1) != 0;
                 if (client_fire_ok && (!target_once || !ent.fired_once)) {
                     if (target_once) ent.fired_once = true;
-                    if (!ent.target.empty()) fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
-                    if (!ent.killtarget.empty()) kill_target(ent.killtarget);
+                    fire_entity_targets(ent, 2);
                 }
             }
             continue;
@@ -593,17 +599,12 @@ void WorldSimulation::step(
         if (overlapping) {
             if (ent.kind == BrushEntityKind::TriggerOnce || ent.kind == BrushEntityKind::TriggerMultiple) {
                 if (!ent.fired_once && ent.cooldown <= 0.0f && is_master_triggered(ent.master)) {
-                    if (ent.kind == BrushEntityKind::TriggerOnce) {
+                    if (ent.kind == BrushEntityKind::TriggerOnce || ent.wait_seconds <= 0.0f) {
                         ent.fired_once = true;
                     } else {
                         ent.cooldown = ent.wait_seconds;
                     }
-                    if (!ent.target.empty()) {
-                        fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
-                    }
-                    if (!ent.killtarget.empty()) {
-                        kill_target(ent.killtarget);
-                    }
+                    fire_entity_targets(ent, 2);
                 }
             } else if (ent.kind == BrushEntityKind::TriggerTeleport) {
                 if (ent.cooldown <= 0.0f && !ent.target.empty() && is_master_triggered(ent.master)) {
@@ -796,8 +797,9 @@ void WorldSimulation::step(
         }
     }
 
-    // 1c. Advance controllable map vehicles (`func_tracktrain` gears / `func_vehicle`) & mounted/AI turrets (`func_tank*`)
+    // 1c. Advance controllable map vehicles (`func_tracktrain` gears / `func_vehicle`), mounted/AI turrets, and active beams
     step_vehicles_and_turrets(player_origin_goldsrc, player_eye_yup, look_dir_yup, dt, collision, player_crouching);
+    step_env_beams(p_min, p_max, dt, collision);
 
     // 2. Advance mover state machines & emit updated vertex slices
     for (auto& ent : entities_) {
