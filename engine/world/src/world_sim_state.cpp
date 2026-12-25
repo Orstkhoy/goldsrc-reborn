@@ -98,9 +98,9 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
                                 nx = rx * c + rz * s;
                                 nz = -rx * s + rz * c;
                             }
-                            const f32 wx = ent.pivot_goldsrc.x + nx;
-                            const f32 wy = ent.pivot_goldsrc.y + ny;
-                            const f32 wz = ent.pivot_goldsrc.z + nz;
+                            const f32 wx = ent.pivot_goldsrc.x + nx + ofs.x;
+                            const f32 wy = ent.pivot_goldsrc.y + ny + ofs.y;
+                            const f32 wz = ent.pivot_goldsrc.z + nz + ofs.z;
                             mn_x = std::min(mn_x, wx); mx_x = std::max(mx_x, wx);
                             mn_y = std::min(mn_y, wy); mx_y = std::max(mx_y, wy);
                             mn_z = std::min(mn_z, wz); mx_z = std::max(mx_z, wz);
@@ -374,7 +374,7 @@ WorldSimulation::ActorVolumeEffects WorldSimulation::query_actor_volume_effects(
             continue;
         }
         if (ent.kind == BrushEntityKind::TriggerHurt) {
-            if (ent.active) {
+            if (ent.active && (ent.spawnflags & 8) == 0 && is_master_triggered(ent.master) && ent.hurt_damage > 0.0f) {
                 out.hurt_damage += ent.hurt_damage;
                 out.hurt_hit = true;
             }
