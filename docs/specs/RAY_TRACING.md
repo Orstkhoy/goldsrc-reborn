@@ -1,6 +1,6 @@
 # GoldSrc Reborn — Ray Tracing, Mobile TBDR G-Buffer & Upscaler Architecture Specification
 
-> Back to [**Documentation Hub (`docs/README.md`)**](../README.md) · Paired with [**`SHADERS_AND_RHI.md`**](SHADERS_AND_RHI.md) · Status: **Shipped (`v0.11.0`–`v0.11.4`)** across **DirectX 12**, **Vulkan 1.2+ (Desktop & Android Mobile TBDR)**, and **Apple Metal**.
+> Back to [**Documentation Hub (`docs/README.md`)**](../README.md) · Paired with [**`SHADERS_AND_RHI.md`**](SHADERS_AND_RHI.md) · Status: **Shipped (since `v0.11.0`)** across **DirectX 12**, **Vulkan 1.2+ (Desktop & Android Mobile TBDR)**, and **Apple Metal**.
 
 This specification defines the shipped Hybrid Raster + Compute Inline `RayQuery` architecture, guide-buffer contract, shader build toolchain, mobile TBDR adaptations, and runtime upscaler/denoiser plugin boundary in **`goldsrc-reborn`**.
 

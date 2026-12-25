@@ -16,7 +16,7 @@ git checkout -b release/v<VER>
 # 2. Run unified static, <= 1,350-line cap, ABI, RHI isolation, asset hygiene & Rust clippy preflight
 python3 tools/preflight.py --clippy
 
-# 3. Build Release + Vulkan & run all 4 parallel CTest suites + headless smoke test
+# 3. Build Release + Vulkan & run all 5 parallel CTest suites + headless smoke test
 cmake -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DGSR_ENABLE_VULKAN=ON
 cmake --build build-rel --parallel
 ctest --test-dir build-rel --output-on-failure --parallel

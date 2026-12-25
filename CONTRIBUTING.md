@@ -9,9 +9,10 @@ Thanks for contributing to **`goldsrc-reborn`**! Browse the [**Documentation Hub
 4. **Modular Source File Cap (`<= 1,350` Lines):** Every source/header file under `engine/`, `platform/`, `tools/`, and `tests/` must stay `<= 1,350` lines (checked automatically by `python3 tools/preflight.py --clippy`).
 5. **100% Passing Tests & Sanitizers:** Add regression tests to the matching modular suite under `tests/`:
    - `tests/test_core_formats*.cpp` & `test_rt_foundation.cpp` (`--suite=core_formats`: VFS, `.pak`, `.zip` HD packs, WAD3, BSP30, MDL10, SPR, TGA, WAV/MP3, CVar/Console, RT G-buffer/BLAS/denoiser rules)
-   - `tests/test_world_physics*.cpp` (`--suite=world_physics`: BSP hull collision, `PlayerMove`, entities, triggers, vehicles/turrets, 14 HL1 & 30 CS 1.6 weapons, Save/Load)
+   - `tests/test_world_physics*.cpp` & `test_weapon_anim.cpp` (`--suite=world_physics`: BSP hull collision, `PlayerMove`, entities, triggers, vehicles/turrets, 14 HL1 & 30 CS 1.6 weapons with their animations and sounds, Save/Load)
    - `tests/test_multiplayer_ui*.cpp` & `test_v01101_hud_vgui.cpp` (`--suite=multiplayer_ui`: UDP `NetChannel`, authoritative CS/HL1 server, lag comp, stateless Room Codes, `gsr_relay` STUN/`RelayForward`, FastDL/chunked `.bsp` transfer, 1:1 GoldSrc HUD/VGUI2, Direct FFI)
    - `tests/test_ai_bots*.cpp`, `test_cs_tactical_v0105.cpp`, `test_hl1_dm_track4.cpp`, & `test_v0112_gameplay_ai_ui.cpp` (`--suite=ai_bots`: `NavGraph`, perception, `HumanMotor`, IAUS Utility AI, `SquadBlackboard`, posed OBB hitboxes, Hostage AI, CS 1.6 & HL1 DM bot adapters)
+   - `tests/test_qa_session.cpp` (`gsr_qa_tests`: `gsr_qa_worker` sessions and exact replay playback)
    - `tests/test_game_dll.cpp` (`gsr_test_game` shared library fixture verifying `engine/compat` C-ABI server/client bridges)
 6. **PR-Branch Workflow & Tight Scope:** Never push unverified commits directly to `main`. Branch off `main` (`fix/...`, `feat/...`, `docs/...`), keep each PR focused on 1 subsystem or 1–2 related issues, run `python3 tools/preflight.py --clippy`, and **Squash & Merge** only after all **4** CI jobs pass (**Linux x64 Vulkan + X11**, **Linux x64 Debug ASan/UBSan**, **Windows x64 MSVC + DX12/Vulkan + Rust Launcher `--self-test`**, and **Android `arm64-v8a` APK**).
 

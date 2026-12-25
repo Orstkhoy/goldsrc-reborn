@@ -79,7 +79,7 @@ platform/      (desktop Win32/X11/macOS host, Windows Rust launcher, Android Kot
 
 ## 5. Legal / Asset Rules
 - **NEVER commit copyrighted Valve / Half-Life / CS 1.6 files** (`.bsp`, `.wad`, `.mdl`, `.wav`, `.mp3`, `.spr`, `.pak`, `.dll`, `.so`, `.dylib`).
-- For tests, extend our clean-room procedural generators (e.g. `engine/formats/src/test_map_gen.cpp`) or construct synthetic binary fixtures inside the per-domain suites under `tests/` (`test_core_formats*.cpp`, `test_world_physics*.cpp`, `test_multiplayer_ui*.cpp`, `test_ai_bots*.cpp`, `test_rt_foundation.cpp`, and `test_game_dll.cpp`).
+- For tests, extend our clean-room procedural generators (e.g. `engine/formats/src/test_map_gen.cpp`) or construct synthetic binary fixtures inside the per-domain suites under `tests/` (`test_core_formats*.cpp`, `test_world_physics*.cpp`, `test_multiplayer_ui*.cpp`, `test_ai_bots*.cpp`, `test_rt_foundation.cpp`, `test_weapon_anim.cpp`, `test_qa_session.cpp`, and `test_game_dll.cpp`).
 
 ---
 
