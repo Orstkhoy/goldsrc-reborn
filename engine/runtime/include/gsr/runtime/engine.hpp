@@ -476,6 +476,7 @@ private:
         i32 npc_id = -1;
         bool hidden = false; // Its vertices are already collapsed on the GPU
         std::vector<formats::BspRenderVertex> fallback_local_verts;
+        f32 fallback_height = 1.0f;
         std::vector<u32> indices;
         std::vector<rhi::WorldBatchData> batches;
     };

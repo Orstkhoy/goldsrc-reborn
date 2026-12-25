@@ -182,7 +182,10 @@ enum class NpcKind : u8 {
     Tripmine,
     Barnacle,
     Leech,
-    Controller
+    Controller,
+    Tentacle,
+    BigMomma,
+    Nihilanth
 };
 
 struct NpcEntity {
@@ -248,6 +251,8 @@ struct NpcEntity {
     i32 prey_id = -1;              // What a barnacle holds, like `enemy_id`
     f32 reach = 0.0f;              // Length of a tripmine's laser or of a barnacle's tongue
     Vec3 aim_goldsrc{1.0f, 0.0f, 0.0f};
+    std::string trigger_target;    // Fires once when `trigger_condition` comes true
+    i32 trigger_condition = 0;     // 1 = sees the player, 2 = is hurt, 3 = has lost half its health, 4 = dies
     std::string sound_use;
     std::string sound_follow;
     std::string sound_attack;
@@ -507,6 +512,8 @@ public:
     // Monsters leave a dead player alone, and scientists look at the health. Call before `step`.
     void set_player_health(f32 health) noexcept { player_health_ = health; }
     [[nodiscard]] bool player_is_held() const noexcept; // By a barnacle
+    // Gunfire and explosions. The tentacle is blind and only hears. Steps of the player are known already.
+    void report_noise(Vec3 pos_goldsrc, f32 radius);
 
     [[nodiscard]] u32 interactive_entity_count() const noexcept { return static_cast<u32>(entities_.size()); }
     [[nodiscard]] u32 pickup_count() const noexcept; // Without the ones still in a crate
@@ -993,6 +1000,24 @@ private:
         f32 seconds_left = 0.0f;
         i32 owner_id = -1;
         bool homing = false;
+        f32 gravity = 0.0f;
+        f32 splash_radius = 0.0f; // More than 0 = hurts everybody around the place where it lands
+    };
+    struct BossNode { // info_bigmomma
+        std::string targetname;
+        std::string target;       // The next node
+        std::string reach_target; // Fires when the boss arrives
+        std::string sequence;     // Animation at the node
+        Vec3 origin_goldsrc{};
+        f32 yaw_radians = 0.0f;
+        f32 radius = 0.0f;
+        f32 delay = 0.0f;
+        f32 health = 0.0f;        // The boss fights here until it has lost this much. 0 = only passes by
+    };
+    struct Noise {
+        Vec3 pos{};
+        f32 radius = 0.0f;
+        f32 age = 0.0f;
     };
     void step_npcs(const NpcFrame& f);
     bool step_npc_script(NpcEntity& npc, const NpcFrame& f);
@@ -1003,6 +1028,8 @@ private:
     void step_leech(NpcEntity& npc, const NpcFrame& f);
     void step_controller(NpcEntity& npc, const NpcFrame& f);
     void step_npc_shots(const NpcFrame& f);
+    void burst_npc_shot(const NpcShot& shot, const NpcFrame& f);
+    void fire_npc_condition(NpcEntity& npc, i32 condition);
     [[nodiscard]] static bool npc_runs_into_player(const NpcEntity& npc, Vec3 origin, const NpcFrame& f);
     void move_npc(NpcEntity& npc, f32 step_x, f32 step_y, const NpcFrame& f);
     void fly_npc(NpcEntity& npc, Vec3 delta, const NpcFrame& f);
@@ -1016,6 +1043,18 @@ private:
     void trigger_npcs(const std::string& name, int trigger_state);
     void serialize_npc_ai(std::ostream& out) const;
     void deserialize_npc_ai_line(std::istream& in);
+
+    // Bosses (world_sim_bosses.cpp)
+    void load_boss_node(const formats::BspEntityData& ent);
+    void prepare_bosses();
+    void step_noises(const NpcFrame& f);
+    void step_tentacle(NpcEntity& npc, const NpcFrame& f);
+    void strike_with_tentacle(NpcEntity& npc, Vec3 at, f32 reach, f32 damage, const NpcFrame& f);
+    void step_big_momma(NpcEntity& npc, const NpcFrame& f);
+    void reach_boss_node(NpcEntity& npc);
+    void step_nihilanth(NpcEntity& npc, const NpcFrame& f);
+    void step_dying_nihilanth(NpcEntity& npc, const NpcFrame& f);
+    bool survive_boss_damage(NpcEntity& npc, f32 damage);
     void emit_env_fx(const EnvFxEntity& fx);
     void step_env_beams(Vec3 p_min, Vec3 p_max, f32 dt, const physics::BspCollisionWorld* collision);
     void queue_changelevel(BrushEntity& ent);
@@ -1140,6 +1179,10 @@ private:
     std::vector<MonsterMaker> monster_makers_;
     std::vector<physics::VolumeBox> monster_clip_volumes_;
     std::vector<NpcShot> npc_shots_;
+    std::vector<BossNode> boss_nodes_;
+    std::vector<Noise> noises_;
+    Vec3 noise_player_pos_{}; // Where the player was in the last frame
+    bool has_noise_player_pos_ = false;
     std::vector<PathNode> path_nodes_;
     std::vector<PathNode> initial_path_nodes_;
     std::unordered_map<std::string, i32> path_by_name_;

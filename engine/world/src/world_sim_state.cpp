@@ -508,12 +508,15 @@ bool WorldSimulation::damage_npc(i32 npc_id, f32 damage) {
             if (npc.classname == "monster_sentry") npc.active = true;
             else damage *= 0.1f; // Folded into its armor
         }
-        if (npc.faction == NpcFaction::Hostile && npc.enemy_id < 0 && has_last_player_origin_) {
+        if (npc.faction == NpcFaction::Hostile && npc.kind != NpcKind::Tentacle && npc.enemy_id < 0 && has_last_player_origin_) {
             npc.enemy_id = kNpcEnemyPlayer; // Hurt out of nowhere: goes and looks where the player is
             npc.enemy_last_seen = last_player_origin_goldsrc_;
             npc.enemy_memory = 6.0f;
         }
+        if (survive_boss_damage(npc, damage)) return true;
         npc.health -= damage;
+        fire_npc_condition(npc, 2);
+        if (npc.health <= npc.max_health * 0.5f) fire_npc_condition(npc, 3);
         if (npc.health <= 0.0f) {
             npc.health = 0.0f;
             npc.alive = false;
@@ -528,6 +531,7 @@ bool WorldSimulation::damage_npc(i32 npc_id, f32 damage) {
             });
             const std::string death_tgt = npc.target;
             const std::string death_ktgt = npc.killtarget;
+            fire_npc_condition(npc, 4);
             if (!death_tgt.empty()) {
                 fire_target(death_tgt);
             }

@@ -43,8 +43,8 @@ void WorldSimulation::move_npc(NpcEntity& npc, f32 step_x, f32 step_y, const Npc
         place({before.x + step_x, before.y + step_y, before.z});
         return;
     }
-    const u32 hull = (npc.height <= 40.0f) ? 3u : 1u;
-    const f32 half_h = (hull == 3u) ? 18.0f : 36.0f;
+    const u32 hull = npc.radius > 32.0f ? 2u : (npc.height <= 40.0f ? 3u : 1u);
+    const f32 half_h = hull == 2u ? 32.0f : (hull == 3u ? 18.0f : 36.0f);
     // The character is in the list of solid boxes itself, so without this it would stand in its own way.
     const auto trace = [&](Vec3 from, Vec3 to) {
         return f.collision->trace_hull_ignoring(from, to, hull, npc_solid_id(npc));
@@ -116,8 +116,8 @@ void WorldSimulation::fly_npc(NpcEntity& npc, Vec3 delta, const NpcFrame& f) {
         npc.origin_goldsrc = math::add(npc.origin_goldsrc, delta);
         return;
     }
-    const u32 hull = (npc.height <= 12.0f) ? 0u : (npc.height <= 40.0f ? 3u : 1u);
-    const f32 half_h = (hull == 0u) ? npc.height * 0.5f : (hull == 3u ? 18.0f : 36.0f);
+    const u32 hull = npc.radius > 32.0f ? 2u : (npc.height <= 12.0f ? 0u : (npc.height <= 40.0f ? 3u : 1u));
+    const f32 half_h = (hull == 0u || hull == 2u) ? npc.height * 0.5f : (hull == 3u ? 18.0f : 36.0f);
     Vec3 at{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + half_h};
     for (int i = 0; i < 2; ++i) {
         const auto tr = f.collision->trace_hull_ignoring(at, math::add(at, delta), hull, npc_solid_id(npc.id));
@@ -179,6 +179,7 @@ bool WorldSimulation::step_npc_script(NpcEntity& npc, const NpcFrame& f) {
 
 // Every NPC takes its turn.
 void WorldSimulation::step_npcs(const NpcFrame& f) {
+    step_noises(f);
     for (auto& npc : npcs_) npc.held = false;
     for (auto& npc : npcs_) { // First, because the others must know whether they are held
         if (npc.kind == NpcKind::Barnacle && npc.alive && npc.visible) step_barnacle(npc, f);
@@ -188,6 +189,7 @@ void WorldSimulation::step_npcs(const NpcFrame& f) {
         if (npc.playing_script) npc.sequence_time += f.dt;
         if (!npc.alive) {
             npc.state = NpcState::Dead;
+            if (npc.kind == NpcKind::Nihilanth) step_dying_nihilanth(npc, f);
             continue;
         }
         if (!npc.visible && npc.script_index < 0) continue;
@@ -203,6 +205,9 @@ void WorldSimulation::step_npcs(const NpcFrame& f) {
             case NpcKind::Leech: step_leech(npc, f); continue;
             case NpcKind::Controller: step_controller(npc, f); continue;
             case NpcKind::Barnacle: continue;
+            case NpcKind::Tentacle: step_tentacle(npc, f); continue;
+            case NpcKind::BigMomma: step_big_momma(npc, f); continue;
+            case NpcKind::Nihilanth: step_nihilanth(npc, f); continue;
             case NpcKind::Turret:
             case NpcKind::Walker: break;
         }

@@ -49,6 +49,9 @@ void WorldSimulation::clear() {
     monster_makers_.clear();
     monster_clip_volumes_.clear();
     npc_shots_.clear();
+    boss_nodes_.clear();
+    noises_.clear();
+    has_noise_player_pos_ = false;
     path_nodes_.clear();
     path_by_name_.clear();
     named_origins_.clear();
@@ -556,6 +559,11 @@ void WorldSimulation::load_from_world(
             }
         }
 
+        if (cls == "info_bigmomma") {
+            load_boss_node(ent);
+            continue;
+        }
+
         // Stops only the monsters that ask for it, so it never becomes a solid of its own
         if (cls == "func_monsterclip") {
             u32 model = 0;
@@ -665,6 +673,7 @@ void WorldSimulation::load_from_world(
         }
     }
 
+    prepare_bosses();
     create_monster_maker_pools(); // After all other NPCs, so that their ids do not depend on it
 
     // Apply idle sequences from scripted_sequence to matching NPCs on spawn
@@ -865,8 +874,8 @@ void WorldSimulation::ground_entities(const physics::BspCollisionWorld& collisio
         if (!npc.alive || npc.invulnerable || npc.airborne) continue;
         if (npc.classname == "monster_sitting_scientist") continue;
         if (!npc.active_sequence_name.empty()) continue;
-        const u32 hull = (npc.height <= 40.0f) ? 3u : 1u;
-        const f32 half_h = (hull == 3u) ? 18.0f : 36.0f;
+        const u32 hull = npc.radius > 32.0f ? 2u : (npc.height <= 40.0f ? 3u : 1u);
+        const f32 half_h = hull == 2u ? 32.0f : (hull == 3u ? 18.0f : 36.0f);
         const Vec3 start{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + half_h + 2.0f};
         const Vec3 end{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + half_h - 128.0f};
         const auto tr = collision.trace_hull(start, end, hull);

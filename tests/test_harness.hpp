@@ -103,6 +103,7 @@ void run_core_formats_tests();
 void run_fastdl_tests();
 void run_world_physics_tests();
 void run_blocked_door_tests();
+void run_campaign_boss_tests();
 void run_campaign_monster_tests();
 void run_campaign_script_tests();
 void run_crate_tests();

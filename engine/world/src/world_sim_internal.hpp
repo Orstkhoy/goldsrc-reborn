@@ -245,4 +245,12 @@ inline bool try_map_weaponbox_kv(std::string_view key_lower, int qty, PickupEven
 
 [[nodiscard]] inline Vec3 scaled(Vec3 v, f32 k) noexcept { return {v.x * k, v.y * k, v.z * k}; }
 
+[[nodiscard]] inline Vec3 npc_middle(const NpcEntity& npc) noexcept {
+    return {npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + npc.height * 0.5f};
+}
+
+inline constexpr f32 kEnemyMemorySeconds = 6.0f; // How long an NPC looks for an enemy that it does not see any more
+inline constexpr std::size_t kMaxNpcShots = 64;
+inline constexpr f32 kTentacleHeight = 640.0f; // While it stands. In its pit almost nothing is left to hit
+
 } // namespace gsr::world::sim_detail

@@ -175,6 +175,7 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
         u32 seq_idx = 0u;
         f32 pose_time = time_seconds;
         bool npc_dead = false;
+        f32 fallback_scale = 1.0f; // The box of an NPC that has no model shrinks with it
 
         bool npc_visible = true;
         if (inst.npc_id >= 0) {
@@ -208,6 +209,7 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
                     sb.center_yup = inst.origin_yup;
                 }
                 npc_dead = !npc.alive;
+                fallback_scale = std::max(16.0f, npc.height) / inst.fallback_height;
                 pose_time = npc.playing_script ? npc.sequence_time : npc.anim_time;
                 if (!inst.model->sequences.empty()) {
                     bool matched_script = false;
@@ -336,7 +338,7 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
             upload_world_vertex_slice_tracked(inst.vertex_offset, scratch_gpu_verts_);
         } else if (!inst.fallback_local_verts.empty()) {
             scratch_gpu_verts_.resize(inst.fallback_local_verts.size());
-            const f32 scale_y = npc_dead ? 0.18f : 1.0f;
+            const f32 scale_y = npc_dead ? 0.18f : fallback_scale;
             for (std::size_t i = 0; i < inst.fallback_local_verts.size(); ++i) {
                 const auto& v = inst.fallback_local_verts[i];
                 scratch_gpu_verts_[i] = rhi::WorldVertexData{

@@ -748,6 +748,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             const u32 t_idx = get_fallback_npc_tex(cat);
             const f32 hr = std::max(8.0f, npc.radius * 0.75f);
             const f32 hh = std::max(16.0f, npc.height);
+            inst.fallback_height = hh;
             auto emit_q = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 n) {
                 const u32 v0 = static_cast<u32>(inst.fallback_local_verts.size());
                 auto mk = [&](Vec3 p, f32 u, f32 v) {

@@ -351,6 +351,7 @@ void WorldSimulation::make_monster(
     body->ai_timer = 0.0f;
     body->ai_phase = 0;
     body->prey_id = -1;
+    body->ai_flags = 0;
     if (mk.remaining > 0) --mk.remaining;
     if (!mk.target.empty()) fire_target(mk.target);
 }

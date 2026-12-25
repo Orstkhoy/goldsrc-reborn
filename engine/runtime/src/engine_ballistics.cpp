@@ -544,6 +544,7 @@ void Engine::execute_player_weapon_and_turret_fire(
         active_mod_cls == "weapon_flashbang" ||
         active_mod_cls == "weapon_smokegrenade"
     );
+    if (!fire_ev.melee) world_sim_.report_noise(eye_g, 1000.0f);
     if (!cs_match_.bots().empty() && !fire_ev.melee && !is_cs_nade) {
         const bool silenced = is_cs_mode && mod_arsenal_.is_silenced();
         cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{

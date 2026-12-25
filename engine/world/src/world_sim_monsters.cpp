@@ -22,6 +22,8 @@ constexpr i32 kHitsMonsterClip = 4;
 constexpr i32 kTurretAutoActivate = 32;
 constexpr i32 kTurretStartInactive = 64;
 
+void apply_npc_keys(NpcEntity& npc, const formats::BspEntityData& ent, i32 flags);
+
 } // namespace
 
 std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id) {
@@ -202,6 +204,41 @@ std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id) {
         npc.sound_attack = "barnacle/bcl_bite3.wav";
         npc.sound_pain = "barnacle/bcl_chew2.wav";
         npc.sound_die = "barnacle/bcl_die1.wav";
+    } else if (cls == "monster_tentacle") {
+        npc.model_path = "models/tentacle2.mdl";
+        npc.kind = NpcKind::Tentacle;
+        npc.faction = NpcFaction::Hostile;
+        npc.airborne = true;
+        npc.max_health = 75.0f; npc.move_speed = 0.0f;
+        npc.attack_damage = 200.0f;
+        npc.radius = 32.0f; npc.height = kTentacleHeight;
+        npc.reach = 336.0f;
+        npc.sound_use = "tentacle/te_alert1.wav";
+        npc.sound_attack = "tentacle/te_strike1.wav";
+        npc.sound_pain = "tentacle/te_roar1.wav";
+        npc.sound_die = "tentacle/te_death2.wav";
+    } else if (cls == "monster_bigmomma") {
+        npc.model_path = "models/big_mom.mdl";
+        npc.kind = NpcKind::BigMomma;
+        npc.faction = NpcFaction::Hostile;
+        npc.max_health = 150.0f; npc.move_speed = 130.0f;
+        npc.attack_range = 140.0f; npc.attack_damage = 50.0f; npc.aggro_range = 2048.0f;
+        npc.radius = 40.0f; npc.height = 160.0f;
+        npc.sound_use = "gonarch/gon_sack1.wav";
+        npc.sound_attack = "gonarch/gon_attack1.wav";
+        npc.sound_pain = "gonarch/gon_pain2.wav";
+        npc.sound_die = "gonarch/gon_die1.wav";
+    } else if (cls == "monster_nihilanth") {
+        npc.model_path = "models/nihilanth.mdl";
+        npc.kind = NpcKind::Nihilanth;
+        npc.faction = NpcFaction::Hostile;
+        npc.airborne = true;
+        npc.max_health = 800.0f; npc.move_speed = 160.0f;
+        npc.attack_range = 4096.0f; npc.attack_damage = 30.0f; npc.aggro_range = 4096.0f;
+        npc.radius = 64.0f; npc.height = 192.0f;
+        npc.sound_attack = "x/x_attack1.wav";
+        npc.sound_pain = "x/x_pain1.wav";
+        npc.sound_die = "x/x_die1.wav";
     } else if (cls == "monster_leech") {
         npc.model_path = "models/leech.mdl";
         npc.kind = NpcKind::Leech;
@@ -258,7 +295,14 @@ std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id) {
     }
 
     if (!recognized) return std::nullopt;
+    apply_npc_keys(npc, ent, flags);
+    return npc;
+}
 
+namespace {
+
+// The keys that every NPC can have, whatever its class is
+void apply_npc_keys(NpcEntity& npc, const formats::BspEntityData& ent, i32 flags) {
     if (npc.alive) {
         npc.health = npc.max_health;
     }
@@ -284,6 +328,8 @@ std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id) {
     if (npc.rendermode != 0 && npc.renderamt == 0) {
         npc.visible = false;
     }
+    npc.trigger_target = to_lower(get_kv_str(ent.kv, "TriggerTarget"));
+    npc.trigger_condition = static_cast<i32>(get_kv_float(ent.kv, "TriggerCondition", 0.0f));
     npc.spawn_origin_goldsrc = npc.origin_goldsrc;
     npc.hits_monsterclip = (flags & kHitsMonsterClip) != 0;
     npc.ai_flags = flags & (kNpcPrisoner | kNpcWaitForScript);
@@ -292,13 +338,14 @@ std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id) {
     }
     const std::string model_low = to_lower(npc.model_path);
     const std::string td_str = get_kv_str(ent.kv, "takedamage");
-    if (cls == "monster_gman" ||
-        (cls == "monster_generic" &&
+    if (npc.classname == "monster_gman" ||
+        (npc.classname == "monster_generic" &&
          (model_low.find("holo") != std::string::npos || npc.rendermode != 0 || td_str == "0"))) {
         npc.invulnerable = true;
     }
-    return npc;
 }
+
+} // namespace
 
 } // namespace gsr::world::sim_detail
 
@@ -308,7 +355,6 @@ using namespace sim_detail;
 
 namespace {
 
-constexpr f32 kEnemyMemorySeconds = 6.0f;
 constexpr f32 kPlayerViewCone = 0.5f;       // Cosine of half the field of view
 constexpr f32 kScientistHealth = 25.0f;     // What one injection gives
 constexpr f32 kScientistHealSeconds = 60.0f;
@@ -319,11 +365,6 @@ constexpr f32 kTonguePullSpeed = 80.0f;     // Units per second, up and down
 constexpr f32 kBarnacleMouth = 52.0f;       // The prey's neck is this close to the ceiling when its head is in the mouth
 constexpr f32 kBarnacleChewSeconds = 10.0f; // Until a monster in its mouth is dead
 constexpr f32 kEffectSeconds = 0.1f;        // Lasers and tongues are drawn again this often
-constexpr std::size_t kMaxNpcShots = 64;
-
-Vec3 middle(const NpcEntity& npc) noexcept {
-    return {npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + npc.height * 0.5f};
-}
 
 // Does the line from `a` to `b` touch the box?
 bool line_touches_box(Vec3 a, Vec3 b, Vec3 mins, Vec3 maxs) noexcept {
@@ -371,7 +412,7 @@ bool WorldSimulation::find_npc_enemy(i32 id, const NpcFrame& f, NpcEnemy& out) c
     for (const auto& npc : npcs_) {
         if (npc.id != id) continue;
         if (!npc.alive || !npc.visible || npc.invulnerable) return false;
-        out = {id, middle(npc), npc.radius};
+        out = {id, npc_middle(npc), npc.radius};
         return true;
     }
     return false;
@@ -408,7 +449,7 @@ void WorldSimulation::look_for_enemy(NpcEntity& npc, const NpcFrame& f) {
     const auto consider = [&](i32 id) {
         NpcEnemy enemy{};
         if (!find_npc_enemy(id, f, enemy)) return false;
-        const f32 dist = math::length(math::sub(enemy.pos, middle(npc)));
+        const f32 dist = math::length(math::sub(enemy.pos, npc_middle(npc)));
         if (dist > best || !npc_sees(npc, enemy, f)) return false;
         best = dist;
         npc.enemy_id = id;
@@ -416,10 +457,11 @@ void WorldSimulation::look_for_enemy(NpcEntity& npc, const NpcFrame& f) {
         return true;
     };
     if (npc.faction == NpcFaction::Hostile && (npc.ai_flags & kNpcWaitUntilProvoked) == 0) {
-        const Vec3 to_npc = math::normalize(math::sub(middle(npc), f.player_eye));
+        const Vec3 to_npc = math::normalize(math::sub(npc_middle(npc), f.player_eye));
         const bool player_looks = math::dot(to_npc, f.player_look) >= kPlayerViewCone;
         if (((npc.ai_flags & kNpcWaitTillSeen) == 0 || player_looks) && consider(kNpcEnemyPlayer)) {
             npc.ai_flags &= ~kNpcWaitTillSeen;
+            fire_npc_condition(npc, 1);
         }
     }
     if ((npc.ai_flags & kNpcWaitTillSeen) != 0) return;
@@ -475,7 +517,7 @@ void WorldSimulation::step_npc_combat(NpcEntity& npc, const NpcFrame& f) {
         }
     }
 
-    const Vec3 d = math::sub(npc.enemy_last_seen, middle(npc));
+    const Vec3 d = math::sub(npc.enemy_last_seen, npc_middle(npc));
     const f32 dist_xy = std::sqrt(d.x * d.x + d.y * d.y);
     if (dist_xy > 1.0f) npc.yaw_radians = std::atan2(d.y, d.x);
     if (npc.sees_enemy && math::length(d) <= npc.attack_range) {
@@ -518,7 +560,7 @@ void WorldSimulation::step_npc_friend(NpcEntity& npc, const NpcFrame& f) {
     const f32 dx = f.player.x - npc.origin_goldsrc.x;
     const f32 dy = f.player.y - npc.origin_goldsrc.y;
     const f32 dist_xy = std::sqrt(dx * dx + dy * dy);
-    const f32 dist = math::length(math::sub(f.player, middle(npc)));
+    const f32 dist = math::length(math::sub(f.player, npc_middle(npc)));
     if (npc.classname == "monster_scientist") {
         npc.ai_timer = std::max(0.0f, npc.ai_timer - f.dt);
         // Like in Half-Life, only a scientist who follows the player helps, and only when it is serious
@@ -556,7 +598,7 @@ void WorldSimulation::explode_tripmine(NpcEntity& npc) {
     npc.state = NpcState::Dead;
     WorldFxEvent fx{};
     fx.kind = WorldFxKind::Explosion; // The runtime hurts everybody around it, and that sets off the next mine
-    fx.position_yup = physics::BspCollisionWorld::goldsrc_to_yup(middle(npc));
+    fx.position_yup = physics::BspCollisionWorld::goldsrc_to_yup(npc_middle(npc));
     fx.magnitude = kTripmineDamage;
     fx.radius = kTripmineRadius;
     fx.duration = 0.5f;
@@ -564,7 +606,7 @@ void WorldSimulation::explode_tripmine(NpcEntity& npc) {
 }
 
 void WorldSimulation::step_tripmine(NpcEntity& npc, const NpcFrame& f) {
-    const Vec3 start = math::add(middle(npc), scaled(npc.aim_goldsrc, 3.0f));
+    const Vec3 start = math::add(npc_middle(npc), scaled(npc.aim_goldsrc, 3.0f));
     f32 length = kTripmineRange;
     if (f.collision != nullptr) {
         const Vec3 end = math::add(start, scaled(npc.aim_goldsrc, kTripmineRange));
@@ -705,14 +747,14 @@ void WorldSimulation::step_barnacle(NpcEntity& npc, const NpcFrame& f) {
 
 void WorldSimulation::step_leech(NpcEntity& npc, const NpcFrame& f) {
     npc.state = NpcState::Idle;
-    if (!is_in_water(middle(npc), f)) return; // It cannot do anything on land
+    if (!is_in_water(npc_middle(npc), f)) return; // It cannot do anything on land
     look_for_enemy(npc, f);
     NpcEnemy enemy{};
     const bool hunts = npc.sees_enemy && find_npc_enemy(npc.enemy_id, f, enemy) && is_in_water(enemy.pos, f);
     f32 speed = npc.move_speed * 0.4f;
     Vec3 dir{};
     if (hunts) {
-        const Vec3 d = math::sub(enemy.pos, middle(npc));
+        const Vec3 d = math::sub(enemy.pos, npc_middle(npc));
         const f32 dist = math::length(d);
         npc.yaw_radians = std::atan2(d.y, d.x);
         if (dist <= npc.attack_range) {
@@ -758,7 +800,7 @@ void WorldSimulation::step_controller(NpcEntity& npc, const NpcFrame& f) {
     }
 
     // Stays above the enemy and at a distance, and circles around it
-    const Vec3 d = math::sub(npc.enemy_last_seen, middle(npc));
+    const Vec3 d = math::sub(npc.enemy_last_seen, npc_middle(npc));
     const f32 dist_xy = std::max(1.0f, std::sqrt(d.x * d.x + d.y * d.y));
     const Vec3 ahead{d.x / dist_xy, d.y / dist_xy, 0.0f};
     npc.yaw_radians = std::atan2(d.y, d.x);
@@ -794,6 +836,26 @@ void WorldSimulation::step_controller(NpcEntity& npc, const NpcFrame& f) {
     play_npc_sound(npc, npc.sound_attack, 0.85f);
 }
 
+void WorldSimulation::burst_npc_shot(const NpcShot& shot, const NpcFrame& f) {
+    WorldFxEvent fx{};
+    fx.kind = WorldFxKind::Debris;
+    fx.position_yup = physics::BspCollisionWorld::goldsrc_to_yup(shot.pos);
+    fx.magnitude = 20.0f;
+    fx.radius = 40.0f;
+    fx.color_r = 150;
+    fx.color_g = 220;
+    fx.color_b = 60;
+    fx_events_.push_back(fx);
+    sound_events_.push_back({"bullchicken/bc_spithit1.wav", fx.position_yup, 0.9f, 1.0f, true});
+    const f32 falloff = 1.0f - math::length(math::sub(f.player, shot.pos)) / shot.splash_radius;
+    if (player_health_ > 0.0f && falloff > 0.0f) damage_events_.push_back({shot.damage * falloff, false});
+    for (auto& npc : npcs_) {
+        if (!npc.alive || npc.id == shot.owner_id || npc.faction == NpcFaction::Hostile) continue;
+        const f32 k = 1.0f - math::length(math::sub(npc_middle(npc), shot.pos)) / shot.splash_radius;
+        if (k > 0.0f) (void)damage_npc(npc.id, shot.damage * k);
+    }
+}
+
 void WorldSimulation::step_npc_shots(const NpcFrame& f) {
     std::erase_if(npc_shots_, [&](NpcShot& shot) {
         shot.seconds_left -= f.dt;
@@ -805,6 +867,7 @@ void WorldSimulation::step_npc_shots(const NpcFrame& f) {
             const Vec3 turned = math::add(shot.velocity, scaled(math::sub(wish, shot.velocity), turn));
             shot.velocity = scaled(math::normalize(turned), speed);
         }
+        shot.velocity.z -= shot.gravity * f.dt;
         const Vec3 from = shot.pos;
         Vec3 to = math::add(from, scaled(shot.velocity, f.dt));
         i32 hit_npc = -1;
@@ -817,8 +880,14 @@ void WorldSimulation::step_npc_shots(const NpcFrame& f) {
         }
         const Vec3 mins{f.player_min.x - 4.0f, f.player_min.y - 4.0f, f.player_min.z - 4.0f};
         const Vec3 maxs{f.player_max.x + 4.0f, f.player_max.y + 4.0f, f.player_max.z + 4.0f};
-        fx_events_.push_back(shot.homing ? beam(from, to, 0.12f, 255, 220, 120) : beam(from, to, 0.12f, 255, 140, 40));
+        const bool acid = shot.splash_radius > 0.0f;
+        fx_events_.push_back(acid ? beam(from, to, 0.2f, 140, 230, 40)
+                             : (shot.homing ? beam(from, to, 0.12f, 255, 220, 120) : beam(from, to, 0.12f, 255, 140, 40)));
         shot.pos = to;
+        if (acid && (stopped || (player_health_ > 0.0f && line_touches_box(from, to, mins, maxs)))) {
+            burst_npc_shot(shot, f);
+            return true;
+        }
         if (player_health_ > 0.0f && line_touches_box(from, to, mins, maxs)) {
             damage_events_.push_back({shot.damage, false});
             return true;
@@ -832,12 +901,22 @@ void WorldSimulation::step_npc_shots(const NpcFrame& f) {
 // Triggers and saved games
 // ----------------------------------------------------------------------------------------------------------------
 
-// Turrets can be switched on and off.
+// Turrets can be switched on and off. A trigger ends a tentacle, like the rocket engine above it does.
 void WorldSimulation::trigger_npcs(const std::string& name, int trigger_state) {
     for (auto& npc : npcs_) {
-        if (npc.kind != NpcKind::Turret || npc.targetname != name || npc.dormant || !npc.alive) continue;
-        npc.active = (trigger_state == 2) ? !npc.active : (trigger_state == 1);
+        if (npc.targetname != name || npc.dormant || !npc.alive) continue;
+        if (npc.kind == NpcKind::Turret) npc.active = (trigger_state == 2) ? !npc.active : (trigger_state == 1);
+        if (npc.kind == NpcKind::Tentacle && npc.active) {
+            npc.active = false;
+            play_npc_sound(npc, npc.sound_die, 1.0f);
+        }
     }
+}
+
+void WorldSimulation::fire_npc_condition(NpcEntity& npc, i32 condition) {
+    if (npc.trigger_condition != condition || npc.trigger_target.empty()) return;
+    npc.trigger_condition = 0;
+    fire_target(npc.trigger_target);
 }
 
 void WorldSimulation::serialize_npc_ai(std::ostream& out) const {
@@ -845,7 +924,7 @@ void WorldSimulation::serialize_npc_ai(std::ostream& out) const {
         const auto& n = npcs_[i];
         out << "npcai " << i << ' ' << n.ai_flags << ' ' << n.active << ' ' << n.enemy_id << ' ' << n.enemy_memory << ' '
             << n.enemy_last_seen.x << ' ' << n.enemy_last_seen.y << ' ' << n.enemy_last_seen.z << ' '
-            << n.ai_timer << ' ' << n.ai_phase << ' ' << n.prey_id << ' ' << n.reach << '\n';
+            << n.ai_timer << ' ' << n.ai_phase << ' ' << n.prey_id << ' ' << n.reach << ' ' << n.trigger_condition << '\n';
     }
 }
 
@@ -871,6 +950,7 @@ void WorldSimulation::deserialize_npc_ai_line(std::istream& in) {
     npc.reach = n.reach;
     npc.sees_enemy = false;
     npc.look_timer = 0.0f;
+    if (in >> n.trigger_condition) npc.trigger_condition = n.trigger_condition;
 }
 
 } // namespace gsr::world
