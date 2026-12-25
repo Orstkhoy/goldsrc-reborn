@@ -349,8 +349,9 @@ public:
 
     // GoldSrc `CBaseDoor::Blocked`. Call after `step` for a player who could not be pushed out of the way.
     // Each func_door / func_door_rotating that moved into the player goes back to where it was, deals its `dmg`,
-    // and turns around together with its paired doors, unless `wait` is negative. Returns true if a door was
-    // blocked, so the solid boxes have to be collected again. Moves the player only to undo a rounding error.
+    // and turns around together with its paired doors, unless `wait` is negative. Doors that turn around the X or
+    // Y axis only deal their `dmg`. Returns true if a door was blocked, so the solid boxes have to be collected
+    // again. Moves the player only to undo a rounding error.
     bool block_doors(Vec3& player_origin_goldsrc, bool player_crouching, const physics::BspCollisionWorld& collision);
 
     struct ChargerStationInfo {

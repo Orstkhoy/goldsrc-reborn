@@ -101,16 +101,22 @@ bool WorldSimulation::block_doors(
     bool any = false;
     for (auto& door : entities_) {
         if (!is_door(door) || !door.solid || door.progress == door.prev_progress) continue;
+        // For walking, a door that tilts around the X or Y axis is one big box. Stopped halfway, it would lock the
+        // player into that box, so it moves on and only deals its damage, twice per second like a trigger_hurt.
+        const bool tilts = door.kind == BrushEntityKind::DoorRotating && std::abs(door.rot_axis.z) < 0.5f;
+        if (tilts && (door.hurt_damage <= 0.0f || door.cooldown > 0.0f)) continue;
+        if (!door_holds_hull(door, door.progress, player_origin_goldsrc, hull, collision)) continue;
         // A door that already held the player before it moved may go on, because that can set them free.
-        if (!door_holds_hull(door, door.progress, player_origin_goldsrc, hull, collision) ||
-            door_holds_hull(door, door.prev_progress, last_player_origin_goldsrc_, hull, collision)) {
-            continue;
-        }
+        if (!tilts && door_holds_hull(door, door.prev_progress, last_player_origin_goldsrc_, hull, collision)) continue;
         if (step_out_of_rounding_error(collision, player_origin_goldsrc, hull)) continue;
-        any = true;
         if (door.hurt_damage > 0.0f) {
             damage_events_.push_back({door.hurt_damage, false});
         }
+        if (tilts) {
+            door.cooldown = 0.5f;
+            continue;
+        }
+        any = true;
         undo_door_step(door);
         if (door.reverses_when_blocked) {
             turn_door_around(door);

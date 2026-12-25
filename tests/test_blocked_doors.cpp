@@ -282,6 +282,16 @@ void test_tilted_hatch() {
     c.fire();
     c.run(150);
     expect(c.state() == MoverState::Open && c.hurt() == 0, "doors: a hatch that swings past the player is not blocked");
+
+    // This one does hit the player. Stopped halfway, its box would lock them in, so it moves on.
+    const Door hit{kPanel, {-64.0f, at_wall.y - 273.0f + 340.0f, -186.0f},
+                   "\"distance\" \"60\"\n\"speed\" \"60\"\n\"wait\" \"-1\"\n\"dmg\" \"30\"\n\"spawnflags\" \"64\"", "func_door_rotating"};
+    Chamber d(at_wall, {hit});
+    d.run(20);
+    d.fire();
+    d.run(150);
+    expect((d.hurt() == 30 || d.hurt() == 60) && d.state() == MoverState::Open,
+           "doors: a hatch that hits the player deals its dmg, but not in every frame, and moves on");
 }
 
 } // namespace
