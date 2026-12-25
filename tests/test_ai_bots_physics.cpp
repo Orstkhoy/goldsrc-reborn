@@ -273,12 +273,16 @@ void test_track2_bot_rides_rising_func_plat() {
         "func_plat",
         {-512.0f, -512.0f, -32.0f},
         {512.0f, 512.0f, 0.0f},
-        {{"targetname", "lift1"}, {"speed", "80"}, {"height", "128"}, {"wait", "2"}}
+        {{"targetname", "lift1"}, {"speed", "80"}, {"height", "128"}, {"spawnflags", "1"}}
     );
     world::WorldSimulation sim{};
     sim.load_from_world(world_mesh);
 
-    // Query func_plat's actual initial top (GoldSrc func_plat starts lowered at progress=0)
+    // GoldSrc named func_plat starts at top (z=0); call toggle lift down to bottom first, then ride it upward.
+    sim.fire_target("lift1");
+    for (int i = 0; i < 40; ++i) {
+        sim.step({2000.0f, 2000.0f, 36.0f}, {2000.0f, 2064.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.05f);
+    }
     const f32 start_offset_z = sim.entity_offset_by_targetname("lift1").z;
     physics::BspCollisionWorld empty_col{};
     world::CsMatchSystem match{};
@@ -286,7 +290,7 @@ void test_track2_bot_rides_rising_func_plat() {
     match.teleport_bot(0u, {0.0f, 0.0f, start_offset_z + 36.0f}, 0.0f);
     const f32 initial_bot_z = match.bots()[0].pos_g.z;
 
-    // Fire named func_plat to begin rising
+    // Fire lowered toggle func_plat to begin rising
     sim.fire_target("lift1");
 
     world::CsMatchEvents ev{};

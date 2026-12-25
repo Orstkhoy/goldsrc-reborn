@@ -743,7 +743,11 @@ private:
         bool moving = false;
         bool reverse_gear = false;
         bool yaw_follow = false;
+        bool start_open = false;          // SF_DOOR_START_OPEN
+        bool start_open_waiting = false;  // START_OPEN door resting at Open until triggered
         bool plat_starts_bottom = false;
+        bool plat_waiting_at_top = false; // Named non-toggle func_plat rests at top until first call
+        f32 plat_rotation_deg = 0.0f;     // func_platrot total rotation between top (0) and bottom (deg)
         bool toggle_door = false;
         bool reverses_when_blocked = true; // The map's own `wait` is 0 or more (toggle doors overwrite wait_seconds)
         bool changelevel_use_only = false;
@@ -785,6 +789,9 @@ private:
     void emit_env_fx(const EnvFxEntity& fx);
     void queue_changelevel(BrushEntity& ent);
     void emit_dirty_slice(const BrushEntity& ent);
+    [[nodiscard]] f32 mover_rotation_deg(const BrushEntity& ent, f32 progress) const noexcept;
+    [[nodiscard]] bool has_axis_rotation(const BrushEntity& ent) const noexcept;
+    void step_mover_state(BrushEntity& ent, f32 dt);
     [[nodiscard]] bool door_holds_hull(
         const BrushEntity& door, f32 progress, Vec3 origin_goldsrc, u32 hull_index,
         const physics::BspCollisionWorld& collision
