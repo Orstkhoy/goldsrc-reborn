@@ -993,9 +993,9 @@ void test_v01101_track3_shift_pushables_elevator_button() {
         expect(!pulled_boxes.empty() && pulled_boxes[0].mins_goldsrc.x < start_min_x - 5.0f,
                "v0.11.0.1 (#63): Holding +use while backing up pulls func_pushable toward player");
 
-        // Player overlapping crate AABB is cleanly pushed out by resolve_player_pushable_separation
+        // Player overlapping crate AABB is cleanly pushed out by free_player_from_crates
         Vec3 player_pos{pulled_boxes[0].mins_goldsrc.x + 2.0f, 0.0f, 36.0f};
-        const bool pushed = sim.resolve_player_pushable_separation(player_pos, false);
+        const bool pushed = sim.free_player_from_crates(player_pos, player_pos, -1, false, physics::BspCollisionWorld{});
         expect(pushed && player_pos.x + 16.0f <= pulled_boxes[0].mins_goldsrc.x + 0.01f,
                "v0.11.0.1 (#63): Player hull is separated outside func_pushable AABB (zero overlap)");
     }
