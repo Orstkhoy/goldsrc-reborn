@@ -1,5 +1,6 @@
 #pragma once
 
+#include "brush_watch.hpp"
 #include "gsr/runtime/engine.hpp"
 #include "gsr/runtime/scripted_input.hpp"
 #include "qa_shm_abi.h"
@@ -44,6 +45,8 @@ private:
     void ignore_initial_state();
     [[nodiscard]] i32 platform_under_player() const;
     [[nodiscard]] Vec3 platform_carry(i32 platform, Vec3 at) const;
+    [[nodiscard]] bool has_room(const world::BrushProbe& b, int axis, f32 sign) const;
+    void track_brushes(const physics::MoveCommand& cmd, Vec3 from, int clip_before, f32 dt);
     void track_ride(i32 platform, Vec3 from, Vec3 velocity_before, f32 dt);
 
     QaSessionConfig config_;
@@ -63,6 +66,8 @@ private:
     RideWatch ride_;
     i32 jumped_off_ = 0; // the platform of the last jump
     bool riding_ = false;
+    BrushWatch brushes_;
+    std::vector<world::BrushProbe> probes_;
 };
 
 } // namespace gsr::qa

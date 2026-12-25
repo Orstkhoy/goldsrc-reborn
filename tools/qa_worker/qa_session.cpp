@@ -19,6 +19,9 @@ constexpr f32 kCellSize = 128.0f;
 constexpr u32 kMaxTicksPerStep = 100u;
 constexpr f32 kInteractionRange = 128.0f;
 constexpr f32 kHeldRange = 2.0f;
+constexpr f32 kBrushRange = 256.0f;
+constexpr f32 kCrowbarReach = 28.0f;
+constexpr f32 kCrowbarHitsPerSecond = 2.0f; // slower than the real weapon, to be on the safe side
 constexpr u32 kFirstPickupKey = 0x10000u; // see `WorldSimulation::append_interaction_keys`
 
 static_assert(runtime::ScriptedInput::kAttack1 == GSR_QA_BTN_ATTACK1 && runtime::ScriptedInput::kJump == GSR_QA_BTN_JUMP &&
@@ -93,6 +96,7 @@ Result<bool> QaSession::reset(GsrQaShmSlot& slot) {
     items_taken_ = 0;
     ride_ = {};
     riding_ = false;
+    brushes_.reset();
     ignore_initial_state();
     observe(slot);
     return true;
@@ -179,6 +183,70 @@ void QaSession::track_ride(i32 platform, Vec3 from, Vec3 velocity_before, f32 dt
     ride_.ride(tick);
 }
 
+bool QaSession::has_room(const world::BrushProbe& b, int axis, f32 sign) const {
+    constexpr f32 kStart = 0.6f; // the engine keeps crates half a unit away from walls
+    const Vec3 mid{(b.mins.x + b.maxs.x) * 0.5f, (b.mins.y + b.maxs.y) * 0.5f, (b.mins.z + b.maxs.z) * 0.5f};
+    const f32 half_side = (axis == 0 ? b.maxs.y - b.mins.y : b.maxs.x - b.mins.x) * 0.5f - 1.0f;
+    const f32 face = (axis == 0 ? (sign > 0.0f ? b.maxs.x : b.mins.x) : (sign > 0.0f ? b.maxs.y : b.mins.y)) + sign * kStart;
+    for (const f32 side : {-1.0f, 0.0f, 1.0f}) {
+        for (const f32 z : {b.mins.z + 1.0f, mid.z, b.maxs.z - 1.0f}) {
+            const Vec3 start = axis == 0 ? Vec3{face, mid.y + side * half_side, z} : Vec3{mid.x + side * half_side, face, z};
+            const Vec3 end = axis == 0 ? Vec3{start.x + sign * BrushWatch::kRoom, start.y, z}
+                                       : Vec3{start.x, start.y + sign * BrushWatch::kRoom, z};
+            const auto hit = engine_->collision().trace_hull(start, end, 0u);
+            if (hit.start_solid || hit.all_solid || hit.fraction < 1.0f) return false;
+        }
+    }
+    return true;
+}
+
+void QaSession::track_brushes(const physics::MoveCommand& cmd, Vec3 from, int clip_before, f32 dt) {
+    const auto& player = engine_->player();
+    probes_.clear();
+    engine_->world_sim().probe_brushes(player.origin_goldsrc(), kBrushRange, probes_);
+    if (probes_.empty()) return;
+    for (auto& b : probes_) {
+        if (!b.broken) continue;
+        const auto& solids = engine_->collision().dynamic_solids();
+        b.blocks = std::any_of(solids.begin(), solids.end(), [&](const auto& box) { return box.entity_id == b.id; });
+    }
+
+    BrushWatch::Player p{};
+    p.from = from;
+    p.to = player.origin_goldsrc();
+    p.eye = physics::BspCollisionWorld::yup_to_goldsrc(player.eye_position_yup());
+    p.look = {std::cos(cmd.pitch) * std::sin(cmd.yaw), std::cos(cmd.pitch) * std::cos(cmd.yaw), std::sin(cmd.pitch)};
+    p.wish = {cmd.forward * std::sin(cmd.yaw) + cmd.right * std::cos(cmd.yaw),
+              cmd.forward * std::cos(cmd.yaw) - cmd.right * std::sin(cmd.yaw), 0.0f};
+    if (const f32 len = std::sqrt(p.wish.x * p.wish.x + p.wish.y * p.wish.y); len > 1.0f) {
+        p.wish.x /= len;
+        p.wish.y /= len;
+    }
+    p.half_height = player.is_crouching() ? 18.0f : 36.0f;
+    p.dt = dt;
+    p.on_ground = player.is_on_ground() && player.water_level() == 0;
+    p.use = cmd.use;
+
+    const auto& weapons = engine_->weapons();
+    if (cmd.fire && weapons.has_active_weapon()) {
+        const auto weapon = weapons.active_weapon();
+        const int shots = clip_before - weapons.slot(weapon).clip;
+        const bool bullets = weapon == world::WeaponId::Handgun9mm || weapon == world::WeaponId::Magnum357 ||
+                             weapon == world::WeaponId::Shotgun || weapon == world::WeaponId::Mp5;
+        const bool crowbar = weapon == world::WeaponId::Crowbar;
+        if (crowbar || (bullets && shots > 0)) {
+            const f32 reach = crowbar ? kCrowbarReach : kBrushRange;
+            const Vec3 end{p.eye.x + p.look.x * reach, p.eye.y + p.look.y * reach, p.eye.z + p.look.z * reach};
+            const auto hit = engine_->collision().trace_hull(p.eye, end, 0u);
+            if (hit.fraction < 1.0f && hit.hit_entity_id > 0) {
+                p.hit_id = hit.hit_entity_id;
+                p.hits = crowbar ? dt * kCrowbarHitsPerSecond : static_cast<f32>(shots);
+            }
+        }
+    }
+    brushes_.tick(p, probes_, [this](const world::BrushProbe& b, int axis, f32 sign) { return has_room(b, axis, sign); });
+}
+
 void QaSession::step(GsrQaShmSlot& slot) {
     runtime::ScriptedInput input{};
     input.forward = slot.forward_move;
@@ -197,6 +265,8 @@ void QaSession::step(GsrQaShmSlot& slot) {
         const Vec3 from = engine_->player().origin_goldsrc();
         const Vec3 velocity_before = engine_->player().velocity_goldsrc();
         const u32 maps_before = level_transitions_;
+        const auto& weapons = engine_->weapons();
+        const int clip_before = weapons.has_active_weapon() ? weapons.slot(weapons.active_weapon()).clip : 0;
         engine_->step_player(cmd, dt);
         total_ticks_ += 1u;
         track_map_change();
@@ -213,9 +283,11 @@ void QaSession::step(GsrQaShmSlot& slot) {
             ride_.off();
             ride_.land();
             riding_ = false;
+            brushes_.reset();
             continue;
         }
         track_ride(platform, from, velocity_before, dt);
+        track_brushes(cmd, from, clip_before, dt);
     }
     track_interactions();
     observe(slot);
@@ -278,6 +350,10 @@ void QaSession::observe(GsrQaShmSlot& slot) {
     slot.nan_or_inf_events = nan_events_;
     slot.platform_drift_speed_ups = ride_.take_slide();
     slot.platform_jump_loss_ups = ride_.take_jump_loss();
+    slot.stuck_crate_count = brushes_.counts().stuck_crates;
+    slot.broken_but_there_count = brushes_.counts().broken_but_there;
+    slot.broke_wrongly_count = brushes_.counts().broke_wrongly;
+    slot.did_not_break_count = brushes_.counts().did_not_break;
     slot.interaction_count = interactions_;
     slot.items_taken_count = items_taken_;
     slot.hud_scope_quads_drawn = 1u; // nothing is rendered, so render checks must stay quiet

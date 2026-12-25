@@ -132,7 +132,11 @@ typedef struct GsrQaShmSlot {
     uint32_t interaction_count; /* different doors, buttons, breakables and triggers used by the player */
     uint32_t items_taken_count;
     float    platform_jump_loss_ups; /* how fast a jump threw the player back across a moving platform */
-    uint32_t reserved_oracle[7];
+    uint32_t stuck_crate_count;       /* different crates on this map that could not be pushed or pulled */
+    uint32_t broken_but_there_count;  /* different broken crates and glass that still move or block */
+    uint32_t broke_wrongly_count;     /* different brushes that broke although the map forbids it */
+    uint32_t did_not_break_count;     /* different breakable brushes that took no damage from five hits */
+    uint32_t reserved_oracle[3];
 
     /* 5. Cache-Aligned Sensory Tensors: offsets [320 .. 67135] (66,816 bytes) */
     uint16_t ray_depth_q16[GSR_QA_RAY_H][GSR_QA_RAY_W];       /* [320 .. 4927]  (4,608 B) */

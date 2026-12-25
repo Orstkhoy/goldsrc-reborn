@@ -937,6 +937,26 @@ void WorldSimulation::append_interaction_keys(Vec3 player_g, f32 radius, std::ve
     }
 }
 
+void WorldSimulation::probe_brushes(Vec3 player_g, f32 radius, std::vector<BrushProbe>& out) const {
+    for (const auto& ent : entities_) {
+        const bool crate = ent.kind == BrushEntityKind::Pushable;
+        if (ent.killed || (!crate && ent.kind != BrushEntityKind::Breakable)) continue;
+        BrushProbe b{};
+        entity_world_aabb(ent, b.mins, b.maxs);
+        const f32 dx = std::max({b.mins.x - player_g.x, 0.0f, player_g.x - b.maxs.x});
+        const f32 dy = std::max({b.mins.y - player_g.y, 0.0f, player_g.y - b.maxs.y});
+        const f32 dz = std::max({b.mins.z - player_g.z, 0.0f, player_g.z - b.maxs.z});
+        if (!ent.broken && dx * dx + dy * dy + dz * dz > radius * radius) continue;
+        b.id = ent.id;
+        b.crate = crate;
+        b.unbreakable = !crate && ent.break_material == 7u;
+        b.trigger_only = crate ? (ent.spawnflags & 128) == 0 : (ent.spawnflags & 1) != 0;
+        b.broken = ent.broken;
+        b.health = ent.health;
+        out.push_back(b);
+    }
+}
+
 std::vector<ReplicatedBrushState> WorldSimulation::export_replicated_states() const {
     std::vector<ReplicatedBrushState> out;
     out.reserve(entities_.size());
