@@ -67,6 +67,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         }
     }
 
+    last_player_command_ = cmd;
     last_view_yaw_ = cmd.yaw;
     last_view_pitch_ = cmd.pitch;
 
