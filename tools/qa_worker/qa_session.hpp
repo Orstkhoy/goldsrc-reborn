@@ -43,6 +43,7 @@ private:
     void track_interactions();
     void ignore_initial_state();
     [[nodiscard]] i32 platform_under_player() const;
+    [[nodiscard]] Vec3 platform_carry(i32 platform, Vec3 at) const;
     void track_ride(i32 platform, Vec3 from, Vec3 velocity_before, f32 dt);
 
     QaSessionConfig config_;
@@ -60,6 +61,7 @@ private:
     u32 interactions_ = 0;
     u32 items_taken_ = 0;
     RideWatch ride_;
+    i32 jumped_off_ = 0; // the platform of the last jump
     bool riding_ = false;
 };
 

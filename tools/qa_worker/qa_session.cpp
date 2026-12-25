@@ -18,7 +18,6 @@ constexpr f32 kFovY = 60.0f / kRadToDeg;
 constexpr f32 kCellSize = 128.0f;
 constexpr u32 kMaxTicksPerStep = 100u;
 constexpr f32 kInteractionRange = 128.0f;
-constexpr f32 kJumpRoom = 16.0f;
 constexpr f32 kHeldRange = 2.0f;
 constexpr u32 kFirstPickupKey = 0x10000u; // see `WorldSimulation::append_interaction_keys`
 
@@ -132,39 +131,52 @@ i32 QaSession::platform_under_player() const {
     return below.fraction < 1.0f ? std::max(0, below.hit_entity_id) : 0;
 }
 
-void QaSession::track_ride(i32 platform, Vec3 from, Vec3 velocity_before, f32 dt) {
-    riding_ = false;
-    if (platform <= 0) return ride_.off();
+Vec3 QaSession::platform_carry(i32 platform, Vec3 at) const {
     const auto& sim = engine_->world_sim();
     const Vec3 shift = sim.entity_frame_delta(platform);
     Vec3 turn = sim.entity_angle_delta_deg(platform);
     if (std::abs(turn.y) < 1e-5f) turn.y = sim.entity_yaw_delta(platform) * kRadToDeg;
     const Vec3 pivot = sim.entity_world_pivot(platform);
-    const Vec3 carry = physics::compute_3axis_rider_carry_goldsrc(
-        from, {{pivot.x - shift.x, pivot.y - shift.y, pivot.z - shift.z}, shift, turn});
+    return physics::compute_3axis_rider_carry_goldsrc(
+        at, {{pivot.x - shift.x, pivot.y - shift.y, pivot.z - shift.z}, shift, turn});
+}
+
+void QaSession::track_ride(i32 platform, Vec3 from, Vec3 velocity_before, f32 dt) {
+    const auto& player = engine_->player();
+    const Vec3 to = player.origin_goldsrc();
+    if (ride_.flying()) {
+        if (player.is_on_ground()) {
+            ride_.land();
+        } else {
+            ride_.fly(from, to, platform_carry(jumped_off_, from), dt);
+        }
+    }
+
+    riding_ = false;
+    if (platform <= 0) return ride_.off();
+    const Vec3 carry = platform_carry(platform, from);
     riding_ = std::abs(carry.x) + std::abs(carry.y) + std::abs(carry.z) > 1e-5f;
     const f32 ahead = std::sqrt(carry.x * carry.x + carry.y * carry.y);
     if (ahead < 1e-5f) return ride_.off();
+    if (player.last_events().jumped) {
+        jumped_off_ = platform;
+        // A long jump has its own speed in the direction of view, so it says nothing about the platform.
+        return player.last_events().long_jumped ? ride_.off() : ride_.jump(velocity_before, carry, dt);
+    }
 
-    const auto& player = engine_->player();
+    // A player may be held back by the map itself or by a character (ids of 0 and below), never by a door or barrier.
+    const f32 look = kHeldRange / ahead;
+    const auto hit = engine_->collision().trace_hull(
+        to, {to.x + carry.x * look, to.y + carry.y * look, to.z}, player.is_crouching() ? 3u : 1u);
     RideWatch::Tick tick{};
     tick.from = from;
-    tick.to = player.origin_goldsrc();
-    tick.velocity_before = velocity_before;
-    tick.velocity_after = player.velocity_goldsrc();
+    tick.to = to;
+    tick.velocity = player.velocity_goldsrc();
     tick.carry = carry;
     tick.dt = dt;
     tick.on_ground = player.is_on_ground();
-    tick.jumped = player.last_events().jumped;
-
-    // Look a little ahead in the platform's direction. A jumping player must have room to fly on. A standing one may
-    // only be held back by the map itself or by a character (ids of 0 and below), never by a door or barrier.
-    const f32 look = (tick.jumped ? kJumpRoom : kHeldRange) / ahead;
-    const Vec3 at = tick.jumped ? Vec3{from.x + carry.x, from.y + carry.y, from.z + carry.z} : tick.to;
-    const auto hit = engine_->collision().trace_hull(
-        at, {at.x + carry.x * look, at.y + carry.y * look, at.z}, player.is_crouching() ? 3u : 1u);
-    tick.held = (hit.fraction < 1.0f || hit.start_solid) && (tick.jumped || hit.hit_entity_id <= 0);
-    ride_.add(tick);
+    tick.held = (hit.fraction < 1.0f || hit.start_solid) && hit.hit_entity_id <= 0;
+    ride_.ride(tick);
 }
 
 void QaSession::step(GsrQaShmSlot& slot) {
@@ -197,7 +209,13 @@ void QaSession::step(GsrQaShmSlot& slot) {
         }
         const bool wedged = engine_->collision().trace_hull(origin, origin, player.is_crouching() ? 3u : 1u).all_solid;
         all_solid_ticks_ = wedged ? all_solid_ticks_ + 1u : 0u;
-        track_ride(level_transitions_ == maps_before ? platform : 0, from, velocity_before, dt);
+        if (level_transitions_ != maps_before) {
+            ride_.off();
+            ride_.land();
+            riding_ = false;
+            continue;
+        }
+        track_ride(platform, from, velocity_before, dt);
     }
     track_interactions();
     observe(slot);

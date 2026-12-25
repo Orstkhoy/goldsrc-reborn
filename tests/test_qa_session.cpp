@@ -57,112 +57,85 @@ std::vector<unsigned char> play(gsr::qa::QaSession& session, GsrQaShmSlot& s) {
 }
 
 // A platform that drives east at 200 units per second, and the player on it.
-gsr::qa::RideWatch::Tick ride_tick() {
-    gsr::qa::RideWatch::Tick t{};
-    t.dt = 0.01f;
-    t.carry = {2.0f, 0.0f, 0.0f};
-    t.to = t.carry;
-    t.on_ground = true;
+using gsr::Vec3;
+using gsr::qa::RideWatch;
+constexpr float kTick = 0.01f;
+constexpr Vec3 kCarry{2.0f, 0.0f, 0.0f};
+
+RideWatch::Tick ride_tick(Vec3 moved = kCarry, Vec3 velocity = {}) {
+    RideWatch::Tick t{};
+    t.to = moved;
+    t.velocity = velocity;
+    t.carry = kCarry;
+    t.dt = kTick;
     return t;
 }
 
-float ride(const gsr::qa::RideWatch::Tick& tick) {
-    gsr::qa::RideWatch watch;
-    for (int i = 0; i < 50; ++i) watch.add(tick);
+float ride(const RideWatch::Tick& tick, int ticks = 50) {
+    RideWatch watch;
+    for (int i = 0; i < ticks; ++i) watch.ride(tick);
     const float slide = watch.take_slide();
     expect(watch.take_slide() == 0.0f, "each slide is reported once");
     expect(watch.take_jump_loss() == 0.0f, "standing is not a jump");
     return slide;
 }
 
-float jump_off(const gsr::qa::RideWatch::Tick& tick) {
-    gsr::qa::RideWatch watch;
-    for (int i = 0; i < 50; ++i) watch.add(ride_tick());
-    watch.add(tick);
-    const float lost = watch.take_jump_loss();
+// `own` is the player's speed before the jump, `moved` how far they get in each tick of the flight.
+float jump(Vec3 own, Vec3 moved, int ticks = 40) {
+    RideWatch watch;
+    for (int i = 0; i < 50; ++i) watch.ride(ride_tick());
+    watch.jump(own, kCarry, kTick);
+    for (int i = 0; i < ticks && watch.flying(); ++i) watch.fly({}, moved, kCarry, kTick);
+    const float back = watch.take_jump_loss();
     expect(watch.take_jump_loss() == 0.0f, "each jump is reported once");
     expect(watch.take_slide() < 0.1f, "a jump is not a slide");
-    return lost;
+    return back;
 }
 
-void test_ride_watch() {
-    using Watch = gsr::qa::RideWatch;
+bool about_200(float ups) { return ups > 195.0f && ups < 205.0f; }
 
+void test_ride_watch() {
     // Must stay quiet.
     expect(ride(ride_tick()) < 0.1f, "standing still on a platform is no slide");
+    expect(ride(ride_tick({0.8f, 2.5f, 0.0f}, {-120.0f, 250.0f, 0.0f})) < 0.1f, "walking on a platform is no slide");
+    expect(ride(ride_tick({2.0f, 0.0f, 0.0f}, {300.0f, 90.0f, 0.0f})) < 0.1f, "running into a wall of the platform is no slide");
+    expect(ride(ride_tick({900.0f, 0.0f, 0.0f})) == 0.0f, "a teleport is no slide");
+    expect(ride(ride_tick({4.0f, 0.0f, 0.0f}), 23) == 0.0f, "less than a quarter of a second is no slide");
     {
-        auto walk = ride_tick();
-        walk.velocity_before = walk.velocity_after = {-120.0f, 250.0f, 0.0f};
-        walk.to = {0.8f, 2.5f, 0.0f};
-        expect(ride(walk) < 0.1f, "walking on a platform is no slide");
-
-        auto held = ride_tick();
-        held.to = {};
-        held.held = true;
-        expect(ride(held) == 0.0f, "being held back by a wall of the map is no slide");
-
-        auto slow = ride_tick();
-        slow.carry = {0.1f, 0.0f, 0.0f};
-        slow.to = {};
-        expect(ride(slow) == 0.0f, "a platform that hardly moves is ignored");
-
-        auto lift = ride_tick();
-        lift.carry = {0.0f, 0.0f, 3.0f};
-        lift.to = {0.0f, 0.0f, 0.0f};
-        expect(ride(lift) == 0.0f, "only sideways movement counts");
-
-        auto teleport = ride_tick();
-        teleport.to = {900.0f, 0.0f, 0.0f};
-        expect(ride(teleport) == 0.0f, "a teleport is no slide");
-
-        auto jump = ride_tick();
-        jump.jumped = true;
-        jump.on_ground = false;
-        jump.velocity_before = {50.0f, 0.0f, 0.0f};
-        jump.velocity_after = {250.0f, 0.0f, 268.0f};
-        expect(jump_off(jump) < 0.1f, "a jump that keeps the speed of the platform is fine");
-        jump.velocity_after = {50.0f, 0.0f, 268.0f};
-        jump.held = true;
-        expect(jump_off(jump) == 0.0f, "a jump against a wall may lose speed");
+        auto t = ride_tick({});
+        t.held = true;
+        expect(ride(t) == 0.0f, "being held back by a wall of the map is no slide");
+        t = ride_tick({});
+        t.carry = {0.1f, 0.0f, 0.0f};
+        expect(ride(t) == 0.0f, "a platform that hardly moves is ignored");
+        t.carry = {0.0f, 0.0f, 3.0f};
+        expect(ride(t) == 0.0f, "only sideways movement counts");
+        t = ride_tick();
+        t.dt = 0.0f;
+        expect(ride(t) == 0.0f, "a tick without time is ignored");
     }
     {
-        Watch watch;
-        auto bump = ride_tick();
-        bump.to = {8.0f, 0.0f, 0.0f};
-        watch.add(bump);
-        for (int i = 0; i < 24; ++i) watch.add(ride_tick());
-        expect(watch.take_slide() < 30.0f, "one bump is not a steady slide");
+        RideWatch watch;
+        for (int i = 0; i < 4; ++i) watch.ride(ride_tick({6.0f, 0.0f, 0.0f}));
+        for (int i = 0; i < 40; ++i) watch.ride(ride_tick());
+        expect(watch.take_slide() < 0.1f, "a short hiccup after a landing is no slide");
         watch.off();
         for (int i = 0; i < 10; ++i) {
-            for (int k = 0; k < 20; ++k) watch.add(bump);
+            for (int k = 0; k < 20; ++k) watch.ride(ride_tick({4.0f, 0.0f, 0.0f}));
             watch.off();
         }
         expect(watch.take_slide() == 0.0f, "leaving the platform starts the measurement again");
     }
-    {
-        auto broken = ride_tick();
-        broken.dt = 0.0f;
-        expect(ride(broken) == 0.0f, "a tick without time is ignored");
-    }
+    expect(jump({50.0f, 0.0f, 0.0f}, {2.5f, 0.0f, 0.0f}) <= 0.0f, "a jump that keeps the speed of the platform is fine");
+    expect(jump({-100.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}) < 0.1f, "a player may jump backwards on their own");
+    expect(jump({300.0f, 0.0f, 0.0f}, kCarry) < 0.1f, "a jump against the front wall is fine");
+    expect(jump({}, {}, 19) == 0.0f, "a landing before the end says nothing");
 
     // Must be noticed.
-    {
-        auto forward = ride_tick();
-        forward.to = {4.0f, 0.0f, 0.0f};
-        const float ups = ride(forward);
-        expect(ups > 195.0f && ups < 205.0f, "being pushed to the front is measured in units per second");
-        auto left_behind = ride_tick();
-        left_behind.to = {};
-        const float behind = ride(left_behind);
-        expect(behind > 195.0f && behind < 205.0f, "being left behind is a slide too");
-        auto jump = ride_tick();
-        jump.jumped = true;
-        jump.on_ground = false;
-        jump.velocity_before = {50.0f, 30.0f, 0.0f};
-        jump.velocity_after = {50.0f, 30.0f, 268.0f};
-        const float lost = jump_off(jump);
-        expect(lost > 195.0f && lost < 205.0f, "a jump that loses the speed of the platform is noticed at once");
-    }
+    expect(about_200(ride(ride_tick({4.0f, 0.0f, 0.0f}))), "being pushed to the front is measured in units per second");
+    expect(about_200(ride(ride_tick({}))), "being left behind is a slide too");
+    expect(about_200(ride(ride_tick({2.0f, 3.0f, 0.0f}, {0.0f, 100.0f, 0.0f}))), "walking does not hide a slide");
+    expect(about_200(jump({0.0f, 30.0f, 0.0f}, {0.0f, 0.3f, 0.0f})), "a jump that loses the speed of the platform");
 }
 
 } // namespace
