@@ -78,6 +78,12 @@ public:
         return cmd;
     }
 
+    // Turns the view to an absolute direction, in the convention of `yaw()` and `pitch()`.
+    void look(f32 yaw, f32 pitch) noexcept {
+        yaw_ = std::remainder(finite(yaw), 6.28318530717958647693f);
+        pitch_ = std::clamp(finite(pitch), -1.5f, 1.5f);
+    }
+
     [[nodiscard]] f32 yaw() const noexcept { return yaw_; }     // engine convention: clockwise, 0 = +Y
     [[nodiscard]] f32 pitch() const noexcept { return pitch_; } // engine convention: up is positive
 

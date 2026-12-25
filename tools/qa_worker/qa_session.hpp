@@ -35,6 +35,10 @@ public:
     // Runs `slot.step_ticks` fixed ticks with the requested action.
     void step(GsrQaShmSlot& slot);
 
+    // Puts the player where the slot says, for comparing the movement with a recording of the original game.
+    // Returns false and changes nothing when the slot holds no usable place.
+    bool place(GsrQaShmSlot& slot);
+
     [[nodiscard]] const runtime::Engine& engine() const noexcept { return *engine_; }
 
 private:
@@ -58,6 +62,7 @@ private:
     u32 level_transitions_ = 0;
     u32 all_solid_ticks_ = 0;
     u32 nan_events_ = 0;
+    bool placed_ = false; // since the last reset
     int last_health_ = 0;
     std::unordered_set<u64> done_; // map checksum and interaction key, so each one counts once
     std::vector<u32> keys_;
