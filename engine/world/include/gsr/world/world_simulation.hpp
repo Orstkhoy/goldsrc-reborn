@@ -427,7 +427,14 @@ public:
     [[nodiscard]] f32 player_gravity_scale() const noexcept { return player_gravity_scale_; }
     [[nodiscard]] const std::unordered_map<std::string, int>& global_states() const noexcept { return global_states_; }
     void set_global_state(std::string_view name, int state);
-    void set_player_has_suit(bool has_suit) noexcept { player_has_suit_ = has_suit; if (has_suit) global_states_["suit_equipped"] = 1; }
+    void set_player_has_suit(bool has_suit) noexcept {
+        player_has_suit_ = has_suit;
+        if (has_suit) {
+            global_states_["suit_equipped"] = 1;
+        } else {
+            global_states_.erase("suit_equipped");
+        }
+    }
     [[nodiscard]] bool player_has_suit() const noexcept { return player_has_suit_; }
 
     [[nodiscard]] u32 interactive_entity_count() const noexcept { return static_cast<u32>(entities_.size()); }

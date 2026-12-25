@@ -446,7 +446,12 @@ void WorldSimulation::step(
             }
             if (dist <= 118.0f && (ray_hit_button || facing > 0.25f || dist < 56.0f)) {
                 if (ent.kind == BrushEntityKind::HealthCharger || ent.kind == BrushEntityKind::SuitCharger) {
-                    if (ent.charger_pool > 0.5f) {
+                    if (ent.kind == BrushEntityKind::SuitCharger && !player_has_suit_) {
+                        if (use_just_pressed && ent.cooldown <= 0.0f) {
+                            ent.cooldown = 0.65f;
+                            sound_events_.push_back({"items/suitchargeno1.wav", center_y, 0.8f, 1.0f, true});
+                        }
+                    } else if (ent.charger_pool > 0.5f) {
                         has_nearby_usable_ = true;
                         if (use_pressed) {
                             const f32 rate = 22.0f * dt;
@@ -556,6 +561,46 @@ void WorldSimulation::step(
             continue;
         }
 
+        if (ent.kind == BrushEntityKind::TriggerHurt && ent.active && ent.cooldown <= 0.0f &&
+            is_master_triggered(ent.master)) {
+            // HL1 CTriggerHurt::HurtTouch (triggers.cpp): dmg is DPS, ticked every 0.5s (dmg * 0.5).
+            // Flags: 1=TARGETONCE, 2=START_OFF, 8=NO_CLIENTS, 16=CLIENTONLYFIRE, 32=CLIENTONLYTOUCH.
+            const f32 tick_dmg = ent.hurt_damage * 0.5f;
+            const bool hurt_player = overlapping && (ent.spawnflags & 8) == 0;
+            bool hurt_any = false;
+            if (hurt_player) {
+                hurt_any = true;
+                if (std::abs(tick_dmg) > 1e-4f) {
+                    damage_events_.push_back({tick_dmg, false});
+                }
+            }
+            if ((ent.spawnflags & 32) == 0 && std::abs(tick_dmg) > 1e-4f) {
+                for (auto& npc : npcs_) {
+                    if (!npc.alive || npc.invulnerable) continue;
+                    const Vec3 nmin{npc.origin_goldsrc.x - npc.radius, npc.origin_goldsrc.y - npc.radius, npc.origin_goldsrc.z};
+                    const Vec3 nmax{npc.origin_goldsrc.x + npc.radius, npc.origin_goldsrc.y + npc.radius, npc.origin_goldsrc.z + npc.height};
+                    if (!aabb_overlaps(nmin, nmax, emin, emax)) continue;
+                    hurt_any = true;
+                    if (tick_dmg > 0.0f) {
+                        (void)damage_npc(npc.id, tick_dmg);
+                    } else {
+                        npc.health = std::min(npc.max_health, npc.health - tick_dmg);
+                    }
+                }
+            }
+            if (hurt_any) {
+                ent.cooldown = 0.50f;
+                const bool client_fire_ok = ((ent.spawnflags & 16) == 0) || hurt_player;
+                const bool target_once = (ent.spawnflags & 1) != 0;
+                if (client_fire_ok && (!target_once || !ent.fired_once)) {
+                    if (target_once) ent.fired_once = true;
+                    if (!ent.target.empty()) fire_target_impl(ent.target, 0, 2, "ent:" + std::to_string(ent.id));
+                    if (!ent.killtarget.empty()) kill_target(ent.killtarget);
+                }
+            }
+            continue;
+        }
+
         if (overlapping) {
             if (ent.kind == BrushEntityKind::TriggerOnce || ent.kind == BrushEntityKind::TriggerMultiple) {
                 if (!ent.fired_once && ent.cooldown <= 0.0f && is_master_triggered(ent.master)) {
@@ -585,14 +630,17 @@ void WorldSimulation::step(
                         }
                     }
                 }
-            } else if (ent.kind == BrushEntityKind::TriggerHurt) {
-                if (ent.active && ent.cooldown <= 0.0f) {
-                    ent.cooldown = 0.50f;
-                    damage_events_.push_back({ent.hurt_damage, false});
-                    if ((ent.spawnflags & 1) != 0 && !ent.fired_once) { // TARGETONCE
-                        ent.fired_once = true;
-                        if (!ent.target.empty()) fire_target(ent.target);
-                        if (!ent.killtarget.empty()) kill_target(ent.killtarget);
+            } else if (ent.kind == BrushEntityKind::Rotating) {
+                // HL1 CFuncRotating::HurtTouch (bmodels.cpp): SF_BRUSH_HURT (32) deals avelocity/10 + knockback.
+                if (ent.active && (ent.spawnflags & 32) != 0 && std::abs(ent.speed) > 1e-3f && ent.cooldown <= 0.0f) {
+                    const f32 dmg = std::max(1.0f, std::abs(ent.speed) / 10.0f);
+                    ent.cooldown = 0.25f;
+                    damage_events_.push_back({dmg, false});
+                    const Vec3 center_g{(emin.x + emax.x) * 0.5f, (emin.y + emax.y) * 0.5f, (emin.z + emax.z) * 0.5f};
+                    Vec3 dir = math::sub(player_origin_goldsrc, center_g);
+                    const f32 len = math::length(dir);
+                    if (len > 1e-3f) {
+                        push_events_.push_back({math::scale(dir, dmg / len), false, true});
                     }
                 }
             } else if (ent.kind == BrushEntityKind::TriggerChangeLevel) {

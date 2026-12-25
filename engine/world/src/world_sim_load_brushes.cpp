@@ -385,6 +385,7 @@ void WorldSimulation::load_brush_entity_from_world(
     } else if (cls == "func_rotating") {
         be.kind = BrushEntityKind::Rotating;
         be.speed = get_kv_float(ent.kv, "speed", 40.0f);
+        be.hurt_damage = get_kv_float(ent.kv, "dmg", 0.0f);
         be.travel_distance = 360.0f;
         be.active = (be.spawnflags & 1) != 0;
         be.solid = (be.spawnflags & 64) == 0;
@@ -621,7 +622,7 @@ void WorldSimulation::load_brush_entity_from_world(
     } else if (cls == "trigger_hurt") {
         be.kind = BrushEntityKind::TriggerHurt;
         be.solid = false;
-        be.hurt_damage = std::max(1.0f, get_kv_float(ent.kv, "dmg", 15.0f));
+        be.hurt_damage = get_kv_float(ent.kv, "dmg", 15.0f);
         be.active = (be.spawnflags & 2) == 0; // SF_TRIGGER_HURT_START_OFF
         entities_.push_back(std::move(be));
     } else if (cls == "trigger_changelevel") {

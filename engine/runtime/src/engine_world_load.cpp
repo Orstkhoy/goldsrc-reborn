@@ -954,6 +954,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     // Apply seamless Half-Life landmark & tram transition if triggered via trigger_changelevel
     bool landmark_applied = false;
     if (is_transition) {
+        world_sim_.set_player_has_suit(has_suit_);
         const PendingTransition tr = pending_transition_;
         Vec3 new_player_origin_g{};
         if (world_sim_.apply_landmark_transition(tr.req, new_player_origin_g)) {
@@ -1215,6 +1216,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                 suit_f_ = 0.0f;
                 hud_suit_ = 0;
                 world_sim_.set_player_has_suit(false);
+            } else {
+                has_suit_ = true;
+                world_sim_.set_player_has_suit(true);
             }
             upload_active_viewmodel();
         }
@@ -1224,9 +1228,13 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         cs_match_.set_deathmatch_mode(true);
         cs_match_.set_bounty_coalition_enabled(mod_manifest_.kind == formats::ModKind::HalfLife);
         const std::string map_l = formats::to_lower_ascii(world_info_.map_name);
-        if (!is_transition && map_l != "gsr_testchamber.bsp") {
-            weapons_.reset_deathmatch_loadout();
-            upload_active_viewmodel();
+        if (!is_transition) {
+            has_suit_ = true;
+            world_sim_.set_player_has_suit(true);
+            if (map_l != "gsr_testchamber.bsp") {
+                weapons_.reset_deathmatch_loadout();
+                upload_active_viewmodel();
+            }
         }
         if (!t_spawns_.empty()) {
             last_dm_spawn_idx_ = 0;

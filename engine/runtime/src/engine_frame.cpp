@@ -781,9 +781,16 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     step_projectiles(dt, physics::BspCollisionWorld::yup_to_goldsrc(eye_yup), physics::BspCollisionWorld::yup_to_goldsrc(look_dir_yup));
     step_sparks_and_decals(dt);
 
-    // Apply hazard damage events (trigger_hurt)
+    // Apply hazard damage (or negative-dmg healing) events from trigger_hurt / func_rotating / doors
     for (const auto& dmg : world_sim_.take_damage_events()) {
-        apply_damage(dmg.amount, dmg.bypass_armor);
+        if (dmg.amount < 0.0f) {
+            if (!player_dead_ && health_f_ < 100.0f) {
+                health_f_ = std::min(100.0f, health_f_ - dmg.amount);
+                hud_health_ = static_cast<int>(std::ceil(health_f_));
+            }
+        } else {
+            apply_damage(dmg.amount, dmg.bypass_armor);
+        }
     }
 
     auto hl1_weapon_script_name = [](world::WeaponId wid) noexcept -> const char* {

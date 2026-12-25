@@ -764,6 +764,7 @@ if(GSR_BUILD_TESTS)
         tests/test_crates.cpp
         tests/test_campaign_triggers.cpp
         tests/test_campaign_movers.cpp
+        tests/test_campaign_hazards.cpp
         tests/test_weapon_anim.cpp
         tests/test_multiplayer_ui.cpp
         tests/test_multiplayer_ui_v09.cpp
