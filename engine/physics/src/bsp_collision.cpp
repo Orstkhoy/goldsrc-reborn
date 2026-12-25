@@ -656,13 +656,24 @@ bool BspCollisionWorld::recursive_hull_check(
     return false;
 }
 
+bool BspCollisionWorld::hull_inside_solid(
+    Vec3 origin_goldsrc,
+    u32 hull_index,
+    const DynamicSolidBox& solid
+) const noexcept {
+    TraceResult trace{};
+    trace_dynamic_solids({&solid, 1u}, origin_goldsrc, origin_goldsrc, hull_index, trace);
+    return trace.start_solid || trace.all_solid;
+}
+
 void BspCollisionWorld::trace_dynamic_solids(
+    std::span<const DynamicSolidBox> solids,
     Vec3 start_g,
     Vec3 end_g,
     u32 hull_index,
     TraceResult& trace
 ) const noexcept {
-    if (trace.all_solid || dynamic_solids_.empty()) return;
+    if (trace.all_solid || solids.empty()) return;
 
     const Vec3 ext = hull_half_extents(hull_index);
     const Vec3 delta{end_g.x - start_g.x, end_g.y - start_g.y, end_g.z - start_g.z};
@@ -684,7 +695,7 @@ void BspCollisionWorld::trace_dynamic_solids(
         std::max(start_g.z, cur_end.z) + ext.z + 2.0f
     };
 
-    for (const auto& box : dynamic_solids_) {
+    for (const auto& box : solids) {
         if (sweep_max.x < box.mins_goldsrc.x || sweep_min.x > box.maxs_goldsrc.x ||
             sweep_max.y < box.mins_goldsrc.y || sweep_min.y > box.maxs_goldsrc.y ||
             sweep_max.z < box.mins_goldsrc.z || sweep_min.z > box.maxs_goldsrc.z) {
@@ -885,7 +896,7 @@ TraceResult BspCollisionWorld::trace_hull(Vec3 start_goldsrc, Vec3 end_goldsrc, 
     if (!valid_) {
         trace.all_solid = false;
         trace.in_open = true;
-        trace_dynamic_solids(start_goldsrc, end_goldsrc, hull_index, trace);
+        trace_dynamic_solids(dynamic_solids_, start_goldsrc, end_goldsrc, hull_index, trace);
         return trace;
     }
 
@@ -911,7 +922,7 @@ TraceResult BspCollisionWorld::trace_hull(Vec3 start_goldsrc, Vec3 end_goldsrc, 
         trace.end_pos = end_goldsrc;
     }
 
-    trace_dynamic_solids(start_goldsrc, end_goldsrc, hull_index, trace);
+    trace_dynamic_solids(dynamic_solids_, start_goldsrc, end_goldsrc, hull_index, trace);
     return trace;
 }
 

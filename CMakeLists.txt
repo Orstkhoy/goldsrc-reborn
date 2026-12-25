@@ -415,6 +415,7 @@ add_library(gsr_world STATIC
     engine/world/src/world_sim_state.cpp
     engine/world/src/world_sim_load.cpp
     engine/world/src/world_sim_load_brushes.cpp
+    engine/world/src/world_sim_doors.cpp
     engine/world/src/world_sim_pushables.cpp
     engine/world/src/world_sim_triggers.cpp
     engine/world/src/world_sim_vehicles.cpp
@@ -759,6 +760,7 @@ if(GSR_BUILD_TESTS)
         tests/test_fastdl.cpp
         tests/test_world_physics.cpp
         tests/test_world_physics_campaign.cpp
+        tests/test_blocked_doors.cpp
         tests/test_weapon_anim.cpp
         tests/test_multiplayer_ui.cpp
         tests/test_multiplayer_ui_v09.cpp

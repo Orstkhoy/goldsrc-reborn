@@ -75,6 +75,8 @@ public:
     [[nodiscard]] bool is_touching_ladder(Vec3 origin_goldsrc, u32 hull_index = 1) const noexcept;
     [[nodiscard]] bool find_ladder_normal(Vec3 origin_goldsrc, u32 hull_index, Vec3& out_normal) const noexcept;
     [[nodiscard]] TraceResult trace_hull(Vec3 start_goldsrc, Vec3 end_goldsrc, u32 hull_index = 1) const noexcept;
+    // Is a hull at `origin_goldsrc` inside this one solid? Ignores the map and all other solids.
+    [[nodiscard]] bool hull_inside_solid(Vec3 origin_goldsrc, u32 hull_index, const DynamicSolidBox& solid) const noexcept;
 
     // GoldSrc PM_TraceTexture: traces a ray from `start_goldsrc` to `end_goldsrc` against world BSP faces
     // and active dynamic brush submodels, returning the hit BSP miptex name (or empty string on miss/sky).
@@ -135,7 +137,9 @@ private:
         int depth = 0,
         bool sky_is_solid = false
     ) const noexcept;
-    void trace_dynamic_solids(Vec3 start_g, Vec3 end_g, u32 hull_index, TraceResult& trace) const noexcept;
+    void trace_dynamic_solids(
+        std::span<const DynamicSolidBox> solids, Vec3 start_g, Vec3 end_g, u32 hull_index, TraceResult& trace
+    ) const noexcept;
     [[nodiscard]] i32 raycast_model_faces(u32 model_index, Vec3 local_start_g, Vec3 local_end_g, f32& io_best_t) const noexcept;
 
     bool valid_ = false;
