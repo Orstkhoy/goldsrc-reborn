@@ -504,6 +504,12 @@ private:
     );
     void upload_active_viewmodel();
     void update_viewmodel_animation();
+    [[nodiscard]] world::ViewmodelAnimInput viewmodel_anim_input() const noexcept;
+    // True when the model's own reload / silencer / pin sounds cover the current action
+    [[nodiscard]] bool viewmodel_plays_action_sound() const noexcept;
+    void play_viewmodel_event_sounds(const formats::MdlSequence& sq, i32 after_frame, i32 through_frame);
+    // Plays a gun sound, alternating between its recordings (ak47-1 / ak47-2) like the original games
+    u32 play_weapon_sound(audio::PlayDesc desc);
     void ensure_remote_player_model_loaded();
     void poll_async_dns_connect();
     void update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect);
@@ -635,6 +641,9 @@ private:
     world::WeaponId uploaded_vm_weapon_ = world::WeaponId::Count;
     std::string uploaded_vm_path_;
     bool uploaded_vm_righthand_ = true;
+    world::ViewmodelAnimator vm_animator_;
+    bool vm_melee_hit_ = false;
+    u32 weapon_sound_roll_ = 0u;
     i32 vm_last_event_seq_ = -1;
     i32 vm_last_event_frame_ = -1;
     formats::ModManifest mod_manifest_{};

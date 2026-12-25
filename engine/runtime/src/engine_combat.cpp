@@ -315,7 +315,7 @@ void Engine::apply_cs_match_events(const world::CsMatchEvents& ev) {
         const Vec3 pos_y = snd.spatial ? physics::BspCollisionWorld::goldsrc_to_yup(snd.pos_g) : Vec3{};
         audio::PlayDesc desc{snd.sound_path, pos_y, snd.spatial, snd.volume, 1.0f};
         desc.loop = false;
-        if (play_sound_auto(desc) == 0u) {
+        if (play_weapon_sound(desc) == 0u) {
             if (snd.sound_path.rfind("weapons/", 0) == 0) {
                 audio::PlayDesc fb{"weapons/hks1.wav", pos_y, snd.spatial, snd.volume, 1.0f};
                 fb.loop = false;

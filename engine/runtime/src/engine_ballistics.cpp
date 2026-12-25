@@ -438,6 +438,7 @@ void Engine::execute_player_weapon_and_turret_fire(
         world::ModFireEvent mev{};
         const bool cs_block_weapons = buy_menu_open_ || class_menu_open_ || is_radio_menu_open() ||
             (is_cs_mode && (cs_round_.is_freeze_time() || cs_match_.planting_active() || cs_match_.defusing_active()));
+        mod_arsenal_.set_planting(cs_match_.planting_active() && pre_step_mod_cls == "weapon_c4");
         fired = mod_arsenal_.step(
             allow_primary_fire && !cs_block_weapons,
             cmd.reload && !cs_block_weapons,
@@ -488,7 +489,9 @@ void Engine::execute_player_weapon_and_turret_fire(
     }
 
     if (!aux_sound.empty()) {
-        play_sound_auto({aux_sound, {}, false, 0.72f, 1.0f});
+        if (!viewmodel_plays_action_sound()) {
+            (void)play_weapon_sound({aux_sound, {}, false, 0.72f, 1.0f});
+        }
         if (!cs_match_.bots().empty() &&
             (aux_sound.find("clip") != std::string::npos || aux_sound.find("reload") != std::string::npos)) {
             cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
@@ -516,6 +519,7 @@ void Engine::execute_player_weapon_and_turret_fire(
     const Vec3 eye_g = physics::BspCollisionWorld::yup_to_goldsrc(eye_yup);
 
     bool hit_anything = false;
+    bool hit_flesh = false;
     bool hit_backstab = false;
     auto next_spread = [&]() -> f32 {
         spread_rng_ = spread_rng_ * 1664525u + 1013904223u;
@@ -757,6 +761,7 @@ void Engine::execute_player_weapon_and_turret_fire(
 
                 if (cs_hit.hit && cs_hit.fraction <= tr.fraction && (!npc_hit.hit || cs_hit.fraction <= npc_hit.fraction)) {
                     hit_anything = true;
+                    hit_flesh = true;
                     if (!did_impact) {
                         did_impact = true;
                         first_impact_pos_g = cs_hit.hit_pos_g;
@@ -842,6 +847,7 @@ void Engine::execute_player_weapon_and_turret_fire(
 
                 if (npc_hit.hit && npc_hit.fraction <= tr.fraction) {
                     hit_anything = true;
+                    hit_flesh = true;
                     if (!did_impact) {
                         did_impact = true;
                         first_impact_pos_g = npc_hit.hit_pos_goldsrc;
@@ -954,17 +960,20 @@ void Engine::execute_player_weapon_and_turret_fire(
         }
     }
 
+    vm_melee_hit_ = fire_ev.melee && hit_anything;
     if (fire_ev.weapon != world::WeaponId::Egon) {
-        const std::string sfx = hit_backstab
-            ? "sound/weapons/knife_stab.wav"
-            : ((fire_ev.melee && hit_anything && !fire_ev.hit_sound.empty())
-                   ? fire_ev.hit_sound
-                   : fire_ev.fire_sound);
+        std::string sfx = hit_backstab ? std::string("sound/weapons/knife_stab.wav") : fire_ev.fire_sound;
+        if (fire_ev.melee && hit_anything && !hit_backstab && !fire_ev.hit_sound.empty()) {
+            // Knives and crowbars sound different on walls and on bodies
+            const bool knife = fire_ev.hit_sound.find("knife_") != std::string::npos;
+            if (knife) sfx = hit_flesh ? fire_ev.hit_sound : "sound/weapons/knife_hitwall1.wav";
+            else sfx = hit_flesh ? "weapons/cbar_hitbod1.wav" : fire_ev.hit_sound;
+        }
         audio::PlayDesc shot_desc{sfx, {}, false, 0.85f, 1.0f};
         shot_desc.loop = false;
         shot_desc.entity_id = 1;
         shot_desc.channel = audio::kChanWeapon;
-        play_sound_auto(shot_desc);
+        (void)play_weapon_sound(shot_desc);
     }
 }
 

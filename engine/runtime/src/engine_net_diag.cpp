@@ -877,15 +877,13 @@ void Engine::drain_net_client_events() {
         cs_has_defuse_kit_ = (ls->equip_flags & net::kEquipDefuser) != 0u;
         if (mod_arsenal_.is_active()) {
             mod_arsenal_.set_money(static_cast<int>(ls->money));
-            const auto& cat = mod_arsenal_.catalog();
-            for (const auto& d : cat) {
-                (void)mod_arsenal_.remove_weapon(d.classname);
-            }
+            std::vector<world::ModArsenal::SyncedWeapon> synced;
+            synced.reserve(ls->weapons.size());
             for (const auto& sl : ls->weapons) {
-                const char* cls = net::net_weapon_classname(sl.net_weapon_id);
-                (void)mod_arsenal_.give_weapon_with_ammo(cls, sl.clip, sl.reserve, sl.net_weapon_id == ls->active_weapon_id);
-                mod_arsenal_.set_weapon_alt_flags(cls, (sl.alt_flags & 1u) != 0u, (sl.alt_flags & 2u) != 0u);
+                synced.push_back({net::net_weapon_classname(sl.net_weapon_id), sl.clip, sl.reserve,
+                                  (sl.alt_flags & 1u) != 0u, (sl.alt_flags & 2u) != 0u});
             }
+            mod_arsenal_.sync_loadout(synced, net::net_weapon_classname(ls->active_weapon_id));
             upload_active_viewmodel();
         }
     }
@@ -927,7 +925,7 @@ void Engine::drain_net_client_events() {
         const char* snd = net::net_weapon_fire_sound(wf.weapon_id, wf.silenced);
         audio::PlayDesc desc{snd, wf.origin_yup, true, 0.80f, 1.0f};
         desc.loop = false;
-        play_sound_auto(desc);
+        (void)play_weapon_sound(desc);
     }
 }
 

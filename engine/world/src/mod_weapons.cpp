@@ -10,6 +10,8 @@ namespace gsr::world {
 
 namespace {
 
+constexpr f32 kGrenadeThrowS = 0.75f; // Length of the "throw" sequence in v_hegrenade / v_flashbang / v_smokegrenade
+
 [[nodiscard]] bool iequals_ascii(std::string_view a, std::string_view b) noexcept {
     if (a.size() != b.size()) return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
@@ -33,6 +35,86 @@ namespace {
 
 } // namespace
 
+void ModArsenal::set_anim(ModAnimState state) noexcept {
+    anim_state_ = state;
+    anim_time_ = 0.0f;
+    ++anim_serial_;
+    if (state == ModAnimState::Attack || state == ModAnimState::AttackAlt) {
+        ++attack_serial_;
+    }
+}
+
+void ModArsenal::set_planting(bool planting) noexcept {
+    if (planting != (anim_state_ == ModAnimState::Plant)) {
+        set_anim(planting ? ModAnimState::Plant : ModAnimState::Idle);
+    }
+}
+
+bool ModArsenal::select_best_owned() {
+    active_index_ = kInvalidIndex;
+    for (const u8 slot_num : {u8{1}, u8{2}, u8{3}, u8{4}, u8{5}}) {
+        for (std::size_t i = 0; i < catalog_.size(); ++i) {
+            if (slots_[i].owned && catalog_[i].hud_slot == slot_num) {
+                return select_by_index(static_cast<u32>(i));
+            }
+        }
+    }
+    return false;
+}
+
+void ModArsenal::finish_grenade_throw() {
+    grenade_throw_timer_ = 0.0f;
+    if (active_index_ >= slots_.size() || !slots_[active_index_].owned) {
+        return;
+    }
+    if (slots_[active_index_].reserve > 0) {
+        set_anim(ModAnimState::Draw); // Take out the next one
+        return;
+    }
+    slots_[active_index_].owned = false;
+    (void)select_best_owned();
+}
+
+void ModArsenal::advance_shell_reload(
+    const DynamicWeaponDef& def, ModWeaponSlotState& slot, std::string& out_aux_sound
+) {
+    if (shell_phase_ == 2u && slot.reserve > 0 && slot.clip < def.clip_size) {
+        ++slot.clip;
+        --slot.reserve;
+    }
+    if (slot.clip >= def.clip_size || slot.reserve <= 0) {
+        reload_timer_ = 0.0f;
+        shell_phase_ = 0u;
+        set_anim(ModAnimState::ReloadFinish);
+        return;
+    }
+    shell_phase_ = 2u;
+    reload_timer_ = def.shell_insert_time;
+    set_anim(ModAnimState::ReloadInsert);
+    out_aux_sound = def.reload_sound;
+}
+
+void ModArsenal::sync_loadout(const std::vector<SyncedWeapon>& weapons, std::string_view active_classname) {
+    const u32 server_active = find_by_classname(active_classname);
+    const bool is_new_gun = server_active != kInvalidIndex && !slots_[server_active].owned;
+    for (std::size_t i = 0; i < slots_.size(); ++i) {
+        const auto it = std::find_if(weapons.begin(), weapons.end(), [&](const SyncedWeapon& w) {
+            return iequals_ascii(w.classname, catalog_[i].classname);
+        });
+        if (it != weapons.end()) {
+            (void)give_weapon_with_ammo(it->classname, it->clip, it->reserve, false);
+            slots_[i].silenced = it->silenced;
+            slots_[i].burst_mode = it->burst_mode;
+        } else if (slots_[i].owned && !(i == active_index_ && grenade_throw_timer_ > 0.0f)) {
+            (void)remove_weapon(catalog_[i].classname);
+        }
+    }
+    // Follow the server to a gun it just handed out (a purchase), but never undo the player's own switch
+    if (is_new_gun || active_index_ == kInvalidIndex) {
+        (void)select_by_index(server_active);
+    }
+}
+
 void ModArsenal::configure(ModProfile profile, std::vector<DynamicWeaponDef> catalog) {
     profile_ = profile;
     catalog_ = std::move(catalog);
@@ -52,10 +134,12 @@ void ModArsenal::configure(ModProfile profile, std::vector<DynamicWeaponDef> cat
     shots_fired_ = 0;
     kick_dir_ = 1;
     grenade_pin_pulled_ = false;
+    grenade_throw_timer_ = 0.0f;
+    shell_phase_ = 0u;
+    pending_aux_sound_.clear();
     bob_phase_ = 0.0f;
     bob_amp_ = 0.0f;
-    anim_time_ = 0.0f;
-    anim_state_ = ModAnimState::Idle;
+    set_anim(ModAnimState::Idle);
     zoom_stage_ = 0u;
     burst_remaining_ = 0;
     burst_timer_ = 0.0f;
@@ -79,10 +163,12 @@ void ModArsenal::reset_loadout(u8 team) {
     shots_fired_ = 0;
     kick_dir_ = 1;
     grenade_pin_pulled_ = false;
+    grenade_throw_timer_ = 0.0f;
+    shell_phase_ = 0u;
+    pending_aux_sound_.clear();
     bob_phase_ = 0.0f;
     bob_amp_ = 0.0f;
-    anim_time_ = 0.0f;
-    anim_state_ = ModAnimState::Draw;
+    set_anim(ModAnimState::Draw);
     zoom_stage_ = 0u;
     burst_remaining_ = 0;
     burst_timer_ = 0.0f;
@@ -206,10 +292,15 @@ bool ModArsenal::select_by_index(u32 idx) {
     if (active_index_ == idx) {
         return true;
     }
+    if (grenade_throw_timer_ > 0.0f && active_index_ < slots_.size() && slots_[active_index_].reserve <= 0) {
+        slots_[active_index_].owned = false; // Switched away before the last throw finished
+    }
+    grenade_throw_timer_ = 0.0f;
     if (active_index_ < slots_.size() && slots_[active_index_].owned) {
         last_active_index_ = active_index_;
     }
     active_index_ = idx;
+    pending_aux_sound_ = catalog_[idx].melee ? catalog_[idx].draw_sound : std::string{};
     reload_timer_ = 0.0f;
     silencer_timer_ = 0.0f;
     fire_cooldown_ = 0.25f;
@@ -217,8 +308,7 @@ bool ModArsenal::select_by_index(u32 idx) {
     recoil_kick_ = 0.0f;
     shots_fired_ = 0;
     grenade_pin_pulled_ = false;
-    anim_state_ = ModAnimState::Draw;
-    anim_time_ = 0.0f;
+    set_anim(ModAnimState::Draw);
     zoom_stage_ = 0u;
     burst_remaining_ = 0;
     burst_timer_ = 0.0f;
@@ -290,18 +380,8 @@ bool ModArsenal::remove_weapon(std::string_view classname) {
         shots_fired_ = 0;
         grenade_pin_pulled_ = false;
         zoom_stage_ = 0u;
-        active_index_ = kInvalidIndex;
-        for (u8 pref_slot : {u8{1}, u8{2}, u8{3}, u8{4}, u8{5}}) {
-            for (u32 i = 0; i < catalog_.size(); ++i) {
-                if (slots_[i].owned && catalog_[i].hud_slot == pref_slot) {
-                    active_index_ = i;
-                    anim_state_ = ModAnimState::Draw;
-                    anim_time_ = 0.0f;
-                    zoom_stage_ = 0u;
-                    return true;
-                }
-            }
-        }
+        grenade_throw_timer_ = 0.0f;
+        (void)select_best_owned();
     }
     return true;
 }
@@ -325,16 +405,7 @@ bool ModArsenal::drop_active() {
         last_active_index_ = kInvalidIndex;
     }
 
-    static constexpr std::array<u8, 5> kPrioritySlots = {1u, 2u, 3u, 4u, 5u};
-    for (const u8 slot_num : kPrioritySlots) {
-        for (std::size_t i = 0; i < catalog_.size(); ++i) {
-            if (slots_[i].owned && catalog_[i].hud_slot == slot_num) {
-                active_index_ = kInvalidIndex;
-                return select_by_index(static_cast<u32>(i));
-            }
-        }
-    }
-    active_index_ = kInvalidIndex;
+    (void)select_best_owned();
     return true;
 }
 
@@ -448,6 +519,7 @@ bool ModArsenal::step(
     }
 
     out_aux_sound.clear();
+    out_aux_sound.swap(pending_aux_sound_);
     out_fire = ModFireEvent{};
 
     const bool fire_just_pressed = fire_pressed && !prev_fire_;
@@ -487,8 +559,7 @@ bool ModArsenal::step(
 
     if (def.is_c4) {
         if (anim_state_ == ModAnimState::Draw && fire_cooldown_ <= 0.0f && anim_time_ > 0.35f) {
-            anim_state_ = ModAnimState::Idle;
-            anim_time_ = 0.0f;
+            set_anim(ModAnimState::Idle);
         }
         return false;
     }
@@ -506,30 +577,43 @@ bool ModArsenal::step(
     );
     crosshair_gap_ += (target_gap - crosshair_gap_) * (1.0f - std::exp(-16.0f * dt));
 
+    // 0. Let the throw animation play out before the next grenade or gun comes up
+    if (grenade_throw_timer_ > 0.0f) {
+        grenade_throw_timer_ -= dt;
+        if (grenade_throw_timer_ <= 0.0f) {
+            finish_grenade_throw();
+        }
+        return false;
+    }
+
     // 1. Silencer attach/detach transition
     if (silencer_timer_ > 0.0f) {
         silencer_timer_ -= dt;
         if (silencer_timer_ <= 0.0f) {
             silencer_timer_ = 0.0f;
             slot.silenced = silencer_target_state_;
-            anim_state_ = ModAnimState::Idle;
-            anim_time_ = 0.0f;
+            set_anim(ModAnimState::Idle);
         }
         return false;
     }
 
-    // 2. Reload completion
+    // 2. Reload completion (a loaded shotgun can fire in the middle of loading shells)
+    if (reload_timer_ > 0.0f && shell_phase_ != 0u && fire_just_pressed && slot.clip > 0) {
+        reload_timer_ = 0.0f;
+        shell_phase_ = 0u;
+    }
     if (reload_timer_ > 0.0f) {
         reload_timer_ -= dt;
-        if (reload_timer_ <= 0.0f) {
+        if (reload_timer_ <= 0.0f && shell_phase_ != 0u) {
+            advance_shell_reload(def, slot, out_aux_sound);
+        } else if (reload_timer_ <= 0.0f) {
             reload_timer_ = 0.0f;
             const int need = def.clip_size - slot.clip;
             const int take = std::min(need, slot.reserve);
             slot.clip += take;
             slot.reserve -= take;
             shots_fired_ = 0;
-            anim_state_ = ModAnimState::Idle;
-            anim_time_ = 0.0f;
+            set_anim(ModAnimState::Idle);
         }
         return false;
     }
@@ -548,8 +632,7 @@ bool ModArsenal::step(
                 }
                 muzzle_flash_timer_ = 0.05f;
                 recoil_kick_ = std::min(0.18f, recoil_kick_ + def.recoil_kick * 1.15f);
-                anim_state_ = ModAnimState::Attack;
-                anim_time_ = 0.0f;
+                set_anim(ModAnimState::Attack);
 
                 out_fire.weapon_id = def.id;
                 out_fire.classname = def.classname;
@@ -591,8 +674,8 @@ bool ModArsenal::step(
         --slot.reserve;
         fire_cooldown_ = def.fire_interval;
         recoil_kick_ = std::min(0.18f, recoil_kick_ + def.recoil_kick);
-        anim_state_ = ModAnimState::Attack;
-        anim_time_ = 0.0f;
+        set_anim(ModAnimState::Throw);
+        grenade_throw_timer_ = kGrenadeThrowS;
 
         out_fire.weapon_id = def.id;
         out_fire.classname = def.classname;
@@ -608,11 +691,6 @@ bool ModArsenal::step(
         out_fire.recoil_kick = def.recoil_kick;
         out_fire.fire_sound = def.fire_sound;
         out_fire.hit_sound = def.hit_sound;
-
-        if (slot.reserve <= 0) {
-            slot.owned = false;
-            cycle_weapon(1);
-        }
         return true;
     }
 
@@ -621,12 +699,18 @@ bool ModArsenal::step(
         (reload_pressed && fire_cooldown_ <= 0.0f) ||
         (uses_clip && fire_pressed && slot.clip == 0 && slot.reserve > 0 && fire_cooldown_ <= 0.0f);
     if (wants_reload && uses_clip && slot.clip < def.clip_size && slot.reserve > 0) {
-        reload_timer_ = def.reload_time;
         zoom_stage_ = 0u;
         burst_remaining_ = 0;
         shots_fired_ = 0;
-        anim_state_ = ModAnimState::Reload;
-        anim_time_ = 0.0f;
+        if (def.shell_reload) {
+            shell_phase_ = 1u;
+            reload_timer_ = def.shell_start_time;
+            set_anim(ModAnimState::ReloadStart);
+            return false;
+        }
+        shell_phase_ = 0u;
+        reload_timer_ = def.reload_time;
+        set_anim(ModAnimState::Reload);
         out_aux_sound = def.reload_sound.empty() ? "sound/weapons/reload1.wav" : def.reload_sound;
         return false;
     }
@@ -634,11 +718,11 @@ bool ModArsenal::step(
     // 5. Return transient animations to idle once cooldown finishes
     if ((anim_state_ == ModAnimState::Attack ||
          anim_state_ == ModAnimState::AttackAlt ||
+         anim_state_ == ModAnimState::ReloadFinish ||
          anim_state_ == ModAnimState::Draw) &&
         !grenade_pin_pulled_ &&
         fire_cooldown_ <= 0.0f && anim_time_ > 0.35f) {
-        anim_state_ = ModAnimState::Idle;
-        anim_time_ = 0.0f;
+        set_anim(ModAnimState::Idle);
     }
 
     // 6. Alt-fire mode handling
@@ -647,12 +731,10 @@ bool ModArsenal::step(
             case WeaponAltMode::SilencerToggle: {
                 if (fire_cooldown_ <= 0.0f) {
                     silencer_target_state_ = !slot.silenced;
-                    silencer_timer_ = 1.4f;
                     zoom_stage_ = 0u;
-                    anim_state_ = silencer_target_state_ ? ModAnimState::AddSilencer
-                                                         : ModAnimState::DetachSilencer;
-                    anim_time_ = 0.0f;
+                    set_anim(silencer_target_state_ ? ModAnimState::AddSilencer : ModAnimState::DetachSilencer);
                     const std::string cls_low = to_lower_ascii(def.classname);
+                    silencer_timer_ = (cls_low == "weapon_m4a1") ? 2.0f : 3.0f; // Full v_m4a1 / v_usp animation
                     if (cls_low == "weapon_m4a1") {
                         out_aux_sound = silencer_target_state_ ? "sound/weapons/m4a1_silencer_on.wav"
                                                                : "sound/weapons/m4a1_silencer_off.wav";
@@ -689,8 +771,7 @@ bool ModArsenal::step(
                 if (fire_cooldown_ <= 0.0f) {
                     fire_cooldown_ = 1.10f;
                     recoil_kick_ = std::min(0.18f, recoil_kick_ + 0.045f);
-                    anim_state_ = ModAnimState::AttackAlt;
-                    anim_time_ = 0.0f;
+                    set_anim(ModAnimState::AttackAlt);
 
                     out_fire.weapon_id = def.id;
                     out_fire.classname = def.classname;
@@ -718,8 +799,7 @@ bool ModArsenal::step(
                     fire_cooldown_ = def.fire_interval * (shells == 2 ? 1.65f : 1.0f);
                     muzzle_flash_timer_ = 0.08f;
                     recoil_kick_ = std::min(0.18f, recoil_kick_ + def.recoil_kick * 1.5f);
-                    anim_state_ = ModAnimState::AttackAlt;
-                    anim_time_ = 0.0f;
+                    set_anim(ModAnimState::AttackAlt);
 
                     out_fire.weapon_id = def.id;
                     out_fire.classname = def.classname;
@@ -763,8 +843,7 @@ bool ModArsenal::step(
             return false;
         }
         grenade_pin_pulled_ = true;
-        anim_state_ = ModAnimState::Draw;
-        anim_time_ = 0.0f;
+        set_anim(ModAnimState::PinPull);
         out_aux_sound = "sound/weapons/pinpull.wav";
         return false;
     }
@@ -778,7 +857,9 @@ bool ModArsenal::step(
 
     if (uses_clip && slot.clip <= 0) {
         if (fire_just_pressed) {
-            out_aux_sound = "sound/weapons/dryfire_pistol.wav";
+            out_aux_sound = (def.hud_slot == 2u || def.classname == "weapon_shield")
+                ? "sound/weapons/dryfire_pistol.wav"
+                : "sound/weapons/dryfire_rifle.wav";
         }
         return false;
     }
@@ -802,8 +883,7 @@ bool ModArsenal::step(
 
     const f32 effective_recoil = slot.silenced ? (def.recoil_kick * 0.85f) : def.recoil_kick;
     recoil_kick_ = std::min(0.18f, recoil_kick_ + effective_recoil);
-    anim_state_ = ModAnimState::Attack;
-    anim_time_ = 0.0f;
+    set_anim(ModAnimState::Attack);
 
     out_fire.weapon_id = def.id;
     out_fire.classname = def.classname;

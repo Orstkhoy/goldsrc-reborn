@@ -43,7 +43,7 @@ inline constexpr std::array<NetWeaponMeta, kNetWeaponCount> kNetWeaponTable = {{
     {10u, "weapon_satchel",     "SATCHEL CHARGE",  "weapons/g_bounce1.wav",          "", false},
     {11u, "weapon_hornetgun",   "HIVEHAND",        "agrunt/ag_fire1.wav",            "", false},
     {12u, "weapon_tripmine",    "TRIPMINE",        "weapons/mine_deploy.wav",        "", false},
-    {13u, "weapon_snark",       "SNARK",           "squeek/sqk_deploy1.wav",         "", false},
+    {13u, "weapon_snark",       "SNARK",           "squeek/sqk_hunt2.wav",         "", false},
 
     // Counter-Strike 1.6 (14..43)
     {14u, "weapon_knife",        "Knife",               "sound/weapons/knife_slash1.wav", "", true},

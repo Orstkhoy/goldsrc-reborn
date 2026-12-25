@@ -83,6 +83,10 @@ bool Engine::ensure_sound_loaded(std::string_view clip_path) {
         push_unique(stem + "2.wav");
     }
 
+    if (norm.rfind("weapons/hegrenade-", 0u) == 0u) {
+        push_unique("weapons/explode3.wav"); // Mods without the CS 1.6 recording
+    }
+
     for (const std::string& cand : candidates) {
         std::vector<u8> bytes = read_ui_asset_bytes("sound/" + cand);
         if (bytes.empty()) {

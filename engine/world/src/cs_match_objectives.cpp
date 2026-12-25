@@ -1079,7 +1079,7 @@ void CsMatchSystem::step_grenades(
         // Detonate!
         g.detonated = true;
         if (g.kind == CsGrenade::Kind::HE) {
-            push_sound(out_events, "weapons/explode3.wav", g.pos_g, 1.0f, true);
+            push_sound(out_events, "weapons/hegrenade-1.wav", g.pos_g, 1.0f, true);
             out_events.he_explosion_positions_g.push_back(g.pos_g);
             notify_hostages_threat(g.pos_g, 480.0f, 0.82f, &col);
             emit_ai_sound(&col, ai::SoundEvent{

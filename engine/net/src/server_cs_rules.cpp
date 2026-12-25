@@ -73,7 +73,7 @@ void NetServer::send_loadout_sync(ClientSlot& cl) {
         const auto& cat = cl.cs_weapons.catalog();
         for (u32 idx = 0; idx < static_cast<u32>(cat.size()); ++idx) {
             const auto* sl = cl.cs_weapons.slot_state(idx);
-            if (!sl || !sl->owned) continue;
+            if (!sl || !sl->owned || (cat[idx].is_grenade && sl->reserve <= 0)) continue;
             NetOwnedWeaponSlot ns{};
             ns.net_weapon_id = net_weapon_id_from_classname(cat[idx].classname, true);
             ns.clip = static_cast<i16>(sl->clip);

@@ -530,7 +530,7 @@ void CsMatchSystem::step_bots(
                 bot.reaction_timer = 0.0f;
                 const f32 hs_roll = static_cast<f32>(next_rand() % 1000u) / 1000.0f;
                 bot.aim_at_head_roll = (hs_roll < bot.ai_agent.personality().head_aim_prob);
-                try_play_radio(bot.team, "radio/enemys.wav", bot.pos_g, out_events);
+                try_play_radio(bot.team, "radio/ct_enemys.wav", bot.pos_g, out_events);
             }
         }
 
@@ -822,7 +822,7 @@ void CsMatchSystem::step_bots(
                     bot.grenade_cooldown = 8.0f;
                     bot.fire_cooldown = 0.65f;
                     (void)ai_squads_[sq_slot].request_bark(bark_evt, bot.id, target_id, ai_sim_time_s_);
-                    push_sound(out_events, "radio/fireinhole.wav", bot.pos_g, 0.9f, true);
+                    push_sound(out_events, "radio/ct_fireinhole.wav", bot.pos_g, 0.9f, true);
                     const std::size_t r_idx = (bot.team < radio_cooldown_s_.size())
                                                   ? static_cast<std::size_t>(bot.team)
                                                   : 0u;

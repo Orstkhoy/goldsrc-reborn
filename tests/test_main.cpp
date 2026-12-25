@@ -31,6 +31,7 @@ int main(int argc, char** argv) {
     }
     if (suite == "all" || suite == "world_physics") {
         run_world_physics_tests();
+        run_weapon_anim_tests();
     }
     if (suite == "all" || suite == "multiplayer_ui") {
         run_multiplayer_ui_tests();

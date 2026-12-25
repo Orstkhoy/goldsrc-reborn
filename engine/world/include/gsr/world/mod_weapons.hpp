@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gsr/core/types.hpp"
+#include "gsr/world/weapon_anim.hpp"
 
 #include <string>
 #include <string_view>
@@ -22,16 +23,6 @@ enum class WeaponAltMode : u8 {
     DualZoom = 4,
     KnifeStab = 5,
     DoubleShot = 6
-};
-
-enum class ModAnimState : u8 {
-    Idle = 0,
-    Attack = 1,
-    AttackAlt = 2,
-    Reload = 3,
-    Draw = 4,
-    AddSilencer = 5,
-    DetachSilencer = 6
 };
 
 // Authentic CS 1.6 CBasePlayerWeapon::KickBack 2D recoil pattern parameters (degrees)
@@ -73,6 +64,9 @@ struct DynamicWeaponDef {
     f32 armor_penetration = 0.75f;
     f32 fire_interval = 0.1f;
     f32 reload_time = 2.4f;
+    bool shell_reload = false;     // M3 / XM1014: one shell at a time, and firing interrupts it
+    f32 shell_start_time = 0.55f;
+    f32 shell_insert_time = 0.45f;
     f32 base_spread = 0.01f;
     f32 move_spread = 0.04f;
     f32 air_spread = 0.12f;
@@ -151,6 +145,16 @@ public:
     bool drop_active();
     bool remove_weapon(std::string_view classname);
 
+    struct SyncedWeapon {
+        std::string_view classname;
+        i32 clip = 0;
+        i32 reserve = 0;
+        bool silenced = false;
+        bool burst_mode = false;
+    };
+    // Applies a server loadout. Guns the player keeps are updated in place, so the one in hand is not redrawn.
+    void sync_loadout(const std::vector<SyncedWeapon>& weapons, std::string_view active_classname);
+
     bool step(
         bool fire_pressed,
         bool reload_pressed,
@@ -196,6 +200,10 @@ public:
     [[nodiscard]] f32 bob_amplitude() const noexcept { return bob_amp_; }
     [[nodiscard]] ModAnimState anim_state() const noexcept { return anim_state_; }
     [[nodiscard]] f32 anim_time() const noexcept { return anim_time_; }
+    [[nodiscard]] u32 anim_serial() const noexcept { return anim_serial_; }
+    [[nodiscard]] u32 attack_serial() const noexcept { return attack_serial_; }
+    // Shows the C4 keypad animation while the bomb is being planted
+    void set_planting(bool planting) noexcept;
     [[nodiscard]] f32 crosshair_gap() const noexcept { return crosshair_gap_; }
     [[nodiscard]] std::vector<u32> owned_weapons() const;
 
@@ -220,6 +228,10 @@ private:
         bool crouching
     ) noexcept;
     void drop_punch_angle(f32 dt) noexcept;
+    void set_anim(ModAnimState state) noexcept;
+    bool select_best_owned();
+    void finish_grenade_throw();
+    void advance_shell_reload(const DynamicWeaponDef& def, ModWeaponSlotState& slot, std::string& out_aux_sound);
 
     ModProfile profile_ = ModProfile::HalfLife;
     std::vector<DynamicWeaponDef> catalog_;
@@ -242,6 +254,11 @@ private:
     f32 bob_amp_ = 0.0f;
     f32 anim_time_ = 0.0f;
     ModAnimState anim_state_ = ModAnimState::Idle;
+    u32 anim_serial_ = 0;
+    u32 attack_serial_ = 0;
+    u8 shell_phase_ = 0;             // 0 = magazine reload, 1 = opening, 2 = inserting a shell
+    f32 grenade_throw_timer_ = 0.0f; // Keeps the empty hand up until the throw animation is over
+    std::string pending_aux_sound_;
     u8 zoom_stage_ = 0; // 0=unzoomed (90), 1=zoom_fov_1, 2=zoom_fov_2
 
     int burst_remaining_ = 0;

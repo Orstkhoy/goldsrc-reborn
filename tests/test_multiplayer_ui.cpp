@@ -419,7 +419,7 @@ void test_v0814_universal_mod_and_cs_weapons() {
         expect(!arsenal.is_silenced(), "USP starts unsilenced");
         for (int i = 0; i < 20; ++i) { (void)arsenal.step(false, false, false, 0.0f, true, 0.02f, fev, aux); }
         (void)arsenal.step(false, false, true, 0.0f, true, 0.016f, fev, aux);
-        for (int i = 0; i < 120; ++i) {
+        for (int i = 0; i < 160; ++i) {
             (void)arsenal.step(false, false, false, 0.0f, true, 0.02f, fev, aux);
         }
         expect(arsenal.is_silenced(), "USP silencer attached after animation");
