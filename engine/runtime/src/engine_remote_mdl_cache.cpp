@@ -177,6 +177,16 @@ Engine::MdlWeaponGrip Engine::classify_weapon_grip(
     return MdlWeaponGrip::RifleOrMp5;
 }
 
+const Engine::MdlGripSeqSet& Engine::weapon_pose(
+    const CachedWorldMdl& mdl, std::string_view weapon_classname, std::string_view weapon_worldmodel
+) noexcept {
+    const i32 pose = world::player_pose_index(weapon_classname);
+    if (pose >= 0) {
+        if (const auto& set = mdl.pose_seqs[static_cast<std::size_t>(pose)]; set.has_value()) return *set;
+    }
+    return mdl.grip_seqs[static_cast<std::size_t>(classify_weapon_grip(weapon_classname, weapon_worldmodel))];
+}
+
 std::vector<std::string> Engine::resolve_held_weapon_model_candidates(
     std::string_view weapon_classname, std::string_view weapon_worldmodel
 ) {
@@ -318,7 +328,10 @@ const Engine::CachedWorldMdl* Engine::get_or_load_world_mdl(std::string_view rel
         return it->second.valid ? &it->second : nullptr;
     }
     CachedWorldMdl entry{};
-    if (auto bytes = read_registered_asset(key); bytes) {
+    auto bytes = read_registered_asset(key);
+    const bool tripmine = !bytes && key == "models/w_tripmine.mdl";
+    if (tripmine) bytes = read_registered_asset("models/v_tripmine.mdl");
+    if (bytes) {
         std::vector<u8> t_bytes;
         std::vector<std::vector<u8>> seq_storage;
         std::vector<std::span<const u8>> seq_spans;
@@ -347,6 +360,7 @@ const Engine::CachedWorldMdl* Engine::get_or_load_world_mdl(std::string_view rel
         if (auto parsed = formats::parse_mdl10(bytes.value(), t_bytes, seq_spans);
             parsed && !parsed.value().indices.empty()) {
             entry.model = std::move(parsed).value();
+            if (tripmine) (void)world::make_tripmine_world_model(entry.model, "world");
             if (console_.get_bool("r_hd_textures", true)) {
                 (void)apply_hd_mdl_texture_overrides(vfs_, key, entry.model);
             }
@@ -454,6 +468,20 @@ const Engine::CachedWorldMdl* Engine::get_or_load_world_mdl(std::string_view rel
                 {"crouch_shoot_c4", "crouch_shoot_grenade", "crouch_shoot_squeak", "crouch_shoot_trip", "crouch_shoot_onehanded"},
                 {"crouch_aim_c4", "crouch_aim_grenade"}
             );
+
+            for (std::size_t pi = 0; pi < world::kPlayerPoses.size(); ++pi) {
+                const std::string pose(world::kPlayerPoses[pi]);
+                const i32 aim = formats::find_mdl_sequence(entry.model, {"ref_aim_" + pose});
+                if (aim < 0) continue;
+                MdlGripSeqSet gs{};
+                gs.stand_aim     = static_cast<u32>(aim);
+                gs.stand_shoot   = find_seq({"ref_shoot_" + pose}, gs.stand_aim);
+                gs.stand_reload  = find_seq({"ref_reload_" + pose}, gs.stand_aim);
+                gs.crouch_aim    = find_seq({"crouch_aim_" + pose}, entry.seq_crouch_idle);
+                gs.crouch_shoot  = find_seq({"crouch_shoot_" + pose}, gs.crouch_aim);
+                gs.crouch_reload = find_seq({"crouch_reload_" + pose}, gs.crouch_aim);
+                entry.pose_seqs[pi] = gs;
+            }
 
             entry.valid = true;
             dyn_tex_atlas_dirty_ = true;

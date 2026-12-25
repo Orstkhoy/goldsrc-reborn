@@ -3,6 +3,7 @@
 #include "gsr/core/types.hpp"
 #include "gsr/formats/mdl10.hpp"
 
+#include <array>
 #include <string>
 #include <string_view>
 
@@ -70,5 +71,17 @@ private:
 // The original games alternate between recordings of the same shot (ak47-1 / ak47-2, 357_shot1 / 357_shot2).
 // Returns the path to play for this roll, or the input unchanged when the sound has no variants.
 [[nodiscard]] std::string pick_weapon_sound_variant(std::string_view path, u32 roll);
+
+// Third-person poses (ref_aim_<pose>, ref_shoot_<pose>, ref_reload_<pose>) found in HL1 and CS 1.6 player models.
+inline constexpr std::array<std::string_view, 20> kPlayerPoses = {
+    "crowbar", "knife", "onehanded", "python", "dualpistols", "shotgun", "mp5", "rifle", "ak47",
+    "carbine", "m249", "bow", "rpg", "gauss", "egon", "hive", "squeak", "trip", "grenade", "c4"
+};
+// Index into kPlayerPoses for a stock HL1 / CS 1.6 weapon, or -1 for weapons of other mods.
+[[nodiscard]] i32 player_pose_index(std::string_view classname) noexcept;
+
+// There is no w_tripmine.mdl: placed mines and pickups are v_tripmine.mdl without the hands.
+// `sequence` is "world" (on a wall) or "ground" (lying on the floor). Returns false for any other model.
+bool make_tripmine_world_model(formats::Mdl10Model& model, std::string_view sequence);
 
 } // namespace gsr::world

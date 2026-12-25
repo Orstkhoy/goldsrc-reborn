@@ -258,6 +258,56 @@ ViewmodelAnimFrame ViewmodelAnimator::update(const Mdl10Model& model, const View
     return out;
 }
 
+i32 player_pose_index(std::string_view classname) noexcept {
+    struct Entry {
+        std::string_view classname;
+        std::string_view pose;
+    };
+    static constexpr std::array<Entry, 44> kEntries = {{
+        // Half-Life 1
+        {"weapon_crowbar", "crowbar"}, {"weapon_9mmhandgun", "onehanded"}, {"weapon_glock", "onehanded"},
+        {"weapon_357", "python"}, {"weapon_python", "python"}, {"weapon_shotgun", "shotgun"},
+        {"weapon_9mmar", "mp5"}, {"weapon_mp5", "mp5"}, {"weapon_handgrenade", "crowbar"},
+        {"weapon_crossbow", "bow"}, {"weapon_rpg", "rpg"}, {"weapon_gauss", "gauss"},
+        {"weapon_egon", "egon"}, {"weapon_hornetgun", "hive"}, {"weapon_snark", "squeak"},
+        {"weapon_tripmine", "trip"}, {"weapon_satchel", "trip"},
+        // Counter-Strike 1.6
+        {"weapon_knife", "knife"}, {"weapon_glock18", "onehanded"}, {"weapon_usp", "onehanded"},
+        {"weapon_p228", "onehanded"}, {"weapon_deagle", "onehanded"}, {"weapon_fiveseven", "onehanded"},
+        {"weapon_elite", "dualpistols"}, {"weapon_m3", "shotgun"}, {"weapon_xm1014", "m249"},
+        {"weapon_mac10", "onehanded"}, {"weapon_tmp", "onehanded"}, {"weapon_mp5navy", "mp5"},
+        {"weapon_ump45", "carbine"}, {"weapon_p90", "carbine"}, {"weapon_famas", "carbine"},
+        {"weapon_aug", "carbine"}, {"weapon_ak47", "ak47"}, {"weapon_galil", "ak47"},
+        {"weapon_m4a1", "rifle"}, {"weapon_awp", "rifle"}, {"weapon_scout", "rifle"},
+        {"weapon_sg550", "rifle"}, {"weapon_sg552", "mp5"}, {"weapon_g3sg1", "mp5"},
+        {"weapon_m249", "m249"}, {"weapon_hegrenade", "grenade"}, {"weapon_c4", "c4"},
+    }};
+    if (iequals(classname, "weapon_flashbang") || iequals(classname, "weapon_smokegrenade")) {
+        classname = "weapon_hegrenade";
+    }
+    for (const Entry& e : kEntries) {
+        if (!iequals(classname, e.classname)) continue;
+        for (std::size_t i = 0; i < kPlayerPoses.size(); ++i) {
+            if (kPlayerPoses[i] == e.pose) return static_cast<i32>(i);
+        }
+    }
+    return -1;
+}
+
+bool make_tripmine_world_model(Mdl10Model& model, std::string_view sequence) {
+    const i32 seq = find_exact(model, {sequence});
+    if (seq < 0 || model.bodyparts.size() < 2u) return false;
+    constexpr i32 kMineWithoutHands = 3; // Second submodel of both body parts
+    std::vector<formats::MdlMeshBatch> batches;
+    formats::select_mdl10_body_batches(model, kMineWithoutHands, 0, batches);
+    std::vector<formats::MdlVertex> posed;
+    formats::evaluate_mdl10_pose(model, static_cast<u32>(seq), 0.0f, posed);
+    if (batches.empty() || posed.size() != model.vertices.size()) return false;
+    model.vertices = std::move(posed);
+    model.batches = std::move(batches);
+    return true;
+}
+
 std::string pick_weapon_sound_variant(std::string_view path, u32 roll) {
     struct Variants {
         std::string_view stem;     // Everything before the number

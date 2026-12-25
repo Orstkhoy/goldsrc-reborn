@@ -517,7 +517,10 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         const std::string key = normalize_rel_key(mdl_rel);
         auto mit = mdl_cache.find(key);
         if (mit == mdl_cache.end()) {
-            if (auto mdl_bytes = load_asset_bytes(key, wad_search_dirs, mem_assets, &vfs_); mdl_bytes) {
+            auto mdl_bytes = load_asset_bytes(key, wad_search_dirs, mem_assets, &vfs_);
+            const bool tripmine = !mdl_bytes && key == "models/w_tripmine.mdl";
+            if (tripmine) mdl_bytes = load_asset_bytes("models/v_tripmine.mdl", wad_search_dirs, mem_assets, &vfs_);
+            if (mdl_bytes) {
                 std::vector<u8> tex_mdl_bytes;
                 if (key.size() > 4) {
                     for (const char* t_suf : {"t.mdl", "T.mdl", "01.mdl"}) {
@@ -533,6 +536,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                     if (console_.get_bool("r_hd_textures", true)) {
                         (void)apply_hd_mdl_texture_overrides(vfs_, key, parsed.value());
                     }
+                    if (tripmine) (void)world::make_tripmine_world_model(parsed.value(), "ground");
                     mit = mdl_cache.emplace(key, std::move(parsed).value()).first;
                 }
             }

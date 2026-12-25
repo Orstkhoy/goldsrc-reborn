@@ -33,6 +33,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <span>
 #include <string>
@@ -566,10 +567,14 @@ private:
         u32 seq_dead = 0;
         u32 seq_cower = 0;
         std::array<MdlGripSeqSet, static_cast<std::size_t>(MdlWeaponGrip::Count)> grip_seqs{};
+        std::array<std::optional<MdlGripSeqSet>, world::kPlayerPoses.size()> pose_seqs{}; // Poses this model has
         bool valid = false;
     };
     [[nodiscard]] static MdlWeaponGrip classify_weapon_grip(
         std::string_view weapon_classname, std::string_view weapon_worldmodel = {}) noexcept;
+    // The weapon's own pose when the player model has it, else the closest grip
+    [[nodiscard]] static const MdlGripSeqSet& weapon_pose(
+        const CachedWorldMdl& mdl, std::string_view weapon_classname, std::string_view weapon_worldmodel = {}) noexcept;
     const CachedWorldMdl* get_or_load_world_mdl(std::string_view rel_path);
     const CachedWorldMdl* resolve_held_weapon_mdl(
         std::string_view weapon_classname, std::string_view weapon_worldmodel, bool& out_is_p_model);
