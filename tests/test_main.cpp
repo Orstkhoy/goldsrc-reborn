@@ -35,6 +35,7 @@ int main(int argc, char** argv) {
         run_campaign_boss_tests();
         run_campaign_monster_tests();
         run_campaign_script_tests();
+        run_campaign_transition_tests();
         run_crate_tests();
         run_weapon_spread_tests();
         run_campaign_trigger_tests();

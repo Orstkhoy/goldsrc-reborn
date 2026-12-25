@@ -631,6 +631,7 @@ void WorldSimulation::serialize_state(std::string& out) const {
     }
     serialize_scripts(oss);
     serialize_npc_ai(oss);
+    serialize_cameras(oss);
     for (const auto& pf : pending_fires_) {
         if (!pf.target.empty() || !pf.killtarget.empty()) {
             oss << "pfire " << std::quoted(pf.target) << ' ' << pf.timer << ' ' << pf.trigger_state
@@ -643,6 +644,10 @@ void WorldSimulation::serialize_state(std::string& out) const {
 
 void WorldSimulation::deserialize_state(std::string_view data) {
     pending_fires_.clear();
+    for (auto& cam : cameras_) cam.active = false;
+    view_camera_ = -1;
+    failure_ = -1; // A game that is lost already is not worth keeping
+    reload_requested_ = false;
     std::istringstream iss{std::string(data)};
     std::string line;
     while (std::getline(iss, line)) {
@@ -865,6 +870,8 @@ void WorldSimulation::deserialize_state(std::string_view data) {
             }
         } else if (tag == "npcai") {
             deserialize_npc_ai_line(ls);
+        } else if (tag == "camera") {
+            deserialize_camera_line(ls);
         } else {
             (void)deserialize_script_line(tag, ls);
         }

@@ -251,6 +251,7 @@ struct NpcEntity {
     i32 prey_id = -1;              // What a barnacle holds, like `enemy_id`
     f32 reach = 0.0f;              // Length of a tripmine's laser or of a barnacle's tongue
     Vec3 aim_goldsrc{1.0f, 0.0f, 0.0f};
+    std::unordered_map<std::string, std::string> spawn_keys; // What the map says about it
     std::string trigger_target;    // Fires once when `trigger_condition` comes true
     i32 trigger_condition = 0;     // 1 = sees the player, 2 = is hurt, 3 = has lost half its health, 4 = dies
     std::string sound_use;
@@ -307,6 +308,22 @@ struct TeleportEvent {
 };
 
 struct ChangeLevelRequest {
+    struct Companion { // An NPC that follows the player
+        std::string classname;
+        std::unordered_map<std::string, std::string> spawn_keys;
+        Vec3 offset_goldsrc{}; // From the landmark, like the offset of the player
+        f32 yaw_radians = 0.0f;
+        f32 health = 0.0f;
+    };
+    struct Crate {
+        std::string targetname;
+        Vec3 size{};
+        Vec3 home_offset_goldsrc{}; // Its lowest corner when nobody has pushed it yet, from the landmark
+        Vec3 offset_goldsrc{};      // Its lowest corner now
+        f32 health = 0.0f;
+    };
+    std::vector<Companion> companions;
+    std::vector<Crate> crates;
     std::string map_name;
     std::string landmark_name;
     bool has_landmark = false;
@@ -319,6 +336,12 @@ struct ChangeLevelRequest {
     std::string changetarget;
     std::unordered_map<std::string, int> global_states;
 };
+
+// Companions of the player on their way into another map, and in its saved games (world_sim_transitions.cpp)
+[[nodiscard]] std::vector<formats::BspEntityData> arriving_companions(const ChangeLevelRequest& req, const formats::BspWorldMesh& mesh);
+void add_companions(formats::BspWorldMesh& mesh, const std::vector<formats::BspEntityData>& companions);
+void write_companions(std::ostream& out, const std::vector<formats::BspEntityData>& companions);
+[[nodiscard]] std::vector<formats::BspEntityData> read_companions(std::string_view saved);
 
 struct ReplicatedBrushState {
     u16 entity_index = 0;
@@ -512,6 +535,17 @@ public:
     // Monsters leave a dead player alone, and scientists look at the health. Call before `step`.
     void set_player_health(f32 health) noexcept { player_health_ = health; }
     [[nodiscard]] bool player_is_held() const noexcept; // By a barnacle
+    // What a trigger_camera shows instead of the player's view. In GoldSrc coordinates
+    struct CameraView {
+        Vec3 origin_goldsrc{};
+        Vec3 look_goldsrc{};
+        bool freezes_player = false;
+    };
+    [[nodiscard]] std::optional<CameraView> camera_view() const;
+    // player_loadsaved: the screen stays dark until the engine has loaded the last saved game
+    [[nodiscard]] std::optional<WorldFxEvent> failure_fade() const;
+    [[nodiscard]] bool take_reload_request() noexcept;
+    [[nodiscard]] std::vector<std::string> take_message_events();
     // Gunfire and explosions. The tentacle is blind and only hears. Steps of the player are known already.
     void report_noise(Vec3 pos_goldsrc, f32 radius);
 
@@ -1014,6 +1048,40 @@ private:
         f32 delay = 0.0f;
         f32 health = 0.0f;        // The boss fights here until it has lost this much. 0 = only passes by
     };
+    struct CameraEntity {
+        std::string targetname;
+        std::string target; // What it looks at. Fires when the player gets the view back
+        std::string moveto; // First path_corner
+        Vec3 origin{};
+        Vec3 look{1.0f, 0.0f, 0.0f};
+        f32 wait = 10.0f;   // Seconds. Less than 0 = until it is triggered again
+        f32 speed = 0.0f;
+        f32 acceleration = 500.0f;
+        f32 deceleration = 500.0f;
+        i32 spawnflags = 0;
+        bool active = false;
+        f32 time_left = 0.0f;
+        Vec3 pos{};
+        Vec3 dir{1.0f, 0.0f, 0.0f};
+        Vec3 move_dir{};
+        Vec3 velocity{};
+        f32 cur_speed = 0.0f;
+        f32 goal_speed = 0.0f;
+        f32 distance_left = 0.0f; // To the next corner
+        f32 stop_left = 0.0f;     // Seconds that it still waits at a corner
+        i32 node = -1;
+    };
+    struct LoadSaved {
+        std::string targetname;
+        std::string message;
+        WorldFxEvent fade{};
+        f32 message_time = 0.0f;
+        f32 load_time = 0.0f;
+    };
+    struct TransitionVolume {
+        std::string name; // Of the landmark
+        physics::VolumeBox box{};
+    };
     struct Noise {
         Vec3 pos{};
         f32 radius = 0.0f;
@@ -1043,6 +1111,22 @@ private:
     void trigger_npcs(const std::string& name, int trigger_state);
     void serialize_npc_ai(std::ostream& out) const;
     void deserialize_npc_ai_line(std::istream& in);
+
+    // trigger_camera and player_loadsaved (world_sim_scripts.cpp)
+    void load_camera(const formats::BspEntityData& ent);
+    void trigger_camera(CameraEntity& cam, int trigger_state);
+    void step_cameras(const NpcFrame& f);
+    void serialize_cameras(std::ostream& out) const;
+    void deserialize_camera_line(std::istream& in);
+    [[nodiscard]] std::optional<Vec3> find_entity_position(const std::string& name) const;
+    void load_player_loadsaved(const formats::BspEntityData& ent);
+    void trigger_player_loadsaved(std::size_t index);
+    void step_player_loadsaved(f32 dt);
+
+    // Level changes (world_sim_transitions.cpp)
+    [[nodiscard]] bool in_transition_volume(const std::string& landmark, Vec3 mins, Vec3 maxs) const noexcept;
+    void collect_travellers(ChangeLevelRequest& req, Vec3 landmark) const;
+    void place_arriving_crates(const ChangeLevelRequest& req, Vec3 landmark);
 
     // Bosses (world_sim_bosses.cpp)
     void load_boss_node(const formats::BspEntityData& ent);
@@ -1180,6 +1264,17 @@ private:
     std::vector<physics::VolumeBox> monster_clip_volumes_;
     std::vector<NpcShot> npc_shots_;
     std::vector<BossNode> boss_nodes_;
+    std::vector<TransitionVolume> transition_volumes_;
+    std::vector<CameraEntity> cameras_;
+    i32 view_camera_ = -1; // The camera that the player looks through
+    Vec3 camera_player_eye_{};
+    Vec3 camera_player_look_{1.0f, 0.0f, 0.0f};
+    std::vector<LoadSaved> load_saved_;
+    i32 failure_ = -1;     // The player_loadsaved that runs
+    f32 failure_time_ = 0.0f;
+    bool failure_message_sent_ = false;
+    bool reload_requested_ = false;
+    std::vector<std::string> message_events_;
     std::vector<Noise> noises_;
     Vec3 noise_player_pos_{}; // Where the player was in the last frame
     bool has_noise_player_pos_ = false;

@@ -50,6 +50,13 @@ void WorldSimulation::clear() {
     monster_clip_volumes_.clear();
     npc_shots_.clear();
     boss_nodes_.clear();
+    transition_volumes_.clear();
+    cameras_.clear();
+    view_camera_ = -1;
+    load_saved_.clear();
+    failure_ = -1;
+    reload_requested_ = false;
+    message_events_.clear();
     noises_.clear();
     has_noise_player_pos_ = false;
     path_nodes_.clear();
@@ -506,6 +513,10 @@ void WorldSimulation::load_from_world(
             if (cls == "monstermaker") {
                 load_monster_maker(ent);
             } else if (auto npc = make_npc(ent, 10000 + static_cast<i32>(npcs_.size())); npc) {
+                if (ent.kv.contains(kKeyFollows)) { // Came along from another map
+                    npc->following = true;
+                    npc->health = std::clamp(get_kv_float(ent.kv, kKeyHealth, npc->max_health), 1.0f, npc->max_health);
+                }
                 npcs_.push_back(std::move(*npc));
             }
             continue;
@@ -564,16 +575,27 @@ void WorldSimulation::load_from_world(
             continue;
         }
 
-        // Stops only the monsters that ask for it, so it never becomes a solid of its own
-        if (cls == "func_monsterclip") {
+        if (cls == "trigger_camera") {
+            load_camera(ent);
+            continue;
+        }
+        if (cls == "player_loadsaved") {
+            if (!is_deathmatch) load_player_loadsaved(ent);
+            continue;
+        }
+
+        // Volumes. A monster clip stops only the monsters that ask for it, so it never becomes a solid of its own
+        if (cls == "func_monsterclip" || cls == "trigger_transition") {
             u32 model = 0;
             const std::string ref = get_kv_str(ent.kv, "model");
             if (ref.size() > 1 && ref[0] == '*') model = static_cast<u32>(std::strtoul(ref.c_str() + 1, nullptr, 10));
             if (const auto it = submodel_map.find(model); it != submodel_map.end()) {
                 const auto& sm = *it->second;
-                monster_clip_volumes_.push_back({
+                const physics::VolumeBox box{
                     math::add(sm.mins_goldsrc, sm.base_origin_goldsrc), math::add(sm.maxs_goldsrc, sm.base_origin_goldsrc)
-                });
+                };
+                if (cls == "func_monsterclip") monster_clip_volumes_.push_back(box);
+                else transition_volumes_.push_back({to_lower(get_kv_str(ent.kv, "targetname")), box});
             }
             continue;
         }
@@ -986,6 +1008,7 @@ bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, V
         }
     }
 
+    place_arriving_crates(req, lm);
     if (req.has_tram) {
         BrushEntity* tram = nullptr;
         for (auto& ent : entities_) {

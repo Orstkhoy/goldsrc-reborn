@@ -317,6 +317,8 @@ public:
     [[nodiscard]] Result<bool> save_game(std::string_view slot = "quicksave");
     [[nodiscard]] Result<bool> load_game(std::string_view slot = "quicksave");
     [[nodiscard]] bool has_save_slot(std::string_view slot = "quicksave") const;
+    // The newest saved game or, when there is none that works, the map from its beginning
+    void reload_after_failure();
     [[nodiscard]] std::string serialize_save_state() const;
     [[nodiscard]] Result<bool> deserialize_save_state(std::string_view data);
     bool take_restored_view_angles(f32& out_yaw_rad, f32& out_pitch_rad) noexcept;
@@ -934,6 +936,7 @@ private:
     std::string pending_save_state_;
     std::string pending_save_map_;
     physics::MoveCommand last_player_command_{};
+    std::vector<formats::BspEntityData> companions_; // NPCs in this map that came along from another one
     f32 last_view_yaw_ = 0.0f;
     f32 last_view_pitch_ = 0.0f;
     bool has_restored_view_angles_ = false;

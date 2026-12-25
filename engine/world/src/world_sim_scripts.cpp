@@ -1,4 +1,4 @@
-// Map scripting: scripted_sequence, aiscripted_sequence and monstermaker.
+// Map scripting: scripted_sequence, aiscripted_sequence, monstermaker, trigger_camera and player_loadsaved.
 
 #include "gsr/world/world_simulation.hpp"
 
@@ -9,8 +9,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <istream>
+#include <optional>
+#include <ostream>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace gsr::world {
 
@@ -368,6 +372,12 @@ void WorldSimulation::fire_script_entities(const std::string& name, int depth, i
         if (mk.targetname == name) trigger_monster_maker(mk, trigger_state);
     }
     trigger_npcs(name, trigger_state);
+    for (auto& cam : cameras_) {
+        if (cam.targetname == name) trigger_camera(cam, trigger_state);
+    }
+    for (std::size_t i = 0; i < load_saved_.size(); ++i) {
+        if (load_saved_[i].targetname == name) trigger_player_loadsaved(i);
+    }
 }
 
 void WorldSimulation::kill_script_entities(const std::string& name) {
@@ -453,5 +463,253 @@ bool WorldSimulation::deserialize_script_line(const std::string& tag, std::istre
     }
     return false;
 }
+
+// ----------------------------------------------------------------------------------------------------------------
+// trigger_camera
+// ----------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+constexpr i32 kCameraStartAtPlayer = 1;
+constexpr i32 kCameraTargetPlayer = 2;
+constexpr i32 kCameraFreezePlayer = 4;
+constexpr f32 kCameraTurnRate = 4.0f; // Per second, as a share of the angle that is left
+
+f32 approach(f32 value, f32 goal, f32 by) noexcept {
+    return value < goal ? std::min(goal, value + by) : std::max(goal, value - by);
+}
+
+} // namespace
+
+void WorldSimulation::load_camera(const formats::BspEntityData& ent) {
+    CameraEntity cam{};
+    cam.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
+    if (!parse_vec3(get_kv_str(ent.kv, "origin"), cam.origin)) return;
+    cam.target = to_lower(get_kv_str(ent.kv, "target"));
+    cam.moveto = to_lower(get_kv_str(ent.kv, "moveto"));
+    Vec3 angles{0.0f, get_kv_float(ent.kv, "angle", 0.0f), 0.0f};
+    (void)parse_vec3(get_kv_str(ent.kv, "angles"), angles);
+    const f32 pitch = -angles.x * math::kPi / 180.0f, yaw = angles.y * math::kPi / 180.0f; // Down is positive in maps
+    cam.look = {std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), std::sin(pitch)};
+    cam.wait = get_kv_float(ent.kv, "wait", 10.0f);
+    cam.speed = std::max(0.0f, get_kv_float(ent.kv, "speed", 0.0f));
+    cam.acceleration = get_kv_float(ent.kv, "acceleration", 0.0f);
+    cam.deceleration = get_kv_float(ent.kv, "deceleration", 0.0f);
+    if (cam.acceleration <= 0.0f) cam.acceleration = 500.0f;
+    if (cam.deceleration <= 0.0f) cam.deceleration = 500.0f;
+    cam.spawnflags = static_cast<i32>(get_kv_float(ent.kv, "spawnflags", 0.0f));
+    cameras_.push_back(std::move(cam));
+}
+
+std::optional<Vec3> WorldSimulation::find_entity_position(const std::string& name) const {
+    if (name.empty()) return std::nullopt;
+    for (const auto& npc : npcs_) {
+        if (npc.targetname == name && !npc.dormant) return npc_middle(npc);
+    }
+    for (const auto& ent : entities_) {
+        if (ent.targetname != name || ent.killed) continue;
+        Vec3 mins{}, maxs{};
+        entity_world_aabb(ent, mins, maxs);
+        return scaled(math::add(mins, maxs), 0.5f);
+    }
+    const auto it = named_origins_.find(name);
+    return it != named_origins_.end() ? std::optional<Vec3>(it->second) : std::nullopt;
+}
+
+std::optional<WorldSimulation::CameraView> WorldSimulation::camera_view() const {
+    if (view_camera_ < 0) return std::nullopt;
+    const auto& cam = cameras_[static_cast<std::size_t>(view_camera_)];
+    return CameraView{cam.pos, cam.dir, (cam.spawnflags & kCameraFreezePlayer) != 0};
+}
+
+void WorldSimulation::trigger_camera(CameraEntity& cam, int trigger_state) {
+    const bool on = trigger_state == 2 ? !cam.active : trigger_state == 1;
+    if (on == cam.active) return;
+    if (!on) {
+        cam.time_left = 0.0f; // The next step gives the view back
+        return;
+    }
+    if (player_health_ <= 0.0f) return;
+    cam.active = true;
+    cam.time_left = cam.wait;
+    cam.cur_speed = cam.speed;
+    cam.goal_speed = cam.speed;
+    cam.velocity = {};
+    cam.pos = cam.origin;
+    cam.dir = cam.look;
+    if ((cam.spawnflags & kCameraStartAtPlayer) != 0) {
+        cam.pos = camera_player_eye_;
+        cam.dir = camera_player_look_;
+    }
+    // The first corner is where the camera starts, so it leaves for the second one at once
+    const auto it = path_by_name_.find(cam.moveto);
+    cam.node = !cam.moveto.empty() && it != path_by_name_.end() ? it->second : -1;
+    cam.distance_left = 0.0f;
+    cam.stop_left = 0.0f;
+    if (cam.node >= 0) {
+        const auto& first = path_nodes_[static_cast<std::size_t>(cam.node)];
+        if (first.speed > 0.0f) cam.goal_speed = first.speed;
+        cam.stop_left = std::max(0.0f, first.wait);
+    }
+    view_camera_ = static_cast<i32>(&cam - cameras_.data());
+}
+
+void WorldSimulation::step_cameras(const NpcFrame& f) {
+    camera_player_eye_ = f.player_eye;
+    camera_player_look_ = f.player_look;
+    for (std::size_t i = 0; i < cameras_.size(); ++i) {
+        auto& cam = cameras_[i];
+        if (!cam.active) continue;
+        const bool waits_for_trigger = cam.wait < 0.0f && cam.time_left != 0.0f;
+        if (!waits_for_trigger) cam.time_left -= f.dt;
+        if ((!waits_for_trigger && cam.time_left <= 0.0f) || player_health_ <= 0.0f) {
+            cam.active = false;
+            if (view_camera_ == static_cast<i32>(i)) view_camera_ = -1;
+            if (!cam.target.empty()) fire_target(cam.target);
+            continue;
+        }
+
+        if (cam.node >= 0) {
+            cam.distance_left -= math::length(cam.velocity) * f.dt;
+            if (cam.distance_left <= 0.0f) {
+                const std::string message = path_nodes_[static_cast<std::size_t>(cam.node)].message;
+                const auto it = path_by_name_.find(path_nodes_[static_cast<std::size_t>(cam.node)].target);
+                cam.node = it != path_by_name_.end() ? it->second : -1;
+                if (cam.node >= 0) {
+                    const auto& next = path_nodes_[static_cast<std::size_t>(cam.node)];
+                    const Vec3 way = math::sub(next.origin, cam.pos);
+                    cam.distance_left = math::length(way);
+                    cam.move_dir = cam.distance_left > 0.001f ? scaled(way, 1.0f / cam.distance_left) : Vec3{};
+                    if (next.speed > 0.0f) cam.goal_speed = next.speed;
+                    if (cam.stop_left <= 0.0f) cam.stop_left = std::max(0.0f, next.wait);
+                }
+                if (!message.empty()) fire_target(message);
+            }
+        }
+        if (cam.node < 0) cam.velocity = {};
+        else if (cam.stop_left > 0.0f) {
+            cam.stop_left -= f.dt;
+            cam.cur_speed = approach(cam.cur_speed, 0.0f, cam.deceleration * f.dt);
+            cam.velocity = scaled(cam.move_dir, cam.cur_speed);
+        } else {
+            cam.cur_speed = approach(cam.cur_speed, cam.goal_speed, cam.acceleration * f.dt);
+            cam.velocity = scaled(cam.move_dir, cam.cur_speed);
+        }
+        Vec3 step = scaled(cam.velocity, f.dt);
+        if (const f32 far = math::length(step); far > cam.distance_left && far > 0.0f) step = scaled(step, std::max(0.0f, cam.distance_left) / far);
+        cam.pos = math::add(cam.pos, step);
+
+        const auto goal = (cam.spawnflags & kCameraTargetPlayer) != 0 ? std::optional<Vec3>(f.player_eye) : find_entity_position(cam.target);
+        if (!goal) continue;
+        const Vec3 want = math::sub(*goal, cam.pos);
+        if (math::length(want) < 1.0f) continue;
+        const f32 share = std::min(1.0f, kCameraTurnRate * f.dt);
+        f32 yaw = std::atan2(cam.dir.y, cam.dir.x);
+        yaw += std::remainder(std::atan2(want.y, want.x) - yaw, 2.0f * math::kPi) * share;
+        const f32 want_pitch = std::atan2(want.z, std::sqrt(want.x * want.x + want.y * want.y));
+        f32 pitch = std::asin(std::clamp(cam.dir.z, -1.0f, 1.0f));
+        pitch += (want_pitch - pitch) * share;
+        cam.dir = {std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), std::sin(pitch)};
+    }
+}
+
+void WorldSimulation::serialize_cameras(std::ostream& out) const {
+    for (std::size_t i = 0; i < cameras_.size(); ++i) {
+        const auto& c = cameras_[i];
+        if (!c.active) continue;
+        out << "camera " << i << ' ' << (view_camera_ == static_cast<i32>(i)) << ' ' << c.time_left << ' ' << c.cur_speed << ' '
+            << c.goal_speed << ' ' << c.distance_left << ' ' << c.stop_left << ' ' << c.node;
+        for (const Vec3& v : {c.pos, c.dir, c.move_dir, c.velocity}) out << ' ' << v.x << ' ' << v.y << ' ' << v.z;
+        out << '\n';
+    }
+}
+
+void WorldSimulation::deserialize_camera_line(std::istream& in) {
+    std::size_t idx = 0;
+    bool views = false;
+    CameraEntity c{};
+    if (!(in >> idx >> views >> c.time_left >> c.cur_speed >> c.goal_speed >> c.distance_left >> c.stop_left >> c.node)) return;
+    for (Vec3* v : {&c.pos, &c.dir, &c.move_dir, &c.velocity}) {
+        if (!(in >> v->x >> v->y >> v->z) || !std::isfinite(v->x + v->y + v->z)) return;
+    }
+    if (idx >= cameras_.size() || c.node >= static_cast<i32>(path_nodes_.size()) ||
+        !std::isfinite(c.time_left + c.cur_speed + c.goal_speed + c.distance_left + c.stop_left)) {
+        return;
+    }
+    auto& cam = cameras_[idx];
+    cam.active = true;
+    cam.time_left = c.time_left;
+    cam.cur_speed = c.cur_speed;
+    cam.goal_speed = c.goal_speed;
+    cam.distance_left = c.distance_left;
+    cam.stop_left = c.stop_left;
+    cam.node = c.node;
+    cam.pos = c.pos;
+    cam.dir = c.dir;
+    cam.move_dir = c.move_dir;
+    cam.velocity = c.velocity;
+    if (views) view_camera_ = static_cast<i32>(idx);
+}
+
+// ----------------------------------------------------------------------------------------------------------------
+// player_loadsaved
+// ----------------------------------------------------------------------------------------------------------------
+
+void WorldSimulation::load_player_loadsaved(const formats::BspEntityData& ent) {
+    LoadSaved ls{};
+    ls.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
+    ls.fade.kind = WorldFxKind::Fade;
+    ls.fade.duration = std::max(0.0f, get_kv_float(ent.kv, "duration", 0.0f));
+    ls.fade.color_r = ls.fade.color_g = ls.fade.color_b = 0;
+    Vec3 color{};
+    if (parse_vec3(get_kv_str(ent.kv, "rendercolor"), color)) {
+        ls.fade.color_r = static_cast<u8>(std::clamp(color.x, 0.0f, 255.0f));
+        ls.fade.color_g = static_cast<u8>(std::clamp(color.y, 0.0f, 255.0f));
+        ls.fade.color_b = static_cast<u8>(std::clamp(color.z, 0.0f, 255.0f));
+    }
+    ls.fade.color_a = static_cast<u8>(std::clamp(get_kv_float(ent.kv, "renderamt", 255.0f), 0.0f, 255.0f));
+    ls.message = get_kv_str(ent.kv, "message");
+    ls.message_time = std::max(0.0f, get_kv_float(ent.kv, "messagetime", 0.0f));
+    ls.load_time = std::max(0.0f, get_kv_float(ent.kv, "loadtime", 0.0f));
+    load_saved_.push_back(std::move(ls));
+}
+
+void WorldSimulation::trigger_player_loadsaved(std::size_t index) {
+    if (failure_ >= 0) return; // The game is lost only once
+    failure_ = static_cast<i32>(index);
+    failure_time_ = 0.0f;
+    failure_message_sent_ = false;
+    WorldFxEvent fade = load_saved_[index].fade;
+    fade.position_yup = physics::BspCollisionWorld::goldsrc_to_yup(last_player_origin_goldsrc_);
+    fx_events_.push_back(fade);
+}
+
+void WorldSimulation::step_player_loadsaved(f32 dt) {
+    if (failure_ < 0) return;
+    const auto& ls = load_saved_[static_cast<std::size_t>(failure_)];
+    failure_time_ += dt;
+    if (!failure_message_sent_ && failure_time_ >= ls.message_time) {
+        failure_message_sent_ = true;
+        if (!ls.message.empty()) message_events_.push_back(ls.message);
+    }
+    if (failure_time_ >= std::max(ls.load_time, ls.message_time)) reload_requested_ = true;
+}
+
+std::optional<WorldFxEvent> WorldSimulation::failure_fade() const {
+    if (failure_ < 0) return std::nullopt;
+    WorldFxEvent fade = load_saved_[static_cast<std::size_t>(failure_)].fade;
+    const f32 share = fade.duration > 0.0f ? std::min(1.0f, failure_time_ / fade.duration) : 1.0f;
+    fade.color_a = static_cast<u8>(static_cast<f32>(fade.color_a) * share);
+    return fade;
+}
+
+bool WorldSimulation::take_reload_request() noexcept {
+    if (!reload_requested_) return false;
+    reload_requested_ = false;
+    failure_ = -1;
+    return true;
+}
+
+std::vector<std::string> WorldSimulation::take_message_events() { return std::exchange(message_events_, {}); }
 
 } // namespace gsr::world

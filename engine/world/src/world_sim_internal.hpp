@@ -249,6 +249,11 @@ inline bool try_map_weaponbox_kv(std::string_view key_lower, int qty, PickupEven
     return {npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + npc.height * 0.5f};
 }
 
+// Keys that a companion from another map has on top of those of its own map
+inline constexpr const char* kKeyHome = "gsr_home";       // Its `origin` in the map it comes from
+inline constexpr const char* kKeyHealth = "gsr_health";
+inline constexpr const char* kKeyFollows = "gsr_follows";
+
 inline constexpr f32 kEnemyMemorySeconds = 6.0f; // How long an NPC looks for an enemy that it does not see any more
 inline constexpr std::size_t kMaxNpcShots = 64;
 inline constexpr f32 kTentacleHeight = 640.0f; // While it stands. In its pit almost nothing is left to hit

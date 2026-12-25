@@ -106,6 +106,7 @@ void run_blocked_door_tests();
 void run_campaign_boss_tests();
 void run_campaign_monster_tests();
 void run_campaign_script_tests();
+void run_campaign_transition_tests();
 void run_crate_tests();
 void run_campaign_trigger_tests();
 void run_campaign_mover_tests();

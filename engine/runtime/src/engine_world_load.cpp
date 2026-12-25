@@ -273,6 +273,11 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         return world_res.error();
     }
     formats::BspWorldMesh mesh = std::move(world_res).value();
+    // Companions come along from another map, or were here when the game was saved
+    std::vector<formats::BspEntityData> next_companions;
+    if (pending_transition_.active) next_companions = world::arriving_companions(pending_transition_.req, mesh);
+    else if (formats::to_lower_ascii(pending_save_map_) == formats::to_lower_ascii(map_label)) next_companions = world::read_companions(pending_save_state_);
+    world::add_companions(mesh, next_companions);
     if (console_.get_bool("r_hd_textures", true)) {
         (void)apply_hd_world_texture_overrides(vfs_, mesh.textures);
     }
@@ -943,6 +948,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
 
     // Cache parsed entities for ent_dump inspection
     loaded_entities_ = mesh.entities;
+    companions_ = std::move(next_companions);
 
     // World simulation was loaded pre-upload for NPC mesh binding; now bind pickup meshes & apply any pending save
     for (const auto& pb : pickup_bindings) {

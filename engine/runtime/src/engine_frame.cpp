@@ -67,6 +67,10 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         }
     }
 
+    if (const auto view = world_sim_.camera_view(); view && view->freezes_player) {
+        cmd.forward = cmd.right = cmd.up = 0.0f;
+        cmd.jump = cmd.use = cmd.fire = cmd.alt_fire = cmd.reload = false;
+    }
     last_player_command_ = cmd;
     last_view_yaw_ = cmd.yaw;
     last_view_pitch_ = cmd.pitch;
@@ -101,6 +105,12 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     // Decay screen tint flash (damage red / heal green / pickup amber) and hitmarker
     if (flash_rgba_[3] > 0.0f) {
         flash_rgba_[3] = std::max(0.0f, flash_rgba_[3] - dt * 1.45f);
+    }
+    if (const auto fade = world_sim_.failure_fade()) {
+        flash_rgba_[0] = static_cast<f32>(fade->color_r) / 255.0f;
+        flash_rgba_[1] = static_cast<f32>(fade->color_g) / 255.0f;
+        flash_rgba_[2] = static_cast<f32>(fade->color_b) / 255.0f;
+        flash_rgba_[3] = static_cast<f32>(fade->color_a) / 255.0f;
     }
     if (hitmarker_timer_ > 0.0f) {
         hitmarker_timer_ = std::max(0.0f, hitmarker_timer_ - dt);
@@ -409,6 +419,10 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             }
         } else if ((cmd.jump || cmd.fire) && !cs_spectating_ && !(is_cs_mode && !cs_match_.bots().empty())) {
             respawn_player();
+        }
+        if (world_sim_.take_reload_request()) {
+            reload_after_failure();
+            return;
         }
         if (step_compat_bridges_and_changelevel(cmd, dt)) {
             return;
@@ -936,6 +950,11 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             // Defer to platform loader (e.g. Android SAF assetUriIndex) while keeping pending_transition_ armed!
             external_changelevel_request_ = formats::to_lower_ascii(cl_req.map_name);
         }
+    }
+
+    if (world_sim_.take_reload_request()) {
+        reload_after_failure();
+        return;
     }
 
     if (step_compat_bridges_and_changelevel(cmd, dt)) {

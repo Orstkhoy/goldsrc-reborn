@@ -45,6 +45,8 @@ bool WorldSimulation::is_master_triggered(std::string_view master) const noexcep
 
 void WorldSimulation::queue_changelevel(BrushEntity& ent) {
     if (ent.fired_once || ent.target.empty()) return;
+    const Vec3 at = last_player_origin_goldsrc_;
+    if (!in_transition_volume(ent.landmark_name, {at.x - 16.0f, at.y - 16.0f, at.z - 36.0f}, {at.x + 16.0f, at.y + 16.0f, at.z + 36.0f})) return;
     ent.fired_once = true;
     ChangeLevelRequest req{};
     req.map_name = ent.target;
@@ -55,6 +57,7 @@ void WorldSimulation::queue_changelevel(BrushEntity& ent) {
     if (lm_it != landmarks_.end()) {
         req.has_landmark = true;
         const Vec3 lm = lm_it->second;
+        collect_travellers(req, lm);
         req.player_offset_goldsrc = {
             last_player_origin_goldsrc_.x - lm.x,
             last_player_origin_goldsrc_.y - lm.y,

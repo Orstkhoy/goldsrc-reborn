@@ -328,6 +328,7 @@ void apply_npc_keys(NpcEntity& npc, const formats::BspEntityData& ent, i32 flags
     if (npc.rendermode != 0 && npc.renderamt == 0) {
         npc.visible = false;
     }
+    npc.spawn_keys = ent.kv;
     npc.trigger_target = to_lower(get_kv_str(ent.kv, "triggertarget"));
     if (npc.trigger_target.empty()) npc.trigger_target = to_lower(get_kv_str(ent.kv, "TriggerTarget"));
     npc.trigger_condition = static_cast<i32>(

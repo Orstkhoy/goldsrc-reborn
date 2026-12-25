@@ -344,6 +344,8 @@ void WorldSimulation::step(
     npc_frame.dt = dt;
     npc_frame.collision = (collision != nullptr && collision->valid()) ? collision : nullptr;
     step_npcs(npc_frame);
+    step_cameras(npc_frame);
+    step_player_loadsaved(dt);
 }
 
 } // namespace gsr::world
