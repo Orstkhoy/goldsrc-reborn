@@ -6,6 +6,16 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 ---
 
 
+## v0.11.4.2 — Gun Animation, Sound & Model Hotfix
+- **Grenades & Shotguns (`#124`):** Grenades pull their pin and are thrown. The M3, XM1014 and SPAS-12 load one shell at a time and can fire between shells.
+- **Complete Animations (`#124`):** Draw, shoot and silencer animations play to their end instead of being cut short. Dual Elites alternate between both guns, and empty pistols lock back.
+- **Half-Life Weapons (`#124`):** The snark, satchel (now with its radio), hand grenade, Hivehand, Tau Cannon, MP5 grenade launcher and SPAS-12 double shot use their own animations.
+- **Weapon Sounds (`#124`):** Reload and silencer sounds no longer play twice. Guns with several recorded shots use all of them, and sounds that pointed to missing files now play. Online loadout updates no longer replay the draw animation.
+- **Third-Person Poses (`#125`):** Players and bots hold every gun in its own pose. Before, CS grenades were held like the C4 and most rifles like an MP5.
+- **Tripmines (`#125`):** Placed tripmines and tripmine pickups show their real model instead of a box.
+- **Replays & QA Worker (`#122`, `#123`):** `goldsrc_reborn --replay=<file>` plays a [goldsrc-gym](https://github.com/Orstkhoy/goldsrc-gym) recording in the game window. Developers can build `gsr_qa_worker`, a windowless engine that goldsrc-gym can play. It is not part of the packages.
+- **Known Gaps:** The CS tactical shield cannot be raised or lowered yet, guns placed on maps with `armoury_entity` do not appear, and guns dropped by online players still disappear.
+
 ## v0.11.4.1 — Sniper Scope, Dropped Guns, Relay & Map Download Hotfix (fixes #109, #110, #111, #112)
 - **Sniper Scope & Glowing Crates (`#109`, `#110`, `#114`):** The Scout, AWP, G3SG1 and SG550 show the original CS 1.6 mil-dot reticle once, centered in a full-height round scope, instead of four small mirrored copies. Crate textures such as `SandCrtLrgSd` no longer glow like CRT monitors when ray tracing is on.
 - **Dropped Guns Stay for the Whole Round (`#111`, `#115`):** Bots drop pistols when killed and swap guns instead of deleting their old one. The local player's best gun, C4 and defuse kit drop on any death. Dead and spectating players no longer pick guns up. Bot bodies stay for 10 s instead of 3.5 s. Guns dropped by other online players are not replicated yet.
