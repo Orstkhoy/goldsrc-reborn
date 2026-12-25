@@ -769,6 +769,7 @@ if(GSR_BUILD_TESTS)
         tests/test_campaign_trains.cpp
         tests/test_campaign_turrets.cpp
         tests/test_campaign_delays.cpp
+        tests/test_campaign_items.cpp
         tests/test_weapon_anim.cpp
         tests/test_multiplayer_ui.cpp
         tests/test_multiplayer_ui_v09.cpp

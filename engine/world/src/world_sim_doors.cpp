@@ -66,6 +66,7 @@ Vec3 WorldSimulation::current_offset_goldsrc(const BrushEntity& ent) const noexc
         ent.kind == BrushEntityKind::Conveyor ||
         ent.kind == BrushEntityKind::TriggerPush ||
         ent.kind == BrushEntityKind::TriggerGravity ||
+        ent.kind == BrushEntityKind::TriggerFriction ||
         ent.kind == BrushEntityKind::Rotating ||
         ent.kind == BrushEntityKind::Pendulum ||
         ent.kind == BrushEntityKind::TrainControls ||

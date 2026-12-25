@@ -500,8 +500,9 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         player_.clear_base_velocity();
     }
 
-    // Apply trigger_gravity and trigger_push / func_conveyor forces
+    // Apply trigger_gravity, func_friction, and trigger_push / func_conveyor forces
     player_.set_gravity_scale(world_sim_.player_gravity_scale());
+    player_.set_friction_scale(world_sim_.player_friction_scale());
     for (const auto& push : world_sim_.take_push_events()) {
         if (player_.is_noclip()) continue;
         if (push.additive) {

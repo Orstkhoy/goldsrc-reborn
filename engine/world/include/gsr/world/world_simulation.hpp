@@ -47,6 +47,7 @@ enum class BrushEntityKind {
     Conveyor,
     TriggerPush,
     TriggerGravity,
+    TriggerFriction,
     Rotating,
     Pendulum,
     Tank
@@ -434,6 +435,7 @@ public:
     bool apply_landmark_transition(const ChangeLevelRequest& req, Vec3& out_player_origin_goldsrc);
 
     [[nodiscard]] f32 player_gravity_scale() const noexcept { return player_gravity_scale_; }
+    [[nodiscard]] f32 player_friction_scale() const noexcept { return player_friction_scale_; }
     [[nodiscard]] const std::unordered_map<std::string, int>& global_states() const noexcept { return global_states_; }
     void set_global_state(std::string_view name, int state);
     void set_player_has_suit(bool has_suit) noexcept {
@@ -458,6 +460,7 @@ public:
         u32 vertex_count = 0;
         std::vector<formats::BspRenderVertex> base_vertices;
         std::string target;
+        std::vector<PickupEvent> extra_items; // Additional items packed inside a `weaponbox`
     };
     [[nodiscard]] const std::vector<PickupItem>& pickups() const noexcept { return pickups_; }
     bool try_collect_pickup_for_actor(
@@ -732,7 +735,9 @@ private:
         f32 charger_accum = 0.0f;
         f32 hurt_damage = 15.0f; // `dmg` of a trigger_hurt, or of a door that is blocked
         f32 explode_magnitude = 0.0f;
+        i32 spawn_object = 0; // HL1 func_breakable `spawnobject` (1..21)
         f32 gravity_scale = 1.0f;
+        f32 friction_scale = 1.0f; // HL1 func_friction `modifier / 100.0f`
         f32 cur_angle_deg = 0.0f;
         bool is_glass = false;
         u8 break_material = 1; // GoldSrc Breakable material (0=Glass, 1=Wood, 2=Metal, 4=Cinder, 8=Rocks)
@@ -957,6 +962,7 @@ private:
     bool has_last_player_origin_ = false;
     f32 changelevel_cooldown_ = 0.0f;
     f32 player_gravity_scale_ = 1.0f;
+    f32 player_friction_scale_ = 1.0f;
     bool weapon_strip_pending_ = false;
     bool prev_use_pressed_ = false;
     bool has_nearby_usable_ = false;

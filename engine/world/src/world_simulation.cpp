@@ -106,6 +106,7 @@ void WorldSimulation::step(
     prev_use_pressed_ = use_pressed;
     has_nearby_usable_ = false;
     player_gravity_scale_ = 1.0f;
+    player_friction_scale_ = 1.0f;
     if (changelevel_cooldown_ > 0.0f) {
         changelevel_cooldown_ = std::max(0.0f, changelevel_cooldown_ - dt);
     }
@@ -659,6 +660,8 @@ void WorldSimulation::step(
                 }
             } else if (ent.kind == BrushEntityKind::TriggerGravity) {
                 player_gravity_scale_ = ent.gravity_scale;
+            } else if (ent.kind == BrushEntityKind::TriggerFriction) {
+                player_friction_scale_ = ent.friction_scale;
             } else if (ent.kind == BrushEntityKind::Breakable) {
                 if (!ent.broken && !ent.unbreakable && ((ent.spawnflags & 2) != 0 || (ent.spawnflags & 4) != 0)) {
                     break_entity(ent);
@@ -676,18 +679,6 @@ void WorldSimulation::step(
             }
         }
     }
-
-    step_pushables(
-        player_origin_goldsrc,
-        prev_p_origin,
-        player_eye_yup,
-        look_dir_yup,
-        p_min,
-        p_max,
-        use_pressed,
-        dt,
-        collision
-    );
 
     // 1a. Check Friendly followable NPCs within [E] USE reach (<= 118 units)
     NpcEntity* best_usable_npc = nullptr;
@@ -774,7 +765,13 @@ void WorldSimulation::step(
                 }
                 dirty_slices_.push_back(std::move(collapsed));
             }
-            pickup_events_.push_back({pk.kind, pk.weapon, pk.amount});
+            if (pk.amount > 0 || pk.kind == PickupKind::Weapon ||
+                pk.kind == PickupKind::Suit || pk.kind == PickupKind::LongJump) {
+                pickup_events_.push_back({pk.kind, pk.weapon, pk.amount});
+            }
+            for (const auto& extra : pk.extra_items) {
+                pickup_events_.push_back(extra);
+            }
             sound_events_.push_back({
                 (pk.kind == PickupKind::Suit)
                     ? "fvox/bell.wav"
@@ -867,6 +864,7 @@ void WorldSimulation::step(
             ent.kind == BrushEntityKind::Conveyor ||
             ent.kind == BrushEntityKind::TriggerPush ||
             ent.kind == BrushEntityKind::TriggerGravity ||
+            ent.kind == BrushEntityKind::TriggerFriction ||
             ent.kind == BrushEntityKind::Tank ||
             ent.kind == BrushEntityKind::Breakable ||
             ent.kind == BrushEntityKind::MomentaryRotButton ||
@@ -884,6 +882,19 @@ void WorldSimulation::step(
     }
 
     sync_parented_children();
+
+    // Advance func_pushable crates AFTER movers update so crates ride moving platforms, trains, and conveyors in lockstep (F20).
+    step_pushables(
+        player_origin_goldsrc,
+        prev_p_origin,
+        player_eye_yup,
+        look_dir_yup,
+        p_min,
+        p_max,
+        use_pressed,
+        dt,
+        collision
+    );
 
     // Auto-trigger unnamed scripted_sequence when player enters m_flRadius
     for (auto& sq : scripted_sequences_) {

@@ -315,6 +315,7 @@ void WorldSimulation::load_brush_entity_from_world(
         be.solid = true;
         be.touch_activatable = false;
         be.health = std::max(1.0f, get_kv_float(ent.kv, "health", 25.0f));
+        be.spawn_object = static_cast<i32>(get_kv_float(ent.kv, "spawnobject", 0.0f));
         const int pmat = std::clamp(static_cast<int>(get_kv_float(ent.kv, "material", 1.0f)), 0, 8);
         be.break_material = static_cast<u8>(pmat);
         be.is_glass = (pmat == 0 || pmat == 7);
@@ -389,6 +390,13 @@ void WorldSimulation::load_brush_entity_from_world(
         be.kind = BrushEntityKind::TriggerGravity;
         be.solid = false;
         be.gravity_scale = get_kv_float(ent.kv, "gravity", 1.0f);
+        entities_.push_back(std::move(be));
+    } else if (cls == "func_friction") {
+        be.kind = BrushEntityKind::TriggerFriction;
+        be.solid = false;
+        be.touch_activatable = false;
+        // HL1 CFrictionModifier::KeyValue (triggers.cpp:43-95): modifier percentage scales friction to modifier/100.
+        be.friction_scale = std::clamp(get_kv_float(ent.kv, "modifier", 100.0f) / 100.0f, 0.0f, 4.0f);
         entities_.push_back(std::move(be));
     } else if (cls == "func_rotating") {
         be.kind = BrushEntityKind::Rotating;
@@ -614,6 +622,7 @@ void WorldSimulation::load_brush_entity_from_world(
         be.touch_activatable = false;
         be.health = std::max(1.0f, get_kv_float(ent.kv, "health", 25.0f));
         be.explode_magnitude = std::max(0.0f, get_kv_float(ent.kv, "explodemagnitude", 0.0f));
+        be.spawn_object = static_cast<i32>(get_kv_float(ent.kv, "spawnobject", 0.0f));
         const int mat = std::clamp(static_cast<int>(get_kv_float(ent.kv, "material", 1.0f)), 0, 8);
         be.break_material = static_cast<u8>(mat);
         be.is_glass = (mat == 0 || mat == 7);

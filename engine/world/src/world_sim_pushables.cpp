@@ -172,13 +172,13 @@ void WorldSimulation::step_pushables(
     const f32 player_dy = player_origin_goldsrc.y - prev_player_origin_goldsrc.y;
     const Vec3 eye_g = physics::BspCollisionWorld::yup_to_goldsrc(player_eye_yup);
 
-    auto sweep_against_world_and_solids = [&](const BrushEntity& self, int axis, f32 delta, Vec3 cur_min, Vec3 cur_max) -> f32 {
+    auto sweep_against_world_and_solids = [&](const BrushEntity& self, int axis, f32 delta, Vec3 cur_min, Vec3 cur_max, i32 ignore_id = -1) -> f32 {
         f32 clamped = sweep_aabb_vs_bsp_axis(collision, self.id, axis, delta, cur_min, cur_max, kSkin);
         if (std::abs(clamped) < 1e-6f) {
             return 0.0f;
         }
         for (const auto& other : entities_) {
-            if (other.id == self.id || other.killed || other.broken || !other.solid) {
+            if (other.id == self.id || other.id == ignore_id || other.killed || other.broken || !other.solid) {
                 continue;
             }
             if (other.kind == BrushEntityKind::TriggerOnce ||
@@ -188,8 +188,10 @@ void WorldSimulation::step_pushables(
                 other.kind == BrushEntityKind::TriggerChangeLevel ||
                 other.kind == BrushEntityKind::TriggerPush ||
                 other.kind == BrushEntityKind::TriggerGravity ||
+                other.kind == BrushEntityKind::TriggerFriction ||
                 other.kind == BrushEntityKind::TrainControls ||
-                other.kind == BrushEntityKind::VehicleControls) {
+                other.kind == BrushEntityKind::VehicleControls ||
+                other.kind == BrushEntityKind::TankControls) {
                 continue;
             }
             Vec3 omin{}, omax{};
@@ -269,15 +271,78 @@ void WorldSimulation::step_pushables(
         Vec3 cur_min = emin;
         Vec3 cur_max = emax;
 
+        // 2b. Ride supporting moving platforms/trains/elevators and func_conveyor belts (F20, MOVETYPE_PUSHSTEP)
+        i32 support_mover_id = -1;
+        Vec3 support_delta{};
+        f32 support_top_z = -1e9f;
+        f32 carry_x = 0.0f;
+        f32 carry_y = 0.0f;
+        if (dt > 0.0f) {
+            for (const auto& other : entities_) {
+                if (other.id == ent.id || other.killed || other.broken) continue;
+                if (other.kind == BrushEntityKind::Conveyor) {
+                    Vec3 cmin{}, cmax{};
+                    entity_world_aabb(other, cmin, cmax);
+                    const bool horiz = (cur_min.x <= cmax.x && cur_max.x >= cmin.x &&
+                                        cur_min.y <= cmax.y && cur_max.y >= cmin.y);
+                    const bool on_belt = other.solid
+                        ? (horiz && cur_min.z >= cmax.z - 8.0f && cur_min.z <= cmax.z + 8.0f)
+                        : aabb_overlaps(cur_min, cur_max, cmin, cmax);
+                    if (on_belt) {
+                        carry_x += other.move_dir_goldsrc.x * other.speed * dt;
+                        carry_y += other.move_dir_goldsrc.y * other.speed * dt;
+                    }
+                    continue;
+                }
+                if (!other.solid) continue;
+                if (other.kind != BrushEntityKind::Platform &&
+                    other.kind != BrushEntityKind::Train &&
+                    other.kind != BrushEntityKind::TrackTrain &&
+                    other.kind != BrushEntityKind::TrackChange &&
+                    other.kind != BrushEntityKind::Door) {
+                    continue;
+                }
+                if (std::abs(other.frame_delta.x) < 1e-6f &&
+                    std::abs(other.frame_delta.y) < 1e-6f &&
+                    std::abs(other.frame_delta.z) < 1e-6f) {
+                    continue;
+                }
+                Vec3 mmin{}, mmax{};
+                entity_world_aabb(other, mmin, mmax);
+                const Vec3 prev_mmin = math::sub(mmin, other.frame_delta);
+                const Vec3 prev_mmax = math::sub(mmax, other.frame_delta);
+                if (cur_min.x <= prev_mmax.x && cur_max.x >= prev_mmin.x &&
+                    cur_min.y <= prev_mmax.y && cur_max.y >= prev_mmin.y) {
+                    const f32 z_tol = std::max(8.0f, std::abs(other.frame_delta.z) + 4.0f);
+                    if (cur_min.z >= prev_mmax.z - z_tol && cur_min.z <= prev_mmax.z + 8.0f &&
+                        mmax.z > support_top_z) {
+                        support_mover_id = other.id;
+                        support_delta = other.frame_delta;
+                        support_top_z = mmax.z;
+                    }
+                }
+            }
+        }
+
+        // Lift with rising supporting mover before horizontal sweep so the mover deck never clips into the crate
+        if (support_mover_id > 0 && support_delta.z > 0.0f) {
+            const f32 lift_z = sweep_against_world_and_solids(ent, 2, support_delta.z, cur_min, cur_max, support_mover_id);
+            cur_min.z += lift_z;
+            cur_max.z += lift_z;
+            ent.offset_g.z += lift_z;
+        }
+        want_x += support_delta.x + carry_x;
+        want_y += support_delta.y + carry_y;
+
         // 3. Swept X then Y displacement (prevents clipping into walls, other crates, or the player)
-        f32 move_x = sweep_against_world_and_solids(ent, 0, want_x, cur_min, cur_max);
+        f32 move_x = sweep_against_world_and_solids(ent, 0, want_x, cur_min, cur_max, support_mover_id);
         if (use_pulling) {
             move_x = sweep_aabb_vs_aabb_axis(0, move_x, cur_min, cur_max, p_min, p_max, kPlayerSep);
         }
         cur_min.x += move_x;
         cur_max.x += move_x;
 
-        f32 move_y = sweep_against_world_and_solids(ent, 1, want_y, cur_min, cur_max);
+        f32 move_y = sweep_against_world_and_solids(ent, 1, want_y, cur_min, cur_max, support_mover_id);
         if (use_pulling) {
             move_y = sweep_aabb_vs_aabb_axis(1, move_y, cur_min, cur_max, p_min, p_max, kPlayerSep);
         }
@@ -289,22 +354,27 @@ void WorldSimulation::step_pushables(
 
         // 4. Swept vertical gravity drop against static BSP floor and lower solid crates, or floating in water
         if (dt > 0.0f) {
-            const auto in_water = [&](f32 z) {
-                return collision != nullptr &&
-                       collision->is_in_water({(cur_min.x + cur_max.x) * 0.5f, (cur_min.y + cur_max.y) * 0.5f, z});
-            };
-            f32 want_z = -320.0f * dt;
-            if (in_water(cur_min.z + 1.0f)) {
-                constexpr f32 kCalm = 1.0f; // Within one unit of its waterline, a crate rests
-                const f32 waterline = cur_min.z + ent.float_depth;
-                const bool floats = ent.float_depth < cur_max.z - cur_min.z;
-                const bool too_deep = floats && in_water(waterline + kCalm);
-                const bool too_high = !floats || !in_water(waterline - kCalm);
-                want_z = too_deep ? 60.0f * dt : too_high ? -60.0f * dt : 0.0f;
-            }
-            const f32 move_z = sweep_against_world_and_solids(ent, 2, want_z, cur_min, cur_max);
-            if (std::abs(move_z) > 1e-4f) {
-                ent.offset_g.z += move_z;
+            const bool riding_up_or_flat = (support_mover_id > 0 && support_delta.z >= 0.0f && cur_min.z <= support_top_z + 1.5f);
+            if (!riding_up_or_flat) {
+                const auto in_water = [&](f32 z) {
+                    return collision != nullptr &&
+                           collision->is_in_water({(cur_min.x + cur_max.x) * 0.5f, (cur_min.y + cur_max.y) * 0.5f, z});
+                };
+                f32 want_z = (support_mover_id > 0 && support_delta.z < 0.0f)
+                    ? std::min(support_delta.z - 2.0f, -320.0f * dt)
+                    : (-320.0f * dt);
+                if (in_water(cur_min.z + 1.0f)) {
+                    constexpr f32 kCalm = 1.0f; // Within one unit of its waterline, a crate rests
+                    const f32 waterline = cur_min.z + ent.float_depth;
+                    const bool floats = ent.float_depth < cur_max.z - cur_min.z;
+                    const bool too_deep = floats && in_water(waterline + kCalm);
+                    const bool too_high = !floats || !in_water(waterline - kCalm);
+                    want_z = too_deep ? 60.0f * dt : too_high ? -60.0f * dt : 0.0f;
+                }
+                const f32 move_z = sweep_against_world_and_solids(ent, 2, want_z, cur_min, cur_max);
+                if (std::abs(move_z) > 1e-4f) {
+                    ent.offset_g.z += move_z;
+                }
             }
         }
 
