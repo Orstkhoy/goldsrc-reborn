@@ -69,6 +69,7 @@ private:
     u32 interactions_ = 0;
     u32 items_taken_ = 0;
     RideWatch ride_;
+    i32 jumped_off_ = 0; // the platform of the last jump
     bool riding_ = false;
     BrushWatch brushes_;
     std::vector<world::BrushProbe> probes_;

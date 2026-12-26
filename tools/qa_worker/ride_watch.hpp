@@ -70,11 +70,12 @@ public:
     [[nodiscard]] bool flying() const noexcept { return flying_ > 0u; }
     void land() noexcept { flying_ = 0u; }
 
-    // One tick after `jump()`. Only the first ticks count: a player keeps the speed that the platform had, and later they
-    // may have steered anywhere or met a wall.
-    void fly(Vec3 from, Vec3 to, Vec3 wish, f32 dt) noexcept {
+    // One tick after `jump()`, with how far the platform moved meanwhile. Only the first ticks count: a player keeps the
+    // speed that the platform had, and later they may have steered anywhere or met a wall.
+    void fly(Vec3 from, Vec3 to, Vec3 carry, Vec3 wish, f32 dt) noexcept {
         const Vec3 moved{to.x - from.x, to.y - from.y, 0.0f};
         if (!(dt > 0.0f) || length(moved) > kTeleportSpeed * dt) return land();
+        platform_speed_ = std::min(platform_speed_, ahead(carry) / dt); // it may have made a jolt during the jump
         steered_ += steering(wish, dt);
         back_ += (platform_speed_ - steered_) * dt - ahead(moved);
         time_ += dt;

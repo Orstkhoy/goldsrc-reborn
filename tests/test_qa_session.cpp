@@ -85,11 +85,11 @@ float ride(const RideWatch::Tick& tick, int ticks = 50) {
 
 // `own` is the player's speed before the jump, `moved` how far they get in each tick of the flight, and `wish` where they
 // steer.
-float jump(Vec3 own, Vec3 moved, Vec3 wish = {}, int ticks = 40) {
+float jump(Vec3 own, Vec3 moved, Vec3 wish = {}, int ticks = 40, Vec3 carry_at_jump = kCarry) {
     RideWatch watch;
     for (int i = 0; i < 50; ++i) watch.ride(ride_tick());
-    watch.jump(own, kCarry, wish, kTick);
-    for (int i = 0; i < ticks && watch.flying(); ++i) watch.fly({}, moved, wish, kTick);
+    watch.jump(own, carry_at_jump, wish, kTick);
+    for (int i = 0; i < ticks && watch.flying(); ++i) watch.fly({}, moved, kCarry, wish, kTick);
     const float back = watch.take_jump_loss();
     expect(watch.take_jump_loss() == 0.0f, "each jump is reported once");
     expect(watch.take_slide() < 0.1f, "a jump is not a slide");
@@ -136,6 +136,7 @@ void test_ride_watch() {
     expect(jump({}, {}, {}, 2) == 0.0f, "a landing before the end says nothing");
     expect(jump({}, {1.1f, 0.0f, 0.0f}, {-1.0f, 0.0f, 0.0f}) < 0.1f, "steering backwards in the air is fine");
     expect(jump({}, {1.1f, 0.0f, 0.0f}) > 80.0f, "without steering, the same is noticed");
+    expect(jump({}, kCarry, {}, 40, {6.0f, 0.0f, 0.0f}) < 0.1f, "a jolt of the platform in the tick of the jump is fine");
 
     // Must be noticed.
     expect(about_200(ride(ride_tick({4.0f, 0.0f, 0.0f}))), "being pushed to the front is measured in units per second");

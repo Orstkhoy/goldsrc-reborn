@@ -183,7 +183,7 @@ void QaSession::track_ride(const physics::MoveCommand& cmd, i32 platform, Vec3 f
         if (player.is_on_ground()) {
             ride_.land();
         } else {
-            ride_.fly(from, to, wish, dt);
+            ride_.fly(from, to, platform_carry(jumped_off_, from), wish, dt);
         }
     }
 
@@ -195,6 +195,7 @@ void QaSession::track_ride(const physics::MoveCommand& cmd, i32 platform, Vec3 f
     if (ahead < 1e-5f) return ride_.off();
     if (player.last_events().jumped) {
         // A long jump has its own speed in the direction of view, so it says nothing about the platform.
+        jumped_off_ = platform;
         if (player.last_events().long_jumped) return ride_.off();
         // Nothing may stop the player in the first moments, neither the map nor a wall of the platform.
         constexpr f32 kAhead = 5.0f; // ticks
