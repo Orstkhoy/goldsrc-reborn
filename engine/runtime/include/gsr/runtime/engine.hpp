@@ -238,6 +238,10 @@ public:
     void console_history_navigate(int delta);
 
     void step_player(const physics::MoveCommand& cmd, f32 dt);
+    // Field of view of the scope in degrees, 0 without zoom
+    [[nodiscard]] f32 active_zoom_fov() const noexcept;
+    // Factor for mouse and touch: zoomed in, the view turns slower (`zoom_sensitivity_ratio`, as in the original game)
+    [[nodiscard]] f32 look_scale() const;
     // One frame for the platform hosts, call it every frame. A single-player game stops while the menu is open or no
     // map is loaded. The network never stops, so that joining, server lists and hosting work from the menu too.
     void step_frame(const physics::MoveCommand& cmd, f32 dt, bool menu_open);

@@ -40,61 +40,52 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         if (d.classname == "weapon_awp") {
             d.penetration_power = 3u;
             d.penetration_distance = 96.0f;
-            d.crouch_spread_scale = 0.55f;
             d.kickback = {4.2f, 0.45f, 0.50f, 0.10f, 9.0f, 2.5f, 4u};
         } else if (d.classname == "weapon_ak47") {
             d.penetration_power = 2u;
             d.penetration_distance = 64.0f;
-            d.crouch_spread_scale = 0.62f;
             d.kickback = {0.95f, 0.35f, 0.275f, 0.045f, 4.75f, 2.75f, 7u};
         } else if (d.classname == "weapon_m4a1") {
             d.penetration_power = 2u;
             d.penetration_distance = 56.0f;
-            d.crouch_spread_scale = 0.60f;
             d.kickback = {0.65f, 0.30f, 0.225f, 0.035f, 3.75f, 2.25f, 7u};
         } else if (d.classname == "weapon_deagle") {
             d.penetration_power = 2u;
             d.penetration_distance = 64.0f;
-            d.crouch_spread_scale = 0.55f;
             d.kickback = {2.25f, 0.35f, 0.45f, 0.08f, 6.0f, 2.2f, 4u};
         } else if (d.classname == "weapon_g3sg1" || d.classname == "weapon_sg550" || d.classname == "weapon_scout") {
             d.penetration_power = 2u;
             d.penetration_distance = 64.0f;
-            d.crouch_spread_scale = 0.58f;
             d.kickback = {1.65f, 0.32f, 0.32f, 0.05f, 5.5f, 2.2f, 5u};
         } else if (d.classname == "weapon_aug" || d.classname == "weapon_sg552" ||
                    d.classname == "weapon_famas" || d.classname == "weapon_galil") {
             d.penetration_power = 2u;
             d.penetration_distance = 56.0f;
-            d.crouch_spread_scale = 0.62f;
             d.kickback = {0.72f, 0.30f, 0.24f, 0.038f, 4.1f, 2.4f, 7u};
         } else if (d.classname == "weapon_m249") {
             d.penetration_power = 2u;
             d.penetration_distance = 64.0f;
-            d.crouch_spread_scale = 0.58f;
             d.kickback = {0.90f, 0.38f, 0.28f, 0.055f, 5.2f, 3.1f, 6u};
         } else if (d.classname == "weapon_m3" || d.classname == "weapon_xm1014") {
             d.penetration_power = 0u;
             d.penetration_distance = 0.0f;
-            d.crouch_spread_scale = 0.85f;
             d.kickback = {2.8f, 0.40f, 0.35f, 0.06f, 6.5f, 2.4f, 4u};
         } else if (d.hud_slot == 1u) {
             // SMGs (MP5, P90, UMP-45, MAC-10, TMP)
             d.penetration_power = 1u;
             d.penetration_distance = 36.0f;
-            d.crouch_spread_scale = 0.68f;
             d.kickback = {0.42f, 0.22f, 0.16f, 0.028f, 3.1f, 1.85f, 8u};
         } else {
             // Sidearms (USP, Glock-18, P228, Five-SeveN, Dual Elites)
             d.penetration_power = 1u;
             d.penetration_distance = 32.0f;
-            d.crouch_spread_scale = 0.60f;
             d.kickback = {0.55f, 0.20f, 0.20f, 0.03f, 3.2f, 1.6f, 5u};
         }
     };
 
     auto add = [&](DynamicWeaponDef def) {
         populate_cs16_ballistics(def);
+        def.spread_rule = find_cs_spread_rule(def.classname);
         def.id = static_cast<u32>(catalog.size());
         catalog.push_back(std::move(def));
     };
@@ -161,9 +152,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.525f;
         d.fire_interval = 0.15f;
         d.reload_time = 2.2f;
-        d.base_spread = 0.014f;
-        d.move_spread = 0.032f;
-        d.air_spread = 0.095f;
         d.recoil_kick = 0.022f;
         d.range = 4096.0f;
         d.alt_mode = WeaponAltMode::BurstToggle;
@@ -193,9 +181,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.505f;
         d.fire_interval = 0.15f;
         d.reload_time = 2.7f;
-        d.base_spread = 0.011f;
-        d.move_spread = 0.032f;
-        d.air_spread = 0.10f;
         d.recoil_kick = 0.026f;
         d.range = 4096.0f;
         d.alt_mode = WeaponAltMode::SilencerToggle;
@@ -224,9 +209,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.7765f;
         d.fire_interval = 0.15f;
         d.reload_time = 2.7f;
-        d.base_spread = 0.012f;
-        d.move_spread = 0.035f;
-        d.air_spread = 0.10f;
         d.recoil_kick = 0.028f;
         d.range = 4096.0f;
         add(std::move(d));
@@ -254,9 +236,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.75f;
         d.fire_interval = 0.225f;
         d.reload_time = 2.2f;
-        d.base_spread = 0.008f;
-        d.move_spread = 0.048f;
-        d.air_spread = 0.14f;
         d.recoil_kick = 0.055f;
         d.range = 4096.0f;
         add(std::move(d));
@@ -284,9 +263,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.75f;
         d.fire_interval = 0.15f;
         d.reload_time = 3.1f;
-        d.base_spread = 0.011f;
-        d.move_spread = 0.030f;
-        d.air_spread = 0.095f;
         d.recoil_kick = 0.022f;
         d.range = 4096.0f;
         add(std::move(d));
@@ -314,9 +290,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.525f;
         d.fire_interval = 0.12f;
         d.reload_time = 4.6f;
-        d.base_spread = 0.016f;
-        d.move_spread = 0.040f;
-        d.air_spread = 0.11f;
         d.recoil_kick = 0.028f;
         d.range = 4096.0f;
         add(std::move(d));
@@ -351,9 +324,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.50f;
         d.fire_interval = 0.875f;
         d.reload_time = 2.8f;
-        d.base_spread = 0.0675f;
-        d.move_spread = 0.025f;
-        d.air_spread = 0.07f;
         d.recoil_kick = 0.085f;
         d.range = 2048.0f;
         add(std::move(d));
@@ -384,9 +354,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.50f;
         d.fire_interval = 0.25f;
         d.reload_time = 2.8f;
-        d.base_spread = 0.0725f;
-        d.move_spread = 0.025f;
-        d.air_spread = 0.07f;
         d.recoil_kick = 0.060f;
         d.range = 2048.0f;
         add(std::move(d));
@@ -415,9 +382,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.50f;
         d.fire_interval = 0.07f;
         d.reload_time = 2.1f;
-        d.base_spread = 0.018f;
-        d.move_spread = 0.030f;
-        d.air_spread = 0.085f;
         d.recoil_kick = 0.018f;
         d.range = 4096.0f;
         add(std::move(d));
@@ -445,9 +409,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.475f;
         d.fire_interval = 0.07f;
         d.reload_time = 3.15f;
-        d.base_spread = 0.022f;
-        d.move_spread = 0.032f;
-        d.air_spread = 0.09f;
         d.recoil_kick = 0.022f;
         d.range = 4096.0f;
         add(std::move(d));
@@ -475,9 +436,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.50f;
         d.fire_interval = 0.075f;
         d.reload_time = 2.6f;
-        d.base_spread = 0.015f;
-        d.move_spread = 0.028f;
-        d.air_spread = 0.08f;
         d.recoil_kick = 0.020f;
         d.range = 4096.0f;
         add(std::move(d));
@@ -505,9 +463,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.50f;
         d.fire_interval = 0.105f;
         d.reload_time = 3.5f;
-        d.base_spread = 0.016f;
-        d.move_spread = 0.032f;
-        d.air_spread = 0.09f;
         d.recoil_kick = 0.025f;
         d.range = 4096.0f;
         add(std::move(d));
@@ -535,9 +490,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.75f;
         d.fire_interval = 0.066f;
         d.reload_time = 3.4f;
-        d.base_spread = 0.018f;
-        d.move_spread = 0.030f;
-        d.air_spread = 0.085f;
         d.recoil_kick = 0.019f;
         d.range = 4096.0f;
         add(std::move(d));
@@ -565,9 +517,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.70f;
         d.fire_interval = 0.0825f;
         d.reload_time = 3.3f;
-        d.base_spread = 0.012f;
-        d.move_spread = 0.048f;
-        d.air_spread = 0.13f;
         d.recoil_kick = 0.029f;
         d.range = 4096.0f;
         d.alt_mode = WeaponAltMode::BurstToggle;
@@ -596,9 +545,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.775f;
         d.fire_interval = 0.0875f;
         d.reload_time = 2.45f;
-        d.base_spread = 0.013f;
-        d.move_spread = 0.050f;
-        d.air_spread = 0.13f;
         d.recoil_kick = 0.030f;
         d.range = 4096.0f;
         add(std::move(d));
@@ -626,9 +572,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.775f;
         d.fire_interval = 0.0955f;
         d.reload_time = 2.45f;
-        d.base_spread = 0.009f;
-        d.move_spread = 0.055f;
-        d.air_spread = 0.145f;
         d.recoil_kick = 0.036f;
         d.range = 4096.0f;
         add(std::move(d));
@@ -657,9 +600,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.70f;
         d.fire_interval = 0.0875f;
         d.reload_time = 3.05f;
-        d.base_spread = 0.0085f;
-        d.move_spread = 0.048f;
-        d.air_spread = 0.135f;
         d.recoil_kick = 0.030f;
         d.range = 4096.0f;
         d.alt_mode = WeaponAltMode::SilencerToggle;
@@ -688,9 +628,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.70f;
         d.fire_interval = 0.0825f;
         d.reload_time = 3.3f;
-        d.base_spread = 0.0085f;
-        d.move_spread = 0.050f;
-        d.air_spread = 0.135f;
         d.recoil_kick = 0.030f;
         d.range = 4096.0f;
         d.alt_mode = WeaponAltMode::SingleZoom;
@@ -721,9 +658,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.70f;
         d.fire_interval = 0.0825f;
         d.reload_time = 3.0f;
-        d.base_spread = 0.0085f;
-        d.move_spread = 0.050f;
-        d.air_spread = 0.135f;
         d.recoil_kick = 0.031f;
         d.range = 4096.0f;
         d.alt_mode = WeaponAltMode::SingleZoom;
@@ -754,9 +688,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.85f;
         d.fire_interval = 1.25f;
         d.reload_time = 2.0f;
-        d.base_spread = 0.002f;
-        d.move_spread = 0.045f;
-        d.air_spread = 0.05f;
         d.recoil_kick = 0.065f;
         d.range = 8192.0f;
         d.alt_mode = WeaponAltMode::DualZoom;
@@ -787,14 +718,11 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.975f;
         d.fire_interval = 1.45f;
         d.reload_time = 2.9f;
-        d.base_spread = 0.001f;
-        d.move_spread = 0.095f;
-        d.air_spread = 0.22f;
         d.recoil_kick = 0.095f;
         d.range = 8192.0f;
         d.alt_mode = WeaponAltMode::DualZoom;
         d.zoom_fov_1 = 40.0f;
-        d.zoom_fov_2 = 15.0f;
+        d.zoom_fov_2 = 10.0f;
         add(std::move(d));
     }
     {
@@ -820,9 +748,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.825f;
         d.fire_interval = 0.25f;
         d.reload_time = 3.5f;
-        d.base_spread = 0.003f;
-        d.move_spread = 0.075f;
-        d.air_spread = 0.18f;
         d.recoil_kick = 0.055f;
         d.range = 8192.0f;
         d.alt_mode = WeaponAltMode::DualZoom;
@@ -853,9 +778,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.825f;
         d.fire_interval = 0.25f;
         d.reload_time = 3.35f;
-        d.base_spread = 0.003f;
-        d.move_spread = 0.070f;
-        d.air_spread = 0.17f;
         d.recoil_kick = 0.050f;
         d.range = 8192.0f;
         d.alt_mode = WeaponAltMode::DualZoom;
@@ -886,9 +808,6 @@ std::vector<DynamicWeaponDef> build_cstrike_weapon_catalog() {
         d.armor_penetration = 0.80f;
         d.fire_interval = 0.10f;
         d.reload_time = 4.7f;
-        d.base_spread = 0.015f;
-        d.move_spread = 0.065f;
-        d.air_spread = 0.17f;
         d.recoil_kick = 0.038f;
         d.range = 4096.0f;
         add(std::move(d));

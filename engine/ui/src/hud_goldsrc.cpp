@@ -123,22 +123,32 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
                 draw_rect(right_x, by, screen_w_ - right_x, band_h, 0.0f, 0.0f, 0.0f, 1.0f);
             }
         }
-        // Hairline 1px black sniper crosswires
-        draw_rect(0.0f, snap_px(cy), screen_w_, 1.0f, 0.0f, 0.0f, 0.0f, 0.96f);
-        draw_rect(snap_px(cx), 0.0f, 1.0f, screen_h_, 0.0f, 0.0f, 0.0f, 0.96f);
-
         // Original reticle (#110): the `zoom` entry of `sprites/weapon_*.txt` is one complete mil-dot crosshair
-        // (`sniper_scope.spr`, or `ch_sniper.spr` at 320), so draw it once, centered, at HUD scale.
+        // (`sniper_scope.spr`, or `ch_sniper.spr` at 320), so draw it once at HUD scale. Its lines do not cross in the
+        // middle of the picture, so put the place where they cross on the middle of the screen, where bullets go (#145).
+        const f32 line_w = std::max(1.0f, snap_px(hs));
+        const f32 line_x = snap_px(cx - line_w * 0.5f);
+        const f32 line_y = snap_px(cy - line_w * 0.5f);
+        f32 left = line_x, right = line_x, top = line_y, bottom = line_y; // of the reticle
         const auto* reticle = find_weapon_aux_sprite(*this, state.weapon_sprite_name, "_zoom");
         if (reticle == nullptr) reticle = find_hud_sprite("sniper_scope");
         if (reticle != nullptr && reticle->width > 0 && reticle->height > 0) {
             const f32 rw = snap_px(static_cast<f32>(reticle->width) * hs);
             const f32 rh = snap_px(static_cast<f32>(reticle->height) * hs);
             const bool add = reticle->additive;
-            draw_textured_rect(HudTexSlot::HudSprites, snap_px(cx - rw * 0.5f), snap_px(cy - rh * 0.5f), rw, rh,
+            left = snap_px(line_x + line_w * 0.5f - reticle->center_x * hs);
+            top = snap_px(line_y + line_w * 0.5f - reticle->center_y * hs);
+            right = left + rw;
+            bottom = top + rh;
+            draw_textured_rect(HudTexSlot::HudSprites, left, top, rw, rh,
                                reticle->u0, reticle->v0, reticle->u1, reticle->v1,
                                add ? kAmbR : 1.0f, add ? kAmbG : 1.0f, add ? kAmbB : 1.0f, 1.0f, add);
         }
+        // Black crosswires from the reticle to the edges of the screen
+        draw_rect(0.0f, line_y, left, line_w, 0.0f, 0.0f, 0.0f, 1.0f);
+        draw_rect(right, line_y, screen_w_ - right, line_w, 0.0f, 0.0f, 0.0f, 1.0f);
+        draw_rect(line_x, 0.0f, line_w, top, 0.0f, 0.0f, 0.0f, 1.0f);
+        draw_rect(line_x, bottom, line_w, screen_h_ - bottom, 0.0f, 0.0f, 0.0f, 1.0f);
     } else if (state.show_crosshair && !hide_alive_hud) {
         if (!state.is_cstrike) {
             draw_hl1_crosshair(*this, state, hs, kAmbR, kAmbG, kAmbB);

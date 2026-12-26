@@ -254,6 +254,58 @@ void test_issue110_sniper_scope_reticle() {
     }
 }
 
+// The lines of the original scope picture cross in column 127 and row 129 of 256. They must meet in the middle of the screen.
+void test_issue145_scope_is_aligned() {
+    auto spr = make_synthetic_spr2(256u, 256u, 3u); // SPR_ALPHTEST: 255 is transparent
+    gsr::u8* pixels = spr.data() + (spr.size() - 256u * 256u);
+    for (std::size_t y = 0; y < 256u; ++y) {
+        for (std::size_t x = 0; x < 256u; ++x) {
+            const bool gap = x > 119u && x < 136u && y > 121u && y < 138u;
+            pixels[y * 256u + x] = ((x == 127u || y == 129u) && !gap) ? gsr::u8{0} : gsr::u8{255};
+        }
+    }
+    const auto defs = gsr::ui::parse_weapon_hud_sprite_defs("weapon_scout", "zoom 640 sniper_scope 0 0 256 256\n");
+    auto atlas = gsr::formats::build_hud_sprite_atlas(defs, [&](std::string_view) { return spr; });
+    CHECK(atlas.ok());
+    CHECK(atlas.value().entries.size() == 1u);
+    CHECK(atlas.value().entries[0].center_x == 127.5f && atlas.value().entries[0].center_y == 129.5f);
+    for (const auto& [w, h] : {std::pair{640.0f, 480.0f}, std::pair{1280.0f, 720.0f}, std::pair{1920.0f, 1080.0f}, std::pair{2560.0f, 1440.0f}}) {
+        gsr::ui::HudRenderer hud;
+        hud.set_hud_sprite_entries(atlas.value().entries);
+        gsr::ui::HudStatusState st{};
+        st.is_cstrike = true;
+        st.is_scoped = true;
+        st.weapon_sprite_name = "weapon_scout";
+        hud.begin_frame(w, h);
+        hud.draw_goldsrc_hud(st);
+        gsr::f32 left = 1e9f, top = 1e9f, right = -1e9f;
+        gsr::f32 wire_left = 1e9f, wire_right = -1e9f, wire_top = 1e9f, wire_bottom = -1e9f;
+        for (const auto& b : hud.batches()) {
+            for (gsr::u32 v = b.first_vertex; v + 5u < b.first_vertex + b.vertex_count; v += 6u) {
+                gsr::f32 x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+                for (gsr::u32 k = v; k < v + 6u; ++k) {
+                    x0 = std::min(x0, hud.vertices()[k].pos[0]); x1 = std::max(x1, hud.vertices()[k].pos[0]);
+                    y0 = std::min(y0, hud.vertices()[k].pos[1]); y1 = std::max(y1, hud.vertices()[k].pos[1]);
+                }
+                if (b.texture == gsr::ui::HudTexSlot::HudSprites) {
+                    left = x0; right = x1; top = y0;
+                } else if (x1 - x0 <= 4.0f && y1 - y0 > 20.0f && std::abs(x0 - w * 0.5f) < 20.0f) {
+                    wire_left = x0; wire_right = x1;
+                } else if (y0 > h * 0.5f - 20.0f && y1 < h * 0.5f + 20.0f && x0 == 0.0f && x1 > w * 0.05f && x1 <= left + 1.0f) {
+                    wire_top = y0; wire_bottom = y1;
+                }
+            }
+        }
+        const gsr::f32 scale = (right - left) / 256.0f;
+        const gsr::f32 cross_x = left + 127.5f * scale;
+        const gsr::f32 cross_y = top + 129.5f * scale;
+        CHECK(std::abs(cross_x - w * 0.5f) <= 1.0f && std::abs(cross_y - h * 0.5f) <= 1.0f);
+        CHECK(std::abs((wire_left + wire_right) * 0.5f - cross_x) <= 0.5f); // one line, not two next to each other
+        CHECK(std::abs((wire_top + wire_bottom) * 0.5f - cross_y) <= 0.5f);
+        CHECK(wire_right > wire_left && wire_bottom > wire_top);
+    }
+}
+
 void test_issue81_hl1_weapon_bucket_ui() {
     const auto hud_defs = gsr::formats::parse_hud_sprite_defs(
         "bucket1 640 640hud7 168 72 20 20\n"
@@ -694,6 +746,7 @@ void run_v01101_hud_vgui_tests() {
     test_issue79_video_tab_rhi_switcher();
     test_issue80_hl1_weapon_crosshairs();
     test_issue110_sniper_scope_reticle();
+    test_issue145_scope_is_aligned();
     test_issue81_hl1_weapon_bucket_ui();
     test_issue62_pre_hev_suit_hud_gate();
     test_v0111_authentic_hud_and_modern_settings();

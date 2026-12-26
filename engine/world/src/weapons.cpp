@@ -18,22 +18,22 @@ constexpr std::array<WeaponSpec, static_cast<std::size_t>(WeaponId::Count)> kWea
     {
         WeaponId::Handgun9mm, "weapon_9mmhandgun", "9MM HANDGUN", "models/v_9mmhandgun.mdl",
         "weapons/pl_gun3.wav", "weapons/cbar_hit1.wav", "weapons/reload1.wav",
-        false, false, 17, 150, 1, 14.0f, 0.24f, 1.35f, 0.012f, 4096.0f, 0.028f, 2u, 0u
+        false, false, 17, 150, 1, 14.0f, 0.24f, 1.35f, 0.01f, 4096.0f, 0.028f, 2u, 0u
     },
     {
         WeaponId::Magnum357, "weapon_357", ".357 MAGNUM", "models/v_357.mdl",
         "weapons/357_shot1.wav", "weapons/cbar_hit1.wav", "weapons/reload1.wav",
-        false, false, 6, 36, 1, 50.0f, 0.68f, 1.85f, 0.005f, 4096.0f, 0.068f, 2u, 1u
+        false, false, 6, 36, 1, 50.0f, 0.68f, 1.85f, 0.00873f, 4096.0f, 0.068f, 2u, 1u
     },
     {
         WeaponId::Shotgun, "weapon_shotgun", "SPAS-12 SHOTGUN", "models/v_shotgun.mdl",
         "weapons/sbarrel1.wav", "weapons/cbar_hit1.wav", "weapons/reload1.wav",
-        false, false, 8, 64, 6, 10.0f, 0.76f, 1.55f, 0.065f, 2048.0f, 0.075f, 3u, 1u
+        false, false, 8, 64, 6, 10.0f, 0.76f, 1.55f, 0.08716f, 2048.0f, 0.075f, 3u, 1u
     },
     {
         WeaponId::Mp5, "weapon_9mmar", "MP5 9MM AR", "models/v_9mmar.mdl",
         "weapons/hks1.wav", "weapons/cbar_hit1.wav", "weapons/reload1.wav",
-        false, true, 50, 200, 1, 12.0f, 0.095f, 1.45f, 0.032f, 4096.0f, 0.022f, 3u, 0u
+        false, true, 50, 200, 1, 12.0f, 0.095f, 1.45f, 0.02618f, 4096.0f, 0.022f, 3u, 0u
     },
     {
         WeaponId::HandGrenade, "weapon_handgrenade", "HAND GRENADE", "models/v_grenade.mdl",
@@ -987,7 +987,7 @@ bool WeaponArsenal::step(
         out_fire.is_alt_fire = true;
         out_fire.pellets = 1;
         out_fire.damage_per_pellet = spec.damage;
-        out_fire.spread = 0.065f;
+        out_fire.spread = 0.1f;
         out_fire.range = spec.range;
         out_fire.recoil_kick = 0.032f;
         out_fire.fire_sound = spec.fire_sound;
@@ -1010,7 +1010,7 @@ bool WeaponArsenal::step(
             out_fire.is_alt_fire = true;
             out_fire.pellets = shells * 6;
             out_fire.damage_per_pellet = spec.damage;
-            out_fire.spread = 0.095f;
+            out_fire.spread = 0.08716f;
             out_fire.range = spec.range;
             out_fire.recoil_kick = 0.12f;
             out_fire.fire_sound = (shells == 2) ? "weapons/dbarrel1.wav" : spec.fire_sound;

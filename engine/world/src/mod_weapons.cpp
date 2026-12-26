@@ -307,6 +307,7 @@ bool ModArsenal::select_by_index(u32 idx) {
     muzzle_flash_timer_ = 0.0f;
     recoil_kick_ = 0.0f;
     shots_fired_ = 0;
+    accuracy_.reset(catalog_[idx].spread_rule);
     grenade_pin_pulled_ = false;
     set_anim(ModAnimState::Draw);
     zoom_stage_ = 0u;
@@ -416,6 +417,10 @@ f32 ModArsenal::compute_spread(
     bool on_ground,
     bool crouching
 ) const noexcept {
+    if (def.spread_rule != nullptr) {
+        const CsStance stance{move_speed_ups, on_ground, crouching, slot.silenced || slot.burst_mode, zoom_stage_ > 0u};
+        return cs_spread(*def.spread_rule, stance, accuracy_.inaccuracy(*def.spread_rule));
+    }
     const f32 speed_factor = std::clamp(move_speed_ups / 250.0f, 0.0f, 1.25f);
     f32 spread = def.base_spread
                  + speed_factor * def.move_spread
@@ -432,6 +437,18 @@ f32 ModArsenal::compute_spread(
         spread *= 0.85f;
     }
     return std::max(0.0f, spread);
+}
+
+f32 ModArsenal::take_shot_spread(
+    const DynamicWeaponDef& def,
+    const ModWeaponSlotState& slot,
+    f32 move_speed_ups,
+    bool on_ground,
+    bool crouching
+) noexcept {
+    const f32 spread = compute_spread(def, slot, move_speed_ups, on_ground, crouching);
+    if (def.spread_rule != nullptr) accuracy_.shot(*def.spread_rule);
+    return spread;
 }
 
 void ModArsenal::drop_punch_angle(f32 dt) noexcept {
@@ -528,6 +545,7 @@ bool ModArsenal::step(
     prev_alt_fire_ = alt_fire_pressed;
 
     drop_punch_angle(dt);
+    accuracy_.step(fire_pressed || burst_remaining_ > 0, dt);
 
     if (active_index_ >= catalog_.size() || !slots_[active_index_].owned) {
         shots_fired_ = 0;
@@ -623,6 +641,7 @@ bool ModArsenal::step(
         burst_timer_ -= dt;
         if (burst_timer_ <= 0.0f) {
             if (uses_clip && slot.clip > 0) {
+                const f32 spread = take_shot_spread(def, slot, move_speed_ups, on_ground, crouching);
                 --slot.clip;
                 --burst_remaining_;
                 ++shots_fired_;
@@ -643,9 +662,9 @@ bool ModArsenal::step(
                 out_fire.pellets = def.pellets;
                 out_fire.damage = def.damage;
                 out_fire.armor_penetration = def.armor_penetration;
-                out_fire.spread = compute_spread(def, slot, move_speed_ups, on_ground, crouching) * 1.25f;
+                out_fire.spread = spread * (def.spread_rule != nullptr ? 1.0f : 1.25f);
                 out_fire.range = def.range;
-    out_fire.range_modifier = def.range_modifier;
+                out_fire.range_modifier = def.range_modifier;
                 out_fire.recoil_kick = def.recoil_kick * 1.15f;
                 out_fire.penetration_power = def.penetration_power;
                 out_fire.penetration_distance = def.penetration_distance;
@@ -702,6 +721,7 @@ bool ModArsenal::step(
         zoom_stage_ = 0u;
         burst_remaining_ = 0;
         shots_fired_ = 0;
+        accuracy_.reset(def.spread_rule);
         if (def.shell_reload) {
             shell_phase_ = 1u;
             reload_timer_ = def.shell_start_time;
@@ -793,6 +813,7 @@ bool ModArsenal::step(
             }
             case WeaponAltMode::DoubleShot: {
                 if (uses_clip && fire_cooldown_ <= 0.0f && slot.clip > 0) {
+                    const f32 spread = take_shot_spread(def, slot, move_speed_ups, on_ground, crouching);
                     const int shells = std::min(2, slot.clip);
                     slot.clip -= shells;
                     ++shots_fired_;
@@ -810,7 +831,7 @@ bool ModArsenal::step(
                     out_fire.pellets = def.pellets * shells;
                     out_fire.damage = def.damage;
                     out_fire.armor_penetration = def.armor_penetration;
-                    out_fire.spread = compute_spread(def, slot, move_speed_ups, on_ground, crouching) * 1.35f;
+                    out_fire.spread = spread * 1.35f;
                     out_fire.range = def.range;
                     out_fire.recoil_kick = def.recoil_kick * 1.5f;
                     out_fire.penetration_power = def.penetration_power;
@@ -864,6 +885,7 @@ bool ModArsenal::step(
         return false;
     }
 
+    const f32 spread = take_shot_spread(def, slot, move_speed_ups, on_ground, crouching);
     if (uses_clip) {
         --slot.clip;
         ++shots_fired_;
@@ -894,7 +916,7 @@ bool ModArsenal::step(
     out_fire.pellets = def.pellets;
     out_fire.damage = slot.silenced ? (def.damage * 0.92f) : def.damage;
     out_fire.armor_penetration = def.armor_penetration;
-    out_fire.spread = compute_spread(def, slot, move_speed_ups, on_ground, crouching);
+    out_fire.spread = spread;
     out_fire.range = def.range;
     out_fire.recoil_kick = effective_recoil;
     out_fire.penetration_power = def.melee ? 0u : def.penetration_power;

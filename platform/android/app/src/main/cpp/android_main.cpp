@@ -102,6 +102,7 @@ struct AndroidRuntime {
     gsr::f32 camera_yaw = 0.0f;
     gsr::f32 camera_pitch = 0.0f;
     gsr::f32 cached_sensitivity = 1.0f;
+    gsr::f32 cached_look_scale = 1.0f; // Slower while zoomed in
     bool cached_invert_y = false;
     gsr::f32 move_forward = 0.0f;
     gsr::f32 move_strafe = 0.0f;
@@ -646,6 +647,11 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                         frame.camera_pitch = rp;
                     }
                 }
+                {
+                    const gsr::f32 look_scale = g_app.engine->look_scale();
+                    std::scoped_lock lk(g_app.state_mutex);
+                    g_app.cached_look_scale = look_scale;
+                }
                 frame.use_free_camera = g_app.engine->has_loaded_world();
                 frame.camera_position = g_app.engine->player().eye_position_yup();
                 g_app.current_speed_ups.store(
@@ -747,7 +753,7 @@ Java_com_goldsrcreborn_app_MainActivity_nativeOnTouchDrag(JNIEnv*, jobject, jflo
         return;
     }
     std::scoped_lock lock(g_app.state_mutex);
-    const gsr::f32 sens = g_app.cached_sensitivity;
+    const gsr::f32 sens = g_app.cached_sensitivity * g_app.cached_look_scale;
     const gsr::f32 inv_y = g_app.cached_invert_y ? -1.0f : 1.0f;
     g_app.camera_yaw += dx * 0.005f * sens;
     g_app.camera_pitch = std::clamp(g_app.camera_pitch - dy * 0.005f * sens * inv_y, -1.50f, 1.50f);

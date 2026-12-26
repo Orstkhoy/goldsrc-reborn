@@ -492,6 +492,11 @@ struct FogParams {
     f32 end_dist = 4096.0f;
 };
 
+// The field of view that all renderers draw, 4:3 horizontal. Low enough for the second zoom of the AWP, 10 degrees (#145).
+[[nodiscard]] constexpr f32 drawn_fov_degrees(f32 fov_degrees) noexcept {
+    return fov_degrees < 5.0f ? 5.0f : (fov_degrees > 130.0f ? 130.0f : fov_degrees);
+}
+
 struct PipCameraDesc {
     bool enabled = false;
     u32 rect_x = 0u;
