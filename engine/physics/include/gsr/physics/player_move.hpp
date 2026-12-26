@@ -36,7 +36,7 @@ struct MoveParams {
     bool auto_bhop = false;
     f32 weapon_max_speed = 250.0f;
     f32 walk_speed_ratio = 0.52f;
-    f32 crouch_speed_ratio = 0.34f;
+    f32 crouch_speed_ratio = 0.333f;
     f32 sv_accelerate = 10.0f;
     f32 sv_airaccelerate = 10.0f;
     f32 sv_friction = 4.0f;
@@ -123,6 +123,7 @@ public:
         step_distance_ = 0.0f;
         last_events_ = {};
         ladder_detach_timer_ = 0.0f;
+        water_exit_timer_ = 0.0f;
         longjump_cooldown_ = 0.0f;
         stamina_timer_ = 0.0f;
         fuser2_ms_ = 0.0f;
@@ -194,6 +195,9 @@ private:
     void step_noclip(const MoveCommand& cmd, f32 dt) noexcept;
     void step_ladder_move(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept;
     void step_water_move(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept;
+    bool start_water_exit(const BspCollisionWorld& world, const MoveCommand& cmd) noexcept;
+    void step_water_exit(const BspCollisionWorld& world, f32 dt) noexcept;
+    [[nodiscard]] Vec3 ladder_normal(const BspCollisionWorld& world, f32 yaw) const noexcept;
     void step_duck(const BspCollisionWorld& world, const MoveCommand& cmd) noexcept;
     void check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept;
     [[nodiscard]] Vec3 take_base_velocity() noexcept;
@@ -234,6 +238,8 @@ private:
     f32 eye_height_ = 28.0f;
     f32 step_distance_ = 0.0f;
     f32 ladder_detach_timer_ = 0.0f;
+    f32 water_exit_timer_ = 0.0f; // above 0 while the player climbs out of the water
+    Vec3 water_exit_dir_{0.0f, 0.0f, 0.0f};
     bool has_longjump_ = false;
     f32 longjump_cooldown_ = 0.0f;
     f32 stamina_timer_ = 0.0f;

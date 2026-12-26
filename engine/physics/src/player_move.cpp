@@ -10,14 +10,23 @@ namespace gsr::physics {
 
 namespace {
 
-constexpr f32 kCrouchSpeed      = 130.0f;
+constexpr f32 kDuckShare        = 0.333f;  // A ducked player moves and swims at a third of the speed
 constexpr f32 kAirWishCap       = 30.0f;  // Classic Quake/GoldSrc 30 ups air-strafe cap!
 constexpr f32 kJumpVelocity     = 268.328f;
 constexpr f32 kOverbounce       = 1.0f;
 constexpr f32 kEyeStand         = 28.0f;
 constexpr f32 kEyeCrouch        = 12.0f;
 constexpr f32 kLadderMaxSpeed   = 200.0f;
-constexpr f32 kWaterMaxSpeed    = 220.0f;
+constexpr f32 kLadderPushOff    = 270.0f;
+// Water, measured in recordings of the original game with `goldsrc-gym compare`
+constexpr f32 kSwimShare        = 0.8f;    // of the running speed
+constexpr f32 kSinkSpeed        = 60.0f;   // wished, without a key
+constexpr f32 kSwimUpSpeed      = 100.0f;  // with the jump key
+constexpr f32 kWaterExitUp      = 225.0f;
+constexpr f32 kWaterExitForward = 50.0f;
+constexpr f32 kWaterExitTimeS   = 2.0f;
+constexpr f32 kLandingSpeed     = 200.0f;  // A slower fall is no landing. One stair reaches about 170
+constexpr f32 kGroundReach      = 2.0f;    // The ground is at most this far below the feet of a standing player
 constexpr f32 kFootstepStride   = 96.0f;
 constexpr f32 kLadderStride     = 52.0f;
 constexpr f32 kCsStaminaMaxS    = 0.65f;
@@ -37,6 +46,12 @@ Vec3 clip_velocity(Vec3 in, Vec3 normal) noexcept {
     if (std::abs(out.y) < 0.01f) out.y = 0.0f;
     if (std::abs(out.z) < 0.01f) out.z = 0.0f;
     return out;
+}
+
+// Where the player looks, in GoldSrc coordinates.
+Vec3 view_direction(const MoveCommand& cmd) noexcept {
+    const f32 flat = std::cos(cmd.pitch);
+    return {flat * std::sin(cmd.yaw), flat * std::cos(cmd.yaw), std::sin(cmd.pitch)};
 }
 
 } // namespace
@@ -63,6 +78,7 @@ void PlayerMove::spawn_at_yup(Vec3 eye_pos_yup, f32 /*yaw_rad*/) noexcept {
     stamina_timer_ = 0.0f;
     fuser2_ms_ = 0.0f;
     fall_velocity_ = 0.0f;
+    water_exit_timer_ = 0.0f;
     ride(0, {});
     gravity_scale_ = 1.0f;
     friction_scale_ = 1.0f;
@@ -211,7 +227,7 @@ void PlayerMove::categorize_position(const BspCollisionWorld& world) noexcept {
         on_ground_ = false;
         return;
     }
-    const Vec3 probe{origin_.x, origin_.y, origin_.z - 2.0f};
+    const Vec3 probe{origin_.x, origin_.y, origin_.z - kGroundReach};
     const TraceResult tr = world.trace_hull(origin_, probe, hull);
     on_ground_ = (tr.fraction < 1.0f && tr.plane_normal.z >= 0.7f);
 }
@@ -444,10 +460,9 @@ void PlayerMove::step_slide_move(const BspCollisionWorld& world, f32 dt) noexcep
         }
     }
 
-    // GoldSrc PM_WalkMove ramp adhesion (#20): snap down to walkable slope
+    // A player who walks down a ramp stays on it (#20). Stairs and edges are higher, there the player falls.
     if (on_ground_ && velocity_.z <= 180.0f) {
-        const f32 snap_dist = std::min(step_size, 18.0f) + 2.0f;
-        const Vec3 snap_dest{origin_.x, origin_.y, origin_.z - snap_dist};
+        const Vec3 snap_dest{origin_.x, origin_.y, origin_.z - kGroundReach};
         const TraceResult snap_tr = world.trace_hull(origin_, snap_dest, hull);
         if (!snap_tr.all_solid && !snap_tr.start_solid &&
             snap_tr.fraction < 1.0f && snap_tr.plane_normal.z >= 0.7f) {
@@ -457,39 +472,33 @@ void PlayerMove::step_slide_move(const BspCollisionWorld& world, f32 dt) noexcep
     }
 }
 
+Vec3 PlayerMove::ladder_normal(const BspCollisionWorld& world, f32 yaw) const noexcept {
+    Vec3 normal{};
+    if (world.find_ladder_normal(origin_, crouching_ ? 3u : 1u, normal) && math::dot(normal, normal) > 1e-6f) return normal;
+    return {-std::sin(yaw), -std::cos(yaw), 0.0f};
+}
+
 void PlayerMove::step_ladder_move(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept {
     fall_velocity_ = 0.0f;
-    const Vec3 fwd_g{std::sin(cmd.yaw), std::cos(cmd.yaw), 0.0f};
-    const Vec3 right_g{std::cos(cmd.yaw), -std::sin(cmd.yaw), 0.0f};
-
-    if (cmd.jump) {
-        const u32 hull = crouching_ ? 3u : 1u;
-        Vec3 push_dir{-fwd_g.x, -fwd_g.y, 0.0f};
-        Vec3 ladder_normal{};
-        if (world.find_ladder_normal(origin_, hull, ladder_normal) &&
-            math::dot(ladder_normal, ladder_normal) > 1e-6f) {
-            push_dir = ladder_normal;
+    // The player flies where they look. The part of it that goes into the ladder becomes a way up, and the part that
+    // goes away from the ladder a way down. So looking up and walking into the ladder is faster than either alone.
+    const Vec3 n = ladder_normal(world, cmd.yaw);
+    const Vec3 ahead = view_direction(cmd);
+    const Vec3 wish{
+        (ahead.x * cmd.forward + std::cos(cmd.yaw) * cmd.right) * kLadderMaxSpeed,
+        (ahead.y * cmd.forward - std::sin(cmd.yaw) * cmd.right) * kLadderMaxSpeed,
+        (ahead.z * cmd.forward + cmd.up * 0.7f) * kLadderMaxSpeed
+    };
+    const f32 away = math::dot(wish, n);
+    velocity_ = {wish.x - n.x * away, wish.y - n.y * away, wish.z - away};
+    if (away > 0.0f) {
+        // At the foot of the ladder, the player can walk away from it.
+        const Vec3 below{origin_.x, origin_.y, origin_.z - kGroundReach};
+        if (world.trace_hull(origin_, below, crouching_ ? 3u : 1u).fraction < 1.0f) {
+            velocity_.x += n.x * kLadderMaxSpeed;
+            velocity_.y += n.y * kLadderMaxSpeed;
         }
-        velocity_ = {
-            push_dir.x * 160.0f,
-            push_dir.y * 160.0f,
-            kJumpVelocity * 0.85f
-        };
-        on_ladder_ = false;
-        ladder_detach_timer_ = 0.25f;
-        last_events_.jumped = true;
-        fly_move(world, dt);
-        return;
     }
-
-    const f32 horiz_weight = std::exp(-(cmd.pitch * cmd.pitch) / (2.0f * 0.35f * 0.35f));
-    const f32 pitch_bias = std::sin(cmd.pitch) + 0.45f * horiz_weight;
-    const f32 climb_z = cmd.forward * kLadderMaxSpeed * std::clamp(pitch_bias * 1.4f, -1.0f, 1.0f) +
-                        cmd.up * (kLadderMaxSpeed * 0.7f);
-
-    velocity_.x = (fwd_g.x * cmd.forward * 0.45f + right_g.x * cmd.right) * kLadderMaxSpeed;
-    velocity_.y = (fwd_g.y * cmd.forward * 0.45f + right_g.y * cmd.right) * kLadderMaxSpeed;
-    velocity_.z = std::clamp(climb_z, -kLadderMaxSpeed, kLadderMaxSpeed);
 
     const Vec3 before = origin_;
     fly_move(world, dt);
@@ -504,67 +513,80 @@ void PlayerMove::step_ladder_move(const BspCollisionWorld& world, const MoveComm
     }
 }
 
+// A player who swims at the surface towards a wall climbs out, if there is room above its edge. No jump key is needed.
+bool PlayerMove::start_water_exit(const BspCollisionWorld& world, const MoveCommand& cmd) noexcept {
+    constexpr f32 kReach = 24.0f;
+    constexpr f32 kWallHeight = 8.0f; // above the middle of the player
+    const Vec3 ahead{std::sin(cmd.yaw), std::cos(cmd.yaw), 0.0f};
+    if (cmd.forward <= 0.0f || velocity_.z < -180.0f || velocity_.x * ahead.x + velocity_.y * ahead.y < 0.0f) return false;
+
+    const auto look = [&](f32 height) {
+        const Vec3 from{origin_.x, origin_.y, origin_.z + height};
+        return world.trace_hull(from, {from.x + ahead.x * kReach, from.y + ahead.y * kReach, from.z}, 0u);
+    };
+    const TraceResult wall = look(kWallHeight);
+    if (wall.fraction >= 1.0f || wall.start_solid || std::abs(wall.plane_normal.z) >= 0.1f) return false;
+    const TraceResult edge = look(crouching_ ? 18.0f : 36.0f);
+    if (edge.fraction < 1.0f || edge.start_solid) return false;
+
+    water_exit_dir_ = {-wall.plane_normal.x, -wall.plane_normal.y, 0.0f};
+    water_exit_timer_ = kWaterExitTimeS;
+    velocity_.z = kWaterExitUp;
+    last_events_.jumped = true;
+    return true;
+}
+
+void PlayerMove::step_water_exit(const BspCollisionWorld& world, f32 dt) noexcept {
+    fall_velocity_ = 0.0f;
+    // Out of the water, the player goes on as in any jump.
+    water_exit_timer_ = (water_level_ == 0) ? 0.0f : std::max(0.0f, water_exit_timer_ - dt);
+    velocity_.x = water_exit_dir_.x * kWaterExitForward;
+    velocity_.y = water_exit_dir_.y * kWaterExitForward;
+    fly_move(world, dt);
+}
+
 void PlayerMove::step_water_move(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept {
     fall_velocity_ = 0.0f;
-    const f32 cp = std::cos(cmd.pitch);
-    const Vec3 fwd_y{cp * std::sin(cmd.yaw), std::sin(cmd.pitch), -cp * std::cos(cmd.yaw)};
-    const Vec3 fwd_g = BspCollisionWorld::yup_to_goldsrc(fwd_y);
-    const Vec3 right_g{std::cos(cmd.yaw), -std::sin(cmd.yaw), 0.0f};
+    if (water_level_ == 2) (void)start_water_exit(world, cmd);
+    if (cmd.jump && water_exit_timer_ <= 0.0f) velocity_.z = kSwimUpSpeed;
 
-    Vec3 wish_vel{
-        (fwd_g.x * cmd.forward + right_g.x * cmd.right) * kWaterMaxSpeed,
-        (fwd_g.y * cmd.forward + right_g.y * cmd.right) * kWaterMaxSpeed,
-        fwd_g.z * cmd.forward * kWaterMaxSpeed
+    const Vec3 ahead = view_direction(cmd);
+    Vec3 wish{
+        ahead.x * cmd.forward + std::cos(cmd.yaw) * cmd.right,
+        ahead.y * cmd.forward - std::sin(cmd.yaw) * cmd.right,
+        ahead.z * cmd.forward
     };
+    const f32 keys = math::length(wish);
+    const f32 share = params_.max_speed * (crouching_ ? kDuckShare : 1.0f) / std::max(1.0f, keys);
+    wish = {wish.x * share, wish.y * share, wish.z * share};
+    if (keys < 0.05f) wish.z -= kSinkSpeed;
 
-    if (cmd.jump) {
-        wish_vel.z = kWaterMaxSpeed * 0.85f;
-    } else if (cmd.crouch) {
-        wish_vel.z = -kWaterMaxSpeed * 0.75f;
-    } else if (std::abs(cmd.forward) < 0.05f && std::abs(cmd.right) < 0.05f) {
-        wish_vel.z -= 45.0f;
+    const f32 speed = math::length(velocity_);
+    const f32 slower = speed * std::max(0.0f, 1.0f - effective_friction() * friction_scale_ * dt);
+    if (speed > 1e-4f) {
+        const f32 scale = slower / speed;
+        velocity_ = {velocity_.x * scale, velocity_.y * scale, velocity_.z * scale};
     }
-
-    const f32 speed = std::sqrt(velocity_.x * velocity_.x + velocity_.y * velocity_.y + velocity_.z * velocity_.z);
-    if (speed > 0.1f) {
-        const f32 drop = speed * 2.2f * dt;
-        const f32 scale = std::max(0.0f, speed - drop) / speed;
-        velocity_.x *= scale;
-        velocity_.y *= scale;
-        velocity_.z *= scale;
-    }
-
-    const f32 wish_speed = std::sqrt(wish_vel.x * wish_vel.x + wish_vel.y * wish_vel.y + wish_vel.z * wish_vel.z);
-    if (wish_speed > 1e-4f) {
-        const Vec3 wish_dir{wish_vel.x / wish_speed, wish_vel.y / wish_speed, wish_vel.z / wish_speed};
-        accelerate(wish_dir, std::min(wish_speed, kWaterMaxSpeed), 6.0f, dt);
-    }
-
-    // GoldSrc PM_CheckWaterJump: ledge mantle boost
-    if (cmd.jump) {
-        const Vec3 flat_fwd{std::sin(cmd.yaw), std::cos(cmd.yaw), 0.0f};
-        const u32 hull = crouching_ ? 3u : 1u;
-        const Vec3 wall_end{origin_.x + flat_fwd.x * 24.0f, origin_.y + flat_fwd.y * 24.0f, origin_.z};
-        const TraceResult wall_tr = world.trace_hull(origin_, wall_end, hull);
-        if (!wall_tr.all_solid && wall_tr.fraction < 1.0f && std::abs(wall_tr.plane_normal.z) < 0.3f) {
-            const Vec3 top_start{origin_.x, origin_.y, origin_.z + 24.0f};
-            const Vec3 top_end{origin_.x + flat_fwd.x * 32.0f, origin_.y + flat_fwd.y * 32.0f, origin_.z + 24.0f};
-            const TraceResult top_tr = world.trace_hull(top_start, top_end, 0u);
-            if (!top_tr.all_solid && !top_tr.start_solid && top_tr.fraction >= 0.99f && !world.is_in_water(top_start)) {
-                velocity_.x = flat_fwd.x * 160.0f;
-                velocity_.y = flat_fwd.y * 160.0f;
-                velocity_.z = std::max(velocity_.z, 260.0f);
-                last_events_.jumped = true;
-            }
-        }
+    const f32 wish_len = math::length(wish);
+    const f32 wish_speed = wish_len * kSwimShare;
+    if (wish_speed > slower) {
+        const f32 add = std::min(wish_speed - slower, effective_accelerate() * wish_speed * friction_scale_ * dt) / wish_len;
+        velocity_ = {velocity_.x + wish.x * add, velocity_.y + wish.y * add, velocity_.z + wish.z * add};
     }
 
     const Vec3 before = origin_;
-    if (velocity_.z > 0.0f) {
-        fly_move(world, dt);
+    velocity_ = math::add(velocity_, base_velocity_);
+    const u32 hull = crouching_ ? 3u : 1u;
+    const Vec3 dest{origin_.x + velocity_.x * dt, origin_.y + velocity_.y * dt, origin_.z + velocity_.z * dt};
+    // Swimming over a step or up a ramp works like walking: a free place that is not higher than a step is good enough.
+    const Vec3 above{dest.x, dest.y, dest.z + std::clamp(params_.sv_stepsize, 1.0f, 4096.0f) + 1.0f};
+    const TraceResult down = world.trace_hull(above, dest, hull);
+    if (!down.start_solid && !down.all_solid && world.trace_hull(origin_, {origin_.x, origin_.y, down.end_pos.z}, hull).fraction >= 1.0f) {
+        origin_ = down.end_pos;
     } else {
-        step_slide_move(world, dt);
+        fly_move(world, dt);
     }
+    velocity_ = math::sub(velocity_, base_velocity_);
 
     const f32 dxy = std::sqrt(
         (origin_.x - before.x) * (origin_.x - before.x) +
@@ -757,8 +779,23 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
         last_events_.exited_water = true;
     }
 
+    if (on_ladder_ && cmd.jump) {
+        // Pushes off and falls from here on, as from any edge.
+        const Vec3 n = ladder_normal(world, cmd.yaw);
+        velocity_ = {n.x * kLadderPushOff, n.y * kLadderPushOff, 0.0f};
+        on_ladder_ = false;
+        ladder_detach_timer_ = 0.25f;
+        last_events_.jumped = true;
+    }
     if (on_ladder_) {
+        water_exit_timer_ = 0.0f;
         step_ladder_move(world, cmd, dt);
+        categorize_position(world);
+        return;
+    }
+
+    if (water_exit_timer_ > 0.0f) {
+        step_water_exit(world, dt);
         categorize_position(world);
         return;
     }
@@ -783,7 +820,7 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
     const f32 wish_len = std::sqrt(wish_vel.x * wish_vel.x + wish_vel.y * wish_vel.y);
     f32 max_spd = params_.max_speed;
     bool silent_walk = false;
-    const bool duck_slow = crouching_ || in_duck_;
+    const bool duck_slow = crouching_; // full speed until the player is down
     if (params_.cs_movement) {
         f32 base_spd = std::min(params_.max_speed, std::max(60.0f, params_.weapon_max_speed));
         if (stamina_timer_ > 0.0f) {
@@ -804,7 +841,7 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
         }
     } else {
         if (duck_slow) {
-            max_spd = kCrouchSpeed;
+            max_spd = params_.max_speed * kDuckShare;
         } else if (cmd.sprint && params_.hl1_shift_mode == 1) {
             max_spd = params_.max_speed * std::clamp(params_.walk_speed_ratio, 0.20f, 1.0f);
             silent_walk = true;
@@ -887,7 +924,7 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
     categorize_position(world);
     // GoldSrc PM_CheckFalling: evaluate landing events & fall damage on air -> ground transition
     if (!was_on_ground && on_ground_) {
-        if (fall_velocity_ > 160.0f) {
+        if (fall_velocity_ > kLandingSpeed) {
             last_events_.landed = true;
             last_events_.land_speed = fall_velocity_;
             if (water_level_ == 0) {
