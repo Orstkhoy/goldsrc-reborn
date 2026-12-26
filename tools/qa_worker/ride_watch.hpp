@@ -51,14 +51,17 @@ public:
         slide_ = std::max(slide_, std::min(mean_speed(0u), mean_speed(kWindow / 2u)));
     }
 
-    // The player jumped off a platform that moved by `carry` in this tick. `velocity` is their own speed before the jump.
-    void jump(Vec3 velocity, Vec3 carry, f32 dt) noexcept {
+    // The player jumped off a platform that moved by `carry` in this tick. `velocity` is their own speed before the jump,
+    // and `wish` the direction they press, with a length of up to one.
+    void jump(Vec3 velocity, Vec3 carry, Vec3 wish, f32 dt) noexcept {
         off();
         const f32 len = length(carry);
         flying_ = 0u;
         if (!(dt > 0.0f) || len < kMinRideSpeed * dt) return;
         ahead_ = {carry.x / len, carry.y / len, 0.0f};
-        own_back_ = std::max(0.0f, -(velocity.x * ahead_.x + velocity.y * ahead_.y));
+        platform_speed_ = len / dt;
+        own_back_ = std::max(0.0f, -ahead(velocity));
+        steered_ = steering(wish, dt);
         back_ = 0.0f;
         time_ = 0.0f;
         flying_ = kFlight;
@@ -67,11 +70,13 @@ public:
     [[nodiscard]] bool flying() const noexcept { return flying_ > 0u; }
     void land() noexcept { flying_ = 0u; }
 
-    // One tick after `jump()`, with how far the platform moved meanwhile.
-    void fly(Vec3 from, Vec3 to, Vec3 carry, f32 dt) noexcept {
-        const Vec3 moved{to.x - from.x - carry.x, to.y - from.y - carry.y, 0.0f}; // as seen from the platform
+    // One tick after `jump()`. Only the first ticks count: a player keeps the speed that the platform had, and later they
+    // may have steered anywhere or met a wall.
+    void fly(Vec3 from, Vec3 to, Vec3 wish, f32 dt) noexcept {
+        const Vec3 moved{to.x - from.x, to.y - from.y, 0.0f};
         if (!(dt > 0.0f) || length(moved) > kTeleportSpeed * dt) return land();
-        back_ -= moved.x * ahead_.x + moved.y * ahead_.y;
+        steered_ += steering(wish, dt);
+        back_ += (platform_speed_ - steered_) * dt - ahead(moved);
         time_ += dt;
         if (--flying_ == 0u) jump_loss_ = std::max(jump_loss_, back_ / time_ - own_back_);
     }
@@ -84,8 +89,12 @@ public:
 
 private:
     static constexpr u32 kWindow = 24u; // about a quarter of a second at 100 ticks
-    static constexpr u32 kFlight = 20u;
+    static constexpr u32 kFlight = 3u;
+    static constexpr f32 kAirSteering = 3200.0f; // units per second, per second: `sv_airaccelerate` 10 at a speed of 320
 
+    [[nodiscard]] f32 ahead(Vec3 v) const noexcept { return v.x * ahead_.x + v.y * ahead_.y; }
+    // How much the pressed keys can slow the player down in one tick, as seen from the platform.
+    [[nodiscard]] f32 steering(Vec3 wish, f32 dt) const noexcept { return kAirSteering * dt * std::max(0.0f, -ahead(wish)); }
     [[nodiscard]] static f32 length(Vec3 v) noexcept { return std::sqrt(v.x * v.x + v.y * v.y); }
 
     // Mean speed over half a window, starting `skip` ticks after the oldest one.
@@ -107,8 +116,10 @@ private:
     u32 filled_ = 0u;
     f32 slide_ = 0.0f;
 
-    Vec3 ahead_{};
+    Vec3 ahead_{}; // the direction of the platform when the player jumped
+    f32 platform_speed_ = 0.0f;
     f32 own_back_ = 0.0f;
+    f32 steered_ = 0.0f;
     f32 back_ = 0.0f;
     f32 time_ = 0.0f;
     u32 flying_ = 0u;

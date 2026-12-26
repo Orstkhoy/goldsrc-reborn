@@ -83,12 +83,13 @@ float ride(const RideWatch::Tick& tick, int ticks = 50) {
     return slide;
 }
 
-// `own` is the player's speed before the jump, `moved` how far they get in each tick of the flight.
-float jump(Vec3 own, Vec3 moved, int ticks = 40) {
+// `own` is the player's speed before the jump, `moved` how far they get in each tick of the flight, and `wish` where they
+// steer.
+float jump(Vec3 own, Vec3 moved, Vec3 wish = {}, int ticks = 40) {
     RideWatch watch;
     for (int i = 0; i < 50; ++i) watch.ride(ride_tick());
-    watch.jump(own, kCarry, kTick);
-    for (int i = 0; i < ticks && watch.flying(); ++i) watch.fly({}, moved, kCarry, kTick);
+    watch.jump(own, kCarry, wish, kTick);
+    for (int i = 0; i < ticks && watch.flying(); ++i) watch.fly({}, moved, wish, kTick);
     const float back = watch.take_jump_loss();
     expect(watch.take_jump_loss() == 0.0f, "each jump is reported once");
     expect(watch.take_slide() < 0.1f, "a jump is not a slide");
@@ -132,13 +133,16 @@ void test_ride_watch() {
     expect(jump({50.0f, 0.0f, 0.0f}, {2.5f, 0.0f, 0.0f}) <= 0.0f, "a jump that keeps the speed of the platform is fine");
     expect(jump({-100.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}) < 0.1f, "a player may jump backwards on their own");
     expect(jump({300.0f, 0.0f, 0.0f}, kCarry) < 0.1f, "a jump against the front wall is fine");
-    expect(jump({}, {}, 19) == 0.0f, "a landing before the end says nothing");
+    expect(jump({}, {}, {}, 2) == 0.0f, "a landing before the end says nothing");
+    expect(jump({}, {1.1f, 0.0f, 0.0f}, {-1.0f, 0.0f, 0.0f}) < 0.1f, "steering backwards in the air is fine");
+    expect(jump({}, {1.1f, 0.0f, 0.0f}) > 80.0f, "without steering, the same is noticed");
 
     // Must be noticed.
     expect(about_200(ride(ride_tick({4.0f, 0.0f, 0.0f}))), "being pushed to the front is measured in units per second");
     expect(about_200(ride(ride_tick({}))), "being left behind is a slide too");
     expect(about_200(ride(ride_tick({2.0f, 3.0f, 0.0f}, {0.0f, 100.0f, 0.0f}))), "walking does not hide a slide");
     expect(about_200(jump({0.0f, 30.0f, 0.0f}, {0.0f, 0.3f, 0.0f})), "a jump that loses the speed of the platform");
+    expect(jump({}, {-0.6f, 0.0f, 0.0f}, {-1.0f, 0.0f, 0.0f}) > 100.0f, "steering does not hide the lost speed");
 }
 
 // A crate of 64 units east of the player, who touches it.
