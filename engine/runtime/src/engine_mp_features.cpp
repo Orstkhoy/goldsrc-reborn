@@ -108,7 +108,7 @@ void Engine::set_voice_push_to_talk(bool active) noexcept {
     }
 }
 
-void Engine::step_qol_v0114(f32 dt) {
+void Engine::step_voice_rcon_and_chat(f32 dt) {
     // 1. Drain native Desktop 16 kHz microphone PCM while +voicerecord is held
     if (voice_ptt_active_) {
         if (!console_.get_bool("voice_enable", true)) {

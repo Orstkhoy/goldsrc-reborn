@@ -48,14 +48,14 @@ int main(int argc, char** argv) {
     if (suite == "all" || suite == "multiplayer_ui") {
         run_multiplayer_ui_tests();
         run_net_hardening_tests();
-        run_v01101_hud_vgui_tests();
+        run_hud_vgui_tests();
         run_desktop_menu_tests();
         run_join_server_tests();
     }
     if (suite == "all" || suite == "ai_bots") {
         run_ai_bots_tests();
         run_track4_tests();
-        run_v0112_gameplay_ai_ui_tests();
+        run_gameplay_ai_ui_tests();
     }
     if (suite != "all" && suite != "core_formats" && suite != "world_physics" &&
         suite != "multiplayer_ui" && suite != "ai_bots") {

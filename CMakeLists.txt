@@ -633,7 +633,7 @@ add_library(gsr_runtime STATIC
     engine/runtime/src/engine_vgui_menus.cpp
     engine/runtime/src/engine_viewmodel.cpp
     engine/runtime/src/dialog_controller.cpp
-    engine/runtime/src/engine_qol_v0114.cpp
+    engine/runtime/src/engine_mp_features.cpp
 )
 target_include_directories(gsr_runtime PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/engine/runtime/include
@@ -759,7 +759,7 @@ if(GSR_BUILD_TESTS)
     add_executable(gsr_core_tests
         tests/test_main.cpp
         tests/test_core_formats.cpp
-        tests/test_core_formats_v010.cpp
+        tests/test_core_formats_contracts.cpp
         tests/test_fastdl.cpp
         tests/test_world_physics.cpp
         tests/test_world_physics_campaign.cpp
@@ -777,20 +777,20 @@ if(GSR_BUILD_TESTS)
         tests/test_weapon_anim.cpp
         tests/test_weapon_spread.cpp
         tests/test_multiplayer_ui.cpp
-        tests/test_multiplayer_ui_v09.cpp
+        tests/test_multiplayer_ui_regressions.cpp
         tests/test_net_hardening.cpp
         tests/test_join_server.cpp
         tests/test_ai_bots.cpp
         tests/test_ai_bots_tactical.cpp
         tests/test_ai_bots_physics.cpp
-        tests/test_cs_tactical_v0105.cpp
-        tests/test_v0104_batch3.cpp
-        tests/test_v0104_batch4.cpp
-        tests/test_v0104_batch5.cpp
+        tests/test_cs_tactical.cpp
+        tests/test_vehicles_and_gunplay.cpp
+        tests/test_renderer_lighting.cpp
+        tests/test_audio_and_console.cpp
         tests/test_rt_foundation.cpp
         tests/test_hl1_dm_track4.cpp
-        tests/test_v01101_hud_vgui.cpp
-        tests/test_v0112_gameplay_ai_ui.cpp
+        tests/test_hud_vgui.cpp
+        tests/test_gameplay_ai_ui.cpp
         tests/test_desktop_menu.cpp
     )
     target_link_libraries(gsr_core_tests PRIVATE gsr_runtime)

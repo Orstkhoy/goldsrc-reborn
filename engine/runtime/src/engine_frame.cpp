@@ -107,7 +107,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     }
     tick_kill_feed(dt);
     net_clock_s_ += static_cast<f64>(std::clamp(dt, 0.001f, 0.05f));
-    step_qol_v0114(dt);
+    step_voice_rcon_and_chat(dt);
     poll_server_lists();
     if (net_server_.is_running()) {
         net_server_.set_bot_count(static_cast<u8>(std::clamp<std::size_t>(cs_match_.bots().size(), 0u, 31u)));

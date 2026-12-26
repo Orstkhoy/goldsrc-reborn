@@ -514,7 +514,7 @@ void test_v0104_switchable_64_lightstyles_env_fog_and_engine_fx() {
 
 } // namespace
 
-void run_v0104_batch4_renderer_lighting_tests() {
+void run_renderer_lighting_tests() {
     test_v0104_rhi_fx_uniforms_renderfx_and_decal_atlas();
     test_v0104_sprite_orientations_and_studio_chrome_uvs();
     test_v0104_switchable_64_lightstyles_env_fog_and_engine_fx();

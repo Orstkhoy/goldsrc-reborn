@@ -742,7 +742,7 @@ void test_v0114_pr4_voice_spectator_rtv_sprays_and_qol() {
 
 } // namespace
 
-void run_v01101_hud_vgui_tests() {
+void run_hud_vgui_tests() {
     test_issue79_video_tab_rhi_switcher();
     test_issue80_hl1_weapon_crosshairs();
     test_issue110_sniper_scope_reticle();

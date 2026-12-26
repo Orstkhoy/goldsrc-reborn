@@ -484,7 +484,7 @@ private:
     };
 
     void register_default_cvars_and_commands();
-    void register_batch5_cvars_and_commands();
+    void register_music_and_menu_commands();
     void register_bot_debug_cvars_and_commands();
     void register_cs_gameplay_commands();
     void configure_bot_pip_camera(rhi::FrameInput& effective, u32 disp_w, u32 disp_h) noexcept;
@@ -806,7 +806,7 @@ private:
     };
     [[nodiscard]] std::vector<SpectatorTargetView> collect_spectator_targets() const;
     bool update_spectator_camera(const physics::MoveCommand& cmd, bool is_cs_mode, f32 dt);
-    void step_qol_v0114(f32 dt);
+    void step_voice_rcon_and_chat(f32 dt);
     void import_legacy_goldsrc_cfg_if_needed();
     void drain_net_client_events();
     void update_buy_preview_texture(std::string_view weapon_classname);

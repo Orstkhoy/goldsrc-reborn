@@ -436,7 +436,7 @@ void Engine::cycle_spectator_cam_mode() noexcept {
     rt_has_prev_camera_ = false;
 }
 
-// cycle_spectator_target moved to engine_qol_v0114.cpp (supports both remote humans & bots)
+// cycle_spectator_target moved to engine_mp_features.cpp (supports both remote humans & bots)
 
 
 bool Engine::steam_autodetect_enabled() noexcept {

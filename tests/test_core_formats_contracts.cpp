@@ -960,7 +960,7 @@ void test_v0104_formats_contracts() {
     }
 }
 
-void run_core_formats_v010_tests() {
+void run_core_formats_contract_tests() {
     test_v0103_mdl10_layered_blends_and_p_model_merge();
     test_v0104_core_spine_and_input();
     test_v0104_formats_contracts();

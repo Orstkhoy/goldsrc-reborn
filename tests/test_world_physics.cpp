@@ -1216,7 +1216,7 @@ void test_pre_world_hd_pack_and_map_stem() {
 
 } // namespace
 void run_world_physics_campaign_tests();
-void run_v0104_batch3_physics_vehicles_tests();
+void run_physics_vehicle_tests();
 void run_world_physics_tests() {
     test_bundled_testchamber_and_physics();
     test_trains_and_player_carry();
@@ -1234,5 +1234,5 @@ void run_world_physics_tests() {
     test_v088_pre090_gate();
     test_pre_world_hd_pack_and_map_stem();
     run_world_physics_campaign_tests();
-    run_v0104_batch3_physics_vehicles_tests();
+    run_physics_vehicle_tests();
 }

@@ -1232,7 +1232,7 @@ void test_v0105_batch2_ballistics_stealth_brain() {
     }
 }
 void run_ai_bots_physics_tests();
-void run_cs_tactical_v0105_tests();
+void run_cs_tactical_tests();
 
 void run_ai_bots_tactical_tests() {
     test_v01022_multiplayer_bot_hotfix();
@@ -1244,5 +1244,5 @@ void run_ai_bots_tactical_tests() {
     test_v0105_batch1_pip_puppeteer_hitboxes();
     test_v0105_batch2_ballistics_stealth_brain();
     run_ai_bots_physics_tests();
-    run_cs_tactical_v0105_tests();
+    run_cs_tactical_tests();
 }
