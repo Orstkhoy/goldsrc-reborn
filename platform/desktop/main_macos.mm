@@ -996,8 +996,9 @@ int run_macos_windowed(
                                           engine.has_loaded_world();
                 set_cursor_capture(want_capture);
 
-                if (!menu.open && engine.has_loaded_world()) {
-                    engine.step_player(cmd, dt);
+                const bool playing = !menu.open && engine.has_loaded_world();
+                engine.step_frame(cmd, dt, menu.open);
+                if (playing) {
                     gsr::f32 bdy = 0.0f, bdp = 0.0f;
                     if (engine.take_bound_view_angle_delta(bdy, bdp)) {
                         cam.yaw += bdy;

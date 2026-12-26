@@ -121,4 +121,5 @@ void run_track4_tests();
 void run_v01101_hud_vgui_tests();
 void run_desktop_menu_tests();
 void run_weapon_spread_tests();
+void run_join_server_tests();
 void run_v0112_gameplay_ai_ui_tests();

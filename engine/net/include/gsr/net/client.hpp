@@ -219,6 +219,7 @@ private:
     std::string server_map_;
     std::string server_hostname_;
     std::string reject_reason_;
+    f64 connect_start_time_ = 0.0;
 
     u32 server_map_crc32_ = 0;
     u32 server_map_size_ = 0;

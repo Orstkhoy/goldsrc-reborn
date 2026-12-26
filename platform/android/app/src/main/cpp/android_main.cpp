@@ -636,8 +636,8 @@ Java_com_goldsrcreborn_app_MainActivity_nativeStart(
                     g_app.engine->console().set_cvar("r_fullbright", fullbright_val ? "1" : "0");
                 }
 
+                g_app.engine->step_frame(cmd, dt, false);
                 if (g_app.engine->has_loaded_world()) {
-                    g_app.engine->step_player(cmd, dt);
                     gsr::f32 ry = 0.0f, rp = 0.0f;
                     if (g_app.engine->take_restored_view_angles(ry, rp)) {
                         std::scoped_lock lk(g_app.state_mutex);

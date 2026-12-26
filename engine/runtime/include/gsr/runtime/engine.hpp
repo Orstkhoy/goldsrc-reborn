@@ -242,6 +242,9 @@ public:
     [[nodiscard]] f32 active_zoom_fov() const noexcept;
     // Factor for mouse and touch: zoomed in, the view turns slower (`zoom_sensitivity_ratio`, as in the original game)
     [[nodiscard]] f32 look_scale() const;
+    // One frame for the platform hosts, call it every frame. A single-player game stops while the menu is open or no
+    // map is loaded. The network never stops, so that joining, server lists and hosting work from the menu too.
+    void step_frame(const physics::MoveCommand& cmd, f32 dt, bool menu_open);
     // The last command with the bound keys in it
     [[nodiscard]] const physics::MoveCommand& last_player_command() const noexcept { return last_player_command_; }
     void set_noclip(bool enabled) noexcept { player_.set_noclip(enabled); }
@@ -278,6 +281,10 @@ public:
     void begin_server_map_download(const std::string& server_map);
     void begin_inband_map_download(const std::string& clean_name);
     void step_server_map_download();
+    void follow_server_map();
+    void step_network_only(f32 dt);
+    void poll_server_lists();
+    void note_connection_end();
     [[nodiscard]] world::WeaponId active_net_weapon_id() const noexcept;
     [[nodiscard]] u8 active_net_weapon_code() const noexcept;
     [[nodiscard]] std::span<const u8> loaded_map_bsp_bytes() const noexcept { return loaded_map_bsp_bytes_; }
@@ -365,6 +372,12 @@ public:
     [[nodiscard]] bool is_scoreboard_visible() const noexcept { return scoreboard_open_; }
     [[nodiscard]] bool is_multiplayer_connected() const noexcept { return net_client_.is_connected(); }
     [[nodiscard]] bool is_hosting_server() const noexcept { return net_server_.is_running(); }
+    // Hosting, connected or still connecting
+    [[nodiscard]] bool is_multiplayer_active() const noexcept {
+        return net_server_.is_running() || net_client_.state() != net::ClientConnState::Disconnected || async_dns_ != nullptr;
+    }
+    // Why the connection to a server failed or ended, once. The hosts show it in the menu.
+    [[nodiscard]] std::optional<std::string> take_connection_notice();
     [[nodiscard]] std::string multiplayer_status_summary() const;
     [[nodiscard]] std::vector<net::ServerBrowserEntry> lan_servers() const { return lan_scanner_.results(); }
     [[nodiscard]] std::vector<net::ServerBrowserEntry> master_servers() const { return master_client_.results(); }
@@ -655,6 +668,10 @@ private:
     u32 spread_rng_ = 0x5A17C319u;
     std::string pending_changelevel_;
     std::string last_auto_loaded_server_map_;
+    std::string connection_notice_;
+    net::NetAddress room_code_address_{}; // inside `active_invite_code_`
+    bool had_connection_ = false;
+    std::size_t listed_servers_ = 0;
     std::unique_ptr<net::FastDlTask> fastdl_task_;
 
     // 3D First-Person Viewmodel State (MDL v10 or clean-room procedural fallback)
