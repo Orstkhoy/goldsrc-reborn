@@ -434,6 +434,9 @@ add_library(gsr_world STATIC
     engine/world/src/hl1_dm_bot_weapons.cpp
     engine/world/src/cs_match_objectives.cpp
     engine/world/src/cs_match_bots.cpp
+    engine/world/src/cs_match_bot_senses.cpp
+    engine/world/src/cs_match_bot_engage.cpp
+    engine/world/src/cs_match_bot_decisions.cpp
     engine/world/src/cs_match_bot_ballistics.cpp
     engine/world/src/cs_match_bot_combat.cpp
     engine/world/src/cs_match_tactical.cpp
