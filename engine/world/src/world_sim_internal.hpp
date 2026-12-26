@@ -111,6 +111,11 @@ inline std::string strip_leading_bang(std::string s) {
     return s;
 }
 
+// The solid box of a character, and its id in the list of solid boxes.
+inline i32 npc_solid_id(const NpcEntity& npc) noexcept { return -10000 - npc.id; }
+inline f32 npc_solid_radius(const NpcEntity& npc) noexcept { return std::max(12.0f, npc.radius); }
+inline f32 npc_solid_height(const NpcEntity& npc) noexcept { return std::max(24.0f, npc.height); }
+
 inline Vec3 rot_axis_from_spawnflags(int flags) noexcept {
     if ((flags & 64) != 0) return {1.0f, 0.0f, 0.0f};
     if ((flags & 128) != 0) return {0.0f, 1.0f, 0.0f};

@@ -878,6 +878,7 @@ private:
     void drop_crate_item(const BrushEntity& crate);
     void step_movers(f32 dt);
     void trigger_nearby_sequences(Vec3 player_origin_goldsrc);
+    [[nodiscard]] static bool npc_runs_into_player(const NpcEntity& npc, Vec3 origin, const StepFrame& frame);
     void move_npc_clamped(NpcEntity& npc, f32 step_x, f32 step_y, const StepFrame& frame) const;
     void step_npc_script_move(NpcEntity& npc, const StepFrame& frame);
     void step_npcs(const StepFrame& frame);
