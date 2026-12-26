@@ -565,21 +565,23 @@ void test_v0104_cs_gunplay_wallbang_backstab_nvg_and_round_reset() {
         gsr::world::ModArsenal ars;
         ars.configure(gsr::world::ModProfile::CounterStrike, gsr::world::build_cstrike_weapon_catalog());
         ars.reset_loadout(1u);
-        expect(ars.give_weapon("weapon_ak47", true), "v0.10.4: give weapon_ak47");
-        expect(ars.active_def() != nullptr && ars.active_def()->penetration_power == 2u,
-               "v0.10.4: AK-47 carries authentic CS 1.6 penetration_power=2");
-
         std::string aux;
         gsr::world::ModFireEvent ev_stand{}, ev_crouch{};
-        // Let draw cooldown elapse
-        for (int i = 0; i < 20; ++i) (void)ars.step(false, false, false, 0.0f, true, 0.05f, ev_stand, aux, false);
-
-        // Measure first-shot crouch spread vs standing spread on identical fresh state
-        gsr::world::ModArsenal ars_crouch = ars;
-        expect(ars.step(true, false, false, 0.0f, true, 0.016f, ev_stand, aux, false), "v0.10.4: AK-47 fires standing");
-        expect(ars_crouch.step(true, false, false, 0.0f, true, 0.016f, ev_crouch, aux, true), "v0.10.4: AK-47 fires crouched");
-        expect(ev_crouch.spread < ev_stand.spread * 0.85f,
-               "v0.10.4: crouching tightens CS 1.6 weapon spread");
+        const auto first_shots = [&](std::string_view gun) {
+            expect(ars.give_weapon(gun, true), "v0.10.4: give weapon");
+            // Let draw cooldown elapse
+            for (int i = 0; i < 20; ++i) (void)ars.step(false, false, false, 0.0f, true, 0.05f, ev_stand, aux, false);
+            // Measure first-shot crouch spread vs standing spread on identical fresh state
+            gsr::world::ModArsenal ars_crouch = ars;
+            expect(ars.step(true, false, false, 0.0f, true, 0.016f, ev_stand, aux, false), "v0.10.4: fires standing");
+            expect(ars_crouch.step(true, false, false, 0.0f, true, 0.016f, ev_crouch, aux, true), "v0.10.4: fires crouched");
+        };
+        first_shots("weapon_usp");
+        expect(ev_crouch.spread < ev_stand.spread * 0.85f, "v0.10.4: crouching tightens CS 1.6 pistol spread");
+        first_shots("weapon_ak47");
+        expect(ev_crouch.spread == ev_stand.spread, "#145: rifles are as accurate standing as ducked, like in the original");
+        expect(ars.active_def() != nullptr && ars.active_def()->penetration_power == 2u,
+               "v0.10.4: AK-47 carries authentic CS 1.6 penetration_power=2");
 
         // Fire 6 sustained rounds on AK-47 -> accumulate vertical + lateral 2D KickBack punchangle
         for (int i = 0; i < 60; ++i) {

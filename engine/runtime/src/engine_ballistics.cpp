@@ -521,11 +521,6 @@ void Engine::execute_player_weapon_and_turret_fire(
     bool hit_anything = false;
     bool hit_flesh = false;
     bool hit_backstab = false;
-    auto next_spread = [&]() -> f32 {
-        spread_rng_ = spread_rng_ * 1664525u + 1013904223u;
-        return (static_cast<f32>((spread_rng_ >> 8) & 0xFFFFu) / 32767.5f) - 1.0f;
-    };
-
     const Vec3 look_g = physics::BspCollisionWorld::yup_to_goldsrc(look_dir_yup);
     if (fire_ev.self_zap) {
         apply_damage(50.0f, false);
@@ -612,8 +607,9 @@ void Engine::execute_player_weapon_and_turret_fire(
         pr.pos_g = {eye_g.x + look_g.x * 20.0f, eye_g.y + look_g.y * 20.0f, eye_g.z + look_g.z * 20.0f};
         Vec3 launch_dir_g = look_g;
         if (fire_ev.spread > 0.0f) {
-            const f32 sx = next_spread() * fire_ev.spread;
-            const f32 sy = next_spread() * fire_ev.spread;
+            const Vec2 offset = world::next_bullet_offset(spread_rng_);
+            const f32 sx = offset.x * fire_ev.spread;
+            const f32 sy = offset.y * fire_ev.spread;
             const Vec3 j_y = math::normalize({
                 punched_look_yup.x + right_yup.x * sx + up_yup.x * sy,
                 punched_look_yup.y + right_yup.y * sx + up_yup.y * sy,
@@ -674,8 +670,9 @@ void Engine::execute_player_weapon_and_turret_fire(
         };
 
         for (int p = 0; p < fire_ev.pellets; ++p) {
-            const f32 sx = (fire_ev.pellets > 1 || fire_ev.spread > 0.0f) ? (next_spread() * fire_ev.spread) : 0.0f;
-            const f32 sy = (fire_ev.pellets > 1 || fire_ev.spread > 0.0f) ? (next_spread() * fire_ev.spread) : 0.0f;
+            const Vec2 offset = world::next_bullet_offset(spread_rng_);
+            const f32 sx = offset.x * fire_ev.spread;
+            const f32 sy = offset.y * fire_ev.spread;
             Vec3 dir_y{
                 punched_look_yup.x + right_yup.x * sx + up_yup.x * sy,
                 punched_look_yup.y + right_yup.y * sx + up_yup.y * sy,

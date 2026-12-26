@@ -403,7 +403,7 @@ void test_v0814_universal_mod_and_cs_weapons() {
         expect(arsenal.money() == 600, "Cash deducted to $600 after AK-47 buy");
         expect(arsenal.active_def()->classname == "weapon_ak47", "Purchased AK-47 auto-equipped");
 
-        // Verify AWP dual zoom (90 -> 40 -> 15 -> 90)
+        // Verify AWP dual zoom (90 -> 40 -> 10 -> 90)
         expect(arsenal.give_weapon("weapon_awp", true), "Equip AWP");
         gsr::world::ModFireEvent fev{};
         std::string aux;
@@ -412,7 +412,7 @@ void test_v0814_universal_mod_and_cs_weapons() {
         expect(arsenal.zoom_fov() > 35.0f && arsenal.zoom_fov() < 45.0f, "AWP stage 1 zoom (~40 FOV)");
         for (int i = 0; i < 20; ++i) { (void)arsenal.step(false, false, false, 0.0f, true, 0.02f, fev, aux); }
         (void)arsenal.step(false, false, true, 0.0f, true, 0.02f, fev, aux);
-        expect(arsenal.zoom_fov() > 10.0f && arsenal.zoom_fov() < 20.0f, "AWP stage 2 zoom (~15 FOV)");
+        expect(arsenal.zoom_fov() == 10.0f, "AWP stage 2 zoom (10 FOV)");
 
         // Verify USP silencer toggle
         expect(arsenal.give_weapon("weapon_usp", true), "Equip USP");

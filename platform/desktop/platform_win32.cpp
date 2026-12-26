@@ -1163,7 +1163,7 @@ int run_win32_windowed(
                 state.raw_dx = 0;
                 state.raw_dy = 0;
                 if (dx != 0 || dy != 0) {
-                    const gsr::f32 sens = engine.console().get_float("sensitivity", 3.0f);
+                    const gsr::f32 sens = engine.console().get_float("sensitivity", 3.0f) * engine.look_scale();
                     const gsr::f32 inv_y = engine.console().get_bool("m_invert_y", false) ? -1.0f : 1.0f;
                     const gsr::f32 scale = 0.00075f * sens;
                     state.cam.yaw += static_cast<gsr::f32>(dx) * scale;
@@ -1186,7 +1186,7 @@ int run_win32_windowed(
                     const int dx = cur.x - cx;
                     const int dy = cur.y - cy;
                     if (dx != 0 || dy != 0) {
-                        const gsr::f32 sens = engine.console().get_float("sensitivity", 3.0f);
+                        const gsr::f32 sens = engine.console().get_float("sensitivity", 3.0f) * engine.look_scale();
                         const gsr::f32 inv_y = engine.console().get_bool("m_invert_y", false) ? -1.0f : 1.0f;
                         const gsr::f32 scale = 0.00075f * sens;
                         state.cam.yaw += static_cast<gsr::f32>(dx) * scale;

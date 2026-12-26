@@ -450,9 +450,10 @@ void Engine::import_legacy_goldsrc_cfg_if_needed() {
                 }
                 continue;
             }
-            static constexpr std::array<std::pair<std::string_view, std::string_view>, 14> kSafeCvars = {{
+            static constexpr std::array<std::pair<std::string_view, std::string_view>, 15> kSafeCvars = {{
                 {"name", "name"},
                 {"sensitivity", "sensitivity"},
+                {"zoom_sensitivity_ratio", "zoom_sensitivity_ratio"},
                 {"m_invert_y", "m_invert_y"},
                 {"volume", "volume"},
                 {"mp3volume", "MP3Volume"},

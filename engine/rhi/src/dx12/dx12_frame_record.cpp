@@ -63,7 +63,7 @@ bool Dx12Device::record_rt_scene_frame(
     const f32 rw = static_cast<f32>(std::max<u32>(render_ext.width, 1u));
     const f32 rh = static_cast<f32>(std::max<u32>(render_ext.height, 1u));
     const f32 aspect = rw / rh;
-    const f32 hfov_43_rad = std::clamp(input.fov_degrees, 50.0f, 130.0f) * math::kPi / 180.0f;
+    const f32 hfov_43_rad = drawn_fov_degrees(input.fov_degrees) * math::kPi / 180.0f;
     const f32 fov_y_rad = 2.0f * std::atan(std::tan(hfov_43_rad * 0.5f) * 0.75f);
     constexpr f32 kNear = 4.0f;
     constexpr f32 kFar = 16384.0f;
@@ -508,7 +508,7 @@ bool Dx12Device::render_demo_frame(const FrameInput& input) {
         if (!has_world_ || !pso_world_opaque_) {
             return;
         }
-        const f32 hfov_43_rad = std::clamp(pass_input.fov_degrees, 50.0f, 130.0f) * math::kPi / 180.0f;
+        const f32 hfov_43_rad = drawn_fov_degrees(pass_input.fov_degrees) * math::kPi / 180.0f;
         const f32 fov_y_rad = 2.0f * std::atan(std::tan(hfov_43_rad * 0.5f) * 0.75f);
         const math::Mat4 proj = perspective_dx12(fov_y_rad, pass_aspect, 4.0f, 16384.0f);
         const f32 pitch = std::clamp(pass_input.camera_pitch, -1.52f, 1.52f);

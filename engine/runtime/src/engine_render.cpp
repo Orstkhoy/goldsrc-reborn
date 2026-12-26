@@ -27,6 +27,18 @@ namespace gsr::runtime {
 
 using namespace engine_detail;
 
+f32 Engine::active_zoom_fov() const noexcept {
+    const bool mod_wep = mod_arsenal_.is_active() && mod_arsenal_.active_def() != nullptr;
+    const f32 fov = mod_wep ? mod_arsenal_.zoom_fov() : weapons_.zoom_fov();
+    return (fov > 1.0f && fov < 89.0f && !player_dead_) ? fov : 0.0f;
+}
+
+f32 Engine::look_scale() const {
+    const f32 zoom_fov = active_zoom_fov();
+    if (zoom_fov <= 0.0f) return 1.0f;
+    return zoom_fov / std::max(1.0f, console_.get_float("default_fov", 90.0f)) * console_.get_float("zoom_sensitivity_ratio", 1.2f);
+}
+
 bool Engine::render_frame(const rhi::FrameInput& input) {
     if (!initialized_ || !device_) {
         return false;
@@ -167,8 +179,8 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     const f32 bob_y = -std::abs(std::sin(bob_ph)) * bob_am * 0.34f;
     const f32 reload_dip = (is_rld && !active_vm_is_mdl_) ? -1.4f : 0.0f; // Real models animate the reload
     const f32 recoil_z = rec_off * 26.0f;
-    const f32 zoom_fov = mod_wep ? mod_arsenal_.zoom_fov() : weapons_.zoom_fov();
-    if (zoom_fov > 1.0f && zoom_fov < 89.0f && !player_dead_) {
+    const f32 zoom_fov = active_zoom_fov();
+    if (zoom_fov > 0.0f) {
         effective.fov_degrees = zoom_fov;
     }
     const bool is_hl1_magnum = (!mod_wep && weapons_.active_weapon() == world::WeaponId::Magnum357);

@@ -275,18 +275,14 @@ void NetServer::resolve_hitscan(
     const f64 rewind_s = std::clamp(half_rtt_s + interp_s, 0.0, 0.25);
     const f64 query_time = std::max(0.0, now_seconds - rewind_s);
 
-    auto next_spread = [&]() -> f32 {
-        shooter.spread_rng = shooter.spread_rng * 1664525u + 1013904223u;
-        return (static_cast<f32>((shooter.spread_rng >> 8) & 0xFFFFu) / 32767.5f) - 1.0f;
-    };
-
     std::array<u32, kMaxPlayers> dmg_per_victim{};
     std::array<bool, kMaxPlayers> killed_victim{};
     std::array<bool, kMaxPlayers> headshot_victim{};
 
     for (int p = 0; p < fire_ev.pellets; ++p) {
-        const f32 sx = (fire_ev.pellets > 1 || fire_ev.spread > 0.0f) ? (next_spread() * fire_ev.spread) : 0.0f;
-        const f32 sy = (fire_ev.pellets > 1 || fire_ev.spread > 0.0f) ? (next_spread() * fire_ev.spread) : 0.0f;
+        const Vec2 offset = world::next_bullet_offset(shooter.spread_rng);
+        const f32 sx = offset.x * fire_ev.spread;
+        const f32 sy = offset.y * fire_ev.spread;
         Vec3 dir_y{
             fwd_y.x + right_y.x * sx + up_y.x * sy,
             fwd_y.y + right_y.y * sx + up_y.y * sy,

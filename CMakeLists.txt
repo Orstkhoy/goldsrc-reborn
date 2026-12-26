@@ -421,6 +421,7 @@ add_library(gsr_world STATIC
     engine/world/src/world_sim_triggers.cpp
     engine/world/src/world_sim_vehicles.cpp
     engine/world/src/weapons.cpp
+    engine/world/src/cs_spread.cpp
     engine/world/src/mod_weapons.cpp
     engine/world/src/mod_weapons_cstrike.cpp
     engine/world/src/mod_weapons_discover.cpp
@@ -774,6 +775,7 @@ if(GSR_BUILD_TESTS)
         tests/test_campaign_delays.cpp
         tests/test_campaign_items.cpp
         tests/test_weapon_anim.cpp
+        tests/test_weapon_spread.cpp
         tests/test_multiplayer_ui.cpp
         tests/test_multiplayer_ui_v09.cpp
         tests/test_net_hardening.cpp

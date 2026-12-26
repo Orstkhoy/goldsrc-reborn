@@ -49,6 +49,7 @@ void Engine::register_default_cvars_and_commands() {
     console_.register_cvar("sv_airaccelerate", "10", "Air-strafing acceleration", FCVAR_SERVER);
     console_.register_cvar_bounded("default_fov", "90", 60.0f, 130.0f, "GoldSrc field of view (degrees, 60-130)", FCVAR_ARCHIVE);
     console_.register_cvar_bounded("sensitivity", "1.0", 0.01f, 50.0f, "Look sensitivity multiplier", FCVAR_ARCHIVE);
+    console_.register_cvar_bounded("zoom_sensitivity_ratio", "1.2", 0.1f, 10.0f, "Look sensitivity while zoomed in, relative to the field of view", FCVAR_ARCHIVE);
     console_.register_cvar("m_invert_y", "0", "Invert vertical look axis (0/1)", FCVAR_ARCHIVE);
     console_.register_cvar_bounded("cl_yawspeed", "210", 10.0f, 1000.0f, "Keyboard +left/+right yaw turn speed (deg/s)", FCVAR_ARCHIVE);
     console_.register_cvar_bounded("cl_pitchspeed", "225", 10.0f, 1000.0f, "Keyboard +lookup/+lookdown pitch speed (deg/s)", FCVAR_ARCHIVE);

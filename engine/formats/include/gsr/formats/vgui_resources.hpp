@@ -84,6 +84,9 @@ struct HudSpriteAtlasEntry {
     i32 width = 0;
     i32 height = 0;
     bool additive = true;
+    // Where the lines of a crosshair or scope cross, in pixels of the sprite. The middle of the sprite if it has no lines.
+    f32 center_x = 0.0f;
+    f32 center_y = 0.0f;
 };
 
 struct HudSpriteAtlas {
@@ -234,6 +237,34 @@ template <typename TileLoader>
 
     return out;
 }
+
+namespace detail {
+
+// The row (or column) with the most visible pixels, if it is long enough to be a line. Of several, the one nearest to the
+// middle. `counts` has the number of visible pixels in every row, and `length` is how many a full row has.
+[[nodiscard]] inline f32 find_line_center(const std::vector<u32>& counts, u32 length) {
+    const f32 middle = static_cast<f32>(counts.size()) * 0.5f;
+    const u32 most = counts.empty() ? 0u : *std::max_element(counts.begin(), counts.end());
+    if (most * 2u < length) return middle;
+    f32 best = middle;
+    f32 best_off = static_cast<f32>(counts.size());
+    for (std::size_t i = 0; i < counts.size();) {
+        std::size_t end = i;
+        while (end < counts.size() && counts[end] == most) ++end;
+        if (end > i) {
+            const f32 center = static_cast<f32>(i + end) * 0.5f;
+            const f32 off = center > middle ? center - middle : middle - center;
+            if (off < best_off) {
+                best = center;
+                best_off = off;
+            }
+        }
+        i = end + 1u;
+    }
+    return best;
+}
+
+} // namespace detail
 
 template <typename SpriteLoader>
 [[nodiscard]] inline Result<HudSpriteAtlas> build_hud_sprite_atlas(
@@ -526,6 +557,18 @@ template <typename SpriteLoader>
         entry.width = static_cast<i32>(rw);
         entry.height = static_cast<i32>(rh);
         entry.additive = sh.additive;
+        std::vector<u32> in_column(rw, 0u);
+        std::vector<u32> in_row(rh, 0u);
+        for (u32 y = 0; y < rh; ++y) {
+            for (u32 x = 0; x < rw; ++x) {
+                const std::size_t pixel = static_cast<std::size_t>(sh.atlas_y + ry + y) * atlas_w + sh.atlas_x + rx + x;
+                if (atlas.rgba8[pixel * 4u + 3u] == 0u) continue;
+                ++in_column[x];
+                ++in_row[y];
+            }
+        }
+        entry.center_x = detail::find_line_center(in_column, rh);
+        entry.center_y = detail::find_line_center(in_row, rw);
         atlas.entries.push_back(std::move(entry));
     }
 

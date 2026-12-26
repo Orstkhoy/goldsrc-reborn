@@ -332,7 +332,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
     const Vec3 cam_fwd{cam_sy * cam_cp, cam_sp, -cam_cy * cam_cp};
     const Vec3 cam_right{cam_cy, 0.0f, cam_sy};
     const Vec3 cam_up{-cam_sy * cam_sp, cam_cp, cam_cy * cam_sp};
-    const f32 hfov_43_rad = std::clamp(cam.fov_degrees, 50.0f, 130.0f) * (math::kPi / 180.0f);
+    const f32 hfov_43_rad = rhi::drawn_fov_degrees(cam.fov_degrees) * (math::kPi / 180.0f);
     const f32 tan_v = (std::tan(hfov_43_rad * 0.5f) * 0.75f) * 1.22f;
     const f32 tan_h = tan_v * std::max(0.5f, aspect);
     const f32 pip_cy = std::cos(cam.pip_camera.camera_yaw), pip_sy = std::sin(cam.pip_camera.camera_yaw);
@@ -340,7 +340,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
     const Vec3 pip_fwd{pip_sy * pip_cp, pip_sp, -pip_cy * pip_cp};
     const Vec3 pip_right{pip_cy, 0.0f, pip_sy};
     const Vec3 pip_up{-pip_sy * pip_sp, pip_cp, pip_cy * pip_sp};
-    const f32 pip_hfov_rad = std::clamp(cam.pip_camera.fov_degrees, 50.0f, 130.0f) * (math::kPi / 180.0f);
+    const f32 pip_hfov_rad = rhi::drawn_fov_degrees(cam.pip_camera.fov_degrees) * (math::kPi / 180.0f);
     const f32 pip_tan_v = (std::tan(pip_hfov_rad * 0.5f) * 0.75f) * 1.22f;
     const f32 pip_aspect = (cam.pip_camera.rect_h > 0u) ? (static_cast<f32>(cam.pip_camera.rect_w) / static_cast<f32>(cam.pip_camera.rect_h)) : 1.6f;
     const f32 pip_tan_h = pip_tan_v * std::max(0.5f, pip_aspect);

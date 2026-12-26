@@ -238,6 +238,10 @@ public:
     void console_history_navigate(int delta);
 
     void step_player(const physics::MoveCommand& cmd, f32 dt);
+    // Field of view of the scope in degrees, 0 without zoom
+    [[nodiscard]] f32 active_zoom_fov() const noexcept;
+    // Factor for mouse and touch: zoomed in, the view turns slower (`zoom_sensitivity_ratio`, as in the original game)
+    [[nodiscard]] f32 look_scale() const;
     // The last command with the bound keys in it
     [[nodiscard]] const physics::MoveCommand& last_player_command() const noexcept { return last_player_command_; }
     void set_noclip(bool enabled) noexcept { player_.set_noclip(enabled); }

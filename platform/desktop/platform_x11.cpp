@@ -631,7 +631,7 @@ int run_x11_windowed(
                     }
                     const int dx = std::clamp(ev.xmotion.x - cx, -512, 512);
                     const int dy = std::clamp(ev.xmotion.y - cy, -512, 512);
-                    const gsr::f32 sens = engine.console().get_float("sensitivity", 3.0f);
+                    const gsr::f32 sens = engine.console().get_float("sensitivity", 3.0f) * engine.look_scale();
                     const gsr::f32 inv_y = engine.console().get_bool("m_invert_y", false) ? -1.0f : 1.0f;
                     const gsr::f32 scale = 0.00075f * sens;
                     cam.yaw += static_cast<gsr::f32>(dx) * scale;

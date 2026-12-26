@@ -930,7 +930,7 @@ int run_macos_windowed(
                                 const gsr::f32 dx = static_cast<gsr::f32>(event.deltaX);
                                 const gsr::f32 dy = static_cast<gsr::f32>(event.deltaY);
                                 if (std::abs(dx) <= 400.0f && std::abs(dy) <= 400.0f) {
-                                    const gsr::f32 sens = engine.console().get_float("sensitivity", 3.0f);
+                                    const gsr::f32 sens = engine.console().get_float("sensitivity", 3.0f) * engine.look_scale();
                                     const gsr::f32 inv_y = engine.console().get_bool("m_invert_y", false) ? -1.0f : 1.0f;
                                     const gsr::f32 mscale = 0.00075f * sens;
                                     cam.yaw += dx * mscale;

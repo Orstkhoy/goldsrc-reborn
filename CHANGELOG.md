@@ -6,6 +6,9 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 ---
 
 ## Unreleased
+- **Guns Shoot Where You Aim (`#145`):** Every shot counted its own recoil as inaccuracy, so even the first bullet of a standing player flew far off. An AK-47 spread almost five times as much as in the original, and a Scout with its scope could miss what it aimed at. All 24 CS 1.6 guns now have the original spread for standing, ducking, moving and jumping, and for sprays, pauses, silencers, bursts and shooting without the scope. Half-Life guns use the numbers of the public SDK, and bullets gather near the middle like in both games.
+- **Working Second Zoom (`#145`):** The renderers never drew less than 50 degrees, so both zoom steps looked the same. Now all zooms are real: 40 and 15 degrees, 10 for the AWP, 20 for the crossbow. The mouse is slower while zoomed in (`zoom_sensitivity_ratio`, default 1.2 like in the original).
+- **Aligned Scopes (`#145`):** The lines of the scope picture do not cross in its middle. They now meet exactly where the bullet goes, and there is no second line next to them.
 - **Record Your Play:** `goldsrc_reborn --record=<file>` writes down where you go, where you look and which keys you hold, also over map changes. [goldsrc-gym](https://github.com/Orstkhoy/goldsrc-gym) learns from it. While recording, you move by the same rules as its bots.
 
 ## v0.11.4.2 — Gun Animation, Sound & Model Hotfix

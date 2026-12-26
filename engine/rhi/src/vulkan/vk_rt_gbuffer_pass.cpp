@@ -789,7 +789,7 @@ bool VulkanDevice::record_rt_gbuffer_passes(
     // compositing HudlessColor + Viewmodel + HUD onto the swapchain!).
     constexpr f32 kNear = 4.0f;
     constexpr f32 kFar = 16384.0f;
-    const f32 hfov_43_rad = std::clamp(input.fov_degrees, 50.0f, 130.0f) * math::kPi / 180.0f;
+    const f32 hfov_43_rad = drawn_fov_degrees(input.fov_degrees) * math::kPi / 180.0f;
     const f32 fov_y_rad = 2.0f * std::atan(std::tan(hfov_43_rad * 0.5f) * 0.75f);
     const math::Mat4 proj = math::perspective_vk(fov_y_rad, aspect, kNear, kFar);
     const f32 pitch = std::clamp(input.camera_pitch, -1.52f, 1.52f);

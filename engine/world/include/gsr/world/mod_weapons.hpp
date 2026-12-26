@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gsr/core/types.hpp"
+#include "gsr/world/cs_spread.hpp"
 #include "gsr/world/weapon_anim.hpp"
 
 #include <string>
@@ -67,6 +68,7 @@ struct DynamicWeaponDef {
     bool shell_reload = false;     // M3 / XM1014: one shell at a time, and firing interrupts it
     f32 shell_start_time = 0.55f;
     f32 shell_insert_time = 0.45f;
+    const CsSpreadRule* spread_rule = nullptr; // Counter-Strike guns. The four numbers below are for all other mods
     f32 base_spread = 0.01f;
     f32 move_spread = 0.04f;
     f32 air_spread = 0.12f;
@@ -220,6 +222,14 @@ private:
         bool on_ground,
         bool crouching
     ) const noexcept;
+    // The spread of the shot that is fired now. Call before the shot itself changes recoil or accuracy (#145).
+    [[nodiscard]] f32 take_shot_spread(
+        const DynamicWeaponDef& def,
+        const ModWeaponSlotState& slot,
+        f32 move_speed_ups,
+        bool on_ground,
+        bool crouching
+    ) noexcept;
     void apply_kickback(
         const DynamicWeaponDef& def,
         bool silenced,
@@ -247,6 +257,7 @@ private:
     f32 recoil_kick_ = 0.0f;
     Vec2 punch_angle_deg_{0.0f, 0.0f}; // x = upward pitch kick (deg), y = lateral yaw sway (deg)
     int shots_fired_ = 0;
+    CsAccuracy accuracy_{};
     int kick_dir_ = 1;
     u32 kick_rng_ = 0xC516A47u;
     bool grenade_pin_pulled_ = false;

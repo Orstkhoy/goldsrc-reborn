@@ -72,7 +72,7 @@ bool MetalDevice::render_demo_frame(const FrameInput& input) {
             if (!has_world_ || !world_opaque_pso_ || !world_vb_[slot] || !world_ib_[slot]) {
                 return;
             }
-            const f32 hfov_43_rad = std::clamp(pass_input.fov_degrees, 50.0f, 130.0f) * math::kPi / 180.0f;
+            const f32 hfov_43_rad = drawn_fov_degrees(pass_input.fov_degrees) * math::kPi / 180.0f;
             const f32 fov_y_rad = 2.0f * std::atan(std::tan(hfov_43_rad * 0.5f) * 0.75f);
             const math::Mat4 proj = perspective_metal(fov_y_rad, pass_aspect, 4.0f, 16384.0f);
             const f32 pitch = std::clamp(pass_input.camera_pitch, -1.52f, 1.52f);
