@@ -412,6 +412,8 @@ gsr_apply_warnings(gsr_ai)
 # ------------------------------------------------------------------------------
 add_library(gsr_world STATIC
     engine/world/src/world_simulation.cpp
+    engine/world/src/world_sim_interaction.cpp
+    engine/world/src/world_sim_npcs.cpp
     engine/world/src/world_sim_state.cpp
     engine/world/src/world_sim_load.cpp
     engine/world/src/world_sim_load_brushes.cpp
