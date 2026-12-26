@@ -98,6 +98,7 @@ Result<bool> QaSession::reset(GsrQaShmSlot& slot) {
     ride_ = {};
     riding_ = false;
     brushes_.reset();
+    movers_.reset();
     ignore_initial_state();
     observe(slot);
     return true;
@@ -269,6 +270,16 @@ void QaSession::track_brushes(const physics::MoveCommand& cmd, Vec3 from, int cl
     brushes_.tick(p, probes_, [this](const world::BrushProbe& b, int axis, f32 sign) { return has_room(b, axis, sign); });
 }
 
+void QaSession::track_movers(f32 dt) {
+    mover_probes_.clear();
+    engine_->world_sim().probe_movers(mover_probes_);
+    movers_.tick(engine_->player().origin_goldsrc(), dt, mover_probes_, [this](i32 id) -> const std::vector<world::MoverLink>& {
+        links_.clear();
+        engine_->world_sim().movers_behind(id, links_);
+        return links_;
+    });
+}
+
 void QaSession::step(GsrQaShmSlot& slot) {
     runtime::ScriptedInput input{};
     input.forward = slot.forward_move;
@@ -282,6 +293,7 @@ void QaSession::step(GsrQaShmSlot& slot) {
 
     const f32 dt = std::isfinite(slot.fixed_dt) && slot.fixed_dt > 0.0f ? std::min(slot.fixed_dt, 0.05f) : 0.01f;
     const u32 ticks = std::clamp(slot.step_ticks, 1u, kMaxTicksPerStep);
+    f32 played = 0.0f;
     for (u32 i = 0; i < ticks && !engine_->is_player_dead(); ++i) {
         const i32 platform = platform_under_player();
         const Vec3 from = engine_->player().origin_goldsrc();
@@ -306,11 +318,15 @@ void QaSession::step(GsrQaShmSlot& slot) {
             ride_.land();
             riding_ = false;
             brushes_.reset();
+            movers_.reset();
+            played = 0.0f;
             continue;
         }
         track_ride(platform, from, velocity_before, dt);
         track_brushes(cmd, from, clip_before, dt);
+        played += dt;
     }
+    track_movers(played);
     track_interactions();
     observe(slot);
 }
@@ -377,6 +393,9 @@ void QaSession::observe(GsrQaShmSlot& slot) {
     slot.broken_but_there_count = brushes_.counts().broken_but_there;
     slot.broke_wrongly_count = brushes_.counts().broke_wrongly;
     slot.did_not_break_count = brushes_.counts().did_not_break;
+    slot.dead_button_count = movers_.counts().dead_buttons;
+    slot.stopped_mover_count = movers_.counts().stopped_movers;
+    slot.left_button_count = movers_.counts().left_buttons;
     slot.interaction_count = interactions_;
     slot.items_taken_count = items_taken_;
     slot.hud_scope_quads_drawn = 1u; // nothing is rendered, so render checks must stay quiet

@@ -74,6 +74,27 @@ struct BrushProbe {
     Vec3 maxs{};
 };
 
+// A button, a wheel, or something they can move, and what it does right now. For tests and tools.
+struct MoverProbe {
+    enum class Role : u8 { Button, Wheel, Mover };
+    i32 id = 0;
+    Role role = Role::Mover;
+    bool lift = false;          // carries a player, and takes its buttons along
+    bool follows_wheel = false; // turns or slides together with a wheel
+    bool pressed = false;       // only buttons
+    bool ready = false;         // has to move when it is triggered now
+    bool busy = false;          // on its way
+    f32 progress = 0.0f;
+    Vec3 offset{};              // how far it is from its place in the map
+    Vec3 mins{};
+    Vec3 maxs{};
+};
+
+struct MoverLink {
+    i32 id = 0;
+    f32 delay = 0.0f; // seconds after the press
+};
+
 struct VehicleControlInput {
     f32 forward = 0.0f;      // [-1, +1] W/S throttle gear step
     f32 right = 0.0f;        // [-1, +1] A/D lateral steering (func_vehicle)
@@ -525,6 +546,11 @@ public:
 
     // Appends every crate and breakable within `radius` of `player_g`, and every broken one.
     void probe_brushes(Vec3 player_g, f32 radius, std::vector<BrushProbe>& out) const;
+
+    // Appends every button, wheel, door, lift and train.
+    void probe_movers(std::vector<MoverProbe>& out) const;
+    // Appends the movers that a button or wheel reaches, also through relays and `multi_manager`s that are free now.
+    void movers_behind(i32 id, std::vector<MoverLink>& out) const;
 
     // Save / Load state serialization (key=value lines)
     void serialize_state(std::string& out) const;
