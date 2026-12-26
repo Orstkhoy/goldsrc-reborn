@@ -1,4 +1,5 @@
 #include "desktop_common.hpp"
+#include "play_recorder.hpp"
 #include "replay_playback.hpp"
 
 #ifndef GSR_VERSION_LABEL
@@ -13,6 +14,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -94,6 +96,7 @@ void print_usage() {
         << "  --game=<mod_dir>               Game/mod directory (default: valve)\n"
         << "  --base=<path>                  Base Half-Life installation path (contains valve/)\n"
         << "  --replay=<file>                Play a goldsrc-gym recording in the window, then hand over control\n"
+        << "  --record=<file>                Record how you play, so that goldsrc-gym can learn from it\n"
         << "  --headless                     Run single-frame headless smoke test (no window)\n"
         << "  --no-validation                Disable Vulkan validation layers\n"
         << "  --help                         Show this message\n";
@@ -110,6 +113,7 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
     bool dedicated = false;
     bool cli_backend_override = false;
     std::string replay_path;
+    std::string record_path;
     gsr::u16 listen_port = gsr::net::kDefaultPort;
 
     for (int i = 1; i < argc; ++i) {
@@ -194,6 +198,8 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
             }
         } else if (arg.starts_with("--replay=")) {
             replay_path = std::string(arg.substr(9));
+        } else if (arg.starts_with("--record=")) {
+            record_path = std::string(arg.substr(9));
         } else if (arg == "--no-validation") {
             config.enable_gpu_validation = false;
         } else if (!arg.starts_with("-") && config.initial_map_path.empty()) {
@@ -221,11 +227,21 @@ extern "C" int gsr_desktop_entry(int argc, char** argv) {
         config.initial_map_path = config.base_path / config.game_dir / "maps" / (replay->map_name() + ".bsp");
     }
 
+    std::unique_ptr<PlayRecorder> recorder;
+    if (!record_path.empty() && !headless && !replay) {
+        std::string error;
+        recorder = PlayRecorder::create(record_path, error);
+        if (!recorder) {
+            gsr::core::log_error("Record", error);
+            return 1;
+        }
+    }
+
     if (!headless) {
 #if defined(_WIN32)
-        return run_win32_windowed(std::move(config), startup_cmds, replay ? &*replay : nullptr);
+        return run_win32_windowed(std::move(config), startup_cmds, replay ? &*replay : nullptr, recorder.get());
 #elif defined(GSR_HAS_X11) && GSR_HAS_X11
-        return run_x11_windowed(std::move(config), startup_cmds, replay ? &*replay : nullptr);
+        return run_x11_windowed(std::move(config), startup_cmds, replay ? &*replay : nullptr, recorder.get());
 #endif
     }
 

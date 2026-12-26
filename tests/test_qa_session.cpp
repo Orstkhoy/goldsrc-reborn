@@ -1,6 +1,7 @@
 // Tests for the QA worker's engine session, on the bundled test chamber (no game files needed).
 
 #include "qa_session.hpp"
+#include "play_recorder.hpp"
 #include "replay_playback.hpp"
 
 #include "gsr/core/log.hpp"
@@ -12,6 +13,8 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <sstream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -349,6 +352,57 @@ int main() {
         expect(s.interaction_count == 0u && s.items_taken_count == 0u, "nothing to interact with in the test chamber");
         expect(s.platform_drift_speed_ups == 0.0f && s.platform_jump_loss_ups == 0.0f && (s.locomotion_flags & GSR_QA_LOCO_ON_MOVING_PLATFORM) == 0u,
                "solid ground is not a moving platform");
+    }
+
+    // A person's play is written down with the keys they press, by the rules of the bots, and nothing is overwritten
+    {
+        const auto file = std::filesystem::temp_directory_path() / "gsr_test_play.gsrplay";
+        std::error_code ec;
+        std::filesystem::remove(file, ec);
+        std::string error;
+        auto recorder = gsr::desktop::PlayRecorder::create(file, error);
+        expect(recorder != nullptr, "recorder starts");
+        expect(gsr::desktop::PlayRecorder::create(file, error) == nullptr && !error.empty(), "a recording is never overwritten");
+        gsr::runtime::Engine engine;
+        expect(static_cast<bool>(engine.initialize(test_config().engine)), "engine starts");
+        engine.console().set_cvar("sv_maxspeed", "270");
+        gsr::physics::MoveCommand cmd{};
+        cmd.forward = 1.0f;
+        cmd.yaw = engine.loaded_world_info().spawn_yaw_radians;
+        for (int i = 0; i < 300 && recorder; ++i) {
+            cmd.use = i == 201; // shorter than one row
+            recorder->before_step(engine);
+            if (i == 100) expect(engine.console().get_string("sv_maxspeed", "") == "320", "the rules of the bots");
+            engine.step_player(cmd, 0.004f);
+            recorder->after_step(engine, 0.004f);
+        }
+        if (recorder) recorder->finish(engine);
+        expect(engine.console().get_string("sv_maxspeed", "") == "270", "own settings are restored after recording");
+        const auto p = engine.player().origin_goldsrc();
+        std::ifstream in(file);
+        std::string line, last;
+        int rows = 0, used = 0, ms = 0;
+        float x = 0.0f, y = 0.0f;
+        expect(std::getline(in, line) && line == "GSR_PLAY 1" && std::getline(in, line) && line == "map gsr_testchamber", "recording head");
+        while (std::getline(in, line)) {
+            last = line;
+            std::istringstream words(line);
+            std::string tag;
+            float skip = 0.0f;
+            int row_ms = 0;
+            unsigned buttons = 0;
+            if (!(words >> tag >> row_ms >> x >> y)) continue;
+            for (int k = 0; k < 13; ++k) words >> skip;
+            expect(static_cast<bool>(words >> buttons), "every row is complete");
+            ++rows;
+            ms += row_ms;
+            used += (buttons & GSR_QA_BTN_USE) != 0u ? 1 : 0;
+        }
+        expect(rows == 100 && std::abs(ms - 1200) <= 1 && used == 1 && last == "end", "rows, time, keys and end of a recording");
+        expect(std::abs(x - p.x) < 0.1f && std::abs(y - p.y) < 0.1f, "the last row is where the player is");
+        engine.shutdown();
+        in.close();
+        std::filesystem::remove(file, ec);
     }
 
     // A recording ends at the same place in the game window, whatever the player's own settings are,

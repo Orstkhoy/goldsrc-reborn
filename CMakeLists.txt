@@ -686,6 +686,7 @@ if(GSR_BUILD_DESKTOP)
             platform/desktop/desktop_menu_actions.cpp
             platform/desktop/platform_win32.cpp
             platform/desktop/platform_x11.cpp
+            platform/desktop/play_recorder.cpp
             platform/desktop/replay_playback.cpp
         )
         add_executable(goldsrc_reborn
@@ -815,7 +816,7 @@ if(GSR_BUILD_TESTS)
     )
     gsr_apply_warnings(gsr_core_tests)
     if(GSR_BUILD_DESKTOP)
-        add_executable(gsr_qa_tests tests/test_qa_session.cpp platform/desktop/replay_playback.cpp)
+        add_executable(gsr_qa_tests tests/test_qa_session.cpp platform/desktop/play_recorder.cpp platform/desktop/replay_playback.cpp)
         target_include_directories(gsr_qa_tests PRIVATE platform/desktop)
         target_link_libraries(gsr_qa_tests PRIVATE gsr_qa_session)
         gsr_apply_warnings(gsr_qa_tests)

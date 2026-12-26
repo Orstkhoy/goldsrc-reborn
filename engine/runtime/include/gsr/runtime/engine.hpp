@@ -238,6 +238,8 @@ public:
     void console_history_navigate(int delta);
 
     void step_player(const physics::MoveCommand& cmd, f32 dt);
+    // The last command with the bound keys in it
+    [[nodiscard]] const physics::MoveCommand& last_player_command() const noexcept { return last_player_command_; }
     void set_noclip(bool enabled) noexcept { player_.set_noclip(enabled); }
     [[nodiscard]] bool is_noclip() const noexcept { return player_.is_noclip(); }
     [[nodiscard]] const physics::PlayerMove& player() const noexcept { return player_; }
@@ -907,6 +909,7 @@ private:
     std::filesystem::path save_dir_{"saves"};
     std::string pending_save_state_;
     std::string pending_save_map_;
+    physics::MoveCommand last_player_command_{};
     f32 last_view_yaw_ = 0.0f;
     f32 last_view_pitch_ = 0.0f;
     bool has_restored_view_angles_ = false;

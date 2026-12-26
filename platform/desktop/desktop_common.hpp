@@ -92,19 +92,22 @@ bool is_gameplay_overlay_open(const gsr::runtime::Engine& engine) noexcept;
 int team_menu_option_for_index(int idx) noexcept;
 #endif
 
+class PlayRecorder;
 class ReplayPlayback;
 
 #if defined(_WIN32)
 int run_win32_windowed(
     gsr::runtime::EngineConfig config,
     const std::vector<std::string>& startup_cmds,
-    ReplayPlayback* replay = nullptr
+    ReplayPlayback* replay = nullptr,
+    PlayRecorder* recorder = nullptr
 );
 #elif defined(GSR_HAS_X11) && GSR_HAS_X11
 int run_x11_windowed(
     gsr::runtime::EngineConfig config,
     const std::vector<std::string>& startup_cmds,
-    ReplayPlayback* replay = nullptr
+    ReplayPlayback* replay = nullptr,
+    PlayRecorder* recorder = nullptr
 );
 #endif
 

@@ -5,6 +5,8 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 
 ---
 
+## Unreleased
+- **Record Your Play:** `goldsrc_reborn --record=<file>` writes down where you go, where you look and which keys you hold, also over map changes. [goldsrc-gym](https://github.com/Orstkhoy/goldsrc-gym) learns from it. While recording, you move by the same rules as its bots.
 
 ## v0.11.4.2 — Gun Animation, Sound & Model Hotfix
 - **Grenades & Shotguns (`#124`):** Grenades pull their pin and are thrown. The M3, XM1014 and SPAS-12 load one shell at a time and can fire between shells.
