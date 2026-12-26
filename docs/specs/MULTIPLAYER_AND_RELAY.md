@@ -35,6 +35,8 @@ This specification defines GoldSrc Reborn's clean-room C++20 UDP multiplayer arc
    - Server issues a CSPRNG-salted 30-second single-use token via `S2C_Challenge (0x68)`.
    - Client replies with `C2S_Connect (0x63)` carrying `kGsrProtocolVersion (48)`, player name, challenge token, password (or `#GSRTOK:<u16>`), and player model.
    - Server replies with `S2C_Accept (0x64)` including assigned slot, tickrate, map name, `.bsp` `CRC32`, `.bsp` byte size, `sv_allowdownload`, and `sv_downloadurl`.
+   - A client that gets no answer for 12 seconds gives up, and `Engine::take_connection_notice()` says why a connection failed or ended.
+   - Joining needs no loaded map. The platform hosts call `Engine::step_frame()` on every frame, which keeps the network running in the main menu, behind the in-game menu and in a minimized window, and loads the map of the server.
 2. **Stateless Room Codes (`GSR-XXXX-XXXX-XXXXX`):**
    - Header-only `engine/net/include/gsr/net/invite_code.hpp` packs `(IPv4 host u32, UDP port u16, 16-bit invite token u16)` into 64 bits and encodes it as 13 Crockford Base32 characters (`4-4-5`).
    - Hosted servers generate a 256-bit OS CSPRNG ephemeral secret (`BCryptGenRandom`, `getrandom`, or `arc4random_buf`) in RAM only, derive a 5-minute time-bucketed 16-bit token (`derive_invite_token`), and register it via `NetServer::register_invite_token()`.

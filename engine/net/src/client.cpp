@@ -14,6 +14,8 @@ namespace gsr::net {
 
 namespace {
 
+constexpr f64 kConnectTimeoutS = 12.0;
+
 f32 lerp_angle(f32 a, f32 b, f32 t) noexcept {
     constexpr f32 kTwoPi = 6.28318530717958647692f;
     const f32 diff = std::remainder(b - a, kTwoPi);
@@ -75,6 +77,7 @@ Result<bool> NetClient::connect(
     challenge_token_ = 0;
     challenge_received_ = false;
     connect_retries_ = 0;
+    connect_start_time_ = now_seconds;
     out_cmd_seq_ = 0;
     last_snap_seq_ = 0;
     last_acked_cmd_ = 0;
@@ -782,6 +785,7 @@ void NetClient::handle_payload(std::span<const u8> payload, f64 now_seconds) {
             }
             case MsgType::Disconnect: {
                 core::log_info("NetClient", "Server closed connection.");
+                if (reject_reason_.empty()) reject_reason_ = "The server closed the connection";
                 disconnect();
                 return;
             }
@@ -874,6 +878,12 @@ void NetClient::poll(f64 now_seconds) {
         }
     }
 
+    if (state_ == ClientConnState::Connecting && (now_seconds - connect_start_time_) > kConnectTimeoutS) {
+        core::log_warn("NetClient", "No answer from " + server_addr_.to_string());
+        reject_reason_ = "No answer from " + server_addr_.to_string();
+        disconnect();
+        return;
+    }
     if (state_ == ClientConnState::Connecting && (now_seconds - last_connect_attempt_) >= 0.45) {
         ++connect_retries_;
         if (!using_relay_tunnel_ && connect_retries_ >= 2u && relay_addr_.valid()) {

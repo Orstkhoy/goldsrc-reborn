@@ -1129,7 +1129,15 @@ int run_win32_windowed(
 
         if (state.minimized || IsIconic(hwnd)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
-            last_time = std::chrono::steady_clock::now();
+            const auto woke = std::chrono::steady_clock::now();
+            // A server or a connection goes on while nobody looks
+            if (engine.is_multiplayer_active()) {
+                gsr::physics::MoveCommand idle{};
+                idle.yaw = state.cam.yaw;
+                idle.pitch = state.cam.pitch;
+                engine.step_frame(idle, std::min(0.05f, std::chrono::duration<float>(woke - last_time).count()), true);
+            }
+            last_time = woke;
             continue;
         }
 
@@ -1219,16 +1227,18 @@ int run_win32_windowed(
         // The menu can save settings, so give the player's own ones back first
         if (replay != nullptr && !replay->finished() && state.menu.open) replay->release(engine);
         if (recorder != nullptr && state.menu.open) recorder->pause(engine);
-        if (!state.menu.open && engine.has_loaded_world()) {
-            if (replay != nullptr && !replay->finished()) {
-                replay->advance(engine, dt);
-                state.cam.yaw = replay->yaw();
-                state.cam.pitch = replay->pitch();
-            } else {
-                if (recorder != nullptr) recorder->before_step(engine);
-                engine.step_player(cmd, dt);
-                if (recorder != nullptr) recorder->after_step(engine, dt);
-            }
+        const bool playing = !state.menu.open && engine.has_loaded_world();
+        if (playing && replay != nullptr && !replay->finished()) {
+            replay->advance(engine, dt);
+            state.cam.yaw = replay->yaw();
+            state.cam.pitch = replay->pitch();
+        } else {
+            if (playing && recorder != nullptr) recorder->before_step(engine);
+            engine.step_frame(cmd, dt, state.menu.open);
+            if (playing && recorder != nullptr) recorder->after_step(engine, dt);
+        }
+        if (state.menu.follow_connection(engine)) state.want_mouse_lock = true;
+        if (playing) {
             gsr::f32 bdy = 0.0f, bdp = 0.0f;
             if (engine.take_bound_view_angle_delta(bdy, bdp)) {
                 state.cam.yaw += bdy;

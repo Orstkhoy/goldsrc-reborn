@@ -777,6 +777,7 @@ if(GSR_BUILD_TESTS)
         tests/test_multiplayer_ui.cpp
         tests/test_multiplayer_ui_v09.cpp
         tests/test_net_hardening.cpp
+        tests/test_join_server.cpp
         tests/test_ai_bots.cpp
         tests/test_ai_bots_tactical.cpp
         tests/test_ai_bots_physics.cpp
