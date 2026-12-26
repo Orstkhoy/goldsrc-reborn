@@ -1115,7 +1115,7 @@ void Engine::register_default_cvars_and_commands() {
                        ", weapons=" + std::to_string(mod_arsenal_.catalog().size()) + ")");
     }, "Display detected GoldSrc mod manifest and discovered weapons");
 
-    register_batch5_cvars_and_commands();
+    register_music_and_menu_commands();
     register_bot_debug_cvars_and_commands();
 }
 } // namespace gsr::runtime

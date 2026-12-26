@@ -311,7 +311,7 @@ void test_cs4_tactical_shield_and_hitgroup_backstab() {
 
 } // namespace
 
-void run_cs_tactical_v0105_tests() {
+void run_cs_tactical_tests() {
     test_cs1_c4_los_range_ground_and_single_defuser_lock();
     test_cs2_alive_members_and_1v1_fake_defuse();
     test_cs3_hostage_astar_and_no_hostage_ladder_avoidance();

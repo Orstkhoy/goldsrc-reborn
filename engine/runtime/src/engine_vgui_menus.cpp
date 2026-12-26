@@ -1137,7 +1137,7 @@ std::string Engine::compute_console_autocomplete_hint() const {
     return "-> " + cands.front() + " (+" + std::to_string(cands.size() - 1u) + ")";
 }
 
-void Engine::register_batch5_cvars_and_commands() {
+void Engine::register_music_and_menu_commands() {
     using core::FCVAR_ARCHIVE;
     using core::FCVAR_SERVER;
 

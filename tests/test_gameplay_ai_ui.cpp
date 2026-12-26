@@ -851,7 +851,7 @@ void test_v0114_issue99_issue100_and_all_14_hl1_weapons() {
 
 } // namespace
 
-void run_v0112_gameplay_ai_ui_tests() {
+void run_gameplay_ai_ui_tests() {
     test_issue96_blood_atlas_tagging_and_hit_audio();
     test_issue92_and_89_round_respawn_and_team_spawns();
     test_issue94_and_78_bot_difficulty_and_mp5_m203();

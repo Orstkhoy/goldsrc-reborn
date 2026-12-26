@@ -597,10 +597,10 @@ void test_v0104_sentences_env_sound_vgui_menus_and_console_ux() {
 
 } // namespace
 
-void run_v0104_batch5_audio_tests() {
+void run_audio_tests() {
     test_v0104_audio_channels_dsp_adpcm_and_mp3();
 }
 
-void run_v0104_batch5_vgui_console_tests() {
+void run_vgui_console_tests() {
     test_v0104_sentences_env_sound_vgui_menus_and_console_ux();
 }

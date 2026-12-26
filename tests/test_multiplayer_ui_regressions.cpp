@@ -1256,7 +1256,7 @@ void test_v0114_authoritative_mp_relay_and_fastdl() {
 }
 
 } // namespace
-void run_multiplayer_ui_v09_tests() {
+void run_multiplayer_ui_regression_tests() {
     test_v0820_bots_and_graphics();
     test_v093_cs16_multiplayer_browser_and_friends();
     test_v094_bugfix_regressions();

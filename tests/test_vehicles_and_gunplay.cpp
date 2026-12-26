@@ -868,12 +868,12 @@ void test_v0104_cs_gunplay_wallbang_backstab_nvg_and_round_reset() {
 
 } // namespace
 
-void run_v0104_batch3_physics_vehicles_tests() {
+void run_physics_vehicle_tests() {
     test_v0104_sv_physics_and_3axis_push();
     test_v0104_pmove_duck_fuser2_fall_materials_and_hazards();
     test_v0104_npc_studio_hitgroups_vehicles_and_turrets();
 }
 
-void run_v0104_batch3_cs_gunplay_tests() {
+void run_cs_gunplay_tests() {
     test_v0104_cs_gunplay_wallbang_backstab_nvg_and_round_reset();
 }

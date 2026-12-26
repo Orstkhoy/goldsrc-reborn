@@ -1286,9 +1286,9 @@ void test_v0819_audit_fixes() {
 }
 
 } // namespace
-void run_multiplayer_ui_v09_tests();
-void run_v0104_batch3_cs_gunplay_tests();
-void run_v0104_batch5_vgui_console_tests();
+void run_multiplayer_ui_regression_tests();
+void run_cs_gunplay_tests();
+void run_vgui_console_tests();
 void run_multiplayer_ui_tests() {
     test_multiplayer_udp_loopback();
     test_v0813_upgraded_multiplayer();
@@ -1298,7 +1298,7 @@ void run_multiplayer_ui_tests() {
     test_v0817_bots_objectives_and_voice();
     test_v0818_gameplay_fixes();
     test_v0819_audit_fixes();
-    run_multiplayer_ui_v09_tests();
-    run_v0104_batch3_cs_gunplay_tests();
-    run_v0104_batch5_vgui_console_tests();
+    run_multiplayer_ui_regression_tests();
+    run_cs_gunplay_tests();
+    run_vgui_console_tests();
 }
