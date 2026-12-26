@@ -308,6 +308,16 @@ struct MapFogState {
     bool killed = false;
 };
 
+// The item a crate or breakable brush drops, by the map's `spawnobject`, and where it lies inside.
+struct CrateItem {
+    const char* classname = nullptr;
+    Vec3 origin_goldsrc{};
+};
+[[nodiscard]] std::optional<CrateItem> crate_item_of(
+    const formats::BspEntityData& ent,
+    const formats::BspWorldMesh& mesh
+);
+
 // Evaluates the 12 classic Quake/GoldSrc lightstyle animations (0..11) at 10 Hz.
 // Returns intensity multipliers where 'm' == 1.0f, 'a' == 0.0f, 'z' == ~2.08f.
 [[nodiscard]] std::array<f32, 12> evaluate_goldsrc_lightstyles(f32 time_seconds) noexcept;
@@ -456,7 +466,7 @@ public:
     [[nodiscard]] bool player_has_suit() const noexcept { return player_has_suit_; }
 
     [[nodiscard]] u32 interactive_entity_count() const noexcept { return static_cast<u32>(entities_.size()); }
-    [[nodiscard]] u32 pickup_count() const noexcept { return static_cast<u32>(pickups_.size()); }
+    [[nodiscard]] u32 pickup_count() const noexcept; // Without the ones still in a crate
     struct PickupItem {
         PickupKind kind = PickupKind::Health;
         WeaponId weapon = WeaponId::Handgun9mm;
@@ -468,6 +478,9 @@ public:
         std::vector<formats::BspRenderVertex> base_vertices;
         std::string target;
         std::vector<PickupEvent> extra_items; // Additional items packed inside a `weaponbox`
+        i32 crate_id = 0;      // The brush that drops it, or 0
+        bool in_crate = false; // Nobody can see or take it until that brush breaks
+        bool falling = false;  // Just dropped, and not on the floor yet
     };
     [[nodiscard]] const std::vector<PickupItem>& pickups() const noexcept { return pickups_; }
     bool try_collect_pickup_for_actor(
@@ -861,6 +874,8 @@ private:
     void find_usable_npc(const StepFrame& frame, UseTarget& use);
     void apply_use(const StepFrame& frame, const UseTarget& use);
     void step_pickups(const StepFrame& frame);
+    void emit_pickup_slice(const PickupItem& pk, bool visible);
+    void drop_crate_item(const BrushEntity& crate);
     void step_movers(f32 dt);
     void trigger_nearby_sequences(Vec3 player_origin_goldsrc);
     void move_npc_clamped(NpcEntity& npc, f32 step_x, f32 step_y, const StepFrame& frame) const;

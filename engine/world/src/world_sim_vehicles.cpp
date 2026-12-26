@@ -107,6 +107,13 @@ void WorldSimulation::reset_for_new_round() {
         path_nodes_ = initial_path_nodes_;
     }
 
+    for (auto& pk : pickups_) {
+        if (pk.crate_id == 0 || pk.in_crate) continue;
+        pk.in_crate = true; // Its crate is whole again
+        pk.respawn_timer = kPickupTaken;
+        emit_pickup_slice(pk, false);
+    }
+
     for (std::size_t i = 0; i < entities_.size(); ++i) {
         const BrushEntity prev = entities_[i];
         entities_[i] = initial_entities_[i];

@@ -184,6 +184,10 @@ std::vector<TeleportEvent> WorldSimulation::take_teleport_events() {
     return out;
 }
 
+u32 WorldSimulation::pickup_count() const noexcept {
+    return static_cast<u32>(std::count_if(pickups_.begin(), pickups_.end(), [](const PickupItem& pk) { return !pk.in_crate; }));
+}
+
 std::vector<PickupEvent> WorldSimulation::take_pickup_events() {
     std::vector<PickupEvent> out;
     out.swap(pickup_events_);
@@ -723,17 +727,15 @@ void WorldSimulation::deserialize_state(std::string_view data) {
             f32 rt = 0.0f;
             if (ls >> idx >> rt && idx < pickups_.size() && std::isfinite(rt)) {
                 auto& pk = pickups_[idx];
-                pk.respawn_timer = std::max(0.0f, rt);
-                if (!pk.base_vertices.empty()) {
-                    DirtyVertexSlice slice{};
-                    slice.first_vertex = pk.first_vertex;
-                    slice.vertices = pk.base_vertices;
-                    if (pk.respawn_timer > 0.0f) {
-                        for (auto& v : slice.vertices) {
-                            v.pos[0] = 0.0f; v.pos[1] = -99999.0f; v.pos[2] = 0.0f;
-                        }
+                if (pk.in_crate) {
+                    // The saved crates are known by now. A broken one has dropped its item.
+                    for (const auto& ent : entities_) {
+                        if (ent.id == pk.crate_id && ent.broken) drop_crate_item(ent);
                     }
-                    dirty_slices_.push_back(std::move(slice));
+                }
+                if (!pk.in_crate) {
+                    pk.respawn_timer = std::max(0.0f, rt);
+                    emit_pickup_slice(pk, pk.respawn_timer <= 0.0f);
                 }
             }
         } else if (tag == "npc") {
@@ -882,7 +884,7 @@ bool WorldSimulation::try_collect_pickup_for_actor(
     const f32 r = std::max(8.0f, collect_radius);
     const f32 r2 = r * r;
     for (auto& pk : pickups_) {
-        if (pk.respawn_timer > 0.0f) {
+        if (pk.in_crate || pk.respawn_timer > 0.0f) {
             continue;
         }
         if (pk.kind == PickupKind::LongJump || pk.kind == PickupKind::Suit) {
@@ -899,17 +901,7 @@ bool WorldSimulation::try_collect_pickup_for_actor(
         }
 
         pk.respawn_timer = 20.0f;
-        if (!pk.base_vertices.empty()) {
-            DirtyVertexSlice collapsed{};
-            collapsed.first_vertex = pk.first_vertex;
-            collapsed.vertices = pk.base_vertices;
-            for (auto& v : collapsed.vertices) {
-                v.pos[0] = 0.0f;
-                v.pos[1] = -99999.0f;
-                v.pos[2] = 0.0f;
-            }
-            dirty_slices_.push_back(std::move(collapsed));
-        }
+        emit_pickup_slice(pk, false);
         sound_events_.push_back({
             (pk.kind == PickupKind::Health || pk.kind == PickupKind::Battery)
                 ? "items/smallmedkit1.wav"
@@ -955,7 +947,7 @@ void WorldSimulation::append_interaction_keys(Vec3 player_g, f32 radius, std::ve
         if (dx * dx + dy * dy + dz * dz <= radius * radius) out.push_back(static_cast<u32>(i));
     }
     for (std::size_t i = 0; i < pickups_.size(); ++i) {
-        if (pickups_[i].respawn_timer > 0.0f) out.push_back(kPickupBase + static_cast<u32>(i));
+        if (!pickups_[i].in_crate && pickups_[i].respawn_timer > 0.0f) out.push_back(kPickupBase + static_cast<u32>(i));
     }
 }
 
