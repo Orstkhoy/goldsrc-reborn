@@ -138,7 +138,7 @@ void CsMatchSystem::configure_bot_move_params(CsBot& bot, bool frozen) const noe
     p.max_speed = deathmatch_ffa_ ? 320.0f : 250.0f;
     p.weapon_max_speed = deathmatch_ffa_ ? 320.0f : 250.0f;
     p.walk_speed_ratio = 0.52f;
-    p.crouch_speed_ratio = 0.34f;
+    p.crouch_speed_ratio = 0.333f;
     bot.player_move.set_params(p);
 }
 

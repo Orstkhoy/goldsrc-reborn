@@ -38,6 +38,7 @@ int main(int argc, char** argv) {
         run_campaign_hazard_tests();
         run_campaign_train_tests();
         run_tram_ride_tests();
+        run_original_movement_tests();
         run_campaign_turret_tests();
         run_campaign_delay_tests();
         run_campaign_item_tests();
