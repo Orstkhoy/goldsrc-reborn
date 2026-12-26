@@ -6,6 +6,9 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 ---
 
 ## Unreleased
+- **Joining a Server Works from the Main Menu (`#146`):** Joining with a room code, an address or the server list froze the screen when no map was loaded, because the network only ran inside a map. Now the menu says how joining goes, loads or downloads the map of the server and starts the game. If a server does not answer for 12 seconds or closes, the menu says so.
+- **The Menu No Longer Stops a Server (`#146`):** A hosted game goes on while the host is in the menu or has minimized the window. The server list also fills by itself, without a map and without a second click on refresh.
+- **Room Codes for the Internet (`#146`):** With `sv_lan 0` and a relay, the code shown right after hosting had the home address in it and could not work for others. The game now makes a new code as soon as it knows the outside address, and shows it in the chat.
 - **Record Your Play:** `goldsrc_reborn --record=<file>` writes down where you go, where you look and which keys you hold, also over map changes. [goldsrc-gym](https://github.com/Orstkhoy/goldsrc-gym) learns from it. While recording, you move by the same rules as its bots.
 
 ## v0.11.4.2 — Gun Animation, Sound & Model Hotfix

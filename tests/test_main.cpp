@@ -49,6 +49,7 @@ int main(int argc, char** argv) {
         run_net_hardening_tests();
         run_v01101_hud_vgui_tests();
         run_desktop_menu_tests();
+        run_join_server_tests();
     }
     if (suite == "all" || suite == "ai_bots") {
         run_ai_bots_tests();

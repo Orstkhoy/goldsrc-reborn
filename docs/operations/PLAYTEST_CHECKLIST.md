@@ -29,6 +29,7 @@ Run this 6-part smoke checklist before cutting any `v0.11.x` or `v0.12.x` releas
 
 ## 5. Authoritative Multiplayer, Stateless Room Codes & `F10` Diagnostics
 - [ ] Hosting (`--host` / **Create Server**) or running `--dedicated` generates a 1-click **`GSR-XXXX-XXXX-XXXXX` Room Code** (`Copy Room Code` / `Join by Code` in Server Browser, Windows Rust Launcher, and Android Network tab) and syncs authoritative CS 1.6 rounds/economy/buy/C4, lag-compensated hitgroups, `impulse 201` sprays, `mapcycle.txt` + `rtv`/`nominate`, `*DEAD*`/`(Terrorist)` chat prefixes, and human+bot spectator cycling.
+- [ ] Joining from the main menu, with no map loaded, works with a room code, an address and the server list. A wrong address leads back to the menu with a reason, and the host can open the menu or minimize the window without stopping the game (`#146`).
 - [ ] Native Desktop (`K` `+voicerecord` via Win32/ALSA/CoreAudio) and Android (`MIC`) 16 kHz Push-to-Talk voice chat transmit clearly with HUD speaker nameplates, `net_graph 1..3` shows rolling 3-second packet loss, and missing custom `.bsp` maps download + verify `CRC32` via FastDL or chunked UDP.
 - [ ] Pressing **`F10`** writes `bug_reports/gsr_bug_<map>_<timestamp>.txt` and opens `.github/ISSUE_TEMPLATE/bug_report.yml` with pre-populated diagnostics.
 

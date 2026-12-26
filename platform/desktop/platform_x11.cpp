@@ -703,22 +703,26 @@ int run_x11_windowed(
             }
         }
         if (!x11_mapped) {
+            // A server or a connection goes on while nobody looks
+            if (engine.is_multiplayer_active()) engine.step_frame(cmd, dt, true);
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
             continue;
         }
         // The menu can save settings, so give the player's own ones back first
         if (replay != nullptr && !replay->finished() && menu.open) replay->release(engine);
         if (recorder != nullptr && menu.open) recorder->pause(engine);
-        if (!menu.open && engine.has_loaded_world()) {
-            if (replay != nullptr && !replay->finished()) {
-                replay->advance(engine, dt);
-                cam.yaw = replay->yaw();
-                cam.pitch = replay->pitch();
-            } else {
-                if (recorder != nullptr) recorder->before_step(engine);
-                engine.step_player(cmd, dt);
-                if (recorder != nullptr) recorder->after_step(engine, dt);
-            }
+        const bool playing = !menu.open && engine.has_loaded_world();
+        if (playing && replay != nullptr && !replay->finished()) {
+            replay->advance(engine, dt);
+            cam.yaw = replay->yaw();
+            cam.pitch = replay->pitch();
+        } else {
+            if (playing && recorder != nullptr) recorder->before_step(engine);
+            engine.step_frame(cmd, dt, menu.open);
+            if (playing && recorder != nullptr) recorder->after_step(engine, dt);
+        }
+        (void)menu.follow_connection(engine);
+        if (playing) {
             gsr::f32 bdy = 0.0f, bdp = 0.0f;
             if (engine.take_bound_view_angle_delta(bdy, bdp)) {
                 cam.yaw += bdy;

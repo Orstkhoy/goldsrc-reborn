@@ -168,6 +168,7 @@ void Engine::poll_async_dns_connect() {
     if (!resolved) {
         console_.print("Could not resolve server address: " + addr_text);
         chat_lines_.push_back("DNS FAILED: " + addr_text);
+        connection_notice_ = "Could not find the server " + addr_text;
         return;
     }
     net_client_.set_interp_delay(console_.get_float("cl_interp", 0.05f));
@@ -198,6 +199,7 @@ void Engine::poll_async_dns_connect() {
     );
     if (!res) {
         console_.print("Connect failed: " + res.error().message);
+        connection_notice_ = "Connect failed: " + res.error().message;
         return;
     }
     net::SavedServerEntry hist{};
@@ -284,6 +286,8 @@ void Engine::disconnect_multiplayer() {
     weapons_.cancel_active_actions();
     net_client_.disconnect();
     net_server_.stop();
+    had_connection_ = false;
+    connection_notice_.clear();
     net_cmd_accum_s_ = 0.0f;
     net_cmd_pending_buttons_ = 0u;
     async_dns_.reset();
@@ -750,6 +754,7 @@ std::string Engine::generate_active_invite_code() {
     const u16 token = net::derive_invite_token(ephemeral_room_secret_, port, bucket);
     net_server_.register_invite_token(token, net_clock_s_ + 300.0);
     active_invite_code_ = net::encode_invite_code(host_addr.ipv4_host, host_addr.port, token);
+    room_code_address_ = host_addr;
     return active_invite_code_;
 }
 
@@ -778,6 +783,9 @@ std::string Engine::multiplayer_status_summary() const {
     }
     if (net_client_.state() == net::ClientConnState::Connecting) {
         return "Connecting to " + net_client_.server_address().to_string() + "...";
+    }
+    if (async_dns_) {
+        return "Looking for " + async_dns_->address_text + "...";
     }
     return "Offline (LAN IP: " + net::detect_local_ipv4() + ")";
 }
@@ -842,6 +850,93 @@ void Engine::step_server_map_download() {
     if (task->take_result(bytes, error) && save_and_load_downloaded_map(task->map_name(), bytes)) return;
     core::log_warn("NetClient", "FastDL failed (" + (error.empty() ? std::string("map did not load") : error) + "), trying the game server.");
     begin_inband_map_download(task->map_name());
+}
+
+// Loads the map of the server we are connected to, and downloads it first if it is missing.
+void Engine::follow_server_map() {
+    if (!net_client_.is_connected()) {
+        fastdl_task_.reset();
+        last_auto_loaded_server_map_.clear();
+        return;
+    }
+    const std::string srv_map = net_client_.server_map();
+    if (srv_map.empty()) return;
+    const std::string srv_map_l = formats::to_lower_ascii(srv_map);
+    if (srv_map_l != formats::to_lower_ascii(world_info_.map_name) &&
+        srv_map_l != formats::to_lower_ascii(last_auto_loaded_server_map_)) {
+        last_auto_loaded_server_map_ = srv_map;
+        const std::string target_l = srv_map_l.ends_with(".bsp") ? srv_map_l : srv_map_l + ".bsp";
+        const auto local = std::find_if(discovered_maps_.begin(), discovered_maps_.end(), [&](const auto& mp) {
+            return formats::to_lower_ascii(mp.filename().string()) == target_l;
+        });
+        const bool loaded_local = local != discovered_maps_.end() && load_bsp_file(std::filesystem::path(*local));
+        fastdl_task_.reset();
+        if (!loaded_local) {
+            begin_server_map_download(srv_map);
+        }
+    }
+    step_server_map_download();
+}
+
+void Engine::step_frame(const physics::MoveCommand& cmd, f32 dt, bool menu_open) {
+    if (!initialized_) return;
+    if (has_world_ && (!menu_open || is_multiplayer_active())) {
+        step_player(cmd, dt);
+    } else {
+        step_network_only(dt);
+    }
+    note_connection_end();
+}
+
+void Engine::step_network_only(f32 dt) {
+    net_clock_s_ += static_cast<f64>(std::isfinite(dt) ? std::clamp(dt, 0.001f, 0.05f) : 0.001f);
+    poll_server_lists();
+    poll_async_dns_connect();
+    if (has_world_ || net_client_.state() == net::ClientConnState::Disconnected) return;
+    // Joining from the main menu: keeps the connection alive until the map of the server is loaded
+    net_client_.send_user_cmd({}, active_net_weapon_code(), 0.01f, net_clock_s_);
+    net_client_.poll(net_clock_s_);
+    follow_server_map();
+    drain_net_client_events();
+    if (has_world_) {
+        restored_view_yaw_ = world_info_.spawn_yaw_radians;
+        restored_view_pitch_ = 0.0f;
+        has_restored_view_angles_ = true;
+    }
+}
+
+// Shows servers in the open server list as soon as they answer, and keeps the selected one selected.
+void Engine::poll_server_lists() {
+    lan_scanner_.poll(net_clock_s_);
+    master_client_.poll(net_clock_s_);
+    auto& sb = server_browser_dialog_;
+    if (!sb.visible) return;
+    const std::size_t found = lan_scanner_.results().size() + master_client_.results().size();
+    if (found == listed_servers_ && sb.refreshing == master_client_.is_querying()) return;
+    listed_servers_ = found;
+
+    std::vector<ui::ServerBrowserRow> shown;
+    ui::filter_and_sort_server_rows(sb, shown);
+    const bool has_selection = sb.selected_row >= 0 && sb.selected_row < static_cast<int>(shown.size());
+    const std::string selected = has_selection ? shown[static_cast<std::size_t>(sb.selected_row)].address : std::string{};
+    refresh_server_browser_rows();
+    ui::filter_and_sort_server_rows(sb, shown);
+    const auto it = std::find_if(shown.begin(), shown.end(), [&](const auto& r) { return r.address == selected; });
+    sb.selected_row = (has_selection && it != shown.end()) ? static_cast<int>(it - shown.begin()) : -1;
+}
+
+void Engine::note_connection_end() {
+    const bool has_connection = net_client_.state() != net::ClientConnState::Disconnected;
+    if (had_connection_ && !has_connection && !net_client_.reject_reason().empty()) {
+        connection_notice_ = net_client_.reject_reason();
+        console_.print(connection_notice_);
+    }
+    had_connection_ = has_connection;
+}
+
+std::optional<std::string> Engine::take_connection_notice() {
+    if (connection_notice_.empty()) return std::nullopt;
+    return std::exchange(connection_notice_, std::string{});
 }
 
 void Engine::drain_net_client_events() {

@@ -84,6 +84,12 @@ struct DesktopMenuController {
     );
     void open_change_game_page(gsr::runtime::Engine& engine);
     bool switch_game_folder(gsr::runtime::Engine& engine, const std::filesystem::path& folder);
+    // Call after every frame. Without a map, the menu stays open and says how joining a server goes, so the screen is
+    // never empty. Returns true when a server was joined and the game should take the mouse.
+    bool follow_connection(gsr::runtime::Engine& engine);
+
+private:
+    bool joining_ = false;
 };
 
 #if defined(_WIN32) || (defined(GSR_HAS_X11) && GSR_HAS_X11)

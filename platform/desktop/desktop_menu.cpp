@@ -425,6 +425,36 @@ bool DesktopMenuController::handle_escape(gsr::runtime::Engine& engine) {
     return false;
 }
 
+bool DesktopMenuController::follow_connection(gsr::runtime::Engine& engine) {
+    const auto show = [&](std::string text) {
+        if (open && status_notice == text) return;
+        open = true;
+        status_notice = std::move(text);
+        sync_to_engine(engine);
+    };
+    if (auto notice = engine.take_connection_notice()) {
+        joining_ = false;
+        page = Page::Main;
+        selected = 0;
+        show(std::move(*notice));
+        return false;
+    }
+    if (engine.has_loaded_world()) {
+        if (!std::exchange(joining_, false)) return false;
+        open = false;
+        status_notice.clear();
+        sync_to_engine(engine);
+        return true;
+    }
+    if (engine.is_multiplayer_active()) {
+        joining_ = true;
+        show(engine.multiplayer_status_summary());
+    } else if (std::exchange(joining_, false) || !open) {
+        show({});
+    }
+    return false;
+}
+
 void DesktopMenuController::sync_to_engine(gsr::runtime::Engine& engine) {
     gsr::ui::MainMenuState m{};
     m.visible = open;

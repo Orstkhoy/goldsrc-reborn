@@ -108,10 +108,14 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     tick_kill_feed(dt);
     net_clock_s_ += static_cast<f64>(std::clamp(dt, 0.001f, 0.05f));
     step_qol_v0114(dt);
-    lan_scanner_.poll(net_clock_s_);
-    master_client_.poll(net_clock_s_);
+    poll_server_lists();
     if (net_server_.is_running()) {
         net_server_.set_bot_count(static_cast<u8>(std::clamp<std::size_t>(cs_match_.bots().size(), 0u, 31u)));
+        // The relay tells an internet server its outside address a moment after the start. Codes from before do not work.
+        const auto outside = net_server_.stun_reflexive_address();
+        if (!net_server_.config().lan_only && outside.has_value() && *outside != room_code_address_) {
+            chat_lines_.push_back("ROOM CODE FOR THE INTERNET: " + generate_active_invite_code());
+        }
         if (server_browser_dialog_.visible) {
             if (active_invite_code_.empty()) {
                 (void)generate_active_invite_code();
@@ -967,36 +971,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         }
         net_client_.poll(net_clock_s_);
 
-        // Auto-load server map on connect if client is on a different map
-        if (net_client_.is_connected() && !net_client_.server_map().empty()) {
-            const std::string& srv_map = net_client_.server_map();
-            const std::string srv_map_l = formats::to_lower_ascii(srv_map);
-            if (srv_map_l != formats::to_lower_ascii(world_info_.map_name) &&
-                srv_map_l != formats::to_lower_ascii(last_auto_loaded_server_map_)) {
-                last_auto_loaded_server_map_ = srv_map;
-                std::string target_l = srv_map_l;
-                if (target_l.size() < 4 || target_l.substr(target_l.size() - 4) != ".bsp") {
-                    target_l += ".bsp";
-                }
-                bool loaded_local = false;
-                for (const auto& mp : discovered_maps_) {
-                    if (formats::to_lower_ascii(mp.filename().string()) == target_l) {
-                        if (load_bsp_file(mp)) {
-                            loaded_local = true;
-                        }
-                        break;
-                    }
-                }
-                fastdl_task_.reset();
-                if (!loaded_local) {
-                    begin_server_map_download(srv_map);
-                }
-            }
-            step_server_map_download();
-        } else if (!net_client_.is_connected()) {
-            fastdl_task_.reset();
-            last_auto_loaded_server_map_.clear();
-        }
+        follow_server_map();
 
         // Apply replicated interactive world brush entities on remote clients
         if (!net_server_.is_running()) {
