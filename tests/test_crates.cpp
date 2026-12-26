@@ -2,6 +2,8 @@
 
 #include "test_harness.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <initializer_list>
 #include <string>
@@ -297,9 +299,104 @@ void test_rises_with_the_player() {
     }
 }
 
+// The only item of the map, which a crate drops.
+const world::WorldSimulation::PickupItem& item_of(const Chamber& c) {
+    static const world::WorldSimulation::PickupItem none{};
+    const auto& items = c.engine.world_sim().pickups();
+    expect(items.size() == 1u, "crates: the map has one item");
+    return items.empty() ? none : items.front();
+}
+
+// How far the drawn model of an item is away from the place where a player can take it.
+f32 model_distance(const world::WorldSimulation::PickupItem& item) {
+    const Vec3 at = physics::BspCollisionWorld::goldsrc_to_yup(item.origin_goldsrc);
+    f32 far_away = item.base_vertices.empty() ? 1e9f : 0.0f;
+    for (const auto& v : item.base_vertices) {
+        far_away = std::max({far_away, std::abs(v.pos[0] - at.x), std::abs(v.pos[1] - at.y), std::abs(v.pos[2] - at.z)});
+    }
+    return far_away;
+}
+
+void test_item_in_crate() {
+    Thing full = kInFront;
+    full.keys = "\"spawnflags\" \"128\"\n\"health\" \"10\"\n\"spawnobject\" \"2\"\n"; // Breakable, with a health kit
+    Chamber c({full});
+    expect(item_of(c).in_crate && c.engine.world_sim().pickup_count() == 0u, "crates: an item in a crate is not in the world yet");
+    expect(model_distance(item_of(c)) < 40.0f, "crates: an item in a crate has its model from the start");
+    c.run(150, 1.0f);
+    const Vec3 moved = c.moved(full);
+    expect(moved.y > 60.0f, "crates: a full crate can be pushed");
+    const std::string whole = c.engine.serialize_save_state();
+
+    expect(c.engine.world_sim().damage_entity(1, 20.0f), "crates: a full crate breaks");
+    const auto shown = c.engine.world_sim().take_dirty_vertex_slices();
+    const bool drawn = std::any_of(shown.begin(), shown.end(), [&](const auto& s) {
+        return !s.vertices.empty() && s.first_vertex == item_of(c).first_vertex && s.vertices.front().pos[1] > -1000.0f;
+    });
+    expect(drawn, "crates: the dropped item is drawn");
+    expect(c.engine.world_sim().pickup_count() == 1u && !item_of(c).in_crate, "crates: the broken crate drops its item");
+    expect(std::abs(item_of(c).origin_goldsrc.y - (full.at.y + 24.0f + moved.y)) < 1.0f, "crates: the item lies where the crate was pushed to");
+    expect(model_distance(item_of(c)) < 40.0f, "crates: the model lies where the item is");
+
+    // Saved after the crate broke, but before anybody took the item
+    std::string broken;
+    c.engine.world_sim().serialize_state(broken);
+    Chamber later({full});
+    later.engine.world_sim().deserialize_state(broken);
+    expect(!item_of(later).in_crate && item_of(later).respawn_timer <= 0.0f, "crates: a saved game keeps a dropped item");
+    expect(std::abs(item_of(later).origin_goldsrc.y - item_of(c).origin_goldsrc.y) < 1.0f, "crates: a saved game keeps its place");
+
+    // Saved while the crate was whole
+    Chamber before({full});
+    expect(before.engine.deserialize_save_state(whole).ok(), "crates: a game with a full crate loads");
+    expect(item_of(before).in_crate, "crates: the item of a whole crate stays inside after loading");
+}
+
+void test_item_falls() {
+    // Too high to push, so this breaks in the air and its item has to come down
+    Thing high = small_crate({100.0f, -400.0f, 120.0f});
+    high.classname = "func_breakable";
+    high.keys = "\"health\" \"10\"\n\"spawnobject\" \"1\"\n";
+    Chamber c({high});
+    c.run(5);
+    expect(item_of(c).origin_goldsrc.z > 100.0f, "crates: an item waits where its crate is");
+    expect(c.engine.world_sim().damage_entity(1, 20.0f), "crates: a high crate breaks");
+    c.run(5);
+    expect(std::abs(item_of(c).origin_goldsrc.z) < 3.0f, "crates: a dropped item falls to the floor");
+    expect(model_distance(item_of(c)) < 40.0f, "crates: the model falls with it");
+}
+
+// Taking an item may fire a target that breaks crates. Their items must not disturb the list that is being walked.
+void test_item_breaks_crates() {
+    formats::BspWorldMesh mesh{};
+    mesh.entities.push_back({"item_battery", {{"classname", "item_battery"}, {"origin", "0 0 0"}, {"target", "boom"}}});
+    constexpr u32 kCrates = 40u;
+    for (u32 i = 1; i <= kCrates; ++i) {
+        formats::BspSubmodelSpan box{};
+        box.model_index = i;
+        box.mins_goldsrc = {1000.0f + 64.0f * static_cast<f32>(i), 0.0f, 0.0f};
+        box.maxs_goldsrc = {1032.0f + 64.0f * static_cast<f32>(i), 32.0f, 32.0f};
+        mesh.submodels.push_back(box);
+        mesh.entities.push_back({"func_breakable", {{"classname", "func_breakable"}, {"targetname", "boom"},
+            {"model", "*" + std::to_string(i)}, {"health", "10"}, {"spawnobject", "2"}}});
+    }
+    mesh.entities.push_back({"item_healthkit", {{"classname", "item_healthkit"}, {"origin", "8 0 0"}}});
+    world::WorldSimulation sim;
+    sim.load_from_world(mesh);
+    expect(sim.pickup_count() == 2u, "crates: only the two items outside the crates can be taken at first");
+    const std::size_t listed = sim.pickups().size();
+    sim.step({0.0f, 0.0f, 20.0f}, {0.0f, 48.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, false, 0.01f);
+    expect(sim.take_pickup_events().size() == 2u, "crates: both items are taken in the step that breaks the crates");
+    expect(sim.pickup_count() == 2u + kCrates, "crates: every crate drops its item");
+    expect(sim.pickups().size() == listed, "crates: the list of items does not grow while it is walked");
+}
+
 } // namespace
 
 void run_crate_tests() {
+    test_item_in_crate();
+    test_item_falls();
+    test_item_breaks_crates();
     test_push();
     test_pull();
     test_things_in_the_way();

@@ -5,11 +5,31 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
+#include <string>
 #include <unordered_map>
 
 namespace gsr::world {
 
 using namespace sim_detail;
+
+std::optional<CrateItem> crate_item_of(const formats::BspEntityData& ent, const formats::BspWorldMesh& mesh) {
+    if (ent.classname != "func_breakable" && ent.classname != "func_pushable") return std::nullopt;
+    CrateItem item{};
+    item.classname = breakable_spawn_object_classname(static_cast<int>(get_kv_float(ent.kv, "spawnobject", 0.0f)));
+    if (item.classname == nullptr) return std::nullopt;
+    const std::string model = get_kv_str(ent.kv, "model");
+    for (const auto& sm : mesh.submodels) {
+        if (model != "*" + std::to_string(sm.model_index)) continue;
+        item.origin_goldsrc = {
+            (sm.mins_goldsrc.x + sm.maxs_goldsrc.x) * 0.5f + sm.base_origin_goldsrc.x,
+            (sm.mins_goldsrc.y + sm.maxs_goldsrc.y) * 0.5f + sm.base_origin_goldsrc.y,
+            sm.mins_goldsrc.z + sm.base_origin_goldsrc.z + 1.0f
+        };
+        return item;
+    }
+    return std::nullopt;
+}
 
 void WorldSimulation::load_brush_entity_from_world(
     const formats::BspWorldMesh& mesh,

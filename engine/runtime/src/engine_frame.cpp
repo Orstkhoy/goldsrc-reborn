@@ -316,6 +316,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                     dm_pks.reserve(w_pickups.size());
                     for (std::size_t pi = 0; pi < w_pickups.size(); ++pi) {
                         const auto& pk = w_pickups[pi];
+                        if (pk.in_crate) continue;
                         ai::PickupView pv{};
                         pv.entity_id = static_cast<i32>(pi);
                         pv.origin_g = pk.origin_goldsrc;
@@ -665,6 +666,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                     dm_pks.reserve(w_pickups.size());
                     for (std::size_t pi = 0; pi < w_pickups.size(); ++pi) {
                         const auto& pk = w_pickups[pi];
+                        if (pk.in_crate) continue;
                         ai::PickupView pv{};
                         pv.entity_id = static_cast<i32>(pi);
                         pv.origin_g = pk.origin_goldsrc;

@@ -176,7 +176,10 @@ inline bool try_map_pickup_classname(std::string_view cls, PickupEvent& out) {
     return false;
 }
 
-// HL1 CBreakable::pSpawnObjects (dlls/func_break.cpp:39-61), 1-indexed (0 = nothing).
+// A pickup with this `respawn_timer` does not come back.
+inline constexpr f32 kPickupTaken = 1e9f;
+
+// What a crate can hold, by the number that map makers choose (`spawnobject`, 0 = nothing).
 inline const char* breakable_spawn_object_classname(int spawn_object) noexcept {
     static constexpr const char* kSpawnObjects[22] = {
         nullptr,               // 0: nothing

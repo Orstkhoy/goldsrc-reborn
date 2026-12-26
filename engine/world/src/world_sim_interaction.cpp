@@ -567,15 +567,74 @@ void WorldSimulation::apply_use(const StepFrame& frame, const UseTarget& use) {
     }
 }
 
+// Shows a pickup in the world, or hides it.
+void WorldSimulation::emit_pickup_slice(const PickupItem& pk, bool visible) {
+    if (pk.base_vertices.empty()) return;
+    DirtyVertexSlice slice{pk.first_vertex, pk.base_vertices};
+    if (!visible) {
+        for (auto& v : slice.vertices) {
+            v.pos[0] = 0.0f;
+            v.pos[1] = -99999.0f;
+            v.pos[2] = 0.0f;
+        }
+    }
+    dirty_slices_.push_back(std::move(slice));
+}
+
+namespace {
+
+void move_pickup(WorldSimulation::PickupItem& pk, Vec3 to_goldsrc) {
+    const Vec3 by = physics::BspCollisionWorld::goldsrc_to_yup(math::sub(to_goldsrc, pk.origin_goldsrc));
+    pk.origin_goldsrc = to_goldsrc;
+    for (auto& v : pk.base_vertices) {
+        v.pos[0] += by.x;
+        v.pos[1] += by.y;
+        v.pos[2] += by.z;
+    }
+}
+
+} // namespace
+
+// The items of all crates lie ready from the start, so this only has to bring one out.
+void WorldSimulation::drop_crate_item(const BrushEntity& crate) {
+    for (auto& pk : pickups_) {
+        if (!pk.in_crate || pk.crate_id != crate.id) continue;
+        const Vec3 at = current_offset_goldsrc(crate); // It may have been pushed away
+        move_pickup(pk, {
+            (crate.base_mins_goldsrc.x + crate.base_maxs_goldsrc.x) * 0.5f + at.x,
+            (crate.base_mins_goldsrc.y + crate.base_maxs_goldsrc.y) * 0.5f + at.y,
+            crate.base_mins_goldsrc.z + at.z + 1.0f
+        });
+        pk.in_crate = false;
+        pk.falling = true;
+        pk.respawn_timer = 0.0f;
+        emit_pickup_slice(pk, true);
+        return;
+    }
+}
+
 // Point Pickups (healthkits, HEV batteries, weapons, ammo)
 void WorldSimulation::step_pickups(const StepFrame& frame) {
     for (auto& pk : pickups_) {
+        if (pk.in_crate) continue;
         if (pk.respawn_timer > 0.0f) {
             pk.respawn_timer = std::max(0.0f, pk.respawn_timer - frame.dt);
-            if (pk.respawn_timer <= 0.0f && !pk.base_vertices.empty()) {
-                dirty_slices_.push_back(DirtyVertexSlice{pk.first_vertex, pk.base_vertices});
+            if (pk.respawn_timer <= 0.0f) {
+                emit_pickup_slice(pk, true);
             }
             continue;
+        }
+        if (pk.falling && frame.collision != nullptr && frame.collision->valid()) {
+            const Vec3 from{pk.origin_goldsrc.x, pk.origin_goldsrc.y, pk.origin_goldsrc.z + 4.0f};
+            const auto floor = frame.collision->trace_hull(from, {from.x, from.y, from.z - 1024.0f}, 0u);
+            // The broken crate itself may still be in the way for a moment
+            if (!floor.start_solid && !floor.all_solid) {
+                pk.falling = false;
+                if (floor.fraction < 1.0f) {
+                    move_pickup(pk, {pk.origin_goldsrc.x, pk.origin_goldsrc.y, floor.end_pos.z + 1.0f});
+                    emit_pickup_slice(pk, true);
+                }
+            }
         }
         const f32 dx = frame.player_origin_goldsrc.x - pk.origin_goldsrc.x;
         const f32 dy = frame.player_origin_goldsrc.y - pk.origin_goldsrc.y;
@@ -590,19 +649,9 @@ void WorldSimulation::step_pickups(const StepFrame& frame) {
         if (!pickup_blocked && (dx * dx + dy * dy + dz * dz <= reach * reach)) {
             // Single-player Campaign & Hazard Course (!is_deathmatch_) consume pickups permanently!
             pk.respawn_timer = (!is_deathmatch_ || pk.kind == PickupKind::LongJump || pk.kind == PickupKind::Suit)
-                ? 1e9f
+                ? kPickupTaken
                 : 20.0f;
-            if (!pk.base_vertices.empty()) {
-                DirtyVertexSlice collapsed{};
-                collapsed.first_vertex = pk.first_vertex;
-                collapsed.vertices = pk.base_vertices;
-                for (auto& v : collapsed.vertices) {
-                    v.pos[0] = 0.0f;
-                    v.pos[1] = -99999.0f;
-                    v.pos[2] = 0.0f;
-                }
-                dirty_slices_.push_back(std::move(collapsed));
-            }
+            emit_pickup_slice(pk, false);
             if (pk.amount > 0 || pk.kind == PickupKind::Weapon ||
                 pk.kind == PickupKind::Suit || pk.kind == PickupKind::LongJump) {
                 pickup_events_.push_back({pk.kind, pk.weapon, pk.amount});

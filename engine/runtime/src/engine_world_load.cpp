@@ -462,7 +462,8 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     };
 
     for (const auto& ent : mesh.entities) {
-        const std::string& cls = ent.classname;
+        const auto crate_item = world::crate_item_of(ent, mesh); // Built here too, and hidden until the crate breaks
+        const std::string cls = crate_item ? crate_item->classname : ent.classname;
         const char* mdl_rel = nullptr;
         int fallback_cat = -1;
         if (cls == "item_healthkit") { mdl_rel = "models/w_medkit.mdl"; fallback_cat = 0; }
@@ -495,14 +496,16 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         else if (cls == "weaponbox") { mdl_rel = "models/w_weaponbox.mdl"; fallback_cat = 3; }
         if (mdl_rel == nullptr) continue;
 
-        const auto org_it = ent.kv.find("origin");
-        if (org_it == ent.kv.end()) continue;
         Vec3 org_g{};
-        {
+        if (crate_item) {
+            org_g = crate_item->origin_goldsrc;
+        } else {
+            const auto org_it = ent.kv.find("origin");
+            if (org_it == ent.kv.end()) continue;
             std::istringstream iss(org_it->second);
             if (!(iss >> org_g.x >> org_g.y >> org_g.z)) continue;
         }
-        if (has_collision && cls != "item_suit") {
+        if (has_collision && !crate_item && cls != "item_suit") {
             const Vec3 start_g{org_g.x, org_g.y, org_g.z + 4.0f};
             const Vec3 end_g{org_g.x, org_g.y, org_g.z - 256.0f};
             const auto tr = next_collision.trace_hull(start_g, end_g, 0u);

@@ -776,13 +776,33 @@ void WorldSimulation::load_from_world(
             PickupEvent pe{};
             if (try_map_pickup_classname(cls, pe) && parse_vec3(get_kv_str(ent.kv, "origin"), org_g)) {
                 const std::string pk_target = to_lower(get_kv_str(ent.kv, "target"));
-                pickups_.push_back({pe.kind, pe.weapon, pe.amount, org_g, 0.0f, 0u, 0u, {}, pk_target, {}});
+                pickups_.push_back({pe.kind, pe.weapon, pe.amount, org_g, 0.0f, 0u, 0u, {}, pk_target});
                 continue;
             }
         }
 
         // 3. Brush-based interactive entities & volumes (model = "*N")
         load_brush_entity_from_world(mesh, ent, submodel_map, next_id);
+    }
+
+    // The items in crates come after all others, so that saved games of older versions still fit.
+    for (const auto& crate : entities_) {
+        const char* const name = breakable_spawn_object_classname(crate.spawn_object);
+        PickupEvent pe{};
+        if (name == nullptr || !try_map_pickup_classname(name, pe)) continue;
+        PickupItem item{};
+        item.kind = pe.kind;
+        item.weapon = pe.weapon;
+        item.amount = pe.amount;
+        item.origin_goldsrc = {
+            (crate.base_mins_goldsrc.x + crate.base_maxs_goldsrc.x) * 0.5f,
+            (crate.base_mins_goldsrc.y + crate.base_maxs_goldsrc.y) * 0.5f,
+            crate.base_mins_goldsrc.z + 1.0f
+        };
+        item.respawn_timer = kPickupTaken;
+        item.crate_id = crate.id;
+        item.in_crate = true;
+        pickups_.push_back(std::move(item));
     }
 
     // Link interior buttons AND cabin doors/wall_toggles (e.g. c0a0e tram door!)
@@ -1039,6 +1059,7 @@ void WorldSimulation::ground_entities(const physics::BspCollisionWorld& collisio
 
     // 1. Drop floating point pickups downward to the BSP floor (GoldSrc DROP_TO_FLOOR)
     for (auto& pk : pickups_) {
+        if (pk.in_crate) continue; // It falls when its crate breaks
         if (pk.kind == PickupKind::Suit) continue; // Keep HEV suit on its authored brush pedestal
         const Vec3 start{pk.origin_goldsrc.x, pk.origin_goldsrc.y, pk.origin_goldsrc.z + 4.0f};
         const Vec3 end{pk.origin_goldsrc.x, pk.origin_goldsrc.y, pk.origin_goldsrc.z - 256.0f};
@@ -1080,6 +1101,7 @@ void WorldSimulation::bind_pickup_mesh(
             pk.first_vertex = first_vertex;
             pk.vertex_count = static_cast<u32>(base_vertices.size());
             pk.base_vertices = std::move(base_vertices);
+            if (pk.in_crate) emit_pickup_slice(pk, false);
             return;
         }
     }
