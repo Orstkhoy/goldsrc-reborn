@@ -54,6 +54,7 @@ platform/      (desktop Win32/X11/macOS host, Windows Rust launcher, Android Kot
 - Keep all legacy GoldSrc C structs/function pointers strictly isolated inside `engine/compat/`.
 - Keep `engine/runtime/include/gsr/runtime/engine_ffi.h` and `platform/windows/launcher/src/ffi.rs` in strict ABI lockstep (`python3 tools/check_ffi_abi.py`).
 - **Source File Line Cap (`<= 1,350` lines):** Every source/header file under `engine/`, `platform/`, `tools/`, and `tests/` must remain **`<= 1,350` lines** (enforced automatically by `python3 tools/preflight.py --clippy`). Split growing subsystems into cohesive companion `.cpp` files proactively.
+- **Function Cap (`<= 300` lines):** No new C++ function over 300 lines. The old ones are listed in `tools/long_functions.txt`, which may only get shorter. New source files must be named in section 6 of [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). `preflight.py` enforces both.
 - Never name any enum enumerator `None` in headers included alongside X11 (`#define None 0L`).
 - **macOS is paused until `v1.0.0`:** no CI job, release package, or playtest. Keep the macOS and Metal sources in the tree and mirror shared changes into them where practical, but treat them as unbuilt and untested.
 
@@ -111,7 +112,7 @@ Follow the full step-by-step runbook in [**`docs/operations/RELEASE_PLAYBOOK.md`
    - Confirm target `#issue` numbers (using `Fixes #N` in PR body/commits) and never alter field `id:` keys or dropdown values in `.github/ISSUE_TEMPLATE/bug_report.yml` (coupled to `Engine::build_github_bug_url()`).
 3. **Mandatory Preflight & Regression Tests:**
    - Every bugfix PR must add at least one regression test in the matching suite under `tests/` that fails without the fix.
-   - Run **`python3 tools/preflight.py --clippy`** before pushing (verifies C++/Rust FFI ABI parity, RHI symbol isolation, zero proprietary assets, version lockstep, `<= 1,350`-line per-file cap, Rust launcher `cargo clippy -D warnings`, and local `cmake --build` + `ctest` when configured).
+   - Run **`python3 tools/preflight.py --clippy`** before pushing (verifies C++/Rust FFI ABI parity, RHI symbol isolation, zero proprietary assets, version lockstep, `<= 1,350`-line per-file cap, `<= 300`-line function cap, architecture file list, Rust launcher `cargo clippy -D warnings`, and local `cmake --build` + `ctest` when configured).
 4. **Decoupled Release PR & Tagging:**
    - Merge feature/fix PRs into `main` first.
    - Cut a dedicated **Release / Docs Sync PR** (`release/v<VER>` or `docs/v<VER>-...`): run `python3 tools/bump_version.py <VER>`, sync all Markdown docs (`CHANGELOG.md`, `README.md`, `docs/*`), pass all 4 CI jobs, and squash-merge into `main`.

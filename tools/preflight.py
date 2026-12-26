@@ -13,12 +13,15 @@ Checks performed:
   3. Zero proprietary game assets (`.bsp`, `.wad`, `.mdl`, `.wav`, `.mp3`, `.spr`, `.pak`, `.dll`, `.so`, `.dylib`).
   4. Cross-file version string parity across CMake, Android, Rust Cargo, C++ runtime/UI/desktop headers.
   5. Optional Rust launcher `cargo check` (auto-run locally if `cargo` is installed; skipped under `--ci`).
-  6. Optional local CMake build + `ctest` (auto-run locally when a build dir exists and `cmake` is installed).
+  6. No new C++ function over 300 lines (the old ones are listed in `tools/long_functions.txt`).
+  7. Every source file of the listed folders is named in `docs/ARCHITECTURE.md`, and nothing that is gone.
+  8. Optional local CMake build + `ctest` (auto-run locally when a build dir exists and `cmake` is installed).
 """
 
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import pathlib
 import re
 import shutil
@@ -160,6 +163,78 @@ def check_max_file_lines(limit: int = MAX_SOURCE_LINES) -> tuple[bool, str]:
     return True, f"All {scanned} source files in engine/, platform/, tools/, and tests/ are <= {limit} lines."
 
 
+MAX_FUNCTION_LINES = 300
+LONG_FUNCTIONS_LIST = REPO_ROOT / "tools" / "long_functions.txt"
+FUNCTION_GATE_EXTS = {".cpp", ".hpp", ".h", ".mm"}
+# A line at the left edge that can open a function: not a namespace, type, macro, comment or brace
+FUNCTION_START_RE = re.compile(r"^(?!(?:namespace|extern|struct|class|enum|union|using|typedef|template)\b)[A-Za-z_\[].*\(")
+FUNCTION_NAME_RE = re.compile(r"([A-Za-z_~][\w:~]*)\s*\(")
+
+
+def find_long_functions(limit: int = MAX_FUNCTION_LINES) -> dict[str, int]:
+    """Functions that start and end at the left edge, which is how this project writes them."""
+    found: dict[str, int] = {}
+    for base_name in ("engine", "platform", "tools", "tests"):
+        for path in sorted((REPO_ROOT / base_name).rglob("*")):
+            rel = path.relative_to(REPO_ROOT)
+            if path.suffix.lower() not in FUNCTION_GATE_EXTS or any(p in ("target", "build") for p in rel.parts):
+                continue
+            start = 0
+            name = ""
+            for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+                if line.startswith("}"):
+                    if name and lineno - start + 1 > limit:
+                        found[f"{rel.as_posix()} {name}"] = lineno - start + 1
+                    name = ""
+                elif FUNCTION_START_RE.match(line):
+                    m = FUNCTION_NAME_RE.search(line)
+                    start, name = (lineno, m.group(1)) if m and not line.rstrip().endswith(";") else (0, "")
+    return found
+
+
+def check_function_lines() -> tuple[bool, str]:
+    known = {
+        line.strip()
+        for line in LONG_FUNCTIONS_LIST.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    }
+    found = find_long_functions()
+    problems = [f"  {key}: {found[key]} lines. Split it into named parts" for key in sorted(found.keys() - known)]
+    problems += [
+        f"  {key}: no longer over the limit. Take it out of {LONG_FUNCTIONS_LIST.relative_to(REPO_ROOT).as_posix()}"
+        for key in sorted(known - found.keys())
+    ]
+    if problems:
+        return False, f"Function(s) over {MAX_FUNCTION_LINES} lines:\n" + "\n".join(problems)
+    return True, f"No new C++ function over {MAX_FUNCTION_LINES} lines ({len(known)} old ones left to split)."
+
+
+# Folders whose files docs/ARCHITECTURE.md lists one by one (section 6)
+DOCUMENTED_DIRS = (
+    "engine/runtime/src", "engine/world/src", "engine/net/src", "engine/audio/src", "engine/ui/src",
+    "platform/desktop", "tools",
+)
+
+
+def check_documented_files() -> tuple[bool, str]:
+    doc = (REPO_ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    m = re.search(r"^## 6\..*?(?=^## |\Z)", doc, re.M | re.S)
+    if not m:
+        return False, "docs/ARCHITECTURE.md has no section 6 (source file organization)"
+    names = set(re.findall(r"`([\w*]+\.(?:cpp|mm|hpp))`", m.group(0)))
+    sources = [p for d in DOCUMENTED_DIRS for p in sorted((REPO_ROOT / d).glob("*")) if p.suffix in (".cpp", ".mm")]
+    everything = {p.name for d in ("engine", "platform", "tools") for p in (REPO_ROOT / d).rglob("*") if p.suffix in (".cpp", ".mm", ".hpp")}
+    problems = [
+        f"  {p.relative_to(REPO_ROOT).as_posix()}: not named"
+        for p in sources
+        if not any(fnmatch.fnmatchcase(p.name, n) for n in names)
+    ]
+    problems += [f"  {n}: named, but no such file" for n in sorted(names) if not fnmatch.filter(everything, n)]
+    if problems:
+        return False, "docs/ARCHITECTURE.md, section 6, does not match the source files:\n" + "\n".join(problems)
+    return True, f"docs/ARCHITECTURE.md names all {len(sources)} source files of the {len(DOCUMENTED_DIRS)} folders it lists."
+
+
 def check_version_parity() -> tuple[bool, str]:
     cmake_txt = (REPO_ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
     m = re.search(r"project\(\s*goldsrc_reborn\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)", cmake_txt)
@@ -261,6 +336,8 @@ def main() -> int:
         ("Proprietary Asset Hygiene", check_proprietary_assets),
         ("Version Lockstep", check_version_parity),
         ("Source File Line Cap (<= 1350)", check_max_file_lines),
+        ("Function Length (<= 300)", check_function_lines),
+        ("Architecture File List", check_documented_files),
     ]
     if not args.ci and not args.skip_cargo:
         gates.append(("Rust Launcher Check", lambda: check_rust_launcher(args.clippy)))
