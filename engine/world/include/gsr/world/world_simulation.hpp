@@ -820,6 +820,53 @@ private:
         f32 tank_max_range = 2048.0f;
     };
 
+    // What the parts of one step() share.
+    struct StepFrame {
+        Vec3 player_origin_goldsrc{};
+        Vec3 player_eye_yup{};
+        Vec3 look_dir_yup{};
+        bool use_pressed = false;
+        bool use_just_pressed = false;
+        bool player_crouching = false;
+        f32 dt = 0.0f;
+        const physics::BspCollisionWorld* collision = nullptr;
+        Vec3 prev_p_origin{};
+        Vec3 p_min{}; // The player's box
+        Vec3 p_max{};
+        Vec3 swept_p_min{}; // The same box, stretched over this step's movement
+        Vec3 swept_p_max{};
+        std::vector<std::pair<Vec3, Vec3>> train_boxes; // Moving trains only
+        std::vector<std::pair<Vec3, Vec3>> pushable_boxes;
+    };
+
+    // The best things in reach to press [E] on.
+    struct UseTarget {
+        BrushEntity* brush = nullptr;
+        f32 brush_score = 1e9f;
+        f32 brush_facing = -1.0f;
+        NpcEntity* npc = nullptr;
+        f32 npc_score = 1e9f;
+    };
+
+    void step_delayed_fires(f32 dt);
+    void step_env_sound_zones(Vec3 player_eye_yup, const physics::BspCollisionWorld* collision);
+    void build_step_boxes(StepFrame& frame) const;
+    void drive_momentary_targets(BrushEntity& crank, f32 prev_prog);
+    void step_momentary_button(BrushEntity& ent, Vec3 emin, Vec3 emax, const StepFrame& frame);
+    void consider_brush_for_use(BrushEntity& ent, Vec3 emin, Vec3 emax, const StepFrame& frame, UseTarget& use);
+    [[nodiscard]] bool is_brush_touched(const BrushEntity& ent, Vec3 emin, Vec3 emax, const StepFrame& frame) const;
+    void step_trigger_hurt(BrushEntity& ent, Vec3 emin, Vec3 emax, bool overlapping);
+    void touch_brush(BrushEntity& ent, Vec3 emin, Vec3 emax, const StepFrame& frame);
+    void step_brush_interactions(const StepFrame& frame, UseTarget& use);
+    void find_usable_npc(const StepFrame& frame, UseTarget& use);
+    void apply_use(const StepFrame& frame, const UseTarget& use);
+    void step_pickups(const StepFrame& frame);
+    void step_movers(f32 dt);
+    void trigger_nearby_sequences(Vec3 player_origin_goldsrc);
+    void move_npc_clamped(NpcEntity& npc, f32 step_x, f32 step_y, const StepFrame& frame) const;
+    void step_npc_script_move(NpcEntity& npc, const StepFrame& frame);
+    void step_npcs(const StepFrame& frame);
+
     void fire_target_impl(std::string_view target, int depth, int trigger_state = 2, std::string_view caller_key = {});
     void fire_entity_targets(const BrushEntity& ent, int trigger_state = 2);
     void kill_target(std::string_view name);
