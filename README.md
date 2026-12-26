@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.11.4.2)](#latest-update--v01142-gun-animation-sound--model-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Docs](docs/README.md) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.11.4.3)](#latest-update-v01143-campaign-aiming--joining-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Docs](docs/README.md) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -44,9 +44,9 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.11.4.2-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.11.4.2-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan**, **Ray Tracing**, and **DLSS / FSR** in **Graphics & Config** |
-| **Linux x64** | `goldsrc-reborn-v0.11.4.2-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.11.4.3-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.11.4.3-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan**, **Ray Tracing**, and **DLSS / FSR** in **Graphics & Config** |
+| **Linux x64** | `goldsrc-reborn-v0.11.4.3-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
 
 > **macOS is paused until `v1.0.0`.** `v0.11.4` is the last release with a macOS package. The Metal backend stays in the source tree, but it is not built or tested.
 
@@ -54,27 +54,24 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 ---
 
-## Latest Update — `v0.11.4.2` (Gun Animation, Sound & Model Hotfix)
-- **Complete First-Person Animations (`#124`):** Added `ViewmodelAnimator` so draw, shoot, reload, silencer, and throw sequences play to completion instead of cutting off after `0.35 s` (while Tau charge and C4 planting stop immediately on release), and removed the artificial reload dip on real `.mdl` viewmodels.
-  - **Grenades & Shotguns:** Grenades pull their pin (`pullpin`/`pinpull`) and play the full throw (`0.75 s` CS 1.6 / `0.60 s` HL1) before drawing the next one or auto-switching when empty; online `LoadoutSync` now updates weapons in place instead of re-drawing the held gun (and omits zero-reserve grenades). **M3** (`0.45 s`/shell), **XM1014** (`0.30 s`/shell), and **SPAS-12** (`0.50 s`/shell) load one shell at a time (`start_reload` → `insert` → `after_reload`/`pump`) and can fire between shells to interrupt reloading.
-  - **Counter-Strike 1.6 & Half-Life 1 Weapons:** Dual Elites alternate left/right fire (`shoot_left1..5` / `shoot_right1..5`, `shoot_leftlast`/`shoot_rightlast`, `idle_leftempty`), empty pistols lock back (`shootlast`/`shoot_empty`), **M4A1** (`2.0 s`) and **USP** (`3.0 s`) play full silencer attach/detach animations with dedicated `_unsil` sets, **C4** plays `pressbutton` while planting, and duplicate `v_knife_r.mdl` discovery is skipped. In HL1, the snark, hand grenade, satchel (swapping to `v_satchel_radio.mdl` while deployed or detonating), Hivehand (`up` draw), Tau Cannon (`spinup` → `spin` charge loop & `fire2`), Gluon Gun (`fire3`/`fire4`), MP5 M203 launcher (`grenade`), SPAS-12 double shot (`shoot_big` + `scock1.wav` pump), and Crossbow/RPG empty vs. loaded states (`draw2`, `idle2`, crossbow `fire3`) use their authentic sequences.
-- **Weapon Sound & MDL Event Parity (`#124`):**
-  - Embedded sequence sound events (`mstudioevent_t 5004`) now trigger on exact animation frames (flushing remaining pin events on a quick throw), and manual reload, silencer, and pin sounds are suppressed whenever the model already provides its own — fixing doubled audio.
-  - Added variant cycling across **23** multi-recording sound families (`ak47-1/2`, `deagle-1/2`, `famas-1/2`, `galil-1/2`, `m249-1/2`, `m4a1_unsil-1/2`, `mp5-1/2`, `sg552-1/2`, `tmp-1/2`, `usp1/2`, `knife_slash1/2`, `knife_hit1..4`, `hegrenade-1/2`, `flashbang-1/2`, `357_shot1/2`, `hks1/2`, `cbar_hit1/2`, `cbar_hitbod1..3`, `ag_fire1..3`, `sqk_hunt2/3`, `reload1/3`, `xbow_hitbod1/2`, `g_bounce1..3`).
-  - Fixed missing and mismatched sound paths: `dryfire_rifle.wav` on empty CS rifles, `357_cock1.wav` empty click in HL1, `knife_hitwall1.wav` / `cbar_hitbod1.wav` wall-vs-flesh melee hits, `weapons/hegrenade-1.wav` for CS HE explosions (falling back to `explode3.wav`), `radio/ct_enemys.wav` & `radio/ct_fireinhole.wav` for bots and grenade throws, silent `v_rpg` reload, `sqk_hunt2.wav` for snarks, `weapons/reload1.wav` for XM1014, and removed spurious zoom/laser `blip1.wav` and redundant throw/detonator sounds.
-- **Third-Person Poses & Tripmine Models (`#125`):** Players and bots now use each weapon's own third-person pose (`ref_aim_*` / `ref_shoot_*` / `ref_reload_*` & `crouch_*` across **20** poses: `crowbar`, `knife`, `onehanded`, `python`, `dualpistols`, `shotgun`, `mp5`, `rifle`, `ak47`, `carbine`, `m249`, `bow`, `rpg`, `gauss`, `egon`, `hive`, `squeak`, `trip`, `grenade`, `c4`) instead of shared group poses — fixing CS grenades held like C4 and most rifles held like MP5s; custom mod weapons fall back to the nearest grip group. Because GoldSrc ships no `w_tripmine.mdl`, placed mines (`world`) and floor pickups (`ground`) are now built from `models/v_tripmine.mdl` with the hands removed instead of rendering as boxes.
-- **`goldsrc-gym` Replay Playback & QA Worker (`#122`, `#123`):** `goldsrc_reborn --replay=<file>` plays `GSR_QA_REPLAY 1` recordings from [**goldsrc-gym**](https://github.com/Orstkhoy/goldsrc-gym) in the game window (Win32 verified; X11 wired, untested) through the shared `ScriptedInputDriver`, enforcing standard movement CVars (`sv_gravity 800`, `sv_maxspeed 320`, etc.) so runs match across frame rates and map changes, restoring your settings on exit or menu open, then handing control back to you. Developers can also build the standalone headless `gsr_qa_worker` target (not bundled in release archives), speaking shared-memory ABI `v2` (`67,136` bytes/slot, cold-start deterministic resets, `64x36` depth raygrid, entity interaction counters, bundled test chamber without `--map`, and clean exit when the trainer disconnects).
-- **Known Gaps & Internal Refactoring (`#121`, `#122`–`#125`):** Not yet covered: raising/lowering the CS tactical shield, map-placed `armoury_entity` guns, and replication of guns dropped by other online players. Internally, viewmodel loading/animation/event-sound code moved out of `engine.cpp` into `engine_viewmodel.cpp`, new regression suites (`tests/test_weapon_anim.cpp`, `tests/test_qa_session.cpp`) were added, and CI gained Windows Ninja + `ccache` caching, `400 MB` compressed per-commit `main` caches, docs-only PR build skipping, and automatic re-queueing for starved jobs.
+## Latest Update: `v0.11.4.3` (Campaign, Aiming & Joining Hotfix)
+- **Guns shoot where you aim (`#145`):** All CS 1.6 guns have the original spread, so single shots of a standing player land close to where you aim. Both zoom steps of the sniper rifles work, and the scope lines meet exactly where the bullet goes.
+- **Joining a server works from the main menu (`#146`):** With a room code, an address or the server list. The menu says how it goes and why a connection failed. A hosted game goes on while the host is in the menu.
+- **Walking, climbing and swimming like the original (`#143`)**, measured against a recording of the original game.
+- **Half-Life campaign (`#130` to `#141`):** The tram ride of the intro works from start to end. Crates move, fall and float. Doors, lifts, trains, buttons, triggers, turrets and the HEV suit follow the rules of Half-Life.
+- **HD texture packs (`#108`):** Choose a pack for each game with one click in the Windows launcher.
+- **Record your play (`#147`):** `goldsrc_reborn --record=<file>` writes a recording that [goldsrc-gym](https://github.com/Orstkhoy/goldsrc-gym) learns from.
 
 See the full notes in [**`CHANGELOG.md`**](CHANGELOG.md).
 
 > **Up Next:** **`v0.11.5 — Demo Recording/Playback (`.dem`) & Server Admin Polish`** and **`v0.12.0 — Playable Half-Life 1 Campaign`** (`c0a0`–`c5a1`)! See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
 
 <details>
-<summary><strong>Previous Releases (v0.9.0 – v0.11.4.1)</strong> — click to expand</summary>
+<summary><strong>Previous Releases (v0.9.0 – v0.11.4.2)</strong> — click to expand</summary>
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v0.11.4.2`** | Original first-person animations and sounds for all HL1 and CS 1.6 weapons (`#124`), one third-person pose per gun and real tripmine models (`#125`), and goldsrc-gym replays (`#122`, `#123`) |
 | **`v0.11.4.1`** | Original CS 1.6 sniper scope (`#110`), no more glowing crates (`#109`), dropped guns stay for the round (`#111`), old built-in launcher removed (`#112`), working `gsr_relay` (`#117`) and background map downloads (`#118`) |
 | **`v0.11.4`** | CS 1.6 combat & hostage rescue fixes (`#99`, `#100`), all 14 HL1 weapons, authoritative CS 1.6 / HL1 multiplayer with lag compensation, stateless `GSR-` Room Codes, CRC32-verified map downloads, desktop mic voice, `rtv`/`nominate` and `impulse 201` sprays (`#103`–`#107`) |
 | **`v0.11.3`** | Android Mobile TBDR Vulkan Ray Tracing (`2x <= 4`-MRT G-buffer + `rt_gbuffer_finalize`, pre-rotated `hudless_color` swapchain composite before native-res viewmodels & 2D HUD, spatial RT scaling + `O(1)` 8-tap bloom), NDK `AMediaCodec` MP3, SAF `pak0.pak` (`gsrpak://`) & `.zip` HD packs, `#11151B` dark-glass Compose UI, direct VGUI2 touch bridge, and hardware Gyroscope aiming (`#101`) |

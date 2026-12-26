@@ -5,14 +5,24 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 
 ---
 
-## Unreleased
+## v0.11.4.3: Campaign, Aiming & Joining Hotfix (fixes #145, #146)
 - **Guns Shoot Where You Aim (`#145`):** Every shot counted its own recoil as inaccuracy, so even the first bullet of a standing player flew far off. An AK-47 spread almost five times as much as in the original, and a Scout with its scope could miss what it aimed at. All 24 CS 1.6 guns now have the original spread for standing, ducking, moving and jumping, and for sprays, pauses, silencers, bursts and shooting without the scope. Half-Life guns use the numbers of the public SDK, and bullets gather near the middle like in both games.
 - **Working Second Zoom (`#145`):** The renderers never drew less than 50 degrees, so both zoom steps looked the same. Now all zooms are real: 40 and 15 degrees, 10 for the AWP, 20 for the crossbow. The mouse is slower while zoomed in (`zoom_sensitivity_ratio`, default 1.2 like in the original).
 - **Aligned Scopes (`#145`):** The lines of the scope picture do not cross in its middle. They now meet exactly where the bullet goes, and there is no second line next to them.
 - **Joining a Server Works from the Main Menu (`#146`):** Joining with a room code, an address or the server list froze the screen when no map was loaded, because the network only ran inside a map. Now the menu says how joining goes, loads or downloads the map of the server and starts the game. If a server does not answer for 12 seconds or closes, the menu says so.
 - **The Menu No Longer Stops a Server (`#146`):** A hosted game goes on while the host is in the menu or has minimized the window. The server list also fills by itself, without a map and without a second click on refresh.
 - **Room Codes for the Internet (`#146`):** With `sv_lan 0` and a relay, the code shown right after hosting had the home address in it and could not work for others. The game now makes a new code as soon as it knows the outside address, and shows it in the chat.
-- **Record Your Play:** `goldsrc_reborn --record=<file>` writes down where you go, where you look and which keys you hold, also over map changes. [goldsrc-gym](https://github.com/Orstkhoy/goldsrc-gym) learns from it. While recording, you move by the same rules as its bots.
+- **Walk, Climb and Swim Like the Original (`#143`):** Crouch walking, ladders and swimming have the speed of the original game. You fall when you walk off an edge or down stairs instead of being pulled down, and you climb out of water by swimming to the edge.
+- **The Tram Ride of the Intro (`#136`, `#140`):** It works from `c0a0` to `c0a0e`. You keep your place when you jump, and the tram keeps its track, takes both big elevators and arrives. Trains, their doors and track elevators follow the rules of Half-Life.
+- **Crates (`#132`, `#139`, `#141`):** Crates can be pushed and pulled again, fall, float in water, and ride on lifts, trains and conveyor belts. They no longer push you into walls.
+- **Doors, Lifts and Falling Rocks (`#130`, `#134`):** A door that hits you stops, hurts as much as the map says and turns around instead of moving into you. Doors that start open stay open, and lifts with a name start at the top.
+- **Buttons, Triggers and Explosions (`#133`, `#138`):** Doors with several switches open only when all are on. Delays, buttons that stay pressed, repeating triggers, explosions and lasers do what the map asks for.
+- **Hurting Areas and the HEV Suit (`#135`):** Areas that hurt no longer hurt twice as much, and some heal. The suit survives a level change, and suit chargers need it.
+- **Turrets, Crate Contents and Slippery Floors (`#137`, `#139`):** Enemy turrets aim and turn all the way around, and gun controls work from a distance. Broken crates drop their items, weapon boxes can be picked up, and ice is slippery.
+- **HD Texture Packs in the Windows Launcher (`#108`):** Choose a pack for each game with one click. It loads before the first map.
+- **Record Your Play (`#147`):** `goldsrc_reborn --record=<file>` writes down where you go, where you look and which keys you hold, also over map changes. [goldsrc-gym](https://github.com/Orstkhoy/goldsrc-gym) learns from it. While recording, you move by the same rules as its bots.
+- **For Developers (`#128`, `#129`, `#131`, `#142`):** `gsr_qa_worker` notices players who slide on moving platforms, and crates and glass that do not do what the map asks for. It can also put the player at an exact place to compare with the original game. The docs match the code again (`#127`, `#144`).
+- **Known Gaps:** Joining was tested on one PC, not over the real internet. Bots still aim with their own numbers, and some Half-Life guns do not have their slightly different multiplayer spread yet. The CS tactical shield cannot be raised or lowered yet, guns placed on maps with `armoury_entity` do not appear, and guns dropped by online players still disappear.
 
 ## v0.11.4.2 — Gun Animation, Sound & Model Hotfix
 - **Grenades & Shotguns (`#124`):** Grenades pull their pin and are thrown. The M3, XM1014 and SPAS-12 load one shell at a time and can fire between shells.

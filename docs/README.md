@@ -10,7 +10,7 @@ Welcome to the **`goldsrc-reborn`** technical documentation hub. GoldSrc Reborn 
 | [**`COMPATIBILITY.md`**](COMPATIBILITY.md) | Honest Early Alpha playability matrix across Half-Life 1, Counter-Strike 1.6, Multiplayer, custom mods, platforms, renderers, and launchers |
 | [**`ROADMAP.md`**](ROADMAP.md) | Engineering invariants, active & upcoming milestones (`v0.11.5` → `v0.12.0` → `v1.0.0`), and newest-first shipped milestone index |
 | [**`ARCHITECTURE.md`**](ARCHITECTURE.md) | High-level C++20 engine design, multi-backend `gsr::rhi` + Hardware RT, mobile TBDR strategy, `gsr_engine_ffi` launchers, `engine/compat`, and `<= 1,350`-line modular `.cpp` layout |
-| [**`../CHANGELOG.md`**](../CHANGELOG.md) | Complete release-by-release changelog from `v0.1.0` through `v0.11.4.2` |
+| [**`../CHANGELOG.md`**](../CHANGELOG.md) | Complete release-by-release changelog from `v0.1.0` through `v0.11.4.3` |
 
 ## 2. Contributor, Agent & Release Operations
 
