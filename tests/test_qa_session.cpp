@@ -259,6 +259,145 @@ void test_brush_watch() {
     }
 }
 
+using gsr::qa::MoverWatch;
+using gsr::world::MoverLink;
+using gsr::world::MoverProbe;
+
+// A button (1) that opens a door (2) far away, and a wheel (3) that turns a bridge (4). A lift (5) carries a button (6).
+struct MoverScene {
+    MoverWatch watch;
+    std::vector<MoverProbe> things = std::vector<MoverProbe>(6);
+    std::vector<MoverLink> links{{2, 0.0f}};
+    gsr::Vec3 player{};
+
+    MoverScene() {
+        for (int i = 0; i < 6; ++i) {
+            const float x = 1000.0f * static_cast<float>(i);
+            things[i].id = i + 1;
+            things[i].mins = {x, 0.0f, 0.0f};
+            things[i].maxs = {x + 100.0f, 100.0f, 10.0f};
+        }
+        thing(1).role = MoverProbe::Role::Button;
+        thing(2).ready = true;
+        thing(3).role = MoverProbe::Role::Wheel;
+        thing(4).follows_wheel = true;
+        thing(5).lift = true;
+        thing(6).role = MoverProbe::Role::Button;
+        thing(6).mins = {4040.0f, 40.0f, 40.0f};
+        thing(6).maxs = {4060.0f, 60.0f, 60.0f};
+        step();
+    }
+    MoverProbe& thing(int id) { return things[static_cast<std::size_t>(id - 1)]; }
+    std::vector<MoverLink> bridge{{4, 0.0f}};
+    void step() {
+        watch.tick(player, 0.08f, things, [&](gsr::i32 id) -> const std::vector<MoverLink>& { return id == 3 ? bridge : links; });
+    }
+    MoverWatch::Counts wait(float seconds) {
+        for (float t = 0.0f; t < seconds; t += 0.08f) step();
+        return watch.counts();
+    }
+    // Per step, the wheel turns by `wheel` and the bridge by `bridge`.
+    MoverWatch::Counts turn(int steps, float wheel, float bridge) {
+        for (int i = 0; i < steps; ++i) {
+            thing(3).progress += wheel;
+            thing(4).progress += bridge;
+            step();
+        }
+        return watch.counts();
+    }
+};
+
+void test_mover_watch() {
+    // Buttons, must stay quiet.
+    {
+        MoverScene s;
+        expect(s.wait(10.0f).dead_buttons == 0u, "a button that nobody presses is fine");
+        s.thing(1).pressed = true;
+        s.thing(2).busy = true;
+        expect(s.wait(1.0f).dead_buttons == 0u, "a door that starts at once is an answer");
+        s = {};
+        s.links = {{2, 4.0f}};
+        s.thing(1).pressed = true;
+        expect(s.wait(5.0f).dead_buttons == 0u, "a delay of the map is waited for");
+        s.thing(2).progress = 0.1f;
+        expect(s.wait(5.0f).dead_buttons == 0u, "a door that starts after its delay is an answer");
+        s = {};
+        s.thing(2).ready = false;
+        s.step();
+        s.thing(1).pressed = true;
+        expect(s.wait(5.0f).dead_buttons == 0u, "a locked door or one that is already open does not have to move");
+        s = {};
+        s.links = {};
+        s.thing(1).pressed = true;
+        expect(s.wait(5.0f).dead_buttons == 0u, "a button that moves nothing is not judged");
+        s = {};
+        s.links = {{2, 0.0f}, {5, 0.0f}};
+        s.thing(5).ready = true;
+        s.step();
+        s.thing(1).pressed = true;
+        s.thing(5).busy = true;
+        expect(s.wait(1.0f).dead_buttons == 0u, "one of several doors is enough");
+    }
+    // Buttons, must be noticed.
+    {
+        MoverScene s;
+        s.thing(1).pressed = true;
+        expect(s.wait(1.0f).dead_buttons == 0u, "a door may take a moment");
+        expect(s.wait(1.0f).dead_buttons == 1u, "a pressed button without an answer is noticed");
+        s.thing(1).pressed = false;
+        s.step();
+        s.thing(1).pressed = true;
+        expect(s.wait(5.0f).dead_buttons == 1u, "the same button counts once");
+        s.watch.reset();
+        s.thing(1).pressed = false;
+        s.step();
+        expect(s.watch.counts().dead_buttons == 0u, "a new map starts from zero");
+    }
+    // Wheels.
+    expect(MoverScene{}.turn(50, 0.02f, 0.02f).dead_buttons == 0u, "a bridge that turns with its wheel is fine");
+    expect(MoverScene{}.turn(10, 0.02f, 0.0f).dead_buttons == 0u, "a short turn says nothing");
+    expect(MoverScene{}.turn(50, 0.02f, 0.0f).dead_buttons == 1u, "a wheel that turns without its bridge is noticed");
+    {
+        MoverScene s;
+        s.thing(2).follows_wheel = true;
+        s.bridge = {{4, 0.0f}, {2, 0.0f}};
+        expect(s.turn(50, 0.02f, 0.02f).dead_buttons == 1u, "everything on a wheel has to follow it");
+    }
+    // Movers that stop.
+    {
+        MoverScene s;
+        s.thing(2).busy = true;
+        s.player = {1050.0f, -30.0f, 0.0f};
+        expect(s.wait(10.0f).stopped_movers == 0u, "a player can hold a door");
+        s = {};
+        expect(s.wait(10.0f).stopped_movers == 0u, "a door that rests is fine");
+        s.thing(2).busy = true;
+        for (int i = 0; i < 100; ++i) {
+            s.thing(2).progress += 0.001f;
+            s.step();
+        }
+        expect(s.watch.counts().stopped_movers == 0u, "a slow door is fine");
+        expect(s.wait(2.5f).stopped_movers == 0u, "a short stop is fine");
+        expect(s.wait(1.5f).stopped_movers == 1u, "a door that stands still on its way is noticed");
+    }
+    // Lifts and their buttons.
+    {
+        MoverScene s;
+        s.thing(5).offset.z = 200.0f;
+        s.thing(6).offset.z = 200.0f;
+        expect(s.wait(1.0f).left_buttons == 0u, "a button that travels with its lift is fine");
+        s = {};
+        s.thing(5).offset.z = 20.0f;
+        expect(s.wait(1.0f).left_buttons == 0u, "a lift that has just started says nothing");
+        s.thing(5).offset.z = 200.0f;
+        expect(s.wait(1.0f).left_buttons == 1u, "a lift that leaves its button behind is noticed");
+        s = {};
+        s.thing(2).lift = true;
+        s.thing(2).offset.z = 200.0f;
+        expect(s.wait(1.0f).left_buttons == 0u, "a lift without a button is fine");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -271,6 +410,7 @@ int main() {
 
     test_ride_watch();
     test_brush_watch();
+    test_mover_watch();
 
     const auto slot = std::make_unique<GsrQaShmSlot>();
     GsrQaShmSlot& s = *slot;
