@@ -98,18 +98,18 @@ void WorldSimulation::step_tentacle(NpcEntity& npc, const NpcFrame& f) {
     // A hazard that starts while it is there burns it. Some pits hurt the player from the beginning: that is no news.
     npc.height = npc.active && npc.ai_phase != kRetreats ? kTentacleHeight : kTentacleHidden;
     const Vec3 at = npc.origin_goldsrc;
-    const bool burns = std::any_of(entities_.begin(), entities_.end(), [&](const BrushEntity& ent) {
+    const auto burning = std::count_if(entities_.begin(), entities_.end(), [&](const BrushEntity& ent) {
         if (ent.kind != BrushEntityKind::TriggerHurt || ent.killed || !ent.active || ent.hurt_damage <= 0.0f) return false;
         if ((ent.spawnflags & 32) != 0 || !is_master_triggered(ent.master)) return false; // 32 = only for players
         Vec3 mins{}, maxs{};
         entity_world_aabb(ent, mins, maxs);
         return aabb_overlaps({at.x - npc.radius, at.y - npc.radius, at.z}, {at.x + npc.radius, at.y + npc.radius, at.z + npc.height}, mins, maxs);
     });
-    if (npc.active && npc.prey_id == 0 && burns) {
+    if (npc.active && npc.prey_id >= 0 && burning > npc.prey_id) { // `prey_id` = the hazards it has got used to
         npc.active = false;
         play_npc_sound(npc, npc.sound_die, 1.0f);
     }
-    if (npc.prey_id < 0 || npc.ai_phase != kRetreats) npc.prey_id = burns ? 1 : 0;
+    if (npc.prey_id < 0 || npc.ai_phase != kRetreats) npc.prey_id = static_cast<i32>(burning);
     if (!npc.active) { // Beaten. It lies in its pit for good
         npc.height = kTentacleHidden;
         npc.active_sequence_name = "Pit_Idle";
@@ -368,6 +368,7 @@ void WorldSimulation::step_nihilanth(NpcEntity& npc, const NpcFrame& f) {
     shot.damage = npc.attack_damage;
     shot.seconds_left = shot.homing ? 8.0f : 5.0f;
     shot.owner_id = npc.id;
+    shot.target_id = npc.enemy_id;
     npc_shots_.push_back(shot);
     if (shot_index == 0) play_npc_sound(npc, npc.sound_attack, 1.0f);
 }

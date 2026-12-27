@@ -544,7 +544,11 @@ void Engine::execute_player_weapon_and_turret_fire(
         active_mod_cls == "weapon_flashbang" ||
         active_mod_cls == "weapon_smokegrenade"
     );
-    if (!fire_ev.melee) world_sim_.report_noise(eye_g, 1000.0f);
+    // A grenade makes its noise where it explodes, not where it is thrown
+    const auto kind = fire_ev.projectile;
+    const bool silent = fire_ev.melee || fire_ev.detonate_satchels || is_cs_nade || kind == world::ProjectileKind::HandGrenade ||
+                        kind == world::ProjectileKind::SatchelCharge || kind == world::ProjectileKind::Tripmine || kind == world::ProjectileKind::Snark;
+    if (!silent) world_sim_.report_noise(eye_g, 1000.0f);
     if (!cs_match_.bots().empty() && !fire_ev.melee && !is_cs_nade) {
         const bool silenced = is_cs_mode && mod_arsenal_.is_silenced();
         cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{

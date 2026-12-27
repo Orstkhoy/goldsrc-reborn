@@ -508,7 +508,8 @@ bool WorldSimulation::damage_npc(i32 npc_id, f32 damage) {
             if (npc.classname == "monster_sentry") npc.active = true;
             else damage *= 0.1f; // Folded into its armor
         }
-        if (npc.faction == NpcFaction::Hostile && npc.kind != NpcKind::Tentacle && npc.enemy_id < 0 && has_last_player_origin_) {
+        const bool looks = npc.faction == NpcFaction::Hostile && npc.kind != NpcKind::Tentacle && (npc.ai_flags & kNpcPrisoner) == 0;
+        if (looks && npc.enemy_id < 0 && has_last_player_origin_) {
             npc.enemy_id = kNpcEnemyPlayer; // Hurt out of nowhere: goes and looks where the player is
             npc.enemy_last_seen = last_player_origin_goldsrc_;
             npc.enemy_memory = 6.0f;
@@ -644,6 +645,8 @@ void WorldSimulation::serialize_state(std::string& out) const {
 
 void WorldSimulation::deserialize_state(std::string_view data) {
     pending_fires_.clear();
+    npc_shots_.clear();
+    noises_.clear();
     for (auto& cam : cameras_) cam.active = false;
     view_camera_ = -1;
     failure_ = -1; // A game that is lost already is not worth keeping

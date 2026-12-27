@@ -417,7 +417,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
                     net_client_.reconcile_local_player(player_, collision_);
                 }
             }
-        } else if ((cmd.jump || cmd.fire) && !cs_spectating_ && !(is_cs_mode && !cs_match_.bots().empty())) {
+        } else if ((cmd.jump || cmd.fire) && !cs_spectating_ && !(is_cs_mode && !cs_match_.bots().empty()) && !world_sim_.failure_fade()) {
             respawn_player();
         }
         if (world_sim_.take_reload_request()) {

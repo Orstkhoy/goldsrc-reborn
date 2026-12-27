@@ -103,6 +103,44 @@ void test_tentacle_defeat() {
     expect(pit.npc().height > kStanding, "tentacle: a pit that always hurts is its home");
 }
 
+void test_tentacle_second_hazard() {
+    const auto hazard = [](const std::string& name, const std::string& flags) {
+        return entity("trigger_hurt", {{"targetname", name}, {"model", "*1"}, {"dmg", "100"}, {"spawnflags", flags}});
+    };
+    Sim s({tentacle(), hazard("pit", "8"), hazard("rocket", "10")});
+    s.run(1.0f);
+    s.reload();
+    s.run(1.0f);
+    expect(s.npc().height > kStanding, "tentacle: it lives in a pit that hurts");
+    s.fire("rocket");
+    s.run(1.0f);
+    expect(s.npc().height < 50.0f, "tentacle: a second hazard still beats it there");
+}
+
+// The trick of Blast Pit: a grenade makes its noise where it explodes, not where it is thrown.
+void test_throwing_is_silent() {
+    const auto strikes = [](world::WeaponId weapon) {
+        Chamber c({entity("monster_tentacle", {{"origin", "0 -480 0"}})}, "0 300 36");
+        c.engine.weapons().give_weapon(weapon, 5);
+        c.engine.select_weapon(weapon);
+        c.run(500);
+        const auto attacks = [&] { return c.sim().npcs().at(0).state == world::NpcState::Attack; };
+        expect(!attacks(), "tentacle: a player who stands still is not heard");
+        physics::MoveCommand cmd{};
+        cmd.pitch = 0.3f;
+        bool heard = false;
+        for (int i = 0; i < 120; ++i) { // The fuse is longer than that
+            cmd.fire = i < 5;
+            c.engine.step_player(cmd, 0.01f);
+            heard = heard || attacks();
+        }
+        return heard;
+    };
+    expect(strikes(world::WeaponId::Handgun9mm), "tentacle: it hears a shot");
+    expect(!strikes(world::WeaponId::HandGrenade), "tentacle: it does not hear the throw of a grenade");
+    expect(!strikes(world::WeaponId::Snark), "tentacle: nor that of a snark");
+}
+
 // The test chamber: the door *2 stands between the tentacle and the player.
 void test_tentacle_walls() {
     Chamber c({entity("monster_tentacle", {{"origin", "0 -480 0"}}),
@@ -252,6 +290,8 @@ void test_trigger_conditions_from_bsp() {
 void run_campaign_boss_tests() {
     test_tentacle_hears();
     test_tentacle_defeat();
+    test_tentacle_second_hazard();
+    test_throwing_is_silent();
     test_tentacle_walls();
     test_gonarch();
     test_gonarch_fights();

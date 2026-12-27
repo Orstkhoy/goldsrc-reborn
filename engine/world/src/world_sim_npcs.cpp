@@ -112,8 +112,12 @@ void WorldSimulation::move_npc(NpcEntity& npc, f32 step_x, f32 step_y, const Npc
 
 // One step through air or water, along walls. It stops in front of the player too.
 void WorldSimulation::fly_npc(NpcEntity& npc, Vec3 delta, const NpcFrame& f) {
+    const Vec3 before = npc.origin_goldsrc;
+    const auto place = [&](Vec3 at) {
+        if (!npc.hits_monsterclip || !in_monster_clip(npc, at) || in_monster_clip(npc, before)) npc.origin_goldsrc = at;
+    };
     if (f.collision == nullptr) {
-        npc.origin_goldsrc = math::add(npc.origin_goldsrc, delta);
+        place(math::add(before, delta));
         return;
     }
     const u32 hull = npc.radius > 32.0f ? 2u : (npc.height <= 12.0f ? 0u : (npc.height <= 40.0f ? 3u : 1u));
@@ -128,7 +132,7 @@ void WorldSimulation::fly_npc(NpcEntity& npc, Vec3 delta, const NpcFrame& f) {
         delta = math::sub(delta, scaled(tr.plane_normal, math::dot(delta, tr.plane_normal)));
     }
     const Vec3 origin{at.x, at.y, at.z - half_h};
-    if (!npc_runs_into_player(npc, origin, f)) npc.origin_goldsrc = origin;
+    if (!npc_runs_into_player(npc, origin, f)) place(origin);
 }
 
 bool WorldSimulation::in_monster_clip(const NpcEntity& npc, Vec3 feet) const noexcept {

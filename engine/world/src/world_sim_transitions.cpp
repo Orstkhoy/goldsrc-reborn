@@ -156,19 +156,30 @@ void WorldSimulation::place_arriving_crates(const ChangeLevelRequest& req, Vec3 
     const auto near = [](Vec3 a, Vec3 b, f32 by) {
         return std::abs(a.x - b.x) <= by && std::abs(a.y - b.y) <= by && std::abs(a.z - b.z) <= by;
     };
+    const auto home = [&](const BrushEntity& ent) {
+        Vec3 mins{}, maxs{};
+        entity_world_aabb(ent, mins, maxs);
+        return math::sub(math::sub(mins, landmark), ent.offset_g);
+    };
+    std::vector<const BrushEntity*> taken; // Two crates with one name must not both become the first one
     for (const auto& crate : req.crates) {
-        for (auto& ent : entities_) {
-            if (ent.kind != BrushEntityKind::Pushable || ent.killed || ent.broken || ent.targetname != crate.targetname) continue;
+        const auto same_place = [&](const BrushEntity& ent) { return near(home(ent), crate.home_offset_goldsrc, kSameCrate); };
+        const auto fits = [&](const BrushEntity& ent) {
+            if (ent.kind != BrushEntityKind::Pushable || ent.killed || ent.broken || ent.targetname != crate.targetname) return false;
+            if (std::find(taken.begin(), taken.end(), &ent) != taken.end()) return false;
             Vec3 mins{}, maxs{};
             entity_world_aabb(ent, mins, maxs);
-            if (!near(math::sub(maxs, mins), crate.size, 1.0f)) continue;
-            const Vec3 here = math::sub(mins, landmark);
-            if (crate.targetname.empty() && !near(math::sub(here, ent.offset_g), crate.home_offset_goldsrc, kSameCrate)) continue;
-            ent.offset_g = math::add(ent.offset_g, math::sub(crate.offset_goldsrc, here));
-            ent.health = crate.health;
-            emit_dirty_slice(ent);
-            break;
-        }
+            return near(math::sub(maxs, mins), crate.size, 1.0f);
+        };
+        auto found = std::find_if(entities_.begin(), entities_.end(), [&](const BrushEntity& ent) { return fits(ent) && same_place(ent); });
+        if (found == entities_.end() && !crate.targetname.empty()) found = std::find_if(entities_.begin(), entities_.end(), fits);
+        if (found == entities_.end()) continue;
+        Vec3 mins{}, maxs{};
+        entity_world_aabb(*found, mins, maxs);
+        found->offset_g = math::add(found->offset_g, math::sub(crate.offset_goldsrc, math::sub(mins, landmark)));
+        found->health = crate.health;
+        taken.push_back(&*found);
+        emit_dirty_slice(*found);
     }
 }
 

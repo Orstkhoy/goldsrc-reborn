@@ -522,6 +522,7 @@ void WorldSimulation::load_from_world(
             } else if (auto npc = make_npc(ent, 10000 + static_cast<i32>(npcs_.size())); npc) {
                 if (ent.kv.contains(kKeyFollows)) { // Came along from another map
                     npc->following = true;
+                    npc->ai_flags = 0; // What held him back at home is over
                     npc->health = std::clamp(get_kv_float(ent.kv, kKeyHealth, npc->max_health), 1.0f, npc->max_health);
                 }
                 npcs_.push_back(std::move(*npc));

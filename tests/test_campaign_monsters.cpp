@@ -282,6 +282,81 @@ void test_controller() {
     expect(c.engine.player_health() < 100 || c.engine.player_armor() < 25, "controller: it hurts the player there");
 }
 
+// A captive monster may be hurt, but it stays where it is.
+void test_hurt_prisoner_stays() {
+    Sim s({monster("monster_zombie", {{"spawnflags", "16"}})});
+    s.player = {0.0f, 300.0f, 36.0f};
+    s.run(0.5f);
+    (void)s.sim.damage_npc(s.npc().id, 5.0f);
+    s.run(2.0f);
+    expect(s.npc().origin_goldsrc.y == 40.0f && s.npc().state == NpcState::Idle, "npc: a hurt prisoner does not come after the player");
+}
+
+// The way to a player at the surface goes up a little, and the water ends there.
+void test_leech_at_the_surface() {
+    Sim s({entity("monster_leech", {{"origin", "-200 0 90"}}), entity("func_water", {{"model", "*1"}, {"skin", "-3"}})});
+    s.mesh.submodels[0].mins_goldsrc = {-400.0f, -400.0f, 0.0f};
+    s.mesh.submodels[0].maxs_goldsrc = {400.0f, 400.0f, 100.0f};
+    s.sim.load_from_world(s.mesh);
+    s.player = {200.0f, 0.0f, 99.5f};
+    f32 highest = 0.0f;
+    for (int i = 0; i < 60; ++i) {
+        s.run(0.1f);
+        highest = std::max(highest, s.npc().origin_goldsrc.z + s.npc().height);
+    }
+    expect(s.hits > 0 && highest <= 100.0f, "leech: it reaches a player who swims at the surface, and stays in the water");
+}
+
+// Energy balls belong to the moment, not to the saved game.
+void test_loading_clears_shots() {
+    const auto controller = entity("monster_alien_controller", {{"origin", "600 0 0"}});
+    Sim calm({controller});
+    (void)calm.sim.damage_npc(calm.npc().id, 1000.0f);
+    std::string saved;
+    calm.sim.serialize_state(saved);
+
+    Sim s({controller});
+    s.player = kNear;
+    for (int i = 0; i < 400 && s.npc().state != NpcState::Attack; ++i) s.run(kDt);
+    expect(s.npc().state == NpcState::Attack && s.hits == 0, "controller: a ball is on its way");
+    s.sim.deserialize_state(saved);
+    s.run(3.0f);
+    expect(!s.npc().alive && s.hits == 0, "controller: loading a saved game takes the balls out of the air");
+}
+
+void test_controller_follows_its_victim() {
+    Sim s({entity("monster_alien_controller", {{"origin", "300 0 60"}}), entity("monster_barney", {{"origin", "0 0 0"}})});
+    int followed = 0;
+    f32 astray = 0.0f;
+    for (int i = 0; i < 400; ++i) { // The player stands far away along +Y
+        s.sim.step(s.player, physics::BspCollisionWorld::goldsrc_to_yup({s.player.x, s.player.y, 64.0f}), {0.0f, 0.0f, -1.0f}, false, kDt);
+        const f32 y = s.npc(0).origin_goldsrc.y;
+        for (const auto& fx : s.sim.take_fx_events()) {
+            if (fx.kind != world::WorldFxKind::Beam || fx.color_g != 220) continue; // The slow ball that follows
+            ++followed;
+            const Vec3 at = physics::BspCollisionWorld::yup_to_goldsrc(fx.end_position_yup);
+            if (at.x > 60.0f) astray = std::max(astray, at.y - std::max(y, 0.0f));
+        }
+    }
+    expect(followed > 0 && astray < 60.0f, "controller: a ball for Barney does not turn to the player");
+}
+
+void test_flyers_and_monsterclip() {
+    for (const bool clip : {false, true}) {
+        Sim s({entity("monster_alien_controller", {{"origin", "300 0 60"}, {"spawnflags", clip ? "4" : "0"}}), entity("func_monsterclip", {{"model", "*1"}})});
+        s.mesh.submodels[0].mins_goldsrc = {-8.0f, -2000.0f, -500.0f};
+        s.mesh.submodels[0].maxs_goldsrc = {8.0f, 2000.0f, 1000.0f};
+        s.sim.load_from_world(s.mesh);
+        s.player = {-600.0f, 0.0f, 36.0f};
+        f32 nearest = 1000.0f;
+        for (int i = 0; i < 60; ++i) {
+            s.run(0.1f);
+            nearest = std::min(nearest, s.npc().origin_goldsrc.x);
+        }
+        expect((nearest > 0.0f) == clip, "controller: func_monsterclip stops it when it has the flag");
+    }
+}
+
 void test_vortigaunt() {
     Sim s({monster("monster_vortigaunt")});
     s.player = kNear;
@@ -302,5 +377,10 @@ void run_campaign_monster_tests() {
     test_barnacle();
     test_leech();
     test_controller();
+    test_hurt_prisoner_stays();
+    test_leech_at_the_surface();
+    test_loading_clears_shots();
+    test_controller_follows_its_victim();
+    test_flyers_and_monsterclip();
     test_vortigaunt();
 }

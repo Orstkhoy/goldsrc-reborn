@@ -116,6 +116,41 @@ void test_travellers() {
     expect(back.sim.npcs().size() == 1 && back.npc().origin_goldsrc.y == 80.0f, "transition: who comes home does not meet himself");
 }
 
+world::ChangeLevelRequest arrival() {
+    world::ChangeLevelRequest req{};
+    req.map_name = "next";
+    req.has_landmark = true;
+    req.landmark_name = "lm";
+    return req;
+}
+
+// Whatever held a companion back at home is over once he follows the player.
+void test_companion_wakes_up() {
+    Sim s({entity("info_landmark", {{"targetname", "lm"}, {"origin", "0 0 0"}}), entity("monster_zombie", {{"origin", "300 0 0"}})});
+    auto req = arrival();
+    req.companions.push_back({"monster_barney", {{"classname", "monster_barney"}, {"origin", "9 9 9"}, {"spawnflags", "128"}}, {}, 0.0f, 35.0f});
+    world::add_companions(s.mesh, world::arriving_companions(req, s.mesh));
+    s.sim.load_from_world(s.mesh);
+    expect(s.sim.npcs().size() == 2 && s.npc(1).following, "transition: Barney arrives with a flag from home");
+    s.run(0.5f);
+    expect(s.npc(0).health < s.npc(0).max_health, "transition: he fights for the player at once");
+}
+
+void test_crates_with_one_name() {
+    const auto crate = [](const std::string& model) { return entity("func_pushable", {{"model", model}, {"targetname", "box"}}); };
+    Sim s({kLandmark, crate("*3"), crate("*4")});
+    add_models(s);
+    auto req = arrival();
+    const Vec3 size{32.0f, 32.0f, 32.0f};
+    req.crates.push_back({"box", size, {50.0f, -500.0f, 0.0f}, {60.0f, -500.0f, 0.0f}, 30.0f}); // The second one first
+    req.crates.push_back({"box", size, {50.0f, 100.0f, 0.0f}, {80.0f, 100.0f, 0.0f}, 30.0f});
+    Vec3 player{};
+    expect(s.sim.apply_landmark_transition(req, player), "transition: the player arrives");
+    f32 first = 0.0f, second = 0.0f;
+    for (const auto& box : s.sim.collect_solid_boxes()) (box.mins_goldsrc.y > 0.0f ? first : second) = box.mins_goldsrc.x;
+    expect(first == 180.0f && second == 160.0f, "transition: two crates with one name do not become one");
+}
+
 std::vector<u8> chamber_map(std::initializer_list<BspEntityData> entities) {
     std::string ents = "{\n\"classname\" \"worldspawn\"\n}\n{\n\"classname\" \"info_player_start\"\n\"origin\" \"0 -300 36\"\n\"angle\" \"90\"\n}\n";
     for (const auto& e : entities) {
@@ -289,13 +324,29 @@ void test_loadsaved() {
     expect(math::length(math::sub(c.player(), {0.0f, -300.0f, 36.0f})) < 5.0f && !c.sim().failure_fade(), "loadsaved: without one, the map starts again");
 }
 
+void test_loadsaved_when_dead() {
+    Chamber c({entity("player_loadsaved", {{"targetname", "fail"}, {"duration", "1"}, {"loadtime", "2"}, {"renderamt", "200"}})});
+    const SaveFolder saves;
+    c.engine.set_save_directory(saves.path);
+    c.run(10);
+    c.engine.apply_damage(1000.0f, true);
+    c.sim().fire_target("fail");
+    physics::MoveCommand jump{};
+    jump.jump = true;
+    for (int i = 0; i < 50; ++i) c.engine.step_player(jump, 0.01f);
+    expect(c.engine.is_player_dead() && c.sim().failure_fade().has_value(), "loadsaved: a dead player cannot jump back to life while the screen fades");
+}
+
 } // namespace
 
 void run_campaign_transition_tests() {
     test_volume_gates_the_exit();
     test_travellers();
+    test_companion_wakes_up();
+    test_crates_with_one_name();
     test_real_level_change();
     test_camera();
     test_camera_freezes_player();
     test_loadsaved();
+    test_loadsaved_when_dead();
 }

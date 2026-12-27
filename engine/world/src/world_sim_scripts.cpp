@@ -176,6 +176,8 @@ void WorldSimulation::finish_npc_script(NpcEntity& npc, int depth) {
         return;
     }
     auto& sq = scripted_sequences_[static_cast<std::size_t>(index)];
+    // Only a pose: the monster keeps it until another sequence wants it, like the guard at the desk of c1a0
+    if (sq.targetname.empty() && sq.play_sequence.empty()) npc.active_sequence_name = sq.idle_sequence;
     sq.completed = true;
     sq.timer = sq.repeat_seconds;
     if (sq.target.empty() && sq.killtarget.empty()) return;
@@ -337,14 +339,19 @@ void WorldSimulation::make_monster(
     }
     if (body == nullptr || (mk.max_live > 0 && living >= mk.max_live)) return;
 
+    // Walkers fall by themselves
+    const Vec3 feet = body->airborne ? body->spawn_origin_goldsrc : (body->move_speed > 0.0f ? at : Vec3{at.x, at.y, floor_z});
+    const f32 r = npc_solid_radius(*body);
+    const Vec3 body_min{feet.x - r, feet.y - r, feet.z}, body_max{feet.x + r, feet.y + r, feet.z + npc_solid_height(*body)};
+    if (aabb_overlaps(player_min, player_max, body_min, body_max)) return; // Somebody who jumps is above the column
+
     release_npc_script(*body);
     body->dormant = false;
     body->alive = true;
     body->visible = (body->rendermode == 0 || body->renderamt > 0);
     body->state = NpcState::Idle;
     body->health = body->max_health;
-    if (body->airborne) body->origin_goldsrc = body->spawn_origin_goldsrc;
-    else body->origin_goldsrc = body->move_speed > 0.0f ? at : Vec3{at.x, at.y, floor_z}; // Walkers fall by themselves
+    body->origin_goldsrc = feet;
     body->yaw_radians = mk.yaw_degrees * math::kPi / 180.0f;
     body->anim_time = 0.0f;
     body->attack_cooldown = 0.0f;

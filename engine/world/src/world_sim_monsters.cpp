@@ -760,7 +760,12 @@ void WorldSimulation::step_leech(NpcEntity& npc, const NpcFrame& f) {
         const Vec3 d = math::sub(enemy.pos, npc_middle(npc));
         const f32 dist = math::length(d);
         npc.yaw_radians = std::atan2(d.y, d.x);
-        if (dist <= npc.attack_range) {
+        // It stops at the player's body, whose middle is too far away from below
+        const Vec3 mid = npc_middle(npc);
+        const Vec3 body{std::clamp(mid.x, f.player_min.x, f.player_max.x), std::clamp(mid.y, f.player_min.y, f.player_max.y),
+                        std::clamp(mid.z, f.player_min.z, f.player_max.z)};
+        const bool at_body = enemy.id == kNpcEnemyPlayer && math::length(math::sub(body, mid)) <= npc.attack_range - enemy.radius;
+        if (dist <= npc.attack_range || at_body) {
             npc.state = NpcState::Attack;
             if (npc.attack_cooldown <= 0.0f) {
                 npc.attack_cooldown = 0.5f;
@@ -779,8 +784,11 @@ void WorldSimulation::step_leech(NpcEntity& npc, const NpcFrame& f) {
     npc.moving = true;
     const Vec3 before = npc.origin_goldsrc;
     fly_npc(npc, scaled(dir, speed * f.dt), f);
-    const Vec3 top{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + npc.height};
-    if (!is_in_water(top, f)) npc.origin_goldsrc = before; // Stays below the surface
+    const auto under_water = [&] {
+        return is_in_water({npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + npc.height}, f);
+    };
+    if (!under_water()) npc.origin_goldsrc.z = before.z; // Goes on below the surface
+    if (!under_water()) npc.origin_goldsrc = before;     // The water ends here
     if (!hunts && math::length(math::sub(npc.origin_goldsrc, before)) < speed * f.dt * 0.5f) npc.yaw_radians += 2.5f;
 }
 
@@ -834,6 +842,7 @@ void WorldSimulation::step_controller(NpcEntity& npc, const NpcFrame& f) {
     shot.damage = homing ? npc.attack_damage * 4.0f : npc.attack_damage;
     shot.seconds_left = homing ? 6.0f : 3.0f;
     shot.owner_id = npc.id;
+    shot.target_id = npc.enemy_id;
     shot.homing = homing;
     npc_shots_.push_back(shot);
     play_npc_sound(npc, npc.sound_attack, 0.85f);
@@ -863,9 +872,9 @@ void WorldSimulation::step_npc_shots(const NpcFrame& f) {
     std::erase_if(npc_shots_, [&](NpcShot& shot) {
         shot.seconds_left -= f.dt;
         if (shot.seconds_left <= 0.0f) return true;
-        if (shot.homing && player_health_ > 0.0f) {
+        if (NpcEnemy victim{}; shot.homing && find_npc_enemy(shot.target_id, f, victim)) {
             const f32 speed = math::length(shot.velocity);
-            const Vec3 wish = scaled(math::normalize(math::sub(f.player, shot.pos)), speed);
+            const Vec3 wish = scaled(math::normalize(math::sub(victim.pos, shot.pos)), speed);
             const f32 turn = std::min(1.0f, 2.5f * f.dt);
             const Vec3 turned = math::add(shot.velocity, scaled(math::sub(wish, shot.velocity), turn));
             shot.velocity = scaled(math::normalize(turned), speed);

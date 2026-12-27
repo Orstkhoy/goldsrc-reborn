@@ -35,6 +35,24 @@ void test_unnamed_sequence_starts_by_itself() {
     expect(near.heard["done"] == 1, "scripts: a sequence with a radius starts when the player comes near");
 }
 
+// The guard at the desk of c1a0: no name, no animation to play, only a pose.
+void test_pose_stays() {
+    Sim s({kActor, sequence({{"m_iszIdle", "sit1"}, {"m_fMoveTo", "4"}, {"target", "done"}}), bell("done")});
+    s.run(2.0f);
+    expect(s.npc().active_sequence_name == "sit1" && at_mark(s.npc()), "scripts: a sequence that is only a pose keeps the pose");
+    expect(s.heard["done"] == 1, "scripts: it still fires its target once");
+    s.reload();
+    s.run(1.0f);
+    expect(s.npc().active_sequence_name == "sit1", "scripts: also in a saved game");
+
+    Sim next({kActor, sequence({{"m_iszIdle", "sit1"}, {"m_fMoveTo", "4"}}), sequence({{"targetname", "up"}, {"m_iszPlay", "stand"}})});
+    next.run(1.0f);
+    next.fire("up");
+    expect(next.npc().active_sequence_name == "stand", "scripts: the next sequence ends the pose");
+    next.end_animation(next.npc());
+    expect(next.npc().active_sequence_name.empty(), "scripts: and it does not come back");
+}
+
 void test_walk_play_finish() {
     Sim s({kActor, bell("done"), bell("victim"),
            sequence({{"targetname", "go"}, {"m_fMoveTo", "1"}, {"m_iszPlay", "wave"}, {"target", "done"}, {"killtarget", "victim"}})});
@@ -229,6 +247,9 @@ void test_maker_waits_for_space() {
     s.player = {20.0f, 0.0f, 36.0f};
     s.run(2.0f);
     expect(s.living().empty(), "maker: no monster appears inside the player");
+    s.player.z = 76.0f; // In the air, 40 units above the maker
+    s.run(1.0f);
+    expect(s.living().empty(), "maker: no monster appears around the legs of a player who jumps");
     s.player = kFarAway;
     s.run(3.0f);
     expect(s.living().size() == 1, "maker: no monster appears inside another one");
@@ -319,6 +340,7 @@ void test_real_map() {
 
 void run_campaign_script_tests() {
     test_unnamed_sequence_starts_by_itself();
+    test_pose_stays();
     test_walk_play_finish();
     test_move_types();
     test_chains();
