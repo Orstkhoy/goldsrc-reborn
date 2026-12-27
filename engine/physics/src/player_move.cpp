@@ -343,7 +343,11 @@ bool PlayerMove::fly_move(const BspCollisionWorld& world, f32 dt) noexcept {
         const TraceResult tr = world.trace_hull(origin_, end, hull);
         if (tr.all_solid) {
             hit_anything = true;
-            constexpr std::array<Vec3, 18> kNudgeOffsets = {{
+            // Tiny steps first: a rider who leans on a wall of a tram is inside it by a rounding error in every tick.
+            constexpr f32 kHair = 1.0f / 256.0f;
+            constexpr std::array<Vec3, 24> kNudgeOffsets = {{
+                {kHair, 0.0f, 0.0f}, {-kHair, 0.0f, 0.0f}, {0.0f, kHair, 0.0f},
+                {0.0f, -kHair, 0.0f}, {0.0f, 0.0f, kHair}, {0.0f, 0.0f, -kHair},
                 {0.0f, 0.0f, 1.0f},  {0.0f, 0.0f, 2.0f},  {0.0f, 0.0f, 4.0f},
                 {1.0f, 0.0f, 0.0f},  {-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f},  {0.0f, -1.0f, 0.0f},
                 {2.0f, 0.0f, 0.0f},  {-2.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 0.0f},  {0.0f, -2.0f, 0.0f},
