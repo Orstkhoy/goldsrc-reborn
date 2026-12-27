@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <sstream>
 #include <unordered_map>
 
@@ -45,6 +46,19 @@ void WorldSimulation::clear() {
     multisources_.clear();
     scripted_sentences_.clear();
     scripted_sequences_.clear();
+    monster_makers_.clear();
+    monster_clip_volumes_.clear();
+    npc_shots_.clear();
+    boss_nodes_.clear();
+    transition_volumes_.clear();
+    cameras_.clear();
+    view_camera_ = -1;
+    load_saved_.clear();
+    failure_ = -1;
+    reload_requested_ = false;
+    message_events_.clear();
+    noises_.clear();
+    has_noise_player_pos_ = false;
     path_nodes_.clear();
     path_by_name_.clear();
     named_origins_.clear();
@@ -73,6 +87,7 @@ void WorldSimulation::clear() {
     prev_use_pressed_ = false;
     has_nearby_usable_ = false;
     player_has_suit_ = false;
+    player_health_ = 100.0f;
     is_deathmatch_ = false;
 }
 
@@ -438,40 +453,8 @@ void WorldSimulation::load_from_world(
             }
             continue;
         }
-        if (cls == "scripted_sequence") {
-            ScriptedSequence sq{};
-            sq.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
-            sq.entity_name = to_lower(get_kv_str(ent.kv, "m_iszEntity"));
-            if (sq.entity_name.empty()) {
-                sq.entity_name = to_lower(get_kv_str(ent.kv, "m_iszentity"));
-            }
-            sq.idle_sequence = get_kv_str(ent.kv, "m_iszIdle");
-            if (sq.idle_sequence.empty()) {
-                sq.idle_sequence = get_kv_str(ent.kv, "m_iszidle");
-            }
-            sq.play_sequence = get_kv_str(ent.kv, "m_iszPlay");
-            if (sq.play_sequence.empty()) {
-                sq.play_sequence = get_kv_str(ent.kv, "m_iszplay");
-            }
-            sq.has_origin = parse_vec3(get_kv_str(ent.kv, "origin"), sq.origin_goldsrc);
-            Vec3 ang_v{};
-            if (parse_vec3(get_kv_str(ent.kv, "angles"), ang_v)) {
-                sq.yaw_radians = ang_v.y * math::kPi / 180.0f;
-                sq.has_angles = true;
-            } else if (ent.kv.find("angle") != ent.kv.end()) {
-                sq.yaw_radians = get_kv_float(ent.kv, "angle", 0.0f) * math::kPi / 180.0f;
-                sq.has_angles = true;
-            }
-            sq.move_to = static_cast<i32>(get_kv_float(ent.kv, "m_fMoveTo",
-                get_kv_float(ent.kv, "m_fmoveto", 0.0f)));
-            sq.radius = std::max(0.0f, get_kv_float(ent.kv, "m_flRadius",
-                get_kv_float(ent.kv, "m_flradius", 0.0f)));
-            sq.target = to_lower(get_kv_str(ent.kv, "target"));
-            sq.killtarget = to_lower(get_kv_str(ent.kv, "killtarget"));
-            sq.spawnflags = static_cast<i32>(get_kv_float(ent.kv, "spawnflags", 0.0f));
-            if (!sq.entity_name.empty()) {
-                scripted_sequences_.push_back(std::move(sq));
-            }
+        if (cls == "scripted_sequence" || cls == "aiscripted_sequence") {
+            load_scripted_sequence(ent);
             continue;
         }
 
@@ -523,212 +506,18 @@ void WorldSimulation::load_from_world(
         }
 
         // 2.5. NPCs / Monsters (monster_*) — suppressed in Deathmatch unless mp_allowmonsters is enabled
-        if (cls.rfind("monster_", 0) == 0) {
+        if (cls == "monstermaker" || cls.rfind("monster_", 0) == 0) {
             if (is_deathmatch && !allow_monsters) {
                 continue;
             }
-            Vec3 org_g{};
-            if (parse_vec3(get_kv_str(ent.kv, "origin"), org_g)) {
-                NpcEntity npc{};
-                npc.id = 10000 + static_cast<i32>(npcs_.size());
-                npc.classname = cls;
-                npc.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
-                npc.target = to_lower(get_kv_str(ent.kv, "target"));
-                npc.killtarget = to_lower(get_kv_str(ent.kv, "killtarget"));
-                npc.origin_goldsrc = org_g;
-                npc.spawn_origin_goldsrc = org_g;
-
-                f32 yaw_deg = get_kv_float(ent.kv, "angle", 0.0f);
-                Vec3 angles_v{};
-                if (parse_vec3(get_kv_str(ent.kv, "angles"), angles_v)) {
-                    yaw_deg = angles_v.y;
+            if (cls == "monstermaker") {
+                load_monster_maker(ent);
+            } else if (auto npc = make_npc(ent, 10000 + static_cast<i32>(npcs_.size())); npc) {
+                if (ent.kv.contains(kKeyFollows)) { // Came along from another map
+                    npc->following = true;
+                    npc->health = std::clamp(get_kv_float(ent.kv, kKeyHealth, npc->max_health), 1.0f, npc->max_health);
                 }
-                npc.yaw_radians = yaw_deg * math::kPi / 180.0f;
-                const i32 raw_body = static_cast<i32>(get_kv_float(ent.kv, "body", -1.0f));
-                if (raw_body >= 0) {
-                    npc.body = raw_body;
-                } else if (cls == "monster_scientist" || cls == "monster_sitting_scientist" || cls == "monster_scientist_dead") {
-                    npc.body = npc.id % 4; // Varied Einstein / Luther / Slick / Walter heads
-                } else {
-                    npc.body = 0;
-                }
-
-                bool recognized = true;
-                if (cls == "monster_scientist" || cls == "monster_sitting_scientist") {
-                    npc.model_path = "models/scientist.mdl";
-                    npc.faction = NpcFaction::Friendly;
-                    npc.max_health = 40.0f; npc.move_speed = 85.0f; npc.height = 72.0f;
-                    npc.sound_use = "scientist/hello.wav";
-                    npc.sound_follow = "scientist/letsgo.wav";
-                    npc.sound_pain = "scientist/sci_pain1.wav";
-                    npc.sound_die = "scientist/sci_die1.wav";
-                } else if (cls == "monster_barney") {
-                    npc.model_path = "models/barney.mdl";
-                    npc.faction = NpcFaction::Friendly;
-                    npc.max_health = 65.0f; npc.move_speed = 95.0f; npc.height = 72.0f;
-                    npc.sound_use = "barney/ba_bring.wav";
-                    npc.sound_follow = "barney/ba_followme.wav";
-                    npc.sound_pain = "barney/ba_pain1.wav";
-                    npc.sound_die = "barney/ba_die1.wav";
-                } else if (cls == "monster_gman") {
-                    npc.model_path = "models/gman.mdl";
-                    npc.faction = NpcFaction::Friendly;
-                    npc.max_health = 100.0f; npc.move_speed = 80.0f; npc.height = 72.0f;
-                    npc.sound_use = "gman/gman_choose1.wav";
-                    npc.sound_follow = "gman/gman_choose2.wav";
-                    npc.sound_pain = "scientist/sci_pain1.wav";
-                    npc.sound_die = "scientist/sci_die1.wav";
-                } else if (cls == "monster_headcrab" || cls == "monster_babycrab") {
-                    npc.model_path = "models/headcrab.mdl";
-                    npc.faction = NpcFaction::Hostile;
-                    npc.max_health = 20.0f; npc.move_speed = 120.0f;
-                    npc.attack_range = 56.0f; npc.attack_damage = 10.0f;
-                    npc.radius = 14.0f; npc.height = 24.0f;
-                    npc.sound_attack = "headcrab/hc_attack1.wav";
-                    npc.sound_pain = "headcrab/hc_pain1.wav";
-                    npc.sound_die = "headcrab/hc_die1.wav";
-                } else if (cls == "monster_zombie") {
-                    npc.model_path = "models/zombie.mdl";
-                    npc.faction = NpcFaction::Hostile;
-                    npc.max_health = 50.0f; npc.move_speed = 82.0f;
-                    npc.attack_range = 68.0f; npc.attack_damage = 18.0f;
-                    npc.height = 72.0f;
-                    npc.sound_attack = "zombie/zo_attack1.wav";
-                    npc.sound_pain = "zombie/zo_pain1.wav";
-                    npc.sound_die = "zombie/zo_pain2.wav";
-                } else if (cls == "monster_human_grunt" || cls == "monster_grunt_repel") {
-                    npc.model_path = "models/hgrunt.mdl";
-                    npc.faction = NpcFaction::Hostile;
-                    npc.max_health = 60.0f; npc.move_speed = 130.0f;
-                    npc.attack_range = 480.0f; npc.attack_damage = 8.0f;
-                    npc.height = 72.0f;
-                    npc.sound_attack = "hgrunt/gr_mgun1.wav";
-                    npc.sound_pain = "hgrunt/gr_pain1.wav";
-                    npc.sound_die = "hgrunt/gr_die1.wav";
-                } else if (cls == "monster_houndeye") {
-                    npc.model_path = "models/houndeye.mdl";
-                    npc.faction = NpcFaction::Hostile;
-                    npc.max_health = 30.0f; npc.move_speed = 140.0f;
-                    npc.attack_range = 128.0f; npc.attack_damage = 14.0f;
-                    npc.height = 36.0f;
-                    npc.sound_attack = "houndeye/he_blast1.wav";
-                    npc.sound_pain = "houndeye/he_pain1.wav";
-                    npc.sound_die = "houndeye/he_die1.wav";
-                } else if (cls == "monster_bullchicken") {
-                    npc.model_path = "models/bullsquid.mdl";
-                    npc.faction = NpcFaction::Hostile;
-                    npc.max_health = 65.0f; npc.move_speed = 125.0f;
-                    npc.attack_range = 96.0f; npc.attack_damage = 16.0f;
-                    npc.height = 44.0f;
-                    npc.sound_attack = "bullchicken/bc_attack1.wav";
-                    npc.sound_pain = "bullchicken/bc_pain1.wav";
-                    npc.sound_die = "bullchicken/bc_die1.wav";
-                } else if (cls == "monster_alien_slave") {
-                    npc.model_path = "models/islave.mdl";
-                    npc.faction = NpcFaction::Hostile;
-                    npc.max_health = 45.0f; npc.move_speed = 115.0f;
-                    npc.attack_range = 320.0f; npc.attack_damage = 12.0f;
-                    npc.height = 68.0f;
-                    npc.sound_attack = "aslave/slv_zap1.wav";
-                    npc.sound_pain = "aslave/slv_pain1.wav";
-                    npc.sound_die = "aslave/slv_die1.wav";
-                } else if (cls == "monster_alien_grunt") {
-                    npc.model_path = "models/agrunt.mdl";
-                    npc.faction = NpcFaction::Hostile;
-                    npc.max_health = 90.0f; npc.move_speed = 100.0f;
-                    npc.attack_range = 360.0f; npc.attack_damage = 14.0f;
-                    npc.height = 76.0f;
-                    npc.sound_attack = "agrunt/ag_attack1.wav";
-                    npc.sound_pain = "agrunt/ag_pain1.wav";
-                    npc.sound_die = "agrunt/ag_die1.wav";
-                } else if (cls == "monster_human_assassin") {
-                    npc.model_path = "models/hassassin.mdl";
-                    npc.faction = NpcFaction::Hostile;
-                    npc.max_health = 50.0f; npc.move_speed = 175.0f;
-                    npc.attack_range = 420.0f; npc.attack_damage = 10.0f;
-                    npc.height = 68.0f;
-                    npc.sound_attack = "weapons/pl_gun3.wav";
-                    npc.sound_pain = "player/pl_pain2.wav";
-                    npc.sound_die = "player/pl_pain2.wav";
-                } else if (cls == "monster_turret" || cls == "monster_miniturret" || cls == "monster_sentry") {
-                    npc.model_path = (cls == "monster_sentry") ? "models/sentry.mdl" : "models/turret.mdl";
-                    npc.faction = NpcFaction::Hostile;
-                    npc.max_health = 50.0f; npc.move_speed = 0.0f;
-                    npc.attack_range = 512.0f; npc.attack_damage = 6.0f;
-                    npc.height = 48.0f;
-                    npc.sound_attack = "turret/tu_fire1.wav";
-                    npc.sound_pain = "turret/tu_ping.wav";
-                    npc.sound_die = "turret/tu_die.wav";
-                } else if (cls == "monster_gargantua") {
-                    npc.model_path = "models/garg.mdl";
-                    npc.faction = NpcFaction::Hostile;
-                    npc.max_health = 400.0f; npc.move_speed = 110.0f;
-                    npc.attack_range = 120.0f; npc.attack_damage = 28.0f;
-                    npc.radius = 32.0f; npc.height = 128.0f;
-                    npc.sound_attack = "garg/gar_attack1.wav";
-                    npc.sound_pain = "garg/gar_pain1.wav";
-                    npc.sound_die = "garg/gar_die1.wav";
-                } else if (cls == "monster_scientist_dead" || cls == "monster_barney_dead" ||
-                           cls == "monster_hgrunt_dead" || cls == "monster_hevsuit_dead") {
-                    if (cls == "monster_scientist_dead") npc.model_path = "models/scientist.mdl";
-                    else if (cls == "monster_barney_dead") npc.model_path = "models/barney.mdl";
-                    else if (cls == "monster_hgrunt_dead") npc.model_path = "models/hgrunt.mdl";
-                    else npc.model_path = "models/player.mdl";
-                    npc.faction = NpcFaction::Friendly;
-                    npc.max_health = 40.0f; npc.health = 0.0f;
-                    npc.alive = false; npc.state = NpcState::Dead;
-                    npc.height = 20.0f;
-                } else if (cls == "monster_generic") {
-                    npc.model_path = get_kv_str(ent.kv, "model");
-                    npc.faction = NpcFaction::Friendly;
-                    const std::string mp_low = to_lower(npc.model_path);
-                    if (mp_low.find("chick") != std::string::npos) {
-                        npc.max_health = 15.0f; npc.height = 22.0f; npc.radius = 12.0f; npc.move_speed = 0.0f;
-                    } else {
-                        npc.max_health = 40.0f; npc.move_speed = 0.0f;
-                    }
-                    recognized = !npc.model_path.empty();
-                } else {
-                    recognized = false;
-                }
-
-                if (recognized) {
-                    if (npc.alive) {
-                        npc.health = npc.max_health;
-                    }
-                    const std::string custom_mdl = get_kv_str(ent.kv, "model");
-                    if (!custom_mdl.empty() && custom_mdl[0] != '*') {
-                        npc.model_path = custom_mdl;
-                    }
-                    npc.rendermode = static_cast<u8>(std::clamp(static_cast<int>(get_kv_float(ent.kv, "rendermode", 0.0f)), 0, 255));
-                    npc.renderamt = static_cast<u8>(std::clamp(static_cast<int>(get_kv_float(ent.kv, "renderamt", 255.0f)), 0, 255));
-                    npc.renderfx = static_cast<u8>(std::clamp(static_cast<int>(get_kv_float(ent.kv, "renderfx", 0.0f)), 0, 255));
-                    {
-                        Vec3 ncol{};
-                        const std::string ncol_str = get_kv_str(ent.kv, "rendercolor");
-                        if (!ncol_str.empty() && parse_vec3(ncol_str, ncol) &&
-                            (npc.rendermode == 1 || ncol.x > 0.0f || ncol.y > 0.0f || ncol.z > 0.0f)) {
-                            npc.render_color = {
-                                std::clamp(ncol.x / 255.0f, 0.0f, 1.0f),
-                                std::clamp(ncol.y / 255.0f, 0.0f, 1.0f),
-                                std::clamp(ncol.z / 255.0f, 0.0f, 1.0f)
-                            };
-                        }
-                    }
-                    if (npc.rendermode != 0 && npc.renderamt == 0) {
-                        npc.visible = false;
-                    }
-                    const int npc_flags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
-                    const std::string model_low = to_lower(npc.model_path);
-                    const std::string td_str = get_kv_str(ent.kv, "takedamage");
-                    if (cls == "monster_gman" ||
-                        (cls == "monster_generic" &&
-                         (model_low.find("holo") != std::string::npos || npc.rendermode != 0 || td_str == "0")) ||
-                        (npc_flags & 16) != 0) {
-                        npc.invulnerable = true;
-                    }
-                    npcs_.push_back(std::move(npc));
-                }
+                npcs_.push_back(std::move(*npc));
             }
             continue;
         }
@@ -779,6 +568,36 @@ void WorldSimulation::load_from_world(
                 pickups_.push_back({pe.kind, pe.weapon, pe.amount, org_g, 0.0f, 0u, 0u, {}, pk_target});
                 continue;
             }
+        }
+
+        if (cls == "info_bigmomma") {
+            load_boss_node(ent);
+            continue;
+        }
+
+        if (cls == "trigger_camera") {
+            load_camera(ent);
+            continue;
+        }
+        if (cls == "player_loadsaved") {
+            if (!is_deathmatch) load_player_loadsaved(ent);
+            continue;
+        }
+
+        // Volumes. A monster clip stops only the monsters that ask for it, so it never becomes a solid of its own
+        if (cls == "func_monsterclip" || cls == "trigger_transition") {
+            u32 model = 0;
+            const std::string ref = get_kv_str(ent.kv, "model");
+            if (ref.size() > 1 && ref[0] == '*') model = static_cast<u32>(std::strtoul(ref.c_str() + 1, nullptr, 10));
+            if (const auto it = submodel_map.find(model); it != submodel_map.end()) {
+                const auto& sm = *it->second;
+                const physics::VolumeBox box{
+                    math::add(sm.mins_goldsrc, sm.base_origin_goldsrc), math::add(sm.maxs_goldsrc, sm.base_origin_goldsrc)
+                };
+                if (cls == "func_monsterclip") monster_clip_volumes_.push_back(box);
+                else transition_volumes_.push_back({to_lower(get_kv_str(ent.kv, "targetname")), box});
+            }
+            continue;
         }
 
         // 3. Brush-based interactive entities & volumes (model = "*N")
@@ -876,19 +695,22 @@ void WorldSimulation::load_from_world(
         }
     }
 
+    prepare_bosses();
+    create_monster_maker_pools(); // After all other NPCs, so that their ids do not depend on it
+
     // Apply idle sequences from scripted_sequence to matching NPCs on spawn
     for (const auto& sq : scripted_sequences_) {
         if (sq.idle_sequence.empty()) continue;
         NpcEntity* match = nullptr;
         for (auto& npc : npcs_) {
-            if (npc.targetname == sq.entity_name) {
+            if (!npc.dormant && npc.targetname == sq.entity_name) {
                 match = &npc;
                 break;
             }
         }
         if (!match) {
             for (auto& npc : npcs_) {
-                if (to_lower(npc.classname) == sq.entity_name) {
+                if (!npc.dormant && to_lower(npc.classname) == sq.entity_name) {
                     match = &npc;
                     break;
                 }
@@ -913,7 +735,7 @@ void WorldSimulation::load_from_world(
         Vec3 pos_y = physics::BspCollisionWorld::goldsrc_to_yup(ss.origin_goldsrc);
         if (!ss.entity_name.empty()) {
             for (const auto& npc : npcs_) {
-                if (npc.targetname == ss.entity_name || to_lower(npc.classname) == ss.entity_name) {
+                if (!npc.dormant && (npc.targetname == ss.entity_name || to_lower(npc.classname) == ss.entity_name)) {
                     pos_y = physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc);
                     break;
                 }
@@ -1071,11 +893,11 @@ void WorldSimulation::ground_entities(const physics::BspCollisionWorld& collisio
 
     // 2. Drop standing NPCs to floor (preserve sitting / scripted-idle NPCs at authored chair/desk heights)
     for (auto& npc : npcs_) {
-        if (!npc.alive || npc.invulnerable) continue;
+        if (!npc.alive || npc.invulnerable || npc.airborne) continue;
         if (npc.classname == "monster_sitting_scientist") continue;
         if (!npc.active_sequence_name.empty()) continue;
-        const u32 hull = (npc.height <= 40.0f) ? 3u : 1u;
-        const f32 half_h = (hull == 3u) ? 18.0f : 36.0f;
+        const u32 hull = npc.radius > 32.0f ? 2u : (npc.height <= 40.0f ? 3u : 1u);
+        const f32 half_h = hull == 2u ? 32.0f : (hull == 3u ? 18.0f : 36.0f);
         const Vec3 start{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + half_h + 2.0f};
         const Vec3 end{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + half_h - 128.0f};
         const auto tr = collision.trace_hull(start, end, hull);
@@ -1186,6 +1008,7 @@ bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, V
         }
     }
 
+    place_arriving_crates(req, lm);
     if (req.has_tram) {
         BrushEntity* tram = nullptr;
         for (auto& ent : entities_) {

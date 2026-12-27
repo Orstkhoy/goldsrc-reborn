@@ -144,12 +144,12 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
     // Solid GoldSrc hulls for alive/visible NPCs so players cannot walk through scientists/Barney
     for (const auto& npc : npcs_) {
         if (!npc.alive || !npc.visible) continue;
-        const f32 r = std::max(12.0f, npc.radius);
-        const f32 h = std::max(24.0f, npc.height);
+        const f32 r = npc_solid_radius(npc);
+        const f32 h = npc_solid_height(npc);
         out.push_back(physics::DynamicSolidBox{
             {npc.origin_goldsrc.x - r, npc.origin_goldsrc.y - r, npc.origin_goldsrc.z},
             {npc.origin_goldsrc.x + r, npc.origin_goldsrc.y + r, npc.origin_goldsrc.z + h},
-            -10000 - npc.id,
+            npc_solid_id(npc),
             0u,
             {0.0f, 0.0f, 0.0f},
             {0.0f, 0.0f, 0.0f},
@@ -503,12 +503,27 @@ bool WorldSimulation::damage_npc(i32 npc_id, f32 damage) {
     if (damage <= 0.0f) return false;
     for (auto& npc : npcs_) {
         if (npc.id != npc_id || !npc.alive || !npc.visible || npc.invulnerable) continue;
+        npc.ai_flags &= kNpcPrisoner; // Pain ends all waiting
+        if (npc.kind == NpcKind::Turret && !npc.active) {
+            if (npc.classname == "monster_sentry") npc.active = true;
+            else damage *= 0.1f; // Folded into its armor
+        }
+        if (npc.faction == NpcFaction::Hostile && npc.kind != NpcKind::Tentacle && npc.enemy_id < 0 && has_last_player_origin_) {
+            npc.enemy_id = kNpcEnemyPlayer; // Hurt out of nowhere: goes and looks where the player is
+            npc.enemy_last_seen = last_player_origin_goldsrc_;
+            npc.enemy_memory = 6.0f;
+        }
+        if (survive_boss_damage(npc, damage)) return true;
         npc.health -= damage;
+        fire_npc_condition(npc, 2);
+        if (npc.health <= npc.max_health * 0.5f) fire_npc_condition(npc, 3);
         if (npc.health <= 0.0f) {
             npc.health = 0.0f;
             npc.alive = false;
             npc.state = NpcState::Dead;
             npc.anim_time = 0.0f;
+            release_npc_script(npc);
+            if (npc.kind == NpcKind::Tripmine) explode_tripmine(npc);
             sound_events_.push_back({
                 npc.sound_die.empty() ? "player/pl_pain2.wav" : npc.sound_die,
                 physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc),
@@ -516,6 +531,7 @@ bool WorldSimulation::damage_npc(i32 npc_id, f32 damage) {
             });
             const std::string death_tgt = npc.target;
             const std::string death_ktgt = npc.killtarget;
+            fire_npc_condition(npc, 4);
             if (!death_tgt.empty()) {
                 fire_target(death_tgt);
             }
@@ -532,20 +548,6 @@ bool WorldSimulation::damage_npc(i32 npc_id, f32 damage) {
         return true;
     }
     return false;
-}
-
-void WorldSimulation::notify_npc_script_finished(i32 npc_id) {
-    for (auto& npc : npcs_) {
-        if (npc.id != npc_id) continue;
-        if (!npc.playing_script) return;
-        npc.playing_script = false;
-        std::string finish_target = std::move(npc.script_finish_target);
-        npc.script_finish_target.clear();
-        if (!finish_target.empty()) {
-            fire_target(finish_target);
-        }
-        return;
-    }
 }
 
 void WorldSimulation::serialize_state(std::string& out) const {
@@ -627,10 +629,9 @@ void WorldSimulation::serialize_state(std::string& out) const {
     for (std::size_t i = 0; i < auto_triggers_.size(); ++i) {
         oss << "auto " << i << ' ' << (auto_triggers_[i].removed ? 1 : 0) << '\n';
     }
-    for (std::size_t i = 0; i < scripted_sequences_.size(); ++i) {
-        const auto& sq = scripted_sequences_[i];
-        oss << "seq " << i << ' ' << (sq.fired ? 1 : 0) << ' ' << (sq.killed ? 1 : 0) << '\n';
-    }
+    serialize_scripts(oss);
+    serialize_npc_ai(oss);
+    serialize_cameras(oss);
     for (const auto& pf : pending_fires_) {
         if (!pf.target.empty() || !pf.killtarget.empty()) {
             oss << "pfire " << std::quoted(pf.target) << ' ' << pf.timer << ' ' << pf.trigger_state
@@ -643,6 +644,10 @@ void WorldSimulation::serialize_state(std::string& out) const {
 
 void WorldSimulation::deserialize_state(std::string_view data) {
     pending_fires_.clear();
+    for (auto& cam : cameras_) cam.active = false;
+    view_camera_ = -1;
+    failure_ = -1; // A game that is lost already is not worth keeping
+    reload_requested_ = false;
     std::istringstream iss{std::string(data)};
     std::string line;
     while (std::getline(iss, line)) {
@@ -756,6 +761,7 @@ void WorldSimulation::deserialize_state(std::string_view data) {
                 npc.origin_goldsrc = {ox, oy, oz};
                 npc.yaw_radians = yaw;
                 npc.attack_cooldown = 0.0f;
+                npc.script_index = -1; // An `npcowner` line sets it again
                 if (has_following) {
                     npc.following = (following_v != 0);
                 }
@@ -844,13 +850,6 @@ void WorldSimulation::deserialize_state(std::string_view data) {
                     npc.pending_play_sequence = std::move(pending_seq);
                 }
             }
-        } else if (tag == "seq") {
-            std::size_t idx = 0;
-            int fired_v = 0, killed_v = 0;
-            if (ls >> idx >> fired_v >> killed_v && idx < scripted_sequences_.size()) {
-                scripted_sequences_[idx].fired = (fired_v != 0);
-                scripted_sequences_[idx].killed = (killed_v != 0);
-            }
         } else if (tag == "pfire") {
             std::string tgt;
             f32 tmr = 0.0f;
@@ -869,6 +868,12 @@ void WorldSimulation::deserialize_state(std::string_view data) {
             if (ls >> has_suit_v) {
                 player_has_suit_ = (has_suit_v != 0);
             }
+        } else if (tag == "npcai") {
+            deserialize_npc_ai_line(ls);
+        } else if (tag == "camera") {
+            deserialize_camera_line(ls);
+        } else {
+            (void)deserialize_script_line(tag, ls);
         }
     }
     // Re-fire any non-SF_AUTO_FIREONCE trigger_auto entities on restore (HL1 CAutoTrigger::Restore -> Precache).

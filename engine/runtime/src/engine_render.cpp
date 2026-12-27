@@ -141,6 +141,12 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
         effective.camera_position = spec_cam_eye_yup_;
         effective.camera_yaw = spec_cam_yaw_;
         effective.camera_pitch = spec_cam_pitch_;
+    } else if (const auto view = world_sim_.camera_view(); view && has_world_) { // trigger_camera
+        const Vec3 look = view->look_goldsrc;
+        effective.use_free_camera = true;
+        effective.camera_position = physics::BspCollisionWorld::goldsrc_to_yup(view->origin_goldsrc);
+        effective.camera_yaw = std::atan2(look.x, look.y);
+        effective.camera_pitch = std::clamp(std::asin(std::clamp(look.z, -1.0f, 1.0f)), -1.52f, 1.52f);
     }
 
     if (!player_dead_ && !effective.use_free_camera && mod_arsenal_.is_active()) {
@@ -185,7 +191,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
     }
     const bool is_hl1_magnum = (!mod_wep && weapons_.active_weapon() == world::WeaponId::Magnum357);
     const bool sniper_scoped = (zoom_fov > 1.0f && zoom_fov <= 42.0f && !player_dead_ && !is_hl1_magnum);
-    effective.draw_viewmodel = console_.get_bool("r_drawviewmodel", true) && !player_dead_ && !sniper_scoped &&
+    effective.draw_viewmodel = console_.get_bool("r_drawviewmodel", true) && !world_sim_.camera_view() && !player_dead_ && !sniper_scoped &&
                                !(ai_studio_open_ && ai_studio_cam_active_) &&
                                (mod_wep || weapons_.has_active_weapon());
     const bool dynamic_lights = console_.get_bool("r_dynamic", true);
