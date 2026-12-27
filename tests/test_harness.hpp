@@ -113,6 +113,7 @@ void run_original_movement_tests();
 gsr::physics::BspCollisionWorld flat_ground_world(); // solid below z = 0, in test_original_movement.cpp
 void run_campaign_turret_tests();
 void run_campaign_character_tests();
+void run_campaign_place_tests();
 void run_campaign_story_tests();
 void run_campaign_title_tests();
 void run_campaign_delay_tests();

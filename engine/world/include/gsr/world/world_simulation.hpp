@@ -3,6 +3,7 @@
 #include <optional>
 #include <utility>
 
+#include "gsr/core/math.hpp"
 #include "gsr/core/types.hpp"
 #include "gsr/formats/bsp30.hpp"
 #include "gsr/physics/bsp_collision.hpp"
@@ -285,9 +286,8 @@ struct SentenceEvent {
 };
 
 struct TeleportEvent {
-    Vec3 dest_eye_yup{};
+    Vec3 floor_goldsrc{}; // Where the player's feet go
     f32 dest_yaw_radians = 0.0f;
-    bool set_yaw = false;
 };
 
 struct ChangeLevelRequest {
@@ -571,8 +571,7 @@ private:
     struct TeleportDest {
         std::string targetname;
         Vec3 origin_goldsrc{};
-        f32 yaw_radians = 0.0f;
-        bool has_angle = false;
+        f32 yaw_radians = -0.5f * math::kPi; // The way of angle 0
     };
 
     struct StoryEntity {

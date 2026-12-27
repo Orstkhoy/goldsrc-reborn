@@ -894,12 +894,12 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     }
 
     for (const auto& tp : world_sim_.take_teleport_events()) {
-        player_.teleport_to_yup(tp.dest_eye_yup);
-        if (tp.set_yaw) {
-            restored_view_yaw_ = tp.dest_yaw_radians;
-            restored_view_pitch_ = 0.0f;
-            has_restored_view_angles_ = true;
-        }
+        // The origin of a player is in the middle of the body. One unit more keeps the feet out of the floor.
+        const f32 half_height = player_.is_crouching() ? 18.0f : 36.0f;
+        player_.teleport_to_goldsrc({tp.floor_goldsrc.x, tp.floor_goldsrc.y, tp.floor_goldsrc.z + half_height + 1.0f});
+        restored_view_yaw_ = tp.dest_yaw_radians;
+        restored_view_pitch_ = 0.0f;
+        has_restored_view_angles_ = true;
     }
 
     audio_.set_underwater_muffle(player_.water_level() >= 3);

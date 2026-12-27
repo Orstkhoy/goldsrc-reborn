@@ -74,6 +74,7 @@ class PlayerMove {
 public:
     void spawn_at_yup(Vec3 eye_pos_yup, f32 yaw_rad) noexcept;
     void teleport_to_yup(Vec3 eye_pos_yup) noexcept;
+    void teleport_to_goldsrc(Vec3 origin) noexcept;
     void translate_goldsrc(Vec3 delta_goldsrc) noexcept;
     void add_velocity_goldsrc(Vec3 delta_goldsrc) noexcept {
         velocity_.x += delta_goldsrc.x;

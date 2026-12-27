@@ -780,6 +780,7 @@ if(GSR_BUILD_TESTS)
         tests/test_original_movement.cpp
         tests/test_campaign_turrets.cpp
         tests/test_campaign_characters.cpp
+        tests/test_campaign_places.cpp
         tests/test_campaign_story.cpp
         tests/test_campaign_titles.cpp
         tests/test_campaign_delays.cpp

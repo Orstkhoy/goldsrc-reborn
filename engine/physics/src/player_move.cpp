@@ -87,7 +87,11 @@ void PlayerMove::spawn_at_yup(Vec3 eye_pos_yup, f32 /*yaw_rad*/) noexcept {
 
 void PlayerMove::teleport_to_yup(Vec3 eye_pos_yup) noexcept {
     const Vec3 eye_g = BspCollisionWorld::yup_to_goldsrc(eye_pos_yup);
-    origin_ = {eye_g.x, eye_g.y, eye_g.z - eye_height_};
+    teleport_to_goldsrc({eye_g.x, eye_g.y, eye_g.z - eye_height_});
+}
+
+void PlayerMove::teleport_to_goldsrc(Vec3 origin) noexcept {
+    origin_ = origin;
     prev_origin_ = origin_;
     prev_eye_height_ = eye_height_;
     ride(0, {});
