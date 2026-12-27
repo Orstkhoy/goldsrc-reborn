@@ -641,7 +641,7 @@ void Engine::execute_player_weapon_and_turret_fire(
             }
             std::vector<formats::MdlBoneMatrix> bones;
             for (const auto& inst : animated_studios_) {
-                if (inst.npc_id < 0 || inst.model.hitboxes.empty() || inst.model.bones.empty()) {
+                if (inst.npc_id < 0 || inst.model->hitboxes.empty() || inst.model->bones.empty()) {
                     continue;
                 }
                 const world::NpcEntity* target_npc = nullptr;
@@ -652,9 +652,9 @@ void Engine::execute_player_weapon_and_turret_fire(
                     }
                 }
                 if (target_npc == nullptr) continue;
-                formats::evaluate_mdl10_pose(inst.model, 0u, target_npc->anim_time, scratch_pose_verts_, 0.5f, nullptr, &bones);
+                formats::evaluate_mdl10_pose(*inst.model, 0u, target_npc->anim_time, scratch_pose_verts_, 0.5f, nullptr, &bones);
                 const auto hb = formats::raycast_mdl10_hitboxes_goldsrc(
-                    inst.model, bones, target_npc->origin_goldsrc, target_npc->yaw_radians, seg_start_g, seg_end_g
+                    *inst.model, bones, target_npc->origin_goldsrc, target_npc->yaw_radians, seg_start_g, seg_end_g
                 );
                 if (hb.hit && hb.fraction <= best.fraction) {
                     best.hit = true;

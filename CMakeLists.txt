@@ -419,7 +419,9 @@ add_library(gsr_world STATIC
     engine/world/src/world_sim_load_brushes.cpp
     engine/world/src/world_sim_doors.cpp
     engine/world/src/world_sim_trains.cpp
+    engine/world/src/world_sim_monsters.cpp
     engine/world/src/world_sim_pushables.cpp
+    engine/world/src/world_sim_scripts.cpp
     engine/world/src/world_sim_triggers.cpp
     engine/world/src/world_sim_vehicles.cpp
     engine/world/src/weapons.cpp
@@ -769,6 +771,7 @@ if(GSR_BUILD_TESTS)
         tests/test_world_physics.cpp
         tests/test_world_physics_campaign.cpp
         tests/test_blocked_doors.cpp
+        tests/test_campaign_scripts.cpp
         tests/test_crates.cpp
         tests/test_campaign_triggers.cpp
         tests/test_campaign_movers.cpp
