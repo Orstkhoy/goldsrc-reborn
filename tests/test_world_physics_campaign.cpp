@@ -701,6 +701,47 @@ void test_v0103_hazard_course_bridge_lights_range() {
                "v0.10.3 (#46): SF_MOMENTARY_DOOR bridge dynamic collision hull rotates with the mesh");
     }
 
+    // 1c. Issue #46 on the real t0a0a.bsp: nothing points at the bridge. The wheel and the bridge have the same name and the
+    //     same target, a small `momentary_door`, and the original game turns everything with the same target together.
+    {
+        formats::BspWorldMesh mesh{};
+        mesh.vertices.resize(12u);
+        for (u32 i = 0; i < 3u; ++i) {
+            formats::BspSubmodelSpan sm{};
+            sm.model_index = i + 1u;
+            sm.first_vertex = i * 4u;
+            sm.vertex_count = 4;
+            sm.base_origin_goldsrc = {300.0f * static_cast<f32>(i), 0.0f, i == 0u ? 36.0f : 0.0f};
+            sm.mins_goldsrc = {-20.0f, -10.0f, -10.0f};
+            sm.maxs_goldsrc = {20.0f, 10.0f, 10.0f};
+            mesh.submodels.push_back(sm);
+        }
+        const auto add = [&](const char* cls, std::unordered_map<std::string, std::string> kv) {
+            kv["classname"] = cls;
+            mesh.entities.push_back({cls, std::move(kv)});
+        };
+        add("momentary_rot_button", {{"model", "*1"}, {"targetname", "momwheel"}, {"target", "momentary"}, {"distance", "115"},
+                                     {"speed", "35"}, {"returnspeed", "5"}, {"spawnflags", "80"}});
+        add("momentary_rot_button", {{"model", "*2"}, {"targetname", "momwheel"}, {"target", "momentary"}, {"distance", "115"},
+                                     {"speed", "35"}, {"returnspeed", "5"}, {"spawnflags", "17"}});
+        add("momentary_door", {{"model", "*3"}, {"targetname", "momentary"}, {"speed", "100"}});
+
+        world::WorldSimulation sim;
+        sim.load_from_world(mesh, false, false);
+        const Vec3 eye_y = physics::BspCollisionWorld::goldsrc_to_yup({-40.0f, 0.0f, 36.0f});
+        const auto turned = [&](int ticks, bool use) {
+            f32 yaw = 0.0f;
+            for (int i = 0; i < ticks; ++i) {
+                sim.step({-40.0f, 0.0f, 8.0f}, eye_y, {1.0f, 0.0f, 0.0f}, use, 0.05f);
+                yaw += sim.entity_yaw_delta(2);
+            }
+            return yaw * 180.0f / math::kPi;
+        };
+        expect(std::abs(turned(20, true) - 35.0f) < 1.0f, "#46: a bridge with the same target as its wheel turns with it");
+        expect(std::abs(turned(20, false) + 5.0f) < 1.0f, "#46: the bridge turns back slowly when the wheel is let go");
+        expect(std::abs(turned(80, true) - 85.0f) < 1.0f, "#46: the bridge stops at the end of its way");
+    }
+
     // 2. Issue #45: Obstacle wall progress lights (+0/+a func_wall texture frame swap,
     //    env_render revealing start-invisible func_illusionary, and named env_sprite starting OFF)
     {

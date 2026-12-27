@@ -18,6 +18,40 @@ using namespace sim_detail;
 void WorldSimulation::drive_momentary_targets(BrushEntity& crank, f32 prev_prog) {
     if (crank.target.empty()) return;
     bool drove_brush = false;
+    auto turn_along = [&](BrushEntity& dst) {
+        const bool start_open =
+            (dst.kind == BrushEntityKind::MomentaryDoor ||
+             dst.kind == BrushEntityKind::Door ||
+             dst.kind == BrushEntityKind::DoorRotating) &&
+            ((dst.spawnflags & 1) != 0);
+        const f32 target_prog = start_open ? (1.0f - crank.progress) : crank.progress;
+        if (std::abs(dst.progress - target_prog) > 1e-5f) {
+            const Vec3 old_ofs = current_offset_goldsrc(dst);
+            const bool is_z_rot = has_axis_rotation(dst) && std::abs(dst.rot_axis.z) > 0.5f;
+            const f32 old_yaw = is_z_rot
+                ? (mover_rotation_deg(dst, dst.progress) * math::kPi / 180.0f)
+                : 0.0f;
+            const f32 prev_dst_prog = dst.progress;
+            dst.progress = target_prog;
+            if (dst.kind == BrushEntityKind::Rotating) {
+                dst.cur_angle_deg = dst.travel_distance * dst.progress;
+            }
+            dst.state = (dst.progress >= 0.99f) ? MoverState::Open
+                      : (dst.progress <= 0.01f) ? MoverState::Closed
+                      : (dst.progress >= prev_dst_prog ? MoverState::Opening : MoverState::Closing);
+            const Vec3 new_ofs = current_offset_goldsrc(dst);
+            dst.frame_delta = {
+                new_ofs.x - old_ofs.x,
+                new_ofs.y - old_ofs.y,
+                new_ofs.z - old_ofs.z
+            };
+            if (is_z_rot) {
+                const f32 new_yaw = mover_rotation_deg(dst, dst.progress) * math::kPi / 180.0f;
+                dst.frame_yaw_delta = new_yaw - old_yaw;
+            }
+            emit_dirty_slice(dst);
+        }
+    };
     auto drive_single_target = [&](std::string_view target_name) {
         if (target_name.empty()) return;
         for (auto& dst : entities_) {
@@ -32,38 +66,7 @@ void WorldSimulation::drive_momentary_targets(BrushEntity& crank, f32 prev_prog)
                 dst.momentary_driven = true;
                 dst.use_activatable = false;
                 dst.touch_activatable = false;
-                const bool start_open =
-                    (dst.kind == BrushEntityKind::MomentaryDoor ||
-                     dst.kind == BrushEntityKind::Door ||
-                     dst.kind == BrushEntityKind::DoorRotating) &&
-                    ((dst.spawnflags & 1) != 0);
-                const f32 target_prog = start_open ? (1.0f - crank.progress) : crank.progress;
-                if (std::abs(dst.progress - target_prog) > 1e-5f) {
-                    const Vec3 old_ofs = current_offset_goldsrc(dst);
-                    const bool is_z_rot = has_axis_rotation(dst) && std::abs(dst.rot_axis.z) > 0.5f;
-                    const f32 old_yaw = is_z_rot
-                        ? (mover_rotation_deg(dst, dst.progress) * math::kPi / 180.0f)
-                        : 0.0f;
-                    const f32 prev_dst_prog = dst.progress;
-                    dst.progress = target_prog;
-                    if (dst.kind == BrushEntityKind::Rotating) {
-                        dst.cur_angle_deg = dst.travel_distance * dst.progress;
-                    }
-                    dst.state = (dst.progress >= 0.99f) ? MoverState::Open
-                              : (dst.progress <= 0.01f) ? MoverState::Closed
-                              : (dst.progress >= prev_dst_prog ? MoverState::Opening : MoverState::Closing);
-                    const Vec3 new_ofs = current_offset_goldsrc(dst);
-                    dst.frame_delta = {
-                        new_ofs.x - old_ofs.x,
-                        new_ofs.y - old_ofs.y,
-                        new_ofs.z - old_ofs.z
-                    };
-                    if (is_z_rot) {
-                        const f32 new_yaw = mover_rotation_deg(dst, dst.progress) * math::kPi / 180.0f;
-                        dst.frame_yaw_delta = new_yaw - old_yaw;
-                    }
-                    emit_dirty_slice(dst);
-                }
+                turn_along(dst);
             } else if (dst.kind == BrushEntityKind::Train || dst.kind == BrushEntityKind::TrackTrain) {
                 drove_brush = true;
                 if (prev_prog < 0.95f && crank.progress >= 0.95f) {
@@ -73,6 +76,12 @@ void WorldSimulation::drive_momentary_targets(BrushEntity& crank, f32 prev_prog)
         }
     };
     drive_single_target(crank.target);
+    // Wheels and bridges with the same target turn together (`CMomentaryRotButton::UpdateAllButtons`), as on t0a0a (#46)
+    for (auto& dst : entities_) {
+        if (!dst.killed && dst.id != crank.id && dst.kind == BrushEntityKind::MomentaryRotButton && dst.target == crank.target) {
+            turn_along(dst);
+        }
+    }
     for (const auto& rl : trigger_relays_) {
         if (rl.targetname == crank.target && !rl.target.empty()) {
             drive_single_target(rl.target);
