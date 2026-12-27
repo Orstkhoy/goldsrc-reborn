@@ -54,6 +54,7 @@ Detailed per-release changelogs and fixed issue links are maintained in [**`../C
 
 | Version | Focus & Key Shipped Capabilities |
 | :--- | :--- |
+| **`v0.11.4.4`** | **Campaign Repairs & Scenery Hotfix (`#152` to `#171`):** Teleports, tilting floors and riders no longer end in walls or floors, characters walk again, the Hazard Course bridge, elevators and firing range and the HEV suit work, and the maps have their titles, music, automatic saves, decals, plants and a seamless sky |
 | **`v0.11.4.3`** | **Campaign, Aiming & Joining Hotfix (`#108`, `#128` to `#148`):** Original spread and working scopes for all CS 1.6 guns, joining a server from the main menu, original movement speeds, a complete tram ride, crates, doors, lifts, trains and triggers by the rules of Half-Life, HD texture packs in the Windows launcher, and recordings for goldsrc-gym |
 | **`v0.11.4.2`** | **Gun Animation, Sound & Model Hotfix (`#122`–`#125`):** Original first-person animations and sounds for all HL1 and CS 1.6 weapons, one third-person pose per gun, real tripmine models, and goldsrc-gym replays |
 | **`v0.11.4.1`** | **Sniper Scope, Dropped Guns, Relay & Map Download Hotfix (`#109`–`#118`):** Original CS 1.6 scope reticle, non-glowing crates, dropped guns that stay for the round, legacy built-in launcher removed, a working `gsr_relay` with stricter trust checks, and background HTTP map downloads |

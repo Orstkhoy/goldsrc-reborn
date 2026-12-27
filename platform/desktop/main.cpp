@@ -3,7 +3,7 @@
 #include "replay_playback.hpp"
 
 #ifndef GSR_VERSION_LABEL
-#define GSR_VERSION_LABEL "v0.11.4.3"
+#define GSR_VERSION_LABEL "v0.11.4.4"
 #endif
 
 #include <algorithm>
