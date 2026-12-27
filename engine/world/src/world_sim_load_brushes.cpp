@@ -564,6 +564,7 @@ void WorldSimulation::load_brush_entity_from_world(
             be.speed = std::max(1.0f, std::max(raw_spd, max_spd));
             be.start_speed = std::max(0.0f, get_kv_float(ent.kv, "startspeed", 0.0f));
         }
+        be.train_damage = std::max(0.0f, get_kv_float(ent.kv, "dmg", 0.0f));
         be.height_offset = is_track ? get_kv_float(ent.kv, "height", 0.0f) : 0.0f;
         be.wheels = is_track ? std::max(8.0f, get_kv_float(ent.kv, "wheels", 50.0f)) : 50.0f;
         const int flags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));

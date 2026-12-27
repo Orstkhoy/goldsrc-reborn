@@ -45,6 +45,7 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
         Vec3 box_mins{ent.base_mins_goldsrc.x + ofs.x, ent.base_mins_goldsrc.y + ofs.y, ent.base_mins_goldsrc.z + ofs.z};
         Vec3 box_maxs{ent.base_maxs_goldsrc.x + ofs.x, ent.base_maxs_goldsrc.y + ofs.y, ent.base_maxs_goldsrc.z + ofs.z};
         f32 box_yaw = 0.0f;
+        u8 turn_axis = 2;
         if ((ent.kind == BrushEntityKind::TrackTrain || ent.kind == BrushEntityKind::Vehicle) &&
             ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) {
             box_yaw = ent.cur_yaw_radians;
@@ -84,6 +85,8 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
                 f32 mn_x = 1e9f, mn_y = 1e9f, mn_z = 1e9f;
                 f32 mx_x = -1e9f, mx_y = -1e9f, mx_z = -1e9f;
                 const bool rot_x = std::abs(ent.rot_axis.x) > 0.5f;
+                box_yaw = ang;
+                turn_axis = rot_x ? 0 : 1;
                 for (f32 rx : xs) {
                     for (f32 ry : ys) {
                         for (f32 rz : zs) {
@@ -108,10 +111,6 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
                 box_maxs = {mx_x, mx_y, mx_z};
             }
         }
-        const bool non_z_rotated =
-            has_axis_rotation(ent) &&
-            (std::abs(ent.rot_axis.x) > 0.5f || std::abs(ent.rot_axis.y) > 0.5f) &&
-            std::abs(mover_rotation_deg(ent, ent.progress)) > 0.5f;
         u8 nav_flags = physics::NavSolidFlags::kStatic;
         if (ent.kind == BrushEntityKind::Door ||
             ent.kind == BrushEntityKind::DoorRotating ||
@@ -134,11 +133,12 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
             box_mins,
             box_maxs,
             ent.id,
-            non_z_rotated ? 0u : ent.submodel_index,
+            ent.submodel_index,
             hull_ofs,
             hull_pivot,
             box_yaw,
-            nav_flags
+            nav_flags,
+            turn_axis
         });
     }
     // Solid GoldSrc hulls for alive/visible NPCs so players cannot walk through scientists/Barney

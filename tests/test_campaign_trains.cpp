@@ -195,7 +195,7 @@ void run_campaign_train_tests() {
         const auto boxes = sim.collect_solid_boxes();
         expect(boxes.size() == 2u, "F15: Tram and parented door both emit solid boxes");
         const auto& door_box = boxes[1];
-        expect(std::abs(door_box.hull_yaw_radians - (-math::kPi * 0.5f)) < 0.02f,
+        expect(std::abs(door_box.hull_turn_radians - (-math::kPi * 0.5f)) < 0.02f,
                "F15: Parented door solid box carries tram yaw");
         const f32 door_cx = (door_box.mins_goldsrc.x + door_box.maxs_goldsrc.x) * 0.5f;
         const f32 door_cy = (door_box.mins_goldsrc.y + door_box.maxs_goldsrc.y) * 0.5f;

@@ -32,9 +32,10 @@ struct DynamicSolidBox {
     i32 entity_id = -1;
     u32 model_index = 0;         // 0 = AABB fallback; >= 1 = BSP submodel clip hull
     Vec3 hull_offset_goldsrc{};  // World-space offset of submodel's local clip hull
-    Vec3 hull_pivot_goldsrc{};   // Pivot in local submodel space for yaw rotation
-    f32 hull_yaw_radians = 0.0f; // CCW yaw around GoldSrc +Z (used by func_tracktrain / func_vehicle / func_tank)
+    Vec3 hull_pivot_goldsrc{};   // The turn's pivot in local submodel space
+    f32 hull_turn_radians = 0.0f; // Counterclockwise around `hull_turn_axis`
     u8 nav_flags = NavSolidFlags::kDefault; // Classification for NavGraph (doors/breakables vs solid glass/walls)
+    u8 hull_turn_axis = 2;       // 0 = X, 1 = Y, 2 = Z (trains, vehicles and most doors)
 };
 
 struct VolumeBox {

@@ -185,7 +185,7 @@ void test_func_platrot_rotates_while_moving() {
         if (box.model_index == 2u) {
             found_unnamed_at_bottom =
                 std::abs(box.mins_goldsrc.z - 0.0f) < 1.0f &&
-                std::abs(box.hull_yaw_radians - math::kPi * 0.5f) < 0.02f;
+                std::abs(box.hull_turn_radians - math::kPi * 0.5f) < 0.02f;
         }
     }
     expect(found_unnamed_at_bottom, "F14: unnamed func_platrot starts at BOTTOM rotated by `rotation` degrees");

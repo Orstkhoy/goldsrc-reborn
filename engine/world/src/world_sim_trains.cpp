@@ -149,6 +149,16 @@ void WorldSimulation::finish_trackchange(BrushEntity& ent, bool finished_open) {
     }
 }
 
+void WorldSimulation::crush_rider(i32 train_id, Vec3 origin_goldsrc, u32 hull_index, const physics::BspCollisionWorld& collision) {
+    for (const auto& ent : entities_) {
+        if (ent.id != train_id || ent.train_damage <= 0.0f) continue;
+        if (collision.trace_hull(origin_goldsrc, origin_goldsrc, hull_index).hit_entity_id == train_id) {
+            damage_events_.push_back({ent.train_damage, false});
+        }
+        return;
+    }
+}
+
 void WorldSimulation::step_train(BrushEntity& ent, f32 dt) {
     if (!ent.moving || ent.next_node < 0 || ent.cur_speed <= 0.0f) {
         return;

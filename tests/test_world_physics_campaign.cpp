@@ -692,7 +692,7 @@ void test_v0103_hazard_course_bridge_lights_range() {
             if (b.model_index == 2u) {
                 const f32 span_x = b.maxs_goldsrc.x - b.mins_goldsrc.x;
                 const f32 span_y = b.maxs_goldsrc.y - b.mins_goldsrc.y;
-                if (span_y > 200.0f && span_x < 60.0f && std::abs(b.hull_yaw_radians - (math::kPi * 0.5f)) < 0.02f) {
+                if (span_y > 200.0f && span_x < 60.0f && std::abs(b.hull_turn_radians - (math::kPi * 0.5f)) < 0.02f) {
                     bridge_box_rotated = true;
                 }
             }

@@ -517,6 +517,8 @@ public:
     [[nodiscard]] Vec3 entity_frame_delta(i32 entity_id) const noexcept;
     [[nodiscard]] Vec3 entity_angle_delta_deg(i32 entity_id) const noexcept;
     [[nodiscard]] bool is_entity_moving(i32 entity_id) const noexcept;
+    // A train with `dmg` hurts a rider who is caught between it and a wall.
+    void crush_rider(i32 train_id, Vec3 origin_goldsrc, u32 hull_index, const physics::BspCollisionWorld& collision);
     [[nodiscard]] i32 entity_id_by_targetname(std::string_view targetname) const noexcept;
     // Whether a jumping player is still inside this brush, like in the tram, or above it. Never for brushes that only turn.
     [[nodiscard]] bool is_inside_or_above(i32 entity_id, Vec3 origin_goldsrc) const noexcept;
@@ -811,6 +813,7 @@ private:
         i32 next_node = -1;
         f32 cur_speed = 0.0f;
         f32 start_speed = 0.0f;
+        f32 train_damage = 0.0f; // `dmg` of a train, for a rider it crushes
         f32 height_offset = 0.0f;
         f32 vehicle_length = 128.0f;
         f32 vehicle_width = 64.0f;
