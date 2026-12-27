@@ -1073,6 +1073,7 @@ Result<bool> Engine::load_game(std::string_view slot) {
 }
 
 void Engine::reload_after_failure() {
+    flash_rgba_[3] = 0.0f; // Clear player_loadsaved fade so same-map reload does not carry full alpha into the load flash
     std::error_code ec;
     std::filesystem::path newest;
     std::filesystem::file_time_type newest_time{};
