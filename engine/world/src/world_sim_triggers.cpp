@@ -747,6 +747,10 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
     if (ent.kind == BrushEntityKind::Door ||
         ent.kind == BrushEntityKind::DoorRotating ||
         ent.kind == BrushEntityKind::Platform) {
+        // `CFuncPlat::PlatUse`: a lift on its way does not listen. The lifts of `c4a1e` are called again before they arrive.
+        if (ent.kind == BrushEntityKind::Platform && (ent.state == MoverState::Opening || ent.state == MoverState::Closing)) {
+            return;
+        }
         if (ent.state == MoverState::Closed || ent.state == MoverState::Closing) {
             if (ent.start_open && !ent.toggle_door && ent.wait_seconds < 0.0f && ent.state == MoverState::Closed) {
                 return; // wait=-1 START_OPEN door stays closed once shut

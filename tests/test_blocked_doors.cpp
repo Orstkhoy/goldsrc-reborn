@@ -228,6 +228,28 @@ void test_lift_under_ceiling() {
            "doors: the lift brings its rider down again");
 }
 
+// `CFuncPlat::Blocked`: a lift that comes down on the player hurts them a little and goes back up.
+void test_lift_comes_down_on_player() {
+    for (const char* turn : {"0", "90"}) {
+        const Door lift{kFloorPlate, {-120.0f, -480.0f, 200.0f},
+                        std::string("\"height\" \"190\"\n\"speed\" \"100\"\n\"spawnflags\" \"1\"\n\"rotation\" \"") + turn + "\"",
+                        "func_platrot"};
+        Chamber c(kSpot, {lift});
+        c.run(20);
+        c.fire();
+        f32 lowest = 0.0f;
+        for (int i = 0; i < 200 && c.state() != MoverState::Opening; ++i) {
+            c.step();
+            lowest = std::min(lowest, c.moved(lift).z);
+        }
+        expect(c.state() == MoverState::Opening && lowest < -120.0f, "doors: a lift that meets the player's head turns back");
+        expect(c.hurt() <= 2, "doors: a lift only scratches");
+        c.run(300);
+        expect(c.state() == MoverState::Open && std::abs(c.moved(lift).z) < 1.0f && c.frames_in_solid == 0 && c.stands_at(kSpot),
+               "doors: it is up again, and the player stands where they stood");
+    }
+}
+
 // Everything below must be as it was before blocked doors were handled.
 void test_not_blocked() {
     {
@@ -325,6 +347,7 @@ void run_blocked_door_tests() {
     test_rotating_door();
     test_paired_doors();
     test_lift_under_ceiling();
+    test_lift_comes_down_on_player();
     test_not_blocked();
     test_tilted_hatch();
     test_floor_tilts_away();

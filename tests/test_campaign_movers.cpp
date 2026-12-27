@@ -161,12 +161,12 @@ void test_func_platrot_rotates_while_moving() {
     mesh.submodels.push_back(make_mover_submodel(1u, {-64.0f, -64.0f, 0.0f}, {64.0f, 64.0f, 16.0f}, 0u, {0.0f, 0.0f, 128.0f}));
     mesh.submodels.push_back(make_mover_submodel(2u, {-64.0f, -64.0f, 0.0f}, {64.0f, 64.0f, 16.0f}, 3u, {264.0f, 0.0f, 128.0f}));
 
-    // Named toggle func_platrot rotating 90 deg from TOP (0 deg) to BOTTOM (+90 deg)
+    // Named toggle func_platrot rotating 90 deg from TOP (+90 deg) to BOTTOM (0 deg), like the lift of `c1a0b`
     mesh.entities.push_back({"func_platrot", {
         {"classname", "func_platrot"}, {"targetname", "rot_lift"}, {"model", "*1"},
         {"height", "128"}, {"speed", "256"}, {"rotation", "90"}, {"spawnflags", "1"}
     }});
-    // Unnamed func_platrot starting at BOTTOM (-128z, +90 deg)
+    // Unnamed func_platrot starting at BOTTOM (-128z, 0 deg)
     mesh.entities.push_back({"func_platrot", {
         {"classname", "func_platrot"}, {"targetname", ""}, {"model", "*2"},
         {"height", "128"}, {"speed", "256"}, {"rotation", "90"}
@@ -176,21 +176,21 @@ void test_func_platrot_rotates_while_moving() {
     sim.load_from_world(mesh);
 
     expect(std::abs(sim.entity_offset_by_targetname("rot_lift").z) < 0.5f &&
-           std::abs(sim.entity_yaw_by_targetname("rot_lift")) < 0.02f,
-           "F14: named func_platrot starts at TOP (0z, 0 deg)");
+           std::abs(sim.entity_yaw_by_targetname("rot_lift") - math::kPi * 0.5f) < 0.02f,
+           "F14: named func_platrot starts at TOP (0z), rotated by `rotation` degrees");
 
-    // Check unnamed func_platrot solid box starts rotated +90 deg at bottom (-128z)
+    // Check unnamed func_platrot solid box starts straight at bottom (-128z)
     bool found_unnamed_at_bottom = false;
     for (const auto& box : sim.collect_solid_boxes()) {
         if (box.model_index == 2u) {
             found_unnamed_at_bottom =
                 std::abs(box.mins_goldsrc.z - 0.0f) < 1.0f &&
-                std::abs(box.hull_turn_radians - math::kPi * 0.5f) < 0.02f;
+                std::abs(box.hull_turn_radians) < 0.02f;
         }
     }
-    expect(found_unnamed_at_bottom, "F14: unnamed func_platrot starts at BOTTOM rotated by `rotation` degrees");
+    expect(found_unnamed_at_bottom, "F14: unnamed func_platrot starts at BOTTOM as the map has it");
 
-    // Trigger named func_platrot -> moves down AND rotates to +90 deg
+    // Trigger named func_platrot -> moves down AND turns back to 0 deg
     sim.fire_target("rot_lift");
     step_away(sim, 5, 0.05f); // halfway
     const f32 mid_yaw = sim.entity_yaw_by_targetname("rot_lift");
@@ -199,8 +199,29 @@ void test_func_platrot_rotates_while_moving() {
 
     step_away(sim, 15, 0.05f);
     expect(std::abs(sim.entity_offset_by_targetname("rot_lift").z + 128.0f) < 0.5f &&
-           std::abs(sim.entity_yaw_by_targetname("rot_lift") - math::kPi * 0.5f) < 0.02f,
-           "F14: named func_platrot finishes at BOTTOM rotated by `rotation` degrees");
+           std::abs(sim.entity_yaw_by_targetname("rot_lift")) < 0.02f,
+           "F14: named func_platrot finishes at BOTTOM as the map has it");
+}
+
+// The lifts of `c1a0b` (-216) and `c4a1e` (-976) go up when they are called.
+void test_negative_height_goes_up() {
+    formats::BspWorldMesh mesh{};
+    mesh.vertices.resize(3u);
+    mesh.submodels.push_back(make_mover_submodel(1u, {-64.0f, -64.0f, 0.0f}, {64.0f, 64.0f, 16.0f}, 0u));
+    mesh.entities.push_back({"func_platrot", {
+        {"classname", "func_platrot"}, {"targetname", "up"}, {"model", "*1"}, {"height", "-976"}, {"speed", "976"}, {"spawnflags", "1"}
+    }});
+    world::WorldSimulation sim;
+    sim.load_from_world(mesh);
+    expect(std::abs(sim.entity_offset_by_targetname("up").z) < 0.5f, "movers: a lift with a negative height starts where the map has it");
+    sim.fire_target("up");
+    step_away(sim, 10, 0.05f);
+    sim.fire_target("up");
+    step_away(sim, 20, 0.05f);
+    expect(std::abs(sim.entity_offset_by_targetname("up").z - 976.0f) < 0.5f, "movers: it goes up when it is called, and finishes its way");
+    sim.fire_target("up");
+    step_away(sim, 30, 0.05f);
+    expect(std::abs(sim.entity_offset_by_targetname("up").z) < 0.5f, "movers: and down again");
 }
 
 } // namespace
@@ -210,4 +231,5 @@ void run_campaign_mover_tests() {
     test_start_open_func_door_rotating();
     test_named_func_plat_starts_at_top_and_goes_down_on_call();
     test_func_platrot_rotates_while_moving();
+    test_negative_height_goes_up();
 }
