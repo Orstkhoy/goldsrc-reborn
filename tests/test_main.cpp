@@ -32,6 +32,9 @@ int main(int argc, char** argv) {
     if (suite == "all" || suite == "world_physics") {
         run_world_physics_tests();
         run_blocked_door_tests();
+        run_campaign_boss_tests();
+        run_campaign_monster_tests();
+        run_campaign_script_tests();
         run_crate_tests();
         run_weapon_spread_tests();
         run_campaign_trigger_tests();
@@ -41,6 +44,7 @@ int main(int argc, char** argv) {
         run_tram_ride_tests();
         run_original_movement_tests();
         run_campaign_turret_tests();
+        run_campaign_character_tests();
         run_campaign_delay_tests();
         run_campaign_item_tests();
         run_weapon_anim_tests();
