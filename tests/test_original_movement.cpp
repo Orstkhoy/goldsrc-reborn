@@ -100,6 +100,20 @@ void test_crouch_walking() {
     expect(near(cs_player.horizontal_speed_ups(), 83.3f), "movement: the same third in Counter-Strike");
 }
 
+// c0a0d: a player leans on the front wall of the moving tram, and the wall touches them by a rounding error in every tick.
+void test_leaning_on_a_wall() {
+    auto world = ground();
+    auto pm = player_at({0.0f, 0.0f, 36.0f});
+    run(pm, world, {}, 0.1f);
+    const Vec3 start = pm.origin_goldsrc();
+    for (int i = 0; i < 100; ++i) {
+        const Vec3 at = pm.origin_goldsrc();
+        world.set_dynamic_solids({box({at.x + 15.9997f, -400.0f, 0.0f}, {at.x + 40.0f, 400.0f, 100.0f})});
+        pm.step(world, {}, 0.01f);
+    }
+    expect(math::length(math::sub(pm.origin_goldsrc(), start)) < 2.0f, "movement: a wall that barely touches the player does not shove them away");
+}
+
 void test_edges_and_ramps() {
     // Down from a step of 18 units, the highest stair a player can walk up
     auto world = ground();
@@ -237,6 +251,7 @@ physics::BspCollisionWorld flat_ground_world() { return ground(); }
 
 void run_original_movement_tests() {
     test_crouch_walking();
+    test_leaning_on_a_wall();
     test_edges_and_ramps();
     test_swimming();
     test_climbing_out_of_water();
