@@ -681,6 +681,49 @@ void test_v01023_vfs_pak_and_console() {
     }
 }
 
+
+// Six files as a map maker draws them: every pixel has the color of the direction in which the player sees it (GoldSrc axes).
+void test_sky_faces_fit_together() {
+    constexpr gsr::u32 kSize = 4;
+    const auto look = [](std::string_view file, float u, float v) -> std::array<float, 3> { // u to the right, v down, both from -1 to 1
+        if (file == "rt") return {1, -u, -v};
+        if (file == "lf") return {-1, u, -v};
+        if (file == "bk") return {u, 1, -v};
+        if (file == "ft") return {-u, -1, -v};
+        if (file == "up") return {v, -u, 1};
+        return {-v, -u, -1};
+    };
+    const auto paint = [&](gsr::u32 x, gsr::u32 y, const auto& direction) {
+        const auto dir = direction((static_cast<float>(x) + 0.5f) / kSize * 2.0f - 1.0f, (static_cast<float>(y) + 0.5f) / kSize * 2.0f - 1.0f);
+        std::array<gsr::u8, 3> rgb{};
+        for (std::size_t c = 0; c < 3; ++c) rgb[c] = static_cast<gsr::u8>(128.0f + dir[c] * 100.0f);
+        return rgb;
+    };
+    std::array<gsr::formats::TgaImage, 6> faces{};
+    for (std::size_t f = 0; f < 6; ++f) {
+        faces[f] = {kSize, kSize, {}};
+        for (gsr::u32 i = 0; i < kSize * kSize; ++i) {
+            const auto rgb = paint(i % kSize, i / kSize, [&](float u, float v) { return look(gsr::formats::kSkyFaceSuffixes[f], u, v); });
+            faces[f].rgba8.insert(faces[f].rgba8.end(), {rgb[0], rgb[1], rgb[2], gsr::u8{255}});
+        }
+    }
+    gsr::formats::arrange_sky_faces(faces);
+    // How build_skybox_vertices() lays the pictures on its cube, in GoldSrc axes
+    using Side = std::array<float, 3> (*)(float, float);
+    constexpr std::array<Side, 6> kCube = {
+        [](float u, float v) -> std::array<float, 3> { return {1, -u, -v}; }, [](float u, float v) -> std::array<float, 3> { return {-1, u, -v}; },
+        [](float u, float v) -> std::array<float, 3> { return {u, v, 1}; },   [](float u, float v) -> std::array<float, 3> { return {u, -v, -1}; },
+        [](float u, float v) -> std::array<float, 3> { return {u, 1, -v}; },  [](float u, float v) -> std::array<float, 3> { return {-u, -1, -v}; }};
+    for (std::size_t f = 0; f < 6; ++f) {
+        bool same = faces[f].rgba8.size() == kSize * kSize * 4u;
+        for (gsr::u32 i = 0; same && i < kSize * kSize; ++i) {
+            const auto rgb = paint(i % kSize, i / kSize, kCube[f]);
+            same = std::equal(rgb.begin(), rgb.end(), faces[f].rgba8.begin() + i * 4u);
+        }
+        expect(same, "sky: every side shows what lies in its direction");
+    }
+}
+
 } // namespace
 
 
@@ -689,6 +732,7 @@ void run_renderer_lighting_tests();
 void run_audio_tests();
 void run_rt_foundation_tests();
 void run_core_formats_tests() {
+    test_sky_faces_fit_together();
     test_job_system();
     test_cvar_and_console();
     test_vfs_priority();

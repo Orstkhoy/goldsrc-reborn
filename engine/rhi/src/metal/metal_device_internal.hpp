@@ -180,7 +180,7 @@ inline math::Mat4 perspective_metal(f32 fov_y_radians, f32 aspect, f32 z_near, f
 }
 
 inline std::array<SkyboxVertex, 36> build_skybox_vertices() {
-    // 6 faces in order: 0:+X(rt), 1:-X(lf), 2:+Y(up), 3:-Y(dn), 4:-Z(ft), 5:+Z(bk)
+    // 6 faces in order: 0:+X(rt), 1:-X(lf), 2:+Y(up), 3:-Y(dn), 4:-Z(bk), 5:+Z(ft)
     // UVs oriented for top-left TGA origin.
     return {{
         // 0: +X (right)
@@ -195,10 +195,10 @@ inline std::array<SkyboxVertex, 36> build_skybox_vertices() {
         // 3: -Y (down)
         {{-1,-1, 1},{0,1}}, {{ 1,-1, 1},{1,1}}, {{ 1,-1,-1},{1,0}},
         {{-1,-1, 1},{0,1}}, {{ 1,-1,-1},{1,0}}, {{-1,-1,-1},{0,0}},
-        // 4: -Z (front)
+        // 4: -Z (back)
         {{-1,-1,-1},{0,1}}, {{ 1,-1,-1},{1,1}}, {{ 1, 1,-1},{1,0}},
         {{-1,-1,-1},{0,1}}, {{ 1, 1,-1},{1,0}}, {{-1, 1,-1},{0,0}},
-        // 5: +Z (back)
+        // 5: +Z (front)
         {{ 1,-1, 1},{0,1}}, {{-1,-1, 1},{1,1}}, {{-1, 1, 1},{1,0}},
         {{ 1,-1, 1},{0,1}}, {{-1, 1, 1},{1,0}}, {{ 1, 1, 1},{0,0}}
     }};
