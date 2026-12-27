@@ -418,11 +418,10 @@ void WorldSimulation::touch_brush(BrushEntity& ent, Vec3 emin, Vec3 emax, const 
             for (const auto& dest : teleport_dests_) {
                 if (dest.targetname == ent.target) {
                     ent.cooldown = ent.wait_seconds;
-                    const Vec3 dest_eye_y = physics::BspCollisionWorld::goldsrc_to_yup(
-                        {dest.origin_goldsrc.x, dest.origin_goldsrc.y, dest.origin_goldsrc.z + 32.0f}
-                    );
-                    teleport_events_.push_back({dest_eye_y, dest.yaw_radians, dest.has_angle});
-                    sound_events_.push_back({"debris/beamstart7.wav", dest_eye_y, 0.9f, 1.0f, false});
+                    teleport_events_.push_back({dest.origin_goldsrc, dest.yaw_radians});
+                    sound_events_.push_back({
+                        "debris/beamstart7.wav", physics::BspCollisionWorld::goldsrc_to_yup(dest.origin_goldsrc), 0.9f, 1.0f, false
+                    });
                     break;
                 }
             }

@@ -27,6 +27,27 @@ namespace gsr::runtime {
 
 using namespace engine_detail;
 
+namespace {
+
+// `origin` itself, or a place close to it where a player is not stuck.
+std::optional<Vec3> free_place_near(const physics::BspCollisionWorld& collision, Vec3 origin, u32 hull) {
+    static constexpr Vec3 kOffsets[] = {
+        {0.0f, 0.0f, 0.0f},
+        {8.0f, 0.0f, 0.0f}, {-8.0f, 0.0f, 0.0f}, {0.0f, 8.0f, 0.0f}, {0.0f, -8.0f, 0.0f},
+        {0.0f, 0.0f, 12.0f}, {0.0f, 0.0f, 24.0f}, {0.0f, 0.0f, 36.0f}, {0.0f, 0.0f, 48.0f},
+        {24.0f, 0.0f, 8.0f}, {-24.0f, 0.0f, 8.0f}, {0.0f, 24.0f, 8.0f}, {0.0f, -24.0f, 8.0f},
+        {36.0f, 0.0f, 12.0f}, {-36.0f, 0.0f, 12.0f}, {0.0f, 36.0f, 12.0f}, {0.0f, -36.0f, 12.0f}
+    };
+    for (const Vec3& offset : kOffsets) {
+        const Vec3 at = math::add(origin, offset);
+        const auto tr = collision.trace_hull(at, at, hull);
+        if (!tr.start_solid && !tr.all_solid) return at;
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
 Result<LoadedWorldInfo> Engine::load_bundled_testchamber() {
     const auto bsp_bytes = formats::generate_testchamber_bsp30();
     return load_bsp_memory(bsp_bytes, {}, "gsr_testchamber.bsp");
@@ -967,35 +988,8 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             // are at their transitioned positions before checking hull clearance (#49)!
             collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
             if (collision_.valid()) {
-                const u32 hull = tr.crouching ? 3u : 1u;
-                auto chk = collision_.trace_hull(new_player_origin_g, new_player_origin_g, hull);
-                if (chk.start_solid || chk.all_solid) {
-                    static constexpr Vec3 kOffsets[] = {
-                        {0.0f, 0.0f, 12.0f}, {0.0f, 0.0f, 24.0f},
-                        {0.0f, 0.0f, 36.0f}, {0.0f, 0.0f, 48.0f},
-                        {24.0f, 0.0f, 8.0f}, {-24.0f, 0.0f, 8.0f},
-                        {0.0f, 24.0f, 8.0f}, {0.0f, -24.0f, 8.0f},
-                        {36.0f, 0.0f, 12.0f}, {-36.0f, 0.0f, 12.0f},
-                        {0.0f, 36.0f, 12.0f}, {0.0f, -36.0f, 12.0f}
-                    };
-                    bool rescued = false;
-                    for (const Vec3& off : kOffsets) {
-                        const Vec3 cand{
-                            new_player_origin_g.x + off.x,
-                            new_player_origin_g.y + off.y,
-                            new_player_origin_g.z + off.z
-                        };
-                        const auto cchk = collision_.trace_hull(cand, cand, hull);
-                        if (!cchk.start_solid && !cchk.all_solid) {
-                            new_player_origin_g = cand;
-                            rescued = true;
-                            break;
-                        }
-                    }
-                    if (!rescued) {
-                        new_player_origin_g = physics::BspCollisionWorld::yup_to_goldsrc(mesh.spawn_position);
-                    }
-                }
+                new_player_origin_g = free_place_near(collision_, new_player_origin_g, tr.crouching ? 3u : 1u)
+                    .value_or(physics::BspCollisionWorld::yup_to_goldsrc(mesh.spawn_position));
             }
             player_.restore_state_goldsrc(new_player_origin_g, tr.player_vel_g, tr.noclip, tr.crouching);
             if (tr.req.has_tram) player_.ride(world_sim_.entity_id_by_targetname(tr.req.tram_targetname), {});
@@ -1021,6 +1015,12 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                 upload_world_vertex_slice_tracked(slice.first_vertex, scratch_gpu_verts_);
             }
         }
+    }
+
+    // Some maps that are normally entered from another one start inside a crate (`c1a2d`)
+    if (!landmark_applied && collision_.valid() && !is_dm_map) {
+        const Vec3 start = player_.origin_goldsrc();
+        player_.translate_goldsrc(math::sub(free_place_near(collision_, start, 1u).value_or(start), start));
     }
 
     world_info_.map_name = map_label;

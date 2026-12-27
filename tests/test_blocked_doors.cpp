@@ -256,6 +256,7 @@ void test_not_blocked() {
         const Door around{kBlock, {-24.0f, -324.0f, 0.0f},
                           "\"angle\" \"-1\"\n\"lip\" \"-152\"\n\"speed\" \"200\"\n\"wait\" \"-1\"\n\"dmg\" \"50\""};
         Chamber c(kSpot, {around});
+        c.engine.place_player_goldsrc(kSpot, {}, false); // A map does not start players inside a door
         c.fire();
         c.run(150);
         expect(c.state() == MoverState::Open && c.hurt() == 0, "doors: a door that already held the player moves on and lets them out");
