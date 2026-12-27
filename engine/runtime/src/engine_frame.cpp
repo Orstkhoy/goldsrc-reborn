@@ -904,6 +904,8 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     }
     step_world_sound_fx_and_sentences(dt);
 
+    if (step_story(dt)) return;
+
     // Handle trigger_changelevel with seamless Half-Life landmark & tram preservation!
     if (auto cl_req = world_sim_.take_changelevel_request(); !cl_req.map_name.empty()) {
         pending_transition_.active = true;

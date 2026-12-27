@@ -123,6 +123,7 @@ int main(int argc, char** argv) {
     gsr::qa::QaSessionConfig config{};
     config.engine.graphics_backend = gsr::rhi::BackendType::Null;
     config.engine.enable_audio = false;
+    config.engine.unattended = true;
     config.engine.enable_gpu_validation = false;
     std::string segment;
     std::string map;

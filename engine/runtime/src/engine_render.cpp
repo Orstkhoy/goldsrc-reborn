@@ -608,6 +608,7 @@ bool Engine::render_frame(const rhi::FrameInput& input) {
             st.kill_feed_entries.push_back(tke.entry);
         }
         const bool is_hl1_dm = !st.is_cstrike && !is_hl1_campaign_map(world_info_.map_name);
+        st.titles = hud_titles();
         const bool bounty_active = cs_match_.is_bounty_coalition_active();
         const i32 bounty_target_id = bounty_active ? cs_match_.ai_squad(0u).bounty().target_entity_id : -1;
         st.bounty_coalition_active = bounty_active;

@@ -99,6 +99,7 @@ void WorldSimulation::queue_changelevel(BrushEntity& ent) {
 void WorldSimulation::kill_target(std::string_view name) {
     if (name.empty()) return;
     const std::string t_low = to_lower(name);
+    kill_story_entities(t_low);
     for (auto& ent : entities_) {
         if (ent.targetname == t_low && !ent.killed) {
             ent.killed = true;
@@ -868,6 +869,7 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
             }
         }
     }
+    fire_story_entities(t_low);
     for (auto& fx : env_fx_) {
         if (fx.killed || fx.targetname != t_low) continue;
         if (fx.kind == WorldFxKind::Beam) {
@@ -883,7 +885,7 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
         } else {
             emit_env_fx(fx);
             // HL1 explode.cpp: non-repeatable env_explosion (bit 2 unset) removes itself after firing.
-            if (fx.kind == WorldFxKind::Explosion && (fx.spawnflags & 2) == 0) {
+            if (fx.fires_once || (fx.kind == WorldFxKind::Explosion && (fx.spawnflags & 2) == 0)) {
                 fx.killed = true;
             }
         }

@@ -637,6 +637,16 @@ void WorldSimulation::load_brush_entity_from_world(
         // HL1 CTriggerMultiple::Spawn (triggers.cpp:1135): default wait = 0.2s; wait <= 0 disables repeat firing.
         be.wait_seconds = get_kv_float(ent.kv, "wait", 0.2f);
         entities_.push_back(std::move(be));
+    } else if (cls == "trigger_autosave" || cls == "trigger_cdaudio" || cls == "trigger_endsection") {
+        const bool use_only = cls == "trigger_endsection" && (be.spawnflags & 1) != 0;
+        be.kind = BrushEntityKind::TriggerOnce;
+        be.solid = false;
+        be.wait_seconds = -1.0f;
+        be.active = !use_only;
+        be.spawnflags = use_only ? 2 : 0; // 2 = the player's touch does nothing
+        (void)load_story_entity(ent);
+        be.story_index = static_cast<i32>(story_entities_.size()) - 1;
+        entities_.push_back(std::move(be));
     } else if (cls == "trigger_teleport") {
         be.kind = BrushEntityKind::TriggerTeleport;
         be.solid = false;

@@ -313,6 +313,7 @@ void WorldSimulation::step(
     frame.collision = collision;
     frame.prev_p_origin = has_last_player_origin_ ? last_player_origin_goldsrc_ : player_origin_goldsrc;
     step_env_sound_zones(player_eye_yup, collision);
+    step_story_entities(player_origin_goldsrc);
     last_player_origin_goldsrc_ = player_origin_goldsrc;
     has_last_player_origin_ = true;
     build_step_boxes(frame);

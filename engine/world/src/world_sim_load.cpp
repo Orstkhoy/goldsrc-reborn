@@ -57,6 +57,8 @@ void WorldSimulation::clear() {
     sound_events_.clear();
     sentence_events_.clear();
     teleport_events_.clear();
+    story_entities_.clear();
+    story_events_.clear();
     pickup_events_.clear();
     damage_events_.clear();
     push_events_.clear();
@@ -246,6 +248,11 @@ void WorldSimulation::load_from_world(
                     player_equips_.push_back(std::move(gpe));
                 }
             }
+            continue;
+        }
+        if (!get_kv_str(ent.kv, "model").starts_with('*') && load_story_entity(ent)) continue;
+        if (cls == "env_shooter" || cls == "gibshooter") {
+            load_gib_shooter(ent);
             continue;
         }
         if (cls == "env_explosion" || cls == "env_shake" || cls == "env_fade" ||

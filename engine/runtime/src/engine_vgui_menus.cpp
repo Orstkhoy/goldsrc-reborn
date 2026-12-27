@@ -1225,10 +1225,15 @@ void Engine::register_music_and_menu_commands() {
             audio_.set_music_paused(false);
         } else if ((sub == "play" || sub == "loop") && args.size() >= 3) {
             const int trk = std::atoi(args[2].c_str());
-            if (trk >= 2 && trk <= 30) {
-                char buf[64];
-                std::snprintf(buf, sizeof(buf), "media/Half-Life%02d.mp3", trk - 1);
-                (void)play_music_track(buf, sub == "loop");
+            // The files of the Steam version, in the order of the tracks on the CD. Track 1 held the game itself.
+            static constexpr const char* kTracks[] = {
+                "Half-Life01", "Prospero01", "Half-Life12", "Half-Life07", "Half-Life10", "Suspense01", "Suspense03",
+                "Half-Life09", "Half-Life02", "Half-Life13", "Half-Life04", "Half-Life15", "Half-Life14", "Half-Life16",
+                "Suspense02", "Half-Life03", "Half-Life08", "Prospero02", "Half-Life05", "Prospero04", "Half-Life11",
+                "Half-Life06", "Prospero03", "Half-Life17", "Prospero05", "Suspense05", "Suspense07"
+            };
+            if (trk >= 2 && trk < 2 + static_cast<int>(std::size(kTracks))) {
+                (void)play_music_track(std::string("media/") + kTracks[trk - 2] + ".mp3", sub == "loop");
             } else {
                 (void)play_music_track(args[2], sub == "loop");
             }
