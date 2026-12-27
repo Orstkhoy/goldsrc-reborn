@@ -57,22 +57,40 @@ Vec3 hull_half_extents(u32 hull_index) noexcept {
     return {16.0f, 16.0f, 36.0f};     // Hull 1: standing player (32x32x72)
 }
 
-Vec3 world_to_local_solid(const DynamicSolidBox& box, Vec3 w) noexcept {
-    const bool has_yaw = std::abs(box.hull_yaw_radians) > 1e-4f;
-    const f32 dx = w.x - box.hull_offset_goldsrc.x - box.hull_pivot_goldsrc.x;
-    const f32 dy = w.y - box.hull_offset_goldsrc.y - box.hull_pivot_goldsrc.y;
-    const f32 dz = w.z - box.hull_offset_goldsrc.z;
-    if (!has_yaw) {
-        return {dx + box.hull_pivot_goldsrc.x, dy + box.hull_pivot_goldsrc.y, dz};
+// Between the world and the space of a brush model, which may have moved and turned around one axis.
+class SolidSpace {
+public:
+    explicit SolidSpace(const DynamicSolidBox& box) noexcept
+        : offset_(box.hull_offset_goldsrc), pivot_(box.hull_pivot_goldsrc), axis_(box.hull_turn_axis),
+          turned_(std::abs(box.hull_turn_radians) > 1e-4f) {
+        if (turned_) {
+            c_ = std::cos(box.hull_turn_radians);
+            s_ = std::sin(box.hull_turn_radians);
+        }
     }
-    const f32 cy = std::cos(box.hull_yaw_radians);
-    const f32 sy = std::sin(box.hull_yaw_radians);
-    return {
-        box.hull_pivot_goldsrc.x + dx * cy + dy * sy,
-        box.hull_pivot_goldsrc.y - dx * sy + dy * cy,
-        dz
-    };
-}
+    [[nodiscard]] Vec3 to_local(Vec3 world) const noexcept {
+        const Vec3 p = math::sub(world, offset_);
+        return turned_ ? math::add(pivot_, turn(math::sub(p, pivot_), -s_)) : p;
+    }
+    [[nodiscard]] Vec3 to_world(Vec3 local) const noexcept {
+        return math::add(offset_, turned_ ? math::add(pivot_, turn(math::sub(local, pivot_), s_)) : local);
+    }
+    [[nodiscard]] Vec3 direction_to_world(Vec3 local) const noexcept { return turned_ ? turn(local, s_) : local; }
+
+private:
+    [[nodiscard]] Vec3 turn(Vec3 v, f32 s) const noexcept {
+        if (axis_ == 0u) return {v.x, v.y * c_ - v.z * s, v.y * s + v.z * c_};
+        if (axis_ == 1u) return {v.x * c_ + v.z * s, v.y, v.z * c_ - v.x * s};
+        return {v.x * c_ - v.y * s, v.x * s + v.y * c_, v.z};
+    }
+
+    Vec3 offset_;
+    Vec3 pivot_;
+    u8 axis_;
+    bool turned_;
+    f32 c_ = 1.0f;
+    f32 s_ = 0.0f;
+};
 
 bool point_in_aabb(Vec3 p, Vec3 mn, Vec3 mx) noexcept {
     return p.x >= mn.x && p.x <= mx.x &&
@@ -365,7 +383,7 @@ Result<bool> BspCollisionWorld::load_from_bsp30(std::span<const u8> bsp_bytes) {
             head_nodes_[0] = -1;
         }
         for (std::size_t m = 0; m < model_head_nodes_.size(); ++m) {
-            if (m == 0 && synthetic_clip_hull0) continue;
+            if (synthetic_clip_hull0) continue; // The brush models have clip nodes for hull 0 as well
             model_head_nodes_[m][0] = -1;
         }
     }
@@ -435,7 +453,7 @@ i32 BspCollisionWorld::point_contents(Vec3 point_goldsrc, u32 hull_index) const 
                 }
                 const i32 head = mh[h];
                 if (head >= 0 && head != head_nodes_[h] && static_cast<std::size_t>(head) < clipnodes_.size()) {
-                    const Vec3 local_p = world_to_local_solid(box, point_goldsrc);
+                    const Vec3 local_p = SolidSpace(box).to_local(point_goldsrc);
                     const i32 c = hull_point_contents(head, local_p);
                     if (c != kContentsEmpty) {
                         return c;
@@ -698,9 +716,11 @@ void BspCollisionWorld::trace_dynamic_solids(
 
     for (const auto& box : solids) {
         if (box.entity_id == ignored_entity_id) continue;
-        if (sweep_max.x < box.mins_goldsrc.x || sweep_min.x > box.maxs_goldsrc.x ||
-            sweep_max.y < box.mins_goldsrc.y || sweep_min.y > box.maxs_goldsrc.y ||
-            sweep_max.z < box.mins_goldsrc.z || sweep_min.z > box.maxs_goldsrc.z) {
+        // The hull of a turned brush is turned with the room for the player around it, so it reaches further than the box
+        const f32 more = std::abs(box.hull_turn_radians) > 1e-4f ? math::length(ext) : 0.0f;
+        if (sweep_max.x + more < box.mins_goldsrc.x || sweep_min.x - more > box.maxs_goldsrc.x ||
+            sweep_max.y + more < box.mins_goldsrc.y || sweep_min.y - more > box.maxs_goldsrc.y ||
+            sweep_max.z + more < box.mins_goldsrc.z || sweep_min.z - more > box.maxs_goldsrc.z) {
             continue;
         }
         // Prefer exact BSP submodel clip hulls (handles hollow entities like func_tracktrain)
@@ -716,40 +736,9 @@ void BspCollisionWorld::trace_dynamic_solids(
             }
             const i32 head = mh[h];
             if (head >= 0 && head != head_nodes_[h] && static_cast<std::size_t>(head) < clipnodes_.size()) {
-                const bool has_yaw = std::abs(box.hull_yaw_radians) > 1e-4f;
-                const f32 cy = has_yaw ? std::cos(box.hull_yaw_radians) : 1.0f;
-                const f32 sy = has_yaw ? std::sin(box.hull_yaw_radians) : 0.0f;
-                auto world_to_local = [&](Vec3 w) -> Vec3 {
-                    const f32 dx = w.x - box.hull_offset_goldsrc.x - box.hull_pivot_goldsrc.x;
-                    const f32 dy = w.y - box.hull_offset_goldsrc.y - box.hull_pivot_goldsrc.y;
-                    const f32 dz = w.z - box.hull_offset_goldsrc.z;
-                    if (!has_yaw) {
-                        return {dx + box.hull_pivot_goldsrc.x, dy + box.hull_pivot_goldsrc.y, dz};
-                    }
-                    return {
-                        box.hull_pivot_goldsrc.x + dx * cy + dy * sy,
-                        box.hull_pivot_goldsrc.y - dx * sy + dy * cy,
-                        dz
-                    };
-                };
-                auto local_to_world = [&](Vec3 l) -> Vec3 {
-                    if (!has_yaw) {
-                        return {
-                            l.x + box.hull_offset_goldsrc.x,
-                            l.y + box.hull_offset_goldsrc.y,
-                            l.z + box.hull_offset_goldsrc.z
-                        };
-                    }
-                    const f32 rx = l.x - box.hull_pivot_goldsrc.x;
-                    const f32 ry = l.y - box.hull_pivot_goldsrc.y;
-                    return {
-                        box.hull_pivot_goldsrc.x + rx * cy - ry * sy + box.hull_offset_goldsrc.x,
-                        box.hull_pivot_goldsrc.y + rx * sy + ry * cy + box.hull_offset_goldsrc.y,
-                        l.z + box.hull_offset_goldsrc.z
-                    };
-                };
-                const Vec3 start_local = world_to_local(start_g);
-                const Vec3 end_local = world_to_local(end_g);
+                const SolidSpace space(box);
+                const Vec3 start_local = space.to_local(start_g);
+                const Vec3 end_local = space.to_local(end_g);
                 TraceResult sub{};
                 sub.fraction = 1.0f;
                 sub.all_solid = true;
@@ -766,14 +755,8 @@ void BspCollisionWorld::trace_dynamic_solids(
                 trace.start_solid = trace.start_solid || sub.start_solid;
                 if (sub.fraction < trace.fraction) {
                     trace.fraction = sub.fraction;
-                    trace.end_pos = local_to_world(sub.end_pos);
-                    trace.plane_normal = has_yaw
-                        ? Vec3{
-                              sub.plane_normal.x * cy - sub.plane_normal.y * sy,
-                              sub.plane_normal.x * sy + sub.plane_normal.y * cy,
-                              sub.plane_normal.z
-                          }
-                        : sub.plane_normal;
+                    trace.end_pos = space.to_world(sub.end_pos);
+                    trace.plane_normal = space.direction_to_world(sub.plane_normal);
                     trace.plane_dist = math::dot(trace.plane_normal, trace.end_pos);
                     trace.all_solid = false;
                     trace.hit_entity_id = box.entity_id;
@@ -1036,8 +1019,9 @@ std::string BspCollisionWorld::trace_texture(Vec3 start_goldsrc, Vec3 end_goldsr
         if (!aabb_overlaps(rmin, rmax, box.mins_goldsrc, box.maxs_goldsrc)) {
             continue;
         }
-        const Vec3 ls = world_to_local_solid(box, start_goldsrc);
-        const Vec3 le = world_to_local_solid(box, end_goldsrc);
+        const SolidSpace space(box);
+        const Vec3 ls = space.to_local(start_goldsrc);
+        const Vec3 le = space.to_local(end_goldsrc);
         f32 sub_t = best_t;
         const i32 sub_mip = raycast_model_faces(box.model_index, ls, le, sub_t);
         if (sub_mip >= 0 && sub_t < best_t) {

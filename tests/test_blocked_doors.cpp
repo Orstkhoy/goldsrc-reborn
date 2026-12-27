@@ -2,9 +2,11 @@
 
 #include "test_harness.hpp"
 
+#include <cmath>
 #include <initializer_list>
 #include <memory>
 #include <string>
+#include <utility>
 
 using namespace gsr;
 
@@ -271,8 +273,8 @@ void test_not_blocked() {
     }
 }
 
-// The solid box of a tilted hatch is much larger than the hatch, and here it presses the player against the
-// south wall. Only the hatch itself can be blocked, and it never comes closer than 58 units.
+// The box around a tilted hatch is much larger than the hatch, and here it would press the player against the
+// south wall. The hatch itself never comes closer than 58 units.
 void test_tilted_hatch() {
     const Vec3 at_wall{0.0f, -494.0f, 36.0f};
     const Door hatch{kPanel, {-64.0f, at_wall.y - 226.0f + 340.0f, -104.0f},
@@ -283,15 +285,34 @@ void test_tilted_hatch() {
     c.run(150);
     expect(c.state() == MoverState::Open && c.hurt() == 0, "doors: a hatch that swings past the player is not blocked");
 
-    // This one does hit the player. Stopped halfway, its box would lock them in, so it moves on.
+    // This one does hit the player, and is blocked like any other door.
     const Door hit{kPanel, {-64.0f, at_wall.y - 273.0f + 340.0f, -186.0f},
-                   "\"distance\" \"60\"\n\"speed\" \"60\"\n\"wait\" \"-1\"\n\"dmg\" \"30\"\n\"spawnflags\" \"64\"", "func_door_rotating"};
+                   "\"distance\" \"60\"\n\"speed\" \"60\"\n\"wait\" \"9\"\n\"dmg\" \"30\"\n\"spawnflags\" \"64\"", "func_door_rotating"};
     Chamber d(at_wall, {hit});
     d.run(20);
     d.fire();
-    d.run(150);
-    expect((d.hurt() == 30 || d.hurt() == 60) && d.state() == MoverState::Open,
-           "doors: a hatch that hits the player deals its dmg, but not in every frame, and moves on");
+    d.run_until_hurt();
+    expect(d.hurt() == 30 && d.state() == MoverState::Closing, "doors: a hatch that hits the player deals its dmg and swings back");
+    d.frames_in_solid = 0;
+    d.run(100);
+    expect(d.frames_in_solid == 0 && d.hurt() == 30, "doors: it lets the player go");
+}
+
+// The pipe of `c1a4j` and other floors that tilt away under the player. The box around the tilted brush must not hold them.
+void test_floor_tilts_away() {
+    // Around the X axis, hinged in its middle, and around the Y axis (backwards), hinged 340 units east of the player
+    for (const auto& [flags, corner] : {std::pair{"64", Vec3{-120.0f, -380.0f, 150.0f}}, std::pair{"130", Vec3{-120.0f, -480.0f, 150.0f}}}) {
+        const Door plate{kFloorPlate, corner,
+                         std::string("\"distance\" \"80\"\n\"speed\" \"40\"\n\"wait\" \"-1\"\n\"dmg\" \"5000\"\n\"spawnflags\" \"") + flags + "\"",
+                         "func_door_rotating"};
+        Chamber c({0.0f, -300.0f, 231.0f}, {plate});
+        c.run(30);
+        const f32 height = c.player().z;
+        c.fire();
+        c.run(400);
+        expect(c.frames_in_solid == 0 && c.hurt() < 50, "doors: a floor that tilts away does not catch the player");
+        expect(height > 229.0f && c.player().z < 40.0f, "doors: the player falls down to the next floor");
+    }
 }
 
 } // namespace
@@ -305,4 +326,5 @@ void run_blocked_door_tests() {
     test_lift_under_ceiling();
     test_not_blocked();
     test_tilted_hatch();
+    test_floor_tilts_away();
 }
