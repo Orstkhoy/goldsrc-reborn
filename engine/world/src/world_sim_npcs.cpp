@@ -88,7 +88,7 @@ void WorldSimulation::step_npc_script_move(NpcEntity& npc, const StepFrame& fram
     const f32 sdx = npc.script_move_target.x - npc.origin_goldsrc.x;
     const f32 sdy = npc.script_move_target.y - npc.origin_goldsrc.y;
     const f32 sdist = std::sqrt(sdx * sdx + sdy * sdy);
-    if (sdist <= 4.0f) {
+    if (sdist <= 2.0f) { // Close enough to stand on the mark without a visible jump
         npc.origin_goldsrc.x = npc.script_move_target.x;
         npc.origin_goldsrc.y = npc.script_move_target.y;
         if (npc.has_script_target_yaw) {
