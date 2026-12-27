@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace gsr::world {
 
@@ -71,6 +72,8 @@ void WorldSimulation::clear() {
     sound_events_.clear();
     sentence_events_.clear();
     teleport_events_.clear();
+    story_entities_.clear();
+    story_events_.clear();
     pickup_events_.clear();
     damage_events_.clear();
     push_events_.clear();
@@ -151,6 +154,12 @@ void WorldSimulation::load_from_world(
                k == "style" || k == "zhlt_lightflags" || k == "wait" ||
                k == "delay" || k == "killtarget" || k == "master";
     };
+
+    std::unordered_set<std::string> teleport_targets;
+    for (const auto& ent : mesh.entities) {
+        if (ent.classname == "trigger_teleport") teleport_targets.insert(to_lower(get_kv_str(ent.kv, "target")));
+    }
+    teleport_targets.erase("");
 
     for (const auto& ent : mesh.entities) {
         const std::string& cls = ent.classname;
@@ -261,6 +270,11 @@ void WorldSimulation::load_from_world(
                     player_equips_.push_back(std::move(gpe));
                 }
             }
+            continue;
+        }
+        if (!get_kv_str(ent.kv, "model").starts_with('*') && load_story_entity(ent)) continue;
+        if (cls == "env_shooter" || cls == "gibshooter") {
+            load_gib_shooter(ent);
             continue;
         }
         if (cls == "env_explosion" || cls == "env_shake" || cls == "env_fade" ||
@@ -458,24 +472,17 @@ void WorldSimulation::load_from_world(
             continue;
         }
 
-        // 1. Teleport destinations (GoldSrc maps use info_teleport_destination, info_target, or misc_teleporter_dest)
-        if (cls == "info_teleport_destination" || cls == "info_target" || cls == "misc_teleporter_dest") {
-            TeleportDest td{};
-            td.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
-            if (!td.targetname.empty() && parse_vec3(get_kv_str(ent.kv, "origin"), td.origin_goldsrc)) {
-                Vec3 ang_v{};
-                if (parse_vec3(get_kv_str(ent.kv, "angles"), ang_v)) {
-                    td.yaw_radians = (ang_v.y - 90.0f) * math::kPi / 180.0f;
-                    td.has_angle = true;
-                } else if (ent.kv.find("angle") != ent.kv.end()) {
-                    const f32 deg = get_kv_float(ent.kv, "angle", 0.0f);
-                    td.yaw_radians = (deg - 90.0f) * math::kPi / 180.0f;
-                    td.has_angle = true;
-                }
+        // 1. Teleport destinations: whatever a trigger_teleport names. `c4a1` sends the player to an info_landmark.
+        if (const std::string name = to_lower(get_kv_str(ent.kv, "targetname")); teleport_targets.contains(name)) {
+            TeleportDest td{name};
+            if (parse_vec3(get_kv_str(ent.kv, "origin"), td.origin_goldsrc)) {
+                Vec3 angles{0.0f, get_kv_float(ent.kv, "angle", 0.0f), 0.0f};
+                (void)parse_vec3(get_kv_str(ent.kv, "angles"), angles);
+                td.yaw_radians = (angles.y - 90.0f) * math::kPi / 180.0f;
                 teleport_dests_.push_back(std::move(td));
             }
-            continue;
         }
+        if (cls == "info_teleport_destination" || cls == "info_target" || cls == "misc_teleporter_dest") continue;
 
         // 2. Ambient 3D positional sound emitters
         if (cls == "ambient_generic") {

@@ -197,6 +197,8 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
 
     base_path_ = config.base_path;
     game_dir_ = config.game_dir;
+    unattended_ = config.unattended;
+    plays_music_ = config.enable_audio;
     register_default_cvars_and_commands();
 
     core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first " GSR_VERSION_LABEL ")");
@@ -990,7 +992,7 @@ Result<bool> Engine::save_game(std::string_view slot) {
     if (!ofs.good()) {
         return Error{"I/O error writing save file"};
     }
-    trigger_screen_flash(0.95f, 0.72f, 0.20f, 0.22f);
+    if (clean_slot != "autosave") trigger_screen_flash(0.95f, 0.72f, 0.20f, 0.22f);
     core::log_info("SaveLoad", "Saved game to " + file_path.string());
     return true;
 }

@@ -353,7 +353,10 @@ void WorldSimulation::step_mover_state(BrushEntity& ent, f32 dt) {
             ent.tex_frame = 0u;
             submodel_tex_frame_events_.push_back({ent.submodel_index, 0u});
         }
-        if ((ent.kind == BrushEntityKind::Door || ent.kind == BrushEntityKind::DoorRotating) && !ent.netname.empty()) {
+        // `netname` is the "fire on close" target. The elevators of the Hazard Course change the level with it, so firing it
+        // when a door has opened sent the player back and forth between two maps (#49).
+        if (finished_close && (ent.kind == BrushEntityKind::Door || ent.kind == BrushEntityKind::DoorRotating) &&
+            !ent.netname.empty()) {
             fire_target(ent.netname);
         }
         if (ent.kind == BrushEntityKind::TrackChange) {
@@ -369,8 +372,7 @@ bool WorldSimulation::door_holds_hull(
     u32 hull_index,
     const physics::BspCollisionWorld& collision
 ) const noexcept {
-    // Move the player into the space of the closed door instead of moving the door. Unlike the solid boxes used
-    // for walking, this is also exact for doors that turn around the X or Y axis.
+    // Move the player into the space of the closed door instead of moving the door.
     Vec3 p = math::sub(origin_goldsrc, math::add(door.pivot_goldsrc, door.offset_g));
     if (door.kind == BrushEntityKind::Door) {
         p = math::sub(p, math::scale(door.move_dir_goldsrc, door.travel_distance * progress));
@@ -435,20 +437,12 @@ bool WorldSimulation::block_doors(
     bool any = false;
     for (auto& door : entities_) {
         if (!is_door(door) || !door.solid || door.progress == door.prev_progress) continue;
-        // For walking, a door that tilts around the X or Y axis is one big box. Stopped halfway, it would lock the
-        // player into that box, so it moves on and only deals its damage, twice per second like a trigger_hurt.
-        const bool tilts = door.kind == BrushEntityKind::DoorRotating && std::abs(door.rot_axis.z) < 0.5f;
-        if (tilts && (door.hurt_damage <= 0.0f || door.cooldown > 0.0f)) continue;
         if (!door_holds_hull(door, door.progress, player_origin_goldsrc, hull, collision)) continue;
         // A door that already held the player before it moved may go on, because that can set them free.
-        if (!tilts && door_holds_hull(door, door.prev_progress, last_player_origin_goldsrc_, hull, collision)) continue;
+        if (door_holds_hull(door, door.prev_progress, last_player_origin_goldsrc_, hull, collision)) continue;
         if (step_out_of_rounding_error(collision, player_origin_goldsrc, hull)) continue;
         if (door.hurt_damage > 0.0f) {
             damage_events_.push_back({door.hurt_damage, false});
-        }
-        if (tilts) {
-            door.cooldown = 0.5f;
-            continue;
         }
         any = true;
         undo_door_step(door);

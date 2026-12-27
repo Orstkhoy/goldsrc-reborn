@@ -671,6 +671,27 @@ void HudRenderer::draw_goldsrc_hud(const HudStatusState& state) {
         draw_voice_indicators(state, ui_s, hud_y);
     }
 
+    // Titles of `titles.txt`: chapter names and the hints of the Hazard Course
+    for (const auto& title : state.titles) {
+        const f32 ts = 0.92f * hs;
+        const f32 line_h = snap_px(19.0f * hs);
+        const auto lines = 1 + std::count(title.text.begin(), title.text.end(), '\n');
+        const f32 height = static_cast<f32>(lines) * line_h;
+        f32 ty = title.y < 0.0f ? (screen_h_ - height) * 0.5f : title.y * screen_h_;
+        ty = snap_px(std::clamp(ty, 0.0f, std::max(0.0f, screen_h_ - height)));
+        for (std::size_t at = 0; at <= title.text.size();) {
+            const std::size_t end = std::min(title.text.find('\n', at), title.text.size());
+            const std::string_view line = std::string_view(title.text).substr(at, end - at);
+            const f32 text_w = measure_text(line, ts);
+            const f32 tx = snap_px(title.x < 0.0f ? (screen_w_ - text_w) * 0.5f : title.x * screen_w_);
+            const std::string_view seen = line.substr(0, title.letters > at ? title.letters - at : 0);
+            draw_text(tx + 1.0f, ty + 1.0f, ts, seen, 0.0f, 0.0f, 0.0f, 0.85f * title.alpha);
+            draw_text(tx, ty, ts, seen, title.r, title.g, title.b, title.alpha);
+            ty += line_h;
+            at = end + 1;
+        }
+    }
+
     // 9. CS 1.6 Center Round Status Message (floating shadowed GoldSrc center print)
     if (state.is_cstrike && !state.cs_round_banner.empty()) {
         const f32 banner_s = 0.78f * hs;

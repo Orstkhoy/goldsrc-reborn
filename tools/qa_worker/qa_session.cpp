@@ -98,6 +98,7 @@ Result<bool> QaSession::reset(GsrQaShmSlot& slot) {
     ride_ = {};
     riding_ = false;
     brushes_.reset();
+    movers_.reset();
     ignore_initial_state();
     observe(slot);
     return true;
@@ -167,14 +168,23 @@ Vec3 QaSession::platform_carry(i32 platform, Vec3 at) const {
         at, {{pivot.x - shift.x, pivot.y - shift.y, pivot.z - shift.z}, shift, turn});
 }
 
-void QaSession::track_ride(i32 platform, Vec3 from, Vec3 velocity_before, f32 dt) {
+// The direction the player presses, with a length of up to one.
+static Vec3 pressed_direction(const physics::MoveCommand& cmd) {
+    Vec3 wish{cmd.forward * std::sin(cmd.yaw) + cmd.right * std::cos(cmd.yaw),
+              cmd.forward * std::cos(cmd.yaw) - cmd.right * std::sin(cmd.yaw), 0.0f};
+    if (const f32 len = std::sqrt(wish.x * wish.x + wish.y * wish.y); len > 1.0f) wish = {wish.x / len, wish.y / len, 0.0f};
+    return wish;
+}
+
+void QaSession::track_ride(const physics::MoveCommand& cmd, i32 platform, Vec3 from, Vec3 velocity_before, f32 dt) {
     const auto& player = engine_->player();
     const Vec3 to = player.origin_goldsrc();
+    const Vec3 wish = pressed_direction(cmd);
     if (ride_.flying()) {
         if (player.is_on_ground()) {
             ride_.land();
         } else {
-            ride_.fly(from, to, platform_carry(jumped_off_, from), dt);
+            ride_.fly(from, to, platform_carry(jumped_off_, from), wish, dt);
         }
     }
 
@@ -185,9 +195,15 @@ void QaSession::track_ride(i32 platform, Vec3 from, Vec3 velocity_before, f32 dt
     const f32 ahead = std::sqrt(carry.x * carry.x + carry.y * carry.y);
     if (ahead < 1e-5f) return ride_.off();
     if (player.last_events().jumped) {
-        jumped_off_ = platform;
         // A long jump has its own speed in the direction of view, so it says nothing about the platform.
-        return player.last_events().long_jumped ? ride_.off() : ride_.jump(velocity_before, carry, dt);
+        jumped_off_ = platform;
+        if (player.last_events().long_jumped) return ride_.off();
+        // Nothing may stop the player in the first moments, neither the map nor a wall of the platform.
+        constexpr f32 kAhead = 5.0f; // ticks
+        const auto way = engine_->collision().trace_hull(
+            to, {to.x + (carry.x + velocity_before.x * dt) * kAhead, to.y + (carry.y + velocity_before.y * dt) * kAhead, to.z},
+            player.is_crouching() ? 3u : 1u);
+        return way.fraction < 1.0f ? ride_.off() : ride_.jump(velocity_before, carry, wish, dt);
     }
 
     // A player may be held back by the map itself or by a character (ids of 0 and below), never by a door or barrier.
@@ -238,12 +254,7 @@ void QaSession::track_brushes(const physics::MoveCommand& cmd, Vec3 from, int cl
     p.to = player.origin_goldsrc();
     p.eye = physics::BspCollisionWorld::yup_to_goldsrc(player.eye_position_yup());
     p.look = {std::cos(cmd.pitch) * std::sin(cmd.yaw), std::cos(cmd.pitch) * std::cos(cmd.yaw), std::sin(cmd.pitch)};
-    p.wish = {cmd.forward * std::sin(cmd.yaw) + cmd.right * std::cos(cmd.yaw),
-              cmd.forward * std::cos(cmd.yaw) - cmd.right * std::sin(cmd.yaw), 0.0f};
-    if (const f32 len = std::sqrt(p.wish.x * p.wish.x + p.wish.y * p.wish.y); len > 1.0f) {
-        p.wish.x /= len;
-        p.wish.y /= len;
-    }
+    p.wish = pressed_direction(cmd);
     p.half_height = player.is_crouching() ? 18.0f : 36.0f;
     p.dt = dt;
     p.on_ground = player.is_on_ground() && player.water_level() == 0;
@@ -269,6 +280,16 @@ void QaSession::track_brushes(const physics::MoveCommand& cmd, Vec3 from, int cl
     brushes_.tick(p, probes_, [this](const world::BrushProbe& b, int axis, f32 sign) { return has_room(b, axis, sign); });
 }
 
+void QaSession::track_movers(f32 dt) {
+    mover_probes_.clear();
+    engine_->world_sim().probe_movers(mover_probes_);
+    movers_.tick(engine_->player().origin_goldsrc(), dt, mover_probes_, [this](i32 id) -> const std::vector<world::MoverLink>& {
+        links_.clear();
+        engine_->world_sim().movers_behind(id, links_);
+        return links_;
+    });
+}
+
 void QaSession::step(GsrQaShmSlot& slot) {
     runtime::ScriptedInput input{};
     input.forward = slot.forward_move;
@@ -282,6 +303,7 @@ void QaSession::step(GsrQaShmSlot& slot) {
 
     const f32 dt = std::isfinite(slot.fixed_dt) && slot.fixed_dt > 0.0f ? std::min(slot.fixed_dt, 0.05f) : 0.01f;
     const u32 ticks = std::clamp(slot.step_ticks, 1u, kMaxTicksPerStep);
+    f32 played = 0.0f;
     for (u32 i = 0; i < ticks && !engine_->is_player_dead(); ++i) {
         const i32 platform = platform_under_player();
         const Vec3 from = engine_->player().origin_goldsrc();
@@ -306,11 +328,15 @@ void QaSession::step(GsrQaShmSlot& slot) {
             ride_.land();
             riding_ = false;
             brushes_.reset();
+            movers_.reset();
+            played = 0.0f;
             continue;
         }
-        track_ride(platform, from, velocity_before, dt);
+        track_ride(cmd, platform, from, velocity_before, dt);
         track_brushes(cmd, from, clip_before, dt);
+        played += dt;
     }
+    track_movers(played);
     track_interactions();
     observe(slot);
 }
@@ -377,6 +403,9 @@ void QaSession::observe(GsrQaShmSlot& slot) {
     slot.broken_but_there_count = brushes_.counts().broken_but_there;
     slot.broke_wrongly_count = brushes_.counts().broke_wrongly;
     slot.did_not_break_count = brushes_.counts().did_not_break;
+    slot.dead_button_count = movers_.counts().dead_buttons;
+    slot.stopped_mover_count = movers_.counts().stopped_movers;
+    slot.left_button_count = movers_.counts().left_buttons;
     slot.interaction_count = interactions_;
     slot.items_taken_count = items_taken_;
     slot.hud_scope_quads_drawn = 1u; // nothing is rendered, so render checks must stay quiet

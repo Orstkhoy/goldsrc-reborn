@@ -45,6 +45,7 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
         Vec3 box_mins{ent.base_mins_goldsrc.x + ofs.x, ent.base_mins_goldsrc.y + ofs.y, ent.base_mins_goldsrc.z + ofs.z};
         Vec3 box_maxs{ent.base_maxs_goldsrc.x + ofs.x, ent.base_maxs_goldsrc.y + ofs.y, ent.base_maxs_goldsrc.z + ofs.z};
         f32 box_yaw = 0.0f;
+        u8 turn_axis = 2;
         if ((ent.kind == BrushEntityKind::TrackTrain || ent.kind == BrushEntityKind::Vehicle) &&
             ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) {
             box_yaw = ent.cur_yaw_radians;
@@ -84,6 +85,8 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
                 f32 mn_x = 1e9f, mn_y = 1e9f, mn_z = 1e9f;
                 f32 mx_x = -1e9f, mx_y = -1e9f, mx_z = -1e9f;
                 const bool rot_x = std::abs(ent.rot_axis.x) > 0.5f;
+                box_yaw = ang;
+                turn_axis = rot_x ? 0 : 1;
                 for (f32 rx : xs) {
                     for (f32 ry : ys) {
                         for (f32 rz : zs) {
@@ -108,10 +111,6 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
                 box_maxs = {mx_x, mx_y, mx_z};
             }
         }
-        const bool non_z_rotated =
-            has_axis_rotation(ent) &&
-            (std::abs(ent.rot_axis.x) > 0.5f || std::abs(ent.rot_axis.y) > 0.5f) &&
-            std::abs(mover_rotation_deg(ent, ent.progress)) > 0.5f;
         u8 nav_flags = physics::NavSolidFlags::kStatic;
         if (ent.kind == BrushEntityKind::Door ||
             ent.kind == BrushEntityKind::DoorRotating ||
@@ -134,11 +133,12 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
             box_mins,
             box_maxs,
             ent.id,
-            non_z_rotated ? 0u : ent.submodel_index,
+            ent.submodel_index,
             hull_ofs,
             hull_pivot,
             box_yaw,
-            nav_flags
+            nav_flags,
+            turn_axis
         });
     }
     // Solid GoldSrc hulls for alive/visible NPCs so players cannot walk through scientists/Barney
@@ -973,6 +973,86 @@ void WorldSimulation::probe_brushes(Vec3 player_g, f32 radius, std::vector<Brush
         b.broken = ent.broken;
         b.health = ent.health;
         out.push_back(b);
+    }
+}
+
+void WorldSimulation::probe_movers(std::vector<MoverProbe>& out) const {
+    const auto node_open = [this](const BrushEntity& train) {
+        return train.next_node >= 0 && static_cast<std::size_t>(train.next_node) < path_nodes_.size() &&
+               (path_nodes_[static_cast<std::size_t>(train.next_node)].spawnflags & 1) == 0;
+    };
+    for (const auto& ent : entities_) {
+        if (ent.killed) continue;
+        MoverProbe m{};
+        const bool on_its_way = ent.state == MoverState::Opening || ent.state == MoverState::Closing;
+        const bool has_way = std::abs(ent.travel_distance) > 1.0f && ent.speed > 0.0f && !ent.momentary_driven;
+        switch (ent.kind) {
+            case BrushEntityKind::Button:
+            case BrushEntityKind::RotButton:
+                m.role = MoverProbe::Role::Button;
+                m.pressed = ent.state != MoverState::Closed;
+                break;
+            case BrushEntityKind::MomentaryRotButton:
+                // Flag 1 makes it a door, and flag 2 says that nobody can use it, so another wheel turns it
+                m.follows_wheel = (ent.spawnflags & 3) != 0;
+                m.role = m.follows_wheel ? MoverProbe::Role::Mover : MoverProbe::Role::Wheel;
+                break;
+            case BrushEntityKind::MomentaryDoor:
+                m.follows_wheel = true;
+                break;
+            case BrushEntityKind::Door:
+            case BrushEntityKind::DoorRotating:
+                m.lift = ent.kind == BrushEntityKind::Door && std::abs(ent.move_dir_goldsrc.z) > 0.7f;
+                m.busy = has_way && on_its_way;
+                m.ready = has_way && ((ent.state == MoverState::Closed && !ent.start_open) ||
+                                      (ent.state == MoverState::Open && (ent.toggle_door || ent.start_open_waiting)));
+                break;
+            case BrushEntityKind::Platform:
+                m.lift = true;
+                m.busy = has_way && on_its_way;
+                m.ready = has_way && !on_its_way && (ent.toggle_door || ent.plat_waiting_at_top);
+                break;
+            case BrushEntityKind::Train:
+            case BrushEntityKind::TrackTrain:
+                m.lift = ent.kind == BrushEntityKind::TrackTrain;
+                m.busy = ent.moving && ent.cur_speed > 0.0f && ent.wait_timer <= 0.0f && node_open(ent);
+                m.ready = !ent.moving && ent.speed > 0.0f && node_open(ent);
+                break;
+            default:
+                continue;
+        }
+        m.id = ent.id;
+        m.ready = m.ready && ent.cooldown <= 0.0f && is_master_triggered(ent.master);
+        m.progress = ent.progress;
+        m.offset = current_offset_goldsrc(ent);
+        entity_world_aabb(ent, m.mins, m.maxs);
+        out.push_back(m);
+    }
+}
+
+void WorldSimulation::movers_behind(i32 id, std::vector<MoverLink>& out) const {
+    const auto from = std::find_if(entities_.begin(), entities_.end(), [id](const BrushEntity& e) { return e.id == id; });
+    if (from == entities_.end()) return;
+    const auto follow = [&](const auto& self, std::string_view target, f32 delay, int depth) -> void {
+        if (target.empty() || depth > 4) return;
+        const std::string name = to_lower(target);
+        for (const auto& ent : entities_) {
+            if (!ent.killed && ent.id != id && ent.targetname == name) out.push_back({ent.id, delay});
+        }
+        for (const auto& relay : trigger_relays_) {
+            if (relay.targetname != name || relay.trigger_state == 0 || (relay.remove_on_fire && relay.fired)) continue;
+            self(self, relay.target, delay + relay.delay, depth + 1);
+        }
+        for (const auto& manager : multi_managers_) {
+            if (manager.targetname != name || manager.killed || manager.running_timer > 0.0f) continue;
+            for (const auto& entry : manager.entries) self(self, entry.target, delay + entry.delay, depth + 1);
+        }
+    };
+    follow(follow, from->target, from->delay, 0);
+    if (from->kind != BrushEntityKind::MomentaryRotButton || from->target.empty()) return;
+    // Everything that turns with the same target turns together (`CMomentaryRotButton::UpdateAllButtons`)
+    for (const auto& ent : entities_) {
+        if (!ent.killed && ent.id != id && ent.kind == from->kind && ent.target == from->target) out.push_back({ent.id, 0.0f});
     }
 }
 

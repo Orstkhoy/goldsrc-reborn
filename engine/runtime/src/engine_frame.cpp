@@ -569,7 +569,18 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     if (!player_.is_noclip()) {
         const u32 p_hull = player_.is_crouching() ? 3u : 1u;
         if (std::abs(last_carry.x) > 1e-6f || std::abs(last_carry.y) > 1e-6f || std::abs(last_carry.z) > 1e-6f) {
-            (void)player_.resolve_moving_solid_push(collision_, last_carry);
+            // A wall stops the rider, and the brush drives on under them (`SV_PushEntity`)
+            const Vec3 carried_to = player_.origin_goldsrc();
+            const auto way = collision_.trace_hull_ignoring(math::sub(carried_to, last_carry), carried_to, p_hull, ground_entity_id);
+            const bool still = way.hit_entity_id == -1 || (way.hit_entity_id > 0 &&
+                math::length(world_sim_.entity_frame_delta(way.hit_entity_id)) < 1e-4f &&
+                math::length(world_sim_.entity_angle_delta_deg(way.hit_entity_id)) < 1e-4f);
+            if (!way.start_solid && way.fraction < 1.0f && still) {
+                player_.translate_goldsrc(math::sub(way.end_pos, carried_to));
+                world_sim_.crush_rider(ground_entity_id, player_.origin_goldsrc(), p_hull, collision_);
+            } else {
+                (void)player_.resolve_moving_solid_push(collision_, last_carry);
+            }
             const Vec3 p_org = player_.origin_goldsrc();
             if (rides_in_air && collision_.trace_hull_ignoring(p_org, p_org, p_hull, player_.ride_entity()).start_solid) {
                 // Something is in the way, for example a beam above the track, so the brush drives on without the player.
@@ -909,12 +920,12 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     }
 
     for (const auto& tp : world_sim_.take_teleport_events()) {
-        player_.teleport_to_yup(tp.dest_eye_yup);
-        if (tp.set_yaw) {
-            restored_view_yaw_ = tp.dest_yaw_radians;
-            restored_view_pitch_ = 0.0f;
-            has_restored_view_angles_ = true;
-        }
+        // The origin of a player is in the middle of the body. One unit more keeps the feet out of the floor.
+        const f32 half_height = player_.is_crouching() ? 18.0f : 36.0f;
+        player_.teleport_to_goldsrc({tp.floor_goldsrc.x, tp.floor_goldsrc.y, tp.floor_goldsrc.z + half_height + 1.0f});
+        restored_view_yaw_ = tp.dest_yaw_radians;
+        restored_view_pitch_ = 0.0f;
+        has_restored_view_angles_ = true;
     }
 
     audio_.set_underwater_muffle(player_.water_level() >= 3);
@@ -929,6 +940,8 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         audio_.set_room_type(static_cast<u8>(std::clamp(console_.get_int("room_type", 0), 0, 28)));
     }
     step_world_sound_fx_and_sentences(dt);
+
+    if (step_story(dt)) return;
 
     // Handle trigger_changelevel with seamless Half-Life landmark & tram preservation!
     if (auto cl_req = world_sim_.take_changelevel_request(); !cl_req.map_name.empty()) {

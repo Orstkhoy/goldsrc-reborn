@@ -749,6 +749,15 @@ std::vector<u8> generate_testchamber_bsp30() {
     models[0].head_nodes[2] = head_hull2;
     models[0].head_nodes[3] = head_hull3;
 
+    // Every other brush model is one solid box, so its hulls are as well
+    for (std::size_t m = 1; m < models.size(); ++m) {
+        const Aabb& box = models[m].bounds;
+        models[m].head_nodes[0] = b.build_solid_box_subtree(box, 0.0f, 0.0f, 0.0f, kBspContentsEmpty);
+        models[m].head_nodes[1] = b.build_solid_box_subtree(box, 16.0f, 16.0f, 36.0f, kBspContentsEmpty);
+        models[m].head_nodes[2] = b.build_solid_box_subtree(box, 32.0f, 32.0f, 32.0f, kBspContentsEmpty);
+        models[m].head_nodes[3] = b.build_solid_box_subtree(box, 16.0f, 16.0f, 18.0f, kBspContentsEmpty);
+    }
+
     const std::string entities =
         "{\n"
         "\"classname\" \"worldspawn\"\n"

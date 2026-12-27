@@ -745,7 +745,7 @@ void test_v0963_physics_and_map_hotfix() {
         expect(killed && mev.cash_delta == 0, "v0.9.6.3: Shooting chicken kills it cleanly with zero hostage penalty");
     }
 
-    // 4. Issue #13: X-axis rotating drop-gate updates collision AABB and clears submodel_index when open
+    // 4. Issue #13: Y-axis rotating drop-gate takes its collision along
     {
         gsr::formats::BspWorldMesh w{};
         gsr::formats::BspSubmodelSpan sm{};
@@ -775,8 +775,8 @@ void test_v0963_physics_and_map_hotfix() {
             sim.step({500.0f, 500.0f, 500.0f}, {500.0f, 500.0f, 528.0f}, {1.0f, 0.0f, 0.0f}, false, 0.02f, nullptr, false);
         }
         const auto boxes = sim.collect_solid_boxes();
-        expect(!boxes.empty() && boxes[0].model_index == 0u && boxes[0].maxs_goldsrc.x < 10.0f,
-               "v0.9.6.3: Open Y-axis drop-gate rotates collision AABB out of doorway and disables static BSP hull");
+        expect(!boxes.empty() && boxes[0].model_index == 1u && boxes[0].hull_turn_axis == 1u && boxes[0].maxs_goldsrc.x < 10.0f,
+               "v0.9.6.3: Open Y-axis drop-gate rotates its collision out of the doorway");
     }
 
     // 5. Issue #15: WorldSimulation::check_teleport_overlap detects bot falling into trigger_teleport

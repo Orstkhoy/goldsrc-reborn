@@ -552,7 +552,7 @@ void WorldSimulation::load_brush_entity_from_world(
         be.tank_min_range = std::max(0.0f, get_kv_float(ent.kv, "minrange", get_kv_float(ent.kv, "minRange", 0.0f)));
         be.tank_max_range = std::max(128.0f, get_kv_float(ent.kv, "maxrange", get_kv_float(ent.kv, "maxRange", 2048.0f)));
         entities_.push_back(std::move(be));
-    } else if (cls == "func_train" || cls == "func_tracktrain") {
+    } else if (cls == "func_train" || cls == "func_tracktrain" || cls == "func_guntarget") {
         const bool is_track = (cls == "func_tracktrain");
         be.kind = is_track ? BrushEntityKind::TrackTrain : BrushEntityKind::Train;
         const f32 raw_spd = get_kv_float(ent.kv, "speed", is_track ? 64.0f : 100.0f);
@@ -564,6 +564,7 @@ void WorldSimulation::load_brush_entity_from_world(
             be.speed = std::max(1.0f, std::max(raw_spd, max_spd));
             be.start_speed = std::max(0.0f, get_kv_float(ent.kv, "startspeed", 0.0f));
         }
+        be.train_damage = std::max(0.0f, get_kv_float(ent.kv, "dmg", 0.0f));
         be.height_offset = is_track ? get_kv_float(ent.kv, "height", 0.0f) : 0.0f;
         be.wheels = is_track ? std::max(8.0f, get_kv_float(ent.kv, "wheels", 50.0f)) : 50.0f;
         const int flags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
@@ -618,8 +619,14 @@ void WorldSimulation::load_brush_entity_from_world(
                 be.moving = true;
             }
         } else {
-            // func_train starts automatically when unnamed
-            if (be.targetname.empty()) {
+            if (cls == "func_guntarget") {
+                be.gun_target = true;
+                be.gun_target_health = std::max(1.0f, get_kv_float(ent.kv, "health", 1.0f));
+                be.health = be.gun_target_health;
+                be.shot_target = to_lower(get_kv_str(ent.kv, "message"));
+            }
+            // func_train starts automatically when unnamed, a gun target when its flag says so
+            if (be.gun_target ? (flags & 1) != 0 : be.targetname.empty()) {
                 be.cur_speed = be.speed;
                 be.moving = true;
             }
@@ -630,6 +637,16 @@ void WorldSimulation::load_brush_entity_from_world(
         be.solid = false;
         // HL1 CTriggerMultiple::Spawn (triggers.cpp:1135): default wait = 0.2s; wait <= 0 disables repeat firing.
         be.wait_seconds = get_kv_float(ent.kv, "wait", 0.2f);
+        entities_.push_back(std::move(be));
+    } else if (cls == "trigger_autosave" || cls == "trigger_cdaudio" || cls == "trigger_endsection") {
+        const bool use_only = cls == "trigger_endsection" && (be.spawnflags & 1) != 0;
+        be.kind = BrushEntityKind::TriggerOnce;
+        be.solid = false;
+        be.wait_seconds = -1.0f;
+        be.active = !use_only;
+        be.spawnflags = use_only ? 2 : 0; // 2 = the player's touch does nothing
+        (void)load_story_entity(ent);
+        be.story_index = static_cast<i32>(story_entities_.size()) - 1;
         entities_.push_back(std::move(be));
     } else if (cls == "trigger_teleport") {
         be.kind = BrushEntityKind::TriggerTeleport;

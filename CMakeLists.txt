@@ -426,6 +426,7 @@ add_library(gsr_world STATIC
     engine/world/src/world_sim_transitions.cpp
     engine/world/src/world_sim_triggers.cpp
     engine/world/src/world_sim_vehicles.cpp
+    engine/world/src/world_sim_story.cpp
     engine/world/src/weapons.cpp
     engine/world/src/cs_spread.cpp
     engine/world/src/mod_weapons.cpp
@@ -627,6 +628,7 @@ add_library(gsr_runtime STATIC
     engine/runtime/src/engine_world_load.cpp
     engine/runtime/src/engine_world_assets.cpp
     engine/runtime/src/engine_lighting_fx.cpp
+    engine/runtime/src/engine_story.cpp
     engine/runtime/src/engine_audio_ui.cpp
     engine/runtime/src/engine_combat.cpp
     engine/runtime/src/engine_combat_damage.cpp
@@ -786,6 +788,9 @@ if(GSR_BUILD_TESTS)
         tests/test_original_movement.cpp
         tests/test_campaign_turrets.cpp
         tests/test_campaign_characters.cpp
+        tests/test_campaign_places.cpp
+        tests/test_campaign_story.cpp
+        tests/test_campaign_titles.cpp
         tests/test_campaign_delays.cpp
         tests/test_campaign_items.cpp
         tests/test_weapon_anim.cpp

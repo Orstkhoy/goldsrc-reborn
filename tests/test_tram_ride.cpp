@@ -160,6 +160,18 @@ void test_beam_above_the_track() {
     expect(r.frames_in_solid == 0 && r.place().x < before.x - 10.0f, "tram: it does not carry a jumping player into a beam");
 }
 
+// c2a3: the train carried its rider through solid walls.
+void test_wall_holds_a_rider_back() {
+    for (const f32 fps : {100.0f, 20.0f}) {
+        Ride r(1.0f / fps, {block("func_wall", {-250.0f, -324.0f, 60.0f})}); // The tram fits below it, its rider does not
+        const Vec3 before = r.place();
+        r.run(0.9f);
+        const f32 x = r.engine.player().origin_goldsrc().x;
+        expect(r.frames_in_solid == 0 && x < -265.0f && x > -275.0f, "tram: a wall holds a rider back");
+        expect(r.place().x < before.x - 50.0f && r.engine.player_health() == 100, "tram: and the tram drives on under them");
+    }
+}
+
 void test_jump_off_a_conveyor() {
     const auto bsp = formats::generate_testchamber_bsp30();
     physics::BspCollisionWorld world;
@@ -243,7 +255,7 @@ void test_track_elevator_takes_the_tram() {
            {"bottomtrack", "low1"}, {"height", "300"}, {"speed", "300"}, {"rotation", "-90"}});
     t.tram("top1");
     t.load();
-    const f32 lift_turned = t.sim.collect_solid_boxes().front().hull_yaw_radians;
+    const f32 lift_turned = t.sim.collect_solid_boxes().front().hull_turn_radians;
     expect(std::abs(lift_turned + math::kPi * 0.5f) < 0.01f, "tram: a track elevator is turned while it is at the top");
     t.run(2.2f);
     expect(t.at().z < -50.0f && std::abs(t.at().x) < 1.0f, "tram: the elevator takes the tram that has just stopped on it");
@@ -310,6 +322,7 @@ void run_tram_ride_tests() {
     test_held_jump_key_does_not_push();
     test_getting_off();
     test_beam_above_the_track();
+    test_wall_holds_a_rider_back();
     test_jump_off_a_conveyor();
     test_tram_waits_and_starts_again();
     test_track_elevator_takes_the_tram();

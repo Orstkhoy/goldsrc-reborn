@@ -93,6 +93,7 @@ void WorldSimulation::activate_train(BrushEntity& ent, int trigger_state) {
     }
     if (ent.next_node >= 0) {
         ent.moving = true;
+        if (ent.gun_target) ent.health = ent.gun_target_health;
         ent.wait_timer = 0.0f;
         if (ent.cur_speed <= 0.0f) {
             ent.cur_speed = (ent.start_speed > 0.0f) ? ent.start_speed : ent.speed;
@@ -146,6 +147,16 @@ void WorldSimulation::finish_trackchange(BrushEntity& ent, bool finished_open) {
     }
     if (!ent.killtarget.empty()) {
         kill_target(ent.killtarget);
+    }
+}
+
+void WorldSimulation::crush_rider(i32 train_id, Vec3 origin_goldsrc, u32 hull_index, const physics::BspCollisionWorld& collision) {
+    for (const auto& ent : entities_) {
+        if (ent.id != train_id || ent.train_damage <= 0.0f) continue;
+        if (collision.trace_hull(origin_goldsrc, origin_goldsrc, hull_index).hit_entity_id == train_id) {
+            damage_events_.push_back({ent.train_damage, false});
+        }
+        return;
     }
 }
 

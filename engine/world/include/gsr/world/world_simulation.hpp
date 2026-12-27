@@ -3,6 +3,7 @@
 #include <optional>
 #include <utility>
 
+#include "gsr/core/math.hpp"
 #include "gsr/core/types.hpp"
 #include "gsr/formats/bsp30.hpp"
 #include "gsr/physics/bsp_collision.hpp"
@@ -73,6 +74,27 @@ struct BrushProbe {
     f32 health = 0.0f;
     Vec3 mins{};
     Vec3 maxs{};
+};
+
+// A button, a wheel, or something they can move, and what it does right now. For tests and tools.
+struct MoverProbe {
+    enum class Role : u8 { Button, Wheel, Mover };
+    i32 id = 0;
+    Role role = Role::Mover;
+    bool lift = false;          // carries a player, and takes its buttons along
+    bool follows_wheel = false; // turns or slides together with a wheel
+    bool pressed = false;       // only buttons
+    bool ready = false;         // has to move when it is triggered now
+    bool busy = false;          // on its way
+    f32 progress = 0.0f;
+    Vec3 offset{};              // how far it is from its place in the map
+    Vec3 mins{};
+    Vec3 maxs{};
+};
+
+struct MoverLink {
+    i32 id = 0;
+    f32 delay = 0.0f; // seconds after the press
 };
 
 struct VehicleControlInput {
@@ -147,6 +169,14 @@ struct WorldFxEvent {
     u8 color_b = 255;
     u8 color_a = 255;
     i32 spawnflags = 0;
+};
+
+enum class StoryEventKind : u8 { Title, Music, Autosave, EndSection };
+
+struct StoryEvent {
+    StoryEventKind kind = StoryEventKind::Title;
+    std::string title; // Its name in `titles.txt`
+    i32 track = 0;     // A CD track. 0 or less stops the music
 };
 
 struct PlayerPushEvent {
@@ -302,9 +332,8 @@ struct SentenceEvent {
 };
 
 struct TeleportEvent {
-    Vec3 dest_eye_yup{};
+    Vec3 floor_goldsrc{}; // Where the player's feet go
     f32 dest_yaw_radians = 0.0f;
-    bool set_yaw = false;
 };
 
 struct ChangeLevelRequest {
@@ -495,6 +524,7 @@ public:
     [[nodiscard]] std::vector<WorldSoundEvent> take_sound_events();
     [[nodiscard]] std::vector<SentenceEvent> take_sentence_events();
     [[nodiscard]] std::vector<TeleportEvent> take_teleport_events();
+    [[nodiscard]] std::vector<StoryEvent> take_story_events();
     [[nodiscard]] std::vector<PickupEvent> take_pickup_events();
     [[nodiscard]] std::vector<DamageEvent> take_damage_events();
     [[nodiscard]] std::vector<PlayerPushEvent> take_push_events();
@@ -580,6 +610,8 @@ public:
     [[nodiscard]] Vec3 entity_frame_delta(i32 entity_id) const noexcept;
     [[nodiscard]] Vec3 entity_angle_delta_deg(i32 entity_id) const noexcept;
     [[nodiscard]] bool is_entity_moving(i32 entity_id) const noexcept;
+    // A train with `dmg` hurts a rider who is caught between it and a wall.
+    void crush_rider(i32 train_id, Vec3 origin_goldsrc, u32 hull_index, const physics::BspCollisionWorld& collision);
     [[nodiscard]] i32 entity_id_by_targetname(std::string_view targetname) const noexcept;
     // Whether a jumping player is still inside this brush, like in the tram, or above it. Never for brushes that only turn.
     [[nodiscard]] bool is_inside_or_above(i32 entity_id, Vec3 origin_goldsrc) const noexcept;
@@ -610,6 +642,11 @@ public:
     // Appends every crate and breakable within `radius` of `player_g`, and every broken one.
     void probe_brushes(Vec3 player_g, f32 radius, std::vector<BrushProbe>& out) const;
 
+    // Appends every button, wheel, door, lift and train.
+    void probe_movers(std::vector<MoverProbe>& out) const;
+    // Appends the movers that a button or wheel reaches, also through relays and `multi_manager`s that are free now.
+    void movers_behind(i32 id, std::vector<MoverLink>& out) const;
+
     // Save / Load state serialization (key=value lines)
     void serialize_state(std::string& out) const;
     void deserialize_state(std::string_view data);
@@ -618,8 +655,18 @@ private:
     struct TeleportDest {
         std::string targetname;
         Vec3 origin_goldsrc{};
-        f32 yaw_radians = 0.0f;
-        bool has_angle = false;
+        f32 yaw_radians = -0.5f * math::kPi; // The way of angle 0
+    };
+
+    struct StoryEntity {
+        StoryEvent event;
+        std::string targetname;
+        std::string sound;
+        Vec3 origin_goldsrc{};
+        f32 radius = 0.0f; // More than 0 = it also starts when the player is this close
+        f32 volume = 1.0f;
+        bool once = true;
+        bool done = false;
     };
 
     struct TriggerRelay {
@@ -726,6 +773,7 @@ private:
         f32 beam_damage_cooldown = 0.0f;
         bool active = false;
         bool killed = false;
+        bool fires_once = false;
     };
 
     struct GamePlayerEquip {
@@ -877,6 +925,7 @@ private:
         bool fired_once = false;
         bool dirty = false;
         bool active = true;
+        i32 story_index = -1; // What a touch of this trigger tells the player
         bool suppressed_until_exit = false;
         bool killed = false;
         bool momentary_reversing = false;
@@ -893,10 +942,14 @@ private:
         i32 next_node = -1;
         f32 cur_speed = 0.0f;
         f32 start_speed = 0.0f;
+        f32 train_damage = 0.0f; // `dmg` of a train, for a rider it crushes
         f32 height_offset = 0.0f;
         f32 vehicle_length = 128.0f;
         f32 vehicle_width = 64.0f;
         bool moving = false;
+        bool gun_target = false;   // `func_guntarget`: drives along its path until it is shot (#48)
+        f32 gun_target_health = 0.0f;
+        std::string shot_target;   // what fires when it is shot
         bool reverse_gear = false;
         bool yaw_follow = false;
         bool start_open = false;          // SF_DOOR_START_OPEN
@@ -969,6 +1022,12 @@ private:
         f32 npc_score = 1e9f;
     };
 
+    bool load_story_entity(const formats::BspEntityData& ent);
+    void load_gib_shooter(const formats::BspEntityData& ent);
+    void tell_story(StoryEntity& se);
+    void fire_story_entities(const std::string& name);
+    void kill_story_entities(const std::string& name);
+    void step_story_entities(Vec3 player_origin_goldsrc);
     void step_delayed_fires(f32 dt);
     void step_env_sound_zones(Vec3 player_eye_yup, const physics::BspCollisionWorld* collision);
     void build_step_boxes(StepFrame& frame) const;
@@ -1292,6 +1351,8 @@ private:
     std::vector<WorldSoundEvent> sound_events_;
     std::vector<SentenceEvent> sentence_events_;
     std::vector<TeleportEvent> teleport_events_;
+    std::vector<StoryEntity> story_entities_;
+    std::vector<StoryEvent> story_events_;
     std::vector<PickupEvent> pickup_events_;
     std::vector<DamageEvent> damage_events_;
     std::vector<PlayerPushEvent> push_events_;
