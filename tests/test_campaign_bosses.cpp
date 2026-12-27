@@ -218,6 +218,35 @@ void test_nihilanth() {
     expect(s.heard["n_ending"] == 1 && s.heard["n_dead"] == 1 && !s.npc().visible, "nihilanth: all this happens once");
 }
 
+void test_trigger_conditions_from_bsp() {
+    // Real BSP30 lumps have all entity keys lowercased by bsp30_parse.cpp ("triggertarget" / "triggercondition").
+    Sim s({entity("monster_zombie", {{"origin", "150 0 0"}, {"triggertarget", "seen"}, {"triggercondition", "1"}}),
+           entity("monster_zombie", {{"origin", "300 0 0"}, {"triggertarget", "hurt"}, {"triggercondition", "2"}}),
+           entity("monster_zombie", {{"origin", "450 0 0"}, {"triggertarget", "half"}, {"triggercondition", "3"}}),
+           entity("monster_zombie", {{"origin", "600 0 0"}, {"triggertarget", "died"}, {"triggercondition", "4"}}),
+           bell("seen"), bell("hurt"), bell("half"), bell("died")});
+    s.player = {0.0f, 0.0f, 36.0f};
+    s.run(0.5f);
+    expect(s.heard["seen"] == 1 && s.heard["hurt"] == 0 && s.heard["half"] == 0 && s.heard["died"] == 0,
+           "triggercondition: lowercase key fires condition 1 (sees player)");
+    (void)s.sim.damage_npc(s.npc(1).id, 5.0f);
+    (void)s.sim.damage_npc(s.npc(2).id, s.npc(2).max_health * 0.6f);
+    (void)s.sim.damage_npc(s.npc(3).id, s.npc(3).max_health + 10.0f);
+    s.listen();
+    expect(s.heard["hurt"] == 1 && s.heard["half"] == 1 && s.heard["died"] == 1,
+           "triggercondition: lowercase keys fire conditions 2, 3 and 4");
+
+    // End-to-end through the real BSP30 entity parser (mixed-case in lump -> lowercased in ent.kv)
+    Chamber c({entity("monster_zombie", {{"origin", "0 -420 0"}, {"TriggerTarget", "door_open"}, {"TriggerCondition", "4"}}),
+               entity("func_door", {{"targetname", "door_open"}, {"model", "*2"}, {"origin", "0 -720 0"}, {"angle", "-1"}, {"wait", "-1"}, {"speed", "400"}})});
+    c.run(5);
+    const f32 closed_z = c.sim().collect_solid_boxes().at(0).mins_goldsrc.z;
+    (void)c.sim().damage_npc(c.sim().npcs().at(0).id, 500.0f);
+    c.run(40);
+    expect(c.sim().collect_solid_boxes().at(0).mins_goldsrc.z > closed_z + 10.0f,
+           "triggercondition: TriggerTarget/TriggerCondition survive real BSP30 parsing");
+}
+
 } // namespace
 
 void run_campaign_boss_tests() {
@@ -227,4 +256,5 @@ void run_campaign_boss_tests() {
     test_gonarch();
     test_gonarch_fights();
     test_nihilanth();
+    test_trigger_conditions_from_bsp();
 }

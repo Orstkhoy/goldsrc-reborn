@@ -250,7 +250,7 @@ void WorldSimulation::step_big_momma(NpcEntity& npc, const NpcFrame& f) {
         if (npc.ai_phase == kStaysAtNode && node.health <= 0.0f && npc.ai_timer <= 0.0f) npc.ai_phase = kLeavesNode;
         if (npc.ai_phase == kLeavesNode) {
             const auto next = std::find_if(boss_nodes_.begin(), boss_nodes_.end(), [&](const BossNode& n) {
-                return n.targetname == node.target;
+                return !node.target.empty() && n.targetname == node.target;
             });
             npc.prey_id = next != boss_nodes_.end() ? static_cast<i32>(next - boss_nodes_.begin()) : -1;
             npc.ai_phase = npc.prey_id >= 0 ? kWalksToNode : kStaysAtNode;

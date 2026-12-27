@@ -328,8 +328,10 @@ void apply_npc_keys(NpcEntity& npc, const formats::BspEntityData& ent, i32 flags
     if (npc.rendermode != 0 && npc.renderamt == 0) {
         npc.visible = false;
     }
-    npc.trigger_target = to_lower(get_kv_str(ent.kv, "TriggerTarget"));
-    npc.trigger_condition = static_cast<i32>(get_kv_float(ent.kv, "TriggerCondition", 0.0f));
+    npc.trigger_target = to_lower(get_kv_str(ent.kv, "triggertarget"));
+    if (npc.trigger_target.empty()) npc.trigger_target = to_lower(get_kv_str(ent.kv, "TriggerTarget"));
+    npc.trigger_condition = static_cast<i32>(
+        get_kv_float(ent.kv, "triggercondition", get_kv_float(ent.kv, "TriggerCondition", 0.0f)));
     npc.spawn_origin_goldsrc = npc.origin_goldsrc;
     npc.hits_monsterclip = (flags & kHitsMonsterClip) != 0;
     npc.ai_flags = flags & (kNpcPrisoner | kNpcWaitForScript);
