@@ -353,7 +353,10 @@ void WorldSimulation::step_mover_state(BrushEntity& ent, f32 dt) {
             ent.tex_frame = 0u;
             submodel_tex_frame_events_.push_back({ent.submodel_index, 0u});
         }
-        if ((ent.kind == BrushEntityKind::Door || ent.kind == BrushEntityKind::DoorRotating) && !ent.netname.empty()) {
+        // `netname` is the "fire on close" target. The elevators of the Hazard Course change the level with it, so firing it
+        // when a door has opened sent the player back and forth between two maps (#49).
+        if (finished_close && (ent.kind == BrushEntityKind::Door || ent.kind == BrushEntityKind::DoorRotating) &&
+            !ent.netname.empty()) {
             fire_target(ent.netname);
         }
         if (ent.kind == BrushEntityKind::TrackChange) {

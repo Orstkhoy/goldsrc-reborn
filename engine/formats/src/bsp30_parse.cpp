@@ -11,6 +11,17 @@
 
 namespace gsr::formats::bsp_detail {
 
+// `world_items` is an older way to place an item: `type` says which one. Some maps place the HEV suit like this (#65).
+static void name_world_item(ParsedEntity& ent) {
+    const auto cls = ent.kv.find("classname");
+    const auto type = ent.kv.find("type");
+    if (cls == ent.kv.end() || type == ent.kv.end() || cls->second != "world_items") return;
+    if (type->second == "42") cls->second = "item_antidote";
+    else if (type->second == "43") cls->second = "item_security";
+    else if (type->second == "44") cls->second = "item_battery";
+    else if (type->second == "45") cls->second = "item_suit";
+}
+
 std::vector<ParsedEntity> parse_entity_lump(std::string_view text) {
     std::vector<ParsedEntity> entities;
     std::size_t i = 0;
@@ -65,6 +76,7 @@ std::vector<ParsedEntity> parse_entity_lump(std::string_view text) {
             }
         }
         if (!ent.kv.empty()) {
+            name_world_item(ent);
             entities.push_back(std::move(ent));
         }
     }

@@ -93,6 +93,7 @@ void WorldSimulation::activate_train(BrushEntity& ent, int trigger_state) {
     }
     if (ent.next_node >= 0) {
         ent.moving = true;
+        if (ent.gun_target) ent.health = ent.gun_target_health;
         ent.wait_timer = 0.0f;
         if (ent.cur_speed <= 0.0f) {
             ent.cur_speed = (ent.start_speed > 0.0f) ? ent.start_speed : ent.speed;

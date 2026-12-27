@@ -114,6 +114,7 @@ gsr::physics::BspCollisionWorld flat_ground_world(); // solid below z = 0, in te
 void run_campaign_turret_tests();
 void run_campaign_character_tests();
 void run_campaign_place_tests();
+void run_campaign_story_tests();
 void run_campaign_delay_tests();
 void run_campaign_item_tests();
 void run_weapon_anim_tests();

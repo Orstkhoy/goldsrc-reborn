@@ -814,6 +814,9 @@ private:
         f32 vehicle_length = 128.0f;
         f32 vehicle_width = 64.0f;
         bool moving = false;
+        bool gun_target = false;   // `func_guntarget`: drives along its path until it is shot (#48)
+        f32 gun_target_health = 0.0f;
+        std::string shot_target;   // what fires when it is shot
         bool reverse_gear = false;
         bool yaw_follow = false;
         bool start_open = false;          // SF_DOOR_START_OPEN
