@@ -1003,6 +1003,7 @@ private:
         u32 hull_index,
         const physics::BspCollisionWorld& collision
     ) const noexcept;
+    [[nodiscard]] i32 find_crate_in_hand(Vec3 p_min, Vec3 p_max, Vec3 player_eye_yup, Vec3 look_dir_yup) const;
     void step_pushables(
         Vec3 player_origin_goldsrc,
         Vec3 prev_player_origin_goldsrc,
@@ -1110,6 +1111,7 @@ private:
     bool weapon_strip_pending_ = false;
     bool prev_use_pressed_ = false;
     bool has_nearby_usable_ = false;
+    i32 crate_in_hand_ = -1; // the crate that the held use key pulls
     bool player_has_suit_ = false;
     bool is_deathmatch_ = false;
 };

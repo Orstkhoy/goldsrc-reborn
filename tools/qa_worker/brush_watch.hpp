@@ -84,6 +84,7 @@ private:
         u32 ghost_ticks = 0u;
         bool stuck = false;
         bool ghost = false;
+        bool broken = false;
         bool wrong = false;
         bool hard = false;
     };
@@ -96,7 +97,9 @@ private:
 
     void check_broken(const world::BrushProbe& b, Vec3 moved, Seen& s) noexcept {
         if (b.unbreakable) once(s.wrong, counts_.broke_wrongly);
-        s.ghost_moved += std::abs(moved.x) + std::abs(moved.y);
+        // A crate may still be pushed in the very tick in which it breaks.
+        if (s.broken) s.ghost_moved += std::abs(moved.x) + std::abs(moved.y);
+        s.broken = true;
         s.ghost_ticks = b.blocks ? s.ghost_ticks + 1u : 0u;
         if (s.ghost_moved > kMoved || s.ghost_ticks > kGhostTicks) once(s.ghost, counts_.broken_but_there);
     }

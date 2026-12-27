@@ -154,6 +154,37 @@ f32 sweep_aabb_vs_bsp_axis(
 
 } // namespace
 
+// The use key takes hold of one crate, the one the player looks at most directly (`CBasePlayer::PlayerUse`).
+// Pulling all crates within reach at once jams them against each other (c2a5d). While the key is held, it stays the same
+// crate, although the one at the player's feet may leave the middle of the view. Returns -1 for none.
+i32 WorldSimulation::find_crate_in_hand(Vec3 p_min, Vec3 p_max, Vec3 player_eye_yup, Vec3 look_dir_yup) const {
+    constexpr f32 kUseReach = 64.0f;
+    constexpr f32 kInView = 0.30f;
+    const Vec3 eye_g = physics::BspCollisionWorld::yup_to_goldsrc(player_eye_yup);
+    i32 best = -1;
+    f32 best_facing = kInView;
+    for (const auto& ent : entities_) {
+        if (ent.killed || ent.kind != BrushEntityKind::Pushable || ent.broken) continue;
+        Vec3 emin{}, emax{};
+        entity_world_aabb(ent, emin, emax);
+        if (std::min(aabb_surface_dist(p_min, p_max, emin, emax), point_to_aabb_dist(eye_g, emin, emax)) > kUseReach) continue;
+        const Vec3 closest_g{
+            std::clamp(eye_g.x, emin.x, emax.x),
+            std::clamp(eye_g.y, emin.y, emax.y),
+            std::clamp(eye_g.z, emin.z, emax.z)
+        };
+        const Vec3 to_ent = math::sub(physics::BspCollisionWorld::goldsrc_to_yup(closest_g), player_eye_yup);
+        const f32 len = math::length(to_ent);
+        const f32 facing = math::dot(math::scale(to_ent, (len > 1e-4f) ? (1.0f / len) : 1.0f), look_dir_yup);
+        if (facing > kInView && ent.id == crate_in_hand_) return ent.id;
+        if (facing > best_facing) {
+            best_facing = facing;
+            best = ent.id;
+        }
+    }
+    return best;
+}
+
 void WorldSimulation::step_pushables(
     Vec3 player_origin_goldsrc,
     Vec3 prev_player_origin_goldsrc,
@@ -168,11 +199,9 @@ void WorldSimulation::step_pushables(
     constexpr f32 kSkin = 0.5f;
     constexpr f32 kPlayerSep = 1.0f;
     constexpr f32 kPlayerGap = 0.03125f; // The player keeps the same distance from walls. Zero fails by rounding.
-    constexpr f32 kUseReach = 64.0f;
 
     const f32 player_dx = player_origin_goldsrc.x - prev_player_origin_goldsrc.x;
     const f32 player_dy = player_origin_goldsrc.y - prev_player_origin_goldsrc.y;
-    const Vec3 eye_g = physics::BspCollisionWorld::yup_to_goldsrc(player_eye_yup);
 
     auto sweep_against_world_and_solids = [&](const BrushEntity& self, int axis, f32 delta, Vec3 cur_min, Vec3 cur_max, i32 ignore_id = -1) -> f32 {
         f32 clamped = sweep_aabb_vs_bsp_axis(collision, self.id, axis, delta, cur_min, cur_max, kSkin);
@@ -248,6 +277,10 @@ void WorldSimulation::step_pushables(
         return 0.0f;
     };
 
+    const i32 in_hand = find_crate_in_hand(p_min, p_max, player_eye_yup, look_dir_yup);
+    if (in_hand > 0) has_nearby_usable_ = true;
+    if (dt > 0.0f) crate_in_hand_ = use_pressed ? in_hand : -1;
+
     for (auto& ent : entities_) {
         if (ent.killed || ent.kind != BrushEntityKind::Pushable || ent.broken) {
             continue;
@@ -268,32 +301,11 @@ void WorldSimulation::step_pushables(
         bool use_pulling = false;
 
         // 1. +use (E) Pulling & Pushing (GoldSrc CPushable::Use)
-        const f32 surf_dist = aabb_surface_dist(p_min, p_max, emin, emax);
-        const f32 eye_dist = point_to_aabb_dist(eye_g, emin, emax);
-        if (std::min(surf_dist, eye_dist) <= kUseReach) {
-            const Vec3 closest_g{
-                std::clamp(eye_g.x, emin.x, emax.x),
-                std::clamp(eye_g.y, emin.y, emax.y),
-                std::clamp(eye_g.z, emin.z, emax.z)
-            };
-            const Vec3 closest_y = physics::BspCollisionWorld::goldsrc_to_yup(closest_g);
-            const Vec3 to_ent{
-                closest_y.x - player_eye_yup.x,
-                closest_y.y - player_eye_yup.y,
-                closest_y.z - player_eye_yup.z
-            };
-            const f32 len = std::sqrt(to_ent.x * to_ent.x + to_ent.y * to_ent.y + to_ent.z * to_ent.z);
-            const f32 inv = (len > 1e-4f) ? (1.0f / len) : 1.0f;
-            const f32 facing_dot = math::dot({to_ent.x * inv, to_ent.y * inv, to_ent.z * inv}, look_dir_yup);
-            if (facing_dot > 0.30f) {
-                has_nearby_usable_ = true;
-                // Nobody can move the crate they stand on. It would carry them along, faster and faster.
-                if (use_pressed && dt > 0.0f && ent.id != stands_on) {
-                    use_pulling = true;
-                    want_x = player_dx;
-                    want_y = player_dy;
-                }
-            }
+        // Nobody can move the crate they stand on. It would carry them along, faster and faster.
+        if (ent.id == in_hand && use_pressed && dt > 0.0f && ent.id != stands_on) {
+            use_pulling = true;
+            want_x = player_dx;
+            want_y = player_dy;
         }
 
         // 2. Body-contact pushing when not actively +use pulling

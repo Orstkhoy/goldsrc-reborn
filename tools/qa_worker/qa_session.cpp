@@ -235,7 +235,17 @@ bool QaSession::has_room(const world::BrushProbe& b, int axis, f32 sign) const {
             if (hit.start_solid || hit.all_solid || hit.fraction < 1.0f) return false;
         }
     }
-    return true;
+    // Crates move as boxes. So a round barrel, or the handle of a door between those points, is in the way as well.
+    Vec3 lo{b.mins.x + 1.0f, b.mins.y + 1.0f, b.mins.z + 1.0f};
+    Vec3 hi{b.maxs.x - 1.0f, b.maxs.y - 1.0f, b.maxs.z - 1.0f};
+    const f32 far_side = face + sign * BrushWatch::kRoom;
+    (axis == 0 ? lo.x : lo.y) = std::min(face, far_side);
+    (axis == 0 ? hi.x : hi.y) = std::max(face, far_side);
+    const auto& solids = engine_->collision().dynamic_solids();
+    return std::none_of(solids.begin(), solids.end(), [&](const auto& s) {
+        return s.entity_id != b.id && std::abs(s.hull_turn_radians) < 1e-4f && s.mins_goldsrc.x < hi.x && s.maxs_goldsrc.x > lo.x &&
+               s.mins_goldsrc.y < hi.y && s.maxs_goldsrc.y > lo.y && s.mins_goldsrc.z < hi.z && s.maxs_goldsrc.z > lo.z;
+    });
 }
 
 void QaSession::track_brushes(const physics::MoveCommand& cmd, Vec3 from, int clip_before, f32 dt) {
