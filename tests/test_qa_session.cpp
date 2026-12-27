@@ -234,6 +234,11 @@ void test_brush_watch() {
         expect(s.run(300).broken_but_there == 0u, "a broken crate that is gone is fine");
         expect(s.run(5, 1.2f).broken_but_there == 1u, "a broken crate that still moves");
         s = {};
+        (void)s.run(5, 1.2f);
+        s.crate.broken = true;
+        (void)s.run(1, 1.2f);
+        expect(s.run(300).broken_but_there == 0u, "a crate that breaks while it is pushed is fine");
+        s = {};
         s.crate.broken = true;
         s.crate.blocks = true;
         const auto counts = s.run(300);

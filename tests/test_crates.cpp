@@ -122,6 +122,11 @@ void test_pull() {
     Chamber d({kInFront});
     d.run(60, -1.0f);
     expect(d.moved(kInFront).y > -1.0f, "crates: without the use key, the crate stays");
+
+    const Thing beside = small_crate({30.0f, -280.0f, 0.0f});
+    Chamber e({kInFront, beside});
+    e.run(60, -1.0f, true);
+    expect(e.moved(kInFront).y < -16.0f && math::length(e.moved(beside)) < 1.0f, "crates: the use key pulls one crate, not its neighbor as well");
 }
 
 void test_things_in_the_way() {
