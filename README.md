@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.11.4.4)](#latest-update-v01144-campaign-repairs--scenery-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Docs](docs/README.md) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.11.4.5)](#latest-update-v01145-lifts-airlocks--crates-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Docs](docs/README.md) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -44,9 +44,9 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.11.4.4-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.11.4.4-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan**, **Ray Tracing**, and **DLSS / FSR** in **Graphics & Config** |
-| **Linux x64** | `goldsrc-reborn-v0.11.4.4-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.11.4.5-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.11.4.5-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan**, **Ray Tracing**, and **DLSS / FSR** in **Graphics & Config** |
+| **Linux x64** | `goldsrc-reborn-v0.11.4.5-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
 
 > **macOS is paused until `v1.0.0`.** `v0.11.4` is the last release with a macOS package. The Metal backend stays in the source tree, but it is not built or tested.
 
@@ -54,22 +54,22 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 ---
 
-## Latest Update: `v0.11.4.4` (Campaign Repairs & Scenery Hotfix)
-- **Nobody gets stuck in the floor (`#166`, `#167`):** Half of the campaign's teleports put the player into the floor, also on Xen. That is over, and pipes, floors and hatches that tip over no longer catch the player.
-- **Scientists, guards and monsters walk again (`#159`).** They follow, chase and climb stairs.
-- **Hazard Course and Anomalous Materials (`#157`, `#165`):** The bridge, the elevators, the firing range and the HEV suit work.
-- **The maps come alive (`#168` to `#170`):** Chapter titles, music, automatic saves, signs and blood on the walls, and the plants of Xen.
-- **A sky without edges (`#171`)** on all maps.
+## Latest Update: `v0.11.4.5` (Lifts, Airlocks & Crates Hotfix)
+- **Lifts go where they should (`#173`):** They no longer sink into the ground on `c1a0b` or stay down on Xen, and they turn back when they meet you.
+- **Blast Pit both ways (`#174`):** You can go back through the airlocks and stay there.
+- **One crate at a time (`#175`):** The use key pulls the crate you look at and leaves its neighbors alone.
+- **Standing still on the tram (`#176`)** works at its front wall, too.
 
 See the full notes in [**`CHANGELOG.md`**](CHANGELOG.md).
 
 > **Up Next:** **`v0.11.5 — Demo Recording/Playback (`.dem`) & Server Admin Polish`** and **`v0.12.0 — Playable Half-Life 1 Campaign`** (`c0a0`–`c5a1`)! See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
 
 <details>
-<summary><strong>Previous Releases (v0.9.0 to v0.11.4.3)</strong> (click to expand)</summary>
+<summary><strong>Previous Releases (v0.9.0 to v0.11.4.4)</strong> (click to expand)</summary>
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v0.11.4.4`** | Teleports, tilting floors and riders no longer end in walls or floors (`#166`, `#167`), characters walk again (`#159`), Hazard Course bridge, elevators and firing range (`#157`, `#165`), chapter titles, music, automatic saves, decals and Xen plants (`#168` to `#170`), and a seamless sky (`#171`) |
 | **`v0.11.4.3`** | Original spread and working scopes for all CS 1.6 guns (`#145`), joining a server from the main menu (`#146`), original movement (`#143`), the tram ride, crates, doors, lifts and triggers of the campaign (`#130` to `#141`), and HD texture packs in the Windows launcher (`#108`) |
 | **`v0.11.4.2`** | Original first-person animations and sounds for all HL1 and CS 1.6 weapons (`#124`), one third-person pose per gun and real tripmine models (`#125`), and goldsrc-gym replays (`#122`, `#123`) |
 | **`v0.11.4.1`** | Original CS 1.6 sniper scope (`#110`), no more glowing crates (`#109`), dropped guns stay for the round (`#111`), old built-in launcher removed (`#112`), working `gsr_relay` (`#117`) and background map downloads (`#118`) |
