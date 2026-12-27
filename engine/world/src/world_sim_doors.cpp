@@ -1,4 +1,4 @@
-// Doors that are blocked by the player, like `CBaseDoor::Blocked` in the public Half-Life SDK (dlls/doors.cpp).
+// Doors and lifts that are blocked by the player, like `CBaseDoor::Blocked` and `CFuncPlat::Blocked` in the public Half-Life SDK.
 
 #include "gsr/world/world_simulation.hpp"
 
@@ -32,11 +32,8 @@ bool step_out_of_rounding_error(const physics::BspCollisionWorld& collision, Vec
 } // namespace
 
 f32 WorldSimulation::mover_rotation_deg(const BrushEntity& ent, f32 progress) const noexcept {
-    if (ent.kind == BrushEntityKind::TrackChange) {
-        return ent.plat_rotation_deg * progress; // a track elevator is turned at the top and straight at the bottom
-    }
-    if (ent.kind == BrushEntityKind::Platform) {
-        return ent.plat_rotation_deg * (1.0f - progress);
+    if (ent.kind == BrushEntityKind::TrackChange || ent.kind == BrushEntityKind::Platform) {
+        return ent.plat_rotation_deg * progress; // turned at the first stop ("top"), straight at the second one
     }
     return ent.travel_distance * progress;
 }
@@ -376,8 +373,11 @@ bool WorldSimulation::door_holds_hull(
     Vec3 p = math::sub(origin_goldsrc, math::add(door.pivot_goldsrc, door.offset_g));
     if (door.kind == BrushEntityKind::Door) {
         p = math::sub(p, math::scale(door.move_dir_goldsrc, door.travel_distance * progress));
-    } else {
-        const f32 rad = door.travel_distance * progress * math::kPi / 180.0f;
+    } else if (door.kind == BrushEntityKind::Platform) {
+        p = math::sub(p, math::scale(door.move_dir_goldsrc, door.travel_distance * (progress - 1.0f)));
+    }
+    if (has_axis_rotation(door)) {
+        const f32 rad = mover_rotation_deg(door, progress) * math::kPi / 180.0f;
         const f32 c = std::cos(rad);
         const f32 s = std::sin(rad);
         if (std::abs(door.rot_axis.x) > 0.5f) {
@@ -430,7 +430,8 @@ bool WorldSimulation::block_doors(
     const physics::BspCollisionWorld& collision
 ) {
     const auto is_door = [](const BrushEntity& ent) {
-        return (ent.kind == BrushEntityKind::Door || ent.kind == BrushEntityKind::DoorRotating) &&
+        return (ent.kind == BrushEntityKind::Door || ent.kind == BrushEntityKind::DoorRotating ||
+                ent.kind == BrushEntityKind::Platform) &&
                !ent.killed && !ent.momentary_driven;
     };
     const u32 hull = player_crouching ? 3u : 1u;
@@ -449,9 +450,9 @@ bool WorldSimulation::block_doors(
         if (door.reverses_when_blocked) {
             turn_door_around(door);
         }
-        if (door.targetname.empty()) continue;
+        if (door.targetname.empty() || door.kind == BrushEntityKind::Platform) continue;
         for (auto& pair : entities_) {
-            if (&pair == &door || !is_door(pair) || !pair.reverses_when_blocked || pair.targetname != door.targetname) continue;
+            if (&pair == &door || pair.kind == BrushEntityKind::Platform || !is_door(pair) || !pair.reverses_when_blocked || pair.targetname != door.targetname) continue;
             undo_door_step(pair);
             turn_door_around(pair);
         }

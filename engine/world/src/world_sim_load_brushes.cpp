@@ -300,9 +300,12 @@ void WorldSimulation::load_brush_entity_from_world(
         entities_.push_back(std::move(be));
     } else if (cls == "func_plat" || cls == "func_platrot") {
         be.kind = BrushEntityKind::Platform;
-        be.move_dir_goldsrc = {0.0f, 0.0f, 1.0f};
+        // `CFuncPlat::Setup` (plats.cpp): the second stop lies `height` below the first one. A negative height puts it above.
         const f32 height = get_kv_float(ent.kv, "height", 0.0f);
-        be.travel_distance = (height > 1.0f) ? height : std::max(16.0f, size.z - 8.0f);
+        be.move_dir_goldsrc = {0.0f, 0.0f, height < 0.0f ? -1.0f : 1.0f};
+        be.travel_distance = (std::abs(height) > 1.0f) ? std::abs(height) : std::max(16.0f, size.z - 8.0f);
+        be.reverses_when_blocked = true; // `CFuncPlat::Blocked`: a scratch, and back where it came from
+        be.hurt_damage = 1.0f;
         be.speed = std::max(20.0f, get_kv_float(ent.kv, "speed", 150.0f));
         be.wait_seconds = get_kv_float(ent.kv, "wait", 3.0f);
         const int pflags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
@@ -325,8 +328,8 @@ void WorldSimulation::load_brush_entity_from_world(
             be.touch_activatable = false;
         } else {
             be.touch_activatable = true;
-            emit_dirty_slice(be);
         }
+        emit_dirty_slice(be);
         be.sound_open = "plats/platmove1.wav";
         be.sound_close = "plats/platmove1.wav";
         entities_.push_back(std::move(be));

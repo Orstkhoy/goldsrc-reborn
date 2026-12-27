@@ -805,7 +805,7 @@ private:
         f32 health = 25.0f;
         f32 charger_pool = 50.0f;
         f32 charger_accum = 0.0f;
-        f32 hurt_damage = 15.0f; // `dmg` of a trigger_hurt, or of a door that is blocked
+        f32 hurt_damage = 15.0f; // `dmg` of a trigger_hurt, or of a door or lift that is blocked
         f32 explode_magnitude = 0.0f;
         i32 spawn_object = 0; // HL1 func_breakable `spawnobject` (1..21)
         f32 gravity_scale = 1.0f;
@@ -849,7 +849,7 @@ private:
         bool start_open_waiting = false;  // START_OPEN door resting at Open until triggered
         bool plat_starts_bottom = false;
         bool plat_waiting_at_top = false; // Named non-toggle func_plat rests at top until first call
-        f32 plat_rotation_deg = 0.0f;     // func_platrot total rotation between top (0) and bottom (deg)
+        f32 plat_rotation_deg = 0.0f;     // func_platrot total rotation between bottom (0) and top (deg)
         bool toggle_door = false;
         bool reverses_when_blocked = true; // The map's own `wait` is 0 or more (toggle doors overwrite wait_seconds)
         bool changelevel_use_only = false;
