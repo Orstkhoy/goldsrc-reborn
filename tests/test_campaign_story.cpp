@@ -51,6 +51,48 @@ void test_door_fires_when_it_has_closed() {
     expect(sim.entity_state_by_targetname("next_level") == world::MoverState::Open, "story (#49): a closed door does");
 }
 
+// The airlocks of Blast Pit: who comes back to `c1a4b` stands behind a door that was open when the map began.
+void test_airlock_way_back() {
+    formats::BspWorldMesh mesh{};
+    mesh.vertices.resize(6u);
+    mesh.submodels.push_back(box_model(1u, {0.0f, 0.0f, 0.0f}, {64.0f, 8.0f, 64.0f}, 0u));
+    mesh.submodels.push_back(box_model(2u, {200.0f, 0.0f, 0.0f}, {201.0f, 28.0f, 2.0f}, 3u));
+    mesh.entities.push_back({"info_landmark", {{"classname", "info_landmark"}, {"targetname", "here"}, {"origin", "0 0 0"}}});
+    mesh.entities.push_back({"func_door", {
+        {"classname", "func_door"}, {"targetname", "airlock"}, {"model", "*1"}, {"angle", "270"}, {"lip", "0"},
+        {"speed", "200"}, {"wait", "-1"}, {"spawnflags", "33"}, {"netname", "way_out"}
+    }});
+    mesh.entities.push_back({"trigger_changelevel", {
+        {"classname", "trigger_changelevel"}, {"targetname", "way_out"}, {"model", "*2"}, {"map", "other"},
+        {"landmark", "here"}, {"changetarget", "airlock"}
+    }});
+    world::ChangeLevelRequest arrival{};
+    arrival.map_name = "this";
+    arrival.landmark_name = "here";
+    arrival.changetarget = "airlock";
+    arrival.has_landmark = true;
+
+    world::WorldSimulation sim;
+    sim.load_from_world(mesh);
+    expect(sim.entity_state_by_targetname("airlock") == world::MoverState::Open, "story: the airlock is open when the map begins");
+    Vec3 player{};
+    expect(sim.apply_landmark_transition(arrival, player), "story: the player arrives in the airlock");
+    wait(sim, 3.0f);
+    expect(sim.entity_state_by_targetname("airlock") == world::MoverState::Open && sim.take_changelevel_request().map_name.empty(),
+           "story: the airlock opens and lets the player stay");
+    sim.fire_target("airlock");
+    wait(sim, 1.0f);
+    expect(sim.take_changelevel_request().map_name == "other", "story: closing it changes the level again");
+
+    // A door that belongs to another way out is no airlock of this one.
+    arrival.landmark_name = "elsewhere";
+    world::WorldSimulation other;
+    other.load_from_world(mesh);
+    (void)other.apply_landmark_transition(arrival, player);
+    wait(other, 1.0f);
+    expect(other.take_changelevel_request().map_name == "other", "story: any other door does what its trigger says");
+}
+
 // #65: the suit of `c1a0d` is a `world_items` of type 45, and opens the way through its target.
 void test_world_items() {
     std::string ents =
@@ -128,6 +170,7 @@ void test_gun_targets() {
 
 void run_campaign_story_tests() {
     test_door_fires_when_it_has_closed();
+    test_airlock_way_back();
     test_world_items();
     test_gun_targets();
 }
