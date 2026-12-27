@@ -144,7 +144,9 @@ typedef struct GsrQaShmSlot {
     uint32_t broken_but_there_count;  /* different broken crates and glass that still move or block */
     uint32_t broke_wrongly_count;     /* different brushes that broke although the map forbids it */
     uint32_t did_not_break_count;     /* different breakable brushes that took no damage from five hits */
-    uint32_t reserved_oracle[3];
+    uint32_t dead_button_count;       /* different buttons and wheels that worked, but nothing behind them moved */
+    uint32_t stopped_mover_count;     /* different doors, lifts and trains that stopped on their way */
+    uint32_t left_button_count;       /* different lifts that drove off without their button */
 
     /* 5. Cache-Aligned Sensory Tensors: offsets [320 .. 67135] (66,816 bytes) */
     uint16_t ray_depth_q16[GSR_QA_RAY_H][GSR_QA_RAY_W];       /* [320 .. 4927]  (4,608 B) */

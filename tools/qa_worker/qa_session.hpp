@@ -3,6 +3,7 @@
 #include "brush_watch.hpp"
 #include "gsr/runtime/engine.hpp"
 #include "gsr/runtime/scripted_input.hpp"
+#include "mover_watch.hpp"
 #include "qa_shm_abi.h"
 #include "ride_watch.hpp"
 
@@ -51,6 +52,7 @@ private:
     [[nodiscard]] Vec3 platform_carry(i32 platform, Vec3 at) const;
     [[nodiscard]] bool has_room(const world::BrushProbe& b, int axis, f32 sign) const;
     void track_brushes(const physics::MoveCommand& cmd, Vec3 from, int clip_before, f32 dt);
+    void track_movers(f32 dt);
     void track_ride(i32 platform, Vec3 from, Vec3 velocity_before, f32 dt);
 
     QaSessionConfig config_;
@@ -73,6 +75,9 @@ private:
     bool riding_ = false;
     BrushWatch brushes_;
     std::vector<world::BrushProbe> probes_;
+    MoverWatch movers_;
+    std::vector<world::MoverProbe> mover_probes_;
+    std::vector<world::MoverLink> links_;
 };
 
 } // namespace gsr::qa
