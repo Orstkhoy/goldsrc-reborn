@@ -182,6 +182,7 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
                 if (npc.id != inst.npc_id) continue;
                 npc_visible = npc.visible;
                 inst.origin_yup = physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc);
+                if (inst.fallback_local_verts.empty()) inst.origin_yup.y += npc.model_offset_z;
                 inst.yaw_radians = npc.yaw_radians;
                 const u8 want_blend = (npc.rendermode == 1u || npc.rendermode == 2u) ? 1u
                                     : ((npc.rendermode == 3u || npc.rendermode == 5u) ? 2u
@@ -208,13 +209,13 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
                 }
                 npc_dead = !npc.alive;
                 pose_time = npc.playing_script ? npc.sequence_time : npc.anim_time;
-                if (!inst.model.sequences.empty()) {
+                if (!inst.model->sequences.empty()) {
                     bool matched_script = false;
                     if (!npc.active_sequence_name.empty()) {
                         const std::string want = formats::to_lower_ascii(npc.active_sequence_name);
-                        for (u32 si = 0; si < static_cast<u32>(inst.model.sequences.size()); ++si) {
-                            if (!inst.model.sequences[si].has_anim_data) continue;
-                            if (formats::to_lower_ascii(inst.model.sequences[si].name) == want) {
+                        for (u32 si = 0; si < static_cast<u32>(inst.model->sequences.size()); ++si) {
+                            if (!inst.model->sequences[si].has_anim_data) continue;
+                            if (formats::to_lower_ascii(inst.model->sequences[si].name) == want) {
                                 seq_idx = si;
                                 matched_script = true;
                                 break;
@@ -230,9 +231,9 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
                                 return r;
                             };
                             const std::string want_norm = strip_underscores(want);
-                            for (u32 si = 0; si < static_cast<u32>(inst.model.sequences.size()); ++si) {
-                                if (!inst.model.sequences[si].has_anim_data) continue;
-                                const std::string cand_norm = strip_underscores(inst.model.sequences[si].name);
+                            for (u32 si = 0; si < static_cast<u32>(inst.model->sequences.size()); ++si) {
+                                if (!inst.model->sequences[si].has_anim_data) continue;
+                                const std::string cand_norm = strip_underscores(inst.model->sequences[si].name);
                                 if (!want_norm.empty() &&
                                     (cand_norm.find(want_norm) != std::string::npos || want_norm.find(cand_norm) != std::string::npos)) {
                                     seq_idx = si;
@@ -242,7 +243,7 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
                             }
                         }
                         if (matched_script && npc.playing_script) {
-                            const auto& sq = inst.model.sequences[seq_idx];
+                            const auto& sq = inst.model->sequences[seq_idx];
                             const f32 dur = (sq.fps > 1e-3f && sq.num_frames > 1)
                                 ? static_cast<f32>(sq.num_frames - 1) / sq.fps
                                 : 0.25f;
@@ -257,29 +258,31 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
                             world_sim_.notify_npc_script_finished(npc.id);
                         }
                         if (npc.state == world::NpcState::Dead || !npc.alive) {
-                            seq_idx = find_seq(inst.model, {"die", "death", "dead"}).value_or(0u);
-                            const auto& sq = inst.model.sequences[seq_idx];
+                            seq_idx = find_seq(*inst.model, {"die", "death", "dead"}).value_or(0u);
+                            const auto& sq = inst.model->sequences[seq_idx];
                             const f32 dur = (sq.fps > 1e-3f && sq.num_frames > 1)
                                 ? static_cast<f32>(sq.num_frames - 1) / sq.fps
                                 : 0.0f;
                             pose_time = std::min(npc.anim_time, dur);
                         } else if (npc.state == world::NpcState::Attack) {
-                            seq_idx = find_seq(inst.model, {"attack", "shoot", "bite", "jump", "claw", "zap"}).value_or(0u);
+                            seq_idx = find_seq(*inst.model, {"attack", "shoot", "bite", "jump", "claw", "zap"}).value_or(0u);
                         } else if (npc.state == world::NpcState::Chase) {
-                            seq_idx = find_seq(inst.model, {"run", "walk", "scurry"}).value_or(0u);
+                            seq_idx = find_seq(*inst.model, {"run", "walk", "scurry"}).value_or(0u);
                         } else if (npc.moving) {
-                            seq_idx = find_seq(inst.model, {"walk", "run", "scurry", "limp"}).value_or(0u);
+                            seq_idx = find_seq(*inst.model, {"walk", "run", "scurry", "limp"}).value_or(0u);
                         } else {
-                            seq_idx = find_seq(inst.model, {"idle", "stand"}).value_or(0u);
+                            seq_idx = find_seq(*inst.model, {"idle", "stand"}).value_or(0u);
                         }
                     }
                 }
                 break;
             }
         }
+        if (!npc_visible && inst.hidden) continue;
+        inst.hidden = !npc_visible;
         if (!npc_visible) {
-            if (!inst.model.sequences.empty()) {
-                scratch_gpu_verts_.resize(inst.model.vertices.size());
+            if (!inst.model->sequences.empty()) {
+                scratch_gpu_verts_.resize(inst.model->vertices.size());
             } else {
                 scratch_gpu_verts_.resize(inst.fallback_local_verts.size());
             }
@@ -307,14 +310,14 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
             cam_up_y.x * sy + cam_up_y.z * cy
         };
 
-        if (!inst.model.sequences.empty()) {
-            if (!npc_dead && seq_idx < inst.model.sequences.size()) {
-                const auto& sq = inst.model.sequences[seq_idx];
+        if (!inst.model->sequences.empty()) {
+            if (!npc_dead && seq_idx < inst.model->sequences.size()) {
+                const auto& sq = inst.model->sequences[seq_idx];
                 const f32 dur = (sq.fps > 1e-3f && sq.num_frames > 1) ? static_cast<f32>(sq.num_frames) / sq.fps : 0.0f;
                 if (dur > 1e-3f) pose_time = std::fmod(std::max(0.0f, pose_time), dur);
             }
-            formats::evaluate_mdl10_pose(inst.model, seq_idx, pose_time, scratch_pose_verts_);
-            formats::apply_mdl10_viewer_chrome_uvs(inst.model, local_right, local_up, scratch_pose_verts_);
+            formats::evaluate_mdl10_pose(*inst.model, seq_idx, pose_time, scratch_pose_verts_);
+            formats::apply_mdl10_viewer_chrome_uvs(*inst.model, local_right, local_up, scratch_pose_verts_);
             scratch_gpu_verts_.resize(scratch_pose_verts_.size());
             for (std::size_t i = 0; i < scratch_pose_verts_.size(); ++i) {
                 const auto& v = scratch_pose_verts_[i];

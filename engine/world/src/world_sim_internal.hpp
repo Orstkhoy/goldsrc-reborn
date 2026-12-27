@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -110,6 +111,12 @@ inline std::string strip_leading_bang(std::string s) {
     }
     return s;
 }
+
+// The solid box of a character, and its id in the list of solid boxes.
+constexpr i32 npc_solid_id(i32 npc_id) noexcept { return -10000 - npc_id; }
+inline i32 npc_solid_id(const NpcEntity& npc) noexcept { return npc_solid_id(npc.id); }
+inline f32 npc_solid_radius(const NpcEntity& npc) noexcept { return std::max(12.0f, npc.radius); }
+inline f32 npc_solid_height(const NpcEntity& npc) noexcept { return std::max(24.0f, npc.height); }
 
 inline Vec3 rot_axis_from_spawnflags(int flags) noexcept {
     if ((flags & 64) != 0) return {1.0f, 0.0f, 0.0f};
@@ -232,5 +239,10 @@ inline bool try_map_weaponbox_kv(std::string_view key_lower, int qty, PickupEven
     }
     return false;
 }
+
+// The NPC that a monster_* entity describes. Empty when the class is unknown or the entity has no origin.
+[[nodiscard]] std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id);
+
+[[nodiscard]] inline Vec3 scaled(Vec3 v, f32 k) noexcept { return {v.x * k, v.y * k, v.z * k}; }
 
 } // namespace gsr::world::sim_detail
