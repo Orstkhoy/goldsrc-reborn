@@ -1118,6 +1118,15 @@ bool WorldSimulation::damage_entity(i32 entity_id, f32 damage) {
             }
             return true;
         }
+        if (ent.gun_target) {
+            if (!ent.moving) return true; // only a target that is up can be hit
+            ent.health -= damage;
+            if (ent.health <= 0.0f) {
+                ent.moving = false;
+                if (!ent.shot_target.empty()) fire_target_impl(ent.shot_target, 0, 2, "ent:" + std::to_string(ent.id));
+            }
+            return true;
+        }
         if (ent.kind == BrushEntityKind::ButtonTarget) {
             // Latch ON unless SF_BUTTON_TOGGLE (32) is set so repeated shots never toggle Firing Range targets OFF (#48),
             // while still emitting ts=1 fire events so trigger_counter targets increment on every hit!
