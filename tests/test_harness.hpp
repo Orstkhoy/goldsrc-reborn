@@ -110,7 +110,9 @@ void run_campaign_hazard_tests();
 void run_campaign_train_tests();
 void run_tram_ride_tests();
 void run_original_movement_tests();
+gsr::physics::BspCollisionWorld flat_ground_world(); // solid below z = 0, in test_original_movement.cpp
 void run_campaign_turret_tests();
+void run_campaign_character_tests();
 void run_campaign_delay_tests();
 void run_campaign_item_tests();
 void run_weapon_anim_tests();
