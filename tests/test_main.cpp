@@ -46,6 +46,7 @@ int main(int argc, char** argv) {
         run_campaign_story_tests();
         run_campaign_title_tests();
         run_map_decal_tests();
+        run_campaign_scenery_tests();
         run_campaign_delay_tests();
         run_campaign_item_tests();
         run_weapon_anim_tests();

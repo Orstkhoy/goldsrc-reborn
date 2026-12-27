@@ -792,7 +792,8 @@ void WorldSimulation::load_from_world(
         load_brush_entity_from_world(mesh, ent, submodel_map, next_id);
     }
 
-    // The items in crates come after all others, so that saved games of older versions still fit.
+    // Scenery and the items in crates come after all others, so that saved games of older versions still fit.
+    for (const auto& ent : mesh.entities) load_scenery(ent, !is_deathmatch || allow_monsters);
     for (const auto& crate : entities_) {
         const char* const name = breakable_spawn_object_classname(crate.spawn_object);
         PickupEvent pe{};

@@ -228,6 +228,7 @@ struct NpcEntity {
     bool alive = true;
     bool following = false;
     bool invulnerable = false;
+    bool solid = true;
     u8 rendermode = 0;
     u8 renderamt = 255;
     u8 renderfx = 0;
@@ -915,6 +916,7 @@ private:
     };
 
     bool load_story_entity(const formats::BspEntityData& ent);
+    void load_scenery(const formats::BspEntityData& ent, bool monsters_allowed);
     void load_gib_shooter(const formats::BspEntityData& ent);
     void tell_story(StoryEntity& se);
     void fire_story_entities(const std::string& name);
