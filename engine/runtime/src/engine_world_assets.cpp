@@ -220,7 +220,7 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
                 }
                 npc_dead = !npc.alive;
                 fallback_scale = std::max(16.0f, npc.height) / inst.fallback_height;
-                pose_time = npc.playing_script ? npc.sequence_time : npc.anim_time;
+                pose_time = (npc.playing_script || npc.kind == world::NpcKind::Tentacle) ? npc.sequence_time : npc.anim_time;
                 if (!inst.model->sequences.empty()) {
                     bool matched_script = false;
                     if (!npc.active_sequence_name.empty()) {

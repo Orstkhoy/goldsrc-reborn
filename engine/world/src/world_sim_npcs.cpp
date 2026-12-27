@@ -209,7 +209,7 @@ void WorldSimulation::step_npcs(const NpcFrame& f) {
             case NpcKind::Leech: step_leech(npc, f); continue;
             case NpcKind::Controller: step_controller(npc, f); continue;
             case NpcKind::Barnacle: continue;
-            case NpcKind::Tentacle: step_tentacle(npc, f); continue;
+            case NpcKind::Tentacle: step_tentacle(npc, f); animate_tentacle(npc, f.dt); continue;
             case NpcKind::BigMomma: step_big_momma(npc, f); continue;
             case NpcKind::Nihilanth: step_nihilanth(npc, f); continue;
             case NpcKind::Turret:

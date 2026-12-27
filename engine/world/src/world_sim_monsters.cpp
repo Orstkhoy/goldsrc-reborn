@@ -212,6 +212,7 @@ std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id) {
         npc.max_health = 75.0f; npc.move_speed = 0.0f;
         npc.attack_damage = 200.0f;
         npc.radius = 32.0f; npc.height = kTentacleHeight;
+        npc.enemy_last_seen = {npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + kTentacleHeight}; // Stands upright at first
         npc.reach = 336.0f;
         npc.sound_use = "tentacle/te_alert1.wav";
         npc.sound_attack = "tentacle/te_strike1.wav";

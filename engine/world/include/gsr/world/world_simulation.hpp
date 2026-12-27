@@ -1090,6 +1090,7 @@ private:
     void prepare_bosses();
     void step_noises(const NpcFrame& f);
     void step_tentacle(NpcEntity& npc, const NpcFrame& f);
+    static void animate_tentacle(NpcEntity& npc, f32 dt);
     void strike_with_tentacle(NpcEntity& npc, Vec3 at, f32 reach, f32 damage, const NpcFrame& f);
     void step_big_momma(NpcEntity& npc, const NpcFrame& f);
     void reach_boss_node(NpcEntity& npc);

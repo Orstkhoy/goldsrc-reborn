@@ -117,6 +117,27 @@ void test_tentacle_second_hazard() {
     expect(s.npc().height < 50.0f, "tentacle: a second hazard still beats it there");
 }
 
+// Its model shows it at the height where it strikes. Every other animation lies in the pit, where nobody sees it.
+void test_tentacle_shows_itself() {
+    Sim s({tentacle()});
+    s.run(0.1f);
+    expect(s.npc().active_sequence_name == "Lev3_Idle", "tentacle: it stands upright at first");
+    const auto after_noise = [&](f32 height, f32 seconds) {
+        s.sim.report_noise({180.0f, 0.0f, height}, 1000.0f);
+        s.run(seconds);
+        return s.npc().active_sequence_name;
+    };
+    expect(after_noise(36.0f, 0.3f) == "Floor_Strike", "tentacle: it strikes at the floor");
+    s.run(2.0f);
+    expect(s.npc().active_sequence_name == "Floor_Idle", "tentacle: and stays at that height");
+    expect(after_noise(300.0f, 0.3f) == "Lev1_Strike", "tentacle: it reaches the first level");
+    s.run(2.0f);
+    expect(after_noise(484.0f, 0.3f) == "Lev2_Strike", "tentacle: and the second one");
+    s.fire("t");
+    s.run(0.1f);
+    expect(s.npc().active_sequence_name == "Pit_Idle", "tentacle: beaten, it lies in its pit");
+}
+
 // The ladder of c1a4i switches the tentacles "on". That is a noise at the player's place, and only the rocket beats them.
 void test_tentacle_switched_on() {
     const auto relay = [](const std::string& name, const std::string& state) {
@@ -329,6 +350,7 @@ void run_campaign_boss_tests() {
     test_tentacle_hears();
     test_tentacle_defeat();
     test_tentacle_second_hazard();
+    test_tentacle_shows_itself();
     test_tentacle_switched_on();
     test_throwing_is_silent();
     test_tentacle_walls();

@@ -166,6 +166,21 @@ void WorldSimulation::step_tentacle(NpcEntity& npc, const NpcFrame& f) {
     play_npc_sound(npc, npc.sound_use, 0.9f);
 }
 
+// Its model has animations of its own for the floor and for three heights above it. All others show it deep in its pit.
+void WorldSimulation::animate_tentacle(NpcEntity& npc, f32 dt) {
+    std::string want = "Pit_Idle";
+    if (npc.active && npc.ai_phase != kRetreats) {
+        const f32 reaches = npc.enemy_last_seen.z - npc.origin_goldsrc.z; // The height of the last noise
+        want = reaches < 216.0f ? "Floor" : (reaches < 408.0f ? "Lev1" : (reaches < 600.0f ? "Lev2" : "Lev3"));
+        want += npc.ai_phase == kSwings ? "_Strike" : "_Idle";
+    }
+    const bool still_strikes = npc.active_sequence_name.ends_with("_Strike") && want.ends_with("_Idle") && npc.sequence_time < 1.0f;
+    npc.sequence_time += dt;
+    if (still_strikes || npc.active_sequence_name == want) return;
+    npc.active_sequence_name = std::move(want);
+    npc.sequence_time = 0.0f;
+}
+
 // ----------------------------------------------------------------------------------------------------------------
 // monster_bigmomma
 // ----------------------------------------------------------------------------------------------------------------
