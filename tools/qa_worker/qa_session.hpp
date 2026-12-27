@@ -53,7 +53,7 @@ private:
     [[nodiscard]] bool has_room(const world::BrushProbe& b, int axis, f32 sign) const;
     void track_brushes(const physics::MoveCommand& cmd, Vec3 from, int clip_before, f32 dt);
     void track_movers(f32 dt);
-    void track_ride(i32 platform, Vec3 from, Vec3 velocity_before, f32 dt);
+    void track_ride(const physics::MoveCommand& cmd, i32 platform, Vec3 from, Vec3 velocity_before, f32 dt);
 
     QaSessionConfig config_;
     std::unique_ptr<runtime::Engine> engine_;
