@@ -953,6 +953,7 @@ private:
     void emit_env_fx(const EnvFxEntity& fx);
     void step_env_beams(Vec3 p_min, Vec3 p_max, f32 dt, const physics::BspCollisionWorld* collision);
     void queue_changelevel(BrushEntity& ent);
+    void shut_door_behind_player(const ChangeLevelRequest& req);
     void emit_dirty_slice(const BrushEntity& ent);
     [[nodiscard]] f32 mover_rotation_deg(const BrushEntity& ent, f32 progress) const noexcept;
     [[nodiscard]] bool has_axis_rotation(const BrushEntity& ent) const noexcept;

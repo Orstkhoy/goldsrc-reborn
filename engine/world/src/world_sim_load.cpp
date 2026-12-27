@@ -1144,6 +1144,29 @@ void WorldSimulation::fire_auto_triggers(bool only_unfired) {
     }
 }
 
+// The airlocks of Blast Pit (c1a4b, c1a4i): a door shuts, changes the level, and `changetarget` opens it on the other side.
+// Who comes back finds the door as they left it, so shut. We load every map anew, and there it stands open (START_OPEN).
+// Without this, `changetarget` shuts it and the player is thrown out of the map at once.
+void WorldSimulation::shut_door_behind_player(const ChangeLevelRequest& req) {
+    const std::string name = to_lower(req.changetarget);
+    const std::string landmark = to_lower(req.landmark_name);
+    for (auto& door : entities_) {
+        if ((door.kind != BrushEntityKind::Door && door.kind != BrushEntityKind::DoorRotating) || door.killed ||
+            door.targetname != name || door.netname.empty() || door.state == MoverState::Closed) {
+            continue;
+        }
+        const bool leads_back = std::any_of(entities_.begin(), entities_.end(), [&](const BrushEntity& way) {
+            return way.kind == BrushEntityKind::TriggerChangeLevel && way.targetname == door.netname && way.landmark_name == landmark;
+        });
+        if (!leads_back) continue;
+        door.state = MoverState::Closed;
+        door.progress = 0.0f;
+        door.prev_progress = 0.0f;
+        door.start_open_waiting = false;
+        emit_dirty_slice(door);
+    }
+}
+
 bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, Vec3& out_player_origin_goldsrc) {
     for (const auto& [k, v] : req.global_states) {
         if (!k.empty()) {
@@ -1153,6 +1176,7 @@ bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, V
     changelevel_cooldown_ = 2.5f;
     auto finish_transition = [&]() {
         if (!req.changetarget.empty()) {
+            shut_door_behind_player(req);
             fire_target(req.changetarget);
         }
         fire_auto_triggers(/*only_unfired=*/true);
