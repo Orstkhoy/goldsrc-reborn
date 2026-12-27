@@ -13,7 +13,26 @@ namespace gsr::world {
 
 using namespace sim_detail;
 
-// Walks a character, up stairs and along walls, and keeps it on the floor.
+// Would the character get into the player's way at `origin`? The player is not in the list of solid boxes, and a player
+// who shares space with a solid character cannot move any more. Getting out again is always allowed.
+bool WorldSimulation::npc_runs_into_player(const NpcEntity& npc, Vec3 origin, const StepFrame& frame) {
+    const f32 r = npc_solid_radius(npc);
+    const f32 h = npc_solid_height(npc);
+    const auto touches = [&](Vec3 at) {
+        return at.x - r < frame.p_max.x && at.x + r > frame.p_min.x && at.y - r < frame.p_max.y && at.y + r > frame.p_min.y &&
+               at.z < frame.p_max.z && at.z + h > frame.p_min.z;
+    };
+    if (!touches(origin)) return false;
+    if (!touches(npc.origin_goldsrc)) return true;
+    const auto distance_sq = [&](Vec3 at) {
+        const f32 dx = at.x - frame.player_origin_goldsrc.x;
+        const f32 dy = at.y - frame.player_origin_goldsrc.y;
+        return dx * dx + dy * dy;
+    };
+    return distance_sq(origin) < distance_sq(npc.origin_goldsrc);
+}
+
+// Walks a character, up stairs and along walls, and keeps it on the floor. It stops in front of the player.
 void WorldSimulation::move_npc_clamped(NpcEntity& npc, f32 step_x, f32 step_y, const StepFrame& frame) const {
     if (frame.collision == nullptr || !frame.collision->valid()) {
         npc.origin_goldsrc.x += step_x;
@@ -22,22 +41,27 @@ void WorldSimulation::move_npc_clamped(NpcEntity& npc, f32 step_x, f32 step_y, c
     }
     const u32 hull = (npc.height <= 40.0f) ? 3u : 1u;
     const f32 half_h = (hull == 3u) ? 18.0f : 36.0f;
-    Vec3 pos_c{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + half_h};
+    // The character is in the list of solid boxes itself, so without this it would stand in its own way.
+    const auto trace = [&](Vec3 from, Vec3 to) {
+        return frame.collision->trace_hull_ignoring(from, to, hull, npc_solid_id(npc));
+    };
+    const Vec3 start_c{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + half_h};
+    Vec3 pos_c = start_c;
     if (step_x * step_x + step_y * step_y > 1e-6f) {
         const Vec3 target_c{pos_c.x + step_x, pos_c.y + step_y, pos_c.z};
-        const auto wall_tr = frame.collision->trace_hull(pos_c, target_c, hull);
+        const auto wall_tr = trace(pos_c, target_c);
         if (!wall_tr.all_solid && !wall_tr.start_solid) {
             bool stepped_up = false;
             if (wall_tr.fraction < 0.99f) {
                 // Attempt 18u stair step-up before falling back to wall slide
                 const Vec3 up_dest{pos_c.x, pos_c.y, pos_c.z + 18.0f};
-                const auto up_tr = frame.collision->trace_hull(pos_c, up_dest, hull);
+                const auto up_tr = trace(pos_c, up_dest);
                 if (!up_tr.all_solid && !up_tr.start_solid && up_tr.end_pos.z > pos_c.z + 0.5f) {
                     const Vec3 step_dest{up_tr.end_pos.x + step_x, up_tr.end_pos.y + step_y, up_tr.end_pos.z};
-                    const auto step_tr = frame.collision->trace_hull(up_tr.end_pos, step_dest, hull);
+                    const auto step_tr = trace(up_tr.end_pos, step_dest);
                     if (!step_tr.all_solid && !step_tr.start_solid && step_tr.fraction > wall_tr.fraction + 0.05f) {
                         const Vec3 down_dest{step_tr.end_pos.x, step_tr.end_pos.y, step_tr.end_pos.z - 20.0f};
-                        const auto down_tr = frame.collision->trace_hull(step_tr.end_pos, down_dest, hull);
+                        const auto down_tr = trace(step_tr.end_pos, down_dest);
                         if (!down_tr.all_solid && !down_tr.start_solid && down_tr.fraction < 1.0f && down_tr.plane_normal.z >= 0.7f) {
                             pos_c = down_tr.end_pos;
                             stepped_up = true;
@@ -57,7 +81,7 @@ void WorldSimulation::move_npc_clamped(NpcEntity& npc, f32 step_x, f32 step_y, c
                         ry -= wall_tr.plane_normal.y * dn;
                     }
                     if (rx * rx + ry * ry > 1e-4f) {
-                        const auto slide_tr = frame.collision->trace_hull(pos_c, {pos_c.x + rx, pos_c.y + ry, pos_c.z}, hull);
+                        const auto slide_tr = trace(pos_c, {pos_c.x + rx, pos_c.y + ry, pos_c.z});
                         if (!slide_tr.all_solid && !slide_tr.start_solid) {
                             pos_c = slide_tr.end_pos;
                         }
@@ -68,11 +92,18 @@ void WorldSimulation::move_npc_clamped(NpcEntity& npc, f32 step_x, f32 step_y, c
     }
     // Floor gravity clamp so ground NPCs do not float off ledges
     const f32 drop = std::max(18.0f, 320.0f * frame.dt);
-    const auto floor_tr = frame.collision->trace_hull(pos_c, {pos_c.x, pos_c.y, pos_c.z - drop}, hull);
+    const auto down = [&](Vec3 from) { return trace(from, {from.x, from.y, from.z - drop}); };
+    auto floor_tr = down(pos_c);
+    const bool leaves_floor = floor_tr.fraction >= 1.0f && down(start_c).fraction < 1.0f; // `SV_movestep` stays on the edge
+    if (leaves_floor || npc_runs_into_player(npc, {pos_c.x, pos_c.y, floor_tr.end_pos.z - half_h}, frame)) {
+        pos_c = start_c;
+        floor_tr = down(pos_c);
+    }
     if (!floor_tr.all_solid && !floor_tr.start_solid) {
         pos_c = floor_tr.end_pos;
     }
-    npc.origin_goldsrc = {pos_c.x, pos_c.y, pos_c.z - half_h};
+    const Vec3 origin{pos_c.x, pos_c.y, pos_c.z - half_h};
+    if (!npc_runs_into_player(npc, origin, frame)) npc.origin_goldsrc = origin;
 }
 
 // Walks to the place a scripted sequence asks for, then plays the sequence.
@@ -110,9 +141,9 @@ void WorldSimulation::step_npc_script_move(NpcEntity& npc, const StepFrame& fram
                              (npc.origin_goldsrc.y - before_pos.y) * (npc.origin_goldsrc.y - before_pos.y);
         if (moved_sq < 0.25f * frame.dt * frame.dt * 60.0f) {
             npc.script_stuck_timer += frame.dt;
-            if (npc.script_stuck_timer >= 1.5f) {
-                npc.origin_goldsrc.x = npc.script_move_target.x;
-                npc.origin_goldsrc.y = npc.script_move_target.y;
+            const Vec3 goal{npc.script_move_target.x, npc.script_move_target.y, npc.origin_goldsrc.z};
+            if (npc.script_stuck_timer >= 1.5f && !npc_runs_into_player(npc, goal, frame)) {
+                npc.origin_goldsrc = goal;
                 npc.script_stuck_timer = 0.0f;
             }
         } else {
@@ -162,7 +193,7 @@ void WorldSimulation::step_npcs(const StepFrame& frame) {
             bool has_los = true;
             if (dist3d <= npc.attack_range && has_col) {
                 const Vec3 npc_eye{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + npc.height * 0.75f};
-                const auto los_tr = frame.collision->trace_hull(npc_eye, frame.player_origin_goldsrc, 0u);
+                const auto los_tr = frame.collision->trace_hull_ignoring(npc_eye, frame.player_origin_goldsrc, 0u, npc_solid_id(npc));
                 has_los = (!los_tr.all_solid && !los_tr.start_solid && los_tr.fraction >= 0.999f);
             }
             if (dist3d <= npc.attack_range && has_los) {

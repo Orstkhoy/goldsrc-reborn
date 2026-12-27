@@ -233,6 +233,8 @@ void test_ladders() {
 
 } // namespace
 
+physics::BspCollisionWorld flat_ground_world() { return ground(); }
+
 void run_original_movement_tests() {
     test_crouch_walking();
     test_edges_and_ramps();

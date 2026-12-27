@@ -144,12 +144,12 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
     // Solid GoldSrc hulls for alive/visible NPCs so players cannot walk through scientists/Barney
     for (const auto& npc : npcs_) {
         if (!npc.alive || !npc.visible) continue;
-        const f32 r = std::max(12.0f, npc.radius);
-        const f32 h = std::max(24.0f, npc.height);
+        const f32 r = npc_solid_radius(npc);
+        const f32 h = npc_solid_height(npc);
         out.push_back(physics::DynamicSolidBox{
             {npc.origin_goldsrc.x - r, npc.origin_goldsrc.y - r, npc.origin_goldsrc.z},
             {npc.origin_goldsrc.x + r, npc.origin_goldsrc.y + r, npc.origin_goldsrc.z + h},
-            -10000 - npc.id,
+            npc_solid_id(npc),
             0u,
             {0.0f, 0.0f, 0.0f},
             {0.0f, 0.0f, 0.0f},
