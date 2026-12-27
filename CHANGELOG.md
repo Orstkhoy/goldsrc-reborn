@@ -5,6 +5,15 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 
 ---
 
+## v0.11.4.5: Lifts, Airlocks & Crates Hotfix
+- **Lifts Go Where They Should (`#173`):** Lifts that go up sank into the ground or hardly moved. On `c1a0b` the lift caught the player for good, and on `c4a1e` (Xen) nobody could reach the top. Now they ride to the right place, turning lifts face the right door, and a call does not disturb a lift that is on its way.
+- **A Lift That Meets You Turns Back (`#173`):** It scratches you a little and goes back instead of moving through you.
+- **Blast Pit Both Ways (`#174`):** Who came back through one of the three airlocks was thrown into the other map again at once. Now you stay where you arrive.
+- **One Crate at a Time (`#175`):** The use key took hold of every crate nearby, and they jammed each other. Now it pulls the one you look at.
+- **Leaning on the Tram Wall (`#176`):** A player who stood still at the front wall of the moving tram slid sideways along it.
+- **For Developers (`#175`):** The crate check of `gsr_qa_worker` raises no alarm any more for round barrels, door handles, and crates that break while they are pushed.
+- **Known Gaps:** The airlocks and the tram were checked on the real maps without a window, the lifts and crates also in the game itself. The gaps of `v0.11.4.4` remain: monsters notice the player through walls, and spawners, barnacles, tentacles, tripmine walls, the bosses, helicopters and companions who follow into the next map are missing. A full playthrough of the campaign is not possible yet.
+
 ## v0.11.4.4: Campaign Repairs & Scenery Hotfix (fixes #46, #48, #49, #65)
 - **Nobody Gets Stuck in the Floor (`#166`):** 37 of the 71 teleports of the campaign put the player into the floor, among them those of the Lambda Core and Xen. Now they put the feet on it. A place where something is in the way is moved a little, also at the start of a map.
 - **Tilting Floors, Pipes and Hatches (`#167`):** Things that tip over keep their real shape. Before, they blocked a big box around themselves, and the falling pipe on `c1a4j` held the player forever. A player on a train or lift is no longer pulled through walls.

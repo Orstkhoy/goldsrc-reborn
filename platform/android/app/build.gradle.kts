@@ -12,8 +12,8 @@ android {
         applicationId = "com.goldsrcreborn.app"
         minSdk = 26 // Vulkan 1.1+ baseline
         targetSdk = 35
-        versionCode = 65
-        versionName = "0.11.4.4"
+        versionCode = 66
+        versionName = "0.11.4.5"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
