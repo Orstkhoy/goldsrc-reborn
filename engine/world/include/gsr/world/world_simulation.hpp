@@ -169,6 +169,14 @@ struct WorldFxEvent {
     i32 spawnflags = 0;
 };
 
+enum class StoryEventKind : u8 { Title, Music, Autosave, EndSection };
+
+struct StoryEvent {
+    StoryEventKind kind = StoryEventKind::Title;
+    std::string title; // Its name in `titles.txt`
+    i32 track = 0;     // A CD track. 0 or less stops the music
+};
+
 struct PlayerPushEvent {
     Vec3 velocity_goldsrc{};
     bool additive = true;
@@ -448,6 +456,7 @@ public:
     [[nodiscard]] std::vector<WorldSoundEvent> take_sound_events();
     [[nodiscard]] std::vector<SentenceEvent> take_sentence_events();
     [[nodiscard]] std::vector<TeleportEvent> take_teleport_events();
+    [[nodiscard]] std::vector<StoryEvent> take_story_events();
     [[nodiscard]] std::vector<PickupEvent> take_pickup_events();
     [[nodiscard]] std::vector<DamageEvent> take_damage_events();
     [[nodiscard]] std::vector<PlayerPushEvent> take_push_events();
@@ -566,6 +575,17 @@ private:
         bool has_angle = false;
     };
 
+    struct StoryEntity {
+        StoryEvent event;
+        std::string targetname;
+        std::string sound;
+        Vec3 origin_goldsrc{};
+        f32 radius = 0.0f; // More than 0 = it also starts when the player is this close
+        f32 volume = 1.0f;
+        bool once = true;
+        bool done = false;
+    };
+
     struct TriggerRelay {
         std::string targetname;
         std::string target;
@@ -670,6 +690,7 @@ private:
         f32 beam_damage_cooldown = 0.0f;
         bool active = false;
         bool killed = false;
+        bool fires_once = false;
     };
 
     struct GamePlayerEquip {
@@ -797,6 +818,7 @@ private:
         bool fired_once = false;
         bool dirty = false;
         bool active = true;
+        i32 story_index = -1; // What a touch of this trigger tells the player
         bool suppressed_until_exit = false;
         bool killed = false;
         bool momentary_reversing = false;
@@ -893,6 +915,12 @@ private:
         f32 npc_score = 1e9f;
     };
 
+    bool load_story_entity(const formats::BspEntityData& ent);
+    void load_gib_shooter(const formats::BspEntityData& ent);
+    void tell_story(StoryEntity& se);
+    void fire_story_entities(const std::string& name);
+    void kill_story_entities(const std::string& name);
+    void step_story_entities(Vec3 player_origin_goldsrc);
     void step_delayed_fires(f32 dt);
     void step_env_sound_zones(Vec3 player_eye_yup, const physics::BspCollisionWorld* collision);
     void build_step_boxes(StepFrame& frame) const;
@@ -1056,6 +1084,8 @@ private:
     std::vector<WorldSoundEvent> sound_events_;
     std::vector<SentenceEvent> sentence_events_;
     std::vector<TeleportEvent> teleport_events_;
+    std::vector<StoryEntity> story_entities_;
+    std::vector<StoryEvent> story_events_;
     std::vector<PickupEvent> pickup_events_;
     std::vector<DamageEvent> damage_events_;
     std::vector<PlayerPushEvent> push_events_;

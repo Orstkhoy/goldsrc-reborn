@@ -81,6 +81,18 @@ struct HudKillFeedEntry {
     f32 alpha = 1.0f;             // 0..1 smooth fade-out near expiry
 };
 
+// A text in the middle of the screen, such as the name of a chapter. `x` and `y` are shares of the screen, below 0 = centered.
+struct HudTitle {
+    std::string text;
+    f32 x = -1.0f;
+    f32 y = -1.0f;
+    f32 r = 1.0f;
+    f32 g = 1.0f;
+    f32 b = 1.0f;
+    f32 alpha = 1.0f;
+    std::size_t letters = static_cast<std::size_t>(-1); // Only so many are visible yet
+};
+
 struct HudPickupNotice {
     std::string sprite_name; // e.g. "weapon_9mmar_weapon", "weapon_9mmar_ammo", "cross", "suit_full"
     int count = -1;          // >= 0 draws ammo count alongside sprite
@@ -207,6 +219,8 @@ struct HudStatusState {
     int flashlight_battery = 100; // 0..100
     f32 hud_scale_override = 0.0f;
     std::vector<HudPickupNotice> pickup_history;
+
+    std::vector<HudTitle> titles;
 
     std::string cs_round_banner;
     int cs_round_time_s = 115;

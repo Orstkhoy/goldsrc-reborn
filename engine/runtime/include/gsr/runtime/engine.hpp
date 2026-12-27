@@ -56,7 +56,14 @@ struct EngineConfig {
     rhi::BackendType graphics_backend = rhi::BackendType::Auto;
     bool enable_gpu_validation = true;
     bool enable_audio = true;
+    bool unattended = false; // For bots and tools: no automatic saves, and the training does not end in the menu
     rhi::NativeSurfaceDesc surface{};
+};
+
+// A text of `titles.txt` on the screen, such as the name of a chapter.
+struct ScreenTitle {
+    formats::TitleMessageDef def;
+    f32 age = 0.0f;
 };
 
 struct InstalledModInfo {
@@ -319,6 +326,8 @@ public:
     [[nodiscard]] bool has_save_slot(std::string_view slot = "quicksave") const;
     [[nodiscard]] std::string serialize_save_state() const;
     [[nodiscard]] Result<bool> deserialize_save_state(std::string_view data);
+    void show_title(std::string_view name);
+    [[nodiscard]] const std::vector<ScreenTitle>& screen_titles() const noexcept { return screen_titles_; }
     bool take_restored_view_angles(f32& out_yaw_rad, f32& out_pitch_rad) noexcept;
 
     // Multiplayer (LAN, Self-Hosted Listen/Dedicated Server & Non-VAC Community Servers)
@@ -610,6 +619,8 @@ private:
 
     bool initialized_ = false;
     bool has_world_ = false;
+    bool unattended_ = false;
+    bool plays_music_ = true;
     u64 frame_index_ = 0;
     std::filesystem::path base_path_ = ".";
     std::string game_dir_ = "valve";
@@ -751,6 +762,9 @@ private:
     std::vector<std::filesystem::path> extra_hd_packs_;
     void load_surface_materials();
     void play_material_footstep(char mat_char, f32 volume, f32 pitch);
+    // Returns true when it has left the map.
+    bool step_story(f32 dt);
+    [[nodiscard]] std::vector<ui::HudTitle> hud_titles() const;
     void step_player_hazards_and_footsteps(const physics::MoveEvents& ev, bool is_cs_mode, f32 dt);
     void execute_player_weapon_and_turret_fire(
         const physics::MoveCommand& cmd,
@@ -1049,6 +1063,9 @@ private:
     f32 shake_amplitude_ = 0.0f;
 
     bool sentences_loaded_ = false;
+    bool titles_loaded_ = false;
+    formats::TitleMessageTable titles_;
+    std::vector<ScreenTitle> screen_titles_;
     std::unordered_map<std::string, std::vector<SentenceToken>> sentences_map_;
     std::deque<QueuedVoiceClip> sentence_queue_;
     f32 sentence_wait_timer_ = 0.0f;

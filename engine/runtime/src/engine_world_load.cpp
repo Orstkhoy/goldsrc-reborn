@@ -928,6 +928,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     }
     upload_active_viewmodel();
 
+    screen_titles_.clear();
     // Clear transient impact FX (sparks & decals) for new map
     sparks_.clear();
     bullet_decals_.clear();

@@ -412,6 +412,7 @@ void WorldSimulation::touch_brush(BrushEntity& ent, Vec3 emin, Vec3 emax, const 
                 ent.cooldown = ent.wait_seconds;
             }
             fire_entity_targets(ent, 2);
+            if (ent.story_index >= 0) tell_story(story_entities_[static_cast<std::size_t>(ent.story_index)]);
         }
     } else if (ent.kind == BrushEntityKind::TriggerTeleport) {
         if (ent.cooldown <= 0.0f && !ent.target.empty() && is_master_triggered(ent.master)) {
