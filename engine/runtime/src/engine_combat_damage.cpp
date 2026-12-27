@@ -53,6 +53,7 @@ namespace {
 } // namespace
 
 void Engine::detonate_explosion(Vec3 pos_goldsrc, Vec3 normal_goldsrc, f32 damage, f32 radius) {
+    world_sim_.report_noise(pos_goldsrc, 1400.0f);
     spawn_explosion_fx(pos_goldsrc, std::max(96.0f, radius * 0.65f), false);
     if (collision_.valid()) {
         Vec3 scorch_pos = pos_goldsrc;

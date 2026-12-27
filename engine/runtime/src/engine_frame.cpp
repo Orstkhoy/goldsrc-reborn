@@ -67,6 +67,10 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         }
     }
 
+    if (const auto view = world_sim_.camera_view(); view && view->freezes_player) {
+        cmd.forward = cmd.right = cmd.up = 0.0f;
+        cmd.jump = cmd.use = cmd.fire = cmd.alt_fire = cmd.reload = false;
+    }
     last_player_command_ = cmd;
     last_view_yaw_ = cmd.yaw;
     last_view_pitch_ = cmd.pitch;
@@ -101,6 +105,12 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     // Decay screen tint flash (damage red / heal green / pickup amber) and hitmarker
     if (flash_rgba_[3] > 0.0f) {
         flash_rgba_[3] = std::max(0.0f, flash_rgba_[3] - dt * 1.45f);
+    }
+    if (const auto fade = world_sim_.failure_fade()) {
+        flash_rgba_[0] = static_cast<f32>(fade->color_r) / 255.0f;
+        flash_rgba_[1] = static_cast<f32>(fade->color_g) / 255.0f;
+        flash_rgba_[2] = static_cast<f32>(fade->color_b) / 255.0f;
+        flash_rgba_[3] = static_cast<f32>(fade->color_a) / 255.0f;
     }
     if (hitmarker_timer_ > 0.0f) {
         hitmarker_timer_ = std::max(0.0f, hitmarker_timer_ - dt);
@@ -362,6 +372,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         {
             const f32 cp_dead = std::cos(cmd.pitch);
             const Vec3 dead_look{cp_dead * std::sin(cmd.yaw), std::sin(cmd.pitch), -cp_dead * std::cos(cmd.yaw)};
+            world_sim_.set_player_health(0.0f);
             world_sim_.step(player_.origin_goldsrc(), player_.eye_position_yup(), dead_look, false, dt, &collision_, false);
             step_world_sound_fx_and_sentences(dt);
         }
@@ -408,6 +419,10 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             }
         } else if ((cmd.jump || cmd.fire) && !cs_spectating_ && !(is_cs_mode && !cs_match_.bots().empty())) {
             respawn_player();
+        }
+        if (world_sim_.take_reload_request()) {
+            reload_after_failure();
+            return;
         }
         if (step_compat_bridges_and_changelevel(cmd, dt)) {
             return;
@@ -473,6 +488,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     // Feed live player vehicle/turret input & step world movers/vehicles/turrets BEFORE player_.step
     const Vec3 origin_before_movers = player_.origin_goldsrc();
     world_sim_.set_vehicle_control_input({cmd.forward, cmd.right, cmd.fire, cmd.jump});
+    world_sim_.set_player_health(player_dead_ ? 0.0f : health_f_);
     world_sim_.step(player_.origin_goldsrc(), player_.eye_position_yup(), look_dir_yup, cmd.use, dt, &collision_, player_.is_crouching());
     if (ground_entity_id <= 0 && world_sim_.is_controlling_vehicle()) {
         ground_entity_id = world_sim_.controlled_vehicle_id();
@@ -480,7 +496,8 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
 
     mp.frozen = (is_cs_mode && (cs_round_.is_freeze_time() || cs_match_.planting_active() || cs_match_.defusing_active())) ||
                 world_sim_.is_controlling_vehicle() ||
-                world_sim_.is_controlling_turret();
+                world_sim_.is_controlling_turret() ||
+                world_sim_.player_is_held();
     mp.auto_bhop        = console_.get_bool("sv_autobunnyhopping", false);
     mp.weapon_max_speed = mod_arsenal_.is_active() ? mod_arsenal_.active_max_speed() : 250.0f;
     player_.set_params(mp);
@@ -517,6 +534,15 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     player_.set_friction_scale(world_sim_.player_friction_scale());
     for (const auto& push : world_sim_.take_push_events()) {
         if (player_.is_noclip()) continue;
+        if (push.hold) {
+            const Vec3 at = player_.origin_goldsrc();
+            const Vec3 to = math::add(at, {push.velocity_goldsrc.x * dt, push.velocity_goldsrc.y * dt, push.velocity_goldsrc.z * dt});
+            const auto tr = collision_.trace_hull(at, to, player_.is_crouching() ? 3u : 1u);
+            const Vec3 moved = (tr.start_solid || tr.all_solid) ? Vec3{} : math::sub(tr.end_pos, at);
+            const Vec3 eye = player_.eye_position_yup();
+            player_.teleport_to_yup({eye.x + moved.x, eye.y + moved.z, eye.z - moved.y}); // Also stops the fall
+            continue;
+        }
         if (push.additive) {
             player_.apply_trigger_push_goldsrc(push.velocity_goldsrc, dt, push.once_impulse);
         } else {
@@ -937,6 +963,11 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
             // Defer to platform loader (e.g. Android SAF assetUriIndex) while keeping pending_transition_ armed!
             external_changelevel_request_ = formats::to_lower_ascii(cl_req.map_name);
         }
+    }
+
+    if (world_sim_.take_reload_request()) {
+        reload_after_failure();
+        return;
     }
 
     if (step_compat_bridges_and_changelevel(cmd, dt)) {

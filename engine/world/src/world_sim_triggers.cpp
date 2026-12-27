@@ -45,6 +45,8 @@ bool WorldSimulation::is_master_triggered(std::string_view master) const noexcep
 
 void WorldSimulation::queue_changelevel(BrushEntity& ent) {
     if (ent.fired_once || ent.target.empty()) return;
+    const Vec3 at = last_player_origin_goldsrc_;
+    if (!in_transition_volume(ent.landmark_name, {at.x - 16.0f, at.y - 16.0f, at.z - 36.0f}, {at.x + 16.0f, at.y + 16.0f, at.z + 36.0f})) return;
     ent.fired_once = true;
     ChangeLevelRequest req{};
     req.map_name = ent.target;
@@ -55,6 +57,7 @@ void WorldSimulation::queue_changelevel(BrushEntity& ent) {
     if (lm_it != landmarks_.end()) {
         req.has_landmark = true;
         const Vec3 lm = lm_it->second;
+        collect_travellers(req, lm);
         req.player_offset_goldsrc = {
             last_player_origin_goldsrc_.x - lm.x,
             last_player_origin_goldsrc_.y - lm.y,
@@ -152,12 +155,7 @@ void WorldSimulation::kill_target(std::string_view name) {
             ss.fired = true;
         }
     }
-    for (auto& sq : scripted_sequences_) {
-        if (sq.targetname == t_low) {
-            sq.killed = true;
-            sq.fired = true;
-        }
-    }
+    kill_script_entities(t_low);
     for (auto& mm : multi_managers_) {
         if (mm.targetname == t_low) {
             mm.killed = true;
@@ -197,7 +195,7 @@ void WorldSimulation::kill_target(std::string_view name) {
             npc.alive = false;
             npc.visible = false;
             npc.state = NpcState::Dead;
-            npc.has_script_move_target = false;
+            release_npc_script(npc);
         }
     }
     for (auto& ts : toggle_sprites_) {
@@ -323,58 +321,6 @@ void WorldSimulation::break_entity(BrushEntity& ent) {
         } else {
             pending_fires_.push_back({tgt, ent_delay, 1, ckey, ktgt});
         }
-    }
-}
-
-void WorldSimulation::trigger_scripted_sequence(ScriptedSequence& sq) {
-    if (sq.killed) return;
-    sq.fired = true;
-    NpcEntity* match = nullptr;
-    for (auto& npc : npcs_) {
-        if (npc.targetname == sq.entity_name) {
-            match = &npc;
-            break;
-        }
-    }
-    if (!match) {
-        for (auto& npc : npcs_) {
-            if (to_lower(npc.classname) == sq.entity_name) {
-                match = &npc;
-                break;
-            }
-        }
-    }
-    if (match) {
-        if ((sq.move_to == 1 || sq.move_to == 2) && sq.has_origin) {
-            match->has_script_move_target = true;
-            match->script_move_target = sq.origin_goldsrc;
-            match->script_move_speed = (sq.move_to == 2)
-                ? std::max(match->move_speed * 1.6f, 150.0f)
-                : std::max(match->move_speed, 80.0f);
-            match->pending_play_sequence = !sq.play_sequence.empty() ? sq.play_sequence : sq.idle_sequence;
-            match->has_script_target_yaw = sq.has_angles;
-            match->script_target_yaw = sq.yaw_radians;
-            match->script_finish_target = sq.target;
-            match->visible = true;
-        } else {
-            if (sq.move_to == 4 || sq.move_to != 0) {
-                if (sq.has_origin) {
-                    match->origin_goldsrc = sq.origin_goldsrc;
-                }
-                if (sq.has_angles) {
-                    match->yaw_radians = sq.yaw_radians;
-                }
-            }
-            match->has_script_move_target = false;
-            match->active_sequence_name = !sq.play_sequence.empty() ? sq.play_sequence : sq.idle_sequence;
-            match->playing_script = !sq.play_sequence.empty();
-            match->sequence_time = 0.0f;
-            match->script_finish_target = sq.target;
-            match->visible = true;
-        }
-    }
-    if (!sq.killtarget.empty()) {
-        kill_target(sq.killtarget);
     }
 }
 
@@ -929,7 +875,7 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
     for (const auto& er : env_renders_) {
         if (!er.killed && er.targetname == t_low) {
             for (auto& npc : npcs_) {
-                if (npc.targetname == er.target) {
+                if (!npc.dormant && npc.targetname == er.target) {
                     if ((er.spawnflags & 1) == 0) npc.renderfx = er.renderfx;
                     if ((er.spawnflags & 2) == 0) npc.renderamt = er.renderamt;
                     if ((er.spawnflags & 4) == 0) npc.rendermode = er.rendermode;
@@ -1058,7 +1004,7 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
             Vec3 pos_y = physics::BspCollisionWorld::goldsrc_to_yup(ss.origin_goldsrc);
             if (!ss.entity_name.empty()) {
                 for (const auto& npc : npcs_) {
-                    if (npc.targetname == ss.entity_name || to_lower(npc.classname) == ss.entity_name) {
+                    if (!npc.dormant && (npc.targetname == ss.entity_name || to_lower(npc.classname) == ss.entity_name)) {
                         pos_y = physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc);
                         break;
                     }
@@ -1073,11 +1019,7 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
             }
         }
     }
-    for (auto& sq : scripted_sequences_) {
-        if (!sq.killed && sq.targetname == t_low) {
-            trigger_scripted_sequence(sq);
-        }
-    }
+    fire_script_entities(t_low, depth, trigger_state);
     for (std::size_t mm_idx = 0; mm_idx < multi_managers_.size(); ++mm_idx) {
         auto& mm = multi_managers_[mm_idx];
         if (!mm.killed && mm.targetname == t_low) {

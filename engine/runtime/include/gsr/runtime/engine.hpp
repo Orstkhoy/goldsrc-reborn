@@ -324,6 +324,8 @@ public:
     [[nodiscard]] Result<bool> save_game(std::string_view slot = "quicksave");
     [[nodiscard]] Result<bool> load_game(std::string_view slot = "quicksave");
     [[nodiscard]] bool has_save_slot(std::string_view slot = "quicksave") const;
+    // The newest saved game or, when there is none that works, the map from its beginning
+    void reload_after_failure();
     [[nodiscard]] std::string serialize_save_state() const;
     [[nodiscard]] Result<bool> deserialize_save_state(std::string_view data);
     void show_title(std::string_view name);
@@ -478,12 +480,15 @@ public:
 
 private:
     struct AnimatedStudioInstance {
-        formats::Mdl10Model model;
+        // Never null. All instances of a model share it, because a monstermaker alone can have twelve
+        std::shared_ptr<const formats::Mdl10Model> model = std::make_shared<const formats::Mdl10Model>();
         Vec3 origin_yup{};
         f32 yaw_radians = 0.0f;
         u32 vertex_offset = 0;
         i32 npc_id = -1;
+        bool hidden = false; // Its vertices are already collapsed on the GPU
         std::vector<formats::BspRenderVertex> fallback_local_verts;
+        f32 fallback_height = 1.0f;
         std::vector<u32> indices;
         std::vector<rhi::WorldBatchData> batches;
     };
@@ -954,6 +959,7 @@ private:
     std::string pending_save_state_;
     std::string pending_save_map_;
     physics::MoveCommand last_player_command_{};
+    std::vector<formats::BspEntityData> companions_; // NPCs in this map that came along from another one
     f32 last_view_yaw_ = 0.0f;
     f32 last_view_pitch_ = 0.0f;
     bool has_restored_view_angles_ = false;

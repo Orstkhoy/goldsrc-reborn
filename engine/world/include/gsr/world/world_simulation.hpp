@@ -11,6 +11,7 @@
 
 #include <array>
 #include <functional>
+#include <iosfwd>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -182,6 +183,7 @@ struct PlayerPushEvent {
     Vec3 velocity_goldsrc{};
     bool additive = true;
     bool once_impulse = false;
+    bool hold = false; // Something carries the player with this velocity, and nothing else moves the player
 };
 
 enum class MoverState {
@@ -201,6 +203,19 @@ enum class NpcState {
     Chase,
     Attack,
     Dead
+};
+
+// How an NPC moves and fights
+enum class NpcKind : u8 {
+    Walker,
+    Turret,
+    Tripmine,
+    Barnacle,
+    Leech,
+    Controller,
+    Tentacle,
+    BigMomma,
+    Nihilanth
 };
 
 struct NpcEntity {
@@ -247,12 +262,43 @@ struct NpcEntity {
     f32 script_target_yaw = 0.0f;
     bool has_script_target_yaw = false;
     f32 script_stuck_timer = 0.0f;
+    i32 script_index = -1;         // The scripted_sequence that this NPC plays now
+    i32 maker_index = -1;          // The monstermaker that this NPC belongs to
+    bool dormant = false;          // Waits, unseen, until its monstermaker needs it
+    bool hits_monsterclip = false; // func_monsterclip stops this NPC
+    NpcKind kind = NpcKind::Walker;
+    bool airborne = false;         // Hangs, flies or swims, so it never falls to the floor
+    f32 model_offset_z = 0.0f;     // From `origin_goldsrc`, the bottom of the NPC, up to the origin of its model
+    i32 ai_flags = 0;              // Spawnflags that still hold the NPC back (kNpcWait*, kNpcPrisoner)
+    bool active = true;            // A turret that is switched on, a tripmine that is armed
+    bool held = false;             // A barnacle has it
+    i32 enemy_id = -1;             // kNpcEnemyPlayer, or the id of an NPC
+    bool sees_enemy = false;
+    f32 enemy_memory = 0.0f;       // Seconds until it gives up an enemy that it does not see any more
+    Vec3 enemy_last_seen{};
+    f32 look_timer = 0.0f;
+    f32 ai_timer = 0.0f;
+    i32 ai_phase = 0;
+    i32 prey_id = -1;              // What a barnacle holds, like `enemy_id`
+    f32 reach = 0.0f;              // Length of a tripmine's laser or of a barnacle's tongue
+    Vec3 aim_goldsrc{1.0f, 0.0f, 0.0f};
+    std::unordered_map<std::string, std::string> spawn_keys; // What the map says about it
+    std::string trigger_target;    // Fires once when `trigger_condition` comes true
+    i32 trigger_condition = 0;     // 1 = sees the player, 2 = is hurt, 3 = has lost half its health, 4 = dies
     std::string sound_use;
     std::string sound_follow;
     std::string sound_attack;
     std::string sound_pain;
     std::string sound_die;
 };
+
+inline constexpr i32 kNpcEnemyPlayer = 0; // NPC ids start at 10000
+
+// Spawnflags of monsters
+inline constexpr i32 kNpcWaitTillSeen = 1;       // Ignores the player until the player looks at it
+inline constexpr i32 kNpcPrisoner = 16;          // Fights nobody, and no monster fights it. The player can hurt it
+inline constexpr i32 kNpcWaitUntilProvoked = 64; // Ignores the player until somebody hurts it. Not for turrets
+inline constexpr i32 kNpcWaitForScript = 128;    // Ignores everybody until its sequence is over or somebody hurts it
 
 struct AmbientEmitter {
     std::string sound_path;
@@ -292,6 +338,22 @@ struct TeleportEvent {
 };
 
 struct ChangeLevelRequest {
+    struct Companion { // An NPC that follows the player
+        std::string classname;
+        std::unordered_map<std::string, std::string> spawn_keys;
+        Vec3 offset_goldsrc{}; // From the landmark, like the offset of the player
+        f32 yaw_radians = 0.0f;
+        f32 health = 0.0f;
+    };
+    struct Crate {
+        std::string targetname;
+        Vec3 size{};
+        Vec3 home_offset_goldsrc{}; // Its lowest corner when nobody has pushed it yet, from the landmark
+        Vec3 offset_goldsrc{};      // Its lowest corner now
+        f32 health = 0.0f;
+    };
+    std::vector<Companion> companions;
+    std::vector<Crate> crates;
     std::string map_name;
     std::string landmark_name;
     bool has_landmark = false;
@@ -304,6 +366,12 @@ struct ChangeLevelRequest {
     std::string changetarget;
     std::unordered_map<std::string, int> global_states;
 };
+
+// Companions of the player on their way into another map, and in its saved games (world_sim_transitions.cpp)
+[[nodiscard]] std::vector<formats::BspEntityData> arriving_companions(const ChangeLevelRequest& req, const formats::BspWorldMesh& mesh);
+void add_companions(formats::BspWorldMesh& mesh, const std::vector<formats::BspEntityData>& companions);
+void write_companions(std::ostream& out, const std::vector<formats::BspEntityData>& companions);
+[[nodiscard]] std::vector<formats::BspEntityData> read_companions(std::string_view saved);
 
 struct ReplicatedBrushState {
     u16 entity_index = 0;
@@ -495,6 +563,22 @@ public:
         }
     }
     [[nodiscard]] bool player_has_suit() const noexcept { return player_has_suit_; }
+    // Monsters leave a dead player alone, and scientists look at the health. Call before `step`.
+    void set_player_health(f32 health) noexcept { player_health_ = health; }
+    [[nodiscard]] bool player_is_held() const noexcept; // By a barnacle
+    // What a trigger_camera shows instead of the player's view. In GoldSrc coordinates
+    struct CameraView {
+        Vec3 origin_goldsrc{};
+        Vec3 look_goldsrc{};
+        bool freezes_player = false;
+    };
+    [[nodiscard]] std::optional<CameraView> camera_view() const;
+    // player_loadsaved: the screen stays dark until the engine has loaded the last saved game
+    [[nodiscard]] std::optional<WorldFxEvent> failure_fade() const;
+    [[nodiscard]] bool take_reload_request() noexcept;
+    [[nodiscard]] std::vector<std::string> take_message_events();
+    // Gunfire and explosions. The tentacle is blind and only hears. Steps of the player are known already.
+    void report_noise(Vec3 pos_goldsrc, f32 radius);
 
     [[nodiscard]] u32 interactive_entity_count() const noexcept { return static_cast<u32>(entities_.size()); }
     [[nodiscard]] u32 pickup_count() const noexcept; // Without the ones still in a crate
@@ -742,7 +826,31 @@ private:
         std::string target;
         std::string killtarget;
         i32 spawnflags = 0;
+        f32 repeat_seconds = 0.0f; // More than 0 = play again this long after the end
+        f32 delay = 0.0f;          // From the end until the targets fire
+        f32 timer = 0.0f;
         bool fired = false;
+        bool killed = false;
+        bool running = false;   // An NPC is on its way to the mark, or plays
+        bool waiting = false;   // Triggered, but its NPC is not there or busy with another sequence
+        bool completed = false; // Played to the end at least once
+    };
+
+    struct MonsterMaker {
+        std::string targetname;
+        std::string target;        // Fires each time a monster appears
+        std::string monster_class;
+        std::string child_name;    // Targetname of the monsters
+        Vec3 origin_goldsrc{};
+        f32 yaw_degrees = 0.0f;
+        i32 remaining = 0;         // Monsters still to come. -1 = no limit
+        i32 max_live = 0;          // Living at the same time. 0 = no limit
+        f32 delay = 0.0f;
+        f32 timer = 0.0f;
+        i32 spawnflags = 0;
+        bool corpses_fade = false;
+        bool active = false;
+        bool make_one = false;     // Triggered, and has to make one monster
         bool killed = false;
     };
 
@@ -938,18 +1046,160 @@ private:
     void emit_pickup_slice(const PickupItem& pk, bool visible);
     void drop_crate_item(const BrushEntity& crate);
     void step_movers(f32 dt);
-    void trigger_nearby_sequences(Vec3 player_origin_goldsrc);
-    [[nodiscard]] static bool npc_runs_into_player(const NpcEntity& npc, Vec3 origin, const StepFrame& frame);
-    void move_npc_clamped(NpcEntity& npc, f32 step_x, f32 step_y, const StepFrame& frame) const;
-    void step_npc_script_move(NpcEntity& npc, const StepFrame& frame);
-    void step_npcs(const StepFrame& frame);
 
     void fire_target_impl(std::string_view target, int depth, int trigger_state = 2, std::string_view caller_key = {});
     void fire_entity_targets(const BrushEntity& ent, int trigger_state = 2);
     void kill_target(std::string_view name);
     void activate_entity(BrushEntity& ent, int trigger_state = 2);
     void break_entity(BrushEntity& ent);
-    void trigger_scripted_sequence(ScriptedSequence& sq);
+    // Scripted sequences and monstermakers (world_sim_scripts.cpp)
+    void load_scripted_sequence(const formats::BspEntityData& ent);
+    [[nodiscard]] NpcEntity* find_script_actor(const ScriptedSequence& sq);
+    void trigger_scripted_sequence(ScriptedSequence& sq, int depth);
+    void play_npc_script(NpcEntity& npc, std::string animation, int depth);
+    void release_npc_script(NpcEntity& npc);
+    void finish_npc_script(NpcEntity& npc, int depth);
+    void step_scripted_sequences(Vec3 player_origin_goldsrc, f32 dt);
+    void load_monster_maker(const formats::BspEntityData& ent);
+    void create_monster_maker_pools();
+    void trigger_monster_maker(MonsterMaker& mk, int trigger_state);
+    void step_monster_makers(Vec3 player_min, Vec3 player_max, f32 dt, const physics::BspCollisionWorld* collision);
+    void make_monster(
+        std::size_t maker_index, Vec3 player_min, Vec3 player_max, const physics::BspCollisionWorld* collision
+    );
+    void fire_script_entities(const std::string& name, int depth, int trigger_state);
+    void kill_script_entities(const std::string& name);
+    void serialize_scripts(std::ostream& out) const;
+    bool deserialize_script_line(const std::string& tag, std::istream& in);
+    [[nodiscard]] bool in_monster_clip(const NpcEntity& npc, Vec3 feet_goldsrc) const noexcept;
+
+    // NPCs (world_sim_npcs.cpp) and monsters (world_sim_monsters.cpp)
+    struct NpcFrame { // Everything in GoldSrc coordinates
+        Vec3 player{};
+        Vec3 player_eye{};
+        Vec3 player_look{};
+        Vec3 player_min{};
+        Vec3 player_max{};
+        f32 dt = 0.0f;
+        const physics::BspCollisionWorld* collision = nullptr; // Null when there is no valid one
+    };
+    struct NpcEnemy {
+        i32 id = -1;
+        Vec3 pos{}; // Its middle
+        f32 radius = 16.0f;
+    };
+    struct NpcShot { // Energy ball in flight
+        Vec3 pos{};
+        Vec3 velocity{};
+        f32 damage = 0.0f;
+        f32 seconds_left = 0.0f;
+        i32 owner_id = -1;
+        bool homing = false;
+        f32 gravity = 0.0f;
+        f32 splash_radius = 0.0f; // More than 0 = hurts everybody around the place where it lands
+    };
+    struct BossNode { // info_bigmomma
+        std::string targetname;
+        std::string target;       // The next node
+        std::string reach_target; // Fires when the boss arrives
+        std::string sequence;     // Animation at the node
+        Vec3 origin_goldsrc{};
+        f32 yaw_radians = 0.0f;
+        f32 radius = 0.0f;
+        f32 delay = 0.0f;
+        f32 health = 0.0f;        // The boss fights here until it has lost this much. 0 = only passes by
+    };
+    struct CameraEntity {
+        std::string targetname;
+        std::string target; // What it looks at. Fires when the player gets the view back
+        std::string moveto; // First path_corner
+        Vec3 origin{};
+        Vec3 look{1.0f, 0.0f, 0.0f};
+        f32 wait = 10.0f;   // Seconds. Less than 0 = until it is triggered again
+        f32 speed = 0.0f;
+        f32 acceleration = 500.0f;
+        f32 deceleration = 500.0f;
+        i32 spawnflags = 0;
+        bool active = false;
+        f32 time_left = 0.0f;
+        Vec3 pos{};
+        Vec3 dir{1.0f, 0.0f, 0.0f};
+        Vec3 move_dir{};
+        Vec3 velocity{};
+        f32 cur_speed = 0.0f;
+        f32 goal_speed = 0.0f;
+        f32 distance_left = 0.0f; // To the next corner
+        f32 stop_left = 0.0f;     // Seconds that it still waits at a corner
+        i32 node = -1;
+    };
+    struct LoadSaved {
+        std::string targetname;
+        std::string message;
+        WorldFxEvent fade{};
+        f32 message_time = 0.0f;
+        f32 load_time = 0.0f;
+    };
+    struct TransitionVolume {
+        std::string name; // Of the landmark
+        physics::VolumeBox box{};
+    };
+    struct Noise {
+        Vec3 pos{};
+        f32 radius = 0.0f;
+        f32 age = 0.0f;
+    };
+    void step_npcs(const NpcFrame& f);
+    bool step_npc_script(NpcEntity& npc, const NpcFrame& f);
+    void step_npc_combat(NpcEntity& npc, const NpcFrame& f);
+    void step_npc_friend(NpcEntity& npc, const NpcFrame& f);
+    void step_tripmine(NpcEntity& npc, const NpcFrame& f);
+    void step_barnacle(NpcEntity& npc, const NpcFrame& f);
+    void step_leech(NpcEntity& npc, const NpcFrame& f);
+    void step_controller(NpcEntity& npc, const NpcFrame& f);
+    void step_npc_shots(const NpcFrame& f);
+    void burst_npc_shot(const NpcShot& shot, const NpcFrame& f);
+    void fire_npc_condition(NpcEntity& npc, i32 condition);
+    [[nodiscard]] static bool npc_runs_into_player(const NpcEntity& npc, Vec3 origin, const NpcFrame& f);
+    void move_npc(NpcEntity& npc, f32 step_x, f32 step_y, const NpcFrame& f);
+    void fly_npc(NpcEntity& npc, Vec3 delta, const NpcFrame& f);
+    void look_for_enemy(NpcEntity& npc, const NpcFrame& f);
+    [[nodiscard]] bool find_npc_enemy(i32 id, const NpcFrame& f, NpcEnemy& out) const noexcept;
+    [[nodiscard]] bool npc_sees(const NpcEntity& npc, const NpcEnemy& enemy, const NpcFrame& f) const noexcept;
+    [[nodiscard]] bool is_in_water(Vec3 point_goldsrc, const NpcFrame& f) const noexcept;
+    void hurt_npc_enemy(i32 enemy_id, f32 damage);
+    void play_npc_sound(const NpcEntity& npc, const std::string& sound, f32 volume);
+    void explode_tripmine(NpcEntity& npc);
+    void trigger_npcs(const std::string& name, int trigger_state);
+    void serialize_npc_ai(std::ostream& out) const;
+    void deserialize_npc_ai_line(std::istream& in);
+
+    // trigger_camera and player_loadsaved (world_sim_scripts.cpp)
+    void load_camera(const formats::BspEntityData& ent);
+    void trigger_camera(CameraEntity& cam, int trigger_state);
+    void step_cameras(const NpcFrame& f);
+    void serialize_cameras(std::ostream& out) const;
+    void deserialize_camera_line(std::istream& in);
+    [[nodiscard]] std::optional<Vec3> find_entity_position(const std::string& name) const;
+    void load_player_loadsaved(const formats::BspEntityData& ent);
+    void trigger_player_loadsaved(std::size_t index);
+    void step_player_loadsaved(f32 dt);
+
+    // Level changes (world_sim_transitions.cpp)
+    [[nodiscard]] bool in_transition_volume(const std::string& landmark, Vec3 mins, Vec3 maxs) const noexcept;
+    void collect_travellers(ChangeLevelRequest& req, Vec3 landmark) const;
+    void place_arriving_crates(const ChangeLevelRequest& req, Vec3 landmark);
+
+    // Bosses (world_sim_bosses.cpp)
+    void load_boss_node(const formats::BspEntityData& ent);
+    void prepare_bosses();
+    void step_noises(const NpcFrame& f);
+    void step_tentacle(NpcEntity& npc, const NpcFrame& f);
+    void strike_with_tentacle(NpcEntity& npc, Vec3 at, f32 reach, f32 damage, const NpcFrame& f);
+    void step_big_momma(NpcEntity& npc, const NpcFrame& f);
+    void reach_boss_node(NpcEntity& npc);
+    void step_nihilanth(NpcEntity& npc, const NpcFrame& f);
+    void step_dying_nihilanth(NpcEntity& npc, const NpcFrame& f);
+    bool survive_boss_damage(NpcEntity& npc, f32 damage);
     void emit_env_fx(const EnvFxEntity& fx);
     void step_env_beams(Vec3 p_min, Vec3 p_max, f32 dt, const physics::BspCollisionWorld* collision);
     void queue_changelevel(BrushEntity& ent);
@@ -1073,6 +1323,24 @@ private:
     std::vector<Multisource> multisources_;
     std::vector<ScriptedSentence> scripted_sentences_;
     std::vector<ScriptedSequence> scripted_sequences_;
+    std::vector<MonsterMaker> monster_makers_;
+    std::vector<physics::VolumeBox> monster_clip_volumes_;
+    std::vector<NpcShot> npc_shots_;
+    std::vector<BossNode> boss_nodes_;
+    std::vector<TransitionVolume> transition_volumes_;
+    std::vector<CameraEntity> cameras_;
+    i32 view_camera_ = -1; // The camera that the player looks through
+    Vec3 camera_player_eye_{};
+    Vec3 camera_player_look_{1.0f, 0.0f, 0.0f};
+    std::vector<LoadSaved> load_saved_;
+    i32 failure_ = -1;     // The player_loadsaved that runs
+    f32 failure_time_ = 0.0f;
+    bool failure_message_sent_ = false;
+    bool reload_requested_ = false;
+    std::vector<std::string> message_events_;
+    std::vector<Noise> noises_;
+    Vec3 noise_player_pos_{}; // Where the player was in the last frame
+    bool has_noise_player_pos_ = false;
     std::vector<PathNode> path_nodes_;
     std::vector<PathNode> initial_path_nodes_;
     std::unordered_map<std::string, i32> path_by_name_;
@@ -1114,6 +1382,7 @@ private:
     bool has_nearby_usable_ = false;
     i32 crate_in_hand_ = -1; // the crate that the held use key pulls
     bool player_has_suit_ = false;
+    f32 player_health_ = 100.0f;
     bool is_deathmatch_ = false;
 };
 

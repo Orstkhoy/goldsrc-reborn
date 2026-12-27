@@ -379,7 +379,7 @@ void WorldSimulation::step_trigger_hurt(BrushEntity& ent, Vec3 emin, Vec3 emax, 
     }
     if ((ent.spawnflags & 32) == 0 && std::abs(tick_dmg) > 1e-4f) {
         for (auto& npc : npcs_) {
-            if (!npc.alive || npc.invulnerable) continue;
+            if (!npc.alive || npc.invulnerable || npc.kind == NpcKind::Tentacle) continue; // See `step_tentacle`
             const Vec3 nmin{npc.origin_goldsrc.x - npc.radius, npc.origin_goldsrc.y - npc.radius, npc.origin_goldsrc.z};
             const Vec3 nmax{npc.origin_goldsrc.x + npc.radius, npc.origin_goldsrc.y + npc.radius, npc.origin_goldsrc.z + npc.height};
             if (!aabb_overlaps(nmin, nmax, emin, emax)) continue;
