@@ -50,3 +50,6 @@ cstrike/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Saved games of test runs
+/saves/
