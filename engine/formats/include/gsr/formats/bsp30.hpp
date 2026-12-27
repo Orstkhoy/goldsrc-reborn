@@ -101,6 +101,7 @@ struct BspDrawBatch {
     u8 render_mode = 0u;
     u8 render_fx = 0u;
     Vec3 render_color{1.0f, 1.0f, 1.0f};
+    bool is_decal = false;      // A picture on a wall. Rays ignore it
 };
 
 struct BspStudioProp {
@@ -275,6 +276,15 @@ struct BspWorldMesh {
     std::span<const u8> bsp_bytes,
     const std::unordered_map<std::string, DecodedTexture>& external_textures = {}
 );
+
+// One picture that a map puts on its walls with an infodecal.
+struct BspMapDecal {
+    u32 batch_index = 0;    // Its batch in BspWorldMesh::batches
+    std::string targetname; // Not empty: it stays hidden until this name is triggered
+};
+
+// Cuts every infodecal of the map out of the faces around it and adds it to the mesh. `pictures` come from decals.wad.
+[[nodiscard]] std::vector<BspMapDecal> place_bsp30_decals(BspWorldMesh& mesh, std::span<const DecodedTexture> pictures);
 
 // Returns the standard GoldSrc lightstyle pattern string ('a'..'z') for style `0..63`.
 [[nodiscard]] std::string_view default_goldsrc_lightstyle_pattern(u32 style_index) noexcept;

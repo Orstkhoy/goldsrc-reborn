@@ -297,6 +297,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     if (console_.get_bool("r_hd_textures", true)) {
         (void)apply_hd_world_texture_overrides(vfs_, mesh.textures);
     }
+    std::vector<MapDecal> next_map_decals = place_map_decals(mesh, wad_search_dirs);
     std::array<f32, 64> initial_styles_64{};
     for (u32 s = 0u; s < 64u; ++s) {
         initial_styles_64[s] = formats::evaluate_goldsrc_lightstyle_scale(
@@ -868,6 +869,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     collision_ = std::move(next_collision);
     animated_studios_ = std::move(next_studios);
     static_pickup_props_ = std::move(next_pickup_props);
+    map_decals_ = std::move(next_map_decals);
     build_and_upload_rt_world_scene(mesh, wad_search_dirs, map_label);
     full_world_indices_ = std::move(next_world_indices);
     full_world_batches_ = std::move(next_world_batches);

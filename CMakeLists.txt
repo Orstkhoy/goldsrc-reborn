@@ -327,6 +327,7 @@ endif()
 add_library(gsr_formats STATIC
     engine/formats/src/bsp30.cpp
     engine/formats/src/bsp30_parse.cpp
+    engine/formats/src/bsp30_decals.cpp
     engine/formats/src/bsp30_lighting.cpp
     engine/formats/src/bsp30_pvs.cpp
     engine/formats/src/wad3.cpp
@@ -783,6 +784,7 @@ if(GSR_BUILD_TESTS)
         tests/test_campaign_places.cpp
         tests/test_campaign_story.cpp
         tests/test_campaign_titles.cpp
+        tests/test_map_decals.cpp
         tests/test_campaign_delays.cpp
         tests/test_campaign_items.cpp
         tests/test_weapon_anim.cpp

@@ -1,4 +1,5 @@
-// What a campaign map tells the player besides its scenes: titles, music, automatic saves and the end of the training.
+// What a campaign map tells the player besides its scenes: titles, music, automatic saves, the end of the training,
+// and decals that appear later.
 
 #include "gsr/world/world_simulation.hpp"
 
@@ -30,6 +31,9 @@ bool WorldSimulation::load_story_entity(const formats::BspEntityData& ent) {
         se.event = {StoryEventKind::Autosave, {}, 0};
     } else if (cls == "trigger_endsection") {
         se.event = {StoryEventKind::EndSection, {}, 0};
+    } else if (cls == "infodecal" && !get_kv_str(ent.kv, "targetname").empty()) {
+        se.event = {StoryEventKind::Decal, to_lower(get_kv_str(ent.kv, "targetname")), 0};
+        se.once = true;
     } else {
         return false;
     }
