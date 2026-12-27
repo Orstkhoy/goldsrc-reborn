@@ -980,7 +980,7 @@ BspRtGeometryPartition partition_bsp_rt_geometry(const BspWorldMesh& mesh) {
     for (u32 pass = 0u; pass < 2u; ++pass) {
         const bool want_translucent = (pass == 1u);
         for (const auto& b : mesh.batches) {
-            if (b.index_count == 0u || b.is_sky) {
+            if (b.index_count == 0u || b.is_sky || b.is_decal) {
                 continue;
             }
             const std::size_t end_i = std::min<std::size_t>(

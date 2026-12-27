@@ -121,6 +121,16 @@ void Engine::update_pvs_if_needed(Vec3 camera_yup, f32 time_seconds) {
         }
     }
 
+    // The visible part above holds only the faces of the map, so its decals follow here
+    for (const auto& decal : map_decals_) {
+        if (!decal.shown || decal.batch_index >= full_world_batches_.size()) continue;
+        rhi::WorldBatchData batch = full_world_batches_[decal.batch_index];
+        const auto from = full_world_indices_.begin() + batch.first_index;
+        batch.first_index = static_cast<u32>(scratch_pvs_indices_.size());
+        scratch_pvs_indices_.insert(scratch_pvs_indices_.end(), from, from + batch.index_count);
+        scratch_pvs_gpu_batches_.push_back(batch);
+    }
+
     // Append static 3D world pickups so PVS never drops them
     for (const auto& pp : static_pickup_props_) {
         for (const auto& sb : pp.batches) {
@@ -637,6 +647,7 @@ void Engine::unload_world() {
     loaded_entities_.clear();
     animated_studios_.clear();
     static_pickup_props_.clear();
+    map_decals_.clear();
     cs_match_.clear_posed_hitboxes();
     world_mdl_cache_.clear();
     dyn_tex_atlas_dirty_ = false;

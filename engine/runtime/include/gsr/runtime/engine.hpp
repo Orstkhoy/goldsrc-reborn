@@ -328,6 +328,7 @@ public:
     [[nodiscard]] Result<bool> deserialize_save_state(std::string_view data);
     void show_title(std::string_view name);
     [[nodiscard]] const std::vector<ScreenTitle>& screen_titles() const noexcept { return screen_titles_; }
+    [[nodiscard]] u32 shown_map_decal_count() const noexcept;
     bool take_restored_view_angles(f32& out_yaw_rad, f32& out_pitch_rad) noexcept;
 
     // Multiplayer (LAN, Self-Hosted Listen/Dedicated Server & Non-VAC Community Servers)
@@ -490,6 +491,12 @@ private:
     struct StaticPropRenderEntry {
         std::vector<u32> indices;
         std::vector<rhi::WorldBatchData> batches;
+    };
+
+    struct MapDecal {
+        u32 batch_index = 0;    // In full_world_batches_
+        std::string targetname; // Not empty: hidden until it is triggered
+        bool shown = true;
     };
 
     void register_default_cvars_and_commands();
@@ -764,6 +771,8 @@ private:
     void play_material_footstep(char mat_char, f32 volume, f32 pitch);
     // Returns true when it has left the map.
     bool step_story(f32 dt);
+    void show_map_decals(const std::string& targetname);
+    [[nodiscard]] std::vector<MapDecal> place_map_decals(formats::BspWorldMesh& mesh, const std::vector<std::filesystem::path>& dirs);
     [[nodiscard]] std::vector<ui::HudTitle> hud_titles() const;
     void step_player_hazards_and_footsteps(const physics::MoveEvents& ev, bool is_cs_mode, f32 dt);
     void execute_player_weapon_and_turret_fire(
@@ -1011,6 +1020,7 @@ private:
     bool last_pvs_enabled_ = true;
     std::vector<AnimatedStudioInstance> animated_studios_;
     std::vector<StaticPropRenderEntry> static_pickup_props_;
+    std::vector<MapDecal> map_decals_;
     std::vector<formats::MdlVertex> scratch_pose_verts_;
     std::vector<rhi::WorldVertexData> scratch_gpu_verts_;
 

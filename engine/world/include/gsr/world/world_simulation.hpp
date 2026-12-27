@@ -170,11 +170,11 @@ struct WorldFxEvent {
     i32 spawnflags = 0;
 };
 
-enum class StoryEventKind : u8 { Title, Music, Autosave, EndSection };
+enum class StoryEventKind : u8 { Title, Music, Autosave, EndSection, Decal };
 
 struct StoryEvent {
     StoryEventKind kind = StoryEventKind::Title;
-    std::string title; // Its name in `titles.txt`
+    std::string title; // Its name in `titles.txt`. For a Decal the name of the infodecal that appears
     i32 track = 0;     // A CD track. 0 or less stops the music
 };
 

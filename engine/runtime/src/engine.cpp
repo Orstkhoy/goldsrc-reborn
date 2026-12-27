@@ -735,6 +735,7 @@ void Engine::shutdown() {
     collision_.clear();
     animated_studios_.clear();
     static_pickup_props_.clear();
+    map_decals_.clear();
     full_world_indices_.clear();
     full_world_batches_.clear();
     full_world_batch_submodels_.clear();
