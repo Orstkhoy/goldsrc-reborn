@@ -5,6 +5,20 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 
 ---
 
+## v0.11.4.4: Campaign Repairs & Scenery Hotfix (fixes #46, #48, #49, #65)
+- **Nobody Gets Stuck in the Floor (`#166`):** 37 of the 71 teleports of the campaign put the player into the floor, among them those of the Lambda Core and Xen. Now they put the feet on it. A place where something is in the way is moved a little, also at the start of a map.
+- **Tilting Floors, Pipes and Hatches (`#167`):** Things that tip over keep their real shape. Before, they blocked a big box around themselves, and the falling pipe on `c1a4j` held the player forever. A player on a train or lift is no longer pulled through walls.
+- **Scientists, Guards and Monsters Walk Again (`#159`):** Every character stood in its own way and never took a step. Now they follow, chase and climb stairs, and they stop in front of the player instead of walking into them.
+- **The HEV Suit, Elevators and the Firing Range (`#165`):** The suit stands in its chamber on `c1a0d`. The elevators of the Hazard Course take you to the next map and leave you there, and the targets of the firing range can be hit and open the exit.
+- **The Bridge of the Hazard Course (`#157`):** It turns with its wheel and stays where you stop.
+- **Titles, Music and Automatic Saves (`#168`):** Chapter names, credits and the key hints of the Hazard Course appear on the screen. Maps play their music, save the game by themselves, and the Hazard Course ends in the main menu. `cd play` plays the right track for each number.
+- **Signs, Blood and Scorch Marks (`#169`):** 1,359 pictures on the walls of the campaign are there, with the light of their wall. Some appear when something happens.
+- **Plants, Cockroaches and Furniture (`#170`):** About 400 things that nobody could see: the plants of Xen, cockroaches, rats and models that stand alone.
+- **A Sky Without Edges (`#171`):** Its front and back had swapped places, and top and bottom were turned. On Xen it looked like the inside of a box.
+- **Broken Crates (`#155`):** The items inside can be seen, are saved with the game and no longer fall through the floor.
+- **For Developers (`#152` to `#154`, `#156`, `#158`, `#160`):** `gsr_qa_worker` notices buttons, wheels, doors and lifts that do not do their job, and its jump check understands steering and walls. The world simulation is split into smaller named parts.
+- **Known Gaps:** Monsters notice the player through walls and from behind. Spawners, barnacles, tentacles, tripmine walls, the bosses, helicopters and companions who follow into the next map are still missing. A sign on a door or on glass is not shown, and plants on Xen only stand there. A full playthrough of the campaign is not possible yet.
+
 ## v0.11.4.3: Campaign, Aiming & Joining Hotfix (fixes #145, #146)
 - **Guns Shoot Where You Aim (`#145`):** Every shot counted its own recoil as inaccuracy, so even the first bullet of a standing player flew far off. An AK-47 spread almost five times as much as in the original, and a Scout with its scope could miss what it aimed at. All 24 CS 1.6 guns now have the original spread for standing, ducking, moving and jumping, and for sprays, pauses, silencers, bursts and shooting without the scope. Half-Life guns use the numbers of the public SDK, and bullets gather near the middle like in both games.
 - **Working Second Zoom (`#145`):** The renderers never drew less than 50 degrees, so both zoom steps looked the same. Now all zooms are real: 40 and 15 degrees, 10 for the AWP, 20 for the crossbow. The mouse is slower while zoomed in (`zoom_sensitivity_ratio`, default 1.2 like in the original).

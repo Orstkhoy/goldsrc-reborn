@@ -1,13 +1,13 @@
 # GoldSrc Reborn — Compatibility & Playability Matrix
 
-Current honest playability status for **Half-Life 1**, **Counter-Strike 1.6**, **Multiplayer**, and classic GoldSrc mods on **`v0.11.4.3` (Early Alpha)**.
+Current honest playability status for **Half-Life 1**, **Counter-Strike 1.6**, **Multiplayer**, and classic GoldSrc mods on **`v0.11.4.4` (Early Alpha)**.
 Found something broken? Press **`F10`** in-game or use the Launcher's **Bug Report** tab to submit a pre-filled report!
 
 ## Overall Playability Summary
 
 | Mode / Game | Status | Verified Baseline & Notes |
 | --- | --- | --- |
-| **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable** | Intro maps (`c0a0`–`c1a0e`) start authentically empty-handed (`#39`) with optional Hardware RT lighting and are repaired through `c0a0d`/`c0a0e`/`c1a0d` (`#37`, `#38`, `#65`), while full campaign monster AI & progression target **`v0.12.0`**. |
+| **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable** | Intro maps (`c0a0`–`c1a0e`) start authentically empty-handed (`#39`) with optional Hardware RT lighting and are repaired through `c0a0d`/`c0a0e`/`c1a0d` (`#37`, `#38`, `#65`). All 103 maps load, teleports and tilting floors no longer catch the player, and characters walk (`#159`, `#166`, `#167`). Titles, music, automatic saves, decals and Xen plants are there (`#168` to `#170`). Spawners, bosses, helicopters and companions across maps are missing, and target **`v0.12.0`**. |
 | **Half-Life 1 Deathmatch (`crossfire`, `boot_camp`, `rapidcore`, `datacore`)** | 🟢 **Mostly Playable** | Complete **14-weapon HL1 arsenal** (adding Hornet Gun, Laser Tripmine, and Snark in `v0.11.4`), retail `pak0.pak` & loose `/valve/` installs, optional **Hardware Ray Tracing (`r_rt_mode 1/2`) + DLSS-RR / FSR + `.zip` HD Texture Packs**, `impulse 201` (`T`) spraypaint decals, **AI Debug Studio (`F4`)** + Live PiP Bot Camera, Anti-Snowball Bounty Coalition, and `crossfire` nuke work. |
 | **Counter-Strike 1.6 (Bots / Surf / Multiplayer)** | 🟢 **Mostly Playable (Alpha)** | Fixed `#99` combat hitboxes/distance falloff/unarmored legs/dropped silencer & `#100` hull-padded/CT-spawn hostage rescue zones, optional **Hardware Ray Tracing + DLSS / FSR + `.zip` HD Texture Packs**, mouse/touch VGUI2 Buy Menu, C4/hostages, `FireBullets3` wallbangs, Smart Bots, 100 Hz surf physics, and authentic 1:1 `640hud` work. Guns have the original spread, and both zoom steps work (`#145`). |
 | **Multiplayer (LAN / Internet / `gsr_relay`)** | 🟢 **Mostly Playable (Alpha)** | Authoritative CS 1.6 round/economy/buy/C4 director & HL1 DM/Co-op server (`--host` & `--dedicated`), unified 44-weapon sync, lerped `(0.5*RTT)+cl_interp` multi-hitgroup lag comp (players + bots), stateless `GSR-` Room Codes, Desktop + Android 16 kHz Push-to-Talk voice chat, `.bsp` `CRC32` + HTTP FastDL / UDP map downloads, `gsr_relay` STUN + `RelayForward` symmetric-NAT tunneling, `mapcycle.txt` + `rtv`/`nominate`, `impulse 201` sprays, expanded RCON, and human+bot spectator cycling work. |
