@@ -1,6 +1,7 @@
 #include "gsr/formats/tga.hpp"
 
 #include <algorithm>
+#include <utility>
 #include <cstring>
 
 namespace gsr::formats {
@@ -152,6 +153,26 @@ Result<TgaImage> decode_tga(std::span<const u8> bytes) {
     }
 
     return out;
+}
+
+void arrange_sky_faces(std::array<TgaImage, 6>& faces) {
+    // The files expect their left edge at GoldSrc +Y, our cube has it at -X
+    const auto turn = [](TgaImage& img, bool clockwise) {
+        if (img.rgba8.size() != static_cast<std::size_t>(img.width) * img.height * 4u) return;
+        TgaImage out{img.height, img.width, std::vector<u8>(img.rgba8.size())};
+        for (u32 y = 0; y < out.height; ++y) {
+            for (u32 x = 0; x < out.width; ++x) {
+                const u32 from_x = clockwise ? y : img.width - 1u - y;
+                const u32 from_y = clockwise ? img.height - 1u - x : x;
+                const std::size_t from = (static_cast<std::size_t>(from_y) * img.width + from_x) * 4u;
+                std::copy_n(img.rgba8.begin() + static_cast<std::ptrdiff_t>(from), 4,
+                            out.rgba8.begin() + static_cast<std::ptrdiff_t>((static_cast<std::size_t>(y) * out.width + x) * 4u));
+            }
+        }
+        img = std::move(out);
+    };
+    turn(faces[2], false);
+    turn(faces[3], true);
 }
 
 } // namespace gsr::formats

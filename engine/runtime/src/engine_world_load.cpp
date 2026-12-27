@@ -227,8 +227,6 @@ bool Engine::load_and_upload_skybox(
     const std::string& skyname,
     const std::vector<std::filesystem::path>& dirs
 ) {
-    // Match cube face layout: 0:+X=rt, 1:-X=lf, 2:+Y=up, 3:-Y=dn, 4:-Z=ft, 5:+Z=bk
-    static constexpr std::array<const char*, 6> kSuffixes = {"rt", "lf", "up", "dn", "ft", "bk"};
     const std::string base = skyname.empty() ? "desert" : formats::to_lower_ascii(skyname);
 
     std::unordered_map<std::string, std::vector<u8>> mem_assets;
@@ -240,7 +238,7 @@ bool Engine::load_and_upload_skybox(
     std::array<formats::TgaImage, 6> faces{};
     bool loaded_all = true;
     for (std::size_t i = 0; i < 6; ++i) {
-        const std::string rel = "gfx/env/" + base + kSuffixes[i] + ".tga";
+        const std::string rel = "gfx/env/" + base + formats::kSkyFaceSuffixes[i] + ".tga";
         auto raw = load_asset_bytes(rel, dirs, mem_assets, &vfs_);
         if (!raw) {
             loaded_all = false;
@@ -257,6 +255,7 @@ bool Engine::load_and_upload_skybox(
     if (!loaded_all) {
         faces = generate_procedural_desert_skybox();
     } else {
+        formats::arrange_sky_faces(faces);
         core::log_info("Skybox", "Loaded 6-sided GoldSrc TGA skybox: gfx/env/" + base + "*.tga");
     }
 

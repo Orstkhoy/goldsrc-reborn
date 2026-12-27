@@ -93,7 +93,7 @@ inline f32 srgb_channel_to_linear(f32 c) noexcept {
 }
 
 inline std::array<SkyboxVertex, 36> build_skybox_vertices() {
-    // 6 faces in order: 0:+X(rt), 1:-X(lf), 2:+Y(up), 3:-Y(dn), 4:-Z(ft), 5:+Z(bk)
+    // 6 faces in order: 0:+X(rt), 1:-X(lf), 2:+Y(up), 3:-Y(dn), 4:-Z(bk), 5:+Z(ft)
     // UVs oriented for top-left TGA origin.
     return {{
         // 0: +X (right)
@@ -108,10 +108,10 @@ inline std::array<SkyboxVertex, 36> build_skybox_vertices() {
         // 3: -Y (down)
         {{-1,-1, 1},{0,1}}, {{ 1,-1, 1},{1,1}}, {{ 1,-1,-1},{1,0}},
         {{-1,-1, 1},{0,1}}, {{ 1,-1,-1},{1,0}}, {{-1,-1,-1},{0,0}},
-        // 4: -Z (front)
+        // 4: -Z (back)
         {{-1,-1,-1},{0,1}}, {{ 1,-1,-1},{1,1}}, {{ 1, 1,-1},{1,0}},
         {{-1,-1,-1},{0,1}}, {{ 1, 1,-1},{1,0}}, {{-1, 1,-1},{0,0}},
-        // 5: +Z (back) — left is +X (meets rt's right edge), right is -X (meets lf's left edge)
+        // 5: +Z (front) — left is +X (meets rt's right edge), right is -X (meets lf's left edge)
         {{ 1,-1, 1},{0,1}}, {{-1,-1, 1},{1,1}}, {{-1, 1, 1},{1,0}},
         {{ 1,-1, 1},{0,1}}, {{-1, 1, 1},{1,0}}, {{ 1, 1, 1},{0,0}}
     }};

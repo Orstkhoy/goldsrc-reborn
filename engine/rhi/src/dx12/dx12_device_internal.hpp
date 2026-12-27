@@ -162,7 +162,7 @@ static_assert(sizeof(MvecRootConstants) == 80u, "MvecRootConstants must be 20 DW
 }
 
 [[nodiscard]] inline std::array<SkyboxVertex, 36> build_skybox_vertices() noexcept {
-    // 6 faces in order: 0:+X(rt), 1:-X(lf), 2:+Y(up), 3:-Y(dn), 4:-Z(ft), 5:+Z(bk)
+    // 6 faces in order: 0:+X(rt), 1:-X(lf), 2:+Y(up), 3:-Y(dn), 4:-Z(bk), 5:+Z(ft)
     return {{
         // 0: +X (right)
         {{ 1.0f,-1.0f,-1.0f},{0.0f,1.0f}}, {{ 1.0f,-1.0f, 1.0f},{1.0f,1.0f}}, {{ 1.0f, 1.0f, 1.0f},{1.0f,0.0f}},
@@ -176,10 +176,10 @@ static_assert(sizeof(MvecRootConstants) == 80u, "MvecRootConstants must be 20 DW
         // 3: -Y (down)
         {{-1.0f,-1.0f, 1.0f},{0.0f,1.0f}}, {{ 1.0f,-1.0f, 1.0f},{1.0f,1.0f}}, {{ 1.0f,-1.0f,-1.0f},{1.0f,0.0f}},
         {{-1.0f,-1.0f, 1.0f},{0.0f,1.0f}}, {{ 1.0f,-1.0f,-1.0f},{1.0f,0.0f}}, {{-1.0f,-1.0f,-1.0f},{0.0f,0.0f}},
-        // 4: -Z (front)
+        // 4: -Z (back)
         {{-1.0f,-1.0f,-1.0f},{0.0f,1.0f}}, {{ 1.0f,-1.0f,-1.0f},{1.0f,1.0f}}, {{ 1.0f, 1.0f,-1.0f},{1.0f,0.0f}},
         {{-1.0f,-1.0f,-1.0f},{0.0f,1.0f}}, {{ 1.0f, 1.0f,-1.0f},{1.0f,0.0f}}, {{-1.0f, 1.0f,-1.0f},{0.0f,0.0f}},
-        // 5: +Z (back)
+        // 5: +Z (front)
         {{ 1.0f,-1.0f, 1.0f},{0.0f,1.0f}}, {{-1.0f,-1.0f, 1.0f},{1.0f,1.0f}}, {{-1.0f, 1.0f, 1.0f},{1.0f,0.0f}},
         {{ 1.0f,-1.0f, 1.0f},{0.0f,1.0f}}, {{-1.0f, 1.0f, 1.0f},{1.0f,0.0f}}, {{ 1.0f, 1.0f, 1.0f},{0.0f,0.0f}}
     }};
