@@ -117,6 +117,7 @@ void run_campaign_place_tests();
 void run_campaign_story_tests();
 void run_campaign_title_tests();
 void run_map_decal_tests();
+void run_campaign_scenery_tests();
 void run_campaign_delay_tests();
 void run_campaign_item_tests();
 void run_weapon_anim_tests();

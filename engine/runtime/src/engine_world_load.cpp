@@ -496,7 +496,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         else if (cls == "weapon_9mmar" || cls == "weapon_mp5") { mdl_rel = "models/w_9mmar.mdl"; fallback_cat = 2; }
         else if (cls == "weapon_crowbar") { mdl_rel = "models/w_crowbar.mdl"; fallback_cat = 2; }
         else if (cls == "ammo_9mmclip" || cls == "ammo_glockclip") { mdl_rel = "models/w_9mmclip.mdl"; fallback_cat = 3; }
-        else if (cls == "ammo_9mmar" || cls == "ammo_mp5clip") { mdl_rel = "models/w_9mmarclip.mdl"; fallback_cat = 3; }
+        else if (cls == "ammo_9mmar" || cls == "ammo_mp5clip" || cls == "ammo_9mmarclip") { mdl_rel = "models/w_9mmarclip.mdl"; fallback_cat = 3; }
         else if (cls == "ammo_357") { mdl_rel = "models/w_357ammobox.mdl"; fallback_cat = 3; }
         else if (cls == "ammo_buckshot") { mdl_rel = "models/w_shotbox.mdl"; fallback_cat = 3; }
         else if (cls == "ammo_9mmbox") { mdl_rel = "models/w_chainammo.mdl"; fallback_cat = 3; }
