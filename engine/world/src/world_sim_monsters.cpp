@@ -913,12 +913,21 @@ void WorldSimulation::step_npc_shots(const NpcFrame& f) {
 // Triggers and saved games
 // ----------------------------------------------------------------------------------------------------------------
 
-// Turrets can be switched on and off. A trigger ends a tentacle, like the rocket engine above it does.
+// Turrets can be switched on and off. A trigger ends a tentacle, like the rocket engine above it does. But "on" is only
+// a noise at the player's place, like at the ladder of c1a4i. The beaten Nihilanth sends the player to the end of the game.
 void WorldSimulation::trigger_npcs(const std::string& name, int trigger_state) {
     for (auto& npc : npcs_) {
-        if (npc.targetname != name || npc.dormant || !npc.alive) continue;
+        if (npc.targetname != name || npc.dormant) continue;
+        if (npc.kind == NpcKind::Nihilanth && !npc.alive && trigger_state != 1) {
+            for (auto& ent : entities_) {
+                if (ent.kind == BrushEntityKind::TriggerTeleport && ent.targetname == "n_ending" && !ent.killed) take_teleport(ent);
+            }
+        }
+        if (!npc.alive) continue;
         if (npc.kind == NpcKind::Turret) npc.active = (trigger_state == 2) ? !npc.active : (trigger_state == 1);
-        if (npc.kind == NpcKind::Tentacle && npc.active) {
+        if (npc.kind == NpcKind::Tentacle && npc.active && trigger_state == 1) {
+            if (has_last_player_origin_) report_noise(last_player_origin_goldsrc_, 1024.0f);
+        } else if (npc.kind == NpcKind::Tentacle && npc.active) {
             npc.active = false;
             play_npc_sound(npc, npc.sound_die, 1.0f);
         }

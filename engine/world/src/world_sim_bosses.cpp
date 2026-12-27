@@ -373,7 +373,7 @@ void WorldSimulation::step_nihilanth(NpcEntity& npc, const NpcFrame& f) {
     if (shot_index == 0) play_npc_sound(npc, npc.sound_attack, 1.0f);
 }
 
-// Fires "n_dead" when it is beaten, and "n_ending" when nothing is left of it.
+// Fires "n_dead" when it is beaten. The map of the original then triggers it once more to end the game (trigger_npcs).
 void WorldSimulation::step_dying_nihilanth(NpcEntity& npc, const NpcFrame& f) {
     if (npc.ai_phase == kGone) {
         npc.visible = false; // Again after loading a saved game
@@ -405,7 +405,6 @@ void WorldSimulation::step_dying_nihilanth(NpcEntity& npc, const NpcFrame& f) {
     if (npc.ai_timer <= 0.0f) {
         npc.ai_phase = kGone;
         npc.visible = false;
-        fire_target("n_ending");
     }
 }
 

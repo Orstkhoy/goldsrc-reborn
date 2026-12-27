@@ -1065,6 +1065,7 @@ private:
     void play_npc_sound(const NpcEntity& npc, const std::string& sound, f32 volume);
     void explode_tripmine(NpcEntity& npc);
     void trigger_npcs(const std::string& name, int trigger_state);
+    void take_teleport(BrushEntity& ent); // Sends the player through a trigger_teleport
     void serialize_npc_ai(std::ostream& out) const;
     void deserialize_npc_ai_line(std::istream& in);
 

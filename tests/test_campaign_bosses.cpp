@@ -117,6 +117,24 @@ void test_tentacle_second_hazard() {
     expect(s.npc().height < 50.0f, "tentacle: a second hazard still beats it there");
 }
 
+// The ladder of c1a4i switches the tentacles "on". That is a noise at the player's place, and only the rocket beats them.
+void test_tentacle_switched_on() {
+    const auto relay = [](const std::string& name, const std::string& state) {
+        return entity("trigger_relay", {{"targetname", name}, {"target", "t"}, {"triggerstate", state}});
+    };
+    Sim s({tentacle(), relay("ladder", "1"), relay("rocket", "0")});
+    s.player = {180.0f, 0.0f, 36.0f};
+    s.run(2.0f);
+    expect(s.hits == 0, "tentacle: nobody makes a noise");
+    s.fire("ladder");
+    s.run(3.0f);
+    expect(s.npc().height > kStanding && s.npc().active, "tentacle: the ladder does not beat it");
+    expect(s.hits > 0, "tentacle: it strikes at the player who set off the trigger");
+    s.fire("rocket");
+    s.run(1.0f);
+    expect(s.npc().height < 50.0f && !s.npc().active, "tentacle: the rocket beats it");
+}
+
 // The trick of Blast Pit: a grenade makes its noise where it explodes, not where it is thrown.
 void test_throwing_is_silent() {
     const auto strikes = [](world::WeaponId weapon) {
@@ -230,7 +248,7 @@ void test_gonarch_fights() {
 
 void test_nihilanth() {
     Sim s({entity("monster_nihilanth", {{"origin", "800 0 600"}, {"target", "won"}}), entity("info_target", {{"targetname", "n_max"}, {"origin", "0 0 200"}}),
-           bell("won"), bell("n_dead"), bell("n_ending")});
+           bell("won"), bell("n_dead")});
     s.player = {0.0f, 0.0f, 36.0f};
     s.run(10.0f);
     const f32 middle = s.npc().origin_goldsrc.z + s.npc().height * 0.5f;
@@ -248,12 +266,32 @@ void test_nihilanth() {
     s.run(2.0f);
     s.reload();
     s.run(4.0f);
-    expect(s.heard["n_ending"] == 0 && s.npc().visible && s.hits == 0, "nihilanth: it takes a while to fall apart");
+    expect(s.npc().visible && s.hits == 0, "nihilanth: it takes a while to fall apart");
     s.run(2.0f);
-    expect(s.heard["n_ending"] == 1 && !s.npc().visible, "nihilanth: then n_ending fires");
+    expect(!s.npc().visible, "nihilanth: then nothing is left");
     s.reload();
     s.run(10.0f);
-    expect(s.heard["n_ending"] == 1 && s.heard["n_dead"] == 1 && !s.npc().visible, "nihilanth: all this happens once");
+    expect(s.heard["n_dead"] == 1 && !s.npc().visible, "nihilanth: all this happens once");
+}
+
+// c4a3: n_dead starts the last scene, and that triggers the Nihilanth, which sends the player through n_ending.
+void test_nihilanth_ends_the_game() {
+    Sim s({entity("monster_nihilanth", {{"origin", "800 0 200"}, {"targetname", "nihilanth"}}),
+           entity("trigger_relay", {{"targetname", "n_dead"}, {"target", "nihilanth"}, {"delay", "10"}}),
+           entity("trigger_relay", {{"targetname", "wake"}, {"target", "nihilanth"}, {"triggerstate", "1"}}),
+           entity("trigger_teleport", {{"targetname", "n_ending"}, {"model", "*1"}, {"target", "petal"}}),
+           entity("info_teleport_destination", {{"targetname", "petal"}, {"origin", "500 600 700"}})});
+    s.fire("wake");
+    s.fire("nihilanth");
+    s.run(1.0f);
+    expect(s.sim.take_teleport_events().empty(), "nihilanth: nobody leaves while it lives");
+    (void)s.sim.damage_npc(s.npc().id, 5000.0f);
+    s.run(9.0f);
+    s.reload();
+    expect(s.sim.take_teleport_events().empty(), "nihilanth: the last scene takes its time");
+    s.run(2.0f);
+    const auto out = s.sim.take_teleport_events();
+    expect(out.size() == 1 && out[0].floor_goldsrc.z == 700.0f, "nihilanth: then the player is sent to the end of the game");
 }
 
 void test_trigger_conditions_from_bsp() {
@@ -291,10 +329,12 @@ void run_campaign_boss_tests() {
     test_tentacle_hears();
     test_tentacle_defeat();
     test_tentacle_second_hazard();
+    test_tentacle_switched_on();
     test_throwing_is_silent();
     test_tentacle_walls();
     test_gonarch();
     test_gonarch_fights();
     test_nihilanth();
+    test_nihilanth_ends_the_game();
     test_trigger_conditions_from_bsp();
 }
