@@ -1,4 +1,4 @@
-// Where the player and the items end up: teleports, starts that are not free, and the HEV suit.
+// Where the player, the items and the characters end up: teleports, starts that are not free, the HEV suit, scientists.
 
 #include "test_harness.hpp"
 
@@ -93,9 +93,28 @@ void test_the_suit_stands_on_the_floor() {
     room.engine.shutdown();
 }
 
+// Old Counter-Strike maps call their hostages monster_scientist. In the campaign that gave every scientist a second body.
+void test_scientists_are_no_hostages() {
+    const std::string scientist = "{\n\"classname\" \"monster_scientist\"\n\"origin\" \"200 -300 40\"\n}\n";
+    Room room(scientist);
+    expect(room.engine.world_sim().npcs().size() == 1, "places: a scientist is there");
+    expect(room.engine.cs_match().hostages().empty(), "places: and only once, not as a hostage too");
+    room.engine.shutdown();
+
+    formats::BspWorldMesh mesh{};
+    mesh.entities.push_back({"monster_scientist", {{"classname", "monster_scientist"}, {"origin", "0 0 0"}}});
+    mesh.entities.push_back({"hostage_entity", {{"classname", "hostage_entity"}, {"origin", "90 0 0"}}});
+    world::CsMatchSystem match;
+    match.load_from_bsp_entities(mesh.entities, mesh, false);
+    expect(match.hostages().size() == 1, "places: outside Counter-Strike only a hostage is a hostage");
+    match.load_from_bsp_entities(mesh.entities, mesh, true);
+    expect(match.hostages().size() == 2, "places: in Counter-Strike a scientist is one as well");
+}
+
 } // namespace
 
 void run_campaign_place_tests() {
+    test_scientists_are_no_hostages();
     test_the_suit_stands_on_the_floor();
     test_teleport_puts_feet_on_the_floor();
     test_crouched_teleport();
