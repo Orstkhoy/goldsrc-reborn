@@ -269,6 +269,19 @@ void test_track_elevator_takes_the_tram() {
     expect(swing < 0.1f, "tram: the elevator has turned it into the direction of the lower track");
 }
 
+// c0a0e: when the map is loaded directly, the tram starts at the last point of its track, with nothing ahead of it.
+void test_tram_at_the_end_of_its_track() {
+    Track t;
+    t.point("p1", {0.0f, 400.0f, 0.0f}, "P2");
+    t.point("p2", {0.0f, 0.0f, 0.0f}, "");
+    t.tram("p2");
+    t.load();
+    expect(t.near({0.0f, 0.0f, 0.0f}), "tram: it starts at the last point of its track");
+    expect(std::abs(t.sim.entity_yaw_by_targetname("tram") - math::kPi * 0.5f) < 0.01f, "tram: it stands the way it came in");
+    t.run(1.0f);
+    expect(std::abs(t.sim.entity_yaw_by_targetname("tram") - math::kPi * 0.5f) < 0.01f, "tram: and it stays like that");
+}
+
 // c0a0a: the tram arrives far away from the track point where it starts when the map is loaded directly.
 void test_tram_stays_on_track_after_level_change() {
     const auto arrive = [](Vec3 at, f32 yaw = math::kPi) { // drives east
@@ -326,5 +339,6 @@ void run_tram_ride_tests() {
     test_jump_off_a_conveyor();
     test_tram_waits_and_starts_again();
     test_track_elevator_takes_the_tram();
+    test_tram_at_the_end_of_its_track();
     test_tram_stays_on_track_after_level_change();
 }

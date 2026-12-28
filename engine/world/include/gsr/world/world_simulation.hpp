@@ -1176,6 +1176,7 @@ private:
     [[nodiscard]] Vec3 entity_center_yup(const BrushEntity& ent) const noexcept;
     [[nodiscard]] i32 lookup_path_node(std::string_view name) const noexcept;
     [[nodiscard]] i32 lookup_prev_path_node(i32 node_index) const noexcept;
+    [[nodiscard]] f32 yaw_on_track(i32 at, i32 next, f32 otherwise) const noexcept;
     [[nodiscard]] i32 next_track_after_level_change(const BrushEntity& tram) const noexcept;
 
     bool try_toggle_vehicle_or_turret_use(
