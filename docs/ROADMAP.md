@@ -16,24 +16,39 @@ This roadmap defines the forward-looking scope, tracked GitHub issues, and accep
 
 ## 1. Active & Upcoming Releases
 
-### `v0.11.5` — Demo Recording/Playback (`.dem`), Custom Spray WAD Upload & Server Admin Polish *(Next Feature Update)*
-**Goal:** Round out multiplayer community tooling and competitive match review ahead of the `v0.12.0` campaign milestone.
+### Campaign Updates on the Way to `v0.12.0`
+**Goal:** Get to a playable campaign in small steps. Every step is a release of its own, tested on the real maps.
 
-- **Deliverables:**
-  - **Clean-Room Demo Recording & Playback (`record <name>` / `playdemo <name>` / `stop`):** Timestamped `NetChannel` snapshot, voice, chat, and viewmodel stream capture with pause, `0.25x..4x` playback timescale, and free-camera scrubbing.
-  - **Custom `tempdecal.wad` (`{LOGO`) Multiplayer Transfer:** Optional `<= 16 KiB` custom WAD3 index-alpha spray decal upload & per-slot GPU atlas staging gated behind `sv_allowupload`.
-  - **Dedicated Server Operators QoL:** JSON/GoldSrc server log hooks (`log on`), banlist persistence (`banned.cfg`), and per-map `maps/<map>.cfg` CVar overrides.
+| Version | Theme | Done when |
+| :--- | :--- | :--- |
+| **`v0.11.6`** | **Characters That Look Right** | Characters use the animations that their models mark for walking, running, attacking and dying. Scientists sit on their chairs, turrets unfold, and everybody turns smoothly |
+| **`v0.11.7`** | **Soldiers** | Dead soldiers leave their weapon. They have a field of view and hear noises, fire bursts with spread, reload, throw grenades, move, take cover, act as a squad and shout (`HG_*`), and fight against aliens |
+| **`v0.11.8`** | **Aliens** | Every kind has its own attack: leap, shock wave, spit, lightning, hornets, flames |
+| **`v0.11.9`** | **Friends & Difficulty** | Scientists and guards talk, fear and get angry. Easy, normal and hard differ |
+| **`v0.11.10`** | **Every Chapter Played** | A person has played every chapter, and nothing blocks the way |
 
 ---
 
 ### `v0.12.0` — Playable Half-Life 1 Campaign
 **Goal:** Playable end-to-end Half-Life 1 singleplayer campaign (`c0a0`–`c5a1`) built on the shared `gsr_ai` core, with reliable scripted sequences, chapter transitions, and authentic progression.
 
+**Release condition:** a person has played from the tram ride to the credits without cheats or console commands.
+
 - **Completed Early-Chapter & Arsenal Foundation (`v0.11.2`–`v0.11.4`):**
   - Shipped all **14 Half-Life 1 weapons** (including `weapon_hornetgun`, `weapon_tripmine`, and `weapon_snark` in `v0.11.4`), [`#37`](https://github.com/Orstkhoy/goldsrc-reborn/issues/37) (`c0a0d` 1:1 tram rider carry), [`#38`](https://github.com/Orstkhoy/goldsrc-reborn/issues/38) (`c0a0e` parented tram cabin door & Barney sequence), and [`#65`](https://github.com/Orstkhoy/goldsrc-reborn/issues/65) (`c1a0d` glass-gated HEV Suit pedestal + `HEV_AAx` boot sequence).
 - **Deliverables:**
   - Full `scripted_sequence`, `multisource`, `trigger_changelevel`, `info_landmark`, and cross-chapter `GSR_SAVE_V1` Save/Load parity across `c0a0`–`c5a1`.
   - **Campaign Squad & Monster AI (`gsr_ai`):** Squad-coordinated HECU Marine flanking, grenade flush, and cover use (`HG_*` barks); Scientist and Barney ally follow/wait/combat; and Xen monster behaviors (`monster_headcrab`, `monster_zombie`, `monster_houndeye`, `monster_bullchicken`, `monster_alien_slave`, `monster_alien_grunt`, `monster_gargantua`, `monster_nihilanth`).
+
+---
+
+### `v0.12.1` — Demo Recording/Playback (`.dem`), Custom Spray WAD Upload & Server Admin Polish
+**Goal:** Round out multiplayer community tooling and competitive match review after the campaign milestone.
+
+- **Deliverables:**
+  - **Clean-Room Demo Recording & Playback (`record <name>` / `playdemo <name>` / `stop`):** Timestamped `NetChannel` snapshot, voice, chat, and viewmodel stream capture with pause, `0.25x..4x` playback timescale, and free-camera scrubbing.
+  - **Custom `tempdecal.wad` (`{LOGO`) Multiplayer Transfer:** Optional `<= 16 KiB` custom WAD3 index-alpha spray decal upload & per-slot GPU atlas staging gated behind `sv_allowupload`.
+  - **Dedicated Server Operators QoL:** JSON/GoldSrc server log hooks (`log on`), banlist persistence (`banned.cfg`), and per-map `maps/<map>.cfg` CVar overrides.
 
 ---
 
@@ -54,6 +69,7 @@ Detailed per-release changelogs and fixed issue links are maintained in [**`../C
 
 | Version | Focus & Key Shipped Capabilities |
 | :--- | :--- |
+| **`v0.11.5`** | **Monsters, Bosses & Helicopters (`#178`, `#180` to `#184`):** Tentacles, Gonarch, Nihilanth, Apache, Osprey, Ichthyosaur and many small monsters, characters that open doors and walk around corners, companions across maps, soda cans and bubbles, and an ending that ends |
 | **`v0.11.4.5`** | **Lifts, Airlocks & Crates Hotfix (`#173` to `#176`):** Lifts with negative heights go up, turning lifts face the right door and turn back at the player, the airlocks of Blast Pit work in both directions, the use key pulls one crate, and nobody slides along the wall of the moving tram |
 | **`v0.11.4.4`** | **Campaign Repairs & Scenery Hotfix (`#152` to `#171`):** Teleports, tilting floors and riders no longer end in walls or floors, characters walk again, the Hazard Course bridge, elevators and firing range and the HEV suit work, and the maps have their titles, music, automatic saves, decals, plants and a seamless sky |
 | **`v0.11.4.3`** | **Campaign, Aiming & Joining Hotfix (`#108`, `#128` to `#148`):** Original spread and working scopes for all CS 1.6 guns, joining a server from the main menu, original movement speeds, a complete tram ride, crates, doors, lifts, trains and triggers by the rules of Half-Life, HD texture packs in the Windows launcher, and recordings for goldsrc-gym |

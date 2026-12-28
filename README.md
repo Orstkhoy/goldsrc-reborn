@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.11.4.5)](#latest-update-v01145-lifts-airlocks--crates-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Docs](docs/README.md) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.11.5)](#latest-update-v0115-monsters-bosses--helicopters) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Docs](docs/README.md) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -27,7 +27,7 @@
 
 | Mode / Game | Status | Reality Check |
 | --- | --- | --- |
-| **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable (Planned for `v0.12.0`)** | Early intro maps (`c0a0`–`c1a0e`) start authentically empty-handed (`#39`) with controllable trams/turrets, all 14 HL1 weapons, optional Hardware RT lighting, and rich `sentences.txt` VOX audio, while full monster schedules, `.nod` graphs, bosses, and multi-map `.sav` progression target **`v0.12.0`**. |
+| **Half-Life 1 Campaign (`c0a0`–`c5a1`)** | 🔴 **Not Playable (Planned for `v0.12.0`)** | Early intro maps (`c0a0`–`c1a0e`) start authentically empty-handed (`#39`) with controllable trams/turrets, all 14 HL1 weapons, optional Hardware RT lighting, and rich `sentences.txt` VOX audio, and monsters, bosses, helicopters and companions since `v0.11.5`. Soldiers and aliens are still simple, and nobody has played it from start to end yet. That is the goal of **`v0.12.0`**. |
 | **Half-Life 1 Deathmatch (`crossfire`, `subtransit`, `rapidcore`, etc.)** | 🟢 **Mostly Playable** | Complete **14-weapon HL1 arsenal** (including Hornet Gun, Laser Tripmine & Snark), retail `pak0.pak` & loose `/valve/` installs, optional **Hardware Ray Tracing + DLSS-RR / FSR + `.zip` HD Texture Packs**, controllable `func_tracktrain` trams & `func_tank*` turrets/mortars, `room_type` DSP reverb & MP3 music, 7-hitgroup Studio OBB hitboxes, `impulse 201` (`T`) sprays, **Rust AI Debug Studio** (`F4`) + Live PiP Bot Camera, and `crossfire` nuke work. |
 | **Counter-Strike 1.6 (Bots / Surf / Multiplayer)** | 🟢 **Mostly Playable (Alpha)** | Fixed `#99` combat hitboxes/distance falloff/unarmored legs/dropped silencer & `#100` hull-padded/CT-spawn hostage rescue zones, optional **Hardware Ray Tracing + DLSS / FSR + `.zip` HD Texture Packs**, `FireBullets3` wallbangs, 2D `KickBack` recoil, `3.0x` knife backstabs, VGUI2 Buy/Team/Class/Radio menus, 6-tab Options, Nightvision (`N`), Smart Bots, and 100 Hz surf physics work. |
 | **Multiplayer (LAN / Internet / `gsr_relay`)** | 🟢 **Mostly Playable (Alpha)** | Authoritative CS 1.6 round/economy/buy/C4 director & HL1 DM/Co-op (`--host` & `--dedicated`), unified 44-weapon sync, lerped `(0.5*RTT)+cl_interp` multi-hitgroup lag comp (players + bots), zero-account **`GSR-` Room Codes**, Desktop + Android 16 kHz Push-to-Talk voice chat, HTTP FastDL / UDP `.bsp` downloads, `gsr_relay` STUN + `RelayForward` NAT traversal, `mapcycle.txt` + `rtv`/`nominate`, `impulse 201` sprays, and human+bot spectator cycling work. |
@@ -44,9 +44,9 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.11.4.5-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.11.4.5-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan**, **Ray Tracing**, and **DLSS / FSR** in **Graphics & Config** |
-| **Linux x64** | `goldsrc-reborn-v0.11.4.5-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.11.5-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.11.5-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan**, **Ray Tracing**, and **DLSS / FSR** in **Graphics & Config** |
+| **Linux x64** | `goldsrc-reborn-v0.11.5-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
 
 > **macOS is paused until `v1.0.0`.** `v0.11.4` is the last release with a macOS package. The Metal backend stays in the source tree, but it is not built or tested.
 
@@ -54,21 +54,22 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 ---
 
-## Latest Update: `v0.11.4.5` (Lifts, Airlocks & Crates Hotfix)
-- **Lifts go where they should (`#173`):** They no longer sink into the ground on `c1a0b` or stay down on Xen, and they turn back when they meet you.
-- **Blast Pit both ways (`#174`):** You can go back through the airlocks and stay there.
-- **One crate at a time (`#175`):** The use key pulls the crate you look at and leaves its neighbors alone.
-- **Standing still on the tram (`#176`)** works at its front wall, too.
+## Latest Update: `v0.11.5` (Monsters, Bosses & Helicopters)
+- **Bosses and helicopters (`#178`, `#180`, `#182`):** The tentacles, the Gonarch and the Nihilanth fight, the Apache attacks, and the Osprey brings soldiers down on ropes.
+- **Characters find their way (`#178`, `#181`):** They open doors, walk around corners, and companions come along to the next map.
+- **The game has an ending again (`#184`):** The last map no longer throws you back to its start, and the HEV suit stands on its platform.
+- **Small things (`#183`):** Soda cans, bubbles and portal particles.
 
 See the full notes in [**`CHANGELOG.md`**](CHANGELOG.md).
 
-> **Up Next:** **`v0.11.5 — Demo Recording/Playback (`.dem`) & Server Admin Polish`** and **`v0.12.0 — Playable Half-Life 1 Campaign`** (`c0a0`–`c5a1`)! See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
+> **Up Next:** small campaign updates, starting with **`v0.11.6`: Characters That Look Right**, on the way to **`v0.12.0`: Playable Half-Life 1 Campaign** (`c0a0` to `c5a1`). See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
 
 <details>
-<summary><strong>Previous Releases (v0.9.0 to v0.11.4.4)</strong> (click to expand)</summary>
+<summary><strong>Previous Releases (v0.9.0 to v0.11.4.5)</strong> (click to expand)</summary>
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v0.11.4.5`** | Lifts go the right way and turn back at the player (`#173`), the airlocks of Blast Pit work in both directions (`#174`), the use key pulls one crate (`#175`), and nobody slides along the front wall of the tram (`#176`) |
 | **`v0.11.4.4`** | Teleports, tilting floors and riders no longer end in walls or floors (`#166`, `#167`), characters walk again (`#159`), Hazard Course bridge, elevators and firing range (`#157`, `#165`), chapter titles, music, automatic saves, decals and Xen plants (`#168` to `#170`), and a seamless sky (`#171`) |
 | **`v0.11.4.3`** | Original spread and working scopes for all CS 1.6 guns (`#145`), joining a server from the main menu (`#146`), original movement (`#143`), the tram ride, crates, doors, lifts and triggers of the campaign (`#130` to `#141`), and HD texture packs in the Windows launcher (`#108`) |
 | **`v0.11.4.2`** | Original first-person animations and sounds for all HL1 and CS 1.6 weapons (`#124`), one third-person pose per gun and real tripmine models (`#125`), and goldsrc-gym replays (`#122`, `#123`) |
