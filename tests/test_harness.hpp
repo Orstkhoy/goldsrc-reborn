@@ -107,6 +107,7 @@ void run_campaign_boss_tests();
 void run_campaign_monster_tests();
 void run_campaign_script_tests();
 void run_campaign_path_tests();
+void run_campaign_flyer_tests();
 void run_campaign_transition_tests();
 void run_crate_tests();
 void run_campaign_trigger_tests();

@@ -205,6 +205,7 @@ void WorldSimulation::step_npcs(const NpcFrame& f) {
         if (!npc.alive) {
             npc.state = NpcState::Dead;
             if (npc.kind == NpcKind::Nihilanth) step_dying_nihilanth(npc, f);
+            if (is_aircraft(npc)) step_crash(npc, f);
             continue;
         }
         if (!npc.visible && npc.script_index < 0) continue;
@@ -212,6 +213,10 @@ void WorldSimulation::step_npcs(const NpcFrame& f) {
         npc.moving = false;
         if (npc.held) {
             npc.state = NpcState::Idle;
+            continue;
+        }
+        if (npc.on_rope) {
+            step_rope(npc, f);
             continue;
         }
         if (step_npc_script(npc, f)) continue;
@@ -223,6 +228,9 @@ void WorldSimulation::step_npcs(const NpcFrame& f) {
             case NpcKind::Tentacle: step_tentacle(npc, f); animate_tentacle(npc, f.dt); continue;
             case NpcKind::BigMomma: step_big_momma(npc, f); continue;
             case NpcKind::Nihilanth: step_nihilanth(npc, f); continue;
+            case NpcKind::Apache: step_apache(npc, f); continue;
+            case NpcKind::Osprey: step_osprey(npc, f); continue;
+            case NpcKind::Bird: step_bird(npc, f); continue;
             case NpcKind::Turret:
             case NpcKind::Walker: break;
         }

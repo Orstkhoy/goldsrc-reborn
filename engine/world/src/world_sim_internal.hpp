@@ -261,6 +261,7 @@ inline constexpr const char* kKeyHealth = "gsr_health";
 inline constexpr const char* kKeyFollows = "gsr_follows";
 inline constexpr const char* kKeyAtNode = "gsr_at_node"; // A Gonarch that arrives at its next node, not where it stood
 
+inline constexpr int kGlobalDead = 2; // In `global_states_`, like the state of an env_global
 inline constexpr f32 kEnemyMemorySeconds = 6.0f; // How long an NPC looks for an enemy that it does not see any more
 inline constexpr std::size_t kMaxNpcShots = 64;
 inline constexpr f32 kTentacleHeight = 640.0f; // While it stands. In its pit almost nothing is left to hit

@@ -520,7 +520,9 @@ void WorldSimulation::load_from_world(
             if (is_deathmatch && !allow_monsters) {
                 continue;
             }
-            if (cls == "monstermaker") {
+            if (cls == "monster_flyer_flock") {
+                load_flock(ent);
+            } else if (cls == "monstermaker") {
                 load_monster_maker(ent);
             } else if (auto npc = make_npc(ent, 10000 + static_cast<i32>(npcs_.size())); npc) {
                 if (ent.kv.contains(kKeyFollows)) { // Came along with the player from another map
@@ -1002,6 +1004,13 @@ bool WorldSimulation::apply_landmark_transition(const ChangeLevelRequest& req, V
         if (!k.empty()) {
             global_states_[to_lower(k)] = v;
         }
+    }
+    for (auto& npc : npcs_) { // One monster on two maps, and it is dead already
+        const auto state = global_states_.find(to_lower(get_kv_str(npc.spawn_keys, "globalname")));
+        if (state == global_states_.end() || state->second != kGlobalDead) continue;
+        npc.alive = false;
+        npc.visible = false;
+        npc.health = 0.0f;
     }
     changelevel_cooldown_ = 2.5f;
     auto finish_transition = [&]() {

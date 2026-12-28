@@ -1003,6 +1003,7 @@ private:
         bool homing = false;
         f32 gravity = 0.0f;
         f32 splash_radius = 0.0f; // More than 0 = hurts everybody around the place where it lands
+        bool explodes = false;    // With fire instead of acid
     };
     struct BossNode { // info_bigmomma
         std::string targetname;
@@ -1115,6 +1116,20 @@ private:
     void step_big_momma(NpcEntity& npc, const NpcFrame& f);
     void reach_boss_node(NpcEntity& npc);
     void leap_down(NpcEntity& npc, Vec3 d, const NpcFrame& f);
+    // Aircraft and birds (world_sim_flyers.cpp)
+    [[nodiscard]] i32 path_corner_after(const NpcEntity& npc) const;
+    void fly_aircraft(NpcEntity& npc, Vec3 wish, const NpcFrame& f);
+    void step_apache(NpcEntity& npc, const NpcFrame& f);
+    void step_osprey(NpcEntity& npc, const NpcFrame& f);
+    void let_down_soldier(NpcEntity& soldier, const NpcEntity& osprey, std::size_t seat);
+    void step_rope(NpcEntity& npc, const NpcFrame& f);
+    [[nodiscard]] static bool is_aircraft(const NpcEntity& npc) noexcept;
+    void explode_npc(NpcEntity& npc, f32 damage, f32 radius);
+    void shoot_down(NpcEntity& npc);
+    void step_crash(NpcEntity& npc, const NpcFrame& f);
+    void load_flock(const formats::BspEntityData& ent);
+    void step_bird(NpcEntity& npc, const NpcFrame& f);
+    void push_beam_fx(Vec3 from, Vec3 to, f32 seconds, u8 r, u8 g, u8 b);
     void step_nihilanth(NpcEntity& npc, const NpcFrame& f);
     void step_dying_nihilanth(NpcEntity& npc, const NpcFrame& f);
     bool survive_boss_damage(NpcEntity& npc, f32 damage);
