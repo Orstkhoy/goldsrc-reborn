@@ -379,7 +379,7 @@ void WorldSimulation::step_trigger_hurt(BrushEntity& ent, Vec3 emin, Vec3 emax, 
     }
     if ((ent.spawnflags & 32) == 0 && std::abs(tick_dmg) > 1e-4f) {
         for (auto& npc : npcs_) {
-            if (!npc.alive || npc.invulnerable) continue;
+            if (!npc.alive || npc.invulnerable || npc.kind == NpcKind::Tentacle) continue; // See `step_tentacle`
             const Vec3 nmin{npc.origin_goldsrc.x - npc.radius, npc.origin_goldsrc.y - npc.radius, npc.origin_goldsrc.z};
             const Vec3 nmax{npc.origin_goldsrc.x + npc.radius, npc.origin_goldsrc.y + npc.radius, npc.origin_goldsrc.z + npc.height};
             if (!aabb_overlaps(nmin, nmax, emin, emax)) continue;
@@ -415,18 +415,7 @@ void WorldSimulation::touch_brush(BrushEntity& ent, Vec3 emin, Vec3 emax, const 
             if (ent.story_index >= 0) tell_story(story_entities_[static_cast<std::size_t>(ent.story_index)]);
         }
     } else if (ent.kind == BrushEntityKind::TriggerTeleport) {
-        if (ent.cooldown <= 0.0f && !ent.target.empty() && is_master_triggered(ent.master)) {
-            for (const auto& dest : teleport_dests_) {
-                if (dest.targetname == ent.target) {
-                    ent.cooldown = ent.wait_seconds;
-                    teleport_events_.push_back({dest.origin_goldsrc, dest.yaw_radians});
-                    sound_events_.push_back({
-                        "debris/beamstart7.wav", physics::BspCollisionWorld::goldsrc_to_yup(dest.origin_goldsrc), 0.9f, 1.0f, false
-                    });
-                    break;
-                }
-            }
-        }
+        take_teleport(ent);
     } else if (ent.kind == BrushEntityKind::Rotating) {
         // HL1 CFuncRotating::HurtTouch (bmodels.cpp): SF_BRUSH_HURT (32) deals avelocity/10 + knockback.
         if (ent.active && (ent.spawnflags & 32) != 0 && std::abs(ent.speed) > 1e-3f && ent.cooldown <= 0.0f) {
@@ -689,6 +678,15 @@ void WorldSimulation::step_pickups(const StepFrame& frame) {
             }
         }
     }
+}
+
+void WorldSimulation::take_teleport(BrushEntity& ent) {
+    if (ent.cooldown > 0.0f || ent.target.empty() || !is_master_triggered(ent.master)) return;
+    const auto dest = std::find_if(teleport_dests_.begin(), teleport_dests_.end(), [&](const auto& d) { return d.targetname == ent.target; });
+    if (dest == teleport_dests_.end()) return;
+    ent.cooldown = ent.wait_seconds;
+    teleport_events_.push_back({dest->origin_goldsrc, dest->yaw_radians});
+    sound_events_.push_back({"debris/beamstart7.wav", physics::BspCollisionWorld::goldsrc_to_yup(dest->origin_goldsrc), 0.9f, 1.0f, false});
 }
 
 } // namespace gsr::world

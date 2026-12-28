@@ -544,6 +544,11 @@ void Engine::execute_player_weapon_and_turret_fire(
         active_mod_cls == "weapon_flashbang" ||
         active_mod_cls == "weapon_smokegrenade"
     );
+    // A grenade makes its noise where it explodes, not where it is thrown
+    const auto kind = fire_ev.projectile;
+    const bool silent = fire_ev.melee || fire_ev.detonate_satchels || is_cs_nade || kind == world::ProjectileKind::HandGrenade ||
+                        kind == world::ProjectileKind::SatchelCharge || kind == world::ProjectileKind::Tripmine || kind == world::ProjectileKind::Snark;
+    if (!silent) world_sim_.report_noise(eye_g, 1000.0f);
     if (!cs_match_.bots().empty() && !fire_ev.melee && !is_cs_nade) {
         const bool silenced = is_cs_mode && mod_arsenal_.is_silenced();
         cs_match_.emit_ai_sound(&collision_, ai::SoundEvent{
@@ -641,7 +646,7 @@ void Engine::execute_player_weapon_and_turret_fire(
             }
             std::vector<formats::MdlBoneMatrix> bones;
             for (const auto& inst : animated_studios_) {
-                if (inst.npc_id < 0 || inst.model.hitboxes.empty() || inst.model.bones.empty()) {
+                if (inst.npc_id < 0 || inst.model->hitboxes.empty() || inst.model->bones.empty()) {
                     continue;
                 }
                 const world::NpcEntity* target_npc = nullptr;
@@ -652,9 +657,11 @@ void Engine::execute_player_weapon_and_turret_fire(
                     }
                 }
                 if (target_npc == nullptr) continue;
-                formats::evaluate_mdl10_pose(inst.model, 0u, target_npc->anim_time, scratch_pose_verts_, 0.5f, nullptr, &bones);
+                Vec3 model_origin_g = target_npc->origin_goldsrc;
+                model_origin_g.z += target_npc->model_offset_z;
+                formats::evaluate_mdl10_pose(*inst.model, 0u, target_npc->anim_time, scratch_pose_verts_, 0.5f, nullptr, &bones);
                 const auto hb = formats::raycast_mdl10_hitboxes_goldsrc(
-                    inst.model, bones, target_npc->origin_goldsrc, target_npc->yaw_radians, seg_start_g, seg_end_g
+                    *inst.model, bones, model_origin_g, target_npc->yaw_radians, seg_start_g, seg_end_g
                 );
                 if (hb.hit && hb.fraction <= best.fraction) {
                     best.hit = true;

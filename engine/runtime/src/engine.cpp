@@ -540,6 +540,7 @@ void Engine::step_world_sound_fx_and_sentences(f32 dt) {
     for (const auto& sv : world_sim_.take_sentence_events()) {
         (void)enqueue_sentence_or_vox(sv.sentence, sv.position_yup, sv.volume, sv.spatial);
     }
+    for (const auto& message : world_sim_.take_message_events()) console_.print(message);
     if (sentence_wait_timer_ > 0.0f) {
         sentence_wait_timer_ = std::max(0.0f, sentence_wait_timer_ - dt);
     }
@@ -819,6 +820,7 @@ std::string Engine::serialize_save_state() const {
         const auto& sl = weapons_.slot(static_cast<world::WeaponId>(i));
         oss << "weapon " << i << ' ' << (sl.owned ? 1 : 0) << ' ' << sl.clip << ' ' << sl.reserve << '\n';
     }
+    world::write_companions(oss, companions_);
     std::string world_str;
     world_sim_.serialize_state(world_str);
     oss << world_str;
@@ -1041,8 +1043,13 @@ Result<bool> Engine::load_game(std::string_view slot) {
         }
     }
 
+    // Other companions mean other NPCs in the map, so it has to be loaded again as well
+    std::ostringstream saved_companions, companions_now;
+    world::write_companions(saved_companions, world::read_companions(payload));
+    world::write_companions(companions_now, companions_);
     if (!saved_map.empty() &&
-        (!has_world_ || formats::to_lower_ascii(saved_map) != formats::to_lower_ascii(world_info_.map_name))) {
+        (!has_world_ || formats::to_lower_ascii(saved_map) != formats::to_lower_ascii(world_info_.map_name) ||
+         saved_companions.str() != companions_now.str())) {
         pending_save_state_ = payload;
         pending_save_map_ = saved_map;
         // Try loading directly from discovered maps on Desktop, else request external changelevel (Android SAF)
@@ -1053,6 +1060,10 @@ Result<bool> Engine::load_game(std::string_view slot) {
                 if (lr) return true;
             }
         }
+        if (auto bytes = read_registered_asset("maps/" + target_l); bytes) {
+            const auto dirs = active_asset_dirs_;
+            if (load_bsp_memory(bytes.value(), dirs, saved_map).ok()) return true;
+        }
         if (target_l == "gsr_testchamber.bsp") {
             auto lr = load_bundled_testchamber();
             if (lr) return true;
@@ -1062,6 +1073,35 @@ Result<bool> Engine::load_game(std::string_view slot) {
     }
 
     return deserialize_save_state(payload);
+}
+
+void Engine::reload_after_failure() {
+    flash_rgba_[3] = 0.0f; // Clear player_loadsaved fade so same-map reload does not carry full alpha into the load flash
+    std::error_code ec;
+    std::filesystem::path newest;
+    std::filesystem::file_time_type newest_time{};
+    for (std::filesystem::directory_iterator it(save_dir_, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code file_ec;
+        if (it->path().extension() != ".gsrsave" || !it->is_regular_file(file_ec)) continue;
+        const auto time = it->last_write_time(file_ec);
+        if (file_ec || (!newest.empty() && time <= newest_time)) continue;
+        newest = it->path();
+        newest_time = time;
+    }
+    if (!newest.empty() && load_game(newest.stem().string()).ok()) return;
+
+    const std::string map = world_info_.map_name, map_l = formats::to_lower_ascii(map);
+    if (auto bytes = read_registered_asset("maps/" + map_l); bytes) {
+        const auto dirs = active_asset_dirs_;
+        if (load_bsp_memory(bytes.value(), dirs, map).ok()) return;
+    }
+    for (const auto& path : discovered_maps_) {
+        if (formats::to_lower_ascii(path.filename().string()) != map_l) continue;
+        const auto copy = path; // Loading a map can change the list
+        if (load_bsp_file(copy).ok()) return;
+        break;
+    }
+    respawn_player();
 }
 
 

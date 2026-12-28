@@ -293,6 +293,11 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         return world_res.error();
     }
     formats::BspWorldMesh mesh = std::move(world_res).value();
+    // Companions come along from another map, or were here when the game was saved
+    std::vector<formats::BspEntityData> next_companions;
+    if (pending_transition_.active) next_companions = world::arriving_companions(pending_transition_.req, mesh);
+    else if (formats::to_lower_ascii(pending_save_map_) == formats::to_lower_ascii(map_label)) next_companions = world::read_companions(pending_save_state_);
+    world::add_companions(mesh, next_companions);
     if (console_.get_bool("r_hd_textures", true)) {
         (void)apply_hd_world_texture_overrides(vfs_, mesh.textures);
     }
@@ -328,7 +333,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
 
     // Load animated MDL v10 studio props (with sibling *T.mdl skin fallback!)
     std::vector<AnimatedStudioInstance> next_studios;
-    std::unordered_map<std::string, formats::Mdl10Model> mdl_cache;
+    std::unordered_map<std::string, std::shared_ptr<const formats::Mdl10Model>> mdl_cache;
     std::unordered_map<std::string, u32> mdl_tex_base;
     auto get_mdl_tex_base = [&](const std::string& key, const formats::Mdl10Model& mdl) -> u32 {
         if (const auto tit = mdl_tex_base.find(key); tit != mdl_tex_base.end()) {
@@ -362,14 +367,14 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             if (console_.get_bool("r_hd_textures", true)) {
                 (void)apply_hd_mdl_texture_overrides(vfs_, key, parsed.value());
             }
-            it = mdl_cache.emplace(key, std::move(parsed).value()).first;
+            it = mdl_cache.emplace(key, std::make_shared<const formats::Mdl10Model>(std::move(parsed).value())).first;
         }
 
-        const auto& mdl = it->second;
+        const auto& mdl = *it->second;
         const u32 tex_base = get_mdl_tex_base(key, mdl);
 
         AnimatedStudioInstance inst{};
-        inst.model = mdl;
+        inst.model = it->second;
         inst.origin_yup = prop.origin_yup;
         inst.yaw_radians = prop.yaw_radians;
         inst.vertex_offset = static_cast<u32>(mesh.vertices.size());
@@ -566,13 +571,13 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                         (void)apply_hd_mdl_texture_overrides(vfs_, key, parsed.value());
                     }
                     if (tripmine) (void)world::make_tripmine_world_model(parsed.value(), "ground");
-                    mit = mdl_cache.emplace(key, std::move(parsed).value()).first;
+                    mit = mdl_cache.emplace(key, std::make_shared<const formats::Mdl10Model>(std::move(parsed).value())).first;
                 }
             }
         }
 
         if (mit != mdl_cache.end()) {
-            const auto& mdl = mit->second;
+            const auto& mdl = *mit->second;
             const u32 tex_base = get_mdl_tex_base(key, mdl);
             f32 mdl_min_y = 0.0f;
             if (!mdl.vertices.empty()) {
@@ -667,10 +672,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     for (const auto& npc : next_world_sim.npcs()) {
         if (npc.model_path.empty()) continue;
         const std::string mdl_key = normalize_rel_key(npc.model_path);
-        const Vec3 org_yup = physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc);
+        Vec3 org_yup = physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc);
 
         AnimatedStudioInstance inst{};
-        inst.origin_yup = org_yup;
         inst.yaw_radians = npc.yaw_radians;
         inst.npc_id = npc.id;
         inst.vertex_offset = static_cast<u32>(mesh.vertices.size());
@@ -709,16 +713,18 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                     if (console_.get_bool("r_hd_textures", true)) {
                         (void)apply_hd_mdl_texture_overrides(vfs_, mdl_key, parsed.value());
                     }
-                    npc_mit = mdl_cache.emplace(npc_cache_key, std::move(parsed).value()).first;
+                    if (npc.kind == world::NpcKind::Tripmine) (void)world::make_tripmine_world_model(parsed.value(), "world");
+                    npc_mit = mdl_cache.emplace(npc_cache_key, std::make_shared<const formats::Mdl10Model>(std::move(parsed).value())).first;
                 }
             }
         }
         if (npc_mit != mdl_cache.end()) {
             inst.model = npc_mit->second;
-            const u32 tex_base = get_mdl_tex_base(mdl_key, inst.model);
+            org_yup.y += npc.model_offset_z;
+            const u32 tex_base = get_mdl_tex_base(mdl_key, *inst.model);
             const f32 cy = std::cos(inst.yaw_radians);
             const f32 sy = std::sin(inst.yaw_radians);
-            for (const auto& v : inst.model.vertices) {
+            for (const auto& v : inst.model->vertices) {
                 formats::BspRenderVertex rv{};
                 rv.pos[0] = v.pos[0] * cy + v.pos[2] * sy + org_yup.x;
                 rv.pos[1] = v.pos[1] + org_yup.y;
@@ -730,17 +736,17 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                 rv.flags = 5.0f;
                 mesh.vertices.push_back(rv);
             }
-            for (const auto& mb : inst.model.batches) {
+            for (const auto& mb : inst.model->batches) {
                 const u32 batch_first_world = static_cast<u32>(mesh.indices.size());
                 const u32 batch_first_local = static_cast<u32>(inst.indices.size());
                 for (u32 k = 0; k < mb.index_count; ++k) {
-                    const u32 idx = inst.vertex_offset + inst.model.indices[mb.first_index + k];
+                    const u32 idx = inst.vertex_offset + inst.model->indices[mb.first_index + k];
                     mesh.indices.push_back(idx);
                     inst.indices.push_back(idx);
                 }
                 const u32 t_idx = tex_base + mb.texture_index;
-                const bool masked = (mb.texture_index < inst.model.textures.size()) &&
-                                    inst.model.textures[mb.texture_index].alpha_masked;
+                const bool masked = (mb.texture_index < inst.model->textures.size()) &&
+                                    inst.model->textures[mb.texture_index].alpha_masked;
                 const u8 npc_blend = (npc.rendermode == 1u || npc.rendermode == 2u) ? 1u
                                    : ((npc.rendermode == 3u || npc.rendermode == 5u) ? 2u
                                       : ((npc.renderfx != 0u && npc.renderfx != 14u) ? 1u : 0u));
@@ -768,6 +774,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             const u32 t_idx = get_fallback_npc_tex(cat);
             const f32 hr = std::max(8.0f, npc.radius * 0.75f);
             const f32 hh = std::max(16.0f, npc.height);
+            inst.fallback_height = hh;
             auto emit_q = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 n) {
                 const u32 v0 = static_cast<u32>(inst.fallback_local_verts.size());
                 auto mk = [&](Vec3 p, f32 u, f32 v) {
@@ -808,6 +815,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         }
 
         if (!inst.indices.empty()) {
+            inst.origin_yup = org_yup;
             next_studios.push_back(std::move(inst));
         }
     }
@@ -963,6 +971,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
 
     // Cache parsed entities for ent_dump inspection
     loaded_entities_ = mesh.entities;
+    companions_ = std::move(next_companions);
 
     // World simulation was loaded pre-upload for NPC mesh binding; now bind pickup meshes & apply any pending save
     for (const auto& pb : pickup_bindings) {
@@ -1100,6 +1109,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         preload_clip(clip);
     }
     for (const auto& npc : world_sim_.npcs()) {
+        if (npc.classname == "monster_scientist") preload_clip("scientist/heal1.wav");
         preload_clip(npc.sound_use);
         preload_clip(npc.sound_follow);
         preload_clip(npc.sound_attack);
