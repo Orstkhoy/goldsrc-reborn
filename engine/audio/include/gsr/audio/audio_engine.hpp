@@ -89,6 +89,8 @@ public:
     bool load_audio_bytes(std::string key, std::span<const u8> audio_bytes);
     void clear_external_clips();
     [[nodiscard]] bool has_clip(std::string_view key) const;
+    // Only a file with a mark for it repeats. The sounds of a map are not told apart in any other way.
+    [[nodiscard]] bool clip_repeats(std::string_view key) const;
     [[nodiscard]] f32 clip_duration_seconds(std::string_view key) const;
 
     void set_master_volume(f32 volume) noexcept;

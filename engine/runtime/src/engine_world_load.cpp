@@ -1080,7 +1080,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             desc.spatial = !amb.play_everywhere;
             desc.volume = amb.volume;
             desc.max_distance = amb.max_distance;
-            desc.loop = true;
+            desc.loop = audio_.clip_repeats(amb.sound_path);
             const u32 h = play_sound_auto(desc);
             if (h != 0u && amb.id > 0) {
                 ambient_voices_[amb.id] = h;
