@@ -6,13 +6,55 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 ---
 
 ## v0.11.4.5: Lifts, Airlocks & Crates Hotfix
-- **Lifts Go Where They Should (`#173`):** Lifts that go up sank into the ground or hardly moved. On `c1a0b` the lift caught the player for good, and on `c4a1e` (Xen) nobody could reach the top. Now they ride to the right place, turning lifts face the right door, and a call does not disturb a lift that is on its way.
-- **A Lift That Meets You Turns Back (`#173`):** It scratches you a little and goes back instead of moving through you.
-- **Blast Pit Both Ways (`#174`):** Who came back through one of the three airlocks was thrown into the other map again at once. Now you stay where you arrive.
-- **One Crate at a Time (`#175`):** The use key took hold of every crate nearby, and they jammed each other. Now it pulls the one you look at.
-- **Leaning on the Tram Wall (`#176`):** A player who stood still at the front wall of the moving tram slid sideways along it.
-- **For Developers (`#175`):** The crate check of `gsr_qa_worker` raises no alarm any more for round barrels, door handles, and crates that break while they are pushed.
-- **Known Gaps:** The airlocks and the tram were checked on the real maps without a window, the lifts and crates also in the game itself. The gaps of `v0.11.4.4` remain: monsters notice the player through walls, and spawners, barnacles, tentacles, tripmine walls, the bosses, helicopters and companions who follow into the next map are missing. A full playthrough of the campaign is not possible yet.
+Four fixes for places in the Half-Life campaign where the player got stuck, was sent back or was pushed around. The test bots of [goldsrc-gym](https://github.com/Orstkhoy/goldsrc-gym) found all of them while playing `v0.11.4.4`.
+
+**In short:** lifts work, Blast Pit can be walked in both directions, the use key pulls one crate, and nobody slides around on the tram any more.
+
+### Lifts go where they should (`#173`)
+- **They go up when the map says up.** Some lifts have a negative height in the map, which means that the second stop is above the first one. The engine ignored the minus sign and moved them the wrong way.
+  - `c1a0b` and `c1a0c` (Anomalous Materials): the lift sank 432 units into the ground, and a player who walked into it on `c1a0b` never got free.
+  - `c4a1e` (Xen): the third lift moved 16 units instead of 976, so nobody could reach the top.
+- **They face the right door.** Lifts that turn on their way were turned at the wrong stop. On `c1a0b` you now walk in at the lower door, ride up, and walk out at the upper one.
+- **A call does not disturb them.** A lift that is already moving finishes its way first. The lifts of `c4a1e` are called every 5 to 6 seconds, but the longest ride takes 6.5.
+- **They turn back when they meet you.** Before, a lift moved right through the player. Now it does 1 point of damage and goes back where it came from, like in the original game.
+
+### Blast Pit works in both directions (`#174`)
+- Three airlocks connect `c1a4b` and `c1a4i`. Going through worked, but on the way back you were thrown into the other map again at once.
+- **Why:** closing an airlock door changes the map, and the door on the other side should then open. On the way back that door already stood open, so the game closed it, and that changed the map again.
+- Now the door is closed when you arrive, opens in front of you, and you stay where you are. Other doors behave as before.
+
+### The use key pulls one crate (`#175`)
+- Holding the use key took hold of **every** crate within reach, and they jammed each other, for example on `c2a5d` (Surface Tension).
+- Now it takes the one you look at most directly, and keeps it as long as you hold the key and the crate stays in view.
+- This counts for every map with crates, also in Counter-Strike. In Half-Life alone, 54 maps have more than 300 of them.
+
+### Standing still on the tram (`#176`)
+- A player who leaned on the front wall of the moving tram (`c0a0d`) slid along it with 100 units per second, without pressing a key.
+- **Why:** a tiny rounding error put the player inside the wall in every tick, and the game freed them with a step that was far too big. Now it tries very small steps first.
+
+### For developers
+- `gsr_qa_worker` raises no false alarm any more when a round barrel or a door handle blocks a crate, or when a crate breaks while it is pushed (`#175`).
+- Every fix has new regression tests. Two old tests expected lifts to be turned at the wrong stop and were corrected.
+- Android `versionCode = 66`.
+
+### How it was tested
+- All engine and QA tests pass, and every pull request passed the checks on Windows, Linux and Android.
+- 45 stored bug reports of the bots were replayed three times each. None of them happens any more.
+- On the real maps, all three airlocks of Blast Pit worked back and forth four times.
+- The lifts and crates were also checked in the game window. The airlocks and the tram were only checked without a window, and nobody has played the whole campaign with this version yet.
+
+### Updating from `v0.11.4.4`
+- Neither the format of saved games nor the network code changed.
+- On Windows and Linux, unpack the new version into its own folder and start it from there.
+- If Android does not accept the update, remove the old app first. That may also remove its settings and saved games.
+
+### Known gaps
+- **The campaign cannot be played from start to end yet.** That is the goal of `v0.12.0`, see the [roadmap](https://github.com/Orstkhoy/goldsrc-reborn/blob/main/docs/ROADMAP.md).
+- Monsters notice the player through walls and from behind.
+- Still missing: monster spawners, barnacles, tentacles, tripmine walls, the bosses, helicopters, and companions who follow you into the next map.
+- Signs on doors and on glass are not shown, and the plants on Xen only stand there.
+
+**All changes:** [`v0.11.4.4...v0.11.4.5`](https://github.com/Orstkhoy/goldsrc-reborn/compare/v0.11.4.4...v0.11.4.5)
 
 ## v0.11.4.4: Campaign Repairs & Scenery Hotfix (fixes #46, #48, #49, #65)
 - **Nobody Gets Stuck in the Floor (`#166`):** 37 of the 71 teleports of the campaign put the player into the floor, among them those of the Lambda Core and Xen. Now they put the feet on it. A place where something is in the way is moved a little, also at the start of a map.

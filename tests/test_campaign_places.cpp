@@ -1,4 +1,4 @@
-// Where the player ends up: teleports, and starts that are not free.
+// Where the player and the items end up: teleports, starts that are not free, and the HEV suit.
 
 #include "test_harness.hpp"
 
@@ -81,9 +81,22 @@ void test_start_inside_a_crate() {
     room.engine.shutdown();
 }
 
+// The map holds the HEV suit 32 units above its platform on c1a0d, and like all items it drops
+void test_the_suit_stands_on_the_floor() {
+    Room room("{\n\"classname\" \"item_suit\"\n\"origin\" \"200 -300 40\"\n}\n");
+    const auto& items = room.engine.world_sim().pickups();
+    expect(items.size() == 1 && std::abs(items[0].origin_goldsrc.z) < 2.0f, "places: the HEV suit stands on the floor");
+    room.engine.set_noclip(false);
+    room.engine.place_player_goldsrc({168.0f, -300.0f, 36.5f}, {}, false);
+    for (int i = 0; i < 5; ++i) room.engine.step_player({}, 0.01f);
+    expect(room.engine.world_sim().player_has_suit(), "places: who touches it puts it on");
+    room.engine.shutdown();
+}
+
 } // namespace
 
 void run_campaign_place_tests() {
+    test_the_suit_stands_on_the_floor();
     test_teleport_puts_feet_on_the_floor();
     test_crouched_teleport();
     test_start_inside_a_crate();

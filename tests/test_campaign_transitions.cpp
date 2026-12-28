@@ -381,9 +381,25 @@ void test_loadsaved_when_dead() {
     expect(c.engine.is_player_dead() && c.sim().failure_fade().has_value(), "loadsaved: a dead player cannot jump back to life while the screen fades");
 }
 
+// The ride at the end of the game: the way from one scene to the next goes past the trigger that leads back to the start
+void test_teleported_player_touches_nothing_on_the_way() {
+    const auto teleports = [](std::initializer_list<f32> places) {
+        Sim s({entity("trigger_teleport", {{"model", "*1"}, {"target", "start"}}),
+               entity("info_teleport_destination", {{"targetname", "start"}, {"origin", "0 900 0"}})});
+        for (const f32 x : places) {
+            s.player = {x, 0.0f, 36.0f};
+            s.run(kDt);
+        }
+        return s.sim.take_teleport_events().size();
+    };
+    expect(teleports({-2000.0f, 2000.0f}) == 0, "teleport: who was moved far away touches nothing in between");
+    expect(teleports({-100.0f, 100.0f}) == 1, "teleport: nobody is too fast to touch one");
+}
+
 } // namespace
 
 void run_campaign_transition_tests() {
+    test_teleported_player_touches_nothing_on_the_way();
     test_volume_gates_the_exit();
     test_travellers();
     test_companion_wakes_up();
