@@ -684,6 +684,12 @@ bool BspCollisionWorld::hull_inside_solid(
     return trace.start_solid || trace.all_solid;
 }
 
+bool BspCollisionWorld::hull_touches_solid(Vec3 from_g, Vec3 to_g, u32 hull_index, const DynamicSolidBox& solid) const noexcept {
+    TraceResult trace{};
+    trace_dynamic_solids({&solid, 1u}, from_g, to_g, hull_index, trace);
+    return trace.start_solid || trace.all_solid || trace.fraction < 1.0f;
+}
+
 void BspCollisionWorld::trace_dynamic_solids(
     std::span<const DynamicSolidBox> solids,
     Vec3 start_g,

@@ -83,6 +83,8 @@ public:
     ) const noexcept;
     // Is a hull at `origin_goldsrc` inside this one solid? Ignores the map and all other solids.
     [[nodiscard]] bool hull_inside_solid(Vec3 origin_goldsrc, u32 hull_index, const DynamicSolidBox& solid) const noexcept;
+    // The same for a hull that moves in a straight line. Does it touch the solid anywhere?
+    [[nodiscard]] bool hull_touches_solid(Vec3 from_g, Vec3 to_g, u32 hull_index, const DynamicSolidBox& solid) const noexcept;
 
     // GoldSrc PM_TraceTexture: traces a ray from `start_goldsrc` to `end_goldsrc` against world BSP faces
     // and active dynamic brush submodels, returning the hit BSP miptex name (or empty string on miss/sky).
