@@ -909,7 +909,6 @@ void WorldSimulation::ground_entities(const physics::BspCollisionWorld& collisio
     // 1. Drop floating point pickups downward to the BSP floor (GoldSrc DROP_TO_FLOOR)
     for (auto& pk : pickups_) {
         if (pk.in_crate) continue; // It falls when its crate breaks
-        if (pk.kind == PickupKind::Suit) continue; // Keep HEV suit on its authored brush pedestal
         const Vec3 start{pk.origin_goldsrc.x, pk.origin_goldsrc.y, pk.origin_goldsrc.z + 4.0f};
         const Vec3 end{pk.origin_goldsrc.x, pk.origin_goldsrc.y, pk.origin_goldsrc.z - 256.0f};
         const auto tr = collision.trace_hull(start, end, 0u);

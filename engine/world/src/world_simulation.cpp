@@ -298,7 +298,10 @@ void WorldSimulation::step(
     frame.player_crouching = player_crouching;
     frame.dt = dt;
     frame.collision = collision;
-    frame.prev_p_origin = has_last_player_origin_ ? last_player_origin_goldsrc_ : player_origin_goldsrc;
+    // Who was moved far away in one step did not walk there, and touched nothing in between
+    constexpr f32 kFarthestStep = 256.0f;
+    const bool walked = has_last_player_origin_ && math::length(math::sub(player_origin_goldsrc, last_player_origin_goldsrc_)) <= kFarthestStep;
+    frame.prev_p_origin = walked ? last_player_origin_goldsrc_ : player_origin_goldsrc;
     step_env_sound_zones(player_eye_yup, collision);
     step_story_entities(player_origin_goldsrc);
     last_player_origin_goldsrc_ = player_origin_goldsrc;

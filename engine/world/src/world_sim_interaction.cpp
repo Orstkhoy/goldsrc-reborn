@@ -654,7 +654,7 @@ void WorldSimulation::step_pickups(const StepFrame& frame) {
         const f32 dx = frame.player_origin_goldsrc.x - pk.origin_goldsrc.x;
         const f32 dy = frame.player_origin_goldsrc.y - pk.origin_goldsrc.y;
         const f32 dz = frame.player_origin_goldsrc.z - pk.origin_goldsrc.z;
-        const f32 reach = (pk.kind == PickupKind::Suit) ? 38.0f : 48.0f;
+        constexpr f32 reach = 48.0f; // The origin of an item is on the floor, and that of a player 36 units above it
         bool pickup_blocked = false;
         if (pk.kind == PickupKind::Suit && frame.collision != nullptr && frame.collision->valid()) {
             const Vec3 suit_probe{pk.origin_goldsrc.x, pk.origin_goldsrc.y, pk.origin_goldsrc.z + 24.0f};

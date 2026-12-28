@@ -557,7 +557,7 @@ void Engine::spawn_funnel(const world::WorldFxEvent& fx) {
         sp.r = static_cast<f32>(fx.color_r) / 255.0f;
         sp.g = static_cast<f32>(fx.color_g) / 255.0f;
         sp.b = static_cast<f32>(fx.color_b) / 255.0f;
-        sp.base_size = 5.0f;
+        sp.base_size = 14.0f;
         sp.custom_color = true;
         sp.floats = true;
         sparks_.push_back(sp);
