@@ -7,6 +7,7 @@
 #include "gsr/core/math.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <istream>
 #include <optional>
@@ -336,6 +337,9 @@ void apply_npc_keys(NpcEntity& npc, const formats::BspEntityData& ent, i32 flags
         get_kv_float(ent.kv, "triggercondition", get_kv_float(ent.kv, "TriggerCondition", 0.0f)));
     npc.spawn_origin_goldsrc = npc.origin_goldsrc;
     npc.hits_monsterclip = (flags & kHitsMonsterClip) != 0;
+    static constexpr std::array kWithHands{"monster_scientist", "monster_barney", "monster_zombie", "monster_human_grunt", "monster_grunt_repel",
+                                           "monster_human_assassin", "monster_alien_slave", "monster_vortigaunt"};
+    npc.opens_doors = std::find(kWithHands.begin(), kWithHands.end(), npc.classname) != kWithHands.end();
     npc.ai_flags = flags & (kNpcPrisoner | kNpcWaitForScript);
     if (npc.kind == NpcKind::Walker || npc.kind == NpcKind::Leech || npc.kind == NpcKind::Controller) {
         npc.ai_flags |= flags & (kNpcWaitTillSeen | kNpcWaitUntilProvoked);
@@ -537,8 +541,7 @@ void WorldSimulation::step_npc_combat(NpcEntity& npc, const NpcFrame& f) {
     if (npc.move_speed > 0.0f && dist_xy > stop + 2.0f) {
         npc.state = NpcState::Chase;
         npc.moving = true;
-        const f32 step = std::min(npc.move_speed * f.dt, dist_xy - stop) / dist_xy;
-        move_npc(npc, d.x * step, d.y * step, f);
+        walk_npc(npc, feet_below(npc.enemy_last_seen), std::min(npc.move_speed * f.dt, dist_xy - stop), f);
     } else if (!npc.sees_enemy) {
         npc.enemy_id = -1; // Nobody is where the enemy was
     }
@@ -583,8 +586,7 @@ void WorldSimulation::step_npc_friend(NpcEntity& npc, const NpcFrame& f) {
         if (npc.move_speed > 0.0f && dist_xy > 72.0f && dist_xy < 640.0f) {
             npc.state = NpcState::Chase;
             npc.moving = true;
-            const f32 step = std::min(npc.move_speed * f.dt, dist_xy - 64.0f) / dist_xy;
-            move_npc(npc, dx * step, dy * step, f);
+            walk_npc(npc, feet_below(f.player), std::min(npc.move_speed * f.dt, dist_xy - 64.0f), f);
         }
     } else if (npc.active_sequence_name.empty() && npc.classname != "monster_sitting_scientist" && dist <= 256.0f && dist_xy > 4.0f) {
         npc.yaw_radians = std::atan2(dy, dx);

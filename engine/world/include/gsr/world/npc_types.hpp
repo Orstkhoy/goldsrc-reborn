@@ -5,8 +5,10 @@
 #include "gsr/core/math.hpp"
 #include "gsr/core/types.hpp"
 
+#include <array>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace gsr::world {
 
@@ -83,6 +85,7 @@ struct NpcEntity {
     i32 maker_index = -1;          // The monstermaker that this NPC belongs to
     bool dormant = false;          // Waits, unseen, until its monstermaker needs it
     bool hits_monsterclip = false; // func_monsterclip stops this NPC
+    bool opens_doors = false;
     NpcKind kind = NpcKind::Walker;
     bool airborne = false;         // Hangs, flies or swims, so it never falls to the floor
     f32 model_offset_z = 0.0f;     // From `origin_goldsrc`, the bottom of the NPC, up to the origin of its model
@@ -97,6 +100,11 @@ struct NpcEntity {
     f32 ai_timer = 0.0f;
     i32 ai_phase = 0;
     i32 prey_id = -1;              // What a barnacle holds, like `enemy_id`
+    std::vector<Vec3> way;         // Where it walks to get around something. Not saved, because it finds it again
+    Vec3 way_goal{};               // Where that way leads
+    f32 way_stuck = 0.0f;          // Seconds that it could not get on
+    f32 way_wait = 0.0f;           // Seconds until it may look for a way again
+    f32 way_shortcut = 0.0f;       // Seconds until it looks whether it can go straight on
     f32 reach = 0.0f;              // Length of a tripmine's laser or of a barnacle's tongue
     Vec3 aim_goldsrc{1.0f, 0.0f, 0.0f};
     std::unordered_map<std::string, std::string> spawn_keys; // What the map says about it
@@ -107,6 +115,26 @@ struct NpcEntity {
     std::string sound_attack;
     std::string sound_pain;
     std::string sound_die;
+};
+
+// What lies on a straight way that is free apart from that
+struct WalkObstacles {
+    bool door = false; // Somebody has to open one
+    bool clip = false; // A monster clip
+};
+
+inline constexpr u32 kWalkSizes = 3; // Human, large and small, like hulls 1 to 3
+
+// An info_node of the map. NPCs walk from one to the next when something is in their way (world_sim_paths.cpp).
+struct WalkNode {
+    struct Link {
+        u32 to = 0;
+        f32 length = 0.0f;
+        WalkObstacles met{};
+    };
+    Vec3 at{};
+    bool on_floor = false; // `at` is where the feet go
+    std::array<std::vector<Link>, kWalkSizes> links;
 };
 
 inline constexpr i32 kNpcEnemyPlayer = 0; // NPC ids start at 10000

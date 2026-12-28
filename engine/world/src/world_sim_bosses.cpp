@@ -339,8 +339,7 @@ void WorldSimulation::step_big_momma(NpcEntity& npc, const NpcFrame& f) {
         if (dist <= stop) return;
         npc.moving = true;
         npc.state = NpcState::Chase;
-        const f32 step = std::min(speed * f.dt, dist - stop) / dist;
-        move_npc(npc, d.x * step, d.y * step, f);
+        walk_npc(npc, math::add(npc.origin_goldsrc, d), std::min(speed * f.dt, dist - stop), f);
     };
 
     if (npc.prey_id >= 0 && npc.ai_phase == kWalksToNode && npc.active_sequence_name.empty()) {
