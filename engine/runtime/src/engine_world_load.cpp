@@ -531,7 +531,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             std::istringstream iss(org_it->second);
             if (!(iss >> org_g.x >> org_g.y >> org_g.z)) continue;
         }
-        if (has_collision && !crate_item && cls != "item_suit") {
+        if (has_collision && !crate_item) {
             const Vec3 start_g{org_g.x, org_g.y, org_g.z + 4.0f};
             const Vec3 end_g{org_g.x, org_g.y, org_g.z - 256.0f};
             const auto tr = next_collision.trace_hull(start_g, end_g, 0u);
