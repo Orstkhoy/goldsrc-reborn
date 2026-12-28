@@ -979,6 +979,15 @@ private:
         f32 dt = 0.0f;
         const physics::BspCollisionWorld* collision = nullptr; // Null when there is no valid one
     };
+    // Ways around corners (world_sim_paths.cpp)
+    [[nodiscard]] BrushEntity* door_for_npc(const NpcEntity& npc, i32 entity_id);
+    void open_door_for_npc(const NpcEntity& npc, i32 entity_id);
+    [[nodiscard]] bool can_walk(const NpcEntity& npc, Vec3 from, Vec3 to, const NpcFrame& f, WalkObstacles& met);
+    [[nodiscard]] bool can_walk_straight(const NpcEntity& npc, Vec3 from, Vec3 to, const NpcFrame& f);
+    void step_walk_nodes(const NpcFrame& f);
+    [[nodiscard]] Vec3 walk_floor(std::size_t index, const NpcFrame& f);
+    [[nodiscard]] std::vector<Vec3> find_way(const NpcEntity& npc, Vec3 goal, const NpcFrame& f);
+    void walk_npc(NpcEntity& npc, Vec3 goal, f32 distance, const NpcFrame& f);
     struct NpcEnemy {
         i32 id = -1;
         Vec3 pos{}; // Its middle
@@ -1236,6 +1245,9 @@ private:
     std::vector<MonsterClip> monster_clips_;
     std::vector<NpcShot> npc_shots_;
     std::vector<BossNode> boss_nodes_;
+    std::vector<WalkNode> walk_nodes_;
+    std::array<std::size_t, kWalkSizes> walk_links_done_{}; // How many nodes know their links
+    std::array<bool, kWalkSizes> walk_links_wanted_{};
     std::vector<TransitionVolume> transition_volumes_;
     std::vector<CameraEntity> cameras_;
     i32 view_camera_ = -1; // The camera that the player looks through

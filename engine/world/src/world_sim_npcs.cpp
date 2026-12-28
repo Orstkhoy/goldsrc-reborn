@@ -39,8 +39,8 @@ void WorldSimulation::move_npc(NpcEntity& npc, f32 step_x, f32 step_y, const Npc
         (void)place_npc(npc, {before.x + step_x, before.y + step_y, before.z});
         return;
     }
-    const u32 hull = npc.radius > 32.0f ? 2u : (npc.height <= 40.0f ? 3u : 1u);
-    const f32 half_h = hull == 2u ? 32.0f : (hull == 3u ? 18.0f : 36.0f);
+    const u32 hull = npc_hull(npc);
+    const f32 half_h = npc_hull_half_height(hull);
     // The character is in the list of solid boxes itself, so without this it would stand in its own way.
     const auto trace = [&](Vec3 from, Vec3 to) {
         return f.collision->trace_hull_ignoring(from, to, hull, npc_solid_id(npc));
@@ -51,6 +51,7 @@ void WorldSimulation::move_npc(NpcEntity& npc, f32 step_x, f32 step_y, const Npc
         const Vec3 target_c{pos_c.x + step_x, pos_c.y + step_y, pos_c.z};
         const auto wall_tr = trace(pos_c, target_c);
         if (!wall_tr.all_solid && !wall_tr.start_solid) {
+            if (wall_tr.fraction < 1.0f) open_door_for_npc(npc, wall_tr.hit_entity_id);
             bool stepped_up = false;
             if (wall_tr.fraction < 0.99f) {
                 // Attempt 18u stair step-up before falling back to wall slide
@@ -177,7 +178,7 @@ bool WorldSimulation::step_npc_script(NpcEntity& npc, const NpcFrame& f) {
     npc.moving = true;
     const f32 step = std::min(npc.script_move_speed * f.dt, dist) / std::max(dist, 0.001f);
     if (npc.airborne) fly_npc(npc, scaled(math::sub(npc.script_move_target, npc.origin_goldsrc), step), f);
-    else move_npc(npc, dx * step, dy * step, f);
+    else walk_npc(npc, npc.script_move_target, dist * step, f);
 
     const f32 mx = npc.origin_goldsrc.x - before.x, my = npc.origin_goldsrc.y - before.y;
     const bool stuck = mx * mx + my * my < 15.0f * f.dt * f.dt;
@@ -193,6 +194,7 @@ bool WorldSimulation::step_npc_script(NpcEntity& npc, const NpcFrame& f) {
 // Every NPC takes its turn.
 void WorldSimulation::step_npcs(const NpcFrame& f) {
     step_noises(f);
+    step_walk_nodes(f);
     for (auto& npc : npcs_) npc.held = false;
     for (auto& npc : npcs_) { // First, because the others must know whether they are held
         if (npc.kind == NpcKind::Barnacle && npc.alive && npc.visible) step_barnacle(npc, f);

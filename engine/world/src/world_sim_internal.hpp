@@ -249,6 +249,12 @@ inline bool try_map_weaponbox_kv(std::string_view key_lower, int qty, PickupEven
     return {npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + npc.height * 0.5f};
 }
 
+[[nodiscard]] inline Vec3 feet_below(Vec3 middle) noexcept { return {middle.x, middle.y, middle.z - 36.0f}; }
+
+// The hull of the map in which an NPC moves, and half the height of that hull
+[[nodiscard]] inline u32 npc_hull(const NpcEntity& npc) noexcept { return npc.radius > 32.0f ? 2u : (npc.height <= 40.0f ? 3u : 1u); }
+[[nodiscard]] inline f32 npc_hull_half_height(u32 hull) noexcept { return hull == 2u ? 32.0f : (hull == 3u ? 18.0f : 36.0f); }
+
 // Keys that a companion from another map has on top of those of its own map
 inline constexpr const char* kKeyHome = "gsr_home";       // Its `origin` in the map it comes from
 inline constexpr const char* kKeyHealth = "gsr_health";

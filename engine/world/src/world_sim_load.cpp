@@ -51,6 +51,9 @@ void WorldSimulation::clear() {
     monster_clips_.clear();
     npc_shots_.clear();
     boss_nodes_.clear();
+    walk_nodes_.clear();
+    walk_links_done_.fill(0);
+    walk_links_wanted_.fill(false);
     transition_volumes_.clear();
     cameras_.clear();
     view_camera_ = -1;
@@ -578,6 +581,11 @@ void WorldSimulation::load_from_world(
             }
         }
 
+        if (cls == "info_node") {
+            WalkNode node{};
+            if (!is_deathmatch && parse_vec3(get_kv_str(ent.kv, "origin"), node.at)) walk_nodes_.push_back(std::move(node));
+            continue;
+        }
         if (cls == "info_bigmomma") {
             load_boss_node(ent);
             continue;
