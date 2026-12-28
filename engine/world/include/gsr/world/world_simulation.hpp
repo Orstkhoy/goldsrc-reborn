@@ -249,6 +249,7 @@ struct ChangeLevelRequest {
         f32 health = 0.0f;
     };
     std::vector<Companion> companions;
+    std::vector<Companion> visitors; // Named characters nearby. One comes along if a scene of the next map waits for him
     std::vector<Crate> crates;
     std::string map_name;
     std::string landmark_name;
@@ -1153,6 +1154,7 @@ private:
     [[nodiscard]] f32 mover_rotation_deg(const BrushEntity& ent, f32 progress) const noexcept;
     [[nodiscard]] bool has_axis_rotation(const BrushEntity& ent) const noexcept;
     [[nodiscard]] bool is_yaw_parented_child(const BrushEntity& ent) const noexcept;
+    [[nodiscard]] static bool is_turned_train(const BrushEntity& ent) noexcept; // Around its `ref_point`
     void step_mover_state(BrushEntity& ent, f32 dt);
     void step_train(BrushEntity& ent, f32 dt);
     void sync_parented_children();

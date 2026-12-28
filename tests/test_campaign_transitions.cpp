@@ -116,6 +116,27 @@ void test_travellers() {
     expect(back.sim.npcs().size() == 1 && back.npc().origin_goldsrc.y == 80.0f, "transition: who comes home does not meet himself");
 }
 
+// c0a0e: the guard who opens the tram stands in the map before, and nobody has asked him to come along.
+void test_actor_for_a_scene() {
+    const auto req = leave_with_two(true);
+    expect(req.visitors.size() == 1 && req.visitors[0].spawn_keys.at("targetname") == "sci", "transition: who has a name and does not follow is remembered");
+    const auto lm = entity("info_landmark", {{"targetname", "lm"}, {"origin", "1100 0 0"}});
+    const auto scene = entity("scripted_sequence", {{"targetname", "scene"}, {"m_iszEntity", "sci"}, {"m_fMoveTo", "1"}, {"origin", "1250 -40 0"}});
+    const auto own = entity("monster_scientist", {{"targetname", "sci"}, {"origin", "1300 0 0"}});
+    Sim next({lm, scene});
+    expect(world::arriving_companions(req, Sim({lm}).mesh).size() == 1, "transition: without a scene for him he stays at home");
+    expect(world::arriving_companions(req, Sim({lm, scene, own}).mesh).size() == 1, "transition: or if the map has its own actor");
+    world::add_companions(next.mesh, world::arriving_companions(req, next.mesh));
+    next.sim.load_from_world(next.mesh);
+    expect(next.sim.npcs().size() == 2, "transition: the actor for a scene arrives");
+    const auto& sci = next.npc(1);
+    expect(sci.targetname == "sci" && !sci.following && math::length(math::sub(sci.origin_goldsrc, {1150.0f, -40.0f, 0.0f})) < 1.0f,
+           "transition: he stands where he stood, and does not follow the player");
+    next.fire("scene");
+    next.run(4.0f);
+    expect(std::abs(next.npc(1).origin_goldsrc.x - 1250.0f) < 2.0f, "transition: and he plays the scene");
+}
+
 world::ChangeLevelRequest arrival() {
     world::ChangeLevelRequest req{};
     req.map_name = "next";
@@ -402,6 +423,7 @@ void run_campaign_transition_tests() {
     test_teleported_player_touches_nothing_on_the_way();
     test_volume_gates_the_exit();
     test_travellers();
+    test_actor_for_a_scene();
     test_companion_wakes_up();
     test_crates_with_one_name();
     test_real_level_change();

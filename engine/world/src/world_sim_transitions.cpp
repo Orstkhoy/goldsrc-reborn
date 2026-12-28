@@ -25,6 +25,7 @@ namespace {
 constexpr f32 kCompanionRange = 512.0f; // How far a companion may be behind when the map has no volume
 constexpr f32 kSameCrate = 16.0f;       // The same crate stands at the same place of both maps
 constexpr std::size_t kMaxTravellers = 16;
+constexpr std::size_t kMaxVisitors = 64;
 
 std::string text(f32 v) {
     std::ostringstream out;
@@ -70,6 +71,15 @@ void WorldSimulation::collect_travellers(ChangeLevelRequest& req, Vec3 landmark)
         if (!has_volume && math::length(math::sub(at, last_player_origin_goldsrc_)) > kCompanionRange) continue;
         req.companions.push_back({npc.classname, npc.spawn_keys, math::sub(at, landmark), npc.yaw_radians, npc.health});
     }
+    // The next map may have a scene for somebody who stands here, like the guard who opens the tram on c0a0e
+    for (const auto& npc : npcs_) {
+        if (npc.targetname.empty() || !npc.alive || !npc.visible || npc.dormant || npc.held || npc.script_index >= 0) continue;
+        if (npc.following || npc.kind == NpcKind::BigMomma || req.visitors.size() >= kMaxVisitors) continue;
+        const Vec3 at = npc.origin_goldsrc;
+        if (!in_transition_volume(req.landmark_name, {at.x - npc.radius, at.y - npc.radius, at.z},
+                                  {at.x + npc.radius, at.y + npc.radius, at.z + npc.height})) continue;
+        req.visitors.push_back({npc.classname, npc.spawn_keys, math::sub(at, landmark), npc.yaw_radians, npc.health});
+    }
     if (!has_volume) return;
     for (const auto& ent : entities_) {
         if (ent.kind != BrushEntityKind::Pushable || ent.killed || ent.broken || req.crates.size() >= kMaxTravellers) continue;
@@ -103,9 +113,17 @@ std::vector<formats::BspEntityData> arriving_companions(const ChangeLevelRequest
     };
     // Only into a map with a path for it. Where one stands already, the fight starts anew, like everything in that map.
     const bool boss_may_come = has("info_bigmomma") && !has("monster_bigmomma");
-    for (const auto& who : req.companions) {
-        const bool is_boss = who.classname == "monster_bigmomma";
-        if (is_boss && !boss_may_come) continue;
+    const auto name_of = [](const auto& keys, const char* key) { return to_lower(get_kv_str(keys, key)); };
+    const auto is_expected = [&](const std::string& name) { // A scene waits for him, and nobody here can play it
+        bool waits = false;
+        for (const auto& ent : mesh.entities) {
+            if (ent.classname.starts_with("monster") && (name_of(ent.kv, "targetname") == name || name_of(ent.kv, "netname") == name)) return false;
+            if (ent.classname != "scripted_sequence" && ent.classname != "aiscripted_sequence") continue;
+            waits = waits || name_of(ent.kv, "m_iszEntity") == name || name_of(ent.kv, "m_iszentity") == name;
+        }
+        return waits && std::none_of(out.begin(), out.end(), [&](const auto& ent) { return name_of(ent.kv, "targetname") == name; });
+    };
+    const auto arrive = [&](const ChangeLevelRequest::Companion& who, bool follows) {
         formats::BspEntityData ent{};
         ent.classname = who.classname;
         ent.kv = who.spawn_keys;
@@ -115,8 +133,15 @@ std::vector<formats::BspEntityData> arriving_companions(const ChangeLevelRequest
         ent.kv.erase("angle");
         ent.kv["angles"] = "0 " + text(who.yaw_radians * 180.0f / math::kPi) + " 0";
         ent.kv[kKeyHealth] = text(who.health);
-        if (!is_boss) ent.kv[kKeyFollows] = "1";
+        if (follows) ent.kv[kKeyFollows] = "1";
         out.push_back(std::move(ent));
+    };
+    for (const auto& who : req.companions) {
+        const bool is_boss = who.classname == "monster_bigmomma";
+        if (!is_boss || boss_may_come) arrive(who, !is_boss);
+    }
+    for (const auto& who : req.visitors) {
+        if (is_expected(name_of(who.spawn_keys, "targetname"))) arrive(who, false);
     }
     return out;
 }

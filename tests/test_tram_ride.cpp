@@ -282,6 +282,27 @@ void test_tram_at_the_end_of_its_track() {
     expect(std::abs(t.sim.entity_yaw_by_targetname("tram") - math::kPi * 0.5f) < 0.01f, "tram: and it stays like that");
 }
 
+// c0a0e: the door of the tram is a train of its own, and the map turns it.
+void test_door_of_the_tram_is_turned() {
+    const auto door = [](const Keys& turned) {
+        Track t;
+        t.add({{"classname", "path_corner"}, {"targetname", "c1"}, {"origin", "500 0 0"}});
+        t.box({-28.0f, -5.0f, -40.0f}, {28.0f, 5.0f, 40.0f});
+        Keys keys{{"classname", "func_train"}, {"targetname", "door"}, {"model", "*1"}, {"target", "c1"}};
+        keys.insert(keys.end(), turned.begin(), turned.end());
+        t.add(keys);
+        t.load();
+        t.run(0.5f);
+        const auto box = t.sim.collect_solid_boxes().front();
+        return Vec3{box.maxs_goldsrc.x - box.mins_goldsrc.x, box.maxs_goldsrc.y - box.mins_goldsrc.y, t.sim.entity_yaw_by_targetname("door")};
+    };
+    const Vec3 plain = door({}), by_angle = door({{"angle", "90"}}), by_angles = door({{"angles", "0 90 0"}});
+    expect(plain.x == 56.0f && plain.z == 0.0f, "tram: a door without an angle stays as it is");
+    for (const Vec3 d : {by_angle, by_angles}) {
+        expect(std::abs(d.x - 10.0f) < 0.1f && std::abs(d.y - 56.0f) < 0.1f && std::abs(d.z - math::kPi * 0.5f) < 0.01f, "tram: a door with an angle is turned");
+    }
+}
+
 // c0a0a: the tram arrives far away from the track point where it starts when the map is loaded directly.
 void test_tram_stays_on_track_after_level_change() {
     const auto arrive = [](Vec3 at, f32 yaw = math::kPi) { // drives east
@@ -340,5 +361,6 @@ void run_tram_ride_tests() {
     test_tram_waits_and_starts_again();
     test_track_elevator_takes_the_tram();
     test_tram_at_the_end_of_its_track();
+    test_door_of_the_tram_is_turned();
     test_tram_stays_on_track_after_level_change();
 }
