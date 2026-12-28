@@ -253,6 +253,7 @@ inline bool try_map_weaponbox_kv(std::string_view key_lower, int qty, PickupEven
 inline constexpr const char* kKeyHome = "gsr_home";       // Its `origin` in the map it comes from
 inline constexpr const char* kKeyHealth = "gsr_health";
 inline constexpr const char* kKeyFollows = "gsr_follows";
+inline constexpr const char* kKeyAtNode = "gsr_at_node"; // A Gonarch that arrives at its next node, not where it stood
 
 inline constexpr f32 kEnemyMemorySeconds = 6.0f; // How long an NPC looks for an enemy that it does not see any more
 inline constexpr std::size_t kMaxNpcShots = 64;

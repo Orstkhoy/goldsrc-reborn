@@ -648,6 +648,7 @@ void WorldSimulation::deserialize_state(std::string_view data) {
     npc_shots_.clear();
     noises_.clear();
     for (auto& cam : cameras_) cam.active = false;
+    for (auto& clip : monster_clips_) clip.killed = false;
     view_camera_ = -1;
     failure_ = -1; // A game that is lost already is not worth keeping
     reload_requested_ = false;
@@ -873,6 +874,9 @@ void WorldSimulation::deserialize_state(std::string_view data) {
             }
         } else if (tag == "npcai") {
             deserialize_npc_ai_line(ls);
+        } else if (tag == "clipgone") {
+            std::size_t clip = 0;
+            if (ls >> clip && clip < monster_clips_.size()) monster_clips_[clip].killed = true;
         } else if (tag == "camera") {
             deserialize_camera_line(ls);
         } else {

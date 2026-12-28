@@ -965,7 +965,9 @@ private:
     void kill_script_entities(const std::string& name);
     void serialize_scripts(std::ostream& out) const;
     bool deserialize_script_line(const std::string& tag, std::istream& in);
-    [[nodiscard]] bool in_monster_clip(const NpcEntity& npc, Vec3 feet_goldsrc) const noexcept;
+    struct MonsterClip;
+    [[nodiscard]] const MonsterClip* find_monster_clip(const NpcEntity& npc, Vec3 feet_goldsrc) const noexcept;
+    [[nodiscard]] bool place_npc(NpcEntity& npc, Vec3 feet_goldsrc) const noexcept;
 
     // NPCs (world_sim_npcs.cpp) and monsters (world_sim_monsters.cpp)
     struct NpcFrame { // Everything in GoldSrc coordinates
@@ -998,11 +1000,14 @@ private:
         std::string target;       // The next node
         std::string reach_target; // Fires when the boss arrives
         std::string sequence;     // Animation at the node
+        std::string presequence;  // Animation before the boss sets out for the node
         Vec3 origin_goldsrc{};
         f32 yaw_radians = 0.0f;
         f32 radius = 0.0f;
         f32 delay = 0.0f;
         f32 health = 0.0f;        // The boss fights here until it has lost this much. 0 = only passes by
+        bool runs = false;        // The boss runs to the node
+        bool waits = false;       // The boss stays here until the player leaves the map, and goes on in the next one
     };
     struct CameraEntity {
         std::string targetname;
@@ -1037,6 +1042,11 @@ private:
     struct TransitionVolume {
         std::string name; // Of the landmark
         physics::VolumeBox box{};
+    };
+    struct MonsterClip {
+        std::string targetname;
+        physics::VolumeBox box{};
+        bool killed = false;
     };
     struct Noise {
         Vec3 pos{};
@@ -1083,6 +1093,7 @@ private:
     // Level changes (world_sim_transitions.cpp)
     [[nodiscard]] bool in_transition_volume(const std::string& landmark, Vec3 mins, Vec3 maxs) const noexcept;
     void collect_travellers(ChangeLevelRequest& req, Vec3 landmark) const;
+    [[nodiscard]] std::unordered_map<std::string, std::string> boss_travel_keys(const NpcEntity& npc) const;
     void place_arriving_crates(const ChangeLevelRequest& req, Vec3 landmark);
 
     // Bosses (world_sim_bosses.cpp)
@@ -1094,6 +1105,7 @@ private:
     void strike_with_tentacle(NpcEntity& npc, Vec3 at, f32 reach, f32 damage, const NpcFrame& f);
     void step_big_momma(NpcEntity& npc, const NpcFrame& f);
     void reach_boss_node(NpcEntity& npc);
+    void leap_down(NpcEntity& npc, Vec3 d, const NpcFrame& f);
     void step_nihilanth(NpcEntity& npc, const NpcFrame& f);
     void step_dying_nihilanth(NpcEntity& npc, const NpcFrame& f);
     bool survive_boss_damage(NpcEntity& npc, f32 damage);
@@ -1221,7 +1233,7 @@ private:
     std::vector<ScriptedSentence> scripted_sentences_;
     std::vector<ScriptedSequence> scripted_sequences_;
     std::vector<MonsterMaker> monster_makers_;
-    std::vector<physics::VolumeBox> monster_clip_volumes_;
+    std::vector<MonsterClip> monster_clips_;
     std::vector<NpcShot> npc_shots_;
     std::vector<BossNode> boss_nodes_;
     std::vector<TransitionVolume> transition_volumes_;

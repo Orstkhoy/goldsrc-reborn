@@ -35,12 +35,8 @@ bool WorldSimulation::npc_runs_into_player(const NpcEntity& npc, Vec3 origin, co
 // Walks a character, up stairs and along walls, and keeps it on the floor. It stops in front of the player.
 void WorldSimulation::move_npc(NpcEntity& npc, f32 step_x, f32 step_y, const NpcFrame& f) {
     const Vec3 before = npc.origin_goldsrc;
-    const auto place = [&](Vec3 feet) {
-        const bool blocked = npc.hits_monsterclip && in_monster_clip(npc, feet) && !in_monster_clip(npc, before);
-        npc.origin_goldsrc = blocked ? before : feet;
-    };
     if (f.collision == nullptr) {
-        place({before.x + step_x, before.y + step_y, before.z});
+        (void)place_npc(npc, {before.x + step_x, before.y + step_y, before.z});
         return;
     }
     const u32 hull = npc.radius > 32.0f ? 2u : (npc.height <= 40.0f ? 3u : 1u);
@@ -98,7 +94,9 @@ void WorldSimulation::move_npc(NpcEntity& npc, f32 step_x, f32 step_y, const Npc
     const f32 drop = std::max(18.0f, 320.0f * f.dt);
     const auto down = [&](Vec3 from) { return trace(from, {from.x, from.y, from.z - drop}); };
     auto floor_tr = down(pos_c);
-    const bool leaves_floor = floor_tr.fraction >= 1.0f && down(start_c).fraction < 1.0f; // `SV_movestep` stays on the edge
+    // `SV_movestep` stays on the edge. A monster clip below is as good as a floor.
+    const bool on_clip = npc.hits_monsterclip && find_monster_clip(npc, {pos_c.x, pos_c.y, floor_tr.end_pos.z - half_h}) != nullptr;
+    const bool leaves_floor = floor_tr.fraction >= 1.0f && !on_clip && down(start_c).fraction < 1.0f;
     if (leaves_floor || npc_runs_into_player(npc, {pos_c.x, pos_c.y, floor_tr.end_pos.z - half_h}, f)) {
         pos_c = start_c;
         floor_tr = down(pos_c);
@@ -107,17 +105,14 @@ void WorldSimulation::move_npc(NpcEntity& npc, f32 step_x, f32 step_y, const Npc
         pos_c = floor_tr.end_pos;
     }
     const Vec3 origin{pos_c.x, pos_c.y, pos_c.z - half_h};
-    if (!npc_runs_into_player(npc, origin, f)) place(origin);
+    if (!npc_runs_into_player(npc, origin, f)) (void)place_npc(npc, origin);
 }
 
 // One step through air or water, along walls. It stops in front of the player too.
 void WorldSimulation::fly_npc(NpcEntity& npc, Vec3 delta, const NpcFrame& f) {
     const Vec3 before = npc.origin_goldsrc;
-    const auto place = [&](Vec3 at) {
-        if (!npc.hits_monsterclip || !in_monster_clip(npc, at) || in_monster_clip(npc, before)) npc.origin_goldsrc = at;
-    };
     if (f.collision == nullptr) {
-        place(math::add(before, delta));
+        (void)place_npc(npc, math::add(before, delta));
         return;
     }
     const u32 hull = npc.radius > 32.0f ? 2u : (npc.height <= 12.0f ? 0u : (npc.height <= 40.0f ? 3u : 1u));
@@ -132,15 +127,29 @@ void WorldSimulation::fly_npc(NpcEntity& npc, Vec3 delta, const NpcFrame& f) {
         delta = math::sub(delta, scaled(tr.plane_normal, math::dot(delta, tr.plane_normal)));
     }
     const Vec3 origin{at.x, at.y, at.z - half_h};
-    if (!npc_runs_into_player(npc, origin, f)) place(origin);
+    if (!npc_runs_into_player(npc, origin, f)) (void)place_npc(npc, origin);
 }
 
-bool WorldSimulation::in_monster_clip(const NpcEntity& npc, Vec3 feet) const noexcept {
+const WorldSimulation::MonsterClip* WorldSimulation::find_monster_clip(const NpcEntity& npc, Vec3 feet) const noexcept {
     const Vec3 mins{feet.x - npc.radius, feet.y - npc.radius, feet.z};
     const Vec3 maxs{feet.x + npc.radius, feet.y + npc.radius, feet.z + npc.height};
-    return std::any_of(monster_clip_volumes_.begin(), monster_clip_volumes_.end(), [&](const physics::VolumeBox& clip) {
-        return aabb_overlaps(mins, maxs, clip.mins_goldsrc, clip.maxs_goldsrc);
+    const auto found = std::find_if(monster_clips_.begin(), monster_clips_.end(), [&](const MonsterClip& clip) {
+        return !clip.killed && aabb_overlaps(mins, maxs, clip.box.mins_goldsrc, clip.box.maxs_goldsrc);
     });
+    return found != monster_clips_.end() ? &*found : nullptr;
+}
+
+// Moves an NPC unless a monster clip is in its way. One that lies below it carries it. Returns whether it moved.
+bool WorldSimulation::place_npc(NpcEntity& npc, Vec3 feet) const noexcept {
+    const Vec3 before = npc.origin_goldsrc;
+    if (npc.hits_monsterclip && find_monster_clip(npc, before) == nullptr) { // Who is inside one already may get out
+        if (const auto* clip = find_monster_clip(npc, feet); clip != nullptr) {
+            feet.z = clip->box.maxs_goldsrc.z + 0.05f;
+            if (feet.z > before.z + 1.0f || find_monster_clip(npc, feet) != nullptr) return false;
+        }
+    }
+    npc.origin_goldsrc = feet;
+    return true;
 }
 
 // Returns false if the NPC is in no script.
