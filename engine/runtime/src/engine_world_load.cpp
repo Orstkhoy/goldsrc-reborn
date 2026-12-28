@@ -519,6 +519,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         else if (cls == "ammo_crossbow") { mdl_rel = "models/w_crossbow_clip.mdl"; fallback_cat = 3; }
         else if (cls == "ammo_rpgclip") { mdl_rel = "models/w_rpgammo.mdl"; fallback_cat = 3; }
         else if (cls == "ammo_gaussclip" || cls == "ammo_egonclip") { mdl_rel = "models/w_gaussammo.mdl"; fallback_cat = 3; }
+        else if (cls == "env_beverage") { mdl_rel = "models/can.mdl"; fallback_cat = 0; }
         else if (cls == "weaponbox") { mdl_rel = "models/w_weaponbox.mdl"; fallback_cat = 3; }
         if (mdl_rel == nullptr) continue;
 
@@ -531,7 +532,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
             std::istringstream iss(org_it->second);
             if (!(iss >> org_g.x >> org_g.y >> org_g.z)) continue;
         }
-        if (has_collision && !crate_item && cls != "item_suit") {
+        if (has_collision && !crate_item && cls != "item_suit" && cls != "env_beverage") {
             const Vec3 start_g{org_g.x, org_g.y, org_g.z + 4.0f};
             const Vec3 end_g{org_g.x, org_g.y, org_g.z - 256.0f};
             const auto tr = next_collision.trace_hull(start_g, end_g, 0u);

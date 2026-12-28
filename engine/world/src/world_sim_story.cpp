@@ -43,7 +43,7 @@ bool WorldSimulation::load_story_entity(const formats::BspEntityData& ent) {
     return true;
 }
 
-// env_shooter and gibshooter throw pieces of wood, metal and so on. We show them as debris or sparks, not as models.
+// env_shooter and gibshooter throw pieces of wood, metal and so on, and env_blood splashes. We show them as debris or sparks, not as models.
 void WorldSimulation::load_gib_shooter(const formats::BspEntityData& ent) {
     EnvFxEntity fx{};
     fx.targetname = to_lower(get_kv_str(ent.kv, "targetname"));
@@ -51,15 +51,18 @@ void WorldSimulation::load_gib_shooter(const formats::BspEntityData& ent) {
     const std::string model = to_lower(get_kv_str(ent.kv, "shootmodel"));
     const bool glows = model.ends_with(".spr");
     fx.kind = glows ? WorldFxKind::Spark : WorldFxKind::Debris;
-    fx.magnitude = std::clamp(get_kv_float(ent.kv, "m_igibs", 3.0f), 1.0f, 32.0f);
+    const bool blood = ent.classname == "env_blood";
+    fx.magnitude = std::clamp(blood ? get_kv_float(ent.kv, "amount", 100.0f) / 10.0f : get_kv_float(ent.kv, "m_igibs", 3.0f), 1.0f, 32.0f);
     fx.radius = 16.0f;
     fx.duration = -1.0f; // Only when it is triggered
-    fx.fires_once = (static_cast<i32>(get_kv_float(ent.kv, "spawnflags", 0.0f)) & 1) == 0;
+    fx.fires_once = !blood && (static_cast<i32>(get_kv_float(ent.kv, "spawnflags", 0.0f)) & 1) == 0;
     struct Look { const char* model; u8 r, g, b; };
     static constexpr Look kLooks[] = {{"wood", 140, 100, 60}, {"metal", 120, 120, 125}, {"catwalk", 120, 120, 125}, {"glass", 190, 215, 225},
                                       {"concrete", 150, 145, 135}, {"cinder", 150, 145, 135}, {"rock", 130, 115, 95}};
     const auto look = std::find_if(std::begin(kLooks), std::end(kLooks), [&](const Look& l) { return model.find(l.model) != std::string::npos; });
-    if (ent.classname == "gibshooter") {
+    if (blood && get_kv_float(ent.kv, "color", 0.0f) == 1.0f) { // Of an alien
+        fx.color_r = 190; fx.color_g = 185; fx.color_b = 40;
+    } else if (blood || ent.classname == "gibshooter") {
         fx.color_r = 130; fx.color_g = 12; fx.color_b = 12;
     } else if (look != std::end(kLooks)) {
         fx.color_r = look->r; fx.color_g = look->g; fx.color_b = look->b;

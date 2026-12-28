@@ -276,7 +276,11 @@ void WorldSimulation::load_from_world(
             continue;
         }
         if (!get_kv_str(ent.kv, "model").starts_with('*') && load_story_entity(ent)) continue;
-        if (cls == "env_shooter" || cls == "gibshooter") {
+        if (cls == "env_funnel") {
+            load_funnel(ent);
+            continue;
+        }
+        if (cls == "env_shooter" || cls == "gibshooter" || cls == "env_blood") {
             load_gib_shooter(ent);
             continue;
         }
@@ -603,7 +607,7 @@ void WorldSimulation::load_from_world(
         }
 
         // Volumes. A monster clip stops only the monsters that ask for it, so it never becomes a solid of its own
-        if (cls == "func_monsterclip" || cls == "trigger_transition") {
+        if (cls == "func_monsterclip" || cls == "trigger_transition" || cls == "env_bubbles") {
             u32 model = 0;
             const std::string ref = get_kv_str(ent.kv, "model");
             if (ref.size() > 1 && ref[0] == '*') model = static_cast<u32>(std::strtoul(ref.c_str() + 1, nullptr, 10));
@@ -613,6 +617,7 @@ void WorldSimulation::load_from_world(
                     math::add(sm.mins_goldsrc, sm.base_origin_goldsrc), math::add(sm.maxs_goldsrc, sm.base_origin_goldsrc)
                 };
                 if (cls == "func_monsterclip") monster_clips_.push_back({to_lower(get_kv_str(ent.kv, "targetname")), box});
+                else if (cls == "env_bubbles") load_bubbles(ent, box);
                 else transition_volumes_.push_back({to_lower(get_kv_str(ent.kv, "targetname")), box});
             }
             continue;
@@ -641,6 +646,9 @@ void WorldSimulation::load_from_world(
         item.crate_id = crate.id;
         item.in_crate = true;
         pickups_.push_back(std::move(item));
+    }
+    for (const auto& ent : mesh.entities) {
+        if (to_lower(ent.classname) == "env_beverage") load_soda_machine(ent);
     }
 
     // Link interior buttons AND cabin doors/wall_toggles (e.g. c0a0e tram door!)

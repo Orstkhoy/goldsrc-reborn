@@ -512,6 +512,10 @@ void Engine::step_world_sound_fx_and_sentences(f32 dt) {
             if (ensure_sound_loaded("buttons/spark1.wav")) {
                 play_sound_auto({"buttons/spark1.wav", fx.position_yup, true, 0.75f, 1.0f});
             }
+        } else if (fx.kind == world::WorldFxKind::Bubbles) {
+            spawn_bubbles(fx.position_yup, fx.end_position_yup, static_cast<int>(fx.magnitude));
+        } else if (fx.kind == world::WorldFxKind::Funnel) {
+            spawn_funnel(fx);
         } else if (fx.kind == world::WorldFxKind::Debris) {
             const int chunks = std::clamp(static_cast<int>(fx.magnitude), 8, 32);
             spawn_debris_chunks(

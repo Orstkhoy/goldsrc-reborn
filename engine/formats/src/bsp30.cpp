@@ -108,6 +108,7 @@ Result<BspWorldMesh> build_bsp30_world(
                     if (cls.rfind("trigger_", 0) == 0 ||
                         cls == "func_clip" ||
                         cls == "func_monsterclip" ||
+                        cls == "env_bubbles" ||
                         cls == "func_ladder" ||
                         cls == "func_buyzone" ||
                         cls == "func_bomb_target" ||

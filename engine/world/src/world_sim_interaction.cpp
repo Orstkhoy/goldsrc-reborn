@@ -611,6 +611,21 @@ void WorldSimulation::drop_crate_item(const BrushEntity& crate) {
     }
 }
 
+// A soda machine gives one can after another, but never a second one while the first is still there.
+void WorldSimulation::dispense_can(const std::string& name) {
+    for (auto& can : pickups_) {
+        if (can.dispenser != name || can.cans_left <= 0 || can.respawn_timer <= 0.0f) continue;
+        --can.cans_left;
+        move_pickup(can, can.slot);
+        can.in_crate = false;
+        can.falling = true;
+        can.respawn_timer = 0.0f;
+        can.hold = 1.0f; // Otherwise the player would take it before anybody can see it
+        emit_pickup_slice(can, true);
+        sound_events_.push_back({"weapons/g_bounce3.wav", physics::BspCollisionWorld::goldsrc_to_yup(can.slot), 0.8f, 1.0f, true});
+    }
+}
+
 // Point Pickups (healthkits, HEV batteries, weapons, ammo)
 void WorldSimulation::step_pickups(const StepFrame& frame) {
     for (auto& pk : pickups_) {
@@ -634,6 +649,8 @@ void WorldSimulation::step_pickups(const StepFrame& frame) {
                 }
             }
         }
+        pk.hold = std::max(0.0f, pk.hold - frame.dt);
+        if (pk.hold > 0.0f) continue;
         const f32 dx = frame.player_origin_goldsrc.x - pk.origin_goldsrc.x;
         const f32 dy = frame.player_origin_goldsrc.y - pk.origin_goldsrc.y;
         const f32 dz = frame.player_origin_goldsrc.z - pk.origin_goldsrc.z;
@@ -646,7 +663,7 @@ void WorldSimulation::step_pickups(const StepFrame& frame) {
         }
         if (!pickup_blocked && (dx * dx + dy * dy + dz * dz <= reach * reach)) {
             // Single-player Campaign & Hazard Course (!is_deathmatch_) consume pickups permanently!
-            pk.respawn_timer = (!is_deathmatch_ || pk.kind == PickupKind::LongJump || pk.kind == PickupKind::Suit)
+            pk.respawn_timer = (!is_deathmatch_ || !pk.dispenser.empty() || pk.kind == PickupKind::LongJump || pk.kind == PickupKind::Suit)
                 ? kPickupTaken
                 : 20.0f;
             emit_pickup_slice(pk, false);
