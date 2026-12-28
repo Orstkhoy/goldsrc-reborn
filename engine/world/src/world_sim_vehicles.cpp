@@ -169,6 +169,25 @@ void WorldSimulation::reset_for_new_round() {
     map_fog_ = initial_map_fog_;
 }
 
+// A train without `func_traincontrols` is driven from anywhere on it, like those of On a Rail. Returns its id, or -1.
+i32 WorldSimulation::train_driven_from_deck(Vec3 player_origin_goldsrc, f32 half_height) const noexcept {
+    for (const auto& train : entities_) {
+        if (train.killed || !train.solid || train.kind != BrushEntityKind::TrackTrain) continue;
+        if ((train.spawnflags & 2) != 0) continue; // SF_TRACKTRAIN_NOCONTROL
+        const Vec3 d = math::sub(player_origin_goldsrc, math::add(train.ref_point, train.offset_g));
+        const f32 c = std::cos(train.cur_yaw_radians);
+        const f32 s = std::sin(train.cur_yaw_radians);
+        const Vec3 at = math::add(train.ref_point, {d.x * c + d.y * s, d.y * c - d.x * s, d.z - half_height});
+        if (at.x < train.base_mins_goldsrc.x || at.x > train.base_maxs_goldsrc.x || at.y < train.base_mins_goldsrc.y ||
+            at.y > train.base_maxs_goldsrc.y || at.z < train.base_mins_goldsrc.z || at.z > train.base_maxs_goldsrc.z + 36.0f) continue;
+        const bool has_controls = std::any_of(entities_.begin(), entities_.end(), [&](const BrushEntity& ctrl) {
+            return !ctrl.killed && ctrl.kind == BrushEntityKind::TrainControls && ctrl.target == train.targetname;
+        });
+        if (!has_controls) return train.id;
+    }
+    return -1;
+}
+
 bool WorldSimulation::try_toggle_vehicle_or_turret_use(
     Vec3 player_origin_goldsrc,
     Vec3 player_eye_yup,
@@ -194,6 +213,16 @@ bool WorldSimulation::try_toggle_vehicle_or_turret_use(
             }
         }
         return nullptr;
+    };
+
+    const auto take_controls = [&](const BrushEntity& veh, i32 controls_id) {
+        controlled_vehicle_id_ = veh.id;
+        controlled_controls_id_ = controls_id;
+        controlled_vehicle_gear_ = veh.moving
+            ? (veh.reverse_gear ? -1 : std::clamp(static_cast<int>(std::round((veh.cur_speed / std::max(1.0f, veh.speed)) * 4.0f)), 1, 4))
+            : 0;
+        vehicle_gear_cooldown_ = 0.0f;
+        sound_events_.push_back({"plats/train_use1.wav", entity_center_yup(veh), 0.80f, 1.0f, true});
     };
 
     // 1. Check `func_traincontrols` & `func_vehiclecontrols` brush volumes overlapping the player
@@ -222,15 +251,16 @@ bool WorldSimulation::try_toggle_vehicle_or_turret_use(
             if (want_kind == BrushEntityKind::TrackTrain && (veh->spawnflags & 2) != 0) {
                 continue; // SF_TRACKTRAIN_NOCONTROL
             }
-            controlled_vehicle_id_ = veh->id;
-            controlled_controls_id_ = ctrl.id;
-            controlled_vehicle_gear_ = veh->moving
-                ? (veh->reverse_gear ? -1 : std::clamp(static_cast<int>(std::round((veh->cur_speed / std::max(1.0f, veh->speed)) * 4.0f)), 1, 4))
-                : 0;
-            vehicle_gear_cooldown_ = 0.0f;
-            sound_events_.push_back({"plats/train_use1.wav", entity_center_yup(*veh), 0.80f, 1.0f, true});
+            take_controls(*veh, ctrl.id);
             return true;
         }
+    }
+
+    const i32 train_id = train_driven_from_deck(player_origin_goldsrc, half_h);
+    for (const auto& train : entities_) {
+        if (train.id != train_id) continue;
+        take_controls(train, -1);
+        return true;
     }
 
     // 1b. Direct deck mount for `func_vehicle` when map author placed no separate `func_vehiclecontrols`
@@ -335,6 +365,7 @@ void WorldSimulation::step_vehicles_and_turrets(
     // Surface `has_nearby_usable_` prompt when standing at vehicle controls or facing a controllable turret
     if (controlled_vehicle_id_ <= 0 && controlled_turret_id_ <= 0) {
         const f32 half_h = player_crouching ? 18.0f : 36.0f;
+        if (train_driven_from_deck(player_origin_goldsrc, half_h) > 0) has_nearby_usable_ = true;
         const Vec3 p_min{player_origin_goldsrc.x - 18.0f, player_origin_goldsrc.y - 18.0f, player_origin_goldsrc.z - half_h};
         const Vec3 p_max{player_origin_goldsrc.x + 18.0f, player_origin_goldsrc.y + 18.0f, player_origin_goldsrc.z + half_h};
         for (const auto& e : entities_) {

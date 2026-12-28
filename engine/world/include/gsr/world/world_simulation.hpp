@@ -1184,6 +1184,7 @@ private:
         Vec3 look_dir_yup,
         bool player_crouching
     );
+    [[nodiscard]] i32 train_driven_from_deck(Vec3 player_origin_goldsrc, f32 half_height) const noexcept;
     void step_vehicles_and_turrets(
         Vec3 player_origin_goldsrc,
         Vec3 player_eye_yup,

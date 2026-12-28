@@ -47,7 +47,7 @@ void WorldSimulation::load_scenery(const formats::BspEntityData& ent, bool monst
     NpcEntity npc{};
     if (!parse_vec3(get_kv_str(ent.kv, "origin"), npc.origin_goldsrc)) return;
     npc.model_path = get_kv_str(ent.kv, "model");
-    if (!npc.model_path.ends_with(".mdl")) npc.model_path = kind->model;
+    if (!to_lower(npc.model_path).ends_with(".mdl")) npc.model_path = kind->model;
     if (npc.model_path.empty()) return;
     npc.id = 10000 + static_cast<i32>(npcs_.size());
     npc.classname = cls;

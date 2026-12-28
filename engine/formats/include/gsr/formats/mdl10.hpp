@@ -166,6 +166,11 @@ struct MdlSkinnedVertexRef {
 // Complete animated GoldSrc MDL v10 rig (supports multi-blend RLE mstudioanimvalue_t, two-layer gait/upper skeleton,
 // STUDIO_MERGE p_*.mdl attachments, quaternion slerp, per-bone OBB hitboxes, attachments, bone controllers 0..4,
 // multi-submodel bodygroups, skin families, and *T.mdl / IDSQ *01.mdl companions).
+struct Mdl10Model;
+
+// The vertices of all parts that `body_value` does not show, like the pistol in the holster of a guard who holds it.
+[[nodiscard]] std::vector<u32> hidden_mdl10_body_vertices(const Mdl10Model& model, i32 body_value);
+
 struct Mdl10Model {
     std::string name;
     Vec3 eye_position_goldsrc{};
