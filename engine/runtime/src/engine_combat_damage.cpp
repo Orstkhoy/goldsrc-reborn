@@ -633,13 +633,14 @@ void Engine::step_sparks_and_decals(f32 dt) {
             SparkParticle& sp = sparks_[i];
             sp.life -= dt;
             if (sp.life <= 0.0f) continue;
-            sp.vel_yup.y -= (sp.custom_color ? 560.0f : 420.0f) * dt;
+            if (sp.in_water && !collision_.is_in_water(physics::BspCollisionWorld::yup_to_goldsrc(sp.pos_yup))) continue;
+            if (!sp.floats) sp.vel_yup.y -= (sp.custom_color ? 560.0f : 420.0f) * dt;
             const Vec3 next_y{
                 sp.pos_yup.x + sp.vel_yup.x * dt,
                 sp.pos_yup.y + sp.vel_yup.y * dt,
                 sp.pos_yup.z + sp.vel_yup.z * dt
             };
-            if (sp.custom_color && collision_.valid()) {
+            if (sp.custom_color && !sp.floats && collision_.valid()) {
                 const Vec3 g0 = physics::BspCollisionWorld::yup_to_goldsrc(sp.pos_yup);
                 const Vec3 g1 = physics::BspCollisionWorld::yup_to_goldsrc(next_y);
                 const auto tr = collision_.trace_hull(g0, g1, 0u);

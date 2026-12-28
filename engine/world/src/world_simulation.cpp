@@ -319,6 +319,7 @@ void WorldSimulation::step(
     // Controllable map vehicles (`func_tracktrain` gears / `func_vehicle`), mounted/AI turrets, and active beams
     step_vehicles_and_turrets(player_origin_goldsrc, player_eye_yup, look_dir_yup, dt, collision, player_crouching);
     step_env_beams(frame.p_min, frame.p_max, dt, collision);
+    step_bubbles(frame.player_origin_goldsrc, dt);
 
     step_movers(dt);
     sync_parented_children();

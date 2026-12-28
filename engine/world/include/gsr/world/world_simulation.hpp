@@ -154,7 +154,9 @@ enum class WorldFxKind {
     Fade,
     Beam,
     Spark,
-    Debris
+    Debris,
+    Bubbles, // Between `position_yup` and `end_position_yup`
+    Funnel   // Particles that fly to one point, or away from it with flag 1
 };
 
 struct WorldFxEvent {
@@ -490,6 +492,10 @@ public:
         i32 crate_id = 0;      // The brush that drops it, or 0
         bool in_crate = false; // Nobody can see or take it until that brush breaks
         bool falling = false;  // Just dropped, and not on the floor yet
+        std::string dispenser{}; // Name of the soda machine that it comes from
+        Vec3 slot{};             // Where the machine drops it
+        int cans_left = 0;
+        f32 hold = 0.0f;         // Seconds until it can be taken
     };
     [[nodiscard]] const std::vector<PickupItem>& pickups() const noexcept { return pickups_; }
     bool try_collect_pickup_for_actor(
@@ -669,6 +675,7 @@ private:
         bool active = false;
         bool killed = false;
         bool fires_once = false;
+        Vec3 size_goldsrc{}; // Of a volume with bubbles
     };
 
     struct GamePlayerEquip {
@@ -920,6 +927,11 @@ private:
     bool load_story_entity(const formats::BspEntityData& ent);
     void load_scenery(const formats::BspEntityData& ent, bool monsters_allowed);
     void load_gib_shooter(const formats::BspEntityData& ent);
+    void load_funnel(const formats::BspEntityData& ent);
+    void load_bubbles(const formats::BspEntityData& ent, const physics::VolumeBox& box);
+    void step_bubbles(Vec3 player_goldsrc, f32 dt);
+    void load_soda_machine(const formats::BspEntityData& ent);
+    void dispense_can(const std::string& name);
     void tell_story(StoryEntity& se);
     void fire_story_entities(const std::string& name);
     void kill_story_entities(const std::string& name);

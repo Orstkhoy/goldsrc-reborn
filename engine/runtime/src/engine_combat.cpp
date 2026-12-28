@@ -515,6 +515,55 @@ void Engine::spawn_impact_sparks(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, int 
     }
 }
 
+void Engine::spawn_bubbles(Vec3 low_yup, Vec3 high_yup, int count) {
+    const auto share = [&] {
+        spread_rng_ = spread_rng_ * 1664525u + 1013904223u;
+        return static_cast<f32>((spread_rng_ >> 8) & 0xFFFFu) / 65535.0f;
+    };
+    const Vec3 lo{std::min(low_yup.x, high_yup.x), std::min(low_yup.y, high_yup.y), std::min(low_yup.z, high_yup.z)};
+    const Vec3 hi{std::max(low_yup.x, high_yup.x), std::max(low_yup.y, high_yup.y), std::max(low_yup.z, high_yup.z)};
+    for (int i = 0; i < count && sparks_.size() < 160u; ++i) { // Leaves room for sparks and debris
+        SparkParticle sp{};
+        sp.pos_yup = {lo.x + share() * (hi.x - lo.x), lo.y + share() * (hi.y - lo.y), lo.z + share() * (hi.z - lo.z)};
+        sp.vel_yup = {(share() - 0.5f) * 12.0f, 45.0f + share() * 45.0f, (share() - 0.5f) * 12.0f};
+        sp.in_water = collision_.valid() && collision_.is_in_water(physics::BspCollisionWorld::yup_to_goldsrc(sp.pos_yup));
+        // Other water ends at the top of the volume
+        sp.life = sp.max_life = sp.in_water ? 6.0f : std::max(0.1f, (hi.y - sp.pos_yup.y) / sp.vel_yup.y);
+        sp.r = 0.75f;
+        sp.g = 0.88f;
+        sp.b = 0.95f;
+        sp.base_size = 1.0f + share() * 1.2f;
+        sp.custom_color = true;
+        sp.floats = true;
+        sparks_.push_back(sp);
+    }
+}
+
+void Engine::spawn_funnel(const world::WorldFxEvent& fx) {
+    const int count = static_cast<int>(fx.magnitude);
+    const bool away = (fx.spawnflags & 1) != 0;
+    for (int i = 0; i < count && sparks_.size() < 256u; ++i) {
+        // Evenly spread over a ball
+        const f32 up = 1.0f - 2.0f * (static_cast<f32>(i) + 0.5f) / static_cast<f32>(count);
+        const f32 round = std::sqrt(1.0f - up * up);
+        const f32 turn = 2.399963f * static_cast<f32>(i);
+        const f32 far = fx.radius * (0.5f + 0.5f * static_cast<f32>(i % 7) / 6.0f);
+        const Vec3 out{std::cos(turn) * round * far, up * far, std::sin(turn) * round * far};
+        SparkParticle sp{};
+        sp.life = sp.max_life = std::max(0.1f, fx.duration);
+        const f32 speed = (away ? 1.0f : -1.0f) / sp.max_life;
+        sp.pos_yup = away ? fx.position_yup : math::add(fx.position_yup, out);
+        sp.vel_yup = {out.x * speed, out.y * speed, out.z * speed};
+        sp.r = static_cast<f32>(fx.color_r) / 255.0f;
+        sp.g = static_cast<f32>(fx.color_g) / 255.0f;
+        sp.b = static_cast<f32>(fx.color_b) / 255.0f;
+        sp.base_size = 14.0f;
+        sp.custom_color = true;
+        sp.floats = true;
+        sparks_.push_back(sp);
+    }
+}
+
 void Engine::spawn_debris_chunks(Vec3 center_goldsrc, f32 radius, f32 r, f32 g, f32 b, int count) {
     const Vec3 center_y = physics::BspCollisionWorld::goldsrc_to_yup(center_goldsrc);
     auto next_rand = [&]() -> f32 {

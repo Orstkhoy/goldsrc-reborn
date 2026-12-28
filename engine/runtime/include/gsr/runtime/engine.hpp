@@ -564,6 +564,8 @@ private:
     void poll_async_dns_connect();
     void update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect);
     void spawn_impact_sparks(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, int count);
+    void spawn_bubbles(Vec3 low_yup, Vec3 high_yup, int count);
+    void spawn_funnel(const world::WorldFxEvent& fx);
     void spawn_blood_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, bool heavy_splatter = false);
     void spawn_spray_decal(Vec3 hit_pos_goldsrc, Vec3 normal_goldsrc, u8 logo_id = 0u);
     void spawn_blood_fx(Vec3 hit_pos_goldsrc, Vec3 shot_dir_goldsrc, bool headshot = false, bool killed = false);
@@ -980,6 +982,8 @@ private:
         f32 b = 0.25f;
         f32 base_size = 2.2f;
         bool custom_color = false;
+        bool floats = false;   // Neither falls nor hits anything
+        bool in_water = false; // A bubble, which is gone at the surface
     };
     static constexpr std::size_t kMaxBulletDecals = 64u;
     static constexpr std::size_t kMaxBulletDecalsCap = 512u;

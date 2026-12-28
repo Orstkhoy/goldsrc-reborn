@@ -821,9 +821,12 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
         }
     }
     fire_story_entities(t_low);
+    dispense_can(t_low);
     for (auto& fx : env_fx_) {
         if (fx.killed || fx.targetname != t_low) continue;
-        if (fx.kind == WorldFxKind::Beam) {
+        if (fx.kind == WorldFxKind::Bubbles) {
+            fx.active = trigger_state == 2 ? !fx.active : trigger_state == 1;
+        } else if (fx.kind == WorldFxKind::Beam) {
             const bool next_active = (trigger_state == 0) ? false
                                    : (trigger_state == 1) ? true
                                    : !fx.active;
