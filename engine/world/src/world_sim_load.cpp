@@ -48,7 +48,7 @@ void WorldSimulation::clear() {
     scripted_sentences_.clear();
     scripted_sequences_.clear();
     monster_makers_.clear();
-    monster_clip_volumes_.clear();
+    monster_clips_.clear();
     npc_shots_.clear();
     boss_nodes_.clear();
     transition_volumes_.clear();
@@ -520,7 +520,7 @@ void WorldSimulation::load_from_world(
             if (cls == "monstermaker") {
                 load_monster_maker(ent);
             } else if (auto npc = make_npc(ent, 10000 + static_cast<i32>(npcs_.size())); npc) {
-                if (ent.kv.contains(kKeyFollows)) { // Came along from another map
+                if (ent.kv.contains(kKeyFollows)) { // Came along with the player from another map
                     npc->following = true;
                     npc->ai_flags = 0; // What held him back at home is over
                     npc->health = std::clamp(get_kv_float(ent.kv, kKeyHealth, npc->max_health), 1.0f, npc->max_health);
@@ -602,7 +602,7 @@ void WorldSimulation::load_from_world(
                 const physics::VolumeBox box{
                     math::add(sm.mins_goldsrc, sm.base_origin_goldsrc), math::add(sm.maxs_goldsrc, sm.base_origin_goldsrc)
                 };
-                if (cls == "func_monsterclip") monster_clip_volumes_.push_back(box);
+                if (cls == "func_monsterclip") monster_clips_.push_back({to_lower(get_kv_str(ent.kv, "targetname")), box});
                 else transition_volumes_.push_back({to_lower(get_kv_str(ent.kv, "targetname")), box});
             }
             continue;

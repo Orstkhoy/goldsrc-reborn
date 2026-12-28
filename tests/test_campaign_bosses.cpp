@@ -267,6 +267,62 @@ void test_gonarch_fights() {
     expect(math::length(math::sub(c.sim().npcs().at(0).origin_goldsrc, {200.0f, -400.0f, 0.0f})) < 60.0f, "gonarch: it gets to its node in a real room");
 }
 
+// Its fight goes over three maps. At the seam it waits for the player, and the nodes there have the same names.
+void test_gonarch_waits_at_the_seam() {
+    Sim s({entity("monster_bigmomma", {{"origin", "0 0 0"}, {"netname", "n1"}}),
+           entity("info_bigmomma", {{"targetname", "n0"}, {"origin", "0 900 0"}, {"reachtarget", "wrong"}, {"target", "n1"}}),
+           entity("info_bigmomma", {{"targetname", "n1"}, {"origin", "200 0 0"}, {"target", "seam"}}),
+           entity("info_bigmomma", {{"targetname", "seam"}, {"origin", "400 0 0"}, {"spawnflags", "3"}, {"target", "beyond"}}),
+           entity("info_bigmomma", {{"targetname", "beyond"}, {"origin", "400 300 0"}, {"reachtarget", "wrong"}}), bell("wrong")});
+    s.run(10.0f);
+    expect(s.heard["wrong"] == 0, "gonarch: `netname` names the first node, and it waits at a node with the flag for it");
+    expect(std::abs(s.npc().origin_goldsrc.x - 400.0f) < 20.0f && std::abs(s.npc().origin_goldsrc.y) < 1.0f, "gonarch: it waits right there");
+    (void)s.sim.damage_npc(s.npc().id, 5000.0f);
+    s.run(3.0f);
+    expect(s.npc().alive && s.heard["wrong"] == 0, "gonarch: no weapon can kill it or drive it away there");
+}
+
+void test_gonarch_runs_and_roars() {
+    const auto way = [](const char* flags, const char* roar) {
+        Sim s({entity("monster_bigmomma", {{"origin", "0 0 0"}, {"netname", "a"}}),
+               entity("info_bigmomma", {{"targetname", "a"}, {"origin", "10 0 0"}, {"target", "b"}}),
+               entity("info_bigmomma", {{"targetname", "b"}, {"origin", "2000 0 0"}, {"spawnflags", flags}, {"presequence", roar}})});
+        s.run(1.0f);
+        const std::string sequence = s.npc().active_sequence_name;
+        s.run(3.0f);
+        return std::pair{s.npc().origin_goldsrc.x, sequence};
+    };
+    expect(way("1", "").first > way("0", "").first * 1.8f, "gonarch: it runs to a node with the flag for it");
+    expect(way("0", "angry1").second == "angry1" && way("0", "").second.empty(), "gonarch: it plays `presequence` before it sets out");
+    expect(way("0", "angry1").first < way("0", "").first - 100.0f && way("0", "angry1").first > 200.0f, "gonarch: it stands still for that, then it goes");
+}
+
+// In its last map it stands on a monster clip, until the map takes that away.
+void test_gonarch_falls_with_the_clip() {
+    // The crate *6 as a clip, high above the open floor
+    Chamber c({entity("monster_bigmomma", {{"origin", "-160 -160 180"}, {"spawnflags", "4"}}),
+               entity("func_monsterclip", {{"targetname", "web"}, {"model", "*6"}, {"origin", "0 0 100"}}),
+               entity("trigger_relay", {{"targetname", "cut"}, {"killtarget", "web"}})});
+    const auto height = [&] { return c.sim().npcs().at(0).origin_goldsrc.z; };
+    c.run(200);
+    const f32 on_clip = height();
+    expect(on_clip > 120.0f, "gonarch: a monster clip below it is a floor");
+    std::string before;
+    c.sim().serialize_state(before);
+    c.sim().fire_target("cut");
+    c.run(5);
+    std::string after;
+    c.sim().serialize_state(after);
+    c.run(200);
+    expect(height() < 20.0f, "gonarch: it falls when the map removes the clip");
+    c.sim().deserialize_state(before);
+    c.run(200);
+    expect(std::abs(height() - on_clip) < 1.0f, "gonarch: the clip is back in the saved game from before");
+    c.sim().deserialize_state(after);
+    c.run(200);
+    expect(height() < 20.0f, "gonarch: and gone in the one from after");
+}
+
 void test_nihilanth() {
     Sim s({entity("monster_nihilanth", {{"origin", "800 0 600"}, {"target", "won"}}), entity("info_target", {{"targetname", "n_max"}, {"origin", "0 0 200"}}),
            bell("won"), bell("n_dead")});
@@ -356,6 +412,9 @@ void run_campaign_boss_tests() {
     test_tentacle_walls();
     test_gonarch();
     test_gonarch_fights();
+    test_gonarch_waits_at_the_seam();
+    test_gonarch_runs_and_roars();
+    test_gonarch_falls_with_the_clip();
     test_nihilanth();
     test_nihilanth_ends_the_game();
     test_trigger_conditions_from_bsp();

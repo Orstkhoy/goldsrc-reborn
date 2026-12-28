@@ -1,4 +1,4 @@
-// What crosses a level change with the player: trigger_transition, companions and crates.
+// What crosses a level change with the player: trigger_transition, companions, the Gonarch and crates.
 
 #include "gsr/world/world_simulation.hpp"
 
@@ -56,6 +56,11 @@ void WorldSimulation::collect_travellers(ChangeLevelRequest& req, Vec3 landmark)
         return v.name == req.landmark_name;
     });
     for (const auto& npc : npcs_) {
+        // Its path goes on in the next map, however far ahead it is
+        if (npc.kind == NpcKind::BigMomma && npc.alive && npc.visible && !npc.dormant && req.companions.size() < kMaxTravellers) {
+            req.companions.push_back({npc.classname, boss_travel_keys(npc), math::sub(npc.origin_goldsrc, landmark), npc.yaw_radians, npc.health});
+            continue;
+        }
         const bool can = npc.alive && npc.visible && !npc.dormant && !npc.held && npc.script_index < 0 && npc.following;
         if (!can || npc.faction != NpcFaction::Friendly || req.companions.size() >= kMaxTravellers) continue;
         const Vec3 at = npc.origin_goldsrc;
@@ -93,7 +98,14 @@ std::vector<formats::BspEntityData> arriving_companions(const ChangeLevelRequest
         }
     }
     if (!landmark) return out;
+    const auto has = [&](const char* classname) {
+        return std::any_of(mesh.entities.begin(), mesh.entities.end(), [&](const auto& ent) { return ent.classname == classname; });
+    };
+    // Only into a map with a path for it. Where one stands already, the fight starts anew, like everything in that map.
+    const bool boss_may_come = has("info_bigmomma") && !has("monster_bigmomma");
     for (const auto& who : req.companions) {
+        const bool is_boss = who.classname == "monster_bigmomma";
+        if (is_boss && !boss_may_come) continue;
         formats::BspEntityData ent{};
         ent.classname = who.classname;
         ent.kv = who.spawn_keys;
@@ -103,7 +115,7 @@ std::vector<formats::BspEntityData> arriving_companions(const ChangeLevelRequest
         ent.kv.erase("angle");
         ent.kv["angles"] = "0 " + text(who.yaw_radians * 180.0f / math::kPi) + " 0";
         ent.kv[kKeyHealth] = text(who.health);
-        ent.kv[kKeyFollows] = "1";
+        if (!is_boss) ent.kv[kKeyFollows] = "1";
         out.push_back(std::move(ent));
     }
     return out;

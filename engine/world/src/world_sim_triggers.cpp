@@ -103,6 +103,7 @@ void WorldSimulation::kill_target(std::string_view name) {
     if (name.empty()) return;
     const std::string t_low = to_lower(name);
     kill_story_entities(t_low);
+    for (auto& clip : monster_clips_) clip.killed = clip.killed || clip.targetname == t_low;
     for (auto& ent : entities_) {
         if (ent.targetname == t_low && !ent.killed) {
             ent.killed = true;

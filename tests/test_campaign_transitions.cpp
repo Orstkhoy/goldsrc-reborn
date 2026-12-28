@@ -213,6 +213,50 @@ void test_real_level_change() {
     expect(c.engine.load_game("t").ok() && find() != nullptr && find()->following, "transition: the saved game brings him back there, too");
 }
 
+// The Gonarch goes on in the next map with the node where it was, however far away the player is.
+void test_gonarch_crosses() {
+    const auto mother = entity("monster_bigmomma", {{"targetname", "mom"}, {"origin", "1500 0 0"}, {"netname", "a"}});
+    const auto leave = [&](f32 seconds) {
+        Sim s({kLandmark, kExit, mother, entity("info_bigmomma", {{"targetname", "a"}, {"origin", "1600 0 0"}, {"target", "seam"}}),
+               entity("info_bigmomma", {{"targetname", "seam"}, {"origin", "1900 0 0"}, {"spawnflags", "3"}, {"target", "x"}})});
+        s.run(seconds);
+        s.fire("go");
+        return s.sim.take_changelevel_request();
+    };
+    struct Next : Sim {
+        explicit Next(const world::ChangeLevelRequest& req, bool has_own = false)
+            : Sim({entity("info_landmark", {{"targetname", "lm"}, {"origin", "100 1000 0"}}), bell("first"), bell("on"),
+                   entity("info_bigmomma", {{"targetname", "start"}, {"origin", "1200 1000 0"}, {"reachtarget", "first"}, {"target", "seam"}}),
+                   entity("info_bigmomma", {{"targetname", "seam"}, {"origin", "2200 1000 0"}, {"reachtarget", "on"}, {"target", "end"}}),
+                   entity("info_bigmomma", {{"targetname", "end"}, {"origin", "2600 1000 0"}, {"health", "50"}}),
+                   has_own ? entity("monster_bigmomma", {{"targetname", "own"}, {"origin", "0 0 0"}}) : entity("info_null", {})}) {
+            world::add_companions(mesh, world::arriving_companions(req, mesh));
+            sim.load_from_world(mesh);
+        }
+    };
+    const auto waited = leave(6.0f);
+    expect(waited.companions.size() == 1, "gonarch: it goes along, far away from the player");
+    Next next(waited);
+    expect(next.sim.npcs().size() == 1 && next.npc().targetname == "mom" && !next.npc().following, "gonarch: it is the same one, and no companion");
+    expect(math::length(math::sub(next.npc().origin_goldsrc, {1900.0f, 1000.0f, 0.0f})) < 60.0f, "gonarch: it comes from where it waited");
+    next.run(4.0f);
+    expect(next.heard["on"] == 1 && next.heard["first"] == 0, "gonarch: it goes on with the node of the same name");
+
+    Next hurried(leave(1.5f)); // On its way to the seam
+    expect(hurried.npc().origin_goldsrc.x == 2200.0f, "gonarch: a player who is faster finds it at that node");
+    hurried.run(1.0f);
+    expect(hurried.heard["on"] == 1 && hurried.heard["first"] == 0, "gonarch: it goes on from there, too");
+
+    Next early(leave(0.1f)); // This map does not know the node
+    expect(early.npc().origin_goldsrc.x == 1200.0f, "gonarch: without a node of that name it starts at the first one");
+    early.run(1.0f);
+    expect(early.heard["first"] == 1, "gonarch: and follows the path from there");
+
+    expect(Next(waited, true).sim.npcs().size() == 1 && Next(waited, true).npc().targetname == "own", "gonarch: a map with its own one keeps only that");
+    Sim elsewhere({entity("info_landmark", {{"targetname", "lm"}, {"origin", "0 0 0"}})});
+    expect(world::arriving_companions(waited, elsewhere.mesh).empty(), "gonarch: it does not come into a map without a path for it");
+}
+
 void test_camera() {
     Sim s({entity("trigger_camera", {{"targetname", "cam"}, {"origin", "0 0 100"}, {"angles", "0 90 0"}, {"target", "eye"}, {"wait", "3"}, {"spawnflags", "4"}}),
            entity("info_target", {{"targetname", "eye"}, {"origin", "500 0 100"}})});
@@ -345,6 +389,7 @@ void run_campaign_transition_tests() {
     test_companion_wakes_up();
     test_crates_with_one_name();
     test_real_level_change();
+    test_gonarch_crosses();
     test_camera();
     test_camera_freezes_player();
     test_loadsaved();

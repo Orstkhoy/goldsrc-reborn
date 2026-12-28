@@ -948,6 +948,9 @@ void WorldSimulation::serialize_npc_ai(std::ostream& out) const {
             << n.enemy_last_seen.x << ' ' << n.enemy_last_seen.y << ' ' << n.enemy_last_seen.z << ' '
             << n.ai_timer << ' ' << n.ai_phase << ' ' << n.prey_id << ' ' << n.reach << ' ' << n.trigger_condition << '\n';
     }
+    for (std::size_t i = 0; i < monster_clips_.size(); ++i) {
+        if (monster_clips_[i].killed) out << "clipgone " << i << '\n';
+    }
 }
 
 void WorldSimulation::deserialize_npc_ai_line(std::istream& in) {

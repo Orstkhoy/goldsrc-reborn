@@ -35,8 +35,16 @@ constexpr i32 kStaysAtNode = 1;
 constexpr i32 kLeavesNode = 2;
 
 constexpr f32 kGonarchHealthFactor = 1.5f; // Skill "medium"
+constexpr f32 kGonarchRunFactor = 2.0f;
+constexpr f32 kGonarchFallSpeed = 500.0f;
+constexpr f32 kGonarchLeap = 96.0f; // It jumps to a node that is this much lower and close by
 constexpr f32 kMortarGravity = 400.0f;
 constexpr f32 kBossStuckSeconds = 3.0f;
+constexpr f32 kNodeSequenceSeconds = 1.5f; // How long an animation at a node is at least seen
+
+// Spawnflags of info_bigmomma
+constexpr int kNodeRun = 1;
+constexpr int kNodeWait = 2;
 
 // NpcEntity::ai_phase of a Nihilanth that is dying
 constexpr i32 kFallsApart = 100;
@@ -192,6 +200,10 @@ void WorldSimulation::load_boss_node(const formats::BspEntityData& ent) {
     node.reach_target = to_lower(get_kv_str(ent.kv, "reachtarget"));
     if (node.reach_target.empty()) node.reach_target = to_lower(get_kv_str(ent.kv, "message"));
     node.sequence = get_kv_str(ent.kv, "reachsequence");
+    node.presequence = get_kv_str(ent.kv, "presequence");
+    const int flags = static_cast<int>(get_kv_float(ent.kv, "spawnflags", 0.0f));
+    node.runs = (flags & kNodeRun) != 0;
+    node.waits = (flags & kNodeWait) != 0;
     if (!parse_vec3(get_kv_str(ent.kv, "origin"), node.origin_goldsrc)) return;
     Vec3 angles{0.0f, get_kv_float(ent.kv, "angle", 0.0f), 0.0f};
     (void)parse_vec3(get_kv_str(ent.kv, "angles"), angles);
@@ -211,10 +223,14 @@ void WorldSimulation::prepare_bosses() {
     };
     for (auto& npc : npcs_) {
         if (npc.kind != NpcKind::BigMomma) continue;
-        // `target` names the first node, like in Half-Life. If it does not, it is what fires on death, and the path
-        // starts at the node that no other node leads to.
-        i32 first = find(npc.target);
-        if (first >= 0) npc.target.clear();
+        // `netname` or `target` names the first node. If `target` does not, it is what fires on death. Without a
+        // name, the path starts at the node that no other node leads to.
+        i32 first = find(to_lower(get_kv_str(npc.spawn_keys, "netname")));
+        const bool lost = first < 0 || npc.spawn_keys.contains(kKeyAtNode);
+        if (const i32 named = find(npc.target); named >= 0) {
+            if (first < 0) first = named;
+            npc.target.clear();
+        }
         for (std::size_t i = 0; first < 0 && i < boss_nodes_.size(); ++i) {
             const bool follows = std::any_of(boss_nodes_.begin(), boss_nodes_.end(), [&](const BossNode& n) {
                 return !n.target.empty() && n.target == boss_nodes_[i].targetname;
@@ -223,6 +239,9 @@ void WorldSimulation::prepare_bosses() {
         }
         npc.prey_id = first;
         npc.ai_phase = first >= 0 ? kWalksToNode : kStaysAtNode;
+        if (first >= 0 && lost && npc.spawn_keys.contains(kKeyHome)) { // From another map, and not from the seam
+            npc.origin_goldsrc = npc.spawn_origin_goldsrc = boss_nodes_[static_cast<std::size_t>(first)].origin_goldsrc;
+        }
         // Where the path ends, the last node can name something that is no node: that fires on death, too
         i32 last = first;
         for (std::size_t i = 0; last >= 0 && i < boss_nodes_.size() && npc.target.empty(); ++i) {
@@ -233,10 +252,23 @@ void WorldSimulation::prepare_bosses() {
     }
 }
 
+// What another map has to know about a Gonarch: the name of the node it is busy with. The maps of its fight share a
+// landmark, and the node where it waits is right behind the seam. From anywhere else, it starts at a node there.
+std::unordered_map<std::string, std::string> WorldSimulation::boss_travel_keys(const NpcEntity& npc) const {
+    auto keys = npc.spawn_keys;
+    keys.erase(kKeyAtNode);
+    const bool has_node = npc.prey_id >= 0 && npc.prey_id < static_cast<i32>(boss_nodes_.size());
+    if (has_node) keys["netname"] = boss_nodes_[static_cast<std::size_t>(npc.prey_id)].targetname;
+    else keys.erase("netname");
+    const bool waits = has_node && npc.ai_phase == kStaysAtNode && boss_nodes_[static_cast<std::size_t>(npc.prey_id)].waits;
+    if (!waits) keys[kKeyAtNode] = "1";
+    return keys;
+}
+
 void WorldSimulation::reach_boss_node(NpcEntity& npc) {
     const BossNode node = boss_nodes_[static_cast<std::size_t>(npc.prey_id)]; // A copy: targets can change a lot
     npc.ai_phase = kStaysAtNode;
-    npc.ai_timer = node.delay;
+    npc.ai_timer = node.sequence.empty() ? node.delay : std::max(node.delay, kNodeSequenceSeconds);
     npc.script_stuck_timer = 0.0f;
     npc.yaw_radians = node.yaw_radians;
     npc.active_sequence_name = node.sequence;
@@ -244,8 +276,31 @@ void WorldSimulation::reach_boss_node(NpcEntity& npc) {
     const bool last = std::none_of(boss_nodes_.begin(), boss_nodes_.end(), [&](const BossNode& n) {
         return !node.target.empty() && n.targetname == node.target;
     });
-    if (last) npc.prey_id = -1; // Now it can die
+    if (last && !node.waits) npc.prey_id = -1; // Now it can die
     if (!node.reach_target.empty()) fire_target(node.reach_target);
+}
+
+// Off the ledge first, then down. Where a wall is in the way, straight down.
+void WorldSimulation::leap_down(NpcEntity& npc, Vec3 d, const NpcFrame& f) {
+    npc.moving = true;
+    const Vec3 middle{0.0f, 0.0f, 32.0f}; // Of hull 2
+    const auto fly = [&](Vec3 step) {
+        const Vec3 from = npc.origin_goldsrc;
+        Vec3 to = math::add(from, step);
+        if (f.collision != nullptr) {
+            const auto tr = f.collision->trace_hull_ignoring(math::add(from, middle), math::add(to, middle), 2u, npc_solid_id(npc));
+            if (tr.start_solid || tr.all_solid) return false;
+            to = math::sub(tr.end_pos, middle);
+        }
+        return !npc_runs_into_player(npc, to, f) && place_npc(npc, to) && math::length(math::sub(npc.origin_goldsrc, from)) > math::length(step) * 0.5f;
+    };
+    const f32 share = npc.move_speed * kGonarchRunFactor * f.dt / std::max(length_xy(d), 1.0f);
+    const Vec3 ahead{d.x * share, d.y * share, 0.0f};
+    const Vec3 at = math::add(npc.origin_goldsrc, middle);
+    const bool on_ledge = f.collision != nullptr &&
+                          f.collision->trace_hull_ignoring(at, {at.x, at.y, at.z - kGonarchLeap}, 2u, npc_solid_id(npc)).fraction < 1.0f;
+    const Vec3 fall{0.0f, 0.0f, on_ledge ? 0.0f : -kGonarchFallSpeed * f.dt};
+    if (!fly(math::add(ahead, fall)) && !on_ledge) (void)fly(fall);
 }
 
 void WorldSimulation::step_big_momma(NpcEntity& npc, const NpcFrame& f) {
@@ -259,10 +314,10 @@ void WorldSimulation::step_big_momma(NpcEntity& npc, const NpcFrame& f) {
 
     // An index from a damaged saved game must not lead anywhere
     if (npc.prey_id >= static_cast<i32>(boss_nodes_.size())) npc.prey_id = -1;
-    if (npc.ai_phase == kStaysAtNode && npc.ai_timer <= 0.0f) npc.active_sequence_name.clear();
+    if (npc.ai_timer <= 0.0f) npc.active_sequence_name.clear();
     if (npc.prey_id >= 0) {
         const BossNode& node = boss_nodes_[static_cast<std::size_t>(npc.prey_id)];
-        if (npc.ai_phase == kStaysAtNode && node.health <= 0.0f && npc.ai_timer <= 0.0f) npc.ai_phase = kLeavesNode;
+        if (npc.ai_phase == kStaysAtNode && node.health <= 0.0f && npc.ai_timer <= 0.0f && !node.waits) npc.ai_phase = kLeavesNode;
         if (npc.ai_phase == kLeavesNode) {
             const auto next = std::find_if(boss_nodes_.begin(), boss_nodes_.end(), [&](const BossNode& n) {
                 return !node.target.empty() && n.targetname == node.target;
@@ -270,21 +325,25 @@ void WorldSimulation::step_big_momma(NpcEntity& npc, const NpcFrame& f) {
             npc.prey_id = next != boss_nodes_.end() ? static_cast<i32>(next - boss_nodes_.begin()) : -1;
             npc.ai_phase = npc.prey_id >= 0 ? kWalksToNode : kStaysAtNode;
             npc.active_sequence_name.clear();
+            if (npc.prey_id >= 0 && !next->presequence.empty()) {
+                npc.active_sequence_name = next->presequence;
+                npc.ai_timer = kNodeSequenceSeconds;
+            }
         }
     }
 
     const Vec3 to_enemy = math::sub(npc.enemy_last_seen, npc_middle(npc));
     const f32 enemy_dist = length_xy(to_enemy);
-    const auto walk = [&](Vec3 d, f32 stop) {
+    const auto walk = [&](Vec3 d, f32 stop, f32 speed) {
         const f32 dist = length_xy(d);
         if (dist <= stop) return;
         npc.moving = true;
         npc.state = NpcState::Chase;
-        const f32 step = std::min(npc.move_speed * f.dt, dist - stop) / dist;
+        const f32 step = std::min(speed * f.dt, dist - stop) / dist;
         move_npc(npc, d.x * step, d.y * step, f);
     };
 
-    if (npc.prey_id >= 0 && npc.ai_phase == kWalksToNode) {
+    if (npc.prey_id >= 0 && npc.ai_phase == kWalksToNode && npc.active_sequence_name.empty()) {
         const BossNode& node = boss_nodes_[static_cast<std::size_t>(npc.prey_id)];
         const Vec3 d = math::sub(node.origin_goldsrc, npc.origin_goldsrc);
         const f32 near = std::max(node.radius, 16.0f);
@@ -294,9 +353,13 @@ void WorldSimulation::step_big_momma(NpcEntity& npc, const NpcFrame& f) {
         }
         npc.yaw_radians = std::atan2(d.y, d.x);
         const Vec3 before = npc.origin_goldsrc;
-        walk(d, near * 0.5f);
+        if (d.z < -kGonarchLeap && -d.z * 2.0f > length_xy(d)) { // Down a shaft
+            leap_down(npc, d, f);
+        } else {
+            walk(d, near * 0.5f, node.runs ? npc.move_speed * kGonarchRunFactor : npc.move_speed);
+        }
         // There are no paths around corners here. A boss that cannot get on would stop the whole map.
-        const bool stuck = length_xy(math::sub(npc.origin_goldsrc, before)) < npc.move_speed * f.dt * 0.1f;
+        const bool stuck = math::length(math::sub(npc.origin_goldsrc, before)) < npc.move_speed * f.dt * 0.1f;
         npc.script_stuck_timer = stuck ? npc.script_stuck_timer + f.dt : 0.0f;
         if (npc.script_stuck_timer > kBossStuckSeconds && !npc_runs_into_player(npc, node.origin_goldsrc, f)) {
             npc.script_stuck_timer = 0.0f;
@@ -304,7 +367,7 @@ void WorldSimulation::step_big_momma(NpcEntity& npc, const NpcFrame& f) {
         }
     } else if (sees && npc.active_sequence_name.empty()) {
         npc.yaw_radians = std::atan2(to_enemy.y, to_enemy.x);
-        if (npc.prey_id < 0 && enemy_dist > 600.0f) walk(to_enemy, 600.0f); // Its path is over: comes after the enemy
+        if (npc.prey_id < 0 && enemy_dist > 600.0f) walk(to_enemy, 600.0f, npc.move_speed); // Its path is over: comes after the enemy
     }
     if (f.collision != nullptr && !npc.moving) move_npc(npc, 0.0f, 0.0f, f);
 
@@ -442,7 +505,9 @@ bool WorldSimulation::survive_boss_damage(NpcEntity& npc, f32 damage) {
     }
     if (npc.kind == NpcKind::BigMomma && npc.prey_id >= 0 && npc.health <= damage) { // On to the next node
         npc.health = 1.0f;
-        if (npc.ai_phase == kStaysAtNode) npc.ai_phase = kLeavesNode;
+        const auto node = static_cast<std::size_t>(npc.prey_id);
+        const bool waits = node < boss_nodes_.size() && boss_nodes_[node].waits;
+        if (npc.ai_phase == kStaysAtNode && !waits) npc.ai_phase = kLeavesNode;
         play_npc_sound(npc, npc.sound_pain, 1.0f);
         fire_npc_condition(npc, 2);
         return true;
