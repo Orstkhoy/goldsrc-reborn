@@ -13,6 +13,7 @@
 #include <optional>
 #include <ostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace gsr::world::sim_detail {
@@ -24,6 +25,40 @@ constexpr i32 kTurretAutoActivate = 32;
 constexpr i32 kTurretStartInactive = 64;
 
 void apply_npc_keys(NpcEntity& npc, const formats::BspEntityData& ent, i32 flags);
+
+// The Ichthyosaur, the Apache and the Osprey. Returns false for everybody else.
+bool set_up_flyer(NpcEntity& npc, const std::string& cls, i32 flags) {
+    if (cls == "monster_ichthyosaur") {
+        npc.model_path = "models/icky.mdl";
+        npc.kind = NpcKind::Leech; // Moves like one, only larger
+        npc.airborne = true;
+        npc.max_health = 200.0f; npc.move_speed = 200.0f;
+        npc.attack_range = 96.0f; npc.attack_damage = 35.0f; npc.aggro_range = 2048.0f;
+        npc.radius = 32.0f; npc.height = 64.0f;
+        npc.origin_goldsrc.z -= 32.0f; // Its origin is in its middle
+        npc.model_offset_z = 32.0f;
+        npc.sound_attack = "ichy/ichy_bite1.wav";
+        npc.sound_pain = "ichy/ichy_pain2.wav";
+        npc.sound_die = "ichy/ichy_die2.wav";
+        return true;
+    }
+    if (cls != "monster_apache" && cls != "monster_osprey") return false;
+    const bool apache = cls == "monster_apache";
+    npc.model_path = apache ? "models/apache.mdl" : "models/osprey.mdl";
+    npc.kind = apache ? NpcKind::Apache : NpcKind::Osprey;
+    npc.airborne = true;
+    npc.active = (flags & (apache ? 4 | 64 : 64)) == 0; // Otherwise it waits for its trigger
+    npc.max_health = apache ? 250.0f : 400.0f; npc.move_speed = 400.0f;
+    npc.attack_damage = 8.0f; npc.aggro_range = 4096.0f;
+    npc.radius = apache ? 64.0f : 100.0f; npc.height = 100.0f;
+    npc.origin_goldsrc.z -= npc.height; // Its origin is at its top
+    npc.model_offset_z = npc.height;
+    npc.sound_use = apache ? "apache/ap_rotor2.wav" : "apache/ap_rotor4.wav";
+    npc.sound_attack = "turret/tu_fire1.wav";
+    npc.sound_pain = "weapons/ric1.wav";
+    npc.sound_die = "weapons/mortarhit.wav";
+    return true;
+}
 
 } // namespace
 
@@ -252,6 +287,8 @@ std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id) {
         npc.sound_attack = "leech/leech_bite1.wav";
         npc.sound_pain = "leech/leech_bite2.wav";
         npc.sound_die = "leech/leech_bite3.wav";
+    } else if (set_up_flyer(npc, cls, flags)) {
+        npc.faction = NpcFaction::Hostile;
     } else if (cls == "monster_alien_controller") {
         npc.model_path = "models/controller.mdl";
         npc.kind = NpcKind::Controller;
@@ -337,6 +374,10 @@ void apply_npc_keys(NpcEntity& npc, const formats::BspEntityData& ent, i32 flags
         get_kv_float(ent.kv, "triggercondition", get_kv_float(ent.kv, "TriggerCondition", 0.0f)));
     npc.spawn_origin_goldsrc = npc.origin_goldsrc;
     npc.hits_monsterclip = (flags & kHitsMonsterClip) != 0;
+    if (npc.kind == NpcKind::Apache || npc.kind == NpcKind::Osprey) {
+        npc.hits_monsterclip = false;           // The flag means something else for them,
+        npc.path_start = std::exchange(npc.target, {}); // and so does `target`
+    }
     static constexpr std::array kWithHands{"monster_scientist", "monster_barney", "monster_zombie", "monster_human_grunt", "monster_grunt_repel",
                                            "monster_human_assassin", "monster_alien_slave", "monster_vortigaunt"};
     npc.opens_doors = std::find(kWithHands.begin(), kWithHands.end(), npc.classname) != kWithHands.end();
@@ -771,7 +812,7 @@ void WorldSimulation::step_leech(NpcEntity& npc, const NpcFrame& f) {
         if (dist <= npc.attack_range || at_body) {
             npc.state = NpcState::Attack;
             if (npc.attack_cooldown <= 0.0f) {
-                npc.attack_cooldown = 0.5f;
+                npc.attack_cooldown = npc.classname == "monster_leech" ? 0.5f : 1.5f;
                 play_npc_sound(npc, npc.sound_attack, 0.8f);
                 hurt_npc_enemy(npc.enemy_id, npc.attack_damage);
             }
@@ -851,6 +892,8 @@ void WorldSimulation::step_controller(NpcEntity& npc, const NpcFrame& f) {
     play_npc_sound(npc, npc.sound_attack, 0.85f);
 }
 
+void WorldSimulation::push_beam_fx(Vec3 from, Vec3 to, f32 seconds, u8 r, u8 g, u8 b) { fx_events_.push_back(beam(from, to, seconds, r, g, b)); }
+
 void WorldSimulation::burst_npc_shot(const NpcShot& shot, const NpcFrame& f) {
     WorldFxEvent fx{};
     fx.kind = WorldFxKind::Debris;
@@ -896,11 +939,13 @@ void WorldSimulation::step_npc_shots(const NpcFrame& f) {
         const Vec3 mins{f.player_min.x - 4.0f, f.player_min.y - 4.0f, f.player_min.z - 4.0f};
         const Vec3 maxs{f.player_max.x + 4.0f, f.player_max.y + 4.0f, f.player_max.z + 4.0f};
         const bool acid = shot.splash_radius > 0.0f;
-        fx_events_.push_back(acid ? beam(from, to, 0.2f, 140, 230, 40)
+        fx_events_.push_back(shot.explodes ? beam(from, to, 0.4f, 220, 200, 180)
+                             : acid ? beam(from, to, 0.2f, 140, 230, 40)
                              : (shot.homing ? beam(from, to, 0.12f, 255, 220, 120) : beam(from, to, 0.12f, 255, 140, 40)));
         shot.pos = to;
         if (acid && (stopped || (player_health_ > 0.0f && line_touches_box(from, to, mins, maxs)))) {
-            burst_npc_shot(shot, f);
+            if (!shot.explodes) burst_npc_shot(shot, f);
+            else fx_events_.push_back({WorldFxKind::Explosion, physics::BspCollisionWorld::goldsrc_to_yup(to), {}, shot.damage, shot.splash_radius, 0.5f});
             return true;
         }
         if (player_health_ > 0.0f && line_touches_box(from, to, mins, maxs)) {
@@ -927,6 +972,7 @@ void WorldSimulation::trigger_npcs(const std::string& name, int trigger_state) {
             }
         }
         if (!npc.alive) continue;
+        if (is_aircraft(npc)) npc.active = true;
         if (npc.kind == NpcKind::Turret) npc.active = (trigger_state == 2) ? !npc.active : (trigger_state == 1);
         if (npc.kind == NpcKind::Tentacle && npc.active && trigger_state == 1) {
             if (has_last_player_origin_) report_noise(last_player_origin_goldsrc_, 1024.0f);

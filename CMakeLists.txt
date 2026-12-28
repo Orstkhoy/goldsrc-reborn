@@ -425,6 +425,7 @@ add_library(gsr_world STATIC
     engine/world/src/world_sim_pushables.cpp
     engine/world/src/world_sim_scripts.cpp
     engine/world/src/world_sim_paths.cpp
+    engine/world/src/world_sim_flyers.cpp
     engine/world/src/world_sim_transitions.cpp
     engine/world/src/world_sim_triggers.cpp
     engine/world/src/world_sim_vehicles.cpp
@@ -782,6 +783,7 @@ if(GSR_BUILD_TESTS)
         tests/test_campaign_monsters.cpp
         tests/test_campaign_scripts.cpp
         tests/test_campaign_paths.cpp
+        tests/test_campaign_flyers.cpp
         tests/test_campaign_transitions.cpp
         tests/test_crates.cpp
         tests/test_campaign_triggers.cpp

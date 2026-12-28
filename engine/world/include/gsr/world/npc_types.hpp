@@ -34,7 +34,10 @@ enum class NpcKind : u8 {
     Controller,
     Tentacle,
     BigMomma,
-    Nihilanth
+    Nihilanth,
+    Apache,
+    Osprey,
+    Bird
 };
 
 struct NpcEntity {
@@ -105,7 +108,12 @@ struct NpcEntity {
     f32 way_stuck = 0.0f;          // Seconds that it could not get on
     f32 way_wait = 0.0f;           // Seconds until it may look for a way again
     f32 way_shortcut = 0.0f;       // Seconds until it looks whether it can go straight on
-    f32 reach = 0.0f;              // Length of a tripmine's laser or of a barnacle's tongue
+    f32 reach = 0.0f;              // Length of a tripmine's laser or of a barnacle's tongue, or the top of a rope
+    bool on_rope = false;          // A soldier on his way down from an Osprey
+    std::string path_start;        // First path_corner of an aircraft
+    Vec3 velocity{};               // Of an aircraft
+    f32 special_cooldown = 0.0f;   // Until its second kind of attack
+    i32 shots_fired = 0;
     Vec3 aim_goldsrc{1.0f, 0.0f, 0.0f};
     std::unordered_map<std::string, std::string> spawn_keys; // What the map says about it
     std::string trigger_target;    // Fires once when `trigger_condition` comes true

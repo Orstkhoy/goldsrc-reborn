@@ -525,6 +525,8 @@ bool WorldSimulation::damage_npc(i32 npc_id, f32 damage) {
             npc.anim_time = 0.0f;
             release_npc_script(npc);
             if (npc.kind == NpcKind::Tripmine) explode_tripmine(npc);
+            if (is_aircraft(npc)) shoot_down(npc);
+            if (const std::string name = to_lower(get_kv_str(npc.spawn_keys, "globalname")); !name.empty()) global_states_[name] = kGlobalDead;
             sound_events_.push_back({
                 npc.sound_die.empty() ? "player/pl_pain2.wav" : npc.sound_die,
                 physics::BspCollisionWorld::goldsrc_to_yup(npc.origin_goldsrc),
