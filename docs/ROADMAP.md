@@ -69,6 +69,7 @@ Detailed per-release changelogs and fixed issue links are maintained in [**`../C
 
 | Version | Focus & Key Shipped Capabilities |
 | :--- | :--- |
+| **`v0.11.5.1`** | **Menu & Server List Hotfix (`#192`):** New Game, Find Servers and Create Server are back in the main menu, joining no longer gives up too early on fast PCs, and the server list says why it is empty |
 | **`v0.11.5`** | **Monsters, Bosses & Helicopters (`#178`, `#180` to `#184`, `#187` to `#191`):** Tentacles, Gonarch, Nihilanth, Apache, Osprey, Ichthyosaur and many small monsters, characters that open doors and walk around corners, companions across maps, soda cans and bubbles, a guard who opens the tram, carts that can be driven, zones with their real shape, and an ending that ends |
 | **`v0.11.4.5`** | **Lifts, Airlocks & Crates Hotfix (`#173` to `#176`):** Lifts with negative heights go up, turning lifts face the right door and turn back at the player, the airlocks of Blast Pit work in both directions, the use key pulls one crate, and nobody slides along the wall of the moving tram |
 | **`v0.11.4.4`** | **Campaign Repairs & Scenery Hotfix (`#152` to `#171`):** Teleports, tilting floors and riders no longer end in walls or floors, characters walk again, the Hazard Course bridge, elevators and firing range and the HEV suit work, and the maps have their titles, music, automatic saves, decals, plants and a seamless sky |

@@ -5,6 +5,47 @@ See [GitHub Releases](https://github.com/Orstkhoy/goldsrc-reborn/releases) for d
 
 ---
 
+## v0.11.5.1: Menu & Server List Hotfix
+The buttons that were missing in the main menu are back, and the server list says what is going on.
+
+**In short:** you can start a new game, find servers and create one from the menu again, and joining a server no longer gives up too early on fast PCs.
+
+### The main menu has all its buttons (`#192`, issue `#151`)
+- **New Game, Find Servers and Create Server** were missing in Half-Life. You could only start through "Maps" or the console.
+- **Why:** the menu file of the game hides these buttons during a single player game. The engine also hid them when no game was running at all.
+- During a game, the menu now shows what its file asks for, for example no "Save Game" on a server.
+
+### Joining no longer gives up too early (`#192`)
+- The clock of the network counted every frame as at least one millisecond. A menu with 5,000 frames per second made it run five times too fast.
+- So a search for servers ended after one second instead of five, and joining gave up after about two seconds instead of twelve.
+
+### The server list explains itself (`#192`)
+- Every search now ends with a result, for example "2 servers found". Before, "Querying master server..." stayed there forever.
+- **The Internet tab says why it is empty:** there is no public server list yet, the list does not answer, or nobody has a public server open. The text is also readable now.
+- When a server does not answer, the message adds that only GoldSrc Reborn servers can be joined.
+
+### Known limits
+- **There is no public server list yet,** so the Internet tab stays empty unless you run your own (`gsr_relay` and `sv_master`). To play with friends, use a room code, "Add Server" or your local network.
+- Original Half-Life and Counter-Strike servers cannot be joined.
+- The menu of the macOS version still hides the buttons. macOS is paused until `v1.0.0`.
+
+### For developers
+- `formats::is_game_menu_entry_shown` decides which entries of `GameMenu.res` are shown.
+- New regression tests for the menu, the clock and the Internet tab. Each of them fails without its fix.
+- Android `versionCode = 68`.
+
+### How it was tested
+- All engine and QA tests pass on Windows.
+- In the game window (DirectX 12): the menus of Half-Life and Counter-Strike, New Game starts the tram ride, Find Servers and Create Server open, and a dedicated server on the same PC shows up in the Internet tab when `gsr_relay` runs.
+- **Not checked:** two PCs over the real internet, and Linux in the window.
+
+### Updating from `v0.11.5`
+- Your saves and settings keep working. On Windows and Linux, unpack the new version into its own folder and start it from there.
+
+**All changes:** [`v0.11.5...v0.11.5.1`](https://github.com/Orstkhoy/goldsrc-reborn/compare/v0.11.5...v0.11.5.1)
+
+---
+
 ## v0.11.5: Monsters, Bosses & Helicopters
 The biggest step for the Half-Life campaign so far. The bosses fight, the helicopters fly, characters open doors and find their way, and the game has an ending again. It is the first of several campaign updates on the way to `v0.12.0`.
 

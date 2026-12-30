@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux%20%7C%20Android-2ea44f?style=for-the-badge)](https://github.com/Orstkhoy/goldsrc-reborn/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.11.5)](#latest-update-v0115-monsters-bosses--helicopters) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Docs](docs/README.md) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
+[Playability Status](#current-playability-status-early-alpha) · [Downloads](#downloads) · [Latest Update (v0.11.5.1)](#latest-update-v01151-menu--server-list-hotfix) · [Features](#feature-highlights) · [Controls](#controls) · [Architecture](#architecture) · [Building](#building) · [Docs](docs/README.md) · [Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
 </div>
 
@@ -44,9 +44,9 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 | Platform | Package | Quick Start |
 | --- | --- | --- |
-| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.11.5-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan) and pick your Half-Life `/valve/` folder via Storage Access Framework |
-| **Windows x64** | `goldsrc-reborn-v0.11.5-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan**, **Ray Tracing**, and **DLSS / FSR** in **Graphics & Config** |
-| **Linux x64** | `goldsrc-reborn-v0.11.5-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
+| **Android (`arm64-v8a`)** | `goldsrc-reborn-v0.11.5.1-android-arm64-v8a.apk` | Install on Android 8.0+ (Vulkan) and pick your Half-Life `/valve/` folder via Storage Access Framework |
+| **Windows x64** | `goldsrc-reborn-v0.11.5.1-windows-x64.zip` | Unzip and run `goldsrc_launcher.exe` (Rust + Direct FFI) or `goldsrc_reborn.exe` — switch **DirectX 12 / Vulkan**, **Ray Tracing**, and **DLSS / FSR** in **Graphics & Config** |
+| **Linux x64** | `goldsrc-reborn-v0.11.5.1-linux-x64.tar.gz` | Extract and run `./goldsrc_reborn --base=/path/to/Half-Life/valve` |
 
 > **macOS is paused until `v1.0.0`.** `v0.11.4` is the last release with a macOS package. The Metal backend stays in the source tree, but it is not built or tested.
 
@@ -54,22 +54,21 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 
 ---
 
-## Latest Update: `v0.11.5` (Monsters, Bosses & Helicopters)
-- **Bosses and helicopters (`#178`, `#180`, `#182`):** The tentacles, the Gonarch and the Nihilanth fight, the Apache attacks, and the Osprey brings soldiers down on ropes.
-- **Characters find their way (`#178`, `#181`):** They open doors, walk around corners, and companions come along to the next map.
-- **The game has an ending again (`#184`):** The last map no longer throws you back to its start, and the HEV suit stands on its platform.
-- **Found by playing it (`#187` to `#191`):** A guard opens the tram at the end of the ride, carts can be driven, zones have their real shape, and scientists and holograms no longer stand there twice.
-- **Small things (`#183`):** Soda cans, bubbles and portal particles.
+## Latest Update: `v0.11.5.1` (Menu & Server List Hotfix)
+- **The main menu has all its buttons (`#192`):** New Game, Find Servers and Create Server are back.
+- **Joining servers (`#192`):** It no longer gives up too early on fast PCs, and the server list says what it found, or why it is empty.
+- **New since `v0.11.5`:** Bosses, helicopters, characters that open doors, carts that can be driven, and an ending that ends.
 
 See the full notes in [**`CHANGELOG.md`**](CHANGELOG.md).
 
 > **Up Next:** small campaign updates, starting with **`v0.11.6`: Characters That Look Right**, on the way to **`v0.12.0`: Playable Half-Life 1 Campaign** (`c0a0` to `c5a1`). See [**`docs/ROADMAP.md`**](docs/ROADMAP.md).
 
 <details>
-<summary><strong>Previous Releases (v0.9.0 to v0.11.4.5)</strong> (click to expand)</summary>
+<summary><strong>Previous Releases (v0.9.0 to v0.11.5)</strong> (click to expand)</summary>
 
 | Version | Highlights |
 | :--- | :--- |
+| **`v0.11.5`** | Monsters, Bosses & Helicopters: tentacles, Gonarch, Nihilanth, Apache and Osprey (`#178`, `#180`, `#182`), characters that open doors and walk around corners (`#181`), an ending that ends (`#184`), and a tram with its guard, carts and zones that work (`#187` to `#191`) |
 | **`v0.11.4.5`** | Lifts go the right way and turn back at the player (`#173`), the airlocks of Blast Pit work in both directions (`#174`), the use key pulls one crate (`#175`), and nobody slides along the front wall of the tram (`#176`) |
 | **`v0.11.4.4`** | Teleports, tilting floors and riders no longer end in walls or floors (`#166`, `#167`), characters walk again (`#159`), Hazard Course bridge, elevators and firing range (`#157`, `#165`), chapter titles, music, automatic saves, decals and Xen plants (`#168` to `#170`), and a seamless sky (`#171`) |
 | **`v0.11.4.3`** | Original spread and working scopes for all CS 1.6 guns (`#145`), joining a server from the main menu (`#146`), original movement (`#143`), the tram ride, crates, doors, lifts and triggers of the campaign (`#130` to `#141`), and HD texture packs in the Windows launcher (`#108`) |
