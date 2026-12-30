@@ -151,6 +151,8 @@ inline constexpr u32 kAtlasPaddingPx = 1u;
 [[nodiscard]] std::string localize_vgui_token(std::string_view token);
 [[nodiscard]] std::vector<GameMenuEntry> parse_game_menu_res(std::string_view text);
 [[nodiscard]] std::vector<GameMenuEntry> default_game_menu_entries(bool is_cstrike);
+// `notsingle` and `notmulti` only hide an entry during such a game. The main menu shows both kinds.
+[[nodiscard]] bool is_game_menu_entry_shown(const GameMenuEntry& entry, bool in_game, bool in_multiplayer) noexcept;
 [[nodiscard]] std::vector<BackgroundTileRef> parse_background_layout(std::string_view text);
 [[nodiscard]] std::vector<HudSpriteRect> parse_hud_sprite_defs(std::string_view hud_txt);
 

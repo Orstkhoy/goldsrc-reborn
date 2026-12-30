@@ -64,6 +64,8 @@ public:
     void stop();
 
     [[nodiscard]] bool is_querying() const noexcept { return querying_; }
+    // True once a master server has sent its list, even an empty one.
+    [[nodiscard]] bool has_master_answered() const noexcept { return master_answered_; }
     [[nodiscard]] const std::vector<ServerBrowserEntry>& results() const noexcept { return results_; }
     [[nodiscard]] std::size_t pending_probes() const noexcept { return probe_queue_.size(); }
 
@@ -77,6 +79,7 @@ private:
 
     UdpSocket socket_;
     bool querying_ = false;
+    bool master_answered_ = false;
     f64 query_start_time_ = 0.0;
     std::deque<NetAddress> probe_queue_;
     std::unordered_map<u64, f64> probe_sent_times_;

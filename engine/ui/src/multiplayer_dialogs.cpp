@@ -700,13 +700,13 @@ void draw_server_browser_dialog(HudRenderer& hud, const ServerBrowserDialogState
     if (filtered.empty()) {
         std::string empty_msg = state.refreshing
             ? "Scanning for servers..."
-            : (state.active_tab == 0
-                ? "No Internet servers found. Configure sv_master or host gsr_relay."
+            : (!state.empty_text.empty()
+                ? state.empty_text
                 : (state.active_tab == 3
                     ? "There are no servers running on your local network."
                     : "No servers in this list. Click 'Add Server' or 'Join by Code' below."));
         hud.draw_text(L.table_area.x + 14.0f * s, L.table_area.y + 18.0f * s, 0.78f * s,
-                      empty_msg, sc.text_dim.r, sc.text_dim.g, sc.text_dim.b, 0.95f);
+                      empty_msg, sc.text_normal.r, sc.text_normal.g, sc.text_normal.b, 0.95f);
     } else {
         hud.push_clip_rect(L.table_area.x + 1.0f, L.table_area.y + 1.0f, L.table_area.w - 2.0f, L.table_area.h - 2.0f);
         const int base_scroll = std::max(0, state.scroll_offset);

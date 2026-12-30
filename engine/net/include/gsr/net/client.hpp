@@ -305,11 +305,13 @@ public:
     void poll(f64 now_seconds);
     void stop();
 
+    [[nodiscard]] bool is_scanning() const noexcept { return scanning_; }
     [[nodiscard]] const std::vector<ServerBrowserEntry>& results() const noexcept { return results_; }
 
 private:
     UdpSocket socket_;
     f64 query_sent_time_ = 0.0;
+    bool scanning_ = false;
     std::vector<ServerBrowserEntry> results_;
 };
 

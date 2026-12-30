@@ -15,6 +15,7 @@ namespace gsr::net {
 namespace {
 
 constexpr f64 kConnectTimeoutS = 12.0;
+constexpr f64 kLanScanSeconds = 2.0;
 
 f32 lerp_angle(f32 a, f32 b, f32 t) noexcept {
     constexpr f32 kTwoPi = 6.28318530717958647692f;
@@ -880,7 +881,7 @@ void NetClient::poll(f64 now_seconds) {
 
     if (state_ == ClientConnState::Connecting && (now_seconds - connect_start_time_) > kConnectTimeoutS) {
         core::log_warn("NetClient", "No answer from " + server_addr_.to_string());
-        reject_reason_ = "No answer from " + server_addr_.to_string();
+        reject_reason_ = "No answer from " + server_addr_.to_string() + ". Only GoldSrc Reborn servers can be joined";
         disconnect();
         return;
     }
@@ -1243,7 +1244,8 @@ bool LanScanner::start_scan(f64 now_seconds, u16 port) {
 
     const bool b1 = socket_.send_to(NetAddress::broadcast(port), ping.span());
     const bool b2 = socket_.send_to(NetAddress::loopback(port), ping.span());
-    return b1 || b2;
+    scanning_ = b1 || b2;
+    return scanning_;
 }
 
 bool LanScanner::query_a2s_info(const NetAddress& addr, f64 now_seconds) {
@@ -1261,6 +1263,7 @@ bool LanScanner::query_a2s_info(const NetAddress& addr, f64 now_seconds) {
 
 void LanScanner::poll(f64 now_seconds) {
     if (!socket_.is_open()) return;
+    if (scanning_ && (now_seconds - query_sent_time_) > kLanScanSeconds) scanning_ = false;
 
     std::array<u8, 1400> buf{};
     for (int i = 0; i < 32; ++i) {
@@ -1334,6 +1337,7 @@ void LanScanner::poll(f64 now_seconds) {
 
 void LanScanner::stop() {
     socket_.close();
+    scanning_ = false;
 }
 
 } // namespace gsr::net

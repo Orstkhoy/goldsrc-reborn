@@ -274,6 +274,7 @@ bool MasterServerClient::start_internet_query(const std::vector<NetAddress>& mas
     results_.clear();
     probe_queue_.clear();
     probe_sent_times_.clear();
+    master_answered_ = false;
     if (!socket_.is_open()) {
         if (!socket_.open_ephemeral(false)) return false;
     }
@@ -313,6 +314,7 @@ bool MasterServerClient::start_direct_probe(const std::vector<NetAddress>& serve
     results_.clear();
     probe_queue_.clear();
     probe_sent_times_.clear();
+    master_answered_ = false;
     if (!socket_.is_open()) {
         if (!socket_.open_ephemeral(false)) return false;
     }
@@ -415,6 +417,7 @@ void MasterServerClient::poll(f64 now_seconds) {
         // 1. Check classic GoldSrc master server reply
         if (n >= 12u && buf[0] == 0xFFu && buf[1] == 0xFFu && buf[2] == 0xFFu && buf[3] == 0xFFu &&
             buf[4] == 0x66u && buf[5] == 0x0Au) {
+            master_answered_ = true;
             for (const auto& addr : parse_goldsrc_master_reply(pkt)) {
                 enqueue_probe(addr);
             }
@@ -428,6 +431,7 @@ void MasterServerClient::poll(f64 now_seconds) {
                                     (static_cast<u32>(buf[2]) << 16u) |
                                     (static_cast<u32>(buf[3]) << 24u);
             if (maybe_magic == kGsrRelayMagic && buf[4] == static_cast<u8>(RelayMsgType::MasterList)) {
+                master_answered_ = true;
                 for (const auto& addr : parse_gsr_relay_master_reply(pkt)) {
                     enqueue_probe(addr);
                 }

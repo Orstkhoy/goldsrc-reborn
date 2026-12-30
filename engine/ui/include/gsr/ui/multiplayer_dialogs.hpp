@@ -147,6 +147,7 @@ struct ServerBrowserDialogState {
     int selected_row = -1;
     int scroll_offset = 0;
     std::string status_text;
+    std::string empty_text; // why the list is empty; without it, the tab has its own text
     bool refreshing = false;
 
     // Stateless Room Code ("GSR-XXXX-XXXX-XXXXX") when hosting a server
