@@ -681,6 +681,12 @@ bool AudioEngine::has_clip(std::string_view key) const {
     return clips_.find(normalize_key(key)) != clips_.end();
 }
 
+bool AudioEngine::clip_repeats(std::string_view key) const {
+    std::scoped_lock lock(mutex_);
+    const auto it = clips_.find(normalize_key(key));
+    return it != clips_.end() && it->second.clip && it->second.clip->looping;
+}
+
 f32 AudioEngine::clip_duration_seconds(std::string_view key) const {
     std::scoped_lock lock(mutex_);
     const auto it = clips_.find(normalize_key(key));

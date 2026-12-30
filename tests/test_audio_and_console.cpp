@@ -595,10 +595,60 @@ void test_v0104_sentences_env_sound_vgui_menus_and_console_ux() {
     std::filesystem::remove_all(temp_dir, ec);
 }
 
+// The gates of c1a0 unlock with two short clanks. The map does not say that they play once, only their files do.
+void test_map_sounds_repeat_only_with_a_mark() {
+    using namespace gsr;
+    const std::string ents =
+        "{\n\"classname\" \"worldspawn\"\n}\n{\n\"classname\" \"info_player_start\"\n\"origin\" \"0 -300 36\"\n}\n"
+        "{\n\"classname\" \"ambient_generic\"\n\"origin\" \"0 0 64\"\n\"message\" \"buttons/blip1.wav\"\n\"health\" \"10\"\n}\n"
+        "{\n\"classname\" \"ambient_generic\"\n\"origin\" \"0 0 64\"\n\"message\" \"buttons/blip1.wav\"\n\"health\" \"10\"\n"
+        "\"targetname\" \"clank\"\n\"spawnflags\" \"16\"\n}\n"
+        "{\n\"classname\" \"ambient_generic\"\n\"origin\" \"0 0 64\"\n\"message\" \"ambience/test_hum.wav\"\n\"health\" \"10\"\n"
+        "\"targetname\" \"hum\"\n\"spawnflags\" \"16\"\n}\n";
+    auto bsp = formats::generate_testchamber_bsp30();
+    write_le<i32>(bsp, 4u, static_cast<i32>(bsp.size())); // Lump 0 holds the entities
+    write_le<i32>(bsp, 8u, static_cast<i32>(ents.size() + 1u));
+    bsp.insert(bsp.end(), ents.begin(), ents.end());
+    bsp.push_back('\0');
+
+    runtime::Engine eng;
+    runtime::EngineConfig cfg{};
+    cfg.graphics_backend = rhi::BackendType::Null;
+    cfg.enable_audio = true;
+    cfg.enable_gpu_validation = false;
+    cfg.load_default_testchamber = false;
+    expect(eng.initialize(cfg).ok() && eng.load_bsp_memory(bsp, {}, "sounds.bsp").ok(), "map sounds: the test map loads");
+    audio::SoundClip hum{};
+    hum.sample_rate = 22050u;
+    hum.channels = 1u;
+    hum.samples.assign(2205u, static_cast<i16>(3000));
+    hum.looping = true;
+    eng.audio().register_clip("ambience/test_hum.wav", hum);
+
+    const auto playing_after = [&eng](f32 seconds) {
+        std::vector<f32> out(4800u * 2u, 0.0f);
+        for (int i = static_cast<int>(seconds * 10.0f); i > 0; --i) eng.audio().mix_stereo_f32(out.data(), 4800u);
+        return eng.audio().active_voice_count();
+    };
+    const auto fire = [&eng](const char* name) {
+        eng.world_sim().fire_target(name);
+        eng.step_player({}, 0.01f);
+        return eng.audio().active_voice_count();
+    };
+    expect(eng.audio().active_voice_count() == 1u, "map sounds: one plays from the start");
+    expect(playing_after(3.0f) == 0u, "map sounds: without a mark it does not repeat");
+    expect(fire("clank") == 1u, "map sounds: a trigger starts one");
+    expect(playing_after(3.0f) == 0u, "map sounds: and it does not repeat either");
+    expect(fire("hum") == 1u && playing_after(3.0f) == 1u, "map sounds: with a mark it goes on");
+    expect(fire("hum") == 0u, "map sounds: until the next trigger");
+    eng.shutdown();
+}
+
 } // namespace
 
 void run_audio_tests() {
     test_v0104_audio_channels_dsp_adpcm_and_mp3();
+    test_map_sounds_repeat_only_with_a_mark();
 }
 
 void run_vgui_console_tests() {
