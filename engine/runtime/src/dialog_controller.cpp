@@ -62,6 +62,16 @@ void Engine::open_create_server_dialog() {
     d.friendly_fire = console_.get_bool("mp_friendlyfire", false);
 }
 
+namespace {
+
+// Shown while the list of a tab is being searched
+std::string_view server_search_text(int tab) noexcept {
+    if (tab == 0) return "Asking the server list...";
+    return tab == 3 ? "Searching your local network..." : "Asking your saved servers...";
+}
+
+} // namespace
+
 void Engine::open_server_browser_dialog(int initial_tab) {
     create_server_dialog_.visible = false;
     options_dialog_.visible = false;
@@ -80,10 +90,8 @@ void Engine::open_server_browser_dialog(int initial_tab) {
 
     if (sb.active_tab == 0) {
         scan_internet_servers((mod_manifest_.kind == formats::ModKind::CounterStrike) ? "cstrike" : "");
-        sb.status_text = "Querying master server...";
     } else if (sb.active_tab == 3) {
         start_lan_scan();
-        sb.status_text = "Scanning LAN (UDP 27015)...";
     } else if (sb.active_tab == 1 || sb.active_tab == 2) {
         std::vector<net::NetAddress> addrs;
         const auto& src = (sb.active_tab == 1) ? server_list_store_.favorites() : server_list_store_.history();
@@ -93,9 +101,36 @@ void Engine::open_server_browser_dialog(int initial_tab) {
             }
         }
         probe_server_addresses(addrs);
-        sb.status_text = "Pinging saved servers...";
     }
+    sb.status_text = server_search_text(sb.active_tab);
+    sb.empty_text.clear();
     refresh_server_browser_rows();
+    if (!sb.refreshing) show_server_search_result();
+}
+
+bool Engine::is_searching_servers() const noexcept {
+    return server_browser_dialog_.active_tab == 3 ? lan_scanner_.is_scanning() : master_client_.is_querying();
+}
+
+// Says how a search ended, and why the list is empty.
+void Engine::show_server_search_result() {
+    auto& sb = server_browser_dialog_;
+    const std::size_t answered = (sb.active_tab == 3 ? lan_scanner_.results() : master_client_.results()).size();
+    if (sb.active_tab == 0 && answered == 0u) {
+        const std::string list = console_.get_string("sv_master", "");
+        const auto address = net::NetAddress::parse(list, net::kDefaultRelayPort);
+        if (master_client_.has_master_answered()) {
+            sb.empty_text = "Nobody has a public server open right now.";
+        } else if (!address || address->ipv4_host == net::NetAddress::loopback(0).ipv4_host) {
+            sb.empty_text = "There is no public server list yet. Use 'Join by Code' or 'Add Server' to play with friends.";
+        } else {
+            sb.empty_text = "The server list " + list + " does not answer.";
+        }
+    }
+    if (sb.status_text != server_search_text(sb.active_tab)) return; // something newer stands there
+    sb.status_text = std::to_string(answered);
+    if (sb.active_tab == 1 || sb.active_tab == 2) sb.status_text += " of " + std::to_string(sb.rows.size());
+    sb.status_text += (sb.active_tab == 1 || sb.active_tab == 2) ? " servers answered" : (answered == 1u ? " server found" : " servers found");
 }
 
 void Engine::open_join_room_code_dialog() {
@@ -111,7 +146,7 @@ void Engine::refresh_server_browser_rows() {
     if (!sb.visible) return;
 
     sb.rows.clear();
-    sb.refreshing = master_client_.is_querying();
+    sb.refreshing = is_searching_servers();
 
     auto to_row = [&](const net::ServerBrowserEntry& e) {
         ui::ServerBrowserRow r{};

@@ -744,6 +744,12 @@ std::vector<GameMenuEntry> default_game_menu_entries(bool is_cstrike) {
     return entries;
 }
 
+bool is_game_menu_entry_shown(const GameMenuEntry& entry, bool in_game, bool in_multiplayer) noexcept {
+    if (!in_game) return !entry.only_in_game;
+    if (entry.not_in_game) return false;
+    return in_multiplayer ? !entry.not_multi : !entry.only_multi;
+}
+
 std::vector<BackgroundTileRef> parse_background_layout(std::string_view text) {
     std::vector<BackgroundTileRef> tiles;
     const std::string_view bounded = detail::vgui_strip_bom(

@@ -889,7 +889,8 @@ void Engine::step_frame(const physics::MoveCommand& cmd, f32 dt, bool menu_open)
 }
 
 void Engine::step_network_only(f32 dt) {
-    net_clock_s_ += static_cast<f64>(std::isfinite(dt) ? std::clamp(dt, 0.001f, 0.05f) : 0.001f);
+    // No minimum: a menu with 5,000 frames per second would make the clock run five times too fast
+    net_clock_s_ += static_cast<f64>(std::isfinite(dt) ? std::clamp(dt, 0.0f, 0.05f) : 0.0f);
     poll_server_lists();
     poll_async_dns_connect();
     if (has_world_ || net_client_.state() == net::ClientConnState::Disconnected) return;
@@ -912,8 +913,10 @@ void Engine::poll_server_lists() {
     auto& sb = server_browser_dialog_;
     if (!sb.visible) return;
     const std::size_t found = lan_scanner_.results().size() + master_client_.results().size();
-    if (found == listed_servers_ && sb.refreshing == master_client_.is_querying()) return;
+    const bool searching = is_searching_servers();
+    if (found == listed_servers_ && sb.refreshing == searching) return;
     listed_servers_ = found;
+    const bool search_ended = sb.refreshing && !searching;
 
     std::vector<ui::ServerBrowserRow> shown;
     ui::filter_and_sort_server_rows(sb, shown);
@@ -923,6 +926,7 @@ void Engine::poll_server_lists() {
     ui::filter_and_sort_server_rows(sb, shown);
     const auto it = std::find_if(shown.begin(), shown.end(), [&](const auto& r) { return r.address == selected; });
     sb.selected_row = (has_selection && it != shown.end()) ? static_cast<int>(it - shown.begin()) : -1;
+    if (search_ended) show_server_search_result();
 }
 
 void Engine::note_connection_end() {

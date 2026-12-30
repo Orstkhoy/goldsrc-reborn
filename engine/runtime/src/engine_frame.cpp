@@ -116,7 +116,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
         hitmarker_timer_ = std::max(0.0f, hitmarker_timer_ - dt);
     }
     tick_kill_feed(dt);
-    net_clock_s_ += static_cast<f64>(std::clamp(dt, 0.001f, 0.05f));
+    net_clock_s_ += static_cast<f64>(std::clamp(dt, 0.0f, 0.05f));
     step_voice_rcon_and_chat(dt);
     poll_server_lists();
     if (net_server_.is_running()) {

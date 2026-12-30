@@ -291,6 +291,8 @@ public:
     void follow_server_map();
     void step_network_only(f32 dt);
     void poll_server_lists();
+    [[nodiscard]] bool is_searching_servers() const noexcept;
+    void show_server_search_result();
     void note_connection_end();
     [[nodiscard]] world::WeaponId active_net_weapon_id() const noexcept;
     [[nodiscard]] u8 active_net_weapon_code() const noexcept;

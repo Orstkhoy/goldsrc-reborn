@@ -148,6 +148,64 @@ void test_no_answer() {
     expect(!guest.engine.take_connection_notice().has_value(), "#146: no notice after leaving on purpose");
 }
 
+// A menu can draw thousands of frames per second. The clock of the network must not run faster because of it.
+void test_clock_with_many_frames() {
+    Player guest("fast", false);
+    net::UdpSocket silent;
+    expect(static_cast<bool>(silent.open_ephemeral(true)), "#151: open a silent port for the fast menu");
+    expect(static_cast<bool>(guest.engine.connect_to_server(net::NetAddress::loopback(silent.local_port()).to_string())),
+           "#151: try to join from a fast menu");
+    physics::MoveCommand idle{};
+    for (int i = 0; i < 20000; ++i) guest.engine.step_frame(idle, 0.0002f, true); // 4 seconds
+    expect(guest.engine.is_multiplayer_active(), "#151: joining does not give up after a third of its time");
+}
+
+// The Internet tab: without a list, with an empty list, and with a server in the list
+void test_internet_tab() {
+    net::UdpSocket socket;
+    expect(static_cast<bool>(socket.open_ephemeral(false)), "#151: open the port of the server list");
+    net::RelayServer relay([&](const net::NetAddress& to, std::span<const u8> packet) { (void)socket.send_to(to, packet); });
+    f64 now = 0.0;
+    bool list_is_up = false;
+    Player guest("list_guest", false);
+    Player host("list_host", true);
+    auto& tab = guest.engine.server_browser_dialog();
+    const auto search = [&] {
+        guest.engine.open_server_browser_dialog(0);
+        expect(tab.refreshing && tab.status_text == "Asking the server list...", "#151: the search starts");
+        return run_until(700, [&] {
+            now += 0.01;
+            std::array<u8, 2048> buffer{};
+            net::NetAddress from{};
+            while (const auto n = socket.try_recv_from(from, buffer)) {
+                if (list_is_up) relay.handle_packet(from, std::span<const u8>(buffer).first(*n), now);
+            }
+            host.frame(true);
+            guest.frame(true);
+            return !tab.refreshing;
+        });
+    };
+    const std::string list_address = net::NetAddress::loopback(socket.local_port()).to_string();
+    guest.engine.console().set_cvar("sv_master", list_address);
+
+    expect(search(), "#151: the search ends without a list");
+    expect(tab.rows.empty() && tab.status_text == "0 servers found", "#151: and says that it found nothing");
+    expect(tab.empty_text.starts_with("There is no public server list yet"), "#151: and why");
+
+    list_is_up = true;
+    now += 2.0;
+    expect(search() && tab.empty_text == "Nobody has a public server open right now.", "#151: an empty list is something else");
+
+    host.engine.console().set_cvar("sv_lan", "0");
+    host.engine.console().set_cvar("sv_master", list_address);
+    expect(static_cast<bool>(host.engine.host_lan_server(0, 4, "Public test")), "#151: open a public server");
+    now += 2.0;
+    (void)search(); // the server registers itself meanwhile
+    now += 2.0;
+    expect(search() && tab.rows.size() == 1u && tab.status_text == "1 server found", "#151: a public server is in the list");
+    expect(tab.empty_text.empty() && !tab.rows.empty() && tab.rows[0].hostname == "Public test", "#151: with its name");
+}
+
 // An internet server behind a relay. The guest can only reach it with the relay, and joins with the room code.
 void test_join_through_relay() {
     net::UdpSocket socket;
@@ -234,6 +292,8 @@ void test_menu_while_joining() {
 void run_join_server_tests() {
     test_join_without_a_map();
     test_no_answer();
+    test_clock_with_many_frames();
+    test_internet_tab();
     test_join_through_relay();
 #if defined(GSR_TEST_DESKTOP_MENU)
     test_menu_while_joining();

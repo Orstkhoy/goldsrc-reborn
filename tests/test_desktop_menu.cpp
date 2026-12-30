@@ -84,10 +84,63 @@ void test_issue112_no_builtin_launcher() {
     fs::remove_all(tmp, ec);
 }
 
+// #151: the menu file of Half-Life marks New Game, Find Servers and Create Server with `notsingle`. That hides them during a
+// single player game, not in the main menu.
+void test_entries_of_the_main_menu() {
+    std::error_code ec;
+    const fs::path tmp = fs::temp_directory_path() / "gsr_menu_entries_test";
+    fs::remove_all(tmp, ec);
+    write_game(tmp / "valve", "Half-Life");
+    fs::create_directories(tmp / "valve" / "resource");
+    std::ofstream(tmp / "valve" / "resource" / "GameMenu.res") << R"("GameMenu"
+{
+    "1" { "label" "Back" "command" "ResumeGame" "OnlyInGame" "1" }
+    "2" { "label" "Players" "command" "OpenPlayerListDialog" "OnlyInGame" "1" "notsingle" "1" }
+    "3" { "label" "Start" "command" "OpenNewGameDialog" "notmulti" "1" "notsingle" "1" }
+    "4" { "label" "Load" "command" "OpenLoadGameDialog" "notmulti" "1" }
+    "5" { "label" "Find" "command" "OpenServerBrowser" "notsingle" "1" }
+    "6" { "label" "Host" "command" "OpenCreateMultiplayerGameDialog" "notsingle" "1" }
+})";
+    {
+        gsr::runtime::Engine engine;
+        gsr::runtime::EngineConfig cfg{};
+        cfg.graphics_backend = gsr::rhi::BackendType::Null;
+        cfg.enable_audio = false;
+        expect(static_cast<bool>(engine.initialize(cfg)), "#151: engine starts");
+        (void)engine.set_game_folder(tmp / "valve");
+        engine.unload_world();
+        Menu menu;
+        const auto shown = [&] {
+            menu.open = true;
+            menu.sync_to_engine(engine);
+            std::string out;
+            for (const auto& item : engine.main_menu_state().items) {
+                for (const std::string_view own : {"Back", "Players", "Start", "Load", "Find", "Host"}) {
+                    if (item == own) out += item + " ";
+                }
+            }
+            return out;
+        };
+        expect(shown() == "Start Load Find Host ", "#151: the main menu can start a game, find servers and create one");
+        expect(activate(menu, engine, "Find") && engine.server_browser_dialog().visible, "#151: Find Servers opens the list");
+        engine.server_browser_dialog().visible = false;
+        expect(activate(menu, engine, "Host") && engine.create_server_dialog().visible, "#151: Create Server opens its window");
+        engine.create_server_dialog().visible = false;
+
+        expect(static_cast<bool>(engine.load_bundled_testchamber()), "#151: start a single player game");
+        expect(shown() == "Back Load ", "#151: a single player game hides what its menu file says");
+        expect(static_cast<bool>(engine.host_lan_server(0, 4, "Menu entries")), "#151: start a server");
+        expect(shown() == "Back Players Find Host ", "#151: and so does a multiplayer game");
+        engine.shutdown();
+    }
+    fs::remove_all(tmp, ec);
+}
+
 } // namespace
 
 void run_desktop_menu_tests() {
     test_issue112_no_builtin_launcher();
+    test_entries_of_the_main_menu();
 }
 #else
 void run_desktop_menu_tests() {}

@@ -506,9 +506,7 @@ void DesktopMenuController::sync_to_engine(gsr::runtime::Engine& engine) {
         bool has_change_game = false;
         bool has_maps = false;
         for (const auto& entry : gm) {
-            if (entry.only_in_game && !m.in_game) continue;
-            if (entry.not_in_game && m.in_game) continue;
-            if (entry.only_multi && !engine.is_multiplayer_connected()) continue;
+            if (!gsr::formats::is_game_menu_entry_shown(entry, m.in_game, engine.is_multiplayer_active())) continue;
             if (entry.label.empty()) continue;
             m.items.push_back(entry.label);
             m.commands.push_back(entry.command);
