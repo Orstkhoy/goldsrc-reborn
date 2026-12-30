@@ -944,7 +944,9 @@ private:
     void step_momentary_button(BrushEntity& ent, Vec3 emin, Vec3 emax, const StepFrame& frame);
     void consider_brush_for_use(BrushEntity& ent, Vec3 emin, Vec3 emax, const StepFrame& frame, UseTarget& use);
     [[nodiscard]] bool is_brush_touched(const BrushEntity& ent, Vec3 emin, Vec3 emax, const StepFrame& frame) const;
-    void step_trigger_hurt(BrushEntity& ent, Vec3 emin, Vec3 emax, bool overlapping);
+    [[nodiscard]] bool is_in_zone(const BrushEntity& ent, Vec3 from, Vec3 to, u32 hull, const physics::BspCollisionWorld* collision) const noexcept;
+    [[nodiscard]] bool is_npc_in_zone(const BrushEntity& ent, const NpcEntity& npc, const physics::BspCollisionWorld* collision) const noexcept;
+    void step_trigger_hurt(BrushEntity& ent, Vec3 emin, Vec3 emax, bool overlapping, const physics::BspCollisionWorld* collision);
     void touch_brush(BrushEntity& ent, Vec3 emin, Vec3 emax, const StepFrame& frame);
     void step_brush_interactions(const StepFrame& frame, UseTarget& use);
     void find_usable_npc(const StepFrame& frame, UseTarget& use);
