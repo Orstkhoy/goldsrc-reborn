@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gsr/core/math.hpp"
 #include "gsr/core/types.hpp"
 #include "gsr/net/netchan.hpp"
 #include "gsr/net/protocol.hpp"
@@ -41,6 +42,10 @@ struct RemotePlayerRenderState {
     TeamId team = TeamId::None;
     std::string model_name = "gordon";
     bool spectating = false;
+
+    // `yaw` is the view of a person, but the direction on the map for a bot. Models stand along the second one.
+    [[nodiscard]] f32 model_yaw() const noexcept { return slot >= kBotSlotBase ? yaw : math::kPi * 0.5f - yaw; }
+    [[nodiscard]] f32 view_yaw() const noexcept { return slot >= kBotSlotBase ? math::kPi * 0.5f - yaw : yaw; }
 };
 
 struct ReceivedVoicePacket {

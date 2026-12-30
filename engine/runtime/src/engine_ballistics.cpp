@@ -622,14 +622,7 @@ void Engine::execute_player_weapon_and_turret_fire(
             });
             launch_dir_g = physics::BspCollisionWorld::yup_to_goldsrc(j_y);
         }
-        const f32 lob_z = (pr.kind == world::ProjectileKind::HandGrenade || pr.kind == world::ProjectileKind::Mp5Grenade)
-            ? 110.0f
-            : (pr.kind == world::ProjectileKind::Snark ? 65.0f : 0.0f);
-        pr.vel_g = {
-            launch_dir_g.x * fire_ev.projectile_speed,
-            launch_dir_g.y * fire_ev.projectile_speed,
-            launch_dir_g.z * fire_ev.projectile_speed + lob_z
-        };
+        pr.vel_g = world::launch_velocity(pr.kind, launch_dir_g, fire_ev.projectile_speed);
         pr.fuse = fire_ev.fuse_seconds;
         pr.damage = fire_ev.damage_per_pellet;
         pr.splash_radius = fire_ev.splash_radius;
@@ -762,6 +755,19 @@ void Engine::execute_player_weapon_and_turret_fire(
                 const world::CsRaycastHit cs_hit = (is_cs_mode || !cs_match_.bots().empty())
                     ? cs_match_.raycast_hit_bot_or_hostage(cur_start_g, seg_end_g, cs_player_team_, allow_bot_ff)
                     : world::CsRaycastHit{};
+
+                if (const auto body = body_on_line(cur_start_g, seg_end_g, net_client_.local_slot());
+                    body && body->fraction <= tr.fraction && (!npc_hit.hit || body->fraction <= npc_hit.fraction) &&
+                    (!cs_hit.hit || body->fraction <= cs_hit.fraction)) { // Another player. The server counts the damage
+                    hit_anything = true;
+                    hit_flesh = true;
+                    if (!did_impact) {
+                        did_impact = true;
+                        first_impact_pos_g = body->at_g;
+                    }
+                    spawn_blood_fx(body->at_g, dir_g, body->is_head, false);
+                    break;
+                }
 
                 if (cs_hit.hit && cs_hit.fraction <= tr.fraction && (!npc_hit.hit || cs_hit.fraction <= npc_hit.fraction)) {
                     hit_anything = true;

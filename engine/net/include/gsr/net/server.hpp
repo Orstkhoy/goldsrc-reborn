@@ -191,7 +191,6 @@ private:
         f32 fuse_s = 2.5f;
         f32 arm_timer_s = 0.0f;
         bool armed = false;
-        bool uses_gravity = true;
         bool bounce = true;
         bool detonate_on_touch = false;
     };
@@ -305,6 +304,8 @@ private:
     void spawn_server_projectile(ClientSlot& shooter, u8 net_weapon_id, world::ProjectileKind kind,
                                  Vec3 eye_g, Vec3 dir_g, f32 speed, f32 damage, f32 splash_r, f32 fuse_s);
     void detonate_client_satchels(ClientSlot& shooter);
+    void send_projectile(const ServerProjectile& sp, Vec3 at_g, bool is_gone);
+    [[nodiscard]] std::optional<Vec3> laser_dot_of(const ClientSlot& shooter, const physics::BspCollisionWorld& collision) const;
     void step_server_projectiles(const physics::BspCollisionWorld& collision, f32 dt);
     void step_server_pickups(f32 dt);
     void send_all_pickup_states_to(ClientSlot& cl);

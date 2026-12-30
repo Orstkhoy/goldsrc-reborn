@@ -1029,16 +1029,7 @@ void Engine::drain_net_client_events() {
         }
     }
     for (const auto& pr : net_client_.take_projectile_events()) {
-        if (pr.shooter_slot != net_client_.local_slot()) {
-            ActiveProjectile ap{};
-            ap.kind = static_cast<world::ProjectileKind>(pr.projectile_kind);
-            ap.pos_g = pr.origin_goldsrc;
-            ap.vel_g = pr.velocity_goldsrc;
-            ap.damage = 0.0f; // Authoritative server handles MP damage; visual/audio only on remote
-            ap.splash_radius = pr.splash_radius;
-            ap.fuse = 2.5f;
-            projectiles_.push_back(ap);
-        }
+        if (pr.shooter_slot != net_client_.local_slot()) show_projectile_of_other(pr);
     }
     for (const auto& rr : net_client_.take_rcon_replies()) {
         console_.print("[RCON] " + rr);
@@ -1048,6 +1039,7 @@ void Engine::drain_net_client_events() {
         audio::PlayDesc desc{snd, wf.origin_yup, true, 0.80f, 1.0f};
         desc.loop = false;
         (void)play_weapon_sound(desc);
+        show_shot_of_other(wf);
     }
 }
 

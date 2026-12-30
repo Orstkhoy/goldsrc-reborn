@@ -361,6 +361,9 @@ struct NpcNetState {
     u8 state = 0;
 };
 
+// Added to `projectile_kind`: this one is gone, and it was here. A rocket or grenade explodes when that comes.
+inline constexpr u8 kProjectileIsGone = 0x80;
+
 struct NetProjectileEvent {
     u8 shooter_slot = 0;
     u8 projectile_kind = 0;

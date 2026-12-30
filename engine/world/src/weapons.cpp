@@ -124,6 +124,36 @@ const WeaponSpec& weapon_spec(WeaponId id) noexcept {
     return kWeaponSpecs[idx < kWeaponSpecs.size() ? idx : 0u];
 }
 
+Vec3 launch_velocity(ProjectileKind kind, Vec3 dir_goldsrc, f32 speed) noexcept {
+    Vec3 out = math::scale(dir_goldsrc, speed);
+    if (kind == ProjectileKind::HandGrenade || kind == ProjectileKind::Mp5Grenade) out.z += 110.0f;
+    if (kind == ProjectileKind::Snark) out.z += 65.0f;
+    return out;
+}
+
+f32 projectile_gravity(ProjectileKind kind) noexcept {
+    switch (kind) {
+        case ProjectileKind::Mp5Grenade:    return 800.0f;
+        case ProjectileKind::HandGrenade:
+        case ProjectileKind::SatchelCharge: return 600.0f;
+        case ProjectileKind::CrossbowBolt:  return 120.0f;
+        case ProjectileKind::Snark:         return 720.0f;
+        default:                            return 0.0f;
+    }
+}
+
+Vec3 steer_rocket(Vec3 velocity_goldsrc, Vec3 at_goldsrc, std::optional<Vec3> laser_dot_goldsrc, f32 dt) noexcept {
+    const f32 speed = math::length(velocity_goldsrc);
+    if (speed < 1e-3f) return velocity_goldsrc;
+    Vec3 dir = math::scale(velocity_goldsrc, 1.0f / speed);
+    const Vec3 to = laser_dot_goldsrc ? math::sub(*laser_dot_goldsrc, at_goldsrc) : Vec3{};
+    if (const f32 distance = math::length(to); distance > 8.0f) {
+        const f32 turn = std::min(1.0f, dt * 5.5f);
+        dir = math::normalize(math::add(math::scale(dir, 1.0f - turn), math::scale(to, turn / distance)));
+    }
+    return math::scale(dir, std::min(1200.0f, speed + 1400.0f * dt));
+}
+
 ProceduralViewmodelMesh build_procedural_viewmodel(WeaponId id) {
     ProceduralViewmodelMesh mesh{};
     // 64x16 4-band procedural weapon skin texture:

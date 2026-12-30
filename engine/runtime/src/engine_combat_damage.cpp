@@ -193,6 +193,10 @@ void Engine::step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc) {
                     : "buttons/blip1.wav";
                 play_sound_auto({arm_sfx, physics::BspCollisionWorld::goldsrc_to_yup(pr.pos_g), true, 0.78f, 1.15f});
             }
+            if (pr.owner_slot >= 0) { // The server says when it explodes
+                projectiles_[write++] = pr;
+                continue;
+            }
             bool explode_mine = false;
             // Verify supporting wall brush still exists behind planted mine
             if (collision_.valid()) {
@@ -459,29 +463,12 @@ void Engine::step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc) {
                 }
             }
             pr.vel_g = {dir.x * spd, dir.y * spd, dir.z * spd};
-        } else if (pr.kind == world::ProjectileKind::Mp5Grenade) {
-            pr.vel_g.z -= 800.0f * dt;
-        } else if (pr.kind == world::ProjectileKind::HandGrenade ||
-                   pr.kind == world::ProjectileKind::SatchelCharge) {
-            pr.vel_g.z -= 600.0f * dt;
-        } else if (pr.kind == world::ProjectileKind::CrossbowBolt) {
-            pr.vel_g.z -= 120.0f * dt;
         } else if (pr.kind == world::ProjectileKind::RpgRocket) {
-            const f32 cur_spd = std::sqrt(pr.vel_g.x * pr.vel_g.x + pr.vel_g.y * pr.vel_g.y + pr.vel_g.z * pr.vel_g.z);
-            Vec3 dir = (cur_spd > 1e-3f) ? Vec3{pr.vel_g.x / cur_spd, pr.vel_g.y / cur_spd, pr.vel_g.z / cur_spd} : look_dir_goldsrc;
-            const f32 spd = std::min(1200.0f, cur_spd + 1400.0f * dt);
-            if (rpg_laser_dot_visible_ && pr.age > 0.12f) {
-                Vec3 to{laser_target_g.x - pr.pos_g.x, laser_target_g.y - pr.pos_g.y, laser_target_g.z - pr.pos_g.z};
-                const f32 td = std::sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
-                if (td > 8.0f) {
-                    to = {to.x / td, to.y / td, to.z / td};
-                    const f32 steer = std::min(1.0f, dt * 5.5f);
-                    dir = {dir.x + (to.x - dir.x) * steer, dir.y + (to.y - dir.y) * steer, dir.z + (to.z - dir.z) * steer};
-                    const f32 dl = std::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
-                    if (dl > 1e-4f) dir = {dir.x / dl, dir.y / dl, dir.z / dl};
-                }
-            }
-            pr.vel_g = {dir.x * spd, dir.y * spd, dir.z * spd};
+            std::optional<Vec3> dot;
+            if (pr.owner_slot >= 0) dot = laser_dot_of_other(pr.owner_slot);
+            else if (rpg_laser_dot_visible_ && pr.age > 0.12f) dot = laser_target_g;
+            pr.vel_g = world::steer_rocket(math::length(pr.vel_g) > 1e-3f ? pr.vel_g : look_dir_goldsrc, pr.pos_g, dot, dt);
+            const Vec3 dir = math::normalize(pr.vel_g);
             if (sparks_.size() < 240u) {
                 SparkParticle ex{};
                 ex.pos_yup = physics::BspCollisionWorld::goldsrc_to_yup({
@@ -495,6 +482,7 @@ void Engine::step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc) {
                 sparks_.push_back(ex);
             }
         }
+        pr.vel_g.z -= world::projectile_gravity(pr.kind) * dt;
 
         const Vec3 next_g{
             pr.pos_g.x + pr.vel_g.x * dt,
@@ -510,8 +498,10 @@ void Engine::step_projectiles(f32 dt, Vec3 eye_goldsrc, Vec3 look_dir_goldsrc) {
             ? cs_match_.raycast_hit_bot_or_hostage(pr.pos_g, next_g, cs_player_team_, allow_ff)
             : world::CsRaycastHit{};
 
-        bool dead = false;
-        if (bot_hit.hit && !bot_hit.is_hostage && bot_hit.fraction <= tr.fraction &&
+        bool dead = hits_other_player(pr, next_g, std::min({tr.fraction, hit_npc >= 0 ? npc_frac : 1.0f, bot_hit.hit ? bot_hit.fraction : 1.0f}));
+        if (dead) {
+            // Done
+        } else if (bot_hit.hit && !bot_hit.is_hostage && bot_hit.fraction <= tr.fraction &&
             (hit_npc < 0 || bot_hit.fraction <= npc_frac)) {
             if (pr.kind == world::ProjectileKind::Hornet || pr.kind == world::ProjectileKind::CrossbowBolt) {
                 const bool is_hornet = (pr.kind == world::ProjectileKind::Hornet);
@@ -805,7 +795,7 @@ void Engine::step_sparks_and_decals(f32 dt) {
                     bt.start_yup,
                     bt.end_yup,
                     cam_eye_y,
-                    2.6f + 2.2f * frac,
+                    (2.6f + 2.2f * frac) * bt.width,
                     bt.r,
                     bt.g,
                     bt.b,

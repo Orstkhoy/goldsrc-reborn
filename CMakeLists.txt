@@ -641,6 +641,7 @@ add_library(gsr_runtime STATIC
     engine/runtime/src/engine_combat_damage.cpp
     engine/runtime/src/engine_ballistics.cpp
     engine/runtime/src/engine_net_diag.cpp
+    engine/runtime/src/engine_other_players.cpp
     engine/runtime/src/engine_remote_mdl_cache.cpp
     engine/runtime/src/engine_remote_models.cpp
     engine/runtime/src/engine_frame.cpp
@@ -812,6 +813,7 @@ if(GSR_BUILD_TESTS)
         tests/test_net_hardening.cpp
         tests/test_join_server.cpp
         tests/test_jump_pads.cpp
+        tests/test_other_players.cpp
         tests/test_guest_rules.cpp
         tests/test_console_key.cpp
         tests/test_ai_bots.cpp

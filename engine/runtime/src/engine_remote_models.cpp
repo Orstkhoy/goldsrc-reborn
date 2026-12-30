@@ -57,9 +57,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
         return;
     }
 
-    const auto remotes = net_client_.is_connected()
-        ? net_client_.sample_remote_players(net_clock_s_)
-        : decltype(net_client_.sample_remote_players(0.0)){};
+    const auto remotes = other_players();
     scratch_remote_verts_.clear();
     scratch_remote_prev_pos_.clear();
     rt_cur_dyn_entity_verts_.clear();
@@ -551,9 +549,9 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                     : (is_reloading ? gset.stand_reload  : (shooting_now ? gset.stand_shoot  : gset.stand_aim));
                 const f32 upper_t = (shooting_now || is_reloading) ? trk.upper_time_s : trk.gait_time_s;
                 if (emit_layered_character_mdl(
-                        wm, feet_yup, rp.yaw, gait_seq, trk.gait_time_s, upper_seq, upper_t,
+                        wm, feet_yup, rp.model_yaw(), gait_seq, trk.gait_time_s, upper_seq, upper_t,
                         rp_pitch_01, shooting_now || is_reloading)) {
-                    emit_held_weapon_mdl(wm, true, feet_yup, rp.yaw, rp.crouching, rp_wcls, {});
+                    emit_held_weapon_mdl(wm, true, feet_yup, rp.model_yaw(), rp.crouching, rp_wcls, {});
                     resolve_dynamic_entity_prev_positions(
                         (1ull << 32u) | static_cast<u64>(rp.slot),
                         rp_ent_start,
@@ -562,7 +560,7 @@ void Engine::update_remote_player_meshes(const rhi::FrameInput& cam, f32 aspect)
                     continue;
                 }
             }
-            emit_humanoid_fallback(feet_yup, rp.yaw, rp.crouching ? 0.62f : 1.0f, 0.04f, 0.22f, 0.0f);
+            emit_humanoid_fallback(feet_yup, rp.model_yaw() - math::kPi * 0.5f, rp.crouching ? 0.62f : 1.0f, 0.04f, 0.22f, 0.0f);
             resolve_dynamic_entity_prev_positions(
                 (1ull << 32u) | static_cast<u64>(rp.slot),
                 rp_ent_start,

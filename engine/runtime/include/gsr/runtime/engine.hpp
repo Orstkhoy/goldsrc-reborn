@@ -258,6 +258,15 @@ public:
     void set_noclip(bool enabled) noexcept { player_.set_noclip(enabled); }
     [[nodiscard]] bool is_noclip() const noexcept { return player_.is_noclip(); }
     [[nodiscard]] const physics::PlayerMove& player() const noexcept { return player_; }
+    // Everybody on the server but this player
+    [[nodiscard]] std::vector<net::RemotePlayerRenderState> other_players() const;
+    // For tests: what there is to see besides the map and its people
+    struct EffectsView {
+        std::size_t beams = 0;
+        std::size_t blood_drops = 0;
+        std::vector<Vec3> flying_goldsrc;
+    };
+    [[nodiscard]] EffectsView effects() const;
     // For test tools: puts a healthy player at an exact place.
     void place_player_goldsrc(Vec3 origin, Vec3 velocity, bool crouching) noexcept {
         player_.restore_state_goldsrc(origin, velocity, false, crouching);
@@ -933,6 +942,7 @@ private:
         f32 aux_timer = 0.0f;
         bool homing = false;
         bool armed = false;
+        int owner_slot = -1; // Another player on the server, or -1 for this one. Only the server decides whom theirs hit
     };
     struct BeamTrail {
         Vec3 start_yup{};
@@ -940,8 +950,21 @@ private:
         f32 r = 1.0f, g = 0.85f, b = 0.25f;
         f32 life = 0.12f;
         f32 max_life = 0.12f;
+        f32 width = 1.0f;
     };
     std::vector<ActiveProjectile> projectiles_;
+    // What the others on a server do. See engine_other_players.cpp.
+    struct BodyOnLine {
+        f32 fraction = 1.0f;
+        Vec3 at_g{};
+        bool is_head = false;
+        bool is_me = false;
+    };
+    [[nodiscard]] std::optional<BodyOnLine> body_on_line(Vec3 from_g, Vec3 to_g, int shooter_slot) const;
+    [[nodiscard]] std::optional<Vec3> laser_dot_of_other(int slot) const;
+    void show_shot_of_other(const net::RemoteWeaponFireEvent& shot);
+    void show_projectile_of_other(const net::NetProjectileEvent& event);
+    [[nodiscard]] bool hits_other_player(const ActiveProjectile& pr, Vec3 next_g, f32 nearest);
     struct ActiveExplosion {
         Vec3 pos_yup{};
         f32 age = 0.0f;

@@ -264,6 +264,16 @@ void NetServer::resolve_hitscan(
         const f32 speed = (fire_ev.projectile_speed > 1.0f) ? fire_ev.projectile_speed : 900.0f;
         const f32 proj_dmg = (fire_ev.damage_per_pellet > 0.0f) ? fire_ev.damage_per_pellet : 90.0f;
         const f32 splash_r = (fire_ev.splash_radius > 0.0f) ? fire_ev.splash_radius : 180.0f;
+        if (fire_ev.projectile == world::ProjectileKind::Tripmine) { // Sticks to the wall in front of the player
+            const auto wall = collision.trace_hull(eye_g, math::add(eye_g, math::scale(fwd_g, 128.0f)), 0u);
+            if (wall.fraction >= 1.0f || wall.all_solid) {
+                (void)shooter.weapons.give_ammo(world::WeaponId::Tripmine, 1);
+                return;
+            }
+            spawn_server_projectile(shooter, net_weapon_id, fire_ev.projectile, math::add(wall.end_pos, math::scale(wall.plane_normal, 18.5f)),
+                                    math::scale(wall.plane_normal, -1.0f), 0.0f, proj_dmg, splash_r, fire_ev.fuse_seconds);
+            return;
+        }
         spawn_server_projectile(shooter, net_weapon_id, fire_ev.projectile, eye_g, fwd_g,
                                 speed, proj_dmg, splash_r, fire_ev.fuse_seconds);
         return;
@@ -538,7 +548,7 @@ void NetServer::handle_client_payload(
                     cl.history.assign(kHistorySize, PosSample{});
                 }
                 cl.history[cl.history_cursor % cl.history.size()] = PosSample{
-                    now_seconds, cl.move.origin_goldsrc(), cl.yaw, cl.move.is_crouching()
+                    now_seconds, cl.move.origin_goldsrc(), math::kPi * 0.5f - cl.yaw, cl.move.is_crouching() // Hit boxes stand like the model
                 };
                 ++cl.history_cursor;
 
