@@ -58,6 +58,7 @@ Prebuilt binaries for every release are published automatically on [**GitHub Rel
 - **Bosses and helicopters (`#178`, `#180`, `#182`):** The tentacles, the Gonarch and the Nihilanth fight, the Apache attacks, and the Osprey brings soldiers down on ropes.
 - **Characters find their way (`#178`, `#181`):** They open doors, walk around corners, and companions come along to the next map.
 - **The game has an ending again (`#184`):** The last map no longer throws you back to its start, and the HEV suit stands on its platform.
+- **Found by playing it (`#187` to `#191`):** A guard opens the tram at the end of the ride, carts can be driven, zones have their real shape, and scientists and holograms no longer stand there twice.
 - **Small things (`#183`):** Soda cans, bubbles and portal particles.
 
 See the full notes in [**`CHANGELOG.md`**](CHANGELOG.md).

@@ -30,6 +30,15 @@ The biggest step for the Half-Life campaign so far. The bosses fight, the helico
 - **Why:** after a teleport, the game acted as if you had walked through everything in between, and touched the trigger that leads back.
 - **The HEV suit stands on its platform** on `c1a0d`. Before, it floated above it.
 
+### Found by playing it (`#187` to `#191`)
+- **The tram ride ends the way it should (`#187`).** The guard comes along to `c0a0e` and opens the tram for you. Before, nobody came, and you were stuck. The tram also stands straight at the station, and its door fits.
+- **Every scientist is there once (`#188`).** Before, a second one stood sunken inside each of them.
+- **Carts can be driven (`#190`),** on the training course and in On a Rail.
+- **Zones have their real shape (`#191`).** The game used the box around a zone. On `c2a2a` that box covered nearly the whole map, and you died within seconds. 285 zones on 66 maps were clearly too big.
+- **The guard on the training course (`#190`)** no longer aims at a turret that is switched off, and he draws his pistol before he shoots.
+- **Holograms and single models are there once (`#190`),** without a solid copy inside.
+- **Short map sounds stop (`#189`),** for example the gears from issue `#186`. They only repeat if their file says so.
+
 ### Small things (`#183`)
 - **Soda machines** give you a can that is good for one point of health.
 - **Bubbles** rise in the water of 16 maps, and particles fly into the portals.
@@ -37,7 +46,8 @@ The biggest step for the Half-Life campaign so far. The bosses fight, the helico
 ### Known limits
 - Soldiers and aliens are still simple. They have no grenades, no cover and no special attacks, nobody drops a weapon, and some animations are wrong. That is the plan for `v0.11.6` to `v0.11.8`.
 - All health and damage values are our own. There are no difficulty levels yet.
-- Nobody has played the whole campaign from start to end yet.
+- Nobody has played the whole campaign from start to end yet, and On a Rail has not been played as a whole.
+- The lift for people on `c2a2e` does not move, and some crates slide away when you stand next to them.
 
 ### For developers
 - `NpcEntity` lives in `npc_types.hpp`, and the monsters have files of their own (`world_sim_monsters.cpp`, `world_sim_bosses.cpp`, `world_sim_flyers.cpp`, `world_sim_paths.cpp`, `world_sim_effects.cpp`).
@@ -47,9 +57,9 @@ The biggest step for the Half-Life campaign so far. The bosses fight, the helico
 ### How it was tested
 - All engine and QA tests pass, and every pull request passed the checks on Windows, Linux and Android.
 - All 103 campaign maps load and run without a crash. A test player met the characters on them 642 times.
-- Without a window: the whole Gonarch fight from `c4a2` to `c4a1a`, and the last map from its first scene to the credits.
-- In the game window: tentacles, Gonarch, Nihilanth, Apache, Osprey, Ichthyosaur, birds, portal particles and the HEV suit.
-- **Not checked:** a playthrough of the whole campaign by a person, and how the new things look with Vulkan.
+- Without a window: a new game from the first second of the tram ride to the lab (`c1a0`), a cart ride around `c2a2a`, the whole Gonarch fight from `c4a2` to `c4a1a`, and the last map from its first scene to the credits.
+- In the game window: tentacles, Gonarch, Nihilanth, Apache, Osprey, Ichthyosaur, birds, portal particles, the HEV suit, the guard at the tram, the scientists, the holograms and the guard on the training course.
+- **Not checked:** the stopped map sounds by ear, a playthrough of the whole campaign by a person, and how the new things look with Vulkan.
 
 ### Updating from `v0.11.4.5`
 - **Start your chapter again instead of loading an old save.** Many maps have more monsters now, so characters from an old save can stand in the wrong place.
