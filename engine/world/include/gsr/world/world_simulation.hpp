@@ -249,6 +249,7 @@ struct ChangeLevelRequest {
         f32 health = 0.0f;
     };
     std::vector<Companion> companions;
+    std::vector<Companion> visitors; // Named characters nearby. One comes along if a scene of the next map waits for him
     std::vector<Crate> crates;
     std::string map_name;
     std::string landmark_name;
@@ -1153,6 +1154,7 @@ private:
     [[nodiscard]] f32 mover_rotation_deg(const BrushEntity& ent, f32 progress) const noexcept;
     [[nodiscard]] bool has_axis_rotation(const BrushEntity& ent) const noexcept;
     [[nodiscard]] bool is_yaw_parented_child(const BrushEntity& ent) const noexcept;
+    [[nodiscard]] static bool is_turned_train(const BrushEntity& ent) noexcept; // Around its `ref_point`
     void step_mover_state(BrushEntity& ent, f32 dt);
     void step_train(BrushEntity& ent, f32 dt);
     void sync_parented_children();
@@ -1176,6 +1178,7 @@ private:
     [[nodiscard]] Vec3 entity_center_yup(const BrushEntity& ent) const noexcept;
     [[nodiscard]] i32 lookup_path_node(std::string_view name) const noexcept;
     [[nodiscard]] i32 lookup_prev_path_node(i32 node_index) const noexcept;
+    [[nodiscard]] f32 yaw_on_track(i32 at, i32 next, f32 otherwise) const noexcept;
     [[nodiscard]] i32 next_track_after_level_change(const BrushEntity& tram) const noexcept;
 
     bool try_toggle_vehicle_or_turret_use(

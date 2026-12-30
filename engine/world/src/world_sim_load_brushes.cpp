@@ -578,6 +578,11 @@ void WorldSimulation::load_brush_entity_from_world(
             get_kv_float(ent.kv, "orientation_type", 1.0f)
         ));
         be.yaw_follow = is_track && (orient_type != 0);
+        if (cls == "func_train") { // It keeps the direction that the map gives it, like the door of the tram on c0a0e
+            Vec3 angles{0.0f, get_kv_float(ent.kv, "angle", 0.0f), 0.0f};
+            (void)parse_vec3(get_kv_str(ent.kv, "angles"), angles);
+            be.cur_yaw_radians = angles.y * math::kPi / 180.0f;
+        }
         const bool has_origin_brush =
             (std::abs(sm.base_origin_goldsrc.x) > 1e-4f ||
              std::abs(sm.base_origin_goldsrc.y) > 1e-4f ||
@@ -599,16 +604,7 @@ void WorldSimulation::load_brush_entity_from_world(
                 (first_node.origin.z + be.height_offset) - be.ref_point.z
             };
             be.next_node = lookup_path_node(first_node.target);
-            if (be.yaw_follow && be.next_node >= 0) {
-                const PathNode& second = path_nodes_[static_cast<std::size_t>(be.next_node)];
-                const f32 dx = second.origin.x - first_node.origin.x;
-                const f32 dy = second.origin.y - first_node.origin.y;
-                if (dx * dx + dy * dy > 1e-3f) {
-                    // GoldSrc CFuncTrackTrain faces -X in Hammer; add pi so door faces platform side
-                    be.cur_yaw_radians = std::atan2(dy, dx) + math::kPi;
-                    if (be.cur_yaw_radians > math::kPi) be.cur_yaw_radians -= 2.0f * math::kPi;
-                }
-            }
+            if (be.yaw_follow) be.cur_yaw_radians = yaw_on_track(first_idx, be.next_node, be.cur_yaw_radians);
             if (std::abs(be.offset_g.x) > 1e-4f ||
                 std::abs(be.offset_g.y) > 1e-4f ||
                 std::abs(be.offset_g.z) > 1e-4f ||

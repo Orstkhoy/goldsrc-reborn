@@ -344,6 +344,25 @@ void WorldSimulation::step_train(BrushEntity& ent, f32 dt) {
     }
 }
 
+f32 WorldSimulation::yaw_on_track(i32 at, i32 next, f32 otherwise) const noexcept {
+    const PathNode& here = path_nodes_[static_cast<std::size_t>(at)];
+    const auto yaw = [](const PathNode& from, const PathNode& to) -> std::optional<f32> {
+        const f32 dx = to.origin.x - from.origin.x, dy = to.origin.y - from.origin.y;
+        if (dx * dx + dy * dy <= 1e-3f) return std::nullopt;
+        const f32 facing = std::atan2(dy, dx) + math::kPi; // The front of a tram is its -X side
+        return facing > math::kPi ? facing - 2.0f * math::kPi : facing;
+    };
+    if (next >= 0) {
+        if (const auto ahead = yaw(here, path_nodes_[static_cast<std::size_t>(next)])) return *ahead;
+    }
+    // At the end of the track there is nothing ahead, so the tram stands the way it came in (c0a0e).
+    for (const PathNode& before : path_nodes_) {
+        if (before.target.empty() || lookup_path_node(before.target) != at) continue;
+        if (const auto behind = yaw(before, here)) return *behind;
+    }
+    return otherwise;
+}
+
 i32 WorldSimulation::next_track_after_level_change(const BrushEntity& tram) const noexcept {
     // Both maps share the piece of track around their landmark, so the tram is already on it. Where the tram would start
     // on this map is no help: on c0a0a, that point lies far ahead and the straight way to it leads through the walls.
