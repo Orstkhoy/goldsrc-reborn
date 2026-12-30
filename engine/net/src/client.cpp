@@ -901,7 +901,8 @@ void NetClient::poll(f64 now_seconds) {
 
 void NetClient::reconcile_local_player(
     physics::PlayerMove& local_player,
-    const physics::BspCollisionWorld& collision
+    const physics::BspCollisionWorld& collision,
+    const physics::ZoneQuery& zones
 ) {
     if (!has_unreconciled_snap_ || state_ != ClientConnState::Connected || local_slot_ >= curr_players_.size()) {
         return;
@@ -950,7 +951,7 @@ void NetClient::reconcile_local_player(
         for (u32 s = replay_start; s <= out_cmd_seq_; ++s) {
             auto& pc = pred_ring_[s % pred_ring_.size()];
             if (pc.seq == s) {
-                local_player.step(collision, pc.cmd, pc.dt);
+                local_player.step(collision, pc.cmd, pc.dt, zones);
                 pc.predicted_origin_goldsrc = local_player.origin_goldsrc();
                 pc.has_predicted_origin = true;
             }

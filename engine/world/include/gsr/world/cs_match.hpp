@@ -663,7 +663,8 @@ private:
         bool want_counter_strafe,
         bool coalition_member,
         bool bounty_just_activated,
-        bool fired_this_tick
+        bool fired_this_tick,
+        const WorldSimulation* world_sim
     );
     bool step_bot_defuse(
         CsBot& bot,

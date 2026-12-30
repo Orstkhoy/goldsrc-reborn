@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 #include "gsr/core/types.hpp"
 #include "gsr/physics/bsp_collision.hpp"
@@ -22,6 +23,17 @@ struct MoveCommand {
     bool alt_fire = false; // Secondary attack (SPAS-12 double-barrel, MP5 grenade, Gauss blast, zoom)
     bool reload = false;   // Manual reload
 };
+
+// What the zones of a map (trigger_push, func_conveyor, trigger_gravity, func_friction) do to a player in one tick.
+struct ZoneEffects {
+    // Sideways, a speed on top of the player's own while they are inside. Upwards, an acceleration that works against gravity.
+    Vec3 push_goldsrc{};
+    f32 gravity_scale = 0.0f; // 0 when there is no such zone. The last one counts until the player gets into another one.
+    f32 friction_scale = 1.0f;
+};
+class PlayerMove;
+// Asked before every tick. The player, the server, and a client that repeats its commands must all use the same one.
+using ZoneQuery = std::function<ZoneEffects(const PlayerMove&)>;
 
 struct MoveParams {
     f32 gravity = 800.0f;
@@ -131,9 +143,10 @@ public:
         fall_velocity_ = 0.0f;
         prev_jump_ = false;
         base_velocity_ = {0.0f, 0.0f, 0.0f};
+        zone_push_ = {0.0f, 0.0f, 0.0f};
+        lift_ = 0.0f;
         ride(0, {});
-        gravity_scale_ = 1.0f;
-        friction_scale_ = 1.0f;
+        friction_scale_ = 1.0f; // The gravity stays: it counts until the next gravity zone, also after a correction
     }
     void set_base_velocity_goldsrc(Vec3 v) noexcept {
         if (std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z)) {
@@ -160,7 +173,7 @@ public:
     bool resolve_moving_solid_push(const BspCollisionWorld& world, Vec3 mover_delta_goldsrc) noexcept;
     void set_params(const MoveParams& params) noexcept { params_ = params; }
     [[nodiscard]] const MoveParams& params() const noexcept { return params_; }
-    void step(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt) noexcept;
+    void step(const BspCollisionWorld& world, const MoveCommand& cmd, f32 dt, const ZoneQuery& zones = {}) noexcept;
 
     void set_noclip(bool enabled) noexcept { noclip_ = enabled; }
     [[nodiscard]] bool is_noclip() const noexcept { return noclip_; }
@@ -208,6 +221,8 @@ private:
     bool fly_move(const BspCollisionWorld& world, f32 dt) noexcept;
     void step_slide_move(const BspCollisionWorld& world, f32 dt) noexcept;
     void categorize_position(const BspCollisionWorld& world) noexcept;
+    void enter_zones(const ZoneEffects& zones, f32 dt) noexcept;
+    [[nodiscard]] bool is_lifted() const noexcept { return lift_ > effective_gravity() * gravity_scale_; }
 
     [[nodiscard]] f32 effective_gravity() const noexcept {
         return (std::abs(params_.sv_gravity - 800.0f) > 1e-3f) ? params_.sv_gravity : params_.gravity;
@@ -231,6 +246,9 @@ private:
     bool pending_jump_ = false;
     Vec3 velocity_{0.0f, 0.0f, 0.0f};
     Vec3 base_velocity_{0.0f, 0.0f, 0.0f};
+    Vec3 zone_push_{0.0f, 0.0f, 0.0f}; // of the last tick
+    f32 lift_ = 0.0f;                  // upward acceleration by a zone
+    bool asks_zones_ = false;
     i32 ride_entity_ = 0;
     Vec3 ride_velocity_{0.0f, 0.0f, 0.0f};
     bool jumped_on_ride_ = false;

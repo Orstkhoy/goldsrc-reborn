@@ -529,7 +529,11 @@ void NetServer::handle_client_payload(
                     cl.active_net_wid = static_cast<u8>(cl.weapons.active_weapon());
                 }
 
-                cl.move.step(collision, mc, cmd_dt);
+                cl.move.step(collision, mc, cmd_dt, zones_);
+                if (const auto floor = teleport_ ? teleport_(cl.move) : std::nullopt; floor) {
+                    const f32 half_height = cl.move.is_crouching() ? 18.0f : 36.0f;
+                    cl.move.teleport_to_goldsrc({floor->x, floor->y, floor->z + half_height + 1.0f}); // As in the engine
+                }
                 if (cl.history.size() != kHistorySize) {
                     cl.history.assign(kHistorySize, PosSample{});
                 }

@@ -222,7 +222,7 @@ void CsMatchSystem::step_bot_movement(CsBot& bot, const BotStepContext& ctx, Bot
         bot, ctx.col, ctx.safe_dt, ctx.out_events, tick.busy_with_objective,
         tick.has_enemy, tick.cur_wstats.is_melee, static_cast<u32>(ctx.diff_idx), ctx.crouch_chance,
         tick.best_enemy_dist, tick.enemy_pos, tick.bot_eye, tick.want_counter_strafe,
-        tick.coalition_member, ctx.bounty_just_activated, tick.fired_this_tick
+        tick.coalition_member, ctx.bounty_just_activated, tick.fired_this_tick, ctx.active_world_sim
     );
 }
 

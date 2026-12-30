@@ -374,6 +374,9 @@ void NetServer::step_server_pickups(f32 dt) {
                     cl.armor = std::min(100.0f, cl.armor + 15.0f);
                     consumed = true;
                 }
+            } else if (iequals(cls, "item_longjump")) {
+                consumed = !cl.move.has_longjump();
+                cl.move.set_has_longjump(true);
             } else if (cls.starts_with("weapon_")) {
                 const u8 nwid = net_weapon_id_from_classname(cls, false);
                 if (nwid < static_cast<u8>(world::WeaponId::Count)) {

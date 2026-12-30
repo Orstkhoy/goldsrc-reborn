@@ -56,7 +56,7 @@ void test_teleport_puts_feet_on_the_floor() {
         expect(std::abs(p.x) < 1.0f && std::abs(p.y + 120.0f) < 1.0f, (what + " moves the player").c_str());
         expect(!room.stuck() && p.z > 35.9f && p.z < 37.1f, (what + " puts the feet on the floor").c_str());
         f32 yaw = 0.0f, pitch = 0.0f;
-        expect(room.engine.take_restored_view_angles(yaw, pitch) && std::abs(yaw - 0.5f * math::kPi) < 0.01f,
+        expect(room.engine.take_restored_view_angles(yaw, pitch) && std::abs(yaw + 0.5f * math::kPi) < 0.01f,
                (what + " turns the view").c_str());
         room.engine.shutdown();
     }

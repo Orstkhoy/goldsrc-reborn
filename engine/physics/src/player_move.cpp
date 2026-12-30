@@ -227,7 +227,7 @@ void PlayerMove::categorize_position(const BspCollisionWorld& world) noexcept {
     on_ladder_ = (ladder_detach_timer_ <= 0.0f) && world.is_touching_ladder(origin_, hull);
 
     // 3. Categorize ground support
-    if (velocity_.z > 180.0f || on_ladder_) {
+    if (velocity_.z > 180.0f || on_ladder_ || is_lifted()) {
         on_ground_ = false;
         return;
     }
@@ -635,7 +635,7 @@ void PlayerMove::check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept {
     if (prev_jump_ && !params_.auto_bhop) return;
 
     jumped_on_ride_ = true;
-    const Vec3 base = take_base_velocity();
+    const Vec3 base = asks_zones_ ? Vec3{} : take_base_velocity(); // `enter_zones` does it when the player leaves
     const bool can_longjump = !params_.cs_movement && has_longjump_ && on_ground_ &&
                               (crouching_ || in_duck_) && longjump_cooldown_ <= 0.0f &&
                               (cmd.forward > 0.1f || horizontal_speed_ups() >= 50.0f);
@@ -672,8 +672,23 @@ void PlayerMove::check_jump(const MoveCommand& cmd, Vec3 fwd_g) noexcept {
     last_events_.jumped = true;
 }
 
-void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& raw_cmd, f32 dt) noexcept {
+// Who leaves a zone keeps the speed that it gave them. Upwards it was the player's own speed all the time.
+void PlayerMove::enter_zones(const ZoneEffects& zones, f32 dt) noexcept {
+    const Vec3 push = std::isfinite(math::length(zones.push_goldsrc)) ? zones.push_goldsrc : Vec3{};
+    if (push.x == 0.0f && push.y == 0.0f) {
+        velocity_.x += zone_push_.x * (1.0f + dt * 0.5f);
+        velocity_.y += zone_push_.y * (1.0f + dt * 0.5f);
+    }
+    zone_push_ = push;
+    lift_ = push.z;
+    base_velocity_ = {push.x, push.y, water_level_ >= 2 ? push.z : 0.0f};
+    if (zones.gravity_scale > 0.0f) set_gravity_scale(zones.gravity_scale);
+    set_friction_scale(zones.friction_scale);
+}
+
+void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& raw_cmd, f32 dt, const ZoneQuery& zones) noexcept {
     last_events_ = {};
+    asks_zones_ = static_cast<bool>(zones);
     if (!std::isfinite(dt) || dt <= 0.0f) return;
     dt = std::min(dt, 0.05f);
 
@@ -715,6 +730,7 @@ void PlayerMove::step(const BspCollisionWorld& world, const MoveCommand& raw_cmd
         pending_jump_ = false;
 
         last_events_ = {};
+        if (asks_zones_) enter_zones(zones(*this), kFixedStep);
         step_fixed(world, sub_cmd, kFixedStep);
 
         merged.jumped        = merged.jumped        || last_events_.jumped;
@@ -911,7 +927,7 @@ void PlayerMove::step_fixed(const BspCollisionWorld& world, const MoveCommand& c
         }
     } else {
         const f32 eff_grav = effective_gravity() * gravity_scale_;
-        velocity_.z -= eff_grav * dt * 0.5f;
+        velocity_.z += lift_ * dt - eff_grav * dt * 0.5f;
         if (velocity_.z < 0.0f) {
             fall_velocity_ = std::max(fall_velocity_, -velocity_.z);
         }

@@ -1,7 +1,7 @@
 // How a player walks, climbs and swims, compared with the original game. The numbers come from recordings of a person
 // who played the original game, measured with `goldsrc-gym compare`.
 
-#include "test_harness.hpp"
+#include "two_players.hpp"
 
 #include <array>
 #include <cmath>
@@ -245,11 +245,39 @@ void test_ladders() {
     expect(foot.origin_goldsrc().x < -40.0f && foot.is_on_ground(), "movement: a player walks away from the foot of a ladder");
 }
 
+// Angles on a map turn from east over north: 0 is +x, 90 is +y.
+void test_direction_at_the_start() {
+    const auto world = ground();
+    for (const int degrees : {0, 45, 90, 180, 270}) {
+        const std::string angle = "\"angle\" \"" + std::to_string(degrees) + "\"";
+        const auto map = formats::build_bsp30_world(two_players::chamber_with({
+            {"\"0 -280 40\"\n\"angle\" \"90\"", "\"0 -280 40\"\n" + angle}, {"\"350 200 72\"\n\"angle\" \"180\"", "\"350 200 72\"\n" + angle}}));
+        expect(map.ok(), "movement: the map with another start loads");
+        const f32 a = static_cast<f32>(degrees) * math::kPi / 180.0f;
+        const auto walks_there = [&](f32 yaw) {
+            MoveCommand cmd{};
+            cmd.yaw = yaw;
+            cmd.forward = 1.0f;
+            auto pm = player_at({0.0f, 0.0f, 36.0f});
+            run(pm, world, cmd, 0.3f);
+            const Vec3 at = pm.origin_goldsrc();
+            return (at.x * std::cos(a) + at.y * std::sin(a)) / std::hypot(at.x, at.y) > 0.999f;
+        };
+        two_players::expect_that(walks_there(map.value().spawn_yaw_radians), "movement: a player starts looking where the map says, " + angle);
+        world::WorldSimulation sim;
+        sim.load_from_world(map.value());
+        sim.step({0.0f, 458.0f, 42.0f}, {0.0f, 70.0f, -458.0f}, {0.0f, 0.0f, -1.0f}, false, 0.01f);
+        const auto sent = sim.take_teleport_events();
+        two_players::expect_that(sent.size() == 1u && walks_there(sent[0].dest_yaw_radians), "movement: and so does a teleport, " + angle);
+    }
+}
+
 } // namespace
 
 physics::BspCollisionWorld flat_ground_world() { return ground(); }
 
 void run_original_movement_tests() {
+    test_direction_at_the_start();
     test_crouch_walking();
     test_leaning_on_a_wall();
     test_edges_and_ramps();

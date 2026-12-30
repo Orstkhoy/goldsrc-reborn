@@ -89,12 +89,12 @@ Result<BspWorldMesh> build_bsp30_world(
                     if (const auto ang_it = ent.kv.find("angle"); ang_it != ent.kv.end()) {
                         f32 deg = 0.0f;
                         if (parse_c_f32(ang_it->second, deg)) {
-                            world.spawn_yaw_radians = (deg - 90.0f) * math::kPi / 180.0f;
+                            world.spawn_yaw_radians = (90.0f - deg) * math::kPi / 180.0f;
                         }
                     } else if (const auto angs_it = ent.kv.find("angles"); angs_it != ent.kv.end()) {
                         Vec3 pyr{};
                         if (parse_vec3_string(angs_it->second, pyr)) {
-                            world.spawn_yaw_radians = (pyr.y - 90.0f) * math::kPi / 180.0f;
+                            world.spawn_yaw_radians = (90.0f - pyr.y) * math::kPi / 180.0f;
                         }
                     }
                 }

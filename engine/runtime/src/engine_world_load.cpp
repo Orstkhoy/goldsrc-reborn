@@ -922,6 +922,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     const bool is_tc = (map_label == "gsr_testchamber.bsp");
     const u32 sprite_cnt = load_and_upload_sprites(mesh.sprites, wad_search_dirs, is_tc);
 
+    const f32 gravity_before = player_.gravity_scale();
     player_.spawn_at_yup(mesh.spawn_position, mesh.spawn_yaw_radians);
     player_.set_noclip(!has_collision);
     projectiles_.clear();
@@ -956,6 +957,9 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         flashlight_battery_ = 100.0f;
         flash_rgba_[3] = 0.0f;
         weapons_.reset_default_loadout();
+        player_.set_has_longjump(formats::to_lower_ascii(map_label).starts_with("c4a")); // Nobody gets to Xen without it
+    } else {
+        player_.set_gravity_scale(gravity_before); // Xen has its zone only at the start
     }
     {
         std::scoped_lock lock(asset_mutex_);
@@ -1295,6 +1299,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         net_server_.set_bombsite_centers(std::move(sites_g));
         net_server_.set_map_info(world_info_.map_name, world_info_.spawn_position, world_info_.spawn_yaw_radians);
         net_server_.set_spawn_points(mp_spawn_points_);
+        tell_server_about_items();
     }
 
     core::log_info(

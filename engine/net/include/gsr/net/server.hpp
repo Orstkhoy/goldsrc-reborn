@@ -10,6 +10,7 @@
 #include "gsr/world/weapons.hpp"
 
 #include <array>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -95,6 +96,13 @@ public:
     [[nodiscard]] u32 map_crc32() const noexcept { return map_crc32_; }
     [[nodiscard]] u32 map_size_bytes() const noexcept { return static_cast<u32>(map_bsp_bytes_.size()); }
     void set_map_pickups(std::vector<ServerPickupDef> pickups);
+    // What the map does to a player: its zones, and the floor that a teleport sends them to. Without it, the server would pull
+    // everybody back who uses a jump pad or a teleport.
+    using TeleportQuery = std::function<std::optional<Vec3>(const physics::PlayerMove&)>;
+    void set_map_rules(physics::ZoneQuery zones, TeleportQuery teleport) {
+        zones_ = std::move(zones);
+        teleport_ = std::move(teleport);
+    }
     void set_bombsite_centers(std::vector<Vec3> sites_goldsrc);
 
     void set_bot_count(u8 count) noexcept { config_.bot_count = count; }
@@ -349,6 +357,8 @@ private:
     u32 map_crc32_ = 0;
     std::vector<ServerProjectile> active_projectiles_;
     std::vector<ServerPickupRuntime> server_pickups_;
+    physics::ZoneQuery zones_;
+    TeleportQuery teleport_;
 
     u32 snapshot_seq_ = 0;
     f64 start_time_ = 0.0;

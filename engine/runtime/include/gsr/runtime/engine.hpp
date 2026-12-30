@@ -339,6 +339,7 @@ public:
     [[nodiscard]] Result<bool> host_lan_server(u16 port = net::kDefaultPort, u32 max_players = 8, std::string hostname = "");
     [[nodiscard]] Result<bool> connect_to_server(std::string_view address_text, std::string_view password = {});
     void disconnect_multiplayer();
+    void tell_server_about_items(); // For a server that is not started by `host_lan_server`
     // Unloads the active BSP world and returns cleanly to the main menu background (Leave Game / disconnect).
     void unload_world();
     [[nodiscard]] static bool is_hl1_campaign_map(std::string_view map_name) noexcept;
@@ -701,6 +702,7 @@ private:
     net::NetAddress room_code_address_{}; // inside `active_invite_code_`
     bool had_connection_ = false;
     std::size_t listed_servers_ = 0;
+    physics::ZoneQuery zones_of_map_; // The player, our server and its correction use the same zones
     std::unique_ptr<net::FastDlTask> fastdl_task_;
 
     // 3D First-Person Viewmodel State (MDL v10 or clean-room procedural fallback)

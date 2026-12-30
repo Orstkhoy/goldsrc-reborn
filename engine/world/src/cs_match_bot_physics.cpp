@@ -233,7 +233,7 @@ void CsMatchSystem::step_bot_water_and_hazards(
             hazard_label = "Trigger Hurt";
             hazard_cls = "trigger_hurt";
         }
-        bot.base_vel_g = fx.push_velocity_g;
+        bot.base_vel_g = fx.push_velocity_g; // Only for a world without collision. Else the movement asks the zones itself
         if (fx.push_once_impulse) {
             bot.vel_g.x += fx.push_velocity_g.x;
             bot.vel_g.y += fx.push_velocity_g.y;

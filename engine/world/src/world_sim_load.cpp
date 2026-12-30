@@ -485,7 +485,7 @@ void WorldSimulation::load_from_world(
             if (parse_vec3(get_kv_str(ent.kv, "origin"), td.origin_goldsrc)) {
                 Vec3 angles{0.0f, get_kv_float(ent.kv, "angle", 0.0f), 0.0f};
                 (void)parse_vec3(get_kv_str(ent.kv, "angles"), angles);
-                td.yaw_radians = (angles.y - 90.0f) * math::kPi / 180.0f;
+                td.yaw_radians = (90.0f - angles.y) * math::kPi / 180.0f;
                 teleport_dests_.push_back(std::move(td));
             }
         }
