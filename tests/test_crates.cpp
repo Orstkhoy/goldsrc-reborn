@@ -222,6 +222,22 @@ void make_slim(std::vector<u8>& bsp, const Thing& t, Vec3 size, f32 slim) {
     }
 }
 
+// c2a2a: the zone along the rail hurt everybody on the map, because the engine only knew the box around it.
+void test_zone_has_its_own_shape() {
+    // A post of 8 x 8 units in the middle of a box of 48 x 48 units, `away` units from the player's middle
+    const auto hurt = [](f32 away) {
+        Thing zone = crate({kSpot.x - 24.0f + away, kSpot.y - 24.0f, 0.0f});
+        zone.classname = "trigger_hurt";
+        zone.keys = "\"dmg\" \"20\"\n";
+        Chamber c({zone}, kSpot, 20.0f);
+        const int before = c.engine.player_health() + c.engine.player_armor();
+        c.run(200);
+        return c.engine.player_health() + c.engine.player_armor() < before;
+    };
+    expect(hurt(0.0f) && hurt(17.0f), "zones: a trigger hurts whoever touches it");
+    expect(!hurt(24.0f) && !hurt(-36.0f), "zones: but not whoever only touches the box around it");
+}
+
 // The player stands between the map's wall and a barrel that cannot give way. They touch the box of the barrel, but
 // not the barrel. The engine used to shove them out of the box and into the wall, where they stayed for good.
 void test_no_shove_into_a_wall() {
@@ -408,6 +424,7 @@ void run_crate_tests() {
     test_fall();
     test_float();
     test_no_shove_into_a_wall();
+    test_zone_has_its_own_shape();
     test_use_on_top();
     test_carried_against_a_wall();
     test_moves_against_the_player();

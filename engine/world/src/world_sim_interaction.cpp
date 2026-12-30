@@ -308,6 +308,37 @@ void WorldSimulation::consider_brush_for_use(BrushEntity& ent, Vec3 emin, Vec3 e
     }
 }
 
+// A zone has the shape that the map gives it, not that of the box around it. The one along the rail of c2a2a would hurt
+// everybody on the map. `from` and `to` are the middle of a hull. Everything that is no zone counts as touched.
+bool WorldSimulation::is_in_zone(
+    const BrushEntity& ent, Vec3 from, Vec3 to, u32 hull, const physics::BspCollisionWorld* collision
+) const noexcept {
+    switch (ent.kind) {
+        case BrushEntityKind::TriggerOnce:
+        case BrushEntityKind::TriggerMultiple:
+        case BrushEntityKind::TriggerTeleport:
+        case BrushEntityKind::TriggerHurt:
+        case BrushEntityKind::TriggerPush:
+        case BrushEntityKind::TriggerChangeLevel:
+        case BrushEntityKind::TriggerGravity:
+        case BrushEntityKind::TriggerFriction: break;
+        default: return true;
+    }
+    if (collision == nullptr || !collision->valid()) return true;
+    physics::DynamicSolidBox zone{};
+    entity_world_aabb(ent, zone.mins_goldsrc, zone.maxs_goldsrc);
+    zone.model_index = ent.submodel_index;
+    zone.hull_offset_goldsrc = math::add(ent.pivot_goldsrc, current_offset_goldsrc(ent));
+    return collision->hull_touches_solid(from, to, hull, zone);
+}
+
+bool WorldSimulation::is_npc_in_zone(const BrushEntity& ent, const NpcEntity& npc, const physics::BspCollisionWorld* collision) const noexcept {
+    const u32 hull = npc.radius > 32.0f ? 2u : (npc.height <= 40.0f ? 3u : 1u);
+    const f32 half_height = hull == 2u ? 32.0f : (hull == 3u ? 18.0f : 36.0f);
+    const Vec3 middle{npc.origin_goldsrc.x, npc.origin_goldsrc.y, npc.origin_goldsrc.z + half_height};
+    return is_in_zone(ent, middle, middle, hull, collision);
+}
+
 // Does the player, or whatever else may set off this brush, touch it?
 bool WorldSimulation::is_brush_touched(const BrushEntity& ent, Vec3 emin, Vec3 emax, const StepFrame& frame) const {
     const f32 plat_top_pad = (ent.kind == BrushEntityKind::Platform) ? 24.0f : 6.0f;
@@ -320,7 +351,9 @@ bool WorldSimulation::is_brush_touched(const BrushEntity& ent, Vec3 emin, Vec3 e
                                  ent.kind == BrushEntityKind::TriggerMultiple) &&
                                 (ent.spawnflags & 2) != 0);
     bool overlapping = !noclient_trig &&
-        aabb_overlaps(use_swept ? frame.swept_p_min : frame.p_min, use_swept ? frame.swept_p_max : frame.p_max, pad_min, pad_max);
+        aabb_overlaps(use_swept ? frame.swept_p_min : frame.p_min, use_swept ? frame.swept_p_max : frame.p_max, pad_min, pad_max) &&
+        is_in_zone(ent, use_swept ? frame.prev_p_origin : frame.player_origin_goldsrc, frame.player_origin_goldsrc,
+                   frame.player_crouching ? 3u : 1u, frame.collision);
     // HL1 CBaseTrigger::PassesTriggerFilters (triggers.cpp):
     //   bit 1 = SF_TRIGGER_ALLOWMONSTERS, bit 2 = SF_TRIGGER_NOCLIENTS, bit 4 = SF_TRIGGER_PUSHABLES.
     // Moving trains do NOT unconditionally fire trigger_once/trigger_multiple.
@@ -332,7 +365,7 @@ bool WorldSimulation::is_brush_touched(const BrushEntity& ent, Vec3 emin, Vec3 e
             if (!npc.alive || !npc.visible) continue;
             const Vec3 nmin{npc.origin_goldsrc.x - npc.radius, npc.origin_goldsrc.y - npc.radius, npc.origin_goldsrc.z};
             const Vec3 nmax{npc.origin_goldsrc.x + npc.radius, npc.origin_goldsrc.y + npc.radius, npc.origin_goldsrc.z + npc.height};
-            if (aabb_overlaps(nmin, nmax, pad_min, pad_max)) {
+            if (aabb_overlaps(nmin, nmax, pad_min, pad_max) && is_npc_in_zone(ent, npc, frame.collision)) {
                 overlapping = true;
                 break;
             }
@@ -365,7 +398,9 @@ bool WorldSimulation::is_brush_touched(const BrushEntity& ent, Vec3 emin, Vec3 e
     return overlapping;
 }
 
-void WorldSimulation::step_trigger_hurt(BrushEntity& ent, Vec3 emin, Vec3 emax, bool overlapping) {
+void WorldSimulation::step_trigger_hurt(
+    BrushEntity& ent, Vec3 emin, Vec3 emax, bool overlapping, const physics::BspCollisionWorld* collision
+) {
     // HL1 CTriggerHurt::HurtTouch (triggers.cpp): dmg is DPS, ticked every 0.5s (dmg * 0.5).
     // Flags: 1=TARGETONCE, 2=START_OFF, 8=NO_CLIENTS, 16=CLIENTONLYFIRE, 32=CLIENTONLYTOUCH.
     const f32 tick_dmg = ent.hurt_damage * 0.5f;
@@ -382,7 +417,7 @@ void WorldSimulation::step_trigger_hurt(BrushEntity& ent, Vec3 emin, Vec3 emax, 
             if (!npc.alive || npc.invulnerable || npc.kind == NpcKind::Tentacle) continue; // See `step_tentacle`
             const Vec3 nmin{npc.origin_goldsrc.x - npc.radius, npc.origin_goldsrc.y - npc.radius, npc.origin_goldsrc.z};
             const Vec3 nmax{npc.origin_goldsrc.x + npc.radius, npc.origin_goldsrc.y + npc.radius, npc.origin_goldsrc.z + npc.height};
-            if (!aabb_overlaps(nmin, nmax, emin, emax)) continue;
+            if (!aabb_overlaps(nmin, nmax, emin, emax) || !is_npc_in_zone(ent, npc, collision)) continue;
             hurt_any = true;
             if (tick_dmg > 0.0f) {
                 (void)damage_npc(npc.id, tick_dmg);
@@ -505,7 +540,7 @@ void WorldSimulation::step_brush_interactions(const StepFrame& frame, UseTarget&
 
         if (ent.kind == BrushEntityKind::TriggerHurt && ent.active && ent.cooldown <= 0.0f &&
             is_master_triggered(ent.master)) {
-            step_trigger_hurt(ent, emin, emax, overlapping);
+            step_trigger_hurt(ent, emin, emax, overlapping, frame.collision);
             continue;
         }
         if (overlapping) {

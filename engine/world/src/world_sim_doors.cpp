@@ -56,6 +56,11 @@ bool WorldSimulation::is_yaw_parented_child(const BrushEntity& ent) const noexce
            std::abs(ent.cur_yaw_radians) > 1e-4f;
 }
 
+bool WorldSimulation::is_turned_train(const BrushEntity& ent) noexcept {
+    const bool steers = (ent.kind == BrushEntityKind::TrackTrain || ent.kind == BrushEntityKind::Vehicle) && ent.yaw_follow;
+    return (steers || ent.kind == BrushEntityKind::Train) && std::abs(ent.cur_yaw_radians) > 1e-4f;
+}
+
 Vec3 WorldSimulation::current_offset_goldsrc(const BrushEntity& ent) const noexcept {
     if (ent.kind == BrushEntityKind::DoorRotating ||
         ent.kind == BrushEntityKind::MomentaryRotButton ||
@@ -101,8 +106,7 @@ void WorldSimulation::entity_world_aabb(const BrushEntity& ent, Vec3& out_mins, 
     const Vec3 ofs = current_offset_goldsrc(ent);
     out_mins = {ent.base_mins_goldsrc.x + ofs.x, ent.base_mins_goldsrc.y + ofs.y, ent.base_mins_goldsrc.z + ofs.z};
     out_maxs = {ent.base_maxs_goldsrc.x + ofs.x, ent.base_maxs_goldsrc.y + ofs.y, ent.base_maxs_goldsrc.z + ofs.z};
-    if ((ent.kind == BrushEntityKind::TrackTrain || ent.kind == BrushEntityKind::Vehicle) &&
-        ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) {
+    if (is_turned_train(ent)) {
         sim_detail::rotate_aabb_xy(
             ent.base_mins_goldsrc, ent.base_maxs_goldsrc, ent.ref_point, ent.cur_yaw_radians, ofs, out_mins, out_maxs
         );
@@ -224,9 +228,7 @@ void WorldSimulation::emit_dirty_slice(const BrushEntity& ent) {
             v.normal[1] = ny;
             v.normal[2] = -nx * sy + nz * cy;
         }
-    } else if (((ent.kind == BrushEntityKind::TrackTrain || ent.kind == BrushEntityKind::Vehicle) &&
-                ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) ||
-               is_yaw_parented_child(ent)) {
+    } else if (is_turned_train(ent) || is_yaw_parented_child(ent)) {
         const f32 c = std::cos(ent.cur_yaw_radians);
         const f32 s = std::sin(ent.cur_yaw_radians);
         const Vec3 pivot_g = is_yaw_parented_child(ent) ? ent.parent_pivot_goldsrc : ent.ref_point;

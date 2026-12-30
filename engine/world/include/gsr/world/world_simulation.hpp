@@ -249,6 +249,7 @@ struct ChangeLevelRequest {
         f32 health = 0.0f;
     };
     std::vector<Companion> companions;
+    std::vector<Companion> visitors; // Named characters nearby. One comes along if a scene of the next map waits for him
     std::vector<Crate> crates;
     std::string map_name;
     std::string landmark_name;
@@ -943,7 +944,9 @@ private:
     void step_momentary_button(BrushEntity& ent, Vec3 emin, Vec3 emax, const StepFrame& frame);
     void consider_brush_for_use(BrushEntity& ent, Vec3 emin, Vec3 emax, const StepFrame& frame, UseTarget& use);
     [[nodiscard]] bool is_brush_touched(const BrushEntity& ent, Vec3 emin, Vec3 emax, const StepFrame& frame) const;
-    void step_trigger_hurt(BrushEntity& ent, Vec3 emin, Vec3 emax, bool overlapping);
+    [[nodiscard]] bool is_in_zone(const BrushEntity& ent, Vec3 from, Vec3 to, u32 hull, const physics::BspCollisionWorld* collision) const noexcept;
+    [[nodiscard]] bool is_npc_in_zone(const BrushEntity& ent, const NpcEntity& npc, const physics::BspCollisionWorld* collision) const noexcept;
+    void step_trigger_hurt(BrushEntity& ent, Vec3 emin, Vec3 emax, bool overlapping, const physics::BspCollisionWorld* collision);
     void touch_brush(BrushEntity& ent, Vec3 emin, Vec3 emax, const StepFrame& frame);
     void step_brush_interactions(const StepFrame& frame, UseTarget& use);
     void find_usable_npc(const StepFrame& frame, UseTarget& use);
@@ -1153,6 +1156,7 @@ private:
     [[nodiscard]] f32 mover_rotation_deg(const BrushEntity& ent, f32 progress) const noexcept;
     [[nodiscard]] bool has_axis_rotation(const BrushEntity& ent) const noexcept;
     [[nodiscard]] bool is_yaw_parented_child(const BrushEntity& ent) const noexcept;
+    [[nodiscard]] static bool is_turned_train(const BrushEntity& ent) noexcept; // Around its `ref_point`
     void step_mover_state(BrushEntity& ent, f32 dt);
     void step_train(BrushEntity& ent, f32 dt);
     void sync_parented_children();
@@ -1176,6 +1180,7 @@ private:
     [[nodiscard]] Vec3 entity_center_yup(const BrushEntity& ent) const noexcept;
     [[nodiscard]] i32 lookup_path_node(std::string_view name) const noexcept;
     [[nodiscard]] i32 lookup_prev_path_node(i32 node_index) const noexcept;
+    [[nodiscard]] f32 yaw_on_track(i32 at, i32 next, f32 otherwise) const noexcept;
     [[nodiscard]] i32 next_track_after_level_change(const BrushEntity& tram) const noexcept;
 
     bool try_toggle_vehicle_or_turret_use(
@@ -1184,6 +1189,7 @@ private:
         Vec3 look_dir_yup,
         bool player_crouching
     );
+    [[nodiscard]] i32 train_driven_from_deck(Vec3 player_origin_goldsrc, f32 half_height) const noexcept;
     void step_vehicles_and_turrets(
         Vec3 player_origin_goldsrc,
         Vec3 player_eye_yup,

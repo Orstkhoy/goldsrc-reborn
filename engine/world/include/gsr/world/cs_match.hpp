@@ -42,7 +42,8 @@ public:
     // 1. BSP Objective Parsing
     void load_from_bsp_entities(
         const std::vector<formats::BspEntityData>& entities,
-        const formats::BspWorldMesh& bsp
+        const formats::BspWorldMesh& bsp,
+        bool scientists_are_hostages = true // Old Counter-Strike maps call them that. In Half-Life they are characters
     );
     void load_from_world(const formats::BspWorldMesh& bsp);
 

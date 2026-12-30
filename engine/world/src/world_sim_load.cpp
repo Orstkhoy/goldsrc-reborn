@@ -532,6 +532,8 @@ void WorldSimulation::load_from_world(
                 if (ent.kv.contains(kKeyFollows)) { // Came along with the player from another map
                     npc->following = true;
                     npc->ai_flags = 0; // What held him back at home is over
+                }
+                if (ent.kv.contains(kKeyHealth) && npc->kind != NpcKind::BigMomma) {
                     npc->health = std::clamp(get_kv_float(ent.kv, kKeyHealth, npc->max_health), 1.0f, npc->max_health);
                 }
                 npcs_.push_back(std::move(*npc));
@@ -930,6 +932,8 @@ void WorldSimulation::ground_entities(const physics::BspCollisionWorld& collisio
         if (!tr.start_solid && !tr.all_solid && tr.fraction < 1.0f) {
             npc.origin_goldsrc.z = tr.end_pos.z - half_h;
             npc.spawn_origin_goldsrc.z = npc.origin_goldsrc.z;
+        } else if (tr.start_solid && !npc.following && npc.spawn_keys.contains(kKeyHome)) {
+            npc.alive = npc.visible = false; // Came for a scene, but this map has a wall where he stood
         }
     }
 }

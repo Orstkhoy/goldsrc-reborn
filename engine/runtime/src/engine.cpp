@@ -418,7 +418,7 @@ void Engine::step_world_sound_fx_and_sentences(f32 dt) {
             desc.spatial = sev.spatial;
             desc.volume = sev.volume;
             desc.pitch = sev.pitch;
-            desc.loop = sev.loop;
+            desc.loop = sev.loop && audio_.clip_repeats(sev.sound_path);
             const u32 h = play_sound_auto(desc);
             if (h != 0u && sev.ambient_id > 0 && sev.loop) {
                 ambient_voices_[sev.ambient_id] = h;

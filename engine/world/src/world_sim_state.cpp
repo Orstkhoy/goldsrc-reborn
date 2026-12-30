@@ -46,8 +46,7 @@ std::vector<physics::DynamicSolidBox> WorldSimulation::collect_solid_boxes() con
         Vec3 box_maxs{ent.base_maxs_goldsrc.x + ofs.x, ent.base_maxs_goldsrc.y + ofs.y, ent.base_maxs_goldsrc.z + ofs.z};
         f32 box_yaw = 0.0f;
         u8 turn_axis = 2;
-        if ((ent.kind == BrushEntityKind::TrackTrain || ent.kind == BrushEntityKind::Vehicle) &&
-            ent.yaw_follow && std::abs(ent.cur_yaw_radians) > 1e-4f) {
+        if (is_turned_train(ent)) {
             box_yaw = ent.cur_yaw_radians;
             rotate_aabb_xy(ent.base_mins_goldsrc, ent.base_maxs_goldsrc, ent.ref_point, box_yaw, ofs, box_mins, box_maxs);
         } else if (yaw_child) {

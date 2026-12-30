@@ -100,6 +100,21 @@ void test_turrets() {
     expect(sentry.hits > 0, "turret: a sentry wakes up when it is hurt");
 }
 
+// t0a0d: a turret sleeps in the ceiling above a guard, who aimed at it with an empty hand.
+void test_guard_and_sleeping_turret() {
+    Sim s({monster("monster_barney", {{"origin", "0 0 0"}}), monster("monster_miniturret", {{"origin", "300 0 0"}, {"targetname", "t"}, {"spawnflags", "96"}})});
+    s.run(2.0f);
+    expect(s.npc(0).state == NpcState::Idle && s.npc(0).body == 0, "npc: a guard leaves a turret alone that is switched off");
+    s.fire("t");
+    s.run(1.0f);
+    expect(s.npc(0).state == NpcState::Attack && s.npc(0).body == 1, "npc: he draws his pistol when it wakes up");
+    s.fire("t");
+    s.run(1.0f);
+    expect(s.npc(0).state == NpcState::Idle && s.npc(0).body == 1, "npc: he stops when it sleeps again, but he stays ready");
+    s.run(3.0f);
+    expect(s.npc(0).body == 0, "npc: and then he puts the pistol away");
+}
+
 void test_dead_player() {
     Sim s({monster("monster_zombie")});
     s.player = kNear;
@@ -370,6 +385,7 @@ void run_campaign_monster_tests() {
     test_prisoner();
     test_waiting();
     test_turrets();
+    test_guard_and_sleeping_turret();
     test_dead_player();
     test_friends();
     test_line_of_sight();

@@ -199,7 +199,9 @@ Result<BspWorldMesh> build_bsp30_world(
                 }
             } else {
                 const std::string lower_mod = to_lower_ascii(mod_it->second);
-                if (lower_mod.size() > 4 && lower_mod.substr(lower_mod.size() - 4) == ".mdl") {
+                // Characters, lone models and hostages are drawn by whoever moves them. As a prop, each would stand there twice
+                const bool draws_itself = cls.starts_with("monster_") || cls.starts_with("xen_") || cls == "cycler" || cls == "hostage_entity";
+                if (!draws_itself && lower_mod.size() > 4 && lower_mod.substr(lower_mod.size() - 4) == ".mdl") {
                     if (const auto org_it = ent.kv.find("origin"); org_it != ent.kv.end()) {
                         Vec3 g_org{};
                         if (parse_vec3_string(org_it->second, g_org)) {

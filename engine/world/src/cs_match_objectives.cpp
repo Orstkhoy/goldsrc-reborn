@@ -116,7 +116,8 @@ void CsMatchSystem::load_from_world(const formats::BspWorldMesh& bsp) {
 
 void CsMatchSystem::load_from_bsp_entities(
     const std::vector<formats::BspEntityData>& entities,
-    const formats::BspWorldMesh& bsp
+    const formats::BspWorldMesh& bsp,
+    bool scientists_are_hostages
 ) {
     const bool prev_dm = deathmatch_ffa_;
     clear();
@@ -231,7 +232,7 @@ void CsMatchSystem::load_from_bsp_entities(
                 vol.center_g = vec_scale(vec_add(mins, maxs), 0.5f);
                 buy_zones_.push_back(std::move(vol));
             }
-        } else if (cls == "hostage_entity" || cls == "monster_scientist") {
+        } else if (cls == "hostage_entity" || (cls == "monster_scientist" && scientists_are_hostages)) {
             Vec3 org{};
             if (parse_vec3(get_kv_str(ent.kv, "origin"), org)) {
                 CsHostage h{};

@@ -487,6 +487,8 @@ private:
         u32 vertex_offset = 0;
         i32 npc_id = -1;
         bool hidden = false; // Its vertices are already collapsed on the GPU
+        i32 changing_body = -1; // -1: its parts never change, and only those of its body are in `batches`
+        std::vector<u32> hidden_part_vertices;
         std::vector<formats::BspRenderVertex> fallback_local_verts;
         f32 fallback_height = 1.0f;
         std::vector<u32> indices;

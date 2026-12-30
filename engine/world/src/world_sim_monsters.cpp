@@ -407,6 +407,9 @@ namespace {
 constexpr f32 kPlayerViewCone = 0.5f;       // Cosine of half the field of view
 constexpr f32 kScientistHealth = 25.0f;     // What one injection gives
 constexpr f32 kScientistHealSeconds = 60.0f;
+constexpr i32 kPistolInHolster = 0;         // Parts of barney.mdl
+constexpr i32 kPistolInHand = 1;
+constexpr f32 kPistolOutSeconds = 3.0f;     // He keeps it in his hand after the last enemy
 constexpr f32 kTripmineRange = 2048.0f;
 constexpr f32 kTripmineDamage = 150.0f;
 constexpr f32 kTripmineRadius = 375.0f;
@@ -461,6 +464,7 @@ bool WorldSimulation::find_npc_enemy(i32 id, const NpcFrame& f, NpcEnemy& out) c
     for (const auto& npc : npcs_) {
         if (npc.id != id) continue;
         if (!npc.alive || !npc.visible || npc.invulnerable) return false;
+        if (npc.kind == NpcKind::Turret && !npc.active) return false; // Nobody minds a turret that is switched off
         out = {id, npc_middle(npc), npc.radius};
         return true;
     }
@@ -592,9 +596,13 @@ void WorldSimulation::step_npc_friend(NpcEntity& npc, const NpcFrame& f) {
     npc.state = NpcState::Idle;
     if (npc.classname == "monster_barney") {
         look_for_enemy(npc, f);
+        npc.enemy_memory = std::max(0.0f, npc.enemy_memory - f.dt);
+        if (npc.enemy_memory <= 0.0f) npc.body = kPistolInHolster;
         NpcEnemy enemy{};
         if (npc.sees_enemy && find_npc_enemy(npc.enemy_id, f, enemy)) {
             npc.state = NpcState::Attack;
+            npc.body = kPistolInHand;
+            npc.enemy_memory = kPistolOutSeconds;
             npc.yaw_radians = std::atan2(enemy.pos.y - npc.origin_goldsrc.y, enemy.pos.x - npc.origin_goldsrc.x);
             if (npc.attack_cooldown <= 0.0f && npc_sees(npc, enemy, f)) {
                 npc.attack_cooldown = 0.6f;
