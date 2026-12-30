@@ -587,7 +587,8 @@ void WorldSimulation::load_brush_entity_from_world(
             (std::abs(sm.base_origin_goldsrc.x) > 1e-4f ||
              std::abs(sm.base_origin_goldsrc.y) > 1e-4f ||
              std::abs(sm.base_origin_goldsrc.z) > 1e-4f);
-        be.ref_point = has_origin_brush
+        // Without an origin brush, a func_train is held at its middle, but a func_tracktrain at the origin of the map
+        be.ref_point = (has_origin_brush || is_track)
             ? sm.base_origin_goldsrc
             : Vec3{
                   (world_mins.x + world_maxs.x) * 0.5f,

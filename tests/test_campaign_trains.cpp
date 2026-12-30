@@ -21,10 +21,65 @@ gsr::formats::BspSubmodelSpan make_box_submodel(
     return sm;
 }
 
+// t0a0d and On a Rail: these carts have no func_traincontrols, and are driven from anywhere on them. On t0a0d, a second
+// train without an origin brush has the same track. It belongs far away, not into the middle of the cart.
+void test_cart_without_controls() {
+    using namespace gsr;
+    const auto cart = [](const std::string& flags, bool controls) {
+        formats::BspWorldMesh mesh{};
+        mesh.submodels.push_back(make_box_submodel(1, 0, {-107.0f, -54.0f, -32.0f}, {109.0f, 54.0f, 0.0f}));
+        mesh.submodels.push_back(make_box_submodel(2, 3, {1284.0f, -888.0f, 476.0f}, {1324.0f, -852.0f, 532.0f}));
+        mesh.submodels.push_back(make_box_submodel(3, 6, {-80.0f, -20.0f, 0.0f}, {-60.0f, 20.0f, 60.0f}));
+        mesh.submodels[0].base_origin_goldsrc = {1341.0f, -848.0f, 476.0f};
+        mesh.vertices.resize(9);
+        mesh.entities.push_back({"path_track", {{"classname", "path_track"}, {"targetname", "t1"}, {"origin", "184 -1076 -104"}, {"target", "t2"}}});
+        mesh.entities.push_back({"path_track", {{"classname", "path_track"}, {"targetname", "t2"}, {"origin", "184 -2524 -104"}}});
+        for (const char* model : {"*1", "*2"}) {
+            mesh.entities.push_back({"func_tracktrain", {{"classname", "func_tracktrain"}, {"targetname", "cart"}, {"model", model},
+                {"target", "t1"}, {"speed", "200"}, {"height", "40"}, {"wheels", "50"}, {"spawnflags", flags}}});
+        }
+        if (controls) mesh.entities.push_back({"func_traincontrols", {{"classname", "func_traincontrols"}, {"model", "*3"}, {"target", "cart"}}});
+        return mesh;
+    };
+    const Vec3 look{1.0f, 0.0f, 0.0f};
+    const auto drives = [&](world::WorldSimulation& sim, Vec3 at) {
+        sim.step(at, physics::BspCollisionWorld::goldsrc_to_yup(at), look, true, 0.01f);
+        return sim.is_controlling_vehicle();
+    };
+    const auto press = [&](const formats::BspWorldMesh& mesh, Vec3 at) {
+        world::WorldSimulation sim;
+        sim.load_from_world(mesh);
+        return drives(sim, at);
+    };
+    const Vec3 on_it{184.0f, -1150.0f, -28.0f}, beside{184.0f + 80.0f, -1150.0f, -60.0f};
+    expect(press(cart("0", false), on_it), "carts: without a control area, a cart is driven from anywhere on it");
+    expect(!press(cart("0", false), beside), "carts: but not from beside it");
+    expect(!press(cart("2", false), on_it), "carts: and not if the map says that nobody drives it");
+    expect(!press(cart("0", true), on_it), "carts: a cart with a control area is driven from there");
+
+    world::WorldSimulation sim;
+    sim.load_from_world(cart("0", false));
+    int close = 0;
+    for (const auto& box : sim.collect_solid_boxes()) close += box.maxs_goldsrc.x > 0.0f && box.mins_goldsrc.x < 400.0f ? 1 : 0;
+    expect(close == 1, "carts: a train without an origin brush does not stand in the middle of another one");
+    expect(drives(sim, on_it), "carts: the player takes the controls");
+    world::VehicleControlInput forward{};
+    forward.forward = 1.0f;
+    sim.set_vehicle_control_input(forward);
+    const Vec3 before = sim.entity_offset_by_targetname("cart");
+    Vec3 at = on_it;
+    for (int i = 0; i < 100; ++i) {
+        sim.step(at, physics::BspCollisionWorld::goldsrc_to_yup(at), look, false, 0.01f);
+        at = math::add(on_it, math::sub(sim.entity_offset_by_targetname("cart"), before));
+    }
+    expect(at.y < on_it.y - 80.0f && std::abs(at.x - on_it.x) < 1.0f, "carts: and it drives along its track");
+}
+
 } // namespace
 
 void run_campaign_train_tests() {
     using namespace gsr;
+    test_cart_without_controls();
 
     // 1. F09: path_track SF_PATH_DISABLE_TRAIN (8) sets SF_TRACKTRAIN_NOCONTROL (2) without stopping the train,
     // and path_track speed only overrides when NOCONTROL is set.
@@ -295,11 +350,11 @@ void run_campaign_train_tests() {
     {
         formats::BspWorldMesh mesh{};
         mesh.submodels.push_back(make_box_submodel(1, 0, {-64.0f, -64.0f, 0.0f}, {64.0f, 64.0f, 16.0f}));    // tc_far
-        mesh.submodels.push_back(make_box_submodel(2, 3, {-32.0f, -32.0f, 16.0f}, {32.0f, 32.0f, 80.0f}));  // train_far
+        mesh.submodels.push_back(make_box_submodel(2, 3, {-32.0f, -32.0f, -32.0f}, {32.0f, 32.0f, 32.0f}, {0.0f, 0.0f, 48.0f}));  // train_far
         mesh.submodels.push_back(make_box_submodel(3, 6, {400.0f, -64.0f, 0.0f}, {528.0f, 64.0f, 16.0f}));  // tc_aboard
-        mesh.submodels.push_back(make_box_submodel(4, 9, {432.0f, -32.0f, 16.0f}, {496.0f, 32.0f, 80.0f})); // train_aboard
+        mesh.submodels.push_back(make_box_submodel(4, 9, {-32.0f, -32.0f, -32.0f}, {32.0f, 32.0f, 32.0f}, {464.0f, 0.0f, 48.0f})); // train_aboard
         mesh.submodels.push_back(make_box_submodel(5, 12, {800.0f, -64.0f, 0.0f}, {928.0f, 64.0f, 16.0f})); // tc_auto
-        mesh.submodels.push_back(make_box_submodel(6, 15, {832.0f, -32.0f, 16.0f}, {896.0f, 32.0f, 80.0f})); // train_auto
+        mesh.submodels.push_back(make_box_submodel(6, 15, {-32.0f, -32.0f, -32.0f}, {32.0f, 32.0f, 32.0f}, {864.0f, 0.0f, 48.0f})); // train_auto
         mesh.vertices.resize(18);
 
         // Distant train parked at x = -500 (500u away from tc_far at x = 0)

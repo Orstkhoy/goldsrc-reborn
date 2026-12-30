@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <string>
+#include <vector>
 
 using namespace gsr;
 
@@ -28,9 +29,46 @@ const world::NpcEntity* find(const world::WorldSimulation& sim, const std::strin
     return it == sim.npcs().end() ? nullptr : &*it;
 }
 
+// The hologram of t0a0d stood there twice, because every model that a map names was a still prop as well.
+void test_models_stand_there_once() {
+    std::string ents;
+    const auto add = [&](const std::string& cls, const std::string& model) {
+        ents += "{\n\"classname\" \"" + cls + "\"\n\"origin\" \"0 0 64\"\n\"model\" \"" + model + "\"\n}\n";
+    };
+    ents += "{\n\"classname\" \"worldspawn\"\n}\n";
+    for (const char* cls : {"monster_generic", "monster_furniture", "cycler", "xen_tree", "hostage_entity"}) add(cls, "models/holo.mdl");
+    add("cycler_sprite", "models/palm.mdl");
+    ents.push_back('\0');
+    auto bsp = formats::generate_testchamber_bsp30();
+    write_le<i32>(bsp, 4u, static_cast<i32>(bsp.size())); // Lump 0 holds the entities
+    write_le<i32>(bsp, 8u, static_cast<i32>(ents.size()));
+    bsp.insert(bsp.end(), ents.begin(), ents.end());
+    const auto built = formats::build_bsp30_world(bsp);
+    expect(built.ok(), "scenery: the test map loads");
+    if (!built.ok()) return;
+    const auto& props = built.value().studio_props;
+    expect(props.size() == 1u && props[0].model_path == "models/palm.mdl", "scenery: only models that nobody else draws are props");
+}
+
+void test_parts_of_a_model() {
+    formats::Mdl10Model guard;
+    guard.indices = {0, 1, 2, 3, 4, 5, 5, 4, 6, 7, 8, 9};
+    guard.all_submodel_batches = {{0, 0, 3, 0}, {0, 3, 6, 0}, {0, 9, 3, 0}};
+    formats::MdlBodypart body, gun;
+    body.submodels = {{"guard", 0, 1}};
+    gun.submodels = {{"in the holster", 1, 1}, {"in the hand", 2, 1}, {"blank", 3, 0}};
+    guard.bodyparts = {body, gun};
+    using V = std::vector<u32>;
+    expect(formats::hidden_mdl10_body_vertices(guard, 0) == V{7, 8, 9}, "models: a pistol in the holster is not in the hand");
+    expect(formats::hidden_mdl10_body_vertices(guard, 1) == V{3, 4, 5, 6}, "models: a pistol in the hand is not in the holster");
+    expect(formats::hidden_mdl10_body_vertices(guard, 2) == V{3, 4, 5, 6, 7, 8, 9}, "models: without a pistol, both are hidden");
+}
+
 } // namespace
 
 void run_campaign_scenery_tests() {
+    test_models_stand_there_once();
+    test_parts_of_a_model();
     world::WorldSimulation sim;
     sim.load_from_world(garden());
     const auto* roach = find(sim, "monster_cockroach");

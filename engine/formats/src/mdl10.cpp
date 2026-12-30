@@ -220,6 +220,25 @@ i32 calc_mdl10_body_value(
     return safe_body - (current_sub * base) + (target_sub * base);
 }
 
+std::vector<u32> hidden_mdl10_body_vertices(const Mdl10Model& model, i32 body_value) {
+    std::vector<u32> out;
+    const auto& batches = model.all_submodel_batches;
+    for (const MdlBodypart& bp : model.bodyparts) {
+        const i32 num_sub = static_cast<i32>(bp.submodels.size());
+        for (i32 sub = 0; sub < num_sub; ++sub) {
+            if (sub == (std::max<i32>(0, body_value) / std::max<i32>(1, bp.base)) % num_sub) continue;
+            const MdlSubmodelBatchSpan& span = bp.submodels[static_cast<std::size_t>(sub)];
+            for (std::size_t bi = span.first_batch; bi < std::size_t{span.first_batch} + span.batch_count && bi < batches.size(); ++bi) {
+                const std::size_t end = std::min<std::size_t>(model.indices.size(), std::size_t{batches[bi].first_index} + batches[bi].index_count);
+                for (std::size_t i = batches[bi].first_index; i < end; ++i) out.push_back(model.indices[i]);
+            }
+        }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
 void select_mdl10_body_batches(
     const Mdl10Model& model,
     i32 body_value,

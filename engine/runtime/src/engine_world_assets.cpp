@@ -218,6 +218,10 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
                     }
                     sb.center_yup = inst.origin_yup;
                 }
+                if (inst.changing_body >= 0 && inst.changing_body != npc.body) {
+                    inst.changing_body = npc.body;
+                    inst.hidden_part_vertices = formats::hidden_mdl10_body_vertices(*inst.model, npc.body);
+                }
                 npc_dead = !npc.alive;
                 fallback_scale = std::max(16.0f, npc.height) / inst.fallback_height;
                 pose_time = (npc.playing_script || npc.kind == world::NpcKind::Tentacle) ? npc.sequence_time : npc.anim_time;
@@ -280,6 +284,8 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
                             seq_idx = find_seq(*inst.model, {"attack", "shoot", "bite", "jump", "claw", "zap"}).value_or(0u);
                         } else if (npc.state == world::NpcState::Chase) {
                             seq_idx = find_seq(*inst.model, {"run", "walk", "scurry"}).value_or(0u);
+                        } else if (npc.classname == "cycler") {
+                            seq_idx = 0u;
                         } else if (npc.moving) {
                             seq_idx = find_seq(*inst.model, {"walk", "run", "scurry", "limp"}).value_or(0u);
                         } else {
@@ -344,6 +350,12 @@ void Engine::update_animated_studios(const rhi::FrameInput& cam) {
                     {amb_packed.x, amb_packed.y},
                     5.0f
                 };
+            }
+            for (const u32 v : inst.hidden_part_vertices) { // Triangles without a size are not drawn
+                if (v >= scratch_gpu_verts_.size()) continue;
+                scratch_gpu_verts_[v].pos[0] = inst.origin_yup.x;
+                scratch_gpu_verts_[v].pos[1] = inst.origin_yup.y;
+                scratch_gpu_verts_[v].pos[2] = inst.origin_yup.z;
             }
             upload_world_vertex_slice_tracked(inst.vertex_offset, scratch_gpu_verts_);
         } else if (!inst.fallback_local_verts.empty()) {

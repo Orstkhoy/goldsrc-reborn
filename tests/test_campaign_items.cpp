@@ -194,7 +194,8 @@ void run_campaign_item_tests() {
         mesh.submodels.push_back(make_item_submodel(3, 6, {400.0f, -64.0f, -16.0f}, {528.0f, 64.0f, 0.0f}));
         mesh.submodels.push_back(make_item_submodel(4, 9, {448.0f, -16.0f, -112.0f}, {480.0f, 16.0f, -80.0f}));
         // C: Moving func_tracktrain at X in [800, 928], Z in [-16, 0] + crate resting on it at Z in [0, 32]
-        mesh.submodels.push_back(make_item_submodel(5, 12, {800.0f, -64.0f, -16.0f}, {928.0f, 64.0f, 0.0f}));
+        mesh.submodels.push_back(make_item_submodel(5, 12, {-64.0f, -64.0f, -8.0f}, {64.0f, 64.0f, 8.0f}));
+        mesh.submodels.back().base_origin_goldsrc = {864.0f, 0.0f, -8.0f};
         mesh.submodels.push_back(make_item_submodel(6, 15, {848.0f, -16.0f, 0.0f}, {880.0f, 16.0f, 32.0f}));
         mesh.vertices.resize(18);
 

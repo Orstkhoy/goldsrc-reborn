@@ -737,7 +737,12 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
                 rv.flags = 5.0f;
                 mesh.vertices.push_back(rv);
             }
-            for (const auto& mb : inst.model->batches) {
+            const bool body_changes = npc.classname == "monster_barney" && !inst.model->all_submodel_batches.empty(); // He draws his pistol
+            if (body_changes) {
+                inst.changing_body = npc.body;
+                inst.hidden_part_vertices = formats::hidden_mdl10_body_vertices(*inst.model, npc.body);
+            }
+            for (const auto& mb : body_changes ? inst.model->all_submodel_batches : inst.model->batches) {
                 const u32 batch_first_world = static_cast<u32>(mesh.indices.size());
                 const u32 batch_first_local = static_cast<u32>(inst.indices.size());
                 for (u32 k = 0; k < mb.index_count; ++k) {
