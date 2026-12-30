@@ -1188,7 +1188,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
         local_cs_deaths_ = 0;
         local_kill_streak_ = 0;
     }
-    cs_match_.load_from_bsp_entities(loaded_entities_, mesh);
+    cs_match_.load_from_bsp_entities(loaded_entities_, mesh, mod_manifest_.kind == formats::ModKind::CounterStrike);
     if (has_collision) {
         cs_match_.build_nav_graph(collision_);
     }
