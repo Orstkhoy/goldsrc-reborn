@@ -11,7 +11,7 @@ Read this file before making architectural changes or picking up the next releas
 To prevent version drift across Markdown files, keep each class of information in its single authoritative location:
 
 - **Documentation Hub:** [docs/README.md](docs/README.md) — central index of all project docs, specs, historical archives, and operational runbooks.
-- **Upcoming Releases & Milestones:** [docs/ROADMAP.md](docs/ROADMAP.md) — forward-first scope and acceptance criteria (`v0.11.5` → `v0.12.0` → `v1.0.0`) plus a compact shipped milestone index.
+- **Upcoming Releases & Milestones:** [docs/ROADMAP.md](docs/ROADMAP.md) — forward-first scope and acceptance criteria (`v0.11.6` → `v0.12.0` → `v1.0.0`) plus a compact shipped milestone index.
 - **Full Version History:** [CHANGELOG.md](CHANGELOG.md) — detailed per-release notes from `v0.1.0` onward (`README.md` carries only the single latest release summary + a compact `<details>` table).
 - **Playability & Platform Matrix:** [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
 - **Technical Architecture & Module Split:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and subsystem specs under [`docs/specs/`](docs/README.md#3-subsystem-design-specifications) ([`BOT_AI_DESIGN.md`](docs/specs/BOT_AI_DESIGN.md), [`SHADERS_AND_RHI.md`](docs/specs/SHADERS_AND_RHI.md), [`RAY_TRACING.md`](docs/specs/RAY_TRACING.md), [`MULTIPLAYER_AND_RELAY.md`](docs/specs/MULTIPLAYER_AND_RELAY.md)).
@@ -121,7 +121,7 @@ Follow the full step-by-step runbook in [**`docs/operations/RELEASE_PLAYBOOK.md`
 ## 8. Repository Hygiene & Organization Rules
 - **Keep `README.md` Focused:** Preserve the visual storefront layout; list only the **latest release** (3–5 bullets) directly in `README.md` plus the collapsible `<details>` table. Put full historical release notes in `CHANGELOG.md`.
 - **Pre-Release Smoke Test:** Review [`docs/operations/PLAYTEST_CHECKLIST.md`](docs/operations/PLAYTEST_CHECKLIST.md) before tagging any release.
-- **GitHub Issue Hygiene:** Assign every open issue a descriptive title, area label(s) (`multiplayer`, `cs1.6`, `hl1-dm`, `campaign`, `map-compat`, `launcher`, `physics`, `rhi`, `audio`, `android`), and a target Milestone (`v0.11.5`, `v0.12.0`, etc.).
+- **GitHub Issue Hygiene:** Assign every open issue a descriptive title, area label(s) (`multiplayer`, `cs1.6`, `hl1-dm`, `campaign`, `map-compat`, `launcher`, `physics`, `rhi`, `audio`, `android`), and a target Milestone (`v0.11.6`, `v0.12.0`, etc.).
 
 
 ## For Orstkhoy's Agents
