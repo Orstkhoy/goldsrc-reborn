@@ -201,6 +201,7 @@ Result<bool> Engine::initialize(const EngineConfig& config) {
     plays_music_ = config.enable_audio;
     register_default_cvars_and_commands();
     zones_of_map_ = [this](const physics::PlayerMove& player) { return world_sim_.zone_effects(player, collision_); };
+    console_.set_statement_guard([this](const std::vector<std::string>& args, u32 flags) { return why_not_as_guest(args, flags); });
     net_server_.set_map_rules(zones_of_map_, [this](const physics::PlayerMove& player) { return world_sim_.teleport_of(player, collision_); });
 
     core::log_info("Engine", "Booting " + config.app_name + " (C++20 / Vulkan-first " GSR_VERSION_LABEL ")");
@@ -1044,6 +1045,7 @@ Result<bool> Engine::load_game(std::string_view slot) {
     std::ostringstream ss;
     ss << ifs.rdbuf();
     const std::string payload = ss.str();
+    leave_server_of_others();
 
     // Check if save targets a different map than currently loaded
     std::string saved_map;

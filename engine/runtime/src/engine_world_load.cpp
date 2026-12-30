@@ -175,6 +175,7 @@ Result<LoadedWorldInfo> Engine::start_new_game() {
         return std::nullopt;
     };
 
+    leave_server_of_others();
     if (auto c0 = find_map("c0a0")) return load_bsp_file(*c0);
     if (auto c1 = find_map("c1a0")) return load_bsp_file(*c1);
     if (!discovered_maps_.empty()) return load_bsp_file(discovered_maps_.front());
@@ -184,6 +185,7 @@ Result<LoadedWorldInfo> Engine::start_new_game() {
 Result<LoadedWorldInfo> Engine::start_hazard_course() {
     for (const auto& p : discovered_maps_) {
         if (formats::to_lower_ascii(p.filename().string()) == "t0a0.bsp") {
+            leave_server_of_others();
             return load_bsp_file(p);
         }
     }

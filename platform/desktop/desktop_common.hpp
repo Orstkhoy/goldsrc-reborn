@@ -87,6 +87,8 @@ struct DesktopMenuController {
     // Call after every frame. Without a map, the menu stays open and says how joining a server goes, so the screen is
     // never empty. Returns true when a server was joined and the game should take the mouse.
     bool follow_connection(gsr::runtime::Engine& engine);
+    // Call when a window of the menu (Create Server, the server list) started a game: closes the menu, also on the screen.
+    void enter_game(gsr::runtime::Engine& engine, CameraInputState& cam);
 
 private:
     bool joining_ = false;

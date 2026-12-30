@@ -218,6 +218,7 @@ public:
     [[nodiscard]] ui::HudRenderer& hud() noexcept { return hud_; }
 
     void toggle_console_overlay();
+    [[nodiscard]] bool is_console_key(std::string_view key_name) const;
     [[nodiscard]] bool is_console_overlay_open() const noexcept { return console_overlay_open_; }
     void console_append_char(char c);
     void console_backspace();
@@ -291,6 +292,7 @@ public:
     void follow_server_map();
     void step_network_only(f32 dt);
     void poll_server_lists();
+    [[nodiscard]] std::string why_not_as_guest(const std::vector<std::string>& args, u32 cvar_flags) const;
     [[nodiscard]] bool is_searching_servers() const noexcept;
     void show_server_search_result();
     void note_connection_end();
@@ -340,6 +342,9 @@ public:
     [[nodiscard]] Result<bool> connect_to_server(std::string_view address_text, std::string_view password = {});
     void disconnect_multiplayer();
     void tell_server_about_items(); // For a server that is not started by `host_lan_server`
+    // Plays on the server of somebody else. See engine_guest_rules.cpp.
+    [[nodiscard]] bool is_guest() const noexcept { return net_client_.is_connected() && !net_server_.is_running(); }
+    void leave_server_of_others();
     // Unloads the active BSP world and returns cleanly to the main menu background (Leave Game / disconnect).
     void unload_world();
     [[nodiscard]] static bool is_hl1_campaign_map(std::string_view map_name) noexcept;

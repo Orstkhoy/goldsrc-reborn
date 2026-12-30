@@ -225,6 +225,8 @@ Result<bool> Engine::connect_to_server(std::string_view address_text, std::strin
         }
     }
     disconnect_multiplayer();
+    god_mode_ = false; // Cheats stay at home
+    player_.set_noclip(false);
     std::string pw = password.empty() ? console_.get_string("sv_password", "") : std::string(password);
     if (!is_numeric_ipv4_host(address_text)) {
         auto state = std::make_shared<AsyncDnsState>();

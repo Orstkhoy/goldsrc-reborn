@@ -240,6 +240,7 @@ void Engine::register_default_cvars_and_commands() {
             console_.print("Usage: map <mapname | path/to/map.bsp>");
             return;
         }
+        leave_server_of_others();
         std::string target = args[1];
         std::error_code ec;
         if (std::filesystem::is_regular_file(target, ec) && !ec) {
@@ -1016,8 +1017,9 @@ void Engine::register_default_cvars_and_commands() {
 
     console_.register_command("bind", [this](const std::vector<std::string>& args) {
         if (args.size() < 2) {
-            console_.print("Key bindings (" + std::to_string(key_binds_.size()) + "):");
             std::vector<std::pair<std::string, std::string>> sorted(key_binds_.begin(), key_binds_.end());
+            std::erase_if(sorted, [](const auto& bind) { return bind.second.empty(); });
+            console_.print("Key bindings (" + std::to_string(sorted.size()) + "):");
             std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
             for (const auto& [k, v] : sorted) {
                 console_.print("  \"" + k + "\" = \"" + v + "\"");
@@ -1026,8 +1028,8 @@ void Engine::register_default_cvars_and_commands() {
         }
         const std::string key = formats::to_lower_ascii(args[1]);
         if (args.size() == 2) {
-            auto it = key_binds_.find(key);
-            console_.print(it != key_binds_.end() ? ("\"" + key + "\" = \"" + it->second + "\"") : ("\"" + key + "\" is not bound"));
+            const std::string bound = get_key_binding(key);
+            console_.print(!bound.empty() ? ("\"" + key + "\" = \"" + bound + "\"") : ("\"" + key + "\" is not bound"));
             return;
         }
         std::string cmd;
@@ -1047,6 +1049,10 @@ void Engine::register_default_cvars_and_commands() {
             console_.print("\"" + formats::to_lower_ascii(args[1]) + "\" is not bound");
         }
     }, "Unbind a key");
+
+    console_.register_command("toggleconsole", [this](const std::vector<std::string>&) {
+        toggle_console_overlay();
+    }, "Open or close the console");
 
     console_.register_command("unbindall", [this](const std::vector<std::string>&) {
         unbind_all_keys();

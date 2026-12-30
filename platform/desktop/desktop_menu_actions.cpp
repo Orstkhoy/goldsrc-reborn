@@ -98,10 +98,16 @@ bool DesktopMenuController::activate_selected(
             status_notice.clear();
         }
     } else if (page == Page::Main) {
-        if (cmd == "ResumeGame" || choice == "RESUME GAME" || choice == "Resume Game") {
+        // An entry does what its command says. Other games use the same labels for something else: "New Game" of Counter-Strike
+        // opens "Create Server".
+        const auto is = [&](std::string_view command, std::initializer_list<std::string_view> labels = {}) {
+            if (!cmd.empty()) return cmd == command;
+            return std::find(labels.begin(), labels.end(), choice) != labels.end();
+        };
+        if (is("ResumeGame", {"RESUME GAME", "Resume Game"})) {
             open = false;
             status_notice.clear();
-        } else if (cmd == "OpenNewGameDialog" || choice == "NEW GAME" || choice == "New Game") {
+        } else if (is("OpenNewGameDialog", {"NEW GAME", "New Game"})) {
             auto r = engine.start_new_game();
             if (r) {
                 cam.yaw = r.value().spawn_yaw_radians;
@@ -111,7 +117,7 @@ bool DesktopMenuController::activate_selected(
             } else {
                 status_notice = r.error().message;
             }
-        } else if (cmd == "engine map t0a0" || choice == "HAZARD COURSE" || choice == "Hazard Course") {
+        } else if (is("engine map t0a0", {"HAZARD COURSE", "Hazard Course"})) {
             auto r = engine.start_hazard_course();
             if (r) {
                 cam.yaw = r.value().spawn_yaw_radians;
@@ -121,44 +127,44 @@ bool DesktopMenuController::activate_selected(
             } else {
                 status_notice = r.error().message;
             }
-        } else if (cmd == "OpenMapBrowser" || choice == "CHAPTERS / MAPS..." || choice == "Maps") {
+        } else if (is("OpenMapBrowser", {"CHAPTERS / MAPS...", "Maps"})) {
             page = Page::Maps;
             map_page = 0;
             selected = 0;
             status_notice.clear();
-        } else if (cmd == "OpenLoadGameDialog" || cmd == "OpenSaveGameDialog" || choice == "SAVE / LOAD...") {
+        } else if (is("OpenLoadGameDialog", {"SAVE / LOAD..."}) || is("OpenSaveGameDialog")) {
             page = Page::SaveLoad;
             selected = 0;
             status_notice.clear();
-        } else if (cmd == "OpenOptionsDialog" || choice == "Options") {
+        } else if (is("OpenOptionsDialog", {"Options"})) {
             engine.open_options_dialog(0);
             status_notice.clear();
         } else if (choice == "OPTIONS & TOOLS...") {
             page = Page::Settings;
             selected = 0;
             status_notice.clear();
-        } else if (cmd == "OpenServerBrowser" || choice == "JOIN SERVER (LAN / IP)..." || choice == "Find Servers") {
+        } else if (is("OpenServerBrowser", {"JOIN SERVER (LAN / IP)...", "Find Servers"})) {
             engine.open_server_browser_dialog(3);
             status_notice.clear();
-        } else if (cmd == "OpenChangeGameDialog" || choice == "SELECT /VALVE/ FOLDER" || choice == "Change Game / Folder") {
+        } else if (is("OpenChangeGameDialog", {"SELECT /VALVE/ FOLDER", "Change Game / Folder"})) {
             open_change_game_page(engine);
-        } else if (cmd == "OpenCreateMultiplayerGameDialog" || choice == "HOST SERVER LOBBY..." || choice == "Create Server") {
+        } else if (is("OpenCreateMultiplayerGameDialog", {"HOST SERVER LOBBY...", "Create Server"})) {
             engine.open_create_server_dialog();
             status_notice.clear();
-        } else if (cmd == "OpenJoinRoomCodeDialog" || choice == "Join Room Code") {
+        } else if (is("OpenJoinRoomCodeDialog", {"Join Room Code"})) {
             engine.open_join_room_code_dialog();
             status_notice.clear();
-        } else if (cmd == "CaptureBugReport") {
+        } else if (is("CaptureBugReport")) {
             const auto path = engine.capture_bug_report({}, GSR_VERSION_LABEL);
             status_notice = path.empty() ? "FAILED TO SAVE BUG REPORT" : ("SAVED: " + path.string());
             open_url_in_browser(engine.build_github_bug_url({}, GSR_VERSION_LABEL));
-        } else if (cmd == "Disconnect" || cmd == "engine disconnect") {
+        } else if (is("Disconnect") || is("engine disconnect")) {
             engine.unload_world();
             open = true;
             page = Page::Main;
             selected = 0;
             status_notice = "RETURNED TO MAIN MENU";
-        } else if (cmd == "Quit" || choice == "QUIT" || choice == "Quit") {
+        } else if (is("Quit", {"QUIT", "Quit"})) {
             return true;
         }
     } else if (page == Page::Maps) {
@@ -175,6 +181,7 @@ bool DesktopMenuController::activate_selected(
             const std::string target_fn = choice.substr(5);
             for (const auto& mp : engine.discovered_maps()) {
                 if (mp.filename().string() == target_fn) {
+                    engine.leave_server_of_others();
                     auto r = engine.load_bsp_file(mp);
                     if (r) {
                         cam.yaw = r.value().spawn_yaw_radians;

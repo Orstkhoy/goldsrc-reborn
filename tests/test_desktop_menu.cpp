@@ -100,6 +100,7 @@ void test_entries_of_the_main_menu() {
     "4" { "label" "Load" "command" "OpenLoadGameDialog" "notmulti" "1" }
     "5" { "label" "Find" "command" "OpenServerBrowser" "notsingle" "1" }
     "6" { "label" "Host" "command" "OpenCreateMultiplayerGameDialog" "notsingle" "1" }
+    "7" { "label" "New Game" "command" "OpenCreateMultiplayerGameDialog" "notsingle" "1" }
 })";
     {
         gsr::runtime::Engine engine;
@@ -126,6 +127,42 @@ void test_entries_of_the_main_menu() {
         engine.server_browser_dialog().visible = false;
         expect(activate(menu, engine, "Host") && engine.create_server_dialog().visible, "#151: Create Server opens its window");
         engine.create_server_dialog().visible = false;
+        expect(activate(menu, engine, "New Game") && engine.create_server_dialog().visible && !engine.has_loaded_world(),
+               "menu: New Game of Counter-Strike opens Create Server, because its command says so");
+        engine.create_server_dialog().visible = false;
+
+        // The Start button of Create Server
+        const auto press_start = [&] {
+            expect(activate(menu, engine, "Host") && engine.main_menu_state().visible, "menu: Create Server opens over the menu");
+            const gsr::f32 w = engine.hud().screen_width();
+            const gsr::f32 h = engine.hud().screen_height();
+            bool started = false;
+            std::string clipboard;
+            for (gsr::f32 y = 0.0f; y < h; y += 8.0f) {
+                for (gsr::f32 x = 0.0f; x < w; x += 8.0f) {
+                    if (gsr::ui::hit_test_create_server_dialog(w, h, engine.create_server_dialog(), x, y).kind !=
+                        gsr::ui::CreateServerHitKind::StartButton) continue;
+                    (void)engine.handle_vgui_dialog_click(x, y, started, clipboard);
+                    return started;
+                }
+            }
+            return false;
+        };
+        gsr::net::UdpSocket other;
+        const bool port_was_free = static_cast<bool>(other.bind(gsr::net::kDefaultPort, false));
+        expect(!press_start() && !engine.net_server().is_running(), "menu: no server without a free port");
+        (void)menu.follow_connection(engine);
+        expect(menu.open && menu.status_notice.find("Could not start the server") != std::string::npos, "menu: and the menu says so");
+        other.close();
+        if (port_was_free) { // Otherwise a real server runs on this PC
+            const bool started = press_start();
+            gsr::desktop::CameraInputState cam{};
+            menu.enter_game(engine, cam);
+            expect(started && engine.net_server().is_running() && engine.has_loaded_world(), "menu: Start starts a server");
+            expect(!menu.open && !engine.main_menu_state().visible, "menu: and the menu is gone from the screen");
+            engine.disconnect_multiplayer();
+        }
+        engine.close_motd_dialog();
 
         expect(static_cast<bool>(engine.load_bundled_testchamber()), "#151: start a single player game");
         expect(shown() == "Back Load ", "#151: a single player game hides what its menu file says");

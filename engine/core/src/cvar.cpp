@@ -673,6 +673,20 @@ bool Console::execute_single_statement_locked(
         return true;
     }
 
+    const auto changed = tokens.size() >= 2 ? cvars_.find(key) : cvars_.end();
+    if (statement_guard_ && (commands_.contains(key) || changed != cvars_.end())) {
+        const u32 flags = changed != cvars_.end() && !commands_.contains(key) ? changed->second.flags : 0u;
+        std::string reason;
+        {
+            UnlockGuard unlock_guard(lock);
+            reason = statement_guard_(tokens, flags);
+        }
+        if (!reason.empty()) {
+            print(reason);
+            return false;
+        }
+    }
+
     if (const auto cmd_it = commands_.find(key); cmd_it != commands_.end()) {
         CommandCallback cb = cmd_it->second.callback;
         if (cb) {
