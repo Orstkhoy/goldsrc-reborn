@@ -561,6 +561,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
 
     const auto dynamic_solids = world_sim_.collect_solid_boxes();
     collision_.set_dynamic_solids(dynamic_solids);
+    if (world_sim_.take_water_moved()) collision_.set_water_volumes(world_sim_.water_volumes());
 
     // A crate must not leave the player inside a wall or inside itself
     if (!player_.is_noclip()) {

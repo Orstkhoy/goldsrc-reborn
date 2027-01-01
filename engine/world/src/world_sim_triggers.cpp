@@ -691,6 +691,11 @@ void WorldSimulation::activate_entity(BrushEntity& ent, int trigger_state) {
         return;
     }
 
+    if (ent.kind == BrushEntityKind::Conveyor) {
+        ent.active = !ent.active; // Runs the other way now. See `belt_speed`
+        return;
+    }
+
     if (ent.kind == BrushEntityKind::Door ||
         ent.kind == BrushEntityKind::DoorRotating ||
         ent.kind == BrushEntityKind::Platform) {

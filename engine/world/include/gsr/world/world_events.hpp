@@ -224,6 +224,12 @@ struct SentenceEvent {
     bool spatial = true;
 };
 
+// A snark slips out of its nest
+struct SnarkEvent {
+    Vec3 pos_goldsrc{};
+    f32 yaw_radians = 0.0f;
+};
+
 struct TeleportEvent {
     Vec3 floor_goldsrc{}; // Where the player's feet go
     f32 dest_yaw_radians = 0.0f;

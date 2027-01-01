@@ -33,6 +33,7 @@ constexpr int kMonsterHitsClip = 4;
 
 constexpr f32 kScriptRetrySeconds = 1.0f; // How often a sequence looks for its actor again
 constexpr f32 kCorpseSeconds = 6.0f;      // How long the body of a made monster stays
+constexpr const char* kSnark = "monster_snark";
 constexpr i32 kMaxMakerPool = 12;         // Bodies that one monstermaker can have in the map at the same time
 constexpr f32 kMakerHalfWidth = 34.0f;    // A maker waits while somebody stands in this column below it
 
@@ -247,6 +248,7 @@ void WorldSimulation::load_monster_maker(const formats::BspEntityData& ent) {
 void WorldSimulation::create_monster_maker_pools() {
     for (std::size_t i = 0; i < monster_makers_.size(); ++i) {
         auto& mk = monster_makers_[i];
+        if (mk.monster_class == kSnark) continue; // See `release_snark`
         formats::BspEntityData child{};
         child.classname = mk.monster_class;
         child.kv = {
@@ -260,7 +262,9 @@ void WorldSimulation::create_monster_maker_pools() {
         i32 pool = (mk.max_live > 0 && mk.max_live < kMaxMakerPool - 2) ? mk.max_live + 2 : kMaxMakerPool;
         if (mk.remaining >= 0) pool = std::min(pool, mk.remaining);
         for (i32 k = 0; k < pool; ++k) {
-            auto npc = make_npc(child, 10000 + static_cast<i32>(npcs_.size()));
+            const i32 id = 10000 + static_cast<i32>(npcs_.size());
+            auto npc = make_npc(child, id);
+            if (!npc) npc = make_scenery(child, id);
             if (!npc) {
                 core::log_warn("World", "monstermaker cannot make '" + mk.monster_class + "'");
                 mk.killed = true;
@@ -307,8 +311,17 @@ void WorldSimulation::step_monster_makers(
                 make = true;
             }
         }
-        if (make) make_monster(i, player_min, player_max, collision);
+        if (!make) continue;
+        if (mk.monster_class == kSnark) release_snark(mk);
+        else make_monster(i, player_min, player_max, collision);
     }
+}
+
+// A living snark is a thing in flight, and not an NPC: it jumps, bites and bursts in the hands of the runtime.
+void WorldSimulation::release_snark(MonsterMaker& mk) {
+    snark_events_.push_back({mk.origin_goldsrc, mk.yaw_degrees * math::kPi / 180.0f});
+    if (mk.remaining > 0) --mk.remaining;
+    if (!mk.target.empty()) fire_target(mk.target);
 }
 
 void WorldSimulation::make_monster(

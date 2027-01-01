@@ -244,8 +244,12 @@ inline bool try_map_weaponbox_kv(std::string_view key_lower, int qty, PickupEven
     return false;
 }
 
+constexpr i32 kFirstWaterId = 9000; // Below the ids of NPCs, and above those of all other brushes
+
 // The NPC that a monster_* entity describes. Empty when the class is unknown or the entity has no origin.
 [[nodiscard]] std::optional<NpcEntity> make_npc(const formats::BspEntityData& ent, i32 id);
+// The same for things that only stand there, like plants and cockroaches
+[[nodiscard]] std::optional<NpcEntity> make_scenery(const formats::BspEntityData& ent, i32 id);
 
 [[nodiscard]] inline Vec3 scaled(Vec3 v, f32 k) noexcept { return {v.x * k, v.y * k, v.z * k}; }
 

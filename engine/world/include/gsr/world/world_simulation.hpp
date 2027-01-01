@@ -116,6 +116,7 @@ public:
 
     [[nodiscard]] std::vector<physics::DynamicSolidBox> collect_solid_boxes() const;
     [[nodiscard]] const std::vector<physics::VolumeBox>& water_volumes() const noexcept { return water_volumes_; }
+    [[nodiscard]] bool take_water_moved() noexcept { return std::exchange(water_moved_, false); }
     [[nodiscard]] const std::vector<physics::VolumeBox>& ladder_volumes() const noexcept { return ladder_volumes_; }
     [[nodiscard]] const std::vector<AmbientEmitter>& ambient_emitters() const noexcept { return ambients_; }
 
@@ -126,6 +127,7 @@ public:
     void apply_replicated_states(std::span<const ReplicatedBrushState> states);
     [[nodiscard]] std::vector<WorldSoundEvent> take_sound_events();
     [[nodiscard]] std::vector<SentenceEvent> take_sentence_events();
+    [[nodiscard]] std::vector<SnarkEvent> take_snark_events() { return std::exchange(snark_events_, {}); }
     [[nodiscard]] std::vector<TeleportEvent> take_teleport_events();
     [[nodiscard]] std::vector<StoryEvent> take_story_events();
     [[nodiscard]] std::vector<PickupEvent> take_pickup_events();
@@ -538,7 +540,8 @@ private:
         bool broken = false;
         bool fired_once = false;
         bool dirty = false;
-        bool active = true;
+        bool active = true; // A belt that is not runs backwards
+        i32 water_index = -1; // Into `water_volumes_`, for water that rises and falls
         i32 story_index = -1; // What a touch of this trigger tells the player
         bool suppressed_until_exit = false;
         bool killed = false;
@@ -638,6 +641,9 @@ private:
 
     bool load_story_entity(const formats::BspEntityData& ent);
     void load_scenery(const formats::BspEntityData& ent, bool monsters_allowed);
+    void load_moving_water(BrushEntity water, const formats::BspEntityData& ent);
+    void move_water();
+    [[nodiscard]] static f32 belt_speed(const BrushEntity& belt) noexcept { return belt.active ? belt.speed : -belt.speed; }
     void load_gib_shooter(const formats::BspEntityData& ent);
     void load_funnel(const formats::BspEntityData& ent);
     void load_bubbles(const formats::BspEntityData& ent, const physics::VolumeBox& box);
@@ -682,6 +688,7 @@ private:
     void step_scripted_sequences(Vec3 player_origin_goldsrc, f32 dt);
     void load_monster_maker(const formats::BspEntityData& ent);
     void create_monster_maker_pools();
+    void release_snark(MonsterMaker& mk);
     void trigger_monster_maker(MonsterMaker& mk, int trigger_state);
     void step_monster_makers(Vec3 player_min, Vec3 player_max, f32 dt, const physics::BspCollisionWorld* collision);
     void make_monster(
@@ -1011,6 +1018,7 @@ private:
     std::unordered_map<std::string, i32> path_by_name_;
     std::unordered_map<std::string, Vec3> named_origins_;
     std::vector<physics::VolumeBox> water_volumes_;
+    bool water_moved_ = false;
     std::vector<physics::VolumeBox> ladder_volumes_;
     std::vector<AmbientEmitter> ambients_;
 
@@ -1019,6 +1027,7 @@ private:
     std::vector<SpriteToggleEvent> sprite_toggle_events_;
     std::vector<WorldSoundEvent> sound_events_;
     std::vector<SentenceEvent> sentence_events_;
+    std::vector<SnarkEvent> snark_events_;
     std::vector<TeleportEvent> teleport_events_;
     std::vector<StoryEntity> story_entities_;
     std::vector<StoryEvent> story_events_;
