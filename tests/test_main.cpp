@@ -67,6 +67,7 @@ int main(int argc, char** argv) {
         run_join_server_tests();
         run_jump_pad_tests();
         run_other_player_tests();
+        run_cs_round_tests();
         run_guest_rule_tests();
         run_console_key_tests();
     }

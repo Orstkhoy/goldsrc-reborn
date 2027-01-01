@@ -149,6 +149,30 @@ void ModArsenal::configure(ModProfile profile, std::vector<DynamicWeaponDef> cat
     prev_alt_fire_ = false;
 }
 
+void ModArsenal::cancel_active_actions() {
+    if (!is_active() || active_index_ >= slots_.size()) return;
+    if (grenade_throw_timer_ > 0.0f && slots_[active_index_].reserve <= 0) { // The last one is already in the air
+        slots_[active_index_].owned = false;
+        (void)select_best_owned();
+    }
+    reload_timer_ = 0.0f;
+    silencer_timer_ = 0.0f;
+    shell_phase_ = 0u;
+    grenade_pin_pulled_ = false;
+    grenade_throw_timer_ = 0.0f;
+    burst_remaining_ = 0;
+    burst_timer_ = 0.0f;
+    fire_cooldown_ = 0.0f;
+    muzzle_flash_timer_ = 0.0f;
+    recoil_kick_ = 0.0f;
+    punch_angle_deg_ = {0.0f, 0.0f};
+    shots_fired_ = 0;
+    zoom_stage_ = 0u;
+    pending_aux_sound_.clear();
+    if (active_index_ < catalog_.size()) accuracy_.reset(catalog_[active_index_].spread_rule);
+    set_anim(ModAnimState::Draw);
+}
+
 void ModArsenal::reset_loadout(u8 team) {
     slots_.assign(catalog_.size(), ModWeaponSlotState{});
     active_index_ = kInvalidIndex;
@@ -1195,6 +1219,26 @@ void CsRoundManager::start_next_round() {
     if (last_winning_team_ != 0u) {
         last_event_.ct_won = (last_winning_team_ == 2u);
     }
+}
+
+bool CsRoundManager::follow(const CsRoundState& server, bool ct_won) {
+    const CsRoundPhase before = state_.phase;
+    last_event_ = CsRoundStepEvent{};
+    const bool is_playing = server.phase == CsRoundPhase::Live || server.phase == CsRoundPhase::BombPlanted;
+    if (server.phase == CsRoundPhase::RoundEnd && before != CsRoundPhase::RoundEnd) {
+        end_round(ct_won, server.winner_banner);
+    } else if (before != server.phase && (server.phase == CsRoundPhase::FreezeTime || (is_playing && before == CsRoundPhase::RoundEnd))) {
+        start_next_round();
+    } else if (is_playing && before == CsRoundPhase::FreezeTime) {
+        last_event_.phase_changed = true;
+        last_event_.freeze_ended = true;
+    }
+    state_.phase = server.phase;
+    state_.phase_timer_s = server.phase_timer_s;
+    state_.ct_score = server.ct_score;
+    state_.t_score = server.t_score;
+    state_.bomb_planted = server.bomb_planted;
+    return last_event_.phase_changed;
 }
 
 bool CsRoundManager::step(f32 dt, bool ct_alive, bool t_alive, bool is_hostage_map) {

@@ -889,7 +889,7 @@ void Engine::execute_player_weapon_and_turret_fire(
                 const char hit_mat = surface_materials_.classify(hit_tex);
 
                 spawn_impact_sparks(tr.end_pos, tr.plane_normal, fire_ev.pellets > 1 ? 4 : 6);
-                if (!fire_ev.melee && !world_sim_.is_entity_moving(tr.hit_entity_id)) {
+                if (!fire_ev.melee) {
                     spawn_bullet_decal(tr.end_pos, tr.plane_normal);
                 }
                 if (!fire_ev.melee && p == 0 && seg == 0) {

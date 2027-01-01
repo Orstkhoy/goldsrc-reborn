@@ -668,8 +668,7 @@ void Engine::unload_world() {
     world_has_animated_textures_ = false;
     world_pvs_ = {};
     sparks_.clear();
-    bullet_decals_.clear();
-    decal_write_idx_ = 0;
+    surface_marks_.clear();
     decals_dirty_ = false;
     projectiles_.clear();
     beam_trails_.clear();

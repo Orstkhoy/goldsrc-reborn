@@ -975,8 +975,7 @@ Result<LoadedWorldInfo> Engine::load_bsp_memory(
     screen_titles_.clear();
     // Clear transient impact FX (sparks & decals) for new map
     sparks_.clear();
-    bullet_decals_.clear();
-    decal_write_idx_ = 0;
+    surface_marks_.clear();
     decals_dirty_ = false;
     if (device_) {
         device_->update_dynamic_sprites({});

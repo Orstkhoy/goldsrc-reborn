@@ -222,6 +222,14 @@ public:
     [[nodiscard]] Vec3 entity_frame_delta(i32 entity_id) const noexcept;
     [[nodiscard]] Vec3 entity_angle_delta_deg(i32 entity_id) const noexcept;
     [[nodiscard]] bool is_entity_moving(i32 entity_id) const noexcept;
+    // Where a door, a lift or a crate is now, compared with its place in the map file. Y-up, a point p is at origin + p.x * x + p.y * y + p.z * z.
+    struct EntityPose {
+        Vec3 origin{};
+        Vec3 x{1.0f, 0.0f, 0.0f};
+        Vec3 y{0.0f, 1.0f, 0.0f};
+        Vec3 z{0.0f, 0.0f, 1.0f};
+    };
+    [[nodiscard]] std::optional<EntityPose> entity_pose(i32 entity_id) const; // Nothing if it is broken or hidden
     // A train with `dmg` hurts a rider who is caught between it and a wall.
     void crush_rider(i32 train_id, Vec3 origin_goldsrc, u32 hull_index, const physics::BspCollisionWorld& collision);
     [[nodiscard]] i32 entity_id_by_targetname(std::string_view targetname) const noexcept;
@@ -864,6 +872,7 @@ private:
     void queue_changelevel(BrushEntity& ent);
     void shut_door_behind_player(const ChangeLevelRequest& req);
     void emit_dirty_slice(const BrushEntity& ent);
+    void place_vertices(const BrushEntity& ent, std::span<formats::BspRenderVertex> vertices) const;
     [[nodiscard]] f32 mover_rotation_deg(const BrushEntity& ent, f32 progress) const noexcept;
     [[nodiscard]] bool has_axis_rotation(const BrushEntity& ent) const noexcept;
     [[nodiscard]] bool is_yaw_parented_child(const BrushEntity& ent) const noexcept;
@@ -961,6 +970,9 @@ private:
 
     std::vector<BrushEntity> entities_;
     std::vector<BrushEntity> initial_entities_;
+    std::vector<AmbientEmitter> initial_ambients_;
+    std::vector<EnvFxEntity> initial_env_fx_;
+    std::vector<Multisource> initial_multisources_;
     std::vector<ToggleSprite> toggle_sprites_;
     std::vector<SwitchableLight> switchable_lights_;
     MapFogState map_fog_{};

@@ -167,6 +167,17 @@ void WorldSimulation::reset_for_new_round() {
         }
     }
     map_fog_ = initial_map_fog_;
+    env_fx_ = initial_env_fx_;
+    multisources_ = initial_multisources_;
+    for (std::size_t i = 0; i < ambients_.size(); ++i) {
+        const AmbientEmitter prev = std::exchange(ambients_[i], initial_ambients_[i]);
+        const AmbientEmitter& amb = ambients_[i];
+        if (prev.playing == amb.playing) continue;
+        sound_events_.push_back({amb.sound_path, amb.position_yup, amb.playing ? amb.volume : 0.0f, 1.0f, !amb.play_everywhere,
+                                 amb.id, !amb.playing, amb.playing});
+    }
+    for (auto& cam : cameras_) cam.active = false;
+    view_camera_ = -1;
 }
 
 // A train without `func_traincontrols` is driven from anywhere on it, like those of On a Rail. Returns its id, or -1.

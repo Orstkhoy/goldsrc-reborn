@@ -228,59 +228,7 @@ void Engine::step_player(const physics::MoveCommand& raw_cmd, f32 dt) {
     }
 
     const bool is_cs_mode = (mod_manifest_.kind == formats::ModKind::CounterStrike && mod_arsenal_.is_active());
-    if (is_cs_mode) {
-        // Handle sv_restart / sv_restartround CVar trigger
-        const f32 req_restart = std::max(console_.get_float("sv_restart", 0.0f),
-                                         console_.get_float("sv_restartround", 0.0f));
-        if (req_restart > 0.0f) {
-            cs_restart_timer_ = std::clamp(req_restart, 0.1f, 60.0f);
-            console_.set_cvar("sv_restart", "0");
-            console_.set_cvar("sv_restartround", "0");
-            console_.print("The game will restart in " + std::to_string(static_cast<int>(std::ceil(cs_restart_timer_))) + " SECOND(S)");
-        }
-        if (cs_restart_timer_ > 0.0f) {
-            cs_restart_timer_ -= dt;
-            if (cs_restart_timer_ <= 0.0f) {
-                cs_restart_timer_ = 0.0f;
-                cs_round_.set_freeze_time(console_.get_float("mp_freezetime", 3.0f));
-                cs_round_.set_round_time(console_.get_float("mp_roundtime", 2.5f) * 60.0f);
-                cs_round_.set_c4_timer(console_.get_float("mp_c4timer", 45.0f));
-                cs_round_.reset();
-                mod_arsenal_.set_money(static_cast<int>(console_.get_float("mp_startmoney", 800.0f)));
-                reset_cs_round_spawn(true);
-                console_.print("Game Commencing!");
-            }
-        }
-
-        // Sync CS round CVars and step round state machine (runs even while dead so round resets!)
-        cs_round_.set_freeze_time(console_.get_float("mp_freezetime", 3.0f));
-        cs_round_.set_round_time(console_.get_float("mp_roundtime", 2.5f) * 60.0f);
-        // Keep CsRoundManager's C4 timer slightly above CsMatchSystem so CsMatchSystem is the single authoritative detonator
-        if (!cs_match_.c4_planted()) {
-            cs_round_.set_c4_timer(console_.get_float("mp_c4timer", 45.0f) + 2.0f);
-        }
-        const int ct_bots_alive = cs_match_.alive_ct_bots();
-        const int t_bots_alive = cs_match_.alive_t_bots();
-        const bool has_bots = !cs_match_.bots().empty();
-        const bool ct_alive = (!cs_spectating_ && cs_player_team_ == 2u && !player_dead_) || (ct_bots_alive > 0) || (!has_bots && (cs_spectating_ || cs_player_team_ != 2u));
-        const bool t_alive = (!cs_spectating_ && cs_player_team_ == 1u && !player_dead_) || (t_bots_alive > 0) || (!has_bots && (cs_spectating_ || cs_player_team_ != 1u));
-        if (cs_round_.step(dt, ct_alive, t_alive, cs_match_.has_hostages())) {
-            const auto& rev = cs_round_.last_event();
-            if (rev.round_ended) {
-                const int award = (cs_player_team_ == 2u) ? rev.ct_money_award : rev.t_money_award;
-                mod_arsenal_.add_money(award);
-                if (!rev.banner.empty()) {
-                    console_.print(rev.banner + " (+$" + std::to_string(award) + ")");
-                }
-                play_sound_auto({rev.ct_won ? "radio/ctwin.wav" : "radio/terwin.wav", {}, false, 0.80f, 1.0f});
-            } else if (rev.new_round_started) {
-                reset_cs_round_spawn(false);
-                play_sound_auto({"radio/locknload.wav", {}, false, 0.75f, 1.0f});
-            } else if (rev.freeze_ended) {
-                play_sound_auto({"radio/com_go.wav", {}, false, 0.75f, 1.0f});
-            }
-        }
-    }
+    if (is_cs_mode) step_cs_round(dt);
 
     if (is_cs_mode && cs_round_.is_live()) {
         cs_round_elapsed_s_ += dt;

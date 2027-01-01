@@ -196,6 +196,24 @@ void NetServer::start_new_cs_round(bool full_reset) {
     broadcast_cs_round_state();
 }
 
+void NetServer::report_bomb_planted(Vec3 pos_goldsrc) {
+    if (!cs_mode_active_ || cs_round_.phase != CsNetRoundPhase::Live || cs_round_.bomb_planted) return;
+    cs_round_.bomb_planted = true;
+    cs_round_.bomb_timer_s = std::max(10.0f, config_.cs_c4timer_s) + 2.0f; // The host says when it explodes
+    cs_round_.bomb_pos_goldsrc = pos_goldsrc;
+    planted_by_slot_ = 255;
+    broadcast_cs_round_state();
+    broadcast_chat(255u, "SERVER", "The bomb has been planted!");
+}
+
+void NetServer::report_bomb_exploded() {
+    if (cs_mode_active_ && cs_round_.phase == CsNetRoundPhase::Live && cs_round_.bomb_planted) cs_round_.bomb_timer_s = 0.0f;
+}
+
+void NetServer::report_round_won(u8 winner_team, std::string_view reason) {
+    if (cs_mode_active_ && cs_round_.phase == CsNetRoundPhase::Live) end_cs_round(winner_team, reason);
+}
+
 void NetServer::end_cs_round(u8 winner_team, std::string_view reason) {
     if (!cs_mode_active_ || cs_round_.phase == CsNetRoundPhase::RoundEnd) return;
 

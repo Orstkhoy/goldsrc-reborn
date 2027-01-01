@@ -655,6 +655,7 @@ void Engine::step_sparks_and_decals(f32 dt) {
         sparks_.resize(write);
     }
 
+    move_marks_with_things();
     if (device_) {
         scratch_spark_verts_.clear();
         if (!sparks_.empty()) {
@@ -911,9 +912,9 @@ void Engine::step_sparks_and_decals(f32 dt) {
 
         if (decals_dirty_) {
             scratch_decal_verts_.clear();
-            scratch_decal_verts_.reserve(bullet_decals_.size() * 6u);
-            for (const auto& q : bullet_decals_) {
-                scratch_decal_verts_.insert(scratch_decal_verts_.end(), q.begin(), q.end());
+            scratch_decal_verts_.reserve(surface_marks_.size() * 6u);
+            for (const auto& mark : surface_marks_) {
+                scratch_decal_verts_.insert(scratch_decal_verts_.end(), mark.quad.begin(), mark.quad.end());
             }
             device_->update_decals(scratch_decal_verts_);
             decals_dirty_ = false;
