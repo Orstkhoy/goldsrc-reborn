@@ -405,7 +405,7 @@ void Engine::open_options_dialog(int initial_tab) {
 
 void Engine::sync_options_keybinds() {
     struct ActionDef { const char* label; const char* cmd; };
-    static constexpr std::array<ActionDef, 21> kActions = {{
+    static constexpr std::array<ActionDef, 22> kActions = {{
         {"Move Forward",            "+forward"},
         {"Move Backward",           "+back"},
         {"Strafe Left",             "+moveleft"},
@@ -426,10 +426,12 @@ void Engine::sync_options_keybinds() {
         {"Drop Active Weapon",      "drop"},
         {"Buy Menu (CS 1.6)",       "buy"},
         {"Choose Team (CS 1.6)",    "chooseteam"},
-        {"Scoreboard",              "+showscores"}
+        {"Scoreboard",              "+showscores"},
+        {"Console",                 "toggleconsole"}
     }};
     auto format_key_cap = [](std::string_view k) -> std::string {
         if (k.empty()) return "Unbound";
+        if (k == "`") return "^ / ~";
         if (k == "mouse1") return "Mouse 1";
         if (k == "mouse2") return "Mouse 2";
         if (k == "mouse3") return "Mouse 3";

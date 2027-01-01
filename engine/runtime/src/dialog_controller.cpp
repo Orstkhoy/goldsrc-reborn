@@ -267,6 +267,7 @@ bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, st
             case K::BotStopCheckbox:   d.bot_stop = !d.bot_stop; return true;
             case K::BotFreezeCheckbox: d.bot_freeze = !d.bot_freeze; return true;
             case K::StartButton: {
+                leave_server_of_others();
                 // Apply CVars from Create Server dialog
                 console_.set_cvar("hostname", d.hostname.empty() ? "GoldSrc Reborn Server" : d.hostname);
                 console_.set_cvar("sv_password", d.password);
@@ -314,6 +315,10 @@ bool Engine::handle_vgui_dialog_click(f32 mx, f32 my, bool& out_started_game, st
                     (void)generate_active_invite_code();
                     d.visible = false;
                     out_started_game = true;
+                } else {
+                    d.visible = false;
+                    unload_world(); // Back to the main menu, so that the player can try again
+                    connection_notice_ = "Could not start the server: " + r.error().message;
                 }
                 return true;
             }
@@ -832,7 +837,7 @@ bool Engine::handle_vgui_dialog_bind_capture(std::string_view key_name) {
     auto& od = options_dialog_;
     const int row = od.capturing_bind_row;
     od.capturing_bind_row = -1;
-    if (key_name.empty() || key_name == "esc" || key_name == "escape" || key_name == "`" || key_name == "~") {
+    if (key_name.empty() || key_name == "esc" || key_name == "escape") {
         play_ui_sound(false);
         return true;
     }

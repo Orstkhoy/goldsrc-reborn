@@ -137,7 +137,7 @@ See **[CHANGELOG.md](CHANGELOG.md)** for the complete version history from `v0.1
 | `M` / `Q` / `G` / `N` | Team Select / Quick-Switch (`lastinv`) / Drop Weapon / Nightvision |
 | `K` / `Y` / `U` | Push-To-Talk Multiplayer Voice Chat (`+voicerecord`) / Global Chat / Team Chat |
 | `F11` / `Alt+Enter` / `F4` | Toggle Borderless Fullscreen / Interactive AI Debug Studio |
-| `TAB` / `ESC` / `~` / `F10` | Scoreboard / Main Menu / Developer Console / Bug Report Capture |
+| `TAB` / `ESC` / `^` or `~` / `F10` | Scoreboard / Main Menu / Developer Console / Bug Report Capture. Another console key: Options > Controls |
 
 **Useful Console Commands:** `map <name>`, `r_backend auto|dx12|vulkan|metal`, `r_rt_mode 0..2`, `r_upscaler_quality native|quality|balanced|performance`, `hd_pack <pack.zip>`, `cl_showfps 0|1`, `net_graph 0..3`, `bot_quota <n>`, `bot_difficulty 0..3`, `bot_pip 0..2`, `host [port]`, `room_code`, `join_code <GSR-...>`, `connect <ip:port|GSR-...>`, `rtv`, `nominate <map>`, `nextmap`, `timeleft`, `spray`, `cl_logo 0..3`, `rcon <cmd>`
 

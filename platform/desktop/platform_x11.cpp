@@ -154,7 +154,10 @@ int run_x11_windowed(
         engine.set_voice_push_to_talk(false);
     };
 
-    auto x11_sym_to_goldsrc_key = [](KeySym sym) -> std::string {
+    // The name of a key in `bind`. The one left of 1 is "`" on every keyboard, whatever it prints. On a German one that is ^.
+    auto x11_key_name = [](KeySym sym, unsigned int keycode) -> std::string {
+        constexpr unsigned int kLeftOfOne = 49u;
+        if (keycode == kLeftOfOne || sym == XK_grave || sym == XK_asciitilde) return "`";
         if (sym >= XK_a && sym <= XK_z) return std::string(1, static_cast<char>(sym));
         if (sym >= XK_A && sym <= XK_Z) return std::string(1, static_cast<char>(sym - XK_A + 'a'));
         if (sym >= XK_0 && sym <= XK_9) return std::string(1, static_cast<char>(sym));
@@ -242,7 +245,7 @@ int run_x11_windowed(
 
                 const KeySym sym = XLookupKeysym(&ev.xkey, 0);
                 if (sym == XK_Shift_L || sym == XK_Shift_R) k_sh = false;
-                const std::string gkey = x11_sym_to_goldsrc_key(sym);
+                const std::string gkey = x11_key_name(sym, kc);
                 if (!gkey.empty()) {
                     (void)engine.handle_key_event(gkey, false);
                 }
@@ -266,8 +269,8 @@ int run_x11_windowed(
                 const bool is_fullscreen_toggle =
                     (sym == XK_F11) ||
                     (((ev.xkey.state & Mod1Mask) != 0) && (sym == XK_Return || sym == XK_KP_Enter));
-                const bool is_console_toggle = (sym == XK_grave || sym == XK_asciitilde ||
-                                                typed_sym == XK_grave || typed_sym == XK_asciitilde);
+                const bool is_console_toggle = engine.is_console_key(x11_key_name(sym, kc)) &&
+                    !(engine.options_dialog().visible && engine.options_dialog().capturing_bind_row >= 0);
 
                 if (is_fullscreen_toggle) {
                     if (!is_repeat) {
@@ -317,7 +320,7 @@ int run_x11_windowed(
                 } else if (engine.is_any_vgui_dialog_open()) {
                     const bool is_esc = (sym == XK_Escape);
                     if (engine.options_dialog().visible && engine.options_dialog().capturing_bind_row >= 0 && !is_esc) {
-                        const std::string gkey = x11_sym_to_goldsrc_key(sym);
+                        const std::string gkey = x11_key_name(sym, kc);
                         if (!gkey.empty() && !is_repeat) {
                             (void)engine.handle_vgui_dialog_bind_capture(gkey);
                             (void)save_desktop_settings(engine);
@@ -331,7 +334,7 @@ int run_x11_windowed(
                     if (is_esc || is_ent || is_bs || is_f1 || is_f2) {
                         bool started = false;
                         if (engine.handle_vgui_dialog_key(is_esc, is_ent, is_bs, is_f1, is_f2, started) && started) {
-                            menu.open = false;
+                            menu.enter_game(engine, cam);
                         }
                     } else if (engine.options_dialog().visible && engine.options_dialog().focused_field == 0) {
                         auto& od = engine.options_dialog();
@@ -456,7 +459,7 @@ int run_x11_windowed(
                         menu.sync_to_engine(engine);
                         clear_held_inputs();
                     } else {
-                        const std::string gkey = x11_sym_to_goldsrc_key(sym);
+                        const std::string gkey = x11_key_name(sym, kc);
                         const bool has_bind = !gkey.empty() && !engine.get_key_binding(gkey).empty();
                         if (has_bind) {
                             if (!is_repeat) {
@@ -520,7 +523,7 @@ int run_x11_windowed(
                             copy_text_to_clipboard(clip);
                         }
                         if (started) {
-                            menu.open = false;
+                            menu.enter_game(engine, cam);
                             save_desktop_settings(engine);
                         } else {
                             (void)save_desktop_settings(engine);

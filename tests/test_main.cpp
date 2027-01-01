@@ -65,6 +65,8 @@ int main(int argc, char** argv) {
         run_desktop_menu_tests();
         run_join_server_tests();
         run_jump_pad_tests();
+        run_guest_rule_tests();
+        run_console_key_tests();
     }
     if (suite == "all" || suite == "ai_bots") {
         run_ai_bots_tests();

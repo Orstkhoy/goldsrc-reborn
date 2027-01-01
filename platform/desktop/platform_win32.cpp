@@ -192,6 +192,51 @@ void update_win32_title(Win32AppState& state, int fps, bool shift_held = false) 
     SetWindowTextA(state.hwnd, title.c_str());
 }
 
+// The name of a key in `bind`. The one left of 1 is "`" on every keyboard, whatever it prints. On a German one that is ^.
+std::string win32_key_name(WPARAM vk, LPARAM lparam) {
+    const auto scan = static_cast<unsigned>((lparam >> 16) & 0xFF);
+    if (scan == 0x29u || (scan == 0u && vk == VK_OEM_3)) return "`";
+    if (vk >= 'A' && vk <= 'Z') return std::string(1, static_cast<char>(vk - 'A' + 'a'));
+    if (vk >= '0' && vk <= '9') return std::string(1, static_cast<char>(vk));
+    if (vk >= VK_F1 && vk <= VK_F12) return "f" + std::to_string(static_cast<int>(vk - VK_F1 + 1));
+    switch (vk) {
+        case VK_SPACE:    return "space";
+        case VK_TAB:      return "tab";
+        case VK_RETURN:   return "enter";
+        case VK_BACK:     return "backspace";
+        case VK_UP:       return "uparrow";
+        case VK_DOWN:     return "downarrow";
+        case VK_LEFT:     return "leftarrow";
+        case VK_RIGHT:    return "rightarrow";
+        case VK_SHIFT:
+        case VK_LSHIFT:
+        case VK_RSHIFT:   return "shift";
+        case VK_CONTROL:
+        case VK_LCONTROL:
+        case VK_RCONTROL: return "ctrl";
+        case VK_MENU:
+        case VK_LMENU:
+        case VK_RMENU:    return "alt";
+        case VK_INSERT:   return "ins";
+        case VK_DELETE:   return "del";
+        case VK_NEXT:     return "pgdn";
+        case VK_PRIOR:    return "pgup";
+        case VK_HOME:     return "home";
+        case VK_END:      return "end";
+        case VK_OEM_4:    return "[";
+        case VK_OEM_6:    return "]";
+        case VK_OEM_1:    return ";";
+        case VK_OEM_7:    return "'";
+        case VK_OEM_COMMA:  return ",";
+        case VK_OEM_PERIOD: return ".";
+        case VK_OEM_2:    return "/";
+        case VK_OEM_5:    return "\\";
+        case VK_OEM_MINUS: return "-";
+        case VK_OEM_PLUS:  return "=";
+        default:          return {};
+    }
+}
+
 LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     auto* state = reinterpret_cast<Win32AppState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
@@ -285,13 +330,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 if (state->engine->is_any_vgui_dialog_open()) {
                     const bool is_esc = (wparam == VK_ESCAPE);
                     if (state->engine->options_dialog().visible && state->engine->options_dialog().capturing_bind_row >= 0 && !is_esc) {
-                        std::string bk;
-                        if (wparam >= 'A' && wparam <= 'Z') bk.assign(1, static_cast<char>(wparam - 'A' + 'a'));
-                        else if (wparam >= '0' && wparam <= '9') bk.assign(1, static_cast<char>(wparam));
-                        else if (wparam == VK_SPACE) bk = "space";
-                        else if (wparam == VK_SHIFT || wparam == VK_LSHIFT || wparam == VK_RSHIFT) bk = "shift";
-                        else if (wparam == VK_CONTROL || wparam == VK_LCONTROL || wparam == VK_RCONTROL) bk = "ctrl";
-                        else if (wparam == VK_TAB) bk = "tab";
+                        const std::string bk = win32_key_name(wparam, lparam);
                         if (!bk.empty()) { (void)state->engine->handle_vgui_dialog_bind_capture(bk); (void)save_desktop_settings(*state->engine); }
                         return 0;
                     }
@@ -303,7 +342,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                         bool started = false;
                         if (state->engine->handle_vgui_dialog_key(is_esc, is_ent, is_bs, is_f1, is_f2, started)) {
                             if (started) {
-                                state->menu.open = false;
+                                state->menu.enter_game(*state->engine, state->cam);
                                 if (state->engine->has_loaded_world()) state->want_mouse_lock = true;
                             }
                             return 0;
@@ -329,7 +368,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     }
                     return 0;
                 }
-                if (wparam == VK_OEM_3) { // '`' / '~' toggle 2D Vulkan Console overlay
+                if (state->engine->is_console_key(win32_key_name(wparam, lparam))) {
                     if (!is_repeat) {
                         state->engine->toggle_console_overlay();
                         if (state->engine->is_console_overlay_open()) {
@@ -340,47 +379,6 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     }
                     return 0;
                 }
-                auto win32_vk_to_goldsrc_key = [](WPARAM vk) -> std::string {
-                    if (vk >= 'A' && vk <= 'Z') return std::string(1, static_cast<char>(vk - 'A' + 'a'));
-                    if (vk >= '0' && vk <= '9') return std::string(1, static_cast<char>(vk));
-                    if (vk >= VK_F1 && vk <= VK_F12) return "f" + std::to_string(static_cast<int>(vk - VK_F1 + 1));
-                    switch (vk) {
-                        case VK_SPACE:    return "space";
-                        case VK_TAB:      return "tab";
-                        case VK_RETURN:   return "enter";
-                        case VK_BACK:     return "backspace";
-                        case VK_UP:       return "uparrow";
-                        case VK_DOWN:     return "downarrow";
-                        case VK_LEFT:     return "leftarrow";
-                        case VK_RIGHT:    return "rightarrow";
-                        case VK_SHIFT:
-                        case VK_LSHIFT:
-                        case VK_RSHIFT:   return "shift";
-                        case VK_CONTROL:
-                        case VK_LCONTROL:
-                        case VK_RCONTROL: return "ctrl";
-                        case VK_MENU:
-                        case VK_LMENU:
-                        case VK_RMENU:    return "alt";
-                        case VK_INSERT:   return "ins";
-                        case VK_DELETE:   return "del";
-                        case VK_NEXT:     return "pgdn";
-                        case VK_PRIOR:    return "pgup";
-                        case VK_HOME:     return "home";
-                        case VK_END:      return "end";
-                        case VK_OEM_4:    return "[";
-                        case VK_OEM_6:    return "]";
-                        case VK_OEM_1:    return ";";
-                        case VK_OEM_7:    return "'";
-                        case VK_OEM_COMMA:  return ",";
-                        case VK_OEM_PERIOD: return ".";
-                        case VK_OEM_2:    return "/";
-                        case VK_OEM_5:    return "\\";
-                        case VK_OEM_MINUS: return "-";
-                        case VK_OEM_PLUS:  return "=";
-                        default:          return {};
-                    }
-                };
                 if (state->engine->is_console_overlay_open()) {
                     if (wparam == VK_ESCAPE) {
                         if (!is_repeat) {
@@ -526,7 +524,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     }
                     return 0;
                 }
-                const std::string gkey = win32_vk_to_goldsrc_key(wparam);
+                const std::string gkey = win32_key_name(wparam, lparam);
                 const bool has_bind = !gkey.empty() && !state->engine->get_key_binding(gkey).empty();
                 if (has_bind) {
                     if (!is_repeat) {
@@ -568,42 +566,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             return 0;
         case WM_KEYUP:
             if (state && state->engine) {
-                std::string gkey;
-                if (wparam >= 'A' && wparam <= 'Z') gkey.assign(1, static_cast<char>(wparam - 'A' + 'a'));
-                else if (wparam >= '0' && wparam <= '9') gkey.assign(1, static_cast<char>(wparam));
-                else if (wparam >= VK_F1 && wparam <= VK_F12) gkey = "f" + std::to_string(static_cast<int>(wparam - VK_F1 + 1));
-                else {
-                    switch (wparam) {
-                        case VK_SPACE: gkey = "space"; break;
-                        case VK_TAB: gkey = "tab"; break;
-                        case VK_RETURN: gkey = "enter"; break;
-                        case VK_BACK: gkey = "backspace"; break;
-                        case VK_UP: gkey = "uparrow"; break;
-                        case VK_DOWN: gkey = "downarrow"; break;
-                        case VK_LEFT: gkey = "leftarrow"; break;
-                        case VK_RIGHT: gkey = "rightarrow"; break;
-                        case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: gkey = "shift"; break;
-                        case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: gkey = "ctrl"; break;
-                        case VK_MENU: case VK_LMENU: case VK_RMENU: gkey = "alt"; break;
-                        case VK_INSERT: gkey = "ins"; break;
-                        case VK_DELETE: gkey = "del"; break;
-                        case VK_NEXT: gkey = "pgdn"; break;
-                        case VK_PRIOR: gkey = "pgup"; break;
-                        case VK_HOME: gkey = "home"; break;
-                        case VK_END: gkey = "end"; break;
-                        case VK_OEM_4: gkey = "["; break;
-                        case VK_OEM_6: gkey = "]"; break;
-                        case VK_OEM_1: gkey = ";"; break;
-                        case VK_OEM_7: gkey = "'"; break;
-                        case VK_OEM_COMMA: gkey = ","; break;
-                        case VK_OEM_PERIOD: gkey = "."; break;
-                        case VK_OEM_2: gkey = "/"; break;
-                        case VK_OEM_5: gkey = "\\"; break;
-                        case VK_OEM_MINUS: gkey = "-"; break;
-                        case VK_OEM_PLUS: gkey = "="; break;
-                        default: break;
-                    }
-                }
+                const std::string gkey = win32_key_name(wparam, lparam);
                 if (!gkey.empty()) {
                     (void)state->engine->handle_key_event(gkey, false);
                 }
@@ -678,7 +641,7 @@ LRESULT CALLBACK win32_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                             copy_text_to_clipboard(clip);
                         }
                         if (started) {
-                            state->menu.open = false;
+                            state->menu.enter_game(*state->engine, state->cam);
                             save_desktop_settings(*state->engine);
                             if (state->engine->has_loaded_world()) {
                                 state->want_mouse_lock = true;
@@ -1061,7 +1024,12 @@ int run_win32_windowed(
                 state.running = false;
                 break;
             }
-            TranslateMessage(&msg);
+            // ^ is a dead key: it would wait for the next letter and turn it into another one. So the console key types nothing.
+            const auto& options = state.engine->options_dialog();
+            const bool is_captured = options.visible && options.capturing_bind_row >= 0;
+            if (msg.message != WM_KEYDOWN || !(is_captured || state.engine->is_console_key(win32_key_name(msg.wParam, msg.lParam)))) {
+                TranslateMessage(&msg);
+            }
             DispatchMessageW(&msg);
         }
 

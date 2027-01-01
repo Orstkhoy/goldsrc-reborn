@@ -61,6 +61,8 @@ struct CVar {
 };
 
 using CommandCallback = std::function<void(const std::vector<std::string>& args)>;
+// Asked before a line runs a command or changes a setting. Returns why it may not, or nothing. `cvar_flags` is 0 for a command.
+using StatementGuard = std::function<std::string(const std::vector<std::string>& args, u32 cvar_flags)>;
 
 // Classic Quake/GoldSrc CVar registry, frame-deferred Cbuf, & command console (.cfg parser + command dispatch).
 class Console {
@@ -82,6 +84,7 @@ public:
     void set_cvar_bounds(std::string_view name, f32 min_val, f32 max_val);
     void set_cvar_flags(std::string_view name, u32 flags);
     void set_cvar_change_callback(std::string_view name, CVarChangeCallback callback);
+    void set_statement_guard(StatementGuard guard) { statement_guard_ = std::move(guard); }
 
     void register_command(std::string name, CommandCallback callback, std::string description = {});
 
@@ -167,6 +170,7 @@ private:
     std::deque<std::string> input_history_;
     std::deque<std::string> cbuf_queue_;
     u32 cbuf_wait_frames_ = 0;
+    StatementGuard statement_guard_;
     u32 exec_depth_ = 0;
     bool mp_client_restricted_ = false;
 };

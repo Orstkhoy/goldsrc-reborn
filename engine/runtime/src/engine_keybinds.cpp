@@ -43,6 +43,7 @@ std::string normalize_bind_key_name(std::string_view key_name) {
     if (k == "left") return "leftarrow";
     if (k == "right") return "rightarrow";
     if (k == "escape") return "esc";
+    if (k == "^" || k == "~") return "`"; // The key left of 1. What it prints depends on the keyboard
     return k;
 }
 
@@ -128,6 +129,7 @@ void Engine::reset_default_key_binds() {
     key_binds_["8"]          = "slot8";
     key_binds_["9"]          = "slot9";
     key_binds_["0"]          = "slot10";
+    key_binds_["`"]          = "toggleconsole";
     key_binds_["f6"]         = "save quicksave";
     key_binds_["f9"]         = "load quicksave";
 }
@@ -148,13 +150,21 @@ bool Engine::unbind_key(std::string_view key_name) {
     const std::string key = normalize_bind_key_name(key_name);
     if (key.empty()) return false;
     const auto it = key_binds_.find(key);
-    if (it == key_binds_.end()) return false;
+    if (it == key_binds_.end() || it->second.empty()) return false;
     if (held_bound_keys_.erase(key) > 0u) {
         const std::string rel = build_release_command_for_bind(it->second);
         if (!rel.empty()) (void)console_.execute_line(rel);
     }
-    key_binds_.erase(it);
+    it->second.clear(); // It stays in the list, so that a saved config also takes away a default key
     return true;
+}
+
+// The console key works everywhere: in the menu, in a dialog and in the console itself. A key that types something only types there.
+bool Engine::is_console_key(std::string_view key_name) const {
+    const std::string key = normalize_bind_key_name(key_name);
+    if (get_key_binding(key) != "toggleconsole") return false;
+    const bool types = (key.size() == 1 && key != "`") || key == "space" || key == "enter" || key == "backspace" || key == "tab";
+    return !types || !(console_overlay_open_ || is_chat_input_open() || is_any_vgui_dialog_open());
 }
 
 void Engine::unbind_all_keys() {

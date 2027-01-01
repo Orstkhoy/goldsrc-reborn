@@ -425,6 +425,18 @@ bool DesktopMenuController::handle_escape(gsr::runtime::Engine& engine) {
     return false;
 }
 
+void DesktopMenuController::enter_game(gsr::runtime::Engine& engine, CameraInputState& cam) {
+    open = false;
+    page = Page::Main;
+    selected = 0;
+    status_notice.clear();
+    if (engine.has_loaded_world()) {
+        cam.yaw = engine.loaded_world_info().spawn_yaw_radians;
+        cam.pitch = 0.0f;
+    }
+    sync_to_engine(engine);
+}
+
 bool DesktopMenuController::follow_connection(gsr::runtime::Engine& engine) {
     const auto show = [&](std::string text) {
         if (open && status_notice == text) return;
