@@ -134,6 +134,7 @@ void CsMatchSystem::step_bot_senses(CsBot& bot, const BotStepContext& ctx, BotTi
     tick.coalition_member = (deathmatch_ffa_ && ctx.active_bounty_id >= 0 && bot.id != ctx.active_bounty_id);
     tick.sq_slot = (bot.team == kCsTeamCT && !deathmatch_ffa_) ? 1u : 0u;
 
+    f32 seen_for = 0.0f;
     if (bot.blind_timer > 0.0f) {
         bot.cached_enemy_visible = false;
         bot.cached_enemy_is_player = false;
@@ -154,7 +155,15 @@ void CsMatchSystem::step_bot_senses(CsBot& bot, const BotStepContext& ctx, BotTi
             std::array<ai::SquadThreatRecord, ai::SquadBlackboard::kMaxThreats> shared_threats{};
             const std::size_t n_shared = ai_squads_[tick.sq_slot].collect_deliverable_threats(ai_sim_time_s_, shared_threats);
             for (std::size_t sti = 0; sti < n_shared; ++sti) {
-                if (shared_threats[sti].reporter_id == bot.id) continue;
+                if (shared_threats[sti].reporter_id == bot.id || shared_threats[sti].target_entity_id == bot.id) continue;
+                if (deathmatch_ffa_ && !tick.coalition_member) continue; // The others are rivals, and tell nothing
+                const auto target = std::find_if(ctx.ai_targets.begin(), ctx.ai_targets.end(), [&](const ai::BotTargetView& t) {
+                    return t.entity_id == shared_threats[sti].target_entity_id;
+                });
+                if (target == ctx.ai_targets.end() || !target->alive) {
+                    ai_squads_[tick.sq_slot].forget_threat(shared_threats[sti].target_entity_id);
+                    continue;
+                }
                 if (tick.coalition_member && shared_threats[sti].target_entity_id != ctx.active_bounty_id) continue;
                 bot.ai_agent.perception().ingest_shared_threat(
                     shared_threats[sti].target_entity_id,
@@ -182,7 +191,10 @@ void CsMatchSystem::step_bot_senses(CsBot& bot, const BotStepContext& ctx, BotTi
             }
         }
 
-        if (chosen_tm != nullptr && chosen_tm->visible_now) {
+        // Far away, in the dark or at the edge of the view it takes longer to notice somebody
+        const bool noticed = chosen_tm != nullptr && chosen_tm->visible_now && (bot.has_active_target || chosen_tm->awareness >= 1.0f);
+        if (noticed) {
+            seen_for = ai_sim_time_s_ - chosen_tm->visible_since_s;
             if (chosen_tm->entity_id == 0) {
                 if (ctx.player_alive && (deathmatch_ffa_ || (ctx.player_team != kCsTeamNone && ctx.player_team != bot.team))) {
                     const f32 d = vec_dist(tick.bot_eye, ctx.player_eye_g);
@@ -214,7 +226,7 @@ void CsMatchSystem::step_bot_senses(CsBot& bot, const BotStepContext& ctx, BotTi
                     }
                 }
             }
-        } else if (chosen_tm != nullptr && !chosen_tm->visible_now &&
+        } else if (chosen_tm != nullptr && (!chosen_tm->visible_now || chosen_tm->awareness >= 0.45f) &&
                    (ai_sim_time_s_ - chosen_tm->last_seen_time_s) <= 3.0f) {
             // Lost sight or received squad callout / back-hit impulse: orient & investigate LKP
             const Vec3 lkp = ai::PerceptionSystem::extrapolate_lkp(*chosen_tm, ai_sim_time_s_);
@@ -239,7 +251,7 @@ void CsMatchSystem::step_bot_senses(CsBot& bot, const BotStepContext& ctx, BotTi
         bot.investigate_timer = 0.0f;
         bot.ambush_timer = 0.0f;
         if (!had_target) {
-            bot.reaction_timer = 0.0f;
+            bot.reaction_timer = std::clamp(seen_for, 0.0f, tick.reaction_base); // The time until it noticed counts
             const f32 hs_roll = static_cast<f32>(next_rand() % 1000u) / 1000.0f;
             bot.aim_at_head_roll = (hs_roll < bot.ai_agent.personality().head_aim_prob);
             try_play_radio(bot.team, "radio/ct_enemys.wav", bot.pos_g, ctx.out_events);

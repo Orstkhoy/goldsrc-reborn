@@ -128,6 +128,7 @@ void PerceptionSystem::update_vision(
 
     // Mark existing entries as not visible this tick before re-evaluating.
     for (std::size_t i = 0; i < threat_count_; ++i) {
+        if (!threats_[i].visible_now) threats_[i].visible_since_s = now_s;
         threats_[i].visible_now = false;
         threats_[i].in_fovea = false;
     }
@@ -151,10 +152,10 @@ void PerceptionSystem::update_vision(
                           (dpitch / half_fov_v) * (dpitch / half_fov_v);
         if (ellip > 1.0f) continue;
 
-        // 3-point LOS relative to GoldSrc Hull-1 (-36..+36) / Hull-3 (-18..+18) center origin_g
-        const f32 head_z = cand.crouched ? 12.0f : 24.0f;
-        const f32 chest_z = cand.crouched ? 2.0f : 6.0f;
-        const f32 pelvis_z = cand.crouched ? -9.0f : -12.0f;
+        // 3-point LOS relative to `origin_g`, 36 units above the feet. Somebody who crouches ends there.
+        const f32 head_z = cand.crouched ? -6.0f : 24.0f;
+        const f32 chest_z = cand.crouched ? -17.0f : 6.0f;
+        const f32 pelvis_z = cand.crouched ? -27.0f : -12.0f;
         const Vec3 pts[3] = {
             {cand.origin_g.x, cand.origin_g.y, cand.origin_g.z + head_z},
             {cand.origin_g.x, cand.origin_g.y, cand.origin_g.z + chest_z},
@@ -210,6 +211,7 @@ void PerceptionSystem::update_vision(
                 *slot = {};
                 slot->entity_id = cand.entity_id;
                 slot->first_seen_time_s = now_s;
+                slot->visible_since_s = now_s;
             } else {
                 // Evict lowest-score entry (avoid evicting locked_target_id_)
                 std::size_t worst = kMaxThreats;
@@ -224,6 +226,7 @@ void PerceptionSystem::update_vision(
                 *slot = {};
                 slot->entity_id = cand.entity_id;
                 slot->first_seen_time_s = now_s;
+                slot->visible_since_s = now_s;
             }
         }
 
