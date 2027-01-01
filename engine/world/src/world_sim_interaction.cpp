@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <istream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -616,6 +617,34 @@ void WorldSimulation::drop_crate_item(const BrushEntity& crate) {
         emit_pickup_slice(pk, true);
         return;
     }
+}
+
+// An item of a saved game. `in`: the rest of its line, which games from before v0.11.7 do not have.
+void WorldSimulation::put_item_back(std::size_t index, f32 respawn_timer, std::istream& in) {
+    auto& pk = pickups_[index];
+    const auto crate = std::find_if(entities_.begin(), entities_.end(), [&](const BrushEntity& e) { return e.id == pk.crate_id; });
+    bool in_crate = false;
+    int cans = 0;
+    Vec3 at{};
+    const bool is_told = (in >> in_crate >> cans >> at.x >> at.y >> at.z) && std::isfinite(at.x + at.y + at.z);
+    if (is_told) {
+        pk.cans_left = std::max(0, cans);
+        move_pickup(pk, at);
+    } else if (pk.crate_id > 0 && crate != entities_.end()) { // The saved crates are known by now. A broken one has dropped its item.
+        in_crate = !crate->broken;
+        if (!in_crate && pk.in_crate) drop_crate_item(*crate);
+    } else {
+        in_crate = pk.in_crate;
+    }
+    pk.in_crate = in_crate;
+    if (in_crate) {
+        pk.falling = false;
+        pk.respawn_timer = kPickupTaken;
+    } else {
+        pk.respawn_timer = std::max(0.0f, respawn_timer);
+    }
+    if (!in_crate && (pk.crate_id > 0 || !pk.dispenser.empty())) pk.falling = true; // Saved while it was in the air
+    emit_pickup_slice(pk, !in_crate && pk.respawn_timer <= 0.0f);
 }
 
 // A soda machine gives one can after another, but never a second one while the first is still there.

@@ -952,7 +952,20 @@ Result<bool> Engine::deserialize_save_state(std::string_view data) {
         upload_active_viewmodel();
     }
 
+    // Nobody goes on talking about what has not happened yet
+    weapons_.clear_active_satchels();
+    rpg_laser_dot_visible_ = false;
+    screen_titles_.clear();
+    sentence_queue_.clear();
+    sentence_wait_timer_ = 0.0f;
+    audio_.stop_all();
+    ambient_voices_.clear(); // The map tells below which of its sounds play
+    shake_timer_ = 0.0f;
+    shake_amplitude_ = 0.0f;
+    flash_blind_timer_ = 0.0f;
+
     world_sim_.deserialize_state(world_lines);
+    show_told_map_decals();
     collision_.set_water_volumes(world_sim_.water_volumes());
     collision_.set_dynamic_solids(world_sim_.collect_solid_boxes());
     if (device_) {

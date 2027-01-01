@@ -894,11 +894,8 @@ void WorldSimulation::fire_target_impl(std::string_view target, int depth, int t
             }
             for (auto& ent : entities_) {
                 if (!ent.killed && ent.targetname == er.target) {
-                    if (er.rendermode != 0 && er.renderamt == 0) {
-                        emit_collapsed_slice(ent);
-                    } else {
-                        emit_dirty_slice(ent);
-                    }
+                    ent.start_invisible = er.rendermode != 0 && er.renderamt == 0;
+                    emit_slice_as_seen(ent);
                 }
             }
             for (auto& ts : toggle_sprites_) {

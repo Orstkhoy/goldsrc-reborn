@@ -133,51 +133,14 @@ void WorldSimulation::reset_for_new_round() {
             (std::abs(prev.offset_g.z - cur.offset_g.z) > 1e-4f);
 
         if (geom_changed && !cur.base_vertices.empty()) {
-            if (cur.broken || cur.killed || cur.start_invisible ||
-                (cur.kind == BrushEntityKind::WallToggle && !cur.solid)) {
-                emit_collapsed_slice(cur);
-            } else {
-                emit_dirty_slice(cur);
-            }
+            emit_slice_as_seen(cur);
         }
         if (prev.tex_frame != cur.tex_frame) {
             submodel_tex_frame_events_.push_back({cur.submodel_index, cur.tex_frame});
         }
     }
 
-    for (auto& mm : multi_managers_) {
-        mm.running_timer = 0.0f;
-    }
-    for (auto& rl : trigger_relays_) {
-        rl.fired = false;
-    }
-    for (auto& tc : trigger_counters_) {
-        tc.current_count = 0;
-        tc.fired = false;
-    }
-    for (auto& sl : switchable_lights_) {
-        sl.killed = false;
-        sl.active = sl.initial_active;
-    }
-    for (auto& ts : toggle_sprites_) {
-        ts.killed = false;
-        if (ts.active != ts.initial_active) {
-            ts.active = ts.initial_active;
-            sprite_toggle_events_.push_back({ts.sprite_index, ts.active});
-        }
-    }
-    map_fog_ = initial_map_fog_;
-    env_fx_ = initial_env_fx_;
-    multisources_ = initial_multisources_;
-    for (std::size_t i = 0; i < ambients_.size(); ++i) {
-        const AmbientEmitter prev = std::exchange(ambients_[i], initial_ambients_[i]);
-        const AmbientEmitter& amb = ambients_[i];
-        if (prev.playing == amb.playing) continue;
-        sound_events_.push_back({amb.sound_path, amb.position_yup, amb.playing ? amb.volume : 0.0f, 1.0f, !amb.play_everywhere,
-                                 amb.id, !amb.playing, amb.playing});
-    }
-    for (auto& cam : cameras_) cam.active = false;
-    view_camera_ = -1;
+    switch_back_to_start();
 }
 
 // A train without `func_traincontrols` is driven from anywhere on it, like those of On a Rail. Returns its id, or -1.

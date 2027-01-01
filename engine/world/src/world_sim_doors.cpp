@@ -172,6 +172,14 @@ void WorldSimulation::emit_dirty_slice(const BrushEntity& ent) {
     dirty_slices_.push_back(std::move(slice));
 }
 
+void WorldSimulation::emit_slice_as_seen(const BrushEntity& ent) {
+    if (ent.broken || ent.killed || ent.start_invisible || (ent.kind == BrushEntityKind::WallToggle && !ent.solid)) {
+        emit_collapsed_slice(ent);
+    } else {
+        emit_dirty_slice(ent);
+    }
+}
+
 std::optional<WorldSimulation::EntityPose> WorldSimulation::entity_pose(i32 entity_id) const {
     const auto ent = std::find_if(entities_.begin(), entities_.end(), [&](const BrushEntity& e) { return e.id == entity_id; });
     if (entity_id <= 0 || ent == entities_.end() || ent->broken || ent->killed || ent->start_invisible ||

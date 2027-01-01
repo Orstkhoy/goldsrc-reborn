@@ -815,6 +815,7 @@ private:
     // Returns true when it has left the map.
     bool step_story(f32 dt);
     void show_map_decals(const std::string& targetname);
+    void show_told_map_decals();
     [[nodiscard]] std::vector<MapDecal> place_map_decals(formats::BspWorldMesh& mesh, const std::vector<std::filesystem::path>& dirs);
     [[nodiscard]] std::vector<ui::HudTitle> hud_titles() const;
     void step_player_hazards_and_footsteps(const physics::MoveEvents& ev, bool is_cs_mode, f32 dt);
